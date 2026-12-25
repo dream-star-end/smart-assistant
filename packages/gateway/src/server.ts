@@ -6,7 +6,7 @@ import {
   registerAssistantTerminalHook,
 } from './assistant/runtime.js'
 import { registerAssistantPromptProjector } from './promptSlots.js'
-import { ASSISTANT_DEFAULT_MODEL_MAP, type SysAssistantInflight, withUserError } from '@openclaude/protocol'
+import { ASSISTANT_DEFAULT_MODEL_MAP, type SysAssistantInflight } from '@openclaude/protocol'
 import {
   activeSystemHelpAttemptBinding,
   activeSystemHelpAttemptContextFile,
@@ -42,12 +42,11 @@ import {
   collectAvailableMcpToolNames,
   createGatewayToolBrokerApprovalBridge,
   lookupGatewayIdempotencyEntry,
-  mapLocalExecutionRejectCodeToHttp,
   type GatewayIdempotencyEntry,
   type OAuthProviderConfig,
 } from './routes/autoDreamMountHandlers.js'
 import { buildAppConfigRoutesIo, buildClientSessionsIo, buildPlatformRoutesIo, buildPreAuthRoutesIo, buildSystemRoutesIo, buildWorkspaceApiRoutesIo } from './routes/gatewayRouteIoHandlers.js'
-import { buildAgentRoutesIo, readJsonBodySafe, syncMarketplaceHubSafe } from './routes/skillEvalHandlers.js'
+import { buildAgentRoutesIo, syncMarketplaceHubSafe } from './routes/skillEvalHandlers.js'
 export { collectAvailableMcpToolNames }
 import { randomBytes } from 'node:crypto'
 import { stat } from 'node:fs/promises'
@@ -90,6 +89,7 @@ import type { parseParentEngine } from './jobTerminal.js'
 import type { defaultDelegateEngineBilling } from './delegateEngineBilling.js'
 import type { AdvisorAdmitRouteOk } from './advisorCodexRoute.js'
 import { createLogger } from './logger.js'
+import { mapLocalExecutionErrorToHttp, readGatewayJsonBody, sendGatewayError, sendGatewayInternalError, sendGatewayJson } from './gatewayHttpResponses.js'
 import { outboundRingEvictedTotal, outboundRingSizeBytes } from './metrics.js'
 import { RateLimiter } from './rateLimit.js'
 import type { EvictionStats } from './outboundRing.js'
@@ -100,7 +100,7 @@ import { SessionManager, persistInterruptedPromptQueueTurn } from './sessionMana
 import type { WebhookRouter } from './webhooks.js'
 import { ModelAuthorityConsumer, isEngineLocalTurnExempt } from './modelAuthority.js'
 import { DispatchAuthorityConsumer, type DispatchTurnContext, type admitTurnDispatch } from './turnDispatchInbox.js'
-import { localExecutionRejectCode, type LocalExecutionRejectCode } from './modelCatalogClient.js'
+import type { LocalExecutionRejectCode } from './modelCatalogClient.js'
 import { runtimeConfigClient, type RuntimeConfigClient } from './runtimeConfigClient.js'
 import { AutoDreamService, formatAutoDreamReceipt, type AutoDreamModelRun } from './autoDream.js'
 import { AutoDreamOptimizerService, type AutoDreamAuditDataset, type AutoDreamOptimizerModelRun, type AutoDreamOptimizerProposal } from './autoDreamOptimizer.js'
@@ -653,8 +653,7 @@ export class Gateway extends GatewayRuntimeState {
   /** @internal */ setSessionCookie(res: ServerResponse, req: IncomingMessage): boolean { return setSessionCookieImpl.call(this as unknown as GatewayHttpHost, res, req) }
 
   /** @internal */ sendJson(res: ServerResponse, code: number, body: unknown): void {
-    res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })
-    res.end(JSON.stringify(withUserError(body, code)))
+    sendGatewayJson(res, code, body)
   }
   private sendSessionReadFailure(
     res: ServerResponse,
@@ -670,16 +669,15 @@ export class Gateway extends GatewayRuntimeState {
   /** @internal */ _sendSessionReadFailureBridge(res: ServerResponse, error: unknown, sessionId: string, publicError: string): void {
     this.sendSessionReadFailure(res, error, sessionId, publicError)
   }
-  /** @internal */ sendError(res: ServerResponse, code: number, message: string): void { this.sendJson(res, code, { error: message }) }
+  /** @internal */ sendError(res: ServerResponse, code: number, message: string): void { sendGatewayError(res, code, message) }
   private _mapLocalExecutionError(err: unknown): { code: LocalExecutionRejectCode; httpStatus: number; message: string } | undefined {
-    return mapLocalExecutionRejectCodeToHttp(localExecutionRejectCode(err), err, this.log)
+    return mapLocalExecutionErrorToHttp(err, this.log)
   }
   /** @internal */ sendInternalError(res: ServerResponse, err: unknown): void {
-    this.log.error('internal error', undefined, err)
-    this.sendJson(res, 500, { error: 'internal error' })
+    sendGatewayInternalError(this.log, res, err)
   }
   private readJsonBody<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
-    return readJsonBodySafe<T>(req)
+    return readGatewayJsonBody<T>(req)
   }
 
   /** @internal */ handleApiFile(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> { return handleApiFileImpl.call(this as unknown as HttpMiscHandlersHost, req, res, url) }
