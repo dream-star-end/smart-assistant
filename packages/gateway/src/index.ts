@@ -1,14 +1,16 @@
 export * from './server.js'
-export * from './webRootOverlay.js'
+export { resolveV5WebRoot, resolveV5WebAssetsPool } from './webRootOverlay.js'
+export type { WebRootDecision } from './webRootOverlay.js'
 export * from './sessionManager.js'
 export * from './subprocessRunner.js'
 // M0 engine 适配层(EngineAdapter 契约 / 中立事件权威源 / registry / CCB 实现)
 export * from './engine/engineEvents.js'
 export * from './engine/engineAdapter.js'
-export * from './engine/engineSessionId.js'
+export { ENGINE_SESSION_ID_PREFIX, engineSessionId } from './engine/engineSessionId.js'
 export * from './engine/registry.js'
 export * from './engine/ccbAdapter.js'
-export * from './router.js'
+export { Router } from './router.js'
+export type { RouteResult } from './router.js'
 export * from './auth.js'
 export * from './cron.js'
 export * from './ccbMessageParser.js'
@@ -16,7 +18,8 @@ export * from './eventBus.js'
 export * from './openaiCompat.js'
 export * from './terminalBackend.js'
 export * from './webhooks.js'
-export * from './runLog.js'
+export { RunLog } from './runLog.js'
+export type { RunLogEntry } from './runLog.js'
 export * from './logger.js'
 export * from './metrics.js'
 export * from './outboundRing.js'
@@ -76,7 +79,11 @@ export {
   type PiPlatformInput,
   type PiPlatformProjection,
 } from './engine/piPlatform.js'
-export * from './engine/promptInput.js'
+export {
+  BINARY_BLOCK_OMITTED_NOTICE,
+  countBinaryInputBlocks,
+  isBinaryInputBlock,
+} from './engine/promptInput.js'
 // Bounded paid Box-model transport reuses the existing Connect Exec wire codec.
 export { encodeExecRequest, parseExecFramesStrict, type BoxCcExecRequest,
   type ExecFrame } from './engine/cursorBoxCcExec.js'
@@ -113,11 +120,13 @@ export {
   type LocalCatalogModel,
   type LocalCatalogView,
 } from './modelCatalogClient.js'
-export * from './rateLimit.js'
+export { RateLimiter } from './rateLimit.js'
+export type { RateLimitConfig } from './rateLimit.js'
 export * from './imageEdit.js'
 export * from './bridgeApiAllowlist.js'
 export * from './containerPreview.js'
-export * from './httpRange.js'
+export { parseByteRange, serveFileFdWithRange } from './httpRange.js'
+export type { ByteRange } from './httpRange.js'
 // V3 P1.7 slice 7c — container 侧 wechat outbound 适配器(personal 不用)。
 // cli launcher 在容器 env 全集时 `channelFactories.push(() => makeV3WechatOutboundAdapter({config}))`。
 export {
