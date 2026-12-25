@@ -6,10 +6,13 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { buildComposeJob } from '../orchestrator/composeJob.js'
-import { creativeJob, creativeRequest, parseTranscript } from '../orchestrator/creativeContract.js'
-import { creativeInputs } from '../orchestrator/creativeStudio.js'
+import { creativeJob, creativeRequest, googleJob, providerFor, parseTranscript } from '../orchestrator/creativeContract.js'
+import { creativeInputs, creativeJobCreditPrice } from '../orchestrator/creativeStudio.js'
+import { soundRequest, withOfficialSound } from '../orchestrator/officialSound.js'
+import { soundNodeJob } from '../workflow/audioNodes.js'
 import {
   GCLI_DRIVER,
+  type CreativeRunner,
   audioOutput,
   localSound,
   makePersonalRunner,
@@ -54,6 +57,108 @@ function plan(jobs: unknown[], context: InterpretContext = ctx) {
     context,
   )
 }
+const privateRunner: CreativeRunner = {
+  allowed: () => true,
+  capabilities: () => ({ engine: false, edge: false, upscale: false, sfx: false, sharedAudio: true }),
+  run: async () => { throw new Error('wrong provider') },
+}
+const soundFx = { kind: 'sfx', channel: 'sound', prompt: '窗外的雨声', seconds: 5 } as const
+const soundVoice = { kind: 'voice', channel: 'sound', prompt: '雨停了。', voice: 'female' } as const
+const soundMusic = { kind: 'music', channel: 'sound', prompt: '器乐', instrumental: true } as const
+
+test('Sound: owner and installation gate, single probe, revocation, no fallback or shared quota', async () => {
+  let probes = 0
+  let allowed = true
+  const base = { ...privateRunner, allowed: () => allowed }
+  const call = async () => { probes++; return { ok: true, voice: true } }
+  assert.equal(withOfficialSound(base, false, '', call), base)
+  const runner = withOfficialSound(base, true, '', call)
+  await runner.prepareSound!('4')
+  assert.equal(probes, 0)
+  await Promise.all([runner.prepareSound!('3'), runner.prepareSound!('3')])
+  assert.equal(probes, 1)
+  assert.deepEqual(runner.capabilities('3').sound, { voice: true })
+  assert.equal(runner.capabilities('4').sound, undefined)
+  const signal = new AbortController().signal
+  const source = { soundRequestId: 'task' }
+  await assert.rejects(runner.run('3', soundFx, {}, signal), /Sound/)
+  await assert.rejects(runner.run('3', soundFx, source, signal, true), /Sound/)
+  await assert.rejects(runner.run('4', soundFx, source, signal), /Sound/)
+  await assert.rejects(runner.run('3', rain, {}, signal), /wrong provider/)
+  allowed = false
+  assert.equal(runner.capabilities('3').sound, undefined)
+  await assert.rejects(runner.run('3', soundFx, source, signal), /Sound/)
+  assert.equal(probes, 1)
+  const unavailable = withOfficialSound(privateRunner, true, '', async () => { throw new Error('private') })
+  await unavailable.prepareSound!('3')
+  assert.equal(unavailable.capabilities('3').sound, undefined)
+  await assert.rejects(unavailable.run('3', soundFx, source, signal), /Sound/)
+})
+
+test('Sound: ambiguous provider result is private and cannot be resubmitted across a restart', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'test-sound-'))
+  let generated = 0
+  try {
+    const make = () => withOfficialSound(privateRunner, true, root, async req => {
+      if (req.op === 'status') return { ok: true }
+      generated++
+      throw new Error('private.example')
+    })
+    const source = { soundRequestId: randomUUID() }
+    const signal = new AbortController().signal
+    await assert.rejects(make().run('3', soundVoice, source, signal), /Sound/)
+    assert.equal(generated, 0)
+    for (let i = 0; i < 2; i++) {
+      await assert.rejects(make().run('3', soundFx, source, signal), (e: Error & { code?: string }) =>
+        e.code === 'SOUND_UNCERTAIN' && !e.message.includes('private.example'))
+    }
+    assert.equal(generated, 1)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Sound: four canvas operations use the same strict job, duration and pricing contract', async () => {
+  const runner = withOfficialSound(privateRunner, true, '', async () => ({ ok: true, voice: true }))
+  await runner.prepareSound!('3')
+  const fx = (config: Record<string, unknown>) => soundNodeJob(
+    { kind: 'gen_sfx', config: { channel: 'sound', ...config } }, '窗外的雨声', '3', runner)
+  const tts = (config: Record<string, unknown>) => soundNodeJob(
+    { kind: 'gen_tts', config: { channel: 'sound', ...config } }, '雨停了。', '3', runner)
+  const music = (config: Record<string, unknown>) => soundNodeJob(
+    { kind: 'gen_music', config: { channel: 'sound', ...config } }, '器乐', '3', runner)
+  assert.deepEqual(fx({}), soundFx)
+  assert.equal(soundRequest(fx({ mode: 'ambient', sound: 'wind' })).op, 'ambient')
+  assert.equal(soundRequest(tts({ soundVoice: 'female' })).op, 'voice')
+  assert.match(soundRequest(music({ bpm: 90 })).description, /90 BPM/)
+  assert.throws(() => fx({ mode: 'invalid' }))
+  assert.throws(() => fx({ seconds: 16 }))
+  assert.throws(() => tts({ voiceId: 'user-provided' }))
+  assert.throws(() => tts({ soundVoice: 'coral' }))
+  assert.throws(() => tts({ text: '雨'.repeat(600) }))
+  for (const invalid of [{ lyrics: 'song' }, { instrumental: false }, { trackId: 'existing' }, { seconds: 61 }])
+    assert.throws(() => music(invalid))
+  assert.throws(() => soundNodeJob({ kind: 'gen_tts', config: { channel: 'sound' } }, 'hi', '4', runner))
+  for (const job of [soundVoice, soundMusic, soundFx, { ...rain, channel: 'sound' }]) {
+    const data = creativeJob.parse(job)
+    assert.equal(googleJob(data), false)
+    assert.equal(providerFor(data), 'OpenAI Sound')
+    assert.equal(creativeJobCreditPrice(data), creativeJobCreditPrice({ ...data, channel: undefined } as typeof data))
+  }
+  assert.equal(creativeJob.safeParse({ ...soundVoice, voice: 'Kore' }).success, false)
+  assert.equal(creativeJob.safeParse({ ...song, channel: 'sound' }).success, false)
+})
+
+test('director keeps explicitly requested Sound music on Sound, never auto applies', () => {
+  const soundCtx = { ...ctx, creative: { ...ctx.creative!, sound: { voice: true }, subscriptionMusic: true } }
+  assert.equal(plan([soundMusic], ctx).op, null)
+  assert.equal(plan([soundVoice], { ...ctx, creative: { ...ctx.creative!, sound: { voice: false } } }).op, null)
+  const result = plan([soundMusic, soundVoice, soundFx], soundCtx)
+  assert.equal(result.op, 'create_media')
+  if (result.op === 'create_media') assert.ok(result.args.jobs.every(j => 'channel' in j && j.channel === 'sound'))
+  assert.equal(autoApply(result, 'max'), false)
+})
+
 test('director: selected timing is factual, shot-scoped and independent of operation permissions', async () => {
   const clip = randomUUID()
   const other = randomUUID()

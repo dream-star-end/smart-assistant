@@ -8,6 +8,10 @@ priority: 5
 
 在任意普通对话或媒体导演会话中，使用平台内置 CLI `oc-studio` 直接调用**媒体工坊全能力**（DAG 节点工作流、多模型生图/生视频、多通道配音、双人对话、原创配乐、曲库检索、音效/环境音、音色设计/克隆、字幕识别 STT、超分增强、多轨合成导出），所有改动实时同步到可视化画布与时间轴。
 
+## OpenAI Sound（本人订阅，按需选用）
+
+先看 `oc-studio status --json` 的 `creative.sound`。存在时可用 `sfx "关门声" --seconds 2`、`ambient rain --seconds 8`（1–15 秒）和 `music "轻快木管" --seconds 20`（原创纯器乐）；若 `voice:true` 再支持 `tts "欢迎来到媒体工坊" --voice auto`（合成音色 auto/female/male，长旁白分段）。以上命令均需加前缀 `oc-studio` 和参数 `--channel sound --wait --download`，指定现有项目加 `--project <pid>`。配乐和旁白时长可选 1–60 秒。文字发送给 OpenAI，消耗本人订阅额度，结果按工坊预算规则入项目。不可用时告知用户，不替换服务、不自动重试。不要提交克隆 ID、仿声或歌词。
+
 ## 何时使用
 
 | 用户诉求 | 推荐命令 |

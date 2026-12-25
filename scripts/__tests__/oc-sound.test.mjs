@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { checkOperator, download, pair, parseRequest, run } from '../host/oc-sound.mjs'
+import { checkOperator, download, pair, parseRequest, run, runStudio } from '../host/oc-sound.mjs'
 
 const method = 'sound.generate_audio'
 const plugin = {
@@ -37,6 +37,61 @@ function harness() {
   }
   return { calls, rpc, responses, generations: () => calls.filter(c => c.name === 'mcpServer/tool/call') }
 }
+
+test('studio: only owner, no arbitrary operation or shared voice capabilities', async () => {
+  const h = harness()
+  await assert.rejects(runStudio({ uid: '4', ...job }, h.rpc), /OWNER_ONLY/)
+  assert.equal(h.calls.length, 0)
+  const info = await runStudio({ uid: '3', op: 'status' }, h.rpc, assert.fail)
+  assert.deepEqual(info, { ok: true, version: plugin.version, voice: false })
+  for (const bad of [{ op: 'clone' }, { op: 'voice' }, { op: 'ambient', seconds: 16 }, { op: 'music', seconds: 61 }])
+    await assert.rejects(runStudio({ ...job, uid: '3', ...bad }, h.rpc, assert.fail), /BAD_REQUEST|BAD_VOICE/)
+  assert.equal(h.generations().length, 0)
+})
+
+test('studio routes effects, ambience and original instrumental prompts to Sound only', async () => {
+  for (const [op, seconds, match] of [
+    ['sfx', 15, /Nonmusical/], ['ambient', 1, /ambient/], ['music', 60, /instrumental.*No vocals/],
+  ]) {
+    const h = harness()
+    const result = await runStudio({ ...job, uid: '3', op, seconds, tool: 'wrong', voice_id: 'untrusted' },
+      h.rpc, async f => f.name)
+    assert.equal(h.generations().length, 1)
+    const { params } = h.generations()[0]
+    assert.equal(params.tool, method)
+    assert.equal(params.arguments.seconds, seconds)
+    assert.match(params.arguments.caption.description, match)
+    assert.equal(params.arguments.voice_id, undefined)
+    assert.equal(result.sidecar, 'clip.dat')
+    assert.doesNotMatch(JSON.stringify(result), /private|downloadUrl/)
+  }
+})
+
+test('studio uses public voicecaster list only and cannot forward arbitrary IDs', async () => {
+  const h = harness()
+  const registry = h.responses['mcpServerStatus/list'].data[0].tools
+  for (const name of ['sound.list_voices', 'sound.extend_audio']) registry[name] = { _meta: { connector_id: 'snd' } }
+  const voice = { uid: '3', op: 'voice', description: '欢迎。', seconds: 4, style: '', profile: 'female', voice_id: 'private' }
+  const rpc = async (name, params) => {
+    const result = await h.rpc(name, params)
+    return params.tool === 'sound.list_voices' ? { content: [{ type: 'text', text: JSON.stringify({
+      source: 'voicecaster', voices: [
+        { voice_id: 'voice_other', description: 'English female' },
+        { voice_id: 'voice_match', description: 'Mandarin female' },
+      ],
+    }) }] } : result
+  }
+  await runStudio(voice, rpc, async f => f.name)
+  assert.deepEqual(h.generations().map(c => c.params.tool), ['sound.list_voices', 'sound.extend_audio'])
+  assert.deepEqual(h.generations()[0].params.arguments, { source: 'voicecaster' })
+  const args = h.generations()[1].params.arguments
+  assert.equal(args.voice_id, 'voice_match')
+  assert.deepEqual(args.transcript, [{ text: voice.description, throughout: true }])
+  await assert.rejects(runStudio({ ...voice, profile: 'other' }, rpc), /BAD_VOICE/)
+  registry['sound.extend_audio']._meta.connector_id = 'wrong'
+  await assert.rejects(runStudio(voice, rpc), /BAD_VOICE/)
+  assert.equal(h.generations().length, 2)
+})
 
 test('only the designated personal dogfood host', () => {
   const ok = { flavor: 'selfhost', deployEnv: 'dogfood', expectedHosts: ['v3-dev-sg'] }

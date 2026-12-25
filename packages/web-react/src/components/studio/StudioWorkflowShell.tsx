@@ -168,15 +168,16 @@ function ProviderHealthPopover({
   const hasLimited =
     allProviders.some((p) => p.state !== "ready") ||
     providers.creative?.upscale === false ||
-    providers.creative?.sfx === false;
+    (providers.creative?.sfx === false && !providers.creative.sound);
   const tone = offlineCount > 0 ? "warn" : readyKindsCount > 0 ? "ok" : "muted";
   const creativeItems = providers.creative
     ? [
         { label: "画质超分", ready: Boolean(providers.creative.upscale) },
-        { label: "AI 音效", ready: Boolean(providers.creative.sfx) },
+        { label: "AI 音效", ready: Boolean(providers.creative.sfx || providers.creative.sound) },
+        ...(providers.creative.sound ? [{ label: "OpenAI Sound", ready: true }] : []),
         {
           label: "原创配乐",
-          ready: Boolean(providers.creative.apiMusicReady || providers.creative.subscriptionMusic),
+          ready: Boolean(providers.creative.apiMusicReady || providers.creative.subscriptionMusic || providers.creative.sound),
         },
       ]
     : [];

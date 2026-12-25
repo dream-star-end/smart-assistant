@@ -64,7 +64,7 @@ export function workflowNodePercent(node: Pick<WorkflowNode, 'status' | 'stale' 
 }
 
 export function workflowResultUncertain(error?: string | null): boolean {
-  return /^(FLOW_(POOL|STUDIO_BROWSER)_UNCERTAIN|FLOW_CLI_EXIT_23):/.test(error ?? '')
+  return /^(SOUND_UNCERTAIN|FLOW_(POOL|STUDIO_BROWSER)_UNCERTAIN|FLOW_CLI_EXIT_23):/.test(error ?? '')
 }
 
 /** Current nodes carry provider advice. Also translate the terse legacy

@@ -112,6 +112,7 @@ describe('media-studio internalHttp (/internal/v3/studio/*)', () => {
   test('covers status, projects, long-poll wait, auto-rev PATCH, workflow, creative, flow, uploads & blobs', async () => {
     const calls: Array<{ fn: string; args: unknown[] }> = []
     let pollCount = 0
+    let soundReady = false
 
     const studio = {
       access: studioAccess({ OC_STUDIO_ENABLED: true, OC_STUDIO_ALLOWED_UIDS: [] }),
@@ -132,7 +133,9 @@ describe('media-studio internalHttp (/internal/v3/studio/*)', () => {
       },
       creative: {
         allowed: () => true,
-        capabilities: () => ({ engine: true, sfx: true, edge: true, upscale: true }),
+        prepareSound: async () => { soundReady = true },
+        capabilities: () => ({ engine: true, sfx: true, edge: true, upscale: true,
+          ...(soundReady ? { sound: { voice: true } } : {}) }),
       },
       blobs: {
         open: async (_uid: bigint, sha: string) =>
@@ -252,8 +255,9 @@ describe('media-studio internalHttp (/internal/v3/studio/*)', () => {
       // Status
       const statusRes = await fetch(`${srv.baseUrl}/status`, { headers: authHdr })
       assert.equal(statusRes.status, 200)
-      const statusJson = (await statusRes.json()) as { enabled: boolean; nodeKinds: unknown[]; templates: { builtins: unknown[] } }
+      const statusJson = (await statusRes.json()) as { enabled: boolean; creative: { sound?: unknown }; nodeKinds: unknown[]; templates: { builtins: unknown[] } }
       assert.equal(statusJson.enabled, true)
+      assert.deepEqual(statusJson.creative.sound, { voice: true })
       assert.ok(statusJson.nodeKinds.length >= 10)
       assert.equal(statusJson.templates.builtins.length, 1)
 

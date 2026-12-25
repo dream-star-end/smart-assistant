@@ -29,6 +29,8 @@ const narration = z
 const style = z.string().trim().max(120).optional()
 const seconds = z.number().int().min(1).max(15)
 const base = { shotId: id.optional() }
+const soundVoice = z.enum(['auto', 'female', 'male'])
+const soundSeconds = z.number().int().min(1).max(60).optional()
 export const creativeJob = z
   .discriminatedUnion('kind', [
     z
@@ -36,8 +38,9 @@ export const creativeJob = z
         ...base,
         kind: z.literal('voice'),
         prompt: narration,
-        channel: z.literal('openai').optional(),
-        voice: z.union([voice, openaiVoice]),
+        channel: z.enum(['openai', 'sound']).optional(),
+        voice: z.union([voice, openaiVoice, soundVoice]),
+        seconds: soundSeconds,
         style,
       })
       .strict(),
@@ -56,7 +59,8 @@ export const creativeJob = z
       .object({
         ...base,
         kind: z.literal('music'),
-        channel: z.enum(['flow-music', 'api']).optional(),
+        channel: z.enum(['flow-music', 'api', 'sound']).optional(),
+        seconds: soundSeconds,
         prompt,
         instrumental: z.boolean(),
         lyrics: prompt.optional(),
@@ -67,6 +71,7 @@ export const creativeJob = z
       .object({
         ...base,
         kind: z.literal('ambient'),
+        channel: z.literal('sound').optional(),
         sound: z.enum(['rain', 'wind', 'sea', 'chime', 'impact']),
         seconds,
       })
@@ -75,6 +80,7 @@ export const creativeJob = z
       .object({
         ...base,
         kind: z.literal('sfx'),
+        channel: z.literal('sound').optional(),
         prompt: prompt.refine((t) => t.length <= 400),
         seconds,
       })
@@ -85,10 +91,18 @@ export const creativeJob = z
       .strict(),
   ])
   .superRefine((job, ctx) => {
-    if (
-      job.kind === 'voice' &&
-      (job.channel === 'openai') !== openaiVoice.safeParse(job.voice).success
-    )
+    if (job.kind === 'music' || job.kind === 'voice') {
+      if (job.channel !== 'sound' && job.seconds !== undefined)
+        ctx.addIssue({ code: 'custom', message: 'Duration requires Sound' })
+      if (job.channel === 'sound' && job.kind === 'music' && !job.instrumental)
+        ctx.addIssue({ code: 'custom', message: 'Sound supports instrumental music only' })
+      if (job.channel === 'sound' && job.kind === 'voice' && job.prompt.length > 600)
+        ctx.addIssue({ code: 'custom', message: 'Split long narration into separate Sound clips' })
+    }
+    if (job.kind === 'voice' && (
+      (job.channel === 'openai') !== openaiVoice.safeParse(job.voice).success ||
+      (job.channel === 'sound') !== soundVoice.safeParse(job.voice).success
+    ))
       ctx.addIssue({ code: 'custom', message: 'Voice and provider must match' })
     if (
       job.kind === 'dialogue' &&
@@ -104,8 +118,12 @@ export const creativeJob = z
       ctx.addIssue({ code: 'custom', message: 'Instrumental music has no lyrics' })
   })
 export type CreativeJob = z.infer<typeof creativeJob>
+export type SoundJob = Extract<CreativeJob, { kind: 'sfx' | 'voice' | 'music' | 'ambient' }> & { channel: 'sound' }
+export function isSoundJob(job: { kind: string }): job is SoundJob {
+  return 'channel' in job && job.channel === 'sound'
+}
 export function googleJob(job: { kind: string }): boolean {
-  return ['music', 'voice', 'dialogue'].includes(job.kind)
+  return !isSoundJob(job) && ['music', 'voice', 'dialogue'].includes(job.kind)
 }
 export const creativeRequest = z
   .object({
@@ -135,6 +153,7 @@ export const creativeProviders = {
   upscale: 'Google Flow',
 } as const
 export function providerFor(j: CreativeJob) {
+  if (isSoundJob(j)) return 'OpenAI Sound'
   if (j.kind === 'voice' && j.channel === 'openai') return 'OpenAI TTS'
   return j.kind === 'music' && j.channel === 'flow-music' ? 'Flow Music' : creativeProviders[j.kind]
 }
@@ -198,6 +217,7 @@ export const creativePlan = z
   .strict()
 export type CreativePlan = z.infer<typeof creativePlan>
 export interface CreativeInputs {
+  sound?: { voice: boolean }
   audioOnly?: boolean
   sharedAudio?: boolean
   audioReady?: boolean

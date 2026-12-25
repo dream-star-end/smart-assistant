@@ -571,6 +571,7 @@ export function makeOrchestratorApi(
       return { projectId }
     },
     async creative(uid, projectId, body, place) {
+      if (!place) await deps?.creative?.prepareSound?.(uid)
       const result = await inTx(pool, (c) =>
         place
           ? placeCreative(c, deps, uid, projectId, body)

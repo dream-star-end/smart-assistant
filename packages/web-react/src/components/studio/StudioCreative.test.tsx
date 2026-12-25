@@ -51,6 +51,46 @@ const prompt = () =>
 const change = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } })
 const lines = 'A: 是雨吗？\nB: 是的。'
 
+test('Sound is opt-in per tool, sends no shared quota flag, lyrics or other engine voices', async () => {
+  const bodies: Array<{ job: unknown; sharedAudio?: boolean }> = []
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)))
+    return Response.json({ error: { code: 'STUDIO_TOOL_OFF' } }, { status: 503 })
+  })
+  const props = fixture()
+  render(<StudioCreative {...props} cap={{ ...props.cap, sharedAudio: true, sound: { voice: true }, sfx: false }} />)
+  const optIn = () => fireEvent.click(screen.getByLabelText('使用 OpenAI Sound'))
+  optIn()
+  change(prompt(), '欢迎。')
+  change(screen.getByLabelText('音色'), 'female')
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(bodies[0]?.job).toEqual({ kind: 'voice', prompt: '欢迎。', channel: 'sound', voice: 'female' })
+  open('原创音乐')
+  expect(screen.getByLabelText('使用 OpenAI Sound')).not.toBeChecked()
+  change(screen.getByLabelText('形式'), 'song')
+  change(screen.getByLabelText('歌词（可选）'), '保留但不发送')
+  optIn()
+  expect(screen.queryByLabelText('歌词（可选）')).toBeNull()
+  change(prompt(), '温暖的器乐')
+  change(screen.getByLabelText(/原创纯音乐/), '24')
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(bodies[1]?.job).toEqual({ kind: 'music', channel: 'sound', instrumental: true, prompt: '温暖的器乐', seconds: 24 })
+  open('AI 音效')
+  optIn()
+  change(prompt(), '脚步')
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(bodies[2]?.job).toEqual({ kind: 'sfx', channel: 'sound', prompt: '脚步', seconds: 5 })
+  open('环境音')
+  optIn()
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(bodies[3]?.job).toEqual({ kind: 'ambient', sound: 'rain', channel: 'sound', seconds: 5 })
+  expect(bodies.every(b => !b.sharedAudio)).toBe(true)
+})
+
 test('QA-01: dialogue and music survive round trips; each confirmed request only sends its own draft', async () => {
   const bodies: Array<{ job: unknown; requestId: string; confirmed: boolean }> = []
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {

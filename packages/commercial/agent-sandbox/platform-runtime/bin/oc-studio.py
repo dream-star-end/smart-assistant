@@ -606,6 +606,9 @@ def cmd_status(ns: argparse.Namespace) -> None:
         return
     kinds = ((data.get("providers") or {}).get("kinds")) or []
     ready = [k.get("kind") for k in kinds if k.get("state") == "ready"]
+    sound = (data.get("creative") or {}).get("sound")
+    if sound:
+        ready.append("OpenAI Sound（音效、环境音、器乐" + ("、旁白" if sound.get("voice") else "") + "）")
     tpls = data.get("templates") or {}
     tpl_cnt = len(tpls.get("builtins") or []) + len(tpls.get("mine") or [])
     summary = (
@@ -879,9 +882,25 @@ def cmd_video(ns: argparse.Namespace) -> None:
     emit(res, _format_shortcut_summary(res), ns.json)
 
 
+def _sound_duration(ns: argparse.Namespace, cfg: dict, limit: int = 60) -> None:
+    if ns.channel == "sound":
+        cfg["channel"] = "sound"
+        if ns.seconds is not None:
+            if not 1 <= ns.seconds <= limit:
+                raise StudioFailure("STUDIO_INVALID_INPUT", f"Sound --seconds must be 1..{limit}")
+            cfg["seconds"] = ns.seconds
+    elif limit == 60 and ns.seconds is not None:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--seconds requires --channel sound")
+
+
 def cmd_tts(ns: argparse.Namespace) -> None:
     cfg: dict = {"text": ns.text, "channel": ns.channel}
-    if ns.voice:
+    _sound_duration(ns, cfg)
+    if ns.channel == "sound":
+        if ns.voice not in (None, "auto", "female", "male") or ns.speed is not None:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "Sound: --voice auto|female|male; no --speed or voice ID")
+        cfg["soundVoice"] = ns.voice or "auto"
+    elif ns.voice:
         cfg["voice"] = ns.voice
         cfg["voiceId"] = ns.voice
     if ns.style:
@@ -945,6 +964,9 @@ def cmd_dialogue(ns: argparse.Namespace) -> None:
 def cmd_music(ns: argparse.Namespace) -> None:
     instrumental = not (ns.vocal or bool(ns.lyrics))
     cfg: dict = {"prompt": ns.prompt, "instrumental": instrumental}
+    if ns.channel == "sound" and not instrumental:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "Sound music is instrumental only; omit --lyrics and --vocal")
+    _sound_duration(ns, cfg)
     if ns.channel:
         cfg["channel"] = ns.channel
     if ns.style:
@@ -1003,6 +1025,7 @@ def cmd_music_use(ns: argparse.Namespace) -> None:
 
 def cmd_sfx(ns: argparse.Namespace) -> None:
     cfg = {"prompt": ns.prompt, "seconds": ns.seconds, "mode": "sfx"}
+    _sound_duration(ns, cfg, 15)
     res = _run_node_shortcut(
         project_id=ns.project,
         auto_title=f"音效 · {ns.prompt[:28]}",
@@ -1020,6 +1043,7 @@ def cmd_sfx(ns: argparse.Namespace) -> None:
 
 def cmd_ambient(ns: argparse.Namespace) -> None:
     cfg = {"sound": ns.sound, "seconds": ns.seconds, "mode": "ambient"}
+    _sound_duration(ns, cfg, 15)
     res = _run_node_shortcut(
         project_id=ns.project,
         auto_title=f"环境音 · {ns.sound}",
@@ -1459,7 +1483,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = subparsers.add_parser("tts", parents=[common, wait_opts], help="Generate narration/voiceover (Gemini/OpenAI/Edge/MiniMax)")
     p.add_argument("text")
     p.add_argument("--project")
-    p.add_argument("--channel", default="gemini", choices=("gemini", "openai", "edge", "minimax"))
+    p.add_argument("--channel", default="gemini", choices=("gemini", "openai", "edge", "minimax", "sound"))
+    p.add_argument("--seconds", type=int, help="Sound only: target duration, 1..60 seconds")
     p.add_argument("--voice")
     p.add_argument("--style")
     p.add_argument("--speed", type=float)
@@ -1478,7 +1503,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = subparsers.add_parser("music", parents=[common, wait_opts], help="Generate AI original music (Flow Music / Lyria)")
     p.add_argument("prompt")
     p.add_argument("--project")
-    p.add_argument("--channel", choices=("flow-music", "api"))
+    p.add_argument("--channel", choices=("flow-music", "api", "sound"))
+    p.add_argument("--seconds", type=int, help="Sound only: target duration, 1..60 seconds")
     p.add_argument("--style")
     p.add_argument("--bpm", type=int)
     p.add_argument("--lyrics")
@@ -1505,16 +1531,18 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--provider", default="music-catalog")
     p.set_defaults(func=cmd_music_use)
 
-    p = subparsers.add_parser("sfx", parents=[common, wait_opts], help="Generate AI sound effect (ElevenLabs SFX)")
+    p = subparsers.add_parser("sfx", parents=[common, wait_opts], help="Generate AI sound effect (ElevenLabs or OpenAI Sound)")
     p.add_argument("prompt")
     p.add_argument("--project")
     p.add_argument("--seconds", type=int, default=5)
+    p.add_argument("--channel", choices=("sound",), help="Use OpenAI Sound instead of the default provider")
     p.set_defaults(func=cmd_sfx)
 
-    p = subparsers.add_parser("ambient", parents=[common, wait_opts], help="Synthesize free local PCM ambient audio")
+    p = subparsers.add_parser("ambient", parents=[common, wait_opts], help="Ambient audio (local by default; --channel sound uses a subscription)")
     p.add_argument("sound", choices=("rain", "wind", "sea", "chime", "impact"))
     p.add_argument("--project")
     p.add_argument("--seconds", type=int, default=5)
+    p.add_argument("--channel", choices=("sound",), help="Use OpenAI Sound instead of the default provider")
     p.set_defaults(func=cmd_ambient)
 
     p = subparsers.add_parser("voice-create", parents=[common], help="Design or clone a MiniMax custom voice")

@@ -628,6 +628,10 @@ function renderWorkspace(
     '可用模型通道：',
     providerLines.join('\n'),
     creativeLine,
+    ...(cap?.sound ? [
+      '仅用户指定 OpenAI Sound 时用 channel:"sound"（本人订阅，不自动改用其他渠道）。gen_sfx: mode:"sfx"+prompt 或 mode:"ambient"+sound，seconds 1–15；gen_music: prompt, instrumental:true, seconds 1–60，仅原创器乐，禁歌词和曲库 ID。',
+      ...(cap.sound.voice ? ['Sound 合成旁白 gen_tts: channel:"sound", text, soundVoice:"auto"|"female"|"male", style?, seconds? (1–60)。不传 voiceId，长文分段。'] : []),
+    ] : []),
     '用户当前选中的节点/引用：',
     refLines.join('\n'),
   ]
@@ -1322,6 +1326,7 @@ export async function executeDirectorTool(
           pool,
           store,
           providers,
+          creative,
           userId,
           projectId,
           mode: 'dirty',
@@ -1374,6 +1379,7 @@ export async function executeDirectorTool(
         'durationSec',
         'mode',
         'channel',
+        'soundVoice',
         'voiceId',
         'voice',
         'speed',
@@ -1456,6 +1462,7 @@ export async function executeDirectorTool(
         pool,
         store,
         providers,
+        creative,
         userId,
         projectId,
         mode,
@@ -1696,6 +1703,7 @@ async function streamDirectorTurn(input: StreamStudioDirectorInput): Promise<voi
   const maxTotalChars = masterMaxPromptCharsForContextWindow(contextWindow)
 
   try {
+    await creative?.prepareSound?.(userId)
     for (let round = 0; round < DIRECTOR_ROUND_COUNT; round++) {
       if (controller.signal.aborted) {
         finalStatus = 'canceled'

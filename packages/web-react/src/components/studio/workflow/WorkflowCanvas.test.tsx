@@ -88,6 +88,37 @@ function makeNode(
   };
 }
 
+test("Sound has independent voice, music and ambience paths; losing capability does not switch providers", () => {
+  const onPatchGraph = vi.fn();
+  const props = {
+    auth: makeAuth(), view: makeView(), edges: [], selectedNodeIds: [],
+    onSelectNodes: vi.fn(), onPatchGraph, onRunNodes: vi.fn(),
+    nodes: [
+      makeNode("tts", "gen_tts", { config: { channel: "sound", text: "你好" } }),
+      makeNode("music", "gen_music", { position: { x: 390, y: 40 }, config: { channel: "sound" } }),
+      makeNode("fx", "gen_sfx", { position: { x: 730, y: 40 }, config: { channel: "sound", mode: "ambient" } }),
+    ],
+  };
+  const base = { sfx: false, engine: false, edge: false, upscale: false };
+  const providers = { kinds: [], creative: { ...base, sound: { voice: true } } };
+  const { rerender } = render(<WorkflowCanvas {...props} providers={providers} />);
+  expect(screen.getByLabelText("配音通道")).toHaveValue("sound");
+  expect(screen.getByLabelText("音乐通道")).toHaveValue("sound");
+  expect(screen.getByLabelText("音效模式")).toHaveValue("sound-ambient");
+  expect(screen.queryByLabelText("音色")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Sound 合成音色"), { target: { value: "male" } });
+  expect(onPatchGraph).toHaveBeenCalledWith(expect.objectContaining({
+    upsertNodes: [expect.objectContaining({ config: expect.objectContaining({ channel: "sound", soundVoice: "male" }) })],
+  }));
+  fireEvent.change(screen.getByLabelText("音效模式"), { target: { value: "ambient" } });
+  expect(onPatchGraph).toHaveBeenCalledWith(expect.objectContaining({
+    upsertNodes: [expect.objectContaining({ config: expect.objectContaining({ channel: "", mode: "ambient" }) })],
+  }));
+  rerender(<WorkflowCanvas {...props} providers={{ kinds: [], creative: base }} />);
+  expect(screen.getByLabelText("配音通道")).toHaveValue("sound");
+  expect(screen.getAllByText("服务不可用，不自动切换")).toHaveLength(3);
+});
+
 function makeEdge(
   id: string,
   sourceNodeId: string,
@@ -1226,6 +1257,33 @@ describe("WorkflowCanvas", () => {
 });
 
 describe("StudioTimelineEditor", () => {
+  test("Sound takes map to narration, instrumental and effect tracks without replacing unrelated clips", async () => {
+    const onExportCompose = vi.fn();
+    const channels = ["gen_tts", "gen_music", "gen_sfx"] as const;
+    render(<StudioTimelineEditor
+      auth={makeAuth()}
+      view={makeView()}
+      nodes={[
+        makeNode("video", "gen_video", { config: { durationSec: 10 } }),
+        ...channels.map(kind => makeNode(kind, kind, { config: { channel: "sound", seconds: 4 } })),
+        makeNode("cut", "compose_cut"),
+      ]}
+      edges={[
+        makeEdge("v", "video", "video", "cut", "video"),
+        ...channels.map(kind => makeEdge(kind, kind, "audio", "cut", "audio")),
+      ]}
+      preferredComposeId="cut"
+      timeline={{ clips: [], audioTracks: [], subtitles: "burn", resolution: "1080p" }}
+      onSaveTimeline={vi.fn()}
+      onExportCompose={onExportCompose}
+    />);
+    fireEvent.click(screen.getByText("合成导出成片"));
+    await waitFor(() => expect(onExportCompose).toHaveBeenCalledTimes(1));
+    const [, cut] = onExportCompose.mock.calls[0] as [string, WorkflowTimeline];
+    expect(cut.audioTracks).toEqual(expect.arrayContaining(["voice", "music", "sfx"].map(kind =>
+      expect.objectContaining({ kind, durationSec: 4 }))));
+    expect(cut.clips.map(c => c.nodeId)).toEqual(["video"]);
+  });
   test("OCV5-1572: initial track contains only this cut's inputs; other versions remain opt-in", async () => {
     const renderCut = (preferredComposeId?: string, saved?: WorkflowTimeline) => {
       const onExportCompose = vi.fn();

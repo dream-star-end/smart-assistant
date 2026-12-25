@@ -136,6 +136,7 @@ async function describeProvidersResponse(
   }
   const [directorModels] = await Promise.all([
     studio.directorModels ? studio.directorModels(user).catch(() => undefined) : Promise.resolve(undefined),
+    studio.creative?.prepareSound?.(user.id),
     enrichMusicCatalogAvailability(
       base as unknown as { kinds: Array<{ kind: string; providers: Array<Record<string, unknown>> }> },
       studio.pool,

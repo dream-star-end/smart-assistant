@@ -231,7 +231,11 @@ export function StudioCreative(
   )
   const [openai, setOpenai] = useState(!cap.audioReady && !!cap.openaiReady)
   const [openaiVoice, setOpenaiVoice] = useState('coral')
-  const useOpenai = kind === 'voice' && openai
+  const [soundTool, setSoundTool] = useState<Tool | null>(null)
+  const [soundVoice, setSoundVoice] = useState('auto')
+  const soundReady = !!cap.sound && (kind !== 'voice' || cap.sound.voice)
+  const useSound = soundTool === kind
+  const useOpenai = !useSound && kind === 'voice' && openai
   const [paidMusic, setPaidMusic] = useState(false)
   const [drafts, setDrafts] = useState<Partial<Record<Tool, ToolDraft>>>({})
   const { text = '', style = '', voice = 'Kore', seconds = 5 } = drafts[kind] ?? {}
@@ -257,7 +261,7 @@ export function StudioCreative(
     setShot(selectedId)
   }, [selectedId])
   const hasPrompt = kind !== 'upscale' && kind !== 'captions' && kind !== 'ambient'
-  const voiceLimit = cap.sharedAudio ? 3200 : 2000
+  const voiceLimit = useSound ? 600 : cap.sharedAudio ? 3200 : 2000
   const maxLength = toolLimit(kind, voiceLimit)
   const directorPrompt = seed?.history ? '' : (seed?.prompt.trim() ?? '')
   const lastSeed = useRef<number | null>(null)
@@ -266,6 +270,7 @@ export function StudioCreative(
     if (!seed || lastSeed.current === seed.seq) return
     lastSeed.current = seed.seq
     setHistory(!!seed.history)
+    setSoundTool(null)
     setPaidMusic(false)
     const target = seed.kind ?? kind
     if (seed.kind) {
@@ -325,7 +330,7 @@ export function StudioCreative(
           })),
       ]
   const managedMusic = kind === 'music' && cap.subscriptionMusic !== undefined
-  const channel = useOpenai
+  const channel = useSound ? 'sound' : useOpenai
     ? 'openai'
     : managedMusic
       ? paidMusic
@@ -333,9 +338,9 @@ export function StudioCreative(
         : 'flow-music'
       : undefined
   const edgeShared = kind === 'edge' && !!cap.sharedEdge
-  const shared = (!!cap.sharedAudio && googleTool(kind)) || edgeShared
+  const shared = !useSound && ((!!cap.sharedAudio && googleTool(kind)) || edgeShared)
   const apiMusicReady = cap.apiMusicReady ?? cap.audioReady
-  const blocked = useOpenai
+  const blocked = useSound ? !soundReady : useOpenai
     ? !cap.openaiReady || !shared
     : channel === 'flow-music'
       ? !cap.subscriptionMusic
@@ -387,6 +392,10 @@ export function StudioCreative(
   const create = async () => {
     if (disabled) return
     const job: Job = { kind, shotId: shot || undefined }
+    if (useSound) {
+      job.channel = 'sound'
+      if (!fx) job.seconds = drafts[kind]?.seconds
+    }
     if (src) {
       job.sourceId = sourceId
       if (video) job.scale = scale
@@ -397,14 +406,14 @@ export function StudioCreative(
       job.prompt = text.trim()
       if (kind === 'music') {
         if (channel) job.channel = channel
-        job.instrumental = instrumental
-        if (!instrumental && lyrics.trim()) job.lyrics = lyrics.trim()
+        job.instrumental = useSound || instrumental
+        if (!job.instrumental && lyrics.trim()) job.lyrics = lyrics.trim()
         if (bpm) job.bpm = Number(bpm)
       }
       if (kind === 'edge') job.voice = edgeVoice
       if (kind === 'voice' || kind === 'dialogue') {
         if (useOpenai) job.channel = 'openai'
-        job.voice = useOpenai ? openaiVoice : voice
+        job.voice = useSound ? soundVoice : useOpenai ? openaiVoice : voice
         job.style = style.trim() || undefined
         if (kind === 'dialogue') job.voice2 = voice2
       }
@@ -460,7 +469,7 @@ export function StudioCreative(
             <summary>创作类型 · {tools[kind]}</summary>
             <div className="sfc-mode-grid">
               {(Object.keys(tools) as Tool[])
-                .filter((k) => !cap.audioOnly || googleTool(k) || (cap.sharedEdge && k === 'edge'))
+                .filter((k) => !cap.audioOnly || (!!cap.sound && (k === 'sfx' || k === 'ambient')) || googleTool(k) || (cap.sharedEdge && k === 'edge'))
                 .map((k) => (
                   <button
                     className="sfc-pill sfc-mode-btn"
@@ -468,6 +477,7 @@ export function StudioCreative(
                     type="button"
                     aria-pressed={kind === k}
                     onClick={() => {
+                      setSoundTool(null)
                       setPaidMusic(false)
                       setKind(k)
                       setError('')
@@ -479,7 +489,31 @@ export function StudioCreative(
                 ))}
             </div>
           </details>
-          {(kind === 'music' || kind === 'voice' || kind === 'dialogue') && (
+          {(soundReady || useSound) && (fx || kind === 'voice' || kind === 'music') && (
+            <div className="st-cap">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={useSound}
+                  onChange={(e) => setSoundTool(e.target.checked ? kind : null)}
+                />
+                使用 OpenAI Sound
+              </label>
+              {useSound && !fx && (
+                <label>
+                  {kind === 'voice' ? '合成旁白' : '原创纯音乐'} · 时长（秒）
+                  <select
+                    value={drafts[kind]?.seconds ?? ''}
+                    onChange={(e) => updateDraft({ seconds: Number(e.target.value) || undefined })}
+                  >
+                    <option value="">{kind === 'voice' ? '按文本估算' : '默认 20 秒'}</option>
+                    {Array.from({ length: 60 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+                  </select>
+                </label>
+              )}
+            </div>
+          )}
+          {!useSound && (kind === 'music' || kind === 'voice' || kind === 'dialogue') && (
             <div className="st-cap">
               {kind === 'voice' && cap.sharedAudio && cap.openaiReady !== undefined && (
                 <label>
@@ -519,7 +553,7 @@ export function StudioCreative(
           )}
           {blocked && (
             <output>
-              {channel === 'flow-music'
+              {useSound ? 'Sound 暂不可用，不会自动切换服务。' : channel === 'flow-music'
                 ? '订阅暂不可用，请联系管理员验证音乐权益。不会自动改用 API。'
                 : shared && kind !== 'music'
                   ? '所选配音服务暂不可用，请检查对应平台 API 密钥池或手动选择其他服务。'
@@ -613,14 +647,21 @@ export function StudioCreative(
                 <label>
                   {kind === 'dialogue' ? '角色 A' : '音色'}
                   <select
-                    value={kind === 'edge' ? edgeVoice : useOpenai ? openaiVoice : voice}
+                    value={useSound ? soundVoice : kind === 'edge' ? edgeVoice : useOpenai ? openaiVoice : voice}
                     onChange={(e) => {
-                      if (kind === 'edge') setEdge(e.target.value)
+                      if (useSound) setSoundVoice(e.target.value)
+                      else if (kind === 'edge') setEdge(e.target.value)
                       else if (useOpenai) setOpenaiVoice(e.target.value)
                       else updateDraft({ voice: e.target.value })
                     }}
                   >
-                    {(kind === 'edge' ? edge : useOpenai ? openaiVoices : voices).map((v) => (
+                    {useSound ? (
+                      <>
+                        <option value="auto">自动匹配</option>
+                        <option value="female">女声</option>
+                        <option value="male">男声</option>
+                      </>
+                    ) : (kind === 'edge' ? edge : useOpenai ? openaiVoices : voices).map((v) => (
                       <option key={v}>{v}</option>
                     ))}
                   </select>
@@ -652,7 +693,7 @@ export function StudioCreative(
           )}
           {kind === 'music' && (
             <>
-              <label>
+              {!useSound && <label>
                 形式
                 <select
                   value={instrumental ? 'pure' : 'song'}
@@ -661,8 +702,8 @@ export function StudioCreative(
                   <option value="pure">纯音乐</option>
                   <option value="song">带人声歌曲</option>
                 </select>
-              </label>
-              {!instrumental && (
+              </label>}
+              {!useSound && !instrumental && (
                 <label>
                   歌词（可选）
                   <textarea

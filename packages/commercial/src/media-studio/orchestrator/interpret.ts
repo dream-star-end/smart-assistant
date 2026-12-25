@@ -1,5 +1,6 @@
 import {
   googleJob,
+  isSoundJob,
   type CreativeInputs,
   type CreativePlan,
   creativePlan,
@@ -212,8 +213,12 @@ function fitInterpretPrompt(ctx: InterpretContext, withImage: boolean, depth: nu
           '任务格式（严格 JSON）：{kind:"voice",prompt:"朗读原文",voice:"Kore",style:"语气"}；{kind:"dialogue",prompt:"A: 第一段\\nB: 下一段",voice:"Kore",voice2:"Puck"}（音色可选 Kore/Puck/Charon/Aoede/Fenrir/Leda/Orus/Zephyr/Erinome）。',
         ctx.creative.openaiReady &&
           '用户指定 OpenAI 配音时提议 {kind:"voice",channel:"openai",voice:"coral",prompt:"朗读原文",style:"语气"}，音色 alloy/coral/nova/onyx/sage/marin/cedar，按 API 计费。不要把指定的渠道替换成其他渠道。',
+        ctx.creative.sound &&
+          '仅用户指定 Sound 时才用本人订阅：{kind:"sfx",channel:"sound",prompt:"音效",seconds:5}、{kind:"ambient",channel:"sound",sound:"rain",seconds:5}（1–15 秒）、{kind:"music",channel:"sound",prompt:"原创器乐",instrumental:true,seconds:20}（1–60 秒，不用歌词）。',
+        ctx.creative.sound?.voice &&
+          'Sound 合成旁白 {kind:"voice",channel:"sound",voice:"auto",prompt:"原文"}，音色 auto/female/male，最多600字、60秒，长文分段。',
         ctx.creative.subscriptionMusic &&
-          '配乐、歌曲只走 Flow Music 订阅，不切换付费 API。音乐任务不要提供 channel 字段。',
+          '未指定 Sound 时，配乐、歌曲只走 Flow Music 订阅，不切换付费 API。音乐任务不要提供 channel 字段。',
         (ctx.creative.subscriptionMusic ??
           (ctx.creative.apiMusicReady ?? ctx.creative.audioReady) !== false) &&
           '{kind:"music",prompt:"风格及场景",instrumental:true}（歌曲为 false，可带 lyrics、bpm）。',
@@ -329,6 +334,10 @@ export function parseInterpretation(answer: string, ctx: InterpretContext): Inte
     for (const j of (args.data as CreativePlan).jobs) {
       if (j.shotId && !shotIds.has(j.shotId)) return none('所选镜头不在范围内')
       if (!j.shotId && ctx.shotId && shotIds.has(ctx.shotId)) j.shotId = ctx.shotId
+      if (isSoundJob(j)) {
+        if (!sources.sound || (j.kind === 'voice' && !sources.sound.voice)) return none('Sound 暂不可用')
+        continue
+      }
       if (
         (sources.audioOnly &&
           j.kind !== 'flow' &&
