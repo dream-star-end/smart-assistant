@@ -90,8 +90,8 @@ for payload in ('', 'f'*24+'\n', 'a'*24+'\n'+'b'*32+'\n'+'c'*32+'\nextra'):
     else: raise AssertionError('accepted truncated or extra fence')
 nonce, lane = 'a'*32, 'b'*32
 assert m.read_fence(StringIO('f'*24+'\n'+nonce+'\n'+lane+'\n')) == ['f'*24, nonce, lane]
-source = 'e'*40
-def exercise(fail):
+original_source = '88944170f91a597829c5fe20492fb9f1f2de37e7'
+def exercise(fail, source=original_source):
     steps = []
     def artifact(*args):
         if fail == 'manifest': raise m.Blocked('wrong manifest')
@@ -105,7 +105,7 @@ def exercise(fail):
         if dry:
             steps.append('dry-run')
             if fail == 'dry': raise m.Blocked('dry refused')
-            return 'already-applied' if fail == 'already' else 'dry-run'
+            return 'already-applied' if fail in ('already', 'wrong-count') else 'dry-run'
         steps.append('apply')
         if fail == 'ambiguous': raise m.Blocked('apply uncertain')
         return 'applied'
@@ -118,7 +118,11 @@ def exercise(fail):
         if fail == 'lost' and 'backup' in steps:
             raise subprocess.CalledProcessError(86, [])
         return subprocess.CompletedProcess([], 0)
-    with patch.multiple(m, validate_artifact=artifact, check_database=db, run_cli=cli,
+    def inventory(statement):
+        assert statement == 'SELECT count(*) FROM public.schema_migrations'
+        steps.append('inventory')
+        return '394' if fail == 'wrong-count' else '395'
+    with patch.multiple(m, validate_artifact=artifact, check_database=db, run_cli=cli, sql_read=inventory,
                         backup=backup, verify_guard=guard, read_json=state), patch.object(m.subprocess,'run',owner):
         try: m.execute(Path('.'), source, 'old', 'A', '212', 'd'*24, nonce, lane)
         except m.Blocked: assert fail not in ('ok','already')
@@ -133,6 +137,11 @@ assert exercise('ambiguous') == ['dry-run','backup','apply']
 for case in ('ok','verify'):
     assert exercise(case) == ['dry-run','backup','apply','guard']
 assert exercise('already') == ['dry-run','guard']
+# A later deployment cannot take the backup/apply branch, even if the
+# migration disappeared between controller preflight and the held lease.
+assert exercise('missing', 'e'*40) == ['dry-run']
+assert exercise('wrong-count', 'e'*40) == ['dry-run','inventory']
+assert exercise('already', 'e'*40) == ['dry-run','inventory','guard']
 print('PASS: owner validation, backup errors, lease loss, apply ambiguity and idempotency')
 PY
 if [[ "${1:-}" == --pg16 ]]; then
