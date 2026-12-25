@@ -260,13 +260,19 @@ describe('media studio store (0324)', () => {
     await assert.rejects(store.updateProject(a, p.id, running.rev, { brief: 'late' }), {
       code: 'STUDIO_NOT_DRAFT',
     })
-    await assert.rejects(store.updateProject(a, p.id, running.rev, { budgetCredits: 700 }), {
-      code: 'STUDIO_BUDGET_BELOW_SPENT',
+    // OCV5-1601: budgetCredits has no upper ceiling and is not rejected when below spent+reserved;
+    // only non-negative safe integers are validated.
+    await assert.rejects(store.updateProject(a, p.id, running.rev, { budgetCredits: -1 }), {
+      status: 400,
     })
-    assert.equal(
-      (await store.updateProject(a, p.id, running.rev, { budgetCredits: 800 })).budgetCredits,
-      '800',
+    await assert.rejects(
+      store.updateProject(a, p.id, running.rev, { budgetCredits: Number.MAX_SAFE_INTEGER + 1 }),
+      { status: 400 },
     )
+    const belowSpent = await store.updateProject(a, p.id, running.rev, { budgetCredits: 700 })
+    assert.equal(belowSpent.budgetCredits, '700')
+    const uncapped = await store.updateProject(a, p.id, belowSpent.rev, { budgetCredits: 500_000 })
+    assert.equal(uncapped.budgetCredits, '500000')
 
     const queued = await enqueueStudioTask(getPool(), {
       projectId: p.id,
@@ -293,6 +299,7 @@ describe('media studio store (0324)', () => {
       events.rows.map((e) => e.type),
       [
         'project.created',
+        'project.updated',
         'project.updated',
         'project.updated',
         'project.paused',

@@ -553,7 +553,7 @@ describe('StudioFlowLibrary', () => {
     await act(async () => {
       rejectFirst(new StudioApiError(409, 'STUDIO_BUDGET_EXCEEDED', 'budget exceeded'))
     })
-    expect(await screen.findByRole('alert')).toHaveTextContent(/项目预算不足/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/积分不足/)
     expect(props.onRefresh).not.toHaveBeenCalled()
     expect(props.onApplied).not.toHaveBeenCalled()
 

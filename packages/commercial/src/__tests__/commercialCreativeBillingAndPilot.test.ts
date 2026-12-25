@@ -1180,7 +1180,8 @@ describe('OCV5-1564 Track 2: Commercial Creative decoupling, fixed-credit billin
     assert.equal(db.projects.get(projectId)!.reservedCredits, 0n)
     assert.equal(db.users.get(uid)!.credits, 25n)
 
-    // 11. Project budget_credits cap -> 409 STUDIO_BUDGET_EXCEEDED without leaking reservation
+    // 11. OCV5-1601: low project budget_credits does not block creative enqueue/settlement
+    //     when real user wallet has sufficient balance, while spent/reserved counters stay accurate.
     const tightProjectId = randomUUID()
     db.projects.set(tightProjectId, {
       id: tightProjectId,
@@ -1191,16 +1192,18 @@ describe('OCV5-1564 Track 2: Commercial Creative decoupling, fixed-credit billin
       reservedCredits: 0n,
       settings: {},
     })
-    await assert.rejects(
-      queueCreative(db.client, advanceDeps, uid, tightProjectId, {
-        requestId: randomUUID(),
-        confirmed: true,
-        sharedAudio: true,
-        job: { kind: 'voice', voice: 'Kore', prompt: '超项目预算' },
-      }),
-      (err: unknown) => err instanceof HttpError && err.status === 409 && err.code === 'STUDIO_BUDGET_EXCEEDED',
-    )
+    await queueCreative(db.client, advanceDeps, uid, tightProjectId, {
+      requestId: randomUUID(),
+      confirmed: true,
+      sharedAudio: true,
+      job: { kind: 'voice', voice: 'Kore', prompt: '不受项目预算上限拦截' },
+    })
+    const tightTaskId = [...db.tasks.keys()].at(-1)!
+    assert.equal(db.projects.get(tightProjectId)!.reservedCredits, 10n)
+    await runCreative(execDeps, db.leaseTask(tightTaskId), new AbortController().signal)
+    assert.equal(db.projects.get(tightProjectId)!.spentCredits, 10n)
     assert.equal(db.projects.get(tightProjectId)!.reservedCredits, 0n)
+    assert.equal(db.users.get(uid)!.credits, 15n)
 
     // 12. Org-wallet concurrent reservation guard across members (and personal credits remain usable)
     const orgMemberA = '9101'

@@ -193,7 +193,7 @@ function DesignDialog(props: {
         </label>
         <div className="st-cap">
           由 MiniMax 生成。每个新音色 {VOICE_PRICE_CREDITS}{' '}
-          积分，加上试听句子按字计费；从项目预算里扣。
+          积分，加上试听句子按字计费，按实际生成结算。
         </div>
         <button type="submit" className="st-btn st-btn-primary" disabled={!ok || busy}>
           <Wand2 />
@@ -297,7 +297,7 @@ function CloneDialog(props: {
         </label>
         <div className="st-cap">
           由 MiniMax 快速复刻。每个新音色 {VOICE_PRICE_CREDITS}{' '}
-          积分，加上试听句子按字计费；从项目预算里扣。
+          积分，加上试听句子按字计费，按实际生成结算。
         </div>
         <button type="submit" className="st-btn st-btn-primary" disabled={!ok || busy}>
           <Upload />

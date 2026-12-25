@@ -156,12 +156,8 @@ export function makeOrchestratorApi(
         const r = await c.query<{
           status: string
           reason: string | null
-          est: string | null
-          budget: string
-          spent: string
         }>(
-          `SELECT status, settings->>'awaitingReason' AS reason, settings->>'estimateCredits' AS est,
-                  budget_credits::text AS budget, spent_credits::text AS spent
+          `SELECT status, settings->>'awaitingReason' AS reason
              FROM studio_projects WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL FOR UPDATE`,
           [projectId, userId],
         )
@@ -178,17 +174,6 @@ export function makeOrchestratorApi(
             p.reason !== 'provider_failure')
         ) {
           throw new HttpError(409, 'STUDIO_BAD_TRANSITION', 'nothing to approve')
-        }
-        if (
-          p.reason === 'budget' &&
-          p.est !== null &&
-          BigInt(p.est) > BigInt(p.budget) - BigInt(p.spent)
-        ) {
-          throw new HttpError(
-            409,
-            'STUDIO_BUDGET_TOO_LOW',
-            'raise the budget to cover the estimate first',
-          )
         }
         if (p.reason === 'provider_failure') {
           // A stale tab cannot resume a pooled step into an offline provider or
@@ -318,12 +303,6 @@ export function makeOrchestratorApi(
           { ownerKind: 'bible', ownerId: id, op: req.op, exclude: [] },
           req,
         )
-        if (outcome === 'budget')
-          throw new HttpError(
-            409,
-            'STUDIO_BUDGET_TOO_LOW',
-            'not enough budget left for a new voice (990 credits)',
-          )
         if (outcome === 'no_provider')
           throw new HttpError(409, 'STUDIO_VOICE_UNAVAILABLE', 'no voice provider is configured')
         await appendStudioEvent(c, projectId, 'voice.requested', {
@@ -480,8 +459,6 @@ export function makeOrchestratorApi(
         )
         if (outcome === 'no_provider')
           throw new HttpError(409, 'STUDIO_MUSIC_UNAVAILABLE', 'this music source is not available')
-        if (outcome === 'budget')
-          throw new HttpError(409, 'STUDIO_BUDGET_TOO_LOW', 'the project is over its budget')
         // A finished film goes back to the director, who re-composes it with the new music (free).
         await c.query(
           `UPDATE studio_projects SET status = 'running', settings = settings - 'awaitingReason', rev = rev + 1, updated_at = NOW()
@@ -650,11 +627,7 @@ export function makeOrchestratorApi(
           throw new HttpError(503, 'DIRECTOR_UNPRICED', '导演模型暂时没法估价，稍后再试。')
         }
         if (held === 'budget') {
-          throw new HttpError(
-            409,
-            'STUDIO_BUDGET_EXCEEDED',
-            '预算不够让导演处理这条指令，请先调高预算。',
-          )
+          throw notFound()
         }
         const annotationId = randomUUID()
         await c.query(

@@ -15,7 +15,7 @@ import {
 import { type KeyboardEvent, useState } from 'react'
 
 import { studioApi, studioErrorText } from '../../lib/studio/api'
-import { budgetPercent, formatCredits } from '../../lib/studio/format'
+import { formatCredits } from '../../lib/studio/format'
 import { type ShotCardModel, eventText, eventTone } from '../../lib/studio/model'
 import { studioPause } from '../../lib/studio/pause'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
@@ -106,7 +106,6 @@ export function AgentPanel(props: {
       props.onReload?.()
     }
   }
-  const pct = budgetPercent(project.spentCredits, project.reservedCredits, project.budgetCredits)
   return (
     <aside className="st-panel st-agent-panel" aria-label="导演 agent">
       <div className="st-row st-agent-head">
@@ -244,14 +243,12 @@ export function AgentPanel(props: {
       </div>
       <div className="st-agent-foot">
         <div className="st-row st-cap" style={{ gap: 8 }}>
-          <span>本项目已用</span>
-          <b className="tnum" style={{ color: 'var(--fg)' }}>
-            {formatCredits(project.spentCredits)}
-          </b>
-          <span className="st-agent-bar">
-            <i style={{ width: `${pct}%` }} />
-          </span>
-          <span className="tnum">预算 {formatCredits(project.budgetCredits)}</span>
+          <span>已用 {formatCredits(project.spentCredits)} 积分</span>
+          {Number(project.reservedCredits) > 0 ? (
+            <span className="tnum">预留 {formatCredits(project.reservedCredits)} 积分</span>
+          ) : null}
+          <span style={{ flex: 1 }} />
+          <span>按实际生成结算</span>
         </div>
         {sendError ? (
           <div role="alert" className="st-cap" style={{ color: 'var(--danger)' }}>

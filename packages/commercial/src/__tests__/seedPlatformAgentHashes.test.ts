@@ -34,7 +34,7 @@ import {
 import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
-  'studio-director@1.0.2': 'ab91560b392e100727f888a83633c11e727d853d9f7dc1aa8350545bca08b831',
+  'studio-director@1.0.3': 'ee2c394050f32ade296e9ba7a7bf861385a095472e2ae0320d2ef591ab9da905',
   'office-assistant@1.0.4': 'e27a8fd46b28cb6d4c368ab3340d86dc1384f8a668fa6392f17ef2a19a0759a6',
   'coding-assistant@1.0.7': '3e2a9f0f7a2ce83437f259c3ce2cc60960d2ff35cb19a4f7baa4d6fe9a196c77',
   'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',
@@ -194,10 +194,10 @@ test('platform-admin-ops@1.0.0 is role-isolated from general presets and passes 
   assert.deepEqual(scan.flags, [], 'platform-admin-ops must produce zero scanner risk flags')
 })
 
-test('OCV5-1597: studio-director@1.0.2 stays compact (<= 750 chars), covers core workflow guardrails, and passes static scanner with zero risk flags', () => {
+test('OCV5-1601: studio-director@1.0.3 stays compact (<= 750 chars), enforces quality-first no-budget workflow guardrails, and passes static scanner with zero risk flags', () => {
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'studio-director')
   assert.ok(def, 'missing studio-director in PLATFORM_SEED_AGENT_DEFS')
-  assert.equal(def.body.version, '1.0.2')
+  assert.equal(def.body.version, '1.0.3')
 
   const validated = validateAgentManifest(def.body, {
     vettedToolsets: VETTED_AGENT_TOOLSETS,
@@ -216,9 +216,16 @@ test('OCV5-1597: studio-director@1.0.2 stays compact (<= 750 chars), covers core
     'compare_select',
     'dirty',
     'export',
+    '不设积分消耗与预算限制',
+    '按效果选最优模型',
   ]) {
     assert.ok(validated.manifest.persona.includes(token), `studio-director persona missing ${token}`)
   }
+  assert.doesNotMatch(
+    validated.manifest.persona,
+    /先估预算|估积分|预算\/素材|0\s*积分|暗换付费接口/,
+    'studio-director persona must not impose abolished credit/budget restrictions',
+  )
 
   const scan = scanSkillArtifact({
     name: validated.manifest.name,

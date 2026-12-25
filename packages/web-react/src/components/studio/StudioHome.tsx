@@ -469,7 +469,7 @@ export function StudioHome(props: {
             style={{ marginTop: 12, gap: 6 }}
           >
             <Coins size={13} />
-            按实际生成扣积分；导演写好分镜后先算出预估，超出预算会暂停问你
+            按实际生成扣积分，不设项目预算上限
           </div>
         </div>
         <div className="st-home-collage" aria-hidden="true">
@@ -628,10 +628,7 @@ function ProjectCard({
   const active = ACTIVE_STATUSES.has(p.status)
   const coverSha = projectCoverSha(p)
   const coverUrl = useBlobUrl(auth, coverSha)
-  const pct =
-    Number(p.budgetCredits) > 0
-      ? Math.min(100, (Number(p.spentCredits) / Number(p.budgetCredits)) * 100)
-      : 0
+  const stageWidth = p.status === 'composing' ? 85 : p.status === 'running' ? 55 : 22
   return (
     <button
       type="button"
@@ -674,7 +671,7 @@ function ProjectCard({
           <>
             <div className="st-gen" />
             <div className="st-genbar">
-              <i style={{ width: `${Math.max(4, pct)}%` }} />
+              <i style={{ width: `${stageWidth}%` }} />
             </div>
           </>
         ) : null}
@@ -693,7 +690,7 @@ function ProjectCard({
         </div>
         <div className="st-cap st-row" style={{ marginTop: 4, gap: 6 }}>
           <span>
-            {p.aspect} · {p.targetSec} 秒 · {formatCredits(p.spentCredits)} 积分
+            {p.aspect} · {p.targetSec} 秒 · 已用 {formatCredits(p.spentCredits)} 积分
           </span>
           <span style={{ flex: 1 }} />
           <span>{formatAgo(p.updatedAt)}</span>

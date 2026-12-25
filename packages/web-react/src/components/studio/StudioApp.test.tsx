@@ -248,8 +248,9 @@ describe('StudioApp (OCV5-593)', () => {
     expect(finish).toHaveTextContent('基础剪辑')
     fireEvent.click(finish)
     expect(finish).toHaveTextContent('自动精剪')
-    // 全自动 runs plan → generation without a stop; the estimate comes with the storyboard.
-    expect(screen.getByText(/导演写好分镜后先算出预估，超出预算会暂停问你/)).toBeInTheDocument()
+    // 全自动 runs plan → generation without a budget cap stop.
+    expect(screen.getByText(/按实际生成扣积分，不设项目预算上限/)).toBeInTheDocument()
+    expect(screen.queryByText(/超出预算/)).not.toBeInTheDocument()
     expect(screen.queryByText(/开拍前会先给出预估/)).not.toBeInTheDocument()
 
     fireEvent.change(screen.getByLabelText('影片需求'), {
@@ -477,13 +478,20 @@ describe('StudioApp (OCV5-593)', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  test('automatic step following retains an unsaved budget when planning finishes', async () => {
-    let view = progressingView('brief')
+  test('automatic step following retains an unsaved brief draft when planning finishes and renders no budget cap input', async () => {
+    let view: StudioProjectView = {
+      ...progressingView('brief'),
+      project: project({ status: 'draft', spentCredits: '125' }),
+    }
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
     routes[`GET /api/studio/projects/${ID}`] = () => ({ status: 200, body: view })
     mount(`/studio/p/${ID}/brief`)
-    fireEvent.change(await screen.findByLabelText('调整上限'), {
-      target: { value: '4300' },
+    expect(await screen.findByText('积分用量')).toBeInTheDocument()
+    expect(screen.getByText('125')).toBeInTheDocument()
+    expect(screen.queryByLabelText('调整上限')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTitle('点击修改需求'))
+    fireEvent.change(screen.getByLabelText('影片需求'), {
+      target: { value: '拍一条 45 秒的极光冰原纪录片' },
     })
 
     view = progressingView('board')
@@ -492,7 +500,7 @@ describe('StudioApp (OCV5-593)', () => {
       expect(screen.getByTestId('studio-workspace')).toHaveAttribute('data-stage', 'board'),
     )
     expect(location.pathname).toBe(`/studio/p/${ID}/brief`)
-    expect(screen.getByLabelText('调整上限')).toHaveValue('4300')
+    expect(screen.getByLabelText('影片需求')).toHaveValue('拍一条 45 秒的极光冰原纪录片')
     expect(calls.every((c) => c.method === 'GET')).toBe(true)
   })
 
@@ -569,7 +577,7 @@ describe('StudioApp (OCV5-593)', () => {
     routes['GET /api/studio/providers'] = () => ({ status: 200, body: PROVIDERS })
     routes[`GET /api/studio/projects/${ID}`] = () => ({ status: 200, body: view })
     mount(`/studio/p/${ID}/brief`)
-    await screen.findByLabelText('调整上限')
+    await screen.findByText('积分用量')
     history.pushState(null, '', `/studio/p/${ID}`)
     fireEvent(window, new PopStateEvent('popstate'))
     expect(screen.getByRole('heading', { name: '镜头' })).toBeInTheDocument()
@@ -617,9 +625,11 @@ describe('StudioApp (OCV5-593)', () => {
       settings: { estimateCredits: '2400', awaitingReason: 'budget' },
     }
     mount(`/studio/p/${ID}/brief`)
+    expect(await screen.findByRole('button', { name: /确认方案，继续生成/ })).toBeEnabled()
     expect(
-      await screen.findByText('预估 2,400 积分，超过了当前预算，调高预算后再继续。'),
+      screen.getByText('分镜已写好，预估 2,400 积分；确认后导演助手开始生成镜头。'),
     ).toBeInTheDocument()
+    expect(screen.queryByText(/超过了当前预算|调高预算/)).not.toBeInTheDocument()
   })
 
   test('brief page: provider suspension can continue even before a take succeeds', async () => {

@@ -594,11 +594,6 @@ function renderWorkspace(
 
   const templatesLine = BUILTIN_WORKFLOW_TEMPLATES.map((t) => `${t.id}(${t.name})`).join('、')
 
-  const remaining =
-    BigInt(project.budget_credits || '0') -
-    BigInt(project.spent_credits || '0') -
-    BigInt(project.reserved_credits || '0')
-
   const rawBrief = project.brief ? sanitizeInlineDataString(project.brief) : ''
   const briefLine = rawBrief
     ? options.maxBriefChars && rawBrief.length > options.maxBriefChars
@@ -612,7 +607,7 @@ function renderWorkspace(
       : ''
 
   return [
-    `项目：「${project.title || '未命名项目'}」 | 画幅=${project.aspect} | 预算=${project.budget_credits}（已用 ${project.spent_credits}，冻结 ${project.reserved_credits}，剩余 ${remaining.toString()}）`,
+    `项目：「${project.title || '未命名项目'}」 | 画幅=${project.aspect} | 已用 ${project.spent_credits} 积分（无项目预算上限）`,
     project.autonomy === 'max' ? '全自动模式：仅按用户要求启动生成。' : '开拍前确认模式：允许调整画布，但禁止直接启动生成、删除或覆盖原画布。由用户点击确认运行。',
     briefLine,
     `内置模板：${templatesLine}`,

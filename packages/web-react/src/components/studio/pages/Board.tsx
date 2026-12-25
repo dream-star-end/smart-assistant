@@ -63,10 +63,7 @@ export function BoardPage(props: {
                   ? '正在生成镜头'
                   : '导演助手'}
             </span>
-            <span className="st-cap tnum">
-              {formatCredits(view.project.spentCredits)} /{' '}
-              {formatCredits(view.project.budgetCredits)}
-            </span>
+            <span className="st-cap tnum">已用 {formatCredits(view.project.spentCredits)} 积分</span>
           </div>
           <StudioContinue
             auth={auth}

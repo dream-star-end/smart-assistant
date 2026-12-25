@@ -4,13 +4,17 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
+import type { Pool } from 'pg'
 
+import type { CommercialConfig } from '../../config.js'
+import { createFlowFromConfig } from '../assemble.js'
 import type { FlowBilling, FlowSettleInput, FlowSettleResult } from '../billing.js'
 import { makeFlowBridgeHttpHandler } from '../bridgeHttp.js'
 import { FlowBridgeHub } from '../hub.js'
 import { FlowServicePool, POOL_VERSION } from '../servicePool.js'
 import {
   FLOW_BRIDGE_API,
+  FLOW_DEFAULT_MAX_VIDEO_FLOW_CREDITS,
   FlowError,
   computeSettledPlatformCredits,
   estimateFlowJobQuote,
@@ -126,11 +130,12 @@ function makeMemoryStore(validToken: string): FlowStore & { jobs: Map<string, Fl
 function makeFakeBilling(
   store: FlowStore & { jobs: Map<string, FlowJobRecord> },
   initialBalances: Record<string, bigint>,
+  maxVideoFlowCredits?: number,
 ): FlowBilling & { balances: Map<string, bigint>; settledCalls: FlowSettleInput[] } {
   const pricing = resolveFlowPricingConfig({
     multiplier: 10,
     imagePriceCredits: 10,
-    maxVideoFlowCredits: 60,
+    ...(maxVideoFlowCredits !== undefined ? { maxVideoFlowCredits } : {}),
   })
   const balances = new Map<string, bigint>(Object.entries(initialBalances))
   const settledCalls: FlowSettleInput[] = []
@@ -194,6 +199,11 @@ function makeFakeBilling(
 describe('Flow protocol pricing & validation (OCV5-1206)', () => {
   it('computes 1 Flow credit = 10 platform credits for videos and fixed 10 credits for images', () => {
     const pricing = resolveFlowPricingConfig()
+    assert.equal(FLOW_DEFAULT_MAX_VIDEO_FLOW_CREDITS, 0)
+    assert.equal(pricing.maxVideoFlowCredits, 0)
+    assert.equal(resolveFlowPricingConfig({ maxVideoFlowCredits: 0 }).maxVideoFlowCredits, 0)
+    assert.equal(resolveFlowPricingConfig({ maxVideoFlowCredits: -5 }).maxVideoFlowCredits, 0)
+    assert.equal(resolveFlowPricingConfig({ maxVideoFlowCredits: 60 }).maxVideoFlowCredits, 60)
     assert.deepEqual(estimateFlowJobQuote({ kind: 'image', model: 'nano3' }, pricing), {
       estimatedFlowCredits: 0,
       estimatedPlatformCredits: 10n,
@@ -635,5 +645,158 @@ describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
     assert.equal(failView?.cost_credits, null)
     assert.equal(billing.balances.get('100'), 380n)
     assert.equal(billing.settledCalls.length, 1)
+  })
+
+  it('defaults video credit cap and hourly/daily quotas to 0 (unlimited) while preserving balance and inflight guards', async () => {
+    const assembleDir = await mkdtemp(join(tmpdir(), 'flow-assemble-default-'))
+    dirs.push(assembleDir)
+    const fakePool = {
+      query: async () => ({ rows: [], rowCount: 0 }),
+    } as unknown as Pool
+    const assembled = await createFlowFromConfig(
+      {
+        OC_FLOW_BRIDGE_ENABLED: true,
+        OC_FLOW_STATE_ROOT: assembleDir,
+      } as CommercialConfig,
+      fakePool,
+    )
+    assert.ok(assembled.hub)
+    hubs.push(assembled.hub)
+    assert.equal(assembled.hub.pricingSummary().max_video_flow_credits, 0)
+    assert.deepEqual((assembled.hub as unknown as { quotas: unknown }).quotas, {
+      imagePerHour: 0,
+      imagePerDay: 0,
+      videoPerHour: 0,
+      videoPerDay: 0,
+    })
+
+    const dir = await mkdtemp(join(tmpdir(), 'flow-unlimited-'))
+    dirs.push(dir)
+    const store = makeMemoryStore('fbr_unlimited_token_0123456789abcdef')
+    let countRecentCalls = 0
+    store.countRecent = async () => {
+      countRecentCalls++
+      return { hour: 500, day: 5_000 }
+    }
+    const baseBilling = makeFakeBilling(store, { rich: 5_000n, poor: 800n })
+    assert.equal(baseBilling.pricing.maxVideoFlowCredits, 0)
+    // Simulate a high-credit video quote (90 Flow credits = 900 platform credits, above legacy 60/600 cap).
+    const billing: FlowBilling = {
+      ...baseBilling,
+      quote(input) {
+        if (input.kind === 'video') {
+          return { estimatedFlowCredits: 90, estimatedPlatformCredits: 900n }
+        }
+        return baseBilling.quote(input)
+      },
+    }
+    const hub = new FlowBridgeHub({
+      store,
+      billing,
+      stateRoot: dir,
+      allowedUids: 'all',
+      concurrency: 2,
+      queueMax: 10,
+      queueWaitMs: 60_000,
+      userInflightMax: 2,
+      quotas: { imagePerHour: 0, imagePerDay: 0, videoPerHour: 0, videoPerDay: 0 },
+      orphanGraceMs: 0,
+    })
+    await hub.start()
+    hubs.push(hub)
+    const session = await hub.hello({
+      credentialId: 'cred-unlimited',
+      bridgeVersion: '0.1.0',
+      hostnameHash: null,
+      maxConcurrency: 2,
+    })
+
+    const highVideo = parseFlowSubmission({
+      kind: 'video',
+      model: 'omni-1.2-flash',
+      duration_sec: 15,
+      aspect: '16:9',
+      prompt: 'long high-credit shot',
+    })
+    // Real wallet balance check is still enforced.
+    await assert.rejects(
+      () => hub.submit('poor', null, highVideo),
+      (err: unknown) => err instanceof FlowError && err.code === 'FLOW_INSUFFICIENT_CREDITS',
+    )
+
+    // Rich account submits high-credit video + image despite high historical counts; neither cap nor quota blocks.
+    const videoJobId = await hub.submit('rich', null, highVideo)
+    const imgJobId = await hub.submit('rich', null, gen('image'))
+    assert.equal(countRecentCalls, 0)
+
+    // Physical per-user inflight protection still holds (2 in-flight -> 3rd gets FLOW_BUSY).
+    await assert.rejects(
+      () => hub.submit('rich', null, gen('image')),
+      (err: unknown) => err instanceof FlowError && err.code === 'FLOW_BUSY',
+    )
+
+    const wireVideo = await hub.poll(session.session_id, 0)
+    assert.equal(wireVideo?.job_id, videoJobId)
+    assert.equal(wireVideo?.max_flow_credits, 90)
+    const wireImg = await hub.poll(session.session_id, 0)
+    assert.equal(wireImg?.job_id, imgJobId)
+    assert.equal(wireImg?.max_flow_credits, 0)
+  })
+
+  it('still enforces explicit positive maxVideoFlowCredits and hourly/daily quotas when configured', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'flow-explicit-caps-'))
+    dirs.push(dir)
+    const store = makeMemoryStore('fbr_capped_token_0123456789abcdef')
+    const billing = makeFakeBilling(store, { u1: 5_000n, u2: 5_000n }, 12)
+    const hub = new FlowBridgeHub({
+      store,
+      billing,
+      stateRoot: dir,
+      allowedUids: 'all',
+      concurrency: 2,
+      queueMax: 10,
+      queueWaitMs: 60_000,
+      userInflightMax: 5,
+      quotas: { imagePerHour: 1, imagePerDay: 0, videoPerHour: 0, videoPerDay: 1 },
+      orphanGraceMs: 0,
+    })
+    await hub.start()
+    hubs.push(hub)
+    const session = await hub.hello({
+      credentialId: 'cred-capped',
+      bridgeVersion: '0.1.0',
+      hostnameHash: null,
+      maxConcurrency: 2,
+    })
+
+    // 5s omni-1.2-flash estimates 15 Flow credits > explicit cap 12 -> FLOW_QUOTE_EXCEEDS_CAP
+    await assert.rejects(
+      () => hub.submit('u1', null, gen('video')),
+      (err: unknown) => err instanceof FlowError && err.code === 'FLOW_QUOTE_EXCEEDS_CAP',
+    )
+
+    // veo-lite estimates 10 Flow credits <= 12 -> admitted; daily video quota = 1 blocks 2nd video
+    const veoSpec = parseFlowSubmission({
+      kind: 'video',
+      model: 'veo-lite',
+      duration_sec: 6,
+      aspect: '16:9',
+      prompt: 'short veo clip',
+    })
+    const vid1 = await hub.submit('u1', null, veoSpec)
+    const wireVid = await hub.poll(session.session_id, 0)
+    assert.equal(wireVid?.job_id, vid1)
+    assert.equal(wireVid?.max_flow_credits, 10)
+    await assert.rejects(
+      () => hub.submit('u1', null, veoSpec),
+      (err: unknown) => err instanceof FlowError && err.code === 'FLOW_QUOTA_DAILY',
+    )
+
+    // Hourly image quota = 1 blocks 2nd image
+    await hub.submit('u2', null, gen('image'))
+    await assert.rejects(
+      () => hub.submit('u2', null, gen('image')),
+      (err: unknown) => err instanceof FlowError && err.code === 'FLOW_QUOTA_HOURLY',
+    )
   })
 })

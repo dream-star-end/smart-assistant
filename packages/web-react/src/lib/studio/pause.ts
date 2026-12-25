@@ -29,13 +29,8 @@ export function studioPause(project: StudioProject, events: StudioEvent[]): Stud
   if (providerWait) {
     return { action: 'approve', reason: text || '制作已暂停，已有结果会保留。' }
   }
-  const budget = project.settings?.pausedReason === 'budget'
   return {
     action: 'resume',
-    reason:
-      text ||
-      (budget
-        ? '预算不够下一步了，已暂停。调高预算后点继续。'
-        : '已暂停。点继续后从刚才的步骤接着做。'),
+    reason: text || '已暂停。点继续后从刚才的步骤接着做。',
   }
 }

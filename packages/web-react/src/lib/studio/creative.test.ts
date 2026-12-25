@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { type CreativeAsset, creativeSrt, isCreative } from './creative'
+import { type CreativeAsset, creativeSrt, feeFor, isCreative } from './creative'
 import { timeline } from './model'
 import type { StudioProjectView } from './types'
 function fixture() {
@@ -48,5 +48,8 @@ describe('creative assets', () => {
     const { asset } = fixture()
     expect(creativeSrt(asset)).toBe('1\n00:00:00,250 --> 00:00:06,500\n雨停了')
     expect(isCreative({ ...asset, meta: { source: 'user_upload' } })).toBe(false)
+    expect(feeFor('voice', false, 'sound')).toBe(
+      'OpenAI Sound · 发送至 OpenAI，使用本人订阅额度，按实际生成结算',
+    )
   })
 })

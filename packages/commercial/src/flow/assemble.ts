@@ -61,10 +61,10 @@ export async function createFlowFromConfig(
     queueWaitMs: (cfg.OC_FLOW_QUEUE_WAIT_SEC ?? 600) * 1000,
     userInflightMax: cfg.OC_FLOW_USER_INFLIGHT_MAX ?? (servicePool ? 10 : 5),
     quotas: {
-      imagePerHour: cfg.OC_FLOW_IMAGE_PER_HOUR ?? 30,
-      imagePerDay: cfg.OC_FLOW_IMAGE_PER_DAY ?? 120,
-      videoPerHour: cfg.OC_FLOW_VIDEO_PER_HOUR ?? 15,
-      videoPerDay: cfg.OC_FLOW_VIDEO_PER_DAY ?? 60,
+      imagePerHour: cfg.OC_FLOW_IMAGE_PER_HOUR ?? 0,
+      imagePerDay: cfg.OC_FLOW_IMAGE_PER_DAY ?? 0,
+      videoPerHour: cfg.OC_FLOW_VIDEO_PER_HOUR ?? 0,
+      videoPerDay: cfg.OC_FLOW_VIDEO_PER_DAY ?? 0,
     },
     orphanGraceMs: (cfg.OC_FLOW_ORPHAN_GRACE_SEC ?? 300) * 1000,
   })

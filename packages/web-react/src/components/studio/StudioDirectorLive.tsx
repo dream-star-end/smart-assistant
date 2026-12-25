@@ -7,7 +7,7 @@ import { createStickToBottomController } from "../../lib/chat/stickToBottom";
 import { attachWheelFence, isScrollNavigationKey } from "../../lib/chat/wheelFence";
 import type { ChatMessage } from "../../lib/chat/model";
 import { ChatInteractionContext } from "../../lib/chat/tool/context";
-import { budgetPercent, formatCredits } from "../../lib/studio/format";
+import { formatCredits } from "../../lib/studio/format";
 import { type StudioIuiActions, StudioIuiContext } from "../../lib/studio/iuiContext";
 import type { ProvidersView, StudioProjectView } from "../../lib/studio/types";
 import {
@@ -144,7 +144,6 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
   const modelName =
     directorOption?.label ?? (modelId === DEFAULT_CODEX_ENGINE_MODEL ? "GPT-6.3 Astra · xhigh" : modelId);
 
-  const pct = budgetPercent(project.spentCredits, project.reservedCredits, project.budgetCredits);
   const closed = project.status === "canceled";
 
   const dispatchText = useCallback(async (rawText: string, fromComposer = false) => {
@@ -290,15 +289,13 @@ export function StudioDirectorLive(props: StudioDirectorLiveProps) {
       </div>
 
       <footer className="border-t border-border px-3 pt-2.5 pb-[max(12px,env(safe-area-inset-bottom,0px))] flex flex-col gap-2 shrink-0">
-        <div className="flex items-center gap-2 text-caption text-muted">
-          <span>已用 {formatCredits(project.spentCredits)}</span>
-          <span
-            className="flex-1 h-[5px] rounded-full bg-hover overflow-hidden"
-            title={`含预留 ${formatCredits(project.reservedCredits)} 积分`}
-          >
-            <span className="block h-full bg-accent rounded-full" style={{ width: `${pct}%` }} />
-          </span>
-          <span>预算 {formatCredits(project.budgetCredits)}</span>
+        <div className="flex items-center gap-2 text-caption text-muted tabular-nums">
+          <span>已用 {formatCredits(project.spentCredits)} 积分</span>
+          {Number(project.reservedCredits) > 0 && (
+            <span>预留 {formatCredits(project.reservedCredits)} 积分</span>
+          )}
+          <span className="flex-1" />
+          <span>按实际生成结算</span>
         </div>
 
         {props.preview && (

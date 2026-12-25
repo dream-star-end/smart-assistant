@@ -1,8 +1,8 @@
 # 媒体工坊音频、配音、配乐与音效选型与参数手册
 
-本手册基于媒体工坊权威实现与上游模型官方规范整理，供普通对话（`oc-studio` CLI）与工坊实时导演（DAG 节点编排）直接选型、核算配额与构造零报错参数。
+本手册基于媒体工坊权威实现与上游模型官方规范整理，供普通对话（`oc-studio` CLI）与工坊实时导演（DAG 节点编排）按听感效果最优原则直接选型与构造零报错参数（媒体工坊不设项目积分预算与共享池次数配额限制）。
 
-> **先探活铁律**：选型前先看 `oc-studio status --json`（或导演上下文的可用通道快照）。仅从 `ready` 通道中选用；指定通道离线、未开通或超配额时如实告知并询问用户，**严禁静默跨渠道偷换模型或自动降级**。
+> **先探活铁律**：选型前先看 `oc-studio status --json`（或导演上下文的可用通道快照）。仅从 `ready` 通道中按音质与表现力最优原则选用；指定通道离线或未开通时如实告知并询问用户，**严禁静默跨渠道偷换模型或自动降级**。
 
 ---
 
@@ -10,29 +10,26 @@
 
 ### 1.1 全通道横向对比
 
-| 通道 / 模型 ID | 路由标识 (`channel`) | 语言强项 | 情感与韵律控制 | 单次输入 / 时长边界 | 计费与配额边界 | 最佳场景 | 核心短板与禁区 |
-|---|---|---|---|---|---|---|---|
-| **MiniMax Speech Turbo**<br>`speech-2.8-turbo`（默认） | CLI: `--channel minimax`<br>DAG: `channel: "minimax"` + `provider: "minimax-speech"`, `model: "speech-2.8-turbo"` | **中文首选**、粤语、多语种（40+ 语种自然韵律极强） | 文本内联 `<#x#>` 精确停顿（0.01–99.99s）+ 2.8 专属语气词标签 `(laughs)`/`(sighs)`/`(breath)` 等；自动按语义匹配情绪 | 建议单段 ≤ 3,000 字（上游硬上限 10,000 字符） | **200 积分/万计费字符**（按字等比例向上取整，最低 1 积分；**1 汉字=2 字符，其余=1 字符**）；无 Google 共享池 24h 次数限制 | 批量分镜中文旁白、长视频口播初剪、高频试音迭代、定制/复刻音色朗读 | 无原生单节点双人交替；当前 DAG `gen_tts` 未透传 `speed`/`emotion` 字段，控节奏与语气靠标点、`<#x#>` 与内联标签 |
-| **MiniMax Speech HD**<br>`speech-2.8-hd` | DAG: `channel: "minimax"` + `provider: "minimax-speech"`, `model: "speech-2.8-hd"` | **中文旗舰精修**、粤语、多语种叙事 | 同 Turbo，且气口细节、情感起伏与复刻音色还原度显著更细腻 | 同 Turbo | **350 积分/万计费字符**（按字等比例向上取整，最低 1 积分；CJK 汉字计 2） | 商业广告定稿、品牌宣传片主声轨、高情感张力故事独白 | 单价较 Turbo 高 75%；CLI `oc-studio tts` 默认走 Turbo，切 HD 需通过 `workflow patch` 指定 `model` |
-| **Gemini TTS**<br>`gemini-3.8-flash-tts` | CLI: `--channel gemini`（CLI 默认）或 `oc-studio dialogue`<br>DAG: `channel: "gemini"` | **中英双语均衡**、自然对话感极强 | `style` 整段表演指导（≤120 字）+ 原生 `A:`/`B:` 双人同轨互动；支持 `<short pause>`/`<sigh>`/`<laugh>` 等表现标记 | 单人 `voice` ≤ **3,200 字**（>480 字自动按标点切段并以 0.15s 静音+响度对齐拼接）；双人 `dialogue` ≤ **2,000 字**（不切段） | 工坊 **10 积分/次**；受 `studio.google-audio` 共享池限流：**单用户 24h ≤ 10 单元、全局 24h ≤ 60 单元、并发排队 ≤ 6**（长文切分每段计 1 单元） | **双人播客/访谈对谈（唯一原生通道）**、强情绪表演台词、中英混排短片旁白 | 24h 共享池配额紧，超长稿切多段会快速耗尽配额；`text` 严格逐字朗读，勿把中文舞台指示混入正文 |
-| **OpenAI TTS**<br>`gpt-4o-mini-tts` | CLI: `--channel openai`<br>DAG: `channel: "openai"` | **英文首选**、科技词汇/API 缩写/中英混排自然 | `style`（映射 `instructions`，≤120 字）自然语言导演口音、情绪强度、语速节奏与耳语感 | 单次 ≤ **3,200 字**（>480 字自动按标点切段 + 0.15s 静音响度对齐拼接） | 工坊 **10 积分/次**；同属 `studio.google-audio` 共享池 24h 配额（单用户 10 / 全局 60，按分段数计） | 英文产品 Demo、出海广告、含大量英文专有名词的科技解说（官方推荐 `marin`/`cedar`） | 纯中文长篇叙事偶有轻微外语腔调；需 `creative.openaiReady: true` |
-| **OpenAI Sound**<br>（本人订阅专属） | CLI: `--channel sound`<br>DAG: `channel: "sound"` | 中英自然合成旁白 | `style` 语气描述（≤120 字）+ 可指定目标时长 `seconds`（1–60s） | **单段硬上限 ≤ 600 字**；时长 **1–60 秒**（缺省按字数自动估算） | 消耗本人 OpenAI 订阅额度 + 工坊记账 **10 积分/次** | **仅限个人版且用户明确点名 Sound** 时的定长短旁白 | 仅 `auto`/`female`/`male` 三档合成音色；禁传 `voiceId`/`speed`/克隆仿声；长旁白必须手动分段；未点名严禁主动选用 |
-| **Edge TTS**<br>（微软神经语音） | CLI: `--channel edge`<br>DAG: `channel: "edge"` | 基础中英文标准播报 | 无 `style` / `emotion` / `speed` 控制，纯标点断句 | 单次 ≤ **2,000 字** | 工坊 **10 积分/次**（不占 Google 共享池配额） | **仅用户明确指定 Edge** 且实例已开通 `edge` 时的朴素说明文朗读 | 仅固定 3 音色；表现力平直；未开通时不可选，失败绝不自动切付费通道 |
+| 通道 / 模型 ID | 路由标识 (`channel`) | 语言强项 | 情感与韵律控制 | 单次输入 / 时长边界 | 最佳场景 | 核心短板与禁区 |
+|---|---|---|---|---|---|---|
+| **MiniMax Speech HD**<br>`speech-2.8-hd`（高质量首选） | DAG: `channel: "minimax"` + `provider: "minimax-speech"`, `model: "speech-2.8-hd"` | **中文高质量交付首选**、粤语、多语种叙事 | 文本内联 `<#x#>` 精确停顿（0.01–99.99s）+ 2.8 专属语气词标签 `(laughs)`/`(sighs)`/`(breath)` 等；气口细节、情感起伏与复刻音色还原度最细腻 | 建议单段 ≤ 3,000 字（上游硬上限 10,000 字符） | **中文高质量配音交付首选**、商业广告成片、品牌宣传片主声轨、高情感张力独白、定制/复刻音色精修 | 无原生单节点双人交替；CLI `oc-studio tts` 快捷命令默认走 Turbo，高质成片推荐通过 DAG `workflow patch` 显式指定 `model: "speech-2.8-hd"` |
+| **MiniMax Speech Turbo**<br>`speech-2.8-turbo`（极速批产） | CLI: `--channel minimax`<br>DAG: `channel: "minimax"` + `provider: "minimax-speech"`, `model: "speech-2.8-turbo"` | 中文、粤语、多语种（40+ 语种自然韵律极强） | 同 HD，支持 `<#x#>` 停顿与 2.8 语气标签，自动按语义匹配情绪，合成响应极快 | 同 HD | 大批量分镜极速口播初剪、高频试音快速迭代 | 细腻气口略逊于 HD；无原生单节点双人交替；当前 DAG `gen_tts` 未透传 `speed`/`emotion` 字段，控节奏与语气靠标点、`<#x#>` 与内联标签 |
+| **Gemini TTS**<br>`gemini-3.8-flash-tts` | CLI: `--channel gemini`（CLI 默认）或 `oc-studio dialogue`<br>DAG: `channel: "gemini"` | **中英双语均衡**、自然对话感极强 | `style` 整段表演指导（≤120 字）+ 原生 `A:`/`B:` 双人同轨互动；支持 `<short pause>`/`<sigh>`/`<laugh>` 等表现标记 | 单人 `voice` ≤ **3,200 字**（>480 字自动按标点切段并以 0.15s 静音+响度对齐拼接）；双人 `dialogue` ≤ **2,000 字**（不切段） | **双人播客/访谈对谈（唯一原生通道）**、强情绪表演台词、中英混排短片旁白 | `text` 严格逐字朗读，勿把中文舞台指示混入正文（表演语气请写入 `style`） |
+| **OpenAI TTS**<br>`gpt-4o-mini-tts` | CLI: `--channel openai`<br>DAG: `channel: "openai"` | **英文首选**、科技词汇/API 缩写/中英混排自然 | `style`（映射 `instructions`，≤120 字）自然语言导演口音、情绪强度、语速节奏与耳语感 | 单次 ≤ **3,200 字**（>480 字自动按标点切段 + 0.15s 静音响度对齐拼接） | 英文产品 Demo、出海广告、含大量英文专有名词的双语科技解说（官方推荐 `marin`/`cedar`） | 纯中文长篇叙事偶有轻微外语腔调；需 `creative.openaiReady: true` |
+| **OpenAI Sound**<br>（本人订阅专属） | CLI: `--channel sound`<br>DAG: `channel: "sound"` | 中英自然合成旁白 | `style` 语气描述（≤120 字）+ 可指定目标时长 `seconds`（1–60s） | **单段硬上限 ≤ 600 字**；时长 **1–60 秒**（缺省按字数自动估算） | **仅限个人版且用户明确点名 Sound** 时的定长短旁白 | 仅 `auto`/`female`/`male` 三档合成音色；禁传 `voiceId`/`speed`/克隆仿声；长旁白必须手动分段；未点名严禁主动选用 |
+| **Edge TTS**<br>（微软神经语音） | CLI: `--channel edge`<br>DAG: `channel: "edge"` | 基础中英文标准播报 | 无 `style` / `emotion` / `speed` 控制，纯标点断句 | 单次 ≤ **2,000 字** | **仅用户明确指定 Edge** 且实例已开通 `edge` 时的朴素说明文朗读 | 仅固定 3 音色；表现力平直；未开通时不可选，失败如实告知，绝不自动静默切换其他通道 |
 
-### 1.2 MiniMax 计费细则、文本标记与定制音色（`voice-design` / `voice-clone`）
+### 1.2 MiniMax Speech 2.8 文本标记与定制音色（`voice-design` / `voice-clone`）
 
-1. **CJK 字符计费公式**：
-   - 按 Unicode 码位核算：**每个汉字（`\p{Script=Han}`）计 2 个字符**，英文字母、数字、标点、空格、换行及标签字符各计 **1 个字符**。
-   - 结算公式：`ceil(计费字符数 × 单价 / 10000)` 积分（Turbo 单价 `200`，HD 单价 `350`，单次最低 `1` 积分）。例：200 个纯汉字 + 30 个标点 = `430` 计费字符，Turbo 扣 `ceil(430 × 200 / 10000) = 9` 积分，HD 扣 `16` 积分。
-2. **Speech 2.8 文本内联控制规范**：
+1. **Speech 2.8 文本内联控制规范**：
    - **精确停顿 `<#x#>`**：`x` 为 `0.01`–`99.99` 秒（如 `真相只有一个。<#0.8#>现在揭晓。`）。**铁律**：只能放在两段有声词句之间，**严禁放在文本开头、结尾或连续两个停顿标记紧邻**。
-   - **2.8 专属语气词标签**：仅 `speech-2.8-turbo` / `speech-2.8-hd` 原生演绎以下英文括号标签（勿翻成中文括号）：`(laughs)`、`(chuckle)`、`(sighs)`、`(breath)`、`(gasps)`、`(clear-throat)`、`(coughs)`、`(pant)`、`(inhale)`、`(exhale)`、`(sniffs)`、`(groans)`、`(humming)`、`(emm)`、`(applause)`。商业/科普解说保持克制，每段点缀不超过 1–2 处。
-3. **音色设计（`voice-design`）与快速复刻（`voice-clone`）门禁**：
+   - **2.8 专属语气词标签**：仅 `speech-2.8-hd` / `speech-2.8-turbo` 原生演绎以下英文括号标签（勿翻成中文括号）：`(laughs)`、`(chuckle)`、`(sighs)`、`(breath)`、`(gasps)`、`(clear-throat)`、`(coughs)`、`(pant)`、`(inhale)`、`(exhale)`、`(sniffs)`、`(groans)`、`(humming)`、`(emm)`、`(applause)`。商业/科普解说保持克制，每段点缀不超过 1–2 处。
+2. **音色设计（`voice-design`）与快速复刻（`voice-clone`）门禁**：
    - **开通条件**：仅当实例已开启定制音色能力且上游套餐具备权限时可用；未开启时返回 `VOICE_CUSTOM_OFF`（前端显示「即将开放」），套餐不支持时返回 `MINIMAX_PLAN_NO_VOICE_DESIGN` 或 `MINIMAX_CLONE_NOT_ENABLED`（均不可重试）。
-   - **定价与归属**：**990 积分/音色**（创建即结算）+ 试听台词字符费（按 `speech-2.8-turbo` 计价）。生成专属 `voiceId`（格式 `oc<uid>x<12位base32>`）严格绑定创建者本人，跨用户调用会被 `MINIMAX_VOICE_FORBIDDEN` 拦截。
+   - **专属归属**：生成专属 `voiceId`（格式 `oc<uid>x<12位base32>`）严格绑定创建者本人，跨用户调用会被 `MINIMAX_VOICE_FORBIDDEN` 拦截。
    - **参数与授权硬门槛**：
      - `design`：`--prompt`（音色画像描述，1..600 字）+ `--preview-text`（试听台词，1..500 字，必填）。
-     - `clone`：音频样本仅支持 `mp3` / `m4a` / `wav`（≤ 20MB，自动启用降噪与响度归一化），可选 `--preview-text`（1..1000 字）；**执行前必须向用户说明 990 积分费用，并由本人确认样本系本人声音或已获合法授权后显式传入 `--consent`**（缺省必报 `CLONE_CONSENT_REQUIRED`）。
+     - `clone`：音频样本仅支持 `mp3` / `m4a` / `wav`（≤ 20MB，自动启用降噪与响度归一化），可选 `--preview-text`（1..1000 字）；**执行前必须由本人确认样本系本人声音或已获合法声音授权，并显式传入 `--consent`**（缺省必报 `CLONE_CONSENT_REQUIRED`）。
 
 ---
 
@@ -80,11 +77,11 @@ MiniMax 支持全量系统音色库（未指定时回退系统音色首项或 `m
 - **女声精选**：`presenter_female`（知性女主持）、`female-yujie`（成熟质感御姐）、`female-tianmei`（甜美亲和女声）、`female-shaonv`（灵动活力少女）、`audiobook_female_1`（温婉女有声书）。
 
 **按题材跨通道秒选速查**：
-- **硬核科普 / 产品教程**：中文选 MiniMax `presenter_male` / `male-qn-jingying` 或 Gemini `Charon`；英文/双语选 OpenAI `cedar` / `marin`。
-- **商业广告 / 品牌大片**：中文精修选 MiniMax HD `female-yujie` / `male-qn-jingying`；双语选 Gemini `Kore` / `Orus` 或 OpenAI `onyx`。
-- **故事剧情 / 纪录人文**：中文选 MiniMax HD `audiobook_male_1` / `audiobook_female_1`；Gemini 选 `Aoede` / `Charon`。
+- **硬核科普 / 产品教程**：中文高质首选 MiniMax HD `presenter_male` / `male-qn-jingying` 或 Gemini `Charon`；英文/双语选 OpenAI `cedar` / `marin`。
+- **商业广告 / 品牌大片**：中文高质首选 MiniMax HD `female-yujie` / `male-qn-jingying`；双语选 Gemini `Kore` / `Orus` 或 OpenAI `onyx`。
+- **故事剧情 / 纪录人文**：中文高质首选 MiniMax HD `audiobook_male_1` / `audiobook_female_1`；Gemini 选 `Aoede` / `Charon`。
 - **双人播客 / 观点碰撞**：唯一原生选 `oc-studio dialogue`，经典女男搭档 `Kore` + `Puck`（职场科技）或 `Aoede` + `Charon`（人文深聊）。
-- **新闻快讯 / 社媒种草**：资讯选 MiniMax `presenter_female` 或 Gemini `Zephyr`；快节奏种草选 MiniMax `female-shaonv` 或 Gemini `Leda`。
+- **新闻快讯 / 社媒种草**：资讯选 MiniMax HD `presenter_female` 或 Gemini `Zephyr`；快节奏种草选 MiniMax HD `female-shaonv`（极速批产可选 Turbo）或 Gemini `Leda`。
 
 ---
 
@@ -106,8 +103,8 @@ MiniMax 支持全量系统音色库（未指定时回退系统音色首项或 `m
 ### 3.2 长旁白切段与锁同一说话人规则
 
 1. **按通道区分切段策略**：
-   - **Gemini / OpenAI TTS**：单节点上限 `3,200` 字。超过 `480` 字时服务端自动在 `360..480` 字窗口按句末标点切分，并以 `24kHz PCM + 0.15s 静音间隔 + 首段电平基准自动防爆音衰减` 拼接为单条完整音频。**注意**：切出的每段均消耗 1 个 `studio.google-audio` 24h 配额单元，因此**不要在画布上手工把每句话拆成十几个碎 `gen_tts` 节点**——按自然分镜或整篇单节点提交更稳、配额最省。
-   - **MiniMax Speech**：无共享池 10 次上限，多镜视频建议**一镜对应一个 `gen_tts` 节点**或整段合成后对齐时间轴，单节点文本控制在 `3,000` 字以内。
+   - **Gemini / OpenAI TTS**：单节点上限 `3,200` 字。超过 `480` 字时服务端自动在 `360..480` 字窗口按句末标点切分，并以 `24kHz PCM + 0.15s 静音间隔 + 首段电平基准自动防爆音衰减` 拼接为单条完整音频。建议按自然分镜或整篇单节点提交（不要在画布上手工把每句话拆成十几个碎 `gen_tts` 节点），以保持整段呼吸感与响度基准高度统一。
+   - **MiniMax Speech**：多镜视频推荐**一镜对应一个 `gen_tts` 节点**（高质量交付直接设 `model: "speech-2.8-hd"`，极速批产可选 `speech-2.8-turbo`）或整段合成后对齐时间轴，单节点文本控制在 `3,000` 字以内。
    - **OpenAI Sound**：**单段硬上限 600 字、最长 60 秒**（超 600 字直接校验失败）。长篇旁白必须按段落拆分为多个 `<= 600` 字的独立节点。
 2. **长文拆分锁死同一说话人铁律**：
    - 同一部片子的所有旁白分段节点，**必须显式写入完全一致的 `channel`、精确音色 ID（`voice` / `voiceId` / `soundVoice`）与统一的 `style` 语气描述**，禁止留空走默认回退。
@@ -134,7 +131,7 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 ### 3.4 `proc_stt` 字幕时间轴生成链路
 
 - **标准接线**：`gen_tts.audio`（或含人声的 `source_asset.audio` / `gen_video.video`）→ `proc_stt.audio`（或 `proc_stt.video`）→ `proc_stt.cues` → `compose_cut.cues`。
-- **费用与输出**：`proc_stt`（Gemini STT）为 **0 积分**，自动输出精确到毫秒的 `Cue[]`（`startSec` / `endSec` / `text`，最多 240 条、单条 ≤ 500 字），由 `compose_cut` 按 `subtitles: "burn"`（烧录硬字幕，默认）、`"srt"`（导出 SRT）或 `"none"` 渲染。
+- **输出规格**：`proc_stt`（Gemini STT）自动输出精确到毫秒的 `Cue[]`（`startSec` / `endSec` / `text`，最多 240 条、单条 ≤ 500 字），由 `compose_cut` 按 `subtitles: "burn"`（烧录硬字幕，默认）、`"srt"`（导出 SRT）或 `"none"` 渲染。
 - **两条硬红线**：
   1. **严禁把 `qa_inspect.cues`（视觉质检报告）连到 `compose_cut.cues`**（连线规划器会直接抛错拒绝）。
   2. `proc_stt` 依赖实例开通私有识别引擎（`cap.engine === true` 且非 `audioOnly`）；若 `oc-studio status --json` 显示无私有引擎，切勿强建 `proc_stt` 节点导致整条 DAG 失败，应改设 `compose_cut.config.subtitles: "none"` 并向用户说明。
@@ -145,7 +142,7 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 
 ### 4.1 Lyria 3.5 / Flow Music 原创配乐 Prompt 公式
 
-工坊原创配乐（20 积分/次）包含托管订阅池 `flow-music` 与 API 通道 `lyria-3.5`（`channel: "api"`）。**高可用结构化提示词公式**：
+工坊原创配乐包含托管通道 `flow-music` 与 API 通道 `lyria-3.5`（`channel: "api"`），按影片情绪弧线、器乐编制与 BPM 量身定制最高音乐贴合度的背景配乐或主题曲。**高可用结构化提示词公式**：
 
 ```text
 [角色与中频避让声明] + [曲风流派 Genre] + [主奏与铺底乐器 Instrumentation] + [情绪弧线与动态 Mood & Dynamics] + [BPM 节拍感] + [混音质感/排除项]
@@ -163,7 +160,7 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 
 ### 4.2 ElevenLabs / OpenAI Sound 音效（SFX）写法
 
-- **边界与费用**：`prompt` **≤ 400 字符**，`seconds` **1–15 秒**（默认 5 秒），**10 积分/次**。
+- **参数边界**：`prompt` **≤ 400 字符**，`seconds` **1–15 秒**（默认 5 秒）。
 - **单一物理事件原则**：一条 `gen_sfx` 只描述**一个干净的声音动作 + 材质接触 + 空间残响**，不要把多阶段长故事塞进同一条 SFX（多动作请拆成多条独立音效在时间轴错位叠放）。
 - **高频影视音效术语增强**：
   - 转场呼啸：`Fast airy whoosh transition, clean modern edit foley`（`seconds: 2`）
@@ -171,9 +168,9 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
   - 悬念爬升：`Sci-fi tension riser building smoothly to a crisp cutoff`（`seconds: 5`）
   - 拟音细节：`Close-up mechanical keyboard typing, crisp keystrokes, dry studio foley`（`seconds: 4`）
 
-### 4.3 0 积分本地环境音（`ambient`）与 0 积分曲库优选策略
+### 4.3 本地环境音（`ambient`）与免版税曲库选型策略
 
-当预算紧凑、ElevenLabs 未配置，或只需干净底噪铺底时，优先选用 **0 积分、零外部配额依赖、秒级合成**的本地 PCM 环境音（`gen_sfx` 设 `mode: "ambient"`，1–15 秒）：
+当镜头需要纯净稳定的自然环境底噪铺底、章节提示音，或 ElevenLabs 通道未配置时，可按需选用秒级实时合成的本地 PCM 环境音（`gen_sfx` 设 `mode: "ambient"`，1–15 秒）：
 
 | `sound` 枚举值 | 本地声学合成特征 | 推荐镜头与叠加技巧 |
 |---|---|---|
@@ -183,7 +180,7 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 | `chime`（提示音） | 660/990/1320Hz 谐波清脆钟磬衰减音 | 章节标题卡浮现、关键数据高亮、知识点弹出（建议 1–3s） |
 | `impact`（撞击声） | 98Hz 下潜低频瞬态轰鸣收尾 | 片头 Logo 定版、悬念黑场切镜重音（建议 1–3s） |
 
-- **0 积分免版税曲库（`music-catalog` / `music-mine`）**：平台内置经人工核验版权的免版税曲库（`music-catalog`）与用户个人曲库（`music-mine`），检索与入项全程 **0 积分**、时长精确已知。在 AI 原创配乐未开通或需稳定长背景乐时首选曲库。
+- **免版税曲库（`music-catalog` / `music-mine`）**：平台内置经人工核验版权的免版税曲库（`music-catalog`）与用户个人曲库（`music-mine`），曲式结构稳定且时长精确已知。追求与画面情绪起伏、器乐编制深度定制贴合时首选 Flow Music / `lyria-3.5` 原创配乐；需固定结构长背景乐、复用个人曲库或原创配乐通道未开时选用曲库。
 
 ### 4.4 原曲版权与「无音频文件禁声称听过或卡点」红线
 
@@ -199,7 +196,7 @@ B: 不仅剪辑效率翻倍，情绪推进也会顺畅得多。
 ### 5.1 `oc-studio` CLI 真实命令速查
 
 ```bash
-# 0. 先探活可用通道、音色能力与共享池状态
+# 0. 先探活可用音频通道与定制音色能力
 oc-studio status --json
 
 # 1. AI 配音：MiniMax Turbo / Gemini / OpenAI / OpenAI Sound / Edge
@@ -227,7 +224,7 @@ oc-studio dialogue $'A: 这支片子的节奏怎么定？\nB: 前五秒直接抛
 # 将对话或独立音频资产挂入时间轴（支持偏移 0..60s 与增益 -30..0 dB）
 oc-studio place <pid> <assetId> --offset-sec 0.5 --gain-db -3 --json
 
-# 3. MiniMax 音色设计与快速复刻（需账号已开启定制音色能力，990 积分 + 试听字费）
+# 3. MiniMax 音色设计与快速复刻（需账号已开启定制音色能力）
 oc-studio voice-create --project <pid> --mode design --name "温暖纪录片男声" \
   --prompt "35岁成熟男声，温润浑厚，咬字清晰有叙事感" \
   --preview-text "每一座古老城市，都藏着一条不为人知的河流。" --wait --json
@@ -237,7 +234,7 @@ oc-studio voice-create --project <pid> --mode clone --name "本人讲师音色" 
   --sample-file /home/agent/.openclaude/uploads/voice_sample.wav \
   --preview-text "大家好，欢迎来到本节实战课。" --consent --wait --json
 
-# 4. AI 原创配乐（Flow Music / Lyria 3.5 / Sound）与 0 积分曲库检索绑定
+# 4. AI 原创配乐（Flow Music / Lyria 3.5 / Sound）与免版税曲库检索绑定
 oc-studio music "Background bed under narration, warm felt piano and soft strings, no busy lead melody" \
   --project <pid> --bpm 92 --wait --download --json
 
@@ -247,11 +244,11 @@ oc-studio music "Upbeat indie folk pop song, bright acoustic guitar and clear fe
 oc-studio music-search --provider music-catalog --text "lofi" --bpm-min 75 --bpm-max 105 --vocals false --limit 10 --json
 oc-studio music-use <pid> <trackId> --provider music-catalog --json
 
-# 5. AI 音效（ElevenLabs 10 积分）与免费本地环境音（0 积分）
+# 5. AI 动作拟音音效（ElevenLabs sfx）与本地环境音（ambient）
 oc-studio sfx "Crisp cinematic whoosh into soft glass chime, clean foley" --project <pid> --seconds 3 --wait --download --json
 oc-studio ambient rain --project <pid> --seconds 10 --wait --download --json
 
-# 6. Gemini STT 字幕时间轴提取（0 积分）
+# 6. Gemini STT 字幕时间轴提取
 oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
 ```
 
@@ -315,7 +312,7 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
     {
       "id": "bgm_catalog",
       "kind": "source_music",
-      "label": "曲库免版税配乐 (0积分)",
+      "label": "曲库免版税配乐",
       "position": { "x": 420, "y": 900 },
       "config": {
         "providerId": "music-catalog",
@@ -337,7 +334,7 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
     {
       "id": "amb_rain",
       "kind": "gen_sfx",
-      "label": "雨夜环境底噪 (0积分)",
+      "label": "雨夜环境底噪",
       "position": { "x": 420, "y": 1240 },
       "config": {
         "mode": "ambient",
@@ -348,7 +345,7 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
     {
       "id": "stt_main",
       "kind": "proc_stt",
-      "label": "口播字幕识别 (0积分)",
+      "label": "口播字幕识别",
       "position": { "x": 780, "y": 120 },
       "config": {
         "language": "zh"
@@ -382,12 +379,12 @@ oc-studio stt --project <pid> --source-id <audioAssetId> --wait --json
 
 ## 快速选型红线（1分钟速查）
 
-- **中文旁白通道选型**：中文长口播与批量分镜默认选 MiniMax `speech-2.8-turbo`（200 积分/万字，无 24h 共享池次数限制），商业定稿精修升 `speech-2.8-hd`（350 积分/万字），用 `<#x#>` 控精确停顿。
-- **双人对话与表演选型**：原生双人对谈唯一选 Gemini TTS `dialogue`（严格半角 `A:`/`B:` 换行且 `voice !== voice2`，≤2000 字），单人情绪表演用 `gemini-3.8-flash-tts` 并将语气放入 `style` 而非台词正文，留意单用户 24h 10 单元共享池配额。
+- **中文旁白通道选型**：中文高质量配音交付直接首选 MiniMax `speech-2.8-hd`（气口与情感细节最细腻），大批量分镜极速批产或高频试音可选 `speech-2.8-turbo`，用 `<#x#>` 控精确停顿。
+- **双人对话与表演选型**：原生双人对谈唯一选 Gemini TTS `dialogue`（严格半角 `A:`/`B:` 换行且 `voice !== voice2`，≤2000 字），单人情绪表演用 `gemini-3.8-flash-tts` 并将语气放入 `style` 而非台词正文。
 - **英文与双语科技选型**：英文旁白或密集科技专有名词优先选 OpenAI `gpt-4o-mini-tts` 的 `marin` 或 `cedar` 音色，用 `style` 自然语言控语调语速。
 - **专属与受限通道纪律**：OpenAI Sound（`channel: "sound"`，配音用 `soundVoice` 单段 ≤600 字禁传 `voiceId`/`speed`，多段锁 `female`/`male`，配乐仅纯器乐）与 Edge TTS（`channel: "edge"`，3 款固定音色）仅在功能已就绪且用户明确点名时选用，离线或失败绝不静默换渠道。
-- **定制与复刻音色纪律**：MiniMax 音色设计/复刻（990 积分/个）仅在实例已开启定制音色能力时可用，声音复刻必须先告知积分消耗并由本人确认声音授权后显式传 `--consent`。
+- **定制与复刻音色纪律**：MiniMax 音色设计/复刻仅在实例已开启定制音色能力时可用，声音复刻（`mode: "clone"`）必须由本人确认拥有合法声音授权后显式传 `--consent`。
 - **口播与镜头时长对齐**：严格按中文 4.0–4.5 字/秒、英文 2.4–2.7 词/秒双向对齐台词字数与视频 `durationSec`（留 0.4s 呼吸尾音），多段旁白必须显式锁死同一 `channel`、精确音色与 `style`。
-- **配乐避让与曲库优先**：口播背景配乐（Flow Music / `lyria-3.5`，`bpm` 40–220，禁传 `seconds`）必须声明中频避让且 `instrumental: true` 配合 `compose_cut` `ducking: true`（自动 -12dB 闪避）；预算敏感或配乐通道未开时优先用 0 积分 `source_music` 免版税曲库。
-- **音效分层与免费环境音**：单一动作转场/拟音用 ElevenLabs `gen_sfx`（`mode: "sfx"`，≤400 字，1–15s）；雨/风/海浪/提示音/重击底噪优先用 0 积分零依赖本地 `mode: "ambient"`（`rain`/`wind`/`sea`/`chime`/`impact`）。
+- **原创配乐与曲库选型**：口播背景配乐优先按音乐贴合度选 Flow Music / `lyria-3.5`（`bpm` 40–220，禁传 `seconds`，必须声明中频避让且 `instrumental: true` 配合 `compose_cut` `ducking: true` 自动 -12dB 闪避）；需固定已知时长曲目或原创配乐通道未开时用 `source_music` 免版税曲库。
+- **音效分层与环境底噪**：具体动作转场/拟音选 ElevenLabs `gen_sfx`（`mode: "sfx"`，≤400 字，1–15s）；雨/风/海浪/提示音/重击持续环境铺底按需选用本地 `mode: "ambient"`（`rain`/`wind`/`sea`/`chime`/`impact`）。
 - **字幕链路与听觉诚实红线**：字幕唯一走 `音频/视频 → proc_stt → compose_cut.cues`（严禁把 `qa_inspect.cues` 接字幕轨）；无真实音频/转写与 BPM 数据前严禁声称听过原曲、伪造商用版权原曲或编造鼓点卡点。

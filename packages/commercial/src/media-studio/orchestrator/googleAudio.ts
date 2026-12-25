@@ -26,6 +26,9 @@ export interface AudioPool {
 // Serialize only admission inside the existing enqueue transaction. Count attempts even if
 // the project is later deleted or Google times out. A rejected batch rolls back all holds.
 export async function reserveAudio(c: PoolClient, uid: string, count = 1) {
+  if (!Number.isInteger(count) || count < 1) {
+    throw new HttpError(400, 'BAD_REQUEST', 'invalid audio reservation count')
+  }
   await c.query("SELECT pg_advisory_xact_lock(hashtext('studio.google-audio'))")
   const {
     rows: [usage],
@@ -36,8 +39,7 @@ export async function reserveAudio(c: PoolClient, uid: string, count = 1) {
      FROM rate_limit_events WHERE scope='studio.google-audio' AND created_at>=now()-interval '24 hours'`,
     [uid],
   )
-  if (!usage || count < 1 || usage.mine + count > 10 || usage.total + count > 60)
-    throw new HttpError(429, 'STUDIO_AUDIO_QUOTA', 'shared audio limit')
+  if (!usage) throw new HttpError(500, 'INTERNAL_ERROR', 'audio queue state unavailable')
   if (usage.pending >= 6) throw new HttpError(429, 'STUDIO_AUDIO_BUSY', 'audio queue full')
   await c.query(
     "INSERT INTO rate_limit_events(scope,key,blocked) SELECT 'studio.google-audio',$1,false FROM generate_series(1,$2::int)",

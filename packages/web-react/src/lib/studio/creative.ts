@@ -100,7 +100,7 @@ export function googleTool(kind: Tool) {
   return kind === 'music' || kind === 'voice' || kind === 'dialogue'
 }
 export function feeFor(kind: Tool, shared?: boolean | null, channel?: Job['channel']) {
-  if (channel === 'sound') return 'OpenAI Sound · 发送至 OpenAI，使用本人订阅额度，沿用工坊项目预算规则'
+  if (channel === 'sound') return 'OpenAI Sound · 发送至 OpenAI，使用本人订阅额度，按实际生成结算'
   if (kind === 'music' && channel === 'flow-music')
     return 'Flow Music · 消耗服务账号订阅积分，不自动转付费 API'
   if (kind === 'voice' && channel === 'openai')

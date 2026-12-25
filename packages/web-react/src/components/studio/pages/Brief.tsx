@@ -237,7 +237,6 @@ export function BriefPage(props: {
   const draft = project.status === 'draft'
   const [editing, setEditing] = useState(false)
   const [briefText, setBriefText] = useState(project.brief)
-  const [budget, setBudget] = useState(project.budgetCredits)
   const [saving, setSaving] = useState(false)
   const [starting, setStarting] = useState(false)
   const [approving, setApproving] = useState(false)
@@ -245,7 +244,6 @@ export function BriefPage(props: {
   useEffect(() => {
     if (!editing) setBriefText(project.brief)
   }, [project.brief, editing])
-  useEffect(() => setBudget(project.budgetCredits), [project.budgetCredits])
 
   const save = async (patch: ProjectDraft): Promise<boolean> => {
     setSaving(true)
@@ -336,7 +334,6 @@ export function BriefPage(props: {
     (a) => a.kind === 'character' || a.kind === 'scene' || a.kind === 'style',
   )
   const totalSec = shots.reduce((s, sh) => s + (Number(sh.spec.durationSec) || 0), 0)
-  const budgetValid = /^\d{1,9}$/.test(budget) && budget !== project.budgetCredits
 
   return (
     <div className="st-brief" onChangeCapture={props.onEdit}>
@@ -475,48 +472,20 @@ export function BriefPage(props: {
 
       <aside className="st-panel st-brief-side">
         <div>
-          <div className="st-label">预算</div>
+          <div className="st-label">积分用量</div>
           <div className="st-row" style={{ marginTop: 10, gap: 22, alignItems: 'flex-end' }}>
-            <div>
-              <div className="st-display tnum" style={{ fontSize: 28 }}>
-                {formatCredits(project.budgetCredits)}
-              </div>
-              <div className="st-cap">积分上限</div>
-            </div>
             <div>
               <div className="st-display tnum" style={{ fontSize: 28 }}>
                 {formatCredits(project.spentCredits)}
               </div>
               <div className="st-cap">
-                已花费
+                已用积分
                 {Number(project.reservedCredits) > 0
                   ? ` · 预留 ${formatCredits(project.reservedCredits)}`
-                  : ''}
+                  : ' · 按实际生成结算'}
               </div>
             </div>
           </div>
-          <form
-            className="st-row"
-            style={{ marginTop: 12, gap: 8 }}
-            onSubmit={(e) => {
-              e.preventDefault()
-              if (budgetValid) void save({ budgetCredits: Number(budget) })
-            }}
-          >
-            <label htmlFor="st-budget" className="st-cap" style={{ flex: 'none' }}>
-              调整上限
-            </label>
-            <input
-              id="st-budget"
-              className="st-input tnum"
-              inputMode="numeric"
-              value={budget}
-              onChange={(e) => setBudget(e.target.value.replace(/[^\d]/g, ''))}
-            />
-            <button type="submit" className="st-btn st-btn-sm" disabled={!budgetValid || saving}>
-              保存
-            </button>
-          </form>
         </div>
 
         <div className="st-divider" />
@@ -674,8 +643,7 @@ export function BriefPage(props: {
             <div className="st-cap" style={{ textAlign: 'center' }}>
               {project.autonomy === 'confirm'
                 ? '先写分镜并估算费用，等你确认后再生成镜头。'
-                : '写好分镜后会自动生成镜头。'}
-              超出预算 {formatCredits(project.budgetCredits)} 时会自动暂停。
+                : '写好分镜后会自动生成镜头，按实际生成结算。'}
             </div>
           </>
         ) : canApprove ? (
@@ -688,16 +656,10 @@ export function BriefPage(props: {
               onClick={() => void approvePlan()}
             >
               <Zap />
-              {approving
-                ? '确认中…'
-                : awaitingReason === 'budget'
-                  ? '预算已够，继续生成'
-                  : '确认方案，继续生成'}
+              {approving ? '确认中…' : '确认方案，继续生成'}
             </button>
             <div className="st-cap" style={{ textAlign: 'center' }}>
-              {awaitingReason === 'budget'
-                ? `预估 ${estimate ? formatCredits(estimate) : '—'} 积分，超过了当前预算，调高预算后再继续。`
-                : `分镜已写好，预估 ${estimate ? formatCredits(estimate) : '—'} 积分；确认后导演助手开始生成镜头。`}
+              {`分镜已写好，预估 ${estimate ? formatCredits(estimate) : '—'} 积分；确认后导演助手开始生成镜头。`}
             </div>
           </>
         ) : project.status === 'planning' ||
@@ -713,7 +675,6 @@ export function BriefPage(props: {
               : estimate
                 ? `分镜预估 ${formatCredits(estimate)} 积分，导演助手正在生成。`
                 : '导演助手正在工作。'}
-            超出预算 {formatCredits(project.budgetCredits)} 时会自动暂停并问你。
           </div>
         ) : null}
         <div className="st-row" style={{ gap: 8 }}>

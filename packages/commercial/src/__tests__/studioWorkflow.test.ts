@@ -271,7 +271,7 @@ function createMemoryWorkflowDb(initial?: {
     }
     if (sql.startsWith('UPDATE studio_projects SET reserved_credits = reserved_credits + $2')) {
       const est = BigInt(String(params[1]))
-      if (project.spent_credits + project.reserved_credits + est > project.budget_credits) {
+      if (sql.includes('budget_credits') && project.spent_credits + project.reserved_credits + est > project.budget_credits) {
         return { rows: [], rowCount: 0 }
       }
       project.reserved_credits += est
@@ -1321,6 +1321,13 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     ]) {
       assert.ok(system.includes(key), `director system prompt missing enhanced rule: ${key}`)
     }
+    for (const forbidden of ['剩余预算', '超预算', '控成本', '高耗先用 nano3']) {
+      assert.equal(
+        system.includes(forbidden),
+        false,
+        `director system prompt must not contain budget/cost constraint: ${forbidden}`,
+      )
+    }
   })
 
   it('OCV5-1590: director resolves each shot independently before saving, replaying or executing', async () => {
@@ -1984,9 +1991,9 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.equal(db.project.spent_credits, 50n)
   })
 
-  it('P0-3: DAG sharedAudio creative node enforces reserveAudio quota and qa_inspect enforces budget & books grokCharged', async () => {
+  it('P0-3: DAG sharedAudio creative node has no 24h cap (preserves pending concurrency guard) and qa_inspect books grokCharged', async () => {
     const db = createMemoryWorkflowDb({
-      audioUsage: { mine: 10, total: 10, pending: 0 },
+      audioUsage: { mine: 10, total: 60, pending: 0 },
       grokDebited: 18n,
     })
     const store = new StudioWorkflowStore(db.pool)
@@ -2042,13 +2049,31 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
       } as unknown as StudioBlobStore,
       systemVoices: async () => [],
     }
-    // 1. User already at 10/10 sharedAudio limit -> STUDIO_AUDIO_QUOTA
-    await assert.rejects(executeWorkflowNodeTask(deps, ttsTask, new AbortController().signal), {
-      code: 'STUDIO_AUDIO_QUOTA',
-      retryable: false,
-    })
+    // 1. OCV5-1601: 24h mine=10 / total=60 no longer blocks sharedAudio with STUDIO_AUDIO_QUOTA
+    await executeWorkflowNodeTask(deps, ttsTask, new AbortController().signal)
+    assert.equal(db.audioUsage.mine, 11)
+    assert.equal(db.audioUsage.total, 61)
+    assert.equal(db.project.spent_credits, 10n)
+    assert.equal(db.project.reserved_credits, 0n)
 
-    // 2. qa_inspect enforces project budget & books actual grokCharged (18n)
+    // 1b. Concurrent pending >= 6 queue protection still rejects with STUDIO_AUDIO_BUSY (retryable)
+    db.audioUsage.pending = 6
+    const ttsBusyRun = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers: emptyProviders,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'single',
+      nodeId: ttsId,
+    })
+    await assert.rejects(
+      executeWorkflowNodeTask(deps, db.leaseTask(ttsBusyRun.taskIds[0]!), new AbortController().signal),
+      { code: 'STUDIO_AUDIO_BUSY', retryable: true },
+    )
+    db.audioUsage.pending = 0
+
+    // 2. qa_inspect accurately books actual grokCharged (18n) and releases its reservation
     const qaRun = await enqueueWorkflowRun({
       pool: db.pool,
       store,
@@ -2060,7 +2085,7 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     })
     const qaTask = db.leaseTask(qaRun.taskIds[0]!)
     await executeWorkflowNodeTask(deps, qaTask, new AbortController().signal)
-    assert.equal(db.project.spent_credits, 18n, 'qa_inspect must book actual Grok charge')
+    assert.equal(db.project.spent_credits, 28n, 'qa_inspect must book actual Grok charge on top of prior 10n')
     assert.equal(db.project.reserved_credits, 0n, 'qa_inspect must release its reservation')
     assert.equal(db.nodes.get(qaId)?.output_data?.costCredits, '18')
   })
@@ -3313,6 +3338,9 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
 
     assert.equal(req.system, buildDirectorSystemPrompt())
     assert.ok(req.system.length + req.prompt.length <= maxChars)
+    assert.ok(req.prompt.includes('已用 1200 积分（无项目预算上限）'), 'workspace summary must show spent credits without project budget cap')
+    assert.equal(req.prompt.includes('预算='), false, 'workspace summary must not inject legacy budget_credits')
+    assert.equal(req.prompt.includes('剩余 '), false, 'workspace summary must not inject remaining budget')
     assert.ok(req.prompt.includes(longBriefTail), 'must keep full >1200-char brief losslessly')
     assert.ok(req.prompt.includes('NODE_1_PROMPT_TAIL_MARKER'), 'must not truncate node 1 >1000-char config at 260 chars')
     assert.ok(req.prompt.includes('NODE_50_PROMPT_TAIL_MARKER'), 'must preserve middle node >1000-char config losslessly')
@@ -3711,7 +3739,7 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.equal(done?.data.error, undefined)
   })
 
-  it('OCV5-1564: DAG runCreativeNode enforces balance pre-check, project budget, fixed-credit settlement, and 0-debit release on failure', async () => {
+  it('OCV5-1564/OCV5-1601: DAG runCreativeNode enforces wallet balance pre-check without project budget cap, fixed-credit settlement, and 0-debit release on failure', async () => {
     const emptyProviders = makeFakeRegistry([])
     const ttsId = 'ffffffff-0001-4000-8000-000000000001'
     const musicId = 'ffffffff-0002-4000-8000-000000000002'
@@ -3764,7 +3792,8 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
       assert.equal(db.wallet.credits, 5n)
     }
 
-    // 2. Project budget < price (20n for music) -> BUDGET_EXCEEDED before upstream call
+    // 2. OCV5-1601: low project budget_credits (< 20n price) no longer blocks when real wallet has balance;
+    //    runs upstream, debits wallet, books spent_credits and releases reserved_credits.
     {
       const db = createMemoryWorkflowDb({ userCredits: 500n, budgetCredits: 15n })
       const store = new StudioWorkflowStore(db.pool)
@@ -3785,36 +3814,35 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
         nodeId: musicId,
       })
       const task = db.leaseTask(runRes.taskIds[0]!)
-      await assert.rejects(
-        executeWorkflowNodeTask(
-          {
-            pool: db.pool,
-            providers: emptyProviders,
-            blobs: db.blobStore,
-            creative: {
-              allowed: () => true,
-              capabilities: () => ({
-                sharedAudio: true,
-                audioReady: true,
-                subscriptionMusic: true,
-                engine: false,
-                edge: true,
-                sfx: false,
-                upscale: false,
-              }),
-              run: async () => {
-                runCalls++
-                return { bytes: Buffer.from('mp3'), mime: 'audio/mpeg', durationMs: 30000 }
-              },
+      await executeWorkflowNodeTask(
+        {
+          pool: db.pool,
+          providers: emptyProviders,
+          blobs: db.blobStore,
+          creative: {
+            allowed: () => true,
+            capabilities: () => ({
+              sharedAudio: true,
+              audioReady: true,
+              subscriptionMusic: true,
+              engine: false,
+              edge: true,
+              sfx: false,
+              upscale: false,
+            }),
+            run: async () => {
+              runCalls++
+              return { bytes: Buffer.from('mp3'), mime: 'audio/mpeg', durationMs: 30000 }
             },
-            systemVoices: async () => [],
           },
-          task,
-          new AbortController().signal,
-        ),
-        { code: 'BUDGET_EXCEEDED', retryable: false },
+          systemVoices: async () => [],
+        },
+        task,
+        new AbortController().signal,
       )
-      assert.equal(runCalls, 0)
+      assert.equal(runCalls, 1)
+      assert.equal(db.wallet.credits, 480n)
+      assert.equal(db.project.spent_credits, 20n)
       assert.equal(db.project.reserved_credits, 0n)
     }
 

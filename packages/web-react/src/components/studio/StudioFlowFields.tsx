@@ -225,21 +225,6 @@ export function computeMaxCredits(
   return null
 }
 
-export function parseCreditsBigInt(raw: string): bigint {
-  const trimmed = raw.trim()
-  if (/^-?\d+$/.test(trimmed)) return BigInt(trimmed)
-  const n = Number(trimmed)
-  return Number.isFinite(n) ? BigInt(Math.trunc(n)) : 0n
-}
-
-export function availableProjectCredits(project: StudioProject): bigint {
-  return (
-    parseCreditsBigInt(project.budgetCredits) -
-    parseCreditsBigInt(project.spentCredits) -
-    parseCreditsBigInt(project.reservedCredits)
-  )
-}
-
 export function coerceAspect(
   aspect: FlowAspect | string | undefined,
   kind: 'image' | 'video',

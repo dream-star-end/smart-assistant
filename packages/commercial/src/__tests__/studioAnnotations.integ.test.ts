@@ -750,7 +750,7 @@ describe('studio annotations (OCV5-591 A2-1b-2)', () => {
     )
   })
 
-  test('a budget that cannot cover the redo pauses the project; the annotation waits for it', async (t) => {
+  test('OCV5-1601: a redo exceeding legacy budget_credits still dispatches and tracks reserved_credits without pausing', async (t) => {
     if (skip(t)) return
     const s = await setup({ budget: 5 })
     const { id } = await s.api.create(s.uid, s.p.id, {
@@ -763,11 +763,11 @@ describe('studio annotations (OCV5-591 A2-1b-2)', () => {
     await runOne(s.exec)
     await advanceProject(s.advanceDeps, s.p.id)
     const p = await projectRow(s.p.id)
-    assert.deepEqual([p.status, p.reserved], ['paused', '0'])
+    assert.deepEqual([p.status, p.reserved], ['running', '10'])
     assert.equal(
       (await annotation(id)).interpretation?.execution?.state,
       'running',
-      'resumes with the budget',
+      'dispatches redo without project budget pause',
     )
   })
 
