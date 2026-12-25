@@ -36,7 +36,7 @@
 | `imagen4` | `flow-image` / Imagen 4（经典扩散架构文生图） | 纯写实文生图老牌基线（低漂移四宫格人像曾受摄影师青睐），但缺乏原生多轮指令编辑能力（图生图参考上限仅 3 张），上游端点已进入退役周期，全面由 `nano3` 接替。 |
 | `muse-image` | `muse-image` / Muse 图片 | 仅保留历史账本与旧快照读取，新工坊图像任务不再路由至此通道。 |
 
-> **底层协议与 DAG 画幅/模式边界提醒**：`flow/protocol.ts` 底层虽定义了 `4:3`、`3:4` 画幅及 `nano3` 专属的 `layers`（单图 RGBA 图层拆解）、`svg`（最多 14 图矢量导出）模式，但**媒体工坊 DAG 校验器（`validateVisual`）仅允许 `aspect` 为 `16:9`、`9:16`、`1:1`，且 `gen_image.config.mode` 仅允许 `t2i`、`i2i`、`edit`、`auto`**。调用 `oc-studio image --aspect` 时严禁传 `4:3` 或 `3:4`，否则服务端返回 400 校验错误。
+> **底层协议与 DAG 画幅/模式边界提醒**：`flow/protocol.ts` 底层虽定义了 `4:3`、`3:4` 画幅及 `nano3` 专属的 `layers`（单图 RGBA 图层拆解）、`svg`（最多 14 图矢量导出）模式，但**媒体工坊 DAG 校验器（`validateVisual`）与 `oc-studio image --aspect` 均仅允许 `16:9`、`9:16`、`1:1`，且 `gen_image.config.mode` 仅允许 `t2i`、`i2i`、`edit`、`auto`**；传入 `4:3` 或 `3:4` 会在 CLI 解析或服务端校验阶段直接被拒绝。
 
 ---
 
@@ -250,7 +250,7 @@ oc-studio workflow run <projectId> --mode single --node img_shot1_edit --wait --
 | 症状 / 报错现象 | 真实根因 | 标准修正方法 |
 |---|---|---|
 | 报错 `UNSUPPORTED_OP: 请重新选择 GPT Image 或 Nano Banana 3` 或 `指定模型不可用` | 误填了底层保留模型 ID（`nano-pro`、`nano2`、`imagen4`、`muse-image`）或将展示名填入了 `config.model`。 | 新建工坊节点只允许填 `gpt-image` + `gpt-image-2` 或 `flow-image` + `nano3`。 |
-| 报错 `画幅仅支持 16:9、9:16 或 1:1` | 在 `oc-studio image --aspect` 或 `gen_image.config.aspect` 中传入了 `4:3` 或 `3:4`。 | 工坊 DAG 视觉节点统一只传 `16:9`、`9:16` 或 `1:1`。 |
+| 报错 `画幅仅支持 16:9、9:16 或 1:1` 或 CLI `invalid choice` | 在 `oc-studio image --aspect` 或 `gen_image.config.aspect` 中传入了 `4:3` 或 `3:4`。 | 工坊 CLI 与 DAG 视觉节点统一只传 `16:9`、`9:16` 或 `1:1`。 |
 | 报错 `图生图或编辑必须把原图接到 image 端口` | `config.mode` 设为了 `i2i` 或 `edit`，但未建立指向 `targetPort: "image"` 的输入连线。 | 检查 `upsertEdges`，确保 `source_asset.image` 或上游 `gen_image.image` 连入当前节点 `image` 端口；纯文字生图改为 `mode: "t2i"`。 |
 | 报错 `当前模型最多可接入 4 张图片`（或 `7 张`） | 连入 `gen_image.image` 的参考图数量超出模型硬上限（`gpt-image-2` 为 4 张，`nano3` 为 7 张）。 | 合并同类参考（如用 1 张三视图替代 3 张单角度角色图），或从 `gpt-image-2` 切换至支持 7 图的 `nano3`。 |
 | 报错 `Flow 的首尾帧与 image_ref 不能混接` | 下游 `gen_video` 同时连了 `image`（首帧）和 `image_ref`（角色参考图）。 | 删掉 `gen_video.image_ref` 连线；先在 `gen_image(nano3, mode="i2i")` 中接入所有参考图生成完美首帧，再仅把首帧连到 `gen_video.image`。 |

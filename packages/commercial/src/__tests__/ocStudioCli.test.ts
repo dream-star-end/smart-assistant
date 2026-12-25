@@ -279,4 +279,29 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
     assert.equal(badDl.code, 1)
     assert.equal(JSON.parse(badDl.stderr.trim()).code, 'STUDIO_CHECKSUM_MISMATCH')
   })
+
+  test('OCV5-1599: image --aspect aligns with Studio DAG validator (16:9/9:16/1:1 only)', async () => {
+    const env = {
+      OPENCLAUDE_V3_MASTER_BASE_URL: baseUrl,
+      OPENCLAUDE_V3_CONTAINER_TOKEN: 'test-token',
+      OC_STUDIO_OUT_DIR: outDir,
+    }
+
+    for (const unsupported of ['4:3', '3:4']) {
+      const rejected = await runCli(['image', 'poster', '--aspect', unsupported], env)
+      assert.equal(rejected.code, 2, `expected argparse error for --aspect ${unsupported}`)
+      assert.match(rejected.stderr, /invalid choice/i)
+    }
+
+    recorded.length = 0
+    const sq = await runCli(
+      ['image', 'square icon', '--project', PROJECT_ID, '--aspect', '1:1', '--json'],
+      env,
+    )
+    assert.equal(sq.code, 0, sq.stderr)
+    const patchReq = recorded.find((r) => r.method === 'PATCH' && r.url.endsWith('/workflow'))
+    const nodes = (patchReq?.body as { upsertNodes: Array<{ kind: string; config: { aspect?: string } }> })
+      .upsertNodes
+    assert.equal(nodes.find((n) => n.kind === 'gen_image')?.config.aspect, '1:1')
+  })
 })
