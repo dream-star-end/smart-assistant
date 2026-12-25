@@ -347,6 +347,10 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     cancel: scriptProbe('oc-science.py', ['cancel', '--help'], { code: 0, stdout: /usage: oc-science cancel/ }),
     result: scriptProbe('oc-science.py', ['result', '--help'], { code: 0, stdout: /--out/ }),
   },
+  'oc-sound': {
+    status: scriptProbe('oc-sound.py', ['status', '--help'], { code: 0, stdout: /usage: oc-sound status/ }),
+    sfx: scriptProbe('oc-sound.py', ['sfx', '--help'], { code: 0, stdout: /--seconds[\s\S]+--take/ }),
+  },
   'oc-studio': {
     status: scriptProbe('oc-studio.py', ['status', '--help'], { code: 0, stdout: /usage: oc-studio status/ }),
     projects: scriptProbe('oc-studio.py', ['projects', '--help'], { code: 0, stdout: /--limit/ }),
@@ -1085,6 +1089,9 @@ function productionSurfaces(): Record<string, Set<string>> {
     ),
     'oc-science': pythonArgparseCommands(
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-science.py',
+    ),
+    'oc-sound': pythonArgparseCommands(
+      'packages/commercial/agent-sandbox/platform-runtime/bin/oc-sound.py',
     ),
     'oc-studio': pythonArgparseCommands(
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-studio.py',

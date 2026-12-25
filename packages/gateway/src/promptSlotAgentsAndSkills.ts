@@ -17,6 +17,7 @@ import {
 import { isMinimaxPromptProvider } from './engine/engineAdapter.js'
 import { getModelCatalogClient } from './modelCatalogClient.js'
 import { getPlatformPrompt } from './promptPlatformBundle.js'
+import { type EnvFacts, probeEnvFacts } from './promptEnvProbe.js'
 import { createMcpClaimSanitizer, hasMcpTool } from './promptSupplementalSlots.js'
 import {
   PLATFORM_CAPABILITIES_FALLBACK,
@@ -178,6 +179,17 @@ function renderDelegateModelSectionForCtx(ctx: PromptSlotContext): string | null
   }
 }
 
+// Visibility only. The CLI independently checks the local flavor and uses
+// the operator's existing host channel; a prompt is never an access grant.
+export function ownerSoundHint(
+  ctx: Pick<PromptSlotContext, 'agentId' | 'sessionKey'>,
+  facts: Pick<EnvFacts, 'instance' | 'uid' | 'hostBin'>,
+): string {
+  if (facts.instance !== 'v5-selfhost' || facts.uid !== '3' || !facts.hostBin ||
+      ctx.agentId !== 'main' || !/^agent:main:webchat:dm:[^:]+$/.test(ctx.sessionKey ?? '')) return ''
+  return '仅用户明确要求生成非音乐音效时，使用官方 Sound 插件：`/run/oc/platform/current/bin/oc-sound sfx --seconds 2 "轻柔的窗外雨声"`（1–10 秒，消耗本人订阅额度，仅传音效描述）。成功返回 WAV 绝对路径；同会话同描述和时长复用成品，用户明确要另一版才加 `--take 2`。查询用 `/run/oc/platform/current/bin/oc-sound status`。失败如实说明，禁止自动重试、换账号或换引擎。'
+}
+
 /** AGENTS as static text (platform capabilities header, per-model tips) plus
  *  the per-user lines (collaborator roster, delegate models). OCV5-383. */
 export async function buildAgentsSlotPartsWithBudget(
@@ -200,6 +212,8 @@ export async function buildAgentsSlotPartsWithBudget(
       promptChannelOf(ctx.sessionKey),
     ),
   ]
+  const sound = ownerSoundHint(ctx, probeEnvFacts())
+  if (sound) lines.push(sound)
   const dynamic: string[] = []
 
   // Dynamically inject available agents list
