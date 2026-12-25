@@ -1303,6 +1303,24 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     for (const key of ['nano3', 'GPT Image', 'mode=edit', 'mode=t2i', 'mode=i2i', 'mode=t2v', 'mode=i2v', 'mode=r2v', 'image_end', '15 秒', 'ready']) {
       assert.ok(system.includes(key), key)
     }
+    for (const key of [
+      'gpt-image-2',
+      'omni-1.2-flash',
+      'veo-lite',
+      'muse-video',
+      'speech-2.8-turbo',
+      'speech-2.8-hd',
+      'dialogue',
+      'gpt-4o-mini-tts',
+      'ambient',
+      'ducking',
+      '先声后画',
+      'compare_select',
+      'selectedSlot',
+      '重校准',
+    ]) {
+      assert.ok(system.includes(key), `director system prompt missing enhanced rule: ${key}`)
+    }
   })
 
   it('OCV5-1590: director resolves each shot independently before saving, replaying or executing', async () => {

@@ -17,6 +17,7 @@ import { formatPluginManifestErrors, parsePluginManifest } from '@openclaude/pro
 import { parseSkillEvalsJson } from '@openclaude/storage'
 
 import { V3_CCB_BASELINE_SKILL_NAMES } from '../agent-sandbox/v3supervisor.js'
+import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const skillsDir = join(here, '..', '..', 'agent-sandbox', 'ccb-baseline', 'skills')
@@ -485,5 +486,74 @@ describe('ccb-baseline skills ↔ manifest', () => {
     assert.match(dockerfile, /hypothesis==6\.170\.17/)
     assert.match(dockerfile, /z3-solver==5\.4\.1\.0/)
     assert.match(dockerfile, /pytest==9\.2\.0/)
+  })
+
+  it('locks OCV5-1597 media-studio SKILL.md progressive navigation, size budget, and 4 reference handbooks', () => {
+    assert.ok(
+      (V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('media-studio'),
+      'V3_CCB_BASELINE_SKILL_NAMES must include media-studio',
+    )
+    const mediaStudioDir = join(skillsDir, 'media-studio')
+    const skillMd = readFileSync(join(mediaStudioDir, 'SKILL.md'), 'utf8')
+    assert.ok(
+      Buffer.byteLength(skillMd, 'utf8') <= 13 * 1024,
+      `media-studio/SKILL.md must stay <= 13KB, got ${Buffer.byteLength(skillMd, 'utf8')} bytes`,
+    )
+    assert.match(skillMd, /^---\nname:\s*media-studio\b/)
+    assert.match(skillMd, /\npriority:\s*5\b/)
+    assert.match(skillMd, /skill_view\("media-studio", subfile="references\/<file>"\)/)
+    assert.doesNotMatch(skillMd, /\/internal\/v3\//)
+
+    const refFiles = [
+      'models-image.md',
+      'models-video.md',
+      'models-audio-music.md',
+      'workflows-and-director.md',
+    ] as const
+    for (const refName of refFiles) {
+      assert.ok(
+        skillMd.includes(`references/${refName}`),
+        `media-studio/SKILL.md must reference references/${refName}`,
+      )
+      const refPath = join(mediaStudioDir, 'references', refName)
+      assert.ok(existsSync(refPath), `media-studio missing references/${refName}`)
+      const refBody = readFileSync(refPath, 'utf8')
+      assert.ok(refBody.trim().length > 500, `references/${refName} must be substantive`)
+      assert.doesNotMatch(refBody, /\/internal\/v3\//)
+      const refScan = scanSkillArtifact({
+        name: 'media-studio',
+        description: `media-studio reference ${refName}`,
+        tags: ['media-studio'],
+        body: refBody,
+      })
+      assert.equal(refScan.blocked, false, `scanner blocked references/${refName}: ${JSON.stringify(refScan.flags)}`)
+      assert.deepEqual(refScan.flags, [], `references/${refName} must produce zero scanner risk flags`)
+    }
+
+    const skillScan = scanSkillArtifact({
+      name: 'media-studio',
+      description: 'Drive Clarvy Media Studio end-to-end via oc-studio CLI',
+      tags: ['media-studio'],
+      body: skillMd,
+    })
+    assert.equal(skillScan.blocked, false, `scanner blocked media-studio/SKILL.md: ${JSON.stringify(skillScan.flags)}`)
+    assert.deepEqual(skillScan.flags, [], 'media-studio/SKILL.md must produce zero scanner risk flags')
+
+    for (const token of [
+      'gpt-image-2',
+      'nano3',
+      'omni-1.2-flash',
+      'veo-lite',
+      'muse-video',
+      'speech-2.8-turbo',
+      'soundVoice',
+      'compare_select',
+      'studio_project_card',
+    ]) {
+      assert.ok(skillMd.includes(token), `media-studio/SKILL.md missing ${token}`)
+    }
+
+    const workflowsRef = readFileSync(join(mediaStudioDir, 'references', 'workflows-and-director.md'), 'utf8')
+    assert.doesNotMatch(workflowsRef, /seedPlatformAgentHashes|directorGuidance\.ts|\bPINNED\b/)
   })
 })

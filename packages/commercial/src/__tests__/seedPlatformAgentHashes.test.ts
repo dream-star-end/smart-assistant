@@ -34,7 +34,7 @@ import {
 import { scanSkillArtifact } from '../marketplace/skillScanner.js'
 
 const PINNED: Record<string, string> = {
-  'studio-director@1.0.1': '561eabb7283ae2e7c491b265799f5c8a2f45ba8ec83d20be1ebaecfa0ea3a9c2',
+  'studio-director@1.0.2': 'ab91560b392e100727f888a83633c11e727d853d9f7dc1aa8350545bca08b831',
   'office-assistant@1.0.4': 'e27a8fd46b28cb6d4c368ab3340d86dc1384f8a668fa6392f17ef2a19a0759a6',
   'coding-assistant@1.0.7': '3e2a9f0f7a2ce83437f259c3ce2cc60960d2ff35cb19a4f7baa4d6fe9a196c77',
   'general-assistant@1.0.2': '0fd52ce670313fc6a05e830785d41a811385ad3740fc6713ad2a31efb697f32d',
@@ -192,4 +192,40 @@ test('platform-admin-ops@1.0.0 is role-isolated from general presets and passes 
   })
   assert.equal(scan.blocked, false, `scanner blocked platform-admin-ops: ${JSON.stringify(scan.flags)}`)
   assert.deepEqual(scan.flags, [], 'platform-admin-ops must produce zero scanner risk flags')
+})
+
+test('OCV5-1597: studio-director@1.0.2 stays compact (<= 750 chars), covers core workflow guardrails, and passes static scanner with zero risk flags', () => {
+  const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'studio-director')
+  assert.ok(def, 'missing studio-director in PLATFORM_SEED_AGENT_DEFS')
+  assert.equal(def.body.version, '1.0.2')
+
+  const validated = validateAgentManifest(def.body, {
+    vettedToolsets: VETTED_AGENT_TOOLSETS,
+    allowedModels: new Set(PLATFORM_SEED_AGENT_MODEL_IDS),
+  })
+  assert.ok(validated.ok, validated.ok ? '' : validated.errors.join('; '))
+  assert.ok(
+    validated.manifest.persona.length <= 750,
+    `studio-director persona must stay <= 750 chars, got ${validated.manifest.persona.length}`,
+  )
+  for (const token of [
+    'oc-studio status --json',
+    'skill_view("media-studio", subfile="references/...")',
+    'proc_stt',
+    'image_ref',
+    'compare_select',
+    'dirty',
+    'export',
+  ]) {
+    assert.ok(validated.manifest.persona.includes(token), `studio-director persona missing ${token}`)
+  }
+
+  const scan = scanSkillArtifact({
+    name: validated.manifest.name,
+    description: validated.manifest.description,
+    tags: validated.manifest.tags,
+    body: validated.manifest.persona,
+  })
+  assert.equal(scan.blocked, false, `scanner blocked studio-director: ${JSON.stringify(scan.flags)}`)
+  assert.deepEqual(scan.flags, [], 'studio-director must produce zero scanner risk flags')
 })
