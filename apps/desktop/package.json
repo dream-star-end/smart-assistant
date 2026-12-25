@@ -1,6 +1,6 @@
 {
   "name": "@openclaude/desktop",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Clarvy（从简）V5 跨平台桌面版（Windows + macOS）",
   "private": true,
   "type": "module",
