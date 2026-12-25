@@ -100,6 +100,32 @@ test("OCV5-525: completed summary stays visible when the last assistant is only 
         console.log("VISIBLE_FINAL_RECEIPT", JSON.stringify({ width, red, ablations, visibleSummary: true, replay: true, prediction: "通过", markdownExport: true }));
       } finally { await context.close(); }
     });
+    for (const width of [1280, 390]) await t.test(`OCV5-1602: ${width} prediction without an answer`, async () => {
+      server.store.board = [
+        stamp(owner, "user", "需要明确的结果", { status: "replied" }),
+        stamp("only-hint", "assistant", '```ui\n{"type":"next","text":"再试一次"}\n```', {
+          status: "completed", _turnTapeComplete: true, _turnTapeOrdinal: 3,
+          usage: { costCredits: "3", traceId: "trace-hidden-only" },
+        }),
+      ];
+      server.store.older = [];
+      server.store.revision++;
+      const context = await browser.newContext({ viewport: { width, height: 900 }, isMobile: width === 390, hasTouch: width === 390 });
+      try {
+        const page = await context.newPage();
+        await page.goto(server.url);
+        for (let pass = 0; pass < 2; pass++) {
+          if (pass) await page.reload();
+          const notice = page.getByTestId("empty-turn-notice");
+          await notice.waitFor({ state: "visible", timeout: 10000 });
+          assert.equal(await notice.count(), 1);
+          assert.match(await notice.innerText(), /没有产生新内容/);
+          const prediction = page.getByTestId("composer-prediction");
+          await prediction.waitFor({ state: "visible", timeout: 10000 });
+          assert.match(await prediction.innerText(), /再试一次/);
+        }
+      } finally { await context.close(); }
+    });
   } finally {
     await browser?.close();
     for (const ws of server.wss.clients) ws.terminate();

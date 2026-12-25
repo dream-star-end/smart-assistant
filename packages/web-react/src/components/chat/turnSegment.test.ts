@@ -498,3 +498,58 @@ test("OCV5-525: late truncation and earlier charge snapshots transfer independen
     expect(projected[1]?._truncated).toBe("pause_turn");
   }
 });
+
+describe("OCV5-1602: a settled prediction is not an answer", () => {
+  const hint = '~~~ui\n{"type":"next","text":"再试一次"}\n~~~';
+  const user = mk("user", { id: "prompt-1602", status: "replied" });
+  const control = mk("assistant", {
+    id: "control-1602", _clientMessageId: user.id, text: hint,
+    _turnTapeComplete: true, _turnTapeOrdinal: 3, _turnTapeId: "tape-1602",
+    usage: { costCredits: "3", traceId: "test-1602" },
+  });
+  const notice = "本轮未能产出可见回复，已结束，可重试或继续";
+  test("history: only the projection gets a notice, never the stored text or usage", () => {
+    const before = JSON.stringify(control);
+    const rows = projectVisibleAssistantRows([user, control]);
+    expect(rows[1]).toEqual({ ...control, text: notice });
+    expect(rows[1]?.usage).toBe(control.usage);
+    expect(finals(rows)).toEqual([]);
+    expect(JSON.stringify(control)).toBe(before);
+  });
+  test("a sealed live row is eligible, a streaming row and a pending recovery are not", () => {
+    const stream = mk("assistant", { text: hint, _clientMessageId: user.id });
+    expect(projectVisibleAssistantRows([user, stream])[1]).toBe(stream);
+    expect(projectVisibleAssistantRows([user, { ...stream, completedAt: 1001 }])[1]?.text).toBe(notice);
+    for (const patch of [
+      { _automaticRecoveryDecisionPending: true }, { _payloadDeferred: true },
+      { _truncated: "max_tokens" }, { _errorCode: "USER_CANCELLED" },
+      { _dispatchOutcome: "interrupted" }, { cronPush: true },
+    ]) {
+      const row = { ...control, ...patch };
+      expect(projectVisibleAssistantRows([user, row])[1]).toBe(row);
+    }
+  });
+  test("an earlier answer, a later real answer or an existing error never gains an empty notice", () => {
+    const answer = mk("assistant", { text: "2", _clientMessageId: user.id });
+    for (const rows of [[user, answer, control], [user, control, answer]]) {
+      expect(projectVisibleAssistantRows(rows).map(m => m.text)).toEqual(["", "2"]);
+    }
+    for (const sibling of [
+      mk("assistant", { _errorCode: "USER_CANCELLED" }),
+      mk("assistant", { _payloadDeferred: true }),
+      mk("assistant", { text: notice }),
+    ]) {
+      const rows = [user, sibling, control];
+      expect(projectVisibleAssistantRows(rows)).toEqual(rows);
+    }
+    const valid = { ...control, text: "2\n\n" + hint };
+    expect(projectVisibleAssistantRows([user, valid])[1]).toBe(valid);
+  });
+  test("at most one notice per owner and never confuse a previous turn with this one", () => {
+    const older = { ...control, id: "older", _turnTapeOrdinal: 1, ts: 2000 };
+    const prev = mk("user", { id: "previous" });
+    const rows = projectVisibleAssistantRows([prev, mk("assistant", { text: "前一轮" }), user, older, control]);
+    expect(rows.filter(r => r.text === notice).map(r => r.id)).toEqual([control.id]);
+    expect(rows[1]?.text).toBe("前一轮");
+  });
+});

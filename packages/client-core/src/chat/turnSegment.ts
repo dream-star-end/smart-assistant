@@ -25,6 +25,7 @@ import {
   selectCurrentTurnSettled,
 } from "./turnAggregate";
 import {
+  EMPTY_COMPLETED_TURN_NOTICE,
   isLegacyVisibleFallbackPlaceholder,
   isSyntheticEmptyTurnNotice,
 } from "./sanitizeChatMessages";
@@ -411,11 +412,22 @@ export function projectVisibleAssistantRows(messages: ChatMessage[],
   const hidden = new Set<number>();
   const latestUsage = new Map<number, number>();
   const latestTruncation = new Map<number, number>();
+  const noticeByOwner = new Map<string, number>();
   controls.forEach((index) => {
     const message = messages[index]!;
     const answerIndex = finalByOwner.get(ownerKeys[index]!);
-    // With no visible answer retain the row, including its charge/status metadata.
-    if (answerIndex === undefined) return;
+    if (answerIndex === undefined) {
+      // A streamed prefix is not proof that the turn ended without an answer.
+      // Keep the raw control for Composer, replay and billing; only project a
+      // notice for a sealed, otherwise empty turn, never a replacement answer.
+      if (!message._turnTapeComplete && !message.completedAt) return;
+      const owner = ownerKeys[index]!;
+      const previous = noticeByOwner.get(owner);
+      if (previous === undefined || followsInTimeline(message, index, messages[previous]!, previous)) {
+        noticeByOwner.set(owner, index);
+      }
+      return;
+    }
     hidden.add(index);
     if (!followsInTimeline(message, index, messages[answerIndex]!, answerIndex)) return;
     if (message.usage) {
@@ -431,6 +443,20 @@ export function projectVisibleAssistantRows(messages: ChatMessage[],
       }
     }
   });
+  if (noticeByOwner.size) {
+    messages.forEach((row, index) => {
+      if (row.role !== "assistant" && !row._turnStatusRecord) return;
+      if (row._turnStatusRecord || row._errorCode || row.error || row._userError || row._isError ||
+          row._truncated || row._payloadDeferred || row._automaticRecoveryDecisionPending ||
+          row.cronPush || isSyntheticEmptyTurnNotice(row) ||
+          (row._dispatchOutcome && row._dispatchOutcome !== "completed")) {
+        noticeByOwner.delete(ownerKeys[index]!);
+      }
+    });
+    for (const index of noticeByOwner.values()) {
+      projected[index] = { ...messages[index]!, text: EMPTY_COMPLETED_TURN_NOTICE };
+    }
+  }
   for (const [answerIndex, sourceIndex] of latestUsage) {
     const answer = projected[answerIndex]!;
     projected[answerIndex] = { ...answer, usage: { ...answer.usage, ...messages[sourceIndex]!.usage } };
