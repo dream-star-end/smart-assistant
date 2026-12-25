@@ -181,7 +181,10 @@ describe('V5 branch deployment policy', () => {
     )
     assert.match(source, /grep -q 'y' \/tmp\/oc-docx-smoke\.txt/)
     assert.match(source, /! grep -q '¿' \/tmp\/oc-docx-smoke\.txt/)
-    assert.match(overrides, /^OC_RUNTIME_IMAGE=openclaude\/openclaude-runtime:v5-cli-cc2325-codex01710-grok1077-zcode3153-agy1515-chrome-octave-slim$/m)
+    assert.match(
+      overrides,
+      /^OC_RUNTIME_IMAGE=openclaude\/openclaude-runtime:v5-cli-cc2341-codex01800-grok10106-cur1210b-zcode420-agy164-pi1100-chrome-octave-z3-ffmpeg-hf-slim$/m,
+    )
     assert.match(overrides, /v5-ccb-f8800e0c0480-embedded\(OC_RUNTIME_EMERGENCY_TUPLE/)
   })
 
