@@ -2,8 +2,9 @@
 // Tenant = verified container identity only; shares `StudioHttpDeps` with `/api/studio/*`.
 import { randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { stat } from 'node:fs/promises'
+import { copyFile, readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { STUDIO_AGENT_INTERNAL_PREFIX } from '@openclaude/protocol'
 import type { Pool } from 'pg'
@@ -13,6 +14,7 @@ import { HttpError, REQUEST_ID_HEADER, ensureRequestId, readJsonBody, sendJson, 
 import { type CutoverInFlightTracker, defaultCutoverInFlightTracker } from '../logging/cutoverInFlight.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { StudioBlobTooLargeError, StudioQuotaError } from './blobs.js'
+import { type AudioEnvelopeAnalysis, analyzeAudioEnvelope } from './compose/analyze.js'
 import { STUDIO_UPLOAD_MAX_BYTES, type StudioHttpDeps, enrichCreativeCapabilities } from './http.js'
 import { audioDurationMs } from './music/audioLength.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
@@ -47,7 +49,7 @@ const LONG_POLL_INTERVAL_MS = 800
 const FLOW_DEFAULT_CREDITS = 600
 
 const UUID_SEG = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-const PROJECT_RE = new RegExp(`^/projects/(${UUID_SEG})(?:/(start|approve|pause|resume|cancel|uploads|voices|export|annotations|flow|flow-apply|creative|creative-place))?$`)
+const PROJECT_RE = new RegExp(`^/projects/(${UUID_SEG})(?:/(start|approve|pause|resume|cancel|uploads|voices|export|annotations|flow|flow-apply|creative|creative-place|analyze))?$`)
 const PROJECT_MUSIC_RE = new RegExp(`^/projects/(${UUID_SEG})/music(/edit)?$`)
 const WORKFLOW_RE = new RegExp(`^/projects/(${UUID_SEG})/workflow(?:/(run|apply-template))?$`)
 const WORKFLOW_SELECT_RE = new RegExp(`^/projects/(${UUID_SEG})/workflow/nodes/(${UUID_SEG})/select-take$`)
@@ -56,14 +58,33 @@ const TAKE_SELECT_RE = new RegExp(`^/takes/(${UUID_SEG})/select$`)
 const NARRATION_RE = new RegExp(`^/assets/(${UUID_SEG})/narration$`)
 const ANNOTATION_RE = new RegExp(`^/annotations/(${UUID_SEG})(?:/(send|apply|reject))?$`)
 const BLOB_RE = /^\/blobs\/([0-9a-f]{64})$/
+const SHA_HEX_RE = /^[0-9a-f]{64}$/
 
 const UPLOAD_SNIFFERS: Record<string, (b: Buffer) => boolean> = {
+  'video/mp4': (b) =>
+    b.length >= 16 &&
+    b.toString('ascii', 4, 8) === 'ftyp' &&
+    /^(?:isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV)$/.test(b.toString('ascii', 8, 12)),
+  'video/webm': (b) =>
+    b.length >= 12 && b.readUInt32BE(0) === 0x1a45dfa3 && b.subarray(0, 128).includes('webm'),
   'image/png': (b) => b.length >= 8 && b.readUInt32BE(0) === 0x89504e47,
   'image/jpeg': (b) => b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
   'image/webp': (b) => b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WEBP',
   'audio/mpeg': (b) => b.length >= 3 && (b.toString('ascii', 0, 3) === 'ID3' || (b[0] === 0xff && (b[1]! & 0xe0) === 0xe0)),
   'audio/wav': (b) => b.length >= 12 && b.toString('ascii', 0, 4) === 'RIFF' && b.toString('ascii', 8, 12) === 'WAVE',
 }
+const ANALYZE_EXT_BY_MIME: Record<string, string> = {
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav',
+  'audio/ogg': 'ogg',
+  'audio/flac': 'flac',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/webp': 'webp',
+}
+const ANALYZE_BUCKETS_RANGE = { lo: 1, hi: 4000 } as const
 const MUSIC_AUDIO_MIMES = new Set(['audio/mpeg', 'audio/wav'])
 const INFLIGHT_PROJECT_STATES = new Set(['planning', 'running', 'composing'])
 const INFLIGHT_ITEM_STATES = new Set(['queued', 'running', 'pending'])
@@ -457,6 +478,137 @@ async function handleProjectUpload(c: RouteCtx, projectId: string): Promise<void
   } finally { release() }
 }
 
+function parseFrameRate(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.round(raw * 1000) / 1000
+  if (typeof raw !== 'string' || !raw.trim()) return null
+  const [nStr, dStr] = raw.trim().split('/')
+  if (dStr !== undefined) {
+    const num = Number(nStr)
+    const den = Number(dStr)
+    return Number.isFinite(num) && Number.isFinite(den) && num > 0 && den > 0 ? Math.round((num / den) * 1000) / 1000 : null
+  }
+  const direct = Number(raw)
+  return Number.isFinite(direct) && direct > 0 ? Math.round(direct * 1000) / 1000 : null
+}
+
+function parseProbeSummary(raw: unknown) {
+  const obj = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const fmt = obj.format && typeof obj.format === 'object' ? (obj.format as Record<string, unknown>) : {}
+  const streams = Array.isArray(obj.streams)
+    ? obj.streams.filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+    : []
+  const video = streams.find((s) => s.codec_type === 'video')
+  const audio = streams.find((s) => s.codec_type === 'audio')
+  let dur = Number(fmt.duration)
+  if (!Number.isFinite(dur) || dur <= 0) {
+    dur = 0
+    for (const s of streams) {
+      const sd = Number(s.duration)
+      if (Number.isFinite(sd) && sd > dur) dur = sd
+    }
+  }
+  if (dur <= 0 && typeof obj.durationSec === 'number' && Number.isFinite(obj.durationSec) && obj.durationSec > 0) {
+    dur = obj.durationSec
+  }
+  const durationSec = Math.round(Math.max(0, dur) * 1000) / 1000
+  const hasVideo = video ? true : Boolean(obj.hasVideo)
+  const hasAudio = audio ? true : Boolean(obj.hasAudio)
+  const rawW = Number(video?.width ?? obj.width)
+  const rawH = Number(video?.height ?? obj.height)
+  return {
+    durationSec,
+    width: hasVideo && Number.isFinite(rawW) && rawW > 0 ? Math.trunc(rawW) : null,
+    height: hasVideo && Number.isFinite(rawH) && rawH > 0 ? Math.trunc(rawH) : null,
+    fps: hasVideo ? (parseFrameRate(video?.avg_frame_rate) ?? parseFrameRate(video?.r_frame_rate) ?? parseFrameRate(obj.fps)) : null,
+    hasVideo,
+    hasAudio,
+  }
+}
+
+async function resolveAnalyzeBlobSha(c: RouteCtx, projectId: string, body: Record<string, unknown>): Promise<string> {
+  const { uid, studio, pool } = c
+  if (body.blobSha !== undefined && body.blobSha !== null && String(body.blobSha).trim() !== '') {
+    const sha = typeof body.blobSha === 'string' ? body.blobSha.trim().toLowerCase() : ''
+    if (!SHA_HEX_RE.test(sha)) throw new HttpError(400, 'BAD_REQUEST', 'blobSha must be a 64-character hex sha256')
+    return sha
+  }
+  const nodeId = typeof body.nodeId === 'string' ? body.nodeId.trim() : ''
+  if (!nodeId) throw new HttpError(400, 'BAD_REQUEST', 'provide nodeId or blobSha')
+  if (!studio.workflowStore) throw noWorkflow()
+  const graph = await studio.workflowStore.getGraph(uid, projectId)
+  const node = graph.nodes.find((n) => n.id === nodeId)
+  if (!node) throw notFound()
+  for (const cand of [node.outputData?.blobSha, node.config?.blobSha]) {
+    if (typeof cand === 'string' && SHA_HEX_RE.test(cand.trim().toLowerCase())) return cand.trim().toLowerCase()
+  }
+  if (node.activeTakeId) {
+    const view = await studio.store.projectView(uid, projectId).catch(() => null)
+    const takes = Array.isArray(view?.takes) ? (view.takes as Array<{ id?: string; blobSha?: string | null }>) : []
+    const takeSha = takes.find((t) => t.id === node.activeTakeId)?.blobSha
+    if (typeof takeSha === 'string' && SHA_HEX_RE.test(takeSha.toLowerCase())) return takeSha.toLowerCase()
+    if (pool) {
+      const r = await pool.query<{ blob_sha: string | null }>('SELECT blob_sha FROM studio_takes WHERE id = $1 AND project_id = $2', [node.activeTakeId, projectId])
+      const dbSha = r.rows[0]?.blob_sha
+      if (typeof dbSha === 'string' && SHA_HEX_RE.test(dbSha.toLowerCase())) return dbSha.toLowerCase()
+    }
+  }
+  throw new HttpError(409, 'STUDIO_NODE_NO_MEDIA', 'workflow node has no media blob to analyze')
+}
+
+async function readWaveformPcm(outDir: string, outputs: Array<{ path?: string }> | undefined): Promise<Buffer> {
+  const primary = outputs?.[0]?.path
+  if (typeof primary === 'string' && primary) {
+    const buf = await readFile(primary).catch(() => null)
+    if (buf) return buf
+  }
+  const wavePcm = await readFile(join(outDir, 'wave.pcm')).catch(() => null)
+  if (wavePcm) return wavePcm
+  return readFile(join(outDir, 'pcm.raw'))
+}
+
+async function handleProjectAnalyze(c: RouteCtx, projectId: string): Promise<void> {
+  const { req, res, uid, studio, tracker } = c
+  if (!(await studio.store.projectOwned(uid, projectId))) throw notFound()
+  if (!studio.compose?.configured()) throw new HttpError(503, 'STUDIO_COMPOSE_OFF', 'compose sandbox is not configured')
+  const body = bodyRecord(await readJsonBody(req))
+  let buckets: number | undefined
+  if (body.buckets !== undefined) {
+    const b = Number(body.buckets)
+    if (!Number.isInteger(b) || b < ANALYZE_BUCKETS_RANGE.lo || b > ANALYZE_BUCKETS_RANGE.hi)
+      throw new HttpError(400, 'BAD_REQUEST', `buckets must be ${ANALYZE_BUCKETS_RANGE.lo}..${ANALYZE_BUCKETS_RANGE.hi}`)
+    buckets = b
+  }
+  const blobSha = await resolveAnalyzeBlobSha(c, projectId, body)
+  const file =
+    (await studio.blobs.open(BigInt(uid), blobSha)) ??
+    (studio.blobs.openCatalog ? await studio.blobs.openCatalog(blobSha) : null)
+  if (!file) throw notFound()
+  if (isHttpDisconnected(req, res)) return
+  const release = tracker.begin('studio', res)
+  const compose = studio.compose
+  const jobId = `analyze-${randomUUID()}`
+  try {
+    const { inDir, outDir } = await compose.prepare(jobId)
+    const inputName = `input.${ANALYZE_EXT_BY_MIME[file.mime] ?? 'bin'}`
+    await copyFile(file.path, join(inDir, inputName))
+    const probed = await compose.run(jobId, { op: 'probe', file: inputName })
+    const probe = parseProbeSummary(probed.stdoutJson)
+    let audio: AudioEnvelopeAnalysis | null = null
+    if (probe.hasAudio && probe.durationSec > 0) {
+      const waveRes = await compose.run(jobId, { op: 'waveform_pcm', file: inputName })
+      const pcm = await readWaveformPcm(outDir, waveRes.outputs)
+      audio = analyzeAudioEnvelope(pcm, probe.durationSec, buckets !== undefined ? { buckets } : undefined)
+    }
+    const suggestedTrim = audio
+      ? { inSec: audio.suggestedTrimInSec, outSec: audio.suggestedTrimOutSec }
+      : { inSec: 0, outSec: probe.durationSec }
+    sendJson(res, 200, { projectId, blobSha, probe, audio, suggestedTrim })
+  } finally {
+    await compose.cleanup(jobId).catch(() => { /* ignore: best-effort compose sandbox cleanup */ })
+    release()
+  }
+}
+
 async function handleProjectRoutes(c: RouteCtx): Promise<void> {
   const { req, res, url, sub, method, uid, studio, tracker, pollStep } = c
   if (sub === '/projects' && method === 'GET') {
@@ -532,6 +684,7 @@ async function handleProjectRoutes(c: RouteCtx): Promise<void> {
   }
   if (action === 'uploads' && method === 'POST') { await handleProjectUpload(c, projectId!); return }
   if (method !== 'POST') throw notFound()
+  if (action === 'analyze') { await handleProjectAnalyze(c, projectId!); return }
   if (action === 'creative' || action === 'creative-place') {
     if (!studio.creative?.allowed(uid) || !studio.orchestrator?.creative) throw new HttpError(503, 'STUDIO_TOOL_OFF', 'creative tool not configured')
     const raw = bodyRecord(await readJsonBody(req))

@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import html
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -26,6 +29,7 @@ SELF_ROOT = Path(__file__).resolve().parent.parent
 
 MASTER_ENV = "OPENCLAUDE_V3_MASTER_BASE_URL"
 TOKEN_ENV = "OPENCLAUDE_V3_CONTAINER_TOKEN"
+AUTH_FILE_ENV = "OC_STUDIO_AUTH_FILE"
 AUTH_FILES = (
     Path("/home/agent/.openclaude/container-auth.json"),
     Path.home() / ".openclaude" / "container-auth.json",
@@ -65,9 +69,12 @@ EXT_MIME = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
     ".webp": "image/webp",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
     ".mp3": "audio/mpeg",
     ".wav": "audio/wav",
 }
+MP4_BRAND_RE = re.compile(rb"^(?:isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV)$")
 
 
 class StudioFailure(Exception):
@@ -91,7 +98,9 @@ def auth() -> tuple[str, str]:
     token = os.environ.get(TOKEN_ENV, "").strip()
     if base and token:
         return base, token
-    for path in AUTH_FILES:
+    override = os.environ.get(AUTH_FILE_ENV)
+    candidates = (Path(override).expanduser(),) if override is not None and override.strip() else AUTH_FILES
+    for path in candidates:
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -187,6 +196,10 @@ def detect_upload_mime(path: Path, head: bytes) -> str:
         return "image/jpeg"
     if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
         return "image/webp"
+    if len(head) >= 16 and head[4:8] == b"ftyp" and MP4_BRAND_RE.match(head[8:12]):
+        return "video/mp4"
+    if len(head) >= 12 and head[:4] == b"\x1a\x45\xdf\xa3" and b"webm" in head[:128]:
+        return "video/webm"
     if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
         return "audio/wav"
     if len(head) >= 3 and (head[:3] == b"ID3" or (head[0] == 0xFF and (head[1] & 0xE0) == 0xE0)):
@@ -196,7 +209,7 @@ def detect_upload_mime(path: Path, head: bytes) -> str:
         return ext_mime
     raise StudioFailure(
         "STUDIO_UNSUPPORTED_MEDIA",
-        f"unsupported media type for upload (PNG/JPEG/WebP/MP3/WAV only): {path}",
+        f"unsupported media type for upload (PNG/JPEG/WebP/MP4/WebM/MP3/WAV only): {path}",
     )
 
 
@@ -210,7 +223,7 @@ def upload_file(project_id: str, file_path: str, name: str | None = None) -> dic
     if size > UPLOAD_CEILING_BYTES:
         raise StudioFailure("STUDIO_UPLOAD_TOO_LARGE", f"file exceeds 25 MB: {p}")
     data = p.read_bytes()
-    mime = detect_upload_mime(p, data[:16])
+    mime = detect_upload_mime(p, data[:128])
     fname = parse.quote((name or p.name)[:200], safe="")
     res = call(
         "POST",
@@ -466,7 +479,7 @@ def _run_node_shortcut(
         asset = upload_file(pid, fpath)
         src_id = str(uuid.uuid4())
         mime = str((asset.get("meta") or {}).get("mime") or "")
-        media_kind = "audio" if mime.startswith("audio/") else "image"
+        media_kind = "audio" if mime.startswith("audio/") else ("video" if mime.startswith("video/") else "image")
         upsert_nodes.append(
             {
                 "id": src_id,
@@ -1356,6 +1369,223 @@ def cmd_download(ns: argparse.Namespace) -> None:
     emit(info, info["path"], ns.json)
 
 
+def cmd_analyze(ns: argparse.Namespace) -> None:
+    if bool(ns.node) == bool(ns.blob_sha):
+        raise StudioFailure("STUDIO_INVALID_INPUT", "provide either --node or --blob-sha")
+    body: dict = {"nodeId": ns.node.strip()} if ns.node else {}
+    if ns.blob_sha:
+        sha = ns.blob_sha.strip().lower()
+        if not SHA_RE.match(sha):
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"invalid blob sha256: {ns.blob_sha}")
+        body["blobSha"] = sha
+    if ns.buckets is not None:
+        if not (1 <= ns.buckets <= 4000):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "--buckets must be 1..4000")
+        body["buckets"] = ns.buckets
+    data = call("POST", f"/projects/{ns.project_id}/analyze", body)
+    probe = data.get("probe") if isinstance(data.get("probe"), dict) else {}
+    audio = data.get("audio") if isinstance(data.get("audio"), dict) else None
+    trim = data.get("suggestedTrim") if isinstance(data.get("suggestedTrim"), dict) else {}
+    res_str = f"{probe.get('width')}x{probe.get('height')} @ {probe.get('fps') or '?'}fps" if probe.get("hasVideo") else "无视频流"
+    lines = [
+        f"媒体探针 projectId={ns.project_id} blobSha={data.get('blobSha')}",
+        f"- 时长: {probe.get('durationSec', 0)}s | 分辨率: {res_str} | 音频状态: {'有音频' if probe.get('hasAudio') else '无音频'}",
+        f"- 建议裁剪点: {trim.get('inSec', 0)}s .. {trim.get('outSec', probe.get('durationSec', 0))}s",
+    ]
+    if audio:
+        peaks_ts = ", ".join(f"{t}s" for t in (audio.get("peakTimestampsSec") or [])[:8]) or "无"
+        lines.append(f"- 首尾静音: 首 {audio.get('leadingSilenceSec', 0)}s / 尾 {audio.get('trailingSilenceSec', 0)}s | 能量峰值: {peaks_ts}")
+    emit(data, "\n".join(lines), ns.json)
+
+
+def cmd_timeline(ns: argparse.Namespace) -> None:
+    if ns.tl_action == "get":
+        data = call("GET", f"/projects/{ns.project_id}/workflow")
+        tl = data.get("timeline") if isinstance(data, dict) and isinstance(data.get("timeline"), dict) else {"clips": [], "audioTracks": []}
+        clips = tl.get("clips") if isinstance(tl.get("clips"), list) else []
+        tracks = tl.get("audioTracks") if isinstance(tl.get("audioTracks"), list) else []
+        lines = [f"项目 {ns.project_id} 时间轴: {len(clips)} 视频片段, {len(tracks)} 音轨 (resolution={tl.get('resolution', '1080p')}, subtitles={tl.get('subtitles', 'burn')})"]
+        for idx, c in enumerate(clips):
+            if isinstance(c, dict):
+                lines.append(f"- clip[{idx}] {c.get('id', '')} {c.get('label', '')}: {c.get('inSec', 0)}s..{c.get('outSec', c.get('durationSec', 0))}s")
+        for idx, t in enumerate(tracks):
+            if isinstance(t, dict):
+                lines.append(f"- audio[{idx}] {t.get('id', '')} ({t.get('kind', '')}) {t.get('label', '')}: start={t.get('startSec', 0)}s dur={t.get('durationSec', 0)}s")
+        emit({"projectId": ns.project_id, "timeline": tl}, "\n".join(lines), ns.json)
+        return
+    if ns.tl_action == "set":
+        if bool(ns.timeline_json) == bool(ns.timeline_file):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "provide either --timeline-json or --timeline-file")
+        raw_text = Path(ns.timeline_file).expanduser().read_text(encoding="utf-8") if ns.timeline_file else str(ns.timeline_json)
+        parsed = json.loads(raw_text)
+        if not isinstance(parsed, dict):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "timeline must be a JSON object")
+        data = call("PATCH", f"/projects/{ns.project_id}/workflow", {"timeline": parsed})
+        saved = data.get("timeline") if isinstance(data, dict) and isinstance(data.get("timeline"), dict) else parsed
+        clips = saved.get("clips") if isinstance(saved.get("clips"), list) else []
+        tracks = saved.get("audioTracks") if isinstance(saved.get("audioTracks"), list) else []
+        emit({"projectId": ns.project_id, "timeline": saved}, f"已更新项目 {ns.project_id} 时间轴: {len(clips)} 视频片段, {len(tracks)} 音轨", ns.json)
+
+
+MOTION_RESOLUTIONS = {(1280, 720), (1920, 1080), (2560, 1440), (3840, 2160), (720, 1280), (1080, 1920), (1440, 2560), (2160, 3840), (720, 720), (1080, 1080), (1440, 1440), (2160, 2160)}
+MOTION_THEMES = {
+    "dark": ("radial-gradient(circle at 18% 18%, #1e293b 0%, #0f172a 55%, #090d16 100%)", "rgba(15, 23, 42, 0.82)", "rgba(148, 163, 184, 0.22)", "#f8fafc", "#cbd5e1", "#3b82f6", "rgba(59, 130, 246, 0.16)"),
+    "light": ("linear-gradient(145deg, #f8fafc 0%, #eef2f6 58%, #e2e8f0 100%)", "rgba(255, 255, 255, 0.88)", "rgba(15, 23, 42, 0.12)", "#0f172a", "#475569", "#2563eb", "rgba(37, 99, 235, 0.12)"),
+    "cinema": ("radial-gradient(circle at 50% 24%, #182232 0%, #0b0f17 64%, #05070b 100%)", "rgba(11, 15, 23, 0.86)", "rgba(226, 232, 240, 0.2)", "#f1f5f9", "#94a3b8", "#60a5fa", "rgba(96, 165, 250, 0.15)"),
+}
+
+
+def _esc_html(val: str) -> str:
+    return html.escape(val, quote=True).replace("`", "&#96;")
+
+
+def _esc_js(val: str) -> str:
+    return json.dumps(val)[1:-1].replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+
+def _motion_preflight() -> dict:
+    node_bin, node_ver = shutil.which("node"), None
+    if node_bin:
+        try:
+            proc = subprocess.run([node_bin, "--version"], capture_output=True, text=True, timeout=5, check=False)
+            node_ver = proc.stdout.strip().splitlines()[0] if proc.returncode == 0 and proc.stdout.strip() else None
+        except OSError:
+            node_ver = None
+    chrome_path: str | None = None
+    chrome_override = os.environ.get("CHROME_PATH")
+    if chrome_override is not None:
+        cp = Path(chrome_override.strip())
+        if chrome_override.strip() and cp.is_file() and os.access(cp, os.X_OK):
+            chrome_path = str(cp)
+    else:
+        chrome_path = next((shutil.which(c) for c in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser") if shutil.which(c)), None)
+        if not chrome_path:
+            chrome_path = next((f for f in ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium") if Path(f).is_file() and os.access(f, os.X_OK)), None)
+    ffmpeg_path, npx_path, hf_path = shutil.which("ffmpeg"), shutil.which("npx"), shutil.which("hyperframes")
+    missing = [k for k, ok in (("node", bool(node_ver)), ("chrome", bool(chrome_path)), ("ffmpeg", bool(ffmpeg_path)), ("npx", bool(npx_path or hf_path))) if not ok]
+    ready = len(missing) == 0
+    guidance = "HyperFrames (Apache-2.0) 渲染依赖已就绪。" if ready else f"缺少包装渲染依赖 ({', '.join(missing)})：请确认容器已安装 Node.js、无头 Chromium/Chrome、ffmpeg 与 npx/hyperframes (Apache-2.0)。"
+    return {
+        "engine": {"name": "hyperframes", "license": "Apache-2.0", "cliPackage": "hyperframes"},
+        "ready": ready, "missing": missing, "nodeVersion": node_ver, "chromePath": chrome_path,
+        "ffmpegPath": ffmpeg_path, "npxPath": npx_path, "hyperframesPath": hf_path, "guidance": guidance,
+    }
+
+
+def _build_motion_files(*, template: str, title: str, subtitle: str | None, accent: str | None, metrics: list[tuple[str, str]], duration: float, width: int, height: int, fps: int, theme: str) -> tuple[str, str, str]:
+    clean_title = title.strip()
+    if not clean_title or len(clean_title) > 200:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--title must be 1..200 non-empty characters")
+    if not (0.5 <= duration <= 30.0):
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--duration must be between 0.5 and 30 seconds")
+    if (width, height) not in MOTION_RESOLUTIONS:
+        raise StudioFailure("STUDIO_INVALID_INPUT", f"unsupported resolution {width}x{height} (use 16:9, 9:16, or 1:1)")
+    comp_id = f"hf-{template.replace('_', '-')}"
+    bg, surface, border, ink, muted, acc_col, acc_soft = MOTION_THEMES[theme]
+    t_html = _esc_html(clean_title)
+    s_html = _esc_html(subtitle.strip()) if subtitle and subtitle.strip() else ""
+    a_html = _esc_html(accent.strip()) if accent and accent.strip() else ""
+    if template == "title_card":
+        body = '<div class="hf-hero">' + (f'<div class="hf-eyebrow hf-anim-item">{a_html}</div>' if a_html else "") + f'<h1 class="hf-title hf-anim-item">{t_html}</h1><div class="hf-rule hf-anim-item"></div>' + (f'<p class="hf-subtitle hf-anim-item">{s_html}</p>' if s_html else "") + "</div>"
+    elif template == "callout_card":
+        body = '<div class="hf-callout-wrap"><div class="hf-callout-card hf-anim-item">' + (f'<span class="hf-pill hf-anim-item">{a_html}</span>' if a_html else "") + f'<h2 class="hf-callout-title hf-anim-item">{t_html}</h2>' + (f'<p class="hf-callout-sub hf-anim-item">{s_html}</p>' if s_html else "") + "</div></div>"
+    elif template == "highlight_caption":
+        body = '<div class="hf-caption-dock"><div class="hf-caption-bar hf-anim-item">' + (f'<span class="hf-caption-tag hf-anim-item">{a_html}</span>' if a_html else "") + f'<div class="hf-caption-copy"><div class="hf-caption-title hf-anim-item">{t_html}</div>' + (f'<div class="hf-caption-sub hf-anim-item">{s_html}</div>' if s_html else "") + "</div></div></div>"
+    else:
+        cards = "".join(f'<div class="hf-metric-card hf-anim-item"><div class="hf-metric-val">{_esc_html(v)}</div><div class="hf-metric-lbl">{_esc_html(k)}</div></div>' for k, v in metrics)
+        body = '<div class="hf-data-panel"><div class="hf-data-head">' + (f'<div class="hf-eyebrow hf-anim-item">{a_html}</div>' if a_html else "") + f'<h2 class="hf-data-title hf-anim-item">{t_html}</h2>' + (f'<p class="hf-data-sub hf-anim-item">{s_html}</p>' if s_html else "") + "</div>" + (f'<div class="hf-metrics-grid">{cards}</div>' if cards else "") + "</div>"
+    dur = round(duration, 3)
+    enter_d, exit_d = round(min(0.55, dur * 0.35), 3), round(min(0.4, dur * 0.25), 3)
+    exit_s = round(max(enter_d, dur - exit_d), 3)
+    css = (
+        f":root {{ --hf-bg:{bg}; --hf-surface:{surface}; --hf-border:{border}; --hf-ink:{ink}; --hf-muted:{muted}; --hf-accent:{acc_col}; --hf-accent-soft:{acc_soft}; --hf-font-sans: Noto Sans CJK SC, PingFang SC, sans-serif; }} "
+        f"* {{ box-sizing:border-box; }} html, body {{ margin:0; width:{width}px; height:{height}px; overflow:hidden; background:#090d16; color:var(--hf-ink); font-family:var(--hf-font-sans); }} "
+        f"#stage {{ position:relative; width:{width}px; height:{height}px; overflow:hidden; background:var(--hf-bg); }} .hf-safe {{ position:absolute; inset:0; padding:8%; display:flex; flex-direction:column; }} "
+        ".hf-hero { margin:auto 0; max-width:84%; display:flex; flex-direction:column; gap:1.8vmin; } .hf-eyebrow { align-self:flex-start; padding:0.6vmin 1.6vmin; border-radius:999px; background:var(--hf-accent-soft); border:1px solid var(--hf-border); color:var(--hf-accent); font-size:2.1vmin; font-weight:600; } "
+        ".hf-title { margin:0; font-size:6.8vmin; line-height:1.16; font-weight:700; } .hf-rule { width:9vmin; height:0.45vmin; border-radius:999px; background:var(--hf-accent); } "
+        ".hf-subtitle, .hf-callout-sub, .hf-caption-sub, .hf-data-sub, .hf-metric-lbl { margin:0; font-size:2.5vmin; color:var(--hf-muted); } .hf-callout-wrap { margin-top:auto; display:flex; } "
+        ".hf-callout-card { max-width:72%; padding:3.2vmin 3.8vmin; border-radius:2.2vmin; background:var(--hf-surface); border:1px solid var(--hf-border); border-left:0.6vmin solid var(--hf-accent); display:flex; flex-direction:column; gap:1.2vmin; } "
+        ".hf-pill { align-self:flex-start; padding:0.45vmin 1.3vmin; border-radius:0.8vmin; background:var(--hf-accent-soft); color:var(--hf-accent); font-size:1.9vmin; font-weight:600; } .hf-callout-title { margin:0; font-size:4.4vmin; font-weight:700; } "
+        ".hf-caption-dock { margin-top:auto; display:flex; justify-content:center; } .hf-caption-bar { display:inline-flex; align-items:center; gap:2vmin; max-width:90%; padding:1.8vmin 3vmin; border-radius:1.6vmin; background:var(--hf-surface); border:1px solid var(--hf-border); } "
+        ".hf-caption-tag { padding:0.6vmin 1.4vmin; border-radius:0.9vmin; background:var(--hf-accent); color:#fff; font-size:2vmin; font-weight:700; } .hf-caption-title { font-size:3.4vmin; font-weight:700; } "
+        ".hf-data-panel { margin:auto 0; display:flex; flex-direction:column; gap:3.2vmin; } .hf-data-title { margin:0; font-size:5.2vmin; font-weight:700; } "
+        ".hf-metrics-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(22vmin, 1fr)); gap:2.2vmin; } .hf-metric-card { padding:2.6vmin 2.8vmin; border-radius:1.8vmin; background:var(--hf-surface); border:1px solid var(--hf-border); display:flex; flex-direction:column; gap:0.8vmin; } .hf-metric-val { font-size:5vmin; font-weight:700; color:var(--hf-accent); }"
+    )
+    html_doc = (
+        f'<!doctype html>\n<html lang="zh-CN">\n<head>\n  <meta charset="utf-8" />\n  <meta name="viewport" content="width={width}, height={height}" />\n  <title>{t_html}</title>\n'
+        f'  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>\n  <style>{css}</style>\n</head>\n<body>\n'
+        f'  <div id="stage" data-composition-id="{_esc_html(comp_id)}" data-start="0" data-width="{width}" data-height="{height}" data-duration="{dur}" data-fps="{fps}">\n'
+        f'    <section class="hf-safe clip" data-start="0" data-duration="{dur}" data-track-index="0">{body}</section>\n  </div>\n'
+        f'  <script>\n    (function () {{\n      var compId = "{_esc_js(comp_id)}";\n      var nodes = Array.prototype.slice.call(document.querySelectorAll(".hf-anim-item"));\n      window.__timelines = window.__timelines || {{}};\n'
+        f'      if (window.gsap && typeof window.gsap.timeline === "function") {{\n        var tl = window.gsap.timeline({{ paused: true }});\n        if (nodes.length > 0) {{\n'
+        f'          tl.fromTo(nodes, {{ y: 24, opacity: 0 }}, {{ y: 0, opacity: 1, duration: {enter_d}, stagger: 0.06, ease: "power3.out" }}, 0);\n'
+        f'          if ({exit_d} > 0.05 && {exit_s} < {dur}) tl.to(nodes, {{ y: -12, opacity: 0, duration: {exit_d}, ease: "power2.in" }}, {exit_s});\n        }}\n        window.__timelines[compId] = tl;\n'
+        f'      }} else {{\n        window.__timelines[compId] = {{ paused: true, duration: function () {{ return {dur}; }}, seek: function () {{ return this; }}, progress: function () {{ return this; }} }};\n      }}\n    }})();\n  </script>\n</body>\n</html>\n'
+    )
+    manifest = {
+        "$schema": "https://hyperframes.heygen.com/schema/hyperframes.json",
+        "engine": {"name": "hyperframes", "license": "Apache-2.0", "cliPackage": "hyperframes"},
+        "entryFile": "index.html",
+        "composition": {"id": comp_id, "template": template, "width": width, "height": height, "fps": fps, "durationSec": dur, "theme": theme, "safeAreaPct": 8},
+        "paths": {"blocks": "compositions", "components": "compositions/components", "assets": "assets"},
+    }
+    return comp_id, html_doc, json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+
+
+def cmd_motion(ns: argparse.Namespace) -> None:
+    if ns.motion_action == "preflight":
+        info = _motion_preflight()
+        status_label = "READY" if info["ready"] else f"MISSING ({', '.join(info['missing'])})"
+        summary = f"HyperFrames (Apache-2.0) preflight: {status_label}\n- node: {info['nodeVersion'] or 'missing'} | chrome: {info['chromePath'] or 'missing'} | ffmpeg: {info['ffmpegPath'] or 'missing'} | npx: {info['npxPath'] or info['hyperframesPath'] or 'missing'}\n- guidance: {info['guidance']}"
+        emit(info, summary, ns.json)
+        return
+    if ns.motion_action == "scaffold":
+        metrics: list[tuple[str, str]] = []
+        for raw_m in ns.metric or []:
+            k, sep, v = str(raw_m).partition("=")
+            if not sep or not k.strip() or not v.strip():
+                raise StudioFailure("STUDIO_INVALID_INPUT", f"invalid --metric {raw_m!r}; expected key=value")
+            metrics.append((k.strip()[:80], v.strip()[:80]))
+        if len(metrics) > 8:
+            raise StudioFailure("STUDIO_INVALID_INPUT", "at most 8 --metric items are supported")
+        comp_id, html_doc, manifest_text = _build_motion_files(template=ns.template, title=ns.title, subtitle=ns.subtitle, accent=ns.accent, metrics=metrics, duration=ns.duration, width=ns.width, height=ns.height, fps=ns.fps, theme=ns.theme)
+        out_dir = Path(ns.out_dir).expanduser().resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        html_path, manifest_path = out_dir / "index.html", out_dir / "hyperframes.json"
+        html_path.write_text(html_doc, encoding="utf-8")
+        manifest_path.write_text(manifest_text, encoding="utf-8")
+        res = {"ok": True, "engine": "hyperframes", "license": "Apache-2.0", "compositionId": comp_id, "template": ns.template, "outDir": str(out_dir), "htmlPath": str(html_path), "manifestPath": str(manifest_path), "width": ns.width, "height": ns.height, "fps": ns.fps, "durationSec": round(ns.duration, 3), "theme": ns.theme}
+        emit(res, f"已生成 HyperFrames 包装工程 ({comp_id}): {html_path}", ns.json)
+        return
+    if ns.motion_action == "render":
+        if str(ns.dir).startswith("-") or (ns.out and str(ns.out).startswith("-")):
+            raise StudioFailure("STUDIO_INVALID_INPUT", "paths must not start with '-'")
+        proj_dir = Path(ns.dir).expanduser().resolve()
+        if not proj_dir.is_dir() or not (proj_dir / "index.html").is_file():
+            raise StudioFailure("STUDIO_INVALID_INPUT", f"HyperFrames project index.html not found in: {proj_dir}")
+        preflight = _motion_preflight()
+        if not preflight["ready"]:
+            raise StudioFailure("STUDIO_MOTION_DEPS_MISSING", preflight["guidance"], missing=preflight["missing"], preflight=preflight)
+        out_path = Path(ns.out).expanduser().resolve() if ns.out else (resolve_out_dir(None) / f"motion-{int(time.time())}-{uuid.uuid4().hex[:8]}.mp4").resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        prefix = [preflight["npxPath"], "--yes", "hyperframes"] if preflight["npxPath"] else [str(preflight["hyperframesPath"])]
+        argv = [*prefix, "render", str(proj_dir), "--quality", ns.quality, "--output", str(out_path)]
+        run_env = dict(os.environ)
+        if preflight["chromePath"]:
+            run_env.setdefault("CHROME_PATH", str(preflight["chromePath"]))
+        proc = subprocess.run(argv, capture_output=True, text=True, check=False, env=run_env, timeout=300)
+        if proc.returncode != 0 or not out_path.is_file():
+            detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()[-600:]
+            raise StudioFailure("STUDIO_MOTION_RENDER_FAILED", f"HyperFrames render failed: {detail}")
+        out_data: dict = {"ok": True, "engine": "hyperframes", "license": "Apache-2.0", "dir": str(proj_dir), "quality": ns.quality, "outputPath": str(out_path)}
+        lines = [f"渲染完成: {out_path}"]
+        if ns.project:
+            asset = upload_file(ns.project, str(out_path))
+            out_data.update({"projectId": ns.project, "assetId": asset["id"], "blobSha": asset.get("blobSha"), "asset": asset})
+            lines.append(f"已上传至项目 {ns.project}: assetId={asset['id']} blobSha={asset.get('blobSha')}")
+        emit(out_data, "\n".join(lines), ns.json)
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help="Output machine-readable JSON")
@@ -1591,11 +1821,53 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--remove", action="store_true")
     p.set_defaults(func=cmd_place)
 
-    p = subparsers.add_parser("upload", parents=[common], help="Upload an image/audio file to a project")
+    p = subparsers.add_parser("upload", parents=[common], help="Upload an image/video/audio file to a project")
     p.add_argument("project_id")
     p.add_argument("file")
     p.add_argument("--name")
     p.set_defaults(func=cmd_upload)
+
+    p = subparsers.add_parser("analyze", parents=[common], help="Analyze media probe info & audio envelope trim points (0 credits)")
+    p.add_argument("project_id")
+    p.add_argument("--node", help="Workflow node ID to analyze")
+    p.add_argument("--blob-sha", help="64-hex blob sha256 to analyze")
+    p.add_argument("--buckets", type=int, help="Waveform envelope bucket count (1..4000)")
+    p.set_defaults(func=cmd_analyze)
+
+    p_tl = subparsers.add_parser("timeline", parents=[common], help="Inspect or update project editing timeline (clips & audioTracks)")
+    tl_sub = p_tl.add_subparsers(dest="tl_action", required=True)
+    ptl = tl_sub.add_parser("get", parents=[common], help="Get project timeline clips and audioTracks")
+    ptl.add_argument("project_id")
+    ptl.set_defaults(func=cmd_timeline)
+    ptl = tl_sub.add_parser("set", parents=[common], help="Set project timeline via JSON string or file")
+    ptl.add_argument("project_id")
+    ptl.add_argument("--timeline-json", help="Timeline JSON object string")
+    ptl.add_argument("--timeline-file", help="Path to timeline JSON file")
+    ptl.set_defaults(func=cmd_timeline)
+
+    p_mo = subparsers.add_parser("motion", parents=[common], help="Apache-2.0 HyperFrames motion graphics workflow (preflight/scaffold/render)")
+    mo_sub = p_mo.add_subparsers(dest="motion_action", required=True)
+    pmo = mo_sub.add_parser("preflight", parents=[common], help="Check local node, headless chrome/chromium, ffmpeg & npx readiness")
+    pmo.set_defaults(func=cmd_motion)
+    pmo = mo_sub.add_parser("scaffold", parents=[common], help="Scaffold a self-contained HyperFrames HTML + manifest project")
+    pmo.add_argument("--template", required=True, choices=("title_card", "callout_card", "highlight_caption", "data_card"))
+    pmo.add_argument("--title", required=True)
+    pmo.add_argument("--subtitle")
+    pmo.add_argument("--accent")
+    pmo.add_argument("--metric", action="append", help="Metric k=v pair for data_card (repeatable)")
+    pmo.add_argument("--duration", type=float, default=4.0)
+    pmo.add_argument("--width", type=int, default=1920)
+    pmo.add_argument("--height", type=int, default=1080)
+    pmo.add_argument("--fps", type=int, default=30, choices=(24, 25, 30))
+    pmo.add_argument("--theme", default="dark", choices=("dark", "light", "cinema"))
+    pmo.add_argument("--out-dir", required=True)
+    pmo.set_defaults(func=cmd_motion)
+    pmo = mo_sub.add_parser("render", parents=[common], help="Render a HyperFrames project directory to MP4 (optionally upload to project)")
+    pmo.add_argument("dir")
+    pmo.add_argument("--quality", default="looks", choices=("draft", "looks", "delivery"))
+    pmo.add_argument("--out", help="Target output MP4 path")
+    pmo.add_argument("--project", help="Optional project ID to auto-upload rendered MP4")
+    pmo.set_defaults(func=cmd_motion)
 
     p = subparsers.add_parser("wait", parents=[common], help="Wait for project/node/asset tasks to settle")
     p.add_argument("project_id")

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -14,8 +14,15 @@ const CLI_PATH = join(REPO_ROOT, 'packages/commercial/agent-sandbox/platform-run
 
 const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x01, 0x02, 0x03, 0x04])
 const MP4_BYTES = Buffer.from('00000018ftypmp42-demo-video')
+const REAL_MP4_BYTES = Buffer.concat([
+  Buffer.from([0x00, 0x00, 0x00, 0x18]),
+  Buffer.from('ftypmp42', 'ascii'),
+  Buffer.from([0x00, 0x00, 0x00, 0x00]),
+  Buffer.from('mp42isom', 'ascii'),
+])
 const PNG_SHA = createHash('sha256').update(PNG_BYTES).digest('hex')
 const MP4_SHA = createHash('sha256').update(MP4_BYTES).digest('hex')
+const REAL_MP4_SHA = createHash('sha256').update(REAL_MP4_BYTES).digest('hex')
 const PROJECT_ID = '11111111-1111-4111-8111-111111111111'
 
 interface RunOut {
@@ -52,6 +59,12 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
   let srv: Server
   let baseUrl: string
   let lastPatchedNodeId = ''
+  let currentTimeline: Record<string, unknown> = {
+    clips: [{ id: 'clip-1', label: 'Intro', inSec: 0, outSec: 4, durationSec: 4 }],
+    audioTracks: [{ id: 'aud-1', kind: 'music', label: 'BGM', startSec: 0, durationSec: 4, gain: 0.8 }],
+    resolution: '1080p',
+    subtitles: 'burn',
+  }
   const recorded: Array<{ method: string; url: string; body?: unknown; contentType?: string }> = []
 
   before(async () => {
@@ -101,21 +114,56 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
         return
       }
       if (method === 'POST' && url === `/internal/v3/studio/projects/${PROJECT_ID}/uploads`) {
+        const uploadedSha = createHash('sha256').update(raw).digest('hex')
+        const rawFname = String(req.headers['x-filename'] ?? '')
         send(201, {
           asset: {
             id: '44444444-4444-4444-8444-444444444444',
-            name: 'ref.png',
-            blobSha: PNG_SHA,
+            name: rawFname ? decodeURIComponent(rawFname) : 'ref.png',
+            blobSha: uploadedSha,
             meta: { mime: ct, bytes: raw.length },
           },
         })
         return
       }
+      if (method === 'POST' && url === `/internal/v3/studio/projects/${PROJECT_ID}/analyze`) {
+        const reqBody = (parsed ?? {}) as { nodeId?: string; blobSha?: string; buckets?: number }
+        send(200, {
+          projectId: PROJECT_ID,
+          blobSha: reqBody.blobSha ?? REAL_MP4_SHA,
+          probe: { durationSec: 6.4, width: 1920, height: 1080, fps: 30, hasVideo: true, hasAudio: true },
+          audio: {
+            durationSec: 6.4,
+            bucketSec: 0.1,
+            peaks: [0, 0.42, 0.88, 0.01],
+            leadingSilenceSec: 0.3,
+            trailingSilenceSec: 0.4,
+            speechSegments: [{ startSec: 0.3, endSec: 6.0, peak: 0.88 }],
+            peakTimestampsSec: [1.8, 3.6],
+            suggestedTrimInSec: 0.22,
+            suggestedTrimOutSec: 6.08,
+          },
+          suggestedTrim: { inSec: 0.22, outSec: 6.08 },
+        })
+        return
+      }
+      if (method === 'GET' && url === `/internal/v3/studio/projects/${PROJECT_ID}/workflow`) {
+        send(200, { nodes: [], edges: [], timeline: currentTimeline })
+        return
+      }
       if (method === 'PATCH' && url === `/internal/v3/studio/projects/${PROJECT_ID}/workflow`) {
-        const nodes = ((parsed as { upsertNodes?: Array<{ id: string; kind: string }> })?.upsertNodes ?? [])
+        const patchObj = (parsed ?? {}) as {
+          upsertNodes?: Array<{ id: string; kind: string }>
+          upsertEdges?: unknown[]
+          timeline?: Record<string, unknown>
+        }
+        const nodes = patchObj.upsertNodes ?? []
         const target = nodes.find((n) => n.kind !== 'source_asset')
         if (target) lastPatchedNodeId = target.id
-        send(200, { nodes, edges: (parsed as { upsertEdges?: unknown[] })?.upsertEdges ?? [] })
+        if (patchObj.timeline && typeof patchObj.timeline === 'object') {
+          currentTimeline = patchObj.timeline
+        }
+        send(200, { nodes, edges: patchObj.upsertEdges ?? [], timeline: currentTimeline })
         return
       }
       if (method === 'POST' && url === `/internal/v3/studio/projects/${PROJECT_ID}/workflow/run`) {
@@ -201,6 +249,7 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
     const res = await runCli(['status'], {
       OPENCLAUDE_V3_MASTER_BASE_URL: undefined,
       OPENCLAUDE_V3_CONTAINER_TOKEN: undefined,
+      OC_STUDIO_AUTH_FILE: join(tmpDir, 'missing-container-auth.json'),
       HOME: tmpDir,
     })
     assert.equal(res.code, 1)
@@ -303,5 +352,203 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
     const nodes = (patchReq?.body as { upsertNodes: Array<{ kind: string; config: { aspect?: string } }> })
       .upsertNodes
     assert.equal(nodes.find((n) => n.kind === 'gen_image')?.config.aspect, '1:1')
+  })
+
+  test('OCV5-1606: upload .mp4, analyze (--node / --blob-sha), timeline get/set & motion preflight/scaffold/render', async () => {
+    const env = {
+      OPENCLAUDE_V3_MASTER_BASE_URL: baseUrl,
+      OPENCLAUDE_V3_CONTAINER_TOKEN: 'test-token',
+      OC_STUDIO_OUT_DIR: outDir,
+    }
+
+    // 1. Upload .mp4 with video/mp4 magic-byte detection
+    const mp4Path = join(tmpDir, 'overlay.mp4')
+    await writeFile(mp4Path, REAL_MP4_BYTES)
+    recorded.length = 0
+    const up = await runCli(['upload', PROJECT_ID, mp4Path, '--json'], env)
+    assert.equal(up.code, 0, up.stderr)
+    const upJson = JSON.parse(up.stdout) as { asset: { id: string; blobSha: string; meta: { mime: string } } }
+    assert.equal(upJson.asset.blobSha, REAL_MP4_SHA)
+    assert.equal(upJson.asset.meta.mime, 'video/mp4')
+    const upReq = recorded.find((r) => r.method === 'POST' && r.url.endsWith('/uploads'))
+    assert.equal(upReq?.contentType, 'video/mp4')
+
+    // 2. Analyze via --node and --blob-sha (JSON + human readable)
+    recorded.length = 0
+    const anJsonRes = await runCli(
+      ['analyze', PROJECT_ID, '--blob-sha', REAL_MP4_SHA, '--buckets', '64', '--json'],
+      env,
+    )
+    assert.equal(anJsonRes.code, 0, anJsonRes.stderr)
+    const anData = JSON.parse(anJsonRes.stdout) as {
+      blobSha: string
+      probe: { durationSec: number; width: number; height: number }
+      suggestedTrim: { inSec: number; outSec: number }
+    }
+    assert.equal(anData.blobSha, REAL_MP4_SHA)
+    assert.equal(anData.probe.durationSec, 6.4)
+    assert.deepEqual(anData.suggestedTrim, { inSec: 0.22, outSec: 6.08 })
+    const anReq = recorded.find((r) => r.method === 'POST' && r.url.endsWith('/analyze'))
+    assert.deepEqual(anReq?.body, { blobSha: REAL_MP4_SHA, buckets: 64 })
+
+    const anHuman = await runCli(['analyze', PROJECT_ID, '--node', '22222222-2222-4222-8222-222222222222'], env)
+    assert.equal(anHuman.code, 0, anHuman.stderr)
+    assert.match(anHuman.stdout, /1920x1080/)
+    assert.match(anHuman.stdout, /0\.22s \.\. 6\.08s/)
+    assert.match(anHuman.stdout, /能量峰值/)
+
+    // 3. Timeline get & set (--timeline-json and --timeline-file)
+    const tlGet = await runCli(['timeline', 'get', PROJECT_ID, '--json'], env)
+    assert.equal(tlGet.code, 0, tlGet.stderr)
+    const tlGetData = JSON.parse(tlGet.stdout) as { timeline: { clips: Array<{ id: string }> } }
+    assert.equal(tlGetData.timeline.clips[0]?.id, 'clip-1')
+
+    const nextTimeline = {
+      clips: [
+        { id: 'clip-a', label: 'Trimmed Shot 1', inSec: 0.22, outSec: 3.5, durationSec: 3.28, transition: 'cut' },
+        { id: 'clip-b', label: 'Motion Card', inSec: 0, outSec: 2.5, durationSec: 2.5, transition: 'fade' },
+      ],
+      audioTracks: [{ id: 'aud-vo', kind: 'voice', label: 'Narration', startSec: 0.2, durationSec: 4.8, gain: 1 }],
+      resolution: '1080p',
+      subtitles: 'burn',
+    }
+    const tlFile = join(tmpDir, 'timeline.json')
+    await writeFile(tlFile, JSON.stringify(nextTimeline), 'utf8')
+    recorded.length = 0
+    const tlSet = await runCli(['timeline', 'set', PROJECT_ID, '--timeline-file', tlFile, '--json'], env)
+    assert.equal(tlSet.code, 0, tlSet.stderr)
+    const tlPatchReq = recorded.find((r) => r.method === 'PATCH' && r.url.endsWith('/workflow'))
+    assert.deepEqual(tlPatchReq?.body, { timeline: nextTimeline })
+
+    // Non-dict timeline JSON must fail cleanly
+    const badTl = await runCli(['timeline', 'set', PROJECT_ID, '--timeline-json', '[1,2,3]'], env)
+    assert.equal(badTl.code, 1)
+    assert.equal(JSON.parse(badTl.stderr.trim()).code, 'STUDIO_INVALID_INPUT')
+
+    // 4. Motion preflight & scaffold (Apache-2.0 HyperFrames + XSS escaping)
+    const pf = await runCli(['motion', 'preflight', '--json'], env)
+    assert.equal(pf.code, 0, pf.stderr)
+    const pfJson = JSON.parse(pf.stdout) as {
+      engine: { name: string; license: string }
+      ready: boolean
+      missing: string[]
+      guidance: string
+    }
+    assert.equal(pfJson.engine.name, 'hyperframes')
+    assert.equal(pfJson.engine.license, 'Apache-2.0')
+    assert.equal(typeof pfJson.ready, 'boolean')
+    assert.ok(Array.isArray(pfJson.missing))
+
+    const motionDir = join(tmpDir, 'hf-card')
+    const sc = await runCli(
+      [
+        'motion',
+        'scaffold',
+        '--template',
+        'data_card',
+        '--title',
+        'Q4 核心指标 <script>evil()</script>',
+        '--subtitle',
+        '音画同步精度 & 稳定性',
+        '--accent',
+        'CLARVY V5',
+        '--metric',
+        '渲染速度=3.2x',
+        '--metric',
+        'OOM 故障率=0%',
+        '--duration',
+        '4',
+        '--width',
+        '1920',
+        '--height',
+        '1080',
+        '--fps',
+        '30',
+        '--theme',
+        'cinema',
+        '--out-dir',
+        motionDir,
+        '--json',
+      ],
+      env,
+    )
+    assert.equal(sc.code, 0, sc.stderr)
+    const scJson = JSON.parse(sc.stdout) as {
+      ok: boolean
+      license: string
+      compositionId: string
+      htmlPath: string
+      manifestPath: string
+    }
+    assert.equal(scJson.ok, true)
+    assert.equal(scJson.license, 'Apache-2.0')
+    assert.equal(scJson.compositionId, 'hf-data-card')
+    const htmlContent = await readFile(scJson.htmlPath, 'utf8')
+    assert.match(htmlContent, /data-composition-id="hf-data-card"/)
+    assert.match(htmlContent, /Noto Sans CJK SC, PingFang SC, sans-serif/)
+    assert.equal(htmlContent.includes('<script>evil()</script>'), false)
+    assert.match(htmlContent, /&lt;script&gt;evil\(\)&lt;\/script&gt;/)
+    assert.match(htmlContent, /3\.2x/)
+    const manifestContent = JSON.parse(await readFile(scJson.manifestPath, 'utf8')) as {
+      engine: { license: string }
+      entryFile: string
+    }
+    assert.equal(manifestContent.engine.license, 'Apache-2.0')
+    assert.equal(manifestContent.entryFile, 'index.html')
+
+    // 5. Motion render: clear STUDIO_MOTION_DEPS_MISSING when headless browser is missing
+    const missingRender = await runCli(['motion', 'render', motionDir, '--json'], {
+      ...env,
+      CHROME_PATH: join(tmpDir, 'nonexistent-chrome'),
+    })
+    assert.equal(missingRender.code, 1)
+    const missingErr = JSON.parse(missingRender.stderr.trim()) as { code: string; missing: string[] }
+    assert.equal(missingErr.code, 'STUDIO_MOTION_DEPS_MISSING')
+    assert.ok(missingErr.missing.includes('chrome'))
+
+    // 6. Motion render with ready tool stubs + --project auto-upload
+    const fakeBin = join(tmpDir, 'fake-bin')
+    await mkdir(fakeBin, { recursive: true })
+    for (const [name, script] of Object.entries({
+      node: '#!/bin/sh\necho "v22.10.0"\n',
+      'fake-chrome': '#!/bin/sh\necho "Chromium 130"\n',
+      ffmpeg: '#!/bin/sh\necho "ffmpeg version 7.0"\n',
+      npx: `#!/bin/sh
+out=""
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "--output" ]; then
+    out="$2"
+    shift 2
+  else
+    shift 1
+  fi
+done
+python3 -c 'import sys; open(sys.argv[1], "wb").write(b"\\x00\\x00\\x00\\x18ftypmp42\\x00\\x00\\x00\\x00mp42isom")' "$out"
+`,
+    })) {
+      const p = join(fakeBin, name)
+      await writeFile(p, script, 'utf8')
+      await chmod(p, 0o755)
+    }
+    const renderedOut = join(tmpDir, 'rendered-card.mp4')
+    const renderOk = await runCli(
+      ['motion', 'render', motionDir, '--quality', 'delivery', '--out', renderedOut, '--project', PROJECT_ID, '--json'],
+      {
+        ...env,
+        PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        CHROME_PATH: join(fakeBin, 'fake-chrome'),
+      },
+    )
+    assert.equal(renderOk.code, 0, renderOk.stderr)
+    const renderJson = JSON.parse(renderOk.stdout) as {
+      ok: boolean
+      outputPath: string
+      projectId: string
+      assetId: string
+      blobSha: string
+    }
+    assert.equal(renderJson.ok, true)
+    assert.equal(renderJson.projectId, PROJECT_ID)
+    assert.equal(renderJson.blobSha, REAL_MP4_SHA)
   })
 })

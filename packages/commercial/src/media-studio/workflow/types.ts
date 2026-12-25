@@ -272,6 +272,8 @@ export interface TimelineAudioTrack {
   label: string
   startSec: number
   durationSec: number
+  inSec?: number
+  outSec?: number
   gain: number
   ducking?: boolean
   muted?: boolean

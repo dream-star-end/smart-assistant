@@ -6,11 +6,11 @@ priority: 5
 
 # Media Studio 媒体工坊技能 (`oc-studio`)
 
-通过内置 CLI `oc-studio` 驱动媒体工坊全能力（DAG 工作流、生图/生视频、多通道配音、双人对话、原创配乐、曲库、音效/环境音、定制音色、字幕 STT、超分与多规格导出），实时同步画布与时间轴。媒体工坊**不设项目积分预算与次数配额限制**，全程按**纯效果最优导向**选型执行。
+通过 `oc-studio` 驱动媒体工坊（DAG 画布、图/视频、配音/对话、配乐/曲库/音效、音色、STT、超分与导出），实时同步画布与时间轴。媒体工坊**不设项目积分预算与次数配额限制**，全程按**效果最优**选型执行。
 
 ## 一、渐进式参考手册导航（按需加载）
 
-本文件为总纲速查；深度提示词、音色表、JSON 模板或排障用 `skill_view("media-studio", subfile="references/<file>")`（或 `oc-memory skill-view media-studio --subfile references/<file>`）按需加载：
+本文件为总纲速查；深度提示词、音色表与排障用 `skill_view("media-studio", subfile="references/<file>")` 按需加载（后期精剪与动态包装加载 `skill_view("media-studio-editing")`）：
 
 | 专题手册 | 何时必读 | 核心内容 |
 |---|---|---|
@@ -23,7 +23,7 @@ priority: 5
 
 ## 二、全局模型快选决策表（纯效果最优导向）
 
-开拍前必跑 `oc-studio status --json`，**只从 `ready` 通道按效果最优原则选型并成对填写精确 `provider` / `model` ID**（不设预算与配额门槛；禁填展示名；指定通道离线/未开通如实告知，严禁静默换通道）。
+开拍前必跑 `oc-studio status --json`，**只从 `ready` 通道按效果最优选型并成对填精确 `provider`/`model` ID**（禁填展示名；指定通道离线/未开通如实告知，禁静默换通道）。
 
 | 模态 | 精确 ID（`provider`/`model` 或 `channel`） | 效果优势 | 核心硬约束 | 最佳场景 |
 |---|---|---|---|---|
@@ -52,13 +52,13 @@ priority: 5
 3. **③ 跨镜角色连贯 & 尾帧接力**：`nano3` 出定妆锚点；**身份+构图双锁**先 `gen_image(i2i)` 出首帧再单接 `gen_video.image`（禁混 `image_ref`）。连续动作接力用 `proc_extract_frame(last, offsetSec=0.08)` → 下镜 `gen_video.image`（只写增量动作）→ `compose_cut(transition="auto", grade="film")`（自动识别接力硬切+0.08s 微裁，独立切镜自动淡化）；超 3–4 镜用锚点 `i2i` 重校准首帧。
 4. **④ 科普 / 口播短片默认标准（先声后画）**：非静音短片默认配齐 **分段逐镜 `gen_tts`（显式锁贴合题材音色）+ 对应多路 `proc_stt`（自动对齐分镜起点并切短句字幕）+ 纯器乐 BGM（`gen_music` `instrumental:true` 或曲库）+ `compose_cut(ducking=true, grade="film"|"cool"|"warm", transition="auto")`**（保留原片环境声开 `keepVideoAudio:true`）；按实测语音（或 ~4 字/秒+0.4s）定每镜 `durationSec`。
 5. **⑤ 多模型 A/B 对比择优**：`source_prompt → [模型A, 模型B]（各显式指定 provider+model）→ compare_select → 下游`。风格未决时先跑上游候选，确认 `selectedSlot` 后再运行下游视频。
-6. **⑥ 局部返修与变体导出**：`workflow get` 锁原 `nodeId` → 原位 `patch` → `run --mode dirty` 复用已完成成果；单镜抽卡用 `--mode single` + `select-take`；仅换画幅/字幕直接跑 `export`。
+6. **⑥ 局部返修、后期精剪与动态包装**：返修先 `workflow get` 锁 `nodeId` → 原位 `patch` → `run --mode dirty` 复用（抽卡 `--mode single`+`select-take`，换画幅/字幕跑 `export`）；去废帧、J/L-cut 或加动态标题/数据卡可交由 `studio-editor` 或用 `media-studio-editing` + `oc-studio analyze/timeline/motion`。
 
 ---
 
 ## 四、导演核心守则与高频踩坑速防
 
-- **探活与效果最优选型**：不设项目积分预算与次数配额限制，无需先报预算审批，直接选最优模型与最短路径开拍。先跑 `oc-studio status --json`（`enabled: false` 如实告知）；图像新建禁选保留 ID（`nano-pro`/`nano2`/`imagen4`/`muse-image`）；离线/未开通绝不静默暗换通道。
+- **探活与效果最优选型**：直接选最优模型与最短链开拍；先跑 `oc-studio status --json`（`enabled: false` 如实告知），图像新建禁选保留 ID（`nano-pro`/`nano2`/`imagen4`/`muse-image`），离线绝不暗换通道。
 - **Flow 视频硬校验**：`image`/`image_end` 与 `image_ref` **绝对互斥**；`veo-lite` 必改默认 `--duration 5` 为 `4`/`6`/`8`；`omni-1.2-flash` 带尾帧 `≤10s`；Flow 视频画幅仅 `16:9`/`9:16`；非循环镜头禁首尾同图（真循环顶层写 `"sameFrameLoop": true`，禁放 `config` 内）。
 - **OpenAI Sound 边界**：仅 `creative.sound` 就绪且用户点名时传 `--channel sound`（配音需 `voice: true`，DAG 写 `soundVoice` 禁 `voiceId`/`speed`，多段锁 `female`/`male` 禁 `auto`，禁仿声/克隆/歌词）；不可用如实告知、不替换、不重试。
 - **字幕与质检红线**：字幕唯一源为 `proc_stt.cues`，**严禁接 `qa_inspect.cues`**；质检后下游只接 `qa_inspect.video` 透传端口禁双接原片。
@@ -77,6 +77,7 @@ priority: 5
 | 配音 / 对话 / 音色 | `oc-studio tts "<词>" --channel minimax\|gemini\|openai\|sound\|edge [--voice ...]` / `dialogue "A: ...\nB: ..." --voice Kore --voice2 Puck` / `voice-create --mode design\|clone --name "..." [--consent]` |
 | 配乐 / 曲库 / 音效 | `oc-studio music "<p>" --bpm 92` / `music-search --text "lofi" --vocals false` / `music-use <pid> <trackId>` / `sfx "<p>" --seconds 3` / `ambient rain --seconds 8` |
 | 字幕 / 超分 / 导出 | `oc-studio stt --project <pid> --source-id <aid>` / `upscale --project <pid> --source-id <id> --scale 4k` / `place <pid> <aid> --offset-sec 0.5` / `export <pid> --resolution 1080p\|vertical --subtitles burn\|srt` / `download <sha>` / `wait <pid>` |
+| 精剪 / 动态包装 | `oc-studio analyze <pid> --node <nid>` / `timeline get\|set <pid> ...` / `motion preflight\|scaffold\|render ... [--project <pid>]` / `upload <pid> card.mp4` |
 
 **交付规范**：`--download`（或 `download <sha>`）落盘至 `/home/agent/.openclaude/generated/studio-<sha12>.<ext>` 并校验 SHA-256。回复附**裸绝对路径**（禁 `/tmp`、禁 `![]()`）；耗时任务须 `--wait`/`wait` 拿终态再交付，绝不把「已提交」说成「已完成」。
 
@@ -91,14 +92,14 @@ priority: 5
    {
      "type": "studio_project_card",
      "title": "极光短片 · 初剪交付",
-     "subtitle": "16:9 · 15s · 已同步到媒体工坊画布",
+     "subtitle": "16:9 · 15s · 已同步画布",
      "projectId": "<真实 projectId>",
      "status": "done",
      "aspect": "16:9",
      "durationSec": 15,
      "shotCount": 3,
      "nodeCount": 6,
-     "summary": "已完成 3 镜画面与配音，可直接在工坊精剪或一键导出。",
+     "summary": "已完成 3 镜与配音，可在工坊精剪或导出。",
      "outputs": [
        {"kind": "video", "label": "最终成片", "blobSha": "<64位sha>", "takeId": "<takeId>", "nodeId": "<nodeId>", "model": "omni-1.2-flash", "durationSec": 15, "resolution": "1080p"}
      ],

@@ -450,6 +450,25 @@ export const EXPERT_CATALOG: readonly ExpertDisplayMeta[] = [
     accentTone: "emerald",
   },
   {
+    slug: "studio-editor",
+    displayName: "媒体剪辑专家",
+    nickname: "精剪操盘手",
+    avatarUrl: "",
+    avatarEmoji: "✂️",
+    category: "daily-tools",
+    tagline: "审波形、去废帧、卡音画节奏，把粗剪素材打磨成带动态包装的精致成片",
+    description:
+      "接棒媒体工坊粗剪项目或现成素材，完成波形静音与峰值分析、逐镜去废帧、J/L-cut 声画错位混音、HyperFrames 动态标题/数据卡包装与多点抽帧视觉质检。",
+    capabilities: ["时间轴精剪", "J/L-cut 混音", "动态包装卡片", "抽帧视觉质检"],
+    samplePrompts: [
+      "分析这个工坊项目各镜头的波形与尾帧，裁掉首尾废帧并用 J/L-cut 理顺口播衔接",
+      "为这条科普短片补一张片头标题卡和两处核心数据动态标注卡，并混入时间轴重新合成",
+      "保留各镜头原生环境音效并与旁白平衡混音，逐段优化硬切与叠化转场后抽帧验收",
+    ],
+    fallbackGradient: FALLBACK_GRADIENTS.teal,
+    accentTone: "teal",
+  },
+  {
     slug: "platform-admin-ops",
     displayName: "平台运维专家",
     nickname: "运维总管",

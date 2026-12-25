@@ -586,8 +586,110 @@ describe('ccb-baseline skills ↔ manifest', () => {
 
     const workflowsRef = readFileSync(join(mediaStudioDir, 'references', 'workflows-and-director.md'), 'utf8')
     assert.doesNotMatch(workflowsRef, /seedPlatformAgentHashes|directorGuidance\.ts|\bPINNED\b/)
-    for (const key of ['transition', 'transitionDurSec', 'keepVideoAudio', 'clipAudioGainDb', 'cues:cues*']) {
+    for (const key of ['transition', 'transitionDurSec', 'keepVideoAudio', 'clipAudioGainDb', 'cues:cues*', 'studio-editor', 'media-studio-editing', 'oc-studio motion']) {
       assert.ok(workflowsRef.includes(key), `workflows-and-director.md missing ${key}`)
+    }
+  })
+
+  it('locks OCV5-1606 media-studio-editing SKILL.md (<= 13312 B), 3 craft/motion/timeline references, Apache 2.0 HyperFrames boundary, and zero scanner flags', () => {
+    assert.ok(
+      (V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('media-studio-editing'),
+      'V3_CCB_BASELINE_SKILL_NAMES must include media-studio-editing',
+    )
+    const editingDir = join(skillsDir, 'media-studio-editing')
+    const skillMd = readFileSync(join(editingDir, 'SKILL.md'), 'utf8')
+    const byteLen = Buffer.byteLength(skillMd, 'utf8')
+    assert.ok(
+      byteLen <= 13312,
+      `media-studio-editing/SKILL.md must stay <= 13312 bytes, got ${byteLen} bytes`,
+    )
+    assert.match(skillMd, /^---\nname:\s*media-studio-editing\b/)
+    assert.match(skillMd, /\npriority:\s*5\b/)
+    assert.match(skillMd, /skill_view\("media-studio-editing", subfile="references\/<file>"\)/)
+    assert.doesNotMatch(skillMd, /\/internal\/v3\//)
+
+    for (const token of [
+      'studio-director',
+      'studio-editor',
+      'oc-studio status --json',
+      'oc-studio analyze',
+      'oc-studio timeline get',
+      'oc-studio timeline set',
+      'oc-studio motion',
+      'oc-studio upload',
+      'oc-studio extract-frame',
+      'keepVideoAudio',
+      'HyperFrames',
+      'Apache 2.0',
+      'AGPL',
+      'Remotion',
+    ]) {
+      assert.ok(skillMd.includes(token), `media-studio-editing/SKILL.md missing ${token}`)
+    }
+
+    const skillScan = scanSkillArtifact({
+      name: 'media-studio-editing',
+      description: 'Post-production fine editing and motion graphics via oc-studio',
+      tags: ['media-studio-editing'],
+      body: skillMd,
+    })
+    assert.equal(
+      skillScan.blocked,
+      false,
+      `scanner blocked media-studio-editing/SKILL.md: ${JSON.stringify(skillScan.flags)}`,
+    )
+    assert.deepEqual(
+      skillScan.flags,
+      [],
+      'media-studio-editing/SKILL.md must produce zero scanner risk flags',
+    )
+
+    const refFiles = [
+      'editing-craft.md',
+      'hyperframes-motion.md',
+      'timeline-and-qa.md',
+    ] as const
+    for (const refName of refFiles) {
+      assert.ok(
+        skillMd.includes(`references/${refName}`),
+        `media-studio-editing/SKILL.md must reference references/${refName}`,
+      )
+      const refPath = join(editingDir, 'references', refName)
+      assert.ok(existsSync(refPath), `media-studio-editing missing references/${refName}`)
+      const refBody = readFileSync(refPath, 'utf8')
+      assert.ok(refBody.trim().length > 800, `references/${refName} must be substantive`)
+      assert.doesNotMatch(refBody, /\/internal\/v3\//)
+      const refScan = scanSkillArtifact({
+        name: 'media-studio-editing',
+        description: `media-studio-editing reference ${refName}`,
+        tags: ['media-studio-editing'],
+        body: refBody,
+      })
+      assert.equal(
+        refScan.blocked,
+        false,
+        `scanner blocked media-studio-editing/references/${refName}: ${JSON.stringify(refScan.flags)}`,
+      )
+      assert.deepEqual(
+        refScan.flags,
+        [],
+        `media-studio-editing/references/${refName} must produce zero scanner risk flags`,
+      )
+    }
+
+    const craftRef = readFileSync(join(editingDir, 'references', 'editing-craft.md'), 'utf8')
+    for (const key of ['J-Cut', 'L-Cut', 'fadeInSec', 'fadeOutSec', 'keepVideoAudio', 'peakTimestampsSec']) {
+      assert.ok(craftRef.includes(key), `editing-craft.md missing ${key}`)
+    }
+
+    const motionRef = readFileSync(join(editingDir, 'references', 'hyperframes-motion.md'), 'utf8')
+    for (const key of ['oc-studio motion preflight', 'title_card', 'callout_card', 'highlight_caption', 'data_card', 'hyperframes lint', 'check --snapshots', 'Apache-2.0', 'AGPL-3.0', 'Remotion']) {
+      assert.ok(motionRef.includes(key), `hyperframes-motion.md missing ${key}`)
+    }
+
+    const timelineRef = readFileSync(join(editingDir, 'references', 'timeline-and-qa.md'), 'utf8')
+    for (const key of ['WorkflowTimeline', 'TimelineClip', 'TimelineAudioTrack', 'oc-studio analyze', 'oc-studio timeline get', 'oc-studio timeline set', 'oc-studio extract-frame']) {
+      assert.ok(timelineRef.includes(key), `timeline-and-qa.md missing ${key}`)
     }
   })
 })

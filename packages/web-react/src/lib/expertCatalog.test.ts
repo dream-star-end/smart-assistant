@@ -15,7 +15,7 @@ import {
 } from "./expertCatalog";
 
 describe("expertCatalog", () => {
-  test("includes all 16 real backend-seeded experts and zero ghost presets", () => {
+  test("includes all 17 real backend-seeded experts and zero ghost presets", () => {
     const originalExperts: Array<[string, string, string]> = [
       ["main", "全能助手", "全能搭档"],
       ["coding-assistant", "编程专家", "代码匠"],
@@ -34,6 +34,7 @@ describe("expertCatalog", () => {
       ["contract-compliance-reviewer", "合同与合规审阅助手"],
       ["deep-writer-knowledge", "深度写作与知识整理专家"],
       ["studio-director", "媒体导演专家"],
+      ["studio-editor", "媒体剪辑专家"],
       ["platform-admin-ops", "平台运维专家"],
     ];
 
@@ -42,7 +43,7 @@ describe("expertCatalog", () => {
       ...originalExperts.map(([slug]) => slug),
       ...newExperts.map(([slug]) => slug),
     ]);
-    expect(EXPERT_CATALOG).toHaveLength(16);
+    expect(EXPERT_CATALOG).toHaveLength(17);
 
     // Retired ghost presets without backend seeds must never exist in EXPERT_CATALOG
     expect(slugs).not.toContain("auditor");
@@ -70,6 +71,12 @@ describe("expertCatalog", () => {
       expect(meta.samplePrompts).toHaveLength(3);
       expect(meta.fallbackGradient).toContain("linear-gradient(");
     }
+
+    const studioEditor = resolveExpertMeta("studio-editor");
+    expect(studioEditor.nickname).toBe("精剪操盘手");
+    expect(studioEditor.avatarEmoji).toBe("✂️");
+    expect(studioEditor.category).toBe("daily-tools");
+    expect(studioEditor.accentTone).toBe("teal");
 
     const adminOps = resolveExpertMeta("platform-admin-ops");
     expect(adminOps.nickname).toBe("运维总管");

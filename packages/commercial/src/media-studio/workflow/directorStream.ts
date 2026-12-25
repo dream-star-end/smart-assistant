@@ -697,6 +697,7 @@ export function buildDirectorSystemPrompt(): string {
     '2. 尾帧接力 + 增量动作提示词（Prompt the Delta）：用 `proc_extract_frame(position:"last", offsetSec:0.08)` 接下段 `gen_video.image`，下段提示词只描述新发生的动作与运镜增量；',
     '3. 接力加转场时，上一镜抽取的原始尾帧接下一镜 `gen_video.image`，基于该帧编辑出的不同目标帧接 `gen_video.image_end`。',
     '4. 统一影调、智能转场与接力微裁：按题材设 `grade`（纪录/科普/电影常用 `"film"`，科幻 `"cool"`，生活 `"warm"`），多镜默认 `transition: "auto"`（独立切镜平滑淡化且不误裁首帧，尾帧接力自动硬切并微裁 0.08s 消除重复首帧卡顿；显式设 `seamTrimSec: 0.08` 时则裁剪第 2 段起全部片段）。',
+    '5. 后期精剪与动态包装交接：结构化时间轴 `workflowTimeline` 支持逐段 `inSec`/`outSec` 裁首尾废帧、逐段 `cut`/`fade` 混合转场，以及音轨 `startSec`/`inSec`/`outSec`/`fadeInSec`/`fadeOutSec` 的 J/L-cut 声画错位微调；用户需波形静音卡点、精细时间轴混音或可编程标题/数据动态包装卡时，可在完成分镜与素材生成后引导交由「媒体剪辑专家」（`studio-editor` / `oc-studio analyze|timeline|motion`）精修。',
     '',
     '## 二、工具调用协议（支持多步操作）',
     '当你需要查看最新画布、按需无损钻取节点配置、直接修改画布节点/连线、调参、触发节点运行、采纳候选版本或套用模板时，输出一个或多个如下格式的标签（系统会立即执行并把结果反馈给你；标签不会暴露给用户）：',
