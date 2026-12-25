@@ -171,6 +171,7 @@ const expectedSuffix = [
         '20261222021000_science_compute_jobs',
         '20261222063000_tape_cold_archive_indexes',
         '20261222100000_cold_volume_files',
+        '20261225014828_image_usage_three_inflight',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL
@@ -535,6 +536,18 @@ test('R1 missing Codex profiles withdraw exclusive models; surviving ready suppl
 test('complete migration chain preserves old users/Muse writes and records exact ordered versions', async () => {
   const applied=(await pool.query(`SELECT version FROM schema_migrations WHERE version > '0333_remote_agent_pool' ORDER BY version`)).rows.map(r=>r.version)
   assert.deepEqual(applied, expectedSuffix)
+  if (!selfhost) {
+    // A recorded migration alone is not proof that the online guard swap completed.
+    const guard = await pool.query(`SELECT
+      to_regclass('uq_image_usage_one_inflight') IS NULL AS old_guard_removed,
+      EXISTS (SELECT 1 FROM pg_index WHERE indrelid='image_generation_usage_records'::regclass
+        AND indexrelid='idx_image_usage_reserved_by_user'::regclass
+        AND indisvalid AND indisready AND indislive) AS lookup_ready,
+      EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='image_generation_usage_records'::regclass
+        AND tgname='trg_image_usage_capacity' AND tgenabled IN ('O','A')
+        AND tgfoid='enforce_image_usage_capacity()'::regprocedure) AS capacity_active`)
+    assert.deepEqual(guard.rows, [{old_guard_removed:true, lookup_ready:true, capacity_active:true}])
+  }
   const user=(await pool.query(`INSERT INTO users(email,password_hash) VALUES('r1-old-writer@example.test','fixture') RETURNING id,registration_ip`)).rows[0]
   assert.equal(user.registration_ip,null)
   const id=`mj_${randomUUID()}`
