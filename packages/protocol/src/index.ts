@@ -113,7 +113,18 @@ export * from './changelog.js'
 export * from './internalRoutes.js'
 export * from './toolFailureAudit.js'
 export * from './turnErrorTaxonomy.js'
-export * from './userErrorCatalog.js'
+export {
+  USER_ERROR_ACTION_LABELS,
+  USER_ERROR_CATALOG,
+  getUserError,
+  withUserError,
+} from './userErrorCatalog.js'
+export type {
+  AutomaticRetryStatus,
+  UserError,
+  UserErrorAction,
+  UserErrorCategory,
+} from './userErrorCatalog.js'
 export * from './marketplaceArtifact.js'
 export { ACTIVE_CONTENT_TYPES, isActiveContentType, shouldServeInline } from './activeContent.js'
 export * from './modelHistory.js'
@@ -126,8 +137,35 @@ export {
 } from './messageReply.js'
 export { APP_MODE_MARKER, WEBSITE_MODE_MARKER, parseBuildMode } from './buildMode.js'
 export type { BuildMode } from './buildMode.js'
-export * from './mediaGeneration.js'
-export * from './tutorialSnapshot.js'
+export {
+  MEDIA_JOB_STATUSES,
+  MEDIA_JOB_TERMINAL_STATUSES,
+  MediaGenerationJobSchema,
+  SysMediaJob,
+  VideoProjectSchema,
+  VideoProjectShotSchema,
+} from './mediaGeneration.js'
+export type {
+  MediaGenerationJob,
+  MediaJobStatus,
+  VideoProject,
+  VideoProjectShot,
+} from './mediaGeneration.js'
+export {
+  PUBLIC_REPLAY_PRIVATE_FIELD_NAMES,
+  PUBLIC_TUTORIAL_MESSAGE_FIELDS,
+  PUBLIC_TUTORIAL_ROLES,
+  STRIPPED_TUTORIAL_ROLES,
+  TUTORIAL_SANITIZER_VERSION,
+  isPrivatePublicReplayField,
+  normalizeReplayFieldName,
+} from './tutorialSnapshot.js'
+export type {
+  PublicTutorialMessageField,
+  PublicTutorialRole,
+  TutorialLeak,
+  TutorialLeakRule,
+} from './tutorialSnapshot.js'
 export * from './delegation.js'
 export {
   CURSOR_MACHINE_ID_PATTERN,
@@ -159,7 +197,21 @@ export type {
 
 export { freezeGrokExecutionDescriptor, grokExecutionUpstream } from './grokExecution.js'
 export type { GrokExecutionDescriptor } from './grokExecution.js'
-export * from './serverFeatures.js'
+export {
+  RETIRED_SERVER_FEATURE_DEFAULTS,
+  SERVER_FEATURE_ENV,
+  SERVER_FEATURE_KEYS,
+  SERVER_FEATURES_OFF,
+  isEnvFlagOn,
+  parseServerFeatures,
+  readServerFeatures,
+  serverFeatureContainerEnv,
+} from './serverFeatures.js'
+export type {
+  OptionalServerFeatureKey,
+  ServerFeatureKey,
+  ServerFeatures,
+} from './serverFeatures.js'
 
 export { measureLogWrite, takeLogWriteTimingSnapshot } from './logWriteTiming.js'
 export {
@@ -280,7 +332,21 @@ export type {
 
 export * from './cc5TestModel.js'
 export * from './cc5Backend.js'
-export * from './remoteExecutionBackend.js'
+export {
+  CODEX_REMOTE_BACKEND,
+  REMOTE_DRIVER_CHILD_SESSION_KEY_RE,
+  isRemoteBackendAuthority,
+  isRemoteDriverChildSessionKey,
+  isRemoteExecutionGenerationAdvance,
+  isRetiredLegacyRemoteBackend,
+  parseCodexExecutionBackend,
+  parseRemoteExecutionBackend,
+  sameRemoteExecutionBackend,
+} from './remoteExecutionBackend.js'
+export type {
+  CodexExecutionBackend,
+  RemoteExecutionBackend,
+} from './remoteExecutionBackend.js'
 export * from './remotePool/index.js'
 export * from './actionPolicy.js'
 export * from './pendingDecisions.js'
@@ -788,4 +854,18 @@ export type {
   AssistantOfficeReport,
 } from './assistantOffice.js'
 export * from './ocp/index.js'
-export * from './releaseBridge.js'
+export {
+  RELEASE_BRIDGE_PREFIX,
+  RELEASE_BRIDGE_RIDE_PATH,
+  RELEASE_BRIDGE_STATUS_PATH,
+} from './releaseBridge.js'
+export type {
+  ReleaseBridgeReceipt,
+  ReleaseBridgeStatusRequest,
+  ReleaseBridgeStatusResponse,
+  ReleaseCallback,
+  ReleaseLane,
+  ReleaseMergeMethod,
+  ReleaseOnSuccess,
+  ReleaseRideRequest,
+} from './releaseBridge.js'
