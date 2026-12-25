@@ -1,36 +1,110 @@
-export * from './idleRecoveryError.js'
+export {
+  PROMPT_PRIVACY_MESSAGE,
+  PROMPT_PRIVACY_UNAVAILABLE,
+  canonicalUserFailureCode,
+  idleRecoveryPendingMessage,
+  parseIdleRecoveryPending,
+} from './idleRecoveryError.js'
 export * from './frames.js'
 export * from './swarm.js'
 export * from './uploadLimits.js'
-export * from './uploadChunkSizing.js'
-export * from './contextPressure.js'
+export { uploadChunkCount, uploadChunkLength } from './uploadChunkSizing.js'
+export {
+  ContextBreakdown,
+  ContextCompaction,
+  ContextPressure,
+  contextBytePressure,
+} from './contextPressure.js'
+export type { ContextObservation } from './contextPressure.js'
 export * from './liveUnits.js'
 export * from './timelineLifecycle.js'
 
-export * from './goalState.js'
+export { GOAL_STATUSES } from './goalState.js'
+export type { DurableGoalUsageRecord, GoalStateSnapshot, GoalStatus } from './goalState.js'
 export * from './events.js'
 export * from './teamCards.js'
 export * from './engineModels.js'
-export * from './persistentLimits.js'
+export {
+  DEFAULT_PERSISTENT_LIMITS,
+  PERSISTENT_LIMIT_BOUNDS,
+  parsePersistentLimits,
+} from './persistentLimits.js'
+export type { PersistentLimits } from './persistentLimits.js'
 export { parseUltraConsentRequest, parseUltraConsentResult } from './codexUltraConsent.js'
 export type { UltraConsentRequest, UltraConsentResult } from './codexUltraConsent.js'
 export * from './serviceTiers.js'
 export * from './boxApiModels.js'
-export * from './modelCostIndex.js'
-export * from './computeCost.js'
-export * from './sessionKey.js'
-export * from './traceId.js'
+export {
+  COST_INDEX_BASELINE_MODEL_ID,
+  COST_INDEX_CACHE_PRICE_WEIGHT,
+  COST_INDEX_INPUT_PRICE_WEIGHT,
+  COST_INDEX_INPUT_SHARE,
+  COST_INDEX_OUTPUT_SHARE,
+  blendedCostFen,
+  costXVsBaseline,
+  formatCostX,
+} from './modelCostIndex.js'
+export type { CostIndexPrice } from './modelCostIndex.js'
+export {
+  CNY_PER_USD,
+  COST_SCALE,
+  composeMultiplier,
+  computeCostFen,
+  fenToUsd,
+  multiplierToScaled,
+} from './computeCost.js'
+export type { CostPriceDims, CostTokenUsage } from './computeCost.js'
+export {
+  CANONICAL_SESSION_ID_RE,
+  DELEGATE_ENGINE_BILLING_SESSION_KEY_MAX_CHARS,
+  DELEGATE_ENGINE_BILLING_SESSION_KEY_RE,
+  deriveSessionKey,
+  isCanonicalSessionId,
+  parseSessionKey,
+} from './sessionKey.js'
+export type { ParsedSessionKey, SessionKey } from './sessionKey.js'
+export { TRACE_ID_HEADER, TRACE_ID_REGEX, newTraceId, parseTraceIdCandidate } from './traceId.js'
+export type { TraceIdIssue } from './traceId.js'
 export * from './staticKeyProviders.js'
 export * from './research.js'
-export * from './agentVisibility.js'
+export {
+  HIDDEN_SYSTEM_AGENT_IDS,
+  filterUserVisibleAgentsForManagement,
+  filterUserVisibleByAgentField,
+  filterUserVisibleRoutesForManagement,
+  isHiddenSystemAgentId,
+  isTeamReviewExecution,
+  userVisibleDefaultAgentId,
+} from './agentVisibility.js'
 export * from './collaboration.js'
-export * from './expertTeam.js'
+export {
+  EXPERT_TEAM_ID_RE,
+  EXPERT_TEAM_MAX_MEMBERS,
+  EXPERT_TEAM_NAME_MAX_CHARS,
+  EXPERT_TEAM_SLUG_RE,
+  EXPERT_TEAM_SYSTEM_HINT_MAX_CHARS,
+  ExpertTeamPayloadSchema,
+  sanitizeExpertTeamPayload,
+} from './expertTeam.js'
+export type { ExpertTeamPayload } from './expertTeam.js'
 export * from './roundtable.js'
 export * from './swarmPlaybookCatalog.js'
-export * from './marketplaceTaxonomy.js'
+export {
+  MARKETPLACE_CATEGORIES,
+  isMarketplaceCategoryId,
+  marketplaceCategoryLabel,
+} from './marketplaceTaxonomy.js'
+export type { MarketplaceCategoryDef } from './marketplaceTaxonomy.js'
 export * from './pluginManifest.js'
-export * from './pluginUi.js'
-export * from './marketplaceBundle.js'
+export { PLUGIN_UI_COMPONENTS, pluginUiOwner, pluginUiTypes } from './pluginUi.js'
+export type { PluginUiAuthor, PluginUiComponentSet } from './pluginUi.js'
+export {
+  BUNDLE_ALLOWED_PREFIXES,
+  BUNDLE_MAX_FILES,
+  BUNDLE_MAX_FILE_BYTES,
+  BUNDLE_MAX_TOTAL_BYTES,
+  validateBundlePath,
+} from './marketplaceBundle.js'
 export * from './modelAuthority.js'
 export * from './dispatchAuthority.js'
 export * from './losslessTurnTape.js'
@@ -41,19 +115,50 @@ export * from './toolFailureAudit.js'
 export * from './turnErrorTaxonomy.js'
 export * from './userErrorCatalog.js'
 export * from './marketplaceArtifact.js'
-export * from './activeContent.js'
+export { ACTIVE_CONTENT_TYPES, isActiveContentType, shouldServeInline } from './activeContent.js'
 export * from './modelHistory.js'
-export * from './messageReply.js'
-export * from './buildMode.js'
+export {
+  MESSAGE_REPLY_ID_PATTERN,
+  MessageReplyQuote,
+  formatMessageReplyPrompt,
+  normalizeMessageReplyQuote,
+  unwrapMessageReplyCurrentText,
+} from './messageReply.js'
+export { APP_MODE_MARKER, WEBSITE_MODE_MARKER, parseBuildMode } from './buildMode.js'
+export type { BuildMode } from './buildMode.js'
 export * from './mediaGeneration.js'
 export * from './tutorialSnapshot.js'
 export * from './delegation.js'
-export * from './cursorSessionAuth.js'
+export {
+  CURSOR_MACHINE_ID_PATTERN,
+  CURSOR_SESSION_CLIENT_VERSION,
+  CURSOR_SESSION_TOKEN_PATTERN,
+  cursorSessionChecksum,
+  cursorSessionTokenExpiryMs,
+  isCursorMachineId,
+} from './cursorSessionAuth.js'
 
-export * from './runCost.js'
-export * from './identityCompat.js'
+export {
+  RECORDED_COST_LABELS,
+  classifyRecordedRunCost,
+  formatRecordedCostTotal,
+} from './runCost.js'
+export type { RecordedCostAmounts, RecordedCostSlice, RunCostClass } from './runCost.js'
+export {
+  IdentityCompatError,
+  assertIdentityCompatReady,
+  identityCompatAgentIdsEqual,
+  parseIdentityCompatProjection,
+  resolveIdentityCompat,
+} from './identityCompat.js'
+export type {
+  IdentityCompatProfile,
+  IdentityCompatProjection,
+  IdentityCompatResolution,
+} from './identityCompat.js'
 
-export * from './grokExecution.js'
+export { freezeGrokExecutionDescriptor, grokExecutionUpstream } from './grokExecution.js'
+export type { GrokExecutionDescriptor } from './grokExecution.js'
 export * from './serverFeatures.js'
 
 export { measureLogWrite, takeLogWriteTimingSnapshot } from './logWriteTiming.js'
@@ -77,7 +182,12 @@ export type {
 
 export * from './antigravityFailover.js'
 
-export * from './upstreamRetryHint.js'
+export {
+  decodeUpstreamRetryHint,
+  encodeUpstreamRetryHint,
+  stripUpstreamRetryHint,
+} from './upstreamRetryHint.js'
+export type { UpstreamRetryHint } from './upstreamRetryHint.js'
 
 export {
   type BoxGptWebModel,
@@ -106,16 +216,50 @@ export {
   BOX_GPT_WEB_CONTAINER_ALLOWED_ENV,
 } from './boxGptWebModels.js'
 
-export * from './ccbTranscriptRestore.js'
-export * from './promptPrivacy.js'
+export type {
+  CcbNativeRestoreRecord,
+  CcbNativeRestoreTape,
+  CcbNativeTranscriptArchive,
+  CcbTranscriptRestoreBinding,
+} from './ccbTranscriptRestore.js'
+export {
+  DEFAULT_PROMPT_PRIVACY,
+  DEFAULT_PROMPT_PRIVACY_SUPPORT,
+  TURN_PROMPT_SCOPE_HEADER,
+  effectivePromptPrivacy,
+  hasPromptPrivacyControlCharacters,
+  parsePromptPrivacyPolicy,
+  parsePromptPrivacySupport,
+  parseTurnPromptProof,
+} from './promptPrivacy.js'
+export type {
+  PromptPrivacyPolicy,
+  PromptPrivacySupport,
+  TurnPromptProof,
+} from './promptPrivacy.js'
 export * from './systemActions.js'
 
-export type { ModelSwitchCostRequest, ModelSwitchCostQuote, ModelSwitchCostRange, ModelSwitchCostAuthorization, ModelSwitchUnitPrice } from './modelSwitchCost.js'
+export type {
+  ModelSwitchCostRequest,
+  ModelSwitchCostQuote,
+  ModelSwitchCostRange,
+  ModelSwitchCostAuthorization,
+  ModelSwitchUnitPrice,
+} from './modelSwitchCost.js'
 export * from './systemHelp.js'
 
-export * from './automaticRetryStatus.js'
-export * from './advisorReadOnly.js'
-export * from './advisorNoWrite.js'
+export { automaticRetryStatus } from './automaticRetryStatus.js'
+export {
+  ADVISOR_READ_ONLY_MCP_TOOLS,
+  filterAdvisorReadOnlyMcpTools,
+  isAdvisorReadOnlyMcpTool,
+} from './advisorReadOnly.js'
+export {
+  ADVISOR_NO_WRITE_CONSTRAINT,
+  detectAdvisorNoWrite,
+  isAdvisorReadOnlyMainTurn,
+  resolveEffectiveTurnServiceTier,
+} from './advisorNoWrite.js'
 
 export {
   G8_BOX_REJECT_CODES,
@@ -519,7 +663,34 @@ export type {
 } from './exec-env/index.js'
 
 export { GOVERNANCE_APPROVAL_ID_RE } from './selfhostGovernance.js'
-export type { GovernanceMode, GovernanceEffectiveMode, SafetyLightLevel, GovernanceApprovalKind, GovernanceApprovalMode, GovernanceAgentAuditVerdict, GovernanceAgentAuditResult, GovernanceApprovalPolicy, GovernanceApprovalClassification, GovernanceRiskCategory, GovernanceApprovalRecommendation, GovernanceApprovalStatus, GovernanceSafetyLightKey, GovernanceResumeStatus, GovernanceSafetyLight, GovernanceStewardVerdict, GovernanceApprovalDecision, PendingGovernanceApproval, DecideGovernanceApprovalRequest, AutoAuditGovernanceApprovalRequest, GovernanceCockpitGauge, GovernanceAuditItem, GovernanceModeState, GovernanceBreakerState, GovernanceCockpitSummary, GovernanceOverviewResponse } from './selfhostGovernance.js'
+export type {
+  GovernanceMode,
+  GovernanceEffectiveMode,
+  SafetyLightLevel,
+  GovernanceApprovalKind,
+  GovernanceApprovalMode,
+  GovernanceAgentAuditVerdict,
+  GovernanceAgentAuditResult,
+  GovernanceApprovalPolicy,
+  GovernanceApprovalClassification,
+  GovernanceRiskCategory,
+  GovernanceApprovalRecommendation,
+  GovernanceApprovalStatus,
+  GovernanceSafetyLightKey,
+  GovernanceResumeStatus,
+  GovernanceSafetyLight,
+  GovernanceStewardVerdict,
+  GovernanceApprovalDecision,
+  PendingGovernanceApproval,
+  DecideGovernanceApprovalRequest,
+  AutoAuditGovernanceApprovalRequest,
+  GovernanceCockpitGauge,
+  GovernanceAuditItem,
+  GovernanceModeState,
+  GovernanceBreakerState,
+  GovernanceCockpitSummary,
+  GovernanceOverviewResponse,
+} from './selfhostGovernance.js'
 
 export {
   MEMBER_DELEGATIONS_PER_TURN_DEFAULT,
@@ -608,6 +779,13 @@ export type {
   AssistantWorkerSteerResponse,
 } from './assistantMode.js'
 
-export * from './assistantOffice.js'
+export type {
+  AssistantDuty,
+  AssistantFocus,
+  AssistantFollow,
+  AssistantIdea,
+  AssistantOfficeCommand,
+  AssistantOfficeReport,
+} from './assistantOffice.js'
 export * from './ocp/index.js'
 export * from './releaseBridge.js'
