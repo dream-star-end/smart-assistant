@@ -354,7 +354,12 @@ describe('compose spec → argv (OCV5-588)', () => {
           `\\[${idx1}:a:0\\]atrim=start=0:end=5,asetpts=PTS-STARTPTS,aresample=48000,afade=t=in:st=0:d=0\\.05,afade=t=out:st=4\\.95:d=0\\.05,volume=-18dB,adelay=9570\\|9570\\[ca1\\]`,
         ),
       )
-      assert.match(g, /\[ca0\]\[ca1\]amix=inputs=2:normalize=0:dropout_transition=0,apad\[clipamb\]/)
+      assert.match(
+        g,
+        /\[ca0\]\[ca1\]amix=inputs=2:normalize=0:dropout_transition=0,apad=whole_dur=14\.57,atrim=end=14\.57\[clipamb\]/,
+      )
+      assert.doesNotMatch(g, /,apad\[vox\]/, 'voice bus apad must be finite (whole_dur + atrim) to avoid FFmpeg 5.x OOM')
+      assert.doesNotMatch(g, /duration=longest\[afull\]/, '[afull] must use duration=first on bounded [clipamb]')
       const aout = g.split(';').find((f) => f.endsWith('[aout]'))
       assert.ok(aout, `missing [aout] for ${Object.keys(extra).join('+') || 'clipAmbOnly'}`)
       assert.ok(

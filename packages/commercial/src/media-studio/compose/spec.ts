@@ -589,11 +589,11 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
   const graph: string[] = []
   let input = 0
 
-  // video inputs: one per clip (trim inside the graph keeps argv simple and exact)
+  // video inputs: one per clip (-an avoids demuxing/buffering unused audio streams on video inputs)
   const clipLabels: string[] = []
   const durations: number[] = []
   for (const c of spec.clips) {
-    argv.push('-t', num(c.outSec), '-i', inPath(c.file))
+    argv.push('-an', '-t', num(c.outSec), '-i', inPath(c.file))
     const d = c.outSec - c.inSec
     durations.push(d)
     const l = `v${input}`
@@ -693,8 +693,11 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
   }
   let voiceBus: string | null = null
   if (voiceLabels.length > 0) {
+    // Bound apad to exact film duration so FFmpeg 5.x never pumps unbounded silence frames into
+    // sidechaincompress / nested amix queues and triggers 2GB cgroup OOM (OCV5-1606).
     graph.push(
-      `${voiceLabels.map((l) => `[${l}]`).join('')}amix=inputs=${voiceLabels.length}:normalize=0:dropout_transition=0,apad[vox]`,
+      `${voiceLabels.map((l) => `[${l}]`).join('')}amix=inputs=${voiceLabels.length}:normalize=0:dropout_transition=0,` +
+        `apad=whole_dur=${num(totalSec)},atrim=end=${num(totalSec)}[vox]`,
     )
     voiceBus = 'vox'
   }
@@ -726,7 +729,7 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
       graph.push(
         `[mus][voxk]sidechaincompress=threshold=0.03:ratio=${num(Math.min(20, 1 + duck / 2), 2)}:attack=${m.duck?.attackMs ?? 20}:release=${m.duck?.releaseMs ?? 400}[musd]`,
       )
-      graph.push('[voxa][musd]amix=inputs=2:normalize=0:duration=longest[amix]')
+      graph.push('[voxa][musd]amix=inputs=2:normalize=0:duration=first[amix]')
       audio = 'amix'
     } else {
       audio = 'mus'
@@ -757,10 +760,13 @@ function buildCompose(spec: ComposeSpec): BuiltCommand {
   }
   if (clipAudioLabels.length > 0) {
     graph.push(
-      `${clipAudioLabels.map((l) => `[${l}]`).join('')}amix=inputs=${clipAudioLabels.length}:normalize=0:dropout_transition=0,apad[clipamb]`,
+      `${clipAudioLabels.map((l) => `[${l}]`).join('')}amix=inputs=${clipAudioLabels.length}:normalize=0:dropout_transition=0,` +
+        `apad=whole_dur=${num(totalSec)},atrim=end=${num(totalSec)}[clipamb]`,
     )
     if (audio) {
-      graph.push(`[${audio}][clipamb]amix=inputs=2:normalize=0:duration=longest[afull]`)
+      // [clipamb] is guaranteed finite with exact length totalSec; placing it first with
+      // duration=first prevents unbounded apad chains while preserving full length if music is shorter.
+      graph.push(`[clipamb][${audio}]amix=inputs=2:normalize=0:duration=first[afull]`)
       audio = 'afull'
     } else {
       audio = 'clipamb'
