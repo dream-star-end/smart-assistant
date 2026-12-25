@@ -114,7 +114,10 @@ export async function discover(rpc) {
   requireState(detail?.summary?.remotePluginId === plugin.remotePluginId &&
     detail.summary.enabled && detail.apps?.some(a => a.id === app.id) &&
     detail.skills?.some(s => s.enabled && s.name === 'generate-audio'), 'SKILL_UNAVAILABLE')
-  return { threadId, version: plugin.version }
+  const voice = ['sound.list_voices', 'sound.extend_audio'].every(
+    name => server.tools[name]?._meta?.connector_id === app.id,
+  )
+  return { threadId, version: plugin.version, voice }
 }
 
 export function pair(result) {
@@ -126,13 +129,13 @@ export function pair(result) {
   return [wav, dat]
 }
 
-export async function download(ref, request = fetch) {
+export async function download(ref, request = fetch, maxBytes = MAX_BYTES) {
   const raw = ref._meta?.['openai/downloadUrl']
   requireState(typeof raw === 'string' && URL.canParse(raw), 'BAD_RESOURCE')
   const url = new URL(raw)
   requireState(url.protocol === 'https:' && url.hostname.endsWith('.oaiusercontent.com') &&
     !url.username && !url.password && !url.port && Number.isSafeInteger(ref.size) &&
-    ref.size > 0 && ref.size <= MAX_BYTES, 'BAD_RESOURCE')
+    ref.size > 0 && ref.size <= maxBytes, 'BAD_RESOURCE')
   const response = await request(url, { redirect: 'error', signal: AbortSignal.timeout(25000) })
   requireState(response.ok && response.body, 'DOWNLOAD_FAILED')
   let size = 0
@@ -165,7 +168,58 @@ export async function run(input, rpc, fetchFile = download) {
   return { ...info, audio, sidecar }
 }
 
-export async function execute(input) {
+// Studio is a distinct caller. The existing chat CLI stays SFX-only. Only
+// catalog voices are eligible; descriptions are never passed on as instructions.
+export function castVoice(catalog, profile, speech) {
+  requireState(catalog?.source === 'voicecaster' && Array.isArray(catalog.voices), 'NO_VOICE')
+  const female = /\b(female|woman|feminine)\b|女声/i
+  const male = /\b(male|man|masculine)\b|男声/i
+  const language = /[\u3400-\u9fff]/u.test(speech) ? /Mandarin|Chinese|中文|普通话/i : /English/i
+  const choices = catalog.voices.filter(v => /^voice_[A-Za-z0-9_-]{1,250}$/.test(v?.voice_id) &&
+    typeof v.description === 'string' && !/\b(child|teen|kid|infant)\b/i.test(v.description) &&
+    (profile === 'auto' || (profile === 'female' ? female : male).test(v.description)))
+  const selected = choices.find(v => language.test(v.description)) ?? choices[0]
+  requireState(selected, 'NO_VOICE')
+  return selected.voice_id
+}
+
+export async function runStudio(input, rpc, fetchFile = ref => download(ref, fetch, 16 * 1024 * 1024)) {
+  requireState(input?.uid === '3', 'OWNER_ONLY')
+  const { op, description, seconds, style, profile } = input
+  const { threadId, version, voice } = await discover(rpc)
+  if (op === 'status') return { ok: true, version, voice }
+  requireState(['sfx', 'ambient', 'music', 'voice'].includes(op) && typeof description === 'string' &&
+    description.trim() && description.length <= (op === 'music' ? 2048 : op === 'voice' ? 600 : 400) &&
+    Number.isInteger(seconds) &&
+    seconds >= 1 && seconds <= (op === 'sfx' || op === 'ambient' ? 15 : 60), 'BAD_REQUEST')
+  const call = (tool, args) => rpc('mcpServer/tool/call', {
+    threadId, server: SERVER, tool, arguments: args,
+  })
+  let result
+  if (op === 'voice') {
+    requireState(voice && ['auto', 'female', 'male'].includes(profile) &&
+      typeof style === 'string' && style.length <= 120, 'BAD_VOICE')
+    const list = await call('sound.list_voices', { source: 'voicecaster' })
+    requireState(!list.isError, 'NO_VOICE')
+    const catalog = JSON.parse(list.content.find(c => c.type === 'text')?.text ?? 'null')
+    result = await call('sound.extend_audio', {
+      voice_id: castVoice(catalog, profile, description), seconds,
+      caption: { description: 'Clean dry narration only. No music, singing or effects. ' + style },
+      transcript_mode: 'transcript',
+      transcript: [{ text: description.replace(/\r\n?/g, '\n'), throughout: true }],
+    })
+  } else {
+    const brief = op === 'music' ? 'Original instrumental underscore for a media project. No vocals or lyrics.'
+      : op === 'ambient' ? 'Natural, continuous ambient sound only. No speech or music.'
+      : 'Nonmusical sound effect only. No speech or music.'
+    result = await call(GENERATE, { caption: { description: brief + ' ' + description }, seconds })
+  }
+  const [wav, dat] = pair(result)
+  const [audio, sidecar] = await Promise.all([fetchFile(wav), fetchFile(dat)])
+  return { ok: true, audio, sidecar, version }
+}
+
+export async function execute(input, studio = false) {
   const api = client()
   try {
     await api.rpc('initialize', {
@@ -173,7 +227,7 @@ export async function execute(input) {
       capabilities: { experimentalApi: true },
     })
     api.initialized()
-    return await run(input, api.rpc)
+    return studio ? await runStudio(input, api.rpc) : await run(input, api.rpc)
   } finally {
     api.close()
   }
@@ -183,12 +237,14 @@ async function main() {
   checkOperator(JSON.parse(readFileSync(LIVE + '/flavor.manifest.json', 'utf8')), hostname())
   requireState(realpathSync(LIVE + '/scripts/host/oc-sound.mjs') ===
     fileURLToPath(import.meta.url), 'NOT_LIVE')
+  const studio = process.argv[2] === '--studio'
   let request = ''
   for await (const chunk of process.stdin.setEncoding('utf8')) {
     request += chunk
-    requireState(request.length <= 4096, 'BAD_REQUEST')
+    requireState(request.length <= (studio ? 16384 : 4096), 'BAD_REQUEST')
   }
-  return execute(parseRequest(JSON.parse(request)))
+  const input = JSON.parse(request)
+  return studio ? execute(input, true) : execute(parseRequest(input))
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {

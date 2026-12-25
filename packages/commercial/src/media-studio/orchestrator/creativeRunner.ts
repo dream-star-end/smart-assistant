@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { FlowBridgeHub } from '../../flow/hub.js'
 import { audioDurationMs } from '../music/audioLength.js'
-import { type CreativeJob, type Cue, parseTranscript } from './creativeContract.js'
+import { type CreativeJob, type Cue, isSoundJob, parseTranscript } from './creativeContract.js'
 
 export interface CreativeOutput {
   bytes?: Buffer
@@ -16,14 +16,17 @@ export interface CreativeOutput {
   cues?: Cue[]
 }
 export interface Source {
+  soundRequestId?: string
   bytes?: Buffer
   mime?: string
   durationMs?: number
   flowJob?: string
 }
 export interface CreativeRunner {
+  prepareSound?: (uid: string) => Promise<void>
   allowed: (uid: string) => boolean
   capabilities: (uid: string) => {
+    sound?: { voice: boolean }
     audioOnly?: boolean
     sharedAudio?: boolean
     audioReady?: boolean
@@ -280,7 +283,7 @@ export async function makePersonalRunner(
     allowed,
     capabilities,
     async run(uid, job, source, signal) {
-      if (!allowed(uid)) throw new Error('CREATIVE_DISABLED')
+      if (!allowed(uid) || isSoundJob(job)) throw new Error('CREATIVE_DISABLED')
       if (job.kind === 'edge') return edgeSpeech(job, signal)
       if (job.kind === 'ambient') return audioOutput(localSound(job))
       if (

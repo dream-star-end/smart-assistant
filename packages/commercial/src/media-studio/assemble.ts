@@ -8,6 +8,7 @@ import { GEMINI_PLATFORM_POOL_SERVICE } from '../gemini/geminiPlatformKey.js'
 import { OPENAI_PLATFORM_POOL_SERVICE } from '../openai/openAiPlatformKey.js'
 import { classifyHttpOutcome } from '../account-pool/policy/outcome.js'
 import { AUDIO_POOL, withGoogleAudio, type AudioPool } from './orchestrator/googleAudio.js'
+import { withOfficialSound } from './orchestrator/officialSound.js'
 import { generateSfx, makePersonalRunner } from './orchestrator/creativeRunner.js'
 // OCV5-591 media studio — build the browser API deps and the GC tick from config (kept out of
 // index.ts). Off unless OC_STUDIO_ENABLED=1; a failed start leaves the feature off instead of
@@ -214,7 +215,7 @@ export async function createStudioFromConfig(
     workflowStore,
     blobs,
     providers,
-    creative,
+    creative: creative && withOfficialSound(creative, personalStudio, root),
     ...(compose ? { compose } : {}),
   }
 }

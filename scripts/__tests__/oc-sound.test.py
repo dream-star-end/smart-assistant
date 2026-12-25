@@ -18,6 +18,32 @@ JOB = {"op": "sfx", "description": "rain ' $() /", "seconds": 2}
 SESSION = "agent:main:webchat:dm:local"
 
 
+class StudioTest(unittest.TestCase):
+    def test_sound_channels(self):
+        spec = importlib.util.spec_from_file_location("studio_client", SOURCE.with_name("oc-studio.py"))
+        studio = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(studio)
+        parser = studio.build_parser()
+        with patch.object(studio, "_run_node_shortcut") as run, patch.object(studio, "emit"), \
+                patch.object(studio, "_format_shortcut_summary"):
+            for cmd, kind, value in [
+                ("ambient rain", "gen_sfx", {"mode": "ambient", "sound": "rain"}),
+                ("sfx tap", "gen_sfx", {"mode": "sfx", "prompt": "tap"}),
+                ("tts hello --voice female", "gen_tts", {"soundVoice": "female", "text": "hello"}),
+                ("music cinematic", "gen_music", {"instrumental": True, "prompt": "cinematic"}),
+            ]:
+                ns = parser.parse_args(cmd.split() + ["--channel", "sound", "--seconds", "7"])
+                ns.func(ns)
+                self.assertEqual(run.call_args.kwargs["node_kind"], kind)
+                self.assertEqual(run.call_args.kwargs["node_config"], {**value, "channel": "sound", "seconds": 7})
+            for cmd in ("tts hello --voice private", "tts hello --speed 2", "music jazz --vocal",
+                        "sfx rain --seconds 16", "ambient rain --seconds 0", "music calm --seconds 61"):
+                ns = parser.parse_args(cmd.split() + ["--channel", "sound"])
+                with self.assertRaises(studio.StudioFailure):
+                    ns.func(ns)
+            self.assertEqual(run.call_count, 4)
+
+
 class ClientTest(unittest.TestCase):
     def test_scope(self):
         identity = {"flavor": "selfhost", "deployEnv": "dogfood"}

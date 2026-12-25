@@ -291,6 +291,7 @@ async function handleStatusAndBlob(c: RouteCtx): Promise<boolean> {
         catalog.empty = catalogCount === 0
       }
     }
+    await studio.creative?.prepareSound?.(uid)
     const creative = enrichCreativeCapabilities(studio, uid) ?? null
     sendJson(res, 200, { enabled: true, providers, directorModels, creative, templates, nodeKinds: Object.values(WORKFLOW_NODE_SPECS) })
     return true

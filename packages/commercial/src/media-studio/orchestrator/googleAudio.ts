@@ -228,6 +228,7 @@ export function withGoogleAudio(
     async run(uid, raw, source, signal, shared = false) {
       signal.throwIfAborted()
       const job = creativeJob.parse(raw)
+      if ('channel' in job && job.channel === 'sound') throw new Error('CREATIVE_DISABLED')
       if (!permitted(uid)) throw new Error('CREATIVE_DISABLED')
       if (job.kind === 'upscale' && subscription?.upscale && subscription.upscaleReady?.()) {
         if (!source.flowJob) throw new Error('MISSING_VIDEO')

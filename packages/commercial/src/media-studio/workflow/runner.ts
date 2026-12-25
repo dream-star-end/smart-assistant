@@ -1,3 +1,4 @@
+import { soundNodeJob, usesSound, validateAudioNode } from './audioNodes.js'
 import { musicCommit } from '../../flow/music.js'
 // OCV5-1378 Media Studio DAG workflow execution engine: wave-based scheduler,
 // node executors across image/video/tts/music/sfx/upscale/stt/qa/compare/compose,
@@ -26,6 +27,7 @@ import {
   type CreativeJob,
   type Cue,
   voices as GEMINI_VOICES,
+  isSoundJob,
   providerFor,
 } from '../orchestrator/creativeContract.js'
 import { type CreativeRunner, audioOutput, localSound } from '../orchestrator/creativeRunner.js'
@@ -393,78 +395,8 @@ function validateNodeBeforeEnqueue(
     validateVisual(node, edges, providers, { id: userId }, settings)
     return
   }
-  if (node.kind === 'gen_tts') {
-    if (!str(node.config.text) && !hasTextEdge) {
-      throw new HttpError(400, 'INVALID_INPUT', '请填写配音台词或连接上游文本节点')
-    }
-    const channel = (str(node.config.channel) || 'minimax').toLowerCase()
-    if (creative && (channel === 'edge' || channel === 'openai' || channel === 'gemini')) {
-      const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
-      const ok =
-        channel === 'edge'
-          ? Boolean(cap?.edge)
-          : channel === 'openai'
-            ? Boolean(cap?.sharedAudio && cap.openaiReady)
-            : Boolean((cap?.sharedAudio && cap.audioReady) || cap?.engine)
-      if (!ok) {
-        throw new HttpError(
-          409,
-          'STUDIO_PROVIDER_UNCONFIGURED',
-          `当前实例未开通 ${channel.toUpperCase()} TTS 配音通道`,
-        )
-      }
-    }
-    return
-  }
-  if (node.kind === 'gen_music') {
-    const trackId = str(node.config.trackId)
-    if (trackId) return
-    if (!str(node.config.prompt) && !str(node.config.style) && !hasTextEdge) {
-      throw new HttpError(400, 'INVALID_INPUT', '请填写配乐风格描述或连接上游提示词节点')
-    }
-    if (creative) {
-      const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
-      const rawChannel = str(node.config.channel)
-      const channel =
-        rawChannel === 'flow-music' || rawChannel === 'api'
-          ? rawChannel
-          : cap?.subscriptionMusic && cap.sharedAudio
-            ? 'flow-music'
-            : cap?.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)
-              ? 'api'
-              : undefined
-      const ready =
-        cap &&
-        ((channel === 'flow-music' && cap.subscriptionMusic && cap.sharedAudio) ||
-          (channel === 'api' && cap.sharedAudio && (cap.apiMusicReady ?? cap.audioReady)) ||
-          (!channel && cap.engine))
-      if (!ready) {
-        throw new HttpError(
-          409,
-          'STUDIO_PROVIDER_UNCONFIGURED',
-          'AI 原创配乐通道未配置，可改用「曲库 / 原曲素材」节点选取背景音乐',
-        )
-      }
-    }
-    return
-  }
-  if (node.kind === 'gen_sfx') {
-    const mode = str(node.config.mode)
-    if (mode === 'ambient') return
-    if (!str(node.config.prompt) && !hasTextEdge) {
-      throw new HttpError(400, 'INVALID_INPUT', '请填写音效描述或连接上游提示词节点')
-    }
-    if (creative) {
-      const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
-      if (!cap?.sfx) {
-        throw new HttpError(
-          409,
-          'STUDIO_PROVIDER_UNCONFIGURED',
-          'AI 音效服务未配置（需要开通 ElevenLabs SFX 或改用环境音模式）',
-        )
-      }
-    }
-    return
+  if (['gen_tts', 'gen_music', 'gen_sfx'].includes(node.kind)) {
+    return validateAudioNode(node, hasTextEdge, creative, userId)
   }
   if (node.kind === 'proc_stt' && creative) {
     const cap = creative.allowed(userId) ? creative.capabilities(userId) : null
@@ -711,6 +643,7 @@ export async function enqueueWorkflowRun(
   input: EnqueueWorkflowRunInput,
 ): Promise<EnqueueWorkflowRunResult> {
   const { pool, store, providers, userId, projectId, mode } = input
+  await input.creative?.prepareSound?.(userId)
   const runId = randomUUID()
   let orderedNodeIds: string[] = []
   const immediateNodeIds: string[] = []
@@ -745,7 +678,7 @@ export async function enqueueWorkflowRun(
     // An ambiguous provider acknowledgement is not a retry signal. Only
     // a deliberate single-node rerun after checking the result may proceed.
     if (mode !== 'single' && orderedNodeIds.some(id =>
-      /^(FLOW_(POOL|STUDIO_BROWSER)_UNCERTAIN|FLOW_CLI_EXIT_23):/.test(nodeById.get(id)?.lastError ?? ''),
+      /^(SOUND_UNCERTAIN|FLOW_(POOL|STUDIO_BROWSER)_UNCERTAIN|FLOW_CLI_EXIT_23):/.test(nodeById.get(id)?.lastError ?? ''),
     )) throw new HttpError(409, 'STUDIO_RESULT_UNCERTAIN', '有生成结果待核实。请先查看作品和积分记录，确认后单独重试该节点。')
     if (mode === 'dirty') {
       if (orderedNodeIds.some(id => {
@@ -1332,6 +1265,8 @@ async function runCreativeNode(
   }
   const billingEnabled = deps.creativeBilling !== false
   const price = billingEnabled ? creativeJobCreditPrice(input.job) : 0n
+  const sound = isSoundJob(input.job)
+  const model = sound ? providerFor(input.job) : input.job.kind
   const existingTakeId =
     typeof task.payload.takeId === 'string' && UUID_RE.test(task.payload.takeId)
       ? task.payload.takeId
@@ -1383,7 +1318,7 @@ async function runCreativeNode(
               input.node.id,
               verRes.rows[0]?.next ?? 1,
               'studio-creative',
-              input.job.kind.slice(0, 64),
+              model.slice(0, 64),
               input.op.slice(0, 32),
               JSON.stringify(input.job),
               'prompt' in input.job ? input.job.prompt.slice(0, 8000) : null,
@@ -1419,7 +1354,7 @@ async function runCreativeNode(
   const out = await creative.run(
     input.uid,
     input.job,
-    input.source ?? {},
+    sound ? { soundRequestId: task.id } : input.source ?? {},
     signal,
     input.sharedAudio === true,
   )
@@ -1451,7 +1386,7 @@ async function runCreativeNode(
       nodeId: input.node.id,
       runId: input.runId,
       provider: 'studio-creative',
-      model: input.job.kind,
+      model,
       op: input.op,
       request: input.job as unknown as Record<string, unknown>,
       prompt: 'prompt' in input.job ? input.job.prompt : null,
@@ -1473,7 +1408,7 @@ async function runCreativeNode(
     takeId,
     blobSha: stored.sha,
     costCredits: price,
-    model: input.job.kind,
+    model,
     ...(price > 0n
       ? {
           creativeCharge: {
@@ -2485,6 +2420,17 @@ async function dispatchWorkflowNode(
       mediaKind: 'video',
       progressLabel: `正在调用 ${picked.provider.label} 生成视频...`,
       extraOutput: { aspect, durationSec, prompt },
+    })
+  }
+
+  if (usesSound(node)) {
+    await deps.creative?.prepareSound?.(uid)
+    const job = soundNodeJob(node, inputs.text, uid, deps.creative)
+    const op = job.kind === 'voice' ? 'voice.tts' : job.kind === 'music' ? 'music.generate' : 'audio.sfx'
+    return runCreativeNode(deps, task, signal, {
+      node, runId, userId, uid, job, op, mediaKind: 'audio',
+      progressLabel: '正在使用 OpenAI Sound 生成音频…',
+      extraOutput: { channel: 'sound', engine: 'OpenAI Sound', ...(job.kind === 'voice' ? { text: job.prompt } : {}) },
     })
   }
 

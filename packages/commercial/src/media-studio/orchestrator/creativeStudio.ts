@@ -22,6 +22,7 @@ import {
   providerFor,
   creativeRequest,
   googleJob,
+  isSoundJob,
   jobTitle,
   placeRequest,
 } from './creativeContract.js'
@@ -157,6 +158,10 @@ const conflict = () => new HttpError(409, 'STUDIO_BAD_TRANSITION', 'project cann
 function requireRunner(runner: CreativeRunner | undefined, uid: string, job?: CreativeJob) {
   if (!runner?.allowed(uid)) throw unavailable()
   const cap = runner.capabilities(uid)
+  if (job && isSoundJob(job)) {
+    if (uid !== '3' || !cap.sound || (job.kind === 'voice' && !cap.sound.voice)) throw unavailable()
+    return runner
+  }
   if (job?.kind === 'music') {
     if (job.channel === 'flow-music') {
       if (!cap.subscriptionMusic || !cap.sharedAudio) throw unavailable()
@@ -263,6 +268,7 @@ export async function creativeInputs(
   uid: string,
   shotId?: string | null,
 ): Promise<CreativeInputs> {
+  await runner.prepareSound?.(uid)
   const cap = runner.capabilities(uid)
   const rows = (await lookup(pool, project, uid)).filter(
     (r) => !shotId || !r.shot || r.shot === shotId,
@@ -277,6 +283,7 @@ export async function creativeInputs(
     timings,
     labels: Object.fromEntries(rows.map((r) => [r.id, r.label.slice(0, 48)])),
     sfx: cap.sfx,
+    ...(cap.sound ? { sound: cap.sound } : {}),
     audioOnly: cap.audioOnly,
     sharedAudio: cap.sharedAudio,
     audioReady: cap.audioReady,
@@ -421,8 +428,9 @@ export async function runCreative(deps: ExecuteDeps, task: StudioTask, signal: A
   })
   if (!row) throw new Error('CREATIVE_INTERRUPTED')
   const { uid, job } = row
+  if (isSoundJob(job)) await deps.creative?.prepareSound?.(uid)
   const runner = requireRunner(deps.creative, uid, job)
-  const source: Source = {}
+  const source: Source = isSoundJob(job) ? { soundRequestId: task.id } : {}
   const src = await sourceFor(deps.pool, project, uid, job)
   if (src && job.kind === 'captions') {
     const f = await deps.blobs.open(BigInt(uid), src.sha)

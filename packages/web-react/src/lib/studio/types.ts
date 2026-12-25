@@ -210,6 +210,7 @@ export interface DirectorModelOption {
 
 export interface ProvidersView {
   creative?: {
+    sound?: { voice: boolean }
     audioOnly?: boolean
     sharedAudio?: boolean
     audioReady?: boolean

@@ -261,6 +261,7 @@ export function buildTtsChannelOptions(providers: ProvidersView | undefined): {
     mk("gemini", "Gemini TTS", geminiReady, "disabled"),
     mk("openai", "OpenAI TTS", openaiReady, "disabled"),
     mk("edge", "Edge TTS", edgeReady, "disabled"),
+    ...(c?.sound?.voice ? [mk("sound", "OpenAI Sound · 合成旁白", true, "disabled")] : []),
   ];
   return { options, stateByValue: new Map(options.map((o) => [o.value, o.state])) };
 }
@@ -293,6 +294,9 @@ export function buildMusicChannelOptions(providers: ProvidersView | undefined): 
       disabled: !lyriaReady,
     },
   ];
+  if (c?.sound) options.push({
+    value: "sound", label: "● OpenAI Sound · 纯音乐", state: "ready", disabled: false,
+  });
   return { options, stateByValue: new Map(options.map((o) => [o.value, o.state])) };
 }
 
@@ -314,7 +318,7 @@ export function getNodeKindAvailability(
   }
   if (kind === "gen_sfx") {
     if (!providers.creative) return { available: true };
-    if (providers.creative.sfx) return { available: true };
+    if (providers.creative.sfx || providers.creative.sound) return { available: true };
     if (providers.creative.ambient !== false) {
       return { available: true, badge: "环境音免费" };
     }
@@ -631,6 +635,8 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     setExtractTimeDraft(String(serverExtractTime));
   }, [serverExtractTime]);
 
+  const soundSelected = node.config.channel === "sound";
+  const soundReady = node.kind === "gen_tts" ? !!providers?.creative?.sound?.voice : !!providers?.creative?.sound;
   const sfxAiReady = !providers?.creative || Boolean(providers.creative.sfx);
   const sfxAmbientReady = providers?.creative?.ambient !== false;
   const rawSfxMode = asString(node.config.mode);
@@ -639,7 +645,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
       ? "ambient"
       : rawSfxMode === "sfx"
         ? "sfx"
-        : sfxAiReady
+        : soundSelected || sfxAiReady
           ? "sfx"
           : "ambient";
 
@@ -739,6 +745,10 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
   };
 
   const handleRunAction = (mode: "single" | "downstream") => {
+    if (soundSelected && !soundReady) {
+      setValidationError("请刷新服务状态，或手动选择其他服务。");
+      return;
+    }
     if (workflowResultUncertain(node.lastError)) {
       if (mode !== "single") {
         setValidationError("请先核对生成结果，确认后单独重试该节点。");
@@ -801,7 +811,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         setExtractTimeDraft(String(clamped));
       }
     }
-    if (node.kind === "gen_tts") {
+    if (node.kind === "gen_tts" && !soundSelected) {
       const cleanVoice = voiceDraft.trim();
       if (cleanVoice !== serverVoice) {
         pendingConfig.voiceId = cleanVoice;
@@ -918,9 +928,9 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
       : (modelCatalog?.stateByKey.get(selectedModelVal) ?? "offline");
 
   const ttsChannel = asString(node.config.channel, "minimax");
-  const ttsChannelState: ProviderState = ttsCatalog?.stateByValue.get(ttsChannel) ?? "ready";
+  const ttsChannelState: ProviderState = ttsCatalog?.stateByValue.get(ttsChannel) ?? (soundSelected ? "offline" : "ready");
   const musicChannel = asString(node.config.channel, "flow-music");
-  const musicChannelState: ProviderState = musicCatalog?.stateByValue.get(musicChannel) ?? "ready";
+  const musicChannelState: ProviderState = musicCatalog?.stateByValue.get(musicChannel) ?? (soundSelected ? "offline" : "ready");
 
   const voicePresetOptions = useMemo(() => {
     const base = [...(TTS_VOICE_PRESETS[ttsChannel] ?? TTS_VOICE_PRESETS.minimax!)];
@@ -1478,8 +1488,15 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     aria-label="配音通道"
                     className={`${WF_SELECT} min-w-[120px] flex-1`}
                     value={ttsChannel}
-                    onChange={(e) => patchConfig({ channel: e.target.value })}
+                    onChange={(e) => {
+                      const channel = e.target.value;
+                      if (channel === "sound") setVoiceDraft("");
+                      void patchConfig(channel === "sound"
+                        ? { channel, voice: "", voiceId: "", speed: 1 }
+                        : { channel });
+                    }}
                   >
+                    {soundSelected && !soundReady && <option disabled value="sound">OpenAI Sound（不可用）</option>}
                     {(ttsCatalog?.options ?? []).map((opt) => (
                       <option key={opt.value} value={opt.value} disabled={opt.disabled}>
                         {opt.label}
@@ -1487,6 +1504,18 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     ))}
                   </select>
                 </div>
+                {soundSelected ? (
+                  <select
+                    aria-label="Sound 合成音色"
+                    className={`${WF_SELECT} w-full`}
+                    value={asString(node.config.soundVoice, "auto")}
+                    onChange={(e) => patchConfig({ soundVoice: e.target.value })}
+                  >
+                    <option value="auto">自动匹配</option>
+                    <option value="female">女声</option>
+                    <option value="male">男声</option>
+                  </select>
+                ) : (
                 <div className="flex items-center gap-1.5">
                   <select
                     aria-label="常用音色"
@@ -1520,6 +1549,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     }}
                   />
                 </div>
+                )}
               </div>
             )}
 
@@ -1534,8 +1564,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                   aria-label="音乐通道"
                   className={`${WF_SELECT} min-w-[116px] flex-1`}
                   value={musicChannel}
-                  onChange={(e) => patchConfig({ channel: e.target.value })}
+                  onChange={(e) => patchConfig(e.target.value === "sound"
+                    ? { channel: "sound", instrumental: true, trackId: "", lyrics: "", vocal: false, vocals: false }
+                    : { channel: e.target.value })}
                 >
+                  {soundSelected && !soundReady && <option disabled value="sound">OpenAI Sound（不可用）</option>}
                   {(musicCatalog?.options ?? []).map((opt) => (
                     <option key={opt.value} value={opt.value} disabled={opt.disabled}>
                       {opt.label}
@@ -1568,21 +1601,29 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                 <select
                   aria-label="音效模式"
                   className={`${WF_SELECT} w-full`}
-                  value={sfxMode}
+                  value={soundSelected ? "sound-" + sfxMode : sfxMode}
                   onChange={(e) => {
                     const nextMode = e.target.value;
-                    if (nextMode === "ambient") {
+                    const route = nextMode.startsWith("sound-") ? { channel: "sound" } : soundSelected ? { channel: "" } : {};
+                    if (nextMode.endsWith("ambient")) {
                       setValidationError(null);
                       void patchConfig({
+                        ...route,
                         mode: "ambient",
                         sound: asString(node.config.sound, "rain"),
                         seconds: asNumber(node.config.seconds, 5),
                       });
                     } else {
-                      void patchConfig({ mode: "sfx" });
+                      void patchConfig({ ...route, mode: "sfx" });
                     }
                   }}
                 >
+                  {(soundReady || soundSelected) && (
+                    <>
+                      <option value="sound-sfx" disabled={!soundReady}>OpenAI Sound · 拟声音效</option>
+                      <option value="sound-ambient" disabled={!soundReady}>OpenAI Sound · 环境音</option>
+                    </>
+                  )}
                   <option value="ambient" disabled={!sfxAmbientReady}>
                     {sfxAmbientReady ? "● 内置环境音（免费）" : "○ 内置环境音 (未开通)"}
                   </option>
@@ -1604,7 +1645,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                     ))}
                   </select>
                 )}
-                <div className="flex items-center gap-1">
+                {!soundSelected && <div className="flex items-center gap-1">
                   <span className="text-caption text-faint mr-1">时长</span>
                   {SFX_DURATION_OPTIONS.map((sec) => {
                     const active = asNumber(node.config.seconds, 5) === sec;
@@ -1620,8 +1661,28 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                       </button>
                     );
                   })}
-                </div>
+                </div>}
               </div>
+            )}
+
+            {soundSelected && (
+              <label className="flex flex-wrap items-center gap-1.5 text-caption text-muted">
+                时长
+                <select
+                  aria-label="Sound 时长（秒）"
+                  className={WF_SELECT}
+                  value={asNumber(node.config.seconds, node.kind === "gen_sfx" ? 5 : 0)}
+                  onChange={(e) => patchConfig({ seconds: Number(e.target.value) || null })}
+                >
+                  {node.kind !== "gen_sfx" && (
+                    <option value={0}>{node.kind === "gen_tts" ? "按文本估算" : "默认 20 秒"}</option>
+                  )}
+                  {Array.from({ length: node.kind === "gen_sfx" ? 15 : 60 }, (_, i) => (
+                    <option value={i + 1} key={i}>{i + 1} 秒</option>
+                  ))}
+                </select>
+                <span>{soundReady ? "使用本人 OpenAI 订阅" : "服务不可用，不自动切换"}</span>
+              </label>
             )}
 
             {(node.kind !== "gen_sfx" || sfxMode === "sfx") && (
