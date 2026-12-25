@@ -401,6 +401,7 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     expect(screen.getByTestId("studio-director-live")).toBeInTheDocument();
     expect(screen.getByText("导演 Copilot")).toBeInTheDocument();
     expect(screen.getByText("模型池 3/4")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /模型池/ })).toHaveAttribute("title", expect.stringContaining("可用媒体类别 3/4"));
 
     // Send a prompt to the live director
     const textarea = screen.getByLabelText("导演指令");
@@ -435,6 +436,32 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     fireEvent.click(screen.getByRole("button", { name: /时间轴精剪/ }));
     expect(screen.getByText("保存剪辑")).toBeInTheDocument();
     expect(screen.getByText("合成导出成片")).toBeInTheDocument();
+  });
+
+  test("OCV5-1590: batch action stays disabled while distinguishing waiting nodes from running ones", () => {
+    const view = makeWorkflowView();
+    const image = view.workflow!.nodes[1];
+    const queued = { ...image, status: "queued" as const, progress: 45, progressLabel: "等待生图名额" };
+    view.workflow!.nodes = [view.workflow!.nodes[0], queued];
+    view.takes = [{
+      id: "pending", ownerKind: "bible", ownerId: image.id, version: 1, provider: "gpt-image",
+      model: "gpt-image-2", op: "image.generate", status: "running", costCredits: "0",
+      blobSha: null, qa: null, errorCode: null, createdAt: image.createdAt, finishedAt: null,
+    }];
+    const workspace = (v: StudioProjectView) => (
+      <StudioWorkspace
+        auth={auth} projectId={PROJ_ID} view={v} page="board" providers={PROVIDERS}
+        navigate={() => {}} onEdit={() => {}} onProject={() => {}} onCycleTheme={() => {}}
+        dark={false} reload={async () => {}} refresh={() => {}}
+      />
+    );
+    const { rerender } = render(workspace(view));
+    expect(screen.getByTitle("等待中 (1)")).toBeDisabled();
+    expect(screen.getByTitle("v1 排队中，完成后可预览")).toBeDisabled();
+    expect(screen.queryByText("45%")).toBeNull();
+    const active = { ...image, id: "dddddddd-4444-4444-8444-444444444444", status: "running" as const };
+    rerender(workspace({ ...view, workflow: { ...view.workflow!, nodes: [...view.workflow!.nodes, active] } }));
+    expect(screen.getByTitle("运行 1 · 等待 1")).toBeDisabled();
   });
 
   test("OCV5-1520: deep-link page routing, Escape modal close, degraded banner, empty run label, and provider status labels", () => {
@@ -498,6 +525,9 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     // Provider health popover translates NOT_ALLOWED_FOR_USER & BRIDGE_OFFLINE
     fireEvent.click(screen.getByRole("button", { name: /模型池/ }));
     const healthDialog = screen.getByRole("dialog", { name: "模型通道状态" });
+    expect(healthDialog).toHaveTextContent("可用媒体类别 1/2");
+    expect(healthDialog).toHaveTextContent("最多同时生图 3 张、生成视频 3 条");
+    expect(healthDialog).toHaveTextContent("在线不代表窗口空闲");
     expect(healthDialog).toHaveTextContent("Muse(未开通/无权限)");
     expect(healthDialog).toHaveTextContent("Google Flow(桥接离线)");
     expect(healthDialog).toHaveTextContent("画质超分(未开通)");

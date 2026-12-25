@@ -144,7 +144,7 @@ describe('decide (OCV5-591 A2-1a)', () => {
     )
   })
 
-  it('never more than three generations in flight per project', () => {
+  it('limits a single lane to three and counts unclassified work against both lanes', () => {
     const shots = Array.from({ length: 6 }, (_, i) => ({
       id: `s${i}`,
       ordinal: i,
@@ -155,6 +155,44 @@ describe('decide (OCV5-591 A2-1a)', () => {
     assert.equal(dispatches(state({ shots })).length, MAX_INFLIGHT_PER_PROJECT)
     assert.equal(dispatches(state({ shots, inflight: 2 })).length, 1)
     assert.equal(dispatches(state({ shots, inflight: 3 })).length, 0)
+  })
+
+  it('OCV5-1590: admits three images and three videos independently, even with one lane already full', () => {
+    const shots = Array.from({ length: 8 }, (_, i) => ({
+      id: `s${i}`, ordinal: i, status: 'planned' as const, activeTakeId: null, frameTakeId: null,
+    }))
+    const takes = shots.slice(4).map(sh => take({ id: 'frame-' + sh.id, ownerId: sh.id }))
+    const base = state({ shots, takes, lines: [{ id: 'line', status: 'planned', activeTakeId: null }] })
+    const images = ['shot_frame:s0', 'shot_frame:s1', 'shot_frame:s2']
+    const videos = ['shot_video:s4', 'shot_video:s5', 'shot_video:s6']
+    assert.deepEqual(dispatches(base), [...images, ...videos])
+    assert.deepEqual(dispatches({ ...base, inflight: 3, visualInflight: { image: 3, video: 0 } }), videos)
+    assert.deepEqual(dispatches({ ...base, inflight: 3, visualInflight: { image: 0, video: 3 } }), images)
+    assert.deepEqual(dispatches({ ...base, inflight: 6, visualInflight: { image: 3, video: 3 } }), [])
+    assert.deepEqual(dispatches({ ...base, inflight: 3 }), [])
+    // One creative job shares capacity with both lanes. No extra TTS slot is granted.
+    assert.deepEqual(dispatches({ ...base, inflight: 3, visualInflight: { image: 1, video: 1 } }),
+      [images[0], videos[0]])
+  })
+
+  it('OCV5-1590: QA and speech cannot borrow the new video capacity; a new QA consumes both lanes', () => {
+    const shots = Array.from({ length: 7 }, (_, i) => ({
+      id: `s${i}`, ordinal: i, status: 'planned' as const, activeTakeId: null,
+      frameTakeId: i >= 4 ? `f${i}` : null,
+    }))
+    const base = state({
+      shots,
+      takes: [take({ id: 'pending' }), ...shots.slice(4).map(sh => take({ id: sh.frameTakeId!, ownerId: sh.id }))],
+      qa: { bible: false, shot_frame: true, shot_video: true },
+      lines: [{ id: 'line', status: 'planned', activeTakeId: null }],
+    })
+    const qa = decide(base).filter(a => a.type === 'dispatch_qa')
+    assert.deepEqual(qa.map(a => a.takeId), ['pending'])
+    assert.deepEqual(dispatches(base), ['shot_frame:s1', 'shot_frame:s2', 'shot_video:s4', 'shot_video:s5'])
+    const busy = { ...base, shots: shots.slice(0, 1), inflight: 3, visualInflight: { image: 0, video: 3 } }
+    assert.deepEqual(decide(busy), [])
+    assert.deepEqual(decide({ ...busy, inflight: 2, visualInflight: { image: 0, video: 2 } })
+      .filter(a => a.type === 'dispatch' || a.type === 'dispatch_qa'), qa)
   })
 
   it('failed providers are excluded from the next attempt', () => {

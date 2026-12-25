@@ -7,8 +7,8 @@ import { FLOW_LIMITS, FLOW_MODEL_CATALOG } from '../../flow/protocol.js'
 import { HttpError } from '../../http/util.js'
 import { addStudioBlobRef } from '../blobs.js'
 import type { MediaInput, MediaRequest } from '../providers/types.js'
+import { STUDIO_VISUAL_PER_KIND } from '../queue.js'
 import { type AdvanceDeps, dispatchRequest } from './advance.js'
-import { MAX_INFLIGHT_PER_PROJECT } from './decide.js'
 import { selectProjectMedia } from './mediaSelection.js'
 
 const uuid = z
@@ -179,11 +179,21 @@ export async function queueStudioFlow(
   )
     throw new HttpError(409, 'STUDIO_BAD_TRANSITION', 'project cannot generate right now')
   if (input.targetShotId) await lockShot(c, projectId, input.targetShotId)
+  // Admit at most two waves per visual kind under the project lock. The queue
+  // enforces actual per-user execution across projects, including canvas nodes.
+  const maxPending = 2 * STUDIO_VISUAL_PER_KIND
   const active = await c.query(
-    `SELECT 1 FROM studio_tasks WHERE project_id=$1 AND status IN ('queued','leased') LIMIT $2`,
-    [projectId, MAX_INFLIGHT_PER_PROJECT],
+    `SELECT 1 FROM studio_tasks t
+       LEFT JOIN studio_workflow_nodes n ON t.kind='workflow_node'
+         AND n.project_id=t.project_id AND n.id::text=t.payload->>'nodeId'
+      WHERE t.project_id=$1 AND t.status IN ('queued','leased')
+        AND CASE WHEN t.kind='workflow_node' THEN n.kind
+                 WHEN t.kind='gen' THEN 'gen_' || split_part(t.payload #>> '{request,op}', '.', 1)
+            END = $2
+      LIMIT $3`,
+    [projectId, providerId === 'flow-video' ? 'gen_video' : 'gen_image', maxPending],
   )
-  if ((active.rowCount ?? 0) >= MAX_INFLIGHT_PER_PROJECT)
+  if ((active.rowCount ?? 0) >= maxPending)
     throw new HttpError(409, 'STUDIO_FLOW_LIMIT', 'project queue full')
   const { mode, aspect, model, prompt, durationSec, embedSvg } = input
   const request: MediaRequest = {

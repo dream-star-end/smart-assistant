@@ -1278,7 +1278,9 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     const videoWithSource = (mode: string, ports: string[], durationSec: number) => executeDirectorTool({
       tool: 'apply_workflow_patch', args: { nodes: [
         { refId: 'src', kind: 'source_asset', label: '参考-' + mode, config: { mediaKind: 'image', blobSha: '9'.repeat(64) } },
-        { refId: 'clip', kind: 'gen_video', label: '片段-' + mode, config: { mode, prompt: '推进', durationSec, model: 'omni-1.2-flash' } },
+        // Preserve both ports for the intentional same-frame loop duration negative control.
+        { refId: 'clip', kind: 'gen_video', label: '片段-' + mode, sameFrameLoop: ports.includes('image_end'),
+          config: { mode, prompt: '推进', durationSec, model: 'omni-1.2-flash' } },
       ], edges: ports.map(targetPort => ({ sourceRef: 'src', sourcePort: 'image', targetRef: 'clip', targetPort })) },
     }, ctx)
     for (const invalid of [
@@ -1301,6 +1303,162 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     for (const key of ['nano3', 'GPT Image', 'mode=edit', 'mode=t2i', 'mode=i2i', 'mode=t2v', 'mode=i2v', 'mode=r2v', 'image_end', '15 秒', 'ready']) {
       assert.ok(system.includes(key), key)
     }
+  })
+
+  it('OCV5-1590: director resolves each shot independently before saving, replaying or executing', async () => {
+    const db = createMemoryWorkflowDb()
+    db.project.brief = ''
+    const store = new StudioWorkflowStore(db.pool)
+    const requests = new Map<string, MediaRequest>()
+    const video: MediaProvider = {
+      ...makeFakeImageProvider('flow-video'), kind: 'video',
+      models: () => [{ id: 'omni-1.2-flash', label: 'Omni', isDefault: true, ops: ['video.from_image'],
+        pricing: { mode: 'per_second', creditsPerSec: 30, minSec: 3, maxSec: 15 }, maxEndFrameSec: 10 }],
+      run: async (_ctx, req) => {
+        requests.set(req.prompt!, req)
+        return { outputs: [{ bytes: Buffer.from(req.prompt!), mime: 'video/mp4', durationMs: 6000 }],
+          model: req.model!, costCredits: 10n, charged: true, overReservation: false, providerRef: null }
+      },
+    }
+    const providers = makeFakeRegistry([video])
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, providers }
+    const a = 'a'.repeat(64)
+    const b = 'b'.repeat(64)
+    const asset = (refId: string, blobSha: string) =>
+      ({ refId, kind: 'source_asset', label: refId, config: { mediaKind: 'image', blobSha } })
+    const shot = (refId: string, durationSec = 6) =>
+      ({ refId, kind: 'gen_video', label: refId, config: { mode: 'i2v', prompt: refId, durationSec } })
+    const wire = (sourceRef: string, targetRef: string, targetPort: string) =>
+      ({ sourceRef, sourcePort: 'image', targetRef, targetPort })
+    const sources = [asset('A', a), asset('B', b)]
+    for (const [port, seconds, error] of [
+      ['image_end', 15, /带尾帧/], ['image_ref', 6, /不能混接/], ['image', 6, /一个首帧/],
+    ] as const) {
+      const bad = await executeDirectorTool({ tool: 'apply_workflow_patch', args: {
+        nodes: [...sources, shot('video', seconds)], edges: [wire('A', 'video', 'image'), wire('B', 'video', port)],
+      } }, ctx)
+      assert.equal(bad.ok, false)
+      assert.match(bad.summary, error)
+      assert.equal(db.nodes.size, 0)
+    }
+    const call = { tool: 'apply_workflow_patch' as const, args: {
+      nodes: [...sources, asset('A副本', a), shot('吸积盘旋转'), shot('微光闪烁'),
+        { ...shot('无缝循环'), sameFrameLoop: true }, shot('转场')],
+      edges: [
+        wire('A', '吸积盘旋转', 'image_end'), wire('A', '吸积盘旋转', 'image'),
+        wire('A', '微光闪烁', 'image'), wire('A副本', '微光闪烁', 'image_end'),
+        wire('B', '无缝循环', 'image'), wire('B', '无缝循环', 'image_end'),
+        wire('A', '转场', 'image'), wire('B', '转场', 'image_end'),
+      ],
+    } }
+    const result = await executeDirectorTool(call, ctx)
+    assert.ok(result.ok, result.summary)
+    assert.match(result.summary, /2 个非循环镜头/)
+    assert.equal(result.graphUpdate!.edges.length, 6)
+    assert.equal(db.edges.size, 6)
+    const again = await executeDirectorTool(call, ctx)
+    assert.ok(again.ok, again.summary)
+    assert.deepEqual(again.targetNodeIds, result.targetNodeIds)
+    const queued = await enqueueWorkflowRun({ ...ctx, mode: 'dirty', nodeIds: result.targetNodeIds })
+    for (const id of queued.taskIds) {
+      await executeWorkflowNodeTask({ pool: db.pool, providers, blobs: db.blobStore, systemVoices: async () => [] },
+        db.leaseTask(id), new AbortController().signal)
+    }
+    const first = (blobSha: string) => ({ role: 'first_frame', blobSha })
+    const last = (blobSha: string) => ({ role: 'last_frame', blobSha })
+    assert.deepEqual(requests.get('吸积盘旋转')?.inputs, [first(a)])
+    assert.deepEqual(requests.get('微光闪烁')?.inputs, [first(a)])
+    assert.deepEqual(requests.get('无缝循环')?.inputs, [first(b), last(b)])
+    assert.deepEqual(requests.get('转场')?.inputs, [first(a), last(b)])
+  })
+
+  it('OCV5-1590: live director receives corrected wiring and keeps a continuous shot linked by its extracted frame', async () => {
+    const db = createMemoryWorkflowDb()
+    db.project.brief = ''
+    const store = new StudioWorkflowStore(db.pool)
+    const sse = makeFakeSseResponse()
+    const proposal = { tool: 'apply_workflow_patch', args: {
+      nodes: [
+        { refId: 'img', kind: 'gen_image', label: '标题图', config: { prompt: '黑洞' } },
+        { refId: 'video', kind: 'gen_video', label: '轻推' },
+        { refId: 'end', kind: 'proc_extract_frame', label: '抽尾帧', config: { position: 'last' } },
+        { refId: 'next', kind: 'gen_video', label: '接力' },
+      ],
+      edges: [
+        { sourceRef: 'img', sourcePort: 'image', targetRef: 'video', targetPort: 'image' },
+        { sourceRef: 'img', sourcePort: 'image', targetRef: 'video', targetPort: 'image_end' },
+        { sourceRef: 'video', sourcePort: 'video', targetRef: 'end', targetPort: 'video' },
+        { sourceRef: 'end', sourcePort: 'image', targetRef: 'next', targetPort: 'image' },
+      ],
+    } }
+    const turns: string[] = []
+    const grok: GrokRunner = async input => {
+      turns.push(input.prompt)
+      const text = turns.length === 1 ? '<studio_tool>' + JSON.stringify(proposal) + '</studio_tool>' : '完成'
+      await input.onDelta?.(text)
+      return { text, requestId: input.requestId, model: 'gpt-6.3-astra', usage: {
+        input_tokens: 20, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, reasoning_output_tokens: 0,
+      } }
+    }
+    await streamStudioDirector({ res: sse.res, pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID,
+      text: '标题图动起来，下一镜接着推进', grok })
+    assert.match(turns[1]!, /1 个非循环镜头已改为只接首帧/)
+    const graph = await store.getGraph(USER_ID, PROJECT_ID)
+    const labels = new Map(graph.nodes.map(n => [n.id, n.label]))
+    assert.deepEqual(graph.edges.map(e =>
+      labels.get(e.sourceNodeId) + '→' + labels.get(e.targetNodeId) + '.' + e.targetPort).sort(),
+      ['标题图→轻推.image', '轻推→抽尾帧.video', '抽尾帧→接力.image'].sort())
+    assert.equal(db.tasks.size, 0)
+  })
+
+  it('OCV5-1590: a second director call cannot add a redundant end to an ordinary animated still', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID }
+    const wire = { sourceNodeId: IMGA_ID, sourcePort: 'image', targetNodeId: VID1_ID }
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [{ id: IMGA_ID, kind: 'gen_image' }, { id: VID1_ID, kind: 'gen_video' }],
+      upsertEdges: [{ ...wire, targetPort: 'image' }],
+    })
+    for (const sameFrameLoop of [false, true]) {
+      const result = await executeDirectorTool({ tool: 'apply_workflow_patch', args: {
+        nodes: [{ id: VID1_ID, label: sameFrameLoop ? '循环' : '短镜头', sameFrameLoop }],
+        edges: [{ ...wire, targetPort: 'image_end' }],
+      } }, ctx)
+      assert.ok(result.ok, result.summary)
+      assert.equal(result.graphUpdate?.edges.length, sameFrameLoop ? 2 : 1)
+    }
+  })
+
+  it('OCV5-1590: director preserves manual loops and distinguishes QA from caption tracks', async () => {
+    const db = createMemoryWorkflowDb()
+    const store = new StudioWorkflowStore(db.pool)
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID }
+    await store.patchGraph(USER_ID, PROJECT_ID, {
+      upsertNodes: [{ id: IMGA_ID, kind: 'gen_image' }, { id: VID1_ID, kind: 'gen_video' }],
+      upsertEdges: ['image', 'image_end'].map(targetPort =>
+        ({ sourceNodeId: IMGA_ID, sourcePort: 'image', targetNodeId: VID1_ID, targetPort })),
+    })
+    const caption = (sourceRef: string) => ({ tool: 'apply_workflow_patch' as const, args: {
+      nodes: [{ id: VID1_ID, label: '已定镜头' }, { refId: 'qa', kind: 'qa_inspect' },
+        { refId: 'voice', kind: 'gen_tts' }, { refId: 'stt', kind: 'proc_stt' },
+        { refId: 'cut', kind: 'compose_cut' }],
+      edges: [
+        { sourceNodeId: VID1_ID, sourcePort: 'video', targetRef: 'qa', targetPort: 'video' },
+        { sourceRef: 'qa', sourcePort: 'video', targetRef: 'cut', targetPort: 'video' },
+        { sourceRef: 'voice', sourcePort: 'audio', targetRef: 'cut', targetPort: 'audio' },
+        { sourceRef: 'voice', sourcePort: 'audio', targetRef: 'stt', targetPort: 'audio' },
+        { sourceRef, sourcePort: 'cues', targetRef: 'cut', targetPort: 'cues' },
+      ],
+    } })
+    const bad = await executeDirectorTool(caption('qa'), ctx)
+    assert.equal(bad.ok, false)
+    assert.match(bad.summary, /proc_stt/)
+    assert.equal(db.nodes.size, 2)
+    const good = await executeDirectorTool(caption('stt'), ctx)
+    assert.ok(good.ok, good.summary)
+    assert.equal(good.graphUpdate!.edges.length, 7)
+    assert.ok(good.graphUpdate!.edges.some(e => e.targetNodeId === VID1_ID && e.targetPort === 'image_end'))
   })
 
   it('OCV5-1581: only owned media reach vision and the attached original reaches image.edit; document text is real context', async () => {

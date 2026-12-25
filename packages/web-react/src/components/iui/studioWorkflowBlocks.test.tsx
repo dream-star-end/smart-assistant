@@ -507,6 +507,32 @@ describe("StudioWorkflowBlocks interactive callbacks", () => {
     expect(ctx.runNodes).toHaveBeenCalledWith("dirty", ["v"]);
   });
 
+  it("OCV5-1590: queued retries do not inflate either progress bar or look like active generation", () => {
+    const queued = makeNode({ id: "q", kind: "gen_video", label: "收尾", status: "queued", progress: 45, progressLabel: "等待视频名额" });
+    const running = makeNode({ id: "r", kind: "gen_image", label: "主图", status: "running", progress: 60 });
+    const ctx = makeStudioIui();
+    const cards = (nodes: WorkflowNode[]) => {
+      const view = { ...ctx.view, workflow: { nodes, edges: [], directorTurns: [],
+        timeline: { clips: [], audioTracks: [], resolution: "1080p" as const, subtitles: "burn" as const } } };
+      return wrapStudio(<>
+        <StudioRunConsoleBlock spec={{ type: "studio_run_console", nodeIds: [] }} notes={[]} streaming={false} />
+        <StudioProjectCardBlock spec={{ type: "studio_project_card", projectId: ctx.projectId, outputs: [] }} notes={[]} streaming={false} />
+      </>, { ...ctx, nodes, view });
+    };
+    const { rerender } = render(cards([queued]));
+    expect(screen.queryByText("45%")).toBeNull();
+    expect(screen.getByText(/等待执行：收尾/)).toBeInTheDocument();
+    expect(screen.queryByText("生成中")).toBeNull();
+    for (const name of ["总运行进度", "项目制作进度"]) {
+      expect(screen.getByRole("progressbar", { name })).toHaveAttribute("aria-valuenow", "0");
+    }
+    rerender(cards([queued, running]));
+    expect(screen.getByText(/正在处理：主图/)).toBeInTheDocument();
+    for (const name of ["总运行进度", "项目制作进度"]) {
+      expect(screen.getByRole("progressbar", { name })).toHaveAttribute("aria-valuenow", "30");
+    }
+  });
+
   it("StudioRunConsoleBlock filters active nodes, displays errors, focuses, and retries failed nodes", async () => {
     const ctx = makeStudioIui();
     const spec: StudioWorkflowIuiSpec = {

@@ -99,6 +99,12 @@ export function validateVisual(
     error('所选模型离线，请根据当前可用通道重新选择，用户指定时先询问')
   }
   const flowVideo = !image && picked?.provider.adapter === 'flow-video'
+  // Flow selects r2v as soon as it sees any reference; mixing it with a frame
+  // silently loses the requested starting/ending pose. Correct the proposal before saving.
+  if (director && first && refs && (flowVideo || config.provider === 'flow-video' ||
+      config.model === 'omni-1.2-flash' || config.model === 'veo-lite')) {
+    error('Flow 的首尾帧与 image_ref 不能混接。要固定起点，请先用参考图制作首帧，只接 image；仅锁定身份请用 r2v。')
+  }
   if (config.aspect && !['16:9', '9:16', ...(flowVideo ? [] : ['1:1'])].includes(String(config.aspect))) {
     error(flowVideo ? 'Flow 视频仅支持 16:9 或 9:16' : '画幅仅支持 16:9、9:16 或 1:1')
   }

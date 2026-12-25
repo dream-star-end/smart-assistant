@@ -2,7 +2,8 @@
 // current, dedicated studio-flow window. No network probes, auth state or new tabs.
 async function studioBrowser(page, j) {
   let submitted = j.step === 'collect'
-  const error = code => ({ code })
+  let stage = 'editor'
+  const error = code => code === 'SETUP' || code === 'BUSY' ? { code, stage } : { code }
   const project = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/?(?:[?#].*)?$/.exec(page.url())?.[1]
   const chat = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/chat\/new\/?(?:[?#].*)?$/.exec(page.url())?.[1]
   // A new editor route, timeout or unavailable control is not a sign-out.
@@ -171,6 +172,7 @@ async function studioBrowser(page, j) {
     check(await direct() && !await prompt())
   }
   const configure = async verify => {
+    stage = 'settings'
     // Some editors restore an expanded popover. A blind click would close it.
     if (!(await family.isVisible())) await click(settings)
     const pinned = await direct()
@@ -179,6 +181,7 @@ async function studioBrowser(page, j) {
       if (!verify) await choose(kind)
       check(await kind.isChecked({ timeout: 2500 }))
     }
+    stage = 'model'
     if (!verify && !model.test(await family.innerText({ timeout: 2500 }))) {
       await click(family)
       const choices = page.getByRole('menuitem', { name: model })
@@ -186,11 +189,13 @@ async function studioBrowser(page, j) {
     }
     check(model.test(await family.innerText({ timeout: 2500 })))
     if (video) {
+      stage = 'mode'
       const mode = radio(j.mode === 'i2v' ? /^(帧|Frames)$/i : /^(素材|Ingredients|References)$/i)
       if (!pinned && j.mode !== 't2v') {
         if (!verify) await choose(mode)
         check(await mode.isChecked({ timeout: 2500 }))
       }
+      stage = 'duration'
       const length = radio(new RegExp('^' + j.seconds + '\\s*(秒|s|sec|seconds?)$', 'i'))
       const duration = page.locator('flow-duration-slider')
       if (j.model === 'omni-1.2-flash' && await duration.count()) {
@@ -221,6 +226,7 @@ async function studioBrowser(page, j) {
         check(await length.isChecked({ timeout: 2500 }))
       }
     }
+    stage = 'aspect'
     if (video) {
       if (!verify) await choose(radio(aspect))
       check(await radio(aspect).isChecked({ timeout: 2500 }))
@@ -232,11 +238,14 @@ async function studioBrowser(page, j) {
       }
       check((await ratio.innerText({ timeout: 2500 })).includes(aspect))
     }
+    stage = 'quantity'
     if (!verify) await choose(quantity)
     check(await quantity.isChecked({ timeout: 2500 }))
     await page.waitForTimeout(450)
     check(await direct() === pinned)
+    stage = 'credits'
     const quote = await credits()
+    stage = 'model'
     check(model.test(await family.innerText({ timeout: 2000 })))
     await page.keyboard.press('Escape')
     await page.waitForTimeout(250)
@@ -272,12 +281,120 @@ async function studioBrowser(page, j) {
   const consentDialog = page.getByRole('dialog').filter({
     hasText: /版权|上传声明|consent|copyright|have the rights|rights to use|necessary rights|prohibited use policy/i,
   })
+  const pooledFrames = j.slot != null && j.mode === 'i2v'
+  // The split picker commands run in different processes. Keep identity inside
+  // this fresh editor, not in a shared registry or a filename-only lookup.
+  const checkFrames = async (count, bind = false) => {
+    if (!pooledFrames) return
+    stage = 'frame_binding'
+    const src = j.inputs[count - 1]
+    const name = bind ? (src.reused ? j.inputs[0] : src).name : ''
+    check(await attachments.evaluateAll((items, { key, count, bind, name }) => {
+      const doc = document.documentElement
+      if (doc.dataset.studioJob !== key || doc.dataset.studioSent || items.length !== count) return false
+      const frames = doc.__ocFrameRefs || []
+      if (frames.length !== count - Number(bind) ||
+          !frames.every(f => f.key === key && items.includes(f.el) && f.el.src === f.src)) return false
+      if (bind) {
+        const el = items.find(img => !frames.some(f => f.el === img))
+        if (!el || !el.src) return false
+        doc.__ocFrameRefs = [...frames, { key, el, src: el.src, name }]
+      }
+      return true
+    }, { key: j.marker, count, bind, name }))
+  }
+  // Only release a known pre-submit failure, in the same pooled project and
+  // unchanged document. Unknown drafts, prompts, dialogs, new/changed media or
+  // work in progress are left for the owner. No submit action or cleanup here.
+  const leaveOwnedFrames = async () => {
+    if (!pooledFrames || id !== j.project || project() !== id || submitted ||
+        !['prepare_open_picker', 'prepare_wait_upload', 'prepare_finish'].includes(j.step) ||
+        Date.now() >= j.deadline || !await sameMode()) return false
+    const home = 'https://flow.google.com/'
+    const left = await page.evaluate(({ key, id, home, media }) => {
+      const doc = document.documentElement
+      const frames = doc.__ocFrameRefs
+      if (location.href !== home + 'project/' + id || doc.dataset.studioJob !== key ||
+          doc.dataset.studioSent || !frames?.length ||
+          document.querySelector('dialog[open],[role=dialog],[role=alertdialog],[role=listbox],[role=menu],'
+            + '[aria-busy=true],[role=progressbar],flow-video-tile,flow-folder-tile,flow-collection-tile,'
+            + 'a[href*="/chat/"]:not([href$="/chat/new"])')) return false
+      const editors = document.querySelectorAll('[contenteditable=true]')
+      if (editors.length !== 1 || !editors[0].closest('flow-prompt-box') ||
+          editors[0].textContent.trim() ||
+          [...document.querySelectorAll('textarea,input[type=text]')].some(el => el.value.trim())) return false
+      const attachments = [...document.querySelectorAll('flow-prompt-box ' + media)]
+      if (frames.length !== attachments.length ||
+          !frames.every(f => f.key === key && attachments.includes(f.el) && f.src && f.src === f.el.src)) return false
+      const tiles = [...document.querySelectorAll('flow-grid-tile-container')]
+      const available = new Set(frames.map(f => f.name))
+      if (tiles.length !== available.size) return false
+      for (const tile of tiles) {
+        if (!tile.querySelector('flow-image-tile')) return false
+        const thumbnail = tile.querySelector('img')
+        const labels = [tile.getAttribute('aria-label'), thumbnail?.alt,
+          ...tile.innerText.split(/\r?\n/).map(l => l.trim())]
+        const matches = [...available].filter(name =>
+          name?.startsWith('source-' + key.slice(0, 8) + '-') && labels.includes(name))
+        if (matches.length !== 1) return false
+        if (frames.some(f => f.name === matches[0] && f.el.alt !== f.name && f.src !== thumbnail?.src)) return false
+        available.delete(matches[0])
+      }
+      // Check and leave synchronously: no intervening action or page token is
+      // accepted. The isolated project itself is retained, never deleted.
+      location.assign(home)
+      return true
+    }, { key: j.marker, id, home, media: promptMedia })
+    if (!left) return false
+    await page.waitForURL(home, { waitUntil: 'domcontentloaded', timeout: 4000 })
+    return page.url() === home
+  }
+  const pickNamedImage = async (name, ix) => {
+    const list = page.getByRole('listbox')
+    if (await list.count() !== 1 || !await list.isVisible()) return false
+    const match = list.getByRole('option').filter({ hasText: name })
+    if (await match.count() !== 1 || !await match.isVisible() || await match.getByRole('progressbar').count())
+      return false
+    const lines = (await match.innerText({ timeout: 2000 })).split(/\r?\n/).map(s => s.trim()).filter(Boolean)
+    if (!lines.includes(name) || lines.some(l => /^(正在上传|Uploading)(?:\s|\.|…|$)/i.test(l))) return false
+    if (await consentDialog.count()) return false
+    if ((await match.getAttribute('aria-selected')) !== 'true') {
+      await click(match)
+      await page.waitForTimeout(250)
+    }
+    if (await attachments.count() < ix + 1 && !await consentDialog.count()) {
+      const addBtn = button(/^(添加到提示|Add to (?:the )?prompt(?: box)?)$/i)
+      if (await addBtn.count() === 1 && await addBtn.isVisible()) {
+        if (!await addBtn.isEnabled()) return false
+        await click(addBtn)
+      } else if (await match.count() === 1 && await match.isVisible()) {
+        await click(match)
+      }
+    }
+    return true
+  }
   const openPicker = async ix => {
+    stage = 'picker'
     const src = j.inputs[ix]
     const control = j.mode === 'i2v'
-      ? button(src.role === 'end_frame' ? /^(结束|End|Last frame)$/i : /^(开始|Start|First frame)$/i)
+      ? button(src.role === 'end_frame' ? /^(结束|尾帧|End|End frame|Last frame)$/i : /^(开始|首帧|Start|Start frame|First frame)$/i)
       : button(/^(在提示框中添加素材|Add (?:assets|media|ingredients) to (?:the )?prompt(?: box)?)$/i)
     await click(control)
+    // Identical files may be de-duplicated by the editor: uploading twice
+    // then waiting for a second filename is not a reliable two-frame binding.
+    if (j.step === 'prepare_open_picker' && pooledFrames && ix === 1 && src.role === 'end_frame' && src.sameAsFirst === true &&
+        j.inputs[0].role === 'initial_frame' && j.inputs[0].name) {
+      const name = j.inputs[0].name
+      const option = page.getByRole('listbox').getByRole('option').filter({ hasText: name })
+      await option.waitFor({ state: 'visible', timeout: 1600 }).catch(() => {})
+      if (await consentDialog.count()) return null
+      if (await option.count()) {
+        await checkFrames(1)
+        stage = 'picker'
+        check(await sameMode() && !await prompt() && await pickNamedImage(name, ix))
+        return 'REUSED'
+      }
+    }
     let gotPicker = null
     const pickerWait = page.waitForEvent('filechooser', { timeout: 4500 }).then(p => { gotPicker = p; return 'picker' }).catch(() => null)
     const consentWait = consentDialog.first().waitFor({ state: 'visible', timeout: 4500 }).then(() => 'consent').catch(() => null)
@@ -291,43 +408,20 @@ async function studioBrowser(page, j) {
     throw Error('picker timeout')
   }
   const waitUploaded = async ix => {
+    stage = 'attach'
     const src = j.inputs[ix]
     const name = src.name || (typeof src.file === 'string' ? src.file.split(/[\\/]/).pop() : '')
-    let picked = false
+    let picked = src.reused === true
     // Never accept a legal declaration, dismiss a policy gate or choose a different asset.
     for (let k = 0; k < 60; k++) {
       guard()
       if (await consentDialog.count()) return false
-      if (await attachments.count() >= ix + 1) return true
-      if (!picked && name) {
-        const list = page.getByRole('listbox')
-        if (await list.count() === 1 && await list.isVisible()) {
-          const match = list.getByRole('option').filter({ hasText: name })
-          if (await match.count() === 1 && !(await match.getByRole('progressbar').count())) {
-            const lines = (await match.innerText({ timeout: 2000 })).split(/\r?\n/).map(s => s.trim()).filter(Boolean)
-            if (!lines.some(l => /^(正在上传|Uploading)\b/i.test(l)) && lines.includes(name)) {
-              if ((await match.getAttribute('aria-selected')) !== 'true') {
-                await click(match)
-                await page.waitForTimeout(250)
-              }
-              if (await attachments.count() < ix + 1) {
-                const addBtn = button(/^(添加到提示|Add to (?:the )?prompt(?: box)?)$/i)
-                if (await addBtn.count() === 1 && await addBtn.isVisible()) {
-                  if (await addBtn.isEnabled()) {
-                    picked = true
-                    await click(addBtn)
-                  }
-                } else if (await match.count() === 1 && await match.isVisible()) {
-                  picked = true
-                  await click(match)
-                }
-              } else {
-                picked = true
-              }
-            }
-          }
-        }
+      if (await attachments.count() >= ix + 1) {
+        if (!pooledFrames || await attachments.evaluateAll(items => items.every(el => !!el.src))) return true
+        await page.waitForTimeout(400)
+        continue
       }
+      if (!picked && name) picked = await pickNamedImage(name, ix)
       await page.waitForTimeout(400)
     }
     throw Error('missing media')
@@ -377,6 +471,7 @@ async function studioBrowser(page, j) {
       check(id === j.project && await sameDocument() && await sameMode() &&
         Number.isInteger(j.index) && j.index >= 0 && j.index < j.inputs.length)
       if (!(await waitUploaded(j.index))) return error('CONSENT')
+      await checkFrames(j.index + 1, true)
       return { code: 'UPLOADED' }
     }
     if (j.slot != null && (j.step === 'prepare' || j.step === 'prepare_begin')) {
@@ -385,7 +480,9 @@ async function studioBrowser(page, j) {
       await input.waitFor({ state: 'visible', timeout: 6000 })
       if (await prompt() || await mediaAttachments.count() || await page.getByRole('dialog').count())
         return error('BUSY')
+      stage = 'direct'
       await selectDirect()
+      stage = 'settings'
       await settings.waitFor({ state: 'visible', timeout: 6000 })
     }
     if (!(await settings.isVisible()) || !(await input.isVisible())) return error(j.slot != null ? 'SETUP' : 'LOGIN')
@@ -399,22 +496,32 @@ async function studioBrowser(page, j) {
         await pinDocument()
         return { code: 'PREFLIGHT', project: id }
       }
-      for (let i = 0; i < j.inputs.length; i++) if (!(await release(i))) return error('CONSENT')
+      if (pooledFrames && j.inputs.length) await pinDocument()
+      for (let i = 0; i < j.inputs.length; i++) {
+        if (!(await release(i))) return error('CONSENT')
+        await checkFrames(i + 1, true)
+      }
     }
     if (j.step === 'prepare_open_picker') {
       check(id === j.project && await sameDocument() && await sameMode() &&
         Number.isInteger(j.index) && j.index >= 0 && j.index < j.inputs.length)
       if (await prompt() || await page.getByRole('dialog').count()) return error('BUSY')
       check((await attachments.count()) === j.index)
-      if (!(await openPicker(j.index))) return error('CONSENT')
-      return { code: 'PICKER' }
+      await checkFrames(j.index)
+      const picker = await openPicker(j.index)
+      if (!picker) return error('CONSENT')
+      return { code: picker === 'REUSED' ? 'REUSED' : 'PICKER' }
     }
     if (j.step === 'prepare' || j.step === 'prepare_finish') {
       if (j.step === 'prepare_finish') check(id === j.project && await sameDocument() && await sameMode())
+      if (await consentDialog.count()) return error('CONSENT')
+      if (await page.getByRole('dialog').count() || await prompt()) return error('BUSY')
       const quote = await preflight(true)
       guard()
       if (await prompt()) return error('BUSY')
+      stage = 'frame_binding'
       check((await attachments.count()) === j.inputs.length)
+      if (j.step === 'prepare_finish') await checkFrames(j.inputs.length)
       await attachments.evaluateAll((items, key) => {
         items.forEach((item, i) => { item.dataset.studioInput = key + i })
       }, j.marker)
@@ -423,12 +530,18 @@ async function studioBrowser(page, j) {
     }
     check(j.step === 'submit' && id === j.project && await sameDocument())
     check(await page.evaluate(key => document.documentElement.dataset.studioSent !== key, j.marker))
-    if (await prompt()) return error('BUSY')
-    check(await sameMode() && await configure(true) === j.quote)
+    if (await prompt() || await page.getByRole('dialog').count()) return error('BUSY')
+    check(await sameMode())
+    const quote = await configure(true)
+    stage = 'credits'
+    check(quote === j.quote)
+    stage = 'frame_binding'
     check(await sameInputs())
+    await checkFrames(j.inputs.length)
     const before = await mark()
     check(await sameDocument() && !await prompt())
     guard()
+    stage = 'prompt'
     await input.fill(j.prompt, { timeout: 3000 })
     // Chromium inserts two layout line breaks between adjacent paragraphs.
     // Compare the editor's logical lines without collapsing intentional blanks.
@@ -442,10 +555,13 @@ async function studioBrowser(page, j) {
       return el.innerText
     }, undefined, { timeout: 2000 })
     check(normalize(filled) === normalize(j.prompt))
+    stage = 'permit'
     const generate = button(/^(开始生成|Start generation|Generate|Create)$/i)
     await generate.waitFor({ state: 'visible', timeout: 2000 })
     guard()
     check(await sameDocument() && await sameMode() && await sameInputs() && await tile.count() === before)
+    await checkFrames(j.inputs.length)
+    stage = 'permit'
     // Consume the permit in this document before attempting a click. A lost ACK
     // cannot turn the exact same submit action into another charge.
     check(await page.evaluate(key => {
@@ -462,8 +578,11 @@ async function studioBrowser(page, j) {
     if (j.slot != null && j.step === 'prepare' && !j.inputs.length && project() === j.project &&
         typeof flowProjectSeal === 'function') {
       const empty = await page.evaluate(flowProjectSeal, 0).catch(() => null)
-      if (empty && project() === j.project) return { code: 'SETUP', project: j.project, empty_seal: empty }
+      if (empty && project() === j.project) return { code: 'SETUP', stage, project: j.project, empty_seal: empty }
     }
-    return submitted ? error('UNCERTAIN') : missingEditor()
+    if (submitted) return error('UNCERTAIN')
+    const result = missingEditor()
+    if (result.code === 'SETUP' && await leaveOwnedFrames().catch(() => false)) result.returned = true
+    return result
   }
 }

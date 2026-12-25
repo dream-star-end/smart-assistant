@@ -3,7 +3,7 @@
 // inside one transaction under the project's advisory lock; this file has no IO and is unit tested
 // on every path of the state machine (plan §2).
 
-import type { MediaOp } from '../providers/types.js'
+import { kindOf, type MediaKind, type MediaOp } from '../providers/types.js'
 import { pausesProvider } from './providerFailure.js'
 
 export const MAX_INFLIGHT_PER_PROJECT = 3
@@ -70,8 +70,10 @@ export interface DAsset {
 export interface DState {
   status: ProjectStatus
   hasPlanTask: boolean
-  /** Generation tasks of this project that are queued or leased. */
+  /** All queued/leased gen, QA and creative tasks. Composition still waits for all of them. */
   inflight: number
+  /** Only known visual gen tasks can be excluded from the opposite lane. */
+  visualInflight?: { image: number; video: number }
   shots: DShot[]
   lines: DLine[]
   assets: DAsset[]
@@ -281,10 +283,21 @@ export function decide(s: DState): Action[] {
   }
 
   const actions: Action[] = []
-  let budget = Math.max(0, MAX_INFLIGHT_PER_PROJECT - s.inflight)
+  // A video may overlap images and vice versa. QA, voice and creative work
+  // still count against both lanes and may only start within the original total.
+  let total = s.inflight
+  let images = s.visualInflight?.image ?? 0
+  let videos = s.visualInflight?.video ?? 0
+  const admit = (kind: MediaKind | 'qa') => {
+    const opposite = kind === 'image' ? videos : kind === 'video' ? images : 0
+    if (total - opposite >= MAX_INFLIGHT_PER_PROJECT) return false
+    total += 1
+    if (kind === 'image') images += 1
+    if (kind === 'video') videos += 1
+    return true
+  }
   const dispatch = (d: Dispatch) => {
-    if (budget <= 0) return false
-    budget -= 1
+    if (!admit(kindOf(d.op))) return false
     actions.push({ type: 'dispatch', dispatch: d })
     return true
   }
@@ -294,8 +307,7 @@ export function decide(s: DState): Action[] {
   /** Judge a finished take (counts against the in-flight budget like a generation). */
   const judge = (t: DTake) => {
     if (queuedQa.has(t.id)) return true
-    if (budget <= 0) return false
-    budget -= 1
+    if (!admit('qa')) return false
     queuedQa.add(t.id)
     actions.push({ type: 'dispatch_qa', takeId: t.id, ownerKind: t.ownerKind, ownerId: t.ownerId })
     return true

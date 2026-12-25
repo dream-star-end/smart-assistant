@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Single-slot, outbound Google Flow bridge (Linux/POSIX, Python 3.9+)."""
+"""Outbound Google Flow bridge (Linux/POSIX, Python 3.9+)."""
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import contextlib
 import fcntl
 import getpass
@@ -578,14 +579,39 @@ class Assignment:
             inputs.append(dict(role=role, ext=src.suffix[1:], size=src.stat().st_size))
         deadline = int((time.time() + self.deadline - time.monotonic() - 2) * 1000)
         slot = bounded_int(j["pool_slot"], 1, 4) if "pool_slot" in j else None
+        # source() verified the bytes for each role independently. Only send the
+        # equality bit into this one pooled project, never a hash for asset lookup.
+        if (slot and j["mode"] == "i2v" and
+                [s["role"] for s in inputs] == ["initial_frame", "end_frame"] and
+                j["source_refs"][0].get("sha256") and
+                j["source_refs"][0]["sha256"] == j["source_refs"][1].get("sha256")):
+            inputs[1]["sameAsFirst"] = True
         params = dict(step="prepare", slot=slot, kind=j["kind"], mode=j["mode"], model=j["model"],
                       aspect=j["aspect"], inputs=inputs, marker=os.urandom(16).hex(),
                       cap=j["max_flow_credits"] if video else 0, seconds=j.get("duration_sec"),
                       deadline=deadline)
+
+        def log_preflight(result, phase):
+            # The worker boundary is untrusted. Never persist a raw browser error,
+            # URL, project, filename, marker, prompt or other page-derived text.
+            if result.get("code") not in ("SETUP", "BUSY"):
+                return
+            step = result.get("phase")
+            if not isinstance(step, str) or not re.fullmatch(
+                    r"resume|begin|finish|(?:first|end|source)_(?:picker|upload|attach)", step):
+                step = phase
+            category = result.get("stage")
+            if category not in ("editor", "direct", "settings", "model", "mode", "duration", "aspect",
+                                "quantity", "credits", "picker", "attach", "frame_binding", "prompt", "permit"):
+                category = "runner"
+            disposition = "returned" if result.get("returned") is True else "unchanged"
+            LOG.warning("%s: studio_preflight phase=%s stage=%s editor=%s", j["job_id"], step, category, disposition)
+
         sent = False
         try:
             ready = self.studio_action(params, sources, output)
             code = ready.get("code")
+            log_preflight(ready, "prepare")
             if code == "SETUP" and slot and not inputs and ready.get("empty_seal"):
                 # Only a confirmed, untouched, pre-submit project is eligible.
                 return dict(ok=False, error_code="FLOW_STUDIO_BROWSER_SETUP",
@@ -608,6 +634,7 @@ class Assignment:
                                                 prompt=j["prompt"], deadline=min(deadline, now + 20000)), [], output)
             if submitted.get("code") in ("LOGIN", "BUSY", "SETUP"):
                 sent = False
+                log_preflight(submitted, "submit")
                 raise Failure("FLOW_STUDIO_BROWSER_" + submitted["code"])
             if submitted.get("code") != "SENT":
                 raise ValueError()
@@ -916,31 +943,68 @@ class Assignment:
 
 
 def work(client, cli, profiles, stop):
+    # The CLI remains single-file, regardless of the number of profiles.
+    # Parallelism is only negotiated for the four independent service windows.
+    offered_width = 4 if client.studio else 1
+    with ThreadPoolExecutor(max_workers=offered_width) as executor:
+        _poll_jobs(client, cli, profiles, stop, offered_width, executor)
+
+
+def _poll_jobs(client, cli, profiles, stop, offered_width, executor):
+    # Lane zero covers the CLI and personal editor. A cancelled job can still
+    # be unwinding on this worker when the hub next offers the same slot.
+    lanes = [threading.Lock() for _ in range(5)]
+
+    def execute(job, profile, beat, limits):
+        lane = bounded_int(job["pool_slot"], 1, 4) if job.get("studio_browser") is True and "pool_slot" in job else 0
+        with lanes[lane]:
+            if stop.is_set():
+                return
+            try:
+                # Fence *after* locking: an expired assignment must not submit.
+                Assignment(client, job, stop, beat, limits).execute(cli, profile)
+            except Cancelled:
+                LOG.info("%s: cancelled or stopping", job["job_id"])
+
     rotation = itertools.cycle(profiles)
+    width = 1
+    pending = set()
     delay = 1
     while not stop.is_set():
         try:
+            if len(pending) >= width:
+                wait(pending, return_when=FIRST_COMPLETED)
+            for task in tuple(pending):
+                if task.done():
+                    pending.remove(task)
+                    task.result()
+            if stop.is_set():
+                break
             if not client.session:
                 hello = client.call("POST", "/hello", {
                     "bridge_version": "1.2-flow-pool" if client.studio else "1.0",
                     "hostname_hash": hashlib.sha256(socket.gethostname().encode()).hexdigest(),
-                    "max_concurrency": 1, "profiles": profiles,
+                    "max_concurrency": offered_width, "profiles": profiles,
                 })
                 beat = bounded_int(hello["heartbeat_sec"], 1, 30)
                 hold = bounded_int(hello["poll_hold_sec"], 1, 60)
                 offered = hello.get("limits") or {}
                 limits = {k: min(v, bounded_int(offered.get(k, v), 1, 2**31-1)) for k, v in LIMITS.items()}
+                # Fail back to serial on mixed versions or an explicit cap of 1.
+                width = 1
+                if client.studio and hello.get("pool_parallel") is True:
+                    width = min(offered_width, bounded_int(hello.get("max_concurrency", 1), 1, 32))
                 client.session = hello["session_id"]
-                LOG.info("registered; profiles=%d", len(profiles))
+                LOG.info("registered; profiles=%d, capacity=%d", len(profiles), width)
             msg = client.call("POST", "/poll", {}, timeout=hold + 10)
             if msg is not None:
                 job = msg["job"]
                 if not JOB.fullmatch(job["job_id"]) or not job["job_nonce"]:
                     raise Failure("FLOW_INVALID_ASSIGNMENT")
-                try:
-                    Assignment(client, job, stop, beat, limits).execute(cli, next(rotation))
-                except Cancelled:
-                    LOG.info("%s: cancelled or stopping", job["job_id"])
+                if width == 1:
+                    execute(job, next(rotation), beat, limits)
+                else:
+                    pending.add(executor.submit(execute, job, next(rotation), beat, limits))
             delay = 1
         except error.HTTPError as exc:
             if exc.code in (401, 403, 409, 429):
@@ -950,6 +1014,11 @@ def work(client, cli, profiles, stop):
             except (ValueError, AttributeError):
                 code = None
             if code == "SESSION_UNKNOWN":
+                # Do not change the session used by a live assignment or replay
+                # any of its work under a new registration.
+                if pending:
+                    wait(pending)
+                    pending.clear()
                 client.session = None
             elif exc.code == 410:
                 continue

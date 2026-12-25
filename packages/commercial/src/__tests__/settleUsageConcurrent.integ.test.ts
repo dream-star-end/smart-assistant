@@ -291,8 +291,8 @@ describe("settleUsageAndLedger — 不同 request 并发扣费 (P2b T5)", () => 
 // P2b P6(OCV5-631):自带事务、直接调 spendTwoBucket 的两个计费变体,与 T5 同一并发形状。
 // mediaBilling 先 INSERT minimax_media_usage_records(user_id 外键 → users FOR KEY SHARE),再在
 // spendTwoBucket 里 FOR UPDATE 同一行:同一用户并发结算互等升级 → 40P01,与 F8 同形。
-// imageBilling 结算前不 INSERT 引用 users 的行,锁序是「本行 → 钱包」;同一用户同时只能有一张在飞的图
-// (uq_image_usage_one_inflight),所以它只会与对话/媒体结算并发,T8 固定这种混跑不死锁。
+// imageBilling 结算前不 INSERT 引用 users 的行,锁序是「本行 → 钱包」;
+// T8 固定同用户三张在途生图与对话/媒体混跑时不死锁。
 const MEDIA_COST = (credits: bigint): MiniMaxMediaCostResult => ({
   operation: "speech",
   model: "speech-test",
@@ -326,12 +326,15 @@ describe("P6 自带事务计费变体 — 同一用户并发 (OCV5-631)", () => 
     assert.equal(mr.rows[0].c, "8");
   });
 
-  test("T8 混跑:对话结算 ×4 + 媒体 ×4 + 一张已预留生图的结算,同一用户并发,全部成功且余额 = 流水", async (t) => {
+  test("T8 混跑:对话结算 ×4 + 媒体 ×4 + 生图 ×3,同一用户并发,全部成功且余额 = 流水", async (t) => {
     if (skipIfNoPg(t)) return;
     const uid = await createUser("p6-t8@example.com", 10_000n);
     const acctId = await createClaudeAccount("p6-t8-acct");
-    await reserveImageUsage(getPool(), { userId: uid, containerId: null, requestId: "p6-t8-img", operation: "generation" });
-    const [, , image] = await Promise.all([
+    const images = Array.from({ length: 3 }, (_, i) => ({
+      userId: uid, containerId: null, requestId: `p6-t8-img-${i}`, operation: "generation" as const,
+    }));
+    await Promise.all(images.map(input => reserveImageUsage(getPool(), input)));
+    const [, , results] = await Promise.all([
       Promise.all(Array.from({ length: 4 }, (_, i) =>
         settleUsageAndLedger(getPool(), {
           userId: uid, accountId: acctId, requestId: `p6-t8-chat-${i}`, model: "test-model",
@@ -339,10 +342,10 @@ describe("P6 自带事务计费变体 — 同一用户并发 (OCV5-631)", () => 
         }))),
       Promise.all(Array.from({ length: 4 }, (_, i) =>
         settleMiniMaxMediaSuccess(getPool(), { userId: uid, containerId: null, requestId: `p6-t8-media-${i}`, cost: MEDIA_COST(70n) }))),
-      settleImageCharge(getPool(), { userId: uid, containerId: null, requestId: "p6-t8-img", operation: "generation", responseBody: Buffer.from("{}") }),
+      Promise.all(images.map(input => settleImageCharge(getPool(), { ...input, responseBody: Buffer.from("{}") }))),
     ]);
-    assert.equal(image.duplicate, false);
-    const expected = 4n * 100n + 4n * 70n + 50n;
+    for (const image of results) assert.equal(image.duplicate, false);
+    const expected = 4n * 100n + 4n * 70n + 3n * 50n;
     const u = await query<{ credits: string }>("SELECT credits::text AS credits FROM users WHERE id=$1", [uid.toString()]);
     assert.equal(BigInt(u.rows[0].credits), 10_000n - expected);
     const led = await query<{ s: string }>("SELECT COALESCE(SUM(delta),0)::text AS s FROM credit_ledger WHERE user_id=$1", [uid.toString()]);

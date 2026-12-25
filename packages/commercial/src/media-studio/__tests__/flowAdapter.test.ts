@@ -896,7 +896,9 @@ it('removes shared account tags and rejects empty or non-audio browser downloads
   assert.throws(() => stripMusicTags(tagged.subarray(0,15)))
 })
 
-it('OCV5-1520 P1: marks transient Flow pool/timeout errors as retryable while keeping permanent CLI exits non-retryable', async () => {
+// OCV5-1590: refine OCV5-1520. Transport/admission errors can be transient;
+// a durable terminal result is not, even if the error category sounds transient.
+it('OCV5-1590: durable Flow failure never loops or creates a second paid identity', async () => {
   for (const code of [
     'FLOW_POOL_BUSY',
     'FLOW_POOL_PREFLIGHT',
@@ -909,12 +911,107 @@ it('OCV5-1520 P1: marks transient Flow pool/timeout errors as retryable while ke
     const image = registry(hub).get('flow-image')!
     const runP = assert.rejects(
       image.run(context, { op: 'image.generate', model: 'nano3', prompt: 'Blue sky' }),
-      { code, retryable: true },
+      { code, retryable: false },
     )
     const job = await hub.poll(session_id, 1000)
     assert.ok(job)
     await hub.result(job.job_id, session_id, { ok: false, job_nonce: job.job_nonce, error_code: code })
     await runP
+    await assert.rejects(
+      image.run(context, { op: 'image.generate', model: 'nano3', prompt: 'Blue sky' }),
+      { code, retryable: false },
+    )
+    assert.equal(await hub.poll(session_id, 0), null)
     await hub.stop()
   }
+})
+
+it('OCV5-1590: waiting for an unassigned slot is not a terminal job or a running generation', async (t) => {
+  const { hub, online } = bridge()
+  t.after(() => hub.stop())
+  const { session_id } = await online()
+  const image = registry(hub).get('flow-image')!
+  const request = { op: 'image.generate', model: 'nano3', prompt: 'Sky' } as const
+  const signals: boolean[] = []
+  let markQueued!: () => void
+  let markRunning!: () => void
+  const queued = new Promise<void>(resolve => { markQueued = resolve })
+  const running = new Promise<void>(resolve => { markRunning = resolve })
+  const run = assert.rejects(image.run({
+    ...context,
+    onQueueChange: async waiting => {
+      signals.push(waiting)
+      if (waiting) markQueued()
+      else markRunning()
+    },
+  }, request), { code: 'FLOW_POOL_PREFLIGHT', retryable: false })
+  await queued
+  await assert.rejects(image.run({ ...context, execRequestId: 'studio:another' }, request),
+    { code: 'FLOW_QUEUE_FULL', retryable: true })
+  const job = await hub.poll(session_id, 1000)
+  assert.ok(job)
+  await running
+  await hub.result(job.job_id, session_id, { ok: false, job_nonce: job.job_nonce, error_code: 'FLOW_POOL_PREFLIGHT' })
+  await run
+  assert.deepEqual(signals, [true, false])
+})
+
+it('OCV5-1590: BUSY rotates once before submission, fences the prior nonce and settles exactly once', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-busy-'))
+  const service = new FlowServicePool(dir, async () => true)
+  const { hub, settlements } = bridge(dir, false, service)
+  t.after(async () => { await hub.stop(); await rm(dir, { recursive: true, force: true }) })
+  const { session_id: session } = await hub.hello({ credentialId: 'worker', bridgeVersion: POOL_VERSION, hostnameHash: null })
+  await hub.configurePool(1, true)
+  await hub.configurePool(2, true)
+  const spec = parseFlowSubmission({ kind: 'image', model: 'nano3', prompt: 'Sky', aspect: '16:9' })
+  const id = await hub.submit('247', null, spec)
+  const first = await hub.poll(session, 0)
+  assert.ok(first)
+  await hub.heartbeat(id, first.job_nonce, session)
+  await hub.result(id, session, { ok: false, job_nonce: first.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_BUSY' })
+  assert.equal(hub.poolView()?.members[0]?.status, 'review')
+  const next = await hub.poll(session, 0)
+  assert.ok(next)
+  assert.equal(next.job_id, id)
+  assert.equal(next.pool_slot, 2)
+  assert.notEqual(next.job_nonce, first.job_nonce)
+  assert.throws(() => hub.requireAssignment(id, first.job_nonce, session), { code: 'JOB_GONE' })
+  await hub.heartbeat(id, next.job_nonce, session)
+  const bytes = Buffer.from('89504e470d0a1a0a', 'hex')
+  const sha256 = sha256Hex(bytes)
+  await hub.putChunk(id, next.job_nonce, session, 0, 0, bytes, sha256)
+  await hub.result(id, session, { ok: true, job_nonce: next.job_nonce,
+    files: [{ idx: 0, bytes: bytes.length, sha256, mime: 'image/png', chunks: 1 }] })
+  assert.equal((await hub.view('247', id, 0))?.status, 'succeeded')
+  assert.deepEqual(settlements, [id])
+  assert.equal(await hub.poll(session, 0), null)
+})
+
+it('OCV5-1590: sole slot BUSY holds queued work for verification without reviving the slot or replaying', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'studio-grace-'))
+  const service = new FlowServicePool(dir, async () => true)
+  const { hub, settlements } = bridge(dir, false, service)
+  t.after(async () => { await hub.stop(); await rm(dir, { recursive: true, force: true }) })
+  const { session_id: session } = await hub.hello({ credentialId: 'worker', bridgeVersion: POOL_VERSION, hostnameHash: null })
+  await hub.configurePool(1, true)
+  const spec = parseFlowSubmission({ kind: 'image', model: 'nano3', prompt: 'Sky', aspect: '16:9' })
+  const id = await hub.submit('247', null, spec)
+  const second = await hub.submit('3', null, spec)
+  const first = await hub.poll(session, 0)
+  assert.ok(first)
+  await hub.result(id, session, { ok: false, job_nonce: first.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_BUSY' })
+  await hub.tick()
+  assert.equal((await hub.view('247', id, 0))?.error_code, 'FLOW_POOL_BUSY')
+  assert.equal((await hub.view('3', second, 0))?.status, 'queued')
+  assert.equal(hub.bridgeOnline(), false)
+  assert.equal(await hub.poll(session, 0), null)
+  await hub.configurePool(1, true)
+  const next = await hub.poll(session, 0)
+  assert.equal(next?.job_id, second)
+  await hub.configurePool(2, true)
+  await hub.result(second, session, { ok: false, job_nonce: next!.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_UNCERTAIN' })
+  assert.equal((await hub.view('3', second, 0))?.error_code, 'FLOW_POOL_UNCERTAIN')
+  assert.equal(await hub.poll(session, 0), null)
+  assert.deepEqual(settlements, [])
 })

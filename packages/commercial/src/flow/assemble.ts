@@ -7,7 +7,7 @@ import { instanceStatePath } from '../configRegistry/instancePaths.js'
 import { rootLogger } from '../logging/logger.js'
 import { createFlowBilling } from './billing.js'
 import { type FlowBridgeHttpHandler, makeFlowBridgeHttpHandler } from './bridgeHttp.js'
-import { FlowServicePool } from './servicePool.js'
+import { FlowServicePool, SLOTS } from './servicePool.js'
 import { flowPoolContainerName } from './poolContainer.js'
 import { FlowBridgeHub } from './hub.js'
 import { parseFlowAllowedUids, resolveFlowPricingConfig } from './protocol.js'
@@ -54,10 +54,12 @@ export async function createFlowFromConfig(
     stateRoot,
     servicePool,
     allowedUids: parseFlowAllowedUids(cfg.OC_FLOW_ALLOWED_UIDS),
-    concurrency: cfg.OC_FLOW_CONCURRENCY ?? 1,
+    // Only managed slots can run in parallel on a single browser worker.
+    // An explicitly configured site/queue cap always wins.
+    concurrency: cfg.OC_FLOW_CONCURRENCY ?? (servicePool ? SLOTS.length : 1),
     queueMax: cfg.OC_FLOW_QUEUE_MAX ?? 20,
     queueWaitMs: (cfg.OC_FLOW_QUEUE_WAIT_SEC ?? 600) * 1000,
-    userInflightMax: cfg.OC_FLOW_USER_INFLIGHT_MAX ?? 5,
+    userInflightMax: cfg.OC_FLOW_USER_INFLIGHT_MAX ?? (servicePool ? 10 : 5),
     quotas: {
       imagePerHour: cfg.OC_FLOW_IMAGE_PER_HOUR ?? 30,
       imagePerDay: cfg.OC_FLOW_IMAGE_PER_DAY ?? 120,

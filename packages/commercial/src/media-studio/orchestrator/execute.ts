@@ -40,7 +40,7 @@ import {
 import { qaGates } from './qa.js'
 import { failInterpret, runInterpret } from './runInterpret.js'
 import { failQa, runQa } from './runQa.js'
-import { executeWorkflowNodeTask, failWorkflowNodeTask } from '../workflow/runner.js'
+import { executeWorkflowNodeTask, failWorkflowNodeTask, reportWorkflowWait } from '../workflow/runner.js'
 
 export const MAX_PROVIDER_ATTEMPTS = 3
 export const MAX_TASK_CLAIMS = 6
@@ -556,7 +556,7 @@ async function runGen(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal):
         ? err
         : new MediaProviderError('PROVIDER_ERROR', false, (err as Error).message ?? 'error')
     if (waitsForProvider(e.code)) {
-      await waitForOriginal(deps, task)
+      await waitForProvider(deps, task, e.code)
       return
     }
     if (pausesProvider(e.code)) {
@@ -830,10 +830,14 @@ async function gate(deps: ExecuteDeps, task: StudioTask): Promise<boolean> {
   return true
 }
 
-/** The provider has already accepted this execution; poll its idempotent result without a new take. */
-async function waitForOriginal(deps: ExecuteDeps, task: StudioTask): Promise<void> {
+/** Waiting for admission or the original result is not a failed generation. */
+async function waitForProvider(deps: ExecuteDeps, task: StudioTask, code: string): Promise<void> {
   await withLease(deps.pool, task, async (c) => {
-    await retryStudioTask(c, task, { delaySeconds: 30, error: 'IMAGE_REQUEST_IN_PROGRESS' })
+    const original = code === 'IMAGE_REQUEST_IN_PROGRESS'
+    const label = original ? '等待原生图请求完成' :
+      code === 'FLOW_QUEUE_FULL' ? '排队中，等待 Flow 接单名额' : '排队中，等待生图名额'
+    await reportWorkflowWait(c, task, label)
+    await retryStudioTask(c, task, { delaySeconds: original ? 30 : 10, error: code })
     await c.query('UPDATE studio_tasks SET attempts = GREATEST(0, attempts - 1) WHERE id = $1', [
       task.id,
     ])
@@ -858,8 +862,8 @@ async function recover(deps: ExecuteDeps, task: StudioTask, err: unknown): Promi
             (err as Error)?.message ?? 'error',
           )
         : new MediaProviderError('EXECUTOR_ERROR', true, (err as Error)?.message ?? 'error')
-  if (task.kind === 'gen' && waitsForProvider(e.code)) {
-    await waitForOriginal(deps, task)
+  if ((task.kind === 'gen' || task.kind === 'workflow_node') && waitsForProvider(e.code)) {
+    await waitForProvider(deps, task, e.code)
     return
   }
   const canRetry =
@@ -872,16 +876,8 @@ async function recover(deps: ExecuteDeps, task: StudioTask, err: unknown): Promi
         delaySeconds: 30 * 2 ** (task.attempts - 1),
         error: `${e.code}: ${e.message}`,
       })
-      if (task.kind === 'workflow_node') {
-        const nodeId = (task.payload as { nodeId?: unknown }).nodeId
-        if (typeof nodeId === 'string') {
-          await c.query(
-            `UPDATE studio_workflow_nodes SET status = 'queued', progress_label = '服务繁忙，自动重试中...', updated_at = NOW()
-              WHERE id = $1 AND project_id = $2 AND status IN ('queued','running')`,
-            [nodeId, task.projectId],
-          )
-        }
-      }
+      await reportWorkflowWait(c, task, e.code === 'FLOW_POOL_UNAVAILABLE'
+        ? '等待 Flow 服务恢复，尚未提交生成' : '服务繁忙，稍后自动重试')
     })
     return
   }

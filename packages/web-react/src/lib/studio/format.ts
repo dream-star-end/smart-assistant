@@ -1,6 +1,7 @@
 // OCV5-593 display helpers (credits, durations, time codes, relative time).
 
 import type { ProviderModelPricing } from './types'
+import type { WorkflowNode } from './workflowTypes'
 
 const nf = new Intl.NumberFormat('zh-CN')
 
@@ -55,6 +56,13 @@ export function budgetPercent(spent: string, reserved: string, budget: string): 
   return Math.min(100, Math.max(0, ((Number(spent) + Number(reserved)) / b) * 100))
 }
 
+/** Older retries can retain progress from a previous attempt while waiting for a slot. */
+export function workflowNodePercent(node: Pick<WorkflowNode, 'status' | 'stale' | 'progress'>): number {
+  if (node.status === 'succeeded' && !node.stale) return 100
+  if (node.status !== 'running') return 0
+  return Math.max(0, Math.min(100, Math.round(node.progress)))
+}
+
 export function workflowResultUncertain(error?: string | null): boolean {
   return /^(FLOW_(POOL|STUDIO_BROWSER)_UNCERTAIN|FLOW_CLI_EXIT_23):/.test(error ?? '')
 }
@@ -67,6 +75,19 @@ export function workflowFailureText(error?: string | null): string {
   if (workflowResultUncertain(error)) {
     return '生成结果待核实，请先查看作品和积分记录，不要重复提交。'
   }
-  if (error.startsWith('FLOW_POOL_PREFLIGHT:')) return 'Flow 未能核对模型、画幅或点数，未提交生成。请稍后重试或切换模型。'
+  switch (error.split(':', 1)[0]) {
+    case 'FLOW_POOL_PREFLIGHT':
+      return 'Flow 提交前检查未通过，未提交生成。请核对模型、时长、画幅和点数；如有素材，也请检查上传和首尾帧绑定。'
+    case 'FLOW_POOL_BUSY':
+      return 'Flow 服务窗口被占用或有未处理的草稿。请联系管理员核查，窗口恢复后再重试。'
+    case 'FLOW_POOL_UNAVAILABLE':
+      return 'Flow 暂无可用通道。请稍后重试，若仍不可用请联系管理员。'
+    case 'FLOW_POOL_LOGIN':
+      return 'Flow 服务账号需要管理员验证，你无需登录 Google。'
+    case 'IMAGE_REQUEST_IN_PROGRESS':
+      return '已有图片请求正在处理。请先查看结果，避免重复提交。'
+    case 'IMAGE_CONCURRENCY_LIMIT':
+      return '生图任务已达并发上限，请等待其他图片完成后再试。'
+  }
   return error.replace(/^[A-Z0-9_]+:\s*(?=[\u4e00-\u9fff])/, '')
 }

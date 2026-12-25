@@ -136,8 +136,10 @@ export async function loadState(
          FROM studio_takes WHERE project_id = $1`,
       [projectId],
     ),
-    client.query<{ kind: string; n: string; qa_takes: string[] | null }>(
+    client.query<{ kind: string; n: string; images: string; videos: string; qa_takes: string[] | null }>(
       `SELECT kind, COUNT(*)::text AS n,
+              COUNT(*) FILTER (WHERE kind='gen' AND split_part(payload #>> '{request,op}', '.', 1) = 'image')::text AS images,
+              COUNT(*) FILTER (WHERE kind='gen' AND split_part(payload #>> '{request,op}', '.', 1) = 'video')::text AS videos,
               array_agg(payload->>'takeId') FILTER (WHERE kind = 'qa') AS qa_takes
          FROM studio_tasks
         WHERE project_id = $1 AND status IN ('queued', 'leased') GROUP BY kind`,
@@ -163,12 +165,14 @@ export async function loadState(
   const inflight = tasks.rows
     .filter((t) => t.kind === 'gen' || t.kind === 'creative' || t.kind === 'qa')
     .reduce((s, t) => s + Number(t.n), 0)
+  const gen = tasks.rows.find(t => t.kind === 'gen')
   const settings = project.settings ?? {}
   const narration = settings.narration as { voiceId?: unknown } | null | undefined
   const state: DState = {
     status: project.status,
     hasPlanTask: tasks.rows.some((t) => t.kind === 'plan'),
     inflight,
+    visualInflight: { image: Number(gen?.images ?? 0), video: Number(gen?.videos ?? 0) },
     shots: shots.rows.map((s) => ({
       id: s.id,
       ordinal: s.ordinal,

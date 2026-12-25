@@ -51,6 +51,7 @@ const DISPATCH_ACK_TIMEOUT_MS = 35_000
 const HEARTBEAT_TIMEOUT_MS = 90_000
 const TICK_INTERVAL_MS = 5_000
 const RESULT_RETENTION_MS = 2 * 60 * 60 * 1000
+const USER_RUNNING_PER_KIND = 3
 
 export type FlowSessionCheck = 'ok' | 'superseded' | 'unknown'
 
@@ -180,6 +181,8 @@ interface LiveJob {
   epoch?: number
   pooled: boolean
   slot?: Slot
+  /** One pre-submit BUSY handoff only. Never revisit the affected workspace. */
+  rejectedSlot?: Slot
   id: string
   userId: string
   containerId: string | null
@@ -240,8 +243,16 @@ export class FlowBridgeHub {
   private readonly pollWaiters: PollWaiter[] = []
   private readonly jobs = new Map<string, LiveJob>()
   private readonly queue: string[] = []
+  private readonly admissions = new Map<string, Promise<void>>()
+  private readonly draining = new Map<Slot, { sessionId: string; until: number }>()
+  private waitingAdmissions = 0
+  private inserting = 0
+  private lastServed?: string
   private tickTimer: ReturnType<typeof setInterval> | null = null
   private stopped = false
+  // Preserve queued (never submitted) jobs during an authorized BUSY recheck.
+  // This only delays failure; it grants no permission to operate a held slot.
+  private busyGraceUntil = 0
   // The owner may delegate one BUSY recovery for this exact verification, never across a restart.
   private readonly recovery = new Map<Slot, { version: string; expires: number; approval: FlowOwnerApproval }>()
 
@@ -331,8 +342,15 @@ export class FlowBridgeHub {
     return false
   }
 
-  private occupiedSlots(): Set<number> {
+  private occupiedSlots(poller?: string): Set<number> {
     const slots = new Set<number>()
+    // An acknowledged cancellation takes effect at the next worker heartbeat.
+    // That worker serializes its own lane until shutdown, but a distinct worker
+    // or admin operation must not enter the browser during the drain interval.
+    for (const [slot, drain] of this.draining) {
+      if (drain.until <= Date.now()) this.draining.delete(slot)
+      else if (poller !== drain.sessionId) slots.add(slot)
+    }
     for (const job of this.jobs.values()) {
       if (job.slot && (job.status === 'dispatched' || job.status === 'running')) slots.add(job.slot)
     }
@@ -399,6 +417,9 @@ export class FlowBridgeHub {
     this.recovery.delete(slot)
     const before = this.pool?.ownerState(slot)
     this.pool?.quarantine(slot, issue)
+    this.busyGraceUntil = issue === 'FLOW_STUDIO_BROWSER_BUSY' && !this.pool?.online
+      ? Date.now() + Math.min(120_000, this.queueWaitMs)
+      : 0
     if (!grant || !before || grant.version !== before.version || before.status !== 'active' ||
         this.pool?.list(new Set()).some(s => s.slot === slot && s.musicBusy) ||
         issue !== 'FLOW_STUDIO_BROWSER_BUSY' || grant.expires <= Date.now()) return
@@ -559,6 +580,7 @@ export class FlowBridgeHub {
     poll_hold_sec: number
     heartbeat_sec: number
     max_concurrency: number
+    pool_parallel?: true
     limits: typeof FLOW_LIMITS
   }> {
     const prev = this.credSession.get(input.credentialId)
@@ -599,6 +621,9 @@ export class FlowBridgeHub {
       poll_hold_sec: FLOW_LIMITS.poll_hold_sec,
       heartbeat_sec: FLOW_LIMITS.heartbeat_sec,
       max_concurrency: maxConcurrency,
+      // An upgraded worker stays serial against a legacy master. Profiles
+      // rotate credentials for the CLI; only numbered pool slots scale out.
+      ...(this.pool && input.bridgeVersion === POOL_VERSION ? { pool_parallel: true as const } : {}),
       limits: FLOW_LIMITS,
     }
   }
@@ -612,39 +637,48 @@ export class FlowBridgeHub {
     return 'ok'
   }
 
-  private runningTotal(): number {
-    let n = 0
-    for (const j of this.jobs.values()) {
-      if (j.status === 'dispatched' || j.status === 'running') n++
-    }
-    return n
-  }
-
-  private canDispatchTo(sess: BridgeSession): boolean {
-    if (this.stopped) return false
-    if (this.runningTotal() >= this.concurrency) return false
-    if (sess.activeJobs.size >= sess.maxConcurrency) return false
-    return true
-  }
-
   private nextQueuedForSession(sess: BridgeSession): FlowWireJob | null {
-    if (!this.canDispatchTo(sess)) return null
+    if (this.stopped || !this.queue.length || sess.activeJobs.size >= sess.maxConcurrency) return null
+    // Selection and the dispatched transition are synchronous across all
+    // sessions. Unacknowledged jobs already occupy a slot and a user permit.
+    const active: LiveJob[] = []
+    for (const j of this.jobs.values()) {
+      if (j.status === 'dispatched' || j.status === 'running') active.push(j)
+    }
+    if (active.length >= this.concurrency) return null
+    const occupied = this.occupiedSlots(sess.sessionId)
+    const singleLaneBusy = sess.bridgeVersion === POOL_VERSION &&
+      active.some(j => !j.slot && j.sessionId === sess.sessionId)
+    // Round-robin tenants, preserving FIFO within each eligible queue. A
+    // single-window pool shouldn't drain a whole batch before serving others.
+    if (this.pool?.managed && this.lastServed && this.queue.length > 1) {
+      const served = (id: string) => Number(this.jobs.get(id)?.userId === this.lastServed)
+      this.queue.sort((a, b) => served(a) - served(b))
+    }
     // A reconnect to a legacy worker must not move an owner's pending job to a
     // different Google session. Once managed, never spill back to a private slot.
     for (let i = 0; i < this.queue.length; ) {
       const id = this.queue[i]!
       const pending = this.jobs.get(id)
       if (pending?.status === 'queued') {
+        const running = active.filter(j => j.userId === pending.userId && j.spec.kind === pending.spec.kind)
+        if (running.length >= USER_RUNNING_PER_KIND) {
+          i++
+          continue
+        }
         const directCli = isDirectFlowCliMode(pending.spec.mode)
+        if (!directCli && (this.pool?.managed || this.poolOnly)) pending.pooled = true
+        if (!pending.pooled && singleLaneBusy) { i++; continue }
         if (!directCli) {
-          if (this.pool?.managed || this.poolOnly) pending.pooled = true
           if (pending.pooled) {
-            const slot = sess.bridgeVersion === POOL_VERSION ? this.pool?.pick(this.occupiedSlots()) : undefined
+            const blocked = pending.rejectedSlot ? new Set(occupied).add(pending.rejectedSlot) : occupied
+            const slot = sess.bridgeVersion === POOL_VERSION ? this.pool?.pick(blocked) : undefined
             if (!slot) { i++; continue }
             pending.slot = slot
             pending.epoch = this.pool?.retentionEpoch(slot)
           } else if (this.usesStudioBrowser(pending.userId) &&
-                     !['1.1-studio', POOL_VERSION].includes(sess.bridgeVersion)) {
+                     (!['1.1-studio', POOL_VERSION].includes(sess.bridgeVersion) ||
+                      active.some(j => !j.slot && j.userId === pending.userId && !isDirectFlowCliMode(j.spec.mode)))) {
             i++
             continue
           }
@@ -655,6 +689,7 @@ export class FlowBridgeHub {
       if (!job || job.status !== 'queued') continue
       const nonce = randomBytes(16).toString('hex')
       job.status = 'dispatched'
+      this.lastServed = job.userId
       job.nonce = nonce
       job.sessionId = sess.sessionId
       job.credentialId = sess.credentialId
@@ -822,6 +857,8 @@ export class FlowBridgeHub {
 
     job.lastHeartbeatAt = Date.now()
     if (job.status === 'dispatched') {
+      // The worker acknowledges only after it owns the physical slot.
+      if (job.slot) this.draining.delete(job.slot)
       job.status = 'running'
       job.startedAt = Date.now()
       if (job.credentialId) {
@@ -883,6 +920,27 @@ export class FlowBridgeHub {
             issue === 'FLOW_CLI_EXIT_46' || issue === 'FLOW_STUDIO_BROWSER_BUSY') {
           try { restore = this.holdSlot(job.slot, issue) }
           catch { this.log.error('flow_pool_state_write_failed', { slot: job.slot }) }
+        }
+        // BUSY is reported only before the paid click. A known clean *different*
+        // account can take the original job, without a second billable identity.
+        // Never switch accounts for SETUP, policy gates or ambiguous submissions.
+        if (issue === 'FLOW_STUDIO_BROWSER_BUSY' && !job.rejectedSlot && !this.stopped &&
+            job.chunks.size === 0 && Date.now() - job.queuedAt < this.queueWaitMs &&
+            this.pool?.list(this.occupiedSlots()).some(m => m.slot !== job.slot && m.status === 'active')) {
+          const rejected = job.slot
+          job.rejectedSlot = rejected
+          delete job.slot
+          delete job.epoch
+          sess?.activeJobs.delete(job.id)
+          job.status = 'queued'
+          job.nonce = job.sessionId = job.credentialId = null
+          job.dispatchedAt = job.startedAt = job.lastHeartbeatAt = null
+          this.queue.unshift(job.id)
+          this.notifyWaiters(job)
+          this.dispatchQueued()
+          this.log.info('flow_pool_busy_handoff', { slot: rejected })
+          if (restore) void restore().catch(() => this.log.warn('flow_busy_recheck_held', { slot: rejected }))
+          return
         }
         // Only sanitized categories can reach the canvas. SETUP is a failed
         // pre-submit check, not evidence of an expired service account.
@@ -1086,6 +1144,37 @@ export class FlowBridgeHub {
     if (!this.isAllowed(userId)) {
       throw new FlowError(403, 'FLOW_NOT_ENABLED', 'Google Flow is not enabled for this account')
     }
+    // Serialize the short read/check/insert only, not generation. Concurrent
+    // requests from the same tenant must see one another's open credit, quota
+    // and deterministic job ID; unrelated users need not wait for their I/O.
+    const previous = this.admissions.get(userId)
+    // Each waiting caller can hold several large source images.
+    if (previous && this.waitingAdmissions >= this.queueMax) {
+      throw new FlowError(429, 'FLOW_BUSY', 'Google Flow queue is full; retry shortly', true)
+    }
+    let release!: () => void
+    const current = new Promise<void>(resolve => { release = resolve })
+    this.admissions.set(userId, current)
+    try {
+      if (previous) {
+        this.waitingAdmissions++
+        await previous // the gate only resolves, including on admission failure
+        this.waitingAdmissions--
+      }
+      return await this.admit(userId, containerId, spec, opts)
+    } finally {
+      if (this.admissions.get(userId) === current) this.admissions.delete(userId)
+      release()
+    }
+  }
+
+  private async admit(
+    userId: string,
+    containerId: string | null,
+    spec: FlowSubmission,
+    opts?: { jobId?: string },
+  ): Promise<string> {
+    if (this.stopped) throw new FlowError(503, 'FLOW_BRIDGE_OFFLINE', 'Google Flow bridge is offline', true)
     const directCli = isDirectFlowCliMode(spec.mode)
     if (!directCli && this.poolOnly && !this.pool?.managed) {
       throw new FlowError(
@@ -1159,20 +1248,30 @@ export class FlowBridgeHub {
     await this.billing.ensureBalance(userId, open + quote.estimatedPlatformCredits)
 
     const id = opts?.jobId ?? `fj_${randomUUID()}`
-    await this.store.insertJob({
-      id,
-      userId,
-      containerId,
-      sessionKey: spec.sessionKey ?? null,
-      kind: spec.kind,
-      mode: spec.mode,
-      model: spec.model,
-      aspect: spec.aspect,
-      durationSec: spec.durationSec,
-      promptSha256: sha256Hex(spec.prompt),
-      sourceCount: spec.sources.length,
-      priceCredits: quote.estimatedPlatformCredits,
-    })
+    // Other users may have filled the site queue while quota/balance was
+    // checked. Reserve this position before yielding to the insert.
+    if (this.queue.length + this.inserting >= this.queueMax) {
+      throw new FlowError(429, 'FLOW_BUSY', 'Google Flow queue is full; retry shortly', true)
+    }
+    this.inserting++
+    try {
+      await this.store.insertJob({
+        id,
+        userId,
+        containerId,
+        sessionKey: spec.sessionKey ?? null,
+        kind: spec.kind,
+        mode: spec.mode,
+        model: spec.model,
+        aspect: spec.aspect,
+        durationSec: spec.durationSec,
+        promptSha256: sha256Hex(spec.prompt),
+        sourceCount: spec.sources.length,
+        priceCredits: quote.estimatedPlatformCredits,
+      })
+    } finally {
+      this.inserting--
+    }
 
     const live: LiveJob = {
       pooled,
@@ -1204,6 +1303,10 @@ export class FlowBridgeHub {
       waiters: new Set(),
     }
     this.jobs.set(id, live)
+    if (this.stopped) {
+      await this.terminateJob(live, 'failed', 'FLOW_MASTER_RESTARTED', null)
+      return id
+    }
     this.queue.push(id)
     this.dispatchQueued()
     return id
@@ -1318,6 +1421,16 @@ export class FlowBridgeHub {
   }
 
   private notifyWaiters(job: LiveJob): void {
+    // Terminal metadata lives for two hours. Keep counts for delivery/cleanup
+    // receipts but drop source buffers and prompts, without mutating a shared
+    // submission. A pre-submit handoff is still queued and needs its inputs.
+    if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled') {
+      job.spec = {
+        ...job.spec,
+        prompt: '',
+        sources: job.spec.sources.map(source => ({ ...source, bytes: Buffer.alloc(0) })),
+      }
+    }
     for (const fn of [...job.waiters]) fn()
   }
 
@@ -1328,6 +1441,10 @@ export class FlowBridgeHub {
     upstreamErrorCode: string | null,
   ): Promise<void> {
     if (job.status === 'succeeded' || job.status === 'failed' || job.status === 'cancelled') return
+    if (job.status === 'running' && job.slot && job.sessionId &&
+        (status === 'cancelled' || errorCode === 'FLOW_BRIDGE_LOST' || errorCode === 'FLOW_TIMEOUT')) {
+      this.draining.set(job.slot, { sessionId: job.sessionId, until: Date.now() + HEARTBEAT_TIMEOUT_MS })
+    }
     const qIdx = this.queue.indexOf(job.id)
     if (qIdx >= 0) this.queue.splice(qIdx, 1)
     if (job.sessionId) this.sessions.get(job.sessionId)?.activeJobs.delete(job.id)
@@ -1360,7 +1477,7 @@ export class FlowBridgeHub {
     }
 
     for (const job of this.jobs.values()) {
-      if (job.status === 'queued' && job.pooled && !this.pool?.online) {
+      if (job.status === 'queued' && job.pooled && !this.pool?.online && now >= this.busyGraceUntil) {
         await this.terminateJob(job, 'failed', 'FLOW_POOL_UNAVAILABLE', null)
       } else if (job.status === 'queued' && now - job.queuedAt > this.queueWaitMs) {
         await this.terminateJob(job, 'failed', 'FLOW_BUSY', 'queue wait timeout exceeded')

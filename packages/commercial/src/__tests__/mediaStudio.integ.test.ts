@@ -399,6 +399,55 @@ describe('media studio queue', () => {
     )
   })
 
+  test('OCV5-1590: A/B claim three images and three videos per owner, not per project or worker', async (t) => {
+    if (skip(t)) return
+    const pool = getPool()
+    const store = new StudioStore(pool)
+    const uid = await user()
+    const a = await store.createProject(uid, {})
+    const b = await store.createProject(uid, {})
+    const other = await store.createProject(await user(), {})
+    const lanes = new Map<string, string>()
+    for (const kind of ['gen_image', 'gen_video']) {
+      for (const [i, projectId] of [a.id, b.id, b.id, a.id, other.id].entries()) {
+        const nodeId = randomUUID()
+        const classic = i === 1
+        if (!classic) {
+          await query(
+            "INSERT INTO studio_workflow_nodes(id,project_id,kind,status) VALUES ($1,$2,$3,'queued')",
+            [nodeId, projectId, kind],
+          )
+        }
+        const { id } = await enqueueStudioTask(pool, {
+          projectId,
+          kind: classic ? 'gen' : 'workflow_node',
+          payload: classic
+            ? { request: { op: kind === 'gen_image' ? 'image.edit' : 'video.from_image' } }
+            : { nodeId },
+          idempotencyKey: nodeId,
+        })
+        lanes.set(id, kind)
+      }
+    }
+    const [one, two] = await Promise.all([
+      claimStudioTasks(pool, { owner: 'A', limit: 5, museOnline: true }),
+      claimStudioTasks(pool, { owner: 'B', limit: 5, museOnline: false }),
+    ])
+    const batch = [...one, ...two]
+    assert.equal(new Set(batch.map(t => t.id)).size, 8)
+    assert.equal(batch.length, 8)
+    assert.equal(batch.filter(t => t.projectId === other.id).length, 2)
+    for (const kind of ['gen_image', 'gen_video']) {
+      const claimed = batch.filter(t => t.projectId !== other.id && lanes.get(t.id) === kind)
+      assert.equal(claimed.length, 3)
+      assert.ok(claimed.some(t => t.kind === 'gen'))
+      assert.equal(await finishStudioTask(pool, claimed[0]!, { status: 'done' }), true)
+    }
+    const tail = await claimStudioTasks(pool, { owner: 'A', limit: 10, museOnline: true })
+    assert.deepEqual(tail.map(t => lanes.get(t.id)).sort(), ['gen_image', 'gen_video'])
+    assert.ok(tail.every(t => t.attempts === 1 && !batch.some(b => b.id === t.id)))
+  })
+
   test('muse affinity waits for an online bridge, then fails over after its deadline', async (t) => {
     if (skip(t)) return
     const store = new StudioStore(getPool())

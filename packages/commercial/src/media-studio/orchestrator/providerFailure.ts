@@ -3,11 +3,12 @@
 // the user should check the project, not be told their session definitely expired.
 const signIn = 'Google Flow 需要验证账号。请重新登录并确认能打开创作项目。'
 const flowIssues = new Map<string, string>([
-  ['FLOW_POOL_PREFLIGHT', 'Flow 未能核对模型、画幅或点数，本次未提交。稍后可从这里继续。'],
+  ['FLOW_POOL_PREFLIGHT', 'Flow 提交前检查未通过，未提交生成。请核对素材上传与帧绑定、模型、时长、画幅和点数。'],
   ['FLOW_POOL_BUSY', '服务窗口正在使用或有未处理的草稿，请管理员检查并交还窗口。'],
   ['FLOW_POOL_LOGIN', '共享账号需要管理员验证登录，你不需要登录 Google。'],
   ['FLOW_POOL_CONSENT', '素材上传需管理员在 Flow 确认授权，尚未生成。'],
   ['FLOW_POOL_UNAVAILABLE', 'Google Flow 服务暂不可用，请稍后重试或联系管理员。'],
+  ['FLOW_BUSY', 'Flow 排队超时，未提交生成。可在服务窗口空闲后单独重试。'],
   ['FLOW_POOL_UNCERTAIN', '生成结果待核实，请勿重复提交，管理员可检查服务账号。'],
   ['FLOW_STUDIO_BROWSER_OFFLINE', '工坊的 Flow 浏览器暂未连接，请稍后再试。'],
   ['FLOW_STUDIO_BROWSER_LOGIN', 'Flow 需要本人授权。请在画布的「Flow 连接」完成验证后交还控制。'],
@@ -43,7 +44,10 @@ export function pausesProvider(code: string | null | undefined): boolean {
   return PAUSE_PROVIDER_CODES.some((value) => value === code)
 }
 
-export const waitsForProvider = (code: string) => code === 'IMAGE_REQUEST_IN_PROGRESS'
+// No new execution was admitted: retain the take, id and reservation. FLOW_BUSY
+// itself can be a persisted terminal queue timeout, not a capacity signal.
+export const waitsForProvider = (code: string) =>
+  code === 'IMAGE_REQUEST_IN_PROGRESS' || code === 'IMAGE_CONCURRENCY_LIMIT' || code === 'FLOW_QUEUE_FULL'
 
 // Workflow DAG failures cancel only dependent nodes, not the whole project.
 export function providerIssue(code: string): string | undefined {

@@ -102,6 +102,8 @@ export interface MediaRunContext {
   signal: AbortSignal
   /** Reads a blob the user holds a reference to (StudioBlobStore.open); throws otherwise. */
   readInput(sha: string): Promise<Buffer>
+  /** Only state transitions, never credentials, media, queue depth or user identifiers. */
+  onQueueChange?(waiting: boolean): Promise<void>
 }
 
 export interface MediaOutput {

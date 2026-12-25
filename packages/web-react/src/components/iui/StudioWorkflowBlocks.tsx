@@ -25,7 +25,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { type CSSProperties, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { workflowFailureText, workflowResultUncertain } from "../../lib/studio/format";
+import { workflowFailureText, workflowNodePercent, workflowResultUncertain } from "../../lib/studio/format";
 import { buildStoryboardWorkflowPatch, savedStoryboardShots } from "../../lib/studio/storyboardExpand";
 import { isFlowVideo, selectedVideo, videoRange } from "../../lib/studio/videoOptions";
 import { proposalGroup } from "../../lib/studio/workflowProposal";
@@ -1253,12 +1253,6 @@ const STATUS_META: Record<WorkflowNode["status"], { label: string; tone: "ok" | 
   canceled: { label: "已取消", tone: "idle" },
 };
 
-function nodePercent(n: WorkflowNode): number {
-  if (n.status === "succeeded") return n.stale ? 0 : 100;
-  if (n.status === "failed" || n.status === "canceled" || n.status === "idle") return 0;
-  return Math.max(0, Math.min(100, Math.round(n.progress)));
-}
-
 export function StudioRunConsoleBlock({
   spec,
   notes,
@@ -1286,7 +1280,7 @@ export function StudioRunConsoleBlock({
   const failedCount = targetNodes.filter((n) => n.status === "failed").length;
   const overallPct =
     targetNodes.length > 0
-      ? Math.round(targetNodes.reduce((sum, n) => sum + nodePercent(n), 0) / targetNodes.length)
+      ? Math.round(targetNodes.reduce((sum, n) => sum + workflowNodePercent(n), 0) / targetNodes.length)
       : 0;
 
   const handleRetry = async (nodeId: string) => {
@@ -1351,7 +1345,7 @@ export function StudioRunConsoleBlock({
           <div className="flex flex-col gap-2">
             {targetNodes.map((n) => {
               const st = STATUS_META[n.status];
-              const pct = nodePercent(n);
+              const pct = workflowNodePercent(n);
               const kindInfo = WORKFLOW_NODE_SPECS[n.kind];
               const canRetry = (n.status === "failed" || n.status === "canceled") &&
                 !workflowResultUncertain(n.lastError) && studioIui.view.project.status !== "paused";

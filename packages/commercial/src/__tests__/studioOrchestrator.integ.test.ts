@@ -25,7 +25,7 @@ import { after, before, beforeEach, describe, test } from 'node:test'
 
 import { closePool, createPool, getPool, resetPool, setPoolOverride } from '../db/index.js'
 import { runMigrations } from '../db/migrate.js'
-import { query } from '../db/queries.js'
+import { query, tx } from '../db/queries.js'
 import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
 import { PricingCache } from '../billing/pricing.js'
 import { makeGrokRunner } from '../grok/visionProxy.js'
@@ -33,6 +33,7 @@ import { PUBLIC_VISION_AUTHZ, grokVisionSnapshot, grokVisionUpstreamPayload } fr
 import { StudioBlobStore } from '../media-studio/blobs.js'
 import { runStudioGc } from '../media-studio/gc.js'
 import { advanceProject, dispatchRequest } from '../media-studio/orchestrator/advance.js'
+import { queueStudioFlow } from '../media-studio/orchestrator/flowStudio.js'
 import { makeOrchestratorApi } from '../media-studio/orchestrator/service.js'
 import {
   type ExecuteDeps,
@@ -52,6 +53,7 @@ import {
 import {
   cancelQueuedStudioTasks,
   claimStudioTasks,
+  enqueueStudioTask,
   retryStudioTask,
 } from '../media-studio/queue.js'
 import { StudioStore } from '../media-studio/store.js'
@@ -403,6 +405,75 @@ describe('studio orchestrator engine (OCV5-591 A2-1a)', () => {
       assert.deepEqual(await money(p.id), { spent: 6n, reserved: 0n, status: 'running' })
       await query("UPDATE studio_projects SET status='canceled' WHERE id=$1", [p.id])
     }
+  })
+
+  test('OCV5-1590: one-off Flow image queue does not consume the video lane or duplicate reservations', async (t) => {
+    if (skip(t)) return
+    const image = new FakeProvider('flow-image', 'image')
+    const video = new FakeProvider('flow-video', 'video')
+    image.extraModels.push({ id: 'nano3', label: 'image', ops: ['image.generate'] })
+    video.extraModels.push({ id: 'omni-1.2-flash', label: 'video', ops: ['video.from_text'] })
+    const d = await deps(image, video)
+    const p = await runningProject(0)
+    const send = (mode: 't2i' | 't2v', requestId = randomUUID()) =>
+      tx(c => queueStudioFlow(c, d, p.userId, p.id, {
+        requestId, mode, prompt: 'sky', aspect: '16:9', sources: [], maxCredits: 10,
+        ...(mode === 't2i' ? { model: 'nano3' } : { model: 'omni-1.2-flash', durationSec: 6 }),
+      }), d.pool)
+    const request = randomUUID()
+    const first = await send('t2i', request)
+    for (let i = 1; i < 6; i++) await send('t2i')
+    await assert.rejects(send('t2i'), { code: 'STUDIO_FLOW_LIMIT' })
+    assert.deepEqual(await send('t2i', request), first)
+    for (let i = 0; i < 4; i++) await send('t2v')
+    const claimed = await claimStudioTasks(d.pool, { owner: 'A', limit: 16, museOnline: true })
+    assert.equal(claimed.filter(t => t.payload.providerId === 'flow-video').length, 3)
+    assert.equal(claimed.filter(t => t.payload.providerId === 'flow-image').length, 3)
+    assert.equal((await money(p.id)).reserved, 100n)
+    assert.equal((await takes(p.id)).length, 10)
+  })
+
+  test('OCV5-1590: DAG capacity waits keep the original take, budget and downstream nodes', async (t) => {
+    if (skip(t)) return
+    const img = new FakeProvider('img', 'image')
+    const d = await deps(img)
+    const p = await runningProject(0)
+    const nodeId = randomUUID()
+    const downstream = randomUUID()
+    await query(
+      `INSERT INTO studio_workflow_nodes(id,project_id,kind,status,config)
+       VALUES ($1,$2,'gen_image','queued','{"prompt":"sky"}'::jsonb),
+              ($3,$2,'gen_video','queued','{}'::jsonb)`, [nodeId, p.id, downstream],
+    )
+    await query(
+      `INSERT INTO studio_workflow_edges(id,project_id,source_node_id,source_port,target_node_id,target_port)
+       VALUES (gen_random_uuid(),$1,$2,'image',$3,'image')`, [p.id, nodeId, downstream],
+    )
+    const { id } = await enqueueStudioTask(getPool(), {
+      projectId: p.id, kind: 'workflow_node', idempotencyKey: nodeId,
+      payload: { nodeId, runId: randomUUID(), cascadeIds: [nodeId, downstream] },
+    })
+    for (const code of ['IMAGE_CONCURRENCY_LIMIT', 'IMAGE_REQUEST_IN_PROGRESS', 'FLOW_QUEUE_FULL',
+      'IMAGE_CONCURRENCY_LIMIT', 'IMAGE_CONCURRENCY_LIMIT', 'IMAGE_CONCURRENCY_LIMIT', 'IMAGE_CONCURRENCY_LIMIT']) {
+      img.fail = new MediaProviderError(code, true, 'busy')
+      const task = await runOne(d)
+      assert.equal(task.attempts, 1)
+      assert.equal(task.execRequestId, 'studio:' + id)
+      const nodes = await query(
+        'SELECT status, progress, last_error FROM studio_workflow_nodes WHERE project_id=$1', [p.id],
+      )
+      assert.equal(nodes.rowCount, 2)
+      assert.ok(nodes.rows.every(n => n.status === 'queued' && n.progress === 0 && !n.last_error))
+      assert.equal((await money(p.id)).reserved, 10n)
+      assert.equal((await takes(p.id)).length, 1)
+      await query('UPDATE studio_tasks SET run_after=NOW() WHERE id=$1', [id])
+    }
+    img.fail = null
+    await runOne(d)
+    assert.deepEqual(await money(p.id), { spent: 6n, reserved: 0n, status: 'running' })
+    assert.equal(img.ledger.size, 1)
+    const [video] = await claimStudioTasks(getPool(), { owner: 'B', limit: 1, museOnline: true })
+    assert.equal(video?.payload.nodeId, downstream)
   })
 
   test('in-progress waits beyond the claim limit on the original task and settles once', async (t) => {

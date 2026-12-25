@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { budgetPercent, formatAgo, formatCredits, formatDuration, formatModelPricing, formatTimecode } from './format'
+import { budgetPercent, formatAgo, formatCredits, formatDuration, formatModelPricing, formatTimecode, workflowFailureText } from './format'
 
 describe('studio format (OCV5-593)', () => {
   test('credits, durations and time codes', () => {
@@ -31,5 +31,18 @@ describe('studio format (OCV5-593)', () => {
     expect(budgetPercent('500', '500', '2000')).toBe(50)
     expect(budgetPercent('3000', '0', '2000')).toBe(100)
     expect(budgetPercent('1', '0', '0')).toBe(0)
+  })
+
+  test('OCV5-1590: pre-submit failures are not evidence of a bad model or a failed login', () => {
+    const preflight = workflowFailureText('FLOW_POOL_PREFLIGHT: provider debug')
+    expect(preflight).toContain('未提交生成')
+    expect(preflight).toContain('上传和首尾帧绑定')
+    expect(preflight).not.toMatch(/provider debug|切换模型/)
+    expect(workflowFailureText('FLOW_POOL_BUSY: provider debug')).toContain('管理员核查')
+    expect(workflowFailureText('FLOW_POOL_UNAVAILABLE: provider debug')).toContain('暂无可用通道')
+    expect(workflowFailureText('FLOW_POOL_LOGIN: provider debug')).toContain('无需登录 Google')
+    expect(workflowFailureText('FLOW_POOL_UNCERTAIN: provider debug')).toContain('不要重复提交')
+    expect(workflowFailureText('IMAGE_REQUEST_IN_PROGRESS: another Image 2 request is already running')).toContain('避免重复提交')
+    expect(workflowFailureText('IMAGE_CONCURRENCY_LIMIT')).toContain('并发上限')
   })
 })

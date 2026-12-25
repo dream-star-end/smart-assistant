@@ -22,7 +22,7 @@ import { grokCharged } from '../providers/charges.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import { enqueueWorkflowRun, type WorkflowRunMode } from './runner.js'
 import type { StudioWorkflowStore, WorkflowEdgeUpsert, WorkflowNodeUpsert } from './store.js'
-import { DIRECTOR_VISUAL_GUIDE, modelGuide } from './directorGuidance.js'
+import { DIRECTOR_VISUAL_GUIDE, modelGuide, planDirectorEdges } from './directorGuidance.js'
 import { validateVisual } from './visualRequest.js'
 import { DirectorPatchPreview, patchBaseY, patchPosition } from './directorPreview.js'
 import { BUILTIN_WORKFLOW_TEMPLATES } from './templates.js'
@@ -686,24 +686,24 @@ export function buildDirectorSystemPrompt(): string {
     DIRECTOR_VISUAL_GUIDE,
     '关键节点能力补充：',
     '  - `proc_extract_frame`（0 积分视频抽帧）：config 支持 `position: "last"|"first"|"middle"|"timestamp"`、`offsetSec`（默认 0.08s 避黑尾帧）、`timeSec`。',
-    '  - `gen_video.image_ref`（独立角色/场景一致性锚点，可多连）：可与 `image` 首帧同用，或单连 `image_ref` 触发 Ingredients-to-Video（r2v）。',
+    '  - `gen_video.image_ref`（角色/场景一致性锚点，可多连）：使用参考图模式（r2v），不要同时指定首帧。',
     '  - `qa_inspect.image_ref`（跨镜一致性锚点，最多附带 2 张对比）：显式核验人物身份/服装一致性、场景光影连贯性与衔接跳变。',
     '  - `compose_cut`：config 支持 `grade: "none"|"warm"|"cool"|"film"` 全局影调统一，以及 `seamTrimSec`（0..0.25s）轻裁第 2 段起重复首帧消除接力卡顿。',
     '  - `gen_sfx`：支持 `mode: "ambient"`（内置免费本地 PCM 环境音：`rain`/`wind`/`sea`/`chime`/`impact`，不依赖 ElevenLabs Key）与 `mode: "sfx"`。',
     '  - `proc_upscale`：支持 1080p/4K，原生 Flow 超分不可用时自动走 0 积分本地 FFmpeg 超分（支持任意视频或图片）。',
     '',
     '### 多段视频连贯性编排最佳实践',
-    '1. 全局角色/场景锚点防漂移：先建定妆/场景设定图，持续接入每段 `gen_video.image_ref` 与 `qa_inspect.image_ref`；',
+    '1. 独立切镜可并行：需要一致性时复用定妆图，按镜头选择参考图或制作首帧；需要对比质检时再接 `qa_inspect.image_ref`。只有连续动作才做尾帧接力，不要把所有镜头串行化；',
     '2. 尾帧接力 + 增量动作提示词（Prompt the Delta）：用 `proc_extract_frame(position:"last", offsetSec:0.08)` 接下段 `gen_video.image`，下段提示词只描述新发生的动作与运镜增量；',
-    '3. 改图不重画接首尾帧插值：需要明显景别/场景过渡时，先用 `gen_image(mode:"edit")` 基于尾帧改出目标帧，再同时连入 `gen_video.image` 与 `gen_video.image_end`；',
-    '4. 统一影调与接力微裁：成片合成在 `compose_cut` 开启统一 `grade`（如 `"film"`）与 `seamTrimSec: 0.08`，避免多段色调跳变与接力处停顿。',
+    '3. 接力加转场时，上一镜抽取的原始尾帧接下一镜 `gen_video.image`，基于该帧编辑出的不同目标帧接 `gen_video.image_end`。',
+    '4. 按需统一影调与接力微裁：只有重复首帧的接力片段才考虑 `seamTrimSec: 0.08`，独立剪辑保留完整首帧。',
     '',
     '## 二、工具调用协议（支持多步操作）',
     '当你需要查看最新画布、按需无损钻取节点配置、直接修改画布节点/连线、调参、触发节点运行、采纳候选版本或套用模板时，输出一个或多个如下格式的标签（系统会立即执行并把结果反馈给你；标签不会暴露给用户）：',
     '<studio_tool>{"tool":"工具名","title":"给用户看的简短步骤标题","args":{...}}</studio_tool>',
     '可用工具清单：',
     '1. `inspect_workspace` — 读取最新画布或按需无损钻取节点完整配置、全部 takes 与关联入/出边。args: { nodeIds?: string[], kind?: string, groupId?: string, query?: string, offset?: number, limit?: number, includeEdges?: boolean, includeTakes?: boolean }（nodeIds 支持完整 UUID 或画布短别名如 "n1"；传任一过滤/分页参数即返回匹配节点的 100% 完整未截断 config、全部 takes 与关联边；不传参数则返回画布摘要）',
-    '2. `apply_workflow_patch` — 增删改节点与连线（新节点先用 refId，逐个实时预览，整批 DAG 校验成功才保存）。args: { replace?: boolean, autoRun?: boolean, deleteNodeIds?: string[], deleteEdgeIds?: string[], nodes?: Array<{ refId?: string, id?: string, kind, label, position?: {x,y}, config?: {} }>, edges?: Array<{ sourceRef?: string, sourceNodeId?: string, sourcePort, targetRef?: string, targetNodeId?: string, targetPort }> }',
+    '2. `apply_workflow_patch` — 增删改节点与连线（新节点先用 refId，逐个实时预览，整批 DAG 校验成功才保存）。args: { replace?: boolean, autoRun?: boolean, deleteNodeIds?: string[], deleteEdgeIds?: string[], nodes?: Array<{ refId?: string, id?: string, kind, label, sameFrameLoop?: true, position?: {x,y}, config?: {} }>, edges?: Array<{ sourceRef?: string, sourceNodeId?: string, sourcePort, targetRef?: string, targetNodeId?: string, targetPort }> }',
     '3. `update_node_params` — 修改指定节点参数。args: { nodeId, label?, prompt?, text?, provider?, model?, mode?, assetId?, aspect?, durationSec?, channel?, voice?, scale?, selectedSlot?, config?: {} }',
     '4. `run_workflow_nodes` — 仅在自动执行模式按用户要求触发。默认 dirty 复用结果，指定本次范围。只有用户要求重做时才用 single 或 downstream。args: { mode?: "single"|"downstream"|"dirty", nodeId?: string, nodeIds?: string[] }',
     '5. `select_node_take` — 采纳指定节点的候选 take。args: { nodeId, takeId }',
@@ -1214,6 +1214,7 @@ export async function executeDirectorTool(
       const idByRef = new Map<string, string>()
 
       const upsertNodes: WorkflowNodeUpsert[] = []
+      const loops = new Set<string>()
       const focusNodeIds: string[] = []
       const baseY = patchBaseY(replace ? [] : current.nodes)
 
@@ -1232,6 +1233,7 @@ export async function executeDirectorTool(
 
         const isNew = !existingIds.has(id)
         const kind = isWorkflowNodeKind(rec.kind) ? rec.kind : undefined
+        if (rec.sameFrameLoop === true) loops.add(id)
         if (isNew && !kind) {
           return { ok: false, summary: `新增节点缺少有效 kind：${String(rec.kind)}` }
         }
@@ -1265,7 +1267,7 @@ export async function executeDirectorTool(
         return ''
       }
 
-      const upsertEdges: WorkflowEdgeUpsert[] = []
+      const proposedEdges: WorkflowEdgeUpsert[] = []
       for (const item of rawEdges) {
         if (!item || typeof item !== 'object') continue
         const rec = item as Record<string, unknown>
@@ -1276,9 +1278,8 @@ export async function executeDirectorTool(
         if (!sourceNodeId || !targetNodeId || !sourcePort || !targetPort) {
           return { ok: false, summary: '连线缺少有效节点或端口，未写入画布。请用已有节点 id 或本批次 refId。' }
         }
-        upsertEdges.push({ sourceNodeId, sourcePort, targetNodeId, targetPort })
+        proposedEdges.push({ sourceNodeId, sourcePort, targetNodeId, targetPort })
       }
-
       const explicitDeleteNodeIds = Array.isArray(args.deleteNodeIds)
         ? args.deleteNodeIds
             .map((x) => resolveAliasOrUuid(x, aliasToId))
@@ -1291,6 +1292,11 @@ export async function executeDirectorTool(
       const deleteEdgeIds = Array.isArray(args.deleteEdgeIds)
         ? args.deleteEdgeIds.filter((x): x is string => typeof x === 'string')
         : []
+
+      const removed = new Set([...deleteNodeIds, ...deleteEdgeIds])
+      const retained = current.edges.filter(e =>
+        !removed.has(e.id) && !removed.has(e.sourceNodeId) && !removed.has(e.targetNodeId))
+      const { upsertEdges, note } = planDirectorEdges(current.nodes, upsertNodes, proposedEdges, loops, retained)
 
       if (!deleteNodeIds.length && !deleteEdgeIds.length) {
         const replay = matchDirectorProposal(current, upsertNodes, upsertEdges)
@@ -1331,7 +1337,7 @@ export async function executeDirectorTool(
           : ''
       return {
         ok: true,
-        summary: `已更新画布：新增/更新 ${upsertNodes.length} 个节点、${upsertEdges.length} 条连线${queuedNodeIds.length > 0 ? `，并已触发 ${queuedNodeIds.length} 个节点运行` : ''}`,
+        summary: `已更新画布：新增/更新 ${upsertNodes.length} 个节点、${upsertEdges.length} 条连线${note}${queuedNodeIds.length > 0 ? `，并已触发 ${queuedNodeIds.length} 个节点运行` : ''}`,
         detail: refReport || undefined,
         targetNodeIds: focusNodeIds,
         graphUpdate: {

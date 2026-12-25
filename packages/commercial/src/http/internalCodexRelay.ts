@@ -80,6 +80,7 @@ import {
   bindImageInputHash,
   finishImageUpstreamAttempt,
   getCompletedImageUsage,
+  isImageConcurrencyLimit,
   markImageUsage,
   reserveImageUsage,
   settleImageCharge,
@@ -1925,8 +1926,10 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
             res.statusCode = 200
             res.setHeader('Content-Type', racedCache.contentType)
             res.end(racedCache.responseBody)
+          } else if (isImageConcurrencyLimit(err)) {
+            sendJsonError(res, 409, 'IMAGE_CONCURRENCY_LIMIT', 'Image 2 concurrency limit reached; wait for a slot', requestId)
           } else {
-            sendJsonError(res, 409, 'IMAGE_REQUEST_IN_PROGRESS', 'another Image 2 request is already running', requestId)
+            sendJsonError(res, 409, 'IMAGE_REQUEST_IN_PROGRESS', 'this Image 2 request is already running', requestId)
           }
         } else {
           userLog.error('image_preflight_failed', { err: err as Error })
