@@ -16,6 +16,19 @@ import {
   stripBaselineRestrictions,
 } from '../promptSlots.js'
 import { usesStaticFirstPromptLayout } from '../subprocessRunner.js'
+import { ownerSoundHint } from '../promptSlotAgentsAndSkills.js'
+
+test('Sound is only advertised to the personal operator in direct main web chats', () => {
+  const ctx = { agentId: 'main', sessionKey: 'agent:main:webchat:dm:demo' }
+  const facts = { instance: 'v5-selfhost' as const, uid: '3', hostBin: 'host' }
+  assert.match(ownerSoundHint(ctx, facts), /oc-sound sfx/)
+  assert.equal(ownerSoundHint(ctx, { ...facts, instance: 'v5-commercial' }), '')
+  assert.equal(ownerSoundHint(ctx, { ...facts, uid: '4' }), '')
+  assert.equal(ownerSoundHint(ctx, { ...facts, hostBin: null }), '')
+  assert.equal(ownerSoundHint({ ...ctx, agentId: 'advisor' }, facts), '')
+  assert.equal(ownerSoundHint({ ...ctx, sessionKey: 'agent:main:wechat:dm:demo' }, facts), '')
+  assert.equal(ownerSoundHint({ ...ctx, sessionKey: ctx.sessionKey + ':subagent:x' }, facts), '')
+})
 
 const text = [
   'head',
