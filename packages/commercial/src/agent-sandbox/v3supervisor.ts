@@ -11,6 +11,24 @@ import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-run
 import { canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
 import { computeInboundNonce } from "../bridgeSecret.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
+import {
+  getV3SupervisorProcessEnv,
+  isV3LosslessTurnTapeRuntimeBatchingEnabled,
+  readV3CcbBaselineDir,
+  readV3CcbBaselineOptional,
+  readV3CodexContainerDir,
+  readV3ImageGuardRaw,
+  readV3MarketSkillUsageEnvEntry,
+  readV3MasterFeatureFlagContainerEnv,
+  readV3ModelAuthorityRawEnv,
+  readV3ObservabilityContainerEnv,
+  readV3PlatformBundleOptional,
+  readV3QmdModelDirRaw,
+  readV3ResourceLimitRawEnv,
+  readV3RuntimeSymlinkMount,
+  readV3TransportProxyRawEnv,
+  readV5CursorAuthRawEnv,
+} from "../configRegistry/v3SupervisorEnv.js";
 import { clearContainerCrashFence, clearContainerStopTaint } from "../dispatch/containerStopFence.js";
 import { boxGptWebContainerEnv, isCursorCredentialMember } from "../cursor/access.js";
 import {
@@ -197,19 +215,17 @@ const HOST_SYNC_FS: SyncHostFsPort = {
 };
 
 function readCodexContainerDirFromEnv(): string {
-  const raw = process.env.OC_V3_CODEX_CONTAINER_DIR;
-  if (raw == null || raw.trim() === "") return DEFAULT_V3_CODEX_CONTAINER_DIR;
-  return raw.trim();
+  return readV3CodexContainerDir(DEFAULT_V3_CODEX_CONTAINER_DIR);
 }
 
 export function isCodexLocalRelayEnabled(
-  sourceEnv: NodeJS.ProcessEnv = process.env,
+  sourceEnv: NodeJS.ProcessEnv = getV3SupervisorProcessEnv(),
 ): boolean {
   return isCodexLocalRelayEnabledFromEnv(sourceEnv);
 }
 
 export function buildCodexRelayContainerEnv(
-  sourceEnv: NodeJS.ProcessEnv = process.env,
+  sourceEnv: NodeJS.ProcessEnv = getV3SupervisorProcessEnv(),
 ): string[] {
   return buildCodexRelayContainerEnvWithDeps(sourceEnv, (origin, env) =>
     buildCodexRelayLocalBaseUrl(origin, readCodexUpstreamBaseUrl(env)),
@@ -217,20 +233,17 @@ export function buildCodexRelayContainerEnv(
 }
 
 export function buildDelegateKnobContainerEnv(
-  sourceEnv: NodeJS.ProcessEnv = process.env,
+  sourceEnv: NodeJS.ProcessEnv = getV3SupervisorProcessEnv(),
 ): string[] {
   return buildDelegateKnobContainerEnvFromEnv(sourceEnv);
 }
 
 function readCcbBaselineDirFromEnv(): string {
-  const raw = process.env.OC_V3_CCB_BASELINE_DIR;
-  if (raw == null || raw.trim() === "") return DEFAULT_V3_CCB_BASELINE_DIR;
-  return raw.trim();
+  return readV3CcbBaselineDir(DEFAULT_V3_CCB_BASELINE_DIR);
 }
 
 function readCcbBaselineOptionalFromEnv(): boolean {
-  const raw = process.env.OC_V3_CCB_BASELINE_OPTIONAL?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes";
+  return readV3CcbBaselineOptional();
 }
 
 function resolveV3ResourceLimits(opts?: { unlimited?: boolean }): {
@@ -238,32 +251,21 @@ function resolveV3ResourceLimits(opts?: { unlimited?: boolean }): {
   nanoCpus: number;
   pidsLimit: number;
 } {
-  return resolveV3ResourceLimitsFromEnv(
-    {
-      memoryMb: process.env.OC_V3_MEMORY_MB,
-      cpus: process.env.OC_V3_CPUS,
-      pidsLimit: process.env.OC_V3_PIDS_LIMIT,
-    },
-    opts,
-  );
+  return resolveV3ResourceLimitsFromEnv(readV3ResourceLimitRawEnv(), opts);
 }
 
 export function readPlatformBundleOptionalFromEnv(): boolean {
-  return process.env.OC_PLATFORM_BUNDLE_OPTIONAL?.trim() === "1";
+  return readV3PlatformBundleOptional();
 }
 
 export function readRuntimeSymlinkMountFromEnv(
   sourceEnv: NodeJS.ProcessEnv,
 ): boolean | undefined {
-  const raw = sourceEnv.OC_RUNTIME_SYMLINK_MOUNT?.trim().toLowerCase();
-  if (!raw) return undefined;
-  if (raw === "1" || raw === "true" || raw === "yes" || raw === "on") return true;
-  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
-  return undefined;
+  return readV3RuntimeSymlinkMount(sourceEnv);
 }
 
 function readV3ImageGuardMode(): V3ImageGuardMode {
-  return parseV3ImageGuardMode(process.env.OC_V3_IMAGE_GUARD);
+  return parseV3ImageGuardMode(readV3ImageGuardRaw());
 }
 
 export function resolveV5CursorAuthMount(options: V5CursorAuthMountOptions): string | null {
@@ -309,41 +311,16 @@ function buildCoreBaseContainerEnv(
 }
 
 function appendMasterFeatureAndObservabilityEnv(env: string[]): void {
-  if (process.env.OC_TOOL_FAILURE_AUDIT === "1") {
-    env.push("OC_TOOL_FAILURE_AUDIT=1");
-  }
-  if (process.env.OC_PROJECT_CONTEXT === "1") {
-    env.push("OC_PROJECT_CONTEXT=1");
-  }
-  if (
-    ["1", "true", "yes", "on"].includes(
-      (process.env.OC_P5_PROJECT_SEARCH ?? "").trim().toLowerCase(),
-    )
-  ) {
-    env.push("OC_P5_PROJECT_SEARCH=1");
-  }
-  if (process.env.OC_RESEARCH_WORKSPACE === "1") {
-    env.push("OC_RESEARCH_WORKSPACE=1");
-  }
-  env.push(...serverFeatureContainerEnv(process.env));
-  for (const key of [
-    "OC_LOCAL_OBSERVABILITY_RETENTION",
-    "OC_LOCAL_EVENT_RETENTION_DAYS",
-    "OC_LOCAL_USAGE_RETENTION_DAYS",
-    "OC_REDACT_TOOL_EVENT_PREVIEWS",
-  ] as const) {
-    const value = process.env[key];
-    if (value && /^[0-9]+$/.test(value)) env.push(`${key}=${value}`);
-  }
-  const supervisorEnv = process.env;
+  const supervisorEnv = getV3SupervisorProcessEnv();
   env.push(
+    ...readV3MasterFeatureFlagContainerEnv(supervisorEnv),
+    ...serverFeatureContainerEnv(supervisorEnv),
+    ...readV3ObservabilityContainerEnv(supervisorEnv),
     ...buildDelegateKnobContainerEnv(supervisorEnv),
     ...localSwarmConcurrencyContainerEnv({ env: supervisorEnv }),
     ...capsuleRuntimeContainerEnv({ env: supervisorEnv }),
-    process.env.OC_MARKET_SKILL_USAGE === "0"
-      ? "OC_MARKET_SKILL_USAGE=0"
-      : "OC_MARKET_SKILL_USAGE=1",
-    ...skillShadowContainerEnv(process.env),
+    readV3MarketSkillUsageEnvEntry(supervisorEnv),
+    ...skillShadowContainerEnv(supervisorEnv),
   );
 }
 
@@ -361,6 +338,8 @@ async function assembleMasterContainerEnv(opts: {
 }): Promise<string[]> {
   const { uid } = opts;
   const runtimeChannel = getRuntimeChannel();
+  const procEnv = getV3SupervisorProcessEnv();
+  const transportEnv = readV3TransportProxyRawEnv(procEnv);
   const env = buildCoreBaseContainerEnv(
     opts.internalProxyUrl,
     opts.token,
@@ -372,10 +351,10 @@ async function assembleMasterContainerEnv(opts: {
       runtimeChannel,
       useRemote: opts.useRemote,
       hostGatewayIp: opts.hostGatewayIp,
-      proxyUrl: process.env.OC_CLAUDE_CODE_HTTPS_PROXY,
-      noProxy: process.env.NO_PROXY,
+      proxyUrl: transportEnv.proxyUrl,
+      noProxy: transportEnv.noProxy,
     }),
-    ...resolveUserTimeZoneEnv(process.env.OC_USER_TZ),
+    ...resolveUserTimeZoneEnv(transportEnv.userTz),
   );
   env.push(boxGptWebContainerEnv(uid));
   env.push(...flowPoolBrowserContainerEnv(uid, opts.deps.flowPoolUid));
@@ -386,12 +365,10 @@ async function assembleMasterContainerEnv(opts: {
   }
   if (runtimeChannel === "v5") {
     env.push("OC_CONTAINER_PREVIEW_ENABLED=1");
-    const runtimeBatching = process.env.LOSSLESS_TURN_TAPE_RUNTIME_BATCHING?.trim().toLowerCase();
-    if (runtimeBatching === "1" || runtimeBatching === "true" || runtimeBatching === "on") {
+    if (isV3LosslessTurnTapeRuntimeBatchingEnabled(procEnv)) {
       env.push("LOSSLESS_TURN_TAPE_RUNTIME_BATCHING=1");
     }
   }
-  const procEnv = process.env;
   env.push(...buildCodexRelayContainerEnv(procEnv));
   const embedSticky = `core-memory-embed:u:${opts.uid.toString()}:${Math.floor(Date.now() / (5 * 60_000))}`;
   const [geminiApiKey, openAiApiKey] = await Promise.all([
@@ -411,14 +388,15 @@ async function assembleMasterContainerEnv(opts: {
     );
   }
   if (opts.deps.modelAuthority) {
+    const modelAuthorityEnv = readV3ModelAuthorityRawEnv(procEnv);
     appendModelAuthorityContainerEnv(env, {
       modelAuthority: opts.deps.modelAuthority,
       uid: opts.uid,
       promptQueueEnabled,
       cc5Prepared: opts.cc5Prepared,
       cc5KeyringAssignment: opts.cc5KeyringAssignment,
-      selfhostEngineLocalTurns: procEnv.OC_SELFHOST_ENGINE_LOCAL_TURNS,
-      advisorOpenEnginesRaw: procEnv.OC_ADVISOR_OPEN_ENGINES,
+      selfhostEngineLocalTurns: modelAuthorityEnv.selfhostEngineLocalTurns,
+      advisorOpenEnginesRaw: modelAuthorityEnv.advisorOpenEnginesRaw,
     });
   }
   return stripHotContainerEnv(env, procEnv);
@@ -426,13 +404,14 @@ async function assembleMasterContainerEnv(opts: {
 
 function resolveCursorMountFromEnv(uid: number, useRemote: boolean): string | null {
   const runtimeChannel = getRuntimeChannel();
+  const cursorEnv = readV5CursorAuthRawEnv();
   const cursorAuthMount = resolveV5CursorAuthMount({
     uid,
     runtimeChannel,
     useRemote,
-    credentialUids: process.env.OC_V5_CURSOR_CREDENTIAL_UIDS,
-    ownerUid: process.env.OC_V5_CURSOR_OWNER_UID,
-    authDir: process.env.OC_V5_CURSOR_AUTH_DIR,
+    credentialUids: cursorEnv.credentialUids,
+    ownerUid: cursorEnv.ownerUid,
+    authDir: cursorEnv.authDir,
   });
   if (
     cursorAuthMount === null &&
@@ -440,9 +419,7 @@ function resolveCursorMountFromEnv(uid: number, useRemote: boolean): string | nu
     !useRemote &&
     isCursorCredentialMember(
       uid,
-      process.env.OC_V5_CURSOR_CREDENTIAL_UIDS?.trim()
-        ? process.env.OC_V5_CURSOR_CREDENTIAL_UIDS
-        : process.env.OC_V5_CURSOR_OWNER_UID,
+      cursorEnv.credentialUids?.trim() ? cursorEnv.credentialUids : cursorEnv.ownerUid,
     )
   ) {
     console.error(
@@ -546,7 +523,7 @@ async function resolveAndApplyRuntimeTupleForProvision(
 
 function resolveOptionalQmdMountAndEnv(useRemote: boolean, procEnv: NodeJS.ProcessEnv, env: string[]): string | null {
   if (useRemote) return null;
-  const hostDir = resolveOptionalQmdModelHostDir(HOST_SYNC_FS, procEnv.OPENCLAUDE_QMD_MODEL_DIR);
+  const hostDir = resolveOptionalQmdModelHostDir(HOST_SYNC_FS, readV3QmdModelDirRaw(procEnv));
   if (hostDir) env.push(`OPENCLAUDE_QMD_MODEL_DIR=${V5_QMD_MODEL_CONTAINER_MOUNT}`);
   return hostDir;
 }
@@ -595,7 +572,7 @@ export async function provisionV3Container(
       : null;
 
   try {
-    const procEnv = process.env;
+    const procEnv = getV3SupervisorProcessEnv();
     const volumeNames = await ensureProvisionVolumes(deps, uid, useRemote, hostId, existingVolumes);
     const cc5Bind = await prepareCc5ContainerBinding(
       deps,

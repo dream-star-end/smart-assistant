@@ -640,7 +640,6 @@
   "R3-env|packages/commercial/src/agent-sandbox/coreMemoryEmbeddingEnv.ts|-": 2,
   "R3-env|packages/commercial/src/agent-sandbox/taskboardEnv.ts|-": 1,
   "R3-env|packages/commercial/src/agent-sandbox/v3ensureRunning.ts|-": 1,
-  "R3-env|packages/commercial/src/agent-sandbox/v3supervisor.ts|-": 32,
   "R3-env|packages/commercial/src/auth/github.ts|-": 1,
   "R3-env|packages/commercial/src/auth/linuxdo.ts|-": 1,
   "R3-env|packages/commercial/src/auth/login.ts|-": 1,
