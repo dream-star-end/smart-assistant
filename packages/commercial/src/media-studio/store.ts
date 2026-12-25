@@ -130,11 +130,7 @@ function validatePatch(input: Record<string, unknown>): ProjectPatch {
     out.targetSec = input.targetSec as number
   }
   if (input.budgetCredits !== undefined) {
-    if (
-      !Number.isInteger(input.budgetCredits) ||
-      (input.budgetCredits as number) < 0 ||
-      (input.budgetCredits as number) > STUDIO_MAX_BUDGET_CREDITS
-    )
+    if (!Number.isSafeInteger(input.budgetCredits) || (input.budgetCredits as number) < 0)
       throw bad('budgetCredits')
     out.budgetCredits = input.budgetCredits as number
   }
@@ -389,10 +385,8 @@ export class StudioStore {
       const cur = await client.query<{
         status: StudioStatus
         rev: number
-        spent: string
-        reserved: string
       }>(
-        `SELECT status, rev, spent_credits::text AS spent, reserved_credits::text AS reserved
+        `SELECT status, rev
          FROM studio_projects WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL FOR UPDATE`,
         [id, userId],
       )
@@ -410,15 +404,6 @@ export class StudioStore {
           409,
           'STUDIO_NOT_DRAFT',
           'brief, aspect and length are fixed once planning starts',
-        )
-      if (
-        patch.budgetCredits !== undefined &&
-        BigInt(patch.budgetCredits) < BigInt(row.spent) + BigInt(row.reserved)
-      )
-        throw new HttpError(
-          409,
-          'STUDIO_BUDGET_BELOW_SPENT',
-          'budget is below what is already spent or reserved',
         )
       const updated = await client.query<ProjectRow>(
         PROJECT_SQL.update,

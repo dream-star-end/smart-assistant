@@ -12,7 +12,7 @@ import type { ProviderRegistry } from '../providers/registry.js'
 import { MediaProviderError, type MediaRequest, type MediaResult } from '../providers/types.js'
 import { type StudioTask, finishStudioTask, retryStudioTask } from '../queue.js'
 import { appendStudioEvent } from '../store.js'
-import { bookTaskCharge, overBudget } from './budget.js'
+import { bookTaskCharge } from './budget.js'
 import { composePayload, failCompose, runCompose } from './compose.js'
 import { bookDirectorCharge, resettleStored } from './directorCharge.js'
 import { directorModelOf } from './directorModel.js'
@@ -339,9 +339,8 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
         ],
       )
     }
-    const fits = estimate <= BigInt(p.budget_credits)
-    const next = p.autonomy === 'max' && fits ? 'running' : 'awaiting_user'
-    const reason = next === 'running' ? null : fits ? 'approve_plan' : 'budget'
+    const next = p.autonomy === 'max' ? 'running' : 'awaiting_user'
+    const reason = next === 'running' ? null : 'approve_plan'
     await c.query(
       `UPDATE studio_projects
           SET status = $2, title = CASE WHEN title = '' THEN $3 ELSE title END,
@@ -362,7 +361,7 @@ async function runPlan(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal)
     await appendStudioEvent(c, task.projectId, 'plan.ready', {
       shots: plan.shots.length,
       estimateCredits: estimate.toString(),
-      message: `分镜方案写好了：${plan.shots.length} 个镜头，预估 ${estimate} 积分${next === 'running' ? '，开始生成' : fits ? '，等你确认' : '，超出预算，等你调整'}。`,
+      message: `分镜方案写好了：${plan.shots.length} 个镜头，预估 ${estimate} 积分${next === 'running' ? '，开始生成' : '，等你确认'}。`,
     })
     await bookDirectorCharge(deps.pool, task, c, BigInt(p.user_id))
     await finishStudioTask(c, task, { status: 'done' })
@@ -659,16 +658,6 @@ async function runGen(deps: ExecuteDeps, task: StudioTask, signal: AbortSignal):
       takeId: g.takeId,
       costCredits: result.costCredits.toString(),
     })
-    if (result.overReservation || (await overBudget(c, task.projectId))) {
-      await c.query(
-        `UPDATE studio_projects SET status = 'paused', settings = settings || '{"pausedReason":"budget"}'::jsonb,
-                rev = rev + 1 WHERE id = $1 AND status = 'running'`,
-        [task.projectId],
-      )
-      await appendStudioEvent(c, task.projectId, 'budget.exceeded', {
-        message: '实际费用超出了预算，已暂停。',
-      })
-    }
     await finishStudioTask(c, task, { status: 'done' })
   })
 }

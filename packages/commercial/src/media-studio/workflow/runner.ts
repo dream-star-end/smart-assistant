@@ -15,7 +15,7 @@ import { HttpError } from '../../http/util.js'
 import { type SubtitleCue, toAss, toSrt } from '../compose/ass.js'
 import type { ComposeSpec } from '../compose/spec.js'
 import { audioDurationMs } from '../music/audioLength.js'
-import { bookTaskCharge, overBudget, reserveBudget } from '../orchestrator/budget.js'
+import { bookTaskCharge, reserveBudget } from '../orchestrator/budget.js'
 import {
   type ExportResolution,
   type ExportSubtitles,
@@ -1063,9 +1063,9 @@ async function createNodeTakeAndReserve(
       const ok = await reserveBudget(c, task.projectId, input.estCredits)
       if (!ok) {
         throw new MediaProviderError(
-          'BUDGET_EXCEEDED',
+          'PROJECT_NOT_FOUND',
           false,
-          '项目剩余积分预算不足，请调高预算后再运行此节点',
+          '项目不存在或已删除，无法继续运行此节点',
         )
       }
       await c.query('UPDATE studio_tasks SET reserved_credits = $2, updated_at = NOW() WHERE id = $1', [
@@ -1294,9 +1294,9 @@ async function runCreativeNode(
           const ok = await reserveBudget(c, task.projectId, price)
           if (!ok) {
             throw new MediaProviderError(
-              'BUDGET_EXCEEDED',
+              'PROJECT_NOT_FOUND',
               false,
-              '项目剩余积分预算不足，请调高预算后再运行此节点',
+              '项目不存在或已删除，无法继续运行此节点',
             )
           }
           await c.query(
@@ -1475,9 +1475,9 @@ async function runQaInspectNode(
       const r = await reserveDirectorStep(c, deps.qa, task.projectId)
       if (r === 'budget') {
         throw new MediaProviderError(
-          'BUDGET_EXCEEDED',
+          'PROJECT_NOT_FOUND',
           false,
-          '项目剩余积分预算不足，请调高预算后再执行视觉质检',
+          '项目不存在或已删除，无法执行视觉质检',
         )
       }
       if (r === 'unpriced') {
@@ -3018,13 +3018,6 @@ export async function executeWorkflowNodeTask(
       costCredits: finalCostCredits.toString(),
       runId,
     })
-
-    if (outcome.overReservation || (finalCostCredits > 0n && (await overBudget(c, task.projectId)))) {
-      await appendStudioEvent(c, task.projectId, 'budget.exceeded', {
-        nodeId,
-        message: '工作流节点实际费用超出了项目预算。',
-      })
-    }
 
     await triggerNextWave(
       c,

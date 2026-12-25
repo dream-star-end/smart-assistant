@@ -597,7 +597,7 @@ describe('studio orchestrator engine (OCV5-591 A2-1a)', () => {
     assert.deepEqual(booked.rows[0], { booked: '6', status: 'done' })
   })
 
-  test('a late charge after a failure is booked by the reconciler, once, and pauses over budget', async (t) => {
+  test('a late charge after a failure is booked by the reconciler, once, without pausing for project budget', async (t) => {
     if (skip(t)) return
     const img = new FakeProvider('img', 'image', 10n, 6n)
     img.fail = new MediaProviderError('UPSTREAM_REJECTED', false, 'nope')
@@ -614,18 +614,18 @@ describe('studio orchestrator engine (OCV5-591 A2-1a)', () => {
     assert.deepEqual(await money(p.id), { spent: 0n, reserved: 0n, status: 'running' })
     assert.equal(await reconcileCharges(d), 0)
 
-    // The abandoned upstream attempt settles later, for more than is left in the budget.
+    // OCV5-1601: late charge settles past legacy budget_credits; booked accurately without pausing.
     img.ledger.set(task.execRequestId, 12n)
     assert.equal(await reconcileCharges(d), 1)
     assert.equal((await takes(p.id))[0]!.cost, '12')
-    assert.deepEqual(await money(p.id), { spent: 12n, reserved: 0n, status: 'paused' })
+    assert.deepEqual(await money(p.id), { spent: 12n, reserved: 0n, status: 'running' })
     const ev = await query<{ type: string }>(
       `SELECT type FROM studio_events WHERE project_id = $1 AND type IN ('charge.reconciled', 'budget.exceeded_late') ORDER BY id`,
       [p.id],
     )
     assert.deepEqual(
       ev.rows.map((r) => r.type),
-      ['charge.reconciled', 'budget.exceeded_late'],
+      ['charge.reconciled'],
     )
     // A second pass finds nothing new.
     assert.equal(await reconcileCharges(d), 0)
@@ -1060,24 +1060,24 @@ describe('studio orchestrator engine (OCV5-591 A2-1a)', () => {
     assert.ok(await d.blobs.open(BigInt(p.userId), a.rows[0]!.sha), 'the asset image survives')
   })
 
-  test('a step that does not fit the budget pauses the project instead of dispatching', async (t) => {
+  test('OCV5-1601: steps exceeding legacy budget_credits still dispatch and track reserved_credits without pausing', async (t) => {
     if (skip(t)) return
     const d = await deps(new FakeProvider('img', 'image', 10n, 6n))
     const p = await runningProject(3, 25)
     await advanceProject(d, p.id)
-    // Two frames fit (20 of 25); the third does not → paused, nothing reserved beyond the budget.
+    // All three frames dispatch (30n reserved despite budget_credits=25); project stays running.
     const m = await money(p.id)
-    assert.equal(m.status, 'paused')
-    assert.equal(m.reserved, 20n)
-    assert.equal((await takes(p.id)).length, 2)
+    assert.equal(m.status, 'running')
+    assert.equal(m.reserved, 30n)
+    assert.equal((await takes(p.id)).length, 3)
     const ev = await query<{ n: string }>(
       "SELECT COUNT(*)::text AS n FROM studio_events WHERE project_id = $1 AND type = 'budget.exhausted'",
       [p.id],
     )
-    assert.equal(ev.rows[0]!.n, '1')
+    assert.equal(ev.rows[0]!.n, '0')
   })
 
-  test('a planning step that does not fit the budget resumes back to planning', async (t) => {
+  test('OCV5-1601: planning step and legacy budget-awaiting approve proceed without project budget cap', async (t) => {
     if (skip(t)) return
     const userId = await user()
     const project = await new StudioStore(getPool()).createProject(userId, {
@@ -1089,21 +1089,8 @@ describe('studio orchestrator engine (OCV5-591 A2-1a)', () => {
     const d = await deps(new FakeProvider('img', 'image'))
     d.qa = { enabled: false, bibleCandidates: 1, maxCost: async () => 100n }
     await advanceProject(d, project.id)
-    const paused = await query<{ status: string; resume: string | null; reason: string | null }>(
-      `SELECT status, settings->>'resumeTo' AS resume, settings->>'pausedReason' AS reason
-         FROM studio_projects WHERE id = $1`,
-      [project.id],
-    )
-    assert.deepEqual(paused.rows[0], { status: 'paused', resume: 'planning', reason: 'budget' })
-    const none = await query<{ n: string }>(
-      "SELECT COUNT(*)::text AS n FROM studio_tasks WHERE project_id = $1 AND kind = 'plan'",
-      [project.id],
-    )
-    assert.equal(none.rows[0]!.n, '0')
-    await query('UPDATE studio_projects SET budget_credits = 1000 WHERE id = $1', [project.id])
-    const resumed = await new StudioStore(getPool()).transition(userId, project.id, 'resume')
-    assert.equal(resumed.status, 'planning')
-    await advanceProject(d, project.id)
+    const m = await money(project.id)
+    assert.deepEqual(m, { spent: 0n, reserved: 100n, status: 'planning' })
     const plan = await query<{ status: string }>(
       "SELECT status FROM studio_tasks WHERE project_id = $1 AND kind = 'plan'",
       [project.id],
@@ -1111,7 +1098,21 @@ describe('studio orchestrator engine (OCV5-591 A2-1a)', () => {
     assert.deepEqual(
       plan.rows.map((r) => r.status),
       ['queued'],
-      '继续 returns to planning and the plan is queued',
+      'planning queues immediately even when maxCost exceeds legacy budget_credits',
     )
+    // Legacy project stuck in awaiting_user(budget) with estimate > budget can now approve directly
+    await query(
+      `UPDATE studio_projects
+          SET status = 'awaiting_user',
+              settings = settings || '{"awaitingReason":"budget","estimateCredits":"9999"}'::jsonb
+        WHERE id = $1`,
+      [project.id],
+    )
+    await makeOrchestratorApi(getPool(), () => {}, d).approve(userId, project.id)
+    const approved = await query<{ status: string; reason: string | null }>(
+      "SELECT status, settings->>'awaitingReason' AS reason FROM studio_projects WHERE id = $1",
+      [project.id],
+    )
+    assert.deepEqual(approved.rows[0], { status: 'running', reason: null })
   })
 })

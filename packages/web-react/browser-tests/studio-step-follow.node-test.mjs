@@ -339,12 +339,13 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
         subscriptionMusic:false,audioOnly:true}, directorModels:[{id:'gpt-6.3-astra',label:'GPT-6.3 Astra · xhigh'}]})
   })
 
-  await t.test('budget: unsaved input survives planning completion', async () => {
-    await scenario('brief', 'brief', async (page, advance) => {
-      await page.getByLabel('调整上限').fill('4300')
+  await t.test('brief: unsaved input survives planning completion', async () => {
+    await scenario('blank', 'brief', async (page, advance) => {
+      await page.getByRole('button', { name: '还没有写需求' }).click()
+      await page.getByLabel('影片需求').fill('冬日红狐穿行雪松林的 30 秒短片')
       await advance('board')
       assert.equal(new URL(page.url()).pathname, `/studio/p/${ID}/brief`)
-      assert.equal(await page.getByLabel('调整上限').inputValue(), '4300')
+      assert.equal(await page.getByLabel('影片需求').inputValue(), '冬日红狐穿行雪松林的 30 秒短片')
     })
   })
 
@@ -384,7 +385,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       const undo = page.getByRole('button', { name: '撤销', exact: true })
       assert.equal(await undo.isEnabled(), true)
       await page.getByRole('button', { name: '项目设置' }).click()
-      await page.getByLabel('调整上限').waitFor()
+      await page.getByText('积分用量').waitFor()
       await page.getByRole('button', { name: '关闭检查器', exact: true }).click()
       await undo.click()
       assert.equal(await undo.isEnabled(), false)
@@ -725,7 +726,7 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
 
   await t.test('no edit: completed planning still follows to the shot board', async () => {
     await scenario('brief', 'brief', async (page, advance) => {
-      await page.getByLabel('调整上限').waitFor()
+      await page.getByText('积分用量').waitFor()
       await advance('board')
       await page.getByRole('button',{name:'关闭检查器'}).waitFor({state:'hidden'})
       await page.getByRole('heading', { name: '镜头', exact: true }).waitFor()

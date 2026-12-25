@@ -192,6 +192,13 @@ const positiveInt = (max: number) =>
     .transform((v) => Number.parseInt(v, 10))
     .refine((n) => n > 0 && n <= max, `must be in (0, ${max}]`)
     .optional();
+const nonNegativeInt = (max: number) =>
+  z
+    .string()
+    .regex(/^\d+$/, "must be a non-negative integer")
+    .transform((v) => Number.parseInt(v, 10))
+    .refine((n) => n >= 0 && n <= max, `must be in [0, ${max}]`)
+    .optional();
 const agentMemoryMb = positiveInt(4096); // 最多 4GB/容器
 const agentPidsLimit = positiveInt(4096);
 const agentCpus = z
@@ -912,11 +919,11 @@ export const commercialConfigSchema = z
     OC_FLOW_QUEUE_MAX: positiveInt(1_000),
     /** Longest wait in queue (seconds, default 600). */
     OC_FLOW_QUEUE_WAIT_SEC: positiveInt(3_600),
-    /** Per-user hourly/daily quotas for Flow image & video jobs. */
-    OC_FLOW_IMAGE_PER_HOUR: positiveInt(10_000),
-    OC_FLOW_IMAGE_PER_DAY: positiveInt(100_000),
-    OC_FLOW_VIDEO_PER_HOUR: positiveInt(10_000),
-    OC_FLOW_VIDEO_PER_DAY: positiveInt(100_000),
+    /** Per-user hourly/daily quotas for Flow image & video jobs (0 = unlimited). */
+    OC_FLOW_IMAGE_PER_HOUR: nonNegativeInt(10_000),
+    OC_FLOW_IMAGE_PER_DAY: nonNegativeInt(100_000),
+    OC_FLOW_VIDEO_PER_HOUR: nonNegativeInt(10_000),
+    OC_FLOW_VIDEO_PER_DAY: nonNegativeInt(100_000),
     /** Per-user inflight (queued+running) cap; default 10 with pool support, 5 standalone. */
     OC_FLOW_USER_INFLIGHT_MAX: positiveInt(100),
     /** Conversion ratio: platform credits per 1 Google Flow credit (default 10). */
@@ -933,8 +940,8 @@ export const commercialConfigSchema = z
         }
         return n
       }),
-    /** Max Google Flow credits allowed in a single video request (default 60 = 600 platform credits). */
-    OC_FLOW_MAX_VIDEO_FLOW_CREDITS: positiveInt(10_000),
+    /** Max Google Flow credits allowed in a single video request (default 0 = unlimited). */
+    OC_FLOW_MAX_VIDEO_FLOW_CREDITS: nonNegativeInt(10_000),
     /** Open rows another master process left behind are closed once this old (A/B slot grace). */
     OC_FLOW_ORPHAN_GRACE_SEC: positiveInt(86_400),
     OC_MUSE_PUBLIC_TLS_CERT: absolutePath("OC_MUSE_PUBLIC_TLS_CERT"),

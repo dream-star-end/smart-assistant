@@ -601,8 +601,9 @@ export function FinalPage(props: {
               <>
                 {(() => {
                   const spent = Number(view.project.spentCredits) || 0
-                  const budget = Number(view.project.budgetCredits) || 0
-                  const denom = Math.max(budget, spent, 1)
+                  const total =
+                    costs.reduce((sum, r) => sum + r.credits, 0) + Math.max(0, otherCost)
+                  const denom = Math.max(spent, total, 1)
                   return (
                     <div
                       className="st-cost-bar"
@@ -654,10 +655,7 @@ export function FinalPage(props: {
                   )}
                   <div className="st-row st-cost-total">
                     <dt>合计</dt>
-                    <dd className="tnum">
-                      {formatCredits(view.project.spentCredits)} /{' '}
-                      {formatCredits(view.project.budgetCredits)}
-                    </dd>
+                    <dd className="tnum">已用 {formatCredits(view.project.spentCredits)} 积分</dd>
                   </div>
                 </dl>
               </>

@@ -725,7 +725,9 @@ export class FlowBridgeHub {
       ...(job.spec.mode === 'svg' ? { embed_svg: job.spec.embedSvg ?? true } : {}),
       max_flow_credits:
         job.spec.kind === 'video'
-          ? Math.min(this.billing.pricing.maxVideoFlowCredits, Math.max(1, job.estimatedFlowCredits))
+          ? this.billing.pricing.maxVideoFlowCredits > 0
+            ? Math.min(this.billing.pricing.maxVideoFlowCredits, Math.max(1, job.estimatedFlowCredits))
+            : Math.max(1, job.estimatedFlowCredits)
           : 0,
       timeout_sec: job.spec.timeoutSec,
       source_refs: job.spec.sources.map((s, idx) => ({
@@ -1207,7 +1209,11 @@ export class FlowBridgeHub {
       model: spec.model,
       durationSec: spec.durationSec,
     })
-    if (spec.kind === 'video' && quote.estimatedFlowCredits > this.billing.pricing.maxVideoFlowCredits) {
+    if (
+      spec.kind === 'video' &&
+      this.billing.pricing.maxVideoFlowCredits > 0 &&
+      quote.estimatedFlowCredits > this.billing.pricing.maxVideoFlowCredits
+    ) {
       throw new FlowError(
         400,
         'FLOW_QUOTE_EXCEEDS_CAP',
@@ -1232,15 +1238,17 @@ export class FlowBridgeHub {
       throw new FlowError(429, 'FLOW_BUSY', 'Google Flow queue is full; retry shortly', true)
     }
 
-    // Per-user hourly/daily quota check.
-    const recent = await this.store.countRecent(userId, spec.kind)
+    // Per-user hourly/daily quota check (0 = unlimited).
     const hourCap = spec.kind === 'image' ? this.quotas.imagePerHour : this.quotas.videoPerHour
     const dayCap = spec.kind === 'image' ? this.quotas.imagePerDay : this.quotas.videoPerDay
-    if (recent.hour >= hourCap) {
-      throw new FlowError(429, 'FLOW_QUOTA_HOURLY', `hourly Flow ${spec.kind} quota reached (${hourCap})`, true)
-    }
-    if (recent.day >= dayCap) {
-      throw new FlowError(429, 'FLOW_QUOTA_DAILY', `daily Flow ${spec.kind} quota reached (${dayCap})`, false)
+    if (hourCap > 0 || dayCap > 0) {
+      const recent = await this.store.countRecent(userId, spec.kind)
+      if (hourCap > 0 && recent.hour >= hourCap) {
+        throw new FlowError(429, 'FLOW_QUOTA_HOURLY', `hourly Flow ${spec.kind} quota reached (${hourCap})`, true)
+      }
+      if (dayCap > 0 && recent.day >= dayCap) {
+        throw new FlowError(429, 'FLOW_QUOTA_DAILY', `daily Flow ${spec.kind} quota reached (${dayCap})`, false)
+      }
     }
 
     // Spendable balance check (this quote + open jobs). Nothing is held upfront.

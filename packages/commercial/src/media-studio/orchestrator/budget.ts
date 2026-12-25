@@ -6,8 +6,8 @@ import type { Pool, PoolClient } from 'pg'
 type Db = Pool | PoolClient
 
 /**
- * Adds `est` to the project's reservation only if spent + reserved + est still fits the budget.
- * false → do not dispatch (the caller pauses the project with a budget event).
+ * Atomically adds `est` to the project's reservation for any live project.
+ * Project credit caps are disabled; `spent_credits` / `reserved_credits` remain accurate counters.
  */
 export async function reserveBudget(db: Db, projectId: string, est: bigint): Promise<boolean> {
   if (est < 0n) throw new Error('negative reservation')
@@ -15,7 +15,6 @@ export async function reserveBudget(db: Db, projectId: string, est: bigint): Pro
     `UPDATE studio_projects
         SET reserved_credits = reserved_credits + $2, updated_at = NOW()
       WHERE id = $1 AND deleted_at IS NULL
-        AND spent_credits + reserved_credits + $2 <= budget_credits
       RETURNING id`,
     [projectId, est.toString()],
   )
@@ -61,12 +60,7 @@ export async function bookTaskCharge(
   return row ? { delta: BigInt(row.delta), released: BigInt(row.released) } : null
 }
 
-/** Over budget once late charges are counted (the caller pauses the project). */
-export async function overBudget(db: Db, projectId: string): Promise<boolean> {
-  const r = await db.query<{ over: boolean }>(
-    `SELECT spent_credits + reserved_credits > budget_credits AS over
-       FROM studio_projects WHERE id = $1`,
-    [projectId],
-  )
-  return r.rows[0]?.over === true
+/** Project credit caps are disabled; never pause a project for exceeding budget_credits. */
+export async function overBudget(_db: Db, _projectId: string): Promise<boolean> {
+  return false
 }

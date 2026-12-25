@@ -189,7 +189,8 @@ describe('FinalPage (OCV5-593 FE-3)', () => {
     )
     expect(screen.getByText('质量评估全部通过')).toBeInTheDocument()
     expect(screen.getByText('-16.1 LUFS')).toBeInTheDocument()
-    expect(screen.getByText('742 / 2,000')).toBeInTheDocument()
+    expect(screen.getByText('已用 742 积分')).toBeInTheDocument()
+    expect(screen.queryByText('742 / 2,000')).not.toBeInTheDocument()
   })
 })
 

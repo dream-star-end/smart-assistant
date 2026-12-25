@@ -321,11 +321,10 @@ describe('StudioFlowComposer', () => {
     expect(props.onSubmitted).toHaveBeenCalledWith('asset-1')
   })
 
-  test('enforces Omni 3-15s per-second, Veo Lite 4-8s quote ceiling, and project available budget cap', async () => {
+  test('enforces Omni 3-15s per-second, Veo Lite 4-8s quote ceiling, and allows submission even when estimate exceeds legacy budgetCredits', async () => {
     const gen = stubGenerateFlow()
-    // Available = 300 - 80 - 20 = 200 credits
     const props = makeFixture({
-      projectPatch: { budgetCredits: '300', spentCredits: '80', reservedCredits: '20' },
+      projectPatch: { budgetCredits: '100', spentCredits: '80', reservedCredits: '20' },
     })
     render(<StudioFlowComposer {...props} />)
 
@@ -335,7 +334,7 @@ describe('StudioFlowComposer', () => {
     const slider = screen.getByRole('slider', { name: '视频时长（秒）' })
     expect(slider).toHaveAttribute('min', '3')
     expect(slider).toHaveAttribute('max', '15')
-    expect(slider).toHaveValue('5') // 5 * 30 = 150 <= 200
+    expect(slider).toHaveValue('5')
     expect(submitBtn()).toBeEnabled()
 
     for (const value of ['3', '15']) {
@@ -343,20 +342,34 @@ describe('StudioFlowComposer', () => {
       expect(screen.getAllByText(value + ' 秒')).toHaveLength(1)
     }
 
-    // Raise Omni to 8s -> 240 > 200 -> blocked
+    // Raise Omni to 8s -> 240 > legacy budgetCredits (100) -> remains enabled without budget alert
     fireEvent.change(slider, { target: { value: '8' } })
-    expect(screen.getByRole('alert')).toHaveTextContent(/240 积分.*超出项目可用预算 200 积分/)
-    expect(submitBtn()).toBeDisabled()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.queryByText(/可用预算|超出项目可用预算|无法校验项目预算/)).toBeNull()
+    expect(screen.getByText('本次预估')).toBeVisible()
+    expect(screen.getByText('240 积分')).toBeVisible()
+    expect(screen.getByText('项目已用')).toBeVisible()
+    expect(screen.getByText('80 积分')).toBeVisible()
+    expect(submitBtn()).toBeEnabled()
 
-    // Switch to Veo Lite -> range 4-8s, clamped/default, quote ceiling 100 <= 200 -> allowed
+    fireEvent.click(submitBtn())
+    await waitFor(() => expect(gen).toHaveBeenCalledOnce())
+    expect(gen.mock.calls[0][2]).toMatchObject({
+      mode: 't2v',
+      model: 'omni-1.2-flash',
+      durationSec: 8,
+      maxCredits: 240,
+    })
+
+    // Switch to Veo Lite -> range 4-8s, clamped/default, quote ceiling 100 -> allowed
     fireEvent.click(screen.getByRole('button', { name: /Veo 3\.1 Lite/ }))
     expect(slider).toHaveAttribute('min', '4')
     expect(slider).toHaveAttribute('max', '8')
     expect(submitBtn()).toBeEnabled()
 
     fireEvent.click(submitBtn())
-    await waitFor(() => expect(gen).toHaveBeenCalledOnce())
-    expect(gen.mock.calls[0][2]).toMatchObject({
+    await waitFor(() => expect(gen).toHaveBeenCalledTimes(2))
+    expect(gen.mock.calls[1][2]).toMatchObject({
       mode: 't2v',
       model: 'veo-lite',
       durationSec: 8,
@@ -370,6 +383,17 @@ describe('StudioFlowComposer', () => {
     fireEvent.click(modeBtn('文生视频'))
     fireEvent.click(screen.getByRole('button', { name: /Veo 3\.1 Lite/ }))
     expect(screen.getByRole('slider', { name: '视频时长（秒）' })).toHaveValue('6')
+
+    // Unpriced model does not warn about missing budget validation or block submit
+    cleanup()
+    const unpricedProviders = makeProviders()
+    unpricedProviders.kinds[0]!.providers[0]!.models = [
+      { id: 'nano3', label: 'Nano Banana 3 (Flow)', ops: ['image.generate'], isDefault: true },
+    ]
+    render(<StudioFlowComposer {...makeFixture({ providers: unpricedProviders })} />)
+    expect(screen.queryByText(/无法校验项目预算/)).toBeNull()
+    fireEvent.change(promptBox(), { target: { value: '无单价模型直出测试' } })
+    expect(submitBtn()).toBeEnabled()
   })
 
   test('validates prompt 1-4000 chars and guards IME Ctrl+Enter', () => {

@@ -163,7 +163,7 @@ export function sentState(a: StudioAnnotation): SentState {
 }
 
 const FAIL_TEXT: Record<string, string> = {
-  budget: '预算不够执行这条批注，调高预算后可以再试。',
+  budget: '积分不足，无法执行这条批注，请补充积分后再试。',
   no_provider: '现在没有可用的服务执行这条批注，稍后可以再试。',
   target_gone: '批注指向的内容已经不在了。',
   needs_user: '按批注重做的版本需要你看一下。',

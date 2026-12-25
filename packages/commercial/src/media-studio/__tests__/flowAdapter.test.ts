@@ -685,7 +685,7 @@ it('validates all five Flow modes, exact CLI durations and source bounds before 
   }
 })
 
-it('pins model, ordered frames, tenant, budget and request identity on the real dispatch path', async () => {
+it('pins model, ordered frames, tenant, reservation accounting and request identity without budget_credits blocking', async () => {
   const { hub, online } = bridge()
   await online()
   const project = randomUUID()
@@ -693,16 +693,27 @@ it('pins model, ordered frames, tenant, budget and request identity on the real 
   const queued: unknown[][] = []
   const [a, b] = direct.sources
   let saved: { id: string; flow: unknown } | undefined
+  let pendingSaved: { id: string; flow: unknown } | undefined
   let missing = true
-  let funded = false
+  // Project budget_credits (10) is well below the 150-credit estimate; dispatch must still proceed.
+  const projectLedger = { budgetCredits: 10n, spentCredits: 50n, reservedCredits: 0n }
   const pool = {
     connect: async () => ({
       release() {},
       async query(sql: string, args: unknown[] = []) {
         clientQueries.push(sql)
+        if (sql === 'ROLLBACK') {
+          pendingSaved = undefined
+          return { rowCount: 0, rows: [] }
+        }
+        if (sql === 'COMMIT') {
+          if (pendingSaved) saved = pendingSaved
+          pendingSaved = undefined
+          return { rowCount: 0, rows: [] }
+        }
         if (sql.includes('FROM studio_projects')) {
           assert.deepEqual(args, [project, user.id])
-          return { rows: [{ status: 'running' }] }
+          return { rows: [{ status: 'running', budget_credits: '10', spent_credits: '50' }] }
         }
         if (sql.includes('AS same')) {
           assert.deepEqual(args.slice(0, 3), [project, user.id, direct.requestId])
@@ -727,11 +738,20 @@ it('pins model, ordered frames, tenant, budget and request identity on the real 
                 ],
           }
         }
-        if (sql.includes('INSERT INTO studio_assets') && funded)
-          saved = { id: String(args[0]), flow: JSON.parse(String(args[4])).flow }
+        if (sql.includes('INSERT INTO studio_assets'))
+          pendingSaved = { id: String(args[0]), flow: JSON.parse(String(args[4])).flow }
         if (sql.includes('SET reserved_credits')) {
           assert.deepEqual(args, [project, '150'])
-          return { rowCount: funded ? 1 : 0 }
+          assert.ok(!sql.includes('budget_credits'))
+          const est = BigInt(String(args[1]))
+          if (
+            sql.includes('budget_credits') &&
+            projectLedger.spentCredits + projectLedger.reservedCredits + est > projectLedger.budgetCredits
+          ) {
+            return { rowCount: 0 }
+          }
+          projectLedger.reservedCredits += est
+          return { rowCount: 1, rows: [{ id: project }] }
         }
         if (sql.includes('INSERT INTO studio_tasks')) queued.push(args)
         return { rows: [{ next: 1 }], rowCount: 1 }
@@ -743,12 +763,11 @@ it('pins model, ordered frames, tenant, budget and request identity on the real 
   await assert.rejects(send(), { code: 'STUDIO_FLOW_GONE' })
   missing = false
   await assert.rejects(send({ maxCredits: 149 }), { code: 'STUDIO_FLOW_PRICE_CHANGED' })
-  await assert.rejects(send(), { code: 'STUDIO_BUDGET_EXCEEDED' })
-  assert.equal(clientQueries.filter((q) => q === 'ROLLBACK').length, 3)
+  assert.equal(clientQueries.filter((q) => q === 'ROLLBACK').length, 2)
   assert.equal(queued.length, 0)
-  funded = true
   const result = await send()
   assert.equal(result.assetId, saved?.id)
+  assert.equal(projectLedger.reservedCredits, 150n)
   assert.deepEqual(await send(), result)
   await assert.rejects(send({ prompt: 'different' }), { code: 'STUDIO_FLOW_CONFLICT' })
   assert.equal(queued.length, 1)

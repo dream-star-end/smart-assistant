@@ -1008,23 +1008,24 @@ test('Google audio: ordinary user, encrypted pool, idempotent queue, leased gene
     'succeeded',
   )
   await query(
-    "INSERT INTO rate_limit_events(scope,key,blocked) SELECT 'studio.google-audio',$1,false FROM generate_series(1,7)",
+    "INSERT INTO rate_limit_events(scope,key,blocked) SELECT 'studio.google-audio',$1,false FROM generate_series(1,60)",
     [uid],
   )
-  await assert.rejects(submit({...req,requestId:randomUUID(),job:{...job,prompt:'雨。'.repeat(260)}}),{code:'STUDIO_AUDIO_QUOTA'})
+  // OCV5-1601: 24h sharedAudio count limits (10/60) are removed; multi-part & concurrent submits succeed
+  // while still recording rate_limit_events and respecting concurrent queue limits.
+  await submit({ ...req, requestId: randomUUID(), job: { ...job, prompt: '雨。'.repeat(260) } })
   const last = await Promise.allSettled([
     submit({ ...req, requestId: randomUUID() }),
     submit({ ...req, requestId: randomUUID() }),
   ])
-  assert.equal(last.filter((r) => r.status === 'fulfilled').length, 1)
-  await assert.rejects(submit({ ...req, requestId: randomUUID() }), { code: 'STUDIO_AUDIO_QUOTA' })
+  assert.equal(last.filter((r) => r.status === 'fulfilled').length, 2)
   assert.equal(
     (
       await query("SELECT id FROM rate_limit_events WHERE scope='studio.google-audio' AND key=$1", [
         uid,
       ])
     ).rowCount,
-    10,
+    66,
   )
   await keys.setApiKeyAdminStatus(speechId, 'disabled')
   assert.equal(studioAudioPool.state('gemini'), 'paused')

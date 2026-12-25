@@ -488,7 +488,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
     assert.match(dockerfile, /pytest==9\.2\.0/)
   })
 
-  it('locks OCV5-1597 media-studio SKILL.md progressive navigation, size budget, and 4 reference handbooks', () => {
+  it('locks OCV5-1597/OCV5-1601 media-studio SKILL.md progressive navigation, size budget, quality-first no-credit-limit guidance, and 4 reference handbooks', () => {
     assert.ok(
       (V3_CCB_BASELINE_SKILL_NAMES as readonly string[]).includes('media-studio'),
       'V3_CCB_BASELINE_SKILL_NAMES must include media-studio',
@@ -503,6 +503,16 @@ describe('ccb-baseline skills ↔ manifest', () => {
     assert.match(skillMd, /\npriority:\s*5\b/)
     assert.match(skillMd, /skill_view\("media-studio", subfile="references\/<file>"\)/)
     assert.doesNotMatch(skillMd, /\/internal\/v3\//)
+
+    const abolishedLimitRe =
+      /高耗前先估|先估积分|先估预算|600\s*积分|封顶\s*600|共享池\s*(?:10|24h|限流|限次|配额)|24h\s*[≤<]?\s*10|单用户\s*(?:24h\s*)?[≤<]?\s*10|全局\s*(?:24h\s*)?[≤<]?\s*60|预算敏感|省积分|控成本|超预算|积分单价|积分定价|积分估算|0\s*积分/
+    assert.doesNotMatch(
+      skillMd,
+      abolishedLimitRe,
+      'media-studio/SKILL.md must not contain abolished credit/budget/quota limits',
+    )
+    assert.match(skillMd, /不设项目积分预算与次数配额限制/)
+    assert.match(skillMd, /效果最优/)
 
     const refFiles = [
       'models-image.md',
@@ -520,6 +530,11 @@ describe('ccb-baseline skills ↔ manifest', () => {
       const refBody = readFileSync(refPath, 'utf8')
       assert.ok(refBody.trim().length > 500, `references/${refName} must be substantive`)
       assert.doesNotMatch(refBody, /\/internal\/v3\//)
+      assert.doesNotMatch(
+        refBody,
+        abolishedLimitRe,
+        `references/${refName} must not contain abolished credit/budget/quota limits`,
+      )
       const refScan = scanSkillArtifact({
         name: 'media-studio',
         description: `media-studio reference ${refName}`,
@@ -545,6 +560,7 @@ describe('ccb-baseline skills ↔ manifest', () => {
       'omni-1.2-flash',
       'veo-lite',
       'muse-video',
+      'speech-2.8-hd',
       'speech-2.8-turbo',
       'soundVoice',
       'compare_select',

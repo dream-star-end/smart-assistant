@@ -329,7 +329,7 @@ export function studioErrorText(err: unknown): string {
       case 'STUDIO_NOT_DRAFT':
         return '项目已开拍，需求和画幅不能再改'
       case 'STUDIO_BUDGET_BELOW_SPENT':
-        return '预算不能低于已花费的积分'
+        return '已用积分已变更，请刷新后重试'
       case 'STUDIO_BAD_TRANSITION':
         return '项目当前的状态不能这样操作'
       case 'STUDIO_PROJECT_LIMIT':
@@ -339,7 +339,7 @@ export function studioErrorText(err: unknown): string {
       case 'STUDIO_UPLOAD_TOO_LARGE':
         return '文件不能超过 25 MB'
       case 'STUDIO_BUDGET_TOO_LOW':
-        return '项目预算不够了：新建一个音色需要 990 积分，先调高预算'
+        return '积分不足：新建一个音色需要 990 积分'
       case 'STUDIO_VOICE_UNAVAILABLE':
         return '配音服务未配置'
       case 'STUDIO_VOICE_NOT_READY':
@@ -398,7 +398,7 @@ export function studioErrorText(err: unknown): string {
       case 'DIRECTOR_UNPRICED':
         return '导演模型暂时没法估价，请稍后再试'
       case 'STUDIO_BUDGET_EXCEEDED':
-        return '项目预算不足，请先调高预算再发送指令'
+        return '积分不足，请补充积分后再试'
       case 'ERR_INSUFFICIENT_CREDITS':
         return '积分不足'
       default:

@@ -14,7 +14,7 @@ import { musicInfo, soundtrack } from '../../lib/studio/music'
 import type { ProvidersView } from '../../lib/studio/types'
 import { creativeTake, isCreative, tools } from '../../lib/studio/creative'
 
-import { budgetPercent, formatCredits, formatDuration } from '../../lib/studio/format'
+import { formatCredits, formatDuration } from '../../lib/studio/format'
 import { type ShotCardModel, clipSeconds, shotLabel, takesOf } from '../../lib/studio/model'
 import type { StudioProjectView, StudioTake } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
@@ -297,16 +297,16 @@ function Composer({
   const refs = props.references ?? []
   const hasRefs = !!(ids.length || refs.length || props.missingReference)
   const available = cards.filter((c) => !ids.includes(c.shot.id))
-  const pct = budgetPercent(project.spentCredits, project.reservedCredits, project.budgetCredits)
   const disabled = closed || !!busy
   return (
     <footer className="sd-foot">
       <div className="sd-line sd-meta sd-budget">
-        <span>已用 {formatCredits(project.spentCredits)}</span>
-        <span className="sd-meter" title={`含预留 ${formatCredits(project.reservedCredits)} 积分`}>
-          <span style={{ width: `${pct}%` }} />
-        </span>
-        <span>预算 {formatCredits(project.budgetCredits)}</span>
+        <span>已用 {formatCredits(project.spentCredits)} 积分</span>
+        {Number(project.reservedCredits) > 0 && (
+          <span>预留 {formatCredits(project.reservedCredits)} 积分</span>
+        )}
+        <span style={{ flex: 1 }} />
+        <span>按实际生成结算</span>
       </div>
       {receipt && (
         <div role="alert" className="sd-error">
@@ -334,7 +334,7 @@ function Composer({
         </div>
       )}
       {ids.length > 1 && !closed && (
-        <p className="sd-meta">发送给 {ids.length} 个镜头，逐镜处理并计入项目预算。</p>
+        <p className="sd-meta">发送给 {ids.length} 个镜头，逐镜处理并按实际生成结算。</p>
       )}
       <div className="sd-box">
         {hasRefs && (
@@ -694,7 +694,7 @@ function DirectorPanel({
               })}
               {!props.briefOpen && project.status === 'draft' && props.onBrief && (
                 <button type="button" className="sd-clear sd-configure" onClick={props.onBrief}>
-                  设置影片需求与预算 <ChevronRight size={16} />
+                  设置影片需求与规格 <ChevronRight size={16} />
                 </button>
               )}
               {!props.briefOpen &&
@@ -703,9 +703,7 @@ function DirectorPanel({
                 (project.settings?.awaitingReason === 'approve_plan' ||
                   project.settings?.awaitingReason === 'budget') && (
                   <button type="button" className="st-btn st-btn-primary" onClick={props.onBrief}>
-                    {project.settings.awaitingReason === 'budget'
-                      ? '查看预估，调整预算'
-                      : '查看预估，确认方案'}
+                    查看预估，确认方案
                     <ChevronRight size={16} />
                   </button>
                 )}
@@ -723,7 +721,7 @@ function DirectorPanel({
                   </button>
                   {actions.pause.action === 'approve' && props.onBrief && (
                     <button type="button" className="sd-clear sd-configure" onClick={props.onBrief}>
-                      查看模型与预算 <ChevronRight size={16} />
+                      查看模型与项目设置 <ChevronRight size={16} />
                     </button>
                   )}
                   {actions.resumeError && (

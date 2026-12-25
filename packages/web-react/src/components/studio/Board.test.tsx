@@ -92,6 +92,8 @@ describe('BoardPage (OCV5-593 FE-2a)', () => {
     expect(screen.getByText('1 通过')).toBeInTheDocument()
     expect(screen.getAllByText('1 需要你').length).toBeGreaterThan(0)
     expect(screen.getByText('#2 自动重拍')).toBeInTheDocument()
+    expect(screen.getAllByText('已用 742 积分').length).toBeGreaterThan(0)
+    expect(screen.queryByText(/预算 2,000|742 \/ 2,000/)).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '去审阅' }))
     expect(onOpenShot).toHaveBeenCalledWith('s1')
     fireEvent.click(screen.getByRole('button', { name: '镜头 #1' }))

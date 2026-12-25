@@ -51,7 +51,7 @@ export const FLOW_TOKEN_RE = /^fbr_[A-Za-z0-9_-]{20,200}$/
 
 export const FLOW_DEFAULT_CREDIT_MULTIPLIER = 10
 export const FLOW_DEFAULT_IMAGE_PRICE_CREDITS = 10
-export const FLOW_DEFAULT_MAX_VIDEO_FLOW_CREDITS = 60
+export const FLOW_DEFAULT_MAX_VIDEO_FLOW_CREDITS = 0
 
 export const FLOW_LIMITS = {
   prompt_max_chars: 4_000,
@@ -148,7 +148,7 @@ export interface FlowPricingConfig {
   multiplier: number
   /** Fixed platform credits per image (default 10). */
   imagePriceCredits: number
-  /** Safety cap on Flow credits per single video request (default 60). */
+  /** Safety cap on Flow credits per single video request (0 = unlimited, default 0). */
   maxVideoFlowCredits: number
 }
 
@@ -156,7 +156,7 @@ export function resolveFlowPricingConfig(cfg?: Partial<FlowPricingConfig>): Flow
   return {
     multiplier: Math.max(1, Math.floor(cfg?.multiplier ?? FLOW_DEFAULT_CREDIT_MULTIPLIER)),
     imagePriceCredits: Math.max(0, Math.floor(cfg?.imagePriceCredits ?? FLOW_DEFAULT_IMAGE_PRICE_CREDITS)),
-    maxVideoFlowCredits: Math.max(1, Math.floor(cfg?.maxVideoFlowCredits ?? FLOW_DEFAULT_MAX_VIDEO_FLOW_CREDITS)),
+    maxVideoFlowCredits: Math.max(0, Math.floor(cfg?.maxVideoFlowCredits ?? FLOW_DEFAULT_MAX_VIDEO_FLOW_CREDITS)),
   }
 }
 

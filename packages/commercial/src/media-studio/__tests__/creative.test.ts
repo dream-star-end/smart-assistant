@@ -663,3 +663,30 @@ test('OCV5-1546: pooled Flow upscale works for owner and non-owner via personalR
     { message: 'CREATIVE_DISABLED' },
   )
 })
+
+test('OCV5-1601: reserveAudio removes 24h 10/60 quota caps while preserving count validation, concurrency guard and event logging', async () => {
+  const { reserveAudio } = await import('../orchestrator/googleAudio.js')
+  let state = { mine: 120, total: 500, pending: 0 }
+  const inserted: Array<{ uid: string; count: number }> = []
+  const client = {
+    query: async (sql: string, params: unknown[] = []) => {
+      if (sql.includes('pg_advisory_xact_lock')) return { rows: [], rowCount: 0 }
+      if (sql.includes('FROM rate_limit_events')) return { rows: [{ ...state }], rowCount: 1 }
+      if (sql.startsWith('INSERT INTO rate_limit_events')) {
+        inserted.push({ uid: String(params[0]), count: Number(params[1]) })
+        return { rows: [], rowCount: Number(params[1]) }
+      }
+      throw new Error(`unexpected sql: ${sql}`)
+    },
+  } as unknown as Parameters<typeof reserveAudio>[0]
+
+  await assert.rejects(reserveAudio(client, '42', 0), { status: 400, code: 'BAD_REQUEST' })
+  await assert.rejects(reserveAudio(client, '42', -2), { status: 400, code: 'BAD_REQUEST' })
+
+  await reserveAudio(client, '42', 3)
+  assert.deepEqual(inserted, [{ uid: '42', count: 3 }])
+
+  state = { mine: 120, total: 500, pending: 6 }
+  await assert.rejects(reserveAudio(client, '42', 1), { status: 429, code: 'STUDIO_AUDIO_BUSY' })
+  assert.equal(inserted.length, 1)
+})

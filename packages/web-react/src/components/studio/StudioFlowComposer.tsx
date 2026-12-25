@@ -22,7 +22,6 @@ import {
   ModeSelector,
   ModelSelector,
   ShotBindingField,
-  availableProjectCredits,
   clampInt,
   cloneSources,
   coerceAspect,
@@ -288,10 +287,6 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
 
   const boundShotInvalid = Boolean(boundShotId && !view.shots.some((s) => s.id === boundShotId))
 
-  const rawAvailable = availableProjectCredits(project)
-  const displayAvailable = rawAvailable > 0n ? rawAvailable : 0n
-  const overBudget = maxCredits !== null && BigInt(maxCredits) > rawAvailable
-
   const projectBlock = projectBlockReason(project)
   const browserOfflineBlock = online ? null : '当前网络已离线，请恢复网络后再试。'
   const providerBlock = providerBlockMessage(activeProvider, kind)
@@ -302,7 +297,6 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
 
   const modelUnavailableForMode =
     !providerBlock && activeProvider?.state === 'ready' && !selectedModel
-  const pricingMissing = Boolean(selectedModel && maxCredits === null)
 
   const currentKey = useMemo(
     () =>
@@ -336,8 +330,6 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
     !submitting &&
     !sourcesBusy &&
     Boolean(selectedModel) &&
-    maxCredits !== null &&
-    !overBudget &&
     (promptOptional || promptTrimmed.length >= 1) &&
     !promptTooLong &&
     !sourcesTooFew &&
@@ -400,7 +392,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
   }
 
   async function submit(forceNewRequest = false) {
-    if (inflightRef.current || sourcesBusy || !canSubmit || !selectedModel || maxCredits === null) {
+    if (inflightRef.current || sourcesBusy || !canSubmit || !selectedModel) {
       return
     }
     if (auth.snapshot().epoch !== epoch) return
@@ -430,7 +422,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
           sources: cloneSources(effectiveSources),
           ...(boundShotId ? { targetShotId: boundShotId } : {}),
           requestId: newRequestId(),
-          maxCredits,
+          maxCredits: maxCredits ?? 0,
         }
 
     setSubmitting(true)
@@ -642,7 +634,7 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         </div>
       )}
 
-      <details className="sf-settings" open={!props.contextual || modelUnavailableForMode || pricingMissing}>
+      <details className="sf-settings" open={!props.contextual || modelUnavailableForMode}>
         <summary>
           模型与比例 · {providerBlock ? 'Flow 暂不可用' : selectedModel?.label || selectedModel?.id || '未选择'} · {aspect}
         </summary>
@@ -657,11 +649,6 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
         {modelUnavailableForMode && (
           <output className="sfc-inline-warn">
             <span>{modelId ? '原模型已不可用或不支持此模式，请重新选择模型。' : '当前可用的 Flow 模型不支持此模式，请切换生成方式。'}</span>
-          </output>
-        )}
-        {pricingMissing && (
-          <output className="sfc-inline-warn">
-            <span>所选模型暂未提供单价，无法校验项目预算。</span>
           </output>
         )}
 
@@ -704,25 +691,19 @@ function FlowComposerInner(props: StudioFlowComposerProps & { epoch: number }) {
 
       <footer className="sfc-footer">
         <div className="sfc-budget-bar tnum">
-          <span className="sfc-budget-item" data-over={overBudget || undefined}>
-            <Coins size={14} aria-hidden="true" />
-            <span>本次上限</span>
-            <strong>{maxCredits !== null ? `${formatCredits(maxCredits)} 积分` : '—'}</strong>
-          </span>
-          <span className="sfc-budget-item" data-over={overBudget || undefined}>
-            <span>可用预算</span>
-            <strong>{formatCredits(displayAvailable)} 积分</strong>
+          {maxCredits !== null && (
+            <span className="sfc-budget-item">
+              <Coins size={14} aria-hidden="true" />
+              <span>本次预估</span>
+              <strong>{formatCredits(maxCredits)} 积分</strong>
+            </span>
+          )}
+          <span className="sfc-budget-item">
+            {maxCredits === null && <Coins size={14} aria-hidden="true" />}
+            <span>项目已用</span>
+            <strong>{formatCredits(project.spentCredits)} 积分</strong>
           </span>
         </div>
-
-        {overBudget && maxCredits !== null && (
-          <div className="sfc-inline-warn" role="alert">
-            <span>
-              本次预计上限 {formatCredits(maxCredits)} 积分，超出项目可用预算{' '}
-              {formatCredits(displayAvailable)} 积分，请缩短时长、更换模型或调高预算。
-            </span>
-          </div>
-        )}
 
         {error && (
           <div className="sfc-error-box" role="alert">
