@@ -12,6 +12,8 @@ import subprocess
 import sys
 import wave
 
+# Resolve the bundle once, including when invoked through the 'current' symlink.
+SELF_ROOT = Path(__file__).resolve().parent.parent
 HOME = Path("/home/agent/.openclaude")
 HOST = "/home/agent/.local/bin/host"
 LIVE = "/opt/openclaude/openclaude-v5-selfhost-live/scripts/host/oc-sound.mjs"
@@ -34,7 +36,7 @@ def check_owner(manifest, uid, session):
 
 
 def host_call(job):
-    result = subprocess.run([HOST, COMMAND], input=json.dumps(job, ensure_ascii=False).encode(),
+    result = subprocess.run([HOST, COMMAND], cwd=SELF_ROOT, input=json.dumps(job, ensure_ascii=False).encode(),
                             stderr=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=420)
     if result.returncode == 75:
         raise SoundError("BUSY")
@@ -103,10 +105,10 @@ def generate(job, session, take, root=HOME, invoke=host_call):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Official Sound for personal dogfood (owner only)")
-    commands = parser.add_subparsers(dest="op", required=True)
-    commands.add_parser("status", help="Check the official plugin without generating audio")
-    sfx = commands.add_parser("sfx", help="One sound effect; no music, speech or cloning")
+    parser = argparse.ArgumentParser(prog="oc-sound", description="Official Sound for personal dogfood (owner only)")
+    subparsers = parser.add_subparsers(dest="op", required=True)
+    subparsers.add_parser("status", help="Check the official plugin without generating audio")
+    sfx = subparsers.add_parser("sfx", help="One sound effect; no music, speech or cloning")
     sfx.add_argument("description", help="Sound cue only; never include sensitive context")
     sfx.add_argument("--seconds", type=int, choices=range(1, 11), default=2)
     sfx.add_argument("--take", type=int, choices=range(1, 10), default=1,

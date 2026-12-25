@@ -36,6 +36,7 @@ class ClientTest(unittest.TestCase):
         client.host_call(JOB)
         args, kwargs = invoke.call_args
         self.assertEqual(args[0], [client.HOST, client.COMMAND])
+        self.assertEqual(kwargs["cwd"], SOURCE.resolve().parent.parent)
         self.assertNotIn(JOB["description"], client.COMMAND)
         self.assertEqual(json.loads(kwargs["input"]), JOB)
         self.assertFalse(kwargs.get("shell"))
