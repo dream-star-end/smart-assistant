@@ -20,7 +20,7 @@ import { useBlobUrl } from "../../hooks/useBlobUrl";
 import { useSignedSrc } from "../../hooks/useSignedMedia";
 import { needsSignedSrc } from "../../lib/chat/media";
 import { studioErrorText } from "../../lib/studio/api";
-import { workflowResultUncertain } from "../../lib/studio/format";
+import { workflowNodePercent, workflowResultUncertain } from "../../lib/studio/format";
 import { isActiveNode, needsRun, legacyStoryboardCopies } from "../../lib/studio/workflowProposal";
 import { finalFilms } from "../../lib/studio/final";
 import { takeMediaKind } from "../../lib/studio/model";
@@ -331,19 +331,19 @@ export function StudioProjectCardBlock({
     return copies.size ? nodes.filter(n => !copies.has(n.id)) : nodes;
   }, [liveView]);
   const doneNodes = nodes.filter(n => n.status === "succeeded" && !n.stale).length;
-  const runningNodes = nodes.filter(isActiveNode);
+  const activeNode = nodes.find(n => n.status === "running") ?? nodes.find(isActiveNode);
   const dirtyNodes = nodes.filter(needsRun);
   const overallPct =
     nodes.length > 0
-      ? Math.round(
-          nodes.reduce((sum, n) => sum + (n.status === "succeeded" ? 100 : Math.max(0, Math.min(100, n.progress))), 0) /
-            nodes.length,
-        )
+      ? Math.round(nodes.reduce((sum, n) => sum + workflowNodePercent(n), 0) / nodes.length)
       : 0;
 
   const rawStatus = (liveProject?.status ?? spec.status ?? (outputs.length > 0 ? "done" : "draft")).toLowerCase();
   const statusInfo = PROJECT_STATUS_META[rawStatus] ?? { label: spec.status ?? "进行中", tone: "idle" as SemanticTone };
-  const isRunning = ACTIVE_STATUSES.has(rawStatus as StudioStatus) || runningNodes.length > 0;
+  const statusLabel = activeNode && (rawStatus === "draft" || rawStatus === "running")
+    ? activeNode.status === "queued" ? "排队中" : "运行中"
+    : statusInfo.label;
+  const isRunning = ACTIVE_STATUSES.has(rawStatus as StudioStatus) || !!activeNode;
 
   const title = spec.title ?? (liveProject?.title || "媒体工坊作品");
   const aspect = liveProject?.aspect ?? spec.aspect;
@@ -425,7 +425,7 @@ export function StudioProjectCardBlock({
           variant="pill"
           tone={isRunning ? "running" : statusInfo.tone}
           mark={isRunning ? "ring" : "dot"}
-          label={statusInfo.label}
+          label={statusLabel}
         />
       }
     >
@@ -446,8 +446,8 @@ export function StudioProjectCardBlock({
           <div className="p-2.5 rounded-xl border border-border bg-hover flex flex-col gap-1.5">
             <div className="flex items-center justify-between gap-2 text-meta">
               <span className="text-muted truncate">
-                {runningNodes[0]
-                  ? `正在处理：${runningNodes[0].label}${runningNodes[0].progressLabel ? ` · ${runningNodes[0].progressLabel}` : ""}`
+                {activeNode
+                  ? `${activeNode.status === "queued" ? "等待执行" : "正在处理"}：${activeNode.label}${activeNode.progressLabel ? ` · ${activeNode.progressLabel}` : ""}`
                   : "媒体工坊正在制作中，完成后自动展示成品"}
               </span>
               {nodes.length > 0 && (

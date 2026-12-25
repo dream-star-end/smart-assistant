@@ -57,14 +57,6 @@ function pending(status: FlowJobStatus) {
   return status === 'queued' || status === 'dispatched' || status === 'running'
 }
 
-const RETRYABLE_FLOW_ERRORS = new Set([
-  'FLOW_POOL_BUSY',
-  'FLOW_POOL_PREFLIGHT',
-  'FLOW_POOL_UNAVAILABLE',
-  'FLOW_TIMEOUT',
-  'FLOW_STUDIO_BROWSER_BUSY',
-])
-
 function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
   return {
     adapter: `flow-${kind}`,
@@ -163,18 +155,27 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
               })
               ctx.signal.throwIfAborted()
               await hub.submit(uid, null, spec, { jobId })
+              if (ctx.onQueueChange) view = await hub.view(uid, jobId, 0)
             } catch (err) {
+              if (err instanceof FlowError && err.status === 429 && err.code === 'FLOW_BUSY')
+                throw new MediaProviderError('FLOW_QUEUE_FULL', true, '等待 Flow 接单名额')
               if (err instanceof FlowError)
                 throw new MediaProviderError(
                   err.code,
-                  err.retryable || RETRYABLE_FLOW_ERRORS.has(err.code),
+                  err.retryable || err.code === 'FLOW_POOL_UNAVAILABLE',
                   err.message,
                 )
               throw err
             }
           }
+          let waiting = false
           while (!view || pending(view.status)) {
             ctx.signal.throwIfAborted()
+            if (view && waiting !== (view.status === 'queued')) {
+              waiting = !waiting
+              // A failed UI push must never abandon an already accepted job.
+              await ctx.onQueueChange?.(waiting).catch(() => {})
+            }
             const start = Date.now()
             view = await hub.view(uid, jobId, 5000)
             if (!view) throw new MediaProviderError('FLOW_JOB_LOST', false, 'Flow job not found')
@@ -186,11 +187,9 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
           }
           if (view.status !== 'succeeded') {
             const code = view.error_code ?? 'FLOW_FAILED'
-            throw new MediaProviderError(
-              code,
-              RETRYABLE_FLOW_ERRORS.has(code),
-              `Flow job ${view.status}`,
-            )
+            // A terminal job is immutable under this execution id. Re-polling
+            // it cannot resubmit, and changing the id risks a second charge.
+            throw new MediaProviderError(code, false, `Flow job ${view.status}`)
           }
           const debit = view.debited_credits ?? view.cost_credits
           if (debit === null)

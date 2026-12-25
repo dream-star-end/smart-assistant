@@ -46,6 +46,7 @@ import {
   beginImageUpstreamAttempt,
   finishImageUpstreamAttempt,
   getCompletedImageUsage,
+  isImageConcurrencyLimit,
   markImageUsage,
   reserveImageUsage,
   settleImageCharge,
@@ -94,6 +95,7 @@ export type Image2RunErrorCode =
   | 'INVALID_IMAGE_REQUEST'
   | 'ERR_INSUFFICIENT_CREDITS'
   | 'IMAGE_DAILY_LIMIT'
+  | 'IMAGE_CONCURRENCY_LIMIT'
   | 'IMAGE_REQUEST_IN_PROGRESS'
   | 'IMAGE_BILLING_FAILED'
   | 'NO_CODEX_ACCOUNT'
@@ -341,9 +343,11 @@ export function makeImage2Runner(
       if ((err as { code?: string }).code === '23505') {
         const raced = await replay()
         if (raced) return raced
+        if (isImageConcurrencyLimit(err))
+          throw new Image2RunError('IMAGE_CONCURRENCY_LIMIT', '生图并发已满，请等待当前任务完成。', true)
         throw new Image2RunError(
           'IMAGE_REQUEST_IN_PROGRESS',
-          'another Image 2 request is already running',
+          '该生图请求仍在处理中。',
           true,
         )
       }

@@ -906,7 +906,7 @@ export const commercialConfigSchema = z
         "OC_FLOW_POOL_UID must be a positive decimal uid",
       )
       .transform((value) => (value === undefined ? undefined : Number(value))),
-    /** Site-wide concurrent Flow jobs across connected bridge workers (default 1, max 32). */
+    /** Site-wide concurrent Flow jobs (default 4 with pool support, 1 standalone; max 32). */
     OC_FLOW_CONCURRENCY: positiveInt(32),
     /** Site-wide queued Flow jobs cap (default 20, max 1000). */
     OC_FLOW_QUEUE_MAX: positiveInt(1_000),
@@ -917,7 +917,7 @@ export const commercialConfigSchema = z
     OC_FLOW_IMAGE_PER_DAY: positiveInt(100_000),
     OC_FLOW_VIDEO_PER_HOUR: positiveInt(10_000),
     OC_FLOW_VIDEO_PER_DAY: positiveInt(100_000),
-    /** Per-user inflight (queued+running) cap. */
+    /** Per-user inflight (queued+running) cap; default 10 with pool support, 5 standalone. */
     OC_FLOW_USER_INFLIGHT_MAX: positiveInt(100),
     /** Conversion ratio: platform credits per 1 Google Flow credit (default 10). */
     OC_FLOW_CREDIT_MULTIPLIER: positiveInt(10_000),

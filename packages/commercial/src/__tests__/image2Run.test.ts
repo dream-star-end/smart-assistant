@@ -240,6 +240,14 @@ describe('runImage2ForUser (OCV5-591 A0)', () => {
     await assert.rejects(raced.run({ userId: 247n, requestKey: 'studio:t7', prompt: 'x' }), {
       code: 'IMAGE_REQUEST_IN_PROGRESS',
     })
+    const full = harness({ reserveError: Object.assign(new Error('busy'), {
+      code: '23505', constraint: 'image_usage_inflight_capacity',
+    }) })
+    await assert.rejects(full.run({ userId: 247n, requestKey: 'studio:overflow', prompt: 'x' }), {
+      code: 'IMAGE_CONCURRENCY_LIMIT', retryable: true,
+    })
+    assert.deepEqual(names(full.calls), ['reserve'])
+    assert.equal(full.fetches.length, 0)
   })
 
   it('skips the redis hold on paid recovery', async () => {

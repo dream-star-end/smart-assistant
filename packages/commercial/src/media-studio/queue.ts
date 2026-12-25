@@ -15,8 +15,11 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { tx } from '../db/queries.js'
 
 export const STUDIO_LEASE_SECONDS = 90
+/** Each user has separate image and video lanes across ALL of their projects. */
+export const STUDIO_VISUAL_PER_KIND = 3
 // One hour, the same horizon as the Muse queue wait. The VM bridge is absent for
 // well under that between its scheduled restarts; 180s failed tasks as PROVIDER_OFFLINE.
 export const STUDIO_AFFINITY_GRACE_SECONDS = 3_600
@@ -101,37 +104,61 @@ export async function claimStudioTasks(
 ): Promise<StudioTask[]> {
   const limit = Math.max(1, Math.min(16, Math.trunc(input.limit ?? 4)))
   const lease = Math.max(15, Math.trunc(input.leaseSeconds ?? STUDIO_LEASE_SECONDS))
-  const result = await pool.query<{
-    id: string
-    project_id: string
-    kind: string
-    payload: Record<string, unknown>
-    attempts: number
-    lease_epoch: number
-    exec_request_id: string
-    affinity: 'muse' | null
-    provider_job_ref: Record<string, unknown> | null
-    reserved_credits: string
-    failover: boolean
-  }>(
-    `WITH due AS (
-       SELECT id FROM studio_tasks
-        WHERE ((status='queued' AND run_after<=NOW()) OR (status='leased' AND lease_until<NOW()))
-          AND (affinity IS NULL OR $3::boolean OR affinity_deadline<=NOW())
-        ORDER BY run_after, created_at
-        FOR UPDATE SKIP LOCKED
-        LIMIT $4
-     )
-     UPDATE studio_tasks t
-        SET status='leased', lease_owner=$1, lease_epoch=t.lease_epoch+1,
-            lease_until=NOW() + make_interval(secs => $2), attempts=t.attempts+1, updated_at=NOW()
-       FROM due WHERE t.id=due.id
-     RETURNING t.id::text AS id, t.project_id::text AS project_id, t.kind, t.payload, t.attempts,
-               t.lease_epoch, t.exec_request_id, t.affinity, t.provider_job_ref,
-               t.reserved_credits::text AS reserved_credits,
-               (t.affinity IS NOT NULL AND NOT $3::boolean) AS failover`,
-    [input.owner, lease, input.museOnline, limit],
-  )
+  // Serialize only the short claim decision, NOT execution. In particular an A/B
+  // peer must see the committed leases even if its Muse affinity differs. Take the
+  // transaction lock *before* the next READ COMMITTED statement gets its snapshot.
+  const result = await tx(async (client) => {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('studio:claim:v1', 0))")
+    return client.query<{
+      id: string
+      project_id: string
+      kind: string
+      payload: Record<string, unknown>
+      attempts: number
+      lease_epoch: number
+      exec_request_id: string
+      affinity: 'muse' | null
+      provider_job_ref: Record<string, unknown> | null
+      reserved_credits: string
+      failover: boolean
+    }>(
+      `WITH candidates AS (
+         SELECT t.id, p.user_id, t.status, t.run_after, t.created_at, t.lease_until,
+                CASE WHEN t.kind = 'workflow_node' THEN n.kind
+                     WHEN t.kind = 'gen' THEN 'gen_' || split_part(t.payload #>> '{request,op}', '.', 1)
+                END AS lane
+           FROM studio_tasks t
+           JOIN studio_projects p ON p.id=t.project_id
+           LEFT JOIN studio_workflow_nodes n ON t.kind='workflow_node'
+                AND n.project_id=t.project_id AND n.id::text=t.payload->>'nodeId'
+          WHERE t.status='leased' OR (t.status='queued' AND t.run_after<=NOW()
+                AND (t.affinity IS NULL OR $3::boolean OR t.affinity_deadline<=NOW()))
+       ), ranked AS (
+         SELECT id, lane, row_number() OVER (
+           PARTITION BY user_id, lane
+           ORDER BY (status='leased') DESC, (lease_until>=NOW()) DESC, run_after, created_at, id
+         ) AS position
+         FROM candidates
+       ), due AS (
+         SELECT t.id FROM studio_tasks t JOIN ranked r ON r.id=t.id
+          WHERE ((t.status='queued' AND t.run_after<=NOW()) OR (t.status='leased' AND t.lease_until<NOW()))
+            AND (t.affinity IS NULL OR $3::boolean OR t.affinity_deadline<=NOW())
+            AND (r.lane IS NULL OR r.lane NOT IN ('gen_image','gen_video') OR r.position <= $5)
+          ORDER BY t.run_after, t.created_at, t.id
+          FOR UPDATE OF t SKIP LOCKED
+          LIMIT $4
+       )
+       UPDATE studio_tasks t
+          SET status='leased', lease_owner=$1, lease_epoch=t.lease_epoch+1,
+              lease_until=NOW() + make_interval(secs => $2), attempts=t.attempts+1, updated_at=NOW()
+         FROM due WHERE t.id=due.id
+       RETURNING t.id::text AS id, t.project_id::text AS project_id, t.kind, t.payload, t.attempts,
+                 t.lease_epoch, t.exec_request_id, t.affinity, t.provider_job_ref,
+                 t.reserved_credits::text AS reserved_credits,
+                 (t.affinity IS NOT NULL AND NOT $3::boolean) AS failover`,
+      [input.owner, lease, input.museOnline, limit, STUDIO_VISUAL_PER_KIND],
+    )
+  }, pool)
   return result.rows.map((row) => ({
     id: row.id,
     owner: input.owner,

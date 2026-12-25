@@ -8,6 +8,14 @@ export const IMAGE2_UNIT_COST = 50n
 export const IMAGE_RESPONSE_CACHE_MAX_BYTES = 64 * 1024 * 1024
 export const IMAGE_STALE_SWEEP_INTERVAL_MS = 60_000
 
+/** Both old and new masters recognise 23505. Only a saturated per-user guard is
+ * a queue wait; a conflict on an existing request is an idempotency replay. */
+export function isImageConcurrencyLimit(error: unknown): boolean {
+  const pg = error as { code?: string; constraint?: string } | null
+  return pg?.code === '23505' &&
+    (pg.constraint === 'image_usage_inflight_capacity' || pg.constraint === 'uq_image_usage_one_inflight')
+}
+
 export async function sweepStaleImageUsage(pool: Pool, batchSize = 500): Promise<number> {
   const boundedBatch = Math.max(1, Math.min(5000, Math.trunc(batchSize)))
   const result = await pool.query<{ finalized: string }>(
@@ -150,8 +158,8 @@ export async function reserveImageUsage(pool: Pool, args: {
          ORDER BY response_expires_at ASC LIMIT 100
        )`,
     )
-    // Serialize admission per user so stale cleanup + one-in-flight insert stay
-    // a single decision across master/egress nodes (no daily count cap, OCV5-619).
+    // Same transaction lock as the weighted three-image DB guard. Cleanup and
+    // admission must be one decision across masters and egress nodes.
     await client.query('SELECT pg_advisory_xact_lock($1::bigint)', [args.userId.toString()])
     await client.query(
       `UPDATE image_generation_usage_records

@@ -1080,6 +1080,28 @@ async function reportNodeProgress(
   })
 }
 
+/** For a task already protected by withLease. Keep live events and snapshots in sync. */
+export async function reportWorkflowWait(
+  c: PoolClient,
+  task: StudioTask,
+  label: string,
+  waiting = true,
+): Promise<void> {
+  const { nodeId, runId } = task.payload
+  if (task.kind !== 'workflow_node' || typeof nodeId !== 'string') return
+  const status = waiting ? 'queued' : 'running'
+  const progress = waiting ? 0 : 45
+  const r = await c.query(
+    `UPDATE studio_workflow_nodes
+        SET status=$3, progress=$4, progress_label=$5, last_error=NULL, updated_at=NOW()
+      WHERE id=$1 AND project_id=$2 AND status IN ('running','queued')`,
+    [nodeId, task.projectId, status, progress, label],
+  )
+  if (r.rowCount) await appendStudioEvent(c, task.projectId, 'workflow.node_status', {
+    nodeId, runId, status, progress, progressLabel: label,
+  })
+}
+
 async function createNodeTakeAndReserve(
   deps: ExecuteDeps,
   task: StudioTask,
@@ -1192,6 +1214,8 @@ async function runProviderMediaNode(
         execRequestId: task.execRequestId,
         maxCostCredits: task.reservedCredits > 0n ? task.reservedCredits : est,
         signal,
+        onQueueChange: (waiting) => withLease(deps.pool, task, (c) =>
+          reportWorkflowWait(c, task, waiting ? '排队中，等待 Flow 服务窗口' : input.progressLabel, waiting)),
         readInput: async (sha) => {
           const f = await openBlobWithCatalogFallback(deps, input.userId, sha)
           return readFile(f.path)

@@ -8,6 +8,7 @@ import { afterEach, describe, it } from 'node:test'
 import type { FlowBilling, FlowSettleInput, FlowSettleResult } from '../billing.js'
 import { makeFlowBridgeHttpHandler } from '../bridgeHttp.js'
 import { FlowBridgeHub } from '../hub.js'
+import { FlowServicePool, POOL_VERSION } from '../servicePool.js'
 import {
   FLOW_BRIDGE_API,
   FlowError,
@@ -266,6 +267,174 @@ describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
     }
   })
 
+  const gen = (kind: 'image' | 'video') => parseFlowSubmission({
+    kind, prompt: 'night sky', aspect: '16:9',
+    ...(kind === 'image' ? { model: 'nano3' } : { model: 'omni-1.2-flash', duration_sec: 5 }),
+  })
+
+  async function poolFixture(slots: number, userInflightMax = 10, queueMax = 20, personalStudio = false) {
+    const stateRoot = await mkdtemp(join(tmpdir(), 'flow-dispatch-'))
+    dirs.push(stateRoot)
+    const store = makeMemoryStore('offline')
+    const billing = makeFakeBilling(store, { '1': 5000n, '2': 5000n, '3': 150n })
+    const hub = new FlowBridgeHub({
+      stateRoot, servicePool: new FlowServicePool(stateRoot, async () => true), personalStudio,
+      store, billing, allowedUids: 'all',
+      concurrency: 4, queueMax, queueWaitMs: 60_000, userInflightMax,
+      quotas: { imagePerHour: 30, imagePerDay: 100, videoPerHour: 15, videoPerDay: 50 },
+      orphanGraceMs: 0,
+    })
+    hubs.push(hub)
+    await hub.start()
+    const hello = async (credentialId: string, maxConcurrency = 4) => hub.hello({
+      credentialId, bridgeVersion: POOL_VERSION, hostnameHash: null, maxConcurrency,
+    })
+    const session = await hello('bridge-a')
+    for (const slot of [1, 2, 3, 4] as const) {
+      if (slot <= slots) await hub.configurePool(slot, true)
+    }
+    const poll = (sid = session.session_id) => hub.poll(sid, 0)
+    return { hub, store, billing, hello, session, poll }
+  }
+
+  for (const kind of ['image', 'video'] as const) {
+    it(`admits three ${kind} jobs per tenant across simultaneous polls, and queues the rest independently`, async () => {
+      const { hub, hello, poll, session } = await poolFixture(4)
+      const other = await hello('bridge-b')
+      const ids = await Promise.all(Array.from({ length: 4 }, () => hub.submit('1', null, gen(kind))))
+      const wave = await Promise.all([poll(), poll(other.session_id), poll(), poll(other.session_id)])
+      assert.deepEqual(wave.map(j => j?.job_id), [...ids.slice(0, 3), undefined])
+      assert.equal(new Set(wave.slice(0, 3).map(j => j?.pool_slot)).size, 3)
+      assert.equal((await hub.view('1', ids[3]!, 0))?.status, 'queued')
+      const first = wave[0]!
+      await hub.heartbeat(first.job_id, first.job_nonce, session.session_id)
+      assert.equal(await poll(), null)
+      const sibling = await hub.submit('1', null, gen(kind === 'image' ? 'video' : 'image'))
+      const fourth = await poll()
+      assert.equal(fourth?.job_id, sibling)
+      assert.ok(!wave.some(job => job?.pool_slot === fourth?.pool_slot))
+      const secondTenant = await hub.submit('2', null, gen(kind))
+      assert.equal(await poll(), null)
+      await hub.cancel('1', sibling)
+      assert.equal((await poll())?.job_id, secondTenant)
+      await hub.cancel('1', ids[1]!)
+      assert.equal((await poll())?.job_id, ids[3])
+    })
+  }
+
+  it('keeps a single window serial, rotates queued tenants, and honors window changes', async () => {
+    const { hub, poll, session } = await poolFixture(1)
+    const a = await hub.submit('1', null, gen('video'))
+    const b = await hub.submit('1', null, gen('video'))
+    const c = await hub.submit('2', null, gen('video'))
+    const first = await poll()
+    assert.equal(first?.job_id, a)
+    assert.equal(await poll(), null)
+    const waiting = hub.poll(session.session_id, 2500)
+    await hub.configurePool(2, true)
+    const next = await waiting
+    assert.equal(next?.job_id, c)
+    assert.equal(next?.pool_slot, 2)
+    // Pausing is allowed while in use. It prevents new work without cancelling
+    // existing work; revalidating an occupied browser is not allowed.
+    await hub.configurePool(2, false)
+    await assert.rejects(hub.configurePool(2, true), { code: 'FLOW_BUSY' })
+    assert.equal((await hub.view('2', c, 0))?.status, 'dispatched')
+    await hub.cancel('2', c)
+    assert.equal(await poll(), null)
+    await hub.cancel('1', a)
+    assert.equal((await poll())?.job_id, b)
+  })
+
+  it('does not release a running browser to another worker while cancellation drains', async () => {
+    const { hub, poll, session, hello } = await poolFixture(1)
+    const other = await hello('bridge-b')
+    const first = await hub.submit('1', null, gen('image'))
+    const next = await hub.submit('2', null, gen('video'))
+    const wire = await poll()
+    assert.ok(wire)
+    await hub.heartbeat(first, wire.job_nonce, session.session_id)
+    await hub.cancel('1', first)
+    assert.equal(await poll(other.session_id), null)
+    assert.deepEqual(await hub.heartbeat(first, wire.job_nonce, session.session_id), { cancel: true })
+    const replacement = await poll()
+    assert.equal(replacement?.job_id, next)
+    assert.ok(replacement)
+    await hub.heartbeat(next, replacement.job_nonce, session.session_id)
+    assert.equal((await hub.view('2', next, 0))?.status, 'running')
+  })
+
+  it('never treats a single personal editor or CLI profile rotation as extra pool windows', async () => {
+    const { hub, poll, session, hello } = await poolFixture(0, 10, 20, true)
+    assert.equal(session.pool_parallel, true)
+    const first = await hub.submit('3', null, gen('image'))
+    const second = await hub.submit('3', null, gen('image'))
+    const wire = await poll()
+    assert.equal(wire?.studio_browser, true)
+    assert.equal(wire?.pool_slot, undefined)
+    assert.equal(await poll(), null)
+    const other = await hello('bridge-b')
+    assert.equal(await poll(other.session_id), null)
+    await hub.cancel('3', first)
+    assert.equal((await poll())?.job_id, second)
+    await hub.cancel('3', second)
+    await hub.configurePool(1, true)
+    const cli = parseFlowSubmission({ kind: 'image', mode: 'svg', model: 'nano3', prompt: 'Vector' })
+    await hub.submit('1', null, cli)
+    await hub.submit('1', null, cli)
+    assert.equal((await poll())?.studio_browser, undefined)
+    assert.equal(await poll(), null)
+    const fromPool = await hub.submit('1', null, gen('image'))
+    assert.equal((await poll())?.job_id, fromPool)
+  })
+
+  it('drops only terminal payloads and keeps source metadata and shared inputs intact', async () => {
+    const { hub, poll, session } = await poolFixture(2)
+    const shared = parseFlowSubmission({
+      kind: 'video', prompt: 'orbit', aspect: '16:9', duration_sec: 5,
+      sources: [{ base64: TINY_PNG.toString('base64'), role: 'initial_frame' }],
+    })
+    const first = await hub.submit('1', null, shared)
+    const next = await hub.submit('1', null, shared)
+    await hub.cancel('1', first)
+    const retained = hub['jobs'].get(first)?.spec
+    assert.equal(retained?.prompt, '')
+    assert.equal(retained?.sources.length, 1)
+    assert.equal(retained?.sources[0]?.role, 'initial_frame')
+    assert.equal(retained?.sources[0]?.bytes.length, 0)
+    const second = await poll()
+    assert.ok(second)
+    assert.equal(second.prompt, 'orbit')
+    assert.deepEqual(hub.sourceFor(next, second.job_nonce, session.session_id, 0).bytes, TINY_PNG)
+    await hub.result(next, session.session_id, { ok: false, job_nonce: second.job_nonce, error_code: 'FLOW_STUDIO_BROWSER_SETUP' })
+    assert.equal(hub['jobs'].get(next)?.spec.sources[0]?.bytes.length, 0)
+    assert.deepEqual(shared.sources[0]?.bytes, TINY_PNG)
+  })
+
+  it('serializes only admission of simultaneous submissions; does not double book capacity or credit', async () => {
+    const { hub, store, poll } = await poolFixture(4, 2)
+    const spec = gen('video')
+    const replay = await Promise.all([1, 2].map(() => hub.submit('1', null, spec, { jobId: 'same' })))
+    assert.deepEqual(replay, ['same', 'same'])
+    assert.equal((await poll())?.job_id, 'same')
+    const results = await Promise.allSettled([1, 2].map(() => hub.submit('1', null, spec)))
+    assert.deepEqual(results.map(r => r.status === 'fulfilled' ? 'ok' : r.reason.code), ['ok', 'FLOW_BUSY'])
+    const credits = await Promise.allSettled([1, 2].map(() => hub.submit('3', null, spec)))
+    assert.deepEqual(credits.map(r => r.status === 'fulfilled' ? 'ok' : r.reason.code), ['ok', 'FLOW_INSUFFICIENT_CREDITS'])
+    assert.equal(store.jobs.size, 3)
+  })
+
+  it('reserves the last waiting position atomically across tenants and releases it on cancel', async () => {
+    const { hub, store } = await poolFixture(1, 10, 1)
+    const results = await Promise.allSettled(['1', '2'].map(uid => hub.submit(uid, null, gen('image'))))
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 1)
+    assert.ok(results.some(r => r.status === 'rejected' && r.reason.code === 'FLOW_BUSY'))
+    const [only] = [...store.jobs.values()]
+    assert.ok(only)
+    await hub.cancel(only.userId, only.id)
+    assert.ok(await hub.submit('2', null, gen('image')))
+  })
+
   it('runs video i2v end-to-end via bridge HTTP, charges reported Flow credits * 10, and never charges on failure', async () => {
     const token = 'fbr_test_token_0123456789abcdef'
     const dir = await mkdtemp(join(tmpdir(), 'flow-hub-test-'))
@@ -415,6 +584,7 @@ describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
       }),
     })
     assert.equal(doneRes.status, 200)
+    assert.equal(hub['jobs'].get(jobId)?.spec.sources[0]?.bytes.length, 0)
 
     // 9. Verify view, debited credits (500 - 120 = 380), and exact stored file bytes
     const view = await hub.view('100', jobId, 0)

@@ -159,6 +159,7 @@ function ProviderHealthPopover({
   }, [open, onClose]);
 
   const readyKindsCount = providers.kinds.filter((k) => k.state === "ready").length;
+  const kindsSummary = `可用媒体类别 ${readyKindsCount}/${providers.kinds.length}`;
   const allProviders = providers.kinds.flatMap((k) => k.providers);
   const readyProvidersCount = allProviders.filter((p) => p.state === "ready").length;
   const offlineCount =
@@ -190,8 +191,8 @@ function ProviderHealthPopover({
         onClick={onToggle}
         title={
           allProviders.length > 0
-            ? `通道在线 ${readyProvidersCount}/${allProviders.length}${hasLimited ? "（含未开通/受限项）" : ""}`
-            : "查看各模型服务池实时状态"
+            ? `${kindsSummary} · 通道在线 ${readyProvidersCount}/${allProviders.length}${hasLimited ? "（含未开通/受限项）" : ""}，不代表空闲窗口数`
+            : `${kindsSummary}，不代表空闲窗口数`
         }
       >
         <Activity size={14} />
@@ -208,7 +209,7 @@ function ProviderHealthPopover({
         >
           <div className="flex items-center justify-between gap-2 mb-2.5 text-body">
             <div className="flex items-center gap-2 min-w-0">
-              <strong>底层模型服务池</strong>
+              <strong>{kindsSummary}</strong>
               {allProviders.length > 0 && (
                 <span className="text-caption text-muted whitespace-nowrap tabular-nums">
                   {readyProvidersCount}/{allProviders.length} 通道在线
@@ -224,6 +225,9 @@ function ProviderHealthPopover({
               <X size={14} />
             </button>
           </div>
+          <p className="mb-2.5 text-caption text-muted">
+            每人最多同时生图 3 张、生成视频 3 条。在线不代表窗口空闲，通道忙时任务会排队。
+          </p>
           <ul className="list-none m-0 p-0 flex flex-col gap-2 text-meta">
             {providers.kinds.map((k) => {
               const rowTone = k.state === "ready" ? "ok" : k.state === "offline" ? "warn" : "muted";
@@ -527,9 +531,14 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   const directing = wf.streaming || directorInProgress(wf.directorTurns);
   const dirtyIds = wf.nodes.filter(n => needsRun(n) && !copies.has(n.id)).map(n => n.id);
   const dirtyCount = dirtyIds.length;
-  const runningCount = wf.nodes.filter(isActiveNode).length;
+  const activeCount = wf.nodes.filter(isActiveNode).length;
+  const queuedCount = wf.nodes.filter(n => n.status === "queued").length;
+  const runningCount = activeCount - queuedCount;
+  const activeLabel = runningCount && queuedCount
+    ? `运行 ${runningCount} · 等待 ${queuedCount}`
+    : queuedCount ? `等待中 (${queuedCount})` : `运行中 (${runningCount})`;
   const runPending = async () => {
-    if (startingBatch || runningCount || !dirtyCount || directing) return;
+    if (startingBatch || activeCount || !dirtyCount || directing) return;
     if (copies.size && !window.confirm(
       "已有成片不会重做，重复草稿也会跳过。要运行其他 " + dirtyCount + " 个待更新节点吗？生成可能消耗积分。",
     )) return;
@@ -851,16 +860,16 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
           <button
             type="button"
             className="inline-flex items-center gap-[5px] h-[30px] px-3 max-[640px]:px-2 rounded-md border-0 bg-accent text-accent-fg text-meta font-semibold cursor-pointer whitespace-nowrap disabled:opacity-50 disabled:cursor-default shrink-0"
-            disabled={!dirtyCount || runningCount > 0 || startingBatch || directing || project.status === "canceled" || project.status === "paused"}
+            disabled={!dirtyCount || activeCount > 0 || startingBatch || directing || project.status === "canceled" || project.status === "paused"}
             onClick={() => void runPending()}
-            title={copies.size ? "按依赖顺序运行待更新节点，跳过已完成分镜的重复草稿" : "按依赖顺序运行全部待更新或未生成的节点"}
+            title={activeCount > 0 ? activeLabel : copies.size ? "按依赖顺序运行待更新节点，跳过已完成分镜的重复草稿" : "按依赖顺序运行全部待更新或未生成的节点"}
           >
             <Play size={14} className="shrink-0" />
             <span className="max-[520px]:hidden">
               {wf.nodes.length === 0
                 ? "暂无可运行节点"
-                : runningCount > 0
-                  ? `运行中 (${runningCount})`
+                : activeCount > 0
+                  ? activeLabel
                   : dirtyCount > 0
                     ? `运行待更新 (${dirtyCount})`
                     : "全部就绪"}
@@ -868,8 +877,8 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
             <span className="hidden max-[520px]:inline">
               {wf.nodes.length === 0
                 ? "空"
-                : runningCount > 0
-                  ? `${runningCount}`
+                : activeCount > 0
+                  ? runningCount ? `运行${runningCount}` : `等待${queuedCount}`
                   : dirtyCount > 0
                     ? `运行(${dirtyCount})`
                     : "就绪"}

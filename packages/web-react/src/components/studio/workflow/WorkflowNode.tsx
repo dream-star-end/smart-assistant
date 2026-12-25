@@ -1408,12 +1408,12 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                   {nodeTakes.slice(nodeTakes.length > 4 ? -3 : -4).map((t) => {
                     const isCurrent = t.id === (node.activeTakeId ?? previewTake?.id);
                     const selectable = t.status === "succeeded" && !!t.blobSha;
-                    const titleText =
-                      selectable
-                        ? `预览版本 v${t.version}，不会自动采纳`
-                        : t.status === "queued" || t.status === "running"
-                          ? `v${t.version} 正在生成中，完成后可预览`
-                          : `v${t.version} 没有可预览的资源`;
+                    const waiting = t.status === "queued" || node.status === "queued";
+                    const titleText = selectable
+                      ? `预览版本 v${t.version}，不会自动采纳`
+                      : t.status === "queued" || t.status === "running"
+                        ? `v${t.version} ${waiting ? "排队中" : "正在生成中"}，完成后可预览`
+                        : `v${t.version} 没有可预览的资源`;
                     return (
                       <button
                         key={t.id}

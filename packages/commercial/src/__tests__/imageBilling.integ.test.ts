@@ -16,6 +16,7 @@ import {
   beginImageUpstreamAttempt,
   finishImageUpstreamAttempt,
   getCompletedImageUsage,
+  isImageConcurrencyLimit,
   markImageUsage,
   reserveImageUsage,
   settleImageCharge,
@@ -364,19 +365,71 @@ describe('Image 2 exact billing', () => {
     ])
   })
 
-  test('admits only one concurrent request per user', async (t) => {
+  test('admits three images across independent pools, without charging or losing overflow', async (t) => {
     if (skip(t)) return
     const userId = await user()
-    const results = await Promise.allSettled([
-      reserveImageUsage(getPool(), { userId, containerId: null, requestId: 'image:a', operation: 'generation' }),
-      reserveImageUsage(getPool(), { userId, containerId: null, requestId: 'image:b', operation: 'edit' }),
-    ])
-    assert.equal(results.filter((r) => r.status === 'fulfilled').length, 1)
-    assert.equal(results.filter((r) => r.status === 'rejected').length, 1)
-    assert.equal((await query<{ count: string }>(
-      "SELECT COUNT(*)::text AS count FROM image_generation_usage_records WHERE user_id=$1 AND status='reserved'",
-      [userId.toString()],
-    )).rows[0]!.count, '1')
+    const peer = createPool({ connectionString: withDb(BASE_URL, DB_NAME), max: 4 })
+    const jobs = Array.from({ length: 8 }, (_, i): Parameters<typeof reserveImageUsage>[1] => ({
+      userId, containerId: null, requestId: 'image:' + i, operation: i % 2 ? 'edit' : 'native_image',
+    }))
+    try {
+      const results = await Promise.allSettled(jobs.map((job, i) => reserveImageUsage(i % 2 ? peer : getPool(), job)))
+      const running = jobs.filter((_, i) => results[i]!.status === 'fulfilled')
+      assert.equal(running.length, 3)
+      for (const result of results) {
+        if (result.status === 'rejected') assert.equal(result.reason.constraint, 'image_usage_inflight_capacity')
+      }
+      const queued = jobs.find((_, i) => results[i]!.status === 'rejected')!
+      assert.equal((await query('SELECT 1 FROM image_generation_usage_records WHERE user_id=$1', [String(userId)])).rowCount, 3)
+      assert.equal((await query('SELECT 1 FROM credit_ledger WHERE user_id=$1', [String(userId)])).rowCount, 0)
+      // At capacity an identical active key is still a replay, not another request waiting for a slot.
+      await assert.rejects(reserveImageUsage(peer, running[0]!), (err: unknown) =>
+        (err as { code?: string })?.code === '23505' && !isImageConcurrencyLimit(err))
+      await reserveImageUsage(peer, { ...queued, userId: await user() })
+      await markImageUsage(getPool(), { ...running[0]!, status: 'failed' })
+      await reserveImageUsage(peer, queued)
+      // ON CONFLICT re-opening a failed reservation must consume capacity too.
+      await assert.rejects(reserveImageUsage(peer, running[0]!), {
+        code: '23505', constraint: 'image_usage_inflight_capacity',
+      })
+      await settleImageCharge(getPool(), { ...running[1]!, responseBody: Buffer.from('{}') })
+      await reserveImageUsage(peer, running[0]!)
+      assert.deepEqual((await query('SELECT delta FROM credit_ledger WHERE user_id=$1', [String(userId)])).rows, [{ delta: '-50' }])
+    } finally {
+      await peer.end()
+    }
+  })
+
+  test('the database enforces the cap for overlapping legacy writers without a caller-side count', async (t) => {
+    if (skip(t)) return
+    const userId = String(await user())
+    const results = await Promise.allSettled(Array.from({ length: 8 }, (_, i) => getPool().query(
+      `INSERT INTO image_generation_usage_records(user_id,request_id,operation,status)
+       VALUES ($1,$2,'generation','reserved')`, [userId, 'legacy:' + i],
+    )))
+    assert.equal(results.filter(r => r.status === 'fulfilled').length, 3)
+    for (const result of results) {
+      if (result.status === 'rejected') assert.equal(result.reason.constraint, 'image_usage_inflight_capacity')
+    }
+  })
+
+  test('counts native multi-image outputs; an existing four-image batch is admitted exclusively', async (t) => {
+    if (skip(t)) return
+    const userId = await user()
+    const batch = { userId, containerId: null, operation: 'native_image' as const, requestId: 'two', imageCount: 2 }
+    const single = { ...batch, requestId: 'one', imageCount: 1 }
+    const four = { ...batch, requestId: 'four', imageCount: 4 }
+    const capacity = { code: '23505', constraint: 'image_usage_inflight_capacity' }
+    await reserveImageUsage(getPool(), batch)
+    await assert.rejects(reserveImageUsage(getPool(), { ...batch, requestId: 'other' }), capacity)
+    await reserveImageUsage(getPool(), single)
+    await markImageUsage(getPool(), { ...batch, status: 'failed' })
+    await assert.rejects(reserveImageUsage(getPool(), four), capacity)
+    await markImageUsage(getPool(), { ...single, status: 'failed' })
+    await reserveImageUsage(getPool(), four)
+    await assert.rejects(reserveImageUsage(getPool(), single), capacity)
+    await settleImageCharge(getPool(), { ...four, responseBody: Buffer.from('{}') })
+    assert.deepEqual((await query('SELECT credits FROM users WHERE id=$1', [String(userId)])).rows, [{ credits: '300' }])
   })
 
   test('admits past the former UTC daily count of 10 (OCV5-619)', async (t) => {
@@ -912,11 +965,19 @@ describe('Image 2 relay orchestration', () => {
       const firstJson = await first.json() as { data: Array<{ b64_json: string }> }
       assert.equal(firstJson.data.length, 2, 'forwards n=2 and returns 2 images')
       assert.equal(upstreamCalls, 1)
+      // Three pending Studio images block new relay work but never block a paid replay.
+      const studio = { userId, containerId: null, operation: 'native_image' as const, requestId: 'studio:full', imageCount: 3 }
+      await reserveImageUsage(getPool(), studio)
+      const full = await gen(1, 'new work')
+      assert.equal(full.status, 409)
+      assert.equal((await full.json() as { error: { code: string } }).error.code, 'IMAGE_CONCURRENCY_LIMIT')
+      assert.equal(upstreamCalls, 1)
       // Identical request → identical content hash → cached replay, no second upstream call, no second charge.
       const second = await gen(2)
       assert.equal(second.status, 200)
       assert.deepEqual(await second.json(), firstJson)
       assert.equal(upstreamCalls, 1, 'identical native request replays cache without a second upstream call')
+      await markImageUsage(getPool(), { ...studio, status: 'failed' })
       assert.equal((await query<{ credits: string }>('SELECT credits::text AS credits FROM users WHERE id=$1', [userId.toString()])).rows[0]!.credits, '400', '50×2 charged exactly once')
       // n above the ceiling clamps to 4; different prompt = different hash = a new paid generation.
       const clamped = await gen(9, 'a green triangle')

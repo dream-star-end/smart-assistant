@@ -193,20 +193,33 @@ def upload_file(path, deadline, slot=None):
 
 def prepare_with_uploads(program, job, root):
     """Split prepare around Playwright CLI's fileChooser modal boundary."""
+    def failed(result, phase):
+        code = result.get("code")
+        return {"code": code if code in ("BUSY", "LOGIN", "CONSENT") else "SETUP",
+                "phase": phase, "stage": result.get("stage"), "returned": result.get("returned") is True}
+
     begin = browser(program, {**job, "step": "prepare_begin"}, root)
     if begin.get("code") != "PREFLIGHT":
-        return begin if begin.get("code") in ("BUSY", "LOGIN", "CONSENT") else {"code": "SETUP"}
+        return failed(begin, "begin")
     for i, src in enumerate(job["inputs"]):
+        role = {"initial_frame": "first", "end_frame": "end"}.get(src.get("role"), "source")
         opened = browser(program, {**job, "step": "prepare_open_picker", "index": i}, root, allow_empty=True)
-        if opened.get("code") != "PICKER":
-            return opened if opened.get("code") in ("BUSY", "LOGIN", "CONSENT") else {"code": "SETUP"}
-        uploaded = upload_file(src["file"], job["deadline"], job.get("slot"))
-        if uploaded.get("code") != "UPLOADED":
-            return uploaded
+        if (opened.get("code") == "REUSED" and job.get("slot") and i == 1 and
+                role == "end" and src.get("sameAsFirst") is True):
+            # The picker selected the first upload for this slot. Still require
+            # a separate second attachment, just as after a real upload.
+            src["reused"] = True
+        elif opened.get("code") == "PICKER":
+            uploaded = upload_file(src["file"], job["deadline"], job.get("slot"))
+            if uploaded.get("code") != "UPLOADED":
+                return failed(uploaded, role + "_upload")
+        else:
+            return failed(opened, role + "_picker")
         attached = browser(program, {**job, "step": "prepare_wait_upload", "index": i}, root)
         if attached.get("code") != "UPLOADED":
-            return attached if attached.get("code") in ("BUSY", "LOGIN", "CONSENT") else {"code": "SETUP"}
-    return browser(program, {**job, "step": "prepare_finish"}, root)
+            return failed(attached, role + "_attach")
+    result = browser(program, {**job, "step": "prepare_finish"}, root)
+    return result if result.get("code") == "READY" else failed(result, "finish")
 
 
 def main():
@@ -236,7 +249,7 @@ def main():
         if job["step"] == "prepare":
             resumed = restore(req["program"], job["deadline"], root, job.get("slot"))
             if resumed["code"] != "PROJECT":
-                print(json.dumps(resumed), flush=True)
+                print(json.dumps({**resumed, "phase": "resume"}), flush=True)
                 return
             job["project"] = resumed["project"]
             if job["inputs"]:
