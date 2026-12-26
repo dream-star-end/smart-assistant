@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
@@ -105,12 +106,19 @@ test('supervisor spawn + stop makes Host exit; identity is not on argv/env', { t
   }
 })
 
-test('parent helper exit causes hostMain to exit via disconnect/ppid watch', { timeout: 20_000 }, async () => {
-  // The grandchild inherits the report pipe. Waiting for its EOF (close, not
-  // exit) lets us verify hostMain's exit even after its parent is gone.
+test('parent helper exit causes hostMain to exit via disconnect/ppid watch', { timeout: 20_000 }, async (t) => {
+  // Closing the helper's stdout is not a portable completion signal for its
+  // child. The actual Host publishes its own exit receipt, independently of IPC.
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'clarvy-host-exit-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const receipt = path.join(dir, 'exit.json')
   const observeHost = `
-    import { writeSync } from 'node:fs'
-    process.on('exit', code => writeSync(1, 'host-exit:' + code + '\\n'))
+    import { renameSync, writeFileSync } from 'node:fs'
+    const receipt = ${JSON.stringify(receipt)}
+    process.once('exit', code => {
+      writeFileSync(receipt + '.tmp', JSON.stringify({ pid: process.pid, code }))
+      renameSync(receipt + '.tmp', receipt)
+    })
     // Keep a handle live: a missing shutdown must fail, not exit on an empty loop.
     setTimeout(() => process.exit(72), 12000)
     await import(${JSON.stringify(pathToFileURL(hostMain).href)})
@@ -119,10 +127,10 @@ test('parent helper exit causes hostMain to exit via disconnect/ppid watch', { t
     import { spawn } from 'node:child_process'
     import { writeSync } from 'node:fs'
     const child = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(observeHost)}],
-      { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+      { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
     child.on('message', (m) => {
       if (m.type !== '${HostToElectron.HELLO_OK}' || m.pid !== child.pid || m.v !== ${HOST_IPC_VERSION}) return
-      writeSync(1, 'hello-ok\\n')
+      writeSync(1, 'hello-ok:' + child.pid + '\\n')
       process.exit(0)
     })
     child.send({ type: '${ElectronToHost.HELLO}', v: ${HOST_IPC_VERSION} })
@@ -136,7 +144,10 @@ test('parent helper exit causes hostMain to exit via disconnect/ppid watch', { t
     parent.once('close', resolve)
   })
   assert.equal(code, 0, 'helper must complete the handshake before exiting')
-  assert.deepEqual(report.trim().split(/\r?\n/), ['hello-ok', 'host-exit:0'])
+  assert.match(report, /^hello-ok:[1-9]\d*\r?\n$/)
+  const pid = Number(report.slice('hello-ok:'.length).trim())
+  await waitFor(() => fs.existsSync(receipt), 13_000)
+  assert.deepEqual(JSON.parse(fs.readFileSync(receipt, 'utf8')), { pid, code: 0 })
 })
 
 function makeFakeChild(pid = 5555) {
