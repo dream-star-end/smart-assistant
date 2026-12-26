@@ -4,6 +4,7 @@ import { codexNativeApi } from "../../../lib/api/codexNativeApi";
 import type { AuthSession } from "../../../lib/types";
 import { Alert, Badge, Button, CopyChip, ListSkeleton, Switch } from "../../ui";
 import { PluginStoreDetail } from "./PluginStoreDetail";
+import { attachedSkillCopy } from "./attachedSkillCopy";
 import { type NativeStoreItem, installablePlugin } from "./nativeStoreItems";
 
 type Changes = ReturnType<typeof usePersonalCatalog>["changes"];
@@ -54,29 +55,39 @@ function Skills({ skills, changes, active }: { skills: CodexNativeSkill[]; chang
     <div className="divide-y divide-border">
       {skills.map((skill) => {
         const label = skill.enabled ? "停用" : "启用";
+        const copy = skill.scope === "plugin" ? attachedSkillCopy.get(skill.name) : undefined;
+        const [title, description] = copy ?? [skill.name, skill.description];
+        const canCopy = active && skill.enabled;
         return (
           <div key={skill.id} className="flex items-start gap-3 py-3">
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                {active && skill.enabled ? <CopyChip value={`$${skill.name}`} /> : (
-                  <span className="break-all text-body font-medium text-fg">{skill.name}</span>
+                {(copy || !canCopy) && (
+                  <span className="text-body font-medium text-fg [overflow-wrap:anywhere]">{title}</span>
                 )}
                 {skill.explicitOnly && <Badge size="sm" tone="accent">需点名使用</Badge>}
+                {canCopy && (
+                  <CopyChip
+                    value={`$${skill.name}`}
+                    mono={!copy}
+                    label={copy && <>复制指令<span className="sr-only">：{title}</span></>}
+                  />
+                )}
               </div>
-              {skill.description && (
-                <p className="mt-1.5 text-body leading-relaxed text-muted [overflow-wrap:anywhere]">{skill.description}</p>
+              {description && (
+                <p className="mt-1.5 text-body leading-relaxed text-muted [overflow-wrap:anywhere]">{description}</p>
               )}
             </div>
             {active && skill.toggleable && skill.scope === "plugin" && (
               <Switch
-                aria-label={`${label} ${skill.name}`}
+                aria-label={`${label} ${title}`}
                 checked={skill.enabled}
                 disabled={changes.busy}
                 onCheckedChange={(enabled) => void changes.change(
                   { action: "skill", id: skill.id, enabled, confirmed: true },
                   {
                     title: `确认${label}此技能？`,
-                    body: `将在下一轮对话中${label}「${skill.name}」，不影响其他技能。`,
+                    body: `将在下一轮对话中${label}「${title}」，不影响其他技能。`,
                     confirmText: `确认${label}`,
                   },
                 )}

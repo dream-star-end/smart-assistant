@@ -26,11 +26,15 @@ const button = (name: string | RegExp) => screen.findByRole("button", { name });
 const click = async (name: string | RegExp) => fireEvent.click(await button(name));
 const entry = /Codex 原生插件与技能/;
 
-function mount(params: { enabled?: boolean; installed?: boolean; failWrites?: boolean; delay?: Promise<void> } = {}) {
+function mount(params: {
+  enabled?: boolean; installed?: boolean; failWrites?: boolean; delay?: Promise<void>;
+  sample?: { plugin: CodexNativePlugin; skill: CodexNativeSkill };
+} = {}) {
   const auth = createMemoryAuthSession(() => {}, "sample-token");
   const calls: string[] = [];
   const changes: CodexNativeAction[] = [];
-  let item = params.installed ? { ...plugin, installed: true, enabled: true, installedVersion: "1" } : plugin;
+  const source = params.sample?.plugin ?? plugin;
+  let item = params.installed ? { ...source, installed: true, enabled: true, installedVersion: "1" } : source;
   let enabled = true;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
     const target = new URL(url, "https://example.org");
@@ -41,9 +45,9 @@ function mount(params: { enabled?: boolean; installed?: boolean; failWrites?: bo
       changes.push(body);
       if (params.failWrites) return Response.json({ error: "状态过期" }, { status: 409 });
       if (body.action === "skill") enabled = body.enabled;
-      else if (body.action === "uninstall") item = plugin;
+      else if (body.action === "uninstall") item = source;
       else if (body.action === "disable" || body.action === "enable") item = { ...item, enabled: body.action === "enable" };
-      else item = { ...plugin, installed: true, enabled: true, installedVersion: "2" };
+      else item = { ...source, installed: true, enabled: true, installedVersion: "2" };
       return Response.json({ ok: true });
     }
     const view = target.searchParams.get("view") ?? "";
@@ -63,7 +67,7 @@ function mount(params: { enabled?: boolean; installed?: boolean; failWrites?: bo
           return Response.json({ plugin: external, skills: [], apps: ["Docs"], mcpServers: ["Cloud"], revision: "2" });
         }
         await params.delay;
-        return Response.json({ plugin: item, skills: [{ ...skill, enabled }], apps: [], mcpServers: [], revision: "abc" });
+        return Response.json({ plugin: item, skills: [{ ...(params.sample?.skill ?? skill), enabled }], apps: [], mcpServers: [], revision: "abc" });
       default: throw new Error("unexpected view");
     }
   }));
@@ -168,6 +172,39 @@ describe("插件统一管理", () => {
     await button("更新插件");
     expect(screen.queryByText(/核对最新内容/)).not.toBeInTheDocument();
     expect(changes).toEqual([{ action: "update", name: "site-kit", revision: "abc", confirmed: true }]);
+  });
+
+  test("附带技能预览、管理和确认都用中文，复制与操作仍用原始标识", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const previous = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    try {
+      const { changes } = mount({ sample: {
+        plugin: { ...plugin, name: "game-studio", title: "Game Studio" },
+        skill: { ...skill, name: "game-studio:game-playtest", description: "Test the game in a browser." },
+      } });
+      await click(/(Game Studio|网页游戏工作室)：.*打开详情/);
+      await screen.findByText("网页游戏试玩检查");
+      expect(screen.getByText(/在浏览器中试玩游戏/)).toBeInTheDocument();
+      expect(screen.queryByText(/Test the game|game-studio:game-playtest|复制指令/)).toBeNull();
+      await click("安装插件");
+      await click("确认安装");
+      await click(/复制指令.*网页游戏试玩检查/);
+      expect(writeText).toHaveBeenCalledWith("$game-studio:game-playtest");
+      fireEvent.click(await screen.findByRole("switch", { name: "停用 网页游戏试玩检查" }));
+      await screen.findByText(/停用「网页游戏试玩检查」/);
+      await click("确认停用");
+      await screen.findByRole("switch", { name: "启用 网页游戏试玩检查" });
+      expect(screen.queryByText(/复制指令/)).toBeNull();
+      expect(screen.getByText(/在浏览器中试玩游戏/)).toBeInTheDocument();
+      expect(changes).toEqual([
+        { action: "install", name: "game-studio", revision: "abc", confirmed: true },
+        { action: "skill", id: "skill-ref", enabled: false, confirmed: true },
+      ]);
+    } finally {
+      if (previous) Object.defineProperty(navigator, "clipboard", previous);
+      else Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 
   test.each(["安装「Site Kit」", open])("旧账号操作 %s 晚到不会在新账号弹确认或提交", async (trigger) => {
