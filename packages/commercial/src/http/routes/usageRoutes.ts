@@ -245,8 +245,8 @@ async function fetchUserLedgerPage(
   ledgerLimit: number,
   ledgerBeforeRaw: string | null,
 ) {
-  const { listLedger } = await import("../../admin/ledger.js");
-  const ledgerResult = await listLedger({
+  const { listUserLedger } = await import("../../admin/ledger.js");
+  const ledgerResult = await listUserLedger({
     userId: uid,
     limit: ledgerLimit,
     before: ledgerBeforeRaw && ledgerBeforeRaw !== "" ? ledgerBeforeRaw : undefined,
