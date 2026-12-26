@@ -13,6 +13,26 @@ first, rechecks pressure, then repeats admission before any discovery.
 Another GC, a noncommitted cutover, reviewed/manual runs, and contention
 after discovery starts never trigger retries. No timer change is needed.
 
+### Daily disk GC and the release window
+
+The 03:45 UTC job runs the canonical checkout's `scripts/v5-host-disk-gc.sh`.
+Use `--dry-run` for inspection. The daily apply owns its own `disk-gc.lock`
+throughout. It briefly tests the release fence, **drops it for discovery**,
+then tries deploy → prepare → prewarm without waiting. A missing/replaced
+lock, a train/ride reservation, changed cutover, changed protection set or
+recycled path invalidates the plan before any deletion (75). Never unlink
+lock files. A later invocation builds a fresh private plan.
+
+The lock probe has a 3 s alarm. Revalidation and mutations share a 25 s
+group timeout with 2 s termination grace. An interrupted commit can be
+partial and must not be treated as a safe skip. Inspect `journalctl -u
+openclaude-v5-disk-gc.service` for `commit_seconds`, the outcome and
+`tsx_deleted`. The summary lists **planned** work, not measured free space.
+For TSX the daily job only considers old, unopened, single-link flat cache
+keys (six hours since both access and modification). An incomplete process
+view retains the batch. The hourly collector's independent 48h policy and
+the two schedules are unchanged. No unit replacement for script-only updates.
+
 After the reviewed code reaches the personal canonical tree, compare the
 two worktree unit templates to the installed files, back up the originals,
 verify with systemd-analyze, install the matching pair, daemon-reload and
