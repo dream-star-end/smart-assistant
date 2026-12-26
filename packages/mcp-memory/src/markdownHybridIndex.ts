@@ -18,6 +18,7 @@ import { dirname, join } from 'node:path'
 import Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
 import { createLimitRegistry } from '@openclaude/kernel'
+import type { SearchBudget } from './searchBudget.js'
 import { QMD_EMBED_LOCAL_PATH } from '@openclaude/protocol'
 import { paths, reciprocalRankFusion, tokenizeCoreMemory } from '@openclaude/storage'
 import {
@@ -167,10 +168,12 @@ export interface MarkdownChunk {
 export interface MarkdownHybridEmbedder {
   readonly modelId: string
   readonly dimensions: number
-  embed(texts: string[], kind: 'query' | 'document'): Promise<Float32Array[]>
+  embed(texts: string[], kind: 'query' | 'document', signal?: AbortSignal): Promise<Float32Array[]>
 }
 
 export interface MarkdownHybridIndexOptions {
+  /** Shared across sync and query for this interactive request only. */
+  searchBudget?: SearchBudget
   /** Override SQLite index path (defaults to `<memoryRoot>/markdown-memory-index.db`). */
   dbPath?: string
   /** Override root directory for the default index DB filename (defaults to `paths.home`). */
@@ -230,6 +233,8 @@ export interface MarkdownSearchResult {
 }
 
 export interface MarkdownSearchOptions {
+  /** When tied to a verified snapshot, never expose another sync's revision. */
+  sourceSnapshot?: readonly MarkdownSourceDocument[]
   limit?: number
   groupByFile?: boolean
   enableVectors?: boolean
@@ -566,11 +571,12 @@ async function createLocalOnnxEmbedder(modelDir: string): Promise<MarkdownHybrid
     return {
       modelId,
       dimensions: DEFAULT_QMD_EMBEDDING_DIMENSIONS,
-      async embed(texts: string[], kind: 'query' | 'document'): Promise<Float32Array[]> {
+      async embed(texts: string[], kind: 'query' | 'document', signal?: AbortSignal): Promise<Float32Array[]> {
         if (texts.length === 0) return []
         const prefix = kind === 'query' ? 'query: ' : 'passage: '
         const vectors: Float32Array[] = []
         for (let at = 0; at < texts.length; at += EMBED_BATCH_SIZE) {
+          signal?.throwIfAborted()
           const batch = texts.slice(at, at + EMBED_BATCH_SIZE).map((t) => `${prefix}${t}`)
           const tensor = await pipe(batch, {
             pooling: 'mean',
@@ -623,17 +629,19 @@ export function createGatewayWarmOnnxEmbedder(
   return {
     modelId,
     dimensions: DEFAULT_QMD_EMBEDDING_DIMENSIONS,
-    async embed(texts: string[], kind: 'query' | 'document'): Promise<Float32Array[]> {
+    async embed(texts: string[], kind: 'query' | 'document', signal?: AbortSignal): Promise<Float32Array[]> {
       if (texts.length === 0) return []
       if (Date.now() >= warmBackoffUntil) {
         try {
           const vectors: Float32Array[] = []
           for (let at = 0; at < texts.length; at += EMBED_BATCH_SIZE) {
+            signal?.throwIfAborted()
             const batch = texts.slice(at, at + EMBED_BATCH_SIZE)
             const res = await postJsonToGateway(endpointUrl, {
               headers,
               body: JSON.stringify({ modelDir, kind, texts: batch }),
               timeoutMs: GATEWAY_WARM_EMBED_TIMEOUT_MS,
+              signal,
             })
             if (res.statusCode !== 200) {
               throw new Error(`gateway warm embed returned HTTP ${res.statusCode}`)
@@ -655,16 +663,18 @@ export function createGatewayWarmOnnxEmbedder(
           }
           return vectors
         } catch {
+          signal?.throwIfAborted()
           /* best-effort: gateway unreachable or disabled; back off and fall back to in-process ONNX */
           warmBackoffUntil = Date.now() + GATEWAY_WARM_EMBED_COOLDOWN_MS
         }
       }
 
       const fallback = await fallbackLoader(modelDir)
+      signal?.throwIfAborted()
       if (!fallback) {
         throw new Error('local ONNX embedder unavailable after gateway warm fallback')
       }
-      return fallback.embed(texts, kind)
+      return fallback.embed(texts, kind, signal)
     },
   }
 }
@@ -791,6 +801,7 @@ interface StoredFileRow {
 }
 
 interface StoredChunkRow {
+  content_sha256: string
   chunk_id: string
   path: string
   label: string
@@ -1027,16 +1038,15 @@ export class MarkdownHybridIndex {
         fallbackReason: probe.fallbackReason,
       }
     }
-    const embedder = await loadLocalOnnxEmbedder(
-      { modelDir: probe.modelDir },
-      this.options.env,
-    )
+    const load = () => loadLocalOnnxEmbedder({ modelDir: probe.modelDir }, this.options.env)
+    const budget = this.options.searchBudget
+    const embedder = budget ? await budget.run(load).catch(() => null) : await load()
     if (!embedder) {
       return {
         embedder: null,
         semanticBackend: 'fts-only',
         resolvedModelDir: probe.modelDir,
-        fallbackReason: 'onnx_runtime_load_failed',
+        fallbackReason: budget?.signal.aborted ? 'semantic_timeout' : 'onnx_runtime_load_failed',
       }
     }
     return {
@@ -1342,7 +1352,11 @@ export class MarkdownHybridIndex {
       const batch = work.slice(at, at + EMBED_BATCH_SIZE)
       let vectors: Array<Float32Array | null>
       try {
-        const rows = await embedder.embed(batch.map(item => item.text), 'document')
+        const texts = batch.map(item => item.text)
+        const budget = this.options.searchBudget
+        const rows = budget
+          ? await budget.run(signal => embedder.embed(texts, 'document', signal))
+          : await embedder.embed(texts, 'document')
         if (rows.length !== batch.length) {
           failed = true
           continue
@@ -1351,6 +1365,7 @@ export class MarkdownHybridIndex {
         if (vectors.some(v => !v)) failed = true
       } catch {
         failed = true
+        if (this.options.searchBudget?.signal.aborted) break
         continue
       }
       written += save.immediate(batch, vectors)
@@ -1409,7 +1424,10 @@ export class MarkdownHybridIndex {
     if (!hasVectors) return []
 
     try {
-      const [rawQueryVec] = await embedder.embed([query], 'query')
+      const budget = this.options.searchBudget
+      const [rawQueryVec] = budget
+        ? await budget.run(signal => embedder.embed([query], 'query', signal))
+        : await embedder.embed([query], 'query')
       if (!rawQueryVec) return null
       const queryVec = normalizeUnitVector(rawQueryVec, embedder.dimensions)
       if (!queryVec) return null
@@ -1464,7 +1482,7 @@ export class MarkdownHybridIndex {
     const placeholders = chunkIds.map(() => '?').join(',')
     const rows = this.db
       .prepare(
-        `SELECT c.chunk_id, c.path, f.label, f.size, c.heading_path,
+        `SELECT c.chunk_id, c.path, f.label, f.size, f.content_sha256, c.heading_path,
                 c.start_offset, c.end_offset, c.text
          FROM md_chunks c
          JOIN md_files f ON f.scope = c.scope AND f.path = c.path
@@ -1532,11 +1550,18 @@ export class MarkdownHybridIndex {
       rrfK,
     )
     const chunkMeta = this.loadChunksByIds(fused.map((f) => f.id))
+    const snapshot = opts.sourceSnapshot && new Map(opts.sourceSnapshot.map(doc => [doc.path, doc]))
 
     const chunkHits: MarkdownSearchHit[] = []
     for (const candidate of fused) {
       const meta = chunkMeta.get(candidate.id)
       if (!meta) continue
+      if (snapshot) {
+        const current = snapshot.get(meta.path)
+        if (!current || current.label !== meta.label) continue
+        const expected = current.contentSha256 ?? computeContentSha256(`${current.label}\0${current.content}`)
+        if (meta.content_sha256 !== expected) continue
+      }
       chunkHits.push({
         chunkId: meta.chunk_id,
         path: meta.path,

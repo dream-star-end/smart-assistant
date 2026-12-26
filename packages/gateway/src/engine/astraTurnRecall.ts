@@ -1,8 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import {
   MEMORY_FILE_RE, MemoryDir, isMemoryExpired, memoryCalendarDate,
-  parseMemoryFrontmatter, scanMemoryContent,
+  parseMemoryFrontmatter, parseMemoryAceMeta, scanMemoryContent,
 } from '@openclaude/storage'
+import { memoryRanker } from './astraMemoryRanking.js'
+import { referenceProbe } from './astraReferenceHints.js'
 import { readTurnContext } from '../contextFacade.js'
 import { digest, label, matchTopic } from '../assistant/contextPolicy.js'
 
@@ -33,33 +35,41 @@ function topic(query: string) {
  * revocation checks. Mirror MemoryDir.renderForInjectionReadonly, but check
  * expiry only for strong candidates instead of serially opening every note. */
 export async function readTurnRecallIndex(sessionId: string, query: string) {
-  const score = topic(query.slice(0, 320))
+  const score = memoryRanker(query)
+  const refs = referenceProbe(query)
   const context = await readTurnContext(sessionId, {
     reader: agentId => ({
       async renderForInjectionReadonly(maxChars, maxLines, opts) {
         const dir = new MemoryDir(agentId)
+        refs.bind(dir.indexPath())
         const raw = await readFile(dir.indexPath(), 'utf8').catch(() => '')
         const today = opts?.today ?? memoryCalendarDate()
         const candidates = raw.slice(0, maxChars).split(/\r?\n/).slice(0, maxLines)
           .flatMap(row => {
             const m = pointer.exec(row)
             if (!m || !MEMORY_FILE_RE.test(m[2]!) || !scanMemoryContent(row).ok) return []
-            const rank = Math.max(score(m[1]!), score(m[3] ?? '') - 2)
-            return rank >= 6 ? [{ file: m[2]!, row, rank }] : []
+            const rank = score(m[1]!, m[3] ?? '')
+            const possible = refs.possible(row)
+            if (rank < 6 && !possible) return []
+            return [{ file: m[2]!, title: m[1]!, hook: m[3] ?? '', row, rank, possible }]
           })
-          .sort((a, b) => b.rank - a.rank).slice(0, 6)
-        const rows = await Promise.all(candidates.map(async ({ file, row }) => {
+          .sort((a, b) => Number(b.possible) - Number(a.possible) || b.rank - a.rank).slice(0, 6)
+        const rows = await Promise.all(candidates.map(async ({ file, title, hook, row, rank }) => {
           const note = await dir.readReadonly(file)
-          if (!note || isMemoryExpired(parseMemoryFrontmatter(note.content).fm.expires, today)) return null
-          return row
+          if (!note || !scanMemoryContent(note.content).ok) return null
+          const { fm, body } = parseMemoryFrontmatter(note.content)
+          if (isMemoryExpired(fm.expires, today) || parseMemoryAceMeta(fm).status === 'superseded') return null
+          const ref = refs.verify(row, body)
+          if (ref) return `- [${title}](memory/${file}) — ${ref} · ${hook}`
+          return rank >= 6 ? row : null
         }))
         return rows.filter(Boolean).join('\n') || null
       },
     }),
   })
-  return context?.status === 'ready'
-    ? context.sources.find(source => source.kind === 'core-index')?.content ?? null
-    : null
+  if (context?.status !== 'ready') return null
+  refs.publish()
+  return context.sources.find(source => source.kind === 'core-index')?.content ?? null
 }
 
 function references(query: string, index: string, catalog: RecallCatalog) {
@@ -68,20 +78,21 @@ function references(query: string, index: string, catalog: RecallCatalog) {
   const named = (name: string) => /[\u4e00-\u9fff]/.test(name)
     ? name.length > 1 && query.includes(name.toLowerCase()) : words.has(name.toLowerCase())
   const memory: Hit[] = []
+  const rankMemory = memoryRanker(query)
   for (const row of index.slice(0, 25600).split('\n')) {
     const m = pointer.exec(row)
     if (!m || !MEMORY_FILE_RE.test(m[2]!) || label(m[2]!, 170) !== m[2]) continue
     const title = label(m[1]!, 54)
     const hook = label(m[3] ?? '', 54)
-    const rank = Math.max(score(title), score(hook) - 2)
-    if (rank >= 6) memory.push({ score: rank, line: `[${title}](memory/${m[2]})${hook ? ' — ' + hook : ''}` })
+    const rank = rankMemory(m[1]!, m[3] ?? '')
+    if (rank >= 6) memory.push({ score: rank, line: `[${title}](memory/${m[2]})${hook ? ` — ${hook}` : ''}` })
   }
   const skills: Hit[] = []
   const deadline = performance.now() + 5
   for (const [i, { name, description }] of catalog.skills.slice(0, 512).entries()) {
     if (i && i % 32 === 0 && performance.now() >= deadline) break
     if (!/^[\p{L}\d_-]{2,96}$/u.test(name)) continue
-    const rank = named(name) ? 1000 : score(name + ' ' + description.slice(0, 220))
+    const rank = named(name) ? 1000 : score(`${name} ${description.slice(0, 220)}`)
     if (rank >= 6) skills.push({ score: rank, line: `${label(name)} — ${label(description, 52)}（用 skill_view 加载）` })
   }
   const experts: Hit[] = []
@@ -142,8 +153,8 @@ export class AstraTurnRecall {
         for (const line of references(query, index ?? '', catalog)) {
           const id = digest(line)
           if (this.seen.has(id) || ids.has(id)) continue
-          if (Buffer.byteLength(start + body + '\n' + line + end) > 1500) continue
-          body += '\n' + line
+          if (Buffer.byteLength(`${start + body}\n${line}${end}`) > 1500) continue
+          body += `\n${line}`
           ids.add(id)
         }
         for (const id of ids) this.seen.add(id)

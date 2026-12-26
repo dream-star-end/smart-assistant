@@ -17,9 +17,10 @@
  * (antigravityModelCooldown.ts).
  */
 import type { Pool } from 'pg'
-import { antigravityDirectoryUpstreamModels } from '@openclaude/protocol'
+import { antigravityCliModelId, antigravityDirectoryUpstreamModels } from '@openclaude/protocol'
 import {
   ANTIGRAVITY_ELIGIBILITY_PROBE_ID,
+  ANTIGRAVITY_QUOTA_TTL_MS,
   type AntigravityModelAvailability,
   extractSanitizedAntigravityReason,
 } from './antigravityQuota.js'
@@ -115,6 +116,10 @@ export interface AntigravityAccountPick {
 /** Affinity key of the Antigravity subscription pool (one binding per user). */
 export const ANTIGRAVITY_AFFINITY_SERVICE = 'antigravity'
 
+// Auto-Dream is deferrable. Keep at least a fifth of the observed upstream
+// allowance and local admission capacity for interactive turns.
+const dreamReserve = 0.2
+
 /** Keep the preferred pool under both thresholds. In selfhost, a full account is
  * still eligible for a delegate if the rolling minute budget has room. */
 function preferredCapacity<T extends { id: string }>(
@@ -155,10 +160,15 @@ export async function pickAntigravityAccount(
      * the per-account in-flight ceiling. Neither mode bypasses model/account eligibility.
      */
     strictCapacity?: boolean
+    /** Private background lane. Always strict, even on a selfhost allowing delegate overflow. */
+    autoDreamEffort?: 'medium' | 'high'
     /** Relay handoff: never half-open or overflow on behalf of a retry. */
     handoff?: boolean
   } = {},
 ): Promise<AntigravityAccountPick | null> {
+  const dream = deps.autoDreamEffort !== undefined
+  const wire = dream ? antigravityCliModelId(deps.modelId, deps.autoDreamEffort) : undefined
+  if (dream && (!wire || !deps.userId || !deps.reserveToken || deps.handoff)) return null
   const res = await (deps.pool ?? getPool()).query<{
     id: string
     email: string
@@ -177,7 +187,17 @@ export async function pickAntigravityAccount(
   )
   const usable: typeof res.rows = []
   for (const row of res.rows) {
-    if (deps.handoff && (row.status !== 'active' || row.health_score < 80 || !row.available_models)) continue
+    if ((deps.handoff || dream) && (row.status !== 'active' || row.health_score < 80 || !row.available_models)) continue
+    if (dream && wire) {
+      const now = Date.now()
+      const quota = row.available_models?.[wire]
+      const observedAt = quota?.observedAtMs
+      const fraction = quota?.remainingFraction
+      if (typeof observedAt !== 'number' || !Number.isSafeInteger(observedAt) || observedAt <= 0 ||
+          observedAt > now || now - observedAt >= ANTIGRAVITY_QUOTA_TTL_MS ||
+          typeof fraction !== 'number' || !(fraction > dreamReserve && fraction <= 1) ||
+          (quota?.resetTime != null && !(Date.parse(quota.resetTime) > now))) continue
+    }
     if (deps.modelId && !antigravityAccountSupportsModel(row.available_models, deps.modelId, Date.now())) continue
     if (deps.skip && (await deps.skip(BigInt(row.id)))) continue
     usable.push(row)
@@ -193,8 +213,14 @@ export async function pickAntigravityAccount(
       availableModels: usable[0].available_models,
     }
   }
-  const caps = await affinitySettings()
-  const limits = deps.handoff ? 'strict' : antigravityAdmissionLimits(deps.strictCapacity)
+  const settings = await affinitySettings()
+  const caps = dream ? {
+    ...settings,
+    antigravityInflight: Math.floor(settings.antigravityInflight * (1 - dreamReserve)),
+    antigravityRatePerMin: Math.floor(settings.antigravityRatePerMin * (1 - dreamReserve)),
+  } : settings
+  if (dream && !(caps.antigravityInflight > 0 && caps.antigravityRatePerMin > 0)) return null
+  const limits = deps.handoff || dream ? 'strict' : antigravityAdmissionLimits(deps.strictCapacity)
   const uncapped = preferredCapacity(usable, caps, limits)
   if (uncapped.length === 0) return null
   const bestTier = Math.min(...uncapped.map(tier))

@@ -99,12 +99,12 @@ describe("MemoryAboutMeTab · 双向无损序列化", () => {
       </TooltipProvider>,
     );
 
-    // 补充说明编辑框默认干净，不暴露系统 HTML 注释；注释安静收纳在折叠区
+    // 系统注释原样往返，但普通页面不能显示系统注释或原始文档
     const notesBox = await screen.findByLabelText("关于我自由补充");
     expect(notesBox).toHaveValue("");
-    expect(screen.getByTestId("about-me-system-comments")).toHaveTextContent(
-      "系统自动维护备注（1 条 · 保存时原样保留）",
-    );
+    expect(screen.queryByTestId("about-me-system-comments")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("about-me-raw-preview")).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(sysComment);
     // 无改动时不展示禁用态「保存更改」按钮
     expect(screen.queryByRole("button", { name: "保存更改" })).not.toBeInTheDocument();
 
@@ -147,6 +147,31 @@ describe("MemoryAboutMeTab · 双向无损序列化", () => {
 });
 
 describe("MemoryProjectTab · 项目记忆收编与来源追溯", () => {
+  test("过期与无法读取的约定不算生效；已停用列表只显示本项目的正文标题", async () => {
+    vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([
+      { id: "p1", name: "项目一", archivedAt: null } as never,
+    ]);
+    const item = { projectId: "p1", slug: "internal", contentSha256: "h", version: 2 };
+    vi.spyOn(taskboardApi, "listProjectMemories").mockImplementation(async (_a, pid, status) => ({
+      projectId: pid,
+      official: status === "deprecated" ? [
+        { ...item, slug: "internal-4", deprecated: true, content: "旧的合同规则" },
+        { ...item, projectId: "p2", deprecated: true, content: "其他项目规则" },
+      ] : [
+        { ...item, content: "本周规则" },
+        { ...item, slug: "internal-2", content: "旧的发布约定", expires: "2000-01-01" },
+        { ...item, slug: "internal-3", content: "不可信内容", tampered: true },
+      ],
+      candidates: [],
+    }));
+    render(<TooltipProvider><ToastProvider><MemoryProjectTab auth={auth} /></ToastProvider></TooltipProvider>);
+    expect(await screen.findByText(/共 1 条生效/)).toBeInTheDocument();
+    expect(screen.getByText("已过期")).toBeInTheDocument();
+    fireEvent.click(screen.getByText("查看已停用的项目记忆"));
+    expect(await screen.findByText("旧的合同规则")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/internal|其他项目规则|不可信内容/);
+  });
+
   test("支持多项目切换、来源（专家/会话/工单）展示，以及采纳/废弃操作", async () => {
     vi.spyOn(taskboardApi, "listProjects").mockResolvedValue([
       { id: "p1", key: "ALPHA", name: "Alpha 项目", archivedAt: null } as never,
@@ -213,10 +238,9 @@ describe("MemoryProjectTab · 项目记忆收编与来源追溯", () => {
       </TooltipProvider>,
     );
 
-    expect(await screen.findByText("deploy-rule")).toBeInTheDocument();
-    expect(screen.getByText(/专家：devops/)).toBeInTheDocument();
-    expect(screen.getByText(/会话：sess-alpha-1/)).toBeInTheDocument();
-    expect(screen.getByText(/工单：ALPHA-42/)).toBeInTheDocument();
+    expect(await screen.findByText("发布前必须跑完回归测试")).toBeInTheDocument();
+    expect(screen.getByText("来自项目对话")).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/devops|sess-alpha-1|ALPHA-42|deploy-rule/);
 
     // 采纳候选记忆
     fireEvent.click(screen.getByTestId("project-memory-promote-cand-1"));
@@ -224,12 +248,12 @@ describe("MemoryProjectTab · 项目记忆收编与来源追溯", () => {
 
     // 废弃已生效记忆（带确认）
     fireEvent.click(screen.getByTestId("project-memory-deprecate-deploy-rule"));
-    fireEvent.click(await screen.findByRole("button", { name: "废弃" }));
+    fireEvent.click(await screen.findByRole("button", { name: "停用" }));
     await waitFor(() => expect(deprecateSpy).toHaveBeenCalledWith(auth, "p1", "deploy-rule", 2));
 
     // 切换项目到 Beta
     fireEvent.change(screen.getByLabelText("选择项目"), { target: { value: "p2" } });
-    expect(await screen.findByText("beta-spec")).toBeInTheDocument();
+    expect(await screen.findByText("Beta 项目约定")).toBeInTheDocument();
     expect(listMem).toHaveBeenCalledWith(auth, "p2");
   });
 });

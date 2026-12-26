@@ -8,7 +8,8 @@ import {
   type freezeGrokExecutionDescriptor,
   type OutboundMessage,
 } from '@openclaude/protocol'
-import { recordAutoDreamSuccessfulSession, type AgentDef } from '@openclaude/storage'
+import { sha256Hex } from '@openclaude/kernel'
+import { classifyMemoryTurnPolicy, recordAutoDreamSuccessfulSession, type AgentDef } from '@openclaude/storage'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import type { GatewayStreamEvent } from '../ccbMessageParser.js'
 import { parseCreditBudgetFen } from '../creditExhaustion.js'
@@ -406,28 +407,39 @@ export async function schedulePostTurnAutoDream(opts: {
   ) {
     return
   }
-  let markerPersisted = false
+  if (!classifyMemoryTurnPolicy(opts.text ?? '', channel).allowed) return
+  const projectId = opts.session.projectId ?? undefined
+  const userText = opts.session.currentUserText ?? opts.text ?? ''
+  let markerSeq: number
   try {
-    await recordAutoDreamSuccessfulSession({
+    markerSeq = await recordAutoDreamSuccessfulSession({
       agentId,
       sessionId: sessionKey,
       channel,
       completedAt: Date.now(),
+      source: {
+        userId: activeUserId,
+        projectId: projectId ?? null,
+        turnIdx: opts.session.turns,
+        peerId: channel === 'webchat' ? opts.session.peerId : undefined,
+        userHash: sha256Hex(userText),
+        awaitPolicy: true,
+      },
     })
-    markerPersisted = true
   } catch (err) {
     host.log.warn('auto_dream_background_failed', { agentId }, err)
+    return
   }
-  if (!markerPersisted) return
   void host.autoDream
     .maybeSchedule({
       agentId,
       userId: activeUserId,
       sessionKey,
       channel,
-      userText: opts.text ?? '',
+      userText,
+      markerSeq,
       assistantText: opts.autoDreamAssistantText,
-      projectId: opts.session.projectId ?? undefined,
+      projectId,
     })
     .catch((err) => host.log.warn('auto_dream_background_failed', { agentId }, err))
   void host.autoDreamOptimizer

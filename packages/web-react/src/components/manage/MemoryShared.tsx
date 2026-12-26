@@ -50,7 +50,7 @@ export const TYPE_META: Record<
 > = {
   user: { label: "个人偏好", shortLabel: "偏好", tone: "info" },
   project: { label: "项目经验", shortLabel: "项目", tone: "accent" },
-  feedback: { label: "反馈纠偏", shortLabel: "纠偏", tone: "warning" },
+  feedback: { label: "做事习惯", shortLabel: "习惯", tone: "warning" },
   reference: { label: "参考资料", shortLabel: "资料", tone: "neutral" },
 };
 
@@ -206,7 +206,14 @@ export function formatMemorySource(source?: string | null): string {
   if (s === "manual" || s === "ui" || s === "user") return "手动创建";
   if (s === "auto_dream" || s === "auto-dream" || s === "autodream" || s === "auto") return "自动学习记忆";
   if (s === "chat" || s === "session" || s === "conversation") return "对话保存";
-  return source!.trim();
+  return "已保存的记忆";
+}
+
+/** Internal file identifiers are not display names; use the summary when available. */
+export function memoryTitle(file: MemoryFileMetaExt): string {
+  const name = file.name?.trim();
+  if (name && name !== file.file && name !== file.file.replace(/\.md$/i, "")) return name;
+  return file.description?.trim() || "未命名记忆";
 }
 
 /** 按时间分组（今天 / 近 7 天 / 更早），组内保持当前顺序。 */
@@ -703,7 +710,7 @@ export function AutoDreamReportCard({
                 ? undefined
                 : files.find((file) => file.file === change.file);
             const action = DREAM_ACTION_META[change.action];
-            const title = meta?.name?.trim() || change.file.replace(/\.md$/i, "");
+            const title = meta ? memoryTitle(meta) : change.action === "deleted" ? "已移除的记忆" : "已整理的记忆";
             const content = (
               <>
                 <span className="oc-surface-recessed w-10 shrink-0 rounded-md py-0.5 text-center text-caption font-medium text-muted">

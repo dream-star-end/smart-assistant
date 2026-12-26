@@ -65,9 +65,57 @@ test('as-of uses half-open validity and an independent inclusive recording cutof
   assert.deepEqual(ids(10, 11), [])
   assert.deepEqual(ids(10, 12), [first.factId])
   assert.deepEqual(ids(19, 30), [first.factId])
-  assert.deepEqual(ids(20, 24), [])
+  // The correction did not arrive until 25. Its effective date and identity must
+  // not leak through the earlier recording cutoff.
+  assert.deepEqual(ids(20, 24), [first.factId])
+  assert.deepEqual(memory.queryAsOf({ ...scope, validAt: 20, recordedAt: 24 }), [first])
   assert.deepEqual(ids(20, 25), [next.factId])
   assert.deepEqual(ids(30), [next.factId])
+})
+
+test('late corrections preserve what was known then and revise all overlapping intervals', t => {
+  const { db, memory } = fixture(t)
+  const original = memory.assertFact({ ...scope, value: 'A', validFrom: 1, recordedAt: 1 })
+  const revised = memory.assertFact({ ...scope, value: 'B', validFrom: 5, recordedAt: 10 })
+  const earlier = memory.assertFact({ ...scope, value: 'C', validFrom: 3, recordedAt: 12 })
+  const reopened = createDualTemporalMemoryStore(db)
+  const at = (validAt: number, recordedAt: number) =>
+    reopened.queryAsOf({ ...scope, validAt, recordedAt })
+  assert.deepEqual(at(7, 7), [original])
+  assert.deepEqual(at(7, 10), [revised])
+  assert.deepEqual(at(4, 11), [{ ...original, validTo: 5, supersededBy: revised.factId }])
+  assert.deepEqual(at(2, 12), [{ ...original, validTo: 3, supersededBy: earlier.factId }])
+  assert.deepEqual(at(3, 12), [earlier])
+  assert.deepEqual(at(7, 12), [earlier])
+  // A withdrawal takes priority even over a historical as-of snapshot.
+  assert.equal(reopened.retractFact('A', original.factId, 16), true)
+  assert.deepEqual(at(7, 7), [])
+  assert.deepEqual(at(2, 12), [])
+  assert.deepEqual(at(7, 10), [revised])
+})
+
+test('same-tick revisions retain the snapshot before the first change, including alternatives', t => {
+  const { memory } = fixture(t)
+  const one = memory.assertFact(original)
+  const two = memory.assertFact({ ...original, value: 'Tokyo', supersedeExisting: false })
+  memory.assertFact({ ...scope, value: 'Paris', validFrom: 25, recordedAt: 30 })
+  const last = memory.assertFact({ ...scope, value: 'Berlin', validFrom: 20, recordedAt: 30 })
+  assert.deepEqual(memory.queryAsOf({ ...scope, validAt: 32, recordedAt: 29 }), [two, one])
+  assert.deepEqual(memory.queryAsOf({ ...scope, validAt: 23, recordedAt: 30 }), [last])
+  assert.deepEqual(memory.queryAsOf({ ...scope, validAt: 23, recordedAt: 29, limit: 1 }), [two])
+  assert.throws(() => memory.assertFact({ ...scope, value: 'stale', validFrom: 18, recordedAt: 28 }), RangeError)
+  assert.deepEqual(memory.queryAsOf({ ...scope, validAt: 35 }), [last])
+})
+
+test('no cross-namespace fact intervals or replacement metadata survive a failed transaction', t => {
+  const { memory } = fixture(t)
+  const local = memory.assertFact(original)
+  const peer = memory.assertFact({ ...original, namespace: 'B', value: 'Osaka' })
+  assert.throws(() => memory.assertFact({ ...scope, valueJson: '{', validFrom: 15, recordedAt: 20 }))
+  const next = memory.assertFact({ ...scope, value: 'Seoul', validFrom: 18, recordedAt: 25 })
+  assert.deepEqual(memory.queryAsOf({ ...scope, validAt: 24, recordedAt: 21 }), [local])
+  assert.deepEqual(memory.queryAsOf({ ...scope, validAt: 19, recordedAt: 25 }), [next])
+  assert.deepEqual(memory.queryAsOf({ ...scope, namespace: 'B', validAt: 24, recordedAt: 21 }), [peer])
 })
 
 test('OCP time coordinates reject unsafe integers rather than silently rounding them', t => {

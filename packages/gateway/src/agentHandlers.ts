@@ -53,6 +53,7 @@ import {
   type AutoDreamOptimizerModelRun,
   type AutoDreamOptimizerProposal,
 } from './autoDreamOptimizer.js'
+import { tryEnhancedConsolidation } from './autoDreamEnhanced.js'
 import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import { AutoDreamPolicyClient, type AutoDreamOptimizerPolicy } from './autoDreamPolicy.js'
 import { normalizeAutoDreamSchedule } from './autoDreamSchedule.js'
@@ -1371,6 +1372,10 @@ export async function _runAutoDreamModel(
   this: AgentHandlersHost,
   input: AutoDreamModelRun,
 ): Promise<string> {
+  if (input.enhanced) {
+    const result = await tryEnhancedConsolidation(input)
+    if (result !== null) return result
+  }
   const cfg = await this._getAgentsConfig()
   const sourceAgent =
     cfg.agents.find((row) => row.id === input.agentId) ??

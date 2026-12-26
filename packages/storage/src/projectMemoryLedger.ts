@@ -15,7 +15,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { MEMORY_FILE_RE } from './memoryFrontmatter.js'
+import { MEMORY_FILE_RE, normalizeMemoryEol, parseMemoryFrontmatter } from './memoryFrontmatter.js'
+import { isMemoryExpired, memoryCalendarDate } from './memoryTtl.js'
 import { BOARD_PROJECT_ID_RE, incrementProjectContextVersion } from './projectContext.js'
 import { planCandidateFileName, ProjectMemoryDir, sha256Hex } from './projectMemoryDir.js'
 
@@ -494,6 +495,88 @@ export class ProjectMemoryLedger {
     }
   }
 
+  /** Human edit of an existing, active item, never a create or a restore. */
+  async editOfficial(opts: {
+    projectId: string
+    slug: string
+    expectedVersion: number
+    expectedSha256: string
+    content: string
+    actor: string
+  }): Promise<
+    | { ok: true; official: ProjectMemoryOfficialRow; idempotent?: boolean }
+    | { ok: false; error: 'not_found' | 'version_conflict' | 'invalid' | 'scan_rejected' | 'forbidden' }
+  > {
+    const projectId = assertBoardId(opts.projectId)
+    const { slug, expectedVersion, expectedSha256 } = opts
+    if (!MEMORY_FILE_RE.test(slug)) return { ok: false, error: 'invalid' }
+    const current = this.getOfficial(projectId, slug)
+    if (!current) return { ok: false, error: 'not_found' }
+    const conflict = { ok: false, error: 'version_conflict' } as const
+    if (current.deprecated || current.version !== expectedVersion ||
+        current.contentSha256 !== expectedSha256 || isMemoryExpired(current.expires ?? undefined, memoryCalendarDate())) {
+      return conflict
+    }
+    const dir = new ProjectMemoryDir(projectId)
+    const old = await dir.readOfficial(slug, expectedSha256)
+    if (!old) return conflict
+    const input = normalizeMemoryEol(opts.content)
+    const { body } = parseMemoryFrontmatter(input)
+    const before = parseMemoryFrontmatter(old.content).body
+    const header = old.content.slice(0, old.content.length - before.length)
+    if (!body.trim() || header.trim() !== input.slice(0, input.length - body.length).trim()) {
+      return { ok: false, error: 'invalid' }
+    }
+    // Derive the index hint on the server. An old description must not
+    // continue to inject a rule that the user has just corrected.
+    const hint = Array.from(body.trim().split('\n', 1)[0]!).slice(0, 180).join('')
+    const revised = header.replace(/^(description\s*:)[^\n]*/gim, (_, key) => `${key} ${hint}`)
+    const prepared = dir.prepareCandidateBody(slug, revised + body)
+    if (!prepared.ok) return { ok: false, error: prepared.error }
+    if (body.trim() === before.trim()) {
+      if (this.getOfficial(projectId, slug)?.version !== expectedVersion) return conflict
+      return { ok: true, official: current, idempotent: true }
+    }
+
+    const candidateId = randomUUID()
+    const revision = `edit-${candidateId}.md`
+    const eventId = randomUUID()
+    const now = Date.now()
+    const provenance = [current.sourceAgent, current.sourceSession, current.sourceTicket, current.supersedes, current.expires]
+    const committed = await dir.commitOfficialEdit(slug, expectedSha256, revision, prepared.stored, publish => {
+      runImmediateTx(this.db, () => {
+        const changed = this.db.prepare(
+          `UPDATE tb_project_memory_official
+           SET content_sha256 = ?, version = version + 1, event_id = ?, updated_at = ?
+           WHERE project_id = ? AND slug = ? AND version = ? AND content_sha256 = ? AND deprecated = 0`,
+        ).run(prepared.sha256, eventId, now, projectId, slug, expectedVersion, expectedSha256)
+        if (changed.changes !== 1) return
+        this.db.prepare(
+          `INSERT INTO tb_project_memory_candidate (
+             id, project_id, slug, file, content_sha256, status, version,
+             source_agent, source_session, source_ticket, supersedes, expires, created_at, updated_at
+           ) VALUES (?,?,?,?,?,'promoted',1,?,?,?,?,?,?,?)`,
+        ).run(candidateId, projectId, slug, revision, prepared.sha256, ...provenance, now, now)
+        const event = this.db.prepare(
+          `INSERT INTO tb_project_memory_event (
+             id, project_id, slug, action, content_sha256, actor,
+             source_agent, source_session, source_ticket, supersedes, expires, created_at
+           ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        )
+        event.run(randomUUID(), projectId, slug, 'create_candidate', prepared.sha256, opts.actor, ...provenance, now)
+        event.run(eventId, projectId, slug, 'promote', prepared.sha256, opts.actor, ...provenance, now)
+        bumpProjectContextVersion(this.db, projectId, now)
+        publish()
+      })
+    })
+    if (!committed) return conflict
+    await incrementProjectContextVersion(projectId).catch(() => {})
+    return {
+      ok: true,
+      official: { ...current, contentSha256: prepared.sha256, version: expectedVersion + 1, eventId, updatedAt: now },
+    }
+  }
+
   async promote(opts: {
     projectId: string
     candidateId: string
@@ -543,7 +626,7 @@ export class ProjectMemoryLedger {
           ON CONFLICT(project_id, slug) DO UPDATE SET
             content_sha256 = excluded.content_sha256,
             file = excluded.file,
-            version = excluded.version,
+            version = tb_project_memory_official.version + 1,
             event_id = excluded.event_id,
             expires = excluded.expires,
             deprecated = 0,

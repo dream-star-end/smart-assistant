@@ -157,6 +157,66 @@ describe('project memory HTTP', () => {
     db.close()
   })
 
+  it('project edits require a human and the exact active version/hash; concurrent edits cannot overwrite each other', async () => {
+    const db = freshDb()
+    try {
+      await withServer({ db, actor: 'human' }, async (base) => {
+        const makePath = async (key: string) => {
+          const project = await call(base, 'POST', '/api/board/projects', { key, name: key, templateIds: [] })
+          return `/api/board/projects/${(project.body.project as { id: string }).id}/memories`
+        }
+        const path = await makePath('EDIT')
+        const other = await makePath('ELSE')
+        const created = await call(base, 'POST', path, {
+          slug: 'report.md', content: CONTENT, sourceAgent: 'writer', sourceSession: 'origin', sourceTicket: 'ticket',
+        })
+        type Item = { slug: string; content: string; version: number; contentSha256: string; projectId: string }
+        const first = created.body.official as Item
+        const edit = {
+          slug: first.slug, expectedVersion: first.version, expectedSha256: first.contentSha256,
+          content: CONTENT.replace('项目约定用表格。', '每周使用英文。'),
+        }
+        await withServer({ db, actor: 'agent' }, async agentBase => {
+          assert.equal((await call(agentBase, 'POST', path, { edit })).status, 403)
+        })
+        assert.equal((await call(base, 'POST', other, { edit })).status, 404)
+        assert.equal((await call(base, 'POST', path, { edit: { ...edit, expectedSha256: '0'.repeat(64) } })).status, 409)
+        assert.equal((await call(base, 'POST', path, { edit: { ...edit, expectedVersion: undefined } })).status, 400)
+        assert.equal((await call(base, 'POST', path, { edit: { ...edit, content: edit.content.replace('type: project', 'expires: 2050-01-01') } })).status, 400)
+        const alternatives = ['每周使用英文。', '每周使用中文。']
+        const raced = await Promise.all(alternatives.map(line => call(base, 'POST', path, {
+          edit: { ...edit, content: CONTENT.replace('项目约定用表格。', line), sourceAgent: 'other' },
+        })))
+        assert.deepEqual(raced.map(r => r.status).sort(), [200, 409])
+        const winner = alternatives[raced.findIndex(r => r.status === 200)]!
+        const listed = await call(base, 'GET', path)
+        const live = (listed.body.official as Item[])[0]!
+        assert.equal(live.version, first.version + 1)
+        assert.notEqual(live.contentSha256, first.contentSha256)
+        assert.ok(live.content.endsWith(winner + '\n'))
+        assert.ok(live.content.includes(`description: ${winner}\n`))
+        assert.equal((listed.body.candidates as unknown[]).length, 2)
+        const dir = new ProjectMemoryDir(live.projectId)
+        const index = await dir.renderOfficialIndex([live], 8192, 80)
+        assert.ok(index && index.includes(winner))
+        assert.ok(!index.includes('表格'))
+        const snapshot = db.prepare(
+          'SELECT actor, source_agent, source_session, source_ticket FROM tb_project_memory_event WHERE project_id = ? AND action = ? ORDER BY rowid DESC LIMIT 1',
+        ).get(live.projectId, 'promote')
+        assert.deepEqual(snapshot, { actor: 'user:default', source_agent: 'writer', source_session: 'origin', source_ticket: 'ticket' })
+        assert.equal((await call(base, 'POST', path, { edit })).status, 409)
+        const current = { ...edit, content: live.content, expectedVersion: live.version, expectedSha256: live.contentSha256 }
+        assert.equal((await call(base, 'POST', path, { edit: current })).body.idempotent, true)
+        const dep = await call(base, 'POST', `${path}/report.md/deprecate`, { expectedVersion: live.version })
+        assert.equal(dep.status, 200)
+        const version = (dep.body.official as Item).version
+        assert.equal((await call(base, 'POST', path, { edit: { ...current, expectedVersion: version } })).status, 409)
+      })
+    } finally {
+      db.close()
+    }
+  })
+
   it('GET context/preview and old run context columns stay null', async () => {
     const db = freshDb()
     await withServer({ db, actor: 'human' }, async (base) => {

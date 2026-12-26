@@ -220,6 +220,7 @@ interface OptimizerState {
   startedAt?: string
   finishedAt?: string
   lastSuccessAt?: string
+  lastPaidAttemptAt?: string
   sessionsProcessedThroughSeq?: number
   sessionsReviewed: number
   pagesReviewed: number
@@ -329,7 +330,7 @@ export class AutoDreamOptimizerService {
     const policy = await this.policyClient.get()
     if (!isV2Policy(policy)) return
     const state = await readOptimizerState(trigger.agentId)
-    const last = parseTime(state.lastSuccessAt)
+    const last = parseTime(state.lastPaidAttemptAt ?? state.lastSuccessAt)
     if (last !== null && this.now() - last < policy.minIntervalHours * 60 * 60_000) return
     await this.run(trigger.agentId, trigger.userId, false)
   }
@@ -362,7 +363,7 @@ export class AutoDreamOptimizerService {
           await writeOptimizerState(agentId, cancelled)
           return cancelled
         }
-        const last = parseTime(current.lastSuccessAt)
+        const last = parseTime(current.lastPaidAttemptAt ?? current.lastSuccessAt)
         if (!manual && last !== null && this.now() - last < policy.minIntervalHours * 60 * 60_000) {
           return current
         }
@@ -404,6 +405,22 @@ export class AutoDreamOptimizerService {
         let modelRunStarted = false
         try {
           const auditBatches = packAutoDreamAuditPages(dataset.pages, this.mapBatchChars)
+          const fresh = await this.policyClient.get({ fresh: true })
+          if (!isV2Policy(fresh) || fresh.modelId !== policy.modelId ||
+              (!manual && dataset.sessionsReviewed < fresh.minNewSessions))
+            throw new Error('AUTO_DREAM_OPTIMIZER_POLICY_CHANGED')
+          // The run lock is exclusive across processes. Persist the paid cadence
+          // before any worker starts; failed calls must not retry every user turn.
+          const cadenceLock = await acquireKernelFileLock(paths.agentAutoDreamOptimizerLock(agentId))
+          try {
+            const claimed = await readOptimizerState(agentId)
+            if (claimed.runId !== runId || claimed.status !== 'running') return claimed
+            await writeOptimizerState(agentId, {
+              ...claimed, lastPaidAttemptAt: new Date(this.now()).toISOString(),
+            })
+          } finally {
+            await cadenceLock.release().catch(() => {})
+          }
           await this.replaceProgress(agentId, runId, {
             ...emptyOptimizerProgress(),
             stage: 'mapping',
@@ -626,12 +643,15 @@ export class AutoDreamOptimizerService {
               summary,
             )
           } else {
+            const commitPolicy = await this.policyClient.get({ fresh: true })
+            if (!isV2Policy(commitPolicy) || commitPolicy.modelId !== policy.modelId)
+              throw new Error('AUTO_DREAM_OPTIMIZER_POLICY_CHANGED')
             completedSuccessfully =
               (await this.finishSuccess(agentId, runId, dataset, hydratedProposals, summary)) ===
               'success'
           }
           if (completedSuccessfully && dataset.throughSeq > 0) {
-            await pruneAutoDreamSuccessEvents(agentId, dataset.throughSeq).catch(() => {})
+            await pruneAutoDreamSuccessEvents(agentId, dataset.throughSeq, 'optimizer_v2').catch(() => {})
           }
         } catch (err) {
           await this.finishFailed(agentId, runId, safeError(err))

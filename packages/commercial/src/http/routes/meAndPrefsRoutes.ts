@@ -148,7 +148,7 @@ export async function serveGetMyPreferences(
   sendJson(res, 200, {
     ...snap,
     features: {
-      auto_dream: autoDream,
+      auto_dream: deps.isSelfhostV5 === true ? { ...autoDream, enhanced_available: true } : autoDream,
       intelligent_ui: intelligentUiFeatureView(snap.prefs),
       input_prediction: inputPredictionFeatureView(snap.prefs),
       prompt_privacy: promptPrivacy,
@@ -174,7 +174,13 @@ export async function servePatchMyPreferences(
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
     throw new HttpError(400, "INVALID_BODY", "body must be a JSON object");
   }
-  const rawBody = body as Record<string, unknown>;
+  const { auto_dream_enhanced: enhanced, ...rawBody } = body as Record<string, unknown>;
+  if (enhanced !== undefined) {
+    if (typeof enhanced !== "boolean" ||
+        (enhanced && (deps.isSelfhostV5 !== true || rawBody.auto_dream_enabled !== true || rawBody.auto_optimizer_enabled === true))) {
+      throw new HttpError(400, "INVALID_PREFERENCES", "请在开启自动记忆后再授权增强整理。");
+    }
+  }
   const profile = rawBody.system_assistant_profile;
   let cachedPromptPrivacy: PromptPrivacySupport | undefined;
   if (profile && typeof profile === "object" && (profile as { enabled?: unknown }).enabled === true) {
@@ -209,7 +215,9 @@ export async function servePatchMyPreferences(
         return cachedAutoDream;
       },
     });
-    const snap = await patchPreferences(user.id, effectiveBody);
+    const snap = await patchPreferences(user.id, enhanced === undefined
+      ? effectiveBody
+      : { ...effectiveBody, auto_dream_enhanced: enhanced });
     const snapLegacy = snap.prefs.auto_dream_enabled === true;
     const snapOpt = snap.prefs.auto_optimizer_enabled === true;
     const reuseAutoDream =
@@ -225,7 +233,7 @@ export async function servePatchMyPreferences(
     sendJson(res, 200, {
       ...snap,
       features: {
-        auto_dream: autoDream,
+        auto_dream: deps.isSelfhostV5 === true ? { ...autoDream, enhanced_available: true } : autoDream,
         intelligent_ui: intelligentUiFeatureView(snap.prefs),
         input_prediction: inputPredictionFeatureView(snap.prefs),
         prompt_privacy: promptPrivacy,

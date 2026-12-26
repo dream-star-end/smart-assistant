@@ -9,6 +9,7 @@ import {
   ProjectMemoryDir,
   ProjectMemoryLedger,
   assertIdentityCompatExecution,
+  createDualTemporalFactReader,
   defaultOcp07MemoryDbPath,
   isProjectContextEnabled,
   paths,
@@ -331,13 +332,12 @@ function queryProjectWorldStateItems(
         .all(boardId)
     } catch { worldRows = [] }
     try {
-      factRows = db
-        .prepare<unknown[], RawDualTemporalFactRow>(
-          `SELECT entityKey, predicate, valueJson, sourceRef FROM ocp_memory_facts
-           WHERE namespace = ? AND validTo IS NULL AND supersededBy IS NULL AND retractedAt IS NULL
-             AND validFrom <= ? ORDER BY validFrom DESC, recordedAt DESC LIMIT 24`,
-        )
-        .all(`project:${boardId}`, nowMs)
+      factRows = createDualTemporalFactReader(db)({
+        namespace: `project:${boardId}`,
+        validAt: nowMs,
+        recordedAt: nowMs,
+        limit: 24,
+      })
     } catch { factRows = [] }
   } catch {
     return null
@@ -403,7 +403,7 @@ function formatProjectWorldStateBlock(
 
 /**
  * Read-only structured projection of active project WorldStateBlackboard entries and
- * valid (`validTo IS NULL`) DualTemporal facts into a bounded <= 1,500B UTF-8 block.
+ * DualTemporal facts known and effective now into a bounded <= 1,500B UTF-8 block.
  * Returns null when zero records exist (zero injection noise).
  */
 export function renderProjectWorldStateProjection(

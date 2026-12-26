@@ -79,6 +79,7 @@ export type PrefsView = {
   wechat_show_tool_calls?: boolean;
   wechat_proactive_push?: boolean;
   auto_dream_enabled?: boolean;
+  auto_dream_enhanced?: boolean;
   auto_optimizer_enabled?: boolean;
   hotkeys?: Record<string, string>;
   system_assistant_profile?: { enabled: boolean; nickname: string; sessionId: string };
@@ -90,6 +91,7 @@ export type AutoDreamFeatureView = {
   available: boolean;
   enabled: boolean;
   optimizer_enabled?: boolean;
+  enhanced_available?: boolean;
   legacy_enabled?: boolean;
   effective: boolean;
   minimum_plan_code: string;
@@ -131,6 +133,7 @@ export function extractAutoDreamFeature(snap: unknown): AutoDreamFeatureView | n
     ...(typeof row.legacy_enabled === "boolean"
       ? { legacy_enabled: row.legacy_enabled }
       : {}),
+    ...(row.enhanced_available === true ? { enhanced_available: true } : {}),
     effective: row.effective,
     minimum_plan_code: row.minimum_plan_code,
     min_interval_hours: row.min_interval_hours,

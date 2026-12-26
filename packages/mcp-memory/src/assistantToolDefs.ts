@@ -202,6 +202,7 @@ export const ASSISTANT_READONLY_MEMORY_TOOLS = [
         query: { type: 'string', description: '检索关键词或自然语言问题。' },
         limit: { type: 'number', description: '可选：最多返回条数（1-20，默认 5）。' },
         offset: { type: 'number', description: '可选：分页偏移（>=0，默认 0）。' },
+        deep: { type: 'boolean', description: '可选：初次检索未完成时，允许更长的语义检索时间。不扩大记忆范围。' },
       },
       required: ['query'],
     },

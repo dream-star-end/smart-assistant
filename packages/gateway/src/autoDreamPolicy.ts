@@ -13,6 +13,8 @@ export type AutoDreamPolicy =
       mode: 'legacy_memory_v1' | 'optimizer_v2'
       modelId: string
       modelName: string
+      /** Optional and only issued after explicit first-party opt-in. */
+      enhanced?: true
       minIntervalHours: number
       minNewSessions: number
       auditContext?: {
@@ -168,6 +170,7 @@ export function parseAutoDreamPolicy(raw: unknown): AutoDreamPolicy {
     mode,
     modelId: row.modelId,
     modelName: row.modelName,
+    ...(mode === 'legacy_memory_v1' && row.enhanced === true ? { enhanced: true as const } : {}),
     minIntervalHours: row.minIntervalHours,
     minNewSessions: row.minNewSessions,
     ...(auditContext ? { auditContext } : {}),
