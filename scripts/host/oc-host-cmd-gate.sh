@@ -739,6 +739,15 @@ _skip_command_wrappers() {
   _SKIP_POS="$pos"
 }
 
+# A reservation is NOT permission to increase a heap. Record actual
+# program/script positions, never grep user arguments for a command.
+_TS_BUILD=0
+_note_ts_cli() {
+  case " $* " in
+    *' -b '*|*' --build '*|*'packages/web-react'*|*'--max-old-space-size'*|*'--max_old_space_size'*)
+      if (( _TS_BUILD == 0 )); then _TS_BUILD=1; fi ;;
+  esac
+}
 # Shared option/subcommand scanner for package runners (npm / bun / pnpm / yarn).
 # Respects `--` as end-of-options (positional arguments after `--` are STILL captured!).
 # Args: <two_arg_opts_csv_with_colons> <args...>
@@ -831,6 +840,11 @@ _classify_pkg_runner() { # <cmd_base> <args...>
     npm)
       _scan_pkg_subcommands ":--prefix:-C:--workspace:-w:--userconfig:--cache:" "${words[@]}"
       local sub="$_PKG_SUB" sub2="$_PKG_SUB2"
+      case "$sub:$sub2" in
+        run:typecheck|run-script:typecheck|run:build:web-react|run-script:build:web-react) _TS_BUILD=2 ;;
+        run:build|run-script:build) [[ "$_INNER_CMD" != *web-react* ]] || _TS_BUILD=2 ;;
+        exec:tsc|x:tsc) _note_ts_cli "${words[@]}" ;;
+      esac
       if _is_safe_subcmd_token "$sub"; then
         _SEG_KIND="npm:${sub}"
         if [[ "$sub" == "run" || "$sub" == "run-script" || "$sub" == "exec" ]] && _is_safe_subcmd_token "$sub2"; then
@@ -924,6 +938,7 @@ _classify_pkg_runner() { # <cmd_base> <args...>
         local tool_base="${tool##*/}"
         [[ "$tool_base" == *@* ]] && tool_base="${tool_base%%@*}"
         _is_safe_subcmd_token "$tool_base" && _SEG_KIND="${cmd_base}:${tool_base}"
+        [[ "$tool_base" != tsc ]] || _note_ts_cli "${tool_args[@]}"
         case "$tool_base" in
           tsc|tsgo|vue-tsc|playwright|vite|esbuild|webpack)
             _SEG_TIER=2
@@ -1001,6 +1016,10 @@ _classify_runtime_tool() { # <cmd_base> <args...>
           *)
             if [[ -z "$first_script" ]]; then
               first_script="$tok"
+              case "${tok##*/}" in
+                tsc|tsc.js|_tsc.js) _note_ts_cli "${words[@]}" ;;
+                build-v5-worktree-tsc-seed.mjs) _TS_BUILD=2 ;;
+              esac
               _is_script_filename "$first_script" && _SEG_KIND="node:$(_sanitize_label "${first_script##*/}")"
               if _is_heavy_script_name "$first_script"; then
                 _SEG_TIER=2; return 0
@@ -1162,6 +1181,7 @@ _classify_segment() {
       return 0
       ;;
     tsc|tsgo|vue-tsc|make|gmake|ninja|playwright|chromium|chromium-headless-shell|chrome|google-chrome|vite|esbuild|webpack)
+      [[ "$cmd_base" != tsc ]] || _note_ts_cli "${rest[@]}"
       _SEG_KIND="$cmd_base"
       _SEG_TIER=2
       return 0
@@ -1365,9 +1385,11 @@ _classify_cmd_tier() {
   local max_tier=0
   local match_kind=""
   local first_light_kind=""
-  # A preceding build must not hide a later full inventory in a compound job.
-  local seek_inventory=0
+  # Preserve the first heavy label but still account for later compilers
+  # and inventories. The lexer still decides whether a token is a command.
+  local seek_inventory=0 seek_ts=0
   if [[ "$cmd_str" == *docker* ]]; then seek_inventory=1; fi
+  if [[ "$cmd_str" == *tsc* || "$cmd_str" == *typecheck* || "$cmd_str" == *build* ]]; then seek_ts=1; fi
 
   _tokenize_shell_cmd "$cmd_str"
   if (( ${#_TOKENS[@]} > 0 )); then
@@ -1383,7 +1405,7 @@ _classify_cmd_tier() {
           if (( _SEG_TIER > max_tier )); then
             max_tier="$_SEG_TIER"
             match_kind="${_SEG_KIND:-}"
-            if (( max_tier >= 2 && (!seek_inventory || _IO_INVENTORY) )); then
+            if (( max_tier >= 2 && !seek_ts && (!seek_inventory || _IO_INVENTORY) )); then
               _CMD_TIER=2
               _LAST_MATCH_KIND="${match_kind:-heavy}"
               return 0
@@ -1405,7 +1427,7 @@ _classify_cmd_tier() {
       if (( _SEG_TIER > max_tier )); then
         max_tier="$_SEG_TIER"
         match_kind="${_SEG_KIND:-}"
-        if (( max_tier >= 2 && (!seek_inventory || _IO_INVENTORY) )); then
+        if (( max_tier >= 2 && !seek_ts && (!seek_inventory || _IO_INVENTORY) )); then
           _CMD_TIER=2
           _LAST_MATCH_KIND="${match_kind:-heavy}"
           return 0
@@ -1428,7 +1450,7 @@ _classify_cmd_tier() {
         if (( _CMD_TIER > max_tier )); then
           max_tier="$_CMD_TIER"
           match_kind="${_LAST_MATCH_KIND:-}"
-          if (( max_tier >= 2 && (!seek_inventory || _IO_INVENTORY) )); then
+          if (( max_tier >= 2 && !seek_ts && (!seek_inventory || _IO_INVENTORY) )); then
             _CMD_TIER=2
             _LAST_MATCH_KIND="${match_kind:-heavy}"
             return 0
@@ -1502,9 +1524,9 @@ if ! [[ "$WAIT_TIMEOUT_SEC" =~ ^[0-9]+$ ]]; then
   WAIT_TIMEOUT_SEC=180
 fi
 
-# OCV5-1284: ordinary admission still gets 180s. Only a confirmed release
-# can pause it, for at most 20 minutes TOTAL across all trains. Honour an
-# explicitly shorter caller deadline unless the host opts in separately.
+# OCV5-1284/1632: ordinary admission gets 180s. Confirmed release and
+# verified compiler handoff share the existing 20min TOTAL ceiling.
+# Compiler waits never extend an explicit caller deadline.
 RELEASE_GRACE_SEC="${OC_HOST_RELEASE_GRACE_SEC:-1200}"
 if [[ -n "${OC_HOST_WAIT_TIMEOUT_SEC:-}" && -z "${OC_HOST_RELEASE_GRACE_SEC:-}" ]]; then
   RELEASE_GRACE_SEC=0
@@ -1564,7 +1586,7 @@ else
   _AUTO_TIER="$_raw_tier"
   _CMD_KIND="${_raw_kind:-cmd}"
 
-  if (( _IS_WRAPPER_PAYLOAD )) && { (( _AUTO_TIER < 2 )) || [[ "$_INNER_CMD" == *docker* ]]; }; then
+  if (( _IS_WRAPPER_PAYLOAD )); then
     _LAST_MATCH_KIND=""
     _CMD_TIER=0
     _classify_cmd_tier "$_INNER_CMD" 0
@@ -1716,6 +1738,18 @@ _cold_tsc_family() {
   _FAMILY_LAUNCH="$SLOTS_DIR/family.$_TEST_FAMILY.launch"
 }
 _cold_tsc_family
+# OCV5-1632: Share one host-wide reservation across heads, warm builds,
+# wrappers and npm fallback. Only the narrow literal above can raise V8.
+# npm typecheck itself sets 4096 even with a smaller inherited limit.
+if [[ "$_POOL" == heavy ]] && (( _TS_BUILD )); then
+  if (( _TS_BUILD == 1 )) && [[ "${NODE_OPTIONS:-}" =~ ^--max[-_]old[-_]space[-_]size=([1-9][0-9]{0,3})$ ]] &&
+     (( BASH_REMATCH[1] <= 2048 )) && [[ "$_INNER_CMD" != *NODE_OPTIONS* && "$_INNER_CMD" != *--max* ]]; then
+    _POOL_NODE_MAX_OLD_SPACE_MB="" # do not override the host cap
+  else
+    _ROOT_TSC_BUDGET=1
+    if (( MIN_AVAIL_MB < 6144 )); then MIN_AVAIL_MB=6144; fi
+  fi
+fi
 
 _JOB_ID="g-${_GATE_PID}-${RANDOM}"
 _QUEUE_FILE="" _QUEUE_FD=""
@@ -1862,7 +1896,7 @@ _write_slot_meta() {
     printf 'started_at=%s\n' "$_STARTED_AT"
     printf 'started_epoch=%s\n' "$_STARTED_EPOCH"
     printf 'cmd_kind=%s\n' "$_CMD_KIND"
-    if (( _ROOT_TSC_BUDGET )); then printf 'root_tsc_budget=1\n'; fi
+    printf 'root_tsc_budget=%s\n' "$_ROOT_TSC_BUDGET"
   } > "$meta_tmp"
   chmod 0600 "$meta_tmp" 2>/dev/null || true
   mv -f "$meta_tmp" "$_META_FILE"
@@ -2062,7 +2096,7 @@ _dump_pool_holders() {
 
 _dump_active_holders() {
   local any=0
-  if [[ "$_wait_reason" == "low_memory" ]]; then
+  if [[ "$_wait_reason" == low_memory || "$_wait_reason" == joint_budget ]]; then
     _dump_pool_holders "heavy" "$HEAVY_SLOTS" && any=1
     _dump_pool_holders "medium" "$MEDIUM_SLOTS" && any=1
   else
@@ -2077,6 +2111,7 @@ _start_ms="$(_now_ms)"
 _deadline_ms=$(( _start_ms + WAIT_TIMEOUT_SEC * 1000 ))
 _absolute_ms=$(( _deadline_ms + RELEASE_GRACE_SEC * 1000 ))
 _release_ms=0 _paused_until=0 _last_ms=$_start_ms _queue_head=""
+_compiler_ms=0 _compiler_until=0 _compiler_busy=0
 _wait_reason="slot_busy"
 _avail_mb="-1"
 _swap_pct="-1"
@@ -2226,6 +2261,7 @@ _residual_turn() {
 # waiter is collected by the next entrant, without PID/time/TTL guesses.
 _queue_turn() {
   if [[ -n "$_TEST_FAMILY" ]] && _family_busy; then
+    if (( _ROOT_TSC_BUDGET )) && [[ "$_TEST_FAMILY" == tsc-* ]]; then _compiler_busy=1; fi
     _defer_family
     return 1
   fi
@@ -2389,7 +2425,7 @@ _joint_allows() {
     fi
     exec 9>&-
   done
-  # One extra 1536 MiB unit per auto-sized compiler. Keep a unit of
+  # One extra 1536 MiB unit per large compiler. Keep a unit of
   # non-heap headroom in the 9 GiB slice even at normal host pressure.
   if (( large )); then
     (( _joint_next += large ))
@@ -2498,14 +2534,22 @@ _plan_residual_ok() {
   return 0
 }
 
-# Only for a slot already confirmed occupied. The auto-sized launcher
+# Only for a slot already confirmed occupied. The large compiler
 # publishes its first atomic record before releasing the joint selector.
 _root_tsc_holder() {
-  local key val
+  local key val legacy=""
   [[ -s "$1" ]] || return 1
   while IFS='=' read -r key val; do
-    [[ "$key:$val" != root_tsc_budget:1 ]] || return 0
+    case "$key:$val" in
+      root_tsc_budget:1) return 0 ;;
+      root_tsc_budget:0) return 1 ;;
+      cmd_kind:*) legacy="$val" ;;
+    esac
   done 2>/dev/null <"$1" || return 0
+  # Old gates did not publish a zero. A live legacy job can outlast refresh.
+  case "$legacy" in
+    npm:run:typecheck|npm:run-script:typecheck|npm:run:build|npm:run-script:build|npm:run:build:web-react|npm:run-script:build:web-react|tsc|npx:tsc|npm:exec:tsc|node:tsc.js) return 0 ;;
+  esac
   return 1
 }
 
@@ -2515,11 +2559,9 @@ _root_tsc_holder() {
 _try_slot() {
   local s active=0 candidate=0 meta large=0
   _refresh_budget
-  if (( _ROOT_TSC_BUDGET && _avail_mb < MIN_AVAIL_MB )); then
-    _defer_family low_memory
-    return 1
-  fi
-  (( _budget > 0 )) || return 1
+  # Detect a live compiler before low-memory deferral: its memory is
+  # precisely why the second compiler must wait outside the FIFO.
+  (( _budget > 0 || _ROOT_TSC_BUDGET )) || return 1
   for (( s=1; s<=_MAX_POOL_SLOTS; s++ )); do
     # Count old holders after a pool shrink. Never create or reassign a
     # slot above the current limit, even if its old lock is now free.
@@ -2527,13 +2569,14 @@ _try_slot() {
     meta="$SLOTS_DIR/$_POOL-$s.meta"
     exec 9>>"$SLOTS_DIR/$_POOL-$s.lock" || return 1
     if ! flock -n 9 || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
-      # Two 4608 MiB heaps alone would fill the 9 GiB personal slice.
+      # Two 4–4.5 GiB heaps leave no safe headroom in the 9 GiB slice.
       # Count live holders (including detached scopes) under the same
       # selector. Preserve the conservative veto for unknown holders.
       # Yield the FIFO as for cold siblings; never wait in a compute slot.
       if [[ "$_POOL" == heavy ]] && _root_tsc_holder "$meta"; then (( large += 1 )); fi
       if (( _ROOT_TSC_BUDGET )) && { (( large )) || [[ ! -s "$meta" ]]; }; then
         exec 9>&-
+        if (( large )); then _compiler_busy=1; fi
         _defer_family root_tsc_budget
         return 1
       fi
@@ -2543,11 +2586,19 @@ _try_slot() {
     fi
     exec 9>&-
   done
+  if (( _ROOT_TSC_BUDGET && _avail_mb < MIN_AVAIL_MB )); then
+    _defer_family low_memory
+    return 1
+  fi
+  (( _budget > 0 )) || return 1
   if (( active >= _budget || candidate == 0 )); then
     if (( active < _POOL_SLOTS )); then _wait_reason=pressure; fi
     return 1
   fi
-  _joint_allows "$active" "$large" || return 1
+  if ! _joint_allows "$active" "$large"; then
+    if (( _ROOT_TSC_BUDGET )); then _defer_family "$_wait_reason"; fi
+    return 1
+  fi
   # A pre-upgrade waiter may still acquire a physical slot without FD 8.
   exec 9>>"$SLOTS_DIR/$_POOL-$candidate.lock" || return 1
   meta="$SLOTS_DIR/$_POOL-$candidate.meta"
@@ -2567,6 +2618,7 @@ _try_slot() {
   fi
   if ! _artifact_budget; then
     exec 9>&-
+    if (( _ROOT_TSC_BUDGET )); then _defer_family artifact_budget; fi
     return 1
   fi
   if _plan_turn; then
@@ -2637,18 +2689,28 @@ _mark_release_wait() {
 _account_wait() {
   local until=$_paused_until
   (( until <= _now )) || until=$_now
-  if (( until > _last_ms )); then
-    (( _release_ms += until - _last_ms ))
-    if (( _release_ms > RELEASE_GRACE_SEC * 1000 )); then
-      _release_ms=$(( RELEASE_GRACE_SEC * 1000 ))
-    fi
+  local left=$(( RELEASE_GRACE_SEC * 1000 - _release_ms - _compiler_ms ))
+  if (( _compiler_until > _last_ms )); then
+    until=$_compiler_until
+    (( until <= _now )) || until=$_now
+    (( until <= _last_ms + left )) || until=$(( _last_ms + left ))
+    _compiler_ms=$(( _compiler_ms + until - _last_ms ))
+  elif (( until > _last_ms )); then
+    (( until <= _last_ms + left )) || until=$(( _last_ms + left ))
+    _release_ms=$(( _release_ms + until - _last_ms ))
   fi
   _last_ms=$_now
 }
 
 _next_wait_interval() {
   local hint=""
-  _paused_until=0
+  _paused_until=0 _compiler_until=0
+  # No ticket hint, no slot, no sharing this credit with another waiter.
+  # Require a fresh occupied compiler or locked cold family each interval.
+  if (( _compiler_busy && RELEASE_GRACE_SEC )) && [[ -z "${OC_HOST_WAIT_TIMEOUT_SEC:-}$_QUEUE_FILE" ]]; then
+    _compiler_until=$(( _now + 2500 ))
+    return 0
+  fi
   if (( RELEASE_GRACE_SEC > 0 )) && [[ -n "$_QUEUE_FILE" && -n "$_queue_head" ]] &&
      read -r hint 2>/dev/null < "$_queue_head" && [[ "$hint" =~ ^[1-9][0-9]{0,14}$ ]] &&
      (( hint > _now && hint <= _now + 2500 )); then
@@ -2665,13 +2727,13 @@ while true; do
   if (( _GATE_PARENT_PID > 1 )) && ! kill -0 "$_GATE_PARENT_PID" 2>/dev/null; then exit 143; fi
   _now="$(_now_ms)"
   _account_wait
-  if (( _first_attempt || _now < _deadline_ms + _release_ms )); then
-    _wait_reason=slot_busy
+  if (( _first_attempt || _now < _deadline_ms + _release_ms + _compiler_ms )); then
+    _wait_reason=slot_busy _compiler_busy=0
     exec 8>>"$SLOTS_DIR/$_POOL.admission" || exit 75
     if flock -n 8 && _queue_turn && _shared_select 7>>"$SLOTS_DIR/joint.admission"; then
       _now="$(_now_ms)"
       _account_wait
-      if (( _first_attempt || _now < _deadline_ms + _release_ms )); then
+      if (( _first_attempt || _now < _deadline_ms + _release_ms + _compiler_ms )); then
         if [[ "$_queue_head" != "$_QUEUE_FILE" ]]; then
           _log_syslog "action=residual class=$_POOL reason=plan_batch job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
         fi
@@ -2694,6 +2756,9 @@ while true; do
   if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|plan_turn|release_unknown)$ ]]; then
     _reported_reservation=1
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
+  elif (( ! _reported_family )) && [[ "$_wait_reason" == root_tsc_budget ]]; then
+    _reported_family=1
+    _log_syslog "action=queued class=$_POOL reason=root_tsc_budget job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
   elif (( ! _reported_family )) && [[ "$_wait_reason" == test_family ]]; then
     _reported_family=1
     _log_syslog "action=queued class=$_POOL reason=test_family family=$_TEST_FAMILY job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
@@ -2706,15 +2771,16 @@ while true; do
   fi
   _now="$(_now_ms)"
   _account_wait
-  if (( _now >= _deadline_ms + _release_ms )); then
+  if (( _now >= _deadline_ms + _release_ms + _compiler_ms )); then
     _timeout=admission
     if (( RELEASE_GRACE_SEC > 0 && _now >= _absolute_ms )); then _timeout=absolute; fi
     _waited_sec=$(( (_now - _start_ms) / 1000 ))
-    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND} timeout=$_timeout release_ms=$_release_ms"
+    _log_syslog "action=reject rc=75 class=${_POOL} reason=${_wait_reason} job_id=${_JOB_ID} wait_sec=${_waited_sec} avail_mb=${_avail_mb} budget=$_budget mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot min_avail_mb=${MIN_AVAIL_MB} pool=${_POOL} slots=${_POOL_SLOTS} session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND} timeout=$_timeout release_ms=$_release_ms compiler_ms=$_compiler_ms tsc_reservation=$_ROOT_TSC_BUDGET"
     {
       printf '[oc-host-cmd-gate] EX_TEMPFAIL (75): %s command admission timed out after %ss (reason=%s)\n' \
         "$_POOL" "$_waited_sec" "$_wait_reason"
-      printf '  Not started: timeout=%s release_ms=%s ordinary_ms=%s\n' "$_timeout" "$_release_ms" "$(( _now - _start_ms - _release_ms ))"
+      printf '  Not started: timeout=%s release_ms=%s ordinary_ms=%s\n' "$_timeout" "$_release_ms" "$(( _now - _start_ms - _release_ms - _compiler_ms ))"
+      if (( _compiler_ms )); then printf '  Compiler handoff: %sms (shared deadline)\n' "$_compiler_ms"; fi
       printf '  MemAvailable: %s MiB (threshold: %s MiB)\n' "$_avail_mb" "$MIN_AVAIL_MB"
       printf '  Pool: %s (slots: %s; heavy=%s, medium=%s)\n' "$_POOL" "$_POOL_SLOTS" "$HEAVY_SLOTS" "$MEDIUM_SLOTS"
       printf '  Caller: job_id=%s session=%s cmd_kind=%s\n' "$_JOB_ID" "$CALLER_SESSION" "$_CMD_KIND"
@@ -2726,7 +2792,7 @@ while true; do
     fi
     case "$_wait_reason" in
       test_family) printf '  Not started: %s tests are busy; waiting outside the compute pool.\n' "$_TEST_FAMILY" >&2 ;;
-      root_tsc_budget) printf '  Not started: waiting for a personal root compiler memory reservation.\n' >&2 ;;
+      root_tsc_budget) printf '  Not started: waiting outside compute slots for a large TypeScript compiler.\n' >&2 ;;
       older_peer) printf '  Not started: last weighted opening yielded to older %s waiter.\n' "$_peer_pool" >&2 ;;
       joint_budget) printf '  Not started: shared heavy/medium budget (%s requested, limit %s).\n' "$_joint_next" "$_joint_limit" >&2 ;;
       artifact_budget) printf "  Not started: artifact preparation occupies the shared host budget.\n" >&2 ;;
@@ -2765,7 +2831,7 @@ _write_slot_meta
 
 _admit_ms="$(_now_ms)"
 _wait_sec=$(( (_admit_ms - _start_ms) / 1000 ))
-_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND} release_ms=$_release_ms"
+_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND} release_ms=$_release_ms compiler_ms=$_compiler_ms tsc_reservation=$_ROOT_TSC_BUDGET"
 
 # ─── Default NODE_OPTIONS memory guardrail ────────────────────────────────────
 if [[ -n "$_POOL_NODE_MAX_OLD_SPACE_MB" && "${NODE_OPTIONS:-}" != *"--max-old-space-size"* &&
