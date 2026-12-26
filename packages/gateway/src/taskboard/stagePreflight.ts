@@ -76,7 +76,7 @@ export function createTaskboardPreflight(deps: {
       )
     }
     const checked = new Map<string, Promise<TaskboardStageIssue | null>>()
-    const env = deps.env ?? process.env
+    const env = deps.env
     const check = async (stage: TaskboardExecutionSpec): Promise<TaskboardStageIssue | null> => {
       const id = stage.agentId!
       const identity = projection ? resolveIdentityCompat(id, projection) : undefined

@@ -1,4 +1,5 @@
 import * as assert from 'node:assert/strict'
+import { once } from 'node:events'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -192,5 +193,33 @@ test('turn opt-out denies project access before search and while results are in 
   } finally {
     delete process.env.OC_MANAGED_AGENT_RUNTIME
     delete process.env.OPENCLAUDE_SESSION_KEY
+  }
+})
+
+test('a cancelled search closes both gateway and semantic requests before the socket timeout', async t => {
+  const { createServer } = await import('node:http')
+  const { postJsonToGateway } = await import('../gatewayClient.js')
+  const { postSemanticBatch } = await import('../transport/memoryHttp.js')
+  const server = createServer()
+  t.after(() => { server.closeAllConnections(); server.close() })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  assert.ok(address && typeof address !== 'string')
+  const url = `http://127.0.0.1:${address.port}/fixture`
+  for (const kind of ['gateway', 'semantic']) {
+    const controller = new AbortController()
+    const signal = controller.signal
+    const arrived = once(server, 'request')
+    const response = kind === 'gateway'
+      ? postJsonToGateway(url, { body: '{}', headers: {}, timeoutMs: 10_000, signal })
+      : postSemanticBatch(url, 'fixture', '{}', 10_000, signal)
+    const rejected = assert.rejects(response, { name: 'AbortError', code: 'ABORT_ERR' })
+    const [request, reply] = await arrived
+    request.resume()
+    const closed = once(reply, 'close')
+    controller.abort()
+    await Promise.all([rejected, closed])
+    assert.equal(reply.writableEnded, false)
   }
 })

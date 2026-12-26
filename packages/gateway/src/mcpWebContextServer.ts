@@ -1,3 +1,12 @@
+import { platformHome } from './gatewayRuntimeSettings.js'
+import {
+  webArtifactSessionKey,
+  webBrowserSettings,
+  webParserBin,
+  webParserChildSettings,
+  webParserConcurrency,
+  webParserRoots,
+} from './settings/toolProcesses.js'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { existsSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -106,11 +115,11 @@ function optionalString(v: unknown): string | undefined {
 }
 
 function childBin(): string {
-  return process.env.OPENCLAUDE_WEB_CONTEXT_BIN?.trim() || DEFAULT_BIN
+  return webParserBin()?.trim() || DEFAULT_BIN
 }
 
 function safeRoots(): string[] {
-  const raw = process.env.OPENCLAUDE_WEB_CONTEXT_SAFE_ROOTS?.trim()
+  const raw = webParserRoots()?.trim()
   if (!raw) return DEFAULT_SAFE_ROOTS
   return raw
     .split(':')
@@ -172,24 +181,13 @@ export function resolveSafeParseFile(args: WebContextParseFileArgs): {
   }
 }
 
-function sanitizedChildEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-    HOME: process.env.HOME,
-    LANG: process.env.LANG ?? 'C.UTF-8',
-    LC_ALL: process.env.LC_ALL ?? 'C.UTF-8',
-    TMPDIR: process.env.TMPDIR ?? tmpdir(),
-  }
-  return env
-}
-
 function runChild(payload: Record<string, unknown>, timeoutMs: number): Promise<ChildResult> {
   return new Promise((resolvePromise, reject) => {
     let proc: ChildProcessWithoutNullStreams
     try {
       proc = spawn(childBin(), [], {
         stdio: ['pipe', 'pipe', 'pipe'],
-        env: sanitizedChildEnv(),
+        env: webParserChildSettings(),
         shell: false,
       })
     } catch (err) {
@@ -245,12 +243,12 @@ function runChild(payload: Record<string, unknown>, timeoutMs: number): Promise<
 }
 
 function webContextArtifactWorkspace(): string {
-  const home = process.env.OPENCLAUDE_HOME?.trim()
+  const home = platformHome()?.trim()
   return home ? join(home, 'workspace', 'web-context') : join(tmpdir(), 'oc-web-context-artifacts')
 }
 
 function webContextSessionKey(): string | undefined {
-  const key = process.env.OPENCLAUDE_SESSION_KEY?.trim()
+  const key = webArtifactSessionKey()?.trim()
   return key || undefined
 }
 
@@ -289,7 +287,7 @@ function parserOpForKind(kind: WebContextKind): string {
 }
 
 async function withConcurrency<T>(fn: () => Promise<T>): Promise<T> {
-  const max = parseBoundedInt(process.env.OPENCLAUDE_WEB_CONTEXT_MAX_CONCURRENT, 2, 1, 8)
+  const max = parseBoundedInt(webParserConcurrency(), 2, 1, 8)
   if (active >= max) throw new Error('web-context tool concurrency limit reached')
   active += 1
   try {
@@ -626,7 +624,7 @@ export async function parseFile(args: WebContextParseFileArgs): Promise<Record<s
 export async function healthCheck(): Promise<Record<string, unknown>> {
   const timeoutMs = boundedNumber(undefined, 20_000, 1_000, 60_000)
   const child = await runChild({ op: 'health_check' }, timeoutMs)
-  const hasExplicitBrowserEnv = Boolean(process.env.OPENCLAUDE_WEB_CONTEXT_BROWSER?.trim())
+  const hasExplicitBrowserEnv = Boolean(webBrowserSettings().OPENCLAUDE_WEB_CONTEXT_BROWSER?.trim())
   if (Object.prototype.hasOwnProperty.call(child, 'browser') && !hasExplicitBrowserEnv) {
     return child
   }

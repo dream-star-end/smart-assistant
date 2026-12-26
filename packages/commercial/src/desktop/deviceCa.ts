@@ -6,6 +6,7 @@
  * Files: ca.key (0600), ca.crt (0644). ECDSA P-256, openssl CLI, same as host CA.
  */
 
+import { deviceCaDir } from "../configRegistry/certificateSettings.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -46,13 +47,7 @@ export const ORIGIN_CERT_RENEW_WINDOW_MS = reg(
   "fail_loud",
 );
 
-export function deviceCaDir(): string {
-  if (process.env.OPENCLAUDE_DEVICE_CA_DIR?.trim()) {
-    return process.env.OPENCLAUDE_DEVICE_CA_DIR.trim();
-  }
-  const parent = process.env.OPENCLAUDE_CA_DIR ?? "/etc/openclaude";
-  return path.join(parent, "device-ca");
-}
+export { deviceCaDir };
 
 export function desktopDeviceSpiffeUri(deviceId: string): string {
   return `${DESKTOP_SPIFFE_PREFIX}${deviceId.toLowerCase()}`;

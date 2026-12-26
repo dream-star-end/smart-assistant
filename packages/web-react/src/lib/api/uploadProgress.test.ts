@@ -256,6 +256,38 @@ test('callers that do not ask for progress keep the fetch transport', async () =
   expect(FakeXhr.all).toHaveLength(0)
 })
 
+test.each([false, true])(
+  'fetch upload forwards in-flight cancellation without a replay (requested progress: %s)',
+  async (requestProgress) => {
+    if (requestProgress) vi.stubGlobal('XMLHttpRequest', undefined)
+    const controller = new AbortController()
+    const file = audio()
+    const send = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          init.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')))
+        }),
+    )
+    vi.stubGlobal('fetch', send)
+    const pending = api.uploadFile(session('tok-cancel'), file, {
+      signal: controller.signal,
+      onProgress: requestProgress ? vi.fn() : undefined,
+    })
+    await until(() => send.mock.calls.length === 1)
+    const [url, init] = send.mock.calls[0]!
+    expect(url).toBe('/api/uploads')
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('include')
+    expect(init.headers).toMatchObject({ Authorization: 'Bearer tok-cancel' })
+    expect(init.body).toBe(file)
+    expect(init.signal).toBe(controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(FakeXhr.all).toHaveLength(0)
+  },
+)
+
 test('chunked uploads report progress inside each chunk, cumulative over the file', async () => {
   const uploadId = 'u'.repeat(32)
   const C = 8 * 1024 * 1024 // smallest chunk size the protocol accepts

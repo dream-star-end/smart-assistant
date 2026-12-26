@@ -14,11 +14,8 @@ import { readBoundedJson, sendJson } from "@openclaude/kernel";
 import { LOSSLESS_TURN_TAPE_SHA256_RE, type TurnWaiveReason } from "@openclaude/protocol";
 import type { Pool } from "pg";
 
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from "../auth/containerIdentity.js";
+import { ContainerIdentityError, type ContainerIdentityRepo } from "../auth/containerIdentity.js";
+import { admitContainerRequest } from "../middleware/requestAdmission.js";
 import { applyTurnWaiver, ensurePendingTurnWaiver } from "../billing/refund.js";
 import { type Logger, rootLogger } from "../logging/logger.js";
 import {
@@ -147,7 +144,7 @@ export function makeTurnWaiveHandler(deps: TurnWaiveHandlerDeps): TurnWaiveHandl
 
     let userId: bigint;
     try {
-      const identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      const identity = await admitContainerRequest(req, ctx, deps.identityRepo);
       userId = BigInt(identity.userId);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {

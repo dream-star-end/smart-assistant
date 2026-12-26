@@ -14,6 +14,7 @@
  *      (replays -> 409 REPLAY_REJECTED; full active window -> 503 REPLAY_CACHE_FULL).
  */
 
+import { internalBridgeSettings } from '../settings/containerRuntime.js'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { isIPv4 } from 'node:net'
@@ -196,7 +197,7 @@ export function verifyInternalBridgeHeaderPrecheck(
   req: IncomingMessage,
   opts: Omit<InternalBridgeAuthOptions, 'body' | 'replayCache'> = {},
 ): InternalBridgeAuthResult {
-  const env = opts.env ?? process.env
+  const env = opts.env ?? internalBridgeSettings()
   const trustIp = (env.OPENCLAUDE_TRUST_BRIDGE_IP || '').trim()
   const containerId = (env.OC_CONTAINER_ID || '').trim()
   const bridgeNonce = (env.OC_BRIDGE_NONCE || '').trim()
@@ -260,7 +261,7 @@ export function verifyInternalBridgeAuthDetailed(
   const pre = verifyInternalBridgeHeaderPrecheck(req, opts)
   if (!pre.ok) return pre
 
-  const env = opts.env ?? process.env
+  const env = opts.env ?? internalBridgeSettings()
   const containerId = (env.OC_CONTAINER_ID || '').trim()
   const bridgeNonce = (env.OC_BRIDGE_NONCE || '').trim()
   const tsStr = headerStr(req, BRIDGE_TS_HEADER)
@@ -304,7 +305,7 @@ export function verifyInternalBridgeAuthDetailed(
 
 export function verifyInternalBridgeAuth(
   req: IncomingMessage,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = internalBridgeSettings(),
   opts: Omit<InternalBridgeAuthOptions, 'env'> = {},
 ): boolean {
   return verifyInternalBridgeAuthDetailed(req, { ...opts, env }).ok

@@ -23,6 +23,13 @@
  * gateway 进程用自身 env 上报。
  */
 
+import { processHome } from './settings/toolProcesses.js'
+import { platformHome } from './gatewayRuntimeSettings.js'
+import {
+  masterRequestSettings,
+  skillReportSettings,
+  skillUsageSettings,
+} from './settings/containerRuntime.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, rename, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -83,7 +90,7 @@ const TRACE_ID_RE = /^[0-9a-f]{32}$/
  */
 export const SKILL_USAGE_ENV = 'OC_MARKET_SKILL_USAGE'
 
-export function isSkillUsageEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isSkillUsageEnabled(env: NodeJS.ProcessEnv = skillUsageSettings()): boolean {
   // 默认开:仅显式 '0' 关闭,未设/其它值一律视为开。
   return env[SKILL_USAGE_ENV] !== '0'
 }
@@ -136,7 +143,7 @@ export class SkillUsageReportError extends Error {
 }
 
 export function readSkillUsageReportConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = skillReportSettings(),
 ): SkillUsageReportConfig | null {
   // 门控关闭 → 无条件视为未配置(与 tool-failure 同结构,仅默认值相反)。
   if (!isSkillUsageEnabled(env)) return null
@@ -151,8 +158,8 @@ export function readSkillUsageReportConfig(
 
 function ocHome(): string {
   return (
-    process.env.OPENCLAUDE_HOME?.trim() ||
-    join(process.env.HOME?.trim() || homedir(), '.openclaude')
+    platformHome()?.trim() ||
+    join(processHome()?.trim() || homedir(), '.openclaude')
   )
 }
 
@@ -307,7 +314,7 @@ export async function fetchUserSkillFeedbackRefs(
     layer?: SkillUsageLayer
   } = {},
 ): Promise<SkillFeedbackResult> {
-  const env = opts.env ?? process.env
+  const env = opts.env ?? masterRequestSettings()
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
   const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   if (!base || !token) return EMPTY_FEEDBACK // 非 commercial 容器 → 无差评源
@@ -619,11 +626,11 @@ export function makeSkillUsageReporter(deps: {
 export function startSkillUsageReporter(
   opts: { resolveTraceId?: TraceIdResolver } = {},
 ): SkillUsageReporter | null {
-  if (!isSkillUsageEnabled(process.env)) {
+  if (!isSkillUsageEnabled()) {
     log.info('skill usage reporter disabled: OC_MARKET_SKILL_USAGE=0 (explicit opt-out)')
     return null
   }
-  const cfg = readSkillUsageReportConfig(process.env)
+  const cfg = readSkillUsageReportConfig()
   if (!cfg) {
     log.info('skill usage reporter disabled: commercial master env not configured')
     return null

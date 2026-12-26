@@ -1,0 +1,180 @@
+/**
+ * Keep the existing embedding configuration APIs independent of provider construction.
+ * The two namespaces never merge. In particular, pool overrides must be checked
+ * before any read of that provider's fallback key (including null/blank overrides).
+ */
+import { GEMINI_EMBEDDING_2_MODEL } from '@openclaude/protocol'
+
+export const OPENAI_EMBEDDING_BASE_URL = 'https://api.openai.com/v1'
+export const OPENAI_LARGE_EMBEDDING_MODEL = 'text-embedding-3-large'
+export const OPENAI_LARGE_EMBEDDING_DIMENSIONS = 1024
+
+export const GEMINI_EMBEDDING_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
+export { GEMINI_EMBEDDING_2_MODEL }
+export const GEMINI_EMBEDDING_2_DIMENSIONS = 1536
+export const GEMINI_EMBEDDING_BATCH_SIZE = 100
+
+export interface EmbeddingProviderConfig {
+  provider?: string
+  model?: string
+  dimensions?: number
+  apiKey?: string
+  baseUrl?: string
+  /** Max texts per API call (default: 100 for OpenAI) */
+  batchSize?: number
+  /** Request timeout in ms (default: 30_000) */
+  timeoutMs?: number
+  /**
+   * Optional undici Dispatcher for the fetch call. Lets callers force direct
+   * egress (bypassing a process-global EnvHttpProxyAgent) for region-specific
+   * endpoints — e.g. China-region DashScope must NOT go through an overseas
+   * proxy. Typed loosely to avoid a hard undici dependency in this layer.
+   */
+  dispatcher?: unknown
+}
+
+function parsePositiveInt(value: string | undefined, fallback: number): number {
+  if (value === undefined) return fallback
+  // Strict: reject partial parses like "1536abc" or "1e2"
+  if (!/^\d+$/.test(value.trim())) {
+    throw new Error(`Invalid positive integer: "${value}"`)
+  }
+  const n = Number(value.trim())
+  if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
+    throw new Error(`Invalid positive integer: "${value}"`)
+  }
+  return n
+}
+
+/**
+ * DashScope compatible-mode `/embeddings` rejects batches larger than 10
+ * (text-embedding-v3/v4). Google Gemini `:batchEmbedContents` supports up to
+ * 100 requests per call, matching the OpenAI default.
+ */
+export function defaultEmbeddingBatchSize(baseUrl: string | undefined): number {
+  const url = (baseUrl ?? '').toLowerCase()
+  if (url.includes('dashscope.aliyuncs.com') || url.includes('dashscope.aliyun.com')) return 10
+  if (url.includes('generativelanguage.googleapis.com')) return GEMINI_EMBEDDING_BATCH_SIZE
+  return 100
+}
+
+type EmbeddingBackend = {
+  baseUrl: string
+  model: string
+  dimensions: number
+  apiKey: (env: NodeJS.ProcessEnv) => string | undefined
+}
+const openAiBackend: EmbeddingBackend = {
+  baseUrl: OPENAI_EMBEDDING_BASE_URL,
+  model: 'text-embedding-3-small',
+  dimensions: 1536,
+  apiKey: (env) => env.OPENAI_API_KEY,
+}
+const embeddingBackends = new Map<string, EmbeddingBackend>([
+  ['openai', openAiBackend],
+  [
+    'gemini',
+    {
+      baseUrl: GEMINI_EMBEDDING_BASE_URL,
+      model: GEMINI_EMBEDDING_2_MODEL,
+      dimensions: GEMINI_EMBEDDING_2_DIMENSIONS,
+      apiKey: (env) => env.GEMINI_API_KEY,
+    },
+  ],
+])
+
+/**
+ * Build config from environment variables.
+ * Throws on invalid numeric values.
+ */
+export function configFromEnv(env: NodeJS.ProcessEnv = process.env): EmbeddingProviderConfig {
+  const provider = env.EMBEDDING_PROVIDER ?? 'openai'
+  // Preserve legacy defaults for an unknown name, but never construct or
+  // advertise such a provider: the original name remains in the config.
+  const backend = embeddingBackends.get(provider) ?? openAiBackend
+  const baseUrl = env.EMBEDDING_BASE_URL ?? backend.baseUrl
+  return {
+    provider,
+    model: env.EMBEDDING_MODEL ?? backend.model,
+    dimensions: parsePositiveInt(env.EMBEDDING_DIMENSIONS, backend.dimensions),
+    apiKey: env.EMBEDDING_API_KEY ?? backend.apiKey(env) ?? '',
+    baseUrl,
+    batchSize: parsePositiveInt(env.EMBEDDING_BATCH_SIZE, defaultEmbeddingBatchSize(baseUrl)),
+    timeoutMs: parsePositiveInt(env.EMBEDDING_TIMEOUT_MS, 30_000),
+  }
+}
+
+export const DASHSCOPE_COMPAT_BASE = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+
+function parseDim(value: string | undefined, fallback: number): number {
+  if (value === undefined) return fallback
+  if (!/^\d+$/.test(value.trim())) return fallback
+  const n = Number(value.trim())
+  return Number.isInteger(n) && n > 0 ? n : fallback
+}
+
+function cleanApiKey(value: string | null | undefined): string {
+  const key = (value ?? '').trim()
+  if (!key || /[\r\n\0]/.test(key)) return ''
+  return key
+}
+
+/**
+ * Skill embedding config.
+ *
+ * When unpinned (no SKILL_EMBEDDING_MODEL / SKILL_EMBEDDING_BASE_URL), priority is:
+ *   1. Gemini (`gemini-embedding-2`, 1536d on generativelanguage.googleapis.com)
+ *   2. OpenAI (`text-embedding-3-large`, 1024d on api.openai.com)
+ *   3. DashScope (`text-embedding-v4`, 1024d on dashscope.aliyuncs.com)
+ *
+ * When `opts` includes `geminiApiKey` or `openAiApiKey`, that value is the only
+ * authority for that provider: explicit null or blank (e.g. pool has members but
+ * none are usable) does not fall back to env. The env key is read only when the
+ * override property is omitted.
+ */
+export function skillEmbeddingConfigFromEnv(
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { geminiApiKey?: string | null; openAiApiKey?: string | null } = {},
+): EmbeddingProviderConfig {
+  const geminiKey = Object.prototype.hasOwnProperty.call(opts, 'geminiApiKey')
+    ? cleanApiKey(opts.geminiApiKey)
+    : cleanApiKey(env.GEMINI_API_KEY)
+  const openAiKey = Object.prototype.hasOwnProperty.call(opts, 'openAiApiKey')
+    ? cleanApiKey(opts.openAiApiKey)
+    : cleanApiKey(env.OPENAI_API_KEY)
+  const pinned =
+    env.SKILL_EMBEDDING_MODEL !== undefined || env.SKILL_EMBEDDING_BASE_URL !== undefined
+  const rawDimensions = env.SKILL_EMBEDDING_DIMENSIONS
+  if (geminiKey && !pinned) {
+    return {
+      provider: 'gemini',
+      model: GEMINI_EMBEDDING_2_MODEL,
+      dimensions: parseDim(rawDimensions, GEMINI_EMBEDDING_2_DIMENSIONS),
+      apiKey: geminiKey,
+      baseUrl: GEMINI_EMBEDDING_BASE_URL,
+      batchSize: defaultEmbeddingBatchSize(GEMINI_EMBEDDING_BASE_URL),
+      timeoutMs: 3000,
+    }
+  }
+  if (openAiKey && !pinned) {
+    return {
+      provider: 'openai',
+      model: OPENAI_LARGE_EMBEDDING_MODEL,
+      dimensions: parseDim(rawDimensions, OPENAI_LARGE_EMBEDDING_DIMENSIONS),
+      apiKey: openAiKey,
+      baseUrl: OPENAI_EMBEDDING_BASE_URL,
+      batchSize: defaultEmbeddingBatchSize(OPENAI_EMBEDDING_BASE_URL),
+      timeoutMs: 3000,
+    }
+  }
+  const baseUrl = env.SKILL_EMBEDDING_BASE_URL ?? DASHSCOPE_COMPAT_BASE
+  return {
+    provider: 'openai', // OpenAI-compatible wire format; real backend tracked via skillEmbeddingBackendId()
+    model: env.SKILL_EMBEDDING_MODEL ?? 'text-embedding-v4',
+    dimensions: parseDim(rawDimensions, 1024),
+    apiKey: env.SKILL_EMBEDDING_API_KEY ?? env.DASHSCOPE_API_KEY ?? '',
+    baseUrl,
+    batchSize: defaultEmbeddingBatchSize(baseUrl),
+    timeoutMs: 3000, // interactive path — fail fast to keyword fallback
+  }
+}

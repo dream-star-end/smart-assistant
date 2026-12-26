@@ -1,12 +1,110 @@
-export * from './types.js'
-export * from './driverContract.js'
-export * from './driverWorkerClient.js'
-export * from './observationGate.js'
-export * from './sshMuxPool.js'
-export * from './sshTransport.js'
-export * from './resumeId.js'
-export * from './relay.js'
-export * from './containerLane.js'
+export {
+  remotePoolNeed,
+  assertRemotePoolBinding,
+  remotePoolBackendOf,
+  type RemotePoolBinding,
+  type RemotePoolNodeManifest,
+  type RemotePoolLaneSpec,
+  type RemotePoolPreflight,
+  type RemotePoolProbeOutput,
+  type RemotePoolHostPort,
+  type RemotePoolFinanceTurn,
+  type RemotePoolFinancePort,
+  type RemoteRelayedFrame,
+} from './types.js'
+export {
+  parseRemoteDriverContract,
+  loadRemoteDriverContractFromFile,
+  normalizeRemoteEffort,
+  normalizeRemoteServiceTierFromContract,
+  validateRemoteCodexTurn,
+  lookupRemoteDriverErrorSpec,
+  resolveRemoteDriverCapabilities,
+  isVisionTransportSupportedForDriver,
+  lookupUsagePolicyBySemanticsId,
+  isContractRemoteSwarmToolName,
+  REMOTE_DRIVER_CONTRACT_SCHEMA_VERSION,
+  type RemoteDriverErrorCategory,
+  type RemoteDriverContractErrorClass,
+  type RemoteDriverErrorSpec,
+  type RemoteAuthorityCapabilityTemplate,
+  type RemoteDriverNativeToolLockdown,
+  type RemoteDriverContractEntry,
+  type RemoteDriverContractWire,
+  type RemoteDriverContractEfforts,
+  type RemoteDriverContractServiceTiers,
+  type RemoteDriverContractMedia,
+  type RemoteDriverContractToolBridge,
+  type RemoteDriverContract,
+  REMOTE_DRIVER_CONTRACT,
+} from './driverContract.js'
+export {
+  type DriverWorkerInfo,
+  type DriverDecodeEnvelopeInput,
+  type DriverDecodeResult,
+  type DriverEncodeResult,
+  type DriverProbeStepOrSnapshot,
+  type DriverWorkerClientOptions,
+  DriverWorkerClient,
+} from './driverWorkerClient.js'
+export {
+  type ObservedRemoteToolCall,
+  type RemoteObservationScope,
+  type RemoteObservationFenceDetail,
+  RemoteObservationGate,
+} from './observationGate.js'
+export {
+  buildPinnedSshMasterArgs,
+  type RemotePoolSshMuxTarget,
+  type SshMuxLease,
+  type RemotePoolSshMuxPort,
+  type RemotePoolSshMuxPoolOptions,
+  RemotePoolSshMuxPool,
+} from './sshMuxPool.js'
+export {
+  readJsonLines,
+  buildPinnedSshArgs,
+  validateProbeSpecForSshTarget,
+  RemotePoolSshHost,
+  type RemotePoolProbeSpec,
+  RemotePoolProbeHost,
+} from './sshTransport.js'
+export {
+  REMOTE_V4_RESUME_PREFIX,
+  extractPortableNativeSessionId,
+  isRemoteV4ResumeId,
+  parseRemoteV4ResumeId,
+  rebindRemoteV4ResumeId,
+  remoteV4ResumeId,
+} from './resumeId.js'
+export { validateRemoteTurnContentBlocks, type RemotePoolRelayOptions, RemotePoolRelay } from './relay.js'
+export {
+  toHostSessionUuid,
+  readRemotePoolBinding,
+  refreshRemotePoolBinding,
+  remotePoolLanePaths,
+  remotePoolMount,
+  type RemoteAdmittedIdentity,
+  RemotePoolRelayClient,
+  RemoteStreamUnsupportedError,
+  openRemotePoolStream,
+  remotePoolControlRequest,
+  remotePoolStreamRequest,
+  type RemotePoolHttpTarget,
+  type RemotePoolStreamEvent,
+  type RemotePoolStreamOpener,
+  type RemotePoolStreamOptions,
+  computeLaneToolCatalogFingerprint,
+  preheatLaneToolCatalog,
+  resolveCachedWireToolsAndInstructions,
+  type LaneToolCatalogFingerprintInput,
+  type LaneWirePromptCache,
+  type LaneToolHost,
+  type RemoteContainerLaneOptions,
+  type RemoteContainerTurnOutcome,
+  type RemoteTurnHandlers,
+  RemoteContainerLane,
+} from './containerLane.js'
 export {
   formatOrthogonalCapsuleToken,
   parseOrthogonalResumeToken,

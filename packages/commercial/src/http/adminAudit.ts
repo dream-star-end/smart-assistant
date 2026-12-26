@@ -19,7 +19,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { classifyToolFailureError, isToolFailureErrorClass } from "@openclaude/protocol";
 import { HttpError, sendJson } from "./util.js";
-import { requireAdmin } from "../admin/requireAdmin.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import {
   getAgentAuditStats,
   listAgentAudit,
@@ -72,7 +72,7 @@ export async function handleAdminAgentAudit(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
 
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
@@ -114,7 +114,7 @@ export async function handleAdminAgentAuditStats(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
   const windowRaw = sp.get("window") ?? "24h";

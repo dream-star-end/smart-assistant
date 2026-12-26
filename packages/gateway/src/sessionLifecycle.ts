@@ -1,3 +1,4 @@
+import { claudeProjectsDirectory } from './settings/toolProcesses.js'
 import {
   getEngineCapabilities,
   resolveNativeCompactMode,
@@ -1038,10 +1039,8 @@ export async function applyIdleResetIfRequested(
  *  resume entry. */
 export function _ccbJsonlExists(this: SessionLifecycleHost, resumeId: string): boolean {
   try {
-    const configDir = process.env.CLAUDE_CONFIG_DIR
-    if (!configDir) return true
-    const projectsDir = join(configDir, 'projects')
-    if (!existsSync(projectsDir)) return true
+    const projectsDir = claudeProjectsDirectory()
+    if (!projectsDir || !existsSync(projectsDir)) return true
     const entries = readdirSync(projectsDir, { withFileTypes: true })
     for (const ent of entries) {
       if (!ent.isDirectory()) continue

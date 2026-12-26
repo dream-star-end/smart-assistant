@@ -6,6 +6,8 @@
  * with TypeError and an abort rejects with AbortError.
  */
 
+import { fetchWithExecutionGuard } from "./browserTransport";
+
 export type ProgressUploadRequest = {
   method: string;
   headers: Record<string, string>;
@@ -17,6 +19,16 @@ const PROGRESS_MIN_INTERVAL_MS = 100;
 
 export function canReportUploadProgress(): boolean {
   return typeof XMLHttpRequest !== "undefined";
+}
+
+/** Pick the wire once per attempt. Token refresh, retries and cumulative byte counts stay with the caller. */
+export function sendUploadBody(
+  url: string,
+  req: ProgressUploadRequest,
+  onSent?: (loaded: number) => void,
+): Promise<Response> {
+  if (onSent && canReportUploadProgress()) return sendWithUploadProgress(url, req, onSent);
+  return fetchWithExecutionGuard(url, { ...req, credentials: "include" });
 }
 
 export function sendWithUploadProgress(

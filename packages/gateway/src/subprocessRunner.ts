@@ -1,3 +1,4 @@
+import { memoryMcpLaunchSettings } from './gatewayRuntimeSettings.js'
 import { denyNativeAtDepth } from './engine/nativeAdmission.js'
 import { sameRemoteExecutionBackend } from '@openclaude/protocol'
 import { promptPrivacyFingerprint } from './contracts/enginePromptPrivacy.js'
@@ -1076,7 +1077,7 @@ export class SubprocessRunner extends EventEmitter {
     const runtime = await resolveTurnRuntime(
       authority,
       this.opts.model,
-      process.env,
+      undefined,
       this.opts.authorityEngine ?? 'ccb',
     )
     turnTiming.once('runtime_resolved')
@@ -1330,12 +1331,11 @@ export class SubprocessRunner extends EventEmitter {
 
     // Native desktop tools never discover container helpers from the launch cwd.
     // Keep prompt projection and the written manifest on the same side of this boundary.
-    const launchEnv = process.env
     let mcpLaunch: ReturnType<typeof resolveMcpMemoryLaunch> = null
     try {
       if (!isDesktopNativeToolContext(toolOnly)) {
         mcpLaunch = resolveMcpMemoryLaunch(this.opts.config.auth.claudeCodePath, {
-          fallback: toolOnly ? 'node-tsx' : 'npx-tsx', env: launchEnv,
+          fallback: toolOnly ? 'node-tsx' : 'npx-tsx', env: memoryMcpLaunchSettings(),
         })
       }
     } catch (err) {
@@ -1352,7 +1352,7 @@ export class SubprocessRunner extends EventEmitter {
       mcpLaunch,
       skillEvalMode: this.opts.skillEvalMode,
       skillTrainRunId: this.opts.skillTrainRunId,
-      projectSearchEnabled: isProjectSearchEnabled(launchEnv),
+      projectSearchEnabled: isProjectSearchEnabled(),
     })
 
     const privacyEpoch = this._startEpoch

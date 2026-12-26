@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { CCB_TRANSCRIPT_RESTORE_PATH, type CcbNativeTranscriptArchive, type CcbTranscriptRestoreBinding } from '@openclaude/protocol'
-import { verifyContainerIdentity, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import type { ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { ensureRequestId, setSecurityHeaders, sendError } from './util.js'
 import type { ServerAuthoredHandler } from './internalServerAuthored.js'
 
@@ -30,7 +31,7 @@ export function makeCcbTranscriptRestoreHandler(deps: Deps): ServerAuthoredHandl
     if (req.method !== 'GET') { sendError(res, 405, 'METHOD_NOT_ALLOWED', 'GET required', requestId); return }
     let owner: string
     try {
-      const identity = deps.verify ? await deps.verify(req, ctx) : await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      const identity = deps.verify ? await deps.verify(req, ctx) : await admitContainerRequest(req, ctx, deps.identityRepo)
       owner = `c:${identity.userId}`
     } catch { sendError(res, 401, 'UNAUTHORIZED', 'container identity verification failed', requestId); return }
     const url = new URL(req.url ?? '/', 'http://internal')

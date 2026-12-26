@@ -79,11 +79,8 @@ import {
   isValidCommercialSessionId,
   setSecurityHeaders,
 } from "./util.js";
-import {
-  ContainerIdentityError,
-  verifyContainerIdentity,
-  type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
+import { ContainerIdentityError, type ContainerIdentityRepo } from "../auth/containerIdentity.js";
+import { admitContainerRequest } from "../middleware/requestAdmission.js";
 import {
   incrV3SinkPersist,
   type V3SinkPersistOutcome,
@@ -279,11 +276,7 @@ export function makeServerAuthoredHandler(
     try {
       identity = await (deps.verify
         ? deps.verify(req, ctx)
-        : verifyContainerIdentity(
-            deps.identityRepo,
-            ctx,
-            req.headers.authorization,
-          ));
+        : admitContainerRequest(req, ctx, deps.identityRepo));
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn("identity_failed", { errcode: err.code });
@@ -1708,7 +1701,7 @@ export function makeTurnTapeStateHandler(deps: TurnTapeStateHandlerDeps): Server
     try {
       identity = await (deps.verify
         ? deps.verify(req, ctx)
-        : verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization));
+        : admitContainerRequest(req, ctx, deps.identityRepo));
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         sendJsonError(res, 401, "UNAUTHORIZED", "container identity verification failed", requestId);

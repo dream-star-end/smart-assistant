@@ -11,7 +11,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { writeAdminAuditBestEffort } from "../../admin/audit.js";
 import { getAccount } from "../../account-pool/store.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
@@ -84,7 +84,7 @@ function view(rows: BoxProfileRow[], available = true) {
 
 export async function handleAdminBoxClaudeProfilesList(req: IncomingMessage, res: ServerResponse,
   _ctx: RequestContext, deps: CommercialHttpDeps): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = accountIdFrom(url.searchParams.get("account_id"));
   await requireBoxAccount(id);
@@ -94,7 +94,7 @@ export async function handleAdminBoxClaudeProfilesList(req: IncomingMessage, res
 
 export async function handleAdminBoxClaudeProfilesDiscover(req: IncomingMessage, res: ServerResponse,
   ctx: RequestContext, deps: CommercialHttpDeps): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) as { account_id?: unknown } | null;
   const id = accountIdFrom(body?.account_id);
   await requireBoxAccount(id);
@@ -133,7 +133,7 @@ export async function handleAdminBoxClaudeProfilesDiscover(req: IncomingMessage,
 
 export async function handleAdminBoxClaudeProfilesSelect(req: IncomingMessage, res: ServerResponse,
   ctx: RequestContext, deps: CommercialHttpDeps): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) as { account_id?: unknown; enabled?: unknown; default?: unknown } | null;
   const id = accountIdFrom(body?.account_id);
   if (!Array.isArray(body?.enabled) || body!.enabled.length > 32

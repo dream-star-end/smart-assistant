@@ -6,6 +6,7 @@
  * with the container token, where internalAntigravityRelay injects the
  * account's full-scope token.
  */
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
@@ -50,7 +51,7 @@ const DROP = new Set([
 ])
 
 export function readV5AntigravityRelayConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = masterRequestSettings(),
 ): V5AntigravityRelayConfig | null {
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()

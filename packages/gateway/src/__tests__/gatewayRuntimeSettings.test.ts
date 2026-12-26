@@ -1,3 +1,17 @@
+import { delegateTimeoutSettings, usesLiveSettings } from '../settings/sessionPolicy.js'
+import {
+  connectorSettings,
+  masterRequestSettings,
+  visionEndpointSettings,
+} from '../settings/containerRuntime.js'
+import {
+  codexTransportSettings,
+  codexVisionChildSettings,
+  grokChildHome,
+  webParserChildSettings,
+  zcodeChildHome,
+  zcodeHookNode,
+} from '../settings/toolProcesses.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
@@ -134,6 +148,77 @@ test('exact flags, delegated flags, and bridge defaults are not interchangeable'
   assert.equal(gatewayBridgeIp({}), '')
   assert.equal(containerInstanceId({ OC_CONTAINER_ID: '0' }), null)
   assert.equal(containerInstanceId({ OC_CONTAINER_ID: '42' }), 42)
+})
+
+test('tool allowlists keep host credentials and ambient-only settings out of child environments', () => {
+  const host = {
+    HOME: '/home/test',
+    PATH: '',
+    LANG: '',
+    LC_CTYPE: 'en_US.UTF-8',
+    TMPDIR: '/scratch',
+    HTTPS_PROXY: 'https://proxy.example',
+    OPENCLAUDE_V3_CONTAINER_TOKEN: 'only-for-master',
+    OC_MODEL_AUTHORITY_KEYRING: 'private',
+    ANTHROPIC_AUTH_TOKEN: 'only-for-relay',
+    OC_CODEX_NATIVE_MULTI_AGENT: 'yes',
+    OC_CODEX_BASE_URL: 'https://provider.example',
+  }
+  assert.deepEqual(webParserChildSettings(host), {
+    PATH: '', HOME: '/home/test', LANG: '', LC_ALL: 'C.UTF-8', TMPDIR: '/scratch',
+  })
+  assert.deepEqual(codexVisionChildSettings('/bin', host), {
+    PATH: '/bin', LANG: 'C.UTF-8', LC_ALL: 'en_US.UTF-8', HTTPS_PROXY: 'https://proxy.example',
+  })
+  const rpc = codexTransportSettings(host)
+  assert.equal(rpc.OC_CODEX_NATIVE_MULTI_AGENT, 'yes')
+  assert.equal(rpc.OC_CODEX_BASE_URL, 'https://provider.example')
+  assert.equal('OPENCLAUDE_V3_CONTAINER_TOKEN' in rpc, false)
+  assert.equal('ANTHROPIC_AUTH_TOKEN' in rpc, false)
+})
+
+test('only vision suppresses stale bearer when token file is present; backend base order differs', () => {
+  const host = {
+    OPENCLAUDE_V3_MASTER_BASE_URL: 'https://master.example',
+    ANTHROPIC_BASE_URL: 'https://proxy.example',
+    OPENCLAUDE_V3_CONTAINER_TOKEN: 'stale',
+    OPENCLAUDE_V3_CONTAINER_TOKEN_FILE: ' /token ',
+  }
+  const minimax = visionEndpointSettings('minimax', host)
+  assert.equal(minimax.OPENCLAUDE_V3_MASTER_BASE_URL, host.ANTHROPIC_BASE_URL)
+  assert.equal(minimax.OPENCLAUDE_V3_CONTAINER_TOKEN, undefined)
+  assert.equal(minimax.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE, ' /token ')
+  assert.equal(visionEndpointSettings('grok', host).OPENCLAUDE_V3_MASTER_BASE_URL, host.OPENCLAUDE_V3_MASTER_BASE_URL)
+  assert.equal(connectorSettings(host).OPENCLAUDE_V3_CONTAINER_TOKEN, 'stale')
+  host.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE = ' '
+  assert.equal(visionEndpointSettings('minimax', host).OPENCLAUDE_V3_CONTAINER_TOKEN, 'stale')
+})
+
+test('live policy changes apply on each read and explicit empty overrides remain isolated', () => {
+  const key = 'OPENCLAUDE_DELEGATE_IDLE_TIMEOUT_MS'
+  const saved = process.env[key]
+  try {
+    process.env[key] = '100'
+    assert.equal(delegateTimeoutSettings()[key], '100')
+    process.env[key] = '200'
+    assert.equal(delegateTimeoutSettings()[key], '200')
+    assert.equal(delegateTimeoutSettings({})[key], undefined)
+    assert.equal(usesLiveSettings(), true)
+    assert.equal(usesLiveSettings(process.env), true)
+    assert.equal(usesLiveSettings({}), false)
+    assert.equal(masterRequestSettings({}).OPENCLAUDE_V3_CONTAINER_TOKEN, undefined)
+  } finally {
+    if (saved === undefined) delete process.env[key]
+    else process.env[key] = saved
+  }
+})
+
+test('Grok trims home while ZCode preserves it and refuses an unapproved test wrapper', () => {
+  const env = { OPENCLAUDE_HOME: ' ', OC_ZCODE_TEST_NODE_BIN: '/elsewhere' }
+  assert.deepEqual(grokChildHome('/isolated', env), { OPENCLAUDE_HOME: '/isolated' })
+  assert.deepEqual(zcodeChildHome(env), { OPENCLAUDE_HOME: ' ' })
+  assert.equal(zcodeHookNode(env), '/usr/local/bin/node')
+  assert.equal(zcodeHookNode({ ...env, OC_ZCODE_TEST_ALLOW_UNTRUSTED_HOOK: '1' }), '/elsewhere')
 })
 
 test('native tools read the exact injected home without falling back to a login directory', () => {

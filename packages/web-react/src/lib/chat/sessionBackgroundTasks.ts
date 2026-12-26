@@ -10,6 +10,7 @@
  */
 import type { MediaGenerationJob } from "@openclaude/protocol/mediaGeneration";
 import { bearerHeaders, callWithRefresh } from "../api";
+import { fetchWithExecutionGuard } from "../api/browserTransport";
 import type { AuthSession } from "../types";
 import {
   normalizeInflightDelegateItem,
@@ -363,7 +364,7 @@ export async function fetchSessionBackgroundTasksResult(
   if (!sessionId || signal?.aborted) return { ok: false, routeMissing: false, sessionNotReady: false };
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/background-tasks`, {
+      fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(sessionId)}/background-tasks`, {
         credentials: "include",
         headers: bearerHeaders(t),
         ...(signal ? { signal } : {}),
@@ -413,7 +414,7 @@ export async function cancelInflightDelegate(
   if (!sessionId || !jobId) return { ok: false, cancelled: false };
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch(
+      fetchWithExecutionGuard(
         `/api/sessions/${encodeURIComponent(sessionId)}/inflight-delegates/${encodeURIComponent(jobId)}/cancel`,
         {
           method: "POST",
@@ -442,7 +443,7 @@ export async function cancelSessionMuseJob(
   if (!sessionId || !jobId) return { ok: false, cancelled: false };
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch(
+      fetchWithExecutionGuard(
         `/api/sessions/${encodeURIComponent(sessionId)}/muse-jobs/${encodeURIComponent(jobId)}/cancel`,
         {
           method: "POST",
@@ -471,7 +472,7 @@ export async function cancelSessionBgCommand(
   if (!sessionId || !entryId) return { ok: false, cancelled: false };
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch(
+      fetchWithExecutionGuard(
         `/api/sessions/${encodeURIComponent(sessionId)}/bg-commands/${encodeURIComponent(entryId)}/cancel`,
         {
           method: "POST",
@@ -499,7 +500,7 @@ export async function cancelMediaGenerationJob(
   if (!jobId) return false;
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch(`/api/media-generation/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      fetchWithExecutionGuard(`/api/media-generation/jobs/${encodeURIComponent(jobId)}/cancel`, {
         method: "POST",
         credentials: "include",
         headers: bearerHeaders(t),
@@ -518,7 +519,7 @@ export async function fetchSessionOriginCrons(
   if (!sessionId) return { ok: false, items: [] };
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch("/api/cron", {
+      fetchWithExecutionGuard("/api/cron", {
         credentials: "include",
         headers: bearerHeaders(t),
       }),
@@ -540,7 +541,7 @@ export async function updateSessionCronEnabled(
   if (!cronId) return false;
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch(`/api/cron/${encodeURIComponent(cronId)}`, {
+      fetchWithExecutionGuard(`/api/cron/${encodeURIComponent(cronId)}`, {
         method: "PUT",
         credentials: "include",
         headers: bearerHeaders(t, true),
@@ -560,7 +561,7 @@ export async function deleteSessionCronJob(
   if (!cronId) return false;
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch(`/api/cron/${encodeURIComponent(cronId)}`, {
+      fetchWithExecutionGuard(`/api/cron/${encodeURIComponent(cronId)}`, {
         method: "DELETE",
         credentials: "include",
         headers: bearerHeaders(t),

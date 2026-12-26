@@ -10,7 +10,8 @@ import {
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { SystemActionError } from '@openclaude/storage'
-import { ContainerIdentityError, verifyContainerIdentity, type ContainerIdentity, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentity, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { signCatalogCursor, verifyCatalogCursor } from '../auth/policyEngine.js'
 import type { QueryRunner } from '../db/queries.js'
 import { HttpError, sendJson, setSecurityHeaders } from '../http/util.js'
@@ -106,7 +107,7 @@ export function makeInternalSystemActionsHandler(deps: {
     if (req.method !== 'POST') { sendSafeError(res, 'METHOD_NOT_ALLOWED'); return }
     try {
       await deps.track(async signal => {
-        const identity = await (deps.verify ? deps.verify(req, ctx) : verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization))
+        const identity = await (deps.verify ? deps.verify(req, ctx) : admitContainerRequest(req, ctx, deps.identityRepo))
         const parsed = command.safeParse(await readSystemActionBody(req, 4 * 1024 * 1024, signal))
         if (!parsed.success) throw new HttpError(400, 'INVALID_INPUT', '无效的系统帮助请求。')
         const input = parsed.data

@@ -1,5 +1,66 @@
-export * from './canonical.js'
-export * from './backend.js'
-export * from './events.js'
-export * from './receipt.js'
+export {
+  isWellFormedJsonValue,
+  assertWellFormedJsonValue,
+  remoteCanonicalJson,
+  remoteCanonicalSha256,
+  advanceRawEvidenceDigest,
+  computeRawEvidenceDigest,
+  type RemoteRawFrameSample,
+  GENESIS_RAW_EVIDENCE_DIGEST,
+  type CanonicalGoldenVector,
+  REMOTE_CANONICAL_GOLDEN_VECTORS,
+} from './canonical.js'
+export {
+  isRemoteDriverChildSessionKey,
+  parseRemoteDriverExecutionBackend,
+  isRemoteDriverExecutionBackend,
+  isRemoteDriverBackendAuthority,
+  sameRemoteDriverExecutionBackend,
+  isRemoteDriverGenerationAdvance,
+  type RemoteDriverAuthorityEngine,
+  REMOTE_DRIVER_BACKEND,
+  REMOTE_DRIVER_CHILD_SESSION_KEY_RE,
+  type RemoteDriverExecutionBackend,
+} from './backend.js'
+export {
+  validateUsagePolicy,
+  validateRemoteProbeSnapshot,
+  remoteProbeModelForPlacement,
+  validateSecurityPayload,
+  validateSecurityEvent,
+  validatePendingToolRequest,
+  REMOTE_DRIVER_PROTOCOL_VERSION,
+  type RemoteDriverDecodeChannel,
+  type RemoteRawFrameRef,
+  type RemoteToolCallObservedPayload,
+  type RemoteUsageSamplePayload,
+  type RemoteTurnTerminalPayload,
+  type RemoteTextDeltaPayload,
+  type RemoteDisallowedItemPayload,
+  type RemoteDriverSecurityPayload,
+  type RemoteDriverSecurityEvent,
+  type RemoteControlReply,
+  type RemotePendingToolRequest,
+  type RemotePresentationItem,
+  type RemoteDriverDecodeBatch,
+  type RemoteDriverTurnContentBlock,
+  type RemoteDriverCommand,
+  type RemoteDriverUsagePolicy,
+  type RemoteProbedModel,
+  type RemoteDriverModelSnapshot,
+  type RemoteSecurityPayload,
+  type RemoteSecurityEvent,
+  type RemoteProbeSnapshot,
+} from './events.js'
+export {
+  zeroCountersForUsagePolicy,
+  normalizeUsageWithPolicy,
+  computeReceiptV4SemanticDigest,
+  buildRemoteReceiptV4,
+  validateRemoteReceiptV4,
+  type RemoteNormalizedUsage,
+  type RemoteReceiptV4Provenance,
+  type RemoteReceiptV4,
+  type BuildRemoteReceiptV4Input,
+} from './receipt.js'
 export { assertRemotePoolBinding, remotePoolBackendOf, type RemotePoolBinding } from './binding.js'

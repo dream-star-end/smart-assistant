@@ -14,6 +14,7 @@
  * built (boxInteractiveMasterRoute). Commercial never sets it. Even when it is on, exec-target refuses
  * a wildcard credential policy (OC_V5_CURSOR_CREDENTIAL_UIDS=all / *): the Box exec endpoint is
  * handed only to explicitly listed uids. */
+import { boxInteractiveMasterEnabled } from "../../configRegistry/boxSettings.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { IdentityError, type IdentityStrategy } from "../../auth/proxyIdentity.js";
@@ -25,7 +26,8 @@ const reg = (id: string, value: number, unit: string, rationale: string, tier: L
 export const BOX_LOGIN_PATH = "/internal/box/login";
 export const BOX_LOGIN_SIGNALS_PATH = "/internal/box/login-signals";
 export const BOX_EXEC_TARGET_PATH = "/internal/box/exec-target";
-export const BOX_INTERACTIVE_MASTER_ENV = "OC_BOX_INTERACTIVE_MASTER";
+export { BOX_INTERACTIVE_MASTER_ENV } from "../../configRegistry/boxSettings.js";
+export { boxInteractiveMasterEnabled };
 const BOX_INTERACTIVE_MASTER_PATHS: ReadonlySet<string> =
   new Set([BOX_LOGIN_PATH, BOX_LOGIN_SIGNALS_PATH, BOX_EXEC_TARGET_PATH]);
 const MAX_EXEC_TARGETS_IN_FLIGHT_PER_UID = reg("commercial.box_login_handler.max_exec_targets_in_flight_per_uid", 2, "requests", "Per-uid in-flight concurrency limit on /internal/box/exec-target", "L2_budget", "backpressure");
@@ -169,11 +171,6 @@ export function makeBoxLoginHandler(deps: { identity: IdentityStrategy;
     if (!report) { reply(res, 400, { error: "INVALID_REQUEST" }); return; }
     reply(res, 200, { recorded: deps.logins.observe(identity.uid, accountId, body.profile, report) });
   };
-}
-
-/** The interactive-route endpoints are served only where OC_BOX_INTERACTIVE_MASTER is exactly "1". */
-export function boxInteractiveMasterEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env[BOX_INTERACTIVE_MASTER_ENV] === "1";
 }
 
 export function isBoxInteractiveMasterPath(path: string): boolean {

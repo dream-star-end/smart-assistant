@@ -8,6 +8,7 @@
  * whose default workspace is not configured has no folder to show (the
  * fallback cwd is the gateway process directory, not the user's files).
  */
+import { workspaceSettings } from '../settings/sessionPolicy.js'
 import { constants, existsSync, realpathSync } from 'node:fs'
 import { type FileHandle, lstat, open, readdir, realpath, stat } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
@@ -38,7 +39,7 @@ export type ProjectWorkspaceRootResult =
 
 export function resolveProjectWorkspaceRoot(
   project: { id: string; workspaceSpec?: unknown; workspace?: string | null },
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = workspaceSettings(),
 ): ProjectWorkspaceRootResult {
   // Same normalisation the turn uses (projectWorkspace.ts defaultGetBoardProject).
   const spec: ProjectWorkspace =

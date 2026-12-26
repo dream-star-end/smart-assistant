@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { RemoteLaneRuntimePort } from '@openclaude/gateway/cc5-container-runtime'
 import { getChatProjectBindBySessionId } from '@openclaude/storage'
 import { writeAdminAuditBestEffort } from '../../admin/audit.js'
-import { requireAdmin, requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import {
   hasActiveOfficialOAuthAccountInGroup,
   listEnabledGroupsForModel,
@@ -45,7 +45,6 @@ import {
 import { makeEnginePreheatPreparation } from '../../dispatch/enginePreheatPreparation.js'
 import { getRuntimeChannel } from '../../runtimeChannel.js'
 import { makeNodeHttpContainerTransport } from '../../wechat/nodeHttpContainerTransport.js'
-import { requireAuth } from '../../middleware/auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
 
@@ -55,7 +54,7 @@ export async function handleAdminRemotePoolGet(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const overview = await listRemotePoolOverview()
   sendJson(res, 200, {
     ...overview,
@@ -75,7 +74,7 @@ export async function handleAdminRemotePoolNodeCreate(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const body = (await readJsonBody(req)) as Record<string, unknown> | null
   if (!body || typeof body !== 'object') {
     throw new HttpError(400, 'VALIDATION', 'invalid json body')
@@ -111,7 +110,7 @@ export async function handleAdminRemotePoolNodeAction(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = new URL(req.url ?? '/', 'http://localhost')
   const probeMatch = /^\/api\/admin\/remote-pool\/nodes\/([0-9a-f-]{36})\/probe$/.exec(url.pathname)
   if (req.method === 'POST' && probeMatch) {
@@ -161,7 +160,7 @@ export async function handleAdminRemotePoolOffersPublish(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const body = (await readJsonBody(req)) as Record<string, unknown> | null
   if (!body || typeof body.profile_id !== 'string' || !Array.isArray(body.offers)) {
     throw new HttpError(400, 'VALIDATION', 'profile_id and offers[] are required')
@@ -198,7 +197,7 @@ export async function handleAdminRemotePoolProfilePatch(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = new URL(req.url ?? '/', 'http://localhost')
   const m = /^\/api\/admin\/remote-pool\/profiles\/([0-9a-f-]{36})$/.exec(url.pathname)
   if (!m) throw new HttpError(404, 'NOT_FOUND', 'not found')
@@ -235,7 +234,7 @@ export async function handleAdminRemotePoolBindingRevoke(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = new URL(req.url ?? '/', 'http://localhost')
   const m = /^\/api\/admin\/remote-pool\/bindings\/([0-9a-f-]{36})\/revoke$/.exec(url.pathname)
   if (!m) throw new HttpError(404, 'NOT_FOUND', 'not found')
@@ -549,7 +548,7 @@ export async function handleSessionPreheat(
   _ctx: RequestContext,
   deps: SessionPreheatHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const rawBody = await readJsonBody(req).catch(() => ({}))
   const parsed = parseSessionPreheatRequest(rawBody)
   const target = deps.resolvePreheatTarget

@@ -16,6 +16,7 @@
  * `inputsKey`, compaction/rebuild invalidation, cold-start retry, or
  * `OC_RESUMED_ENVELOPE_DEDUP=off` immediately falls back to full injection.
  */
+import { envelopeDedupSettings } from '../settings/sessionPolicy.js'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   chmodSync,
@@ -123,7 +124,7 @@ export function resumedEnvelopeStatePath(
 /** `OC_RESUMED_ENVELOPE_DEDUP` wins; else `<home>/runtime-flags/resumed-envelope-dedup`; default `on`. */
 export function resolveResumedEnvelopeDedupMode(
   openClaudeHome: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = envelopeDedupSettings(),
 ): ResumedDedupMode {
   let raw = env.OC_RESUMED_ENVELOPE_DEDUP
   if (raw === undefined || raw.trim() === '') {

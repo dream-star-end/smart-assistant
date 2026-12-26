@@ -11,7 +11,7 @@ import { communityBlogEnabled } from "../tutorials/tutorialImages.js";
 import { tutorialModerationMode } from "../tutorials/tutorialModerationQueue.js";
 import { resolveAuthorizedTeamLeaderModel } from "../ws/teamModeForwarding.js";
 import { ContainerUnreadyError } from "../types/containerErrors.js";
-import { requireAuth } from "./auth.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import { BufferingResponseSink, type CapturedResponse } from "./bufferingResponseSink.js";
 import { clientIpOf, sendJson, userAgentOf } from "./util.js";
 import {
@@ -169,7 +169,7 @@ export async function handleMe(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveMe(req, res, deps, user);
 }
 
@@ -179,7 +179,7 @@ export async function handleGetMyPreferences(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveGetMyPreferences(res, deps, user);
 }
 
@@ -189,7 +189,7 @@ export async function handlePatchMyPreferences(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await servePatchMyPreferences(req, res, deps, user);
 }
 
@@ -199,7 +199,7 @@ export async function handleGetMyQqBinding(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveGetMyQqBinding(res, user);
 }
 
@@ -209,7 +209,7 @@ export async function handleStartMyQqBinding(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveStartMyQqBinding(res, user);
 }
 
@@ -219,7 +219,7 @@ export async function handleDeleteMyQqBinding(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveDeleteMyQqBinding(res, user);
 }
 
@@ -231,7 +231,7 @@ export async function handleGetMyUsage(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveGetMyUsage(req, res, user);
 }
 
@@ -241,7 +241,7 @@ export async function handleGetMyUsageReport(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveGetMyUsageReport(req, res, user);
 }
 
@@ -253,7 +253,7 @@ export async function handleListMyInbox(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveListMyInbox(req, res, user);
 }
 
@@ -263,7 +263,7 @@ export async function handleCountMyInboxUnread(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveCountMyInboxUnread(res, user);
 }
 
@@ -273,7 +273,7 @@ export async function handleMarkInboxRead(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveMarkInboxRead(req, res, user);
 }
 
@@ -283,7 +283,7 @@ export async function handleReadAllInbox(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveReadAllInbox(req, res, user);
 }
 
@@ -318,7 +318,7 @@ export async function handleListResearchLibrary(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveListResearchLibrary(req, res, user);
 }
 
@@ -328,7 +328,7 @@ export async function handleDeleteResearchLibraryDoc(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveDeleteResearchLibraryDoc(req, res, user);
 }
 
@@ -338,6 +338,6 @@ export async function handleUploadResearchLibraryDoc(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   await serveUploadResearchLibraryDoc(req, res, user);
 }

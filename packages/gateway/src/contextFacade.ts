@@ -6,6 +6,7 @@
  * env. CLI callers stay `cli_lease_blocked` (P0 contextAccess). The view sent
  * to MemoryPanel carries source metadata only, never source content.
  */
+import { contextFacadeSettings } from './settings/sessionPolicy.js'
 import { readFile } from 'node:fs/promises'
 import {
   MEMORY_FILE_RE, isMemoryExpired, parseMemoryFrontmatter, parseMemoryAceMeta, scanMemoryContent,
@@ -26,7 +27,7 @@ import { mayProjectPersonalHints, memoryHintRevision } from './engine/memoryProm
 import { contextAuthorities, type ContextAuthorityRegistry } from './contextAuthority.js'
 
 /** Gateway config only (the model cannot change the gateway's env). `0`/`off` turns the façade off. */
-export function contextFacadeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function contextFacadeEnabled(env: NodeJS.ProcessEnv = contextFacadeSettings()): boolean {
   const raw = env.OC_CONTEXT_FACADE?.trim().toLowerCase()
   return raw !== '0' && raw !== 'off'
 }

@@ -6,6 +6,8 @@
  * `this.x` reads/writes are unchanged. ChannelHandlersHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
+import { inboundChannelSettings } from './settings/containerRuntime.js'
 import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isIPv4 } from 'node:net'
@@ -135,9 +137,7 @@ export function checkInboundBypass(
   ) {
     return true
   }
-  const TRUST_BRIDGE_IP = process.env.OPENCLAUDE_TRUST_BRIDGE_IP || ''
-  const OC_CONTAINER_ID = process.env.OC_CONTAINER_ID || ''
-  const INBOUND_NONCE = process.env.OPENCLAUDE_INBOUND_NONCE || ''
+  const { TRUST_BRIDGE_IP, OC_CONTAINER_ID, INBOUND_NONCE } = inboundChannelSettings()
   if (!TRUST_BRIDGE_IP || !OC_CONTAINER_ID || !INBOUND_NONCE) return false
   if (!isIPv4(TRUST_BRIDGE_IP)) return false
   if (!/^[1-9][0-9]{0,18}$/.test(OC_CONTAINER_ID)) return false
@@ -1115,7 +1115,7 @@ export async function handleEnginePreheat(
     return
   }
   this.sendJson(res, 200, { ok: true })
-  const ocUid = (process.env.OC_USER_ID ?? '').trim()
+  const ocUid = (containerOwnerSetting() ?? '').trim()
   const userId = /^[1-9][0-9]{0,18}$/.test(ocUid) ? `c:${ocUid}` : 'default'
   void preheat.runSessionPreheat(
     this as unknown as SessionPreheatHost,

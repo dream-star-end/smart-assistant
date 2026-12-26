@@ -24,7 +24,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { requireAuth } from '../middleware/auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { RequestContext } from '../http/routes/routeContext.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import {
@@ -273,7 +273,7 @@ export async function dispatchStudioRoute(
     }
   }
 
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   if (!studio.access.allows(user)) throw notFound()
   const uid = user.id
 

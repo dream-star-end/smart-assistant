@@ -18,6 +18,9 @@
  * and a short snippet around the first match in the stored excerpt.
  */
 
+import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
+import { masterRequestSettings } from './settings/containerRuntime.js'
+import { projectSearchSettings } from './settings/sessionPolicy.js'
 import {
   getChatProjectBindByBoardProjectId,
   isProjectSearchEnabled,
@@ -173,10 +176,10 @@ export async function handleProjectSearchLocal(
   req: ProjectSearchLocalRequest,
   deps: ProjectSearchLocalDeps = {},
 ): Promise<ProjectSearchLocalResult> {
-  const env = deps.env ?? process.env
+  const env = deps.env
   if (!isLoopbackRemoteAddress(req.remoteAddress)) return err(403, 'FORBIDDEN', 'project search is loopback-only')
   if (!req.authorized) return err(401, 'UNAUTHORIZED', 'gateway token required')
-  if (!isProjectSearchEnabled(env)) return err(404, 'NOT_FOUND', 'project search is not enabled')
+  if (!isProjectSearchEnabled(env ?? projectSearchSettings())) return err(404, 'NOT_FOUND', 'project search is not enabled')
   if (req.method !== 'GET') return err(405, 'METHOD_NOT_ALLOWED', 'GET required')
 
   const url = new URL(req.url, 'http://127.0.0.1')
@@ -200,8 +203,9 @@ export async function handleProjectSearchLocal(
     ? Math.min(PROJECT_ASSET_PROJECT_SEARCH_LIMIT_MAX, Math.floor(limitRaw))
     : PROJECT_ASSET_PROJECT_SEARCH_LIMIT_DEFAULT
 
-  const baseUrl = env[ENV_MASTER_URL]
-  const bearer = env[ENV_CONTAINER_TOKEN]
+  const endpoint = env ?? masterRequestSettings()
+  const baseUrl = endpoint[ENV_MASTER_URL]
+  const bearer = endpoint[ENV_CONTAINER_TOKEN]
   let assets: ProjectAsset[]
   if (baseUrl && bearer) {
     const params = new URLSearchParams({ boardProjectId: parsed.value, q: query, limit: String(limit) })
@@ -213,7 +217,7 @@ export async function handleProjectSearchLocal(
     // Personal / local sqlite: same owner fallback as projectContextRuntime.
     const getByBoard = deps.getBindByBoardProjectId ?? getChatProjectBindByBoardProjectId
     const search = deps.search ?? searchChatProjectAssets
-    const userId = env.OC_USER_ID?.trim() || 'default'
+    const userId = containerOwnerSetting(env)?.trim() || 'default'
     const bind =
       (await getByBoard(userId, parsed.value)) ??
       (userId !== 'default' ? await getByBoard('default', parsed.value) : null)

@@ -1,3 +1,4 @@
+import { transcriptProbeSettings } from '../settings/toolProcesses.js'
 import {
   parseOrthogonalResumeToken,
   type ParsedOrthogonalResumeToken,
@@ -84,7 +85,7 @@ function dirWithContent(path: string): ResumeArtifactProbe | null {
 }
 
 function resolveCtx(ctx: ResumeArtifactContext) {
-  const env = ctx.env ?? process.env
+  const env = ctx.env ?? transcriptProbeSettings()
   const claudeConfigDir = ctx.claudeConfigDir ?? env.CLAUDE_CONFIG_DIR?.trim() ?? ''
   const codexHome = ctx.codexHome ?? env.CODEX_HOME?.trim() ?? join(homedir(), '.codex')
   const openclaudeHome = ctx.openclaudeHome ?? env.OPENCLAUDE_HOME?.trim() ?? paths.home

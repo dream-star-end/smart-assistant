@@ -1,3 +1,4 @@
+import { skillIdentitySettings } from './memoryRuntimeSettings.js'
 import { IdentityCompatError, parseIdentityCompatProjection } from '@openclaude/protocol'
 import { buildAgentSkillStore, buildRunSkillStore, type SkillStore } from '@openclaude/storage'
 
@@ -5,7 +6,7 @@ import { buildAgentSkillStore, buildRunSkillStore, type SkillStore } from '@open
  * This is NOT a registration source or a readiness cache. The projection wrapper
  * below reuses wire shape validation; no readiness decision is made by MCP.
  */
-export function buildMcpSkillStore(env: NodeJS.ProcessEnv = process.env): SkillStore {
+export function buildMcpSkillStore(env: NodeJS.ProcessEnv = skillIdentitySettings()): SkillStore {
   const agentId = env.OPENCLAUDE_AGENT_ID?.trim() || env.OC_AGENT_ID?.trim() || 'main'
   const raw = env.OC_IDENTITY_COMPAT_PROFILE
   let compat: Parameters<typeof buildAgentSkillStore>[1]

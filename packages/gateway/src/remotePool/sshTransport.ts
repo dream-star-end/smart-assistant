@@ -7,6 +7,7 @@
  * - Stop requires BOTH `fence-stop` and `prove-stopped` with matching `bootId`, empty cgroup (`populated === 0`),
  *   and verified `dev`/`inode` identity before returning `{ remoteStopped: true }`.
  */
+import { processHome } from '../settings/toolProcesses.js'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { lstatSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -503,7 +504,7 @@ function spawnLocalSandboxController(
   return spawn('/usr/bin/python3', ['-I', '-B', controllerPath, role, taskRoot], {
     stdio: ['pipe', 'pipe', 'pipe'],
     env: {
-      HOME: process.env.HOME ?? '/tmp',
+      HOME: processHome() ?? '/tmp',
       PATH: '/usr/bin:/bin',
       LANG: 'C.UTF-8',
       ...extraEnv,

@@ -89,17 +89,17 @@ export const cardBusinessApi = {
     if (opts?.limit) qs.set("limit", String(opts.limit));
     const suffix = qs.size > 0 ? `?${qs.toString()}` : "";
     return jsonOrThrow<CommunityTutorialPage<CommunityTutorialSummary>>(
-      fetch(`/api/tutorials${suffix}`),
+      fetchWithExecutionGuard(`/api/tutorials${suffix}`),
     );
   },
   getCommunityTutorial: (id: string) =>
     jsonOrThrow<{ tutorial: CommunityTutorialDetail }>(
-      fetch(`/api/tutorials/${encodeURIComponent(id)}`),
+      fetchWithExecutionGuard(`/api/tutorials/${encodeURIComponent(id)}`),
     ).then((result) => result.tutorial),
   submitTutorialSnapshot: (a: AuthSession, draft: TutorialSnapshotDraft) =>
     jsonOrThrow<TutorialSnapshotSubmitResult>(
       callWithRefresh(a, (token) =>
-        fetch("/api/tutorials/snapshots", {
+        fetchWithExecutionGuard("/api/tutorials/snapshots", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -113,7 +113,7 @@ export const cardBusinessApi = {
   listMyCommunityTutorials: (a: AuthSession, cursor?: string | null) =>
     jsonOrThrow<CommunityTutorialPage<CommunityTutorialMine>>(
       callWithRefresh(a, (token) =>
-        fetch(`/api/tutorials/mine${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, {
+        fetchWithExecutionGuard(`/api/tutorials/mine${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, {
           credentials: "include",
           headers: bearerHeaders(token),
         }),
@@ -121,7 +121,7 @@ export const cardBusinessApi = {
     ),
   fetchTutorialImage: async (a: AuthSession, sha256: string): Promise<Blob> => {
     const res = await callWithRefresh(a, (token) =>
-      fetch(`/api/tutorials/images/${encodeURIComponent(sha256)}`, {
+      fetchWithExecutionGuard(`/api/tutorials/images/${encodeURIComponent(sha256)}`, {
         credentials: "include",
         headers: bearerHeaders(token),
       }),
@@ -132,7 +132,7 @@ export const cardBusinessApi = {
   reviseCommunityTutorial: (a: AuthSession, id: string, draft: CommunityTutorialDraft) =>
     jsonOrThrow<{ tutorial: CommunityTutorialReviseResult }>(
       callWithRefresh(a, (token) =>
-        fetch(`/api/tutorials/${encodeURIComponent(id)}/revise`, {
+        fetchWithExecutionGuard(`/api/tutorials/${encodeURIComponent(id)}/revise`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -143,7 +143,7 @@ export const cardBusinessApi = {
   withdrawCommunityTutorial: (a: AuthSession, id: string) =>
     jsonOrThrow<{ ok: boolean }>(
       callWithRefresh(a, (token) =>
-        fetch(`/api/tutorials/${encodeURIComponent(id)}/withdraw`, {
+        fetchWithExecutionGuard(`/api/tutorials/${encodeURIComponent(id)}/withdraw`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -164,7 +164,7 @@ getSkillEvals: (a: AuthSession, name: string) =>
       writable: boolean;
     }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skills/${encodeURIComponent(name)}/evals`, {
+        fetchWithExecutionGuard(`/api/skills/${encodeURIComponent(name)}/evals`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -173,7 +173,7 @@ getSkillEvals: (a: AuthSession, name: string) =>
 putSkillEvals: (a: AuthSession, name: string, evals: SkillEvalsFile) =>
     jsonOrThrow<{ ok: boolean; evals: SkillEvalsFile }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skills/${encodeURIComponent(name)}/evals`, {
+        fetchWithExecutionGuard(`/api/skills/${encodeURIComponent(name)}/evals`, {
           method: "PUT",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -188,7 +188,7 @@ startSkillEvalRun: (
   ) =>
     jsonOrThrow<{ ok: boolean; runId: string }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skills/${encodeURIComponent(name)}/eval-run`, {
+        fetchWithExecutionGuard(`/api/skills/${encodeURIComponent(name)}/eval-run`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -199,7 +199,7 @@ startSkillEvalRun: (
 getSkillEvalRun: (a: AuthSession, runId: string) =>
     jsonOrThrow<{ run: SkillEvalRun }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skill-eval/${encodeURIComponent(runId)}`, {
+        fetchWithExecutionGuard(`/api/skill-eval/${encodeURIComponent(runId)}`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -208,7 +208,7 @@ getSkillEvalRun: (a: AuthSession, runId: string) =>
 generateSkillEvals: (a: AuthSession, name: string) =>
     jsonOrThrow<{ ok: boolean; runId: string }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skills/${encodeURIComponent(name)}/evals/generate`, {
+        fetchWithExecutionGuard(`/api/skills/${encodeURIComponent(name)}/evals/generate`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -219,7 +219,7 @@ generateSkillEvals: (a: AuthSession, name: string) =>
 getSkillEvalGen: (a: AuthSession, runId: string) =>
     jsonOrThrow<SkillEvalGenJob>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skill-eval-gen/${encodeURIComponent(runId)}`, {
+        fetchWithExecutionGuard(`/api/skill-eval-gen/${encodeURIComponent(runId)}`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -228,7 +228,7 @@ getSkillEvalGen: (a: AuthSession, runId: string) =>
 getReleaseJob: (a: AuthSession, id: string) =>
     jsonOrThrow<Record<string, unknown>>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/v5/release-jobs/${encodeURIComponent(id)}`, {
+        fetchWithExecutionGuard(`/api/v5/release-jobs/${encodeURIComponent(id)}`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -237,7 +237,7 @@ getReleaseJob: (a: AuthSession, id: string) =>
 startSkillTrain: (a: AuthSession, name: string, body?: { focus?: string; autoEval?: boolean }) =>
     jsonOrThrow<SkillTrainStartResult>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skills/${encodeURIComponent(name)}/train`, {
+        fetchWithExecutionGuard(`/api/skills/${encodeURIComponent(name)}/train`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -248,13 +248,13 @@ startSkillTrain: (a: AuthSession, name: string, body?: { focus?: string; autoEva
 listSkillTrainRuns: (a: AuthSession) =>
     jsonOrThrow<{ runs: SkillTrainRun[] }>(
       callWithRefresh(a, (t) =>
-        fetch("/api/skill-training", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/skill-training", { credentials: "include", headers: bearerHeaders(t) }),
       ),
     ).then((b) => b.runs || []),
 getSkillTrainRun: (a: AuthSession, runId: string) =>
     jsonOrThrow<{ run: SkillTrainRun }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skill-training/${encodeURIComponent(runId)}`, {
+        fetchWithExecutionGuard(`/api/skill-training/${encodeURIComponent(runId)}`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -263,7 +263,7 @@ getSkillTrainRun: (a: AuthSession, runId: string) =>
 discardSkillTrainRun: (a: AuthSession, runId: string) =>
     jsonOrThrow<{ ok: boolean }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skill-training/${encodeURIComponent(runId)}`, {
+        fetchWithExecutionGuard(`/api/skill-training/${encodeURIComponent(runId)}`, {
           method: "DELETE",
           credentials: "include",
           headers: bearerHeaders(t),
@@ -273,7 +273,7 @@ discardSkillTrainRun: (a: AuthSession, runId: string) =>
 listSkillDrafts: (a: AuthSession, runId: string) =>
     jsonOrThrow<{ drafts: SkillDraftSummary[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skill-training/${encodeURIComponent(runId)}/drafts`, {
+        fetchWithExecutionGuard(`/api/skill-training/${encodeURIComponent(runId)}/drafts`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -282,7 +282,7 @@ listSkillDrafts: (a: AuthSession, runId: string) =>
 getSkillDraft: (a: AuthSession, runId: string, name: string) =>
     jsonOrThrow<SkillDraftDetail>(
       callWithRefresh(a, (t) =>
-        fetch(
+        fetchWithExecutionGuard(
           `/api/skill-training/${encodeURIComponent(runId)}/drafts/${encodeURIComponent(name)}`,
           {
             credentials: "include",
@@ -294,7 +294,7 @@ getSkillDraft: (a: AuthSession, runId: string, name: string) =>
 commentSkillDraft: (a: AuthSession, runId: string, name: string, comment: string) =>
     jsonOrThrow<{ ok: boolean }>(
       callWithRefresh(a, (t) =>
-        fetch(
+        fetchWithExecutionGuard(
           `/api/skill-training/${encodeURIComponent(runId)}/drafts/${encodeURIComponent(name)}/comment`,
           {
             method: "POST",
@@ -308,7 +308,7 @@ commentSkillDraft: (a: AuthSession, runId: string, name: string, comment: string
 mergeSkillTrainRun: (a: AuthSession, runId: string, name?: string) =>
     jsonOrThrow<{ ok: boolean; results: Array<{ name: string; ok: boolean; error?: string }> }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/skill-training/${encodeURIComponent(runId)}/merge`, {
+        fetchWithExecutionGuard(`/api/skill-training/${encodeURIComponent(runId)}/merge`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),

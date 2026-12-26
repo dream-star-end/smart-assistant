@@ -14,6 +14,7 @@
  *  - B10: Full-content `scanMemoryContent` BEFORE sending any memory or skill to the LLM.
  *  - W1: Exact UTF-8 byte budgets (`MAX_CLUSTER_BYTES = 12_288`, `MAX_SKILL_METADATA_BYTES = 16_384`).
  */
+import { autoSemanticConsolidation } from './settings/sessionPolicy.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
@@ -294,9 +295,7 @@ export interface SemanticConsolidationResult {
 
 /** Enabled by default; `OC_AUTO_SEMANTIC_CONSOLIDATE=off|0|false` acts as emergency bypass. */
 export function isSemanticConsolidationEnabled(): boolean {
-  const raw = process.env.OC_AUTO_SEMANTIC_CONSOLIDATE?.trim().toLowerCase()
-  if (raw === 'off' || raw === '0' || raw === 'false') return false
-  return true
+  return autoSemanticConsolidation()
 }
 
 export function parseSkillAgentsScope(raw: unknown): SkillVisibilityScope {

@@ -1,3 +1,4 @@
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import { createHash } from 'node:crypto'
 import { freezeGrokExecutionDescriptor, type GrokExecutionDescriptor } from '@openclaude/protocol'
 /**
@@ -229,7 +230,7 @@ export function createDelegateEngineBillingClient(args?: {
   /** Fired only after an authoritative 2xx settle POST, never from an empty queue. */
   onSettled?: (billing: DelegateEngineBillingSettlePayload) => void | Promise<void>
 }): DelegateEngineBillingClient {
-  const env = args?.env ?? process.env
+  const injectedEnv = args?.env
   const fetcher = args?.fetcher ?? undiciRequest
   const queuePath =
     args?.queuePath ?? join(paths.agentDir('_platform'), 'delegate-engine-billing.json')
@@ -245,6 +246,7 @@ export function createDelegateEngineBillingClient(args?: {
   let queueChain: Promise<void> = Promise.resolve()
 
   const post = async (path: string, body: unknown): Promise<Record<string, unknown>> => {
+    const env = injectedEnv ?? masterRequestSettings()
     const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
     const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
     if (!base || !token) throw new Error('DELEGATE_ENGINE_BILLING_MASTER_NOT_CONFIGURED')

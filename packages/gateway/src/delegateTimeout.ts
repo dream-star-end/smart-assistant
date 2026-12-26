@@ -1,3 +1,4 @@
+import { delegateTimeoutSettings } from './settings/sessionPolicy.js'
 import { type EngineWait, IDLE_TIMEOUT_TOOL_MS, isEngineWaitProtected } from './engine/engineIdleTimeouts.js'
 
 export type DelegateTimeoutConfig = {
@@ -40,7 +41,7 @@ function normalizeMs(
 }
 
 export function resolveDelegateTimeoutConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = delegateTimeoutSettings(),
   idleTimeoutOverrideMs?: number,
 ): DelegateTimeoutConfig {
   const idleTimeoutMs = normalizeMs(

@@ -26,6 +26,7 @@
  * 由 OPENCLAUDE_HOME 决定(容器内 = /home/agent/.openclaude;未设时 paths.ts 回落
  * homedir()/.openclaude,容器内两者同路径)。
  */
+import { telemetrySessionKey } from './memoryRuntimeSettings.js'
 import {
   paths,
   recordMemoryUsageEvent,
@@ -187,7 +188,7 @@ async function observeMemoryResult(input: {
   try {
     await recordMemoryUsageEvent({
       agentId: input.agentId,
-      sessionKey: process.env.OPENCLAUDE_SESSION_KEY || process.env.OC_SESSION_KEY || null,
+      sessionKey: telemetrySessionKey(),
       operation: input.operation,
       memoryType: input.memoryType,
       outcome: telemetry.outcome,
@@ -293,7 +294,7 @@ async function main(): Promise<void> {
     const question = flags.question || positional[0]
     if (!question) fail('consult-advisor requires --question "<text>"')
     const concern = flags.concern || ''
-    const invocation = resolveConsultInvocationId({ env: process.env })
+    const invocation = resolveConsultInvocationId({ env: cliEnv })
     const headers = gatewayDelegateHeaders()
     headers[DELEGATE_CONTEXT_HEADER] = ctxTok.token
     if (invocation.ok) headers[CONSULT_INVOCATION_HEADER] = invocation.invocationId

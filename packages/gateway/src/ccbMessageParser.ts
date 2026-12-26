@@ -1,4 +1,4 @@
-import { bindTurnAccounting } from './turnStreamAccounting.js'
+import { bindTurnAccounting } from './engine/turnStreamAccounting.js'
 import { NativeTaskProjection } from './engine/nativeTaskProjection.js'
 import { observeNativeDelegation, parsedAgentCalls } from './engine/nativeDelegation.js'
 import { parseCcbContextObservation } from './ccbContextObservation.js'

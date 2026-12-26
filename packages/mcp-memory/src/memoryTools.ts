@@ -20,6 +20,7 @@
  * 返回结构刻意沿用旧 MCP handler 的 `{ content:[{type:'text',text}], isError? }`
  * ——CLI 直接取 content[0].text 打印,isError 决定退出码;单一返回形状不分叉。
  */
+import { policySessionKey, currentProjectId } from './memoryRuntimeSettings.js'
 import {
   BOARD_PROJECT_ID_RE,
   type EmbeddingProvider,
@@ -219,8 +220,7 @@ function countSubstring(haystack: string, needle: string): number {
 
 export async function memorySearchPolicyError(kind: 'core' | 'deep'): Promise<MemoryToolResult | null> {
   if (!isManagedAgentRuntime()) return null
-  const sessionKey =
-    process.env.OPENCLAUDE_SESSION_KEY?.trim() || process.env.OC_SESSION_KEY?.trim()
+  const sessionKey = policySessionKey()
   if (!sessionKey) return toolError('memory search is unavailable without an active turn policy', {
     outcome: 'denied',
     policyReason: 'missing_session',
@@ -785,7 +785,7 @@ export async function handleProjectSearch(args: ProjectSearchArgs): Promise<Memo
 }
 
 async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Promise<MemoryToolResult> {
-  const projectId = (args.projectId || process.env.OPENCLAUDE_PROJECT_ID || '').trim().toLowerCase()
+  const projectId = (args.projectId || currentProjectId() || '').trim().toLowerCase()
   if (!projectId) return toolError('project-search requires --project UUID or OPENCLAUDE_PROJECT_ID', {
     outcome: 'error', policyReason: 'project_missing_id',
   })

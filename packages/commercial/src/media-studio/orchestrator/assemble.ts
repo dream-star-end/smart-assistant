@@ -15,7 +15,7 @@ import type { StudioHttpDeps } from '../http.js'
 import type { ExecuteDeps } from './execute.js'
 import type { PlanVoice } from './plan.js'
 import { startStudioEventPump } from './push.js'
-import { qaConfigFromEnv } from './qa.js'
+import { currentQaConfig, studioSlot } from '../../configRegistry/studioSettings.js'
 import { makeOrchestratorApi } from './service.js'
 import { StudioWorker } from './worker.js'
 import { StudioWorkflowStore } from '../workflow/store.js'
@@ -45,7 +45,7 @@ export function startStudioOrchestrator(input: {
     return await fetchSystemVoices(fetch, key)
   })
   const qa = {
-    ...qaConfigFromEnv(process.env, !!input.grok),
+    ...currentQaConfig(!!input.grok),
     ...(input.grokMaxCost ? { maxCost: input.grokMaxCost } : {}),
   }
   const worker = new StudioWorker({
@@ -65,7 +65,7 @@ export function startStudioOrchestrator(input: {
     museOnline: () => input.museHub?.bridgeOnline() ?? false,
     ...(studio.compose ? { compose: studio.compose } : {}),
     log,
-    slot: process.env.OC_SLOT?.trim() || 'A',
+    slot: studioSlot(),
   })
   studio.pool = studio.pool ?? input.pool
   studio.workflowStore = studio.workflowStore ?? new StudioWorkflowStore(input.pool)

@@ -12,7 +12,7 @@
  */
 
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { connectorPolicyPath } from '../configRegistry/systemActionSettings.js'
 import { parse as parseYaml } from 'yaml'
 import {
   DEFAULT_ACTION_POLICY,
@@ -34,10 +34,7 @@ export function loadConnectorActionPolicy(policyPath?: string): {
   policy: typeof DEFAULT_ACTION_POLICY
   error?: string
 } {
-  const resolvedPath =
-    policyPath?.trim() ||
-    process.env.OPENCLAUDE_ACTION_POLICY_PATH?.trim() ||
-    join(process.env.OPENCLAUDE_HOME?.trim() || paths.home, 'action-policy.yaml')
+  const resolvedPath = policyPath?.trim() || connectorPolicyPath(() => paths.home)
 
   let rawText: string
   try {

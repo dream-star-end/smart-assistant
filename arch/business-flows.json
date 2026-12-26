@@ -304,7 +304,10 @@
         "packages/commercial/src/billing/remote*",
         "packages/commercial/src/billing/finalize*",
         "packages/commercial/src/billing/requestFinalize*",
-        "packages/protocol/src/serviceTiers.ts"
+        "packages/protocol/src/serviceTiers.ts",
+        "packages/gateway/src/ccbMessageParser.ts",
+        "packages/gateway/src/engine/turnStreamAccounting.ts",
+        "packages/gateway/src/turnStreamAccounting.ts"
       ],
       "reads": [
         "remote.offer"
@@ -319,7 +322,8 @@
       "tests": [
         "packages/commercial/src/__tests__/remoteDriverTurnBillingNullReceipt.test.ts",
         "packages/commercial/src/__tests__/pgSessionsFinalizeSingleflight.test.ts",
-        "packages/protocol/src/__tests__/serviceTiers.test.ts"
+        "packages/protocol/src/__tests__/serviceTiers.test.ts",
+        "packages/gateway/src/__tests__/turnStreamOwner.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -345,7 +349,9 @@
         "packages/commercial/src/configRegistry/workerRuntime.ts",
         "packages/gateway/src/contracts/permissionPrompt.ts",
         "packages/gateway/src/pendingPermissionSnapshot.ts",
-        "packages/gateway/src/engine/codexMcpElicitation.ts"
+        "packages/gateway/src/engine/codexMcpElicitation.ts",
+        "packages/commercial/src/middleware/requestAdmission.ts",
+        "packages/commercial/src/auth/activeFileUser.ts"
       ],
       "reads": [],
       "writes": [
@@ -361,7 +367,8 @@
         "packages/commercial/src/__tests__/p0Pr2aProposalKeyring.test.ts",
         "packages/commercial/src/__tests__/systemActionsCommercialBootstrap.test.ts",
         "packages/gateway/src/engine/__tests__/codexMcpElicitation.test.ts",
-        "packages/gateway/src/__tests__/pendingPermissionHelloReplay.test.ts"
+        "packages/gateway/src/__tests__/pendingPermissionHelloReplay.test.ts",
+        "packages/commercial/src/__tests__/routeAdmissionBindings.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -389,7 +396,8 @@
         "packages/gateway/src/contracts/engineMcpBudget.ts",
         "packages/gateway/src/engine/nativeReceiptPolicy.ts",
         "packages/gateway/src/engine/turnWait.ts",
-        "packages/gateway/src/session/turnWait.ts"
+        "packages/gateway/src/session/turnWait.ts",
+        "packages/gateway/src/settings/sessionPolicy.ts"
       ],
       "reads": [
         "turn.final"
@@ -433,7 +441,9 @@
         "packages/gateway/src/contracts/cronPresentation.ts",
         "packages/gateway/src/contracts/cronSchedule.ts",
         "packages/gateway/src/storageSeam/cronHistory.ts",
-        "packages/gateway/src/gatewayRuntimeSettings.ts"
+        "packages/gateway/src/gatewayRuntimeSettings.ts",
+        "packages/mcp-memory/src/reminderResume.ts",
+        "packages/mcp-memory/src/taskboardMcp.ts"
       ],
       "reads": [
         "delegate.notify"
@@ -488,7 +498,12 @@
         "packages/mcp-memory/src/searchBudget.ts",
         "packages/gateway/src/engine/memoryPromptPolicy.ts",
         "packages/gateway/src/memoryProvenance.ts",
-        "packages/gateway/src/memoryTurnObserver.ts"
+        "packages/gateway/src/memoryTurnObserver.ts",
+        "packages/mcp-memory/src/transport/memoryHttp.ts",
+        "packages/storage/src/storageRuntimeSettings.ts",
+        "packages/storage/src/embeddingSettings.ts",
+        "packages/storage/src/retrievalSettings.ts",
+        "packages/storage/src/retrievalHttp.ts"
       ],
       "reads": [],
       "writes": [
@@ -512,7 +527,9 @@
         "packages/gateway/src/__tests__/memoryPausedRoutes.test.ts",
         "packages/gateway/src/__tests__/memoryPromptPolicy.test.ts",
         "packages/gateway/src/__tests__/memoryRoutes.test.ts",
-        "packages/gateway/src/__tests__/promptGovernance.test.ts"
+        "packages/gateway/src/__tests__/promptGovernance.test.ts",
+        "packages/mcp-memory/src/__tests__/processProjection.test.ts",
+        "packages/mcp-memory/src/__tests__/coreMemoryLocalSemantic.test.ts"
       ],
       "targets": [
         "project-context"
@@ -530,7 +547,10 @@
       "paths": [
         "packages/commercial/src/db/sessions/pgProjectAssetsStore.ts",
         "packages/commercial/src/http/internalProjectAssets*",
-        "packages/storage/src/sessionUpload*"
+        "packages/storage/src/sessionUpload*",
+        "packages/web-react/src/lib/api/uploadTransport.ts",
+        "packages/web-react/src/lib/api/uploadChunkClient.ts",
+        "packages/web-react/src/lib/api/uploadClient.ts"
       ],
       "reads": [
         "studio.result"
@@ -544,7 +564,8 @@
       "counterexample": "同名新旧版本、历史项目、列表缓存滞后",
       "tests": [
         "packages/commercial/src/__tests__/pgProjectAssetsStore.test.ts",
-        "packages/commercial/src/__tests__/projectAssetsBackendParity.test.ts"
+        "packages/commercial/src/__tests__/projectAssetsBackendParity.test.ts",
+        "packages/web-react/src/lib/api/uploadProgress.test.ts"
       ],
       "targets": [
         "project-readback"
@@ -577,7 +598,9 @@
         "packages/cli/scripts/build-turn-generation.mjs",
         "packages/cli/scripts/build-container-gateway.mjs",
         "packages/gateway/src/session/turnExecutionLink.ts",
-        "packages/cli/scripts/turn-execution-link.mjs"
+        "packages/cli/scripts/turn-execution-link.mjs",
+        "packages/cli/src/runtime/gatewaySettings.ts",
+        "packages/cli/src/runtime/gatewayTransport.ts"
       ],
       "reads": [],
       "writes": [
@@ -594,7 +617,8 @@
         "packages/gateway/src/__tests__/turnGeneration.test.ts",
         "scripts/__tests__/turnGenerationLoader.test.mjs",
         "scripts/v5-selfhost-turn-rollout-smoke.sh",
-        "packages/gateway/src/__tests__/turnExecutionLink.test.ts"
+        "packages/gateway/src/__tests__/turnExecutionLink.test.ts",
+        "packages/cli/src/__tests__/gatewayLaunchSettings.test.ts"
       ],
       "targets": [
         "master",
@@ -837,7 +861,9 @@
         "packages/web-react/src/lib/api/codexNativeApi.ts",
         "packages/web-react/src/components/manage/PluginsWorkspaceView.tsx",
         "packages/web-react/src/components/settings/plugins/nativeStoreItems.ts",
-        "packages/web-react/src/hooks/useCodexNative.ts"
+        "packages/web-react/src/hooks/useCodexNative.ts",
+        "packages/gateway/src/settings/toolProcesses.ts",
+        "packages/gateway/src/settings/containerRuntime.ts"
       ],
       "reads": [
         "action.receipt"
@@ -881,7 +907,9 @@
       ],
       "paths": [
         "packages/web-react/src/hooks/useAuth*",
-        "packages/web-react/src/lib/auth*"
+        "packages/web-react/src/lib/auth*",
+        "packages/storage/src/marketplaceSettings.ts",
+        "packages/storage/src/marketplaceHttp.ts"
       ],
       "reads": [],
       "writes": [
@@ -917,7 +945,17 @@
         "packages/gateway/src/contracts/requestIo.ts",
         "packages/storage/package.json",
         "packages/storage/src/paths.ts",
-        "packages/protocol/src/codexNative.ts"
+        "packages/protocol/src/codexNative.ts",
+        "packages/channels/feishu/src/index.ts",
+        "packages/channels/telegram/src/index.ts",
+        "packages/commercial/src/account-pool/remotePool/index.ts",
+        "packages/commercial/src/channelMigration/index.ts",
+        "packages/commercial/src/pendingDecisions/index.ts",
+        "packages/gateway/src/index.ts",
+        "packages/gateway/src/remotePool/index.ts",
+        "packages/gateway/src/taskboard/db/index.ts",
+        "packages/protocol/src/index.ts",
+        "packages/protocol/src/remotePool/index.ts"
       ],
       "reads": [],
       "writes": [
@@ -1034,6 +1072,68 @@
       ],
       "targets": [
         "web"
+      ]
+    },
+    {
+      "id": "J25",
+      "title": "科研资料库请求与项目归属",
+      "keywords": [
+        "科研导入",
+        "文献证据定位",
+        "项目资料库"
+      ],
+      "paths": [
+        "packages/commercial/src/research/libraryRoutes.ts"
+      ],
+      "reads": [],
+      "writes": [
+        "research.library"
+      ],
+      "journey": "已登录用户 → 请求校验 → 项目导入 → 证据定位与原文读取",
+      "identity": "user + project + document + span",
+      "expect": "仅允许当前用户在有权限的项目里导入和读取对应文档",
+      "counterexample": "未登录、项目不匹配、导入被限流或服务未启用时不得写入成功",
+      "tests": [
+        "packages/commercial/src/__tests__/researchImportSpan.test.ts",
+        "packages/commercial/src/__tests__/researchLibrary.integ.test.ts",
+        "packages/commercial/src/__tests__/researchIngestRag.test.ts",
+        "packages/commercial/src/__tests__/researchLitCite.test.ts",
+        "packages/commercial/src/__tests__/researchPdfLayout.test.ts"
+      ],
+      "targets": [
+        "isolated-http",
+        "isolated-pg"
+      ]
+    },
+    {
+      "id": "J26",
+      "title": "教程社区提交与管理权限",
+      "keywords": [
+        "教程投稿",
+        "教程审核",
+        "教程评测控制"
+      ],
+      "paths": [
+        "packages/commercial/src/tutorials/communityTutorialRoutes.ts",
+        "packages/commercial/src/tutorials/tutorialEvalRoutes.ts"
+      ],
+      "reads": [],
+      "writes": [
+        "tutorial.moderation"
+      ],
+      "journey": "用户提交快照 → 审核队列 → 管理员核准 → 社区与评测配置回读",
+      "identity": "user + role + tutorial + snapshot",
+      "expect": "投稿按原身份归属，管理操作仅对已授权的管理员生效",
+      "counterexample": "未登录投稿、普通用户调用审核或评测控制接口、失效身份不得被当作管理员",
+      "tests": [
+        "packages/commercial/src/__tests__/communityTutorialRoutes.integ.test.ts",
+        "packages/commercial/src/__tests__/tutorialEval.integ.test.ts",
+        "packages/commercial/src/__tests__/communityTutorials.integ.test.ts",
+        "packages/commercial/src/__tests__/tutorialSnapshots.integ.test.ts",
+        "packages/commercial/src/__tests__/snapshotSanitizer.test.ts"
+      ],
+      "targets": [
+        "isolated-pg"
       ]
     }
   ],

@@ -16,6 +16,7 @@
  * again, falling back to it (`reuseLastOnFailure`) instead of building a
  * prompt without the project.
  */
+import { usesLiveSettings } from './settings/sessionPolicy.js'
 import {
   containerOwnerSetting,
   directMasterSettings,
@@ -264,7 +265,7 @@ async function hydrateBound(
 }
 
 export function isProjectContextRuntimeEnabled(env?: NodeJS.ProcessEnv): boolean {
-  if (env === undefined || env === process.env) {
+  if (usesLiveSettings(env)) {
     const hot = runtimeConfigClient.getRuntimeValue('OC_PROJECT_CONTEXT')
     if (typeof hot === 'boolean') return hot
   }

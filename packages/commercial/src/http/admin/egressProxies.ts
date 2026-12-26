@@ -19,7 +19,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import {
   parsePositiveInt,
@@ -47,7 +47,7 @@ export async function handleAdminListEgressProxies(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
   const statusRaw = sp.get("status");
@@ -70,7 +70,7 @@ export async function handleAdminGetEgressProxy(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailId(url, "/api/admin/egress-proxies/");
   const { getEgressProxy } = await import("../../admin/egressProxies.js");
@@ -85,7 +85,7 @@ export async function handleAdminCreateEgressProxy(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) ?? {};
   if (typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be JSON object");
@@ -138,7 +138,7 @@ export async function handleAdminPatchEgressProxy(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailId(url, "/api/admin/egress-proxies/");
   const body = (await readJsonBody(req)) ?? {};
@@ -195,7 +195,7 @@ export async function handleAdminDeleteEgressProxy(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailId(url, "/api/admin/egress-proxies/");
   const { deleteEgressProxy, EgressProxyInUseError } = await import("../../admin/egressProxies.js");

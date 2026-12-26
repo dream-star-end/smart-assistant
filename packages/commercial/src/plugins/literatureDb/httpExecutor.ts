@@ -1,3 +1,4 @@
+import { hasLiteratureKmsKey } from '../../configRegistry/pluginSettings.js'
 import crypto from 'node:crypto'
 import http from 'node:http'
 import { type DnsResolver, resolvePinnedAddress } from '../../connectors/outboundPolicy.js'
@@ -88,7 +89,7 @@ const BROWSER_UA =
 export const DOCUMENT_ID_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
 export const DOCUMENT_ID_HKDF_INFO = 'openclaude:literature-db:document-id:v1'
 
-export function deriveLiteratureDocumentIdSecret(env: NodeJS.ProcessEnv = process.env): Buffer {
+export function deriveLiteratureDocumentIdSecret(env?: NodeJS.ProcessEnv): Buffer {
   let kms: Buffer | undefined
   try {
     kms = loadKmsKey(env)
@@ -719,14 +720,14 @@ export class WanfangLiteratureHttpExecutor implements LiteratureHttpReadExecutor
     this.env = options.env
     this.tokenSecret =
       options.tokenSecret ??
-      ((options.env ?? process.env).OPENCLAUDE_KMS_KEY
-        ? deriveLiteratureDocumentIdSecret(options.env ?? process.env)
+      (hasLiteratureKmsKey(options.env ?? undefined)
+        ? deriveLiteratureDocumentIdSecret(options.env ?? undefined)
         : undefined)
     this.now = options.now ?? (() => Date.now())
   }
   private resolveTokenSecret(): Buffer {
     if (!this.tokenSecret) {
-      this.tokenSecret = deriveLiteratureDocumentIdSecret(this.env ?? process.env)
+      this.tokenSecret = deriveLiteratureDocumentIdSecret(this.env ?? undefined)
     }
     return this.tokenSecret
   }

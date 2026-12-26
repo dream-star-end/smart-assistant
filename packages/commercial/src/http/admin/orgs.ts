@@ -12,7 +12,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { extractTailId, parsePositiveInt } from "./_shared.js";
 import {
@@ -64,7 +64,7 @@ export async function handleAdminListOrgs(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
   const q = sp.get("q") ?? undefined;
@@ -105,7 +105,7 @@ export async function handleAdminCreateOrg(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   // 建 org = 供给动作(建 owner membership),走 VerifyDb 拿 admin 身份写审计。
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) ?? {};
   if (typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be a JSON object");
@@ -147,7 +147,7 @@ export async function handleAdminPatchOrg(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailId(url, "/api/admin/orgs/");
   const body = (await readJsonBody(req)) ?? {};
@@ -197,7 +197,7 @@ export async function handleAdminAdjustOrgCredits(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   // 调 org 余额能凭空发积分(= 钱),走 VerifyDb 拿 admin 身份写审计(同 users credits handler)。
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const prefix = "/api/admin/orgs/";
   const suffix = "/credits";

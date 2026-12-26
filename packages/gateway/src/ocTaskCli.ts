@@ -11,6 +11,8 @@
  * 契约:单行 JSON + `schemaVersion`;退出码 0/2/3/4/5/6。
  * identifier 一律用服务端返回值,本 CLI **绝不**拼 `OCV5-<n>`。
  */
+import { currentAgentId } from './gatewayRuntimeSettings.js'
+import { taskCliEndpointSettings, taskCliPort } from './settings/containerRuntime.js'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -131,7 +133,7 @@ export type EndpointResolve =
  * 不假设 MCP 注入的 env 存在;Bash 调 CLI 时必须能从 token file / openclaude.json 自举。
  */
 export function resolveTaskboardEndpoint(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = taskCliEndpointSettings(),
   readFile: FileReader = readFileSync,
 ): EndpointResolve {
   const home = env.OPENCLAUDE_HOME?.trim() || join(env.HOME?.trim() || homedir(), '.openclaude')
@@ -146,12 +148,7 @@ export function resolveTaskboardEndpoint(
     cfg = null
   }
 
-  let port: number | null = null
-  const envPort = env.OPENCLAUDE_GATEWAY_PORT?.trim()
-  if (envPort) {
-    const n = Number(envPort)
-    if (Number.isInteger(n) && n > 0 && n <= 65535) port = n
-  }
+  let port = taskCliPort(env)
   if (port == null && cfg?.gateway?.port != null) {
     const n = typeof cfg.gateway.port === 'number' ? cfg.gateway.port : Number(cfg.gateway.port)
     if (Number.isInteger(n) && n > 0 && n <= 65535) port = n
@@ -261,7 +258,7 @@ function planProject(sub: string | undefined, rest: string[]): TaskCliPlan {
 function planTicket(
   sub: string | undefined,
   rest: string[],
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): TaskCliPlan {
   const { positional, flags } = parseFlags(rest)
   switch (sub) {
@@ -489,13 +486,13 @@ function planRun(sub: string | undefined, rest: string[]): TaskCliPlan {
   }
 }
 
-export function ambientAgentOwner(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const id = (env.OPENCLAUDE_AGENT_ID ?? env.OC_AGENT_ID ?? '').trim()
+export function ambientAgentOwner(env?: NodeJS.ProcessEnv): string | undefined {
+  const id = currentAgentId(env)
   if (!id) return undefined
   return id.startsWith('agent:') ? id : `agent:${id}`
 }
 
-export function planTaskCommand(argv: string[], env: NodeJS.ProcessEnv = process.env): TaskCliPlan {
+export function planTaskCommand(argv: string[], env?: NodeJS.ProcessEnv): TaskCliPlan {
   const [cmd, sub, ...rest] = argv
   if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') return usage()
   switch (cmd) {

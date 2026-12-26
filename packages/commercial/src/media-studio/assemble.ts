@@ -84,7 +84,7 @@ function providerDeps(
 ): BuiltinAdapterDeps {
   const deps: BuiltinAdapterDeps = { pool, flowHub: services.flowHub }
   if (services.preCheckRedis) {
-    const policy = parseImageModelPolicy(process.env, warn)
+    const policy = parseImageModelPolicy(undefined, warn)
     deps.image2 = {
       enabled: configRegistry.get<boolean>('image2_enabled'),
       policy,

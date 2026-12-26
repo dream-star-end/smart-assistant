@@ -35,6 +35,7 @@ const counts = new Map<string, number[]>();
  * 记录一次请求。hook 点:`anthropicProxy.handle` 在 verifyContainerIdentity
  * 成功之后立即调用 — 此时 ctx.hostUuid 已 trusted(self/mTLS 双轨过)。
  */
+import { shouldStartHostCounterGc } from "../configRegistry/computeSettings.js";
 export function recordHostRequest(hostUuid: string, nowMs: number = Date.now()): void {
   let arr = counts.get(hostUuid);
   if (!arr) {
@@ -105,6 +106,6 @@ function startGcTick(): void {
 }
 
 // 测试环境(NODE_ENV=test)不自启,避免进程残留。生产/dev 默认起。
-if (process.env.NODE_ENV !== "test") {
+if (shouldStartHostCounterGc()) {
   startGcTick();
 }

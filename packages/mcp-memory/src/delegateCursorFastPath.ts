@@ -6,6 +6,7 @@
  * Pure enough to unit-test with fake HTTP; index.ts only supplies POST/wait.
  * A transport or tool deadline is never the lifetime of a healthy child job.
  */
+import { delegateCursorWaitSetting, delegateMcpBudgetSetting } from './memoryRuntimeSettings.js'
 import type { FanoutItemResult } from './delegateFanout.js'
 
 export const DEFAULT_CURSOR_FAST_WAIT_MS = 45_000
@@ -41,9 +42,9 @@ function normalizeMs(
 }
 
 /** Fast-path wait. Default 45s; env `OPENCLAUDE_DELEGATE_CURSOR_FAST_WAIT_MS` clamped to 5s..55s. */
-export function resolveCursorFastWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveCursorFastWaitMs(env?: NodeJS.ProcessEnv): number {
   return normalizeMs(
-    env.OPENCLAUDE_DELEGATE_CURSOR_FAST_WAIT_MS,
+    delegateCursorWaitSetting(env),
     DEFAULT_CURSOR_FAST_WAIT_MS,
     MIN_CURSOR_FAST_WAIT_MS,
     MAX_CURSOR_FAST_WAIT_MS,
@@ -51,8 +52,8 @@ export function resolveCursorFastWaitMs(env: NodeJS.ProcessEnv = process.env): n
 }
 
 /** Gateway projects the effective engine deadline, already minus transport margin. */
-export function resolveDelegateMcpBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
-  return normalizeMs(env.OPENCLAUDE_DELEGATE_MCP_BUDGET_MS, 45_000, 1, 12 * 60 * 60_000)
+export function resolveDelegateMcpBudgetMs(env?: NodeJS.ProcessEnv): number {
+  return normalizeMs(delegateMcpBudgetSetting(env), 45_000, 1, 12 * 60 * 60_000)
 }
 
 /**

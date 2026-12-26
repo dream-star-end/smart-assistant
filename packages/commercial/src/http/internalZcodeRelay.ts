@@ -13,11 +13,8 @@ import { sendPoolRequest, type KeyMember } from "../middleware/keyHandoff.js";
 import { apiKeyPoolHasMembers, apiKeyPoolShouldQuery, reportApiKeyOutcome, selectApiKey } from "../account-pool/apiKeyPool.js";
 import { classifyHttpOutcome } from "../account-pool/policy/outcome.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
-import {
-  ContainerIdentityError,
-  verifyContainerIdentity,
-  type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
+import { ContainerIdentityError, type ContainerIdentityRepo } from "../auth/containerIdentity.js";
+import { admitContainerRequest } from "../middleware/requestAdmission.js";
 import { ensureRequestId, REQUEST_ID_HEADER, setSecurityHeaders } from "./util.js";
 import {
   resolveZcodeRelayRoute,
@@ -421,7 +418,7 @@ export function makeZcodeRelayHandler(deps: {
     }
     let identity;
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         error(res, 401, "UNAUTHORIZED", requestId);

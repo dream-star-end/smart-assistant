@@ -32,11 +32,8 @@ import {
 } from '@openclaude/storage'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import { resolvePlatformSkillEmbeddingConfig } from '../openai/platformSkillEmbedding.js'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 
@@ -222,9 +219,9 @@ export function makeSkillEmbedHandler(deps: SkillEmbedDeps): SkillEmbedHandler {
     }
 
     // Auth — identical container-identity gate as the codex relay.
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn('identity_failed', { errcode: err.code })

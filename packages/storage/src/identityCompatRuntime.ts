@@ -1,9 +1,10 @@
 /** Per-admission authenticated identity authority. Never a display/sync cache. */
 import { createHash } from 'node:crypto'
-import { TURN_PROMPT_SCOPE_HEADER, parseTurnPromptProof, type TurnPromptProof } from '@openclaude/protocol'
+import { parseTurnPromptProof, type TurnPromptProof } from '@openclaude/protocol'
 import { IdentityCompatError, parseIdentityCompatProjection, resolveIdentityCompat, assertIdentityCompatReady, type IdentityCompatProjection } from '@openclaude/protocol'
 import { readAgentsConfig, type AgentDef, type AgentsConfig } from './config.js'
 import { resolveIdentityCompatAssets, type IdentityCompatAssets } from './identityCompatAssets.js'
+import { bindIdentityProjection, identityCompatUserId } from './marketplaceSettings.js'
 
 export interface IdentityCompatRuntimeContext { assets?: IdentityCompatAssets; fingerprint?: string }
 
@@ -12,24 +13,14 @@ export async function fetchIdentityCompatProjection(turn?: {
   surface: 'webchat' | 'taskboard' | 'other'
   receive: (proof: TurnPromptProof) => void
 }): Promise<IdentityCompatProjection | undefined> {
-  const base = process.env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
-  const token = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
-  const uid = process.env.OC_USER_ID?.trim()
-  // Only a genuinely local runtime has no container identity at all.
-  if (!base && !token && !uid) return undefined
-  if (!base || !token || !uid) throw new IdentityCompatError('COMPAT_AUTHORITY_UNAVAILABLE', 'incomplete container identity')
+  const identity = bindIdentityProjection()
+  if (!identity) return undefined
   try {
     const scope = turn && turn.surface + ':' + createHash('sha256').update(turn.sessionId).digest('hex')
-    const response = await fetch(`${base.replace(/\/+$/, '')}/internal/v3/marketplace/sync`, {
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'x-oc-identity-only': '1',
-        ...(scope ? { [TURN_PROMPT_SCOPE_HEADER]: scope } : {}),
-      }, signal: AbortSignal.timeout(10_000),
-    })
+    const response = await identity.read(scope)
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     const body = await response.json() as { identityCompat?: unknown; turnPromptProof?: unknown }
-    const projection = parseIdentityCompatProjection(body.identityCompat, uid)
+    const projection = parseIdentityCompatProjection(body.identityCompat, identity.uid)
     if (turn && scope) {
       const proof = parseTurnPromptProof(body.turnPromptProof, scope)
       if (proof) turn.receive(proof)
@@ -68,5 +59,7 @@ export async function resolveRuntimeExecutionAgent(
 
 /** Explicit empty value clears inherited/stale derived context on every engine. */
 export function identityCompatEnvironment(context?: IdentityCompatRuntimeContext): Record<string, string> {
-  return { OC_IDENTITY_COMPAT_PROFILE: context?.assets ? JSON.stringify(context.assets.profile) : '', ...(context?.assets && process.env.OC_USER_ID ? { OC_USER_ID: process.env.OC_USER_ID } : {}) }
+  const profile = context?.assets ? JSON.stringify(context.assets.profile) : ''
+  const uid = context?.assets ? identityCompatUserId() : undefined
+  return { OC_IDENTITY_COMPAT_PROFILE: profile, ...(uid ? { OC_USER_ID: uid } : {}) }
 }

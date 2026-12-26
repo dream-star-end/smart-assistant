@@ -11,7 +11,7 @@ export interface CcbTranscriptRestoreSocket { socketPath: string; close(): Promi
 /** One native SID per runner generation. This transport adds no credential
  * to the CLI environment, only a private, fixed-binding socket pathname. */
 export async function createCcbTranscriptRestoreSocket(binding: CcbTranscriptRestoreBinding): Promise<CcbTranscriptRestoreSocket> {
-  const cfg = readV3MasterSinkConfig(process.env)
+  const cfg = readV3MasterSinkConfig()
   if (!cfg) throw new Error('CCB_TRANSCRIPT_RESTORE_CONFIG_UNAVAILABLE')
   const dir = await mkdtemp(join(tmpdir(), 'oc-ccb-restore-'))
   await chmod(dir, 0o700)

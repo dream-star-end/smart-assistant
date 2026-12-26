@@ -17,7 +17,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { HttpError, sendJson } from "./util.js";
-import { requireAdmin } from "../admin/requireAdmin.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "./handlers.js";
 import {
   getActivityStats,
@@ -50,7 +50,7 @@ export async function handleAdminStatsDau(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = urlOf(req);
   const raw = url.searchParams.get("window") ?? "24h";
   if (!ACTIVITY_WINDOWS.has(raw as ActivityWindow)) {
@@ -68,7 +68,7 @@ export async function handleAdminStatsRevenueByDay(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = urlOf(req);
   const raw = url.searchParams.get("days");
   let days = 14;
@@ -91,7 +91,7 @@ export async function handleAdminStatsSignupsByDay(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = urlOf(req);
   const raw = url.searchParams.get("days");
   let days = 14;
@@ -114,7 +114,7 @@ export async function handleAdminStatsRequestSeries(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = urlOf(req);
   const raw = url.searchParams.get("hours");
   let hours = 24;
@@ -137,7 +137,7 @@ export async function handleAdminStatsAlertsSummary(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const out = await getAlertsSummary();
   sendJson(res, 200, out);
 }
@@ -154,7 +154,7 @@ export async function handleAdminStatsFunnel(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = urlOf(req);
   const raw = url.searchParams.get("days") ?? "7";
   const n = Number(raw);
@@ -173,7 +173,7 @@ export async function handleAdminStatsAccountPool(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const out = await getAccountPoolSnapshot();
   sendJson(res, 200, out);
 }
@@ -186,7 +186,7 @@ export async function handleAdminStatsHostsUtilization(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const out = await getHostsUtilization();
   sendJson(res, 200, out);
 }
@@ -205,7 +205,7 @@ export async function handleAdminStatsLifetime(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const out = await getLifetimeStats();
   sendJson(res, 200, out);
 }
@@ -218,7 +218,7 @@ export async function handleAdminStatsAlertEvents7d(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const rows = await getAlertEvents7d();
   sendJson(res, 200, { rows });
 }
@@ -256,7 +256,7 @@ export async function handleAdminDiagnostics(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const pool = getPool();
   const [alerts, accountPool, pgVersionRow] = await Promise.all([
     getAlertsSummary(),

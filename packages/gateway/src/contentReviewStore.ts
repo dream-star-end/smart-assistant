@@ -1,3 +1,4 @@
+import { reviewStoreSettings } from './settings/sessionPolicy.js'
 import { existsSync, mkdirSync, renameSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, resolve } from 'node:path'
@@ -63,7 +64,7 @@ function defaultOpenClaudeHome(pathExists: (p: string) => boolean): string {
 }
 
 export function contentReviewDbPath(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = reviewStoreSettings(),
   pathExists: (p: string) => boolean = existsSync,
 ): string {
   const explicit = env.OC_CONTENT_REVIEW_DB?.trim()
@@ -361,7 +362,7 @@ function migrateOrVerifyLegacyContentReviewDb(env: NodeJS.ProcessEnv, targetPath
   }
 }
 
-export function getContentReviewStore(env: NodeJS.ProcessEnv = process.env): ContentReviewStore {
+export function getContentReviewStore(env: NodeJS.ProcessEnv = reviewStoreSettings()): ContentReviewStore {
   if (testOverride && singleton) return singleton
   const path = contentReviewDbPath(env)
   if (!singleton || singletonPath !== path) {

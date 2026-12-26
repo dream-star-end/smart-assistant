@@ -30,6 +30,7 @@
  * `ProxyCore.releaseBeforeFinalizer`。"仅 finalizer 前窗口"的硬约束直接 carry over。
  */
 
+import { enforceProviderHealth } from "../../configRegistry/providerMonitoring.js";
 import { randomUUID } from "node:crypto";
 import type { Dispatcher } from "undici";
 
@@ -1121,7 +1122,7 @@ export async function pickStaticFallbackUpstream(
   const fallback = staticRouteFallback(route.provider.id, route.upstreamModel ?? body.model);
   if (!fallback) return null;
   // Every fallback entry (empty primary pool, primary refusal) honours the same health gate as the primary.
-  if (process.env.OC_PROVIDER_HEALTH_ENFORCE === "1"
+  if (enforceProviderHealth()
     && (await (deps.healthDegradedProviders ?? getHealthDegradedProviders)()).has(fallback.providerId)) {
     log.info("proxy_static_fallback_skipped", { provider: route.provider.id, fallback: fallback.providerId, reason: "fallback_degraded" });
     return null;

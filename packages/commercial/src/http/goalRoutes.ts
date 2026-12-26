@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { GoalStateService } from '../goal/goalStateService.js'
 import { GoalStateError } from '../goal/goalStateService.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
 
 export interface GoalRouteDeps {
@@ -58,7 +58,7 @@ export async function dispatchGoalRoute(
   deps: GoalRouteDeps,
 ): Promise<void> {
   if (deps.isSelfhostV5 || !deps.goalStateService) throw new HttpError(404, 'NOT_FOUND', 'goal route not found')
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const uid = BigInt(user.id)
   const { sessionId, action } = parseRoute(req)
   try {

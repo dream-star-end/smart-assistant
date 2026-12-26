@@ -1,3 +1,4 @@
+import { promptQueueSettings } from './settings/containerRuntime.js'
 import { createHash } from 'node:crypto'
 import { isRecord } from '@openclaude/kernel'
 import {
@@ -162,7 +163,7 @@ export interface PromptQueueClientConfig {
 }
 
 export function readPromptQueueClientConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = promptQueueSettings(),
 ): PromptQueueClientConfig | null {
   if (env.OC_PROMPT_QUEUE_V1 !== '1') return null
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')

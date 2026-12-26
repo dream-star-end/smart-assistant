@@ -5,6 +5,11 @@ import { CcbMessageParser } from '../ccbMessageParser.js'
 import { CodexAdapter } from '../engine/codexAdapter.js'
 import { openTurnStream, withTurnStream } from '../engine/turnStreamOwner.js'
 import { bindTurnAccounting } from '../turnStreamAccounting.js'
+import { bindTurnAccounting as engineAccounting } from '../engine/turnStreamAccounting.js'
+
+test('the public and parser accounting paths have a single boot owner', () => {
+  assert.equal(bindTurnAccounting, engineAccounting)
+})
 
 class NewStream extends CcbMessageParser {
   override parse(message: Parameters<CcbMessageParser['parse']>[0]) {

@@ -2,6 +2,7 @@
  * 18445 HTTPS + WSS listener (device mTLS). Flag off → do not bind.
  */
 
+import { resolveDesktopTlsEndpoint } from "../configRegistry/desktopNetwork.js";
 import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -124,16 +125,7 @@ export interface DesktopTlsListener {
 }
 
 export function desktopTlsBindPort(role: DesktopTlsRole = "master"): { bind: string; port: number } {
-  if (role === "egress") {
-    const bind = process.env.OC_DESKTOP_EGRESS_TLS_BIND?.trim()
-      || process.env.OC_DESKTOP_TLS_BIND?.trim()
-      || "127.0.0.1";
-    const port = Number(process.env.OC_DESKTOP_EGRESS_TLS_PORT ?? "18446");
-    return { bind, port: Number.isFinite(port) && port > 0 ? port : 18446 };
-  }
-  const bind = process.env.OC_DESKTOP_TLS_BIND?.trim() || "127.0.0.1";
-  const port = Number(process.env.OC_DESKTOP_TLS_PORT ?? "18445");
-  return { bind, port: Number.isFinite(port) && port > 0 ? port : 18445 };
+  return resolveDesktopTlsEndpoint(role);
 }
 
 /** Master owns WSS register (registry lives in-process). Egress HTTPS must not attach a second registry. */

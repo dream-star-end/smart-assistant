@@ -12,11 +12,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { z } from "zod";
 
-import {
-  ContainerIdentityError,
-  verifyContainerIdentity,
-  type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
+import { ContainerIdentityError, type ContainerIdentityRepo } from "../auth/containerIdentity.js";
+import { admitContainerRequest } from "../middleware/requestAdmission.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
 import type {
   CronOriginInjectInput,
@@ -81,7 +78,7 @@ export function makeCronOriginInjectHandler(
 
     let identity;
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         sendError(res, 401, "UNAUTHORIZED", "container identity verification failed", requestId);

@@ -2,6 +2,7 @@
  * dependency of the off-by-default Box model route, never a user-container API.
  * The route must still supply a durable invocation journal before activation.
  */
+import { boxUnboundEgressSetting, preferDefaultBoxLogin } from "../../configRegistry/boxSettings.js";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -679,8 +680,8 @@ function targetCauseTag(error: unknown): string {
  * and fails closed without it: the Box identity must not share the master's egress there. Commercial hosts have
  * no such files; OC_BOX_UNBOUND_EGRESS=host says so, and an unbound account then uses the host's own egress, as
  * the Sand lifecycle and the box-resident CLI lane already do on that host. Any other value keeps the file. */
-export function boxUnboundProxy(env: NodeJS.ProcessEnv = process.env): (uid: bigint) => string | null {
-  const setting = env.OC_BOX_UNBOUND_EGRESS;
+export function boxUnboundProxy(env?: NodeJS.ProcessEnv): (uid: bigint) => string | null {
+  const setting = boxUnboundEgressSetting(env);
   if (setting === "host") return () => null;
   if (setting !== undefined && setting !== "") log.error("BOX_UNBOUND_EGRESS_INVALID");
   return readBoxUidProxy;
@@ -729,7 +730,7 @@ export function createProductionBoxAccountResolver(): BoxAccountResolver {
       health: productionBoxProfileHealth(),
       // An installation that keeps one login for itself and the others as backup (selfhost:
       // cc2 first, cc1 shared with the commercial edition) turns this on.
-      ...(process.env.OC_BOX_LOGIN_DEFAULT_FIRST === "1"
+      ...(preferDefaultBoxLogin()
         ? { policy: { ...BOX_PROFILE_POLICY, defaultFirst: true } } : {}) },
     makeProxyAgent: (uri) => new ProxyAgent(uri),
     fetch: (url, init, dispatcher) => undiciFetch(url,

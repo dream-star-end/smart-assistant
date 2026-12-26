@@ -30,7 +30,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { HttpError, sendJson, readJsonBody } from './util.js'
-import { requireAdmin, requireAdminVerifyDb } from '../admin/requireAdmin.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { writeAdminAuditBestEffort } from '../admin/audit.js'
 import {
   listAlertChannels,
@@ -200,7 +200,7 @@ export async function handleAdminAlertsListEvents(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   sendJson(res, 200, { rows: EVENT_META })
 }
 
@@ -215,7 +215,7 @@ export async function handleListEventCoverage(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const rows = await getEventCoverage()
   sendJson(res, 200, { rows })
 }
@@ -228,7 +228,7 @@ export async function handleAdminAlertsListChannels(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const rows = await listAlertChannels()
   const connStatus = getWecomAibotConnectionManager().statusAll()
   sendJson(res, 200, { rows: rows.map((c) => serializeChannel(c, connStatus)) })
@@ -244,7 +244,7 @@ export async function handleAdminAlertsIlinkQrcode(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   try {
     const qr = await fetchIlinkQrcode()
     sendJson(res, 200, {
@@ -274,7 +274,7 @@ export async function handleAdminAlertsIlinkPoll(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const body = assertObjectBody((await readJsonBody(req)) ?? {})
   const qrcode = body.qrcode
   if (typeof qrcode !== 'string' || qrcode.length < 8 || qrcode.length > 512) {
@@ -340,7 +340,7 @@ export async function handleAdminAlertsCreateTelegramChannel(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const body = assertObjectBody((await readJsonBody(req)) ?? {})
 
   if (typeof body.label !== 'string') {
@@ -400,7 +400,7 @@ export async function handleAdminAlertsCreateWecomChannel(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const body = assertObjectBody((await readJsonBody(req)) ?? {})
 
   if (typeof body.label !== 'string') {
@@ -457,7 +457,7 @@ export async function handleAdminAlertsCreateWecomAibotChannel(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const body = assertObjectBody((await readJsonBody(req)) ?? {})
 
   if (typeof body.label !== 'string') {
@@ -516,7 +516,7 @@ export async function handleAdminAlertsPatchChannel(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = urlOf(req)
   const id = extractChannelId(url, '/api/admin/alerts/channels/')
 
@@ -587,7 +587,7 @@ export async function handleAdminAlertsDeleteChannel(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = urlOf(req)
   const id = extractChannelId(url, '/api/admin/alerts/channels/')
   try {
@@ -621,7 +621,7 @@ export async function handleAdminAlertsTestChannel(
     return _handleRebindChannel(req, res, ctx, deps)
   }
   // default: /test
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const id = extractChannelId(url, '/api/admin/alerts/channels/', '/test')
   const ch = await getAlertChannel(id)
   if (!ch) throw new HttpError(404, 'NOT_FOUND', 'channel not found')
@@ -696,7 +696,7 @@ async function _handleRebindChannel(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = urlOf(req)
   const id = extractChannelId(url, '/api/admin/alerts/channels/', '/rebind')
   const result = await reactivateChannel({
@@ -740,7 +740,7 @@ export async function handleAdminAlertsListOutbox(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const url = urlOf(req)
   const sp = url.searchParams
   const beforeRaw = sp.get('before')
@@ -789,7 +789,7 @@ export async function handleAdminAlertsListSilences(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const rows = await listSilences()
   sendJson(res, 200, { rows: rows.map(serializeSilence) })
 }
@@ -808,7 +808,7 @@ export async function handleAdminAlertsCreateSilence(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const body = assertObjectBody((await readJsonBody(req)) ?? {})
 
   if (!body.matcher || typeof body.matcher !== 'object' || Array.isArray(body.matcher)) {
@@ -889,7 +889,7 @@ export async function handleAdminAlertsDeleteSilence(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = urlOf(req)
   const prefix = '/api/admin/alerts/silences/'
   if (!url.pathname.startsWith(prefix)) {
@@ -912,7 +912,7 @@ export async function handleAdminAlertsListRuleStates(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const rows = await listRuleStates()
   sendJson(res, 200, { rows: rows.map(serializeRuleState) })
 }
@@ -928,7 +928,7 @@ export async function handleAdminAlertsRetryOutbox(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = urlOf(req)
   const prefix = '/api/admin/alerts/outbox/'
   const suffix = '/retry'
@@ -965,7 +965,7 @@ export async function handleAdminAlertsAckRule(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = urlOf(req)
   const prefix = '/api/admin/alerts/rules/'
   const suffix = '/ack'

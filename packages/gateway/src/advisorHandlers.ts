@@ -831,7 +831,7 @@ export async function handleConsultAdvisor(
     }
     const consultEngine = resolvedExec.value.engine
     const proven = this.advisorConfigStore().read().provenEngines
-    if (!isAdvisorEngineOpen(consultEngine, process.env, proven)) {
+    if (!isAdvisorEngineOpen(consultEngine, undefined, proven)) {
       releaseEarly()
       store.update(inserted.record.consultId, { state: 'failed' })
       return this.sendJson(res, 503, {
@@ -1025,7 +1025,7 @@ export async function _resolveAdvisorConsultExecution(
     const bakedKind = resolveAdvisorConsultKind(baked)
     if (
       (bakedKind === 'codex_route' || bakedKind === 'antigravity_lease') &&
-      isAdvisorEngineOpen(baked as 'codex' | 'antigravity', process.env, store.provenEngines)
+      isAdvisorEngineOpen(baked as 'codex' | 'antigravity', undefined, store.provenEngines)
     ) {
       const advisorEngine = baked as 'codex' | 'antigravity'
       return {
@@ -1073,7 +1073,7 @@ export async function _resolveAdvisorConsultExecution(
     }
     if (consultKind === 'codex_route' || consultKind === 'antigravity_lease') {
       const advisorEngine = row.engine as 'codex' | 'antigravity'
-      if (!isAdvisorEngineOpen(advisorEngine, process.env, store.provenEngines)) {
+      if (!isAdvisorEngineOpen(advisorEngine, undefined, store.provenEngines)) {
         return { ok: false, status: 503, error: '顾问引擎尚未完成无工具证明，不能咨询' }
       }
       return {
@@ -1499,7 +1499,7 @@ export async function _spawnAdvisorConsult(
     const engine = execution?.engine ?? expectedEngine
     if (
       engine !== expectedEngine ||
-      !isAdvisorEngineOpen(expectedEngine, process.env, this.advisorConfigStore().read().provenEngines)
+      !isAdvisorEngineOpen(expectedEngine, undefined, this.advisorConfigStore().read().provenEngines)
     ) {
       throw new Error(
         expectedEngine === 'antigravity'

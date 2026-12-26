@@ -27,7 +27,7 @@ export const CRON_ORIGIN_PREVIOUSLY_FAILED_UNEXECUTED_CODE = 'PREVIOUSLY_FAILED_
 export const CRON_ORIGIN_SESSION_GONE_CODE = 'SESSION_GONE'
 
 export function readV3CronOriginInjectConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): V3WechatOutboundConfig | null {
   return readV3WechatOutboundConfig(env)
 }

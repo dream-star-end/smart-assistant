@@ -9,6 +9,7 @@
  * local tools.
  */
 
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 
@@ -44,7 +45,7 @@ type FetchLike = (
 ) => Promise<Response>
 
 export function readV3MarketplaceRelayConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = masterRequestSettings(),
 ): V3MarketplaceRelayConfig | null {
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()

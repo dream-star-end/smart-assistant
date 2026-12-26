@@ -10,6 +10,7 @@
  * back to master direct egress or process-global HTTP_PROXY.
  */
 
+import { legacyImage2Enabled } from '../configRegistry/experienceSettings.js'
 import {
   QUOTA_RESET_THRESHOLD_MS,
   classifyHttpOutcome,
@@ -1677,8 +1678,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
     return snap.token
   })
   const fetchImpl = deps.fetchImpl ?? fetch
-  const image2Enabled = deps.image2Enabled ?? process.env.OC_IMAGE2_ENABLED === 'true'
-  const imageModelPolicy = deps.imageModelPolicy ?? parseImageModelPolicy(process.env, (msg) => log.warn(msg))
+  const image2Enabled = deps.image2Enabled ?? legacyImage2Enabled()
+  const imageModelPolicy = deps.imageModelPolicy ?? parseImageModelPolicy(undefined, (msg) => log.warn(msg))
   const imageAttempts = new Map<string, number[]>()
   const modelsFallbackCache = new CodexModelsFallbackCache()
   const handoffs = new CodexHandoffs()

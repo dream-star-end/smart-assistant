@@ -1,10 +1,10 @@
 import type { IncomingMessage,ServerResponse } from 'node:http'
-import { requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import { writeAdminAuditBestEffort } from '../../admin/audit.js'
 import type { CommercialHttpDeps,RequestContext } from '../handlers.js'
 import { HttpError,readJsonBody,sendJson } from '../util.js'
 export async function handleCodexCommissioning(req:IncomingMessage,res:ServerResponse,ctx:RequestContext,deps:CommercialHttpDeps){
-  const admin=await requireAdminVerifyDb(req,deps.jwtSecret)
+  const admin=await admitRequest('admin-live', req, deps)
   if(String(admin.id)!=='3')throw new HttpError(403,'FORBIDDEN','commissioning is restricted to selfhost admin uid3')
   const service=deps.codexCommissioning
   if(!service)throw new HttpError(503,'UNAVAILABLE','commissioning requires the selfhost master with signed model authority')

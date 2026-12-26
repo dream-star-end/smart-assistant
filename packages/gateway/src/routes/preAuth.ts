@@ -108,7 +108,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
       url.pathname === V3_CODEX_RELAY_PREFIX ||
       url.pathname.startsWith(`${V3_CODEX_RELAY_PREFIX}/`),
     (io, req, res, _url) => {
-      const relayCfg = readV3CodexRelayConfig(process.env)
+      const relayCfg = readV3CodexRelayConfig()
       if (!relayCfg) {
         io.sendJson(res, 404, {
           error: { code: 'CODEX_RELAY_NOT_CONFIGURED', message: 'codex relay not configured' },
@@ -135,7 +135,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
     (_req, url) =>
       url.pathname === V5_GROK_RELAY_PREFIX || url.pathname.startsWith(`${V5_GROK_RELAY_PREFIX}/`),
     (io, req, res, _url) => {
-      const relayCfg = readV5GrokRelayConfig(process.env)
+      const relayCfg = readV5GrokRelayConfig()
       if (!relayCfg) {
         io.sendJson(res, 404, {
           error: { code: 'GROK_RELAY_NOT_CONFIGURED', message: 'grok relay not configured' },
@@ -163,7 +163,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
       url.pathname === V5_ZCODE_RELAY_PREFIX ||
       url.pathname.startsWith(`${V5_ZCODE_RELAY_PREFIX}/`),
     (io, req, res, _url) => {
-      const relayCfg = readV5ZcodeRelayConfig(process.env)
+      const relayCfg = readV5ZcodeRelayConfig()
       if (!relayCfg) {
         io.sendJson(res, 404, {
           error: { code: 'ZCODE_RELAY_NOT_CONFIGURED', message: 'zcode relay not configured' },
@@ -191,7 +191,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
       url.pathname === V5_ANTIGRAVITY_RELAY_PREFIX ||
       url.pathname.startsWith(`${V5_ANTIGRAVITY_RELAY_PREFIX}/`),
     (io, req, res, _url) => {
-      const relayCfg = readV5AntigravityRelayConfig(process.env)
+      const relayCfg = readV5AntigravityRelayConfig()
       if (!relayCfg) {
         io.sendJson(res, 404, {
           error: {
@@ -226,7 +226,7 @@ export const PRE_AUTH_ROUTES: readonly HttpRoute<PreAuthRoutesIo>[] = [
       url.pathname === V3_MARKETPLACE_LOCAL_RELAY_PREFIX ||
       url.pathname.startsWith(`${V3_MARKETPLACE_LOCAL_RELAY_PREFIX}/`),
     (io, req, res, _url) => {
-      const relayCfg = readV3MarketplaceRelayConfig(process.env)
+      const relayCfg = readV3MarketplaceRelayConfig()
       if (!relayCfg) {
         io.sendJson(res, 404, {
           error: {

@@ -9,6 +9,11 @@
  *   and `<base_slug>-remote` so the frontend picker automatically displays the " 远端" suffix.
  */
 
+import {
+  remotePoolKeyDirectory,
+  remotePoolPublicKeyOverride,
+  remotePoolIdentityPath,
+} from '../configRegistry/remotePoolSettings.js'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -175,8 +180,7 @@ export function ensureRemoteNodeKeypair(
   keyId: string,
 ): { privateKeyPath: string; publicKey: string } | null {
   try {
-    const baseDir =
-      process.env.OC_REMOTE_POOL_SSH_KEY_DIR?.trim() || '/etc/openclaude/remote-pool-keys'
+    const baseDir = remotePoolKeyDirectory()
     const dir = join(baseDir, keyId)
     const privPath = join(dir, 'id_ed25519')
     const pubPath = `${privPath}.pub`
@@ -197,8 +201,7 @@ export function ensureRemoteNodeKeypair(
 
 function readExistingNodePublicKey(keyId: string): string | null {
   try {
-    const baseDir =
-      process.env.OC_REMOTE_POOL_SSH_KEY_DIR?.trim() || '/etc/openclaude/remote-pool-keys'
+    const baseDir = remotePoolKeyDirectory()
     const pubPath = join(baseDir, keyId, 'id_ed25519.pub')
     if (existsSync(pubPath)) {
       const pub = readFileSync(pubPath, 'utf8').trim()
@@ -219,7 +222,7 @@ export function buildRemoteNodeInstallCommand(input: {
   const pubKey =
     input.publicKey?.trim() ||
     readExistingNodePublicKey(input.keyId) ||
-    process.env.OC_REMOTE_POOL_SSH_PUBLIC_KEY?.trim() ||
+    remotePoolPublicKeyOverride() ||
     `<REPLACE_WITH_DEDICATED_SSH_ED25519_PUBKEY_FOR_${input.keyId}>`
   const homeDir = input.sshUser === 'root' ? '/root' : `/home/${input.sshUser}`
   const binPath = `${homeDir}/.openclaude/bin/oc-remote-hostd.py`
@@ -235,8 +238,7 @@ export function buildRemoteNodeInstallCommand(input: {
 }
 
 function remoteNodeKeyPath(keyId: string): string {
-  const keyDir =
-    process.env.OC_REMOTE_POOL_SSH_KEY_DIR?.trim() || '/etc/openclaude/remote-pool-keys'
+  const keyDir = remotePoolKeyDirectory()
   return join(keyDir, keyId, 'id_ed25519')
 }
 
@@ -245,17 +247,14 @@ function remoteNodeKeyPath(keyId: string): string {
  * (forced to oc-remote-hostd). Its directory also holds the pinned known_hosts for the node.
  */
 export function remoteNodeExecKeyDir(keyId: string, baseKeyDir?: string): string {
-  const keyDir =
-    baseKeyDir?.trim() ||
-    process.env.OC_REMOTE_POOL_SSH_KEY_DIR?.trim() ||
-    '/etc/openclaude/remote-pool-keys'
+  const keyDir = baseKeyDir?.trim() || remotePoolKeyDirectory()
   return join(keyDir, `${keyId}-exec`)
 }
 
 export function resolveRemoteNodeIdentityFile(keyId: string): string {
   const byKeyId = remoteNodeKeyPath(keyId)
   if (existsSync(byKeyId)) return byKeyId
-  const envIdentity = process.env.OC_REMOTE_POOL_SSH_IDENTITY_FILE?.trim()
+  const envIdentity = remotePoolIdentityPath()
   if (envIdentity && existsSync(envIdentity)) return envIdentity
   const cc5PinnedKey =
     '/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace/ocv5-agentremote-cc5-web-t1555u/.task-tmp/cc5-ssh/id_ed25519'

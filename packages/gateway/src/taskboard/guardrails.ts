@@ -23,6 +23,7 @@
 //   - 循环计数用 Ticket.stageLoopCount:每次 running→ready 且仍留在同一 stage
 //     就 +1;换 stage 清零。超过 maxStageLoops → 强制 blocked,actor='system'。
 
+import { circuitCooldownSetting } from '../settings/sessionPolicy.js'
 import type { TaskboardSettings, TaskboardUsage } from './db/settings.js'
 import { GUARDRAIL_DEFAULTS, type RunSkipReason, type TicketStatus } from './domain.js'
 import { isInQuietHours } from './patrolWindow.js'
@@ -234,7 +235,7 @@ export type CircuitVerdict =
 
 export function resolveCircuitCooldownMs(over?: number): number {
   if (typeof over === 'number' && Number.isFinite(over) && over >= 0) return over
-  const raw = process.env.OPENCLAUDE_TASKBOARD_CIRCUIT_COOLDOWN_MS
+  const raw = circuitCooldownSetting()
   if (raw) {
     const n = Number(raw)
     if (Number.isFinite(n) && n >= 0) return n

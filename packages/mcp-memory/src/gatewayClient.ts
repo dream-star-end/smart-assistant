@@ -6,7 +6,7 @@
  * inline helpers in index.ts — do not invent a second token path.
  */
 import { readFileSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
+import { requestGatewayJson } from './transport/memoryHttp.js'
 import {
   delegateContextFile,
   gatewayFallbackToken,
@@ -71,39 +71,6 @@ export function describeDelegateTransportError(err: any): string {
   const code = err?.code || err?.cause?.code
   const base = err?.message ?? String(err)
   return code ? `${base} (${code})` : base
-}
-
-/**
- * POST JSON to the in-container gateway over node:http. We deliberately avoid
- * global fetch / undici here: the only knob we need is "wait long enough for the
- * gateway to answer", and a socket-inactivity timeout gives exactly that without
- * pulling in undici's separate 5min headersTimeout (the original bug) or a new
- * runtime dependency for this spawned MCP subprocess.
- */
-function requestGatewayJson(
-  method: 'GET' | 'POST',
-  url: string,
-  opts: { headers: Record<string, string>; body?: string; timeoutMs: number; signal?: AbortSignal },
-): Promise<{ statusCode: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(url, { method, headers: opts.headers, signal: opts.signal }, (res) => {
-      const chunks: Buffer[] = []
-      res.on('data', (chunk) => chunks.push(chunk as Buffer))
-      res.on('end', () =>
-        resolve({ statusCode: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }),
-      )
-      res.on('error', reject)
-    })
-    req.on('error', reject)
-    req.setTimeout(opts.timeoutMs, () => {
-      const err: any = new Error(
-        `delegate client timeout after ${Math.round(opts.timeoutMs / 1000)}s`,
-      )
-      err.code = 'ETIMEDOUT'
-      req.destroy(err)
-    })
-    req.end(opts.body)
-  })
 }
 
 export function postJsonToGateway(

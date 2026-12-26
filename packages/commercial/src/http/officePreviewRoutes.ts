@@ -25,7 +25,8 @@ import {
 } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { requireAuth, type AuthedUser } from "./auth.js";
+import type { AuthedUser } from "./auth.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import { HttpError, readJsonBody, sendJson, setSecurityHeaders } from "./util.js";
 
 export const OFFICE_PREVIEW_PATH = "/api/file/office-preview";
@@ -322,7 +323,7 @@ export async function handleOfficePreview(
   _ctx: unknown,
   deps: OfficePreviewRouteDeps,
 ): Promise<void> {
-  const user = await (deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret));
+  const user = await (deps.authenticate ? deps.authenticate(req) : admitRequest("signed-in", req, deps));
   if (!deps.previewImpl) {
     throw new HttpError(503, "OFFICE_PREVIEW_UNAVAILABLE", "office preview service unavailable");
   }
@@ -454,7 +455,7 @@ export async function handleOfficePreviewPageImage(
   if (req.method && req.method !== "GET") {
     throw new HttpError(405, "METHOD_NOT_ALLOWED", "GET required");
   }
-  const user = await (deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret));
+  const user = await (deps.authenticate ? deps.authenticate(req) : admitRequest("signed-in", req, deps));
   const { handle, pageIndex } = parsePageRequest(req.url);
   const registry = deps.handleRegistry ?? defaultHandleRegistry;
   const resolved = registry.resolveForUser(user.id, handle, pageIndex);

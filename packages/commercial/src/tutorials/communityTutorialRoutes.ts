@@ -2,11 +2,11 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 
 import { writeAdminAuditBestEffort } from '../admin/audit.js'
-import { requireAdminVerifyDb } from '../admin/requireAdmin.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import {
   authenticateActiveCommercialUser,
   authenticateCommercialUser,
-} from '../http/activeUserAuth.js'
+} from '../middleware/activeUserAuth.js'
 import {
   HttpError,
   clientIpOf,
@@ -361,7 +361,7 @@ export async function handleGetTutorialImage(
   if (!match?.[1]) throw new HttpError(400, 'BAD_REQUEST', 'invalid image id')
   let isAdmin = false
   if (user.role === 'admin') {
-    await requireAdminVerifyDb(req, deps.jwtSecret)
+    await admitRequest('admin-live', req, deps)
     isAdmin = true
   }
   const image = await getTutorialImageForViewer({ sha256: match[1], userId: user.id, isAdmin })
@@ -453,7 +453,7 @@ export async function handleAdminPendingCommunityTutorials(
   res: ServerResponse,
   deps: TutorialRouteDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   const args = pageArgs(req)
   try {
     const page = await listPendingCommunityTutorials(args)
@@ -470,7 +470,7 @@ export async function handleAdminListCommunityTutorials(
   res: ServerResponse,
   deps: TutorialRouteDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   const url = new URL(req.url ?? '/', 'http://localhost')
   const status = url.searchParams.get('status') ?? 'pending'
   if (!(ADMIN_TUTORIAL_STATUSES as readonly string[]).includes(status))
@@ -500,7 +500,7 @@ export async function handleAdminTutorialModerationStats(
   res: ServerResponse,
   deps: TutorialRouteDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   const stats = await getTutorialModerationStats()
   res.setHeader('Cache-Control', 'private, no-store')
   sendJson(res, 200, {
@@ -516,7 +516,7 @@ export async function handleAdminListTutorialModerations(
   res: ServerResponse,
   deps: TutorialRouteDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   const args = pageArgs(req)
   try {
     const page = await listTutorialModerations(args)
@@ -532,7 +532,7 @@ export async function handleAdminReviewCommunityTutorial(
   res: ServerResponse,
   deps: TutorialRouteDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const id = tutorialId(req, '/review')
   const body = (await readJsonBody(req)) as Record<string, unknown>
   const decision = body.decision
@@ -586,7 +586,7 @@ export async function handleAdminTakedownCommunityTutorial(
   res: ServerResponse,
   deps: TutorialRouteDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const id = tutorialId(req, '/takedown')
   const body = (await readJsonBody(req)) as Record<string, unknown>
   const note = text(body.note, 'note', 1, 2000)

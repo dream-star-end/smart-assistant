@@ -28,8 +28,8 @@ import {
   type ContainerIdentity,
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
 } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import type { makeLoadUserModelAuthz } from '../auth/userModelAuthz.js'
 import type { ModelCatalogCache } from '../billing/modelCatalog.js'
 import {
@@ -458,11 +458,11 @@ export function makeDelegateRemoteLaneHandler(
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
       identity = await (deps.verify
         ? deps.verify(req, ctx)
-        : verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization))
+        : admitContainerRequest(req, ctx, deps.identityRepo))
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         sendJsonResponse(res, 401, { error: { code: 'UNAUTHORIZED', message: 'identity verification failed' } }, requestId)

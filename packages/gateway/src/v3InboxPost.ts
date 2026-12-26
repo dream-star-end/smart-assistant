@@ -37,7 +37,7 @@ const MAX_BODY_CHARS = 4_096
 
 /** 复用 outbound 的 env 配置(同 master baseUrl + 容器 bearer)。缺 env → null。 */
 export function readV3InboxPostConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): V3WechatOutboundConfig | null {
   return readV3WechatOutboundConfig(env)
 }

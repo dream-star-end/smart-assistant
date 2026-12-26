@@ -86,3 +86,15 @@ export function siteSqliteModuleCandidates(): string[] {
     '/opt/openclaude/openclaude-v5-selfhost/node_modules/better-sqlite3',
   ].filter((x): x is string => Boolean(x))
 }
+
+/** Non-secret startup settings only. Edge credential validation precedes this read. */
+export function edgeListenerSettings(defaultMaxSiteBytes: number, env: NodeJS.ProcessEnv = process.env) {
+  return {
+    bind: env.OC_SITES_EDGE_BIND?.trim() || '127.0.0.1',
+    port: Number.parseInt(env.OC_SITES_EDGE_PORT?.trim() || '18980', 10),
+    dataRoot: env.OC_SITES_EDGE_DATA_ROOT?.trim() || '/var/lib/openclaude-sites',
+    baseDomain: env.OC_SITES_BASE_DOMAIN?.trim() || 'congjianai.com',
+    maxSiteBytes: Number.parseInt(env.OC_SITES_MAX_SITE_BYTES?.trim() || String(defaultMaxSiteBytes), 10),
+    controlPlaneOrigin: env.OC_SITES_CONTROL_ORIGIN?.trim() || undefined,
+  }
+}

@@ -1,4 +1,5 @@
 /** Capacity admission, bounded queue and symmetric release for delegate runtime. */
+import { delegateQueueWait } from './settings/sessionPolicy.js'
 import type { DelegateRuntimeHost, DelegateTaskResult } from './delegateRuntime.js';
 import { DELEGATE_QUEUE_MAX_WAITERS, type DelegateGateBlock, type RunDelegateInput } from './delegatePolicy.js';
 import type { DelegateFailureClass } from '@openclaude/protocol';
@@ -20,7 +21,7 @@ export function parseDelegateQueueWaitMs(): number {
     const parsedHot = Number(hot.trim())
     if (Number.isFinite(parsedHot) && parsedHot >= 0) return parsedHot
   }
-  const raw = Number(process.env.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS)
+  const raw = Number(delegateQueueWait())
   return Number.isFinite(raw) && raw >= 0 ? raw : DELEGATE_QUEUE_WAIT_DEFAULT_MS
 }
 

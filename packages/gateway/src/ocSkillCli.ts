@@ -19,6 +19,7 @@
  *   oc-skill evals-generate <name> --confirm            AI 生成评测用例(草稿,待用户在编辑器保存)
  *   oc-skill evals-gen-status <runId>                   查生成进度/结果
  */
+import { cliHomeSettings } from './settings/containerRuntime.js'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -37,7 +38,7 @@ type FileReader = (path: string, encoding: BufferEncoding) => string
  * 读不到 / 端口非法 → null。
  */
 export function resolveLocalSkillBase(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = cliHomeSettings(),
   readFile: FileReader = readFileSync,
 ): string | null {
   const home = env.OPENCLAUDE_HOME?.trim() || join(env.HOME?.trim() || homedir(), '.openclaude')

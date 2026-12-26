@@ -1,4 +1,5 @@
 /** Logical-turn help relay: opaque bootstrap only, never a master signing key or browser approval. */
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import { createLogger } from './logger.js'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -471,7 +472,7 @@ export function activeSystemHelpAttemptContextFile(owner: object, sessionKey: st
   try { return relays.get(owner)?.activeAttemptContextFile(sessionKey) } catch { /* best-effort: never expose the context path of a removed session */ return undefined }
 }
 /** Testable fixed-endpoint transport. No caller URL, approval command, bearer forwarding or automatic retry. */
-export function makeSystemHelpMasterClient(env: NodeJS.ProcessEnv = process.env, fetcher: typeof fetch = fetch): ((command: unknown) => Promise<unknown>) | undefined {
+export function makeSystemHelpMasterClient(env: NodeJS.ProcessEnv = masterRequestSettings(), fetcher: typeof fetch = fetch): ((command: unknown) => Promise<unknown>) | undefined {
   const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   if (!base || !token) return undefined
@@ -510,7 +511,7 @@ export function makeSystemHelpMasterClient(env: NodeJS.ProcessEnv = process.env,
     finally { reader.releaseLock() }
   }
 }
-export function installSystemHelpRelay(owner: object, env: NodeJS.ProcessEnv = process.env): void {
+export function installSystemHelpRelay(owner: object, env: NodeJS.ProcessEnv = masterRequestSettings()): void {
   const post = makeSystemHelpMasterClient(env)
   if (post) setSystemHelpRelay(owner, new SystemHelpRelay(post))
 }

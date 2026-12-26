@@ -1,5 +1,5 @@
 import { preheatRequiresRoute } from './contracts/enginePreheat.js'
-import { dispatchSweepPeriod } from './gatewayRuntimeSettings.js'
+import { containerOwnerSetting, gatewayBridgeIp, dispatchSweepPeriod } from './gatewayRuntimeSettings.js'
 import { assistantOfficeScheduling } from './gatewayAssistantHost.js'
 import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
 import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
@@ -184,7 +184,7 @@ export type GatewayConfigHealTarget = Pick<
  */
 export async function reconcileDelegateBootState(
   host: Pick<GatewayLifecycleHost, '_ensureDelegateJobStore' | '_ensureDelegateInflightSurface'>,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
   if (isDelegateSmEnabled(env)) {
     const store = host._ensureDelegateJobStore()
@@ -274,7 +274,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
     await reconcileDelegateBootState(this)
     const summary = await recoverInterruptedSendToAgentIntents(
       (intent) => this._deliverInterruptedSendToAgentIntent(intent),
-      process.env,
+      undefined,
       {
         callbackOwner: resolveDelegateCallbackOwner(),
         resolveJob: (jobId) => this._delegateJobs?.snapshotOf(jobId),
@@ -1002,7 +1002,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   })
   if (!logTimingStops.has(this)) logTimingStops.set(this, startLogTimingReporter(this.log))
   this.log.info('server started', { bind: listenOpts.host, port: listenOpts.port })
-  if (process.env.OPENCLAUDE_TRUST_BRIDGE_IP) {
+  if (gatewayBridgeIp()) {
     this.log.info('container_boot_timing', { stage: 'gateway_listening', processUptimeMs: process.uptime() * 1000 })
   }
 
@@ -1455,7 +1455,7 @@ export function _ensureEngineNotifier(
           session,
           event,
           formatJobTerminalMarkdown(event),
-          process.env,
+          undefined,
           {
             isCutoverWindowActive: () => this._delegateJobs?.hasActiveCutoverWindow() === true,
           },
@@ -1469,7 +1469,7 @@ export function _ensureEngineNotifier(
         clientMessageId: delegateCallbackMessageId(event.jobId, event.callbackEpoch),
         callbackOriginUserId: event.callbackOriginUserId,
         liveSessionUserId: this.sessions?.getByKey?.(event.parentSessionKey)?.userId,
-        envUserId: process.env.OC_USER_ID,
+        envUserId: containerOwnerSetting(),
         loadSession: (peerId, userId) => getClientSession(peerId, userId),
       }),
     resumeInject: {

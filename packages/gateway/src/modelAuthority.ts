@@ -1,3 +1,4 @@
+import { modelVerifierSettings } from './settings/containerRuntime.js'
 import {
   type AuthorityPoolMigrationGrant,
   type RemoteExecutionBackend,
@@ -275,7 +276,7 @@ export class ModelAuthorityConsumer {
    * 一个验不了签的容器不该假装自己能验。
    */
   static fromEnv(
-    env: NodeJS.ProcessEnv = process.env,
+    env: NodeJS.ProcessEnv = modelVerifierSettings(),
     onAlert?: (event: string, fields: Record<string, unknown>) => void,
   ): ModelAuthorityConsumer {
     let keyring: AuthorityKeyring = new Map()

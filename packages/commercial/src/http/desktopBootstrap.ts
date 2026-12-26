@@ -3,6 +3,7 @@
  * (JWT or 18445 device mTLS). Design v2 §4.3 / §6.2 / §6.3.
  */
 
+import { configuredPublicOrigin } from '../configRegistry/publicOrigins.js'
 import { promises as fs } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
@@ -89,7 +90,7 @@ async function requireNotKilled(flags: DesktopFlagSnapshot): Promise<void> {
 }
 
 function publicWebOrigin(deps: CommercialHttpDeps): string {
-  const base = deps.verifyEmailUrlBase ?? process.env.OPENCLAUDE_PUBLIC_ORIGIN ?? ''
+  const base = deps.verifyEmailUrlBase ?? configuredPublicOrigin()
   try {
     if (base) return new URL(base).origin
   } catch {

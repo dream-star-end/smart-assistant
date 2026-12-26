@@ -28,7 +28,7 @@ import { parseDraftPreparation } from '../agent-sandbox/draftPreparation.js';
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, readJsonBody, sendJson } from "./util.js";
-import { requireAuth } from "./auth.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import {
   openAgentSubscription,
   getAgentStatus,
@@ -69,7 +69,7 @@ export async function handleAgentOpen(
   _ctx: RequestContext,
   deps: CommercialHttpDepsWithAgent,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const agent = deps.agentRuntime;
   if (!agent) {
     throw new HttpError(503, "AGENT_NOT_READY", "agent runtime is not configured");
@@ -142,7 +142,7 @@ export async function handleAgentStatus(
   _ctx: RequestContext,
   deps: CommercialHttpDepsWithAgent,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   // agent_runtime 未配置也允许查状态 —— 前端要能显示"未订阅"态。
   const view = await getAgentStatus(user.id);
   // `runtime_ready`:前端据此区分"用户没订阅"(ready=true + sub=null)vs
@@ -191,7 +191,7 @@ export async function handleAgentCancel(
   _ctx: RequestContext,
   deps: CommercialHttpDepsWithAgent,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   try {
     const r = await cancelAgentSubscription(user.id);
     sendJson(res, 200, {
@@ -212,7 +212,7 @@ export async function handleAgentCancel(
 export async function handleWorkspacePrepare(
   req: IncomingMessage, res: ServerResponse, _ctx: RequestContext, deps: CommercialHttpDepsWithAgent,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   if (!deps.prepareWorkspaceContainer) {
     sendJson(res, 202, { accepted: false });
     return;

@@ -1,3 +1,6 @@
+import { platformHome } from '../gatewayRuntimeSettings.js'
+import { directContainerToken } from '../settings/containerRuntime.js'
+import { processHome, zcodeChildHome, zcodeCliBin, zcodePaths } from '../settings/toolProcesses.js'
 import type { ZcodeRouteOverride } from './routeOverrides.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { identityCompatEnvironment, paths, type IdentityCompatRuntimeContext } from '@openclaude/storage'
@@ -70,12 +73,6 @@ const ZCODE_HOOK_MAX_JOURNAL_BYTES = 16 * 1024 * 1024
 const ZCODE_THINKING_MAX_CHARS = 256 * 1024
 const ZCODE_ASSISTANT_MAX_CHARS = 4 * 1024 * 1024
 const EMPTY_SIGNALS: PhantomSignals = { apiState: 'unknown', skipReason: null }
-const ZCODE_HOTCFG_WRAPPER_BIN = '/run/oc/platform/current/bin/oc-zcode'
-const ZCODE_IMAGE_WRAPPER_BIN = '/usr/local/bin/oc-zcode'
-const ZCODE_IMAGE_BIN = '/opt/zcode-cli/versions/0.18.4/zcode.cjs'
-/** Previous image's CLI: a container keeps its image until recycled while this code arrives first. */
-const ZCODE_PREVIOUS_IMAGE_BIN = '/opt/zcode-cli/versions/0.18.3/zcode.cjs'
-
 export type { ZcodeRouteOverride } from './routeOverrides.js'
 
 export const ZCODE_MAX_PROMPT_ARG_BYTES = 96 * 1024
@@ -205,18 +202,15 @@ function snapshotOf(ctx: ZcodeTurnContext | null): PartialSnapshot {
 }
 
 function resolveZcodeBin(
-  wrapperOverride = process.env.OC_ZCODE_WRAPPER_BIN,
-  cliOverride = process.env.OC_ZCODE_CLI_BIN,
-  hotConfigAvailable = existsSync(ZCODE_HOTCFG_WRAPPER_BIN),
+  wrapperOverride?: string,
+  cliOverride?: string,
+  hotConfigAvailable = existsSync(zcodePaths.hotWrapper),
 ): string {
-  const wrapper = wrapperOverride?.trim()
-  if (wrapper) return wrapper
-  const cli = cliOverride?.trim()
-  if (cli) return cli
-  if (hotConfigAvailable) return ZCODE_HOTCFG_WRAPPER_BIN
-  if (existsSync(ZCODE_IMAGE_WRAPPER_BIN)) return ZCODE_IMAGE_WRAPPER_BIN
-  if (existsSync(ZCODE_IMAGE_BIN)) return ZCODE_IMAGE_BIN
-  if (existsSync(ZCODE_PREVIOUS_IMAGE_BIN)) return ZCODE_PREVIOUS_IMAGE_BIN
+  const override = zcodePaths.override(wrapperOverride, cliOverride)
+  if (override) return override
+  if (hotConfigAvailable) return zcodePaths.hotWrapper
+  const installed = zcodePaths.candidates.find(candidate => existsSync(candidate))
+  if (installed) return installed
   throw new Error('ZCODE_BIN_UNAVAILABLE: experimental community CLI is not installed')
 }
 
@@ -482,7 +476,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
   get nativeSessionId(): string | null { return this.nativeId }
   clearSessionId(): void {
     this.nativeId = null
-    clearResumedEnvelopeState(process.env.OPENCLAUDE_HOME?.trim() || paths.home, 'zcode', this.opts.sessionKey)
+    clearResumedEnvelopeState(platformHome()?.trim() || paths.home, 'zcode', this.opts.sessionKey)
   }
   setResumeSessionId(sessionId: string): void { this.nativeId = sessionId }
 
@@ -762,7 +756,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
 
   private async pollRelayEvents(ctx: ZcodeTurnContext): Promise<void> {
     if (ctx.relayPolling || ctx.terminal || !ctx.relayBaseUrl) return
-    const containerToken = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
+    const containerToken = directContainerToken()?.trim()
     if (!containerToken || !/^oc-v3\.\d+\.[0-9a-f]{64}$/.test(containerToken)) return
     ctx.relayPolling = true
     const controller = new AbortController()
@@ -1162,7 +1156,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       ctx.artifacts?.advertisedMcpTools ?? [],
       cwdDecision,
     )
-    const ocHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+    const ocHome = platformHome()?.trim() || paths.home
     ctx.promptInputsKey = composed.inputsKey
     const elideDecision = decideResumedEnvelopeElision({
       openClaudeHome: ocHome,
@@ -1196,7 +1190,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       sessionKey: this.opts.sessionKey,
       onEvent: (event) => { if (!ctx.terminal) ctx.params.onEvent(event) },
     })
-    const usingWrapper = !process.env.OC_ZCODE_CLI_BIN
+    const usingWrapper = !zcodeCliBin()
     if (usingWrapper && !this.route) {
       throw new Error('ZCODE_RELAY_MISSING: hosted zcode turns require an opaque relay route')
     }
@@ -1218,7 +1212,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       OPENCLAUDE_AGENT_ID: this.opts.agentId,
       OC_SESSION_KEY: this.opts.sessionKey,
       PATH: '/run/oc/platform/current/bin:/usr/local/bin:/usr/bin:/bin',
-      HOME: process.env.HOME,
+      HOME: processHome(),
       TERM: 'dumb',
       OC_ZCODE_UPSTREAM_MODEL: upstream,
       ...(this.route ? {
@@ -1228,7 +1222,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       ...(ctx.artifacts?.platformConfigFile
         ? { OC_ZCODE_PLATFORM_CONFIG_FILE: ctx.artifacts.platformConfigFile }
         : {}),
-      ...(process.env.OPENCLAUDE_HOME ? { OPENCLAUDE_HOME: process.env.OPENCLAUDE_HOME } : {}),
+      ...zcodeChildHome(),
     }
     const proc = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     ctx.proc = proc
@@ -1405,7 +1399,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       this.nativeId &&
       ctx.promptInputsKey
     ) {
-      writeResumedEnvelopeState(process.env.OPENCLAUDE_HOME?.trim() || paths.home, {
+      writeResumedEnvelopeState(platformHome()?.trim() || paths.home, {
         v: 1,
         engine: 'zcode',
         sessionKey: this.opts.sessionKey,
@@ -1616,6 +1610,6 @@ export const _internals = {
   validateZcodeJsonResult,
   parseHookRecord,
   suffixPrefixOverlap,
-  ZCODE_HOTCFG_WRAPPER_BIN,
-  ZCODE_IMAGE_WRAPPER_BIN,
+  ZCODE_HOTCFG_WRAPPER_BIN: zcodePaths.hotWrapper,
+  ZCODE_IMAGE_WRAPPER_BIN: zcodePaths.imageWrapper,
 }

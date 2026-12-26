@@ -27,6 +27,7 @@
  *   - operation='image.promote.host' 每 host 一行(detail.action='already' | 'distributed' | 'failed')
  */
 
+import { runtimeImageTag } from "../configRegistry/computeSettings.js";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { rootLogger } from "../logging/logger.js";
@@ -253,7 +254,7 @@ export interface PromoteTickResult {
 }
 
 export async function promoteOnce(opts: ImagePromoteOptions): Promise<PromoteTickResult> {
-  const imageTag = opts.imageTag ?? process.env.OC_RUNTIME_IMAGE?.trim() ?? "";
+  const imageTag = opts.imageTag ?? runtimeImageTag();
   const operationId = opts.operationId ?? randomUUID();
   if (!imageTag) {
     log.debug?.("OC_RUNTIME_IMAGE empty — promote tick skipped");

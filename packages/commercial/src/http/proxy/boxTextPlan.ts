@@ -4,6 +4,7 @@
  * This builder is not a live route by itself; the caller must own account,
  * durable invocation lease, terminal evidence and cleanup sequencing.
  */
+import { preferInteractiveBoxRunner } from "../../configRegistry/boxSettings.js";
 import { createHash, randomBytes } from "node:crypto";
 import type { BoxCcExecRequest } from "@openclaude/gateway";
 import { type BoxApiRunner, boxApiRunnerFor } from "@openclaude/protocol";
@@ -62,27 +63,21 @@ export interface BoxInteractiveHostAsset {
 
 /** Plan input for a canonical model's Box runner. A model that runs interactively never falls
  * back to `claude -p`: without the host its request is refused. */
-/** The interactive runner (box-claude-*: interactive Claude Code on the Box) is a separate approval
- * per installation: the egress loads its host only with OC_BOX_INTERACTIVE_RUNNER=1. Without it every
- * interactive model is refused (BOX_INTERACTIVE_HOST_UNAVAILABLE) whatever the catalog says, and no
- * `claude -p` model is affected. */
-export function boxInteractiveRunnerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_BOX_INTERACTIVE_RUNNER === "1";
-}
+export { boxInteractiveRunnerEnabled } from "../../configRegistry/boxSettings.js";
 
 /** OCV5-388: an installation can run the `claude -p` models (box-api-*) interactively too, keeping
  * their ids, prices and chats: OC_BOX_API_RUNNER=interactive together with OC_BOX_INTERACTIVE_RUNNER=1
  * (commercial). Unset, or without the interactive runner: each model runs as the catalog says. */
-export function boxRunnerFor(canonicalModel: string, env: NodeJS.ProcessEnv = process.env): BoxApiRunner | undefined {
+export function boxRunnerFor(canonicalModel: string, env?: NodeJS.ProcessEnv): BoxApiRunner | undefined {
   const runner = boxApiRunnerFor(canonicalModel);
-  if (runner === "print" && env.OC_BOX_API_RUNNER === "interactive" && boxInteractiveRunnerEnabled(env)) {
+  if (runner === "print" && preferInteractiveBoxRunner(env)) {
     return "interactive";
   }
   return runner;
 }
 
 export function boxRunnerPlanInput(canonicalModel: string, host: BoxInteractiveHostAsset | undefined,
-  env: NodeJS.ProcessEnv = process.env): { interactiveHost?: BoxInteractiveHostAsset } {
+  env?: NodeJS.ProcessEnv): { interactiveHost?: BoxInteractiveHostAsset } {
   if (boxRunnerFor(canonicalModel, env) !== "interactive") return {};
   if (!host) throw new BoxTextPlanError("BOX_INTERACTIVE_HOST_UNAVAILABLE");
   return { interactiveHost: host };
@@ -90,7 +85,7 @@ export function boxRunnerPlanInput(canonicalModel: string, host: BoxInteractiveH
 
 /** Logins a canonical model's launch may use: every enabled login for an interactive runner,
  * the default login of each account for `claude -p` (BoxLoginScope). */
-export function boxRunnerLoginScope(canonicalModel: string, env: NodeJS.ProcessEnv = process.env): "default" | "all" {
+export function boxRunnerLoginScope(canonicalModel: string, env?: NodeJS.ProcessEnv): "default" | "all" {
   return boxRunnerFor(canonicalModel, env) === "interactive" ? "all" : "default";
 }
 

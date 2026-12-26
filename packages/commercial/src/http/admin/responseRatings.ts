@@ -12,7 +12,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson } from "../util.js";
-import { requireAdmin } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { parseBigintIdParam, parseIsoTimestamp, parsePositiveInt } from "./_shared.js";
 import { getResponseRatingStats, listDownRatings } from "../../responseRatings.js";
@@ -38,7 +38,7 @@ export async function handleAdminResponseRatings(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
 
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const beforeCreatedAt = parseIsoTimestamp(

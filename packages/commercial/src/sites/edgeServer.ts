@@ -1,3 +1,4 @@
+import { edgeListenerSettings } from '../configRegistry/siteRuntime.js'
 import { createHash, randomBytes, scrypt } from 'node:crypto'
 import { hmacSha256HexUtf8, hmacSha256BufUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
@@ -1258,12 +1259,8 @@ async function runEdgeServerFromEnv(): Promise<void> {
     console.error('[sites-edge] OC_SITES_EDGE_SECRET must be at least 32 characters')
     process.exit(1)
   }
-  const bind = process.env.OC_SITES_EDGE_BIND?.trim() || '127.0.0.1'
-  const port = Number.parseInt(process.env.OC_SITES_EDGE_PORT?.trim() || '18980', 10)
-  const dataRoot = process.env.OC_SITES_EDGE_DATA_ROOT?.trim() || '/var/lib/openclaude-sites'
-  const baseDomain = process.env.OC_SITES_BASE_DOMAIN?.trim() || 'congjianai.com'
-  const maxSiteBytes = Number.parseInt(process.env.OC_SITES_MAX_SITE_BYTES?.trim() || String(DEFAULT_SITE_MAX_TOTAL_BYTES), 10)
-  const controlPlaneOrigin = edgeEnv.OC_SITES_CONTROL_ORIGIN?.trim() || undefined
+  const { bind, port, dataRoot, baseDomain, maxSiteBytes, controlPlaneOrigin } =
+    edgeListenerSettings(DEFAULT_SITE_MAX_TOTAL_BYTES, edgeEnv)
   const edge = createSitesEdgeServer({ bind, port, dataRoot, baseDomain, secret, maxSiteBytes, controlPlaneOrigin })
   const addr = await edge.listen()
   console.log(`[sites-edge] listening on http://${addr.address}:${addr.port} baseDomain=${baseDomain} dataRoot=${dataRoot}`)
