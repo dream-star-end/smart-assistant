@@ -74,6 +74,7 @@ export {
   filterUserVisibleRoutesForManagement,
   isHiddenSystemAgentId,
   isTeamReviewExecution,
+  isTopLevelInteractiveSessionKey,
   userVisibleDefaultAgentId,
 } from './agentVisibility.js'
 export * from './collaboration.js'

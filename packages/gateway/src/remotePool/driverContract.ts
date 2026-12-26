@@ -19,6 +19,7 @@ import {
   isCodexLocalPersistentModel,
   isCodexLocalUltraModel,
   isServiceTier,
+  isTopLevelInteractiveSessionKey,
   remoteCodexBaseId,
   remoteCodexNativeAvailable,
   remoteProbeModelForPlacement,
@@ -32,7 +33,6 @@ import {
   type RemoteProbeSnapshot,
   validateUsagePolicy,
 } from '@openclaude/protocol'
-import { isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import type {
   EngineCapabilities,
   NativeCompactMode,
