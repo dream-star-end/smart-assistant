@@ -39,6 +39,7 @@
  *      OC_PROVIDER_HEALTH_RECOVERY_PROBE_INTERVAL_MS 调周期(缺省 60s,夹 [15s, 1h])。
  */
 
+import { recoveryProbeIntervalMs } from '../configRegistry/providerMonitoring.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { STATIC_KEY_PROVIDERS, type StaticKeyProviderSpec } from '@openclaude/protocol'
 import { request } from 'undici'
@@ -227,16 +228,11 @@ export function startRecoveryProber(opts: {
   }
   _deps?: RecoveryProberDeps
 }): RecoveryProberHandle | null {
-  if (process.env.OC_PROVIDER_HEALTH_RECOVERY_PROBE_DISABLED === '1') {
+  const intervalMs = recoveryProbeIntervalMs()
+  if (intervalMs === null) {
     opts.log.info('recovery_prober_disabled')
     return null
   }
-  const raw = Number(process.env.OC_PROVIDER_HEALTH_RECOVERY_PROBE_INTERVAL_MS ?? 60_000)
-  const intervalMs = Math.min(
-    Math.max(Number.isFinite(raw) && raw > 0 ? raw : 60_000, 15_000),
-    3_600_000,
-  )
-
   const q = opts._deps?.query ?? _query
   const probeRequest = opts._deps?.probeRequest ?? requestRecoveryProbe
   const recordSuccess = opts._deps?.recordSuccess ?? _recordSuccess

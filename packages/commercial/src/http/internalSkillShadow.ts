@@ -8,11 +8,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import type { QueryRunner } from './internalSkillUsage.js'
 import {
@@ -228,9 +225,9 @@ export function makeSkillShadowHandler(deps: SkillShadowDeps): SkillShadowHandle
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (error) {
       if (error instanceof ContainerIdentityError) {
         send(res, 401, { error: { code: 'UNAUTHORIZED' } }, requestId)

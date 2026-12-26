@@ -37,6 +37,7 @@
  *   - 不做 layer dedup / content-addressed(push 频率 ~1 次/天,不值得)
  */
 
+import { imageDistributionConcurrency } from "../configRegistry/computeSettings.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as os from "node:os";
@@ -483,13 +484,7 @@ export async function distributePreheatToAllHosts(
   opts: DistributePreheatOpts = {},
 ): Promise<DistributeHostResult[]> {
   const logger = opts.logger ?? log;
-  const concurrencyEnv = Number.parseInt(
-    process.env.OC_IMAGE_DISTRIBUTE_CONCURRENCY ?? "",
-    10,
-  );
-  const concurrency =
-    opts.concurrency ??
-    (Number.isInteger(concurrencyEnv) && concurrencyEnv > 0 ? concurrencyEnv : 2);
+  const concurrency = opts.concurrency ?? imageDistributionConcurrency();
 
   const allHosts = opts.loadHosts
     ? await opts.loadHosts()

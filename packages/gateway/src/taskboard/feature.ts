@@ -10,6 +10,7 @@
 //
 // 注入方:master 的 v3supervisor 按 flavor 决定(packages/commercial/src/agent-sandbox/taskboardEnv.ts)。
 
+import { taskboardFeatureSettings } from '../settings/sessionPolicy.js'
 export const TASKBOARD_ENABLED_ENV = 'OC_TASKBOARD_ENABLED'
 
 /** 缺省启用(selfhost / 个人版 / 测试);只有精确 '0' 才关。 */
@@ -17,6 +18,6 @@ export function taskboardEnabledFromEnv(raw: string | undefined): boolean {
   return raw !== '0'
 }
 
-export function isTaskboardEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isTaskboardEnabled(env: NodeJS.ProcessEnv = taskboardFeatureSettings()): boolean {
   return taskboardEnabledFromEnv(env[TASKBOARD_ENABLED_ENV])
 }

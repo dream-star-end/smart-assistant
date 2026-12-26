@@ -1,3 +1,11 @@
+import {
+  acceptsCommercialTraffic,
+  fatalShutdownSetting,
+  gatewayWebLaunch,
+  hasHttpProxy,
+  telegramFallbackToken,
+} from '../runtime/gatewaySettings.js'
+import { installGatewayHttpProxy } from '../runtime/gatewayTransport.js'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -108,7 +116,7 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
   let emergencyActive = false
 
   // Hard-deadline for emergency shutdown. Clamped to [500ms, 30s].
-  const rawTimeout = Number(process.env.OPENCLAUDE_FATAL_SHUTDOWN_TIMEOUT_MS)
+  const rawTimeout = Number(fatalShutdownSetting())
   const fatalShutdownTimeoutMs =
     Number.isFinite(rawTimeout) && rawTimeout > 0
       ? Math.min(Math.max(rawTimeout, 500), 30_000)
@@ -169,22 +177,8 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
   process.on('uncaughtException', (err) => emergencyExit('uncaughtException', err))
   process.on('unhandledRejection', (reason) => emergencyExit('unhandledRejection', reason))
 
-  // Route Node's native fetch() through HTTP_PROXY when set so gateway-internal
-  // OAuth token exchange / refresh (handleOAuthCallback / _refreshToken hits
-  // platform.claude.com / auth.openai.com) goes through the residential proxy.
-  // CCB and MCP subprocesses already pick up HTTP_PROXY via env inheritance and
-  // their own proxy-aware HTTP clients; this closes the gap for the gateway
-  // process itself, since Node fetch() does NOT auto-read HTTP_PROXY.
-  // EnvHttpProxyAgent reads HTTP_PROXY/HTTPS_PROXY/NO_PROXY (and lowercase)
-  // itself; with no proxy env it is effectively a normal Agent.
-  if (
-    process.env.HTTP_PROXY ||
-    process.env.HTTPS_PROXY ||
-    process.env.http_proxy ||
-    process.env.https_proxy
-  ) {
-    const { setGlobalDispatcher, EnvHttpProxyAgent } = await import('undici')
-    setGlobalDispatcher(new EnvHttpProxyAgent())
+  if (hasHttpProxy()) {
+    await installGatewayHttpProxy()
     log.info('gateway: routing fetch via HTTP_PROXY (EnvHttpProxyAgent)')
   }
 
@@ -196,7 +190,7 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
   const agentsConfig = await readAgentsConfig()
   const here = fileURLToPath(new URL('.', import.meta.url))
   // 静态与商业端口 env 决策共用这一次读取。
-  const v5WebEnv = process.env
+  const v5WebEnv = gatewayWebLaunch()
   const {
     webRoot,
     staticMode,
@@ -223,7 +217,7 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
   // 的 inbound 会走 legacy ctx.dispatch 进 personal-OC session 命名空间,而不是
   // broker 的 wsess-* 命名空间 —— session 串场无法回退。
   let commercial: CommercialHook | undefined
-  if (process.env.COMMERCIAL_ENABLED === '1') {
+  if (acceptsCommercialTraffic()) {
     try {
       const mod = await import('@openclaude/commercial')
       // webDistDir:版本握手用的前端 dist 目录。路径权威 = 上面的 webRoot 决策
@@ -273,7 +267,7 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
   // Telegram (optional): enabled when channels.telegram.enabled = true AND token is provided
   const tgCfg = (config.channels as any).telegram
   if (tgCfg?.enabled) {
-    const token = tgCfg.botToken || process.env.OPENCLAUDE_TELEGRAM_BOT_TOKEN
+    const token = tgCfg.botToken || telegramFallbackToken()
     if (!token) {
       console.warn(
         '[cli] telegram channel is enabled but no botToken found; skip. Run `openclaude pairing telegram add <token>` first.',
@@ -304,7 +298,7 @@ export async function gatewayCmd(opts: GatewayCmdOptions = {}): Promise<void> {
   // personal / dev / master 进程缺这两个 env,readV3WechatOutboundConfig 返回 null,
   // 不挂载;adapter id = "v3-wechat-outbound",与 master 侧 wechatChannelFactory 的
   // "wechat" 共存不冲突(channel 字段决定路由,但 master 容器内同时只有一个)。
-  const v3WxOut = readV3WechatOutboundConfig(process.env)
+  const v3WxOut = readV3WechatOutboundConfig()
   if (v3WxOut) {
     channelFactories.push(() => makeV3WechatOutboundAdapter({ config: v3WxOut }))
     channelFactories.push(() => makeV3QqbotOutboundAdapter({ config: v3WxOut }))

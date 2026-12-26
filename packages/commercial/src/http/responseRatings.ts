@@ -18,7 +18,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, readJsonBody, sendJson } from "./util.js";
-import { requireAuth } from "./auth.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import {
   DEFAULT_RATE_LIMITS,
   enforceRateLimit,
@@ -94,7 +94,7 @@ export async function handlePostResponseRating(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   // 未登录 / token 失效 → 401(requireAuth 内抛)。
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
 
   const cfg = deps.rateLimits?.responseRating ?? DEFAULT_RATE_LIMITS.responseRating;
   await enforceRateLimit(deps, cfg, `u:${user.id}`);
@@ -187,7 +187,7 @@ export async function handleGetResponseRatings(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
 
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sessionIdRaw = url.searchParams.get("sessionId");

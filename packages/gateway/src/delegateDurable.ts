@@ -6,6 +6,7 @@
  * Schema version is PRAGMA user_version (gateway-local SQLite, not a
  * commercial PG migration). Flag OC_DELEGATE_DURABLE defaults off.
  */
+import { configuredLedgerRetentionMs } from './settings/sessionPolicy.js'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { resolveDelegateJobsDbPath } from './gatewayRuntimeSettings.js'
@@ -49,14 +50,11 @@ export const MAX_DELEGATE_LEDGER_RETENTION_MS = 90 * 24 * 60 * 60_000
 export const DELEGATE_LEDGER_MIN_RETAINED_ROWS = 5_000
 
 export function resolveDelegateLedgerRetentionMs(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): number {
-  const days = Number.parseFloat(String(env.OC_DELEGATE_LEDGER_RETENTION_DAYS ?? ''))
-  if (!Number.isFinite(days) || days <= 0) return DELEGATE_LEDGER_RETENTION_MS
-  return Math.min(
-    MAX_DELEGATE_LEDGER_RETENTION_MS,
-    Math.max(MIN_DELEGATE_LEDGER_RETENTION_MS, Math.round(days * 24 * 60 * 60_000)),
-  )
+  const ms = configuredLedgerRetentionMs(env)
+  if (ms === undefined) return DELEGATE_LEDGER_RETENTION_MS
+  return Math.min(MAX_DELEGATE_LEDGER_RETENTION_MS, Math.max(MIN_DELEGATE_LEDGER_RETENTION_MS, ms))
 }
 
 export type DurableJobRecord = {
@@ -890,7 +888,7 @@ export class DelegateDurableDb {
 
 export function openDelegateDurableDb(
   dbPath?: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): DelegateDurableDb {
   return new DelegateDurableDb(dbPath ?? resolveDelegateJobsDbPath(env))
 }

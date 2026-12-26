@@ -1,3 +1,4 @@
+import { codexTransportSettings } from '../settings/toolProcesses.js'
 import { supportsLocalUltra } from './nativeAdmission.js'
 import {
   readLatestCodexNativeHandoff,
@@ -1208,7 +1209,7 @@ export class CodexAppServerRunner extends EventEmitter {
   private readCurrentAuthFingerprint(): string | null {
     if (this.opts.remote) return null
     if (this.opts.readAuthFingerprint) return this.opts.readAuthFingerprint()
-    return readCodexAuthFingerprint(this.getHostProcessEnv())
+    return readCodexAuthFingerprint()
   }
 
   private getAuthRotationPollIntervalMs(): number {
@@ -1303,9 +1304,7 @@ export class CodexAppServerRunner extends EventEmitter {
     return _spawnFn
   }
 
-  private getHostProcessEnv(): NodeJS.ProcessEnv {
-    return process.env
-  }
+  private readonly getHostProcessEnv = () => codexTransportSettings()
 
   private buildCodexSpawnEnv(): NodeJS.ProcessEnv {
     return {

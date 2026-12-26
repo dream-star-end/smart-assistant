@@ -5,6 +5,8 @@
  * keeps its own short timeout. JEV's timeout starts only after that call
  * settles, so a slow miss, error, or timeout still falls through to JEV.
  */
+import { reviewCredentialSettings } from './settings/containerRuntime.js'
+import { reviewEnabledSettings } from './settings/sessionPolicy.js'
 import { createHash } from 'node:crypto'
 import { asRecord } from '@openclaude/kernel'
 
@@ -74,7 +76,7 @@ let alerter: ((event: ContentReviewAlert) => void | Promise<void>) | null = null
 let prefilter: ((text: string) => Promise<boolean>) | null = null
 const pending = new Set<Promise<void>>()
 
-export function contentReviewEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function contentReviewEnabled(env: NodeJS.ProcessEnv = reviewEnabledSettings()): boolean {
   const v = (env[CONTENT_REVIEW_FLAG] ?? '').trim().toLowerCase()
   return v === '1' || v === 'true' || v === 'on' || v === 'yes'
 }
@@ -135,7 +137,7 @@ export function flushContentReviewForTests(): Promise<void> {
 export function observeUserContentReview(input: { text: string; userId: string; sessionKey: string }): void {
   try {
     if (!contentReviewEnabled()) return
-    if (!(process.env[CONTENT_REVIEW_KEY] ?? '').trim()) return
+    if (!(reviewCredentialSettings()[CONTENT_REVIEW_KEY] ?? '').trim()) return
     const text = input.text.trim()
     if (text.length < 8) return
     const task = runUserContentReview(input).then(() => undefined, () => undefined)
@@ -153,7 +155,7 @@ export async function runUserContentReview(input: {
 }): Promise<ContentReviewRecord | null> {
   const text = input.text.trim()
   if (!contentReviewEnabled() || text.length < 8) return null
-  const key = (process.env[CONTENT_REVIEW_KEY] ?? '').trim()
+  const key = (reviewCredentialSettings()[CONTENT_REVIEW_KEY] ?? '').trim()
   if (!key) return null
   if (inflight >= MAX_INFLIGHT) return null
   inflight += 1

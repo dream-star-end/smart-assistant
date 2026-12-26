@@ -1,3 +1,4 @@
+import { metricRollupsEnabled as enabled, metricRollupLabels } from "../configRegistry/telemetrySettings.js";
 import { createHash, randomUUID } from "node:crypto";
 import { tx } from "../db/queries.js";
 import { controlPlaneIdentity } from "./observabilityIdentity.js";
@@ -84,10 +85,6 @@ let flushInFlight: Promise<void> | null = null;
 let droppedSeriesTotal = 0;
 let lastPersistedDroppedSeriesTotal = 0;
 let lastDropWarnAt = 0;
-
-function enabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_DURABLE_METRIC_ROLLUPS === "1";
-}
 
 function bucketStart(nowMs: number): number {
   return Math.floor(nowMs / FIVE_MINUTES_MS) * FIVE_MINUTES_MS;
@@ -250,9 +247,7 @@ export async function flushDurableMetricRollups(): Promise<void> {
   const persistDroppedCounter = droppedSnapshot !== lastPersistedDroppedSeriesTotal;
   if (snapshots.length === 0 && !persistDroppedCounter) return;
   const { release, commit } = controlPlaneIdentity();
-  const instanceId = (process.env.OC_INSTANCE_ID ?? "unknown").slice(0, 128);
-  const slot = (process.env.OC_SLOT ?? "unknown").slice(0, 32);
-  const component = process.env.OC_EGRESS_PROCESS === "1" ? "egress" : "master";
+  const { instanceId, slot, component } = metricRollupLabels();
 
   flushInFlight = tx(async (client) => {
     if (snapshots.length > 0) {

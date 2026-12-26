@@ -2,6 +2,7 @@
  * Lifecycle eligibility (SUCCESS + actual close/exit 0, no cancel/error/text) belongs
  * to the adapter. This module never starts a process, executes tools, or persists text.
  */
+import { trajectoryVerificationSettings } from '../settings/toolProcesses.js'
 import { createHash } from 'node:crypto'
 import { lstatSync, realpathSync, type Stats } from 'node:fs'
 import { open, readdir, realpath, stat } from 'node:fs/promises'
@@ -95,7 +96,7 @@ function emitDegradation(
 }
 
 function readExtraCliSha256Env(): string | undefined {
-  return process.env[ANTIGRAVITY_EXTRA_CLI_SHA256_ENV]
+  return trajectoryVerificationSettings()[ANTIGRAVITY_EXTRA_CLI_SHA256_ENV]
 }
 
 /** Resolve the effective compatible Antigravity CLI SHA-256 allowlist (built-in + optional env extension). */

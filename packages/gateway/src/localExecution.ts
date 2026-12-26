@@ -4,6 +4,7 @@
  * Moved verbatim out of server.ts (FINDINGS §7.6, OCV5-484); server.ts re-exports
  * these names, so importers are unchanged.
  */
+import { syntheticTurnModel } from './settings/sessionPolicy.js'
 import { join, resolve } from 'node:path'
 import {
   ANTIGRAVITY_ENGINE_MODEL_IDS,
@@ -61,7 +62,7 @@ export function assertKnownExplicitDelegateModel(model: string | undefined | nul
 
 function delegateSuggestionPool(
   models: readonly Pick<LocalCatalogModel, 'modelId' | 'engine' | 'available'>[],
-  env: NodeJS.ProcessEnv,
+  env?: NodeJS.ProcessEnv,
 ): readonly Pick<LocalCatalogModel, 'modelId' | 'engine' | 'available'>[] {
   const localExempt = isEngineLocalTurnExempt(env)
   return models.filter(
@@ -119,7 +120,7 @@ export function decideLocalExecution(args: {
   warn?: (message: string, fields?: Record<string, unknown>) => void
 }): LocalExecutionDecision {
   const { view, agent, kind } = args
-  const env = args.env ?? process.env
+  const env = args.env
   const failoverActive =
     isAntigravityFailoverEnabled(env) && (kind === 'turn' || kind === 'billed_delegate')
   const failoverCtrl = failoverActive
@@ -398,7 +399,7 @@ export async function resolveLocalExecutionIfEnforced(args: {
   env?: NodeJS.ProcessEnv
   warn?: (message: string, fields?: Record<string, unknown>) => void
 }): Promise<LocalExecutionDecision | undefined> {
-  const env = args.env ?? process.env
+  const env = args.env
   const explicitModel = typeof args.model === 'string' && args.model !== '' ? args.model : undefined
   // Explicit unknown slug fail-loud is unconditional. Flag-off uses the baked
   // inbound set (no catalog I/O). Flag-on still uses catalog projection below
@@ -631,7 +632,7 @@ export function resolveSyntheticTurnModel(
     !isPiEngineModel(effective)
   )
     return undefined
-  const raw = process.env.OPENCLAUDE_SYNTHETIC_TURN_MODEL?.trim()
+  const raw = syntheticTurnModel()?.trim()
   // env 兜底自身必须**非 codex 且在入站白名单内**,否则忽略回默认 —— 防"把 bug 换个门再引入"
   // (例如误配成 gpt-5.5 又绕回 codex,或配一个会被 resolveExecutionModel 收敛掉的下线模型)。
   const candidate =
@@ -703,9 +704,9 @@ export function downgradeSyntheticCodex(
   view: LocalCatalogView,
   from: string,
   defaultModel: string | null | undefined,
-  env: NodeJS.ProcessEnv,
+  env?: NodeJS.ProcessEnv,
 ): LocalExecutionDecision {
-  const override = env.OPENCLAUDE_SYNTHETIC_TURN_MODEL?.trim()
+  const override = syntheticTurnModel(env)?.trim()
   const fallbacks = [
     override,
     SYNTHETIC_TURN_NON_CODEX_MODEL_DEFAULT,

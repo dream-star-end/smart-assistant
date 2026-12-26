@@ -16,7 +16,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson } from "../util.js";
-import { requireAdmin } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import {
   listOrders,
   getOrderDetail,
@@ -92,7 +92,7 @@ export async function handleAdminListOrders(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const status = parseOrderStatus(url.searchParams.get("status"));
   const userId = parseUserId(url.searchParams.get("user_id"));
@@ -123,7 +123,7 @@ export async function handleAdminOrdersKpi(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const k = await getOrdersKpi();
   sendJson(res, 200, { kpi: serializeOrdersKpi(k) });
 }
@@ -134,7 +134,7 @@ export async function handleAdminGetOrder(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const tail = url.pathname.slice("/api/admin/orders/".length);
   // order_no 是 hupijiao 拼出来的字符串;现行实现是 yyyymmdd-uid-uuid 风格,

@@ -27,6 +27,12 @@
  *   - 本模块只做 "从 active 池子挑一个 account" 这一件事。
  */
 
+import {
+  codexSessionDurationMs,
+  accountQuotaBackoffPct,
+  maxConcurrentPerAccount,
+  parseSlotLeaseTtlEnv,
+} from '../configRegistry/sessionBudgets.js'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient, QueryResultRow } from 'pg'
 import { sleep } from '@openclaude/kernel'
@@ -58,7 +64,7 @@ import {
 } from './store.js'
 
 /** OCV5-424:无 reset 时间的配额占用超过此小时数未刷新即视为陈旧(7d 窗口按 ×28)。 */
-export { DEFAULT_QUOTA_BACKOFF_PCT, STALE_QUOTA_HOURS }
+export { DEFAULT_QUOTA_BACKOFF_PCT, STALE_QUOTA_HOURS, parseSlotLeaseTtlEnv }
 
 export const ERR_ACCOUNT_POOL_UNAVAILABLE = 'ERR_ACCOUNT_POOL_UNAVAILABLE'
 export const ERR_ACCOUNT_POOL_BUSY = 'ERR_ACCOUNT_POOL_BUSY'
@@ -260,13 +266,8 @@ export const DEFAULT_MAX_CONCURRENT_PER_ACCOUNT = 10
  * 解析 `CLAUDE_ACCOUNT_QUOTA_BACKOFF_PCT`。只接受 1..100 的整数;非法回退 95。
  * 设为 100 等于实质关闭主动退避(只有真正 100% 才剔除)。
  */
-export function parseQuotaBackoffPctEnv(
-  raw: string | undefined = process.env.CLAUDE_ACCOUNT_QUOTA_BACKOFF_PCT,
-): number {
-  if (!raw || !/^[1-9]\d*$/.test(raw)) return DEFAULT_QUOTA_BACKOFF_PCT
-  const n = Number.parseInt(raw, 10)
-  if (n < 1 || n > 100) return DEFAULT_QUOTA_BACKOFF_PCT
-  return n
+export function parseQuotaBackoffPctEnv(raw?: string): number {
+  return accountQuotaBackoffPct(DEFAULT_QUOTA_BACKOFF_PCT, raw)
 }
 
 /**
@@ -275,11 +276,8 @@ export function parseQuotaBackoffPctEnv(
  * 严格语义:只接受纯正整数字符串(如 `"10"`);`"10xyz"` / `"0"` / `"-1"` /
  * `"1.5"` / `"abc"` / 空 均退回默认 10。
  */
-export function parseMaxConcurrentEnv(
-  raw: string | undefined = process.env.CLAUDE_ACCOUNT_MAX_CONCURRENT,
-): number {
-  if (!raw || !/^[1-9]\d*$/.test(raw)) return DEFAULT_MAX_CONCURRENT_PER_ACCOUNT
-  return Number.parseInt(raw, 10)
+export function parseMaxConcurrentEnv(raw?: string): number {
+  return maxConcurrentPerAccount(DEFAULT_MAX_CONCURRENT_PER_ACCOUNT, raw)
 }
 
 /**
@@ -298,29 +296,6 @@ export const DEFAULT_SLOT_LEASE_TTL_MS = 30 * 60_000
 export const SLOT_LEASE_TTL_CEIL_MS = 24 * 60 * 60_000
 
 /**
- * 读 `CODEX_SESSION_MAX_MS` 作 TTL 下界因子。本地复刻 userChatBridge 的解析语义
- * (避免 scheduler→bridge import 环):有限且 ≥1000 才采用,否则默认 600s。
- */
-function readCodexSessionMaxMsFloor(
-  raw: string | undefined = process.env.CODEX_SESSION_MAX_MS,
-): number {
-  if (!raw) return 600_000
-  const n = Number(raw)
-  return Number.isFinite(n) && n >= 1000 ? n : 600_000
-}
-
-/**
- * 解析 `ACCOUNT_SLOT_LEASE_TTL_MS`:纯正整数字符串(ms)才采用,否则 undefined(交 sanitize 回落)。
- */
-export function parseSlotLeaseTtlEnv(
-  raw: string | undefined = process.env.ACCOUNT_SLOT_LEASE_TTL_MS,
-): number | undefined {
-  if (!raw || !/^[1-9]\d*$/.test(raw)) return undefined
-  const n = Number.parseInt(raw, 10)
-  return Number.isSafeInteger(n) ? n : undefined
-}
-
-/**
  * 归一化泄漏槽 TTL。
  *
  * floor = max(CODEX_SESSION_MAX_MS, 30min) —— reaper 必须晚于 Codex bridge 600s timer,
@@ -331,7 +306,7 @@ export function parseSlotLeaseTtlEnv(
  */
 export function sanitizeSlotLeaseTtl(
   n: number | undefined,
-  codexFloor: number = readCodexSessionMaxMsFloor(),
+  codexFloor: number = codexSessionDurationMs(600_000),
 ): number {
   const floor = Math.max(codexFloor, DEFAULT_SLOT_LEASE_TTL_MS)
   const ceil = Math.max(floor, SLOT_LEASE_TTL_CEIL_MS)

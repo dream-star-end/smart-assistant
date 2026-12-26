@@ -920,15 +920,15 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
   const browserProbing = probeTargets.length > 0 && !!deferredLoader?.fetch;
   // biome-ignore lint/correctness/useExhaustiveDependencies: probeKey 已覆盖目标集合;loader 经 ref 读,避免每次渲染新对象触发重取
   useEffect(() => {
-    const fetchRecord = loaderRef.current?.fetch;
-    if (!fetchRecord || probeTargets.length === 0) return;
+    const loader = loaderRef.current;
+    if (!loader?.fetch || probeTargets.length === 0) return;
     probeRef.current ??= { controller: new AbortController(), started: new Set(), records: new Map() };
     const probe = probeRef.current;
     for (const m of probeTargets) {
       const key = toolLocatorKey(m);
       if (!key || probe.started.has(key)) continue;
       probe.started.add(key);
-      fetchRecord(m._turnTapeId as string, m._recordOrdinal as number, expectedOf(m), probe.controller.signal)
+      loader.fetch(m._turnTapeId as string, m._recordOrdinal as number, expectedOf(m), probe.controller.signal)
         .then(
           (records) => pickRecord(records, m),
           () => null,

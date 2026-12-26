@@ -33,7 +33,7 @@
 import type { IncomingMessage } from "node:http";
 import { getSystemSetting } from "../admin/systemSettings.js";
 import { verifyCommercialJwtSync } from "../auth/jwtSync.js";
-import { requireAdminVerifyDb } from "../admin/requireAdmin.js";
+import { admitRequest } from "./requestAdmission.js";
 
 // ─── 60s 进程内缓存 ───────────────────────────────────────────────────
 let _cachedValue: boolean | null = null;
@@ -89,7 +89,7 @@ export async function isActiveAdmin(
   const claims = verifyCommercialJwtSync(token, jwtSecret);
   if (!claims || claims.role !== "admin") return false;
   try {
-    await requireAdminVerifyDb(req, jwtSecret);
+    await admitRequest("admin-live", req, { jwtSecret });
     return true;
   } catch {
     return false;

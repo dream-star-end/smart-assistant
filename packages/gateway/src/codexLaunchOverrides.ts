@@ -1,4 +1,5 @@
-import { baselineSkillsEnv, codexMcpSettings, isEngineLocalTurnExempt, platformHome } from './gatewayRuntimeSettings.js'
+import { projectSearchSettings } from './settings/sessionPolicy.js'
+import { mcpEndpointProbeSettings, memoryMcpLaunchSettings, baselineSkillsEnv, codexMcpSettings, isEngineLocalTurnExempt, platformHome } from './gatewayRuntimeSettings.js'
 import { configuredDelegateMcpBudgetEnvironment } from './contracts/engineMcpBudget.js'
 import { systemHelpEnvironment } from './contracts/engineSystemHelp.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
@@ -376,11 +377,11 @@ export async function buildCodexLaunchOverrides(
   const assistantOrchestrator =
     ctx.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(ctx.sessionKey)
   const omitPlatformMcp = shouldOmitPlatformMcp(ctx.agentId, ctx.sessionKey)
-  const launchEnv = process.env
+  const launchEnv = memoryMcpLaunchSettings()
   const mcpLaunch = omitPlatformMcp
     ? null
     : resolveMcpMemoryLaunch(ctx.claudeCodePath, { fallback: 'npx-tsx', env: launchEnv })
-  const projectSearchOn = isProjectSearchEnabled(launchEnv)
+  const projectSearchOn = isProjectSearchEnabled(projectSearchSettings())
   const availableMcpTools = mcpLaunch
     ? assistantOrchestrator
       ? [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS]
@@ -563,7 +564,7 @@ export async function buildCodexLaunchOverrides(
       OC_AGENT_ID: ctx.agentId,
       ...identityCompatEnvironment(ctx.identityCompat),
       ...(ctx.projectId ? { OPENCLAUDE_PROJECT_ID: ctx.projectId } : {}),
-      ...(isProjectSearchEnabled(process.env) ? { OC_PROJECT_CONTEXT: '1', OC_P5_PROJECT_SEARCH: '1' } : {}),
+      ...(isProjectSearchEnabled(projectSearchSettings()) ? { OC_PROJECT_CONTEXT: '1', OC_P5_PROJECT_SEARCH: '1' } : {}),
       OPENCLAUDE_HOME: ctx.openclaudeHome ?? platformHome() ?? '',
       ...(ctx.sessionKey ? { OPENCLAUDE_SESSION_KEY: ctx.sessionKey } : {}),
       ...systemHelpEnvironment(ctx.systemHelpContextFile, ctx.gatewayPort),
@@ -607,8 +608,8 @@ export async function buildCodexLaunchOverrides(
   if (!omitPlatformMcp && !ctx.readOnly && !assistantOrchestrator) {
     const resolvedHome = ctx.openclaudeHome ?? platformHome()
     const probeEnv: NodeJS.ProcessEnv = resolvedHome
-      ? { ...process.env, OPENCLAUDE_HOME: resolvedHome }
-      : process.env
+      ? { ...mcpEndpointProbeSettings(), OPENCLAUDE_HOME: resolvedHome }
+      : mcpEndpointProbeSettings()
     if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
       const remoteBridgeLaunch = resolveMcpRemoteBridgeLaunch(ctx.claudeCodePath, {
         fallback: 'npx-tsx',
@@ -616,7 +617,6 @@ export async function buildCodexLaunchOverrides(
       if (remoteBridgeLaunch) {
         const remoteEnv = buildRemoteMcpBridgeEnv({
           openclaudeHome: resolvedHome,
-          env: probeEnv,
         })
         argvOverrides.push(
           '-c',

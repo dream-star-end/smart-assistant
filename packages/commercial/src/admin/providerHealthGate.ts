@@ -11,6 +11,7 @@
  * 空集 = 视作全健康 = 不降级不拦截,绝不因读失败误判降级。
  */
 
+import { enforceProviderHealth } from "../configRegistry/providerMonitoring.js";
 import { createHash } from "node:crypto";
 import { configRegistry } from "../configRegistry/index.js";
 import { query, type QueryRunner } from "../db/queries.js";
@@ -120,7 +121,7 @@ export async function getDegradedProviders(
 export async function getProviderRoutingAvailability(
   now: number = Date.now(),
   runner?: QueryRunner,
-  enforceHealth: boolean = process.env.OC_PROVIDER_HEALTH_ENFORCE === "1",
+  enforceHealth: boolean = enforceProviderHealth(),
   forceRefresh = false,
 ): Promise<ProviderRoutingAvailability> {
   const snapshot = await loadSnapshot(now, runner, forceRefresh);

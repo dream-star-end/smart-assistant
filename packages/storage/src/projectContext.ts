@@ -22,6 +22,7 @@ import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
 import { atomicWriteJson } from '@openclaude/kernel'
 import { acquireFileLock } from './memoryShared.js'
 import { paths } from './paths.js'
+import { defaultProjectWorkspace } from './storageRuntimeSettings.js'
 import type { ProjectFileLocations } from './authorityPaths.js'
 import type { SqlDb } from './projectMemoryLedger.js'
 import {
@@ -31,29 +32,17 @@ import {
   type SkillTreeFile,
 } from './projectSkillLedger.js'
 
-export const PROJECT_CONTEXT_FLAG = 'OC_PROJECT_CONTEXT'
+export {
+  PROJECT_CONTEXT_FLAG,
+  PROJECT_SEARCH_FLAG,
+  isProjectContextEnabled,
+  isProjectSearchEnabled,
+} from './storageRuntimeSettings.js'
 export const PROJECT_ID_ENV = 'OPENCLAUDE_PROJECT_ID'
 export const PROJECT_CONTEXT_SCHEMA_VERSION = 1
 export const BOARD_PROJECT_ID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const PROJECT_INSTRUCTIONS_MAX = 4000
-
-export function isProjectContextEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = (env[PROJECT_CONTEXT_FLAG] ?? '').trim().toLowerCase()
-  return v === '1' || v === 'true' || v === 'yes' || v === 'on'
-}
-
-/**
- * P5a: the project_search agent tool plus the adaptive pinned-files budget in
- * the PROJECT slot. Only effective when project context itself is on.
- */
-export const PROJECT_SEARCH_FLAG = 'OC_P5_PROJECT_SEARCH'
-
-export function isProjectSearchEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (!isProjectContextEnabled(env)) return false
-  const v = (env[PROJECT_SEARCH_FLAG] ?? '').trim().toLowerCase()
-  return v === '1' || v === 'true' || v === 'yes' || v === 'on'
-}
 
 export function parseBoardProjectId(value: unknown):
   | { present: false }
@@ -781,7 +770,7 @@ function isForbiddenDataPath(real: string, homeReal: string): boolean {
 export function resolveProjectCwd(
   spec: ProjectWorkspace | null | undefined,
   boardProjectId: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): CwdResolution | CwdRejection {
   const parsed = parseBoardProjectId(boardProjectId)
   if (!('present' in parsed) || !parsed.present || !parsed.value) {
@@ -790,7 +779,7 @@ export function resolveProjectCwd(
   const id = parsed.value
   const effective: ProjectWorkspace = spec ?? { kind: 'default' }
   if (effective.kind === 'default') {
-    const ws = env.OPENCLAUDE_DEFAULT_WORKSPACE?.trim()
+    const ws = defaultProjectWorkspace(env)
     const cwd = ws && existsSync(ws) ? ws : process.cwd()
     return { ok: true, cwd, spec: effective }
   }

@@ -4,6 +4,7 @@
  * useProgressiveImage(渲染)与 fetchImageBlobWithResign(编辑器取字节)都经此,
  * **不做第二套** fetch/缓存(boss 铁律「别做成第二套」)。
  */
+import { fetchResource } from '../api/resourceFetch'
 import { downloadPercent } from './download'
 import {
   appendThumbnailWidth,
@@ -57,14 +58,14 @@ export async function fetchImageProgressiveStream(opts: {
   for (let attempt = 0; ; attempt++) {
     let target = appendThumbnailWidth(base, width)
     // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- retry/re-sign loop bounded by MAX_RETRY with exponential backoff
-    let res = await fetch(target, { signal, credentials: 'include' })
+    let res = await fetchResource(target, { signal, credentials: 'include' })
     if ((res.status === 403 || res.status === 410) && resolveSrc) {
       const resigned = await resolveSrc({ forceResign: true })
       if (resigned) {
         base = resigned
         target = appendThumbnailWidth(base, width)
         // sast-ignore: SEC-SAST-UNBOUNDED-LOOP-AWAIT -- single re-fetch after 403/410 forced URL re-sign inside MAX_RETRY loop
-        res = await fetch(target, { signal, credentials: 'include' })
+        res = await fetchResource(target, { signal, credentials: 'include' })
       }
     }
     if ((res.status === 429 || res.status === 503) && attempt < MAX_RETRY) {

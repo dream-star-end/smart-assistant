@@ -7,6 +7,7 @@
  * user's fixed in-container gateway port.
  */
 
+import { previewTunnelEnvironment } from '../configRegistry/hostProcessSettings.js'
 import { type ChildProcessByStdio, spawn } from 'node:child_process'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import {
@@ -954,13 +955,7 @@ export async function launchCloudflaredQuickTunnel(
   const base = join(tmpdir(), 'oc-v5-preview-cloudflared-')
   const isolatedHome = mkdtempSync(base)
   mkdirSync(join(isolatedHome, '.cloudflared'), { mode: 0o700 })
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-    HOME: isolatedHome,
-    XDG_CONFIG_HOME: isolatedHome,
-    SSL_CERT_FILE: process.env.SSL_CERT_FILE,
-    SSL_CERT_DIR: process.env.SSL_CERT_DIR,
-  }
+  const env = previewTunnelEnvironment(isolatedHome)
   const child = spawn(
     binary,
     ['tunnel', '--no-autoupdate', '--url', originUrl, '--loglevel', 'info'],

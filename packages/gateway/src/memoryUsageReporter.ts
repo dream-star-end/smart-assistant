@@ -1,3 +1,4 @@
+import { memoryReportSettings } from './settings/containerRuntime.js'
 import { MEMORY_USAGE_PATH } from '@openclaude/protocol'
 import {
   type MemoryUsageEventRow,
@@ -20,7 +21,7 @@ export interface MemoryUsageReportConfig {
 }
 
 export function readMemoryUsageReportConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = memoryReportSettings(),
 ): MemoryUsageReportConfig | null {
   if (env.OC_MEMORY_USAGE_REPORTING === '0') return null
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()

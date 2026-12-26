@@ -1,11 +1,10 @@
 /**
  * SkillStore — overlayed skill library facade.
  *
- * Thin facade preserving 100% of public value & type exports while keeping
- * `process.env` reads (`OPENCLAUDE_BASELINE_SKILLS_DIR`, `OPENCLAUDE_DEFAULT_AGENT_ID`)
- * in this top-level module.
+ * Thin facade preserving public exports and resolving storage defaults at use time.
  */
 
+import { resolveBaselineSkillsDirFromEnv, resolveDefaultAgentId } from './storageRuntimeSettings.js'
 import {
   formatFrontmatter,
   normalizeSkillPriority,
@@ -86,23 +85,7 @@ export {
   validateSkillName,
 }
 
-/**
- * Resolve the platform baseline skills dir from the environment.
- * Only the explicit `OPENCLAUDE_BASELINE_SKILLS_DIR` env is honored.
- */
-export function resolveBaselineSkillsDirFromEnv(): string | undefined {
-  const raw = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
-  if (!raw || raw.trim() === '') return undefined
-  return raw.trim()
-}
-
-/**
- * The default/generalist agent id — agents.yaml `default` (universally 'main' in
- * v5; users can't change it). Env override hook for a future non-'main' default.
- */
-export function resolveDefaultAgentId(): string {
-  return process.env.OPENCLAUDE_DEFAULT_AGENT_ID?.trim() || 'main'
-}
+export { resolveBaselineSkillsDirFromEnv, resolveDefaultAgentId }
 
 setDefaultAgentIdResolver(resolveDefaultAgentId)
 

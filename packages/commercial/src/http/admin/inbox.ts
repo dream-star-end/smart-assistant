@@ -17,7 +17,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { writeAdminAuditBestEffort } from "../../admin/audit.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import {
@@ -87,7 +87,7 @@ export async function handleAdminCreateInbox(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req, INBOX_CREATE_BODY_MAX_BYTES)) ?? {};
   if (typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be JSON object");
@@ -152,7 +152,7 @@ export async function handleAdminGetInboxEmailConfig(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const provider = process.env.RESEND_API_KEY?.trim() ? "resend" : "stub";
   const enabled = process.env.COMMERCIAL_INBOX_EMAIL_DISABLED !== "1";
   sendJson(res, 200, { enabled, provider });
@@ -164,7 +164,7 @@ export async function handleAdminListInbox(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
   const limit = parsePositiveInt(sp.get("limit"), "limit", 100);
@@ -204,7 +204,7 @@ export async function handleAdminPreviewInbox(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const body = (await readJsonBody(req, 16 * 1024)) as Record<string, unknown> | undefined;
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "body must be a JSON object");
@@ -236,7 +236,7 @@ export async function handleAdminInboxStats(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const days = parsePositiveInt(url.searchParams.get("days"), "days", 90) ?? 30;
   const { getAdminInboxStats } = await import("../../inbox/inbox.js");
@@ -249,7 +249,7 @@ export async function handleAdminDeleteInbox(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailId(url, "/api/admin/messages/");
   const { adminDeleteInbox, InboxError } = await import("../../inbox/inbox.js");

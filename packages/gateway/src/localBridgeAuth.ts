@@ -1,3 +1,4 @@
+import { internalBridgeSettings, localBridgeSettings } from './settings/containerRuntime.js'
 import { timingSafeEqual } from 'node:crypto'
 import type { IncomingHttpHeaders } from 'node:http'
 import { isIPv4 } from 'node:net'
@@ -45,7 +46,7 @@ function headerValue(headers: IncomingHttpHeaders, name: string): string {
  */
 export function checkLocalBridge(
   req: LocalBridgeRequest,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = localBridgeSettings(),
 ): boolean {
   const expected = (env[LOCAL_BRIDGE_TOKEN_ENV] ?? '').trim()
   if (!expected) return false
@@ -66,7 +67,7 @@ export function checkLocalBridge(
  * local-bridge token must not advertise file-proxy-v1. Unchanged from the
  * TRUST_BRIDGE_IP + OC_CONTAINER_ID + OC_BRIDGE_NONCE three-pack check.
  */
-export function isHealthzFileProxyReady(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isHealthzFileProxyReady(env: NodeJS.ProcessEnv = internalBridgeSettings()): boolean {
   const trustBridgeIp = env.OPENCLAUDE_TRUST_BRIDGE_IP || ''
   const containerId = env.OC_CONTAINER_ID || ''
   const bridgeNonce = env.OC_BRIDGE_NONCE || ''

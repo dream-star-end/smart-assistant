@@ -4,31 +4,22 @@
  * it is set, it alone decides, and a value that is not a clean absolute path
  * counts as no directory. */
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { boxReplayDirectory } from "../configRegistry/boxSettings.js";
 import { readBoxReplayMessage, writeBoxReplayMessage,
   type BoxReplayMessagePointer,
   type BoxReplayMessageWriter } from "../http/proxy/boxReplayMessageFile.js";
 
-export function boxReplayDirectory(platformRoot: string | undefined,
-  env: NodeJS.ProcessEnv = process.env): string | null {
-  const explicit = env.OC_BOX_REPLAY_DIR;
-  if (explicit !== undefined && explicit !== "") {
-    return isAbsolute(explicit) && normalize(explicit) === explicit && !explicit.endsWith("/")
-      ? explicit : null;
-  }
-  return platformRoot && isAbsolute(platformRoot)
-    ? join(dirname(normalize(platformRoot)), "box-replay-messages") : null;
-}
+export { boxReplayDirectory };
 
 /** Read-only recovery remains available when new Box launches are disabled. */
-export function createBoxReplayReader(platformRoot: string | undefined, env: NodeJS.ProcessEnv = process.env):
+export function createBoxReplayReader(platformRoot: string | undefined, env?: NodeJS.ProcessEnv):
   ((pointer: BoxReplayMessagePointer) => Promise<unknown>) | undefined {
   const directory = boxReplayDirectory(platformRoot, env);
   return directory ? (pointer) => readBoxReplayMessage(directory, pointer) : undefined;
 }
 
 export function createBoxReplayWriter(enabled: boolean, platformRoot: string | undefined,
-  env: NodeJS.ProcessEnv = process.env): BoxReplayMessageWriter | undefined {
+  env?: NodeJS.ProcessEnv): BoxReplayMessageWriter | undefined {
   if (!enabled) return undefined;
   const directory = boxReplayDirectory(platformRoot, env);
   if (!directory) {
@@ -49,7 +40,7 @@ export function createBoxReplayWriter(enabled: boolean, platformRoot: string | u
 /** A flag-off recovery worker may finish a previously admitted call, but
  * must not create Box storage on an instance that never enabled the route. */
 export function createBoxReplayRecoveryWriter(platformRoot: string | undefined,
-  env: NodeJS.ProcessEnv = process.env): BoxReplayMessageWriter | undefined {
+  env?: NodeJS.ProcessEnv): BoxReplayMessageWriter | undefined {
   const directory = boxReplayDirectory(platformRoot, env);
   return directory && existsSync(directory)
     ? createBoxReplayWriter(true, platformRoot, env) : undefined;

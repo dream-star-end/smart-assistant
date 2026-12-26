@@ -22,7 +22,8 @@ import {
   PendingDecisionError,
   type PendingDecisionsService,
 } from '../pendingDecisions/index.js'
-import { requireAuth, type AuthedUser } from './auth.js'
+import type { AuthedUser } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import {
   HttpError,
   REQUEST_ID_HEADER,
@@ -115,7 +116,7 @@ export async function handleListPendingDecisions(
   if (!deps.service) {
     throw new HttpError(503, 'PENDING_DECISIONS_UNAVAILABLE', 'pending decisions service unavailable')
   }
-  const user = await (deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret))
+  const user = await (deps.authenticate ? deps.authenticate(req) : admitRequest('signed-in', req, deps))
   const url = new URL(req.url ?? '/', 'http://x')
   const sources = parseSourcesQuery(url.searchParams.get('source'))
   const limit = parseLimitQuery(url.searchParams.get('limit'))
@@ -136,7 +137,7 @@ export async function handleResolvePendingDecision(
   if (!deps.service) {
     throw new HttpError(503, 'PENDING_DECISIONS_UNAVAILABLE', 'pending decisions service unavailable')
   }
-  const user = await (deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret))
+  const user = await (deps.authenticate ? deps.authenticate(req) : admitRequest('signed-in', req, deps))
   let decisionId: string
   try {
     decisionId = decodeURIComponent(encodedDecisionId)

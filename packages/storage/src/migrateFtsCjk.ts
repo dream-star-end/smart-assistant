@@ -9,13 +9,14 @@
 
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { liveSessionsHomeOverride } from './storageRuntimeSettings.js'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import Database from 'better-sqlite3'
 import { migrateFtsCjk, registerFtsCjkFunctions, sessionsFtsHasContentFts } from './ftsCjkMigrate.js'
 
 export function liveSessionsDbPath(): string {
-  const home = process.env.OPENCLAUDE_HOME ?? `${homedir()}/.openclaude`
+  const home = liveSessionsHomeOverride() ?? `${homedir()}/.openclaude`
   return resolve(home, 'sessions.db')
 }
 

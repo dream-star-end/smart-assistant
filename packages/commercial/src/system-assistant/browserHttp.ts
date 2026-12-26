@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { z } from 'zod'
 import { SystemActionError } from '@openclaude/storage'
 import type { QueryRunner } from '../db/queries.js'
-import { requireAuth } from '../middleware/auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { HttpError, sendJson } from '../http/util.js'
 import {
   authenticateNativeConfirmationCaller, requireBrowserConfirmationPrincipal, requireNativeConfirmationPrincipal,
@@ -71,7 +71,7 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
     const reauthChallenge = reauthChallengePath.exec(path)
     if (!read && !write && !reauthChallenge) throw new HttpError(404, 'NOT_FOUND', '操作不存在。')
     const authenticateActiveCaller = async () => {
-      const user = await requireAuth(req, deps.jwtSecret)
+      const user = await admitRequest('signed-in', req, deps)
       const active = await deps.runner.query<{ role: string }>("SELECT role FROM users WHERE id=$1 AND status='active' AND deleted_at IS NULL", [user.id])
       if (active.rows[0]?.role !== user.role) throw new HttpError(403, 'FORBIDDEN', '请重新登录后查看。')
       return user

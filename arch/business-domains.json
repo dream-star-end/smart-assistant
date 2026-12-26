@@ -1314,7 +1314,9 @@
       "id": "gate-infra-cli-launcher",
       "title": "[基础设施] 本地 openclaude CLI 引导配置、网关启动与诊断配对",
       "modules": [
-        "cli"
+        "cli",
+        "cli-launch-settings",
+        "cli-launch-transport"
       ],
       "journey": "开发者或自托管用户在终端运行 openclaude onboard / gateway / doctor / agents / pairing → 解析端口、绑定地址与配置文件，执行健康检查并默认脱敏 access token → 成功拉起网关或完成 Agent 与渠道配对管理",
       "expect": "CLI 命令可正确解析默认与覆盖端口、doctor 默认脱敏敏感令牌且仅在 --show-token 时显式输出，引导与配对流程可重复执行",
@@ -1407,7 +1409,11 @@
       "modules": [
         "storage",
         "embedding-http",
-        "storage-paths"
+        "storage-paths",
+        "storage-process-settings",
+        "storage-provider-http",
+        "storage-marketplace-http",
+        "storage-sync-binding"
       ],
       "journey": "网关与工具层读写会话时间线、FTS 中文检索、记忆归档、产物库、技能文件或权威代际状态 → storage 通过事务锁、代际编码、Outbox 与损坏探测（probeSessionsDbCorrupt）执行原子落盘 → 重启后状态可完整恢复且无并发写撕裂",
       "expect": "SQLite 会话/记忆与文件系统技能/产物库保持事务一致性，中文 FTS 检索准确，权威代际锁防并发覆盖，库损坏可被及时探测隔离",
@@ -1419,7 +1425,8 @@
         "packages/storage/src/__tests__/archivalSearch.test.ts",
         "packages/storage/src/__tests__/artifactStore.test.ts",
         "packages/storage/src/__tests__/probeSessionsDbCorrupt.test.ts",
-        "packages/storage/src/__tests__/embeddingConfig.test.ts"
+        "packages/storage/src/__tests__/embeddingConfig.test.ts",
+        "packages/storage/src/__tests__/storageRuntimeBoundaries.test.ts"
       ],
       "targets": [
         "packages/storage 持久化层",
@@ -2076,7 +2083,8 @@
         "packages/commercial/src/flavor/assertFlavor.test.ts",
         "packages/commercial/src/flavor/commercialSchedulerPolicy.test.ts",
         "packages/commercial/src/configRegistry/__tests__/configRegistry.unit.test.ts",
-        "packages/commercial/src/__tests__/config.test.ts"
+        "packages/commercial/src/__tests__/config.test.ts",
+        "packages/commercial/src/configRegistry/__tests__/commercialBoundaries.unit.test.ts"
       ],
       "targets": [
         "Commercial Master 启动器",

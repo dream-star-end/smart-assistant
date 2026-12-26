@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { createConnection } from 'node:net'
+import { probeGatewayPort } from '../runtime/gatewayTransport.js'
 import { resolve } from 'node:path'
 import { paths, probeSessionsDb, readAgentsConfig, readConfig } from '@openclaude/storage'
 
@@ -9,23 +9,6 @@ export function maskAccessToken(token: string): string {
   // 短 token 不足以留首尾 4 位时只留首 2 位,避免脱敏后反而泄露大半内容。
   if (token.length <= 12) return `${token.slice(0, 2)}…`
   return `${token.slice(0, 4)}…${token.slice(-4)}`
-}
-
-/** TCP 探测 gateway 端口是否在监听(bind 0.0.0.0/:: 时用回环地址探测)。 */
-function probeGatewayPort(bind: string, port: number): Promise<boolean> {
-  const host = bind === '0.0.0.0' || bind === '::' || bind === '' ? '127.0.0.1' : bind
-  return new Promise((resolveProbe) => {
-    const sock = createConnection({ host, port })
-    const done = (ok: boolean) => {
-      sock.removeAllListeners()
-      sock.destroy()
-      resolveProbe(ok)
-    }
-    sock.setTimeout(1500)
-    sock.once('connect', () => done(true))
-    sock.once('timeout', () => done(false))
-    sock.once('error', () => done(false))
-  })
 }
 
 export async function doctor(opts: { showToken?: boolean } = {}): Promise<void> {

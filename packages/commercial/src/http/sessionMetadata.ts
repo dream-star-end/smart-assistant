@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { HttpError, sendJson } from './util.js'
 import { query } from '../db/queries.js'
 
@@ -10,7 +10,7 @@ export async function dispatchSessionMetadataRead(req: IncomingMessage, res: Ser
   const path = new URL(req.url ?? '/', 'http://localhost').pathname
   const match = /^\/api\/me\/sessions\/([^/]+)\/metadata$/.exec(path)
   if (!match) return fallback(req, res, context, deps)
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   if (!deps.sessionMetadataRead) throw new HttpError(503, 'UNAVAILABLE', 'session authority unavailable')
   let id: string
   try { id = decodeURIComponent(match[1]!) } catch { throw new HttpError(404, 'NOT_FOUND', 'session not found') }

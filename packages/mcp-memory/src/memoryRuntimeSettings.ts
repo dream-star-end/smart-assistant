@@ -3,6 +3,7 @@
  * Read at the point of use, never at import time. An injected session environment
  * replaces (never overlays) the process defaults, even when it is empty.
  */
+import { readFileSync } from 'node:fs'
 import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
 
 type MemoryEnv = Readonly<NodeJS.ProcessEnv>
@@ -146,4 +147,133 @@ export function buildMinimalMcpEnv(
     }
   }
   return out
+}
+
+export const LOCAL_SEMANTIC_ENV = 'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC'
+export const LLM_RERANK_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_RERANK'
+export const LLM_BASE_URL_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_BASE_URL'
+export const LLM_API_KEY_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_API_KEY'
+export const LLM_MODEL_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_MODEL'
+export const LOCAL_TIMEOUT_ENV = 'OPENCLAUDE_CORE_MEMORY_SEMANTIC_TIMEOUT_MS'
+
+function enabled(raw: string | undefined): boolean {
+  const value = raw?.trim().toLowerCase()
+  return value === '1' || value === 'true' || value === 'yes' || value === 'on'
+}
+
+export function localSemanticEnabled(env: MemoryEnv = process.env) {
+  return enabled(env[LOCAL_SEMANTIC_ENV])
+}
+
+export function localRerankEnabled(env: MemoryEnv = process.env) {
+  return enabled(env[LLM_RERANK_ENV])
+}
+
+export function localSemanticTimeoutSetting(env: MemoryEnv = process.env) {
+  return env[LOCAL_TIMEOUT_ENV]?.trim()
+}
+
+export function localRerankSettings(env: MemoryEnv = process.env) {
+  const baseUrl = env[LLM_BASE_URL_ENV]?.trim()
+  const model = env[LLM_MODEL_ENV]?.trim()
+  const apiKey =
+    env[LLM_API_KEY_ENV]?.trim() ||
+    env.EMBEDDING_API_KEY?.trim() ||
+    env.OPENAI_API_KEY?.trim() ||
+    ''
+  return { baseUrl, model, apiKey }
+}
+
+export function semanticMasterBase(env: MemoryEnv = process.env) {
+  return env.OPENCLAUDE_V3_MASTER_BASE_URL
+}
+
+export function readContainerToken(env: MemoryEnv = process.env): string {
+  const file = env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE?.trim()
+  if (file) {
+    try {
+      return readFileSync(file, 'utf8').trim()
+    } catch {
+      // Match other in-container clients: an unreadable file falls back to the
+      // direct execve env rather than disabling a valid authenticated route.
+    }
+  }
+  return env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim() ?? ''
+}
+
+// The board accepts only the gateway-issued session, not the CLI's OC fallback.
+export function taskSessionKey(env: MemoryEnv = process.env) {
+  return (env.OPENCLAUDE_SESSION_KEY ?? '').trim()
+}
+
+export function taskAgentId(env: MemoryEnv = process.env) {
+  return (env.OPENCLAUDE_AGENT_ID ?? env.OC_AGENT_ID ?? '').trim()
+}
+
+export function currentProjectId(env: MemoryEnv = process.env) {
+  return env.OPENCLAUDE_PROJECT_ID
+}
+
+export function policySessionKey(env: MemoryEnv = process.env) {
+  return env.OPENCLAUDE_SESSION_KEY?.trim() || env.OC_SESSION_KEY?.trim()
+}
+
+export function telemetrySessionKey(env: MemoryEnv = process.env) {
+  return env.OPENCLAUDE_SESSION_KEY || env.OC_SESSION_KEY || null
+}
+
+export function delegateCursorWaitSetting(env: MemoryEnv = process.env) {
+  return env.OPENCLAUDE_DELEGATE_CURSOR_FAST_WAIT_MS
+}
+
+export function delegateMcpBudgetSetting(env: MemoryEnv = process.env) {
+  return env.OPENCLAUDE_DELEGATE_MCP_BUDGET_MS
+}
+
+export function isSwarmLaunchEnabled(env: MemoryEnv = process.env) {
+  return (env.OPENCLAUDE_REMOTE_SWARM_ENABLED ?? '').trim() === '1'
+}
+
+export function remoteSwarmCaller(env: MemoryEnv = process.env) {
+  return {
+    sessionKey: (env.OPENCLAUDE_REMOTE_SWARM_SESSION_KEY || env.OPENCLAUDE_SESSION_KEY || '').trim(),
+    callerToken: (env.OPENCLAUDE_REMOTE_SWARM_TOKEN ?? '').trim(),
+    member: (env.OPENCLAUDE_REMOTE_SWARM_MEMBER || 'coordinator').trim() || 'coordinator',
+  }
+}
+
+export function jobRegistrySettings(env: MemoryEnv = process.env) {
+  return {
+    OC_BASH_REGISTRY_DIR: env.OC_BASH_REGISTRY_DIR,
+    OPENCLAUDE_STATE_DIR: env.OPENCLAUDE_STATE_DIR,
+    OPENCLAUDE_RUNTIME_DIR: env.OPENCLAUDE_RUNTIME_DIR,
+  }
+}
+
+export function jobSessionSettings(env: MemoryEnv = process.env) {
+  return {
+    OC_SESSION_KEY: env.OC_SESSION_KEY,
+    OPENCLAUDE_SESSION_KEY: env.OPENCLAUDE_SESSION_KEY,
+  }
+}
+
+export function skillIdentitySettings(env: MemoryEnv = process.env) {
+  return {
+    OPENCLAUDE_AGENT_ID: env.OPENCLAUDE_AGENT_ID,
+    OC_AGENT_ID: env.OC_AGENT_ID,
+    OC_IDENTITY_COMPAT_PROFILE: env.OC_IDENTITY_COMPAT_PROFILE,
+    OC_USER_ID: env.OC_USER_ID,
+    OPENCLAUDE_PROJECT_ID: env.OPENCLAUDE_PROJECT_ID,
+  }
+}
+
+export function delegateDeadlineSettings(env: MemoryEnv = process.env) {
+  return {
+    OPENCLAUDE_DELEGATE_WAIT_POLL_MS: env.OPENCLAUDE_DELEGATE_WAIT_POLL_MS,
+    OPENCLAUDE_DELEGATE_CLI_FOREGROUND_BUDGET_MS: env.OPENCLAUDE_DELEGATE_CLI_FOREGROUND_BUDGET_MS,
+    OC_BASH_TIMEOUT_MS: env.OC_BASH_TIMEOUT_MS,
+    OPENCLAUDE_ENGINE: env.OPENCLAUDE_ENGINE,
+    OC_CC5_TOOL_CALL_TIMEOUT_MS: env.OC_CC5_TOOL_CALL_TIMEOUT_MS,
+    BASH_DEFAULT_TIMEOUT_MS: env.BASH_DEFAULT_TIMEOUT_MS,
+  }
 }

@@ -4,6 +4,7 @@
  * Moved verbatim out of server.ts (FINDINGS §7.6, OCV5-484); server.ts re-exports
  * these names, so importers are unchanged.
  */
+import { trustedFileServeSetting } from './settings/containerRuntime.js'
 import { isFileBlocked } from './contracts/fileDenyList.js'
 import type { fchmodSync, fchownSync, linkSync } from 'node:fs'
 import { extname, join, resolve } from 'node:path'
@@ -400,7 +401,7 @@ export const TRUSTED_CONTAINER_HOME = trustedContainerHome()
  * Cost is one string compare per `/api/file` request; negligible.
  */
 export function isTrustedContainerFileServeEnabled(): boolean {
-  return process.env.OC_V3_TRUSTED_FILE_SERVE === '1'
+  return trustedFileServeSetting() === '1'
 }
 
 /**

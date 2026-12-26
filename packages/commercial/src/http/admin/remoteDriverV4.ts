@@ -4,7 +4,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { writeAdminAuditBestEffort } from '../../admin/audit.js'
-import { requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
 
@@ -81,7 +81,7 @@ export async function handleAdminRemoteDriverV4(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   if (String(admin.id) !== '3') {
     throw new HttpError(
       403,

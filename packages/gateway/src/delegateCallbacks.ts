@@ -6,6 +6,7 @@
  * `this.x` reads/writes are unchanged. DelegateCallbacksHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import { callbackUserId } from './settings/containerRuntime.js'
 import { managedCallback, type AssistantCallbackDelivery } from './assistant/callbackDelivery.js'
 import type { AssistantCallbackInbox } from './assistant/callbackInbox.js'
 import { isAssistantOrchestratorSession } from './assistant/orchestratorGuard.js'
@@ -201,7 +202,7 @@ export async function _deliverInterruptedSendToAgentIntent(
 ): Promise<boolean> {
   const origin = parseOriginWebchatSessionKey(intent.originSessionKey)
   if (!origin) return true
-  const userId = intent.userId || process.env.OC_USER_ID?.trim() || 'default'
+  const userId = intent.userId || callbackUserId()
   if (this.assistantRoutesIo?.inbox && isAssistantOrchestratorSession(intent.originSessionKey)) {
     const inbox = this.assistantRoutesIo.inbox
     inbox.updateOperationStatus(intent.jobId, 'failed')
@@ -247,7 +248,7 @@ export async function _persistInterruptedSendToAgentCallbacks(
   this._activeSendToAgentCallbacks.clear()
   await recoverInterruptedSendToAgentIntents(
     (intent) => this._deliverInterruptedSendToAgentIntent(intent),
-    process.env,
+    undefined,
     {
       callbackOwner: owner,
       resolveJob: (jobId) => this._delegateJobs?.snapshotOf(jobId),
@@ -574,8 +575,7 @@ export async function injectCcbLocalAgentCallback(
         const userId =
           (typeof args.userId === 'string' && args.userId.trim()) ||
           parent?.userId ||
-          process.env.OC_USER_ID?.trim() ||
-          'default'
+          callbackUserId()
         return await this.tryCcbLocalAgentCallbackDispatch({
           origin,
           userId,
@@ -870,8 +870,7 @@ export async function injectSendToAgentCallback(
       const userId =
         (typeof args.userId === 'string' && args.userId.trim()) ||
         parent?.userId ||
-        process.env.OC_USER_ID?.trim() ||
-        'default'
+        callbackUserId()
       return await this.trySendToAgentCallbackDispatch({
         origin,
         userId,

@@ -18,7 +18,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson } from "../util.js";
-import { requireAdmin } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { LEDGER_REASONS, type LedgerReason } from "../../billing/ledger.js";
 import {
   listLedger,
@@ -79,7 +79,7 @@ export async function handleAdminListLedger(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
   const filter = parseLedgerFilter(sp);

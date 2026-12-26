@@ -34,6 +34,7 @@
  *      是单一权威源。
  */
 
+import { isOfficialClaudeCodeEnabled } from '../configRegistry/claudeRuntime.js'
 import { createHash, randomBytes } from 'node:crypto'
 
 /**
@@ -109,9 +110,7 @@ const CCB_SDK_VERSION = '0.81.0'
 /** 与 deploy/v5-selfhost/runtime-build.env OC_OFFICIAL_CLAUDE_VERSION 对齐。 */
 export const OFFICIAL_CC_CLI_VERSION = '2.1.341'
 
-export function isOfficialClaudeCodeEnabled(): boolean {
-  return process.env.OC_CCB_OFFICIAL_CC === '1'
-}
+export { isOfficialClaudeCodeEnabled }
 
 /** 当前活体 CLI 版本:官方 CC 开着走官方钉,否则走 CCB fork。 */
 export function liveClaudeCliVersion(): string {

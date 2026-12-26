@@ -1,3 +1,4 @@
+import { delegateIntentSettings } from './settings/sessionPolicy.js'
 import { randomBytes } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
@@ -17,7 +18,7 @@ export interface SendToAgentIntent {
 
 const JOB_RE = /^dlgjob-[A-Za-z0-9-]{1,160}$/
 
-function intentDir(env: NodeJS.ProcessEnv = process.env): string {
+function intentDir(env: NodeJS.ProcessEnv = delegateIntentSettings()): string {
   if (env.OPENCLAUDE_SEND_TO_AGENT_INTENT_DIR?.trim()) {
     return env.OPENCLAUDE_SEND_TO_AGENT_INTENT_DIR.trim()
   }
@@ -25,14 +26,14 @@ function intentDir(env: NodeJS.ProcessEnv = process.env): string {
   return join(home, 'runtime', 'send-to-agent-intents')
 }
 
-function intentPath(jobId: string, env: NodeJS.ProcessEnv = process.env): string {
+function intentPath(jobId: string, env?: NodeJS.ProcessEnv): string {
   if (!JOB_RE.test(jobId)) throw new Error('invalid send_to_agent job id')
   return join(intentDir(env), `${jobId}.json`)
 }
 
 export async function persistSendToAgentIntent(
   intent: SendToAgentIntent,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
   const path = intentPath(intent.jobId, env)
   const dir = dirname(path)
@@ -50,7 +51,7 @@ export async function persistSendToAgentIntent(
 
 export async function removeSendToAgentIntent(
   jobId: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Promise<void> {
   await rm(intentPath(jobId, env), { force: true })
 }
@@ -92,7 +93,7 @@ function parseIntent(raw: string): SendToAgentIntent | null {
  */
 export async function recoverInterruptedSendToAgentIntents(
   deliver: (intent: SendToAgentIntent) => Promise<boolean>,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   opts?: {
     callbackOwner?: 'job' | 'intent'
     resolveJob?: (jobId: string) => DelegateJobSnapshot | undefined

@@ -17,8 +17,8 @@ import {
   type ContainerIdentity,
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
 } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { rejectIfCutoverFencing } from '../logging/cutoverInFlight.js'
 import { REQUEST_ID_HEADER, ensureRequestId, sendJson, setSecurityHeaders } from '../http/util.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
@@ -74,7 +74,7 @@ export function makeMuseInternalHandler(deps: MuseInternalDeps): MuseInternalHan
     try {
       let identity: ContainerIdentity
       try {
-        identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+        identity = await admitContainerRequest(req, ctx, deps.identityRepo)
       } catch (err) {
         if (err instanceof ContainerIdentityError) {
           log.warn('identity_failed', { errcode: err.code })

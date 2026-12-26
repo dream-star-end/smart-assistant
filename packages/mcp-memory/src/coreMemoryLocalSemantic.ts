@@ -9,6 +9,13 @@
  *   OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC=1  + EMBEDDING_* (preferred)
  *   OPENCLAUDE_CORE_MEMORY_LLM_RERANK=1      + OPENCLAUDE_CORE_MEMORY_LLM_*
  */
+import { postRerankChat } from './transport/memoryHttp.js'
+import {
+  localSemanticEnabled,
+  localRerankEnabled,
+  localSemanticTimeoutSetting,
+  localRerankSettings,
+} from './memoryRuntimeSettings.js'
 import {
   type EmbeddingKind,
   type EmbeddingProvider,
@@ -31,12 +38,14 @@ import {
   resolveLocalQmdModelDir,
 } from './markdownHybridIndex.js'
 
-export const LOCAL_SEMANTIC_ENV = 'OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC'
-export const LLM_RERANK_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_RERANK'
-export const LLM_BASE_URL_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_BASE_URL'
-export const LLM_API_KEY_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_API_KEY'
-export const LLM_MODEL_ENV = 'OPENCLAUDE_CORE_MEMORY_LLM_MODEL'
-export const LOCAL_TIMEOUT_ENV = 'OPENCLAUDE_CORE_MEMORY_SEMANTIC_TIMEOUT_MS'
+export {
+  LOCAL_SEMANTIC_ENV,
+  LLM_RERANK_ENV,
+  LLM_BASE_URL_ENV,
+  LLM_API_KEY_ENV,
+  LLM_MODEL_ENV,
+  LOCAL_TIMEOUT_ENV,
+} from './memoryRuntimeSettings.js'
 
 /**
  * Budget for the personal-edition local semantic pass.
@@ -60,11 +69,6 @@ interface RankedChunk {
   score: number
 }
 
-function envFlag(name: string): boolean {
-  const value = process.env[name]?.trim().toLowerCase()
-  return value === '1' || value === 'true' || value === 'yes' || value === 'on'
-}
-
 function hasCjk(query: string): boolean {
   return /[\u3400-\u9fff]/u.test(query)
 }
@@ -76,7 +80,7 @@ function clampTimeoutMs(raw: number | undefined): number {
 
 export function localSemanticTimeoutMs(override?: number): number {
   if (override !== undefined) return clampTimeoutMs(override)
-  const env = process.env[LOCAL_TIMEOUT_ENV]?.trim()
+  const env = localSemanticTimeoutSetting()
   if (!env || !/^\d+$/.test(env)) return DEFAULT_LOCAL_TIMEOUT_MS
   return clampTimeoutMs(Number(env))
 }
@@ -259,44 +263,30 @@ async function llmRerankViaChat(
   documents: Array<{ id: string; text: string }>,
   timeoutMs: number,
 ): Promise<RankedChunk[] | null> {
-  const baseUrl = process.env[LLM_BASE_URL_ENV]?.trim()
-  const model = process.env[LLM_MODEL_ENV]?.trim()
-  const apiKey =
-    process.env[LLM_API_KEY_ENV]?.trim() ||
-    process.env.EMBEDDING_API_KEY?.trim() ||
-    process.env.OPENAI_API_KEY?.trim() ||
-    ''
+  const { baseUrl, model, apiKey } = localRerankSettings()
   if (!baseUrl || !model || !apiKey || documents.length === 0) return null
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const resp = await fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        max_tokens: 800,
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You rank Core memory notes for retrieval. Score each document from 0 to 1 by semantic relevance to the query, including synonyms and paraphrases. Ignore shared boilerplate unless it is the query focus. Return JSON only: {"ranked":[{"id":"0","score":0.0}]}',
-          },
-          {
-            role: 'user',
-            content: `Query: ${query}\n\nDocuments:\n${documents
-              .map((doc) => `[id=${doc.id}] ${doc.text}`)
-              .join('\n')}`,
-          },
-        ],
-      }),
-      signal: controller.signal,
-    })
+    const resp = await postRerankChat(baseUrl, apiKey, JSON.stringify({
+      model,
+      temperature: 0,
+      max_tokens: 800,
+      messages: [
+        {
+          role: 'system',
+          content:
+            'You rank Core memory notes for retrieval. Score each document from 0 to 1 by semantic relevance to the query, including synonyms and paraphrases. Ignore shared boilerplate unless it is the query focus. Return JSON only: {"ranked":[{"id":"0","score":0.0}]}',
+        },
+        {
+          role: 'user',
+          content: `Query: ${query}\n\nDocuments:\n${documents
+            .map((doc) => `[id=${doc.id}] ${doc.text}`)
+            .join('\n')}`,
+        },
+      ],
+    }), controller.signal)
     if (!resp.ok) return null
     const json = (await resp.json()) as {
       choices?: Array<{ message?: { content?: string } }>
@@ -391,20 +381,14 @@ async function rankByLlm(
 
 function embeddingPathEnabled(options: CoreMemorySemanticOptions): boolean {
   if (options.localEmbed) return true
-  if (!envFlag(LOCAL_SEMANTIC_ENV)) return false
+  if (!localSemanticEnabled()) return false
   return Boolean(resolveLocalQmdModelDir()) || isEmbeddingAvailable()
 }
 
 function llmPathEnabled(options: CoreMemorySemanticOptions): boolean {
   if (options.localLlmRerank) return true
-  if (!envFlag(LLM_RERANK_ENV)) return false
-  const baseUrl = process.env[LLM_BASE_URL_ENV]?.trim()
-  const model = process.env[LLM_MODEL_ENV]?.trim()
-  const apiKey =
-    process.env[LLM_API_KEY_ENV]?.trim() ||
-    process.env.EMBEDDING_API_KEY?.trim() ||
-    process.env.OPENAI_API_KEY?.trim() ||
-    ''
+  if (!localRerankEnabled()) return false
+  const { baseUrl, model, apiKey } = localRerankSettings()
   return Boolean(baseUrl && model && apiKey)
 }
 

@@ -43,7 +43,7 @@ export interface PluginContractSignMetaV2 extends LegacyConnectorContractSignMet
   pluginType: MarketplacePluginType
 }
 
-function deriveSignKey(keyId: string, env: NodeJS.ProcessEnv): Buffer {
+function deriveSignKey(keyId: string, env?: NodeJS.ProcessEnv): Buffer {
   const info = KEY_INFOS[keyId]
   if (!info) {
     throw new ConnectorSpecError('SIGNATURE_INVALID', `unknown signing keyId: ${keyId}`)
@@ -83,7 +83,7 @@ function pluginV2SignBytes(meta: PluginContractSignMetaV2): Buffer {
   })
 }
 
-function hmacHex(bytes: Buffer, keyId: string, env: NodeJS.ProcessEnv): string {
+function hmacHex(bytes: Buffer, keyId: string, env?: NodeJS.ProcessEnv): string {
   const key = deriveSignKey(keyId, env)
   try {
     return createHmac('sha256', key).update(bytes).digest('hex')
@@ -103,7 +103,7 @@ export function signLegacyConnectorContract(
   opts: { keyId?: string; env?: NodeJS.ProcessEnv } = {},
 ): ContractSignature {
   const keyId = opts.keyId ?? CURRENT_SIGNING_KEY_ID
-  const env = opts.env ?? process.env
+  const env = opts.env ?? undefined
   return { signature: hmacHex(legacyConnectorSignBytes(meta), keyId, env), keyId }
 }
 
@@ -115,7 +115,7 @@ export function verifyLegacyConnectorContract(
   meta: LegacyConnectorContractSignMeta,
   signature: string,
   keyId: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): boolean {
   if (!KEY_INFOS[keyId]) return false
   if (typeof signature !== 'string' || !/^[0-9a-f]{64}$/.test(signature)) return false
@@ -141,7 +141,7 @@ export function signPluginContractV2(
   opts: { keyId?: string; env?: NodeJS.ProcessEnv } = {},
 ): ContractSignature {
   const keyId = opts.keyId ?? CURRENT_SIGNING_KEY_ID
-  const env = opts.env ?? process.env
+  const env = opts.env ?? undefined
   return { signature: hmacHex(pluginV2SignBytes(meta), keyId, env), keyId }
 }
 
@@ -149,7 +149,7 @@ export function verifyPluginContractV2(
   meta: PluginContractSignMetaV2,
   signature: string,
   keyId: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): boolean {
   if (!KEY_INFOS[keyId]) return false
   if (typeof signature !== 'string' || !/^[0-9a-f]{64}$/.test(signature)) return false

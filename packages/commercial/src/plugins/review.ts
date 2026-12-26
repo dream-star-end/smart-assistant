@@ -158,7 +158,7 @@ export async function approveRuntimePluginVersionWithRunner(
       compilerVersion: RUNTIME_PLUGIN_COMPILER_VERSION,
       policyVersion: CURRENT_RUNTIME_PLUGIN_SECURITY_POLICY_VERSION,
     },
-    { env: input.env ?? process.env },
+    { env: input.env ?? undefined },
   )
 
   // Migration 0153 rejects plugin-v2 trust writes without this xid-bound LOCAL marker.
@@ -315,7 +315,7 @@ export async function approveOfficialRuntimePluginVersion(
           signedInput,
           Buffer.from(version.signature).toString('hex'),
           version.keyId,
-          input.env ?? process.env,
+          input.env ?? undefined,
         )
       )
         throw new ConnectorSpecError('SIGNATURE_INVALID', 'approved official Plugin trust mismatch')
@@ -326,7 +326,7 @@ export async function approveOfficialRuntimePluginVersion(
         version.aiReviewState !== null
       )
         throw new ConnectorSpecError('NOT_DRAFT', 'official Plugin version is not reviewable')
-      const signature = signPluginContractV2(signedInput, { env: input.env ?? process.env })
+      const signature = signPluginContractV2(signedInput, { env: input.env ?? undefined })
       await client.query(
         `SELECT set_config(
            'openclaude.plugin_signature_writer',
@@ -455,7 +455,7 @@ async function readStoredRuntimeRows(
 function verifyStoredRuntimeRow(
   row: StoredRuntimePluginRow,
   policyFloor: number,
-  env: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv | undefined,
   allowUnlisted = false,
 ): VerifiedRuntimePluginContract {
   const pluginType = row.plugin_type
@@ -565,7 +565,7 @@ export async function loadVerifiedRuntimePluginContract(
   return verifyStoredRuntimeRow(
     row,
     Math.max(CURRENT_RUNTIME_PLUGIN_SECURITY_POLICY_VERSION, opts.minPolicyVersion ?? 0),
-    opts.env ?? process.env,
+    opts.env ?? undefined,
     opts.allowUnlisted === true,
   )
 }
@@ -584,7 +584,7 @@ export async function listVerifiedRuntimePluginContracts(
     throw new ConnectorSpecError('POLICY_STALE', 'runtime Plugin policy floor is invalid')
   const rows = await readStoredRuntimeRows(versionIds, runner)
   const floor = Math.max(CURRENT_RUNTIME_PLUGIN_SECURITY_POLICY_VERSION, opts.minPolicyVersion ?? 0)
-  const env = opts.env ?? process.env
+  const env = opts.env ?? undefined
   const out = new Map<number, VerifiedRuntimePluginContract>()
   for (const row of rows) {
     try {

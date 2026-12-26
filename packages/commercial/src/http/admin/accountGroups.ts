@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { translateRangeError } from "./_shared.js";
 import {
@@ -230,7 +230,7 @@ export async function handleAdminListAccountGroups(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const rows = await adminListAccountGroups();
   sendJson(res, 200, { rows: rows.map(serializeGroup) });
 }
@@ -241,7 +241,7 @@ export async function handleAdminCreateAccountGroup(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = readBodyObject((await readJsonBody(req)) ?? {});
   try {
     const row = await adminCreateAccountGroup(parseGroupCreate(body), {
@@ -262,7 +262,7 @@ export async function handleAdminGetAccountGroup(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const tail = url.pathname.slice(GROUP_PREFIX.length);
   if (tail.endsWith("/relay-credentials")) {
@@ -283,7 +283,7 @@ export async function handleAdminPatchAccountGroup(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = parseIdFromTail(url.pathname.slice(GROUP_PREFIX.length));
   const body = readBodyObject((await readJsonBody(req)) ?? {});
@@ -306,7 +306,7 @@ export async function handleAdminPutAccountGroupModels(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const m = url.pathname.match(/^\/api\/admin\/account-groups\/([1-9][0-9]{0,19})\/models$/);
   if (!m) throw new HttpError(404, "NOT_FOUND", "endpoint not found");
@@ -333,7 +333,7 @@ export async function handleAdminDeleteAccountGroup(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = parseIdFromTail(url.pathname.slice(GROUP_PREFIX.length));
   try {
@@ -352,7 +352,7 @@ export async function handleAdminCreateRelayCredential(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const m = url.pathname.match(/^\/api\/admin\/account-groups\/([1-9][0-9]{0,19})\/relay-credentials$/);
   if (!m) throw new HttpError(404, "NOT_FOUND", "endpoint not found");
@@ -376,7 +376,7 @@ export async function handleAdminPatchRelayCredential(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = parseIdFromTail(url.pathname.slice(CREDENTIAL_PREFIX.length));
   const body = readBodyObject((await readJsonBody(req)) ?? {});
@@ -399,7 +399,7 @@ export async function handleAdminDeleteRelayCredential(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = parseIdFromTail(url.pathname.slice(CREDENTIAL_PREFIX.length));
   try {

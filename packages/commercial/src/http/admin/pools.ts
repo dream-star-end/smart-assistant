@@ -11,7 +11,7 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { writeAdminAuditBestEffort } from "../../admin/audit.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { API_KEY_SERVICE_RE, setApiKeyAdminStatus, upsertApiKey } from "../../account-pool/apiKeyPool.js";
 import { AUDIO_POOL } from "../../media-studio/orchestrator/googleAudio.js";
 import { GEMINI_PLATFORM_POOL_SERVICE } from "../../gemini/geminiPlatformKey.js";
@@ -129,7 +129,7 @@ export async function handleAdminPoolsList(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const flow = deps.flowHub?.poolView() ?? null;
   const audioEnabled = Boolean(flow || deps.studioCreativeEnabled || deps.studio?.creative);
   const [pools, boxClaude] = await Promise.all([collectPools(audioEnabled), collectBoxClaude().catch(() => null)]);
@@ -143,7 +143,7 @@ async function authorizePoolMutation(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ) {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   return () => ({ adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent });
 }
 

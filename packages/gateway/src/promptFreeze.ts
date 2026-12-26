@@ -14,6 +14,7 @@
  * shadow comparison. Explicit inputs changing, or a gap longer than the cache
  * window, always take the fresh prompt.
  */
+import { freezeSettings } from './settings/sessionPolicy.js'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   mkdirSync,
@@ -98,7 +99,7 @@ export function resetPromptFreezeFlagCache(): void {
 /** `OC_PROMPT_FREEZE` wins; else `<home>/runtime-flags/prompt-freeze` (5s TTL cache); default enforce (OCV5-840). */
 export function resolvePromptFreezeMode(
   home: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = freezeSettings(),
   nowMs: number = Date.now(),
 ): PromptFreezeMode {
   let raw = env.OC_PROMPT_FREEZE

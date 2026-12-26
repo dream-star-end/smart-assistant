@@ -20,7 +20,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError } from "../util.js";
-import { requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { writeAdminAudit } from "../../admin/audit.js";
 import { tx } from "../../db/queries.js";
 import { buildLedgerCsv } from "../../admin/ledger.js";
@@ -51,7 +51,7 @@ export async function handleAdminExportLedgerCsv(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const filter = parseLedgerFilter(url.searchParams);
 
@@ -109,7 +109,7 @@ export async function handleAdminExportUsersCsv(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
 
@@ -182,7 +182,7 @@ export async function handleAdminExportOrdersCsv(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
 

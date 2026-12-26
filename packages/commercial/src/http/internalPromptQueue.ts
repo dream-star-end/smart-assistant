@@ -5,11 +5,8 @@ import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { PromptQueueMutationFrame, PROMPT_QUEUE_MAX_TOTAL_CONTENT_BYTES } from '@openclaude/protocol'
 import { Value } from '@sinclair/typebox/value'
 
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import {
   PgPromptQueueStore,
@@ -88,9 +85,9 @@ export function makePromptQueueHandler(deps: PromptQueueHandlerDeps): PromptQueu
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn('identity_failed', { errcode: err.code })

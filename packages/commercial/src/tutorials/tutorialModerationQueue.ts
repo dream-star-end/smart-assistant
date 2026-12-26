@@ -1,14 +1,9 @@
+import { type TutorialModerationMode } from '../configRegistry/experienceSettings.js'
 import { query, type QueryRunner } from '../db/queries.js'
 
 // 投稿事务与审核 worker 共用的最小部分，单独成模块以免 communityTutorials ↔ tutorialModeration 循环引用。
 
-export type TutorialModerationMode = 'off' | 'shadow' | 'on'
-
-/** OC_TUTORIAL_AI_MODERATION=off|shadow|on，缺省 off（商业版默认关）。 */
-export function tutorialModerationMode(env: NodeJS.ProcessEnv = process.env): TutorialModerationMode {
-  const raw = env.OC_TUTORIAL_AI_MODERATION?.trim().toLowerCase()
-  return raw === 'on' || raw === 'shadow' ? raw : 'off'
-}
+export { tutorialModerationMode, type TutorialModerationMode } from '../configRegistry/experienceSettings.js'
 
 /**
  * 投稿 / 修改事务内调用：mode=off 不入队。

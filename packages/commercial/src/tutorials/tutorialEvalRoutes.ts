@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { writeAdminAuditBestEffort } from '../admin/audit.js'
-import { requireAdminVerifyDb } from '../admin/requireAdmin.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { HttpError, clientIpOf, readJsonBody, sendJson, userAgentOf } from '../http/util.js'
 import { leakReportPublic, scanJsonValue, scanText } from './snapshotSanitizer.js'
 import {
@@ -48,7 +48,7 @@ export async function handleAdminTutorialControlGet(
   res: ServerResponse,
   deps: TutorialRouteDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   const path = (req.url ?? '').split('?')[0] ?? ''
   res.setHeader('Cache-Control', 'private, no-store')
   if (path === '/api/admin/tutorials/case-specs') {
@@ -71,7 +71,7 @@ export async function handleAdminTutorialControlPost(
   res: ServerResponse,
   deps: TutorialRouteDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const path = (req.url ?? '').split('?')[0] ?? ''
   const body = ((await readJsonBody(req)) ?? {}) as Record<string, unknown>
   try {

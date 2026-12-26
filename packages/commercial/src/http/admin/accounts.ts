@@ -26,7 +26,7 @@ import { cursorSandPublicStatus } from "../../account-pool/cursorSandActor.js";
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { writeAdminAuditBestEffort } from "../../admin/audit.js";
 import {
   adminListAccounts,
@@ -187,7 +187,7 @@ export async function handleAdminListAccounts(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
   const status = sp.get("status") ?? undefined;
@@ -243,7 +243,7 @@ export async function handleAdminAccountsStats(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const out = await getAccountsPoolStats();
   sendJson(res, 200, out);
 }
@@ -254,7 +254,7 @@ export async function handleAdminGetAccount(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   // accounts 走 router 的 pathPrefix `/api/admin/accounts/`,所有 GET 都走这一个
   // 入口。子资源(/recent-users)在这里 dispatch — 不能为子路径单独注册 route
@@ -454,7 +454,7 @@ export async function handleAdminListRefreshEvents(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const accountIdRaw = url.searchParams.get("account_id");
   if (!accountIdRaw || !/^[1-9][0-9]{0,19}$/.test(accountIdRaw)) {
@@ -487,7 +487,7 @@ export async function handleAdminCreateAccount(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) ?? {};
   if (typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be JSON object");
@@ -605,7 +605,7 @@ export async function handleAdminPatchAccount(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailId(url, "/api/admin/accounts/");
   const body = (await readJsonBody(req)) ?? {};
@@ -724,7 +724,7 @@ export async function handleAdminDeleteAccount(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailId(url, "/api/admin/accounts/");
   // codex 账号若被 stopped/vanished 容器持有 FK,需要 ?force=1 让 admin 层先把
@@ -763,7 +763,7 @@ export async function handleAdminResetAccountCooldown(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   if (!deps.accountHealth) {
     throw new HttpError(503, "ACCOUNT_HEALTH_NOT_CONFIGURED", "accountHealth not injected");
   }
@@ -804,7 +804,7 @@ export async function handleAdminOAuthStart(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   // POST body 可选 { provider: "claude" | "codex" },默认 claude。
   // 走 try/catch 因为 readJsonBody 对空 body 返回 null,不要让它把 GET 客户端打挂。
   let provider: OAuthProvider = "claude";
@@ -841,7 +841,7 @@ export async function handleAdminOAuthExchange(
   // 写路径:返回可落库的 anthropic OAuth token,后续 adminCreateAccount 真正入库。
   // 虽然 exchange 本身不写 DB,但它是账号创建链路里必经的"换 token"动作,保持
   // 与写族一致的 requireAdminVerifyDb 鉴权防降权 admin 重用旧 JWT 建账号。
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) ?? {};
   if (typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be JSON object");
@@ -887,7 +887,7 @@ export async function handleAdminGrokDeviceStart(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) ?? {};
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be JSON object");
@@ -917,7 +917,7 @@ export async function handleAdminGrokDeviceStatus(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const status = getGrokDeviceAuthStatus(grokDeviceSessionId(req));
   if (!status) throw new HttpError(404, "NOT_FOUND", "Grok device session not found");
   sendJson(res, 200, status);
@@ -929,7 +929,7 @@ export async function handleAdminGrokDeviceCancel(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const removed = cancelGrokDeviceAuth(grokDeviceSessionId(req));
   if (!removed) throw new HttpError(404, "NOT_FOUND", "Grok device session not found");
   sendJson(res, 200, { ok: true });
@@ -956,7 +956,7 @@ export async function handleAdminCursorSessionStart(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) ?? {};
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be JSON object");
@@ -977,7 +977,7 @@ export async function handleAdminCursorSessionStatus(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const status = getCursorSessionAuthStatus(cursorSessionAuthId(req));
   if (!status) throw new HttpError(404, "NOT_FOUND", "Cursor session login not found");
   sendJson(res, 200, status);
@@ -989,7 +989,7 @@ export async function handleAdminCursorSessionCancel(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const removed = cancelCursorSessionAuth(cursorSessionAuthId(req));
   if (!removed) throw new HttpError(404, "NOT_FOUND", "Cursor session login not found");
   sendJson(res, 200, { ok: true });

@@ -1,3 +1,4 @@
+import { gatewayListenSettings } from './settings/containerRuntime.js'
 export type GatewayListenOpts = {
   port: number
   host: string
@@ -30,7 +31,7 @@ export function parseGatewayPortOverride(raw: string | undefined | null): number
 export function resolveGatewayListen(
   configBind: string,
   configPort: number,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = gatewayListenSettings(),
   platform: NodeJS.Platform = process.platform,
 ): GatewayListenOpts {
   const override = env.OPENCLAUDE_GATEWAY_BIND?.trim() || ''

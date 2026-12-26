@@ -1,5 +1,6 @@
 /** Taskboard 公共入口：保留原来的客户端、类型和展示辅助导出。 */
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from './api'
+import { fetchWithExecutionGuard } from './api/browserTransport'
 import type { RequestExecutionGuard } from './api/http'
 import { boardGet, boardSend, listTimeline, ticketActionPath } from './taskboardHttp'
 import type { AuthSession } from './types'
@@ -68,7 +69,7 @@ export const taskboardApi = {
   /** 项目文件夹里的一个文件（≤50MB），整体取回。 */
   fetchProjectWorkspaceFile: async (a: AuthSession, projectId: string, path: string): Promise<Blob> => {
     const res = await callWithRefresh(a, (t) =>
-      fetch(
+      fetchWithExecutionGuard(
         `/api/board/projects/${encodeURIComponent(projectId)}/workspace/file${qs({ path })}`,
         { credentials: 'include', headers: bearerHeaders(t) },
       ),

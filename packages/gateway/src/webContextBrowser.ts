@@ -1,3 +1,4 @@
+import { browserLockDir, webBrowserConcurrency, webBrowserSettings } from './settings/toolProcesses.js'
 import { randomBytes } from 'node:crypto'
 import {
   existsSync,
@@ -223,7 +224,7 @@ function findPlaywrightCachedChromium(cacheDir: string): string | null {
 }
 
 export function resolveWebContextBrowserExecutable(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = webBrowserSettings(),
 ): string | null {
   const explicit = env.OPENCLAUDE_WEB_CONTEXT_BROWSER?.trim()
   if (explicit) {
@@ -250,13 +251,6 @@ export function resolveWebContextBrowserExecutable(
     /* ignore missing playwright-core when probing */
   }
   return null
-}
-
-function resolveBrowserLockDir(): string {
-  const explicit = process.env.OPENCLAUDE_WEB_CONTEXT_LOCK_DIR?.trim()
-  if (explicit) return explicit
-  const uid = typeof process.getuid === 'function' ? String(process.getuid()) : 'user'
-  return join(tmpdir(), `oc-webctx-browser-locks-${uid}`)
 }
 
 function safeUnlink(filePath: string): void {
@@ -361,12 +355,12 @@ function tryAcquireSlotFile(lockDir: string, slotIndex: number, token: string): 
 
 async function withBrowserRenderSlot<T>(deadlineMs: number, fn: () => Promise<T>): Promise<T> {
   const maxConcurrent = parseBoundedInt(
-    process.env.OPENCLAUDE_WEB_CONTEXT_BROWSER_CONCURRENT,
+    webBrowserConcurrency(),
     1,
     1,
     2,
   )
-  const lockDir = resolveBrowserLockDir()
+  const lockDir = browserLockDir()
   mkdirSync(lockDir, { recursive: true, mode: 0o700 })
   const token = randomBytes(12).toString('hex')
 
@@ -839,7 +833,7 @@ export async function renderWebContextUrlWithBrowser(
 }
 
 export async function checkWebContextBrowserHealth(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = webBrowserSettings(),
 ): Promise<WebContextBrowserHealth> {
   const executable = resolveWebContextBrowserExecutable(env)
   let proxyOk = false

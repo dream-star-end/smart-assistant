@@ -8,6 +8,7 @@
  * private header and authenticates to master with OPENCLAUDE_V3_CONTAINER_TOKEN.
  */
 
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 
@@ -43,7 +44,7 @@ type FetchLike = (
 ) => Promise<Response>
 
 export function readV3CodexRelayConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = masterRequestSettings(),
 ): V3CodexRelayConfig | null {
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()

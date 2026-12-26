@@ -75,7 +75,10 @@
   "gateway-settings": {
    "layer": "L1",
    "match": [
-    "packages/gateway/src/gatewayRuntimeSettings.ts"
+    "packages/gateway/src/gatewayRuntimeSettings.ts",
+    "packages/gateway/src/settings/containerRuntime.ts",
+    "packages/gateway/src/settings/sessionPolicy.ts",
+    "packages/gateway/src/settings/toolProcesses.ts"
    ],
    "scope": [
     "master",
@@ -1037,7 +1040,10 @@
     "packages/commercial/src/system-assistant/internalHttp.ts",
     "packages/commercial/src/system-assistant/assemble.ts",
     "packages/commercial/src/tavily/webSearchProxy.ts",
-    "packages/commercial/src/mcp/http.ts"
+    "packages/commercial/src/mcp/http.ts",
+    "packages/commercial/src/research/libraryRoutes.ts",
+    "packages/commercial/src/tutorials/communityTutorialRoutes.ts",
+    "packages/commercial/src/tutorials/tutorialEvalRoutes.ts"
    ],
    "scope": [
     "master"
@@ -1059,7 +1065,10 @@
       "packages/commercial/src/sites/**",
       "packages/commercial/src/system-assistant/**",
       "packages/commercial/src/tavily/**",
-      "packages/commercial/src/mcp/**"
+      "packages/commercial/src/mcp/**",
+      "packages/commercial/src/research/libraryRoutes.ts",
+      "packages/commercial/src/tutorials/communityTutorialRoutes.ts",
+      "packages/commercial/src/tutorials/tutorialEvalRoutes.ts"
      ],
      "note": "Self-contained domain HTTP adapters; must not couple upward into http/router or sibling route groups"
     },
@@ -1801,12 +1810,13 @@
    "layer": "L1",
    "match": [
     "packages/mcp-memory/src/transport/daemonSocket.ts",
-    "packages/mcp-memory/src/transport/reminderHttp.ts"
+    "packages/mcp-memory/src/transport/reminderHttp.ts",
+    "packages/mcp-memory/src/transport/memoryHttp.ts"
    ],
    "scope": [
     "container"
    ],
-   "note": "Unix daemon socket lifecycle and local reminder request encoding. The lightweight stdio client remains independent.",
+   "note": "Unix daemon socket lifecycle, gateway JSON, semantic retrieval and local reminder transport. The lightweight stdio proxy remains independent.",
    "authorities": [
     "net"
    ]
@@ -1991,6 +2001,94 @@
     "master"
    ],
    "note": "Master chat pairing, registration, private reply routing and bot lifecycle. Channel SDK owns the iLink wire protocol."
+  },
+  "cli-launch-settings": {
+   "layer": "L1",
+   "match": [
+    "packages/cli/src/runtime/gatewaySettings.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "CLI bootstrap flags and effective web launch facts. Never propagate the container bearer or proxy URL to the web mount.",
+   "authorities": [
+    "env"
+   ]
+  },
+  "cli-launch-transport": {
+   "layer": "L1",
+   "match": [
+    "packages/cli/src/runtime/gatewayTransport.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Lazy Node HTTP proxy installation and the doctor TCP listener probe only.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "storage-process-settings": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/storageRuntimeSettings.ts",
+    "packages/storage/src/embeddingSettings.ts",
+    "packages/storage/src/retrievalSettings.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Typed storage, search and provider defaults; explicit inputs replace local defaults, no ambient environment object is exported.",
+   "authorities": [
+    "env"
+   ]
+  },
+  "storage-provider-http": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/retrievalHttp.ts",
+    "packages/storage/src/clawhubHttp.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Summary, reranking and package download IO. No identity or database access.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "storage-marketplace-http": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/marketplaceHttp.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Fixed marketplace sync endpoint with distinct full-sync and identity-only request protocols.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "storage-sync-binding": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/marketplaceSettings.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Reads endpoint and identity together, returns a bound operation rather than an environment or bearer.",
+   "authorities": [
+    "env"
+   ],
+   "allow": [
+    "storage-marketplace-http"
+   ]
   }
  }
 }

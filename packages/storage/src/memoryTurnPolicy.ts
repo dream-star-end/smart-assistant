@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { paths } from './paths.js'
+import { managedRuntimeFlag, storagePolicyHomes } from './storageRuntimeSettings.js'
 
 export const MEMORY_TURN_POLICY_TTL_MS = 120_000
 export const MEMORY_TURN_POLICY_REFRESH_MS = 60_000
@@ -97,7 +98,7 @@ export function inheritMemoryTurnPolicy(
 }
 
 export function resolveMemoryTurnPolicyRoot(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = storagePolicyHomes(),
   loadedHome: string = paths.home,
   markerExists: (path: string) => boolean = existsSync,
   durableFallback: string = MANAGED_AGENT_OPENCLAUDE_HOME,
@@ -190,7 +191,7 @@ export async function clearMemoryTurnPolicy(sessionKey: string): Promise<void> {
 
 export function isManagedAgentRuntime(
   markerExists: (path: string) => boolean = existsSync,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): boolean {
-  return env.OC_MANAGED_AGENT_RUNTIME === '1' || markerExists('/run/oc/claude-config')
+  return managedRuntimeFlag(env) || markerExists('/run/oc/claude-config')
 }

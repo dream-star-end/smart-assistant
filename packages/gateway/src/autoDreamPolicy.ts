@@ -1,3 +1,4 @@
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import { AUTO_DREAM_POLICY_PATH } from '@openclaude/protocol'
 import { request as undiciRequest } from 'undici'
 
@@ -35,7 +36,7 @@ export interface AutoDreamPolicyClientDeps {
 
 /** Fail-closed container client. Any config/network/schema error means off. */
 export class AutoDreamPolicyClient {
-  private readonly env: NodeJS.ProcessEnv
+  private readonly env?: NodeJS.ProcessEnv
   private readonly fetcher: typeof undiciRequest
   private readonly now: () => number
   private readonly timeoutMs: number
@@ -43,7 +44,7 @@ export class AutoDreamPolicyClient {
   private cached: { at: number; policy: AutoDreamPolicy } | null = null
 
   constructor(deps: AutoDreamPolicyClientDeps = {}) {
-    this.env = deps.env ?? process.env
+    this.env = deps.env
     this.fetcher = deps.fetcher ?? undiciRequest
     this.now = deps.now ?? Date.now
     this.timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS
@@ -66,8 +67,9 @@ export class AutoDreamPolicyClient {
   }
 
   private async fetch(): Promise<AutoDreamPolicy> {
-    const base = this.env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
-    const token = this.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
+    const endpoint = this.env ?? masterRequestSettings()
+    const base = endpoint.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
+    const token = endpoint.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
     if (!base || !token) return { enabled: false }
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)

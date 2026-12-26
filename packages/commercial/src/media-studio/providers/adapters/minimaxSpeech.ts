@@ -4,6 +4,7 @@
 // 2026-10-23 13:03: all three make real calls. The MiniMax plan / account must allow design and
 // clone; when it does not, the upstream refusal is reported as a clear, non-retryable code.
 
+import { voiceCustomOn } from '../../../configRegistry/studioSettings.js'
 import { HttpError } from '../../../http/util.js'
 import { miniMaxDebitedCredits } from '../../../minimax/mediaBilling.js'
 import {
@@ -67,14 +68,7 @@ const MODELS: ModelInfo[] = [
   },
 ]
 
-/**
- * User 2026-10-24 05:02: voice design / clone (MiniMax paid features) are reserved, not wired up —
- * off unless OC_STUDIO_VOICE_CUSTOM=on. Off, the provider lists only text-to-speech (system voices
- * are untouched) and design / clone requests are refused; the web shows the entries as 即将开放.
- */
-export function voiceCustomOn(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (env.OC_STUDIO_VOICE_CUSTOM ?? '').trim().toLowerCase() === 'on'
-}
+export { voiceCustomOn }
 
 const listedModels = (): ModelInfo[] =>
   voiceCustomOn() ? MODELS : MODELS.filter((m) => m.ops.every((op) => op === 'voice.tts'))

@@ -54,6 +54,12 @@
  *     contract-conflicting files may be quarantined but their bytes remain.
  */
 
+import {
+  commercialRuntimeSettings,
+  masterSinkSettings,
+  readFinalizeTimeoutMs,
+  tapeRuntimeBatching,
+} from './settings/containerRuntime.js'
 import { request as undiciRequest } from 'undici'
 import { createHash } from 'node:crypto'
 import {
@@ -111,23 +117,14 @@ const ATTEMPT_TIMEOUT_MS = 10_000
  * (gpt-6 recurring-incident audit case 3). Override via env for ops tuning. */
 const FINALIZE_TIMEOUT_MS = 300_000
 
-const currentEnv = (): NodeJS.ProcessEnv => process.env
-
 /** Whether running in commercial managed runtime (v3/v5 container or master). */
-export function isCommercialManagedRuntime(env: NodeJS.ProcessEnv = currentEnv()): boolean {
+export function isCommercialManagedRuntime(env: NodeJS.ProcessEnv = commercialRuntimeSettings()): boolean {
   if (env.OC_RUNTIME_CHANNEL !== undefined && env.OC_RUNTIME_CHANNEL.trim() !== '') return true
   return Boolean(env.OPENCLAUDE_V3_MASTER_BASE_URL && env.OPENCLAUDE_V3_CONTAINER_TOKEN)
 }
 
-function readFinalizeTimeoutMs(env: NodeJS.ProcessEnv = currentEnv()): number {
-  const raw = (env.OC_V5_SINK_FINALIZE_TIMEOUT_MS ?? '').trim()
-  if (raw === '') return FINALIZE_TIMEOUT_MS
-  const parsed = Number(raw)
-  return Number.isFinite(parsed) && parsed > 0 ? parsed : FINALIZE_TIMEOUT_MS
-}
-
 /** Read env-driven config. Returns null when either env is missing. */
-export function readV3MasterSinkConfig(env: NodeJS.ProcessEnv = currentEnv()): V3MasterSinkConfig | null {
+export function readV3MasterSinkConfig(env: NodeJS.ProcessEnv = masterSinkSettings()): V3MasterSinkConfig | null {
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
   if (!baseUrl || !bearer) return null
@@ -236,7 +233,7 @@ export function buildLosslessTurnTapeRequests(
     structuredBlocks: anchorPayload.structuredBlocks,
     runtimeEvents: anchorPayload.runtimeEvents,
     runtimeBatching: ['1', 'true', 'on'].includes(
-      (currentEnv().LOSSLESS_TURN_TAPE_RUNTIME_BATCHING ?? '').trim().toLowerCase(),
+      (tapeRuntimeBatching() ?? '').trim().toLowerCase(),
     ),
   })
   const visibleText = clipVisibleSettlementText(payload.text)
@@ -325,7 +322,7 @@ async function postLosslessTurnTapeEnvelope(
   // fsynced queue retries instead of hanging forever on a half-dead master.
   const controller = new AbortController()
   const timeoutMs = isFinalize
-    ? readFinalizeTimeoutMs()
+    ? readFinalizeTimeoutMs(FINALIZE_TIMEOUT_MS)
     : deps.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   let res: Awaited<ReturnType<typeof undiciRequest>>

@@ -4,6 +4,14 @@
  * Moved verbatim out of subprocessRunner.ts — FINDINGS §8 (cc2), OCV5-478. subprocessRunner.ts
  * imports these back and re-exports its former exports, so its import surface is unchanged.
  */
+import { authorityRequirement } from './settings/sessionPolicy.js'
+import {
+  ccbEgressSettings,
+  ccbHarnessSettings,
+  claudeCodeLaunchSettings,
+  windowsGitBashSettings,
+  windowsGitInstallations,
+} from './settings/toolProcesses.js'
 import { spawn } from 'node:child_process'
 import { ccbProcessSettings, isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
 import {
@@ -394,7 +402,7 @@ export function buildCcbSpawnProcessEnv(
  * Purely injectable (`probeFile`) so tests on Linux can exercise Win32 discovery.
  */
 export function resolveWindowsGitBashPath(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = windowsGitBashSettings(),
   opts?: { readonly probeFile?: (p: string) => boolean },
 ): string | null {
   const probe = opts?.probeFile ?? existsSync
@@ -411,25 +419,9 @@ export function resolveWindowsGitBashPath(
     seen.add(key)
     candidates.push(trimmed)
   }
-  const pf = env.ProgramFiles?.trim()
-  if (pf) {
-    add(join(pf, 'Git', 'bin', 'bash.exe'))
-    add(join(pf, 'Git', 'usr', 'bin', 'bash.exe'))
-  }
-  const pf86 = env['ProgramFiles(x86)']?.trim()
-  if (pf86) {
-    add(join(pf86, 'Git', 'bin', 'bash.exe'))
-    add(join(pf86, 'Git', 'usr', 'bin', 'bash.exe'))
-  }
-  const localAppData = env.LOCALAPPDATA?.trim()
-  if (localAppData) {
-    add(join(localAppData, 'Programs', 'Git', 'bin', 'bash.exe'))
-    add(join(localAppData, 'Programs', 'Git', 'usr', 'bin', 'bash.exe'))
-  }
-  const userProfile = env.USERPROFILE?.trim()
-  if (userProfile) {
-    add(join(userProfile, 'scoop', 'apps', 'git', 'current', 'bin', 'bash.exe'))
-    add(join(userProfile, 'scoop', 'apps', 'git', 'current', 'usr', 'bin', 'bash.exe'))
+  for (const dir of windowsGitInstallations(env)) {
+    add(join(dir, 'bin', 'bash.exe'))
+    add(join(dir, 'usr', 'bin', 'bash.exe'))
   }
   add('C:\\Program Files\\Git\\bin\\bash.exe')
   add('C:\\Program Files\\Git\\usr\\bin\\bash.exe')
@@ -628,7 +620,7 @@ export function _withTraceIdHeader(customHeaders: string, traceId: string | unde
  */
 export function _ccbUpstreamIsEgress(
   spawnEnv: NodeJS.ProcessEnv | Record<string, string | undefined>,
-  gatewayEnv: NodeJS.ProcessEnv = process.env,
+  gatewayEnv: NodeJS.ProcessEnv = ccbEgressSettings(),
 ): boolean {
   const norm = (v: string | undefined) => (v ?? '').trim().replace(/\/+$/, '')
   const egress = norm(gatewayEnv.ANTHROPIC_BASE_URL)
@@ -680,7 +672,7 @@ export function renewTurnHeaderBundle(
 export async function resolveTurnRuntime(
   authority: TurnModelAuthority | undefined,
   model: string | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = authorityRequirement(),
   expectedEngine: 'ccb' | 'cursor' = 'ccb',
 ): Promise<{ headers?: TurnUpstreamHeaders; descriptor?: CcbExecutionDescriptor }> {
   if (authority) {
@@ -1101,7 +1093,7 @@ export function isOfficialClaudeCursorSandLoopbackEnv(
 
 /** Master/container flag: engine=ccb models spawn stock Claude Code instead of
  * claude-code-best. Cursor Sand keeps its own `OC_CURSOR_SAND_OFFICIAL_CC`. */
-export function ccbOfficialCcEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function ccbOfficialCcEnabled(env: NodeJS.ProcessEnv = ccbHarnessSettings()): boolean {
   return env.OC_CCB_OFFICIAL_CC === '1'
 }
 
@@ -1118,7 +1110,7 @@ export function usesStaticFirstPromptLayout(
 
 export function resolveCcbHarness(
   optsHarness: 'ccb' | 'official-cc' | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = ccbHarnessSettings(),
 ): 'ccb' | 'official-cc' {
   if (optsHarness === 'ccb' || optsHarness === 'official-cc') return optsHarness
   return ccbOfficialCcEnabled(env) ? 'official-cc' : 'ccb'
@@ -1323,7 +1315,7 @@ function isExistingRegularFile(filePath: string): boolean {
 
 export function resolveClaudeCodeLaunch(
   config: OpenClaudeConfig,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = claudeCodeLaunchSettings(),
 ): ClaudeCodeLaunch {
   const pathRaw = env.OPENCLAUDE_CLAUDE_CODE_PATH?.trim() || config.auth.claudeCodePath
   const resolvedPath = resolve(pathRaw)

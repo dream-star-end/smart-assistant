@@ -1,3 +1,4 @@
+import { actionPolicySettings, usesLiveSettings } from './settings/sessionPolicy.js'
 import { statSync } from 'node:fs'
 import type { ActionPolicyRequest, ActionPolicyEvaluation } from '@openclaude/protocol'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
@@ -25,8 +26,8 @@ export {
   evaluateActionPolicy,
 } from './execEnv/actionPolicyEngine.js'
 
-export function isActionPolicyEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env === process.env) {
+export function isActionPolicyEnabled(env?: NodeJS.ProcessEnv): boolean {
+  if (usesLiveSettings(env)) {
     const hot = runtimeConfigClient.getRuntimeValue(ACTION_POLICY_ENABLED_ENV)
     if (typeof hot === 'boolean') return hot
     if (typeof hot === 'string' && hot.trim() !== '') {
@@ -34,7 +35,7 @@ export function isActionPolicyEnabled(env: NodeJS.ProcessEnv = process.env): boo
       return !(normalized === 'off' || normalized === '0' || normalized === 'false')
     }
   }
-  const raw = (env[ACTION_POLICY_ENABLED_ENV] ?? 'on').trim().toLowerCase()
+  const raw = ((env ?? actionPolicySettings())[ACTION_POLICY_ENABLED_ENV] ?? 'on').trim().toLowerCase()
   return !(raw === 'off' || raw === '0' || raw === 'false')
 }
 

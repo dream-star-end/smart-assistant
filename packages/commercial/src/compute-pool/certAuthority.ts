@@ -21,6 +21,7 @@
  *   - key rotation(CA key 10y 不动;泄露走灾难流程重建)
  */
 
+import { caDir, leafDays, masterCertIpSanCandidates } from "../configRegistry/certificateSettings.js";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -28,20 +29,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { isIP } from "node:net";
 
-// ─── 配置 ───────────────────────────────────────────────────────────────
-
-/** CA 文件目录。生产 = /etc/openclaude;测试可以 env 覆盖到 tmp。 */
-export function caDir(): string {
-  return process.env.OPENCLAUDE_CA_DIR ?? "/etc/openclaude";
-}
-
-/** Leaf cert 有效期(天)。renew 在剩余 < 30d 时触发。 */
-export function leafDays(): number {
-  const raw = process.env.OPENCLAUDE_LEAF_DAYS ?? "90";
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isFinite(n) || n < 7 || n > 365) return 90;
-  return n;
-}
+export { caDir, leafDays };
 
 const CA_KEY_FILE = "ca.key";
 const CA_CRT_FILE = "ca.crt";
@@ -286,10 +274,9 @@ export async function ensureMasterLeaf(): Promise<MasterLeafMaterial> {
     // 未设 / 全部非法 → ipSans 为空 → 退化到纯 URI SAN(历史行为)。
     // 注:renew 触发仅看 notAfter < 30d,env 变更不自动触发重签;运维需手动删
     // master.{key,crt} + 重启 commercial 才能吸收新 IP SAN(一次性动作)。
-    const ipRaw = process.env.OPENCLAUDE_MASTER_CERT_IP_SANS ?? "";
     const seen = new Set<string>();
     const ipSans: string[] = [];
-    for (const part of ipRaw.split(",")) {
+    for (const part of masterCertIpSanCandidates()) {
       const s = part.trim();
       if (!s) continue;
       if (isIP(s) === 0) {

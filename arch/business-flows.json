@@ -335,7 +335,9 @@
         "packages/client-core/src/chat/reducers/permission*",
         "packages/commercial/src/configRegistry/systemActionSettings.ts",
         "packages/commercial/src/db/revocationEpochStore.ts",
-        "packages/commercial/src/configRegistry/workerRuntime.ts"
+        "packages/commercial/src/configRegistry/workerRuntime.ts",
+        "packages/commercial/src/middleware/requestAdmission.ts",
+        "packages/commercial/src/auth/activeFileUser.ts"
       ],
       "reads": [],
       "writes": [
@@ -349,7 +351,8 @@
         "packages/commercial/src/__tests__/systemActionPgReceipts.integ.test.ts",
         "packages/commercial/src/__tests__/revocationEpochBoundary.test.ts",
         "packages/commercial/src/__tests__/p0Pr2aProposalKeyring.test.ts",
-        "packages/commercial/src/__tests__/systemActionsCommercialBootstrap.test.ts"
+        "packages/commercial/src/__tests__/systemActionsCommercialBootstrap.test.ts",
+        "packages/commercial/src/__tests__/routeAdmissionBindings.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -375,7 +378,8 @@
         "packages/gateway/src/contracts/delegateTarget.ts",
         "packages/gateway/src/contracts/delegateDepth.ts",
         "packages/gateway/src/contracts/engineMcpBudget.ts",
-        "packages/gateway/src/engine/nativeReceiptPolicy.ts"
+        "packages/gateway/src/engine/nativeReceiptPolicy.ts",
+        "packages/gateway/src/settings/sessionPolicy.ts"
       ],
       "reads": [
         "turn.final"
@@ -418,7 +422,9 @@
         "packages/gateway/src/contracts/cronPresentation.ts",
         "packages/gateway/src/contracts/cronSchedule.ts",
         "packages/gateway/src/storageSeam/cronHistory.ts",
-        "packages/gateway/src/gatewayRuntimeSettings.ts"
+        "packages/gateway/src/gatewayRuntimeSettings.ts",
+        "packages/mcp-memory/src/reminderResume.ts",
+        "packages/mcp-memory/src/taskboardMcp.ts"
       ],
       "reads": [
         "delegate.notify"
@@ -461,7 +467,12 @@
         "packages/gateway/src/engine/memoryMcpLaunch.ts",
         "packages/mcp-memory/src/memoryRuntimeSettings.ts",
         "packages/commercial/src/openai/platformSkillEmbedding.ts",
-        "packages/storage/src/paths.ts"
+        "packages/storage/src/paths.ts",
+        "packages/mcp-memory/src/transport/memoryHttp.ts",
+        "packages/storage/src/storageRuntimeSettings.ts",
+        "packages/storage/src/embeddingSettings.ts",
+        "packages/storage/src/retrievalSettings.ts",
+        "packages/storage/src/retrievalHttp.ts"
       ],
       "reads": [],
       "writes": [
@@ -476,7 +487,9 @@
         "packages/gateway/src/__tests__/astraTurnRecall.test.ts",
         "packages/gateway/src/__tests__/mcpMemoryEntry.test.ts",
         "packages/mcp-memory/src/__tests__/markdownHybridIndex.test.ts",
-        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts"
+        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts",
+        "packages/mcp-memory/src/__tests__/processProjection.test.ts",
+        "packages/mcp-memory/src/__tests__/coreMemoryLocalSemantic.test.ts"
       ],
       "targets": [
         "project-context"
@@ -494,7 +507,10 @@
       "paths": [
         "packages/commercial/src/db/sessions/pgProjectAssetsStore.ts",
         "packages/commercial/src/http/internalProjectAssets*",
-        "packages/storage/src/sessionUpload*"
+        "packages/storage/src/sessionUpload*",
+        "packages/web-react/src/lib/api/uploadTransport.ts",
+        "packages/web-react/src/lib/api/uploadChunkClient.ts",
+        "packages/web-react/src/lib/api/uploadClient.ts"
       ],
       "reads": [
         "studio.result"
@@ -508,7 +524,8 @@
       "counterexample": "同名新旧版本、历史项目、列表缓存滞后",
       "tests": [
         "packages/commercial/src/__tests__/pgProjectAssetsStore.test.ts",
-        "packages/commercial/src/__tests__/projectAssetsBackendParity.test.ts"
+        "packages/commercial/src/__tests__/projectAssetsBackendParity.test.ts",
+        "packages/web-react/src/lib/api/uploadProgress.test.ts"
       ],
       "targets": [
         "project-readback"
@@ -539,7 +556,9 @@
         "packages/gateway/src/session/turnGeneration.ts",
         "packages/gateway/src/session/sealedTurnSlot.ts",
         "packages/cli/scripts/build-turn-generation.mjs",
-        "packages/cli/scripts/build-container-gateway.mjs"
+        "packages/cli/scripts/build-container-gateway.mjs",
+        "packages/cli/src/runtime/gatewaySettings.ts",
+        "packages/cli/src/runtime/gatewayTransport.ts"
       ],
       "reads": [],
       "writes": [
@@ -555,7 +574,8 @@
         "packages/commercial/src/__tests__/cutoverReadiness.test.ts",
         "packages/gateway/src/__tests__/turnGeneration.test.ts",
         "scripts/__tests__/turnGenerationLoader.test.mjs",
-        "scripts/v5-selfhost-turn-rollout-smoke.sh"
+        "scripts/v5-selfhost-turn-rollout-smoke.sh",
+        "packages/cli/src/__tests__/gatewayLaunchSettings.test.ts"
       ],
       "targets": [
         "master",
@@ -783,7 +803,9 @@
         "packages/gateway/src/transport/connectorEndpoint.ts",
         "packages/mcp-memory/src/stdioProxy.ts",
         "packages/mcp-memory/src/daemonProtocol.ts",
-        "packages/mcp-memory/src/sessionContext.ts"
+        "packages/mcp-memory/src/sessionContext.ts",
+        "packages/gateway/src/settings/toolProcesses.ts",
+        "packages/gateway/src/settings/containerRuntime.ts"
       ],
       "reads": [
         "action.receipt"
@@ -820,7 +842,9 @@
       ],
       "paths": [
         "packages/web-react/src/hooks/useAuth*",
-        "packages/web-react/src/lib/auth*"
+        "packages/web-react/src/lib/auth*",
+        "packages/storage/src/marketplaceSettings.ts",
+        "packages/storage/src/marketplaceHttp.ts"
       ],
       "reads": [],
       "writes": [
@@ -855,7 +879,17 @@
         "packages/gateway/src/contracts/httpErrorEnvelope.ts",
         "packages/gateway/src/contracts/requestIo.ts",
         "packages/storage/package.json",
-        "packages/storage/src/paths.ts"
+        "packages/storage/src/paths.ts",
+        "packages/channels/feishu/src/index.ts",
+        "packages/channels/telegram/src/index.ts",
+        "packages/commercial/src/account-pool/remotePool/index.ts",
+        "packages/commercial/src/channelMigration/index.ts",
+        "packages/commercial/src/pendingDecisions/index.ts",
+        "packages/gateway/src/index.ts",
+        "packages/gateway/src/remotePool/index.ts",
+        "packages/gateway/src/taskboard/db/index.ts",
+        "packages/protocol/src/index.ts",
+        "packages/protocol/src/remotePool/index.ts"
       ],
       "reads": [],
       "writes": [

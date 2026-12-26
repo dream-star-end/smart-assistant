@@ -1,3 +1,4 @@
+import { readV3CcbBaselineDir } from '../configRegistry/v3SupervisorEnv.js'
 import { isPluginAvailable } from './catalogPolicy.js'
 /**
  * 本机插件目录（OCV5-383）：随平台基线下发、在用户容器里运行的插件（如同花顺行情 ths）。
@@ -19,8 +20,8 @@ export type LocalPlugin = PluginManifest & { enabled: boolean; defaultEnabled: b
 type CacheEntry = { mtimeMs: number; size: number; manifest: PluginManifest | null }
 const cache = new Map<string, CacheEntry>()
 
-export function localBaselineDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.OC_V3_CCB_BASELINE_DIR?.trim() || DEFAULT_V3_CCB_BASELINE_DIR
+export function localBaselineDir(env?: NodeJS.ProcessEnv): string {
+  return readV3CcbBaselineDir(DEFAULT_V3_CCB_BASELINE_DIR, env)
 }
 
 function readManifest(path: string): PluginManifest | null {

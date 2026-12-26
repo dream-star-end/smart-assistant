@@ -4,6 +4,7 @@
  * background-handoff deadline. Healthy elapsed wall time is never a failure:
  * a bounded segment returns the same pending jobIds for the next call.
  */
+import { delegateDeadlineSettings } from './memoryRuntimeSettings.js'
 import {
   delegateLeaderResultBudget,
   formatDelegateHttpResult,
@@ -40,7 +41,7 @@ function normalizeMs(
 }
 
 /** Per-round long-poll. Default 30s; env `OPENCLAUDE_DELEGATE_WAIT_POLL_MS` clamped to 250ms..55s. */
-export function resolveDelegateWaitPollMs(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveDelegateWaitPollMs(env: NodeJS.ProcessEnv = delegateDeadlineSettings()): number {
   return normalizeMs(
     env.OPENCLAUDE_DELEGATE_WAIT_POLL_MS,
     DEFAULT_DELEGATE_WAIT_POLL_MS,
@@ -51,7 +52,7 @@ export function resolveDelegateWaitPollMs(env: NodeJS.ProcessEnv = process.env):
 
 /** One foreground Bash segment. Default 50m (Cursor), capped inside Antigravity oc_bash timeout windows (OCV5-772). */
 export function resolveDelegateCliForegroundBudgetMs(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = delegateDeadlineSettings(),
 ): number {
   const baseMs = normalizeMs(
     env.OPENCLAUDE_DELEGATE_CLI_FOREGROUND_BUDGET_MS,

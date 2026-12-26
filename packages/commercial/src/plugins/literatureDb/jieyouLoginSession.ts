@@ -1,3 +1,4 @@
+import { literatureCaptchaDirectory } from '../../configRegistry/pluginSettings.js'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { LiteratureArtifactStore, type LiteratureArtifactStoreOptions } from './artifactStore.js'
@@ -223,14 +224,11 @@ export async function reloginJieyouAutomatically(input: {
 export const DEFAULT_LITERATURE_CAPTCHA_BUNDLE_ROOT = '/opt/openclaude/literature-captcha-bundle'
 
 export function resolveLiteratureCaptchaBundleRoot(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   hasFile: (filePath: string) => boolean = existsSync,
 ): string | undefined {
-  const raw = env.OPENCLAUDE_LITERATURE_CAPTCHA_BUNDLE_ROOT
-  if (raw !== undefined) {
-    const trimmed = raw.trim()
-    return trimmed && path.isAbsolute(trimmed) ? trimmed : undefined
-  }
+  const configured = literatureCaptchaDirectory(env)
+  if (configured !== null) return configured || undefined
   const python = path.join(DEFAULT_LITERATURE_CAPTCHA_BUNDLE_ROOT, 'venv/bin/python')
   const runner = path.join(DEFAULT_LITERATURE_CAPTCHA_BUNDLE_ROOT, 'runner.py')
   return hasFile(python) && hasFile(runner) ? DEFAULT_LITERATURE_CAPTCHA_BUNDLE_ROOT : undefined

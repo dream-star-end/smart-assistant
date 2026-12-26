@@ -19,16 +19,28 @@
  */
 
 import { sendEmbeddingRequest } from './embeddingHttp.js'
-import { GEMINI_EMBEDDING_2_MODEL } from '@openclaude/protocol'
+import {
+  type EmbeddingProviderConfig,
+  GEMINI_EMBEDDING_2_DIMENSIONS,
+  GEMINI_EMBEDDING_2_MODEL,
+  GEMINI_EMBEDDING_BASE_URL,
+  GEMINI_EMBEDDING_BATCH_SIZE,
+  configFromEnv,
+  defaultEmbeddingBatchSize,
+} from './embeddingSettings.js'
 
-export const OPENAI_EMBEDDING_BASE_URL = 'https://api.openai.com/v1'
-export const OPENAI_LARGE_EMBEDDING_MODEL = 'text-embedding-3-large'
-export const OPENAI_LARGE_EMBEDDING_DIMENSIONS = 1024
-
-export const GEMINI_EMBEDDING_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
-export { GEMINI_EMBEDDING_2_MODEL }
-export const GEMINI_EMBEDDING_2_DIMENSIONS = 1536
-export const GEMINI_EMBEDDING_BATCH_SIZE = 100
+export {
+  type EmbeddingProviderConfig,
+  GEMINI_EMBEDDING_2_DIMENSIONS,
+  GEMINI_EMBEDDING_2_MODEL,
+  GEMINI_EMBEDDING_BASE_URL,
+  GEMINI_EMBEDDING_BATCH_SIZE,
+  OPENAI_EMBEDDING_BASE_URL,
+  OPENAI_LARGE_EMBEDDING_DIMENSIONS,
+  OPENAI_LARGE_EMBEDDING_MODEL,
+  configFromEnv,
+  defaultEmbeddingBatchSize,
+} from './embeddingSettings.js'
 
 // ── Interface ────────────────────────────────────
 
@@ -77,56 +89,12 @@ export function isMultimodalEmbeddingProvider(
   return typeof (provider as Partial<MultimodalEmbeddingProvider>).embedMultimodal === 'function'
 }
 
-export interface EmbeddingProviderConfig {
-  provider?: string
-  model?: string
-  dimensions?: number
-  apiKey?: string
-  baseUrl?: string
-  /** Max texts per API call (default: 100 for OpenAI) */
-  batchSize?: number
-  /** Request timeout in ms (default: 30_000) */
-  timeoutMs?: number
-  /**
-   * Optional undici Dispatcher for the fetch call. Lets callers force direct
-   * egress (bypassing a process-global EnvHttpProxyAgent) for region-specific
-   * endpoints — e.g. China-region DashScope must NOT go through an overseas
-   * proxy. Typed loosely to avoid a hard undici dependency in this layer.
-   */
-  dispatcher?: unknown
-}
-
 // ── Config validation ────────────────────────────
-
-function parsePositiveInt(value: string | undefined, fallback: number): number {
-  if (value === undefined) return fallback
-  // Strict: reject partial parses like "1536abc" or "1e2"
-  if (!/^\d+$/.test(value.trim())) {
-    throw new Error(`Invalid positive integer: "${value}"`)
-  }
-  const n = Number(value.trim())
-  if (!Number.isFinite(n) || n <= 0 || !Number.isInteger(n)) {
-    throw new Error(`Invalid positive integer: "${value}"`)
-  }
-  return n
-}
 
 function assertPositiveInt(name: string, value: number): void {
   if (!Number.isFinite(value) || value <= 0 || !Number.isInteger(value)) {
     throw new Error(`${name} must be a finite positive integer, got ${value}`)
   }
-}
-
-/**
- * DashScope compatible-mode `/embeddings` rejects batches larger than 10
- * (text-embedding-v3/v4). Google Gemini `:batchEmbedContents` supports up to
- * 100 requests per call, matching the OpenAI default.
- */
-export function defaultEmbeddingBatchSize(baseUrl: string | undefined): number {
-  const url = (baseUrl ?? '').toLowerCase()
-  if (url.includes('dashscope.aliyuncs.com') || url.includes('dashscope.aliyun.com')) return 10
-  if (url.includes('generativelanguage.googleapis.com')) return GEMINI_EMBEDDING_BATCH_SIZE
-  return 100
 }
 
 /** Host of an embedding base URL. Used to keep persistent indexes model-specific. */
@@ -464,25 +432,9 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
 
 let _provider: EmbeddingProvider | null = null
 
-type EmbeddingBackend = {
-  create: (cfg: EmbeddingProviderConfig) => EmbeddingProvider
-  baseUrl: string
-  model: string
-  dimensions: number
-  apiKey: (env: NodeJS.ProcessEnv) => string | undefined
-}
-const openAiBackend: EmbeddingBackend = {
-  create: (cfg) => new OpenAIEmbeddingProvider(cfg),
-  baseUrl: OPENAI_EMBEDDING_BASE_URL, model: 'text-embedding-3-small', dimensions: 1536,
-  apiKey: (env) => env.OPENAI_API_KEY,
-}
-const embeddingBackends = new Map<string, EmbeddingBackend>([
-  ['openai', openAiBackend],
-  ['gemini', {
-    create: (cfg) => new GeminiEmbeddingProvider(cfg),
-    baseUrl: GEMINI_EMBEDDING_BASE_URL, model: GEMINI_EMBEDDING_2_MODEL,
-    dimensions: GEMINI_EMBEDDING_2_DIMENSIONS, apiKey: (env) => env.GEMINI_API_KEY,
-  }],
+const embeddingBackends = new Map<string, (cfg: EmbeddingProviderConfig) => EmbeddingProvider>([
+  ['openai', (cfg) => new OpenAIEmbeddingProvider(cfg)],
+  ['gemini', (cfg) => new GeminiEmbeddingProvider(cfg)],
 ])
 
 /**
@@ -492,28 +444,7 @@ export function createEmbeddingProvider(cfg: EmbeddingProviderConfig): Embedding
   const providerType = cfg.provider ?? 'openai'
   const backend = embeddingBackends.get(providerType)
   if (!backend) throw new Error(`Unknown embedding provider: ${providerType}`)
-  return backend.create(cfg)
-}
-
-/**
- * Build config from environment variables.
- * Throws on invalid numeric values.
- */
-export function configFromEnv(env: NodeJS.ProcessEnv = process.env): EmbeddingProviderConfig {
-  const provider = env.EMBEDDING_PROVIDER ?? 'openai'
-  // Preserve legacy defaults for an unknown name, but never construct or
-  // advertise such a provider: the original name remains in the config.
-  const backend = embeddingBackends.get(provider) ?? openAiBackend
-  const baseUrl = env.EMBEDDING_BASE_URL ?? backend.baseUrl
-  return {
-    provider,
-    model: env.EMBEDDING_MODEL ?? backend.model,
-    dimensions: parsePositiveInt(env.EMBEDDING_DIMENSIONS, backend.dimensions),
-    apiKey: env.EMBEDDING_API_KEY ?? backend.apiKey(env) ?? '',
-    baseUrl,
-    batchSize: parsePositiveInt(env.EMBEDDING_BATCH_SIZE, defaultEmbeddingBatchSize(baseUrl)),
-    timeoutMs: parsePositiveInt(env.EMBEDDING_TIMEOUT_MS, 30_000),
-  }
+  return backend(cfg)
 }
 
 /**

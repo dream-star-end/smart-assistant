@@ -1,3 +1,4 @@
+import { delegateTimeoutSettings } from './settings/sessionPolicy.js'
 export type DelegateTimeoutConfig = {
   idleTimeoutMs: number
   checkIntervalMs: number
@@ -38,7 +39,7 @@ function normalizeMs(
 }
 
 export function resolveDelegateTimeoutConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = delegateTimeoutSettings(),
   idleTimeoutOverrideMs?: number,
 ): DelegateTimeoutConfig {
   const idleTimeoutMs = normalizeMs(

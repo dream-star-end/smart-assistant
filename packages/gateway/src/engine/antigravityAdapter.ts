@@ -1,3 +1,4 @@
+import { antigravityCliBin } from '../settings/toolProcesses.js'
 import { denyNativeAtDepth } from './nativeAdmission.js'
 import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.js'
 import { engineSwarmReads } from '../remoteSwarmRuntime.js'
@@ -360,9 +361,8 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   }
 
   private cliBin(): string {
-    const override = process.env.OC_ANTIGRAVITY_CLI_BIN?.trim()
-    if (override) return override
-    return existsSync('/usr/local/bin/antigravity') ? '/usr/local/bin/antigravity' : 'antigravity'
+    return antigravityCliBin() ??
+      (existsSync('/usr/local/bin/antigravity') ? '/usr/local/bin/antigravity' : 'antigravity')
   }
 
   private retireIfAborted(ctx: TurnContext): boolean {

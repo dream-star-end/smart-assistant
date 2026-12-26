@@ -16,6 +16,7 @@
  * flush,不 await、不 throw);实际 INSERT 在 unref 定时器里批量执行,写失败静默丢批只 warn。
  */
 
+import { successSampleRate } from "../../configRegistry/providerMonitoring.js";
 import { findRouteProviderForModel } from "@openclaude/protocol";
 import { query as _query, type QueryRunner } from "../../db/queries.js";
 import { rootLogger, type Logger } from "../../logging/logger.js";
@@ -50,12 +51,6 @@ let queryImpl: (sql: string, params: unknown[]) => Promise<unknown> = (sql, para
   _query(sql, params, getPool() as unknown as QueryRunner);
 let randomImpl: () => number = Math.random;
 let log: Logger = rootLogger.child({ subsys: "providerHealthSink" });
-
-function successSampleRate(): number {
-  const raw = Number(process.env.OC_PROVIDER_HEALTH_SUCCESS_SAMPLE_RATE);
-  if (!Number.isFinite(raw) || raw < 0 || raw > 1) return 0.1;
-  return raw;
-}
 
 /**
  * 记录一条 provider 健康样本(同步 fire-and-forget,永不 throw)。

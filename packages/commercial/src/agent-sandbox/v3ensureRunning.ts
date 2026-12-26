@@ -9,6 +9,7 @@
  *   抛 ContainerUnreadyError(retryAfterSec, reason) → bridge close 4503;其它错 → 1011。
  */
 
+import { shouldForceStaleImageRecycle } from "../configRegistry/computeSettings.js";
 import { RUNTIME_RECYCLE_DRAIN_PATH } from "@openclaude/protocol";
 import {
   acquireContainerStopInFlight,
@@ -900,7 +901,7 @@ export function makeV3EnsureRunning(
     let handoffDeps: V3SupervisorDeps | undefined;
     if (runtimeStale.stale && applyV5StalePolicy) {
       const force = options.forceStaleImageRecycle
-        ?? process.env.OC_V5_FORCE_STALE_IMAGE_RECYCLE === "1";
+        ?? shouldForceStaleImageRecycle();
       if (syntheticEvalStale && status) {
         const drainResult = await drainRuntime(deps, status);
         if (drainResult !== "accepted") {

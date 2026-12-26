@@ -1,4 +1,5 @@
 import { SESSION_COMPACT_IN_PROGRESS } from "@openclaude/protocol/idleRecoveryError";
+import { fetchWithExecutionGuard } from "./api/browserTransport";
 import { detectClientDeviceClass, type ClientDeviceClass } from "./deviceClass";
 
 export type ClientFrictionPresentation =
@@ -332,7 +333,7 @@ function wireSignal(signal: ClientFrictionSignal, eventId: string): Record<strin
 function report(body: unknown, token?: string | null): void {
   const headers: Record<string, string> = { "content-type": "application/json" };
   if (token) headers.Authorization = `Bearer ${token}`;
-  void fetch("/api/client-errors", {
+  void fetchWithExecutionGuard("/api/client-errors", {
     method: "POST",
     credentials: "include",
     headers,

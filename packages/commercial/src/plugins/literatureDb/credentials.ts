@@ -57,7 +57,7 @@ export function parseLiteratureCredentials(value: unknown): LiteratureCredential
 export function sealLiteratureCredentials(
   value: unknown,
   scope: LiteratureSecretScope,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): SealedLiteratureCredentials {
   const payload = parseLiteratureCredentials(value)
   const seed = randomUUID()
@@ -74,7 +74,7 @@ export function sealLiteratureCredentials(
 export function openLiteratureCredentials(
   sealed: SealedLiteratureCredentials,
   scope: LiteratureSecretScope,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): LiteratureCredentials {
   let key: Buffer | undefined
   let plaintext: Buffer | undefined

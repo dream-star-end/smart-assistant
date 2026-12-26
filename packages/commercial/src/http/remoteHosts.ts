@@ -19,7 +19,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, readJsonBody, sendJson } from "./util.js";
-import { requireAuth } from "./auth.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "./handlers.js";
 import {
   createHostForUser,
@@ -91,7 +91,7 @@ export async function handleListRemoteHosts(
   deps: CommercialHttpDepsWithRemoteHosts,
 ): Promise<void> {
   assertEnabled(deps);
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const hosts = await listHostsForUser(user.id);
   sendJson(res, 200, { hosts });
 }
@@ -103,7 +103,7 @@ export async function handleCreateRemoteHost(
   deps: CommercialHttpDepsWithRemoteHosts,
 ): Promise<void> {
   assertEnabled(deps);
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const body = await readJsonBody(req);
   try {
     const host = await createHostForUser(user.id, body);
@@ -124,7 +124,7 @@ export async function handleGetRemoteHost(
   deps: CommercialHttpDepsWithRemoteHosts,
 ): Promise<void> {
   assertEnabled(deps);
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const hostId = extractHostId(url.pathname, "/api/remote-hosts/");
   try {
@@ -142,7 +142,7 @@ export async function handlePatchRemoteHost(
   deps: CommercialHttpDepsWithRemoteHosts,
 ): Promise<void> {
   assertEnabled(deps);
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const hostId = extractHostId(url.pathname, "/api/remote-hosts/");
   const body = await readJsonBody(req);
@@ -161,7 +161,7 @@ export async function handleDeleteRemoteHost(
   deps: CommercialHttpDepsWithRemoteHosts,
 ): Promise<void> {
   assertEnabled(deps);
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const hostId = extractHostId(url.pathname, "/api/remote-hosts/");
   try {
@@ -186,7 +186,7 @@ export async function handleRemoteHostAction(
   deps: CommercialHttpDepsWithRemoteHosts,
 ): Promise<void> {
   assertEnabled(deps);
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const hostId = extractHostId(url.pathname, "/api/remote-hosts/");
 

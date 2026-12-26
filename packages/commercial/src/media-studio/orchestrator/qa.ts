@@ -3,6 +3,7 @@
 // one-image Grok vision call sees, the prompt, strict parsing and the verdict. runQa (execute.ts)
 // does the IO.
 
+import { studioQaAttemptsOverride, type QaConfig } from '../../configRegistry/studioSettings.js'
 import sharp, { type OverlayOptions } from 'sharp'
 import { z } from 'zod'
 
@@ -28,12 +29,7 @@ export const CLIP_POINTS = [0.1, 0.35, 0.6, 0.85]
 /** Grok vision takes one image of at most 6 MB (visionProxy). */
 const SHEET_MAX_BYTES = 6 * 1024 * 1024
 
-export interface QaConfig {
-  /** QA runs (Grok configured and not switched off). */
-  enabled: boolean
-  /** Bible candidates per round (steward 2026-10-24 03:07: default 1, easy to switch to 2). */
-  bibleCandidates: 1 | 2
-}
+export { qaConfigFromEnv, type QaConfig } from '../../configRegistry/studioSettings.js'
 
 /**
  * Automatic QA attempts for an autonomy level. Both default to MAX_QA_ATTEMPTS (3),
@@ -43,10 +39,9 @@ export interface QaConfig {
  */
 export function qaAttemptsFor(
   autonomy: string | null | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): number {
-  const specific = autonomy === 'confirm' ? env.OC_STUDIO_QA_ATTEMPTS_CONFIRM : env.OC_STUDIO_QA_ATTEMPTS_MAX
-  const raw = (specific ?? env.OC_STUDIO_QA_ATTEMPTS ?? '').trim()
+  const raw = studioQaAttemptsOverride(autonomy, env)
   if (!raw) return MAX_QA_ATTEMPTS
   const n = Number(raw)
   if (!Number.isInteger(n) || n < 1 || n > 8) return MAX_QA_ATTEMPTS
@@ -92,14 +87,6 @@ export function bibleShotConflict(
     return '设定集和这个镜头的光线或背景互相矛盾。请改镜头说明，或改设定后再生成。'
   }
   return null
-}
-
-export function qaConfigFromEnv(env: NodeJS.ProcessEnv, grok: boolean): QaConfig {
-  const off = (env.OC_STUDIO_QA ?? '').trim().toLowerCase() === 'off'
-  return {
-    enabled: grok && !off,
-    bibleCandidates: (env.OC_STUDIO_BIBLE_CANDIDATES ?? '').trim() === '2' ? 2 : 1,
-  }
 }
 
 /** QA as the worker and the advancer see it. */

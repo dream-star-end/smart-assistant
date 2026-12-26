@@ -1,4 +1,5 @@
 /** Loopback-only container hop for Grok CLI subscription traffic. */
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { GROK_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
@@ -15,7 +16,7 @@ export interface V5GrokRelayConfig {
 type FetchLike = (input: string, init: RequestInit & { duplex?: 'half' }) => Promise<Response>
 const HOP = new Set(['connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
 
-export function readV5GrokRelayConfig(env: NodeJS.ProcessEnv = process.env): V5GrokRelayConfig | null {
+export function readV5GrokRelayConfig(env: NodeJS.ProcessEnv = masterRequestSettings()): V5GrokRelayConfig | null {
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   return base && token ? { masterBaseUrl: base.replace(/\/+$/, ''), containerToken: token } : null

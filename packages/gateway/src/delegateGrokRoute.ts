@@ -10,6 +10,7 @@
  * decideLocalExecution and never reach this client.
  */
 
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import {
   DELEGATE_GROK_ROUTE_MINT_PATH as MINT_PATH,
   DELEGATE_GROK_ROUTE_RELEASE_PATH as RELEASE_PATH,
@@ -178,7 +179,7 @@ export async function acquireDelegateGrokRoute(args: {
   /** Test seam; production starts at one second and backs off to 30 seconds. */
   releaseRetryMs?: number
 }): Promise<DelegateGrokRouteAcquire> {
-  const env = args.env ?? process.env
+  const env = args.env ?? masterRequestSettings()
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL?.replace(/\/+$/, '')
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
   if (!baseUrl || !bearer) {

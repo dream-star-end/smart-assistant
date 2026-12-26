@@ -1,3 +1,5 @@
+import { platformHome } from '../gatewayRuntimeSettings.js'
+import { grokChildHome, grokCliBin, grokFirstStdoutMs, grokKeepaliveMs } from '../settings/toolProcesses.js'
 import type { GrokRouteOverride } from './routeOverrides.js'
 import { freezeGrokExecutionDescriptor } from '@openclaude/protocol'
 import { isV3ContainerRuntime } from '../hostStaticProviders.js'
@@ -160,7 +162,7 @@ interface GrokLaunchSpec {
 let processKeepaliveTestHooks: GrokProcessKeepaliveTestHooks | null = null
 
 function parseProcessKeepaliveIntervalMs(): number {
-  const raw = process.env.OPENCLAUDE_GROK_PROCESS_KEEPALIVE_MS
+  const raw = grokKeepaliveMs()
   if (!raw) return PROCESS_KEEPALIVE_INTERVAL_DEFAULT_MS
   const parsed = Number(raw)
   if (!Number.isFinite(parsed)) return PROCESS_KEEPALIVE_INTERVAL_DEFAULT_MS
@@ -175,7 +177,7 @@ function resolvedProcessKeepaliveIntervalMs(): number {
 }
 
 function parseFirstStdoutMs(): number {
-  const raw = process.env.OPENCLAUDE_GROK_FIRST_STDOUT_MS
+  const raw = grokFirstStdoutMs()
   if (!raw) return FIRST_STDOUT_DEFAULT_MS
   const parsed = Number(raw)
   if (!Number.isFinite(parsed)) return FIRST_STDOUT_DEFAULT_MS
@@ -654,7 +656,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
       ctx.canonicalModel,
       cwdDecision,
     )
-    const ocHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+    const ocHome = platformHome()?.trim() || paths.home
     ctx.promptInputsKey = composed.inputsKey
     ctx.fullPromptText = composed.fullPrompt
     const elideDecision = decideResumedEnvelopeElision({
@@ -698,11 +700,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
       ...identityCompatEnvironment(this.opts.identityCompat),
       OC_SESSION_KEY: this.opts.sessionKey,
       OPENCLAUDE_ENGINE: 'grok',
-      ...(process.env.OPENCLAUDE_HOME?.trim()
-        ? { OPENCLAUDE_HOME: process.env.OPENCLAUDE_HOME.trim() }
-        : isolatedEnv.OPENCLAUDE_HOME
-          ? { OPENCLAUDE_HOME: isolatedEnv.OPENCLAUDE_HOME }
-          : {}),
+      ...grokChildHome(isolatedEnv.OPENCLAUDE_HOME),
       ...(platform.delegateContextFile
         ? {
             OPENCLAUDE_GATEWAY_PORT: String(this.opts.config.gateway.port),
@@ -732,7 +730,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
       })(),
       ...(this.traceId ? { OPENCLAUDE_TRACE_ID: this.traceId } : {}),
     }
-    const bin = process.env.OC_GROK_CLI_BIN?.trim()
+    const bin = grokCliBin()?.trim()
       || (existsSync('/usr/local/bin/grok-native') ? '/usr/local/bin/grok-native' : 'grok')
     ctx.launchSpec = {
       cwd: ctx.params.readOnly ? promptDir : cwd,
@@ -1351,7 +1349,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
       this.nativeId &&
       ctx.promptInputsKey
     ) {
-      writeResumedEnvelopeState(process.env.OPENCLAUDE_HOME?.trim() || paths.home, {
+      writeResumedEnvelopeState(platformHome()?.trim() || paths.home, {
         v: 1,
         engine: 'grok',
         sessionKey: this.opts.sessionKey,
@@ -1562,7 +1560,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
   get nativeSessionId(): string | null { return this.nativeId }
   clearSessionId(): void {
     this.nativeId = null
-    clearResumedEnvelopeState(process.env.OPENCLAUDE_HOME?.trim() || paths.home, 'grok', this.opts.sessionKey)
+    clearResumedEnvelopeState(platformHome()?.trim() || paths.home, 'grok', this.opts.sessionKey)
   }
   setResumeSessionId(sessionId: string): void { this.nativeId = sessionId }
   setModel(model: string | undefined): void {

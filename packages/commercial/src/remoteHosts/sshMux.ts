@@ -26,6 +26,7 @@
  * 当前 out of scope。
  */
 
+import { hostExecutablePath } from "../configRegistry/hostProcessSettings.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { statSync, mkdirSync, accessSync, constants as fsConstants } from "node:fs";
@@ -793,7 +794,7 @@ export async function shutdownAllMux(): Promise<void> {
 // ─── Tester 工厂:环境 capability 检测 + TOFU / verify 两分支 ─────────────
 
 function which(bin: string): boolean {
-  const paths = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const paths = hostExecutablePath(path.delimiter);
   for (const p of paths) {
     try {
       if (statSync(path.join(p, bin)).isFile()) return true;

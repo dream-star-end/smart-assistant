@@ -16,6 +16,7 @@
  * journal.
  */
 
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import {
   DELEGATE_ANTIGRAVITY_ROUTE_MINT_PATH as MINT_PATH,
   DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH as RELEASE_PATH,
@@ -207,7 +208,7 @@ export async function acquireDelegateAntigravityRoute(args: {
   if (!REQUEST_ID_RE.test(args.requestId)) {
     return { ok: false, httpStatus: 400, reason: 'delegate antigravity requestId malformed' }
   }
-  const env = args.env ?? process.env
+  const env = args.env ?? masterRequestSettings()
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL?.replace(/\/+$/, '')
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
   if (!baseUrl || !bearer) {
@@ -343,7 +344,7 @@ async function requestAntigravityRouteRenew(
   routeToken: string,
   opts: { env?: NodeJS.ProcessEnv; fetcher?: typeof undiciRequest } = {},
 ): Promise<RouteRenewTransportResult> {
-  const env = opts.env ?? process.env
+  const env = opts.env ?? masterRequestSettings()
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.replace(/\/+$/, '')
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
   if (!base || !bearer) return { kind: 'unconfigured' }

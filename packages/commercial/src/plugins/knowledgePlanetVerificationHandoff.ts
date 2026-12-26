@@ -139,7 +139,7 @@ function metadataAad(metadata: object): Buffer {
 
 // info 域分隔:handoff 与 checkpoint 从同一 KMS 根派生互不相同的子密钥,任一密文
 // 不可能被对方的解密路径接受(即便同 AAD 结构),防止两类短命凭据交叉误用。
-function deriveKey(env: NodeJS.ProcessEnv, info: string = HKDF_INFO): Buffer {
+function deriveKey(env: NodeJS.ProcessEnv | undefined, info: string = HKDF_INFO): Buffer {
   const kms = loadKmsKey(env)
   try {
     return Buffer.from(hkdfSync('sha256', kms, Buffer.alloc(0), info, 32))
@@ -371,7 +371,7 @@ export async function writeKnowledgePlanetVerificationHandoff(input: {
   const state = validateBrowserStorageState(input.storageState, input.expected.contract)
   const plaintext = Buffer.from(JSON.stringify(state), 'utf8')
   const aad = metadataAad(metadata)
-  const key = deriveKey(input.env ?? process.env)
+  const key = deriveKey(input.env ?? undefined)
   try {
     const encrypted = encrypt(plaintext, key, aad)
     try {
@@ -444,7 +444,7 @@ export async function readKnowledgePlanetVerificationHandoff(input: {
     throw new Error('Knowledge Planet verification ciphertext is invalid')
   }
   const aad = metadataAad(metadata)
-  const key = deriveKey(input.env ?? process.env)
+  const key = deriveKey(input.env ?? undefined)
   let plaintext: Buffer | null = null
   try {
     plaintext = decryptToBuffer(ciphertext, nonce, key, aad)
@@ -585,7 +585,7 @@ export async function writeKnowledgePlanetVerificationCheckpoint(input: {
   const state = validateBrowserStorageState(input.storageState, input.expected.contract)
   const plaintext = Buffer.from(JSON.stringify(state), 'utf8')
   const aad = metadataAad(metadata)
-  const key = deriveKey(input.env ?? process.env, CHECKPOINT_HKDF_INFO)
+  const key = deriveKey(input.env ?? undefined, CHECKPOINT_HKDF_INFO)
   try {
     const encrypted = encrypt(plaintext, key, aad)
     try {
@@ -720,7 +720,7 @@ export async function readKnowledgePlanetVerificationCheckpoint(input: {
     throw new Error('Knowledge Planet verification checkpoint ciphertext is invalid')
   }
   const aad = metadataAad(metadata)
-  const key = deriveKey(input.env ?? process.env, CHECKPOINT_HKDF_INFO)
+  const key = deriveKey(input.env ?? undefined, CHECKPOINT_HKDF_INFO)
   let plaintext: Buffer | null = null
   try {
     plaintext = decryptToBuffer(ciphertext, nonce, key, aad)

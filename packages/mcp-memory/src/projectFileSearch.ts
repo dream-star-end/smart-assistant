@@ -7,6 +7,7 @@
  * run's board project (`OPENCLAUDE_PROJECT_ID`, set by the gateway only when
  * the run has one) and is never taken from tool args.
  */
+import { currentProjectId, gatewayPortSetting } from './memoryRuntimeSettings.js'
 import { PROJECT_SEARCH_LOCAL_PATH } from '@openclaude/protocol'
 import { isProjectSearchEnabled } from '@openclaude/storage'
 
@@ -45,8 +46,8 @@ function fail(text: string): ProjectSearchToolResult {
 }
 
 /** Listed only when both flags are on AND the current run is bound to a project. */
-export function shouldListProjectSearch(env: NodeJS.ProcessEnv = process.env): boolean {
-  return isProjectSearchEnabled(env) && Boolean((env.OPENCLAUDE_PROJECT_ID ?? '').trim())
+export function shouldListProjectSearch(env?: NodeJS.ProcessEnv): boolean {
+  return isProjectSearchEnabled(env) && Boolean((currentProjectId(env) ?? '').trim())
 }
 
 function formatSize(n: number | null | undefined): string {
@@ -76,11 +77,11 @@ export function formatProjectSearchHits(query: string, hits: readonly Hit[]): st
 
 export async function handleProjectSearch(
   args: ProjectSearchArgs,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ProjectSearchToolResult> {
   if (!isProjectSearchEnabled(env)) return fail('project_search 未启用')
-  const projectId = (env.OPENCLAUDE_PROJECT_ID ?? '').trim()
+  const projectId = (currentProjectId(env) ?? '').trim()
   if (!projectId) {
     return fail('当前对话不在项目里,没有可搜索的项目文件。请直接问用户要文件,或在项目里的对话中再用。')
   }
@@ -101,7 +102,7 @@ export async function handleProjectSearch(
 
   const params = new URLSearchParams({ projectId, q: query, limit: String(limit) })
   if (source) params.set('source', source)
-  const port = env.OPENCLAUDE_GATEWAY_PORT || '18789'
+  const port = gatewayPortSetting(env)
   const url = `http://127.0.0.1:${port}${PROJECT_SEARCH_LOCAL_PATH}?${params.toString()}`
   try {
     const res = await fetchImpl(url, {

@@ -1,3 +1,4 @@
+import { containerBindingSettings } from './settings/containerRuntime.js'
 import { nodeMemoryError, isRemoteResourceCode } from './execEnv/remoteNodeMemory.js'
 import { CC5_AUTHORITY_KEYRING_FILE, CC5_MOUNT } from './execEnv/remoteToolPrimitives.js'
 export { CC5_AUTHORITY_KEYRING_FILE, CC5_MOUNT } from './execEnv/remoteToolPrimitives.js'
@@ -431,7 +432,7 @@ export function createCc5BridgePort(
   sessionKey: string,
   executionBackend: Cc5ExecutionBackend,
   canonicalModel: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = containerBindingSettings(),
 ): Cc5BridgePort {
   const expected = parseCc5ExecutionBackend(executionBackend)
   const binding = readCc5Binding(cc5LanePaths(expected.operationId).binding)

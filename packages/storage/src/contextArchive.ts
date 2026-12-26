@@ -3,10 +3,10 @@
  * user skills (`skills-archive/`), plus reversible semantic memory merge and
  * safety-scanned archived fallback search.
  *
- * Thin facade preserving 100% of public exports and keeping environment access
- * (`OC_IDENTITY_COMPAT_PROFILE`) in this top-level module.
+ * Thin facade preserving public exports; the compatibility profile is read per call.
  */
 
+import { identityCompatProfileSetting } from './storageRuntimeSettings.js'
 import {
   archiveMemoryFiles,
   listArchivedMemories,
@@ -64,7 +64,7 @@ export {
 }
 
 export function resolveCompatLocalSkillStorageIdFromEnv(agentId?: string): string | undefined {
-  return parseCompatLocalSkillStorageId(process.env.OC_IDENTITY_COMPAT_PROFILE, agentId)
+  return parseCompatLocalSkillStorageId(identityCompatProfileSetting(), agentId)
 }
 
 /**

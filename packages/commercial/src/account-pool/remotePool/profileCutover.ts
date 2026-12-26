@@ -6,6 +6,7 @@
  * pre-cutover snapshot file (`0o600` in `0o700` dir), enqueues a pending verification run,
  * and supports CAS revert back to legacy with monotonically increasing `ready_generation`.
  */
+import { remoteCutoverDirectory } from '../../configRegistry/remotePoolSettings.js'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -47,7 +48,6 @@ const CONFORMANCE_SUITE_FILES = [
   'runnerHelpers.ts',
   'types.ts',
 ] as const
-const DEFAULT_CUTOVER_SNAPSHOT_DIR = '/var/lib/openclaude/remote-driver-cutover'
 
 function need(condition: unknown, code = 'REMOTE_CUTOVER_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -58,8 +58,7 @@ function defaultRepoRoot(): string {
 }
 
 function resolveSnapshotDir(explicitDir?: string): string {
-  const dir =
-    explicitDir ?? process.env.OC_REMOTE_CUTOVER_SNAPSHOT_DIR ?? DEFAULT_CUTOVER_SNAPSHOT_DIR
+  const dir = explicitDir ?? remoteCutoverDirectory()
   need(typeof dir === 'string' && dir.trim().length > 0, 'REMOTE_CUTOVER_SNAPSHOT_DIR_INVALID')
   return dir
 }

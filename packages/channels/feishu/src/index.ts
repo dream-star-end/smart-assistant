@@ -22,10 +22,47 @@ import {
   type FeishuWebhookHttpResult,
 } from './webhook.js'
 
-export * from './crypto.js'
-export * from './cards.js'
-export * from './client.js'
-export * from './webhook.js'
+export {
+  timingSafeEqualStr,
+  computeFeishuSignature,
+  verifyFeishuSignature,
+  verifyFeishuToken,
+  decryptFeishuPayload,
+  encryptFeishuPayload,
+  signFeishuCardAction,
+  verifyFeishuCardActionSignature,
+  FEISHU_TIMESTAMP_HEADER,
+  FEISHU_NONCE_HEADER,
+  FEISHU_SIGNATURE_HEADER,
+  DEFAULT_FEISHU_MAX_SKEW_MS,
+  type VerifyFeishuSignatureResult,
+} from './crypto.js'
+export {
+  buildFeishuApprovalCard,
+  buildFeishuResolvedCard,
+  parseFeishuApprovalCardCallback,
+  buildFeishuCardCallbackResponse,
+  type FeishuApprovalAction,
+  type FeishuCardRiskLevel,
+  type BuildFeishuApprovalCardParams,
+  type FeishuCardActionValue,
+  type FeishuInteractiveCard,
+  type ParseFeishuCardCallbackResult,
+} from './cards.js'
+export {
+  FeishuApiError,
+  type FeishuOpenApiClientOptions,
+  type FeishuReceiveIdType,
+  FeishuOpenApiClient,
+} from './client.js'
+export {
+  handleFeishuWebhookPayload,
+  createFeishuWebhookHandler,
+  type FeishuApprovalCallbackEvent,
+  type FeishuApprovalCallbackResult,
+  type FeishuWebhookDeps,
+  type FeishuWebhookHttpResult,
+} from './webhook.js'
 
 export interface FeishuConfig {
   appId: string

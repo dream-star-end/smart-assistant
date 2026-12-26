@@ -24,7 +24,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type Docker from "dockerode";
 import { HttpError, sendJson } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { writeAdminAuditBestEffort } from "../../admin/audit.js";
 import {
   listContainers,
@@ -100,7 +100,7 @@ export async function handleAdminListAgentContainers(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
   const status = sp.get("status") ?? undefined;
@@ -137,7 +137,7 @@ export async function handleAdminContainersStats(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const out = await getContainersPoolStats();
   sendJson(res, 200, out);
 }
@@ -156,7 +156,7 @@ export async function handleAdminContainerLogs(
 ): Promise<void> {
   // Codex MEDIUM#2:日志比 stats/list 敏感(可能含用户 prompt / 调试输出 / 环境
   // 信息),拉到 DB 双校验 —— 降权/封禁的 admin 24h JWT 内不能再读日志。
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   // 匹配 `/api/admin/agent-containers/:id/logs`。其它 GET prefix 一律 404,
   // 避免 future /api/admin/agent-containers/:id/inspect 等新路径误走到这里。
@@ -259,7 +259,7 @@ export async function handleAdminAgentContainerAction(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const { id, action } = parseContainerActionUrl(url);
   const docker = resolveAdminDockerHandle(deps);

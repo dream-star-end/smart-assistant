@@ -12,7 +12,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { SWARM_COMMAND_ROUTE_RE } from '@openclaude/gateway'
 import { incrGatewayRequest } from '../admin/metrics.js'
-import { requireAdminVerifyDb } from '../admin/requireAdmin.js'
+import { admitActiveFileUser, admitRequest } from '../middleware/requestAdmission.js'
 import { writeSecurityEvent } from '../admin/securityEvents.js'
 import { verifyCommercialJwtSync } from '../auth/jwtSync.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
@@ -56,7 +56,6 @@ import { SELFHEAL_REPAIRS_PREFIX } from './internal/selfhealRepairs.js'
 import { isLiveBrowserStreamTicketPath } from './liveBrowserTicket.js'
 import { redactApiKeyFromUrl } from './proxy/externalGateway/headerSanitizer.js'
 import { resolveRequestTrace } from './requestTrace.js'
-import { requireUserVerifyDb } from './requireUser.js'
 import {
   type ContainerUnreadyExtractor,
   type ProxyForUserRule,
@@ -494,7 +493,7 @@ export function createCommercialHandler(
         httpLogger,
         proxyRule,
         extractToken: extractTokenFromReq,
-        verifyUserActive: async (sub, pool) => Boolean(await requireUserVerifyDb(sub, pool)),
+        verifyUserActive: admitActiveFileUser,
         extractContainerUnready,
       }))
     ) {
@@ -520,7 +519,7 @@ export function createCommercialHandler(
       if (claims) {
         if (claims.role === 'admin') {
           try {
-            const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+            const admin = await admitRequest('admin-live', req, deps)
             blockLog.info('blocked_for_user_admin_bypass', {
               sub: claims.sub,
               adminId: admin.id,
@@ -615,7 +614,7 @@ export function createCommercialHandler(
         labelRoute.startsWith('/api/admin/') &&
         !ADMIN_SELF_AUTH_ROUTES.has(`${route?.method ?? method} ${labelRoute}`)
       ) {
-        const verifiedAdmin = await requireAdminVerifyDb(req, deps.jwtSecret)
+        const verifiedAdmin = await admitRequest('admin-live', req, deps)
         setVerifiedAdminForRequest(req, verifiedAdmin)
       }
       if (!route) {

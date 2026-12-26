@@ -11,11 +11,8 @@ import {
 } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import {
   bindLegacyCodexTurnKeyInTx,
   inspectLeaseRenewFinalizeJournalInTx,
@@ -66,11 +63,11 @@ export function makeTurnLeaseRenewHandler(deps: TurnLeaseRenewHandlerDeps): Turn
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
       identity = await (deps.verify
         ? deps.verify(req, ctx)
-        : verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization))
+        : admitContainerRequest(req, ctx, deps.identityRepo))
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         log.warn('turn_lease_renew_identity_failed', { requestId, errcode: err.code })

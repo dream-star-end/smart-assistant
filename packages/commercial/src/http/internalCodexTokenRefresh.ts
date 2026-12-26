@@ -130,11 +130,8 @@ import {
   RefreshError,
   refreshCodexAccountToken,
 } from '../account-pool/refresh.js'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { extractChatGptAccountId } from '../codex-auth/extractAccountId.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import {
@@ -289,9 +286,9 @@ export function makeCodexTokenRefreshHandler(
     }
 
     // 1) Container identity (same double-factor as anthropicProxy)
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn('identity_failed', { errcode: err.code })
