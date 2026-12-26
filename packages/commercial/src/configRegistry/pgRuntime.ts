@@ -64,12 +64,3 @@ export function isTapeCompressWriteEnabled(
 export function resolveTapeColdCasDir(env: NodeJS.ProcessEnv = process.env): string | null {
   return env.COMMERCIAL_TAPE_COLD_CAS_DIR?.trim() || null;
 }
-
-/** Runner detection and CLI opt-in are separate signals, not migration authorization. */
-export function hasMigrationRunnerTestEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env.NODE_TEST_CONTEXT) || env.NODE_ENV === "test";
-}
-
-export function hasMigrationCliTestEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.NODE_ENV === "test" || Boolean(env.TEST_DATABASE_URL);
-}

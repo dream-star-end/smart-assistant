@@ -1,4 +1,3 @@
-import { hasMigrationCliTestEnv, hasMigrationRunnerTestEnv } from "../configRegistry/pgRuntime.js";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -153,7 +152,8 @@ export function shouldInjectCommercialGuards(
 
 function isNodeTestRunnerProcess(): boolean {
   return (
-    hasMigrationRunnerTestEnv() ||
+    Boolean(process.env.NODE_TEST_CONTEXT) ||
+    process.env.NODE_ENV === "test" ||
     process.execArgv.includes("--test") ||
     process.argv.some((arg) => /\.test\.[cm]?[jt]s$/.test(arg))
   );
@@ -671,7 +671,8 @@ function isCliEntry(): boolean {
 async function main(argv: string[] = process.argv.slice(2)): Promise<void> {
   const allowUnmanagedTest = argv.includes("--allow-unmanaged-test");
   if (allowUnmanagedTest) {
-    const inTestEnv = hasMigrationCliTestEnv();
+    const inTestEnv =
+      process.env.NODE_ENV === "test" || Boolean(process.env.TEST_DATABASE_URL);
     if (!inTestEnv) {
       throw new FlavorIdentityError(
         "--allow-unmanaged-test is only permitted when NODE_ENV=test or TEST_DATABASE_URL is set",
