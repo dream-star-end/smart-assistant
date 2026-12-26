@@ -60,6 +60,7 @@ export struct TasksView {
   @State cronJobs: CronJob[] = [];
   @State cronError: string = '';
   @State busyCronId: string = '';
+  @State runningCronId: string = '';
   @State confirmDeleteCronId: string = '';
 
   // Create reminder sheet state (3 fields only: content, frequency, time)
@@ -209,6 +210,21 @@ export struct TasksView {
   private refreshAll(): void {
     this.loadPendingDecisions();
     this.loadCronJobs();
+  }
+
+  private async handleManualRefresh(): Promise<void> {
+    if (this.isRefreshing) {
+      return;
+    }
+    triggerLightTap();
+    this.isRefreshing = true;
+    try {
+      await this.loadPendingDecisions();
+      await this.loadCronJobs();
+      this.showToastSafe('已刷新');
+    } finally {
+      this.isRefreshing = false;
+    }
   }
 
   private async handlePullRefresh(): Promise<void> {
@@ -536,6 +552,91 @@ export struct TasksView {
     }
   }
 
+  private async handleRunCronNow(job: CronJob): Promise<void> {
+    if (this.runningCronId.length > 0 || this.busyCronId.length > 0) {
+      return;
+    }
+    triggerConfirmTap();
+    this.runningCronId = job.id;
+    try {
+      const res: ApiResult<boolean> = await this.api.runCronJobNow(job.id);
+      if (res.ok) {
+        this.showToastSafe('已触发试运行，稍后可在对话查看结果');
+        this.loadCronJobs();
+      } else {
+        this.showToastSafe(humanizeError(res.statusCode, res.errorCode, res.errorMessage));
+      }
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      const raw: string = e.message !== undefined ? e.message : '';
+      this.showToastSafe(humanizeError(0, '', raw));
+    } finally {
+      this.runningCronId = '';
+    }
+  }
+
+  private isLastRunOk(job: CronJob): boolean {
+    const s: string = job.lastStatus.trim().toLowerCase();
+    return s === 'ok' || s === 'success' || s === 'succeeded' || s === 'completed' || s === 'done';
+  }
+
+  private isLastRunError(job: CronJob): boolean {
+    const s: string = job.lastStatus.trim().toLowerCase();
+    return s === 'error' || s === 'failed' || s === 'fail' || s === 'timeout';
+  }
+
+  private getLastRunStatusLabel(job: CronJob): string {
+    if (this.isLastRunOk(job)) {
+      return '上次成功';
+    }
+    if (this.isLastRunError(job)) {
+      return '上次失败';
+    }
+    const raw: string = job.lastStatus.trim().toLowerCase();
+    if (raw === 'running') {
+      return '执行中';
+    }
+    if (job.lastRunAt > 0) {
+      return '已执行';
+    }
+    return '尚未执行';
+  }
+
+  private getLastRunDotColor(job: CronJob): string {
+    if (this.isLastRunOk(job)) {
+      return this.colors.success;
+    }
+    if (this.isLastRunError(job)) {
+      return this.colors.danger;
+    }
+    return this.colors.faint;
+  }
+
+  private formatReminderFooterMeta(job: CronJob): string {
+    const parts: string[] = [];
+    if (job.nextRunAt > 0 && job.enabled) {
+      const nextStr: string = this.formatNextRunChinese(job.nextRunAt);
+      if (nextStr.length > 0) {
+        parts.push('下次 ' + nextStr);
+      }
+    }
+    if (job.lastRunAt > 0) {
+      const rel: string = formatChineseRelativeTime(job.lastRunAt);
+      if (rel.length > 0) {
+        parts.push('上次 ' + rel);
+      }
+    }
+    return parts.join(' · ');
+  }
+
+  private getReminderTitle(job: CronJob): string {
+    const lbl: string = job.label.trim();
+    if (lbl.length > 0) {
+      return lbl;
+    }
+    return this.deriveReminderLabel(job.prompt);
+  }
+
   private formatNextRunChinese(ts: number): string {
     if (ts <= 0) {
       return '';
@@ -600,15 +701,15 @@ export struct TasksView {
   @Builder
   private buildNavBar() {
     Column() {
-      Row() {
+      Row({ space: 6 }) {
         Row() {
           Image($r('app.media.ic_nav_back'))
             .width(20)
             .height(20)
             .fillColor(this.colors.fg)
         }
-        .width(40)
-        .height(40)
+        .width(38)
+        .height(38)
         .borderRadius(10)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
@@ -618,39 +719,70 @@ export struct TasksView {
         })
 
         Text('待确认与提醒')
-          .fontSize(16)
-          .fontWeight(FontWeight.Medium)
+          .fontSize(15.5)
+          .fontWeight(FontWeight.Bold)
           .fontColor(this.colors.fg)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
-          .textAlign(TextAlign.Center)
           .layoutWeight(1)
 
+        // Manual refresh icon button (bypasses auto throttle)
         Row() {
-          Image($r('app.media.ic_nav_plus'))
-            .width(20)
-            .height(20)
-            .fillColor(this.colors.fg)
+          if (this.isRefreshing) {
+            LoadingProgress()
+              .width(16)
+              .height(16)
+              .color(this.colors.accent)
+          } else {
+            Image($r('app.media.ic_nav_refresh'))
+              .width(17)
+              .height(17)
+              .fillColor(this.colors.muted)
+          }
         }
-        .width(40)
-        .height(40)
-        .borderRadius(10)
+        .width(34)
+        .height(34)
+        .borderRadius(9)
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.colors.surface)
+        .border({ width: 1, color: this.colors.border })
+        .onClick(() => {
+          this.handleManualRefresh();
+        })
+
+        // Clear primary "+ 新建提醒" button
+        Row({ space: 4 }) {
+          Image($r('app.media.ic_nav_plus'))
+            .width(13)
+            .height(13)
+            .fillColor(this.colors.primaryFg)
+          Text('新建提醒')
+            .fontSize(12.5)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.colors.primaryFg)
+            .maxLines(1)
+        }
+        .height(34)
+        .padding({ left: 11, right: 12 })
+        .borderRadius(9)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .backgroundColor(this.colors.primary)
         .onClick(() => {
           this.openCreateReminderSheet();
         })
       }
       .width('100%')
       .height(52)
-      .padding({ left: 10, right: 10 })
+      .padding({ left: 10, right: 12 })
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
     .padding({ top: this.topInsetVp })
     .backgroundColor(this.colors.bg)
     .border({
-      width: { bottom: 1 },
+      width: { bottom: 0.5 },
       color: { bottom: this.colors.border }
     })
   }
@@ -693,18 +825,19 @@ export struct TasksView {
 
   @Builder
   private buildSegmentBar() {
-    Row() {
+    Column() {
       Row({ space: 3 }) {
         this.buildSegmentItem(0, '待确认', this.pendingDecisions.length)
         this.buildSegmentItem(1, '日程提醒', 0)
       }
       .width('100%')
+      .constraintSize({ maxWidth: 768 })
       .padding(3)
-      .backgroundColor(this.colors.sidebar)
+      .backgroundColor(this.colors.segBg)
       .borderRadius(10)
-      .border({ width: 1, color: this.colors.border })
     }
     .width('100%')
+    .alignItems(HorizontalAlign.Center)
     .padding({ left: 16, right: 16, top: 12, bottom: 10 })
     .backgroundColor(this.colors.bg)
   }
@@ -886,24 +1019,64 @@ export struct TasksView {
   @Builder
   private buildReminderCard(job: CronJob) {
     Column({ space: 10 }) {
-      Row({ space: 12 }) {
-        Column({ space: 6 }) {
-          Text(this.formatReminderTimeDisplay(job))
-            .fontSize(13)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(job.enabled ? this.colors.accent : this.colors.faint)
-            .backgroundColor(job.enabled ? this.colors.accentSoft : this.colors.sidebar)
-            .borderRadius(7)
-            .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+      Row({ space: 10 }) {
+        Stack({ alignContent: Alignment.Center }) {
+          Image($r('app.media.ic_nav_bell'))
+            .width(16)
+            .height(16)
+            .fillColor(job.enabled ? this.colors.accent : this.colors.faint)
+        }
+        .width(34)
+        .height(34)
+        .borderRadius(10)
+        .backgroundColor(job.enabled ? this.colors.accentSoft : this.colors.hover)
 
-          Text(this.getReminderDisplayBody(job))
-            .fontSize(14.5)
-            .lineHeight(22)
-            .fontWeight(FontWeight.Regular)
-            .fontColor(job.enabled ? this.colors.fg : this.colors.faint)
-            .maxLines(3)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .width('100%')
+        Column({ space: 5 }) {
+          Row({ space: 6 }) {
+            Text(this.getReminderTitle(job))
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(job.enabled ? this.colors.fg : this.colors.faint)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+
+            Row({ space: 4 }) {
+              Circle()
+                .width(5.5)
+                .height(5.5)
+                .fill(job.enabled ? this.colors.success : this.colors.faint)
+              Text(job.enabled ? '运行中' : '已暂停')
+                .fontSize(10.5)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.colors.muted)
+            }
+            .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            .borderRadius(999)
+            .backgroundColor(this.colors.hover)
+            .alignItems(VerticalAlign.Center)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+
+          Row({ space: 6 }) {
+            Text(this.formatReminderTimeDisplay(job))
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(job.enabled ? this.colors.accent : this.colors.faint)
+              .backgroundColor(job.enabled ? this.colors.accentSoft : this.colors.hover)
+              .borderRadius(6)
+              .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+
+            if (job.oneshot) {
+              Text('一次性')
+                .fontSize(11)
+                .fontColor(this.colors.muted)
+                .backgroundColor(this.colors.hover)
+                .borderRadius(6)
+                .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+            }
+          }
         }
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
@@ -917,14 +1090,51 @@ export struct TasksView {
       .width('100%')
       .alignItems(VerticalAlign.Top)
 
+      if (this.getReminderDisplayBody(job) !== this.getReminderTitle(job)) {
+        Text(this.getReminderDisplayBody(job))
+          .fontSize(13)
+          .lineHeight(20)
+          .fontColor(job.enabled ? this.colors.muted : this.colors.faint)
+          .maxLines(3)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .width('100%')
+      }
+
+      // Footer metadata: last run status + lightweight 试运行 + delete
       Row({ space: 8 }) {
-        Blank()
+        Row({ space: 6 }) {
+          Row({ space: 4 }) {
+            Circle()
+              .width(5.5)
+              .height(5.5)
+              .fill(this.getLastRunDotColor(job))
+            Text(this.getLastRunStatusLabel(job))
+              .fontSize(11)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.colors.muted)
+          }
+          .padding({ left: 7, right: 7, top: 2, bottom: 2 })
+          .borderRadius(6)
+          .backgroundColor(this.colors.hover)
+          .alignItems(VerticalAlign.Center)
+
+          if (this.formatReminderFooterMeta(job).length > 0) {
+            Text(this.formatReminderFooterMeta(job))
+              .fontSize(11)
+              .fontColor(this.colors.faint)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+          }
+        }
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Center)
 
         if (this.confirmDeleteCronId === job.id) {
           Text('取消')
-            .fontSize(12.5)
+            .fontSize(12)
             .fontColor(this.colors.muted)
-            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .padding({ left: 8, right: 8, top: 5, bottom: 5 })
             .onClick(() => {
               triggerLightTap();
               this.confirmDeleteCronId = '';
@@ -932,12 +1142,12 @@ export struct TasksView {
 
           Row() {
             Text('确认删除')
-              .fontSize(12.5)
+              .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
           }
-          .height(32)
-          .padding({ left: 12, right: 12 })
+          .height(28)
+          .padding({ left: 10, right: 10 })
           .justifyContent(FlexAlign.Center)
           .backgroundColor(this.colors.danger)
           .borderRadius(8)
@@ -945,10 +1155,33 @@ export struct TasksView {
             this.handleDeleteCron(job);
           })
         } else {
+          // Lightweight 试运行 button
+          Row({ space: 4 }) {
+            if (this.runningCronId === job.id) {
+              LoadingProgress()
+                .width(12)
+                .height(12)
+                .color(this.colors.accent)
+            }
+            Text(this.runningCronId === job.id ? '触发中' : '试运行')
+              .fontSize(11.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.colors.fg)
+          }
+          .height(28)
+          .padding({ left: 9, right: 9 })
+          .borderRadius(8)
+          .backgroundColor(this.colors.surface)
+          .border({ width: 1, color: this.colors.borderStrong })
+          .alignItems(VerticalAlign.Center)
+          .onClick(() => {
+            this.handleRunCronNow(job);
+          })
+
           Text('删除')
-            .fontSize(12.5)
+            .fontSize(11.5)
             .fontColor(this.colors.faint)
-            .padding({ left: 8, right: 4, top: 4, bottom: 4 })
+            .padding({ left: 6, right: 2, top: 5, bottom: 5 })
             .onClick(() => {
               triggerLightTap();
               this.confirmDeleteCronId = job.id;
@@ -956,13 +1189,21 @@ export struct TasksView {
         }
       }
       .width('100%')
+      .padding({ top: 9 })
+      .border({ width: { top: 0.5 }, color: this.colors.border })
       .alignItems(VerticalAlign.Center)
     }
     .width('100%')
-    .padding(16)
+    .padding(14)
     .backgroundColor(this.colors.surface)
     .borderRadius(14)
     .border({ width: 1, color: this.colors.border })
+    .shadow({
+      radius: this.colors.dark ? 0 : 8,
+      color: this.colors.shadowSoft,
+      offsetX: 0,
+      offsetY: this.colors.dark ? 0 : 1
+    })
   }
 
   @Builder
@@ -1380,13 +1621,18 @@ export struct TasksView {
       Refresh({ refreshing: this.isRefreshing }) {
         Scroll() {
           Column() {
-            if (this.activeTab === 0) {
-              this.buildPendingTab()
-            } else {
-              this.buildRemindersTab()
+            Column() {
+              if (this.activeTab === 0) {
+                this.buildPendingTab()
+              } else {
+                this.buildRemindersTab()
+              }
             }
+            .width('100%')
+            .constraintSize({ maxWidth: 768 })
           }
           .width('100%')
+          .alignItems(HorizontalAlign.Center)
         }
         .width('100%')
         .height('100%')

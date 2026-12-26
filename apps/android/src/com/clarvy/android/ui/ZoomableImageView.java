@@ -21,6 +21,10 @@ public final class ZoomableImageView extends ImageView {
         void onSingleTap();
     }
 
+    public interface OnZoomChangedListener {
+        void onZoomChanged(float zoom);
+    }
+
     private static final float MIN_SCALE = 1.0f;
     private static final float DOUBLE_TAP_SCALE = 2.5f;
     private static final float MAX_SCALE = 4.5f;
@@ -37,6 +41,7 @@ public final class ZoomableImageView extends ImageView {
     private boolean dragging = false;
     private boolean initialized = false;
     private OnSingleTapListener singleTapListener;
+    private OnZoomChangedListener zoomChangedListener;
 
     public ZoomableImageView(Context context) {
         super(context);
@@ -56,6 +61,7 @@ public final class ZoomableImageView extends ImageView {
                     currentZoom = targetZoom;
                     constrainTranslation();
                     setImageMatrix(drawMatrix);
+                    notifyZoomChanged();
                 }
                 return true;
             }
@@ -72,6 +78,7 @@ public final class ZoomableImageView extends ImageView {
                     currentZoom = DOUBLE_TAP_SCALE;
                     constrainTranslation();
                     setImageMatrix(drawMatrix);
+                    notifyZoomChanged();
                 }
                 return true;
             }
@@ -90,6 +97,20 @@ public final class ZoomableImageView extends ImageView {
         this.singleTapListener = listener;
     }
 
+    public void setOnZoomChangedListener(OnZoomChangedListener listener) {
+        this.zoomChangedListener = listener;
+    }
+
+    public float getCurrentZoom() {
+        return currentZoom;
+    }
+
+    private void notifyZoomChanged() {
+        if (zoomChangedListener != null) {
+            zoomChangedListener.onZoomChanged(currentZoom);
+        }
+    }
+
     public boolean isZoomed() {
         return currentZoom > 1.02f;
     }
@@ -97,6 +118,7 @@ public final class ZoomableImageView extends ImageView {
     public void resetZoom() {
         initialized = false;
         fitCenterImage();
+        notifyZoomChanged();
     }
 
     @Override

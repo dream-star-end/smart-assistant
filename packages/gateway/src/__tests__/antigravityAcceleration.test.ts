@@ -17,7 +17,7 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import http from 'node:http'
 import { existsSync } from 'node:fs'
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { describe, test } from 'node:test'
@@ -366,14 +366,14 @@ describe('OCV5-1133 Wave 2: Compose & Trajectory Baseline Caches', () => {
       assert.notEqual(fpToolset, fp1)
 
       // Skill file edit invalidates.
-      await new Promise((r) => setTimeout(r, 15))
       await writeFile(skillFile, '---\nname: demo-skill\n---\nbody v2 updated content!\n')
+      await utimes(skillFile, 1, 1)
       const fpSkillEdit = buildComposePlatformFingerprint(baseInput)
       assert.notEqual(fpSkillEdit, fp1, 'editing SKILL.md must invalidate compose cache')
 
       // Memory file edit invalidates.
-      await new Promise((r) => setTimeout(r, 15))
       await writeFile(memFile, '# Memory v2 with new notes\n')
+      await utimes(memFile, 1, 1)
       const fpMemEdit = buildComposePlatformFingerprint(baseInput)
       assert.notEqual(fpMemEdit, fpSkillEdit, 'editing MEMORY.md must invalidate compose cache')
     } finally {
@@ -405,10 +405,10 @@ describe('OCV5-1133 Wave 2: Compose & Trajectory Baseline Caches', () => {
       assert.equal(cache.stats().incrementalQueries, 0)
 
       // 2. Append new steps to same DB inode -> incremental PK-indexed advancement!
-      await new Promise((r) => setTimeout(r, 15))
       const db2 = new Database(dbPath)
       db2.prepare('INSERT INTO steps (idx, step_type) VALUES (?, ?), (?, ?), (?, ?)').run(2, 14, 3, 15, 4, 15)
       db2.close()
+      await utimes(dbPath, 1, 1)
 
       const inc = cache.lookupResumed(dir, convId, '/bin/agy')
       assert.equal(inc.hit, 'incremental')
@@ -422,7 +422,7 @@ describe('OCV5-1133 Wave 2: Compose & Trajectory Baseline Caches', () => {
       assert.equal(cache.stats().incrementalQueries, 1)
 
       // 4. Replace DB with a brand-new inode -> fails closed to cache miss!
-      await rm(dbPath)
+      await rename(dbPath, dbPath + '.previous')
       const db3 = new Database(dbPath)
       db3.exec('CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 3, step_payload BLOB, step_format INTEGER NOT NULL DEFAULT 0)')
       db3.prepare('INSERT INTO steps (idx, step_type) VALUES (?, ?)').run(0, 14)
@@ -816,10 +816,10 @@ describe('OCV5-1133 Wave 3: Thinking Stream Pass-Through (Direct + SQLite Sideba
       assert.equal(received.length, 1)
 
       // Update step 3 with chunk 2 (still RUNNING).
-      await new Promise((r) => setTimeout(r, 15))
       db.prepare('UPDATE steps SET step_payload = ? WHERE idx = 3').run(
         encodePlannerStepPayload({ status: 8, thinking: 'Chunk 1. Chunk 2.' }),
       )
+      await utimes(dbPath, 1, 1)
       watcher.pollNow()
       assert.deepEqual(received, [
         { step: 3, delta: 'Chunk 1.' },
@@ -827,10 +827,10 @@ describe('OCV5-1133 Wave 3: Thinking Stream Pass-Through (Direct + SQLite Sideba
       ])
 
       // Mark step 3 DONE with identical thinking, and add step 5 already emitted via stdout direct path.
-      await new Promise((r) => setTimeout(r, 15))
       watcher.recordDirectThinking(5, 'Direct stdout thought'.length)
       db.prepare('UPDATE steps SET status = 3 WHERE idx = 3').run()
       db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?, 0)').run(5, 15, 3, encodePlannerStepPayload({ status: 3, thinking: 'Direct stdout thought' }))
+      await utimes(dbPath, 2, 2)
       watcher.pollNow()
       assert.equal(received.length, 2, 'must not duplicate already-emitted direct stdout thinking')
 

@@ -108,15 +108,25 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
     assert.deepEqual(after.usageBaseline, { totalCostUsd: 0.9, inputTokens: 9000 })
   })
 
+  function latch() {
+    let open!: () => void
+    const wait = new Promise<void>((resolve) => { open = resolve })
+    return { wait, open }
+  }
+
   it('B3: A -> B -> A rapid sequence under delayed writes converges to A in both local ResumeStore and authority without stale writeback', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'ocv5-907-b3-'))
     tempDirs.push(dir)
 
     const baseStore = new InMemorySessionAuthorityStore()
-    let delayMs = 0
+    const writingB = latch()
+    const allowB = latch()
     const delayedStore: typeof baseStore = Object.assign(Object.create(baseStore), {
       async upsertPointer(...args: Parameters<typeof baseStore.upsertPointer>) {
-        if (delayMs > 0) await new Promise((r) => setTimeout(r, delayMs))
+        if (args[1].nativeSessionId === 'id-B') {
+          writingB.open()
+          await allowB.wait
+        }
         return baseStore.upsertPointer(...args)
       },
       getPointer: baseStore.getPointer.bind(baseStore),
@@ -141,13 +151,13 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
     await rt.flush()
     assert.equal((await baseStore.getPointer('c:3', sk))?.nativeSessionId, 'id-A')
 
-    // 2. Now delay writes and fire B then A back-to-back without awaiting
-    delayMs = 40
+    // Queue the final A while B is actually inside upsertPointer.
     resume.ids.set(sk, 'id-B')
     rt.syncResumeSnapshots([{ sessionKey: sk, nativeSessionId: 'id-B', providerTag: 'codex' }])
-    await new Promise((r) => setTimeout(r, 10))
+    await writingB.wait
     resume.ids.set(sk, 'id-A')
     rt.syncResumeSnapshots([{ sessionKey: sk, nativeSessionId: 'id-A', providerTag: 'codex' }])
+    allowB.open()
 
     await rt.flush()
     assert.equal(resume.ids.get(sk), 'id-A', 'local store must remain id-A (no stale B overwrite)')
@@ -545,6 +555,7 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
     tempDirs.push(dir)
     const authority = new InMemorySessionAuthorityStore()
     let releaseFirst!: () => void
+    let firstEntered = latch()
     let firstHeld = false
     const delayedStore: typeof authority = Object.assign(Object.create(authority), {
       async upsertPointer(tenantId: string, pointer: any, expectedEpoch?: number) {
@@ -552,6 +563,7 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
           firstHeld = true
           await new Promise<void>((r) => {
             releaseFirst = r
+            firstEntered.open()
           })
         }
         return authority.upsertPointer(tenantId, pointer, expectedEpoch)
@@ -570,7 +582,7 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
     // Queue A on empty authority, then queue B BEFORE A resolves
     resumeStore.ids.set(sk, 'head-A')
     rt.syncResumeSnapshots([{ sessionKey: sk, nativeSessionId: 'head-A', providerTag: 'codex' }])
-    await new Promise((r) => setTimeout(r, 15))
+    await firstEntered.wait
     resumeStore.ids.set(sk, 'head-B')
     rt.syncResumeSnapshots([{ sessionKey: sk, nativeSessionId: 'head-B', providerTag: 'codex' }])
     releaseFirst()
@@ -581,10 +593,11 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
 
     // Second brand-new session: create A then immediate reset before A ACKs
     const sk2 = 'agent:main:webchat:dm:r2-b3-reset'
+    firstEntered = latch()
     firstHeld = false
     resumeStore.ids.set(sk2, 'head-A')
     rt.syncResumeSnapshots([{ sessionKey: sk2, nativeSessionId: 'head-A', providerTag: 'codex' }])
-    await new Promise((r) => setTimeout(r, 15))
+    await firstEntered.wait
     resumeStore.forget(sk2)
     rt.syncResumeReset(sk2, 'codex')
     releaseFirst()
@@ -773,11 +786,13 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
     const dirB6 = mkdtempSync(path.join(tmpdir(), 'ocv5-907-r2-b6-'))
     tempDirs.push(dirB6)
     const ckptB6 = path.join(dirB6, 'ckpts')
+    const getEntered = latch()
     let releaseGet!: () => void
     const slowGetStore: typeof authority = Object.assign(Object.create(authority), {
       async getPointer(tenantId: string, sessionKey: string) {
         await new Promise<void>((r) => {
           releaseGet = r
+          getEntered.open()
         })
         return authority.getPointer(tenantId, sessionKey)
       },
@@ -789,7 +804,7 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
       checkpointBaseDir: ckptB6,
     })
     const hydratePromise = rtB6.hydrateSessionIfMissing(skA)
-    await new Promise((r) => setTimeout(r, 15))
+    await getEntered.wait
     // Verified grant bumps observed epoch to 2 mid-flight!
     rtB6.recordKnownEpoch(skA, 2)
     releaseGet()
@@ -927,6 +942,7 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
     })
 
     // Hold a slow pre-migration epoch-2 write in flight while Master migrates to epoch 3
+    const staleWriteEntered = latch()
     let releaseStaleWrite!: () => void
     let staleWriteHeld = false
     const raceStore: typeof authority = Object.assign(Object.create(authority), {
@@ -935,6 +951,7 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
           staleWriteHeld = true
           await new Promise<void>((r) => {
             releaseStaleWrite = r
+            staleWriteEntered.open()
           })
         }
         return authority.upsertPointer(tenantId, pointer, expectedEpoch)
@@ -968,7 +985,7 @@ describe('OCV5-907 Wave 2 R1 Audit Regression Proofs (B1–B7 + W1/W5/W6)', () =
         lastCost: 0.42,
       },
     ])
-    await new Promise((r) => setTimeout(r, 15))
+    await staleWriteEntered.wait
 
     // Master commits cross-pool migration to remote_pool epoch 3 (nativeSessionId cleared to null)
     await authority.upsertPointer('c:3', {

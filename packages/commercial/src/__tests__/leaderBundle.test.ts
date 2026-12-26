@@ -77,32 +77,40 @@ describe("LeaderBundle", () => {
     assert.throws(() => bundle.add({ name: "dup", domain: "shared", start: () => ({ stop: () => {} }) }), /duplicate/);
   });
 
-  test("有界 stopAndDrain 超时:返回 {drained:false, stuck}(BLOCKER 1:不谎报让位,leaseController 据此 fail-stop)", async () => {
-    let stopStarted = false;
-    const slowStop = new Promise<void>((res) => {
-      // 慢 stop(400ms,ref timer):stopAndDrain 预算 100ms 应先返回,不等它完成。
-      setTimeout(() => res(), 400);
-    });
+  test("有界 stopAndDrain 超时:返回 {drained:false, stuck}(BLOCKER 1:不谎报让位,leaseController 据此 fail-stop)", async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+    const stopStarted = deferred<void>();
+    const slowStop = deferred<void>();
     const removed: string[] = [];
     const bundle = createLeaderBundle({ onMemberStopped: (n) => removed.push(n) });
     bundle.add({
       name: "slow",
       domain: "shared",
-      start: () => ({ stop: () => { stopStarted = true; return slowStop; } }),
+      start: () => ({ stop: () => { stopStarted.resolve(); return slowStop.promise; } }),
     });
     await bundle.start();
-    const t0 = Date.now();
-    const res = await bundle.stopAndDrain(100); // 100ms 预算 < 400ms stop
-    const elapsed = Date.now() - t0;
-    assert.equal(stopStarted, true);
-    assert.ok(elapsed < 350, `stopAndDrain 应在预算附近返回(不等 stop 完成),实际 ${elapsed}ms`);
+    let settled = false;
+    const draining = bundle.stopAndDrain(100).then((result) => {
+      settled = true;
+      return result;
+    });
+    await stopStarted.promise;
+    t.mock.timers.tick(99);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(settled, false, "不能提前放弃尚在预算内的 stop");
+    t.mock.timers.tick(1);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(settled, true, "预算耗尽必须有界返回,不能等 slowStop");
+    const res = await draining;
     // 核心断言(锁定 BLOCKER 1 修复的行为):超时 → drained:false + stuck=["slow"],**不摘除** stuck 成员。
     assert.equal(res.drained, false);
     assert.deepEqual(res.stuck, ["slow"]);
     assert.deepEqual(removed, [], "stuck 成员绝不 onMemberStopped 摘除(它可能仍在写共享状态)");
     assert.deepEqual(bundle.runningNames(), ["slow"], "stuck 成员保留在 running(不谎报已停)");
     assert.equal(bundle.isRunning(), false);
-    await slowStop; // 等慢 stop 的 timer 结算,清理事件循环(避免 pending-promise 泄漏)
+    slowStop.resolve();
+    assert.deepEqual(await bundle.stopAndDrain(100), { drained: true, stuck: [] });
+    assert.deepEqual(removed, ["slow"]);
   });
 
   test("start 进行中被 stopAndDrain 抢占:串行屏障保证已起成员被 stop,不留孤儿", async () => {
@@ -148,7 +156,9 @@ describe("LeaderBundle", () => {
     assert.deepEqual(bundle.runningNames(), []);
   });
 
-  test("required start 失败且回滚 stop 超时 → 保留 stuck 并抛 unsafe 错误供 lease fail-stop", async () => {
+  test("required start 失败且回滚 stop 超时 → 保留 stuck 并抛 unsafe 错误供 lease fail-stop", async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
+    const stopStarted = deferred<void>();
     const stopGate = deferred<void>();
     const removed: string[] = [];
     const bundle = createLeaderBundle({
@@ -158,7 +168,7 @@ describe("LeaderBundle", () => {
     bundle.add({
       name: "started",
       domain: "shared",
-      start: () => ({ stop: () => stopGate.promise }),
+      start: () => ({ stop: () => { stopStarted.resolve(); return stopGate.promise; } }),
     });
     bundle.add({
       name: "boom",
@@ -166,24 +176,23 @@ describe("LeaderBundle", () => {
       start: () => { throw new Error("boom"); },
     });
 
-    const keepAlive = setTimeout(() => {}, 100);
-    try {
-      await assert.rejects(
-        () => bundle.start(),
-        (err: unknown) => {
-          assert.ok(err instanceof LeaderBundleRollbackIncompleteError);
-          assert.deepEqual(err.stuck, ["started"]);
-          return true;
-        },
-      );
-    } finally {
-      clearTimeout(keepAlive);
-    }
+    const rollback = assert.rejects(
+      () => bundle.start(),
+      (err: unknown) => {
+        assert.ok(err instanceof LeaderBundleRollbackIncompleteError);
+        assert.deepEqual(err.stuck, ["started"]);
+        return true;
+      },
+    );
+    await stopStarted.promise;
+    t.mock.timers.tick(20);
+    await rollback;
     assert.deepEqual(removed, [], "未确认 stop 成功时不得从 schedulerRegistry 摘除");
     assert.deepEqual(bundle.runningNames(), ["started"], "超时成员仍按可能在跑处理");
 
     stopGate.resolve();
-    await bundle.stopAndDrain(100);
+    assert.deepEqual(await bundle.stopAndDrain(100), { drained: true, stuck: [] });
+    assert.deepEqual(removed, ["started"]);
   });
 
   test("best-effort 成员(required:false)start 抛错不阻断其余(保留旧 eager 语义)", async () => {

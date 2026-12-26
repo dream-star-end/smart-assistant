@@ -14,7 +14,6 @@ import {
   recordPreheatAttempt,
   clearPreheatDebounce,
 } from '../speculativePreheat.js'
-const delay = (ms: number) => new Promise(r => setTimeout(r, ms))
 function fixture() {
   let stops = 0
   const host = { sessions: new Map<string, AgentSession>(), _promptQueueHolds: () => false }
@@ -40,14 +39,18 @@ test('defaults allow 2 concurrent unused runners and 180s TTL (env-configurable)
   assert.equal(resolveUnusedPreheatTtlMs({ OC_PREHEAT_TTL_MS: '120000' }), 120_000)
 })
 
-test('up to default cap (2) unused runners reside; 3rd skips until TTL releases capacity and process', async () => {
+test('up to default cap (2) unused runners reside; 3rd skips until TTL releases capacity and process', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture()
   assert.equal(reserveUnusedPreheat(f.host, f.a), 'reserved')
   assert.equal(reserveUnusedPreheat(f.host, f.a), 'already_running')
   assert.equal(reserveUnusedPreheat(f.host, f.b), 'reserved')
   assert.equal(reserveUnusedPreheat(f.host, f.c), 'skipped_cap')
   armUnusedPreheat(f.host, f.a, 5)
-  await delay(30)
+  t.mock.timers.tick(4)
+  assert.equal(f.stops(), 0)
+  t.mock.timers.tick(1)
+  await f.a.lock
   assert.equal(f.stops(), 1)
   assert.equal(reserveUnusedPreheat(f.host, f.c), 'reserved')
   clearUnusedPreheats(f.host)
@@ -62,14 +65,16 @@ test('memory pressure and maxResidentRunners guardrails block speculative reserv
   clearUnusedPreheats(f.host)
 })
 
-test('remote lane reservation TTL releases slot without calling destructive shutdown()', async () => {
+test('remote lane reservation TTL releases slot without calling destructive shutdown()', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture()
   const remote = f.make('remote-1', {
     executionBackend: { kind: 'remote-driver-v4', operationId: 'op-1' },
   })
   assert.equal(reserveUnusedPreheat(f.host, remote), 'reserved')
   armUnusedPreheat(f.host, remote, 5)
-  await delay(30)
+  t.mock.timers.tick(5)
+  await remote.lock
   assert.equal(f.stops(), 0, 'remote lane TTL cleanup must NEVER call shutdown()')
   assert.equal(reserveUnusedPreheat(f.host, remote), 'reserved')
   clearUnusedPreheats(f.host)
@@ -86,25 +91,30 @@ test('per-session+model debounce deduplicates rapid resume preheats', () => {
   assert.equal(shouldSkipPreheatDebounce(f.host, 's1', 'm1', 2000, 30_000), false)
 })
 
-test('real turn claiming an unused runner prevents TTL shutdown', async () => {
+test('real turn claiming an unused runner prevents TTL shutdown', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture()
   reserveUnusedPreheat(f.host, f.a, { maxSlots: 1 })
   armUnusedPreheat(f.host, f.a, 5)
   f.a._activeTurnCount = 1
   consumeUnusedPreheat(f.host, f.a)
-  await delay(30)
+  t.mock.timers.tick(5)
+  await f.a.lock
   assert.equal(f.stops(), 0)
   assert.equal(reserveUnusedPreheat(f.host, f.b, { maxSlots: 1 }), 'reserved')
   clearUnusedPreheats(f.host)
 })
 
-test('TTL queued behind a lock rechecks ownership after an accepted turn', async () => {
+test('TTL queued behind a lock rechecks ownership after an accepted turn', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture()
   let unlock = () => {}
   f.a.lock = new Promise<void>(r => { unlock = r })
   reserveUnusedPreheat(f.host, f.a, { maxSlots: 1 })
   armUnusedPreheat(f.host, f.a, 1)
-  await delay(15)
+  const initialLock = f.a.lock
+  t.mock.timers.tick(1)
+  assert.notEqual(f.a.lock, initialLock, 'cleanup must be queued behind the admission lock')
   f.a._activeTurnCount = 1
   consumeUnusedPreheat(f.host, f.a)
   unlock()
@@ -113,14 +123,17 @@ test('TTL queued behind a lock rechecks ownership after an accepted turn', async
   clearUnusedPreheats(f.host)
 })
 
-test('cancelled admission keeps its unused capacity until TTL cleanup', async () => {
+test('cancelled admission keeps its unused capacity until TTL cleanup', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture()
   let release = () => {}
   f.a.lock = new Promise<void>(r => { release = r })
   f.a._activeTurnCount = 1
   reserveUnusedPreheat(f.host, f.a, { maxSlots: 1 })
   armUnusedPreheat(f.host, f.a, 1)
-  await delay(15)
+  const initialLock = f.a.lock
+  t.mock.timers.tick(1)
+  assert.notEqual(f.a.lock, initialLock, 'cleanup must be queued behind the admission lock')
   assert.equal(reserveUnusedPreheat(f.host, f.b, { maxSlots: 1 }), 'skipped_cap')
   // Stop/permission failure returns before runner.submitTurn.
   f.a._activeTurnCount = 0
@@ -131,12 +144,16 @@ test('cancelled admission keeps its unused capacity until TTL cleanup', async ()
   clearUnusedPreheats(f.host)
 })
 
-test('failed TTL shutdown retains capacity rather than allowing more unused runners', async () => {
+test('failed TTL shutdown retains capacity rather than allowing more unused runners', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const f = fixture()
-  f.a.runner.shutdown = async () => { throw Error('not closed') }
+  let attempts = 0
+  f.a.runner.shutdown = async () => { attempts++; throw Error('not closed') }
   reserveUnusedPreheat(f.host, f.a, { maxSlots: 1 })
   armUnusedPreheat(f.host, f.a, 1)
-  await delay(30)
+  t.mock.timers.tick(1)
+  await f.a.lock
+  assert.equal(attempts, 1)
   assert.equal(reserveUnusedPreheat(f.host, f.b, { maxSlots: 1 }), 'skipped_cap')
   clearUnusedPreheats(f.host)
 })

@@ -14,12 +14,11 @@
 import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import {
-  INFERENCE_SERVICE_TIERS,
   PLATFORM_REASONING_EFFORTS,
   authorityEngineToInferenceFamily,
   checkCapabilitySuperset,
   resolveLogicalModelId,
-  supportedServiceTiers as protocolSupportedServiceTiers,
+  remoteProbeModelForPlacement,
   validateDriverCapabilityManifest,
   validateRemoteProbeSnapshot,
   type DriverCapabilityManifest,
@@ -46,29 +45,6 @@ import {
 } from './unifiedPlacementRouter.js'
 
 const EFFORT_SET: ReadonlySet<string> = new Set<string>(PLATFORM_REASONING_EFFORTS)
-const TIER_SET: ReadonlySet<string> = new Set<string>(INFERENCE_SERVICE_TIERS)
-
-function deriveSupportedTiersForRemoteModel(
-  canonicalOrLogicalModel: string,
-  matchedProbeModel?: unknown,
-): readonly InferenceServiceTier[] {
-  const probeTiers =
-    matchedProbeModel && typeof matchedProbeModel === 'object' && 'supportedServiceTiers' in matchedProbeModel
-      ? (matchedProbeModel as { supportedServiceTiers?: unknown }).supportedServiceTiers
-      : undefined
-  if (Array.isArray(probeTiers)) {
-    const valid = probeTiers.filter((t): t is InferenceServiceTier => typeof t === 'string' && TIER_SET.has(t))
-    return Object.freeze(['standard', ...valid.filter((t) => t !== 'standard')] as const)
-  }
-  const extra: InferenceServiceTier[] = []
-  for (const tier of protocolSupportedServiceTiers(canonicalOrLogicalModel)) {
-    const tierName: string = tier
-    if (TIER_SET.has(tierName) && tierName !== 'standard') {
-      extra.push(tier)
-    }
-  }
-  return Object.freeze(['standard', ...extra] as const)
-}
 
 interface StickyBindingRow {
   readonly driver_id: string | null
@@ -162,7 +138,8 @@ function deriveModelCapabilityFromProbe(
   logicalModel: string,
   upstreamModelId: string,
   probeSnapshot: unknown,
-  canonicalModelId?: string,
+  canonicalModelId: string,
+  driverId: string,
 ): LogicalModelCapability {
   let supportsVision = false
   let supportedEfforts: readonly PlatformReasoningEffort[] = Object.freeze([
@@ -170,23 +147,16 @@ function deriveModelCapabilityFromProbe(
   ])
   let defaultEffort: PlatformReasoningEffort | null = 'medium'
   let supportsAdaptiveThinking = true
-  let matchedModelRaw: unknown
+  let supportedServiceTiers: readonly InferenceServiceTier[] = ['standard']
 
   if (probeSnapshot !== null && probeSnapshot !== undefined) {
     try {
       const snap = validateRemoteProbeSnapshot(probeSnapshot)
-      const rawModels = Array.isArray((probeSnapshot as { models?: unknown }).models)
-        ? ((probeSnapshot as { models: readonly unknown[] }).models)
-        : []
-      const matchedIdx =
-        snap.models.findIndex((m) => m.upstreamModelId === upstreamModelId) >= 0
-          ? snap.models.findIndex((m) => m.upstreamModelId === upstreamModelId)
-          : snap.models.findIndex((m) => m.upstreamModelId === logicalModel) >= 0
-            ? snap.models.findIndex((m) => m.upstreamModelId === logicalModel)
-            : 0
-      const matched = snap.models[matchedIdx]
-      matchedModelRaw = rawModels[matchedIdx]
+      const matched = remoteProbeModelForPlacement(
+        snap, driverId, canonicalModelId, upstreamModelId, logicalModel,
+      )
       if (matched) {
+        supportedServiceTiers = matched.supportedServiceTiers
         supportsVision = matched.supportsVision
         const validEfforts = matched.supportedEfforts.filter((e): e is PlatformReasoningEffort =>
           EFFORT_SET.has(e),
@@ -198,6 +168,10 @@ function deriveModelCapabilityFromProbe(
             ? (matched.defaultEffort as PlatformReasoningEffort)
             : (validEfforts[0] ?? null)
         supportsAdaptiveThinking = matched.supportsAdaptiveThinking
+      } else {
+        supportedEfforts = []
+        defaultEffort = null
+        supportsAdaptiveThinking = false
       }
     } catch {
       // Malformed or incomplete probe snapshot falls back conservatively to no-vision default.
@@ -211,10 +185,7 @@ function deriveModelCapabilityFromProbe(
     supportsVision,
     supportedEfforts,
     defaultEffort,
-    supportedServiceTiers: deriveSupportedTiersForRemoteModel(
-      canonicalModelId ?? logicalModel,
-      matchedModelRaw,
-    ),
+    supportedServiceTiers: Object.freeze(supportedServiceTiers),
     supportsReadOnly: true,
     supportsConsultTurn: true,
     supportsHermeticNoTools: true,
@@ -244,6 +215,7 @@ export function doesRemoteProfileSatisfyCapabilities(params: {
     normalizedUpstream,
     params.probeSnapshot,
     params.canonicalModel,
+    params.reg.driverId,
   )
   const manifest: DriverCapabilityManifest = validateDriverCapabilityManifest({
     schemaVersion: 5,
@@ -285,6 +257,7 @@ function buildRemoteCandidateDescriptor(params: {
     typeof row.canonical_model_id === 'string' && row.canonical_model_id.length > 0
       ? row.canonical_model_id
       : logicalModel,
+    reg.driverId,
   )
 
   const manifest: DriverCapabilityManifest = validateDriverCapabilityManifest({

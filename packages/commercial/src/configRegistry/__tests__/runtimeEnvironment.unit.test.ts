@@ -181,3 +181,35 @@ test('desktop settings bind at request start, read after the gate and never synt
     assert.equal(broken.allowWinFallback, false)
   })
 })
+
+test('process-only SDK, broker and remote MCP inputs cannot become public runtime settings', () => {
+  const restricted = new Set([
+    'OPENCLAUDE_TOOL_BROKER_MCP_TOKEN',
+    'OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE',
+    'OPENCLAUDE_TOOL_BROKER_LEASE_ID',
+    'OPENCLAUDE_MCP_CONFIG',
+    'OPENCLAUDE_CURSOR_MCP_CONFIG',
+  ])
+  for (const key of [
+    ...restricted,
+    'OPENCLAUDE_REMOTE_MCP_ALLOW_HTTP_HOSTS',
+    'OPENCLAUDE_REMOTE_MCP_LIST_TTL_MS',
+    'OPENCLAUDE_REMOTE_MCP_LIST_TIMEOUT_MS',
+    'OPENCLAUDE_REMOTE_MCP_CALL_TIMEOUT_MS',
+    'OPENCLAUDE_TOOL_BROKER_REQUIRED',
+    'OPENCLAUDE_PROVIDER',
+    'ANDROID_HOME',
+    'ANDROID_SDK_ROOT',
+    'HARMONYOS_SDK_HOME',
+    'DEVECO_SDK_HOME',
+    'OHOS_SDK_HOME',
+  ]) {
+    const spec = configRegistry.getSpec(key)
+    assert.ok(spec, key)
+    assert.equal(spec.envKey, key)
+    assert.equal(spec.tier, 'L0', key)
+    assert.equal(spec.settingKey, undefined, key)
+    assert.equal(spec.containerProjection, undefined, key)
+    if (restricted.has(key)) assert.equal(spec.sensitivity, 'secret', key)
+  }
+})

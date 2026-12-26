@@ -12,6 +12,8 @@ import {
   OPENCODE_GO_FAST_BILLING_MULTIPLIER,
   OPENCODE_GO_FAST_MODELS,
   SERVICE_TIERS,
+  remoteCodexServiceTiers,
+  turnLanePolicy,
   codexServiceTierBillingMultiplier,
   CODEX_SPEED_TIERS_CAPABILITY,
   codexTurnServiceTierValue,
@@ -29,7 +31,7 @@ import { formatMessageReplyPrompt, unwrapMessageReplyCurrentText } from '../mess
 import { OPENCODE_GO_RESPONSES_MODELS } from '../staticKeyProviders.js'
 
 describe('OCV5-434 / OCV5-798 service tiers', () => {
-  it('routes OpenCode Go Fast models and active local Codex GPT-6 models, never remote or retired', () => {
+  it('routes OpenCode Go Fast models and active local Codex GPT-6 models, including V4 twins, never uncommissioned or retired', () => {
     for (const id of [
       'gpt-6.3-astra',
       'gpt-6.3-astra-400k',
@@ -47,7 +49,7 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
     assert.equal(fastServiceTierRoute('opencode-gpt-6-luna'), 'opencode-responses')
     assert.equal(fastServiceTierRoute('opencode-gpt-5.6-luna'), 'opencode-responses')
     for (const id of [
-      'gpt-6-luna-remote',
+      'gpt-6.3-astra-1m-remote',
       'gpt-6-astra',
       'gpt-6-astra-1m',
       'gpt-6.1-sol',
@@ -82,7 +84,23 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
     assert.deepEqual(supportedServiceTiers('gpt-6.3-astra'), ['fast'])
     assert.deepEqual(supportedServiceTiers('gpt-6.2-astra'), ['fast'])
     assert.deepEqual(supportedServiceTiers('opencode-gpt-6-luna'), ['fast'])
-    assert.deepEqual(supportedServiceTiers('gpt-6-luna-remote'), [])
+    assert.deepEqual(supportedServiceTiers('gpt-6-luna-remote'), ['fast'])
+  })
+
+  it('limits V4 twins by observed upstream, plan, CLI version and explicit service tiers', () => {
+    const pro = { planType: 'pro', cliVersion: '0.180.0' }
+    const id = 'gpt-6.2-sol-remote'
+    const sol = { upstreamModelId: 'gpt-6.2-sol' }
+    assert.deepEqual(remoteCodexServiceTiers(id, pro, sol), ['fast', 'ultrafast'])
+    assert.deepEqual(remoteCodexServiceTiers(id, { ...pro, planType: 'plus' }, sol), ['fast'])
+    assert.deepEqual(remoteCodexServiceTiers(id, pro, { ...sol, supportedServiceTiers: [] }), [])
+    assert.deepEqual(remoteCodexServiceTiers(id, pro, { ...sol, supportedServiceTiers: ['standard', 'fast'] }), ['fast'])
+    assert.deepEqual(remoteCodexServiceTiers(id, pro, { upstreamModelId: 'gpt-6.3-astra' }), [])
+    for (const cliVersion of ['0.169.9', '', 'v0.180', '0.180.0-alpha']) {
+      assert.deepEqual(remoteCodexServiceTiers(id, { ...pro, cliVersion }, sol), [])
+    }
+    assert.equal(serviceTierBillingMultiplierNumber(id, 'ultrafast'), 6)
+    assert.equal(codexTurnServiceTierValue(id, null), 'default')
   })
 
   it('keeps OpenCode Go Fast models disjoint from Codex explicit standard models', () => {
@@ -110,7 +128,7 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
     assert.equal(codexServiceTierBillingMultiplier('gpt-6.3-astra', 'fast'), '2.000')
     assert.equal(codexServiceTierBillingMultiplier('gpt-6.2-astra', 'ultrafast'), null)
     assert.equal(codexServiceTierBillingMultiplier('gpt-6.2-astra', 'fast'), '2.000')
-    assert.equal(codexServiceTierBillingMultiplier('gpt-6-luna-remote', 'fast'), null)
+    assert.equal(codexServiceTierBillingMultiplier('gpt-6-luna-remote', 'fast'), '2.000')
     assert.equal(codexServiceTierBillingMultiplier('opencode-gpt-6-luna', 'fast'), null)
   })
 
@@ -128,7 +146,7 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
     assert.equal(codexTurnServiceTierValue('gpt-6.2-astra', 'fast'), 'priority')
     assert.equal(codexTurnServiceTierValue('gpt-6.2-astra', 'ultrafast'), 'default')
     assert.equal(codexTurnServiceTierValue('gpt-6.1-sol', 'fast'), 'default')
-    assert.equal(codexTurnServiceTierValue('gpt-6-luna-remote', 'fast'), undefined)
+    assert.equal(codexTurnServiceTierValue('gpt-6-luna-remote', 'fast'), 'priority')
     assert.equal(codexTurnServiceTierValue('gpt-5.6-sol', 'fast'), undefined)
   })
 
@@ -256,10 +274,25 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
       assert.equal(serviceTierBillingMultiplierNumber(id, 'fast'), 2, id)
       assert.equal(serviceTierBillingMultiplierNumber(id, null), 1, id)
     }
-    for (const id of ['gpt-6-luna-remote', 'glm-5.2', null, undefined]) {
+    for (const id of ['gpt-6-luna-1m-remote', 'glm-5.2', null, undefined]) {
       assert.equal(serviceTierBillingMultiplierNumber(id, 'ultrafast'), 1, String(id))
       assert.equal(serviceTierBillingMultiplierNumber(id, 'fast'), 1, String(id))
       assert.equal(serviceTierBillingMultiplierNumber(id, null), 1, String(id))
+    }
+  })
+})
+
+describe('engine family policy is routing metadata, not a model or placement grant', () => {
+  it('distinguishes local OAuth, native remote options and settlement', () => {
+    assert.deepEqual(turnLanePolicy('codex'), { remoteCodexOptions: true, priceByCodexTier: true, requiresAntigravityOAuth: false })
+    assert.deepEqual(turnLanePolicy('antigravity'), { remoteCodexOptions: false, priceByCodexTier: false, requiresAntigravityOAuth: true })
+    assert.equal(Object.isFrozen(turnLanePolicy('codex')), true)
+  })
+
+  it('does not coerce an unrecognized engine into another family', () => {
+    const invalid = { toString() { throw new Error('no coercion') } }
+    for (const kind of ['ccb', 'codex-remote', 'CODEX', 'codex ', '__proto__', ['codex'], invalid, null]) {
+      assert.deepEqual(turnLanePolicy(kind), { remoteCodexOptions: false, priceByCodexTier: false, requiresAntigravityOAuth: false })
     }
   })
 })

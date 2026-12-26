@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
 import { ChatInteractionContext } from "../tool/context";
@@ -560,6 +560,65 @@ describe("token 用量并入 MetaRow(M-08)", () => {
     expect(screen.queryByText(/token/i)).not.toBeInTheDocument();
     expect(document.querySelector("time")).toBeNull();
   });
+});
+
+describe("消息卡复制反馈", () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  function setup() {
+    vi.useFakeTimers();
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    const view = render(
+      <AssistantCard
+        msg={{ id: "a-copy", role: "assistant", ts: 0, text: "完整回答", usage: { traceId: "trace-copy" } }}
+        ctx={ERR_CTX}
+        cb={{}}
+      />,
+    );
+    return { writeText, unmount: view.unmount };
+  }
+
+  for (const [name, text] of [["复制", "完整回答"], ["复制请求ID trace-copy", "trace-copy"]] as const) {
+    test(`${name}：快速重复点击从最后一次复制成功续期，卸载清掉尚未触发的计时器`, async () => {
+      const { writeText, unmount } = setup();
+      const button = screen.getByRole("button", { name });
+      const click = () => act(async () => { fireEvent.click(button); });
+      await click();
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+      expect(button).toHaveClass("text-success");
+      act(() => { vi.advanceTimersByTime(1_000); });
+      await click();
+      expect(writeText).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(1);
+      act(() => { vi.advanceTimersByTime(1_499); });
+      expect(button).toHaveClass("text-success");
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(button).not.toHaveClass("text-success");
+      await click();
+      expect(vi.getTimerCount()).toBe(1);
+      unmount();
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    test(`${name}：卸载后才完成剪贴板写入，不能重新启动计时器`, async () => {
+      const { writeText, unmount } = setup();
+      let release!: () => void;
+      const pending = new Promise<void>((resolve) => { release = resolve; });
+      writeText.mockReturnValueOnce(pending);
+      fireEvent.click(screen.getByRole("button", { name }));
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+      unmount();
+      await act(async () => { release(); await pending; });
+      expect(vi.getTimerCount()).toBe(0);
+    });
+  }
 });
 
 describe("剪贴板失败提示(M-20)", () => {

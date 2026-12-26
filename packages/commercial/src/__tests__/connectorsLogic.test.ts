@@ -461,9 +461,8 @@ describe('checkFeishuScopes / normalizeScopes(P2#12)', () => {
 // ─── P1#3:飞书刷新锁续租(compare-and-PEXPIRE)─────────────────────────────
 
 describe('startLeaseRenewal(P1#3:锁续租 + lease 丢失中止)', () => {
-  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
-
-  test('持有期间周期性续租成功 → 不触发 onLost', async () => {
+  test('持有期间周期性续租成功 → 不触发 onLost', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const renewCalls: unknown[][] = []
     const redis: ConnectorRedis = {
       async eval(_script, _n, ...args) {
@@ -482,18 +481,23 @@ describe('startLeaseRenewal(P1#3:锁续租 + lease 丢失中止)', () => {
         lost = true
       },
     })
-    // 给足挂钟时间(测试运行器并发下 10ms 定时器会被 starve,不断言精确次数)
-    await sleep(120)
-    stop()
+    t.mock.timers.tick(9)
+    assert.equal(renewCalls.length, 0)
+    t.mock.timers.tick(1)
+    await Promise.resolve()
+    t.mock.timers.tick(10)
+    await Promise.resolve()
     assert.equal(lost, false)
-    assert.ok(renewCalls.length >= 1, `持锁期间应至少续租一次,实际 ${renewCalls.length}`)
+    assert.equal(renewCalls.length, 2)
+    stop()
     // 每次续租带 lockKey + lease + ttl(compare-and-PEXPIRE 语义)
     assert.equal(renewCalls[0]![0], 'k')
     assert.equal(renewCalls[0]![1], 'lease-1')
     assert.equal(renewCalls[0]![2], 30_000)
   })
 
-  test('lease 被抢走(eval 返回 0)→ 调 onLost(据此 abort 在飞请求)', async () => {
+  test('lease 被抢走(eval 返回 0)→ 调 onLost(据此 abort 在飞请求)', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const redis: ConnectorRedis = {
       async eval() {
         return 0 // 续租失败=锁已不在我手
@@ -510,14 +514,18 @@ describe('startLeaseRenewal(P1#3:锁续租 + lease 丢失中止)', () => {
         lost += 1
       },
     })
-    await sleep(35)
+    t.mock.timers.tick(10)
+    await Promise.resolve()
+    assert.equal(lost, 1, 'lease 丢失必须触发 onLost')
     stop()
-    assert.ok(lost >= 1, 'lease 丢失必须触发 onLost')
   })
 
-  test('Redis 抖动(eval 抛错)→ 不误报 onLost(真 fencing 在 DB CAS)', async () => {
+  test('Redis 抖动(eval 抛错)→ 不误报 onLost(真 fencing 在 DB CAS)', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    let attempts = 0
     const redis: ConnectorRedis = {
       async eval() {
+        attempts++
         throw new Error('redis down')
       },
     }
@@ -532,12 +540,17 @@ describe('startLeaseRenewal(P1#3:锁续租 + lease 丢失中止)', () => {
         lost = true
       },
     })
-    await sleep(35)
-    stop()
+    t.mock.timers.tick(10)
+    await Promise.resolve()
+    t.mock.timers.tick(10)
+    await Promise.resolve()
+    assert.equal(attempts, 2, '抖动后仍需尝试续租')
     assert.equal(lost, false)
+    stop()
   })
 
-  test('stop() 后不再续租(幂等)', async () => {
+  test('stop() 后不再续租(幂等)', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     let calls = 0
     const redis: ConnectorRedis = {
       async eval() {
@@ -553,11 +566,14 @@ describe('startLeaseRenewal(P1#3:锁续租 + lease 丢失中止)', () => {
       intervalMs: 10,
       onLost: () => {},
     })
-    await sleep(25)
+    t.mock.timers.tick(10)
+    await Promise.resolve()
+    assert.equal(calls, 1)
     stop()
     stop() // 幂等
     const after = calls
-    await sleep(30)
+    t.mock.timers.tick(30)
+    await Promise.resolve()
     assert.equal(calls, after, 'stop 后不应再有续租调用')
   })
 })

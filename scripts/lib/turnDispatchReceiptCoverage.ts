@@ -161,15 +161,16 @@ function hasIdleMinutesBinding(statement: ts.ReturnStatement, fnBody: ts.Block):
   return false
 }
 
-// A privacy refusal may not be inferred from text or returned on transport failure.
+// A pre-start refusal may not be inferred from text or returned on transport failure.
 // Check both enclosing conditions and the actual protocol constant, not just its spelling.
 const privacyCode = 'PROMPT_PRIVACY_UNAVAILABLE'
-function isConfirmedPrivacyRefusal(statement: ts.ReturnStatement, body: ts.Block): boolean {
+const compactCode = 'SESSION_COMPACT_IN_PROGRESS'
+function isConfirmedRefusal(statement: ts.ReturnStatement, body: ts.Block, code: string): boolean {
   const check = statement.parent
   if (!ts.isIfStatement(check) || check.thenStatement !== statement ||
     !ts.isBinaryExpression(check.expression) || check.expression.operatorToken.kind !== ts.SyntaxKind.EqualsEqualsEqualsToken ||
     text(check.expression.left) !== 'res.userFailureCode' || !ts.isIdentifier(check.expression.right) ||
-    check.expression.right.text !== privacyCode) return false
+    check.expression.right.text !== code) return false
   const block = check.parent
   const response = block.parent
   return ts.isBlock(block) && ts.isIfStatement(response) && response.parent === body && response.thenStatement === block &&
@@ -179,7 +180,7 @@ function isConfirmedPrivacyRefusal(statement: ts.ReturnStatement, body: ts.Block
 }
 
 /** Reachable returns may only be DISPATCH_NOT_ACCEPTED, the parsed byte count,
- * the protocol idle-recovery interval or an exact, confirmed privacy refusal.
+ * the protocol idle-recovery interval or an exact, confirmed privacy/compaction refusal.
  * Dead returns and local shadows of the protocol helpers do not count. */
 export function assertRejectedDispatchFailureHelper(source: string): void {
   const file = parse('attachmentTotalFailure.ts', source)
@@ -191,6 +192,7 @@ export function assertRejectedDispatchFailureHelper(source: string): void {
     'parseAttachmentTotalExceeded',
     'parseIdleRecoveryPending',
     privacyCode,
+    compactCode,
   ])
   let shadow = false
   function see(node: ts.Node): void {
@@ -222,6 +224,7 @@ export function assertRejectedDispatchFailureHelper(source: string): void {
   let sawAttachment = false
   let sawIdleRecovery = false
   let sawPrivacy = false
+  let sawCompact = false
   for (const statement of reachable.returns) {
     const expr = statement.expression
     if (expr && ts.isStringLiteral(expr) && expr.text === 'DISPATCH_NOT_ACCEPTED') {
@@ -233,8 +236,12 @@ export function assertRejectedDispatchFailureHelper(source: string): void {
       sawAttachment = true
       continue
     }
-    if (expr && ts.isIdentifier(expr) && expr.text === privacyCode && isConfirmedPrivacyRefusal(statement, fn.body)) {
+    if (expr && ts.isIdentifier(expr) && expr.text === privacyCode && isConfirmedRefusal(statement, fn.body, privacyCode)) {
       sawPrivacy = true
+      continue
+    }
+    if (expr && ts.isIdentifier(expr) && expr.text === compactCode && isConfirmedRefusal(statement, fn.body, compactCode)) {
+      sawCompact = true
       continue
     }
     if (expr && isIdleRecoveryTemplate(expr) && hasIdleMinutesBinding(statement, fn.body)) {
@@ -246,6 +253,9 @@ export function assertRejectedDispatchFailureHelper(source: string): void {
   if (!sawHistorical || !sawAttachment) fail('rejectedDispatchFailureCode must keep both terminal returns')
   if (!sawPrivacy || !importsFromProtocol(file, privacyCode)) {
     fail('confirmed privacy rejection must retain the exact protocol code')
+  }
+  if (!sawCompact || !importsFromProtocol(file, compactCode)) {
+    fail('confirmed compaction rejection must retain the exact protocol code')
   }
   if (sawIdleRecovery && !importsFromProtocol(file, 'parseIdleRecoveryPending')) {
     fail('idle-recovery codes must be imported from protocol')

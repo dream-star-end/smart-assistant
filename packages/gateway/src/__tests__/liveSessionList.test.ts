@@ -10,15 +10,14 @@
  */
 import { readSessionManagerSource } from './helpers/sessionManagerSource.js'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { getActiveBackend } from '@openclaude/storage'
+import { handleClientSessionsHttp, type ClientSessionsHttpIo } from '../routes/clientSessions.js'
 import { describe, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 import { filterUserVisibleLiveSessions } from '../server.js'
 import { isTempSessionKey } from '../sessionManager.js'
 import { buildPatrolSessionKey, isPatrolSessionKey } from '../taskboard/domain.js'
 
-const here = dirname(fileURLToPath(import.meta.url))
 const PATROL_KEY = buildPatrolSessionKey('main', 'ticket-1', 'stage::design', 'run-9')
 const WEBCHAT_KEY = 'agent:main:webchat:dm:web-peer-1'
 const DELEGATE_KEY = 'agent:reviewer:delegate:main:1783900000000'
@@ -95,17 +94,22 @@ describe('isTempSessionKey', () => {
 })
 
 describe('接线未漂移', () => {
-  test('/api/sessions 走 filterUserVisibleLiveSessions,且调用 isPatrolSessionKey', () => {
-    // OCV5-465: the /api/sessions route and its filter moved to routes/clientSessions.ts.
-    const source = readFileSync(join(here, '..', 'routes', 'clientSessions.ts'), 'utf8')
-    const start = source.indexOf("if (url.pathname === '/api/sessions') {")
-    const end = source.indexOf("if (url.pathname === '/api/sessions/list'", start)
-    assert.ok(start >= 0, 'GET /api/sessions handler missing')
-    assert.ok(end > start, 'GET /api/sessions/list marker missing')
-    const block = source.slice(start, end)
-    assert.match(block, /filterUserVisibleLiveSessions\(/)
-    assert.match(source, /import \{ isPatrolSessionKey \} from '\.\.\/taskboard\/domain\.js'/)
-    assert.match(source, /if \(isPatrolSessionKey\(s\.sessionKey\)\) return false/)
+  test('/api/sessions excludes patrol, delegate and unowned rows even when the storage IDs collide', async (t) => {
+    t.mock.method(getActiveBackend(), 'listClientSessions', async () => ({
+      sessions: [{ id: 'stage' }, { id: 'web-peer-1' }],
+    }))
+    const visible = live(WEBCHAT_KEY)
+    const response = await new Promise<unknown>((resolve) => {
+      const io = {
+        getUserId: () => 'default',
+        listSessions: () => [live(PATROL_KEY), visible, live(DELEGATE_KEY), live('agent:main:webchat:dm:web-other')],
+        sendJson: (_res: ServerResponse, status: number, body: unknown) => resolve({ status, body }),
+      } as unknown as ClientSessionsHttpIo
+      assert.equal(handleClientSessionsHttp(
+        io, { method: 'GET' } as IncomingMessage, {} as ServerResponse, new URL('http://localhost/api/sessions'),
+      ), true)
+    })
+    assert.deepEqual(response, { status: 200, body: { sessions: [visible] } })
   })
 
   test('LRU 驱逐使用 isTempSessionKey', () => {

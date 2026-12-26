@@ -55,12 +55,14 @@ test('a different SID proceeds while the first SID transaction is held', async (
   const first = withSessionFile(file(), scope(), true, async () => { entered(); await held })
   await ready
   const otherScope = { ...scope(), sessionId: '60700000-0000-4000-8000-000000000002' }
+  const otherPath = join(projects, 'cwd-a', `${otherScope.sessionId}.jsonl`)
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     await Promise.race([
-      appendSessionFile(join(projects, 'cwd-a', `${otherScope.sessionId}.jsonl`), 'independent\n', otherScope),
+      appendSessionFile(otherPath, 'independent\n', otherScope),
       new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error('DIFFERENT_SID_WAS_BLOCKED')), 1000) }),
     ])
+    expect(await readFile(otherPath, 'utf8')).toBe('independent\n')
   } finally { if (timer) clearTimeout(timer); release(); await first }
 })
 

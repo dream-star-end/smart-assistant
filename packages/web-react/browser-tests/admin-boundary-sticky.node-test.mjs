@@ -44,19 +44,20 @@ test("INC-20261009-ADMIN-BOUNDARY-STICKY: one crashed admin page does not lock t
   // The crash overlay covers the sidebar and offers only 「刷新」: without reloading, the user leaves
   // the crashed tab with the browser Back button or through an admin deep link (hash navigation).
   await page.goto(`${server.url}#tab=dashboard`);
-  await page.waitForTimeout(1500);
+  const heading = (name) => main.getByRole("heading", { name, level: 1, exact: true });
+  await heading("总览").waitFor();
   assert.equal(await main.getByText(ERROR, { exact: true }).count(), 0, "the dashboard renders before the crash");
   await page.getByRole("button", { name: "用户", exact: true }).first().click();
   await main.getByText(ERROR, { exact: true }).waitFor({ timeout: 20000 });
   const visits = [];
-  const visit = async (how, go) => {
+  const visit = async (how, title, go) => {
     await go();
-    await page.waitForTimeout(1500);
+    await heading(title).waitFor();
     visits.push({ how, hash: await page.evaluate(() => location.hash), errors: await main.getByText(ERROR, { exact: true }).count() });
   };
-  await visit("back", () => page.goBack());
-  await visit("deep link alerts", () => page.evaluate(() => { location.hash = "#tab=alerts"; }));
-  await visit("deep link selfheal", () => page.evaluate(() => { location.hash = "#tab=selfheal"; }));
+  await visit("back", "总览", () => page.goBack());
+  await visit("deep link alerts", "告警", () => page.evaluate(() => { location.hash = "#tab=alerts"; }));
+  await visit("deep link selfheal", "自愈修复", () => page.evaluate(() => { location.hash = "#tab=selfheal"; }));
   // The crash stays confined to its own tab: going back there shows it again.
   await page.evaluate(() => { location.hash = "#tab=users"; });
   await main.getByText(ERROR, { exact: true }).waitFor({ timeout: 10000 });

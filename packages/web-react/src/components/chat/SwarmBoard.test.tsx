@@ -497,7 +497,7 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     for (const [i, kind] of ["writer", "developer", "operator"].entries()) {
       const seat = grid.getByRole("button", { name: new RegExp(members[i].name) });
       expect(seat).toHaveAttribute("data-desk", kind);
-      expect(seat.querySelector("svg.oc-desk-bot")).toBeTruthy();
+      expect(seat.querySelector(`[data-crew="${kind}"] svg`)).toBeTruthy();
       expect(within(seat).getByText(`工作进度 ${i}`)).toBeVisible();
     }
     const updated = makeSnapshot({ members: [...members].reverse() });
@@ -511,6 +511,30 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     fireEvent.click(activity);
     fireEvent.click(screen.getByText(`全部 ${updated.totalPosts} 条`));
     expect(onOpenBoard).toHaveBeenLastCalledWith({ snapshot: updated });
+  });
+
+  it("shows a single team clock, unread discussion count and member timing on demand", () => {
+    const member = { ...makeSnapshot().members[1], unreadCount: 15, elapsedMs: 123_000, activity: "运行命令 · vitest" };
+    const onOpenBoard = vi.fn();
+    const snapshot = makeSnapshot({ members: [member], posts: [], totalPosts: 0 });
+    render(<SwarmInlineCard snapshot={snapshot} onOpenBoard={onOpenBoard} />);
+    const card = screen.getByTestId("swarm-inline-card");
+    expect(card).toHaveClass("oc-surface-card");
+    expect(within(card).getByText("1 人执行中")).toBeVisible();
+    expect(within(card).getByTestId("swarm-inline-elapsed")).toBeVisible();
+    expect(within(card).queryByTestId("swarm-member-live-elapsed-parser")).toBeNull();
+    const row = within(card).getByRole("button", { name: /15 条未读/ });
+    expect(within(row).getByText("vitest").tagName).toBe("CODE");
+    fireEvent.click(row);
+    expect(onOpenBoard).toHaveBeenCalledWith({ snapshot, focusMember: "parser" });
+    const metrics = within(card).getByTestId("swarm-inline-telemetry-toggle");
+    fireEvent.click(metrics);
+    expect(within(row).getByTestId("swarm-member-live-elapsed-parser")).toHaveTextContent("成员计时");
+    fireEvent.click(metrics);
+    expect(within(row).queryByTestId("swarm-member-live-elapsed-parser")).toBeNull();
+    fireEvent.click(within(card).getByTestId("swarm-collapse-toggle"));
+    expect(within(card).getByText("1 人执行中")).toBeVisible();
+    expect(within(card).queryByTestId("swarm-member-grid")).toBeNull();
   });
 
   it("keeps the same crew face from desk to board, post, profile and archive, without dressing up human posts", () => {
@@ -1196,8 +1220,10 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
       </div>,
     );
 
-    // Running SwarmInlineCard starts expanded and shows live member ticker + P2P badge
+    // Running cards start expanded; individual clocks belong to the metrics disclosure.
     expect(screen.getByTestId("swarm-collapse-toggle").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByTestId("swarm-member-live-elapsed-parser")).toBeNull();
+    fireEvent.click(screen.getByTestId("swarm-inline-telemetry-toggle"));
     expect(screen.getByTestId("swarm-member-live-elapsed-parser")).toBeTruthy();
 
     const drawer = screen.getByTestId("swarm-board-drawer");

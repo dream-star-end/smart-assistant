@@ -326,9 +326,16 @@ describe("HtmlPreview 文件桥", () => {
     const { container } = render(<HtmlPreview code={BRIDGE} />);
     const f = frame(container);
     const token = tokenOf(f);
-    fromFrame(f, { oc: "embed", token, type: "file", id: 9, path: "/home/agent/.openclaude/generated/plan.png" });
-    await new Promise((r) => setTimeout(r, 20));
+    const path = "/home/agent/.openclaude/generated/plan.png";
+    const post = vi.spyOn(f.contentWindow as Window, "postMessage");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("png", { headers: { "content-type": "image/png" } }));
+    fromFrame(f, { oc: "embed", token, type: "file", id: 9, path });
     expect(resolve).not.toHaveBeenCalled();
+    fromFrame(f, { oc: "embed", token, type: "ready" });
+    fromFrame(f, { oc: "embed", token, type: "file", id: 10, path });
+    await waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({ id: 10, ok: true }), "*", expect.any(Array)));
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(resolve).toHaveBeenCalledWith(path);
   });
 
   // OCV5-573:宿主只回 ready 之后的文件请求;引导脚本曾先 wire() 后报 ready,静态 data-oc-src 的请求被丢,图片永远空白。
@@ -363,8 +370,10 @@ describe("HtmlPreview 文件桥", () => {
     const f = frame(container);
     const token = tokenOf(f);
     const post = vi.spyOn(f.contentWindow as Window, "postMessage");
-    fromFrame(f, { oc: "embed", token, type: "file", id: 2, path: "/home/agent/.openclaude/generated/plan.png" });
-    await new Promise((r) => setTimeout(r, 20));
+    fromFrame(f, { oc: "embed", token, type: "ready" });
+    await act(async () => {
+      fromFrame(f, { oc: "embed", token, type: "file", id: 2, path: "/home/agent/.openclaude/generated/plan.png" });
+    });
     expect(resolve).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalledWith(expect.objectContaining({ type: "file" }), "*", expect.anything());
   });
@@ -392,10 +401,13 @@ describe("HtmlFileEmbed", () => {
   });
 
   it("引用相对资源的 .html 文件只给下载卡", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('<script src="app.js"></script>', { status: 200 }));
+    const response = new Response('<script src="app.js"></script>', { status: 200 });
+    const readBody = vi.spyOn(response, "text");
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(response);
     const { container } = render(<HtmlFileEmbed src="/home/agent/.openclaude/generated/site.html" filename="site.html" />);
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 20));
+    await waitFor(() => expect(readBody).toHaveBeenCalled());
+    await act(async () => { await readBody.mock.results[0]!.value; });
     expect(container.querySelector("iframe")).toBeNull();
     expect(screen.getByTestId("filecard")).toBeInTheDocument();
   });

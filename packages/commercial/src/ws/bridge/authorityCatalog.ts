@@ -1,4 +1,4 @@
-import { grokExecutionUpstream, type ModelExecutionDescriptor } from "@openclaude/protocol";
+import { grokExecutionUpstream, modelReasoningPolicy, remoteCodexBaseId, turnLanePolicy, type ModelExecutionDescriptor } from "@openclaude/protocol";
 import {
   platformAuxModels,
   type ModelCatalogCache,
@@ -40,11 +40,16 @@ function buildSignedCcbCapability(d: CatalogExecutionDescriptor): Record<string,
 
 export function toProtocolDescriptor(d: CatalogExecutionDescriptor): ModelExecutionDescriptor {
   const profile = d.capabilityProfile;
+  // Only inherit a default that the authorized remote descriptor can actually run.
+  const twin = turnLanePolicy(d.engine).remoteCodexOptions && d.placement === "remote_pool" && remoteCodexBaseId(d.canonicalModel);
+  const localDefault = twin && d.upstreamModelId === twin ? modelReasoningPolicy(twin).codexModelDefault : null;
+  const defaultEffort = localDefault && profile.reasoning.supported.includes(localDefault)
+    ? localDefault : profile.reasoning.codexModelDefault;
   const capabilityProfile: Record<string, DescriptorJsonValue> = {
     supportsVision: profile.supportsVision,
     reasoning: {
       supported: [...profile.reasoning.supported],
-      codexModelDefault: profile.reasoning.codexModelDefault,
+      codexModelDefault: defaultEffort,
     },
     ccb: buildSignedCcbCapability(d),
   };
@@ -58,9 +63,9 @@ export function toProtocolDescriptor(d: CatalogExecutionDescriptor): ModelExecut
     capabilitySchemaVersion: d.capabilitySchemaVersion,
     contextWindow: d.contextWindow,
     supportedEfforts: [...profile.reasoning.supported],
-    ...(profile.reasoning.codexModelDefault === null
+    ...(defaultEffort === null
       ? {}
-      : { codexDefaultEffort: profile.reasoning.codexModelDefault }),
+      : { codexDefaultEffort: defaultEffort }),
     supportsVision: profile.supportsVision,
   };
 }

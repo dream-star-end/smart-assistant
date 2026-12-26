@@ -537,7 +537,26 @@ describe("OCV5-824 R2 real-PG verification (B1-B8 + N1)", () => {
       // Prune's initial candidate SELECT sees tape_recoverable=true (uncommitted recovery job invisible),
       // then its destructive tx blocks on the advisory lock until connRecovery commits!
       const prunePromise = pruneRetiredLiveFrames(pool, { olderThanDays: 7, batchSize: 100, nowMs });
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      // Confirm real lock contention rather than assuming prune reached the lock after a sleep.
+      const deadline = Date.now() + 3_000;
+      let pruneSettled = false;
+      void prunePromise.then(() => { pruneSettled = true; }, () => { pruneSettled = true; });
+      for (;;) {
+        if (pruneSettled) {
+          await prunePromise;
+          assert.fail("prune bypassed recovery lock");
+        }
+        const { rows } = await connRecovery.query<{ waiting: boolean }>(
+          `SELECT EXISTS (
+             SELECT 1 FROM pg_locks l
+             WHERE l.locktype = 'advisory' AND NOT l.granted
+               AND pg_backend_pid() = ANY(pg_blocking_pids(l.pid))
+           ) AS waiting`,
+        );
+        if (rows[0]?.waiting) break;
+        assert.ok(Date.now() < deadline, "prune never blocked on the recovery advisory lock");
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       await connRecovery.query("COMMIT");
 
       const raceResult = await prunePromise;

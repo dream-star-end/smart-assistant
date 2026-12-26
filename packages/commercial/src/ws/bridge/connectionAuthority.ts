@@ -3,6 +3,13 @@ import {
   CODEX_CONTEXT_TIER_CAPABILITY,
   CODEX_ENGINE_MODELS,
   CODEX_PERSISTENT_CAPABILITY,
+  REMOTE_CODEX_OPTIONS_CAPABILITY,
+  remoteCodexBaseId,
+  turnLanePolicy,
+  resolveEffectiveTurnServiceTier,
+  isClientMessageId,
+  isHiddenSystemAgentId,
+  type RemoteCodexOptions,
   CODEX_SPEED_TIERS_CAPABILITY,
   codexModelRequiresRuntimeContextTierCapability,
   codexTransportModelId,
@@ -23,6 +30,7 @@ import {
   type RemoteExecutionBackend,
 } from "@openclaude/protocol";
 import { getLogicalModelResolutionDiagnostics } from "../../account-pool/remotePool/logicalModelBindingsSync.js";
+import { extractInboundPromptText } from "../../billing/codexServiceTierPricing.js";
 import type { ModelCatalogSnapshot } from "../../billing/modelCatalog.js";
 import { projectContextWindowForRole } from "../../billing/modelRolePolicy.js";
 import { releaseRecoveryForTransportWait } from "../../dispatch/turnRecoveryStore.js";
@@ -245,6 +253,7 @@ export function onContainerAttest(
   ctx.codexContextTierAttestSeen = true;
   ctx.containerHasCodexContextTiers = caps.includes(CODEX_CONTEXT_TIER_CAPABILITY);
   ctx.containerHasCodexPersistent = caps.includes(CODEX_PERSISTENT_CAPABILITY);
+  ctx.containerHasRemoteCodexOptions = caps.includes(REMOTE_CODEX_OPTIONS_CAPABILITY);
   ctx.attestState = "ok";
   registerAttestedExecutors(ctx);
   if (ctx.attestTimer !== null) {
@@ -424,6 +433,37 @@ export interface SealAuthorityFieldsArgs {
   onLocalFallbackCommitted?: (h: LocalFallbackCommittedHandle) => void;
 }
 
+/** Bind exactly the requested option to this signed V4 turn, not the saved
+ * model descriptor. Do not treat native levels as reusable platform efforts. */
+export function withRemoteCodexTurnOptions(
+  exec: ResolvedTurnExecution,
+  frame: Readonly<Record<string, unknown>>,
+  options: RemoteCodexOptions,
+): ResolvedTurnExecution | null {
+  const base = remoteCodexBaseId(exec.canonicalModel);
+  if (!base || exec.placement !== "remote_pool" || !turnLanePolicy(exec.engine).remoteCodexOptions ||
+      exec.upstreamModelId !== base || frame.model !== exec.canonicalModel) return null;
+  const native = frame.effortLevel === "ultra" || frame.effortLevel === "persistent" ? frame.effortLevel : null;
+  const content = frame.content as { imageEdit?: unknown; recovery?: { automatic?: unknown } } | undefined;
+  if (native && (!options[native] || frame.serviceTier != null || frame.channel !== "webchat" ||
+      (frame.peer as { kind?: unknown } | undefined)?.kind !== "dm" || !isClientMessageId(frame.clientMessageId) ||
+      isHiddenSystemAgentId(typeof frame.agentId === "string" ? frame.agentId : "main") ||
+      frame.conversationMode === "plan" || content?.imageEdit || content?.recovery?.automatic ||
+      (frame.collabMode !== "solo" && frame.collabMode !== "team" && frame.collabMode !== "swarm"))) return null;
+  const tier = resolveEffectiveTurnServiceTier({
+    model: exec.canonicalModel, serviceTier: frame.serviceTier,
+    agentId: typeof frame.agentId === "string" ? frame.agentId : "main",
+    collabMode: frame.collabMode, advisorModel: frame.advisorModel,
+    text: extractInboundPromptText(frame),
+  });
+  if (!native && (!tier || !options.service_tiers.includes(tier))) return null;
+  return { ...exec, descriptor: { ...exec.descriptor, capabilityProfile: {
+    ...exec.descriptor.capabilityProfile,
+    ...(native ? { codexTurnEffort: native } : {}),
+    ...(tier ? { codexServiceTier: tier } : {}),
+  } } };
+}
+
 export async function sealAuthorityFieldsOrReject(
   ctx: BridgeConnectionCtx,
   args: SealAuthorityFieldsArgs,
@@ -444,6 +484,24 @@ export async function sealAuthorityFieldsOrReject(
     }
     return null;
   };
+  let exec = args.exec;
+  const frame = args.inboundFrame;
+  const advancedRemoteCodex = exec.placement === "remote_pool" && turnLanePolicy(exec.engine).remoteCodexOptions &&
+    (frame?.effortLevel === "ultra" || frame?.effortLevel === "persistent" || frame?.serviceTier != null);
+  if (advancedRemoteCodex && frame) {
+    if (ctx.endpoint?.desktop || !ctx.containerHasRemoteCodexOptions || !ctx.shared.deps.remoteCodexOptions) {
+      return reject("CONTAINER_OUTDATED", "当前运行环境尚未支持远端 Codex 高级参数，请更新后重试。", "remote_codex_unavailable");
+    }
+    const options = await ctx.shared.deps.remoteCodexOptions(ctx.uid, exec.canonicalModel).catch(err => {
+      args.log?.warn("remote Codex capability lookup failed", { err });
+      return undefined;
+    });
+    const admitted = options && withRemoteCodexTurnOptions(exec, frame, options);
+    if (!admitted || ctx.cleaned) {
+      return reject("MODEL_NOT_AVAILABLE", "当前远端模型无法执行所选参数，请刷新模型列表后重试。", "remote_codex_option_unavailable");
+    }
+    exec = admitted;
+  }
   let dbEpoch: bigint;
   try {
     dbEpoch = await ctx.readEpochAtSign();
@@ -484,7 +542,7 @@ export async function sealAuthorityFieldsOrReject(
     hasLocalHistory: Array.isArray(args.historicalMessages) && args.historicalMessages.length > 0,
     excludeClientMessageId: args.excludeClientMessageId,
     enableCrossPoolCheckpoint: args.enableCrossPoolCheckpoint,
-    exec: args.exec,
+    exec,
     billingRequestId: args.billingRequestId,
     authorityTurnId: args.authorityTurnId,
     ...turnReqs,
@@ -492,9 +550,9 @@ export async function sealAuthorityFieldsOrReject(
     ...(desktopPublicKeyring ? { publicKeyring: desktopPublicKeyring } : {}),
     log: args.log,
     cc5BackendSelector: deps.cc5BackendSelector,
-    crossPoolFallbackSelector: isDesktop ? undefined : deps.crossPoolFallbackSelector,
+    crossPoolFallbackSelector: isDesktop || advancedRemoteCodex ? undefined : deps.crossPoolFallbackSelector,
     returnToRemoteGrantResolver: deps.returnToRemoteGrantResolver,
-    forcedLocalMigrationResolver: isDesktop ? undefined : deps.forcedLocalMigrationResolver,
+    forcedLocalMigrationResolver: isDesktop || advancedRemoteCodex ? undefined : deps.forcedLocalMigrationResolver,
     recordRemotePlacement: deps.recordRemotePlacement,
     prepareLocalFallbackTransport: isDesktop ? undefined : args.prepareLocalFallbackTransport,
     onLocalFallbackCommitted: isDesktop ? undefined : args.onLocalFallbackCommitted,

@@ -276,6 +276,7 @@ class FakeRouteRunner extends EventEmitter {
   lastActivityAt = Date.now()
   effortLevel: string | undefined = undefined
   model: string | undefined = 'gpt-5.6-sol'
+  submittedInputs: TurnParams['input'][] = []
   routeCalls: Array<CodexProviderConfigOverride | null> = []
 
   setTraceId(): void {}
@@ -287,7 +288,8 @@ class FakeRouteRunner extends EventEmitter {
   interrupt(): boolean { return false }
   async shutdown(): Promise<void> {}
 
-  submitTurn(_params: TurnParams): EngineTurnRun {
+  submitTurn(params: TurnParams): EngineTurnRun {
+    this.submittedInputs.push(params.input)
     return {
       submitted: Promise.resolve(),
       summary: Promise.resolve({
@@ -383,6 +385,6 @@ describe('sessionManager.submit — opts.codexRoute 消费', () => {
     await sm.submit(session, 'hi', () => {}, undefined, undefined, undefined, undefined, undefined, {
       codexRoute: buildOfficial(),
     })
-    // 走到 submitTurn 即证明没有在 setCodexRoute 缺失上抛 TypeError
+    assert.deepEqual(runner.submittedInputs, ['hi'], '缺少可选路由接口不应吞掉这一轮')
   })
 })

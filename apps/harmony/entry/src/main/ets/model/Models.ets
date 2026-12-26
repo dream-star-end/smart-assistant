@@ -382,8 +382,12 @@ export class MarkdownBlock {
   language: string = '';
   text: string = '';
   items: string[] = [];
+  itemLevels: number[] = [];
+  // Only mixed ordered lists need a mapping from row to top-level position.
+  itemTopIndexes: number[] | null = null;
   ordered: boolean = false;
   startNumber: number = 1;
+  lineCount: number = 0;
   tableHeaders: string[] = [];
   tableRows: string[][] = [];
   uiType: string = '';
@@ -400,7 +404,34 @@ export class InlineSpan {
   italic: boolean = false;
   strike: boolean = false;
   code: boolean = false;
+  math: boolean = false;
   linkUrl: string = '';
+}
+
+export function isCompactInProgressCode(code: string): boolean {
+  return code.trim().toUpperCase() === 'SESSION_COMPACT_IN_PROGRESS';
+}
+
+export function isBrowserHandoffType(rawType: string): boolean {
+  const lower: string = rawType.trim().toLowerCase();
+  return (
+    lower === 'browser_handoff' ||
+    lower === 'browser_takeover' ||
+    lower === 'browser_login' ||
+    lower === 'live_browser' ||
+    lower === 'takeover'
+  );
+}
+
+export function modelSupportsDeepThinking(model: ModelInfo | null): boolean {
+  if (model === null) {
+    return false;
+  }
+  return model.supportedEfforts.length > 0;
+}
+
+export function computeReadingColumnMaxWidth(viewportWidthVp: number): number {
+  return viewportWidthVp >= 600 ? 768 : viewportWidthVp;
 }
 
 export class SessionPage {

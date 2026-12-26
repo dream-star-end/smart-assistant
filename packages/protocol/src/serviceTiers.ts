@@ -11,11 +11,11 @@
  *   - `ultrafast` (`serviceTierForTurn: "ultrafast"`, billed at `6×`): `gpt-6.2-sol` &
  *     `gpt-6.2-sol-1m` only (ChatGPT Pro $200 plan gate; empirically verified ~13× streaming
  *     throughput).
- *   - Remote Codex (`gpt-6-luna-remote`): closed RPC grammar does not expose speed tiers.
+ *   - Remote Codex: only verified v4 twins may request the corresponding tier; see remoteCodexServiceTiers.
  *   - Explicit standard turns on any GPT-6 local Codex model still state `"default"` so a
  *     catalog default never applies unexpectedly.
  */
-import { ACTIVE_CODEX_ENGINE_MODEL_IDS, CODEX_ASTRA_400K_ID } from './engineModels.js'
+import { ACTIVE_CODEX_ENGINE_MODEL_IDS, CODEX_ASTRA_400K_ID, remoteCodexBaseId } from './engineModels.js'
 import { OPENCODE_GO_RESPONSES_MODELS } from './staticKeyProviders.js'
 
 /** Hello attestation capability confirming gateway enforces per-turn Codex speed tiers safely. */
@@ -79,7 +79,7 @@ export function fastServiceTierRoute(
 ): FastServiceTierRoute | null {
   if (!modelId) return null
   if (OPENCODE_GO_FAST_MODELS.has(modelId)) return 'opencode-responses'
-  if (CODEX_FAST_MODELS.has(modelId)) return 'codex-app-server'
+  if (CODEX_FAST_MODELS.has(remoteCodexBaseId(modelId) ?? modelId)) return 'codex-app-server'
   return null
 }
 
@@ -88,13 +88,69 @@ export function supportsFastServiceTier(modelId: string | null | undefined): boo
 }
 
 export function supportsUltrafastServiceTier(modelId: string | null | undefined): boolean {
-  return typeof modelId === 'string' && CODEX_ULTRAFAST_MODELS.has(modelId)
+  return typeof modelId === 'string' && CODEX_ULTRAFAST_MODELS.has(remoteCodexBaseId(modelId) ?? modelId)
 }
 
 export function supportedServiceTiers(modelId: string | null | undefined): readonly ServiceTier[] {
   if (supportsUltrafastServiceTier(modelId)) return ['fast', 'ultrafast']
   if (supportsFastServiceTier(modelId)) return ['fast']
   return []
+}
+
+function codexCliAtLeast(version: string | null | undefined, minMinor: number, minPatch: number) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version ?? '')
+  return !!match && (Number(match[1]) > 0 || Number(match[2]) > minMinor ||
+    (Number(match[2]) === minMinor && Number(match[3]) >= minPatch))
+}
+
+// Static family routing only. None of these policies grants a turn. A caller must
+// still verify placement, exact sibling, signed options, and live probe evidence.
+// Pricing and probe identity deliberately have separate fields: a new native
+// capability must not silently select another family's settlement strategy.
+const standardLane = Object.freeze({
+  remoteCodexOptions: false, priceByCodexTier: false, requiresAntigravityOAuth: false,
+})
+const codexLane = Object.freeze({
+  remoteCodexOptions: true, priceByCodexTier: true, requiresAntigravityOAuth: false,
+})
+const antigravityLane = Object.freeze({
+  remoteCodexOptions: false, priceByCodexTier: false, requiresAntigravityOAuth: true,
+})
+
+const turnLanes = new Map<unknown, typeof standardLane | typeof codexLane | typeof antigravityLane>([
+  ['codex', codexLane],
+  ['antigravity', antigravityLane],
+])
+
+export function turnLanePolicy(kind: unknown) {
+  return turnLanes.get(kind) ?? standardLane
+}
+
+export function remoteCodexNativeAvailable(version?: string | null) {
+  return codexCliAtLeast(version, 177, 3)
+}
+
+/** An exact model match and a current app-server are necessary in addition to
+ * the static allowlist. Older probes omit supportedServiceTiers; an explicit
+ * list, including an empty one, always restricts the result. */
+export function remoteCodexServiceTiers(
+  modelId: string,
+  probe: { cliVersion?: string | null; planType?: string | null },
+  matchedModel: { upstreamModelId: string; supportedServiceTiers?: unknown },
+): readonly ServiceTier[] {
+  const base = remoteCodexBaseId(modelId)
+  if (!base || base !== matchedModel.upstreamModelId || !codexCliAtLeast(probe.cliVersion, 170, 0)) return []
+  const tiers = matchedModel.supportedServiceTiers
+  return supportedServiceTiers(base).filter((tier) =>
+    (tier !== 'ultrafast' || probe.planType === 'pro') &&
+    (tiers === undefined || (Array.isArray(tiers) && tiers.includes(tier))),
+  )
+}
+
+export interface RemoteCodexOptions {
+  readonly ultra: boolean
+  readonly persistent: boolean
+  readonly service_tiers: readonly ServiceTier[]
 }
 
 export function supportsServiceTier(
@@ -167,7 +223,7 @@ export function codexTurnServiceTierValue(
     if (normalized === 'ultrafast') return CODEX_ULTRAFAST_SERVICE_TIER
     if (normalized === 'fast') return OPENAI_FAST_SERVICE_TIER
   }
-  if (modelId && CODEX_EXPLICIT_STANDARD_MODELS.has(modelId)) {
+  if (modelId && CODEX_EXPLICIT_STANDARD_MODELS.has(remoteCodexBaseId(modelId) ?? modelId)) {
     return CODEX_STANDARD_SERVICE_TIER
   }
   return undefined

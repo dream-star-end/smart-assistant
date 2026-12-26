@@ -182,10 +182,12 @@ test('createMuxHttpForwarder isolates oversized gateway WS message without crash
 
     pair.master.send(encodeJsonFrame(MuxType.OPEN_WS, 1, { path: '/ws' }))
     const deadline = Date.now() + 2_000
-    while (closeFrames.length === 0 && Date.now() < deadline) {
+    while (
+      (closeFrames.length === 0 || !muxFrames.some((f) => f.streamId === 1 && f.type === MuxType.WS_CLOSE))
+      && Date.now() < deadline
+    ) {
       await new Promise((r) => setTimeout(r, 15))
     }
-    await new Promise((r) => setTimeout(r, 30))
 
     assert.equal(closeFrames.length, 1)
     assert.deepEqual(closeFrames[0], { code: 1009, reason: 'message_too_large' })
@@ -207,6 +209,9 @@ test('createMuxHttpForwarder isolates oversized gateway WS message without crash
     const httpData = muxFrames.find((f) => f.streamId === 3 && f.type === MuxType.HTTP_DATA)
     assert.ok(httpData)
     assert.equal(httpData.payload.toString('utf8'), 'healthy')
+    assert.equal(muxFrames.filter((f) => f.streamId === 3 && f.type === MuxType.HTTP_END).length, 1)
+    assert.equal(closeFrames.length, 1)
+    assert.equal(muxFrames.filter((f) => f.streamId === 1 && f.type === MuxType.WS_CLOSE).length, 1)
     muxServer.close()
   } finally {
     try { serverSocket?.destroy() } catch { /* */ }

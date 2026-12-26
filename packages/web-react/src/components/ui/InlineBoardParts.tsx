@@ -3,7 +3,6 @@ import { ChevronUp, Maximize2 } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "../../lib/utils";
 import { SolarIcon } from "./SolarIcons";
-import { CrewAvatar } from "./ClarvyCrew";
 import "./swarmInlineStudio.css";
 
 export const inlineSeat = "oc-inline-seat flex w-full min-w-0 items-start gap-3 border-t border-border py-3 text-left enabled:hover:bg-hover! focus-visible:ring-2 focus-visible:ring-ring";
@@ -37,20 +36,34 @@ export function InlineBoardHeader({ mode, tone, title, collapsed, onToggle, onOp
   const openLabel = roundtable ? "打开圆桌" : "沉浸看板";
   const ticket = /^([A-Z][A-Z0-9]*-\d+)\s+(.+)$/.exec(title);
   return (
-    <div className="relative py-2.5">
+    <div className={cn("relative", roundtable || collapsed ? "py-2.5" : "pt-2.5 pb-1.5")}>
       <button
         type="button"
         onClick={onToggle}
         aria-expanded={!collapsed}
         className="block w-full min-w-0 rounded-lg text-left focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className={cn("flex min-h-7 items-center gap-1.5 text-meta font-medium text-faint", tools ? "pr-40 text-warning" : "pr-24")}>
-          <span data-testid="swarm-header-icon" className={cn("oc-icon-badge size-5 shrink-0 rounded-full", badgeTone[tone], tools && tone === "accent" && "bg-warning-soft! text-warning!")}>
-            {roundtable ? <SolarIcon name="team" size={13} tone="inherit" /> : <CrewAvatar kind="captain" size="mini" resting={tone !== "accent"} />}
+        <span className={cn("flex min-h-7 items-center gap-1.5 text-meta font-medium text-faint", tools ? "pr-36 @[352px]:pr-40" : "pr-24")}>
+          <span
+            data-testid="swarm-header-icon"
+            className={cn(
+              "oc-icon-badge size-5 shrink-0 rounded-full", badgeTone[tone],
+              !roundtable && "bg-transparent! text-faint! shadow-none!",
+              ticket && tools && "hidden @[244px]:inline-flex",
+            )}
+          >
+            <SolarIcon name={roundtable ? "team" : "swarm"} size={roundtable ? 13 : 19} tone="inherit" />
           </span>
-          <span className="truncate">{label}{ticket && ` · ${ticket[1]}`}</span>
+          {ticket && !roundtable ? (
+            <span className="truncate">
+              <span className={tools ? "sr-only @[300px]:not-sr-only" : "sr-only @[252px]:not-sr-only"}>{label} · </span>
+              {ticket[1]}
+            </span>
+          ) : (
+            <span className="truncate">{label}{ticket && ` · ${ticket[1]}`}</span>
+          )}
         </span>
-        <span className={tools ? "flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 pb-1" : "contents"}>
+        <span className="contents">
           <span className="mt-1 line-clamp-2 text-title font-semibold tracking-tight text-fg [overflow-wrap:anywhere]" title={title}>
             {ticket?.[2] ?? title}
           </span>

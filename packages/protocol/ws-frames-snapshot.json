@@ -3078,6 +3078,10 @@
                 "type": "string"
               },
               {
+                "const": "session_compact_in_progress",
+                "type": "string"
+              },
+              {
                 "const": "session_persist_unavailable",
                 "type": "string"
               },

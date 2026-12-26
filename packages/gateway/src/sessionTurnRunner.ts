@@ -4,7 +4,7 @@
  */
 import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import { normalizeAssistantOutputUiFences } from './uiFenceNormalize.js'
-import type { GrokExecutionDescriptor } from '@openclaude/protocol'
+import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import { withinMcpCallerScope } from './delegateContext.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { getSystemHelpRelay } from './systemHelpRelay.js'
@@ -16,7 +16,8 @@ import { paths } from '@openclaude/storage'
 import {
   isPersistentTurn,
   isUltraTurn,
-  supportsLocalNativeEffortTarget,
+  isRemoteCodexEffortBackend,
+  supportsNativeEffortEngine,
   type AutomaticRetryState,
   type CollabAgentPolicy,
   type EngineTurnRun,
@@ -367,11 +368,18 @@ function submitEngineTurnAttempt(args: {
   }
   let submittedTurn: EngineTurnRun
   try {
+    const backend = session.runner.executionBackend
+    const remoteCodex = isRemoteCodexEffortBackend(backend) &&
+      remoteCodexBaseId(params.modelAuthority?.executionDescriptor.canonicalModel) &&
+      !isRegisteredAssistantOrchestrator(session.sessionKey)
+    if (remoteCodex && isPersistentTurn(params.collabAgentPolicy) && session._platformGoal?.status === 'active') {
+      throw new Error('请先暂停或清除当前目标，再使用持续模式。')
+    }
     if ((isPersistentTurn(params.collabAgentPolicy) || isUltraTurn(params.collabAgentPolicy)) &&
-        (!supportsLocalNativeEffortTarget(session.runner.engineId, session.runner.executionBackend) ||
+        (!supportsNativeEffortEngine(session.runner.engineId) || (backend && !remoteCodex) ||
           session.parentSessionKey || session._advisorTurn || session._turnReadOnly)) {
       throw new Error(isPersistentTurn(params.collabAgentPolicy)
-        ? '持续模式仅支持本地 Codex 主会话，本次未发送。' : 'Ultra 仅支持本地 Codex 主会话，本次未发送。')
+        ? '持续模式仅支持已就绪的 Codex 主会话，本次未发送。' : 'Ultra 仅支持已就绪的 Codex 主会话，本次未发送。')
     }
     submittedTurn = withinMcpCallerScope(state.mcpCallerScope, () => session.runner.submitTurn({
       input: params.userTextOrBlocks,

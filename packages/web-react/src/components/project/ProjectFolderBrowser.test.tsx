@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
@@ -79,10 +79,9 @@ describe("ProjectFolderBrowser", () => {
   it("加入常用：取回文件后账号已切换就停下，不上传", async () => {
     listProjectWorkspace.mockResolvedValue(ROOT);
     const auth = createMemoryAuthSession(() => {}, "tok");
-    fetchProjectWorkspaceFile.mockImplementation(async () => {
-      auth.beginIdentity();
-      return new Blob(["x"]);
-    });
+    let finishDownload!: (body: Blob) => void;
+    const pending = new Promise<Blob>((resolve) => { finishDownload = resolve; });
+    fetchProjectWorkspaceFile.mockReturnValueOnce(pending);
     const upload = vi.spyOn(api, "uploadFile");
     render(
       <ToastProvider>
@@ -93,7 +92,11 @@ describe("ProjectFolderBrowser", () => {
     );
     fireEvent.click(await screen.findByRole("button", { name: "把 README.md 加入常用" }));
     await waitFor(() => expect(fetchProjectWorkspaceFile).toHaveBeenCalled());
-    await new Promise((r) => setTimeout(r, 20));
+    await act(async () => {
+      auth.beginIdentity();
+      finishDownload(new Blob(["x"]));
+      await pending;
+    });
     expect(upload).not.toHaveBeenCalled();
   });
 

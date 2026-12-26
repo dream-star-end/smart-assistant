@@ -4,7 +4,7 @@
  * files in the same bun test batch (same pattern as promptEngineeringAudit).
  */
 
-import { describe, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { relative, resolve } from 'node:path'
 
 const PROJECT_ROOT = resolve(__dirname, '..', '..', '..')
@@ -15,16 +15,20 @@ describe('OpenClaude runner drops upstream product text (OCV5-382)', () => {
   test('runs in an isolated subprocess', async () => {
     const proc = Bun.spawn(['bun', 'test', RUNNER_REL], {
       cwd: PROJECT_ROOT,
+      env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' },
       stdout: 'pipe',
       stderr: 'pipe',
     })
-    const code = await proc.exited
+    const [code, stderr, stdout] = await Promise.all([
+      proc.exited,
+      new Response(proc.stderr).text(),
+      new Response(proc.stdout).text(),
+    ])
     if (code !== 0) {
-      const stderr = await new Response(proc.stderr).text()
-      const stdout = await new Response(proc.stdout).text()
       throw new Error(
         `prompt trim subprocess failed (exit ${code}):\n${`${stderr}\n${stdout}`.slice(-3000)}`,
       )
     }
+    expect(stderr + stdout).toMatch(/^\s*[1-9]\d* pass\s*$/m)
   }, 60_000)
 })

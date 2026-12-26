@@ -2,7 +2,9 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import { Value } from '@sinclair/typebox/value'
 import { USER_ERROR_CATALOG, USER_ERROR_ACTION_LABELS, getUserError, withUserError } from '../userErrorCatalog.js'
-import { TURN_ERROR_TAXONOMY, isKnownTurnErrorCode, normalizeTurnErrorCode, turnErrorSemantics } from '../turnErrorTaxonomy.js'
+import { TURN_ERROR_TAXONOMY, isKnownTurnErrorCode, normalizeTurnErrorCode, supportsAutomaticTurnRecovery, turnErrorSemantics } from '../turnErrorTaxonomy.js'
+import { OutboundError } from '../frames.js'
+import { canonicalUserFailureCode, SESSION_COMPACT_IN_PROGRESS } from '../idleRecoveryError.js'
 import { UserErrorSchema } from '../userErrorSchema.js'
 import { automaticRetryStatus } from '../automaticRetryStatus.js'
 
@@ -19,6 +21,30 @@ test('every catalog error has safe Chinese copy, known actions and a valid wire 
     assert.equal(getUserError(code).code, code)
     assert.equal(getUserError(code).retryable, turnErrorSemantics(code).retryable)
   }
+})
+
+test('compaction admission rejection has an exact durable code and only an explicit retry', () => {
+  const code = 'session_compact_in_progress'
+  const message = '正在整理长对话，本条消息尚未处理，请稍后继续。'
+  assert.equal(canonicalUserFailureCode('SESSION_COMPACT_IN_PROGRESS'), SESSION_COMPACT_IN_PROGRESS)
+  for (const other of [code, 'SESSION_COMPACT_IN_PROGRESS:1', ' SESSION_COMPACT_IN_PROGRESS', 'SESSION_COMPACT_FAILED']) {
+    assert.equal(canonicalUserFailureCode(other), undefined)
+  }
+  assert.deepEqual(turnErrorSemantics(code), { retryable: true, cta: 'retry', expected: true })
+  for (const raw of [code, SESSION_COMPACT_IN_PROGRESS]) {
+    assert.equal(supportsAutomaticTurnRecovery(raw), false)
+    const notice = getUserError(raw)
+    assert.equal(notice.code, code)
+    assert.equal(notice.message, message)
+    assert.deepEqual(notice.actions, ['retry'])
+  }
+  const frame = withUserError({
+    type: 'outbound.error', channel: 'webchat', sessionKey: 'agent:main:webchat:dm:compact',
+    peer: { id: 'compact', kind: 'dm' }, clientMessageId: 'm-compact',
+    code, message, recoveryDisposition: 'terminal', isFinal: false,
+  })
+  assert.equal(Value.Check(OutboundError, frame), true)
+  assert.equal(frame.userError?.message, message)
 })
 
 test('account verification requires action, not automatic continuation', () => {

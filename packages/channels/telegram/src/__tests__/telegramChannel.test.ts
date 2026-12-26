@@ -284,19 +284,28 @@ describe('B9 — legacy CLI config defaults to polling & receives inbound messag
     assert.equal(adapter.mode, 'polling')
 
     const dispatched: Array<{ content?: { text?: string }; peer?: { id?: string } }> = []
-    await adapter.init({
-      dispatch: (frame) => {
-        dispatched.push(frame as { content?: { text?: string }; peer?: { id?: string } })
-      },
-      log: { info: () => {}, error: () => {} },
-      config: {},
-    })
-
-    // Wait briefly for the first polling tick to complete
-    for (let i = 0; i < 30 && dispatched.length === 0; i++) {
-      await new Promise((r) => setTimeout(r, 15))
+    let deliveredFrame!: () => void
+    const firstFrame = new Promise<void>((resolve) => { deliveredFrame = resolve })
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    try {
+      await adapter.init({
+        dispatch: (frame) => {
+          dispatched.push(frame as { content?: { text?: string }; peer?: { id?: string } })
+          deliveredFrame()
+        },
+        log: { info: () => {}, error: () => {} },
+        config: {},
+      })
+      await Promise.race([
+        firstFrame,
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error('no inbound polling frame')), 450)
+        }),
+      ])
+    } finally {
+      clearTimeout(deadline)
+      await adapter.shutdown()
     }
-    await adapter.shutdown()
 
     assert.equal(dispatched.length, 1)
     assert.equal(dispatched[0]!.content?.text, 'hello from legacy cli config')

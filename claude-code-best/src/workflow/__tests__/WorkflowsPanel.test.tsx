@@ -136,13 +136,25 @@ test('WorkflowsPanel mount triggers loadPersistedRuns once', async () => {
   const svc = getWorkflowService();
   let calls = 0;
   const orig = svc.loadPersistedRuns.bind(svc);
+  let notifyLoad!: () => void;
+  const loaded = new Promise<void>(resolve => { notifyLoad = resolve; });
   svc.loadPersistedRuns = async () => {
     calls++;
+    notifyLoad();
   };
 
-  const stdout = new PassThrough();
-  // consume data to avoid buffer overflow (render writes multiple frames)
-  stdout.on('data', () => {});
+  // useWorkflowKeyboard needs a raw-capable input. With the runner's piped
+  // stdin Ink rendered an error boundary even though the mount effect fired.
+  let raw = false;
+  const stdin = Object.assign(new PassThrough(), {
+    isTTY: true,
+    setRawMode(value: boolean) { raw = value; return this; },
+    ref() { return this; },
+    unref() { return this; },
+  });
+  const stdout = Object.assign(new PassThrough(), { columns: 100, rows: 30 });
+  let frames = '';
+  stdout.on('data', chunk => { frames += chunk.toString(); });
   let instance: { unmount: () => void; waitUntilExit: () => Promise<void> } | undefined;
   try {
     instance = await render(
@@ -150,14 +162,22 @@ test('WorkflowsPanel mount triggers loadPersistedRuns once', async () => {
         onDone: () => {},
         context: { canUseTool: undefined } as never,
       }),
-      { stdout: stdout as unknown as NodeJS.WriteStream, patchConsole: false },
+      {
+        stdin: stdin as unknown as NodeJS.ReadStream,
+        stdout: stdout as unknown as NodeJS.WriteStream,
+        patchConsole: false,
+      },
     );
-    // after mount useEffect triggers asynchronously; wait a tick for React commit + effect to complete
-    await new Promise(r => setTimeout(r, 30));
+    await loaded;
+    await new Promise<void>(resolve => setImmediate(resolve));
 
     expect(calls).toBe(1);
+    expect(raw).toBe(true);
+    expect(frames).not.toContain('Raw mode is not supported');
   } finally {
     instance?.unmount();
+    stdin.destroy();
+    stdout.destroy();
     svc.loadPersistedRuns = orig;
     __resetWorkflowServiceForTests();
   }

@@ -428,10 +428,15 @@ describe("makeLiteratureProxyHandler", () => {
     assert.equal(getMetricsSnapshot().upstream_5xx, 1);
   });
 
-  test("upstream timeout → 504", async () => {
+  test("upstream timeout → 504", { timeout: 5_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let capture!: (signal: AbortSignal) => void;
+    const entered = new Promise<AbortSignal>((resolve) => { capture = resolve; });
     _resetMetricsForTest();
     const f = fixtureSetup();
     const fetchImpl = (async (_url: string, init: { signal?: AbortSignal }) => {
+      assert.ok(init.signal);
+      capture(init.signal);
       // 模拟一个永远等待但响应 abort 的 fetch
       return new Promise<Response>((_resolve, reject) => {
         init.signal?.addEventListener("abort", () => {
@@ -449,25 +454,13 @@ describe("makeLiteratureProxyHandler", () => {
     });
     const req = makeReq({ body: JSON.stringify({ query: "x" }), authorization: f.auth });
     const res = makeRes();
-    // 这里要让 AbortController 真的 fire — handler 内部 setTimeout 3s 实在太久,
-    // 改用更短超时(已 mock cfg.timeout_sec=3 但 setTimeout 等不及测试)。直接降至 0.05s:
-    const handlerFast = makeLiteratureProxyHandler({
-      identityRepo: f.repo,
-      redis: f.redis,
-      readConfig: async () => ({ ...f.cfg, timeout_sec: 3 }),
-      fetchImpl: (async (_url: string, init: { signal?: AbortSignal }) => {
-        return new Promise<Response>((_resolve, reject) => {
-          // 立即触发 abort
-          setTimeout(() => {
-            init.signal?.dispatchEvent?.(new Event("abort"));
-            const e = new Error("aborted") as Error & { name: string };
-            e.name = "AbortError";
-            reject(e);
-          }, 1);
-        });
-      }) as unknown as typeof fetch,
-    });
-    await handlerFast(req, res, { hostUuid: HOST, boundIp: IP });
+    const pending = handler(req, res, { hostUuid: HOST, boundIp: IP });
+    const signal = await entered;
+    t.mock.timers.tick(2_999);
+    assert.equal(signal.aborted, false);
+    t.mock.timers.tick(1);
+    assert.equal(signal.aborted, true);
+    await pending;
     assert.equal(res.statusCode, 504);
     assert.equal(getMetricsSnapshot().timeout, 1);
   });

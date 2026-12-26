@@ -77,10 +77,14 @@ describe("Box cross-HTTP invocation ownership", () => {
     registry.confirmRemoteStopped(b);
   });
 
-  it("lease expiry aborts remote but does not treat abort as terminal", async () => {
+  it("lease expiry aborts remote but does not treat abort as terminal", (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const registry = new BoxInvocationRegistry(limits);
     const lease = registry.open({ uid: 3n, sessionId: "session-a", accountId: 20n });
-    await new Promise((resolve) => setTimeout(resolve, 1050));
+    t.mock.timers.tick(limits.leaseMs - 1);
+    assert.equal(lease.signal.aborted, false);
+    assert.equal(lease.state, "running");
+    t.mock.timers.tick(1);
     assert.equal(lease.state, "unknown");
     assert.equal(lease.signal.aborted, true);
     assert.deepEqual(registry.counts(3n, 20n), { user: 1, account: 1 });

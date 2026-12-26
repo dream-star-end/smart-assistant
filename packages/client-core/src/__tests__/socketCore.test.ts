@@ -685,27 +685,27 @@ describe('ChatSocketCore zero-DOM transport & lifecycle hooks (P1-3B)', () => {
       const created = h.socket.ensureSession('sess-title-backfill', 'main')
       assert.equal(created.title, '新对话')
 
-      // Flush initial creation notification
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      // This host omits scheduleFrame, so notifications flush on the next microtask.
+      await Promise.resolve()
       let notifications = 0
       const unsub = h.socket.subscribe(() => {
         notifications += 1
       })
 
       h.socket.ensureSession('sess-title-backfill', 'main', '新对话')
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await Promise.resolve()
       assert.equal(created.title, '新对话')
       assert.equal(notifications, 0)
 
       const backfilled = h.socket.ensureSession('sess-title-backfill', 'main', '请咨询顾问核对约束')
       assert.equal(backfilled, created)
       assert.equal(backfilled.title, '请咨询顾问核对约束')
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await Promise.resolve()
       assert.equal(notifications, 1)
 
       const kept = h.socket.ensureSession('sess-title-backfill', 'main', '后续标题不应覆写')
       assert.equal(kept.title, '请咨询顾问核对约束')
-      await new Promise((resolve) => setTimeout(resolve, 25))
+      await Promise.resolve()
       assert.equal(notifications, 1)
 
       unsub()

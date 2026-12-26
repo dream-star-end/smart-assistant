@@ -46,14 +46,15 @@ test('destructive permission_request grants via controller.approve and injects a
     agentId: 'main',
     inputJson: { command: 'rm -rf /tmp/proj' },
   }), { sendJson: (frame) => injected.push(frame) })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(typeof lastId, 'string')
   approval.approve(lastId)
   const { response } = await pending
   assert.equal(response.type, 'inbound.permission_response')
   assert.equal(response.requestId, 'req-rm')
   assert.equal(response.behavior, 'allow')
-  assert.equal(injected.length, 1)
+  assert.deepEqual(injected, [response])
+  assert.equal(approval.pendingCount(), 0)
 })
 
 test('non-destructive permission_request auto-allows without the approval window', async () => {
@@ -138,7 +139,7 @@ test('approvalBridge setWorkspaceRoot passes real workspaceRoot to classifyDestr
   })
   assert.equal(shouldForwardGatewayFrame(frameStr, false, bridge.classify), false)
   const pending = bridge.inspectOutbound(frameStr, { sendJson: () => {} })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0].kind, 'workspace-escape')
   assert.equal(prompts[0].detail.workspaceRoot, '/w/real-workspace')
@@ -183,7 +184,7 @@ test('approvalBridge auto-allows normal Write/Edit in authorized workspace and p
     agentId: 'main',
     inputJson: { file_path: '/w/real-workspace/.env' },
   }), { sendJson: () => {} })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0].kind, 'sensitive-credential')
   assert.equal(prompts[0].detail.summary, '写入文件：/w/real-workspace/.env')
@@ -216,7 +217,7 @@ test('approvalBridge auto-allows normal Write/Edit in authorized workspace and p
     agentId: 'main',
     inputJson: { command: 'python3 deploy.py' },
   }), { sendJson: () => {} })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(prompts.length, 2)
   assert.equal(prompts[1].detail.toolName, 'Bash')
   assert.equal(prompts[1].detail.summary, '执行命令：python3 deploy.py')
@@ -270,7 +271,7 @@ test('approvalBridge session-level trust auto-allows routine ops in same session
     agentId: 'main',
     inputJson: { command: 'python3 build.py' },
   }), { sendJson: () => {} })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0].detail.canTrustSession, true)
   approval.approve(prompts[0].id, { scope: 'session' })
@@ -301,7 +302,7 @@ test('approvalBridge session-level trust auto-allows routine ops in same session
     agentId: 'main',
     inputJson: { command: 'rm -rf ./dist' },
   }), { sendJson: () => {} })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(prompts.length, 2)
   assert.equal(prompts[1].detail.canTrustSession, false)
   approval.deny(prompts[1].id)
@@ -336,9 +337,8 @@ test('approvalBridge forwards needsApproval frames to chat when allowRemoteAppro
   })
   assert.equal(bridge.shouldForwardOutbound(frameStr, false), true)
   const pending = bridge.inspectOutbound(frameStr, { sendJson: (f) => sent.push(f) })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(prompts.length, 1)
-  assert.equal(approval.pendingCount(), 1)
 
   // Remote client approves in chat UI PermissionCard
   const inbound = JSON.stringify({
@@ -367,7 +367,7 @@ test('approvalBridge forwards needsApproval frames to chat when allowRemoteAppro
   })
   assert.equal(bridge.shouldForwardOutbound(frame2, false), false)
   const pending2 = bridge.inspectOutbound(frame2, { sendJson: (f) => sent.push(f) })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(
     bridge.inspectInbound(
       JSON.stringify({ type: 'inbound.permission_response', requestId: 'req-local-only', behavior: 'allow' }),

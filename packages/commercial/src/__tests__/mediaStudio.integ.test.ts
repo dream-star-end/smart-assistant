@@ -662,13 +662,23 @@ describe('media studio blobs', () => {
         ref: { kind: 'take', id: randomUUID() },
       })
       pending.catch(() => {})
+      let blocked = false
       for (let i = 0; i < 100; i++) {
-        const w = await query<{ n: string }>(
-          `SELECT COUNT(*)::text AS n FROM pg_locks WHERE locktype='advisory' AND NOT granted`,
+        const w = await locker.query<{ blocked: boolean }>(
+          `SELECT EXISTS (
+             SELECT FROM pg_locks held JOIN pg_locks waiting
+               USING (locktype, database, classid, objid, objsubid)
+             WHERE held.pid = pg_backend_pid() AND held.locktype = 'advisory'
+               AND held.granted AND NOT waiting.granted
+           ) AS blocked`,
         )
-        if (w.rows[0]!.n !== '0') break
+        if (w.rows[0]!.blocked) {
+          blocked = true
+          break
+        }
         await new Promise((r) => setTimeout(r, 20))
       }
+      assert.ok(blocked, 'settle must block on this transaction’s blob lock before its hold lapses')
       await new Promise((r) => setTimeout(r, 1300))
       const b = await blobStore(root, { userLimitBytes: 16n }).put({
         userId: u,

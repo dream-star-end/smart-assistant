@@ -80,17 +80,28 @@ public final class DrawerController {
 
     private final DrawerOverlayLayout overlayRoot;
     private final View scrimView;
+    private final FrameLayout drawerShell;
     private final LinearLayout drawerPanel;
     private final View rightDivider;
 
-    // Top search & new chat
+    // Top segmented header (最近 / 项目) + converged actions (+ / ⋯) + search row
     private LinearLayout topBar;
+    private LinearLayout headerRow;
+    private LinearLayout segTrack;
+    private TextView segRecentBtn;
+    private TextView segProjectsBtn;
+    private FrameLayout newChatBtn;
+    private ImageView newChatIcon;
+    private FrameLayout moreBtn;
+    private ImageView moreIcon;
     private LinearLayout searchBox;
     private ImageView searchIcon;
     private EditText searchInput;
     private ImageView clearSearchBtn;
-    private FrameLayout newChatBtn;
-    private ImageView newChatIcon;
+
+    private static final int VIEW_RECENT = 0;
+    private static final int VIEW_PROJECTS = 1;
+    private int activeDrawerTab = VIEW_RECENT;
 
     // Session list container (virtualized ListView)
     private ListView sessionListView;
@@ -117,7 +128,7 @@ public final class DrawerController {
     private TextView userNameView;
     private ImageView settingsIcon;
 
-    private final int drawerWidthPx;
+    private int drawerWidthPx;
     private final int touchSlop;
     private final float flingVelocityThresholdPx;
 
@@ -241,7 +252,7 @@ public final class DrawerController {
         this.overlayRoot.addView(scrimView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
-        FrameLayout drawerShell = new FrameLayout(ctx);
+        this.drawerShell = new FrameLayout(ctx);
         FrameLayout.LayoutParams shellLp = new FrameLayout.LayoutParams(
                 drawerWidthPx, FrameLayout.LayoutParams.MATCH_PARENT);
         shellLp.gravity = Gravity.START;
@@ -365,6 +376,27 @@ public final class DrawerController {
         return isOpen;
     }
 
+    public void onViewportChanged() {
+        DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        int maxW = Math.round(dm.widthPixels * 0.82f);
+        int nextW = Math.min(ThemePalette.dp(ctx, 304), maxW);
+        if (nextW <= 0 || nextW == drawerWidthPx) {
+            return;
+        }
+        drawerWidthPx = nextW;
+        if (drawerShell != null) {
+            ViewGroup.LayoutParams lp = drawerShell.getLayoutParams();
+            if (lp != null) {
+                lp.width = drawerWidthPx;
+                drawerShell.setLayoutParams(lp);
+            }
+        }
+        if (!isOpen && !edgeDragging) {
+            drawerPanel.setTranslationX(-drawerWidthPx);
+            rightDivider.setTranslationX(-drawerWidthPx);
+        }
+    }
+
     public void applyWindowInsets(int topInset, int bottomInset) {
         this.insetTop = Math.max(0, topInset);
         this.insetBottom = Math.max(0, bottomInset);
@@ -372,7 +404,7 @@ public final class DrawerController {
         int dp10 = ThemePalette.dp(ctx, 10);
         int dp12 = ThemePalette.dp(ctx, 12);
         if (topBar != null) {
-            topBar.setPadding(dp12, dp12 + this.insetTop, dp12, dp8);
+            topBar.setPadding(dp12, dp10 + this.insetTop, dp12, dp8);
         }
         if (bottomArea != null) {
             bottomArea.setPadding(dp8, dp8, dp8, dp10 + this.insetBottom);
@@ -531,27 +563,128 @@ public final class DrawerController {
         int dp10 = ThemePalette.dp(ctx, 10);
         int dp12 = ThemePalette.dp(ctx, 12);
 
-        // 1. Top Search & New Chat Row
+        // 1. Top Segmented Control (最近 / 项目) + Converged Actions (+ / ⋯) + Search Row
         topBar = new LinearLayout(ctx);
-        topBar.setOrientation(LinearLayout.HORIZONTAL);
-        topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(dp12, dp12 + insetTop, dp12, dp8);
+        topBar.setOrientation(LinearLayout.VERTICAL);
+        topBar.setPadding(dp12, dp10 + insetTop, dp12, dp8);
         drawerPanel.addView(topBar, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hrLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        hrLp.bottomMargin = dp8;
+        topBar.addView(headerRow, hrLp);
+
+        // Capsule Segmented Control (.oc-sb-seg-ctrl: 最近 / 项目)
+        segTrack = new LinearLayout(ctx);
+        segTrack.setOrientation(LinearLayout.HORIZONTAL);
+        segTrack.setGravity(Gravity.CENTER_VERTICAL);
+        int dp3 = ThemePalette.dp(ctx, 3);
+        segTrack.setPadding(dp3, dp3, dp3, dp3);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                0, ThemePalette.dp(ctx, 34), 1f);
+        stLp.rightMargin = dp8;
+        headerRow.addView(segTrack, stLp);
+
+        segRecentBtn = new TextView(ctx);
+        segRecentBtn.setText("最近");
+        segRecentBtn.setGravity(Gravity.CENTER);
+        segRecentBtn.setSingleLine(true);
+        segRecentBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        segRecentBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activeDrawerTab == VIEW_RECENT) {
+                    return;
+                }
+                ThemePalette.hapticLight(v);
+                activeDrawerTab = VIEW_RECENT;
+                updateSegmentedStyles();
+                renderSessionList();
+            }
+        });
+        segTrack.addView(segRecentBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        segProjectsBtn = new TextView(ctx);
+        segProjectsBtn.setText("项目");
+        segProjectsBtn.setGravity(Gravity.CENTER);
+        segProjectsBtn.setSingleLine(true);
+        segProjectsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        segProjectsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (activeDrawerTab == VIEW_PROJECTS) {
+                    return;
+                }
+                ThemePalette.hapticLight(v);
+                activeDrawerTab = VIEW_PROJECTS;
+                updateSegmentedStyles();
+                renderSessionList();
+            }
+        });
+        segTrack.addView(segProjectsBtn, new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+
+        newChatBtn = new FrameLayout(ctx);
+        newChatBtn.setClickable(true);
+        newChatBtn.setContentDescription("新建对话");
+        newChatBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                close();
+                if (host != null) {
+                    host.onNewChat();
+                }
+            }
+        });
+        LinearLayout.LayoutParams ncLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 34), ThemePalette.dp(ctx, 34));
+        ncLp.rightMargin = ThemePalette.dp(ctx, 6);
+        headerRow.addView(newChatBtn, ncLp);
+
+        newChatIcon = new ImageView(ctx);
+        newChatIcon.setImageResource(R.drawable.ic_new_chat);
+        FrameLayout.LayoutParams nciLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 17), ThemePalette.dp(ctx, 17));
+        nciLp.gravity = Gravity.CENTER;
+        newChatBtn.addView(newChatIcon, nciLp);
+
+        moreBtn = new FrameLayout(ctx);
+        moreBtn.setClickable(true);
+        moreBtn.setContentDescription("更多");
+        moreBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                showDrawerMoreSheet();
+            }
+        });
+        headerRow.addView(moreBtn, new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 34), ThemePalette.dp(ctx, 34)));
+
+        moreIcon = new ImageView(ctx);
+        moreIcon.setImageResource(R.drawable.ic_more);
+        FrameLayout.LayoutParams miLp = new FrameLayout.LayoutParams(
+                ThemePalette.dp(ctx, 17), ThemePalette.dp(ctx, 17));
+        miLp.gravity = Gravity.CENTER;
+        moreBtn.addView(moreIcon, miLp);
 
         searchBox = new LinearLayout(ctx);
         searchBox.setOrientation(LinearLayout.HORIZONTAL);
         searchBox.setGravity(Gravity.CENTER_VERTICAL);
         searchBox.setPadding(dp10, 0, ThemePalette.dp(ctx, 6), 0);
-        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(
-                0, ThemePalette.dp(ctx, 38), 1f);
-        sbLp.rightMargin = dp8;
-        topBar.addView(searchBox, sbLp);
+        topBar.addView(searchBox, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, ThemePalette.dp(ctx, 36)));
 
         searchIcon = new ImageView(ctx);
         searchIcon.setImageResource(R.drawable.ic_search);
         LinearLayout.LayoutParams siLp = new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 16), ThemePalette.dp(ctx, 16));
+                ThemePalette.dp(ctx, 15), ThemePalette.dp(ctx, 15));
         siLp.rightMargin = ThemePalette.dp(ctx, 6);
         searchBox.addView(searchIcon, siLp);
 
@@ -597,28 +730,6 @@ public final class DrawerController {
         });
         searchBox.addView(clearSearchBtn, new LinearLayout.LayoutParams(
                 ThemePalette.dp(ctx, 28), ThemePalette.dp(ctx, 28)));
-
-        newChatBtn = new FrameLayout(ctx);
-        newChatBtn.setClickable(true);
-        newChatBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                ThemePalette.hapticLight(v);
-                close();
-                if (host != null) {
-                    host.onNewChat();
-                }
-            }
-        });
-        topBar.addView(newChatBtn, new LinearLayout.LayoutParams(
-                ThemePalette.dp(ctx, 38), ThemePalette.dp(ctx, 38)));
-
-        newChatIcon = new ImageView(ctx);
-        newChatIcon.setImageResource(R.drawable.ic_compose);
-        FrameLayout.LayoutParams nciLp = new FrameLayout.LayoutParams(
-                ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
-        nciLp.gravity = Gravity.CENTER;
-        newChatBtn.addView(newChatIcon, nciLp);
 
         // 2. Virtualized Scrollable Session List (ListView + BaseAdapter)
         sessionListView = new ListView(ctx);
@@ -850,13 +961,161 @@ public final class DrawerController {
         }
     }
 
+    private void updateSegmentedStyles() {
+        if (segTrack == null || segRecentBtn == null || segProjectsBtn == null || palette == null) {
+            return;
+        }
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float rTrack = ThemePalette.dp(ctx, 9);
+        float rBtn = ThemePalette.dp(ctx, 7);
+        segTrack.setBackground(ThemePalette.rounded(palette.segBg, 0, 0, rTrack));
+
+        boolean recentActive = (activeDrawerTab == VIEW_RECENT);
+        int activeBg = palette.dark ? palette.elevated : palette.surface;
+
+        if (recentActive) {
+            segRecentBtn.setBackground(ThemePalette.rounded(activeBg, palette.border, stroke1, rBtn));
+            segRecentBtn.setTextColor(palette.fg);
+            segRecentBtn.setTypeface(ThemePalette.FONT_SANS_BOLD);
+            if (Build.VERSION.SDK_INT >= 21) {
+                segRecentBtn.setElevation(palette.dark ? 0f : ThemePalette.dp(ctx, 1.5f));
+            }
+            segProjectsBtn.setBackground(null);
+            segProjectsBtn.setTextColor(palette.muted);
+            segProjectsBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+            if (Build.VERSION.SDK_INT >= 21) {
+                segProjectsBtn.setElevation(0f);
+            }
+        } else {
+            segProjectsBtn.setBackground(ThemePalette.rounded(activeBg, palette.border, stroke1, rBtn));
+            segProjectsBtn.setTextColor(palette.fg);
+            segProjectsBtn.setTypeface(ThemePalette.FONT_SANS_BOLD);
+            if (Build.VERSION.SDK_INT >= 21) {
+                segProjectsBtn.setElevation(palette.dark ? 0f : ThemePalette.dp(ctx, 1.5f));
+            }
+            segRecentBtn.setBackground(null);
+            segRecentBtn.setTextColor(palette.muted);
+            segRecentBtn.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+            if (Build.VERSION.SDK_INT >= 21) {
+                segRecentBtn.setElevation(0f);
+            }
+        }
+    }
+
+    private void showDrawerMoreSheet() {
+        final Dialog dialog = new Dialog(ctx, R.style.ClarvyBottomSheetDialog);
+        int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
+        float r20 = ThemePalette.dp(ctx, 20);
+        float rMd = ThemePalette.dp(ctx, 11);
+        int dp16 = ThemePalette.dp(ctx, 16);
+        int dp12 = ThemePalette.dp(ctx, 12);
+
+        FrameLayout outer = new FrameLayout(ctx);
+        outer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                dialog.dismiss();
+            }
+        });
+
+        LinearLayout sheet = new LinearLayout(ctx);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setClickable(true);
+        sheet.setPadding(dp16, dp12, dp16, ThemePalette.dp(ctx, 18) + insetBottom);
+        sheet.setBackground(ThemePalette.roundedRadii(
+                palette.elevated, palette.border, stroke1,
+                new float[] { r20, r20, r20, r20, 0, 0, 0, 0 }));
+        FrameLayout.LayoutParams sLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        sLp.gravity = Gravity.BOTTOM;
+        outer.addView(sheet, sLp);
+
+        View handle = new View(ctx);
+        handle.setBackground(ThemePalette.rounded(palette.borderStrong, 0, 0, ThemePalette.dp(ctx, 999)));
+        LinearLayout.LayoutParams hLp = new LinearLayout.LayoutParams(
+                ThemePalette.dp(ctx, 36), ThemePalette.dp(ctx, 4));
+        hLp.gravity = Gravity.CENTER_HORIZONTAL;
+        hLp.bottomMargin = dp12;
+        sheet.addView(handle, hLp);
+
+        TextView toggleProjectsBtn = new TextView(ctx);
+        final boolean anyExpanded = !expandedProjectIds.isEmpty();
+        toggleProjectsBtn.setText(anyExpanded ? "收起全部项目" : "展开全部项目");
+        toggleProjectsBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        toggleProjectsBtn.setTextColor(palette.fg);
+        toggleProjectsBtn.setGravity(Gravity.CENTER_VERTICAL);
+        toggleProjectsBtn.setMinimumHeight(ThemePalette.dp(ctx, 46));
+        toggleProjectsBtn.setPadding(dp12, 0, dp12, 0);
+        toggleProjectsBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
+        toggleProjectsBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                dialog.dismiss();
+                if (anyExpanded) {
+                    expandedProjectIds.clear();
+                } else {
+                    for (int i = 0; i < allProjects.size(); i++) {
+                        Models.ChatProject p = allProjects.get(i);
+                        if (p != null && p.id != null && !p.id.trim().isEmpty()) {
+                            expandedProjectIds.add(p.id.trim());
+                        }
+                    }
+                    activeDrawerTab = VIEW_PROJECTS;
+                    updateSegmentedStyles();
+                }
+                renderSessionList();
+            }
+        });
+        sheet.addView(toggleProjectsBtn, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        TextView openSettingsItem = new TextView(ctx);
+        openSettingsItem.setText("应用与外观设置");
+        openSettingsItem.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
+        openSettingsItem.setTextColor(palette.fg);
+        openSettingsItem.setGravity(Gravity.CENTER_VERTICAL);
+        openSettingsItem.setMinimumHeight(ThemePalette.dp(ctx, 46));
+        openSettingsItem.setPadding(dp12, 0, dp12, 0);
+        openSettingsItem.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
+        openSettingsItem.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                ThemePalette.hapticLight(v);
+                dialog.dismiss();
+                close();
+                if (host != null) {
+                    host.onOpenSettings();
+                }
+            }
+        });
+        sheet.addView(openSettingsItem, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+
+        dialog.setContentView(outer);
+        Window w = dialog.getWindow();
+        if (w != null) {
+            w.setLayout(WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT);
+        }
+        dialog.show();
+    }
+
     public void applyTheme(ThemePalette p) {
         this.palette = p;
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         float rMd = ThemePalette.dp(ctx, 10);
+        float rSm = ThemePalette.dp(ctx, 8);
 
         drawerPanel.setBackgroundColor(p.sidebar);
         rightDivider.setBackgroundColor(p.border);
+
+        updateSegmentedStyles();
+
+        newChatBtn.setBackground(ThemePalette.rippleRounded(p.surface, p.border, stroke1, rSm, p.active));
+        newChatIcon.setColorFilter(p.solarNewChat, PorterDuff.Mode.SRC_IN);
+
+        moreBtn.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rSm, p.active));
+        moreIcon.setColorFilter(p.muted, PorterDuff.Mode.SRC_IN);
 
         searchBox.setBackground(ThemePalette.rounded(p.surface, p.border, stroke1, rMd));
         searchIcon.setColorFilter(p.faint, PorterDuff.Mode.SRC_IN);
@@ -864,18 +1123,16 @@ public final class DrawerController {
         searchInput.setHintTextColor(p.faint);
         clearSearchBtn.setColorFilter(p.faint, PorterDuff.Mode.SRC_IN);
 
-        newChatBtn.setBackground(ThemePalette.rippleRounded(p.surface, p.border, stroke1, rMd, p.active));
-        newChatIcon.setColorFilter(p.fg, PorterDuff.Mode.SRC_IN);
-
         bottomDivider.setBackgroundColor(p.border);
 
+        // Solar semantic colored linear icons aligned with web-react styles.css
         remindersRow.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, p.active));
-        remindersIcon.setColorFilter(p.muted, PorterDuff.Mode.SRC_IN);
+        remindersIcon.setColorFilter(p.solarTasks, PorterDuff.Mode.SRC_IN);
         remindersLabel.setTextColor(p.fg);
         updatePendingBadgeView();
 
         exploreRow.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, p.active));
-        exploreIcon.setColorFilter(p.muted, PorterDuff.Mode.SRC_IN);
+        exploreIcon.setColorFilter(p.solarExplore, PorterDuff.Mode.SRC_IN);
         exploreLabel.setTextColor(p.fg);
         exploreChevron.setColorFilter(p.faint, PorterDuff.Mode.SRC_IN);
 
@@ -1133,20 +1390,28 @@ public final class DrawerController {
             }
         }
 
-        if (!allProjects.isEmpty()) {
-            addProjectGroupsSection(projectSessions);
-        }
-        if (!pinned.isEmpty()) {
-            addSection(ctx.getString(R.string.drawer_pinned), pinned);
-        }
-        if (!today.isEmpty()) {
-            addSection("今天", today);
-        }
-        if (!week.isEmpty()) {
-            addSection("近 7 天", week);
-        }
-        if (!earlier.isEmpty()) {
-            addSection("更早", earlier);
+        if (activeDrawerTab == VIEW_PROJECTS) {
+            if (!allProjects.isEmpty()) {
+                addProjectGroupsSection(projectSessions);
+            } else {
+                flatItems.add(new DrawerListItem(DrawerListItem.TYPE_EMPTY, "暂无项目分组", null, 0, false, null, false));
+            }
+        } else {
+            if (!pinned.isEmpty()) {
+                addSection(ctx.getString(R.string.drawer_pinned), pinned);
+            }
+            if (!today.isEmpty()) {
+                addSection("今天", today);
+            }
+            if (!week.isEmpty()) {
+                addSection("近 7 天", week);
+            }
+            if (!earlier.isEmpty()) {
+                addSection("更早", earlier);
+            }
+            if (flatItems.isEmpty() && !allProjects.isEmpty()) {
+                addProjectGroupsSection(projectSessions);
+            }
         }
 
         if (drawerAdapter != null) {
@@ -1412,7 +1677,7 @@ public final class DrawerController {
         holder.boundProjectId = pid;
         float rMd = ThemePalette.dp(ctx, 9);
         holder.root.setBackground(ThemePalette.rippleRounded(0x00000000, 0, 0, rMd, palette.active));
-        holder.folderIv.setColorFilter(palette.muted, PorterDuff.Mode.SRC_IN);
+        holder.folderIv.setColorFilter(palette.solarLibrary, PorterDuff.Mode.SRC_IN);
         holder.nameTv.setText((proj != null && proj.name != null && !proj.name.trim().isEmpty())
                 ? proj.name.trim() : "未命名项目");
         holder.nameTv.setTextColor(palette.fg);

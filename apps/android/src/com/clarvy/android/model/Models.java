@@ -239,6 +239,36 @@ public final class Models {
 
         public ModelInfo() {
         }
+
+        public boolean supportsEffort() {
+            if (supportedEfforts == null || supportedEfforts.isEmpty()) {
+                return false;
+            }
+            for (int i = 0; i < supportedEfforts.size(); i++) {
+                String e = supportedEfforts.get(i);
+                if (e != null && !e.trim().isEmpty()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static boolean modelSupportsEffort(List<ModelInfo> models, String modelId) {
+            if (models == null || models.isEmpty()) {
+                return false;
+            }
+            if (modelId != null && !modelId.trim().isEmpty()) {
+                String trimmed = modelId.trim();
+                for (int i = 0; i < models.size(); i++) {
+                    ModelInfo m = models.get(i);
+                    if (m != null && trimmed.equals(m.id)) {
+                        return m.supportsEffort();
+                    }
+                }
+            }
+            ModelInfo first = models.get(0);
+            return first != null && first.supportsEffort();
+        }
     }
 
     public static class AgentInfo {
@@ -326,12 +356,13 @@ public final class Models {
     }
 
     public static class MarkdownBlock {
-        // "heading"|"paragraph"|"quote"|"list"|"code"|"hr"|"table"|"ui_card"|"openui"|"media"
+        // "heading"|"paragraph"|"quote"|"list"|"code"|"math"|"hr"|"table"|"ui_card"|"openui"|"media"
         public String type = "paragraph";
         public int level = 0;
         public String language = "";
         public String text = "";
         public List<String> items = new ArrayList<String>();
+        public List<Integer> itemLevels = new ArrayList<Integer>();
         public boolean ordered = false;
         public int startNumber = 1;
         public List<String> tableHeaders = new ArrayList<String>();

@@ -43,6 +43,21 @@ export class ThemeColors {
   shadowSoft: string = '#0A000000';
   shadowPop: string = '#16000000';
   quoteBar: string = '#660B66C3';
+  // Web-React V2 SSoT Tokens (styles.css + sidebarRedesign.css + iui.css)
+  codeHeader: string = '#EEEEEC';
+  glassBg: string = '#EBFFFFFF';
+  glassBorder: string = '#1C000000';
+  segBg: string = '#0E1A1A1A';
+  trayBg: string = '#F2F2F0';
+  railLine: string = '#1A000000';
+  iuiBlueBorder: string = '#4D0B66C3';
+  statusBannerWarnBg: string = '#148A520C';
+  statusBannerWarnBorder: string = '#338A520C';
+  // Solar Semantic Icon Palette (styles.css L262-275)
+  solarNewChat: string = '#2F9E44';
+  solarTasks: string = '#0CA678';
+  solarLibrary: string = '#4263EB';
+  solarSites: string = '#1C7ED6';
 }
 
 export function createLightColors(): ThemeColors {
@@ -82,6 +97,19 @@ export function createLightColors(): ThemeColors {
   c.shadowSoft = '#0A000000';
   c.shadowPop = '#16000000';
   c.quoteBar = '#660B66C3';
+  c.codeHeader = '#EEEEEC';
+  c.glassBg = '#EBFFFFFF';
+  c.glassBorder = '#1C000000';
+  c.segBg = '#0E1A1A1A';
+  c.trayBg = '#F2F2F0';
+  c.railLine = '#1A000000';
+  c.iuiBlueBorder = '#4D0B66C3';
+  c.statusBannerWarnBg = '#148A520C';
+  c.statusBannerWarnBorder = '#338A520C';
+  c.solarNewChat = '#2F9E44';
+  c.solarTasks = '#0CA678';
+  c.solarLibrary = '#4263EB';
+  c.solarSites = '#1C7ED6';
   return c;
 }
 
@@ -122,6 +150,19 @@ export function createDarkColors(): ThemeColors {
   c.shadowSoft = '#00000000';
   c.shadowPop = '#2E000000';
   c.quoteBar = '#8066B0FF';
+  c.codeHeader = '#1A1A1E';
+  c.glassBg = '#D9242428';
+  c.glassBorder = '#26FFFFFF';
+  c.segBg = '#12F5F5F4';
+  c.trayBg = '#1B1B1E';
+  c.railLine = '#22FFFFFF';
+  c.iuiBlueBorder = '#5266B0FF';
+  c.statusBannerWarnBg = '#1CE5A742';
+  c.statusBannerWarnBorder = '#44E5A742';
+  c.solarNewChat = '#51CF66';
+  c.solarTasks = '#38D9A9';
+  c.solarLibrary = '#748FFC';
+  c.solarSites = '#4DABF7';
   return c;
 }
 

@@ -273,7 +273,9 @@ describe('2. Async beginMemoryTurnTracking & cancel short-circuit in turnRetryLo
     }
     process.on('unhandledRejection', onUnhandled)
     try {
-      let ran = false
+      const events: string[] = []
+      let rejectTracking!: () => void
+      const gate = new Promise<void>((resolve) => { rejectTracking = resolve })
       await executeTurnWithRetryLoop({
         session: makeStubSession('agent:main:webchat:dm:async-mem-reject'),
         userTextOrBlocks: 'hello',
@@ -284,7 +286,9 @@ describe('2. Async beginMemoryTurnTracking & cancel short-circuit in turnRetryLo
           cancelDeps: {} as any,
           getResumeMapId: () => undefined,
           beginMemoryTurnTracking: async () => {
-            await new Promise((r) => setTimeout(r, 15))
+            events.push('tracking')
+            await gate
+            events.push('rejected')
             throw new Error('simulated memory db error')
           },
           failClosedOnRunningCasMiss: async () => {
@@ -292,7 +296,8 @@ describe('2. Async beginMemoryTurnTracking & cancel short-circuit in turnRetryLo
           },
           notifyDispatchRunningReceipt: () => {},
           runOneTurn: async () => {
-            ran = true
+            events.push('run')
+            rejectTracking()
           },
           isExplicitRemoteOverflowError: () => false,
           tryUniversalOverflowAutoCompact: async () => null,
@@ -304,7 +309,8 @@ describe('2. Async beginMemoryTurnTracking & cancel short-circuit in turnRetryLo
           transientRetryDelayMs: () => 0,
         },
       })
-      assert.equal(ran, true)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.deepEqual(events, ['tracking', 'run', 'rejected'])
       assert.equal(unhandled, null)
     } finally {
       process.off('unhandledRejection', onUnhandled)

@@ -1,3 +1,4 @@
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { request as httpRequest } from "node:http";
@@ -60,7 +61,9 @@ test("dual-slot drain sockets coexist without overwriting each other", async () 
   const handleB = startRemoteReleaseDrainSocketServer(gateB, { pool: fakePool, socketPath: sockB });
 
   try {
-    await new Promise((r) => setTimeout(r, 40));
+    await Promise.all([handleA.server, handleB.server].map((server) =>
+      server.listening ? Promise.resolve() : once(server, "listening"),
+    ));
     assert.ok(existsSync(sockA), "slot A drain socket must survive slot B startup");
     assert.ok(existsSync(sockB), "slot B drain socket must exist");
 

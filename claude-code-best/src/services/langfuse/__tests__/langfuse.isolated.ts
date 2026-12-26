@@ -340,6 +340,7 @@ describe('Langfuse integration', () => {
         input: {},
         output: 'out',
       })
+      expect(mockStartObservation).not.toHaveBeenCalled()
     })
 
     test('records tool child observation via global startObservation', async () => {

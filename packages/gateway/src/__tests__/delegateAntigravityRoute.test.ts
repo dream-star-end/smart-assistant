@@ -62,10 +62,6 @@ function fetcher(handler: (call: Call) => ReturnType<typeof response>) {
   return { fn, calls }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 describe('acquireDelegateAntigravityRoute', () => {
   it('fails closed without the master internal channel and never mints locally', async () => {
     const { fn, calls } = fetcher(() => response(200, routeBody()))
@@ -112,7 +108,8 @@ describe('acquireDelegateAntigravityRoute', () => {
     await lease.release()
   })
 
-  it('heartbeats the route while the turn is live and releases it until acked', async () => {
+  it('heartbeats the route while the turn is live and releases it until acked', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] })
     const { fn, calls } = fetcher((call) =>
       call.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH)
         ? response(200, { ok: true, expired: true })
@@ -128,18 +125,22 @@ describe('acquireDelegateAntigravityRoute', () => {
     })
     assert.equal(result.ok, true)
     const lease = (result as { lease: any }).lease
-    await sleep(25)
+    t.mock.timers.tick(4)
+    assert.equal(calls.some((c) => c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH)), false)
+    t.mock.timers.tick(1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
     const renews = calls.filter((c) => c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH))
-    assert.ok(renews.length >= 1, 'a live lease must renew master TTL')
+    assert.equal(renews.length, 1, 'a live lease must renew master TTL')
     assert.deepEqual(renews[0].body, { routeToken: ROUTE_TOKEN })
     await lease.release()
-    await sleep(20)
+    await new Promise<void>((resolve) => setImmediate(resolve))
     const releases = calls.filter((c) => c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH))
     assert.equal(releases.length, 1, 'ack on the first attempt ends the retry loop')
     const renewsAfterRelease = calls.filter((c) =>
       c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH),
     ).length
-    await sleep(20)
+    t.mock.timers.tick(20)
+    await new Promise<void>((resolve) => setImmediate(resolve))
     assert.equal(
       calls.filter((c) => c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH)).length,
       renewsAfterRelease,
@@ -147,7 +148,8 @@ describe('acquireDelegateAntigravityRoute', () => {
     )
   })
 
-  it('retries release until master acknowledges it', async () => {
+  it('retries release until master acknowledges it', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     let releaseAttempts = 0
     const { fn, calls } = fetcher((call) => {
       if (call.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH)) {
@@ -166,9 +168,16 @@ describe('acquireDelegateAntigravityRoute', () => {
     })
     assert.equal(result.ok, true)
     await (result as { lease: any }).lease.release()
-    // Production floor is 1s between release attempts (the test seam only
-    // overrides the first delay), so wait past the first backoff.
-    await sleep(1200)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(releaseAttempts, 1)
+    t.mock.timers.tick(1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(releaseAttempts, 2)
+    t.mock.timers.tick(999)
+    assert.equal(releaseAttempts, 2)
+    t.mock.timers.tick(1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(60_000)
     assert.equal(releaseAttempts, 3)
     assert.equal(
       calls.filter((c) => c.url.endsWith(DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH)).length,

@@ -145,45 +145,202 @@ function weekdayName(dayNum: number): string {
   return '';
 }
 
+function stripMcpToolPrefix(lower: string): string {
+  if (lower.indexOf('__') < 0 && !lower.startsWith('default_api:') && !lower.startsWith('mcp_')) {
+    return lower;
+  }
+  let name: string = lower;
+  if (name.startsWith('default_api:')) {
+    name = name.substring(12);
+  }
+  // Handle nested prefixes like mcp__ocbridge__mcp__openclaude-memory__oc_bash
+  let guard: number = 0;
+  while (guard < 4) {
+    guard++;
+    if (name.startsWith('mcp__')) {
+      const nextSep: number = name.indexOf('__', 5);
+      if (nextSep > 5 && nextSep + 2 < name.length) {
+        name = name.substring(nextSep + 2);
+        continue;
+      }
+    }
+    if (name.startsWith('mcp_')) {
+      const nextSep2: number = name.indexOf('__', 4);
+      if (nextSep2 > 4 && nextSep2 + 2 < name.length) {
+        name = name.substring(nextSep2 + 2);
+        continue;
+      }
+      if (name.startsWith('mcp_ocbridge_')) {
+        name = name.substring(13);
+        continue;
+      }
+    }
+    if (name.startsWith('ocbridge__')) {
+      name = name.substring(10);
+      continue;
+    }
+    break;
+  }
+  return name;
+}
+
+export function extractSafeToolBasename(rawInput: string): string {
+  const trimmed: string = rawInput.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  // Extract candidate path or target from JSON-like or CLI preview without leaking full home paths or secrets
+  let candidate: string = '';
+  const pathKeys: string[] = [
+    '"file_path"',
+    '"path"',
+    '"Path"',
+    '"notebook_path"',
+    '"filename"',
+    '"url"',
+    '"query"',
+    '"pattern"',
+    '"skill"'
+  ];
+  for (let k: number = 0; k < pathKeys.length; k++) {
+    const keyIdx: number = trimmed.indexOf(pathKeys[k]);
+    if (keyIdx >= 0) {
+      const colonIdx: number = trimmed.indexOf(':', keyIdx + pathKeys[k].length);
+      if (colonIdx > 0) {
+        const firstQ: number = trimmed.indexOf('"', colonIdx + 1);
+        if (firstQ > colonIdx) {
+          const secondQ: number = trimmed.indexOf('"', firstQ + 1);
+          if (secondQ > firstQ + 1) {
+            candidate = trimmed.substring(firstQ + 1, secondQ).trim();
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (candidate.length === 0 && !trimmed.startsWith('{') && !trimmed.startsWith('[')) {
+    // Plain path or simple token
+    const tokens: string[] = splitWhitespace(trimmed);
+    for (let i: number = 0; i < tokens.length; i++) {
+      const tok: string = tokens[i];
+      if (tok.indexOf('/') >= 0 && !tok.startsWith('-')) {
+        candidate = tok;
+        break;
+      }
+    }
+  }
+  if (candidate.length === 0) {
+    return '';
+  }
+  // Strip query string / quotes
+  let clean: string = candidate;
+  if ((clean.startsWith('"') && clean.endsWith('"')) || (clean.startsWith('\'') && clean.endsWith('\''))) {
+    clean = clean.substring(1, clean.length - 1);
+  }
+  const qIdx: number = clean.indexOf('?');
+  if (qIdx >= 0) {
+    clean = clean.substring(0, qIdx);
+  }
+  // If URL, return host only (desensitized)
+  if (clean.startsWith('http://') || clean.startsWith('https://')) {
+    const afterProto: number = clean.indexOf('://') + 3;
+    const slashAfter: number = clean.indexOf('/', afterProto);
+    const host: string = slashAfter > afterProto ? clean.substring(afterProto, slashAfter) : clean.substring(afterProto);
+    if (host.length > 0 && host.length <= 42 && !containsIpPattern(host)) {
+      return host;
+    }
+    return '';
+  }
+  // Never expose secrets or tokens
+  const lowerClean: string = clean.toLowerCase();
+  if (
+    lowerClean.indexOf('token') >= 0 ||
+    lowerClean.indexOf('secret') >= 0 ||
+    lowerClean.indexOf('password') >= 0 ||
+    lowerClean.indexOf('bearer') >= 0 ||
+    lowerClean.indexOf('.env') >= 0
+  ) {
+    return '';
+  }
+  // Extract basename after last '/' or '\'
+  let lastSlash: number = clean.lastIndexOf('/');
+  const lastBack: number = clean.lastIndexOf('\\');
+  if (lastBack > lastSlash) {
+    lastSlash = lastBack;
+  }
+  let base: string = lastSlash >= 0 ? clean.substring(lastSlash + 1) : clean;
+  base = base.trim();
+  if (base.length === 0 || base === '.' || base === '..') {
+    return '';
+  }
+  if (base.length > 34) {
+    base = base.substring(0, 31) + '…';
+  }
+  return base;
+}
+
+export function toolLabel(raw: string): string {
+  return humanizeToolName(raw);
+}
+
 export function humanizeToolName(raw: string): string {
   const trimmed: string = raw.trim();
   if (trimmed.length === 0) {
     return '辅助处理';
   }
-  const lower: string = trimmed.toLowerCase();
+  const lowerRaw: string = trimmed.toLowerCase();
+  const lower: string = stripMcpToolPrefix(lowerRaw);
 
+  // V5 platform CLI & MCP tools first (before generic bash/search fallbacks)
   if (
-    lower === 'bash' ||
-    lower === 'shell' ||
-    lower === 'bashtool' ||
-    lower === 'run_command' ||
-    lower === 'terminal' ||
-    lower === 'exec' ||
-    lower === 'command' ||
-    lower.indexOf('bash') >= 0 ||
-    lower.indexOf('shell') >= 0
+    lower.indexOf('oc-browser') >= 0 ||
+    lower.indexOf('oc_browser') >= 0 ||
+    lower === 'browser' ||
+    lower === 'live_browser' ||
+    lower === 'browser_handoff' ||
+    lower.indexOf('browser') >= 0
   ) {
-    return '执行操作';
+    return '操作浏览器';
   }
   if (
-    lower === 'read' ||
-    lower === 'read_file' ||
-    lower === 'readfile' ||
-    lower === 'view_file' ||
-    lower === 'cat'
+    lower.indexOf('oc-studio') >= 0 ||
+    lower.indexOf('oc_studio') >= 0 ||
+    lower.indexOf('oc-muse') >= 0 ||
+    lower.indexOf('oc_muse') >= 0 ||
+    lower.indexOf('oc-h3') >= 0 ||
+    lower.indexOf('media-studio') >= 0 ||
+    lower.indexOf('video') >= 0 ||
+    lower.indexOf('audio') >= 0
   ) {
-    return '查看文件';
+    return '创作多媒体';
   }
   if (
-    lower === 'write' ||
-    lower === 'edit' ||
-    lower === 'write_file' ||
-    lower === 'edit_file' ||
-    lower === 'multiedit' ||
-    lower === 'notebookedit' ||
-    lower === 'patch'
+    lower.indexOf('oc-site') >= 0 ||
+    lower.indexOf('oc_site') >= 0 ||
+    lower.indexOf('site_publish') >= 0 ||
+    lower === 'site'
   ) {
-    return '编辑文件';
+    return '发布站点';
+  }
+  if (
+    lower.indexOf('oc-lit') >= 0 ||
+    lower.indexOf('oc_lit') >= 0 ||
+    lower.indexOf('oc-cite') >= 0 ||
+    lower.indexOf('oc_cite') >= 0 ||
+    lower.indexOf('oc-ingest') >= 0 ||
+    lower.indexOf('oc_ingest') >= 0
+  ) {
+    return '检索文献';
+  }
+  if (
+    lower.indexOf('oc-web') >= 0 ||
+    lower.indexOf('oc_web') >= 0 ||
+    lower === 'webfetch' ||
+    lower === 'web_fetch' ||
+    lower === 'fetch' ||
+    lower === 'open_url'
+  ) {
+    return '读取网页';
   }
   if (
     lower === 'websearch' ||
@@ -194,24 +351,106 @@ export function humanizeToolName(raw: string): string {
     return '联网搜索';
   }
   if (
-    lower === 'webfetch' ||
-    lower === 'web_fetch' ||
-    lower === 'browser' ||
-    lower === 'fetch' ||
-    lower === 'open_url' ||
-    lower.indexOf('browser') >= 0
+    lower === 'swarm' ||
+    lower === 'swarm_wait' ||
+    lower === 'post_message' ||
+    lower === 'read_board' ||
+    lower.indexOf('swarm') >= 0
   ) {
-    return '读取网页';
+    return '蜂群协作';
+  }
+  if (
+    lower === 'oc-system' ||
+    lower === 'oc_system' ||
+    lower === 'system_proposal' ||
+    lower.indexOf('system_proposal') >= 0
+  ) {
+    return '调整系统设置';
+  }
+  if (
+    lower === 'oc-task' ||
+    lower === 'oc_task' ||
+    lower === 'task_create' ||
+    lower === 'present_task_approval' ||
+    lower.indexOf('task_approval') >= 0
+  ) {
+    return '管理任务';
+  }
+  if (
+    lower === 'skill' ||
+    lower === 'skill_view' ||
+    lower === 'skill_search' ||
+    lower === 'skill_save' ||
+    lower.indexOf('skill_') >= 0
+  ) {
+    return '加载技能';
+  }
+  if (
+    lower === 'searchextratools' ||
+    lower === 'executeextratool' ||
+    lower === 'search_extra_tools' ||
+    lower === 'execute_extra_tool'
+  ) {
+    return '调用扩展工具';
+  }
+  if (
+    lower === 'read' ||
+    lower === 'read_file' ||
+    lower === 'readfile' ||
+    lower === 'view_file' ||
+    lower === 'read_resource' ||
+    lower === 'cat'
+  ) {
+    return '阅读文件';
+  }
+  if (
+    lower === 'write' ||
+    lower === 'write_file'
+  ) {
+    return '写入文件';
+  }
+  if (
+    lower === 'edit' ||
+    lower === 'edit_file' ||
+    lower === 'multiedit' ||
+    lower === 'notebookedit' ||
+    lower === 'replace_file_content' ||
+    lower === 'multi_replace_file_content' ||
+    lower === 'patch'
+  ) {
+    return '修改文件';
   }
   if (
     lower === 'grep' ||
+    lower === 'grep_search' ||
+    lower === 'rg'
+  ) {
+    return '检索代码';
+  }
+  if (
     lower === 'glob' ||
     lower === 'find' ||
+    lower === 'find_by_name' ||
     lower === 'list_dir' ||
+    lower === 'list_resources' ||
     lower === 'ls' ||
     lower === 'search_files'
   ) {
-    return '检索资料';
+    return '查找文件';
+  }
+  if (
+    lower === 'bash' ||
+    lower === 'oc_bash' ||
+    lower === 'shell' ||
+    lower === 'bashtool' ||
+    lower === 'run_command' ||
+    lower === 'terminal' ||
+    lower === 'exec' ||
+    lower === 'command' ||
+    lower.indexOf('bash') >= 0 ||
+    lower.indexOf('shell') >= 0
+  ) {
+    return '执行命令';
   }
   if (
     lower === 'askuserquestion' ||
@@ -227,6 +466,7 @@ export function humanizeToolName(raw: string): string {
     lower === 'todo_write' ||
     lower === 'todo' ||
     lower === 'update_plan' ||
+    lower === 'update_steps' ||
     trimmed === '执行计划' ||
     trimmed === '规划步骤'
   ) {
@@ -234,6 +474,9 @@ export function humanizeToolName(raw: string): string {
   }
   if (
     lower === 'delegate' ||
+    lower === 'delegate_task' ||
+    lower === 'delegate_tasks' ||
+    lower === 'send_to_agent' ||
     lower === 'subagent' ||
     lower === 'task' ||
     lower === 'invoke_subagent' ||
@@ -259,10 +502,18 @@ export function humanizeToolName(raw: string): string {
     lower.indexOf('cron') >= 0 ||
     lower.indexOf('calendar') >= 0
   ) {
-    return '设置提醒';
+    return '管理提醒';
   }
-  if (lower.indexOf('memory') >= 0 || lower.indexOf('note') >= 0) {
-    return '查阅记录';
+  if (
+    lower.indexOf('memory') >= 0 ||
+    lower.indexOf('core_search') >= 0 ||
+    lower.indexOf('core-search') >= 0 ||
+    lower.indexOf('session_search') >= 0 ||
+    lower.indexOf('archival') >= 0 ||
+    lower.indexOf('fact_query') >= 0 ||
+    lower.indexOf('note') >= 0
+  ) {
+    return '查阅记忆';
   }
   if (lower.indexOf('calc') >= 0 || lower.indexOf('python') >= 0 || lower.indexOf('math') >= 0) {
     return '数据分析';
@@ -273,12 +524,50 @@ export function humanizeToolName(raw: string): string {
   return '辅助处理';
 }
 
-export function humanizeToolActionLabel(toolName: string, rawSummary: string): string {
+export function humanizeToolActionLabel(toolName: string, rawSummary: string, inputPreview: string = ''): string {
   const s: string = rawSummary.trim();
   if (s.length > 0 && s.length <= 28 && isCleanUserChinese(s) && s.indexOf('{') < 0 && s.indexOf('/') < 0) {
     return s;
   }
-  return humanizeToolName(toolName);
+  const baseLabel: string = humanizeToolName(toolName);
+  // If generic shell command invokes a known V5 CLI tool, surface its natural semantic verb
+  if (baseLabel === '执行命令' && inputPreview.length > 0) {
+    const lowIn: string = inputPreview.toLowerCase();
+    if (lowIn.indexOf('oc-browser') >= 0) {
+      return '操作浏览器';
+    }
+    if (lowIn.indexOf('oc-studio') >= 0 || lowIn.indexOf('oc-muse') >= 0 || lowIn.indexOf('oc-h3') >= 0) {
+      return '创作多媒体';
+    }
+    if (lowIn.indexOf('oc-site') >= 0) {
+      return '发布站点';
+    }
+    if (lowIn.indexOf('oc-web') >= 0) {
+      return '读取网页';
+    }
+    if (lowIn.indexOf('oc-lit') >= 0 || lowIn.indexOf('oc-cite') >= 0 || lowIn.indexOf('oc-ingest') >= 0) {
+      return '检索文献';
+    }
+    if (lowIn.indexOf('oc-memory') >= 0) {
+      return '查阅记忆';
+    }
+    if (lowIn.indexOf('oc-task') >= 0) {
+      return '管理任务';
+    }
+    if (lowIn.indexOf('oc-system') >= 0) {
+      return '调整系统设置';
+    }
+  }
+  return baseLabel;
+}
+
+export function humanizeToolStepDetail(toolName: string, rawSummary: string, inputPreview: string): string {
+  const verb: string = humanizeToolActionLabel(toolName, rawSummary, inputPreview);
+  const target: string = extractSafeToolBasename(inputPreview);
+  if (target.length > 0 && verb.indexOf(target) < 0) {
+    return verb + ' · ' + target;
+  }
+  return verb;
 }
 
 export function humanizePermissionSummary(toolName: string, rawInput: string): string {
@@ -295,16 +584,16 @@ export function humanizePermissionSummary(toolName: string, rawInput: string): s
   ) {
     return trimmed;
   }
-  if (action === '执行操作') {
+  if (action === '执行命令' || action === '执行操作') {
     return '从简需要你的同意，以继续完成当前操作。';
   }
-  if (action === '编辑文件') {
+  if (action === '修改文件' || action === '写入文件' || action === '编辑文件') {
     return '从简准备修改或保存相关内容，是否同意继续？';
   }
-  if (action === '查看文件') {
+  if (action === '阅读文件' || action === '查看文件') {
     return '从简需要查看相关资料以继续回答，是否同意？';
   }
-  if (action === '联网搜索' || action === '读取网页') {
+  if (action === '联网搜索' || action === '读取网页' || action === '操作浏览器') {
     return '从简需要联网获取最新信息，是否同意继续？';
   }
   return '从简需要执行「' + action + '」以继续完成你的请求，是否同意？';

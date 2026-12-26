@@ -776,6 +776,13 @@ describe('normalizeMessagesForAPI – thinking + tool_use same turn (CC-1215)', 
     ])
     const result = ensureToolResultPairing(normalized)
 
+    expect(result.length).toBeGreaterThanOrEqual(3)
+    expect(result[0]!.type).toBe('user')
+    expect(result.some(m => m.type === 'assistant' && Array.isArray(m.message.content) &&
+      m.message.content.some(b => b.type === 'tool_use' && b.id === toolUseId))).toBe(true)
+    expect(result.some(m => m.type === 'user' && Array.isArray(m.message.content) &&
+      m.message.content.some(b => b.type === 'tool_result' && b.tool_use_id === toolUseId))).toBe(true)
+
     // Verify strict role alternation: user → assistant → user → assistant → ...
     for (let i = 1; i < result.length; i++) {
       const prev = result[i - 1]!

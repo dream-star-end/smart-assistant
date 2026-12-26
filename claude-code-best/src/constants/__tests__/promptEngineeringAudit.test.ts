@@ -14,20 +14,25 @@ const RUNNER_ABS = resolve(__dirname, '..', 'promptEngineeringAudit.runner.ts')
 const RUNNER_REL = './' + relative(PROJECT_ROOT, RUNNER_ABS).replace(/\\/g, '/')
 
 describe('Opus 4.7 Prompt Engineering Audit', () => {
-  test('runs 64 audit checks in isolated subprocess', async () => {
+  test('runs 61 prompt audit checks in an isolated subprocess', async () => {
     const proc = Bun.spawn(['bun', 'test', RUNNER_REL], {
       cwd: PROJECT_ROOT,
+      env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' },
       stdout: 'pipe',
       stderr: 'pipe',
     })
-    const code = await proc.exited
+    const [code, stderr, stdout] = await Promise.all([
+      proc.exited,
+      new Response(proc.stderr).text(),
+      new Response(proc.stdout).text(),
+    ])
     if (code !== 0) {
-      const stderr = await new Response(proc.stderr).text()
-      const stdout = await new Response(proc.stdout).text()
       const output = (stderr + '\n' + stdout).slice(-3000)
       throw new Error(
         `Prompt audit subprocess failed (exit ${code}):\n${output}`,
       )
     }
+    // Fail if a check silently stops being discovered by the subprocess.
+    expect(stderr + stdout).toMatch(/^\s*61 pass\s*$/m)
   }, 60_000)
 })

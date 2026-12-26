@@ -2,7 +2,7 @@
  * Inbound precheck stage: duplicate idempotency handling, agent/model routing,
  * defensive turn-option sanitization, and workspace availability gating (OCV5-928).
  */
-import { supportsLocalNativeEffortTarget } from '../engine/engineAdapter.js'
+import { isRemoteCodexEffortBackend, supportsLocalNativeEffortTarget, supportsNativeEffortEngine } from '../engine/engineAdapter.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   PLATFORM_REASONING_EFFORTS,
@@ -10,6 +10,7 @@ import {
   collabModeToSwarmMode,
   isClientMessageId,
   isServiceTier,
+  remoteCodexBaseId,
   normalizeCollabMode,
   parsePersistentLimits,
   parseSessionWorkspaceMode,
@@ -141,13 +142,22 @@ async function resolveInitialAgentAndSessionKey(
 // picker grants permission to spawn children or changes the stored effort.
 export function allowsUltraTurn(frame: ExtendedInboundMessage, model: string | undefined,
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
-  return supportsLocalUltra(model) && allowsNativeRequest(frame, model, authority, agentId, sessionKey)
+  return frame.effortLevel === 'ultra' && supportsLocalUltra(remoteCodexBaseId(model) ?? model) &&
+    allowsNativeRequest(frame, model, authority, agentId, sessionKey)
 }
 
 function allowsNativeRequest(frame: ExtendedInboundMessage, model: string | undefined,
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
+  if (remoteCodexBaseId(model)) {
+    const backend = authority?.executionBackend
+    if (!authority || authority.canonicalModel !== model || !supportsNativeEffortEngine(authority.engine) ||
+        !isRemoteCodexEffortBackend(backend) ||
+        backend.sessionKey !== sessionKey || authority.capabilityProfile?.codexTurnEffort !== frame.effortLevel ||
+        authority.capabilityProfile.codexServiceTier != null || frame.conversationMode === 'plan') return false
+  } else if (authority && !supportsLocalNativeEffortTarget(authority.engine, authority.executionBackend)) {
+    return false
+  }
   return frame.model === model &&
-    (!authority || supportsLocalNativeEffortTarget(authority.engine, authority.executionBackend)) &&
     frame.channel === 'webchat' && frame.peer.kind === 'dm' && isClientMessageId(frame.clientMessageId) &&
     isTopLevelInteractiveSessionKey(sessionKey) && isTopLevelCollabAgent(agentId) &&
     frame.serviceTier == null && (frame.collabMode === 'solo' || frame.collabMode === 'team' || frame.collabMode === 'swarm')
@@ -156,7 +166,7 @@ function allowsNativeRequest(frame: ExtendedInboundMessage, model: string | unde
 /** Same primary chat boundary as Ultra; no automatic renewal, cross-model fallback or goal loop. */
 export function allowsPersistentTurn(frame: ExtendedInboundMessage, model: string | undefined,
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
-  return frame.effortLevel === 'persistent' && supportsLocalPersistent(model) &&
+  return frame.effortLevel === 'persistent' && supportsLocalPersistent(remoteCodexBaseId(model) ?? model) &&
     allowsNativeRequest(frame, model, authority, agentId, sessionKey) &&
     (frame.persistentLimits === undefined || !!parsePersistentLimits(frame.persistentLimits)) &&
     !frame.content?.recovery?.automatic && !frame.content?.imageEdit
@@ -185,13 +195,13 @@ export async function resolveAgentAndModelRoute(
         : undefined
   if ((frame.effortLevel === 'persistent' || frame.persistentLimits !== undefined) &&
       !allowsPersistentTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
-    const message = '持续模式需要标准速度的本地 Astra 主对话，请重新选择后发送。'
+    const message = '持续模式需要已支持该功能的标准速度 Astra 主对话，请重新选择后发送。'
     deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
       message, legacyErrorText: `[error] ${message}` })
     return null
   }
   if (frame.effortLevel === 'ultra' && !allowsUltraTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
-    const message = unavailableNativeEffort('ultra') ?? 'Ultra 仅支持标准速度的本地 Codex。'
+    const message = unavailableNativeEffort('ultra') ?? 'Ultra 仅支持标准速度的已就绪 Codex 主会话。'
     deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
       message, legacyErrorText: '[error] ' + message })
     return null

@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { describe, it } from 'node:test'
+import { describe, it, type TestContext } from 'node:test'
 
 import { Gateway } from '../server.js'
 import { AskUserWaiter } from '../askUserWaiter.js'
@@ -33,15 +33,19 @@ function pendingInput() {
   return { questions: QUESTIONS }
 }
 
-function makeGateway(): {
+function makeGateway(t?: TestContext): {
   gateway: any
-  persistCalls: number
+  framePosted: Promise<string>
   persistOrder: string[]
   frames: unknown[]
   inboundFrames: unknown[]
   patches: Array<{ requestId: string; patch: Record<string, unknown>; userAnswer?: unknown }>
   runnerCalls: Array<{ requestId: string; response: unknown }>
 } {
+  // Keep persistence, the posted frame and the HTTP wait on the same logical clock.
+  t?.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() })
+  let onFrame!: (requestId: string) => void
+  const framePosted = new Promise<string>((resolve) => { onFrame = resolve })
   const persistOrder: string[] = []
   const frames: unknown[] = []
   const inboundFrames: unknown[] = []
@@ -76,6 +80,7 @@ function makeGateway(): {
   gateway._sendStampedSessionFrame = (_sessionKey: string, _peerKey: string, frame: unknown) => {
     persistOrder.push('frame')
     frames.push(frame)
+    onFrame((frame as { requestId: string }).requestId)
   }
   gateway._persistDetachedAskUserCard = async () => {
     persistCalls += 1
@@ -95,7 +100,7 @@ function makeGateway(): {
   Object.defineProperty(gateway, 'persistCalls', {
     get: () => persistCalls,
   })
-  return { gateway, persistCalls: 0, persistOrder, frames, inboundFrames, patches, runnerCalls }
+  return { gateway, framePosted, persistOrder, frames, inboundFrames, patches, runnerCalls }
 }
 
 async function callAskUser(
@@ -152,38 +157,39 @@ function installDetached(gateway: any, requestId: string, waiter?: AskUserWaiter
 }
 
 describe('handleEngineAskUser — hybrid wait', () => {
-  it('persists before waiting, then returns posted when the window elapses', async () => {
-    const { gateway, persistOrder, inboundFrames } = makeGateway()
-    const started = Date.now()
-    const r = await callAskUser(gateway, {
+  it('persists before waiting, then returns posted when the window elapses', async (t) => {
+    const { gateway, framePosted, persistOrder, inboundFrames } = makeGateway(t)
+    const pending = callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
       waitMs: 30,
     })
-    const elapsed = Date.now() - started
+    const requestId = await framePosted
+    t.mock.timers.tick(29)
+    assert.equal(gateway._askUserWaiters.get(requestId)?.getPhase(), 'waiting')
+    t.mock.timers.tick(1)
+    const r = await pending
     assert.equal(r.status, 200)
     assert.equal(r.body.status, 'posted')
     assert.match(String(r.body.message), /End your turn now/)
-    assert.ok(elapsed < 400, `must not hang past waitMs; elapsed=${elapsed}`)
     assert.deepEqual(persistOrder, ['persist', 'frame'])
     assert.equal(gateway.persistCalls, 1)
     assert.equal(inboundFrames.length, 0)
     assert.equal(gateway._pendingPermissions.size, 1)
-    const requestId = [...gateway._pendingPermissions.keys()][0] as string
     assert.match(requestId, /^ask-user:/)
     assert.equal(gateway._askUserWaiters.has(requestId), false)
   })
 
-  it('in-window allow returns the answer and does not start a new turn', async () => {
-    const { gateway, inboundFrames, patches, runnerCalls } = makeGateway()
+  it('in-window allow returns the answer and does not start a new turn', async (t) => {
+    const { gateway, framePosted, inboundFrames, patches, runnerCalls } = makeGateway(t)
     const pending = callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
       waitMs: 2_000,
     })
-    await new Promise((r) => setTimeout(r, 20))
+    const requestId = await framePosted
     assert.equal(gateway._pendingPermissions.size, 1)
-    const requestId = [...gateway._pendingPermissions.keys()][0] as string
+    assert.equal(gateway._askUserWaiters.get(requestId)?.getPhase(), 'waiting')
     await gateway.handlePermissionResponse({
       type: 'inbound.permission_response',
       channel: 'webchat',
@@ -210,15 +216,15 @@ describe('handleEngineAskUser — hybrid wait', () => {
     assert.equal(patches[0]!.userAnswer, undefined)
   })
 
-  it('in-window deny/skip settles without starting a turn', async () => {
-    const { gateway, inboundFrames, patches } = makeGateway()
+  it('in-window deny/skip settles without starting a turn', async (t) => {
+    const { gateway, framePosted, inboundFrames, patches } = makeGateway(t)
     const pending = callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
       waitMs: 2_000,
     })
-    await new Promise((r) => setTimeout(r, 20))
-    const requestId = [...gateway._pendingPermissions.keys()][0] as string
+    const requestId = await framePosted
+    assert.equal(gateway._askUserWaiters.get(requestId)?.getPhase(), 'waiting')
     await gateway.handlePermissionResponse({
       type: 'inbound.permission_response',
       channel: 'webchat',
@@ -237,18 +243,15 @@ describe('handleEngineAskUser — hybrid wait', () => {
     assert.equal(patches[0]!.userAnswer, undefined)
   })
 
-  it('omitting waitMs (legacy client) returns posted immediately; later allow still starts a turn', async () => {
-    const { gateway, inboundFrames, patches } = makeGateway()
-    const started = Date.now()
+  it('omitting waitMs (legacy client) returns posted immediately; later allow still starts a turn', async (t) => {
+    const { gateway, inboundFrames, patches } = makeGateway(t)
     const r = await callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
     })
-    const elapsed = Date.now() - started
     assert.equal(r.status, 200)
     assert.equal(r.body.status, 'posted')
     assert.match(String(r.body.message), /End your turn now/)
-    assert.ok(elapsed < 400, `legacy client must not be held; elapsed=${elapsed}`)
     assert.equal(gateway._pendingPermissions.size, 1)
     const requestId = [...gateway._pendingPermissions.keys()][0] as string
     assert.match(requestId, /^ask-user:/)
@@ -267,15 +270,19 @@ describe('handleEngineAskUser — hybrid wait', () => {
     assert.ok(patches[0]!.userAnswer, 'detached path persists the user-answer tape row')
   })
 
-  it('after posted, a later allow still starts a new turn', async () => {
-    const { gateway, inboundFrames, patches } = makeGateway()
-    const r = await callAskUser(gateway, {
+  it('after posted, a later allow still starts a new turn', async (t) => {
+    const { gateway, framePosted, inboundFrames, patches } = makeGateway(t)
+    const pending = callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
       waitMs: 25,
     })
+    const requestId = await framePosted
+    t.mock.timers.tick(24)
+    assert.equal(gateway._askUserWaiters.get(requestId)?.getPhase(), 'waiting')
+    t.mock.timers.tick(1)
+    const r = await pending
     assert.equal(r.body.status, 'posted')
-    const requestId = [...gateway._pendingPermissions.keys()][0] as string
     await gateway.handlePermissionResponse({
       type: 'inbound.permission_response',
       channel: 'webchat',
@@ -290,16 +297,16 @@ describe('handleEngineAskUser — hybrid wait', () => {
     assert.ok(patches[0]!.userAnswer, 'detached path persists the user-answer tape row')
   })
 
-  it('client abort releases to detached so a later answer still starts a turn', async () => {
-    const { gateway, inboundFrames } = makeGateway()
+  it('client abort releases to detached so a later answer still starts a turn', async (t) => {
+    const { gateway, framePosted, inboundFrames } = makeGateway(t)
     const req = new EventEmitter()
     const pending = callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
       waitMs: 2_000,
     }, req)
-    await new Promise((r) => setTimeout(r, 20))
-    const requestId = [...gateway._pendingPermissions.keys()][0] as string
+    const requestId = await framePosted
+    assert.equal(gateway._askUserWaiters.get(requestId)?.getPhase(), 'waiting')
     req.emit('aborted')
     const r = await pending
     assert.equal(r.status, 0)
@@ -396,16 +403,16 @@ describe('handlePermissionResponse — in-window vs released single-flight', () 
 })
 
 describe('handleEngineAskUser — in-window delivery compensation', () => {
-  it('in-window allow whose client disconnects after tryAnswer starts a new turn once', async () => {
-    const { gateway, inboundFrames, patches } = makeGateway()
+  it('in-window allow whose client disconnects after tryAnswer starts a new turn once', async (t) => {
+    const { gateway, framePosted, inboundFrames, patches } = makeGateway(t)
     const req = new EventEmitter()
     const pending = callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
       waitMs: 2_000,
     }, req)
-    await new Promise((r) => setTimeout(r, 20))
-    const requestId = [...gateway._pendingPermissions.keys()][0] as string
+    const requestId = await framePosted
+    assert.equal(gateway._askUserWaiters.get(requestId)?.getPhase(), 'waiting')
     const waiter = gateway._askUserWaiters.get(requestId)
     assert.ok(waiter, 'waiter must still be in-flight')
     const origTryAnswer = waiter.tryAnswer.bind(waiter)
@@ -445,15 +452,15 @@ describe('handleEngineAskUser — in-window delivery compensation', () => {
     assert.ok(patches.some((p) => p.userAnswer), 'compensation persists the user-answer tape row')
   })
 
-  it('in-window allow whose HTTP write throws starts a new turn once', async () => {
-    const { gateway, inboundFrames } = makeGateway()
+  it('in-window allow whose HTTP write throws starts a new turn once', async (t) => {
+    const { gateway, framePosted, inboundFrames } = makeGateway(t)
     const pending = callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
       waitMs: 2_000,
     }, undefined, { throwOnWrite: true })
-    await new Promise((r) => setTimeout(r, 20))
-    const requestId = [...gateway._pendingPermissions.keys()][0] as string
+    const requestId = await framePosted
+    assert.equal(gateway._askUserWaiters.get(requestId)?.getPhase(), 'waiting')
     await gateway.handlePermissionResponse({
       type: 'inbound.permission_response',
       channel: 'webchat',
@@ -481,16 +488,16 @@ describe('handleEngineAskUser — in-window delivery compensation', () => {
     assert.equal(inboundFrames.length, 1)
   })
 
-  it('in-window deny whose client disconnects after tryAnswer still does not start a turn', async () => {
-    const { gateway, inboundFrames } = makeGateway()
+  it('in-window deny whose client disconnects after tryAnswer still does not start a turn', async (t) => {
+    const { gateway, framePosted, inboundFrames } = makeGateway(t)
     const req = new EventEmitter()
     const pending = callAskUser(gateway, {
       sessionKey: SESSION_KEY,
       questions: QUESTIONS,
       waitMs: 2_000,
     }, req)
-    await new Promise((r) => setTimeout(r, 20))
-    const requestId = [...gateway._pendingPermissions.keys()][0] as string
+    const requestId = await framePosted
+    assert.equal(gateway._askUserWaiters.get(requestId)?.getPhase(), 'waiting')
     const waiter = gateway._askUserWaiters.get(requestId)
     const origTryAnswer = waiter.tryAnswer.bind(waiter)
     waiter.tryAnswer = (answer: unknown) => {

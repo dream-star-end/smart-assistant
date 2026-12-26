@@ -2,9 +2,10 @@ import * as assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { createServer } from 'node:http'
 import { afterEach, describe, it } from 'node:test'
-import { OutboundError } from '@openclaude/protocol'
+import { AUTHORITY_ENGINE_KINDS, OutboundError } from '@openclaude/protocol'
 import { Value } from '@sinclair/typebox/value'
 import { WebSocket, WebSocketServer } from 'ws'
+import { getEngineCapabilities } from '../engine/engineAdapter.js'
 import {
   clearSessionAutoCompactState,
   maybeAutoCompactAfterTurn,
@@ -14,6 +15,8 @@ import {
   clearPendingCheckpoint,
   isSessionCompacting,
   markCheckpointTurnOutcome,
+  markSessionCompacting,
+  unmarkSessionCompacting,
   peekPendingCheckpoint,
 } from '../sessionCheckpointStore.js'
 import { type SessionLifecycleHost, compactSession } from '../sessionLifecycle.js'
@@ -26,6 +29,7 @@ const cleanupKeys: string[] = []
 afterEach(() => {
   while (cleanupKeys.length > 0) {
     const key = cleanupKeys.pop()!
+    unmarkSessionCompacting(key)
     clearSessionAutoCompactState(key)
     clearPendingCheckpoint(key)
   }
@@ -184,6 +188,113 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
     assert.equal(isSessionCompacting(session.sessionKey), false)
   })
 
+  for (const engine of AUTHORITY_ENGINE_KINDS) {
+    it(`OCV5-1623 ${engine}: an approval arriving during a 57s auto-compact runs once, after handoff`, async (t) => {
+      const session = makeFakeSession({ providerTag: engine })
+      const inputs: string[] = []
+      const statuses: unknown[] = []
+      const host = makeSubmitHost(session, async (_s, input) => { inputs.push(String(input)) })
+      const message = '已批准开工 OCV5-1621'
+      let release!: () => void
+      const summary = new Promise<void>((resolve) => { release = resolve })
+      const lifecycle = makeLifecycleHost(session)
+      const capabilities = getEngineCapabilities(engine) ?? session.runner.capabilities
+      const route: string[] = []
+      Object.assign(session.runner, {
+        capabilities,
+        compactForHandoff: async () => {
+          route.push('rpc')
+          await summary
+          return { summaryText: 'RPC handoff summary' }
+        },
+      })
+      lifecycle.submit = async (owner, prompt) => {
+        assert.match(String(prompt), /^\/compact/)
+        route.push('slash')
+        await summary
+        owner._lastNativeCompactionSummary = 'Native slash summary'
+      }
+      const compact = compactSession.call(lifecycle, session, {
+        mode: 'auto',
+        loadHistoryMessages: async () => {
+          route.push('checkpoint')
+          await summary
+          return [{ role: 'user', text: 'Inspect rollback' }, { role: 'assistant', text: 'Approval required' }]
+        },
+      })
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      const expected = engine === 'ccb' || engine === 'grok' ? 'slash'
+        : engine === 'codex' || engine === 'pi' ? 'rpc' : 'checkpoint'
+      assert.deepEqual(route, [expected])
+      assert.equal(isSessionCompacting(session.sessionKey), true)
+      t.mock.timers.enable({ apis: ['setTimeout'] })
+      const result = submit.call(host, session, message, (event) => {
+        if (event.kind === 'turn_status') statuses.push(event.status)
+      }).then(() => 'done', (err: unknown) => String(err))
+      t.mock.timers.tick(57_000)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.deepEqual(inputs, [])
+      assert.equal(session._activeTurnCount, 0)
+      t.mock.timers.reset()
+      release()
+      const outcome = await compact
+      assert.equal(outcome.ok, true)
+      assert.equal(outcome.strategy, expected === 'checkpoint' ? 'checkpoint_reset' : 'native_summary')
+      assert.equal(await result, 'done')
+      assert.deepEqual(statuses, ['compacting', null])
+      assert.equal(inputs.length, 1)
+      assert.match(inputs[0]!, /已批准开工 OCV5-1621/)
+      assert.equal(session._idleWaiters?.size, 0)
+    })
+  }
+
+  it('OCV5-1623: lock replacement keeps the same pending submission; another session is independent', async () => {
+    const a = makeFakeSession()
+    const b = makeFakeSession()
+    const order: string[] = []
+    const run = async (s: AgentSession) => { order.push(s.sessionKey) }
+    markSessionCompacting(a.sessionKey, 'auto')
+    const pending = submit.call(makeSubmitHost(a, run), a, 'first', () => {})
+    unmarkSessionCompacting(a.sessionKey)
+    markSessionCompacting(a.sessionKey, 'auto')
+    await submit.call(makeSubmitHost(b, run), b, 'other', () => {})
+    assert.deepEqual(order, [b.sessionKey])
+    unmarkSessionCompacting(a.sessionKey)
+    await pending
+    assert.deepEqual(order, [b.sessionKey, a.sessionKey])
+  })
+
+  it('OCV5-1623: stale session cannot run after the compactor releases it', async () => {
+    const session = makeFakeSession()
+    let starts = 0
+    const host = makeSubmitHost(session, async () => { starts++ })
+    markSessionCompacting(session.sessionKey, 'auto')
+    const pending = submit.call(host, session, 'stale', () => {})
+    host.sessions.delete(session.sessionKey)
+    unmarkSessionCompacting(session.sessionKey)
+    await assert.rejects(pending, { code: 'SYSTEM_INTERRUPT' })
+    assert.equal(starts, 0)
+    assert.equal(session._idleWaiters?.size, 0)
+  })
+
+  it('OCV5-1623: losing the queue lease releases the waiter, never the owner or a late engine turn', async () => {
+    const session = makeFakeSession()
+    const lease = new AbortController()
+    let starts = 0
+    const host = makeSubmitHost(session, async () => { starts++ })
+    markSessionCompacting(session.sessionKey, 'auto')
+    const pending = submit.call(host, session, 'queued', () => {}, undefined, undefined, undefined, undefined, {
+      queueLifecycle: { queueTurn: true, signal: lease.signal, onTurnReserved: async () => assert.fail() },
+    })
+    lease.abort()
+    await assert.rejects(pending, { code: 'DURABLE_DISPATCH_UNAVAILABLE' })
+    assert.equal(isSessionCompacting(session.sessionKey), true)
+    assert.equal(session._idleWaiters?.size, 0)
+    unmarkSessionCompacting(session.sessionKey)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(starts, 0)
+  })
+
   it('(b) submit() still throws SESSION_COMPACT_IN_PROGRESS when mode: auto compaction exceeds wait timeout', async () => {
     const session = makeFakeSession()
     const lifecycleHost = makeLifecycleHost(session)
@@ -281,6 +392,7 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
 
   it('(d) wsConnection emits structured outbound.error with peer + clientMessageId on unhandled inbound.message throw, and preserves legacy error frame otherwise', async () => {
     const fenced = new Set<string>()
+    let busy = true
     const host = {
       _shuttingDown: false,
       _bridgeConnections: new WeakSet<WebSocket>(),
@@ -299,6 +411,7 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
       _consumeFrameAuthority: () => true,
       _consumeDispatchAuthority: () => true,
       _dispatchAdmittedClientTurn: async () => {
+        if (!busy) throw new Error('unexpected fault')
         throw Object.assign(new Error('SESSION_COMPACT_IN_PROGRESS'), {
           code: 'SESSION_COMPACT_IN_PROGRESS',
         })
@@ -356,7 +469,9 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
       assert.deepEqual(errFrame.peer, { id: 'peer-codex-1', kind: 'dm' })
       assert.equal(errFrame.clientMessageId, 'cmid-1536-a')
       assert.equal(errFrame.sessionKey, 'agent:main:webchat:dm:peer-codex-1')
-      assert.equal(errFrame.code, 'internal_error')
+      assert.equal(errFrame.code, 'session_compact_in_progress')
+      assert.match(String(errFrame.message), /正在整理长对话/)
+      assert.equal((errFrame.userError as { retryable: boolean }).retryable, true)
       assert.equal(errFrame.recoveryDisposition, 'terminal')
       assert.equal(errFrame.isFinal, false)
       assert.equal(typeof errFrame.message, 'string')
@@ -365,6 +480,14 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
         true,
         'outbound.error emitted by wsConnection catch must satisfy protocol OutboundError schema',
       )
+
+      busy = false
+      const unexpected = nextFrame()
+      client.send(JSON.stringify({
+        type: 'inbound.message', channel: 'webchat', peer: { id: 'peer-codex-1', kind: 'dm' },
+        clientMessageId: 'cmid-1623-unknown', content: { text: 'actual error' },
+      }))
+      assert.equal((await unexpected).code, 'internal_error')
 
       // 2. inbound.message without clientMessageId -> preserves legacy { type: 'error' }
       const legacyFramePromise = nextFrame()

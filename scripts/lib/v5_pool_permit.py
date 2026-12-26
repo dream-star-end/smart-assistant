@@ -424,6 +424,95 @@ def _resolve_psql_bin(psql_bin):
     return psql_bin
 
 
+class LocalPgProbe:
+    r"""Keep only the CLI warm. A fresh backend + SELECT 1 for every sample.
+
+    The permit daemon serializes probes. stdin accepts only these constant
+    commands, psql has no startup files/prompt, and a failed \connect in a
+    non-interactive script with ON_ERROR_STOP cannot use the old connection.
+    No retry, grace window or last-known-good result on timeout.
+    """
+    def __init__(self):
+        self.client = None
+        self._retiring = None
+
+    def _retire(self):
+        # The permit loop must publish a denial immediately, even if the
+        # kernel cannot finish killing psql yet. Both pipes are unbuffered.
+        child, self.client = self.client, None
+        if child is not None:
+            self._retiring = child
+            try:
+                child.kill()
+            except OSError:
+                pass
+            for pipe in (child.stdin, child.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+    def _reap(self, *, shutdown=False):
+        child = self._retiring
+        if child is not None:
+            try:
+                if shutdown:
+                    child.wait(timeout=0.5)
+                elif child.poll() is None:
+                    return False
+            except (OSError, subprocess.TimeoutExpired):
+                return False
+            self._retiring = None
+        return True
+
+    def close(self):
+        # Called after the daemon's shutdown revocation, not on the hot path.
+        self._retire()
+        self._reap(shutdown=True)
+
+    def __call__(self, cfg):
+        if (cfg.host_mode != 'site_db_shared' or cfg.database_url or not cfg.site_db_pg_user
+                or os.geteuid() != 0 or not 10 <= cfg.site_db_pg_max_ms <= 5000):
+            return False, False, 'site_db pg local configuration'
+        start = time.monotonic()
+        deadline = start + min(cfg.pg_timeout_sec, cfg.site_db_pg_max_ms / 1000)
+        # Serialize retirement with the next sample: at most one child,
+        # including a still-exiting client, and no stale result or retry.
+        if not self._reap():
+            return False, False, 'site_db pg cleanup pending'
+        try:
+            if self.client is None:
+                pw = pwd.getpwnam(cfg.site_db_pg_user)
+                if pw.pw_uid == 0 or pw.pw_gid == 0:
+                    raise ValueError('expected non-root PG user')
+                self.client = subprocess.Popen(
+                    [_resolve_psql_bin(cfg.psql_bin), '-X', '-w', '-v', 'ON_ERROR_STOP=1', '-tAq'],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    bufsize=0, user=pw.pw_uid, group=pw.pw_gid, extra_groups=[],
+                    env={'PATH': '/usr/local/bin:/usr/bin:/bin', 'PGCONNECT_TIMEOUT': '1',
+                         'PGOPTIONS': f'-c statement_timeout={max(500, cfg.site_db_pg_max_ms * 2)}'})
+                command = b'SELECT 1;\n'
+            else:
+                command = b'\\connect\nSELECT 1;\n'
+            child = self.client
+            if child.poll() is not None or select.select([child.stdout], [], [], 0)[0]:
+                raise RuntimeError('invalid probe state')
+            if child.stdin.write(command) != len(command):
+                raise RuntimeError('short write')
+            remaining = deadline - time.monotonic()
+            if remaining <= 0 or not select.select([child.stdout], [], [], remaining)[0]:
+                raise TimeoutError()
+            if os.read(child.stdout.fileno(), 16) != b'1\n' or child.poll() is not None:
+                raise RuntimeError('invalid answer')
+            if time.monotonic() > deadline:
+                raise TimeoutError()
+            return True, True, 'ok'
+        except Exception as exc:
+            self._retire()
+            return False, False, ('site_db pg slow' if isinstance(exc, TimeoutError)
+                                  else 'site_db pg probe failed')
+
+
 def probe_site_db_pg(cfg):
     """Non-blocking local PostgreSQL SELECT 1 liveness and latency probe for site_db_shared hosts."""
     if cfg.site_db_pg_probe is not None:
@@ -482,6 +571,8 @@ def probe_site_db_agent(cfg):
     try:
         proc = subprocess.run(
             [cfg.systemctl_bin, 'is-active', '--quiet', cfg.site_db_agent_unit],
+            # systemctl is not the watchdog owner. Do not pass it NOTIFY_SOCKET.
+            env={'PATH': '/usr/local/bin:/usr/bin:/bin'},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -700,8 +791,20 @@ class PermitDaemon:
             self.last_probe = res
             if self.active_job is not None:
                 if not res.admissible or time.monotonic() >= self.job_deadline:
+                    # The guard may be reaped before it can log a revoked
+                    # permit. Report only bounded categories, never probe text.
+                    names = ('psi io ', 'psi cpu ', 'psi memory ', 'site_db pg slow',
+                             'site_db pg ', 'site_db agent', 'MemAvailable', 'kill-switch')
+                    code = next((p.strip().replace(' ', '_') for p in names
+                                 if any(r.startswith(p) for r in res.reasons)), 'other')
+                    if res.admissible:
+                        code = 'expired'
                     self.active_job = None
                     self.job_deadline = 0.0
+                    try:
+                        print('pool_revoke_v1 reason=' + code, flush=True)
+                    except OSError:
+                        pass
             doc = build_permit_doc(res, job=self.active_job or '')
             write_permit_atomic(self.cfg.permit_path, doc)
             return res, doc
@@ -719,6 +822,7 @@ class PermitDaemon:
                 'ok': True,
                 'admissible': admissible,
                 'busy': busy,
+                'host_mode': self.cfg.host_mode,
                 'permit': doc,
                 'reasons': res.reasons,
             }
@@ -931,14 +1035,23 @@ def main():
     if os.getuid() != 0 or os.geteuid() != 0:
         print('v5_pool_permit must run as root', file=sys.stderr)
         return 2
-    daemon = PermitDaemon(config_from_env())
+    cfg = config_from_env()
+    local = LocalPgProbe()
+    if os.environ.get('OC_POOL_PG_REUSE_CLIENT') == '1':
+        if cfg.host_mode != 'site_db_shared' or cfg.database_url or not cfg.site_db_pg_user:
+            raise ValueError('requires local site DB')
+        cfg.site_db_pg_probe = local
+    daemon = PermitDaemon(cfg)
 
     def handle_sig(*_):
         daemon.stop()
 
     signal.signal(signal.SIGTERM, handle_sig)
     signal.signal(signal.SIGINT, handle_sig)
-    daemon.serve_forever()
+    try:
+        daemon.serve_forever()
+    finally:
+        local.close()
     return 0
 
 

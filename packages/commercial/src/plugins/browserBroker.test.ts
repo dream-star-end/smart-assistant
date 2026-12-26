@@ -46,32 +46,40 @@ describe('managed-browser TLS broker', () => {
       socketGid: process.getgid?.() ?? 0,
     })
     const client = createConnection(broker.mount.hostSocketPath)
-    await new Promise<void>((resolveConnect, reject) => {
-      client.once('connect', resolveConnect)
-      client.once('error', reject)
-    })
-    client.write(frame({ token: broker.mount.token, host: 'api.example', port: address.port }))
-    const chunks: Buffer[] = []
-    client.on('data', (chunk) => chunks.push(chunk))
-    await new Promise<void>((resolveAck, reject) => {
-      const wait = () => {
-        if (Buffer.concat(chunks).length >= 1) resolveAck()
-        else setTimeout(wait, 5)
+    let received = Buffer.alloc(0)
+    const readBytes = (count: number) => new Promise<void>((resolve, reject) => {
+      const done = (err?: Error) => {
+        clearTimeout(timer)
+        client.off('data', onData)
+        client.off('close', onClose)
+        client.off('error', done)
+        if (err) reject(err)
+        else resolve()
       }
-      client.once('error', reject)
-      wait()
-    })
-    assert.equal(Buffer.concat(chunks)[0], 0)
-    client.write('hello')
-    await new Promise<void>((resolveEcho) => {
-      const wait = () => {
-        if (Buffer.concat(chunks).subarray(1).toString() === 'hello') resolveEcho()
-        else setTimeout(wait, 5)
+      const onClose = () => done(new Error('broker socket closed early'))
+      const onData = (chunk: Buffer) => {
+        received = Buffer.concat([received, chunk])
+        if (received.length >= count) done()
       }
-      wait()
+      const timer = setTimeout(() => done(new Error('broker reply timeout')), 2_000)
+      client.once('error', done)
+      client.once('close', onClose)
+      client.on('data', onData)
     })
-    client.destroy()
-    await broker.close()
+    try {
+      const ack = readBytes(1)
+      client.write(frame({ token: broker.mount.token, host: 'api.example', port: address.port }))
+      await ack
+      assert.deepEqual(received, Buffer.from([0]))
+      const echo = readBytes(6)
+      client.write('hello')
+      await echo
+      assert.equal(received.subarray(1).toString(), 'hello')
+    } finally {
+      client.destroy()
+      await broker.close()
+      await new Promise<void>((resolveClose) => upstream.close(() => resolveClose()))
+    }
     assert.equal(broker.stats().closed, true)
     assert.equal(
       await import('node:fs/promises').then((fs) =>
@@ -79,7 +87,6 @@ describe('managed-browser TLS broker', () => {
       ),
       null,
     )
-    await new Promise<void>((resolveClose) => upstream.close(() => resolveClose()))
   })
 
   test('fails closed for a wrong token or destination', async () => {

@@ -78,6 +78,12 @@ export const L0_SECRET_ENV_KEYS: ReadonlySet<string> = new Set(
 
 /** Additional L0 secret credentials added post-inventory (OCV5-1185 R2 CAS, OCV5-1224 Gemini). */
 export const ADDITIONAL_L0_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
+  // Process inputs only; no writable setting or container projection.
+  l0SecretSpec('OPENCLAUDE_TOOL_BROKER_MCP_TOKEN', 'Auth/Security/Secrets', 'mcp-memory', 'Process-local tool broker bearer, never forwarded to other CLI children'),
+  l0SecretSpec('OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE', 'Auth/Security/Secrets', 'mcp-memory', 'Process-local broker credential file reference'),
+  l0SecretSpec('OPENCLAUDE_TOOL_BROKER_LEASE_ID', 'Auth/Security/Secrets', 'mcp-memory', 'Process-local execution lease identifier'),
+  l0SecretSpec('OPENCLAUDE_MCP_CONFIG', 'Auth/Security/Secrets', 'mcp-memory', 'Local MCP discovery configuration file reference'),
+  l0SecretSpec('OPENCLAUDE_CURSOR_MCP_CONFIG', 'Auth/Security/Secrets', 'mcp-memory', 'Local Cursor discovery configuration file reference'),
   l0SecretSpec(
     'ELEVENLABS_API_KEY',
     'Auth/Security/Secrets',
@@ -119,6 +125,18 @@ export const ADDITIONAL_L0_SECRET_SPECS: readonly ConfigKeySpec<string | undefin
 // ─── 2. Non-Secret L0 Security Floors, Topology, Identity & Paths (§2.2) ─────
 
 export const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
+  // Process inputs only; no writable setting or container projection.
+  l0AnchorSpec('OPENCLAUDE_REMOTE_MCP_ALLOW_HTTP_HOSTS', 'Container/Sandbox/RemotePool', 'remote-mcp', 'Operator-controlled development exception for HTTP MCP endpoints', 'T2'),
+  l0AnchorSpec('OPENCLAUDE_REMOTE_MCP_LIST_TTL_MS', 'Container/Sandbox/RemotePool', 'gateway-mcp', 'Remote catalog cache lifetime in milliseconds', 'T1'),
+  l0AnchorSpec('OPENCLAUDE_REMOTE_MCP_LIST_TIMEOUT_MS', 'Container/Sandbox/RemotePool', 'gateway-mcp', 'Remote catalog discovery timeout in milliseconds', 'T1'),
+  l0AnchorSpec('OPENCLAUDE_REMOTE_MCP_CALL_TIMEOUT_MS', 'Container/Sandbox/RemotePool', 'gateway-mcp', 'Remote tool call timeout in milliseconds', 'T1'),
+  l0AnchorSpec('OPENCLAUDE_TOOL_BROKER_REQUIRED', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Supervisor requirement for brokered tool execution', 'T2'),
+  l0AnchorSpec('OPENCLAUDE_PROVIDER', 'Container/Sandbox/RemotePool', 'mcp-memory', 'Provider selector used for batch discovery', 'T1'),
+  l0AnchorSpec('ANDROID_HOME', 'Container/Sandbox/RemotePool', 'gateway-shell', 'Android SDK location used by native build preflight', 'T1'),
+  l0AnchorSpec('ANDROID_SDK_ROOT', 'Container/Sandbox/RemotePool', 'gateway-shell', 'Alternate Android SDK root for native build preflight', 'T1'),
+  l0AnchorSpec('HARMONYOS_SDK_HOME', 'Container/Sandbox/RemotePool', 'gateway-shell', 'HarmonyOS SDK location used by native build preflight', 'T1'),
+  l0AnchorSpec('DEVECO_SDK_HOME', 'Container/Sandbox/RemotePool', 'gateway-shell', 'DevEco SDK location used by native build preflight', 'T1'),
+  l0AnchorSpec('OHOS_SDK_HOME', 'Container/Sandbox/RemotePool', 'gateway-shell', 'OpenHarmony SDK location used by native build preflight', 'T1'),
   // Security floors & fail-closed gates
   l0AnchorSpec('COMMERCIAL_ENABLED', 'Infra/Boot', 'platform-config', 'Commercial control-plane activation flag', 'T2'),
   l0AnchorSpec('OC_MODEL_AUTHORITY', 'Infra/Boot', 'platform-config', 'Model authority mode fail-closed floor', 'T2'),

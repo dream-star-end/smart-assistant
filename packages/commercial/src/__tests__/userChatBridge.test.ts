@@ -837,10 +837,9 @@ describe("userChatBridge — happy path", () => {
     await new Promise<void>((r) => ws.once("open", () => r()));
     const containerWs = await containerOpenP;
 
-    const closedP = new Promise<void>((r) => containerWs.once("close", () => r()));
     ws.close(1000, "bye");
-    await closedP;
-    await waitClose(ws);
+    await waitFor(() => containerWs.readyState === WebSocket.CLOSED && ws.readyState === WebSocket.CLOSED);
+    assert.equal(containerWs.readyState, WebSocket.CLOSED);
   });
 
   test("container close → client 也 close", async () => {
@@ -1266,7 +1265,10 @@ describe("userChatBridge — durable outbound frame ordering", () => {
       });
       containerWs.send(first);
       containerWs.send(second);
-      await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      let received = false;
+      containerWs.once("pong", () => { received = true; });
+      containerWs.ping();
+      await waitFor(() => received && persisted.length >= 1);
       assert.deepEqual(persisted.map((input) => input.frameSeq), [1]);
       assert.equal(business.length, 0);
 
@@ -1433,12 +1435,13 @@ describe("userChatBridge — durable outbound frame ordering", () => {
       });
       containerWs.send(first);
       containerWs.send(prompt);
-      // The queue is parked on frame 1's gated commit. The old code had
-      // already started — and with this mock, already rejected — the
-      // permission authority write with no handler attached; give that
-      // hypothetical rejection every opportunity to surface while the gate
-      // is still closed.
-      await new Promise<void>((resolve) => setTimeout(resolve, 150));
+      // Once pong arrives both frames have reached the bridge. Leave one
+      // event loop turn for an unhandled rejection while frame 1 is gated.
+      let received = false;
+      containerWs.once("pong", () => { received = true; });
+      containerWs.ping();
+      await waitFor(() => received && persisted.length >= 1);
+      await new Promise<void>((resolve) => setImmediate(resolve));
       assert.equal(unhandled.length, 0, "no unhandledRejection while the queue is busy");
       assert.deepEqual(persisted.map((input) => input.frameSeq), [1]);
       assert.equal(business.length, 0);
@@ -1538,7 +1541,7 @@ describe("userChatBridge — durable outbound frame ordering", () => {
       const firstClose = waitClose(ws1);
       firstContainer.send(frame(9));
       assert.equal((await firstClose).code, CLOSE_BRIDGE.INTERNAL);
-      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      await waitFor(() => firstContainer.readyState === WebSocket.CLOSED);
 
       const secondContainerOpen = waitNextContainerSocket(rig);
       const ws2 = openClient(rig.gatewayPort, await makeJwt("706"));
@@ -1605,7 +1608,7 @@ describe("userChatBridge — durable outbound frame ordering", () => {
       secondContainer.send(frame(10));
       assert.equal((await secondClose).code, CLOSE_BRIDGE.INTERNAL);
       assert.equal(attempts, 1, "the later frame must stay blocked while tab two remains attached");
-      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      await waitFor(() => secondContainer.readyState === WebSocket.CLOSED);
 
       const thirdContainerOpen = waitNextContainerSocket(rig);
       const ws3 = openClient(rig.gatewayPort, await makeJwt("707"));
@@ -1781,8 +1784,7 @@ describe("userChatBridge — markContainerActivity (PR1 idle hibernate 前置)",
     for (let i = 0; i < 30; i++) {
       ws.send(JSON.stringify({ type: "frame", n: i }));
     }
-    // 让 bridge 处理完
-    await new Promise<void>((r) => setTimeout(r, 50));
+    await waitFor(() => rig.containerSeen.length >= 30);
 
     assert.equal(seen.length, 1, `期待 debounce 后 == 1 次,实际 ${seen.length}`);
     assert.equal(seen[0], 42, "containerId 应被透传给 markActivity");
@@ -1846,7 +1848,7 @@ describe("userChatBridge — markContainerActivity (PR1 idle hibernate 前置)",
     for (let i = 0; i < 5; i++) {
       ws.send(JSON.stringify({ ping: i }));
     }
-    await new Promise<void>((r) => setTimeout(r, 50));
+    await waitFor(() => rig.containerSeen.length >= 5);
 
     assert.equal(seen.length, 0,
       "containerId undefined 时整层逻辑应跳过(向后兼容旧 resolve)");
@@ -2035,17 +2037,11 @@ describe("userChatBridge — tunnel routing (regression)", () => {
       await new Promise<void>((r) => ws.once("open", () => r()));
 
       // 等容器 ws 真连上(说明 tunnel 工厂返回的 ws 确实在跑)
-      await new Promise<void>((r, j) => {
-        const t = setTimeout(() => j(new Error("container never connected")), CONTAINER_CONNECT_WAIT_MS);
-        containerWss.once("connection", () => { clearTimeout(t); r(); });
-      });
+      await waitFor(() => containerWss.clients.size > 0, CONTAINER_CONNECT_WAIT_MS);
       // 发一帧验证整条链通
       ws.send(JSON.stringify({ type: "ping" }));
       // 等 mock 容器收到
-      const start = Date.now();
-      while (containerSeen.length === 0 && Date.now() - start < 1500) {
-        await new Promise((r) => setTimeout(r, 20));
-      }
+      await waitFor(() => containerSeen.length > 0, 1500);
 
       assert.equal(directDialed, false,
         "tunnel endpoint 时绝不能调 createContainerSocket(直连远端 docker bridge IP 必 EHOSTUNREACH)");
@@ -3294,8 +3290,7 @@ describe("userChatBridge — Phase 0.4 ring replay", () => {
         }],
       });
       ws.send(helloFrame);
-      // 等容器侧记到这条帧
-      await new Promise<void>((r) => setTimeout(r, 100));
+      await waitFor(() => rig.containerSeen.some(({ data }) => data.toString() === helloFrame));
       const containerSawHello = rig.containerSeen.find((m) => {
         const s = typeof m.data === "string" ? m.data : m.data.toString("utf8");
         return s === helloFrame;
@@ -3952,12 +3947,19 @@ describe("userChatBridge — hello terminal dispatch fallback", () => {
     try {
       await new Promise<void>((r) => ws.once("open", () => r()));
       await containerOpen;
+      const nextFrame = async (label: string) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          return await Promise.race([fc.next(), new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("timeout waiting " + label)), 2000);
+          })]);
+        } finally {
+          clearTimeout(timer);
+        }
+      };
       let relayReady: Record<string, unknown> | null = null;
       for (let i = 0; i < 10; i++) {
-        const raw = await Promise.race([
-          fc.next(),
-          new Promise<string>((_, rej) => setTimeout(() => rej(new Error("timeout waiting relay_ready")), 2000)),
-        ]);
+        const raw = await nextFrame("relay_ready");
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         if (parsed.type === "sys.relay_ready") {
           relayReady = parsed;
@@ -3975,10 +3977,7 @@ describe("userChatBridge — hello terminal dispatch fallback", () => {
       await waitHelloForwarded(rig, helloFrame);
       let snapFrame: Record<string, unknown> | null = null;
       for (let i = 0; i < 10; i++) {
-        const raw = await Promise.race([
-          fc.next(),
-          new Promise<string>((_, rej) => setTimeout(() => rej(new Error("timeout waiting snapshot")), 2000)),
-        ]);
+        const raw = await nextFrame("snapshot");
         const parsed = JSON.parse(raw) as Record<string, unknown>;
         if (parsed.type === "outbound.session_snapshot") {
           snapFrame = parsed;
@@ -4108,10 +4107,15 @@ describe("userChatBridge — earlyClose during CONNECTING containerWs (regressio
     });
     const blackholePort = (blackhole.address() as net.AddressInfo).port;
 
-    // resolve 慢 200ms,留出窗口让 client 在 await 期间 close
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let resolving = false;
+    let resolved = false;
     const rig = await startRig({
       resolve: async () => {
-        await new Promise((r) => setTimeout(r, 200));
+        resolving = true;
+        await gate;
+        resolved = true;
         return { host: "127.0.0.1", port: blackholePort };
       },
     });
@@ -4123,14 +4127,14 @@ describe("userChatBridge — earlyClose during CONNECTING containerWs (regressio
     try {
       const token = await makeJwt("9999");
       const ws = openClient(rig.gatewayPort, token);
-      // client open 后立刻 close,触发 onEarlyClose 写 earlyClose
       await new Promise<void>((r) => ws.once("open", () => r()));
+      await waitFor(() => resolving);
       ws.close();
-
-      // 等 resolve 完成(200ms) + createContainerSocket 创建 ws + earlyClose
-      // 路径调 .terminate() + ws 异步抛 "closed before connection established"
-      // + 错误事件派发 + 修复后的 named handler 接住。给足 600ms。
-      await new Promise((r) => setTimeout(r, 600));
+      await waitFor(() => ws.readyState === WebSocket.CLOSED);
+      assert.equal(resolved, false, "client must disconnect during resolution");
+      release();
+      await waitFor(() => resolved);
+      await new Promise<void>((resolve) => setImmediate(resolve));
 
       assert.equal(
         uncaught.length, 0,
@@ -4139,6 +4143,7 @@ describe("userChatBridge — earlyClose during CONNECTING containerWs (regressio
           .join(", ")}`,
       );
     } finally {
+      release();
       process.removeListener("uncaughtException", onUncaught);
       await stopRig(rig);
       await new Promise<void>((r) => blackhole.close(() => r()));
@@ -4713,29 +4718,30 @@ describe("frontend build handshake", () => {
 
   test("P0-Web 热切换:build id 变化后给已连 socket 补发一帧,不变则不重复发(OCV5-489)", async () => {
     let build = "aaaaaaaaaaaaaaaa";
-    const rig = await startRig({ getFrontendBuildId: () => build, frontendBuildReannounceMs: 20 });
+    let probes = 0;
+    const rig = await startRig({
+      getFrontendBuildId: () => { probes++; return build; },
+      frontendBuildReannounceMs: 20,
+    });
     try {
       const ws = new WebSocket(
         `ws://127.0.0.1:${rig.gatewayPort}${BRIDGE_WS_PATH}`,
         ["bearer", await makeJwt("4891")],
       );
-      const frames = frameCollector(ws);
       const builds: string[] = [];
-      const collect = (async () => {
-        for (;;) {
-          const parsed = JSON.parse(await frames.next()) as { type: string; build?: string };
-          if (parsed.type === "sys.frontend_build" && parsed.build) builds.push(parsed.build);
-          if (builds.length >= 2) return;
-        }
-      })();
-      // 连上后先等几个轮询周期:build 未变,不得补发。
-      await new Promise((r) => setTimeout(r, 120));
+      ws.on("message", (raw) => {
+        const parsed = JSON.parse(raw.toString()) as { type: string; build?: string };
+        if (parsed.type === "sys.frontend_build" && parsed.build) builds.push(parsed.build);
+      });
+      await waitFor(() => builds.length > 0);
+      const initial = probes;
+      await waitFor(() => probes >= initial + 3);
       assert.deepEqual(builds, ["aaaaaaaaaaaaaaaa"]);
       build = "bbbbbbbbbbbbbbbb";
-      await collect;
+      await waitFor(() => builds.length >= 2);
+      const changed = probes;
+      await waitFor(() => probes >= changed + 3);
       assert.deepEqual(builds, ["aaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbb"]);
-      await new Promise((r) => setTimeout(r, 120));
-      assert.equal(builds.length, 2, "same build must not be re-announced");
       ws.close();
       await waitClose(ws);
     } finally {
@@ -5006,7 +5012,7 @@ describe("userChatBridge — hello live-frame catch-up", () => {
       });
       ws.send(hello);
       await waitHelloForwarded(rig, hello);
-      await new Promise((r) => setTimeout(r, 80));
+      await waitFor(() => sessions.length > 0);
       assert.deepEqual(sessions, ["only-this-session"]);
       ws.close();
       await waitClose(ws);
@@ -5080,7 +5086,17 @@ describe("userChatBridge — fenced leftover frames are not forwarded", () => {
         peer: { id: "sess-fence" },
         blocks: [{ kind: "text", text: "should-not-forward" }],
       }));
-      await new Promise((r) => setTimeout(r, 200));
+      // A second, unfenced turn must traverse the same link. A broken
+      // connection or a blanket drop can no longer satisfy this assertion.
+      containerWs.send(JSON.stringify({
+        type: "outbound.message",
+        sessionKey: "agent:main:webchat:dm:sess-fence",
+        frameSeq: 2,
+        clientMessageId: "cm-fence-2",
+        peer: { id: "sess-fence" },
+        blocks: [{ kind: "text", text: "allowed-control-frame" }],
+      }));
+      await waitFor(() => seen.some((row) => row.includes("allowed-control-frame")));
       assert.equal(
         seen.some((row) => row.includes("should-not-forward")),
         false,
@@ -5136,10 +5152,10 @@ describe("userChatBridge — first_visible persist is not permanently suppressed
       await new Promise<void>((r) => ws.once("open", () => r()));
       const containerWs = await containerOpenP;
       containerWs.send(visibleFrame("hello-1"));
-      await new Promise((r) => setTimeout(r, 400));
+      await waitFor(() => n >= 3);
       assert.equal(n, 3, "first round exhausts handler retries");
       containerWs.send(visibleFrame("hello-2"));
-      await new Promise((r) => setTimeout(r, 400));
+      await waitFor(() => n >= 4);
       assert.equal(n, 4, "later frame retries and succeeds");
       ws.close();
       await waitClose(ws);
@@ -5176,7 +5192,10 @@ describe("userChatBridge — first_visible persist is not permanently suppressed
       const containerWs = await containerOpenP;
       for (let i = 0; i < 8; i++) {
         containerWs.send(visibleFrame(`tok-${i}`));
-        await new Promise((r) => setTimeout(r, 400));
+        let received = false;
+        containerWs.once("pong", () => { received = true; });
+        containerWs.ping();
+        await waitFor(() => received && n >= Math.min(i + 1, 3) * 3);
       }
       assert.equal(n, 9, "3 rounds × 3 attempts, not per-frame");
       ws.close();
@@ -5459,9 +5478,10 @@ describe("RF-link singleton transport for open dispatch streams", () => {
     const { rig } = await linkRig(acceptedRow("1204"));
     try {
       const { ws, container } = await connect(rig, "1204");
-      const closed = new Promise<void>((resolve) => container.once("close", () => resolve()));
+      assert.equal(container.readyState, WebSocket.OPEN);
       ws.close();
-      await closed;
+      await waitFor(() => container.readyState === WebSocket.CLOSED && ws.readyState === WebSocket.CLOSED);
+      assert.equal(container.readyState, WebSocket.CLOSED);
     } finally {
       await stopRig(rig);
     }
@@ -5474,15 +5494,13 @@ describe("RF-link singleton transport for open dispatch streams", () => {
       const { ws, container } = await connect(rig, "1206");
       container.send(frame(1));
       await waitFor(() => persisted.includes(1));
-      const closed = new Promise<void>((resolve) => container.once("close", () => resolve()));
       ws.close();
       await waitClose(ws);
+      assert.equal(container.readyState, WebSocket.OPEN);
       await rig.bridge.shutdown(); // 桥仍在 drain(100ms),已 unregister
       stopped = true;
-      await Promise.race([
-        closed,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("container WS left open after shutdown")), 3000)),
-      ]);
+      await waitFor(() => container.readyState === WebSocket.CLOSED, 3000);
+      assert.equal(container.readyState, WebSocket.CLOSED);
     } finally {
       if (stopped) {
         await new Promise<void>((r) => rig.containerWss.close(() => r()));

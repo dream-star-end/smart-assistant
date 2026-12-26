@@ -56,6 +56,7 @@ export struct WorkbenchView {
   private lastOpenRouteAt: number = 0;
   private lastOpenRouteValue: string = '';
   private externalPromptingUrl: string = '';
+  private allowExternalInWebView: boolean = false;
 
   private readonly exploreCards: ExploreCardItem[] = [
     new ExploreCardItem(
@@ -236,6 +237,7 @@ export struct WorkbenchView {
     this.lastOpenRouteAt = 0;
     this.lastOpenRouteValue = '';
     this.openedFromHub = false;
+    this.allowExternalInWebView = false;
     this.releaseWebContextQuietly();
     this.inWebMode = false;
     this.webMounted = false;
@@ -294,6 +296,7 @@ export struct WorkbenchView {
     const seq: number = this.requestSeq;
     const normalized: string = this.normalizeRoute(route);
     this.activeRoute = normalized;
+    this.allowExternalInWebView = normalized.startsWith('http://') || normalized.startsWith('https://');
     this.pageTitle = title.length > 0 ? title : this.getRouteDisplayName(normalized);
     this.hasError = false;
     this.isLoading = true;
@@ -526,7 +529,7 @@ export struct WorkbenchView {
       return true;
     }
     if (this.isHttpOrHttps(trimmed)) {
-      if (this.isSameOriginUrl(trimmed)) {
+      if (this.isSameOriginUrl(trimmed) || this.allowExternalInWebView) {
         return false;
       }
       if (event.data.isMainFrame()) {

@@ -243,6 +243,14 @@ describe('Roundtable rosterBuilder', () => {
   })
 })
 
+async function waitForRoundtable(ready: () => boolean, stage: string) {
+  const deadline = Date.now() + 2_000
+  while (!ready()) {
+    if (Date.now() >= deadline) assert.fail(`roundtable did not reach: ${stage}`)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+}
+
 describe('RoundtableSession core state machine', () => {
   it('hides Round 1 blind opening posts until all members finish, then reveals synchronously', async () => {
     const workspaceDir = makeTempDir()
@@ -289,12 +297,11 @@ describe('RoundtableSession core state machine', () => {
     })
 
     const runPromise = session.runInitial()
-    // Wait a tick for all 3 Round 1 calls to start
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForRoundtable(() => resolvers.size === 3, 'all opening members started')
 
     // Architect finishes first -> snapshot must mark blindHidden: true & redact text
     resolvers.get('architect')!('[tag: position] 架构盲投秘文-A')
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForRoundtable(() => snapshots.some((s) => s.posts.some((p) => p.agent === 'architect')), 'architect posted')
 
     const midSnap = snapshots[snapshots.length - 1]!
     assert.equal(isSwarmSnapshot(midSnap), true)
@@ -424,7 +431,7 @@ describe('RoundtableSession core state machine', () => {
     if (nextRes.ok) {
       assert.equal(nextRes.cycle, 4)
     }
-    await new Promise((r) => setTimeout(r, 30))
+    await waitForRoundtable(() => session.getRound() === 10 && session.getStage() === 'paused_for_user', 'cycle 4 paused')
     assert.equal(session.getCycle(), 4)
     assert.equal(session.getRound(), 10)
     assert.equal(session.getStage(), 'paused_for_user')
@@ -521,7 +528,7 @@ describe('RoundtableSession core state machine', () => {
       assert.equal(added.member.family, 'deepseek')
     }
 
-    await new Promise((r) => setTimeout(r, 30))
+    await waitForRoundtable(() => capturedPrompts.has('security'), 'new seat received context')
     const newMemberPrompts = capturedPrompts.get('security') ?? []
     assert.equal(newMemberPrompts.length, 1)
     const prompt = newMemberPrompts[0]!
@@ -533,6 +540,7 @@ describe('RoundtableSession core state machine', () => {
 
   it('supports terminate, steer in paused_for_user, conclude with note, and interrupt safety', async () => {
     const workspaceDir = makeTempDir()
+    let builderStarted = false
     let terminatedSignalAborted = false
     let steerWokeCritic = false
 
@@ -549,6 +557,7 @@ describe('RoundtableSession core state machine', () => {
       runMemberTurn: async (input) => {
         if (input.member.name === 'builder' && input.member.turnsCompleted === 0) {
           await new Promise<void>((resolve) => {
+            builderStarted = true
             input.signal.addEventListener('abort', () => {
               terminatedSignalAborted = true
               resolve()
@@ -566,7 +575,7 @@ describe('RoundtableSession core state machine', () => {
     })
 
     const runPromise = session.runInitial()
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForRoundtable(() => builderStarted, 'builder waiting for abort')
 
     // Terminate builder mid-flight
     const term1 = session.terminateMember({ memberName: 'builder', reason: 'no longer needed' })
@@ -584,7 +593,7 @@ describe('RoundtableSession core state machine', () => {
     const steerRes = session.steer({ target: 'critic', message: '请重点分析令牌桶突发' })
     assert.equal(steerRes.ok, true)
     if (steerRes.ok) assert.equal(steerRes.wakeDelivery, 'woken')
-    await new Promise((r) => setTimeout(r, 25))
+    await waitForRoundtable(() => steerWokeCritic, 'critic received steer')
     assert.equal(steerWokeCritic, true)
 
     // Conclude with user note
@@ -636,7 +645,7 @@ describe('RoundtableSession core state machine', () => {
     manager.register(session)
 
     const initialPromise = session.runInitial()
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForRoundtable(() => memberAttempts === 1, 'first member waiting for abort')
 
     const interrupted = await manager.interruptSession('agent:main:webchat:dm:s7', 'user_stop')
     assert.equal(interrupted, true)
@@ -1357,6 +1366,7 @@ describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
   it('handles user interrupt cleanly during Phase 0 planning and populates fallback members before pausing', async () => {
     const workspaceDir = makeTempDir('rt-p0-int-')
     const manager = new RoundtableManager()
+    let plannerStarted = false
     let plannerAborted = false
     const fallbackMembers = makeMembers().slice(0, 2)
 
@@ -1374,6 +1384,7 @@ describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
       callbacks: { onSnapshot: () => {} },
       runPlannerTurn: async (input) => {
         await new Promise<void>((resolve) => {
+          plannerStarted = true
           input.signal.addEventListener('abort', () => {
             plannerAborted = true
             resolve()
@@ -1393,7 +1404,7 @@ describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
     manager.register(session)
 
     const runPromise = session.runInitial()
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForRoundtable(() => plannerStarted, 'planner waiting for abort')
     assert.equal(session.getStage(), 'planning')
 
     const interrupted = await manager.interruptSession('agent:main:webchat:dm:p0int', 'user_stop')
@@ -1420,14 +1431,6 @@ describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
   it('reveals already-submitted Round 1 blind posts when paused mid-opening and keeps judge pause headline for NEED_USER_DECISION', async () => {
     const workspaceDir = makeTempDir('rt-blind-pause-')
     const snapshots: SwarmSnapshot[] = []
-    let slowStartedResolve!: () => void
-    const slowStarted = new Promise<void>((r) => {
-      slowStartedResolve = r
-    })
-    let fastDoneResolve!: () => void
-    const fastDone = new Promise<void>((r) => {
-      fastDoneResolve = r
-    })
     let turnNum = 0
 
     const session = new RoundtableSession({
@@ -1443,11 +1446,9 @@ describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
       runMemberTurn: async (input) => {
         turnNum += 1
         if (turnNum === 1) {
-          setTimeout(() => fastDoneResolve(), 5)
           return { ok: true, output: '[tag: position] 首席盲投观点：优先 etcd 租约' }
         }
         if (turnNum === 2) {
-          slowStartedResolve()
           await new Promise<void>((resolve) => {
             input.signal.addEventListener('abort', () => resolve(), { once: true })
           })
@@ -1462,8 +1463,10 @@ describe('Roundtable OCV5-1128 Phase 0 pre-briefing & dynamic planning', () => {
     })
 
     const initialPromise = session.runInitial()
-    await Promise.all([fastDone, slowStarted])
-    await new Promise((r) => setTimeout(r, 15))
+    await waitForRoundtable(
+      () => turnNum === 2 && snapshots.some((s) => s.posts.some((p) => p.round === 1 && p.blindHidden)),
+      'one blinded post visible while the second speaker is running',
+    )
 
     await session.interrupt('user_stop')
     const userPaused = await initialPromise
@@ -1978,7 +1981,10 @@ describe('Roundtable anti-loop guardrails, Round 2 resume self-heal & seat statu
     failBuilder = false
     const steerRes = session.steer({ target: 'builder', message: '请补充你的工程落地方案' })
     assert.equal(steerRes.ok, true)
-    await new Promise((r) => setTimeout(r, 30))
+    await waitForRoundtable(
+      () => session.buildSnapshot().members.some((m) => m.name === 'builder' && m.status === 'waiting' && m.stepCount === 1),
+      'builder completed a recovery turn',
+    )
 
     const recoveredSeat = session.buildSnapshot().members.find((m) => m.name === 'builder')
     assert.equal(recoveredSeat?.status, 'waiting')

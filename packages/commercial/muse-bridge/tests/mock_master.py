@@ -89,10 +89,12 @@ class H(BaseHTTPRequestHandler):
             except queue.Empty: return self.send(204)
             return self.send(200, {"job": job})
         jid = path.split("/")[5]
-        if jid in S.gone: return self.send(410)
         if path.endswith("/heartbeat"):
-            if jid in S.ack_gone: return self.send(410)
+            if jid in S.ack_gone:
+                S.events.append(("ack-gone", jid))
+                return self.send(410)
             if S.ack_flaky.get(jid, 0) > 0:
+                S.events.append(("ack-503", jid))
                 S.ack_flaky[jid] -= 1; return self.send(503, {"error": "flaky"})
             if jid in S.hb_delay and jid in S.acked:
                 import time; time.sleep(S.hb_delay[jid]); return self.send(410)
@@ -101,6 +103,10 @@ class H(BaseHTTPRequestHandler):
             S.heartbeats[jid] = S.heartbeats.get(jid, 0) + 1
             return self.send(200, {"cancel": jid in S.cancel})
         if path.endswith("/result"):
+            # Exercise expiry *after* ack and execution, not a second ack denial.
+            if jid in S.gone:
+                S.events.append(("result-gone", jid))
+                return self.send(410)
             with S.done:
                 S.results[jid] = json.loads(data); S.done.notify_all()
             return self.send(200, {"ok": True})

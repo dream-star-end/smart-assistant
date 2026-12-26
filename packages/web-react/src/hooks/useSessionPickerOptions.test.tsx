@@ -15,7 +15,7 @@ function mount(id?: string) {
   const ensure = vi.fn(async () => true);
   const sockRef = { current: { ensureServerSession: ensure } as unknown as UseChatSocket };
   const hook = renderHook((activeId: string | undefined) => useSessionPickerOptions({
-    activeId, auth, userId: "me", draftSessionId: "draft", modelId: "gpt-6.3-astra",
+    activeId, auth, userId: "me", draftSessionId: "draft", model: { id: "gpt-6.3-astra" },
     agentId: "main", toast, sockRef,
   }), { initialProps: id });
   return { ...hook, toast, auth, ensure };

@@ -369,7 +369,12 @@ describe('invariant: x-api-key present, no Authorization, no x-organization-uuid
       .mockRejectedValueOnce(missingKeyError)
       .mockRejectedValueOnce(missingKeyError)
       .mockRejectedValueOnce(missingKeyError)
-    await expect(listAgents()).rejects.toThrow(/ANTHROPIC_API_KEY|required/i)
+    await expect(listAgents()).rejects.toMatchObject({
+      statusCode: 501,
+      message: expect.stringMatching(/ANTHROPIC_API_KEY|required/i),
+    })
+    expect(prepareWorkspaceApiRequestMock).toHaveBeenCalledTimes(3)
+    expect(axiosGetMock).not.toHaveBeenCalled()
   }, 5000)
 
   test('request goes to api.anthropic.com (host guard passes for correct host)', async () => {

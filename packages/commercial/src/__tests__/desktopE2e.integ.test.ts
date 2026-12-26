@@ -451,21 +451,25 @@ describe("desktop E2E live TLS", () => {
   });
 
   test("1 enroll→mint→register then openWs echo text+binary", async (t) => {
-    const h = await boot(t);
+    const h = await boot(t, "gateway-ready");
     if (!h) return;
     try {
       const { ws } = await h.registerWs(h.token);
       const sock = getDesktopTunnelRegistry().openWs(h.containerId, "/ws");
-      await new Promise<void>((r) => sock.on("open", () => r()));
-      await new Promise((r) => setTimeout(r, 80));
-      const got: Array<{ data: Buffer; bin: boolean }> = [];
-      sock.on("message", (data: Buffer, bin: boolean) => got.push({ data, bin }));
+      // Mux OPEN precedes the actual loopback peer. Read its greeting first.
+      const read = () => once(sock, "message", { signal: AbortSignal.timeout(8_000) });
+      assert.equal(String((await read())[0]), "gateway-ready");
+      const echo = read();
       sock.send(Buffer.from("ping-text"), { binary: false });
+      const [text, isBinary] = await echo;
+      assert.equal(String(text), "ping-text");
+      assert.equal(isBinary, false);
+      const binaryEcho = read();
       sock.send(Buffer.from([0xde, 0xad]), { binary: true });
-      await new Promise((r) => setTimeout(r, 200));
-      assert.ok(got.some((g) => !g.bin && g.data.toString() === "ping-text"));
-      assert.ok(got.some((g) => g.bin && g.data.equals(Buffer.from([0xde, 0xad]))));
-      assert.ok(h.gw.wsInbox.length >= 2);
+      const [data, binary] = await binaryEcho;
+      assert.equal(binary, true);
+      assert.deepEqual(data, Buffer.from([0xde, 0xad]));
+      assert.deepEqual(h.gw.wsInbox.map(({ binary }) => binary), [false, true]);
       ws.close();
     } finally {
       await teardown(h);
@@ -553,22 +557,22 @@ describe("desktop E2E live TLS", () => {
   });
 
   test("5 dropAll then client reconnects and openWs works", async (t) => {
-    const h = await boot(t);
+    const h = await boot(t, "gateway-ready");
     if (!h) return;
     try {
       const first = await h.registerWs(h.token);
+      const closed = once(first.ws, "close", { signal: AbortSignal.timeout(8_000) });
       getDesktopTunnelRegistry().dropAll("restart");
       first.close();
-      await new Promise((r) => setTimeout(r, 50));
+      await closed;
       await h.registerWs(h.token);
       const sock = getDesktopTunnelRegistry().openWs(h.containerId, "/ws");
-      await new Promise<void>((r) => sock.on("open", () => r()));
-      await new Promise((r) => setTimeout(r, 80));
-      const got: string[] = [];
-      sock.on("message", (data: Buffer) => got.push(data.toString()));
+      // Mux OPEN precedes the actual loopback peer. Read its greeting first.
+      const read = () => once(sock, "message", { signal: AbortSignal.timeout(8_000) });
+      assert.equal(String((await read())[0]), "gateway-ready");
+      const echo = read();
       sock.send(Buffer.from("re-hi"), { binary: false });
-      await new Promise((r) => setTimeout(r, 200));
-      assert.ok(got.includes("re-hi"));
+      assert.equal(String((await echo)[0]), "re-hi");
     } finally {
       await teardown(h);
     }
@@ -663,7 +667,6 @@ describe("desktop E2E live TLS", () => {
     if (!h) return;
     try {
       await h.registerWs(h.token);
-      await new Promise((r) => setTimeout(r, 50));
       const transport = makeDesktopContainerTransport();
       const ok = await transport.request!(
         "GET",

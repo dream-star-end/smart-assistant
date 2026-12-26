@@ -34,7 +34,8 @@ import sys
 import threading
 import time
 
-PROFILES = frozenset({'root-ts', 'web-ts', 'web-build', 'gateway', 'protocol', 'kernel'})
+PROFILES = frozenset({'root-ts', 'web-ts', 'web-build', 'gateway', 'protocol', 'kernel',
+                      'client-core', 'channels'})
 HEX32_RE = re.compile(r'^[a-f0-9]{32}$')
 HEX40_RE = re.compile(r'^[a-f0-9]{40}$')
 HEX64_RE = re.compile(r'^[a-f0-9]{64}$')
@@ -75,6 +76,7 @@ class IngressConfig:
     unit_controller: object = None
     ext4_builder: object = None
     fstrim_runner: object = None
+    prewarm: bool = False
 
 
 def unique_keys(pairs):
@@ -243,6 +245,97 @@ def default_build_ext4(staging_dir, img_path, pack_size, mke2fs_bin):
         raise RuntimeError(f'mke2fs failed rc={proc.returncode}')
 
 
+def _log_denial(phase, reasons):
+    # No raw probe strings, job IDs, paths, SQL or request bytes in journald.
+    labels = (('psi io ', 'io'), ('psi cpu ', 'cpu'), ('psi memory ', 'memory'),
+              ('MemAvailable', 'ram'), ('site_db pg slow', 'pg_latency'),
+              ('site_db pg ', 'pg'), ('site_db backup', 'backup'), ('site_db agent', 'agent'),
+              ('kill-switch', 'disabled'))
+    code = next((label for prefix, label in labels if isinstance(reasons, list) and
+                 any(isinstance(r, str) and r.startswith(prefix) for r in reasons)), 'denied')
+    print(f'pool_run_v1 phase={phase} reason={code}', flush=True)
+
+
+def _ready_for_read(cfg, deadline):
+    """No lease yet. Pause on I/O alone; any other failed escort aborts."""
+    while time.monotonic() < deadline:
+        state = permit_ctl_call(cfg, {'op': 'status'})
+        if (state.get('ok') is not True or state.get('busy') is not False or
+                state.get('host_mode') not in ('site_db_shared', 'standalone')):
+            raise RuntimeError('prewarm unavailable')
+        if state.get('admissible') is True:
+            # Leave margin for the first guest faults. This is strictly
+            # additional to BOTH normal PSI checks (permit + VM guard).
+            io = Path('/proc/pressure/io').read_text(encoding='ascii')
+            metric = re.search(r'^some avg10=([0-9]+\.[0-9]+) ', io, re.M)
+            if metric and 0 <= float(metric[1]) < 1:
+                return
+        else:
+            reasons = state.get('reasons')
+            if not (isinstance(reasons, list) and len(reasons) == 1
+                    and re.fullmatch(r'psi io >= [0-9.]+', reasons[0])):
+                _log_denial('prewarm', reasons)
+                raise PermissionError('prewarm denied')
+        time.sleep(1)
+    raise TimeoutError('prewarm deadline')
+
+
+def _cached(fd, view, offset):
+    # NOWAIT may be unsupported or give a short read: treat either as cold.
+    try:
+        return os.preadv(fd, [view], offset, os.RWF_NOWAIT) == len(view)
+    except (OSError, AttributeError):
+        return False
+
+
+def prewarm_images(cfg, deps_img, job_img):
+    """Pace cold reads on opt-in non-commercial nodes before acquiring a VM.
+
+    The 32 MiB/s limit on the VM used to turn bursty faults on the loop
+    device into host-wide I/O stalls. Warm only this request's bounded set
+    of read-only files. No cache pinning, VM authority or caller paths.
+    """
+    start = time.monotonic()
+    deadline = start + 60
+    next_check = start
+    block = 1024 * 1024
+    view = memoryview(bytearray(block))
+    total = cold = 0
+    images = cfg.pool_root / 'images'
+    for path in (images / 'guest-vmlinuz', images / 'guest-initrd.img',
+                 images / 'guest-rootfs.sqfs', deps_img, job_img):
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st = os.fstat(fd)
+            total += st.st_size
+            if (not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022
+                    or not 0 < st.st_size or total > 768 * block):
+                raise ValueError('prewarm image')
+            for offset in range(0, st.st_size, block):
+                now = time.monotonic()
+                if now >= deadline:
+                    raise TimeoutError('prewarm deadline')
+                if now >= next_check:
+                    _ready_for_read(cfg, deadline)
+                    next_check = time.monotonic() + 0.8
+                size = min(block, st.st_size - offset)
+                if _cached(fd, view[:size], offset):
+                    continue
+                # At most twelve 1 MiB cold chunks per second, no catch-up bursts.
+                os.posix_fadvise(fd, offset, size, os.POSIX_FADV_WILLNEED)
+                time.sleep(1 / 12)
+                if os.preadv(fd, [view[:size]], offset) != size:
+                    raise OSError('short image')
+                cold += size
+        finally:
+            os.close(fd)
+    # PSI averages update asynchronously; observe a sample after staging.
+    time.sleep(2.1)
+    _ready_for_read(cfg, deadline)
+    print(f'pool_warm_v1 bytes={total} cold_bytes={cold} elapsed_ms={int((time.monotonic()-start)*1000)}',
+          flush=True)
+
+
 def default_unit_control(action, unit, systemctl_bin):
     cmd = [systemctl_bin, action]
     if action == 'start':
@@ -331,6 +424,7 @@ class IngressServer:
                 'ok': True,
                 'admissible': bool(st.get('admissible')),
                 'busy': bool(st.get('busy')),
+                'host_mode': st.get('host_mode', 'commercial'),
                 'deps': list_deps_locks(self.cfg.pool_root),
                 'permit': st.get('permit', {}),
             }
@@ -440,8 +534,13 @@ class IngressServer:
                     break
             nl = buf.find(b'\n')
             if nl < 0:
+                print('pool_run_v1 phase=relay reason=peer_closed', flush=True)
                 raise ValueError('incomplete peer response')
             line = bytes(buf[:nl + 1])
+            if line in (b'GUEST_DENIED PIN\n', b'GUEST_DENIED CHECK\n', b'GUEST_DENIED TIME\n',
+                        b'GUEST_DENIED TOOL\n'):
+                print('pool_run_v1 phase=guest reason=' + line.decode('ascii').split()[1], flush=True)
+                raise ValueError('guest refused')
             return validate_peer_response(line, req)
 
     def _handle_run(self, header, stream, conn):
@@ -479,6 +578,7 @@ class IngressServer:
         service_started = False
         had_job_dir = False
         reply_bytes = UNAVAILABLE
+        phase = 'prepare'
         try:
             try:
                 fcntl.flock(run_lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -533,17 +633,26 @@ class IngressServer:
                 os.chown(peer_sock_path, 0, self.vm_gid)
             listen_sock.listen(1)
 
+            if self.cfg.prewarm:
+                phase = 'prewarm'
+                prewarm_images(self.cfg, deps_img, job_img)
+
+            phase = 'acquire'
             acq = permit_ctl_call(self.cfg, {'op': 'acquire', 'job': job})
             if not acq.get('ok'):
+                _log_denial('acquire', [acq.get('reason')])
                 return
             permit_acquired = True
 
+            phase = 'start'
             self._unit_action('start')
             service_started = True
 
+            phase = 'relay'
             result = self._relay_with_vm(listen_sock, req, conn)
             reply_bytes = (encode(result) + '\n').encode('ascii')
-        except Exception:
+        except Exception as exc:
+            print(f'pool_run_v1 phase={phase} reason={type(exc).__name__}', flush=True)
             reply_bytes = UNAVAILABLE
         finally:
             if listen_sock is not None:
@@ -727,7 +836,7 @@ def main():
     if len(sys.argv) != 1 or os.getuid() != 0 or os.geteuid() != 0:
         print('v5_pool_ingress daemon must run as root with no args (or --ssh-client)', file=sys.stderr)
         return 2
-    server = IngressServer(IngressConfig())
+    server = IngressServer(IngressConfig(prewarm=os.environ.get('OC_POOL_PREWARM') == '1'))
 
     def handle_sig(*_):
         server.stop()

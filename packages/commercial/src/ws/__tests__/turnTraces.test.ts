@@ -5,7 +5,7 @@
  * Run: npx tsx --test packages/commercial/src/ws/__tests__/turnTraces.test.ts
  */
 import assert from "node:assert/strict";
-import { afterEach, describe, it } from "node:test";
+import { afterEach, describe, it, type TestContext } from "node:test";
 import type { Pool } from "pg";
 import {
   normalizeRuntimeRelease,
@@ -20,6 +20,15 @@ afterEach(() => {
   if (SAVED_OC_RUNTIME_RELEASE === undefined) delete process.env.OC_RUNTIME_RELEASE;
   else process.env.OC_RUNTIME_RELEASE = SAVED_OC_RUNTIME_RELEASE;
 });
+
+async function drainBackoff(t: TestContext) {
+  // Each write schedules the next retry only after its promise rejects or
+  // reports no rows. Flush those callbacks before advancing to the next delay.
+  for (const ms of TURN_TRACE_DISPATCH_BACKFILL_DELAYS_MS) {
+    if (ms) t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+}
 
 const ROW = {
   traceId: "5abe495ea308943a99e853649297b1b5",
@@ -95,7 +104,8 @@ describe("recordTurnTrace", () => {
     assert.doesNotThrow(() => recordTurnTrace(undefined, undefined, ROW));
   });
 
-  it("insert 失败耗尽 3 次 → 只 warn 不抛(观测面不拖垮对话面)", async () => {
+  it("insert 失败耗尽 3 次 → 只 warn 不抛(观测面不拖垮对话面)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let n = 0;
     const warns: Array<{ msg: string; fields?: Record<string, unknown> }> = [];
     const pool = {
@@ -105,14 +115,15 @@ describe("recordTurnTrace", () => {
       },
     } as unknown as Pool;
     recordTurnTrace(pool, (msg, fields) => warns.push({ msg, fields }), ROW);
-    await new Promise((r) => setTimeout(r, 400));
+    await drainBackoff(t);
     assert.equal(n, TURN_TRACE_DISPATCH_BACKFILL_DELAYS_MS.length);
     assert.equal(warns.length, 1);
     assert.equal(warns[0].msg, "turn-trace record failed");
     assert.equal(warns[0].fields?.attempts, 3);
   });
 
-  it("insert 首次 reject 随后成功 → 最终落库且不 warn", async () => {
+  it("insert 首次 reject 随后成功 → 最终落库且不 warn", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let n = 0;
     const warns: string[] = [];
     const pool = {
@@ -123,7 +134,7 @@ describe("recordTurnTrace", () => {
       },
     } as unknown as Pool;
     recordTurnTrace(pool, (msg) => warns.push(msg), ROW);
-    await new Promise((r) => setTimeout(r, 400));
+    await drainBackoff(t);
     assert.equal(n, 2);
     assert.deepEqual(warns, []);
   });
@@ -171,7 +182,8 @@ describe("recordTurnTrace", () => {
 });
 
 describe("updateTurnTraceDispatch bounded retry (OCV5-57 B2)", () => {
-  it("retries on failure then succeeds without blocking the caller", async () => {
+  it("retries on failure then succeeds without blocking the caller", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const calls: number[] = [];
     let n = 0;
     const pool = {
@@ -188,14 +200,16 @@ describe("updateTurnTraceDispatch bounded retry (OCV5-57 B2)", () => {
       dispatchId: "11111111-1111-4111-8111-111111111111",
       requestId: "br-1",
     });
-    await new Promise((r) => setTimeout(r, 400));
+    await drainBackoff(t);
     assert.equal(calls.length, 3);
     assert.deepEqual(warns, []);
   });
 
-  it("warns after 3 failed attempts", async () => {
+  it("warns after 3 failed attempts", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let writes = 0;
     const pool = {
-      query: () => Promise.reject(new Error("pg down")),
+      query: async () => { writes++; throw new Error("pg down"); },
     } as unknown as Pool;
     const warns: Array<{ msg: string; fields?: Record<string, unknown> }> = [];
     updateTurnTraceDispatch(pool, (msg, fields) => warns.push({ msg, fields }), {
@@ -203,7 +217,8 @@ describe("updateTurnTraceDispatch bounded retry (OCV5-57 B2)", () => {
       dispatchId: "11111111-1111-4111-8111-111111111111",
       requestId: "br-1",
     });
-    await new Promise((r) => setTimeout(r, 400));
+    await drainBackoff(t);
+    assert.equal(writes, 3);
     assert.equal(warns.length, 1);
     assert.equal(warns[0].msg, "turn-trace dispatch backfill failed");
     assert.equal(warns[0].fields?.attempts, 3);
@@ -236,7 +251,8 @@ describe("OCV5-613 admitted canonical projection", () => {
     assert.deepEqual(calls[0]!.params.slice(0, 3), ["tr-613", "11111111-1111-4111-8111-111111111111", "br-613"]);
   });
 
-  it("retries an empty UPDATE after the early INSERT lands, without blocking", async () => {
+  it("retries an empty UPDATE after the early INSERT lands, without blocking", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const calls: unknown[][] = [];
     let exists = false;
     const warns: string[] = [];
@@ -253,7 +269,7 @@ describe("OCV5-613 admitted canonical projection", () => {
     assert.equal(result, undefined);
     assert.equal(calls.length, 1);
     exists = true;
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await drainBackoff(t);
     assert.equal(calls.length, 2);
     assert.ok(calls.every((params) => params[3] === "main" && params[4] === "agent:main:webchat:dm:p"));
     assert.deepEqual(warns, []);

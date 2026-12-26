@@ -5,9 +5,9 @@
     "codex": {
       "driverId": "codex",
       "engineId": "codex",
-      "driverDigest": "b36eb2c8a64aea62a4c98ac749249ec3fc97df667b23f764e7944528cec61c74",
-      "coreDigest": "0bca4383d45ec460a7762ae389dcb8d807c42484902107001ad898eb0d5447bf",
-      "controllerSha256": "b6f79c7315246103297669f1b0aef5e12dd37b6fd41d7b3c272d5799f129a5d9",
+      "driverDigest": "940515b75cc25308b5e6a15aa283abf2ff7de94c2bda8b3ed606f1c253db2f3f",
+      "coreDigest": "cbcb6fcdbeeb9aa328dcf5f7b79b631546653835d51a20f27f148c3196cbb84f",
+      "controllerSha256": "fa5c3ed857ba562958e3b813f1adecc367a6511ae828c432e8e948cf1a70fdfc",
       "policySha256": "c60d5a823a66d0dfc271fa601424dbb644a3bb80d69e6562768e67d33bb85aac",
       "requirements": [
         {
@@ -64,8 +64,8 @@
       "driverId": "cc",
       "engineId": "cc",
       "driverDigest": "a38a2e268d160e2e475ff73c9d9a40037310f65fa473d468b20c61b7c52ecc6e",
-      "coreDigest": "0bca4383d45ec460a7762ae389dcb8d807c42484902107001ad898eb0d5447bf",
-      "controllerSha256": "b6f79c7315246103297669f1b0aef5e12dd37b6fd41d7b3c272d5799f129a5d9",
+      "coreDigest": "cbcb6fcdbeeb9aa328dcf5f7b79b631546653835d51a20f27f148c3196cbb84f",
+      "controllerSha256": "fa5c3ed857ba562958e3b813f1adecc367a6511ae828c432e8e948cf1a70fdfc",
       "policySha256": "8a160f9bc7294bee227e650bbab07463650c173b5fd373dae3677f7349f34416",
       "requirements": [
         {
@@ -122,8 +122,8 @@
       "driverId": "antigravity",
       "engineId": "antigravity",
       "driverDigest": "2219fc2d405be82360c28767f80adf7b266a9bf8cbdd63b9c1e546f7d856981d",
-      "coreDigest": "0bca4383d45ec460a7762ae389dcb8d807c42484902107001ad898eb0d5447bf",
-      "controllerSha256": "b6f79c7315246103297669f1b0aef5e12dd37b6fd41d7b3c272d5799f129a5d9",
+      "coreDigest": "cbcb6fcdbeeb9aa328dcf5f7b79b631546653835d51a20f27f148c3196cbb84f",
+      "controllerSha256": "fa5c3ed857ba562958e3b813f1adecc367a6511ae828c432e8e948cf1a70fdfc",
       "policySha256": "a723b0a2b9a205adf7c81620fd0d85ad41eb8edc23cfa7632320e2a28fa8d048",
       "requirements": [
         {
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "9780788308b523ec310a0a9f8d158c8356472b880b0f54383ad77153bb1e8e98"
+  "proofSha256": "cee40d2afd75e63192c852e8792bc13d19fe80137d78b2d2679b25318d07d678"
 }

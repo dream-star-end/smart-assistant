@@ -408,17 +408,22 @@ describe("inbox DB ops (integ)", () => {
   test("audience='all' 不补已注册前的广播", async (t) => {
     if (skipIfNoPg(t)) return;
     // 先发广播
-    await createInboxMessage(admin, {
+    const broadcast = await createInboxMessage(admin, {
       audience: "all",
       title: "before",
       body_md: "old",
     });
     // 然后才注册新用户
-    await new Promise((r) => setTimeout(r, 50));
     const carol = await makeUser(`carol-${Date.now()}@inbox.test`);
+    // Use the DB clock on both sides of the registration boundary, including equality.
+    await query(
+      `UPDATE users u SET created_at = m.created_at + CASE WHEN u.id=$1 THEN INTERVAL '1 second' ELSE INTERVAL '0 seconds' END
+         FROM inbox_messages m WHERE m.id=$2 AND u.id IN ($1,$3)`,
+      [carol.toString(), broadcast.id, alice.toString()],
+    );
     const c = await listMyInbox({ userId: carol });
     assert.equal(c.messages.length, 0, "新注册用户不应看到注册前的广播");
-    // alice 是 beforeEach 时建的,早于广播,可见
+    // 注册与广播同刻仍可见，验证下界为闭区间
     const a = await listMyInbox({ userId: alice });
     assert.equal(a.messages.length, 1);
   });

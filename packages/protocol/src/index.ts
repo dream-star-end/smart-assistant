@@ -1,6 +1,8 @@
 export {
   PROMPT_PRIVACY_MESSAGE,
   PROMPT_PRIVACY_UNAVAILABLE,
+  SESSION_COMPACT_IN_PROGRESS,
+  SESSION_COMPACT_MESSAGE,
   canonicalUserFailureCode,
   idleRecoveryPendingMessage,
   parseIdleRecoveryPending,
@@ -74,6 +76,7 @@ export {
   filterUserVisibleRoutesForManagement,
   isHiddenSystemAgentId,
   isTeamReviewExecution,
+  isTopLevelInteractiveSessionKey,
   userVisibleDefaultAgentId,
 } from './agentVisibility.js'
 export * from './collaboration.js'

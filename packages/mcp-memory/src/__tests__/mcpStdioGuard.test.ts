@@ -113,8 +113,10 @@ process.stdin.on('data', (chunk) => {
       try {
         await waitForStdoutLine(child, 'READY', 20_000)
         // Close parent's read end of stderr so writes from child receive EPIPE.
-        child.stderr!.destroy()
-        await new Promise((r) => setTimeout(r, 30))
+        await new Promise<void>((resolve) => {
+          child.stderr!.once('close', resolve)
+          child.stderr!.destroy()
+        })
 
         child.stdin!.write('SPAM_STDERR\n')
         await waitForStdoutLine(child, 'STILL_ALIVE', 4_000)
@@ -161,8 +163,10 @@ process.stdin.on('data', (chunk) => {
       })
       try {
         await waitForStdoutLine(child, 'READY', 20_000)
-        child.stdout!.destroy()
-        await new Promise((r) => setTimeout(r, 30))
+        await new Promise<void>((resolve) => {
+          child.stdout!.once('close', resolve)
+          child.stdout!.destroy()
+        })
 
         child.stdin!.write('WRITE_STDOUT\n')
         const res = await waitForExit(child, 4_000)
@@ -207,8 +211,10 @@ process.stdin.on('data', (chunk) => {
       })
       try {
         await waitForStdoutLine(child, 'READY', 20_000)
-        child.stderr!.destroy()
-        await new Promise((r) => setTimeout(r, 30))
+        await new Promise<void>((resolve) => {
+          child.stderr!.once('close', resolve)
+          child.stderr!.destroy()
+        })
 
         child.stdin!.write('BURST\n')
         const res = await waitForExit(child, 4_000)

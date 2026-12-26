@@ -304,12 +304,11 @@ describe("OutputRow", () => {
     );
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(String(fetchMock.mock.calls[0]![0])).toMatch(/media%2Fok.*&w=640$/);
-    await new Promise((r) => setTimeout(r, 30));
-    expect(fetchMock).toHaveBeenCalledTimes(1);
     const thumbs = screen.getAllByTestId("output-thumb");
     expect(thumbs[0]!.querySelector("img")).toBeNull();
     expect(thumbs[1]!.querySelector("img")).toBeNull();
     await waitFor(() => expect(thumbs[2]!.querySelector("img")).toHaveAttribute("src", "blob:thumb"));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("有服务端摘要直接用；大文件、压缩包不取字节，只显示扩展名标记", async () => {

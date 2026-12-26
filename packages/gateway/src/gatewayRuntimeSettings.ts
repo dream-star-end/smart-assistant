@@ -350,10 +350,12 @@ export function platformHome(env: Env = process.env) {
   return env.OPENCLAUDE_HOME
 }
 
-// Config shared by the three MCP launchers. Preserve raw (not trimmed) values for child argv.
-export function baselineSkillsEnv(env: Env = process.env) {
+// Preserve the raw value for child argv and omit the key entirely when unset.
+export function baselineSkillsEnv(env: Env = process.env): Record<string, string> {
+  const child: Record<string, string> = {}
   const path = env.OPENCLAUDE_BASELINE_SKILLS_DIR
-  return path ? { OPENCLAUDE_BASELINE_SKILLS_DIR: path } : {}
+  if (path) child.OPENCLAUDE_BASELINE_SKILLS_DIR = path
+  return child
 }
 
 export function cursorStallSetting(env: Env = process.env) {

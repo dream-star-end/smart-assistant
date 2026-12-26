@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { errorPresentation, isDispatchLostCode } from "../chat/render";
+import { errorPresentation, isDispatchLostCode, resolveErrorCardSnapshot } from "../chat/render";
+import { friendlyBridgeErrorMessage } from "../chat/pure";
 import { createSession } from "../chat/model";
 import {
   messageAttemptIdempotencyKey,
@@ -104,6 +105,22 @@ it("privacy gate error is stable across live and durable replay; manual retry ne
     assert.equal(notice.waived, true);
     assert.doesNotMatch(JSON.stringify(notice), /private-raw-detail/);
     assert.equal(isDispatchLostCode(code), true);
+  }
+});
+
+it("compaction rejection stays neutral in live and historical cards; Continue needs a new dispatch", () => {
+  const message = "正在整理长对话，本条消息尚未处理，请稍后继续。";
+  for (const code of ["session_compact_in_progress", "SESSION_COMPACT_IN_PROGRESS"]) {
+    assert.equal(friendlyBridgeErrorMessage(code, "private-raw-detail"), message);
+    assert.equal(isDispatchLostCode(code), true);
+    const notice = errorPresentation(code, "private-raw-detail", "MODEL_AUTHORITY_EXPIRED");
+    assert.equal(notice.fixedMessage, true);
+    assert.equal(notice.waived, false);
+    const snapshot = resolveErrorCardSnapshot({
+      id: "m-compact", role: "assistant", ts: 1, text: "private-raw-detail",
+      _errorCode: code, _errorDetail: "MODEL_AUTHORITY_EXPIRED",
+    });
+    assert.deepEqual(snapshot, { disposition: "card", tone: "yellow", title: "正在整理长对话", message });
   }
 });
 

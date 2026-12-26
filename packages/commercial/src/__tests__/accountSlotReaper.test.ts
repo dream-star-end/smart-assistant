@@ -102,10 +102,15 @@ describe('startAccountSlotReaper', () => {
     }
   })
 
-  test('stop() 幂等且不抛', () => {
-    const { scheduler } = mkScheduler(0)
+  test('stop() 幂等且停止后不再回收', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    const { scheduler, calls } = mkScheduler(0)
     const h = startAccountSlotReaper({ scheduler, intervalMs: 60_000 })
+    t.mock.timers.tick(60_000)
+    assert.equal(calls(), 1)
     h.stop()
     h.stop()
+    t.mock.timers.tick(120_000)
+    assert.equal(calls(), 1)
   })
 })

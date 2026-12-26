@@ -351,7 +351,14 @@ describe('plugin error guidance table', () => {
   })
 
   test('LOGIN_EXPIRED_ACCOUNT tells the agent to rescan and is not retry-safe', () => {
-    assertExact('LOGIN_EXPIRED_ACCOUNT', {}, READ_AUTH_EXACT.LOGIN_EXPIRED_ACCOUNT!)
+    // The incident spans two consumers: public text and action guidance.
+    const code = 'LOGIN_EXPIRED_ACCOUNT'
+    const guidance = resolvePluginErrorGuidance({ code, provider: 'weibo' })
+    assert.equal(weiboRuntimePublicMessage(code), '微博登录已过期')
+    assert.equal(guidance.message, weiboRuntimePublicMessage(code))
+    assert.equal(guidance.requiresReauth, true)
+    assert.equal(guidance.retrySafe, 'after_reauth')
+    assert.equal(guidance.nextAction, '引导用户重新扫码授权微博')
   })
 
   test('WEIBO_ACTION_FAILED is not swallowed as a generic connection error', () => {
@@ -360,6 +367,7 @@ describe('plugin error guidance table', () => {
   })
 
   test('read and auth codes have exact guidance', () => {
+    assert.ok(READ_AUTH_EXACT.LOGIN_EXPIRED_ACCOUNT, 'expired accounts must remain in the read/reauth matrix')
     for (const [code, expected] of Object.entries(READ_AUTH_EXACT)) {
       // CONNECTION_ERROR 的历史表项是 rpc 层的通用文案(不带 provider);微博专用文案见上面的用例。
       assertExact(code, code === 'CONNECTION_ERROR' ? { provider: null } : {}, expected)

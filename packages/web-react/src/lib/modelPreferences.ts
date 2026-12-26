@@ -1,6 +1,8 @@
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
 import { ASSISTANT_PRIMARY_MODEL_PREFERENCE, isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
-import { supportsTurnEffort } from "./turnEffortCapabilities";
+import { type ServiceTier, supportedServiceTiers } from "@openclaude/protocol/serviceTiers";
+import { type ExecutionEnv, isRemotePoolModel } from "./modelExecutionEnv";
+import { remoteTurnBaseId, supportsTurnEffort } from "./turnEffortCapabilities";
 import type { PublicModel } from "./types";
 
 export type PreferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -15,6 +17,25 @@ export type SessionEngineOptions = {
   swarmAllowCrossFamily?: boolean;
 };
 export type UltraContext = { enabled: boolean; mode: string; serviceTier?: string | null };
+
+export { codexTurnModel } from "./turnEffortCapabilities";
+
+export function sessionServiceTiersFor(model?: PublicModel, env: ExecutionEnv = "cloud"): readonly ServiceTier[] {
+  if (!model) return [];
+  const supported = supportedServiceTiers(model.id);
+  if (!isRemotePoolModel(model)) return supported;
+  const offered = model.remote_codex_options?.service_tiers;
+  if (env !== "cloud" || !remoteTurnBaseId(model) || !Array.isArray(offered)) return [];
+  return supported.filter(tier => offered.includes(tier));
+}
+
+export function sessionServiceTierFor(
+  model: PublicModel | undefined,
+  tier?: ServiceTier | null,
+  env?: ExecutionEnv,
+): ServiceTier | null {
+  return tier && sessionServiceTiersFor(model, env).includes(tier) ? tier : null;
+}
 
 export function sessionEffortsFor(model?: PublicModel, ultra?: UltraContext): SessionEffort[] {
   const supported = model?.supported_efforts ?? [];

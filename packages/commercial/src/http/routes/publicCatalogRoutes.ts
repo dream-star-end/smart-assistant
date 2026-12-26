@@ -1,5 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { findRouteProviderForModel } from "@openclaude/protocol";
+import { findRouteProviderForModel, turnLanePolicy } from "@openclaude/protocol";
+import { readRemoteCodexOptions } from "../../account-pool/codexRemoteProfile.js";
+import { resolveRemotePoolV4Gate } from "../../account-pool/remotePool/remotePoolV4Gate.js";
+import { getPool } from "../../db/index.js";
 import { projectLockedModels, projectPublicModels } from "../../billing/modelPublicProjection.js";
 import {
   CatalogUnknownError,
@@ -92,7 +95,7 @@ export function annotateUnconfiguredAntigravity<T extends PublicModel>(
 ): T[] {
   if (oauthClientSecret?.trim()) return models;
   return models.map((model) =>
-    model.engine === "antigravity" &&
+    turnLanePolicy(model.engine).requiresAntigravityOAuth &&
       (model as PublicModel & { placement?: string }).placement !== "remote_pool" &&
       !model.id.endsWith("-remote")
       ? { ...model, degraded: true }
@@ -147,6 +150,20 @@ export async function serveListPublicModels(
       ? await loadPublicModelScope(deps, claims, snapshot.securityEpoch)
       : anonymousModelScope();
     const projectedModels = annotateUnconfiguredAntigravity(projectPublicModels(snapshot, effective, degraded));
+    if (claims && !desktopOnly && deps.isSelfhostV5 && resolveRemotePoolV4Gate(true, { uid: claims.sub })) {
+      const twins = projectedModels.filter(m => turnLanePolicy(m.engine).remoteCodexOptions && m.placement === "remote_pool" && !m.degraded);
+      if (twins.length) {
+        try {
+          const options = await readRemoteCodexOptions(getPool(), twins.map(m => m.id));
+          for (const model of twins) {
+            const supported = options.get(model.id);
+            if (supported) model.remote_codex_options = supported;
+          }
+        } catch (err) {
+          rootLogger.child({ subsys: "publicModels" }).warn("remote_codex_options_unavailable", { err });
+        }
+      }
+    }
     const projectedLocked = projectLockedModels(snapshot, effective);
     const models = desktopOnly
       ? projectedModels.filter((m) => m.placement === "remote_pool")

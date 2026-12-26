@@ -48,8 +48,9 @@ describe('LSPServerManager closeAllFiles', () => {
   test('closeAllFiles is a no-op when no files are open', async () => {
     const manager = createLSPServerManager()
     await manager.initialize()
-    // Should not throw
+    sendNotificationMock.mockClear()
     await manager.closeAllFiles()
+    expect(sendNotificationMock).not.toHaveBeenCalled()
   })
 
   test('closeAllFiles sends didClose for each open file', async () => {

@@ -36,13 +36,18 @@ test("INC-20261009-SELFHEAL-LOAD-MORE-400: load more stops at the backend cap an
     const before = await page.evaluate(() => window.__selfhealProbe.limits.length);
     await more.click();
     await page.waitForFunction((n) => window.__selfhealProbe.limits.length > n, before, { timeout: 10000 });
-    await page.waitForTimeout(500);
+    // The fixture records the request before useAdminPoll commits the result.
+    // Wait out the render and require the real refresh control to be enabled.
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    await page.getByRole("button", { name: "刷新", exact: true, disabled: false }).waitFor();
+    await page.getByText("服务不可用", { exact: true }).first().waitFor();
   }
   const probe = await page.evaluate(() => structuredClone(window.__selfhealProbe));
   const body = await page.locator("body").innerText();
   console.log("SELFHEAL_LOAD_MORE_RECEIPT", JSON.stringify({ red, swapped: swapped.count, limits: probe.limits, rejected: probe.rejected }));
   assert.equal(probe.rejected, 0, "the page never asks for more than the backend allows");
   assert.equal(Math.max(...probe.limits), 200, "the list grows up to the cap");
+  assert.deepEqual([...new Set(probe.limits)], [50, 100, 150, 200], "each load-more step advances by one page");
   assert.equal(await page.getByRole("button", { name: "加载更多", exact: true }).count(), 0, "no 「加载更多」 at the cap");
   assert.ok(body.includes("服务不可用"), "the incident list is still shown");
   assert.doesNotMatch(body, /limit must be/, "no backend error surfaced");

@@ -10,10 +10,12 @@ export function idleRecoveryPendingMessage(minutes: number): string {
 }
 export const PROMPT_PRIVACY_UNAVAILABLE = 'PROMPT_PRIVACY_UNAVAILABLE'
 export const PROMPT_PRIVACY_MESSAGE = '暂时无法核验助手隐私设置。这条消息没有发送给模型，未计费。请稍后重试。'
+export const SESSION_COMPACT_IN_PROGRESS = 'SESSION_COMPACT_IN_PROGRESS'
+export const SESSION_COMPACT_MESSAGE = '正在整理长对话，本条消息尚未处理，请稍后继续。'
 
 /** Narrow durable pre-start rejection allowlist, shared by container and master. */
 export function canonicalUserFailureCode(code: unknown): string | undefined {
-  if (code === PROMPT_PRIVACY_UNAVAILABLE) return code
+  if (code === PROMPT_PRIVACY_UNAVAILABLE || code === SESSION_COMPACT_IN_PROGRESS) return code
   const minutes = parseIdleRecoveryPending(code)
   if (minutes) return `IDLE_RECOVERY_PENDING:${minutes}`
   const attachment = parseAttachmentTotalExceeded(code)

@@ -196,17 +196,20 @@ describe('OCV5-750 hub routing', () => {
     assert.equal(hub.getVideoBackend(), 'hatch')
   })
 
-  it('does not start a relay submit after the caller cancels while the runner is resolving', async () => {
+  it('does not start a relay submit after the caller cancels while the runner is resolving', { timeout: 5_000 }, async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => {
       release = resolve
     })
+    let start!: () => void
+    const resolving = new Promise<void>((resolve) => { start = resolve })
     let submits = 0
     const hub = makeHub(tmpRoot(), {
       videoBackend: 'box-exec',
       fallbackHatch: true,
       boxExecPollMs: 1,
       boxExecRunner: async () => {
+        start()
         await gate
         return async (request: BoxCcExecRequest) => {
           const verb = request.args[2]
@@ -219,10 +222,11 @@ describe('OCV5-750 hub routing', () => {
       },
     })
     const id = await hub.submit('3', null, { kind: 'video', prompt: 'a red bicycle' })
+    await resolving
     const cancelled = hub.cancel('3', id)
     assert.equal(cancelled?.status, 'cancelled')
     release()
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await new Promise((resolve) => setImmediate(resolve))
     assert.equal(submits, 0)
     const view = await hub.view('3', id, 100)
     assert.equal(view?.status, 'cancelled')
@@ -413,10 +417,10 @@ describe('OCV5-750 hatch-with-box-fallback', () => {
     for (let i = 0; i < 8; i++) {
       clock += 200_000
       hub.tick()
-      await new Promise((resolve) => setTimeout(resolve, 2))
+      await new Promise((resolve) => setImmediate(resolve))
     }
     const view = await hub.view('3', id, 50)
-    assert.notEqual(view?.status, 'succeeded')
+    assert.equal(view?.status, 'failed')
     assert.equal(counter.calls.length, 0)
   })
 
@@ -570,8 +574,10 @@ describe('OCV5-750 Gemini r1: box → hatch fallback only before the relay could
     }
   })
 
-  it('a deadline-expired box job aborts its CLI calls', async () => {
+  it('a deadline-expired box job aborts its CLI calls', { timeout: 5_000 }, async () => {
     let clock = 1_000_000
+    let listening!: () => void
+    const pending = new Promise<void>((resolve) => { listening = resolve })
     let aborted = false
     const hub = makeHub(tmpRoot(), {
       now: () => clock,
@@ -585,13 +591,14 @@ describe('OCV5-750 Gemini r1: box → hatch fallback only before the relay could
               aborted = true
               reject(new Error('aborted'))
             })
+            listening()
           }),
     })
     const id = await hub.submit('3', null, { kind: 'video', prompt: 'a red bicycle' })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await pending
     clock += 60 * 60_000
     hub.tick()
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await new Promise((resolve) => setImmediate(resolve))
     const view = await hub.view('3', id, 100)
     assert.equal(view?.error?.code, 'MUSE_TIMEOUT')
     assert.equal(aborted, true)

@@ -1,5 +1,5 @@
 import { cursorFamilySupportsContextTier, cursorFamilySupportsFast } from '@openclaude/protocol/engineModels'
-import { supportedServiceTiers } from '@openclaude/protocol/serviceTiers'
+import { sessionServiceTiersFor } from '../lib/modelPreferences'
 import { Cloud, Monitor, Search, X } from 'lucide-react'
 import type { CSSProperties, KeyboardEvent, ReactNode, RefObject } from 'react'
 import { isAntigravityModelForUi } from '../lib/chat/swarmDetect'
@@ -196,6 +196,7 @@ function appendModelSearchTokens(
   family: ModelFamilyKind,
   models: readonly PublicModel[],
   isPlainUnlocked: boolean,
+  executionEnv?: ExecutionEnv,
 ) {
   const rawLabel =
     typeof model.display_name === 'string' && model.display_name.trim()
@@ -223,7 +224,7 @@ function appendModelSearchTokens(
     if (pub.supports_vision === true) {
       parts.push('视觉', '多模态', '图片', 'vision')
     }
-    if (supportedServiceTiers(pub.id).length > 0) {
+    if (sessionServiceTiersFor(pub, executionEnv).length > 0) {
       parts.push('fast', '极速', '加速')
     }
   }
@@ -233,6 +234,7 @@ export function matchesModelPickerRow(
   row: ModelPickerRow,
   rawQuery: string,
   models: readonly PublicModel[],
+  executionEnv?: ExecutionEnv,
 ): boolean {
   const normalized = rawQuery.trim().toLowerCase()
   if (!normalized) return true
@@ -243,7 +245,7 @@ export function matchesModelPickerRow(
   const parts: string[] = [family, MODEL_FAMILY_GROUP_LABELS[family]]
 
   if (row.kind === 'plain') {
-    appendModelSearchTokens(parts, row.model, family, models, true)
+    appendModelSearchTokens(parts, row.model, family, models, true, executionEnv)
   } else if (row.kind === 'locked-plain') {
     appendModelSearchTokens(parts, row.model, family, models, false)
     parts.push('锁定', '升级')
@@ -267,7 +269,7 @@ export function matchesModelPickerRow(
       parts.push('fast', '加速')
     }
     for (const member of row.row.members) {
-      appendModelSearchTokens(parts, member, family, models, true)
+      appendModelSearchTokens(parts, member, family, models, true, executionEnv)
     }
   }
 

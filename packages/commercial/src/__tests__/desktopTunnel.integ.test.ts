@@ -33,6 +33,8 @@ describe("desktop tunnel integ", () => {
 
     const pair = createMuxLoopbackPair();
     const mux = new DesktopMuxSession(pair.master);
+    let acknowledge!: () => void;
+    const acknowledged = new Promise<void>((resolve) => { acknowledge = resolve; });
     pair.desktop.on("message", (raw) => {
       const { frames } = decodeFrames(raw as Buffer);
       for (const f of frames) {
@@ -45,7 +47,7 @@ describe("desktop tunnel integ", () => {
           pair.desktop.send(encodeFrame(MuxType.HTTP_END, 0, f.streamId));
         }
         if (f.type === MuxType.HEARTBEAT_ACK) {
-          /* master acked */
+          acknowledge();
         }
       }
     });
@@ -75,7 +77,14 @@ describe("desktop tunnel integ", () => {
     assert.equal(httpRes.status, 200);
     assert.match(httpRes.bodyText, /absent/);
     pair.desktop.send(encodeJsonFrame(MuxType.HEARTBEAT, 0, { ts: Date.now() }));
-    await new Promise((r) => setTimeout(r, 20));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([acknowledged, new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("missing heartbeat ACK")), 2_000);
+      })]);
+    } finally {
+      clearTimeout(timer);
+    }
     const after = await query<{ session_secret_expires_at: Date | null }>(
       `SELECT session_secret_expires_at FROM agent_containers WHERE id = $1`,
       [containerId],

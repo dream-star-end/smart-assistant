@@ -1085,6 +1085,56 @@ export class ClarvyApiClient {
     return out;
   }
 
+  async fetchBinary(url: string, timeoutMs: number = 30000): Promise<ApiResult<ArrayBuffer>> {
+    const res: ApiResult<ArrayBuffer> = new ApiResult<ArrayBuffer>();
+    const trimmed: string = url.trim();
+    if (trimmed.length === 0) {
+      res.errorMessage = '下载地址为空';
+      return res;
+    }
+    const req: http.HttpRequest = http.createHttp();
+    const reqId: number = this.nextReqId++;
+    this.activeRequests.set(reqId, req);
+    try {
+      const headers: Record<string, string> = {
+        'X-OpenClaude-Client-Mode': 'native',
+        'Accept': '*/*'
+      };
+      const options: http.HttpRequestOptions = {
+        method: http.RequestMethod.GET,
+        header: headers,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        expectDataType: http.HttpDataType.ARRAY_BUFFER
+      };
+      const resp: http.HttpResponse = await req.request(trimmed, options);
+      res.statusCode = resp.responseCode;
+      if (
+        resp.responseCode >= 200 &&
+        resp.responseCode < 300 &&
+        typeof resp.result !== 'string' &&
+        resp.result instanceof ArrayBuffer
+      ) {
+        res.ok = true;
+        res.data = resp.result as ArrayBuffer;
+      } else {
+        res.errorMessage = humanizeError(resp.responseCode, '', '下载文件失败');
+      }
+    } catch (err) {
+      const e: BusinessError = err as BusinessError;
+      res.statusCode = 0;
+      res.errorMessage = humanizeError(0, 'NETWORK_ERROR', e.message !== undefined ? e.message : '下载文件失败');
+    } finally {
+      this.activeRequests.delete(reqId);
+      try {
+        req.destroy();
+      } catch (_destroyErr) {
+        // Ignore destroy errors
+      }
+    }
+    return res;
+  }
+
   private buildAuthHeaders(contentType: string, customToken: string): Record<string, string> {
     const headers: Record<string, string> = {
       'X-OpenClaude-Client-Mode': 'native',

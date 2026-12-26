@@ -133,6 +133,7 @@ export interface PromptQueueExecutionFence {
 
 export interface TurnQueueLifecycle {
   readonly queueTurn: true
+  readonly signal?: AbortSignal
   onTurnReserved(reservation: {
     turnIndex: number
     turnKey: string

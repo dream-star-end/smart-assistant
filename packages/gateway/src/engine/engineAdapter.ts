@@ -303,10 +303,21 @@ export function getCatalogEngineCapabilities(engine: string | undefined): Engine
   return getEngineCapabilities(engine)
 }
 
-/** Both inbound selection and final submit must prove the same local native
- * effort target. All user, session and model gates stay with their callers. */
+/** Only a Codex V4 lane may carry remote native turn controls. This classifies
+ * transport, not a grant: the caller must still check the signed model and
+ * per-turn controls. Retired v1 lanes and provider aliases do not qualify. */
+export function isRemoteCodexEffortBackend(
+  backend: { readonly kind: string; readonly driverId?: string } | undefined,
+): backend is { readonly kind: 'remote-driver-v4'; readonly driverId: 'codex' } {
+  return backend?.kind === 'remote-driver-v4' && backend.driverId === 'codex'
+}
+
+export function supportsNativeEffortEngine(engine: string): boolean {
+  return engine === 'codex'
+}
+
 export function supportsLocalNativeEffortTarget(engine: string, executionBackend: unknown): boolean {
-  return engine === 'codex' && !executionBackend
+  return supportsNativeEffortEngine(engine) && !executionBackend
 }
 
 export function resolvePromptSlotProfile(

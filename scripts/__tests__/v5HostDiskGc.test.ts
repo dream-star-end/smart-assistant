@@ -2,9 +2,12 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import {
   chmodSync,
+  closeSync,
   existsSync,
+  linkSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -18,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const gcScript = path.join(root, 'scripts/v5-host-disk-gc.sh')
+const releaseLocks = ['deploy.lock', 'prepare.lock', 'deploy.lock.prewarm']
 
 function makeSandbox() {
   const base = mkdtempSync(path.join(tmpdir(), 'v5-host-disk-gc-'))
@@ -34,6 +38,7 @@ function makeSandbox() {
   mkdirSync(path.join(varDir, 'box-replay-messages'), { recursive: true })
   mkdirSync(path.join(varDir, 'host-log-policy-evidence'), { recursive: true })
   mkdirSync(runDir, { recursive: true })
+  for (const lock of releaseLocks) writeFileSync(path.join(runDir, lock), '')
   mkdirSync(etcDir, { recursive: true })
   mkdirSync(binDir, { recursive: true })
 
@@ -84,7 +89,10 @@ function makeSandbox() {
   utimesSync(staleCache, oldTime, oldTime)
 
   const leaseDb = path.join(varDir, 'lease.db')
-  writeFileSync(leaseDb, 'lease')
+  execFileSync('python3', ['-c', `import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.executescript("CREATE TABLE train(resource TEXT,status TEXT); CREATE TABLE lease(resource TEXT,status TEXT);")
+`, leaseDb])
   utimesSync(leaseDb, oldTime, oldTime)
 
   const staleTmp = path.join(optDir, 'tmp/old.log')
@@ -93,6 +101,7 @@ function makeSandbox() {
 
   const dockerLog = path.join(base, 'docker.log')
   const mockDocker = path.join(binDir, 'docker')
+  const scanHook = path.join(base, 'scan-hook')
   writeFileSync(
     mockDocker,
     `#!/usr/bin/env bash
@@ -106,10 +115,19 @@ case "\${1:-}" in
     printf 'sha256:0ee2623f54a34dcc1fbc75443a665f20da3670d46f85102e3b637104bca04be3\topenclaude/openclaude-runtime:v5-cli-cc2337\n'
     ;;
   images)
+    if [[ -f "${scanHook}" ]]; then
+      mv "${scanHook}" "${scanHook}.started"
+      bash -eu "${scanHook}.started"
+    fi
     printf 'sha256:0ee2623f54a34dcc1fbc75443a665f20da3670d46f85102e3b637104bca04be3\topenclaude/openclaude-runtime:v5-cli-cc2337\t2026-12-07 07:34:46 +0000 UTC\t18.6GB\n'
     printf 'sha256:57aa2645832f0000000000000000000000000000000000000000000000000000\topenclaude/openclaude-runtime:v5-cli-cc2332\t2026-11-26 09:20:13 +0000 UTC\t14.9GB\n'
     ;;
   rmi|builder)
+    for lock in ${releaseLocks.join(' ')}; do
+      rc=0
+      flock -sn -E 77 "${runDir}/$lock" true || rc=$?
+      [[ "$rc" == 77 ]] || exit 91
+    done
     exit 0
     ;;
   *)
@@ -136,6 +154,10 @@ esac
 
   return {
     base,
+    runDir,
+    binDir,
+    registryFile,
+    scanHook,
     optDir,
     varDir,
     stateFile,
@@ -150,9 +172,154 @@ esac
   }
 }
 
+type Sandbox = ReturnType<typeof makeSandbox>
+
+function apply(sb: Sandbox, lock?: string) {
+  const command = ['bash', gcScript, '--apply']
+  if (lock) command.unshift('flock', '-n', lock)
+  return spawnSync(command[0]!, command.slice(1), { encoding: 'utf8', env: sb.env, timeout: 30_000 })
+}
+
+function assertSkipped(sb: Sandbox, result: ReturnType<typeof apply>) {
+  assert.equal(result.status, 75, `${result.error ?? ''} ${result.stderr}`)
+  for (const target of [sb.retiredWt, sb.staleCache, sb.staleTmp]) assert.ok(existsSync(target), target)
+  if (existsSync(sb.dockerLog)) assert.doesNotMatch(readFileSync(sb.dockerLog, 'utf8'), /^(rmi|builder) /m)
+}
+
 describe('v5-host-disk-gc.sh', () => {
   test('passes bash -n syntax check', () => {
     execFileSync('bash', ['-n', gcScript])
+  })
+
+  for (const lock of releaseLocks) {
+    test(`busy or absent ${lock} fails closed without recreating the lock`, (t) => {
+      const sb = makeSandbox()
+      t.after(() => rmSync(sb.base, { recursive: true, force: true }))
+      const file = path.join(sb.runDir, lock)
+      assertSkipped(sb, apply(sb, file))
+      rmSync(file)
+      assertSkipped(sb, apply(sb))
+      assert.equal(existsSync(file), false)
+    })
+  }
+
+  test('paused image discovery leaves release locks free but blocks a second apply', (t) => {
+    const sb = makeSandbox()
+    t.after(() => rmSync(sb.base, { recursive: true, force: true }))
+    // Docker cannot return until both probes finish. The scan hook runs once.
+    const marker = path.join(sb.base, 'nested-status')
+    writeFileSync(sb.scanHook, `
+      for lock in ${releaseLocks.join(' ')}; do flock -n "${sb.runDir}/$lock" true; done
+      rc=0
+      timeout 10 bash "${gcScript}" --apply >/dev/null || rc=$?
+      echo "$rc" > "${marker}"`)
+    const result = apply(sb)
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(readFileSync(marker, 'utf8').trim(), '75')
+    const log = readFileSync(sb.dockerLog, 'utf8')
+    assert.match(log, /^rmi /m)
+    assert.match(log, /^builder prune /m)
+  })
+
+  for (const drift of ['survivor', 'registry', 'train', 'lease']) {
+    test(`stale plan: ${drift} changed during image discovery`, (t) => {
+      const sb = makeSandbox()
+      t.after(() => rmSync(sb.base, { recursive: true, force: true }))
+      const marker = path.join(sb.base, 'changed')
+      const mutation = drift === 'survivor' ? `echo phase=verifying > "${sb.stateFile}"`
+        : drift === 'registry' ? `sed -i 's/"retired"/"active"/' "${sb.registryFile}"`
+        : `python3 - "${sb.leaseDb}" <<'PY'
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    db.execute("INSERT INTO ${drift} VALUES ('deploy:selfhost','${drift === 'train' ? 'running' : 'granted'}')")
+PY`
+      writeFileSync(sb.scanHook, `${mutation}\ntouch "${marker}"\n`)
+      assertSkipped(sb, apply(sb))
+      assert.ok(existsSync(marker), 'must reach the scan, not fail an earlier gate')
+    })
+  }
+
+  test('a release completed mid-scan or a replaced lock invalidates the original plan', (t) => {
+    for (const file of ['cutover-survivor.state', 'deploy.lock']) {
+      const sb = makeSandbox()
+      t.after(() => rmSync(sb.base, { recursive: true, force: true }))
+      const control = path.join(sb.runDir, file)
+      writeFileSync(sb.scanHook, `cp "${control}" "${control}.new"; mv "${control}.new" "${control}"`)
+      assertSkipped(sb, apply(sb))
+      assert.ok(existsSync(`${sb.scanHook}.started`))
+    }
+  })
+
+  test('a recycled candidate path between selection and commit cancels the entire sweep', (t) => {
+    const sb = makeSandbox()
+    t.after(() => rmSync(sb.base, { recursive: true, force: true }))
+    // du is called after find selected this exact inode.
+    const du = execFileSync('which', ['du'], { encoding: 'utf8' }).trim()
+    sb.env.PATH = `${sb.binDir}:${process.env.PATH}`
+    writeFileSync(path.join(sb.binDir, 'du'), `#!/bin/bash
+      if [[ "$*" == *"${sb.staleCache}"* ]]; then
+        mv "${sb.staleCache}" "${sb.base}/saved"
+        echo replacement > "${sb.staleCache}"
+      fi
+      exec "${du}" "$@"
+    `, { mode: 0o755 })
+    assertSkipped(sb, apply(sb))
+    assert.equal(readFileSync(sb.staleCache, 'utf8').trim(), 'replacement')
+  })
+
+  test('tsx sweep batches busy checks and only removes eligible cache files', (t) => {
+    const sb = makeSandbox()
+    t.after(() => rmSync(sb.base, { recursive: true, force: true }))
+    const dir = path.join(sb.base, 'tsx-0')
+    mkdirSync(dir, { mode: 0o700 })
+    sb.env.OC_DISK_GC_TSX_TMP_DIR = dir
+    sb.env.PATH = `${sb.binDir}:${process.env.PATH}`
+    const log = path.join(sb.base, 'fuser.log')
+    writeFileSync(path.join(sb.binDir, 'fuser'), `#!/bin/sh\necho "$*" >> "${log}"\nexit 1\n`, { mode: 0o755 })
+    const cache = (i: number) => path.join(dir, '17981-' + i.toString(16).padStart(40, '0'))
+    const old = new Date('2000-01-01')
+    const expired = Array.from({ length: 32 }, (_, i) => cache(i))
+    const busy = cache(32), hard = cache(33), soft = cache(34), folder = cache(35), fresh = cache(36)
+    const other = path.join(dir, 'not-a-cache')
+    for (const file of [...expired, busy, hard, other]) {
+      writeFileSync(file, 'entry')
+      utimesSync(file, old, old)
+    }
+    writeFileSync(fresh, 'fresh')
+    const now = new Date(Math.max(Date.now(), Number(sb.env.OC_DISK_GC_NOW_EPOCH) * 1000))
+    utimesSync(fresh, now, now)
+    linkSync(hard, path.join(sb.base, 'second-link'))
+    symlinkSync(other, soft)
+    mkdirSync(folder)
+    utimesSync(folder, old, old)
+    const fd = openSync(busy, 'r')
+    t.after(() => closeSync(fd))
+    const result = apply(sb)
+    assert.equal(result.status, 0, result.stderr)
+    // Non-root hosted runners cannot read other users' /proc. That case
+    // must retain the entire batch. Also exercise the positive path below
+    // with a deterministic process view, independent of the runner's UID.
+    const hidden = result.stderr.includes('TSX retained: incomplete process visibility')
+    if (hidden) assert.notEqual(process.getuid?.(), 0, 'host GC must have full process visibility')
+    for (const file of expired) assert.equal(existsSync(file), hidden, file)
+    for (const file of [busy, hard, soft, folder, fresh, other]) assert.ok(existsSync(file), file)
+    assert.equal(existsSync(log), false, 'no per-path fuser probes')
+    const leaf = cache(100)
+    writeFileSync(leaf, 'eligible')
+    utimesSync(leaf, old, old)
+    execFileSync('python3', ['-IB', '-c', `
+import os, runpy, sys
+from unittest.mock import patch
+main = runpy.run_path(sys.argv[1])['main']
+root, plan, protected, busy = sys.argv[2:]
+open(protected, 'wb').close()
+real = os.listdir
+with open(busy, 'rb'), patch('os.listdir', lambda p: [str(os.getpid())] if p == '/proc' else real(p)):
+    main('plan', root, '360', plan, protected)
+    main('apply', root, '360', plan, protected)
+`, path.join(root, 'scripts/lib/v5_disk_gc_tsx.py'), dir, path.join(sb.base, 'plan'), path.join(sb.base, 'protected'), busy])
+    assert.equal(existsSync(leaf), false)
+    assert.ok(existsSync(busy))
   })
 
   test('exits 75 (SAFE_SKIP) with zero deletions when cutover-survivor.state is not committed', () => {

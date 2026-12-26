@@ -7,6 +7,7 @@ import {
 } from "./refreshCrossTabLock";
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -61,21 +62,21 @@ test("serializes two overlapping lock holders via Web Locks", async () => {
   });
   vi.stubGlobal("navigator", { locks: { request } });
 
-  let concurrent = 0;
-  let maxConcurrent = 0;
-  const job = async (n: number) =>
-    withCrossTabRefreshLock(async () => {
-      concurrent += 1;
-      maxConcurrent = Math.max(maxConcurrent, concurrent);
-      await new Promise((r) => setTimeout(r, 20));
-      concurrent -= 1;
-      return n;
-    });
+  const entered: number[] = [];
+  let release!: () => void;
+  const heldByFirst = new Promise<void>((resolve) => { release = resolve; });
+  const job = (n: number) => withCrossTabRefreshLock(async () => {
+    entered.push(n);
+    if (n === 1) await heldByFirst;
+    return n;
+  });
 
-  const [a, b] = await Promise.all([job(1), job(2)]);
-  expect([a, b].sort()).toEqual([1, 2]);
-  expect(maxConcurrent).toBe(1);
+  const both = Promise.all([job(1), job(2)]);
   expect(request).toHaveBeenCalledTimes(2);
+  expect(entered).toEqual([1]);
+  release();
+  expect(await both).toEqual([1, 2]);
+  expect(entered).toEqual([1, 2]);
 });
 
 /**
@@ -138,102 +139,62 @@ function installFakeBroadcastChannel() {
   vi.stubGlobal("window", globalThis);
 }
 
-test("BroadcastChannel: late joiner waits — holder answers busy (Codex P1)", async () => {
+const settle = REFRESH_BC_CLAIM_WAIT_MS;
+
+// Claim and hold are two distinct settle windows. Keep the first job pending
+// until the test explicitly releases it, independent of worker scheduling.
+function claimPair() {
+  vi.useFakeTimers();
   installFakeBroadcastChannel();
   vi.stubGlobal("navigator", {});
-
-  let concurrent = 0;
-  let maxConcurrent = 0;
-  let aStarted!: () => void;
-  const aEntered = new Promise<void>((r) => {
-    aStarted = r;
+  vi.spyOn(Math, "random")
+    .mockReturnValueOnce(0.25).mockReturnValueOnce(0.25)
+    .mockReturnValueOnce(0.75).mockReturnValueOnce(0.75);
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  const entered: string[] = [];
+  const claim = (id: string) => withBroadcastClaim(async () => {
+    entered.push(id);
+    if (entered.length === 1) await held;
+    return id;
   });
-  let releaseA!: () => void;
-  const aHold = new Promise<void>((r) => {
-    releaseA = r;
-  });
+  const first = claim("a");
+  return { first, second: () => claim("b"), entered, release };
+}
 
-  const jobA = withBroadcastClaim(async () => {
-    concurrent += 1;
-    maxConcurrent = Math.max(maxConcurrent, concurrent);
-    aStarted();
-    await aHold;
-    concurrent -= 1;
-    return "a";
-  });
-
-  await aEntered;
-  // A holds; B claims after A's claim window — must receive busy and wait.
-  const jobBPromise = withBroadcastClaim(async () => {
-    concurrent += 1;
-    maxConcurrent = Math.max(maxConcurrent, concurrent);
-    await new Promise((r) => setTimeout(r, 10));
-    concurrent -= 1;
-    return "b";
-  });
-
-  // Give B time to claim + settle; must still be waiting (concurrent stays 1).
-  await new Promise((r) => setTimeout(r, REFRESH_BC_CLAIM_WAIT_MS + 40));
-  expect(maxConcurrent).toBe(1);
-  expect(concurrent).toBe(1);
-
-  releaseA();
-  const [a, b] = await Promise.all([jobA, jobBPromise]);
-  expect(a).toBe("a");
-  expect(b).toBe("b");
-  expect(maxConcurrent).toBe(1);
+test("BroadcastChannel: late joiner waits — holder answers busy (Codex P1)", async () => {
+  const { first, second, entered, release } = claimPair();
+  await vi.advanceTimersByTimeAsync(2 * settle);
+  expect(entered).toEqual(["a"]);
+  const waiter = second();
+  await vi.advanceTimersByTimeAsync(2 * settle);
+  expect(entered).toEqual(["a"]);
+  release();
+  await vi.advanceTimersByTimeAsync(2 * settle);
+  expect(entered).toEqual(["a", "b"]);
+  expect(await Promise.all([first, waiter])).toEqual(["a", "b"]);
 });
 
 test("BroadcastChannel: overlapping acquires serialize", async () => {
-  installFakeBroadcastChannel();
-  vi.stubGlobal("navigator", {});
-
-  let concurrent = 0;
-  let maxConcurrent = 0;
-  const job = async (n: number) =>
-    withBroadcastClaim(async () => {
-      concurrent += 1;
-      maxConcurrent = Math.max(maxConcurrent, concurrent);
-      await new Promise((r) => setTimeout(r, 40));
-      concurrent -= 1;
-      return n;
-    });
-
-  const [a, b] = await Promise.all([job(1), job(2)]);
-  expect([a, b].sort()).toEqual([1, 2]);
-  expect(maxConcurrent).toBe(1);
+  const { first, second, entered, release } = claimPair();
+  const waiter = second();
+  await vi.advanceTimersByTimeAsync(2 * settle);
+  expect(entered).toHaveLength(1);
+  release();
+  await vi.advanceTimersByTimeAsync(2 * settle);
+  expect(entered).toHaveLength(2);
+  expect(await Promise.all([first, waiter])).toEqual(["a", "b"]);
 });
 
 test("BroadcastChannel: release during claim settle does not hang waiter (Codex r2 P1)", async () => {
-  installFakeBroadcastChannel();
-  vi.stubGlobal("navigator", {});
-
-  let aStarted!: () => void;
-  const aEntered = new Promise<void>((r) => {
-    aStarted = r;
-  });
-  let releaseA!: () => void;
-  const aHold = new Promise<void>((r) => {
-    releaseA = r;
-  });
-
-  const jobA = withBroadcastClaim(async () => {
-    aStarted();
-    await aHold;
-    return "a";
-  });
-
-  await aEntered;
-  // B claims while A holds → receives busy. Release A inside B's claim settle
-  // window (before B registers a release waiter). B must not wait HOLD_TIMEOUT.
-  const jobBPromise = withBroadcastClaim(async () => "b");
-  await new Promise((r) => setTimeout(r, 20)); // B in CLAIM_WAIT after busy
-  releaseA();
-  const started = Date.now();
-  const [a, b] = await Promise.all([jobA, jobBPromise]);
-  const elapsed = Date.now() - started;
-  expect(a).toBe("a");
-  expect(b).toBe("b");
-  // CLAIM_WAIT is 60ms; full hang was ~35s. Allow generous headroom under load.
-  expect(elapsed).toBeLessThan(3_000);
+  const { first, second, entered, release } = claimPair();
+  await vi.advanceTimersByTimeAsync(2 * settle);
+  expect(entered).toEqual(["a"]);
+  const waiter = second();
+  // Release after busy but just before registration of the release waiter.
+  await vi.advanceTimersByTimeAsync(settle - 1);
+  release();
+  await vi.advanceTimersByTimeAsync(1 + 2 * settle);
+  expect(entered).toEqual(["a", "b"]);
+  expect(await Promise.all([first, waiter])).toEqual(["a", "b"]);
 });

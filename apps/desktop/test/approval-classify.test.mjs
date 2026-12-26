@@ -176,7 +176,7 @@ test('approvalBridge auto-allows only read-only; unknown waits on requestApprova
     peer: { kind: 'webchat', id: 'u' },
     inputJson: { command: 'Remove-Item -Recurse -Force C:\\w\\proj\\secret' },
   }), { sendJson: () => {} })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(typeof lastId, 'string')
   approval.deny(lastId)
   const denied = await pending

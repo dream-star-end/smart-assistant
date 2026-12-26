@@ -9,13 +9,11 @@ export {
   HIDDEN_SYSTEM_AGENT_IDS,
   isHiddenSystemAgentId,
   isTeamReviewExecution,
+  isTopLevelInteractiveSessionKey,
   filterUserVisibleAgentsForManagement,
   filterUserVisibleByAgentField,
   filterUserVisibleRoutesForManagement,
   userVisibleDefaultAgentId,
 } from '@openclaude/protocol'
 
-export {
-  isTopLevelCollabAgent,
-  isTopLevelInteractiveSessionKey,
-} from './contracts/engineCollaboration.js'
+export { isTopLevelCollabAgent } from './contracts/engineCollaboration.js'

@@ -308,6 +308,10 @@ test('real runtime change, image change, capability change, and escape hatch all
   f.git('add', '.')
   f.git('commit', '-qm', 'frontend after gateway change')
   const shaFrontendAfter = f.git('rev-parse', 'HEAD')
+  f.put('deploy/v5/release-metadata.json', JSON.stringify({ runtimeCapabilities: ['model_authority_v1', 'test_cap_v2'] }))
+  f.git('add', '.')
+  f.git('commit', '-qm', 'capability-only change')
+  const shaCapability = f.git('rev-parse', 'HEAD')
 
   runShell(
     f,
@@ -332,6 +336,12 @@ test('real runtime change, image change, capability change, and escape hatch all
     TEST_IMAGE_ID="sha256:${'b'.repeat(64)}" build_runtime_release ${q(shaFrontendAfter)}
     relNewImg="$BUILT_RUNTIME_RELEASE"
     test "$relNewImg" != "$relRuntime"
+
+    # Same source and image as relRuntime except for a new runtime capability.
+    echo "OC_RUNTIME_RELEASE=$relRuntime" > "$V5_ENV"
+    build_runtime_release ${q(shaCapability)}
+    test "$BUILT_RUNTIME_RELEASE" != "$relRuntime"
+    test "$(jq -r .runtimeInputDigest "$BUILT_RUNTIME_RELEASE/MANIFEST.json")" != "$(jq -r .runtimeInputDigest "$relRuntime/MANIFEST.json")"
     `,
   )
 })

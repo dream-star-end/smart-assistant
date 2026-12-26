@@ -60,5 +60,5 @@ export function codexLeafRestrictions(depth?: number, platformOnly = false): str
  * Never downgrade to a paid default. */
 export function unavailableNativeEffort(effort: unknown): string | undefined {
   if (effort !== 'ultra') return
-  return 'Ultra 暂未开放给当前会话。请使用标准速度的本地 Astra 或 Sol，退出顾问模式后再发送。'
+  return 'Ultra 暂未开放给当前会话。请使用已支持 Ultra 的标准速度 Astra 或 Sol，退出顾问模式后再发送。'
 }

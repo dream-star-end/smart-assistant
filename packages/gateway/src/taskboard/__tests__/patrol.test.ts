@@ -284,7 +284,8 @@ describe('lease 互斥', () => {
     db.close()
   })
 
-  it('活跃长 run 周期续租，不会因初始 TTL 到点被 reaper 回收', async () => {
+  it('活跃长 run 周期续租，不会因初始 TTL 到点被 reaper 回收', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const db = freshDb()
     const { ticket } = seedReadyAi(db)
     let now = WORK.getTime()
@@ -304,9 +305,9 @@ describe('lease 互斥', () => {
     const pending = eng.tick(new Date(now))
     await didStart
     now += 80
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    t.mock.timers.tick(10)
     now += 80
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    t.mock.timers.tick(10)
     assert.equal(reapExpiredLeases(db, now).length, 0)
     finish()
     await pending
@@ -314,7 +315,8 @@ describe('lease 互斥', () => {
     db.close()
   })
 
-  it('短 timeout 的 claim 与第一次 renew 使用同一对齐 TTL', async () => {
+  it('短 timeout 的 claim 与第一次 renew 使用同一对齐 TTL', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const db = freshDb()
     const { ticket } = seedReadyAi(db, { timeoutSec: 600 })
     let now = WORK.getTime()
@@ -340,14 +342,11 @@ describe('lease 互斥', () => {
     assert.ok(initial?.leaseExpiresAt)
     assert.equal(initial.leaseExpiresAt - now, expectedTtl)
     now += 80
-    await new Promise((resolve) => setTimeout(resolve, 80))
+    t.mock.timers.tick(renewEvery)
     const renewed = getRun(db, initial.id)
     assert.ok(renewed?.leaseExpiresAt)
     const remaining = renewed.leaseExpiresAt - now
-    assert.ok(
-      remaining <= expectedTtl + 5,
-      `renew remaining ${remaining} exceeded aligned ${expectedTtl}`,
-    )
+    assert.equal(remaining, expectedTtl, 'first renew must extend the lease by the aligned TTL')
     assert.ok(
       remaining < engineLease / 2,
       `renew jumped back toward default 50min: remaining=${remaining}`,
@@ -394,7 +393,8 @@ describe('lease 互斥', () => {
     db.close()
   })
 
-  it('usage 异步查询期间仍续租，结算使用查询完成后的当前时间', async () => {
+  it('usage 异步查询期间仍续租，结算使用查询完成后的当前时间', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const db = freshDb()
     const { ticket } = seedReadyAi(db)
     let now = WORK.getTime()
@@ -422,7 +422,7 @@ describe('lease 互斥', () => {
     assert.ok(run)
     const initialExpiry = run.leaseExpiresAt ?? 0
     now += 80
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    t.mock.timers.tick(10)
     assert.ok(
       (getRun(db, run.id)?.leaseExpiresAt ?? 0) > initialExpiry,
       'renew timer must remain active while usage lookup is pending',

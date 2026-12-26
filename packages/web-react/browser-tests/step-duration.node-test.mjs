@@ -142,6 +142,7 @@ test("OCV5-367: process steps show elapsed time instead of token totals", { time
     const page = await context.newPage(); const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
     try {
+      await page.clock.install();
       await page.goto(url);
       await page.getByTestId("step-harness").waitFor();
       await page.evaluate(() => window.__stepPage.setScene("live"));
@@ -154,10 +155,20 @@ test("OCV5-367: process steps show elapsed time instead of token totals", { time
       assert.equal(done.duration, "8.0 秒");
       assert.equal(done.running, "false");
       assert.equal(running.running, "true", "running step is marked running");
-      const seconds = (text) => Number(/^(\d+) 秒$/.exec(text)?.[1]);
+      const seconds = (text) => {
+        const match = /^(?:(\d+) 分 )?(\d+) 秒$/.exec(text);
+        assert.ok(match, `unexpected running duration: ${text}`);
+        return Number(match[1] ?? 0) * 60 + Number(match[2]);
+      };
       assert.ok(seconds(running.duration) >= 42, `running step counts from the previous step's end: ${running.duration}`);
-      await page.waitForTimeout(2200);
-      const later = (await steps(page)).find((r) => r.text.includes("npm test"));
+      await page.clock.fastForward(2200);
+      await page.waitForFunction((initial) => [...document.querySelectorAll("[data-testid=process-step-row]")].some((row) => {
+        const time = row.querySelector("[data-testid=step-duration][data-step-running=true]");
+        return row.textContent.includes("npm test") && time && time.textContent !== initial;
+      }), running.duration, { timeout: 2200 });
+      const next = await steps(page);
+      assert.equal(next.find((r) => r.text.includes("typecheck")).duration, done.duration, "completed step stays fixed");
+      const later = next.find((r) => r.text.includes("npm test"));
       assert.ok(seconds(later.duration) >= seconds(running.duration) + 1, `ticks: ${running.duration} → ${later.duration}`);
       receipt.live = [done.duration, running.duration, later.duration];
       assert.deepEqual(errors, []);

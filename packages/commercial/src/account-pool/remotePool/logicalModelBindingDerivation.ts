@@ -10,6 +10,8 @@ import {
   type LogicalModelCapability,
   type LogicalModelPoolBinding,
   resolveLogicalModelId,
+  supportedServiceTiers,
+  turnLanePolicy,
 } from '@openclaude/protocol'
 import type {
   ModelCapabilityProfile,
@@ -148,9 +150,16 @@ function normalizeEffort(value: unknown): PlatformReasoningEffort | null {
   return null
 }
 
-function extractSupportedServiceTiers(profile: ModelCapabilityProfile): InferenceServiceTier[] {
+function extractSupportedServiceTiers(entry: CatalogBindingSourceEntry): InferenceServiceTier[] {
+  // A binding is the catalog ceiling, not a grant to a specific lane. V4
+  // intersects this with the selected model's verified CLI/plan at admission.
+  // The legacy remote metadata describes the retired v1 transport only.
+  if (turnLanePolicy(entry.engine).remoteCodexOptions && entry.placement === 'remote_pool' &&
+      entry.modelId === `${entry.upstreamModelId}-remote`) {
+    return ['standard', ...supportedServiceTiers(entry.modelId)]
+  }
   const tiers = new Set<InferenceServiceTier>(['standard'])
-  const remoteCap = profile.remote
+  const remoteCap = entry.capabilityProfile.remote
   if (remoteCap?.supports_fast === true) {
     tiers.add('fast')
   }
@@ -184,7 +193,7 @@ export function deriveLogicalModelCapabilityFromCatalogEntry(
     supportsVision,
     supportedEfforts: Object.freeze([...supportedEfforts]),
     defaultEffort,
-    supportedServiceTiers: Object.freeze(extractSupportedServiceTiers(entry.capabilityProfile)),
+    supportedServiceTiers: Object.freeze(extractSupportedServiceTiers(entry)),
     supportsReadOnly: readOnly,
     supportsConsultTurn: readOnly,
     supportsHermeticNoTools: readOnly,

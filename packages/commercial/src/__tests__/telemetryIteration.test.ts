@@ -416,7 +416,7 @@ describe("telemetry iteration primitives", () => {
       isFinal: true,
     }, pool, undefined, 3_400);
 
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(
       calls.map((c) => [c.params[4], c.params[11], c.params[12]]),
       [

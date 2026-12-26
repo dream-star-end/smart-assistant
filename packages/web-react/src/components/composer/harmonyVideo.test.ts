@@ -88,21 +88,39 @@ test("静止画面收到空心跳包时通知 fresh=true 刷新时间戳，且 1
   const abort = new AbortController();
   const frames: Array<{ seq: number; fresh: boolean; stage: string }> = [];
 
+  vi.useFakeTimers();
   const done = playVideo(auth, "lease-1", abort, () => canvas, (s) => {
     frames.push({ seq: s.seq, fresh: s.fresh, stage: s.stage });
   }, "harmony", true).catch((err) => err);
 
-  // Keyframe seq=1 (ready)
-  streamCtrl.enqueue(record(1, 3, 3, 5, 100));
-  await new Promise((r) => setTimeout(r, 20));
-  expect(draw).toHaveBeenCalledTimes(1);
+  try {
+    streamCtrl.enqueue(record(1, 3, 3, 5, 100));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(draw).toHaveBeenCalledTimes(1);
 
-  // Empty heartbeat packet while static (length=0, seq=1, stage=ready) -> must notify fresh=true
-  streamCtrl.enqueue(record(1, 2, 0, 5, 100));
-  await new Promise((r) => setTimeout(r, 20));
-  expect(frames).toHaveLength(2);
-  expect(frames[1]).toEqual({ seq: 1, fresh: true, stage: "ready" });
+    // A static stream may deliver only a heartbeat 11s after the first keyframe.
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(abort.signal.aborted).toBe(false);
+    streamCtrl.enqueue(record(1, 2, 0, 5, 100));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(frames).toHaveLength(2);
+    expect(frames[1]).toEqual({ seq: 1, fresh: true, stage: "ready" });
+    expect(draw).toHaveBeenCalledTimes(1);
 
-  abort.abort();
+    // Cross the original 12s idle deadline. Only the heartbeat extended it.
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(abort.signal.aborted).toBe(false);
+    // The next video timestamp advanced by 2s in 13s of wall time: 11s drift.
+    streamCtrl.enqueue(record(2, 2, 3, 5, 2_100));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(draw).toHaveBeenCalledTimes(2);
+    expect(frames[2]).toEqual({ seq: 2, fresh: true, stage: "ready" });
+    // Silence after that frame must still trip the real watchdog.
+    await vi.advanceTimersByTimeAsync(12_250);
+    expect(abort.signal.aborted).toBe(true);
+  } finally {
+    abort.abort();
+    vi.useRealTimers();
+  }
   await done;
 });

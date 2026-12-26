@@ -5,14 +5,15 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/promptSpawnProjectRead.test.ts
  */
 import * as assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, describe, it } from 'node:test'
 
-process.env.OPENCLAUDE_HOME = await mkdtemp(join(tmpdir(), 'oc-spawn-projread-'))
+const home = await mkdtemp(join(tmpdir(), 'oc-spawn-projread-'))
+process.env.OPENCLAUDE_HOME = home
 process.env.OC_PROJECT_CONTEXT = '1'
 delete process.env.OPENCLAUDE_PLATFORM_PROMPTS_DIR
 
@@ -20,50 +21,42 @@ const { PLATFORM_PROMPT_SLOTS_PATH, PROJECT_CONTEXT_PATH } = await import('@open
 
 const projectReads: string[] = []
 const stalled: ServerResponse[] = []
-let overlapProbe:
-  | {
-      projectArrivedAt?: number
-      slotsArrivedAt?: number
-      projectDelayMs: number
-      slotsDelayMs: number
-    }
-  | null = null
+// Hold both HTTP responses until both requests are in flight. This proves
+// overlap in either arrival order, without inferring it from host latency.
+let overlapProbe: { slots?: ServerResponse; project?: ServerResponse } | null = null
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   const url = new URL(req.url ?? '/', 'http://master.test')
-  if (overlapProbe && url.pathname === PLATFORM_PROMPT_SLOTS_PATH) {
-    overlapProbe.slotsArrivedAt = performance.now()
-    const delay = overlapProbe.slotsDelayMs
-    setTimeout(() => {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(
-        JSON.stringify({
-          slots: [
-            { name: 'MODEL_HINT', content: 'PARALLEL-SLOT-HINT', canonicalModelId: 'test-model' },
-          ],
-        }),
-      )
-    }, delay)
+  if (overlapProbe && (url.pathname === PLATFORM_PROMPT_SLOTS_PATH || url.pathname === PROJECT_CONTEXT_PATH)) {
+    const key = url.pathname === PLATFORM_PROMPT_SLOTS_PATH ? 'slots' : 'project'
+    if (overlapProbe[key]) {
+      res.writeHead(409).end()
+      return
+    }
+    overlapProbe[key] = res
+    const { project, slots } = overlapProbe
+    if (!project || !slots) return
+    slots.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        slots: [
+          { name: 'MODEL_HINT', content: 'PARALLEL-SLOT-HINT', canonicalModelId: 'test-model' },
+        ],
+      }),
+    )
+    project.writeHead(200, { 'content-type': 'application/json' }).end(
+      JSON.stringify({
+        userId: 'c:3',
+        chatProjectId: 'proj-overlap',
+        boardProjectId: null,
+        name: '并发预取',
+        instructions: 'OVERLAP-PROJECT-SENTINEL',
+        pinnedAssets: [],
+        assetsRevision: 0,
+      }),
+    )
     return
   }
   if (url.pathname !== PROJECT_CONTEXT_PATH) {
     res.writeHead(404).end()
-    return
-  }
-  if (overlapProbe) {
-    overlapProbe.projectArrivedAt = performance.now()
-    const delay = overlapProbe.projectDelayMs
-    setTimeout(() => {
-      res.writeHead(200, { 'content-type': 'application/json' }).end(
-        JSON.stringify({
-          userId: 'c:3',
-          chatProjectId: 'proj-overlap',
-          boardProjectId: null,
-          name: '并发预取',
-          instructions: 'OVERLAP-PROJECT-SENTINEL',
-          pinnedAssets: [],
-          assetsRevision: 0,
-        }),
-      )
-    }, delay)
     return
   }
   projectReads.push(url.search)
@@ -93,6 +86,7 @@ after(async () => {
   for (const res of stalled) res.destroy()
   server.closeAllConnections()
   await new Promise<void>((resolve) => server.close(() => resolve()))
+  await rm(home, { recursive: true, force: true })
 })
 
 describe('spawn-time project context', () => {
@@ -116,23 +110,15 @@ describe('spawn-time project context', () => {
 
   it('starts platform-slots HTTP fetch in parallel with resolveTurnProjectContext', async () => {
     const { buildPromptContext } = await import('../promptSlots.js')
-    overlapProbe = { projectDelayMs: 180, slotsDelayMs: 180 }
+    overlapProbe = {}
     try {
-      const startedAt = performance.now()
       const built = await buildPromptContext({
         agentId: 'main',
         sessionId: 'web-parallel-prefetch',
         model: 'test-model',
       })
-      const elapsedMs = performance.now() - startedAt
-      assert.ok(overlapProbe.projectArrivedAt !== undefined, 'project context endpoint must be called')
-      assert.ok(overlapProbe.slotsArrivedAt !== undefined, 'platform slots endpoint must be called')
-      // Platform slots must start BEFORE project context finishes (true overlap, not serial 360ms+)
-      assert.ok(
-        overlapProbe.slotsArrivedAt < overlapProbe.projectArrivedAt + 120,
-        `platform slots fetch started too late (${Math.round(overlapProbe.slotsArrivedAt - overlapProbe.projectArrivedAt)}ms after project fetch)`,
-      )
-      assert.ok(elapsedMs < 330, `expected parallel overlap (<330ms), took ${Math.round(elapsedMs)}ms`)
+      assert.ok(overlapProbe.project?.writableEnded, 'project context must complete alongside slots')
+      assert.ok(overlapProbe.slots?.writableEnded, 'platform slots must complete alongside project context')
       assert.ok(built.content.includes('OVERLAP-PROJECT-SENTINEL'))
       assert.ok(built.content.includes('PARALLEL-SLOT-HINT'))
     } finally {

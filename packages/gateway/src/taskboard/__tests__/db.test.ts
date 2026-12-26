@@ -970,6 +970,7 @@ describe('taskboard.db multi-connection concurrency & readonly boundary', () => 
       workerScript,
       [
         `import { openTaskboardDb, createTicket } from ${JSON.stringify(dbModUrl)}`,
+        `process.stderr.write('writer-ready\\n')`,
         `const db = openTaskboardDb(${JSON.stringify(path)})`,
         'try {',
         `  const t = createTicket(db, { projectId: ${JSON.stringify(proj.id)}, type: 'chore', title: 'from-child', reporter: 'test' })`,
@@ -981,13 +982,17 @@ describe('taskboard.db multi-connection concurrency & readonly boundary', () => 
       'utf8',
     )
 
-    // Hold a short write lock (~300ms) while a separate process opens taskboard.db and writes.
+    // Start the contention window after the child has imported the DB module, not at spawn.
     db.exec('BEGIN IMMEDIATE')
     db.prepare("UPDATE tb_project SET name = 'Locked' WHERE id = ?").run(proj.id)
-    const childDone = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+    let markReady!: () => void
+    const ready = new Promise<void>((resolve) => { markReady = resolve })
+    let exited = false
+    const childDone = new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
       const child = spawn(process.execPath, ['--import', 'tsx', workerScript], {
         stdio: ['ignore', 'pipe', 'pipe'],
       })
+      child.once('error', reject)
       let stdout = ''
       let stderr = ''
       child.stdout.on('data', (c) => {
@@ -995,11 +1000,21 @@ describe('taskboard.db multi-connection concurrency & readonly boundary', () => 
       })
       child.stderr.on('data', (c) => {
         stderr += String(c)
+        if (stderr.includes('writer-ready')) markReady()
       })
-      child.on('close', (code) => resolve({ code, stdout, stderr }))
+      child.on('close', (code) => {
+        exited = true
+        resolve({ code, stdout, stderr })
+      })
     })
-    await new Promise((r) => setTimeout(r, 300))
-    db.exec('COMMIT')
+    try {
+      await Promise.race([ready, childDone])
+      assert.equal(exited, false, 'worker exited before entering the write path')
+      await new Promise((r) => setTimeout(r, 300))
+      assert.equal(exited, false, 'writer must remain blocked while the parent owns the write lock')
+    } finally {
+      db.exec('COMMIT')
+    }
 
     const res = await childDone
     db.close()

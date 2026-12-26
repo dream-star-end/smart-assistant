@@ -211,18 +211,23 @@ describe('daemon socket + single instance', () => {
       client.once('error', reject)
     })
     await waitFor(() => d.connectionCount() === 1, 3_000)
-    const startedAt = Date.now()
-    await Promise.race([
-      d.stop(),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('daemon.stop() deadlocked with active client socket')), 2_500),
-      ),
-    ])
-    assert.ok(Date.now() - startedAt < 2_500)
-    assert.equal(stopped, true)
-    assert.equal(d.connectionCount(), 0)
-    assert.equal(existsSync(socketPath), false)
-    client.destroy()
+    let deadline: ReturnType<typeof setTimeout> | undefined
+    try {
+      const startedAt = Date.now()
+      await Promise.race([
+        d.stop(),
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error('daemon.stop() deadlocked with active client socket')), 2_500)
+        }),
+      ])
+      assert.ok(Date.now() - startedAt < 2_500)
+      assert.equal(stopped, true)
+      assert.equal(d.connectionCount(), 0)
+      assert.equal(existsSync(socketPath), false)
+    } finally {
+      clearTimeout(deadline)
+      client.destroy()
+    }
   })
 })
 

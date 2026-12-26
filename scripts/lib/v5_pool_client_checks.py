@@ -116,7 +116,7 @@ class Client(unittest.TestCase):
         self.wt.dispatch.assert_called_once()
 
     def test_local_diagnostics_and_cold_deadline(self):
-        self.assertGreater(pool.RELAY_SEC, 10 + 300 + 300 + 90 + 890)
+        self.assertGreater(pool.RELAY_SEC, 2 * 10 + 300 + 300 + 90 + 90 + 890)
         with patch.dict(os.environ, {
             'OC_POOL_BROKER_ENV': '/nonexistent/oc-v5-pool-broker.env',
             'OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK': '',
@@ -163,9 +163,25 @@ class Client(unittest.TestCase):
         self.assertEqual(doc['fence'], 'clear-queue-check-skipped')
         self.assertTrue(doc['remote_configured'])
         self.assertTrue(doc['available'])
+        self.assertEqual(doc['targets_configured'], 1)
+        self.assertEqual((doc['queue_wait_sec'], doc['pressure_queue_wait_sec']), (8, 60))
+        self.assertIsNone(doc['queue_24h_last_1000_lines'])
+        self.assertIsNone(doc['offload_history_24h_last_1000_lines'])
         self.assertNotIn('64.90.11.24', raw)
         self.assertNotIn('PRIVATE_KEY_SECRET', raw)
         self.assertNotIn(str(key_file), raw)
+
+    def test_ready_socket_is_not_success(self):
+        lines = (b'pool_dispatch_v1 profile=channels route=unavailable stage=run '
+                 b'reason=unavailable elapsed_ms=54321 rc=-\n') * 3
+        with patch.object(pool.subprocess, 'run', return_value=Mock(stdout=lines)), \
+                patch.object(pool, 'local_fence', return_value='clear-local-only'), \
+                redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(pool.host_status(), 0)
+        doc = json.loads(out.getvalue())
+        self.assertEqual(doc['remote'], 'not-probed')
+        self.assertEqual(doc['offload_history_24h_last_1000_lines'],
+                         dict(decisions=3, guest=0, remote_pct=0, consecutive_unavailable=3, degraded=True))
 
     def test_host_fallback_visible_to_gate(self):
         tree = object.__new__(pool.Worktree)

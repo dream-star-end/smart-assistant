@@ -490,15 +490,23 @@ describe("startOrphanReconcileScheduler", () => {
     }
   });
 
-  test("stop() 幂等", async () => {
+  test("stop() 幂等", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const pool = new FakePool();
     const { docker } = makeDocker();
+    let ticks = 0;
     const sched = startOrphanReconcileScheduler(
       { docker, pool: pool as unknown as Pool, image: TEST_IMAGE },
-      { intervalMs: 9_999_999, runOnStart: false },
+      { intervalMs: 1000, runOnStart: false, onTick: () => { ticks++; } },
     );
+    t.mock.timers.tick(1000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ticks, 1);
     await sched.stop();
     await sched.stop();
+    t.mock.timers.tick(2000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ticks, 1, "no sweeps after repeated stop");
   });
 
   test("默认 runOnStart=true → 立刻跑 + onTick 拿到 result", async () => {
@@ -535,10 +543,15 @@ describe("startOrphanReconcileScheduler", () => {
       { docker, pool: pool as unknown as Pool, image: TEST_IMAGE },
       { intervalMs: 9_999_999, runOnStart: false },
     );
-    // 给 event loop 一拍,确保 tickLoop 没被调
-    await new Promise((r) => setTimeout(r, 30));
-    assert.equal(captured.stopped.length, 0);
-    await sched.stop();
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.deepEqual(captured.stopped, []);
+      const result = await sched.runOnce();
+      assert.equal(result.dockerOrphansRemoved, 1);
+      assert.deepEqual(captured.stopped, ["docker-S3"]);
+    } finally {
+      await sched.stop();
+    }
   });
 });
 
