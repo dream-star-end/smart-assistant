@@ -43,10 +43,12 @@ export function containerLinkOverride(env: NodeJS.ProcessEnv = process.env): boo
   return undefined;
 }
 
-export const TASKBOARD_ENABLED_ENV = "OC_TASKBOARD_ENABLED";
-
-export function taskboardToggle(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return env[TASKBOARD_ENABLED_ENV];
+/** The sandbox owns the wire key; only that switch can be read here. */
+export function taskboardToggle(
+  key: "OC_TASKBOARD_ENABLED",
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  return env[key];
 }
 
 /** Preserve the request-start source even across a database await. Resolve the flag lazily. */

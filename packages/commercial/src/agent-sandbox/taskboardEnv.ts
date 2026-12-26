@@ -14,14 +14,14 @@
  * 消费方:packages/gateway/src/taskboard/feature.ts::isTaskboardEnabled。
  */
 
-import { TASKBOARD_ENABLED_ENV, taskboardToggle } from "../configRegistry/experienceSettings.js";
+import { taskboardToggle } from "../configRegistry/experienceSettings.js";
 import {
   type FlavorIdentity,
   FlavorIdentityError,
   resolveFlavorIdentity,
 } from "../flavor/assertFlavor.js";
 
-export { TASKBOARD_ENABLED_ENV };
+export const TASKBOARD_ENABLED_ENV = "OC_TASKBOARD_ENABLED";
 
 export interface TaskboardEnvOpts {
   env?: NodeJS.ProcessEnv;
@@ -30,7 +30,7 @@ export interface TaskboardEnvOpts {
 }
 
 export function taskboardContainerEnv(opts: TaskboardEnvOpts = {}): string[] {
-  const explicit = taskboardToggle(opts.env ?? undefined);
+  const explicit = taskboardToggle(TASKBOARD_ENABLED_ENV, opts.env ?? undefined);
   if (explicit === "0" || explicit === "1") return [`${TASKBOARD_ENABLED_ENV}=${explicit}`];
 
   let identity: FlavorIdentity;

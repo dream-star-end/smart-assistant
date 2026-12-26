@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { executionLink } from './turn-execution-link.mjs'
 
 const modules = [
-  'session/turnExecutorEntry', 'ccbMessageParser',
+  'session/turnExecutorEntry', 'ccbMessageParser', 'engine/codexTurnProgram',
   'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep',
   'session/turnEvents', 'session/turnTerminal', 'session/turnFinalizer',
   'session/turnCompletedPersist', 'session/turnRetryLoop', 'session/runnerFailure',
@@ -22,6 +22,9 @@ const bootEdges = new Map([
   // instances for CCB and Codex, under the selected attempt's binding.
   ['index', new Set(['ccbMessageParser'])],
   ['engine/turnStreamOwner', new Set(['ccbMessageParser'])],
+  // Standalone or boot turns have no queued override. The native host is
+  // otherwise byte-pinned, including RPC, retry, Stop and usage settlement.
+  ['engine/codexTurnExecution', new Set(['engine/codexTurnProgram'])],
   ['sessionManager', new Set(['sessionSubmit', 'sessionTurnRunner'])],
   ['session/turnGeneration', new Set(['assistant/peekProjection'])],
 ])

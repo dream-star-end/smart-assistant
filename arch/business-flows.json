@@ -415,7 +415,8 @@
         "packages/gateway/src/__tests__/delegateHttpRouting.test.ts",
         "packages/gateway/src/__tests__/nativeRuns.test.ts",
         "packages/gateway/src/__tests__/delegateMcpBudget.test.ts",
-        "packages/gateway/src/__tests__/delegateBoundWait.test.ts"
+        "packages/gateway/src/__tests__/delegateBoundWait.test.ts",
+        "packages/gateway/src/__tests__/delegateStopRepoInheritance.test.ts"
       ],
       "targets": [
         "parent-tape"
@@ -1032,7 +1033,8 @@
       ],
       "tests": [
         "packages/web-react/src/lib/api/browserTransport.test.ts",
-        "packages/web-react/src/lib/adapters/webAdapters.test.ts"
+        "packages/web-react/src/lib/adapters/webAdapters.test.ts",
+        "packages/web-react/browser-tests/process-disclosure-app.node-test.mjs"
       ]
     },
     {

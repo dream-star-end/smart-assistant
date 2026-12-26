@@ -345,11 +345,14 @@ describe('DesktopNodeToolHost', () => {
         }
         // An orphaned zombie may await reaping by container PID 1 but can no longer execute.
         if (process.platform === 'linux') {
-          const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch((err: NodeJS.ErrnoException) => {
-            if (err.code !== 'ENOENT') throw err
-            return ''
-          })
-          if (!stat || /\) Z /.test(stat)) break
+          try {
+            const stat = await readFile(`/proc/${pid}/stat`, 'utf8')
+            if (/\) Z /.test(stat)) break
+          } catch (err) {
+            // Reaped before open (ENOENT) or during read (ESRCH). Require the next PID probe to confirm.
+            const code = (err as NodeJS.ErrnoException).code
+            if (code !== 'ENOENT' && code !== 'ESRCH') throw err
+          }
         }
         assert.ok(Date.now() - started < 5_000, 'Bash descendant survived cancellation')
         await new Promise((r) => setTimeout(r, 10))

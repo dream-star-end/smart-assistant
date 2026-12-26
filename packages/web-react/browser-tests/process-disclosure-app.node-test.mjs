@@ -790,9 +790,14 @@ test("OCV5-265 App E2E: real WebSocket fixture, not a disconnected preview", { t
       assert.ok(box.x >= -1 && box.x + box.width <= 391, `toggle overflows: ${JSON.stringify(box)}`);
       const docOverflow = await mobile.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       assert.ok(docOverflow <= 1, `mobile document overflows by ${docOverflow}px`);
-      const name = mobile.page.locator(".truncate", { hasText: "acceptance-fixture.csv" }).first();
+      // The unsigned placeholder also has .truncate. Signing can reuse that span as a divider.
+      const file = mobile.page.getByRole("link", { name: CSV_NAME }).first();
+      const name = file.locator(".truncate", { hasText: CSV_NAME });
       await name.waitFor();
-      const clipped = await name.evaluate((el) => el.scrollWidth > el.clientWidth + 1 && (el.textContent ?? "").includes("acceptance-fixture.csv"));
+      const clipped = await name.evaluate(
+        (el, filename) => el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1 && (el.textContent ?? "").includes(filename),
+        CSV_NAME,
+      );
       assert.equal(clipped, true, "long filename truncates but stays in the accessible name");
       await mobile.page.screenshot({ path: join(shots, "ocv5-265-e2e-mobile390-turn.png") });
       await align(mobile.page, mobile.page.getByText("看板已经做好").first());
