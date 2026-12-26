@@ -71,6 +71,31 @@ class RouterChecks(unittest.TestCase):
                                                       return_value=(100, 'e'*64)))
         self.server = broker.BrokerServer(self.cfg)
 
+    def test_large_precheck_budget_is_not_the_vm_ttl(self):
+        for profile in ('root-ts', 'web-ts', 'web-build', 'client-core'):
+            req = dict(REQ, profile=profile)
+            with patch.object(self.a, 'call', wraps=self.a.call) as a, \
+                    patch.object(self.b, 'call', wraps=self.b.call) as b:
+                self.assertEqual(self.server.dispatch_request(req), dict(req, rc=0))
+                runs = [c for c in a.call_args_list + b.call_args_list
+                        if json.loads(c.args[0])['cmd'] == 'RUN']
+                self.assertEqual(len(runs), 1)
+                limit = runs[0].kwargs['timeout']
+                if profile == 'client-core':
+                    self.assertEqual(limit, 890)
+                else:
+                    # Upload, ext4, warmup, acquire/start, connect/result, release/stop/trim.
+                    self.assertGreater(limit, 150 + 60 + 60 + 3 + 15 + 45 + 870 + 2 + 15 + 30)
+        self.cfg.extra_remotes = ()
+        self.cfg.skip_commercial_queue_check = False
+        self.cfg.transport = self.a
+        self.a.status['host_mode'] = 'commercial'
+        with patch.object(broker, 'release_queue_idle', return_value=True), \
+                patch.object(self.a, 'call', wraps=self.a.call) as call:
+            req = dict(REQ, profile='root-ts')
+            self.assertEqual(broker.BrokerServer(self.cfg).dispatch_request(req), dict(req, rc=0))
+            self.assertEqual(call.call_args.kwargs['timeout'], 890)
+
     def test_bounded_parallel_status_warm_preferred_and_redacted(self):
         self.a.barrier = self.b.barrier = threading.Barrier(2)
         self.a.status['deps'] = []
