@@ -13,7 +13,14 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 SELF_ROOT = Path(__file__).resolve().parent.parent
 GUIDES = SELF_ROOT / "prompts" / "system-assistant"
-TOPICS = ('index', 'account-privacy', 'preferences', 'models', 'sessions-goals', 'projects-files', 'memory-profile', 'skills-market', 'plugins', 'schedules', 'usage-billing', 'sharing-notices', 'collaboration-media', 'organization-admin', 'admin-ops', 'tasks', 'ui-system-actions', 'ui', 'ui-preview', 'input-prediction', 'dev-api', 'sites', 'modes-experts')
+TOPICS = ('index', 'account-privacy', 'preferences', 'models', 'sessions-goals', 'projects-files', 'memory-profile', 'skills-market', 'plugins', 'schedules', 'usage-billing', 'sharing-notices', 'collaboration-media', 'organization-admin', 'admin-ops', 'tasks', 'ui-system-actions', 'ui', 'openui', 'openui-visual', 'openui-science', 'ui-preview', 'input-prediction', 'dev-api', 'sites', 'modes-experts')
+UI_SUBTOPICS = {
+    'openui': 'openui',
+    'visual': 'openui-visual',
+    'openui-visual': 'openui-visual',
+    'science': 'openui-science',
+    'openui-science': 'openui-science',
+}
 MAX_BYTES = 4 * 1024 * 1024
 MAX_ERROR_BYTES = 16 * 1024
 UUID = re.compile(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')
@@ -281,6 +288,7 @@ def main(argv=None):
     subparsers = parser.add_subparsers(dest='command')
     skill = subparsers.add_parser("skill", help='读取静态指南；不带topic读取总索引')
     skill.add_argument('topic', nargs='?', default='index', choices=TOPICS)
+    skill.add_argument('subtopic', nargs='?', default=None, help='可选子主题（如 skill ui openui / openui-visual / openui-science）')
     catalog = subparsers.add_parser("catalog", help='只列出本人当前可用的固定操作')
     catalog_cursor = catalog.add_mutually_exclusive_group()
     catalog_cursor.add_argument('--after')
@@ -307,7 +315,15 @@ def main(argv=None):
         if (options.proposal is None) == (options.request_id is None):
             result.error('必须且仅能指定 proposal UUID 或 --request-id <key> 之一')
     if options.command == 'skill':
-        path = GUIDES / ('SKILL.md' if options.topic == 'index' else 'references/' + options.topic + '.md')
+        resolved_topic = options.topic
+        if options.subtopic is not None:
+            if options.topic != 'ui':
+                parser.error('主题 ' + options.topic + ' 不支持子主题 ' + options.subtopic)
+            mapped = UI_SUBTOPICS.get(options.subtopic)
+            if mapped is None:
+                parser.error('无效的 ui 子主题: ' + options.subtopic + '（可选: ' + ', '.join(UI_SUBTOPICS) + '）')
+            resolved_topic = mapped
+        path = GUIDES / ('SKILL.md' if resolved_topic == 'index' else 'references/' + resolved_topic + '.md')
         if path.is_symlink() or not path.resolve().is_relative_to(GUIDES.resolve()):
             parser.error('指南路径不受信')
         try:

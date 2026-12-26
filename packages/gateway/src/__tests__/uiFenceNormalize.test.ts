@@ -70,6 +70,25 @@ describe('normalizeInlineUiFences (server twin)', () => {
       '```ui\n{"type":"next","text":"半截\n```\nAPI Error: 409',
     )
   })
+
+  test('glued openui and openui-lang fences normalize without breaking prose or string literals', () => {
+    assert.equal(
+      normalizeInlineUiFences('结论如下。```openui\nroot = Col([Text("ok")])\n```'),
+      '结论如下。\n```openui\nroot = Col([Text("ok")])\n```',
+    )
+    assert.equal(
+      normalizeInlineUiFences('结论如下。```openui root = Col([Text("ok")])```后续说明'),
+      '结论如下。\n```openui\nroot = Col([Text("ok")])\n```\n后续说明',
+    )
+    assert.equal(
+      normalizeInlineUiFences('演示：```openui-lang\n$x = 1\nroot = Col([Metric("x",$x)])\n```尾部'),
+      '演示：\n```openui-lang\n$x = 1\nroot = Col([Metric("x",$x)])\n```\n尾部',
+    )
+    const embedded = '```openui\nroot = Col([Text("用 ```js``` 示例")])\n```'
+    assert.equal(normalizeInlineUiFences(embedded), embedded)
+    const prose = '用 ```openui 写交互组件'
+    assert.equal(normalizeInlineUiFences(prose), prose)
+  })
 })
 
 describe('normalizeAssistantOutputUiFences', () => {
@@ -81,6 +100,13 @@ describe('normalizeAssistantOutputUiFences', () => {
     assert.equal(out.segments[1]!.text, '2\n```ui\n{"type":"next","text":"x"}\n```')
     assert.equal(out.text, out.segments.map((s) => s.text).join(''))
     assert.equal(out.segments[0]!.ts, 1)
+
+    const openuiOut = normalizeAssistantOutputUiFences({
+      text: '结论。```openui root = Col([Text("ok")])```',
+      segments: [{ index: 0, text: '结论。```openui root = Col([Text("ok")])```', ts: 1 }],
+    })
+    assert.equal(openuiOut.text, '结论。\n```openui\nroot = Col([Text("ok")])\n```')
+    assert.equal(openuiOut.text, openuiOut.segments.map((s) => s.text).join(''))
   })
 
   test('text without segments is normalized directly; plain output is unchanged', () => {

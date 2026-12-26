@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-24T09:37:43.721Z",
+  "generatedAt": "2026-12-26T01:19:43.095Z",
   "thresholds": {
     "maxTotalBytes": 44000,
     "maxTotalGrowthRatio": 0.05,
@@ -9,84 +9,84 @@
   },
   "fixtures": {
     "webchat_first_turn": {
-      "totalBytes": 13318,
-      "tokensEstimate": 3985,
-      "staticPrefixBytes": 10905,
+      "totalBytes": 14237,
+      "tokensEstimate": 4244,
+      "staticPrefixBytes": 11657,
       "slots": {
-        "INTELLIGENT_UI": 1193,
-        "AGENTS": 5693,
+        "INTELLIGENT_UI": 1280,
+        "AGENTS": 6264,
         "MEMORY": 1897,
-        "TOOLS": 2094,
-        "ENV": 254,
+        "TOOLS": 2188,
         "SOUL": 354,
-        "AGENTS_DYNAMIC": 678,
+        "AGENTS_DYNAMIC": 845,
         "SKILLS": 379,
-        "MEMORY_INDEX": 686
+        "MEMORY_INDEX": 686,
+        "ENV": 254
       }
     },
     "webchat_resumed_turn": {
-      "totalBytes": 16336,
-      "tokensEstimate": 4939,
-      "staticPrefixBytes": 13590,
+      "totalBytes": 17255,
+      "tokensEstimate": 5198,
+      "staticPrefixBytes": 14342,
       "slots": {
-        "INTELLIGENT_UI": 1193,
-        "AGENTS": 6982,
+        "INTELLIGENT_UI": 1280,
+        "AGENTS": 7553,
         "MEMORY": 1897,
-        "TOOLS": 3490,
-        "ENV": 254,
+        "TOOLS": 3584,
         "SOUL": 354,
-        "AGENTS_DYNAMIC": 678,
+        "AGENTS_DYNAMIC": 845,
         "SKILLS": 379,
         "MEMORY_INDEX": 686,
-        "REPO": 326
+        "REPO": 326,
+        "ENV": 254
       }
     },
     "wechat_turn": {
-      "totalBytes": 13535,
-      "tokensEstimate": 4062,
+      "totalBytes": 14123,
+      "tokensEstimate": 4220,
       "staticPrefixBytes": null,
       "slots": {
-        "ENV": 254,
         "SOUL": 354,
-        "AGENTS": 7834,
+        "AGENTS": 8328,
         "SKILLS": 379,
         "MEMORY": 2585,
-        "TOOLS": 2094
+        "TOOLS": 2188,
+        "ENV": 254
       }
     },
     "research_turn": {
-      "totalBytes": 17315,
-      "tokensEstimate": 5267,
-      "staticPrefixBytes": 10905,
+      "totalBytes": 18234,
+      "tokensEstimate": 5526,
+      "staticPrefixBytes": 11657,
       "slots": {
-        "INTELLIGENT_UI": 1193,
-        "AGENTS": 5693,
+        "INTELLIGENT_UI": 1280,
+        "AGENTS": 6264,
         "MEMORY": 1897,
-        "TOOLS": 2094,
-        "ENV": 254,
+        "TOOLS": 2188,
         "SOUL": 354,
-        "AGENTS_DYNAMIC": 678,
+        "AGENTS_DYNAMIC": 845,
         "SKILLS": 379,
         "MEMORY_INDEX": 686,
-        "RESEARCH": 3990
+        "RESEARCH": 3990,
+        "ENV": 254
       }
     },
     "project_memory_full": {
-      "totalBytes": 17459,
-      "tokensEstimate": 5118,
-      "staticPrefixBytes": 10905,
+      "totalBytes": 18403,
+      "tokensEstimate": 5383,
+      "staticPrefixBytes": 11657,
       "slots": {
-        "INTELLIGENT_UI": 1193,
-        "AGENTS": 5693,
+        "INTELLIGENT_UI": 1280,
+        "AGENTS": 6264,
         "MEMORY": 1897,
-        "TOOLS": 2094,
-        "ENV": 254,
+        "TOOLS": 2188,
         "SOUL": 354,
         "PROJECT": 1975,
-        "AGENTS_DYNAMIC": 678,
+        "AGENTS_DYNAMIC": 845,
         "SKILLS": 593,
         "MEMORY_INDEX": 686,
-        "PROJECT_MEMORY": 1938
+        "PROJECT_MEMORY": 1963,
+        "ENV": 254
       }
     }
   },

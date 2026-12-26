@@ -142,8 +142,9 @@ migrate it into a parallel platform store.
 
 The current exposed tool list is authoritative. CCB-style tool names in platform
 guides are conventions, not a guarantee that this Codex runtime provides them.
-For file delivery follow \`Platform capabilities\` below. Load UI protocols only
-when needed: \`/run/oc/platform/current/bin/oc-system skill ui\` or \`skill ui-preview\`.
+For file delivery follow \`Platform capabilities\` below. Load UI protocols on
+demand: \`/run/oc/platform/current/bin/oc-system skill ui\`, \`skill openui\` (or
+\`skill_view("intelligent-ui")\` / \`skill_view("openui")\`), or \`skill ui-preview\`.
 
 ---
 `

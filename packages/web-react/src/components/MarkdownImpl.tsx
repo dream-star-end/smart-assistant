@@ -729,7 +729,7 @@ function createCodeComponent({
       const raw = nodeText(children).replace(/\n$/, "");
       if (lang === "mermaid") return <MermaidBlock code={raw} />;
       if (lang === "chart") return <ChartBlock code={raw} />;
-      if (lang === "openui") {
+      if (lang === "openui" || lang === "openui-lang") {
         if (!iuiEnabled || readOnly) return <div className="text-meta text-muted">交互视图 · 请参考正文</div>;
         const start = _node?.position?.start.offset;
         const blockId = answerId && start !== undefined ? JSON.stringify([answerId, answerOffset + start]) : undefined;
@@ -933,8 +933,8 @@ function sharedHighlight(options: Parameters<typeof rehypeHighlight>[0]) {
 
 type SkipRichHighlightMode = false | "non-html" | "all";
 
-const RICH_NON_HTML_LANGS = new Set(["mermaid", "chart", "ui", "openui", "options"]);
-const RICH_ALL_LANGS = new Set(["mermaid", "chart", "ui", "openui", "options", "html", "htmlpreview"]);
+const RICH_NON_HTML_LANGS = new Set(["mermaid", "chart", "ui", "openui", "openui-lang", "options"]);
+const RICH_ALL_LANGS = new Set(["mermaid", "chart", "ui", "openui", "openui-lang", "options", "html", "htmlpreview"]);
 
 type HighlightOptions = {
   detect?: boolean;

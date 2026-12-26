@@ -5,45 +5,24 @@
 import { gunzipSync } from 'node:zlib'
 import type pg from 'pg'
 import {
-  type AntigravityRelayRow,
-  type ArmDataset,
-  type CliOptions,
-  type ContextEvalTelemetry,
-  FLASH_LITE_UPSTREAM_MODEL,
-  type PromptDecisionSummary,
-  type ProtocolTurnRow,
-  REWRITE_RESEND_TAG,
-  type ResolvedArmFilter,
-  type ScorecardReport,
-  type TurnFactRow,
+  type AntigravityRelayRow, type ArmDataset, type CliOptions, type ContextEvalTelemetry,
+  FLASH_LITE_UPSTREAM_MODEL, type PromptDecisionSummary, type ProtocolTurnRow,
+  REWRITE_RESEND_TAG, type ResolvedArmFilter, type ScorecardReport, type TurnFactRow,
   evaluateScorecardVerdict,
 } from './contextScorecardStats.js'
 
-export type QueryFn = <T extends pg.QueryResultRow>(
-  sql: string,
-  params?: unknown[],
-) => Promise<T[]>
+export type QueryFn = <T extends pg.QueryResultRow>(sql: string, params?: unknown[]) => Promise<T[]>
 
 const MAX_OPTIONS_QUESTIONS_PER_BLOCK = 6
 const MIN_ACTIVE_COMMIT_OBS = 3
+const MAX_OPENUI_BLOCK_BYTES = 16 * 1024
 
-export const PROMPT_DECISION_REUSE = new Set([
-  'elide_resumed',
-  'reuse',
-  'reused',
-  'prompt_freeze_reuse',
-])
+export const PROMPT_DECISION_REUSE = new Set(['elide_resumed', 'reuse', 'reused', 'prompt_freeze_reuse'])
 export const PROMPT_DECISION_NON_REUSE = new Set([
-  'full_inject',
-  'fresh_inputs',
-  'prompt_freeze_fresh_inputs',
-  'expired',
-  'prompt_freeze_expired',
+  'full_inject', 'fresh_inputs', 'prompt_freeze_fresh_inputs', 'expired', 'prompt_freeze_expired',
 ])
 export const PROMPT_DECISION_FIRST_TURN = new Set([
-  'fresh_first',
-  'prompt_freeze_fresh_first',
-  'fresh_conversation',
+  'fresh_first', 'prompt_freeze_fresh_first', 'fresh_conversation',
 ])
 
 export type PromptDecisionBucket = 'reuse' | 'non_reuse' | 'first_turn_excluded' | 'other'
@@ -211,14 +190,51 @@ export function isInputPredictionBlock(body: string): boolean {
   return /"type"\s*:\s*"next"/.test(trimmed)
 }
 
+export type ProtocolFenceLang = 'ui' | 'openui' | 'options'
+
+export function isValidOpenUiBlock(body: string): boolean {
+  const trimmed = body.trim()
+  if (!trimmed || Buffer.byteLength(body, 'utf8') > MAX_OPENUI_BLOCK_BYTES) return false
+  let stripped = ''
+  const closers: string[] = []
+  let inStr = false
+  let esc = false
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!
+    if (inStr) {
+      stripped += ch
+      if (esc) esc = false
+      else if (ch === '\\') esc = true
+      else if (ch === '"') inStr = false
+      continue
+    }
+    if (ch === '/' && body[i + 1] === '/') {
+      while (i < body.length && body[i] !== '\n' && body[i] !== '\r') i++
+      if (i < body.length) stripped += body[i]!
+      continue
+    }
+    stripped += ch
+    if (ch === '"') inStr = true
+    else if (ch === '(' || ch === '[') {
+      if (closers.push(ch === '(' ? ')' : ']') > 16) return false
+    } else if (ch === ')' || ch === ']') {
+      if (closers.pop() !== ch) return false
+    }
+  }
+  if (inStr || closers.length !== 0) return false
+  return /(?:^|[\r\n;])\s*root\s*=\s*Col\s*\(\s*\[(?!\s*\])/.test(stripped)
+}
+
 export function extractFencedBlocks(
   text: string,
-): Array<{ lang: 'ui' | 'options'; body: string }> {
-  const out: Array<{ lang: 'ui' | 'options'; body: string }> = []
-  const re = /```(ui|options)[^\r\n]*\r?\n([\s\S]*?)```/gi
+): Array<{ lang: ProtocolFenceLang; body: string }> {
+  const out: Array<{ lang: ProtocolFenceLang; body: string }> = []
+  const re = /(`{3,}|~{3,})[ \t]*(openui(?:-lang)?|ui|options)(?![a-z0-9_-])[^\r\n]*\r?\n([\s\S]*?)\1/gi
   let m: RegExpExecArray | null
   while ((m = re.exec(text)) !== null) {
-    out.push({ lang: m[1]!.toLowerCase() as 'ui' | 'options', body: m[2] ?? '' })
+    const raw = m[2]!.toLowerCase()
+    const lang: ProtocolFenceLang = raw.startsWith('openui') ? 'openui' : (raw as 'ui' | 'options')
+    out.push({ lang, body: m[3] ?? '' })
   }
   return out
 }
@@ -227,17 +243,26 @@ export function analyzeAssistantProtocolBlocks(
   uiBlocks: string[],
   optionsBlocks: string[],
   hasNextPattern = false,
+  openUiBlocks: string[] = [],
 ): {
   hasRichUi: boolean
+  hasOpenUi: boolean
   hasInputPrediction: boolean
   optionsBlockCount: number
   optionsValidCount: number
 } {
   let hasRichUi = false
+  let hasOpenUi = false
   let hasInputPrediction = hasNextPattern
   for (const body of uiBlocks) {
     if (isInputPredictionBlock(body)) hasInputPrediction = true
     else if (body.trim().length > 0) hasRichUi = true
+  }
+  for (const body of openUiBlocks) {
+    if (isValidOpenUiBlock(body)) {
+      hasOpenUi = true
+      hasRichUi = true
+    }
   }
   let optionsValidCount = 0
   for (const body of optionsBlocks) {
@@ -245,6 +270,7 @@ export function analyzeAssistantProtocolBlocks(
   }
   return {
     hasRichUi,
+    hasOpenUi,
     hasInputPrediction,
     optionsBlockCount: optionsBlocks.length,
     optionsValidCount,
@@ -253,6 +279,7 @@ export function analyzeAssistantProtocolBlocks(
 
 export function analyzeAssistantProtocolText(text: string): {
   hasRichUi: boolean
+  hasOpenUi: boolean
   hasInputPrediction: boolean
   optionsBlockCount: number
   optionsValidCount: number
@@ -262,6 +289,7 @@ export function analyzeAssistantProtocolText(text: string): {
     blocks.filter((b) => b.lang === 'ui').map((b) => b.body),
     blocks.filter((b) => b.lang === 'options').map((b) => b.body),
     /"type"\s*:\s*"next"/.test(text),
+    blocks.filter((b) => b.lang === 'openui').map((b) => b.body),
   )
 }
 
@@ -472,20 +500,12 @@ export async function resolveAutoCommits(
 
   return {
     before: {
-      kind: 'commit',
-      label: beforeRow.commit.slice(0, 12),
-      commitPrefix: beforeRow.commit.slice(0, 12),
-      fullCommit: beforeRow.commit,
-      windowStart: beforeRow.first_at,
-      windowEnd: beforeRow.last_at,
+      kind: 'commit', label: beforeRow.commit.slice(0, 12), commitPrefix: beforeRow.commit.slice(0, 12),
+      fullCommit: beforeRow.commit, windowStart: beforeRow.first_at, windowEnd: beforeRow.last_at,
     },
     after: {
-      kind: 'commit',
-      label: afterRow.commit.slice(0, 12),
-      commitPrefix: afterRow.commit.slice(0, 12),
-      fullCommit: afterRow.commit,
-      windowStart: afterRow.first_at,
-      windowEnd: afterRow.last_at,
+      kind: 'commit', label: afterRow.commit.slice(0, 12), commitPrefix: afterRow.commit.slice(0, 12),
+      fullCommit: afterRow.commit, windowStart: afterRow.first_at, windowEnd: afterRow.last_at,
     },
   }
 }
@@ -771,6 +791,7 @@ function foldProtocolRecords(records: ProtocolRecord[]): ProtocolTurnRow[] {
       if (typeof text !== 'string') continue
       const flags = analyzeAssistantProtocolText(text)
       turn.hasRichUi ||= flags.hasRichUi
+      turn.hasOpenUi = Boolean(turn.hasOpenUi || flags.hasOpenUi)
       turn.hasInputPrediction ||= flags.hasInputPrediction
       turn.optionsBlockCount += flags.optionsBlockCount
       turn.optionsValidCount += flags.optionsValidCount
@@ -791,24 +812,11 @@ export async function collectArmDataset(
   const { cte, params } = buildCohortCte(filter)
 
   const turnRows = await q<{
-    dispatch_id: string
-    session_id: string
-    session_key: string
-    mode: string | null
-    model: string | null
-    turn_index: string | null
-    outcome: string | null
-    tape_status: string | null
-    input_tokens: string
-    output_tokens: string
-    cache_read_tokens: string
-    cache_write_tokens: string
-    cost_credits: string
-    usage_count: string
-    usage_errors: string
-    is_rewrite_resend: boolean
-    explicit_up: string
-    explicit_down: string
+    dispatch_id: string; session_id: string; session_key: string; mode: string | null
+    model: string | null; turn_index: string | null; outcome: string | null; tape_status: string | null
+    input_tokens: string; output_tokens: string; cache_read_tokens: string; cache_write_tokens: string
+    cost_credits: string; usage_count: string; usage_errors: string; is_rewrite_resend: boolean
+    explicit_up: string; explicit_down: string
   }>(
     `WITH ${cte},
      cohort_bounds AS MATERIALIZED (
@@ -893,38 +901,22 @@ export async function collectArmDataset(
   )
 
   const turns: TurnFactRow[] = turnRows.map((r) => ({
-    dispatchId: r.dispatch_id,
-    sessionId: r.session_id,
-    sessionKey: r.session_key,
-    mode: r.mode ?? 'chat',
-    model: r.model ?? '(unknown)',
+    dispatchId: r.dispatch_id, sessionId: r.session_id, sessionKey: r.session_key,
+    mode: r.mode ?? 'chat', model: r.model ?? '(unknown)',
     turnIndex: r.turn_index === null ? null : num(r.turn_index),
-    outcome: r.outcome ?? 'unknown',
-    tapeStatus: r.tape_status,
-    inputTokens: num(r.input_tokens),
-    outputTokens: num(r.output_tokens),
-    cacheReadTokens: num(r.cache_read_tokens),
-    cacheWriteTokens: num(r.cache_write_tokens),
-    costCredits: num(r.cost_credits),
-    hasUsageRecord: num(r.usage_count) > 0,
-    hasUsageError: num(r.usage_errors) > 0,
-    isRewriteResend: Boolean(r.is_rewrite_resend),
-    explicitUp: num(r.explicit_up),
-    explicitDown: num(r.explicit_down),
+    outcome: r.outcome ?? 'unknown', tapeStatus: r.tape_status,
+    inputTokens: num(r.input_tokens), outputTokens: num(r.output_tokens),
+    cacheReadTokens: num(r.cache_read_tokens), cacheWriteTokens: num(r.cache_write_tokens),
+    costCredits: num(r.cost_credits), hasUsageRecord: num(r.usage_count) > 0,
+    hasUsageError: num(r.usage_errors) > 0, isRewriteResend: Boolean(r.is_rewrite_resend),
+    explicitUp: num(r.explicit_up), explicitDown: num(r.explicit_down),
     isWebchat: r.session_key.includes(':webchat:') || r.tape_status !== null,
   }))
 
   const relayRaw = await q<{
-    dispatch_id: string
-    session_id: string
-    route_model_id: string
-    turn_index: string | null
-    main_calls: string
-    main_prompt_tokens: string
-    main_cached_tokens: string
-    flash_lite_calls: string
-    flash_lite_prompt_tokens: string
-    flash_lite_cached_tokens: string
+    dispatch_id: string; session_id: string; route_model_id: string; turn_index: string | null
+    main_calls: string; main_prompt_tokens: string; main_cached_tokens: string
+    flash_lite_calls: string; flash_lite_prompt_tokens: string; flash_lite_cached_tokens: string
   }>(
     `WITH ${cte}
      SELECT
@@ -955,16 +947,10 @@ export async function collectArmDataset(
   )
 
   const relayRows: AntigravityRelayRow[] = relayRaw.map((r) => ({
-    dispatchId: r.dispatch_id,
-    sessionId: r.session_id,
-    routeModelId: r.route_model_id,
+    dispatchId: r.dispatch_id, sessionId: r.session_id, routeModelId: r.route_model_id,
     turnIndex: r.turn_index === null ? null : num(r.turn_index),
-    mainCalls: num(r.main_calls),
-    mainPromptTokens: num(r.main_prompt_tokens),
-    mainCachedTokens: num(r.main_cached_tokens),
-    flashLiteCalls: num(r.flash_lite_calls),
-    flashLitePromptTokens: num(r.flash_lite_prompt_tokens),
-    flashLiteCachedTokens: num(r.flash_lite_cached_tokens),
+    mainCalls: num(r.main_calls), mainPromptTokens: num(r.main_prompt_tokens), mainCachedTokens: num(r.main_cached_tokens),
+    flashLiteCalls: num(r.flash_lite_calls), flashLitePromptTokens: num(r.flash_lite_prompt_tokens), flashLiteCachedTokens: num(r.flash_lite_cached_tokens),
   }))
 
   const protocolRaw = await q<ProtocolRecord>(

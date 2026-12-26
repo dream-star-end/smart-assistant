@@ -175,8 +175,10 @@ describe("schema · new components", () => {
     const v = validateSpec(JSON.parse(line!) as Record<string, unknown>, false);
     expect(v.ok && v.notes).toEqual([]);
     if (!v.ok || v.spec.type !== "tabs") throw new Error("tabs");
-    const calc = v.spec.tabs[0]!.block;
-    expect(calc?.type === "calculator" && calc.chart && calc.breakdown.length).toBe(2);
+    const first = v.spec.tabs[0]!.block;
+    const second = v.spec.tabs[1]!.block;
+    expect(first?.type === "stats" && first.items.length).toBe(2);
+    expect(second?.type === "table" && second.rows.length).toBe(2);
   });
 
   it("subtitle is accepted on titled components", () => {

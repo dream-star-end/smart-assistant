@@ -76,7 +76,7 @@ export const PLATFORM_CAPABILITIES_FALLBACK = `# Platform capabilities
 - 要求“随便发个文件”时先写小 \`txt/md\` 到 generated 并在最终回复给路径,路径出现前勿声称已发送。
 <!-- oc-channel:wechat:end -->
 
-界面展示与网站预览：按需加载 \`/run/oc/platform/current/bin/oc-system skill ui-preview\`。
+界面展示与网站预览：交互式组件/联动面板按需查 \`skill_view("intelligent-ui")\` / \`skill_view("openui")\` 或 \`/run/oc/platform/current/bin/oc-system skill ui\`（子主题 \`openui\`）；内联网页与容器预览查 \`/run/oc/platform/current/bin/oc-system skill ui-preview\`。
 公网建站与全栈发布：用户要建可分享公网网站、Web 应用或全栈小工具时,直接用 \`oc-site\` 发布到 \`*.congjianai.com\`(读 \`skill_view("site-publishing")\`),不要绕道临时隧道充当永久链接或要求用户登录 GitHub Pages 暴露个人账号。
 
 需要用户在 Web 对话中对少数选项做决定时,按当前引擎选择提问通道:

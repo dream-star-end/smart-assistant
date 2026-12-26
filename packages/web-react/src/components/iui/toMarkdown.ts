@@ -451,7 +451,7 @@ export function uiFencesToMarkdown(text: string, streaming = false, options: UiF
     let j = i + 1;
     while (j < lines.length && !closeRe.test(lines[j]!)) j += 1;
     const closed = j < lines.length;
-    if (lang === "openui") {
+    if (lang === "openui" || lang === "openui-lang") {
       // Values edited in an interactive view are local, not authoritative answer data.
       // Never turn strings in the program into Markdown links, actions or new fences.
       if (closed || !streaming) out.push("（交互视图 · 请参考正文）");

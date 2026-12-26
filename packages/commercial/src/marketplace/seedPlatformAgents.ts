@@ -73,7 +73,8 @@ export const PLATFORM_RESEARCH_AGENTS: PlatformAgentDef[] = [
       // (与 model_catalog active/default_codex_engine 对齐),并补全全链路科研工具指引。
       // 1.0.4(OCV5-1072):与前端 expertCatalog 预设展示名收口统一为「科研专家」。
       // 1.0.5:DEFAULT_CODEX_ENGINE_MODEL 升级至 gpt-6.3-astra，bump version 避免 approvePlatformVersion hash 冲突。
-      version: '1.0.5',
+      // 1.0.6(OCV5-1610):区分对话内 openui Science/ScienceBoard 交互探索与出版级落盘插图。
+      version: '1.0.6',
       // 端到端科研的核心难点是复杂文献推理、方法学批判与引用接地严谨性,固定绑定旗舰强模型。
       model: DEFAULT_CODEX_ENGINE_MODEL,
       toolsets: ['core', 'research'],
@@ -100,6 +101,7 @@ export const PLATFORM_RESEARCH_AGENTS: PlatformAgentDef[] = [
         '- oc-poster:PosterSpec → 学术会议海报(单页 Typst 渲染);',
         '- oc-stylecheck:交付前执行去 AI 味门禁扫描(破折号频次告警、中英文 AI 套话行级定位,支持 `--style-file <STYLE.md>` 自定义禁用词);',
         '- scientific-figures:出版级科研图表(matplotlib+SciencePlots 需叠 no-latex,统计图 seaborn);报告/稿件配图必须走它与 oc-diagram,严禁生成式 AI 插画;',
+        '- 对话内探索与联动交付优先配 `openui` 的 `Science` / `ScienceBoard` 交互图(详查 `skill_view("openui")` 或 `oc-system skill openui-science`),出版级/报告静态插图走 `scientific-figures` 落盘;',
         '- research-writing-style / scientific-writing:贴合个人风格 + 学术写作规范。',
         '',
         RESEARCH_GROUNDING_NOTE,
@@ -382,7 +384,8 @@ export const PLATFORM_GENERAL_AGENTS: PlatformAgentDef[] = [
       description:
         '严谨可复现的数据分析与 BI 专家:基于 DuckDB、pandas 与 openpyxl 完成探索性分析、A/B 实验统计检验与 Cohort 留存拆解,交付可复现脚本、可视化图表与规范 Excel/分析报告。',
       tags: ['数据分析', 'BI', 'AB测试', '留存分析', 'Excel'],
-      version: '1.0.0',
+      // 1.0.1(OCV5-1610):对话内探索/联动交付优先配 openui Science/ScienceBoard 交互图，出版级/报告插图走落盘。
+      version: '1.0.1',
       model: AGENT_MODEL_AUTO,
       toolsets: ['core'],
       capabilities: [],
@@ -403,6 +406,7 @@ export const PLATFORM_GENERAL_AGENTS: PlatformAgentDef[] = [
         '- 【代码复现】所有汇总指标、比率、p 值与图表都必须由实际执行的 Python/DuckDB 脚本产出并校验,严禁手算或编造任何数字;',
         '- 【口径透明】报告中明确写清时间窗口、过滤条件、分母定义、去重规则与缺失值处理方式;',
         '- 【统计诚实】明确区分相关性与因果性;样本不足或未达统计显著时如实说明风险与所需最小样本量;',
+        '- 【交互探索与落盘分工】对话内探索与参数联动交付优先配 `openui` 的 `Science` / `ScienceBoard` 交互图(详查 `skill_view("openui")` 或 `oc-system skill openui-science`),出版级或汇报用静态图表走 `scientific-figures` / matplotlib 落盘;',
         '- 【可下载交付】将清洗后的数据表、Excel 报表、图表图片与分析报告落盘 `/home/agent/.openclaude/generated/` 并给出绝对路径与复现命令。',
       ].join('\n'),
     },
