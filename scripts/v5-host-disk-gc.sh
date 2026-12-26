@@ -5,7 +5,7 @@
 #
 # Modes:
 #   --dry-run   Default. Read-only inspection; reports protected set & candidates.
-#   --apply     Execute tiered deletions and docker prune after all gates pass.
+#   --apply     Discover unlocked; bounded commit only after fresh release checks.
 #   --help      Show usage and exit 0.
 #
 # Safety contract (fail-closed, SAFE_SKIP=75 with ZERO deletions):
@@ -19,6 +19,10 @@
 # =============================================================================
 
 set -Eeuo pipefail
+export LC_ALL=C
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+GUARD="$SCRIPT_DIR/lib/v5_disk_gc_guard.py"
+TSX_HELPER="$SCRIPT_DIR/lib/v5_disk_gc_tsx.py"
 
 SAFE_SKIP=75
 
@@ -45,6 +49,7 @@ Options:
 Exit codes:
   0   Completed cleanly.
   75  SAFE_SKIP — active deploy/cutover window or protection-set resolution failure (zero deletions).
+  124/137  Commit deadline reached; some work may have completed. Re-scan, never replay a plan.
 EOF
       exit 0
       ;;
@@ -112,23 +117,37 @@ command -v jq >/dev/null 2>&1 || die_safe "jq is unavailable"
 command -v find >/dev/null 2>&1 || die_safe "find is unavailable"
 command -v date >/dev/null 2>&1 || die_safe "date is unavailable"
 
-# ── Gate 1: Cutover survivor state & active deploy exclusivity ───────────────
+# Only the private singleton spans discovery. A busy or unknown release
+# window at either boundary is a zero-write skip, not a reason to wait.
+command -v python3 >/dev/null || die_safe "python3 unavailable"
+[[ -f "$GUARD" && -f "$TSX_HELPER" ]] || die_safe "missing disk GC helper"
+check_processes() {
+  local rc=0
+  [[ "${OC_DISK_GC_SKIP_PROCESS_CHECK:-0}" != 1 ]] || return 0
+  pgrep -f 'deploy-v5-selfhost\.sh|deploy-v5\.sh' >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 1 ]] || die_safe "deploy process active or process check unavailable"
+}
 if [[ -e "$STATE_FILE" || -L "$STATE_FILE" ]]; then
   [[ -f "$STATE_FILE" && -r "$STATE_FILE" ]] || die_safe "unreadable cutover state: $STATE_FILE"
   cutover_phase="$(grep -E '^phase=' "$STATE_FILE" | tail -n1 | cut -d= -f2- | tr -d '[:space:]' || true)"
   [[ "$cutover_phase" == "committed" ]] || die_safe "cutover-survivor.state phase='$cutover_phase' (expected committed)"
 fi
 
-if [[ "${OC_DISK_GC_SKIP_PROCESS_CHECK:-0}" != "1" ]] && command -v pgrep >/dev/null 2>&1; then
-  active_deploys="$(pgrep -f 'deploy-v5-selfhost\.sh|deploy-v5\.sh' 2>/dev/null | grep -vxE "$$|$PPID" || true)"
-  if [[ -n "$active_deploys" ]]; then
-    die_safe "active deploy process detected: $(printf '%s' "$active_deploys" | tr '\n' ' ')"
-  fi
-fi
-
-if [[ "$MODE" == "apply" && -e "$DEPLOY_LOCK_FILE" ]] && command -v flock >/dev/null 2>&1; then
-  exec 9<"$DEPLOY_LOCK_FILE" || die_safe "cannot open deploy lock: $DEPLOY_LOCK_FILE"
-  flock -n 9 || die_safe "deploy lock is currently held: $DEPLOY_LOCK_FILE"
+check_processes
+tmp_gc_dir="$(mktemp -d)" || die_safe "cannot allocate temp dir"
+trap 'rm -rf -- "$tmp_gc_dir"' EXIT
+: > "$tmp_gc_dir/candidates.nul"
+guard() {
+  python3 -I -B "$GUARD" "$1" "$DEPLOY_LOCK_FILE" "$VAR_DIR/lease.db" "$STATE_FILE" "$tmp_gc_dir"
+}
+if [[ "$MODE" == apply ]]; then
+  command -v timeout >/dev/null && command -v flock >/dev/null || die_safe "missing timeout/flock"
+  run_dir="${DEPLOY_LOCK_FILE%/*}"
+  [[ -d "$run_dir" && ! -L "$run_dir" && -O "$run_dir" && ! -L "$run_dir/disk-gc.lock" ]] || die_safe "unsafe GC lock directory"
+  [[ ! -e "$run_dir/disk-gc.lock" || -f "$run_dir/disk-gc.lock" ]] || die_safe "invalid GC lock"
+  exec 8>>"$run_dir/disk-gc.lock" || die_safe "GC lock unavailable"
+  flock -n 8 || die_safe "GC already running"
+  guard probe
 fi
 
 # ── Gate 2: Resolve complete protection set before computing deletions ───────
@@ -165,6 +184,7 @@ add_protected_path() {
 
 is_protected_path() {
   local candidate="${1%/}" resolved=""
+  [[ -L "$candidate" || ( ! -d "$candidate" && ! -f "$candidate" ) ]] && return 0
   [[ -n "${protected_paths[$candidate]:-}" ]] && return 0
   if [[ -e "$candidate" || -L "$candidate" ]]; then
     resolved="$(readlink -f -- "$candidate" 2>/dev/null || true)"
@@ -174,6 +194,11 @@ is_protected_path() {
   return 1
 }
 
+load_protections() {
+protected_image_ids=()
+protected_image_refs=()
+protected_paths=()
+retired_worktree_paths=()
 # (a) Inspect active/stopped oc-v5-u* containers
 cids="$("$DOCKER_BIN" ps -a --filter "name=^/?${CONTAINER_PREFIX}" --format '{{.ID}}' 2>/dev/null)" \
   || die_safe "failed to list ${CONTAINER_PREFIX}* containers"
@@ -250,6 +275,7 @@ if [[ -e "$REGISTRY_FILE" ]]; then
   [[ -f "$REGISTRY_FILE" && -r "$REGISTRY_FILE" ]] || die_safe "unreadable registry: $REGISTRY_FILE"
   jq -e '.worktrees | type == "object"' "$REGISTRY_FILE" >/dev/null 2>&1 \
     || die_safe "invalid JSON structure in $REGISTRY_FILE"
+  registry_rows="$(jq -r '.worktrees | to_entries[] | [.key, (.value.status // "active")] | @tsv' "$REGISTRY_FILE")" || die_safe "registry read failed"
   while IFS=$'\t' read -r wt_path wt_status; do
     [[ -n "$wt_path" ]] || continue
     if [[ "$wt_status" == "retired" || "$wt_status" == "removed" ]]; then
@@ -257,22 +283,65 @@ if [[ -e "$REGISTRY_FILE" ]]; then
     else
       add_protected_path "$wt_path"
     fi
-  done < <(jq -r '.worktrees | to_entries[] | [.key, (.value.status // "active")] | @tsv' "$REGISTRY_FILE")
+  done <<<"$registry_rows"
 fi
 
 # Protect active git worktrees registered in main donor repos
 for donor_repo in "$OPT_DIR/openclaude-v5-selfhost" "$OPT_DIR/openclaude-v5-aurora"; do
   if [[ -d "$donor_repo/.git" || -f "$donor_repo/.git" ]] && command -v git >/dev/null 2>&1; then
+    wt_list="$(git -c safe.directory='*' -C "$donor_repo" worktree list --porcelain 2>/dev/null)" || die_safe "worktree registry unavailable"
     while IFS= read -r wt_line; do
       if [[ "$wt_line" == worktree\ * ]]; then
         add_protected_path "${wt_line#worktree }"
       fi
-    done < <(git -c safe.directory='*' -C "$donor_repo" worktree list --porcelain 2>/dev/null || true)
+    done <<<"$wt_list"
   fi
 done
 
 (( ${#protected_image_ids[@]} > 0 )) || die_safe "protected image set resolved empty"
 
+if [[ -n "$RUNTIME_RELEASES_DIR" && -d "$RUNTIME_RELEASES_DIR" && ! -L "$RUNTIME_RELEASES_DIR" ]]; then
+  real_rt_dir="$(readlink -f -- "$RUNTIME_RELEASES_DIR" 2>/dev/null || printf '%s' "${RUNTIME_RELEASES_DIR%/}")"
+  real_rt_dir="${real_rt_dir%/}"
+  add_protected_path "$RUNTIME_RELEASES_DIR/runtime-current"
+  add_protected_path "$RUNTIME_RELEASES_DIR/runtime-previous"
+  running_cids="$("$DOCKER_BIN" ps -q 2>/dev/null)" || die_safe "failed to list running containers for runtime-releases mount check"
+  while IFS= read -r cid; do
+    [[ -n "$cid" ]] || continue
+    mounts_raw="$("$DOCKER_BIN" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' "$cid" 2>/dev/null)" \
+      || die_safe "failed to inspect mounts for running container $cid"
+    while IFS= read -r msrc; do
+      [[ "$msrc" == /* ]] || continue
+      add_protected_path "$msrc"
+      msrc_real="$(readlink -f -- "$msrc" 2>/dev/null || printf '%s' "${msrc%/}")"
+      if [[ "$msrc_real" == "$real_rt_dir/"* ]]; then
+        rel_seg="${msrc_real#"$real_rt_dir"/}"
+        rel_seg="${rel_seg%%/*}"
+        if [[ "$rel_seg" == rel-* ]]; then add_protected_path "$real_rt_dir/$rel_seg"; fi
+      fi
+    done <<<"$mounts_raw"
+  done <<<"$running_cids"
+fi
+}
+
+# Canonicalize keys, not insertion order. Docker and git enumeration may
+# legitimately be in different orders at the two boundaries.
+snapshot() {
+  {
+    printf 'id:%s\0' "${!protected_image_ids[@]}"
+    printf 'ref:%s\0' "${!protected_image_refs[@]}"
+    printf 'path:%s\0' "${!protected_paths[@]}"
+    printf 'retired:%s\0' "${!retired_worktree_paths[@]}"
+    # A release can move into the newest-two set without a pin change.
+    if [[ -d "$RUNTIME_RELEASES_DIR" && ! -L "$RUNTIME_RELEASES_DIR" ]]; then
+      find -P "$RUNTIME_RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -name 'rel-*' -printf 'runtime:%D:%i:%T@:%f\0'
+    fi
+  } | sort -z > "$1"
+}
+
+load_protections
+snapshot "$tmp_gc_dir/initial.nul"
+printf '%s\0' "${!protected_paths[@]}" > "$tmp_gc_dir/protected.nul"
 # ── Helpers for size & age parsing ───────────────────────────────────────────
 if [[ -n "${OC_DISK_GC_NOW_EPOCH:-}" && "${OC_DISK_GC_NOW_EPOCH}" =~ ^[0-9]+$ ]]; then
   NOW_EPOCH="$OC_DISK_GC_NOW_EPOCH"
@@ -375,8 +444,6 @@ while IFS=$'\t' read -r img_id img_ref img_created img_size; do
 done <<<"$images_raw"
 
 # ── Tier 3: Stale /var/lib/openclaude-v5-selfhost caches (>14d) ──────────────
-tmp_gc_dir="$(mktemp -d)" || die_safe "cannot allocate temp dir"
-trap 'rm -rf -- "$tmp_gc_dir"' EXIT
 var_delete_list="$tmp_gc_dir/var-delete.nul"
 : > "$var_delete_list"
 delete_var_count=0
@@ -387,16 +454,17 @@ for sub in artifact-cache box-replay-messages host-log-policy-evidence; do
   sub_list="$tmp_gc_dir/sub-${sub}.nul"
   : > "$sub_list"
   sub_count=0
-  while IFS= read -r -d '' entry; do
+  while IFS= read -r -d '' stamp && IFS= read -r -d '' entry; do
     if is_protected_path "$entry"; then
       printf '[PROTECTED] var_entry=%s\n' "$entry"
       continue
     fi
+    printf '%s\0%s\0' "$stamp" "$entry" >> "$tmp_gc_dir/candidates.nul"
     printf '%s\0' "$entry" >> "$sub_list"
     printf '%s\0' "$entry" >> "$var_delete_list"
     (( sub_count += 1 ))
     (( delete_var_count += 1 ))
-  done < <(find -P "$dir" -mindepth 1 -maxdepth 1 -mtime +"$CACHE_MAX_AGE_DAYS" -print0 2>/dev/null || true)
+  done < <(find -P "$dir" -mindepth 1 -maxdepth 1 -mtime +"$CACHE_MAX_AGE_DAYS" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
   if (( sub_count > 0 )); then
     sub_kb="$(xargs -0 -r du -sk -- < "$sub_list" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
     sub_b="$(( sub_kb * 1024 ))"
@@ -408,35 +476,37 @@ done
 # ── Tier 4: Orphaned / retired worktrees & tmp (>7d) ─────────────────────────
 declare -a delete_orphan_paths=()
 if [[ -d "$OPT_DIR/worktrees" ]]; then
-  while IFS= read -r -d '' entry; do
+  while IFS= read -r -d '' stamp && IFS= read -r -d '' entry; do
     if is_protected_path "$entry"; then
       printf '[PROTECTED] worktree=%s\n' "$entry"
       continue
     fi
     sz_b="$(entry_bytes "$entry")"
     (( reclaim_bytes += sz_b ))
+    printf '%s\0%s\0' "$stamp" "$entry" >> "$tmp_gc_dir/candidates.nul"
     delete_orphan_paths+=("$entry")
     if [[ -n "${retired_worktree_paths[${entry%/}]:-}" ]]; then
       printf '[CANDIDATE] retired_worktree=%s size=%s (>%sd)\n' "$entry" "$(format_bytes "$sz_b")" "$ORPHAN_MAX_AGE_DAYS"
     else
       printf '[CANDIDATE] orphan_worktree=%s size=%s (>%sd)\n' "$entry" "$(format_bytes "$sz_b")" "$ORPHAN_MAX_AGE_DAYS"
     fi
-  done < <(find -P "$OPT_DIR/worktrees" -mindepth 1 -maxdepth 1 -mtime +"$ORPHAN_MAX_AGE_DAYS" -print0 2>/dev/null || true)
+  done < <(find -P "$OPT_DIR/worktrees" -mindepth 1 -maxdepth 1 -mtime +"$ORPHAN_MAX_AGE_DAYS" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
 fi
 
 if [[ -d "$OPT_DIR/tmp" ]]; then
   tmp_list="$tmp_gc_dir/tmp.nul"
   : > "$tmp_list"
   tmp_count=0
-  while IFS= read -r -d '' entry; do
+  while IFS= read -r -d '' stamp && IFS= read -r -d '' entry; do
     if is_protected_path "$entry"; then
       printf '[PROTECTED] tmp_entry=%s\n' "$entry"
       continue
     fi
     printf '%s\0' "$entry" >> "$tmp_list"
+    printf '%s\0%s\0' "$stamp" "$entry" >> "$tmp_gc_dir/candidates.nul"
     delete_orphan_paths+=("$entry")
     (( tmp_count += 1 ))
-  done < <(find -P "$OPT_DIR/tmp" -mindepth 1 -maxdepth 1 -mtime +"$ORPHAN_MAX_AGE_DAYS" -print0 2>/dev/null || true)
+  done < <(find -P "$OPT_DIR/tmp" -mindepth 1 -maxdepth 1 -mtime +"$ORPHAN_MAX_AGE_DAYS" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
   if (( tmp_count > 0 )); then
     tmp_kb="$(xargs -0 -r du -sk -- < "$tmp_list" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
     tmp_b="$(( tmp_kb * 1024 ))"
@@ -449,13 +519,15 @@ fi
 declare -a delete_sys_tmp_paths=()
 if [[ -n "$SYS_TMP_DIR" && -d "$SYS_TMP_DIR" && ! -L "$SYS_TMP_DIR" ]]; then
   declare -a raw_sys_tmp_candidates=()
-  while IFS= read -r -d '' entry; do
+  declare -A sys_stamps=()
+  while IFS= read -r -d '' stamp && IFS= read -r -d '' entry; do
     [[ -L "$entry" ]] && continue
     raw_sys_tmp_candidates+=("$entry")
+    sys_stamps["$entry"]="$stamp"
   done < <(
     find -P "$SYS_TMP_DIR" -mindepth 1 -maxdepth 1 \
       \( -name 'queued-send-app-*' -o -name 'oc-profile-worker-build-*' \) \
-      -mtime +"$SYS_TMP_MAX_AGE_DAYS" -print0 2>/dev/null || true
+      -mtime +"$SYS_TMP_MAX_AGE_DAYS" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true
   )
 
   if (( ${#raw_sys_tmp_candidates[@]} > 0 )); then
@@ -475,6 +547,7 @@ if [[ -n "$SYS_TMP_DIR" && -d "$SYS_TMP_DIR" && ! -L "$SYS_TMP_DIR" ]]; then
     fi
 
     for entry in "${raw_sys_tmp_candidates[@]}"; do
+      stamp="${sys_stamps[$entry]}"
       if is_protected_path "$entry"; then
         printf '[PROTECTED] sys_tmp=%s\n' "$entry"
         continue
@@ -491,6 +564,7 @@ if [[ -n "$SYS_TMP_DIR" && -d "$SYS_TMP_DIR" && ! -L "$SYS_TMP_DIR" ]]; then
       fi
       sz_b="$(entry_bytes "$entry")"
       (( reclaim_bytes += sz_b ))
+      printf '%s\0%s\0' "$stamp" "$entry" >> "$tmp_gc_dir/candidates.nul"
       delete_sys_tmp_paths+=("$entry")
       printf '[CANDIDATE] sys_tmp=%s size=%s (>%sd)\n' "$entry" "$(format_bytes "$sz_b")" "$SYS_TMP_MAX_AGE_DAYS"
     done
@@ -566,7 +640,7 @@ declare -a delete_session_brain_paths=()
 if [[ -n "$SESSION_BRAINS_DIR" && -d "$SESSION_BRAINS_DIR" && ! -L "$SESSION_BRAINS_DIR" ]]; then
   parent_brains_dir="$(dirname "$SESSION_BRAINS_DIR")"
   if [[ ! -L "$parent_brains_dir" ]]; then
-    while IFS= read -r -d '' entry; do
+    while IFS= read -r -d '' stamp && IFS= read -r -d '' entry; do
       [[ -d "$entry" && ! -L "$entry" ]] || continue
       if is_protected_path "$entry"; then
         printf '[PROTECTED] session_brain=%s\n' "$entry"
@@ -577,9 +651,10 @@ if [[ -n "$SESSION_BRAINS_DIR" && -d "$SESSION_BRAINS_DIR" && ! -L "$SESSION_BRA
       fi
       sz_b="$(entry_bytes "$entry")"
       (( reclaim_bytes += sz_b ))
+      printf '%s\0%s\0' "$stamp" "$entry" >> "$tmp_gc_dir/candidates.nul"
       delete_session_brain_paths+=("$entry")
       printf '[CANDIDATE] session_brain=%s size=%s (>%sd)\n' "$entry" "$(format_bytes "$sz_b")" "$SESSION_BRAINS_MAX_AGE_DAYS"
-    done < <(find -P "$SESSION_BRAINS_DIR" -mindepth 1 -maxdepth 1 -type d -mtime +"$SESSION_BRAINS_MAX_AGE_DAYS" -print0 2>/dev/null || true)
+    done < <(find -P "$SESSION_BRAINS_DIR" -mindepth 1 -maxdepth 1 -type d -mtime +"$SESSION_BRAINS_MAX_AGE_DAYS" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
   fi
 fi
 
@@ -589,11 +664,12 @@ artifact_cas_delete_list="$tmp_gc_dir/artifact-cas-delete.nul"
 delete_artifact_cas_count=0
 if [[ -n "$ARTIFACT_CAS_OBJECTS_DIR" && -d "$ARTIFACT_CAS_OBJECTS_DIR" && ! -L "$ARTIFACT_CAS_OBJECTS_DIR" ]]; then
   cas_min_age_mins="$(( ARTIFACT_CAS_MAX_AGE_DAYS * 1440 ))"
-  while IFS= read -r -d '' entry; do
+  while IFS= read -r -d '' stamp && IFS= read -r -d '' entry; do
     if is_protected_path "$entry"; then continue; fi
+    printf '%s\0%s\0' "$stamp" "$entry" >> "$tmp_gc_dir/candidates.nul"
     printf '%s\0' "$entry" >> "$artifact_cas_delete_list"
     (( delete_artifact_cas_count += 1 ))
-  done < <(find -P "$ARTIFACT_CAS_OBJECTS_DIR" -mindepth 1 -maxdepth 2 -type f -mmin +"$cas_min_age_mins" -print0 2>/dev/null || true)
+  done < <(find -P "$ARTIFACT_CAS_OBJECTS_DIR" -mindepth 1 -maxdepth 2 -type f -mmin +"$cas_min_age_mins" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
   if (( delete_artifact_cas_count > 0 )); then
     cas_kb="$(xargs -0 -r du -sk -- < "$artifact_cas_delete_list" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
     cas_b="$(( cas_kb * 1024 ))"
@@ -602,78 +678,31 @@ if [[ -n "$ARTIFACT_CAS_OBJECTS_DIR" && -d "$ARTIFACT_CAS_OBJECTS_DIR" && ! -L "
   fi
 fi
 
-# ── Tier 5e: Stale /tmp/tsx-0 sub-entries (>6h, not in use) ──────────────────
-declare -a delete_tsx_tmp_paths=()
-if [[ -n "$TSX_TMP_DIR" && -d "$TSX_TMP_DIR" && ! -L "$TSX_TMP_DIR" ]]; then
-  declare -a raw_tsx_candidates=()
-  while IFS= read -r -d '' entry; do
-    [[ -L "$entry" ]] && continue
-    raw_tsx_candidates+=("$entry")
-  done < <(find -P "$TSX_TMP_DIR" -mindepth 1 -maxdepth 1 -mmin +"$TSX_TMP_MAX_AGE_MINUTES" -print0 2>/dev/null || true)
-  if (( ${#raw_tsx_candidates[@]} > 0 )); then
-    real_tsx_tmp="$(readlink -f -- "$TSX_TMP_DIR" 2>/dev/null || printf '%s' "${TSX_TMP_DIR%/}")"
-    real_tsx_tmp="${real_tsx_tmp%/}"
-    declare -A busy_tsx_bases=()
-    if [[ -d /proc ]]; then
-      while IFS= read -r target_path; do
-        [[ "$target_path" == "$real_tsx_tmp/"* ]] || continue
-        rel_sub="${target_path#"$real_tsx_tmp"/}"
-        top_seg="${rel_sub%%/*}"
-        if [[ -n "$top_seg" ]]; then busy_tsx_bases["$top_seg"]=1; fi
-      done < <(printf '%s\0' /proc/[0-9]*/cwd /proc/[0-9]*/fd/* 2>/dev/null | xargs -0 -r readlink -- 2>/dev/null || true)
-    fi
-    for entry in "${raw_tsx_candidates[@]}"; do
-      if is_protected_path "$entry"; then continue; fi
-      base_entry="$(basename "$entry")"
-      if [[ -n "${busy_tsx_bases[$base_entry]:-}" ]] || { command -v fuser >/dev/null 2>&1 && fuser -s "$entry" 2>/dev/null; }; then
-        printf '[KEEP_BUSY] tsx_tmp=%s\n' "$entry"
-        continue
-      fi
-      if [[ -d "$entry" ]] && [[ -n "$(find -P "$entry" ! -mmin +"$TSX_TMP_MAX_AGE_MINUTES" -print -quit 2>/dev/null || true)" ]]; then
-        printf '[KEEP_YOUNG] tsx_tmp=%s\n' "$entry"
-        continue
-      fi
-      sz_b="$(entry_bytes "$entry")"
-      (( reclaim_bytes += sz_b ))
-      delete_tsx_tmp_paths+=("$entry")
-      printf '[CANDIDATE] tsx_tmp=%s size=%s (>%sm)\n' "$entry" "$(format_bytes "$sz_b")" "$TSX_TMP_MAX_AGE_MINUTES"
-    done
-  fi
-fi
+# ── Tier 5e: one flat TSX inventory; repeat the busy check at commit ───────
+tsx_sweep() {
+  python3 -I -B "$TSX_HELPER" "$1" "$TSX_TMP_DIR" "$TSX_TMP_MAX_AGE_MINUTES" \
+    "$tmp_gc_dir/tsx.json" "$tmp_gc_dir/protected.nul"
+}
+tsx_totals="$(tsx_sweep plan)" || die_safe "TSX planning failed"
+read -r tsx_count tsx_bytes <<<"$tsx_totals"
+reclaim_bytes=$(( reclaim_bytes + tsx_bytes ))
+printf '[CANDIDATE] tsx_cache count=%s allocated_bytes=%s\n' "$tsx_count" "$tsx_bytes"
 
 # ── Tier 5f: Unmounted stale runtime-releases/rel-* (keep latest 2 & mounts) ─
 declare -a delete_runtime_release_paths=()
 if [[ -n "$RUNTIME_RELEASES_DIR" && -d "$RUNTIME_RELEASES_DIR" && ! -L "$RUNTIME_RELEASES_DIR" ]]; then
-  real_rt_dir="$(readlink -f -- "$RUNTIME_RELEASES_DIR" 2>/dev/null || printf '%s' "${RUNTIME_RELEASES_DIR%/}")"
-  real_rt_dir="${real_rt_dir%/}"
-  add_protected_path "$RUNTIME_RELEASES_DIR/runtime-current"
-  add_protected_path "$RUNTIME_RELEASES_DIR/runtime-previous"
-  running_cids="$("$DOCKER_BIN" ps -q 2>/dev/null)" || die_safe "failed to list running containers for runtime-releases mount check"
-  while IFS= read -r cid; do
-    [[ -n "$cid" ]] || continue
-    mounts_raw="$("$DOCKER_BIN" inspect --format '{{range .Mounts}}{{println .Source}}{{end}}' "$cid" 2>/dev/null)" \
-      || die_safe "failed to inspect mounts for running container $cid"
-    while IFS= read -r msrc; do
-      [[ "$msrc" == /* ]] || continue
-      add_protected_path "$msrc"
-      msrc_real="$(readlink -f -- "$msrc" 2>/dev/null || printf '%s' "${msrc%/}")"
-      if [[ "$msrc_real" == "$real_rt_dir/"* ]]; then
-        rel_seg="${msrc_real#"$real_rt_dir"/}"
-        rel_seg="${rel_seg%%/*}"
-        if [[ "$rel_seg" == rel-* ]]; then add_protected_path "$real_rt_dir/$rel_seg"; fi
-      fi
-    done <<<"$mounts_raw"
-  done <<<"$running_cids"
   rt_sorted_list="$tmp_gc_dir/rt-releases.tsv"
+  declare -A rt_stamps=()
   : > "$rt_sorted_list"
-  while IFS= read -r -d '' entry; do
+  while IFS= read -r -d '' stamp && IFS= read -r -d '' entry; do
     [[ -d "$entry" && ! -L "$entry" ]] || continue
     base_entry="$(basename "$entry")"
     [[ "$base_entry" =~ ^rel-[A-Za-z0-9._-]+$ ]] || continue
+    rt_stamps["$entry"]="$stamp"
     mtime_epoch="$(stat -c '%Y' -- "$entry" 2>/dev/null || true)"
     [[ "$mtime_epoch" =~ ^[0-9]+$ ]] || continue
     printf '%s\t%s\n' "$mtime_epoch" "$entry" >> "$rt_sorted_list"
-  done < <(find -P "$RUNTIME_RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -name 'rel-*' -print0 2>/dev/null || true)
+  done < <(find -P "$RUNTIME_RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d -name 'rel-*' -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
   rt_rank=0
   rt_min_age_mins="$(( RUNTIME_RELEASES_MIN_AGE_HOURS * 60 ))"
   while IFS=$'\t' read -r _ rel_entry; do
@@ -689,72 +718,15 @@ if [[ -n "$RUNTIME_RELEASES_DIR" && -d "$RUNTIME_RELEASES_DIR" && ! -L "$RUNTIME
     fi
     sz_b="$(entry_bytes "$rel_entry")"
     (( reclaim_bytes += sz_b ))
+    printf '%s\0%s\0' "${rt_stamps[$rel_entry]}" "$rel_entry" >> "$tmp_gc_dir/candidates.nul"
     delete_runtime_release_paths+=("$rel_entry")
     printf '[CANDIDATE] runtime_release=%s size=%s\n' "$rel_entry" "$(format_bytes "$sz_b")"
   done < <(sort -t$'\t' -k1,1nr "$rt_sorted_list")
 fi
 
-# ── Execute (only in --apply) ────────────────────────────────────────────────
-if [[ "$MODE" == "apply" ]]; then
-  for img_id in "${delete_image_ids[@]}"; do
-    "$DOCKER_BIN" rmi "$img_id"
-  done
-  "$DOCKER_BIN" builder prune --filter "until=${BUILDER_PRUNE_UNTIL}" -f
-  if (( delete_var_count > 0 )); then
-    xargs -0 -r rm -rf -- < "$var_delete_list"
-  fi
-  for p in "${delete_orphan_paths[@]}"; do
-    rm -rf -- "$p"
-  done
-  for p in "${delete_sys_tmp_paths[@]}"; do
-    [[ -n "$p" && "$p" != "/" && ! -L "$p" ]] || continue
-    rm -rf -- "$p"
-  done
-  for db_name in "${delete_octest_dbs[@]}"; do
-    octest_gc_candidate "$db_name" || continue
-    [[ "$OCTEST_PG_PORT" == 55432 ]] || continue
-    if ! run_octest_psql -X -q -c "DROP DATABASE \"${db_name}\";" >/dev/null 2>&1; then
-      printf '[WARN] v5-host-disk-gc: skipped dropping octest_db=%s (became busy or unreachable)\n' "$db_name" >&2
-    fi
-  done
-  for p in "${delete_session_brain_paths[@]}"; do
-    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
-    rm -rf -- "$p"
-  done
-  if (( delete_artifact_cas_count > 0 )); then
-    xargs -0 -r rm -f -- < "$artifact_cas_delete_list"
-    find -P "$ARTIFACT_CAS_OBJECTS_DIR" -mindepth 1 -maxdepth 1 -type d -empty -delete 2>/dev/null || true
-  fi
-  for p in "${delete_tsx_tmp_paths[@]}"; do
-    [[ -n "$p" && "$p" != "/" && ! -L "$p" ]] || continue
-    rm -rf -- "$p"
-  done
-  for p in "${delete_runtime_release_paths[@]}"; do
-    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
-    rm -rf -- "$p"
-  done
-else
-  printf '[DRY_RUN] would run: %s builder prune --filter until=%s -f\n' "$DOCKER_BIN" "$BUILDER_PRUNE_UNTIL"
-fi
-
-printf 'summary mode=%s protected_images=%d delete_images=%d delete_var_entries=%d delete_orphan_entries=%d estimated_reclaim_bytes=%s estimated_reclaim_human=%s delete_sys_tmp_entries=%d delete_octest_dbs=%d delete_session_brains=%d delete_artifact_cas_entries=%d delete_tsx_tmp_entries=%d delete_runtime_releases=%d\n' \
-  "$MODE" \
-  "$protected_image_count" \
-  "${#delete_image_ids[@]}" \
-  "$delete_var_count" \
-  "${#delete_orphan_paths[@]}" \
-  "$reclaim_bytes" \
-  "$(format_bytes "$reclaim_bytes")" \
-  "${#delete_sys_tmp_paths[@]}" \
-  "${#delete_octest_dbs[@]}" \
-  "${#delete_session_brain_paths[@]}" \
-  "$delete_artifact_cas_count" \
-  "${#delete_tsx_tmp_paths[@]}" \
-  "${#delete_runtime_release_paths[@]}"
-
+auto_gc() {
 # ── Controlled Auto-GC stage (oc-auto-gc.ts) ─────────────────────────────────
 if [[ "${SKIP_OC_AUTO_GC:-0}" != "1" ]]; then
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   AUTO_GC_SCRIPT="$SCRIPT_DIR/oc-auto-gc.ts"
   if [[ -f "$AUTO_GC_SCRIPT" ]]; then
     auto_gc_cmd=()
@@ -822,3 +794,89 @@ if [[ "${SKIP_OC_AUTO_GC:-0}" != "1" ]]; then
     fi
   fi
 fi
+
+}
+
+commit_gc() {
+  declare -A protected_image_ids=() protected_image_refs=() protected_paths=() retired_worktree_paths=()
+  check_processes
+  load_protections
+  snapshot "$tmp_gc_dir/current.nul"
+  cmp -s "$tmp_gc_dir/initial.nul" "$tmp_gc_dir/current.nul" || die_safe "protection set changed"
+  guard validate
+  printf '[disk-gc] commit started\n'
+  # Never report a partial commit as systemd's successful SAFE_SKIP.
+  trap 'if [[ $? == 75 ]]; then exit 1; fi' EXIT
+  if (( delete_var_count > 0 )); then
+    xargs -0 -r rm -rf -- < "$var_delete_list"
+  fi
+  for p in "${delete_orphan_paths[@]}"; do
+    rm -rf -- "$p"
+  done
+  for p in "${delete_sys_tmp_paths[@]}"; do
+    [[ -n "$p" && "$p" != "/" && ! -L "$p" ]] || continue
+    rm -rf -- "$p"
+  done
+  for db_name in "${delete_octest_dbs[@]}"; do
+    octest_gc_candidate "$db_name" || continue
+    [[ "$OCTEST_PG_PORT" == 55432 ]] || continue
+    if ! run_octest_psql -X -q -c "DROP DATABASE \"${db_name}\";" >/dev/null 2>&1; then
+      printf '[WARN] v5-host-disk-gc: skipped dropping octest_db=%s (became busy or unreachable)\n' "$db_name" >&2
+    fi
+  done
+  for p in "${delete_session_brain_paths[@]}"; do
+    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
+    rm -rf -- "$p"
+  done
+  if (( delete_artifact_cas_count > 0 )); then
+    xargs -0 -r rm -f -- < "$artifact_cas_delete_list"
+  fi
+  tsx_totals="$(tsx_sweep apply)"
+  read -r tsx_count tsx_bytes <<<"$tsx_totals"
+  printf '[disk-gc] tsx_deleted=%s allocated_bytes=%s\n' "$tsx_count" "$tsx_bytes"
+  for p in "${delete_runtime_release_paths[@]}"; do
+    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
+    rm -rf -- "$p"
+  done
+  auto_gc
+  for img_id in "${delete_image_ids[@]}"; do
+    "$DOCKER_BIN" rmi "$img_id"
+  done
+  "$DOCKER_BIN" builder prune --filter "until=${BUILDER_PRUNE_UNTIL}" -f
+}
+
+if [[ "$MODE" == apply ]]; then
+  # Send only Bash's own quoted declarations via a private pipe (not
+  # command-line args, user input or an executable file in /tmp). Build
+  # the closure before taking the three release locks; no reloading code
+  # from the canonical checkout in the middle of a run.
+  {
+    declare -p MODE SAFE_SKIP SCRIPT_DIR GUARD TSX_HELPER DOCKER_BIN ENV_FILE HISTORY_FILE \
+      OPT_DIR VAR_DIR REGISTRY_FILE CONTAINER_PREFIX RUNTIME_RELEASES_DIR STATE_FILE DEPLOY_LOCK_FILE \
+      TSX_TMP_DIR TSX_TMP_MAX_AGE_MINUTES LOG_DIR BUILDER_PRUNE_UNTIL OCTEST_PG_PORT tmp_gc_dir \
+      delete_image_ids delete_var_count var_delete_list delete_orphan_paths delete_sys_tmp_paths \
+      delete_octest_dbs delete_session_brain_paths delete_artifact_cas_count artifact_cas_delete_list \
+      delete_runtime_release_paths
+    declare -f die_safe check_processes guard normalize_image_id add_protected_image_id add_protected_path \
+      load_protections snapshot octest_gc_candidate run_octest_psql tsx_sweep auto_gc commit_gc
+    echo 'commit_gc </dev/null'
+  } | guard commit
+else
+  printf '[DRY_RUN] would run: %s builder prune --filter until=%s -f\n' "$DOCKER_BIN" "$BUILDER_PRUNE_UNTIL"
+  auto_gc
+fi
+
+printf 'summary mode=%s protected_images=%d delete_images=%d delete_var_entries=%d delete_orphan_entries=%d estimated_reclaim_bytes=%s estimated_reclaim_human=%s delete_sys_tmp_entries=%d delete_octest_dbs=%d delete_session_brains=%d delete_artifact_cas_entries=%d delete_tsx_tmp_entries=%d delete_runtime_releases=%d\n' \
+  "$MODE" \
+  "$protected_image_count" \
+  "${#delete_image_ids[@]}" \
+  "$delete_var_count" \
+  "${#delete_orphan_paths[@]}" \
+  "$reclaim_bytes" \
+  "$(format_bytes "$reclaim_bytes")" \
+  "${#delete_sys_tmp_paths[@]}" \
+  "${#delete_octest_dbs[@]}" \
+  "${#delete_session_brain_paths[@]}" \
+  "$delete_artifact_cas_count" \
+  "$tsx_count" \
+  "${#delete_runtime_release_paths[@]}"
