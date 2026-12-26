@@ -141,7 +141,7 @@ export type TutorialTopic = {
 export const TUTORIAL_TOPICS = {
   "chat-basics": {
     featureId: "chat-basics",
-    contentVersion: 21,
+    contentVersion: 22,
     intro:
       "从简不是只回答一句话的聊天框，而是能持续执行任务的工作区。顶栏常驻当前专家角色，输入框底栏左侧提供附件与「+」扩展菜单、右侧就近提供模型切换与发送控制。你可以像给同事派活一样说明目标、材料、限制和交付格式；过程中会看到思考、工具、进度与阶段结果，任务结束后还能继续追问或修改。",
     outcome: "把一个模糊想法变成可核验、可继续迭代的完整交付。",
@@ -314,7 +314,7 @@ export const TUTORIAL_TOPICS = {
   },
   "models-reasoning": {
     featureId: "models-reasoning",
-    contentVersion: 11,
+    contentVersion: 12,
     intro:
       "输入框底栏右侧的模型选择器决定本会话下一条任务由哪个模型执行；设置里的默认模型和思考深度决定新会话的起点。当前可选范围包含 GPT、DeepSeek、GLM、官方 Grok、Antigravity 和 Cursor 家族。选单内以横向分段胶囊切换协作模式（支持蜂群的模型可一键切换单兵 / 蜂群，开启后模型胶囊会点亮蜂群标识）、思考、速度与上下文档位；伴随的快问小窗默认继承当前主模型，不再静默降级弱模型。",
     outcome: "按任务难度选择合适模型，在响应速度、质量与积分消耗之间取得平衡。",
@@ -343,6 +343,7 @@ export const TUTORIAL_TOPICS = {
     ],
     tips: [
       "模型越强不代表所有任务都更划算，批量简单处理优先选择速度与成本。",
+      "远端 Codex 只显示当前节点支持的选项。想用 Ultra 或「∞ 持续模式」，先把速度切回标准。Fast 按 2 倍计费，Ultrafast 按 6 倍计费，后者仅限具备相应权限的 Sol。",
       "窄屏时输入坞底栏右侧展示紧凑模型胶囊，点击从底部弹出完整选单。圆桌模式支持跨家族模型与已安装专家共同讨论，结案后可一键转蜂群或单兵执行。外接 API 的 Haiku 4.5 是单档型号，无需选择思考档位；这不代表所有聊天入口均已开放该型号。",
     ],
     cautions: ["高思考深度通常耗时和积分更多；切换前可先查看账户用量。"],

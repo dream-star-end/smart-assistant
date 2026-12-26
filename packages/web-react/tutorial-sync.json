@@ -41,14 +41,14 @@
       "sourceHash": "ad1aa3dafa51f1aa1284680bd4a003082da4af65099dccf310e361d0c238a70a"
     },
     "chat-basics": {
-      "contentHash": "a5231ee6720511d39be454b97bc279aab5c5d812942c57aa2185eecb3013b4b6",
-      "contentVersion": 21,
+      "contentHash": "90fe24f1313618c534131b4c1780bf54c0711b01e11b04c43c6cbaa5fec3f705",
+      "contentVersion": 22,
       "entryIdentityHash": "c2066b207f6edcf696a45bf5e0d37d90a469cf9e4cb78fba2535944ef4d7d5a8",
       "mediaHash": "c499b1db8bcebaffaec1ad215c73f62adfc4326ac5c135c6a49c657fcdfb059a",
       "mediaKey": "chat-basics",
       "mediaVersion": 5,
       "registryHash": "343b05739f30ffb4df16583570adcf768ad03a8f0df19d80097465aec77dc35f",
-      "sourceHash": "41471f50734dcf0ae708f63f252df4136169afd00aecce3934897027b54b012d"
+      "sourceHash": "99c2dd977f59c2bc09920db39abde44fc5e714d42ae8d46282c3bf0fc283cbbb"
     },
     "connectors": {
       "contentHash": "b786c297e59eeb0ec34ea7b63d0a5fa86122d42efa2963d2a0ca73cdfa345ce4",
@@ -151,14 +151,14 @@
       "sourceHash": "c04733d75815e2d2aab6b82bc2a174199ca3e1cea5ca3f77263f417c27be1c9c"
     },
     "models-reasoning": {
-      "contentHash": "7270d2169a9eab6cc4e5cc7b3f1633e2ee06a104e87a08ea99d81b7b78b6f84e",
-      "contentVersion": 11,
+      "contentHash": "50e16e1b26fc7bb9a0649c37c7fb1cc6a12d0d1695027cd51657c5e8456a6593",
+      "contentVersion": 12,
       "entryIdentityHash": "bf4e7c11de90309d1f746f286a2e6ee0974fdb0a42b0692f616df448d899aaa6",
       "mediaHash": "593b0a345dc0c4b990344ad9692e9562dda0f71fa6fe4b300a3ddf15de0cf7a3",
       "mediaKey": "models-reasoning",
       "mediaVersion": 3,
       "registryHash": "05d9024636c1060f19b7670c735a8a5bc39bf7dfdacd83a719260e898df68ee2",
-      "sourceHash": "8575077ad10ece1c0941db8e85b46fec374ac89e55de38240cec689f5b6c028b"
+      "sourceHash": "002b63b0cfd71a2fbf22194e364d450e67f1ff5ee8a28711073a7e3122b8bd5b"
     },
     "organization": {
       "contentHash": "26590400a2cf055a7c2db18c215408e1fa47a409174403c618f1d2c1ff15023c",
