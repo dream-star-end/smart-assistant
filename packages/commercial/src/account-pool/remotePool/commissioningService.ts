@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import type { RemotePoolProbeOutput, RemotePoolProbeSpec } from '@openclaude/gateway/remote-pool'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { countEligibleEnabledRemoteOffers } from '../remoteBrainPool.js'
 import {
   proveRemoteLaneContainerStopped,
@@ -16,7 +16,7 @@ import {
   claimDriverVerificationRun,
   recordProductionDriverProbeSnapshot,
 } from './driftCoordinator.js'
-import { executeLiveRemoteDriverProbe } from './liveProbe.js'
+import { type ExecuteLiveRemoteDriverProbeResult, executeLiveRemoteDriverProbe } from './liveProbe.js'
 import {
   computeProductionConformanceSuiteDigest,
   convertProfileToDriverV4,
@@ -52,6 +52,13 @@ import {
 const UUID_RE = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const DEFAULT_CUTOVER_DEADLINE_MS = 12 * 60_000
 const MAX_PARITY_CACHE_ENTRIES = 2048
+
+/** Server-only precondition for a confirmed operation; never accepted as HTTP input. */
+type ReverifyGuard = (
+  client: PoolClient,
+  current: RemoteDriverVerificationPolicy,
+  probe: ExecuteLiveRemoteDriverProbeResult,
+) => Promise<void>
 
 function need(condition: unknown, code = 'REMOTE_DRIVER_COMMISSION_INVALID'): asserts condition {
   if (!condition) throw new Error(code)
@@ -248,8 +255,9 @@ export class RemoteDriverV4CommissioningService {
       readonly maxCreditsPerDay?: number
     },
     adminUid = 3,
+    guard?: ReverifyGuard,
   ): Promise<CutoverJobRecord> {
-    return await this.launchJob({ ...input, action: 'reverify' }, adminUid)
+    return await this.launchJob({ ...input, action: 'reverify' }, adminUid, guard)
   }
 
   async revertToLegacy(profileId: string): Promise<Record<string, unknown>> {
@@ -327,8 +335,13 @@ export class RemoteDriverV4CommissioningService {
       readonly maxCreditsPerDay?: number
     },
     adminUid: number,
+    guard?: ReverifyGuard,
   ): Promise<CutoverJobRecord> {
     need(UUID_RE.test(input.profileId), 'REMOTE_PROFILE_ID_INVALID')
+    if (guard) {
+      need(input.action === 'reverify' && input.maxCreditsPerRun === undefined &&
+        input.maxCreditsPerDay === undefined, 'REMOTE_VERIFICATION_POLICY_OVERRIDE_DENIED')
+    }
     const pool = this.deps.executorDeps.pool
     const existsRes = await pool.query('SELECT 1 FROM remote_agent_profiles WHERE id = $1', [
       input.profileId,
@@ -345,7 +358,7 @@ export class RemoteDriverV4CommissioningService {
     this.jobs.set(job.jobId, job)
     this.latestJobByProfile.set(input.profileId, job.jobId)
 
-    void this.runJobInternal(job, input, adminUid).finally(() => {
+    void this.runJobInternal(job, input, adminUid, guard).finally(() => {
       this.deps.onJobSettled?.({ ...job })
     })
     return { ...job }
@@ -492,6 +505,7 @@ export class RemoteDriverV4CommissioningService {
       readonly maxCreditsPerDay?: number
     },
     adminUid: number,
+    guard?: ReverifyGuard,
   ): Promise<void> {
     const pool = this.deps.executorDeps.pool
     const regPath = this.deps.executorDeps.registryPath
@@ -548,7 +562,7 @@ export class RemoteDriverV4CommissioningService {
         policySha256: probed.policySha256,
         authorizedByUid: adminUid,
         authorizedAt: new Date().toISOString(),
-      })
+      }, guard ? (client, current) => guard(client, current, probed) : undefined)
 
       if (probed.profileRow.driver_id === null) {
         const cutover = await convertProfileToDriverV4(pool, {

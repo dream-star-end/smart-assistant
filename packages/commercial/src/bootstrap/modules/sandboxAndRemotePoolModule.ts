@@ -283,6 +283,8 @@ export function createSandboxAndRemotePoolModule(args: {
         });
         ctx.systemActions = assembleSystemActions({
           flowHub: ctx.mediaAndGoal?.flowHub,
+          // The signed V4 commissioner is assembled just below, before serving requests.
+          remoteDriverV4: () => ctx.remoteDriverV4,
           stateParent,
           jwtSecret: ctx.jwtSecret!,
           firstPartyOrigin: env.COMMERCIAL_BASE_URL ?? "",
