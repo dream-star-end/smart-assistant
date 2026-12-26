@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, rename, rm, symlink, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import {
   _sanitizeThreadId,
@@ -224,13 +224,36 @@ describe('buildCodexProviderConfigArgs', () => {
   })
 
   it('real codex CLI contract (OCV5-1589): provider + telemetry -c args pass app-server initialize', async (t) => {
-    const ver = spawnSync('codex', ['--version'], { encoding: 'utf8', timeout: 5000 })
-    if (ver.error || ver.status !== 0) {
-      t.skip('codex CLI not installed on PATH')
-      return
+    // OCV5-1624: normal unit runs may have no Codex. A candidate check must
+    // run both routes on the requested binary/image or fail, never skip.
+    const expected = process.env.OC_CODEX_CANDIDATE_VERSION
+    const binary = process.env.OC_CODEX_CANDIDATE_BIN
+    const image = process.env.OC_CODEX_CANDIDATE_IMAGE
+    const strict = expected !== undefined || binary !== undefined || image !== undefined
+    if (strict) {
+      assert.match(expected ?? '', /^\d+\.\d+\.\d+$/, 'expected OC_CODEX_CANDIDATE_VERSION')
+      assert.ok(binary === undefined ? image !== undefined : image === undefined && isAbsolute(binary), 'use one absolute binary or an image ID')
+      if (image !== undefined) assert.match(image, /^sha256:[a-f0-9]{64}$/)
     }
+    const command = image ? 'docker' : binary ?? 'codex'
+    const timeout = image ? 20000 : 5000
+    const prefix = image ? [
+      '--host=unix:///var/run/docker.sock', 'run', '--rm', '-i', '--pull=never', '--network=none',
+      '--read-only', '--cap-drop=ALL', '--security-opt=no-new-privileges', '--pids-limit=128',
+      '--memory=512m', '--cpus=1', '--tmpfs=/tmp:rw,nosuid,nodev,size=64m,mode=1777',
+      '--env=HOME=/tmp', '--env=CODEX_HOME=/tmp',
+      '--entrypoint=/usr/bin/timeout', image, '15s', 'codex',
+    ] : []
     const codexHome = await mkdtemp(join(tmpdir(), 'codex-cli-compat-'))
     try {
+      const env = { PATH: process.env.PATH, HOME: codexHome, CODEX_HOME: codexHome }
+      const ver = spawnSync(command, [...prefix, '--version'], { encoding: 'utf8', timeout, env })
+      if (ver.error || ver.status !== 0) {
+        if (strict) assert.fail(`Codex candidate unavailable: ${ver.error?.message ?? ver.stderr}`)
+        t.skip('codex CLI not installed on PATH')
+        return
+      }
+      if (strict) assert.equal(ver.stdout.trim(), `codex-cli ${expected}`)
       const initReq = `${JSON.stringify({
         jsonrpc: '2.0',
         id: 1,
@@ -272,10 +295,10 @@ describe('buildCodexProviderConfigArgs', () => {
           stderr: string
         }>((resolve, reject) => {
           const child = spawn(
-            'codex',
-            ['app-server', ...providerArgs, ...telemetryArgs, '--listen', 'stdio://'],
+            command,
+            [...prefix, 'app-server', ...providerArgs, ...telemetryArgs, '--listen', 'stdio://'],
             {
-              env: { ...process.env, CODEX_HOME: codexHome },
+              env,
               stdio: ['pipe', 'pipe', 'pipe'],
             },
           )
@@ -294,7 +317,7 @@ describe('buildCodexProviderConfigArgs', () => {
             settled = true
             child.kill('SIGKILL')
             reject(new Error(`${route.label}: timed out waiting for initialize, stderr=${stderr}`))
-          }, 5000)
+          }, timeout)
           child.stderr.on('data', (chunk: Buffer) => {
             stderr += chunk.toString('utf8')
           })
@@ -302,8 +325,9 @@ describe('buildCodexProviderConfigArgs', () => {
             stdout += chunk.toString('utf8')
             const initLine = stdout
               .split('\n')
+              .slice(0, -1)
               .map((l) => l.trim())
-              .find((l) => l.startsWith('{') && l.includes('"id":1'))
+              .find((l) => l.startsWith('{') && /"id"\s*:\s*1\s*[,}]/.test(l))
             if (initLine) finish({ initLine, code: 0, stderr })
           })
           child.on('error', (err) => {
@@ -317,9 +341,10 @@ describe('buildCodexProviderConfigArgs', () => {
               stdout
                 .split('\n')
                 .map((l) => l.trim())
-                .find((l) => l.startsWith('{') && l.includes('"id":1')) ?? null
+                .find((l) => l.startsWith('{') && /"id"\s*:\s*1\s*[,}]/.test(l)) ?? null
             finish({ initLine, code, stderr })
           })
+          child.stdin.on('error', reject)
           child.stdin.write(initReq)
         })
         assert.equal(
@@ -332,8 +357,15 @@ describe('buildCodexProviderConfigArgs', () => {
           `${route.label}: rejected -c field: ${result.stderr}`,
         )
         assert.ok(result.initLine, `${route.label}: missing initialize response, stderr=${result.stderr}`)
-        const parsed = JSON.parse(result.initLine) as { result?: { userAgent?: string } }
+        const parsed = JSON.parse(result.initLine) as { id?: number; result?: { userAgent?: string }; error?: unknown }
+        assert.equal(parsed.id, 1)
+        assert.equal(parsed.error, undefined)
         assert.equal(typeof parsed.result?.userAgent, 'string')
+        assert.ok(parsed.result?.userAgent?.trim())
+        if (strict) t.diagnostic(JSON.stringify({
+          check: 'codex-initialize', route: route.label, version: expected,
+          target: image ?? binary ?? 'PATH', protocol: 'app-server/stdio',
+        }))
       }
     } finally {
       await rm(codexHome, { recursive: true, force: true })

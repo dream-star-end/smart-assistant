@@ -30,6 +30,7 @@ import {
   type RequiredTurnCapabilities,
 } from '@openclaude/protocol'
 import { normalizeSlotGroupId } from '@openclaude/protocol/collaboration'
+import { resolveProbedUpstreamModel } from './modelResolution.js'
 import { PgLogicalModelBindingStore } from '../../db/threeLayerStateStore.js'
 import {
   legacyBindingEngineForAuthority,
@@ -138,6 +139,19 @@ export interface SelfhostRemoteDriverSelectionResult {
   readonly bindingReadError?: string
 }
 
+// OCV5-1624: published upstream IDs may be aliases. Resolve before capability
+// projection (including the in-transaction recheck), using the same rules as
+// availability and manifest signing. Never use another model's capabilities.
+function resolveOfferUpstream(driverId: string, offered: string, probe: unknown): string | null {
+  try {
+    const snapshot = validateRemoteProbeSnapshot(probe)
+    if (snapshot.driverId !== driverId) return null
+    return resolveProbedUpstreamModel(driverId, offered, snapshot)
+  } catch {
+    return null
+  }
+}
+
 function toSafeInt(value: unknown, fallback: number, min = 0): number {
   const num = typeof value === 'string' ? Number(value) : typeof value === 'number' ? value : Number.NaN
   if (!Number.isFinite(num)) return fallback
@@ -217,12 +231,14 @@ export function doesRemoteProfileSatisfyCapabilities(params: {
   readonly requiredCapabilities?: RequiredTurnCapabilities
   readonly observedAt?: string
 }): boolean {
+  const normalizedUpstream = resolveOfferUpstream(
+    params.reg.driverId, params.upstreamModelId, params.probeSnapshot,
+  )
+  if (normalizedUpstream === null) return false
   if (!params.requiredCapabilities || Object.keys(params.requiredCapabilities).length === 0) {
     return true
   }
   const { logicalModel } = resolveLogicalModelId(params.canonicalModel)
-  const normalizedUpstream =
-    params.upstreamModelId.trim().length > 0 ? params.upstreamModelId.trim().toLowerCase() : logicalModel
   const capability = deriveModelCapabilityFromProbe(
     logicalModel,
     normalizedUpstream,
@@ -481,12 +497,20 @@ function filterEligibleOfferRows(
       row.execution_ready === true ||
       (row.verified_fingerprint !== null && row.verified_fingerprint !== undefined) ||
       (row.execution_ready === undefined && row.verified_fingerprint === undefined)
-    if (isCommissioned) hasCommissionedV4 = true
     if (!isCommissioned && row.has_healthy_legacy_offer === true) {
       blockedByUncommissionedGuard = true
       continue
     }
-    eligibleRows.push(row)
+    // Keep the existing unprobed staging path; never replace a present
+    // snapshot with another profile's data or with a positional fallback.
+    if (row.probe_snapshot != null) {
+      const resolved = resolveOfferUpstream(reg.driverId, row.upstream_model_id ?? '', row.probe_snapshot)
+      if (resolved === null) continue
+      eligibleRows.push({ ...row, upstream_model_id: resolved })
+    } else {
+      eligibleRows.push(row)
+    }
+    if (isCommissioned) hasCommissionedV4 = true
   }
   return { eligibleRows, blockedByUncommissionedGuard, hasCommissionedV4 }
 }

@@ -336,24 +336,117 @@ def is_project_inflight(view: dict) -> bool:
     return False
 
 
+def workflow_targets(run: dict) -> list[str]:
+    # [] is authoritative for a clean dirty run; never fall back to the entire canvas.
+    ids = run.get("orderedNodeIds")
+    if not isinstance(ids, list) or not all(isinstance(nid, str) and nid for nid in ids):
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "missing run target list; inspect the project",
+                            runId=run.get("runId"))
+    return ids
+
+
+def check_node_result(node: dict, run: dict | None, *, fresh_node: bool = False) -> None:
+    out = node.get("outputData") or {}
+    receipt = out.get("deliveryReceipt")
+    active = node.get("activeTakeId")
+    run_id = run.get("runId") if run else None
+    mismatch = StudioFailure(
+        "STUDIO_RESULT_UNCONFIRMED",
+        "cannot confirm this node's output; inspect the project and selected take before retrying",
+        nodeId=node.get("id"), runId=run_id,
+    )
+    if node.get("stale") or (out.get("takeId") and active != out["takeId"]):
+        raise mismatch
+    if receipt is not None:
+        if (not isinstance(receipt, dict) or receipt.get("takeId") != active
+                or receipt.get("blobSha") != out.get("blobSha")):
+            raise mismatch
+    if run is None:
+        return  # standalone wait: current selection, not proof of a particular run
+    if not run_id:
+        raise mismatch
+    if receipt is None:
+        # Old masters do not advertise receipts. Only shortcuts creating a new
+        # UUID in this process have no prior output. Never trust a bounded event
+        # list, an adopted take, or mere blob existence for a pre-existing node.
+        if fresh_node and "deliveryReceiptVersion" not in run:
+            return
+        raise mismatch
+    # Duplicate submissions can legitimately reuse a task from another run.
+    # queuedNodeIds and taskIds are appended in lockstep; later waves use runId.
+    task = dict(zip(run.get("queuedNodeIds", []), run.get("taskIds", []))).get(node["id"])
+    matches = receipt.get("taskId") == task if task else receipt.get("runId") == run_id
+    if not matches:
+        raise mismatch
+
+
+def export_take(view: dict, receipt: dict) -> dict | None:
+    """Select the acknowledged final, never the first successful project take."""
+    reused_id = receipt.get("takeId") if receipt.get("reused") else None
+    export_id = receipt.get("exportId") if receipt.get("queued") else None
+    if not reused_id and not export_id:
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "no export receipt; inspect the project before retrying")
+    if export_id and any(e.get("type") == "compose.failed" and (e.get("payload") or {}).get("exportId") == export_id
+                         for e in view.get("events") or []):
+        raise StudioFailure("STUDIO_EXPORT_FAILED", "export failed", exportId=export_id)
+    for t in view.get("takes") or []:
+        if t.get("ownerKind") != "final":
+            continue
+        if reused_id:
+            if t.get("id") != reused_id:
+                continue
+        elif (t.get("final") or {}).get("exportId") != export_id:
+            continue
+        if t.get("status") == "failed":
+            raise StudioFailure("STUDIO_EXPORT_FAILED", "export failed", takeId=t.get("id"))
+        if t.get("status") == "succeeded":
+            return t
+        # A superseded attempt can be canceled while its replacement is pending.
+        break
+    if reused_id:
+        raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "acknowledged film unavailable", takeId=reused_id)
+    if (view.get("project") or {}).get("status") == "canceled":
+        raise StudioFailure("STUDIO_EXPORT_FAILED", "project canceled", exportId=export_id)
+    return None
+
+
 def wait_project(
     project_id: str,
     *,
     node_id: str | None = None,
+    node_ids: list[str] | None = None,
+    run: dict | None = None,
+    fresh_node: bool = False,
     asset_id: str | None = None,
-    export_wait: bool = False,
+    export_result: dict | None = None,
     timeout_sec: int = 300,
 ) -> dict:
-    deadline = time.monotonic() + max(5, timeout_sec)
-    last_view: dict = {}
+    deadline = time.monotonic() + max(0, timeout_sec)
+    targets = [node_id] if node_id else node_ids
+    run_id = run.get("runId") if run else None
     while True:
-        remain = int(deadline - time.monotonic())
-        poll = min(25, max(0, remain))
+        remaining = deadline - time.monotonic()
+        poll = 0 if targets == [] or remaining <= 0 else min(25, max(1, int(remaining)))
         view = call("GET", f"/projects/{project_id}?wait={poll}", timeout=poll + 30)
-        last_view = view
-        if node_id:
-            node = find_node(view, node_id)
-            if node and node.get("status") not in INFLIGHT_STATES and node.get("status") != "idle":
+        if targets is not None:
+            by_id = {n["id"]: n for n in (view.get("workflow") or {}).get("nodes", [])
+                     if isinstance(n, dict) and n.get("id")}
+            missing = [nid for nid in targets if nid not in by_id]
+            if missing:
+                raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "missing workflow target; inspect the project",
+                                    projectId=project_id, runId=run_id, missingNodes=missing)
+            nodes = [by_id[nid] for nid in targets]
+            failed = [{"id": n["id"], "kind": n.get("kind"), "status": n["status"], "error": n.get("lastError")}
+                      for n in nodes if n.get("status") in ("failed", "canceled")]
+            if failed:
+                raise StudioFailure(
+                    "STUDIO_NODE_FAILED" if node_id else "STUDIO_WORKFLOW_RUN_FAILED",
+                    str(failed[0].get("error") or "workflow node failed or canceled"),
+                    projectId=project_id, runId=run_id, nodeId=node_id, failedNodes=failed,
+                )
+            if all(n.get("status") == "succeeded" for n in nodes):
+                for n in nodes:
+                    check_node_result(n, run, fresh_node=fresh_node)
                 return view
         elif asset_id:
             asset = find_asset(view, asset_id)
@@ -362,21 +455,20 @@ def wait_project(
                 st = str(meta.get("status") or "")
                 if asset.get("blobSha") or st in ("succeeded", "failed", "canceled", "ready") or meta.get("cues"):
                     return view
-        elif export_wait:
-            finals = [
-                t
-                for t in (view.get("takes") or [])
-                if isinstance(t, dict) and t.get("ownerKind") == "final"
-            ]
-            if finals and not any(t.get("status") in INFLIGHT_STATES for t in finals):
-                return view
-            if not is_project_inflight(view):
+        elif export_result is not None:
+            if export_take(view, export_result):
                 return view
         else:
             if not is_project_inflight(view):
                 return view
         if time.monotonic() >= deadline:
-            return last_view
+            raise StudioFailure(
+                "STUDIO_WAIT_TIMEOUT", "wait expired; inspect progress instead of resubmitting",
+                projectId=project_id, nodeId=node_id, assetId=asset_id, runId=run_id,
+            )
+        if (targets or export_result) and not is_project_inflight(view):
+            # An idle node or a queued export with no take cannot activate the server long poll.
+            time.sleep(min(1, max(0, deadline - time.monotonic())))
 
 
 def collect_download_shas(
@@ -385,21 +477,11 @@ def collect_download_shas(
     node_id: str | None = None,
     node_ids: list[str] | None = None,
     asset_id: str | None = None,
-    export_only: bool = False,
 ) -> list[str]:
     shas: list[str] = []
     if node_id:
-        node = find_node(view, node_id)
-        if node:
-            out = node.get("outputData") if isinstance(node.get("outputData"), dict) else {}
-            sha = out.get("blobSha")
-            if isinstance(sha, str) and SHA_RE.match(sha):
-                shas.append(sha)
-            elif node.get("activeTakeId"):
-                for t in view.get("takes") or []:
-                    if isinstance(t, dict) and t.get("id") == node.get("activeTakeId") and t.get("blobSha"):
-                        shas.append(str(t["blobSha"]))
-    elif node_ids is not None:
+        node_ids = [node_id]
+    if node_ids is not None:
         wf = view.get("workflow") if isinstance(view, dict) else None
         nodes_by_id = {
             n.get("id"): n
@@ -419,28 +501,22 @@ def collect_download_shas(
             sha = out.get("blobSha")
             if not (isinstance(sha, str) and SHA_RE.match(sha)) and node.get("activeTakeId"):
                 t = takes_by_id.get(node.get("activeTakeId"))
-                sha = t.get("blobSha") if isinstance(t, dict) else None
+                sha = t.get("blobSha") if isinstance(t, dict) and t.get("status") == "succeeded" else None
+            if node.get("kind") in ("gen_video", "gen_image") and not (isinstance(sha, str) and SHA_RE.match(sha)):
+                raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "missing media result", nodeId=nid)
             if isinstance(sha, str) and SHA_RE.match(sha) and sha not in shas:
                 shas.append(sha)
     elif asset_id:
         asset = find_asset(view, asset_id)
         if asset and isinstance(asset.get("blobSha"), str) and SHA_RE.match(asset["blobSha"]):
             shas.append(asset["blobSha"])
-    elif export_only:
-        for t in view.get("takes") or []:
-            if (
-                isinstance(t, dict)
-                and t.get("ownerKind") == "final"
-                and t.get("status") == "succeeded"
-                and isinstance(t.get("blobSha"), str)
-                and SHA_RE.match(t["blobSha"])
-            ):
-                shas.append(t["blobSha"])
-                break
     else:
         wf = view.get("workflow") if isinstance(view, dict) else None
         for n in (wf.get("nodes") or []) if isinstance(wf, dict) else []:
-            out = n.get("outputData") if isinstance(n, dict) and isinstance(n.get("outputData"), dict) else {}
+            if not isinstance(n, dict) or n.get("status") != "succeeded" or n.get("stale"):
+                continue
+            check_node_result(n, None)
+            out = n.get("outputData") or {}
             sha = out.get("blobSha")
             if isinstance(sha, str) and SHA_RE.match(sha) and sha not in shas:
                 shas.append(sha)
@@ -531,20 +607,13 @@ def _run_node_shortcut(
         "run": run_res,
     }
     if wait or download:
-        view = wait_project(pid, node_id=node_id, timeout_sec=timeout_sec)
+        view = wait_project(pid, node_id=node_id, run=run_res, fresh_node=True, timeout_sec=timeout_sec)
         node = find_node(view, node_id) or {}
         result["status"] = node.get("status")
         result["activeTakeId"] = node.get("activeTakeId")
         result["output"] = node.get("outputData")
         if node.get("lastError"):
             result["error"] = node.get("lastError")
-        if node.get("status") == "failed":
-            raise StudioFailure(
-                "STUDIO_NODE_FAILED",
-                str(node.get("lastError") or "workflow node failed"),
-                projectId=pid,
-                nodeId=node_id,
-            )
         if download:
             shas = collect_download_shas(view, node_id=node_id)
             target_dir = resolve_out_dir(out_dir)
@@ -792,45 +861,13 @@ def cmd_workflow(ns: argparse.Namespace) -> None:
         run_res = call("POST", f"/projects/{ns.project_id}/workflow/run", body)
         out: dict = {"projectId": ns.project_id, "run": run_res}
         if ns.wait or ns.download:
-            view = wait_project(ns.project_id, node_id=ns.node, timeout_sec=ns.timeout)
+            target_ids = workflow_targets(run_res)
+            view = wait_project(ns.project_id, node_ids=target_ids, run=run_res, timeout_sec=ns.timeout)
             out["workflow"] = view.get("workflow")
-            ordered_ids = [
-                str(x)
-                for x in (run_res.get("orderedNodeIds") or [])
-                if isinstance(x, str) and x
-            ]
-            target_ids = ordered_ids or ([ns.node] if ns.node else [])
-            wf_nodes = ((view.get("workflow") or {}).get("nodes")) or []
-            target_set = set(target_ids)
-            failed_nodes = [
-                {
-                    "id": n.get("id"),
-                    "kind": n.get("kind"),
-                    "status": n.get("status"),
-                    "error": n.get("lastError"),
-                }
-                for n in wf_nodes
-                if isinstance(n, dict)
-                and (not target_set or n.get("id") in target_set)
-                and n.get("status") in ("failed", "canceled")
-            ]
             if ns.download:
-                shas = collect_download_shas(
-                    view,
-                    node_id=ns.node if not ordered_ids else None,
-                    node_ids=ordered_ids if ordered_ids else None,
-                )
+                shas = collect_download_shas(view, node_ids=target_ids)
                 target_dir = resolve_out_dir(ns.out_dir)
                 out["downloads"] = [download_blob(s, target_dir) for s in shas]
-            if failed_nodes:
-                first_err = next((f.get("error") for f in failed_nodes if f.get("error")), None)
-                raise StudioFailure(
-                    "STUDIO_WORKFLOW_RUN_FAILED",
-                    str(first_err or f"{len(failed_nodes)} workflow node(s) failed or canceled"),
-                    projectId=ns.project_id,
-                    runId=run_res.get("runId"),
-                    failedNodes=failed_nodes,
-                )
         lines = [f"runId={run_res.get('runId')} queued={len(run_res.get('queuedNodeIds') or [])}"]
         for d in out.get("downloads") or []:
             lines.append(d["path"])
@@ -860,6 +897,39 @@ def cmd_image(ns: argparse.Namespace) -> None:
     emit(res, _format_shortcut_summary(res), ns.json)
 
 
+def check_explicit_duration(ns: argparse.Namespace, op: str) -> None:
+    # Reject invalid user input before creating a project, uploading or patching.
+    # The master's selected provider remains the authority on unpinned requests.
+    if ns.duration is None:
+        return
+    if ns.duration <= 0:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--duration must be positive")
+    if not ns.model:
+        return
+    kinds = (call("GET", "/status").get("providers") or {}).get("kinds") or []
+    providers = [p for k in kinds if k.get("kind") == "video" for p in k.get("providers", [])
+                 if not ns.provider or p.get("id") == ns.provider]
+    for state in ("ready", "offline"):
+        for p in providers:
+            if p.get("state") != state:
+                continue
+            for model in p.get("models", []):
+                if model.get("id") != ns.model or op not in model.get("ops", []):
+                    continue
+                pricing = model.get("pricing") or {}
+                lo = pricing.get("minSec") or 1
+                hi = pricing.get("maxSec")
+                if ns.end_frame and model.get("maxEndFrameSec"):
+                    cap = model["maxEndFrameSec"]
+                    hi = min(hi, cap) if hi else cap
+                step = model.get("durationStep") or 1
+                if ns.duration < lo or (hi and ns.duration > hi) or (ns.duration - lo) % step:
+                    raise StudioFailure("STUDIO_INVALID_INPUT", f"--duration {ns.duration} is unavailable for {ns.model}",
+                                        minSec=lo, maxSec=hi, durationStep=step)
+                return
+    raise StudioFailure("STUDIO_INVALID_INPUT", f"{ns.model} is unavailable for {op}")
+
+
 def cmd_video(ns: argparse.Namespace) -> None:
     inputs: list[tuple[str, str]] = []
     if ns.image:
@@ -869,6 +939,9 @@ def cmd_video(ns: argparse.Namespace) -> None:
     for p in ns.ref or []:
         inputs.append(("image_ref", p))
     mode = "i2v" if inputs else "t2v"
+    check_explicit_duration(ns, "video.from_image" if inputs else "video.from_text")
+    # JSON null overrides the canvas template's fixed duration. clipDuration()
+    # resolves the default only after the actual model and end-frame mode are known.
     cfg: dict = {
         "prompt": ns.prompt,
         "aspect": ns.aspect,
@@ -1210,19 +1283,12 @@ def cmd_upscale(ns: argparse.Namespace) -> None:
     run_res = call("POST", f"/projects/{pid}/workflow/run", {"mode": "downstream", "nodeId": src_node_id})
     out: dict = {"projectId": pid, "nodeId": up_node_id, "run": run_res}
     if ns.wait or ns.download:
-        view = wait_project(pid, node_id=up_node_id, timeout_sec=ns.timeout)
+        view = wait_project(pid, node_id=up_node_id, run=run_res, fresh_node=True, timeout_sec=ns.timeout)
         node = find_node(view, up_node_id) or {}
         out["node"] = node
         out["status"] = node.get("status")
         out["activeTakeId"] = node.get("activeTakeId")
         out["output"] = node.get("outputData")
-        if node.get("status") in ("failed", "canceled"):
-            raise StudioFailure(
-                "STUDIO_NODE_FAILED",
-                str(node.get("lastError") or f"upscale node {node.get('status')}"),
-                projectId=pid,
-                nodeId=up_node_id,
-            )
         if ns.download:
             shas = collect_download_shas(view, node_id=up_node_id)
             target_dir = resolve_out_dir(ns.out_dir)
@@ -1285,19 +1351,12 @@ def cmd_extract_frame(ns: argparse.Namespace) -> None:
     )
     out: dict = {"projectId": pid, "nodeId": extract_id, "run": run_res}
     if ns.wait or ns.download:
-        view = wait_project(pid, node_id=extract_id, timeout_sec=ns.timeout)
+        view = wait_project(pid, node_id=extract_id, run=run_res, fresh_node=True, timeout_sec=ns.timeout)
         node = find_node(view, extract_id) or {}
         out["node"] = node
         out["status"] = node.get("status")
         out["activeTakeId"] = node.get("activeTakeId")
         out["output"] = node.get("outputData")
-        if node.get("status") in ("failed", "canceled"):
-            raise StudioFailure(
-                "STUDIO_NODE_FAILED",
-                str(node.get("lastError") or f"extract-frame node {node.get('status')}"),
-                projectId=pid,
-                nodeId=extract_id,
-            )
         if ns.download:
             shas = collect_download_shas(view, node_id=extract_id)
             target_dir = resolve_out_dir(ns.out_dir)
@@ -1325,19 +1384,26 @@ def cmd_upload(ns: argparse.Namespace) -> None:
 
 
 def cmd_wait(ns: argparse.Namespace) -> None:
+    if ns.run_id and not ns.node:
+        raise StudioFailure("STUDIO_INVALID_INPUT", "--run-id requires --node")
     view = wait_project(
         ns.project_id,
         node_id=ns.node,
+        run={"runId": ns.run_id} if ns.run_id else None,
         asset_id=ns.asset,
         timeout_sec=ns.timeout,
     )
     out: dict = {"projectId": ns.project_id, "view": view}
+    if ns.node:
+        out["selection"] = {"runId": ns.run_id} if ns.run_id else {"scope": "current_selection"}
     if ns.download:
         shas = collect_download_shas(view, node_id=ns.node, asset_id=ns.asset)
         target_dir = resolve_out_dir(ns.out_dir)
         out["downloads"] = [download_blob(s, target_dir) for s in shas]
     proj = view.get("project") or {}
     lines = [f"projectId={ns.project_id} status={proj.get('status')}"]
+    if ns.node:
+        lines.append(f"node={ns.node} runId={ns.run_id}" if ns.run_id else f"node={ns.node} current selection")
     for d in out.get("downloads") or []:
         lines.append(d["path"])
     emit(out, "\n".join(lines), ns.json)
@@ -1347,16 +1413,26 @@ def cmd_export(ns: argparse.Namespace) -> None:
     res = call(
         "POST",
         f"/projects/{ns.project_id}/export",
-        {"resolution": ns.resolution, "subtitles": ns.subtitles},
+        {"resolution": ns.resolution, "subtitles": ns.subtitles, "deliveryReceiptVersion": 1},
     )
     out: dict = {"projectId": ns.project_id, "export": res}
     if ns.wait or ns.download:
-        view = wait_project(ns.project_id, export_wait=True, timeout_sec=ns.timeout)
+        if res.get("nodeId") and res.get("runId"):
+            view = wait_project(ns.project_id, node_id=res["nodeId"], run=res, timeout_sec=ns.timeout)
+            node = find_node(view, res["nodeId"]) or {}
+            result = node.get("outputData") or {}
+            if (node.get("kind") != "compose_cut" or result.get("resolution") != ns.resolution
+                    or result.get("subtitles") != ns.subtitles):
+                raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "export format changed", runId=res["runId"])
+        else:
+            view = wait_project(ns.project_id, export_result=res, timeout_sec=ns.timeout)
+            result = export_take(view, res) or {}
         out["view"] = view
+        sha = result.get("blobSha")
+        if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
+            raise StudioFailure("STUDIO_RESULT_UNCONFIRMED", "missing export file", projectId=ns.project_id)
         if ns.download:
-            shas = collect_download_shas(view, export_only=True)
-            target_dir = resolve_out_dir(ns.out_dir)
-            out["downloads"] = [download_blob(s, target_dir) for s in shas]
+            out["downloads"] = [download_blob(sha, resolve_out_dir(ns.out_dir))]
     lines = [f"projectId={ns.project_id} export={json.dumps(res, ensure_ascii=False)}"]
     for d in out.get("downloads") or []:
         lines.append(d["path"])
@@ -1788,7 +1864,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--model")
     p.add_argument("--provider")
     p.add_argument("--aspect", default="16:9", choices=("16:9", "9:16", "1:1"))
-    p.add_argument("--duration", type=int, default=5)
+    p.add_argument("--duration", type=int, help="Seconds (default: selected model’s duration)")
     p.add_argument("--image", help="First frame image path")
     p.add_argument("--end-frame", help="End frame image path")
     p.add_argument("--ref", action="append", help="Reference image path (repeatable)")
@@ -1961,8 +2037,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = subparsers.add_parser("wait", parents=[common], help="Wait for project/node/asset tasks to settle")
     p.add_argument("project_id")
-    p.add_argument("--node")
-    p.add_argument("--asset")
+    target = p.add_mutually_exclusive_group()
+    target.add_argument("--node", help="Wait for the selected version; pair with --run-id to require a specific run")
+    target.add_argument("--asset")
+    p.add_argument("--run-id", help="Require the node's successful output to match this workflow run")
     p.add_argument("--timeout", type=int, default=300)
     p.add_argument("--download", action="store_true")
     p.add_argument("--out-dir")

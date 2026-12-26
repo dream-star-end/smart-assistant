@@ -69,7 +69,7 @@ export interface OrchestratorApi {
     userId: string,
     projectId: string,
     body: Record<string, unknown>,
-  ): Promise<{ queued: true } | { reused: true; takeId: string }>
+  ): Promise<{ queued: true; nodeId?: string; runId?: string; exportId?: string } | { reused: true; takeId: string }>
   /** Send a project- or shot-level director instruction directly into the interpret pipeline. */
   sendDirectorMessage(
     userId: string,
@@ -383,7 +383,9 @@ export function makeOrchestratorApi(
             message: '正在按新规格重新合成，免费。',
           })
           kick(projectId)
-          return { queued: true as const }
+          return body.deliveryReceiptVersion === 1
+            ? { queued: true as const, nodeId, runId }
+            : { queued: true as const }
         }
         if (p.status !== 'done')
           throw new HttpError(409, 'STUDIO_NOT_DONE', 'the film is not composed yet')
@@ -400,7 +402,7 @@ export function makeOrchestratorApi(
           `SELECT COUNT(*)::text AS n FROM studio_tasks WHERE project_id = $1 AND kind = 'compose' AND status IN ('failed','canceled')`,
           [projectId],
         )
-        await enqueueStudioTask(c, {
+        const task = await enqueueStudioTask(c, {
           projectId,
           kind: 'compose',
           idempotencyKey: `compose:${projectId}:${inputs.inputsKey}:export:${tries.rows[0]!.n}`,
@@ -410,7 +412,10 @@ export function makeOrchestratorApi(
           variantKey: vKey,
           message: '正在按新规格重新合成，免费。',
         })
-        return { queued: true as const }
+        // On a duplicate submission enqueueStudioTask returns the original identity.
+        return body.deliveryReceiptVersion === 1
+          ? { queued: true as const, exportId: task.id }
+          : { queued: true as const }
       })
     },
     async selectMusic(userId, projectId, body) {

@@ -151,6 +151,7 @@ export interface EnqueueWorkflowRunInput {
 }
 
 export interface EnqueueWorkflowRunResult {
+  deliveryReceiptVersion: 1
   runId: string
   orderedNodeIds: string[]
   immediateNodeIds: string[]
@@ -542,6 +543,21 @@ async function resolveImmediatePayload(
   }
 }
 
+// Bind the selected output to its producer in the SAME node update. A re-run
+// retains the previous output while pending or on failure, and project events
+// are a bounded feed, not durable proof. Never inherit an input node's receipt.
+function serializeWorkflowResult(
+  outputData: Record<string, unknown>,
+  takeId: string | null,
+  runId: string,
+  taskId?: string,
+): string {
+  return JSON.stringify({
+    ...outputData,
+    deliveryReceipt: { runId, taskId, takeId, blobSha: outputData.blobSha ?? null },
+  })
+}
+
 async function persistImmediateNode(
   c: PoolClient,
   projectId: string,
@@ -555,7 +571,7 @@ async function persistImmediateNode(
      SET status = 'succeeded', stale = FALSE, progress = 100, progress_label = '已就绪',
          active_take_id = $3, output_data = $4::jsonb, last_error = NULL, updated_at = NOW()
      WHERE id = $1 AND project_id = $2`,
-    [nodeId, projectId, activeTakeId, JSON.stringify(outputData)],
+    [nodeId, projectId, activeTakeId, serializeWorkflowResult(outputData, activeTakeId, runId)],
   )
   await appendStudioEvent(c, projectId, 'workflow.node_status', {
     nodeId,
@@ -805,6 +821,7 @@ export async function enqueueWorkflowRun(
   if (taskIds.length > 0) input.kick?.(projectId)
 
   return {
+    deliveryReceiptVersion: 1,
     runId,
     orderedNodeIds,
     immediateNodeIds,
@@ -3451,7 +3468,10 @@ export async function executeWorkflowNodeTask(
        SET status = 'succeeded', stale = FALSE, progress = 100, progress_label = $3,
            active_take_id = $4, output_data = $5::jsonb, last_error = NULL, updated_at = NOW()
        WHERE id = $1 AND project_id = $2`,
-      [nodeId, task.projectId, doneLabel, outcome.activeTakeId, JSON.stringify(outcome.outputData)],
+      [
+        nodeId, task.projectId, doneLabel, outcome.activeTakeId,
+        serializeWorkflowResult(outcome.outputData, outcome.activeTakeId, runId, task.id),
+      ],
     )
 
     if (node.kind === 'compose_cut' && outcome.blobSha) {

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import type { Pool, PoolClient } from "pg";
+import { turnRecoveryIdentity } from "@openclaude/protocol";
 import * as storagePkg from "@openclaude/storage";
 import type { MessageLike } from "@openclaude/storage";
 import { resolveConfirmedContainerRebuildAutoResumeEnabled } from "../bootstrap/v5WorkersBootstrap.js";
@@ -722,6 +723,22 @@ describe("OCV5-1004 selfhost confirmed container-rebuild auto-resume", () => {
       reason: "automatic_checkpoint_unsafe",
     });
     assert.equal(activeContainer.admittedCalls.length, 0);
+
+    // OCV5-1624: the same checkpoint is still available for an explicit manual
+    // continuation. No automatic policy or rebuild override may leak into it.
+    const manual = buildAdmitInput();
+    const identity = turnRecoveryIdentity(SESSION_ID, CLIENT_MSG_ID);
+    manual.clientMessageId = identity.clientMessageId;
+    manual.message.id = identity.clientMessageId;
+    manual.recovery = { automatic: false, sourceClientMessageId: CLIENT_MSG_ID, mode: "checkpoint" };
+    const manualRes = await activeContainer.store.admitUserTurn(manual);
+    assert.equal(manualRes.kind, "admitted");
+    assert.equal(activeContainer.admittedCalls.length, 1);
+    assert.equal(
+      activeContainer.queries.filter((sql) => sql.includes("LEFT JOIN agent_containers ac")).length,
+      1,
+      "only the automatic request must read rebuild evidence",
+    );
   });
 
   test("aligns admission mode validation with scheduling for usage-only checkpoint and zero-progress replay after confirmed rebuild (OCV5-1503)", async () => {
@@ -871,5 +888,44 @@ describe("OCV5-1004 selfhost confirmed container-rebuild auto-resume", () => {
       { allowConfirmedContainerRebuildAutoResume: true },
     );
     assert.equal(replayPrepared.ok, true);
+
+    // OCV5-1624: a queued replay is a request, not proof. Usage can settle
+    // while the job is waiting. Admission must re-read it and refuse replay
+    // before any append or dispatch; it must not silently switch the mode.
+    const lateUsage = makeFakeClient({
+      containerRow: vanishedRow,
+      hasSuccessfulUsage: true,
+      sessionMessages: [attempt1Source],
+      finalizedTape: { tape_id: "tape-replay", status: "crashed", waive_reason: null, turn_key: TURN_KEY },
+      tapeRecords: bareRecords,
+    });
+    const admission = createPgDispatchAdmissionStore({
+      pool: { connect: async () => lateUsage.client },
+      options: { expectedGeneration: 1, allowConfirmedContainerRebuildAutoResume: true },
+      deps: { storage: storagePkg, dispatch: { admitDispatch: () => assert.fail("stale replay dispatched") } },
+    } as unknown as PgSessionsCtx);
+    assert.deepEqual(await admission.admitUserTurn(makeValidateInput(replayCmid, replayRecovery)), {
+      kind: "recovery_conflict",
+      reason: "recovery_mode_mismatch",
+    });
+    assert.ok(lateUsage.queries.some((sql) => sql.includes("FROM usage_records")));
+    assert.ok(lateUsage.queries.some((sql) => sql.includes("LEFT JOIN agent_containers ac")));
+    assert.ok(!lateUsage.queries.some((sql) => sql.includes("UPDATE client_sessions")));
+
+    // Once a request is recorded, a duplicate must still match the *recorded*
+    // lineage/mode. New evidence cannot rebind that identity to a checkpoint.
+    const recorded = makeFakeClient({ sessionMessages: [attempt1Source, replayPrepared.message] });
+    const validateDuplicate = (recovery: typeof replayRecovery) =>
+      validateAndPrepareRecoveryMessage(
+        recorded.client,
+        makeValidateInput(replayCmid, recovery),
+        recovery,
+        { allowConfirmedContainerRebuildAutoResume: true },
+      );
+    assert.deepEqual(await validateDuplicate(replayRecovery), replayPrepared);
+    assert.deepEqual(await validateDuplicate({ ...replayRecovery, mode: "checkpoint" }), {
+      ok: false,
+      result: { kind: "recovery_conflict", reason: "identity_reused" },
+    });
   });
 });

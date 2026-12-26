@@ -787,6 +787,25 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline
 
+      - name: Record scope and selection parity (advisory)
+        if: matrix.part == 1
+        continue-on-error: true
+        run: |
+          node --import tsx scripts/check-architecture-scope.ts --json "$RUNNER_TEMP/architecture-scope.json"
+          node --import tsx scripts/impact/replay.mjs > "$RUNNER_TEMP/path-replay.json"
+
+      - name: Publish scope observations
+        if: always() && matrix.part == 1
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: path-responsibilities
+          path: |
+            ${{ runner.temp }}/architecture-scope.json
+            ${{ runner.temp }}/path-replay.json
+          retention-days: 14
+          if-no-files-found: error
+
       - name: Wait for test fixture
         shell: bash
         run: |

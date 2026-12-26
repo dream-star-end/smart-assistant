@@ -65,19 +65,20 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
 }
 
 function git(cwd: string, args: string[]): string[] {
-  const r = spawnSync("git", args, { cwd, encoding: "utf8" });
-  if (r.status !== 0) return [];
-  return (r.stdout || "")
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 16 * 1024 * 1024 });
+  if (r.status !== 0 || r.error) {
+    throw new Error(`git ${args[0]} failed; cannot infer changed paths: ${r.error?.message || r.stderr}`);
+  }
+  return r.stdout.split("\0").filter(Boolean);
 }
 
 export function collectChangedFiles(cwd: string, base: string): { files: string[]; source: string } {
-  const committed = git(cwd, ["diff", "--name-only", `${base}...HEAD`]);
-  const unstaged = git(cwd, ["diff", "--name-only"]);
-  const staged = git(cwd, ["diff", "--name-only", "--cached"]);
-  const untracked = git(cwd, ["ls-files", "--others", "--exclude-standard"]);
+  // Both sides matter: moving a file out of a package must still select its tests.
+  const diff = ["diff", "--no-renames", "--name-only", "-z"];
+  const committed = git(cwd, [...diff, "--end-of-options", `${base}...HEAD`, "--"]);
+  const unstaged = git(cwd, diff);
+  const staged = git(cwd, [...diff, "--cached"]);
+  const untracked = git(cwd, ["ls-files", "-z", "--others", "--exclude-standard"]);
   const files = [...new Set([...committed, ...unstaged, ...staged, ...untracked])].sort();
   return {
     files,
@@ -106,7 +107,7 @@ export function formatSelection(sel: GateSelection, source: string): string {
   else for (const f of sel.files) lines.push(`  - ${f}`);
   lines.push(`[check:v5:fast] selected gates (${sel.selected.length}/${ALL_GATE_IDS.length}):`);
   if (sel.selected.length === 0) {
-    lines.push("  (none — docs/文案类改动,本地快车道不跑质量门)");
+    lines.push("  (none — 没有匹配本地检查，不代表已验收；请核对专用验证与未知项)");
   } else {
     for (const id of sel.selected) {
       const why = uniqueReasons(sel.triggers, id);
@@ -204,7 +205,7 @@ function typecheckCommands(sel: GateSelection, cwd: string): { label: string; co
 }
 
 export function gateCommand(gate: GateMeta, base?: string): { command: string; args: string[] } {
-  const args = ["run", gate.npmScript];
+  const args = gate.npmPrefix ? ["--prefix", gate.npmPrefix, "run", gate.npmScript] : ["run", gate.npmScript];
   const extra: string[] = [];
   if (gate.npmArgs?.length) extra.push(...gate.npmArgs);
   if (gate.passBaseFlag && base) extra.push("--base", base);
@@ -278,6 +279,17 @@ export async function runFast(opts: FastCliOptions): Promise<number> {
 
   const sel = selectGates(files);
   console.log(formatSelection(sel, source));
+  // Advisory only: an unavailable or stale report cannot erase any selected gate.
+  if (sel.files.length) {
+    const report = spawnSync(process.execPath, ["--import", "tsx", "scripts/impact/report.mjs", "--stdin", "--brief"], {
+      cwd: opts.cwd,
+      input: JSON.stringify(sel.files),
+      encoding: "utf8",
+      timeout: 5_000,
+    });
+    if (report.status === 0 && report.stdout?.trim()) console.log(report.stdout.trimEnd());
+    else console.warn("[check:v5:fast] 影响报告不可用，业务影响范围未知，仍按原选门执行。");
+  }
 
   if (sel.selected.length === 0) {
     const ms = Date.now() - t0;
