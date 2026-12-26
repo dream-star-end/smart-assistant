@@ -16,7 +16,7 @@ const snapshot = {
   swarmId: "import-check", title: "导入流程巡检", boardMode: "swarm", phase: "running",
   revision: 1, startedAt: Date.now() - 5000, updatedAt: Date.now(),
   members: [
-    { name: "parser", role: "worker", status: "working", stepCount: 3, unreadCount: 0 },
+    { name: "parser", role: "worker", status: "working", activity: "运行命令 · vitest", stepCount: 3, unreadCount: 15 },
     { name: "verifier", role: "verifier", status: "waiting", stepCount: 1, unreadCount: 1 },
   ],
   channels: [{ name: "main", memberCount: 2, postCount: 3 }],
@@ -62,6 +62,22 @@ test("swarm: live member states, ordered board posts and roster filtering", { ti
     await card.getByTestId("swarm-member-grid").waitFor();
     assert.equal(preview.stats.inboundMessages[0].peer.id, BOARD_SESSION);
     assert.equal(await card.getByTestId("swarm-member-dot-parser").getAttribute("aria-label"), "运行中");
+    const seat = card.getByTestId("swarm-member-grid").getByRole("button", { name: /parser/ });
+    assert.match(await seat.innerText(), /15 条未读/);
+    assert.equal(await seat.locator("code").innerText(), "vitest");
+    for (const width of [375, 1440]) {
+      await page.setViewportSize({ width, height: 960 });
+      assert.equal(await card.evaluate((el) => el.scrollWidth <= el.clientWidth), true, `card fits at ${width}px`);
+      assert.equal(await seat.evaluate((el) => getComputedStyle(el).borderTopWidth), "0px");
+      assert.equal(await seat.evaluate((el) => el.scrollWidth <= el.clientWidth), true, `row fits at ${width}px`);
+    }
+    const timing = card.getByTestId("swarm-inline-telemetry-toggle");
+    const memberClock = seat.getByTestId("swarm-member-live-elapsed-parser");
+    assert.equal(await memberClock.count(), 0);
+    await timing.click();
+    assert.match(await memberClock.innerText(), /成员计时/);
+    await timing.click();
+    assert.equal(await memberClock.count(), 0);
     const standby = card.getByTestId("swarm-standby-toggle");
     assert.equal(await standby.getAttribute("aria-expanded"), "false");
     await standby.click();
