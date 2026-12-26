@@ -13,6 +13,7 @@ import type { ClientRequest, IncomingMessage, ServerResponse } from 'node:http'
 import { request as httpRequest } from 'node:http'
 import type { TLSSocket } from 'node:tls'
 import {
+  CODEX_NATIVE_BRIDGE_HEADER,
   COLLAB_BRIDGE_AGENT_HEADER,
   COLLAB_BRIDGE_MODEL_HEADER,
   COLLAB_BRIDGE_SESSION_HEADER,
@@ -53,6 +54,8 @@ export interface CollabSessionParentLookup {
 export interface ContainerApiProxyDeps {
   v3: V3SupervisorDeps
   bridgeSecret: string
+  /** Present only on a verified selfhost owner request from the master. */
+  codexNativeOwnerUid?: bigint
   selfHostId?: string
   getHostById?: (id: string) => Promise<ComputeHostRow | null>
   tunnelDial?: typeof dialTunnelSocket
@@ -89,14 +92,14 @@ function isBoundIpAllowed(ip: string): boolean {
   return isPlatformContainerIp(ip)
 }
 
-async function readRequestBodyCapped(req: IncomingMessage): Promise<Buffer> {
+async function readRequestBodyCapped(req: IncomingMessage, limit = MAX_REQUEST_BODY_BYTES): Promise<Buffer> {
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
     total += buf.length
-    if (total > MAX_REQUEST_BODY_BYTES) {
-      throw new ContainerRequestBodyTooLargeError(`request body exceeds ${MAX_REQUEST_BODY_BYTES} bytes`)
+    if (total > limit) {
+      throw new ContainerRequestBodyTooLargeError(`request body exceeds ${limit} bytes`)
     }
     chunks.push(buf)
   }
@@ -302,6 +305,7 @@ async function dispatchLocal(
   const host = req.headers.host ?? 'x.invalid'
   const reqUrl = new URL(req.url ?? '/', `http://${host}`)
   const headers = buildBridgeHeaders(req, status, deps.bridgeSecret, body, collabParent)
+  if (reqUrl.pathname === '/api/codex-native') headers[CODEX_NATIVE_BRIDGE_HEADER] = 'selfhost'
   const requestImpl = deps.httpRequestImpl ?? httpRequest
 
   await new Promise<void>((resolve) => {
@@ -439,6 +443,7 @@ async function dispatchTunnel(
     const host = req.headers.host ?? 'x.invalid'
     const reqUrl = new URL(req.url ?? '/', `http://${host}`)
     const headers = buildBridgeHeaders(req, status, deps.bridgeSecret, body, collabParent)
+    if (reqUrl.pathname === '/api/codex-native') headers[CODEX_NATIVE_BRIDGE_HEADER] = 'selfhost'
     const params = new URLSearchParams(reqUrl.search)
     params.set('port', String(status.port))
     const pathAndQuery = `${reqUrl.pathname}?${params.toString()}`
@@ -527,9 +532,15 @@ export async function containerApiProxy(
     return
   }
 
+  const codexNative = rule.label === '/api/codex-native'
+  if (codexNative && deps.codexNativeOwnerUid !== uid) {
+    sendJsonError(res, 403, 'FORBIDDEN', 'owner session required', ctx.requestId)
+    return
+  }
+
   let body: Buffer
   try {
-    body = await readRequestBodyCapped(req)
+    body = await readRequestBodyCapped(req, codexNative ? (method === 'GET' ? 0 : 4096) : MAX_REQUEST_BODY_BYTES)
   } catch (err) {
     if (err instanceof ContainerRequestBodyTooLargeError) {
       sendJsonError(res, 413, 'PAYLOAD_TOO_LARGE', 'request body too large', ctx.requestId)
@@ -549,6 +560,10 @@ export async function containerApiProxy(
     : await getV3ContainerStatus(deps.v3, uidNum)
   if (!status || status.state !== 'running') {
     sendJsonError(res, 503, 'CONTAINER_NOT_RUNNING', 'container is not running', ctx.requestId)
+    return
+  }
+  if (codexNative && status.userId !== uidNum) {
+    sendJsonError(res, 403, 'FORBIDDEN', 'container binding mismatch', ctx.requestId)
     return
   }
   if (!isBoundIpAllowed(status.boundIp) || status.port !== V3_CONTAINER_PORT) {

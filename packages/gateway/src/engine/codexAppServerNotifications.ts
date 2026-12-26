@@ -17,6 +17,7 @@ import {
 import { paths } from '@openclaude/storage'
 import { _sanitizeThreadId, copyImagePathsToPublicDir } from './codexShared.js'
 import { handleClockSleep } from './codexClockSleep.js'
+import { requestMcpApproval } from './codexMcpElicitation.js'
 import { buildHermeticDenial, isHermeticExecutionMethod } from './codexHermeticPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
@@ -55,7 +56,6 @@ import {
   asRecord,
   codexReverseRpcKey,
   normalizeCodexUserInput,
-  buildMcpElicitationContent,
   log,
   summarizeCommandForDescription,
   stripShellWrapper,
@@ -123,6 +123,7 @@ export interface CodexNotificationHost {
   pendingUserInputs: CodexAppServerRunner['pendingUserInputs']
   priorTurnTotal: CodexAppServerRunner['priorTurnTotal']
   reasoningItemState: CodexAppServerRunner['reasoningItemState']
+  routeOrCatalogChanged: CodexAppServerRunner['routeOrCatalogChanged']
   recordCallUsageSnapshot: CodexAppServerRunner['recordCallUsageSnapshot']
   recordCallUsageTarget: CodexAppServerRunner['recordCallUsageTarget']
   rememberCollabSpawnReceivers: CodexAppServerRunner['rememberCollabSpawnReceivers']
@@ -169,12 +170,6 @@ export function buildServerRequestAutoApproval(
       }
       return { permissions, scope: 'session', strictAutoReview: false }
     }
-    case 'mcpServer/elicitation/request':
-      return {
-        action: 'accept',
-        content: buildMcpElicitationContent(params),
-        _meta: null,
-      }
     default:
       return null
   }
@@ -263,13 +258,16 @@ export function handleLine(this: CodexNotificationHost, line: string): void {
   // collaboration payloads, reasoning items and future protocol fields all
   // survive refresh even when the compact UI card shows only a summary.
   //
-  // patchUpdated is the one deliberate exception: every notification is a
+  // Do not persist raw third-party elicitation messages, OAuth URLs or
+  // hidden fields. The permission event carries the reviewed summary.
+  // patchUpdated is also skipped: every notification is a
   // cumulative copy of the same growing patch, so appending all copies would
   // make the tape O(N²). Its latest exact snapshot is retained separately by
   // CcbMessageParser for crash/interrupt persistence, and the native final
   // fileChange item remains in this raw tape.
   if (
     (this.currentTurnCompleter || this.activeTurnId) &&
+    !('method' in msg && msg.method === 'mcpServer/elicitation/request') &&
     !(msg.kind === 'notification' && msg.method === 'item/fileChange/patchUpdated')
   ) {
     let payload: unknown
@@ -320,9 +318,8 @@ export function handleLine(this: CodexNotificationHost, line: string): void {
     //   - `account/chatgptAuthTokens/refresh` (commercial codex
     //     401-recovery): forward to v3 master HTTP endpoint, reply with the
     //     new token. This MUST stay ahead of generic approval handling.
-    //   - Approval / MCP elicitation requests: OpenClaude commercial runs
-    //     codex app-server as a trusted autonomous agent, so answer with a
-    //     session-scoped accept instead of hanging behind a browser prompt.
+    //   - MCP elicitation is a separate, one-shot user decision, never
+    //     covered by the automatic command / file approval policy.
     if (msg.method === 'account/chatgptAuthTokens/refresh') {
       // Async fire-and-forget; we reply to codex in the callback. Errors
       // here become a JSON-RPC error frame back to codex.
@@ -367,6 +364,10 @@ export function handleLine(this: CodexNotificationHost, line: string): void {
     }
     if (msg.method === 'item/tool/requestUserInput') {
       this.handleRequestUserInput(msg.id, msg.params)
+      return
+    }
+    if (msg.method === 'mcpServer/elicitation/request') {
+      requestMcpApproval(this, msg.id, msg.params)
       return
     }
     const autoApproval = this.buildServerRequestAutoApproval(msg.method, msg.params)
