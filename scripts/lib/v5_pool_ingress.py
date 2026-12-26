@@ -77,6 +77,7 @@ class IngressConfig:
     ext4_builder: object = None
     fstrim_runner: object = None
     prewarm: bool = False
+    ts_cpu_limit: str = ''
 
 
 def unique_keys(pairs):
@@ -334,6 +335,20 @@ def prewarm_images(cfg, deps_img, job_img):
     _ready_for_read(cfg, deadline)
     print(f'pool_warm_v1 bytes={total} cold_bytes={cold} elapsed_ms={int((time.monotonic()-start)*1000)}',
           flush=True)
+
+
+def stage_ts_limit(cfg, job_dir, profile):
+    # Only after non-commercial prewarming. The trusted ingress creates
+    # this marker OUTSIDE the guest image. It cannot raise a limit.
+    # The web checker exhausted its guest deadline on a single CPU. Keep
+    # both Web profiles at the existing operator allocation.
+    if cfg.prewarm and cfg.ts_cpu_limit and profile == 'root-ts':
+        if cfg.ts_cpu_limit not in ('1', '2'):
+            raise ValueError('invalid TS cap')
+        marker = job_dir / 'ts-vcpus'
+        with marker.open('x', encoding='ascii') as f:
+            f.write(cfg.ts_cpu_limit + '\n')
+        marker.chmod(0o444)  # Readable to the launcher even under a strict umask.
 
 
 def default_unit_control(action, unit, systemctl_bin):
@@ -636,6 +651,7 @@ class IngressServer:
             if self.cfg.prewarm:
                 phase = 'prewarm'
                 prewarm_images(self.cfg, deps_img, job_img)
+                stage_ts_limit(self.cfg, job_dir, req['profile'])
 
             phase = 'acquire'
             acq = permit_ctl_call(self.cfg, {'op': 'acquire', 'job': job})
@@ -836,7 +852,9 @@ def main():
     if len(sys.argv) != 1 or os.getuid() != 0 or os.geteuid() != 0:
         print('v5_pool_ingress daemon must run as root with no args (or --ssh-client)', file=sys.stderr)
         return 2
-    server = IngressServer(IngressConfig(prewarm=os.environ.get('OC_POOL_PREWARM') == '1'))
+    server = IngressServer(IngressConfig(
+        prewarm=os.environ.get('OC_POOL_PREWARM') == '1',
+        ts_cpu_limit=os.environ.get('OC_POOL_TS_VCPUS', '')))
 
     def handle_sig(*_):
         server.stop()

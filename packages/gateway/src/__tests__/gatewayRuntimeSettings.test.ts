@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   baselineSkillsEnv,
+  nativeCodexHome,
   codexFeatureSettings,
   containerInstanceId,
   cursorRelaySettings,
@@ -133,4 +134,9 @@ test('exact flags, delegated flags, and bridge defaults are not interchangeable'
   assert.equal(gatewayBridgeIp({}), '')
   assert.equal(containerInstanceId({ OC_CONTAINER_ID: '0' }), null)
   assert.equal(containerInstanceId({ OC_CONTAINER_ID: '42' }), 42)
+})
+
+test('native tools read the exact injected home without falling back to a login directory', () => {
+  assert.equal(nativeCodexHome({ HOME: '/home/agent' }), undefined)
+  assert.equal(nativeCodexHome({ CODEX_HOME: ' /home/agent/.codex ' }), ' /home/agent/.codex ')
 })

@@ -24,6 +24,7 @@ import {
   isSelfhealWebhookPath,
 } from '../../selfheal/webhookReceiver.js'
 import { isFlowPoolAgentId } from '../../flow/poolContainer.js'
+import { getBearerToken } from '../authHelpers.js'
 import {
   containerApiProxy,
   extractAgentBrowserAgentId,
@@ -420,13 +421,38 @@ export async function tryHandleContainerApiProxy(input: {
 }): Promise<boolean> {
   const { req, res, path, method, deps, httpLogger, extractToken, extractContainerUnready } = input
 
+  // This management route must never fall through to the host gateway, even
+  // for admins. isSelfhostV5 is derived from the verified deployment identity.
+  const codexNative = path === '/api/codex-native'
   if (!deps.v3Supervisor || !deps.bridgeSecret || !matchContainerApiProxyRoute(path, method)) {
-    return false
+    if (!codexNative) return false
+    setSecurityHeaders(res)
+    const requestId = ensureRequestId(req)
+    res.setHeader(REQUEST_ID_HEADER, requestId)
+    sendError(res, 404, 'NOT_FOUND', 'route unavailable', requestId)
+    return true
   }
 
   setSecurityHeaders(res)
   const requestId = ensureRequestId(req)
   res.setHeader(REQUEST_ID_HEADER, requestId)
+  if (codexNative) {
+    if (deps.isSelfhostV5 !== true) {
+      sendError(res, 404, 'NOT_FOUND', 'route unavailable', requestId)
+      return true
+    }
+    if (req.headers['x-oc-host-scope'] !== undefined ||
+        (method === 'POST' && req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+      sendError(res, 403, 'FORBIDDEN', 'owner session required', requestId)
+      return true
+    }
+    if (method === 'POST' && (req.url?.includes('?') ||
+        !/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] ?? ''))) {
+      sendError(res, 400, 'BAD_REQUEST', 'expected a JSON request without query parameters', requestId)
+      return true
+    }
+  }
+
   const apiProxyLog = httpLogger.child({
     requestId,
     route: '__container_api_proxy__',
@@ -434,9 +460,13 @@ export async function tryHandleContainerApiProxy(input: {
     path,
     clientIp: clientIpOf(req),
   })
-  const token = extractToken(req)
+  const token = codexNative ? getBearerToken(req) : extractToken(req)
   const claims = token ? verifyCommercialJwtSync(token, deps.jwtSecret) : null
   if (!claims) {
+    if (codexNative) {
+      sendError(res, 401, 'UNAUTHORIZED', 'login required', requestId)
+      return true
+    }
     // Let BLOCKED_FOR_USER_RULES / gateway auth produce the canonical 401.
     return false
   }
@@ -498,6 +528,11 @@ export async function tryHandleContainerApiProxy(input: {
     targetUid = BigInt(claims.sub)
   }
 
+  // Checking whether to show the entry must not start a sleeping container.
+  if (codexNative && method === 'GET' && req.url === '/api/codex-native?view=availability') {
+    sendJson(res, 200, { enabled: true })
+    return true
+  }
   if (deps.ensureContainerReady) {
     try {
       await deps.ensureContainerReady(targetUid)
@@ -539,6 +574,7 @@ export async function tryHandleContainerApiProxy(input: {
       {
         v3: deps.v3Supervisor,
         bridgeSecret: deps.bridgeSecret,
+        ...(codexNative ? { codexNativeOwnerUid: targetUid } : {}),
         selfHostId: selfHostIdForProxy,
         getHostById: computePoolGetHostById,
         tunnelDial: defaultTunnelDial,

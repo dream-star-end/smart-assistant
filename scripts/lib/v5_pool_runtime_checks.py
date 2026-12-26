@@ -615,6 +615,43 @@ class VmLauncherTests(unittest.TestCase):
                 self.assertTrue(any('serial=oc-deps' in a for a in argv))
                 self.assertTrue(any('serial=oc-job' in a for a in argv))
 
+                # Only the trusted ingress can request less parallelism, for
+                # pure TS jobs on opt-in prewarmed nodes, never from the pack.
+                cap = job_dir / 'ts-vcpus'
+                icfg = ingress_mod.IngressConfig()
+                ingress_mod.stage_ts_limit(icfg, job_dir, 'root-ts')
+                self.assertFalse(cap.exists())
+                icfg.ts_cpu_limit = '1'
+                ingress_mod.stage_ts_limit(icfg, job_dir, 'root-ts')
+                self.assertFalse(cap.exists())
+                icfg.prewarm = True
+                for profile in ('web-ts', 'web-build', 'gateway', 'kernel'):
+                    ingress_mod.stage_ts_limit(icfg, job_dir, profile)
+                    self.assertFalse(cap.exists())
+                for limit in ('1', '2'):
+                    icfg.ts_cpu_limit = limit
+                    ingress_mod.stage_ts_limit(icfg, job_dir, 'root-ts')
+                    self.assertEqual(cap.stat().st_mode & 0o777, 0o444)
+                    limited = vm_once.build_qemu_argv(vm_once.resolve_job_inputs(JOB_A, cfg), cfg)
+                    self.assertEqual(limited[limited.index('-smp') + 1], limit)
+                    with patch.object(cfg, 'vcpus', 1):
+                        reduced = vm_once.build_qemu_argv(vm_once.resolve_job_inputs(JOB_A, cfg), cfg)
+                        self.assertEqual(reduced[reduced.index('-smp') + 1], '1')
+                    self.assertEqual(limited[limited.index('-m') + 1], str(cfg.memory_mib))
+                    self.assertEqual(argv[argv.index('-smp') + 1], str(cfg.vcpus))
+                    cap.unlink()
+                icfg.ts_cpu_limit = '8'
+                with self.assertRaises(ValueError):
+                    ingress_mod.stage_ts_limit(icfg, job_dir, 'root-ts')
+                cap.symlink_to(deps_file)
+                with self.assertRaises(vm_once.LaunchError):
+                    vm_once.resolve_job_inputs(JOB_A, cfg)
+                cap.unlink()
+                cap.write_bytes(b'8\n')
+                with self.assertRaises(vm_once.LaunchError):
+                    vm_once.resolve_job_inputs(JOB_A, cfg)
+                cap.unlink()
+
                 # Reject bad job id
                 with self.assertRaises(vm_once.LaunchError):
                     vm_once.resolve_job_inputs('../escape', cfg)

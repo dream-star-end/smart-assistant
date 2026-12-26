@@ -18,6 +18,7 @@ import {
 } from '../codexLaunchOverrides.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
+import { MCP_DECLINED, mcpDecision } from './codexMcpElicitation.js'
 import {
   CODEX_ULTRA_NATIVE_MULTI_AGENT_ARGS,
   allowsLocalUltraNativeMultiAgent,
@@ -265,6 +266,14 @@ export function sendPermissionResponse(
   if (!pending) return false
 
   const response = asRecord(responseUnk)
+  if (pending.mcpApproval) {
+    // Consume first: never resend an approval on a failed or ambiguous write.
+    this.takePendingUserInput(requestId)
+    const result = this.writeRaw(jsonRpcResult(pending.rpcId, mcpDecision(pending, response)))
+    this.lastActivityAt = Date.now()
+    this.emitUserInputWaitStatus()
+    return result
+  }
   const codexAnswers: Record<string, { answers: string[] }> = {}
   if (response.behavior === 'allow') {
     const updatedInput = asRecord(response.updatedInput)
@@ -295,7 +304,7 @@ export function settlePendingUserInputsForTurn(
   for (const requestId of requestIds) {
     const pending = this.takePendingUserInput(requestId)
     if (!pending) continue
-    this.writeRaw(jsonRpcResult(pending.rpcId, { answers: {} }))
+    this.writeRaw(jsonRpcResult(pending.rpcId, pending.mcpApproval ? MCP_DECLINED : { answers: {} }))
   }
   if (requestIds.length > 0) {
     this.emitUserInputWaitStatus()

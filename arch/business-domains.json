@@ -1639,7 +1639,8 @@
         "packages/commercial/src/__tests__/prop.billingConservation.test.ts",
         "packages/commercial/src/__tests__/modelCatalogDb.integ.test.ts",
         "packages/commercial/src/__tests__/billingReconciliation.test.ts",
-        "packages/commercial/src/__tests__/modelCatalogAdmin.test.ts"
+        "packages/commercial/src/__tests__/modelCatalogAdmin.test.ts",
+        "packages/commercial/src/__tests__/ledger.test.ts"
       ],
       "targets": [
         "Web 模型选择器与账单页",

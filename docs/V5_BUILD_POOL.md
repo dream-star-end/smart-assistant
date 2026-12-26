@@ -8,6 +8,7 @@
 
     python3 -I -B scripts/v5-build-pool.py --status
     python3 -I -B scripts/v5-build-pool.py typecheck
+    python3 -I -B scripts/v5-build-pool.py --remote-only root-ts
 
     python3 -I -B scripts/v5-build-pool.py protocol
     python3 -I -B scripts/v5-build-pool.py client-core
@@ -247,3 +248,39 @@ gateway（容器网关打包）、protocol / kernel / client-core / channels（�
   在持个人 broker 独占维护锁、远端 ingress-run/deps 锁且作业目录为空时，备份并替换 permit，
   仅重启许可及接入服务，核实 fresh SELECT 1、PG 与站点进程不变。回退使用相同空闲窗和备份。
   不以普通容器或共享业务机的宿主 shell 替代缺少 KVM 的一次性隔离客机。
+
+## 大型编译专项（OCV5-1636）
+
+- 工作树需要根类型检查、又不希望在远端被拒后启动本机大编译时，执行
+  `python3 -I -B scripts/v5-build-pool.py --remote-only root-ts`。
+  同样支持 web-ts、web-build 和组合 typecheck。该选项不改默认路径，也不拦截原始 npm/tsc。
+  无可信快照、未取得结果或输入变化不能算成功；未分流返回 75，不回退、不重投。
+  要区分未分流与真实 guest rc=75，核对 client 的 guest 行与代理的 pool_dispatch_v1。
+  与默认调用使用不同单飞键，避免把本机通过当作远端结果。仅开发预检，不给发布门提供凭据。
+- 仅非商业代理的 root-ts/web-ts/web-build 给整个 SSH RUN 1280 秒预算：传输按 150 秒估计，
+  另计制镜 60、预热 60、许可及启动 18、连接和等结果 45+870、清理 47 秒及余量。
+  外层 relay 对这三个 profile 使用 2220 秒，覆盖排队、依赖准备及同步。没有延长客机命令 780 秒、
+  VM 900 秒、授权 930 秒及任何健康探测期限；非零结果仍原样返回。小任务和商业代理 RUN 仍为 890 秒。
+- --status 的 large_compiles_24h_last_1000_lines 与监测的 large_compiles 按大型任务分别列出
+  有效调度数、真实客机响应、退出码 0 次数和占比（guest/decisions），另列准入拒绝与执行阶段未返回数。
+  省略无样本类型。使用相同时间窗对照香港 pool_revoke_v1 与 pool_run_v1；不能从 run.unavailable
+  直接推断编译错误、超时或已在本机重跑，也不能用一次单测的成功代表根编译成功。
+- 香港本地策略（不是所有机器的默认值）：先核 CPU 拓扑与 VM 的 4–15 掩码。在预留区给
+  oc-v5-pool-permit.service 配置 `AllowedCPUs=1-3`，只约束许可进程及其低权限客户端，
+  不修改 PostgreSQL、站点或业务服务。对已启用非商业预热的入口可设 `OC_POOL_TS_VCPUS=1` 或 `2`，
+  仅 root-ts 在预热和主机范围核验后生成一次性、只读的 ts-vcpus 标记。
+  标记在提交包和客机磁盘之外；启动器核验属主、目录及文件类型，CPU 取原上限与标记值的较小者，
+  无权加核、加内存或执行其他命令。单核 web-ts 实测触发过 780 秒超时，
+  web-ts、web-build 和其他任务保留原来的 3 vCPU。
+- 仅 site_db_shared 的监督单元可选择 `OC_POOL_STEAL_YIELD=1`。仅上述带标记作业启用：
+  观察宿主 /proc/stat 总 CPU 时间（guest 不重复计），约每 250ms 采样；steal 占比达到
+  12% 时暂停自己启动的该台虚机一个节拍，重新核验全套准入再继续；没有改探针频率、延迟、
+  PSI 或撤销条件。守卫复检由 1 秒加密至 250ms，原墙钟期限继续计时。pool_pace_v1 是让行次数，
+  不是派单证据。此方式不能保证上游持续争用时还可分流。
+- 更新、回退均须在个人 broker-dispatch 独占锁、香港 ingress-run/deps 锁、VM 已退出、
+  无在途 job 时进行。核对旧摘要并备份，先更新 guard、vm-once，再更新 ingress；重新加载
+  单元并仅重启接入层，核许可 / 探针、当前进程和实机客机应答。回退先移除本项专用配置并
+  恢复备份，恢复许可单元先前的 CPU 掩码。不能用关闭数据库保护换取通过。
+- 同机上游争用时可以在空闲维护窗核实并分开 CPU 掩码；香港试点为许可进程 1–3、
+  个人冷存储代理 4–11、VM 12–15，业务进程保持原状。仅限此 16 核宿主。替换单元原列表要先
+  重置再赋值；以 cpuset.cpus.effective 和实际 PID 为准，不能只看 systemctl 配置文本。

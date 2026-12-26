@@ -5,11 +5,12 @@ import {
   Inbox,
   RotateCw,
   Scale,
+  ReceiptText,
   ScrollText,
-} from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Badge, Button, EmptyState, Input, useToast } from "../../../components/ui";
-import { cn } from "../../../lib/utils";
+} from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Badge, Button, EmptyState, Input, useToast } from '../../../components/ui'
+import { cn, formatCredits, ratioPct } from '../../../lib/utils'
 import {
   AdvancedDetailsSection,
   ChartCard,
@@ -22,453 +23,453 @@ import {
   StatCardRow,
   donutConfig,
   useChart,
-} from "../../components";
-import { adminGet, adminText, apiErrorMessage } from "../../lib/adminApi";
-import { getAdminPage } from "../../routesMeta";
-import { useAdminRoute } from "../../router";
+} from '../../components'
+import { adminGet, adminText, apiErrorMessage } from '../../lib/adminApi'
+import { getAdminPage } from '../../routesMeta'
+import { useAdminRoute } from '../../router'
 
-// ── 权威枚举(与 vanilla admin.js:28 + 后端 LEDGER_REASONS 一致)──
-const LEDGER_REASONS = [
-  "topup",
-  "chat",
-  "agent_chat",
-  "agent_subscription",
-  "refund",
-  "admin_adjust",
-  "promotion",
-] as const;
-type LedgerReason = (typeof LEDGER_REASONS)[number];
-const LEDGER_REASON_LABELS: Record<string, string> = {
-  topup: "充值",
-  chat: "对话",
-  agent_chat: "Agent 对话",
-  agent_subscription: "Agent 订阅",
-  refund: "退款",
-  admin_adjust: "管理员调整",
-  promotion: "活动赠送",
-};
-const QUICK_REASON_PILLS: readonly { value: LedgerReason | ""; label: string }[] = [
-  { value: "", label: "全部" },
-  { value: "topup", label: "充值" },
-  { value: "admin_adjust", label: "管理员调整" },
-  { value: "refund", label: "退款" },
-];
-type TimePresetKey = "today" | "7d" | "30d";
+import { LedgerDetail } from './LedgerDetail'
+import {
+  BUCKETS,
+  bucketLabel,
+  type LedgerFilters,
+  type LedgerResp,
+  type LedgerRow,
+  note,
+  signedCredits,
+  sourceLabel,
+  summarize,
+  usageSummary,
+} from './ledgerView'
+
+const QUICK_REASON_PILLS = [
+  { label: '全部', value: '' },
+  { label: '只看消费', value: 'spend' },
+  { label: '充值', value: 'topup' },
+  { label: '管理员调整', value: 'admin_adjust' },
+  { label: '退款', value: 'refund' },
+]
+
+type TimePresetKey = 'today' | '7d' | '30d'
 const QUICK_TIME_PRESETS: readonly { key: TimePresetKey; label: string }[] = [
-  { key: "today", label: "今天" },
-  { key: "7d", label: "近 7 天" },
-  { key: "30d", label: "近 30 天" },
-];
-const LEDGER_CHANNEL_LABELS: Record<string, string> = { web: "网页", wechat: "微信" };
-const PAGE_SIZE = 50;
+  { key: 'today', label: '今天' },
+  { key: '7d', label: '近 7 天' },
+  { key: '30d', label: '近 30 天' },
+]
+const PAGE_SIZE = 50
 
-type LedgerRow = {
-  id: string;
-  user_id: string;
-  delta: string;
-  balance_after: string;
-  reason: string;
-  workload?: string | null;
-  channel: string | null;
-  model: string | null;
-  memo: string | null;
-  created_at: string;
-};
-type LedgerResp = { rows: LedgerRow[]; next_before: string | null };
-
-type Filter = { userId: string; reason: LedgerReason | ""; from: string; to: string };
-
-/** cents(字符串/数字)→ ¥X.XX(千分位),与 vanilla fmtCents 逐字节等价。 */
-function fmtCents(cents: string | number | null | undefined): string {
-  if (cents == null) return "¥0.00";
-  const s = String(cents);
-  if (!/^-?\d+$/.test(s)) return "¥0.00";
-  const negative = s.startsWith("-");
-  const digits = negative ? s.slice(1) : s;
-  const padded = digits.padStart(3, "0");
-  const yuan = padded.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
-  const fen = padded.slice(-2);
-  return `${negative ? "-" : ""}¥${yuan}.${fen}`;
+function parseFilter(p: Record<string, string>) {
+  return {
+    user_id: p.user ?? '',
+    scope: p.scope ?? '',
+    reason: p.reason ?? '',
+    source: p.source ?? '',
+    bucket: p.bucket ?? '',
+    ref_id: p.ref_id ?? '',
+    ref_type: p.ref_type ?? '',
+    from: p.from ?? '',
+    to: p.to ?? '',
+  }
+}
+type Filter = ReturnType<typeof parseFilter>
+const blank = parseFilter({})
+function drafts(f: Filter) {
+  return { ...f, from: isoToLocal(f.from), to: isoToLocal(f.to) }
 }
 
 /** ISO → <input type=datetime-local> 的本地显示值。 */
 function isoToLocal(iso: string): string {
-  if (!iso) return "";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "";
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 /** datetime-local 本地值 → ISO;空/非法 → ""。 */
 function localToIso(v: string): string {
-  if (!v) return "";
-  const d = new Date(v);
-  return Number.isFinite(d.getTime()) ? d.toISOString() : "";
+  if (!v) return ''
+  const d = new Date(v)
+  return Number.isFinite(d.getTime()) ? d.toISOString() : ''
 }
 function fmtDateTime(iso: string): string {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
 function presetStartIso(key: TimePresetKey): string {
-  const now = new Date();
-  if (key === "today") {
-    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
-    return start.toISOString();
+  const now = new Date()
+  if (key === 'today') {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
+    return start.toISOString()
   }
-  const days = key === "7d" ? 7 : 30;
-  return new Date(now.getTime() - days * 86_400_000).toISOString();
+  const days = key === '7d' ? 7 : 30
+  return new Date(now.getTime() - days * 86_400_000).toISOString()
 }
 
 function triggerCsvDownload(text: string, filename: string): void {
-  const blob = new Blob([text], { type: "text/csv;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  const blob = new Blob([text], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 30_000)
 }
 
-function LedgerDonutChart({ entries }: { entries: Array<[string, number]> }) {
-  const donutRef = useRef<HTMLCanvasElement>(null);
+function SpendDistribution({ stats }: { stats: ReturnType<typeof summarize> }) {
+  const ref = useRef<HTMLCanvasElement>(null)
+  const total = String(stats.spent)
+  const { entries } = stats
   useChart(
-    donutRef,
+    ref,
     (theme) =>
       donutConfig(theme, {
-        labels: entries.map(([k]) => LEDGER_REASON_LABELS[k] ?? k),
-        data: entries.map(([, v]) => Number((v / 100).toFixed(2))),
+        labels: entries.map(([key]) => key),
+        legend: 'none',
+        data: entries.map(([, value]) => ratioPct(String(value), total)),
       }),
     [entries],
-  );
+  )
   return (
-    <ChartCard title="流水构成" hint="按变动原因汇总当前视图金额占比" height={220}>
-      {entries.length === 0 ? (
-        <div className="flex h-full items-center justify-center text-body text-faint">无记录</div>
-      ) : (
-        <canvas ref={donutRef} />
-      )}
-    </ChartCard>
-  );
+    <div className="grid items-center gap-4 lg:grid-cols-2">
+      <ChartCard title="消费占比（%）" hint="仅统计已加载的消费记录，不抵扣退款" height={215}>
+        <canvas ref={ref} />
+      </ChartCard>
+      <dl className="divide-y divide-border">
+        {entries.map(([label, value]) => (
+          <div key={label} className="flex justify-between gap-2 py-2 text-body">
+            <dt>{label}</dt>
+            <dd className="whitespace-nowrap tabular-nums">
+              {formatCredits(String(value))} 积分
+              <span className="ml-2 inline-block w-16 text-right text-muted">
+                {ratioPct(String(value), total).toFixed(1)}%
+              </span>
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
 }
 
 export default function LedgerPage() {
-  const meta = getAdminPage("ledger");
-  const { params, navigate } = useAdminRoute();
-  const toast = useToast();
+  const meta = getAdminPage('ledger')
+  const { params, navigate } = useAdminRoute()
+  const toast = useToast()
+  const filter = useMemo(() => parseFilter(params), [params])
+  const [draft, setDraft] = useState(() => drafts(filter))
+  const [catalog, setCatalog] = useState<LedgerFilters>()
+  const [selected, setSelected] = useState<LedgerRow | null>(null)
+  const [rows, setRows] = useState<LedgerRow[]>([])
+  const [cursor, setCursor] = useState<string | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [error, setError] = useState<Error | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const generation = useRef(0)
 
-  // 深链初值(#tab=ledger&user=&reason=&from=&to=)。
-  const parseParams = (p: Record<string, string>): Filter => ({
-    userId: p.user ?? "",
-    reason: (LEDGER_REASONS as readonly string[]).includes(p.reason ?? "")
-      ? (p.reason as LedgerReason)
-      : "",
-    from: p.from ?? "",
-    to: p.to ?? "",
-  });
-
-  const initial = useRef<Filter>(parseParams(params)).current;
-
-  // 已提交的过滤(驱动拉取);快捷胶囊与下拉即时生效，输入框支持回车或点「查询」提交。
-  const [filter, setFilter] = useState<Filter>(initial);
-  const [dUser, setDUser] = useState(initial.userId);
-  const [dReason, setDReason] = useState<LedgerReason | "">(initial.reason);
-  const [dFrom, setDFrom] = useState(isoToLocal(initial.from));
-  const [dTo, setDTo] = useState(isoToLocal(initial.to));
-  const [activeTimePreset, setActiveTimePreset] = useState<TimePresetKey | null>(null);
-
-  const lastParamsKey = useRef(
-    `${params.user ?? ""}|${params.reason ?? ""}|${params.from ?? ""}|${params.to ?? ""}`,
-  );
+  // 首屏、后续页和 CSV 均绑定同一份已提交条件。切用户或刷新后，迟到响应不得拼入新账单。
+  const refresh = useCallback(() => {
+    const id = ++generation.current
+    setDraft(drafts(filter))
+    setSelected(null)
+    setLoading(true)
+    setLoadingMore(false)
+    setExporting(false)
+    setError(null)
+    setRows([])
+    setCursor(null)
+    void adminGet<LedgerResp>('/ledger', { ...filter, limit: PAGE_SIZE })
+      .then((data) => {
+        if (id !== generation.current) return
+        setRows(data.rows)
+        setCatalog(data.filters)
+        setCursor(data.next_before)
+      })
+      .catch((e) => {
+        if (id === generation.current) setError(e instanceof Error ? e : new Error(String(e)))
+      })
+      .finally(() => {
+        if (id === generation.current) setLoading(false)
+      })
+  }, [filter])
   useEffect(() => {
-    const nextKey = `${params.user ?? ""}|${params.reason ?? ""}|${params.from ?? ""}|${params.to ?? ""}`;
-    if (nextKey === lastParamsKey.current) return;
-    lastParamsKey.current = nextKey;
-    const next = parseParams(params);
-    setFilter(next);
-    setDUser(next.userId);
-    setDReason(next.reason);
-    setDFrom(isoToLocal(next.from));
-    setDTo(isoToLocal(next.to));
-    setActiveTimePreset(null);
-  }, [params]);
-
-  const [rows, setRows] = useState<LedgerRow[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [error, setError] = useState<Error | null>(null);
-  const [exporting, setExporting] = useState(false);
-  const [reloadTick, setReloadTick] = useState(0);
-
-  // 提交的过滤变化(或手动刷新)→ 废弃在飞、重拉第一页。
-  useEffect(() => {
-    let alive = true;
-    setLoading(true);
-    setError(null);
-    setRows([]);
-    setCursor(null);
-    setDone(false);
-    (async () => {
-      try {
-        const data = await adminGet<LedgerResp>("/ledger", {
-          limit: PAGE_SIZE,
-          user_id: filter.userId,
-          reason: filter.reason,
-          from: filter.from,
-          to: filter.to,
-        });
-        if (!alive) return;
-        setRows(data.rows ?? []);
-        setCursor(data.next_before ?? null);
-        setDone(!data.next_before);
-      } catch (e) {
-        if (alive) setError(e instanceof Error ? e : new Error(String(e)));
-      } finally {
-        if (alive) setLoading(false);
-      }
-    })();
+    refresh()
     return () => {
-      alive = false;
-    };
-  }, [filter, reloadTick]);
+      generation.current++
+    }
+  }, [refresh])
 
   const loadMore = async () => {
-    if (done || loadingMore || !cursor) return;
-    setLoadingMore(true);
+    if (loadingMore || !cursor) return
+    const id = generation.current
+    setLoadingMore(true)
     try {
-      const data = await adminGet<LedgerResp>("/ledger", {
+      const data = await adminGet<LedgerResp>('/ledger', {
+        ...filter,
         limit: PAGE_SIZE,
-        user_id: filter.userId,
-        reason: filter.reason,
-        from: filter.from,
-        to: filter.to,
         before: cursor,
-      });
-      setRows((prev) => [...prev, ...(data.rows ?? [])]);
-      setCursor(data.next_before ?? null);
-      setDone(!data.next_before);
+      })
+      if (id !== generation.current) return
+      setRows((prev) => [...prev, ...data.rows])
+      setCursor(data.next_before)
     } catch (e) {
-      toast(`加载失败：${apiErrorMessage(e, "请求失败")}`, "error");
+      if (id === generation.current) toast(`加载失败：${apiErrorMessage(e, '请求失败')}`, 'error')
     } finally {
-      setLoadingMore(false);
+      if (id === generation.current) setLoadingMore(false)
     }
-  };
+  }
 
-  const selectReason = (next: LedgerReason | "") => {
-    setDReason(next);
-    setFilter((prev) => ({ ...prev, userId: dUser.trim(), reason: next }));
-  };
-
+  const go = (next: Filter, preset = '') => {
+    if (JSON.stringify(next) === JSON.stringify(filter) && preset === (params.preset ?? '')) {
+      refresh()
+      return
+    }
+    const { user_id, ...rest } = next
+    navigate('ledger', { user: user_id, ...rest, preset })
+  }
+  const apply = (changes: Partial<Filter> = {}, preset = activeTimePreset) => {
+    go(
+      {
+        ...draft,
+        user_id: draft.user_id.trim(),
+        ref_id: draft.ref_id.trim(),
+        from: draft.from === isoToLocal(filter.from) ? filter.from : localToIso(draft.from),
+        to: draft.to === isoToLocal(filter.to) ? filter.to : localToIso(draft.to),
+        ...changes,
+      },
+      preset,
+    )
+  }
+  const activeTimePreset =
+    draft.from === isoToLocal(filter.from) && draft.to === isoToLocal(filter.to)
+      ? params.preset
+      : ''
   const applyTimePreset = (key: TimePresetKey) => {
-    if (activeTimePreset === key) {
-      setActiveTimePreset(null);
-      setDFrom("");
-      setDTo("");
-      setFilter((prev) => ({ ...prev, userId: dUser.trim(), from: "", to: "" }));
-      return;
-    }
-    const fromIso = presetStartIso(key);
-    setActiveTimePreset(key);
-    setDFrom(isoToLocal(fromIso));
-    setDTo("");
-    setFilter((prev) => ({ ...prev, userId: dUser.trim(), from: fromIso, to: "" }));
-  };
-
-  const apply = () => {
-    setFilter({
-      userId: dUser.trim(),
-      reason: dReason,
-      from: localToIso(dFrom),
-      to: localToIso(dTo),
-    });
-  };
-  const clear = () => {
-    setDUser("");
-    setDReason("");
-    setDFrom("");
-    setDTo("");
-    setActiveTimePreset(null);
-    setFilter({ userId: "", reason: "", from: "", to: "" });
-  };
-
-  const activeFilterCount =
-    Number(Boolean(filter.userId)) +
-    Number(Boolean(filter.reason)) +
-    Number(Boolean(filter.from || filter.to));
-
+    const active = activeTimePreset === key
+    apply({ from: active ? '' : presetStartIso(key), to: '' }, active ? '' : key)
+  }
+  const selectReason = (value: string) => {
+    const spending = value === 'spend'
+    apply({ scope: spending ? 'spend' : '', reason: spending ? '' : value, source: '' })
+  }
+  const unsubmitted = JSON.stringify(draft) !== JSON.stringify(drafts(filter))
+  const activeFilterCount = Object.values(filter).filter(Boolean).length
   const exportCsv = async () => {
-    setExporting(true);
+    const id = generation.current
+    setExporting(true)
     try {
-      const csv = await adminText("/ledger.csv", {
-        user_id: filter.userId,
-        reason: filter.reason,
-        from: filter.from,
-        to: filter.to,
-      });
-      const now = new Date();
-      const pad = (n: number) => String(n).padStart(2, "0");
-      const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`;
-      triggerCsvDownload(csv, `ledger-${stamp}.csv`);
-      toast("CSV 已开始下载", "success");
+      const csv = await adminText('/ledger.csv', filter)
+      if (id !== generation.current) return
+      const now = new Date()
+      const pad = (n: number) => String(n).padStart(2, '0')
+      const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`
+      triggerCsvDownload(csv, `ledger-${stamp}.csv`)
+      toast('CSV 已开始下载', 'success')
     } catch (e) {
-      toast(`导出失败：${apiErrorMessage(e, "请求失败")}`, "error");
+      if (id === generation.current) toast(`导出失败：${apiErrorMessage(e, '请求失败')}`, 'error')
     } finally {
-      setExporting(false);
+      if (id === generation.current) setExporting(false)
     }
-  };
+  }
 
-  // KPI + reason donut over 已加载行(与 vanilla「当前视图」口径一致)。
-  const agg = useMemo(() => {
-    let totalIn = 0;
-    let totalOut = 0;
-    const byReason = new Map<string, number>();
-    for (const r of rows) {
-      const c = Number(r.delta) || 0;
-      if (c >= 0) totalIn += c;
-      else totalOut += -c;
-      byReason.set(r.reason, (byReason.get(r.reason) ?? 0) + Math.abs(c));
-    }
-    const entries = [...byReason.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
-    return { totalIn, totalOut, net: totalIn - totalOut, entries };
-  }, [rows]);
-
+  const stats = useMemo(() => summarize(rows), [rows])
+  const spendOnly = filter.scope === 'spend'
   const reasonOptions = [
-    { label: "全部原因", value: "" as const },
-    ...LEDGER_REASONS.map((r) => ({ label: LEDGER_REASON_LABELS[r], value: r })),
-  ];
-
+    { label: '全部来源', value: '' },
+    ...(catalog?.reasons ?? []).filter((r) => !spendOnly || r.spend),
+  ]
   const columns: Column<LedgerRow>[] = [
     {
-      key: "id",
-      title: "编号",
-      cellClassName: "whitespace-nowrap font-mono text-meta text-muted",
-      render: (r) => r.id,
-    },
-    {
-      key: "user_id",
-      title: "用户",
-      cellClassName: "whitespace-nowrap font-mono text-meta",
+      key: 'user_id',
+      title: '用户 / 流水',
       render: (r) => (
-        <button
-          type="button"
-          onClick={() => navigate("users", { q: r.user_id })}
-          className="text-accent transition-colors hover:underline"
-          title="在用户管理中查看该用户"
-        >
-          #{r.user_id}
-        </button>
+        <div className="whitespace-nowrap tabular-nums">
+          <button
+            type="button"
+            onClick={() => navigate('users', { q: r.user_id })}
+            className="font-medium text-accent hover:underline"
+            title="查看用户"
+          >
+            #{r.user_id}
+          </button>
+          <div className="mt-1 text-caption text-muted">流水 {r.id}</div>
+        </div>
       ),
     },
     {
-      key: "delta",
-      title: "变动金额",
-      align: "right",
-      cellClassName: "whitespace-nowrap font-medium tabular-nums",
-      render: (r) => (
-        <span className={String(r.delta).startsWith("-") ? "text-danger" : "text-success"}>
-          {String(r.delta).startsWith("-") ? fmtCents(r.delta) : `+${fmtCents(r.delta)}`}
-        </span>
-      ),
-    },
-    {
-      key: "balance_after",
-      title: "变动后余额",
-      align: "right",
-      cellClassName: "whitespace-nowrap tabular-nums text-muted",
-      render: (r) => fmtCents(r.balance_after),
-    },
-    {
-      key: "reason",
-      title: "变动原因",
-      cellClassName: "whitespace-nowrap",
-      render: (r) => (
-        <span className="inline-flex items-center gap-1">
-          <Badge tone="neutral">{LEDGER_REASON_LABELS[r.reason] ?? r.reason}</Badge>
-          {r.workload === "auto_dream" ? <Badge tone="neutral">记忆整理</Badge> : null}
-        </span>
-      ),
-    },
-    {
-      key: "channel",
-      title: "渠道",
-      cellClassName: "whitespace-nowrap",
+      key: 'reason',
+      title: '来源与用量',
       render: (r) => {
-        const label = r.channel ? LEDGER_CHANNEL_LABELS[r.channel] : null;
-        return label ? (
-          <Badge tone={r.channel === "wechat" ? "success" : "neutral"}>{label}</Badge>
-        ) : (
-          <span className="text-faint">—</span>
-        );
+        const channel =
+          r.channel_label ?? (r.channel === 'wechat' ? '微信' : r.channel === 'web' ? '网页' : null)
+        const context = [
+          channel !== sourceLabel(r) && channel,
+          r.delegate_agent_id,
+          r.model,
+          usageSummary(r),
+        ]
+          .filter(Boolean)
+          .join(' · ')
+        const memo = note(r)
+        return (
+          <div className="min-w-40 max-w-sm [overflow-wrap:anywhere]">
+            <div className="font-medium">{sourceLabel(r)}</div>
+            {context && <div className="mt-1 text-meta text-muted">{context}</div>}
+            {memo && <div className="mt-1 line-clamp-2 text-meta text-muted">{memo}</div>}
+          </div>
+        )
       },
     },
     {
-      key: "model",
-      title: "模型",
-      cellClassName: "font-mono text-meta text-muted",
-      render: (r) => r.model || "—",
+      key: 'delta',
+      title: '变动积分',
+      align: 'right',
+      cellClassName: 'whitespace-nowrap font-semibold tabular-nums',
+      render: (r) => (
+        <span className={r.delta.startsWith('-') ? 'text-danger' : 'text-success'}>
+          {signedCredits(r.delta)}
+        </span>
+      ),
     },
-    { key: "memo", title: "备注", render: (r) => r.memo || "—" },
     {
-      key: "created_at",
-      title: "时间",
-      cellClassName: "whitespace-nowrap font-mono text-meta tabular-nums text-muted",
-      render: (r) => fmtDateTime(r.created_at),
+      key: 'bucket',
+      title: '账户 / 变动后余额',
+      align: 'right',
+      cellClassName: 'whitespace-nowrap tabular-nums',
+      render: (r) => (
+        <div>
+          <div className="text-meta text-muted">
+            {bucketLabel(r)}
+            {r.org_id && ` #${r.org_id}`}
+          </div>
+          <div className="mt-1">{formatCredits(r.balance_after)}</div>
+        </div>
+      ),
     },
-  ];
+    {
+      key: 'created_at',
+      title: '时间 / 业务编号',
+      render: (r) => (
+        <div className="whitespace-nowrap text-meta tabular-nums">
+          {fmtDateTime(r.created_at)}
+          <div
+            className="mt-1 max-w-40 truncate font-mono text-caption text-muted"
+            title={r.ref_id ?? ''}
+          >
+            {r.ref_id || '无关联编号'}
+          </div>
+        </div>
+      ),
+    },
+    {
+      key: 'detail',
+      title: '核对',
+      align: 'right',
+      render: (r) => (
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-label={`查看流水 ${r.id} 详情`}
+          onClick={() => setSelected(r)}
+        >
+          详情
+        </Button>
+      ),
+    },
+  ]
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         icon={ScrollText}
         title={meta.title}
-        desc={meta.desc}
+        desc="按用户、消费来源或业务编号对账。点击流水查看请求、任务和分摊明细。"
         actions={
           <>
-            <Button variant="secondary" size="sm" onClick={() => setReloadTick((t) => t + 1)}>
+            <Button variant="secondary" size="sm" onClick={refresh}>
               <RotateCw size={15} />
               刷新
             </Button>
-            <Button variant="secondary" size="sm" onClick={exportCsv} disabled={exporting}>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={exportCsv}
+              disabled={exporting || loading || !!error || unsubmitted}
+              title={unsubmitted ? '请先查询再导出' : '按已查询的条件导出，最多 50,000 条'}
+            >
               <Download size={15} />
-              {exporting ? "导出中…" : "导出 CSV"}
+              {exporting ? '导出中…' : '导出 CSV'}
             </Button>
           </>
         }
       />
 
-      <StatCardRow cols={3}>
-        <StatCard
-          icon={ArrowDownLeft}
-          label="总入账"
-          value={fmtCents(agg.totalIn)}
-          hint={`当前 ${rows.length} 条${done ? "" : "+"}`}
-          tone="success"
-          loading={loading}
-        />
-        <StatCard
-          icon={ArrowUpRight}
-          label="总扣减"
-          value={fmtCents(-agg.totalOut)}
-          hint="支出合计"
-          tone="danger"
-          loading={loading}
-        />
-        <StatCard
-          icon={Scale}
-          label="净额"
-          value={fmtCents(agg.net)}
-          hint="入账 − 扣减"
-          tone={agg.net >= 0 ? "success" : "danger"}
-          loading={loading}
-        />
-      </StatCardRow>
+      <div className="flex flex-col gap-2">
+        <p className="text-meta text-muted">
+          {loading
+            ? '正在读取流水…'
+            : `已加载 ${rows.length} 条${cursor ? '，下方统计仅含已加载记录' : ''}`}{' '}
+          · 单位：积分
+        </p>
+        <StatCardRow
+          cols={4}
+          className="[overflow-wrap:anywhere] max-sm:[&_.truncate]:whitespace-normal max-sm:[&_.truncate]:overflow-visible"
+        >
+          <StatCard
+            icon={ReceiptText}
+            label="消费扣款"
+            value={
+              catalog || rows.every((r) => r.is_spend != null)
+                ? formatCredits(String(stats.spent))
+                : '—'
+            }
+            hint="不含结清、调整和退款"
+            tone="accent"
+            loading={loading}
+          />
+          <StatCard
+            icon={ArrowUpRight}
+            label="总扣减"
+            value={formatCredits(String(stats.outgoing))}
+            hint="含消费及其他扣减"
+            tone="danger"
+            loading={loading}
+          />
+          <StatCard
+            icon={ArrowDownLeft}
+            label="总入账"
+            value={formatCredits(String(stats.incoming))}
+            hint="含充值、发放和退回"
+            tone="success"
+            loading={loading}
+          />
+          <StatCard
+            icon={Scale}
+            label="净变动"
+            value={formatCredits(String(stats.net))}
+            hint="入账 − 扣减"
+            loading={loading}
+          />
+        </StatCardRow>
+      </div>
+      {stats.entries.length > 0 && (
+        <AdvancedDetailsSection
+          title="消费来源分布"
+          badgeText={`${stats.entries.length} 类`}
+          hint={stats.entries
+            .slice(0, 3)
+            .map(([name, value]) => `${name} ${formatCredits(String(value))} 积分`)
+            .join(' · ')}
+        >
+          <SpendDistribution stats={stats} />
+        </AdvancedDetailsSection>
+      )}
 
       <div className="flex flex-col gap-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -477,24 +478,24 @@ export default function LedgerPage() {
             className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
           >
             {QUICK_REASON_PILLS.map((pill) => {
-              const active = filter.reason === pill.value;
+              const active = spendOnly ? pill.value === 'spend' : filter.reason === pill.value
               return (
                 <button
-                  key={pill.value || "all"}
+                  key={pill.value || 'all'}
                   type="button"
                   aria-pressed={active}
                   onClick={() => selectReason(pill.value)}
                   className={cn(
-                    "oc-btn-tactile rounded-full px-3.5 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-4",
+                    'oc-btn-tactile rounded-full px-3.5 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    '[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-4',
                     active
-                      ? "oc-surface-card font-semibold text-accent"
-                      : "oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg",
+                      ? 'oc-surface-card font-semibold text-accent'
+                      : 'oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg',
                   )}
                 >
                   {pill.label}
                 </button>
-              );
+              )
             })}
           </fieldset>
 
@@ -503,7 +504,7 @@ export default function LedgerPage() {
             className="m-0 flex min-w-0 flex-wrap items-center gap-1.5 border-0 p-0"
           >
             {QUICK_TIME_PRESETS.map((preset) => {
-              const active = activeTimePreset === preset.key;
+              const active = activeTimePreset === preset.key
               return (
                 <button
                   key={preset.key}
@@ -511,61 +512,84 @@ export default function LedgerPage() {
                   aria-pressed={active}
                   onClick={() => applyTimePreset(preset.key)}
                   className={cn(
-                    "oc-btn-tactile rounded-full px-3 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                    "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
+                    'oc-btn-tactile rounded-full px-3 py-1.5 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                    '[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5',
                     active
-                      ? "oc-surface-card font-semibold text-accent"
-                      : "oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg",
+                      ? 'oc-surface-card font-semibold text-accent'
+                      : 'oc-surface-recessed font-medium text-muted hover:bg-hover hover:text-fg',
                   )}
                 >
                   {preset.label}
                 </button>
-              );
+              )
             })}
           </fieldset>
         </div>
 
-        <FilterBar activeCount={activeFilterCount} onReset={clear}>
+        <FilterBar activeCount={activeFilterCount} onReset={() => go(blank)}>
           <Input
-            value={dUser}
-            onChange={(e) => setDUser(e.target.value)}
-            placeholder="user_id 过滤"
-            className="oc-field-control h-9 w-full font-mono sm:w-44"
+            value={draft.user_id}
+            placeholder="用户编号"
+            aria-label="用户编号"
+            inputMode="numeric"
+            className="oc-field-control h-9 w-full sm:w-32"
+            onChange={(e) => setDraft({ ...draft, user_id: e.target.value })}
             onKeyDown={(e) => {
-              if (e.key === "Enter") apply();
+              if (e.key === 'Enter') apply()
             }}
           />
           <SelectFilter
-            label="变动原因"
-            value={dReason}
+            label="来源"
+            value={filter.reason}
             options={reasonOptions}
-            onChange={(v) => selectReason(v as LedgerReason | "")}
+            onChange={(reason) => apply({ reason, source: '' })}
           />
-          <label className="flex items-center gap-1.5 text-meta text-muted">
-            从
-            <Input
-              type="datetime-local"
-              value={dFrom}
-              onChange={(e) => {
-                setActiveTimePreset(null);
-                setDFrom(e.target.value);
-              }}
-              className="oc-field-control h-9 w-auto tabular-nums"
+          {(filter.reason === 'chat' || filter.source) && (
+            <SelectFilter
+              label="模型用途"
+              value={filter.source}
+              options={[{ label: '全部用途', value: '' }, ...(catalog?.sources ?? [])]}
+              onChange={(source) => apply({ source })}
             />
-          </label>
-          <label className="flex items-center gap-1.5 text-meta text-muted">
-            至
-            <Input
-              type="datetime-local"
-              value={dTo}
-              onChange={(e) => {
-                setActiveTimePreset(null);
-                setDTo(e.target.value);
-              }}
-              className="oc-field-control h-9 w-auto tabular-nums"
-            />
-          </label>
-          <Button variant="primary" size="sm" onClick={apply} className="max-sm:min-h-11">
+          )}
+          <SelectFilter
+            label="账户"
+            value={filter.bucket}
+            options={[
+              { label: '全部账户', value: '' },
+              ...Object.entries(BUCKETS).map(([value, label]) => ({ value, label })),
+            ]}
+            onChange={(bucket) => apply({ bucket })}
+          />
+          <Input
+            value={draft.ref_id}
+            placeholder="业务编号（精确）"
+            aria-label="业务编号"
+            maxLength={512}
+            className="oc-field-control h-9 w-full sm:w-44"
+            onChange={(e) => setDraft({ ...draft, ref_id: e.target.value, ref_type: '' })}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') apply()
+            }}
+          />
+          {filter.ref_type && <Badge tone="neutral">{filter.ref_type}</Badge>}
+          {(['from', 'to'] as const).map((key) => (
+            <label
+              key={key}
+              htmlFor={`ledger-${key}`}
+              className="flex min-w-0 items-center gap-1.5 text-meta text-muted"
+            >
+              {key === 'from' ? '从' : '至'}
+              <Input
+                type="datetime-local"
+                id={`ledger-${key}`}
+                value={draft[key]}
+                onChange={(e) => setDraft({ ...draft, [key]: e.target.value })}
+                className="oc-field-control h-9 min-w-0 w-auto tabular-nums"
+              />
+            </label>
+          ))}
+          <Button variant="primary" size="sm" onClick={() => apply()} className="max-sm:min-h-11">
             查询
           </Button>
         </FilterBar>
@@ -575,9 +599,9 @@ export default function LedgerPage() {
             <EmptyState
               icon={Inbox}
               title="加载失败"
-              hint={apiErrorMessage(error, "加载失败")}
+              hint={apiErrorMessage(error, '加载失败')}
               action={
-                <Button variant="secondary" size="sm" onClick={() => setReloadTick((t) => t + 1)}>
+                <Button variant="secondary" size="sm" onClick={refresh}>
                   重试
                 </Button>
               }
@@ -589,14 +613,15 @@ export default function LedgerPage() {
               columns={columns}
               rows={rows}
               rowKey={(r) => r.id}
+              onRowClick={setSelected}
               loading={loading}
               emptyTitle="无记录"
               emptyHint="当前过滤条件下没有流水"
             />
-            {!done && rows.length > 0 && (
+            {cursor && rows.length > 0 && (
               <div className="flex justify-center">
                 <Button variant="secondary" size="sm" onClick={loadMore} disabled={loadingMore}>
-                  {loadingMore ? "加载中…" : "加载更多"}
+                  {loadingMore ? '加载中…' : '加载更多'}
                 </Button>
               </div>
             )}
@@ -604,12 +629,21 @@ export default function LedgerPage() {
         )}
       </div>
 
-      <AdvancedDetailsSection
-        title="流水构成分布"
-        hint="按变动原因汇总当前视图金额占比，按需展开"
-      >
-        <LedgerDonutChart entries={agg.entries} />
-      </AdvancedDetailsSection>
+      {selected && (
+        <LedgerDetail
+          row={selected}
+          onClose={() => setSelected(null)}
+          onTrace={() => {
+            setSelected(null)
+            go({
+              ...blank,
+              user_id: selected.user_id,
+              ref_type: selected.ref_type ?? '',
+              ref_id: selected.ref_id ?? '',
+            })
+          }}
+        />
+      )}
     </div>
-  );
+  )
 }

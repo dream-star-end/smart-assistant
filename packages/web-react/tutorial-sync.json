@@ -51,14 +51,14 @@
       "sourceHash": "99c2dd977f59c2bc09920db39abde44fc5e714d42ae8d46282c3bf0fc283cbbb"
     },
     "connectors": {
-      "contentHash": "b786c297e59eeb0ec34ea7b63d0a5fa86122d42efa2963d2a0ca73cdfa345ce4",
-      "contentVersion": 9,
+      "contentHash": "667c4e0ced9d5a257293031e17cbeace945fc2a558d521e6f0eee8019cda43e7",
+      "contentVersion": 10,
       "entryIdentityHash": "3303642bd1f1413c274fbd857d6aa7547bf7448ee679559b4ccdb7fb1bbd06f9",
       "mediaHash": "adbe099beb5e7c61e9ec2c7f98158b438457eaa42b2afca717ffa7618fac4deb",
       "mediaKey": "connectors",
       "mediaVersion": 6,
       "registryHash": "fafe8ad06497a2f7e70f9e75ee0a3ea4e975a92d56c6d7e6d205292dfbd6d4d4",
-      "sourceHash": "dfc94e99671a8952251d7256d039e6b18a245bddd59b33716d238c61d716acf5"
+      "sourceHash": "c8b71dcfe66e9542338b7e253d4bdab98f72eb89b1a311dcbe6a774f6cd381bc"
     },
     "container-web-preview": {
       "contentHash": "d67de9fef5c82ebd97617888a2b1dd81ea2f4f3334d658162c9c36d4b3e1995b",

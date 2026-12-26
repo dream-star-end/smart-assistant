@@ -582,3 +582,8 @@ export function remoteToolLaneInheritance(source: Env = process.env): Record<str
 export function useIsolatedFailureJournal(env: Env = process.env): boolean {
   return Boolean(env.NODE_TEST_CONTEXT)
 }
+
+/** Exact container path check: no trimming or home-directory fallback. */
+export function nativeCodexHome(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.CODEX_HOME
+}

@@ -335,7 +335,10 @@
         "packages/client-core/src/chat/reducers/permission*",
         "packages/commercial/src/configRegistry/systemActionSettings.ts",
         "packages/commercial/src/db/revocationEpochStore.ts",
-        "packages/commercial/src/configRegistry/workerRuntime.ts"
+        "packages/commercial/src/configRegistry/workerRuntime.ts",
+        "packages/gateway/src/contracts/permissionPrompt.ts",
+        "packages/gateway/src/pendingPermissionSnapshot.ts",
+        "packages/gateway/src/engine/codexMcpElicitation.ts"
       ],
       "reads": [],
       "writes": [
@@ -349,7 +352,9 @@
         "packages/commercial/src/__tests__/systemActionPgReceipts.integ.test.ts",
         "packages/commercial/src/__tests__/revocationEpochBoundary.test.ts",
         "packages/commercial/src/__tests__/p0Pr2aProposalKeyring.test.ts",
-        "packages/commercial/src/__tests__/systemActionsCommercialBootstrap.test.ts"
+        "packages/commercial/src/__tests__/systemActionsCommercialBootstrap.test.ts",
+        "packages/gateway/src/engine/__tests__/codexMcpElicitation.test.ts",
+        "packages/gateway/src/__tests__/pendingPermissionHelloReplay.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -435,7 +440,8 @@
         "packages/gateway/src/__tests__/cronOriginSession.test.ts",
         "packages/gateway/src/__tests__/cron.test.ts",
         "packages/gateway/src/__tests__/cronExecutionHeartbeat.test.ts",
-        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts"
+        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts",
+        "packages/gateway/src/__tests__/cronChannelsRoute.test.ts"
       ],
       "targets": [
         "isolated-delivery"
@@ -783,7 +789,17 @@
         "packages/gateway/src/transport/connectorEndpoint.ts",
         "packages/mcp-memory/src/stdioProxy.ts",
         "packages/mcp-memory/src/daemonProtocol.ts",
-        "packages/mcp-memory/src/sessionContext.ts"
+        "packages/mcp-memory/src/sessionContext.ts",
+        "packages/gateway/src/contracts/nativeBridge.ts",
+        "packages/gateway/src/bridgeApiAllowlist.ts",
+        "packages/gateway/src/routes/workspaceApi.ts",
+        "packages/gateway/src/routes/gatewayRouteIoHandlers.ts",
+        "packages/gateway/src/gatewayToolHost.ts",
+        "packages/gateway/src/codexNativeHandler.ts",
+        "packages/gateway/src/engine/codexNativeRpc.ts",
+        "packages/commercial/src/http/containerApiProxy.ts",
+        "packages/web-react/src/lib/api/codexNativeApi.ts",
+        "packages/web-react/src/components/manage/CodexNativeEntry.tsx"
       ],
       "reads": [
         "action.receipt"
@@ -803,7 +819,13 @@
         "packages/gateway/src/__tests__/mcpRemoteBridge.test.ts",
         "packages/gateway/src/__tests__/delegateContext.test.ts",
         "packages/gateway/src/__tests__/ocRemoteMcpClient.test.ts",
-        "packages/mcp-memory/src/__tests__/mcpDaemonStaticGuards.test.ts"
+        "packages/mcp-memory/src/__tests__/mcpDaemonStaticGuards.test.ts",
+        "packages/gateway/src/__tests__/httpRouteTables.test.ts",
+        "packages/gateway/src/__tests__/codexNativeRpc.test.ts",
+        "packages/commercial/src/__tests__/containerApiProxy.test.ts",
+        "packages/web-react/src/components/manage/CodexNativeEntry.test.tsx",
+        "packages/gateway/src/__tests__/codexNativeActions.test.ts",
+        "packages/gateway/src/__tests__/codexNativeGeneration.test.ts"
       ],
       "targets": [
         "gateway",
@@ -855,7 +877,8 @@
         "packages/gateway/src/contracts/httpErrorEnvelope.ts",
         "packages/gateway/src/contracts/requestIo.ts",
         "packages/storage/package.json",
-        "packages/storage/src/paths.ts"
+        "packages/storage/src/paths.ts",
+        "packages/protocol/src/codexNative.ts"
       ],
       "reads": [],
       "writes": [

@@ -583,11 +583,11 @@ export class Gateway extends GatewayRuntimeState {
     buildAgentRoutesIo(gw, { handleMemoryFile: (...args) => gw.handleMemoryFile(...args) })
   )(this)
   private readonly workspaceApiRoutesIo: WorkspaceApiRoutesIo = buildWorkspaceApiRoutesIo(this, {
-    preflightStages: (stages) =>
-      createTaskboardPreflight({
-        getAgentsConfig: () => this._getAgentsConfig(),
-        defaultModel: this.deps.config.defaults.model,
-      })(stages),
+    handleCodexNative: (req, res) => this.localTools.handleCodexNative(req, res),
+    preflightStages: (stages) => createTaskboardPreflight({
+      getAgentsConfig: () => this._getAgentsConfig(),
+      defaultModel: this.deps.config.defaults.model,
+    })(stages),
     getRunSnapshots: (runs) => projectTaskboardRunSnapshots(runs, (key) => this.sessions.getByKey(key)),
   })
 

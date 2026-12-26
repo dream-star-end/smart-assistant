@@ -143,6 +143,41 @@ class Guard(unittest.TestCase):
             self.assertEqual(guard.main(), 0)
             supervise.assert_called_once()
 
+    def test_shared_cpu_pressure_yields_only_own_child_and_rechecks_before_resume(self):
+        import signal
+        with tempfile.TemporaryDirectory() as tmp:
+            f = Path(tmp) / 'stat'
+            f.write_text('cpu  50 0 50 900 0 0 0 200 100 0\ncpu0 1 2 3\n')
+            self.assertEqual(guard.cpu_ticks(Path(tmp)), (1200, 200))
+            f.write_text('cpu 1 2 3\n')
+            with self.assertRaises(guard.Denied):
+                guard.cpu_ticks(Path(tmp))
+        for revoke in (False, True):
+            vm = Mock()
+            vm.poll.side_effect = [None, None, None, 0, 0] if not revoke else [None] * 6
+            vm.returncode = 0
+            notices = Mock()
+            responses = [JOB, JOB, JOB, guard.Denied('revoked') if revoke else JOB, JOB, JOB]
+            env = {'OC_POOL_HOST_MODE': 'site_db_shared', 'OC_POOL_STEAL_YIELD': '1'}
+            with patch.dict(os.environ, env, clear=True), \
+                    patch.object(guard, 'trusted', return_value=SimpleNamespace(st_size=2, st_nlink=1)), \
+                    patch.object(guard, 'admit', side_effect=responses), \
+                    patch.object(guard, 'launch', return_value=vm), \
+                    patch.object(guard, 'cpu_ticks', side_effect=[(100, 1),(500, 81),(900, 81),(1300, 81)]), \
+                    patch.object(guard.time, 'sleep'):
+                if revoke:
+                    with self.assertRaises(guard.Denied):
+                        guard.supervise(notices)
+                    vm.kill.assert_called_once()
+                else:
+                    self.assertEqual(guard.supervise(notices), 0)
+                    vm.kill.assert_not_called()
+                signals = [c.args[0] for c in vm.send_signal.call_args_list]
+                self.assertEqual(signals, [signal.SIGSTOP] if revoke else [signal.SIGSTOP, signal.SIGCONT])
+        for mode in ('standalone', 'commercial'):
+            with patch.dict(os.environ, {'OC_POOL_HOST_MODE': mode, 'OC_POOL_STEAL_YIELD': '1'}):
+                self.assertFalse(guard.steal_yield_enabled())
+
     def test_running_preemption(self):
         for issue in (FileNotFoundError(), guard.Denied(), 'e' * 32, 'expiry'):
             vm = Mock()

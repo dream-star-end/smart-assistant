@@ -7,6 +7,7 @@
  * into server.ts. server.ts re-exports these names for existing importers.
  */
 import { AUTHORITY_TURN_MAX_LIFETIME_MS } from '@openclaude/protocol'
+import { GATEWAY_PENDING_PERMISSION_TTL_MS } from './contracts/permissionPrompt.js'
 import type { PendingPermissionCatchupEntry } from './contracts/routeHelloReplay.js'
 
 export {
@@ -14,7 +15,7 @@ export {
   _pendingPermissionCatchupFrames,
 } from './contracts/routeHelloReplay.js'
 
-export const GATEWAY_PENDING_PERMISSION_TTL_MS = 30 * 60_000
+export { GATEWAY_PENDING_PERMISSION_TTL_MS }
 
 /**
  * Tools whose permission prompt is the turn's only way forward: the engine

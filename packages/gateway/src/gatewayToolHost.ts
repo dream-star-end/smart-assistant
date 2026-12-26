@@ -35,6 +35,9 @@ export function bindGatewayTools(
 ) {
   installSystemHelpRelay(sessions())
   return {
+    // Only load the container tool adapter after this request passes both bridge checks.
+    handleCodexNative: (req: IncomingMessage, res: ServerResponse) =>
+      import('./codexNativeHandler.js').then(({ handleCodexNative }) => handleCodexNative(req, res)),
     hasSystemHelpRelay: () => Boolean(getSystemHelpRelay(sessions())),
     handleSystemHelp: (req: IncomingMessage, res: ServerResponse) =>
       handleSystemHelpLocal(req, res, getSystemHelpRelay(sessions())),
