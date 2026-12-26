@@ -193,6 +193,19 @@
     "platform-config"
    ]
   },
+  "platform-pg-migrate-cli": {
+   "layer": "L3",
+   "match": [
+    "packages/commercial/src/db/migrate.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "authorities": [
+    "env"
+   ],
+   "note": "Standalone PG migration CLI/runner pinned by v5-commercial-migration-prepare.py; only imported by L6 commercial-bootstrap."
+  },
   "platform-config": {
    "layer": "L2",
    "match": [

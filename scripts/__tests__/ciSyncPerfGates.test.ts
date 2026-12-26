@@ -997,8 +997,14 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   const firstBatch = batch.slice(prefix.length).split(" ");
   // The ordered ops runner accepts TS only. Check real argv, including the separate MJS lane.
   const impact = "scripts/__tests__/impact.test.mjs";
-  assert.ok(a.stdout.split("\n").includes("node --test " + impact));
+  const turnLoader = "scripts/__tests__/turnGenerationLoader.test.mjs";
+  const mjsLine = a.stdout.split("\n").find(line => line.startsWith("node --test ") && line.split(" ").includes(impact));
+  assert.ok(mjsLine, `expected shard 1/3 node --test lane containing ${impact}`);
+  const mjsFiles = mjsLine.slice("node --test ".length).split(" ");
+  assert.ok(mjsFiles.includes(turnLoader), `expected ${turnLoader} in shard 1/3 node --test lane`);
+  for (const file of mjsFiles) assert.match(file, /\.test\.mjs$/);
   assert.equal(full.stdout.split(/\s+/).filter(arg => arg === impact).length, 1);
+  assert.equal(full.stdout.split(/\s+/).filter(arg => arg === turnLoader).length, 1);
   for (const line of full.stdout.split("\n").filter(line => line.startsWith(prefix))) {
     for (const file of line.slice(prefix.length).split(" ")) assert.match(file, /\.test\.ts$/);
   }

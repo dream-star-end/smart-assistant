@@ -2031,6 +2031,7 @@
       "title": "PostgreSQL 存储底座、加解密鉴权、限流与容器网络（基础设施）",
       "modules": [
         "platform-pg",
+        "platform-pg-migrate-cli",
         "platform-auth-crypto",
         "platform-ratelimit",
         "platform-net",
