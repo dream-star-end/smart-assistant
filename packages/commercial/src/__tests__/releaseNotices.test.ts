@@ -295,7 +295,7 @@ function verificationWave(db: Sqlite.Database) {
   return actions;
 }
 
-test("verification backlog: three batches of four cannot start twelve long turns across leader changes", async t => {
+test("verification backlog: six active across ticks and leaders, six queued, one vacancy admits one", async t => {
   const db = fixture();
   t.after(() => db.close());
   const actions = verificationWave(db);
@@ -314,19 +314,26 @@ test("verification backlog: three batches of four cannot start twelve long turns
     db.prepare("UPDATE outbox SET status='delivered' WHERE transport_id=?").run(a.clientMessageId);
   }
   const next = make();
-  for (const a of actions.slice(4)) assert.deepEqual(await next.dispatch(a), pending);
-  assert.equal(calls.length, 4);
-  const fifth = actions[4]!;
-  assert.deepEqual(db.prepare("SELECT status,attempts FROM outbox WHERE transport_id=?").get(fifth.clientMessageId),
+  for (const a of actions.slice(4, 6)) {
+    assert.equal((await next.dispatch(a)).kind, "injected");
+    db.prepare("UPDATE outbox SET status='delivered' WHERE transport_id=?").run(a.clientMessageId);
+  }
+  for (const a of actions.slice(6)) assert.deepEqual(await next.dispatch(a), pending);
+  assert.equal(calls.length, 6);
+  assert.equal(active.length, 6);
+  assert.equal(db.prepare("SELECT count(*) FROM outbox WHERE transport_id LIKE 'lsc-wave-%' AND status='pending' AND attempts=0").pluck().get(), 6);
+  const seventh = actions[6]!;
+  assert.deepEqual(db.prepare("SELECT status,attempts FROM outbox WHERE transport_id=?").get(seventh.clientMessageId),
     { status: "pending", attempts: 0 });
   active.shift();
   stale = true;
-  assert.deepEqual(await next.dispatch(fifth), { kind: "in_flight", reason: "runtime_handoff" });
+  assert.deepEqual(await next.dispatch(seventh), { kind: "in_flight", reason: "runtime_handoff" });
   stale = false;
-  assert.equal((await next.dispatch(fifth)).kind, "injected");
-  assert.equal(calls.length, 5);
-  assert.equal(active.length, 4);
-  assert.deepEqual(await next.dispatch(actions[5]!), pending);
+  assert.equal((await next.dispatch(seventh)).kind, "injected");
+  assert.equal(calls.length, 7);
+  assert.equal(calls.at(-1), seventh.clientMessageId);
+  assert.equal(active.length, 6);
+  assert.deepEqual(await next.dispatch(actions[7]!), pending);
   db.exec("UPDATE outbox SET kind='failed' WHERE lease_id='r'; UPDATE lease SET status='failed' WHERE id='r'");
   assert.equal((await next.dispatch(input)).kind, "injected");
   assert.equal(calls.at(-1), input.clientMessageId);
@@ -337,7 +344,7 @@ test("only matching verification receipts count; retries keep durable deduplicat
   t.after(() => db.close());
   const wave = verificationWave(db);
   const sent: string[] = [];
-  let active = wave.slice(0, 4);
+  let active = wave.slice(0, 6);
   let probes = 0;
   const delivery = makeReleaseDelivery(() => true, async action => {
     sent.push(action.clientMessageId);
@@ -350,12 +357,12 @@ test("only matching verification receipts count; retries keep durable deduplicat
   await assert.rejects(delivery.dispatch(wave[0]!), /claim snapshot lost/);
   assert.equal((await delivery.dispatch(wave[0]!)).kind, "injected");
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "verify_capacity" });
-  active = [...wave.slice(0, 3), { ...wave[3]!, agentId: "unrelated" }, { ...wave[4]!, sessionId: "other" }];
+  active = [...wave.slice(0, 5), { ...wave[5]!, agentId: "unrelated" }, { ...wave[6]!, sessionId: "other" }];
   assert.equal((await delivery.dispatch(input)).kind, "injected");
-  active = wave.slice(0, 4);
+  active = wave.slice(0, 6);
   db.exec("UPDATE outbox SET kind='alert' WHERE lease_id='wave-1'");
-  assert.equal((await delivery.dispatch(wave[5]!)).kind, "injected");
-  assert.deepEqual(sent, [wave[0]!.clientMessageId, input.clientMessageId, wave[5]!.clientMessageId]);
+  assert.equal((await delivery.dispatch(wave[7]!)).kind, "injected");
+  assert.deepEqual(sent, [wave[0]!.clientMessageId, input.clientMessageId, wave[7]!.clientMessageId]);
 });
 
 test("idle hints cannot race a verify admission; membership and expiry are checked again after PG awaits", async t => {
@@ -376,11 +383,11 @@ test("idle hints cannot race a verify admission; membership and expiry are check
     if (action.clientMessageId === input.clientMessageId) {
       db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z' WHERE lease_id='r'");
     }
-    return wave.slice(0, 3);
+    return wave.slice(0, 5);
   });
-  const one = delivery.dispatch(wave[3]!);
+  const one = delivery.dispatch(wave[5]!);
   await began;
-  assert.deepEqual(await delivery.dispatch(wave[4]!), { kind: "in_flight", reason: "verify_capacity" });
+  assert.deepEqual(await delivery.dispatch(wave[6]!), { kind: "in_flight", reason: "verify_capacity" });
   resume();
   assert.equal((await one).kind, "injected");
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight" });
