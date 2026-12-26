@@ -1,8 +1,9 @@
-"""Verify OCV5-1596 and OCV5-1607 against the approved *Git objects*, including modes.
+"""Verify sealed Studio rollouts against the approved *Git objects*, including modes.
 
 Used on the reviewed head and again on the exact queued merge. No local file
 globs, path filters or workflow classifiers can change the product boundary.
 """
+import contextlib
 import hashlib
 import os
 import re
@@ -90,10 +91,29 @@ SCOPE_FILES = frozenset({
     "docs/V5_DEV_PLAYBOOK.md",
 })
 
+# OCV5-1612: the new worker is already part of the approved product snapshot.
+# Only the release controllers, their tests and the runbook may differ from it.
+PAIRED_PREVIOUS = "39bec9f0916edf1cec6478b2508f9301fa9dab86"
+PAIRED_SNAPSHOT = "7bae3ccc738d62403956df70213f6707eef16767"
+PAIRED_TREE = "137a2a13c411bb4fd119bb8a873461b1279cc1ce"
+PAIRED_DIGEST = "de7a25ed746958481e145b0b3638689e36d89aef3a0bd17ad4627b5e8c7e2037"
+PAIRED_OLD_BRIDGE = "92b2d3b58c94097c382dd346f652fcca856dc806712a5fdee42181ecdb7b1759"
+PAIRED_NEW_BRIDGE = "ab365f491fc759117c17d6d8efa9f7236d495936b661e61fa9d613febade8bbc"
+PAIRED_FILES = frozenset({
+    "scripts/lib/v5-commercial-flow-scope.py",
+    "scripts/lib/v5-commercial-flow-rollout.sh",
+    "scripts/lib/v5-commercial-migration-prepare.sh",
+    "scripts/__tests__/v5CommercialFlowRollout.test.mjs",
+    "scripts/__tests__/v5CommercialStrictEgress.test.mjs",
+    "scripts/__tests__/v5-commercial-migration-prepare.test.sh",
+    "docs/V5_DEV_PLAYBOOK.md",
+})
+
 
 def verify_release(target):
     if target in LEGACY_COMMITS:
-        return verify(target)
+        verify(target)
+        return PREVIOUS
 
     # Inspect the actual commit headers. No siblings, merge parents or follow-on
     # changes, even when an intervening commit was reverted to the same tree.
@@ -101,46 +121,73 @@ def verify_release(target):
         raise ValueError("expected a commit object")
     header = git("cat-file", "commit", target).split(b"\n\n", 1)[0]
     parents = [line for line in header.splitlines() if line.startswith(b"parent ")]
+    if parents == [b"parent " + PAIRED_SNAPSHOT.encode()]:
+        verify_snapshot(target, PAIRED_SNAPSHOT, PAIRED_TREE, PAIRED_FILES, PAIRED_DIGEST)
+        if bridge_hash(PAIRED_PREVIOUS) != PAIRED_OLD_BRIDGE or bridge_hash(target) != PAIRED_NEW_BRIDGE:
+            raise ValueError("unexpected paired-frame bridge digest")
+        return PAIRED_PREVIOUS
     if parents != [b"parent " + SNAPSHOT.encode()]:
         raise ValueError("expected one direct child of the approved Studio snapshot")
-    if git("rev-parse", "--verify", SNAPSHOT + "^{tree}").strip() != SNAPSHOT_TREE.encode():
+    verify_snapshot(target, SNAPSHOT, SNAPSHOT_TREE, SCOPE_FILES, SNAPSHOT_DIGEST)
+    return PREVIOUS
+
+
+def verify_snapshot(target, snapshot, tree_id, allowed, expected_digest):
+    if git("rev-parse", "--verify", snapshot + "^{tree}").strip() != tree_id.encode():
         raise ValueError("unexpected Studio snapshot tree")
-    git("merge-base", "--is-ancestor", SNAPSHOT, target)
-    base, new = manifest(SNAPSHOT), manifest(target)
+    git("merge-base", "--is-ancestor", snapshot, target)
+    base, new = manifest(snapshot), manifest(target)
     changed = {path for path in base.keys() | new.keys() if base.get(path) != new.get(path)}
-    if changed != SCOPE_FILES:
-        raise ValueError(f"unexpected/missing paths: {sorted(changed ^ SCOPE_FILES)!r}")
-    for path in SCOPE_FILES:
+    if changed != allowed:
+        raise ValueError(f"unexpected/missing paths: {sorted(changed ^ allowed)!r}")
+    for path in allowed:
         if not all(tree.get(path, b"").startswith(b"100644 blob ") for tree in (base, new)):
             raise ValueError(f"expected an existing regular file: {path}")
 
     # Recursive leaf listings omit empty trees. Require identical directory
-    # names too; tree IDs of ancestors of the five files necessarily differ.
+    # names too; tree IDs of ancestors of the tool files necessarily differ.
     dirs = ("ls-tree", "-r", "-d", "-z", "--full-tree", "--name-only")
-    if git(*dirs, SNAPSHOT) != git(*dirs, target):
+    if git(*dirs, snapshot) != git(*dirs, target):
         raise ValueError("unexpected Studio directory layout")
     digest = hashlib.sha256()
     for path in sorted(new):
-        if path not in SCOPE_FILES:
+        if path not in allowed:
             digest.update(os.fsencode(path) + b"\0" + new[path] + b"\0")
-    if digest.hexdigest() != SNAPSHOT_DIGEST:
+    if digest.hexdigest() != expected_digest:
         raise ValueError("unexpected Studio product manifest")
-    print(f"studio scope: base={SNAPSHOT} head={target} paths={len(changed)} unchanged-manifest={digest.hexdigest()}")
+    print(f"studio scope: base={snapshot} head={target} paths={len(changed)} unchanged-manifest={digest.hexdigest()}")
 
 
-def bridge_digest(target):
-    if target != PREVIOUS:
-        verify_source = BASE
-    else:
-        verify_source = PREVIOUS
+def predecessor(target):
+    # Machine-readable output: no digest or predecessor when the proof fails.
+    with contextlib.redirect_stdout(None):
+        return verify_release(target)
+
+
+def bridge_hash(target):
     h = hashlib.sha256()
     for name in FILES:
         path = ":packages/commercial/flow-bridge/" + name
         content = git("show", target + path)
-        if content != git("show", verify_source + path):
-            raise ValueError("unapproved bridge bytes")
         h.update(name.encode() + b"\0" + hashlib.sha256(content).digest())
-    print(h.hexdigest())
+    return h.hexdigest()
+
+
+def bridge_digest(target):
+    actual = bridge_hash(target)
+    if target == PAIRED_PREVIOUS:
+        if actual != PAIRED_OLD_BRIDGE:
+            raise ValueError("unexpected previous bridge digest")
+    elif target != PREVIOUS:
+        if predecessor(target) == PAIRED_PREVIOUS:
+            if actual != PAIRED_NEW_BRIDGE:
+                raise ValueError("unexpected paired-frame bridge digest")
+        else:
+            for name in FILES:
+                path = ":packages/commercial/flow-bridge/" + name
+                if git("show", target + path) != git("show", BASE + path):
+                    raise ValueError("unapproved bridge bytes")
+    return actual
 
 
 if __name__ == "__main__":
@@ -149,7 +196,9 @@ if __name__ == "__main__":
     action, sha = sys.argv[1:]
     if action == "verify":
         verify_release(sha)
+    elif action == "predecessor":
+        print(predecessor(sha))
     elif action == "bridge-digest":
-        bridge_digest(sha)
+        print(bridge_digest(sha))
     else:
         sys.exit("unknown action")

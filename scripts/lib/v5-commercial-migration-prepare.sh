@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by deploy-v5.sh. Only OCV5-1596, not a general AUTO_MIGRATE lane.
+# Sourced by deploy-v5.sh. Sealed Studio batches, not a general AUTO_MIGRATE lane.
 # The ordinary builder publishes and proves the *real* candidate before any
 # database write. It does not activate a slot. No hand-made manifest or rsync.
 
@@ -16,8 +16,9 @@ _v5_image_require_lane() {
 }
 
 v5_image_migration_preflight() {
-  local before after
+  local before after previous_sha
   _v5_image_require_lane || return 1
+  previous_sha="$(_studio_flow_predecessor)" || return 1
   after="$(required_migrations_csv "$RELEASE_METADATA" local)" || return 1
   [[ "$after" == *,20261225014828_image_usage_three_inflight ]] || return 1
   # Use a subshell: a pre-lease deploy_state read must never seed the cache
@@ -30,10 +31,19 @@ v5_image_migration_preflight() {
     before="$(required_migrations_csv "$ACTIVE_STATE_RELEASE/deploy/v5/release-metadata.json" remote)" || exit 1
     # The current release and every one of its previous migration gates
     # remain mandatory. No filtering of arbitrary missing entries.
-    [[ -n "$before" && "$after" == "$before,20261225014828_image_usage_three_inflight" ]] || {
-      echo 'Migration delta is not exactly the approved image-capacity migration.' >&2
-      exit 1
-    }
+    case "$previous_sha" in
+      39bec9f0916edf1cec6478b2508f9301fa9dab86)
+        # OCV5-1612 is already at capacity schema v395. No delta, even on a
+        # recheck after the write lease is acquired. Never fall back to +1.
+        [[ "$ACTIVE_SLOT" == B && -n "$before" && "$after" == "$before" ]] || exit 1
+        _v5_image_verify_source "$ACTIVE_STATE_RELEASE" "$previous_sha" || exit 1 ;;
+      ffb18a719efbfa92304d9efeb4e0210ab286eb65)
+        [[ -n "$before" && "$after" == "$before,20261225014828_image_usage_three_inflight" ]] || {
+          echo 'Migration delta is not exactly the approved image-capacity migration.' >&2
+          exit 1
+        } ;;
+      *) exit 1 ;;
+    esac
     assert_release_required_migrations "$ACTIVE_STATE_RELEASE" || exit 1
   )
 }
@@ -66,7 +76,7 @@ _v5_image_verify_pin() (
 
 v5_image_migration_apply() {
   local candidate="${1:-}" source="${BUILT_RELEASE_SOURCE_COMMIT:-}" predecessor="${CAPTURED_RELEASE_PREDECESSOR:-}"
-  local previous_sha=ffb18a719efbfa92304d9efeb4e0210ab286eb65 receipt
+  local previous_sha receipt verify_only=false
   _v5_image_require_lane || return 1
   [[ "$candidate" == "${BUILT_RELEASE:-}" && "$candidate" != "$predecessor" &&
      "$candidate" =~ ^/opt/openclaude/openclaude-v5-releases/rel-[0-9a-f]+-[0-9]{8}-[0-9]{6}$ &&
@@ -74,6 +84,11 @@ v5_image_migration_apply() {
      "$predecessor" == "$ACTIVE_STATE_RELEASE" && "$ACTIVE_STATE_LOCK_VERSION" =~ ^[1-9][0-9]*$ &&
      "$ACTIVE_SLOT" =~ ^[AB]$ ]] || return 1
   _v5_image_verify_pin "$source" || return $?
+  previous_sha="$(_studio_flow_predecessor "$source")" || return 1
+  if [[ "$previous_sha" == 39bec9f0916edf1cec6478b2508f9301fa9dab86 ]]; then
+    [[ "$ACTIVE_SLOT" == B ]] || return 1
+    verify_only=true
+  fi
   v5_image_migration_preflight || return 1
   _v5_image_verify_source "$predecessor" "$previous_sha" || return 1
   _v5_image_verify_source "$candidate" "$source" || return 1
@@ -88,10 +103,11 @@ $MUTATION_ADMISSION_NONCE
 $MUTATION_LANE_INFLIGHT_NONCE
 FENCE
   )" || return $?
-  jq -es --arg sha "$source" --arg slot "$ACTIVE_SLOT" --arg rev "$ACTIVE_STATE_LOCK_VERSION" \
+  jq -es --arg sha "$source" --arg slot "$ACTIVE_SLOT" --arg rev "$ACTIVE_STATE_LOCK_VERSION" --argjson verifyOnly "$verify_only" \
     'length==1 and (.[0] | .sourceCommit==$sha and .slot==$slot and .revision==$rev and
        .version=="20261225014828_image_usage_three_inflight" and .verified==true and
-       (.result=="already-applied" or (.result=="applied" and (.backup|test("^[a-f0-9]{64}$")))))' \
+       (if $verifyOnly then .result=="already-applied" and has("backup") and .backup==null
+        else .result=="already-applied" or (.result=="applied" and (.backup|test("^[a-f0-9]{64}$"))) end))' \
     <<<"$receipt" >/dev/null || return 1
   _v5_image_verify_pin "$source" || return $?
   assert_repo_required_migrations || return 1
