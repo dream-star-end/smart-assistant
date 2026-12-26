@@ -359,6 +359,23 @@ export const taskboardApi = {
       body,
     ),
 
+  // Nested payload: an older gateway must reject this, not treat an edit as
+  // an unconditional creation with automatic promotion.
+  updateProjectMemory: (
+    a: AuthSession,
+    projectId: string,
+    slug: string,
+    expectedVersion: number,
+    content: string,
+    expectedSha256: string,
+  ) =>
+    boardSend<{ ok: true; official: ProjectMemoryItem }>(
+      a,
+      `/api/board/projects/${encodeURIComponent(projectId)}/memories`,
+      'POST',
+      { edit: { slug, expectedVersion, content, expectedSha256 } },
+    ),
+
   promoteProjectMemory: (
     a: AuthSession,
     projectId: string,

@@ -9,6 +9,7 @@ import { taskboardApi } from "../../lib/taskboard";
 import type { AuthSession } from "../../lib/types";
 import { expectAriaControlsResolvable } from "../../test/ariaControls";
 import { ToastProvider, TooltipProvider } from "../ui";
+import { MemoryUsageSection } from "./MemoryShared";
 import { _resetAutoDreamRunningForTest } from "./MemoryContextHealthCard";
 import {
   MemoryWorkspaceView,
@@ -166,6 +167,22 @@ afterEach(() => {
 });
 
 describe("MemoryWorkspaceView", () => {
+  test("搜索直达全部记忆并可清除，个人及项目分区单独展示", async () => {
+    renderView({ embedded: true });
+    await screen.findByText("深色模式偏好");
+    fireEvent.click(screen.getByRole("button", { name: "搜索记忆" }));
+    const search = screen.getByRole("searchbox");
+    expect(search).toHaveFocus();
+    fireEvent.change(search, { target: { value: "不存在" } });
+    expect(screen.getByText("没有匹配的记忆")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "清除筛选" }));
+    expect(screen.getByText("深色模式偏好")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回我的记忆" }));
+    fireEvent.click(screen.getByRole("tab", { name: "做事习惯" }));
+    expect(screen.getByText("还没有做事习惯")).toBeInTheDocument();
+    expect(screen.queryByText("深色模式偏好")).not.toBeInTheDocument();
+  });
+
   test("未登录态渲染简洁空态与登录 CTA，且不发起认证接口请求", () => {
     const onRequireLogin = vi.fn();
     const onOpenHelp = vi.fn();
@@ -187,7 +204,7 @@ describe("MemoryWorkspaceView", () => {
     expect(onOpenHelp).toHaveBeenCalledWith(PRODUCT_CAPABILITIES.memory.id);
   });
 
-  test("渲染 3 个清晰互斥的一级 Tab（长期记忆 / 关于我 / 项目记忆），无运维大卡且不挂载运行手册", async () => {
+  test("记忆花园展示三类入口与真实计数，无运维大卡且不挂载运行手册", async () => {
     const onOpenMobileNav = vi.fn();
     const onExpandSidebar = vi.fn();
     const onOpenHelp = vi.fn();
@@ -202,7 +219,13 @@ describe("MemoryWorkspaceView", () => {
     expect(await screen.findByText("深色模式偏好")).toBeInTheDocument();
 
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((t) => t.textContent)).toEqual(["长期记忆 (1)", "关于我", "项目记忆"]);
+    expect(tabs).toHaveLength(3);
+    expect(tabs[0]).toHaveAccessibleName("关于我");
+    expect(tabs[1]).toHaveAccessibleName("做事习惯");
+    expect(tabs[2]).toHaveAccessibleName("项目约定");
+    expect(screen.getByRole("region", { name: "记忆概览" })).toHaveTextContent("已记住 1 条个人记忆");
+    expect(tabs[0]).toHaveTextContent("1 条");
+    expect(tabs[1]).toHaveTextContent("0 条");
 
     // 首屏无运维大卡与技能指标
     expect(screen.queryByTestId("context-health-summary-card")).not.toBeInTheDocument();
@@ -244,9 +267,9 @@ describe("MemoryWorkspaceView", () => {
     expect(container.textContent).not.toContain("智能体");
 
     // 切到「项目记忆」
-    fireEvent.click(screen.getByRole("tab", { name: "项目记忆" }));
-    expect(await screen.findByText("pnpm-conventions")).toBeInTheDocument();
-    expect(screen.getByText(/专家：coder/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("tab", { name: "项目约定" }));
+    expect(await screen.findByText("统一使用 pnpm 与 vitest")).toBeInTheDocument();
+    expect(container.textContent).not.toContain("coder");
     expect(container.textContent).not.toContain("智能体");
     expectAriaControlsResolvable();
   });
@@ -259,7 +282,7 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.queryByLabelText("选择专家")).not.toBeInTheDocument();
   });
 
-  test("默认隐藏命中统计与诊断（p50/p95 与原始索引）及 YAML 源码模式；开启开发者模式后才展示", async () => {
+  test("记忆页无论是否处于开发者模式均不展示索引、原始文档和诊断", async () => {
     vi.spyOn(api, "getMemoryFile").mockResolvedValue({
       content: "---\nname: 深色模式偏好\ndescription: 喜欢深色模式与简洁回答\ntype: user\n---\n\n请优先简洁回答。",
       version: "f1",
@@ -292,24 +315,26 @@ describe("MemoryWorkspaceView", () => {
     // 默认非开发者模式：记忆编辑抽屉隐藏「高级（查看/编辑源码）」与 YAML 源码模式
     fireEvent.click(screen.getByText("深色模式偏好"));
     const editDrawer = await screen.findByTestId("memory-detail-drawer");
+    await within(editDrawer).findByText("请优先简洁回答。");
+    fireEvent.click(within(editDrawer).getByRole("button", { name: "修改记忆" }));
     await within(editDrawer).findByDisplayValue("请优先简洁回答。");
     expect(
       within(editDrawer).queryByRole("button", { name: /高级（查看\/编辑源码）/ }),
     ).not.toBeInTheDocument();
 
-    // 开启开发者模式后：编辑抽屉展示源码切换，⋯ 菜单展示「命中统计与诊断」（含 p50/p95 与原始索引诊断）
     setDeveloperModeEnabled(true);
-    const advBtn = await within(editDrawer).findByRole("button", { name: /高级（查看\/编辑源码）/ });
-    fireEvent.click(advBtn);
-    fireEvent.click(within(editDrawer).getByRole("switch"));
-    expect(await within(editDrawer).findByLabelText("记忆源码")).toBeInTheDocument();
+    expect(within(editDrawer).queryByLabelText("记忆源码")).not.toBeInTheDocument();
+    expect(editDrawer.textContent).not.toMatch(/pref-dark|查看原始|源码|索引/);
     fireEvent.click(within(editDrawer).getByRole("button", { name: "关闭抽屉" }));
-
     openDropdown(screen.getByTestId("memory-more-trigger"));
-    expect(screen.queryByRole("menuitem", { name: /本实例运行手册/ })).not.toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("menuitem", { name: "命中统计与诊断" }));
-    const usageDialog = await screen.findByRole("dialog");
-    expect(within(usageDialog).getByText("命中统计与诊断")).toBeInTheDocument();
+    await screen.findByTestId("memory-more-automation-item");
+    expect(screen.queryByRole("menuitem", { name: /本实例运行手册|命中统计与诊断/ })).not.toBeInTheDocument();
+    expect(api.getMemoryUsage).not.toHaveBeenCalled();
+  });
+
+  test("独立开发者诊断仍能解析原始统计，但不再属于用户记忆页", async () => {
+    setDeveloperModeEnabled(true);
+    const { container: usageDialog } = render(<TooltipProvider><MemoryUsageSection auth={auth} agentId="main" showDiagnostics /></TooltipProvider>);
     expect(await within(usageDialog).findByText("核心检索")).toBeInTheDocument();
     expect(within(usageDialog).getByText("p50 80ms")).toBeInTheDocument();
     expect(within(usageDialog).getByText("p95 210ms")).toBeInTheDocument();
@@ -351,7 +376,7 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
   });
 
-  test("窄屏（<sm）顶栏外露「怎么用」问号按钮与主操作，仅将自动学习状态合入 ⋯ 菜单且不再渲染移动端切换条", async () => {
+  test("窄屏（<sm）顶栏外露「怎么用」问号按钮与主操作，自动记忆入口独立成行，同时在 ⋯ 菜单中可达且不再渲染移动端切换条", async () => {
     const onOpenHelp = vi.fn();
     renderView({ onOpenHelp });
     expect(await screen.findByText("深色模式偏好")).toBeInTheDocument();
@@ -361,8 +386,8 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.queryByTestId("memory-mobile-agent-bar")).not.toBeInTheDocument();
 
     const autoPill = screen.getByTestId("memory-automation-pill");
-    expect(autoPill.className).toContain("hidden");
-    expect(autoPill.className).toContain("sm:inline-flex");
+    expect(autoPill).toBeVisible();
+    expect(autoPill).toHaveTextContent("自动记忆");
 
     // 顶栏「怎么用」问号按钮在移动端（<sm）直接外露，与其余工作区一致
     const topHelpBtn = screen.getByRole("button", { name: "怎么用" });
@@ -420,4 +445,71 @@ describe("MemoryWorkspaceView", () => {
     expect(within(toggleCard).getByText("已关闭")).toBeInTheDocument();
     expect(within(toggleCard).getByRole("switch", { name: "自动学习记忆" })).toBeEnabled();
   });
+});
+
+test("增强整理仅在明确授权后请求开启，关闭只撤回该授权", async () => {
+  const snapshot = (enabled: boolean) => ({
+    prefs: { auto_dream_enabled: true, auto_dream_enhanced: enabled },
+    features: { auto_dream: {
+      eligible: true,
+      available: true,
+      effective: true,
+      enabled: true,
+      legacy_enabled: true,
+      optimizer_enabled: false,
+      enhanced_available: true,
+      minimum_plan_code: "pro",
+      min_interval_hours: 24,
+      min_new_sessions: 3,
+    } },
+  });
+  vi.mocked(api.getPreferences).mockResolvedValue(snapshot(false));
+  const patch = vi.spyOn(api, "patchPreferences")
+    .mockResolvedValueOnce(snapshot(true))
+    .mockResolvedValueOnce(snapshot(false));
+  renderView({ embedded: true });
+  expect(screen.queryByText("增强整理")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("memory-automation-pill"));
+  const toggle = await screen.findByRole("switch", { name: "增强整理" });
+  expect(toggle).not.toBeChecked();
+  fireEvent.click(toggle);
+  expect(await screen.findByText(/允许使用额外的 AI 服务整理已授权的记忆片段/)).toBeInTheDocument();
+  expect(patch).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "取消" }));
+  expect(patch).not.toHaveBeenCalled();
+  fireEvent.click(toggle);
+  fireEvent.click(await screen.findByRole("button", { name: "允许并开启" }));
+  await waitFor(() => expect(toggle).toBeChecked());
+  expect(patch).toHaveBeenNthCalledWith(1, auth, { auto_dream_enabled: true, auto_dream_enhanced: true });
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle).not.toBeChecked());
+  expect(patch).toHaveBeenNthCalledWith(2, auth, { auto_dream_enhanced: false });
+});
+
+test("编辑项目约定保留元信息，冲突时保留草稿，成功后重新读取正式版本", async () => {
+  const header = "---\nname: internal-tag\ntype: project\ndescription: 每周四交付\n---\n\n";
+  const item = { projectId: "proj-1", slug: "report.md", version: 3, contentSha256: "sha3",
+    content: header + "每周四交付", sourceSession: "private-session-id" };
+  const newer = { ...item, version: 4, content: header + "每周五交付", contentSha256: "sha4" };
+  vi.mocked(taskboardApi.listProjectMemories)
+    .mockResolvedValueOnce({ projectId: "proj-1", official: [item], candidates: [] })
+    .mockResolvedValue({ projectId: "proj-1", official: [newer], candidates: [] });
+  const save = vi.spyOn(taskboardApi, "updateProjectMemory")
+    .mockRejectedValueOnce(new Error("internal problem"))
+    .mockResolvedValueOnce({ ok: true, official: newer });
+  const { container } = renderView({ initialTab: "projects" });
+  fireEvent.click(await screen.findByText("每周四交付"));
+  const detail = await screen.findByTestId("project-memory-detail");
+  expect(detail).toHaveTextContent("仅限V5 体验重构");
+  expect(detail.textContent).not.toMatch(/internal-tag|private-session-id|report.md|sha3/);
+  fireEvent.click(within(detail).getByRole("button", { name: "修改记忆" }));
+  const input = within(detail).getByLabelText("修改约定内容");
+  fireEvent.change(input, { target: { value: "每周五交付" } });
+  fireEvent.click(within(detail).getByRole("button", { name: "保存修改" }));
+  await within(detail).findByText("这次没有保存成功，请稍后重试。");
+  expect(input).toHaveValue("每周五交付");
+  expect(detail).not.toHaveTextContent("internal problem");
+  fireEvent.click(within(detail).getByRole("button", { name: "保存修改" }));
+  await waitFor(() => expect(within(container).getByText("每周五交付")).toBeInTheDocument());
+  expect(save).toHaveBeenCalledWith(auth, "proj-1", "report.md", 3, header + "每周五交付", "sha3");
 });

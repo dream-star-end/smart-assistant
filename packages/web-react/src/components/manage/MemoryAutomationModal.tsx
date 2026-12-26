@@ -309,7 +309,7 @@ export function MemoryAutomationModal({
                       <ListGroup>
                         {items.map((entry) => {
                           const title =
-                            entry.title?.trim() || entry.slug || entry.file.replace(/\.md$/i, "");
+                            entry.title?.trim() || "已收纳的记忆";
                           return (
                             <ListRow
                               key={entry.id}

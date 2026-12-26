@@ -30,7 +30,7 @@ export interface AceClusterFileLike {
   ace: MemoryAceMeta
 }
 
-export function buildAceClusterPromptText(
+export function buildAceClusterEvidence(
   files: ReadonlyArray<{
     slug: string
     type: string
@@ -39,8 +39,8 @@ export function buildAceClusterPromptText(
     body: string
     ace: MemoryAceMeta
   }>,
-): string {
-  const docs = files.map((f) => ({
+) {
+  return files.map((f) => ({
     slug: f.slug,
     type: f.type,
     name: f.name,
@@ -51,6 +51,10 @@ export function buildAceClusterPromptText(
     status: f.ace.status,
     body: f.body,
   }))
+}
+
+export function buildAceClusterPromptText(files: Parameters<typeof buildAceClusterEvidence>[0]): string {
+  const docs = buildAceClusterEvidence(files)
   return [
     'You are a careful, high-precision ACE incremental Playbook / long-term memory consolidator.',
     'Analyze the cluster of Core memory notes below (all same category).',

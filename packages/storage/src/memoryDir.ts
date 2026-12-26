@@ -673,7 +673,7 @@ export class MemoryDir {
   // ── 列表 / 读 / 写 / 删 ──────────────────────────────────────────────
 
   /** 锁内目录快照；调用方负责先完成迁移/批恢复。B11: 拒绝 symlink 目录/条目与越界 realpath。 */
-  private async listLocked(): Promise<MemoryFileMeta[]> {
+  private async listLocked(contents?: Map<string, string>): Promise<MemoryFileMeta[]> {
     const rootResolved = dirname(resolve(this.indexPath()))
     const dirResolved = resolve(this.dirPath())
     if (dirResolved !== rootResolved && !dirResolved.startsWith(rootResolved + sep)) {
@@ -723,6 +723,7 @@ export class MemoryDir {
         continue
       }
       const { fm, body } = parseMemoryFrontmatter(raw)
+      contents?.set(name, raw)
       out.push({ file: name, name: fm.name || name.replace(/\.md$/i, ''), description: fm.description || firstNonEmptyLine(body), type: fm.type || 'project', ...(fm.expires ? { expires: fm.expires } : {}), ...(fm.source ? { source: fm.source } : {}), ...extractAceMetaFields(fm), mtimeMs: st.mtimeMs, size: st.size })
     }
     out.sort((a, b) => b.mtimeMs - a.mtimeMs)
@@ -741,6 +742,18 @@ export class MemoryDir {
     return this.withSharedBarrier(async () => {
       await this.ensureMigratedLocked()
       return this.listLocked()
+    })
+  }
+
+  /** One recoverable snapshot for explicit retrieval. Use the exact bytes
+   * accepted by listLocked instead of taking another pair of locks per file.
+   * Never retain a copy on the instance; list() stays metadata only. */
+  async listWithContent(): Promise<Array<{ meta: MemoryFileMeta; content: string }>> {
+    return this.withSharedBarrier(async () => {
+      await this.ensureMigratedLocked()
+      const contents = new Map<string, string>()
+      const files = await this.listLocked(contents)
+      return files.map(meta => ({ meta, content: contents.get(meta.file)! }))
     })
   }
 

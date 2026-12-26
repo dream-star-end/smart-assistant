@@ -1,8 +1,8 @@
-import { build, transform } from 'esbuild'
+import { build } from 'esbuild'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { readFile, writeFile, mkdtemp, rm } from 'node:fs/promises'
+import { writeFile, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -31,9 +31,15 @@ test('sealed turn loader links only verified bytes, reuses identities and remove
   const dir = await mkdtemp(join(tmpdir(), 'turn-esm-'))
   try {
     const file = join(dir, 'loader.mjs')
-    const { code } = await transform(await readFile(loader, 'utf8'), {
-      loader: 'ts', format: 'esm', platform: 'node', target: 'node20',
+    // Include the real execution-link verifier. Only the disk mount is a
+    // fixture; the sealed slot itself must remain a native dynamic import.
+    const result = await build({
+      entryPoints: [fileURLToPath(loader)],
+      bundle: true, write: false, format: 'esm', platform: 'node', target: 'node20',
+      external: ['./sealedTurnSlot.js'],
     })
+    const code = result.outputFiles[0].text
+    assert.match(code, /sealedTurnSlot\.js/)
     assert.ok(code.includes('from "node:fs/promises"'))
     await writeFile(file, code.replace('from "node:fs/promises"', 'from "./mount.mjs"'))
     await writeFile(join(dir, 'mount.mjs'), [

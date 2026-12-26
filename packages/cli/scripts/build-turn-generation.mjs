@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { executionLink } from './turn-execution-link.mjs'
 
 const modules = [
   'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep',
@@ -92,8 +93,8 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
     ' beginExternalTurn, _resumeIdFor, _resolveDurableResumeId } from "./sessionSubmit.js";' +
     'export { LogicalTurnInterruptError, isNativeEngineTransientContinuationSafe } from "./sessionTurnRunner.js";',
   )
-  const hash = createHash('sha256').update('turn-core-v2\0')
-    .update(createHash('sha256').update(resident.outputFiles[0].contents).digest())
+  const residentHash = createHash('sha256').update(resident.outputFiles[0].contents).digest()
+  const hash = createHash('sha256').update('turn-core-v2\0').update(residentHash)
   // A repeat build must not feed its previous output into the host ABI.
   const artifact = join(dist, 'turn-core.mjs')
   const abiFile = join(dist, 'turn-core.abi')
@@ -103,12 +104,18 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
     files.push(join(base, 'package.json'))
     if (existsSync(join(base, 'dist'))) files.push(...walk(join(base, 'dist'), () => true))
   }
+  const link = await executionLink({ root, esbuild, allowed, residentHash })
   for (const path of files.sort()) {
     if (allowed.has(path) || path === artifact || path === abiFile || !existsSync(path)) continue
-    hash.update(relative(root, path)).update('\0')
-      .update(createHash('sha256').update(readFileSync(path)).digest())
+    const bytes = readFileSync(path)
+    const digest = createHash('sha256').update(bytes).digest()
+    hash.update(relative(root, path)).update('\0').update(digest)
+    link.add(path, bytes, digest)
   }
-  writeFileSync(artifact, build.outputFiles[0].contents)
-  writeFileSync(abiFile, hash.digest('hex') + '\n')
+  const abi = hash.digest('hex')
+  // Bound to the very bytes covered by the sealed publication receipt. Never
+  // publish a second mutable pointer or reuse a previous release's host ABI.
+  writeFileSync(artifact, Buffer.concat([Buffer.from(link.header(abi)), build.outputFiles[0].contents]))
+  writeFileSync(abiFile, abi + '\n')
   return artifact
 }

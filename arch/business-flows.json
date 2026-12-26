@@ -467,7 +467,15 @@
         "packages/gateway/src/engine/memoryMcpLaunch.ts",
         "packages/mcp-memory/src/memoryRuntimeSettings.ts",
         "packages/commercial/src/openai/platformSkillEmbedding.ts",
-        "packages/storage/src/paths.ts"
+        "packages/storage/src/paths.ts",
+        "packages/gateway/src/engine/astraMemoryRanking.ts",
+        "packages/gateway/src/engine/astraReferenceHints.ts",
+        "packages/gateway/src/contextFacade.ts",
+        "packages/gateway/src/assistant/contextPort.ts",
+        "packages/gateway/src/autoDreamEnhanced.ts",
+        "packages/gateway/src/autoDreamQueue.ts",
+        "packages/storage/src/sessions/autoDreamStore.ts",
+        "packages/mcp-memory/src/searchBudget.ts"
       ],
       "reads": [],
       "writes": [
@@ -482,7 +490,11 @@
         "packages/gateway/src/__tests__/astraTurnRecall.test.ts",
         "packages/gateway/src/__tests__/mcpMemoryEntry.test.ts",
         "packages/mcp-memory/src/__tests__/markdownHybridIndex.test.ts",
-        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts"
+        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts",
+        "packages/gateway/src/__tests__/astraMemoryRanking.test.ts",
+        "packages/gateway/src/__tests__/autoDreamEnhanced.test.ts",
+        "packages/gateway/src/__tests__/autoDreamQueue.test.ts",
+        "packages/mcp-memory/src/__tests__/interactiveRetrieval.test.ts"
       ],
       "targets": [
         "project-context"
@@ -545,7 +557,9 @@
         "packages/gateway/src/session/turnGeneration.ts",
         "packages/gateway/src/session/sealedTurnSlot.ts",
         "packages/cli/scripts/build-turn-generation.mjs",
-        "packages/cli/scripts/build-container-gateway.mjs"
+        "packages/cli/scripts/build-container-gateway.mjs",
+        "packages/gateway/src/session/turnExecutionLink.ts",
+        "packages/cli/scripts/turn-execution-link.mjs"
       ],
       "reads": [],
       "writes": [
@@ -561,7 +575,8 @@
         "packages/commercial/src/__tests__/cutoverReadiness.test.ts",
         "packages/gateway/src/__tests__/turnGeneration.test.ts",
         "scripts/__tests__/turnGenerationLoader.test.mjs",
-        "scripts/v5-selfhost-turn-rollout-smoke.sh"
+        "scripts/v5-selfhost-turn-rollout-smoke.sh",
+        "packages/gateway/src/__tests__/turnExecutionLink.test.ts"
       ],
       "targets": [
         "master",

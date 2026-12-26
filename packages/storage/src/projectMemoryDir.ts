@@ -8,7 +8,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import {
@@ -286,6 +286,54 @@ export class ProjectMemoryDir {
       if (!onDisk) return { ok: false, error: 'exists', detail: file }
     }
     return { ok: true, file, sha256: sha, bytes: stored.length }
+  }
+
+  /**
+   * Stage a human edit while holding the same project lock as promotions.
+   * Only the winning SQLite compare-and-set may publish, by a synchronous
+   * rename at the end of its transaction. A rejected edit never becomes a
+   * pending candidate that could be promoted later.
+   */
+  async commitOfficialEdit(
+    slug: string,
+    previousSha: string,
+    revisionFile: string,
+    stored: string,
+    commit: (publish: () => void) => void,
+  ): Promise<boolean> {
+    const dest = this.officialFile(slug)
+    const revision = this.candidateFile(revisionFile)
+    return this.withLock(async () => {
+      const previous = await this.readOfficial(slug, previousSha)
+      if (!previous) return false
+      const tmp = `${dest}.tmp-${randomUUID()}`
+      let published = false
+      let staged = false
+      try {
+        await mkdir(this.candidateDir(), { recursive: true, mode: 0o700 })
+        await writeFile(revision, stored, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+        staged = true
+        await writeFile(tmp, stored, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+        commit(() => {
+          renameSync(tmp, dest)
+          published = true
+        })
+        return published
+      } catch (err) {
+        // A failed SQLite COMMIT must not detach the previous official file
+        // from its ledger hash. Restore it before releasing the writer lock.
+        if (published) {
+          published = false
+          await this.atomicWrite(dest, previous.content)
+        }
+        throw err
+      } finally {
+        if (!published) {
+          await rm(tmp, { force: true }).catch(() => {})
+          if (staged) await rm(revision, { force: true }).catch(() => {})
+        }
+      }
+    })
   }
 
   async copyCandidateToOfficial(

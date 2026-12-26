@@ -67,9 +67,11 @@ async function callCoreMemorySearch(
 ) {
   const offsetRes = parseOptionalBoundedInt(args?.offset, 'offset', 0, 10_000)
   if (!offsetRes.ok) return toolError(offsetRes.error)
+  if (args?.deep !== undefined && typeof args.deep !== 'boolean') return toolError('deep must be a boolean')
   const res = await handleCoreSearch({
     agentId: s.ctx.agentId,
     query,
+    deep: args?.deep === true,
     ...(limit !== undefined ? { limit } : {}),
     ...(offsetRes.value !== undefined ? { offset: offsetRes.value } : {}),
   })

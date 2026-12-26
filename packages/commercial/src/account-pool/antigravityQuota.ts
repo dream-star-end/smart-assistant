@@ -88,7 +88,7 @@ export function parseQuotaSummary(body: unknown): QuotaWindow[] {
 
 export type AntigravityModelAvailability = Record<
   string,
-  { remainingFraction: number | null; resetTime: string | null }
+  { remainingFraction: number | null; resetTime: string | null; observedAtMs?: number }
 >
 
 export async function saveAntigravityMetadata(
@@ -502,11 +502,15 @@ async function fetchQuota(
       typeof rawModels === 'object' &&
       !Array.isArray(rawModels)
     ) {
+      // A tier refresh can succeed while the directory fails. Persist the local
+      // receipt time with the quota so COALESCE preserves their age together.
+      const observedAtMs = (deps.now ?? Date.now)()
       models = {}
       for (const [id, value] of Object.entries(rawModels)) {
         if (!/^[a-zA-Z0-9._-]{1,128}$/.test(id) || value?.disabled === true) continue
         const q = value?.quotaInfo
         models[id] = {
+          observedAtMs,
           remainingFraction:
             typeof q?.remainingFraction === 'number' && Number.isFinite(q.remainingFraction)
               ? q.remainingFraction

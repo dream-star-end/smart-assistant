@@ -3,6 +3,7 @@
  * members, preview bridge, Codex/WeChat turns, Auto-Dream optimizer, QQ/WeChat
  * channels, UserChatBridge WS, and voice transcribe handler.
  */
+import { makeEnhancedConsolidation, dreamAdmission } from "../../autoDream/enhancedConsolidation.js";
 import { directEgressDispatcher } from "../../account-pool/egressDispatcher.js";
 import { createPgIdentityRepo } from "../../auth/containerIdentity.js";
 import { getPool } from "../../db/index.js";
@@ -173,7 +174,25 @@ export function createChannelsAndConnectorsModule(args: {
       });
       const { readCodexSessionMaxMs, newCodexRequestId, expireCodexRouteToken } = codexTurns;
 
+      const enhanced = runtimeChannel === "v5" && flavorIdentity.status === "ok" &&
+        flavorIdentity.flavor === "selfhost" && ctx.loadUserModelAuthz
+        ? makeEnhancedConsolidation({
+            policy: async uid => (await import("../../user/autoDream.js")).getAutoDreamPolicy(uid),
+            idFor: (uid, id) => args.hmacSha256Hex(jwtSecret, "memory:v3:" + uid + ":" + id).slice(0, 32),
+            reserve: dreamAdmission(redis),
+            run: async input => {
+              const catalog = peekModelCatalogCache();
+              if (!catalog || !ctx.loadUserModelAuthz) throw new Error("AUTO_DREAM_INVALID_CATALOG");
+              const { runDreamGemini } = await import("../../autoDream/geminiExecutor.js");
+              return runDreamGemini({
+                pricing, preCheckRedis, catalog, loadUserModelAuthz: ctx.loadUserModelAuthz,
+                clientSecret: () => cfg.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? "",
+              }, input);
+            },
+          })
+        : undefined;
       ctx.autoDreamOptimizerRuntimeRef.current = createAutoDreamOptimizerRuntime({
+        consolidate: enhanced,
         pricing,
         preCheckRedis,
         createCommercialCodexRoute: args.createCommercialCodexRoute,

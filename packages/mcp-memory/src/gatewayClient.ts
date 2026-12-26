@@ -83,10 +83,10 @@ export function describeDelegateTransportError(err: any): string {
 function requestGatewayJson(
   method: 'GET' | 'POST',
   url: string,
-  opts: { headers: Record<string, string>; body?: string; timeoutMs: number },
+  opts: { headers: Record<string, string>; body?: string; timeoutMs: number; signal?: AbortSignal },
 ): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest(url, { method, headers: opts.headers }, (res) => {
+    const req = httpRequest(url, { method, headers: opts.headers, signal: opts.signal }, (res) => {
       const chunks: Buffer[] = []
       res.on('data', (chunk) => chunks.push(chunk as Buffer))
       res.on('end', () =>
@@ -108,7 +108,7 @@ function requestGatewayJson(
 
 export function postJsonToGateway(
   url: string,
-  opts: { headers: Record<string, string>; body: string; timeoutMs: number },
+  opts: { headers: Record<string, string>; body: string; timeoutMs: number; signal?: AbortSignal },
 ): Promise<{ statusCode: number; body: string }> {
   return requestGatewayJson('POST', url, opts)
 }

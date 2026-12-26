@@ -317,6 +317,8 @@ const ASSET_MIME = {
   ".jpeg": "image/jpeg",
 };
 const PUBLIC_ASSET_DIR = resolve(HERE, "..", "public");
+// Only the four bundled illustrations, never arbitrary files or remote URLs.
+const memoryGardenAssets = new Set(["book", "heart", "notes", "folder"].map((name) => `/memory-garden/${name}.webp`));
 // 组件真实发出的遥测信标(succeeded 级 UX 事件也走这个出口)。harness 没有后端,
 // 显式 204 挡掉;不 stub 就会 404 → console.error → 用例被自己的埋点判红。
 const STUBBED_ENDPOINTS = new Set(["/api/client-errors"]);
@@ -340,7 +342,9 @@ const serveBuiltAsset = (route, request) => {
   if (name && ASSET_MIME[ext] && existsSync(file)) {
     return route.fulfill({ status: 200, contentType: ASSET_MIME[ext], body: readFileSync(file) });
   }
-  if ((url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/")) && ASSET_MIME[ext]) {
+  const gardenImage = request.method() === "GET" && url.origin === new URL(harnessUrl).origin &&
+    memoryGardenAssets.has(url.pathname);
+  if ((gardenImage || url.pathname.startsWith("/assets/") || url.pathname.startsWith("/icons/")) && ASSET_MIME[ext]) {
     const publicFile = resolve(PUBLIC_ASSET_DIR, `.${url.pathname}`);
     if (publicFile.startsWith(`${PUBLIC_ASSET_DIR}/`) && existsSync(publicFile)) {
       return route.fulfill({ status: 200, contentType: ASSET_MIME[ext], body: readFileSync(publicFile) });

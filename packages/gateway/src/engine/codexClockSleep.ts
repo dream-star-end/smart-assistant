@@ -1,7 +1,6 @@
 import { createLimitRegistry } from '@openclaude/kernel'
 import type { CodexNotificationHost } from './codexAppServerNotifications.js'
 import { asRecord } from './codexAppServerProtocol.js'
-import { isPersistentTurn } from './engineAdapter.js'
 
 // codex-rs 0.177.3 core/src/tools/handlers/sleep.rs: a single clock.sleep
 // can request up to 12h. A steer can complete it immediately. No other
@@ -19,8 +18,9 @@ export function handleClockSleep(
   method: string,
   p: Record<string, unknown>,
 ): boolean {
-  if ((method !== 'item/started' && method !== 'item/completed') ||
-      !isPersistentTurn(host.currentCollabAgentPolicy)) return false
+  // Native waits also occur outside Persistent (e.g. Ultra). Effort controls
+  // turn admission, not whether the active thread actually went to sleep.
+  if (method !== 'item/started' && method !== 'item/completed') return false
   const item = asRecord(p.item)
   if (item.type !== 'sleep') return false
   const { id, durationMs } = item

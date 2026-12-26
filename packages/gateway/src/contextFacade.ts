@@ -8,7 +8,7 @@
  */
 import { readFile } from 'node:fs/promises'
 import {
-  MEMORY_FILE_RE, isMemoryExpired, parseMemoryFrontmatter, scanMemoryContent,
+  MEMORY_FILE_RE, isMemoryExpired, parseMemoryFrontmatter, parseMemoryAceMeta, scanMemoryContent,
   MemoryDir,
   isIdentityAssetsError,
   memoryCalendarDate,
@@ -20,6 +20,8 @@ import {
   type IdentityCompatAssets,
   type MemoryTurnPolicyDecision,
 } from '@openclaude/storage'
+import { memoryRanker } from './engine/astraMemoryRanking.js'
+import { referenceProbe } from './engine/astraReferenceHints.js'
 import { contextAuthorities, type ContextAuthorityRegistry } from './contextAuthority.js'
 
 /** Gateway config only (the model cannot change the gateway's env). `0`/`off` turns the façade off. */
@@ -74,30 +76,41 @@ export async function readTurnContext(
  * strongest matches need expiry checks; readTurnContext still owns the
  * authority, identity, scanning and post-read revocation checks.
  */
-export function readRankedTurnContext(sessionId: string, pointer: RegExp, score: (text: string) => number) {
-  return readTurnContext(sessionId, {
+export async function readRankedTurnContext(sessionId: string, pointer: RegExp, query: string) {
+  const score = memoryRanker(query)
+  const refs = referenceProbe(query)
+  const context = await readTurnContext(sessionId, {
     reader: agentId => ({
       async renderForInjectionReadonly(maxChars, maxLines, opts) {
         const dir = new MemoryDir(agentId)
+        refs.bind(dir.indexPath())
         const raw = await readFile(dir.indexPath(), 'utf8').catch(() => '')
         const today = opts?.today ?? memoryCalendarDate()
         const candidates = raw.slice(0, maxChars).split(/\r?\n/).slice(0, maxLines)
           .flatMap(row => {
             const m = pointer.exec(row)
             if (!m || !MEMORY_FILE_RE.test(m[2]!) || !scanMemoryContent(row).ok) return []
-            const rank = Math.max(score(m[1]!), score(m[3] ?? '') - 2)
-            return rank >= 6 ? [{ file: m[2]!, row, rank }] : []
+            const rank = score(m[1]!, m[3] ?? '')
+            const possible = refs.possible(row)
+            if (rank < 6 && !possible) return []
+            return [{ file: m[2]!, title: m[1]!, hook: m[3] ?? '', row, rank, possible }]
           })
-          .sort((a, b) => b.rank - a.rank).slice(0, 6)
-        const rows = await Promise.all(candidates.map(async ({ file, row }) => {
+          .sort((a, b) => Number(b.possible) - Number(a.possible) || b.rank - a.rank).slice(0, 6)
+        const rows = await Promise.all(candidates.map(async ({ file, title, hook, row, rank }) => {
           const note = await dir.readReadonly(file)
-          if (!note || isMemoryExpired(parseMemoryFrontmatter(note.content).fm.expires, today)) return null
-          return row
+          if (!note || !scanMemoryContent(note.content).ok) return null
+          const { fm, body } = parseMemoryFrontmatter(note.content)
+          if (isMemoryExpired(fm.expires, today) || parseMemoryAceMeta(fm).status === 'superseded') return null
+          const ref = refs.verify(row, body)
+          if (ref) return `- [${title}](memory/${file}) — ${ref} · ${hook}`
+          return rank >= 6 ? row : null
         }))
         return rows.filter(Boolean).join('\n') || null
       },
     }),
   })
+  if (context?.status === 'ready') refs.publish()
+  return context
 }
 
 export type MemoryContextRead =

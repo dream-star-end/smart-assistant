@@ -1,4 +1,5 @@
 import { digest, label, recallPointer, recallTopic } from '../contracts/engineRecallTopic.js'
+import { memoryRanker } from './astraMemoryRanking.js'
 
 export interface RecallCatalog {
   skills: { name: string; description: string }[]
@@ -23,12 +24,13 @@ function references(query: string, index: string, catalog: RecallCatalog, memory
   const named = (name: string) => /[\u4e00-\u9fff]/.test(name)
     ? name.length > 1 && query.includes(name.toLowerCase()) : words.has(name.toLowerCase())
   const memory: Hit[] = []
+  const rankMemory = memoryRanker(query)
   for (const row of index.slice(0, 25600).split('\n')) {
     const m = recallPointer.exec(row)
     if (!m || !memoryFile.test(m[2]!) || label(m[2]!, 170) !== m[2]) continue
     const title = label(m[1]!, 54)
     const hook = label(m[3] ?? '', 54)
-    const rank = Math.max(score(title), score(hook) - 2)
+    const rank = rankMemory(m[1]!, m[3] ?? '')
     if (rank >= 6) memory.push({ score: rank, line: `[${title}](memory/${m[2]})${hook ? ' — ' + hook : ''}` })
   }
   const skills: Hit[] = []

@@ -1,10 +1,9 @@
-import { Bot, Brain, FolderKanban, MessageSquare, Ticket } from "lucide-react";
+import { Brain, ChevronRight, FolderKanban } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import {
   type Project,
   type ProjectMemoryItem,
   taskboardApi,
-  taskboardErrorMessage,
 } from "../../lib/taskboard";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -14,6 +13,7 @@ import {
   Button,
   EmptyState,
   InlineSelect,
+  Input,
   ListGroup,
   ListRow,
   ListSkeleton,
@@ -23,36 +23,13 @@ import {
 } from "../ui";
 import { DeprecatedProjectMemoryDisclosure } from "./MemoryContextHealthCard";
 import { LeftoverBody, SectionHeading } from "./MemoryShared";
-
-function projectMemoryTitle(slug: string): string {
-  return slug.replace(/\.md$/i, "");
-}
+import { MemoryProjectDetail, projectNoteStatus, readProjectNote } from "./MemoryProjectDetail";
 
 function ProjectMemoryProvenance({ item }: { item: ProjectMemoryItem }) {
-  const hasAny = Boolean(
-    item.sourceAgent || item.sourceSession || item.sourceTicket || item.expires,
-  );
-  if (!hasAny) return null;
+  if (!item.expires && !item.sourceSession && !item.sourceTicket) return null;
   return (
     <MetaLine className="mt-1">
-      {item.sourceAgent && (
-        <span className="inline-flex items-center gap-1">
-          <Bot size={11} strokeWidth={1.8} aria-hidden="true" />
-          <span>专家：{item.sourceAgent}</span>
-        </span>
-      )}
-      {item.sourceSession && (
-        <span className="inline-flex items-center gap-1">
-          <MessageSquare size={11} strokeWidth={1.8} aria-hidden="true" />
-          <span className="max-w-[14rem] truncate">会话：{item.sourceSession}</span>
-        </span>
-      )}
-      {item.sourceTicket && (
-        <span className="inline-flex items-center gap-1">
-          <Ticket size={11} strokeWidth={1.8} aria-hidden="true" />
-          <span>工单：{item.sourceTicket}</span>
-        </span>
-      )}
+      {item.sourceSession ? <span>来自项目对话</span> : item.sourceTicket ? <span>来自项目任务</span> : null}
       {item.expires && <span className="tabular-nums">保留至 {item.expires}</span>}
     </MetaLine>
   );
@@ -60,7 +37,7 @@ function ProjectMemoryProvenance({ item }: { item: ProjectMemoryItem }) {
 
 /**
  * 单项目记忆管理区块（被 `MemoryProjectTab` 与 `ProjectSettings` 共同复用）。
- * 包含：待审核候选（采纳/忽略）、生效中记忆（含来源溯源与废弃）、已废弃记忆恢复。
+ * 包含：待审核候选（采纳/忽略）、生效中记忆（含来源溯源与废弃）、已停用记忆恢复。
  */
 export function ProjectMemorySection({
   auth,
@@ -83,6 +60,8 @@ export function ProjectMemorySection({
   } | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [detail, setDetail] = useState<ProjectMemoryItem | null>(null);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const reload = useCallback(() => setReloadKey((k) => k + 1), []);
@@ -98,13 +77,13 @@ export function ProjectMemorySection({
       .then((res) => {
         if (alive) {
           setItems({
-            official: res.official ?? [],
-            candidates: res.candidates ?? [],
+            official: (res.official ?? []).filter((o) => o.projectId === projectId),
+            candidates: (res.candidates ?? []).filter((c) => c.projectId === projectId),
           });
         }
       })
-      .catch((e) => {
-        if (alive) setErr(taskboardErrorMessage(e, "加载项目记忆失败"));
+      .catch(() => {
+        if (alive) setErr("加载项目记忆失败，请稍后重试。");
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -119,10 +98,10 @@ export function ProjectMemorySection({
     setBusyKey(key);
     try {
       await taskboardApi.promoteProjectMemory(auth, projectId, c.id ?? "", c.version);
-      toast(`已采纳「${projectMemoryTitle(c.slug)}」`, "success");
+      toast(`已采纳「${readProjectNote(c).title}」`, "success");
       reload();
-    } catch (e) {
-      toast(taskboardErrorMessage(e, "采纳失败"), "error");
+    } catch {
+      toast("采纳失败，请稍后重试。", "error");
     } finally {
       setBusyKey(null);
     }
@@ -133,10 +112,10 @@ export function ProjectMemorySection({
     setBusyKey(key);
     try {
       await taskboardApi.rejectProjectMemory(auth, projectId, c.id ?? "", c.version);
-      toast(`已忽略「${projectMemoryTitle(c.slug)}」`, "success");
+      toast(`已忽略「${readProjectNote(c).title}」`, "success");
       reload();
-    } catch (e) {
-      toast(taskboardErrorMessage(e, "忽略失败"), "error");
+    } catch {
+      toast("忽略失败，请稍后重试。", "error");
     } finally {
       setBusyKey(null);
     }
@@ -144,9 +123,9 @@ export function ProjectMemorySection({
 
   const deprecate = async (o: ProjectMemoryItem) => {
     const ok = await confirm({
-      title: `废弃记忆「${projectMemoryTitle(o.slug)}」？`,
-      body: "废弃后这条记忆将不再自动带入该项目任务，稍后仍可在「已废弃的项目记忆」中恢复。",
-      confirmText: "废弃",
+      title: `停用记忆「${readProjectNote(o).title}」？`,
+      body: "停用后这个项目将不再使用它。你可以从已停用的项目记忆中恢复。",
+      confirmText: "停用",
       cancelText: "返回",
       danger: true,
     });
@@ -155,10 +134,10 @@ export function ProjectMemorySection({
     setBusyKey(key);
     try {
       await taskboardApi.deprecateProjectMemory(auth, projectId, o.slug, o.version);
-      toast(`已废弃「${projectMemoryTitle(o.slug)}」`, "success");
+      toast(`已停用「${readProjectNote(o).title}」`, "success");
       reload();
-    } catch (e) {
-      toast(taskboardErrorMessage(e, "废弃失败"), "error");
+    } catch {
+      toast("停用失败，请稍后重试。", "error");
     } finally {
       setBusyKey(null);
     }
@@ -167,16 +146,19 @@ export function ProjectMemorySection({
   const candidates = (items?.candidates ?? []).filter(
     (c) => c.status === "pending" || c.status === "conflict",
   );
-  const activeOfficial = (items?.official ?? []).filter((o) => !o.deprecated);
+  const official = (items?.official ?? []).filter((o) => !o.deprecated);
+  const activeCount = official.filter((o) => !projectNoteStatus(o)).length;
+  const matches = official.filter((o) => !query.trim() ||
+    readProjectNote(o).body.toLowerCase().includes(query.trim().toLowerCase()));
 
   return (
     <div
       data-testid="project-memory-review"
       className={cn("flex flex-col gap-4", compact && "gap-3", className)}
     >
-      {loading && !items ? (
+      {loading ? (
         <ListSkeleton rows={3} />
-      ) : err && !items ? (
+      ) : err ? (
         <Alert
           tone="danger"
           density="compact"
@@ -206,14 +188,14 @@ export function ProjectMemorySection({
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="truncate text-section font-medium text-fg">
-                            {projectMemoryTitle(c.slug)}
+                            {readProjectNote(c).title}
                           </span>
                           <Badge
                             tone={c.status === "conflict" ? "warning" : "info"}
                             size="sm"
                             className="oc-badge-craft"
                           >
-                            {c.status === "conflict" ? "内容冲突" : "待确认"}
+                            {projectNoteStatus(c) ?? (c.status === "conflict" ? "内容冲突" : "待确认")}
                           </Badge>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
@@ -224,7 +206,7 @@ export function ProjectMemorySection({
                             className="oc-btn-tactile oc-btn-primary-craft"
                             data-testid={`project-memory-promote-${c.id}`}
                             loading={busyKey === `promote:${c.id ?? c.slug}`}
-                            disabled={busyKey !== null}
+                            disabled={busyKey !== null || Boolean(projectNoteStatus(c))}
                             onClick={() => void promote(c)}
                           >
                             采纳
@@ -242,7 +224,7 @@ export function ProjectMemorySection({
                           </Button>
                         </div>
                       </div>
-                      {c.content?.trim() && <LeftoverBody text={c.content.trim()} />}
+                      {!c.tampered && c.content?.trim() && <LeftoverBody text={readProjectNote(c).body} />}
                       <ProjectMemoryProvenance item={c} />
                     </ListRow>
                   );
@@ -251,17 +233,23 @@ export function ProjectMemorySection({
             </section>
           )}
 
-          <section className="flex flex-col gap-2" aria-label="生效中的项目记忆">
+          <section className="flex flex-col gap-2" aria-label="项目记忆">
             <SectionHeading
-              title="已生效的项目记忆"
-              count={activeOfficial.length}
+              title={activeCount === official.length ? "已生效的项目记忆" : "项目记忆"}
+              count={official.length}
               hint={
-                projectName
+                activeCount !== official.length
+                  ? `共 ${activeCount} 条生效。过期或无法读取的约定不会用于项目对话。`
+                  : projectName
                   ? `「${projectName}」下生效的约定与规则，执行该项目任务时自动带入。`
-                  : "执行该项目任务时自动带入；不再需要的可在此废弃。"
+                  : "执行该项目任务时自动带入；不再需要的可在此停用。"
               }
             />
-            {activeOfficial.length === 0 ? (
+            {official.length > 0 && (
+              <Input type="search" aria-label="搜索项目约定" placeholder="搜索当前项目的约定…"
+                value={query} onChange={(e) => setQuery(e.target.value)} />
+            )}
+            {official.length === 0 ? (
               <div className="oc-surface-card rounded-2xl">
                 <EmptyState
                   icon={Brain}
@@ -271,25 +259,25 @@ export function ProjectMemorySection({
               </div>
             ) : (
               <ListGroup>
-                {activeOfficial.map((o) => (
+                {matches.length === 0 && <p className="px-4 py-3 text-body text-muted">当前项目中没有匹配的约定。</p>}
+                {matches.map((o) => (
                   <ListRow
                     key={o.slug}
-                    className="flex flex-wrap items-start justify-between gap-3 px-4 py-3"
+                    className="flex items-center justify-between gap-3 px-4 py-3"
                   >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-section font-medium text-fg">
-                          {projectMemoryTitle(o.slug)}
+                    <button type="button"
+                      className="group min-h-11 min-w-0 flex-1 rounded-lg text-left hover:bg-hover"
+                      disabled={Boolean(o.tampered) || !o.content?.trim() || busyKey !== null}
+                      onClick={() => setDetail(o)}>
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="line-clamp-2 text-section font-medium text-fg [overflow-wrap:anywhere]">
+                          {o.tampered || !o.content?.trim() ? "暂时无法读取这条约定" : readProjectNote(o).title}
                         </span>
-                        {o.tampered && (
-                          <Badge tone="warning" size="sm" className="oc-badge-craft">
-                            文件被改动，未生效
-                          </Badge>
-                        )}
-                      </div>
-                      {o.content?.trim() && <LeftoverBody text={o.content.trim()} />}
+                        {projectNoteStatus(o) === "已过期" && <Badge tone="warning" size="sm">已过期</Badge>}
+                        {!o.tampered && o.content?.trim() && <ChevronRight size={14} className="shrink-0 text-faint" />}
+                      </span>
                       <ProjectMemoryProvenance item={o} />
-                    </div>
+                    </button>
                     <Button
                       type="button"
                       size="sm"
@@ -300,7 +288,7 @@ export function ProjectMemorySection({
                       disabled={busyKey !== null}
                       onClick={() => void deprecate(o)}
                     >
-                      废弃
+                      停用
                     </Button>
                   </ListRow>
                 ))}
@@ -314,6 +302,15 @@ export function ProjectMemorySection({
             onRestored={reload}
           />
         </>
+      )}
+      {detail && (
+        <MemoryProjectDetail item={detail} auth={auth} projectName={projectName}
+          onClose={() => { setDetail(null); reload(); }}
+          onSaved={() => {
+            setDetail(null);
+            reload();
+            toast("项目约定已更新", "success");
+          }} />
       )}
       {confirmEl}
     </div>
@@ -352,8 +349,8 @@ export function MemoryProjectTab({
           prev && active.some((p) => p.id === prev) ? prev : (active[0]?.id ?? ""),
         );
       })
-      .catch((e) => {
-        if (alive) setErr(taskboardErrorMessage(e, "加载项目列表失败"));
+      .catch(() => {
+        if (alive) setErr("加载项目列表失败，请稍后重试。");
       })
       .finally(() => {
         if (alive) setLoading(false);

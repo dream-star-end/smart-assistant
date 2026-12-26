@@ -6,6 +6,11 @@ import { test } from 'node:test'
 
 const home = mkdtempSync(join(tmpdir(), 'core-search-'))
 process.env.OPENCLAUDE_HOME = home
+// This suite exercises lexical coverage and explicit relay fixtures. Never
+// depend on locally installed weights, which can trigger real cold inference.
+// The local vector paths have their own markdownHybridIndex and deadline tests.
+process.env.OPENCLAUDE_QMD_MODEL_DIR = ''
+process.env.OPENCLAUDE_CORE_MEMORY_MODEL_DIR = ''
 const {
   createMemoryToolsContext,
   handleArchivalSearch,

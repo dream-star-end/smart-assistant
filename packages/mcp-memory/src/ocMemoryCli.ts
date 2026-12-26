@@ -118,8 +118,8 @@ function parseLimit(raw: string | undefined): number | undefined {
 
 const USAGE = [
   'usage:',
-  '  oc-memory core-search "<query>" [--limit N] [--offset N]',
-  '  oc-memory project-search "<query>" [--project UUID] [--limit N] [--offset N]',
+  '  oc-memory core-search "<query>" [--limit N] [--offset N] [--deep]',
+  '  oc-memory project-search "<query>" [--project UUID] [--limit N] [--offset N] [--deep]',
   '  oc-memory world-set <key> <value-or-json> [--project UUID] [--namespace NS] [--expected-version N] [--updated-by ACTOR]',
   '  oc-memory world-get <key> [--project UUID] [--namespace NS]',
   '  oc-memory world-list [--prefix PREFIX] [--project UUID] [--namespace NS] [--limit N]',
@@ -200,6 +200,7 @@ async function observeMemoryResult(input: {
       // Never persist caller input, paths/model directories or exception text.
       metadata: input.searchScope ? {
         searchScope: input.searchScope,
+        snapshotMs: telemetry.snapshotMs,
         semanticBackend: telemetry.semanticBackend,
         fallbackReason: telemetry.fallbackReason,
         qmd: telemetry.qmd,
@@ -397,6 +398,7 @@ async function main(): Promise<void> {
     // Keep invalid calls in the denominator; handlers return typed failures.
     const args = {
       query,
+      deep: flags.deep === 'true',
       limit: flags.limit === undefined ? undefined : Number(flags.limit),
       offset: flags.offset === undefined ? undefined : Number(flags.offset),
     }

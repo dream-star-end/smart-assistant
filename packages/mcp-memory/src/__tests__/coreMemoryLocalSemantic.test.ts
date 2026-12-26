@@ -211,6 +211,8 @@ test('selectLocalSemanticFiles uses cosine-scale floors, not the q8 0.82 gate', 
 test('provider path dispatches Gemini asymmetrically (query vs document)', async () => {
   const keys = [
     LOCAL_SEMANTIC_ENV,
+    'OPENCLAUDE_QMD_MODEL_DIR',
+    'OPENCLAUDE_CORE_MEMORY_MODEL_DIR',
     'EMBEDDING_PROVIDER',
     'EMBEDDING_MODEL',
     'EMBEDDING_DIMENSIONS',
@@ -250,6 +252,9 @@ test('provider path dispatches Gemini asymmetrically (query vs document)', async
   }) as typeof fetch
 
   process.env[LOCAL_SEMANTIC_ENV] = '1'
+  // A host-installed ONNX model otherwise intercepts the provider test.
+  process.env.OPENCLAUDE_QMD_MODEL_DIR = ''
+  process.env.OPENCLAUDE_CORE_MEMORY_MODEL_DIR = ''
   process.env.EMBEDDING_PROVIDER = 'gemini'
   process.env.EMBEDDING_MODEL = 'gemini-embedding-2'
   process.env.EMBEDDING_DIMENSIONS = '2'
