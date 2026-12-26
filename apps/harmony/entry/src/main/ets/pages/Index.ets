@@ -3,9 +3,11 @@ import { promptAction, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
   ChatMessage,
+  ChatProject,
   LiveUnitsResult,
   MediaAttachment,
   ModelInfo,
+  modelSupportsDeepThinking,
   PendingDecision,
   PermissionRequestItem,
   SessionMeta,
@@ -55,6 +57,7 @@ struct Index {
   @State userEmail: string = '';
 
   @State sessions: SessionMeta[] = [];
+  @State projects: ChatProject[] = [];
   @State hasMoreSessions: boolean = false;
   @State loadingMoreSessions: boolean = false;
   @State remoteSearchSessions: SessionMeta[] = [];
@@ -71,6 +74,11 @@ struct Index {
   @State selectedEffort: string = '';
   @State modelPickerTick: number = 0;
 
+  @State viewportWidthVp: number = 390;
+  @State showDisconnectBanner: boolean = false;
+  @State isEdgeDragging: boolean = false;
+  @State edgeDragOffsetX: number = 0;
+
   @State pendingApprovalCount: number = 0;
   @State tasksRefreshTick: number = 0;
   @State tasksInitialTab: number = 0;
@@ -85,6 +93,7 @@ struct Index {
   private api: ClarvyApiClient = getSharedApiClient();
   private stream: ChatStreamController = getSharedStreamController();
   private searchTimerId: number = -1;
+  private disconnectBannerTimer: number = -1;
   private searchSeq: number = 0;
   private loadSessionSeq: number = 0;
   private sessionIdSeq: number = 1;
@@ -109,8 +118,16 @@ struct Index {
       clearTimeout(this.searchTimerId);
       this.searchTimerId = -1;
     }
+    this.clearDisconnectBannerTimer();
     this.stream.setListener(null);
     this.stream.disconnect();
+  }
+
+  private clearDisconnectBannerTimer(): void {
+    if (this.disconnectBannerTimer !== -1) {
+      clearTimeout(this.disconnectBannerTimer);
+      this.disconnectBannerTimer = -1;
+    }
   }
 
   onBackPress(): boolean {
@@ -256,10 +273,24 @@ struct Index {
   private setupStreamListener(): void {
     const listener: StreamListener = {
       onConnectionStateChanged: (state: string, detail: string) => {
-        if (state === 'COLD_START' && detail.length > 0) {
+        if (state === 'READY') {
+          this.clearDisconnectBannerTimer();
+          this.showDisconnectBanner = false;
+          if (!this.streaming && this.turnStatus !== 'compacting') {
+            this.turnDetail = '';
+          }
+        } else if (state === 'COLD_START' && detail.length > 0) {
           this.turnDetail = detail;
-        } else if (state === 'READY' && !this.streaming) {
-          this.turnDetail = '';
+        } else if (state === 'DISCONNECTED' || state === 'RECONNECTING' || state === 'ERROR') {
+          if (this.disconnectBannerTimer === -1 && !this.showDisconnectBanner) {
+            this.disconnectBannerTimer = setTimeout(() => {
+              this.disconnectBannerTimer = -1;
+              const liveState: string = this.stream.getState();
+              if (liveState !== 'READY') {
+                this.showDisconnectBanner = true;
+              }
+            }, 2500);
+          }
         }
       },
       onTurnStatusChanged: (sessionId: string, status: string, detail: string) => {
@@ -390,8 +421,37 @@ struct Index {
     }).catch(() => {});
   }
 
+  private refreshProjectsSilent(): void {
+    this.api.listProjects().then((res: ApiResult<ChatProject[]>) => {
+      if (res.ok && res.data !== null) {
+        this.projects = res.data;
+      }
+    }).catch(() => {});
+  }
+
+  private handleCreateProject(name: string): void {
+    const trimmed: string = name.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    this.api.createProject(trimmed, '').then((res: ApiResult<ChatProject>) => {
+      if (res.ok && res.data !== null) {
+        const next: ChatProject[] = this.projects.slice();
+        next.unshift(res.data);
+        this.projects = next;
+        promptAction.showToast({ message: '已创建项目「' + trimmed + '」', duration: 1600 });
+      } else {
+        const errText: string = res.errorMessage.length > 0 ? res.errorMessage : '创建项目失败，请稍后重试';
+        promptAction.showToast({ message: errText, duration: 2000 });
+      }
+    }).catch(() => {
+      promptAction.showToast({ message: '创建项目失败，请检查网络', duration: 2000 });
+    });
+  }
+
   private syncWorkspaceData(): void {
     this.stream.connect();
+    this.refreshProjectsSilent();
 
     this.api.fetchMe().then((res: ApiResult<UserProfile>) => {
       if (res.ok && res.data !== null) {
@@ -406,6 +466,11 @@ struct Index {
         if (this.selectedModelId.length === 0 && res.data.length > 0) {
           this.selectedModelId = res.data[0].id;
           this.store.setSelectedModelId(this.selectedModelId);
+        }
+        const activeModel: ModelInfo | null = this.findModelById(this.selectedModelId);
+        if (activeModel !== null && !modelSupportsDeepThinking(activeModel) && this.selectedEffort.length > 0) {
+          this.selectedEffort = '';
+          this.store.setSelectedEffort('');
         }
       }
     }).catch(() => {});
@@ -700,11 +765,22 @@ struct Index {
     }
   }
 
+  private findModelById(modelId: string): ModelInfo | null {
+    for (let i: number = 0; i < this.models.length; i++) {
+      if (this.models[i].id === modelId) {
+        return this.models[i];
+      }
+    }
+    return null;
+  }
+
   private handleSelectModel(modelId: string, effort: string): void {
+    const targetModel: ModelInfo | null = this.findModelById(modelId);
+    const effectiveEffort: string = modelSupportsDeepThinking(targetModel) ? effort : '';
     this.selectedModelId = modelId;
-    this.selectedEffort = effort;
+    this.selectedEffort = effectiveEffort;
     this.store.setSelectedModelId(modelId);
-    this.store.setSelectedEffort(effort);
+    this.store.setSelectedEffort(effectiveEffort);
     if (this.activeSessionId.length > 0 && modelId.length > 0 && this.findSessionById(this.activeSessionId) !== null) {
       this.api.patchSession(this.activeSessionId, null, modelId, null, null).catch(() => {});
     }
@@ -1173,6 +1249,44 @@ struct Index {
   }
 
   @Builder
+  DisconnectBannerBuilder() {
+    if (this.showDisconnectBanner) {
+      Row({ space: 8 }) {
+        Circle()
+          .width(7)
+          .height(7)
+          .fill(this.colors.warning)
+        Text('连接已断开 · 点击立即重连')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.colors.warning)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+        Text('重连')
+          .fontSize(12)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.colors.warning)
+          .padding({ left: 9, right: 9, top: 3, bottom: 3 })
+          .borderRadius(999)
+          .backgroundColor(this.colors.surface)
+          .border({ width: 0.5, color: this.colors.statusBannerWarnBorder })
+      }
+      .width('100%')
+      .padding({ left: 16, right: 14, top: 8, bottom: 8 })
+      .backgroundColor(this.colors.statusBannerWarnBg)
+      .border({ width: { bottom: 0.5 }, color: this.colors.statusBannerWarnBorder })
+      .alignItems(VerticalAlign.Center)
+      .onClick(() => {
+        triggerLightTap();
+        this.showDisconnectBanner = false;
+        this.stream.reconnectNow();
+        promptAction.showToast({ message: '正在重新连接…', duration: 1500 });
+      })
+    }
+  }
+
+  @Builder
   PendingBannerBuilder() {
     if (this.pendingApprovalCount > 0) {
       Row({ space: 8 }) {
@@ -1237,6 +1351,7 @@ struct Index {
           // Page 0: Main Chat Canvas (kept alive with Visibility)
           Column({ space: 0 }) {
             this.ChatTopBarBuilder()
+            this.DisconnectBannerBuilder()
             this.PendingBannerBuilder()
 
             Column() {
@@ -1244,7 +1359,9 @@ struct Index {
                 api: this.api,
                 colors: this.colors,
                 activeSessionId: this.activeSessionId,
+                topInsetVp: this.topInsetVp,
                 bottomInsetVp: this.keyboardHeightVp > 0 ? 0 : this.bottomInsetVp,
+                viewportWidthVp: this.viewportWidthVp,
                 messages: this.messages,
                 messageTick: this.messageTick,
                 changedMsgId: this.changedMsgId,
@@ -1367,10 +1484,13 @@ struct Index {
           // Left Interactive Slide-Out Drawer
           SidebarDrawer({
             visible: this.drawerVisible,
+            externalDragging: this.isEdgeDragging,
+            externalDragOffsetX: this.edgeDragOffsetX,
             colors: this.colors,
             topInsetVp: this.topInsetVp,
             bottomInsetVp: this.bottomInsetVp,
             sessions: this.isRemoteSearchActive ? this.remoteSearchSessions : this.sessions,
+            projects: this.projects,
             activeSessionId: this.activeSessionId,
             pendingCount: this.pendingApprovalCount,
             userDisplayName: this.userDisplayName,
@@ -1408,43 +1528,69 @@ struct Index {
             onOpenExplore: () => {
               this.openExploreHome();
             },
+            onOpenSites: () => {
+              this.openExploreRoute('/sites', '站点');
+            },
             onOpenSettings: () => {
               this.openSettingsPage();
+            },
+            onCreateProject: (name: string) => {
+              this.handleCreateProject(name);
+            },
+            onRefreshProjects: () => {
+              this.refreshProjectsSilent();
             }
           })
         }
         .width('100%')
         .height('100%')
         .gesture(
-          PanGesture({ direction: PanDirection.Horizontal, distance: 12 })
+          PanGesture({ direction: PanDirection.Horizontal, distance: 6 })
             .onActionStart((event: GestureEvent) => {
               if (
                 this.page === 0 &&
                 !this.drawerVisible &&
                 event.fingerList.length > 0 &&
-                event.fingerList[0].localX < 44
+                event.fingerList[0].localX <= 24
               ) {
                 this.edgeSwipeActive = true;
+                this.isEdgeDragging = true;
+                this.edgeDragOffsetX = 0;
               } else {
                 this.edgeSwipeActive = false;
+                this.isEdgeDragging = false;
+                this.edgeDragOffsetX = 0;
               }
             })
             .onActionUpdate((event: GestureEvent) => {
-              if (this.edgeSwipeActive && event.offsetX > 36) {
-                this.edgeSwipeActive = false;
-                triggerLightTap();
-                this.drawerVisible = true;
+              if (!this.edgeSwipeActive) {
+                return;
               }
+              let dx: number = event.offsetX;
+              if (dx < 0) {
+                dx = 0;
+              }
+              if (dx > 304) {
+                dx = 304;
+              }
+              this.edgeDragOffsetX = dx;
             })
             .onActionEnd((event: GestureEvent) => {
-              if (this.edgeSwipeActive && event.offsetX > 28) {
-                triggerLightTap();
-                this.drawerVisible = true;
+              if (this.edgeSwipeActive) {
+                const shouldOpen: boolean = this.edgeDragOffsetX > 96 || (event.velocityX > 300 && this.edgeDragOffsetX > 20);
+                this.edgeSwipeActive = false;
+                this.isEdgeDragging = false;
+                this.edgeDragOffsetX = 0;
+                if (shouldOpen) {
+                  triggerLightTap();
+                  this.drawerVisible = true;
+                }
               }
-              this.edgeSwipeActive = false;
             })
             .onActionCancel(() => {
               this.edgeSwipeActive = false;
+              this.isEdgeDragging = false;
+              this.edgeDragOffsetX = 0;
             })
         )
       }
@@ -1453,5 +1599,13 @@ struct Index {
     .height('100%')
     .backgroundColor(this.colors.bg)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .onAreaChange((_oldArea: Area, newArea: Area) => {
+      if (typeof newArea.width === 'number') {
+        const nextWidth: number = newArea.width;
+        if (nextWidth > 0 && Math.abs(nextWidth - this.viewportWidthVp) > 1) {
+          this.viewportWidthVp = nextWidth;
+        }
+      }
+    })
   }
 }

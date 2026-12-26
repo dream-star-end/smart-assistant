@@ -147,6 +147,13 @@ public final class ChatStreamController {
         return "SERVICE_RESTART".equals(upper) || "ENGINE_RESTART".equals(upper);
     }
 
+    public static boolean isCompactInProgressCode(String code) {
+        if (code == null || code.trim().isEmpty()) {
+            return false;
+        }
+        return "SESSION_COMPACT_IN_PROGRESS".equals(code.trim().toUpperCase(Locale.US));
+    }
+
     public void connect() {
         executor.execute(new Runnable() {
             @Override
@@ -2050,13 +2057,19 @@ public final class ChatStreamController {
             }
         }
         final boolean isServiceRestart = isServiceRestartCode(code);
-        String friendlyMsg = isServiceRestart
-                ? "服务刚刚完成更新，已有进度已保留，可点按下方继续完成剩余内容。"
-                : HumanCopy.friendlyError(0, code, rawMessage);
+        final boolean isCompactInProgress = isCompactInProgressCode(code);
+        String friendlyMsg;
         if (isServiceRestart) {
+            friendlyMsg = "服务刚刚完成更新，已有进度已保留，可点按下方继续完成剩余内容。";
             title = "服务刚刚完成更新";
-        } else if (title.length() == 0 || "请求异常".equals(title)) {
-            title = "操作未能完成";
+        } else if (isCompactInProgress) {
+            friendlyMsg = "正在整理长对话上下文，几秒后即可继续发送";
+            title = "正在整理上下文";
+        } else {
+            friendlyMsg = HumanCopy.friendlyError(0, code, rawMessage);
+            if (title.length() == 0 || "请求异常".equals(title)) {
+                title = "操作未能完成";
+            }
         }
 
         if (sessionId.length() > 0) {
@@ -2067,7 +2080,7 @@ public final class ChatStreamController {
                 cancelAckTimer(targetCmId);
             }
             synchronized (st) {
-                if (!isServiceRestart) {
+                if (!isServiceRestart && !isCompactInProgress) {
                     // P1-5: Mark unfinished user message as error so user can retry
                     for (int i = st.messages.size() - 1; i >= 0; i--) {
                         Models.ChatMessage um = st.messages.get(i);
@@ -2104,7 +2117,9 @@ public final class ChatStreamController {
                 notifyMessagesUpdated(sessionId, st);
             }
         }
-        if (!isServiceRestart) {
+        if (isCompactInProgress) {
+            notifyTurnStatusChanged(sessionId, "compacting", friendlyMsg);
+        } else if (!isServiceRestart) {
             notifyErrorNotice(sessionId, title, friendlyMsg);
         }
     }
@@ -2131,8 +2146,9 @@ public final class ChatStreamController {
                     st.currentAssistant.optionGroups = parsed.optionGroups;
                     st.currentAssistant.nextSuggestion = parsed.nextSuggestion;
                 }
-                boolean isRestart = isServiceRestartCode(st.currentAssistant.errorCode);
-                hadError = !isRestart && ((st.currentAssistant.errorCode != null && st.currentAssistant.errorCode.length() > 0)
+                boolean isSoftNotice = isServiceRestartCode(st.currentAssistant.errorCode)
+                        || isCompactInProgressCode(st.currentAssistant.errorCode);
+                hadError = !isSoftNotice && ((st.currentAssistant.errorCode != null && st.currentAssistant.errorCode.length() > 0)
                         || (st.currentAssistant.errorMessage != null && st.currentAssistant.errorMessage.length() > 0));
                 st.currentAssistant.streaming = false;
                 st.currentAssistant.thinkingExpanded = false;

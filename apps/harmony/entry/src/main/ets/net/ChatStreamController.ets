@@ -5,6 +5,7 @@ import { ClarvyApiClient, getSharedApiClient } from './ClarvyApiClient';
 import { ClarvyStore } from '../storage/ClarvyStore';
 import {
   ChatMessage,
+  isCompactInProgressCode,
   isServiceRestartCode,
   LiveUnitsResult,
   MediaAttachment,
@@ -548,6 +549,15 @@ export class ChatStreamController {
     if (!this.hasAnyStreamingSession()) {
       this.stopHeartbeat();
     }
+  }
+
+  reconnectNow(): void {
+    this.manualDisconnect = false;
+    this.reconnectAttempt = 0;
+    this.clearReconnectTimer();
+    this.clearFgProbeTimer();
+    this.destroySocketQuietly();
+    this.connect();
   }
 
   onAppForeground(): void {
@@ -2162,6 +2172,23 @@ export class ChatStreamController {
       ? safeStr(frame.userError.code)
       : safeStr(frame.code);
     const isServiceRestart: boolean = isServiceRestartCode(code);
+    const isCompactInProgress: boolean = isCompactInProgressCode(code);
+    if (isCompactInProgress) {
+      if (sessionId.length > 0) {
+        const rawCmId: string = safeStr(frame.clientMessageId);
+        const inFlightCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
+        const cmId: string = rawCmId.length > 0 ? rawCmId : (inFlightCm !== undefined ? inFlightCm : '');
+        if (cmId.length > 0) {
+          this.clearAckTimer(cmId);
+        }
+        this.streamingSessions.set(sessionId, false);
+        this.inFlightClientMsgIds.delete(sessionId);
+      }
+      if (this.listener !== null) {
+        this.listener.onTurnStatusChanged(sessionId, 'compacting', '正在整理长对话上下文，几秒后即可继续发送');
+      }
+      return;
+    }
     const rawTitle: string = frame.userError !== undefined ? safeStr(frame.userError.title) : '';
     const title: string = isServiceRestart
       ? '服务刚刚完成更新'

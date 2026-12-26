@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Night theme cold-start tokens aligned with ThemePalette dark (#131316) -->
-    <color name="clarvy_bg">#131316</color>
-    <color name="clarvy_surface">#1C1C21</color>
-    <color name="clarvy_elevated">#25252B</color>
-    <color name="clarvy_sidebar">#101013</color>
+    <!-- Night theme cold-start tokens aligned with web-react styles.css .dark (#161618) -->
+    <color name="clarvy_bg">#161618</color>
+    <color name="clarvy_surface">#1E1E21</color>
+    <color name="clarvy_elevated">#28282C</color>
+    <color name="clarvy_sidebar">#111112</color>
     <color name="clarvy_sidebar_active">#14FFFFFF</color>
-    <color name="clarvy_bubble">#242429</color>
-    <color name="clarvy_code">#101012</color>
+    <color name="clarvy_bubble">#242428</color>
+    <color name="clarvy_code">#121214</color>
     <color name="clarvy_skeleton">#2E2E34</color>
 
     <color name="clarvy_border">#16FFFFFF</color>

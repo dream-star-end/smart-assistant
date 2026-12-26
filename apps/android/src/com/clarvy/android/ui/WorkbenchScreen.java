@@ -110,6 +110,8 @@ public final class WorkbenchScreen extends FrameLayout {
     private boolean inWebMode = false;
     private boolean openedFromExploreHome = false;
     private boolean pendingClearHistory = false;
+    private boolean takeoverMode = false;
+    private String takeoverHost = "";
 
     private String currentRoute = "/";
     private String currentTitle = "探索";
@@ -581,7 +583,7 @@ public final class WorkbenchScreen extends FrameLayout {
                     return true;
                 }
                 if ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme)) {
-                    if (isSameHostWithBaseUrl(uri)) {
+                    if (isSameHostWithBaseUrl(uri) || isTakeoverAllowedUri(uri)) {
                         return false;
                     }
                     if (request.isForMainFrame() || request.hasGesture()) {
@@ -774,7 +776,73 @@ public final class WorkbenchScreen extends FrameLayout {
     }
 
     public void openRoute(String relativePath, String title) {
+        takeoverMode = false;
+        takeoverHost = "";
         openRouteInternal(relativePath, title, false);
+    }
+
+    /**
+     * Opens a browser_handoff target URL directly inside the built-in SSO WebView so the user can
+     * complete interactive login / 2FA / captcha verification safely inside the app.
+     */
+    public void openTakeoverUrl(String fullUrl, String title) {
+        if (destroyed) {
+            return;
+        }
+        String trimmed = fullUrl == null ? "" : fullUrl.trim();
+        if (trimmed.isEmpty()) {
+            openRoute("/", nonEmpty(title, "浏览器接管"));
+            return;
+        }
+        if (trimmed.startsWith("/")) {
+            takeoverMode = true;
+            takeoverHost = "";
+            openRouteInternal(trimmed, nonEmpty(title, "浏览器接管"), false);
+            return;
+        }
+        Uri uri = Uri.parse(trimmed);
+        if (!isHttpOrHttpsUri(uri)) {
+            openRoute("/", nonEmpty(title, "浏览器接管"));
+            return;
+        }
+        takeoverMode = true;
+        takeoverHost = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
+        currentRoute = trimmed;
+        currentTitle = nonEmpty(title, "接管浏览器");
+        openedFromExploreHome = false;
+        inWebMode = true;
+        pendingClearHistory = true;
+
+        webTitleTv.setText(currentTitle);
+        exploreHomeRoot.setVisibility(View.GONE);
+        webModeRoot.setVisibility(View.VISIBLE);
+
+        ensureWebViewCreated();
+        if (webView != null) {
+            if (isSameHostWithBaseUrl(uri)) {
+                bridgeAndLoad(trimmed, false);
+            } else {
+                updateMixedContentPolicy();
+                currentLoadedUrl = trimmed;
+                errorOverlay.setVisibility(View.GONE);
+                loadingOverlay.setVisibility(View.GONE);
+                progressBar.setVisibility(View.VISIBLE);
+                progressBar.setProgress(20);
+                try {
+                    webView.onResume();
+                } catch (Exception ignored) {
+                }
+                webView.loadUrl(trimmed);
+            }
+        }
+    }
+
+    private boolean isTakeoverAllowedUri(Uri uri) {
+        if (!takeoverMode || uri == null) {
+            return false;
+        }
+        String scheme = uri.getScheme();
+        return "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     }
 
     public boolean handleBack() {
