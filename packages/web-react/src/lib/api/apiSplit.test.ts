@@ -19,9 +19,12 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
       expect(api[key as keyof typeof api], `api.${key}`).toBe(obj[key as keyof typeof obj])
     }
   }
-  expect(seen.size).toBe(184)
+  expect(seen.size).toBe(187)
   expect(api.modelSwitchCost).toBeTypeOf("function")
   expect(api.getMemoryContext).toBeTypeOf("function")
+  expect(api.setPersonalMemoryRecall).toBeTypeOf("function")
+  expect(api.getPausedMemories).toBeTypeOf("function")
+  expect(api.changeMemoryPause).toBeTypeOf("function")
   expect(api.batchDeleteMemoryFiles).toBeTypeOf("function")
   expect(api.getChangelog).toBeTypeOf("function")
   expect(api.preheatSession).toBeTypeOf("function")
@@ -40,5 +43,6 @@ test('api domain parts are disjoint and exposed on api by reference', () => {
   // OCV5-1346: rename one owned desktop device by UUID (300 → 301).
   // OCV5-1377: remove retired frontend research library API proxies (301 → 298).
   // OCV5-1478: persist per-session engine options across devices (+1 top-level API).
-  expect(Object.keys(api)).toHaveLength(299)
+  // OCV5-1641: personal recall control, paused list and version-checked state changes (+3).
+  expect(Object.keys(api)).toHaveLength(302)
 })

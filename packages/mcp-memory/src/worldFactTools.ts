@@ -13,10 +13,11 @@ import {
   createDualTemporalMemoryStore,
   createWorldStateBlackboard,
   defaultOcp07MemoryDbPath,
+  isManagedAgentRuntime,
   paths,
 } from '@openclaude/storage'
 import Database from 'better-sqlite3'
-import { type MemoryToolResult, toolError, toolOk } from './memoryTools.js'
+import { type MemoryToolResult, memorySearchPolicyError, toolError, toolOk } from './memoryTools.js'
 
 // limit-registered: storage.sqlite.busy_timeout_ms
 const SQLITE_BUSY_TIMEOUT_MS = 5_000
@@ -346,10 +347,9 @@ export function handleFactQuery(
   const now = Date.now()
   const validAt = parseEpochMsArg(args.validAt, '--as-of', now)
   if (!validAt.ok) return toolError(validAt.error)
-  const recordedAt =
-    args.recordedAt !== undefined
-      ? parseEpochMsArg(args.recordedAt, '--recorded-at', validAt.value)
-      : { ok: true as const, value: Math.max(validAt.value, now) }
+  // --as-of changes business time only. A future effective date is not
+  // permission to include observations that have not been recorded yet.
+  const recordedAt = parseEpochMsArg(args.recordedAt, '--recorded-at', now)
   if (!recordedAt.ok) return toolError(recordedAt.error)
 
   const scope = resolveScope(args, opts?.env)
@@ -524,7 +524,39 @@ function parseFactAssertCli(
   )
 }
 
-export function runWorldFactCliCommand(
+export async function runWorldFactCliCommand(
+  cmd: WorldFactCliCommand,
+  positional: readonly string[],
+  flags: Record<string, string>,
+  agentId: string,
+  env: NodeJS.ProcessEnv,
+): Promise<MemoryToolResult> {
+  if (isManagedAgentRuntime(undefined, env)) {
+    const projectId = env.OPENCLAUDE_PROJECT_ID?.trim()
+    const scope = resolveScope({ agentId, projectId: projectId || flags.project }, env)
+    const namespace = cmd.startsWith('fact-') ? scope.factNamespace : scope.worldNamespace
+    if ((projectId && flags.project !== undefined && flags.project.trim() !== projectId) ||
+        (flags.namespace !== undefined && flags.namespace.trim() !== namespace)) {
+      return toolError('world/fact command is outside the current memory scope', {
+        outcome: 'denied', policyReason: 'scope_mismatch',
+      })
+    }
+  }
+  // Do not open or initialize the store on an ignored turn. Recheck after
+  // SQLite work as well: another process can revoke a lease while we wait.
+  if (cmd === 'world-set' || cmd === 'fact-assert') {
+    return dispatchWorldFactCommand(cmd, positional, flags, agentId, env)
+  }
+  const kind = cmd === 'fact-history' ||
+    (cmd === 'fact-query' && flags['include-retracted'] !== undefined && flags['include-retracted'] !== 'false')
+    ? 'deep' : 'core'
+  const denied = await memorySearchPolicyError(kind)
+  if (denied) return denied
+  const result = dispatchWorldFactCommand(cmd, positional, flags, agentId, env)
+  return (await memorySearchPolicyError(kind)) ?? result
+}
+
+function dispatchWorldFactCommand(
   cmd: WorldFactCliCommand,
   positional: readonly string[],
   flags: Record<string, string>,

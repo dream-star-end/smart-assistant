@@ -743,10 +743,10 @@ export const TUTORIAL_TOPICS = {
   },
   "memory-auto-dream": {
     featureId: "memory-auto-dream",
-    contentVersion: 17,
+    contentVersion: 18,
     intro:
       "在「设置 → 个性化」打开「我的记忆」，查看从简记住了什么。个人偏好和做事习惯可以跨对话参考；只适用于某个项目的要求，放到对应的「项目约定」里。",
-    outcome: "能找到并修改一条记忆，知道它适用于哪些对话，也能决定是否让从简自动学习。",
+    outcome: "能核对记忆的来源和使用范围，按条暂停或恢复，并分别决定是否自动参考旧记忆、学习新内容。",
     scenarios: [
       "记住职业背景、沟通风格与输出偏好",
       "沉淀项目技术栈与团队长期约定",
@@ -759,8 +759,8 @@ export const TUTORIAL_TOPICS = {
         image: "/tutorials/steps/memory-auto-dream-step-1.webp",
       },
       {
-        title: "找到并修改做事习惯",
-        body: "点「做事习惯」，用关键词搜索，例如“周报”。打开一条记忆，点「修改记忆」更正内容并保存。想先收起来，可以选「收纳」。",
+        title: "核对、修改或暂停一条记忆",
+        body: "点开最近记住的内容，或从「做事习惯」搜索。可用时点「查看原对话」核对出处。内容不对就点「修改记忆」；暂时不用，点「暂停使用」。",
         image: "/tutorials/steps/memory-auto-dream-step-2.webp",
       },
       {
@@ -769,14 +769,15 @@ export const TUTORIAL_TOPICS = {
         image: "/tutorials/steps/memory-auto-dream-step-3.webp",
       },
       {
-        title: "管理自动学习与记忆回收站",
-        body: "点「自动记忆」或「查看最近变化」查看整理记录、恢复已收纳的记忆。关闭自动学习后，不再从新对话自动记下内容，原有记忆仍可使用。",
+        title: "分别控制自动参考和自动学习",
+        body: "打开「自动记忆」。关闭「自动参考个人记忆」，回答时不再主动参考，仍可请从简查找。关闭「自动学习记忆」，不再从新对话自动记下内容。两个开关互不影响。",
         image: "/tutorials/steps/memory-auto-dream-step-4.webp",
       },
     ],
     tips: [
       "只记录长期稳定、未来会复用的偏好与规范，一次性临时任务不必写入。",
-      "想保留恢复的机会，请选「收纳」而不是「忘记」。",
+      "从首页点「查看全部 → 查看已暂停的记忆」，点开还有效的条目，选择「恢复使用」。已收纳的内容则在「记忆回收站」恢复。",
+      "「忘记」无法撤销，也不会删除原对话。只想暂时不用，请选「暂停使用」。",
     ],
     cautions: [
       "不要把密码、API 密钥、证件号等敏感凭据写进长期记忆。",

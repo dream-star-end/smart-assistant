@@ -15,6 +15,8 @@ export type AutoDreamPolicy =
       modelName: string
       /** Optional and only issued after explicit first-party opt-in. */
       enhanced?: true
+      authorizationEpoch?: string
+      learningEpoch?: string
       minIntervalHours: number
       minNewSessions: number
       auditContext?: {
@@ -127,6 +129,9 @@ export function parseAutoDreamPolicy(raw: unknown): AutoDreamPolicy {
         ? 'legacy_memory_v1'
         : null
   if (mode === null) return { enabled: false }
+  for (const epoch of [row.authorizationEpoch, row.learningEpoch]) {
+    if (epoch !== undefined && (typeof epoch !== 'string' || !/^[0-9a-f]{32}$/.test(epoch))) return { enabled: false }
+  }
   let auditContext:
     | {
         preferences: Record<string, unknown>
@@ -171,6 +176,8 @@ export function parseAutoDreamPolicy(raw: unknown): AutoDreamPolicy {
     modelId: row.modelId,
     modelName: row.modelName,
     ...(mode === 'legacy_memory_v1' && row.enhanced === true ? { enhanced: true as const } : {}),
+    ...(typeof row.authorizationEpoch === 'string' ? { authorizationEpoch: row.authorizationEpoch } : {}),
+    ...(typeof row.learningEpoch === 'string' ? { learningEpoch: row.learningEpoch } : {}),
     minIntervalHours: row.minIntervalHours,
     minNewSessions: row.minNewSessions,
     ...(auditContext ? { auditContext } : {}),

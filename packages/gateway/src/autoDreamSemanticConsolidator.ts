@@ -29,6 +29,8 @@ import {
   classifySkillTier,
   getLocalSkillUsageMap,
   isSkillScopeSuperset,
+  isMemoryExpired,
+  memoryCalendarDate,
   normalizeSkillPriority,
   parseFrontmatter,
   parseMemoryAceMeta,
@@ -49,6 +51,12 @@ import {
   propagateMergedGroupAceCounters,
   runPhaseAAcePlaybookUpdates,
 } from './autoDreamAcePlaybook.js'
+import {
+  deferredFilename,
+  deferredKey,
+  openDeferredPriority,
+  UndispatchedConsolidation,
+} from './autoDreamDeferred.js'
 export { applyAcePlaybookUpdates, type AcePlaybookDelta }
 
 export const MAX_CLUSTER_BYTES = 12_288
@@ -245,6 +253,8 @@ export interface SemanticModelInvocation {
 }
 
 export interface SemanticConsolidationOptions {
+  enhanced?: true
+  authorizationEpoch?: string
   agentId: string
   userId?: string
   agentDir: string
@@ -705,7 +715,7 @@ async function callModelWithAbortableTimeout(
   runModel: SemanticConsolidationOptions['runModel'],
   input: Omit<SemanticModelInvocation, 'signal'>,
   timeoutMs: number,
-): Promise<{ ok: true; output: string } | { ok: false; timedOut: boolean; error: string }> {
+): Promise<{ ok: true; output: string } | { ok: false; timedOut: boolean; error: string; undispatched: boolean }> {
   const ac = new AbortController()
   let timedOut = false
   const timeoutErr = new Error('SEMANTIC_CONSOLIDATOR_TIMEOUT')
@@ -742,7 +752,10 @@ async function callModelWithAbortableTimeout(
   } catch (err) {
     const isTimeout = timedOut || ac.signal.aborted
     const msg = isTimeout ? 'SEMANTIC_CONSOLIDATOR_TIMEOUT' : err instanceof Error ? err.message : String(err)
-    return { ok: false, timedOut: isTimeout, error: msg }
+    return {
+      ok: false, timedOut: isTimeout, error: msg,
+      undispatched: !isTimeout && err instanceof UndispatchedConsolidation,
+    }
   } finally {
     clearTimeout(timer)
   }
@@ -1179,7 +1192,10 @@ export async function runSemanticConsolidation(
   const userId = opts.userId ?? 'default'
   const allowSharedSkills = opts.allowSharedSkillMaintenance ?? opts.agentId === 'main'
   const state = await readConsolidationState(opts.agentDir)
-  const memoryFiles = await loadCoreMemoryFiles(opts.agentDir)
+  const today = memoryCalendarDate(new Date(nowMs))
+  const memoryFiles = (await loadCoreMemoryFiles(opts.agentDir)).filter((entry) =>
+    entry.ace.status !== 'superseded' &&
+    !isMemoryExpired(parseMemoryFrontmatter(entry.rawContent).fm.expires, today))
   const oversizedMemories = selectOversizedMemories(memoryFiles)
   const eligibleSkills = allowSharedSkills
     ? await loadEligibleUserSkillsMetadata(opts.skillsDir, opts.sessionsDb)
@@ -1209,7 +1225,28 @@ export async function runSemanticConsolidation(
     }
   }
 
+  // Priority changes ordering only within the original phase budgets. No
+  // independent schedule, follow-up model call, or exemption from the gate.
   const clusters = clusterMemoryFiles(memoryFiles)
+  const mergeKey = (cluster: CoreMemoryCluster) => deferredKey(opts, 'merge', cluster.files)
+  const distillKey = (entry: CoreMemoryFileEntry) => deferredKey(opts, 'distill', [entry])
+  const eligible = new Set([
+    ...clusters.map(mergeKey),
+    ...oversizedMemories.filter((e) => e.type === 'feedback').map(distillKey),
+  ])
+  const priority = await openDeferredPriority(opts, eligible, nowMs)
+  clusters.sort((a, b) => priority.rank(mergeKey(a)) - priority.rank(mergeKey(b)))
+  oversizedMemories.sort((a, b) => priority.rank(distillKey(a)) - priority.rank(distillKey(b)))
+  // Never replay the previous prompt. Verify once more against the authoritative
+  // files after checking live consent and before consuming a stored priority.
+  const claim = async (key: string, files: CoreMemoryFileEntry[]) => {
+    if (!priority.queued(key)) return true
+    const current = await loadCoreMemoryFiles(opts.agentDir)
+    const valid = files.every((source) =>
+      current.some((f) => f.file === source.file && f.sha256 === source.sha256))
+    const owned = await priority.claim(key)
+    return valid && owned
+  }
   const batchId = `semantic-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`
   const errors: string[] = []
   let mergedMemoryGroups = 0
@@ -1226,15 +1263,15 @@ export async function runSemanticConsolidation(
   const phaseAConsumedSlugs = new Set<string>()
 
   const checkAuthorized = async (): Promise<boolean> => {
-    if (!opts.isStillAuthorized) return true
+    if (!opts.isStillAuthorized && !opts.enhanced) return true
     try {
-      const ok = await opts.isStillAuthorized()
-      if (!ok) errors.push('authorization_revoked')
-      return ok
+      if (await opts.isStillAuthorized?.()) return true
+      errors.push('authorization_revoked')
     } catch {
       errors.push('authorization_check_failed')
-      return false
     }
+    await priority.invalidate()
+    return false
   }
 
   // Phase A: Cluster-by-cluster Core memory semantic merge (<=12 KiB UTF-8 per cluster).
@@ -1258,6 +1295,8 @@ export async function runSemanticConsolidation(
       stoppedEarly = true
       break
     }
+    const key = mergeKey(cluster)
+    if (!(await claim(key, cluster.files))) continue
     callsUsed += 1
     clustersEvaluated += 1
     const res = await callModelWithAbortableTimeout(
@@ -1277,6 +1316,10 @@ export async function runSemanticConsolidation(
       timeoutMs,
     )
     if (!res.ok) {
+      if (res.undispatched && await checkAuthorized() && await priority.defer(key)) {
+        opts.log?.('semantic_job_deferred', { phase: 'merge' })
+        continue
+      }
       errors.push(`cluster_${cluster.type}_${res.error}`)
       // B7: Stop loop immediately on timeout/abort — never launch next cluster while prior may still settle.
       if (res.timedOut) {
@@ -1358,6 +1401,8 @@ export async function runSemanticConsolidation(
       stoppedEarly = true
       break
     }
+    const key = distillKey(entry)
+    if (!(await claim(key, [entry]))) continue
     callsUsed += 1
     const res = await callModelWithAbortableTimeout(
       opts.runModel,
@@ -1374,6 +1419,10 @@ export async function runSemanticConsolidation(
       timeoutMs,
     )
     if (!res.ok) {
+      if (res.undispatched && await checkAuthorized() && await priority.defer(key)) {
+        opts.log?.('semantic_job_deferred', { phase: 'distill' })
+        continue
+      }
       errors.push(`oversized_${entry.slug}_${res.error}`)
       if (res.timedOut) {
         stoppedEarly = true
@@ -1593,5 +1642,6 @@ export async function runSemanticConsolidation(
 }
 
 export async function clearSemanticConsolidationState(agentDir: string): Promise<void> {
+  await rm(join(agentDir, deferredFilename), { force: true }).catch(() => {})
   await rm(join(agentDir, STATE_FILENAME), { force: true }).catch(() => {})
 }

@@ -28,6 +28,7 @@ import type {
   ContextHygieneRunOptions,
   ContextHygieneRunRecord,
   MemoryFileContent,
+  MemoryFileMeta,
   PutMemoryFileResult,
   CommunityTutorialCategory,
   CommunityTutorialDraft,
@@ -46,6 +47,19 @@ import {
   type RequestExecutionGuard,
 } from "./http";
 import { withCardBusinessApi } from "./cardBusinessLoader";
+
+export type PausedMemoryMeta = MemoryFileMeta & {
+  paused: true;
+  version: string;
+  expires?: string | null;
+};
+type MemoryDetail = MemoryFileContent & {
+  file?: string;
+  paused?: boolean;
+  sourceSessionId?: string | null;
+  sourceSessionVerified?: boolean;
+};
+export type MemoryPauseAction = "pause" | "resume" | "forget-paused";
 
 export const memorySkillsLazyImpl = {
   // ── 容器内管理（记忆 / 定时任务 / 技能；经 commercial router 自动代理进用户容器） ──
@@ -121,7 +135,7 @@ export const memorySkillsLazyImpl = {
    *  memdir 范式:返回只读索引文本 + 每条记忆文件的元数据(name/description/type/mtime)。
    *  正文按需经 getMemoryFile 单取(渐进披露,不一次拉全部正文)。 */
   getMemoryIndex: (a: AuthSession, agentId: string) =>
-    jsonOrThrow<MemoryIndexResponse>(
+    jsonOrThrow<MemoryIndexResponse & { pausedSupported?: boolean; personalRecallEnabled?: boolean }>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(agentId)}/memory/memory`, {
           credentials: "include",
@@ -129,6 +143,19 @@ export const memorySkillsLazyImpl = {
         }),
       ),
     ),
+
+  setPersonalMemoryRecall: async (a: AuthSession, personalRecallEnabled: boolean) => {
+    const data = await jsonOrThrow<{ ok: boolean; personalRecallEnabled: boolean }>(
+      callWithRefresh(a, (t) => fetchWithExecutionGuard("/api/agents/main/memory/memory", {
+        method: "PUT", credentials: "include", headers: bearerHeaders(t, true),
+        body: JSON.stringify({ personalRecallEnabled }),
+      })),
+    );
+    if (data.ok !== true || data.personalRecallEnabled !== personalRecallEnabled) {
+      throw new Error("未能核对个人记忆设置");
+    }
+    return data.personalRecallEnabled;
+  },
 
   /** 逐会话记忆使用统计（精确事件，不解析工具文本；days=1..90）。 */
   getMemoryUsage: (a: AuthSession, agentId: string, days = 30) =>
@@ -219,16 +246,55 @@ export const memorySkillsLazyImpl = {
       ),
     ),
 
+  /** Paused records are never mixed into the active index. Reject older gateways ignoring view. */
+  getPausedMemories: async (a: AuthSession, agentId: string) => {
+    const data = await jsonOrThrow<{ kind: string; files: PausedMemoryMeta[] }>(
+      callWithRefresh(a, (t) =>
+        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(agentId)}/memory/memory?view=paused`, {
+          credentials: "include", headers: bearerHeaders(t),
+        }),
+      ),
+    );
+    if (data.kind !== "paused" || !Array.isArray(data.files)
+      || data.files.some((f) => f?.paused !== true || !f.file || !f.version)) {
+      throw new Error("未能核对已暂停的记忆");
+    }
+    return data.files;
+  },
+
+  /** 只对当前查看的版本执行状态操作，旧服务会因版本前缀不匹配拒绝普通写入。 */
+  changeMemoryPause: async (
+    a: AuthSession, agentId: string, file: string, action: MemoryPauseAction, version: string,
+  ) => {
+    if (!version) throw new Error("请先重新打开记忆");
+    const result = await jsonOrThrow<{ ok: boolean; file: string; paused: boolean; removed?: boolean }>(
+      callWithRefresh(a, (t) => fetchWithExecutionGuard(
+        `/api/agents/${encodeURIComponent(agentId)}/memory/files/${encodeURIComponent(file)}`,
+        { method: "PUT", credentials: "include", headers: bearerHeaders(t, true),
+          body: JSON.stringify({ action, version: `state:${version}` }) },
+      )),
+    );
+    if (result.ok !== true || result.file !== file || (action === "forget-paused"
+      ? result.removed !== true : result.paused !== (action === "pause"))) {
+      throw new Error("未能核对记忆状态");
+    }
+  },
+
   /** 取单个记忆文件正文（GET /api/agents/:id/memory/files/:file）。version=乐观锁令牌。 */
-  getMemoryFile: (a: AuthSession, agentId: string, file: string) =>
-    jsonOrThrow<MemoryFileContent>(
+  getMemoryFile: async (a: AuthSession, agentId: string, file: string, view?: "paused") => {
+    const data = await jsonOrThrow<MemoryDetail>(
       callWithRefresh(a, (t) =>
         fetchWithExecutionGuard(
-          `/api/agents/${encodeURIComponent(agentId)}/memory/files/${encodeURIComponent(file)}`,
+          `/api/agents/${encodeURIComponent(agentId)}/memory/files/${encodeURIComponent(file)}${view ? "?view=paused" : ""}`,
           { credentials: "include", headers: bearerHeaders(t) },
         ),
       ),
-    ),
+    );
+    if ((data.file != null && data.file !== file) || (view
+      ? data.paused !== true || data.file !== file || !data.version
+      : data.paused === true)) throw new Error("记忆状态已变化");
+    return data;
+  },
 
   /**
    * 写单个记忆文件（PUT /api/agents/:id/memory/files/:file，body `{ content, version? }`）。

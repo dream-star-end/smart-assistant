@@ -809,8 +809,8 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     return this.kernel.setServiceTier(tier, model)
   }
 
-  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>) {
-    return this.kernel.bindTurnRecall?.(query, allowed, readIndex)
+  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>, delivery?: import('./memoryPromptPolicy.js').HintDelivery) {
+    return this.kernel.bindTurnRecall?.(query, allowed, readIndex, delivery)
   }
 
   needsRestartForConfigChange(

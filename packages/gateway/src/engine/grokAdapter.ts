@@ -47,6 +47,7 @@ import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWith
 import { grokProductToolInput, grokProductToolName, grokProductToolOutput } from './grokToolNormalize.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
+import { LocalTurnHints } from './localTurnHints.js'
 import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { GROK_PREAMBLE, prepareGrokHome, projectGrokPlatform } from './grokPlatform.js'
 import {
@@ -462,6 +463,11 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     supportsLiteratureSlot: true,
   }
 
+  readonly supportsScopedMemoryHints = true
+  private readonly turnHints = new LocalTurnHints()
+  bindTurnRecall(...args: Parameters<NonNullable<EngineAdapter['bindTurnRecall']>>) {
+    return this.turnHints.bind(this.opts, ...args)
+  }
   private readonly opts: EngineCreateOpts
   private readonly stableEngineSessionId: string
   private route: GrokRouteOverride | null = null
@@ -1042,7 +1048,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
         frozenProjectContext: platform.frozenProjectContext,
         readOnly: params.readOnly,
         applied: platform.applied,
-        memoryInstructionsFingerprint: memoryInstructionsFingerprint(this.opts.agentId),
+        memoryInstructionsFingerprint: memoryInstructionsFingerprint(this.opts.agentId, this.opts.sessionKey),
       })
       log.info('prompt_context_built', {
         sessionKey: this.opts.sessionKey,
@@ -1052,9 +1058,10 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
         prompt_sha256: createHash('sha256').update(platformContent, 'utf8').digest('hex').slice(0, 12),
         board_project_id: this.opts.runContext?.boardProjectId ?? this.opts.projectId ?? null,
       })
+      const withHints = this.turnHints.append(input, params)
       return {
-        fullPrompt: assembleGrokPrompt(GROK_PREAMBLE, platformContent, input, this.platformGoal),
-        resumedPrompt: assembleGrokPrompt(GROK_PREAMBLE, platformContent, input, this.platformGoal, { elidePlatformContext: true }),
+        fullPrompt: assembleGrokPrompt(GROK_PREAMBLE, platformContent, withHints, this.platformGoal),
+        resumedPrompt: assembleGrokPrompt(GROK_PREAMBLE, platformContent, withHints, this.platformGoal, { elidePlatformContext: true }),
         inputsKey,
         platformBytes,
       }

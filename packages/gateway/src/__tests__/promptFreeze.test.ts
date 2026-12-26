@@ -349,3 +349,20 @@ test('slotHashes persisted and legacy cache without slotHashes falls back to leg
     _resetContextEvalBufferForTests()
   }
 })
+
+test('explicit opt-out and user edits retire frozen disk prompts, unlike automatic index drift', async () => {
+  const { beginMemoryPromptScope, invalidateMemoryHints } = await import('../engine/memoryPromptPolicy.js')
+  const sessionKey = key()
+  const project = (text: string) => freeze.applyPromptFreeze({
+    home: HOME, sessionKey, mode: 'enforce', inputsKey: 'intent', fresh: build(text, { MEMORY_INDEX: text }),
+  })
+  assert.equal(project('old').chosen.content, 'old')
+  const deny = beginMemoryPromptScope(sessionKey, 'main', false, false)
+  try {
+    assert.equal(project('empty').chosen.content, 'empty')
+  } finally { deny.end() }
+  assert.equal(project('restored').chosen.content, 'restored')
+  assert.equal(project('automatic drift').chosen.content, 'restored')
+  invalidateMemoryHints('main')
+  assert.equal(project('managed edit').chosen.content, 'managed edit')
+})

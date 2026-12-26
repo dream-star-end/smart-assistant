@@ -33,6 +33,13 @@ import { acquireKernelFileLock, type KernelFileLock } from './kernelFileLock.js'
 import { MEMORY_FILE_RE, type MemoryAceDeltaInput, type MemoryAceMeta, type MemoryAceStatus, applyAceDeltaToContent, computeMemoryAceRankDelta, extractAceMetaFields, normalizeMemoryEol, orderIndexLinesByAce, parseMemoryAceMeta, parseMemoryFrontmatter } from './memoryFrontmatter.js'
 export type { MemoryAceDeltaInput }
 import { acquireFileLock, scanMemoryContent } from './memoryShared.js'
+import {
+  changeMemoryStateLocked,
+  memoryPathStat,
+  readMemoryOriginal,
+  type MemoryStateAction,
+  type MemoryStateResult,
+} from './memoryPaused.js'
 import { isMemoryExpired, memoryCalendarDate } from './memoryTtl.js'
 import { paths } from './paths.js'
 
@@ -68,7 +75,7 @@ export interface MemoryWriteOptions {
 export type WriteResult =
   | { ok: true; version: string; warning?: string }
   | { ok: false; conflict: { current: string; version: string } }
-  | { ok: false; error: string }
+  | { ok: false; error: string; reason?: 'paused' }
 
 export type RemoveIfVersionResult =
   | { ok: true; removed: boolean }
@@ -255,6 +262,63 @@ export class MemoryDir {
 
   private lockPath(): string {
     return this.locations.agentMemoryLock(this.agentId)
+  }
+
+  /** Never part of memory/ or memory-archive/: these originals are only for the
+   * user's explicit management view, not for search, compaction or expiry jobs. */
+  private pausedDir(): string {
+    return join(dirname(this.indexPath()), '.memory-paused')
+  }
+
+  private async hasPausedDir(): Promise<boolean> {
+    const st = await memoryPathStat(this.pausedDir())
+    if (!st) return false
+    if (!st.isDirectory()) throw new MemoryBoundaryError('unsafe paused memory directory')
+    return true
+  }
+
+  /** Pure checks usable by callers already holding the memdir lock. Even an
+   * unreadable or dangling entry reserves its name; never fail open on EACCES. */
+  async isPaused(file: string): Promise<boolean> {
+    if (!MEMORY_FILE_RE.test(file) || basename(file) !== file) return false
+    return await this.hasPausedDir() && Boolean(await memoryPathStat(join(this.pausedDir(), file)))
+  }
+
+  async pausedFileNames(): Promise<Set<string>> {
+    if (!await this.hasPausedDir()) return new Set()
+    return new Set((await readdir(this.pausedDir())).filter(name => MEMORY_FILE_RE.test(name)))
+  }
+
+  async listPaused(): Promise<Array<MemoryFileMeta & { paused: true; version: string }>> {
+    await this.assertSafeMemoryBoundary([this.pausedDir()])
+    return this.withSharedBarrier(async () => {
+      await this.assertSafeMemoryBoundary([this.pausedDir()])
+      const contents = new Map<string, string>()
+      const files = await this.listLocked(contents, true)
+      return files.map(meta => ({ ...meta, paused: true as const, version: sha16(contents.get(meta.file)!) }))
+    })
+  }
+
+  async readPaused(file: string): Promise<{ content: string; version: string } | null> {
+    if (!MEMORY_FILE_RE.test(file) || basename(file) !== file) return null
+    await this.assertSafeMemoryBoundary([this.pausedDir()])
+    return this.withSharedBarrier(async () => {
+      await this.assertSafeMemoryBoundary([this.pausedDir()])
+      const hit = await readMemoryOriginal(join(this.pausedDir(), file)).catch(() => null)
+      return hit && { content: hit.content, version: sha16(hit.content) }
+    })
+  }
+
+  async changeState(file: string, action: MemoryStateAction, version: string): Promise<MemoryStateResult> {
+    if (!MEMORY_FILE_RE.test(file) || basename(file) !== file ||
+      !['pause', 'resume', 'forget-paused'].includes(action) || !/^[a-f0-9]{16}$/.test(version)) {
+      return { ok: false, status: 400, error: 'invalid memory state request' }
+    }
+    return this.withExclusiveMemoryLock(({ reconcileIndex }) => changeMemoryStateLocked({
+      action, version, fingerprint: sha16, reconcileIndex,
+      active: join(this.dirPath(), file),
+      paused: join(this.pausedDir(), file),
+    }), { checkDirs: [this.pausedDir()] })
   }
 
   private batchJournalPath(): string {
@@ -648,7 +712,7 @@ export class MemoryDir {
       .filter(Boolean)
     await mkdir(this.dirPath(), { recursive: true })
     const indexLines: string[] = [MEMDIR_INDEX_MARKER]
-    const used = new Set<string>()
+    const used = new Set([...(await this.pausedFileNames())].map(file => file.slice(0, -3)))
     for (const blob of blobs) {
       const firstBlobLine = firstNonEmptyLine(blob) || blob
       const title = firstBlobLine.slice(0, 18)
@@ -673,9 +737,9 @@ export class MemoryDir {
   // ── 列表 / 读 / 写 / 删 ──────────────────────────────────────────────
 
   /** 锁内目录快照；调用方负责先完成迁移/批恢复。B11: 拒绝 symlink 目录/条目与越界 realpath。 */
-  private async listLocked(contents?: Map<string, string>): Promise<MemoryFileMeta[]> {
+  private async listLocked(contents?: Map<string, string>, pausedView = false): Promise<MemoryFileMeta[]> {
     const rootResolved = dirname(resolve(this.indexPath()))
-    const dirResolved = resolve(this.dirPath())
+    const dirResolved = resolve(pausedView ? this.pausedDir() : this.dirPath())
     if (dirResolved !== rootResolved && !dirResolved.startsWith(rootResolved + sep)) {
       return []
     }
@@ -698,30 +762,14 @@ export class MemoryDir {
     } catch {
       return []
     }
+    const reserved = pausedView ? undefined : await this.pausedFileNames()
     const out: MemoryFileMeta[] = []
     for (const name of names) {
-      if (!MEMORY_FILE_RE.test(name) || basename(name) !== name) continue
+      if (!MEMORY_FILE_RE.test(name) || basename(name) !== name || reserved?.has(name)) continue
       const full = join(realDir, name)
-      let st: Awaited<ReturnType<typeof lstat>>
-      try {
-        st = await lstat(full)
-      } catch {
-        continue
-      }
-      if (st.isSymbolicLink() || !st.isFile()) continue
-      let realFull: string
-      try {
-        realFull = await realpath(full)
-      } catch {
-        continue
-      }
-      if (!realFull.startsWith(realDir + sep)) continue
-      let raw = ''
-      try {
-        raw = await readFile(realFull, 'utf-8')
-      } catch {
-        continue
-      }
+      const hit = await readMemoryOriginal(full).catch(() => null)
+      if (!hit) continue
+      const { content: raw, st } = hit
       const { fm, body } = parseMemoryFrontmatter(raw)
       contents?.set(name, raw)
       out.push({ file: name, name: fm.name || name.replace(/\.md$/i, ''), description: fm.description || firstNonEmptyLine(body), type: fm.type || 'project', ...(fm.expires ? { expires: fm.expires } : {}), ...(fm.source ? { source: fm.source } : {}), ...extractAceMetaFields(fm), mtimeMs: st.mtimeMs, size: st.size })
@@ -770,8 +818,9 @@ export class MemoryDir {
   async readReadonly(file: string): Promise<{ content: string; version: string } | null> {
     if (!MEMORY_FILE_RE.test(file) || basename(file) !== file) return null
     try {
-      const content = await readFile(join(this.dirPath(), file), 'utf-8')
-      return { content, version: sha16(content) }
+      if (await this.isPaused(file) || !(await lstat(this.dirPath())).isDirectory()) return null
+      const hit = await readMemoryOriginal(join(this.dirPath(), file))
+      return hit && { content: hit.content, version: sha16(hit.content) }
     } catch { return null }
   }
 
@@ -800,13 +849,9 @@ export class MemoryDir {
     if (!scan.ok) return { ok: false, error: `rejected: ${scan.reason}` }
     return this.withSharedBarrier(async () => {
       await this.ensureMigratedLocked()
+      if (await this.isPaused(file)) return { ok: false as const, error: 'memory is paused', reason: 'paused' as const }
       const full = join(this.dirPath(), file)
-      let current: string | null = null
-      try {
-        current = await readFile(full, 'utf-8')
-      } catch {
-        current = null
-      }
+      const current = (await readMemoryOriginal(full))?.content ?? null
       const currentVersion = current === null ? undefined : sha16(current)
       const conflicts =
         expectedVersion === null
@@ -835,8 +880,9 @@ export class MemoryDir {
     if (isForbiddenAutoMemoryTarget(file, this.agentId)) return { ok: false, error: `forbidden ace target: ${file}` }
     return this.withSharedBarrier(async () => {
       await this.ensureMigratedLocked()
+      if (await this.isPaused(file)) return { ok: false as const, error: 'memory is paused' }
       const full = join(this.dirPath(), file)
-      const current = await readFile(full, 'utf-8').catch(() => null)
+      const current = (await readMemoryOriginal(full))?.content ?? null
       if (current === null) return { ok: false as const, error: `memory file not found: ${file}` }
       const currentVersion = sha16(current)
       const mismatch = (input.expectedVersion !== undefined && input.expectedVersion !== currentVersion) || (input.expectedSha256 !== undefined && input.expectedSha256.trim().toLowerCase() !== sha256Hex(current))
@@ -854,6 +900,7 @@ export class MemoryDir {
     if (!MEMORY_FILE_RE.test(file) || basename(file) !== file) return false
     return this.withSharedBarrier(async () => {
       await this.ensureMigratedLocked()
+      if (await this.isPaused(file)) return false
       const full = join(this.dirPath(), file)
       let existed = false
       try {
@@ -879,13 +926,9 @@ export class MemoryDir {
     }
     return this.withSharedBarrier(async () => {
       await this.ensureMigratedLocked()
+      if (await this.isPaused(file)) return { ok: true as const, removed: false }
       const full = join(this.dirPath(), file)
-      let current: string | null = null
-      try {
-        current = await readFile(full, 'utf-8')
-      } catch {
-        current = null
-      }
+      const current = (await readMemoryOriginal(full))?.content ?? null
       if (current === null) return { ok: true as const, removed: false }
       const version = sha16(current)
       if (version !== expectedVersion) {
@@ -948,13 +991,10 @@ export class MemoryDir {
         await this.recoverBatchLocked()
         await this.ensureMigratedLocked()
         const originals = new Map<string, string | null>()
+        const reserved = await this.pausedFileNames()
         for (const file of seen) {
-          try {
-            originals.set(file, await readFile(join(this.dirPath(), file), 'utf-8'))
-          } catch (err) {
-            if ((err as NodeJS.ErrnoException).code === 'ENOENT') originals.set(file, null)
-            else throw err
-          }
+          if (reserved.has(file)) return { ok: false as const, error: 'memory is paused' }
+          originals.set(file, (await readMemoryOriginal(join(this.dirPath(), file)))?.content ?? null)
         }
         for (const row of input.upserts) {
           const current = originals.get(row.file) ?? null
@@ -1085,7 +1125,11 @@ export class MemoryDir {
         await this.recoverBatchLocked()
         await this.ensureMigratedLocked()
         const accepted: Array<{ file: string; content: string }> = []
+        const reserved = await this.pausedFileNames()
         for (const row of stampedCreates) {
+          if (reserved.has(row.file)) {
+            return { ok: false as const, error: 'memory is paused', reason: 'exists' as const }
+          }
           const full = join(this.dirPath(), row.file)
           if (isForbiddenAutoMemoryTarget(full, this.agentId) || full === paths.sharedUserMd) {
             return {
@@ -1553,7 +1597,16 @@ export class MemoryDir {
   }
 
   private async dropExpiredIndexLines(indexText: string, today: string): Promise<string> {
-    const lines = indexText.split('\n')
+    // A model may have restored an old index by hand. Ordinary dead links are
+    // tolerated by the read-only path, but paused records must never leak.
+    const reserved = await this.pausedFileNames()
+    const lines = indexText.split('\n').filter(line => {
+      if (!reserved.size) return true
+      for (const match of line.matchAll(/\]\(memory\/([^)]+)\)/g)) {
+        if (reserved.has(match[1]!)) return false
+      }
+      return true
+    })
     const checks = await readIndexEntriesInOrder(lines, async (line) => {
       const file = line.match(/\]\(memory\/([^)]+)\)/)?.[1]
       if (!file || !MEMORY_FILE_RE.test(file)) return null
