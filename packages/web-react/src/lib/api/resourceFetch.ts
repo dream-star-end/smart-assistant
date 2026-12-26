@@ -1,9 +1,10 @@
+import { fetchWithExecutionGuard } from './browserTransport'
 /**
  * Lightweight F1 fetch helpers for signed/static resources (no auth/http.ts dependency so entry chunks stay slim).
  */
 
 export function fetchResource(url: string, init?: RequestInit): Promise<Response> {
-  return init !== undefined ? fetch(url, init) : fetch(url);
+  return fetchWithExecutionGuard(url, init);
 }
 
 export async function fetchSignedResource(

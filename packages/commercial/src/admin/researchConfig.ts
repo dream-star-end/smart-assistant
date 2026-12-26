@@ -23,112 +23,17 @@
  *   二者不治理同一件事,非权威分裂(方案 §3 / Codex #5)。
  */
 
-import { type Static, Type } from "@sinclair/typebox";
 import { Value } from "@sinclair/typebox/value";
 import type { PoolClient } from "pg";
-import { query, tx, type QueryRunner } from "../db/queries.js";
+import { ResearchConfigJson, coerceConfigJson } from "../configRegistry/researchSettings.js";
+import { tx } from "../db/queries.js";
+import { type ConfigDbRow, READ_RESEARCH, readResearchConfigRow as readRow } from "../db/researchConfigRead.js";
 import { writeAdminAudit } from "./audit.js";
 import { encrypt, decryptToBuffer } from "../crypto/aead.js";
 import { loadKmsKey, zeroBuffer } from "../crypto/keys.js";
 
-// ─── config_json schema(严格) ───────────────────────────────────────
-
-export const ResearchConfigJson = Type.Object(
-  {
-    litSources: Type.Object(
-      {
-        openalexMailto: Type.Optional(Type.String()),
-        crossrefMailto: Type.Optional(Type.String()),
-        unpaywallEmail: Type.Optional(Type.String()),
-        ncpssdEnabled: Type.Optional(Type.Boolean()),
-        /** S2 源开关(无 key 共享限速池;s2ApiKey secret 可配)。默认关。 */
-        s2Enabled: Type.Optional(Type.Boolean()),
-        /** PubMed 源开关(NCBI E-utilities,免费无 key)。默认开(见 DEFAULT)。 */
-        pubmedEnabled: Type.Optional(Type.Boolean()),
-        /** PubMed polite email(E-utilities tool/email 参数;未配回落 mailto 类配置)。 */
-        pubmedEmail: Type.Optional(Type.String()),
-      },
-      { additionalProperties: false },
-    ),
-    ingest: Type.Object(
-      {
-        engine: Type.Union([
-          Type.Literal("auto"),
-          Type.Literal("local"),
-          Type.Literal("mineru"),
-          Type.Literal("mistral"),
-        ]),
-        mineruEndpoint: Type.Optional(Type.String()),
-        grobidEndpoint: Type.Optional(Type.String()),
-        mistralEndpoint: Type.Optional(Type.String()),
-      },
-      { additionalProperties: false },
-    ),
-    litrag: Type.Object(
-      {
-        embedBackend: Type.Union([Type.Literal("local"), Type.Literal("http")]),
-        embedEndpoint: Type.Optional(Type.String()),
-        vectorBackend: Type.Union([Type.Literal("inproc"), Type.Literal("qdrant")]),
-        qdrantUrl: Type.Optional(Type.String()),
-      },
-      { additionalProperties: false },
-    ),
-    cite: Type.Object(
-      {
-        retraction: Type.Union([Type.Literal("crossref"), Type.Literal("off")]),
-        strictDomains: Type.Array(Type.String()),
-      },
-      { additionalProperties: false },
-    ),
-    // MiniCheck 蕴含闸⑤(P1.5):off → 跳过;http → 调 endpoint;llm → 走平台 flash 模型
-    // (缺省 deepseek-v4-flash,可选 model 覆写);strict=true 时低分 verified 降级 unsupported。
-    minicheck: Type.Object(
-      {
-        backend: Type.Union([Type.Literal("off"), Type.Literal("http"), Type.Literal("llm")]),
-        endpoint: Type.Optional(Type.String()),
-        model: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
-        threshold: Type.Optional(Type.Number({ minimum: 0, maximum: 1 })),
-        strict: Type.Optional(Type.Boolean()),
-      },
-      { additionalProperties: false },
-    ),
-    limits: Type.Object(
-      {
-        dailyCap: Type.Optional(Type.Integer()),
-        perContainerPerMin: Type.Optional(Type.Integer()),
-      },
-      { additionalProperties: false },
-    ),
-    // 全文下载子系统(R5 Phase A;fetchFulltext 链)。默认关:关时 fetch 路由 404、
-    // 行为与未上线前字节一致;unpaywallEmail 缺省回落 litSources.unpaywallEmail(调用方)。
-    // Optional:旧 admin payload 不带 fetch 也过验(读路径由 coerce 补默认)。
-    fetch: Type.Optional(
-      Type.Object(
-        {
-          enabled: Type.Optional(Type.Boolean()),
-          /** Unpaywall API polite email(必须真实邮箱;example.com 类会被 422 拒)。 */
-          unpaywallEmail: Type.Optional(Type.String()),
-          /** 显式机构 proxy URL(EZproxy/forward proxy);仅 fetchFulltext 链内生效。 */
-          proxyUrl: Type.Optional(Type.String()),
-        },
-        { additionalProperties: false },
-      ),
-    ),
-  },
-  { additionalProperties: false },
-);
-export type ResearchConfigJson = Static<typeof ResearchConfigJson>
-
-/** 缺省配置:全部走免费公开 API + 进程内 fallback,不依赖任何 secret/外部 infra。 */
-export const DEFAULT_RESEARCH_CONFIG: ResearchConfigJson = {
-  litSources: { ncpssdEnabled: false, s2Enabled: false, pubmedEnabled: true },
-  ingest: { engine: "auto" },
-  litrag: { embedBackend: "local", vectorBackend: "inproc" },
-  cite: { retraction: "crossref", strictDomains: ["bio", "clinical", "policy"] },
-  minicheck: { backend: "off" },
-  limits: {},
-  fetch: { enabled: false },
-};
+export { DEFAULT_RESEARCH_CONFIG, ResearchConfigJson } from "../configRegistry/researchSettings.js";
+export { getResearchConfigPublic, type ResearchConfigPublic } from "../db/researchConfigRead.js";
 
 // ─── secrets ─────────────────────────────────────────────────────────
 
@@ -150,22 +55,6 @@ function isSecretName(n: string): n is ResearchSecretName {
   return (RESEARCH_SECRET_NAMES as readonly string[]).includes(n);
 }
 
-// ─── DB row ──────────────────────────────────────────────────────────
-
-interface ConfigDbRow {
-  id: 1;
-  enabled: boolean;
-  config_version: number;
-  config_json: unknown;
-  secret_ct: Buffer | null;
-  secret_nonce: Buffer | null;
-  updated_at: Date;
-  updated_by: string | null;
-}
-
-const COLS =
-  "id, enabled, config_version, config_json, secret_ct, secret_nonce, updated_at, updated_by";
-const READ_RESEARCH = `SELECT ${COLS} FROM research_config WHERE id = 1`;
 const LOCK_RESEARCH = `${READ_RESEARCH} FOR UPDATE`;
 const UPDATE_RESEARCH = {
   both: "UPDATE research_config SET enabled = $1, config_json = $2::jsonb, updated_at = NOW(), updated_by = $3 WHERE id = 1",
@@ -173,75 +62,6 @@ const UPDATE_RESEARCH = {
   config: "UPDATE research_config SET config_json = $1::jsonb, updated_at = NOW(), updated_by = $2 WHERE id = 1",
   touch: "UPDATE research_config SET updated_at = NOW(), updated_by = $1 WHERE id = 1",
 } as const;
-
-/** 把 DB 的 config_json 归一成强类型(缺字段用默认填补,容旧版本)。 */
-function coerceConfigJson(raw: unknown): ResearchConfigJson {
-  if (raw && typeof raw === "object") {
-    const merged = mergeWithDefault(raw as Record<string, unknown>);
-    if (Value.Check(ResearchConfigJson, merged)) return merged;
-  }
-  return DEFAULT_RESEARCH_CONFIG;
-}
-
-/** 浅合并默认(每个子对象级)。仅用于读路径容错,不用于 patch 校验。 */
-function mergeWithDefault(raw: Record<string, unknown>): ResearchConfigJson {
-  const d = DEFAULT_RESEARCH_CONFIG;
-  const sub = (k: keyof ResearchConfigJson) => ({
-    ...(d[k] as object),
-    ...((raw[k] as object) ?? {}),
-  });
-  return {
-    litSources: sub("litSources"),
-    ingest: sub("ingest"),
-    litrag: sub("litrag"),
-    cite: sub("cite"),
-    minicheck: sub("minicheck"),
-    limits: sub("limits"),
-    fetch: sub("fetch"),
-  } as ResearchConfigJson;
-}
-
-/** disabled 默认行:研究能力未开通时的安全语义(enabled=false → 代理 503)。 */
-function disabledDefaultRow(): ConfigDbRow {
-  return {
-    id: 1,
-    enabled: false,
-    config_version: 1,
-    config_json: DEFAULT_RESEARCH_CONFIG,
-    secret_ct: null,
-    secret_nonce: null,
-    updated_at: new Date(0),
-    updated_by: null,
-  };
-}
-
-async function readRow(runner?: QueryRunner): Promise<ConfigDbRow> {
-  try {
-    const r = await query<ConfigDbRow>(READ_RESEARCH, undefined, runner);
-    if (r.rows.length > 0) return r.rows[0];
-  } catch (err) {
-    // 迁移(0095)未应用 → research_config 表不存在(PG SQLSTATE 42P01 undefined_table)。
-    // 此情形下研究能力本就未开通,fail-soft 返回 disabled 默认,使"未迁移 = 干净的
-    // 503 disabled"成立,而不是把"未开通"暴露成 500。仅吞 undefined_table;其它 DB
-    // 错误(连接/权限/超时)照常上抛,由调用方转 500,避免静默掩盖真故障。
-    if ((err as { code?: unknown } | null)?.code === "42P01") return disabledDefaultRow();
-    throw err;
-  }
-  // 表存在但无行(0095 已 seed,理论永不到此);fail-closed 返 disabled 默认。
-  return disabledDefaultRow();
-}
-
-// ─── 公共读(不解密) ─────────────────────────────────────────────────
-
-export interface ResearchConfigPublic {
-  enabled: boolean;
-  config: ResearchConfigJson;
-}
-
-export async function getResearchConfigPublic(runner?: QueryRunner): Promise<ResearchConfigPublic> {
-  const row = await readRow(runner);
-  return { enabled: row.enabled, config: coerceConfigJson(row.config_json) };
-}
 
 // ─── secret 读(解密;仅 proxy 调用) ──────────────────────────────────
 

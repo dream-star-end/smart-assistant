@@ -1,3 +1,4 @@
+import { fetchWithExecutionGuard } from '../../lib/api/browserTransport'
 import { Download, Eye, EyeOff, Grid2X2, Layers, Loader2, Package } from 'lucide-react'
 import { type CSSProperties, useEffect, useMemo, useState } from 'react'
 
@@ -151,7 +152,7 @@ export function useSafeFlowMediaUrl(
     let active = true
     let created: string | null = null
     const ctrl = new AbortController()
-    void fetch(ticketUrl, { signal: ctrl.signal })
+    void fetchWithExecutionGuard(ticketUrl, { signal: ctrl.signal })
       .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error('fetch failed'))))
       .then((buf) => {
         if (!active) return
@@ -348,7 +349,7 @@ export function FlowLayersInspector({
       const fetched = await Promise.all(
         outputs.map(async (file) => {
           const url = await blobTicketUrl(auth, file.sha)
-          const resp = await fetch(url)
+          const resp = await fetchWithExecutionGuard(url)
           if (!resp.ok) throw new Error(`HTTP ${resp.status}`)
           return { file, bytes: new Uint8Array(await resp.arrayBuffer()) }
         }),

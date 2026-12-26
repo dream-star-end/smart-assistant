@@ -3,6 +3,9 @@ import { Markdown } from '../src/components/Markdown'
 registerDomainViews({
   Markdown,
   iui: () => import('../src/components/iui/IuiBlock'),
+  studioCards: () => import('../src/components/iui/StudioWorkflowBlocks'),
+  studioMedia: () => import('../src/components/studio/MediaThumb'),
+  containerPreview: () => import('../src/components/ContainerWebPreview'),
   messages: () => import('../src/components/MessageRenderer'),
   cards: () => import('../src/components/chat/cards'),
   agentGroup: () => import('../src/components/chat/AgentGroupCard'),

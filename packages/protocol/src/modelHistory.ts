@@ -5,6 +5,7 @@
  * they are not browser-history limits. The browser timeline remains exact and
  * independently pageable.
  */
+import type { ModelAuthorityEngine } from './modelAuthority.js'
 import {
   formatMessageReplyPrompt,
   normalizeMessageReplyQuote,
@@ -669,6 +670,19 @@ export function estimateModelHistoryUtf8Bytes(text: string): number {
   return new TextEncoder().encode(text).byteLength
 }
 
+// Keep the native transport window and envelope reservation paired. The map
+// accepts untrusted historical engine values without coercing them into keys.
+type HistoryBudget = { window: number; reserved: number }
+const historyBudgets: ReadonlyMap<unknown, HistoryBudget> = new Map(Object.entries({
+  ccb: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256 },
+  codex: { window: CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256 },
+  grok: { window: CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256 },
+  cursor: { window: CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256 },
+  antigravity: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256 },
+  zcode: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256 },
+  pi: { window: PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256 },
+} satisfies Record<ModelAuthorityEngine, HistoryBudget>))
+
 /** Resolve the executable context window used for model-history transport. */
 export function resolveModelHistoryContextWindow(
   declaredContextWindow: number | null | undefined,
@@ -680,13 +694,7 @@ export function resolveModelHistoryContextWindow(
     declaredContextWindow > 0
   ) return declaredContextWindow
   if (declaredContextWindow !== null) return null
-  if (engine === 'codex' || engine === 'grok') return CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS
-  if (engine === 'cursor') return CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS
-  if (engine === 'pi') return PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS
-  if (engine === 'antigravity' || engine === 'ccb' || engine === 'zcode') {
-    return ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS
-  }
-  return null
+  return historyBudgets.get(engine)?.window ?? null
 }
 
 /** Always returns a finite context window (200k default) for bounded archive walks. */
@@ -727,9 +735,7 @@ export function availableModelHistoryTokens(
  * so reserve 16k + 256 instead of only 256.
  */
 export function modelHistoryReservedTokens(engine?: string): number {
-  if (engine === 'ccb' || engine === 'codex' || engine === 'grok') return 33_256
-  if (engine === 'antigravity' || engine === 'cursor' || engine === 'zcode' || engine === 'pi') return 16_256
-  return 256
+  return historyBudgets.get(engine)?.reserved ?? 256
 }
 
 /** Return a Unicode-safe exact suffix that fits the approximate token budget. */

@@ -8,12 +8,11 @@
  */
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
-import { verifiedMemoryOrigin, forgetMemoryOrigin } from './memoryProvenance.js'
-import { invalidateMemoryHints } from './engine/memoryPromptPolicy.js'
+import { memoryControls } from './contracts/featurePorts.js'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, resolve } from 'node:path'
-import { AGENT_MODEL_AUTO, type DurableCodexBilling } from '@openclaude/protocol'
+import { AGENT_MODEL_AUTO, type DurableCodexBilling, isHiddenSystemAgentId } from '@openclaude/protocol'
 import {
   type AgentDef,
   isPersonalMemoryRecallEnabled,
@@ -43,8 +42,7 @@ import {
   updateAgentsConfig,
   isMarketplacePersonaTarget,
 } from '@openclaude/storage'
-import { isHiddenSystemAgentId } from './agentVisibility.js'
-import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
+import { ALLOWED_INBOUND_MODELS } from './localExecution.js'
 import type { CronJob } from './cron.js'
 import { USER_PROFILE_INJECT_MAX_CHARS } from './promptSlots.js'
 import { buildMemoryContextView } from './contextFacade.js'
@@ -60,7 +58,6 @@ import {
   type AutoDreamOptimizerModelRun,
   type AutoDreamOptimizerProposal,
 } from './autoDreamOptimizer.js'
-import { tryEnhancedConsolidation } from './autoDreamEnhanced.js'
 import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import { AutoDreamPolicyClient, type AutoDreamOptimizerPolicy } from './autoDreamPolicy.js'
 import { normalizeAutoDreamSchedule } from './autoDreamSchedule.js'
@@ -736,7 +733,7 @@ export async function handleMemory(
       const body = await this.readJsonBody<{ personalRecallEnabled?: boolean }>(req)
       if (body && typeof body.personalRecallEnabled === 'boolean' && Object.keys(body).length === 1) {
         const current = await setPersonalMemoryRecallEnabled(body.personalRecallEnabled)
-        invalidateMemoryHints(agentId)
+        memoryControls().invalidateMemoryHints(agentId)
         if (current !== body.personalRecallEnabled) return this.sendError(res, 409, 'memory preference changed')
         return this.sendJson(res, 200, { ok: true, personalRecallEnabled: current })
       }
@@ -863,7 +860,7 @@ export async function handleMemoryFile(
       if (!hit) return this.sendError(res, 404, 'memory file not found')
       return this.sendJson(res, 200, {
         file: safe, content: hit.content, version: hit.version, paused: view === 'paused',
-        ...(await verifiedMemoryOrigin(this.getUserId?.(req), agentId, safe, hit.content)),
+        ...(await memoryControls().verifiedMemoryOrigin(this.getUserId?.(req), agentId, safe, hit.content)),
       })
     } catch (error) {
       return sendMemoryManagementError(this, res, error)
@@ -886,9 +883,9 @@ export async function handleMemoryFile(
       try {
         const result = await md.changeState(safe, action, version.slice('state:'.length))
         if (!result.ok) return this.sendError(res, result.status, result.error)
-        invalidateMemoryHints(agentId)
+        memoryControls().invalidateMemoryHints(agentId)
         if (result.removed) {
-          await forgetMemoryOrigin(agentId, safe)
+          await memoryControls().forgetMemoryOrigin(agentId, safe)
           await recordMemoryUsageEvent({
             agentId, operation: 'core_delete', memoryType: 'core', outcome: 'success',
             topMatchKey: safe, metadata: { source: 'ui' },
@@ -897,7 +894,7 @@ export async function handleMemoryFile(
         return this.sendJson(res, 200, { ...result, file: safe })
       } catch (error) {
         // A rename may already have committed even if rebuilding the index failed.
-        invalidateMemoryHints(agentId)
+        memoryControls().invalidateMemoryHints(agentId)
         return sendMemoryManagementError(this, res, error)
       }
     }
@@ -909,8 +906,8 @@ export async function handleMemoryFile(
     const finalContent = ensureMemoryContentDescription(body.content ?? '', body.description)
     const r = await md.write(safe, finalContent, body.version)
     if (r.ok) {
-      invalidateMemoryHints(agentId)
-      await forgetMemoryOrigin(agentId, safe)
+      memoryControls().invalidateMemoryHints(agentId)
+      await memoryControls().forgetMemoryOrigin(agentId, safe)
       await recordMemoryUsageEvent({
         agentId,
         operation: existed ? 'core_update' : 'core_write',
@@ -939,8 +936,8 @@ export async function handleMemoryFile(
   if (req.method === 'DELETE') {
     const removed = await md.remove(safe)
     if (!removed) return this.sendError(res, 404, 'memory file not found')
-    invalidateMemoryHints(agentId)
-    await forgetMemoryOrigin(agentId, safe)
+    memoryControls().invalidateMemoryHints(agentId)
+    await memoryControls().forgetMemoryOrigin(agentId, safe)
     await recordMemoryUsageEvent({
       agentId,
       operation: 'core_delete',
@@ -1460,10 +1457,6 @@ export async function _runAutoDreamModel(
   this: AgentHandlersHost,
   input: AutoDreamModelRun,
 ): Promise<string> {
-  if (input.enhanced) {
-    const result = await tryEnhancedConsolidation(input)
-    if (result !== null) return result
-  }
   const cfg = await this._getAgentsConfig()
   const sourceAgent =
     cfg.agents.find((row) => row.id === input.agentId) ??

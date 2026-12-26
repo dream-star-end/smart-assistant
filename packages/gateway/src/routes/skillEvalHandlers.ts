@@ -2,7 +2,6 @@
  * Skill/eval route IO helpers and HTTP JSON body reader extracted from server.ts (OCV5-928).
  * Pure `gateway-interface` module: zero container-scoped value imports.
  */
-import type { IncomingMessage } from 'node:http'
 import { syncMarketplaceHub } from '@openclaude/storage'
 import type { AgentRoutesIo } from './agents.js'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
@@ -16,17 +15,7 @@ export async function syncMarketplaceHubSafe(timeoutMs = 4000): Promise<void> {
   }
 }
 
-export async function readJsonBodySafe<T = Record<string, unknown>>(req: IncomingMessage): Promise<T> {
-  const chunks: Buffer[] = []
-  for await (const chunk of req) chunks.push(chunk as Buffer)
-  const raw = Buffer.concat(chunks).toString('utf-8')
-  if (!raw) return {} as T
-  try {
-    return JSON.parse(raw) as T
-  } catch {
-    throw new Error('invalid json body')
-  }
-}
+export { readJsonBodySafe } from '../contracts/requestIo.js'
 
 export function buildAgentRoutesIo(
   gw: Gateway,

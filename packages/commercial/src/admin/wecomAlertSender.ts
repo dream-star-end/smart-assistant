@@ -17,7 +17,7 @@
  */
 
 import type { Dispatcher } from 'undici'
-import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { directEgressDispatcher } from '../http/proxy/upstreamDirectEgress.js'
 
 const WECOM_WEBHOOK_BASE = 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send'
 const REQUEST_TIMEOUT_MS = 10_000

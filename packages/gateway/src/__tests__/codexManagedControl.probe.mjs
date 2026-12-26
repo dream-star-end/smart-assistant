@@ -12,8 +12,8 @@ import { measure } from './codexNativeControl.probe.mjs'
 
 assert.equal(process.env.OPENCLAUDE_HOME, '/tmp/probe')
 assert.equal(process.env.HOME, '/tmp')
-const { nativeRuns } = await import('../../dist/nativeRuns.js')
-const { nativeKey, NativeRunIndex } = await import('../../dist/nativeRunIndex.js')
+const { nativeRuns } = await import('../../dist/engine/nativeRuns.js')
+const { nativeKey, NativeRunIndex } = await import('../../dist/engine/nativeRunIndex.js')
 const { resolveDelegateJobsDbPath } = await import('../../dist/delegateDurable.js')
 const { CodexAppServerRunner } = await import('../../dist/engine/codexAppServerRunner.js')
 const { CcbMessageParser } = await import('../../dist/ccbMessageParser.js')

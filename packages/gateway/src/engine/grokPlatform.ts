@@ -1,5 +1,6 @@
-import { delegateMcpBudgetEnvironment, GROK_MCP_TOOL_TIMEOUT_SEC } from '../delegateMcpBudget.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { baselineSkillsEnv, platformHome } from '../gatewayRuntimeSettings.js'
+import { configuredDelegateMcpBudgetEnvironment, GROK_MCP_TOOL_TIMEOUT_SEC } from '../contracts/engineMcpBudget.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 /**
  * Project OpenClaude platform context + openclaude-memory MCP into official
  * Grok CLI. Grok does not inherit CCB/Cursor wiring; this module is the
@@ -13,7 +14,7 @@ import { isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 
 import { paths } from '@openclaude/storage'
 import { issueParentCallerToken } from '../delegateContext.js'
-import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import { resolveMcpMemoryLaunch } from './memoryMcpLaunch.js'
 import {
   OPENCLAUDE_REMOTE_MCP_SERVER_ID,
   OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
@@ -117,7 +118,7 @@ function writePrivate(path: string, value: string): void {
 }
 
 export function prepareGrokHome(): string {
-  const openClaudeHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+  const openClaudeHome = platformHome()?.trim() || paths.home
   const grokHome = join(openClaudeHome, 'grok-build')
   mkdirSync(grokHome, { recursive: true, mode: 0o700 })
   return grokHome
@@ -133,7 +134,8 @@ export function projectGrokPlatform(input: GrokPlatformInput): GrokPlatformProje
   const callerDir = join(grokHome, 'caller', randomBytes(8).toString('hex'))
   mkdirSync(callerDir, { recursive: true, mode: 0o700 })
 
-  const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+  const launchEnv = process.env
+  const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx', env: launchEnv })
   if (mcpLaunch && input.gatewayToken) {
     const tokenFile = join(callerDir, 'gateway-token')
     delegateContextFile = join(callerDir, 'delegate-context')
@@ -149,12 +151,12 @@ export function projectGrokPlatform(input: GrokPlatformInput): GrokPlatformProje
       })}\n`,
     )
     const env: Record<string, string> = {
-      ...delegateMcpBudgetEnvironment(GROK_MCP_TOOL_TIMEOUT_SEC * 1000),
+      ...configuredDelegateMcpBudgetEnvironment(GROK_MCP_TOOL_TIMEOUT_SEC * 1000),
       OPENCLAUDE_AGENT_ID: input.agentId,
       OC_AGENT_ID: input.agentId,
       ...identityCompatEnvironment(input.identityCompat),
       ...(input.projectId ? { OPENCLAUDE_PROJECT_ID: input.projectId } : {}),
-      OPENCLAUDE_HOME: process.env.OPENCLAUDE_HOME?.trim() || paths.home,
+      OPENCLAUDE_HOME: launchEnv.OPENCLAUDE_HOME?.trim() || paths.home,
       OPENCLAUDE_SESSION_KEY: input.sessionKey,
       ...systemHelpEnvironment(input.systemHelpContextFile, input.gatewayPort),
       OPENCLAUDE_GATEWAY_PORT: String(input.gatewayPort),
@@ -163,9 +165,7 @@ export function projectGrokPlatform(input: GrokPlatformInput): GrokPlatformProje
       OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth),
       OPENCLAUDE_ENGINE: 'grok',
       OPENCLAUDE_ADVISOR_READ_ONLY: input.readOnly ? '1' : '0',
-      ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
-        ? { OPENCLAUDE_BASELINE_SKILLS_DIR: process.env.OPENCLAUDE_BASELINE_SKILLS_DIR }
-        : {}),
+      ...baselineSkillsEnv(),
       ...(input.skillEvalMode ? { OPENCLAUDE_SKILL_EVAL_MODE: '1' } : {}),
       ...(input.skillEvalExclude ? { OPENCLAUDE_SKILL_EVAL_EXCLUDE: input.skillEvalExclude } : {}),
       ...(input.skillEvalDraft
@@ -191,7 +191,7 @@ tool_timeout_sec = ${GROK_MCP_TOOL_TIMEOUT_SEC}
 ${envLines}
 `
     if (!input.readOnly && !input.skillEvalMode) {
-      const openclaudeHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+      const openclaudeHome = platformHome()?.trim() || paths.home
       const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openclaudeHome }
       if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
         const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, { fallback: 'node-tsx' })

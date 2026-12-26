@@ -9,7 +9,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConfigTier } from "@openclaude/protocol";
-import { requireAdmin } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { configRegistry } from "../../configRegistry/index.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { HttpError, sendJson } from "../util.js";
@@ -22,7 +22,7 @@ export async function handleAdminListConfigRegistry(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
 
   const rawTier = url.searchParams.get("tier")?.trim();

@@ -13,6 +13,7 @@ import {
   OPENCODE_GO_FAST_MODELS,
   SERVICE_TIERS,
   remoteCodexServiceTiers,
+  turnLanePolicy,
   codexServiceTierBillingMultiplier,
   CODEX_SPEED_TIERS_CAPABILITY,
   codexTurnServiceTierValue,
@@ -277,6 +278,21 @@ describe('OCV5-434 / OCV5-798 service tiers', () => {
       assert.equal(serviceTierBillingMultiplierNumber(id, 'ultrafast'), 1, String(id))
       assert.equal(serviceTierBillingMultiplierNumber(id, 'fast'), 1, String(id))
       assert.equal(serviceTierBillingMultiplierNumber(id, null), 1, String(id))
+    }
+  })
+})
+
+describe('engine family policy is routing metadata, not a model or placement grant', () => {
+  it('distinguishes local OAuth, native remote options and settlement', () => {
+    assert.deepEqual(turnLanePolicy('codex'), { remoteCodexOptions: true, priceByCodexTier: true, requiresAntigravityOAuth: false })
+    assert.deepEqual(turnLanePolicy('antigravity'), { remoteCodexOptions: false, priceByCodexTier: false, requiresAntigravityOAuth: true })
+    assert.equal(Object.isFrozen(turnLanePolicy('codex')), true)
+  })
+
+  it('does not coerce an unrecognized engine into another family', () => {
+    const invalid = { toString() { throw new Error('no coercion') } }
+    for (const kind of ['ccb', 'codex-remote', 'CODEX', 'codex ', '__proto__', ['codex'], invalid, null]) {
+      assert.deepEqual(turnLanePolicy(kind), { remoteCodexOptions: false, priceByCodexTier: false, requiresAntigravityOAuth: false })
     }
   })
 })

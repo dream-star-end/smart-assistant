@@ -1,4 +1,5 @@
-import { startTurnRuntime, turnRuntime, type TurnCore } from './session/turnGeneration.js'
+import { turnRuntimeBase } from './gatewayRuntimeSettings.js'
+import { snapshotPeekProjection, startTurnRuntime, turnRuntime, type TurnCore } from './session/turnGeneration.js'
 import type { PreheatPreparation } from './speculativePreheat.js'
 import { AUTOMATIC_TURN_RETRY_DELAY_MS, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import { mkdirSync, statSync } from 'node:fs'
@@ -9,7 +10,11 @@ import './engine/codexAdapter.js'
 import './engine/grokAdapter.js'
 import './engine/zcodeAdapter.js'
 import './engine/antigravityAdapter.js'
-import './engine/piAdapter.js'
+import { PiEngineAdapter } from './engine/piAdapter.js'
+import { registerEngine, type EngineCreateOpts } from './engine/registry.js'
+import { projectPiPlatform } from './session/piPlatform.js'
+import { buildPromptContext } from './promptSlots.js'
+import { persistRunContextSnapshot } from './runContextPersist.js'
 import './remotePool/registerRemoteDriver.js'
 import { isRemoteBoundResumeId } from './cc5SessionBackend.js'
 import {
@@ -45,6 +50,7 @@ import {
   normalizeTurnErrorCode,
 } from '@openclaude/protocol'
 import { registerGatewayPort } from './gatewayTypes.js'
+import { installProjectInspection } from './projectContextPreview.js'
 import { resolveExecutionModel } from './localExecution.js'
 import {
   lateDelegateGroupIdentity,
@@ -57,7 +63,7 @@ import type { TurnModelAuthority } from './subprocessRunner.js'
 import { isPatrolSessionKey } from './taskboard/domain.js'
 import { log } from './sessionManagerLog.js'
 import { wakeCompactStop } from './session/compactStop.js'
-import { type TurnRunnerHost, LogicalTurnInterruptError, _runOneTurn as _runOneTurnImpl, runOneTurnWithRetry as runOneTurnWithRetryImpl } from './sessionTurnRunner.js'
+import { type TurnRunnerHost, LogicalTurnInterruptError, createBootTurnCore } from './sessionTurnRunner.js'
 export { isNativeEngineTransientContinuationSafe } from './sessionTurnRunner.js'
 import { type SessionSubmitHost, submit as submitImpl, _getOrCreateExclusive as _getOrCreateExclusiveImpl, getOrCreate as getOrCreateImpl, finishIdleUnderLock as finishIdleUnderLockImpl, recordExternalTurn as recordExternalTurnImpl, beginExternalTurn as beginExternalTurnImpl, _resumeIdFor as _resumeIdForImpl, _resolveDurableResumeId as _resolveDurableResumeIdImpl } from './sessionSubmit.js'
 import { type SessionTailHost, _persistTailBatch as _persistTailBatchImpl, _dispatchPostTerminalRuntimeEvent as _dispatchPostTerminalRuntimeEventImpl, _foldPostTerminalTail as _foldPostTerminalTailImpl, _drainTailFolding as _drainTailFoldingImpl, _drainTailPersistQueue as _drainTailPersistQueueImpl, _buildTailCapMarker as _buildTailCapMarkerImpl, _scheduleTailPersistWorker as _scheduleTailPersistWorkerImpl, _chainTailPersist as _chainTailPersistImpl, _trackPersistence as _trackPersistenceImpl, _warnMissingPostTerminalOwner as _warnMissingPostTerminalOwnerImpl } from './sessionTail.js'
@@ -99,6 +105,35 @@ import type {
   CronBridgeEvent,
 } from './session/types.js'
 
+// Public Pi session API: the projection helpers match the adapter registered below.
+export {
+  extractPiPromptInput,
+  normalizePiEffort,
+  type PiImageContent,
+} from './engine/piAdapter.js'
+export {
+  PI_AUTH_MISSING_MESSAGE,
+  PI_GOOGLE_ULTRA_PROVIDER,
+  PI_MCP_SERVER,
+  PI_MCP_TOOL_TIMEOUT_SEC,
+  PI_MEMORY_MCP_TOOLS,
+  PI_PREAMBLE,
+  type PiPlatformInput,
+  type PiPlatformProjection,
+} from './engine/piPlatform.js'
+export { hasPiGoogleUltraAuth, piAuthJsonPath, piRoot, projectPiPlatform, resolvePiCliBin } from './session/piPlatform.js'
+
+/** Assemble the adapter at the session boundary, never through per-process mutable hooks. */
+export class PiAdapter extends PiEngineAdapter {
+  constructor(opts: EngineCreateOpts, deps: { skipAuthPrecheck?: boolean } = {}) {
+    super(opts, {
+      buildPromptContext, persistRunContextSnapshot, projectPiPlatform,
+      classifyError: detail => classifyRunError(detail).code,
+    }, deps)
+  }
+}
+registerEngine('pi', (opts) => new PiAdapter(opts))
+
 export type { AgentSession } from './sessionTypes.js'
 export { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 export { buildHistoricalContextPrompt } from './historicalContextPayload.js'
@@ -118,7 +153,7 @@ export {
   advanceTransientBreaker,
   formatTransientCircuitOpenError,
   resolveTransientBreakerThreshold,
-} from './transientRetryCircuit.js'
+} from './session/transientRetryCircuit.js'
 export type {
   ChatHistoryMessage, CronBridgeEvent, ExactOwnerRunState, ExternalTurnGuard, GetOrCreateOpts,
   PendingAgentGroupEntry, PendingExternalExchange, PreheatOutcome, PromptQueueExecutionFence,
@@ -242,12 +277,20 @@ export async function persistInterruptedPromptQueueTurn(args: {
   }
 }
 
+installProjectInspection()
+const bootCore = createBootTurnCore(submitImpl)
+
 registerGatewayPort('resolveDefaultWorkspaceCwd', resolveDefaultWorkspaceCwd)
 registerGatewayPort('resolveExecutionModel', resolveExecutionModel)
 registerGatewayPort('isTempSessionKey', isTempSessionKey)
 registerGatewayPort('resolveEnginePreheatDeadlineMs', resolveEnginePreheatDeadlineMs)
 
 export class SessionManager {
+  readonly persistServerAuthoredTurnOutcome = persistServerAuthoredTurnOutcome
+  /** Resolve on every request; do not retain a generation across switches. */
+  getTurnRuntime() { return turnRuntime() }
+  snapshotPeekProjection() { return snapshotPeekProjection(bootCore.peekProjection) }
+
   sessions = new Map<string, AgentSession>()
   private _exactOwnerRuns = new Map<string, ExactOwnerRunRecord>()
   private _sessionCreateGates = new Map<string, Promise<void>>()
@@ -309,7 +352,7 @@ export class SessionManager {
 
   constructor(public config: OpenClaudeConfig) {
     this._loadResumeMap()
-    startTurnRuntime()
+    startTurnRuntime(bootCore.peekProjection, turnRuntimeBase())
   }
 
   getResumeStore(): ResumeStore {
@@ -758,7 +801,7 @@ export class SessionManager {
     opts?: SubmitOpts,
     legacyOpts?: SubmitOpts,
   ): Promise<void> {
-    const invoke = (core?: TurnCore) => (core?.submit ?? submitImpl).call(
+    const invoke = (core?: TurnCore) => (core ?? bootCore).submit.call(
       this as unknown as SessionSubmitHost,
       session,
       userTextOrBlocks,
@@ -790,7 +833,7 @@ export class SessionManager {
     modelSwitchTransition?: AgentSession['_modelSwitchTransition'],
     grokExecutionDescriptor?: GrokExecutionDescriptor, onZeroSubmitCancelled?: () => void,
   ): Promise<void> {
-    return (turnRuntime()?.pinned()?.runOneTurnWithRetry ?? runOneTurnWithRetryImpl).call(
+    return (turnRuntime()?.pinned() ?? bootCore).runOneTurnWithRetry.call(
       this as unknown as TurnRunnerHost,
       session,
       userTextOrBlocks,
@@ -848,7 +891,7 @@ export class SessionManager {
     modelSwitchTransition?: AgentSession['_modelSwitchTransition'],
     grokExecutionDescriptor?: GrokExecutionDescriptor, attemptOutcome?: { terminalPersisted: boolean; terminalPromise?: Promise<void> },
   ): Promise<void> {
-    return (turnRuntime()?.pinned()?._runOneTurn ?? _runOneTurnImpl).call(
+    return (turnRuntime()?.pinned() ?? bootCore)._runOneTurn.call(
       this as unknown as TurnRunnerHost,
       session,
       userTextOrBlocks,

@@ -41,7 +41,7 @@ const {
   enforceGlobalPromptBudget,
   summarizePromptSlotBreakdown,
 } = await import('../promptSlots.js')
-const { renderCcbGoalPrompt } = await import('../goalPrompt.js')
+const { renderCcbGoalPrompt } = await import('../contracts/engineGoalPrompt.js')
 const { renderDelegateModelSection } = await import('../delegateModelCatalogPrompt.js')
 const { resolvePromptFreezeMode } = await import('../promptFreeze.js')
 const { cc5RemotePrompt, compileCc5ToolCatalog } = await import('../cc5ToolCatalog.js')
@@ -80,6 +80,11 @@ function writeSkill(dir: string, name: string, description: string, priority?: n
     `---\nname: ${name}\ndescription: ${description}\n${prioLine}---\n# ${name}\n`,
   )
 }
+
+const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
+GatewayRuntimeState.installFeaturePorts()
+const { installMemoryControlsPort } = await import('../memoryTurnObserver.js')
+installMemoryControlsPort()
 
 describe('OCV5-840 single-slot UTF-8 budgets & three-bucket skills', () => {
   it('SOUL clips oversized CJK persona to <= 8192 UTF-8 bytes with source path hint', () => {

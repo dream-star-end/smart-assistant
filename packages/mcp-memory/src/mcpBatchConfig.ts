@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { readBatchDiscovery } from './memoryRuntimeSettings.js'
 
 export type BatchMcpTransportType = 'stdio' | 'http' | 'sse'
 
@@ -51,54 +52,14 @@ export interface LoadedMcpBatchServers {
  */
 export const EXCLUDED_MCP_SERVER_IDS = new Set(['openclaude-memory', 'openclaude_memory'])
 
-/**
- * Minimal subprocess env allowlist passed from parent process to external stdio
- * MCP servers. Deliberately excludes all gateway/LLM/broker/DB credentials
- * (OPENCLAUDE_GATEWAY_TOKEN, ANTHROPIC_*, OPENAI_*, OPENCLAUDE_TOOL_BROKER_*,
- * DATABASE_URL, etc.).
- */
-export const MINIMAL_MCP_ENV_ALLOWLIST = [
-  'PATH',
-  'HOME',
-  'LANG',
-  'LC_ALL',
-  'LC_CTYPE',
-  'TMPDIR',
-  'NODE_ENV',
-  'TZ',
-] as const
-
-export function isReadOnlyTurnEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_READ_ONLY_TURN?.trim() === '1' || env.OPENCLAUDE_ADVISOR_READ_ONLY?.trim() === '1'
-}
+export {
+  MINIMAL_MCP_ENV_ALLOWLIST,
+  buildMinimalMcpEnv,
+  isReadOnlyTurnEnv,
+} from './memoryRuntimeSettings.js'
 
 export function isExcludedSelfServer(id: string): boolean {
   return EXCLUDED_MCP_SERVER_IDS.has(id.trim().toLowerCase())
-}
-
-/**
- * Build a minimal environment for spawning an external stdio MCP server:
- * only a strict baseline allowlist from `baseEnv` plus explicit `serverEnv`.
- */
-export function buildMinimalMcpEnv(
-  baseEnv: NodeJS.ProcessEnv = process.env,
-  serverEnv?: Record<string, string>,
-): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const key of MINIMAL_MCP_ENV_ALLOWLIST) {
-    const val = baseEnv[key]
-    if (typeof val === 'string') {
-      out[key] = val
-    }
-  }
-  if (serverEnv) {
-    for (const [key, val] of Object.entries(serverEnv)) {
-      if (typeof val === 'string') {
-        out[key] = val
-      }
-    }
-  }
-  return out
 }
 
 function toStringRecord(raw: unknown): Record<string, string> | undefined {
@@ -335,12 +296,8 @@ function mergeScopedEntries(
 export async function loadMcpBatchServers(
   options: LoadMcpBatchServersOptions = {},
 ): Promise<LoadedMcpBatchServers> {
-  const env = options.env ?? process.env
-  const agentId =
-    options.agentId?.trim() ||
-    env.OPENCLAUDE_AGENT_ID?.trim() ||
-    env.OC_AGENT_ID?.trim() ||
-    'main'
+  const discovery = readBatchDiscovery(options.env)
+  const agentId = options.agentId?.trim() || discovery.agentId
 
   // Priority 1: explicit --mcp-config
   if (options.mcpConfigPath?.trim()) {
@@ -355,8 +312,8 @@ export async function loadMcpBatchServers(
     key: 'env:OPENCLAUDE_MCP_CONFIG' | 'env:OPENCLAUDE_CURSOR_MCP_CONFIG'
     filePath: string | undefined
   }> = [
-    { key: 'env:OPENCLAUDE_MCP_CONFIG', filePath: env.OPENCLAUDE_MCP_CONFIG?.trim() },
-    { key: 'env:OPENCLAUDE_CURSOR_MCP_CONFIG', filePath: env.OPENCLAUDE_CURSOR_MCP_CONFIG?.trim() },
+    { key: 'env:OPENCLAUDE_MCP_CONFIG', filePath: discovery.mcpConfig },
+    { key: 'env:OPENCLAUDE_CURSOR_MCP_CONFIG', filePath: discovery.cursorConfig },
   ]
   for (const candidate of envCandidates) {
     if (!candidate.filePath) continue
@@ -378,7 +335,7 @@ export async function loadMcpBatchServers(
   }
 
   // Priority 3: OPENCLAUDE_HOME/openclaude.json + agents.yaml
-  const ocHome = env.OPENCLAUDE_HOME?.trim() || join(homedir(), '.openclaude')
+  const ocHome = discovery.home || join(homedir(), '.openclaude')
   const [globalDoc, agentsDoc] = await Promise.all([
     readJsonFileIfExists(join(ocHome, 'openclaude.json')),
     readAgentsYamlIfExists(join(ocHome, 'agents.yaml')),
@@ -400,7 +357,7 @@ export async function loadMcpBatchServers(
     options.provider?.trim() ||
     (typeof matchedAgent?.provider === 'string' ? matchedAgent.provider.trim() : '') ||
     (typeof globalObj?.provider === 'string' ? globalObj.provider.trim() : '') ||
-    env.OPENCLAUDE_PROVIDER?.trim() ||
+    discovery.provider ||
     undefined
 
   const merged = new Map<string, BatchMcpServerConfig>()

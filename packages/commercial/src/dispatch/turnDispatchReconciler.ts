@@ -18,7 +18,7 @@ import type { Pool } from 'pg'
 
 import { EVENTS } from '../admin/alertEvents.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
-import { recordRevokedActionScope } from '../auth/revocationEpochs.js'
+import { recordRevokedActionScope } from '../db/revocationEpochStore.js'
 import { isPermanentCodexWaiver } from '../billing/billingContracts.js'
 import {
   GATEWAY_EXITED_AT_CTX_KEY,

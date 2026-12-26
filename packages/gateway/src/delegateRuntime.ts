@@ -2,7 +2,8 @@
  * Gateway delegate runtime thin facade: delegate task/wait, core runner, capacity
  * slots and queue wait, reaper/reconcile, inflight surface.
  */
-import { nativeRuns } from './nativeRuns.js'
+export { assistantDelegation } from './delegateAssistantBridge.js'
+import { nativeRuns } from './engine/nativeRuns.js'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolveCanonicalModelFamily, type OutboundMessage } from '@openclaude/protocol'
@@ -14,7 +15,8 @@ import {
 } from './cgroupMemoryGuard.js'
 import { notifyAssistantDelegateTerminal } from './assistant/runtime.js'
 import { mintDelegateTrace, registerDelegateTraceWait, cancelDelegateTraceWait } from './delegateTrace.js'
-import { runtimeConfigClient } from './runtimeConfigClient.js'
+import { resolveMemberDelegationsPerTurn, runtimeConfigClient } from './runtimeConfigClient.js'
+import { listSessionBgCommands } from './sessionBgCommands.js'
 import { TaskboardCancelledError, taskboardRunControls } from './taskboard/runControl.js'
 import { readTaskboardDelegateBody, TaskboardBodyTimeoutError } from './taskboard/delegateBody.js'
 import { DELEGATE_CONTEXT_HEADER, verifyDelegateContextToken } from './delegateContext.js'
@@ -60,7 +62,7 @@ import { isEngineLocalTurnExempt } from './modelAuthority.js'
 import { resolveLocalExecutionIfEnforced, localExecutionOverride } from './localExecution.js'
 import {
   DELEGATE_DEFAULT_PREFERRED_MODELS, DELEGATE_GROK_FALLBACK_MODEL, DELEGATE_QUEUE_MAX_WAITERS,
-  MAX_HIDDEN_DELEGATIONS_PER_TURN, MEMBER_DELEGATIONS_PER_TURN_DEFAULT,
+  MAX_HIDDEN_DELEGATIONS_PER_TURN,
   PerTurnDelegationGuard, resolveDelegateParentClientSessionId, type RunDelegateInput,
 } from './delegatePolicy.js'
 import { parseDelegateQueueWaitMs } from './delegateCapacityRuntime.js'
@@ -133,16 +135,7 @@ function parseNonNegativeMs(name: string, fallback: number): number {
   return Number.isFinite(raw) && raw >= 0 ? raw : fallback
 }
 
-export function resolveMemberDelegationsPerTurn(): number {
-  const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN')
-  if (typeof hot === 'number' && Number.isFinite(hot) && hot >= 1) return Math.floor(hot)
-  if (typeof hot === 'string' && hot.trim() !== '') {
-    const parsedHot = Number(hot.trim())
-    if (Number.isFinite(parsedHot) && parsedHot >= 1) return Math.floor(parsedHot)
-  }
-  const raw = Number(process.env.OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN)
-  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : MEMBER_DELEGATIONS_PER_TURN_DEFAULT
-}
+export { resolveMemberDelegationsPerTurn }
 
 function resolveHiddenDelegationsPerTurn(): number {
   const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_HIDDEN_DELEGATIONS_PER_TURN')
@@ -185,7 +178,7 @@ const DELEGATE_RUNTIME_DEPS: DelegateRuntimeDeps = {
   resolveLocalExecutionIfEnforced: (...args) => resolveLocalExecutionIfEnforced(...args),
   localExecutionOverride: (...args) => localExecutionOverride(...args),
   toOutboundProgressBlock: (block: DelegateProgressBlock) => block as any as OutboundMessage['blocks'][number],
-  resolveMemberDelegationsPerTurn, resolveHiddenDelegationsPerTurn, parseNonNegativeMs,
+  listSessionBgCommands, resolveMemberDelegationsPerTurn, resolveHiddenDelegationsPerTurn, parseNonNegativeMs,
   isReviewRequireLocalEngines: () => !isEngineLocalTurnExempt(process.env),
   isPreferGrokDefaultExempt: () => isEngineLocalTurnExempt(process.env),
   resolveTimeoutConfigForInput: (idleTimeoutMs) => resolveDelegateTimeoutConfig(process.env, idleTimeoutMs),

@@ -6,7 +6,7 @@ import {
   type OutboundContentBlock,
   TOOL_FAILED_EMPTY_SENTINEL,
 } from '@openclaude/protocol'
-import { type ClassifiedErrorCode, classifyRunError } from '../errorClassify.js'
+import type { ClassifiedErrorCode } from '../errorClassify.js'
 import type { EngineExternalBillingEvent, TurnToolEntry } from './engineEvents.js'
 import {
   EMPTY_PI_SIGNALS,
@@ -595,7 +595,7 @@ export function finishPiTurnError(
       ? 'auth_error'
       : unavail === 'quota'
         ? 'rate_limited'
-        : classifyRunError(detail).code)
+        : host.classifyError(detail))
   const errorKind: 'auth' | 'model_authority' | 'other' =
     ctx.errorKindOverride ?? (unavail === 'auth' || ocpClassification?.errorClass === 'REAUTH' ? 'auth' : 'other')
 

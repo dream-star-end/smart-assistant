@@ -1,4 +1,4 @@
-import { snapshotPeekProjection } from '../session/turnGeneration.js'
+import type { PeekProjection } from './peekProjection.js'
 import { createLogger } from '../logger.js'
 import { createHash } from 'node:crypto'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
@@ -19,7 +19,7 @@ import {
   type AssistantVisibleSurfaceSnapshot,
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
-import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import type { OwnedSession } from '../routes/assistant.js'
 import type { V3WechatOutboundConfig } from '../v3WechatOutbound.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
@@ -342,7 +342,7 @@ export async function peekWithMasterBridge(
   userId: string,
   id: string,
   limit: number,
-  projection = snapshotPeekProjection(),
+  projection: PeekProjection,
 ): Promise<unknown[]> {
   const cfg = bridge.readConfig()
   if (cfg) {

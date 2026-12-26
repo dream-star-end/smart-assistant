@@ -10,7 +10,7 @@ import { scheduleAutomaticRecoveryForFinalizedTurn } from "../db/sessions/pgAuto
 import { createPgDispatchAdmissionStore } from "../db/sessions/pgDispatchAdmissionStore.js";
 import { validateAndPrepareRecoveryMessage } from "../db/sessions/pgDispatchRecoveryValidator.js";
 import type { AdmitUserTurnInput } from "../db/sessions/types.js";
-import type { AutomaticRecoveryJobInput } from "../dispatch/turnRecoveryStore.js";
+import { fenceCrashedDockerContainerForTurn, type AutomaticRecoveryJobInput } from "../dispatch/turnRecoveryStore.js";
 
 const SESSION_ID = "webocv51004rebuild";
 const CLIENT_MSG_ID = "m-ocv5-1004-source";
@@ -120,6 +120,7 @@ function makeFakeDeps() {
       async settleRecoveryJobForTape() {
         return [];
       },
+      fenceCrashedDockerContainerForTurn,
       async enqueueAutomaticRecoveryJob(_client: PoolClient, input: AutomaticRecoveryJobInput) {
         enqueued.push(input);
         return { jobId: "job-1004" };

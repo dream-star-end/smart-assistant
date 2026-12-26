@@ -9,7 +9,7 @@ import {
   type V3SupervisorDeps,
 } from "../agent-sandbox/index.js";
 import { getHealthPoller } from "../compute-pool/nodeHealth.js";
-import { configRegistry } from "../configRegistry/index.js";
+import { isIdleSweepEnabled } from "../configRegistry/workerRuntime.js";
 import { getPool } from "../db/index.js";
 import { startDesiredWatch, type DesiredWatch, type Slot } from "../deploy/deployState.js";
 import { createLeaderBundle, type LeaderBundle } from "../deploy/leaderBundle.js";
@@ -27,14 +27,7 @@ export type MutatorDomain = "shared" | "v5-owned" | "local";
 
 export type TrackSchedulerFn = <T>(name: string, domain: MutatorDomain, handle: T) => T;
 
-export function parseSchedulerIntervalMs(
-  rawValue: string | undefined,
-  minMs: number,
-  fallbackMs: number,
-): number {
-  const raw = Number(rawValue);
-  return Number.isFinite(raw) && raw >= minMs ? raw : fallbackMs;
-}
+export { parseSchedulerIntervalMs } from "../configRegistry/workerRuntime.js";
 
 export interface SchedulerRegistryEntry {
   name: string;
@@ -141,10 +134,7 @@ function registerContainerSweepAndGcMembers(
   trackScheduler: TrackSchedulerFn,
   v3Deps: V3SupervisorDeps,
 ): void {
-  const idleSweepEnabled =
-    env !== process.env
-      ? env.OC_IDLE_SWEEP_DISABLED !== "1"
-      : configRegistry.get<boolean>("idle_sweep_enabled");
+  const idleSweepEnabled = isIdleSweepEnabled(env);
   if (idleSweepEnabled || v3Deps.imageHandoff) {
     const name = idleSweepEnabled ? "idleSweep" : "imageHandoff";
     leaderBundle.add({

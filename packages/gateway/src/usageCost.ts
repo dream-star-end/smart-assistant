@@ -12,6 +12,7 @@
  * 优先按平台真实 model_pricing + 实际 token 回算，查无定价时再回退并标 costImprecise。
  */
 
+import { getCatalogEngineCapabilities } from './engine/engineAdapter.js'
 import { lookupPlatformPricing, type PlatformPricing } from './execEnv/catalogPricing.js'
 export { lookupPlatformPricing, _setPlatformPricingLookupForTests, type PlatformPricing } from './execEnv/catalogPricing.js'
 
@@ -101,6 +102,13 @@ export function isNonAnthropicModel(model: string | undefined): boolean {
   return resolveCanonicalModelFamily(trimmed) !== 'anthropic'
 }
 
+// Proxy CLI totals use Claude rates even for other model families.
+// Only delegate history carrying a positive legacy total may lack an engine.
+function requiresPlatformRepricing(engine: string | undefined, model: string | undefined, legacyTotal?: number): boolean {
+  const proxy = getCatalogEngineCapabilities(engine)?.billingMode === 'proxy'
+  return (proxy || (!engine && (legacyTotal ?? 0) > 0)) && isNonAnthropicModel(model)
+}
+
 /**
  * Antigravity 补价策略（对齐 commercial antigravitySettle.planAntigravitySettle）：
  * 仅在成功终态且有正输出时扣费，错误/不可用/状态未证实均 fail-closed 不补；
@@ -163,7 +171,7 @@ export async function applyPlatformCostIfMissing(args: {
   const model = args.model?.trim()
 
   // CCB 跑非 Anthropic 模型:CLI 费用按 Claude 单价虚算,优先按平台模型定价重算(不复合 agent 倍率)。
-  if (engine === 'ccb' && isNonAnthropicModel(model)) {
+  if (requiresPlatformRepricing(engine, model)) {
     if (args.waiveReason) return null
     if (usageTokenTotal(args.usage) <= 0) {
       if ((args.usage.cost ?? 0) > 0 || args.sessionCostUsd !== args.prevCostUsd) {
@@ -293,9 +301,7 @@ export async function resolveDelegateCostUsd(session: DelegateCostSource): Promi
     cacheCreationTokens: session.totalCacheCreationTokens,
   }
 
-  const isUntrustedCcbNonAnthropic =
-    (engine === 'ccb' || (!engine && session.totalCostUSD > 0)) && isNonAnthropicModel(model)
-  if (isUntrustedCcbNonAnthropic) {
+  if (requiresPlatformRepricing(engine, model, session.totalCostUSD)) {
     const hasTokens = usageTokenTotal(usage) > 0
     if (model && hasTokens) {
       const pricing = await lookupPlatformPricing(model)

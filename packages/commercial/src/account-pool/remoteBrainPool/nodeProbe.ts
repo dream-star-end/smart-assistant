@@ -4,7 +4,7 @@ import { query, type QueryRunner } from '../../db/queries.js'
 import { countEligibleEnabledRemoteOffers } from '../remoteBrainPoolAvailability.js'
 import {
   HOST_KEY_FP_RE,
-  isRemoteBrainEngine,
+  remoteProfilePolicy,
   SSH_HOST_RE,
   SSH_USER_RE,
   type RemoteAgentNodeView,
@@ -189,7 +189,11 @@ export async function probeRemoteAgentNodeLiveWithDeps(
           throw new Error('REMOTE_GATE_G_SELF_CHECK_FAILED')
         }
         const loggedInProfiles = (parsed.profiles ?? []).filter(
-          (p) => p.logged_in === true || (p.engine === 'codex' && p.probe_schema_version === 2),
+          (p) => {
+            const protocol = remoteProfilePolicy(p.engine)
+            return p.logged_in === true ||
+              (protocol?.probe === 'snapshot' && p.probe_schema_version === protocol.schemaVersion)
+          },
         )
         if (loggedInProfiles.length === 0) {
           throw new Error('REMOTE_PROBE_NO_LOGGED_IN_PROFILES')
@@ -285,7 +289,8 @@ export async function probeRemoteAgentNodeLiveWithDeps(
 /**
  * Apply probe payload to a remote node and upsert its discovered profiles.
  * Enforces:
- * - Every profile MUST have `runner_mode === 'interactive'` (never missing or print mode) and `logged_in !== false`.
+ * - Interactive profiles require a login and discovered models; app-server reports
+ *   must match the observed snapshot schema before they can even be persisted.
  * - `cc` profiles MUST carry a valid 64-hex `mod_digest` matching the local `oc-bridge` digest and a verified `tmux_version`.
  * - Global `(engine, account_fingerprint)` uniqueness across nodes.
  */
@@ -300,27 +305,28 @@ export async function applyRemoteNodeProbeResultWithDeps(
   }
   const expectedModSha256 = getRemoteCcGatewayPort().loadBoxBridgeMod().sha256
   for (const p of payload.profiles) {
-    if (!isRemoteBrainEngine(p.engine)) {
+    const protocol = remoteProfilePolicy(p.engine)
+    if (!protocol) {
       throw new Error(`REMOTE_ENGINE_UNSUPPORTED:${String(p.engine)}`)
     }
-    if (p.engine !== 'codex' && p.runner_mode !== 'interactive') {
+    if (protocol.probe !== 'snapshot' && p.runner_mode !== protocol.runner) {
       throw new Error('REMOTE_CC_PRINT_MODE_FORBIDDEN: profile runner_mode must be interactive')
     }
-    if (p.engine !== 'codex' && p.logged_in === false) {
+    if (protocol.probe !== 'snapshot' && p.logged_in === false) {
       throw new Error(`REMOTE_PROFILE_NOT_LOGGED_IN:${p.engine}/${p.profile_name}`)
     }
-    if (!Array.isArray(p.discovered_models) || (p.engine !== 'codex' && p.discovered_models.length === 0)) {
+    if (!Array.isArray(p.discovered_models) || (protocol.probe !== 'snapshot' && p.discovered_models.length === 0)) {
       throw new Error(`REMOTE_PROFILE_NO_DISCOVERED_MODELS:${p.engine}/${p.profile_name}`)
     }
     if (
-      p.engine === 'codex' &&
-      (p.runner_mode !== 'app-server' ||
-        p.probe_schema_version !== 2 ||
-        p.source !== 'codex-app-server:model/list')
+      protocol.probe === 'snapshot' &&
+      (p.runner_mode !== protocol.runner ||
+        p.probe_schema_version !== protocol.schemaVersion ||
+        p.source !== protocol.source)
     ) {
       throw new Error('CODEX_PROBE_SCHEMA_INVALID')
     }
-    if (p.engine === 'cc') {
+    if (protocol.probe === 'tmux') {
       if (typeof p.tmux_version !== 'string' || !p.tmux_version.trim()) {
         throw new Error('REMOTE_CC_TMUX_REQUIRED')
       }
@@ -426,7 +432,7 @@ export async function applyRemoteNodeProbeResultWithDeps(
     if (res.rows.length === 0) {
       continue
     }
-    if (p.engine === 'codex') {
+    if (remoteProfilePolicy(p.engine)?.probe === 'snapshot') {
       const facts = {
         probe_schema_version: p.probe_schema_version,
         source: p.source,
@@ -470,7 +476,7 @@ export async function applyRemoteNodeProbeResultWithDeps(
     upsertedByEngine.set(prof.engine, list)
   }
   for (const [engine, activeProfiles] of upsertedByEngine.entries()) {
-    if (engine === 'codex') continue // handled together below, including an entirely absent engine
+    if (remoteProfilePolicy(engine)?.probe === 'snapshot') continue // handled together below, including an entirely absent engine
     const primaryTarget = activeProfiles[0]
     if (!primaryTarget) continue
     const activeNames = activeProfiles.map((ap) => ap.profile_name)

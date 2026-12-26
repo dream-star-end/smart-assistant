@@ -5,8 +5,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import { shouldOmitPlatformMcp } from '../codexLaunchOverrides.js'
-import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
-import { GATEWAY_PENDING_PERMISSION_TTL_MS } from '../pendingPermissionSnapshot.js'
+import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
+import { GATEWAY_PENDING_PERMISSION_TTL_MS } from '../contracts/permissionPrompt.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import type { CodexNotificationHost } from './codexAppServerNotifications.js'
 import {

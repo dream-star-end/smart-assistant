@@ -10,9 +10,10 @@ import { initialize } from "../state";
 import { mainPanel, raw } from "../process";
 
 type Props = { auth: AuthSession; epoch: number; sessionKey: string; jobId: string };
+const COMPUTE_SOURCES = { python: "Python", octave: "Octave" } as const;
 type Receipt = {
   id: string; status: "queued" | "running" | "completed" | "failed" | "timed_out" | "cancelled";
-  title: string; engine: "python" | "octave"; resultCsv?: string; progress: number;
+  title: string; engine: keyof typeof COMPUTE_SOURCES; resultCsv?: string; progress: number;
 };
 type Result = { message: string } | { session: Session };
 const unavailable = "暂时看不到这次结果，直接在对话里让我检查即可。";
@@ -28,13 +29,15 @@ function result(job: Receipt, id: string): Result {
     case "completed": break;
     default: return { message: unavailable };
   }
-  if (!job.resultCsv || !["python","octave"].includes(job.engine)) return { message: unavailable };
+  if (!job.resultCsv || typeof job.engine !== "string" || !Object.hasOwn(COMPUTE_SOURCES, job.engine)) {
+    return { message: unavailable };
+  }
   const input = parseCsv(job.resultCsv);
   if (input.columns.length > 4) return { message: unavailable };
   const ordered = input.rows.every((r,i) => !i || r[0] > input.rows[i-1][0]);
   return { session: {
     mode: ordered ? "line" : "scatter", input, title: clean(job.title,48),
-    source: job.engine === "python" ? "Python" : "Octave", view: camera, labels: [], values: [],
+    source: COMPUTE_SOURCES[job.engine], view: camera, labels: [], values: [],
   } };
 }
 

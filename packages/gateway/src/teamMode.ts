@@ -25,7 +25,7 @@ import {
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 
-import { isCommercialBilledDelegateEngine } from './engine/engineDelegateCapabilities.js'
+import { isCommercialBilledDelegateEngine, isDeliberationCandidate } from './engine/engineDelegateCapabilities.js'
 import { renderExpertTeamFallbackPlaybookSection } from './engine/swarmPlaybookExpand.js'
 import type { LocalCatalogModel, LocalCatalogView } from './modelCatalogClient.js'
 import { getSwarmPlaybook } from './swarmCommand.js'
@@ -75,8 +75,7 @@ export interface DeliberationPanelMember {
 }
 
 function isPanelEligible(m: LocalCatalogModel): boolean {
-  if (!m.available) return false
-  if (m.engine === 'cursor') return false
+  if (!isDeliberationCandidate(m)) return false
   if (!isAllowedDelegateModel(m.modelId)) return false
   return true
 }

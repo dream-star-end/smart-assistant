@@ -19,7 +19,8 @@ import {
   type RemoteReceiptV4,
   type TurnLease,
 } from '@openclaude/protocol'
-import { buildHistoricalContextPayload } from '../../historicalContextPayload.js'
+import { buildModeTitle, withBuildModeWorkflow } from '../../inbound/appDevelopmentMode.js'
+import { attachHistoricalContextImages, buildHistoricalContextPayload } from '../../historicalContextPayload.js'
 import { buildImageAttachmentHint } from '../../imageAttachmentHint.js'
 import { buildHistoricalContextPrompt } from '../../sessionManager.js'
 import { prepareSubmitRunnerPayload } from '../../session/submitContextPrep.js'
@@ -735,6 +736,7 @@ test('OCV5-1017: prepareSubmitRunnerPayload + RemoteContainerLane carry over his
     }) as never
 
   const stubDeps = {
+    buildModeTitle, withBuildModeWorkflow, attachHistoricalContextImages,
     isRemoteV4ResumeId: () => false,
     parseRemoteV4ResumeId: () => null,
     buildHistoricalContextPrompt,

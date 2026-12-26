@@ -12,7 +12,7 @@ import { canHandoffRequest, isSelfContainedRequest, readHandoffError } from '../
 import { createCodexReplayBody } from '../middleware/codexReplayBody.js'
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from '../auth/containerIdentity.js'
 import { hasInflightDelegateGrokBilling, resolveGrokRouteContext } from '../account-pool/groups.js'
@@ -225,14 +225,15 @@ export function makeGrokRelayHandler(deps: {
   handoffRoute?: typeof moveGrokRoute
   renewSlot?: (accountId: bigint, slotId: string) => boolean
 }): GrokRelayHandler {
+  const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
   return async (req, res, ctx) => {
     const receivedAt = performance.now()
     setSecurityHeaders(res)
     const requestId = ensureRequestId(req)
     res.setHeader(REQUEST_ID_HEADER, requestId)
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof verifyRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await verifyRequest(req, ctx)
     } catch (err) {
       if (err instanceof ContainerIdentityError) { error(res, 401, 'UNAUTHORIZED', requestId); return }
       throw err
@@ -345,7 +346,7 @@ export function makeGrokRelayHandler(deps: {
               if (!next || next.accountId === context.accountId || next.modelId !== context.modelId ||
                   next.kind !== context.kind || signal.aborted) return null
               const options = await prepare(next)
-              const stillOwner = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+              const stillOwner = await verifyRequest(req, ctx)
               if (stillOwner.userId !== identity.userId || stillOwner.containerId !== identity.containerId) return null
               const last = await resolve(owner)
               if (!last || last.accountId !== next.accountId || last.slotId !== next.slotId ||

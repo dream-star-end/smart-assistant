@@ -5,6 +5,7 @@
  * session-repo uses the project workspace spec. session_repo overlay is
  * applied later in decideEngineCwd when the clone is ready.
  */
+import { desktopWorkspaceSettings } from './gatewayRuntimeSettings.js'
 import {
   isProjectContextEnabled,
   loadProjectContextAllowReadOnly,
@@ -77,7 +78,7 @@ export async function resolveChatRunWorkspace(opts: {
   getBoardProject?: (id: string) => BoardProjectWorkspaceView | null | Promise<BoardProjectWorkspaceView | null>
 }): Promise<ChatRunWorkspace> {
   const ws = await resolveCloudChatRunWorkspace(opts)
-  return applyDesktopProjectRoot(ws, opts.chatProjectId, opts.env ?? process.env)
+  return applyDesktopProjectRoot(ws, opts.chatProjectId, opts.env ?? desktopWorkspaceSettings())
 }
 
 /**
@@ -101,7 +102,7 @@ async function resolveCloudChatRunWorkspace(opts: {
   env?: NodeJS.ProcessEnv
   getBoardProject?: (id: string) => BoardProjectWorkspaceView | null | Promise<BoardProjectWorkspaceView | null>
 }): Promise<ChatRunWorkspace> {
-  if (!isProjectContextEnabled(opts.env ?? process.env)) return UNBOUND
+  if (!isProjectContextEnabled(opts.env)) return UNBOUND
   const resolved = await resolveTurnProjectContext({
     sessionId: opts.sessionId,
     boardProjectId: opts.boardProjectId,

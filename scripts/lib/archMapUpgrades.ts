@@ -12,7 +12,10 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { globToRegExp, specificity } from './archGlob.mjs'
 import { scc } from '../arch-measure/lib.mjs'
+
+export { globToRegExp, specificity }
 
 export const FILE_CYCLES_BASELINE_REL = 'arch/file-cycles-baseline.json'
 export const SUBDOMAIN_BASELINE_REL = 'arch/subdomain-violations-baseline.json'
@@ -58,27 +61,6 @@ export interface BaselineDelta {
 
 export function sha256Hex(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
-}
-
-/** Glob with `*` (no slash) and `**` (any depth), anchored. */
-export function globToRegExp(glob: string): RegExp {
-  let re = ''
-  for (let i = 0; i < glob.length; i++) {
-    const c = glob[i]!
-    if (c === '*' && glob[i + 1] === '*') {
-      re += glob[i + 2] === '/' ? '(?:.*/)?' : '.*'
-      i += glob[i + 2] === '/' ? 2 : 1
-    } else if (c === '*') re += '[^/]*'
-    else if ('\\^$+?.()|{}[]'.includes(c)) re += `\\${c}`
-    else re += c
-  }
-  return new RegExp(`^${re}$`)
-}
-
-export function specificity(glob: string): number {
-  const star = glob.indexOf('*')
-  const prefix = star < 0 ? glob.length + 10_000 : star
-  return prefix * 1000 + glob.replace(/\*/g, '').length
 }
 
 export function findCycle(g: Record<string, string[]>): string[] | null {

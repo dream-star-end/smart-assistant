@@ -13,7 +13,7 @@ import {
   resolveProjectedMcpServers,
   toCodexMcpServerKey,
 } from '../mcpProjectionHelper.js'
-import { projectPiPlatform } from '../piPlatform.js'
+import { projectPiPlatform } from '../../session/piPlatform.js'
 
 function sampleConfig(overrides: Partial<OpenClaudeConfig> = {}): Pick<
   OpenClaudeConfig,

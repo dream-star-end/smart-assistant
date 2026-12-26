@@ -26,7 +26,7 @@ import {
   SELFHEAL_WEBHOOK_PATH,
   isSelfhealWebhookPath,
 } from '../selfheal/webhookReceiver.js'
-import { ContainerUnreadyError } from '../ws/userChatBridge.js'
+import { ContainerUnreadyError } from '../types/containerErrors.js'
 import { setVerifiedAdminForRequest } from './admin/modelPoolBindings.js'
 import { getBearerToken, getSessionCookieToken } from './authHelpers.js'
 import { handleUnauthenticatedClarvyRoute } from './clarvyRouteGuard.js'

@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { useId } from 'react'
 
-import type { FlowAspect, FlowDraft, FlowMode } from '../../lib/studio/flow'
+import { FLOW_PROVIDER_IDS, type FlowAspect, type FlowDraft, type FlowMode } from '../../lib/studio/flow'
 import { formatCredits, formatModelPricing } from '../../lib/studio/format'
 import { videoRange } from '../../lib/studio/videoOptions'
 import { shotLabel } from '../../lib/studio/model'
@@ -146,7 +146,7 @@ export function flowProviderFor(
   providers: ProvidersView,
   kind: 'image' | 'video',
 ): ProviderInfo | null {
-  const targetId = kind === 'image' ? 'flow-image' : 'flow-video'
+  const targetId = FLOW_PROVIDER_IDS[kind]
   const kindView = providers.kinds.find((k) => k.kind === kind)
   return kindView?.providers.find((p) => p.id === targetId) ?? null
 }

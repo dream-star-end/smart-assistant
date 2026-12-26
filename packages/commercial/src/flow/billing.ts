@@ -11,10 +11,9 @@
 
 import type { Pool } from 'pg'
 
-import { readTotalSpendableBalance } from '../billing/preCheck.js'
-import { spendTwoBucket } from '../billing/spend.js'
+import type { spendTwoBucket as SpendBuckets } from '../billing/spend.js'
 import { rootLogger } from '../logging/logger.js'
-import { resolveOrgBillingContext } from '../org/orgBilling.js'
+import type { resolveOrgBillingContext as ResolveBillingContext } from '../org/orgBilling.js'
 import {
   FlowError,
   type FlowKind,
@@ -67,9 +66,13 @@ export interface FlowBilling {
 export function createFlowBilling(
   pool: Pool,
   pricing: FlowPricingConfig,
-  deps: { spendable?: (userId: string) => Promise<bigint> } = {},
+  deps: {
+    spendable: (userId: string) => Promise<bigint>
+    resolveOrgBillingContext: typeof ResolveBillingContext
+    spendTwoBucket: typeof SpendBuckets
+  },
 ): FlowBilling {
-  const spendable = deps.spendable ?? readTotalSpendableBalance
+  const { spendable, resolveOrgBillingContext, spendTwoBucket } = deps
   const log = rootLogger.child({ subsys: 'flowBilling' })
 
   return {

@@ -3,6 +3,8 @@
  * helpers for Remote MCP client (`remoteMcpClient.ts`).
  */
 
+import { fetchAllowedMcpHttp } from '../transport/mcpHttp.js'
+import { remoteMcpHttpHosts } from '../configRegistry/integrationSettings.js'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   type DnsResolver,
@@ -147,7 +149,7 @@ function resolveAllowHttpHosts(deps?: RemoteMcpClientDeps): Set<string> {
     const clean = h.trim().toLowerCase()
     if (clean) out.add(clean)
   }
-  const envRaw = (deps?.env ?? process.env).OPENCLAUDE_REMOTE_MCP_ALLOW_HTTP_HOSTS
+  const envRaw = remoteMcpHttpHosts(deps?.env)
   if (typeof envRaw === 'string' && envRaw.trim()) {
     for (const part of envRaw.split(',')) {
       const clean = part.trim().toLowerCase()
@@ -365,16 +367,8 @@ export async function performGuardedFetch(
   signal: AbortSignal,
 ): Promise<Response> {
   if (allowPlainHttp) {
-    const doFetch =
-      deps.fetchImpl ?? ((input: string, i: Record<string, unknown>) => fetch(input, i as RequestInit))
     try {
-      return await doFetch(url.toString(), {
-        method: init.method,
-        headers: init.headers,
-        body: init.body,
-        redirect: 'error',
-        signal,
-      })
+      return await fetchAllowedMcpHttp(url, init, deps.fetchImpl, signal)
     } catch (err) {
       throw mapFetchError(err)
     }

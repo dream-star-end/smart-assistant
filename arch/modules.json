@@ -57,7 +57,8 @@
     "egress"
    ],
    "allow": [
-    "kernel"
+    "kernel",
+    "platform-instance-directories"
    ],
    "note": "→ @openclaude/kernel log (P1). allow kernel: logger.ts is a thin wrapper over kernel log (OCV5-555); also covers observability/** runtime telemetry (OCV5-906)"
   },
@@ -71,6 +72,33 @@
     "egress"
    ]
   },
+  "gateway-settings": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/gatewayRuntimeSettings.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "authorities": [
+    "env"
+   ],
+   "note": "Process-specific configuration projection only. No raw ambient environment exported to downstream business modules."
+  },
+  "memory-settings": {
+   "layer": "L1",
+   "match": [
+    "packages/mcp-memory/src/memoryRuntimeSettings.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "authorities": [
+    "env"
+   ],
+   "note": "Process-specific configuration projection only. No raw ambient environment exported to downstream business modules."
+  },
   "gateway-core": {
    "layer": "L1",
    "match": [
@@ -80,7 +108,8 @@
     "packages/gateway/src/eventBus.ts",
     "packages/gateway/src/gatewayTypes.ts",
     "packages/gateway/src/sessionTypes.ts",
-    "packages/gateway/src/runLog.ts"
+    "packages/gateway/src/runLog.ts",
+    "packages/gateway/src/execEnv/errorClassify.ts"
    ],
    "scope": [
     "master",
@@ -95,7 +124,8 @@
      "match": [
       "packages/gateway/src/contracts/**",
       "packages/gateway/src/gatewayTypes.ts",
-      "packages/gateway/src/sessionTypes.ts"
+      "packages/gateway/src/sessionTypes.ts",
+      "packages/gateway/src/execEnv/errorClassify.ts"
      ],
      "note": "Pure gateway/session type contracts; must not depend on runtime logger/metrics/eventBus"
     },
@@ -162,6 +192,19 @@
    "allow": [
     "platform-config"
    ]
+  },
+  "platform-pg-migrate-cli": {
+   "layer": "L3",
+   "match": [
+    "packages/commercial/src/db/migrate.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "authorities": [
+    "env"
+   ],
+   "note": "Standalone PG migration CLI/runner pinned by v5-commercial-migration-prepare.py; only imported by L6 commercial-bootstrap."
   },
   "platform-config": {
    "layer": "L2",
@@ -283,19 +326,12 @@
   "adapters-gemini": {
    "layer": "L2",
    "match": [
-    "packages/commercial/src/gemini/**"
+    "packages/commercial/src/gemini/poolLookup.ts"
    ],
    "scope": [
     "master"
    ],
-   "authorities": [
-    "net"
-   ],
-   "allow": [
-    "platform-config",
-    "storage"
-   ],
-   "note": "Gemini platform key adapter"
+   "note": "Pure pool ownership and value validation. No credentials store, network or ambient fallback."
   },
   "adapters-openai": {
    "layer": "L2",
@@ -309,11 +345,10 @@
     "net"
    ],
    "allow": [
-    "adapters-gemini",
     "platform-config",
     "storage"
    ],
-   "note": "OpenAI platform key, omni-moderation and skill-embedding adapter"
+   "note": "OpenAI platform key and omni-moderation adapter."
   },
   "storage": {
    "layer": "L2",
@@ -1189,7 +1224,10 @@
    "authorities": [
     "crypto"
    ],
-   "note": "Shared AF_UNIX RPC protocol, error codec, and constant-time secret helper for master and standalone remote-relay daemon"
+   "note": "Shared AF_UNIX RPC protocol, error codec, and constant-time secret helper for master and standalone remote-relay daemon",
+   "allow": [
+    "platform-instance-directories"
+   ]
   },
   "remote-relay-client": {
    "layer": "L2",
@@ -1518,6 +1556,19 @@
    ],
    "note": "F2 frontend state machines: chat socket/reducer, swarm/workbench state, timeline & persistence stores"
   },
+  "web-request-transport": {
+   "layer": "F0",
+   "match": [
+    "packages/web-react/src/lib/api/browserTransport.ts"
+   ],
+   "scope": [
+    "browser"
+   ],
+   "authorities": [
+    "net"
+   ],
+   "note": "Only the browser request transport. No app, session, auth, retry or URL resolution policy."
+  },
   "web-lib": {
    "layer": "F1",
    "match": [
@@ -1658,6 +1709,301 @@
     "android"
    ],
    "note": "Android native host client & WebView bridges (OCV5-1562)"
+  },
+  "commercial-request-admission": {
+   "layer": "L4",
+   "match": [
+    "packages/commercial/src/middleware/requestAdmission.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "authorities": [
+    "handler-auth"
+   ],
+   "note": "Route admission policy. Keeps signed-in, admin claims and live DB role checks separate; carries the verified principal per request."
+  },
+  "commercial-request-digest": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/crypto/requestDigest.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "authorities": [
+    "crypto"
+   ],
+   "note": "Stateless UTF-8 request integrity for PG cold blobs and authenticated service requests. No key storage, signing policy or grants."
+  },
+  "gateway-transport-integrity": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/transportIntegrity.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "authorities": [
+    "crypto"
+   ],
+   "note": "Byte equality and webhook message digest only. Protocol-specific checks remain mandatory at callers."
+  },
+  "commercial-wire-adapters": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/transport/chatApi.ts",
+    "packages/commercial/src/transport/desktopRelay.ts",
+    "packages/commercial/src/transport/hostReadiness.ts",
+    "packages/commercial/src/transport/localEndpoints.ts",
+    "packages/commercial/src/transport/mcpHttp.ts",
+    "packages/commercial/src/transport/siteHttp.ts",
+    "packages/commercial/src/transport/sitePreview.ts",
+    "packages/commercial/src/transport/startupDecision.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "authorities": [
+    "net"
+   ],
+   "note": "Named server and transport implementations: relay sockets, readiness, site HTTP, MCP development HTTP and chat APIs. No generic authorization or billing access.",
+   "allow": [
+    "kernel"
+   ]
+  },
+  "commercial-handshake-metrics": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/transport/handshakeTiming.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Bounded handshake timing primitive. No control-plane HTTP handlers or credentials.",
+   "authorities": [
+    "net"
+   ],
+   "allow": [
+    "kernel"
+   ]
+  },
+  "gateway-wire-io": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/transport/credentialHttp.ts",
+    "packages/gateway/src/transport/localDelegate.ts",
+    "packages/gateway/src/transport/localRoute.ts",
+    "packages/gateway/src/transport/managedSocket.ts",
+    "packages/gateway/src/transport/masterRead.ts",
+    "packages/gateway/src/transport/platformSlots.ts",
+    "packages/gateway/src/transport/relayHttp.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Host-bound relay, admission sockets, pinned egress, loopback delegation, prompt and config reads. No business policy or durable state.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "memory-wire-io": {
+   "layer": "L1",
+   "match": [
+    "packages/mcp-memory/src/transport/daemonSocket.ts",
+    "packages/mcp-memory/src/transport/reminderHttp.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Unix daemon socket lifecycle and local reminder request encoding. The lightweight stdio client remains independent.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "embedding-http": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/embeddingHttp.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Dispatcher-aware embedding transport with a single redacted provider error format.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "caller-identity": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/callerIdentity.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Container-only caller evidence and process-local verification state; never projected across process boundaries.",
+   "authorities": [
+    "crypto"
+   ]
+  },
+  "gateway-relay-receipts": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/relayReceipt/codexRelayEvidence.ts",
+    "packages/gateway/src/relayReceipt/codexReplayReceipt.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Single-process relay acknowledgements shared between engine and transport; logger and deployment flag only.",
+   "allow": [
+    "gateway-core",
+    "gateway-settings"
+   ]
+  },
+  "platform-instance-directories": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/configRegistry/instanceDirectories.ts"
+   ],
+   "scope": [
+    "master",
+    "egress",
+    "remote-relay"
+   ],
+   "note": "Shared deployment paths for the relay contract and logging bootstrap. No shell or network access.",
+   "authorities": [
+    "env"
+   ]
+  },
+  "worker-browser-transport": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/plugins/workers/weiboBrowserApi.ts",
+    "packages/commercial/src/plugins/workers/workerBrokerProxy.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Isolated channel worker wire code: approved local broker exchange and browser-side API scripts only.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "thumbnail-address": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/sites/siteThumbnailAddress.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Node IP literal parsing and thumbnail hostname policy. No requests or storage access.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "storage-paths": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/paths.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Storage paths are fixed at first import; no database or session-store bootstrap."
+  },
+  "gateway-connector-settings": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/transport/connectorEndpoint.ts",
+    "packages/gateway/src/transport/runtimeSettingsReader.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Paired Master endpoint and the typed snapshot fallback, without polling or arbitrary transport.",
+   "authorities": [
+    "env"
+   ]
+  },
+  "gateway-remote-mcp-wire": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/transport/remoteMcpRpc.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Fixed master endpoints only. Never forwards a redirect, provider credentials or a raw error body.",
+   "authorities": [
+    "net"
+   ],
+   "allow": [
+    "gateway-connector-settings",
+    "kernel"
+   ]
+  },
+  "memory-session-context": {
+   "layer": "L1",
+   "match": [
+    "packages/mcp-memory/src/sessionContext.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Connection-local identity, launch snapshot, dedicated daemon and legacy projections. No ambient mutable reference.",
+   "authorities": [
+    "env"
+   ]
+  },
+  "memory-daemon-protocol": {
+   "layer": "L1",
+   "match": [
+    "packages/mcp-memory/src/daemonProtocol.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Node-only Unix hello/ack, socket ownership and address derivation.",
+   "authorities": [
+    "net"
+   ],
+   "allow": [
+    "memory-session-context"
+   ]
+  },
+  "platform-embedding": {
+   "layer": "L3",
+   "match": [
+    "packages/commercial/src/gemini/geminiPlatformKey.ts",
+    "packages/commercial/src/openai/platformSkillEmbedding.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Master-only selection and embedding provider construction. No raw pool access from research or marketplace.",
+   "allow": [
+    "accounts"
+   ]
+  },
+  "chat-apps-orchestration": {
+   "layer": "L3",
+   "match": [
+    "packages/commercial/src/chatApps/hub.ts",
+    "packages/commercial/src/chatApps/personal.ts",
+    "packages/commercial/src/chatApps/registration.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Master chat pairing, registration, private reply routing and bot lifecycle. Channel SDK owns the iLink wire protocol."
   }
  }
 }

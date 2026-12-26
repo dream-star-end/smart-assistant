@@ -2,9 +2,9 @@
  * Pure types and helper functions shared across Pi adapter modules (`gateway-engines`, L2).
  */
 import type { GoalStateSnapshot, TurnTokenUsageSnapshot } from '@openclaude/protocol'
-import type { PassiveStageTiming } from '../passiveStageTiming.js'
+import type { PassiveStageTiming } from '../contracts/engineStageTiming.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import type { TurnParams } from './engineAdapter.js'
 import type {
   EngineExternalBillingEvent,
@@ -106,6 +106,7 @@ export interface PiTurnContext {
 }
 
 export interface PiTurnSettlementHost {
+  classifyError(detail: string): ClassifiedErrorCode
   clearActiveIf(ctx: PiTurnContext): void
   emitExternalBilling(event: EngineExternalBillingEvent): void
   syncStreamWatchdog?(ctx: PiTurnContext): void
@@ -468,12 +469,7 @@ export function clearPiStreamStallTimer(ctx: PiTurnContext): void {
   }
 }
 
-export function envMs(name: string, fallback: number): number {
-  const raw = process.env[name]?.trim()
-  if (!raw) return fallback
-  const n = Number(raw)
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
-}
+
 
 const UNEXECUTED_TOOL_DISCARDED_NOTICE = '流式输出中断，未执行该工具调用'
 

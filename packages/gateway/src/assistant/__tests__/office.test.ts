@@ -51,6 +51,9 @@ function setup(t: TestContext) {
   return { db, inbox, jobs, runs, wakes, create, office, add, uid, counters }
 }
 
+const { installAssistantBoardPort } = await import('../../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 test('follow persists across restart, proves terminal state, coalesces alerts and respects suspension', async t => {
   const { office, add, uid, db, inbox, wakes, create, counters } = setup(t)
   add('AA-1', 'ready')

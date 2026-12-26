@@ -1,6 +1,7 @@
 import { isMarketplacePluginType, type MarketplacePluginType } from '@openclaude/protocol'
-import { loadVerifiedContractWithMeta } from '../../connectors/spec/review.js'
-import { ConnectorSpecError } from '../../connectors/spec/types.js'
+import { verifiedConnectorCatalog } from '../connectorReview.js'
+import { MarketplaceError } from '../marketplaceError.js'
+import { ConnectorSpecError } from '../../plugins/contracts/verification.js'
 import { type QueryRunner, query } from '../../db/queries.js'
 import { getActiveMembership } from '../../org/memberships.js'
 import { isMarketplaceArtifactAvailable as isPluginArtifactAvailable } from '../../plugins/catalogPolicy.js'
@@ -40,10 +41,10 @@ export async function loadVerifiedMarketplacePlugin(
   pluginType: MarketplacePluginType | null,
   runner: QueryRunner,
 ): Promise<
-  | Awaited<ReturnType<typeof loadVerifiedContractWithMeta>>
+  | Awaited<ReturnType<typeof verifiedConnectorCatalog.loadForInstall>>
   | Awaited<ReturnType<typeof loadVerifiedRuntimePluginContract>>
 > {
-  if (pluginType === 'declarative-http') return loadVerifiedContractWithMeta(versionId, runner)
+  if (pluginType === 'declarative-http') return verifiedConnectorCatalog.loadForInstall(versionId, runner)
   if (pluginType === 'sandboxed-local' || pluginType === 'managed-browser')
     return loadVerifiedRuntimePluginContract(versionId, runner)
   throw new ConnectorSpecError('WRONG_ARTIFACT_KIND', 'unknown Plugin subtype')
@@ -63,26 +64,7 @@ export function marketplacePluginType(
   return null
 }
 
-export class MarketplaceError extends Error {
-  constructor(
-    readonly code:
-      | 'SLUG_OWNED_BY_OTHER'
-      | 'LISTING_REVOKED'
-      | 'DUPLICATE_VERSION'
-      | 'VERSION_NOT_FOUND'
-      | 'NOT_PENDING'
-      | 'REVIEWER_IS_AUTHOR'
-      | 'NOT_INSTALLABLE'
-      | 'KIND_MISMATCH'
-      | 'ARTIFACT_MISMATCH'
-      | 'INVALID_CAPABILITY'
-      | 'INSTALL_CONFLICT',
-    message: string,
-  ) {
-    super(message)
-    this.name = 'MarketplaceError'
-  }
-}
+export { MarketplaceError } from '../marketplaceError.js'
 
 /** Structured transient concurrency-drift conflict; retryable by installMarketplaceBundle. */
 export class RetryableInstallConflictError extends MarketplaceError {

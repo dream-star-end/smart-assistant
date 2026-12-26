@@ -38,25 +38,8 @@ export interface Channel {
 }
 export type Adapter = (c: Channel) => Promise<void>
 export const hash = (v: string) => createHash('sha256').update(v).digest('hex')
-export class InvalidBot extends Error {}
-export async function post(url: string, data: unknown, token?: string, form = false) {
-  const res = await fetch(url, {
-    method: 'POST',
-    redirect: 'error',
-    signal: AbortSignal.timeout(12000),
-    headers: {
-      'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json',
-      Accept: 'application/json',
-      ...(token ? { Authorization: 'Bearer ' + token } : {}),
-    },
-    body: form
-      ? new URLSearchParams(data as Record<string, string>).toString()
-      : JSON.stringify(data),
-  })
-  if (res.status === 401 || res.status === 403) throw new InvalidBot()
-  if (!res.ok && !(form && res.status === 400)) throw new Error('platform request failed')
-  return (await res.json()) as Record<string, any>
-}
+import { InvalidBot } from '../transport/chatApi.js'
+export { InvalidBot, post } from '../transport/chatApi.js'
 export async function supervise(run: Adapter, channel: Channel) {
   let failures = 0
   while (!channel.signal.aborted) {

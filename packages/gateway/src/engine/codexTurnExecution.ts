@@ -11,7 +11,8 @@ import {
   type ServiceTier,
   turnErrorSemantics,
 } from '@openclaude/protocol'
-import { isCodexUsageLimitError, type ClassifiedErrorCode } from '../errorClassify.js'
+import type { ClassifiedErrorCode } from '../errorClassify.js'
+import { isCodexUsageLimitError } from '../contracts/engineCodexError.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
 import {
   buildCodexThreadPolicyParams,

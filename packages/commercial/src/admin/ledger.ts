@@ -1,7 +1,7 @@
 /** 只读查询。默认先在 credit_ledger 按数值 id 分页，再按业务主键补证据。
  * 不能用 usage.ledger_id 对账：同一次请求可从多个账户分摊，那里只存主流水。 */
 import { query } from '../db/queries.js'
-import { LEDGER_BUCKETS, LEDGER_REASONS, type LedgerReason } from '../billing/ledger.js'
+import { LEDGER_BUCKETS, LEDGER_REASONS, type LedgerReason } from '../types/ledgerReasons.js'
 import { csvEscapeCell } from './csvHelper.js'
 import {
   CHAT_SOURCE_SQL,

@@ -17,6 +17,7 @@ import {
   paths,
 } from '@openclaude/storage'
 import Database from 'better-sqlite3'
+import { readWorldFactIdentity } from './memoryRuntimeSettings.js'
 import { type MemoryToolResult, memorySearchPolicyError, toolError, toolOk } from './memoryTools.js'
 
 // limit-registered: storage.sqlite.busy_timeout_ms
@@ -35,11 +36,11 @@ interface ResolvedScope {
 
 function resolveScope(
   args: { agentId?: string; projectId?: string; namespace?: string },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): ResolvedScope {
-  const agentId =
-    (args.agentId || env.OPENCLAUDE_AGENT_ID || env.OC_AGENT_ID || 'main').trim() || 'main'
-  const projectId = (args.projectId || env.OPENCLAUDE_PROJECT_ID || '').trim()
+  const identity = readWorldFactIdentity(env)
+  const agentId = (args.agentId || identity.agentId || 'main').trim() || 'main'
+  const projectId = (args.projectId || identity.projectId || '').trim()
   const explicitNs = args.namespace?.trim()
   return {
     worldNamespace: explicitNs || (projectId ? 'project' : 'agent'),

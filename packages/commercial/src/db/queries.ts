@@ -11,6 +11,9 @@ import { getPool } from "./index.js";
  * 如果未来需要动态表/列,必须走白名单映射,不能直接拼接。
  */
 
+/** Pool 或事务内 client 都可作查询面(admit 走 client 与 append 同 tx,或经 Pool 自动包显式事务;reconciler 走 pool)。 */
+export type Queryable = Pick<Pool | PoolClient, 'query'>
+
 export type Params = ReadonlyArray<unknown>;
 
 export interface QueryRunner {

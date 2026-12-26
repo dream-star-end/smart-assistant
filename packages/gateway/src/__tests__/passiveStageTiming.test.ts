@@ -1,8 +1,8 @@
 import { markFirstDisplayable, startTurnTiming } from '../engine/turnTiming.js'
-import { dispatchTimingFields } from '../passiveStageTiming.js'
+import { dispatchTimingFields } from '../contracts/engineStageTiming.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { PassiveStageTiming } from '../passiveStageTiming.js'
+import { PassiveStageTiming } from '../contracts/engineStageTiming.js'
 
 test('late events retain captured process identity and emit each stage once', () => {
   const identity = { engine: 'ccb', traceId: 'old', generation: 1 }

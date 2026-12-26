@@ -53,6 +53,7 @@ import {
   normalizeAiFindings,
   parseCentsBigInt,
   parseYuanInputToCents,
+  sitePayChannel,
 } from "../../../lib/sitePayApi";
 import type { SemanticTone } from "../../../lib/ui/statusTone";
 import { cn, formatCentsYuan } from "../../../lib/utils";
@@ -1117,7 +1118,7 @@ export function RefundVerifyCard({
     tone: "neutral" as BadgeTone,
   };
   const isPending = refund.status === "refund_pending";
-  const isManualProvider = refund.provider === "hupijiao";
+  const isManualProvider = sitePayChannel(refund.provider)?.manualRefund;
 
   return (
     <Card padding="lg" className="space-y-3" data-testid="admin-refund-card">

@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto'
+import { timingSafeBufEqual } from '../../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { CutoverInFlightTracker } from '../../logging/cutoverInFlight.js'
 
@@ -241,7 +241,7 @@ function safeTokenMatch(provided: string, expected: string): boolean {
   const a = Buffer.from(provided, 'utf8')
   const b = Buffer.from(expected, 'utf8')
   if (a.length !== b.length || a.length === 0) return false
-  return timingSafeEqual(a, b)
+  return timingSafeBufEqual(a, b)
 }
 
 function extractRequestToken(req: IncomingMessage): string {

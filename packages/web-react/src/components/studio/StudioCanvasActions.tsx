@@ -18,7 +18,7 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import type { Tool } from '../../lib/studio/creative'
-import type { FlowDraft } from '../../lib/studio/flow'
+import { type FlowDraft, flowProviderKind } from '../../lib/studio/flow'
 import type { ShotCardModel } from '../../lib/studio/model'
 import { cardWidth, type Camera, type Point, type Size } from './StudioCanvasLayout'
 import type { CanvasMedia } from './StudioCanvasMedia'
@@ -229,7 +229,7 @@ export function StudioCanvasActions(props: Props) {
   const width = Math.max(1, Math.min(size.width - 16, single ? 438 : 350))
   const top = y > 110 ? y - 54 : Math.min(size.height - 118, Math.max(58, y + 220 * camera.k + 8))
   const center = Math.max(8 + width / 2, Math.min(size.width - width / 2 - 8, x))
-  const video = shot?.shown?.provider === 'flow-video' || item?.take?.provider === 'flow-video'
+  const video = flowProviderKind(shot?.shown?.provider) === 'video' || flowProviderKind(item?.take?.provider) === 'video'
   return (
     <div
       className="sc-context oc-surface-popover"

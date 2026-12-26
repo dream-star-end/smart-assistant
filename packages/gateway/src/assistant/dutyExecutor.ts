@@ -1,5 +1,5 @@
-import { finalizeIsolatedCronRun } from '../cronJobRunner.js'
-import { createRunContextDescriptor } from '../runContextPersist.js'
+import type { finalizeIsolatedCronRun } from '../cronJobRunner.js'
+import { createRunContextDescriptor } from '@openclaude/storage'
 import type { CronRunOutcome } from '../cronTypes.js'
 import type { GatewayHostPort } from '../contracts/gatewayHostPort.js'
 import { limitedDuty, ROUTINE_MODEL, type OfficeBinding } from './officeControl.js'
@@ -18,7 +18,7 @@ type Args = Omit<Parameters<typeof finalizeIsolatedCronRun>[0], 'output' | 'fina
 // There is one schedule, occurrence journal, output archive and delivery path.
 // Use the gateway's routed turn primitive (catalog, capacity, signed route,
 // settlement, cleanup), not a raw AGY session and never a second cron task.
-export async function runDuty(args: Args): Promise<CronRunOutcome> {
+export async function runDuty(args: Args, finalize: typeof finalizeIsolatedCronRun): Promise<CronRunOutcome> {
   const { job, office, prompt, durability, deliveryContext, project, capture } = args
   const fail = (code: string, message: string): CronRunOutcome => {
     if (capture) capture.error = message
@@ -58,7 +58,7 @@ export async function runDuty(args: Args): Promise<CronRunOutcome> {
     if (result.kind !== 'completed' || !result.ok || result.timedOut || result.cancelled || !args.active(sessionKey)) {
       return fail('OFFICE_TURN_FAILED','执行未正常结束，不自动重派。')
     }
-    return await finalizeIsolatedCronRun({ ...args, output: result.output, finalSegment: result.output, submitError: null })
+    return await finalize({ ...args, output: result.output, finalSegment: result.output, submitError: null })
   } catch {
     return fail('OFFICE_UNCONFIRMED', '执行结果未确认，不自动重派。')
   } finally {

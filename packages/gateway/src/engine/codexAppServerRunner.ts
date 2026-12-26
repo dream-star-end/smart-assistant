@@ -12,7 +12,7 @@ import { CodexNativeContext } from './codexNativeContext.js'
 import { getCodexNativeGeneration } from './codexNativeGeneration.js'
 import { withFreshPromptPrivacy } from '../promptPrivacyRuntime.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
-import { identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage'
+import { MEMORY_FILE_RE, identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 // Test-only override of the spawn used to launch `codex app-server`. See
 // codexRunner.ts `__setCodexSpawnForTests` for rationale; same pattern here.
@@ -716,7 +716,7 @@ export class CodexAppServerRunner extends EventEmitter {
 
   bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>, delivery?: import('./memoryPromptPolicy.js').HintDelivery) {
     if (!isPersonalAstra(this.model) || !this.hasLocalTools()) return
-    this.recall ??= new AstraTurnRecall()
+    this.recall ??= new AstraTurnRecall(MEMORY_FILE_RE)
     return this.recall.bind(query, allowed, readIndex, delivery)
   }
 

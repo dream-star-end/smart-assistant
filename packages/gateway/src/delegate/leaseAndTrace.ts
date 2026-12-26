@@ -4,7 +4,7 @@
  */
 import { isDelegateTerminalState } from '@openclaude/protocol'
 import { isEngineWaitProtected } from '../engine/engineIdleTimeouts.js'
-import { readTurnWait } from '../session/turnWait.js'
+import { readTurnWait } from '../engine/turnWait.js'
 import { DELEGATE_LEASE_HEARTBEAT_ABSOLUTE_MAX_BEATS } from './jobsTypes.js'
 import type { DelegateAntigravityRouteLease } from '../delegateAntigravityRoute.js'
 import type { ReleaseDelegateSlotOpts } from '../delegateCapacityRuntime.js'

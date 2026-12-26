@@ -1,5 +1,6 @@
-import { delegateMcpBudgetEnvironment } from './delegateMcpBudget.js'
-import { systemHelpEnvironment } from './systemHelpEnvironment.js'
+import { baselineSkillsEnv, codexMcpSettings, isEngineLocalTurnExempt, platformHome } from './gatewayRuntimeSettings.js'
+import { configuredDelegateMcpBudgetEnvironment } from './contracts/engineMcpBudget.js'
+import { systemHelpEnvironment } from './contracts/engineSystemHelp.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import {
   paths,
@@ -57,7 +58,7 @@ import type { RecallCatalog } from './engine/astraTurnRecall.js'
 import { isPersonalAstra } from './engine/codexShared.js'
 import { resolveProjectedMcpServers, toCodexMcpServerKey } from './engine/mcpProjectionHelper.js'
 import { getPlatformPrompt } from './platformPrompts.js'
-import { resolveMcpMemoryEntry, resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
+import { resolveMcpMemoryLaunch } from './engine/memoryMcpLaunch.js'
 import {
   OPENCLAUDE_REMOTE_MCP_CODEX_ID,
   OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
@@ -151,7 +152,7 @@ demand: \`/run/oc/platform/current/bin/oc-system skill ui\`, \`skill openui\` (o
 
 // ── mcp-memory entry resolution ──
 //
-// resolveMcpMemoryEntry 的 runner-neutral 单一权威在 mcpMemoryEntry.ts,
+// resolveMcpMemoryEntry 的 runner-neutral 单一权威在 engine/memoryMcpLaunch.ts,
 // 避免 Cursor/Codex adapter 反向 import subprocessRunner 形成运行时循环。
 // ── TOML literal encoding for `-c key=value` arguments ──
 
@@ -217,7 +218,7 @@ function normalizePositiveInt(
   return Math.min(max, Math.max(min, n))
 }
 
-function codexMcpToolTimeoutSec(env: NodeJS.ProcessEnv = process.env): number {
+function codexMcpToolTimeoutSec(env: NodeJS.ProcessEnv = codexMcpSettings()): number {
   return normalizePositiveInt(
     env.OPENCLAUDE_CODEX_MCP_TOOL_TIMEOUT_SEC,
     DEFAULT_CODEX_MCP_TOOL_TIMEOUT_SEC,
@@ -375,10 +376,11 @@ export async function buildCodexLaunchOverrides(
   const assistantOrchestrator =
     ctx.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(ctx.sessionKey)
   const omitPlatformMcp = shouldOmitPlatformMcp(ctx.agentId, ctx.sessionKey)
+  const launchEnv = process.env
   const mcpLaunch = omitPlatformMcp
     ? null
-    : resolveMcpMemoryLaunch(ctx.claudeCodePath, { fallback: 'npx-tsx' })
-  const projectSearchOn = isProjectSearchEnabled(process.env)
+    : resolveMcpMemoryLaunch(ctx.claudeCodePath, { fallback: 'npx-tsx', env: launchEnv })
+  const projectSearchOn = isProjectSearchEnabled(launchEnv)
   const availableMcpTools = mcpLaunch
     ? assistantOrchestrator
       ? [...ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS]
@@ -556,13 +558,13 @@ export async function buildCodexLaunchOverrides(
       depth: ctx.delegationDepth ?? 0,
     })}\n`
     const mcpEnv: Record<string, string> = {
-      ...delegateMcpBudgetEnvironment(codexMcpToolTimeoutSec() * 1000),
+      ...configuredDelegateMcpBudgetEnvironment(codexMcpToolTimeoutSec() * 1000),
       OPENCLAUDE_AGENT_ID: ctx.agentId,
       OC_AGENT_ID: ctx.agentId,
       ...identityCompatEnvironment(ctx.identityCompat),
       ...(ctx.projectId ? { OPENCLAUDE_PROJECT_ID: ctx.projectId } : {}),
       ...(isProjectSearchEnabled(process.env) ? { OC_PROJECT_CONTEXT: '1', OC_P5_PROJECT_SEARCH: '1' } : {}),
-      OPENCLAUDE_HOME: ctx.openclaudeHome ?? process.env.OPENCLAUDE_HOME ?? '',
+      OPENCLAUDE_HOME: ctx.openclaudeHome ?? platformHome() ?? '',
       ...(ctx.sessionKey ? { OPENCLAUDE_SESSION_KEY: ctx.sessionKey } : {}),
       ...systemHelpEnvironment(ctx.systemHelpContextFile, ctx.gatewayPort),
       OPENCLAUDE_GATEWAY_PORT: String(ctx.gatewayPort),
@@ -570,12 +572,10 @@ export async function buildCodexLaunchOverrides(
       OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(ctx.delegationDepth ?? 0),
       OPENCLAUDE_ENGINE: 'codex',
-      ...(process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' ? { OPENCLAUDE_DOGFOOD_SKILL_SECTIONS: '1' } : {}),
+      ...(isEngineLocalTurnExempt() ? { OPENCLAUDE_DOGFOOD_SKILL_SECTIONS: '1' } : {}),
       OPENCLAUDE_ADVISOR_READ_ONLY: ctx.readOnly ? '1' : '0',
       ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),
-      ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
-        ? { OPENCLAUDE_BASELINE_SKILLS_DIR: process.env.OPENCLAUDE_BASELINE_SKILLS_DIR }
-        : {}),
+      ...baselineSkillsEnv(),
     }
     argvOverrides.push(
       '-c',
@@ -605,7 +605,7 @@ export async function buildCodexLaunchOverrides(
   // Remote MCP bridge (credential-isolated proxy to Master /v3/mcp/*) + configured MCPs.
   // Never places OPENCLAUDE_V3_CONTAINER_TOKEN literal in argv; reads container-auth.json via OPENCLAUDE_HOME.
   if (!omitPlatformMcp && !ctx.readOnly && !assistantOrchestrator) {
-    const resolvedHome = ctx.openclaudeHome ?? process.env.OPENCLAUDE_HOME
+    const resolvedHome = ctx.openclaudeHome ?? platformHome()
     const probeEnv: NodeJS.ProcessEnv = resolvedHome
       ? { ...process.env, OPENCLAUDE_HOME: resolvedHome }
       : process.env

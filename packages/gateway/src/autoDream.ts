@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { sha256Hex } from '@openclaude/kernel'
 import { prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
-import { matchMemorySource, rememberMemoryOrigin, reconcileMemoryRetirements } from './memoryProvenance.js'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -41,7 +40,8 @@ export { renderAutoDreamExcerpt }
 import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.js'
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
-import { runOcp07IdleConsolidationCycle } from './ocp07MemoryBridge.js'
+import { consolidation, memoryControls } from './contracts/featurePorts.js'
+import { withEnhancedConsolidation } from './autoDreamEnhanced.js'
 
 const USER_CHANNELS = new Set(['webchat', 'wechat', 'telegram'])
 const SCAN_THROTTLE_MS = 10 * 60_000
@@ -352,7 +352,7 @@ export class AutoDreamService {
   private readonly hasCustomRunJanitor: boolean
   private readonly runRuntimeGc: (nowMs: number) => Promise<void | { errors?: readonly string[] }>
   private readonly runSemanticConsolidator: typeof runSemanticConsolidation
-  private readonly runSemanticModel: (input: AutoDreamModelRun) => Promise<string>
+  private readonly runSemanticModel: AutoDreamDeps['runModel']
   private readonly nextJanitorAtByAgent = new Map<string, number>()
   private readonly janitorInFlightByAgent = new Set<string>()
   private nextRuntimeGcAt: number | undefined
@@ -360,7 +360,7 @@ export class AutoDreamService {
 
   constructor(deps: AutoDreamDeps) {
     this.policyClient = deps.policyClient ?? new AutoDreamPolicyClient()
-    this.runModel = deps.runModel
+    this.runModel = withEnhancedConsolidation(deps.runModel)
     this.notifyResult = deps.notifyResult ?? (async () => {})
     this.now = deps.now ?? Date.now
     this.log = deps.log ?? (() => {})
@@ -369,7 +369,7 @@ export class AutoDreamService {
     this.runJanitor = deps.runJanitor ?? runContextJanitor
     this.runRuntimeGc = deps.runRuntimeGc ?? (async () => {})
     this.runSemanticConsolidator = deps.runSemanticConsolidator ?? runSemanticConsolidation
-    this.runSemanticModel = deps.runSemanticModel ?? deps.runModel
+    this.runSemanticModel = deps.runSemanticModel ?? this.runModel
   }
 
   async maybeSchedule(trigger: AutoDreamTrigger): Promise<void> {
@@ -419,11 +419,12 @@ export class AutoDreamService {
    * Completely decoupled from paid Auto-Dream policy and strictly fail-open.
    */
   async maybeRunL1Hygiene(agentId: string): Promise<void> {
-    await reconcileMemoryRetirements(agentId).catch(() => this.log('memory_retirement_deferred', { agentId }))
+    await memoryControls().reconcileMemoryRetirements(agentId).catch(() => this.log('memory_retirement_deferred', { agentId }))
     await this.maybeRunJanitor(agentId)
     await this.maybeRunRuntimeGc(agentId)
+    const owner = consolidation()
     try {
-      runOcp07IdleConsolidationCycle({ agentId, now: this.now })
+      owner.runOcp07IdleConsolidationCycle({ agentId, now: this.now })
     } catch (err) {
       this.log('auto_dream_ocp07_consolidation_failed', { agentId, error: safeError(err) })
     }
@@ -691,14 +692,14 @@ export class AutoDreamService {
             throw new Error(`AUTO_DREAM_MEMORY_ADD_ONLY_FAILED:${result.reason}:${result.error}`)
           appliedCreates = planned.filter((row) => result.created.includes(row.file))
           for (const row of appliedCreates) {
-            const source = matchMemorySource(row.evidence, userSlices, selected)
-            await rememberMemoryOrigin(userId, agentId, row.file, row.content, source)
+            const source = memoryControls().matchMemorySource(row.evidence, userSlices, selected)
+            await memoryControls().rememberMemoryOrigin(userId, agentId, row.file, row.content, source)
               .catch(() => this.log('auto_dream_origin_unavailable', { agentId }))
           }
         }
         await Promise.all(appliedCreates.map((row) => recordMemoryUsageEvent({
           agentId: trigger.agentId,
-          sessionKey: matchMemorySource(row.evidence, userSlices, selected)?.id,
+          sessionKey: memoryControls().matchMemorySource(row.evidence, userSlices, selected)?.id,
           operation: 'auto_add',
           memoryType: 'core',
           outcome: 'success',

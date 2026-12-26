@@ -4,34 +4,11 @@
 // fire-and-forget 落一行;运维拿用户报的请求ID一条 SQL 定位 user/session/时间:
 //   select * from turn_traces where trace_id = '<id>';
 // 失败绝不影响 turn 主链路:观测面挂了不能拖垮对话面,只 warn 一条。
-import { basename as pathPosixBasename } from "node:path/posix";
+import { resolveRuntimeRelease } from "../configRegistry/runtimeLabels.js";
 import type { Pool } from "pg";
 import { controlPlaneIdentity } from "../admin/observabilityIdentity.js";
 
-const MAX_RUNTIME_RELEASE_CHARS = 160;
-
-/**
- * Normalize a container runtime release label or `OC_RUNTIME_RELEASE` path to
- * the bounded string stored in `turn_traces.runtime_release` (<= 160 chars per
- * migration 0235 CHECK constraint).
- */
-export function normalizeRuntimeRelease(raw: string | null | undefined): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return null;
-  const label = trimmed.startsWith("/")
-    ? pathPosixBasename(trimmed.replace(/\/+$/, ""))
-    : trimmed;
-  if (label.length === 0 || label === "/") return null;
-  return label.slice(0, MAX_RUNTIME_RELEASE_CHARS);
-}
-
-export function resolveRuntimeRelease(
-  explicit?: string | null,
-  envRelease: string | undefined = process.env.OC_RUNTIME_RELEASE,
-): string | null {
-  return normalizeRuntimeRelease(explicit) ?? normalizeRuntimeRelease(envRelease);
-}
+export { normalizeRuntimeRelease, resolveRuntimeRelease } from "../configRegistry/runtimeLabels.js";
 
 export interface TurnTraceRow {
   traceId: string;

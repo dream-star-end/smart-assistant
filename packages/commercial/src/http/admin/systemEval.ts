@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { controlPlaneIdentity } from '../../admin/observabilityIdentity.js'
-import { requireAdmin } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import { getPool } from '../../db/index.js'
 import {
   buildBaselineManifest,
@@ -29,7 +29,7 @@ export async function handleAdminSystemEvalOverview(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const opts = options(req)
   sendJson(res, 200, await buildSystemEvalOverview(getPool(), opts))
 }
@@ -39,7 +39,7 @@ export async function handleAdminSystemEvalBaseline(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const opts = options(req)
   sendJson(res, 200, await buildBaselineManifest(getPool(), opts))
 }

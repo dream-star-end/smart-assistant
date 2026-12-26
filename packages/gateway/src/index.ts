@@ -23,7 +23,22 @@ export type { RunLogEntry } from './runLog.js'
 export * from './logger.js'
 export * from './metrics.js'
 export * from './outboundRing.js'
-export * from './promptQueueClient.js'
+// SDK routes are wire constants. Client construction and its value API live
+// together in server.ts, the coordinator owner already exported above.
+export {
+  PROMPT_QUEUE_MUTATION_PATH,
+  PROMPT_QUEUE_SNAPSHOT_PATH,
+  PROMPT_QUEUE_DETAIL_PATH,
+  PROMPT_QUEUE_CLAIM_PATH,
+} from '@openclaude/protocol'
+export type {
+  PromptQueueWireOwner,
+  PromptQueueDetail,
+  PromptQueueClaimRequest,
+  PromptQueueClaimResult,
+  PromptQueueClientApi,
+  PromptQueueClientConfig,
+} from './promptQueueClient.js'
 export * from './promptQueueCoordinator.js'
 export * from './ocReleaseBridgeClient.js'
 export * from './engine/codexAdapter.js'
@@ -36,8 +51,8 @@ export {
 } from './engine/grokAdapter.js'
 // Cursor Sand relay: the master's external API-key proxy drives it directly
 // (serveMessages) to run cursor-* models for local Claude Code clients.
-export {
-  CursorSandRelay,
+import {
+  CursorSandRelay as CursorSandRelayBase,
   CURSOR_SAND_DIRECT_CLIENT_VERSION,
   CURSOR_SAND_DIRECT_CLIENT_SOURCE,
   classifyRelayTerminalCode,
@@ -54,31 +69,27 @@ export {
   type TerminalEvidence,
 } from './engine/cursorSandRelay.js'
 export {
+  CURSOR_SAND_DIRECT_CLIENT_VERSION,
+  CURSOR_SAND_DIRECT_CLIENT_SOURCE,
+  classifyRelayTerminalCode,
+  isSandRoutableModel,
+  isNonRetryableUpstreamReason,
+  stripNonRetryableMarker,
+  describeUpstreamError,
+  type CursorSandServeResult,
+  type CursorSandUsage,
+  type RelayCredentialKind,
+  type UpstreamErrorInfo,
+  type ServeMessagesOptions,
+  type UsageEvidence,
+  type TerminalEvidence,
+}
+export {
   ZcodeAdapter,
   ZCODE_MAX_PROMPT_ARG_BYTES,
   type ZcodeRouteOverride,
 } from './engine/zcodeAdapter.js'
-export {
-  PiAdapter,
-  extractPiPromptInput,
-  normalizePiEffort,
-  type PiImageContent,
-} from './engine/piAdapter.js'
-export {
-  PI_AUTH_MISSING_MESSAGE,
-  PI_GOOGLE_ULTRA_PROVIDER,
-  PI_MCP_SERVER,
-  PI_MCP_TOOL_TIMEOUT_SEC,
-  PI_MEMORY_MCP_TOOLS,
-  PI_PREAMBLE,
-  hasPiGoogleUltraAuth,
-  piAuthJsonPath,
-  piRoot,
-  projectPiPlatform,
-  resolvePiCliBin,
-  type PiPlatformInput,
-  type PiPlatformProjection,
-} from './engine/piPlatform.js'
+// The public Pi adapter, platform and prompt API are assembled by sessionManager above.
 export {
   BINARY_BLOCK_OMITTED_NOTICE,
   countBinaryInputBlocks,
@@ -100,7 +111,7 @@ export * from './modelAuthority.js'
 // 容器侧 catalog client(本地路径 cron/synthetic/delegate 的判定源)+ 上游请求凭据 header
 // 的 wire 常量。commercial 的 fence(http/proxy/modelAuthorityGate.ts)另持一份同名常量
 // (两包不互相 import 生产代码),漂移由 commercial 的 parity 测试硬断言锁定。
-export {
+import {
   AUTHORITY_HEADER,
   DEFAULT_CONFIG_CHANGED_COOLDOWN_MS,
   LOCAL_CATALOG_HEADER,
@@ -120,6 +131,33 @@ export {
   type LocalCatalogModel,
   type LocalCatalogView,
 } from './modelCatalogClient.js'
+export {
+  AUTHORITY_HEADER,
+  DEFAULT_CONFIG_CHANGED_COOLDOWN_MS,
+  LOCAL_CATALOG_HEADER,
+  LOCAL_CATALOG_KIND,
+  MODEL_CATALOG_EPOCH_PATH,
+  MODEL_CATALOG_PATH,
+  ModelCatalogClient,
+  ModelCatalogUnavailableError,
+  TURN_LEASE_HEADER,
+  _setModelCatalogClientForTests,
+  getLocalCatalogToken,
+  getLocalCatalogView,
+  getModelCatalogClient,
+  invalidateModelCatalogOnConfigChanged,
+  parseCatalogResponse,
+  triggerLocalCatalogRefreshOnConfigChanged,
+  type LocalCatalogModel,
+  type LocalCatalogView,
+}
+// Both gateway consumers (container and external proxy) always share the
+// catalog client's synchronous invalidation trigger, even on passthrough.
+export class CursorSandRelay extends CursorSandRelayBase {
+  protected onConfigChanged(): void {
+    triggerLocalCatalogRefreshOnConfigChanged('cursor_relay_passthrough_409')
+  }
+}
 export { RateLimiter } from './rateLimit.js'
 export type { RateLimitConfig } from './rateLimit.js'
 export * from './imageEdit.js'

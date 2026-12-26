@@ -84,16 +84,7 @@ export const RECOVERY_LEASE_MS = 120_000;
 export const SESSION_DELETED_WIRE_MESSAGE =
   "This conversation was deleted. Start a new one; retrying here will not bring it back.";
 
-/** 容器未就绪(provision 中 / 迁移中 / 临时不可达)。 */
-export class ContainerUnreadyError extends Error {
-  constructor(
-    readonly retryAfterSec: number,
-    readonly reason: string,
-  ) {
-    super(`container not ready: ${reason} (retry after ${retryAfterSec}s)`);
-    this.name = "ContainerUnreadyError";
-  }
-}
+export { ContainerUnreadyError } from "../../types/containerErrors.js";
 
 /** 模型不可路由(catalog 无 active 行 / 无价 / capability schema 未来版本)。 */
 export class ModelNotAvailableError extends Error {

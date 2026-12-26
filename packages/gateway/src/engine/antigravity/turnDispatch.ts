@@ -2,12 +2,12 @@
  * Turn dispatch, persistent warm-pool spawning, and preheat orchestration
  * extracted from AntigravityAdapter to keep each module compact and single-purpose (OCV5-1133).
  */
+import { antigravityNodeOptionsSetting } from '../../gatewayRuntimeSettings.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, antigravityCliModelId } from '@openclaude/protocol'
 import { createLogger } from '../../logger.js'
 import { decideEngineCwd } from '../../engineCwd.js'
-import { probeEnvFacts } from '../../envProbe.js'
 import { isRegisteredAssistantOrchestrator } from '../assistantOrchestratorHook.js'
 import type { EngineCreateOpts } from '../registry.js'
 import type { TurnParams } from '../engineAdapter.js'
@@ -64,6 +64,7 @@ export interface AntigravityDispatchHost {
   readonly opts: EngineCreateOpts
   readonly deliveryDeps: AntigravityDeliveryDependencies
   readonly lifecycleHost: AntigravityLifecycleHost
+  resolveHostBin(): string | null
   getTimingHooks(): AntigravityTimingTestHooks | null
   getRoute(): AntigravityRouteOverride | null
   getNativeId(): string | null
@@ -144,7 +145,7 @@ export function buildAntigravityPlatformInput(
     skillEvalExclude: opts.skillEvalExclude,
     skillEvalDraft: opts.skillEvalDraft,
     skillTrainRunId: opts.skillTrainRunId,
-    hostBin: readOnly || isRegisteredAssistantOrchestrator(opts.sessionKey) ? null : probeEnvFacts().hostBin,
+    hostBin: readOnly || isRegisteredAssistantOrchestrator(opts.sessionKey) ? null : host.resolveHostBin(),
     readOnly,
     hermeticNoTools,
     assistantOrchestrator: isRegisteredAssistantOrchestrator(opts.sessionKey),
@@ -174,7 +175,7 @@ export function buildPersistentLaunchFingerprint(
         cliModel,
         cwd,
         projectionFp,
-        antigravityNodeOptions(process.env.NODE_OPTIONS),
+        antigravityNodeOptions(antigravityNodeOptionsSetting()),
       ]),
       'utf8',
     )

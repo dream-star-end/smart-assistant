@@ -77,7 +77,7 @@ export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): Sy
   const effectivePool = deps.pool ?? defaultPool
   const effectiveFlavor: SystemActionFlavor =
     deps.flavor ?? (deps.isSelfhost === false ? 'prod' : 'dogfood')
-  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env ?? process.env)
+  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env)
 
   const rawOperations: SystemOperation[] = [
     ...preferenceOperations({ authorize, runner: deps.runner, privacySupported: deps.privacySupported }),
@@ -138,7 +138,7 @@ export function assembleSystemActions(deps: {
   const effectivePool = deps.pool ?? defaultPool
   const effectiveFlavor: SystemActionFlavor | undefined =
     deps.flavor ?? (deps.isSelfhost === undefined ? undefined : deps.isSelfhost ? 'dogfood' : 'prod')
-  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env ?? process.env)
+  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env)
   const operations = assembleSystemOperations({
     ...deps,
     ...(effectivePool ? { pool: effectivePool } : {}),

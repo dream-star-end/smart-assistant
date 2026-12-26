@@ -4,6 +4,7 @@
  * Thin EngineAdapter facade composing `PiRpcProcess` (JSONL RPC subprocess with strict
  * LF framing), `piProtocol.ts` (session event translation & settlement), and `piPlatform.ts`.
  */
+import { piTimeoutMs } from '../gatewayRuntimeSettings.js'
 import { EventEmitter } from 'node:events'
 import {
   ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS,
@@ -15,11 +16,11 @@ import {
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import { decideEngineCwd } from '../engineCwd.js'
 import { createLogger } from '../logger.js'
-import { buildPromptContext } from '../promptSlots.js'
+import type { buildPromptContext } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { projectedMcpServersFingerprint, resolveProjectedMcpServers } from './mcpProjectionHelper.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
-import { persistRunContextSnapshot } from '../runContextPersist.js'
+import type { persistRunContextSnapshot } from '../runContextPersist.js'
 import {
   observeForcedUnattendedPermissionMode,
   type EngineAdapter,
@@ -30,7 +31,7 @@ import {
   type TurnParams,
 } from './engineAdapter.js'
 import type { PartialSnapshot, TurnSummary } from './engineEvents.js'
-import { refreshScopedMcpCaller } from '../delegateContext.js'
+import { refreshScopedMcpCaller } from '../callerIdentity.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import {
   EMPTY_PI_SIGNALS,
@@ -41,7 +42,6 @@ import {
   clearPiAbortTimer,
   clearPiStreamStallTimer,
   emptyUsage,
-  envMs,
   extractPiPromptInput,
   isPiDifferentProjectResumeError,
   isPiStaleResumeError,
@@ -55,12 +55,12 @@ import {
   PI_AUTH_MISSING_MESSAGE,
   PI_MEMORY_MCP_TOOLS,
   type PiPlatformProjection,
-  projectPiPlatform,
+  type PiPlatformInput,
   shouldForkPiSessionForCwd,
 } from './piPlatform.js'
 import { finishPiTurnError, finishPiTurnSuccess, handlePiSessionEvent } from './piProtocol.js'
 import { PiRpcProcess } from './piRpcProcess.js'
-import { type EngineCreateOpts, registerEngine } from './registry.js'
+import type { EngineCreateOpts } from './registry.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
 
 export { extractPiPromptInput, normalizePiEffort, type PiImageContent }
@@ -78,7 +78,14 @@ export interface PiPreheatOptions {
   readonly effort?: string
 }
 
-export class PiAdapter extends EventEmitter implements EngineAdapter {
+export interface PiSessionServices {
+  readonly buildPromptContext: typeof buildPromptContext
+  readonly persistRunContextSnapshot: typeof persistRunContextSnapshot
+  readonly projectPiPlatform: (input: PiPlatformInput) => PiPlatformProjection
+  readonly classifyError: PiTurnSettlementHost['classifyError']
+}
+
+export class PiEngineAdapter extends EventEmitter implements EngineAdapter {
   readonly engineId = 'pi'
   readonly capabilities = getEngineCapabilities(this.engineId)!
 
@@ -104,7 +111,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
   private readonly skipAuthPrecheck: boolean
   lastActivityAt = 0; permissionModeDegradation?: PermissionModeDegradationNotice
 
-  constructor(opts: EngineCreateOpts, deps: { skipAuthPrecheck?: boolean } = {}) {
+  constructor(opts: EngineCreateOpts, private readonly services: PiSessionServices, deps: { skipAuthPrecheck?: boolean } = {}) {
     super()
     this.opts = { ...opts }
     this.skipAuthPrecheck = deps.skipAuthPrecheck === true
@@ -117,6 +124,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     this.currentToolsets = opts.agentToolsets
     observeForcedUnattendedPermissionMode({ adapter: this, sessionKey: opts.sessionKey, requestedMode: opts.permissionMode, warn: (m, meta) => log.warn(m, meta) })
     this.settlementHost = {
+      classifyError: services.classifyError,
       clearActiveIf: (ctx) => {
         if (this.active === ctx) this.active = null
       },
@@ -217,7 +225,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     const cwd = cwdDecision.cwd
 
     const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
-    const platform = await buildPromptContext({
+    const platform = await this.services.buildPromptContext({
       agentId: this.opts.agentId,
       sessionKey: this.opts.sessionKey,
       persona: this.opts.persona,
@@ -448,7 +456,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
 
     if (this.rpc.isAlive) await this.teardownProcess()
 
-    const projection = projectPiPlatform({
+    const projection = this.services.projectPiPlatform({
       sessionKey: this.opts.sessionKey,
       agentId: this.opts.agentId,
       projectId: this.opts.projectId,
@@ -581,7 +589,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     const launch = await this.resolveLaunchContext()
     ctx.timing.once('context_ready')
     if (this.settleIfInterrupted(ctx)) return
-    await persistRunContextSnapshot({
+    await this.services.persistRunContextSnapshot({
       descriptor: this.opts.runContext,
       applied: launch.platform.applied,
       promptContentSha256: launch.platform.contentSha256,
@@ -620,7 +628,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     ctx.timing.once('prompt_requested')
     const promptResp = await this.rpc.sendCommand(
       { type: 'prompt', message, ...(images.length > 0 ? { images } : {}) },
-      envMs('OC_PI_PROMPT_ACK_TIMEOUT_MS', 30_000),
+      piTimeoutMs('OC_PI_PROMPT_ACK_TIMEOUT_MS', 30_000),
     )
     if (ctx.terminal || ctx.abandoned || this.active !== ctx) return
 
@@ -668,8 +676,8 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
       : 'awaiting_first_chunk'
     const timeoutMs =
       phase === 'mid_stream'
-        ? envMs('OC_PI_STREAM_STALL_TIMEOUT_MS', PI_STREAM_STALL_TIMEOUT_DEFAULT_MS)
-        : envMs('OC_PI_FIRST_CHUNK_TIMEOUT_MS', PI_FIRST_CHUNK_TIMEOUT_DEFAULT_MS)
+        ? piTimeoutMs('OC_PI_STREAM_STALL_TIMEOUT_MS', PI_STREAM_STALL_TIMEOUT_DEFAULT_MS)
+        : piTimeoutMs('OC_PI_FIRST_CHUNK_TIMEOUT_MS', PI_FIRST_CHUNK_TIMEOUT_DEFAULT_MS)
     ctx.streamStallTimer = setTimeout(() => {
       ctx.streamStallTimer = null
       this.handleStreamStallTimeout(ctx, timeoutMs, phase)
@@ -706,7 +714,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     }
     this.rpc.sendAbort()
     if (!ctx.abortFallbackTimer) {
-      const graceMs = envMs('OC_PI_ABORT_GRACE_MS', PI_ABORT_GRACE_DEFAULT_MS)
+      const graceMs = piTimeoutMs('OC_PI_ABORT_GRACE_MS', PI_ABORT_GRACE_DEFAULT_MS)
       ctx.abortFallbackTimer = setTimeout(() => {
         ctx.abortFallbackTimer = null
         if (!ctx.terminal && this.rpc.isAlive) {
@@ -758,7 +766,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     if (this.rpc.isAlive) {
       this.rpc.sendAbort()
       if (!ctx.abortFallbackTimer) {
-        const graceMs = envMs('OC_PI_ABORT_GRACE_MS', PI_ABORT_GRACE_DEFAULT_MS)
+        const graceMs = piTimeoutMs('OC_PI_ABORT_GRACE_MS', PI_ABORT_GRACE_DEFAULT_MS)
         ctx.abortFallbackTimer = setTimeout(() => {
           ctx.abortFallbackTimer = null
           if (!ctx.terminal && this.rpc.isAlive) {
@@ -817,7 +825,7 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     const compactStartedAt = Date.now()
     const resp = await this.rpc.sendCommand(
       { type: 'compact' },
-      envMs('OC_PI_COMPACT_TIMEOUT_MS', PI_COMPACT_TIMEOUT_DEFAULT_MS),
+      piTimeoutMs('OC_PI_COMPACT_TIMEOUT_MS', PI_COMPACT_TIMEOUT_DEFAULT_MS),
     )
     if (resp.success === false) {
       const errMsg =
@@ -972,8 +980,6 @@ export class PiAdapter extends EventEmitter implements EngineAdapter {
     return this.boundRepoBinding
   }
 }
-
-registerEngine('pi', (opts) => new PiAdapter(opts))
 
 export const _internals = {
   extractPiPromptInput,

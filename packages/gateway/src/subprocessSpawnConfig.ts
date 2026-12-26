@@ -4,6 +4,8 @@
  * Moved verbatim out of subprocessRunner.ts — FINDINGS §8 (cc2), OCV5-478. subprocessRunner.ts
  * imports these back and re-exports its former exports, so its import surface is unchanged.
  */
+import { spawn } from 'node:child_process'
+import { ccbProcessSettings, isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
 import {
   BOX_API_MODELS,
   type Cc5ExecutionBackend,
@@ -34,6 +36,24 @@ import { CCB_ADVISOR_PROFILE_VERSION, type AdvisorConsultExecution } from './adv
 import type { CcbExecutionDescriptor, TurnModelAuthority } from './contracts/turnAuthorityTypes.js'
 import { figcheckTurnIdEnv } from './figcheckRounds.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
+
+// Pi intentionally inherits the host env (including the configured CLI runtime)
+// without CCB-specific proxy rewriting. Only the child sees the resulting env.
+export function spawnPiRpcChild(
+  command: string, args: string[], cwd: string,
+  projection: { launchAgentDir: string; sessionDir: string },
+) {
+  return spawn(command, args, {
+    cwd,
+    env: {
+      ...process.env,
+      PI_CODING_AGENT_DIR: projection.launchAgentDir,
+      PI_CODING_AGENT_SESSION_DIR: projection.sessionDir,
+    },
+    detached: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  })
+}
 
 /** The engine=ccb official-cc lane puts per-turn headers in the spawn env and
  * respawns when they change. Cursor Sand and the box-resident CLI never read
@@ -256,13 +276,13 @@ export function isCcbRoutableSubagentModel(model: string | undefined): boolean {
  *  the sub-agent 403s. */
 export function resolveCcbSubagentModel(sessionModel?: string): string {
   if (isCcbRoutableSubagentModel(sessionModel)) return sessionModel!.trim()
-  const override = process.env.OPENCLAUDE_CCB_SUBAGENT_MODEL?.trim()
+  const override = ccbProcessSettings().subagent
   if (isCcbRoutableSubagentModel(override)) return override!
   return DEFAULT_CCB_SUBAGENT_MODEL
 }
 
 export function resolveSecondaryUtilityModel(): string {
-  return process.env.OPENCLAUDE_SECONDARY_MODEL?.trim() || DEFAULT_SECONDARY_UTILITY_MODEL
+  return ccbProcessSettings().secondary || DEFAULT_SECONDARY_UTILITY_MODEL
 }
 
 export function _buildSecondaryUtilityModelEnv(): Record<string, string> {
@@ -806,7 +826,7 @@ export function buildHostSpawnProviderEnv(input: HostSpawnProviderEnvInput): Hos
     )
     return { env: providerEnv, routing: 'host-static', providerId: hostStatic.providerId }
   }
-  const selfhostLocalCcDisabled = (input.env ?? process.env).OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
+  const selfhostLocalCcDisabled = isEngineLocalTurnExempt(input.env ?? undefined)
   if (input.effectiveProvider === 'claude-subscription' && !selfhostLocalCcDisabled) {
     // Claude subscription: 让 host 掌握 provider 路由(CCB 从 settings.json strip provider vars)。
     providerEnv.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1'
@@ -948,6 +968,8 @@ export interface SubprocessRunnerOpts {
   projectId?: string
   /** Unique run-context authority. Engines must not invent runId/projectId. */
   runContext?: import('./runContextPersist.js').RunContextDescriptor
+  /** Resident session service, required for runs carrying a context descriptor. */
+  persistRunContextSnapshot?: typeof import('./runContextPersist.js').persistRunContextSnapshot
   frozenProjectContext?: import('@openclaude/storage').FrozenProjectContext | null
   /** Phase 5:读 SessionRepoWorkspaceManager 的 RepoSnapshot(单进程下即权威 state)。
    *  在 start() 内调用一次,用于:
@@ -1505,7 +1527,7 @@ export function buildOfficialClaudeCliArgs(input: OfficialClaudeCliArgsInput): s
 // Keep the existing env name for rolling operational compatibility; it now
 // controls stderr only.
 function readStderrBufCap(): number {
-  const raw = Number(process.env.OPENCLAUDE_CCB_MAX_STDOUT_BUF_BYTES)
+  const raw = ccbProcessSettings().maxStdoutBytes
   if (Number.isFinite(raw) && raw > 0) {
     return Math.min(Math.max(raw, 1 << 20), 256 << 20)
   }

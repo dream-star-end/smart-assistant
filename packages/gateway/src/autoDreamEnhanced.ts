@@ -64,3 +64,18 @@ export async function tryEnhancedConsolidation(
   if (!validate(result.proposal)) throw new Error('AUTO_DREAM_INVALID_ENHANCED_PROPOSAL')
   return JSON.stringify(result.proposal)
 }
+
+/** Decide once at the owning service. Only an explicit null permits the
+ * ordinary runner; rejection and ambiguous outcomes must propagate. */
+export function withEnhancedConsolidation(
+  ordinary: (input: AutoDreamModelRun) => Promise<string>,
+  deps?: EnhancedDeps,
+) {
+  return async (input: AutoDreamModelRun): Promise<string> => {
+    if (input.enhanced) {
+      const result = await tryEnhancedConsolidation(input, deps)
+      if (result !== null) return result
+    }
+    return ordinary(input)
+  }
+}

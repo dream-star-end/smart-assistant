@@ -1,10 +1,11 @@
 import { denyNativeAtDepth } from './nativeAdmission.js'
 import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.js'
-import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
+import { engineSwarmReads } from '../remoteSwarmRuntime.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
-import { identityCompatEnvironment } from '@openclaude/storage'
+import { identityCompatEnvironment, paths } from '@openclaude/storage'
+import { probeEnvFacts } from '../envProbe.js'
 /**
  * Official Google Antigravity CLI adapter (OCV5-415, experimental, hidden).
  *
@@ -33,7 +34,7 @@ import { LocalTurnHints } from './localTurnHints.js'
 import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import { bindRouteTrace } from '../relayTrace.js'
 import {
   ANTIGRAVITY_PREAMBLE, antigravityRoot, antigravitySessionBrainDir,
@@ -172,6 +173,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       opts: this.opts,
       deliveryDeps: this.deliveryDeps,
       lifecycleHost: this.lifecycleHost,
+      resolveHostBin: () => probeEnvFacts().hostBin,
       getTimingHooks: () => timingTestHooks,
       getRoute: () => this.route,
       getNativeId: () => this.nativeId,
@@ -197,13 +199,14 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
 
   private buildLifecycleHost(): AntigravityLifecycleHost {
     return {
+      delegates: engineSwarmReads.delegates,
       sessionKey: this.opts.sessionKey,
       deliveryDeps: this.deliveryDeps,
       getTimingHooks: () => timingTestHooks,
       ensureSwarmWatcher: (ctx, id) => ensureSwarmWatcher(ctx, id, this.lifecycleHost),
       ensureThinkingWatcher: (ctx, id) => ensureThinkingWatcher(ctx, id, this.lifecycleHost),
       stopKeepalive: (ctx) => stopAntigravityKeepalive(ctx),
-      commitTerminalSwarmBoard: (ctx, phase, opts) => commitTerminalSwarmBoard(ctx, phase, opts),
+      commitTerminalSwarmBoard: (ctx, phase, opts) => commitTerminalSwarmBoard(ctx, phase, opts, this.lifecycleHost.delegates),
       reapTurnProcessGroupBounded: (ctx, opts) => reapAntigravityTurnProcessGroupBounded(ctx, timingTestHooks, opts),
       commitNativeId: (conversationId) => {
         this.nativeId = conversationId
@@ -620,6 +623,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     const memFp = memoryInstructionsFingerprint(this.opts.agentId, this.opts.sessionKey)
     const openClaudeHome = dirname(antigravityRoot())
     const cacheFingerprint = buildComposePlatformFingerprint({
+      assetPaths: paths,
       openClaudeHome,
       agentId: this.opts.agentId,
       sessionKey: this.opts.sessionKey,
@@ -823,7 +827,7 @@ registerEngineRemoteContext('antigravity', async ({ opts, supportsVision, prompt
   const { learning, profile, env, cleanup, refreshMcpCaller, refreshBrokerHook, revokeBrokerHook } =
     await runner.prepareRemoteToolContext({ supportsVision, promptOnly })
   const mergedEnv = await applyRemoteSwarmMcpEnvToProfile({
-    swarmCtx: lookupRemoteSwarmMcpContext(opts.sessionKey),
+    swarmCtx: engineSwarmReads.lookupMcpContext(opts.sessionKey),
     env,
     mcpConfigPath: profile.mcpConfigPath ?? undefined,
     promptOnly,

@@ -6,6 +6,23 @@
  * truth without branching on raw engine literals outside the adapter layer (R3-special-case).
  */
 
+import { getCatalogEngineCapabilities } from './engineAdapter.js'
+
+/** A separate provider-specific CCB proof is required for proxy advisors.
+ * Only these two advisor routes use master admission with an engine proof. */
+export function isBilledAdvisorMasterAdmittedEngine(engine: unknown): engine is 'codex' | 'antigravity' {
+  if (typeof engine !== 'string') return false
+  const capabilities = getCatalogEngineCapabilities(engine)
+  return capabilities?.supportsAdvisor === true &&
+    (capabilities.advisorConsultKind === 'codex_route' || capabilities.advisorConsultKind === 'antigravity_lease')
+}
+
+/** Shared by team panels, roundtable planning, plan validation and roster
+ * fallback. Callers still own routing, model allowlists and local-only gates. */
+export function isDeliberationCandidate(model: { readonly engine: string; readonly available: boolean }): boolean {
+  return Boolean(model.available) && model.engine !== 'cursor'
+}
+
 /** Engines eligible for commercial `billed_delegate` preflight & prompt advertisement. */
 const COMMERCIAL_BILLED_DELEGATE_ENGINES: ReadonlySet<string> = new Set([
   'ccb',

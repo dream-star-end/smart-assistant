@@ -1,5 +1,5 @@
 import { codexTransportModelId, type ServiceTier } from '@openclaude/protocol'
-import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../contracts/engineCollaboration.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { asRecord } from './codexAppServerProtocol.js'
 import { managedProcessFor } from './codexManagedTurn.js'

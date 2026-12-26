@@ -15,6 +15,9 @@ const { collectSessionInputAssets } = await import('../projectAssetCollector.js'
 const DIGEST_1 = '1'.repeat(64)
 const DIGEST_2 = '2'.repeat(64)
 
+const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
+GatewayRuntimeState.installFeaturePorts()
+
 describe('collectSessionInputAssets (standalone gateway)', () => {
   before(async () => {
     await getSessionsDb()

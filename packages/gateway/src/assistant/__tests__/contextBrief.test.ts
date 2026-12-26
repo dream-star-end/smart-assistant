@@ -101,6 +101,9 @@ function setup(t: TestContext) {
   }
 }
 
+const { installAssistantBoardPort } = await import('../../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 test('primary only, no unrelated conversation, no involuntary recall or unsupported rehydration', async (t) => {
   const { read, reads, inbox, job } = setup(t)
   job('job-b', '他人目标', 'running', '4')

@@ -11,10 +11,20 @@ import {
   recordMemoryUsageEvent,
 } from '@openclaude/storage'
 
-import { ignoresMemory } from './engine/memoryPromptPolicy.js'
+import type { MemoryControlsPort } from './contracts/featurePorts.js'
+import { registerGatewayPort } from './gatewayTypes.js'
+import { ignoresMemory, invalidateMemoryHints } from './engine/memoryPromptPolicy.js'
+import {
+  forgetMemoryOrigin,
+  matchMemorySource,
+  reconcileMemoryRetirements,
+  rememberMemoryOrigin,
+  retireMemorySource,
+  verifiedMemoryOrigin,
+} from './memoryProvenance.js'
 import { type GatewayEventBus, eventBus } from './eventBus.js'
 import { createLogger } from './logger.js'
-import { observeMemoryTurnForConsolidation } from './ocp07MemoryBridge.js'
+import { consolidation } from './contracts/featurePorts.js'
 
 const log = createLogger({ module: 'memoryTurnObserver' })
 
@@ -199,6 +209,7 @@ export function isCurrentEvidenceTool(
 }
 
 export function startMemoryTurnObserver(bus: Pick<GatewayEventBus, 'on'> = eventBus): void {
+  const { observeMemoryTurnForConsolidation } = consolidation()
   bus.on('tool.called', (event) => {
     if (ignoresMemory(event.sessionKey) || !isCurrentEvidenceTool(event)) return
     void markMemoryTurnEvidence(event.sessionKey, event.turnIndex).catch((err) =>
@@ -264,3 +275,18 @@ export function startMemoryTurnObserver(bus: Pick<GatewayEventBus, 'on'> = event
     }
   })
 }
+
+export function installMemoryControlsPort(): void {
+  registerGatewayPort<MemoryControlsPort>('memoryControls', Object.freeze({
+    matchMemorySource,
+    rememberMemoryOrigin,
+    reconcileMemoryRetirements,
+    verifiedMemoryOrigin,
+    forgetMemoryOrigin,
+    retireMemorySource,
+    invalidateMemoryHints,
+    recordProvidedMemoryHints,
+  }))
+}
+
+installMemoryControlsPort()

@@ -6,7 +6,7 @@ import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import { readTurnWait } from './session/turnWait.js'
 import { normalizeAssistantOutputUiFences } from './uiFenceNormalize.js'
 import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/protocol'
-import { withinMcpCallerScope } from './delegateContext.js'
+import { withinMcpCallerScope } from './callerIdentity.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { getSystemHelpRelay } from './systemHelpRelay.js'
 import { refreshTurnModelAuthorityLease, RenewTurnLeaseError } from './masterTurnLease.js'
@@ -17,6 +17,8 @@ import { paths } from '@openclaude/storage'
 import {
   isPersistentTurn,
   isUltraTurn,
+  isRemoteCodexEffortBackend,
+  supportsNativeEffortEngine,
   type AutomaticRetryState,
   type CollabAgentPolicy,
   type EngineTurnRun,
@@ -56,7 +58,9 @@ import {
   type ContextPressure,
   type OutboundContentBlock,
 } from '@openclaude/protocol'
-import { summarizePromptSlotBreakdown } from './promptSlots.js'
+import { summarizePromptSlotBreakdown } from './contracts/promptSlotBreakdown.js'
+import { peekProjection } from './assistant/peekProjection.js'
+import type { TurnCore } from './session/turnGeneration.js'
 import { classifyRunError } from './errorClassify.js'
 import { runnerFailure } from './session/runnerFailure.js'
 import type { GatewayEngineErrorEvent } from './ccbMessageParser.js'
@@ -66,7 +70,7 @@ import {
   advanceTransientBreaker,
   formatTransientCircuitOpenError,
   resolveTransientBreakerThreshold,
-} from './transientRetryCircuit.js'
+} from './session/transientRetryCircuit.js'
 import { pickTurnSilentBackstopMs } from './engine/engineIdleTimeouts.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { log } from './sessionManagerLog.js'
@@ -106,6 +110,12 @@ import { executeTurnWithRetryLoop, type TurnRetryLoopDeps } from './session/turn
 import type { AttemptTerminalOutcome, TurnCancellationDeps } from './sessionTurnCancel.js'
 
 export { LogicalTurnInterruptError, waitForRetryDelay } from './sessionTurnCancel.js'
+
+// The two boot dispatch entries compose the same four functions exported by
+// a loaded turn artifact. Never consult this fallback for a hot generation.
+export function createBootTurnCore(submit: TurnCore['submit']): TurnCore {
+  return { submit, runOneTurnWithRetry, _runOneTurn, peekProjection }
+}
 
 export function isNativeEngineTransientContinuationSafe(input: {
   providerTag: string | undefined
@@ -368,14 +378,14 @@ function submitEngineTurnAttempt(args: {
   let submittedTurn: EngineTurnRun
   try {
     const backend = session.runner.executionBackend
-    const remoteCodex = backend?.kind === 'remote-driver-v4' && backend.driverId === 'codex' &&
+    const remoteCodex = isRemoteCodexEffortBackend(backend) &&
       remoteCodexBaseId(params.modelAuthority?.executionDescriptor.canonicalModel) &&
       !isRegisteredAssistantOrchestrator(session.sessionKey)
     if (remoteCodex && isPersistentTurn(params.collabAgentPolicy) && session._platformGoal?.status === 'active') {
       throw new Error('请先暂停或清除当前目标，再使用持续模式。')
     }
     if ((isPersistentTurn(params.collabAgentPolicy) || isUltraTurn(params.collabAgentPolicy)) &&
-        (session.runner.engineId !== 'codex' || (backend && !remoteCodex) ||
+        (!supportsNativeEffortEngine(session.runner.engineId) || (backend && !remoteCodex) ||
           session.parentSessionKey || session._advisorTurn || session._turnReadOnly)) {
       throw new Error(isPersistentTurn(params.collabAgentPolicy)
         ? '持续模式仅支持已就绪的 Codex 主会话，本次未发送。' : 'Ultra 仅支持已就绪的 Codex 主会话，本次未发送。')

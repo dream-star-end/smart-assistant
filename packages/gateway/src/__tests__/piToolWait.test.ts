@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { PiAdapter } from '../engine/piAdapter.js'
+import { PiAdapter } from '../sessionManager.js'
 import { PI_MCP_TOOL_TIMEOUT_SEC } from '../engine/piPlatform.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 
@@ -11,17 +11,19 @@ const START = Date.UTC(2026, 11, 27)
 const MAX_MS = PI_MCP_TOOL_TIMEOUT_SEC * 1000
 const DELEGATE = 'mcp__openclaude_memory__delegate_task'
 
-async function harness(t: TestContext, gatewayToken = 'fixture') {
+async function harness(t: TestContext, gatewayToken = 'fixture', denylist?: string) {
   t.mock.timers.enable({ apis: ['Date'], now: START })
   const home = mkdtempSync(join(tmpdir(), 'oc-pi-wait-'))
   const previous = process.env.OPENCLAUDE_HOME
   const disabled = process.env.OPENCLAUDE_MCP_MEMORY_DISABLE
   process.env.OPENCLAUDE_HOME = home
-  Reflect.deleteProperty(process.env, 'OPENCLAUDE_MCP_MEMORY_DISABLE')
+  if (denylist === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_MCP_MEMORY_DISABLE')
+  else process.env.OPENCLAUDE_MCP_MEMORY_DISABLE = denylist
   t.after(() => {
     if (previous === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_HOME')
     else process.env.OPENCLAUDE_HOME = previous
-    if (disabled !== undefined) process.env.OPENCLAUDE_MCP_MEMORY_DISABLE = disabled
+    if (disabled === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_MCP_MEMORY_DISABLE')
+    else process.env.OPENCLAUDE_MCP_MEMORY_DISABLE = disabled
     rmSync(home, { recursive: true, force: true })
   })
   const runner = new PiAdapter({
@@ -113,6 +115,14 @@ test('Pi only trusts mounted, unambiguous stdio tool names and a bounded native 
   assert.equal(runner.toolWaitUntil, START + MAX_MS)
   child.killed = true
   assert.equal(runner.toolWaitUntil, undefined)
+})
+
+test('disabled memory tools never buy a wait, even when the bridge is mounted', async t => {
+  const { runner, start } = await harness(t, 'fixture', ' other, delegate_task , ')
+  start('disabled', DELEGATE)
+  assert.equal(runner.toolWaitUntil, undefined)
+  start('enabled', 'mcp__openclaude_memory__delegate_tasks')
+  assert.equal(runner.toolWaitUntil, START + MAX_MS)
 })
 
 test('Pi cancels the wait immediately on user stop, without waiting for RPC abort acknowledgement', async t => {

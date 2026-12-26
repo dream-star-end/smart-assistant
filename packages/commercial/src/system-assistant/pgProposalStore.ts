@@ -13,7 +13,8 @@
  *   receipt in `system_action_receipts` converges to `succeeded`, or strict §3.4 dead-executor uncommitted
  *   proof closes to `failed` (`EXECUTOR_CRASHED_UNCOMMITTED`) with same-tx recovery audit.
  */
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { timingSafeBufEqual, sha256HexUtf8 } from '../crypto/digest.js'
 import type { Pool, PoolClient } from 'pg'
 import type {
   SystemActionDetail,
@@ -591,7 +592,7 @@ WHERE id = $4::uuid
 RETURNING ${FULL_PROPOSAL_COLUMNS}`
 
 function sha256Hex(value: string): string {
-  return createHash('sha256').update(value, 'utf8').digest('hex')
+  return sha256HexUtf8(value)
 }
 
 function pgErrorCode(err: unknown): string | undefined {
@@ -648,7 +649,7 @@ function sameSha256OfRaw(storedHash: string | null, rawCandidate: string): boole
   ) {
     return false
   }
-  return timingSafeEqual(Buffer.from(storedHash, 'hex'), Buffer.from(sha256Hex(rawCandidate), 'hex'))
+  return timingSafeBufEqual(Buffer.from(storedHash, 'hex'), Buffer.from(sha256Hex(rawCandidate), 'hex'))
 }
 
 function canonicalJson(value: unknown, depth = 0): string {

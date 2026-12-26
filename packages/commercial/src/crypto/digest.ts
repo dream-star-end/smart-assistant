@@ -6,7 +6,6 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
-  createHmac,
   hkdfSync,
   randomBytes,
   timingSafeEqual,
@@ -16,13 +15,7 @@ export function sha256HexUtf8(payload: string): string {
   return createHash("sha256").update(payload, "utf8").digest("hex");
 }
 
-export function hmacSha256HexUtf8(key: Buffer, payload: string): string {
-  return createHmac("sha256", key).update(payload, "utf8").digest("hex");
-}
-
-export function hmacSha256BufUtf8(key: Buffer, payload: string): Buffer {
-  return createHmac("sha256", key).update(payload, "utf8").digest();
-}
+export { hmacSha256HexUtf8, hmacSha256BufUtf8 } from "./requestDigest.js";
 
 export function hkdfSha256Key(ikm: Buffer, info: Buffer, length = 32): Buffer {
   return Buffer.from(hkdfSync("sha256", ikm, Buffer.alloc(0), info, length));

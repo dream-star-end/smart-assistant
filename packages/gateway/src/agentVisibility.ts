@@ -5,8 +5,6 @@
 // 判定/授权/执行面用 isHiddenSystemAgentId 看全量;枚举/展示面用投影 helper
 // (filterUserVisibleAgentsForManagement / filterUserVisibleRoutesForManagement /
 //  filterUserVisibleByAgentField / userVisibleDefaultAgentId)—— 语义见 protocol 模块注释。
-import { isHiddenSystemAgentId } from '@openclaude/protocol'
-
 export {
   HIDDEN_SYSTEM_AGENT_IDS,
   isHiddenSystemAgentId,
@@ -18,13 +16,4 @@ export {
   userVisibleDefaultAgentId,
 } from '@openclaude/protocol'
 
-/**
- * Whether an agent id is eligible to initiate top-level collaboration modes
- * (`advisor` / `team` / `swarm`). Allows `main` and all user-visible experts,
- * while strictly excluding empty ids and hidden system roles (`advisor`, `hidden-reviewer`).
- */
-export function isTopLevelCollabAgent(agentId: unknown): agentId is string {
-  if (typeof agentId !== 'string') return false
-  const trimmed = agentId.trim()
-  return trimmed.length > 0 && !isHiddenSystemAgentId(trimmed)
-}
+export { isTopLevelCollabAgent } from './contracts/engineCollaboration.js'

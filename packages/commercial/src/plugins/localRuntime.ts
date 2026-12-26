@@ -1,5 +1,5 @@
 import type Docker from 'dockerode'
-import { canonicalSha256Hex } from '../connectors/spec/canonical.js'
+import { canonicalSha256Hex } from './contracts/artifactDigest.js'
 import type { CompiledLocalPluginBrokerPolicy } from './localBroker.js'
 import {
   type LocalPluginRunResult,

@@ -9,6 +9,7 @@ import {
 } from '../remoteBrainPoolAvailability.js'
 import {
   catalogEngineForRemoteEngine,
+  remoteProfilePolicy,
   computeRemoteCapabilityProfileFromProbe,
   type RemoteBrainEngine,
   type RemoteModelOfferView,
@@ -194,10 +195,14 @@ export async function publishRemoteModelOffersWithDeps(
     if (profRes.rows.length === 0) throw new Error('REMOTE_PROFILE_NOT_FOUND')
     const profile = profRes.rows[0]!
     const engine = profile.engine as RemoteBrainEngine
-    if (engine === 'cc' && profile.runner_mode !== 'interactive') {
+    const policy = remoteProfilePolicy(engine)
+    // A verified native snapshot is mandatory for these offers, including the
+    // exact remote slug, existing price and default effort from the same source.
+    const nativeCatalog = policy?.publication === 'observed-codex'
+    if (policy?.probe === 'tmux' && profile.runner_mode !== policy.runner) {
       throw new Error('REMOTE_CC_PRINT_MODE_FORBIDDEN')
     }
-    if (engine === 'codex' && !codexExecutionReady(profile)) {
+    if (nativeCatalog && !codexExecutionReady(profile)) {
       throw new Error('CODEX_EXECUTION_NOT_READY')
     }
     const catalogEngine = catalogEngineForRemoteEngine(engine)
@@ -218,7 +223,7 @@ export async function publishRemoteModelOffersWithDeps(
       const canonicalModelId = item.canonical_model_id
         ? toRemotePoolModelId(item.canonical_model_id)
         : deps.defaultCanonicalModelId(engine, upstreamModelId)
-      if (engine === 'codex' && canonicalModelId !== `${upstreamModelId}-remote`) {
+      if (nativeCatalog && canonicalModelId !== `${upstreamModelId}-remote`) {
         throw new Error('CODEX_CANONICAL_MODEL_MISMATCH')
       }
       const enabled = item.enabled !== false
@@ -293,7 +298,7 @@ export async function publishRemoteModelOffersWithDeps(
           LIMIT 1`,
         [baseSlug, upstreamModelId],
       )
-      if (engine === 'codex' && !basePricing.rows[0]) throw new Error('CODEX_REMOTE_PRICE_REQUIRED')
+      if (nativeCatalog && !basePricing.rows[0]) throw new Error('CODEX_REMOTE_PRICE_REQUIRED')
       const bp = basePricing.rows[0] ?? {
         input_per_mtok: '300',
         output_per_mtok: '1500',
@@ -330,11 +335,9 @@ export async function publishRemoteModelOffersWithDeps(
       const contextWindow =
         Number(baseCatRow?.context_window ?? 0) > 0
           ? Number(baseCatRow!.context_window)
-          : engine === 'antigravity'
-            ? 1048576
-            : 200000
+          : (policy?.defaultWindow ?? 200000)
       const capabilityProfile =
-        engine === 'codex'
+        nativeCatalog
           ? projectCodexRemoteCapabilities(profile, upstreamModelId)
           : computeRemoteCapabilityProfileFromProbe({
               catalogEngine,
@@ -365,7 +368,7 @@ export async function publishRemoteModelOffersWithDeps(
           aggregated.pricingEnabled,
           bp.visibility ?? 'public',
           Number(bp.sort_order ?? 250),
-          engine === 'codex'
+          nativeCatalog
             ? capabilityProfile.reasoning.codex_model_default
             : (bp.default_effort ?? null),
           bp.min_plan_code ?? null,

@@ -1,4 +1,5 @@
 /** PG-only effects and their positive receipts commit on the same connection. No constructor I/O. */
+import { acquireDomainQuotaLock, hasControlChar } from '../db/domainQuotaLock.js'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import type {
@@ -28,21 +29,12 @@ import {
 } from './operations.js'
 
 export const MAX_PG_RECEIPT_RESULT_BYTES = 8192
-export const REMOTE_MCP_QUOTA_LOCK_DOMAIN = 'remote-mcp'
+export { acquireDomainQuotaLock, REMOTE_MCP_QUOTA_LOCK_DOMAIN } from '../db/domainQuotaLock.js'
 
 const MAX_SUMMARY_CHARS = 4000
 const MAX_CHANGE_ITEMS = 16
 const MAX_CHANGE_LABEL_CHARS = 200
 const MAX_CHANGE_CONTENT_CHARS = 500
-
-function hasControlChar(s: string, allowWhitespace: boolean): boolean {
-  for (let i = 0; i < s.length; i += 1) {
-    const n = s.charCodeAt(i)
-    if (n === 127) return true
-    if (n < 32 && (!allowWhitespace || (n !== 9 && n !== 10 && n !== 13))) return true
-  }
-  return false
-}
 
 function truncateSafeUnicode(str: string, maxLength: number): string {
   if (str.length <= maxLength) return str
@@ -391,34 +383,6 @@ export function buildDeterministicActionResult(
     ...(rawResult.code !== undefined ? { code: rawResult.code } : {}),
     ...(changes && changes.length > 0 ? { changes } : {}),
   }
-}
-
-/**
- * Acquire a transaction-scoped PG advisory lock for quota serialization (P0 v2.1 §3.5 Stage 6).
- * Shared across HTTP handlers and Agent `withPgActionReceipt` transactions using the same domain/key.
- */
-export async function acquireDomainQuotaLock(
-  runner: QueryRunner,
-  domain: string,
-  key: string,
-): Promise<void> {
-  if (
-    typeof domain !== 'string' ||
-    domain.length === 0 ||
-    domain.length > 128 ||
-    hasControlChar(domain, false) ||
-    typeof key !== 'string' ||
-    key.length === 0 ||
-    key.length > 256 ||
-    hasControlChar(key, false)
-  ) {
-    throw new SystemOperationRejected('INVALID_INPUT')
-  }
-  await query(
-    "SELECT pg_advisory_xact_lock(hashtextextended('oc-quota:' || $1 || ':' || $2, 6100329))",
-    [domain, key],
-    runner,
-  )
 }
 
 export type PgActionExecutionContext = SystemActionExecutionContext

@@ -10,9 +10,23 @@ import {
 import { PgLogicalModelBindingStore, type PgQueryResult } from '../../../db/threeLayerStateStore.js'
 import type { Logger } from '../../../logging/logger.js'
 import { resolveAuthorityExecOrReject } from '../connectionAuthority.js'
+import { authorityLanePolicy } from '../enginePolicy.js'
 import type { BridgeConnectionCtx, EnrichmentDispatchState } from '../types.js'
 import { executeAdmittedTurn } from '../turnExecution.js'
 import { beginCronOriginClaim } from '../connectionDispatch.js'
+
+it('keeps tier attestation, local persistent placement and coordinated dispatch independent', () => {
+  for (const placement of ['local', 'remote_pool'] as const) {
+    for (const engine of ['codex', 'ccb', 'antigravity', 'grok', 'cursor', 'pi', 'zcode'] as const) {
+      assert.deepEqual(authorityLanePolicy({ engine, placement }), {
+        checkCodexContextTier: engine === 'codex' && placement !== 'remote_pool',
+        permitsPersistentPlacement: engine === 'codex' && placement === 'local',
+        antigravityLane: engine === 'antigravity',
+        remoteNative: placement === 'remote_pool',
+      })
+    }
+  }
+})
 
 function makeEntry(
   over: Partial<ModelCatalogEntry> & Pick<ModelCatalogEntry, 'entryId' | 'modelId'>,

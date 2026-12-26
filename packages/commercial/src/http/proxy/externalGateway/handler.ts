@@ -23,7 +23,8 @@ import type { StaticProviderKeys } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { apiKeyPoolConfiguredServices } from '../../../account-pool/apiKeyPool.js'
 import type { AccountHealthTracker } from '../../../account-pool/health.js'
-import { IdentityError, type ProxyIdentity } from '../../../auth/proxyIdentity.js'
+import type { ProxyIdentity } from '../../../auth/proxyIdentity.js'
+import { IdentityError } from '../../../types/proxyIdentityError.js'
 import type { UserModelAuthzLoader } from '../../../auth/userModelAuthz.js'
 import {
   type ApiKeyMessageAuditRow,
@@ -59,6 +60,7 @@ import {
 } from '../canonicalIr/index.js'
 import {
   type ExternalModelsHandler,
+  externalModelDriver,
   makeExternalModelsHandler,
   projectDeveloperApiModels,
   resolveExternalModel,
@@ -267,6 +269,8 @@ export function makeExternalDeveloperApiHandler(
     makeStaticAndAnthropicDriver({
       staticProviderKeys: deps.staticProviderKeys,
     })
+
+  const drivers = { antigravity: executeAntigravity, codex: executeCodex, static: executeStaticOrAnthropic }
 
   return async function handleExternalDeveloperApi(
     req: IncomingMessage,
@@ -590,14 +594,8 @@ export function makeExternalDeveloperApiHandler(
         logger: log,
       }
 
-      let driverResult: DriverResult
-      if (targetModel.engine === 'antigravity') {
-        driverResult = await executeAntigravity(driverCtx)
-      } else if (targetModel.engine === 'codex') {
-        driverResult = await executeCodex(driverCtx)
-      } else {
-        driverResult = await executeStaticOrAnthropic(driverCtx)
-      }
+      const executeDriver = drivers[externalModelDriver(targetModel.engine)]
+      const driverResult = await executeDriver(driverCtx)
 
       const auditSummary = extractAuditSummary(route.protocol, rawBody)
       const auditShape = buildAuditShape(rawBody, auditSummary)

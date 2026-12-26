@@ -16,7 +16,7 @@ import {
   isSystemHelpSafeErrorCode,
 } from '@openclaude/protocol'
 import { z } from 'zod'
-import { type McpCallerScope, hashConsultTurnToken, verifyDelegateContextToken } from './delegateContext.js'
+import { type McpCallerScope, hashConsultTurnToken, verifyDelegateContextToken } from './callerIdentity.js'
 
 const failureLog = createLogger({ module: 'systemHelpRelay' })
 

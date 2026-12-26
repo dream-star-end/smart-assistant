@@ -9,7 +9,7 @@ import {
   type SwarmSnapshot,
 } from '@openclaude/protocol'
 import type { AntigravityRouteRenewResult } from '../../delegateAntigravityRoute.js'
-import type { PassiveStageTiming } from '../../passiveStageTiming.js'
+import type { PassiveStageTiming } from '../../contracts/engineStageTiming.js'
 import type { KillProcessTreeOpts, ProcessTreeSnapshot } from '../../processGroupShutdown.js'
 import type { TurnParams } from '../engineAdapter.js'
 import { ensureDefaultMaxOldSpaceSize } from '../antigravitySwarmConcurrency.js'

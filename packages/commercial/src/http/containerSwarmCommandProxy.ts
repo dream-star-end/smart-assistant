@@ -22,7 +22,7 @@ import {
 import { extractSwarmSteerIdempotencyKey } from '@openclaude/protocol'
 import { verifyClientSessionOwnership } from '@openclaude/storage'
 import { MASTER_USER_PREFIX } from '../wechat/userIds.js'
-import { ContainerUnreadyError } from '../ws/userChatBridge.js'
+import { ContainerUnreadyError } from '../types/containerErrors.js'
 import {
   ContainerInternalRequestError,
   requestUserContainerInternal,

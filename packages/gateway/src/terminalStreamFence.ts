@@ -13,21 +13,4 @@ export function resolveDelegateProgressBinding(args: {
   return { clientMessageId: cmid }
 }
 
-export function rebindOutboundClientMessageId(args: {
-  clientMessageId?: string | null
-  sessionKey?: string | null
-  isFenced: (sessionKey: string, cmid: string) => boolean
-  openTurnClientMessageId?: string | null
-}): string | undefined {
-  const open =
-    typeof args.openTurnClientMessageId === 'string' && args.openTurnClientMessageId
-      ? args.openTurnClientMessageId
-      : undefined
-  const sessionKey = typeof args.sessionKey === 'string' ? args.sessionKey : ''
-  const cmid = typeof args.clientMessageId === 'string' ? args.clientMessageId : ''
-  if (cmid && sessionKey && args.isFenced(sessionKey, cmid)) {
-    return open
-  }
-  if (cmid) return cmid
-  return open
-}
+export { rebindOutboundClientMessageId } from './contracts/routeWireFrames.js'

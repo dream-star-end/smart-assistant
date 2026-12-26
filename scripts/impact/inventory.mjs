@@ -4,6 +4,8 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { check, compare, ModuleMap, RULE_REMEDIATION, tally } from '../check-architecture.ts'
 import { CORE_GOVERNANCE_GATES, LEGACY_GOVERNANCE_GATES } from '../run-governance-fast.ts'
+import { architectureScope } from '../check-architecture-scope.ts'
+import { coverage, loadIndex } from './domains.mjs'
 import { git, read } from './graph.mjs'
 import { analyze, validate } from './plan.mjs'
 
@@ -17,6 +19,8 @@ const snapshot = () =>
     : git('rev-parse', 'HEAD^{tree}').trim()
 const tree = snapshot()
 const res = check(process.cwd(), map)
+const index = loadIndex()
+const routing = coverage(index, flowMap, architectureScope(process.cwd()).files, analyze)
 const pending = []
 const stale = []
 for (const [baseline, entries] of [
@@ -35,6 +39,7 @@ for (const [baseline, entries] of [
       source: baseline,
       ...item,
       ownerModule: owner ?? null,
+      domain: index.locate(file)?.entry.id ?? null,
       contractIds: analyze(flowMap, [file]).flows.map((f) => f.id),
       status: 'unreviewed',
       action: remedy?.fix ?? 'Verify the dependency and rule with the module maintainer',
@@ -50,6 +55,9 @@ const definitions = [
   'arch/violations-baseline.json',
   'arch/subdomain-violations-baseline.json',
   'scripts/impact/inventory.mjs',
+  'scripts/impact/domains.mjs',
+  'scripts/lib/archGlob.mjs',
+  'arch/business-domains.json',
 ]
 const workflows = ['.github/workflows/v5-ci.yml', '.github/workflows/v5-governance-slow.yml'].map(
   (file) => {
@@ -75,6 +83,7 @@ const workflows = ['.github/workflows/v5-ci.yml', '.github/workflows/v5-governan
 const report = {
   schema: 1,
   mode: 'inventory-only',
+  routing,
   definitions: Object.fromEntries(definitions.map((p) => [p, hash(p)])),
   workflows,
   core: gates(CORE_GOVERNANCE_GATES),

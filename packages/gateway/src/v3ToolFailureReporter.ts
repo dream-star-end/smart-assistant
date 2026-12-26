@@ -1358,11 +1358,11 @@ export function makeToolFailureReporter(deps: MakeToolFailureReporterDeps): Tool
 export function startToolFailureReporter(): ToolFailureReporter | null {
   // 显式 opt-in:遥测默认关(隐私红线)。未设 OC_TOOL_FAILURE_AUDIT=1 → 打一行日志后 no-op,
   // 与 OPENCLAUDE_V3_MASTER_BASE_URL/OPENCLAUDE_V3_CONTAINER_TOKEN(容器必备 env)解耦。
-  if (!isToolFailureAuditEnabled(process.env)) {
+  if (!isToolFailureAuditEnabled()) {
     log.info('tool failure reporter disabled: OC_TOOL_FAILURE_AUDIT != 1 (explicit opt-in)')
     return null
   }
-  const cfg = readToolFailureReportConfig(process.env)
+  const cfg = readToolFailureReportConfig()
   if (!cfg) {
     log.info('tool failure reporter disabled: commercial master env not configured')
     return null

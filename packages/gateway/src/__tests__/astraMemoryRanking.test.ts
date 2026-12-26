@@ -7,8 +7,9 @@ import { after, test } from 'node:test'
 const home = await mkdtemp(join(tmpdir(), 'oc-astra-ranking-'))
 process.env.OPENCLAUDE_HOME = home
 after(() => rm(home, { recursive: true, force: true }))
-const { MemoryDir } = await import('@openclaude/storage')
-const { AstraTurnRecall, readTurnRecallIndex } = await import('../engine/astraTurnRecall.js')
+const { MemoryDir, MEMORY_FILE_RE } = await import('@openclaude/storage')
+const { AstraTurnRecall } = await import('../engine/astraTurnRecall.js')
+const { readTurnRecallIndex } = await import('../assistant/contextPort.js')
 const { contextAuthorities } = await import('../contextAuthority.js')
 const empty = { skills: [], directory: '' }
 
@@ -29,7 +30,7 @@ async function read(query: string, allowed = true, agentId = 'demo') {
 }
 
 async function pointers(query: string, index: string) {
-  const recall = new AstraTurnRecall()
+  const recall = new AstraTurnRecall(MEMORY_FILE_RE)
   const close = await recall.bind(query, true, async () => index)
   try {
     return [...recall.append('', empty).matchAll(/\(memory\/([\w-]+\.md)\)/g)].map((m) => m[1]!)

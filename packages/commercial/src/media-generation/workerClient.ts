@@ -4,7 +4,7 @@ import { dirname } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import type { Dispatcher } from 'undici'
-import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { directEgressDispatcher } from '../http/proxy/upstreamDirectEgress.js'
 import type { MediaInputRow, MediaJobRow } from './store.js'
 
 export interface WorkerStatus {

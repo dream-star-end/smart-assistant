@@ -14,7 +14,6 @@ import '../engine/ccbAdapter.js'
 import '../engine/codexAdapter.js'
 import '../engine/grokAdapter.js'
 import '../engine/zcodeAdapter.js'
-import '../engine/piAdapter.js'
 import '../engine/antigravityAdapter.js'
 
 const traceId = `ee603468${'b'.repeat(24)}`

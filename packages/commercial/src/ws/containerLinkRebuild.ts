@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events'
 import { randomUUID } from 'node:crypto'
-import { createConnection } from 'node:net'
+import { probeTcpEndpoint } from '../transport/hostReadiness.js'
 import { setTimeout as delay } from 'node:timers/promises'
 import { WebSocket } from 'ws'
 import { getContainerLinkHandle, type ContainerLinkRegistry } from './containerLink.js'
@@ -30,35 +30,6 @@ function isTransientConnectError(error: unknown): boolean {
   if (typeof code === 'string' && TRANSIENT_CONNECT_CODES.has(code)) return true
   const message = error instanceof Error ? error.message : String(error ?? '')
   return /\b(ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE)\b/.test(message)
-}
-
-function probeTcpEndpoint(host: string, port: number, timeoutMs: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(new Error('container link recovery stopped'))
-  return new Promise<void>((resolve, reject) => {
-    const conn = createConnection({ host, port })
-    let settled = false
-    const finish = (err?: Error) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      signal.removeEventListener('abort', onAbort)
-      conn.off('connect', onConnect)
-      conn.off('error', onError)
-      conn.destroy()
-      if (err) reject(err)
-      else resolve()
-    }
-    const onConnect = () => finish()
-    const onError = (err: Error) => finish(err)
-    const onAbort = () => finish(new Error('container link recovery stopped'))
-    const timer = setTimeout(() => {
-      finish(Object.assign(new Error(`container link readiness probe timeout ${host}:${port}`), { code: 'ETIMEDOUT' }))
-    }, Math.max(1, timeoutMs))
-    timer.unref?.()
-    conn.once('connect', onConnect)
-    conn.once('error', onError)
-    signal.addEventListener('abort', onAbort, { once: true })
-  })
 }
 
 async function waitForDirectEndpointReady(input: {

@@ -11,17 +11,12 @@
 
 import { query, type QueryRunner } from "../db/queries.js";
 
-export const DESKTOP_OWNER_STALE_MS = 90_000;
-
-export interface DesktopTunnelOwnerRow {
-  agentContainerId: number;
-  instanceId: string;
-  instanceAddr: string;
-  attachedAt: Date;
-  lastHeartbeatAt: Date;
-  generation: number;
-  ownerEpoch: number;
-}
+import type { DesktopTunnelOwnerRow } from "../desktop/ownerHeartbeat.js";
+export {
+  DESKTOP_OWNER_STALE_MS,
+  type DesktopTunnelOwnerRow,
+  ownerHeartbeatIsFresh,
+} from "../desktop/ownerHeartbeat.js";
 
 export interface DesktopTunnelOwnerStore {
   upsert(row: {
@@ -48,14 +43,6 @@ export interface DesktopTunnelOwnerStore {
     ownerEpoch: number,
     at: Date,
   ): Promise<number>;
-}
-
-export function ownerHeartbeatIsFresh(
-  row: DesktopTunnelOwnerRow,
-  now = Date.now(),
-  staleMs = DESKTOP_OWNER_STALE_MS,
-): boolean {
-  return now - row.lastHeartbeatAt.getTime() <= staleMs;
 }
 
 export function createMemoryDesktopTunnelOwnerStore(): DesktopTunnelOwnerStore & {

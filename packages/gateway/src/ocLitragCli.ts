@@ -35,7 +35,7 @@ export interface PlannedLitragRequest {
 
 export function planLitragRequest(
   argv: string[],
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): { ok: true; plan: PlannedLitragRequest } | { ok: false; help?: boolean; error: string } {
   const [cmd, ...rest] = argv;
   if (isCliHelpArg(cmd)) {

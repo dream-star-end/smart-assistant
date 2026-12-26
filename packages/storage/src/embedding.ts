@@ -18,6 +18,7 @@
  * only when an OpenAI key is configured; these defaults stay on 3-small.
  */
 
+import { sendEmbeddingRequest } from './embeddingHttp.js'
 import { GEMINI_EMBEDDING_2_MODEL } from '@openclaude/protocol'
 
 export const OPENAI_EMBEDDING_BASE_URL = 'https://api.openai.com/v1'
@@ -128,15 +129,6 @@ export function defaultEmbeddingBatchSize(baseUrl: string | undefined): number {
   return 100
 }
 
-function sanitizeEmbeddingErrorBody(body: string): string {
-  return body
-    .slice(0, 512)
-    .replace(/AIza[A-Za-z0-9_-]+/g, 'AIza***')
-    .replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***')
-    .replace(/key=[^&\s"']+/gi, 'key=***')
-    .slice(0, 200)
-}
-
 /** Host of an embedding base URL. Used to keep persistent indexes model-specific. */
 export function embeddingBackendId(baseUrl: string | undefined): string {
   const url = (baseUrl ?? '').trim()
@@ -221,15 +213,7 @@ export class OpenAIEmbeddingProvider implements EmbeddingProvider {
         }),
         signal: controller.signal,
       }
-      if (this.dispatcher) init.dispatcher = this.dispatcher
-      const resp = await fetch(`${this.baseUrl}/embeddings`, init)
-
-      if (!resp.ok) {
-        const status = resp.status
-        const body = await resp.text().catch(() => '')
-        const safeBody = sanitizeEmbeddingErrorBody(body)
-        throw new Error(`Embedding API error ${status}: ${safeBody}`)
-      }
+      const resp = await sendEmbeddingRequest(`${this.baseUrl}/embeddings`, init, this.dispatcher)
 
       const json = (await resp.json()) as OpenAIEmbeddingResponse
       return this.validateAndExtract(json, texts.length)
@@ -424,15 +408,7 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
         body: JSON.stringify(payload),
         signal: controller.signal,
       }
-      if (this.dispatcher) init.dispatcher = this.dispatcher
-      const resp = await fetch(url, init)
-
-      if (!resp.ok) {
-        const status = resp.status
-        const body = await resp.text().catch(() => '')
-        const safeBody = sanitizeEmbeddingErrorBody(body)
-        throw new Error(`Embedding API error ${status}: ${safeBody}`)
-      }
+      const resp = await sendEmbeddingRequest(url, init, this.dispatcher)
 
       if (isSingle) {
         const json = (await resp.json()) as GeminiEmbedContentResponse
@@ -488,19 +464,35 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
 
 let _provider: EmbeddingProvider | null = null
 
+type EmbeddingBackend = {
+  create: (cfg: EmbeddingProviderConfig) => EmbeddingProvider
+  baseUrl: string
+  model: string
+  dimensions: number
+  apiKey: (env: NodeJS.ProcessEnv) => string | undefined
+}
+const openAiBackend: EmbeddingBackend = {
+  create: (cfg) => new OpenAIEmbeddingProvider(cfg),
+  baseUrl: OPENAI_EMBEDDING_BASE_URL, model: 'text-embedding-3-small', dimensions: 1536,
+  apiKey: (env) => env.OPENAI_API_KEY,
+}
+const embeddingBackends = new Map<string, EmbeddingBackend>([
+  ['openai', openAiBackend],
+  ['gemini', {
+    create: (cfg) => new GeminiEmbeddingProvider(cfg),
+    baseUrl: GEMINI_EMBEDDING_BASE_URL, model: GEMINI_EMBEDDING_2_MODEL,
+    dimensions: GEMINI_EMBEDDING_2_DIMENSIONS, apiKey: (env) => env.GEMINI_API_KEY,
+  }],
+])
+
 /**
  * Create an embedding provider instance from explicit config.
  */
 export function createEmbeddingProvider(cfg: EmbeddingProviderConfig): EmbeddingProvider {
   const providerType = cfg.provider ?? 'openai'
-  switch (providerType) {
-    case 'openai':
-      return new OpenAIEmbeddingProvider(cfg)
-    case 'gemini':
-      return new GeminiEmbeddingProvider(cfg)
-    default:
-      throw new Error(`Unknown embedding provider: ${providerType}`)
-  }
+  const backend = embeddingBackends.get(providerType)
+  if (!backend) throw new Error(`Unknown embedding provider: ${providerType}`)
+  return backend.create(cfg)
 }
 
 /**
@@ -509,17 +501,15 @@ export function createEmbeddingProvider(cfg: EmbeddingProviderConfig): Embedding
  */
 export function configFromEnv(env: NodeJS.ProcessEnv = process.env): EmbeddingProviderConfig {
   const provider = env.EMBEDDING_PROVIDER ?? 'openai'
-  const isGemini = provider === 'gemini'
-  const baseUrl =
-    env.EMBEDDING_BASE_URL ?? (isGemini ? GEMINI_EMBEDDING_BASE_URL : OPENAI_EMBEDDING_BASE_URL)
+  // Preserve legacy defaults for an unknown name, but never construct or
+  // advertise such a provider: the original name remains in the config.
+  const backend = embeddingBackends.get(provider) ?? openAiBackend
+  const baseUrl = env.EMBEDDING_BASE_URL ?? backend.baseUrl
   return {
     provider,
-    model: env.EMBEDDING_MODEL ?? (isGemini ? GEMINI_EMBEDDING_2_MODEL : 'text-embedding-3-small'),
-    dimensions: parsePositiveInt(
-      env.EMBEDDING_DIMENSIONS,
-      isGemini ? GEMINI_EMBEDDING_2_DIMENSIONS : 1536,
-    ),
-    apiKey: env.EMBEDDING_API_KEY ?? (isGemini ? env.GEMINI_API_KEY : env.OPENAI_API_KEY) ?? '',
+    model: env.EMBEDDING_MODEL ?? backend.model,
+    dimensions: parsePositiveInt(env.EMBEDDING_DIMENSIONS, backend.dimensions),
+    apiKey: env.EMBEDDING_API_KEY ?? backend.apiKey(env) ?? '',
     baseUrl,
     batchSize: parsePositiveInt(env.EMBEDDING_BATCH_SIZE, defaultEmbeddingBatchSize(baseUrl)),
     timeoutMs: parsePositiveInt(env.EMBEDDING_TIMEOUT_MS, 30_000),
@@ -547,13 +537,7 @@ export function isEmbeddingAvailable(): boolean {
   try {
     const cfg = configFromEnv()
     const providerType = cfg.provider ?? 'openai'
-    switch (providerType) {
-      case 'openai':
-      case 'gemini':
-        return (cfg.apiKey ?? '').length > 0
-      default:
-        return false
-    }
+    return embeddingBackends.has(providerType) && (cfg.apiKey ?? '').length > 0
   } catch {
     return false
   }

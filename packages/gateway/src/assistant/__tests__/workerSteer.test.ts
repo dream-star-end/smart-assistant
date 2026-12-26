@@ -1,3 +1,6 @@
+import { assistantDelegation } from '../../delegateAssistantBridge.js'
+import { snapshotPeekProjection } from './bootPeekProjection.js'
+import { executeAssistantAction } from '../actions.js'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test, type TestContext } from 'node:test'
@@ -16,6 +19,9 @@ async function fixture(t: TestContext, goal = '检查代码') {
   const events: string[] = []
   let seq = 0
   const io: AssistantRoutesIo = {
+    executeAction: executeAssistantAction,
+    readCaller: assistantDelegation.readCaller,
+    snapshotPeekProjection,
     inbox,
     router: new DecisionRouter({ enabled: false }),
     operations: new AssistantOperations(inbox),
@@ -71,6 +77,9 @@ async function fixture(t: TestContext, goal = '检查代码') {
   const steer = (message = '补一份测试') => post(`workers/${old}/steer`, { message, confirmed: true })
   return { io, inbox, events, old, steer, post }
 }
+
+const { installAssistantBoardPort } = await import('../../taskboard/hostBindings.js')
+installAssistantBoardPort()
 
 test('steer: rejected replacement leaves original deliverable; retry accepts before cancelling', async t => {
   const { io, inbox, events, old, steer } = await fixture(t)

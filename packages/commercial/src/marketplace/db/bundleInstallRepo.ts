@@ -6,7 +6,7 @@ import {
 import {
   isDefaultConnectorArtifact,
   isDefaultConnectorSlug,
-} from '../../connectors/defaults/index.js'
+} from '../../plugins/contracts/defaults/index.js'
 import { ConnectorSpecError, hasTrustedConnectorReview } from '../../plugins/contracts/verification.js'
 import { type QueryRunner, query, tx } from '../../db/queries.js'
 import { isPluginAvailable } from '../../plugins/catalogPolicy.js'

@@ -3,7 +3,9 @@
  * (no `node:readline`, preventing U+2028/U+2029 record splitting), stderr overflow guards,
  * RPC request/response correlation, and graceful stdin-EOF + process-group teardown.
  */
-import { type ChildProcessByStdio, spawn } from 'node:child_process'
+import { piTimeoutMs } from '../gatewayRuntimeSettings.js'
+import type { ChildProcessByStdio } from 'node:child_process'
+import { spawnPiRpcChild } from '../subprocessSpawnConfig.js'
 import type { Readable, Writable } from 'node:stream'
 import { StringDecoder } from 'node:string_decoder'
 import { createLogger } from '../logger.js'
@@ -13,8 +15,8 @@ import {
   shutdownTimeoutMs,
   waitForCloseWithin,
 } from '../processGroupShutdown.js'
-import { asText, envMs, recordOf } from './piHelpers.js'
-import { type PiPlatformProjection, resolvePiCliBin } from './piPlatform.js'
+import { asText, recordOf } from './piHelpers.js'
+import { type PiPlatformProjection, resolvePiCliBinForHome } from './piPlatform.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 
 const log = createLogger({ module: 'piAdapter' })
@@ -81,7 +83,7 @@ export class PiRpcProcess {
     projection: PiPlatformProjection
     fingerprint: string
   }): Promise<{ sessionId: string | null }> {
-    const cliBin = resolvePiCliBin(process.env, args.projection.openClaudeHome)
+    const cliBin = resolvePiCliBinForHome(args.projection.openClaudeHome)
     const assistantOrchestrator =
       args.projection.assistantOrchestrator === true ||
       isRegisteredAssistantOrchestrator(this.cb.sessionKey)
@@ -108,12 +110,6 @@ export class PiRpcProcess {
       cliArgs.push(args.resumeMode === 'fork' ? '--fork' : '--session', args.resumeId)
     }
 
-    const env: NodeJS.ProcessEnv = {
-      ...process.env,
-      PI_CODING_AGENT_DIR: args.projection.launchAgentDir,
-      PI_CODING_AGENT_SESSION_DIR: args.projection.sessionDir,
-    }
-
     this.stderrBuf = ''
     this.stderrTotalBytes = 0
     this.stdoutBuffer = ''
@@ -122,12 +118,7 @@ export class PiRpcProcess {
       this.resolveDrain = resolve
     })
 
-    const child = spawn(cliBin, cliArgs, {
-      cwd: args.cwd,
-      env,
-      detached: true,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    }) as ChildProcessByStdio<Writable, Readable, Readable>
+    const child = spawnPiRpcChild(cliBin, cliArgs, args.cwd, args.projection)
 
     this.proc = child
     this.fingerprint = args.fingerprint
@@ -179,7 +170,7 @@ export class PiRpcProcess {
 
     const stateResp = await this.sendCommand(
       { id: 'init-state', type: 'get_state' },
-      envMs('OC_PI_INIT_TIMEOUT_MS', PI_INIT_TIMEOUT_DEFAULT_MS),
+      piTimeoutMs('OC_PI_INIT_TIMEOUT_MS', PI_INIT_TIMEOUT_DEFAULT_MS),
     )
     if (stateResp.success === false) {
       const msg =

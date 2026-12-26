@@ -1,8 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { selectedVideo, videoRange } from "./videoOptions";
+import { flowProviderKind } from "./flow";
+import { isFlowVideo, selectedVideo, videoRange } from "./videoOptions";
 import { buildStoryboardWorkflowPatch } from "./storyboardExpand";
 
 describe("OCV5-1581 video controls and actual storyboard patch", () => {
+  it("distinguishes exact Flow provenance from the draft-only model fallback", () => {
+    expect(flowProviderKind("flow-video")).toBe("video");
+    expect(flowProviderKind("flow-image")).toBe("image");
+    expect(flowProviderKind("partner-video")).toBeUndefined();
+    expect(flowProviderKind()).toBeUndefined();
+    expect(isFlowVideo(undefined, "flow-video")).toBe(true);
+    expect(isFlowVideo(undefined, "flow-image")).toBe(false);
+    expect(isFlowVideo({ id: "omni-1.2-flash" }, "partner-video")).toBe(true);
+    expect(isFlowVideo({ id: "veo-lite" })).toBe(true);
+    expect(isFlowVideo({ id: "external" }, "partner-video")).toBe(false);
+  });
+
   it("retains 15s for Omni, respects interpolation and Veo, and follows a project model", () => {
     const omni = { id: "omni-1.2-flash" };
     expect(videoRange(omni).seconds).toEqual([3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);

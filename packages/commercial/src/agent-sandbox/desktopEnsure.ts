@@ -6,7 +6,8 @@
  * new wrapper) so flag-off docker behavior stays on that same in-flight map.
  */
 
-import { ContainerUnreadyError, type ResolveContainerEndpoint } from "../ws/userChatBridge.js";
+import { ContainerUnreadyError } from "../types/containerErrors.js";
+import type { ResolveContainerEndpoint } from "../ws/userChatBridge.js";
 import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
 import { getDesktopFlagSnapshot, isDesktopEntitled, type DesktopFlagSnapshot } from "../desktop/flags.js";
 import { query } from "../db/queries.js";

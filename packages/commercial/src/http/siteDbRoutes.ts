@@ -4,11 +4,11 @@
  *   - Edge runtime proxy (`x-oc-site-edge-secret` timingSafeEqual + `x-oc-site-slug` + `x-oc-site-id`):
  *     POST /pg/runtime/query, POST /pg/runtime/tx
  */
-import { timingSafeEqual } from 'node:crypto'
+import { timingSafeBufEqual } from '../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { SiteDbPoolService } from '../sites/db-pool/service.js'
 import { SiteDbPoolError } from '../sites/db-pool/types.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
 
@@ -48,7 +48,7 @@ function verifyEdgeRuntimeAuth(
   }
   const a = Buffer.from(provided, 'utf8')
   const b = Buffer.from(expected, 'utf8')
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+  if (a.length !== b.length || !timingSafeBufEqual(a, b)) {
     throw new HttpError(401, 'UNAUTHORIZED', 'invalid edge secret')
   }
   const hdrSlug = readHeaderStr(req, 'x-oc-site-slug')
@@ -127,7 +127,7 @@ export async function tryDispatchSitePgSlugRoute(
     }
 
     // ── Owner / Member Console Routes ──
-    const user = await requireAuth(req, deps.jwtSecret)
+    const user = await admitRequest('signed-in', req, deps)
     const userId = parseUserId(user.id)
     if (!deps.sites?.enabled) {
       throw new HttpError(503, 'SITES_DISABLED', '站点托管功能未启用')

@@ -23,6 +23,7 @@
  *   - canUseModel false → AuthzDeniedError(modelId, role) → handler 403
  */
 
+import { IdentityError } from "../types/proxyIdentityError.js";
 import type { IncomingMessage } from "node:http";
 import {
   ContainerIdentityError,
@@ -123,16 +124,7 @@ export interface IdentityStrategy {
  * 当前实现只产 401。如果未来出现"identity verify 失败但要给 403"的需求,
  * 给 IdentityError 加 `.status` 字段,handler 按 status 分发;现在保持单一映射。
  */
-export class IdentityError extends Error {
-  constructor(
-    /** 错误码,只进 server log,不外泄给客户端 */
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "IdentityError";
-  }
-}
+export { IdentityError }
 
 /**
  * Authz 加载失败(loadUserModelAuthz 内部 throw)。

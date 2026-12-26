@@ -6,7 +6,7 @@ import {
   bindProposal, isActiveNode, needsRun, scopeWarning, type ProposalBinding,
 } from "../../lib/studio/workflowProposal";
 import type { WorkflowNode } from "../../lib/studio/workflowTypes";
-import { MediaThumb } from "../studio/MediaThumb";
+import { MediaThumb } from "../../hooks/sharedRenderers";
 
 export function useProposalBinding(studio: StudioIuiActions | null, patch: StudioWorkflowPatchPayload) {
   return useMemo(() => studio

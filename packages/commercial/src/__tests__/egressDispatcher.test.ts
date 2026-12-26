@@ -5,6 +5,7 @@
  * 走 e2e/集成测试更合适;此处只覆盖 plain HTTP proxy 与 cache LRU 行为。
  */
 
+import { directEgressDispatcher as directUpstream } from "../http/proxy/upstreamDirectEgress.js";
 import { describe, test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -24,7 +25,9 @@ beforeEach(() => {
 
 describe("directEgressDispatcher (静态/国内 provider 直连出口)", () => {
   test("返回稳定单例,defined,且不进 account egress LRU 缓存", () => {
+    assert.strictEqual(directUpstream, directEgressDispatcher);
     const d1 = directEgressDispatcher();
+    assert.strictEqual(d1, directUpstream());
     const d2 = directEgressDispatcher();
     assert.ok(d1, "must return a defined dispatcher (绕开全局 EnvHttpProxyAgent/日本)");
     assert.strictEqual(d1, d2, "进程级单例:多次调用返同一实例");

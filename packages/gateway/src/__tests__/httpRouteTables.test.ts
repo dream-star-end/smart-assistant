@@ -326,7 +326,7 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
         {
           id: '/api/codex-native',
           line: 0,
-          calls: ['checkBridgeBypass', 'sendJson', 'sendInternalError'],
+          calls: ['checkBridgeBypass', 'sendJson', 'handleCodexNative', 'sendInternalError'],
           match: (req: { method?: string }, url: URL) =>
             url.pathname === '/api/codex-native' && (req.method === 'GET' || req.method === 'POST'),
         },
@@ -438,6 +438,28 @@ describe('route tables ≡ original if-chain', () => {
         assert.equal(dispatchRoutes(WORKSPACE_API_ROUTES, io, req, {} as ServerResponse, url), true)
         assert.deepEqual(statuses, [403])
       }
+    }
+  })
+
+  it('dispatches only verified native requests, once per request, and forwards async errors', async () => {
+    const url = new URL('/api/codex-native', 'http://gateway.test')
+    for (const method of ['GET', 'POST']) {
+      const req = reqOf(method)
+      const res = {} as ServerResponse
+      const failure = new Error('native adapter unavailable')
+      req.headers['x-openclaude-codex-native'] = 'selfhost'
+      const seen: unknown[] = []
+      const io = {
+        checkBridgeBypass: () => true,
+        handleCodexNative: async (request: IncomingMessage, response: ServerResponse) => {
+          seen.push(request, response)
+          if (method === 'POST') throw failure
+        },
+        sendInternalError: (response: ServerResponse, err: unknown) => seen.push(response, err),
+      } as unknown as WorkspaceApiRoutesIo
+      assert.equal(dispatchRoutes(WORKSPACE_API_ROUTES, io, req, res, url), true)
+      await Promise.resolve()
+      assert.deepEqual(seen, method === 'POST' ? [req, res, res, failure] : [req, res])
     }
   })
 

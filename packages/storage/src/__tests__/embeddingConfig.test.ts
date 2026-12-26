@@ -7,6 +7,7 @@ import {
   GEMINI_EMBEDDING_BASE_URL,
   GeminiEmbeddingProvider,
   configFromEnv,
+  createEmbeddingProvider,
   defaultEmbeddingBatchSize,
   getEmbeddingProvider,
   isEmbeddingAvailable,
@@ -43,6 +44,16 @@ function restoreEnv(): void {
 describe('embedding env config', () => {
   stashEnv()
   afterEach(restoreEnv)
+
+  it('unknown names retain legacy defaults but cannot instantiate an embedding provider', () => {
+    for (const name of ['constructor', '__proto__', 'other']) {
+      const cfg = configFromEnv({ EMBEDDING_PROVIDER: name, OPENAI_API_KEY: 'fixture' })
+      assert.equal(cfg.provider, name)
+      assert.equal(cfg.model, 'text-embedding-3-small')
+      assert.equal(cfg.dimensions, 1536)
+      assert.throws(() => createEmbeddingProvider(cfg), /Unknown embedding provider/)
+    }
+  })
 
   it('defaults DashScope compatible-mode to batch size 10 and Gemini/OpenAI to 100', () => {
     assert.equal(

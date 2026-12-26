@@ -1,9 +1,6 @@
-import { createDecipheriv, randomBytes } from 'node:crypto'
-import {
-  fetchIlinkQrcode,
-  pollIlinkQrcodeStatus,
-  extractConfirmed,
-} from '@openclaude/channel-wechat'
+import { randomBytes } from 'node:crypto'
+import { openAes256Gcm12 } from '../crypto/digest.js'
+import { startIlinkDirectScan } from '@openclaude/channel-wechat'
 import { type Platform, type Bot, post } from './protocol.js'
 
 // Client only sees an expiring scan URL. Keep QQ's AES key, Feishu device code
@@ -16,20 +13,14 @@ export interface Scan {
 const feishu = 'https://accounts.feishu.cn/oauth/v1/app/registration'
 export async function begin(p: Platform): Promise<Scan> {
   if (p === 'wechat') {
-    const q = await fetchIlinkQrcode()
+    const attempt = await startIlinkDirectScan()
     return {
-      url: q.qrcode_img_content,
-      interval: 1200,
+      url: attempt.url,
+      interval: attempt.intervalMs,
       poll: async () => {
-        const r = await pollIlinkQrcodeStatus(q.qrcode).catch((error: unknown) => {
-          if (error instanceof Error && error.name === 'AbortError') return { status: 'wait' }
-          throw error
-        })
-        const b = extractConfirmed(r)
-        if (b) return { id: b.account_id, secret: b.bot_token }
-        return ['expired', 'blocked', 'canceled', 'cancelled'].includes(r?.status)
-          ? 'expired'
-          : 'wait'
+        const result = await attempt.poll()
+        if (result === 'wait' || result === 'expired') return result
+        return { id: result.accountId, secret: result.botToken }
       },
     }
   }
@@ -53,11 +44,9 @@ export async function begin(p: Platform): Promise<Scan> {
         if (result.retcode !== 0 || b?.status === 3) return 'expired'
         if (b?.status !== 2) return 'wait'
         const data = Buffer.from(b.bot_encrypt_secret, 'base64')
-        const aes = createDecipheriv('aes-256-gcm', key, data.subarray(0, 12))
-        aes.setAuthTag(data.subarray(-16))
-        const secret = Buffer.concat([aes.update(data.subarray(12, -16)), aes.final()]).toString(
-          'utf8',
-        )
+        const secret = openAes256Gcm12(
+          key, data.subarray(0, 12), data.subarray(12, -16), data.subarray(-16),
+        ).toString('utf8')
         key.fill(0)
         return { id: String(b.bot_appid ?? ''), secret }
       },

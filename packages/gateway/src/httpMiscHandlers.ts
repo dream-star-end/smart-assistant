@@ -31,7 +31,7 @@ import {
   uploadQuotaExceeded,
   uploadQuotaMessage,
 } from '@openclaude/protocol'
-import { isTopLevelCollabAgent } from './agentVisibility.js'
+import { isTopLevelCollabAgent } from './contracts/engineCollaboration.js'
 import { resolveOpenedPath } from './openedPath.js'
 import { localSessionDir, remoteReservationRemainder, remoteSessionDir, sumUploadReservationBytes } from './uploadChunkStore.js'
 import { paths, readConfig, searchSessions, updateConfig } from '@openclaude/storage'

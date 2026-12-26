@@ -11,6 +11,10 @@ import { handleMemory, type AgentHandlersHost } from '../agentHandlers.js'
 import { AutoDreamService } from '../autoDream.js'
 import { parseAutoDreamPolicy } from '../autoDreamPolicy.js'
 import { matchMemorySource, retireMemorySource, verifiedMemoryOrigin } from '../memoryProvenance.js'
+import { GatewayRuntimeState } from '../gatewayRuntimeState.js'
+import { installMemoryControlsPort } from '../memoryTurnObserver.js'
+GatewayRuntimeState.installFeaturePorts()
+installMemoryControlsPort()
 
 const owner = 'c:100'
 const model = { enabled: true, mode: 'legacy_memory_v1', modelId: 'test', modelName: 'test',

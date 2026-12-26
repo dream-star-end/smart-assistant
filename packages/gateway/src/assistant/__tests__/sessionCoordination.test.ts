@@ -1,3 +1,5 @@
+import { assistantDelegation } from '../../delegateAssistantBridge.js'
+import { snapshotPeekProjection } from './bootPeekProjection.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
@@ -82,6 +84,7 @@ async function fixture(t: TestContext, selfhost = true, history?: unknown[]) {
     process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = selfhost ? '1' : '0'
     try {
       return buildAssistantRoutesIo(gw as unknown as GatewayRouteBuilderHost, {
+        delegation: assistantDelegation, snapshotPeekProjection,
         uid: '3', dbPath: join(dir, 'inbox.db'), port: () => 18789,
         router: Promise.resolve(new DecisionRouter({ enabled: false })),
         replay: async () => ({ kind: 'injected' }),
@@ -110,6 +113,9 @@ async function fixture(t: TestContext, selfhost = true, history?: unknown[]) {
   }
   return { call, state, audit, sent, current, restart() { close(); io = build() } }
 }
+
+const { installAssistantBoardPort } = await import('../../taskboard/hostBindings.js')
+installAssistantBoardPort()
 
 test('only a confirmed model refusal is surfaced as a rejected send, not an ambiguous delivery', async t => {
   const f = await fixture(t)
@@ -313,6 +319,7 @@ test('peekWithMasterBridge local fallback oversamples and filters non-conversati
     'c:3',
     'web-other',
     10,
+    snapshotPeekProjection(),
   )
   assert.deepEqual(fetchedLimits, [60])
   assert.deepEqual(

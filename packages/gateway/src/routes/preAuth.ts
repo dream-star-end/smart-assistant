@@ -49,7 +49,7 @@ import {
 import type { DelegateCancelHost } from '../delegateCancel.js'
 import type { DelegateInflightSurfaceStore } from '../delegateInflightSurface.js'
 import type { DelegateJobStore } from '../delegateJobs.js'
-import { REMOTE_SWARM_LOCAL_PREFIX } from '../remoteSwarmLocal.js'
+import { REMOTE_SWARM_LOCAL_PREFIX } from '@openclaude/protocol'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import type { RateLimiter } from '../rateLimit.js'

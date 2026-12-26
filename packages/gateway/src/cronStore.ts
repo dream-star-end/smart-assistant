@@ -6,6 +6,9 @@
  * Dependency direction: imports only `cronTypes.ts`, `cronDelivery.ts`, `logger.ts`.
  */
 
+import { isEnoentError, loadRunHistoryStrict, RUN_HISTORY_FILE } from './storageSeam/cronHistory.js'
+export { loadRunHistoryStrict, readArchivedCronOutput, RUN_HISTORY_FILE } from './storageSeam/cronHistory.js'
+import { seedCronDefaults } from './gatewayRuntimeSettings.js'
 import { createHash } from 'node:crypto'
 import {
   appendFileSync,
@@ -42,7 +45,6 @@ const logger = createLogger({ module: 'cron' })
 
 export const LAST_RUN_FILE = join(paths.home, 'cron', 'last-run.json')
 export const RETRY_STATE_FILE = join(paths.home, 'cron', 'retry-state.json')
-export const RUN_HISTORY_FILE = join(paths.home, 'cron', 'run-history.json')
 export const OCCURRENCE_DIR = join(paths.home, 'cron', 'occurrences')
 export const OCCURRENCE_SETTLED_DIR = join(paths.home, 'cron', 'occurrences-settled')
 export const OCCURRENCE_TAPE_DIR = join(paths.home, 'cron', 'occurrence-tapes')
@@ -56,10 +58,6 @@ let _runHistoryLock: Promise<void> = Promise.resolve()
 /** Monotonic in-process counter bumped on every `cron.yaml` mutation. */
 export function getCronYamlVersion(): number {
   return _cronYamlVersion
-}
-
-function isEnoentError(err: unknown): boolean {
-  return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === 'ENOENT'
 }
 
 /** Serialize read-modify-write operations on `cron.yaml` within this process. */
@@ -232,7 +230,7 @@ export async function ensureCronFileUnlocked(): Promise<CronFile> {
     // scrubbed below, but only for exact untouched legacy seed fingerprints.
     // Set OC_SEED_DEFAULT_CRON=0 in v3 commercial containers to skip seeding
     // the personal-version self-reflection jobs (they would burn user credits).
-    const seedDefaults = process.env.OC_SEED_DEFAULT_CRON !== '0'
+    const seedDefaults = seedCronDefaults()
     const initialJobs = seedDefaults ? DEFAULT_JOBS : []
     await atomicWriteYaml(path, { jobs: initialJobs })
     return { jobs: initialJobs }
@@ -244,7 +242,7 @@ export async function ensureCronFileUnlocked(): Promise<CronFile> {
     // Commercial images historically inherited the personal seed before
     // OC_SEED_DEFAULT_CRON=0 was introduced. Remove only byte-for-byte semantic
     // defaults; modified or user-created jobs remain untouched.
-    if (process.env.OC_SEED_DEFAULT_CRON === '0') {
+    if (!seedCronDefaults()) {
       const kept = file.jobs.filter((job) => !isUntouchedDefaultCronJob(job))
       if (kept.length !== file.jobs.length) {
         file.jobs = kept
@@ -264,7 +262,7 @@ export async function ensureCronFile(): Promise<CronFile> {
     const file = parseYaml(raw) as CronFile
     if (!file || !Array.isArray(file.jobs)) return { jobs: [] }
     if (
-      process.env.OC_SEED_DEFAULT_CRON === '0' &&
+      !seedCronDefaults() &&
       file.jobs.some((job) => isUntouchedDefaultCronJob(job))
     ) {
       return withCronYamlLock(() => ensureCronFileUnlocked())
@@ -362,37 +360,6 @@ export async function loadLastRun(): Promise<Record<string, number>> {
 
 export async function saveLastRun(map: Record<string, number>): Promise<void> {
   await atomicWriteJson(LAST_RUN_FILE, map, { syncDir: false })
-}
-
-function parseRunHistoryObject(parsed: unknown): Record<string, CronRunRecord[]> {
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw new Error('Invalid run-history.json payload')
-  }
-  const out: Record<string, CronRunRecord[]> = {}
-  for (const [jobId, rows] of Object.entries(parsed)) {
-    if (!Array.isArray(rows)) continue
-    out[jobId] = rows.filter(
-      (r): r is CronRunRecord =>
-        typeof r === 'object' &&
-        r !== null &&
-        typeof (r as CronRunRecord).id === 'string' &&
-        typeof (r as CronRunRecord).startedAt === 'number' &&
-        typeof (r as CronRunRecord).finishedAt === 'number',
-    )
-  }
-  return out
-}
-
-/** Strict loader for read-modify-write paths: only ENOENT is treated as empty; EIO/corrupt JSON throws. */
-export async function loadRunHistoryStrict(): Promise<Record<string, CronRunRecord[]>> {
-  let raw: string
-  try {
-    raw = await readFile(RUN_HISTORY_FILE, 'utf-8')
-  } catch (err) {
-    if (isEnoentError(err)) return {}
-    throw err
-  }
-  return parseRunHistoryObject(JSON.parse(raw) as unknown)
 }
 
 export async function loadRunHistory(): Promise<Record<string, CronRunRecord[]>> {
@@ -754,10 +721,6 @@ export async function archiveCronOutput(jobId: string, content: string): Promise
   await mkdir(dirname(outPath), { recursive: true })
   await writeFile(outPath, content)
   return basename(outPath)
-}
-
-export async function readArchivedCronOutput(outputFile: string): Promise<string> {
-  return readFile(join(paths.cronOutputsDir, outputFile), 'utf8')
 }
 
 /** Delete output files and terminal occurrence tapes older than 7 days. */

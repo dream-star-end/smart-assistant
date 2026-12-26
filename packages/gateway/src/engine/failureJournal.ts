@@ -4,7 +4,8 @@ import { constants, mkdtempSync, rmSync } from 'node:fs'
 import { lstat, mkdir, open, rename } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { paths } from '@openclaude/storage'
+import { paths } from '@openclaude/storage/paths'
+import { useIsolatedFailureJournal } from '../gatewayRuntimeSettings.js'
 import { createLogger } from '../logger.js'
 
 const log = createLogger({ module: 'engineFailureJournal' })
@@ -82,7 +83,7 @@ export class FailureJournal {
 function defaultJournalDirectory(): string {
   // node:test inherits OPENCLAUDE_HOME, including when an individual file is
   // run without the gateway fixture. Never put synthetic failures in that spool.
-  if (!process.env.NODE_TEST_CONTEXT) return join(paths.logsDir, 'engine-failures')
+  if (!useIsolatedFailureJournal()) return join(paths.logsDir, 'engine-failures')
   const dir = mkdtempSync(join(tmpdir(), 'oc-test-engine-failures-'))
   process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
   return dir

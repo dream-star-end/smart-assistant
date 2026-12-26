@@ -14,7 +14,7 @@ import {
   isMcpMemoryDaemonEnabled,
   resolveMcpMemoryEntry,
   resolveMcpMemoryLaunch,
-} from '../mcpMemoryEntry.js'
+} from '../engine/memoryMcpLaunch.js'
 
 // A node binary path that never exists → bundle fast path is skipped.
 const NO_NODE = '/nonexistent-oc-test-node'
@@ -51,7 +51,7 @@ describe('resolveMcpMemoryLaunch', () => {
   })
 
   test('node-tsx fallback keeps the historical node+tsx-cli shape', () => {
-    const launch = resolveMcpMemoryLaunch(undefined, { fallback: 'node-tsx', nodeBin: NO_NODE })
+    const launch = resolveMcpMemoryLaunch(undefined, { fallback: 'node-tsx', nodeBin: NO_NODE, env: {} })
     assert.ok(launch, 'repo layout must resolve entry + tsx cli')
     assert.equal(launch.bundled, false)
     // Command is the pinned runtime node path even when probing was skipped.
@@ -63,7 +63,7 @@ describe('resolveMcpMemoryLaunch', () => {
   })
 
   test('npx-tsx fallback keeps the historical npx tsx shape', () => {
-    const launch = resolveMcpMemoryLaunch(undefined, { fallback: 'npx-tsx', nodeBin: NO_NODE })
+    const launch = resolveMcpMemoryLaunch(undefined, { fallback: 'npx-tsx', nodeBin: NO_NODE, env: {} })
     assert.ok(launch)
     assert.equal(launch.bundled, false)
     assert.equal(launch.command, 'npx')
@@ -73,7 +73,7 @@ describe('resolveMcpMemoryLaunch', () => {
 
   test('fallback entry matches resolveMcpMemoryEntry (single authority)', () => {
     const entry = resolveMcpMemoryEntry()
-    const launch = resolveMcpMemoryLaunch(undefined, { fallback: 'npx-tsx', nodeBin: NO_NODE })
+    const launch = resolveMcpMemoryLaunch(undefined, { fallback: 'npx-tsx', nodeBin: NO_NODE, env: {} })
     assert.ok(entry && launch)
     assert.equal(launch.entry, entry)
   })

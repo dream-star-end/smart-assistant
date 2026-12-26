@@ -1,4 +1,5 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { hmacSha256HexUtf8, timingSafeBufEqual } from '../../crypto/digest.js'
 import type { IncomingHttpHeaders } from 'node:http'
 import { SITE_DB_SIGNATURE_WINDOW_SEC, SiteDbAgentError } from './types.js'
 
@@ -44,7 +45,7 @@ export function signSiteDbRequest(args: {
     nonce,
     bodySha256: bodyHash,
   })
-  const sig = createHmac('sha256', args.secret).update(payload, 'utf8').digest('hex')
+  const sig = hmacSha256HexUtf8(args.secret, payload)
   return {
     [HDR_TIMESTAMP]: ts,
     [HDR_NONCE]: nonce,
@@ -117,8 +118,7 @@ export function verifySiteDbRequest(args: {
     throw new SiteDbAgentError('UNAUTHORIZED', '签名时间戳已过期或偏差过大', 401)
   }
 
-  const expectedHex = createHmac('sha256', args.secret)
-    .update(
+  const expectedHex = hmacSha256HexUtf8(args.secret,
       buildCanonicalSignPayload({
         method: args.method,
         pathWithQuery: args.pathWithQuery,
@@ -126,13 +126,11 @@ export function verifySiteDbRequest(args: {
         nonce,
         bodySha256: hdrBodySha.toLowerCase(),
       }),
-      'utf8',
     )
-    .digest('hex')
 
   const actualBuf = Buffer.from(sigHex.toLowerCase(), 'hex')
   const expectedBuf = Buffer.from(expectedHex, 'hex')
-  if (actualBuf.length !== expectedBuf.length || !timingSafeEqual(actualBuf, expectedBuf)) {
+  if (actualBuf.length !== expectedBuf.length || !timingSafeBufEqual(actualBuf, expectedBuf)) {
     throw new SiteDbAgentError('UNAUTHORIZED', '请求签名校验失败', 401)
   }
 

@@ -1,3 +1,4 @@
+import { buildProbeSettings } from '../gatewayRuntimeSettings.js'
 import { constants } from 'node:fs'
 import { access, lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -89,7 +90,7 @@ async function tools(mode: Mode, env: NodeJS.ProcessEnv): Promise<string> {
 
 /** Bounded, best-effort hints for this turn only; never persist or reuse across sessions. */
 export async function buildModeContext(
-  mode: Mode, workspaceCwd?: string, sessionId?: string, env: NodeJS.ProcessEnv = process.env,
+  mode: Mode, workspaceCwd?: string, sessionId?: string, env: NodeJS.ProcessEnv = buildProbeSettings(),
 ): Promise<string> {
   let timer: ReturnType<typeof setTimeout> | undefined
   const fallback = '本轮环境未探测，按需核实。'

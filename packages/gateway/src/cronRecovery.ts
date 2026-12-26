@@ -33,7 +33,8 @@ import {
   type CronOccurrenceRecord,
   type CronRetryEntry,
 } from './cronTypes.js'
-import { DELEGATE_LEASE_HEARTBEAT_MS, type DelegateJobStore } from './delegateJobs.js'
+import type { DelegateJobStore } from './delegateJobs.js'
+import { DELEGATE_LEASE_HEARTBEAT_MS } from './contracts/cronDelegateLease.js'
 
 const CRON_RECOVERY_READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep'])
 

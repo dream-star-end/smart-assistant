@@ -1,3 +1,4 @@
+import { flowProviderKind } from "./flow";
 import type { ProviderModel, ProvidersView } from "./types";
 
 export function selectedVideo(
@@ -18,7 +19,7 @@ export function selectedVideo(
 }
 
 export function isFlowVideo(model?: Pick<ProviderModel, "id">, provider?: string): boolean {
-  return provider === "flow-video" || /^(omni|veo)/.test(model?.id ?? "");
+  return flowProviderKind(provider) === "video" || /^(omni|veo)/.test(model?.id ?? "");
 }
 
 /** Same capability range in the canvas, storyboard expansion, inspector and Flow composer. */

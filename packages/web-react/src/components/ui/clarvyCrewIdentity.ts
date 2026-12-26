@@ -1,4 +1,4 @@
-import { isArchivedSwarmMember } from "../../lib/chat/swarmMemberState";
+import { isArchivedSwarmMember } from "../../lib/ui/swarmMemberState";
 import type { SwarmMemberSnapshot } from "@openclaude/protocol/browser";
 
 /** 从简小队：身份只跟随成员，不随列表次序、模型、耗时或实时消息变化。 */

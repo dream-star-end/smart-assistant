@@ -23,6 +23,7 @@ import {
   handleMarketplaceUnlist,
   handleMarketplaceWithdrawPublish,
 } from '../../../marketplace/marketplaceRoutes.js'
+import { prepareSearchEmbedding } from '../../../openai/platformSkillEmbedding.js'
 import { handleMarketplaceSearch } from '../../../marketplace/marketplaceSearch.js'
 import type { CommercialHttpDeps, Route } from '../shared.js'
 
@@ -41,7 +42,7 @@ export function buildMarketplaceRoutes(deps: CommercialHttpDeps): Route[] {
     {
       method: 'GET',
       path: '/api/marketplace/search',
-      handler: (req, res) => handleMarketplaceSearch(req, res, deps),
+      handler: (req, res) => handleMarketplaceSearch(req, res, deps, prepareSearchEmbedding),
     },
     {
       method: 'GET',

@@ -11,6 +11,7 @@ import {
   type LogicalModelPoolBinding,
   resolveLogicalModelId,
   supportedServiceTiers,
+  turnLanePolicy,
 } from '@openclaude/protocol'
 import type {
   ModelCapabilityProfile,
@@ -153,7 +154,7 @@ function extractSupportedServiceTiers(entry: CatalogBindingSourceEntry): Inferen
   // A binding is the catalog ceiling, not a grant to a specific lane. V4
   // intersects this with the selected model's verified CLI/plan at admission.
   // The legacy remote metadata describes the retired v1 transport only.
-  if (entry.engine === 'codex' && entry.placement === 'remote_pool' &&
+  if (turnLanePolicy(entry.engine).remoteCodexOptions && entry.placement === 'remote_pool' &&
       entry.modelId === `${entry.upstreamModelId}-remote`) {
     return ['standard', ...supportedServiceTiers(entry.modelId)]
   }

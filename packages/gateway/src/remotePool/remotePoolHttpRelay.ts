@@ -5,7 +5,8 @@
  * (`http://127.0.0.1:<port>[/prefix]`). Unset env keeps Linux Docker AF_UNIX `relay.sock`
  * and root-owned local JSON reads 100% untouched.
  */
-import { request as httpRequest, type RequestOptions } from 'node:http'
+import type { RequestOptions } from 'node:http'
+import { requestRelay } from '../transport/relayHttp.js'
 import { parseAuthorityKeyring, type AuthorityKeyring } from '@openclaude/protocol'
 import { assertRemotePoolBinding, remotePoolNeed, type RemotePoolBinding } from './types.js'
 
@@ -229,7 +230,7 @@ export function fetchRemotePoolBindingAndKeyringHttp(
     accept: 'application/json',
   })
   return new Promise((resolve, reject) => {
-    const req = httpRequest(reqOpts, (res) => {
+    const req = requestRelay(reqOpts, (res) => {
       const chunks: Buffer[] = []
       let size = 0
       res.on('data', (chunk: Buffer) => {

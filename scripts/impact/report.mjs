@@ -4,6 +4,7 @@ import { relative, resolve, isAbsolute } from 'node:path'
 import { allocate } from './ci.mjs'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
+import { loadIndex, makeIndex, route, domainPath, modulesPath } from './domains.mjs'
 import { project, readObservations } from './evidence.mjs'
 import { consumers, git, linkedTests, nul, read, revision } from './graph.mjs'
 import { analyze, compare, paths, validate } from './plan.mjs'
@@ -39,6 +40,21 @@ function render(r) {
         .join(' ')}`,
     )
   }
+  lines.push(
+    `领域建议 ${r.domains.routes.length} 组（不计入精确覆盖），无归属 ${r.domains.unmatched.length} 项`,
+  )
+  for (const row of r.domains.routes.slice(0, 6))
+    lines.push(
+      `${row.id} ${row.title}`,
+      `  ${row.journey}`,
+      `  核对：${row.expect}；反例：${row.counterexample}`,
+      `  参考：${row.tests.slice(0, 2).join('、')}`,
+    )
+  if (r.domains.retired.length || r.domains.unowned.length || r.domains.stale.length)
+    lines.push(
+      `责任变动或缺失，须复核：${[...r.domains.retired, ...r.domains.unowned, ...r.domains.stale].join('、')}`,
+    )
+  if (r.relatedTests.length) lines.push(`直接引用测试：${r.relatedTests.slice(0, 5).join('、')}`)
   if (r.artifacts.length) lines.push(`共享产物（合并树重验）：${r.artifacts.join('、')}`)
   for (const peer of r.peers)
     lines.push(
@@ -47,7 +63,7 @@ function render(r) {
   if (!r.peersComplete) lines.push('未取得完整在飞清单，不代表无冲突。')
   if (r.removed.length) lines.push(`原契约已删除，请逐项确认替代：${r.removed.join(', ')}`)
   if (r.unknown.length)
-    lines.push(`未映射 ${r.unknown.length} 项，补域级验证：${r.unknown.slice(0, 6).join('、')}`)
+    lines.push(`无精确契约 ${r.unknown.length} 项，补域级验证：${r.unknown.slice(0, 6).join('、')}`)
   if (r.fallback.length) lines.push(`延后：${r.fallback.join('；')}`)
   lines.push(
     `直接引用提示 ${r.imports.paths.length}（${r.imports.coverage}）；关联门 ${r.gates.length}，事故 ${r.incidents.length}。完整明细用 --json。`,
@@ -84,6 +100,8 @@ async function main() {
     throw Error('evidence must come from outside the repository')
   const initialTree = o.manifest ? cleanTree() : null
   const map = validate(read(mapPath))
+  const index = loadIndex()
+  let previousIndex
   let base = o.base ? revision(o.base) : undefined
   let files
   let tree = null
@@ -98,14 +116,23 @@ async function main() {
       ...nul(git('ls-files', '--others', '--exclude-standard', '-z')),
     ])
     tree = cleanTree()
+    if (!o.brief && git('ls-tree', '--name-only', start, '--', domainPath).trim())
+      previousIndex = makeIndex(
+        JSON.parse(git('show', `${start}:${modulesPath}`)),
+        JSON.parse(git('show', `${start}:${domainPath}`)),
+      )
     if (git('ls-tree', '--name-only', start, '--', mapPath).trim())
       previous = validate(JSON.parse(git('show', `${start}:${mapPath}`)))
   } else files = []
   const imports = o.brief ? { paths: [], coverage: 'deferred' } : consumers(files, base)
   const plan = analyze(map, files, { previous, intent: o.intent, dependents: imports.paths })
+  const domains = route(index, plan, { previous: previousIndex, intent: o.intent })
+  const relatedTests = imports.paths.filter((f) =>
+    /\/(?:__tests__|tests?)\/|\.(?:test|spec)\./.test(f),
+  )
   const linked = linkedTests(
-    files,
-    plan.flows,
+    [...files, ...relatedTests],
+    [...plan.flows, ...domains.routes],
     read('arch/gate-couplings.json'),
     read('e2e/session-display/incidents.json'),
   )
@@ -130,7 +157,13 @@ async function main() {
   if (o.manifest && (initialTree !== tree || tree !== cleanTree())) throw Error('tree changed')
   const acceptance = project(
     plan,
-    restricted || !assignment.available ? null : tree,
+    restricted ||
+      !assignment.available ||
+      domains.retired.length ||
+      domains.unowned.length ||
+      domains.stale.length
+      ? null
+      : tree,
     o.manifest ? read(o.manifest) : undefined,
     o.observations ? readObservations(o.observations) : [],
   )
@@ -139,6 +172,8 @@ async function main() {
     schema: 1,
     fallback,
     assignment,
+    domains,
+    relatedTests,
     tree,
     base: base ?? null,
     ...plan,

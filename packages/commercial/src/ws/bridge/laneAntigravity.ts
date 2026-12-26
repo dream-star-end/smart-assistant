@@ -20,7 +20,7 @@ import {
   failDispatchPreForward,
   lookupAdmittedDispatch,
 } from "./connectionDispatch.js";
-import { matchesAuthorityEngine } from "./enginePolicy.js";
+import { authorityLanePolicy } from "./enginePolicy.js";
 import {
   bindTurnAuthorityDispatch,
   encodeFrameOrFailTooBig,
@@ -311,7 +311,7 @@ export async function executeAntigravityTurnLane(args: AntigravityLaneArgs): Pro
       });
       if (
         authorityExec === null ||
-        !matchesAuthorityEngine(authorityExec.engine, "antigravity") ||
+        !authorityLanePolicy(authorityExec).antigravityLane ||
         (!deps.resolveLogicalModelPoolTarget && authorityExec.canonicalModel !== antigravityModelId)
       ) {
         failDispatchPreForward(ctx, dispatchRecord, "antigravity_authority_rejected");

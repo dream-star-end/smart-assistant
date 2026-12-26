@@ -34,6 +34,7 @@ import { runReconcileTick } from "../dispatch/turnDispatchReconciler.js";
 import { admitDispatch } from "../dispatch/turnDispatchStore.js";
 import {
   CRASH_FENCE_RECOVERY_WAIT_MAX_MS,
+  fenceCrashedDockerContainerForTurn,
   hasCrashFencedDueRecoveryCarrier,
   listDueRecoveryCarrierContainers,
   releaseRecoveryForTransportWait,
@@ -81,6 +82,7 @@ describe("OCV5-995 dead container crash fencing", () => {
         async cancelPendingPermissionPromptsForTurn() { return 0; },
         async settleStopControlsForTurn() { return 0; },
         async settleRecoveryJobForTape() { return []; },
+        fenceCrashedDockerContainerForTurn,
         async enqueueAutomaticRecoveryJob(_c: PoolClient, input: AutomaticRecoveryJobInput) {
           enqueued.push(input);
           return true;
@@ -140,6 +142,7 @@ describe("OCV5-995 dead container crash fencing", () => {
         async cancelPendingPermissionPromptsForTurn() { return 0; },
         async settleStopControlsForTurn() { return 0; },
         async settleRecoveryJobForTape() { return []; },
+        fenceCrashedDockerContainerForTurn,
         async enqueueAutomaticRecoveryJob() { return true; },
         async pauseSilentRecoveryLineage() { return []; },
       },
@@ -426,6 +429,7 @@ describe("OCV5-995 dead container crash fencing", () => {
           async cancelPendingPermissionPromptsForTurn() { return 0; },
           async settleStopControlsForTurn() { return 0; },
           async settleRecoveryJobForTape() { return []; },
+          fenceCrashedDockerContainerForTurn,
           async enqueueAutomaticRecoveryJob() { return true; },
           async pauseSilentRecoveryLineage() { return []; },
         },

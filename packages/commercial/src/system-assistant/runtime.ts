@@ -1,5 +1,5 @@
 /** Explicit composition for host-only actions. No state is opened at import time. */
-import { hkdfSync } from 'node:crypto'
+import { hkdfSha256Key } from '../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import type { Pool } from 'pg'
@@ -56,7 +56,7 @@ export function openSystemActionsRuntime(deps: OpenSystemActionsRuntimeDeps): Sy
   const origin = normalizeConfirmationOrigin(deps.firstPartyOrigin)
   if (!origin) throw new Error('A fixed first-party origin is required for system actions')
 
-  const env = deps.env ?? process.env
+  const env = deps.env
   const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(env)
   const pgAuthorityRequested =
     writeControls.pgProposalsEnabled || writeControls.pgDarkPathOps.size > 0
@@ -86,9 +86,7 @@ export function openSystemActionsRuntime(deps: OpenSystemActionsRuntimeDeps): Sy
     try {
       opened = new SystemActionStore({ dbPath: join(root, 'ledger.sqlite'), key })
       derived = new SystemHelpGrantSigner(key)
-      catalogCursorSecret = Buffer.from(
-        hkdfSync('sha256', key, Buffer.alloc(0), Buffer.from('openclaude.system-help.catalog-cursor.v2'), 32),
-      )
+      catalogCursorSecret = hkdfSha256Key(key, Buffer.from('openclaude.system-help.catalog-cursor.v2'), 32)
     } finally {
       key.fill(0)
     }

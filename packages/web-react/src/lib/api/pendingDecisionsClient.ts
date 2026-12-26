@@ -5,6 +5,7 @@
  * entire web app retains a single 401 token-refresh singleflight + epoch fence authority.
  * Never imports `wave4Api.ts`, keeping Assistant Mode and first-screen chunks light.
  */
+import { fetchWithExecutionGuard } from './browserTransport'
 import {
   PENDING_DECISIONS_LIST_PATH,
   emptyPendingDecisionCounts,
@@ -63,7 +64,7 @@ export async function fetchPendingDecisions(
   try {
     return await jsonOrThrow<ListPendingDecisionsResponse>(
       callWithRefresh(auth, (token) =>
-        fetch(path, {
+        fetchWithExecutionGuard(path, {
           method: "GET",
           credentials: "include",
           headers: bearerHeaders(token),
@@ -92,7 +93,7 @@ export async function resolvePendingDecisionRequest(
   const signal = buildTimeoutSignal(opts.signal, opts.timeoutMs ?? 12_000);
   return jsonOrThrow<ResolvePendingDecisionResponse>(
     callWithRefresh(auth, (token) =>
-      fetch(`${PENDING_DECISIONS_LIST_PATH}/${encodeURIComponent(id)}/resolve`, {
+      fetchWithExecutionGuard(`${PENDING_DECISIONS_LIST_PATH}/${encodeURIComponent(id)}/resolve`, {
         method: "POST",
         credentials: "include",
         headers: bearerHeaders(token, true),

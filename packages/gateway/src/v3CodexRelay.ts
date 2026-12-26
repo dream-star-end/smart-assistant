@@ -15,8 +15,8 @@ import { sendJson } from '@openclaude/kernel'
 import { CODEX_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
 
 import { codexRelayTrace } from './relayTrace.js'
-import { codexRelayEvidence } from './engine/codexRelayEvidence.js'
-import { CODEX_REPLAY_HEADER, noteCodexReplay } from './engine/codexReplayReceipt.js'
+import { codexRelayEvidence } from './relayReceipt/codexRelayEvidence.js'
+import { CODEX_REPLAY_HEADER, noteCodexReplay } from './relayReceipt/codexReplayReceipt.js'
 
 export const V3_CODEX_RELAY_PREFIX = CODEX_RELAY_PREFIX
 export const V3_CODEX_UPSTREAM_AUTH_HEADER = 'x-openclaude-upstream-authorization'

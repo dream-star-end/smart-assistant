@@ -10,7 +10,7 @@ import { isDeveloperApiPublic } from "../auth/developerApiPolicy.js";
 import { communityBlogEnabled } from "../tutorials/tutorialImages.js";
 import { tutorialModerationMode } from "../tutorials/tutorialModerationQueue.js";
 import { resolveAuthorizedTeamLeaderModel } from "../ws/teamModeForwarding.js";
-import { ContainerUnreadyError } from "../ws/userChatBridge.js";
+import { ContainerUnreadyError } from "../types/containerErrors.js";
 import { requireAuth } from "./auth.js";
 import { BufferingResponseSink, type CapturedResponse } from "./bufferingResponseSink.js";
 import { clientIpOf, sendJson, userAgentOf } from "./util.js";

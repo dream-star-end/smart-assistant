@@ -1,6 +1,7 @@
+import { directMasterSettings } from './gatewayRuntimeSettings.js'
 import { randomUUID } from 'node:crypto'
 import { PLATFORM_PROMPT_SLOTS_PATH, parsePromptPrivacyPolicy } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { platformSlotRequest } from './transport/platformSlots.js'
 import { createLogger } from './logger.js'
 import {
   type FetchPlatformSlotsDeps,
@@ -13,10 +14,6 @@ import {
 } from './promptSlotTypesAndBudget.js'
 
 const slotsLog = createLogger({ module: 'promptSlots' })
-
-/** v3 supervisor 注入的两个 env。命名故意与 v3MasterSink 一致 —— 是同一条出站通道。 */
-const ENV_MASTER_URL = 'OPENCLAUDE_V3_MASTER_BASE_URL'
-const ENV_CONTAINER_TOKEN = 'OPENCLAUDE_V3_CONTAINER_TOKEN'
 
 /** 允许容器接受的 slot name 白名单。master 加新 slot 时,旧容器看到不识别的 name
  *  应静默忽略而不是错误地落到 SOUL/USER 之间。 */
@@ -60,13 +57,11 @@ export async function fetchPlatformSlotsFromMasterDetailedWithTimeout(
   deps: FetchPlatformSlotsDeps,
   defaultTimeoutMs: number,
 ): Promise<PlatformSlotsDetailedResult | null> {
-  const env = deps.env ?? process.env
-  const baseUrl = env[ENV_MASTER_URL]
-  const bearer = env[ENV_CONTAINER_TOKEN]
+  const { baseUrl, bearer } = directMasterSettings(deps.env)
   if (!baseUrl || !bearer) return null
   const normalized = baseUrl.replace(/\/+$/, '')
 
-  const fetcher = deps.fetcher ?? undiciRequest
+  const fetcher = deps.fetcher
   const timeoutMs = deps.timeoutMs ?? defaultTimeoutMs
 
   let url = `${normalized}${PLATFORM_PROMPT_SLOTS_PATH}`
@@ -97,14 +92,7 @@ export async function fetchPlatformSlotsFromMasterDetailedWithTimeout(
     let status: number
     let bodyText: string
     try {
-      const res = await fetcher(url, {
-        method: 'GET',
-        headers: {
-          authorization: `Bearer ${bearer}`,
-          ...(requestId ? { 'x-request-id': requestId } : {}),
-        },
-        signal: controller.signal,
-      })
+      const res = await platformSlotRequest(url, bearer, requestId, controller.signal, fetcher)
       status = res.statusCode
       bodyText = await readBoundedText(res.body, 256 * 1024)
     } catch (err) {

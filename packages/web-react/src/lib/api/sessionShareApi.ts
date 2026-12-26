@@ -1,3 +1,4 @@
+import { fetchWithExecutionGuard } from './browserTransport'
 import { ApiError, assertAuthResponseCurrent, bearerHeaders, callWithRefresh, jsonOrThrow } from "./http";
 import type { AuthSession } from "../types";
 import type { ShareRange } from "../chat/shareSelection";
@@ -48,7 +49,7 @@ export async function createSessionShare(
   },
 ): Promise<CreatedSessionShare> {
   const res = await callWithRefresh(auth, (token) =>
-    fetch(`/api/me/sessions/${encodeURIComponent(sessionId)}/shares`, {
+    fetchWithExecutionGuard(`/api/me/sessions/${encodeURIComponent(sessionId)}/shares`, {
       method: "POST",
       credentials: "include",
       headers: bearerHeaders(token, true),
@@ -65,7 +66,7 @@ export async function listSessionShares(
   sessionId: string,
 ): Promise<SessionShareSummary[]> {
   const res = await callWithRefresh(auth, (token) =>
-    fetch(`/api/me/sessions/${encodeURIComponent(sessionId)}/shares`, {
+    fetchWithExecutionGuard(`/api/me/sessions/${encodeURIComponent(sessionId)}/shares`, {
       method: "GET",
       credentials: "include",
       headers: bearerHeaders(token, false),
@@ -82,7 +83,7 @@ export async function revokeSessionShare(
   shareId: string,
 ): Promise<{ ok: true; id: string; revokedAt: string }> {
   const res = await callWithRefresh(auth, (token) =>
-    fetch(
+    fetchWithExecutionGuard(
       `/api/me/sessions/${encodeURIComponent(sessionId)}/shares/${encodeURIComponent(shareId)}`,
       {
         method: "DELETE",
@@ -96,7 +97,7 @@ export async function revokeSessionShare(
 }
 
 export async function getPublicSessionShare(token: string): Promise<PublicSessionShare> {
-  const res = await fetch(`/api/public/shares/${encodeURIComponent(token)}`, {
+  const res = await fetchWithExecutionGuard(`/api/public/shares/${encodeURIComponent(token)}`, {
     method: "GET",
     headers: { Accept: "application/json" },
   });

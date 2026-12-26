@@ -1,4 +1,4 @@
-import { nativeRuns } from './nativeRuns.js'
+import { nativeRuns } from './engine/nativeRuns.js'
 import { cancelDelegateTraceWait } from './delegateTrace.js'
 /**
  * Gateway delegate guard: resource/concurrency gates, active-delegation registry and parent interrupts, collaboration engine/capability and consult liveness

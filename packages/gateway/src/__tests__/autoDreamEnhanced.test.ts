@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import type { AutoDreamModelRun } from '../autoDream.js'
-import { tryEnhancedConsolidation } from '../autoDreamEnhanced.js'
+import { tryEnhancedConsolidation, withEnhancedConsolidation } from '../autoDreamEnhanced.js'
 import { parseAutoDreamPolicy } from '../autoDreamPolicy.js'
 import { buildAceClusterEvidence } from '../autoDreamAcePlaybook.js'
 import {
@@ -72,6 +72,23 @@ test('only pre-dispatch deferral permits ordinary re-routing; no duplicate on un
     ...baseline, run: async () => { sent++; throw new Error('ambiguous') },
   }), /ambiguous/)
   assert.equal(sent, 1)
+})
+
+test('model selection keeps raw evidence local and never retries an ambiguous paid attempt', async () => {
+  let ordinary = 0
+  let paid = 0
+  const local = async () => { ordinary++; return 'local' }
+  const select = withEnhancedConsolidation(local, {
+    policy: baseline.policy,
+    run: async () => { paid++; throw new Error('outcome unknown') },
+  })
+  assert.equal(await select({ ...input, enhanced: undefined }), 'local')
+  assert.equal(await select({ ...input, memoryJob: 'extract' }), 'local')
+  assert.equal(paid, 0)
+  await assert.rejects(select(input), /outcome unknown/)
+  assert.equal(paid, 1)
+  assert.equal(await withEnhancedConsolidation(local, baseline)(input), JSON.stringify(merge))
+  assert.equal(ordinary, 2)
 })
 
 test('revocation followed by fresh consent cannot dispatch or accept an old epoch', async () => {

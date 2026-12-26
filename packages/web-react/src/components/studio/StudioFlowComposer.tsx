@@ -11,7 +11,7 @@ import {
 } from 'react'
 
 import { StudioApiError, studioApi, studioErrorText } from '../../lib/studio/api'
-import type { FlowAspect, FlowDraft, FlowGenerate, FlowMode } from '../../lib/studio/flow'
+import { FLOW_PROVIDER_IDS, type FlowAspect, type FlowDraft, type FlowGenerate, type FlowMode } from '../../lib/studio/flow'
 import { formatCredits } from '../../lib/studio/format'
 import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
@@ -108,7 +108,7 @@ function initialModeFor(providers: ProvidersView, seed: StudioFlowComposerProps[
 function projectModelHint(providers: ProvidersView, kind: 'image' | 'video') {
   const op = kind === 'image' ? 'image.generate' : 'video.from_image'
   const other = providers.kinds.find((k) => k.kind === kind)?.providers.find(
-    (p) => p.id !== 'flow-' + kind && p.state === 'ready' && p.models.some((m) => m.ops.includes(op)),
+    (p) => p.id !== FLOW_PROVIDER_IDS[kind] && p.state === 'ready' && p.models.some((m) => m.ops.includes(op)),
   )
   if (!other) return null
   const usage = kind === 'image' ? '设定与关键帧' : '镜头视频'
@@ -117,7 +117,7 @@ function projectModelHint(providers: ProvidersView, kind: 'image' | 'video') {
 
 function projectFlowModel(project: StudioProjectView['project'], kind: 'image' | 'video') {
   const model = project.settings?.[kind + 'Model']
-  return project.settings?.[kind + 'Provider'] === 'flow-' + kind && typeof model === 'string' && model
+  return project.settings?.[kind + 'Provider'] === FLOW_PROVIDER_IDS[kind] && typeof model === 'string' && model
     ? model : undefined
 }
 

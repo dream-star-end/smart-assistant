@@ -81,7 +81,9 @@ export function handleDesktopDevicesList(
   deps: CommercialHttpDeps,
   overrides: DesktopEnrollHandlerOverrides = {},
 ): Promise<void> {
-  return handleDesktopDevicesListImpl(req, res, ctx, deps, overrides);
+  return handleDesktopDevicesListImpl(req, res, ctx, deps, () =>
+    (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry ??
+    getDesktopTunnelRegistry(), overrides);
 }
 
 export {

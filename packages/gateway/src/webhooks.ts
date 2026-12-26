@@ -22,7 +22,10 @@
  * Endpoint: POST /api/webhooks/:id
  * The raw JSON payload is available as template variables via dot-path.
  */
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { WebhookValidationError, maskWebhookSecret, redactWebhookSecret } from './contracts/webhookProjection.js'
+export { WebhookValidationError, maskWebhookSecret, redactWebhookSecret }
+import { randomBytes } from 'node:crypto'
+import { equalWireBytes, webhookMacHex } from './transportIntegrity.js'
 import { existsSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
@@ -173,15 +176,6 @@ export interface WebhookFile {
   webhooks: WebhookDef[]
 }
 
-export class WebhookValidationError extends Error {
-  readonly status: number
-  constructor(status: number, message: string) {
-    super(message)
-    this.name = 'WebhookValidationError'
-    this.status = status
-  }
-}
-
 export const WEBHOOK_ID_RE = /^[a-zA-Z0-9_-]{2,64}$/
 const VALID_DELIVER_TARGETS = new Set<WebhookDeliverTarget>(['local', 'webchat', 'telegram'])
 
@@ -241,14 +235,14 @@ function constantTimeEqual(a: string, b: string): boolean {
   const bufA = Buffer.from(a, 'utf8')
   const bufB = Buffer.from(b, 'utf8')
   if (bufA.length !== bufB.length) return false
-  return timingSafeEqual(bufA, bufB)
+  return equalWireBytes(bufA, bufB)
 }
 
 /**
  * Verify HMAC-SHA256 signature (GitHub-style: `sha256=<hex>`).
  */
 function verifySignature(secret: string, body: string, signature: string): boolean {
-  const expected = `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
+  const expected = `sha256=${webhookMacHex(secret, body)}`
   return constantTimeEqual(expected, signature)
 }
 
@@ -256,28 +250,6 @@ function extractBearerSecret(authorization?: string): string | undefined {
   if (!authorization) return undefined
   const m = /^Bearer\s+(.+)$/i.exec(authorization.trim())
   return m ? m[1]!.trim() : undefined
-}
-
-export function maskWebhookSecret(secret?: string): string | undefined {
-  if (!secret) return undefined
-  const prefixLen = Math.min(secret.startsWith('whsec_') ? 10 : 6, Math.max(0, secret.length - 4))
-  if (prefixLen <= 0) return '••••••••'
-  return `${secret.slice(0, prefixLen)}••••`
-}
-
-export function redactWebhookSecret(w: WebhookWithEndpoint | WebhookPublicItem): WebhookPublicItem {
-  const { secret, ...rest } = w as WebhookWithEndpoint
-  const hasSecret =
-    typeof secret === 'string' && secret.length > 0 ? true : Boolean(w.hasSecret)
-  const secretPreview =
-    typeof secret === 'string' && secret.length > 0
-      ? maskWebhookSecret(secret)
-      : w.secretPreview
-  return {
-    ...rest,
-    hasSecret,
-    ...(secretPreview ? { secretPreview } : {}),
-  }
 }
 
 function withEndpoint(w: WebhookDef): WebhookWithEndpoint {

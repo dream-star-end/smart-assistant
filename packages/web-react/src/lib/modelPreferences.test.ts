@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import { supportsUltraContext } from "./codexUltraTurn";
+import { canRunPersistent } from "./persistentTurn";
 import type { PublicModel } from "./types";
 import {
   effectiveEffortModelId,
@@ -9,6 +11,8 @@ import {
   resolveAssistantPrimaryModel,
   resolveNewSessionModel,
   resolveSessionModel,
+  sessionEffortsFor,
+  sessionServiceTiersFor,
 } from "./modelPreferences";
 
 const MODELS: PublicModel[] = [
@@ -27,6 +31,48 @@ const MODELS: PublicModel[] = [
 ];
 
 describe("model preferences", () => {
+  test("projects distinct turn cohorts only for explicitly routed catalog models", () => {
+    const context = { enabled: true, mode: "team", session: "s", standardSpeed: true };
+    const capabilities = (id: string, engine?: PublicModel["engine"]) => [
+      sessionEffortsFor({ id, engine }, context).includes("ultra"),
+      supportsUltraContext({ ...context, model: id, engine: engine ?? "" }),
+      canRunPersistent({ id, engine }, "team"),
+    ];
+    expect(capabilities("gpt-6.3-astra", "codex")).toEqual([true, true, true]);
+    expect(capabilities("gpt-6.3-astra-400k", "codex")).toEqual([true, false, true]);
+    expect(capabilities("gpt-6.2-sol", "codex")).toEqual([true, true, false]);
+    expect(capabilities("gpt-6.3-astra", "ccb")).toEqual([false, false, false]);
+    expect(capabilities("gpt-6.3-astra")).toEqual([false, false, false]);
+    expect(supportsUltraContext({ ...context, model: "gpt-6.3-astra", engine: "constructor" })).toBe(false);
+  });
+
+  test("remote turn options require an exact commissioned sibling, explicit placement and independent grants", () => {
+    const context = { enabled: true, mode: "team", session: "s", standardSpeed: true };
+    const model: PublicModel = {
+      id: "gpt-6.3-astra-remote", engine: "codex", placement: "remote_pool",
+      remote_codex_options: { ultra: true, persistent: true, service_tiers: ["fast", "ultrafast"] },
+    };
+    const projection = (row: PublicModel) => [
+      sessionEffortsFor(row, context).includes("ultra"),
+      canRunPersistent(row, "team"),
+      sessionServiceTiersFor(row),
+    ];
+    expect(projection(model)).toEqual([true, true, ["fast"]]);
+    expect(projection({ ...model, id: "gpt-6.2-sol-remote" })).toEqual([true, false, ["fast", "ultrafast"]]);
+    expect(projection({ ...model, id: "gpt-6-luna-remote" })).toEqual([false, false, ["fast"]]);
+    expect(projection({ ...model, remote_codex_options: { ultra: false, persistent: true, service_tiers: [] } }))
+      .toEqual([false, true, []]);
+    for (const change of [
+      { placement: undefined }, { placement: "local" }, { degraded: true }, { engine: "ccb" },
+      { engine: undefined }, { remote_codex_options: undefined }, { id: "gpt-6.3-astra" },
+      { id: "gpt-6.3-astra-400k-remote" },
+    ] as const) expect(projection({ ...model, ...change })).toEqual([false, false, []]);
+    expect(sessionServiceTiersFor(model, "desktop")).toEqual([]);
+    expect(supportsUltraContext({ ...context, model: model.id, engine: "codex" })).toBe(false);
+    expect(canRunPersistent(model, "team", "fast")).toBe(false);
+    expect(effortForModel([model], model.id, "ultra", { ...context, serviceTier: "fast" })).toBeNull();
+  });
+
   test("extracts wrapped snapshots and preferred visible model wins", () => {
     const prefs = extractPrefs({
       prefs: { default_model: "gpt-5.6-terra", default_effort: "max" },

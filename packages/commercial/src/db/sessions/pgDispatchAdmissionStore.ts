@@ -1,6 +1,6 @@
 import type { Pool, PoolClient } from "pg";
 import type { ClientSession, MessageLike } from "@openclaude/storage";
-import { ensureAuthzEpochRow } from "../../auth/revocationEpochs.js";
+import { ensureAuthzEpochRow } from "../revocationEpochStore.js";
 import type { AdmitDispatchInput, AdmitDispatchResult } from "../../dispatch/turnDispatchStore.js";
 import { attachAdmissionRestartSnapshot, pgAppendServerAuthoredCore } from "./appendCore.js";
 import type { PgSessionsCtx, PgSessionsDeps } from "./deps.js";

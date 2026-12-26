@@ -51,6 +51,11 @@ const valid = () =>
     summary: '合并稳定偏好并删除已取代条目',
   })
 
+const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
+GatewayRuntimeState.installFeaturePorts()
+const { installMemoryControlsPort } = await import('../memoryTurnObserver.js')
+installMemoryControlsPort()
+
 describe('validateProposal', () => {
   it('accepts a strict bounded proposal and renders canonical frontmatter', () => {
     const result = validateProposal(valid(), memory)

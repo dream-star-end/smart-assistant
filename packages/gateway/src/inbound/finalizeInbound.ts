@@ -19,7 +19,7 @@ import type { ExternalTurnGuard, PromptQueueExecutionFence } from '../session/ty
 import type { AgentSession } from '../sessionTypes.js'
 import { projectCcbExecutionDescriptor } from '../subprocessRunner.js'
 import { PromptPrivacyUnavailableError } from '../promptPrivacyPolicy.js'
-import { notePrivacyRejection } from '../turnDispatchInbox.js'
+import { notePrivacyRejection } from '../contracts/routeDispatchFrames.js'
 import { getSystemHelpBootstrap } from '../systemHelpFrames.js'
 import { admittedBuildMode } from './buildModeAdmission.js'
 import type {

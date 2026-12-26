@@ -1,5 +1,5 @@
 import { pickCodexAccountForBinding } from '../../account-pool/scheduler.js'
-import { codexBindingAffinityKey } from '../../runtimeChannel.js'
+import { codexBindingAffinityKey } from '../../configRegistry/runtimeChannel.js'
 import { ResponsesDeltaError } from '../../grok/responsesStream.js'
 import {
   GrokRunError, STUDIO_CODEX_DIRECTOR, type GrokVisionHandlerDeps,

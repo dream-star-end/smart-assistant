@@ -24,6 +24,8 @@ import { createMemoryDirForAgentDir } from '@openclaude/storage'
 import { AGENT_ROUTES, type AgentRoutesIo } from '../routes/agents.js'
 import { dispatchRoutes } from '../routes/routeTable.js'
 import { handleAutoDreamReport, type AgentHandlersHost } from '../agentHandlers.js'
+import { installMemoryControlsPort } from '../memoryTurnObserver.js'
+installMemoryControlsPort()
 import {
   deriveMemoryDescription,
   ensureMemoryContentDescription,

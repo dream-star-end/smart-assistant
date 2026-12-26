@@ -1,4 +1,5 @@
-import { createHash, createHmac } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { hmacSha256BufUtf8 as hmacSha256, hmacSha256HexUtf8 } from '../../crypto/requestDigest.js'
 import { type TapeColdBlobStore, readLocalCasObjectBySha256 } from '../tapePayloadCodec.js'
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
@@ -59,10 +60,6 @@ export interface R2HeadObjectResult {
 
 function sha256Hex(data: Uint8Array | string): string {
   return createHash('sha256').update(data).digest('hex')
-}
-
-function hmacSha256(key: Uint8Array | string, data: string): Buffer {
-  return createHmac('sha256', key).update(data, 'utf8').digest()
 }
 
 function encodeRfc3986(value: string): string {
@@ -172,7 +169,7 @@ export function buildR2SigV4SignedRequest(input: R2SigV4SignInput): R2SigV4Signe
     input.region,
     S3_SERVICE,
   )
-  const signature = createHmac('sha256', signingKey).update(stringToSign, 'utf8').digest('hex')
+  const signature = hmacSha256HexUtf8(signingKey, stringToSign)
 
   const authorization = `${AWS4_ALGORITHM} Credential=${input.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`
 

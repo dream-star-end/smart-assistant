@@ -1,5 +1,5 @@
 import { isAllowedDelegateModel, isCodexManagedProbeModel } from '@openclaude/protocol'
-import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../contracts/engineCollaboration.js'
 import type { DelegateRuntimeHost } from '../delegateRuntime.js'
 import { observeNativeDelegation } from './nativeDelegation.js'
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'
@@ -96,7 +96,7 @@ async function submitManaged(host: DelegateRuntimeHost, runner: CodexAppServerRu
   const cwd = r.opts.cwd
   // Do not pull delegateRuntime or open a journal on the ordinary spawn path.
   const [{ nativeRuns }, { bindCodexManagedAdmission, managedSpawnVerified }, { openManagedBroker }] =
-    await Promise.all([import('../nativeRuns.js'), import('./codexManagedAdmission.js'), import('./codexManagedBroker.js')])
+    await Promise.all([import('./nativeRuns.js'), import('./codexManagedAdmission.js'), import('./codexManagedBroker.js')])
   let closed = false
   let child: CodexRpcTransportHost['proc'] = null
   let root: Omit<CodexManagedScope, 'turn' | 'authorized'> | undefined

@@ -4,6 +4,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { it } from 'node:test'
 import { KernelFileLockBusyError, MemoryBarrierTimeoutError, MemoryDir } from '@openclaude/storage'
 import { handleMemory, handleMemoryFile, type AgentHandlersHost } from '../agentHandlers.js'
+import { installMemoryControlsPort } from '../memoryTurnObserver.js'
+installMemoryControlsPort()
 
 interface Reply {
   status: number

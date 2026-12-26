@@ -8,6 +8,7 @@
  * - Robust JSON extraction, strict model/agent/effort validation, and safe cross-family fallback
  * - Briefing board post Markdown formatting
  */
+import { memberTimeoutSetting } from '../gatewayRuntimeSettings.js'
 import {
   AGENT_MODEL_AUTO,
   isAllowedDelegateModel,
@@ -15,7 +16,7 @@ import {
   type ExpertTeamPayload,
 } from '@openclaude/protocol'
 import type { AgentsConfig } from '@openclaude/storage'
-import { isCommercialBilledDelegateEngine } from '../engine/engineDelegateCapabilities.js'
+import { isCommercialBilledDelegateEngine, isDeliberationCandidate } from '../engine/engineDelegateCapabilities.js'
 import { getLocalCatalogView } from '../modelCatalogClient.js'
 import { extractBalancedJsonObject } from './parser.js'
 import { ROUNDTABLE_READONLY_ARCHIVE_GUIDANCE } from './prompts.js'
@@ -79,7 +80,7 @@ export function resolveRoundtableJudgeEffort(parentEffort?: string, judgeEffort?
 
 export function resolveRoundtableMemberTurnTimeoutMs(
   configured?: number,
-  envValue: string | undefined = process.env.OPENCLAUDE_ROUNDTABLE_MEMBER_TIMEOUT_MS,
+  envValue: string | undefined = memberTimeoutSetting(),
   _effort?: string,
 ): number | undefined {
   if (configured !== undefined) {
@@ -135,7 +136,7 @@ export async function collectPlannerCandidates(
   const requireLocalEngines = opts.requireLocalEngines ?? false
   if (view) {
     for (const model of view.models) {
-      if (!model.available || model.engine === 'cursor') continue
+      if (!isDeliberationCandidate(model)) continue
       if (!isAllowedDelegateModel(model.modelId)) continue
       if (requireLocalEngines && !isCommercialBilledDelegateEngine(model.engine)) continue
       const canonical = view.canonicalize(model.modelId)
@@ -348,7 +349,7 @@ function createModelValidator(opts: ParseRoundtablePlanOptions) {
     if (!catalogView) return true
     if (!catalogView.isRoutable(canonical)) return false
     const desc = catalogView.resolve(canonical)
-    if (desc && (!desc.available || desc.engine === 'cursor')) return false
+    if (desc && !isDeliberationCandidate(desc)) return false
     return true
   }
 

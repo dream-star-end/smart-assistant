@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import type { ContainerPreviewViewport } from '@openclaude/protocol'
 
-import { PreviewTicketPending } from '../ws/containerPreviewTickets.js'
+import { PreviewTicketPending } from '../types/containerErrors.js'
 import { requireAuth } from './auth.js'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
 import { requireActiveAccountVerifyDb } from './requireUser.js'

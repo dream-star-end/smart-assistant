@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { FLOW_LIMITS, FLOW_MODEL_CATALOG } from '../../flow/protocol.js'
 import { HttpError } from '../../http/util.js'
 import { addStudioBlobRef } from '../blobs.js'
+import { STUDIO_FLOW_CHANNELS, flowVideoControls } from '../providers/flowCapabilities.js'
 import type { MediaInput, MediaRequest } from '../providers/types.js'
 import { STUDIO_VISUAL_PER_KIND } from '../queue.js'
 import { type AdvanceDeps, dispatchRequest } from './advance.js'
@@ -36,7 +37,7 @@ const gone = () => new HttpError(404, 'STUDIO_FLOW_GONE', 'project media not fou
 const unavailable = () =>
   new HttpError(503, 'STUDIO_FLOW_UNAVAILABLE', 'requested Flow model unavailable')
 
-export function parseStudioFlow(body: unknown) {
+function parseFlowRequest(body: unknown) {
   const parsed = generate.safeParse(body)
   if (!parsed.success) throw invalid()
   const input = parsed.data
@@ -57,8 +58,9 @@ export function parseStudioFlow(body: unknown) {
     )
       throw invalid()
     // The installed bridge CLI has discrete Veo lengths; Omni limits interpolation.
-    if (model === 'veo-lite' && ![4, 6, 8].includes(durationSec)) throw invalid()
-    if (mode === 'i2v' && sources.length === 2 && durationSec > 10) throw invalid()
+    const controls = flowVideoControls(model)
+    if (controls?.durationStep && (durationSec - rule.minDurationSec!) % controls.durationStep) throw invalid()
+    if (mode === 'i2v' && sources.length === 2 && durationSec > (controls?.maxEndFrameSec ?? 10)) throw invalid()
   } else if (durationSec !== undefined) {
     throw invalid()
   }
@@ -83,7 +85,12 @@ export function parseStudioFlow(body: unknown) {
     )
       throw invalid()
   }
-  return { input, providerId: video ? 'flow-video' : 'flow-image' }
+  return { input, channel: STUDIO_FLOW_CHANNELS[rule.kind] }
+}
+
+export function parseStudioFlow(body: unknown) {
+  const { input, channel } = parseFlowRequest(body)
+  return { input, providerId: channel.id }
 }
 
 async function lockProject(c: PoolClient, uid: string, projectId: string) {
@@ -159,7 +166,8 @@ export async function queueStudioFlow(
   body: unknown,
 ) {
   if (!deps) throw unavailable()
-  const { input, providerId } = parseStudioFlow(body)
+  const { input, channel } = parseFlowRequest(body)
+  const providerId = channel.id
   const p = await lockProject(c, uid, projectId)
   // Under the project lock even a lost response/reload has just one reservation and one job.
   const prior = await c.query<{ id: string; same: boolean }>(
@@ -191,7 +199,7 @@ export async function queueStudioFlow(
                  WHEN t.kind='gen' THEN 'gen_' || split_part(t.payload #>> '{request,op}', '.', 1)
             END = $2
       LIMIT $3`,
-    [projectId, providerId === 'flow-video' ? 'gen_video' : 'gen_image', maxPending],
+    [projectId, channel.queueKind, maxPending],
   )
   if ((active.rowCount ?? 0) >= maxPending)
     throw new HttpError(409, 'STUDIO_FLOW_LIMIT', 'project queue full')

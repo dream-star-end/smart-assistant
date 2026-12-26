@@ -251,6 +251,7 @@ describe('GET /api/marketplace/search pagination (P1-3)', () => {
         mockReq('/api/marketplace/search?q=&kind=agent&limit=2&offset=0', token),
         page1.res,
         { jwtSecret: JWT_SECRET, skipDbActiveCheck: true },
+        async () => { throw new Error('embedding must not run before auth or for an empty query') },
       )
       assert.equal(page1.status, 200)
       const p1 = page1.json()
@@ -265,6 +266,7 @@ describe('GET /api/marketplace/search pagination (P1-3)', () => {
         mockReq('/api/marketplace/search?q=&kind=agent&limit=2&offset=4', token),
         page3.res,
         { jwtSecret: JWT_SECRET, skipDbActiveCheck: true },
+        async () => { throw new Error('embedding must not run before auth or for an empty query') },
       )
       assert.equal(page3.status, 200)
       const p3 = page3.json()

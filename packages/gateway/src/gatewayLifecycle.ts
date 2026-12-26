@@ -1,5 +1,6 @@
-import { officeFor } from './assistant/officeControl.js'
-import { rankReady } from './assistant/workPlan.js'
+import { preheatRequiresRoute } from './contracts/enginePreheat.js'
+import { dispatchSweepPeriod } from './gatewayRuntimeSettings.js'
+import { assistantOfficeScheduling } from './gatewayAssistantHost.js'
 import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
 import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
 /**
@@ -10,10 +11,8 @@ import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
  * `this.x` reads/writes are unchanged. GatewayLifecycleHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
-import { startUploadRetention, stopUploadRetention } from './uploadRetention.js'
-import { runStartupUploadTmpCleanup } from './uploadTmpCleanup.js'
+import { gatewayUploadMaintenance } from './gatewayUploadLifecycle.js'
 import { resolveWsMaxPayloadBytes } from './wsPayloadPolicy.js'
-import type { LogContext } from './logger.js'
 import { createServer } from 'node:http'
 import { join, resolve } from 'node:path'
 import type { ChannelContext } from '@openclaude/plugin-sdk'
@@ -21,7 +20,7 @@ import type { OutboundMessage } from '@openclaude/protocol'
 import { resolveGatewayListen } from './gatewayBind.js'
 import { type AgentDef, paths, getClientSession, healConfigModelPointers, readAgentsConfig, readConfig, turnDispatchInboxStats } from '@openclaude/storage'
 import { readV3MasterSinkConfig } from './v3MasterSink.js'
-import { isHiddenSystemAgentId } from './agentVisibility.js'
+import { isHiddenSystemAgentId } from '@openclaude/protocol'
 import { WebSocketServer } from 'ws'
 import { CronScheduler, deriveDefaultCronLabel } from './cron.js'
 import { deliverCronOutput, type CronDeliverDeps } from './cronDeliver.js'
@@ -54,9 +53,9 @@ import { formatJobTerminalMarkdown, injectPayloadFromJobTerminal } from './jobTe
 const ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE = 'ORIGIN_MESSAGE_PREVIOUSLY_FAILED'
 import { delegateCallbackMessageId, restoreDelegateJobSnapshots } from './delegateCompleter.js'
 import { eventBus } from './eventBus.js'
-import { buildSessionCrashNotice } from './turnFrames.js'
+import { buildSessionCrashNotice } from './contracts/sessionCrashNotice.js'
 import { startEventPersistence } from './eventPersist.js'
-import { startMemoryTurnObserver } from './memoryTurnObserver.js'
+import { installMemoryControlsPort, startMemoryTurnObserver } from './memoryTurnObserver.js'
 import { startMemoryUsageReporter } from './memoryUsageReporter.js'
 import {
   startMetricsCollection,
@@ -272,7 +271,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   }
 
   try {
-    await reconcileDelegateBootState(this, process.env)
+    await reconcileDelegateBootState(this)
     const summary = await recoverInterruptedSendToAgentIntents(
       (intent) => this._deliverInterruptedSendToAgentIntent(intent),
       process.env,
@@ -463,30 +462,12 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
 
   // OCV5-825: Non-blocking background `.tmp-*` orphan cleanup using fs/promises
   // so directory walks never block `httpServer.listen()` or event-loop readiness.
-  void runStartupUploadTmpCleanup({
+  gatewayUploadMaintenance.start({
     uploadsDir: paths.uploadsDir,
     includePerUserVolumes: Boolean(this.deps.commercial?.isUserVolumeMediaPath),
     shouldAbort: () => this._shuttingDown,
-    log: {
-      info: (msg, ctx) => this.log.info(msg, ctx as LogContext | undefined),
-      warn: (msg, ctx, err) => this.log.warn(msg, ctx as LogContext | undefined, err),
-    },
-  }).catch((err) => {
-    this.log.warn('upload .tmp orphan cleanup background task failed', undefined, err)
+    logger: () => this.log,
   })
-
-  try {
-    startUploadRetention({
-      info: (msg, ctx) => {
-        this.log.info(msg, ctx as LogContext | undefined)
-      },
-      warn: (msg, ctx, err) => {
-        this.log.warn(msg, ctx as LogContext | undefined, err)
-      },
-    })
-  } catch (err) {
-    this.log.warn('upload retention arm failed', undefined, err)
-  }
 
   this.httpServer = createServer((req, res) => this.handleHttp(req, res))
   // Loopback CLI relays (Antigravity Go net/http, Codex, CCB, MCP) stream SSE for
@@ -658,7 +639,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   this.cron.setProjectPorts(this.cronProjectPorts())
   this.cron.lastActiveChannel = this.lastActiveChannel
   this.cron.getRegisteredDeliverChannels = () => this.channels.keys()
-  const officeBinding = officeFor(this)
+  const { office: officeBinding, rankReady } = assistantOfficeScheduling(this)
   if (officeBinding) this.cron.setAssistantOffice({ ...officeBinding, run: input => this._runDelegateTask(input) })
   this.cron.start().catch((err) => this.log.error('cron start failed', undefined, err))
   if (isDelegateSmEnabled()) {
@@ -670,6 +651,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
 
   // Exact memory usage + current-fact freshness shadow. Fail-open observers
   // never alter turn execution or user-visible memory results.
+  installMemoryControlsPort()
   startMemoryTurnObserver()
   startMemoryUsageReporter()
 
@@ -898,7 +880,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
       },
     })
     this._taskboardPatrol = new PatrolEngine({
-      rankReady: (db, items, now) => officeBinding?.watching() ? rankReady(db, items, now) : undefined,
+      rankReady,
       preflightStages: (stages) => createTaskboardPreflight({ getAgentsConfig: () => this._getAgentsConfig(), defaultModel: this.deps.config.defaults.model })(stages),
       getDb: () => getTaskboardDb(),
       delegate: (input) => this._runTaskboardDelegate(input),
@@ -1129,9 +1111,7 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   } catch {
     /* best-effort shutdown: runtimeConfigClient stops timers idempotently */
   }
-  try {
-    stopUploadRetention()
-  } catch {}
+  gatewayUploadMaintenance.stop()
   if (this._taskboardTickTimer !== null) {
     clearInterval(this._taskboardTickTimer)
     this._taskboardTickTimer = null
@@ -1337,7 +1317,7 @@ export async function bootAutoResume(this: GatewayLifecycleHost): Promise<void> 
       })
       // As sessionPreheat: a Codex pre-warm without its route would check the chat's
       // thread against the local rollout store and drop a remote lane's thread id.
-      if (preExec?.engine === 'codex') {
+      if (preheatRequiresRoute(preExec?.engine)) {
         this.log.info('engine_preheat_skipped', { sessionKey, outcome: 'skipped_route_unknown' })
         continue
       }
@@ -1420,9 +1400,7 @@ export function _startTurnDispatchRecoveryLoop(
   if (this._turnDispatchRecoveryTimer) return
   // e2e 用 OC_TURN_DISPATCH_SWEEP_MS 压缩 tick 周期复现"sweep 撞在飞 turn"场景;
   // 生产不设 → 60s。clamp 防误配(过小空转,过大失去收敛时效)。
-  const envMs = Number(process.env.OC_TURN_DISPATCH_SWEEP_MS)
-  const RETRY_MS =
-    Number.isFinite(envMs) && envMs > 0 ? Math.min(Math.max(envMs, 1_000), 600_000) : 60_000
+  const RETRY_MS = dispatchSweepPeriod()
   this._turnDispatchRecoveryTimer = setInterval(() => {
     void (async () => {
       try {

@@ -48,7 +48,7 @@ import {
 } from './util.js'
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from '../auth/containerIdentity.js'
 import {
@@ -61,6 +61,7 @@ import {
   markRelayCredentialSuccess,
   resolveCodexRouteContext,
   type ResolvedCodexRouteContext,
+  isCodexAccountProvider,
 } from '../account-pool/groups.js'
 import { getCodexTokenSnapshot } from '../account-pool/store.js'
 import { zeroBuffer } from '../crypto/keys.js'
@@ -264,7 +265,7 @@ function hasRawPathTraversal(reqUrl: string): boolean {
  *
  * Security boundary:
  *  - Raw un-normalized path is checked for dot-segments/traversal BEFORE parsing.
- *  - Response is only sent AFTER `verifyContainerIdentity` and active binding checks
+ *  - Response is only sent AFTER container identity verification and active binding checks
  *    succeed (invalid/missing auth still returns 401/409).
  *  - Never forwarded to upstream `chatgpt.com` (zero residential proxy traffic,
  *    zero upstream credential read/exposure or failure marking).
@@ -1216,7 +1217,7 @@ function validateRefreshedBinding(
 }
 
 function isUsableActiveCodexBinding(row: CodexRelayBindingRow, originalGroupId: bigint | null): boolean {
-  if (row.provider !== 'codex' || row.accountStatus !== 'active' || row.codexAccountId === null) return false
+  if (!isCodexAccountProvider(row.provider) || row.accountStatus !== 'active' || row.codexAccountId === null) return false
   if (originalGroupId !== null && row.accountGroupId != null && row.accountGroupId !== originalGroupId) return false
   return true
 }
@@ -1462,7 +1463,7 @@ async function ensureActiveBoundCodexAccount(args: {
     sendJsonError(res, 503, 'NO_BOUND_CODEX_ACCOUNT', 'container has no codex account bound', requestId)
     return { ok: false }
   }
-  if (binding.provider === 'codex' && binding.accountStatus === 'cooldown') {
+  if (isCodexAccountProvider(binding.provider) && binding.accountStatus === 'cooldown') {
     const previousAccountId = binding.codexAccountId
     const recovery = await recoverPreflightCooldownBinding({
       req, res, containerId, expectedUserId, initialBinding: binding, deps, userLog,
@@ -1508,7 +1509,7 @@ async function ensureActiveBoundCodexAccount(args: {
     })
     return { ok: false }
   }
-  if (binding.provider !== 'codex' || binding.accountStatus !== 'active') {
+  if (!isCodexAccountProvider(binding.provider) || binding.accountStatus !== 'active') {
     const cooldownRemainingMs = computeRemainingMs(binding.cooldownUntil, deps.nowMs ?? (() => Date.now()))
     await cancelReservedImage('account_unavailable')
     userLog.warn('bound_account_not_active', {
@@ -1649,6 +1650,7 @@ export function makeDefaultCodexRelayDb(): CodexRelayDb {
 
 export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'internalCodexRelay' })
+  const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
   const envUpstreamBaseUrl = deps.upstreamBaseUrl ?? readCodexUpstreamBaseUrl()
   // Validate once at construction; invalid env should fail loudly during boot
   // rather than at first user request.
@@ -1724,9 +1726,9 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       }
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof verifyRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await verifyRequest(req, ctx)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn('identity_failed', { errcode: err.code })
@@ -2571,7 +2573,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           const bytes = replayBody?.take()
           if (!bytes) break
           const next = await waitForCodexReplacement({
-            req, ctx, identity, group: binding.accountGroupId, from: egress.accountId, deps,
+            req, ctx, identity, group: binding.accountGroupId, from: egress.accountId,
+            db: deps.db, verifyRequest,
             resolveDispatcher, readBoundAccountAccessToken, signal: controller.signal,
           })
           if (!next || res.headersSent || res.destroyed || controller.signal.aborted) break
@@ -2607,7 +2610,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
             committed: res.headersSent || res.destroyed })) break
           const bytes = replayBody.take(codexTransportModelId(rejectedRoute.modelId))
           if (!bytes) break
-          const owner = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization).catch(() => null)
+          const owner = await verifyRequest(req, ctx).catch(() => null)
           if (owner?.containerId !== identity.containerId || owner.userId !== identity.userId) break
           const next: ResolvedCodexRouteContext | null = await (deps.rebindApiRoute ?? rebindCodexApiRoute)({
             token: routeReq.token, userId: BigInt(identity.userId), containerId: identity.containerId,

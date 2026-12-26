@@ -33,6 +33,9 @@ function fixture(path = ':memory:') {
   return { inbox, parent: primaryKey(inbox, uid) }
 }
 
+const { installAssistantBoardPort } = await import('../../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 test('autonomy: persistent owner grant, no renewal on resume or replay, revocation survives restart', (t) => {
   const root = mkdtempSync(join(tmpdir(), 'assistant-grants-'))
   const path = join(root, 'state.db')

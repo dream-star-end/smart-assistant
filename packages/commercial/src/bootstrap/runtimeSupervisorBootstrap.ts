@@ -1,5 +1,6 @@
 /** V3 supervisor, Grok relay allocator, and sshMux/media/preheat bootstrap (OCV5-830). */
 import Docker from "dockerode";
+import { getChatProjectBindBySessionId } from "@openclaude/storage";
 import {
   MAX_DELEGATE_GROK_LEASES_PER_CONTAINER,
   createGrokRouteContextForModel,
@@ -590,6 +591,7 @@ export function buildContainerHelpersAndPreview(deps: {
         transport: makeNodeHttpContainerTransport(),
         bridgeSecret: deps.bridgeSecret,
         resolvePreparation: makeEnginePreheatPreparation({
+          loadProjectBinding: getChatProjectBindBySessionId,
           resolveAllowedModel: async (uid, modelId) => {
             const active = (
               await getPool().query<{ status: string }>("SELECT status FROM users WHERE id = $1", [

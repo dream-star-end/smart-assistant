@@ -2,7 +2,7 @@ import { ArrowUpRight, RefreshCw, WandSparkles, X } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { studioApi } from '../../lib/studio/api'
 import { tools, type Tool } from '../../lib/studio/creative'
-import { type FlowDraft, isFlowAsset } from '../../lib/studio/flow'
+import { type FlowDraft, flowProviderKind, isFlowAsset } from '../../lib/studio/flow'
 import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
 import { LazyBoundary } from '../ChunkErrorBoundary'
@@ -28,7 +28,7 @@ export function flowStatus(view: StudioProjectView, providers: ProvidersView) {
   const busy = takes.filter((t) => t.status === 'queued' || t.status === 'running').length
   const enabled = providers.kinds.some((k) =>
     k.providers.some(
-      (p) => (p.id === 'flow-image' || p.id === 'flow-video') && p.state !== 'disabled',
+      (p) => flowProviderKind(p.id) !== undefined && p.state !== 'disabled',
     ),
   )
   const last = assets.at(-1)

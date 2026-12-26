@@ -1,4 +1,4 @@
-import { dispatchTimingFields, PassiveStageTiming, type StageIdentity } from '../passiveStageTiming.js'
+import { dispatchTimingFields, PassiveStageTiming, type StageIdentity } from '../contracts/engineStageTiming.js'
 import type { TurnParams } from './engineAdapter.js'
 import type { EngineEvent } from './engineEvents.js'
 

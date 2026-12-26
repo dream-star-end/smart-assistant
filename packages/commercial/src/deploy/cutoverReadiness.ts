@@ -10,7 +10,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isRecord, readBoundedJson, sendJson } from '@openclaude/kernel'
-import { SupervisorError } from '../agent-sandbox/types.js'
+import { SupervisorError } from '../types/containerErrors.js'
 import {
   CUTOVER_FENCING_ERROR_CODE,
   type CutoverFenceOptions,

@@ -12,8 +12,9 @@
  * the bytes the engine CLI would have exchanged with a dedicated child process.
  */
 import { createHash } from 'node:crypto'
+import { type Socket, connect } from 'node:net'
 import { join } from 'node:path'
-import { DAEMON_GLOBAL_ENV_KEYS } from './sessionContext.js'
+import { DAEMON_GLOBAL_ENV_KEYS, type StdioLaunchSession } from './sessionContext.js'
 
 export const DAEMON_PROTOCOL_VERSION = 1
 /** Hello line cap: a full env block is a few KiB; anything beyond this is hostile/garbage. */
@@ -87,4 +88,69 @@ export function encodeLine(obj: unknown): Buffer {
 export function isDaemonModeEnabled(env: Readonly<Record<string, string | undefined>>): boolean {
   const raw = (env.OC_MCP_MEMORY_DAEMON ?? '').trim().toLowerCase()
   return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no')
+}
+
+export type DaemonHandshakeResult =
+  | { readonly kind: 'ok'; readonly socket: Socket; readonly leftover: Buffer }
+  | { readonly kind: 'unavailable' }
+  | { readonly kind: 'refused'; readonly reason: string }
+
+/**
+ * The caller verifies the private socket directory and ownership before connecting.
+ * Transfer only the per-session v1 hello. On success leave the socket paused and
+ * preserve any MCP bytes that arrived in the same chunk as the acknowledgement.
+ */
+export function tryDaemonHandshake(
+  socketPath: string,
+  readHello: StdioLaunchSession['helloFields'],
+): Promise<DaemonHandshakeResult> {
+  const { env, cwd } = readHello()
+  const hello: DaemonHello = {
+    type: 'oc-mcp-hello',
+    v: DAEMON_PROTOCOL_VERSION,
+    env,
+    cwd,
+  }
+  return new Promise((resolve) => {
+    const socket = connect(socketPath)
+    let settled = false
+    let buf = Buffer.alloc(0)
+    const finish = (r: DaemonHandshakeResult) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.off('data', onData)
+      socket.off('error', onError)
+      socket.off('close', onClose)
+      if (r.kind !== 'ok') socket.destroy()
+      else socket.pause()
+      resolve(r)
+    }
+    const timer = setTimeout(
+      () => finish({ kind: 'refused', reason: 'handshake timeout' }),
+      DAEMON_HELLO_TIMEOUT_MS,
+    )
+    const onError = () => finish({ kind: 'unavailable' })
+    const onClose = () => finish({ kind: 'refused', reason: 'daemon closed during handshake' })
+    const onData = (chunk: Buffer) => {
+      buf = Buffer.concat([buf, chunk])
+      const nl = buf.indexOf(0x0a)
+      if (nl < 0) return
+      let ack: DaemonAck
+      try {
+        ack = JSON.parse(buf.subarray(0, nl).toString('utf8')) as DaemonAck
+      } catch {
+        return finish({ kind: 'refused', reason: 'malformed ack' })
+      }
+      if (ack?.type === 'oc-mcp-ack' && ack.ok === true && ack.v === DAEMON_PROTOCOL_VERSION) {
+        return finish({ kind: 'ok', socket, leftover: buf.subarray(nl + 1) })
+      }
+      const reason = ack && ack.ok === false ? `${ack.code}: ${ack.message}` : 'unexpected ack'
+      finish({ kind: 'refused', reason })
+    }
+    socket.once('connect', () => socket.write(encodeLine(hello)))
+    socket.on('data', onData)
+    socket.on('error', onError)
+    socket.on('close', onClose)
+  })
 }

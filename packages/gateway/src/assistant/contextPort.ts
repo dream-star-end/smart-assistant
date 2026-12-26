@@ -1,3 +1,5 @@
+import { readRankedTurnContext } from '../contextFacade.js'
+import { recallPointer } from '../contracts/engineRecallTopic.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { TurnUserInput } from '../session/types.js'
 
@@ -60,4 +62,14 @@ export function withAssistantTail<T extends TurnUserInput>(input: T, tail?: Assi
   return (
     typeof input === 'string' ? tail.text + input : [{ type: 'text', text: tail.text }, ...input]
   ) as T
+}
+
+/** The authority still performs the access, identity, scan and post-read
+ * revocation checks. Mirror MemoryDir.renderForInjectionReadonly, but check
+ * expiry only for strong candidates instead of serially opening every note. */
+export async function readTurnRecallIndex(sessionId: string, query: string) {
+  const context = await readRankedTurnContext(sessionId, recallPointer, query.slice(0, 320))
+  return context?.status === 'ready'
+    ? context.sources.find(source => source.kind === 'core-index')?.content ?? null
+    : null
 }

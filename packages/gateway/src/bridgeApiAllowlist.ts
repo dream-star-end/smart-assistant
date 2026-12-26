@@ -25,8 +25,7 @@ export interface BridgeApiAllowRule {
 export const COLLAB_BRIDGE_SESSION_HEADER = 'x-openclaude-collab-session-id'
 export const COLLAB_BRIDGE_AGENT_HEADER = 'x-openclaude-collab-agent-id'
 export const COLLAB_BRIDGE_MODEL_HEADER = 'x-openclaude-collab-model-id'
-/** Master-authored only, and trusted only after all bridge bindings have been verified. */
-export const CODEX_NATIVE_BRIDGE_HEADER = 'x-openclaude-codex-native'
+export { CODEX_NATIVE_BRIDGE_HEADER } from './contracts/nativeBridge.js'
 
 export const COLLAB_BRIDGE_SESSION_ID_RE = CANONICAL_SESSION_ID_RE
 export const COLLAB_BRIDGE_AGENT_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/

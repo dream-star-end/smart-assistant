@@ -1,50 +1,32 @@
 import { QQBot } from '@tencent-connect/qqbot-nodejs'
-import {
-  extractIlinkText,
-  getIlinkUpdates,
-  sendIlinkText,
-  ILINK_SESSION_EXPIRED,
-} from '@openclaude/channel-wechat'
+import { createIlinkDirectSession } from '@openclaude/channel-wechat'
 import { InvalidBot, type Adapter, type Channel } from './protocol.js'
 
 export const wechat: Adapter = async (c) => {
-  async function send(sender: string, token: string, text: string) {
-    const ack = await sendIlinkText(c.bot.secret, sender, token, text)
-    if (!ack || ack.ret || ack.errcode) throw new Error('ilink rejected')
-  }
-  c.notify(async (text) => {
-    if (!c.bot.sender || !c.bot.dmToken) throw new Error('missing DM')
-    await send(c.bot.sender, c.bot.dmToken, text)
+  // The hub alone verifies the pairing and owns the current notification target.
+  // Never pass the SDK a Bot, the challenge, the user ID or a chat store.
+  const session = createIlinkDirectSession({
+    get botToken() { return c.bot.secret },
+    get cursor() { return c.bot.cursor },
+    get notificationTarget() {
+      const { sender, dmToken } = c.bot
+      return sender && dmToken ? { senderId: sender, contextToken: dmToken } : null
+    },
   })
-  while (!c.signal.aborted) {
-    const r = await getIlinkUpdates(c.bot.secret, c.bot.cursor ?? '')
-    if (c.signal.aborted) return
-    if ([ILINK_SESSION_EXPIRED, 40001, 40014].some((code) => r.errcode === code || r.ret === code))
-      throw new InvalidBot()
-    if (r.ret || r.errcode) throw new Error('ilink failed')
-    c.state('online')
-    for (const m of r.msgs ?? []) {
-      if (
-        typeof m.from_user_id !== 'string' ||
-        !m.context_token ||
-        m.group_id ||
-        m.room_id ||
-        m.from_user_id.endsWith('@im.bot')
-      )
-        continue
-      const sender = m.from_user_id.replace(/@im\.wechat$/, '')
-      if (!/^[A-Za-z0-9_-]+$/.test(sender)) continue
-      await c.deliver({
-        id: String(m.seq ?? m.message_id ?? m.client_id ?? ''),
-        sender,
-        text: extractIlinkText(m),
-        dmToken: m.context_token,
-        reply: (text) => send(sender, m.context_token, text),
-      })
-    }
-    if (r.get_updates_buf && r.get_updates_buf !== c.bot.cursor)
-      await c.cursor(String(r.get_updates_buf))
-  }
+  c.notify(session.notify)
+  const status = await session.run({
+    signal: c.signal,
+    online: () => c.state('online'),
+    receive: (message) => c.deliver({
+      id: message.id,
+      sender: message.senderId,
+      text: message.text,
+      dmToken: message.contextToken,
+      reply: message.reply,
+    }),
+    saveCursor: (value) => c.cursor(value),
+  })
+  if (status === 'expired') throw new InvalidBot()
 }
 
 export async function qq(

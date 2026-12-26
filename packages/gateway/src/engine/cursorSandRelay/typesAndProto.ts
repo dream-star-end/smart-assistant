@@ -1,3 +1,4 @@
+import { cursorRelaySettings, cursorStallSetting } from '../../gatewayRuntimeSettings.js'
 import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
@@ -13,7 +14,7 @@ import {
   AUTHORITY_HEADER,
   LOCAL_CATALOG_HEADER,
   TURN_LEASE_HEADER,
-} from '../../modelCatalogClient.js'
+} from '../../contracts/engineCatalogHeaders.js'
 import { type CursorSandBoxPolicy, isCursorSandBoxError } from '../cursorSandBox.js'
 import {
   CURSOR_SAND_NON_RETRYABLE_SUFFIX,
@@ -35,7 +36,7 @@ export const PING_MS = 5_000
 export const DEFAULT_UPSTREAM_LABEL = 'Cursor Sand'
 
 export function upstreamStallMs(): number {
-  const raw = Number.parseInt(process.env.OPENCLAUDE_CURSOR_SAND_STALL_MS ?? '', 10)
+  const raw = Number.parseInt(cursorStallSetting() ?? '', 10)
   return Number.isFinite(raw) && raw >= 30_000 ? raw : DEFAULT_UPSTREAM_STALL_MS
 }
 
@@ -147,7 +148,7 @@ export const PASSTHROUGH_FORWARDED_HEADERS = [
 ] as const
 
 export function defaultRelayPassthrough(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = cursorRelaySettings(),
 ): RelayPassthrough | null {
   const baseUrl = env.ANTHROPIC_BASE_URL?.trim().replace(/\/+$/, '')
   const authToken = env.ANTHROPIC_AUTH_TOKEN?.trim()

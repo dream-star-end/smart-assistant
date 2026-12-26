@@ -12,7 +12,7 @@ import {
   type getClientSessionPartial,
 } from '@openclaude/storage'
 import type { AdvisorConfigStore } from '../advisorConfigStore.js'
-import { retireMemorySource } from '../memoryProvenance.js'
+import { memoryControls } from '../contracts/featurePorts.js'
 import type { cancelSingleDelegateJob, DelegateCancelHost } from '../delegateCancel.js'
 import type {
   DelegateInflightSurfaceStore,
@@ -443,7 +443,7 @@ export function handleDeleteClientSessionRoute(
       let pending = false
       if (deleted) {
         try {
-          await retireMemorySource(userId, sessId)
+          await memoryControls().retireMemorySource(userId, sessId)
         } catch {
           // The source is already gone. Version-bound retirements retry in L1.
           pending = true

@@ -294,6 +294,32 @@ export function getEngineCapabilities(providerOrEngine: string | undefined): Eng
   return profile ? DEFAULT_ENGINE_CAPABILITIES[profile] : undefined
 }
 
+/**
+ * Catalog and session owners supply canonical engine ids, never provider aliases.
+ * A provider such as codex-native must not inherit a catalog-only capability.
+ */
+export function getCatalogEngineCapabilities(engine: string | undefined): EngineCapabilities | undefined {
+  if (typeof engine !== 'string' || normalizeKnownEngineId(engine) !== engine) return undefined
+  return getEngineCapabilities(engine)
+}
+
+/** Only a Codex V4 lane may carry remote native turn controls. This classifies
+ * transport, not a grant: the caller must still check the signed model and
+ * per-turn controls. Retired v1 lanes and provider aliases do not qualify. */
+export function isRemoteCodexEffortBackend(
+  backend: { readonly kind: string; readonly driverId?: string } | undefined,
+): backend is { readonly kind: 'remote-driver-v4'; readonly driverId: 'codex' } {
+  return backend?.kind === 'remote-driver-v4' && backend.driverId === 'codex'
+}
+
+export function supportsNativeEffortEngine(engine: string): boolean {
+  return engine === 'codex'
+}
+
+export function supportsLocalNativeEffortTarget(engine: string, executionBackend: unknown): boolean {
+  return supportsNativeEffortEngine(engine) && !executionBackend
+}
+
 export function resolvePromptSlotProfile(
   providerOrEngine: string | undefined,
   capabilities?: Partial<EngineCapabilities>,

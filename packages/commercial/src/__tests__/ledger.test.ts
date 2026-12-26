@@ -8,8 +8,16 @@ import {
   adminAdjust,
   InsufficientCreditsError,
   LEDGER_REASONS,
+  LEDGER_BUCKETS,
 } from "../billing/ledger.js";
 import { LEDGER_REASONS as ADMIN_LEDGER_REASONS } from "../admin/ledger.js";
+import { LEDGER_BUCKETS as CONTRACT_BUCKETS } from "../types/ledgerReasons.js";
+
+test("admin and billing retain one shared SQL enum contract", () => {
+  assert.strictEqual(ADMIN_LEDGER_REASONS, LEDGER_REASONS);
+  assert.strictEqual(LEDGER_BUCKETS, CONTRACT_BUCKETS);
+  assert.deepEqual([...LEDGER_BUCKETS], ["wallet", "period", "org_wallet", "org_period"]);
+});
 
 describe("InsufficientCreditsError", () => {
   test("code is ERR_INSUFFICIENT_CREDITS, shortfall = required - balance", () => {

@@ -12,6 +12,7 @@
  *   4. Swarm 交互式操控与剧本模板：
  *      POST /api/sessions/:id/swarm/command
  */
+import { fetchWithExecutionGuard } from './browserTransport'
 import { SWARM_PLAYBOOK_CATALOG, type SwarmPlaybookCategory, type SwarmPlaybookId } from "@openclaude/protocol/swarmPlaybookCatalog";
 import type { SwarmMemberSnapshot } from "@openclaude/protocol/swarmTypes";
 import type { AuthSession } from "../types";
@@ -117,7 +118,7 @@ export async function fetchOfficePreview(
   if (opts.maxRows !== undefined) params.set("maxRows", String(opts.maxRows));
   const body = await jsonOrThrow<{ preview?: OfficePreviewPayload }>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/file/office-preview?${params.toString()}`, {
+      fetchWithExecutionGuard(`/api/file/office-preview?${params.toString()}`, {
         method: "GET",
         credentials: "include",
         headers: bearerHeaders(t),
@@ -137,7 +138,7 @@ export async function fetchOfficePreviewPageBlob(
   signal?: AbortSignal,
 ): Promise<Blob> {
   const res = await callWithRefresh(auth, (t) =>
-    fetch(pageUrl, {
+    fetchWithExecutionGuard(pageUrl, {
       method: "GET",
       credentials: "include",
       headers: bearerHeaders(t),
@@ -246,7 +247,7 @@ export async function fetchResearchSpan(
   const path = `/api/me/research/library/${encodeURIComponent(docId)}/span/${encodeURIComponent(spanId)}${qs ? `?${qs}` : ""}`;
   return jsonOrThrow<LocatedSpan>(
     callWithRefresh(auth, (t) =>
-      fetch(path, {
+      fetchWithExecutionGuard(path, {
         method: "GET",
         credentials: "include",
         headers: bearerHeaders(t),
@@ -263,7 +264,7 @@ export async function fetchResearchDocumentPdf(
 ): Promise<ArrayBuffer> {
   const path = `/api/me/research/library/${encodeURIComponent(docId)}/pdf`;
   const res = await callWithRefresh(auth, (t) =>
-    fetch(path, {
+    fetchWithExecutionGuard(path, {
       method: "GET",
       credentials: "include",
       headers: bearerHeaders(t),
@@ -287,7 +288,7 @@ export async function verifyResearchClaim(
 ): Promise<VerifyClaimResult> {
   return jsonOrThrow<VerifyClaimResult>(
     callWithRefresh(auth, (t) =>
-      fetch("/api/me/research/verify-claim", {
+      fetchWithExecutionGuard("/api/me/research/verify-claim", {
         method: "POST",
         credentials: "include",
         headers: {
@@ -398,7 +399,7 @@ export async function listPendingDecisions(
   const qs = params.toString();
   return jsonOrThrow<ListPendingDecisionsResponse>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/me/pending-decisions${qs ? `?${qs}` : ""}`, {
+      fetchWithExecutionGuard(`/api/me/pending-decisions${qs ? `?${qs}` : ""}`, {
         method: "GET",
         credentials: "include",
         headers: bearerHeaders(t),
@@ -415,7 +416,7 @@ export async function resolvePendingDecision(
 ): Promise<ResolvePendingDecisionResponse> {
   return jsonOrThrow<ResolvePendingDecisionResponse>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/me/pending-decisions/${encodeURIComponent(id)}/resolve`, {
+      fetchWithExecutionGuard(`/api/me/pending-decisions/${encodeURIComponent(id)}/resolve`, {
         method: "POST",
         credentials: "include",
         headers: {
@@ -467,7 +468,7 @@ export async function sendSwarmSteer(
 ): Promise<SwarmSteerSuccess> {
   return jsonOrThrow<SwarmSteerSuccess>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+      fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
         method: "POST",
         credentials: "include",
         headers: {
@@ -494,7 +495,7 @@ export async function requestSwarmTerminate(
 ): Promise<SwarmTerminateSuccess> {
   return jsonOrThrow<SwarmTerminateSuccess>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+      fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
         method: "POST",
         credentials: "include",
         headers: {
@@ -569,7 +570,7 @@ export async function addRoundtableMember(
 ): Promise<RoundtableAddMemberSuccess> {
   return jsonOrThrow<RoundtableAddMemberSuccess>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+      fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
         method: "POST",
         credentials: "include",
         headers: {
@@ -597,7 +598,7 @@ export async function triggerRoundtableNextRound(
 ): Promise<RoundtableNextRoundSuccess> {
   return jsonOrThrow<RoundtableNextRoundSuccess>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+      fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
         method: "POST",
         credentials: "include",
         headers: {
@@ -623,7 +624,7 @@ export async function concludeRoundtable(
 ): Promise<RoundtableConcludeSuccess> {
   return jsonOrThrow<RoundtableConcludeSuccess>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+      fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
         method: "POST",
         credentials: "include",
         headers: {
@@ -646,7 +647,7 @@ export async function pauseRoundtable(
 ): Promise<RoundtablePauseSuccess> {
   return jsonOrThrow<RoundtablePauseSuccess>(
     callWithRefresh(auth, (t) =>
-      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
+      fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(sessionId)}/swarm/command`, {
         method: "POST",
         credentials: "include",
         headers: {

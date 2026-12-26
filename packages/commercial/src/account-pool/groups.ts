@@ -205,9 +205,21 @@ function parseRelay(row: RawRelayCredentialRow): RelayCredentialRow {
   };
 }
 
+// Subscription bindings and API relay groups share the same provider namespace,
+// but only API groups additionally require the api_relay kind.
+export function isCodexAccountProvider(provider: unknown): provider is "codex" {
+  return provider === "codex";
+}
+
+/** Relay credential management, initial routing and handoff must agree on the
+ * same group class. Enabled/status checks remain specific to each operation. */
+export function isCodexRelayGroup(group: Pick<AccountGroupRow, "kind" | "provider">): boolean {
+  return group.kind === "api_relay" && isCodexAccountProvider(group.provider);
+}
+
 export function assertSupportedGroupCombo(kind: AccountGroupKind, provider: AccountGroupProvider): void {
   if (kind === "official_oauth" && (provider === "claude" || provider === "codex" || provider === "grok" || provider === "cursor")) return;
-  if (kind === "api_relay" && provider === "codex") return;
+  if (isCodexRelayGroup({ kind, provider })) return;
   throw new RangeError("unsupported_group_kind_provider");
 }
 
@@ -408,7 +420,7 @@ export async function createRelayCredential(input: CreateRelayCredentialInput): 
   const group = await getAccountGroup(input.group_id);
   if (!group) throw new RangeError("group_not_found");
   assertSupportedGroupCombo(group.kind, group.provider);
-  if (group.kind !== "api_relay" || group.provider !== "codex") throw new RangeError("group_not_api_relay_codex");
+  if (!isCodexRelayGroup(group)) throw new RangeError("group_not_api_relay_codex");
 
   const key = loadKmsKey();
   let apiKeyBuf: Buffer | null = Buffer.from(input.api_key, "utf8");
@@ -651,7 +663,7 @@ export async function resolveCodexRouteContext(args: {
   const group = await getAccountGroup(ctx.group_id);
   const credential = await getRelayCredential(ctx.credential_id);
   if (!group || !credential) return null;
-  if (!group.enabled || group.kind !== "api_relay" || group.provider !== "codex") return null;
+  if (!group.enabled || !isCodexRelayGroup(group)) return null;
   if (credential.status !== "active") return null;
   if (credential.cooldown_until && credential.cooldown_until > new Date()) return null;
 

@@ -60,7 +60,20 @@ import {
   shutdownSessionOp,
 } from './remoteSwarm/operatorControl.js'
 
-import { activeMcpContexts, activeRuntimeBySession } from './remotePool/swarmMcpContext.js'
+import { activeMcpContexts, activeRuntimeBySession, lookupRemoteSwarmMcpContext } from './remotePool/swarmMcpContext.js'
+import {
+  hasProjectedDelegatesForParent, mergeProjectedDelegatesIntoSwarmSnapshot, subscribeProjectedDelegatesForParent,
+} from './delegate/swarmProjection.js'
+
+/** Shared read side for the engine's remote MCP and hybrid board projections. */
+export const engineSwarmReads = Object.freeze({
+  lookupMcpContext: lookupRemoteSwarmMcpContext,
+  delegates: Object.freeze({
+    has: hasProjectedDelegatesForParent,
+    merge: mergeProjectedDelegatesIntoSwarmSnapshot,
+    subscribe: subscribeProjectedDelegatesForParent,
+  }),
+})
 export {
   lookupRemoteSwarmMcpContext,
   lookupRemoteSwarmRuntimeForSession,
@@ -95,17 +108,10 @@ export {
   resolveRemoteSwarmMemberModel,
 }
 
-let defaultRuntimeFactory: (() => RemoteSwarmRuntime) | null = null
-
-export function setDefaultRemoteSwarmRuntimeFactory(
-  factory: (() => RemoteSwarmRuntime) | null,
-): void {
-  defaultRuntimeFactory = factory
-}
-
-export function resolveDefaultRemoteSwarmRuntime(): RemoteSwarmRuntime | null {
-  return defaultRuntimeFactory ? defaultRuntimeFactory() : null
-}
+export {
+  setDefaultRemoteSwarmRuntimeFactory,
+  resolveDefaultRemoteSwarmRuntime,
+} from './contracts/remoteSwarmBinding.js'
 
 /**
  * Revoke the coordinator's MCP swarm context when the user turns OFF the Swarm

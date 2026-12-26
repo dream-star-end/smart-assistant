@@ -1,10 +1,10 @@
 /**
  * Postgres data layer facade for the station-internal skill/agent/connector marketplace.
  *
- * Slim facade preserving 100% of public value & type exports while keeping
- * `process.env` reads (`OC_RUNTIME_CHANNEL`) in this top-level module.
+ * The marketplace keeps live channel resolution for its public gates and repositories.
  */
 
+import { resolveMarketplaceChannel } from '../configRegistry/runtimeLabels.js'
 import {
   getInstallableVersionTarget,
   installApprovedVersion,
@@ -94,20 +94,16 @@ import {
   setMarketplaceRuntimeChannelResolver,
 } from './db/typesAndErrors.js'
 
-function resolveRuntimeChannelFromEnv(): string {
-  return process.env.OC_RUNTIME_CHANNEL?.trim() || 'v3'
-}
-
-setMarketplaceRuntimeChannelResolver(resolveRuntimeChannelFromEnv)
+setMarketplaceRuntimeChannelResolver(resolveMarketplaceChannel)
 
 export function marketplaceAgentsEnabled(
-  channel: string = process.env.OC_RUNTIME_CHANNEL?.trim() || 'v3',
+  channel: string = resolveMarketplaceChannel(),
 ): boolean {
   return isMarketplaceAgentsChannelEnabled(channel)
 }
 
 export function marketplaceConnectorsEnabled(
-  channel: string = process.env.OC_RUNTIME_CHANNEL?.trim() || 'v3',
+  channel: string = resolveMarketplaceChannel(),
 ): boolean {
   return isMarketplaceConnectorsChannelEnabled(channel)
 }

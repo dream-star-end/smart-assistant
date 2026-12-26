@@ -16,6 +16,8 @@
  *
  * Lookup failures mean "not configured". The key is never logged.
  */
+import { cleanKey, queryPoolService } from './poolLookup.js'
+import { geminiFallbackSetting } from '../configRegistry/integrationSettings.js'
 import {
   apiKeyPoolHasMembers,
   apiKeyPoolShouldQuery,
@@ -29,12 +31,6 @@ const TTL_MS = 15_000
 const MAX_CACHE_ENTRIES = 64
 
 const cache = new Map<string, { key: string; at: number }>()
-
-function cleanKey(value: string | null | undefined): string {
-  const key = (value ?? '').trim()
-  if (!key || /[\r\n\0]/.test(key)) return ''
-  return key
-}
 
 function setCachedKey(sticky: string, key: string, at: number): void {
   if (cache.size >= MAX_CACHE_ENTRIES && !cache.has(sticky)) {
@@ -55,32 +51,6 @@ export function resetGeminiPlatformKeyCacheForTests(): void {
   cache.clear()
 }
 
-async function queryPoolService(
-  service: string,
-  sticky: string,
-  shouldQuery: (service: string) => boolean,
-  hasMembers: (service: string) => boolean,
-  selectKey: (service: string, sticky: string) => Promise<{ apiKey?: string | null } | null>,
-): Promise<{ owned: boolean; key: string | null }> {
-  if (!shouldQuery(service)) return { owned: false, key: null }
-  let pooled = ''
-  try {
-    const selected = await selectKey(service, sticky)
-    pooled = cleanKey(selected?.apiKey)
-  } catch {
-    pooled = ''
-  }
-  // After selectApiKey the snapshot is fresh. A pool that holds rows for this
-  // service owns the decision, including "none usable" after an admin disable.
-  if (hasMembers(service)) {
-    return { owned: true, key: pooled || null }
-  }
-  if (pooled) {
-    return { owned: true, key: pooled }
-  }
-  return { owned: false, key: null }
-}
-
 export async function selectGeminiPlatformKey(
   sticky = 'platform-gemini',
   deps?: GeminiPlatformKeyDeps,
@@ -89,7 +59,7 @@ export async function selectGeminiPlatformKey(
   const hasMembers = deps?.hasMembers ?? apiKeyPoolHasMembers
   const selectKey = deps?.selectKey ?? selectApiKey
   const now = (deps?.now ?? Date.now)()
-  const env = deps?.env ?? process.env
+  const env = deps?.env
 
   const hit = cache.get(sticky)
   if (hit && now - hit.at < TTL_MS) return hit.key
@@ -103,7 +73,7 @@ export async function selectGeminiPlatformKey(
     }
   }
 
-  const envKey = cleanKey(env.GEMINI_API_KEY) || null
+  const envKey = cleanKey(geminiFallbackSetting(env)) || null
   if (envKey) setCachedKey(sticky, envKey, now)
   else cache.delete(sticky)
   return envKey

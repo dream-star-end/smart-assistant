@@ -13,18 +13,10 @@
  */
 import { access, realpath } from 'node:fs/promises'
 import { posix } from 'node:path'
+import { HOST_SELFHOST_REPO_ROOT, resolveHostRepoRoot } from './memoryRuntimeSettings.js'
 
 export const CONTAINER_REPO_ROOT = '/opt/openclaude'
-export const HOST_SELFHOST_REPO_ROOT = '/opt/openclaude/openclaude-v5-selfhost'
-
-/**
- * Host repo root: `HOST_REPO_ROOT` env override, then the registered `OC_V5_SELFHOST_REPO_ROOT`,
- * else the legacy selfhost tree (back-compat default). Only absolute paths are honoured.
- */
-export function resolveHostRepoRoot(env: Record<string, string | undefined> = process.env): string {
-  const raw = env.HOST_REPO_ROOT?.trim() || env.OC_V5_SELFHOST_REPO_ROOT?.trim()
-  return raw?.startsWith('/') ? raw : HOST_SELFHOST_REPO_ROOT
-}
+export { HOST_SELFHOST_REPO_ROOT, resolveHostRepoRoot }
 
 export interface ContainerHostPathOptions {
   readonly containerRoot?: string

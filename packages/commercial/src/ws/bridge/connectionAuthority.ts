@@ -5,6 +5,7 @@ import {
   CODEX_PERSISTENT_CAPABILITY,
   REMOTE_CODEX_OPTIONS_CAPABILITY,
   remoteCodexBaseId,
+  turnLanePolicy,
   resolveEffectiveTurnServiceTier,
   isClientMessageId,
   isHiddenSystemAgentId,
@@ -54,7 +55,7 @@ import {
   trackEnrichmentDispatch,
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE, ModelNotAvailableError } from "./constants.js";
-import { isNonCcbAuthorityEngine } from "./enginePolicy.js";
+import { authorityLanePolicy, isNonCcbAuthorityEngine } from "./enginePolicy.js";
 import type {
   AdmittedDispatch,
   BridgeConnectionCtx,
@@ -207,7 +208,7 @@ function isCodexContextTierUnsupportedOnContainer(
   exec: Pick<ResolvedTurnExecution, "engine" | "placement" | "canonicalModel" | "upstreamModelId">,
 ): boolean {
   return (
-    exec.engine === "codex" && exec.placement !== "remote_pool" && !ctx.endpoint?.desktop &&
+    authorityLanePolicy(exec).checkCodexContextTier && !ctx.endpoint?.desktop &&
     !ctx.containerHasCodexContextTiers && codexModelRequiresRuntimeContextTierCapability(exec.canonicalModel, exec.upstreamModelId)
   );
 }
@@ -440,7 +441,7 @@ export function withRemoteCodexTurnOptions(
   options: RemoteCodexOptions,
 ): ResolvedTurnExecution | null {
   const base = remoteCodexBaseId(exec.canonicalModel);
-  if (!base || exec.placement !== "remote_pool" || exec.engine !== "codex" ||
+  if (!base || exec.placement !== "remote_pool" || !turnLanePolicy(exec.engine).remoteCodexOptions ||
       exec.upstreamModelId !== base || frame.model !== exec.canonicalModel) return null;
   const native = frame.effortLevel === "ultra" || frame.effortLevel === "persistent" ? frame.effortLevel : null;
   const content = frame.content as { imageEdit?: unknown; recovery?: { automatic?: unknown } } | undefined;
@@ -485,7 +486,7 @@ export async function sealAuthorityFieldsOrReject(
   };
   let exec = args.exec;
   const frame = args.inboundFrame;
-  const advancedRemoteCodex = exec.placement === "remote_pool" && exec.engine === "codex" &&
+  const advancedRemoteCodex = exec.placement === "remote_pool" && turnLanePolicy(exec.engine).remoteCodexOptions &&
     (frame?.effortLevel === "ultra" || frame?.effortLevel === "persistent" || frame?.serviceTier != null);
   if (advancedRemoteCodex && frame) {
     if (ctx.endpoint?.desktop || !ctx.containerHasRemoteCodexOptions || !ctx.shared.deps.remoteCodexOptions) {

@@ -21,6 +21,17 @@ export {
   type PairingStart,
   type PairStatus,
 } from './pairing.js'
+// Direct messages for master-managed bindings, without a gateway-side pairing store.
+export {
+  createIlinkDirectSession,
+  startIlinkDirectScan,
+  type IlinkDirectInbox,
+  type IlinkDirectMessage,
+  type IlinkDirectScan,
+  type IlinkDirectSession,
+  type IlinkDirectSessionOptions,
+} from './iLinkDirect.js'
+
 // iLink low-level API — explicitly re-exported so cross-package consumers
 // (commercial admin alert worker & WeChat adapters) go through the package
 // boundary instead of deep relative paths. Required by S12a & R2 guardrails.

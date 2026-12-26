@@ -7,7 +7,7 @@ import {
   PROJECT_MEMORY_INDEX_MAX_CHARS,
   PROJECT_MEMORY_INDEX_MAX_LINES,
   ProjectMemoryDir,
-  ProjectMemoryLedger,
+  type ProjectMemoryOfficialRow,
   assertIdentityCompatExecution,
   createDualTemporalFactReader,
   defaultOcp07MemoryDbPath,
@@ -479,7 +479,10 @@ const PROJECT_MEMORY_HEADER = `# PROJECT MEMORY（仅当前绑定项目；不得
 动态事实必须 live 核验，不得把过期条目当事实。新沉淀请写候选（memory-candidates/，登记后立即生效），不要改正式文件。
 检索：\`oc-memory project-search "<query>"\` / \`oc-memory fact-query\`（不污染 core-search）。`
 
-export async function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
+export async function buildProjectMemorySlotWithLedger(
+  ctx: PromptSlotContext,
+  listOfficial: (boardId: string) => Promise<readonly ProjectMemoryOfficialRow[]>,
+): Promise<PromptSlot | null> {
   if (ignoresMemory(ctx.sessionKey) || !isProjectContextEnabled()) return null
   const isSwarm = isSwarmWorkerSessionKey(ctx.sessionKey)
   const maxBytes = isSwarm ? SWARM_PROJECT_MEMORY_MAX_BYTES : PROJECT_MEMORY_MAX_BYTES
@@ -498,9 +501,7 @@ export async function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<Pr
   } else {
     if (!boardId) return null
     try {
-      const { getTaskboardDb } = await import('./taskboard/db/index.js')
-      const ledger = new ProjectMemoryLedger(getTaskboardDb())
-      const official = ledger.listOfficial(boardId)
+      const official = await listOfficial(boardId)
       index = await new ProjectMemoryDir(boardId).renderOfficialIndex(
         official.map((row) => ({
           slug: row.slug,

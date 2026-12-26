@@ -295,6 +295,9 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(isAntigravityModelForUi("antigravity-gemini-4-carbon-remote", models)).toBe(true);
     expect(isAntigravityModelForUi("custom-agy-remote-alias", models)).toBe(true);
     expect(isAntigravityModelForUi("antigravity-foo-remote", [])).toBe(true);
+    expect(isAntigravityModelForUi("antigravity-foo-remote", [
+      { id: "antigravity-foo-remote", engine: "ccb" },
+    ])).toBe(false);
     expect(isAntigravityModelForUi("gpt-6.2-astra", models)).toBe(false);
   });
 

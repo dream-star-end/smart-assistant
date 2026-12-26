@@ -15,12 +15,13 @@ import {
   type TurnPromptProof,
 } from '@openclaude/protocol'
 import { decideEngineCwd } from './engineCwd.js'
-import { readAssistantTail, withAssistantTail } from './assistant/contextPort.js'
+import { readAssistantTail, readTurnRecallIndex, withAssistantTail } from './assistant/contextPort.js'
 import { isCcbSlashCommandPrompt } from './ccbNativeCompaction.js'
-import { restartRunnerForConfigChange } from './runnerConfigRestart.js'
+import { restartRunnerForConfigChange } from './engine/runnerConfigRestart.js'
 import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs, cancelIdlePreExpiry } from './boxContextBudget.js'
 import { cc5SessionBackend, assertFreshCc5Session } from './cc5SessionBackend.js'
-import { buildHistoricalContextPayload, buildHistoricalContextPrompt } from './historicalContextPayload.js'
+import { buildModeTitle, withBuildModeWorkflow } from './inbound/appDevelopmentMode.js'
+import { attachHistoricalContextImages, buildHistoricalContextPayload, buildHistoricalContextPrompt } from './historicalContextPayload.js'
 import { getSystemHelpRelay, isSystemHelpBrokerEngineSupported } from './systemHelpRelay.js'
 import {
   prepareRunnerPromptPrivacy,
@@ -90,18 +91,17 @@ import {
   isEngineEnabled,
   resolveEngine,
 } from './engine/registry.js'
-import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthority.js'
+import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
 import { normalizeEngineTag } from './resumeStore.js'
-import { adoptRunContext } from './runContextPersist.js'
+import { adoptRunContext, persistRunContextSnapshot } from './runContextPersist.js'
 import { pickIdleTimeoutMs } from './engine/engineIdleTimeouts.js'
 import { isCommercialManagedRuntime } from './v3MasterSink.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { startMemoryTurnPolicyLease } from './memoryTurnPolicyLease.js'
-import { readTurnRecallIndex } from './engine/astraTurnRecall.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
-import { recordProvidedMemoryHints } from './memoryTurnObserver.js'
+import { memoryControls } from './contracts/featurePorts.js'
 import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.js'
 import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './remotePool/resumeId.js'
@@ -134,7 +134,7 @@ import type {
   SubmitOpts,
   TurnUserInput,
 } from './session/types.js'
-import { dispatchTimingFields, PassiveStageTiming } from './passiveStageTiming.js'
+import { dispatchTimingFields, PassiveStageTiming } from './contracts/engineStageTiming.js'
 import { applyEngineRoutes } from './engine/routeOverrides.js'
 import {
   applyRuntimeIdentityAdmission,
@@ -242,6 +242,9 @@ function persistServerAuthoredTurn(
 
 function buildContextPrepDeps(host: SessionSubmitHost): SubmitContextPrepDeps {
   return {
+    // Build-mode helpers travel with this exact submit generation. The media
+    // adapter and runner lifecycle stay on their resident host modules.
+    buildModeTitle, withBuildModeWorkflow, attachHistoricalContextImages,
     isRemoteV4ResumeId,
     parseRemoteV4ResumeId,
     buildHistoricalContextPrompt,
@@ -855,7 +858,7 @@ export async function submit(
       if (!logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
         assistantTail?.acknowledge?.()
         const count = provided + (assistantTail?.providedMemoryCount ?? 0)
-        if (count && session._currentTurnIndex) this._trackPersistence(recordProvidedMemoryHints(
+        if (count && session._currentTurnIndex) this._trackPersistence(memoryControls().recordProvidedMemoryHints(
           session.sessionKey, session.agentId, session._currentTurnIndex, count,
         ))
       }
@@ -1305,7 +1308,8 @@ async function createAndRegisterSession(args: {
     },
     effortLevel: opts.effortLevel === null ? undefined : opts.effortLevel,
     sessionId: repoSessionId, projectId: opts.projectId ?? undefined,
-    runContext: opts.runContext, frozenProjectContext: opts.frozenProjectContext, getRepoSnapshot: host._getRepoSnapshot,
+    runContext: opts.runContext, persistRunContextSnapshot,
+    frozenProjectContext: opts.frozenProjectContext, getRepoSnapshot: host._getRepoSnapshot,
     workload: opts.workload, skillTrainRunId: opts.skillTrainRunId, skillEvalMode: opts.skillEvalMode,
     skillEvalExclude: opts.skillEvalExclude, skillEvalDraft: opts.skillEvalDraft, usageAttribution: opts.usageAttribution,
     hermeticNoTools: opts.hermeticNoTools, advisorExecutionLock: opts.advisorExecutionLock, structuredOutputSchema: opts.structuredOutputSchema,

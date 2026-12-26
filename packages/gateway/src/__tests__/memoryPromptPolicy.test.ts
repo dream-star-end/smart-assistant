@@ -11,7 +11,8 @@ import { LocalTurnHints } from '../engine/localTurnHints.js'
 import { AstraTurnRecall } from '../engine/astraTurnRecall.js'
 import type { EngineAdapter } from '../engine/engineAdapter.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
-import { buildMemorySlotParts, buildProjectMemorySlot, memoryInstructionsFingerprint } from '../promptSlotIdentityAndMemory.js'
+import { buildMemorySlotParts, memoryInstructionsFingerprint } from '../promptSlotIdentityAndMemory.js'
+import { buildProjectMemorySlot } from '../promptSlots.js'
 
 const ctx = { sessionKey: 'agent:main:webchat:dm:scope', agentId: 'main' }
 const query = '上次云端审计的方案'

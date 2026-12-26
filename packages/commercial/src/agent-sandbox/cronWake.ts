@@ -30,6 +30,7 @@ import {
 } from "@openclaude/gateway";
 import { parse as parseYaml } from "yaml";
 
+import { isMasterEngineLocalTurnExempt } from "../configRegistry/turnRouting.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
 import { getRuntimeChannel, type RuntimeChannel } from "../runtimeChannel.js";
 
@@ -296,7 +297,7 @@ export async function runCronWakeRescan(deps: RescanDeps): Promise<RescanResult>
       }
       let { nextFireAt, jobsEnabled } =
         text === null ? { nextFireAt: null, jobsEnabled: 0 } : computeMinNextFire(text, new Date(now()));
-      if (process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === "1") {
+      if (isMasterEngineLocalTurnExempt()) {
         const deadline = await assistantWatchDeadline(path, now());
         if (deadline && (!nextFireAt || deadline < nextFireAt)) {
           nextFireAt = deadline;

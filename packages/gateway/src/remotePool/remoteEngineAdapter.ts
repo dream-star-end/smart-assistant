@@ -7,6 +7,7 @@
  * - SwarmBoard watcher & sleep/wake activation filtering to `remoteSwarmBridge`,
  * - Usage normalization, event translation, and terminal receipt settlement to `remoteAdapterHelpers`.
  */
+import { desktopNativeProbeSettings, hasRemoteStandbyIdentity, standbyToolHostSettings } from '../gatewayRuntimeSettings.js'
 import { RenewTurnLeaseError } from '../masterTurnLease.js'
 import { EventEmitter } from 'node:events'
 import { existsSync } from 'node:fs'
@@ -165,11 +166,11 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
       return
     }
     if (
-      !isDesktopExecEnvEnabled(process.env) &&
-      isStandbyCc5ToolHostEnabled(process.env) &&
-      process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+      !isDesktopExecEnvEnabled(desktopNativeProbeSettings()) &&
+      isStandbyCc5ToolHostEnabled(standbyToolHostSettings()) &&
+      hasRemoteStandbyIdentity()
     ) {
-      await prewarmStandbyCc5ToolHost('/home/agent/.openclaude/.cc5-native-tools', process.env).catch(
+      await prewarmStandbyCc5ToolHost('/home/agent/.openclaude/.cc5-native-tools').catch(
         () => false,
       )
     }

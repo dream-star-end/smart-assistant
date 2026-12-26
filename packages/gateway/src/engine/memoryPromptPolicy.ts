@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isPersonalMemoryRecallEnabled, paths } from '@openclaude/storage'
+import { PERSONAL_MEMORY_RECALL_DISABLED_FILENAME, paths } from '@openclaude/storage/paths'
 import type { EngineAdapter } from './engineAdapter.js'
 
 type Mode = 'none' | 'project-only' | 'narrow' | 'full'
@@ -16,9 +16,21 @@ interface Restrictions {
 // Opaque empty file: no session or content is written. A new inode on each
 // management edit separates frozen envelopes even across gateway restarts.
 const marker = join(paths.home, '.memory-hints-revision')
+const personalRecallDisabled = join(paths.home, PERSONAL_MEMORY_RECALL_DISABLED_FILENAME)
+function statNoFollow(file: string) {
+  return lstatSync(file, { bigint: true })
+}
+function isPersonalMemoryRecallEnabled(_agentId: string): boolean {
+  try {
+    statNoFollow(personalRecallDisabled)
+    return false
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+}
 function durableStamp(): string {
   try {
-    const st = lstatSync(marker, { bigint: true })
+    const st = statNoFollow(marker)
     return [st.ino, st.ctimeNs].join(':')
   } catch (err) {
     return (err as NodeJS.ErrnoException).code === 'ENOENT' ? '' : randomUUID()

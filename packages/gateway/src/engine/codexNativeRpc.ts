@@ -1,6 +1,7 @@
 /** One bounded, non-conversational app-server per native catalog operation. */
 import childProcess from 'node:child_process'
 import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
+import { nativeCodexHome } from '../gatewayRuntimeSettings.js'
 import { buildCodexTelemetryHardeningArgs } from './codexShared.js'
 
 const methods = [
@@ -46,7 +47,7 @@ export async function withCodexNativeRpc<T>(
   cwd: string,
   run: (rpc: CodexNativeRpc) => Promise<T>,
 ): Promise<T> {
-  if (process.env.CODEX_HOME !== home || cwd !== workspace) throw new Error('CODEX_NATIVE_UNAVAILABLE')
+  if (nativeCodexHome() !== home || cwd !== workspace) throw new Error('CODEX_NATIVE_UNAVAILABLE')
   if (active >= maxConcurrent) throw new Error('CODEX_NATIVE_BUSY')
   let child: ReturnType<typeof launch>
   try { child = launch() } catch { throw new Error('CODEX_NATIVE_UNAVAILABLE') }

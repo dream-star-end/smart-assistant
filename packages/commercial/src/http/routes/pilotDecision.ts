@@ -6,7 +6,7 @@ import { createAntigravityDirectorAdapter } from '../proxy/antigravityDirectorAd
 import { getPool } from '../../db/index.js'
 import { scopeFromAuthz } from '../../auth/userModelAuthz.js'
 import { selectOpenAiPlatformKey, OPENAI_PLATFORM_POOL_SERVICE } from '../../openai/openAiPlatformKey.js'
-import { PILOT_DECISION_MODEL as model, PILOT_HELIUM_MODEL } from '../../platformDefaults.js'
+import { PILOT_DECISION_MODEL as model } from '../../platformDefaults.js'
 import {
   GrokRunError, STUDIO_CODEX_DIRECTOR, makeGrokRunner, usageFromGrokVisionResponse,
   type AntigravityDirectorInput, type GrokRunner,
@@ -15,7 +15,7 @@ import { authenticateActiveCommercialUser } from '../activeUserAuth.js'
 import { extractBearer } from '../auth.js'
 import { HttpError, readJsonBody, sendJson, isObj } from '../util.js'
 import { enforceRateLimit, type CommercialHttpDeps, type RouteHandler } from './shared.js'
-import { decision, parseProposal, buildPilotPrompt, pilotBounds, pilotModel, type PilotModel, type Decision } from './pilotProtocol.js'
+import { decision, parseProposal, buildPilotPrompt, pilotBounds, pilotModel, pilotModelPolicy, type PilotModel, type Decision } from './pilotProtocol.js'
 
 const unavailable = () => new HttpError(503,'PILOT_UNAVAILABLE','桌面决策服务暂不可用')
 const upstreamFailed = () => new GrokRunError(502,'PILOT_UPSTREAM','invalid desktop response')
@@ -60,8 +60,10 @@ async function metered(deps:CommercialHttpDeps,uid:bigint,selected:PilotModel):P
   const d=snapshot.resolve(selected)
   if(!d || d.canonicalModel!==selected || !snapshot.billingPricingFor(selected) ||
     !d.capabilityProfile.supportsVision || !d.capabilityProfile.reasoning.supported.includes('low'))throw unavailable()
-  if(selected===PILOT_HELIUM_MODEL){
-    if(d.engine!=='antigravity'||d.placement!=='local')throw unavailable()
+  const route=pilotModelPolicy(selected)
+  if(d.engine!==route.engine)throw unavailable()
+  if(route.transport==='local-director'){
+    if(d.placement!=='local')throw unavailable()
     const adapter=createAntigravityDirectorAdapter({
       clientSecret:()=>loadConfig().OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET ?? '',
       desktopPilot:{userId:uid,maxTokens:pilotBounds.output},
@@ -69,7 +71,7 @@ async function metered(deps:CommercialHttpDeps,uid:bigint,selected:PilotModel):P
     if(!await adapter.hasAntigravityDirectorAccount(selected))throw unavailable()
     return makeGrokRunner({pricing,catalog,preCheckRedis,loadUserModelAuthz,getPool,desktopPilot:true,...adapter})
   }
-  if(d.engine!=='codex'||String(STUDIO_CODEX_DIRECTOR)!==model||(d.upstreamModelId||model)!==model)throw unavailable()
+  if(String(STUDIO_CODEX_DIRECTOR)!==model||(d.upstreamModelId||model)!==model)throw unavailable()
   const key=await keyFor(uid)
   if(!key)throw unavailable()
   return makeGrokRunner({pricing,catalog,preCheckRedis,loadUserModelAuthz,getPool,desktopPilot:true,

@@ -29,7 +29,7 @@ import {
   type V3HealthzSelfHealEvent,
 } from "./v3HealthzSelfHeal.js";
 export type { V3HealthzSelfHealConfig, V3HealthzSelfHealEvent };
-import { ContainerUnreadyError } from "../ws/userChatBridge.js";
+import { ContainerUnreadyError } from "../types/containerErrors.js";
 import { SupervisorError, type SupervisorErrorCode } from "./types.js";
 import {
   buildDrainRequestHeaders,

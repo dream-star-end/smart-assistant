@@ -11,7 +11,7 @@ import Database from 'better-sqlite3'
 
 assert.equal(process.env.OPENCLAUDE_HOME, '/tmp/probe')
 assert.equal(process.env.HOME, '/tmp')
-const { nativeRuns } = await import('../../dist/nativeRuns.js')
+const { nativeRuns } = await import('../../dist/engine/nativeRuns.js')
 const { CodexAppServerRunner } = await import('../../dist/engine/codexAppServerRunner.js')
 const { submitIsolatedCodexTurn, selectIsolatedUltra } = await import('../../dist/engine/codexManagedTurn.js')
 const ultra = process.argv.includes('--ultra')
@@ -67,7 +67,7 @@ const { CcbMessageParser } = await import('../../dist/ccbMessageParser.js')
 const { _checkDelegateResourceGate } = await import('../../dist/delegateGuard.js')
 const { delegateConcurrencyCap } = await import('../../dist/delegateCapacity.js')
 const { PerTurnDelegationGuard } = await import('../../dist/delegatePolicy.js')
-const { NativeRunIndex, nativeKey } = await import('../../dist/nativeRunIndex.js')
+const { NativeRunIndex, nativeKey } = await import('../../dist/engine/nativeRunIndex.js')
 const { resolveDelegateJobsDbPath } = await import('../../dist/delegateDurable.js')
 
 function send(res, output, n) {

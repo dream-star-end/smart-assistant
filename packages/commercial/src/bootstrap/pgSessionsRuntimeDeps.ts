@@ -33,6 +33,7 @@ import {
 import {
   bindRecoveryJobDispatch,
   enqueueAutomaticRecoveryJob,
+  fenceCrashedDockerContainerForTurn,
   lockRecoveryRoot,
   pauseSilentRecoveryLineage,
   settleRecoveryJobForTape,
@@ -59,6 +60,7 @@ export function installPgSessionsRuntimeDeps(): void {
       getDispatch,
       bindRecoveryJobDispatch,
       enqueueAutomaticRecoveryJob,
+      fenceCrashedDockerContainerForTurn,
       lockRecoveryRoot,
       pauseSilentRecoveryLineage,
       settleRecoveryJobForTape,

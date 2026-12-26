@@ -3,7 +3,7 @@
  * patrol delegation adapter for the Gateway delegate runtime.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { delegateDepth, validDelegateDepth } from './depth.js'
+import { delegateDepth, validDelegateDepth } from '../contracts/delegateDepth.js'
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import {
   ADVISOR_AGENT_ID,
@@ -12,7 +12,7 @@ import {
   resolveIdentityCompat,
 } from '@openclaude/protocol'
 import { recordAssistantAcceptance } from '../assistant/operations.js'
-import { noteDelegatePoll } from '../session/turnWait.js'
+import { noteDelegatePoll } from '../engine/turnWait.js'
 import { isTeamReviewExecution } from '../agentVisibility.js'
 import { preflightExplicitDelegateModel } from '../localExecution.js'
 import type { DelegateJobStore, DelegateJobWaitView } from '../delegateJobs.js'

@@ -46,9 +46,18 @@ import {
  */
 
 import { randomBytes } from 'node:crypto'
+import { AuthorityRejected } from './contracts/routeModelAuthority.js'
+export {
+  AuthorityRejected,
+  type AuthorityRejectCode,
+  CONTAINER_ATTEST_FRAME_TYPE,
+  type ContainerAttestFrame,
+  attachTurnAuthority,
+  buildContainerAttestFrame,
+  getTurnAuthority,
+} from './contracts/routeModelAuthority.js'
 
 import {
-  AUTHORITY_TTL_MS,
   MODEL_AUTHORITY_CAPABILITY,
   MODEL_AUTHORITY_FIELD,
   MODEL_AUTHORITY_KEYRING_ENV,
@@ -79,50 +88,27 @@ export { MODEL_AUTHORITY_CAPABILITY, MODEL_AUTHORITY_FIELD, stripModelAuthorityF
  */
 export const GATEWAY_CAPABILITY_SCHEMA_VERSION = 1
 
+// Post-signature validation only. The protocol parser still rejects unknown engines.
+// Each signed engine must declare both its request binding and descriptor checks.
+type FrameChecks = { bindRequest: boolean; shape: 'ccb' | 'grok' | 'standard' }
+const signedFrameChecks: ReadonlyMap<unknown, FrameChecks> = new Map(Object.entries({
+  ccb: { bindRequest: false, shape: 'ccb' },
+  grok: { bindRequest: true, shape: 'grok' },
+  codex: { bindRequest: true, shape: 'standard' },
+  antigravity: { bindRequest: true, shape: 'standard' },
+  cursor: { bindRequest: true, shape: 'standard' },
+  zcode: { bindRequest: true, shape: 'standard' },
+  pi: { bindRequest: true, shape: 'standard' },
+} satisfies Record<ModelAuthorityEngine, FrameChecks>))
+
 /** replay cache 默认容量(条)。活跃条目绝不淘汰,满 → 拒新 authority + 告警。 */
 const DEFAULT_REPLAY_CAPACITY = 8192
 
 /** 容器身份 env(v3supervisor 注入)。 */
 const CONTAINER_ID_ENV = 'OC_CONTAINER_ID'
 const USER_ID_ENV = 'OC_USER_ID'
-/** 强制门 env:master flag 开启时由 supervisor 注入,容器侧同构 fail-closed。 */
-const REQUIRE_AUTHORITY_ENV = 'OC_MODEL_AUTHORITY'
-
-/**
- * flag 门的**单一权威**判定(`OC_MODEL_AUTHORITY=1`)。
- *
- * 两条路径同读这里:
- *   - bridge turn:inbound 必须带有效 authority(ModelAuthorityConsumer.required);
- *   - 本地路径(cron/synthetic/delegate/wechat/prewarm):判定源必须是 master 的 catalog
- *     投影(server.ts resolveLocalExecutionIfEnforced;registry.resolveEngine 的 requireAuthority 门)。
- *
- * 两者**不允许各自解释 flag** —— 半开状态(bridge 强制、本地仍 baked)正是本批要消灭的
- * 旁路形状:本地路径会继续用镜像里的 baked 表判 engine/可用性,与 catalog 漂移。
- * flag 未设 → 恒 false → 全部旧行为零变化(个人版 / 过渡期)。
- */
-export function isModelAuthorityRequired(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env[REQUIRE_AUTHORITY_ENV] === '1'
-}
-
-/**
- * selfhost 豁免门(`OC_SELFHOST_ENGINE_LOCAL_TURNS=1`,deploy-v5-selfhost 显式写入):
- * 允许 engine-reported 计费引擎(codex/grok/cursor)在本地 turn
- * (delegate / skill-eval / 无 envelope inbound)上执行。
- *
- * 语义(单租户自用部署的知情选择):
- *   - delegate 的 codex/grok 路径会向 master 签 requestId + inflight journal
- *     (见 handleDelegateTask),usage 进 usage_records.mode=delegate。
- *   - 其它无 envelope 本地 turn 仍可能拿不到 bridge requestId;token 统计仍落
- *     event/usage log(turn.completed)与 durable tape(engineBilling)。
- *   - 生产(claudeai.chat)**不设此 env** -> decideLocalExecution 的 DELEGATE_CODEX_UNSUPPORTED
- *     与 sessionManager 的 CODEX_BILLING_GUARD 维持原样 fail-closed,零行为变化。
- *   - 两处消费点(decideLocalExecution 真值表 / CODEX_BILLING_GUARD)同读本判定,
- *     不允许各自解释 -- 与 isModelAuthorityRequired 同构的单一权威。
- */
-const SELFHOST_ENGINE_LOCAL_TURNS_ENV = 'OC_SELFHOST_ENGINE_LOCAL_TURNS'
-export function isEngineLocalTurnExempt(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env[SELFHOST_ENGINE_LOCAL_TURNS_ENV] === '1'
-}
+import { isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
+export { isEngineLocalTurnExempt, isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -161,45 +147,6 @@ export interface TurnExecutionDescriptor {
    */
   readonly authorityEnvelope: string
   readonly leaseEnvelope: string
-}
-
-export type AuthorityRejectCode =
-  /** 帧上没有 `__oc_model_authority`(且本进程要求必须有)。 */
-  | 'missing'
-  /** protocol 层拒(结构/版本/kind/签名/过期/lease 绑定不符)。 */
-  | 'bad_shape'
-  | 'unknown_key'
-  | 'verify_fail'
-  | 'expired'
-  | 'lease_mismatch'
-  /** authorityTurnId 在活跃 TTL 内重复出现。 */
-  | 'replay'
-  /** replay cache 满且全为活跃条目 —— 宁可拒服务也不放过重放(R3-M10)。 */
-  | 'replay_cache_full'
-  /** connectionChallenge != 本连接现铸值(跨连接复用 / gateway 重启后的旧 envelope)。 */
-  | 'challenge_mismatch'
-  /** securityEpoch < 本进程已见最大值(安全撤销后的旧签名回滚)。 */
-  | 'epoch_regressed'
-  /** uid / containerId != 本容器 env 身份。 */
-  | 'identity_mismatch'
-  /** descriptor.canonicalModel != frame.model。 */
-  | 'model_mismatch'
-  /** codex 的 server-owned requestId 未被签名 descriptor 同值绑定。 */
-  | 'billing_request_mismatch'
-  /** capabilitySchemaVersion > 本进程上限。 */
-  | 'unknown_capability_version'
-  /** 本进程没有 keyring / 容器身份 env —— 无法验签,fail-closed。 */
-  | 'not_configured'
-
-/** 结构化拒帧 —— 调用方按 code 分流(日志/告警/error 帧),禁止靠 message 判定。 */
-export class AuthorityRejected extends Error {
-  readonly code: AuthorityRejectCode
-
-  constructor(code: AuthorityRejectCode, message: string) {
-    super(message)
-    this.name = 'AuthorityRejected'
-    this.code = code
-  }
 }
 
 /** 每条 bridge↔容器连接一份(challenge + 该连接的 replay 视图)。 */
@@ -269,30 +216,6 @@ export class AuthorityReplayCache implements AuthorityReplayGuard {
       if (key.startsWith(prefix)) this.seen.delete(key)
     }
   }
-}
-
-// ---------------------------------------------------------------------------
-// descriptor 的 turn 级挂载(WeakMap,**不是** frame 上的私有字段)
-// ---------------------------------------------------------------------------
-
-/**
- * frame → descriptor 的旁路挂载。
- *
- * **为什么必须是 WeakMap 而不是 `frame._modelAuthority`**:inbound frame 是 `JSON.parse`
- * 出来的用户输入。任何写在 frame 上的属性(哪怕带下划线前缀)都可以被客户端在 wire 上
- * 伪造出来 —— 除非每个入口都记得覆写/删除它。WeakMap 的 key 是**对象引用**,wire 上
- * 根本无法表达,伪造面为 0。签名字段 `__oc_model_authority` 本身则在每个入口被无条件 strip。
- */
-const authorityByFrame = new WeakMap<object, TurnExecutionDescriptor>()
-
-export function attachTurnAuthority(frame: object, descriptor: TurnExecutionDescriptor): void {
-  authorityByFrame.set(frame, descriptor)
-}
-
-/** 该 frame 的执行权威(无 = 本地路径 / flag 未开 → 调用方回落 baked 判定)。 */
-export function getTurnAuthority(frame: object | null | undefined): TurnExecutionDescriptor | undefined {
-  if (!frame || typeof frame !== 'object') return undefined
-  return authorityByFrame.get(frame)
 }
 
 // ---------------------------------------------------------------------------
@@ -492,7 +415,8 @@ export class ModelAuthorityConsumer {
         `frame.model=${String(frameModel)} != authority.canonicalModel=${payload.canonicalModel}`,
       )
     }
-    if (payload.engine === 'codex' || payload.engine === 'grok' || payload.engine === 'cursor' || payload.engine === 'zcode' || payload.engine === 'antigravity' || payload.engine === 'pi') {
+    const checks = signedFrameChecks.get(payload.engine)
+    if (checks?.bindRequest) {
       const frameRequestId = typeof frame.requestId === 'string' ? frame.requestId : undefined
       if (
         typeof payload.billingRequestId !== 'string' ||
@@ -513,7 +437,7 @@ export class ModelAuthorityConsumer {
           `${GATEWAY_CAPABILITY_SCHEMA_VERSION} — fail-closed`,
       )
     }
-    if (payload.engine === 'ccb') {
+    if (checks?.shape === 'ccb') {
       const ccb = descriptorRaw.capabilityProfile.ccb as Record<string, unknown> | undefined
       if (
         !ccb ||
@@ -544,7 +468,7 @@ export class ModelAuthorityConsumer {
       }
     }
 
-    if (payload.engine === 'grok') {
+    if (checks?.shape === 'grok') {
       const grok = descriptorRaw.capabilityProfile.grok as { upstreamModelId?: unknown } | undefined
       try { grokExecutionUpstream(payload.canonicalModel, grok?.upstreamModelId) }
       catch { throw new AuthorityRejected('bad_shape', 'Grok signed descriptor missing or mismatched public upstream version') }
@@ -614,45 +538,4 @@ function parsePositiveInt(raw: string | undefined): number | undefined {
   if (!raw || !/^[1-9][0-9]{0,15}$/.test(raw.trim())) return undefined
   const n = Number(raw.trim())
   return Number.isSafeInteger(n) ? n : undefined
-}
-
-/** 容器 attestation 帧的 type(bridge 拦截消费,**绝不**透传给浏览器)。 */
-export const CONTAINER_ATTEST_FRAME_TYPE = 'outbound.control.container_attest'
-
-/** attestation 帧形状(bridge 侧同构解析;两侧各自持有,由测试锁 parity)。 */
-export interface ContainerAttestFrame {
-  type: typeof CONTAINER_ATTEST_FRAME_TYPE
-  capabilities: string[]
-  connectionChallenge: string
-  containerId: number | null
-  /** authority TTL,供 bridge 观测(不参与判定)。 */
-  authorityTtlMs: number
-  /**
-   * 本容器 env keyring 的 keyId 集合(字典序)+ 指纹 —— **轮换五步步骤② 的数据源**。
-   *
-   * master 的 census(commercial/ws/authorityKeyCensus.ts)按连接汇总这两个字段,回答
-   * 「全部在跑容器是否都已认得新公钥」;为 true 才允许切私钥(步③)。
-   * 公钥/keyId 都是公开材料,上报不泄漏秘密。
-   *
-   * bridge 侧对**缺席**这两个字段的旧容器按 `keyIdsUnknown` 记账,覆盖判定一律算"不覆盖"
-   * (fail-closed:不知道 ≠ 认得)。
-   */
-  keyIds: string[]
-  keyringFingerprint: string
-}
-
-export function buildContainerAttestFrame(
-  consumer: ModelAuthorityConsumer,
-  conn: ConnectionAuthorityContext,
-  containerId: number | null,
-): ContainerAttestFrame {
-  return {
-    type: CONTAINER_ATTEST_FRAME_TYPE,
-    capabilities: consumer.capabilities(),
-    connectionChallenge: conn.challenge,
-    containerId,
-    authorityTtlMs: AUTHORITY_TTL_MS,
-    keyIds: consumer.keyIds(),
-    keyringFingerprint: consumer.keyringFingerprint(),
-  }
 }

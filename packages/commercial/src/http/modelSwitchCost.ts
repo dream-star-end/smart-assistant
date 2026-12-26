@@ -9,7 +9,7 @@ import { requireAuth } from './auth.js'
 import { readJsonBody, sendJson, HttpError } from './util.js'
 import type { CommercialHttpDeps } from './handlers.js'
 import { ModelSwitchCostError } from '../billing/modelSwitchCost.js'
-import { peekCodexContinuation } from '../ws/bridge/masterCodexFailover.js'
+import { peekCodexContinuation } from '../dispatch/masterCodexFailover.js'
 
 export async function handleModelSwitchCost(
   req: IncomingMessage,

@@ -15,13 +15,13 @@ import {
   type DurableCodexBilling,
 } from '@openclaude/protocol'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
+import { DELEGATE_CONTEXT_HEADER } from './contracts/launchNames.js'
 import {
   CONSULT_INVOCATION_HEADER,
-  DELEGATE_CONTEXT_HEADER,
   encodeStoredConsultReceipt,
   inspectConsultTurnToken,
   matchesStoredConsultReceipt,
-} from './delegateContext.js'
+} from './callerIdentity.js'
 import type { AgentSession } from './sessionTypes.js'
 import { type AgentDef, paths, listTurnTapeRecords } from '@openclaude/storage'
 import {
@@ -66,7 +66,7 @@ import {
   resolveAdvisorConsultKind,
 } from './engine/engineAdapter.js'
 import { resolveEngine } from './engine/registry.js'
-import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthority.js'
+import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
 import type { CodexProviderConfigOverride } from './engine/codexShared.js'
 import type { AntigravityRouteOverride } from './engine/antigravityAdapter.js'

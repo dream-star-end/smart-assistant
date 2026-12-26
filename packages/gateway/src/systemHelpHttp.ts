@@ -5,7 +5,7 @@ import {
   isSystemHelpSafeErrorCode,
   withUserError,
 } from '@openclaude/protocol'
-import { DELEGATE_CONTEXT_HEADER } from './delegateContext.js'
+import { DELEGATE_CONTEXT_HEADER } from './contracts/launchNames.js'
 import { type SystemHelpRelay, SystemHelpRelayError } from './systemHelpRelay.js'
 function json(res: ServerResponse, code: number, body: unknown): void {
   if (res.destroyed) return

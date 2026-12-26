@@ -7,13 +7,12 @@
  *   so handlers always fail closed (401/403).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest, getVerifiedAdminForRequest } from '../../middleware/requestAdmission.js'
 import type { SiteDbPoolService } from '../../sites/db-pool/service.js'
 import { SiteDbPoolError } from '../../sites/db-pool/types.js'
 import type { AuthedUser } from '../auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../routes/shared.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
-import { getVerifiedAdminForRequest } from './modelPoolBindings.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const PREFIX = '/api/admin/v3/site-db-hosts/'
@@ -22,7 +21,7 @@ async function requireVerifiedAdmin(
   req: IncomingMessage,
   deps: CommercialHttpDeps,
 ): Promise<AuthedUser> {
-  const admin = getVerifiedAdminForRequest(req) ?? (await requireAdminVerifyDb(req, deps.jwtSecret))
+  const admin = getVerifiedAdminForRequest(req) ?? (await admitRequest('admin-live', req, deps))
   if (admin.role !== 'admin') {
     throw new HttpError(403, 'FORBIDDEN', 'admin role required')
   }

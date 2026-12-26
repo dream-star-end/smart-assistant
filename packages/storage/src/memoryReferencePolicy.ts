@@ -1,12 +1,12 @@
 import { lstatSync } from 'node:fs'
 import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { paths } from './paths.js'
+import { PERSONAL_MEMORY_RECALL_DISABLED_FILENAME, paths } from './paths.js'
 
 // Per-home kill switch for automatic personal context (not for learning,
 // explicit searches, project agreements or the owner's settings). A child
 // cannot opt back in by changing the current agent id. Never cache an allow.
-const disabled = join(paths.home, '.personal-memory-recall-disabled')
+const disabled = join(paths.home, PERSONAL_MEMORY_RECALL_DISABLED_FILENAME)
 
 export function isPersonalMemoryRecallEnabled(_agentId: string): boolean {
   try {

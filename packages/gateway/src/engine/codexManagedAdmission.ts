@@ -1,7 +1,8 @@
 import { isAllowedDelegateModel, isCodexManagedProbeModel } from '@openclaude/protocol'
-import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
-import { resolveMemberDelegationsPerTurn, type DelegateRuntimeHost } from '../delegateRuntime.js'
-import { nativeRuns } from '../nativeRuns.js'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../contracts/engineCollaboration.js'
+import { resolveMemberDelegationsPerTurn } from '../gatewayRuntimeSettings.js'
+import type { DelegateRuntimeHost } from '../delegate/runtimeTypes.js'
+import { nativeRuns } from './nativeRuns.js'
 import { observeNativeDelegation } from './nativeDelegation.js'
 import { spawnCall } from './codexManagedWire.js'
 

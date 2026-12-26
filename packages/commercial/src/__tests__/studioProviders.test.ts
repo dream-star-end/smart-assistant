@@ -13,6 +13,7 @@ import {
   type BuiltinAdapterDeps,
 } from '../media-studio/providers/adapters/index.js'
 import { selectProjectMedia } from '../media-studio/orchestrator/mediaSelection.js'
+import { workflowQaCharge, workflowQaChargeFor } from '../media-studio/providers/charges.js'
 import { speechCharBound } from '../media-studio/providers/adapters/minimaxSpeech.js'
 import {
   MUSE_JOBS_PER_EXECUTION,
@@ -24,6 +25,7 @@ import {
   type AdapterFactory,
   createProviderRegistry,
   parseProviderConfig,
+  studioMusicSource,
   resolveEntryKey,
 } from '../media-studio/providers/registry.js'
 import { MediaProviderError, type MediaRunContext } from '../media-studio/providers/types.js'
@@ -32,6 +34,18 @@ import type { MuseJobStatus } from '../muse/store.js'
 const SENTINEL_KEY = 'sk-SENTINEL-do-not-leak-0123456789'
 const SENTINEL_PATH = '/secret/path/sentinel-key-file'
 const USER = { id: '247', role: 'user' }
+
+it('resolves only exact persisted source IDs and the workflow QA charge marker', () => {
+  assert.equal(studioMusicSource('music-mine')?.scope, 'owner')
+  assert.equal(studioMusicSource('music-catalog')?.scope, 'catalog')
+  assert.equal(studioMusicSource('user-library'), undefined)
+  assert.equal(workflowQaCharge.providerId, 'grok')
+  assert.equal(workflowQaChargeFor('grok'), workflowQaCharge)
+  for (const bad of ['grok-build', ['grok'], 'constructor', null]) {
+    assert.equal(workflowQaChargeFor(bad), undefined)
+  }
+})
+
 // Voice design / clone are reserved (user 2026-10-24 05:02); these tests run them switched on.
 process.env.OC_STUDIO_VOICE_CUSTOM = 'on'
 

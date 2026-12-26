@@ -7,7 +7,7 @@ import {
   type AssistantInflightPushReason,
   type AssistantRouteDecision,
 } from '@openclaude/protocol'
-import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import type { AssistantRoutesIo } from '../routes/assistant.js'
 import { formatAssistantConfirmationChatAppsText } from './masterSessionsBridge.js'
 import { completeSteerHandoff } from './workerSteer.js'

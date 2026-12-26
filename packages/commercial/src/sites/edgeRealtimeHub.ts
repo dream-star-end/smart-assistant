@@ -1,20 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { resolveRealtimeClientsPerSite } from '../configRegistry/siteRuntime.js'
 import { type SiteVisibility, SitesError } from './types.js'
 
-function parseRealtimePositiveIntEnv(name: string, fallback: number, min = 1, max = 4096): number {
-  const raw = process.env[name]?.trim()
-  if (!raw || !/^\d+$/.test(raw)) return fallback
-  const n = Number(raw)
-  if (!Number.isSafeInteger(n) || n < min) return fallback
-  return Math.min(max, n)
-}
-
-export const REALTIME_MAX_CLIENTS_PER_SITE = parseRealtimePositiveIntEnv(
-  'OC_SITES_REALTIME_MAX_CLIENTS',
-  256,
-  1,
-  4096,
-)
+export const REALTIME_MAX_CLIENTS_PER_SITE = resolveRealtimeClientsPerSite()
 export const REALTIME_HEARTBEAT_MS = 20_000
 export const REALTIME_MAX_BODY_BYTES = 16 * 1024
 export const REALTIME_MAX_WRITE_BUFFER_BYTES = 256 * 1024
@@ -125,7 +113,7 @@ export class EdgeRealtimeHub {
   constructor(opts?: EdgeRealtimeHubOptions) {
     this.maxClientsPerSite =
       opts?.maxClientsPerSite ??
-      parseRealtimePositiveIntEnv('OC_SITES_REALTIME_MAX_CLIENTS', REALTIME_MAX_CLIENTS_PER_SITE, 1, 4096)
+      resolveRealtimeClientsPerSite(REALTIME_MAX_CLIENTS_PER_SITE)
     this.heartbeatMs = opts?.heartbeatMs ?? REALTIME_HEARTBEAT_MS
     this.maxPostsPerWindow = opts?.maxPostsPerWindow ?? REALTIME_MAX_POSTS_PER_WINDOW
     this.rateWindowMs = opts?.rateWindowMs ?? REALTIME_RATE_WINDOW_MS
