@@ -256,6 +256,8 @@ async function createTransformersPipeline(modelDir: string): Promise<WarmFeature
   return (await transformers.pipeline('feature-extraction', modelDir, {
     dtype: 'q8',
     local_files_only: true,
+    // Match the CLI fallback; leave CPU for concurrent turns and loopback I/O.
+    session_options: { intraOpNumThreads: 4, interOpNumThreads: 1 },
   })) as unknown as WarmFeatureExtractionPipeline
 }
 

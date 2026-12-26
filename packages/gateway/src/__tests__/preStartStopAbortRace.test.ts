@@ -36,10 +36,11 @@ const {
   closeSessionsDb,
 } = await import('@openclaude/storage')
 const { SessionManager } = await import('../sessionManager.js')
-const { markSessionCompacting, unmarkSessionCompacting } = await import('../sessionCheckpointStore.js')
+const { isSessionAutoCompacting, markSessionCompacting, unmarkSessionCompacting } = await import('../sessionCheckpointStore.js')
 const { CcbAdapter } = await import('../engine/ccbAdapter.js')
 const { setV3MasterSinkSingleton } = await import('../v3MasterSink.js')
-const { resolveInboxTerminalAck } = await import('../turnDispatchInbox.js')
+const { handleTurnCancelIfQueued } = await import('../channelHandlers.js')
+const { resolveInboxTerminalAck, runDurableDispatchAdmission, isTurnDispatchLive } = await import('../turnDispatchInbox.js')
 const { SafeUniversalOverflowRetryError } = await import('../sessionAutoCompact.js')
 import type { AgentSession } from '../sessionManager.js'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
@@ -267,6 +268,100 @@ describe('OCV5-934: pre-start & retry-backoff Stop durable convergence', () => {
         assert.deepEqual(events.filter((e) => e.kind === 'turn_status').map((e) => e.status), ['compacting', null])
       } finally {
         unmarkSessionCompacting(session.sessionKey)
+        setV3MasterSinkSingleton(null)
+      }
+    })
+  }
+
+  for (const source of ['pre-fenced', 'client', 'master', 'pre-rejected'] as const) {
+    test(`OCV5-1573: ${source} settles without releasing the previous compactor's locks`, async () => {
+      const captured = makeAckingSink()
+      setV3MasterSinkSingleton(captured.sink)
+      const peerId = `compact-held-${source}`
+      const cmid = `m-1573-${source}`
+      const sm = new SessionManager(makeConfig())
+      const runner = new FakeRunner((r) => r.result())
+      const session = makeSession(runner, peerId)
+      ;(sm as unknown as { sessions: Map<string, AgentSession> }).sessions.set(session.sessionKey, session)
+      const ctx = { uid: '4', sessionId: peerId, clientMessageId: cmid, dispatchId: `d-1573-${source}`,
+        attemptNo: 1, billingRequestId: 'b', payloadHash: 'h' }
+      const dispatch = { userId: ctx.uid, sessionId: peerId, clientMessageId: cmid, dispatchId: ctx.dispatchId, attemptNo: 1 }
+      const cancel = async (attemptNo: number) => {
+        let status = 0
+        await handleTurnCancelIfQueued.call({
+          readBody: async () => JSON.stringify({ ...dispatch, attemptNo }),
+          sendJson: (_res: unknown, code: number) => { status = code },
+        } as never, {} as never, {} as never)
+        return status
+      }
+      const events: SessionStreamEvent[] = []
+      let ready!: () => void
+      const progress = new Promise<void>((resolve) => { ready = resolve })
+      const ownerAbort = session._externalTurnAbort = new AbortController()
+      session._turnInternalCompact = true
+      session._currentTurnKey = 'owner'
+      let release!: () => void
+      const ownerLock = session.lock = new Promise<void>((resolve) => { release = resolve })
+      let submits = 0
+      const deliver = () => runDurableDispatchAdmission({
+        ctx, sendReceipt() {},
+        dispatch: async () => {
+          submits++
+          if (source === 'pre-rejected') assert.equal(await cancel(1), 200)
+          await sm.submit(session, 'approved', (e) => {
+            events.push(e)
+            if (e.kind === 'turn_status' && e.status === 'compacting') ready()
+          }, undefined, undefined, 'a'.repeat(32), 'b'.repeat(32), {
+            dispatchContext: dispatch, _autoCompactWaitTimeoutMs: 1_500,
+            replayLifecycle: { clientMessageId: cmid, onStart() {}, onBeforeRelease() {}, onEnd() {} },
+          })
+        },
+      })
+      let guard!: ReturnType<typeof setTimeout>
+      const timeout = new Promise<never>((_, reject) => {
+        guard = setTimeout(() => reject(new Error('Stop blocked on compactor')), 1_000)
+      })
+      try {
+        assert.equal(markSessionCompacting(session.sessionKey, 'auto'), true)
+        if (source === 'pre-fenced') sm.fencePreStartStop(peerId, cmid)
+        const pending = deliver()
+        if (source === 'client' || source === 'master') {
+          await Promise.race([progress, pending, timeout])
+          sm.fencePreStartStop(peerId, 'another-message')
+          sm.fencePreStartStop('another-peer', cmid)
+          new SessionManager(makeConfig()).fencePreStartStop(peerId, cmid)
+          assert.equal(await cancel(2), 409)
+          assert.equal(await deliver(), 'duplicate')
+          assert.equal(isTurnDispatchLive(ctx.dispatchId, 1), true)
+          assert.equal((await getTurnDispatchByDispatchId(ctx.dispatchId, 1))?.state, 'queued')
+          assert.equal(session.currentTurnStatus, 'compacting')
+          if (source === 'client') sm.fencePreStartStop(peerId, cmid)
+          else assert.equal(await cancel(1), 200)
+        }
+        assert.equal(await Promise.race([pending, timeout]), 'executed')
+        await sm.awaitPendingPersistence()
+        const master = source === 'master' || source === 'pre-rejected'
+        const row = await getTurnDispatchByDispatchId(ctx.dispatchId, 1)
+        assert.equal(row?.state, master ? 'rejected' : 'terminal')
+        assert.equal(row?.outcome, master ? 'not_accepted' : 'interrupted')
+        assert.deepEqual(captured.payloads.map((p) => [p.dispatchId, p.status, p.errorCode]),
+          master ? [] : [[ctx.dispatchId, 'interrupted', 'USER_CANCELLED']])
+        assert.deepEqual(events.filter((e) => e.kind === 'error').map((e) => e.errorCode), master ? [] : ['user_cancelled'])
+        assert.equal(sm.consumePreStartStop(peerId, cmid), false)
+        assert.equal(isTurnDispatchLive(ctx.dispatchId, 1), false)
+        assert.equal(session._idleWaiters?.size ?? 0, 0)
+        assert.equal(session.lock, ownerLock)
+        assert.equal(session._currentTurnKey, 'owner')
+        assert.equal(session._externalTurnAbort, ownerAbort)
+        assert.equal(ownerAbort.signal.aborted, false)
+        assert.equal(isSessionAutoCompacting(session.sessionKey), true)
+        assert.equal(await deliver(), 'duplicate')
+        assert.equal(submits, 1)
+        assert.deepEqual(runner.submittedInputs, [])
+      } finally {
+        clearTimeout(guard)
+        unmarkSessionCompacting(session.sessionKey)
+        release()
         setV3MasterSinkSingleton(null)
       }
     })

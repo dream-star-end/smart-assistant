@@ -764,7 +764,7 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
                 return restored
         return None
 
-    def hydrate_mcp_tool_params(scid, sidx, tname, cur_params):
+    def hydrate_mcp_tool_params(scid, sidx, tname, cur_params, received_at):
         bare_name = tname[len("mcp_ocbridge_"):] if tname.startswith("mcp_ocbridge_") else tname
         raw_skeys = tool_schema_keys_map.get(bare_name)
         schema_keys = [str(k) for k in raw_skeys] if isinstance(raw_skeys, list) and len(raw_skeys) > 0 else None
@@ -781,7 +781,9 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
         if found is not None:
             return found
         if has_trunc:
-            deadline = time.monotonic() + 1.5
+            # Concurrent calls share wall time, not evidence. Start each
+            # hook budget at ingress, not after the previous hook timed out.
+            deadline = received_at + 1.5
             while time.monotonic() < deadline:
                 time.sleep(0.01)
                 found = _try_hydrate_from_pretool_dir(scid, sidx, tname, cur_params, schema_keys)
@@ -904,10 +906,52 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
         while not reader_done.wait(timeout=_THINKING_POLL_SEC):
             poll_thinking_once()
 
+    def timestamped_frames():
+        # One ordered consumer still owns all decoding and state changes.
+        # Read ahead only a bounded burst so missing PreToolUse events do
+        # not stack N x 1.5 s in front of a real 2 s MCP socket observation.
+        pending = collections.deque()
+        ready = threading.Condition()
+        closed = False
+
+        def capture():
+            try:
+                for line in proc.stdout:
+                    received_at = time.monotonic()
+                    with ready:
+                        # Bound both count and footprint, allowing a single
+                        # large line without imposing a new frame-size limit.
+                        ready.wait_for(lambda: closed or not pending or (
+                            len(pending) < 32 and len(line) + sum(len(p[1]) for p in pending) <= 1024 * 1024
+                        ))
+                        if closed:
+                            return
+                        pending.append((received_at, line))
+                        ready.notify()
+            finally:
+                with ready:
+                    pending.append(None)
+                    ready.notify()
+
+        threading.Thread(target=capture, daemon=True).start()
+        try:
+            while True:
+                with ready:
+                    ready.wait_for(lambda: pending)
+                    frame = pending.popleft()
+                    ready.notify()
+                if frame is None:
+                    return
+                yield frame
+        finally:
+            with ready:
+                closed = True
+                ready.notify()
+
     def read_out():
         global conv_id, child, turn_in_flight, interrupted_flag, pending_interrupt_cmd, seen_max_step_idx, pending_prompt_inject
         try:
-            for raw_ln in proc.stdout:
+            for received_at, raw_ln in timestamped_frames():
                 raw_ln = raw_ln.strip()
                 if not raw_ln:
                     continue
@@ -953,7 +997,7 @@ def spawn_cli(resume_id, effort_val="", wait_init=True):
                             scid = str(step.get("conversation_id") or conv_id or "")
                             cur_params = tinfo.get("parameters") if isinstance(tinfo.get("parameters"), dict) else {}
                             if tname.startswith("mcp_ocbridge_"):
-                                hydrated = hydrate_mcp_tool_params(scid, sidx, tname, cur_params)
+                                hydrated = hydrate_mcp_tool_params(scid, sidx, tname, cur_params, received_at)
                                 if isinstance(hydrated, dict):
                                     tinfo["parameters"] = hydrated
                             elif tname == "read_file":

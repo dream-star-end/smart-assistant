@@ -156,3 +156,209 @@ describe('P0 QMD hardening: bm25 weights and vector backfill batching', () => {
     }
   })
 })
+
+test('a model change in a different scope cannot evict warm vectors or mix embeddings', async () => {
+  const dbPath = join(home, 'isolated-scopes.db')
+  const core = new MarkdownHybridIndex({ dbPath, embedder: createRecordingEmbedder('model-a').embedder })
+  const project = new MarkdownHybridIndex({ dbPath, embedder: createRecordingEmbedder('model-b').embedder })
+  const docs = [{ path: '/memo/a.md', label: '交通', content: '锂电池充电站' }]
+  try {
+    await core.syncDocuments('core:a', docs)
+    await project.syncDocuments('project:b', docs)
+    const coldMismatch = await project.search('core:a', 'charging')
+    assert.equal(coldMismatch.vecCount, 0)
+    const warmCore = await core.syncAndSearch('core:a', docs, 'charging')
+    assert.equal(warmCore.sync.embeddedChunks, 0)
+    assert.equal(warmCore.search.vecCount, 1)
+    const warmProject = await project.syncAndSearch('project:b', docs, 'charging')
+    assert.equal(warmProject.sync.embeddedChunks, 0)
+    assert.equal(warmProject.search.vecCount, 1)
+    const changed = await project.syncAndSearch('core:a', docs, 'charging')
+    assert.equal(changed.sync.embeddedChunks, 1)
+    assert.equal(changed.search.vecCount, 1)
+    assert.equal((await core.search('core:a', 'charging')).vecCount, 0)
+  } finally {
+    core.close()
+    project.close()
+  }
+})
+
+test('length bucketing reduces ONNX padding without losing or reassigning a chunk', async () => {
+  let padded = 0
+  const total = 48
+  const docs = Array.from({ length: total }, (_, i) => ({
+    path: `/memo/${i}.md`,
+    label: 'memo',
+    content: `key${i} ${'气'.repeat(i % 2 === 0 ? 4 : 360)}`,
+  }))
+  const index = new MarkdownHybridIndex({
+    dbPath: join(home, 'bucket.db'),
+    embedder: {
+      modelId: 'mock:bucket',
+      dimensions: DEFAULT_QMD_EMBEDDING_DIMENSIONS,
+      async embed(texts, kind) {
+        if (kind === 'document') padded += Math.max(...texts.map(t => t.length)) * texts.length
+        return texts.map(t => makeUnitVec(Number(t.match(/key(\d+)/)?.[1])))
+      },
+    },
+  })
+  try {
+    const sync = await index.syncDocuments('core:sort', docs)
+    assert.equal(sync.embeddedChunks, total)
+    for (const i of [0, 1, 23, 24, 47]) {
+      const result = await index.search('core:sort', `key${i}`)
+      assert.equal(result.hits.find(h => h.vecRank === 1)?.path, docs[i]?.path)
+    }
+    assert.ok(padded < total * 220, 'should not pad all short documents to the longest')
+  } finally {
+    index.close()
+  }
+})
+
+test('embedding failure stays observable; BM25 is live and the next sync repairs missing vectors', async () => {
+  const mock = createRecordingEmbedder()
+  const index = new MarkdownHybridIndex({ dbPath: join(home, 'repair.db'), embedder: mock.embedder })
+  const docs = [{ path: '/memo/a.md', label: '交通', content: '锂电池充电站' }]
+  const original = mock.embedder.embed
+  try {
+    mock.embedder.embed = async () => { throw new Error('not safe to log') }
+    const failed = await index.syncAndSearch('core:repair', docs, '充电站')
+    assert.equal(failed.search.hits[0]?.path, docs[0]?.path)
+    assert.equal(failed.search.fallbackReason, 'document_embedding_failed')
+    mock.embedder.embed = original
+    const repaired = await index.syncAndSearch('core:repair', docs, 'charging')
+    assert.equal(repaired.search.fallbackReason, null)
+    assert.equal(repaired.search.vecCount, 1)
+    mock.embedder.embed = async () => { throw new Error('not safe to log') }
+    const queryFailed = await index.syncAndSearch('core:repair', docs, '充电站')
+    assert.equal(queryFailed.search.fallbackReason, 'vector_query_failed')
+    assert.equal(queryFailed.search.hits[0]?.path, docs[0]?.path)
+  } finally {
+    index.close()
+  }
+})
+
+test('interrupted vector backfill resumes at chunk granularity, even in one long file', async () => {
+  const dbPath = join(home, 'resume.db')
+  const docs = [{ path: '/memo/long.md', label: 'file', content:
+    Array.from({ length: 27 }, (_, i) => `# Unit ${i}\n正文内容 ${i}`).join('\n') }]
+  const { embedder, batchSizes } = createRecordingEmbedder()
+  const original = embedder.embed
+  let calls = 0
+  embedder.embed = async (texts, kind) => {
+    if (kind === 'document' && ++calls === 2) throw new Error('simulated interruption')
+    return original(texts, kind)
+  }
+  const first = new MarkdownHybridIndex({ dbPath, embedder })
+  try {
+    const stats = await first.syncDocuments('core:resume', docs)
+    assert.equal(stats.embeddedChunks, 24)
+    assert.equal(stats.fallbackReason, 'document_embedding_failed')
+  } finally {
+    first.close()
+  }
+  const second = new MarkdownHybridIndex({ dbPath, embedder })
+  try {
+    const resumed = await second.syncAndSearch('core:resume', docs, 'unit')
+    assert.equal(resumed.sync.embeddedChunks, 3)
+    assert.equal(resumed.search.fallbackReason, null)
+    assert.deepEqual(batchSizes, [24, 3])
+    const updated = [{ ...docs[0]!, content: `${docs[0]!.content} 新增材料` }]
+    await second.syncDocuments('core:resume', updated, { enableVectors: false })
+    const edited = await second.syncAndSearch('core:resume', updated, '新增材料')
+    assert.equal(edited.sync.embeddedChunks, 1)
+    assert.equal(edited.search.hits[0]?.headingPath, 'Unit 26')
+    assert.deepEqual(batchSizes, [24, 3, 1])
+  } finally {
+    second.close()
+  }
+})
+
+test('a late embedding never replaces the already synced version of an edited document', async () => {
+  const dbPath = join(home, 'concurrent.db')
+  const { embedder } = createRecordingEmbedder()
+  const other = new MarkdownHybridIndex({ dbPath, embedder })
+  const doc = { path: '/memo/race.md', label: 'race', content: '过期材料' }
+  const index = new MarkdownHybridIndex({
+    dbPath,
+    embedder: {
+      ...embedder,
+      async embed(inputs, kind) {
+        if (kind === 'document') {
+          await other.syncDocuments('core:race', [{ ...doc, content: '更新后的材料' }])
+        }
+        return inputs.map(() => makeUnitVec(17))
+      },
+    },
+  })
+  try {
+    await index.syncDocuments('core:race', [doc])
+    const result = await other.search('core:race', '更新后的材料')
+    assert.equal(result.vecCount, 1)
+    assert.equal(result.bm25Count, 1)
+    assert.ok(!result.hits[0]?.excerpt.includes('过期'))
+  } finally {
+    other.close()
+    index.close()
+  }
+})
+
+test('old vectors cannot consume the KNN budget during a partial same-scope model switch', async () => {
+  const dbPath = join(home, 'mixed-model.db')
+  const scope = 'core:mixed'
+  const docs = Array.from({ length: 56 }, (_, i) => ({
+    path: `/memo/${i}.md`, label: 'memo', mtimeMs: 1,
+    content: `充电站 ${String(i).padStart(2, '0')}`,
+  }))
+  const old = new MarkdownHybridIndex({
+    dbPath,
+    embedder: {
+      ...createRecordingEmbedder('old').embedder,
+      async embed(texts) { return texts.map(() => makeUnitVec(0)) },
+    },
+  })
+  let interrupted = true
+  let batches = 0
+  const current = new MarkdownHybridIndex({
+    dbPath,
+    embedder: {
+      ...createRecordingEmbedder('current').embedder,
+      async embed(texts, kind) {
+        if (kind === 'query') return [makeUnitVec(0)]
+        if (interrupted && ++batches > 1) throw new Error('interrupted')
+        return texts.map(text => {
+          const vec = makeUnitVec(1)
+          if (text.endsWith('00')) vec[0] = 2
+          return vec
+        })
+      },
+    },
+  })
+  try {
+    assert.equal((await old.syncDocuments(scope, docs)).embeddedChunks, 56)
+    await old.syncDocuments('project:other', docs.slice(0, 1))
+    // k = 32: the 32 old vectors score 1, above the only valid new hit (2 / sqrt(5)).
+    const opts = { limit: 1, minVecScore: 0.8 }
+    const { sync, search } = await current.syncAndSearch(scope, docs, 'charging', opts)
+    assert.equal(sync.embeddedChunks, 24)
+    assert.equal(sync.fallbackReason, 'document_embedding_failed')
+    assert.equal((await old.search(scope, 'charging', opts)).vecCount, 32)
+    assert.equal(search.bm25Count, 0)
+    assert.equal(search.vecCount, 1)
+    assert.equal(search.hits[0]?.path, docs[0]?.path)
+    assert.equal((await current.search(scope, 'charging', { ...opts, minVecScore: 0.95 })).vecCount, 0)
+    // k = 60 fits both models. Discard mismatches even without a crowded pool.
+    assert.equal((await current.search(scope, 'charging', { ...opts, limit: 10 })).vecCount, 1)
+    assert.equal((await old.search(scope, 'charging', { ...opts, limit: 10 })).vecCount, 32)
+    interrupted = false
+    const resumed = await current.syncAndSearch(scope, docs, 'charging', opts)
+    assert.equal(resumed.sync.embeddedChunks, 32)
+    assert.equal(resumed.search.fallbackReason, null)
+    assert.equal(resumed.search.hits[0]?.path, docs[0]?.path)
+    assert.equal((await old.search(scope, 'charging', opts)).vecCount, 0)
+    assert.equal((await old.search('project:other', 'charging', opts)).vecCount, 1)
+  } finally {
+    current.close()
+    old.close()
+  }
+})

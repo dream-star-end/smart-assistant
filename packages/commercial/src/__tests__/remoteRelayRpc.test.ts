@@ -15,7 +15,7 @@ import { request as httpRequest } from 'node:http'
 import { createServer as createNetServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, test } from 'node:test'
+import { describe, test, type TestContext } from 'node:test'
 import type {
   Cc5PreparedContainer,
   RemoteLaneRequest,
@@ -188,18 +188,12 @@ function createFakeRuntime(overrides: Partial<RemoteRelayRuntimeLike> = {}) {
   return { runtime, calls, sessions, preparedMap }
 }
 
-describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
-  const dirs: string[] = []
+// An early finish in one admission scenario must never close its peer's sockets.
+function relayFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-remote-relay-'))
   const servers: RemoteRelayRpcServerHandle[] = []
   const extraClosers: Array<() => Promise<void> | void> = []
-
-  function makeTempDir(): string {
-    const d = mkdtempSync(join(tmpdir(), 'oc-remote-relay-'))
-    dirs.push(d)
-    return d
-  }
-
-  afterEach(async () => {
+  t.after(async () => {
     while (extraClosers.length > 0) {
       const fn = extraClosers.pop()!
       await Promise.resolve(fn()).catch(() => {})
@@ -208,14 +202,14 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
       const s = servers.pop()!
       await s.close({ unlinkSocket: true }).catch(() => {})
     }
-    while (dirs.length > 0) {
-      const d = dirs.pop()!
-      rmSync(d, { recursive: true, force: true })
-    }
+    rmSync(dir, { recursive: true, force: true })
   })
+  return { dir, servers, extraClosers }
+}
 
-  test('round-trips all 7 RemoteLaneRuntimePort methods and deserializes frozen Cc5PreparedContainer', async () => {
-    const dir = makeTempDir()
+describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
+  test('round-trips all 7 RemoteLaneRuntimePort methods and deserializes frozen Cc5PreparedContainer', async (t) => {
+    const { dir, servers } = relayFixture(t)
     const sock = join(dir, 'nested', 'relay-A.sock')
     const drainGate = new RemoteReleaseDrainCoordinator()
     const { runtime, calls } = createFakeRuntime()
@@ -320,8 +314,8 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.equal((calls.at(-1)?.args[0] as RemoteLaneRequest).preheatOnly, true)
   })
 
-  test('rejects unauthenticated requests (401), oversized bodies (413), and invalid JSON/objects (400)', async () => {
-    const dir = makeTempDir()
+  test('rejects unauthenticated requests (401), oversized bodies (413), and invalid JSON/objects (400)', async (t) => {
+    const { dir, servers } = relayFixture(t)
     const sock = join(dir, 'relay-auth.sock')
     const { runtime } = createFakeRuntime()
 
@@ -398,8 +392,14 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.equal(badJson.statusCode, 400)
   })
 
-  test('preserves exact error codes and remoteNodeMemory activeSessions metadata across RPC', async () => {
-    const dir = makeTempDir()
+  // Keep both real draining responses and the full default retry schedule.
+  describe('independent admission retries', { concurrency: 2 }, () => {
+    test('preserves exact error codes and remoteNodeMemory activeSessions metadata across RPC', checkRpcErrors)
+    test('supports dual-slot coexistence, atomic symlink flip, /drain-begin rejection, peer forwarding, and releaseSessionIfIdle', checkDualSlotDrain)
+  })
+
+  async function checkRpcErrors(t: TestContext) {
+    const { dir, servers } = relayFixture(t)
     const sock = join(dir, 'relay-err.sock')
     let nextError: Error = new Error('REMOTE_LANE_UNAVAILABLE')
     const { runtime } = createFakeRuntime({
@@ -483,10 +483,10 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
       assert.equal(roundTripped.code, code)
       assert.equal(roundTripped.message, code)
     }
-  })
+  }
 
-  test('supports dual-slot coexistence, atomic symlink flip, /drain-begin rejection, peer forwarding, and releaseSessionIfIdle', async () => {
-    const dir = makeTempDir()
+  async function checkDualSlotDrain(t: TestContext) {
+    const { dir, servers } = relayFixture(t)
     const sockA = join(dir, 'remote-relay-A.sock')
     const sockB = join(dir, 'remote-relay-B.sock')
     const activeSock = join(dir, 'remote-relay-active.sock')
@@ -660,10 +660,10 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     })
     assert.equal(drainRes.statusCode, 200)
     assert.equal((drainRes.json as Record<string, unknown>).drained, true)
-  })
+  }
 
-  test('B6: distinguishes intentionally-disabled (200 ok, ready=false) from enabled-but-broken error (503 fail-closed)', async () => {
-    const dir = makeTempDir()
+  test('B6: distinguishes intentionally-disabled (200 ok, ready=false) from enabled-but-broken error (503 fail-closed)', async (t) => {
+    const { dir, servers } = relayFixture(t)
     const disabledSock = join(dir, 'relay-disabled.sock')
     const errorSock = join(dir, 'relay-error.sock')
 
@@ -736,8 +736,8 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.equal(await errorClient.probeHealth(), null)
   })
 
-  test('B4: tracks inFlightRpcCount across in-progress RPCs and surfaces it in /healthz', async () => {
-    const dir = makeTempDir()
+  test('B4: tracks inFlightRpcCount across in-progress RPCs and surfaces it in /healthz', async (t) => {
+    const { dir, servers } = relayFixture(t)
     const sock = join(dir, 'relay-inflight.sock')
     let releaseEnsure!: () => void
     const ensureBlocked = new Promise<void>((r) => {
@@ -788,8 +788,8 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.equal(healthAfter?.inFlightRpcCount, 0)
   })
 
-  test('B8: releaseSessionKey fails closed with state=unknown on peer timeout/401/disconnect, and container release preserves shared view/', async () => {
-    const dir = makeTempDir()
+  test('B8: releaseSessionKey fails closed with state=unknown on peer timeout/401/disconnect, and container release preserves shared view/', async (t) => {
+    const { dir, servers, extraClosers } = relayFixture(t)
     const sockB = join(dir, 'relay-B.sock')
     const sockPeerHang = join(dir, 'relay-peer-hang.sock')
     const sockPeerAuth = join(dir, 'relay-peer-auth.sock')
@@ -940,8 +940,8 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     })
   })
 
-  test('B3: graceful drain timeout preserves live child stream, writes timeout marker, and exits 79 without calling drainOwnIdleAndOwnedLanes', async () => {
-    const dir = makeTempDir()
+  test('B3: graceful drain timeout preserves live child stream, writes timeout marker, and exits 79 without calling drainOwnIdleAndOwnedLanes', async (t) => {
+    const { dir, servers, extraClosers } = relayFixture(t)
     const sock = join(dir, 'relay-timeout.sock')
     const markerFile = join(dir, 'state', 'remote-relay-drain-timeout.json')
 
@@ -1045,8 +1045,8 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.equal(existsSync(sock2), false)
   })
 
-  test('B10: reconcileActiveSymlinkOnStartup restores missing/dangling active.sock without preempting a live peer', async () => {
-    const dir = makeTempDir()
+  test('B10: reconcileActiveSymlinkOnStartup restores missing/dangling active.sock without preempting a live peer', async (t) => {
+    const { dir, servers } = relayFixture(t)
     const sockA = join(dir, 'remote-relay-A.sock')
     const sockB = join(dir, 'remote-relay-B.sock')
     const activeSock = join(dir, 'remote-relay-active.sock')
@@ -1183,8 +1183,8 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.equal(tracker.scopedKeys().includes(`${OP_B}:3`), false)
   })
 
-  test('B2 + B3: blocking /drain waits for in-flight ensureLane + releases warm idle lanes, and online self-drain keeps live turns alive past timeout', async () => {
-    const dir = makeTempDir()
+  test('B2 + B3: blocking /drain waits for in-flight ensureLane + releases warm idle lanes, and online self-drain keeps live turns alive past timeout', async (t) => {
+    const { dir, servers } = relayFixture(t)
     const sock = join(dir, 'relay-b2b3.sock')
     const drainGate = new RemoteReleaseDrainCoordinator()
     let releaseEnsure!: () => void
@@ -1316,8 +1316,8 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     unregister()
   })
 
-  test('probeHealth returns healthy status normally and fails closed (null) on PG failure, auth error, or disconnect', async () => {
-    const dir = makeTempDir()
+  test('probeHealth returns healthy status normally and fails closed (null) on PG failure, auth error, or disconnect', async (t) => {
+    const { dir, servers } = relayFixture(t)
     const sock = join(dir, 'relay-health.sock')
     let pgFail = false
     const drainGate = new RemoteReleaseDrainCoordinator()
@@ -1376,8 +1376,8 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.equal(await client.probeHealth(200), null)
   })
 
-  test('retries only pre-connect ENOENT and never retries after request has been sent', async () => {
-    const dir = makeTempDir()
+  test('retries only pre-connect ENOENT and never retries after request has been sent', async (t) => {
+    const { dir, servers } = relayFixture(t)
     const sock = join(dir, 'relay-flip.sock')
     const { runtime } = createFakeRuntime()
     const client = createRemoteRelayClient({
@@ -1452,7 +1452,7 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.equal(invokeCount, 1)
   })
 
-  test('Bug 1A: OWN_UNSETTLED_JOURNALS_SQL excludes provably-dead null-receipt zombies while protecting live/receipt-bearing turns', async () => {
+  test('Bug 1A: OWN_UNSETTLED_JOURNALS_SQL excludes provably-dead null-receipt zombies while protecting live/receipt-bearing turns', async (t) => {
     // Contract assertions on OWN_UNSETTLED_JOURNALS_SQL:
     assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes('LEFT JOIN agent_containers ac'))
     assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes("ac.runtime_kind IN ('docker', 'desktop')"))
@@ -1464,7 +1464,7 @@ describe('remoteRelay AF_UNIX RPC end-to-end (node:test)', () => {
     assert.ok(OWN_UNSETTLED_JOURNALS_SQL.includes("INTERVAL '300 seconds'"))
 
     // Verify OwnLaneGenerationTracker + executeGracefulShutdownDrain unblocks cleanly once dead rows are excluded.
-    const dir = makeTempDir()
+    const { dir, servers } = relayFixture(t)
     const sock = join(dir, 'relay-bug1a.sock')
     const drainGate = new RemoteReleaseDrainCoordinator()
     const { runtime } = createFakeRuntime()

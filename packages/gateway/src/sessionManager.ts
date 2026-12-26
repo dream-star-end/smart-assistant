@@ -56,6 +56,7 @@ import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import type { TurnModelAuthority } from './subprocessRunner.js'
 import { isPatrolSessionKey } from './taskboard/domain.js'
 import { log } from './sessionManagerLog.js'
+import { wakeCompactStop } from './session/compactStop.js'
 import { type TurnRunnerHost, LogicalTurnInterruptError, _runOneTurn as _runOneTurnImpl, runOneTurnWithRetry as runOneTurnWithRetryImpl } from './sessionTurnRunner.js'
 export { isNativeEngineTransientContinuationSafe } from './sessionTurnRunner.js'
 import { type SessionSubmitHost, submit as submitImpl, _getOrCreateExclusive as _getOrCreateExclusiveImpl, getOrCreate as getOrCreateImpl, finishIdleUnderLock as finishIdleUnderLockImpl, recordExternalTurn as recordExternalTurnImpl, beginExternalTurn as beginExternalTurnImpl, _resumeIdFor as _resumeIdForImpl, _resolveDurableResumeId as _resolveDurableResumeIdImpl } from './sessionSubmit.js'
@@ -915,6 +916,7 @@ export class SessionManager {
     sendAttempt?: number,
   ): void {
     recordPreStartStopFence(this._preStartStops, peerId, clientMessageId, ttlMs, sendAttempt)
+    wakeCompactStop(this, peerId, clientMessageId)
   }
 
   adoptPreStartStopOnAdmission(peerId: string, clientMessageId: string, sendAttempt?: number): void {

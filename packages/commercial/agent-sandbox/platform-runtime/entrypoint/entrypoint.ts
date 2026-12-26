@@ -580,7 +580,7 @@ const PLATFORM_LINKED_CLIS = [
   "oc-memory",
   "oc-browser",
   "oc-muse",
-  "oc-flow", "oc-studio",
+  "oc-flow", "oc-studio", "oc-sound",
   "oc-science",
   "oc-site",
   "oc-stylecheck",

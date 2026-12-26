@@ -1,7 +1,8 @@
 /** Private per-gateway spool, independent of the turn tape, provider process,
  * remote generation and the success/failure of master persistence. */
-import { constants } from 'node:fs'
+import { constants, mkdtempSync, rmSync } from 'node:fs'
 import { lstat, mkdir, open, rename } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
 import { createLogger } from '../logger.js'
@@ -16,7 +17,7 @@ export class FailureJournal {
   private warnAfter = 0
 
   constructor(
-    private readonly directory: string,
+    readonly directory: string,
     private readonly maxBytes = 4 * 1024 * 1024,
   ) {}
 
@@ -78,4 +79,13 @@ export class FailureJournal {
   }
 }
 
-export const engineFailureJournal = new FailureJournal(join(paths.logsDir, 'engine-failures'))
+function defaultJournalDirectory(): string {
+  // node:test inherits OPENCLAUDE_HOME, including when an individual file is
+  // run without the gateway fixture. Never put synthetic failures in that spool.
+  if (!process.env.NODE_TEST_CONTEXT) return join(paths.logsDir, 'engine-failures')
+  const dir = mkdtempSync(join(tmpdir(), 'oc-test-engine-failures-'))
+  process.once('exit', () => rmSync(dir, { recursive: true, force: true }))
+  return dir
+}
+
+export const engineFailureJournal = new FailureJournal(defaultJournalDirectory())

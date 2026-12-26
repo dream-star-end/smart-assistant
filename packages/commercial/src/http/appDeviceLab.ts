@@ -32,22 +32,45 @@ const run = promisify(execFile)
 const environment = { cwd: '/', env: { PATH: '/usr/bin:/bin', LANG: 'C.UTF-8' } }
 const bad = () => new HttpError(400, 'INVALID_DEVICE_REQUEST', '无法识别设备请求')
 type Target = { app: string; digest: string; video: boolean }
+type Probe<T> = T | 'pressure' | undefined
+const pressure = { reason: 'LAB_RESOURCE_PRESSURE', setup: '模拟器节点资源不足，已暂停预览，请稍后重新检测。' }
+const rejectPressure = () => new HttpError(503, pressure.reason, pressure.setup)
+const harmonyNode = '/usr/local/libexec/clarvy-harmony-node'
 
 // The operator owns both the executable and the artifact. Neither client data
 // nor agent output can select a host, a path, a package name or SDK arguments.
-async function inspect(platform: Platform, projectDigest?: string): Promise<Target | undefined> {
-  const { worker } = adapters[platform]
+async function readProbe(worker: string, platform: Platform, projectDigest?: string): Promise<Probe<Record<string, unknown>>> {
   try {
     if (!provisioned(worker)) return
     const { stdout } = await run(worker, projectDigest ? ['probe', projectDigest] : ['probe'], {
       ...environment, timeout: 5000, killSignal: 'SIGKILL', maxBuffer: 1024, encoding: 'utf8',
     })
     const info = JSON.parse(stdout)
-    if (info?.protocol !== 1 || info.platform !== platform || typeof info.video !== 'boolean'
-        || typeof info.app !== 'string' || info.app.length > 200 || !/^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(info.app)
-        || typeof info.digest !== 'string' || !/^[a-f0-9]{64}$/.test(info.digest)) return
-    return { app: info.app, digest: info.digest, video: info.video }
-  } catch { return }
+    if (info?.protocol === 1 && info.platform === platform && typeof info.video === 'boolean') return info
+  } catch (err) {
+    if (platform !== 'ios' && (err as { code?: unknown })?.code === 75) return 'pressure'
+  }
+}
+
+async function inspect(platform: Platform, projectDigest?: string): Promise<Probe<Target>> {
+  const info = await readProbe(adapters[platform].worker, platform, projectDigest)
+  if (!info || info === 'pressure') return info
+  if (typeof info.app !== 'string' || info.app.length > 200 || !/^[a-zA-Z][\w-]*(?:\.[\w-]+)+$/.test(info.app)
+      || typeof info.digest !== 'string' || !/^[a-f0-9]{64}$/.test(info.digest)) return
+  return { app: info.app, digest: info.digest, video: info.video === true }
+}
+
+// The fixed demo and video workers start a VM with no arguments. Only the
+// separately provisioned node entrypoint implements the no-install probe.
+async function inspectDemo(): Promise<Probe<{ video: boolean }>> {
+  if (!provisioned()) return
+  // Legacy standalone installs have no project broker or node probe. Never
+  // fall back to this compatibility path on a shared/project deployment.
+  if (!provisioned(harmonyNode) && !provisioned(adapters.harmony.worker) && !provisioned(adapters.android.worker))
+    return { video: provisioned(videoWorker) }
+  const info = await readProbe(harmonyNode, 'harmony')
+  if (!info || info === 'pressure') return info
+  return { video: info.video === true && provisioned(videoWorker) }
 }
 
 function launch(platform: Platform, video: boolean, digest?: string, project = false) {
@@ -76,9 +99,12 @@ function triggerPrewarm(platform: Platform) {
   }
 }
 
-export function nativeRoute(platform: Platform, probe = inspect, start = launch): RouteHandler {
+export function nativeRoute(platform: Platform, probe = inspect, start = launch, probeDemo = inspectDemo): RouteHandler {
   const { reason, setup, screen } = adapters[platform]
   let lastPrewarmAt = 0
+  // Consume a fresh demo check once for immediate auto-start; no additional
+  // round trip on that path. Node admission and supervision always run.
+  let checkedDemo: { video: boolean; at: number } | undefined
   const lab = new HarmonyLab(
     (video, digest, project) => start(platform, video, digest, project),
     Date.now,
@@ -109,16 +135,29 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
     if (body.op === 'availability') {
       if (keys !== (receipt ? 'op,projectDigest' : 'op')) throw bad()
       if (demo) {
-        const hasDemo = provisioned()
-        const hasVideo = provisioned(videoWorker)
-        if (start === launch && (hasDemo || hasVideo) && !lab.hasActiveJob() && Date.now() - lastPrewarmAt > 20_000) {
+        checkedDemo = undefined
+        const result = await probeDemo()
+        if (req.aborted || res.destroyed) return
+        if (!result || result === 'pressure') {
+          sendJson(res, 200, { available: false, video: false, capabilities: labCapabilities,
+            ...(result === 'pressure' ? pressure : { setup: '鸿蒙模拟器节点未就绪，请稍后重新检测。' }) })
+          return
+        }
+        checkedDemo = { video: result.video, at: Date.now() }
+        if (start === launch && !lab.hasActiveJob() && Date.now() - lastPrewarmAt > 20_000) {
           lastPrewarmAt = Date.now()
           triggerPrewarm(platform)
         }
-        sendJson(res, 200, { available: hasDemo, video: hasVideo, capabilities: labCapabilities })
+        sendJson(res, 200, { available: true, video: result.video, capabilities: labCapabilities })
         return
       }
       const target = await probe(platform, receipt)
+      if (req.aborted || res.destroyed) return
+      if (target === 'pressure') {
+        sendJson(res, 200, { platform, available: false, interactive: false, video: false, display: screen,
+          capabilities: labCapabilities, ...pressure })
+        return
+      }
       if (receipt && target && target.digest !== receipt)
         throw new HttpError(409, 'LAB_ARTIFACT_CHANGED', '项目包已变更，请重新构建')
       if (start === launch && platform === 'harmony' && receipt && target && !lab.hasActiveJob() && Date.now() - lastPrewarmAt > 20_000) {
@@ -131,11 +170,20 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
     }
     if (body.op === 'start' || body.op === 'video') {
       const replace = body.replace
+      const existingId = lab.activeJobId()
       if (replace !== undefined && typeof replace !== 'boolean') throw bad()
       if (demo) {
         if (keys !== (replace !== undefined ? 'id,op,replace' : 'id,op')) throw bad()
-        if (replace === true && typeof body.id === 'string' && validLabIdRe.test(body.id) &&
-            lab.activeJobId() && lab.activeJobId() !== body.id) {
+        if (typeof body.id !== 'string' || !validLabIdRe.test(body.id)) throw bad()
+        if (!lab.hasActiveJob() || (replace === true && lab.activeJobId() !== body.id)) {
+          const recent = checkedDemo
+          checkedDemo = undefined
+          const result = recent && !lab.hasActiveJob() && Date.now() - recent.at < 5000 ? recent : await probeDemo()
+          if (result === 'pressure') throw rejectPressure()
+          if (!result || (body.op === 'video' && !result.video)) throw new HttpError(503, 'LAB_UNAVAILABLE', '节点未就绪')
+          if (req.aborted || res.destroyed) return
+        }
+        if (replace === true && existingId && existingId !== body.id && existingId === lab.activeJobId()) {
           await lab.stopActiveAndWait(4500)
         }
         if (req.aborted || res.destroyed) return
@@ -149,12 +197,14 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
           typeof body.approvedDigest !== 'string' || (receipt && receipt !== body.approvedDigest) ||
           !/^[a-f0-9]{64}$/.test(body.approvedDigest)) throw bad()
       const target = await probe(platform, receipt)
+      if (target === 'pressure') throw rejectPressure()
       if (!target || (body.op === 'video' && !target.video))
         throw new HttpError(503, 'LAB_UNAVAILABLE', setup)
       if (target.digest !== body.approvedDigest)
         throw new HttpError(409, 'LAB_ARTIFACT_CHANGED', '测试包已变更，请重新确认')
+      if (req.aborted || res.destroyed) return
       if (replace === true && typeof body.id === 'string' && validLabIdRe.test(body.id) &&
-          lab.activeJobId() && lab.activeJobId() !== body.id) {
+          existingId && existingId !== body.id && existingId === lab.activeJobId()) {
         await lab.stopActiveAndWait(4500)
       }
       if (req.aborted || res.destroyed) return

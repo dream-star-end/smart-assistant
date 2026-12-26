@@ -68,3 +68,56 @@ test('project-search reads taskboard.db readonly with busy_timeout=5000 concurre
     writer.close()
   }
 })
+
+test('project-search resumes long official files across CLI-sized opens and preserves cross-language recall', async () => {
+  const projectId = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
+  const db = new Database(join(home, 'taskboard.db'))
+  try {
+    db.prepare('INSERT INTO tb_project VALUES (?,?,?,?,?,0)').run(projectId, 'RESUME', 'Test', Date.now(), Date.now())
+    const ledger = new ProjectMemoryLedger(db)
+    const sections = Array.from({ length: 27 }, (_, i) => `## 章节 ${i}\n工程资料 ${i}`)
+    sections.push('## 出行\n电动汽车使用充电站')
+    const created = await ledger.createCandidate({
+      projectId, slug: 'long.md', actor: 'agent:main',
+      content: `---\nname: long\ndescription: 资料\ntype: project\n---\n${sections.join('\n')}`,
+    })
+    assert.ok(created.ok)
+    const promoted = await ledger.promote({
+      projectId, candidateId: created.candidate.id,
+      expectedVersion: created.candidate.version, actor: 'user:default',
+    })
+    assert.ok(promoted.ok)
+  } finally {
+    db.close()
+  }
+  const batches: number[] = []
+  const embedder = {
+    modelId: 'mock:project-checkpoint', dimensions: 384,
+    async embed(texts: string[], kind: 'document' | 'query') {
+      if (kind === 'document') {
+        batches.push(texts.length)
+        if (batches.length === 2) throw new Error('interrupted batch')
+      }
+      return texts.map(text => {
+        const vector = new Float32Array(384)
+        vector[kind === 'query' || text.includes('电动汽车') ? 0 : 1] = 1
+        return vector
+      })
+    },
+  }
+  const args = {
+    projectId, query: 'electric vehicle charging',
+    hybridIndexOptions: { dbPath: join(home, 'project-resume.db'), embedder },
+  }
+  const first = await handleProjectSearch({ ...args, query: '工程资料' })
+  assert.match(first.content[0].text, /long\.md/)
+  assert.equal(first.telemetry?.fallbackReason, 'document_embedding_failed')
+  const second = await handleProjectSearch(args)
+  assert.match(second.content[0].text, /电动汽车/)
+  assert.equal(second.telemetry?.retrievalMode, 'semantic')
+  assert.equal(second.telemetry?.qmd?.embeddedChunks, 5)
+  const warm = await handleProjectSearch(args)
+  assert.match(warm.content[0].text, /电动汽车/)
+  assert.equal(warm.telemetry?.qmd?.embeddedChunks, 0)
+  assert.deepEqual(batches, [24, 5, 5])
+})

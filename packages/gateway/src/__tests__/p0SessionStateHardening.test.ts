@@ -1,3 +1,4 @@
+import './fixtures/isolatedGatewayHome.js'
 import * as assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'

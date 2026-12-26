@@ -426,3 +426,12 @@ test("VP8 视频断流时保留最后一帧画面不黑屏并自动重连；遇 
     ctx.mockRestore();
   }
 });
+
+test.each(["harmony", "android"] as const)("%s 项目节点受保护时不误报包过期、不自动启动", async platform => {
+  post.mockResolvedValue({ available: false, video: false, reason: "LAB_RESOURCE_PRESSURE" });
+  render(<DeviceSimulator platform={platform} projectDigest={"a".repeat(64)} autoStart />);
+  expect(await screen.findByText(/节点资源不足/)).toBeVisible();
+  expect(screen.queryByText(/重新构建/)).toBeNull();
+  expect(screen.getByRole("button", { name: "启动模拟器" })).toBeDisabled();
+  expect(post).toHaveBeenCalledTimes(1);
+});

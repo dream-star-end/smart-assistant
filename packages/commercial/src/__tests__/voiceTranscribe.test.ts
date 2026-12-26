@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { afterEach, describe, test } from "node:test";
+import { describe, test, type TestContext } from "node:test";
 import { WebSocket } from "ws";
 
 import { signAccess } from "../auth/jwt.js";
@@ -25,25 +25,20 @@ import {
 
 const SECRET = "voice-test-secret-voice-test-secret-32";
 const voiceSource = readFileSync(resolve(import.meta.dirname, "..", "ws", "voiceTranscribe.ts"), "utf-8");
-const openHandlers: Array<{ shutdown(): Promise<void> }> = [];
-const servers: Array<ReturnType<typeof createServer>> = [];
-
-afterEach(async () => {
-  while (servers.length) {
-    const s = servers.pop()!;
-    await new Promise<void>((resolve) => s.close(() => resolve()));
-  }
-  while (openHandlers.length) await openHandlers.pop()!.shutdown();
-});
 
 async function makeToken(sub = "123"): Promise<string> {
   return (await signAccess({ sub, role: "user" }, SECRET)).token;
 }
 
-async function listenWith(handler: ReturnType<typeof createVoiceTranscribeHandler>): Promise<string> {
-  openHandlers.push(handler);
+async function listenWith(t: TestContext, handler: ReturnType<typeof createVoiceTranscribeHandler>): Promise<string> {
   const server = createServer();
-  servers.push(server);
+  // Both no-audio timers run in real time. Only tear down this test's server.
+  t.after(async () => {
+    await Promise.all([
+      new Promise<void>((resolve) => server.close(() => resolve())),
+      handler.shutdown(),
+    ]);
+  });
   server.on("upgrade", (req, socket, head) => {
     if (!handler.handleUpgrade(req, socket, head)) socket.destroy();
   });
@@ -135,25 +130,25 @@ describe("voiceTranscribe helpers", () => {
 });
 
 describe("voiceTranscribe websocket", () => {
-  test("returns false for non voice websocket paths", () => {
+  test("returns false for non voice websocket paths", (t) => {
     const h = createVoiceTranscribeHandler({ jwtSecret: SECRET });
-    openHandlers.push(h);
+    t.after(() => h.shutdown());
     const req = { url: "/ws/user-chat-bridge", headers: {} } as any;
     assert.equal(h.handleUpgrade(req, {} as any, Buffer.alloc(0)), false);
   });
 
-  test("rejects missing bearer token without accepting query-token auth", async () => {
+  test("rejects missing bearer token without accepting query-token auth", async (t) => {
     const h = createVoiceTranscribeHandler({ jwtSecret: SECRET });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}?token=leaky`);
     const msg = await recvJson(ws);
     assert.equal(msg.type, "error");
     assert.equal(msg.code, "UNAUTHORIZED");
   });
 
-  test("authenticated start without Deepgram key returns VOICE_NOT_CONFIGURED", async () => {
+  test("authenticated start without Deepgram key returns VOICE_NOT_CONFIGURED", async (t) => {
     const h = createVoiceTranscribeHandler({ jwtSecret: SECRET });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     const msg = await recvJson(ws);
@@ -161,7 +156,7 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(msg.code, "VOICE_NOT_CONFIGURED");
   });
 
-  test("connects Deepgram with Authorization header and WebM content type", async () => {
+  test("connects Deepgram with Authorization header and WebM content type", async (t) => {
     let capturedUrl = "";
     let capturedHeaders: Record<string, string> = {};
     class FakeDeepgram extends EventEmitter {
@@ -182,7 +177,7 @@ describe("voiceTranscribe websocket", () => {
         return fake as unknown as WebSocket;
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus", keyterms: ["OpenClaude"] })));
     const msg = await recvJson(ws);
@@ -195,7 +190,13 @@ describe("voiceTranscribe websocket", () => {
     ws.close();
   });
 
-  test("closes prewarmed Deepgram sockets when no audio arrives", async () => {
+  // Overlap only the two independent 5s deadlines, not the shared limit counters.
+  describe("independent no-audio sessions", { concurrency: 2 }, () => {
+    test("closes prewarmed Deepgram sockets when no audio arrives", checkDeepgramTimeout);
+    test("openai ready arms the no-audio timeout without calling the paid api", checkOpenAiTimeout);
+  });
+
+  async function checkDeepgramTimeout(t: TestContext) {
     class FakeDeepgram extends EventEmitter {
       readyState: number = WebSocket.CONNECTING;
       send() {}
@@ -216,16 +217,37 @@ describe("voiceTranscribe websocket", () => {
         return fake as unknown as WebSocket;
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     assert.equal((await recvJson(ws)).type, "ready");
     const msg = await recvJson(ws);
     assert.equal(msg.type, "error");
     assert.equal(msg.code, "VOICE_NO_AUDIO_TIMEOUT");
-  });
+  }
 
-  test("streams plain polish_delta frames before the final authoritative polish", async () => {
+  async function checkOpenAiTimeout(t: TestContext) {
+    let called = false;
+    const h = createVoiceTranscribeHandler({
+      jwtSecret: SECRET,
+      openAiApiKey: "sk-test-not-a-real-key-9876",
+      noAudioTimeoutMs: 5_000,
+      fetchImpl: async () => {
+        called = true;
+        throw new Error("paid api should not be called");
+      },
+    });
+    const base = await listenWith(t, h);
+    const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
+    ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
+    assert.equal((await recvJson(ws)).type, "ready");
+    const msg = await recvJson(ws);
+    assert.equal(msg.type, "error");
+    assert.equal(msg.code, "VOICE_NO_AUDIO_TIMEOUT");
+    assert.equal(called, false);
+  }
+
+  test("streams plain polish_delta frames before the final authoritative polish", async (t) => {
     class FakeDeepgram extends EventEmitter {
       readyState: number = WebSocket.CONNECTING;
       send(data?: unknown) {
@@ -266,7 +288,7 @@ describe("voiceTranscribe websocket", () => {
         ]);
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     assert.equal((await recvJson(ws)).type, "ready");
@@ -291,7 +313,7 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(final?.changed, true);
   });
 
-  test("gpt-transcribe posts the buffered clip and does not open Deepgram", async () => {
+  test("gpt-transcribe posts the buffered clip and does not open Deepgram", async (t) => {
     const seen: string[] = [];
     let deepgramOpened = false;
     const h = createVoiceTranscribeHandler({
@@ -333,7 +355,7 @@ describe("voiceTranscribe websocket", () => {
         });
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({
       type: "start",
@@ -367,7 +389,7 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(seen.join("\n").includes("sk-test-not-a-real-key-9876"), false);
   });
 
-  test("uses the session resolver and ignores a static key when the pool has no usable key", async () => {
+  test("uses the session resolver and ignores a static key when the pool has no usable key", async (t) => {
     let deepgramOpened = false;
     const h = createVoiceTranscribeHandler({
       jwtSecret: SECRET,
@@ -385,7 +407,7 @@ describe("voiceTranscribe websocket", () => {
         return fake as unknown as WebSocket;
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     assert.equal((await recvJson(ws)).type, "ready");
@@ -393,7 +415,7 @@ describe("voiceTranscribe websocket", () => {
     ws.close();
   });
 
-  test("prefers a resolved OpenAI key over Deepgram", async () => {
+  test("prefers a resolved OpenAI key over Deepgram", async (t) => {
     let deepgramOpened = false;
     let seenAuth = "";
     const h = createVoiceTranscribeHandler({
@@ -410,7 +432,7 @@ describe("voiceTranscribe websocket", () => {
         return new Response("nope", { status: 500 });
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     assert.equal((await recvJson(ws)).type, "ready");
@@ -431,7 +453,7 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(seenAuth, "Bearer sk-pool-not-a-real-key");
   });
 
-  test("blank or broken OpenAI key keeps VOICE_NOT_CONFIGURED when Deepgram is unset", async () => {
+  test("blank or broken OpenAI key keeps VOICE_NOT_CONFIGURED when Deepgram is unset", async (t) => {
     const h = createVoiceTranscribeHandler({
       jwtSecret: SECRET,
       openAiApiKey: "sk-test\nsecret",
@@ -439,7 +461,7 @@ describe("voiceTranscribe websocket", () => {
         throw new Error("paid api should not be called");
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     const msg = await recvJson(ws);
@@ -447,7 +469,7 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(msg.code, "VOICE_NOT_CONFIGURED");
   });
 
-  test("lookup failure falls through to Deepgram and does not call OpenAI", async () => {
+  test("lookup failure falls through to Deepgram and does not call OpenAI", async (t) => {
     let deepgramOpened = false;
     const h = createVoiceTranscribeHandler({
       jwtSecret: SECRET,
@@ -467,7 +489,7 @@ describe("voiceTranscribe websocket", () => {
         throw new Error("paid api should not be called");
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     assert.equal((await recvJson(ws)).type, "ready");
@@ -475,28 +497,7 @@ describe("voiceTranscribe websocket", () => {
     ws.close();
   });
 
-  test("openai ready arms the no-audio timeout without calling the paid api", async () => {
-    let called = false;
-    const h = createVoiceTranscribeHandler({
-      jwtSecret: SECRET,
-      openAiApiKey: "sk-test-not-a-real-key-9876",
-      noAudioTimeoutMs: 5_000,
-      fetchImpl: async () => {
-        called = true;
-        throw new Error("paid api should not be called");
-      },
-    });
-    const base = await listenWith(h);
-    const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
-    ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
-    assert.equal((await recvJson(ws)).type, "ready");
-    const msg = await recvJson(ws);
-    assert.equal(msg.type, "error");
-    assert.equal(msg.code, "VOICE_NO_AUDIO_TIMEOUT");
-    assert.equal(called, false);
-  });
-
-  test("rejects an openai clip that exceeds the buffer cap before any upload", async () => {
+  test("rejects an openai clip that exceeds the buffer cap before any upload", async (t) => {
     let called = false;
     const h = createVoiceTranscribeHandler({
       jwtSecret: SECRET,
@@ -507,7 +508,7 @@ describe("voiceTranscribe websocket", () => {
         throw new Error("paid api should not be called");
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     assert.equal((await recvJson(ws)).type, "ready");
@@ -519,7 +520,7 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(called, false);
   });
 
-  test("stop with no audio does not call gpt-transcribe", async () => {
+  test("stop with no audio does not call gpt-transcribe", async (t) => {
     let called = false;
     const h = createVoiceTranscribeHandler({
       jwtSecret: SECRET,
@@ -529,7 +530,7 @@ describe("voiceTranscribe websocket", () => {
         throw new Error("paid api should not be called");
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     assert.equal((await recvJson(ws)).type, "ready");
@@ -549,7 +550,7 @@ describe("voiceTranscribe websocket", () => {
     assert.equal(frames.at(-1)?.skipped, true);
   });
 
-  test("records limit.hit when ws rejects an oversized frame with WS_ERR_UNSUPPORTED_MESSAGE_LENGTH", async () => {
+  test("records limit.hit when ws rejects an oversized frame with WS_ERR_UNSUPPORTED_MESSAGE_LENGTH", async (t) => {
     const beforeHits =
       getTopLimitHits(100).find((h) => h.limitId === "voice_transcribe.ws.max_payload_bytes")?.hits ?? 0;
     const hitEvents: LimitHitEvent[] = [];
@@ -564,7 +565,7 @@ describe("voiceTranscribe websocket", () => {
         throw new Error("paid api should not be called");
       },
     });
-    const base = await listenWith(h);
+    const base = await listenWith(t, h);
     const ws = new WebSocket(`${base}${VOICE_WS_PATH}`, ["bearer", await makeToken()]);
     ws.on("open", () => ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm;codecs=opus" })));
     assert.equal((await recvJson(ws)).type, "ready");

@@ -41,6 +41,7 @@ import {
   handleCoreSearch,
   handleProjectSearch,
   handleSessionSearch,
+  toolError,
   type MemoryToolResult,
 } from './memoryTools.js'
 import {
@@ -115,13 +116,6 @@ function parseLimit(raw: string | undefined): number | undefined {
   return n
 }
 
-function parseOffset(raw: string | undefined): number | undefined {
-  if (raw === undefined) return undefined
-  const n = Number(raw)
-  if (!Number.isInteger(n) || n < 0) fail(`--offset must be a non-negative integer (got "${raw}")`)
-  return n
-}
-
 const USAGE = [
   'usage:',
   '  oc-memory core-search "<query>" [--limit N] [--offset N]',
@@ -185,6 +179,7 @@ async function observeMemoryResult(input: {
   query?: string
   startedAt: number
   result: MemoryToolResult
+  searchScope?: 'core' | 'project'
 }): Promise<void> {
   const telemetry = input.result.telemetry ?? {
     outcome: input.result.isError ? ('error' as const) : ('success' as const),
@@ -202,6 +197,13 @@ async function observeMemoryResult(input: {
       latencyMs: Date.now() - input.startedAt,
       query: input.query,
       topMatchKey: telemetry.topMatchKey,
+      // Never persist caller input, paths/model directories or exception text.
+      metadata: input.searchScope ? {
+        searchScope: input.searchScope,
+        semanticBackend: telemetry.semanticBackend,
+        fallbackReason: telemetry.fallbackReason,
+        qmd: telemetry.qmd,
+      } : undefined,
     })
   } catch {
     // Observability is fail-open: a locked/corrupt telemetry table must never
@@ -216,6 +218,7 @@ async function observeAndEmit(input: {
   query?: string
   startedAt: number
   result: MemoryToolResult
+  searchScope?: 'core' | 'project'
 }): Promise<never> {
   await observeMemoryResult(input)
   return await emit(input.result)
@@ -387,20 +390,32 @@ async function main(): Promise<void> {
     if (result.stdout) process.stdout.write(result.stdout)
     process.exit(result.exitCode)
   }
-  if (cmd === 'core-search') {
-    const query = positional[0]
-    if (!query) fail('core-search requires a "<query>" positional argument')
+  if (cmd === 'core-search' || cmd === 'project-search') {
     const startedAt = Date.now()
-    const result = await handleCoreSearch({
-      agentId,
+    const searchScope = cmd === 'core-search' ? 'core' : 'project'
+    const query = positional[0] ?? ''
+    // Keep invalid calls in the denominator; handlers return typed failures.
+    const args = {
       query,
-      limit: parseLimit(flags.limit),
-      offset: parseOffset(flags.offset),
-    })
+      limit: flags.limit === undefined ? undefined : Number(flags.limit),
+      offset: flags.offset === undefined ? undefined : Number(flags.offset),
+    }
+    let result: MemoryToolResult
+    try {
+      result = searchScope === 'core'
+        ? await handleCoreSearch({ agentId, ...args })
+        : await handleProjectSearch({ projectId: flags.project, ...args })
+    } catch (err) {
+      result = toolError(`${cmd} failed: ${err instanceof Error ? err.message : String(err)}`, {
+        outcome: 'error',
+        policyReason: `${searchScope}_search_failed`,
+      })
+    }
     await observeAndEmit({
       agentId,
       operation: 'core_search',
       memoryType: 'core',
+      searchScope,
       query,
       startedAt,
       result,
@@ -436,25 +451,6 @@ async function main(): Promise<void> {
       { agentId, env: cliEnv, allowSideEffects: false },
     )
     await emit(result)
-  }
-  if (cmd === 'project-search') {
-    const query = positional[0]
-    if (!query) fail('project-search requires a "<query>" positional argument')
-    const startedAt = Date.now()
-    const result = await handleProjectSearch({
-      projectId: flags.project,
-      query,
-      limit: parseLimit(flags.limit),
-      offset: parseOffset(flags.offset),
-    })
-    await observeAndEmit({
-      agentId,
-      operation: 'core_search',
-      memoryType: 'core',
-      query,
-      startedAt,
-      result,
-    })
   }
   const worldFactRes = maybeRunWorldFactCommand(cmd, positional, flags, agentId, cliEnv)
   if (worldFactRes) await emit(worldFactRes)

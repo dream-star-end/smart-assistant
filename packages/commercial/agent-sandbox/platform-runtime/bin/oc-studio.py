@@ -1468,6 +1468,22 @@ def _find_headless_shell() -> str | None:
     return None
 
 
+def _motion_ff_tool(name: str) -> str | None:
+    override = os.environ.get(f"HYPERFRAMES_{name.upper()}_PATH")
+    if override is not None:
+        # Never silently override a broken caller selection with a different build.
+        candidate = override.strip()
+    else:
+        candidate = shutil.which(name)
+    if not candidate or not os.path.isabs(candidate) or not os.access(candidate, os.X_OK):
+        return None
+    try:
+        proc = subprocess.run([candidate, "-version"], capture_output=True, timeout=5, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return candidate if proc.returncode == 0 and proc.stdout.startswith(f"{name} version ".encode()) else None
+
+
 def _motion_preflight() -> dict:
     node_bin, node_ver = shutil.which("node"), None
     if node_bin:
@@ -1495,20 +1511,23 @@ def _motion_preflight() -> dict:
             chrome_path = next((shutil.which(c) for c in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser") if shutil.which(c)), None)
             if not chrome_path:
                 chrome_path = next((f for f in ("/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/snap/bin/chromium") if Path(f).is_file() and os.access(f, os.X_OK)), None)
-    ffmpeg_path, npx_path, hf_path = shutil.which("ffmpeg"), shutil.which("npx"), shutil.which("hyperframes")
-    missing = [k for k, ok in (("node", bool(node_ver)), ("chrome", bool(chrome_path)), ("ffmpeg", bool(ffmpeg_path)), ("npx", bool(npx_path or hf_path))) if not ok]
+    ffmpeg_path, ffprobe_path = _motion_ff_tool("ffmpeg"), _motion_ff_tool("ffprobe")
+    npx_path, hf_path = shutil.which("npx"), shutil.which("hyperframes")
+    deps = {"node": node_ver, "chrome": chrome_path, "ffmpeg": ffmpeg_path,
+            "ffprobe": ffprobe_path, "npx": npx_path or hf_path}
+    missing = [key for key, path in deps.items() if not path]
     ready = len(missing) == 0
     guidance = (
         "HyperFrames (Apache-2.0) 渲染依赖已就绪（支持 chrome-headless-shell beginFrame 极速渲染）。"
         if ready and headless_shell
         else "HyperFrames (Apache-2.0) 渲染依赖已就绪。"
         if ready
-        else f"缺少包装渲染依赖 ({', '.join(missing)})：请确认容器已安装 Node.js、无头 Chromium/Chrome、ffmpeg 与 hyperframes/npx (Apache-2.0)。"
+        else f"缺少包装渲染依赖 ({', '.join(missing)})：请确认容器已安装 Node.js、无头 Chromium/Chrome、ffmpeg、ffprobe 与 hyperframes/npx (Apache-2.0)。"
     )
     return {
         "engine": {"name": "hyperframes", "license": "Apache-2.0", "cliPackage": "hyperframes"},
         "ready": ready, "missing": missing, "nodeVersion": node_ver, "chromePath": chrome_path,
-        "headlessShell": headless_shell, "ffmpegPath": ffmpeg_path, "npxPath": npx_path,
+        "headlessShell": headless_shell, "ffmpegPath": ffmpeg_path, "ffprobePath": ffprobe_path, "npxPath": npx_path,
         "hyperframesPath": hf_path, "guidance": guidance,
     }
 
@@ -1524,6 +1543,8 @@ def _motion_run_env(preflight: dict) -> dict[str, str]:
     if preflight.get("chromePath"):
         run_env.setdefault("HYPERFRAMES_BROWSER_PATH", str(preflight["chromePath"]))
         run_env.setdefault("CHROME_PATH", str(preflight["chromePath"]))
+    for name in ("ffmpeg", "ffprobe"):
+        run_env[f"HYPERFRAMES_{name.upper()}_PATH"] = str(preflight[f"{name}Path"])
     return run_env
 
 
@@ -1592,7 +1613,7 @@ def cmd_motion(ns: argparse.Namespace) -> None:
         info = _motion_preflight()
         status_label = "READY" if info["ready"] else f"MISSING ({', '.join(info['missing'])})"
         browser_tag = f"{info['chromePath']} (headless-shell)" if info["chromePath"] and info.get("headlessShell") else (info["chromePath"] or "missing")
-        summary = f"HyperFrames (Apache-2.0) preflight: {status_label}\n- node: {info['nodeVersion'] or 'missing'} | browser: {browser_tag} | ffmpeg: {info['ffmpegPath'] or 'missing'} | hyperframes: {info['hyperframesPath'] or info['npxPath'] or 'missing'}\n- guidance: {info['guidance']}"
+        summary = f"HyperFrames (Apache-2.0) preflight: {status_label}\n- node: {info['nodeVersion'] or 'missing'} | browser: {browser_tag} | ffmpeg: {info['ffmpegPath'] or 'missing'} | ffprobe: {info['ffprobePath'] or 'missing'} | hyperframes: {info['hyperframesPath'] or info['npxPath'] or 'missing'}\n- guidance: {info['guidance']}"
         emit(info, summary, ns.json)
         return
     if ns.motion_action == "scaffold":
@@ -1931,7 +1952,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_mo = subparsers.add_parser("motion", parents=[common], help="Apache-2.0 HyperFrames motion graphics workflow (preflight/scaffold/check/render)")
     mo_sub = p_mo.add_subparsers(dest="motion_action", required=True)
-    pmo = mo_sub.add_parser("preflight", parents=[common], help="Check local node, headless chrome/chromium, ffmpeg & hyperframes readiness")
+    pmo = mo_sub.add_parser("preflight", parents=[common], help="Check local node, headless chrome/chromium, ffmpeg, ffprobe & hyperframes readiness")
     pmo.set_defaults(func=cmd_motion)
     pmo = mo_sub.add_parser("scaffold", parents=[common], help="Scaffold a self-contained HyperFrames HTML + manifest project")
     pmo.add_argument("--template", required=True, choices=("title_card", "callout_card", "highlight_caption", "data_card"))

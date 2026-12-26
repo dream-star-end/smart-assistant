@@ -514,6 +514,11 @@ if [ -z "$HYPERFRAMES_BROWSER_PATH" ]; then
   echo "missing HYPERFRAMES_BROWSER_PATH" >&2
   exit 2
 fi
+if [ "$HYPERFRAMES_FFMPEG_PATH" != "$(dirname "$0")/ffmpeg" ] ||
+   [ "$HYPERFRAMES_FFPROBE_PATH" != "$(dirname "$0")/ffprobe" ]; then
+  echo "render must use both preflight binaries" >&2
+  exit 3
+fi
 cmd="$1"
 shift 1
 if [ "$cmd" = "check" ]; then
@@ -535,6 +540,7 @@ python3 -c 'import sys; open(sys.argv[1], "wb").write(b"\\x00\\x00\\x00\\x18ftyp
       node: '#!/bin/sh\necho "v22.10.0"\n',
       'fake-chrome': '#!/bin/sh\necho "Chromium 130"\n',
       ffmpeg: '#!/bin/sh\necho "ffmpeg version 7.0"\n',
+      ffprobe: '#!/bin/sh\necho "ffprobe version 7.0"\n',
       hyperframes: hfStub,
       npx: `#!/bin/sh
 echo "npx should not be called when local hyperframes binary exists" >&2
@@ -549,6 +555,19 @@ exit 9
       ...env,
       PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
       CHROME_PATH: join(fakeBin, 'fake-chrome'),
+    }
+    // Older runtime: an encoder by itself cannot render, even with a valid local browser.
+    for (const probe of ['missing-ffprobe', 'ffmpeg']) {
+      const noProbe = { ...stubEnv, HYPERFRAMES_FFPROBE_PATH: join(fakeBin, probe) }
+      const preflight = await runCli(['motion', 'preflight', '--json'], noProbe)
+      assert.equal(preflight.code, 0, preflight.stderr)
+      const info = JSON.parse(preflight.stdout)
+      assert.equal(info.ready, false)
+      assert.deepEqual(info.missing, ['ffprobe'])
+      assert.equal(info.ffprobePath, null)
+      const refused = await runCli(['motion', 'render', motionDir, '--json'], noProbe)
+      assert.equal(refused.code, 1)
+      assert.equal(JSON.parse(refused.stderr).code, 'STUDIO_MOTION_DEPS_MISSING')
     }
     const checkOk = await runCli(['motion', 'check', motionDir, '--snapshots', '--json'], stubEnv)
     assert.equal(checkOk.code, 0, checkOk.stderr)

@@ -130,19 +130,20 @@ class McpSocketSchemaObservationTests(unittest.TestCase):
         finally:
             conn.close()
 
-    def _run_case(self, obs_doc: Dict[str, Any], wire_args: Dict[str, Any], wire_args_hash: str) -> int:
+    def _run_case(self, obs_doc: Dict[str, Any], wire_args: Dict[str, Any], wire_args_hash: str,
+                  *, missing: bool = False, driver: str = "codex") -> int:
         with tempfile.TemporaryDirectory(dir="/tmp", prefix="oc-drvtest-v5sock-") as tmp:
             root = Path(tmp)
             root.chmod(0o700)
             tools_bytes = json.dumps(SAMPLE_TOOLS, separators=(",", ":")).encode("utf-8")
             (root / "tools.json").write_bytes(tools_bytes)
             (root / "tools.json").chmod(0o400)
-            _, _, codex_digest = load_driver("codex")
+            _, _, driver_digest = load_driver(driver)
             cfg = {
                 "version": 4,
-                "driverId": "codex",
-                "engineId": "codex",
-                "driverDigest": codex_digest,
+                "driverId": driver,
+                "engineId": driver,
+                "driverDigest": driver_digest,
                 "operationId": "op-v5-1",
                 "runId": "run-v5-1",
                 "generation": "1",
@@ -160,8 +161,9 @@ class McpSocketSchemaObservationTests(unittest.TestCase):
             call_id = obs_doc["callId"]
             call_key = hashlib.sha256(call_id.encode("utf-8")).hexdigest()
             obs_path = root / "observations" / f"{call_key}.json"
-            obs_path.write_text(json.dumps(obs_doc), encoding="utf-8")
-            obs_path.chmod(0o600)
+            if not missing:
+                obs_path.write_text(json.dumps(obs_doc), encoding="utf-8")
+                obs_path.chmod(0o600)
 
             r_in, w_in = os.pipe()
             r_out, w_out = os.pipe()
@@ -191,8 +193,8 @@ class McpSocketSchemaObservationTests(unittest.TestCase):
                     }
                     resp_frame = {
                         "version": 4,
-                        "driverId": "codex",
-                        "engineId": "codex",
+                        "driverId": driver,
+                        "engineId": driver,
                         "kind": "tool-response",
                         "seq": frame["seq"],
                         "status": 200,
@@ -202,12 +204,13 @@ class McpSocketSchemaObservationTests(unittest.TestCase):
                     master_in.flush()
 
                 rt = threading.Thread(target=responder, daemon=True)
-                rt.start()
+                if not missing:
+                    rt.start()
 
                 body = {
                     "version": 4,
-                    "driverId": "codex",
-                    "engineId": "codex",
+                    "driverId": driver,
+                    "engineId": driver,
                     "operationId": "op-v5-1",
                     "runId": "run-v5-1",
                     "generation": "1",
@@ -223,7 +226,21 @@ class McpSocketSchemaObservationTests(unittest.TestCase):
                     "argsHash": wire_args_hash,
                 }
                 status, _ = self._post_unix(root / "tool.sock", body)
-                rt.join(timeout=2)
+                if missing:
+                    self.assertEqual(status, 403)
+                    frame = strict_json(master_out.readline())
+                    self.assertEqual(frame["kind"], "socket-error")
+                    self.assertEqual(frame["code"], "REMOTE_SOCKET_OBSERVATION_MISSING")
+                    self.assertEqual(list((root / "tool-attempts").iterdir()), [])
+                    evidence = strict_json((root / "SOCKET-ERROR.json").read_bytes())
+                    self.assertEqual(evidence["callSha256"], call_key)
+                    self.assertNotIn(call_id, str(evidence))
+                    self.assertNotIn(wire_args["token"], str(evidence))
+                    self.assertEqual(evidence["observation"]["tool"], "t0")
+                    self.assertEqual(evidence["observation"]["state"], "missing")
+                    self.assertGreaterEqual(evidence["observation"]["waitMs"], 2000)
+                else:
+                    rt.join(timeout=2)
                 return status
             finally:
                 (root / "STOPPING.json").write_text("{}", encoding="utf-8")
@@ -237,6 +254,11 @@ class McpSocketSchemaObservationTests(unittest.TestCase):
                         handle.close()
                     except OSError:
                         pass
+
+    def test_missing_agy_observation_fences_without_attempt_and_records_redacted_evidence(self) -> None:
+        args = {"token": "never-log-this-input"}
+        self._run_case({"callId": "agy_8d7a624802af_42"}, args, remote_canonical_sha256(args),
+                       missing=True, driver="antigravity")
 
     def test_v4_compat_and_v5_schema_hash_verification(self) -> None:
         schema = SAMPLE_TOOLS["tools"][1]["inputSchema"]
