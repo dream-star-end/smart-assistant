@@ -470,6 +470,11 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
         assert.equal(names.has('assistant_confirmation_resolve'), true)
         assert.equal(names.has('task_approve'), true)
         assert.equal(names.has('memory_core_search'), true)
+        const badDepth = await client.callTool({
+          name: 'memory_core_search', arguments: { query: 'test', deep: 'true' },
+        })
+        assert.equal(badDepth.isError, true)
+        assert.match(JSON.stringify(badDepth.content), /deep must be a boolean/)
         assert.equal(names.has('memory_session_search'), true)
         assert.equal(names.has('memory_archival_search'), true)
         assert.equal(names.has('media_search'), true)

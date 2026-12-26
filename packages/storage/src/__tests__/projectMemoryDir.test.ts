@@ -144,6 +144,73 @@ describe('candidate hash filenames (B5)', () => {
 })
 
 describe('ProjectMemoryLedger', () => {
+  it('editing cannot overwrite unverified bytes or change expiration metadata', async () => {
+    const db = new Database(':memory:')
+    try {
+      ensureProjectMemoryLedger(db)
+      const ledger = new ProjectMemoryLedger(db)
+      const dir = new ProjectMemoryDir(ID)
+      const slug = 'edit-test.md'
+      const content = memoryBody('报告格式').replace('type: project', 'type: project\nexpires: 2099-12-31')
+      const initial = await ledger.createCandidate({ projectId: ID, slug, actor: 'agent:a', content })
+      assert.ok(initial.ok && initial.official)
+      const edit = {
+        projectId: ID, slug, actor: 'user:default', expectedVersion: initial.official.version,
+        expectedSha256: initial.official.contentSha256, content: content.replace('项目约定用表格。', '请改用列表。'),
+      }
+      for (const bad of [
+        edit.content.replace('2099-12-31', '2100-01-01'),
+        edit.content.replace('请改用列表。', '  '),
+        edit.content + '\u200b',
+      ]) {
+        assert.equal((await ledger.editOfficial({ ...edit, content: bad })).ok, false)
+      }
+      const mismatch = 'unverified changes\n'
+      await writeFile(dir.officialFile(slug), mismatch)
+      assert.deepEqual(await ledger.editOfficial(edit), { ok: false, error: 'version_conflict' })
+      assert.equal((await dir.readOfficial(slug, sha256Hex(mismatch)))?.content, mismatch)
+      assert.deepEqual(ledger.getOfficial(ID, slug), initial.official)
+      assert.equal(ledger.listCandidates(ID).length, 1)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('a deferred constraint failure at COMMIT restores the prior official revision and audit rows', async () => {
+    const db = new Database(':memory:')
+    try {
+      ensureProjectMemoryLedger(db)
+      const ledger = new ProjectMemoryLedger(db)
+      const dir = new ProjectMemoryDir(ID)
+      const slug = 'commit-error.md'
+      const content = memoryBody('回滚')
+      const initial = await ledger.createCandidate({ projectId: ID, slug, actor: 'agent:a', content })
+      assert.ok(initial.ok && initial.official)
+      db.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE allowed (id INTEGER PRIMARY KEY);
+        CREATE TABLE deferred_check (id INTEGER REFERENCES allowed(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_commit AFTER UPDATE ON tb_project_memory_official
+        BEGIN INSERT INTO deferred_check (id) VALUES (1); END;
+      `)
+      const edit = {
+        projectId: ID, slug, actor: 'user:default', expectedVersion: initial.official.version,
+        expectedSha256: initial.official.contentSha256, content: memoryBody('回滚', '新约定'),
+      }
+      await assert.rejects(ledger.editOfficial(edit), /FOREIGN KEY constraint failed/)
+      assert.deepEqual(ledger.getOfficial(ID, slug), initial.official)
+      assert.equal(ledger.listCandidates(ID).length, 1)
+      assert.equal(db.prepare('SELECT * FROM tb_project_memory_event').all().length, 2)
+      assert.equal((await dir.readOfficial(slug, edit.expectedSha256))?.content, content)
+      db.prepare('INSERT INTO allowed VALUES (1)').run()
+      const retried = await ledger.editOfficial(edit)
+      assert.ok(retried.ok)
+      assert.equal(retried.official.version, edit.expectedVersion + 1)
+    } finally {
+      db.close()
+    }
+  })
+
   it('creating a candidate promotes it in one step and audits both events', async () => {
     const db = new Database(':memory:')
     ensureProjectMemoryLedger(db)

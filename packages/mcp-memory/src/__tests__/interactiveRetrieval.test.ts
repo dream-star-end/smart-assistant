@@ -1,0 +1,196 @@
+import * as assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { after, before, test } from 'node:test'
+import Database from 'better-sqlite3'
+
+const home = mkdtempSync(join(tmpdir(), 'oc-interactive-search-'))
+process.env.OPENCLAUDE_HOME = home
+process.env.OC_MEMORY_POLICY_HOME = home
+const { handleCoreSearch, handleProjectSearch } = await import('../memoryTools.js')
+const { MarkdownHybridIndex } = await import('../markdownHybridIndex.js')
+const { MemoryDir, ProjectMemoryLedger, ensureProjectMemoryLedger, writeMemoryTurnPolicy } =
+  await import('@openclaude/storage')
+const projectId = '11111111-eeee-4eee-8eee-eeeeeeeeeeee'
+const agentId = 'synthetic'
+const note = '---\nname: travel\ndescription: travel\ntype: project\n---\n坐靠窗的座位'
+const dir = join(home, 'agents', agentId, 'memory')
+mkdirSync(dir, { recursive: true })
+writeFileSync(join(dir, 'travel.md'), note)
+
+after(() => rmSync(home, { recursive: true, force: true }))
+
+test('core snapshot keeps metadata-only listing separate and skips unsafe directory entries', async () => {
+  const memory = new MemoryDir(agentId)
+  symlinkSync(join(dir, 'travel.md'), join(dir, 'alias.md'))
+  const snapshot = await memory.listWithContent()
+  assert.deepEqual(snapshot.map(x => x.meta), await memory.list())
+  assert.deepEqual(snapshot.map(x => x.content), [note])
+  assert.ok(!('content' in snapshot[0]!.meta))
+})
+
+test('deadline cancels relay transport, never reports timed-out search as no match', async () => {
+  let aborted = false
+  const args = {
+    agentId,
+    query: 'preferred seat',
+    searchBudgetMs: 100,
+    hybridIndexOptions: { disableLocalModel: true },
+    semanticOptions: {
+      baseUrl: 'http://localhost',
+      token: 'fixture',
+      postImpl: async (_url: string, _token: string, body: string, signal?: AbortSignal) => {
+        await new Promise<void>(resolve => {
+          const timer = setTimeout(resolve, 250)
+          signal?.addEventListener('abort', () => { clearTimeout(timer); aborted = true; resolve() }, { once: true })
+        })
+        return { statusCode: 200, body: JSON.stringify({
+          ok: true, ranked: JSON.parse(body).documents.map((d: { id: string }) => ({ id: d.id, score: 0.96 })),
+        }) }
+      },
+    },
+  }
+  const timed = await handleCoreSearch(args)
+  assert.equal(timed.isError, true)
+  assert.ok(aborted)
+  assert.equal(timed.telemetry?.policyReason, 'core_search_timeout')
+  assert.doesNotMatch(timed.content[0]!.text, /No safe/)
+  assert.match(timed.content[0]!.text, /--deep/)
+  const deep = await handleCoreSearch({ ...args, deep: true })
+  assert.match(deep.content[0]!.text, /靠窗/)
+})
+
+test('empty scope has no inference, even when a vector model is available', async () => {
+  const result = await handleCoreSearch({
+    agentId: 'never-written', query: 'empty scope', semanticOptions: { baseUrl: '', token: '' },
+    hybridIndexOptions: {
+      embedder: {
+        modelId: 'mock:empty', dimensions: 384,
+        async embed() { throw new Error('no embedding required') },
+      },
+    },
+  })
+  assert.equal(result.telemetry?.outcome, 'no_match')
+  assert.equal(result.telemetry?.semanticBackend, 'fts-only')
+})
+
+before(async () => {
+  const db = new Database(join(home, 'taskboard.db'))
+  try {
+    db.exec('CREATE TABLE tb_project (id TEXT PRIMARY KEY, key TEXT, name TEXT, created_at INTEGER, updated_at INTEGER, context_version INTEGER DEFAULT 0)')
+    ensureProjectMemoryLedger(db)
+    db.prepare('INSERT INTO tb_project VALUES (?,?,?,?,?,0)').run(projectId, 'DEMO', 'A', 1, 1)
+    const ledger = new ProjectMemoryLedger(db)
+    for (const [slug, content] of [
+      ['travel.md', note], ['expired.md', note.replace('type: project', 'type: project\nexpires: 2026-01-01').replace('坐靠窗的座位', 'expiredexample')],
+    ] as const) {
+      const row = await ledger.createCandidate({ projectId, slug, content, actor: 'agent:main' })
+      assert.ok(row.ok)
+    }
+  } finally { db.close() }
+})
+
+test('project search filters expired official content and does not backfill it', async () => {
+  const result = await handleProjectSearch({ projectId, query: 'expiredexample', today: '2026-01-02',
+    hybridIndexOptions: { disableLocalModel: true } })
+  assert.equal(result.telemetry?.outcome, 'no_match')
+})
+
+test('slow vector backfill preserves lexical project hits with a partial notice and can resume', async () => {
+  const counts: string[] = []
+  const args = {
+    projectId, query: '靠窗', searchBudgetMs: 100,
+    hybridIndexOptions: {
+      dbPath: join(home, 'deferred.db'),
+      embedder: {
+        modelId: 'mock:deadline', dimensions: 384,
+        async embed(texts: string[], kind: 'document' | 'query') {
+          counts.push(kind)
+          if (counts.length === 1) await new Promise(resolve => setTimeout(resolve, 220))
+          return texts.map(() => Float32Array.of(1, ...new Array(383).fill(0)))
+        },
+      },
+    },
+  }
+  const result = await handleProjectSearch(args)
+  assert.equal(result.telemetry?.outcome, 'hit')
+  assert.equal(result.telemetry?.policyReason, 'project_search_timeout')
+  assert.match(result.content[0]!.text, /--deep/)
+  assert.match(result.content[0]!.text, /靠窗/)
+  assert.deepEqual(counts, ['document'])
+  const next = await handleProjectSearch({ ...args, deep: true })
+  assert.equal(next.telemetry?.qmd?.embeddedChunks, 1)
+  assert.equal(next.telemetry?.qmd?.vecCount, 1)
+  assert.deepEqual(counts, ['document','document','query'])
+})
+
+test('a concurrent index writer cannot leak results from outside the verified snapshot', async () => {
+  const index = new MarkdownHybridIndex({ dbPath: join(home, 'scope.db'), disableLocalModel: true })
+  const source = { path: '/fake.md', content: 'the original plan', label: 'plan' }
+  try {
+    await index.syncDocuments('test', [source])
+    const match = await index.search('test', 'original', { sourceSnapshot: [source] })
+    assert.equal(match.hits.length, 1)
+    await index.syncDocuments('test', [{ ...source, content: 'another draft' }])
+    const changed = await index.search('test', 'another', { sourceSnapshot: [source] })
+    assert.equal(changed.hits.length, 0)
+  } finally { index.close() }
+})
+
+test('project deprecation during vector ranking discards the now stale excerpt', async () => {
+  const db = new Database(join(home, 'taskboard.db'))
+  try {
+    const result = await handleProjectSearch({
+      projectId, query: '靠窗',
+      hybridIndexOptions: {
+        dbPath: join(home, 'updated.db'),
+        embedder: {
+          modelId: 'mock:changed', dimensions: 384,
+          async embed(texts: string[], kind: 'document' | 'query') {
+            if (kind === 'query') db.prepare(
+              'UPDATE tb_project_memory_official SET deprecated = 1 WHERE project_id = ? AND slug = ?',
+            ).run(projectId, 'travel.md')
+            return texts.map(() => Float32Array.of(1, ...new Array(383).fill(0)))
+          },
+        },
+      },
+    })
+    assert.equal(result.telemetry?.policyReason, 'project_source_changed')
+    assert.doesNotMatch(result.content[0]!.text, /travel.md|靠窗/)
+  } finally {
+    db.prepare('UPDATE tb_project_memory_official SET deprecated = 0 WHERE project_id = ?').run(projectId)
+    db.close()
+  }
+})
+
+test('turn opt-out denies project access before search and while results are in flight', async () => {
+  process.env.OC_MANAGED_AGENT_RUNTIME = '1'
+  const key = 'scope-test'
+  process.env.OPENCLAUDE_SESSION_KEY = key
+  const deny = () => writeMemoryTurnPolicy(key, { allowed: false, reason: 'explicit_ignore' })
+  try {
+    await deny()
+    const denied = await handleProjectSearch({ projectId, query: '靠窗' })
+    assert.equal(denied.telemetry?.outcome, 'denied')
+    await writeMemoryTurnPolicy(key, { allowed: true, reason: 'explicit_continuity' })
+    const result = await handleProjectSearch({
+      projectId, query: '靠窗',
+      hybridIndexOptions: {
+        dbPath: join(home, 'revoked.db'),
+        embedder: {
+          modelId: 'mock:revoke', dimensions: 384,
+          async embed(texts: string[]) {
+            await deny()
+            return texts.map(() => Float32Array.of(1, ...new Array(383).fill(0)))
+          },
+        },
+      },
+    })
+    assert.equal(result.telemetry?.outcome, 'denied')
+    assert.doesNotMatch(result.content[0]!.text, /travel.md|靠窗/)
+  } finally {
+    delete process.env.OC_MANAGED_AGENT_RUNTIME
+    delete process.env.OPENCLAUDE_SESSION_KEY
+  }
+})

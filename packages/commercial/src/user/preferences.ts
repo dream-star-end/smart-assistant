@@ -86,6 +86,7 @@ export const PreferencesSchema = z
     wechat_show_tool_calls: z.boolean().optional(),
     wechat_proactive_push: z.boolean().optional(),
     auto_dream_enabled: z.boolean().optional(),
+    auto_dream_enhanced: z.boolean().optional(),
     auto_optimizer_enabled: z.boolean().optional(),
     hotkeys: hotkeysSchema.optional(),
     intelligent_ui: z.boolean().optional(),
@@ -126,6 +127,9 @@ export const PreferencesPatchSchema = z
   })
   .strict();
 export type PreferencesPatch = z.infer<typeof PreferencesPatchSchema>;
+const storagePatchSchema = PreferencesPatchSchema.extend({
+  auto_dream_enhanced: z.boolean().optional(),
+});
 
 export interface PreferencesSnapshot {
   prefs: Preferences;
@@ -179,7 +183,9 @@ export async function patchPreferences(
   if (expectedVersion !== undefined && expectedVersion !== 'missing' && !/^[1-9][0-9]{0,19}$/.test(expectedVersion)) {
     throw new PreferencesError('VALIDATION', '无效的偏好快照版本');
   }
-  const parsed = PreferencesPatchSchema.safeParse(rawPatch);
+  // The enhanced-data consent is private to the owner's settings form.
+  // It must not become writable by system assistant operations or optimizer patches.
+  const parsed = storagePatchSchema.safeParse(rawPatch);
   if (!parsed.success) {
     throw new PreferencesError(
       "VALIDATION",
@@ -187,6 +193,13 @@ export async function patchPreferences(
     );
   }
   const patch = parsed.data;
+  if (patch.auto_dream_enhanced === true &&
+      (expectedVersion !== undefined || patch.auto_dream_enabled !== true || patch.auto_optimizer_enabled !== false))
+    throw new PreferencesError("VALIDATION", "请在个人设置中开启自动记忆后再授权。");
+  // Disabling or switching learning modes also revokes permission to share
+  // excerpts. Re-enabling ordinary learning must never restore this consent.
+  if (patch.auto_dream_enabled === false || patch.auto_dream_enabled === null ||
+      patch.auto_optimizer_enabled === true) patch.auto_dream_enhanced = false;
   if (patch.enabled_plugins?.some((slug) => !isPluginAvailable(slug)))
     throw new PreferencesError('VALIDATION', '不能启用已下架的插件');
 

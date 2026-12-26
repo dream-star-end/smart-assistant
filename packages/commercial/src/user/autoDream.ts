@@ -126,6 +126,7 @@ export type AutoDreamPolicy =
       mode: AutoDreamMode
       modelId: string
       modelName: string
+      enhanced?: true
       minIntervalHours: number
       minNewSessions: number
       auditContext?: {
@@ -160,7 +161,7 @@ export async function getAutoDreamPolicy(userId: bigint | number | string): Prom
   if (optimizerEnabled) {
     const { listInstalled } = await import('../marketplace/marketplaceDb.js')
     const installed = await listInstalled(Number(userId))
-    const { auto_dream_enabled: _legacy, auto_optimizer_enabled: _optimizer, ...preferences } =
+    const { auto_dream_enabled: _legacy, auto_dream_enhanced: _enhanced, auto_optimizer_enabled: _optimizer, ...preferences } =
       snap.prefs
     auditContext = {
       preferences,
@@ -172,6 +173,8 @@ export async function getAutoDreamPolicy(userId: bigint | number | string): Prom
     mode: optimizerEnabled ? 'optimizer_v2' : 'legacy_memory_v1',
     modelId: entitlement.modelId,
     modelName: entitlement.model.label,
+    ...(!optimizerEnabled && legacyEnabled && snap.prefs.auto_dream_enhanced === true
+      ? { enhanced: true as const } : {}),
     minIntervalHours: optimizerEnabled
       ? AUTO_DREAM_OPTIMIZER_MIN_INTERVAL_HOURS
       : AUTO_DREAM_LEGACY_MIN_INTERVAL_HOURS,

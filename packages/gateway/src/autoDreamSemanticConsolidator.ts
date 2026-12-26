@@ -43,6 +43,7 @@ import {
   L2_ACE_UPDATES_SCHEMA,
   aceResultFields,
   applyAcePlaybookUpdates,
+  buildAceClusterEvidence,
   buildAceClusterPromptText,
   extractClusterSupersededAndAceUpdates,
   propagateMergedGroupAceCounters,
@@ -232,6 +233,8 @@ export interface EligibleUserSkillMeta {
 }
 
 export interface SemanticModelInvocation {
+  evidence?: unknown
+  memoryJob?: 'organize' | 'synthesize' | 'resolve'
   attemptId: string
   agentId: string
   userId: string
@@ -1001,12 +1004,12 @@ export function boundOversizedBodyForPrompt(
   return { text: combined, truncated: true, omittedBytes }
 }
 
-export function buildOversizedDistillPrompt(
+function buildOversizedEvidence(
   entry: CoreMemoryFileEntry,
   maxPromptBytes = OVERSIZED_DISTILL_MAX_PROMPT_BYTES,
-): string {
+) {
   const bounded = boundOversizedBodyForPrompt(entry.body, maxPromptBytes)
-  const payload = {
+  return {
     slug: entry.slug,
     type: entry.type,
     name: entry.name,
@@ -1016,6 +1019,13 @@ export function buildOversizedDistillPrompt(
     omittedBytes: bounded.omittedBytes,
     body: bounded.text,
   }
+}
+
+export function buildOversizedDistillPrompt(
+  entry: CoreMemoryFileEntry,
+  maxPromptBytes = OVERSIZED_DISTILL_MAX_PROMPT_BYTES,
+): string {
+  const payload = buildOversizedEvidence(entry, maxPromptBytes)
   return [
     'You are a careful, high-precision long-term memory distiller.',
     'The single Core memory note below is oversized and bloats future prompt context.',
@@ -1257,6 +1267,10 @@ export async function runSemanticConsolidation(
         agentId: opts.agentId,
         userId,
         model,
+        // Derive routing from verified metadata, never model instructions.
+        memoryJob: cluster.type === 'feedback' || cluster.files.some((file) => file.ace.harmfulCount > 0)
+          ? 'resolve' : 'synthesize',
+        evidence: buildAceClusterEvidence(cluster.files),
         prompt: buildMemoryClusterPrompt(cluster),
         outputSchema: L2_MEMORY_MERGE_SCHEMA,
       },
@@ -1287,6 +1301,14 @@ export async function runSemanticConsolidation(
   }
 
   const runIsoNow = new Date(nowMs).toISOString()
+  // A policy change while the model was in flight invalidates the entire
+  // uncommitted batch, including ACE scores. Never upgrade an existing run.
+  if ((allMergeGroups.length || allSuperseded.length || allAceUpdates.length) && !(await checkAuthorized())) {
+    stoppedEarly = true
+    allMergeGroups.length = 0
+    allSuperseded.length = 0
+    allAceUpdates.length = 0
+  }
   if (allMergeGroups.length > 0 || allSuperseded.length > 0) {
     try {
       const mergeResult = await applySemanticMemoryMerge({
@@ -1319,6 +1341,10 @@ export async function runSemanticConsolidation(
       errors.push(`apply_merge_${err instanceof Error ? err.message : String(err)}`)
     }
   }
+  if (allAceUpdates.length && !(await checkAuthorized())) {
+    stoppedEarly = true
+    allAceUpdates.length = 0
+  }
   const aceRes = await runPhaseAAcePlaybookUpdates(opts.agentDir, opts.agentId, allAceUpdates, phaseAConsumedSlugs, runIsoNow, errors)
 
   // Phase A2: Oversized single-file memory distillation (>=12 KiB UTF-8, B6 + B7 + B8 + B10)
@@ -1340,6 +1366,8 @@ export async function runSemanticConsolidation(
         agentId: opts.agentId,
         userId,
         model,
+        memoryJob: entry.type === 'feedback' ? 'resolve' : 'organize',
+        evidence: buildOversizedEvidence(entry),
         prompt: buildOversizedDistillPrompt(entry),
         outputSchema: L2_OVERSIZED_DISTILL_SCHEMA,
       },
@@ -1372,6 +1400,10 @@ export async function runSemanticConsolidation(
         })
       }
       continue
+    }
+    if (!(await checkAuthorized())) {
+      stoppedEarly = true
+      break
     }
     try {
       const distillRes = await applyDistill({
@@ -1415,6 +1447,7 @@ export async function runSemanticConsolidation(
           agentId: opts.agentId,
           userId,
           model,
+          memoryJob: 'organize',
           prompt: buildSkillDedupPrompt(eligibleSkills),
           outputSchema: L2_SKILL_DEDUP_SCHEMA,
         },
@@ -1463,6 +1496,10 @@ export async function runSemanticConsolidation(
             if (!isSkillScopeSuperset(freshKept.scope, freshCand.scope)) continue
 
             // B8: Bind priority, kept existence, and effective scope superset check INSIDE the archive lock!
+            if (!(await checkAuthorized())) {
+              stoppedEarly = true
+              break
+            }
             const archived = await archiveUserSkill(opts.skillsDir, cand.archiveName, {
               reason: `semantic_duplicate_skill:${cand.reason}`,
               batchId,

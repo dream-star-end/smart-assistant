@@ -39,7 +39,7 @@ import type { Dispatcher } from "undici";
 import { request as undiciRequest } from "undici";
 import { z } from "zod";
 
-import { PILOT_DECISION_MODEL, PILOT_HELIUM_MODEL } from "../platformDefaults.js";
+import { AUTO_DREAM_GEMINI_TARGETS, PILOT_DECISION_MODEL, PILOT_HELIUM_MODEL } from "../platformDefaults.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
 import { getFreshGrokAccessToken } from "../account-pool/grokOAuth.js";
 import {
@@ -926,6 +926,11 @@ function targetFromFlagshipFallback(fallback: FlagshipFallbackTarget): {
   };
 }
 
+/** Only accepted by a private master runner; never a caller/HTTP option. */
+type DreamRunnerBinding = {
+  autoDream?: { userId: bigint; model: string; effort: "medium" | "high"; outputTokens: number };
+};
+
 async function resolveRunnerModelTarget(input: {
   snapshot: ModelCatalogSnapshot;
   scope: ReturnType<typeof scopeFromAuthz>;
@@ -933,7 +938,7 @@ async function resolveRunnerModelTarget(input: {
   billTo: "user" | "platform";
   userId: bigint;
   pickAccountId: () => Promise<bigint | null>;
-  deps: FlagshipFallbackDeps;
+  deps: FlagshipFallbackDeps & DreamRunnerBinding;
 }): Promise<{
   canonical: string;
   upstreamModel: string;
@@ -947,6 +952,27 @@ async function resolveRunnerModelTarget(input: {
   const hasFallbackDeps = Boolean(
     deps.runAntigravityDirector || deps.staticProviderKeys || deps.resolveStaticApiKey,
   );
+
+  const dream = deps.autoDream;
+  if (dream) {
+    if (deps.desktopPilot || billTo !== "user" || userId !== dream.userId ||
+        requested !== canonical || canonical !== dream.model ||
+        !Object.values(AUTO_DREAM_GEMINI_TARGETS).some(t => canonical === t.model && dream.effort === t.effort)) {
+      throw new GrokRunError(403, "AUTO_DREAM_FORBIDDEN", "invalid Auto-Dream target");
+    }
+    const descriptor = snapshot.resolve(canonical);
+    const upstreamModel = antigravityCliModelId(canonical, dream.effort);
+    if (!deps.runAntigravityDirector || !upstreamModel || descriptor?.placement !== "local" ||
+        descriptor.canonicalModel !== canonical || descriptor.engine !== "antigravity" ||
+        descriptor.providerId !== "antigravity" || !snapshot.billingPricingFor(canonical) ||
+        !descriptor.capabilityProfile.reasoning.supported.includes(dream.effort)) {
+      throw new GrokRunError(503, "AUTO_DREAM_UNAVAILABLE", "Auto-Dream model unavailable");
+    }
+    if (!snapshot.canUseModel(scope, canonical)) {
+      throw new GrokRunError(403, "AUTO_DREAM_FORBIDDEN", "Auto-Dream model not authorized");
+    }
+    return targetFromFlagshipFallback({ kind: "antigravity", target: { canonical, upstreamModel } });
+  }
 
   // Personal Pilot requests are explicitly selected, never Studio fallback candidates.
   // Resolve against the *admission* snapshot again before reserving any credits.
@@ -1126,7 +1152,9 @@ async function executeStaticVisionFallback(input: {
  * Core of the vision proxy, callable without a container (OCV5-591 A0). Behaviour for the HTTP
  * route is unchanged: same admit → upstream → settle order, same error codes.
  */
-export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" | "newRequestId">): GrokRunner {
+export function makeGrokRunner(
+  deps: Omit<GrokVisionHandlerDeps, "identityRepo" | "newRequestId"> & DreamRunnerBinding,
+): GrokRunner {
   const pickAccountId = deps.pickAccountId ?? defaultPickAccountId;
   const freshToken = deps.freshToken ?? ((id: bigint) => getFreshGrokAccessToken(id));
   const requestFn = deps.requestFn ?? ((url, init) => undiciRequest(url, init));
@@ -1138,13 +1166,17 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
   const runSettle = deps.settleDurableCodexBillingFn ?? settleDurableCodexBilling;
   const runAbort = deps.abortInflightJournalFn ?? abortInflightJournal;
   const runReleasePreCheck = deps.releasePreCheckFn ?? releasePreCheck;
-  const baseLog = (deps.logger ?? rootLogger).child({ subsys: "grokVisionProxy" });
+  const baseLog = (deps.logger ?? rootLogger).child({ subsys: deps.autoDream ? "autoDream" : "grokVisionProxy" });
 
   return async function run(input: GrokRunInput): Promise<GrokRunResult> {
     input.signal?.throwIfAborted();
     const reqLog = input.logger ?? baseLog;
     const { userId, containerId } = input;
     const billTo = input.billTo ?? "user";
+    if (deps.autoDream && (containerId !== null || input.image || input.system || !input.validateResult ||
+        !input.signal || input.skipRateLimit || input.onDelta || input.onThinking)) {
+      throw new GrokRunError(403, "AUTO_DREAM_FORBIDDEN", "private text-only Auto-Dream request required");
+    }
     const rateKey = input.rateKey ?? (containerId !== null ? String(containerId) : `studio:${userId}`);
     if (!input.skipRateLimit && !allowVision(rateKey, now())) {
       reqLog.warn("rate_limited", { rateKey });
@@ -1234,7 +1266,8 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
 
     const reservation = { userId: userId.toString(), requestId: billingRequestId };
     const engineSessionId = deriveEngineSessionId(
-      containerId !== null ? `vision:${userId}:${containerId}` : deps.desktopPilot ? `pilot:${userId}` : `studio:${userId}`,
+      deps.autoDream ? `auto-dream:${userId}:${billingRequestId}` :
+        containerId !== null ? `vision:${userId}:${containerId}` : deps.desktopPilot ? `pilot:${userId}` : `studio:${userId}`,
     );
     let abandon: (reason: string) => Promise<void> = async () => {};
     if (billTo === "user") {
@@ -1247,7 +1280,9 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
         precheck = await runPreCheck(deps.preCheckRedis, {
           userId,
           requestId: billingRequestId,
-          maxCost: estimateMaxCost(PRECHECK_TOKEN_ESTIMATE, pricing),
+          maxCost: estimateMaxCost(deps.autoDream
+            ? Buffer.byteLength(input.prompt, "utf8") + deps.autoDream.outputTokens
+            : PRECHECK_TOKEN_ESTIMATE, pricing),
         });
       } catch (err) {
         if (err instanceof InsufficientCreditsError) {
@@ -1274,8 +1309,9 @@ export function makeGrokRunner(deps: Omit<GrokVisionHandlerDeps, "identityRepo" 
           precheckCredits: precheck.maxCost,
           ...(openTurnDispatchColumns(openTurn) ?? {}),
           ctxJson: {
-            agentId: deps.desktopPilot ? "desktop-pilot" : canonical === STUDIO_CODEX_DIRECTOR ? "studio-director" : "vision",
-            source: GROK_VISION_JOURNAL_SOURCE,
+            agentId: deps.autoDream ? "auto-dream" : deps.desktopPilot ? "desktop-pilot" :
+              canonical === STUDIO_CODEX_DIRECTOR ? "studio-director" : "vision",
+            source: deps.autoDream ? "auto_dream_memory" : GROK_VISION_JOURNAL_SOURCE,
             billingPricing: serializeBillingPricing(pricing),
             // Nested so settle does not treat these as a bridge_signed stamp.
             catalogGeneration: {

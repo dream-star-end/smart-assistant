@@ -41,7 +41,11 @@ test('project-search hits official ledger rows and core-search stays agent-only'
   }
   db.close()
 
-  const core = await handleCoreSearch({ agentId: 'main', query: '看板表格' })
+  // Exercise scope separation without starting a machine-local ONNX model.
+  // The independent cross-language test below provides its own embedder.
+  const core = await handleCoreSearch({
+    agentId: 'main', query: '看板表格', hybridIndexOptions: { disableLocalModel: true },
+  })
   assert.match(core.content[0].text, /No safe Core memories match/)
 
   const project = await handleProjectSearch({ projectId: ID, query: '看板表格' })

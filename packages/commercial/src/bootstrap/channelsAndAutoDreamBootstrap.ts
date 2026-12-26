@@ -431,6 +431,7 @@ export function createCommercialCodexAndWechatTurns(deps: {
 }
 
 export function createAutoDreamOptimizerRuntime(deps: {
+  consolidate?: (input: import("../autoDream/enhancedConsolidation.js").DreamRequest) => Promise<Record<string, unknown>>;
   pricing: PricingCache;
   preCheckRedis: PreCheckRedis;
   createCommercialCodexRoute: (args: {
@@ -467,8 +468,18 @@ export function createAutoDreamOptimizerRuntime(deps: {
   };
 
   return {
-    handle: async ({ path, identity, body }) => {
+    handle: async ({ path, identity, body, signal }) => {
       const userId = BigInt(identity.userId);
+      if (path === AUTO_DREAM_OPTIMIZER_ADMIT_PATH && body.operation === "memory.consolidate.v3") {
+        // Never fall through to V2 admission. No upstream errors, input or
+        // output are reflected into a generic bridge error or log.
+        if (!deps.consolidate || !signal) throw new Error("AUTO_DREAM_INVALID_MODE");
+        try {
+          return await deps.consolidate({ userId, body, signal });
+        } catch {
+          throw new Error("AUTO_DREAM_CONSOLIDATION_UNAVAILABLE");
+        }
+      }
       if (path === AUTO_DREAM_OPTIMIZER_ADMIT_PATH) {
         const runId = requireAutoDreamString(body, "runId", /^[0-9a-f-]{36}$/);
         const callId = requireAutoDreamString(body, "callId", /^[0-9a-f-]{36}:\d{1,8}$/);

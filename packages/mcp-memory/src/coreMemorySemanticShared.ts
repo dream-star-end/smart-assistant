@@ -24,12 +24,15 @@ export interface CoreMemoryRemoteRank {
 }
 
 export interface CoreMemorySemanticOptions {
+  /** Interactive search cancellation. Deep searches keep native deadlines. */
+  signal?: AbortSignal
   baseUrl?: string
   token?: string
   postImpl?: (
     url: string,
     token: string,
     body: string,
+    signal?: AbortSignal,
   ) => Promise<{ statusCode: number; body: string }>
   /**
    * Personal-edition local rank timeout in ms. Master relay ignores this and

@@ -23,6 +23,7 @@
 import {
   BOARD_PROJECT_ID_RE,
   type EmbeddingProvider,
+  MemoryBarrierTimeoutError,
   MemoryDir,
   ProjectMemoryDir,
   ProjectMemoryLedger,
@@ -60,6 +61,7 @@ import {
   type CoreMemorySemanticOptions,
   rankCoreMemorySemantically,
 } from './coreMemorySemantic.js'
+import { SearchBudget } from './searchBudget.js'
 import {
   MarkdownHybridIndex,
   type MarkdownHybridIndexOptions,
@@ -83,6 +85,7 @@ export interface MemoryToolResult {
     resolvedModelDir?: string | null
     fallbackReason?: string | null
     qmd?: { syncMs: number; searchMs: number; embeddedChunks: number; vecCount: number }
+    snapshotMs?: number
   }
 }
 
@@ -308,9 +311,8 @@ async function loadAndScoreCoreLexical(args: {
     add(paths.sharedUserMd, 'user profile', text, Buffer.byteLength(text))
   } catch {}
   const dir = new MemoryDir(args.agentId)
-  for (const meta of await dir.list()) {
-    const read = await dir.read(meta.file)
-    if (read) add(`${dir.dirPath()}/${meta.file}`, `${meta.name} (${meta.type})`, read.content, meta.size)
+  for (const { meta, content } of await dir.listWithContent()) {
+    add(`${dir.dirPath()}/${meta.file}`, `${meta.name} (${meta.type})`, content, meta.size)
   }
 
   const documentCount = indexed.length
@@ -422,11 +424,14 @@ async function runMarkdownHybridQuery(
   try {
     const started = Date.now()
     index = new MarkdownHybridIndex(opts.hybridIndexOptions)
-    const sync = await index.syncDocuments(scope, documents, { enableVectors: opts.enableVectors })
+    // Empty scopes still prune deleted files but need no model load.
+    const enableVectors = opts.enableVectors && documents.length > 0
+    const sync = await index.syncDocuments(scope, documents, { enableVectors })
     const ready = Date.now()
     const search = await index.search(scope, query, {
+      sourceSnapshot: documents,
       limit: opts.limit,
-      enableVectors: opts.enableVectors,
+      enableVectors,
       groupByFile: true,
     })
     return {
@@ -471,7 +476,54 @@ function hybridDiagOf(
     : { fallbackReason: 'index_unavailable' }
 }
 
-export async function handleCoreSearch(args: {
+interface InteractiveSearch {
+  /** Explicit opt-in to the original full search with per-backend deadlines. */
+  deep?: boolean
+  /** Test seam. The CLI does not accept arbitrary timeouts. */
+  searchBudgetMs?: number
+  hybridIndexOptions?: MarkdownHybridIndexOptions
+}
+
+/** Keep the scope and the turn policy on both sides of asynchronous ranking.
+ * A transport timeout is not evidence of an empty result set. */
+async function guardedSearch(
+  scope: 'core' | 'project',
+  args: InteractiveSearch,
+  search: (budget: SearchBudget | undefined) => Promise<MemoryToolResult>,
+): Promise<MemoryToolResult> {
+  const denied = await memorySearchPolicyError('core')
+  if (denied) return denied
+  const budget = args.deep ? undefined : new SearchBudget(args.searchBudgetMs)
+  let result: MemoryToolResult
+  try {
+    result = await search(budget)
+  } catch (err) {
+    if (!(err instanceof MemoryBarrierTimeoutError)) throw err
+    return toolError('Memory is being updated; retry the search later.', {
+      outcome: 'error', policyReason: `${scope}_barrier_timeout`,
+    })
+  }
+  const revoked = await memorySearchPolicyError('core')
+  if (revoked) return revoked
+  const telemetry = result.telemetry
+  if (result.isError || !telemetry) return result
+  const timedOut = budget?.signal.aborted
+  const incomplete = timedOut || telemetry.fallbackReason === 'document_embedding_failed'
+    || telemetry.fallbackReason === 'vector_query_failed'
+  if (!incomplete) return result
+  const reason = timedOut ? 'timeout' : 'incomplete'
+  const notice = `Semantic search ${timedOut ? 'timed out' : 'was incomplete'}; ` +
+    (args.deep ? 'retry later.' : 'retry with --deep (MCP: deep=true) for full results.')
+  const diag = {
+    ...telemetry,
+    policyReason: `${scope}_search_${reason}`,
+    fallbackReason: timedOut ? 'semantic_timeout' : telemetry.fallbackReason,
+  }
+  if (telemetry.outcome !== 'hit') return toolError(notice, { ...diag, outcome: 'error' })
+  return toolOk(`Partial results. ${notice}\n${result.content[0]!.text}`, diag)
+}
+
+interface CoreSearchArgs extends InteractiveSearch {
   agentId: string
   query: string
   limit?: number
@@ -480,13 +532,15 @@ export async function handleCoreSearch(args: {
   today?: string
   /** Test seam for the authenticated master relay; omitted by the CLI. */
   semanticOptions?: CoreMemorySemanticOptions
-  /** Optional local qmd-lite hybrid index config/test seam (dbPath, embedder, modelDir). */
-  hybridIndexOptions?: MarkdownHybridIndexOptions
   /** Test seam: exercise weak lexical fallback archived supplement path directly. */
   _forceWeakLexicalFallback?: boolean
-}): Promise<MemoryToolResult> {
-  const denied = await memorySearchPolicyError('core')
-  if (denied) return denied
+}
+
+export async function handleCoreSearch(args: CoreSearchArgs): Promise<MemoryToolResult> {
+  return guardedSearch('core', args, budget => searchCore(args, budget))
+}
+
+async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<MemoryToolResult> {
   const query = args.query.trim()
   if (!query)
     return toolError('core-search requires a non-empty query string', {
@@ -503,6 +557,7 @@ export async function handleCoreSearch(args: {
       outcome: 'error', policyReason: 'core_invalid_offset',
     })
 
+  const started = Date.now()
   const { documents, lexicalHits, strongLexicalHits, totalTermCharacters } =
     await loadAndScoreCoreLexical({
       agentId: args.agentId,
@@ -510,6 +565,7 @@ export async function handleCoreSearch(args: {
       today: args.today,
     })
 
+  const snapshotMs = Date.now() - started
   const explicitMasterRelay = Boolean(
     args.semanticOptions?.baseUrl?.trim() && args.semanticOptions?.token?.trim(),
   )
@@ -521,7 +577,7 @@ export async function handleCoreSearch(args: {
     {
       limit: Math.max(offset + limit, 20),
       enableVectors: wantLocalHybridVectors,
-      hybridIndexOptions: args.hybridIndexOptions,
+      hybridIndexOptions: { ...args.hybridIndexOptions, searchBudget: budget },
     },
   )
 
@@ -539,10 +595,11 @@ export async function handleCoreSearch(args: {
 
   // 词法强命中时语义不会改善结果，只作为失手时的 fallback，避免无谓的 embedding 往返。
   // 当本地 qmd-lite 向量索引已完成本次语义检索时，不再冷调远端 API。
-  const semanticFiles =
-    strongLexicalHits.length === 0 && !usedLocalQmdVector
-      ? await rankCoreMemorySemantically(query, documents, args.semanticOptions)
-      : null
+  const rank = (signal?: AbortSignal) =>
+    rankCoreMemorySemantically(query, documents, { ...args.semanticOptions, signal })
+  const semanticFiles = documents.length > 0 && strongLexicalHits.length === 0 && !usedLocalQmdVector
+    ? budget ? await budget.run(rank).catch(() => null) : await rank()
+    : null
   // Admit by half-coverage (or whole-query phrase). If nothing clears that bar,
   // only fall back when a weak hit still covers half the query characters —
   // otherwise return No match rather than "maybe unrelated" junk.
@@ -600,7 +657,7 @@ export async function handleCoreSearch(args: {
     })
   }
   const page = hits.slice(offset, offset + limit)
-  const hybridDiag = hybridDiagOf(hybridResult)
+  const hybridDiag = { ...hybridDiagOf(hybridResult), snapshotMs }
   const retrievalMode: 'lexical' | 'semantic' | 'hybrid' = usedLocalQmdVector
     ? hybridResult && hybridResult.bm25Count > 0
       ? 'hybrid'
@@ -609,9 +666,9 @@ export async function handleCoreSearch(args: {
       ? 'lexical'
       : 'semantic'
   if (hits.length === 0) {
-    const archivedHits = await searchArchivedMemories(paths.agentDir(args.agentId), query, 3).catch(
-      () => [],
-    )
+    const archivedHits = budget?.signal.aborted || (await memorySearchPolicyError('deep'))
+      ? []
+      : await searchArchivedMemories(paths.agentDir(args.agentId), query, 3).catch(() => [])
     if (archivedHits.length > 0) {
       const archivedLines = [
         `No safe Core memories match "${query}".`,
@@ -639,7 +696,7 @@ export async function handleCoreSearch(args: {
   }
   // Eliminate weak-match shadowing: when only weak lexical fallback hits exist,
   // also check archived memories so relevant auto-archived items remain discoverable.
-  const archivedSupplement = weakLexicalFallback
+  const archivedSupplement = weakLexicalFallback && !budget?.signal.aborted && !(await memorySearchPolicyError('deep'))
     ? await searchArchivedMemories(paths.agentDir(args.agentId), query, 3).catch(() => [])
     : []
   const weakArchivedPolicyReason =
@@ -684,15 +741,19 @@ export async function handleCoreSearch(args: {
   })
 }
 
-export async function handleProjectSearch(args: {
+interface ProjectSearchArgs extends InteractiveSearch {
   projectId?: string
   query: string
   limit?: number
   offset?: number
   today?: string
-  /** Optional local qmd-lite hybrid index config/test seam (dbPath, embedder, modelDir). */
-  hybridIndexOptions?: MarkdownHybridIndexOptions
-}): Promise<MemoryToolResult> {
+}
+
+export async function handleProjectSearch(args: ProjectSearchArgs): Promise<MemoryToolResult> {
+  return guardedSearch('project', args, budget => searchProject(args, budget))
+}
+
+async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Promise<MemoryToolResult> {
   const projectId = (args.projectId || process.env.OPENCLAUDE_PROJECT_ID || '').trim().toLowerCase()
   if (!projectId) return toolError('project-search requires --project UUID or OPENCLAUDE_PROJECT_ID', {
     outcome: 'error', policyReason: 'project_missing_id',
@@ -715,27 +776,31 @@ export async function handleProjectSearch(args: {
     return toolError('project-search --offset must be a non-negative integer', {
       outcome: 'error', policyReason: 'project_invalid_offset',
     })
+  const started = Date.now()
+  const today = args.today ?? memoryCalendarDate()
   let failureStage = 'project_db_open_failed'
   try {
     const Database = (await import('better-sqlite3')).default
-    const db = new Database(paths.taskboardDb, { readonly: true, fileMustExist: true, timeout: 5000 })
-    let officialRows: ReturnType<ProjectMemoryLedger['listOfficial']>
-    try {
-      failureStage = 'project_ledger_failed'
-      db.pragma('busy_timeout = 5000')
-      db.pragma('query_only = ON')
-      const ledger = new ProjectMemoryLedger(db)
-      officialRows = ledger.listOfficial(projectId)
-    } finally {
-      db.close()
+    const readLedger = () => {
+      const db = new Database(paths.taskboardDb, { readonly: true, fileMustExist: true, timeout: 5000 })
+      try {
+        failureStage = 'project_ledger_failed'
+        db.pragma('busy_timeout = 5000')
+        db.pragma('query_only = ON')
+        return new ProjectMemoryLedger(db).listOfficial(projectId)
+      } finally {
+        db.close()
+      }
     }
+    const officialRows = readLedger()
     failureStage = 'project_read_failed'
     const dir = new ProjectMemoryDir(projectId)
     const verifiedDocs: MarkdownSourceDocument[] = []
     for (const row of officialRows) {
+      if (isMemoryExpired(row.expires ?? undefined, today)) continue
       // Security invariant: every project memory file MUST pass taskboard.db SHA-256 verification.
       const read = await dir.readOfficial(row.slug, row.contentSha256)
-      if (!read || !read.content.trim() || !scanMemoryContent(read.content).ok) continue
+      if (!read || isMemoryExpired(read.expires, today) || !read.content.trim() || !scanMemoryContent(read.content).ok) continue
       verifiedDocs.push({
         path: dir.officialFile(row.slug),
         label: `${read.name} (scope:project)`,
@@ -745,6 +810,7 @@ export async function handleProjectSearch(args: {
       })
     }
 
+    const snapshotMs = Date.now() - started
     failureStage = 'project_search_failed'
     const hybridResult = await runMarkdownHybridQuery(
       `project:${projectId}`,
@@ -753,10 +819,27 @@ export async function handleProjectSearch(args: {
       {
         limit: Math.max(offset + limit, 20),
         enableVectors: true,
-        hybridIndexOptions: args.hybridIndexOptions,
+        hybridIndexOptions: { ...args.hybridIndexOptions, searchBudget: budget },
       },
     )
 
+    // Do not hold a taskboard DB handle across inference. Re-open readonly to
+    // catch a concurrent deprecation, change or replacement of a source.
+    if (verifiedDocs.length > 0) {
+      const revoked = await memorySearchPolicyError('core')
+      if (revoked) return revoked
+      const current = readLedger()
+      if (current.length !== officialRows.length || current.some((row, i) => {
+        const old = officialRows[i]!
+        return row.slug !== old.slug || row.version !== old.version || row.contentSha256 !== old.contentSha256 ||
+          row.expires !== old.expires
+      }) || today !== (args.today ?? memoryCalendarDate())) {
+        return toolError('Project memory changed during search; retry for current results.', {
+          outcome: 'error', policyReason: 'project_source_changed',
+        })
+      }
+      failureStage = 'project_search_failed'
+    }
     const hits: Array<{ score: number; path: string; label: string; size: number; snippet: string }> = []
     if (hybridResult && hybridResult.hits.length > 0) {
       const vecOnlyCandidates = hybridResult.hits.filter(
@@ -806,7 +889,7 @@ export async function handleProjectSearch(args: {
           : 'bm25'
       : 'lexical'
 
-    const hybridDiag = hybridDiagOf(hybridResult)
+    const hybridDiag = { ...hybridDiagOf(hybridResult), snapshotMs }
 
     const page = hits.slice(offset, offset + limit)
     if (hits.length === 0) {

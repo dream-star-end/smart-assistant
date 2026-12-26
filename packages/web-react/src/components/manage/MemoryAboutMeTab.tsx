@@ -1,10 +1,7 @@
 import {
   Check,
-  ChevronRight,
-  Code2,
   Plus,
   RotateCcw,
-  ShieldCheck,
   User,
   X,
 } from "lucide-react";
@@ -1005,53 +1002,6 @@ export function MemoryAboutMeTab({
               className="min-h-28 resize-y"
             />
 
-            {(separatedNotes.systemComments.length > 0 || serialized.trim().length > 0) && (
-              <div className="flex flex-col gap-2 pt-0.5">
-                {separatedNotes.systemComments.length > 0 && (
-                  <details
-                    data-testid="about-me-system-comments"
-                    className="group rounded-lg border border-border/60 bg-bg/50 px-3 py-2"
-                  >
-                    <summary className="flex cursor-pointer list-none items-center gap-1.5 text-caption text-faint select-none hover:text-muted [&::-webkit-details-marker]:hidden">
-                      <ChevronRight
-                        size={12}
-                        strokeWidth={2}
-                        aria-hidden="true"
-                        className="shrink-0 transition-transform duration-150 group-open:rotate-90"
-                      />
-                      <ShieldCheck size={12} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />
-                      <span>
-                        系统自动维护备注（{separatedNotes.systemComments.length} 条 · 保存时原样保留）
-                      </span>
-                    </summary>
-                    <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words rounded-md border border-border/60 bg-surface p-2.5 font-mono text-caption text-faint">
-                      {separatedNotes.systemComments.join("\n\n")}
-                    </pre>
-                  </details>
-                )}
-
-                {serialized.trim().length > 0 && (
-                  <details
-                    data-testid="about-me-raw-preview"
-                    className="group rounded-lg px-1 py-0.5"
-                  >
-                    <summary className="inline-flex cursor-pointer list-none items-center gap-1.5 text-caption text-faint select-none hover:text-muted [&::-webkit-details-marker]:hidden">
-                      <ChevronRight
-                        size={12}
-                        strokeWidth={2}
-                        aria-hidden="true"
-                        className="shrink-0 transition-transform duration-150 group-open:rotate-90"
-                      />
-                      <Code2 size={12} strokeWidth={1.8} aria-hidden="true" className="shrink-0" />
-                      <span>查看原始文档</span>
-                    </summary>
-                    <pre className="mt-2 max-h-52 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border/70 bg-bg/70 p-3 font-mono text-caption text-muted">
-                      {serialized}
-                    </pre>
-                  </details>
-                )}
-              </div>
-            )}
           </section>
 
           {/* 底部操作栏：克制安静，仅改动时亮起主操作与还原 */}
