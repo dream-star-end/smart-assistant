@@ -44,7 +44,7 @@ import {
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import type { CcbMessageParser, TurnResult } from '../ccbMessageParser.js'
-import { openTurnStream } from './turnStreamOwner.js'
+import { openTurnExecution } from './turnStreamOwner.js'
 import { buildCodexLaunchOverrides } from '../codexLaunchOverrides.js'
 import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
 import { createLogger } from '../logger.js'
@@ -122,26 +122,24 @@ interface CodexTurnContext {
   rest?: { id: string; until: number }
 }
 
+function observeCodexStreamProgress(turn: CodexTurnContext, event: unknown): void {
+  if (!event || typeof event !== 'object') return
+  const { type, delta } = event as Record<string, unknown>
+  if (type !== 'content_block_delta' || !delta || typeof delta !== 'object') return
+  const deltaType = (delta as Record<string, unknown>).type
+  if (deltaType === 'thinking_delta') turn.modelProgress.markThinkingStart()
+  else if (deltaType === 'text_delta' || deltaType === 'input_json_delta') {
+    turn.modelProgress.markContentOrTool()
+  }
+}
+
 function observeCodexMessageModelProgress(
   turn: CodexTurnContext,
   msg: Record<string, unknown>,
 ): void {
   if (!msg || typeof msg !== 'object') return
   if (msg.type === 'stream_event') {
-    const ev = msg.event
-    if (!ev || typeof ev !== 'object') return
-    const eventObj = ev as Record<string, unknown>
-    if (eventObj.type === 'content_block_delta') {
-      const delta = eventObj.delta
-      if (delta && typeof delta === 'object') {
-        const deltaType = (delta as Record<string, unknown>).type
-        if (deltaType === 'thinking_delta') {
-          turn.modelProgress.markThinkingStart()
-        } else if (deltaType === 'text_delta' || deltaType === 'input_json_delta') {
-          turn.modelProgress.markContentOrTool()
-        }
-      }
-    }
+    observeCodexStreamProgress(turn, msg.event)
     return
   }
   if (msg.type === 'assistant') {
@@ -323,6 +321,17 @@ const EMPTY_SNAPSHOT: PartialSnapshot = {
   runtimeEvents: [],
 }
 
+function readCodexRateLimits(rl: unknown) {
+  if (!rl || typeof rl !== 'object') return undefined
+  const r = rl as Record<string, unknown>
+  const out: { util5h?: number; reset5h?: string; util7d?: number; reset7d?: string } = {}
+  if (typeof r.util5h === 'number' && Number.isFinite(r.util5h)) out.util5h = r.util5h
+  if (typeof r.reset5h === 'string') out.reset5h = r.reset5h
+  if (typeof r.util7d === 'number' && Number.isFinite(r.util7d)) out.util7d = r.util7d
+  if (typeof r.reset7d === 'string') out.reset7d = r.reset7d
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
 /**
  * 从内核 result 帧构造 EngineBillingEvent。字段清洗逻辑与 P1f 删除前
  * sessionManager 的 codex_billing 发射块逐条件一致(typeof 防御 → undefined
@@ -370,19 +379,7 @@ export function buildCodexBillingEvent(
             : {}),
         }
       : undefined
-  const rl = msg.rateLimits
-  const rateLimitsPayload =
-    rl && typeof rl === 'object'
-      ? (() => {
-          const r = rl as Record<string, unknown>
-          const out: { util5h?: number; reset5h?: string; util7d?: number; reset7d?: string } = {}
-          if (typeof r.util5h === 'number' && Number.isFinite(r.util5h)) out.util5h = r.util5h
-          if (typeof r.reset5h === 'string') out.reset5h = r.reset5h
-          if (typeof r.util7d === 'number' && Number.isFinite(r.util7d)) out.util7d = r.util7d
-          if (typeof r.reset7d === 'string') out.reset7d = r.reset7d
-          return Object.keys(out).length > 0 ? out : undefined
-        })()
-      : undefined
+  const rateLimitsPayload = readCodexRateLimits(msg.rateLimits)
   return {
     requestId,
     ...(typeof turnKey === 'string' && /^[0-9a-f]{64}$/.test(turnKey) ? { turnKey } : {}),
@@ -450,7 +447,7 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
   /** Goal sync happens at the session lock boundary before submitTurn installs
    * its parser. Codex may synchronously notify from thread/goal/set, so retain
    * the latest such notification and replay it into the next turn boundary. */
-  private _pendingGoalMessage: Record<string, unknown> | null = null
+  private _pendingGoalMessage: SdkMessage | null = null
 
   // toolsets / executionTarget:codex 内核不支持,adapter 侧 stash 满足契约。
   private _toolsets: string[] | undefined
@@ -493,61 +490,7 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
         hermeticNoTools: opts.hermeticNoTools,
         structuredOutputSchema: opts.structuredOutputSchema,
       })
-    // 常驻 stdout 路由(每 session 恰一个)。'activity' 先于 parse emit,对 parser
-    // 会忽略的帧同样计活 —— 与 CcbAdapter / 旧 handleMessage 时序逐条对齐。
-    this.kernel.on('message', (msg: Record<string, unknown>) => {
-      this.emit('activity')
-      const turn = this._routeTurn
-      if (
-        msg &&
-        typeof msg === 'object' &&
-        msg.type === 'openclaude_goal' &&
-        (!turn || turn.parser.finalized || this._activeTurn !== turn)
-      ) {
-        this._pendingGoalMessage = structuredClone(msg)
-        return
-      }
-      if (turn && msg && typeof msg === 'object' && msg.type === 'result') {
-        // A delayed result belongs to its submitted request, never the next parser.
-        if (turn.requestId && typeof msg.requestId === 'string' && msg.requestId !== turn.requestId) return
-        if (msg.is_error === true && typeof msg.result === 'string') {
-          turn.lastErrorText = msg.result
-        }
-        // billing 侧信道:仅"尚未终态的当前 turn"的 result 且带 server-owned
-        // requestId 才发(旧 `!detached` guard 的对位物 —— idle/error 已收尾的
-        // turn 不再补发,防撞二次 settle)。emit 先于 parse → billing 先于 final。
-        const requestId = msg.requestId
-        if (
-          typeof requestId === 'string' &&
-          requestId.length > 0 &&
-          requestId === turn.requestId &&
-          this._activeTurn === turn &&
-          !turn.parser.finalized
-        ) {
-          this.emit(
-            'billing',
-            buildCodexBillingEvent(
-              msg,
-              requestId,
-              this._engineSessionId,
-              turn.turnKey,
-              turn.usageAttribution,
-              { creditExhausted: turn.creditGuard.isExhausted },
-            ),
-          )
-        }
-      }
-      // fake-SDK RunnerMessage 是 SdkMessage 子集(内核注释明示),cast 内聚在此。
-      if (turn) {
-        if (this._activeTurn === turn && !turn.parser.finalized) {
-          observeCodexMessageModelProgress(turn, msg)
-        }
-        turn.parser.parse(msg as unknown as SdkMessage)
-        // Parser has now chosen the exact segment/block id. Bind the kernel
-        // item id to that durable card before the runner emits call_usage.
-        observeKernelCardTarget(turn, msg)
-      }
-    })
+    this.bindTurnMessages()
     this.kernel.on('clock_sleep', (id: string, until?: number) => {
       const turn = this._activeTurn
       if (!turn || turn.parser.finalized || this._interrupting) return
@@ -601,6 +544,64 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     }
   }
 
+  private bindTurnMessages(): void {
+    // 常驻 stdout 路由(每 session 恰一个)。'activity' 先于 parse emit,对 parser
+    // 会忽略的帧同样计活 —— 与 CcbAdapter / 旧 handleMessage 时序逐条对齐。
+    this.kernel.on('message', (msg: Record<string, unknown>) => {
+      this.emit('activity')
+      const turn = this._routeTurn
+      if (
+        msg &&
+        typeof msg === 'object' &&
+        msg.type === 'openclaude_goal' &&
+        (!turn || turn.parser.finalized || this._activeTurn !== turn)
+      ) {
+        this._pendingGoalMessage = structuredClone({ ...msg, type: msg.type })
+        return
+      }
+      if (turn && msg && typeof msg === 'object' && msg.type === 'result') {
+        // A delayed result belongs to its submitted request, never the next parser.
+        if (turn.requestId && typeof msg.requestId === 'string' && msg.requestId !== turn.requestId) return
+        if (msg.is_error === true && typeof msg.result === 'string') {
+          turn.lastErrorText = msg.result
+        }
+        // billing 侧信道:仅"尚未终态的当前 turn"的 result 且带 server-owned
+        // requestId 才发(旧 `!detached` guard 的对位物 —— idle/error 已收尾的
+        // turn 不再补发,防撞二次 settle)。emit 先于 parse → billing 先于 final。
+        const requestId = msg.requestId
+        if (
+          typeof requestId === 'string' &&
+          requestId.length > 0 &&
+          requestId === turn.requestId &&
+          this._activeTurn === turn &&
+          !turn.parser.finalized
+        ) {
+          this.emit(
+            'billing',
+            buildCodexBillingEvent(
+              msg,
+              requestId,
+              this._engineSessionId,
+              turn.turnKey,
+              turn.usageAttribution,
+              { creditExhausted: turn.creditGuard.isExhausted },
+            ),
+          )
+        }
+      }
+      // fake-SDK RunnerMessage 是 SdkMessage 子集(内核注释明示),cast 内聚在此。
+      if (turn) {
+        if (this._activeTurn === turn && !turn.parser.finalized) {
+          observeCodexMessageModelProgress(turn, msg)
+        }
+        turn.parser.parse(msg as unknown as SdkMessage)
+        // Parser has now chosen the exact segment/block id. Bind the kernel
+        // item id to that durable card before the runner emits call_usage.
+        observeKernelCardTarget(turn, msg)
+      }
+    })
+  }
+
   // ── lifecycle ──────────────────────────────────────────────────────────
 
   start(): Promise<void> {
@@ -613,11 +614,7 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     return this.kernel.preheat()
   }
 
-  submitTurn(params: TurnParams): EngineTurnRun {
-    let resolveSummary!: (s: TurnSummary | null) => void
-    const summary = new Promise<TurnSummary | null>((res) => {
-      resolveSummary = res
-    })
+  private createTurnContext(params: TurnParams) {
     const ctx: CodexTurnContext = {
       ...(params.requestId ? { requestId: params.requestId } : {}),
       parser: null as unknown as CcbMessageParser,
@@ -662,7 +659,16 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
         this.kernel.interrupt()
       },
     })
-    const parser = openTurnStream({
+    return { ctx, turnServiceTier }
+  }
+
+  submitTurn(params: TurnParams): EngineTurnRun {
+    let resolveSummary!: (s: TurnSummary | null) => void
+    const summary = new Promise<TurnSummary | null>((res) => {
+      resolveSummary = res
+    })
+    const { ctx, turnServiceTier } = this.createTurnContext(params)
+    const { parser, codex } = openTurnExecution({
       toolUseIdToName: params.toolUseIdToName,
       onEvent: (e: SessionStreamEvent) => params.onEvent(e as EngineEvent),
       assistantMessageId: params.assistantMessageId,
@@ -700,7 +706,7 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
     if (this._pendingGoalMessage) {
       const pendingGoal = this._pendingGoalMessage
       this._pendingGoalMessage = null
-      parser.parse(pendingGoal as unknown as SdkMessage)
+      parser.parse(pendingGoal)
     }
     if (params.consultTurn && params.turnKey) {
       this.kernel.setConsultTurn({
@@ -722,6 +728,7 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
         params.traceId ?? null,
         params.readOnly === true,
         isPersistentTurn(params.collabAgentPolicy) ? params.serviceTier ?? null : turnServiceTier,
+        codex,
       )
     } catch (err) {
       submitted = Promise.reject(err)

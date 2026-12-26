@@ -16,6 +16,9 @@ test('resident consumers cannot call a generation helper outside the dispatch po
   })
   edge('sessionManager', './sessionSubmit.js')
   edge('engine/turnStreamOwner', '../ccbMessageParser.js')
+  edge('engine/codexTurnExecution', './codexTurnProgram.js')
+  assert.throws(() => edge('engine/codexAppServerRunner', './codexTurnProgram.js'), /Unpinned/)
+  assert.throws(() => edge('engine/codexAdapter', './codexTurnProgram'), /Unpinned/)
   assert.throws(() => edge('engine/codexAdapter', '../ccbMessageParser.js'), /Unpinned/)
   assert.throws(() => edge('engine/ccbAdapter', '../ccbMessageParser'), /Unpinned/)
   edge('session/turnGeneration', '../assistant/peekProjection.js')
@@ -39,12 +42,15 @@ test('hot edits change the artifact; session creation, admission and error ident
   put('sessionSubmit', resident(1))
   put('ccbMessageParser', 'export class CcbMessageParser { parse() { return 1 } }')
   put('engine/turnStreamOwner', 'export const withTurnStream = () => 1')
+  put('engine/codexTurnProgram', 'export const codexTurnProgram = { complete: () => 1 }')
+  put('engine/codexTurnExecution', 'export const nativeHost = 1')
   put('turnStreamAccounting', 'export const bindTurnAccounting = () => 1')
   put('session/turnExecutorEntry', `
     import { CcbMessageParser } from '../ccbMessageParser.js'
+    import { codexTurnProgram } from '../engine/codexTurnProgram.js'
     import { withTurnStream } from '../engine/turnStreamOwner.js'
     import { _runOneTurn as run } from '../sessionTurnRunner.js'
-    export function _runOneTurn(owner) { return withTurnStream(owner, CcbMessageParser, run) }
+    export function _runOneTurn(owner) { return withTurnStream(owner, CcbMessageParser, run, codexTurnProgram) }
   `)
   put('sessionManager', 'export { submit } from "./sessionSubmit.js"')
   put('turnDispatch', 'export const dispatch = 1')
@@ -84,6 +90,7 @@ test('hot edits change the artifact; session creation, admission and error ident
     ['inbound/buildModeSkills', 'export const skill = () => "website"'],
     ['assistant/peekProjection', 'export const peekProjection = { select: () => 2, project: () => 1 }'],
     ['ccbMessageParser', 'export class CcbMessageParser { parse() { return 2 } }'],
+    ['engine/codexTurnProgram', 'export const codexTurnProgram = { complete: () => 2 }'],
     ['session/submitLifecycle', 'export const submitLifecycle = () => 2'],
   ]) {
     put(name, body)
@@ -105,6 +112,7 @@ test('hot edits change the artifact; session creation, admission and error ident
     ['routes/workspaceApi', 'export const list = () => 3'],
     ['sessionSubmit', resident(2)],
     ['engine/turnStreamOwner', 'export const withTurnStream = () => 2'],
+    ['engine/codexTurnExecution', 'export const nativeHost = 2'],
     ['turnStreamAccounting', 'export const bindTurnAccounting = () => 2'],
     ['inbound/buildModeAdmission', 'export const admit = () => true'],
     ['session/turnIdleTimeoutError', 'export class TurnIdleTimeoutError extends TypeError {}'],

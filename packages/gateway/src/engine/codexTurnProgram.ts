@@ -1,0 +1,39 @@
+/**
+ * Per-attempt Codex protocol. No process handle, registry, storage, credit
+ * authority or outbound RPC capability. The resident runner sends once, and
+ * only it can decide to retry a rejected start. These functions travel with
+ * the parser through the session pin, including a queued or retried turn.
+ */
+export interface CodexCompletion {
+  status?: string
+  durationMs?: number
+  error?: { message?: string; codexErrorInfo?: unknown }
+}
+
+interface NativeAttempt {
+  readonly reply: unknown
+  readonly completed: Promise<CodexCompletion>
+  readonly handlers: ReadonlySet<Promise<void>>
+  accepted(id: string): void
+  drained(): void
+}
+
+export interface CodexTurnProgram {
+  images(urls: readonly string[]): Array<{ type: 'image'; url: string }>
+  complete(attempt: NativeAttempt): Promise<{ turnId: string; turn: CodexCompletion }>
+}
+
+export const codexTurnProgram: CodexTurnProgram = Object.freeze({
+  images: (urls: readonly string[]) => urls.map(url => ({ type: 'image' as const, url })),
+  async complete(attempt: NativeAttempt) {
+    const turnId = (attempt.reply as { turn?: { id?: unknown } } | undefined)?.turn?.id
+    if (typeof turnId !== 'string' || !turnId) throw new Error('turn/start did not return turn.id')
+    // Synchronous: a Stop that raced turn/start must hit the real native id
+    // before awaiting any output. Completion failures never become start retries.
+    attempt.accepted(turnId)
+    const turn = await attempt.completed
+    if (attempt.handlers.size) await Promise.allSettled([...attempt.handlers])
+    attempt.drained()
+    return { turnId, turn }
+  },
+})
