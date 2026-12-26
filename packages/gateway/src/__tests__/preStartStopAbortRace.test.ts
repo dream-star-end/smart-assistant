@@ -36,6 +36,7 @@ const {
   closeSessionsDb,
 } = await import('@openclaude/storage')
 const { SessionManager } = await import('../sessionManager.js')
+const { markSessionCompacting, unmarkSessionCompacting } = await import('../sessionCheckpointStore.js')
 const { CcbAdapter } = await import('../engine/ccbAdapter.js')
 const { setV3MasterSinkSingleton } = await import('../v3MasterSink.js')
 const { resolveInboxTerminalAck } = await import('../turnDispatchInbox.js')
@@ -230,6 +231,46 @@ describe('OCV5-934: pre-start & retry-backoff Stop durable convergence', () => {
       setV3MasterSinkSingleton(null)
     }
   })
+
+  for (const source of ['client', 'master'] as const) {
+    test(`OCV5-1623: ${source} stop while waiting for compaction never launches the queued turn`, async () => {
+      const captured = makeAckingSink()
+      setV3MasterSinkSingleton(captured.sink)
+      const peerId = `compact-stop-${source}`
+      const cmid = `m-1623-${source}`
+      const sm = new SessionManager(makeConfig())
+      const runner = new FakeRunner((r) => r.result())
+      const session = makeSession(runner, peerId)
+      ;(sm as unknown as { sessions: Map<string, AgentSession> }).sessions.set(session.sessionKey, session)
+      try {
+        const ctx = await createQueuedDispatch(peerId, cmid)
+        const events: SessionStreamEvent[] = []
+        assert.equal(markSessionCompacting(session.sessionKey, 'auto'), true)
+        const pending = sm.submit(session, 'approved', (e) => events.push(e), undefined, undefined,
+          'a'.repeat(32), 'b'.repeat(32), undefined, {
+            dispatchContext: ctx,
+            replayLifecycle: { clientMessageId: cmid, onStart() {}, onBeforeRelease() {}, onEnd() {} },
+          })
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        assert.equal(session.currentTurnStatus, 'compacting')
+        assert.equal((await getTurnDispatchByDispatchId(ctx.dispatchId, 1))?.state, 'queued')
+        if (source === 'master') assert.equal((await cancelQueuedTurnDispatchExact(ctx)).applied, true)
+        else sm.fencePreStartStop(peerId, cmid)
+        unmarkSessionCompacting(session.sessionKey)
+        await pending
+        await sm.awaitPendingPersistence()
+        assert.equal(runner.submittedInputs.length, 0)
+        const row = await getTurnDispatchByDispatchId(ctx.dispatchId, 1)
+        assert.equal(row?.state, source === 'master' ? 'rejected' : 'terminal')
+        assert.equal(row?.outcome, source === 'master' ? 'not_accepted' : 'interrupted')
+        assert.deepEqual(captured.payloads.map((p) => p.errorCode), source === 'master' ? [] : ['USER_CANCELLED'])
+        assert.deepEqual(events.filter((e) => e.kind === 'turn_status').map((e) => e.status), ['compacting', null])
+      } finally {
+        unmarkSessionCompacting(session.sessionKey)
+        setV3MasterSinkSingleton(null)
+      }
+    })
+  }
 
   test('Phase 1 pre-start Stop fence armed before submit() skips engine and persists USER_CANCELLED tape', async () => {
     const captured = makeAckingSink('acked')

@@ -27,3 +27,10 @@ it("preserves only the exact privacy rejection on confirmed container responses"
   assert.equal(rejectedDispatchFailureCode({ kind: "unreachable", userFailureCode }), "DISPATCH_NOT_ACCEPTED");
   assert.equal(rejectedDispatchFailureCode({ kind: "ok", userFailureCode: userFailureCode + ":private" }), "DISPATCH_NOT_ACCEPTED");
 });
+
+it("preserves only an exact compaction refusal confirmed by the container", () => {
+  const userFailureCode = "SESSION_COMPACT_IN_PROGRESS";
+  assert.equal(rejectedDispatchFailureCode({ kind: "ok", userFailureCode }), userFailureCode);
+  assert.equal(rejectedDispatchFailureCode({ kind: "unreachable", userFailureCode }), "DISPATCH_NOT_ACCEPTED");
+  assert.equal(rejectedDispatchFailureCode({ kind: "ok", userFailureCode: userFailureCode + ":detail" }), "DISPATCH_NOT_ACCEPTED");
+});

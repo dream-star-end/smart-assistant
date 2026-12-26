@@ -24,6 +24,7 @@ import { join } from 'node:path'
 import type { RemoteExecutionBackend } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 import type { AgentSession } from './sessionTypes.js'
+import { IDLE_TIMEOUT_DEFAULT_MS } from './engine/engineIdleTimeouts.js'
 import { log } from './sessionManagerLog.js'
 import { reconcileAntigravitySwarmDirectiveAfterCompaction } from './engine/antigravitySwarmDirective.js'
 import { isCc5ResumeId, parseCc5ResumeId } from './engine/cc5ResumeId.js'
@@ -49,7 +50,7 @@ export type SessionCompactionMode = 'manual' | 'auto'
 
 const activeCompactions = new Map<
   string,
-  { mode: SessionCompactionMode; done: Promise<void>; resolve: () => void }
+  { mode: SessionCompactionMode; waiters: Set<() => void> }
 >()
 
 export function isSessionCompacting(sessionKey: string): boolean {
@@ -65,11 +66,7 @@ export function markSessionCompacting(
   mode: SessionCompactionMode = 'manual',
 ): boolean {
   if (activeCompactions.has(sessionKey)) return false
-  let resolve!: () => void
-  const done = new Promise<void>((r) => {
-    resolve = r
-  })
-  activeCompactions.set(sessionKey, { mode, done, resolve })
+  activeCompactions.set(sessionKey, { mode, waiters: new Set() })
   return true
 }
 
@@ -77,28 +74,43 @@ export function unmarkSessionCompacting(sessionKey: string): void {
   const entry = activeCompactions.get(sessionKey)
   if (!entry) return
   activeCompactions.delete(sessionKey)
-  entry.resolve()
+  for (const wake of entry.waiters) wake()
 }
 
+/**
+ * Wait for ownership, not for a guessed summary duration. Every generation wakes its
+ * own subscribers. A successor can already own the mutex before our continuation runs.
+ * The pre-execution watchdog must leave time for the pre-start stop fence (10 min);
+ * it only retires this waiter, never unlocks the compactor or resubmits a message.
+ */
 export async function waitForAutoCompaction(
   sessionKey: string,
-  timeoutMs = 30_000,
+  timeoutMs = IDLE_TIMEOUT_DEFAULT_MS,
+  signal?: AbortSignal,
 ): Promise<boolean> {
-  const entry = activeCompactions.get(sessionKey)
-  if (!entry || entry.mode !== 'auto') return true
-  if (timeoutMs <= 0) return false
-  let timer: ReturnType<typeof setTimeout> | undefined
-  try {
-    return await Promise.race([
-      entry.done.then(() => true),
-      new Promise<boolean>((resolve) => {
-        timer = setTimeout(() => resolve(false), timeoutMs)
-        timer.unref?.()
-      }),
-    ])
-  } finally {
-    if (timer !== undefined) clearTimeout(timer)
+  const deadline = performance.now() + timeoutMs
+  while (!signal?.aborted) {
+    const entry = activeCompactions.get(sessionKey)
+    if (!entry || entry.mode !== 'auto') return true
+    const remaining = deadline - performance.now()
+    if (remaining <= 0) return false
+    const released = await new Promise<boolean>((resolve) => {
+      const finish = (ok: boolean) => {
+        entry.waiters.delete(wake)
+        signal?.removeEventListener('abort', cancel)
+        clearTimeout(timer)
+        resolve(ok)
+      }
+      const wake = () => finish(true)
+      const cancel = () => finish(false)
+      const timer = setTimeout(cancel, remaining)
+      timer.unref?.()
+      entry.waiters.add(wake)
+      signal?.addEventListener('abort', cancel, { once: true })
+    })
+    if (!released) return false
   }
+  return false
 }
 
 export function checkpointRootDir(baseDir?: string): string {

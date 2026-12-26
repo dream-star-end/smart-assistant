@@ -9,7 +9,7 @@
  * `_consumeFrameAuthority`, `handleControlSessionCompactFrame`).
  */
 import type { IncomingMessage } from 'node:http'
-import { isClientMessageId, takeSystemHelpBootstrap, withUserError } from '@openclaude/protocol'
+import { getUserError, isClientMessageId, SESSION_COMPACT_IN_PROGRESS, takeSystemHelpBootstrap, withUserError } from '@openclaude/protocol'
 import { isReservedToolBrokerFrame, isToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import { WebSocket } from 'ws'
 import { outboundRingSizeBytes } from './metrics.js'
@@ -293,7 +293,13 @@ export function handleWsConnection(
         })
       }
     } catch (err: unknown) {
-      this.log.error('ws-message unhandled error', undefined, err)
+      // Only structured, known pre-start rejections are safe to publish.
+      const reason = inboundMessageFrame && isRecord(err) ? err.code : undefined
+      const refusal = reason === SESSION_COMPACT_IN_PROGRESS || reason === 'SYSTEM_INTERRUPT' ||
+        reason === 'DURABLE_DISPATCH_UNAVAILABLE' ? getUserError(reason) : undefined
+      if (refusal) this.log.info('ws-message admission interrupted', { code: refusal.code })
+      else this.log.error('ws-message unhandled error', undefined, err)
+      const message = refusal?.message ?? '服务内部错误，请稍后重试'
       try {
         const peer = isRecord(inboundMessageFrame?.peer) ? inboundMessageFrame.peer : undefined
         const peerId = typeof peer?.id === 'string' && peer.id ? peer.id : undefined
@@ -318,9 +324,9 @@ export function handleWsConnection(
                   channel,
                   peer: { id: peerId, kind: peerKind },
                   clientMessageId,
-                  code: 'internal_error',
+                  code: refusal?.code ?? 'internal_error',
                   recoveryDisposition: 'terminal',
-                  message: '服务内部错误，请稍后重试',
+                  message,
                   isFinal: false,
                 }),
               ),
@@ -328,7 +334,7 @@ export function handleWsConnection(
           }
         } else {
           ws.send(
-            JSON.stringify(withUserError({ type: 'error', error: '服务内部错误，请稍后重试' })),
+            JSON.stringify(withUserError({ type: 'error', error: message, ...(refusal ? { code: refusal.code } : {}) })),
           )
         }
       } catch {
