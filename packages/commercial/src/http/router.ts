@@ -112,6 +112,7 @@ const BLOCKED_FOR_USER_RULES: readonly BlockedForUserRule[] = [
   // ─── host agent RCE 面 ───
   { re: /^\/api\/agents$/, label: '/api/agents' },
   { re: /^\/api\/collaboration-config$/, label: '/api/collaboration-config' },
+  { re: /^\/api\/codex-native$/, label: '/api/codex-native' },
   { re: /^\/api\/agents\/advisor\/consult$/, label: '/api/agents/advisor/consult' },
   { re: /^\/api\/agents\/[^/]+$/, label: '/api/agents/:id' },
   { re: /^\/api\/agents\/[^/]+\/persona$/, label: '/api/agents/:id/persona' },
@@ -401,6 +402,7 @@ export function createCommercialHandler(
     const isLiveBrowserTicketPath = isLiveBrowserStreamTicketPath(path)
     const isOursForMaintenance =
       prefixes.some((p) => path === p || path.startsWith(p)) ||
+      path === '/api/codex-native' ||
       isSwarmCommandPath ||
       isSessionBgTasksPath ||
       isLiveBrowserTicketPath

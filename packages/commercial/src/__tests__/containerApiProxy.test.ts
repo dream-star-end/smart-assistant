@@ -6,6 +6,7 @@ import { afterEach, describe, it } from 'node:test'
 import type { Pool } from 'pg'
 import { type V3ContainerStatus, V3_CONTAINER_PORT } from '../agent-sandbox/v3supervisor.js'
 import {
+  CODEX_NATIVE_BRIDGE_HEADER,
   COLLAB_BRIDGE_AGENT_HEADER,
   COLLAB_BRIDGE_MODEL_HEADER,
   COLLAB_BRIDGE_SESSION_HEADER,
@@ -104,6 +105,36 @@ function makeCtx() {
 }
 
 describe('containerApiProxy', () => {
+  it('scopes Codex management to a fixed route and the exact authenticated container owner', async () => {
+    const url = '/api/codex-native'
+    for (const method of ['GET', 'POST']) assert.ok(matchContainerApiProxyRoute(url, method))
+    for (const path of [url + '/', url + '/rpc', url + '%2Fanything']) {
+      assert.equal(matchContainerApiProxyRoute(path, 'POST'), false)
+    }
+    for (const method of ['PUT', 'DELETE', 'PATCH']) {
+      assert.equal(matchContainerApiProxyRoute(url, method), false)
+    }
+    for (const [authorized, bound, bodySize, expected] of [
+      [undefined, 7, 2, 403], [8n, 7, 2, 403], [7n, 8, 2, 403], [7n, 7, 4097, 413],
+    ] as const) {
+      const res = makeRes()
+      await containerApiProxy(
+        makeReq({ method: 'POST', url, body: 'a'.repeat(bodySize) }) as any,
+        res as any,
+        makeCtx() as any,
+        {
+          v3: {} as any,
+          bridgeSecret: 'bridge-secret',
+          codexNativeOwnerUid: authorized,
+          getStatus: async () => makeStatus({ userId: bound }),
+          httpRequestImpl: () => assert.fail('unauthorized request reached the bridge'),
+        },
+        7n,
+      )
+      assert.equal(res.statusCode, expected)
+    }
+  })
+
   it('matches only commercial-safe container routes', () => {
     assert.equal(matchContainerApiProxyRoute('/api/tasks', 'POST'), true)
     assert.equal(matchContainerApiProxyRoute('/api/tasks-executions', 'GET'), true)
@@ -254,6 +285,35 @@ describe('containerApiProxy', () => {
       createHmac('sha256', 'bridge-secret').update('7').digest('hex'),
     )
     assert.equal(got.body.toString(), '{"text":"hello"}')
+    assert.equal(got.options.headers[CODEX_NATIVE_BRIDGE_HEADER], undefined)
+
+    const native = makeRes()
+    const nativeUrl = '/api/codex-native?view=catalog'
+    await containerApiProxy(
+      makeReq({
+        url: nativeUrl,
+        headers: {
+          [CODEX_NATIVE_BRIDGE_HEADER]: 'injected',
+          authorization: 'Bearer commercial-token',
+          cookie: 'oc=secret',
+        },
+      }) as any,
+      native as any,
+      makeCtx() as any,
+      {
+        v3: {} as any,
+        bridgeSecret: 'bridge-secret',
+        codexNativeOwnerUid: 7n,
+        getStatus: async () => makeStatus(),
+        httpRequestImpl: httpRequestImpl as any,
+      },
+      7n,
+    )
+    assert.equal(native.statusCode, 200)
+    assert.equal(captured.current.options.path, nativeUrl)
+    assert.equal(captured.current.options.headers[CODEX_NATIVE_BRIDGE_HEADER], 'selfhost')
+    assert.equal(captured.current.options.headers.cookie, undefined)
+    assert.equal(captured.current.options.headers.authorization, undefined)
   })
 
   it('OCV5-659 body read failures are connection errors and never forwarded', async () => {
@@ -771,6 +831,61 @@ describe('Clarvy context-health & archive router firewall (OCV5-859)', () => {
   afterEach(async () => {
     _clearMaintenanceCache()
     await resetPool()
+  })
+
+  it('admits only selfhost owner requests and never starts a container for availability', async () => {
+    const pool = makeStubPool()
+    setPoolOverride(pool)
+    const { token } = await signAccess({ sub: '42', role: 'admin' }, JWT_SECRET)
+    const bearer = { authorization: `Bearer ${token}` }
+    const json = { ...bearer, 'content-type': 'application/json' }
+    const ready: bigint[] = []
+    const path = '/api/codex-native'
+    const availability = path + '?view=availability'
+    const run = async (
+      selfhost: boolean | undefined, method: string, url: string, headers: Record<string, string>,
+      bridge = true, active = true,
+    ) => {
+      const handler = createCommercialHandler({
+        jwtSecret: JWT_SECRET,
+        isSelfhostV5: selfhost,
+        mailer: { async send() {} },
+        redis: { async incr() { return 1 }, async expire() { return 1 } },
+        turnstileBypass: true,
+        verifyEmailUrlBase: 'https://test.local',
+        resetPasswordUrlBase: 'https://test.local',
+        v3Supervisor: {
+          pool: active ? pool : { query: async () => ({ rowCount: 0, rows: [] }) },
+        } as any,
+        bridgeSecret: bridge ? 'bridge-secret' : undefined,
+        ensureContainerReady: async (uid) => { ready.push(uid) },
+      }, { logger: makeCtx().log as any })
+      const res = makeRes()
+      const req = makeReq({ method, url, headers, body: method === 'POST' ? '{}' : undefined })
+      assert.equal(await handler(req as any, res as any), true, 'must not fall back to host singleton')
+      return res
+    }
+    for (const selfhost of [false, undefined]) {
+      assert.equal((await run(selfhost, 'GET', availability, bearer)).statusCode, 404)
+      assert.equal((await run(selfhost, 'POST', path, json)).statusCode, 404)
+    }
+    assert.equal((await run(true, 'GET', availability, bearer, false)).statusCode, 404)
+    assert.equal((await run(true, 'GET', availability, bearer, true, false)).statusCode, 403)
+    assert.equal((await run(true, 'GET', availability, {})).statusCode, 401)
+    assert.equal((await run(true, 'POST', path, { cookie: 'oc_session=' + token, 'content-type': 'application/json' })).statusCode, 401)
+    assert.equal((await run(true, 'POST', path, { ...json, 'sec-fetch-site': 'cross-site' })).statusCode, 403)
+    assert.equal((await run(true, 'POST', path, { ...json, 'x-oc-host-scope': '1' })).statusCode, 403)
+    assert.equal((await run(true, 'POST', path, { ...json, 'content-type': 'text/plain' })).statusCode, 400)
+    assert.equal((await run(true, 'POST', path + '?uid=7', json)).statusCode, 400)
+    assert.equal((await run(true, 'DELETE', path, bearer)).statusCode, 404)
+    const yes = await run(true, 'GET', availability, bearer)
+    assert.equal(yes.statusCode, 200)
+    assert.deepEqual(JSON.parse(yes.body.toString()), { enabled: true })
+    assert.deepEqual(ready, [])
+    // Empty container registry after verifying the owner → 503, not a host fallback.
+    assert.equal((await run(true, 'GET', path + '?view=catalog', bearer)).statusCode, 503)
+    assert.equal((await run(true, 'POST', path, json)).statusCode, 503)
+    assert.deepEqual(ready, [42n, 42n])
   })
 
   it('unauthenticated and gateway-only/cross-layer credential requests to Clarvy routes fail closed with 401 UNAUTHORIZED (never fall through to gateway)', async () => {
