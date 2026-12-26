@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { executionLink } from './turn-execution-link.mjs'
 
 const modules = [
+  'session/turnExecutorEntry', 'ccbMessageParser',
   'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep',
   'session/turnEvents', 'session/turnTerminal', 'session/turnFinalizer',
   'session/turnCompletedPersist', 'session/turnRetryLoop', 'session/runnerFailure',
@@ -17,6 +18,10 @@ const modules = [
 // A host importing a hot helper directly would silently keep using its boot
 // copy. Only these explicit dispatch points may cross into the closed set.
 const bootEdges = new Map([
+  // index re-exports the standalone boot parser. Only the owner constructs
+  // instances for CCB and Codex, under the selected attempt's binding.
+  ['index', new Set(['ccbMessageParser'])],
+  ['engine/turnStreamOwner', new Set(['ccbMessageParser'])],
   ['sessionManager', new Set(['sessionSubmit', 'sessionTurnRunner'])],
   ['session/turnGeneration', new Set(['assistant/peekProjection'])],
 ])
@@ -76,7 +81,8 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
   })
   const build = await bundle(
     'export { submit } from "./sessionSubmit.js";' +
-    'export { runOneTurnWithRetry, _runOneTurn } from "./sessionTurnRunner.js";' +
+    'export { runOneTurnWithRetry } from "./sessionTurnRunner.js";' +
+    'export { _runOneTurn } from "./session/turnExecutorEntry.js";' +
     'export { peekProjection } from "./assistant/peekProjection.js";',
   )
   const inputs = new Set(Object.keys(build.metafile.inputs).map(p => resolve(root, p)))

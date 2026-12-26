@@ -1,3 +1,4 @@
+import { bindTurnAccounting } from './turnStreamAccounting.js'
 import { NativeTaskProjection } from './engine/nativeTaskProjection.js'
 import { observeNativeDelegation, parsedAgentCalls } from './engine/nativeDelegation.js'
 import { parseCcbContextObservation } from './ccbContextObservation.js'
@@ -435,8 +436,7 @@ export class CcbMessageParser {
     this.onModelProgress = opts.onModelProgress
     this.onPostFinalRuntimeEvent = opts.onPostFinalRuntimeEvent
     this.onFinish = opts.onFinish
-    this._sessionTotals = opts.sessionTotals
-    this.costMode = opts.costMode ?? 'native'
+    this.account = bindTurnAccounting(opts.sessionTotals, opts.costMode ?? 'native')
     this.assistantMessageId = opts.assistantMessageId
     this.thinkingMessageId = opts.thinkingMessageId
     this.toolMessageIdFactory = opts.toolMessageIdFactory
@@ -444,12 +444,7 @@ export class CcbMessageParser {
     this.nextDurableEventOrdinal = opts.nextDurableEventOrdinal ?? (() => localOrdinal++)
   }
 
-  private _sessionTotals: {
-    totalCostUSD: number
-    turns: number
-    _lastCcbCumulativeCost: number
-  }
-  private readonly costMode: 'native' | 'external'
+  private readonly account: ReturnType<typeof bindTurnAccounting>
 
   /** Capture an opaque runtime/protocol event without routing it through the
    * SDK projection parser. Codex app-server uses a dedicated side channel so
@@ -1407,22 +1402,7 @@ export class CcbMessageParser {
       // accumulator instead of being added to it.
       this.onEvent({ kind: 'usage', usage: finalUsage })
     }
-    // CCB's `total_cost_usd` is the **process-cumulative** cost from
-    // `getTotalCost()` (cost-tracker.ts), not a per-turn delta. Compute the
-    // per-turn cost ourselves from the cumulative. If the cumulative dropped
-    // (e.g. CCB subprocess was respawned and started fresh at 0), treat the
-    // new cumulative as this turn's cost — that's the most we can attribute
-    // safely without losing track of new charges. Long-term cost telemetry
-    // will be slightly low in that case but never inflated.
-    const cumulativeCost = (msg as any).total_cost_usd ?? 0
-    let turnCost = 0
-    if (this.costMode === 'native') {
-      turnCost = cumulativeCost - this._sessionTotals._lastCcbCumulativeCost
-      if (turnCost < 0) turnCost = cumulativeCost
-      this._sessionTotals._lastCcbCumulativeCost = cumulativeCost
-      this._sessionTotals.totalCostUSD += turnCost
-    }
-    this._sessionTotals.turns += 1
+    const { cost: turnCost, totalCost, turn } = this.account((msg as any).total_cost_usd ?? 0)
 
     // CCB result row already carries `stop_reason` (end_turn / max_tokens /
     // tool_use / pause_turn / stop_sequence / refusal) — read it so Gateway
@@ -1513,8 +1493,8 @@ export class CcbMessageParser {
         cacheReadTokens: usage.cache_read_input_tokens,
         cacheCreationTokens: usage.cache_creation_input_tokens,
         ...(finalUsage ? { totalTokens: finalUsage.totalTokens } : {}),
-        totalCost: this._sessionTotals.totalCostUSD,
-        turn: this._sessionTotals.turns,
+        totalCost,
+        turn,
         ...(stopReason !== null ? { stopReason } : {}),
         ...(Object.prototype.hasOwnProperty.call(msg, 'structured_output')
           ? { structuredOutput: msg.structured_output }

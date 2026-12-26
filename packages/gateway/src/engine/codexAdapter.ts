@@ -43,7 +43,8 @@ import {
 } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { IntelligentUiApplied } from '../promptSlots.js'
-import { CcbMessageParser, type TurnResult } from '../ccbMessageParser.js'
+import type { CcbMessageParser, TurnResult } from '../ccbMessageParser.js'
+import { openTurnStream } from './turnStreamOwner.js'
 import { buildCodexLaunchOverrides } from '../codexLaunchOverrides.js'
 import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
 import { createLogger } from '../logger.js'
@@ -661,7 +662,7 @@ export class CodexAdapter extends EventEmitter implements EngineAdapter {
         this.kernel.interrupt()
       },
     })
-    const parser = new CcbMessageParser({
+    const parser = openTurnStream({
       toolUseIdToName: params.toolUseIdToName,
       onEvent: (e: SessionStreamEvent) => params.onEvent(e as EngineEvent),
       assistantMessageId: params.assistantMessageId,
