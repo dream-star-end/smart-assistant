@@ -799,7 +799,7 @@ describe('findUnsafeDynamicImports & seedDeclarationLoader plain-Node bundle con
   test('host daemons cannot load sealed container turn generations through shared gateway code', async () => {
     const stage = createMiniStageFixture('v5-bundle-turn-generation-')
     const module = 'packages/gateway/src/session/turnGeneration.ts'
-    for (const source of [module, 'packages/gateway/src/assistant/peekProjection.ts']) {
+    for (const source of [module, 'packages/gateway/src/session/turnExecutionLink.ts', 'packages/gateway/src/assistant/peekProjection.ts']) {
       mkdirSync(path.dirname(path.join(stage, source)), { recursive: true })
       writeFileSync(path.join(stage, source), readFileSync(path.join(root, source)))
     }

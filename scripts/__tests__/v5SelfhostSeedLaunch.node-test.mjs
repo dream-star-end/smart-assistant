@@ -26,7 +26,7 @@ test('hot edits change the artifact; session creation, admission and error ident
   const root = mkdtempSync(join(tmpdir(), 'oc-turn-abi-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dist = join(root, 'packages/gateway/dist')
-  for (const dir of ['inbound', 'session', 'assistant']) mkdirSync(join(dist, dir), { recursive: true })
+  for (const dir of ['inbound', 'session', 'assistant', 'routes']) mkdirSync(join(dist, dir), { recursive: true })
   const put = (name, body) => writeFileSync(join(dist, name + '.js'), body)
   const resident = n => `
     export const getOrCreate = () => ${n}, _getOrCreateExclusive = getOrCreate,
@@ -34,6 +34,15 @@ test('hot edits change the artifact; session creation, admission and error ident
       beginExternalTurn = getOrCreate, _resumeIdFor = getOrCreate, _resolveDurableResumeId = getOrCreate;
     export { submit } from './session/submitContextPrep.js';`
   put('sessionSubmit', resident(1))
+  put('sessionManager', 'export { submit } from "./sessionSubmit.js"')
+  put('turnDispatch', 'export const dispatch = 1')
+  put('routes/workspaceApi', 'export const list = () => 1')
+  const port = result => {
+    const match = /^\/\/ oc-turn-execution-v1 ([a-f0-9]{64}) ([a-f0-9]{64})\n/.exec(result.code)
+    assert.ok(match)
+    assert.equal(match[1], result.abi.trim())
+    return match[2]
+  }
   put('sessionTurnRunner', `
     export const runOneTurnWithRetry = () => 1, _runOneTurn = runOneTurnWithRetry,
       isNativeEngineTransientContinuationSafe = () => true, LogicalTurnInterruptError = Error;
@@ -67,10 +76,20 @@ test('hot edits change the artifact; session creation, admission and error ident
     put(name, body)
     const next = await compile()
     assert.equal(next.abi, old.abi, name)
+    assert.equal(port(next), port(old), name)
     assert.notEqual(next.code, old.code, name)
     old = next
   }
+  put('routes/workspaceApi', 'export const list = () => 2')
+  const disjoint = await compile()
+  assert.notEqual(disjoint.abi, old.abi)
+  assert.equal(port(disjoint), port(old))
+  old = disjoint
+  // An ordinarily independent module cannot escape the proof once the
+  // session host reaches it, including through a dynamic literal import.
   for (const [name, body] of [
+    ['turnDispatch', 'export const dispatch = () => import("./routes/workspaceApi.js")'],
+    ['routes/workspaceApi', 'export const list = () => 3'],
     ['sessionSubmit', resident(2)],
     ['inbound/buildModeAdmission', 'export const admit = () => true'],
     ['session/turnIdleTimeoutError', 'export class TurnIdleTimeoutError extends TypeError {}'],
@@ -78,6 +97,7 @@ test('hot edits change the artifact; session creation, admission and error ident
     put(name, body)
     const next = await compile()
     assert.notEqual(next.abi, old.abi, name)
+    assert.notEqual(port(next), port(old), name)
     old = next
   }
 })
