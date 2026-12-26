@@ -23,6 +23,8 @@ PROFILES = {
     'gateway': ['node', 'packages/cli/scripts/build-container-gateway.mjs'],
     'protocol': ['npm', 'run', 'test:protocol'],
     'kernel': ['npm', 'run', 'test:kernel'],
+    'client-core': ['npm', 'run', 'test:client-core'],
+    'channels': ['npm', 'run', 'test:channels'],
 }
 SOURCE = Path('/work/source')
 SCRIPT = Path('/usr/local/libexec/v5_pool_peer.py')
@@ -126,9 +128,10 @@ def authorize(req):
     need(type(doc['v']) is int and re.fullmatch('[a-f0-9]{32}', doc.pop('job')))
     need(doc.pop('boot') == Path('/proc/sys/kernel/random/boot_id').read_text().strip())
     need(doc == {k: req[k] for k in ('v', 'snapshot', 'profile')})
-    need(snapshot() == req['snapshot'])
+    if snapshot() != req['snapshot']:
+        raise SnapshotMismatch('not eligible')
     need(Path('node_modules/.package-lock.json').is_file())
-    if req['profile'] in ('protocol', 'kernel'):
+    if req['profile'] in ('protocol', 'kernel', 'client-core', 'channels'):
         need(os.access('node_modules/.bin/tsx', os.X_OK))
     claim = STATE / 'guest.claim'
     info = owned(claim, claim=True)
@@ -190,10 +193,28 @@ def main(mode):
         return 70
 
 
+class SnapshotMismatch(ValueError):
+    pass
+
+
+def admission_error(exc):
+    # Only constant failure markers can cross the private VM channel. Never
+    # forward file paths, subprocess output or a synthetic command status.
+    if isinstance(exc, SnapshotMismatch):
+        return 'PIN'
+    if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
+        return 'TIME'
+    if isinstance(exc, subprocess.CalledProcessError):
+        return 'TOOL'
+    return 'CHECK'
+
+
 if __name__ == '__main__':
     try:
         need(len(sys.argv) == 2)
         sys.exit(main(sys.argv[1]))
-    except Exception:
+    except Exception as exc:
+        if sys.argv[1:] == ['serve']:
+            print('GUEST_DENIED ' + admission_error(exc), flush=True)
         print('pool: snapshot or guest unavailable', file=sys.stderr)
         sys.exit(75)

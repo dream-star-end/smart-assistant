@@ -10,6 +10,8 @@
     python3 -I -B scripts/v5-build-pool.py typecheck
 
     python3 -I -B scripts/v5-build-pool.py protocol
+    python3 -I -B scripts/v5-build-pool.py client-core
+    python3 -I -B scripts/v5-build-pool.py channels
     python3 -I -B scripts/v5-build-pool.py web-ts
     python3 -I -B scripts/v5-build-pool.py --local kernel
 
@@ -23,7 +25,7 @@ journalctl -u oc-v5-pool-broker.service 中看 pool_dispatch_v1 的 stage/reason
 不延长客机租期。布局、浏览器、preview 类型检查、指定文件的单测、要落盘的构建不属于此池。
 
 实际客机 profile 只有 root-ts（根 tsc -b）、web-ts（前端类型检查）、web-build（含类型检查的前端构建）、
-gateway（容器网关打包）、protocol / kernel（各自完整包单测）。不接受任务脚本、任意参数、路径、
+gateway（容器网关打包）、protocol / kernel / client-core / channels（各自完整包单测）。不接受任务脚本、任意参数、路径、
 远程地址、令牌或数据集。**只预检，不保证在请求树留下构建产物**。需要 dist、声明文件或正式证据仍用原命令；
 既有合并门、正式发布、签名、数据库、切流和验收不读取这里的结果。原始 npm 命令不被劫持。
 
@@ -139,6 +141,9 @@ gateway（容器网关打包）、protocol / kernel（各自完整包单测）�
     python3 -I -B scripts/lib/v5_pool_peer_checks.py
     python3 -I -B scripts/lib/v5_pool_guard_checks.py
     python3 -I -B scripts/lib/v5_pool_runtime_checks.py
+    python3 -I -B scripts/lib/v5_pool_router_checks.py
+    python3 -I -B scripts/lib/v5_pool_health_checks.py
+    python3 -I -B scripts/lib/v5_pool_cold_checks.py
 
 上述用例已接入 `scripts/__tests__/v5WorktreeNew.test.ts`。它们验证协议、探针矩阵、入站/代理编排、镜像构建脚本与状态变化，不是生产机开通验收。
 
@@ -161,3 +166,58 @@ gateway（容器网关打包）、protocol / kernel（各自完整包单测）�
 - **共享宿主急停与回退**：
   - 宿主机 1 秒急停：`touch /etc/openclaude/oc-v5-pool.disabled && systemctl stop oc-v5-pool.service`（恢复：`rm -f /etc/openclaude/oc-v5-pool.disabled`）；
   - 个人机回退本机：`touch /etc/openclaude/oc-v5-pool-broker.disabled` 或 `systemctl stop oc-v5-pool-broker.service`，或恢复 `/etc/openclaude/oc-v5-pool-broker.env.kl-mirror.bak`。
+
+## 分流、共享宿主冷启动与运行告警（OCV5-1625）
+
+### 路由与授权
+
+- 保留原主节点；只有已开通非商业池的管理员才能在个人机 broker 的受信环境文件另设
+  `OC_POOL_EXTRA_REMOTES`（最多 3 个逗号分隔的额外 IP，主机在内必须使用互异的规范 IP）。
+  只填已完成独立隔离、专用低权强制命令与固定主机指纹验收的节点。不从工作树或调度请求接收目标，
+  不发现机器、不创建凭据、不默认回商业机。移除此项即恢复原单点。配置错误拒绝远端，而非悄悄选一台。
+- 多节点并行 STATUS，只在同一轮比较获准的空闲节点。每台须声明 standalone/site_db_shared，
+  只在旧单点兼容缺失的 host_mode。优先已有精确锁文件的依赖，其次响应耗时（100ms 一档），
+  再按最久未使用择优。传输/基础设施失败在多节点模式下退避 15/30/60/120 秒；状态只驻留于 broker 进程。
+  全局仍只允许一个在途分发。选定后不在不同节点重复发 RUN；不确定状态沿用本机预检回退，
+  有效的非零结果原样返回。多节点模式记录 pool_route_v1 下标与粗分类，不打印地址。
+- 更新顺序：在空闲区间持个人 broker-dispatch.lock 和目标 ingress-run/ingress-deps 锁，确认无 VM 和
+  待办目录，保存旧版本。先装同版本 peer 客机镜像、permit 与 ingress，再更新个人机 broker。
+  更新独立机镜像可从原只读根镜像解包到私有空目录，只替换固定的 v5_pool_peer.py 后重封并核对；
+  不修改工作区、锁文件和已缓存依赖。仅重启池进程。回退按反序恢复旧副本，不动 PG 或站点。
+
+### 非商业池预热
+
+- 默认关闭。在受信的 oc-v5-pool-ingress.service drop-in 显式设 `Environment=OC_POOL_PREWARM=1`；
+  仅 standalone/site_db_shared 生效。给该单元设 IOWeight=10，挂载卷和底层设备分别设
+  IOReadBandwidthMax=32M、IOReadIOPSMax=500。不要放宽 VM 本身的带宽、IOPS、内存指标或 PSI 门槛。
+- 受限接入层按固定路径、属主、类型、权限和总量（≤768 MiB）检查内核、initrd、根镜像、
+  精确锁依赖及本次只读作业盘。已有页缓存直接复用；缺页分块预读，每秒最多 12 个 1 MiB 冷块，
+  不锁内存。限时检查 Site DB 许可及 I/O 余量，仅剩 I/O 压力时先等，不健康即退。
+  等待不占 VM 许可，预热完成仍走 acquire 复检和原有运行时守卫。pool_warm_v1 是预热记录，
+  不是远端完成证据。pool_run_v1 只报阶段和分类。撤去专属 drop-in、空闲时重启接入层即关闭。
+- 仅本地 Unix 套接字、无数据库 URL 的 site_db_shared 节点，允许在 permit 单元单独启用
+  `Environment=OC_POOL_PG_REUSE_CLIENT=1`。只保留低权 psql 客户端进程，首次连接后每次用
+  `\connect` **重新建立数据库连接**，再执行 SELECT 1。计时从发送重连命令前开始；
+  连接、查询及完整读取仍受 150ms 门槛约束。慢、退出、额外输出、短读直接拒绝并丢弃进程，
+  不在同一探测内重试、不缓存绿灯。pool_revoke_v1 在许可被撤销时只记录固定分类。
+  撤掉该配置恢复逐次启动客户端；所有操作只在无在途作业、持维护互斥时切换池服务。
+- 香港共享节点采用比上文初装规格更紧的隔离：oc-v5-pool.service.d/40-shared-1625.conf 设置
+  `Environment=OC_POOL_VM_VCPUS=3`、`Environment=OC_POOL_CPU_QUOTA_MAX_PCT=400`、
+  `CPUQuota=400%`、`AllowedCPUs=4-15`、`Nice=10`，使 VM 不占用 0–3 核。不改变任何其他服务的
+  CPU 亲和性。此掩码仅适合该节点 0–15 的拓扑；原 6 vCPU 在重负载下触发过 PG 慢探测。
+  回退仅撤销该单元专属配置并 daemon-reload，下一台一次性 VM 才使用旧规格。
+- 个人宿主另用 `python3 -I -B scripts/lib/v5_pool_cold.py --dry-run` 检查已实测的冷存储额度。
+  仅在 v3-dev-sg 有同值 6 GiB（OCV5-1626 接管后的额度）运行时保护时执行 --apply，随后 --verify；不重启，
+  不改存储或服务参数。IOWeight=80 是相对优先级，不等于硬限速，效果依赖块设备调度器。
+  --rollback 只移除本单自己的策略，要求原运行时额度仍在，防止误降至基础单元的 1 GiB。
+
+### 测量与告警
+
+- --status 中 available 只表示个人代理入口就绪；targets_configured 是配置数，非在线节点数。
+  offload_history_24h_last_1000_lines 是截断窗口。完整窗口在个人宿主执行
+  `python3 -I -B scripts/lib/v5_pool_health.py`（默认只读）。分流率 = 带有效返回码的 guest 次数 /
+  有效调度决策；编译失败仍算远端执行，成功只看 rc=0；无样本显示 null。不计未请求远端的本地命令。
+- 在个人版 live 含本版脚本且私有 watch 已连通后，将 scripts/host/oc-v5-pool-health.service
+  和同名 .timer 装到 /etc/systemd/system/，daemon-reload 并 enable --now 该 timer。每两分钟查近
+  24h，连续 3 次未能分流时排入原私有告警队列；计划停单不触发，6h 以内去重。仅后续真实客机
+  应答才发恢复，不把时间窗口滑出当成恢复。告警仅队列回执不是投递证明。回退 disable --now 该 timer。
