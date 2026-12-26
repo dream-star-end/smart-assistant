@@ -127,7 +127,9 @@ test('parent helper exit causes hostMain to exit via disconnect/ppid watch', { t
     import { spawn } from 'node:child_process'
     import { writeSync } from 'node:fs'
     const child = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(observeHost)}],
-      { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+      // On Windows libuv kills non-detached children with the helper's job
+      // object. Keep the Host alive to exercise its real IPC disconnect handler.
+      { detached: process.platform === 'win32', windowsHide: true, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
     child.on('message', (m) => {
       if (m.type !== '${HostToElectron.HELLO_OK}' || m.pid !== child.pid || m.v !== ${HOST_IPC_VERSION}) return
       writeSync(1, 'hello-ok:' + child.pid + '\\n')
