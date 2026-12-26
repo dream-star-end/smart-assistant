@@ -383,6 +383,8 @@ export class MarkdownBlock {
   text: string = '';
   items: string[] = [];
   itemLevels: number[] = [];
+  // Only mixed ordered lists need a mapping from row to top-level position.
+  itemTopIndexes: number[] | null = null;
   ordered: boolean = false;
   startNumber: number = 1;
   lineCount: number = 0;

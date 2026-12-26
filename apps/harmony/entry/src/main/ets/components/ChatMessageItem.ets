@@ -513,13 +513,7 @@ export struct ChatMessageItem {
     }
     if (b !== null && b.ordered) {
       const startNum: number = b.startNumber > 0 ? b.startNumber : 1;
-      let topIdx: number = 0;
-      for (let i: number = 0; i < liIdx; i++) {
-        const prevLvl: number = i < b.itemLevels.length ? b.itemLevels[i] : 0;
-        if (prevLvl === 0) {
-          topIdx++;
-        }
-      }
+      const topIdx: number = b.itemTopIndexes === null ? liIdx : b.itemTopIndexes[liIdx];
       return (startNum + topIdx).toString() + '.';
     }
     return '•';

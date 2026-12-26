@@ -7297,8 +7297,12 @@ public final class ChatScreen extends FrameLayout {
                 continue;
             }
             if (c == '$') {
-                if (i + 1 < n && src.charAt(i + 1) == '$') {
-                    return -1;
+                // A new price or template is not a closing delimiter: $10-$20, ${a}/${b}.
+                if (i + 1 < n) {
+                    char next = src.charAt(i + 1);
+                    if (next == '$' || next == '{' || (next >= '0' && next <= '9')) {
+                        return -1;
+                    }
                 }
                 if (i > from && !Character.isWhitespace(src.charAt(i - 1))) {
                     return i;
@@ -7311,6 +7315,13 @@ public final class ChatScreen extends FrameLayout {
 
     private static boolean isCurrencyLikeToken(String raw) {
         if (raw == null || raw.isEmpty()) {
+            return true;
+        }
+        // Preserve a partial price range and don't span prose into the next formula.
+        char first = raw.charAt(0);
+        if ((first == '{' || (first >= '0' && first <= '9'))
+                && (raw.endsWith("-") || raw.endsWith("/") || raw.indexOf('，') >= 0
+                || raw.indexOf('。') >= 0 || raw.indexOf('；') >= 0)) {
             return true;
         }
         boolean hasLetterOrSymbol = false;

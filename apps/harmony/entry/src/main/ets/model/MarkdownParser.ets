@@ -809,7 +809,7 @@ export function formatMathExpression(raw: string): string {
                   const numFmt: string = numStr.indexOf(' ') >= 0 || numStr.indexOf('+') >= 0 || numStr.indexOf('-') >= 0
                     ? '(' + numStr + ')'
                     : numStr;
-                  const denFmt: string = denStr.indexOf(' ') >= 0 || denStr.indexOf('+') >= 0 || denStr.indexOf('-') >= 0
+                  const denFmt: string = denStr.indexOf(' ') >= 0 || denStr.indexOf('+') >= 0 || denStr.indexOf('-') >= 0 || denStr.indexOf('/') >= 0
                     ? '(' + denStr + ')'
                     : denStr;
                   out = out + numFmt + '/' + denFmt;
@@ -910,6 +910,13 @@ export function formatMathExpression(raw: string): string {
 function isLikelyInlineMath(inner: string): boolean {
   const trimmed: string = inner.trim();
   if (trimmed.length === 0 || trimmed.length > 160) {
+    return false;
+  }
+  // Preserve a partial price range and don't span prose into the next formula.
+  const first: number = trimmed.charCodeAt(0);
+  if ((first === 123 || (first >= 48 && first <= 57)) &&
+    (trimmed.endsWith('-') || trimmed.endsWith('/') || trimmed.indexOf('，') >= 0 ||
+      trimmed.indexOf('。') >= 0 || trimmed.indexOf('；') >= 0)) {
     return false;
   }
   // Ignore plain currency values like "$100" or "$12.50"
@@ -1050,7 +1057,10 @@ function scanInlineSpans(
       if (
         closeDollar > i + 1 &&
         text.charCodeAt(closeDollar - 1) !== 32 &&
-        (closeDollar + 1 >= len || text.charCodeAt(closeDollar + 1) !== 36)
+        // A new price or template is not a closing delimiter: $10-$20, ${a}/${b}.
+        text.charAt(closeDollar + 1) !== '$' &&
+        text.charAt(closeDollar + 1) !== '{' &&
+        !(text.charCodeAt(closeDollar + 1) >= 48 && text.charCodeAt(closeDollar + 1) <= 57)
       ) {
         const mathRaw: string = text.substring(i + 1, closeDollar);
         if (mathRaw.indexOf('\n') < 0 && isLikelyInlineMath(mathRaw)) {
@@ -1656,6 +1666,17 @@ function flushList(
   block.startNumber = startNumber;
   block.items = items.slice();
   block.itemLevels = levels.slice();
+  if (ordered && levels.indexOf(1) >= 0) {
+    const indexes: number[] = [];
+    let top: number = 0;
+    for (let i: number = 0; i < levels.length; i++) {
+      indexes.push(top);
+      if (levels[i] === 0) {
+        top++;
+      }
+    }
+    block.itemTopIndexes = indexes;
+  }
   block.text = items.join('\n');
   items.length = 0;
   levels.length = 0;
