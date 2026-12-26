@@ -199,12 +199,17 @@ async function studioBrowser(page, j) {
       const length = radio(new RegExp('^' + j.seconds + '\\s*(秒|s|sec|seconds?)$', 'i'))
       const duration = page.locator('flow-duration-slider')
       if (j.model === 'omni-1.2-flash' && await duration.count()) {
-        // Flow encodes 3–15 seconds as indices 0–12. Never treat a matching
-        // index alone as proof of duration or adjust controls during submit.
+        // Attaching the end frame can narrow 0..12 to 0..7 without changing
+        // the selection. Accept that shape only for start/end verification;
+        // never clamp a request, skip the rendered seconds or edit on submit.
         const slider = duration.getByRole('slider', { name: /^(时长|视频时长|Duration|Video duration|Length|Video length)$/i })
         check(Number.isInteger(j.seconds) && j.seconds >= 3 && j.seconds <= 15)
-        check(await slider.evaluate(el => el.type === 'range' && el.min === '0' &&
-          el.max === '12' && el.step === '1', undefined, { timeout: 2000 }))
+        const paired = verify && j.mode === 'i2v' && j.inputs.length === 2 &&
+          j.inputs[0].role === 'initial_frame' && j.inputs[1].role === 'end_frame'
+        check(await slider.evaluate((el, { paired, index }) =>
+          el.type === 'range' && el.min === '0' && el.step === '1' &&
+          (el.max === '12' || (paired && el.max === '7' && index <= 7)),
+        { paired, index: j.seconds - 3 }, { timeout: 2000 }))
         const value = String(j.seconds - 3)
         if (!verify && await slider.inputValue({ timeout: 2000 }) !== value) {
           guard()
@@ -253,12 +258,21 @@ async function studioBrowser(page, j) {
   }
   const sameMode = async () => await page.evaluate(mode =>
     document.documentElement.dataset.studioMode === mode, await direct() ? command : '')
+  const projectTitle = 'flow-agent-centric-nav-rail flow-editable-text.project-title-editable input[type=text]'
   const pinDocument = async () => {
     const mode = await direct() ? command : ''
-    await page.evaluate(({ key, mode }) => {
-      document.documentElement.dataset.studioJob = key
-      document.documentElement.dataset.studioMode = mode
-    }, { key: j.marker, mode })
+    await page.evaluate(({ key, mode, titleSelector }) => {
+      const doc = document.documentElement
+      doc.dataset.studioJob = key
+      doc.dataset.studioMode = mode
+      // The nav rail pre-fills a project name. Pin only the original field
+      // before upload, inside this document; never export its text.
+      if (titleSelector) {
+        const titles = document.querySelectorAll(titleSelector)
+        const el = titles.length === 1 && titles[0]
+        doc.__ocProjectTitle = el && el !== document.activeElement ? { key, el, value: el.value } : null
+      }
+    }, { key: j.marker, mode, titleSelector: pooledFrames && j.step === 'prepare_begin' ? projectTitle : null })
   }
   // One extra check only in the isolated, pre-submit editor. Never replay
   // uploads, dismiss consent, refill a draft or retry a generation click.
@@ -311,7 +325,7 @@ async function studioBrowser(page, j) {
         !['prepare_open_picker', 'prepare_wait_upload', 'prepare_finish'].includes(j.step) ||
         Date.now() >= j.deadline || !await sameMode()) return false
     const home = 'https://flow.google.com/'
-    const left = await page.evaluate(({ key, id, home, media }) => {
+    const left = await page.evaluate(({ key, id, home, media, titleSelector }) => {
       const doc = document.documentElement
       const frames = doc.__ocFrameRefs
       if (location.href !== home + 'project/' + id || doc.dataset.studioJob !== key ||
@@ -320,9 +334,12 @@ async function studioBrowser(page, j) {
             + '[aria-busy=true],[role=progressbar],flow-video-tile,flow-folder-tile,flow-collection-tile,'
             + 'a[href*="/chat/"]:not([href$="/chat/new"])')) return false
       const editors = document.querySelectorAll('[contenteditable=true]')
+      const title = doc.__ocProjectTitle
+      if (title && (title.key !== key || !title.el.isConnected || !title.el.matches(titleSelector) ||
+          title.el === document.activeElement || title.el.value !== title.value)) return false
       if (editors.length !== 1 || !editors[0].closest('flow-prompt-box') ||
           editors[0].textContent.trim() ||
-          [...document.querySelectorAll('textarea,input[type=text]')].some(el => el.value.trim())) return false
+          [...document.querySelectorAll('textarea,input[type=text]')].some(el => el !== title?.el && el.value.trim())) return false
       const attachments = [...document.querySelectorAll('flow-prompt-box ' + media)]
       if (frames.length !== attachments.length ||
           !frames.every(f => f.key === key && attachments.includes(f.el) && f.src && f.src === f.el.src)) return false
@@ -344,7 +361,7 @@ async function studioBrowser(page, j) {
       // accepted. The isolated project itself is retained, never deleted.
       location.assign(home)
       return true
-    }, { key: j.marker, id, home, media: promptMedia })
+    }, { key: j.marker, id, home, media: promptMedia, titleSelector: projectTitle })
     if (!left) return false
     await page.waitForURL(home, { waitUntil: 'domcontentloaded', timeout: 4000 })
     return page.url() === home

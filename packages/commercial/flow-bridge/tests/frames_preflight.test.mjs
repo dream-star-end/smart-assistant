@@ -62,14 +62,14 @@ const html = `<!doctype html><meta charset="utf-8">
   }
 </script>`
 
-async function fixture(t) {
+async function fixture(t, editor = html) {
   const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
   t.after(() => browser.close())
   const page = await browser.newPage()
   await page.route('**/*', route => route.fulfill({
     contentType: 'text/html; charset=utf-8',
     body: route.request().url() === home
-      ? '<button onclick="location.href=\'/project/next_project_1590\'">New project</button>' : html,
+      ? '<button onclick="location.href=\'/project/next_project_1590\'">New project</button>' : editor,
   }))
   await page.goto(url)
   const job = {
@@ -91,6 +91,56 @@ async function fixture(t) {
   assert.equal((await step('prepare_begin')).code, 'PREFLIGHT')
   await upload(0)
   return { page, job, step, upload }
+}
+
+async function narrowedAfterUpload(t, mismatch) {
+  const editor = html.replace('<button role="radio" aria-checked="true">6 seconds</button>', `
+    <flow-duration-slider>Length <span>6 Sec</span>
+      <input type="range" aria-label="Length" min="0" max="12" step="1" value="3">
+    </flow-duration-slider>`)
+  const { page, job, step, upload } = await fixture(t, editor)
+  delete job.inputs[1].sameAsFirst
+  await upload(1)
+  // Attaching the end frame narrows Omni's slider without changing the selected seconds.
+  await page.evaluate(mismatch => {
+    const slider = document.querySelector('input[type=range]')
+    slider.max = mismatch === 'range' ? '6' : '7'
+    if (mismatch === 'value') slider.value = '4'
+    if (mismatch === 'label') document.querySelector('flow-duration-slider span').textContent = '7 Sec'
+    if (mismatch === 'quote') document.querySelector('a').textContent = '21 credits'
+    slider.oninput = () => { sessionStorage.edited = 'yes' }
+  }, mismatch)
+  return { page, job, step }
+}
+
+test('Omni 6s: narrowed range after both uploads needs no edits; submit rejects drift', async t => {
+  const { page, job, step } = await narrowedAfterUpload(t)
+  const ready = await step('prepare_finish')
+  assert.equal(ready.code, 'READY')
+  assert.equal(ready.quote, 18)
+  const slider = page.getByRole('slider')
+  assert.equal(await slider.inputValue(), '3')
+  const submit = { ...job, ...ready, step: 'submit', prompt: 'pull back' }
+  await slider.evaluate(el => { el.value = '4' })
+  const rejected = await run(page, submit)
+  assert.equal(rejected.code, 'SETUP')
+  assert.equal(rejected.stage, 'duration')
+  assert.equal(await slider.inputValue(), '4')
+  assert.equal(await page.evaluate(() => clicks), 0)
+  await slider.evaluate(el => { el.value = '3' })
+  assert.equal((await run(page, submit)).code, 'SENT')
+  assert.equal((await run(page, submit)).code, 'SETUP')
+  assert.deepEqual(await page.evaluate(() => [uploads, clicks, sessionStorage.edited]), [2, 1, undefined])
+})
+
+for (const mismatch of ['label', 'value', 'range', 'quote']) {
+  test('narrowed Omni slider fails closed without edits on invalid ' + mismatch, async t => {
+    const { page, step } = await narrowedAfterUpload(t, mismatch)
+    const rejected = await step('prepare_finish')
+    assert.equal(rejected.code, 'SETUP')
+    assert.equal(rejected.stage, mismatch === 'quote' ? 'credits' : 'duration')
+    assert.equal(await page.evaluate(() => sessionStorage.edited), undefined)
+  })
 }
 
 test('identical frames reuse only this project’s unique first upload and still require a separate end frame', async t => {
@@ -193,4 +243,41 @@ test('changed quote cannot discard a dialog or unknown grid item; submit recheck
   assert.equal(submit.returned, undefined)
   assert.equal(await page.evaluate(() => clicks), 0)
   assert.equal(page.url(), url)
+})
+
+test('an unchanged auto-title is not a draft; focus, edits and unknown fields still prevent handoff', async t => {
+  const editor = html + `
+    <flow-agent-centric-nav-rail>
+      <flow-editable-text class="project-title-editable"><input type="text" id="title"></flow-editable-text>
+    </flow-agent-centric-nav-rail>
+    <script>document.getElementById('title').value = 'Dec 26 - 08:04'</script>`
+  const { page, job, step, upload } = await fixture(t, editor)
+  delete job.inputs[1].sameAsFirst
+  await upload(1)
+  await page.locator('a').evaluate(a => { a.textContent = '21 credits' })
+  const title = page.locator('#title')
+  const original = await title.inputValue()
+  const held = async () => {
+    const result = await step('prepare_finish')
+    assert.equal(result.code, 'SETUP')
+    assert.equal(result.returned, undefined)
+    assert.equal(page.url(), url)
+    assert.deepEqual(await page.evaluate(() => [uploads, clicks]), [2, 0])
+  }
+  await title.fill('manual edit')
+  await title.blur()
+  await held()
+  await title.fill(original)
+  await held()
+  await title.blur()
+  await page.evaluate(() => document.body.insertAdjacentHTML('beforeend', '<input type="text" id="draft" value="keep">'))
+  await held()
+  await page.locator('#draft').evaluate(el => el.remove())
+  const rejected = await step('prepare_finish')
+  assert.equal(rejected.stage, 'credits')
+  assert.equal(rejected.returned, true)
+  assert.equal(page.url(), home)
+  const next = await run(page, { step: 'resume', slot: job.slot, deadline: job.deadline })
+  assert.equal(next.code, 'PROJECT')
+  assert.notEqual(next.project, job.project)
 })
