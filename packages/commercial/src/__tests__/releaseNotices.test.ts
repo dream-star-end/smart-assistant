@@ -116,7 +116,7 @@ test("OCV5-1393: verification never ages into the old writer; failure delivery r
     assert.equal(uid, input.uid);
     probes++;
     return wait;
-  });
+  }, async () => []);
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "runtime_handoff" });
   assert.deepEqual(sent, []);
   // Live incident: 8 callbacks crossed 90 minutes in one batch, while
@@ -146,7 +146,7 @@ test("OCV5-1393: an expiring verification is left for worker fallback, never ACK
       probes++;
       db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z'");
       return false;
-    });
+    }, async () => []);
   assert.equal((await delivery.dispatch(input)).kind, "in_flight");
   assert.equal((await delivery.dispatch(input)).kind, "in_flight");
   assert.equal(probes, 1);
@@ -164,7 +164,7 @@ test("OCV5-1393: verify rechecks the original receipt after an asynchronous gene
     async () => "p", async read => read(db), async () => {
       db.exec("UPDATE outbox SET status='delivered'");
       return false;
-    });
+    }, async () => []);
   assert.equal((await delivery.dispatch(input)).kind, "superseded");
 });
 
@@ -277,4 +277,112 @@ test("unknown CI never defers a replaced, consumed or altered action", async t =
     assert.equal((await delivery.dispatch(input)).kind, "superseded", change);
     db.exec("ROLLBACK");
   }
+});
+
+function verificationWave(db: Sqlite.Database) {
+  const actions = Array.from({ length: 12 }, (_, n) => ({
+    ...input, clientMessageId: "lsc-wave-" + n, sessionId: "wave-" + n,
+  }));
+  for (const a of actions) {
+    const target = "agent:main:webchat:dm:" + a.sessionId;
+    db.prepare("INSERT INTO release_subscription_v1 VALUES(?, '3', ?, 'p', 'verify')").run(a.sessionId, target);
+    db.prepare(`INSERT INTO lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at,want_sha)
+      VALUES (?,'private','3','deploy:selfhost','ride','satisfied','x','x','abcd1234')`).run(a.sessionId);
+    db.prepare(`INSERT INTO outbox(id,transport_id,lease_id,kind,target_kind,target,body,status,created_at,deadline)
+      VALUES(?,?,?,'satisfied','session',?,'verify','pending','x','2099-01-01T00:00:00Z')`)
+      .run("lease:" + a.sessionId + ":satisfied", a.clientMessageId, a.sessionId, target);
+  }
+  return actions;
+}
+
+test("verification backlog: three batches of four cannot start twelve long turns across leader changes", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  const actions = verificationWave(db);
+  const active: typeof actions = [];
+  const calls: string[] = [];
+  let stale = false;
+  const make = () => makeReleaseDelivery(() => true, async action => {
+    calls.push(action.clientMessageId);
+    active.push(actions.find(a => a.clientMessageId === action.clientMessageId)!);
+    return { kind: "injected" };
+  }, async () => "p", async read => read(db), async () => stale, async () => active.slice());
+  const pending = { kind: "in_flight", reason: "verify_capacity" };
+  const first = make();
+  for (const a of actions.slice(0, 4)) {
+    assert.equal((await first.dispatch(a)).kind, "injected");
+    db.prepare("UPDATE outbox SET status='delivered' WHERE transport_id=?").run(a.clientMessageId);
+  }
+  const next = make();
+  for (const a of actions.slice(4)) assert.deepEqual(await next.dispatch(a), pending);
+  assert.equal(calls.length, 4);
+  const fifth = actions[4]!;
+  assert.deepEqual(db.prepare("SELECT status,attempts FROM outbox WHERE transport_id=?").get(fifth.clientMessageId),
+    { status: "pending", attempts: 0 });
+  active.shift();
+  stale = true;
+  assert.deepEqual(await next.dispatch(fifth), { kind: "in_flight", reason: "runtime_handoff" });
+  stale = false;
+  assert.equal((await next.dispatch(fifth)).kind, "injected");
+  assert.equal(calls.length, 5);
+  assert.equal(active.length, 4);
+  assert.deepEqual(await next.dispatch(actions[5]!), pending);
+  db.exec("UPDATE outbox SET kind='failed' WHERE lease_id='r'; UPDATE lease SET status='failed' WHERE id='r'");
+  assert.equal((await next.dispatch(input)).kind, "injected");
+  assert.equal(calls.at(-1), input.clientMessageId);
+});
+
+test("only matching verification receipts count; retries keep durable deduplication and cannot authorize a stale claim", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  const wave = verificationWave(db);
+  const sent: string[] = [];
+  let active = wave.slice(0, 4);
+  let probes = 0;
+  const delivery = makeReleaseDelivery(() => true, async action => {
+    sent.push(action.clientMessageId);
+    return { kind: "injected" };
+  }, async () => "p", async read => read(db), async () => false, async () => {
+    probes++;
+    if (probes === 1) throw new Error("claim snapshot lost");
+    return active;
+  });
+  await assert.rejects(delivery.dispatch(wave[0]!), /claim snapshot lost/);
+  assert.equal((await delivery.dispatch(wave[0]!)).kind, "injected");
+  assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "verify_capacity" });
+  active = [...wave.slice(0, 3), { ...wave[3]!, agentId: "unrelated" }, { ...wave[4]!, sessionId: "other" }];
+  assert.equal((await delivery.dispatch(input)).kind, "injected");
+  active = wave.slice(0, 4);
+  db.exec("UPDATE outbox SET kind='alert' WHERE lease_id='wave-1'");
+  assert.equal((await delivery.dispatch(wave[5]!)).kind, "injected");
+  assert.deepEqual(sent, [wave[0]!.clientMessageId, input.clientMessageId, wave[5]!.clientMessageId]);
+});
+
+test("idle hints cannot race a verify admission; membership and expiry are checked again after PG awaits", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  const wave = verificationWave(db);
+  let resume!: () => void;
+  let started!: () => void;
+  const began = new Promise<void>(resolve => { started = resolve; });
+  const wait = new Promise<void>(resolve => { resume = resolve; });
+  let sends = 0;
+  const delivery = makeReleaseDelivery(() => true, async () => {
+    sends++;
+    started();
+    await wait;
+    return { kind: "injected" };
+  }, async () => "p", async read => read(db), async () => false, async action => {
+    if (action.clientMessageId === input.clientMessageId) {
+      db.exec("UPDATE outbox SET deadline='2000-01-01T00:00:00Z' WHERE lease_id='r'");
+    }
+    return wave.slice(0, 3);
+  });
+  const one = delivery.dispatch(wave[3]!);
+  await began;
+  assert.deepEqual(await delivery.dispatch(wave[4]!), { kind: "in_flight", reason: "verify_capacity" });
+  resume();
+  assert.equal((await one).kind, "injected");
+  assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight" });
+  assert.equal(sends, 1);
 });
