@@ -83,6 +83,7 @@ export interface ProtocolTurnRow {
   dispatchId: string
   sessionId: string
   hasRichUi: boolean
+  hasOpenUi?: boolean
   hasInputPrediction: boolean
   optionsBlockCount: number
   optionsValidCount: number
@@ -282,11 +283,7 @@ export interface ScorecardReport {
   rollbackRecommended: boolean
   sampleGatePassed: boolean
   inconclusiveReasons: string[]
-  thresholds: {
-    minCompletedTurns: number
-    minDistinctSessions: number
-    sessionWeightCap: number
-  }
+  thresholds: { minCompletedTurns: number; minDistinctSessions: number; sessionWeightCap: number }
   before: ArmSummary
   after: ArmSummary
   metrics: {
@@ -297,6 +294,7 @@ export interface ScorecardReport {
     crashedRate: RateComparison
     usageErrorRate: RateComparison
     uiComponentTriggerRate: RateComparison
+    openUiTriggerRate: RateComparison
     inputPredictionTriggerRate: RateComparison
     optionsTriggerRate: RateComparison
     optionsSchemaValidRate: RateComparison
@@ -1248,6 +1246,7 @@ export function evaluateScorecardVerdict(
   const crashedRate = cmpBool(beforeArm.turns, afterArm.turns, isCrashedTurn)
   const usageErrorRate = cmpBool(beforeArm.turns, afterArm.turns, (t) => t.hasUsageError)
   const uiComponentTriggerRate = cmpBool(beforeArm.protocolTurns, afterArm.protocolTurns, (p) => p.hasRichUi)
+  const openUiTriggerRate = cmpBool(beforeArm.protocolTurns, afterArm.protocolTurns, (p) => Boolean(p.hasOpenUi))
   const inputPredictionTriggerRate = cmpBool(beforeArm.protocolTurns, afterArm.protocolTurns, (p) => p.hasInputPrediction)
   const optionsTriggerRate = cmpBool(beforeArm.protocolTurns, afterArm.protocolTurns, (p) => p.optionsBlockCount > 0)
   const optionsSchemaValidRate = compareRateMetric(
@@ -1267,7 +1266,7 @@ export function evaluateScorecardVerdict(
   const guardrails: GuardrailResult[] = [
     evaluateRateDropGuardrail({ id: 'resumed_main_cache_hit_rate', scope: 'global', label: '续轮主缓存命中率 (跌 >8pp)', comp: resumedMainCacheHitRate, minAbsDrop: 0.08 }),
     evaluateCostRiseGuardrail({ id: 'avg_cost_credits_per_turn', scope: 'global', label: '单轮均耗 credits (升 >20%)', comp: avgCostCreditsPerTurn, maxRelRise: 0.2 }),
-    evaluateRateDropGuardrail({ id: 'ui_component_trigger_rate', scope: 'global', label: '富组件 ```ui 触发率 (相对跌 >40% 且绝对 ≥5pp)', comp: uiComponentTriggerRate, minRelDrop: 0.4, minAbsDrop: 0.05 }),
+    evaluateRateDropGuardrail({ id: 'ui_component_trigger_rate', scope: 'global', label: '富组件 ```ui/```openui 触发率 (相对跌 >40% 且绝对 ≥5pp)', comp: uiComponentTriggerRate, minRelDrop: 0.4, minAbsDrop: 0.05 }),
     evaluateRateDropGuardrail({ id: 'input_prediction_trigger_rate', scope: 'global', label: '输入预测 {"type":"next"} 触发率 (相对跌 >40% 且绝对 ≥5pp)', comp: inputPredictionTriggerRate, minRelDrop: 0.4, minAbsDrop: 0.05 }),
     evaluateRateDropGuardrail({ id: 'options_schema_valid_rate', scope: 'global', label: '```options JSON Schema 合规率 (相对跌 >40% 且绝对 ≥5pp)', comp: optionsSchemaValidRate, minRelDrop: 0.4, minAbsDrop: 0.05, minSamplesPerArm: 5 }),
     evaluateRateRiseGuardrail({ id: 'rewrite_resend_rate', scope: 'global', label: '改写重发率 (升 >5pp 且 ≥1.5x)', comp: rewriteResendRate, minAbsRise: 0.05, minMultiple: 1.5 }),
@@ -1338,16 +1337,9 @@ export function evaluateScorecardVerdict(
     before: beforeSummary,
     after: afterSummary,
     metrics: {
-      resumedMainCacheHitRate,
-      avgCostCreditsPerTurn,
-      rewriteResendRate,
-      errorRate,
-      crashedRate,
-      usageErrorRate,
-      uiComponentTriggerRate,
-      inputPredictionTriggerRate,
-      optionsTriggerRate,
-      optionsSchemaValidRate,
+      resumedMainCacheHitRate, avgCostCreditsPerTurn, rewriteResendRate,
+      errorRate, crashedRate, usageErrorRate, uiComponentTriggerRate,
+      openUiTriggerRate, inputPredictionTriggerRate, optionsTriggerRate, optionsSchemaValidRate,
     },
     guardrails,
     breaches: sampleGatePassed ? allBreaches : [],

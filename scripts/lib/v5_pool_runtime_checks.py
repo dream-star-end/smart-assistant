@@ -272,6 +272,7 @@ class PermitDaemonTests(unittest.TestCase):
                 return json.loads(s.makefile('rb').readline(4096).decode('ascii'))
 
         st = ctl({'op': 'status'})
+        self.assertEqual(st['host_mode'], cfg.host_mode)
         self.assertTrue(st['ok'] and st['admissible'] and not st['busy'])
 
         # Acquire job A; second job B rejected while busy
@@ -397,6 +398,114 @@ class PermitDaemonTests(unittest.TestCase):
         with patch.dict(os.environ, {'OC_POOL_MEM_ADMIT_GIB': '2', 'OC_POOL_MEM_RUN_GIB': '4'}, clear=True), \
                 self.assertRaises(ValueError):
             permit_mod.config_from_env()
+
+
+class PgProbeTests(unittest.TestCase):
+    def test_real_pipe_reconnects_each_tick_and_never_replays(self):
+        cfg = permit_mod.PermitConfig(host_mode='site_db_shared', site_db_pg_max_ms=1500)
+        self.assertIsNone(cfg.site_db_pg_probe)
+        cfg.site_db_pg_probe = probe = permit_mod.LocalPgProbe()
+        self.addCleanup(probe.close)
+        popen = subprocess.Popen
+        program = """import sys
+for expected in [b'SELECT 1;', b'\\\\connect', b'SELECT 1;', b'\\\\connect', b'SELECT 1;']:
+    assert sys.stdin.buffer.readline().rstrip() == expected
+    if expected.startswith(b'SELECT'):
+        print(1, flush=True)
+assert sys.stdin.buffer.readline() == b'\\\\connect\\n'
+print('bad', flush=True)
+"""
+
+        def spawn(cmd, **kwargs):
+            self.assertIn('ON_ERROR_STOP=1', cmd)
+            self.assertEqual(kwargs.pop('user'), 42)
+            self.assertEqual(kwargs.pop('group'), 42)
+            self.assertEqual(kwargs.pop('extra_groups'), [])
+            return popen([sys.executable, '-I', '-c', program], **kwargs)
+
+        with patch.object(os, 'geteuid', return_value=0), \
+                patch.object(permit_mod.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=42, pw_gid=42)), \
+                patch.object(subprocess, 'Popen', side_effect=spawn) as launcher:
+            for _ in range(3):
+                self.assertEqual(permit_mod.probe_site_db_pg(cfg), (True, True, 'ok'))
+            self.assertFalse(permit_mod.probe_site_db_pg(cfg)[0])
+            self.assertIsNone(probe.client)
+            self.assertEqual(launcher.call_count, 1)
+            with patch.object(permit_mod.select, 'select', return_value=([], [], [])):
+                self.assertEqual(permit_mod.probe_site_db_pg(cfg), (False, False, 'site_db pg slow'))
+            self.assertIsNone(probe.client)
+            self.assertEqual(launcher.call_count, 2)
+            cfg.host_mode = 'commercial'
+            self.assertFalse(permit_mod.probe_site_db_pg(cfg)[0])
+            self.assertEqual(launcher.call_count, 2)
+
+
+class WarmStartTests(unittest.TestCase):
+    def test_shared_only_and_wait_never_issues_lease(self):
+        ok = dict(ok=True, busy=False, admissible=True, host_mode='site_db_shared')
+        cfg = ingress_mod.IngressConfig()
+        self.assertFalse(cfg.prewarm)
+        with patch.object(ingress_mod, 'permit_ctl_call') as probe, \
+                patch.object(Path, 'read_text', return_value='some avg10=0.52 avg60=0.01\n'), \
+                patch.object(time, 'sleep') as sleep:
+            probe.side_effect = [dict(ok, admissible=False, reasons=['psi io >= 3.0']), ok]
+            ingress_mod._ready_for_read(cfg, time.monotonic() + 5)
+            sleep.assert_called_once_with(1)
+            for args in probe.call_args_list:
+                self.assertEqual(args.args, (cfg, {'op': 'status'}))
+            probe.side_effect = None
+            for bad in (dict(busy=True), dict(host_mode='commercial'), dict(ok=False),
+                        dict(admissible=False, reasons=['psi io >= 3.0', 'site_db pg timeout']),
+                        dict(admissible=False, reasons=['kill-switch present'])):
+                probe.return_value = {**ok, **bad}
+                with self.assertRaises((PermissionError, RuntimeError)):
+                    ingress_mod._ready_for_read(cfg, time.monotonic() + 5)
+            with self.assertRaises(TimeoutError):
+                ingress_mod._ready_for_read(cfg, time.monotonic() - 1)
+
+    def test_cold_io_paced_cached_io_skipped_and_images_bounded(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cfg = ingress_mod.IngressConfig(pool_root=root, prewarm=True)
+            (root / 'images').mkdir()
+            for name in ('images/guest-vmlinuz', 'images/guest-initrd.img',
+                         'images/guest-rootfs.sqfs', 'deps', 'job'):
+                (root / name).write_bytes(b'abc')
+                (root / name).chmod(0o444)
+            real_stat = os.fstat
+
+            def trusted_fixture(fd):
+                st = real_stat(fd)
+                return SimpleNamespace(st_size=st.st_size, st_mode=st.st_mode, st_uid=0)
+
+            with patch.object(os, 'fstat', side_effect=trusted_fixture), \
+                    patch.object(ingress_mod, '_ready_for_read') as ready, \
+                    patch.object(ingress_mod, '_cached', side_effect=[False, True, True, True, False]), \
+                    patch.object(time, 'sleep') as sleep, patch.object(os, 'posix_fadvise') as advise:
+                ingress_mod.prewarm_images(cfg, root / 'deps', root / 'job')
+                self.assertEqual(advise.call_count, 2)
+                self.assertEqual([args.args[0] for args in sleep.call_args_list], [1/12, 1/12, 2.1])
+                self.assertGreaterEqual(ready.call_count, 2)
+                (root / 'images/guest-vmlinuz').unlink()
+                (root / 'images/guest-vmlinuz').symlink_to(root / 'job')
+                with self.assertRaises(OSError):
+                    ingress_mod.prewarm_images(cfg, root / 'deps', root / 'job')
+                (root / 'images/guest-vmlinuz').unlink()
+                with (root / 'images/guest-vmlinuz').open('wb') as f:
+                    f.truncate(769 * 1024 ** 2)
+                with self.assertRaises(ValueError):
+                    ingress_mod.prewarm_images(cfg, root / 'deps', root / 'job')
+
+    def test_new_profiles_are_fixed_and_consistent(self):
+        peer = _load('v5_pool_peer', 'v5_pool_peer.py')
+        self.assertEqual(set(peer.PROFILES), ingress_mod.PROFILES)
+        self.assertEqual(set(peer.PROFILES), broker_mod.PROFILES)
+        for profile in ('client-core', 'channels'):
+            self.assertEqual(peer.PROFILES[profile], ['npm', 'run', 'test:' + profile])
+            req = dict(v=1, nonce='f' * 32, profile=profile, snapshot={})
+            self.assertEqual(peer.parse((json.dumps(req) + '\n').encode()), req)
+            with self.assertRaises(ValueError):
+                peer.parse((json.dumps(dict(req, profile=profile + ' --help')) + '\n').encode())
 
 
 class VmLauncherTests(unittest.TestCase):

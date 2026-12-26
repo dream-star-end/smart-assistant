@@ -1,0 +1,21 @@
+[Unit]
+Description=Inspect personal build-pool dispatch results and queue private edge alerts
+ConditionPathExists=/opt/openclaude/openclaude-v5-selfhost-live/scripts/lib/v5_pool_health.py
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /opt/openclaude/openclaude-v5-selfhost-live/scripts/lib/v5_pool_health.py --notify
+StateDirectory=oc-v5-pool-health
+StateDirectoryMode=0700
+UMask=0077
+TimeoutStartSec=35
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/openclaude-v5-selfhost-watch
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=96M
+Nice=10
+IOWeight=10

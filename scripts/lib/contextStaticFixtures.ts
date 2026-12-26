@@ -28,20 +28,13 @@ export const DEFAULT_BASELINE_REL_PATH = '.github/context-eval-baseline.json'
 export const DEFAULT_BASELINE_PATH = join(REPO_ROOT, DEFAULT_BASELINE_REL_PATH)
 
 export const FIXTURE_NAMES = [
-  'webchat_first_turn',
-  'webchat_resumed_turn',
-  'wechat_turn',
-  'research_turn',
-  'project_memory_full',
+  'webchat_first_turn', 'webchat_resumed_turn', 'wechat_turn', 'research_turn', 'project_memory_full',
 ] as const
 
 export type FixtureName = (typeof FIXTURE_NAMES)[number]
 
 export const RESIDENT_CONTRACTS = [
-  'iui_trigger_catalog',
-  'input_prediction_inline',
-  'options_block_schema',
-  'generated_dir_delivery',
+  'iui_trigger_catalog', 'input_prediction_inline', 'options_block_schema', 'generated_dir_delivery',
 ] as const
 
 export type ResidentContractId = (typeof RESIDENT_CONTRACTS)[number]
@@ -497,16 +490,8 @@ export async function buildSyntheticFixtures(): Promise<Record<FixtureName, Meas
     ].join('\n'),
     projectMdSha256: sha256('project-md-eval-v1'),
     skills: [
-      {
-        name: 'context-eval-playbook',
-        description: 'Run four-tier context evaluation gates and inspect byte ledgers.',
-        skillMdSha256: sha256('context-eval-playbook-v1'),
-      },
-      {
-        name: 'prefix-cache-audit',
-        description: 'Audit static-first prompt prefix stability and prompt freeze reuse.',
-        skillMdSha256: sha256('prefix-cache-audit-v1'),
-      },
+      { name: 'context-eval-playbook', description: 'Run four-tier context evaluation gates and inspect byte ledgers.', skillMdSha256: sha256('context-eval-playbook-v1') },
+      { name: 'prefix-cache-audit', description: 'Audit static-first prompt prefix stability and prompt freeze reuse.', skillMdSha256: sha256('prefix-cache-audit-v1') },
     ],
     skillManifestSha256: sha256('project-skills-v1'),
     officialMemory: [],
@@ -912,26 +897,38 @@ export function evaluateResidentContracts(
     })
   }
 
-  // ① Webchat IUI: inline trigger catalog + ```ui JSON rule
+  // ① Webchat IUI: inline three-tier trigger catalog (ui + openui + skill_view/oc-system pointers)
   const webFirst = measured.webchat_first_turn
   const iuiText = webFirst.iuiSlotContent ?? webFirst.content
-  const hasIuiCatalog =
-    /\btable\b/.test(iuiText) &&
-    /\bchart\b/.test(iuiText) &&
-    /\bstats\b/.test(iuiText) &&
-    /\bcompare\b/.test(iuiText) &&
-    /\bcards\b/.test(iuiText)
-  const hasUiFenceAndJson = iuiText.includes('```ui') && /\{\s*"type"\s*:/.test(iuiText)
+  const hasUiCatalog = ['table', 'chart', 'stats', 'compare', 'tabs', 'runbook', 'citations'].every((t) =>
+    new RegExp(`\\b${t}\\b`).test(iuiText),
+  )
+  const hasOpenUiCatalog =
+    iuiText.includes('`openui`') &&
+    iuiText.includes('root = Col([...])') &&
+    /\$x\s*=/.test(iuiText) &&
+    ['Experiment', 'Diagram', 'Slider', 'Scene3D', 'Science'].every((t) => new RegExp(`\\b${t}\\b`).test(iuiText))
+  const hasIuiPointers =
+    iuiText.includes('skill_view("intelligent-ui")') &&
+    iuiText.includes('skill_view("openui")') &&
+    /oc-system\s+skill\s+ui\b/.test(iuiText) &&
+    /oc-system\s+skill\s+openui\b/.test(iuiText)
+  const noIuiOverSuppression =
+    !iuiText.includes('普通文字优先') &&
+    !iuiText.includes('技术问答、审批、只读分享不用') &&
+    !iuiText.includes('仅 Web 聊天明确启用 openui 时')
+  const iuiOk = hasUiCatalog && hasOpenUiCatalog && hasIuiPointers && noIuiOverSuppression
   evaluateOne({
     contract: 'iui_trigger_catalog',
     fixture: 'webchat_first_turn',
     promptSha: webFirst.contentSha256,
-    ok: hasIuiCatalog && hasUiFenceAndJson,
-    degradedToBarePointer: !(hasIuiCatalog && hasUiFenceAndJson) && /oc-system\s+skill\s+ui\b/.test(iuiText),
-    detail:
-      hasIuiCatalog && hasUiFenceAndJson
-        ? 'Inline IUI component trigger catalog (table/chart/stats/compare/cards) and ```ui JSON rule present'
-        : `Missing inline IUI trigger catalog (${String(hasIuiCatalog)}) or \`\`\`ui JSON rule (${String(hasUiFenceAndJson)})`,
+    ok: iuiOk,
+    degradedToBarePointer:
+      !iuiOk &&
+      (/oc-system\s+skill\s+(?:ui|openui)\b/.test(iuiText) || /skill_view\("(?:intelligent-ui|openui)"\)/.test(iuiText)),
+    detail: iuiOk
+      ? 'Inline three-tier IUI catalog (ui + openui primitives + skill_view/oc-system pointers, no over-suppression) present'
+      : `Missing IUI contract parts (ui=${String(hasUiCatalog)}, openui=${String(hasOpenUiCatalog)}, pointers=${String(hasIuiPointers)}, noSuppress=${String(noIuiOverSuppression)})`,
   })
 
   // ② InputPrediction: inline ```ui {"type":"next" contract

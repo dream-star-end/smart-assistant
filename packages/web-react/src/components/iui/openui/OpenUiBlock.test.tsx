@@ -130,3 +130,63 @@ it("does not lose the committed prefix while strings, brackets and expressions a
   }
   expect(localProgram(prefix + tail, false, library.components).kind).toBe("ready");
 });
+
+it("renders interactive frames when $state precedes root and statements span multiple lines", () => {
+  const source = [
+    "// 参数先行 + 跨行 Experiment/Diagram + 行尾分号与 URL",
+    "$a = 0;",
+    "root = Col([",
+    "  layout,",
+    "  ref",
+    "]);",
+    "layout = Experiment(",
+    "  [",
+    '    Slider($a, "偏转角", 0, 180, 90),',
+    '    Metric("水平值", @Round(80 * @CosDeg($a), 1), "米")',
+    "  ],",
+    "  [",
+    "    Diagram(",
+    '      "角度示意",',
+    "      [",
+    '        ["dot", 70 + 80 * @CosDeg($a), 100 - 80 * @SinDeg($a), 4]',
+    "      ]",
+    "    )",
+    "  ]",
+    ");",
+    'ref = Text("文档：https://example.com/openui//spec"); // 行尾注释',
+  ].join("\n");
+  render(<OpenUiBlock code={source} />);
+  const slider = screen.getByRole("slider", { name: "偏转角" });
+  expect(screen.getByText("80米")).toBeVisible();
+  expect(screen.getByText("文档：https://example.com/openui//spec")).toBeVisible();
+  fireEvent.change(slider, { target: { value: "90" } });
+  expect(screen.getByText("0米")).toBeVisible();
+});
+
+it("supports glued openui fences and the openui-lang alias in Markdown", async () => {
+  const glued = '结论如下。```openui-lang\n$n = 3\nroot = Col([Slider($n,"件数",1,9),Metric("合计",$n * 10,"元")])```补充说明';
+  render(<Markdown>{glued}</Markdown>);
+  const slider = await screen.findByRole("slider", { name: "件数" });
+  expect(screen.getByText("30元")).toBeVisible();
+  expect(screen.getByText("结论如下。")).toBeVisible();
+  expect(screen.getByText("补充说明")).toBeVisible();
+  fireEvent.change(slider, { target: { value: "5" } });
+  expect(screen.getByText("50元")).toBeVisible();
+
+  expect(uiFencesToMarkdown(glued)).not.toContain("$n");
+  expect(uiFencesToMarkdown(glued)).toContain("结论如下。");
+});
+
+it("offers a default-collapsed raw source toggle when an openui block terminally fails", () => {
+  const broken = 'root = Col([HtmlView("blocked")])';
+  const { container } = render(<OpenUiBlock code={broken} />);
+  expect(screen.getByText(/交互视图暂不可用/)).toBeVisible();
+  const toggle = screen.getByRole("button", { name: "查看原始代码" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(container.querySelector("pre")).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getByRole("button", { name: "收起原始代码" })).toHaveAttribute("aria-expanded", "true");
+  expect(container.querySelector("pre")).toHaveTextContent(broken);
+  fireEvent.click(screen.getByRole("button", { name: "收起原始代码" }));
+  expect(container.querySelector("pre")).toBeNull();
+});

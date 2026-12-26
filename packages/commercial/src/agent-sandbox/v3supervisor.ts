@@ -204,7 +204,7 @@ export const V3_CCB_BASELINE_SKILL_NAMES = [
   "testing", "skill-authoring", "app-connectors",
   "connector-authoring", "manage-taskboard", "ssh",
   "ths", "blog-writer", "site-publishing", "site-design-craft", "scientific-deep-audit",
-  "platform-guide",
+  "platform-guide", "intelligent-ui", "openui",
 ] as const;
 
 const HOST_SYNC_FS: SyncHostFsPort = {

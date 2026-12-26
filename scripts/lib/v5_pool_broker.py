@@ -4,14 +4,16 @@
 Runs as root on the personal host and listens on /run/oc-v5-pool/guest.sock (0600).
 Receives 1-line JSON job requests from scripts/v5-build-pool.py --relay, locates
 matching git base/tree objects locally, verifies package-lock.json sha256, builds
-and syncs deps-<lock>.sqfs on demand to the commercial restricted ingress over a
+and syncs deps-<lock>.sqfs on demand to the selected restricted ingress over a
 dedicated forced-command SSH key, streams a minimal git packfile to RUN, verifies
 the returned JSON nonce/snapshot/rc strictly, and returns UNAVAILABLE\n on any
 refusal, preemption, timeout, or error to trigger seamless local fallback.
 """
-from dataclasses import dataclass
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, replace
 import fcntl
 import hashlib
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -28,7 +30,8 @@ import tempfile
 import threading
 import time
 
-PROFILES = frozenset({'root-ts', 'web-ts', 'web-build', 'gateway', 'protocol', 'kernel'})
+PROFILES = frozenset({'root-ts', 'web-ts', 'web-build', 'gateway', 'protocol', 'kernel',
+                      'client-core', 'channels'})
 HEX32_RE = re.compile(r'^[a-f0-9]{32}$')
 HEX40_RE = re.compile(r'^[a-f0-9]{40}$')
 HEX64_RE = re.compile(r'^[a-f0-9]{64}$')
@@ -68,6 +71,7 @@ class BrokerConfig:
     skip_commercial_queue_check: bool = False
     transport: object = None
     deps_builder: object = None
+    extra_remotes: tuple = ()
 
 
 def unique_keys(pairs):
@@ -370,6 +374,7 @@ class SshIngressTransport:
             '-o', 'BatchMode=yes',
             '-o', 'IdentitiesOnly=yes',
             '-o', 'StrictHostKeyChecking=yes',
+            '-o', 'GlobalKnownHostsFile=/dev/null',
             '-o', f'UserKnownHostsFile={self.cfg.known_hosts}',
             '-o', 'ConnectTimeout=5',
             '-o', 'ServerAliveInterval=15',
@@ -425,6 +430,8 @@ class SshIngressTransport:
             except Exception:
                 pass
             raise
+        finally:
+            proc.stdout.close()
 
 
 class _DispatchLog:
@@ -450,10 +457,46 @@ class _DispatchLog:
             pass  # A closed journal must not change dispatch or fallback.
 
 
+@dataclass
+class _Node:
+    index: int
+    transport: object
+    failures: int = 0
+    retry_after: float = 0
+    last_used: float = 0
+
+    def backoff(self):
+        self.failures = min(4, self.failures + 1)
+        self.retry_after = time.monotonic() + 15 * 2 ** (self.failures - 1)
+
+
+def _extra_nodes(cfg):
+    # Only administrator-configured, pinned, non-commercial pool endpoints.
+    # Never trust a checkout, request, discovery service or SSH config for them.
+    if not cfg.extra_remotes:
+        return []
+    if not cfg.skip_commercial_queue_check or len(cfg.extra_remotes) > 3:
+        raise ValueError('invalid pool topology')
+    seen = set()
+    for host in (cfg.remote_host, *cfg.extra_remotes):
+        ip = ipaddress.ip_address(host)
+        if (str(ip) != host or ip in seen or ip.is_unspecified or ip.is_multicast
+                or ip.is_loopback or ip.is_link_local or '%' in host
+                or getattr(ip, 'ipv4_mapped', None) is not None):
+            raise ValueError('invalid pool endpoint')
+        seen.add(ip)
+    return [_Node(i, SshIngressTransport(replace(cfg, remote_host=host)))
+            for i, host in enumerate(cfg.extra_remotes, 1)]
+
+
 class BrokerServer:
     def __init__(self, cfg):
         self.cfg = cfg
         self.transport = cfg.transport or SshIngressTransport(cfg)
+        try:
+            self.nodes = [_Node(0, self.transport), *_extra_nodes(cfg)]
+        except ValueError:
+            self.nodes = []  # Fail closed without crashing the socket service.
         self._stop = False
 
     def _ensure_local_deps_image(self, lock_sha):
@@ -517,8 +560,8 @@ class BrokerServer:
                     pass
             os.close(fd)
 
-    def _remote_status(self):
-        raw = self.transport.call(
+    def _remote_status(self, transport):
+        raw = transport.call(
             (encode({'cmd': 'STATUS'}) + '\n').encode('ascii'),
             timeout=self.cfg.status_timeout_sec,
             max_reply=STATUS_LINE_LIMIT,
@@ -526,16 +569,70 @@ class BrokerServer:
         if not raw or len(raw) > STATUS_LINE_LIMIT or not raw.endswith(b'\n'):
             return None
         doc = json.loads(raw.decode('ascii'), object_pairs_hook=unique_keys)
-        if not isinstance(doc, dict) or doc.get('ok') is not True:
+        if (not isinstance(doc, dict) or doc.get('ok') is not True
+                or type(doc.get('busy')) is not bool or type(doc.get('admissible')) is not bool):
             return None
         return doc
 
-    def _remote_sync_deps(self, lock_sha, event):
+    def _probe(self, node, lock_sha):
+        started = time.monotonic()
+        if len(self.nodes) > 1 and node.retry_after > started:
+            return 'backoff', 0
+        try:
+            status = self._remote_status(node.transport)
+        except Exception:
+            status = None
+        if not status:
+            node.backoff()
+            return 'transport', 0
+        # Only a legacy single-node installation may lack host_mode. Never
+        # send deps/source to an unclassified endpoint in a multi-node pool.
+        if len(self.nodes) > 1 or 'host_mode' in status:
+            modes = ('standalone', 'site_db_shared') if self.cfg.skip_commercial_queue_check else ('commercial',)
+            if status.get('host_mode') not in modes:
+                return 'scope', 0
+        if status.get('busy') is True:
+            return 'busy', 0
+        if status.get('admissible') is not True:
+            return 'permit', 0
+        deps = status.get('deps')
+        if not isinstance(deps, list) or not all(type(v) is str and HEX64_RE.fullmatch(v) for v in deps):
+            return 'deps', 0
+        return ('warm' if lock_sha in deps else 'cold'), int((time.monotonic() - started) * 1000)
+
+    def _select(self, lock_sha, event):
+        # STATUS only. Keep one bounded timeout window and the original global
+        # dispatch lock; no competing uploads, guest races or speculative RUN.
+        if len(self.nodes) == 1:
+            probes = [self._probe(self.nodes[0], lock_sha)]
+        else:
+            with ThreadPoolExecutor(max_workers=len(self.nodes)) as pool:
+                probes = list(pool.map(lambda node: self._probe(node, lock_sha), self.nodes))
+        ranked = [(state != 'warm', ms // 100, node.last_used, node.index)
+                  for node, (state, ms) in zip(self.nodes, probes) if state in ('warm', 'cold')]
+        selected = min(ranked)[-1] if ranked else None
+        if len(self.nodes) > 1:
+            try:
+                summary = ','.join(f'{state}:{ms}' for state, ms in probes)
+                print(f'pool_route_v1 selected={selected if ranked else "-"} probes={summary}',
+                      file=sys.stderr, flush=True)
+            except Exception:
+                pass
+        if selected is None:
+            event.code = 'status.' + probes[0][0]
+            return None, False
+        node = self.nodes[selected]
+        node.last_used = time.monotonic()
+        return node, probes[selected][0] == 'warm'
+
+    def _remote_sync_deps(self, lock_sha, event, transport):
         event.code = 'deps.build'
         path, sha, size = self._ensure_local_deps_image(lock_sha)
+        if not self._admit(event):
+            raise RuntimeError('admission revoked')
         event.code = 'deps.sync'
         header = (encode({'cmd': 'SYNC_DEPS', 'lock': lock_sha, 'sha256': sha, 'size': size}) + '\n').encode('ascii')
-        raw = self.transport.call(header, body_path=path, timeout=self.cfg.sync_timeout_sec, max_reply=LINE_LIMIT)
+        raw = transport.call(header, body_path=path, timeout=self.cfg.sync_timeout_sec, max_reply=LINE_LIMIT)
         if not raw or not raw.endswith(b'\n'):
             raise RuntimeError('incomplete SYNC_DEPS reply')
         doc = json.loads(raw.decode('ascii'), object_pairs_hook=unique_keys)
@@ -552,17 +649,26 @@ class BrokerServer:
         finally:
             event.emit(result)  # after releasing the dispatch lock
 
+    def _admit(self, event):
+        if not self.nodes:
+            event.code = 'admission.route_config'
+            return False
+        if os.path.lexists(self.cfg.disabled_flag):
+            event.code = 'admission.disabled'
+            return False
+        if not self.cfg.skip_commercial_queue_check and not release_queue_idle(self.cfg.release_queue_db):
+            event.code = 'admission.release_queue'
+            return False
+        return True
+
     def _dispatch(self, req, event):
         validate_request(req)
         event.profile = req['profile']
-        if os.path.lexists(self.cfg.disabled_flag):
-            event.code = 'admission.disabled'
-            return None
-        if not self.cfg.skip_commercial_queue_check and not release_queue_idle(self.cfg.release_queue_db):
-            event.code = 'admission.release_queue'
+        if not self._admit(event):
             return None
 
         event.code = 'admission.lock'
+        node = None
         self.cfg.dispatch_lock_path.parent.mkdir(parents=True, exist_ok=True)
         lock_fd = os.open(self.cfg.dispatch_lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
@@ -579,22 +685,11 @@ class BrokerServer:
                 return None
 
             event.code = 'status.transport'
-            status = self._remote_status()
-            if not status:
+            node, warm = self._select(pin['lock'], event)
+            if node is None or not self._admit(event):
                 return None
-            if status.get('busy') is True:
-                event.code = 'status.busy'
-                return None
-            if status.get('admissible') is not True:
-                event.code = 'status.permit'
-                return None
-
-            event.code = 'status.deps'
-            remote_deps = status.get('deps')
-            if not isinstance(remote_deps, list):
-                return None
-            if pin['lock'] not in remote_deps:
-                self._remote_sync_deps(pin['lock'], event)
+            if not warm:
+                self._remote_sync_deps(pin['lock'], event, node.transport)
 
             event.code = 'snapshot.pack'
             with tempfile.TemporaryDirectory(prefix='oc-pool-pack-') as tmpdir:
@@ -608,8 +703,10 @@ class BrokerServer:
                     'pack_size': pack_size,
                     'pack_sha256': pack_sha,
                 }) + '\n').encode('ascii')
+                if not self._admit(event):
+                    return None
                 event.code = 'run.transport'
-                raw = self.transport.call(
+                raw = node.transport.call(
                     header,
                     body_path=pack_path,
                     timeout=self.cfg.run_timeout_sec,
@@ -617,8 +714,18 @@ class BrokerServer:
                 )
                 if raw:
                     event.code = 'run.unavailable' if raw == UNAVAILABLE else 'run.invalid_reply'
-                return validate_response(raw, req)
+                # No replay on any other remote, even on ambiguous transport
+                # failure. A validated non-zero (including 75) is terminal.
+                result = validate_response(raw, req)
+                if result is None:
+                    node.backoff()
+                else:
+                    node.failures = 0
+                    node.retry_after = 0
+                return result
         except Exception:
+            if node is not None and (event.code.startswith('run.') or event.code == 'deps.sync'):
+                node.backoff()
             return None
         finally:
             os.close(lock_fd)
@@ -744,6 +851,8 @@ def config_from_env():
         cfg.image_builder = Path(merged['OC_POOL_IMAGE_BUILDER'])
     if merged.get('OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK') == '1':
         cfg.skip_commercial_queue_check = True
+    if merged.get('OC_POOL_EXTRA_REMOTES'):
+        cfg.extra_remotes = tuple(host.strip() for host in merged['OC_POOL_EXTRA_REMOTES'].split(','))
     return cfg
 
 

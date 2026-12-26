@@ -41,7 +41,10 @@ description: 个人版与商业版系统操作、风险分层代办、平台功�
   - `collaboration-media`：媒体工坊（左侧「更多工具 → 媒体工坊」/`oc-studio`）、图像生成/圈选编辑与视频生成
 - **原生界面协议**：
   - `ui-system-actions`：`system_action` 回执卡与确认卡协议（风险分级与核对结果）
-  - `ui`：通用原生交互组件（Intelligent UI）完整字段与示例
+  - `ui`：高频 `ui` 交互组件与 `openui` 入门快参（支持 `oc-system skill ui openui|openui-visual|openui-science`）
+  - `openui`：OpenUI Lang 1.0 自主设计准则与多视图探索原语
+  - `openui-visual`：OpenUI 矢量图解、拖动、3D、连续动画、影院与隔离脚本实验
+  - `openui-science`：OpenUI 科研绘图（`Science`/`ScienceBoard`）与签名数据直连
   - `ui-preview`：内联 `htmlpreview` 与容器网站原生预览协议
   - `input-prediction`：输入框灰色预测（`next` 块）规范
 

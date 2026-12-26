@@ -1,0 +1,204 @@
+"""OCV5-1625. Multi-node broker checks: no real hosts, credentials, or VM."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+
+spec = importlib.util.spec_from_file_location('broker', Path(__file__).with_name('v5_pool_broker.py'))
+broker = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = broker
+spec.loader.exec_module(broker)
+LOCK = 'a' * 64
+REQ = dict(v=1, profile='client-core', nonce='b' * 32, snapshot=dict(
+    tree='c' * 40, base='d' * 40, lock=LOCK, node='v22.0.0', npm='11.0.0', ts='5.9.3'))
+PRIMARY, ALT = '192.0.2.1', '192.0.2.2'
+
+
+class FakeIngress:
+    def __init__(self):
+        self.status = dict(ok=True, admissible=True, busy=False, deps=[LOCK], host_mode='site_db_shared')
+        self.answer = 0
+        self.commands = []
+        self.barrier = None
+
+    def call(self, header_line, body_path=None, timeout=0, max_reply=0):
+        header = json.loads(header_line)
+        cmd = header['cmd']
+        self.commands.append(cmd)
+        if cmd == 'STATUS':
+            if self.barrier:
+                self.barrier.wait(timeout=2)
+            if not (0 < timeout <= 10) or body_path is not None:
+                raise AssertionError('unbounded or non-empty STATUS')
+            result = self.status
+        elif cmd == 'SYNC_DEPS':
+            result = dict(ok=True, lock=header['lock'], sha256=header['sha256'])
+        else:
+            result = self.answer
+            if type(result) is int:
+                result = dict(header['req'], rc=result)
+        if isinstance(result, Exception):
+            raise result
+        if isinstance(result, bytes):
+            return result
+        return (broker.encode(result) + '\n').encode('ascii')
+
+
+class RouterChecks(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        root = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+        self.journal = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+        self.a, self.b = FakeIngress(), FakeIngress()
+        self.cfg = broker.BrokerConfig(
+            remote_host=PRIMARY, extra_remotes=(ALT,), skip_commercial_queue_check=True,
+            dispatch_lock_path=root / 'lock', disabled_flag=root / 'off',
+            release_queue_db=root / 'queue')
+        hosts = {PRIMARY: self.a, ALT: self.b}
+        stack.enter_context(patch.object(broker, 'SshIngressTransport',
+                                         side_effect=lambda cfg: hosts[cfg.remote_host]))
+        stack.enter_context(patch.object(broker, 'locate_repo_for_snapshot', return_value=root))
+        self.pack = stack.enter_context(patch.object(broker, 'build_minimal_packfile',
+                                                      return_value=(100, 'e'*64)))
+        self.server = broker.BrokerServer(self.cfg)
+
+    def test_bounded_parallel_status_warm_preferred_and_redacted(self):
+        self.a.barrier = self.b.barrier = threading.Barrier(2)
+        self.a.status['deps'] = []
+        self.assertEqual(self.server.dispatch_request(REQ), dict(REQ, rc=0))
+        self.assertEqual(self.a.commands, ['STATUS'])
+        self.assertEqual(self.b.commands, ['STATUS', 'RUN'])
+        lines = self.journal.getvalue()
+        self.assertIn('pool_route_v1 selected=1', lines)
+        self.assertEqual(lines.count('pool_dispatch_v1 '), 1)
+        for value in (PRIMARY, ALT, LOCK, REQ['nonce']):
+            self.assertNotIn(value, lines)
+
+    def test_cold_sync_and_run_stay_on_chosen_node(self):
+        self.a.status.update(busy=True)
+        self.b.status.update(deps=[], host_mode='standalone')
+        with patch.object(self.server, '_ensure_local_deps_image', return_value=('path', LOCK, 10)):
+            self.assertEqual(self.server.dispatch_request(REQ), dict(REQ, rc=0))
+        self.assertEqual(self.a.commands, ['STATUS'])
+        self.assertEqual(self.b.commands, ['STATUS', 'SYNC_DEPS', 'RUN'])
+
+    def test_disabled_while_packing_or_building_aborts_before_transfer(self):
+        self.a.status.update(admissible=False)
+        self.b.status.update(deps=[])
+
+        def build(_):
+            self.cfg.disabled_flag.touch()
+            return 'path', LOCK, 10
+
+        with patch.object(self.server, '_ensure_local_deps_image', side_effect=build):
+            self.assertIsNone(self.server.dispatch_request(REQ))
+        self.cfg.disabled_flag.unlink()
+        self.b.status.update(deps=[LOCK])
+        self.pack.side_effect = lambda *a: (self.cfg.disabled_flag.touch() or (100, 'e'*64))
+        self.assertIsNone(self.server.dispatch_request(REQ))
+        self.assertEqual(self.b.commands, ['STATUS', 'STATUS'])
+
+    def test_unavailable_no_double_run_backoff_and_recovery(self):
+        self.a.answer = broker.UNAVAILABLE
+        self.b.status.update(deps=[])
+        self.assertIsNone(self.server.dispatch_request(REQ))
+        self.assertEqual(self.b.commands, ['STATUS'])
+        self.b.status.update(deps=[LOCK])
+        self.b.answer = 75
+        second = dict(REQ, nonce='e'*32, profile='channels')
+        self.assertEqual(self.server.dispatch_request(second), dict(second, rc=75))
+        self.assertEqual(self.a.commands, ['STATUS', 'RUN'])
+        self.assertEqual(self.b.commands, ['STATUS', 'STATUS', 'RUN'])
+        self.assertEqual(self.server.nodes[1].failures, 0)
+        self.assertIn('backoff', self.journal.getvalue())
+        self.a.answer = 0
+        self.server.nodes[0].retry_after = 0
+        self.b.status.update(busy=True)
+        self.assertEqual(self.server.dispatch_request(dict(REQ, nonce='f'*32))['rc'], 0)
+        self.assertEqual(self.server.nodes[0].failures, 0)
+
+    def test_ambiguous_result_never_replayed_or_accepted(self):
+        self.b.status.update(deps=[])
+        for malformed in (TimeoutError('private'), b'', b'not-json\n', dict(REQ, nonce='9'*32, rc=0)):
+            self.a.answer = malformed
+            self.assertIsNone(broker.BrokerServer(self.cfg).dispatch_request(REQ))
+        self.assertEqual(self.b.commands, ['STATUS'] * 4)
+        self.assertNotIn('private', self.journal.getvalue())
+
+    def test_invalid_topology_commercial_and_untrusted_scope(self):
+        for extras in ((PRIMARY,), (ALT, ALT), ('0.0.0.0',), ('127.0.0.1',), ('::ffff:7f00:1',),
+                       ('-oProxyCommand=invalid',), ('host',), (ALT,) * 4, ('',)):
+            self.cfg.extra_remotes = extras
+            self.assertIsNone(broker.BrokerServer(self.cfg).dispatch_request(REQ))
+        self.cfg.extra_remotes = (ALT,)
+        self.cfg.skip_commercial_queue_check = False
+        self.assertIsNone(broker.BrokerServer(self.cfg).dispatch_request(REQ))
+        self.assertFalse(self.a.commands or self.b.commands)
+        self.cfg.skip_commercial_queue_check = True
+        self.a.status['host_mode'] = 'commercial'
+        self.b.status.pop('host_mode')
+        self.assertIsNone(self.server.dispatch_request(REQ))
+        self.a.status.pop('host_mode')
+        self.assertIsNone(self.server.dispatch_request(REQ))
+        self.a.status['host_mode'] = 'commercial'
+        self.cfg.extra_remotes = ()
+        self.assertIsNone(broker.BrokerServer(self.cfg).dispatch_request(REQ))
+        self.assertEqual(self.a.commands, ['STATUS'] * 3)
+        self.assertEqual(self.b.commands, ['STATUS'] * 2)
+        self.pack.assert_not_called()
+
+    def test_rtt_buckets_and_lru_tie_break(self):
+        def probe(node, lock_sha):
+            return 'warm', latency[node.index]
+
+        latency = [300, 10]
+        with patch.object(self.server, '_probe', side_effect=probe):
+            self.assertEqual(self.server.dispatch_request(REQ), dict(REQ, rc=0))
+            self.assertEqual(self.b.commands, ['RUN'])
+            latency[:] = [70, 10]
+            self.assertEqual(self.server.dispatch_request(dict(REQ, nonce='9'*32))['rc'], 0)
+            self.assertEqual(self.a.commands, ['RUN'])
+
+    def test_bad_status_does_not_block_peer_or_expose_exception(self):
+        self.a.status = TimeoutError('do not log')
+        self.assertEqual(self.server.dispatch_request(REQ), dict(REQ, rc=0))
+        self.assertEqual(self.a.commands, ['STATUS'])
+        self.assertNotIn('do not log', self.journal.getvalue())
+        self.b.status.update(busy='false')
+        self.assertIsNone(self.server.dispatch_request(dict(REQ, nonce='e'*32)))
+        self.assertEqual(self.b.commands, ['STATUS', 'RUN', 'STATUS'])
+
+    def test_only_operator_can_select_nodes_and_singleflight_still_held(self):
+        with patch.dict(os.environ, {'OC_POOL_BROKER_ENV': str(self.cfg.disabled_flag),
+                                     'OC_POOL_REMOTE_HOST': PRIMARY,
+                                     'OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK': '1',
+                                     'OC_POOL_EXTRA_REMOTES': ALT}, clear=True):
+            self.assertEqual(broker.config_from_env().extra_remotes, (ALT,))
+        with self.assertRaises(ValueError):
+            self.server.dispatch_request(dict(REQ, extra_remotes=[ALT]))
+        with self.cfg.dispatch_lock_path.open('w') as lock:
+            broker.fcntl.flock(lock, broker.fcntl.LOCK_EX)
+            self.assertIsNone(self.server.dispatch_request(REQ))
+        self.assertFalse(self.a.commands or self.b.commands)
+
+    def test_commercial_release_fence_rechecked_after_pack(self):
+        self.cfg.extra_remotes = ()
+        self.cfg.skip_commercial_queue_check = False
+        self.a.status.update(host_mode='commercial')
+        with patch.object(broker, 'release_queue_idle', side_effect=[True, True, False]):
+            self.assertIsNone(broker.BrokerServer(self.cfg).dispatch_request(REQ))
+        self.assertEqual(self.a.commands, ['STATUS'])
+        self.assertIn('reason=release_queue', self.journal.getvalue())
+
+
+if __name__ == '__main__':
+    unittest.main()

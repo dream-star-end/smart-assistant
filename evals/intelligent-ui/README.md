@@ -8,6 +8,7 @@
 
 ```sh
 node --test evals/intelligent-ui/score.test.mjs
+node --import tsx --test evals/intelligent-ui/two-hop-discovery.test.mjs
 node evals/intelligent-ui/replay.mjs evals/intelligent-ui/samples.json results.json
 node evals/intelligent-ui/summary.mjs results.json
 ```

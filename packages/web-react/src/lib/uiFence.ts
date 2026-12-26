@@ -6,6 +6,6 @@ export function neutralizeUiFenceLanguagesForRender(text: string): string {
   // Markdown decodes character references/backslash escapes in info strings. Encoded
   // languages are deliberately plain here; no downgraded text may manufacture native UI.
   return text.replace(/(`{3,}|~{3,})([^\r\n]*)/g, (whole, fence: string, info: string) =>
-    /^[ \t]*ui(?=\s|$)/i.test(info) || /[&\\]/.test(info) ? `${fence}json` : whole,
+    /^[ \t]*(?:ui|openui(?:-lang)?)(?=\s|$)/i.test(info) || /[&\\]/.test(info) ? `${fence}json` : whole,
   );
 }
