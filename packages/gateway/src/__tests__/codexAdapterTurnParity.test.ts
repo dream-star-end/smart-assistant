@@ -1999,3 +1999,50 @@ test("OCV5-1645: a hot attempt drains tool handlers before releasing its owner a
   assert.equal((await end).turnId, "one");
   assert.deepEqual(order, ["one", "drained"]);
 });
+
+test("OCV5-1645: a pinned turn keeps ownership of a second tool completion arriving during drain", async () => {
+  const { withTurnStream } = await import("../engine/turnStreamOwner.js");
+  const { codexTurnProgram } = await import("../engine/codexTurnProgram.js");
+  const { CcbMessageParser } = await import("../ccbMessageParser.js");
+  const h = makeHarness();
+  const totals = makeTotals();
+  const runner = h.adapter["kernel"];
+  const handle = runner["handleItemCompleted"].bind(runner);
+  const release: Array<() => void> = [];
+  // Hold just the async I/O boundary. Real notifications still register and
+  // remove the handlers, and the real parser builds both tool results.
+  runner["handleItemCompleted"] = async item => {
+    await new Promise<void>(resolve => release.push(resolve));
+    await handle(item);
+  };
+  const turn = await withTurnStream(totals, CcbMessageParser, async () =>
+    beginTurn(h, { requestId: "draining", sessionTotals: totals }), codexTurnProgram);
+  await waitForRequest(h, "turn/start");
+  const p = h.proc();
+  const tid = { threadId: "thr-new-1", turnId: "turn-1" };
+  const finish = (id: string) => p.notify("item/completed", {
+    ...tid, item: { id, type: "commandExecution", aggregatedOutput: id, exitCode: 0 },
+  });
+  try {
+    for (const id of ["first", "late"]) {
+      p.notify("item/started", { ...tid, item: { id, type: "commandExecution", command: "echo " + id } });
+    }
+    finish("first");
+    p.notify("turn/completed", { threadId: tid.threadId, turn: { id: tid.turnId, status: "completed" } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    finish("late");
+    assert.equal(release.length, 2);
+    release[0]!();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(h.billing.length, 0, "must not settle while the late tool is still running");
+    assert.equal(turn.finalized, false);
+    release[1]!();
+    const summary = await turn.summary;
+    assert.deepEqual(summary?.tools.map(t => t.output), ["first", "late"]);
+    assert.equal(h.events.filter(e => e.kind === "tool_result_detected").length, 2);
+    assert.deepEqual(h.billing.map(b => b.requestId), ["draining"]);
+    assert.equal(totals.turns, 1);
+  } finally {
+    for (const done of release) done();
+  }
+});
