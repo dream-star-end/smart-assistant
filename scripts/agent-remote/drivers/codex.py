@@ -42,6 +42,12 @@ VALID_SERVICE_TIERS = frozenset(_CONTRACT["serviceTiers"]["canonical"])
 SERVICE_TIER_MIN_CLI_VERSION = tuple(int(x) for x in _CONTRACT["serviceTiers"]["codexMinCliVersion"])
 SERVICE_TIER_WIRE_MAP: Dict[str, str] = dict(_CONTRACT["serviceTiers"]["wireMaps"]["codex"])
 EXCLUDED_UPSTREAM_EFFORTS = frozenset(_CONTRACT["efforts"]["excludedUpstream"])
+# These are only valid on an admitted newTurn. They are never aliases for a
+# regular effort, CLI defaults, or a grant to change the driver's tool policy.
+TURN_ONLY_EFFORTS = {
+    "ultra": frozenset({"gpt-6.3-astra", "gpt-6.2-sol"}),
+    "persistent": frozenset({"gpt-6.3-astra"}),
+}
 CODEX_EXPLICIT_STANDARD_MODELS = frozenset(
     {
         "gpt-6.3-astra",
@@ -480,11 +486,20 @@ def encode(command: Dict[str, Any], native_state: Dict[str, Any]) -> Dict[str, A
             "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
             "input": input_blocks,
         }
-        if command.get("effort") is not None and command.get("effort") != "":
-            params["effort"] = contract_normalize_effort(
-                command.get("effort"), error_code="REMOTE_ADMIT_EFFORT_INVALID", contract=_CONTRACT
-            )
+        effort = command.get("effort")
         raw_tier = command.get("serviceTier")
+        if isinstance(effort, str) and effort in TURN_ONLY_EFFORTS:
+            version = _parse_cli_semver(state.get("cliVersion"))
+            need(
+                model == state.get("expectedModel") and model in TURN_ONLY_EFFORTS[effort]
+                and raw_tier in (None, "standard") and version is not None and version >= (0, 177, 3),
+                "REMOTE_ADMIT_EFFORT_INVALID",
+            )
+            params["effort"] = effort
+        elif effort is not None and effort != "":
+            params["effort"] = contract_normalize_effort(
+                effort, error_code="REMOTE_ADMIT_EFFORT_INVALID", contract=_CONTRACT
+            )
         if raw_tier is not None:
             need(isinstance(raw_tier, str) and raw_tier in VALID_SERVICE_TIERS, "CODEX_SERVICE_TIER_INVALID")
             if raw_tier in ("fast", "ultrafast"):
@@ -927,16 +942,19 @@ def probe(context: Dict[str, Any], previous_step_result: Optional[Dict[str, Any]
         mid = item.get("model") or item.get("id")
         need(isinstance(mid, str) and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", mid) and mid not in seen, "CODEX_PROBE_MODEL_INVALID")
         seen.add(mid)
-        raw_efforts = [
-            str(e.get("reasoningEffort"))
+        # Keep actual one-shot support in the verified model fingerprint, not
+        # in the generic contract's aliases or the model's default effort.
+        observed = [
+            e["reasoningEffort"]
             for e in (item.get("supportedReasoningEfforts") or [])
             if isinstance(e, dict)
             and isinstance(e.get("reasoningEffort"), str)
-            and e.get("reasoningEffort") not in EXCLUDED_UPSTREAM_EFFORTS
         ]
+        regular = [e for e in observed if e not in TURN_ONLY_EFFORTS and e not in EXCLUDED_UPSTREAM_EFFORTS]
+        raw_efforts = [e for e in observed if e in regular or mid in TURN_ONLY_EFFORTS.get(e, ())]
         def_eff = item.get("defaultReasoningEffort")
-        if def_eff in EXCLUDED_UPSTREAM_EFFORTS or (def_eff is not None and def_eff not in raw_efforts):
-            def_eff = raw_efforts[0] if raw_efforts else None
+        if def_eff is not None and def_eff not in regular:
+            def_eff = regular[0] if regular else None
         modalities = item.get("inputModalities") or []
         models.append(
             {

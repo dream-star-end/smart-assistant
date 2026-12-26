@@ -156,6 +156,17 @@ export function isCodexLocalPersistentModel(model: unknown): model is CodexEngin
     ACTIVE_CODEX_ENGINE_MODEL_IDS.includes(model)
 }
 
+/** Only commissioned V4 twins inherit option metadata. Never a local engine/route alias. */
+export function remoteCodexBaseId(id: unknown): string | undefined {
+  switch (id) {
+    case 'gpt-6.3-astra-remote': return 'gpt-6.3-astra'
+    case 'gpt-6.2-sol-remote': return 'gpt-6.2-sol'
+    case 'gpt-6-luna-remote': return 'gpt-6-luna'
+    default: return undefined
+  }
+}
+
+export const REMOTE_CODEX_OPTIONS_CAPABILITY = 'remote-codex-options-v1'
 export const CODEX_PERSISTENT_CAPABILITY = 'codex-persistent-v2'
 
 export const RETIRED_CODEX_ENGINE_MODEL_IDS = RETIRED_CODEX_COMPAT_MODELS.map((m) => m.id)
@@ -1865,7 +1876,7 @@ export interface ModelReasoningPolicy {
  * 不走 inbound.message.effort,故 supported 保持空数组。
  */
 export function modelReasoningPolicy(modelId: string): ModelReasoningPolicy {
-  const codex = findCodexEngineModelCompat(modelId)
+  const codex = findCodexEngineModelCompat(remoteCodexBaseId(modelId) ?? modelId)
   if (codex) {
     return {
       supported: PLATFORM_REASONING_EFFORTS,

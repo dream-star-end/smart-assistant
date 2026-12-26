@@ -4,6 +4,7 @@ import {
   normalizeUsageWithPolicy,
   validateUsagePolicy,
   type AuthorityKeyring,
+  type ModelAuthorityPayload,
   type RemoteDriverUsagePolicy,
   type RemoteReceiptV4,
   type TurnReceiptV5,
@@ -13,7 +14,9 @@ import type { UserModelAuthzLoader } from '../auth/userModelAuthz.js'
 import type { CatalogSource } from '../http/proxy/modelAuthorityGate.js'
 import type { Logger } from '../logging/logger.js'
 import type { TokenUsage } from './calculator.js'
-import { parseBillingPricing, type PersistedBillingPricingV1 } from './persistedBillingPricing.js'
+import { composeCodexTurnPricing } from './codexServiceTierPricing.js'
+import { parseBillingPricing, serializeBillingPricing, type PersistedBillingPricingV1 } from './persistedBillingPricing.js'
+import type { ModelPricing } from './pricing.js'
 import {
   type preCheckWithCost,
   releasePreCheck,
@@ -100,6 +103,28 @@ export interface RemoteDriverFinanceFixtures {
   settle?: typeof settleUsageAndLedger
 }
 
+/** The bridge, not a relay command or receipt, authorizes a paid speed tier.
+ * Freeze the effective price once; settlement and recovery only read it. */
+export function freezeRemoteDriverPricing(
+  base: ModelPricing,
+  authority: ModelAuthorityPayload,
+): Pick<RemoteDriverJournalContextV4, 'pricing' | 'serviceTier'> {
+  if (authority.engine !== 'codex') return { pricing: serializeBillingPricing(base) }
+  const tier = authority.executionDescriptor.capabilityProfile.codexServiceTier
+  if (tier === undefined) return { pricing: serializeBillingPricing(base), serviceTier: 'standard' }
+  const admitted = composeCodexTurnPricing(base, '1.000', authority.canonicalModel, tier)
+  need(admitted.serviceTier !== null && admitted.serviceTier === tier, 'REMOTE_DRIVER_TIER_UNSUPPORTED')
+  return { pricing: serializeBillingPricing(admitted.pricing), serviceTier: admitted.serviceTier }
+}
+
+/** Legacy journals without an admitted tier retain their original pricing. */
+export function assertRemoteDriverDispatchTier(
+  admitted: RemoteDriverJournalContextV4['serviceTier'],
+  dispatched: unknown,
+): void {
+  need(admitted === undefined || admitted === (dispatched ?? 'standard'), 'REMOTE_DRIVER_TIER_MISMATCH')
+}
+
 export function parseContextV4(raw: unknown): RemoteDriverJournalContextV4 {
   const c = asObject(raw)
   need(
@@ -152,7 +177,10 @@ export function parseContextV4(raw: unknown): RemoteDriverJournalContextV4 {
       typeof a.securityEpoch === 'string' &&
       /^\d+$/.test(a.securityEpoch),
   )
-  if (c.input !== null) validateContextV4Input(c.input)
+  if (c.input !== null) {
+    validateContextV4Input(c.input)
+    assertRemoteDriverDispatchTier(c.serviceTier, c.input.serviceTier)
+  }
   if (c.native !== undefined) {
     const n = asObject(c.native)
     need(typeof n.sessionId === 'string' && IDENT_RE.test(n.sessionId))
@@ -182,7 +210,7 @@ export function parseContextV4(raw: unknown): RemoteDriverJournalContextV4 {
         ),
     )
   }
-  validateContextV4TurnReceiptV5(c.turnReceiptV5, scope, validatedReceipt)
+  validateContextV4TurnReceiptV5(c.turnReceiptV5, scope, validatedReceipt, c.serviceTier)
   return structuredClone(raw) as RemoteDriverJournalContextV4
 }
 
@@ -257,6 +285,7 @@ export function matchesCommittedContextV4(
     (stored.parentSessionId ?? null) !== (c.parentSessionId ?? null) ||
     (stored.delegateAgentId ?? null) !== (c.delegateAgentId ?? null) ||
     stored.billingRevision !== c.billingRevision ||
+    stored.serviceTier !== c.serviceTier ||
     stored.hostStartAttempted !== c.hostStartAttempted
   ) {
     return false

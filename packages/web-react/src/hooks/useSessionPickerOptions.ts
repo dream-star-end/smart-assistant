@@ -1,11 +1,11 @@
 import { DEFAULT_CURSOR_CONTEXT_TIER, isCursorContextTier } from "@openclaude/protocol/engineModels";
-import { isServiceTier, normalizeServiceTierForModel } from "@openclaude/protocol/serviceTiers";
+import { isServiceTier } from "@openclaude/protocol/serviceTiers";
 import { useCallback, useMemo, useRef } from "react";
 import type { ToastFn } from "../components/ui/Toast";
 import { api } from "../lib/api";
-import type { SessionEngineOptions as Options } from "../lib/modelPreferences";
+import { type SessionEngineOptions as Options, sessionServiceTierFor } from "../lib/modelPreferences";
 import { isSessionEffort } from "../lib/sessionEffort";
-import type { AuthSession } from "../lib/types";
+import type { AuthSession, PublicModel } from "../lib/types";
 import type { UseChatSocket } from "./useChatSocket";
 import { useSessionEngineOptions } from "./useSessionEngineOptions";
 import { useSwarmFamily } from "./useSwarmUi";
@@ -14,7 +14,7 @@ type Input = {
   activeId?: string;
   userId?: string;
   auth: AuthSession | null;
-  modelId?: string;
+  model?: PublicModel;
   draftSessionId: string;
   agentId: string;
   sockRef: React.RefObject<UseChatSocket | null>;
@@ -25,7 +25,7 @@ type Key = keyof Options;
 
 /** Shared GET with collaboration, independent field patches. Never save a whole stale device snapshot. */
 export function useSessionPickerOptions({
-  activeId, userId, auth, modelId, draftSessionId, agentId, sockRef, toast,
+  activeId, userId, auth, model, draftSessionId, agentId, sockRef, toast,
 }: Input) {
   const local = useSessionEngineOptions(activeId, userId);
   const family = useSwarmFamily(userId, activeId, draftSessionId, toast);
@@ -120,11 +120,11 @@ export function useSessionPickerOptions({
     const options: Options = {};
     if (local.sessionEffort !== undefined) options.effort = local.sessionEffort;
     if (local.contextTier !== DEFAULT_CURSOR_CONTEXT_TIER) options.contextTier = local.contextTier;
-    const tier = normalizeServiceTierForModel(modelId, local.serviceTier);
+    const tier = sessionServiceTierFor(model, local.serviceTier, sockRef.current?.execution?.executionEnv);
     if (tier) options.serviceTier = tier;
     if (family.allowed) options.swarmAllowCrossFamily = true;
     if (Object.keys(options).length) save(id, options, true);
-  }, [activeId, draftSessionId, modelId, family.promoteDraft, family.allowed, local.sessionEffort, local.contextTier, local.serviceTier, save]);
+  }, [activeId, draftSessionId, model, sockRef, family.promoteDraft, family.allowed, local.sessionEffort, local.contextTier, local.serviceTier, save]);
 
   return {
     ...local, setSessionEffort, setContextTier, setServiceTier, beginOptionsRead,

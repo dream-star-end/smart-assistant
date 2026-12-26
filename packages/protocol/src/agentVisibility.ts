@@ -67,3 +67,22 @@ export function userVisibleDefaultAgentId(defaultAgentId: unknown): string {
     ? defaultAgentId
     : 'main'
 }
+
+/**
+ * Whether a sessionKey belongs to a top-level interactive session rather than
+ * an internal delegate, cron, inter-agent, or advisor consult sub-session.
+ */
+export function isTopLevelInteractiveSessionKey(sessionKey: unknown): boolean {
+  if (typeof sessionKey !== 'string') return false
+  const trimmed = sessionKey.trim()
+  if (!trimmed) return false
+  if (trimmed.startsWith('advisor:')) return false
+  if (
+    trimmed.includes(':delegate:') ||
+    trimmed.includes(':cron:') ||
+    trimmed.includes(':inter:')
+  ) {
+    return false
+  }
+  return true
+}

@@ -480,6 +480,7 @@ export class RemoteContainerLane {
       readonly payload: ModelAuthorityPayload
       readonly prompt: string
       readonly effort?: string
+      readonly codexTurnEffort?: ValidatedLaneTurnSubmission['codexTurnEffort']
       readonly serviceTier?: 'standard' | 'fast' | 'ultrafast'
       readonly content?: readonly RemoteDriverTurnContentBlock[]
       readonly readOnly?: boolean

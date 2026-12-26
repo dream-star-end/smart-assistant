@@ -2,7 +2,7 @@ import { createContext, useContext, useEffect, useState, type ReactNode } from "
 import type { ToastFn } from "../ui/Toast";
 
 const COMMAND = /^\/persistent(?:\s+|$)/i;
-const UNAVAILABLE = "持续模式仅支持云端容器的本地 Astra、标准速度和非顾问对话。未发送。";
+const UNAVAILABLE = "持续模式需要在云端选择支持此功能的 Astra，使用标准速度并退出顾问模式。消息未发送。";
 
 type Selection = { owner: string; model: string; active: boolean };
 type Control = {
