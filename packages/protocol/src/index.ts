@@ -349,6 +349,10 @@ export {
   type MarketplaceCapabilityReadinessItem, type MarketplaceCapabilityReadiness,
   type MarketplaceCapabilityInstallOutcome, type MarketplaceArtifactCompatibility, type MarketplaceReviewSource,
 } from './marketplaceArtifact.js'
+export type {
+  CodexNativePlugin, CodexNativeSkill, CodexNativeCatalog,
+  CodexNativeDetail, CodexNativeAction, CodexNativeConnections,
+} from './codexNative.js'
 export { ACTIVE_CONTENT_TYPES, isActiveContentType, shouldServeInline } from './activeContent.js'
 export {
   collectModelHistoryMediaPathHints, sanitizePersistedModelHistoryText, modelHistorySemanticRole,

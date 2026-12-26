@@ -84,7 +84,6 @@ export interface CodexTurnExecutionHost {
   pendingUserInputs: CodexAppServerRunner['pendingUserInputs']
   queue: CodexAppServerRunner['queue']
   cachedOverrides: CodexAppServerRunner['cachedOverrides']
-  spawnedProviderSignature: CodexAppServerRunner['spawnedProviderSignature']
   spawnedAuthFingerprint: CodexAppServerRunner['spawnedAuthFingerprint']
   activeTurnAuthRotated: CodexAppServerRunner['activeTurnAuthRotated']
   remoteInstructions: CodexAppServerRunner['remoteInstructions']
@@ -117,7 +116,7 @@ export interface CodexTurnExecutionHost {
   refreshDelegateContext: CodexAppServerRunner['refreshDelegateContext']
   settleAllPendingUserInputs: CodexAppServerRunner['settleAllPendingUserInputs']
   resetCallUsageAttribution: CodexAppServerRunner['resetCallUsageAttribution']
-  codexRouteSignature: CodexAppServerRunner['codexRouteSignature']
+  routeOrCatalogChanged: CodexAppServerRunner['routeOrCatalogChanged']
   preheatSignature: CodexAppServerRunner['preheatSignature']
   _currentRepoSnapshot: CodexAppServerRunner['_currentRepoSnapshot']
   _applyRepoBindingFromSnapshot: CodexAppServerRunner['_applyRepoBindingFromSnapshot']
@@ -752,8 +751,7 @@ export async function runTurn(
           this.spawnedNativeMultiAgent !== wantNativeMultiAgent) ||
         (prevAssistantOrchestrator !== undefined &&
           prevAssistantOrchestrator !== assistantOrchestrator) ||
-        (this.spawnedProviderSignature !== null &&
-          this.spawnedProviderSignature !== this.codexRouteSignature()) ||
+        this.routeOrCatalogChanged() ||
         (this._preheatedSignature !== null &&
           this._preheatedSignature !== this.preheatSignature(repoSnap, effectiveCwd)))
     ) {

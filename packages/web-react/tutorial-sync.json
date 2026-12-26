@@ -51,14 +51,14 @@
       "sourceHash": "99c2dd977f59c2bc09920db39abde44fc5e714d42ae8d46282c3bf0fc283cbbb"
     },
     "connectors": {
-      "contentHash": "b786c297e59eeb0ec34ea7b63d0a5fa86122d42efa2963d2a0ca73cdfa345ce4",
-      "contentVersion": 9,
+      "contentHash": "1d959237aec4fa4411b16f90d7659e65cb632de892df4acb5bc96ddaad4b53a5",
+      "contentVersion": 11,
       "entryIdentityHash": "3303642bd1f1413c274fbd857d6aa7547bf7448ee679559b4ccdb7fb1bbd06f9",
       "mediaHash": "adbe099beb5e7c61e9ec2c7f98158b438457eaa42b2afca717ffa7618fac4deb",
       "mediaKey": "connectors",
       "mediaVersion": 6,
       "registryHash": "fafe8ad06497a2f7e70f9e75ee0a3ea4e975a92d56c6d7e6d205292dfbd6d4d4",
-      "sourceHash": "dfc94e99671a8952251d7256d039e6b18a245bddd59b33716d238c61d716acf5"
+      "sourceHash": "dcf22e555ece73945415a2bddea5ff5459b2ada8f88350ef5234ac76e19f5527"
     },
     "container-web-preview": {
       "contentHash": "d67de9fef5c82ebd97617888a2b1dd81ea2f4f3334d658162c9c36d4b3e1995b",
@@ -141,14 +141,14 @@
       "sourceHash": "ed68f54a575538a1b6c30fd58f9105664285afd9c8220e500b2a18e9611747ad"
     },
     "memory-auto-dream": {
-      "contentHash": "5ce29c879fe58764e375cfbc889c4c911f4304981da957d07831ae35c550bc0d",
-      "contentVersion": 16,
+      "contentHash": "89b644afb7b497f72a4c6e16eff64b18b7a891d26afa708ea3340c23f4e10f68",
+      "contentVersion": 18,
       "entryIdentityHash": "62cc37338a0dd5ace02c4e61a2af9dddab3268425b6c9722f3d0f9883291a7d5",
       "mediaHash": "04bb9c6d14cafbf99295298ad0d31d2676a7afacb9e0486d1b22253b0017fc9c",
       "mediaKey": "memory-auto-dream",
       "mediaVersion": 6,
       "registryHash": "d6eedd237f502594cdeabe6703344d61ca8d511710e70ed1b9a56e2827d33fee",
-      "sourceHash": "c04733d75815e2d2aab6b82bc2a174199ca3e1cea5ca3f77263f417c27be1c9c"
+      "sourceHash": "b70a7d6110e8d090f2182488039e0a2f4f767f1d900b41e7ffca5bdbb3d4746c"
     },
     "models-reasoning": {
       "contentHash": "50e16e1b26fc7bb9a0649c37c7fb1cc6a12d0d1695027cd51657c5e8456a6593",
@@ -211,14 +211,14 @@
       "sourceHash": "5adc9b0e20f40ce41e7ef51ee954563638823f295615838fb282f1ca08122705"
     },
     "skills-training": {
-      "contentHash": "6560dd2122aa8be8dc026bd12c01ad35bf19d327166b1fb43d39344c42522a69",
-      "contentVersion": 12,
+      "contentHash": "2047b33a927ed3d55d8e4d88e79b81b1b37e3e35eae95cd04ff06259d997d633",
+      "contentVersion": 13,
       "entryIdentityHash": "73bee355a60693bc40063ac99d40752fd973ac03cb92f8af9a021708c8e9582c",
       "mediaHash": "23ec3fbfabc4788ec6dd430f0822e2a556bcbbcc0e361742e92d0b63bd7f2826",
       "mediaKey": "skills-training",
       "mediaVersion": 6,
       "registryHash": "8a53ced07b08480a052d6a3cd4e63e74341c8944a071aa1a47f49c8e2aa75772",
-      "sourceHash": "31a90336cd7cf575b531784d651b37a8acf7e306c8cc8eeb7e7dcb04d3da9be3"
+      "sourceHash": "fd80f8c5a7765b30da67c09222b298199af1e9d171f1802b00bb346782899391"
     },
     "taskboard": {
       "contentHash": "b057405c12185f225ea6d276a3d093e230b344dc3fa647f84e1ab5ccc7e0384e",

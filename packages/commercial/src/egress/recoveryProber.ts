@@ -228,11 +228,12 @@ export function startRecoveryProber(opts: {
   }
   _deps?: RecoveryProberDeps
 }): RecoveryProberHandle | null {
-  const intervalMs = recoveryProbeIntervalMs()
-  if (intervalMs === null) {
+  const configuredInterval = recoveryProbeIntervalMs()
+  if (configuredInterval === null) {
     opts.log.info('recovery_prober_disabled')
     return null
   }
+  const intervalMs = configuredInterval
   const q = opts._deps?.query ?? _query
   const probeRequest = opts._deps?.probeRequest ?? requestRecoveryProbe
   const recordSuccess = opts._deps?.recordSuccess ?? _recordSuccess

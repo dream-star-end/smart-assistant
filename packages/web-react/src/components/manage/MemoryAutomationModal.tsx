@@ -19,6 +19,7 @@ import {
   ListSkeleton,
   MetaLine,
   Modal,
+  Switch,
   TimeAgo,
   useToast,
 } from "../ui";
@@ -64,6 +65,8 @@ export interface MemoryAutomationModalProps {
   agentId: string;
   agentName?: string;
   files?: MemoryFileMetaExt[];
+  personalRecall?: boolean;
+  onRecallChanged?: (enabled: boolean) => void;
   onChanged: () => void;
   onOpenMemory?: (file: MemoryFileMetaExt) => void;
 }
@@ -79,6 +82,8 @@ export function MemoryAutomationModal({
   auth,
   agentId,
   files = [],
+  personalRecall,
+  onRecallChanged,
   onChanged,
   onOpenMemory,
 }: MemoryAutomationModalProps) {
@@ -91,6 +96,23 @@ export function MemoryAutomationModal({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [slimOpen, setSlimOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+  const [savingRecall, setSavingRecall] = useState(false);
+  const showRecall = agentId === "main" && typeof personalRecall === "boolean" && Boolean(onRecallChanged);
+  const updateRecall = async (enabled: boolean) => {
+    if (!showRecall || savingRecall) return;
+    const epoch = auth.snapshot().epoch;
+    setSavingRecall(true);
+    try {
+      const saved = await api.setPersonalMemoryRecall(auth, enabled);
+      if (auth.snapshot().epoch !== epoch) return;
+      onRecallChanged?.(saved);
+      toast(saved ? "已开启自动参考个人记忆" : "已关闭自动参考个人记忆", "success");
+    } catch {
+      if (auth.snapshot().epoch === epoch) toast("未能保存自动参考设置，请稍后重试。", "error");
+    } finally {
+      if (auth.snapshot().epoch === epoch) setSavingRecall(false);
+    }
+  };
 
   const reloadAll = useCallback(() => {
     setReloadKey((k) => k + 1);
@@ -206,13 +228,29 @@ export function MemoryAutomationModal({
               <Sparkles size={13} strokeWidth={1.8} />
             </span>
             <span className="text-title font-semibold tracking-tight text-fg">
-              自动学习与记忆回收站
+              {showRecall ? "记忆设置与回收站" : "自动学习与记忆回收站"}
             </span>
           </span>
         }
-        description="管理自动学习开关、最近整理回执与已收纳记忆。"
+        description={showRecall ? "分别设置何时参考已有记忆、是否学习新记忆。" : "管理自动学习开关、最近整理回执与已收纳记忆。"}
       >
         <div className="flex flex-col gap-5" data-testid="memory-automation-modal">
+          {showRecall && (
+            <section className="oc-surface-card flex items-start gap-3 rounded-xl px-4 py-3.5">
+              <span className="oc-icon-badge oc-icon-badge-accent size-8 shrink-0 rounded-lg" aria-hidden="true">
+                <Brain size={15} />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h4 className="text-section font-semibold text-fg">自动参考个人记忆</h4>
+                <p id="personal-recall-hint" className="mt-1 text-body text-muted">
+                  回答时主动参考相关的个人记忆。关闭后不删除记忆，仍可请我查找，也不影响下方的自动学习。
+                </p>
+              </div>
+              <Switch aria-label="自动参考个人记忆" aria-describedby="personal-recall-hint"
+                checked={personalRecall === true} disabled={savingRecall}
+                onCheckedChange={(value) => void updateRecall(value)} className="mt-0.5 shrink-0" />
+            </section>
+          )}
           <AutoDreamToggleRow
             auth={auth}
             agentId={agentId}
@@ -309,7 +347,7 @@ export function MemoryAutomationModal({
                       <ListGroup>
                         {items.map((entry) => {
                           const title =
-                            entry.title?.trim() || entry.slug || entry.file.replace(/\.md$/i, "");
+                            entry.title?.trim() || "已收纳的记忆";
                           return (
                             <ListRow
                               key={entry.id}

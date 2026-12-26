@@ -33,6 +33,7 @@ import {
   InsufficientCreditsError,
 } from '../billing/ledger.js'
 import { type PgActionReceiptTxOptions, withPgActionReceipt } from './pgReceipts.js'
+import { type ReverifyService, antigravityReverify } from './antigravityReverify.js'
 import {
   type SystemActionExecutionContext,
   SystemOperationRejected,
@@ -164,6 +165,8 @@ const settingUpdateInput = z.object({ key: settingKeySchema, value: settingValue
 const settingUpdateFrozen = z.object({ key: settingKeySchema, value: settingValue, version: z.string().max(2000) }).strict()
 
 export interface AdminOperationDeps {
+  remoteDriverV4?: () => ReverifyService | undefined
+  reverifyAudit?: typeof writeAdminAuditBestEffort
   /** Only supplied by the personal master. The browser PATCH remains manual-only. */
   flow?: () => FlowBridgeHub | undefined
   flowProbe?: typeof verifyMusic
@@ -718,6 +721,9 @@ export function adminOperations(deps: AdminOperationDeps): SystemOperation[] {
   }
 
   const ops = [...readOps, ackOp, resetOp, adjustOp, settingOp]
+  if (deps.remoteDriverV4) {
+    ops.push(antigravityReverify(runner, authorizeAdmin, deps.remoteDriverV4, deps.reverifyAudit))
+  }
   if (!deps.flow) return ops
   const getFlow = deps.flow
   const visible = async (actor: SystemActor) =>

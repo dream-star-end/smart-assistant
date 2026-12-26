@@ -135,12 +135,13 @@ export class PiEngineAdapter extends EventEmitter implements EngineAdapter {
         this.syncStreamWatchdog(ctx)
       },
     }
+    const onActivity = () => {
+      this.lastActivityAt = Date.now()
+      this.emit('activity')
+    }
     this.rpc = new PiRpcProcess({
       sessionKey: opts.sessionKey,
-      onActivity: () => {
-        this.lastActivityAt = Date.now()
-        this.emit('activity')
-      },
+      onActivity,
       onEvent: (type, record) => {
         const ctx = this.active
         if (!ctx || ctx.terminal || ctx.abandoned) return
@@ -148,7 +149,7 @@ export class PiEngineAdapter extends EventEmitter implements EngineAdapter {
           ctx.timing.once('first_rpc_event')
           if (type === 'message_update') ctx.timing.once('first_message_update')
         }
-        handlePiSessionEvent(ctx, type, record, this.settlementHost)
+        handlePiSessionEvent(ctx, type, record, this.settlementHost, onActivity)
       },
       onParseError: (payload) => this.emit('parse_error', payload),
       onOverflow: (info) => this.emit('overflow', info),
@@ -622,6 +623,7 @@ export class PiEngineAdapter extends EventEmitter implements EngineAdapter {
 
     ctx.timing.once('process_ready')
     const { message, images } = extractPiPromptInput(ctx.params.input, this.platformGoal)
+    ctx.toolWaitBudgetMs = this.projection?.toolWaitBudgetMs
     ctx.promptDispatched = true
     ctx.timing.once('prompt_requested')
     const promptResp = await this.rpc.sendCommand(
@@ -953,6 +955,17 @@ export class PiEngineAdapter extends EventEmitter implements EngineAdapter {
 
   get pendingToolCalls(): number {
     return this.active?.pendingToolIds.size ?? 0
+  }
+
+  get toolWaitUntil(): number | undefined {
+    const ctx = this.active
+    if (!ctx || ctx.terminal || ctx.abandoned || ctx.interrupted || !this.rpc.isAlive) return undefined
+    let latest: number | undefined
+    for (const id of ctx.executingToolIds) {
+      const until = ctx.tools.get(id)?.waitUntil
+      if (until != null && (latest === undefined || until > latest)) latest = until
+    }
+    return latest
   }
 
   get isRunning(): boolean {

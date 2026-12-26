@@ -1371,7 +1371,7 @@ export function instantiateSystemOperations(): readonly SystemOperation[] {
     ...accountAndDevApiOperations({ authorize, runner, isSelfhost: true }),
     ...orgReadOperations({ authorize, runner }),
     // Include conditional selfhost controls without creating a browser or live pool.
-    ...adminOperations({ authorize, runner, flow: () => undefined }),
+    ...adminOperations({ authorize, runner, flow: () => undefined, remoteDriverV4: () => undefined }),
     ...marketplaceReadOperations({ authorize }),
     ...modelReadOperations({ authorize }),
     ...stateReadOperations({ authorize }),
@@ -1450,6 +1450,26 @@ export function buildGatewayBridgeEntries(): ActionParityEntry[] {
             'Container file/media bridge bypass handled exclusively by master containerFileProxy',
           expiresAt: EXEMPTION_EXPIRES_AT,
         },
+      }
+    }
+
+    // The owner dashboard reviews local Codex changes. Its installation and
+    // skill selectors are not the platform plugins.toggle system operation.
+    if (rule.label === '/api/codex-native' && methods.join(',') === 'GET,POST') {
+      return {
+        actionKey: `gateway_bridge:${rule.label}`,
+        sourceSurface: 'gateway_bridge',
+        method,
+        canonicalPath: rule.label,
+        operationIds: [],
+        subAction: null,
+        businessHandler: `bridgeAllowlist(proxy=true,methods=${methods.join(',')})`,
+        authoritativePolicyId: 'policy.codex.native_plugins.owner.manual_l3',
+        coverageStatus: 'manual_l3',
+        businessCapability: 'manual_only',
+        criticalDomain: true,
+        owner: 'plugin-platform',
+        targetMilestone: 'P3',
       }
     }
 

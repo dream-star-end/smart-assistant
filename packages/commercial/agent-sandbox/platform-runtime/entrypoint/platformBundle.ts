@@ -680,3 +680,68 @@ export function createContainerBootTiming(
     try { emit(fields) } catch { /* observation never changes boot or fail-closed guards */ }
   }
 }
+
+type CliFs = Pick<typeof import("node:fs"), "constants" | "openSync" | "closeSync" |
+  "fstatSync" | "lstatSync" | "readlinkSync" | "realpathSync" | "readdirSync" | "symlinkSync" | "watch">;
+
+/**
+ * Observe the directory that owns the atomic current symlink, not a revision
+ * inode. The entrypoint already stays alive to forward gateway signals. The
+ * watcher owns no authority: the platform mount and its releases are sealed,
+ * and an alias is only a no-clobber shortcut to an existing absolute command.
+ */
+export function watchPlatformCliLinks(opts: {
+  fs: CliFs; root: string; userBin: string; uid: number;
+  reserved: ReadonlySet<string>; otherBins: ReadonlySet<string>; warn: () => void;
+}): (() => void) | undefined {
+  const { fs, root, userBin, uid, warn } = opts;
+  const current = resolve(root, "current");
+  const trustedDir = (path: string) => {
+    const st = fs.lstatSync(path);
+    return st.isDirectory() && st.uid === 0 && !(st.mode & 0o022);
+  };
+  function refresh() {
+    try {
+      const pointer = fs.lstatSync(current);
+      if (!pointer.isSymbolicLink() || pointer.uid !== 0) return;
+      const rev = fs.readlinkSync(current);
+      if (!/^bundles\/[a-f0-9]{12}$/.test(rev)) return;
+      const bin = resolve(root, rev, "bin");
+      if (![resolve(root, "bundles"), resolve(root, rev), bin].every(trustedDir)) return;
+      const names = fs.readdirSync(bin);
+      if (names.length > 512) return; // same upper bound as the platform bundle
+      const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
+      const fd = fs.openSync(userBin, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+      try {
+        // Do not follow a substituted user directory between check and create.
+        const anchor = `/proc/self/fd/${fd}`;
+        const dir = fs.fstatSync(fd);
+        if (dir.uid !== uid || (dir.mode & 0o022) || fs.readlinkSync(anchor) !== userBin) return;
+        for (const name of names) {
+          if (!/^oc-[a-z0-9][a-z0-9-]{0,59}$/.test(name) || opts.reserved.has(name)) continue;
+          if (fs.lstatSync(resolve(anchor, name), { throwIfNoEntry: false })) continue;
+          const file = fs.lstatSync(resolve(bin, name));
+          if (!file.isFile() || file.uid !== 0 || (file.mode & 0o7777) !== 0o755) continue;
+          if (Array.from(opts.otherBins).some(p => fs.lstatSync(resolve(p, name), { throwIfNoEntry: false }))) continue;
+          if (fs.readlinkSync(current) !== rev) return;
+          try {
+            // Never pin the command to a stale revision. Rollback/removal
+            // changes the target immediately; a dangling alias cannot run it.
+            fs.symlinkSync(resolve(current, "bin", name), resolve(anchor, name));
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+          }
+        }
+      } finally { fs.closeSync(fd); }
+    } catch { warn(); }
+  }
+  try {
+    if (fs.realpathSync(root) !== root || !trustedDir(root)) return;
+    const watcher = fs.watch(root, { persistent: false }, (_, name) => {
+      if (name === null || name === "current") refresh();
+    });
+    watcher.on("error", warn);
+    refresh(); // after subscribe: no gap between the initial scan and registration
+    return () => watcher.close();
+  } catch { warn(); }
+}

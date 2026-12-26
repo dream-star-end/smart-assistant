@@ -149,9 +149,11 @@ def snapshot(path):
                 ) else "unknown"
         committed, = one("""
           SELECT max(unixepoch(finished_at)) FROM train WHERE resource=:resource AND status='committed'""")
-        pending, busy, handoff, unavailable, oldest = one("""
+        pending, busy, handoff, capacity, transition, unavailable, oldest = one("""
           SELECT count(*),count(*) FILTER(WHERE o.last_error='in_flight'),
                  count(*) FILTER(WHERE o.last_error='runtime_handoff'),
+                 count(*) FILTER(WHERE o.last_error='verify_capacity'),
+                 count(*) FILTER(WHERE o.last_error GLOB 'verify_transition:[0-9]*'),
                  count(*) FILTER(WHERE o.last_error='no_transport'),min(unixepoch(o.created_at))
           FROM outbox o JOIN lease l ON l.id=o.lease_id
           WHERE l.resource=:resource AND o.kind='satisfied' AND o.status='pending'
@@ -166,7 +168,7 @@ def snapshot(path):
         "lastMasterCommitAgoSec": age(committed),
         "turnPointer": pointer_status(path.parent), "activation": "unverified",
         "successCallbacks": {"pending": pending, "inFlight": busy, "runtimeHandoff": handoff,
-                             "noTransport": unavailable, "oldestSec": age(oldest)},
+                             "verifyCapacity": capacity, "verifyTransition": transition, "noTransport": unavailable, "oldestSec": age(oldest)},
         "acceptance": "unverified",
     }
 
@@ -204,7 +206,7 @@ def display(data):
     meaning = {"disabled": "已禁用", "advertised": "已发布候选", "unknown": "无法确认"}
     print(f"回合指针 {pointer}（{meaning[pointer]}），容器是否生效仍需核对")
     print(f"待投递的上线回调 {cb['pending']}（in_flight {cb['inFlight']}，"
-          f"等待运行时交接 {cb['runtimeHandoff']}，连接未就绪 {cb['noTransport']}），"
+          f"等待运行时交接 {cb['runtimeHandoff']}，等待验收名额 {cb['verifyCapacity']}，等待下一班 {cb['verifyTransition']}，连接未就绪 {cb['noTransport']}），"
           f"最久 {duration(cb['oldestSec'])}；投递不代表验收完成")
     if (cb["oldestSec"] or 0) >= 300:
         print("  上线回调已等待至少 5 分钟，请核对实际回合版本和在途会话")

@@ -19,6 +19,6 @@ export function deviceCaDir(): string {
 }
 
 /** Validation, deduplication and warning ownership stay with certificate issuance. */
-export function masterCertIpSanCandidates(): string[] {
-  return (process.env.OPENCLAUDE_MASTER_CERT_IP_SANS ?? "").split(",");
+export function masterCertIpSansRaw(): string {
+  return process.env.OPENCLAUDE_MASTER_CERT_IP_SANS ?? "";
 }

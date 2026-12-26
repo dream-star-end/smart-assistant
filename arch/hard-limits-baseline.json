@@ -3,8 +3,8 @@
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
   "generatedFrom": "3900b8c51",
   "summary": {
-    "totalEntries": 1149,
-    "totalFiles": 687
+    "totalEntries": 1148,
+    "totalFiles": 686
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -827,7 +827,6 @@
     "packages/gateway/src/ocFigCheckCli.ts|MONO_BG_MAX": 1,
     "packages/gateway/src/originInjectBackoff.ts|ORIGIN_INJECT_RETRY_BUDGET": 1,
     "packages/gateway/src/outboundRing.ts|FENCED_TURN_CAP": 1,
-    "packages/gateway/src/pendingPermissionSnapshot.ts|GATEWAY_PENDING_PERMISSION_TTL_MS": 1,
     "packages/gateway/src/presAesth.ts|MAX_BULLETS": 1,
     "packages/gateway/src/presAesth.ts|MAX_BULLET_CHARS": 1,
     "packages/gateway/src/projectAssetCollector.ts|EXCERPT_PARSE_TIMEOUT_MS": 1,

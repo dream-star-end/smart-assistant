@@ -40,6 +40,7 @@ export interface AutoDreamOptimizerRuntime {
     path: string
     identity: AutoDreamOptimizerIdentity
     body: Record<string, unknown>
+    signal?: AbortSignal
   }): Promise<Record<string, unknown>>
 }
 
@@ -137,18 +138,28 @@ export function makeAutoDreamOptimizerHandler(deps: {
       )
       return
     }
+    const controller = new AbortController()
+    const cancel = () => controller.abort()
+    let watching = false
     try {
       const body = await readBody(
         req,
         path === AUTO_DREAM_OPTIMIZER_ADMIT_PATH ? LEGACY_ADMIT_MAX_BODY_BYTES : MAX_BODY_BYTES,
       )
+      if (path === AUTO_DREAM_OPTIMIZER_ADMIT_PATH && body.operation === 'memory.consolidate.v3') {
+        if (res.destroyed) return
+        res.once('close', cancel)
+        watching = true
+      }
       const result = await runtime.handle({
         path,
         identity: { userId: identity.userId, containerId: identity.containerId },
         body,
+        ...(watching ? { signal: controller.signal } : {}),
       })
       send(res, 200, result, requestId)
     } catch (err) {
+      if (controller.signal.aborted) return
       const message = err instanceof Error ? err.message : String(err)
       const status = message.startsWith('AUTO_DREAM_INVALID_') ? 400 : 409
       send(
@@ -157,6 +168,8 @@ export function makeAutoDreamOptimizerHandler(deps: {
         { error: { code: message.slice(0, 100), message: 'request rejected' } },
         requestId,
       )
+    } finally {
+      if (watching) res.off('close', cancel)
     }
   }
 }

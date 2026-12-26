@@ -10,6 +10,7 @@ import {
 } from './codexLifecycle.js'
 export { readLatestCodexNativeHandoff } from './codexLifecycle.js'
 import { CodexNativeContext } from './codexNativeContext.js'
+import { getCodexNativeGeneration } from './codexNativeGeneration.js'
 import { withFreshPromptPrivacy } from '../promptPrivacyRuntime.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import { MEMORY_FILE_RE, identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage'
@@ -611,6 +612,7 @@ export class CodexAppServerRunner extends EventEmitter {
   private cachedOverrides: CodexLaunchOverrides | null = null
   private codexRouteConfig: CodexProviderConfigOverride | null = null
   private spawnedProviderSignature: string | null = null
+  private spawnedNativeGeneration = 0
   /** Native thread instructions for a remote lane (already carrying the tool-naming notice). */
   private remoteInstructions: string | null = null
 
@@ -695,16 +697,28 @@ export class CodexAppServerRunner extends EventEmitter {
 
   private recall?: AstraTurnRecall
 
-  private hasLocalTools(): boolean {
-    return !!this.opts.config && !this.opts.remote && !this.opts.hermeticNoTools &&
+  private isLocalToolLane(): boolean {
+    return !this.opts.remote && !this.opts.hermeticNoTools &&
       !shouldOmitPlatformMcp(this.opts.agentId, this.opts.sessionKey) &&
       !isRegisteredAssistantOrchestrator(this.opts.sessionKey)
   }
 
-  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>) {
+  private hasLocalTools(): boolean {
+    return !!this.opts.config && this.isLocalToolLane()
+  }
+
+  private routeOrCatalogChanged(): boolean {
+    if (this.spawnedProviderSignature !== null && this.spawnedProviderSignature !== this.codexRouteSignature()) {
+      return true
+    }
+    return this.spawnedNativeGeneration !== getCodexNativeGeneration() &&
+      !this.advisorReadOnly && this.isLocalToolLane()
+  }
+
+  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>, delivery?: import('./memoryPromptPolicy.js').HintDelivery) {
     if (!isPersonalAstra(this.model) || !this.hasLocalTools()) return
     this.recall ??= new AstraTurnRecall(MEMORY_FILE_RE)
-    return this.recall.bind(query, allowed, readIndex)
+    return this.recall.bind(query, allowed, readIndex, delivery)
   }
 
   needsRestartForConfigChange(changes: CodexConfigChangeSet): boolean {
@@ -1266,6 +1280,9 @@ export class CodexAppServerRunner extends EventEmitter {
     }
     const inflight = this._spawnPromise
     if (inflight) return inflight
+    // Capture before initialization: a change while warming up must invalidate
+    // this process too. Never read the new generation on a warm reuse.
+    this.spawnedNativeGeneration = getCodexNativeGeneration()
     const spawned = this._ensureSpawnedInternal(repoSnap, effectiveCwd)
     this._spawnPromise = spawned
     try {

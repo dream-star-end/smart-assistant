@@ -13,6 +13,7 @@ const {
   captureMemorySnapshot,
   isCurrentEvidenceTool,
   recordSnapshotDiff,
+  recordProvidedMemoryHints,
 } = await import('../memoryTurnObserver.js')
 const { MemoryDir, closeSessionsDb, getSessionsDb } = await import('@openclaude/storage')
 
@@ -74,6 +75,26 @@ describe('turn_snapshot shared memory dir attribution', () => {
     assert.equal(new MemoryDir('auditor').dirPath(), auditorDir)
     assert.notEqual(snap.dirRealPath, auditorDir)
     assert.equal(snap.core.has('shared.md'), true)
+  })
+
+  test('nonempty libraries are not delivery evidence; only actual provided counts are recorded', async () => {
+    const dir = join(TEST_HOME, 'agents', 'main', 'memory')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'never-shown.md'), 'unrelated note')
+    const sessionKey = 'agent:main:webchat:dm:provided'
+    await beginMemoryTurnTracking({ sessionKey, turnIndex: 1, agentId: 'main', userText: 'hello' })
+    const db = await getSessionsDb()
+    const events = () => db.prepare(
+      'SELECT result_count, metadata_json FROM memory_usage_events WHERE session_key=?',
+    ).all(sessionKey)
+    assert.deepEqual(events(), [])
+    await recordProvidedMemoryHints(sessionKey, 'main', 1, 0)
+    assert.deepEqual(events(), [])
+    await recordProvidedMemoryHints(sessionKey, 'main', 1, 2)
+    assert.deepEqual(events(), [{
+      result_count: 2, metadata_json: JSON.stringify({ source: 'turn_hints', stage: 'provided' }),
+    }])
+    await recordSnapshotDiff({ sessionKey, turnIndex: 1, agentId: 'main' })
   })
 
   test('recordSnapshotDiff marks shared-symlink writes as attribution-ambiguous', async () => {

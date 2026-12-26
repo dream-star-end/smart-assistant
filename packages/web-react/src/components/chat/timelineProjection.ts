@@ -24,6 +24,7 @@ import {
   sanitizeChatMessages,
 } from "../../lib/chat/sanitizeChatMessages";
 import { readUserError } from "../../lib/userErrorView";
+import { projectDetachedTerminals } from "./detachedTerminals";
 import {
   collectSuppressedContextRebuiltIds,
   deduplicateAdjacentContextRebuiltDividers,
@@ -78,6 +79,9 @@ function fingerprintTailPart(m: ChatMessage): string {
     m._recoveryOfClientMessageId ?? "",
     m._automaticRecovery ? 1 : 0,
     m._clientMessageId ?? "",
+    m.role === "assistant" && (m._errorCode || m._errorCardSnapshot || m.usage?.waived)
+      ? `${m._turnTapeComplete ? 1 : 0}:${m._turnTapeId ?? ""}:${m._turnKey ?? ""}`
+      : "",
     m._timelineUnitKey ?? "",
     m._payloadDeferred ? 1 : 0,
     m._timelineAuxiliary ?? "",
@@ -588,7 +592,7 @@ export function projectTimelineMessages(
         splitStoppedNarration(
           returnStrayRowsToOwnerTurn(
             suppressRedundantEmptyTurnNotices(
-              continuationViewMessages.filter((m) => isRenderableProjectedRow(m, filterOpts)),
+              projectDetachedTerminals(continuationViewMessages, (m) => isRenderableProjectedRow(m, filterOpts)),
               turnLineageParents,
             ),
           ),

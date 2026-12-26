@@ -115,8 +115,33 @@ class Client(unittest.TestCase):
         self.wt.host.assert_called_once_with(['npm', 'run', 'typecheck'], pool.LOCAL_SEC, capture=False)
         self.wt.dispatch.assert_called_once()
 
+    def test_remote_only_cannot_start_a_local_job_or_share_a_local_success(self):
+        self.wt.snapshot.return_value = None
+        for profile in ('root-ts', 'typecheck'):
+            self.assertEqual(pool.run_profiles(self.wt, profile, self.cache, False, remote_only=True), 75)
+        self.wt.dispatch.assert_not_called()
+        self.wt.snapshot.return_value = PIN
+        self.assertEqual(pool.run_profiles(self.wt, 'root-ts', self.cache, False, remote_only=True), 75)
+        self.wt.dispatch.side_effect = lambda req: dict(req, rc=0) if req['profile'] == 'root-ts' else None
+        self.assertEqual(pool.run_profiles(self.wt, 'typecheck', self.cache, False, remote_only=True), 75)
+        self.assertEqual([c.args[0]['profile'] for c in self.wt.dispatch.call_args_list],
+                         ['root-ts', 'root-ts', 'web-ts'])
+        for rc in (0, 1, 75, 124):
+            self.wt.dispatch.side_effect = lambda req: dict(req, rc=rc)
+            self.assertEqual(pool.run_profiles(self.wt, 'root-ts', self.cache, False, remote_only=True), rc)
+        self.wt.local.assert_not_called()
+        self.wt.host.assert_not_called()
+        with patch.object(pool, 'singleflight', return_value=0) as share:
+            pool.precheck(self.wt, 'root-ts', self.cache)
+            pool.precheck(self.wt, 'root-ts', self.cache, remote_only=True)
+        self.assertNotEqual(share.call_args_list[0].args[1], share.call_args_list[1].args[1])
+
     def test_local_diagnostics_and_cold_deadline(self):
-        self.assertGreater(pool.RELAY_SEC, 2 * 10 + 300 + 300 + 90 + 90 + 890)
+        from v5_pool_broker import BrokerConfig
+        cfg = BrokerConfig(skip_commercial_queue_check=True)
+        for name in pool.PROFILES:
+            overhead = 2 * cfg.status_timeout_sec + 300 + cfg.sync_timeout_sec + 90 + 90
+            self.assertGreater(pool.relay_budget(name), overhead + cfg.run_budget(name))
         with patch.dict(os.environ, {
             'OC_POOL_BROKER_ENV': '/nonexistent/oc-v5-pool-broker.env',
             'OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK': '',

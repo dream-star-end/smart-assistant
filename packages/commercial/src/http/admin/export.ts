@@ -74,6 +74,11 @@ export async function handleAdminExportLedgerCsv(
         filter: {
           user_id: filter.userId ?? null,
           reason: filter.reason ?? null,
+          scope: filter.scope ?? null,
+          source: filter.source ?? null,
+          bucket: filter.bucket ?? null,
+          ref_id: filter.refId ?? null,
+          ref_type: filter.refType ?? null,
           from: filter.from ?? null,
           to: filter.to ?? null,
         },

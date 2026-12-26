@@ -1,6 +1,6 @@
 # `oc-system` 全量操作与风险分层速查
 
-> 运行时请以 `oc-system catalog` 返回的本人当前可用目录为准（当前后端共注册 **53 项全环境操作 + 2 项个人版 Google Flow 专属管理员操作 = 55 项**）。`--request-id` 每次新提议使用唯一标识（如 UUID）；断流重试复用同一 `--request-id`，先用 `oc-system result <proposalId>` 或 `--request-id <key>` 查询状态。
+> 运行时请以 `oc-system catalog` 返回的本人当前可用目录为准（**53 项全环境操作 + 3 项个人版专属管理员操作（Google Flow 2 项、远端反重力 1 项）= 56 项**）。`--request-id` 每次新提议使用唯一标识（如 UUID）；断流重试复用同一 `--request-id`，先用 `oc-system result <proposalId>` 或 `--request-id <key>` 查询状态。
 
 ## 1. CLI 命令模式
 
@@ -74,7 +74,7 @@ oc-system result --request-id <原request-id>
 
 ## 3. 低风险直通写操作（`riskTier: "low"`）
 
-- **当前 P0 策略下无开放的 `low` 直通写操作**：后端安全闸门（`legacyWriteAdapter` + `preferenceOperations`）将全部 23 项全环境写操作及 1 项个人版 Flow 专属写操作统一约束为不低于 `medium`，对任一写操作调用 `oc-system apply` 均会被服务端拒绝并返回 `CONFIRMATION_REQUIRED`。
+- **当前 P0 策略下无开放的 `low` 直通写操作**：后端安全闸门（`legacyWriteAdapter` + `preferenceOperations`）将全部 23 项全环境写操作及 2 项个人版专属写操作统一约束为不低于 `medium`，对任一写操作调用 `oc-system apply` 均会被服务端拒绝并返回 `CONFIRMATION_REQUIRED`。
 - 所有写操作现阶段一律使用 `oc-system prepare` 生成确认卡交由本人在浏览器确认。未来仅当服务端对特定可逆操作动态放开 L1 准入时，才按 `catalog` 返回的实时 `riskTier` 使用 `apply`。
 
 ---
@@ -121,13 +121,14 @@ oc-system result --request-id <原request-id>
 | `mcp.remote.delete` | `{"serverId":"..."}` | 永久移除远程 MCP 服务器配置 |
 | `devapi.keys.revoke` | `{"keyId":"..."}` | 立即吊销该开发者 API Key，使用该 Key 的外部调用将立刻失效 |
 
-### 5.2 平台管理员专属高风险（仅实时 `admin` 角色，共 2 项全环境 + 1 项个人版 Flow 专属）
+### 5.2 平台管理员专属高风险（仅实时 `admin` 角色，共 2 项全环境 + 2 项个人版专属）
 
 | `operationId` | 参数结构 | 风险提示要点 |
 |---|---|---|
 | `admin.users.adjust-credits` | `{"userId":"...","deltaCents":1000,"memo":"..."}` | 调整用户积分余额（单次不超过 ±¥100,000，不可扣成负数，详见 `oc-system skill admin-ops`） |
 | `admin.settings.update` | `{"key":"...","value":...,"reason":"..."}` | 修改白名单非密钥标量系统设置，须明确全站影响范围 |
 | `admin.pools.flow-enable` *(个人版 Flow 专属)* | `{"slot":1,"music":true,"recoverOnce":false}` | 验证并恢复已登记的 Google Flow 服务专窗（限实例所有者 `main` 会话） |
+| `admin.pools.antigravity-reverify` *(个人版远端反重力专属)* | `{"profileId":"<UUID>"}` | 限实例所有者在 `main` 会话本人确认。仅对已登记、活跃但未就绪的远端反重力配置授权当前驱动策略并复验。按原预算实际消耗额度；受理后须回查就绪状态，不能直接宣称已恢复。 |
 
 ## 6. 安全刻意不代办项（仅指引浏览器亲自操作）
 

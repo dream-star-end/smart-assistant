@@ -57,6 +57,24 @@ export class AutoDreamOptimizerClient {
     private readonly fetcher: typeof undiciRequest = undiciRequest,
   ) {}
 
+  async consolidate(
+    input: { attemptId: string; phase: 'organize' | 'synthesize' | 'resolve'; evidence: unknown; authorizationEpoch?: string },
+    signal?: AbortSignal,
+  ): Promise<{ deferred: true } | { proposal: unknown }> {
+    const result = await this.post(ADMIT_PATH, {
+      operation: 'memory.consolidate.v3',
+      attemptId: input.attemptId, phase: input.phase, evidence: input.evidence,
+      ...(input.authorizationEpoch ? { authorizationEpoch: input.authorizationEpoch } : {}),
+    }, signal)
+    if (result.attemptId !== input.attemptId) throw new Error('AUTO_DREAM_ENHANCED_ID_MISMATCH')
+    if (result.deferred === true && !('proposal' in result)) return { deferred: true }
+    if (!result.proposal || typeof result.proposal !== 'object' ||
+        Array.isArray(result.proposal) || 'deferred' in result) {
+      throw new Error('AUTO_DREAM_INVALID_ENHANCED_RESPONSE')
+    }
+    return { proposal: result.proposal }
+  }
+
   async admit(input: {
     runId: string
     callId: string
@@ -362,7 +380,7 @@ export class AutoDreamOptimizerClient {
     this.findingRetryTimers.set(agentId, timer)
   }
 
-  private async post(path: string, body: unknown): Promise<Record<string, unknown>> {
+  private async post(path: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const endpoint = this.env ?? masterRequestSettings()
     const base = endpoint.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
     const token = endpoint.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
@@ -374,6 +392,7 @@ export class AutoDreamOptimizerClient {
         'content-type': 'application/json',
       },
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     })
     const chunks: Buffer[] = []
     let size = 0

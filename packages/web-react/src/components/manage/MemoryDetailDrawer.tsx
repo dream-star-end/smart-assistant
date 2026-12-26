@@ -4,13 +4,15 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
-  FileCode2,
+  PauseCircle,
+  MessagesSquare,
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useId, useState } from "react";
-import { api, apiErrorMessage } from "../../lib/api";
-import { useDeveloperMode } from "../../lib/developerMode";
+import { useCallback, useEffect, useState } from "react";
+import { api, ApiError, apiErrorMessage } from "../../lib/api";
+import type { MemoryPauseAction } from "../../lib/api/memorySkillsLazyImpl";
+
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
@@ -22,7 +24,7 @@ import {
   Input,
   ListSkeleton,
   Sheet,
-  Switch,
+
   Textarea,
   TimeAgo,
   useConfirm,
@@ -30,12 +32,12 @@ import {
 import {
   Disclosure,
   EMPTY_FRONT,
-  MEMORY_FILE_RE,
+  memoryTitle,
   type MemoryFileMetaExt,
+  type MemorySessionNavigation,
   type MemoryFront,
   TypeChips,
   deriveTitleFallback,
-  formatMemorySource,
   parseMemoryDoc,
   serializeMemoryDoc,
   slugifyMemoryName,
@@ -49,10 +51,13 @@ export type MemoryDetailDrawerProps =
       auth: AuthSession;
       agentId: string;
       file: MemoryFileMetaExt;
+      personalRecall?: boolean;
+      memorySession?: MemorySessionNavigation;
+      onPauseChanged?: (action: MemoryPauseAction) => void;
       hasPrev?: boolean;
       hasNext?: boolean;
       onNavigate?: (dir: "prev" | "next") => void;
-      onArchive?: (file: MemoryFileMetaExt) => Promise<void> | void;
+      onArchive?: (file: MemoryFileMetaExt) => Promise<boolean | void> | void;
       onReload: () => void;
       onClose: () => void;
       onDeleted: () => void;
@@ -63,6 +68,7 @@ export type MemoryDetailDrawerProps =
       auth: AuthSession;
       agentId: string;
       existing: string[];
+      defaultType?: "user" | "feedback";
       onClose: () => void;
       onCreated: () => void;
     };
@@ -70,7 +76,7 @@ export type MemoryDetailDrawerProps =
 /**
  * 记忆右侧详情/新建抽屉（桌面端 420px 右侧滑出，移动端全屏）。
  * - 降低使用门槛：「什么时候想起它（description）」改为折叠选填，留空由后端/摘要自动兜底；
- * - 底部折叠「来源与使用情况」与「高级（查看/编辑源码或存储标识）」；
+ * - 默认展示已保存内容、范围与可验证的来源，不展示文件标识或源码。
  * - 完整保留 409 乐观锁冲突处理与加载失败阻断写入保护。
  */
 export function MemoryDetailDrawer(props: MemoryDetailDrawerProps) {
@@ -86,6 +92,9 @@ function EditMemoryDrawer({
   auth,
   agentId,
   file,
+  personalRecall,
+  memorySession,
+  onPauseChanged,
   hasPrev,
   hasNext,
   onNavigate,
@@ -95,7 +104,7 @@ function EditMemoryDrawer({
   onDeleted,
 }: Extract<MemoryDetailDrawerProps, { mode: "edit" }>) {
   const [content, setContent] = useState("");
-  const [baseline, setBaseline] = useState<{ content: string; version: string }>({
+  const [baseline, setBaseline] = useState<Awaited<ReturnType<typeof api.getMemoryFile>>>({
     content: "",
     version: "",
   });
@@ -103,19 +112,22 @@ function EditMemoryDrawer({
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [archiving, setArchiving] = useState(false);
+  const [changing, setChanging] = useState<MemoryPauseAction | null>(null);
   const [saved, setSaved] = useState(false);
-  const [sourceMode, setSourceMode] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [showTrigger, setShowTrigger] = useState(false);
-  const [showProvenance, setShowProvenance] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+
   const [loadErr, setLoadErr] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [conflict, setConflict] = useState<{ content: string; version: string } | null>(null);
   const [retryKey, setRetryKey] = useState(0);
-  const [developerMode] = useDeveloperMode();
+
   const [confirm, confirmEl] = useConfirm();
-  const sourceId = useId();
-  const effectiveSourceMode = developerMode && sourceMode;
+  const paused = file.paused === true;
+  const busy = saving || deleting || archiving || changing !== null;
+  const canChange = agentId === "main" && baseline.paused === paused && Boolean(baseline.version) && Boolean(onPauseChanged);
+  const sessionId = baseline.sourceSessionVerified === true && typeof baseline.sourceSessionId === "string"
+    && /^[a-zA-Z0-9_-]{1,160}$/.test(baseline.sourceSessionId) ? baseline.sourceSessionId : null;
 
   const normalizeFront = useCallback(
     (f: MemoryFront | null): MemoryFront =>
@@ -127,7 +139,8 @@ function EditMemoryDrawer({
 
   const doc = parseMemoryDoc(content);
   const front = normalizeFront(doc.front);
-  const title = front.name.trim() || file.name?.trim() || file.file.replace(/\.md$/i, "");
+  const title = memoryTitle({ ...file, name: front.name.trim() || file.name, description: front.description || file.description });
+  const picture = front.type === "user" ? "heart" : "notes";
 
   useEffect(() => {
     void retryKey;
@@ -136,16 +149,17 @@ function EditMemoryDrawer({
     setContent("");
     setBaseline({ content: "", version: "" });
     setSaved(false);
-    setSourceMode(false);
+    setEditing(false);
     setLoadErr(null);
     setErr(null);
     setConflict(null);
-    api
-      .getMemoryFile(auth, agentId, file.file)
+    const request = paused ? api.getMemoryFile(auth, agentId, file.file, "paused")
+      : api.getMemoryFile(auth, agentId, file.file);
+    request
       .then((d) => {
         if (!alive) return;
         setContent(d.content);
-        setBaseline({ content: d.content, version: d.version });
+        setBaseline(d);
       })
       .catch((e) => {
         if (alive) setLoadErr(apiErrorMessage(e, "加载记忆内容失败"));
@@ -156,7 +170,7 @@ function EditMemoryDrawer({
     return () => {
       alive = false;
     };
-  }, [auth, agentId, file.file, retryKey]);
+  }, [auth, agentId, file.file, paused, retryKey]);
 
   const dirty = content !== baseline.content;
 
@@ -182,6 +196,7 @@ function EditMemoryDrawer({
 
   const runSave = useCallback(
     async (version: string) => {
+      if (paused || busy) return;
       if (!version) {
         setErr("内容尚未加载完成，请先重新加载再保存。");
         return;
@@ -191,21 +206,24 @@ function EditMemoryDrawer({
       try {
         const res = await api.putMemoryFile(auth, agentId, file.file, content, version);
         if (res.ok) {
-          setBaseline({ content, version: res.version });
+          setBaseline({ content, version: res.version, paused: baseline.paused });
           setConflict(null);
           setSaved(true);
+          setEditing(false);
           setTimeout(() => setSaved(false), 1500);
           onReload();
           return;
         }
         setConflict(res.conflict);
       } catch (e) {
-        setErr(apiErrorMessage(e, "保存失败"));
+        setErr(e instanceof ApiError && (e.status === 404 || e.status === 409)
+          ? "这条记忆的状态已变化。修改还在这里，请先复制，再重新打开。"
+          : "保存失败，修改仍保留在这里。请稍后重试。");
       } finally {
         setSaving(false);
       }
     },
-    [auth, agentId, file.file, content, onReload],
+    [auth, agentId, file.file, content, onReload, baseline.paused, paused, busy],
   );
 
   const save = useCallback(() => void runSave(baseline.version), [runSave, baseline.version]);
@@ -213,45 +231,75 @@ function EditMemoryDrawer({
   const overwriteWithMine = useCallback(() => {
     const c = conflict;
     if (!c) return;
-    setConflict(null);
-    setBaseline((b) => ({ ...b, version: c.version }));
     void runSave(c.version);
   }, [conflict, runSave]);
 
-  const loadLatest = useCallback(() => {
+  const loadLatest = useCallback(async () => {
     const c = conflict;
-    if (!c) return;
+    if (!c || saving || !await confirm({
+      title: "放弃未保存的修改？", body: "载入最新内容会替换你的草稿。", danger: true,
+      confirmText: "载入最新内容", cancelText: "保留草稿",
+    })) return;
     setContent(c.content);
-    setBaseline({ content: c.content, version: c.version });
+    setBaseline({ content: c.content, version: c.version, paused: baseline.paused });
     setConflict(null);
-  }, [conflict]);
+    setErr(null);
+  }, [conflict, saving, confirm, baseline.paused]);
+
+  const changePause = useCallback(async (action: MemoryPauseAction) => {
+    if (busy || editing || !canChange || !onPauseChanged || paused === (action === "pause")) return;
+    const epoch = auth.snapshot().epoch;
+    setChanging(action);
+    setErr(null);
+    try {
+      await api.changeMemoryPause(auth, agentId, file.file, action, baseline.version);
+      if (epoch === auth.snapshot().epoch) onPauseChanged(action);
+    } catch (e) {
+      if (epoch !== auth.snapshot().epoch) return;
+      if (e instanceof ApiError && e.status === 423) {
+        setErr("记忆正在使用中，请稍后重试。");
+      } else if (e instanceof ApiError && (e.status === 409 || e.status === 404)) {
+        setErr(action === "resume"
+          ? "原记忆有变化，或已有同名记忆。没有覆盖任何内容，请返回后重新查看。"
+          : "记忆已变化，没有执行这次操作。请返回后重新查看。");
+        onReload();
+      } else if (e instanceof ApiError && e.status === 400 && action === "resume") {
+        setErr("这条记忆当前不符合恢复条件，仍保持暂停。");
+      } else setErr("未能确认结果，请返回后刷新查看。");
+    } finally {
+      if (epoch === auth.snapshot().epoch) setChanging(null);
+    }
+  }, [busy, editing, canChange, onPauseChanged, paused, auth, agentId, file.file, baseline.version, onReload]);
 
   const remove = useCallback(async () => {
+    if (busy || editing) return;
+    const epoch = auth.snapshot().epoch;
     const ok = await confirm({
-      title: `删除记忆「${title}」？`,
-      body: "删除后专家将不再参考这条记忆，且无法恢复。",
+      title: "忘记这条记忆？",
+      body: "这条记忆将被永久删除，无法恢复。原对话不会一起删除。",
       danger: true,
       confirmText: "确认删除",
     });
-    if (!ok) return;
+    if (!ok || epoch !== auth.snapshot().epoch) return;
+    if (paused) return changePause("forget-paused");
     setDeleting(true);
     setErr(null);
     try {
-      await api.deleteMemoryFile(auth, agentId, file.file);
+      const removed = await api.deleteMemoryFile(auth, agentId, file.file);
+      if (!removed) throw new Error("未删除");
       onReload();
       onDeleted();
-    } catch (e) {
-      setErr(apiErrorMessage(e, "删除失败"));
+    } catch {
+      setErr("删除失败，请稍后重试。");
       setDeleting(false);
     }
-  }, [auth, agentId, file.file, title, confirm, onReload, onDeleted]);
+  }, [auth, agentId, file.file, confirm, onReload, onDeleted, busy, editing, paused, changePause]);
 
   const handleArchive = useCallback(async () => {
     if (!onArchive || archiving) return;
     setArchiving(true);
     try {
-      await onArchive(file);
-      onClose();
+      if ((await onArchive(file)) !== false) onClose();
     } finally {
       setArchiving(false);
     }
@@ -259,6 +307,7 @@ function EditMemoryDrawer({
 
   const guardDiscard = useCallback(
     (proceed: () => void) => {
+      if (busy) return;
       if (!dirty) {
         proceed();
         return;
@@ -273,7 +322,7 @@ function EditMemoryDrawer({
         if (ok) proceed();
       });
     },
-    [dirty, confirm],
+    [dirty, confirm, busy],
   );
 
   const requestClose = useCallback(() => guardDiscard(onClose), [guardDiscard, onClose]);
@@ -305,7 +354,7 @@ function EditMemoryDrawer({
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 px-4 py-3">
             <div className="min-w-0 flex-1">
               <h2 className="truncate text-section font-semibold tracking-tight text-fg">
-                {title}
+                {editing ? "修改记忆" : "记忆详情"}
               </h2>
               {file.expired && (
                 <Badge tone="warning" size="sm" className="oc-badge-craft mt-1">
@@ -377,7 +426,7 @@ function EditMemoryDrawer({
                   </Button>
                 }
               >
-                {loadErr}（可能是专家正在启动）。为避免覆盖服务端上的真实内容，加载成功前不能编辑。
+                暂时无法查看，请稍后重试。
               </Alert>
             ) : (
               <div className="flex flex-col gap-4">
@@ -396,13 +445,13 @@ function EditMemoryDrawer({
                     tone="warning"
                     density="compact"
                     className="oc-callout oc-callout-warning rounded-xl"
-                    title="这条记忆在你编辑期间被专家更新了"
+                    title="这条记忆在你编辑期间有了变化"
                   >
                     <p>你可以用自己的版本覆盖，或载入最新内容重新编辑。</p>
                     <Disclosure
-                      label="查看专家写入的最新内容"
-                      srLabel="服务端最新内容"
-                      text={conflict.content}
+                      label="查看最新内容"
+                      srLabel="最新内容"
+                      text={parseMemoryDoc(conflict.content).body}
                     />
                     <div className="mt-2 flex flex-wrap gap-2">
                       <Button
@@ -410,6 +459,7 @@ function EditMemoryDrawer({
                         size="sm"
                         className="oc-btn-tactile oc-btn-primary-craft"
                         onClick={overwriteWithMine}
+                        disabled={saving || !conflict.version || !doc.body.trim()}
                       >
                         用我的版本覆盖
                       </Button>
@@ -418,6 +468,7 @@ function EditMemoryDrawer({
                         size="sm"
                         className="oc-btn-tactile oc-btn-secondary-craft"
                         onClick={loadLatest}
+                        disabled={saving}
                       >
                         放弃我的修改，载入最新
                       </Button>
@@ -425,39 +476,67 @@ function EditMemoryDrawer({
                   </Alert>
                 )}
 
-                {effectiveSourceMode ? (
-                  <div className="flex flex-col gap-2">
-                    <div className="oc-code-shell rounded-xl">
-                      <div className="oc-code-shell-header flex items-center gap-2 px-3.5 py-2 text-caption font-medium text-muted">
-                        <FileCode2
-                          size={13}
-                          strokeWidth={1.75}
-                          aria-hidden="true"
-                          className="text-accent"
-                        />
-                        <span>存储原文（源码模式）</span>
-                      </div>
-                      <Textarea
-                        value={content}
-                        onChange={(e) => setContent(e.target.value)}
-                        rows={14}
-                        spellCheck={false}
-                        aria-label="记忆源码"
-                        placeholder={"---\nname: …\ndescription: …\ntype: project\n---\n正文…"}
-                        className="min-h-64 resize-y rounded-none border-0 bg-transparent font-mono shadow-none focus:ring-0"
-                      />
+                {!editing ? (
+                  <>
+                    <div className={`garden-detail oc-surface-card garden-${picture}`}>
+                      <img src={`/memory-garden/${picture}.webp`} alt="" />
+                      <span className="text-caption text-muted">{picture === "heart" ? "关于我" : "做事习惯"}</span>
+                      <strong>{title}</strong>
                     </div>
-                    <p className="text-caption text-muted">
-                      源码模式直接编辑存储原文（含首部字段块）。改坏了字段块会影响标题与召回。
-                    </p>
-                  </div>
+                    <dl className="flex flex-col gap-3 text-body">
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-muted">使用范围</dt>
+                        <dd className="font-medium text-fg">{paused ? "已暂停使用" : file.expired ? "已过期"
+                          : personalRecall === false ? "仅在主动查找时" : "所有适用对话"}</dd>
+                      </div>
+                      {sessionId && (
+                        <div className="flex items-center justify-between gap-3">
+                          <dt className="text-muted">来源</dt>
+                          <dd>{memorySession?.canOpen(sessionId) ? (
+                            <button type="button" className="garden-link min-h-11" disabled={busy}
+                              onClick={() => memorySession.open(sessionId)}>
+                              <MessagesSquare size={15} aria-hidden="true" /> 查看原对话 <ChevronRight size={15} aria-hidden="true" />
+                            </button>
+                          ) : "来自对话"}</dd>
+                        </div>
+                      )}
+                      <div className="flex justify-between gap-3">
+                        <dt className="text-muted">最近更新</dt>
+                        <dd><TimeAgo value={file.mtimeMs} className="text-body text-fg" /></dd>
+                      </div>
+                      {file.expiresAt && (
+                        <div className="flex justify-between gap-3">
+                          <dt className="text-muted">保留至</dt><dd>{file.expiresAt}</dd>
+                        </div>
+                      )}
+                    </dl>
+                    {!paused && canChange && !file.expired && (
+                      <div className="oc-surface-recessed flex items-center justify-between gap-3 rounded-xl p-3">
+                        <p className="min-w-0 text-caption text-muted">暂时不用这条记忆？暂停后可以随时恢复。</p>
+                        <Button size="sm" variant="secondary" className="shrink-0 gap-1 max-sm:min-h-11"
+                          onClick={() => void changePause("pause")} loading={changing === "pause"} disabled={busy}>
+                          <PauseCircle size={14} aria-hidden="true" /> 暂停使用
+                        </Button>
+                      </div>
+                    )}
+                    <section className="border-t border-border pt-4">
+                      <h3 className="text-section font-semibold text-fg">记忆内容</h3>
+                      <p className="oc-surface-recessed mt-2 whitespace-pre-wrap rounded-xl px-4 py-3 text-body leading-relaxed text-fg [overflow-wrap:anywhere]">
+                        {doc.body}
+                      </p>
+                      {front.description && front.description !== doc.body.trim() && (
+                        <p className="mt-3 text-caption text-muted [overflow-wrap:anywhere]">摘要：{front.description}</p>
+                      )}
+                    </section>
+                  </>
                 ) : (
-                  <div className="flex flex-col gap-3.5">
+
+                  <fieldset className="flex min-w-0 flex-col gap-3.5" disabled={saving}>
                     <Field label="标题">
                       <Input
                         value={front.name}
                         onChange={(e) => setFront({ name: e.target.value })}
-                        placeholder="例如：常用项目栈"
+                        placeholder="例如：我的写作习惯"
                         autoComplete="off"
                       />
                     </Field>
@@ -491,114 +570,22 @@ function EditMemoryDrawer({
                       {showTrigger && (
                         <div className="mt-2">
                           <Field
-                            label="召回提示"
+                            label="使用提示"
                             hint="留空时会根据正文自动生成摘要，便于对话按需想起。"
                           >
                             <Input
                               value={front.description}
                               onChange={(e) => setFront({ description: e.target.value })}
-                              placeholder="例如：涉及部署与代码规范时参考"
+                              placeholder="例如：写周报时参考"
                               autoComplete="off"
                             />
                           </Field>
                         </div>
                       )}
                     </div>
-                  </div>
+                  </fieldset>
                 )}
 
-                {/* 底部折叠：来源与使用情况 */}
-                <div className="border-t border-border/70 pt-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowProvenance((v) => !v)}
-                    aria-expanded={showProvenance}
-                    className="-ml-2.5 gap-1 font-normal text-muted"
-                  >
-                    <ChevronRight
-                      size={13}
-                      aria-hidden="true"
-                      className={cn("transition-transform", showProvenance && "rotate-90")}
-                    />
-                    来源与使用情况
-                  </Button>
-                  {showProvenance && (
-                    <dl className="oc-surface-recessed mt-2 grid grid-cols-2 gap-x-3 gap-y-2 rounded-xl px-3.5 py-3 text-caption">
-                      <div>
-                        <dt className="text-faint">来源</dt>
-                        <dd className="mt-0.5 font-medium text-fg">
-                          {formatMemorySource(file.source)}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-faint">近 30 天使用</dt>
-                        <dd className="mt-0.5 font-medium tabular-nums text-fg">
-                          {typeof file.hitCount30d === "number" ? `${file.hitCount30d} 次` : "暂无记录"}
-                        </dd>
-                      </div>
-                      <div>
-                        <dt className="text-faint">最近更新</dt>
-                        <dd className="mt-0.5 text-muted">
-                          <TimeAgo value={file.mtimeMs} className="text-caption text-muted" />
-                        </dd>
-                      </div>
-                      {file.expiresAt && (
-                        <div>
-                          <dt className="text-faint">保留截止</dt>
-                          <dd
-                            className={cn(
-                              "mt-0.5 tabular-nums",
-                              file.expired ? "font-medium text-warning" : "text-muted",
-                            )}
-                          >
-                            {file.expiresAt}
-                            {file.expired ? "（已过期）" : ""}
-                          </dd>
-                        </div>
-                      )}
-                      {developerMode && file.sourceSessionId && (
-                        <div className="col-span-2">
-                          <dt className="text-faint">关联会话</dt>
-                          <dd className="mt-0.5 truncate font-mono text-caption text-muted">
-                            {file.sourceSessionId}
-                          </dd>
-                        </div>
-                      )}
-                    </dl>
-                  )}
-                </div>
-
-                {/* 底部折叠：高级（查看/编辑源码）— 仅开启开发者模式时展示 */}
-                {developerMode && (
-                  <div className="border-t border-border/70 pt-2">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setShowAdvanced((v) => !v)}
-                      aria-expanded={showAdvanced}
-                      className="-ml-2.5 gap-1 font-normal text-muted"
-                    >
-                      <ChevronRight
-                        size={13}
-                        aria-hidden="true"
-                        className={cn("transition-transform", showAdvanced && "rotate-90")}
-                      />
-                      高级（查看/编辑源码）
-                    </Button>
-                    {showAdvanced && (
-                      <div className="oc-surface-recessed mt-2 flex items-center justify-between gap-3 rounded-xl px-3.5 py-2.5">
-                        <label
-                          htmlFor={sourceId}
-                          className="cursor-pointer text-caption font-medium text-muted"
-                        >
-                          编辑源码
-                        </label>
-                        <Switch id={sourceId} checked={sourceMode} onCheckedChange={setSourceMode} />
-                      </div>
-                    )}
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -606,24 +593,35 @@ function EditMemoryDrawer({
           {/* 底部操作栏 */}
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/80 bg-surface px-4 py-3">
             <div className="flex items-center gap-1.5">
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={remove}
-                loading={deleting}
-                disabled={saving || archiving}
-                className="oc-btn-tactile gap-1 text-danger hover:bg-hover"
-              >
-                <Trash2 size={14} strokeWidth={1.75} />
-                删除
-              </Button>
-              {onArchive && (
+              {editing ? (
+                <Button size="sm" variant="ghost" disabled={saving}
+                  onClick={() => guardDiscard(() => {
+                    setContent(baseline.content);
+                    setConflict(null);
+                    setErr(null);
+                    setEditing(false);
+                  })}>取消</Button>
+              ) : (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={remove}
+                  loading={deleting || changing === "forget-paused"}
+                  disabled={busy || loading || Boolean(loadErr) || (paused && !canChange)}
+                  className="oc-btn-tactile gap-1 text-danger hover:bg-hover"
+                >
+                  <Trash2 size={14} strokeWidth={1.75} />
+                  忘记这条记忆
+                </Button>
+              )}
+              {onArchive && !editing && !paused && (
+
                 <Button
                   variant="ghost"
                   size="sm"
                   onClick={() => void handleArchive()}
                   loading={archiving}
-                  disabled={saving || deleting}
+                  disabled={busy || loading || Boolean(loadErr)}
                   className="oc-btn-tactile gap-1 text-muted hover:text-fg"
                   title="移入记忆回收站（随时可恢复）"
                 >
@@ -643,17 +641,23 @@ function EditMemoryDrawer({
                   {saved ? "已保存" : "未保存"}
                 </span>
               )}
-              <Button
+              {paused ? (
+                <Button variant="primary" size="sm" loading={changing === "resume"}
+                  className="oc-btn-tactile oc-btn-primary-craft max-sm:min-h-11"
+                  onClick={() => void changePause("resume")} disabled={busy || !canChange || file.expired || Boolean(loadErr)}>
+                  恢复使用
+                </Button>
+              ) : <Button
                 variant="primary"
                 size="sm"
                 className="oc-btn-tactile oc-btn-primary-craft"
-                onClick={save}
+                onClick={editing ? save : () => setEditing(true)}
                 loading={saving}
-                disabled={!dirty || loading || deleting || Boolean(conflict) || Boolean(loadErr)}
+                disabled={(editing && (!dirty || !doc.body.trim())) || loading || busy || Boolean(conflict) || Boolean(loadErr)}
               >
                 {saved ? <Check size={14} strokeWidth={1.9} /> : null}
-                {saved ? "已保存" : "保存"}
-              </Button>
+                {editing ? "保存" : "修改记忆"}
+              </Button>}
             </div>
           </div>
         </div>
@@ -668,17 +672,18 @@ function CreateMemoryDrawer({
   auth,
   agentId,
   existing,
+  defaultType = "user",
   onClose,
   onCreated,
 }: Extract<MemoryDetailDrawerProps, { mode: "create" }>) {
-  const [front, setFrontState] = useState<MemoryFront>({ ...EMPTY_FRONT, type: "user" });
+  const [front, setFrontState] = useState<MemoryFront>({ ...EMPTY_FRONT, type: defaultType });
   const [body, setBody] = useState("");
-  const [customFile, setCustomFile] = useState("");
+
   const [showTrigger, setShowTrigger] = useState(false);
-  const [showAdvanced, setShowAdvanced] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const [developerMode] = useDeveloperMode();
+
   const [confirm, confirmEl] = useConfirm();
 
   const setFront = useCallback(
@@ -687,25 +692,9 @@ function CreateMemoryDrawer({
   );
 
   const effectiveTitle = front.name.trim() || deriveTitleFallback(body);
-  const autoFile = uniqueMemoryFile(slugifyMemoryName(effectiveTitle), existing);
-  const trimmedCustom = customFile.trim();
-  const normalizedCustom = trimmedCustom
-    ? /\.md$/i.test(trimmedCustom)
-      ? trimmedCustom
-      : `${trimmedCustom}.md`
-    : "";
-  const customInvalid = Boolean(normalizedCustom) && !MEMORY_FILE_RE.test(normalizedCustom);
-  const customDuplicate = Boolean(normalizedCustom) && existing.includes(normalizedCustom);
-  const fileError = customInvalid
-    ? "标识需以字母或数字开头，只能含字母、数字、- 与 _"
-    : customDuplicate
-      ? "已存在同名记忆，请换一个"
-      : null;
-  const filename = normalizedCustom && !fileError ? normalizedCustom : autoFile;
-
-  // 零门槛：只需填写记忆内容即可保存，标题与触发描述均可留空自动生成。
-  const canSubmit = body.trim().length > 0 && !fileError && !saving;
-  const dirty = Boolean(front.name || front.description || body || customFile);
+  const filename = uniqueMemoryFile(slugifyMemoryName(effectiveTitle), existing);
+  const canSubmit = body.trim().length > 0 && !saving;
+  const dirty = Boolean(front.name || front.description || body);
 
   const submit = useCallback(async () => {
     if (!canSubmit) return;
@@ -838,13 +827,13 @@ function CreateMemoryDrawer({
                 {showTrigger && (
                   <div className="mt-2">
                     <Field
-                      label="召回提示"
+                      label="使用提示"
                       hint="留空时会根据正文自动生成摘要，便于对话按需想起。"
                     >
                       <Input
                         value={front.description}
                         onChange={(e) => setFront({ description: e.target.value })}
-                        placeholder="例如：处理前端构建与测试时参考"
+                        placeholder="例如：写周报时参考"
                         autoComplete="off"
                       />
                     </Field>
@@ -852,41 +841,6 @@ function CreateMemoryDrawer({
                 )}
               </div>
 
-              {developerMode && (
-                <div className="border-t border-border/70 pt-2">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowAdvanced((v) => !v)}
-                    aria-expanded={showAdvanced}
-                    className="-ml-2.5 gap-1 font-normal text-muted"
-                  >
-                    <ChevronRight
-                      size={13}
-                      aria-hidden="true"
-                      className={cn("transition-transform", showAdvanced && "rotate-90")}
-                    />
-                    高级（自定义存储标识）
-                  </Button>
-                  {showAdvanced && (
-                    <div className="oc-surface-recessed mt-2 rounded-xl p-3">
-                      <Field
-                        label="存储标识"
-                        hint={`留空则自动使用 ${filename.replace(/\.md$/i, "")}。`}
-                        error={fileError ?? undefined}
-                      >
-                        <Input
-                          value={customFile}
-                          onChange={(e) => setCustomFile(e.target.value)}
-                          placeholder="例如 user-preferences"
-                          autoComplete="off"
-                          spellCheck={false}
-                        />
-                      </Field>
-                    </div>
-                  )}
-                </div>
-              )}
             </div>
           </div>
 

@@ -116,15 +116,27 @@ export async function recordAutoDreamSuccessfulSession(input: {
   sessionId: string
   channel: string
   completedAt: number
+  source?: { userId: string; projectId: string | null; turnIdx: number; peerId?: string; userHash: string; awaitPolicy?: boolean }
 }): Promise<number> {
   const db = await getSessionsDb()
-  const result = db
-    .prepare(`
+  const { source, ...event } = input
+  ensureQueue(db)
+  return db.transaction(() => {
+    const result = db.prepare(`
       INSERT INTO auto_dream_success_events (agent_id, session_id, channel, completed_at)
       VALUES (@agentId, @sessionId, @channel, @completedAt)
     `)
-    .run(input)
-  return Number(result.lastInsertRowid)
+      .run(event)
+    const seq = Number(result.lastInsertRowid)
+    if (source) {
+      if (!source.userId || !Number.isSafeInteger(source.turnIdx) || source.turnIdx < 1)
+        throw new Error('AUTO_DREAM_INVALID_SOURCE')
+      db.prepare(`INSERT INTO auto_dream_sources(seq, user_id, project_id, turn_idx, peer_id, user_hash, done)
+                  VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(seq, source.userId, source.projectId, source.turnIdx, source.peerId ?? null, source.userHash, source.awaitPolicy ? -1 : 0)
+    }
+    return seq
+  })()
 }
 
 export async function scanAutoDreamSuccessfulSessions(opts: {
@@ -144,14 +156,164 @@ export async function scanAutoDreamSuccessfulSessions(opts: {
   })
 }
 
-/** Best-effort compaction after the durable state watermark has advanced. */
+type Db = Awaited<ReturnType<typeof getSessionsDb>>
+const initialized = new WeakSet<Db>()
+
+// The legacy cadence table has no owner/project/turn binding. Never infer a
+// binding from today's trigger, nor copy transcripts into this queue.
+function ensureQueue(db: Db): void {
+  if (initialized.has(db)) return
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS auto_dream_sources (
+      seq INTEGER PRIMARY KEY, user_id TEXT NOT NULL, project_id TEXT, turn_idx INTEGER NOT NULL,
+      peer_id TEXT, user_hash TEXT NOT NULL, reviewed_offset INTEGER NOT NULL DEFAULT 0,
+      done INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS auto_dream_consumers (
+      agent_id TEXT NOT NULL, consumer TEXT NOT NULL, through_seq INTEGER NOT NULL,
+      PRIMARY KEY (agent_id, consumer)
+    );
+    CREATE TABLE IF NOT EXISTS auto_dream_source_grants (
+      seq INTEGER PRIMARY KEY, epoch TEXT NOT NULL
+    );
+  `)
+  initialized.add(db)
+}
+
+type SourceRow = AutoDreamSuccessDbRow & {
+  turn_idx: number
+  peer_id: string | null
+  user_hash: string
+  reviewed_offset: number
+}
+
+interface QueueScope {
+  learningEpoch?: string
+  agentId: string
+  afterSeq: number
+  userId?: string
+  projectId?: string
+  limit?: number
+  /** A bounded read window only; never used to acknowledge or prune work. */
+  probe?: { afterSeq: number; throughSeq: number }
+}
+
+function readQueue(db: Db, opts: QueueScope) {
+  const where = `FROM auto_dream_success_events e LEFT JOIN auto_dream_sources s ON s.seq=e.seq
+    WHERE e.agent_id=? AND e.seq>? AND e.channel IN ('webchat','wechat','telegram')
+    AND COALESCE(s.done,0)<=0`
+  const params = [opts.agentId, opts.afterSeq]
+  const stats = db.prepare(`SELECT COUNT(DISTINCT e.session_id) AS pendingSessions,
+      COUNT(*)-COUNT(s.seq) AS unknownSources, MIN(e.completed_at) AS oldestAt, MIN(e.seq) AS firstPending
+      ${where}`).get(...params) as {
+    pendingSessions: number; unknownSources: number; oldestAt: number | null; firstPending: number | null
+  }
+  const scoped = where + ' AND s.done=0 AND s.user_id=? AND s.project_id IS ?' +
+    ' AND (SELECT epoch FROM auto_dream_source_grants WHERE seq=e.seq) IS ?'
+  const args = [...params, opts.userId ?? null, opts.projectId ?? null, opts.learningEpoch ?? null]
+  const scopeStats = opts.userId
+    ? db.prepare(`SELECT COUNT(DISTINCT e.session_id) AS n, MAX(e.seq) AS high ${scoped}`)
+        .get(...args) as { n: number; high: number | null }
+    : { n: 0, high: null }
+  // Freeze the end of the pass so a continuously growing tail cannot keep
+  // previously deferred sources out of the next pass indefinitely.
+  const high = opts.probe?.throughSeq ?? scopeStats.high ?? opts.afterSeq
+  const start = opts.probe?.afterSeq ?? opts.afterSeq
+  const rows = opts.userId && opts.limit
+    ? db.prepare(`SELECT e.*, s.turn_idx, s.peer_id, s.user_hash, s.reviewed_offset
+        ${scoped} AND e.seq>? AND e.seq<=? ORDER BY e.seq LIMIT ?`)
+        .all(...args, start, high, opts.limit + 1) as SourceRow[]
+    : []
+  const hasNext = opts.limit !== undefined && rows.length > opts.limit
+  if (hasNext) rows.pop()
+  const tail = rows.at(-1)
+  return {
+    ...stats,
+    scopedCount: scopeStats.n,
+    nextProbe: hasNext && tail ? { afterSeq: tail.seq, throughSeq: high } : undefined,
+    sources: rows.map((row) => ({
+      ...mapAutoDreamSuccessRow(row),
+      turnIdx: row.turn_idx,
+      peerId: row.peer_id,
+      userHash: row.user_hash,
+      offset: row.reviewed_offset,
+      // Only materialize after the caller has revalidated the frozen scope.
+      readTurn() {
+        const turns = db.prepare(`SELECT role,content FROM sessions_fts
+          WHERE session_id=? AND turn_idx=? ORDER BY rowid LIMIT 3`)
+          .all(row.session_id, row.turn_idx) as Array<{role: string; content: string}>
+        if (turns.length !== 2 || turns[0]?.role !== 'user' || turns[1]?.role !== 'assistant') return null
+        return { user: turns[0].content, assistant: turns[1].content }
+      },
+    })),
+  }
+}
+
+export async function loadAutoDreamQueue(opts: QueueScope) {
+  const db = await getSessionsDb()
+  ensureQueue(db)
+  return db.transaction(() => readQueue(db, opts))()
+}
+
+/** Terminal eligibility is bound once before loading content. A held (-1)
+ * source can become pending (0) or ineligible (2), never reviewed (1).
+ * Only a durable success receipt may advance a pending source's offset. */
+export async function settleAutoDreamQueue(opts: QueueScope & {
+  decision?: { seq: number; allowed: boolean }
+  reviewed: readonly {seq: number; offset: number; end: number; done: boolean}[]
+}) {
+  const db = await getSessionsDb()
+  ensureQueue(db)
+  return db.transaction(() => {
+    if (opts.decision) {
+      const bound = db.prepare(`UPDATE auto_dream_sources SET done=? WHERE seq=? AND done=-1 AND user_id=?
+        AND project_id IS ? AND EXISTS (SELECT 1 FROM auto_dream_success_events WHERE seq=? AND agent_id=?)`)
+        .run(opts.decision.allowed ? 0 : 2, opts.decision.seq, opts.userId, opts.projectId ?? null,
+          opts.decision.seq, opts.agentId)
+      if (bound.changes && opts.decision.allowed && opts.learningEpoch) {
+        db.prepare('INSERT INTO auto_dream_source_grants(seq,epoch) VALUES(?,?)')
+          .run(opts.decision.seq, opts.learningEpoch)
+      }
+      return { pendingSessions: null, throughSeq: opts.afterSeq }
+    }
+    const ack = db.prepare(`UPDATE auto_dream_sources SET reviewed_offset=?, done=?
+      WHERE seq=? AND reviewed_offset=? AND user_id=? AND project_id IS ? AND done=0
+      AND EXISTS (SELECT 1 FROM auto_dream_success_events WHERE seq=? AND agent_id=?)`)
+    let high = opts.afterSeq
+    for (const row of opts.reviewed) {
+      if (!opts.userId || !Number.isSafeInteger(row.seq) || row.end <= row.offset)
+        throw new Error('AUTO_DREAM_INVALID_ACK')
+      ack.run(row.end, Number(row.done), row.seq, row.offset, opts.userId,
+        opts.projectId ?? null, row.seq, opts.agentId)
+      high = Math.max(high, row.seq)
+    }
+    const { pendingSessions, firstPending } = readQueue(db, { agentId: opts.agentId, afterSeq: opts.afterSeq })
+    // A gap can precede completed work in a different scope. Its source must survive.
+    const throughSeq = firstPending === null ? high : Math.min(high, firstPending - 1)
+    return { pendingSessions, throughSeq }
+  })()
+}
+
+/** Neither mode may compact the other mode's pending markers. An absent
+ * checkpoint is not consent to drop history during a mode switch. */
 export async function pruneAutoDreamSuccessEvents(
   agentId: string,
   throughSeq: number,
+  consumer: 'legacy_memory_v1' | 'optimizer_v2' = 'legacy_memory_v1',
 ): Promise<void> {
   const db = await getSessionsDb()
-  db.prepare('DELETE FROM auto_dream_success_events WHERE agent_id = ? AND seq <= ?').run(
-    agentId,
-    Math.max(0, Math.floor(throughSeq)),
-  )
+  ensureQueue(db)
+  db.transaction(() => {
+    db.prepare(`INSERT INTO auto_dream_consumers(agent_id,consumer,through_seq) VALUES (?,?,?)
+      ON CONFLICT(agent_id,consumer) DO UPDATE SET through_seq=MAX(through_seq,excluded.through_seq)`)
+      .run(agentId, consumer, Math.max(0, Math.floor(throughSeq)))
+    const checkpoint = db.prepare(`SELECT MIN(through_seq) AS seq FROM auto_dream_consumers
+      WHERE agent_id=? HAVING COUNT(*)=2`).get(agentId) as {seq: number} | undefined
+    if (!checkpoint?.seq) return
+    db.prepare(`DELETE FROM auto_dream_source_grants WHERE seq IN
+      (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, checkpoint.seq)
+    db.prepare(`DELETE FROM auto_dream_sources WHERE seq IN
+      (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, checkpoint.seq)
+    db.prepare('DELETE FROM auto_dream_success_events WHERE agent_id=? AND seq<=?').run(agentId, checkpoint.seq)
+  })()
 }

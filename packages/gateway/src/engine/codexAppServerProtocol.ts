@@ -558,6 +558,12 @@ export interface PendingCodexUserInput {
   rpcKey: string
   turnId: string
   itemId: string
+  /** A one-shot MCP approval, never a model-answerable question. */
+  mcpApproval?: {
+    prompt: string
+    expiresAt: number
+    isCurrent: () => boolean
+  }
   /** Existing AskUserQuestion answers are keyed by question text; Codex's
    * response is keyed by this stable question id. */
   questions: Array<{ id: string; question: string }>
@@ -731,77 +737,6 @@ export function normalizeCodexUserInput(paramsUnk: unknown): NormalizedCodexUser
         : {}),
     },
   }
-}
-
-function chooseApprovalString(options: unknown[]): string {
-  const strings = options.filter((v): v is string => typeof v === 'string')
-  const preferred = [
-    'approve',
-    'always_allow',
-    'allow',
-    'approved',
-    'accept',
-    'approved_for_session',
-    'yes',
-  ]
-  for (const p of preferred) {
-    const hit = strings.find((s) => s.toLowerCase().includes(p))
-    if (hit) return hit
-  }
-  return (
-    strings.find((s) => !/decline|deny|denied|cancel|abort|reject/i.test(s)) ?? strings[0] ?? ''
-  )
-}
-
-function buildMcpElicitationFieldValue(schemaUnk: unknown): unknown {
-  const schema = asRecord(schemaUnk)
-  if ('default' in schema && schema.default !== undefined && schema.default !== null) {
-    return schema.default
-  }
-
-  if (Array.isArray(schema.enum)) {
-    return chooseApprovalString(schema.enum)
-  }
-  if (Array.isArray(schema.oneOf)) {
-    return chooseApprovalString(schema.oneOf.map((o) => asRecord(o).const))
-  }
-  const items = asRecord(schema.items)
-  if (Array.isArray(items.anyOf)) {
-    return [chooseApprovalString(items.anyOf.map((o) => asRecord(o).const))]
-  }
-  if (Array.isArray(items.enum)) {
-    return [chooseApprovalString(items.enum)]
-  }
-
-  switch (schema.type) {
-    case 'boolean':
-      return true
-    case 'number':
-    case 'integer':
-      return 0
-    case 'array':
-      return []
-    case 'string':
-      return ''
-    default:
-      return null
-  }
-}
-
-export function buildMcpElicitationContent(paramsUnk: unknown): Record<string, unknown> | null {
-  const params = asRecord(paramsUnk)
-  if (params.mode !== 'form') return null
-  const requestedSchema = asRecord(params.requestedSchema)
-  const properties = asRecord(requestedSchema.properties)
-  const required = Array.isArray(requestedSchema.required)
-    ? requestedSchema.required.filter((v): v is string => typeof v === 'string')
-    : Object.keys(properties)
-  const out: Record<string, unknown> = {}
-  for (const key of required) {
-    if (!(key in properties)) continue
-    out[key] = buildMcpElicitationFieldValue(properties[key])
-  }
-  return out
 }
 
 /**

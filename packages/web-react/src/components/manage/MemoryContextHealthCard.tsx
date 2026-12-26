@@ -1,5 +1,5 @@
 import { Archive, ChevronRight, RotateCcw, Sparkles } from "lucide-react";
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import {
   type AutoDreamFeatureView,
@@ -24,7 +24,9 @@ import {
   Switch,
   TimeAgo,
   useToast,
+  useConfirm,
 } from "../ui";
+import { projectNoteStatus, readProjectNote } from "./MemoryProjectDetail";
 
 /** 自动新增记忆的保留天数（storage AUTO_MEMORY_TTL_DAYS）。 */
 const AUTO_MEMORY_TTL_DAYS = 30;
@@ -186,10 +188,6 @@ export function formatRestoreOutcomeFeedback(
     tone: "success",
     changed: true,
   };
-}
-
-function projectMemoryTitle(slug: string): string {
-  return slug.replace(/\.md$/i, "");
 }
 
 function summarizeRecentAutoCare(
@@ -410,6 +408,13 @@ export function AutoDreamToggleRow({
   onChanged: () => void;
 }) {
   const [feature, setFeature] = useState<AutoDreamFeatureView | null>(null);
+  const [confirm, confirmEl] = useConfirm();
+  const [enhanced, setEnhanced] = useState(false);
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
   const [prefsEnabled, setPrefsEnabled] = useState(false);
   const [loaded, setLoaded] = useState(false);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -429,6 +434,7 @@ export function AutoDreamToggleRow({
         if (!alive) return;
         const parsed = extractAutoDreamFeature(snap);
         const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
+        setEnhanced(extractPrefs(snap).auto_dream_enhanced === true);
         setFeature(parsed);
         setPrefsEnabled(rawEnabled);
         setLoaded(true);
@@ -538,6 +544,40 @@ export function AutoDreamToggleRow({
           ? "读取自动学习记忆状态失败，请稍后重试。"
           : null;
   const displayedRuns = runs ?? recentHygieneRuns ?? [];
+  const canEnhance = feature?.enhanced_available === true && on && feature.effective &&
+    feature.optimizer_enabled !== true;
+  const toggleEnhancement = async (checked: boolean) => {
+    if (saving || (checked && !canEnhance)) return;
+    const epoch = auth.snapshot().epoch;
+    const current = () => live.current && auth.snapshot().epoch === epoch;
+    if (checked && !await confirm({
+      title: "开启增强整理？",
+      body: "允许使用额外的 AI 服务整理已授权的记忆片段，计入现有用量。可随时关闭。",
+      confirmText: "允许并开启",
+      cancelText: "取消",
+    })) return;
+    if (!current()) return;
+    setSaving(true);
+    try {
+      const snap = await api.patchPreferences(auth, checked
+        ? { auto_dream_enhanced: true, auto_dream_enabled: true }
+        : { auto_dream_enhanced: false });
+      if (!current()) return;
+      const enabled = extractPrefs(snap).auto_dream_enhanced === true;
+      setEnhanced(enabled);
+      setFeature(extractAutoDreamFeature(snap));
+      if (enabled !== checked) {
+        toast("增强整理设置未生效，请重新打开查看。", "error");
+        return;
+      }
+      toast(checked ? "已开启增强整理" : "已关闭增强整理", "success");
+      onChanged();
+    } catch {
+      if (current()) toast("这次没有保存成功，请稍后重试。", "error");
+    } finally {
+      if (current()) setSaving(false);
+    }
+  };
 
   return (
     <section
@@ -572,7 +612,7 @@ export function AutoDreamToggleRow({
             <p className="mt-1 max-w-[68ch] text-body tabular-nums text-muted">
               {feature ? (
                 <>
-                  自动新增提炼：每 {feature.min_interval_hours} 小时最多一次，累计{" "}
+                  关闭后不再自动学习新记忆，不影响已有记忆。开启时每 {feature.min_interval_hours} 小时最多一次，累计{" "}
                   {feature.min_new_sessions} 个新会话后从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
                   {AUTO_MEMORY_TTL_DAYS} 天，按实际用量扣积分）。
                 </>
@@ -634,11 +674,16 @@ export function AutoDreamToggleRow({
           checked={on}
           disabled={saving || unavailable || loadFailed}
           onCheckedChange={async (checked) => {
+            const epoch = auth.snapshot().epoch;
+            const current = () => live.current && auth.snapshot().epoch === epoch;
             setSaving(true);
             try {
-              const snap = await api.patchPreferences(auth, { auto_dream_enabled: checked });
+              const snap = await api.patchPreferences(auth, !checked && enhanced
+                ? { auto_dream_enabled: false, auto_dream_enhanced: false } : { auto_dream_enabled: checked });
+              if (!current()) return;
               const parsed = extractAutoDreamFeature(snap);
               const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
+              setEnhanced(extractPrefs(snap).auto_dream_enhanced === true);
               setFeature(parsed);
               setPrefsEnabled(rawEnabled);
               publishAutoDreamRunning(
@@ -648,14 +693,30 @@ export function AutoDreamToggleRow({
               );
               toast(checked ? "已开启自动学习记忆" : "已关闭自动学习记忆", "success");
               onChanged();
-            } catch (e) {
-              toast(apiErrorMessage(e, checked ? "开启失败" : "关闭失败"), "error");
+            } catch {
+              if (current()) toast(checked ? "开启失败" : "关闭失败", "error");
             } finally {
-              setSaving(false);
+              if (current()) setSaving(false);
             }
           }}
         />
       </div>
+      {scope === "memory" && (feature?.enhanced_available === true || enhanced) && (
+        <div className="flex items-center justify-between gap-3 border-t border-border/80 px-4 py-3">
+          <div>
+            <h4 className="text-section font-medium text-fg">增强整理</h4>
+            <p className="mt-1 text-caption text-muted">
+              {canEnhance || enhanced
+                ? "允许额外的 AI 服务帮助整理相关记忆，计入现有用量。"
+                : "开启自动学习记忆后可用。"}
+            </p>
+          </div>
+          <Switch aria-label="增强整理" checked={enhanced}
+            disabled={saving || loadFailed || (!enhanced && !canEnhance)}
+            onCheckedChange={toggleEnhancement} />
+        </div>
+      )}
+      {confirmEl}
       {historyOpen && (
         <div className="border-t border-border/80 bg-bg/40 px-4 py-3 text-caption">
           {displayedRuns.length === 0 ? (
@@ -734,10 +795,10 @@ export function DeprecatedProjectMemoryDisclosure({
     void taskboardApi
       .listProjectMemories(auth, projectId, "deprecated")
       .then((res) => {
-        if (alive) setItems((res.official ?? []).filter((o) => o.deprecated));
+        if (alive) setItems((res.official ?? []).filter((o) => o.projectId === projectId && o.deprecated));
       })
-      .catch((e) => {
-        if (alive) setErr(apiErrorMessage(e, "加载已废弃记忆失败"));
+      .catch(() => {
+        if (alive) setErr("加载已停用的项目记忆失败，请稍后重试。");
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -751,11 +812,11 @@ export function DeprecatedProjectMemoryDisclosure({
     setBusySlug(item.slug);
     try {
       await taskboardApi.restoreProjectMemory(auth, projectId, item.slug);
-      toast(`已恢复「${projectMemoryTitle(item.slug)}」`, "success");
+      toast(`已恢复「${readProjectNote(item).title}」`, "success");
       setTick((t) => t + 1);
       onRestored();
-    } catch (e) {
-      toast(apiErrorMessage(e, "恢复失败"), "error");
+    } catch {
+      toast("恢复失败，请稍后重试。", "error");
     } finally {
       setBusySlug(null);
     }
@@ -771,7 +832,7 @@ export function DeprecatedProjectMemoryDisclosure({
         className="-ml-3 gap-1 font-normal text-muted"
       >
         <ChevronRight size={13} aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
-        查看已废弃的项目记忆
+        查看已停用的项目记忆
       </Button>
       {open && (
         <div className="mt-2">
@@ -783,10 +844,10 @@ export function DeprecatedProjectMemoryDisclosure({
             </Alert>
           ) : items.length === 0 ? (
             <p className="oc-surface-recessed rounded-xl px-3.5 py-2.5 text-caption text-muted">
-              没有已废弃的项目记忆。
+              没有已停用的项目记忆。
             </p>
           ) : (
-            <ListGroup aria-label="已废弃的项目记忆">
+            <ListGroup aria-label="已停用的项目记忆">
               {items.map((item) => (
                 <ListRow
                   key={item.slug}
@@ -794,15 +855,16 @@ export function DeprecatedProjectMemoryDisclosure({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate text-body font-medium text-muted">
-                      {projectMemoryTitle(item.slug)}
+                      {readProjectNote(item).title}
                     </div>
+                    {projectNoteStatus(item) && <span className="text-caption text-muted">{projectNoteStatus(item)}</span>}
                   </div>
                   <Button
                     size="sm"
                     variant="secondary"
                     className="oc-btn-tactile oc-btn-secondary-craft shrink-0 gap-1"
                     loading={busySlug === item.slug}
-                    disabled={busySlug !== null}
+                    disabled={busySlug !== null || Boolean(projectNoteStatus(item))}
                     onClick={() => void restore(item)}
                   >
                     <RotateCcw size={12} strokeWidth={1.8} aria-hidden="true" />

@@ -5,7 +5,7 @@ import { readDesktopInstanceAddr, isDesktopOwnerSqlEnabled } from '../../desktop
 import { resolveBridgeMaxFrameBytes, MAX_BRIDGE_MAX_FRAME_BYTES } from '../../ws/bridgeFrameBudget.js'
 import { readDesktopPublicTlsPort, resolveDesktopTlsEndpoint } from '../desktopNetwork.js'
 import { readNodeBootstrapSettings, runtimeImageTag, imageDistributionConcurrency } from '../computeSettings.js'
-import { deviceCaDir, leafDays, masterCertIpSanCandidates } from '../certificateSettings.js'
+import { deviceCaDir, leafDays, masterCertIpSansRaw } from '../certificateSettings.js'
 import { boxReplayDirectory, preferInteractiveBoxRunner } from '../boxSettings.js'
 import { previewTunnelEnvironment, grokCliEnvironment } from '../hostProcessSettings.js'
 import { tutorialVisionReader, isIntelligentUiServerEnabled, legacyImage2Enabled } from '../experienceSettings.js'
@@ -59,7 +59,11 @@ test('bootstrap takes one snapshot; image, certificate and rollout settings stay
     process.env.OPENCLAUDE_MASTER_CERT_IP_SANS = '127.0.0.1, bad'
     assert.equal(deviceCaDir(), 'override')
     assert.equal(leafDays(), 90)
-    assert.deepEqual(masterCertIpSanCandidates(), ['127.0.0.1', ' bad'])
+    assert.equal(masterCertIpSansRaw(), '127.0.0.1, bad')
+    process.env.OPENCLAUDE_MASTER_CERT_IP_SANS = '  , '
+    assert.equal(masterCertIpSansRaw(), '  , ')
+    delete process.env.OPENCLAUDE_MASTER_CERT_IP_SANS
+    assert.equal(masterCertIpSansRaw(), '')
   })
   assert.equal(imageDistributionConcurrency({ OC_IMAGE_DISTRIBUTE_CONCURRENCY: '3abc' }), 3)
   assert.equal(remoteCutoverDirectory({ OC_REMOTE_CUTOVER_SNAPSHOT_DIR: '' }), '')

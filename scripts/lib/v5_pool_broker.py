@@ -76,6 +76,14 @@ class BrokerConfig:
     extra_remotes: tuple = ()
     queue_sec: float = 8
     pressure_queue_sec: float = 60
+    # SSH lifetime includes pack transfer, staging, warmup and shutdown. This
+    # never extends a permit, a VM, a compiler or an individual health check.
+    compile_transport_sec: float = 1280.0
+
+    def run_budget(self, profile):
+        if self.skip_commercial_queue_check and profile in ('root-ts', 'web-ts', 'web-build'):
+            return self.compile_transport_sec
+        return self.run_timeout_sec
 
 
 def unique_keys(pairs):
@@ -900,7 +908,7 @@ class BrokerServer:
                 raw = node.transport.call(
                     header,
                     body_path=pack_path,
-                    timeout=self.cfg.run_timeout_sec,
+                    timeout=self.cfg.run_budget(req['profile']),
                     max_reply=LINE_LIMIT,
                 )
                 if raw:

@@ -11,6 +11,17 @@ import {
   recordMemoryUsageEvent,
 } from '@openclaude/storage'
 
+import type { MemoryControlsPort } from './contracts/featurePorts.js'
+import { registerGatewayPort } from './gatewayTypes.js'
+import { ignoresMemory, invalidateMemoryHints } from './engine/memoryPromptPolicy.js'
+import {
+  forgetMemoryOrigin,
+  matchMemorySource,
+  reconcileMemoryRetirements,
+  rememberMemoryOrigin,
+  retireMemorySource,
+  verifiedMemoryOrigin,
+} from './memoryProvenance.js'
 import { type GatewayEventBus, eventBus } from './eventBus.js'
 import { createLogger } from './logger.js'
 import { consolidation } from './contracts/featurePorts.js'
@@ -94,6 +105,7 @@ export async function beginMemoryTurnTracking(input: {
   agentId: string
   userText: string
 }): Promise<void> {
+  if (ignoresMemory(input.sessionKey)) return
   const snapshot = await captureMemorySnapshot(input.agentId)
   await beginMemoryTurnObservation({
     ...input,
@@ -105,21 +117,19 @@ export async function beginMemoryTurnTracking(input: {
     if (typeof oldest !== 'string') break
     activeSnapshots.delete(oldest)
   }
-  // A non-empty Core library is visible through the per-runner MEMORY slot.
-  // Record turn visibility explicitly so a model that answers from the injected
-  // index without calling core-search still participates in freshness-gap shadowing.
-  if (snapshot.core.size > 0) {
-    await recordMemoryUsageEvent({
-      agentId: input.agentId,
-      sessionKey: input.sessionKey,
-      turnIndex: input.turnIndex,
-      operation: 'index_injected',
-      memoryType: 'system',
-      outcome: 'success',
-      resultCount: snapshot.core.size,
-      metadata: { source: 'turn_visibility' },
-    })
-  }
+}
+
+// Count only selected, budget-fitting pointers after a completed delivery.
+// No raw title, identifier, prompt or query. This is not evidence of adoption.
+export async function recordProvidedMemoryHints(
+  sessionKey: string, agentId: string, turnIndex: number, resultCount: number,
+): Promise<void> {
+  if (!Number.isSafeInteger(resultCount) || resultCount <= 0 || ignoresMemory(sessionKey)) return
+  await recordMemoryUsageEvent({
+    sessionKey, agentId, turnIndex, resultCount, operation: 'index_injected',
+    outcome: 'success', memoryType: 'system', policyReason: 'turn_hints_provided',
+    metadata: { source: 'turn_hints', stage: 'provided' },
+  }).catch(err => log.warn('failed to record memory hint delivery', { sessionKey, turnIndex }, err))
 }
 
 export async function recordSnapshotDiff(
@@ -201,12 +211,13 @@ export function isCurrentEvidenceTool(
 export function startMemoryTurnObserver(bus: Pick<GatewayEventBus, 'on'> = eventBus): void {
   const { observeMemoryTurnForConsolidation } = consolidation()
   bus.on('tool.called', (event) => {
-    if (!isCurrentEvidenceTool(event)) return
+    if (ignoresMemory(event.sessionKey) || !isCurrentEvidenceTool(event)) return
     void markMemoryTurnEvidence(event.sessionKey, event.turnIndex).catch((err) =>
       log.warn('failed to mark current evidence', { sessionKey: event.sessionKey }, err),
     )
   })
   bus.on('turn.completed', (event) => {
+    if (ignoresMemory(event.sessionKey)) return
     try {
       observeMemoryTurnForConsolidation({
         agentId: event.agentId,
@@ -264,3 +275,18 @@ export function startMemoryTurnObserver(bus: Pick<GatewayEventBus, 'on'> = event
     }
   })
 }
+
+export function installMemoryControlsPort(): void {
+  registerGatewayPort<MemoryControlsPort>('memoryControls', Object.freeze({
+    matchMemorySource,
+    rememberMemoryOrigin,
+    reconcileMemoryRetirements,
+    verifiedMemoryOrigin,
+    forgetMemoryOrigin,
+    retireMemorySource,
+    invalidateMemoryHints,
+    recordProvidedMemoryHints,
+  }))
+}
+
+installMemoryControlsPort()

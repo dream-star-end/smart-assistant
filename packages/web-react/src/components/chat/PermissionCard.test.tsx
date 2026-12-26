@@ -880,21 +880,28 @@ describe("跨包契约", () => {
     expect(gatewayFiles.length).toBeGreaterThan(0);
 
     const ttlDefRe = /\b(?:GATEWAY_)?PENDING_PERMISSION_TTL_MS\s*=\s*([0-9][0-9_\s*]*)/g;
-    const matches: Array<{ filePath: string; expr: string }> = [];
-    for (const filePath of gatewayFiles) {
-      const src = readFileSync(filePath, "utf8");
+    const ttlLimitRe = /\b(?:GATEWAY_)?PENDING_PERMISSION_TTL_MS\s*=\s*limits\.resolve\(\s*['"]([^'"]+)['"]\s*\)/g;
+    const collectMatches = (filePath: string, src: string) => {
       for (const m of src.matchAll(ttlDefRe)) {
         matches.push({ filePath, expr: m[1] });
       }
+      for (const m of src.matchAll(ttlLimitRe)) {
+        const limitId = m[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const regRe = new RegExp(`id:\\s*['"]${limitId}['"][\\s\\S]{0,400}?value:\\s*([0-9][0-9_\\s*]*)`, "g");
+        for (const r of src.matchAll(regRe)) {
+          matches.push({ filePath, expr: r[1] });
+        }
+      }
+    };
+    const matches: Array<{ filePath: string; expr: string }> = [];
+    for (const filePath of gatewayFiles) {
+      collectMatches(filePath, readFileSync(filePath, "utf8"));
     }
 
     if (matches.length === 0) {
       const protocolSrcDir = join(repoRoot, "packages", "protocol", "src");
       for (const filePath of collectGatewayTsSources(protocolSrcDir)) {
-        const src = readFileSync(filePath, "utf8");
-        for (const m of src.matchAll(ttlDefRe)) {
-          matches.push({ filePath, expr: m[1] });
-        }
+        collectMatches(filePath, readFileSync(filePath, "utf8"));
       }
     }
 

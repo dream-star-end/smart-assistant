@@ -10,11 +10,11 @@ import { request as httpRequest } from 'node:http'
 function requestJson(
   method: 'GET' | 'POST',
   url: string,
-  opts: { headers: Record<string, string | number>; body?: string; timeoutMs: number },
+  opts: { headers: Record<string, string | number>; body?: string; timeoutMs: number; signal?: AbortSignal },
   purpose: 'gateway' | 'semantic',
 ): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest(url, { method, headers: opts.headers }, (res) => {
+    const req = httpRequest(url, { method, headers: opts.headers, signal: opts.signal }, (res) => {
       const chunks: Buffer[] = []
       res.on('data', (chunk) => chunks.push(chunk as Buffer))
       res.on('end', () =>
@@ -41,15 +41,18 @@ function requestJson(
 export function requestGatewayJson(
   method: 'GET' | 'POST',
   url: string,
-  opts: { headers: Record<string, string>; body?: string; timeoutMs: number },
+  opts: { headers: Record<string, string>; body?: string; timeoutMs: number; signal?: AbortSignal },
 ) {
   return requestJson(method, url, opts, 'gateway')
 }
 
-export function postSemanticBatch(url: string, token: string, body: string, timeoutMs: number) {
+export function postSemanticBatch(
+  url: string, token: string, body: string, timeoutMs: number, signal?: AbortSignal,
+) {
   return requestJson('POST', url, {
     body,
     timeoutMs,
+    signal,
     headers: {
       'Content-Type': 'application/json',
       Authorization: 'Bearer ' + token,

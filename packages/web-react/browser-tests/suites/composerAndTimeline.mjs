@@ -22,6 +22,17 @@ export async function runComposerAndTimelineSuite(ctx) {
     });
     const pill = memoryRoot.getByTestId("memory-automation-pill");
     await pill.waitFor({ state: "visible", timeout: 3000 });
+    for (const name of ["book", "heart", "notes", "folder"]) {
+      const image = memoryRoot.locator(`img[src="/memory-garden/${name}.webp"]`);
+      await image.evaluate((el) => el.decode());
+      const fitsCard = await image.evaluate((el) =>
+        el.naturalWidth > 0 && el.naturalHeight > 0 && el.clientWidth > 0 &&
+        el.clientWidth < el.parentElement.clientWidth,
+      );
+      if (!fitsCard) {
+        throw new Error(`记忆插图未正确加载或未按卡片尺寸排版: ${name}`);
+      }
+    }
     const modal = page.getByTestId("memory-automation-modal");
     try {
       await pill.click();

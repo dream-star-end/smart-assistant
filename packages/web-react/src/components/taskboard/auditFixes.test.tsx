@@ -43,6 +43,8 @@ afterEach(() => {
 })
 
 loadBeforeAll(() => import('../MarkdownImpl'))
+// Resolve the actual lazy module before timing interactions in ProjectSettings.
+loadBeforeAll(() => import('../manage/MemoryProjectTab'))
 
 const auth = createMemoryAuthSession(() => {}, 'tok-audit')
 
@@ -823,13 +825,14 @@ describe('T-22 护栏设置', () => {
 })
 
 describe('T-23 二次确认与归档区', () => {
-  test('废弃项目记忆需二次确认；归档独立放在底部次要操作区（不再红色危险区）', async () => {
+  test('停用项目记忆以正文标题二次确认；归档独立放在底部次要操作区（不再红色危险区）', async () => {
     const p = project({ workspaceSpec: { kind: 'isolated' } })
     vi.spyOn(taskboardApi, 'listProjects').mockResolvedValue([])
     vi.spyOn(taskboardApi, 'getProjectContext').mockResolvedValue({ version: 1, workspaceSpec: { kind: 'isolated' } })
     vi.spyOn(taskboardApi, 'listProjectMemories').mockResolvedValue({
       projectId: p.id,
-      official: [{ projectId: p.id, slug: 'coding-conventions', contentSha256: 'sha', version: 2 }],
+      official: [{ projectId: p.id, slug: 'coding-conventions', contentSha256: 'sha', version: 2,
+        content: '# 团队编码规范\n提交前运行单元测试。' }],
       candidates: [],
     })
     const deprecate = vi.spyOn(taskboardApi, 'deprecateProjectMemory').mockResolvedValue({
@@ -851,7 +854,9 @@ describe('T-23 二次确认与归档区', () => {
     await act(async () => {
       fireEvent.click(deprecateBtn)
     })
-    expect(await screen.findByText('废弃记忆「coding-conventions」？')).toBeInTheDocument()
+    expect(await screen.findByText('停用记忆「团队编码规范」？')).toBeInTheDocument()
+    expect(screen.queryByText(/coding-conventions/)).toBeNull()
+    expect(deprecate).not.toHaveBeenCalled()
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: '返回' }))
     })

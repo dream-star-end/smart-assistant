@@ -16,7 +16,7 @@ import type { AppendForRequestResult, MessageLike } from './sessions/types.js'
 export { getActiveBackend, setClientSessionsBackend, type ClientSessionsBackend }
 export type { UploadReferenceOptions } from './sessionUploadReferences.js'
 export { closeSessionsDb, getSessionsDb } from './sessions/sqliteHandle.js'
-export { listAutoDreamAuditSessions, listAutoDreamSuccessfulSessionsBetween, pruneAutoDreamSuccessEvents, recordAutoDreamSuccessfulSession, scanAutoDreamSuccessfulSessions } from './sessions/autoDreamStore.js'
+export { loadAutoDreamQueue, settleAutoDreamQueue, listAutoDreamAuditSessions, listAutoDreamSuccessfulSessionsBetween, pruneAutoDreamSuccessEvents, recordAutoDreamSuccessfulSession, scanAutoDreamSuccessfulSessions } from './sessions/autoDreamStore.js'
 export { cancelQueuedTurnDispatchExact, casTurnDispatchState, countRuntimeRecycleUnsafeTurnDispatches, getTurnDispatchByDispatchId, getTurnDispatchByLogicalKey, insertQueuedTurnDispatch, insertRejectedTombstoneIfAbsent, recordTurnDispatchRunning, scanOpenTurnDispatches, turnDispatchInboxStats } from './sessions/turnDispatchInbox.js'
 export { getMaxTurnIdx, getUsageSummary, hasPersistedTurnActivity, indexTurn, insertEvent, insertUsageLog, loadSessionEvents, loadSessionTurns, loadSessionUsage, loadSessionUsageModels, pruneLocalObservability, pruneOrphanedSessionsFts, queryEvents, reserveTurnIndex, searchSessions, upsertSessionMeta } from './sessions/sidecarLogs.js'
 export { _messageContentEqualForSeq, _warnSeqAnomaly, compareMessagesByOrder, deriveArchivedOrderSeqsForRead, deriveOrderSeqsForRead, hasInvisibleHistoryMutation, hasInvisibleMessageRemoval, normalizeAndAssignOrderSeqs, normalizeAndAssignSeqs } from './sessions/orderAndSeq.js'

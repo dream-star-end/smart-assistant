@@ -14,7 +14,7 @@ import {
  * - PostgreSQL advisory-locked (`pg_advisory_xact_lock`) per-run turn cap, per-run credit cap
  *   (accounting for in-flight journal reservations + worst-case per-turn overrun), and daily credit cap.
  */
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { remoteDriverVerificationPolicySchema } from '../../configRegistry/index.js'
 
 export const REMOTE_DRIVER_VERIFICATION_POLICY_KEY = 'remote_driver_verification_policy'
@@ -247,6 +247,7 @@ export async function upsertVerificationPolicy(
   pool: Pool,
   patch: Partial<Omit<RemoteDriverVerificationPolicy, 'version' | 'uid'>>,
   updatedByUid = 3,
+  checkLocked?: (client: PoolClient, current: RemoteDriverVerificationPolicy) => Promise<void>,
 ): Promise<RemoteDriverVerificationPolicy> {
   const client = await pool.connect()
   try {
@@ -261,6 +262,9 @@ export async function upsertVerificationPolicy(
       existingRes.rows.length > 0
         ? normalizeVerificationPolicy(beforeValue)
         : DEFAULT_VERIFICATION_POLICY
+    // A confirmed reverify may have spent seconds probing. Compare against the
+    // actual locked policy, not the snapshot from before the probe.
+    if (checkLocked) await checkLocked(client, current)
     const merged = normalizeVerificationPolicy({
       ...current,
       ...patch,
@@ -364,6 +368,7 @@ export async function upsertVerificationPolicy(
 export async function authorizeProfileInVerificationPolicy(
   pool: Pool,
   binding: AuthorizedVerificationProfileBinding,
+  checkLocked?: (client: PoolClient, current: RemoteDriverVerificationPolicy) => Promise<void>,
 ): Promise<RemoteDriverVerificationPolicy> {
   const validated = validateBinding(binding)
   return await upsertVerificationPolicy(
@@ -374,6 +379,7 @@ export async function authorizeProfileInVerificationPolicy(
       },
     },
     validated.authorizedByUid,
+    checkLocked,
   )
 }
 

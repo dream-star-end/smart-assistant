@@ -2,13 +2,16 @@ import {
   Archive,
   Brain,
   CheckSquare,
+  Heart,
+  ListChecks,
+  PauseCircle,
   ChevronRight,
   Plus,
   Search,
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import type { AuthSession, MemoryIndexResponse } from "../../lib/types";
 import { cn } from "../../lib/utils";
@@ -28,15 +31,18 @@ import {
   useConfirm,
   useToast,
 } from "../ui";
+import type { MemoryGardenView } from "./MemoryWorkspaceView";
 import { MemoryDetailDrawer } from "./MemoryDetailDrawer";
 import {
   type MemoryFileMetaExt,
+  type MemorySessionNavigation,
   TYPE_META,
   formatMemorySource,
   groupMemoriesByTime,
   isMemoryExpiringSoon,
   loadWithColdStartRetry,
   memoryTypeVisual,
+  memoryTitle,
 } from "./MemoryShared";
 
 export type MemoryFilterKind = "all" | "user" | "project" | "feedback" | "reference" | "expiring";
@@ -45,8 +51,8 @@ export type MemorySortBy = "recent" | "size" | "expiring";
 const FILTER_OPTIONS: Array<{ value: MemoryFilterKind; label: string }> = [
   { value: "all", label: "全部" },
   { value: "user", label: "偏好" },
-  { value: "project", label: "项目" },
-  { value: "feedback", label: "纠偏" },
+  { value: "project", label: "项目经验" },
+  { value: "feedback", label: "做事习惯" },
   { value: "reference", label: "资料" },
   { value: "expiring", label: "即将过期" },
 ];
@@ -62,7 +68,13 @@ export interface MemoryListTabProps {
   /** 外部触发刷新（如自动化弹窗恢复/整理后）。 */
   refreshSignal?: number;
   /** 向工作区壳层回传当前列表与总数（供 Tab 徽数与回执跳转复用）。 */
-  onFilesLoaded?: (files: MemoryFileMetaExt[]) => void;
+  view?: MemoryGardenView;
+  onShowAll?: () => void;
+  searchSignal?: number;
+  onFilesLoaded?: (files: MemoryFileMetaExt[], pausedSupported: boolean, recall?: boolean) => void;
+  onShowPaused?: () => void;
+  memorySession?: MemorySessionNavigation;
+  personalRecall?: boolean;
 }
 
 /**
@@ -80,6 +92,12 @@ export function MemoryListTab({
   openFileSignal = null,
   refreshSignal = 0,
   onFilesLoaded,
+  onShowPaused,
+  memorySession,
+  personalRecall,
+  view = "long-term",
+  onShowAll,
+  searchSignal = 0,
 }: MemoryListTabProps) {
   const toast = useToast();
   const [confirm, confirmEl] = useConfirm();
@@ -88,6 +106,9 @@ export function MemoryListTab({
   const [coldStart, setColdStart] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  const home = view === "home";
+  const showList = view !== "projects" && view !== "about-me" && view !== "paused";
+  const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [filterKind, setFilterKind] = useState<MemoryFilterKind>("all");
   const [sortBy, setSortBy] = useState<MemorySortBy>("recent");
@@ -127,8 +148,10 @@ export function MemoryListTab({
     )
       .then((d) => {
         if (!alive) return;
-        setIndex(d);
-        onFilesLoaded?.((d.files ?? []) as MemoryFileMetaExt[]);
+        const files = ((d.files ?? []) as MemoryFileMetaExt[]).filter((file) => !file.paused);
+        setIndex({ ...d, files });
+        onFilesLoaded?.(files, agentId === "main" && d.pausedSupported === true,
+          agentId === "main" && typeof d.personalRecallEnabled === "boolean" ? d.personalRecallEnabled : undefined);
       })
       .catch((e) => {
         if (alive) setErr(apiErrorMessage(e, "加载记忆失败"));
@@ -146,11 +169,32 @@ export function MemoryListTab({
     [index?.files],
   );
 
-  // 响应外部定位打开某条记忆
+  // A personal memory tagged "project" is a global experience, not a board-scoped rule.
+  const visibleFiles = useMemo(() => rawFiles.filter((f) => {
+    if (view === "habits") return !f.expired && f.type !== "user";
+    if (view === "personal") return !f.expired && f.type === "user";
+    return !home || !f.expired;
+  }), [rawFiles, home, view]);
+
   useEffect(() => {
-    if (!openFileSignal?.file) return;
+    void view;
+    setFilterKind("all");
+    setQuery("");
+    setBatchMode(false);
+    setSelectedFiles(new Set());
+    setSortBy("recent");
+  }, [view]);
+  useEffect(() => {
+    if (searchSignal) searchRef.current?.focus();
+  }, [searchSignal]);
+
+  // 响应外部定位打开某条记忆
+  const openedSeq = useRef<number | null>(null);
+  useEffect(() => {
+    if (!openFileSignal?.file || openedSeq.current === openFileSignal.seq) return;
     if (rawFiles.some((f) => f.file === openFileSignal.file)) {
       setCreating(false);
+      openedSeq.current = openFileSignal.seq;
       setActiveFile(openFileSignal.file);
     }
   }, [openFileSignal, rawFiles]);
@@ -170,25 +214,25 @@ export function MemoryListTab({
 
   const filterCounts = useMemo(() => {
     const counts: Record<MemoryFilterKind, number> = {
-      all: rawFiles.length,
+      all: visibleFiles.length,
       user: 0,
       project: 0,
       feedback: 0,
       reference: 0,
       expiring: 0,
     };
-    for (const f of rawFiles) {
+    for (const f of visibleFiles) {
       if (f.type === "user" || f.type === "project" || f.type === "feedback" || f.type === "reference") {
         counts[f.type] += 1;
       }
       if (isMemoryExpiringSoon(f)) counts.expiring += 1;
     }
     return counts;
-  }, [rawFiles]);
+  }, [visibleFiles]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const matched = rawFiles.filter((f) => {
+    const matched = visibleFiles.filter((f) => {
       if (filterKind === "expiring") {
         if (!isMemoryExpiringSoon(f)) return false;
       } else if (filterKind !== "all" && f.type !== filterKind) {
@@ -215,7 +259,7 @@ export function MemoryListTab({
       sorted.sort((a, b) => b.mtimeMs - a.mtimeMs);
     }
     return sorted;
-  }, [rawFiles, query, filterKind, sortBy]);
+  }, [visibleFiles, query, filterKind, sortBy]);
 
   const groups = useMemo(() => {
     if (sortBy === "recent") {
@@ -279,16 +323,16 @@ export function MemoryListTab({
 
   const archiveSingleFile = useCallback(
     async (file: MemoryFileMetaExt) => {
-      if (typeof api.archiveMemoryFiles !== "function") return;
       try {
         await api.archiveMemoryFiles(auth, agentId, [file.file], "manual_archive");
         toast(
-          `已收纳「${file.name?.trim() || file.file.replace(/\.md$/i, "")}」，随时可在回收站恢复`,
+          `已收纳「${memoryTitle(file)}」，随时可在回收站恢复`,
           "success",
         );
         reload();
       } catch (e) {
         toast(apiErrorMessage(e, "收纳失败"), "error");
+        return false;
       }
     },
     [auth, agentId, reload, toast],
@@ -326,7 +370,7 @@ export function MemoryListTab({
       if (res.failed.length > 0 && res.deleted.length > 0) {
         toast(`已删除 ${res.deleted.length} 条记忆，另有 ${res.failed.length} 条未能删除`, "info");
       } else if (res.failed.length > 0 && res.deleted.length === 0) {
-        toast(`删除失败（${res.failed[0]?.error || "请稍后重试"}）`, "error");
+        toast("删除失败，请稍后重试。", "error");
       } else {
         toast(`已永久删除 ${res.deleted.length || targets.length} 条记忆`, "success");
       }
@@ -348,8 +392,9 @@ export function MemoryListTab({
   return (
     <div
       data-testid="memory-list-tab"
-      className={cn("flex flex-col gap-4 pt-4 pb-6", className)}
+      className={cn(showList ? "flex min-w-0 flex-col gap-4 pt-4 pb-6" : "contents", className)}
     >
+      {showList && (<>
       {err && (
         <Alert
           tone="danger"
@@ -371,7 +416,7 @@ export function MemoryListTab({
       )}
 
       {/* 常驻工具栏：搜索框（取消 >6 门槛）+ 分类筛选胶囊 + 排序 + 批量选择开关 */}
-      {!failedCold && (
+      {!failedCold && !home && (
         <div className="flex flex-col gap-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-[12rem] flex-1">
@@ -383,9 +428,10 @@ export function MemoryListTab({
               />
               <Input
                 type="search"
+                ref={searchRef}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="搜索记忆标题、内容或分类…"
+                placeholder="搜索记忆标题、摘要或分类…"
                 aria-label="搜索长期记忆"
                 className="oc-surface-recessed h-9 rounded-xl border-transparent bg-hover pl-9 transition-colors hover:bg-active focus:bg-surface max-md:h-10"
                 autoComplete="off"
@@ -428,13 +474,22 @@ export function MemoryListTab({
             </div>
           </div>
 
+          {onShowPaused && view === "long-term" && !batchMode && (
+            <button type="button" onClick={onShowPaused} className="garden-link self-start">
+              <PauseCircle size={15} aria-hidden="true" /> 查看已暂停的记忆 <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          )}
           {/* 分类筛选胶囊 */}
           <div
             role="group"
             aria-label="按分类筛选记忆"
             className="flex flex-wrap items-center gap-1.5"
           >
-            {FILTER_OPTIONS.map((opt) => {
+            {FILTER_OPTIONS.filter((opt) => {
+              if (view === "habits") return opt.value !== "user";
+              if (view === "personal") return opt.value === "all" || opt.value === "expiring";
+              return true;
+            }).map((opt) => {
               const active = filterKind === opt.value;
               const count = filterCounts[opt.value];
               return (
@@ -522,6 +577,14 @@ export function MemoryListTab({
         </div>
       )}
 
+      {home && (
+        <div className="flex items-center justify-between gap-2">
+          <h3 className="text-title font-semibold text-fg">最近记住的</h3>
+          <button type="button" onClick={onShowAll} className="garden-link">
+            查看全部 <ChevronRight size={15} />
+          </button>
+        </div>
+      )}
       {/* 主列表区 */}
       {loading && !index ? (
         <div className="flex flex-col gap-3">
@@ -532,12 +595,12 @@ export function MemoryListTab({
           )}
           <ListSkeleton rows={4} />
         </div>
-      ) : failedCold ? null : rawFiles.length === 0 ? (
+      ) : failedCold ? null : visibleFiles.length === 0 ? (
         <div className="oc-surface-card rounded-2xl">
           <EmptyState
             icon={Brain}
-            title="还没有长期记忆"
-            hint="专家会在对话中自动记住重要习惯与项目约定，你也可以现在手动添加一条。"
+            title={view === "habits" ? "还没有做事习惯" : view === "personal" ? "还没有个人偏好" : "还没有长期记忆"}
+            hint="告诉我你希望我记住什么，或在这里添加一条。"
             action={
               <Button
                 variant="primary"
@@ -550,6 +613,34 @@ export function MemoryListTab({
               </Button>
             }
           />
+        </div>
+      ) : home ? (
+        <div className="-mt-3">
+          {filtered.slice(0, 3).map((f) => {
+            const personal = f.type === "user";
+            const Icon = personal ? Heart : ListChecks;
+            return (
+              <button
+                type="button" key={f.file}
+                className="garden-recent-row group"
+                onClick={() => setActiveFile(f.file)}
+              >
+                <span className={cn("oc-icon-badge size-9 shrink-0 rounded-xl", personal ? "oc-icon-badge-accent" : "oc-icon-badge-success")}>
+                  <Icon size={17} aria-hidden="true" />
+                </span>
+                <span className="flex min-w-0 flex-1 flex-col gap-1">
+                  <span className="line-clamp-2 text-section font-medium text-fg [overflow-wrap:anywhere]">
+                    {memoryTitle(f)}
+                  </span>
+                  <span className="text-caption text-muted">
+                    {personal ? "关于我" : "做事习惯"} · {personalRecall === false ? "按需查找" : "所有适用对话"}
+                  </span>
+                </span>
+                <TimeAgo value={f.mtimeMs} className="shrink-0 text-caption text-faint" />
+                <ChevronRight size={14} className="shrink-0 text-faint" aria-hidden="true" />
+              </button>
+            );
+          })}
         </div>
       ) : filtered.length === 0 ? (
         <div className="oc-surface-card rounded-2xl">
@@ -594,7 +685,7 @@ export function MemoryListTab({
                     tone: "neutral" as const,
                   };
                   const { Icon, badgeClass } = memoryTypeVisual(file.type);
-                  const title = file.name?.trim() || file.file.replace(/\.md$/i, "");
+                  const title = memoryTitle(file);
                   const isChecked = selectedFiles.has(file.file);
                   const isActive = activeFile === file.file;
 
@@ -668,11 +759,8 @@ export function MemoryListTab({
                                 即将过期
                               </Badge>
                             )}
-                            {file.source && (
+                            {file.source && formatMemorySource(file.source) !== "已保存的记忆" && (
                               <span>{formatMemorySource(file.source)}</span>
-                            )}
-                            {typeof file.hitCount30d === "number" && file.hitCount30d > 0 && (
-                              <span className="tabular-nums">近30天使用 {file.hitCount30d} 次</span>
                             )}
                             <TimeAgo value={file.mtimeMs} className="text-meta text-faint" />
                           </MetaLine>
@@ -695,14 +783,26 @@ export function MemoryListTab({
         </div>
       )}
 
+      </>)}
       {/* 右侧详情/新建抽屉 */}
       {editingMeta && (
         <MemoryDetailDrawer
           mode="edit"
+          key={editingMeta.file}
           open
           auth={auth}
           agentId={agentId}
           file={editingMeta}
+          memorySession={memorySession}
+          personalRecall={personalRecall}
+          onPauseChanged={() => {
+            const files = rawFiles.filter((item) => item.file !== editingMeta.file);
+            setActiveFile(null);
+            setIndex((prev) => prev && { ...prev, files });
+            onFilesLoaded?.(files, true, personalRecall);
+            reload();
+            toast("已暂停，可在「已暂停的记忆」中恢复。", "success");
+          }}
           hasPrev={activeIndex > 0}
           hasNext={activeIndex >= 0 && activeIndex < filtered.length - 1}
           onNavigate={navigateDrawer}
@@ -719,6 +819,7 @@ export function MemoryListTab({
       {creating && (
         <MemoryDetailDrawer
           mode="create"
+          defaultType={view === "habits" ? "feedback" : "user"}
           open
           auth={auth}
           agentId={agentId}
@@ -726,6 +827,7 @@ export function MemoryListTab({
           onClose={() => setCreating(false)}
           onCreated={() => {
             setCreating(false);
+            onShowAll?.();
             reload();
             toast("已记住新内容", "success");
           }}

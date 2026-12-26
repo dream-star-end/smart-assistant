@@ -525,8 +525,9 @@ export interface EngineTurnRun {
  * M0 保持与 SubprocessRunner 同名同语义,后续底座各自实现或声明不支持。
  */
 export interface EngineAdapter extends EventEmitter, EngineRouteSetters {
+  readonly supportsScopedMemoryHints?: boolean
   /** Optional submit-lock scope. Only current user text, never serialized history. */
-  bindTurnRecall?(query: string, allowed: boolean, readIndex: () => Promise<string | null>):
+  bindTurnRecall?(query: string, allowed: boolean, readIndex: () => Promise<string | null>, delivery?: import('./memoryPromptPolicy.js').HintDelivery):
     Promise<(() => void) | undefined> | undefined
   readonly executionBackend?: RemoteExecutionBackend
   readonly engineId: string // 'ccb' | 'codex' | 'grok' | 'cursor' | 'zcode' | 'antigravity' | 'pi'
@@ -653,6 +654,9 @@ export interface EngineAdapter extends EventEmitter, EngineRouteSetters {
   readonly idleWatchdogActivityAt?: number
   /** Bounded native clock sleep, cleared on resume, cancellation or completion. */
   readonly restingUntil?: number
+  /** Absolute expiry of an engine-confirmed, currently executing tool. Never
+   * derived from a proposal, pending count, display text or transport ping. */
+  readonly toolWaitUntil?: number
   /** Phase 5:当前活跃进程 spawn 时绑定的 ready repo snapshot(recycle 决策用)。 */
   getBoundRepoBinding(): { selectionVersion: number; workspaceDir: string } | null
   /**

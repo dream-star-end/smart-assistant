@@ -1,30 +1,30 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 594,
+    "totalEntries": 596,
     "bySurface": {
       "http_commercial": 389,
       "http_org": 40,
-      "system_operation": 55,
-      "gateway_bridge": 110
+      "system_operation": 56,
+      "gateway_bridge": 111
     },
     "byCoverageStatus": {
-      "full": 88,
+      "full": 89,
       "partial": 84,
-      "manual_l3": 75,
+      "manual_l3": 76,
       "exempt_internal": 12,
       "unresolved": 335
     },
     "byBusinessCapability": {
       "readable": 87,
       "direct_writable": 15,
-      "confirm_required": 37,
-      "manual_only": 108,
+      "confirm_required": 38,
+      "manual_only": 109,
       "exempt": 12,
       "unverified": 335
     },
-    "criticalDomainCount": 129,
-    "linkedOperationCount": 90
+    "criticalDomainCount": 131,
+    "linkedOperationCount": 91
   },
   "entries": [
     {
@@ -1136,6 +1136,21 @@
       "criticalDomain": false,
       "owner": "container-bridge",
       "targetMilestone": "P2-B"
+    },
+    {
+      "actionKey": "gateway_bridge:/api/codex-native",
+      "sourceSurface": "gateway_bridge",
+      "method": "ANY",
+      "canonicalPath": "/api/codex-native",
+      "operationIds": [],
+      "subAction": null,
+      "businessHandler": "bridgeAllowlist(proxy=true,methods=GET,POST)",
+      "authoritativePolicyId": "policy.codex.native_plugins.owner.manual_l3",
+      "coverageStatus": "manual_l3",
+      "businessCapability": "manual_only",
+      "criticalDomain": true,
+      "owner": "plugin-platform",
+      "targetMilestone": "P3"
     },
     {
       "actionKey": "gateway_bridge:/api/collaboration-config",
@@ -8304,6 +8319,23 @@
       "authoritativePolicyId": "policy.admin.op.admin.ops.overview",
       "coverageStatus": "full",
       "businessCapability": "readable",
+      "criticalDomain": true,
+      "owner": "admin-ops",
+      "targetMilestone": "P0"
+    },
+    {
+      "actionKey": "system_operation:admin.pools.antigravity-reverify",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "admin.pools.antigravity-reverify"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:admin-ops:write:high:admin",
+      "authoritativePolicyId": "policy.admin.op.admin.pools.antigravity-reverify",
+      "coverageStatus": "full",
+      "businessCapability": "confirm_required",
       "criticalDomain": true,
       "owner": "admin-ops",
       "targetMilestone": "P0"

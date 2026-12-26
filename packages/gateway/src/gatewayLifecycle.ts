@@ -55,7 +55,7 @@ import { delegateCallbackMessageId, restoreDelegateJobSnapshots } from './delega
 import { eventBus } from './eventBus.js'
 import { buildSessionCrashNotice } from './contracts/sessionCrashNotice.js'
 import { startEventPersistence } from './eventPersist.js'
-import { startMemoryTurnObserver } from './memoryTurnObserver.js'
+import { installMemoryControlsPort, startMemoryTurnObserver } from './memoryTurnObserver.js'
 import { startMemoryUsageReporter } from './memoryUsageReporter.js'
 import {
   startMetricsCollection,
@@ -651,6 +651,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
 
   // Exact memory usage + current-fact freshness shadow. Fail-open observers
   // never alter turn execution or user-visible memory results.
+  installMemoryControlsPort()
   startMemoryTurnObserver()
   startMemoryUsageReporter()
 

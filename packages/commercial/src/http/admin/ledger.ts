@@ -7,9 +7,6 @@
  *
  * 鉴权:requireAdmin(只读 JWT-only)。
  *
- * S3 拆分自 http/admin.ts。serializer/parser/handler 函数体逐字节等价
- * (plan §1.2 + §4.5 mechanical byte-equal gate)。
- *
  * 出口约定:
  *   - serializeLedger:私有,仅本文件使用
  *   - parseLedgerFilter:**export**(export.ts 的 ledger.csv handler 复用)
@@ -23,35 +20,18 @@ import { LEDGER_REASONS, type LedgerReason } from "../../billing/ledger.js";
 import {
   listLedger,
   LEDGER_MAX_LIMIT,
-  type LedgerRowView,
+  type AdminLedgerRow,
 } from "../../admin/ledger.js";
+import { LEDGER_FILTERS } from "../../admin/ledgerSources.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { parsePositiveInt, translateRangeError } from "./_shared.js";
 
-function serializeLedger(r: LedgerRowView): Record<string, unknown> {
-  return {
-    id: r.id,
-    user_id: r.user_id,
-    delta: r.delta,
-    balance_after: r.balance_after,
-    reason: r.reason,
-    workload: r.workload,
-    channel: r.channel,
-    model: r.model,
-    ref_type: r.ref_type,
-    ref_id: r.ref_id,
-    memo: r.memo,
-    created_at: r.created_at.toISOString(),
-  };
+function serializeLedger(r: AdminLedgerRow) {
+  // readAdminLedger 仅投影白名单列，永不序列化原始业务表或日志 JSON。
+  return { ...r, created_at: r.created_at.toISOString() };
 }
 
-/** 从 sp 提取 ledger 共用过滤参数(user_id / reason / from / to)。 */
-export function parseLedgerFilter(sp: URLSearchParams): {
-  userId: string | undefined;
-  reason: LedgerReason | undefined;
-  from: string | undefined;
-  to: string | undefined;
-} {
+export function parseLedgerFilter(sp: URLSearchParams) {
   const userIdRaw = sp.get("user_id");
   const reasonRaw = sp.get("reason");
   const fromRaw = sp.get("from");
@@ -68,6 +48,11 @@ export function parseLedgerFilter(sp: URLSearchParams): {
   return {
     userId: userIdRaw === null || userIdRaw === "" ? undefined : userIdRaw,
     reason,
+    scope: sp.get("scope") || undefined,
+    source: sp.get("source") || undefined,
+    bucket: sp.get("bucket") || undefined,
+    refId: sp.get("ref_id") || undefined,
+    refType: sp.get("ref_type") || undefined,
     from: fromRaw === null || fromRaw === "" ? undefined : fromRaw,
     to: toRaw === null || toRaw === "" ? undefined : toRaw,
   };
@@ -94,6 +79,7 @@ export async function handleAdminListLedger(
     });
     sendJson(res, 200, {
       rows: r.rows.map(serializeLedger),
+      filters: LEDGER_FILTERS,
       next_before: r.next_before,
     });
   } catch (err) { translateRangeError(err); }

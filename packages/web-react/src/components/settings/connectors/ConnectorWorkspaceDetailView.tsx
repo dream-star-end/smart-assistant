@@ -115,7 +115,7 @@ export function ConnectorWorkspaceDetailView({
             displayName: baseMeta.displayName || selectedLocal.displayName,
             developer: selectedLocal.author.name || baseMeta.developer,
             samplePrompts: selectedLocal.useCases.slice(0, 3).map((u) => ({
-              mention: baseMeta.displayName || selectedLocal.displayName,
+              mention: baseMeta.serviceName || baseMeta.displayName || selectedLocal.displayName,
               prompt: u,
             })),
           }

@@ -305,15 +305,18 @@ async function rankByLocalOnnx(
   query: string,
   chunks: CoreMemoryChunk[],
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<CoreMemorySemanticFile[] | null> {
   const embedder = await loadLocalOnnxEmbedder()
+  signal?.throwIfAborted()
   if (!embedder) return null
   const work = (async () => {
     const [queryVecs, docVecs] = await Promise.all([
-      embedder.embed([query], 'query'),
+      embedder.embed([query], 'query', signal),
       embedder.embed(
         chunks.map((c) => c.text),
         'document',
+        signal,
       ),
     ])
     if (queryVecs.length !== 1 || docVecs.length !== chunks.length) return null
@@ -343,7 +346,8 @@ async function rankByEmbeddings(
   }
 
   // Prefer zero-API local ONNX multilingual-e5-small when provisioned on disk.
-  const localOnnxResult = await rankByLocalOnnx(query, chunks, timeoutMs)
+  const localOnnxResult = await rankByLocalOnnx(query, chunks, timeoutMs, options.signal)
+  options.signal?.throwIfAborted()
   if (localOnnxResult !== null) return localOnnxResult
 
   const chunkTexts = chunks.map((chunk) => chunk.text)

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { sha256Hex } from '@openclaude/kernel'
 import { mkdirSync, rmSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -23,6 +24,7 @@ const {
   paths,
   MemoryDir,
   recordAutoDreamSuccessfulSession,
+  indexTurn,
   scanAutoDreamSuccessfulSessions,
   upsertSessionMeta,
 } = await import('@openclaude/storage')
@@ -51,6 +53,8 @@ const valid = () =>
 
 const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
 GatewayRuntimeState.installFeaturePorts()
+const { installMemoryControlsPort } = await import('../memoryTurnObserver.js')
+installMemoryControlsPort()
 
 describe('validateProposal', () => {
   it('accepts a strict bounded proposal and renders canonical frontmatter', () => {
@@ -270,9 +274,11 @@ describe('AutoDreamService cadence', () => {
     const agentId = 'cadence-agent'
     const baseNow = Date.UTC(2026, 6, 14, 12, 0, 0)
     for (let i = 1; i <= 4; i++) {
+      await indexTurn(`${agentId}-session-${i}`, 1, `input-${i}`, 'done')
       await recordAutoDreamSuccessfulSession({
         agentId,
-        sessionId: `session-${i}`,
+        sessionId: `${agentId}-session-${i}`,
+        source: {userId: '42', projectId: null, turnIdx: 1, userHash: sha256Hex(`input-${i}`)},
         channel: 'webchat',
         completedAt: baseNow - i * 1_000,
       })
@@ -480,9 +486,11 @@ describe('AutoDreamService cadence', () => {
     const agentId = 'watermark-agent'
     const scannedAt = Date.UTC(2026, 6, 14, 14, 0, 0)
     for (let i = 1; i <= 4; i++) {
+      await indexTurn(`${agentId}-session-${i}`, 1, `input-${i}`, 'done')
       await recordAutoDreamSuccessfulSession({
         agentId,
-        sessionId: `session-${i}`,
+        sessionId: `${agentId}-session-${i}`,
+        source: {userId: '42', projectId: null, turnIdx: 1, userHash: sha256Hex(`input-${i}`)},
         channel: 'webchat',
         completedAt: scannedAt - i * 1_000,
       })
@@ -535,17 +543,21 @@ describe('AutoDreamService cadence', () => {
     )
   })
 
-  it('closes a full pre-scan page without consuming an event inserted during the run', async () => {
+  it('only consumes the first eight bound excerpts on a full page and preserves concurrent inserts', async () => {
     const agentId = 'full-page-watermark-agent'
     const scannedAt = Date.UTC(2026, 6, 14, 15, 0, 0)
     let preScanThroughSeq = 0
+    let reviewedSeq = 0
     for (let i = 1; i <= 101; i++) {
+      await indexTurn(`session-${i}`, 1, `input-${i}`, 'done')
       preScanThroughSeq = await recordAutoDreamSuccessfulSession({
         agentId,
         sessionId: `session-${i}`,
+        source: {userId: '42', projectId: null, turnIdx: 1, userHash: sha256Hex(`input-${i}`)},
         channel: 'webchat',
         completedAt: scannedAt - (102 - i) * 1_000,
       })
+      if (i === 8) reviewedSeq = preScanThroughSeq
     }
 
     let insertedDuringRunSeq = 0
@@ -576,22 +588,26 @@ describe('AutoDreamService cadence', () => {
       agentId,
       userId: '42',
       sessionKey: 'session-101',
+      markerSeq: preScanThroughSeq,
       channel: 'webchat',
       userText: '成功',
       assistantText: '完成',
     })
 
     const state = JSON.parse(await readFile(paths.agentAutoDreamState(agentId), 'utf8'))
-    assert.equal(state.sessionsProcessedThroughSeq, preScanThroughSeq)
+    assert.equal(state.sessionsProcessedThroughSeq, reviewedSeq)
+    assert.equal(state.counts.sessionsSinceLastSuccess, 94)
+    assert.equal(state.lastReport.sessionsReviewed, 8)
     assert.ok(insertedDuringRunSeq > preScanThroughSeq)
     const pending = await scanAutoDreamSuccessfulSessions({
+      limit: 100,
       agentId,
       channels: ['webchat'],
       afterSeq: state.sessionsProcessedThroughSeq,
     })
     assert.deepEqual(
       pending.sessions.map((row) => row.id),
-      ['finished-during-full-page-run'],
+      [...Array.from({ length: 93 }, (_, i) => `session-${i + 9}`), 'finished-during-full-page-run'],
     )
   })
 

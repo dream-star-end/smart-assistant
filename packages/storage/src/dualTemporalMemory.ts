@@ -77,7 +77,71 @@ function ensureFactSchema(db: Database.Database): void {
       ON ocp_memory_facts(namespace, validFrom, recordedAt);
     CREATE INDEX IF NOT EXISTS ocp_memory_history
       ON ocp_memory_facts(namespace, entityKey, recordedAt);
+    -- Boundary snapshots only: values, provenance and retractions remain on the
+    -- original row. Existing databases have no snapshots; don't invent them.
+    CREATE TABLE IF NOT EXISTS ocp_memory_fact_periods (
+      namespace TEXT NOT NULL,
+      factId TEXT NOT NULL,
+      knownTo INTEGER NOT NULL CHECK (knownTo >= 0),
+      validTo INTEGER,
+      supersededBy TEXT,
+      PRIMARY KEY (namespace, factId, knownTo)
+    ) STRICT;
   `)
+}
+
+/**
+ * Shared read-only projection. No DDL, so the prompt path also works before a
+ * legacy database's first new write. At a historical cutoff, the first change
+ * strictly AFTER the cutoff contains the last visible interval. Do not expose
+ * the replacement ID or effective end until the replacement was recorded.
+ * Retraction is never undone; even audit queries must obey the final interval.
+ */
+export function createDualTemporalFactReader(
+  db: Database.Database,
+  limits: LimitRegistry = createDefaultKernelLimitRegistry(),
+): DualTemporalMemoryStore['queryAsOf'] {
+  const versioned = db.prepare(
+    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ocp_memory_fact_periods'",
+  ).get()
+  const join = versioned ? `
+    LEFT JOIN ocp_memory_fact_periods AS p
+      ON p.namespace = f.namespace AND p.factId = f.factId AND f.retractedAt IS NULL
+     AND p.knownTo = (
+       SELECT min(prior.knownTo) FROM ocp_memory_fact_periods AS prior
+       WHERE prior.namespace = f.namespace AND prior.factId = f.factId AND prior.knownTo > @recordedAt
+     )` : ''
+  const end = versioned ? 'CASE WHEN p.knownTo IS NULL THEN f.validTo ELSE p.validTo END' : 'f.validTo'
+  const replacement = versioned
+    ? 'CASE WHEN p.knownTo IS NULL THEN f.supersededBy ELSE p.supersededBy END'
+    : 'f.supersededBy'
+  const asOf = db.prepare<unknown[], DualTemporalFact>(`
+    SELECT f.factId, f.namespace, f.entityKey, f.predicate, f.valueJson, f.confidence, f.sourceRef,
+           f.validFrom, ${end} AS validTo, f.recordedAt, ${replacement} AS supersededBy, f.retractedAt
+    FROM ocp_memory_facts AS f ${join}
+    WHERE f.namespace = @namespace
+      AND (@entityKey IS NULL OR f.entityKey = @entityKey)
+      AND (@predicate IS NULL OR f.predicate = @predicate)
+      AND f.validFrom <= @validAt AND f.recordedAt <= @recordedAt
+      AND ((${end}) IS NULL OR (${end}) > @validAt)
+      AND (@includeRetracted OR f.retractedAt IS NULL)
+    ORDER BY f.validFrom DESC, f.recordedAt DESC, f.rowid DESC
+    LIMIT @limit
+  `)
+  return input => asOf.all({
+    namespace: input.namespace,
+    entityKey: input.entityKey ?? null,
+    predicate: input.predicate ?? null,
+    validAt: epochMs(input.validAt),
+    recordedAt: epochMs(input.recordedAt ?? input.validAt),
+    includeRetracted: input.includeRetracted ? 1 : 0,
+    limit: pageSize(limits, input.limit),
+  })
+}
+
+function pageSize(limits: LimitRegistry, requested = limits.resolve(pageLimitId)): number {
+  const { cap } = limits.enforce(pageLimitId, requested)
+  return Math.floor(Math.min(requested, cap))
 }
 
 /** OCP-07. The caller owns the SQLite handle and its lifetime. */
@@ -86,10 +150,27 @@ export function createDualTemporalMemoryStore(
   limits: LimitRegistry = createDefaultKernelLimitRegistry(),
 ): DualTemporalMemoryStore {
   ensureFactSchema(db)
+  const laterRecording = db.prepare(`
+    SELECT 1 FROM ocp_memory_facts
+    WHERE namespace = @namespace AND entityKey = @entityKey AND predicate = @predicate
+      AND recordedAt > @recordedAt LIMIT 1
+  `)
+  // A backdated correction can intersect a previously bounded interval as well
+  // as an open one. Only shorten non-empty intervals; never reopen a closed one.
+  const affected = `
+    WHERE namespace = @namespace AND entityKey = @entityKey AND predicate = @predicate
+      AND retractedAt IS NULL
+      AND (validTo IS NULL OR (validTo > @validFrom AND validTo > validFrom))
+  `
+  const snapshot = db.prepare(`
+    INSERT INTO ocp_memory_fact_periods(namespace, factId, knownTo, validTo, supersededBy)
+    SELECT namespace, factId, @recordedAt, validTo, supersededBy FROM ocp_memory_facts
+    ${affected}
+    ON CONFLICT(namespace, factId, knownTo) DO NOTHING
+  `)
   const supersede = db.prepare(`
     UPDATE ocp_memory_facts SET validTo = max(validFrom, @validFrom), supersededBy = @factId
-    WHERE namespace = @namespace AND entityKey = @entityKey AND predicate = @predicate
-      AND validTo IS NULL AND supersededBy IS NULL AND retractedAt IS NULL
+    ${affected}
   `)
   const insert = db.prepare(`
     INSERT INTO ocp_memory_facts (
@@ -106,22 +187,19 @@ export function createDualTemporalMemoryStore(
   `)
 
   const write = db.transaction((fact: DualTemporalFact, replace: boolean) => {
-    if (replace) supersede.run(fact)
+    // Business time may be backdated; recording time must not reorder committed
+    // knowledge. Same-tick corrections retain the first pre-change snapshot.
+    if (laterRecording.get(fact)) {
+      throw new RangeError('recordedAt predates existing knowledge; backdate validFrom instead')
+    }
+    if (replace) {
+      snapshot.run(fact)
+      supersede.run(fact)
+    }
     insert.run(fact)
     return fact
   })
 
-  const asOf = db.prepare<unknown[], DualTemporalFact>(`
-    SELECT * FROM ocp_memory_facts
-    WHERE namespace = @namespace
-      AND (@entityKey IS NULL OR entityKey = @entityKey)
-      AND (@predicate IS NULL OR predicate = @predicate)
-      AND validFrom <= @validAt AND (validTo IS NULL OR validTo > @validAt)
-      AND recordedAt <= @recordedAt
-      AND (@includeRetracted OR retractedAt IS NULL)
-    ORDER BY validFrom DESC, recordedAt DESC, rowid DESC
-    LIMIT @limit
-  `)
   const history = db.prepare<unknown[], DualTemporalFact>(`
     SELECT * FROM ocp_memory_facts
     WHERE namespace = @namespace AND entityKey = @entityKey
@@ -129,11 +207,6 @@ export function createDualTemporalMemoryStore(
     ORDER BY recordedAt, rowid
     LIMIT @limit
   `)
-
-  function pageSize(requested = limits.resolve(pageLimitId)): number {
-    const { cap } = limits.enforce(pageLimitId, requested)
-    return Math.floor(Math.min(requested, cap))
-  }
 
   return {
     assertFact(input) {
@@ -160,24 +233,14 @@ export function createDualTemporalMemoryStore(
       return retract.run({ namespace, factId, at: epochMs(retractedAt) }).changes === 1
     },
 
-    queryAsOf(input) {
-      return asOf.all({
-        namespace: input.namespace,
-        entityKey: input.entityKey ?? null,
-        predicate: input.predicate ?? null,
-        validAt: epochMs(input.validAt),
-        recordedAt: epochMs(input.recordedAt ?? input.validAt),
-        includeRetracted: input.includeRetracted ? 1 : 0,
-        limit: pageSize(input.limit),
-      })
-    },
+    queryAsOf: createDualTemporalFactReader(db, limits),
 
     getHistory(namespace, entityKey, predicate, limit) {
       return history.all({
         namespace,
         entityKey,
         predicate: predicate ?? null,
-        limit: pageSize(limit),
+        limit: pageSize(limits, limit),
       })
     },
   }

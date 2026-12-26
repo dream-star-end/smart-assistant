@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules>.
+# Run on an isolated, precompiled selfhost worktree: <immutable image ID> <npm node_modules> [--bridge].
 # Only dist, package metadata, dependency tree and a disposable platform fixture are mounted.
 set -euo pipefail
 image="${1:?pass a locally cached sha256 image id}"
@@ -7,14 +7,15 @@ deps="$(realpath -e "${2:?pass npm node_modules directory}")"
 [[ "$image" =~ ^sha256:[a-f0-9]{64}$ && -d "$deps" && "$deps" == */node_modules ]]
 root="$(mktemp -d)"
 trap 'find "$root" -depth -delete' EXIT
+mode="${3:-hot}"
+[[ "$mode" == hot || "$mode" == --bridge ]]
 fixture="$root/turn-generations"
 mkdir -m 0755 "$fixture"
 chmod 0755 "$root"
 dist=packages/gateway/dist
-abi="$(cat "$dist/turn-core.abi")"
 # Build a *different* candidate from a disposable copy, without changing
 # any boot files or trusting a manually assigned ABI. Never mount the copy.
-node --input-type=module - "$root/candidate" <<'BUILD'
+node --input-type=module - "$root/candidate" "$mode" <<'BUILD'
 import assert from 'node:assert/strict'
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -45,13 +46,20 @@ for (const [module, from, to] of [
   writeFileSync(join(root, dist, file), body.replace(from, to))
 }
 await buildTurnGeneration({ root, esbuild, walk })
-assert.equal(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'), 'workflow or projection leaked into host ABI')
+assert.equal(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'), 'host ABI changed: check workflow/projection edits and use a clean precompiled worktree, not a finalized release with extra CLI artifacts')
 assert.notEqual(read(root, 'turn-core.mjs'), read('.', 'turn-core.mjs'))
+if (process.argv[3] === '--bridge') {
+  const unrelated = join(root, dist, 'routes/workspaceApi.js')
+  writeFileSync(unrelated, readFileSync(unrelated, 'utf8') + '\nexport const unrelated = true;\n')
+  await buildTurnGeneration({ root, esbuild, walk })
+  assert.notEqual(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'))
+}
 BUILD
 candidate="$root/candidate/$dist/turn-core.mjs"
+abi="$(cat "$root/candidate/$dist/turn-core.abi")"
 sha="$(sha256sum "$candidate" | cut -d' ' -f1)"
 install -m 0444 "$candidate" "$fixture/$sha.mjs"
-printf '{"version":1,"release":"rel-222222222222","image":"%s","boot":"123456789abc","abi":"%s","sha256":"%s"}\n' \
+printf '{"version":1,"release":"rel-222222222222","image":"%s","boot":"123456789abc","abi":"%s","sha256":"%s","imageReady":true,"bundle":"ab0123456789"}\n' \
   "$image" "$abi" "$sha" >"$fixture/current.json"
 chmod 0444 "$fixture/current.json"
 mounts=(-v "$deps:/opt/openclaude/node_modules:ro" -v "$fixture:/run/oc/platform/turn-generations:ro")
@@ -64,7 +72,7 @@ done
 timeout -k 3s 60s docker run --rm --pull=never --network none --read-only -i \
   --user 1000:1000 --cap-drop ALL --security-opt no-new-privileges \
   --memory 900m --cpus 1 --pids-limit 96 --tmpfs /tmp:rw,nosuid,nodev,size=64m \
-  -e HOME=/tmp -e OPENCLAUDE_HOME=/tmp/oc \
+  -e HOME=/tmp -e OPENCLAUDE_HOME=/tmp/oc -e "SMOKE_MODE=$mode" \
   -e "OC_TURN_RUNTIME_BASE=rel-111111111111|$image|123456789abc" \
   "${mounts[@]}" --workdir /opt/openclaude --entrypoint /usr/local/bin/node \
   "$image" --conditions=openclaude-precompiled --input-type=module - <<'JS'
@@ -135,17 +143,24 @@ const until = async key => {
 }
 const a = submit('A')
 await until('A')
-for (let i=0; i<200 && !turnRuntime()?.serves(pointer.release); i++) await delay(50)
+const bridge = process.env.SMOKE_MODE === '--bridge'
+for (let i=0; i<200 && turnRuntime()?.health().active !== pointer.release; i++) await delay(50)
 const lane = turnRuntime()
-assert.ok(lane?.serves(pointer.release), JSON.stringify(lane?.health()))
+assert.equal(sm.getTurnRuntime(), lane)
+assert.equal(lane?.health().active, pointer.release, JSON.stringify(lane?.health()))
+assert.equal(lane.health().state, bridge ? 'bridged' : 'ready')
+assert.equal(lane.serves(pointer.release), !bridge)
 assert.ok(isTurnCore(await import('/run/oc/platform/turn-generations/'+pointer.sha256+'.mjs')))
 assert.equal(lane.health().oldCalls, 1)
-const route = PLATFORM_ROUTES.find(r => r.id === 'POST /internal/v3/runtime-recycle-drain')
-const answer = await new Promise(resolve => route.handle({
-  checkInboundBypass: () => true,
-  sendJson: (_, code, data) => resolve([code,data.reason]),
-}, {headers:{'x-openclaude-turn-target':pointer.release}}, {}, new URL('http://localhost/'), true))
-assert.deepEqual(answer,[409,'turn_runtime_ready'])
+if (!bridge) {
+  const route = PLATFORM_ROUTES.find(r => r.id === 'POST /internal/v3/runtime-recycle-drain')
+  const answer = await new Promise(resolve => route.handle({
+    sessions: sm,
+    checkInboundBypass: () => true,
+    sendJson: (_, code, data) => resolve([code,data.reason]),
+  }, {headers:{'x-openclaude-turn-target':pointer.release}}, {}, new URL('http://localhost/'), true))
+  assert.deepEqual(answer,[409,'turn_runtime_ready'])
+}
 const b = submit('B')
 await until('B')
 finish.get('B')()

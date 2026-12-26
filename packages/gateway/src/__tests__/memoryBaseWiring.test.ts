@@ -90,6 +90,59 @@ describe('Goal 2: Budgeted memory injection for swarm workers & project world-st
     assert.match(projCoreIndex, /量化模型配置/)
   })
 
+  it('keeps the previous project rule until the replacement is both effective and known', () => {
+    const dbPath = join(TEST_HOME, 'project-periods.db')
+    const db = new Database(dbPath)
+    const project = 'project:team'
+    const scope = { namespace: project, entityKey: 'report', predicate: 'language' }
+    const at = (nowMs: number) => renderProjectWorldStateProjection('team', { dbPath, nowMs })
+    try {
+      const facts = createDualTemporalMemoryStore(db)
+      facts.assertFact({ ...scope, value: 'Chinese', validFrom: 1, recordedAt: 1 })
+      facts.assertFact({ ...scope, value: 'English', validFrom: 10, recordedAt: 4 })
+      const late = facts.assertFact({ ...scope, value: 'Japanese', validFrom: 14, recordedAt: 18 })
+      facts.assertFact({ ...scope, namespace: 'project:other', value: 'Spanish', validFrom: 1, recordedAt: 1 })
+      assert.match(at(9) ?? '', /Chinese/)
+      assert.doesNotMatch(at(9) ?? '', /English|Japanese|Spanish/)
+      assert.match(at(10) ?? '', /English/)
+      assert.match(at(16) ?? '', /English/)
+      assert.doesNotMatch(at(16) ?? '', /Chinese|Japanese|Spanish/)
+      assert.match(at(18) ?? '', /Japanese/)
+      assert.doesNotMatch(at(18) ?? '', /Chinese|English|Spanish/)
+      assert.equal(facts.retractFact(project, late.factId, 21), true)
+      assert.equal(at(18), null)
+      assert.equal(at(23), null)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('reads a legacy facts database without DDL or inferring a missing snapshot', () => {
+    const dbPath = join(TEST_HOME, 'legacy-project.db')
+    const db = new Database(dbPath)
+    try {
+      db.exec(`
+        CREATE TABLE ocp_memory_facts (
+          factId TEXT, namespace TEXT, entityKey TEXT, predicate TEXT, valueJson TEXT,
+          confidence REAL, sourceRef TEXT, validFrom INTEGER, validTo INTEGER, recordedAt INTEGER,
+          supersededBy TEXT, retractedAt INTEGER
+        );
+        INSERT INTO ocp_memory_facts VALUES
+          ('x','project:team','report','language','"Chinese"',1,NULL,1,10,1,'y',NULL),
+          ('y','project:team','report','language','"English"',1,NULL,10,NULL,12,NULL,NULL);
+      `)
+      const at = (nowMs: number) => renderProjectWorldStateProjection('team', { dbPath, nowMs })
+      assert.match(at(9) ?? '', /Chinese/)
+      assert.equal(at(11), null)
+      assert.match(at(12) ?? '', /English/)
+      assert.deepEqual(db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all(), [
+        { name: 'ocp_memory_facts' },
+      ])
+    } finally {
+      db.close()
+    }
+  })
+
   it('projects active WorldState + DualTemporal facts (<=1500B, split active vs falsified) and injects zero noise when empty', async () => {
     const dbPath = join(TEST_HOME, 'proj-world-test.db')
     const emptyProjId = '11111111-1111-4111-8111-111111111111'

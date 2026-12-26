@@ -31,6 +31,7 @@ import { createLogger } from '../logger.js'
 import { TURN_REAP_TAG_ENV } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
+import { LocalTurnHints } from './localTurnHints.js'
 import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
@@ -133,6 +134,11 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     advisorConsultKind: 'antigravity_lease',
   }
 
+  readonly supportsScopedMemoryHints = true
+  private readonly turnHints = new LocalTurnHints()
+  bindTurnRecall(...args: Parameters<NonNullable<EngineAdapter['bindTurnRecall']>>) {
+    return this.turnHints.bind(this.opts, ...args)
+  }
   private readonly opts: EngineCreateOpts
   private route: AntigravityRouteOverride | null = null
   private active: TurnContext | null = null
@@ -444,7 +450,9 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       promptText(ctx.params.input), ctx.elidedPlatformContext, elideDecision.reason, ctx.params.antigravitySwarmCompaction,
     )
     return prepareBoundedPrompt({
-      input, serialize: stdinLine, maxBytes: ANTIGRAVITY_MAX_PROMPT_BYTES,
+      input: this.turnHints.append(input, ctx.params, suffix =>
+        Buffer.byteLength(stdinLine(input + suffix)) <= ANTIGRAVITY_MAX_PROMPT_BYTES),
+      serialize: stdinLine, maxBytes: ANTIGRAVITY_MAX_PROMPT_BYTES,
       cwd, engine: this.engineId, sessionKey: this.opts.sessionKey,
       onEvent: (event) => {
         if (event.kind === 'context_compacted') {
@@ -612,7 +620,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     const effort = overrides?.effort ?? this.currentEffort
     const hermeticNoTools = this.opts.hermeticNoTools === true
     const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
-    const memFp = memoryInstructionsFingerprint(this.opts.agentId)
+    const memFp = memoryInstructionsFingerprint(this.opts.agentId, this.opts.sessionKey)
     const openClaudeHome = dirname(antigravityRoot())
     const cacheFingerprint = buildComposePlatformFingerprint({
       assetPaths: paths,

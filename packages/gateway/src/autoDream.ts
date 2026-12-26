@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { sha256Hex } from '@openclaude/kernel'
+import { prepareExcerpts, sourceAllowed, type QueuePage, type ReviewSlice } from './autoDreamQueue.js'
 import { existsSync } from 'node:fs'
 import { chmod, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 import {
   AUTO_MEMORY_TTL_DAYS,
-  type AutoDreamSuccessfulSession,
   type KernelFileLock,
   MEMORY_FILE_RE,
   MemoryDir,
@@ -17,12 +18,14 @@ import {
   isForbiddenAutoMemoryTarget,
   isProjectContextEnabled,
   isStrongLexicalDocument,
-  loadSessionTurns,
+  isKernelFileLockBusyError,
+  MemoryBarrierTimeoutError,
+  loadAutoDreamQueue,
+  settleAutoDreamQueue,
   memoryCalendarDate,
   paths,
   pruneAutoDreamSuccessEvents,
   runContextJanitor,
-  scanAutoDreamSuccessfulSessions,
   scanMemoryContent,
   stampAutoMemoryFrontmatter,
   recordMemoryUsageEvent,
@@ -37,7 +40,8 @@ export { renderAutoDreamExcerpt }
 import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.js'
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
-import { consolidation } from './contracts/featurePorts.js'
+import { consolidation, memoryControls } from './contracts/featurePorts.js'
+import { withEnhancedConsolidation } from './autoDreamEnhanced.js'
 
 const USER_CHANNELS = new Set(['webchat', 'wechat', 'telegram'])
 const SCAN_THROTTLE_MS = 10 * 60_000
@@ -47,9 +51,6 @@ const MAX_MEMORY_FILES = autoDreamLimits.resolve(LIM.memoryMaxFiles)
 const MAX_MEMORY_CHARS = autoDreamLimits.resolve(LIM.memoryMaxChars)
 const MAX_MEMORY_FILE_CHARS = autoDreamLimits.resolve(LIM.memoryMaxFileChars)
 const MAX_EXCERPTS = autoDreamLimits.resolve(LIM.excerptsMaxCount)
-const MAX_EXCERPT_CHARS = autoDreamLimits.resolve(LIM.excerptsMaxCharsPerSession)
-const MAX_EXCERPTS_CHARS = autoDreamLimits.resolve(LIM.excerptsMaxTotalChars)
-const MAX_EXCERPT_TURNS = autoDreamLimits.resolve(LIM.excerptsMaxTurns)
 const MAX_INDEX_ENTRIES = autoDreamLimits.resolve(LIM.indexMaxEntries)
 const MAX_INDEX_CHARS = autoDreamLimits.resolve(LIM.indexMaxChars)
 const MAX_INDEX_FIELD_CHARS = autoDreamLimits.resolve(LIM.indexMaxFieldChars)
@@ -107,6 +108,7 @@ export const AUTO_DREAM_PROPOSAL_JSON_SCHEMA = {
           },
           type: { type: 'string', enum: ['user', 'feedback', 'project', 'reference'] },
           body: { type: 'string', maxLength: MAX_BODY_CHARS },
+          evidence: { type: 'string', maxLength: 160 },
         },
       },
     },
@@ -222,6 +224,12 @@ export interface AutoDreamState {
   lastSuccessAt?: string
   /** Database-generated success-event sequence; never a wall-clock timestamp. */
   sessionsProcessedThroughSeq?: number
+  /** Read-only probes by frozen scope; never a consumption watermark. */
+  probes?: Record<string, { afterSeq: number; throughSeq: number }>
+  /** Commit receipt: replay only the offset updates, never the paid request. */
+  queueReceipt?: { userId: string; projectId?: string; reviewed: ReviewSlice[] }
+  /** Private, short-lived, validated add-only proposal. No source transcript. */
+  prepared?: { scope: string; output: string; reviewed: ReviewSlice[] }
   startedAt?: string
   finishedAt?: string
   model?: string
@@ -233,6 +241,7 @@ export interface AutoDreamState {
 }
 
 export interface AutoDreamTrigger {
+  markerSeq?: number
   agentId: string
   userId: string
   sessionKey: string
@@ -244,6 +253,11 @@ export interface AutoDreamTrigger {
 }
 
 export interface AutoDreamModelRun {
+  authorizationEpoch?: string
+  /** Already scoped Core note projections only. Never send a free-form prompt to the relay. */
+  evidence?: unknown
+  enhanced?: true
+  memoryJob?: 'extract' | 'organize' | 'synthesize' | 'resolve'
   attemptId: string
   agentId: string
   userId: string
@@ -311,6 +325,7 @@ interface MemorySnapshot {
 }
 
 interface ProposalUpsert {
+  evidence?: string
   file: string
   name: string
   description: string
@@ -337,7 +352,7 @@ export class AutoDreamService {
   private readonly hasCustomRunJanitor: boolean
   private readonly runRuntimeGc: (nowMs: number) => Promise<void | { errors?: readonly string[] }>
   private readonly runSemanticConsolidator: typeof runSemanticConsolidation
-  private readonly runSemanticModel: (input: AutoDreamModelRun) => Promise<string>
+  private readonly runSemanticModel: AutoDreamDeps['runModel']
   private readonly nextJanitorAtByAgent = new Map<string, number>()
   private readonly janitorInFlightByAgent = new Set<string>()
   private nextRuntimeGcAt: number | undefined
@@ -345,7 +360,7 @@ export class AutoDreamService {
 
   constructor(deps: AutoDreamDeps) {
     this.policyClient = deps.policyClient ?? new AutoDreamPolicyClient()
-    this.runModel = deps.runModel
+    this.runModel = withEnhancedConsolidation(deps.runModel)
     this.notifyResult = deps.notifyResult ?? (async () => {})
     this.now = deps.now ?? Date.now
     this.log = deps.log ?? (() => {})
@@ -354,7 +369,7 @@ export class AutoDreamService {
     this.runJanitor = deps.runJanitor ?? runContextJanitor
     this.runRuntimeGc = deps.runRuntimeGc ?? (async () => {})
     this.runSemanticConsolidator = deps.runSemanticConsolidator ?? runSemanticConsolidation
-    this.runSemanticModel = deps.runSemanticModel ?? deps.runModel
+    this.runSemanticModel = deps.runSemanticModel ?? this.runModel
   }
 
   async maybeSchedule(trigger: AutoDreamTrigger): Promise<void> {
@@ -378,8 +393,18 @@ export class AutoDreamService {
       })
       return
     }
-    if (!policy.enabled || policy.mode !== 'legacy_memory_v1') return
     try {
+      if (trigger.markerSeq) {
+        // A legacy queue cannot inherit access to a turn recorded while
+        // learning was off or a different consumer owned the authorization.
+        await settleAutoDreamQueue({
+          agentId: trigger.agentId, userId: trigger.userId, projectId: trigger.projectId,
+          afterSeq: 0, reviewed: [],
+          learningEpoch: policy.enabled ? policy.learningEpoch : undefined,
+          decision: { seq: trigger.markerSeq, allowed: policy.enabled && policy.mode === 'legacy_memory_v1' },
+        })
+      }
+      if (!policy.enabled || policy.mode !== 'legacy_memory_v1') return
       await this.maybeRun(trigger, policy)
     } catch (err) {
       this.log('auto_dream_skipped', {
@@ -394,11 +419,12 @@ export class AutoDreamService {
    * Completely decoupled from paid Auto-Dream policy and strictly fail-open.
    */
   async maybeRunL1Hygiene(agentId: string): Promise<void> {
+    await memoryControls().reconcileMemoryRetirements(agentId).catch(() => this.log('memory_retirement_deferred', { agentId }))
     await this.maybeRunJanitor(agentId)
     await this.maybeRunRuntimeGc(agentId)
-    const { runOcp07IdleConsolidationCycle } = consolidation()
+    const owner = consolidation()
     try {
-      runOcp07IdleConsolidationCycle({ agentId, now: this.now })
+      owner.runOcp07IdleConsolidationCycle({ agentId, now: this.now })
     } catch (err) {
       this.log('auto_dream_ocp07_consolidation_failed', { agentId, error: safeError(err) })
     }
@@ -407,9 +433,12 @@ export class AutoDreamService {
   /** Identity-bound container API projection; stale paid attempts converge to a visible failure. */
   async getPublicStatus(agentId: string): Promise<AutoDreamPublicStatus> {
     await this.reconcileStaleRun(agentId)
-    const status = projectAutoDreamPublicStatus(
-      await readState(paths.agentAutoDreamState(agentId)),
-    )
+    const state = await readState(paths.agentAutoDreamState(agentId))
+    const status = projectAutoDreamPublicStatus(state)
+    if (state.sessionsProcessedThroughSeq !== undefined || state.lastScanAt) {
+      const queue = await loadAutoDreamQueue({ agentId, afterSeq: state.sessionsProcessedThroughSeq ?? 0 })
+      status.pendingSessions = queue.pendingSessions
+    }
     const policy = await this.policyClient.get()
     return policy.enabled ? { ...status, mode: policy.mode } : status
   }
@@ -444,6 +473,7 @@ export class AutoDreamService {
         finishedAt,
         summary: report.summary,
         error: 'AUTO_DREAM_INTERRUPTED',
+        prepared: undefined,
         lastReport: report,
       })
     } finally {
@@ -451,151 +481,173 @@ export class AutoDreamService {
     }
   }
 
+  private async lockStage(path: string, stage: string): Promise<KernelFileLock> {
+    const started = Date.now()
+    try {
+      return await acquireKernelFileLock(path)
+    } catch (err) {
+      this.log('auto_dream_lock_failed', {
+        stage, waitMs: Date.now() - started, busy: isKernelFileLockBusyError(err),
+      })
+      // Never retry a paid phase. Only wait once more for the terminal lock.
+      if (stage === 'commit' && isKernelFileLockBusyError(err)) return acquireKernelFileLock(path)
+      throw err
+    }
+  }
+
+  private async settleReceipt(agentId: string, state: AutoDreamState): Promise<AutoDreamState> {
+    if (!state.queueReceipt) return state
+    const ack = await settleAutoDreamQueue({
+      agentId, afterSeq: state.sessionsProcessedThroughSeq ?? 0, ...state.queueReceipt,
+    })
+    if (ack.pendingSessions === null) throw new Error('AUTO_DREAM_MISSING_RECEIPT')
+    const next: AutoDreamState = {
+      ...state,
+      sessionsProcessedThroughSeq: ack.throughSeq,
+      counts: { memoryFiles: state.counts?.memoryFiles ?? 0, sessionsSinceLastSuccess: ack.pendingSessions },
+      queueReceipt: undefined,
+    }
+    await writeState(paths.agentAutoDreamState(agentId), next)
+    await pruneAutoDreamSuccessEvents(agentId, ack.throughSeq).catch((err) => {
+      this.log('auto_dream_marker_prune_failed', { agentId, error: safeError(err) })
+    })
+    return next
+  }
+
   private async maybeRun(
     trigger: AutoDreamTrigger,
     policy: Extract<AutoDreamPolicy, { enabled: true }>,
   ): Promise<void> {
-    const lockPath = paths.agentAutoDreamLock(trigger.agentId)
-    const statePath = paths.agentAutoDreamState(trigger.agentId)
-    let recentSessions: AutoDreamSuccessfulSession[] = []
-    let sessionCount = 0
-    let sessionsProcessedThroughSeq = 0
-
-    // Scan phase: a distinct just-completed session bypasses the 10-minute
-    // optimization, so the fifth session can trigger immediately even before
-    // its asynchronous FTS write appears.
-    let lock: KernelFileLock
+    const { agentId, userId, projectId } = trigger
+    if (projectId && !isProjectContextEnabled()) return
+    const scope = sha256Hex(JSON.stringify([agentId, userId, projectId ?? null, policy.enhanced === true,
+      ...(policy.authorizationEpoch || policy.learningEpoch ? [policy.authorizationEpoch, policy.learningEpoch] : [])]))
+    const lockPath = paths.agentAutoDreamLock(agentId)
+    const statePath = paths.agentAutoDreamState(agentId)
+    let lock = await this.lockStage(lockPath, 'scan')
+    let page: QueuePage
+    let probe: QueuePage['nextProbe']
+    let afterSeq: number
+    let sessionCount: number
+    let resume: AutoDreamState['prepared']
+    let attemptId: string = randomUUID()
     try {
-      lock = await acquireKernelFileLock(lockPath)
-    } catch {
-      return
-    }
-    let shouldProceedToModel = true
-    try {
-      const state = await readState(statePath)
+      const state = await this.settleReceipt(agentId, await readState(statePath))
       const now = this.now()
+      if (state.status === 'running') {
+        if (!state.attemptId || !state.prepared || state.prepared.scope !== scope) return
+        if (state.model !== policy.modelId) return
+        attemptId = state.attemptId
+        resume = state.prepared
+      }
       const lastScan = parseTime(state.lastScanAt)
-      if (
-        state.lastScanTriggerSessionKey === trigger.sessionKey &&
-        lastScan !== null &&
-        now - lastScan < SCAN_THROTTLE_MS
-      )
-        return
-
-      const afterSeq = Number.isSafeInteger(state.sessionsProcessedThroughSeq)
-        ? Math.max(0, state.sessionsProcessedThroughSeq ?? 0)
-        : 0
-      const page = await scanAutoDreamSuccessfulSessions({
-        agentId: trigger.agentId,
-        channels: [...USER_CHANNELS],
-        afterSeq,
-        limit: 100,
-        // The excerpt budget only fits a few sessions: read the latest ones.
-        // A long backlog (e.g. the first run after opt-in) is still closed by
-        // throughSeq, so old sessions are not re-queued forever.
-        order: 'newest',
-      })
-      recentSessions = page.sessions
-      // The prompt snapshot is intentionally bounded, but a successful run
-      // closes the complete pre-scan cadence window. Inserts during the model
-      // run receive a larger sequence and remain pending for the next run.
-      sessionsProcessedThroughSeq = page.throughSeq
-      const ids = new Set(recentSessions.map((row) => row.id))
-      ids.add(trigger.sessionKey)
-      sessionCount = ids.size
-      await writeState(statePath, {
-        ...state,
-        lastScanAt: new Date(now).toISOString(),
-        lastScanTriggerSessionKey: trigger.sessionKey,
-        counts: {
-          sessionsSinceLastSuccess: sessionCount,
-          memoryFiles: state.counts?.memoryFiles ?? 0,
-          sessionsReviewed: state.counts?.sessionsReviewed,
-        },
-      })
-      const lastAttempt = parseTime(state.lastAttemptAt)
-      if (
-        sessionCount < policy.minNewSessions ||
-        (lastAttempt !== null && now - lastAttempt < policy.minIntervalHours * 60 * 60_000)
-      ) {
-        shouldProceedToModel = false
+      if (!resume && state.lastScanTriggerSessionKey === trigger.sessionKey &&
+          lastScan !== null && now - lastScan < SCAN_THROTTLE_MS) return
+      afterSeq = state.sessionsProcessedThroughSeq ?? 0
+      if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new Error('AUTO_DREAM_INVALID_CURSOR')
+      probe = state.probes?.[scope]
+      page = await loadAutoDreamQueue({ agentId, afterSeq, userId, projectId, limit: 100, probe, learningEpoch: policy.learningEpoch })
+      sessionCount = page.scopedCount
+      if (!trigger.markerSeq && !page.sources.some((s) => s.id === trigger.sessionKey)) sessionCount++
+      if (!resume) {
+        await writeState(statePath, {
+          ...state,
+          lastScanAt: new Date(now).toISOString(),
+          lastScanTriggerSessionKey: trigger.sessionKey,
+          counts: {
+            sessionsSinceLastSuccess: page.pendingSessions,
+            memoryFiles: state.counts?.memoryFiles ?? 0,
+            sessionsReviewed: state.counts?.sessionsReviewed,
+          },
+        })
+        const lastAttempt = parseTime(state.lastAttemptAt)
+        if (sessionCount < policy.minNewSessions ||
+            (lastAttempt !== null && now - lastAttempt < policy.minIntervalHours * 60 * 60_000)) return
       }
     } finally {
       await lock.release().catch(() => {})
     }
 
-    if (!shouldProceedToModel) return
-
-    // Non-paid bounded snapshot work happens before lastAttemptAt is advanced.
-    // A local read failure must not consume the user's daily paid cadence.
-    const memory = await snapshotMemory(trigger.agentId, trigger.projectId)
-    const excerpts = await buildExcerpts(trigger, recentSessions)
-    const prompt = buildPrompt(memory, excerpts)
-    const sessionsReviewed = excerpts.length
-
-    // Enabled results are never cached, and the paid claim uses an explicit
-    // fresh read so opt-out, plan loss, or an unavailable admin model takes
-    // effect before lastAttemptAt advances.
-    const freshPolicy = await this.policyClient.get({ fresh: true })
-    if (
-      !freshPolicy.enabled ||
-      freshPolicy.mode !== 'legacy_memory_v1' ||
-      sessionCount < freshPolicy.minNewSessions
-    )
-      return
-
-    // Attempt-claim phase: concurrent gateway processes may have scanned in
-    // parallel, but only one can advance lastAttemptAt and own this attemptId.
-    const attemptId = randomUUID()
-    try {
-      lock = await acquireKernelFileLock(lockPath)
-    } catch {
+    const { excerpts, selected, reviewed, userSlices } = await prepareExcerpts(trigger,
+      resume ? page.sources.filter((r) => resume?.reviewed.some((a) => a.seq === r.seq)) : page.sources)
+    if (!excerpts.length || (resume && JSON.stringify(resume.reviewed) !== JSON.stringify(reviewed))) {
+      if (!resume && (probe || page.nextProbe)) {
+        // Only rotate after checking the entire bounded page. Compare-and-set
+        // the scan position under the existing interprocess lock; a concurrent
+        // claim or receipt always wins. No acknowledgement or paid attempt.
+        lock = await this.lockStage(lockPath, 'defer')
+        try {
+          const state = await readState(statePath)
+          const current = state.probes?.[scope]
+          if (state.status !== 'running' && !state.queueReceipt &&
+              (state.sessionsProcessedThroughSeq ?? 0) === afterSeq &&
+              current?.afterSeq === probe?.afterSeq && current?.throughSeq === probe?.throughSeq) {
+            const probes = { ...state.probes }
+            if (page.nextProbe) probes[scope] = page.nextProbe
+            else delete probes[scope]
+            await writeState(statePath, { ...state, probes })
+          }
+        } finally {
+          await lock.release().catch(() => {})
+        }
+      }
+      this.log('auto_dream_queue_deferred', { agentId, pending: page.pendingSessions, unknown: page.unknownSources })
       return
     }
-    try {
-      const state = await readState(statePath)
-      const now = this.now()
-      const lastAttempt = parseTime(state.lastAttemptAt)
-      if (lastAttempt !== null && now - lastAttempt < freshPolicy.minIntervalHours * 60 * 60_000)
-        return
-      await writeState(statePath, {
-        ...state,
-        status: 'running',
-        attemptId,
-        lastAttemptAt: new Date(now).toISOString(),
-        startedAt: new Date(now).toISOString(),
-        finishedAt: undefined,
-        model: freshPolicy.modelId,
-        counts: {
-          sessionsSinceLastSuccess: sessionCount,
-          memoryFiles: memory.versions.size,
-          sessionsReviewed,
-        },
-        summary: undefined,
-        error: undefined,
-      })
-    } finally {
-      await lock.release().catch(() => {})
+    const sourceKey = selected[0]?.id ?? trigger.sessionKey
+    const memory = await snapshotMemory(agentId, projectId)
+    const sessionsReviewed = new Set(excerpts.map((row) => row.sessionKey)).size
+    const freshPolicy = await this.policyClient.get({ fresh: true })
+    if (!freshPolicy.enabled || freshPolicy.mode !== 'legacy_memory_v1' ||
+        freshPolicy.authorizationEpoch !== policy.authorizationEpoch || freshPolicy.learningEpoch !== policy.learningEpoch ||
+        freshPolicy.modelId !== policy.modelId || freshPolicy.enhanced !== policy.enhanced || (!resume && sessionCount < freshPolicy.minNewSessions)) return
+
+    if (!resume) {
+      lock = await this.lockStage(lockPath, 'claim')
+      try {
+        const state = await readState(statePath)
+        const now = this.now()
+        const lastAttempt = parseTime(state.lastAttemptAt)
+        if (state.status === 'running' || state.queueReceipt ||
+            state.probes?.[scope]?.afterSeq !== probe?.afterSeq ||
+            state.probes?.[scope]?.throughSeq !== probe?.throughSeq ||
+            (state.sessionsProcessedThroughSeq ?? 0) !== afterSeq ||
+            (lastAttempt !== null && now - lastAttempt < freshPolicy.minIntervalHours * 60 * 60_000)) return
+        await writeState(statePath, {
+          ...state, status: 'running', attemptId,
+          lastAttemptAt: new Date(now).toISOString(), startedAt: new Date(now).toISOString(),
+          finishedAt: undefined, model: freshPolicy.modelId,
+          counts: { sessionsSinceLastSuccess: page.pendingSessions, memoryFiles: memory.versions.size, sessionsReviewed },
+          summary: undefined, error: undefined,
+        })
+      } finally {
+        await lock.release().catch(() => {})
+      }
     }
 
     let proposal: Proposal
+    let output: string
     try {
-      const output = await this.runModel({
-        attemptId,
-        agentId: trigger.agentId,
-        userId: trigger.userId,
-        model: freshPolicy.modelId,
-        prompt,
+      output = resume?.output ?? await this.runModel({
+        attemptId, agentId, userId, model: freshPolicy.modelId,
+        memoryJob: 'extract', enhanced: policy.enhanced, prompt: buildPrompt(memory, excerpts),
       })
       proposal = validateProposal(output, memory)
+      const latest = await this.policyClient.get({ fresh: true })
+      if (!latest.enabled || latest.mode !== 'legacy_memory_v1' || latest.modelId !== freshPolicy.modelId ||
+          latest.authorizationEpoch !== policy.authorizationEpoch || latest.learningEpoch !== policy.learningEpoch ||
+          latest.enhanced !== policy.enhanced ||
+          (projectId && !isProjectContextEnabled())) throw new Error('AUTO_DREAM_POLICY_CHANGED')
+      for (const row of selected) {
+        if (!(await sourceAllowed(row, trigger))) throw new Error('AUTO_DREAM_SCOPE_CHANGED')
+        if (row.seq !== trigger.markerSeq) {
+          const turn = row.readTurn()
+          if (!turn || sha256Hex(turn.user) !== row.userHash) throw new Error('AUTO_DREAM_SOURCE_CHANGED')
+        }
+      }
     } catch (err) {
-      const report = await this.finishFailed(
-        trigger.agentId,
-        attemptId,
-        sessionsReviewed,
-        safeError(err),
-      )
-      if (report) await this.notifyBestEffort(trigger.agentId, report)
+      const report = await this.finishFailed(agentId, attemptId, sessionsReviewed, safeError(err))
+      if (report) await this.notifyBestEffort(agentId, report)
       return
     }
 
@@ -603,14 +655,18 @@ export class AutoDreamService {
     // first mutation; keep the kernel lock through every bounded CAS and the
     // success state write. A superseded attempt is a strict no-op.
     let receipt: AutoDreamLastReport | null = null
-    try {
-      lock = await acquireKernelFileLock(lockPath)
-    } catch {
-      return
-    }
+    lock = await this.lockStage(lockPath, 'commit')
     try {
       const state = await readState(statePath)
-      if (state.attemptId !== attemptId || state.status !== 'running') return
+      if (state.attemptId !== attemptId || state.status !== 'running' ||
+          (state.sessionsProcessedThroughSeq ?? 0) !== afterSeq) return
+      if (!resume && reviewed.length) {
+        // Persist the small validated proposal before mutation, so interrupted
+        // submissions can finish without buying a second model call.
+        const compact = JSON.stringify({ ...JSON.parse(output), summary: '' },
+          (key, value) => key === 'evidence' ? undefined : value)
+        await writeState(statePath, { ...state, prepared: { scope, output: compact, reviewed } })
+      }
       const memdir = new MemoryDir(trigger.agentId)
       const today = memoryCalendarDate(new Date(this.now()))
       let applyError: unknown = null
@@ -618,14 +674,15 @@ export class AutoDreamService {
       try {
         const planned = await this.planAddOnlyCreates(
           trigger.agentId,
-          trigger.sessionKey,
+          sourceKey,
           proposal,
           memory,
           today,
           trigger.projectId,
         )
-        if (trigger.projectId && isProjectContextEnabled()) {
-          appliedCreates = await this.applyProjectCandidates(trigger, planned, today, attemptId)
+        if (trigger.projectId) {
+          if (!isProjectContextEnabled()) throw new Error('AUTO_DREAM_PROJECT_UNAVAILABLE')
+          appliedCreates = await this.applyProjectCandidates({ ...trigger, sessionKey: sourceKey }, planned, today, attemptId)
         } else {
           const result = await memdir.applyAutoAdds({
             creates: planned.map((row) => ({ file: row.file, content: row.content })),
@@ -634,10 +691,15 @@ export class AutoDreamService {
           if (!result.ok)
             throw new Error(`AUTO_DREAM_MEMORY_ADD_ONLY_FAILED:${result.reason}:${result.error}`)
           appliedCreates = planned.filter((row) => result.created.includes(row.file))
+          for (const row of appliedCreates) {
+            const source = memoryControls().matchMemorySource(row.evidence, userSlices, selected)
+            await memoryControls().rememberMemoryOrigin(userId, agentId, row.file, row.content, source)
+              .catch(() => this.log('auto_dream_origin_unavailable', { agentId }))
+          }
         }
         await Promise.all(appliedCreates.map((row) => recordMemoryUsageEvent({
           agentId: trigger.agentId,
-          sessionKey: trigger.sessionKey,
+          sessionKey: memoryControls().matchMemorySource(row.evidence, userSlices, selected)?.id,
           operation: 'auto_add',
           memoryType: 'core',
           outcome: 'success',
@@ -645,19 +707,29 @@ export class AutoDreamService {
           metadata: { source: 'auto_dream' },
         }).catch(() => {})))
       } catch (err) {
+        if (reviewed.length && (isKernelFileLockBusyError(err) || err instanceof MemoryBarrierTimeoutError ||
+            (err instanceof Error && err.message === 'memory file lock acquire timeout'))) {
+          this.log('auto_dream_commit_deferred', { agentId, attemptId, stage: 'storage' })
+          return
+        }
         applyError = err
       }
 
       if (applyError === null) {
         const finishedAt = new Date(this.now()).toISOString()
         const report = successReport(finishedAt, sessionsReviewed, appliedCreates)
+        const probes = { ...state.probes }
+        // Return to the oldest gap on the next eligible scan of this scope.
+        if (!page.nextProbe) delete probes[scope]
         const successState: AutoDreamState = {
           ...state,
           status: 'success',
+          probes,
           lastSuccessAt: finishedAt,
-          sessionsProcessedThroughSeq,
+          prepared: undefined,
+          queueReceipt: { userId, projectId, reviewed },
           finishedAt,
-          counts: { sessionsSinceLastSuccess: 0, memoryFiles: memory.versions.size },
+          counts: { sessionsSinceLastSuccess: page.pendingSessions, memoryFiles: memory.versions.size },
           summary: proposal.summary,
           error: undefined,
           lastReport: report,
@@ -675,14 +747,7 @@ export class AutoDreamService {
           await writeState(statePath, successState)
         }
         receipt = report
-        await pruneAutoDreamSuccessEvents(trigger.agentId, sessionsProcessedThroughSeq).catch(
-          (err) => {
-            this.log('auto_dream_marker_prune_failed', {
-              agentId: trigger.agentId,
-              error: safeError(err),
-            })
-          },
-        )
+        await this.settleReceipt(agentId, successState)
         this.log('auto_dream_completed', {
           agentId: trigger.agentId,
           attemptId,
@@ -699,6 +764,7 @@ export class AutoDreamService {
           status: 'failed',
           finishedAt,
           summary: report.summary,
+          prepared: undefined,
           error: safeError(applyError),
           lastReport: report,
         })
@@ -708,8 +774,8 @@ export class AutoDreamService {
       await lock.release().catch(() => {})
     }
     if (receipt) await this.notifyBestEffort(trigger.agentId, receipt)
-    if (receipt?.status === 'success') {
-      await this.maybeRunSemanticConsolidation(trigger, freshPolicy.modelId)
+    if (receipt?.status === 'success' && !trigger.projectId) {
+      await this.maybeRunSemanticConsolidation(trigger, freshPolicy.modelId, policy.enhanced, policy.authorizationEpoch, policy.learningEpoch)
     }
   }
 
@@ -737,6 +803,7 @@ export class AutoDreamService {
         finishedAt,
         summary: report.summary,
         error,
+        prepared: undefined,
         lastReport: report,
       })
       return report
@@ -768,7 +835,8 @@ export class AutoDreamService {
         sourceSession: trigger.sessionKey,
         idempotencyKey: `autodream:${attemptId}:${row.file}`,
       })
-      if (created.ok && !created.alreadyOfficial) applied.push(row)
+      if (!created.ok) throw new Error('AUTO_DREAM_PROJECT_CANDIDATE_FAILED')
+      if (!created.alreadyOfficial) applied.push(row)
     }
     return applied
   }
@@ -1005,20 +1073,28 @@ export class AutoDreamService {
   private async maybeRunSemanticConsolidation(
     trigger: AutoDreamTrigger,
     modelId: string,
+    enhanced?: true,
+    authorizationEpoch?: string,
+    learningEpoch?: string,
   ): Promise<void> {
+    const isStillAuthorized = async () => {
+      const fresh = await this.policyClient.get({ fresh: true })
+      return fresh.enabled && fresh.mode === 'legacy_memory_v1' &&
+        fresh.modelId === modelId && fresh.enhanced === enhanced &&
+        fresh.authorizationEpoch === authorizationEpoch && fresh.learningEpoch === learningEpoch
+    }
     try {
+      if (!(await isStillAuthorized())) return
       await this.runSemanticConsolidator({
         agentId: trigger.agentId,
         userId: trigger.userId,
         agentDir: paths.agentDir(trigger.agentId),
         skillsDir: paths.sharedSkillsDir,
         model: modelId,
-        runModel: this.runSemanticModel,
+        enhanced, authorizationEpoch,
+        runModel: (input) => this.runSemanticModel({ ...input, enhanced, authorizationEpoch }),
         allowSharedSkillMaintenance: trigger.agentId === 'main',
-        isStillAuthorized: async () => {
-          const fresh = await this.policyClient.get({ fresh: true })
-          return fresh.enabled && fresh.mode === 'legacy_memory_v1'
-        },
+        isStillAuthorized,
         nowMs: this.now(),
         log: this.log,
       })
@@ -1242,7 +1318,7 @@ export function formatAutoDreamReceipt(report: AutoDreamLastReport): {
 
 async function snapshotMemory(agentId: string, projectId?: string): Promise<MemorySnapshot> {
   const memdir = new MemoryDir(agentId)
-  const all = await memdir.list()
+  const all = projectId ? [] : await memdir.list()
   autoDreamLimits.enforce(LIM.memoryMaxFiles, all.length)
   autoDreamLimits.enforce(LIM.indexMaxEntries, all.length)
   const files = all.slice(0, MAX_MEMORY_FILES)
@@ -1292,7 +1368,7 @@ async function snapshotMemory(agentId: string, projectId?: string): Promise<Memo
     rendered.push({ file: meta.file, content: row.content })
     used += row.content.length
   }
-  // OCV5-840: When bound to a project, also snapshot official project memories
+  // A project-bound batch must not inherit the personal Core snapshot. Read only official project memories
   // into index + rendered so Auto-Dream deduplicates against existing project facts.
   if (projectId && isProjectContextEnabled()) {
     try {
@@ -1336,49 +1412,6 @@ async function snapshotMemory(agentId: string, projectId?: string): Promise<Memo
   return { rendered, versions, metadata, index }
 }
 
-async function buildExcerpts(
-  trigger: AutoDreamTrigger,
-  metas: AutoDreamSuccessfulSession[],
-): Promise<Array<{ sessionKey: string; channel: string; text: string }>> {
-  const out: Array<{ sessionKey: string; channel: string; text: string }> = []
-  let used = 0
-  const add = (
-    sessionKey: string,
-    channel: string,
-    turns: ReadonlyArray<{ role: string; content: string }>,
-  ): void => {
-    if (out.length >= MAX_EXCERPTS) {
-      autoDreamLimits.enforce(LIM.excerptsMaxCount, out.length + 1)
-      return
-    }
-    if (used >= MAX_EXCERPTS_CHARS) {
-      autoDreamLimits.enforce(LIM.excerptsMaxTotalChars, used + 1)
-      return
-    }
-    const text = renderAutoDreamExcerpt(
-      turns,
-      Math.min(MAX_EXCERPT_CHARS, MAX_EXCERPTS_CHARS - used),
-    ).trim()
-    if (!text) return
-    out.push({ sessionKey, channel, text })
-    used += text.length
-  }
-  add(trigger.sessionKey, trigger.channel, [
-    { role: 'user', content: trigger.userText },
-    { role: 'assistant', content: trigger.assistantText },
-  ])
-  for (const meta of metas) {
-    if (meta.id === trigger.sessionKey || out.length >= MAX_EXCERPTS || used >= MAX_EXCERPTS_CHARS)
-      continue
-    try {
-      add(meta.id, meta.channel, await loadSessionTurns(meta.id, MAX_EXCERPT_TURNS))
-    } catch {
-      // One corrupt/missing FTS session should not abort the bounded snapshot.
-    }
-  }
-  return out
-}
-
 function buildPrompt(
   memory: MemorySnapshot,
   excerpts: Array<{ sessionKey: string; channel: string; text: string }>,
@@ -1403,7 +1436,8 @@ function buildPrompt(
     'If any existing entry already covers a topic, even worded differently or in another language, skip it. Never reuse an existing file name.',
     '',
     'Return exactly one JSON object and no markdown. Exact schema:',
-    '{"upserts":[{"file":"slug.md","name":"...","description":"...","type":"user|feedback|project|reference","body":"..."}],"deletes":[],"summary":"short audit summary"}',
+    '{"upserts":[{"file":"slug.md","name":"...","description":"...","type":"user|feedback|project|reference","body":"...","evidence":"..."}],"deletes":[],"summary":"short audit summary"}',
+    'For evidence copy 6-160 exact consecutive characters from the supporting USER turn only. Omit when not uniquely attributable. Never use assistant text, identifiers or secrets as evidence.',
     `Limits: upserts<=${MAX_UPSERTS}, deletes must be empty, each body<=${MAX_BODY_CHARS} chars, aggregate bodies<=${MAX_TOTAL_BODY_CHARS} chars.`,
     'File names: lowercase ASCII slug, words joined by "-", ending in .md. Write name/description/body in the language the user uses.',
     'The summary must describe memory changes only. Never mention the model, system prompt, billing, or internal implementation.',
@@ -1417,7 +1451,7 @@ function buildPrompt(
     '</current_memory_json>',
     '',
     '<recent_sessions_json>',
-    JSON.stringify(excerpts),
+    JSON.stringify(excerpts.map(({ channel, text }, index) => ({ index, channel, text }))),
     '</recent_sessions_json>',
   ].join('\n')
 }
@@ -1445,9 +1479,12 @@ export function validateProposal(output: string, memory: MemorySnapshot): Propos
   const upsertFiles = new Set<string>()
   let totalBody = 0
   for (const item of top.upserts) {
-    if (!isExactObject(item, ['file', 'name', 'description', 'type', 'body']))
+    if (!isExactObject(item, ['file', 'name', 'description', 'type', 'body']) &&
+        !isExactObject(item, ['file', 'name', 'description', 'type', 'body', 'evidence']))
       throw new Error('AUTO_DREAM_INVALID_UPSERT')
     const row = item as Record<string, unknown>
+    if (row.evidence !== undefined && (typeof row.evidence !== 'string' || row.evidence.length > 160))
+      throw new Error('AUTO_DREAM_INVALID_EVIDENCE')
     if (typeof row.file !== 'string' || !MEMORY_FILE_RE.test(row.file))
       throw new Error('AUTO_DREAM_INVALID_FILE')
     if (upsertFiles.has(row.file)) throw new Error('AUTO_DREAM_DUPLICATE_FILE')
@@ -1476,6 +1513,7 @@ export function validateProposal(output: string, memory: MemorySnapshot): Propos
     if (!scanMemoryContent(content).ok) throw new Error('AUTO_DREAM_UNSAFE_MEMORY_CONTENT')
     upsertFiles.add(row.file)
     upserts.push({
+      ...(typeof row.evidence === 'string' ? { evidence: row.evidence } : {}),
       file: row.file,
       name: row.name.trim(),
       description: row.description.trim(),

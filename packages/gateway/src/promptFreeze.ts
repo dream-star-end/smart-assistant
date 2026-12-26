@@ -27,6 +27,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { memoryPromptCacheSalt } from './engine/memoryPromptPolicy.js'
 import type { PromptSlotApplied } from './promptSlots.js'
 import type { FrozenProjectContextDigests } from './runContextPersist.js'
 import { enqueueContextEvalEvent, type ContextEvalEventInput } from './v3ToolFailureReporter.js'
@@ -419,11 +420,15 @@ export function applyPromptFreeze(input: {
       ccbContextFile: '',
     }
   }
+  // Management edits and explicit denials are changes of intent, unlike
+  // ordinary index drift. Never revive a pre-pause prompt on respawn.
+  const salt = memoryPromptCacheSalt(input.sessionKey.split(':')[1] ?? '', input.sessionKey)
+  const inputsKey = salt ? sha256(input.inputsKey + salt) : input.inputsKey
   const stored = readFrozenPrompt(input.home, input.sessionKey)
   const decision = decidePromptFreeze({
     record: stored?.record,
     lastUsedAt: stored?.lastUsedAt ?? 0,
-    inputsKey: input.inputsKey,
+    inputsKey,
     now,
     mode: input.mode,
   })
@@ -450,7 +455,7 @@ export function applyPromptFreeze(input: {
       {
         v: 1,
         sessionKey: input.sessionKey,
-        inputsKey: input.inputsKey,
+        inputsKey,
         builtAt: now,
         slotHashes: freshSlotHashes,
         mode: input.mode,

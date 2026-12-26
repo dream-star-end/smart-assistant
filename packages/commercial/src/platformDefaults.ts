@@ -28,6 +28,13 @@ export const PILOT_DECISION_MODEL = "gpt-6.3-astra";
 export const PILOT_HELIUM_MODEL = "antigravity-gemini-helium";
 export const PILOT_LIVE_MODEL = "gpt-live-transcribe";
 
+// Opt-in background memory consolidation, independent of chat and Desktop Pilot.
+export const AUTO_DREAM_GEMINI_TARGETS = {
+  organize: { model: "antigravity-gemini-helium", effort: "medium" },
+  synthesize: { model: "antigravity-gemini-4-neon", effort: "high" },
+  resolve: { model: "antigravity-gemini-4-carbon", effort: "high" },
+} as const;
+
 // Media Studio only: fixed synthesis models, not reasoning or chat fallbacks.
 export const STUDIO_OPENAI_SPEECH_MODEL = "gpt-4o-mini-tts";
 export const STUDIO_GOOGLE_AUDIO_MODELS = {

@@ -16,6 +16,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   baselineSkillsEnv,
+  nativeCodexHome,
   codexFeatureSettings,
   containerInstanceId,
   cursorRelaySettings,
@@ -218,4 +219,9 @@ test('Grok trims home while ZCode preserves it and refuses an unapproved test wr
   assert.deepEqual(zcodeChildHome(env), { OPENCLAUDE_HOME: ' ' })
   assert.equal(zcodeHookNode(env), '/usr/local/bin/node')
   assert.equal(zcodeHookNode({ ...env, OC_ZCODE_TEST_ALLOW_UNTRUSTED_HOOK: '1' }), '/elsewhere')
+})
+
+test('native tools read the exact injected home without falling back to a login directory', () => {
+  assert.equal(nativeCodexHome({ HOME: '/home/agent' }), undefined)
+  assert.equal(nativeCodexHome({ CODEX_HOME: ' /home/agent/.codex ' }), ' /home/agent/.codex ')
 })

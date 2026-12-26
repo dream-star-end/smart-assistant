@@ -43,6 +43,7 @@ def journal():
 
 def summarize(rows):
     codes, stages = Counter(), Counter()
+    compiles = {}
     streak = planned = cancelled = invalid = last_guest = last_failure = 0
     waited = acquired = pressure_waits = max_wait = timeouts = 0
     for timestamp, line in rows:
@@ -57,7 +58,7 @@ def summarize(rows):
         if not m or m[1] == 'unknown':
             invalid += 1
             continue
-        _, route, stage, reason, rc = m.groups()
+        profile, route, stage, reason, rc = m.groups()
         if route == 'guest':
             if (stage, reason) != ('run', 'completed') or rc == '-' or int(rc) > 255:
                 invalid += 1
@@ -79,9 +80,24 @@ def summarize(rows):
                 last_failure = timestamp
         else:
             invalid += 1
+            continue
+        if profile in ('root-ts', 'web-ts', 'web-build'):
+            item = compiles.setdefault(profile, dict(decisions=0, guest=0, passed=0,
+                                                     admission_denied=0, run_unavailable=0))
+            item['decisions'] += 1
+            if route == 'guest':
+                item['guest'] += 1
+                item['passed'] += int(int(rc) == 0)
+            elif stage == 'admission':
+                item['admission_denied'] += 1
+            elif stage == 'run':
+                item['run_unavailable'] += 1
+    for item in compiles.values():
+        item['remote_pct'] = round(100 * item['guest'] / item['decisions'], 2)
     guest = sum(codes.values())
     total = guest + sum(stages.values())
     return dict(window_hours=24, decisions=total, guest=guest, guest_rc=dict(codes),
+                large_compiles=compiles,
                 queue=dict(waited=waited, acquired=acquired, under_pressure=pressure_waits,
                            max_wait_ms=max_wait, timeouts=timeouts),
                 remote_pct=round(100 * guest / total, 2) if total else None,

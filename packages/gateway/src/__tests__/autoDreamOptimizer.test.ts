@@ -1129,3 +1129,20 @@ describe('AutoDreamOptimizerService', () => {
     assert.equal(state.summary, 'recovered')
   })
 })
+
+it('keeps an automatic paid failure on cadence even across a service restart', async () => {
+  let calls = 0
+  const service = () => new AutoDreamOptimizerService({
+    policyClient: { get: async () => enabledPolicy } as never,
+    loadAuditDataset: async () => ({ pages: ['audit'], sessionsReviewed: 5, throughSeq: 3 }),
+    runModel: async () => { calls++; throw new Error('upstream error') },
+    hydrateProposals: async ({ proposals }) => proposals,
+    reportPlatformFindings: async () => {},
+    applyProposal: async () => ({ ok: true as const, result: 'ok' }),
+  })
+  const state = await service().run('cadence-paid', 'owner', false)
+  assert.equal(state.status, 'failed')
+  assert.equal(state.sessionsProcessedThroughSeq, undefined)
+  await service().run('cadence-paid', 'owner', false)
+  assert.equal(calls, 1)
+})

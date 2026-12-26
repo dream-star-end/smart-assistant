@@ -8,6 +8,9 @@ import type {
 import type { RemoteMcpServerView } from "../../lib/remoteMcpApi";
 import type { RemoteMcpPreset } from "../../lib/remoteMcpPresets";
 import type { MarketplaceCard, MarketplaceMyPublish } from "../../lib/types";
+import { usePersonalCatalog } from "../../hooks/useCodexNative";
+import { StoreSkillPlugin, reviewStorePlugin } from "./plugins/StoreSkillPlugin";
+import { mergePluginStoreItems, type NativeStoreItem } from "./plugins/nativeStoreItems";
 import { useScopedPublishes } from "../../hooks/useScopedPublishes";
 import { Alert, Button } from "../ui";
 import { ConnectorCardView } from "./connectors/ConnectorCardRenderer";
@@ -161,6 +164,64 @@ export function ConnectorsTab({
     setDevDrawerOpen(true);
   }, [setDevDrawerOpen]);
 
+  const platformItems = useMemo(
+    () =>
+      isWorkspace
+        ? buildStoreHomeItems({
+            connectedCards: c.connectedCards,
+            localPlugins: c.localPlugins,
+            availableCards: c.availableCards,
+            consumerStorePresets: c.consumerStorePresets,
+            matchedServerByPresetSlug: c.matchedServerByPresetSlug,
+            customRemoteServers: c.customRemoteServers,
+            discoverableMarketConnectors: c.discoverableMarketConnectors,
+            communityConnectorSlugs: c.communityConnectorSlugs,
+            directory: c.directory,
+            data: c.data,
+            preferencesKnown: c.preferencesKnown,
+            installingPresetSlug: c.installingPresetSlug,
+            installingMarketSlug: c.installingMarketSlug,
+            rowOf: c.rowOf,
+          })
+        : [],
+    [
+      isWorkspace,
+      c.connectedCards,
+      c.localPlugins,
+      c.availableCards,
+      c.consumerStorePresets,
+      c.matchedServerByPresetSlug,
+      c.customRemoteServers,
+      c.discoverableMarketConnectors,
+      c.communityConnectorSlugs,
+      c.directory,
+      c.data,
+      c.preferencesKnown,
+      c.installingPresetSlug,
+      c.installingMarketSlug,
+      c.rowOf,
+    ],
+  );
+
+  const { catalog, changes, error: catalogError } = usePersonalCatalog(isWorkspace ? auth : null);
+  const storeItems = useMemo(() => mergePluginStoreItems(platformItems, catalog?.plugins ?? []).map((item) =>
+    "nativePlugin" in item && changes.busy
+      ? { ...item, enablementKnown: false, installing: item.key === changes.busyKey && !item.connected }
+      : item
+  ), [platformItems, catalog, changes.busy, changes.busyKey]);
+  const findPackage = (key: string | null) => storeItems.find(
+    (item): item is NativeStoreItem => item.key === key && "nativePlugin" in item,
+  );
+  const selectedPackage = findPackage(selected);
+  const installedCount = storeItems.filter((item) => item.connected).length;
+  const epoch = auth.snapshot().epoch;
+  const previousOwner = useRef({ auth, epoch });
+  useEffect(() => {
+    if (previousOwner.current.auth === auth && previousOwner.current.epoch === epoch) return;
+    previousOwner.current = { auth, epoch };
+    setSelected((key) => key?.startsWith("native:") ? null : key);
+  }, [auth, epoch]);
+
   const selectedTarget = useMemo(() => {
     if (!selected) {
       return {
@@ -213,15 +274,15 @@ export function ConnectorsTab({
   }, [externalSearch]);
 
   // 向外层工作区通知详情视图状态与我的插件计数
-  const isDetailOpen = Boolean(isWorkspace && !c.loading && selectedTarget.hasWorkspaceDetail);
+  const isDetailOpen = Boolean(isWorkspace && !c.loading && (selectedPackage || selectedTarget.hasWorkspaceDetail));
   useEffect(() => {
     onDetailOpenChange?.(isDetailOpen);
   }, [isDetailOpen, onDetailOpenChange]);
 
   useEffect(() => {
     if (!isWorkspace || c.loading) return;
-    onMyPluginsCountChange?.(c.myPluginsCount);
-  }, [isWorkspace, c.loading, c.myPluginsCount, onMyPluginsCountChange]);
+    onMyPluginsCountChange?.(installedCount);
+  }, [isWorkspace, c.loading, installedCount, onMyPluginsCountChange]);
 
   // 自动授权（深度链接与安装后自动拉起）
   useConnectorAutoAuthEffects({
@@ -354,44 +415,21 @@ export function ConnectorsTab({
     />
   );
 
-  const storeItems = useMemo(
-    () =>
-      isWorkspace
-        ? buildStoreHomeItems({
-            connectedCards: c.connectedCards,
-            localPlugins: c.localPlugins,
-            availableCards: c.availableCards,
-            consumerStorePresets: c.consumerStorePresets,
-            matchedServerByPresetSlug: c.matchedServerByPresetSlug,
-            customRemoteServers: c.customRemoteServers,
-            discoverableMarketConnectors: c.discoverableMarketConnectors,
-            communityConnectorSlugs: c.communityConnectorSlugs,
-            directory: c.directory,
-            data: c.data,
-            preferencesKnown: c.preferencesKnown,
-            installingPresetSlug: c.installingPresetSlug,
-            installingMarketSlug: c.installingMarketSlug,
-            rowOf: c.rowOf,
-          })
-        : [],
-    [
-      isWorkspace,
-      c.connectedCards,
-      c.localPlugins,
-      c.availableCards,
-      c.consumerStorePresets,
-      c.matchedServerByPresetSlug,
-      c.customRemoteServers,
-      c.discoverableMarketConnectors,
-      c.communityConnectorSlugs,
-      c.directory,
-      c.data,
-      c.preferencesKnown,
-      c.installingPresetSlug,
-      c.installingMarketSlug,
-      c.rowOf,
-    ],
-  );
+  if (isDetailOpen && selectedPackage) {
+    return (
+      <>
+        <StoreSkillPlugin
+          auth={auth}
+          item={selectedPackage}
+          changes={changes}
+          onAskInChat={onAskInChat}
+          onBack={() => { changes.clearIssue(); setSelected(null); }}
+        />
+        {changes.confirmation}
+        {dialogs}
+      </>
+    );
+  }
 
   // workspace 态详情页
   if (isDetailOpen && selected) {
@@ -469,6 +507,11 @@ export function ConnectorsTab({
     );
 
     const handleStoreQuickConnect = (item: StoreHomeItem) => {
+      const pkg = findPackage(item.key);
+      if (pkg) {
+        reviewStorePlugin(auth, pkg, changes, "install");
+        return;
+      }
       const marketCard = marketCardByKey.get(item.key);
       if (marketCard) {
         void c.handleInstallMarketConnector(marketCard);
@@ -492,6 +535,11 @@ export function ConnectorsTab({
     };
 
     const handleStoreToggleEnabled = (item: StoreHomeItem, nextEnabled: boolean) => {
+      const pkg = findPackage(item.key);
+      if (pkg) {
+        reviewStorePlugin(auth, pkg, changes, nextEnabled ? "enable" : "disable");
+        return;
+      }
       const preset = presetByKey.get(item.key);
       if (preset) {
         const matched = c.matchedServerByPresetSlug.get(preset.slug);
@@ -541,6 +589,12 @@ export function ConnectorsTab({
           </Alert>
         )}
 
+        {(changes.issue || catalogError) && (
+          <Alert tone="warning" density="compact" action={
+            <Button size="sm" onClick={changes.refresh} disabled={changes.busy}>刷新</Button>
+          }>{changes.issue || catalogError}</Alert>
+        )}
+        {changes.confirmation}
         <PluginStoreHome
           items={storeItems}
           loading={c.loading}

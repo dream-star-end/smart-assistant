@@ -12,6 +12,7 @@ import {
   type getClientSessionPartial,
 } from '@openclaude/storage'
 import type { AdvisorConfigStore } from '../advisorConfigStore.js'
+import { memoryControls } from '../contracts/featurePorts.js'
 import type { cancelSingleDelegateJob, DelegateCancelHost } from '../delegateCancel.js'
 import type {
   DelegateInflightSurfaceStore,
@@ -438,14 +439,23 @@ export function handleDeleteClientSessionRoute(
   userId: string,
 ): boolean {
   deleteClientSession(sessId, userId)
-    .then(async () => {
+    .then(async (deleted) => {
+      let pending = false
+      if (deleted) {
+        try {
+          await memoryControls().retireMemorySource(userId, sessId)
+        } catch {
+          // The source is already gone. Version-bound retirements retry in L1.
+          pending = true
+        }
+      }
       try {
         await io.advisorConfigStore().deleteSession(sessId)
       } catch (err) {
         // Config cleanup is best-effort; session row is already gone.
         void err
       }
-      io.sendJson(res, 200, { ok: true })
+      io.sendJson(res, 200, pending ? { ok: true, memoryCleanupPending: true } : { ok: true })
     })
     .catch(() => io.sendJson(res, 500, { error: 'delete failed' }))
   return true

@@ -4,8 +4,10 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { executionLink } from './turn-execution-link.mjs'
 
 const modules = [
+  'session/turnExecutorEntry', 'ccbMessageParser',
   'sessionSubmit', 'sessionTurnRunner', 'session/submitContextPrep',
   'session/turnEvents', 'session/turnTerminal', 'session/turnFinalizer',
   'session/turnCompletedPersist', 'session/turnRetryLoop', 'session/runnerFailure',
@@ -16,6 +18,10 @@ const modules = [
 // A host importing a hot helper directly would silently keep using its boot
 // copy. Only these explicit dispatch points may cross into the closed set.
 const bootEdges = new Map([
+  // index re-exports the standalone boot parser. Only the owner constructs
+  // instances for CCB and Codex, under the selected attempt's binding.
+  ['index', new Set(['ccbMessageParser'])],
+  ['engine/turnStreamOwner', new Set(['ccbMessageParser'])],
   ['sessionManager', new Set(['sessionSubmit', 'sessionTurnRunner'])],
   ['session/turnGeneration', new Set(['assistant/peekProjection'])],
 ])
@@ -75,7 +81,8 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
   })
   const build = await bundle(
     'export { submit } from "./sessionSubmit.js";' +
-    'export { runOneTurnWithRetry, _runOneTurn } from "./sessionTurnRunner.js";' +
+    'export { runOneTurnWithRetry } from "./sessionTurnRunner.js";' +
+    'export { _runOneTurn } from "./session/turnExecutorEntry.js";' +
     'export { peekProjection } from "./assistant/peekProjection.js";',
   )
   const inputs = new Set(Object.keys(build.metafile.inputs).map(p => resolve(root, p)))
@@ -92,8 +99,8 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
     ' beginExternalTurn, _resumeIdFor, _resolveDurableResumeId } from "./sessionSubmit.js";' +
     'export { LogicalTurnInterruptError, isNativeEngineTransientContinuationSafe } from "./sessionTurnRunner.js";',
   )
-  const hash = createHash('sha256').update('turn-core-v2\0')
-    .update(createHash('sha256').update(resident.outputFiles[0].contents).digest())
+  const residentHash = createHash('sha256').update(resident.outputFiles[0].contents).digest()
+  const hash = createHash('sha256').update('turn-core-v2\0').update(residentHash)
   // A repeat build must not feed its previous output into the host ABI.
   const artifact = join(dist, 'turn-core.mjs')
   const abiFile = join(dist, 'turn-core.abi')
@@ -103,12 +110,18 @@ export async function buildTurnGeneration({ root, esbuild, walk }) {
     files.push(join(base, 'package.json'))
     if (existsSync(join(base, 'dist'))) files.push(...walk(join(base, 'dist'), () => true))
   }
+  const link = await executionLink({ root, esbuild, allowed, residentHash })
   for (const path of files.sort()) {
     if (allowed.has(path) || path === artifact || path === abiFile || !existsSync(path)) continue
-    hash.update(relative(root, path)).update('\0')
-      .update(createHash('sha256').update(readFileSync(path)).digest())
+    const bytes = readFileSync(path)
+    const digest = createHash('sha256').update(bytes).digest()
+    hash.update(relative(root, path)).update('\0').update(digest)
+    link.add(path, bytes, digest)
   }
-  writeFileSync(artifact, build.outputFiles[0].contents)
-  writeFileSync(abiFile, hash.digest('hex') + '\n')
+  const abi = hash.digest('hex')
+  // Bound to the very bytes covered by the sealed publication receipt. Never
+  // publish a second mutable pointer or reuse a previous release's host ABI.
+  writeFileSync(artifact, Buffer.concat([Buffer.from(link.header(abi)), build.outputFiles[0].contents]))
+  writeFileSync(abiFile, abi + '\n')
   return artifact
 }

@@ -21,7 +21,7 @@
  *   - key rotation(CA key 10y 不动;泄露走灾难流程重建)
  */
 
-import { caDir, leafDays, masterCertIpSanCandidates } from "../configRegistry/certificateSettings.js";
+import { caDir, leafDays, masterCertIpSansRaw } from "../configRegistry/certificateSettings.js";
 import { promises as fs } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -274,9 +274,10 @@ export async function ensureMasterLeaf(): Promise<MasterLeafMaterial> {
     // 未设 / 全部非法 → ipSans 为空 → 退化到纯 URI SAN(历史行为)。
     // 注:renew 触发仅看 notAfter < 30d,env 变更不自动触发重签;运维需手动删
     // master.{key,crt} + 重启 commercial 才能吸收新 IP SAN(一次性动作)。
+    const ipRaw = masterCertIpSansRaw();
     const seen = new Set<string>();
     const ipSans: string[] = [];
-    for (const part of masterCertIpSanCandidates()) {
+    for (const part of ipRaw.split(",")) {
       const s = part.trim();
       if (!s) continue;
       if (isIP(s) === 0) {

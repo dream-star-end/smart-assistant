@@ -14,7 +14,7 @@
  *       - `gateway-token`, `delegate-context` -> mode 0600 auth files for MCP
  */
 import {
-  memoryMcpLaunchSettings, piProgramSettings,
+  disabledMemoryMcpTools, memoryMcpLaunchSettings, piProgramSettings,
 } from '../gatewayRuntimeSettings.js'
 import { createHash, randomUUID } from 'node:crypto'
 import {
@@ -48,6 +48,16 @@ import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 export const PI_MCP_SERVER = 'openclaude-memory'
 /** Pi `mcp.json` uses per-request `timeout` in seconds (default 60 without this). */
 export const PI_MCP_TOOL_TIMEOUT_SEC = 3600
+
+// Pi's createMcpToolName uses the sanitized wire name (including its 64-char limit),
+// not the unqualified name advertised in our prompt.
+function piMcpToolName(server: string, tool: string): string {
+  const name = `mcp__${server}__${tool}`.replace(/[^A-Za-z0-9_]/g, '_')
+  if (name.length <= 64) return name
+  const hash = createHash('sha256').update(`${server}\0${tool}`).digest('hex').slice(0, 8)
+  return `${name.slice(0, 55)}_${hash}`
+}
+
 export const PI_GOOGLE_ULTRA_PROVIDER = 'google-ai-ultra'
 export const PI_HOTCFG_WRAPPER_BIN = '/run/oc/platform/current/bin/oc-pi'
 export const PI_SYSTEM_BIN = '/usr/local/bin/pi'
@@ -139,6 +149,8 @@ export interface PiPlatformProjection {
   hasAuth: boolean
   /** Platform memory MCP tool names advertised when `openclaude-memory` is configured. */
   advertisedMcpTools: string[]
+  /** Only tools with a known wait budget in this particular CLI launch. */
+  toolWaitBudgetMs(name: string, args: Record<string, unknown> | null): number | undefined
   /** True when projected for an assistant orchestrator turn. */
   assistantOrchestrator?: boolean
   refreshMcpCaller?: (traceId?: string) => void
@@ -371,6 +383,15 @@ export function projectPiLaunch(
     input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)
   let refreshMcpCaller: PiPlatformProjection['refreshMcpCaller']
   const advertisedMcpTools: string[] = []
+  const mcpWaitBudgetsMs = new Map<string, number>()
+  const seenNames = new Set<string>()
+  function bindTool(server: string, tool: string, budgetMs?: number): void {
+    const name = piMcpToolName(server, tool)
+    // Ambiguous sanitized aliases depend on discovery order. Never guess the owner.
+    if (seenNames.has(name)) mcpWaitBudgetsMs.delete(name)
+    else if (budgetMs !== undefined) mcpWaitBudgetsMs.set(name, budgetMs)
+    seenNames.add(name)
+  }
   const servers: Record<string, unknown> = {}
   const launchEnv = memoryMcpLaunchSettings()
   const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx', env: launchEnv })
@@ -386,7 +407,7 @@ export function projectPiLaunch(
     writePrivate(tokenFile, input.gatewayToken)
     writePrivate(delegateContextFile, `${issueCaller(input.traceId)}\n`)
     refreshMcpCaller = traceId => {
-      const tmp = delegateContextFile + '.' + randomUUID()
+      const tmp = `${delegateContextFile}.${randomUUID()}`
       writeFileSync(tmp, `${issueCaller(traceId)}\n`, { mode: 0o600, flag: 'wx' })
       try { renameSync(tmp, delegateContextFile) }
       finally { rmSync(tmp, { force: true }) }
@@ -431,6 +452,19 @@ export function projectPiLaunch(
     )
 
     if (!assistantOrchestrator && !input.skillEvalMode) {
+      const disabled = disabledMemoryMcpTools()
+      for (const tool of PI_MEMORY_MCP_TOOLS) {
+        if (disabled.has(tool)) continue
+        if (
+          tool === 'delegate_task' || tool === 'delegate_tasks' ||
+          (tool === 'request_review' && input.delegationDepth === 0)
+        ) {
+          bindTool(PI_MCP_SERVER, tool, PI_MCP_TOOL_TIMEOUT_SEC * 1000)
+        } else if (tool === 'consult_advisor' && input.delegationDepth === 0) {
+          // mcp-memory's CONSULT_ADVISOR_OVERALL_MS is shorter than tools/call.
+          bindTool(PI_MCP_SERVER, tool, Math.min(PI_MCP_TOOL_TIMEOUT_SEC * 1000, 10 * 60_000))
+        }
+      }
       const remote = services.remoteServer(input.claudeCodePath, openClaudeHome)
       if (remote) servers[OPENCLAUDE_REMOTE_MCP_SERVER_ID] = remote
     }
@@ -454,6 +488,7 @@ export function projectPiLaunch(
     servers[srv.id] = toPiMcpServerEntry(srv, PI_MCP_TOOL_TIMEOUT_SEC)
     if (srv.tools) {
       for (const toolName of srv.tools) {
+        bindTool(srv.id, toolName, srv.type === 'stdio' ? PI_MCP_TOOL_TIMEOUT_SEC * 1000 : undefined)
         if (!advertisedMcpTools.includes(toolName)) advertisedMcpTools.push(toolName)
       }
     }
@@ -524,6 +559,15 @@ export function projectPiLaunch(
     authJsonPath,
     hasAuth,
     advertisedMcpTools,
+    toolWaitBudgetMs(name, args) {
+      if (name !== 'bash') return mcpWaitBudgetsMs.get(name)
+      // Pi's native bash uses seconds and has no default timeout. Do not infer a
+      // budget from shell text or let an overflowing Node timer buy extra time.
+      if (assistantOrchestrator || typeof args?.command !== 'string' || !args.command.trim()) return
+      const sec = args.timeout
+      if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0 || sec * 1000 > 2_147_483_647) return
+      return Math.floor(Math.min(sec, PI_MCP_TOOL_TIMEOUT_SEC) * 1000)
+    },
     refreshMcpCaller,
     ...(assistantOrchestrator ? { assistantOrchestrator: true } : {}),
     cleanup,

@@ -129,7 +129,9 @@
         "packages/web-react/src/lib/turnEffortCapabilities.ts",
         "packages/protocol/src/serviceTiers.ts",
         "packages/gateway/src/__tests__/codexManagedControl.probe.mjs",
-        "packages/gateway/src/__tests__/codexManagedRunner.probe.mjs"
+        "packages/gateway/src/__tests__/codexManagedRunner.probe.mjs",
+        "packages/gateway/src/engine/piPlatform.ts",
+        "packages/gateway/src/engine/engineIdleTimeouts.ts"
       ],
       "reads": [],
       "writes": [
@@ -148,7 +150,12 @@
         "packages/gateway/src/__tests__/errorClassify.test.ts",
         "packages/gateway/src/__tests__/unifiedCollabMode.test.ts",
         "packages/web-react/src/lib/modelPreferences.test.ts",
-        "packages/protocol/src/__tests__/serviceTiers.test.ts"
+        "packages/protocol/src/__tests__/serviceTiers.test.ts",
+        "packages/gateway/src/__tests__/engineWait.test.ts",
+        "packages/gateway/src/__tests__/piToolWait.test.ts",
+        "packages/gateway/src/__tests__/piRpcProcess.test.ts",
+        "packages/gateway/src/__tests__/grokIdleWatchdog.test.ts",
+        "packages/gateway/src/__tests__/zcodeLiveness.test.ts"
       ],
       "targets": [
         "candidate-image",
@@ -297,7 +304,10 @@
         "packages/commercial/src/billing/remote*",
         "packages/commercial/src/billing/finalize*",
         "packages/commercial/src/billing/requestFinalize*",
-        "packages/protocol/src/serviceTiers.ts"
+        "packages/protocol/src/serviceTiers.ts",
+        "packages/gateway/src/ccbMessageParser.ts",
+        "packages/gateway/src/engine/turnStreamAccounting.ts",
+        "packages/gateway/src/turnStreamAccounting.ts"
       ],
       "reads": [
         "remote.offer"
@@ -312,7 +322,8 @@
       "tests": [
         "packages/commercial/src/__tests__/remoteDriverTurnBillingNullReceipt.test.ts",
         "packages/commercial/src/__tests__/pgSessionsFinalizeSingleflight.test.ts",
-        "packages/protocol/src/__tests__/serviceTiers.test.ts"
+        "packages/protocol/src/__tests__/serviceTiers.test.ts",
+        "packages/gateway/src/__tests__/turnStreamOwner.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -336,6 +347,9 @@
         "packages/commercial/src/configRegistry/systemActionSettings.ts",
         "packages/commercial/src/db/revocationEpochStore.ts",
         "packages/commercial/src/configRegistry/workerRuntime.ts",
+        "packages/gateway/src/contracts/permissionPrompt.ts",
+        "packages/gateway/src/pendingPermissionSnapshot.ts",
+        "packages/gateway/src/engine/codexMcpElicitation.ts",
         "packages/commercial/src/middleware/requestAdmission.ts",
         "packages/commercial/src/auth/activeFileUser.ts"
       ],
@@ -352,6 +366,8 @@
         "packages/commercial/src/__tests__/revocationEpochBoundary.test.ts",
         "packages/commercial/src/__tests__/p0Pr2aProposalKeyring.test.ts",
         "packages/commercial/src/__tests__/systemActionsCommercialBootstrap.test.ts",
+        "packages/gateway/src/engine/__tests__/codexMcpElicitation.test.ts",
+        "packages/gateway/src/__tests__/pendingPermissionHelloReplay.test.ts",
         "packages/commercial/src/__tests__/routeAdmissionBindings.test.ts"
       ],
       "targets": [
@@ -379,6 +395,8 @@
         "packages/gateway/src/contracts/delegateDepth.ts",
         "packages/gateway/src/contracts/engineMcpBudget.ts",
         "packages/gateway/src/engine/nativeReceiptPolicy.ts",
+        "packages/gateway/src/engine/turnWait.ts",
+        "packages/gateway/src/session/turnWait.ts",
         "packages/gateway/src/settings/sessionPolicy.ts"
       ],
       "reads": [
@@ -396,7 +414,8 @@
         "packages/gateway/src/__tests__/sendToAgentCallback.test.ts",
         "packages/gateway/src/__tests__/delegateHttpRouting.test.ts",
         "packages/gateway/src/__tests__/nativeRuns.test.ts",
-        "packages/gateway/src/__tests__/delegateMcpBudget.test.ts"
+        "packages/gateway/src/__tests__/delegateMcpBudget.test.ts",
+        "packages/gateway/src/__tests__/delegateBoundWait.test.ts"
       ],
       "targets": [
         "parent-tape"
@@ -441,7 +460,8 @@
         "packages/gateway/src/__tests__/cronOriginSession.test.ts",
         "packages/gateway/src/__tests__/cron.test.ts",
         "packages/gateway/src/__tests__/cronExecutionHeartbeat.test.ts",
-        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts"
+        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts",
+        "packages/gateway/src/__tests__/cronChannelsRoute.test.ts"
       ],
       "targets": [
         "isolated-delivery"
@@ -468,6 +488,17 @@
         "packages/mcp-memory/src/memoryRuntimeSettings.ts",
         "packages/commercial/src/openai/platformSkillEmbedding.ts",
         "packages/storage/src/paths.ts",
+        "packages/gateway/src/engine/astraMemoryRanking.ts",
+        "packages/gateway/src/engine/astraReferenceHints.ts",
+        "packages/gateway/src/contextFacade.ts",
+        "packages/gateway/src/assistant/contextPort.ts",
+        "packages/gateway/src/autoDreamEnhanced.ts",
+        "packages/gateway/src/autoDreamQueue.ts",
+        "packages/storage/src/sessions/autoDreamStore.ts",
+        "packages/mcp-memory/src/searchBudget.ts",
+        "packages/gateway/src/engine/memoryPromptPolicy.ts",
+        "packages/gateway/src/memoryProvenance.ts",
+        "packages/gateway/src/memoryTurnObserver.ts",
         "packages/mcp-memory/src/transport/memoryHttp.ts",
         "packages/storage/src/storageRuntimeSettings.ts",
         "packages/storage/src/embeddingSettings.ts",
@@ -488,6 +519,15 @@
         "packages/gateway/src/__tests__/mcpMemoryEntry.test.ts",
         "packages/mcp-memory/src/__tests__/markdownHybridIndex.test.ts",
         "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts",
+        "packages/gateway/src/__tests__/astraMemoryRanking.test.ts",
+        "packages/gateway/src/__tests__/autoDreamEnhanced.test.ts",
+        "packages/gateway/src/__tests__/autoDreamQueue.test.ts",
+        "packages/mcp-memory/src/__tests__/interactiveRetrieval.test.ts",
+        "packages/gateway/src/__tests__/memoryOriginAndControls.test.ts",
+        "packages/gateway/src/__tests__/memoryPausedRoutes.test.ts",
+        "packages/gateway/src/__tests__/memoryPromptPolicy.test.ts",
+        "packages/gateway/src/__tests__/memoryRoutes.test.ts",
+        "packages/gateway/src/__tests__/promptGovernance.test.ts",
         "packages/mcp-memory/src/__tests__/processProjection.test.ts",
         "packages/mcp-memory/src/__tests__/coreMemoryLocalSemantic.test.ts"
       ],
@@ -557,6 +597,8 @@
         "packages/gateway/src/session/sealedTurnSlot.ts",
         "packages/cli/scripts/build-turn-generation.mjs",
         "packages/cli/scripts/build-container-gateway.mjs",
+        "packages/gateway/src/session/turnExecutionLink.ts",
+        "packages/cli/scripts/turn-execution-link.mjs",
         "packages/cli/src/runtime/gatewaySettings.ts",
         "packages/cli/src/runtime/gatewayTransport.ts"
       ],
@@ -575,6 +617,7 @@
         "packages/gateway/src/__tests__/turnGeneration.test.ts",
         "scripts/__tests__/turnGenerationLoader.test.mjs",
         "scripts/v5-selfhost-turn-rollout-smoke.sh",
+        "packages/gateway/src/__tests__/turnExecutionLink.test.ts",
         "packages/cli/src/__tests__/gatewayLaunchSettings.test.ts"
       ],
       "targets": [
@@ -686,7 +729,8 @@
         "package.json",
         ".github/workflows/v5-governance-slow.yml",
         "scripts/lib/archGlob.mjs",
-        "scripts/lib/archMapUpgrades.ts"
+        "scripts/lib/archMapUpgrades.ts",
+        "scripts/run-governance-fast.ts"
       ],
       "reads": [],
       "writes": [
@@ -699,7 +743,9 @@
       "tests": [
         "scripts/__tests__/impact.test.mjs",
         "scripts/__tests__/checkArchitectureScope.test.ts",
-        "scripts/__tests__/selectGates.test.ts"
+        "scripts/__tests__/selectGates.test.ts",
+        "scripts/__tests__/ciSyncPerfGates.test.ts",
+        "scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts"
       ],
       "targets": [
         "path-replay",
@@ -804,6 +850,18 @@
         "packages/mcp-memory/src/stdioProxy.ts",
         "packages/mcp-memory/src/daemonProtocol.ts",
         "packages/mcp-memory/src/sessionContext.ts",
+        "packages/gateway/src/contracts/nativeBridge.ts",
+        "packages/gateway/src/bridgeApiAllowlist.ts",
+        "packages/gateway/src/routes/workspaceApi.ts",
+        "packages/gateway/src/routes/gatewayRouteIoHandlers.ts",
+        "packages/gateway/src/gatewayToolHost.ts",
+        "packages/gateway/src/codexNativeHandler.ts",
+        "packages/gateway/src/engine/codexNativeRpc.ts",
+        "packages/commercial/src/http/containerApiProxy.ts",
+        "packages/web-react/src/lib/api/codexNativeApi.ts",
+        "packages/web-react/src/components/manage/PluginsWorkspaceView.tsx",
+        "packages/web-react/src/components/settings/plugins/nativeStoreItems.ts",
+        "packages/web-react/src/hooks/useCodexNative.ts",
         "packages/gateway/src/settings/toolProcesses.ts",
         "packages/gateway/src/settings/containerRuntime.ts"
       ],
@@ -825,7 +883,14 @@
         "packages/gateway/src/__tests__/mcpRemoteBridge.test.ts",
         "packages/gateway/src/__tests__/delegateContext.test.ts",
         "packages/gateway/src/__tests__/ocRemoteMcpClient.test.ts",
-        "packages/mcp-memory/src/__tests__/mcpDaemonStaticGuards.test.ts"
+        "packages/mcp-memory/src/__tests__/mcpDaemonStaticGuards.test.ts",
+        "packages/gateway/src/__tests__/httpRouteTables.test.ts",
+        "packages/gateway/src/__tests__/codexNativeRpc.test.ts",
+        "packages/commercial/src/__tests__/containerApiProxy.test.ts",
+        "packages/web-react/src/components/manage/UnifiedPluginStore.test.tsx",
+        "packages/web-react/src/components/settings/plugins/nativeStoreItems.test.ts",
+        "packages/gateway/src/__tests__/codexNativeActions.test.ts",
+        "packages/gateway/src/__tests__/codexNativeGeneration.test.ts"
       ],
       "targets": [
         "gateway",
@@ -880,6 +945,7 @@
         "packages/gateway/src/contracts/requestIo.ts",
         "packages/storage/package.json",
         "packages/storage/src/paths.ts",
+        "packages/protocol/src/codexNative.ts",
         "packages/channels/feishu/src/index.ts",
         "packages/channels/telegram/src/index.ts",
         "packages/commercial/src/account-pool/remotePool/index.ts",
@@ -1006,6 +1072,68 @@
       ],
       "targets": [
         "web"
+      ]
+    },
+    {
+      "id": "J25",
+      "title": "科研资料库请求与项目归属",
+      "keywords": [
+        "科研导入",
+        "文献证据定位",
+        "项目资料库"
+      ],
+      "paths": [
+        "packages/commercial/src/research/libraryRoutes.ts"
+      ],
+      "reads": [],
+      "writes": [
+        "research.library"
+      ],
+      "journey": "已登录用户 → 请求校验 → 项目导入 → 证据定位与原文读取",
+      "identity": "user + project + document + span",
+      "expect": "仅允许当前用户在有权限的项目里导入和读取对应文档",
+      "counterexample": "未登录、项目不匹配、导入被限流或服务未启用时不得写入成功",
+      "tests": [
+        "packages/commercial/src/__tests__/researchImportSpan.test.ts",
+        "packages/commercial/src/__tests__/researchLibrary.integ.test.ts",
+        "packages/commercial/src/__tests__/researchIngestRag.test.ts",
+        "packages/commercial/src/__tests__/researchLitCite.test.ts",
+        "packages/commercial/src/__tests__/researchPdfLayout.test.ts"
+      ],
+      "targets": [
+        "isolated-http",
+        "isolated-pg"
+      ]
+    },
+    {
+      "id": "J26",
+      "title": "教程社区提交与管理权限",
+      "keywords": [
+        "教程投稿",
+        "教程审核",
+        "教程评测控制"
+      ],
+      "paths": [
+        "packages/commercial/src/tutorials/communityTutorialRoutes.ts",
+        "packages/commercial/src/tutorials/tutorialEvalRoutes.ts"
+      ],
+      "reads": [],
+      "writes": [
+        "tutorial.moderation"
+      ],
+      "journey": "用户提交快照 → 审核队列 → 管理员核准 → 社区与评测配置回读",
+      "identity": "user + role + tutorial + snapshot",
+      "expect": "投稿按原身份归属，管理操作仅对已授权的管理员生效",
+      "counterexample": "未登录投稿、普通用户调用审核或评测控制接口、失效身份不得被当作管理员",
+      "tests": [
+        "packages/commercial/src/__tests__/communityTutorialRoutes.integ.test.ts",
+        "packages/commercial/src/__tests__/tutorialEval.integ.test.ts",
+        "packages/commercial/src/__tests__/communityTutorials.integ.test.ts",
+        "packages/commercial/src/__tests__/tutorialSnapshots.integ.test.ts",
+        "packages/commercial/src/__tests__/snapshotSanitizer.test.ts"
+      ],
+      "targets": [
+        "isolated-pg"
       ]
     }
   ],

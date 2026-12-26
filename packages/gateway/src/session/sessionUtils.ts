@@ -13,6 +13,8 @@ import {
 import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
 import { lookupRecentTerminalEntry } from '../contracts/routeTurnControl.js'
 import {
+  type EngineWait,
+  isEngineWaitProtected,
   BOX_ACTIVE_TURN_IDLE_MS,
   BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
   IDLE_TIMEOUT_DEFAULT_MS,
@@ -81,44 +83,26 @@ export function assertPromptQueueExecutionAdmission(
   }
 }
 
-export function shouldTripIdleWatchdog(input: {
-  waitingForUserInput: boolean
+export function shouldTripIdleWatchdog(input: EngineWait & {
   idleMs: number
   thresholdMs: number
 }): boolean {
-  return !input.waitingForUserInput && input.idleMs > input.thresholdMs
+  return input.idleMs > input.thresholdMs && !isEngineWaitProtected(input)
 }
 
-export function shouldFireTurnIdleTimeout(input: {
-  waitingForUserInput: boolean
+export function shouldFireTurnIdleTimeout(input: EngineWait & {
   finalized: boolean
 }): boolean {
-  return !input.finalized && !input.waitingForUserInput
+  return !input.finalized && !isEngineWaitProtected(input)
 }
 
-export function applyTurnIdleTimeoutTick(input: {
-  waitingForUserInput: boolean
-  restingUntil?: number
+export function applyTurnIdleTimeoutTick(input: EngineWait & {
   finalized: boolean
   refresh: () => void
 }): boolean {
-  // A wake frame may be queued behind this timer at the exact deadline.
-  // The outer watchdog uses the same normal silence window after that point.
-  if (!input.finalized && input.restingUntil !== undefined &&
-      Date.now() - input.restingUntil < IDLE_TIMEOUT_TOOL_MS) {
-    input.refresh()
-    return false
-  }
-  if (
-    !shouldFireTurnIdleTimeout({
-      waitingForUserInput: input.waitingForUserInput,
-      finalized: input.finalized,
-    })
-  ) {
-    if (!input.finalized && input.waitingForUserInput) input.refresh()
-    return false
-  }
-  return true
+  const fire = shouldFireTurnIdleTimeout(input)
+  if (!fire && !input.finalized) input.refresh()
+  return fire
 }
 
 export function scheduleSessionOutputAssetCollection(opts: {

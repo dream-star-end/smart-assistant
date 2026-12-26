@@ -15,6 +15,9 @@ test('resident consumers cannot call a generation helper outside the dispatch po
     ['packages/gateway/dist/' + from + '.js']: { imports: [{ path: to }] },
   })
   edge('sessionManager', './sessionSubmit.js')
+  edge('engine/turnStreamOwner', '../ccbMessageParser.js')
+  assert.throws(() => edge('engine/codexAdapter', '../ccbMessageParser.js'), /Unpinned/)
+  assert.throws(() => edge('engine/ccbAdapter', '../ccbMessageParser'), /Unpinned/)
   edge('session/turnGeneration', '../assistant/peekProjection.js')
   edge('session/submitContextPrep', '../inbound/appDevelopmentMode.js')
   assert.throws(() => edge('inbound/finalizeInbound', './appDevelopmentMode.js'), /Unpinned/)
@@ -26,7 +29,7 @@ test('hot edits change the artifact; session creation, admission and error ident
   const root = mkdtempSync(join(tmpdir(), 'oc-turn-abi-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dist = join(root, 'packages/gateway/dist')
-  for (const dir of ['inbound', 'session', 'assistant']) mkdirSync(join(dist, dir), { recursive: true })
+  for (const dir of ['inbound', 'session', 'assistant', 'routes', 'engine']) mkdirSync(join(dist, dir), { recursive: true })
   const put = (name, body) => writeFileSync(join(dist, name + '.js'), body)
   const resident = n => `
     export const getOrCreate = () => ${n}, _getOrCreateExclusive = getOrCreate,
@@ -34,6 +37,24 @@ test('hot edits change the artifact; session creation, admission and error ident
       beginExternalTurn = getOrCreate, _resumeIdFor = getOrCreate, _resolveDurableResumeId = getOrCreate;
     export { submit } from './session/submitContextPrep.js';`
   put('sessionSubmit', resident(1))
+  put('ccbMessageParser', 'export class CcbMessageParser { parse() { return 1 } }')
+  put('engine/turnStreamOwner', 'export const withTurnStream = () => 1')
+  put('turnStreamAccounting', 'export const bindTurnAccounting = () => 1')
+  put('session/turnExecutorEntry', `
+    import { CcbMessageParser } from '../ccbMessageParser.js'
+    import { withTurnStream } from '../engine/turnStreamOwner.js'
+    import { _runOneTurn as run } from '../sessionTurnRunner.js'
+    export function _runOneTurn(owner) { return withTurnStream(owner, CcbMessageParser, run) }
+  `)
+  put('sessionManager', 'export { submit } from "./sessionSubmit.js"')
+  put('turnDispatch', 'export const dispatch = 1')
+  put('routes/workspaceApi', 'export const list = () => 1')
+  const port = result => {
+    const match = /^\/\/ oc-turn-execution-v1 ([a-f0-9]{64}) ([a-f0-9]{64})\n/.exec(result.code)
+    assert.ok(match)
+    assert.equal(match[1], result.abi.trim())
+    return match[2]
+  }
   put('sessionTurnRunner', `
     export const runOneTurnWithRetry = () => 1, _runOneTurn = runOneTurnWithRetry,
       isNativeEngineTransientContinuationSafe = () => true, LogicalTurnInterruptError = Error;
@@ -62,22 +83,36 @@ test('hot edits change the artifact; session creation, admission and error ident
   for (const [name, body] of [
     ['inbound/buildModeSkills', 'export const skill = () => "website"'],
     ['assistant/peekProjection', 'export const peekProjection = { select: () => 2, project: () => 1 }'],
+    ['ccbMessageParser', 'export class CcbMessageParser { parse() { return 2 } }'],
     ['session/submitLifecycle', 'export const submitLifecycle = () => 2'],
   ]) {
     put(name, body)
     const next = await compile()
     assert.equal(next.abi, old.abi, name)
+    assert.equal(port(next), port(old), name)
     assert.notEqual(next.code, old.code, name)
     old = next
   }
+  put('routes/workspaceApi', 'export const list = () => 2')
+  const disjoint = await compile()
+  assert.notEqual(disjoint.abi, old.abi)
+  assert.equal(port(disjoint), port(old))
+  old = disjoint
+  // An ordinarily independent module cannot escape the proof once the
+  // session host reaches it, including through a dynamic literal import.
   for (const [name, body] of [
+    ['turnDispatch', 'export const dispatch = () => import("./routes/workspaceApi.js")'],
+    ['routes/workspaceApi', 'export const list = () => 3'],
     ['sessionSubmit', resident(2)],
+    ['engine/turnStreamOwner', 'export const withTurnStream = () => 2'],
+    ['turnStreamAccounting', 'export const bindTurnAccounting = () => 2'],
     ['inbound/buildModeAdmission', 'export const admit = () => true'],
     ['session/turnIdleTimeoutError', 'export class TurnIdleTimeoutError extends TypeError {}'],
   ]) {
     put(name, body)
     const next = await compile()
     assert.notEqual(next.abi, old.abi, name)
+    assert.notEqual(port(next), port(old), name)
     old = next
   }
 })

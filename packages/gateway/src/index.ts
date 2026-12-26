@@ -312,7 +312,7 @@ export {
   parseTrustedCollabParentHeaders, matchBridgeApiAllowlist, matchCommercialContainerApiProxy,
   type BridgeApiAllowRule, COLLAB_BRIDGE_SESSION_HEADER, COLLAB_BRIDGE_AGENT_HEADER, COLLAB_BRIDGE_MODEL_HEADER,
   COLLAB_BRIDGE_SESSION_ID_RE, COLLAB_BRIDGE_AGENT_ID_RE, COLLAB_BRIDGE_MODEL_ID_RE, type TrustedCollabParent,
-  BRIDGE_API_ALLOWLIST,
+  BRIDGE_API_ALLOWLIST, CODEX_NATIVE_BRIDGE_HEADER,
 } from './bridgeApiAllowlist.js'
 export {
   createPlaywrightContainerPreviewLauncher, resolvePlaywrightMcpPackageJson, verifyContainerPreviewUpgrade,
