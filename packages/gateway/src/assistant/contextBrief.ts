@@ -1,4 +1,5 @@
 import { MemoryDir } from '@openclaude/storage'
+import { mayProjectPersonalHints, memoryHintRevision } from '../engine/memoryPromptPolicy.js'
 import type { AssistantVisibleSurfaceSnapshot } from '@openclaude/protocol'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
@@ -230,13 +231,15 @@ export function installAssistantContext(host: object, sources: Sources) {
           return null
         }
       }
+      const revision = memoryHintRevision()
+      const mayRecall = () => mayProjectPersonalHints(s.agentId, s.sessionKey, revision)
       const recall = async () => {
-        if (!baseNeed.recall) return []
+        if (!baseNeed.recall || !mayRecall()) return []
         try {
           const index = sources.index
             ? await sources.index(s.agentId)
             : await new MemoryDir(s.agentId).renderForInjectionReadonly(16 * 1024, 150)
-          return index ? memoryPointers(index, query) : []
+          return index && mayRecall() ? memoryPointers(index, query) : []
         } catch (error) {
           warn(error)
           return []
@@ -279,7 +282,7 @@ export function installAssistantContext(host: object, sources: Sources) {
           },
         },
       ]
-      if (prefs.adaptiveRoutingEnabled) {
+      if (prefs.adaptiveRoutingEnabled && mayRecall()) {
         const learned = inbox.getLearningSummary(uid, now)
         const practice = learnedPractice(inbox, uid, parent, query, now, learned)
         if (learned.hintSummary || practice)
@@ -322,11 +325,15 @@ export function installAssistantContext(host: object, sources: Sources) {
         if (tasks.length) facts.push(...tasks.slice(0, 2))
         if (!grant && !visibleUi.hasActionableVisibleState && !need.surface && need.work && !need.recall && facts.length === 2) return
       }
-      if (pointers.length) facts.push({ id: 'recall', data: { 相关记忆标题_按需查原件: pointers } })
+      if (pointers.length && mayRecall()) facts.push({ id: 'recall', data: { 相关记忆标题_按需查原件: pointers } })
       if (!need.surface && !includeNotifications && (need.overview || need.follow)) facts.push(...visibleUi.rest)
       const cursor = comparable ? inbox.context.baseline(uid, parent, now) : undefined
       const page = renderBrief(facts, need, cursor)
       const snapshot = comparable ? page.cursor : undefined
+      // renderBrief emits atomic JSON lines. Only count a whole rendered
+      // fact, never a skipped item or an escaped key inside another field.
+      const shown = pointers.length && page.text.includes('\n{"相关记忆标题_按需查原件":')
+      const personal = shown || facts.some(fact => fact.id === 'learning')
       sources.report?.({
         bytes: Buffer.byteLength(page.text),
         skipped: page.skipped,
@@ -334,6 +341,11 @@ export function installAssistantContext(host: object, sources: Sources) {
       })
       return {
         text: page.text,
+        ...(shown ? { providedMemoryCount: pointers.length } : {}),
+        ...(personal ? {
+          withoutMemory: page.text.split('\n').filter(line =>
+            !/^\{"(?:相关记忆标题_按需查原件|近期观察非指令|经验)":/.test(line)).join('\n'),
+        } : {}),
         acknowledge: snapshot !== undefined
           ? () => {
               try {

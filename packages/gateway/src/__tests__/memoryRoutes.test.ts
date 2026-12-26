@@ -338,8 +338,10 @@ describe('OCV5-1007 后端记忆接口升级', () => {
     }
   })
 
-  it('handleMemory GET 透出 source / sourceSessionId 且 routes/agents.ts 注册了 batch-delete', () => {
-    assert.match(handleMemory, /sourceSessionId/)
+  it('来源仅在详情按本人和当前内容核验，列表不暴露会话标识；注册 batch-delete', () => {
+    assert.match(handleMemory, /source/)
+    assert.doesNotMatch(handleMemory, /sourceSessionId|fm\.source_session/)
+    assert.match(handleMemoryFile, /verifiedMemoryOrigin\(this\.getUserId\?\.\(req\), agentId, safe, hit\.content\)/)
     const r = mockRes()
     const io = {
       handleMemoryFile: () => assert.fail('batch-delete must not dispatch as a file name'),

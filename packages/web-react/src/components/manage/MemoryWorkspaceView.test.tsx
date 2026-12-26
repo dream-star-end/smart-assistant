@@ -1,7 +1,7 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { api } from "../../lib/api";
+import { api, ApiError } from "../../lib/api";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { setDeveloperModeEnabled } from "../../lib/developerMode";
 import { PRODUCT_CAPABILITIES } from "../../lib/productCapabilities";
@@ -512,4 +512,137 @@ test("编辑项目约定保留元信息，冲突时保留草稿，成功后重�
   fireEvent.click(within(detail).getByRole("button", { name: "保存修改" }));
   await waitFor(() => expect(within(container).getByText("每周五交付")).toBeInTheDocument());
   expect(save).toHaveBeenCalledWith(auth, "proj-1", "report.md", 3, header + "每周五交付", "sha3");
+});
+
+const active = {
+  file: "garden.md", name: "周五例会", type: "feedback", description: "简短汇报",
+  size: 120, mtimeMs: Date.now(),
+};
+const inactive = { ...active, paused: true as const, version: "paused-list" };
+
+test("仅按需读取暂停列表，暂停后不再计数，核验原对话，恢复使用以详情版本为准", async () => {
+  let paused = false;
+  vi.mocked(api.getMemoryIndex).mockImplementation(async () => ({
+    kind: "index" as const, text: "", pausedSupported: true, files: [paused ? inactive : active],
+  }));
+  const getPaused = vi.spyOn(api, "getPausedMemories").mockImplementation(async () => paused ? [inactive] : []);
+  const detail = vi.spyOn(api, "getMemoryFile").mockImplementation(async (_auth, _agent, file, view) => ({
+    file, paused: view === "paused", content: "总结本周计划", version: view === "paused" ? "v2" : "v1",
+    sourceSessionId: "web-123", sourceSessionVerified: true,
+  }));
+  const change = vi.spyOn(api, "changeMemoryPause").mockImplementation(async (_auth, _agent, _file, action) => {
+    paused = action === "pause";
+  });
+  const open = vi.fn();
+  renderView({ embedded: true, memorySession: { canOpen: (id) => id === "web-123", open } });
+  fireEvent.click(await screen.findByText("周五例会"));
+  fireEvent.click(await screen.findByRole("button", { name: "查看原对话" }));
+  expect(open).toHaveBeenCalledWith("web-123");
+  expect(document.body.textContent).not.toContain("web-123");
+  fireEvent.click(screen.getByRole("button", { name: "暂停使用" }));
+  await waitFor(() => expect(screen.queryByText("周五例会")).not.toBeInTheDocument());
+  expect(change).toHaveBeenCalledWith(auth, "main", active.file, "pause", "v1");
+  expect(screen.getByRole("region", { name: "记忆概览" })).not.toHaveTextContent("已记住 1 条");
+  expect(getPaused).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "查看全部" }));
+  fireEvent.click(await screen.findByRole("button", { name: "查看已暂停的记忆" }));
+  fireEvent.click(await screen.findByText("周五例会"));
+  await screen.findByText("已暂停使用");
+  expect(detail).toHaveBeenLastCalledWith(auth, "main", active.file, "paused");
+  expect(screen.queryByRole("button", { name: "修改记忆" })).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "恢复使用" }));
+  expect(await screen.findByText("还没有已暂停的记忆")).toBeInTheDocument();
+  expect(change).toHaveBeenLastCalledWith(auth, "main", active.file, "resume", "v2");
+  fireEvent.click(screen.getByRole("button", { name: "返回我的记忆" }));
+  expect(await screen.findByText("周五例会")).toBeInTheDocument();
+});
+
+test("过期原件只允许确认后忘记；不可跳转的已核验来源只展示说明；冲突不误删同名记忆", async () => {
+  vi.mocked(api.getMemoryIndex).mockResolvedValue({ kind: "index", text: "", pausedSupported: true, files: [] });
+  vi.spyOn(api, "getPausedMemories").mockResolvedValue([{ ...inactive, expires: "2000-01-01" }]);
+  vi.spyOn(api, "getMemoryFile").mockResolvedValue({
+    file: active.file, paused: true, version: "v2", content: "总结本周计划",
+    sourceSessionVerified: true, sourceSessionId: "web-unlisted",
+  });
+  const remove = vi.spyOn(api, "deleteMemoryFile");
+  const change = vi.spyOn(api, "changeMemoryPause").mockRejectedValue(new ApiError({ status: 409, message: "server internals" }));
+  renderView({ initialTab: "long-term", memorySession: { canOpen: () => false, open: vi.fn() } });
+  fireEvent.click(await screen.findByRole("button", { name: "查看已暂停的记忆" }));
+  fireEvent.click(await screen.findByText("周五例会"));
+  await screen.findByText("来自对话");
+  expect(screen.queryByText("查看原对话")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "恢复使用" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "忘记这条记忆" }));
+  expect(change).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole("button", { name: "确认删除" }));
+  expect(await screen.findByText(/记忆已变化，没有执行这次操作/)).toBeInTheDocument();
+  expect(change).toHaveBeenCalledWith(auth, "main", active.file, "forget-paused", "v2");
+  expect(remove).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toMatch(/server internals|web-unlisted/);
+});
+
+test("旧服务无暂停入口，来源标记不足时不跳转；保存冲突和覆盖失败都保留草稿", async () => {
+  vi.spyOn(api, "getMemoryFile").mockResolvedValue({
+    version: "v1", content: "---\nsource: chat\nsourceSessionId: web-z\n---\n\n原有正文", sourceSessionId: "web-z",
+  });
+  const put = vi.spyOn(api, "putMemoryFile")
+    .mockResolvedValueOnce({ ok: false, conflict: { version: "v2", content: "另一次修改" } })
+    .mockRejectedValueOnce(new Error("internal error"));
+  const canOpen = vi.fn(() => true);
+  renderView({ memorySession: { canOpen, open: vi.fn() } });
+  fireEvent.click(await screen.findByText("深色模式偏好"));
+  await screen.findByText("原有正文");
+  expect(canOpen).not.toHaveBeenCalled();
+  expect(document.body.textContent).not.toMatch(/web-z|查看原对话|暂停使用/);
+  fireEvent.click(screen.getByRole("button", { name: "修改记忆" }));
+  const input = screen.getByDisplayValue("原有正文");
+  fireEvent.change(input, { target: { value: "我的新输入" } });
+  fireEvent.click(screen.getByRole("button", { name: "保存" }));
+  const overwrite = await screen.findByRole("button", { name: "用我的版本覆盖" });
+  expect(input).toHaveValue("我的新输入");
+  fireEvent.click(overwrite);
+  await screen.findByText(/保存失败，修改仍保留/);
+  expect(input).toHaveValue("我的新输入");
+  expect(put).toHaveBeenLastCalledWith(auth, "main", "pref-dark.md", expect.stringContaining("我的新输入"), "v2");
+  expect(document.body.textContent).not.toContain("internal error");
+});
+
+test("自动参考与自动学习独立，仅根据确认回执更新；失败不改状态", async () => {
+  vi.mocked(api.getMemoryIndex).mockResolvedValue({
+    kind: "index", text: "", files: [active], personalRecallEnabled: true,
+  });
+  const write = vi.spyOn(api, "setPersonalMemoryRecall")
+    .mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("internal error"));
+  const patch = vi.spyOn(api, "patchPreferences");
+  renderView();
+  await screen.findByText("周五例会");
+  fireEvent.click(screen.getByTestId("memory-automation-pill"));
+  const recall = await screen.findByRole("switch", { name: "自动参考个人记忆" });
+  const learning = await screen.findByRole("switch", { name: "自动学习记忆" });
+  await waitFor(() => expect(learning).toBeChecked());
+  expect(recall).toBeChecked();
+  fireEvent.click(recall);
+  await waitFor(() => expect(recall).not.toBeChecked());
+  expect(write).toHaveBeenLastCalledWith(auth, false);
+  fireEvent.click(recall);
+  await waitFor(() => expect(write).toHaveBeenLastCalledWith(auth, true));
+  await waitFor(() => expect(recall).toBeEnabled());
+  expect(recall).not.toBeChecked();
+  expect(learning).toBeChecked();
+  expect(patch).not.toHaveBeenCalled();
+});
+
+test("暂停遭遇 423 时保持详情和生效状态，不自动重试", async () => {
+  vi.spyOn(api, "getMemoryFile").mockResolvedValue({ paused: false, content: "未暂停", version: "v1" });
+  const change = vi.spyOn(api, "changeMemoryPause").mockRejectedValue(
+    new ApiError({ status: 423, message: "memory_busy" }),
+  );
+  renderView();
+  fireEvent.click(await screen.findByText("深色模式偏好"));
+  fireEvent.click(await screen.findByRole("button", { name: "暂停使用" }));
+  expect(await screen.findByText("记忆正在使用中，请稍后重试。")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "暂停使用" })).toBeEnabled();
+  expect(screen.getByText("未暂停")).toBeInTheDocument();
+  expect(change).toHaveBeenCalledTimes(1);
+  expect(api.getMemoryIndex).toHaveBeenCalledTimes(1);
 });

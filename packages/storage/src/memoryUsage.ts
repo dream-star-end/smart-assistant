@@ -205,7 +205,13 @@ export async function recordMemoryUsageEvent(input: MemoryUsageEventInput): Prom
       topMatchHash,
       JSON.stringify(input.metadata ?? {}),
     )
-    if (sessionKey && turnIndex != null) {
+    // Legacy memory_used is an access signal for freshness checks, not
+    // evidence of adoption. Exposure, misses, writes and failed reads don't count.
+    const accessed = input.operation === 'core_read'
+      ? input.outcome === 'success' || input.outcome === 'hit'
+      : ['core_search', 'session_search', 'archival_search'].includes(input.operation) &&
+        input.outcome === 'hit' && input.resultCount !== 0
+    if (accessed && sessionKey && turnIndex != null) {
       db.prepare(`
         UPDATE memory_turn_context
            SET memory_used=1

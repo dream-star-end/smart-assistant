@@ -225,13 +225,13 @@ async function observeAndEmit(input: {
   return await emit(input.result)
 }
 
-function maybeRunWorldFactCommand(
+async function maybeRunWorldFactCommand(
   cmd: string,
   positional: readonly string[],
   flags: Record<string, string>,
   agentId: string,
   cliEnv: NodeJS.ProcessEnv,
-): MemoryToolResult | null {
+): Promise<MemoryToolResult | null> {
   switch (cmd) {
     case 'world-set':
     case 'world-get':
@@ -454,7 +454,7 @@ async function main(): Promise<void> {
     )
     await emit(result)
   }
-  const worldFactRes = maybeRunWorldFactCommand(cmd, positional, flags, agentId, cliEnv)
+  const worldFactRes = await maybeRunWorldFactCommand(cmd, positional, flags, agentId, cliEnv)
   if (worldFactRes) await emit(worldFactRes)
   if (cmd === 'media-index') {
     const targetPath = positional[0] || (flags.path && flags.path !== 'true' ? flags.path : '')

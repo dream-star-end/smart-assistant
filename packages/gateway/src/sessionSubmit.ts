@@ -99,6 +99,9 @@ import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { startMemoryTurnPolicyLease } from './memoryTurnPolicyLease.js'
 import { readTurnRecallIndex } from './engine/astraTurnRecall.js'
+import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
+import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
+import { recordProvidedMemoryHints } from './memoryTurnObserver.js'
 import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.js'
 import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './remotePool/resumeId.js'
@@ -691,6 +694,7 @@ export async function submit(
   let memoryTurnPolicy: MemoryTurnPolicyDecision | undefined
   let memoryTurnPolicyLease: { stop: () => Promise<void> } | undefined
   let contextTurn: ContextTurnHandle | undefined
+  let promptScope: ReturnType<typeof beginMemoryPromptScope> | undefined
   let turnRecall: Promise<(() => void) | undefined> | undefined
   let replayLifecycleStarted = false
   let unhandledTurnError: unknown | undefined
@@ -766,11 +770,21 @@ export async function submit(
     session.toolUseIdToName.clear()
     const turnUserText = extractCurrentUserText(userTextOrBlocks)
     if (!session._turnInternalCompact) session.currentUserText = turnUserText
-    memoryTurnPolicy = session.parentSessionKey
+    const directPolicy = classifyMemoryTurnPolicy(turnUserText, session.channel)
+    memoryTurnPolicy = session.parentSessionKey && directPolicy.allowed
       ? inheritMemoryTurnPolicy(parentMemoryPolicy ?? null)
-      : classifyMemoryTurnPolicy(turnUserText, session.channel)
+      : directPolicy
     const skipEfficiencyNote =
       opts?.modelSwitchInternal !== undefined || isCcbSlashCommandPrompt(userTextOrBlocks)
+    const bindHints = !skipEfficiencyNote && !consumingModelSwitch && !session._turnInternalCompact && !session._turnReadOnly
+    const narrow = bindHints && memoryTurnPolicy.reason === 'explicit_continuity' &&
+      session.runner.supportsScopedMemoryHints === true && isEngineLocalTurnExempt() &&
+      session.runner.executionTarget?.kind === 'local' && session.channel === 'webchat' &&
+      !!session.userId && !session.parentSessionKey && !session.projectId && !session.turnChatProjectId &&
+      !isRegisteredAssistantOrchestrator(session.sessionKey)
+    promptScope = beginMemoryPromptScope(session.sessionKey, session.agentId, memoryTurnPolicy.allowed, narrow)
+    await promptScope.prepareRunner(session.runner, restartRunnerForConfigChange)
+    assertSessionCurrent()
     const efficiencyNotePromise: Promise<string | null> | null = skipEfficiencyNote
       ? null
       : prepareEfficiencyTurnNote(session, session.currentUserText ?? '').catch((err) => {
@@ -799,9 +813,14 @@ export async function submit(
     }
     // Overlap optional local recall with normal payload preparation. The
     // submit lock owns this scope, including overflow retries and aborts.
-    if (!skipEfficiencyNote && !consumingModelSwitch && !session._turnInternalCompact && !session._turnReadOnly) {
+    const authority = contextAuthorities.mintTurn(session.sessionKey)?.authority
+    const current = () => !!authority && !authority.revoked && !logicalTurnAbort.signal.aborted &&
+      authority.expiresAt > Date.now() && !!promptScope?.current()
+    let provided = 0
+    if (bindHints) {
       turnRecall = session.runner.bindTurnRecall?.(
-        turnUserText, memoryTurnPolicy.allowed, () => readTurnRecallIndex(session.sessionKey, turnUserText),
+        turnUserText, memoryTurnPolicy.allowed && current(), () => readTurnRecallIndex(session.sessionKey, turnUserText),
+        { current, onProvided: count => { provided = count }, narrow },
       )
       // Prevent premature unhandledRejection while prepareSubmitRunnerPayload awaits before `await turnRecall`.
       turnRecall?.catch(() => undefined)
@@ -810,11 +829,13 @@ export async function submit(
     if (prep.effectiveMasterHistoricalMessages) {
       postTurnHistoricalMessages = prep.effectiveMasterHistoricalMessages
     }
-    const assistantTail = skipEfficiencyNote || consumingModelSwitch
+    let assistantTail = skipEfficiencyNote || consumingModelSwitch
       ? undefined
       : await readAssistantTail(this, session, turnUserText, memoryTurnPolicy.allowed)
     if (turnRecall) await turnRecall
-    if (assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
+    if (assistantTail?.withoutMemory !== undefined && !current())
+      assistantTail = { ...assistantTail, text: assistantTail.withoutMemory ?? '', providedMemoryCount: 0 }
+    if (turnRecall || assistantTail?.providedMemoryCount || assistantTail?.acknowledge) beginCheckpointTurnOutcome(session)
     pendingCheckpoint = prep.pendingCheckpoint
     assertSessionCurrent()
     closeHelpLogical = getSystemHelpRelay(this)?.begin(session, opts?.systemHelpBootstrap)
@@ -831,8 +852,12 @@ export async function submit(
     )
     try {
       await Promise.race([logicalTurnRun, watchdog.promise])
-      if (assistantTail?.acknowledge && !logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
-        assistantTail.acknowledge()
+      if (!logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
+        assistantTail?.acknowledge?.()
+        const count = provided + (assistantTail?.providedMemoryCount ?? 0)
+        if (count && session._currentTurnIndex) this._trackPersistence(recordProvidedMemoryHints(
+          session.sessionKey, session.agentId, session._currentTurnIndex, count,
+        ))
       }
       checkpointAcked = ackTurnCheckpointOnSuccess({
         session, activeCkptGen: getTurnActiveCheckpointGeneration(session) ?? pendingCheckpoint?.generation,
@@ -899,6 +924,7 @@ export async function submit(
         log.warn('submit replay/state finalize failed', { sessionKey: session.sessionKey, err: String(err) })
       }
     } finally {
+      promptScope?.end()
       release()
     }
     if (idleFollowUp) this.scheduleIdleDrain(session)

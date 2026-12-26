@@ -73,3 +73,20 @@ test('only pre-dispatch deferral permits ordinary re-routing; no duplicate on un
   }), /ambiguous/)
   assert.equal(sent, 1)
 })
+
+test('revocation followed by fresh consent cannot dispatch or accept an old epoch', async () => {
+  for (const changeBeforeDispatch of [true, false]) {
+    let calls = 0
+    await assert.rejects(tryEnhancedConsolidation({ ...input, authorizationEpoch: 'old' }, {
+      policy: { get: async () => ({
+        ...policy, authorizationEpoch: changeBeforeDispatch || calls ? 'new' : 'old',
+      }) },
+      run: async (call) => {
+        calls++
+        assert.equal(call.authorizationEpoch, 'old')
+        return { proposal: merge }
+      },
+    }), /REVOKED/)
+    assert.equal(calls, changeBeforeDispatch ? 0 : 1)
+  }
+})
