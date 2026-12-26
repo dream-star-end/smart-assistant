@@ -27,6 +27,7 @@ test('registered checks and artifact targets exist; no unresolved consumers or d
 })
 test('moved runtime leaves still select their business regressions, not every journey', () => {
   const cases = [
+    ['packages/protocol/src/serviceTiers.ts', ['J03', 'J04', 'J07']],
     ['packages/gateway/src/contracts/routeHelloReplay.ts', ['J01', 'J02']],
     ['packages/gateway/src/contracts/cronDelegateLease.ts', ['J09', 'J10']],
     ['packages/gateway/src/contracts/remoteAdmission.ts', ['J04']],

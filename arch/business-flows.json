@@ -126,7 +126,8 @@
         "packages/gateway/src/contracts/engineCatalogHeaders.ts",
         "packages/gateway/src/contracts/engineCodexError.ts",
         "packages/gateway/src/contracts/engineCollaboration.ts",
-        "packages/web-react/src/lib/turnEffortCapabilities.ts"
+        "packages/web-react/src/lib/turnEffortCapabilities.ts",
+        "packages/protocol/src/serviceTiers.ts"
       ],
       "reads": [],
       "writes": [
@@ -144,7 +145,8 @@
         "packages/gateway/src/engine/__tests__/engineBoundaryPolicy.test.ts",
         "packages/gateway/src/__tests__/errorClassify.test.ts",
         "packages/gateway/src/__tests__/unifiedCollabMode.test.ts",
-        "packages/web-react/src/lib/modelPreferences.test.ts"
+        "packages/web-react/src/lib/modelPreferences.test.ts",
+        "packages/protocol/src/__tests__/serviceTiers.test.ts"
       ],
       "targets": [
         "candidate-image",
@@ -171,7 +173,8 @@
         "packages/gateway/src/remotePool/",
         "scripts/agent-remote/",
         "scripts/v5-generate-sandbox-red-proof-v2.ts",
-        "packages/gateway/src/contracts/remoteAdmission.ts"
+        "packages/gateway/src/contracts/remoteAdmission.ts",
+        "packages/protocol/src/serviceTiers.ts"
       ],
       "reads": [
         "model.catalog"
@@ -187,7 +190,8 @@
         "packages/commercial/src/account-pool/remotePool/__tests__/epochJitterAndDriftGuard.test.ts",
         "packages/commercial/src/account-pool/remotePool/__tests__/offerAliasParity.test.ts",
         "packages/gateway/src/remotePool/__tests__/bindingContract.test.ts",
-        "packages/gateway/src/__tests__/remotePoolCore.test.ts"
+        "packages/gateway/src/__tests__/remotePoolCore.test.ts",
+        "packages/protocol/src/__tests__/serviceTiers.test.ts"
       ],
       "targets": [
         "isolated-pool",
@@ -290,7 +294,8 @@
         "packages/commercial/src/db/sessions/pgTurnTape*",
         "packages/commercial/src/billing/remote*",
         "packages/commercial/src/billing/finalize*",
-        "packages/commercial/src/billing/requestFinalize*"
+        "packages/commercial/src/billing/requestFinalize*",
+        "packages/protocol/src/serviceTiers.ts"
       ],
       "reads": [
         "remote.offer"
@@ -304,7 +309,8 @@
       "counterexample": "空回执、晚到用量、重复终态、结算与重启交错",
       "tests": [
         "packages/commercial/src/__tests__/remoteDriverTurnBillingNullReceipt.test.ts",
-        "packages/commercial/src/__tests__/pgSessionsFinalizeSingleflight.test.ts"
+        "packages/commercial/src/__tests__/pgSessionsFinalizeSingleflight.test.ts",
+        "packages/protocol/src/__tests__/serviceTiers.test.ts"
       ],
       "targets": [
         "isolated-pg",
