@@ -26,7 +26,7 @@ import { PLATFORM_ROUTES } from '../routes/platform.js'
 import { PRE_AUTH_ROUTES } from '../routes/preAuth.js'
 import { dispatchRoutes, type HttpRoute, matchingRouteIds } from '../routes/routeTable.js'
 import { SYSTEM_ROUTES } from '../routes/system.js'
-import { WORKSPACE_API_ROUTES } from '../routes/workspaceApi.js'
+import { WORKSPACE_API_ROUTES, type WorkspaceApiRoutesIo } from '../routes/workspaceApi.js'
 import { LEGACY_HTTP_DISPATCH, type LegacyGroup } from './fixtures/legacyHttpDispatch.js'
 
 const here = dirname(fileURLToPath(import.meta.url))
@@ -322,8 +322,18 @@ const CURRENT_HTTP_DISPATCH: Record<string, LegacyGroup> = {
     ]
     return {
       ...group,
-      routes: [...withWebhooks.slice(0, at), ...chunkRoutes, ...withWebhooks.slice(at)],
+      routes: [
+        {
+          id: '/api/codex-native',
+          line: 0,
+          calls: ['checkBridgeBypass', 'sendJson', 'sendInternalError'],
+          match: (req: { method?: string }, url: URL) =>
+            url.pathname === '/api/codex-native' && (req.method === 'GET' || req.method === 'POST'),
+        },
+        ...withWebhooks.slice(0, at), ...chunkRoutes, ...withWebhooks.slice(at),
+      ],
       samples: [
+        '/api/codex-native',
         '/api/cron/remind-1/run',
         '/api/cron/remind-1/runs',
         '/api/webhooks/gh-push/test',
@@ -414,6 +424,23 @@ function corpus(): string[] {
 }
 
 describe('route tables ≡ original if-chain', () => {
+  it('Codex management requires both a verified bridge and a master-only owner projection', () => {
+    const url = new URL('/api/codex-native', 'http://gateway.test')
+    for (const [trusted, marker] of [[false, true], [true, false], [false, false]]) {
+      for (const method of ['GET', 'POST']) {
+        const req = reqOf(method)
+        if (marker) req.headers['x-openclaude-codex-native'] = 'selfhost'
+        const statuses: number[] = []
+        const io = {
+          checkBridgeBypass: () => trusted,
+          sendJson: (_res: ServerResponse, code: number) => statuses.push(code),
+        } as unknown as WorkspaceApiRoutesIo
+        assert.equal(dispatchRoutes(WORKSPACE_API_ROUTES, io, req, {} as ServerResponse, url), true)
+        assert.deepEqual(statuses, [403])
+      }
+    }
+  })
+
   it('fixture covers exactly these tables, in chain order', () => {
     assert.deepEqual(
       Object.keys(CURRENT_HTTP_DISPATCH),

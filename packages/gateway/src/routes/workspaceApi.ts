@@ -17,6 +17,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { type AgentsConfig, type TaskStore, paths } from '@openclaude/storage'
 import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from '../agentVisibility.js'
+import { CODEX_NATIVE_BRIDGE_HEADER } from '../bridgeApiAllowlist.js'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import { officeFor } from '../assistant/officeControl.js'
@@ -59,6 +60,22 @@ export interface WorkspaceApiRoutesIo {
 }
 
 export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = [
+  // No personal token, desktop local bridge, or host-admin fallback. The master
+  // strips caller headers and sets this marker only for the authenticated owner.
+  predicateRoute(
+    '/api/codex-native',
+    (req, url) => url.pathname === '/api/codex-native' && (req.method === 'GET' || req.method === 'POST'),
+    (io, req, res, url) => {
+      if (!io.checkBridgeBypass(req, url) || req.headers[CODEX_NATIVE_BRIDGE_HEADER] !== 'selfhost') {
+        io.sendJson(res, 403, { error: 'forbidden' })
+        return true
+      }
+      void import('../codexNativeHandler.js')
+        .then(({ handleCodexNative }) => handleCodexNative(req, res))
+        .catch((err) => io.sendInternalError(res, err))
+      return true
+    },
+  ),
   // ── Changelog / Release Notes ──
   predicateRoute(
     'GET /api/changelog',

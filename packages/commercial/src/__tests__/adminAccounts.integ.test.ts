@@ -1012,6 +1012,197 @@ describe("admin ledger — list + 过滤", () => {
     assert.equal(body3.next_before, null);
   });
 
+  test("HTTP 消费按流水分桶：同一委派不重计，记忆整理可追溯，非消费扣减不混入", async (t) => {
+    if (skipIfNoHttp(t)) return;
+    const admin = await createUser("ledger-admin@x.com", "admin");
+    const uid = (await createUser("ledger-user@x.com")).toString();
+    const org = await query<{ id: string }>("INSERT INTO orgs(name) VALUES ('ledger org') RETURNING id::text");
+    const oid = org.rows[0].id;
+    await query(
+      `INSERT INTO usage_records
+         (id, user_id, mode, model, input_tokens, output_tokens, price_snapshot, cost_credits, status,
+          request_id, session_id, delegate_agent_id, workload, org_id)
+       VALUES (41, $1, 'delegate', 'worker-model', 120, 35, '{}', 25, 'success',
+               'req-worker', 'web-worker', 'writer', NULL, $2),
+              (42, $1, 'chat', 'memory-model', 9, 4, '{}', 2, 'success',
+               'req-memory', 'memory-session', NULL, 'auto_dream', NULL)`,
+      [uid, oid],
+    );
+    await query(
+      `INSERT INTO credit_ledger(user_id, reason, bucket, org_id, delta, balance_after, ref_type, ref_id)
+       VALUES ($1, 'chat', 'org_period', $2, -10, 0, 'usage_record', '41'),
+              ($1, 'chat', 'wallet', NULL, -15, 85, 'usage_record', '41'),
+              ($1, 'chat', 'period', NULL, -2, 17, 'usage_record', '42'),
+              ($1, 'refund', 'wallet', NULL, 15, 100, 'usage_record', '41'),
+              ($1, 'admin_adjust', 'wallet', NULL, -3, 97, NULL, NULL),
+              ($1, 'subscription_expire', 'period', NULL, -17, 0, 'subscription', '41')`,
+      [uid, oid],
+    );
+    const headers = { Authorization: `Bearer ${await tokenFor(admin, "admin")}` };
+    const url = `${baseUrl}/api/admin/ledger?scope=spend&user_id=${uid}`;
+    const res = await fetch(url, { headers });
+    assert.equal(res.status, 200);
+    const { rows } = await res.json() as { rows: Array<Record<string, string>> };
+    assert.deepEqual(rows.map(r => [r.bucket, r.org_id, r.delta, r.balance_after]), [
+      ["period", null, "-2", "17"], ["wallet", null, "-15", "85"], ["org_period", oid, "-10", "0"],
+    ]);
+    assert.match(rows[0].source_label, /记忆/);
+    assert.equal(rows[0].workload, "auto_dream");
+    for (const row of rows.slice(1)) {
+      assert.match(row.source_label, /委派|协作|子助手/);
+      assert.equal(row.delegate_agent_id, "writer");
+      assert.equal(row.model, "worker-model");
+      assert.equal(row.request_id, "req-worker");
+      assert.equal(row.session_id, "web-worker");
+      assert.equal(row.input_tokens, "120");
+      assert.equal(row.output_tokens, "35");
+    }
+    // 最新几条均不匹配；筛选须早于分页，且 ref_id 不是流水主键。
+    const one = await fetch(`${url}&bucket=org_period&ref_id=41&limit=1`, { headers });
+    assert.equal(one.status, 200);
+    assert.deepEqual((await one.json() as { rows: unknown[] }).rows, [rows[2]]);
+    const delegated = await fetch(`${url}&source=delegate&limit=1`, { headers });
+    assert.equal(delegated.status, 200);
+    assert.deepEqual((await delegated.json() as { rows: unknown[] }).rows, [rows[1]]);
+    const related = await fetch(`${baseUrl}/api/admin/ledger?user_id=${uid}&ref_type=usage_record&ref_id=41`, { headers });
+    const group = await related.json() as { rows: Array<{ source_label: string; is_spend: boolean; delta: string }> };
+    assert.deepEqual(group.rows.map(r => [r.delta, r.is_spend]), [["15", false], ["-15", true], ["-10", true]]);
+    assert.equal(group.rows[0].source_label, "退回积分");
+    const personal = await fetch(`${baseUrl}/api/me/usage?ledger_limit=10`, {
+      headers: { Authorization: `Bearer ${await tokenFor(BigInt(uid), "user")}` },
+    });
+    assert.equal(personal.status, 200);
+    const ledger = (await personal.json() as { ledger: { rows: Record<string, unknown>[] } }).ledger;
+    assert.equal(ledger.rows.length, 6);
+    assert.ok(ledger.rows.some(r => r.workload === "auto_dream"));
+    assert.ok(ledger.rows.every(r => !("request_id" in r) && !("org_id" in r) && !("delegate_agent_id" in r)));
+    for (const invalid of ["scope=unknown", "bucket=unknown", "source=unknown", "ref_type=usage_record"]) {
+      const bad = await fetch(`${baseUrl}/api/admin/ledger?${invalid}`, { headers });
+      assert.equal(bad.status, 400);
+    }
+  });
+
+  test("HTTP 五类媒体按归属关联；CSV 与列表共用筛选、来源及审计口径", async (t) => {
+    if (skipIfNoHttp(t)) return;
+    const admin = await createUser("media-admin@x.com", "admin");
+    const uid = (await createUser("media-user@x.com")).toString();
+    const project = "43ba33a7-599d-455b-9bc2-a479c3312900";
+    const take = "43ba33a7-599d-455b-9bc2-a479c3312901";
+    const muse = "mj_43ba33a7-599d-455b-9bc2-a479c3312902";
+    await query(
+      `INSERT INTO flow_media_jobs(id,user_id,kind,mode,model,duration_sec,flow_credits,prompt_sha256,status)
+       VALUES ('flow-a',$1,'video','t2v','flow-model',6,18,'hidden-hash','succeeded')`, [uid],
+    );
+    await query(
+      `INSERT INTO image_generation_usage_records(id,user_id,request_id,operation,model,status)
+       VALUES (51,$1,'req-image','generation','image-model','success')`, [uid],
+    );
+    await query(
+      `INSERT INTO minimax_media_usage_records(id,user_id,request_id,operation,model,units,price_snapshot,cost_credits,status)
+       VALUES (51,$1,'req-speech','speech','speech-model','{}','{}',3,'success')`, [uid],
+    );
+    await query(
+      `INSERT INTO muse_media_jobs(id,user_id,kind,prompt_sha256,prompt_preview,params,status)
+       VALUES ($1,$2,'image','hash','hidden-preview','{}','succeeded')`, [muse, uid],
+    );
+    await query("INSERT INTO studio_projects(id,user_id,title) VALUES ($1,$2,'media')", [project, uid]);
+    await query(
+      `INSERT INTO studio_takes(id,project_id,owner_kind,owner_id,version,provider,model,op,status,prompt)
+       VALUES ($1,$2,'music',$2,1,'sound','studio-model','music.generate','succeeded','hidden-prompt')`, [take, project],
+    );
+    await query(
+      `INSERT INTO credit_ledger(user_id,reason,bucket,delta,balance_after,ref_type,ref_id,memo)
+       VALUES ($1,'flow_media','period',-80,0,'flow_media_job','flow-a',NULL),
+              ($1,'flow_media','wallet',-100,170,'flow_media_job','flow-a','=test'),
+              ($1,'flow_media','wallet',-10,160,'flow_media_job','flow-b',NULL),
+              ($1,'image_generation','wallet',-50,110,'image_generation','51',NULL),
+              ($1,'minimax_media','wallet',-3,107,'minimax_media_usage_record','51',NULL),
+              ($1,'muse_media','wallet',-10,97,'muse_media_job',$2,NULL),
+              ($1,'media_studio','wallet',-8,89,'studio_creative',$3,NULL)`, [uid, muse, take],
+    );
+    const headers = { Authorization: `Bearer ${await tokenFor(admin, "admin")}` };
+    const url = `${baseUrl}/api/admin/ledger`;
+    const res = await fetch(`${url}?scope=spend&user_id=${uid}`, { headers });
+    assert.equal(res.status, 200);
+    const { rows } = await res.json() as { rows: Array<Record<string, string>> };
+    assert.equal(rows.length, 7);
+    assert.doesNotMatch(JSON.stringify(rows), /hidden-/);
+    assert.equal(rows[0].model, "studio-model");
+    assert.equal(rows[1].operation, "image");
+    assert.equal(rows[2].operation, "speech");
+    assert.equal(rows[2].request_id, "req-speech");
+    assert.equal(rows[3].operation, "generation");
+    assert.equal(rows[3].request_id, "req-image");
+    assert.equal(rows[4].ref_id, "flow-b");
+    assert.equal(rows[4].model, null);
+    for (const row of rows.slice(5)) {
+      assert.match(row.source_label, /视频/);
+      assert.equal(row.operation, "video");
+      assert.equal(row.model, "flow-model");
+      assert.equal(row.duration_sec, "6");
+      assert.equal(row.flow_credits, "18");
+    }
+    const filter = `user_id=${uid}&scope=spend&reason=flow_media&bucket=wallet&ref_id=flow-a`;
+    const csv = await fetch(`${url}.csv?${filter}`, { headers });
+    assert.equal(csv.status, 200);
+    const lines = (await csv.text()).trimEnd().split("\r\n");
+    assert.equal(lines.length, 2);
+    assert.ok(lines[0].startsWith("id,user_id,delta_credits,balance_after_credits,reason,channel,model,ref_type,ref_id,memo,created_at,"));
+    assert.ok(lines[0].includes("source_label"));
+    assert.ok(lines[1].includes(rows[5].source_label));
+    assert.ok(lines[1].includes(",flow-model,flow_media_job,flow-a,'=test,"));
+    const audits = await listAdminAudit({ action: "ledger.export_csv", adminId: admin });
+    assert.equal(audits.rows.length, 1);
+    const log = audits.rows[0].after as { rows: number; filter: Record<string, string> };
+    assert.equal(log.rows, 1);
+    assert.equal(log.filter.scope, "spend");
+    assert.equal(log.filter.bucket, "wallet");
+    assert.equal(log.filter.ref_id, "flow-a");
+  });
+
+  test("后台回调按实际调度记录区分，普通会话不能仅靠消息前缀归为定时任务", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const uid = (await createUser("dispatch@x.com")).toString();
+    for (const [index, msg] of ["cron-origin-demo", "dlgcb-demo-1", "lsc-demo", "cron-origin-client"].entries()) {
+      const dispatchId = `43ba33a7-599d-455b-9bc2-a479c331290${index}`;
+      await query(
+        `INSERT INTO turn_dispatches(dispatch_id,user_id,session_id,client_message_id,agent_id,
+              request_hash,billing_request_id,status,owner_id)
+         VALUES ($1,$2,'web-test',$3,'main',repeat('a',64),$3,'admitted',$4)`,
+        [dispatchId, uid, msg, index === 3 ? "web-conn" : `cron-origin:${msg}`],
+      );
+      await query(
+        `WITH usage AS (
+           INSERT INTO usage_records(user_id,mode,model,price_snapshot,cost_credits,request_id,dispatch_id,attempt_no,status)
+           VALUES ($1,'chat','test-model','{}',1,$2,$3,1,'success') RETURNING id
+         ) INSERT INTO credit_ledger(user_id,reason,delta,balance_after,ref_type,ref_id)
+         SELECT $1,'chat',-1,10,'usage_record',id::text FROM usage`, [uid, msg, dispatchId],
+      );
+    }
+    const { rows } = await listLedger({ userId: uid });
+    assert.deepEqual(rows.map(r => r.source_label), ["对话", "发布结果回调", "委派完成后续跑", "定时任务"]);
+  });
+
+  test("脏引用保留原始流水，但不能串用他人用量或让超长 bigint 引用报错", async (t) => {
+    if (skipIfNoPg(t)) return;
+    const uid = (await createUser("lookup@x.com")).toString();
+    const other = (await createUser("other@x.com")).toString();
+    await query(
+      `INSERT INTO usage_records(id,user_id,mode,model,price_snapshot,cost_credits,request_id,session_id,status)
+       VALUES (77,$1,'chat','other-model','{}',7,'other-req','other-session','success')`, [other],
+    );
+    await query(
+      `INSERT INTO credit_ledger(user_id,reason,delta,balance_after,ref_type,ref_id)
+       VALUES ($1,'chat',-7,93,'usage_record','77'),
+              ($1,'chat',-2,91,'usage_record','9223372036854775808'),
+              ($1,'media_studio',-1,90,'studio_creative','not-a-uuid')`, [uid],
+    );
+    const { rows } = await listLedger({ userId: uid });
+    assert.deepEqual(rows.map(row => row.ref_id), ["not-a-uuid", "9223372036854775808", "77"]);
+    assert.doesNotMatch(JSON.stringify(rows), /other-(model|req|session)/);
+    assert.equal(rows[2].channel, null);
+  });
+
   test("HTTP GET /api/admin/ledger 非法 reason → 400", async (t) => {
     if (skipIfNoHttp(t)) return;
     const admin = await createUser("a@x.com", "admin");

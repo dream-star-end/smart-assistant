@@ -41,6 +41,7 @@ import {
 } from "../ui";
 import { WorkspaceMobileSearchToggle, WorkspaceSearchBox } from "../ui/WorkspaceFilterBar";
 import { useWorkspaceSearchAndTabs } from "../ui/useWorkspaceSearchAndTabs";
+import { CodexNativeEntry } from "./CodexNativeEntry";
 import { WorkspaceActionMenuItem } from "./WorkspaceHeaderPrimitives";
 
 const PLUGIN_WORKSPACE_AUTH_KEY = Symbol.for("openclaude.pluginsWorkspace.auth");
@@ -345,6 +346,14 @@ export function PluginsWorkspaceView({
           placeholder="搜索我的插件"
           ariaLabel="移动端搜索我的插件"
           clearAriaLabel="清空移动端搜索"
+        />
+      )}
+
+      {auth && !detailOpen && !myPluginsView && !autoAuthorizePluginSlug && (
+        <CodexNativeEntry
+          auth={auth}
+          onPlatformSearch={ws.setSearch}
+          onManageMcp={() => setDeveloperDrawerOpen(true)}
         />
       )}
 

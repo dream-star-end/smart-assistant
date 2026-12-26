@@ -232,8 +232,18 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
     }
 
     async function assertTheme(theme, viewport) {
-      await page.evaluate((next) => {
-        document.documentElement.classList.toggle("dark", next === "dark");
+      await page.evaluate(async (next) => {
+        const root = document.documentElement;
+        const open = document.querySelector('[role="dialog"][data-state="open"]');
+        if (!open) throw new Error("切换主题前设置弹窗已关闭");
+        root.classList.toggle("dark", next === "dark");
+        // The shared harness restyles every mounted probe. Measure the
+        // settings dialog only after the new theme has actually painted.
+        await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (root.classList.contains("dark") !== (next === "dark") ||
+            !open.isConnected || open.getAttribute("data-state") !== "open") {
+          throw new Error(`设置切换至 ${next} 时主题未生效或弹窗意外关闭`);
+        }
       }, theme);
 
       const dialog = page.getByRole("dialog", { name: "设置" });
@@ -315,6 +325,10 @@ export async function runDensitySettingsAndLifecycleSuite(ctx) {
       await page.setViewportSize({ width: 1440, height: 900 });
       await assertTheme("light", "1440");
       await assertTheme("dark", "1440");
+      // Verify the return transition while the settings dialog is still
+      // mounted. Do not overlap a whole-page theme change with portal teardown
+      // and the next probe's viewport reset.
+      await assertTheme("light", "1440");
 
       await dialog.getByRole("button", { name: "关闭" }).click();
       await dialog.waitFor({ state: "hidden", timeout: 3000 });

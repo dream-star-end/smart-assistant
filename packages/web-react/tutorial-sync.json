@@ -51,14 +51,14 @@
       "sourceHash": "99c2dd977f59c2bc09920db39abde44fc5e714d42ae8d46282c3bf0fc283cbbb"
     },
     "connectors": {
-      "contentHash": "b786c297e59eeb0ec34ea7b63d0a5fa86122d42efa2963d2a0ca73cdfa345ce4",
-      "contentVersion": 9,
+      "contentHash": "667c4e0ced9d5a257293031e17cbeace945fc2a558d521e6f0eee8019cda43e7",
+      "contentVersion": 10,
       "entryIdentityHash": "3303642bd1f1413c274fbd857d6aa7547bf7448ee679559b4ccdb7fb1bbd06f9",
       "mediaHash": "adbe099beb5e7c61e9ec2c7f98158b438457eaa42b2afca717ffa7618fac4deb",
       "mediaKey": "connectors",
       "mediaVersion": 6,
       "registryHash": "fafe8ad06497a2f7e70f9e75ee0a3ea4e975a92d56c6d7e6d205292dfbd6d4d4",
-      "sourceHash": "dfc94e99671a8952251d7256d039e6b18a245bddd59b33716d238c61d716acf5"
+      "sourceHash": "c8b71dcfe66e9542338b7e253d4bdab98f72eb89b1a311dcbe6a774f6cd381bc"
     },
     "container-web-preview": {
       "contentHash": "d67de9fef5c82ebd97617888a2b1dd81ea2f4f3334d658162c9c36d4b3e1995b",
@@ -141,14 +141,14 @@
       "sourceHash": "ed68f54a575538a1b6c30fd58f9105664285afd9c8220e500b2a18e9611747ad"
     },
     "memory-auto-dream": {
-      "contentHash": "5ce29c879fe58764e375cfbc889c4c911f4304981da957d07831ae35c550bc0d",
-      "contentVersion": 16,
+      "contentHash": "3aa93078f6631520fae68b1837ef8f1417e3d37c03d0ad1ccb9a03f98b30145f",
+      "contentVersion": 17,
       "entryIdentityHash": "62cc37338a0dd5ace02c4e61a2af9dddab3268425b6c9722f3d0f9883291a7d5",
       "mediaHash": "04bb9c6d14cafbf99295298ad0d31d2676a7afacb9e0486d1b22253b0017fc9c",
       "mediaKey": "memory-auto-dream",
       "mediaVersion": 6,
       "registryHash": "d6eedd237f502594cdeabe6703344d61ca8d511710e70ed1b9a56e2827d33fee",
-      "sourceHash": "c04733d75815e2d2aab6b82bc2a174199ca3e1cea5ca3f77263f417c27be1c9c"
+      "sourceHash": "d1f944aae894d3a1f291f6b81212f8e017d4241452bf1d253facae347dcf46cb"
     },
     "models-reasoning": {
       "contentHash": "50e16e1b26fc7bb9a0649c37c7fb1cc6a12d0d1695027cd51657c5e8456a6593",
