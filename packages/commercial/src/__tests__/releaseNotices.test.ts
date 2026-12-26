@@ -393,3 +393,80 @@ test("idle hints cannot race a verify admission; membership and expiry are check
   assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight" });
   assert.equal(sends, 1);
 });
+
+function pendingTrain(db: Sqlite.Database) {
+  db.exec(`UPDATE outbox SET last_error='runtime_handoff',created_at=datetime('now','-110 minutes');
+    INSERT INTO train(seq,id,resource,target_sha,status,owner,created_at,updated_at)
+    VALUES(42,'next','deploy:selfhost','ef567890','building','worker',datetime('now','-4 minutes'),datetime('now'))`);
+}
+
+test("an intermediate writer stays free for the next train; the original wave resumes six at a time", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  const wave = verificationWave(db);
+  pendingTrain(db);
+  const active: typeof wave = [];
+  let ready = true;
+  const make = () => makeReleaseDelivery(() => true, async a => {
+    active.push(wave.find(w => w.clientMessageId === a.clientMessageId)!);
+    return { kind: "injected" };
+  }, async () => "p", async read => read(db), async () => !ready, async () => active.slice());
+  const waiting = { kind: "in_flight", reason: "verify_transition:42" };
+  const first = make();
+  for (const a of wave) assert.deepEqual(await first.dispatch(a), waiting);
+  db.exec("UPDATE outbox SET last_error='verify_transition:42'; UPDATE train SET status='cutover'");
+  const leader = make();
+  assert.deepEqual(await leader.dispatch(wave[0]!), waiting);
+  assert.equal(active.length, 0);
+  db.exec("UPDATE train SET status='committed'");
+  ready = false;
+  assert.deepEqual(await leader.dispatch(wave[0]!), { kind: "in_flight", reason: "runtime_handoff" });
+  ready = true;
+  for (const a of wave.slice(0, 6)) assert.equal((await leader.dispatch(a)).kind, "injected");
+  assert.deepEqual(await leader.dispatch(wave[6]!), { kind: "in_flight", reason: "verify_capacity" });
+  active.shift();
+  assert.equal((await leader.dispatch(wave[6]!)).kind, "injected");
+  assert.deepEqual(active, wave.slice(1, 7));
+});
+
+test("the final receipt check catches a racing train and never defers exact ACK reconciliation", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  let sent = 0, seen = false;
+  const delivery = makeReleaseDelivery(() => true, async () => {
+    sent++; return { kind: "injected" };
+  }, async () => "p", async read => read(db), async () => false, async () => {
+    if (!seen) { seen = true; pendingTrain(db); return []; }
+    return [input];
+  });
+  assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "verify_transition:42" });
+  assert.equal(sent, 0);
+  assert.equal((await delivery.dispatch(input)).kind, "injected");
+  assert.equal(sent, 1);
+});
+
+test("only older, unattempted backlog may yield; no stale, rolling, deadline or incident hold", async t => {
+  const db = fixture();
+  t.after(() => db.close());
+  pendingTrain(db);
+  const delivery = makeReleaseDelivery(() => true, async () => ({ kind: "injected" }),
+    async () => "p", async read => read(db), async () => false, async () => []);
+  for (const update of [
+    "UPDATE train SET status='failed'",
+    "UPDATE train SET status='recovery_required'",
+    "UPDATE train SET resource='deploy:other'",
+    "UPDATE train SET created_at=datetime('now','-21 minutes')",
+    "UPDATE outbox SET created_at=datetime('now','-1 minute')",
+    "UPDATE outbox SET deadline=strftime('%Y-%m-%dT%H:%M:%SZ','now','+10 minutes')",
+    "UPDATE outbox SET attempts=1",
+    "UPDATE outbox SET last_error=NULL",
+    "UPDATE outbox SET last_error='verify_transition:41'",
+    "UPDATE outbox SET kind='failed'; UPDATE lease SET status='failed'",
+  ]) {
+    db.exec("BEGIN; " + update);
+    assert.equal((await delivery.dispatch(input)).kind, "injected", update);
+    db.exec("ROLLBACK");
+  }
+  db.exec("UPDATE outbox SET last_error='verify_capacity'; UPDATE train SET status='planned'");
+  assert.deepEqual(await delivery.dispatch(input), { kind: "in_flight", reason: "verify_transition:42" });
+});

@@ -46,7 +46,7 @@ for (const [module, from, to] of [
   writeFileSync(join(root, dist, file), body.replace(from, to))
 }
 await buildTurnGeneration({ root, esbuild, walk })
-assert.equal(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'), 'workflow or projection leaked into host ABI')
+assert.equal(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'), 'host ABI changed: check workflow/projection edits and use a clean precompiled worktree, not a finalized release with extra CLI artifacts')
 assert.notEqual(read(root, 'turn-core.mjs'), read('.', 'turn-core.mjs'))
 if (process.argv[3] === '--bridge') {
   const unrelated = join(root, dist, 'routes/workspaceApi.js')
@@ -146,6 +146,7 @@ await until('A')
 const bridge = process.env.SMOKE_MODE === '--bridge'
 for (let i=0; i<200 && turnRuntime()?.health().active !== pointer.release; i++) await delay(50)
 const lane = turnRuntime()
+assert.equal(sm.getTurnRuntime(), lane)
 assert.equal(lane?.health().active, pointer.release, JSON.stringify(lane?.health()))
 assert.equal(lane.health().state, bridge ? 'bridged' : 'ready')
 assert.equal(lane.serves(pointer.release), !bridge)
@@ -154,6 +155,7 @@ assert.equal(lane.health().oldCalls, 1)
 if (!bridge) {
   const route = PLATFORM_ROUTES.find(r => r.id === 'POST /internal/v3/runtime-recycle-drain')
   const answer = await new Promise(resolve => route.handle({
+    sessions: sm,
     checkInboundBypass: () => true,
     sendJson: (_, code, data) => resolve([code,data.reason]),
   }, {headers:{'x-openclaude-turn-target':pointer.release}}, {}, new URL('http://localhost/'), true))
