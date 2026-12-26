@@ -15,6 +15,9 @@ test('resident consumers cannot call a generation helper outside the dispatch po
     ['packages/gateway/dist/' + from + '.js']: { imports: [{ path: to }] },
   })
   edge('sessionManager', './sessionSubmit.js')
+  edge('engine/turnStreamOwner', '../ccbMessageParser.js')
+  assert.throws(() => edge('engine/codexAdapter', '../ccbMessageParser.js'), /Unpinned/)
+  assert.throws(() => edge('engine/ccbAdapter', '../ccbMessageParser'), /Unpinned/)
   edge('session/turnGeneration', '../assistant/peekProjection.js')
   edge('session/submitContextPrep', '../inbound/appDevelopmentMode.js')
   assert.throws(() => edge('inbound/finalizeInbound', './appDevelopmentMode.js'), /Unpinned/)
@@ -26,7 +29,7 @@ test('hot edits change the artifact; session creation, admission and error ident
   const root = mkdtempSync(join(tmpdir(), 'oc-turn-abi-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dist = join(root, 'packages/gateway/dist')
-  for (const dir of ['inbound', 'session', 'assistant', 'routes']) mkdirSync(join(dist, dir), { recursive: true })
+  for (const dir of ['inbound', 'session', 'assistant', 'routes', 'engine']) mkdirSync(join(dist, dir), { recursive: true })
   const put = (name, body) => writeFileSync(join(dist, name + '.js'), body)
   const resident = n => `
     export const getOrCreate = () => ${n}, _getOrCreateExclusive = getOrCreate,
@@ -34,6 +37,15 @@ test('hot edits change the artifact; session creation, admission and error ident
       beginExternalTurn = getOrCreate, _resumeIdFor = getOrCreate, _resolveDurableResumeId = getOrCreate;
     export { submit } from './session/submitContextPrep.js';`
   put('sessionSubmit', resident(1))
+  put('ccbMessageParser', 'export class CcbMessageParser { parse() { return 1 } }')
+  put('engine/turnStreamOwner', 'export const withTurnStream = () => 1')
+  put('turnStreamAccounting', 'export const bindTurnAccounting = () => 1')
+  put('session/turnExecutorEntry', `
+    import { CcbMessageParser } from '../ccbMessageParser.js'
+    import { withTurnStream } from '../engine/turnStreamOwner.js'
+    import { _runOneTurn as run } from '../sessionTurnRunner.js'
+    export function _runOneTurn(owner) { return withTurnStream(owner, CcbMessageParser, run) }
+  `)
   put('sessionManager', 'export { submit } from "./sessionSubmit.js"')
   put('turnDispatch', 'export const dispatch = 1')
   put('routes/workspaceApi', 'export const list = () => 1')
@@ -71,6 +83,7 @@ test('hot edits change the artifact; session creation, admission and error ident
   for (const [name, body] of [
     ['inbound/buildModeSkills', 'export const skill = () => "website"'],
     ['assistant/peekProjection', 'export const peekProjection = { select: () => 2, project: () => 1 }'],
+    ['ccbMessageParser', 'export class CcbMessageParser { parse() { return 2 } }'],
     ['session/submitLifecycle', 'export const submitLifecycle = () => 2'],
   ]) {
     put(name, body)
@@ -91,6 +104,8 @@ test('hot edits change the artifact; session creation, admission and error ident
     ['turnDispatch', 'export const dispatch = () => import("./routes/workspaceApi.js")'],
     ['routes/workspaceApi', 'export const list = () => 3'],
     ['sessionSubmit', resident(2)],
+    ['engine/turnStreamOwner', 'export const withTurnStream = () => 2'],
+    ['turnStreamAccounting', 'export const bindTurnAccounting = () => 2'],
     ['inbound/buildModeAdmission', 'export const admit = () => true'],
     ['session/turnIdleTimeoutError', 'export class TurnIdleTimeoutError extends TypeError {}'],
   ]) {
