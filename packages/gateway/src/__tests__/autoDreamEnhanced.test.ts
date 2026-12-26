@@ -90,3 +90,20 @@ test('model selection keeps raw evidence local and never retries an ambiguous pa
   assert.equal(await withEnhancedConsolidation(local, baseline)(input), JSON.stringify(merge))
   assert.equal(ordinary, 2)
 })
+
+test('revocation followed by fresh consent cannot dispatch or accept an old epoch', async () => {
+  for (const changeBeforeDispatch of [true, false]) {
+    let calls = 0
+    await assert.rejects(tryEnhancedConsolidation({ ...input, authorizationEpoch: 'old' }, {
+      policy: { get: async () => ({
+        ...policy, authorizationEpoch: changeBeforeDispatch || calls ? 'new' : 'old',
+      }) },
+      run: async (call) => {
+        calls++
+        assert.equal(call.authorizationEpoch, 'old')
+        return { proposal: merge }
+      },
+    }), /REVOKED/)
+    assert.equal(calls, changeBeforeDispatch ? 0 : 1)
+  }
+})

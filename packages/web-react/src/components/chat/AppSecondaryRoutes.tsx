@@ -541,6 +541,10 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.MemoryWorkspaceView
           auth={auth}
+          memorySession={{
+            canOpen: (id) => Boolean(id) && !id.includes(":"),
+            open: (id) => void openSecondarySessionWithFallback(props, id),
+          }}
           agentId={props.agentId ?? "main"}
           agents={props.agents ?? []}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}

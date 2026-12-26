@@ -22,6 +22,7 @@ import {
 } from '@openclaude/storage'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import { referenceProbe } from './engine/astraReferenceHints.js'
+import { mayProjectPersonalHints, memoryHintRevision } from './engine/memoryPromptPolicy.js'
 import { contextAuthorities, type ContextAuthorityRegistry } from './contextAuthority.js'
 
 /** Gateway config only (the model cannot change the gateway's env). `0`/`off` turns the façade off. */
@@ -77,11 +78,15 @@ export async function readTurnContext(
  * authority, identity, scanning and post-read revocation checks.
  */
 export async function readRankedTurnContext(sessionId: string, pointer: RegExp, query: string) {
+  const revision = memoryHintRevision()
+  let owner: string | undefined
   const score = memoryRanker(query)
   const refs = referenceProbe(query)
   const context = await readTurnContext(sessionId, {
     reader: agentId => ({
       async renderForInjectionReadonly(maxChars, maxLines, opts) {
+        if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
+        owner = agentId
         const dir = new MemoryDir(agentId)
         refs.bind(dir.indexPath())
         const raw = await readFile(dir.indexPath(), 'utf8').catch(() => '')
@@ -109,7 +114,9 @@ export async function readRankedTurnContext(sessionId: string, pointer: RegExp, 
       },
     }),
   })
-  if (context?.status === 'ready') refs.publish()
+  if (context?.status !== 'ready' || !owner || !mayProjectPersonalHints(owner, sessionId, revision))
+    return null
+  refs.publish()
   return context
 }
 

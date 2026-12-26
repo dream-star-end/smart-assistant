@@ -1958,6 +1958,8 @@ SQL
         wait_kind=no_transport
       elif [[ "$reason" == runtime_handoff ]]; then
         wait_kind=runtime_handoff
+      elif [[ "$reason" == verify_capacity ]]; then
+        wait_kind=verify_capacity
       fi
       _last_session_delivery_outcome="$wait_kind"
       lease_tx <<SQL || true
@@ -1972,7 +1974,7 @@ INSERT INTO release_notice_v1(lease_id,phase)
  ON s.lease_id=o.lease_id AND s.session_key=o.target
  WHERE o.id='$(lease_q "$id")' AND o.target_kind='session' AND o.status='pending'
    AND '$wait_kind'<>'in_flight'
-   AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','no_transport');
+   AND coalesce(o.last_error,'') NOT IN ('in_flight','runtime_handoff','verify_capacity','no_transport');
 UPDATE outbox SET next_attempt_at=strftime('%Y-%m-%dT%H:%M:%SZ','now','+15 seconds'),
  last_error='$wait_kind' WHERE id='$(lease_q "$id")' AND status='pending' AND target_kind='session';
 COMMIT;

@@ -4,7 +4,7 @@
  * Run: npx tsx --test packages/storage/src/__tests__/projectMemoryDir.test.ts
  */
 import * as assert from 'node:assert/strict'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -144,6 +144,109 @@ describe('candidate hash filenames (B5)', () => {
 })
 
 describe('ProjectMemoryLedger', () => {
+  it('Auto-Dream respects a corrected or withdrawn slug even when the proposal and generated expiry change', async () => {
+    const db = new Database(':memory:')
+    try {
+      ensureProjectMemoryLedger(db)
+      const ledger = new ProjectMemoryLedger(db)
+      const dir = new ProjectMemoryDir(ID)
+      const slug = 'dream-style.md'
+      const input = {
+        projectId: ID, slug, actor: 'agent:main', auto: true, today: '2098-01-01',
+        content: memoryBody('报告格式', '旧版表格'), idempotencyKey: 'autodream:first',
+      }
+      const initial = await ledger.createCandidate(input)
+      assert.ok(initial.ok && initial.autoPromoted && initial.official)
+      const old = await dir.readOfficial(slug, initial.official.contentSha256)
+      assert.ok(old)
+      const edit = await ledger.editOfficial({
+        projectId: ID, slug, actor: 'user:default', expectedVersion: initial.official.version,
+        expectedSha256: old.sha256, content: old.content.replace('旧版表格', '仅用列表'),
+      })
+      assert.ok(edit.ok)
+      const revised = { ...input, today: '2098-01-02', content: memoryBody('报告格式', '再次建议表格'), idempotencyKey: 'autodream:next' }
+      for (const proposal of [input, revised]) {
+        const replay = await ledger.createCandidate(proposal)
+        assert.ok(replay.ok && replay.alreadyOfficial && !replay.autoPromoted)
+        assert.deepEqual(ledger.getOfficial(ID, slug), edit.official)
+      }
+      assert.match((await dir.renderOfficialIndex(ledger.listOfficial(ID)))!, /仅用列表/)
+      const withdrawn = ledger.deprecate({ projectId: ID, slug, actor: 'user:default', expectedVersion: edit.official.version })
+      assert.ok(withdrawn.ok)
+      const retry = await ledger.createCandidate(revised)
+      assert.ok(retry.ok && retry.alreadyOfficial && !retry.autoPromoted && !retry.official)
+      assert.deepEqual(ledger.getOfficial(ID, slug), withdrawn.official)
+      assert.equal(ledger.listCandidates(ID).length, 2)
+      assert.equal(await dir.renderOfficialIndex(ledger.listOfficial(ID, { includeDeprecated: true })), null)
+      const other = await ledger.createCandidate({ ...revised, projectId: '77777777-7777-4777-8777-777777777777' })
+      assert.ok(other.ok && other.autoPromoted)
+      assert.ok(ledger.restoreDeprecated(ID, slug, 'user:default').ok)
+      assert.match((await dir.renderOfficialIndex(ledger.listOfficial(ID)))!, /仅用列表/)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('a foreground write winning during Auto-Dream staging protects both the file and a tombstone without a file', async () => {
+    const db = new Database(':memory:')
+    const original = ProjectMemoryDir.prototype.copyCandidateToOfficial
+    try {
+      ensureProjectMemoryLedger(db)
+      const ledger = new ProjectMemoryLedger(db)
+      const dir = new ProjectMemoryDir(ID)
+      for (const tombstone of [false, true]) {
+        const slug = tombstone ? 'dream-race-missing.md' : 'dream-race.md'
+        const key = { projectId: ID, slug }
+        const content = memoryBody('前台', '人工选择')
+        // Interleave after the candidate was checked but before publication.
+        ProjectMemoryDir.prototype.copyCandidateToOfficial = async function (...args) {
+          ProjectMemoryDir.prototype.copyCandidateToOfficial = original
+          const foreground = await ledger.createCandidate({ ...key, actor: 'user:default', content })
+          assert.ok(foreground.ok && foreground.official)
+          if (tombstone) {
+            assert.ok(ledger.deprecate({ ...key, actor: 'user:default', expectedVersion: foreground.official.version }).ok)
+            await rm(dir.officialFile(slug))
+          }
+          return original.apply(this, args)
+        }
+        const proposal = await ledger.createCandidate({ ...key, actor: 'agent:main', auto: true, content: memoryBody('后台') })
+        assert.ok(proposal.ok && proposal.alreadyOfficial && !proposal.autoPromoted)
+        const winner = ledger.getOfficial(ID, slug)
+        assert.equal(winner?.contentSha256, sha256Hex(content))
+        assert.equal(winner?.deprecated, tombstone)
+        assert.equal((await dir.readOfficial(slug, sha256Hex(content)))?.content, tombstone ? undefined : content)
+        assert.equal(await dir.readOfficial(slug, proposal.candidate.contentSha256), null)
+      }
+    } finally {
+      ProjectMemoryDir.prototype.copyCandidateToOfficial = original
+      db.close()
+    }
+  })
+
+  it('a failed background COMMIT leaves no orphan blocking an add-only retry', async () => {
+    const db = new Database(':memory:')
+    try {
+      ensureProjectMemoryLedger(db)
+      const ledger = new ProjectMemoryLedger(db)
+      const input = { projectId: ID, slug: 'dream-failed.md', actor: 'agent:main', auto: true, content: memoryBody('重试') }
+      db.exec(`
+        PRAGMA foreign_keys = ON;
+        CREATE TABLE allowed (id INTEGER PRIMARY KEY);
+        CREATE TABLE deferred_check (id INTEGER REFERENCES allowed(id) DEFERRABLE INITIALLY DEFERRED);
+        CREATE TRIGGER fail_commit AFTER INSERT ON tb_project_memory_official
+        BEGIN INSERT INTO deferred_check (id) VALUES (1); END;
+      `)
+      await assert.rejects(ledger.createCandidate(input), /FOREIGN KEY constraint failed/)
+      assert.equal(ledger.getOfficial(ID, input.slug), null)
+      db.prepare('INSERT INTO allowed VALUES (1)').run()
+      const retry = await ledger.createCandidate(input)
+      assert.ok(retry.ok && retry.autoPromoted && retry.official)
+      assert.equal(retry.official.version, 1)
+    } finally {
+      db.close()
+    }
+  })
+
   it('editing cannot overwrite unverified bytes or change expiration metadata', async () => {
     const db = new Database(':memory:')
     try {

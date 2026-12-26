@@ -714,10 +714,10 @@ export class CodexAppServerRunner extends EventEmitter {
       !this.advisorReadOnly && this.isLocalToolLane()
   }
 
-  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>) {
+  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>, delivery?: import('./memoryPromptPolicy.js').HintDelivery) {
     if (!isPersonalAstra(this.model) || !this.hasLocalTools()) return
     this.recall ??= new AstraTurnRecall(MEMORY_FILE_RE)
-    return this.recall.bind(query, allowed, readIndex)
+    return this.recall.bind(query, allowed, readIndex, delivery)
   }
 
   needsRestartForConfigChange(changes: CodexConfigChangeSet): boolean {

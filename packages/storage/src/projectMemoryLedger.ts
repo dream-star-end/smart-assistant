@@ -291,7 +291,12 @@ export class ProjectMemoryLedger {
     if (!MEMORY_FILE_RE.test(slug) || slug.toLowerCase() === 'project.md') {
       return { ok: false, error: 'invalid', detail: slug }
     }
-    if (input.idempotencyKey) {
+    const official = this.getOfficial(projectId, slug)
+    // Auto-Dream is add-only. Its generated expiry and description can change
+    // the hash even if it is replaying a correction the user already withdrew.
+    // Check the slot before idempotency replay (which can also promote).
+    const addOnly = input.auto === true
+    if (input.idempotencyKey && !(addOnly && official)) {
       const existingEvent = this.db
         .prepare(
           `SELECT id FROM tb_project_memory_event WHERE project_id = ? AND idempotency_key = ?`,
@@ -303,12 +308,11 @@ export class ProjectMemoryLedger {
             `SELECT * FROM tb_project_memory_candidate WHERE project_id = ? AND slug = ? ORDER BY created_at DESC`,
           )
           .get(projectId, slug) as Record<string, unknown> | undefined
-        if (existing) return await this.settleCreated(projectId, mapCandidate(existing), true)
+        if (existing) return await this.settleCreated(projectId, mapCandidate(existing), addOnly, true)
       }
     }
 
     const dir = new ProjectMemoryDir(projectId)
-    const official = this.getOfficial(projectId, slug)
     const pending = this.listCandidates(projectId).filter(
       (c) => c.slug === slug && (c.status === 'pending' || c.status === 'conflict'),
     )
@@ -318,18 +322,18 @@ export class ProjectMemoryLedger {
     })
     if (!prepared.ok) return prepared
 
-    if (official && official.contentSha256 === prepared.sha256 && !official.deprecated) {
+    if (official && (addOnly || (official.contentSha256 === prepared.sha256 && !official.deprecated))) {
       return {
         ok: true,
         alreadyOfficial: true,
-        official,
+        official: official.deprecated ? null : official,
         autoPromoted: false,
         candidate: {
           id: 'already-official',
           projectId,
           slug,
           file: official.slug,
-          contentSha256: prepared.sha256,
+          contentSha256: official.contentSha256,
           status: 'promoted',
           version: official.version,
           sourceAgent: input.sourceAgent ?? null,
@@ -346,7 +350,7 @@ export class ProjectMemoryLedger {
 
     const hashTaken = pending.find((c) => c.contentSha256 === prepared.sha256)
     if (hashTaken) {
-      return await this.settleCreated(projectId, hashTaken, true)
+      return await this.settleCreated(projectId, hashTaken, addOnly, true)
     }
 
     const conflictWithPending = pending.some((c) => c.contentSha256 !== prepared.sha256)
@@ -381,7 +385,7 @@ export class ProjectMemoryLedger {
         const same = await dir.readCandidate(file, prepared.sha256)
         if (same) {
           const listed = pending.find((c) => c.contentSha256 === prepared.sha256)
-          if (listed) return await this.settleCreated(projectId, listed, true)
+          if (listed) return await this.settleCreated(projectId, listed, addOnly, true)
         }
         return { ok: false, error: 'invalid', detail: written.detail }
       }
@@ -455,7 +459,7 @@ export class ProjectMemoryLedger {
     })
     const row = this.getCandidate(projectId, id)
     if (!row) throw new Error('candidate insert vanished')
-    return await this.settleCreated(projectId, row)
+    return await this.settleCreated(projectId, row, addOnly)
   }
 
   /**
@@ -463,26 +467,30 @@ export class ProjectMemoryLedger {
    *
    * Promotion is the existing CAS path, so same-slug rewrites keep their version
    * chain and supersedes semantics, and a replay lands on promote's idempotent
-   * branch. The one case we refuse to decide automatically is content the user
-   * deprecated: resurrecting exactly those bytes would make the undo button a
-   * no-op, so the candidate stays pending for a manual call.
+   * branch. Do not resurrect identical deprecated bytes. Background proposals
+   * additionally leave any occupied slot alone, even when the bytes differ.
    */
   private async settleCreated(
     projectId: string,
     candidate: ProjectMemoryCandidateRow,
+    addOnly: boolean,
     idempotent = false,
   ): Promise<CreateCandidateResult> {
     let official: ProjectMemoryOfficialRow | null = null
+    let occupied = false
     if (candidate.status !== 'rejected') {
       const current = this.getOfficial(projectId, candidate.slug)
-      if (!(current?.deprecated && current.contentSha256 === candidate.contentSha256)) {
-        const promoted = await this.promote({
+      if (addOnly && current) {
+        occupied = true
+      } else if (!(current?.deprecated && current.contentSha256 === candidate.contentSha256)) {
+        const promoted = await this.promoteCandidate({
           projectId,
           candidateId: candidate.id,
           expectedVersion: candidate.version,
           actor: AUTO_PROMOTE_ACTOR,
-        })
+        }, addOnly)
         if (promoted.ok) official = promoted.official
+        else if (promoted.error === 'already_official') occupied = true
       }
     }
     const row = this.getCandidate(projectId, candidate.id) ?? candidate
@@ -491,6 +499,7 @@ export class ProjectMemoryLedger {
       candidate: row,
       official,
       autoPromoted: official !== null,
+      ...(occupied ? { alreadyOfficial: true } : {}),
       ...(idempotent ? { idempotent: true } : {}),
     }
   }
@@ -583,6 +592,13 @@ export class ProjectMemoryLedger {
     expectedVersion: number
     actor: string
   }): Promise<PromoteResult> {
+    return this.promoteCandidate(opts, false)
+  }
+
+  private async promoteCandidate(
+    opts: Parameters<ProjectMemoryLedger['promote']>[0],
+    addOnly: boolean,
+  ): Promise<PromoteResult> {
     const projectId = assertBoardId(opts.projectId)
     const candidate = this.getCandidate(projectId, opts.candidateId)
     if (!candidate) return { ok: false, error: 'not_found' }
@@ -606,17 +622,13 @@ export class ProjectMemoryLedger {
         .run(Date.now(), candidate.id)
       return { ok: true, official: existing, idempotent: true }
     }
-    const dir = new ProjectMemoryDir(projectId)
-    const copied = await dir.copyCandidateToOfficial(
-      candidate.file,
-      candidate.slug,
-      candidate.contentSha256,
-    )
-    if (!copied.ok) return { ok: false, error: copied.error === 'missing' ? 'not_found' : 'hash_mismatch' }
     const now = Date.now()
     const eventId = randomUUID()
     const nextVersion = existing ? existing.version + 1 : 1
-    runImmediateTx(this.db, () => {
+    const commit = (publish?: () => void) => runImmediateTx(this.db, () => {
+      // A foreground writer may have won while the background candidate was
+      // staged. Check even tombstones and rows with a missing carrier file.
+      if (addOnly && this.getOfficial(projectId, candidate.slug)) return
       this.db
         .prepare(
           `INSERT INTO tb_project_memory_official (
@@ -639,7 +651,7 @@ export class ProjectMemoryLedger {
         .run(
           projectId,
           candidate.slug,
-          copied.sha256,
+          candidate.contentSha256,
           candidate.slug,
           nextVersion,
           eventId,
@@ -668,17 +680,27 @@ export class ProjectMemoryLedger {
           projectId,
           candidate.slug,
           'promote',
-          copied.sha256,
+          candidate.contentSha256,
           opts.actor,
           candidate.sourceAgent,
           candidate.sourceSession,
           candidate.sourceTicket,
           candidate.supersedes,
           candidate.expires,
-          `promote:${candidate.id}:${copied.sha256}`,
+          `promote:${candidate.id}:${candidate.contentSha256}`,
           now,
         )
+      publish?.()
     })
+    const dir = new ProjectMemoryDir(projectId)
+    const copied = await dir.copyCandidateToOfficial(
+      candidate.file,
+      candidate.slug,
+      candidate.contentSha256,
+      addOnly ? commit : undefined,
+    )
+    if (!copied.ok) return { ok: false, error: copied.error === 'missing' ? 'not_found' : copied.error }
+    if (!addOnly) commit()
     bumpProjectContextVersion(this.db, projectId, now)
     await incrementProjectContextVersion(projectId).catch(() => {})
     const official = this.getOfficial(projectId, candidate.slug)

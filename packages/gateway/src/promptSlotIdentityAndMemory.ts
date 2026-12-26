@@ -16,6 +16,7 @@ import {
   scanMemoryContent,
 } from '@openclaude/storage'
 import { createLogger } from './logger.js'
+import { ignoresMemory, memoryHintRevision, memoryPromptMode, memoryPromptCacheSalt } from './engine/memoryPromptPolicy.js'
 import { getPlatformPrompt } from './promptPlatformBundle.js'
 import {
   MEMORY_INDEX_INJECT_MAX_CHARS,
@@ -221,7 +222,7 @@ export function buildSoulSlot(ctx: PromptSlotContext): PromptSlot | null {
 
 export async function buildUserSlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
   // No legacy profile read or lazy migration during prompt construction.
-  if (!isWebchatSessionKey(ctx.sessionKey)) return null
+  if (!isWebchatSessionKey(ctx.sessionKey) || ignoresMemory(ctx.sessionKey)) return null
   const policy = effectivePromptPrivacy(ctx.promptPolicy, ctx.sessionId)
   const nickname = policy.profile?.nickname
   if (!nickname || !scanMemoryContent(nickname).ok) return null
@@ -248,14 +249,15 @@ export function renderMemoryInstructions(args: {
     .replaceAll('{{USER_MD}}', () => args.userMd)
 }
 
-/** sha256 of the rendered memory rules only (excludes the churning index). */
-export function memoryInstructionsFingerprint(agentId: string): string {
+/** Include policy and invalidations without hashing or caching the user's index. */
+export function memoryInstructionsFingerprint(agentId: string, sessionKey?: string): string {
   const text = renderMemoryInstructions({
     memoryDir: paths.agentMemoryDir(agentId),
     memoryMd: paths.agentMemoryMd(agentId),
     userMd: paths.sharedUserMd,
   })
-  return createHash('sha256').update(text, 'utf8').digest('hex')
+  const salt = memoryPromptCacheSalt(agentId, sessionKey)
+  return createHash('sha256').update(text + salt, 'utf8').digest('hex')
 }
 
 export async function buildMemorySlot(ctx: PromptSlotContext): Promise<PromptSlot> {
@@ -423,12 +425,19 @@ export async function buildMemorySlotParts(
   ctx: PromptSlotContext,
   onDemand = false,
 ): Promise<{ instructions: string; index: string | null }> {
+  const mode = memoryPromptMode(ctx.agentId, ctx.sessionKey)
+  if (mode === 'none') return { instructions: '# Memory\n本轮不检索、不引用或沉淀记忆，以本轮用户明确要求为准。', index: null }
+  const revision = memoryHintRevision()
   const instructions = renderMemoryInstructions({
     memoryDir: paths.agentMemoryDir(ctx.agentId),
     memoryMd: paths.agentMemoryMd(ctx.agentId),
     userMd: paths.sharedUserMd,
   })
-  if (onDemand) return { instructions, index: null }
+  if (mode === 'project-only') return {
+    instructions: instructions + '\n已暂停自动引用个人记忆。除非用户明确要求，不主动检索或引用个人记忆。',
+    index: null,
+  }
+  if (onDemand || mode === 'narrow') return { instructions, index: null }
   const isSwarm = isSwarmWorkerSessionKey(ctx.sessionKey)
   const isProjectSession = Boolean(
     ctx.frozenProjectContext?.bound || ctx.projectContext?.bound || ctx.projectId,
@@ -454,7 +463,8 @@ export async function buildMemorySlotParts(
     // 只读失败不能拖垮系统提示构建,静默不注入索引即可。
     index = null
   }
-  if (!index) return { instructions, index: null }
+  if (!index || revision !== memoryHintRevision() || memoryPromptMode(ctx.agentId, ctx.sessionKey) !== 'full')
+    return { instructions, index: null }
   const boundedIndex = rankAndTrimMemoryIndex({
     index,
     maxBytes: effectiveMaxBytes,
@@ -473,7 +483,7 @@ export async function buildProjectMemorySlotWithLedger(
   ctx: PromptSlotContext,
   listOfficial: (boardId: string) => Promise<readonly ProjectMemoryOfficialRow[]>,
 ): Promise<PromptSlot | null> {
-  if (!isProjectContextEnabled()) return null
+  if (ignoresMemory(ctx.sessionKey) || !isProjectContextEnabled()) return null
   const isSwarm = isSwarmWorkerSessionKey(ctx.sessionKey)
   const maxBytes = isSwarm ? SWARM_PROJECT_MEMORY_MAX_BYTES : PROJECT_MEMORY_MAX_BYTES
   const relevanceQuery = resolveMemoryRelevanceQuery(ctx)

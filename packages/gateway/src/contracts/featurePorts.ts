@@ -31,3 +31,16 @@ export type ProjectInspectionPort = Readonly<{
 }>
 
 export const projectInspection = () => resolveGatewayPort<ProjectInspectionPort>('projectInspection')
+
+export type MemoryControlsPort = Readonly<{
+  matchMemorySource: typeof import('../memoryProvenance.js').matchMemorySource
+  rememberMemoryOrigin: typeof import('../memoryProvenance.js').rememberMemoryOrigin
+  reconcileMemoryRetirements: typeof import('../memoryProvenance.js').reconcileMemoryRetirements
+  verifiedMemoryOrigin: typeof import('../memoryProvenance.js').verifiedMemoryOrigin
+  forgetMemoryOrigin: typeof import('../memoryProvenance.js').forgetMemoryOrigin
+  retireMemorySource: typeof import('../memoryProvenance.js').retireMemorySource
+  invalidateMemoryHints: typeof import('../engine/memoryPromptPolicy.js').invalidateMemoryHints
+  recordProvidedMemoryHints: typeof import('../memoryTurnObserver.js').recordProvidedMemoryHints
+}>
+
+export const memoryControls = () => resolveGatewayPort<MemoryControlsPort>('memoryControls')

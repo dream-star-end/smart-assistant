@@ -28,6 +28,7 @@ export async function prepareExcerpts(trigger: AutoDreamTrigger, sources: QueueP
   const excerpts: Excerpt[] = []
   const reviewed: ReviewSlice[] = []
   const selected: Source[] = []
+  const userSlices: string[] = []
   let remaining = autoDreamLimits.resolve(LIM.excerptsMaxTotalChars)
   const maxCount = autoDreamLimits.resolve(LIM.excerptsMaxCount)
   const maxChars = autoDreamLimits.resolve(LIM.excerptsMaxCharsPerSession)
@@ -56,6 +57,7 @@ export async function prepareExcerpts(trigger: AutoDreamTrigger, sources: QueueP
     const end = Math.min(user.length, source.offset + maxUser)
     if (end <= source.offset) continue
     if (!add(source.id, source.channel, user.slice(source.offset, end), turn.assistant)) continue
+    userSlices.push(user.slice(source.offset, end))
     selected.push(source)
     reviewed.push({ seq: source.seq, offset: source.offset, end, done: end === user.length })
   }
@@ -64,5 +66,5 @@ export async function prepareExcerpts(trigger: AutoDreamTrigger, sources: QueueP
   if (!trigger.markerSeq && excerpts.length < maxCount && !selected.some((s) => s.id === trigger.sessionKey)) {
     add(trigger.sessionKey, trigger.channel, trigger.userText, trigger.assistantText)
   }
-  return { excerpts, reviewed, selected }
+  return { excerpts, reviewed, selected, userSlices }
 }
