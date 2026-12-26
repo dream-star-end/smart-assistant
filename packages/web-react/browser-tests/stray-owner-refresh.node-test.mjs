@@ -92,6 +92,10 @@ test("OCV5-313: actual App refresh preserves owner isolation and quiet failed st
  preview.store.board=structuredClone(rows);preview.store.older=[];preview.store.revision++;
  const context=await browser.newContext({viewport:{width,height:950},isMobile:width===390,hasTouch:width===390});
  const page=await context.newPage();const errors=[];
+ let responses = 0;
+ const isDetail = r => r.request().method() === "GET" &&
+   new URL(r.url()).pathname === `/api/sessions/${BOARD_SESSION}` && r.status() === 200;
+ page.on("response", r => { if (isDetail(r)) responses++; });
  page.on("pageerror",e=>errors.push(e.message));
  try {await page.goto(preview.url);
  for(const phase of ["fresh","reload"]){
@@ -100,8 +104,7 @@ test("OCV5-313: actual App refresh preserves owner isolation and quiet failed st
    // Observe the new revision rather than sampling the request count at paint time.
    const revision = ++preview.store.revision;
    const [response] = await Promise.all([
-     page.waitForResponse(r => r.request().method() === "GET" &&
-       new URL(r.url()).pathname === `/api/sessions/${BOARD_SESSION}` && r.status() === 200),
+     page.waitForResponse(isDetail),
      page.reload(),
    ]);
    assert.equal((await response.json()).historyRevision, revision);
