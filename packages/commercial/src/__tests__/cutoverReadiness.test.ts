@@ -327,7 +327,8 @@ test("cutover control endpoints enforce x-oc-egress-secret auth and serve readin
   }
 });
 
-test("ContainerLinkControls stays idle while paused (standby) and scans immediately on setActive(true)", async () => {
+test("ContainerLinkControls stays idle while paused (standby) and scans immediately on setActive(true)", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
   let queries = 0;
   const fakePool = {
     query: async () => {
@@ -347,12 +348,13 @@ test("ContainerLinkControls stays idle while paused (standby) and scans immediat
     await controls.scan();
     assert.equal(queries, 0, "standby paused controls must not query PG");
 
-    controls.setActive(true);
-    await new Promise((r) => setTimeout(r, 20));
+    await controls.setActive(true);
+    await new Promise((r) => setImmediate(r));
     assert.ok(queries >= 1, "activating controls must trigger immediate scan");
 
     const beforePause = queries;
-    controls.setActive(false);
+    await controls.setActive(false);
+    t.mock.timers.tick(1_000);
     await controls.scan();
     assert.equal(queries, beforePause, "pausing again must suppress subsequent scans");
   } finally {

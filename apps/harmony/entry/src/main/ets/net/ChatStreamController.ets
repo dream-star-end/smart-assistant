@@ -175,6 +175,8 @@ interface OutboundBlockJson {
 interface OutboundMetaJson {
   stopReason?: string;
   reconcile?: string;
+  reconcileSource?: string;
+  clientMessageId?: string;
 }
 
 interface RetryInfoJson {
@@ -215,6 +217,7 @@ interface ServerFrameJson {
   peer?: WsPeerRef;
   clientMessageId?: string;
   frameSeq?: number;
+  ts?: number;
   blocks?: OutboundBlockJson[];
   isFinal?: boolean;
   meta?: OutboundMetaJson;
@@ -369,6 +372,7 @@ export class ChatStreamController {
   private sessionAgentIds: Map<string, string> = new Map<string, string>();
   private sessionLastFrameSeq: Map<string, number> = new Map<string, number>();
   private sessionFrameClientMsgId: Map<string, string> = new Map<string, string>();
+  private lastReconcileKeys: Map<string, string> = new Map<string, string>();
   private rawAssistantTextMap: Map<string, string> = new Map<string, string>();
   private thinkingStartMap: Map<string, number> = new Map<string, number>();
   private toolStartMap: Map<string, number> = new Map<string, number>();
@@ -1249,6 +1253,7 @@ export class ChatStreamController {
     this.sessionAgentIds.delete(sessionId);
     this.sessionLastFrameSeq.delete(sessionId);
     this.sessionFrameClientMsgId.delete(sessionId);
+    this.lastReconcileKeys.delete(sessionId);
     this.dirtySessions.delete(sessionId);
     this.dirtyMessageIds.delete(sessionId);
     this.lastStreamCheckpointAt.delete(sessionId);
@@ -1754,9 +1759,29 @@ export class ChatStreamController {
     const isFinal: boolean = frame.isFinal === true;
     const blocks: OutboundBlockJson[] = (frame.blocks !== undefined && Array.isArray(frame.blocks)) ? frame.blocks : [];
 
-    // Reconcile check: completed server-side with empty blocks
-    if (isFinal && frame.meta !== undefined && frame.meta.reconcile === 'turn_completed' && blocks.length === 0) {
-      const oldCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
+    // Async hello and tape callbacks can target A after B starts. Fence them
+    // before clearing B's ACK, pending render, stream ownership or cursor.
+    const meta: OutboundMetaJson | undefined = frame.meta;
+    let frameCmId: string = safeStr(frame.clientMessageId);
+    const oldCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
+    if (meta !== undefined && safeStr(meta.reconcile).length > 0) {
+      if (frameCmId.length === 0) {
+        frameCmId = safeStr(meta.clientMessageId);
+      }
+      if (frameCmId.length > 0 && oldCm !== undefined && oldCm.length > 0 && frameCmId !== oldCm) {
+        return;
+      }
+    }
+
+    // Only coalesce an exact replay. A later tape commit must still refresh.
+    if (isFinal && meta !== undefined && meta.reconcile === 'turn_completed' && blocks.length === 0) {
+      if (frameCmId.length > 0) {
+        const key: string = frameCmId + ':' + safeStr(meta.reconcileSource) + ':' + safeStr(frame.ts);
+        if (!this.isStreaming(sessionId) && this.lastReconcileKeys.get(sessionId) === key) {
+          return;
+        }
+        this.lastReconcileKeys.set(sessionId, key);
+      }
       if (oldCm !== undefined) {
         this.clearAckTimer(oldCm);
       }
@@ -1772,7 +1797,6 @@ export class ChatStreamController {
     }
 
     // Reset sessionLastFrameSeq when a new clientMessageId begins
-    const frameCmId: string = safeStr(frame.clientMessageId);
     if (frameCmId.length > 0) {
       const prevFrameCmId: string | undefined = this.sessionFrameClientMsgId.get(sessionId);
       if (prevFrameCmId !== undefined && prevFrameCmId !== frameCmId) {

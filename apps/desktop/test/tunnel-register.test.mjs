@@ -93,15 +93,15 @@ test('register_ok then OPEN_HTTP 200 round-trip over mTLS WSS', async () => {
       },
     })
 
-    await new Promise((r) => setTimeout(r, 20))
     const session = srv.sessions[0]
-    assert.ok(session)
+    assert.equal(session?.registered, true)
     srv.sendOpenHttp(session, { path: '/healthz', body: Buffer.from('ping') })
 
     const deadline = Date.now() + 1_000
     while (!session.frames.some((f) => f.type === MuxType.HTTP_END) && Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 15))
     }
+    assert.equal(session.frames.filter((f) => f.type === MuxType.HTTP_END).length, 1)
     const start = session.frames.find((f) => f.type === MuxType.HTTP_RESPONSE_START)
     assert.ok(start, 'expected HTTP_RESPONSE_START from desktop')
     assert.equal(JSON.parse(start.payload.toString('utf8')).status, 200)

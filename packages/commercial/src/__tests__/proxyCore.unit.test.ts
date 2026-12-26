@@ -868,15 +868,20 @@ describe("runUpstreamRoundTrip — happy path commit + post-commit", () => {
   });
 
   test("broadcastToUser throw → 被吞,无 propagation", async () => {
-    const { ctx } = buildCtx({
+    let attempts = 0;
+    const { ctx, res } = buildCtx({
       fetchImpl: async () => sseFullResponse(),
       finalizerOutcome: { state: "committed", debitedCredits: 100n, balanceAfter: 9900n },
       broadcastToUser: () => {
+        attempts += 1;
         throw new Error("broadcast exploded");
       },
     });
     // 不该 throw
     await runUpstreamRoundTrip(ctx);
+    assert.equal(attempts, 1);
+    assert.equal(res.ended, true);
+    assert.match(res.bodyText(), /event: message_stop/);
   });
 });
 

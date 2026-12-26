@@ -50,7 +50,8 @@ describe("recordTurnFirstVisible", () => {
     assert.equal(calls[0].params.length, 2);
   });
 
-  test("first reject then success writes first_visible and onSettled(true)", async () => {
+  test("first reject then success writes first_visible and onSettled(true)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let n = 0;
     const settled: boolean[] = [];
     const warns: string[] = [];
@@ -67,13 +68,20 @@ describe("recordTurnFirstVisible", () => {
       { traceId: "c".repeat(32), kind: "text" },
       (ok) => settled.push(ok),
     );
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(49);
+    assert.equal(n, 1);
+    assert.deepEqual(settled, []);
+    t.mock.timers.tick(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1000);
     assert.equal(n, 2);
     assert.deepEqual(settled, [true]);
     assert.deepEqual(warns, []);
   });
 
-  test("continuous failure is bounded to 3 attempts and onSettled(false)", async () => {
+  test("continuous failure is bounded to 3 attempts and onSettled(false)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let n = 0;
     const settled: boolean[] = [];
     const warns: Array<{ msg: string; fields?: Record<string, unknown> }> = [];
@@ -89,7 +97,15 @@ describe("recordTurnFirstVisible", () => {
       { traceId: "d".repeat(32), kind: "thinking" },
       (ok) => settled.push(ok),
     );
-    await new Promise((r) => setTimeout(r, 400));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(50);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(249);
+    assert.equal(n, 2);
+    assert.deepEqual(settled, []);
+    t.mock.timers.tick(1);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(1000);
     assert.equal(n, TURN_FIRST_VISIBLE_RETRY_DELAYS_MS.length);
     assert.deepEqual(settled, [false]);
     assert.equal(warns.length, 1);

@@ -323,8 +323,10 @@ test('WssSocket.close(code, reason) flushes Close frame over TLS before teardown
   })
 })
 
-test('WssSocket.close() fallback timer destroys half-open stalled socket after grace without duplicate close', async () => {
+test('WssSocket.close() fallback timer destroys half-open stalled socket after grace without duplicate close', async (t) => {
   const receivedFrames = []
+  let received
+  const closeWritten = new Promise((resolve) => { received = resolve })
   let serverSock = null
   const server = net.createServer({ allowHalfOpen: true }, (sock) => {
     serverSock = sock
@@ -334,6 +336,7 @@ test('WssSocket.close() fallback timer destroys half-open stalled socket after g
       const decoded = decodeWsFrames(buf)
       buf = Buffer.from(decoded.rest)
       receivedFrames.push(...decoded.frames)
+      if (receivedFrames.some((f) => f.opcode === 8)) received()
     })
     // Deliberately never end/destroy serverSock to simulate a stalled peer
   })
@@ -351,17 +354,27 @@ test('WssSocket.close() fallback timer destroys half-open stalled socket after g
       clientCloses.push({ code, reason: reasonBuf.toString('utf8') })
     })
 
-    const startedAt = Date.now()
+    const realTimer = setTimeout
+    const clearRealTimer = clearTimeout
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     ws.close(1000, 'stalled_peer')
     assert.equal(clientSock.destroyed, false)
-
-    const deadline = Date.now() + 1_000
-    while (!clientSock.destroyed && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 10))
+    let deadline
+    try {
+      await Promise.race([
+        closeWritten,
+        new Promise((_, reject) => {
+          deadline = realTimer(() => reject(new Error('peer did not receive the Close frame')), 1_000)
+        }),
+      ])
+    } finally {
+      clearRealTimer(deadline)
     }
-    const elapsed = Date.now() - startedAt
+    t.mock.timers.tick(79)
+    assert.equal(clientSock.destroyed, false, 'must keep the socket open during grace')
+    t.mock.timers.tick(1)
     assert.equal(clientSock.destroyed, true)
-    assert.ok(elapsed >= 55, `expected fallback timer to wait ~80ms, got ${elapsed}ms`)
+    t.mock.timers.reset()
     assert.deepEqual(clientCloses, [{ code: 1000, reason: 'stalled_peer' }])
     const closeFrame = receivedFrames.find((f) => f.opcode === 8)
     assert.ok(closeFrame, 'stalled peer still received Close frame before fallback destroy')

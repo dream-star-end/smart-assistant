@@ -143,6 +143,7 @@ describe("OCV5-512 advisor task recovery", () => {
       };
       const submit = async (number) => {
         const text = `G512_KEEP_MAIN_TASK_${number}`;
+        const uploadsBefore = current.uploads.length;
         await page.getByPlaceholder(/对话/).fill(text);
         await page.locator('input[type="file"]').first().setInputFiles({ name: FILE, mimeType: "text/plain", buffer: BYTES });
         await page.getByText(FILE, { exact: true }).first().waitFor();
@@ -206,6 +207,10 @@ describe("OCV5-512 advisor task recovery", () => {
         assert.equal(f.model, "glm-5.2");
         assert.equal(f.content.text, text);
         assert.deepEqual(f.content.media, [MEDIA]);
+        const uploaded = current.uploads.slice(uploadsBefore);
+        assert.ok(uploaded.length > 0, `no upload for task ${number}`);
+        const sha256 = createHash("sha256").update(BYTES).digest("hex");
+        for (const file of uploaded) assert.deepEqual(file, { filename: FILE, bytes: BYTES.length, sha256 });
         assert.equal(f.teamMode, undefined, "solo/advisor omit the false team flag on the wire");
         if (variant === "restore-original") {
           assert.equal(f.collabMode, "advisor"); assert.equal(f.advisorModel, "gpt-6.3-astra");

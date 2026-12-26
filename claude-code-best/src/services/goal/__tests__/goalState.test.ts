@@ -76,18 +76,25 @@ describe('setGoal — creates an active goal with sane defaults', () => {
 })
 
 describe('pause / resume — preserves active elapsed time', () => {
-  test('pause then resume keeps accumulated active time', async () => {
-    setGoal('x', { sessionId: SESSION })
-    await Bun.sleep(10)
-    const paused = pauseGoal(SESSION)
-    expect(paused?.status).toBe('paused')
-    expect(paused?.accumulatedActiveMs).toBeGreaterThanOrEqual(10)
+  test('pause then resume keeps accumulated active time', () => {
+    const realNow = Date.now
+    let now = realNow()
+    Date.now = () => now
+    try {
+      setGoal('x', { sessionId: SESSION })
+      now += 10
+      const paused = pauseGoal(SESSION)
+      expect(paused?.status).toBe('paused')
+      expect(paused?.accumulatedActiveMs).toBe(10)
 
-    const before = paused?.accumulatedActiveMs ?? 0
-    await Bun.sleep(20)
-    const resumed = resumeGoal(SESSION)
-    expect(resumed?.status).toBe('active')
-    expect(resumed?.accumulatedActiveMs).toBe(before)
+      const before = paused?.accumulatedActiveMs ?? 0
+      now += 20
+      const resumed = resumeGoal(SESSION)
+      expect(resumed?.status).toBe('active')
+      expect(resumed?.accumulatedActiveMs).toBe(before)
+    } finally {
+      Date.now = realNow
+    }
   })
 
   test('pause is a no-op on a non-active goal', () => {
@@ -102,22 +109,37 @@ describe('pause / resume — preserves active elapsed time', () => {
     expect(resumeGoal(SESSION)).toBeNull()
   })
 
-  test('getActiveElapsedMs while active includes ongoing interval', async () => {
-    setGoal('x', { sessionId: SESSION })
-    await Bun.sleep(10)
-    const g = getGoal(SESSION)!
-    expect(getActiveElapsedMs(g)).toBeGreaterThanOrEqual(10)
+  test('getActiveElapsedMs while active includes ongoing interval', () => {
+    const realNow = Date.now
+    let now = realNow()
+    Date.now = () => now
+    try {
+      setGoal('x', { sessionId: SESSION })
+      now += 10
+      const g = getGoal(SESSION)!
+      expect(getActiveElapsedMs(g)).toBe(10)
+    } finally {
+      Date.now = realNow
+    }
   })
 
-  test('getActiveElapsedMs while paused freezes at accumulated total', async () => {
-    setGoal('x', { sessionId: SESSION })
-    await Bun.sleep(10)
-    pauseGoal(SESSION)
-    const g = getGoal(SESSION)!
-    const a = getActiveElapsedMs(g)
-    await Bun.sleep(20)
-    const b = getActiveElapsedMs(g)
-    expect(b).toBe(a)
+  test('getActiveElapsedMs while paused freezes at accumulated total', () => {
+    const realNow = Date.now
+    let now = realNow()
+    Date.now = () => now
+    try {
+      setGoal('x', { sessionId: SESSION })
+      now += 10
+      pauseGoal(SESSION)
+      const g = getGoal(SESSION)!
+      const a = getActiveElapsedMs(g)
+      expect(a).toBe(10)
+      now += 20
+      const b = getActiveElapsedMs(g)
+      expect(b).toBe(a)
+    } finally {
+      Date.now = realNow
+    }
   })
 })
 

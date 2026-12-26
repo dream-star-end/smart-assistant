@@ -131,12 +131,15 @@ test('OCV5-733 shutdown waits for every pending Box Stop, not only the last one'
   const local = new FakeRunner()
   let releaseFirst!: () => void
   const firstHeld = new Promise<void>((resolve) => { releaseFirst = resolve })
+  let secondDone!: () => void
+  const secondStopped = new Promise<void>((resolve) => { secondDone = resolve })
   await withBoxEnv(async (body) => {
     if (body.oc_turn_key[0] === 'e') {
       await firstHeld
       local.sequence.push('box-stop:e:done')
     } else {
       local.sequence.push('box-stop:f:done')
+      secondDone()
     }
     return stopped()
   }, async (bodies) => {
@@ -148,8 +151,12 @@ test('OCV5-733 shutdown waits for every pending Box Stop, not only the last one'
     local.holdSubmit = true
     startTurn(adapter, 'f'.repeat(64))
     adapter.beginPlannedShutdown()
-    setTimeout(releaseFirst, 300)
-    await adapter.shutdown()
+    const shuttingDown = adapter.shutdown()
+    await Promise.race([secondStopped, shuttingDown])
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.deepEqual(local.sequence, ['box-stop:f:done'], 'runner must still wait for the first Box Stop')
+    releaseFirst()
+    await shuttingDown
     assert.deepEqual(bodies.map((b) => b.oc_turn_key[0]).sort(), ['e', 'f'])
     assert.deepEqual(local.sequence,
       ['box-stop:f:done', 'box-stop:e:done', 'runner-shutdown'])

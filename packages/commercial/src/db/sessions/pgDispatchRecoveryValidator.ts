@@ -1,12 +1,8 @@
 import type { PoolClient } from "pg";
 import {
   AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX,
-  allowUnsafeAutomaticCheckpoint,
-  unsafeRemoteLeaseCheckpoint,
   maxAutomaticTurnRetryAttempt,
-  shouldDeclineLiveServiceRestartRecovery,
   shouldPauseM4Recovery,
-  shouldReplayOriginalAfterEmptyExecution,
   supportsAutomaticTurnRecovery,
   turnRecoveryAttemptIdentity,
   turnRecoveryIdentity,
@@ -23,7 +19,7 @@ import {
   isConfirmedContainerRebuildServiceRestart,
   recoveryWithoutCheckpointIsProven,
 } from "./pgAutoRecoveryPolicy.js";
-import { resolveConfirmedRebuildRecoveryMode } from "./automaticRecoveryDecision.js";
+import { decideFinalizedRecoveryMode } from "./automaticRecoveryDecision.js";
 import { decodeTapePayloadAsync } from "../tapePayloadCodec.js";
 import type { AdmitUserTurnInput, AdmitUserTurnResult } from "./types.js";
 
@@ -124,95 +120,12 @@ function parseTapePayloads(rows: Array<{ payload: Buffer }>): unknown[] | null {
   }
 }
 
-function checkFinalizedRecoveryPolicy(params: {
-  recovery: RecoveryConfig;
-  latestUser: MessageLike;
-  finalized: FinalizedTapeRow;
-  records: unknown[];
-  leftoverRecords: unknown[];
-  assessment: ReturnType<typeof mergeTapeAndLeftoverRecoveryAssessment>;
-  finalizedErrorCode: string;
-  hasSuccessfulUpstreamUsage: boolean;
-  confirmedContainerRebuildServiceRestart: boolean;
-}): AdmitUserTurnResult | null {
-  const {
-    recovery,
-    latestUser,
-    finalized,
-    records,
-    leftoverRecords,
-    assessment,
-    finalizedErrorCode,
-    hasSuccessfulUpstreamUsage,
-    confirmedContainerRebuildServiceRestart,
-  } = params;
-  const combinedRecords = [...records, ...leftoverRecords];
-  if (recovery.automatic && unsafeRemoteLeaseCheckpoint(finalizedErrorCode, combinedRecords)) {
-    return { kind: "recovery_conflict", reason: "automatic_checkpoint_unsafe" };
-  }
-  const emptyOriginalReplay =
-    recovery.automatic === true &&
-    recovery.mode === "replay" &&
-    shouldReplayOriginalAfterEmptyExecution({
-      errorCode: finalizedErrorCode,
-      records: combinedRecords,
-      sourceIsAutomaticRecovery: latestUser._automaticRecovery === true,
-      hasSuccessfulUpstreamUsage,
-    });
-  const replayOverSyntheticCheckpoint = emptyOriginalReplay && assessment.mode === "checkpoint";
-  if (finalized.status === "completed" && assessment.mode !== "checkpoint") {
-    return { kind: "recovery_conflict", reason: "completed_replay_forbidden" };
-  }
-  if (confirmedContainerRebuildServiceRestart) {
-    const expectedMode = resolveConfirmedRebuildRecoveryMode({
-      assessmentMode: assessment.mode,
-      hasSuccessfulUpstreamUsage,
-      combinedRecords,
-    });
-    if (expectedMode !== recovery.mode) {
-      return { kind: "recovery_conflict", reason: "recovery_mode_mismatch" };
-    }
-  } else if (assessment.mode !== recovery.mode && !replayOverSyntheticCheckpoint) {
-    return { kind: "recovery_conflict", reason: "recovery_mode_mismatch" };
-  }
-  if (
-    recovery.automatic &&
-    !confirmedContainerRebuildServiceRestart &&
-    shouldDeclineLiveServiceRestartRecovery({
-      errorCode: finalizedErrorCode,
-      records,
-      leftoverRecords,
-      hasSuccessfulUpstreamUsage,
-    })
-  ) {
-    return { kind: "recovery_conflict", reason: "automatic_checkpoint_unsafe" };
-  }
-  const unsafeCheckpoint =
-    recovery.automatic &&
-    !confirmedContainerRebuildServiceRestart &&
-    assessment.mode === "checkpoint" &&
-    !assessment.checkpointSafe &&
-    !replayOverSyntheticCheckpoint &&
-    (isLeftoverRecoveryRecordsTruncated(leftoverRecords) ||
-      !allowUnsafeAutomaticCheckpoint({
-        status: finalized.status,
-        errorCode: finalizedErrorCode,
-        leftoverBacked: assessment.leftoverBacked,
-        records: combinedRecords,
-      }));
-  if (unsafeCheckpoint) {
-    return { kind: "recovery_conflict", reason: "automatic_checkpoint_unsafe" };
-  }
-  const unprovenReplay =
-    !confirmedContainerRebuildServiceRestart &&
-    assessment.mode === "replay" &&
-    !emptyOriginalReplay &&
-    (!assessment.checkpointSafe || !recoveryWithoutCheckpointIsProven(finalizedErrorCode));
-  if (unprovenReplay) {
-    return { kind: "recovery_conflict", reason: "automatic_replay_not_proven" };
-  }
-  return null;
-}
+const ADMISSION_CONFLICT_REASON = {
+  checkpoint_unsafe: "automatic_checkpoint_unsafe",
+  completed_without_checkpoint: "completed_replay_forbidden",
+  replay_not_proven: "automatic_replay_not_proven",
+  recovery_mode_mismatch: "recovery_mode_mismatch",
+} as const;
 
 async function validateFinalizedTapeRecovery(
   client: PoolClient,
@@ -283,18 +196,23 @@ async function validateFinalizedTapeRecovery(
       errorCode: finalizedErrorCode,
       allowConfirmedContainerRebuildAutoResume,
     }));
-  const policyConflict = checkFinalizedRecoveryPolicy({
-    recovery,
-    latestUser,
-    finalized,
-    records,
+  const policy = decideFinalizedRecoveryMode({
+    status: finalized.status,
+    errorCode: finalizedErrorCode,
+    recoveryRecords: records,
     leftoverRecords,
     assessment,
-    finalizedErrorCode,
+    sourceIsAutomaticRecovery: latestUser._automaticRecovery === true,
     hasSuccessfulUpstreamUsage,
     confirmedContainerRebuildServiceRestart,
-  });
-  if (policyConflict) return { ok: false, result: policyConflict };
+    leftoverTruncated: isLeftoverRecoveryRecordsTruncated(leftoverRecords),
+  }, recovery);
+  if (!policy.ok) {
+    return {
+      ok: false,
+      result: { kind: "recovery_conflict", reason: ADMISSION_CONFLICT_REASON[policy.reason] },
+    };
+  }
 
   const authoritativeRetryAttempt = recovery.automatic
     ? Math.max(automaticSourceAttempt, maxAutomaticTurnRetryAttempt(records, automaticRoot))
@@ -305,7 +223,7 @@ async function validateFinalizedTapeRecovery(
     model: (latestUser._routing as { model?: unknown } | undefined)?.model,
     currentAttempt: authoritativeRetryAttempt,
     errorCode: finalizedErrorCode,
-    records: [...records, ...leftoverRecords],
+    records: policy.combinedRecords,
   })) {
     return { ok: false, result: { kind: "recovery_conflict", reason: "automatic_retry_exhausted" } };
   }

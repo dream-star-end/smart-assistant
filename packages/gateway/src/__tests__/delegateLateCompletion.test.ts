@@ -385,12 +385,17 @@ describe('SessionManager late delivery (OCV5-180 B1)', () => {
 
   it('concurrent same-payload late deliveries merge into one inflight write', async () => {
     let stages = 0
+    let staged!: () => void
+    const started = new Promise<void>((resolve) => { staged = resolve })
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
     const sink = makeV3MasterSink({
       config: { baseUrl: 'http://master.test:18791', bearer: `oc-v3.7.${'a'.repeat(64)}` },
       retryQueue: {
         stageDurable: async () => {
           stages += 1
-          await new Promise((resolve) => setTimeout(resolve, 20))
+          staged()
+          await held
           return `receipt-${stages}`
         },
         ackDurable: async () => {},
@@ -410,8 +415,14 @@ describe('SessionManager late delivery (OCV5-180 B1)', () => {
     try {
       const { sm } = makeSessions()
       const g = group('dlg-merge')
-      assert.equal(await sm.deliverLateDelegateAgentGroup({ owner: owner(), group: g }), true)
-      assert.equal(await sm.deliverLateDelegateAgentGroup({ owner: owner(), group: g }), true)
+      try {
+        assert.equal(sm.deliverLateDelegateAgentGroup({ owner: owner(), group: g }), true)
+        await Promise.race([started, sm.awaitPendingPersistence().then(() => assert.fail('never staged'))])
+        assert.equal(sm.deliverLateDelegateAgentGroup({ owner: owner(), group: g }), true)
+        assert.equal(stages, 1)
+      } finally {
+        release()
+      }
       await sm.awaitPendingPersistence()
       assert.equal(stages, 1)
     } finally {

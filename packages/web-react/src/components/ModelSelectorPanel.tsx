@@ -1,5 +1,5 @@
 import { COLLAPSED_CONTEXT_FAMILY_GROUP_LABEL, type ContextTierFamily, type CursorContextTier, type CursorEngineFamilyId, DEFAULT_CURSOR_CONTEXT_TIER, type PlatformReasoningEffort, contextFamilyByModelId, cursorFamilySupportsContextTier, cursorFamilySupportsFast } from "@openclaude/protocol/engineModels";
-import { type ServiceTier, normalizeServiceTierForModel, serviceTierBillingMultiplierNumber, supportedServiceTiers } from "@openclaude/protocol/serviceTiers";
+import { type ServiceTier, serviceTierBillingMultiplierNumber } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, Check, ChevronDown, ChevronRight, Lock } from 'lucide-react'
 import { type CSSProperties, useEffect, useRef, useState } from 'react'
 import type { ViewportClass } from '../hooks/useMdViewport'
@@ -19,7 +19,7 @@ import {
   resolveCursorPickerSelection,
 } from '../lib/cursorModelPicker'
 import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
-import type { SessionEffort } from '../lib/modelPreferences'
+import { type SessionEffort, sessionServiceTiersFor } from '../lib/modelPreferences'
 import { readRecentModels, writeRecentModel } from '../lib/recentModels'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
@@ -189,9 +189,9 @@ export function ModelSelectorPanel({
   const selectedContext = contextFamilyByModelId(selectedId)
   const selectedDegraded = selected ? isDegraded(selected) : false
   const hasAlternatives = models.some((m) => !isDegraded(m) && m.id !== selectedId)
-  const availableServiceTiers = supportedServiceTiers(selectedId)
+  const availableServiceTiers = sessionServiceTiersFor(selected, executionEnv)
   const showServiceTiers = availableServiceTiers.length > 0 && onSelectServiceTier != null
-  const effectiveServiceTier = normalizeServiceTierForModel(selectedId, serviceTier)
+  const effectiveServiceTier = serviceTier && availableServiceTiers.includes(serviceTier) ? serviceTier : null
   const fastTierMult = serviceTierBillingMultiplierNumber(selectedId, 'fast')
   const ultraTierMult = serviceTierBillingMultiplierNumber(selectedId, 'ultrafast')
 
@@ -624,7 +624,7 @@ export function ModelSelectorPanel({
   const isSearching = searchQuery.trim().length > 0
   const recentKeySet = new Set(recentRows.map(rowKey))
   const baseVisibleRows = isSearching
-    ? rows.filter((r) => matchesModelPickerRow(r, searchQuery, models))
+    ? rows.filter((r) => matchesModelPickerRow(r, searchQuery, models, executionEnv))
     : visibleRows.filter((r) => !recentKeySet.has(rowKey(r)))
   const dedupedVisibleRows = baseVisibleRows
   const dedupedCollapsedRows = isSearching

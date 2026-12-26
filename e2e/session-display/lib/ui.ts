@@ -174,13 +174,24 @@ export async function waitForHistoryLoaded(page: Page): Promise<void> {
   await expect(SEL.composer(page)).toBeVisible({ timeout: 20_000 });
 }
 
-/** 在 composer 输入并点发送。 */
-export async function sendMessage(page: Page, text: string): Promise<void> {
+interface TurnBaseline {
+  errors: number;
+  replies: number;
+}
+
+function replyCount(page: Page): Promise<number> {
+  return SEL.assistantRows(page).locator('.prose').filter({ hasText: /\S/ }).count();
+}
+
+/** 点发送前截取基线；快速失败、断网或刷新期间已经出现的终态不能算进旧消息。 */
+export async function sendMessage(page: Page, text: string): Promise<TurnBaseline> {
   const box = SEL.composer(page);
   await box.click();
   await box.fill(text);
   await expect(SEL.sendBtn(page)).toBeEnabled({ timeout: 5_000 });
+  const [errors, replies] = await Promise.all([errorIndicatorCount(page), replyCount(page)]);
   await SEL.sendBtn(page).click();
+  return { errors, replies };
 }
 
 /** 当前页面上的终态错误指示计数(内联错误卡 + 重试按钮)。 */
@@ -194,29 +205,25 @@ async function errorIndicatorCount(page: Page): Promise<number> {
 }
 
 /**
- * 等一轮 assistant 回复到终态:typing("生成中")消失 ∧ 至少一条 assistant 行有正文,
+ * 等一轮 assistant 回复到终态:typing("生成中")消失 ∧ 至少新增一条有正文的 assistant 行,
  * 或**本轮新出现**终态错误卡。返回 'reply' | 'error'。轮询实现,不死 sleep。
  *
  * 为什么要基线(2026-07-26 审计):fixtures 的 sharedContext 是 worker scope,9 条用例
  * 共用一个 BrowserContext。原实现循环第一件事就是"页面上存在任意重试按钮 → 判 error",
  * 于是上一条用例遗留的错误卡会让本轮在 turn 还没开始时立刻返回 'error' —— 在接受
- * error 的用例里就是隐蔽假绿。现在只认"相对进入时基线新增"的错误指示。
+ * error 的用例里就是隐蔽假绿。现在只认相对点击发送前新增的错误指示和回复。
  */
 export async function waitForTurnSettled(
   page: Page,
-  opts: { timeoutMs?: number } = {},
+  opts: { baseline: TurnBaseline; timeoutMs?: number },
 ): Promise<'reply' | 'error'> {
   const timeout = opts.timeoutMs ?? config().turnTimeoutMs;
   const deadline = Date.now() + timeout;
-  const errorBaseline = await errorIndicatorCount(page);
   for (;;) {
-    // 终态错误卡(内联 or 横幅):必须比进入时更多,才算本轮产生的错误。
-    if ((await errorIndicatorCount(page)) > errorBaseline) return 'error';
+    if ((await errorIndicatorCount(page)) > opts.baseline.errors) return 'error';
 
     const typingGone = (await SEL.typing(page).count()) === 0;
-    const assistantWithText =
-      (await SEL.assistantRows(page).locator('.prose').filter({ hasText: /\S/ }).count()) > 0;
-    if (typingGone && assistantWithText) return 'reply';
+    if (typingGone && (await replyCount(page)) > opts.baseline.replies) return 'reply';
 
     if (Date.now() >= deadline) {
       throw new Error(`[ui] waitForTurnSettled 超时 ${timeout}ms:既无 assistant 正文也无错误卡(疑似永久静默)`);

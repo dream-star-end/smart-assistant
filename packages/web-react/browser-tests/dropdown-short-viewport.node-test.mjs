@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { waitForAnimationsSettled } from "./densityHelpers.mjs";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -23,6 +24,14 @@ const here = dirname(fileURLToPath(import.meta.url));
 const dropdownPath = resolve(here, "../src/components/ui/DropdownMenu.tsx");
 const redRef = process.env.OC_DROPDOWN_RED_REF || "";
 const shotsDir = process.env.OC_DROPDOWN_SHOTS || "";
+
+async function settleMenus(page) {
+  // Measure after Radix placement and the menu/portal entrance transitions, not at an arbitrary scale.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  const menus = await page.getByRole("menu").all();
+  assert.ok(menus.length > 0);
+  await Promise.all(menus.map(waitForAnimationsSettled));
+}
 
 async function bundle(assetDir) {
   let swapped = 0;
@@ -149,7 +158,7 @@ test(
         await page.getByRole("button", { name: "项目 外协采购 更多" }).tap();
         const menu = page.getByRole("menu");
         await menu.waitFor();
-        await page.waitForTimeout(150);
+        await settleMenus(page);
         await saveShot(page, "landscape-flipped-top");
 
         const initial = await page.evaluate(() => {
@@ -216,7 +225,7 @@ test(
         // 2) Upper-half row「四维时空」: opens side="bottom" and also stays inside viewport.
         await page.getByRole("button", { name: "项目 四维时空 更多" }).tap();
         await menu.waitFor();
-        await page.waitForTimeout(150);
+        await settleMenus(page);
         const upper = await page.evaluate(() => {
           const menuEl = document.querySelector("[role='menu']");
           const mr = menuEl.getBoundingClientRect();
@@ -247,7 +256,7 @@ test(
         await page.getByTestId("submenu-trigger").waitFor();
         await page.getByTestId("submenu-trigger").tap();
         await page.getByRole("menuitem", { name: "项目分组 1", exact: true }).waitFor();
-        await page.waitForTimeout(150);
+        await settleMenus(page);
 
         const sub = await page.evaluate(() => {
           const menus = [...document.querySelectorAll("[role='menu']")];
@@ -280,7 +289,7 @@ test(
         await page.getByTestId("row-target").hover();
         await page.getByRole("button", { name: "项目 外协采购 更多" }).click();
         await page.getByRole("menu").waitFor();
-        await page.waitForTimeout(150);
+        await settleMenus(page);
         await saveShot(page, "desktop-open");
 
         const desk = await page.evaluate(() => {
@@ -319,7 +328,7 @@ test(
           await page.getByTestId("submenu-trigger").waitFor();
           await page.getByTestId("submenu-trigger").click();
           await page.getByRole("menuitem", { name: "项目分组 1", exact: true }).waitFor();
-          await page.waitForTimeout(150);
+          await settleMenus(page);
           await saveShot(page, "desktop-submenu-portal");
 
           const geom = await page.evaluate(() => {
@@ -413,7 +422,7 @@ test(
           await helpTrigger.tap();
           const changelogItem = page.getByRole("menuitem", { name: /更新日志/ });
           await changelogItem.waitFor();
-          await page.waitForTimeout(180);
+          await settleMenus(page);
           await saveShot(page, "mobile-account-help-inline");
 
           const geom = await page.evaluate(() => {

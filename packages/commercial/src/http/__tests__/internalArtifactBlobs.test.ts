@@ -287,12 +287,20 @@ describe('OCV5-907 P1-2: internalArtifactBlobs RPC & CAS runtime (R1 hardened)',
 
     // W4: client disconnects BEFORE openReadStream resolves -> stream MUST be destroyed
     let streamDestroyed = false
+    let onEnter!: () => void
+    let onClose!: () => void
+    let onDone!: () => void
+    let onFailure!: (error: unknown) => void
+    const entered = new Promise<void>((resolve) => { onEnter = resolve })
+    const closed = new Promise<void>((resolve) => { onClose = resolve })
+    const finished = new Promise<void>((resolve, reject) => { onDone = resolve; onFailure = reject })
     let releaseMeta!: () => void
     const metaGate = new Promise<void>((resolve) => {
       releaseMeta = resolve
     })
     const fakeStore = {
       async openReadStream() {
+        onEnter()
         await metaGate
         const s = new Readable({ read() {} })
         const origDestroy = s.destroy.bind(s)
@@ -317,15 +325,13 @@ describe('OCV5-907 P1-2: internalArtifactBlobs RPC & CAS runtime (R1 hardened)',
       },
     } as unknown as LocalCasArtifactBlobStore
 
-    let handlerDone = false
     const handler = makeInternalArtifactBlobsHandler({
       getStore: () => fakeStore,
       verify: async () => ({ userId: 3 }),
     })
     const server = createServer((req, res) => {
-      void handler(req, res, { hostUuid: 'self', boundIp: '127.0.0.1' }).then(() => {
-        handlerDone = true
-      })
+      res.once('close', onClose)
+      void handler(req, res, { hostUuid: 'self', boundIp: '127.0.0.1' }).then(onDone, onFailure)
     })
     servers.push(server)
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -336,14 +342,22 @@ describe('OCV5-907 P1-2: internalArtifactBlobs RPC & CAS runtime (R1 hardened)',
       `http://127.0.0.1:${addr.port}${ARTIFACT_BLOB_INTERNAL_PREFIX}blob-12345678`,
       { headers: { authorization: 'Bearer tok-u3' }, signal: ac.signal },
     ).catch(() => {})
-    await new Promise((r) => setTimeout(r, 40))
-    ac.abort()
-    await reqPromise
-    await new Promise((r) => setTimeout(r, 40))
-    releaseMeta()
-    await new Promise((r) => setTimeout(r, 60))
-    assert.equal(streamDestroyed, true, 'stream fd must be destroyed when client disconnects during metadata await')
-    assert.equal(handlerDone, true, 'handler promise must settle cleanly on early disconnect')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('metadata disconnect did not settle')), 3_000)
+    })
+    try {
+      await Promise.race([entered, deadline, finished.then(() => assert.fail('metadata not requested'))])
+      ac.abort()
+      await Promise.race([Promise.all([reqPromise, closed]), deadline])
+      releaseMeta()
+      await Promise.race([finished, deadline])
+      assert.equal(streamDestroyed, true, 'stream fd must be destroyed when client disconnects during metadata await')
+    } finally {
+      clearTimeout(timer)
+      ac.abort()
+      releaseMeta()
+    }
 
     const bridged = resolveMasterMediaWithBlobBridge(
       {

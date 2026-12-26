@@ -858,14 +858,19 @@ describe('V5 durable development release queue', () => {
       ]),
     )
     assert.equal(fixture.invoke(['acquire', '--id', active, '--owner', 'eval-owner']).status, 0)
+    // Fixture timestamps are only second-precise. Seed an earlier value and verify it
+    // through the CLI before asking the active owner to refresh it.
+    const seed = spawnSync('sqlite3', [
+      fixture.env.OC_V5_RELEASE_QUEUE_DB,
+      `UPDATE release_queue_jobs SET updated_at='2025-01-01T00:00:00Z' WHERE id='${active}' AND status='active';`,
+    ], { encoding: 'utf8' })
+    assert.equal(seed.status, 0, seed.stderr)
     const before = JSON.parse(fixture.invoke(['status', '--json']).stdout) as Array<{
       id: string
       updated_at: string
     }>
     const beforeUpdatedAt = before.find((job) => job.id === active)?.updated_at
-    assert.ok(beforeUpdatedAt)
-
-    await new Promise((resolve) => setTimeout(resolve, 1_100))
+    assert.equal(beforeUpdatedAt, '2025-01-01T00:00:00Z')
     const heartbeat = fixture.invoke(['heartbeat', '--id', active, '--owner', 'eval-owner'])
     assert.equal(heartbeat.status, 0, heartbeat.stderr || heartbeat.stdout)
     assert.equal(heartbeat.stdout.trim(), active)

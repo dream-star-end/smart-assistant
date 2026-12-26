@@ -548,6 +548,12 @@ fi
             meta.write_text("cmd_kind=npm:run:typecheck\n")
             blocked(cmd)
             blocked(root)
+            # Both the pre-reservation gate (absent) and its first
+            # generation (zero) can still be running Vite at refresh.
+            meta.write_text("cmd_kind=npm:run:bundle\n")
+            blocked(root)
+            meta.write_text("cmd_kind=npm:run-script:bundle\nroot_tsc_budget=0\n")
+            blocked(cmd)
         meta.unlink()
         self.assertFalse(self.sentinel.exists())
 
@@ -560,6 +566,8 @@ fi
             blocked(cmd, NODE_OPTIONS="--max-old-space-size=2048")
             blocked(root)
             for other in ("npm run-script typecheck", "npm -w packages/web-react run typecheck",
+                          "npm run bundle", "npm run-script bundle", "npm -w packages/web-react run bundle",
+                          "npm run bundle --workspace packages/web-react", "npm ci && npm run bundle",
                           "npm run typecheck --workspace packages/web-react", "npm run build:web-react",
                           "npm run build --workspace packages/web-react", "npm ci && npm run typecheck",
                           "npm exec -- tsc -b", "npx --no-install tsc --build", "time tsc -b",
@@ -569,6 +577,7 @@ fi
                     blocked(other)
             # Only executable positions count, not text inside another job.
             self.assertEqual(run("true 'npm run typecheck' 'tsc -b'", OC_HOST_CLASS="heavy").returncode, 0)
+            self.assertEqual(run("true 'npm run bundle'", OC_HOST_CLASS="heavy").returncode, 0)
             self.assertEqual(self.sentinel.read_text().splitlines(), ["--max-old-space-size=3072"])
             # Observe a live waiter *between* admission attempts, not only
             # after timeout cleanup. No compute slot or FIFO ticket is its own.
@@ -595,6 +604,10 @@ exec /bin/sleep "$@"
         self.assertEqual(holder.wait(timeout=8), 0, log.read_text())
         self.assertEqual(waiter.wait(timeout=8), 0, waiting_log.read_text())
         self.assertEqual(self.sentinel.read_text().splitlines(),
+                         ["--max-old-space-size=3072", "--max-old-space-size=2048"])
+        self.assertEqual(run("npm run bundle").returncode, 0)
+        self.assertEqual(run("npm run bundle", NODE_OPTIONS="--max-old-space-size=2048").returncode, 0)
+        self.assertEqual(self.sentinel.read_text().splitlines()[-2:],
                          ["--max-old-space-size=3072", "--max-old-space-size=2048"])
         self.assertFalse(list(slots.glob("*.meta")))
         self.assertFalse(list(slots.glob("*.wait.*")))
@@ -878,6 +891,146 @@ echo "$2" >> runs
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("wait-for-trains.sh", result.stderr)
                 self.assertFalse(self.sentinel.exists())
+
+    def test_one_residual_handoff_at_the_end_of_a_long_heavy(self):
+        self.lease("registered", "ride")
+        with self.database() as db:
+            seq = db.execute("SELECT seq FROM lease").fetchone()[0]
+        slots = self.root / "slots"
+        slots.mkdir()
+        (slots / "joint.admission").touch()
+        turn = slots / "plan.turn"
+        meta = slots / "medium-1.meta"
+        self.lock(meta.with_suffix(".lock"))
+        meta.write_text("cmd_kind=node:test\n")
+        pressure = self.root / "pressure"
+        pressure.mkdir()
+        (pressure / "memory").write_text("full avg10=0.00\n")
+        (pressure / "io").write_text("full avg10=5.67\n")
+        env = self.gate_env("true")
+        gate = (ROOT / "scripts/host/oc-host-cmd-gate.sh").read_text()
+        reader = gate[gate.index("_plan_turn() {"):].split("\n}", 1)[0] + "\n}"
+
+        def tick(now, expected=80, action='selfhost_try_planning_lock "$seq"'):
+            script = f"""
+                source "{ROOT}/scripts/lib/v5-selfhost-batch-admission.sh"
+                exec 8>"{self.deploy}"
+                SLOTS_DIR="$OC_HOST_GATE_SLOTS_DIR" LEASE_DB_PATH="$OC_HOST_LEASE_DB_PATH" seq={seq}
+                selfhost_turn_clock() {{ echo {now}; }}
+                _now_ms() {{ echo {now * 1000}; }}
+                {reader}
+                {action}
+            """
+            result = subprocess.run(["bash", "-euc", script], env=env, text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, expected, result.stderr)
+
+        # UTC 07:02:45 last heavy, +39s one residual rejected on PSI,
+        # +75s queued heavy, +77s first low-pressure planning attempt.
+        original = f"{seq} 1000 2725\nheavy-drain-v1\n"
+        turn.write_text(original)
+        tick(2764)
+        renewed = turn.read_text()
+        self.assertNotEqual(renewed, original)
+        tick(2800, 0, "_plan_turn")
+        tick(2801)
+        self.assertEqual(turn.read_text(), renewed)
+        (pressure / "io").write_text("full avg10=0.00\n")
+        tick(2802, 0)
+        self.assertEqual(turn.read_text(), renewed)
+        tick(2839, 1, "_plan_turn")
+        tick(2928, 0, 'selfhost_offer_turn "$SLOTS_DIR" "$seq" 1')
+        self.assertEqual(turn.read_text(), renewed)
+        tick(2929, 0, 'selfhost_offer_turn "$SLOTS_DIR" "$seq" 1')
+        self.assertEqual(turn.read_text(), f"{seq} 2929 2929\n")
+
+        (pressure / "io").write_text("full avg10=5.67\n")
+        for marker, now in ((original, 2800), (original.replace(f"{seq} ", f"{seq+1} ", 1), 2764),
+                            (f"{seq} 1000 1880\nunknown\n", 1919)):
+            turn.write_text(marker)
+            tick(now)
+            self.assertEqual(turn.read_text(), marker)
+        turn.write_text(original)
+        meta.write_text("cmd_kind=npm:run:test:gateway\n")
+        tick(2764, 76)
+        self.assertEqual(turn.read_text(), original)
+        meta.write_text("cmd_kind=node:test\n")
+        with self.lock(slots / "medium-2.lock"):
+            (slots / "medium-2.meta").write_text("cmd_kind=node:test\n")
+            tick(2764)
+            self.assertEqual(turn.read_text(), original)
+        turn.write_text(f"{seq} 1000 3040\nheavy-drain-v1\n")
+        tick(3079)
+        tick(3099, 0, "_plan_turn")
+        tick(3100, 1, "_plan_turn")
+
+    def test_plan_turn_compiler_cap_is_not_pressure(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        self.lease("registered", "ride")
+        with self.database() as db:
+            seq = db.execute("SELECT seq FROM lease").fetchone()[0]
+        slots = self.root / "slots"
+        slots.mkdir()
+        now = int(float(Path("/proc/uptime").read_text().split()[0]))
+        (slots / "plan.turn").write_text(f"{seq} {now} {now}\n")
+        pressure = self.root / "pressure"
+        pressure.mkdir()
+        self.lock(slots / "heavy-1.lock")
+        holder = slots / "heavy-1.meta"
+        holder.write_text("cmd_kind=npm:run:typecheck\n")
+        (self.root / "probe.test.mjs").write_text(
+            'import fs from "node:fs"; fs.writeFileSync("executed", "once");\n')
+        npm = self.root / "bin/npm"
+        npm.write_text('#!/bin/bash\ntouch "$TEST_SENTINEL"\n')
+        npm.chmod(0o755)
+        self.env["PATH"] = str(npm.parent) + ":" + self.env["PATH"]
+
+        def probe(reason=None, cmd="node --test probe.test.mjs", avail=7168, swap=77,
+                  mem="0.00", io="0.10", **extra):
+            self.sentinel.unlink(missing_ok=True)
+            env = {**self.gate_env(cmd, "0"), **extra}
+            meminfo = f"MemAvailable: {avail*1024} kB\n"
+            if swap is not None:
+                meminfo += f"SwapTotal: 100000 kB\nSwapFree: {(100-swap)*1000} kB\n"
+            (self.root / "meminfo").write_text(meminfo)
+            for key, value in (("memory", mem), ("io", io)):
+                if value is None:
+                    (pressure / key).unlink(missing_ok=True)
+                else:
+                    (pressure / key).write_text(f"full avg10={value} avg60=0.00 avg300=0.00 total=1\n")
+            result = subprocess.run(gate, cwd=self.root, env=env, text=True, capture_output=True, timeout=8)
+            self.assertEqual(result.returncode, 75 if reason else 0, result.stderr)
+            if reason:
+                self.assertIn("reason=" + reason, result.stderr)
+                self.assertFalse(self.sentinel.exists())
+            else:
+                self.assertEqual(self.sentinel.read_text(), "once")
+            self.assertFalse(list(slots.glob("*.wait.*")))
+
+        # Actual old compiler holder (3) + first ordinary medium (1)
+        # fits 4/5. No second medium, nested batch, or extra heavy.
+        probe()
+        holder.write_text("cmd_kind=npm:run:typecheck\nroot_tsc_budget=1\n")
+        probe(avail=6144, swap=84, mem="0.99", io="2.99")
+        probe("plan_turn", cmd="npm run test:web-react -- src/check.test.tsx")
+        probe("plan_turn", cmd="true", OC_HOST_CLASS="heavy")
+        with self.lock(slots / "medium-1.lock"):
+            probe("plan_turn")
+        with self.lock(slots / "heavy-2.lock"):
+            probe("joint_budget")
+        with self.lock(self.prepare):
+            probe("artifact_budget")
+        with self.lock(self.deploy):
+            probe("deploy_lock")
+        probe("plan_turn", avail=6143)
+        probe("plan_turn", swap=85)
+        probe("plan_turn", swap=None)
+        probe("plan_turn", mem="1.00")
+        probe("plan_turn", io="3.00")
+        probe("plan_turn", io=None)
+        probe("plan_turn", mem="bad")
+        probe("plan_turn", OC_HOST_CMD_MAX_SWAP_PCT="75")
+        self.train("planned")
+        probe("train_active")
 
     def test_gate_plan_turn_aligns_residual_medium_with_psi_and_admission_diag(self):
         gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]

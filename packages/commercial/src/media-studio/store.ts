@@ -332,6 +332,7 @@ export class StudioStore {
                 CASE WHEN owner_kind = 'final'
                      THEN jsonb_build_object('variant', COALESCE(meta->'variant', inputs->'variant'),
                                              'variantKey', meta->'variantKey',
+                                             'exportId',inputs->'exportId',
                                              'finish',meta->'finish','credits', meta->'credits', 'srtSha', meta->'srtSha') END AS final
          FROM studio_takes WHERE project_id=$1 ORDER BY created_at DESC LIMIT 500`,
         [id],

@@ -64,7 +64,8 @@ describe('Plugin account Redis lease', () => {
     await second.release()
   })
 
-  test('fails closed when Redis is unavailable and aborts when renewal loses ownership', async () => {
+  test('fails closed when Redis is unavailable and aborts when renewal loses ownership', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const down = new FakeRedis()
     down.fail = true
     await assert.rejects(
@@ -79,7 +80,10 @@ describe('Plugin account Redis lease', () => {
       renewalIntervalMs: 10,
     })
     redis.renewMismatch = true
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    t.mock.timers.tick(9)
+    assert.equal(lease.signal.aborted, false)
+    t.mock.timers.tick(1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
     assert.equal(lease.signal.aborted, true)
     assert.equal(lease.lost, true)
     await assert.rejects(lease.assertHeld(), /lease lost/i)

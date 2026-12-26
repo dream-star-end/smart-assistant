@@ -96,7 +96,8 @@ test('an inline ```ui next block never reaches the screen', { timeout: 120_000 }
     await page.goto(`http://127.0.0.1:${server.address().port}/`)
     await page.addScriptTag({ content: bundle.outputFiles[0].text })
     await page.waitForSelector('[data-case="closerGlued"]')
-    await page.waitForTimeout(500)
+    await page.waitForFunction((ids) => ids.every((id) =>
+      document.querySelector(`[data-case="${id}"]`)?.innerText.trim()), Object.keys(CASES))
     const seen = {}
     for (const id of Object.keys(CASES)) {
       seen[id] = (await page.locator(`[data-case="${id}"]`).innerText()).trim()

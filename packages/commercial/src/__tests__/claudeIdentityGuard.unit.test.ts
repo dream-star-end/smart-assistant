@@ -34,13 +34,15 @@ afterEach(() => resetClaudeIdentityGuardForTest());
 
 describe("assertClaudeOAuthIdentity", () => {
   test("JP 出口 + 活体 UA + pin 一致 → 放行", async () => {
+    let probes = 0;
     setClaudeIdentityGuardRuntimeForTest({
       enabled: true,
       pinnedIp: JP.ip,
       pinnedCountry: "JP",
-      probeExit: async () => JP,
+      probeExit: async () => { probes++; return JP; },
     });
     await assertClaudeOAuthIdentity(baseInput());
+    assert.equal(probes, 1);
   });
 
   test("UA 与活体 CLI 不一致 → device_mismatch", async () => {
@@ -134,14 +136,17 @@ describe("assertClaudeOAuthIdentity", () => {
   });
 
   test("OC_CLAUDE_EGRESS_IDENTITY_GUARD=0 → 跳过", async () => {
+    let probes = 0;
     setClaudeIdentityGuardRuntimeForTest({
       enabled: false,
       probeExit: async () => {
+        probes++;
         throw new Error("must not probe");
       },
     });
     await assertClaudeOAuthIdentity(
       baseInput({ userAgent: "wrong", personaTimezone: "America/New_York" }),
     );
+    assert.equal(probes, 0);
   });
 });

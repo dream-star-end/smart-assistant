@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Unified generation-root node controller (`remote-driver-v4`).
 
+Bundle generation OCV5-1620: keep the previous immutable controller path for
+in-flight workers while drivers gain signed, turn-scoped reasoning options.
+
 Zero per-engine conditionals (`AC-6`): `launchSpec`, `decode`, `encode`, `probe`, and `usagePolicy`
 come exclusively from the registered 5-duty driver, while this core owns:
 - generation immutability & atomic `MANIFEST.json` / `STOPPING.json` fencing,

@@ -1,47 +1,71 @@
 /**
- * GET /api/cron/channels 网关接线:pathname 字面量须在 :id 之前,并进 allowlist / KNOWN_ROUTES。
- *
- * Run: npx tsx --test packages/gateway/src/__tests__/cronChannelsRoute.test.ts
+ * GET /api/cron/channels must not be treated as a job named "channels".
+ * Exercise real route dispatch, channel discovery, request metrics and bridge matching.
  */
-import { readGatewaySource } from './helpers/gatewaySource.js'
-import * as assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import assert from 'node:assert/strict'
+import { createServer, type IncomingMessage } from 'node:http'
 import { describe, it } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { matchBridgeApiAllowlist } from '../bridgeApiAllowlist.js'
+import { _handleHttpAfterCommercial } from '../gatewayHttp.js'
+import { httpRequestsTotal } from '../metrics.js'
+import { buildWorkspaceApiRoutesIo } from '../routes/gatewayRouteIoHandlers.js'
+import { matchingRouteIds } from '../routes/routeTable.js'
+import { WORKSPACE_API_ROUTES } from '../routes/workspaceApi.js'
+import { Gateway } from '../server.js'
 
-const here = dirname(fileURLToPath(import.meta.url))
-// OCV5-493: KNOWN_ROUTES / normalizePath moved with the HTTP entry to gatewayHttp.ts; read the source set.
-const serverSrc = readGatewaySource()
-// FINDINGS §7.5 2b: the /api/cron* dispatch lives in the WORKSPACE_API_ROUTES table.
-const routeSrc = readFileSync(join(here, '../routes/workspaceApi.ts'), 'utf8')
-const allowlistSrc = readFileSync(join(here, '../bridgeApiAllowlist.ts'), 'utf8')
+const path = '/api/cron/channels'
 
 describe('GET /api/cron/channels 网关接线', () => {
-  it('pathname 字面量写在 /api/cron/:id 匹配之前', () => {
-    const channelsAt = routeSrc.indexOf("url.pathname === '/api/cron/channels'")
-    const cronAt = routeSrc.indexOf("url.pathname === '/api/cron'")
-    const itemAt = routeSrc.indexOf("url.pathname.match(/^\\/api\\/cron\\/([a-zA-Z0-9_-]+)$/)")
-    assert.ok(channelsAt >= 0, 'routes/workspaceApi.ts 必须有 url.pathname === \'/api/cron/channels\'')
-    assert.ok(cronAt >= 0)
-    assert.ok(itemAt > channelsAt, '/api/cron/channels 必须在 :id 正则之前,否则会被当成 job id')
-    assert.match(routeSrc, /io\.handleCronChannels\(/)
-    // FINDINGS §7.6 S4: the cron handlers live in cronTaskWebhook.ts (server.ts keeps forwarders)
-    assert.match(readGatewaySource(), /handleCronChannels\(/)
-    assert.match(readGatewaySource(), /listCronDeliverChannels\(/)
+  it('keeps the channel registry separate from the cron collection and ordinary job IDs', () => {
+    const firstMatch = (pathname: string) => matchingRouteIds(
+      WORKSPACE_API_ROUTES,
+      { method: 'GET' } as IncomingMessage,
+      new URL(pathname, 'http://gateway.test'),
+    )[0]
+    assert.equal(firstMatch('/api/cron'), '/api/cron')
+    assert.equal(firstMatch(path), path)
+    assert.equal(firstMatch('/api/cron/channels-2'), '/api/cron/:1')
   })
 
-  it('KNOWN_ROUTES 含 /api/cron/channels', () => {
-    assert.ok(
-      serverSrc.includes("'/api/cron/channels'"),
-      'KNOWN_ROUTES 漏 /api/cron/channels 会塌成 /api/cron/:id',
-    )
+  it('serves registered channels and counts the request separately from /api/cron/:id', async () => {
+    const gateway = Object.create(Gateway.prototype)
+    const accessToken = 'cron-channels-test'
+    gateway.deps = { config: { gateway: { accessToken } } }
+    gateway.channels = new Map([['sample-adapter', {}]])
+    gateway.log = { info() {}, warn() {}, error() {} }
+    gateway.workspaceApiRoutesIo = buildWorkspaceApiRoutesIo(gateway, {
+      preflightStages: () => assert.fail('unexpected taskboard preflight'),
+      getRunSnapshots: () => assert.fail('unexpected taskboard snapshot'),
+    })
+    const server = createServer((req, res) => _handleHttpAfterCommercial.call(gateway, req, res))
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject)
+      server.listen(0, '127.0.0.1', resolve)
+    })
+    try {
+      const address = server.address()
+      assert.ok(address && typeof address === 'object')
+      const response = await fetch(`http://127.0.0.1:${address.port}${path}`, {
+        headers: { authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(5_000),
+      })
+      assert.equal(response.status, 200)
+      assert.deepEqual(await response.json(), {
+        channels: [
+          { value: 'webchat', available: true },
+          { value: 'local', available: true },
+          { value: 'sample-adapter', available: true },
+        ],
+      })
+      const metrics = httpRequestsTotal.serialize('requests', 'requests')
+      assert.ok(metrics.includes(`path="${path}"`), metrics)
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 
-  it('allowlist 先匹配 /api/cron/channels 再匹配 /api/cron/:id', () => {
-    const channelsAt = allowlistSrc.indexOf("label: '/api/cron/channels'")
-    const itemAt = allowlistSrc.indexOf("label: '/api/cron/:id'")
-    assert.ok(channelsAt >= 0, 'BRIDGE_API_ALLOWLIST 必须有 /api/cron/channels')
-    assert.ok(itemAt > channelsAt, 'first-match:channels 规则必须写在 :id 之前')
+  it('matches the bridge rule for channels before the generic job rule', () => {
+    assert.equal(matchBridgeApiAllowlist(path, 'GET')?.label, path)
+    assert.equal(matchBridgeApiAllowlist('/api/cron/channels-2', 'GET')?.label, '/api/cron/:id')
   })
 })

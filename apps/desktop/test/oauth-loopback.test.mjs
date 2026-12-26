@@ -130,17 +130,28 @@ test('startOAuthLoopbackServer handles error callback cleanly without reflecting
   }
 })
 
-test('startOAuthLoopbackServer auto-closes on timeout and notifies onTimeout', async () => {
+test('startOAuthLoopbackServer auto-closes on timeout and notifies onTimeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let notify
+  const expired = new Promise((resolve) => { notify = resolve })
   let timedOut = 0
   const server = await startOAuthLoopbackServer({
     expectedState: STATE,
     timeoutMs: 40,
     onTimeout: () => {
       timedOut += 1
+      notify()
     },
   })
-
-  await new Promise((resolve) => setTimeout(resolve, 120))
+  t.after(() => server.close())
+  t.mock.timers.tick(39)
+  assert.equal(server.isClosed(), false)
+  assert.equal(timedOut, 0)
+  t.mock.timers.tick(1)
+  assert.equal(server.isClosed(), true)
+  await expired
+  t.mock.timers.tick(80)
+  t.mock.timers.reset()
   assert.equal(server.isClosed(), true)
   assert.equal(timedOut, 1)
   await assert.rejects(() => fetch(server.redirectUri))

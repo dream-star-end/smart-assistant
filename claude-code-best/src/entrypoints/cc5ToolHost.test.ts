@@ -390,24 +390,31 @@ test('OCV5-978: per-call AbortSignal cancels only that call without breaking con
   const signals = new Map<string, AbortSignal>()
   const events: string[] = []
   let releaseRead!: () => void
+  let releaseTeardown!: () => void
+  const teardown = new Promise<void>(resolve => { releaseTeardown = resolve })
+  let readStarted!: () => void
+  const reading = new Promise<void>(resolve => { readStarted = resolve })
+  let bashStarted!: () => void
+  const running = new Promise<void>(resolve => { bashStarted = resolve })
   const host = createCc5ToolDispatcher(
     {
       async execute(input) {
         signals.set(input.toolUseId, input.signal)
         events.push(`start:${input.toolUseId}`)
         if (input.toolUseId === 'bash-cancel-1') {
+          bashStarted()
           await new Promise<void>(resolve => {
             if (input.signal.aborted) resolve()
             else input.signal.addEventListener('abort', () => resolve(), { once: true })
           })
-          // Simulate async SIGTERM/SIGKILL subprocess teardown delay.
-          await new Promise<void>(resolve => setTimeout(resolve, 25))
+          await teardown
           events.push('end:bash-cancel-1')
           return { content: [{ type: 'text', text: 'aborted' }], isError: true }
         }
         if (input.toolUseId === 'read-keep-1') {
           await new Promise<void>(resolve => {
             releaseRead = resolve
+            readStarted()
           })
         }
         events.push(`end:${input.toolUseId}`)
@@ -428,11 +435,14 @@ test('OCV5-978: per-call AbortSignal cancels only that call without breaking con
     bashAbort.signal,
   )
   const readPromise = host.call(call('read-keep-1', 'Read', { file_path: '/workspace/a.txt' }))
-  await Promise.resolve()
+  await Promise.all([running, reading])
 
   bashAbort.abort('remote-timeout')
   // Immediately invoke a follow-up mutating call while bash-cancel-1 is still draining teardown!
   const followUpPromise = host.call(call('bash-after-1', 'Bash', { command: 'echo ok' }))
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(events.includes('start:bash-after-1'), false, 'mutation started before cancellation drained')
+  releaseTeardown()
 
   const bashResult = await bashPromise
   assert.equal(bashResult.isError, true)
@@ -446,6 +456,7 @@ test('OCV5-978: per-call AbortSignal cancels only that call without breaking con
   const followUp = await followUpPromise
   assert.equal(followUp.isError, false)
   assert.equal(signals.get('bash-after-1')?.aborted, false)
+  assert.ok(events.includes('end:bash-cancel-1'))
   assert.ok(
     events.indexOf('end:bash-cancel-1') < events.indexOf('start:bash-after-1'),
     `follow-up mutating call must wait for cancelled call teardown; got ${events.join(',')}`,

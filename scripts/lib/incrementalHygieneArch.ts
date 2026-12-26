@@ -71,7 +71,7 @@ const EXCLUDE_RE = [
   /\.(test|spec|integ\.test|node-test)\.[cm]?[jt]sx?$/,
 ]
 
-const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.mjs', '.js', '.json']
+const RESOLVE_EXTS = ['.ts', '.tsx', '.mts', '.mjs', '.js', '.cjs', '.cts', '.jsx', '.json']
 const BILLING_SQL_PREFILTER_RE =
   /credit_ledger|usage_records|request_finalize_journal|orders|topup_orders|refund|credits/i
 const DYNAMIC_IMPORT_PREFILTER_RE = /\b(?:import|require)\s*\(/
@@ -105,8 +105,9 @@ function extractCandidateImportSpecsFast(sourceText: string): string[] {
 
 export function isProductionSourceFile(relPath: string): boolean {
   const norm = relPath.replace(/\\/g, '/').replace(/^\.\//, '')
-  const inPackages = /^packages\/(?:channels\/[^/]+|[^/]+)\/src\/.+\.(?:ts|tsx|mts|mjs)$/.test(norm)
-  const inApps = /^apps\/[^/]+\/(?:entry\/)?src\/.+\.(?:ts|tsx|mts|mjs)$/.test(norm)
+  if (!/\.(?:[cm]?[jt]s|[jt]sx)$/.test(norm)) return false
+  const inPackages = /^packages\/(?:channels\/[^/]+|[^/]+)\/src\/.+/.test(norm)
+  const inApps = /^apps\/[^/]+\/(?:entry\/)?src\/.+/.test(norm)
   if (!inPackages && !inApps) return false
   return !EXCLUDE_RE.some((re) => re.test(norm))
 }
@@ -158,7 +159,8 @@ export function matchModule(rules: readonly ModuleRule[], file: string): string 
 
 function scriptKindFor(filePath: string): ts.ScriptKind {
   if (/\.tsx$/i.test(filePath)) return ts.ScriptKind.TSX
-  if (/\.mjs$/i.test(filePath)) return ts.ScriptKind.JS
+  if (/\.jsx$/i.test(filePath)) return ts.ScriptKind.JSX
+  if (/\.[cm]?js$/i.test(filePath)) return ts.ScriptKind.JS
   return ts.ScriptKind.TS
 }
 
@@ -453,17 +455,18 @@ export class CachedImportResolver {
     const dir = slash >= 0 ? rel.slice(0, slash) : '.'
     const name = slash >= 0 ? rel.slice(slash + 1) : rel
     const files = this.listDirFiles(dir)
-    return files !== null && files.has(name)
+    return files?.has(name) ?? false
   }
 
   private resolveFile(base: string): string | null {
     const noJs = base.replace(/\.(m|c)?js$/, '')
     if (noJs !== base) {
+      if (base.endsWith('.cjs') && this.isFile(base)) return base
       // Fast path: ESM TS imports use `.js` specifiers backed by `.ts`/`.tsx` source files.
       if (this.isFile(`${noJs}.ts`)) return `${noJs}.ts`
       if (this.isFile(`${noJs}.tsx`)) return `${noJs}.tsx`
       if (this.isFile(base)) return base
-      for (const e of ['.mts', '.mjs', '.js', '.json']) {
+      for (const e of RESOLVE_EXTS) {
         if (this.isFile(noJs + e)) return noJs + e
       }
     } else if (this.isFile(base)) {

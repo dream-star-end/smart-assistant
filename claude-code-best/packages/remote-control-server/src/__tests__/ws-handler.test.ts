@@ -40,7 +40,7 @@ function createMockWs(readyState = 1) {
   return {
     readyState,
     send: (data: string) => sent.push(data),
-    close: (_code?: number, _reason?: string) => {},
+    close: mock((_code?: number, _reason?: string) => {}),
     getSentData: () => sent,
   } as any
 }
@@ -593,7 +593,12 @@ describe('ws-handler', () => {
       handleWebSocketOpen(ws1, 's1')
       handleWebSocketOpen(ws2, 's2')
       closeAllConnections()
-      // No errors thrown
+      for (const ws of [ws1, ws2]) {
+        expect(ws.close).toHaveBeenCalledWith(1001, 'server_shutdown')
+      }
+      closeAllConnections()
+      expect(ws1.close).toHaveBeenCalledTimes(1)
+      expect(ws2.close).toHaveBeenCalledTimes(1)
     })
 
     test('no-op when no connections', () => {

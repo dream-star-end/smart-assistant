@@ -9,6 +9,7 @@ import type { IncomingMessage } from 'node:http'
 import {
   CODEX_CONTEXT_TIER_CAPABILITY,
   CODEX_PERSISTENT_CAPABILITY,
+  REMOTE_CODEX_OPTIONS_CAPABILITY,
   CODEX_SPEED_TIERS_CAPABILITY,
   type InboundControlStop,
   type InboundGoalSync,
@@ -327,6 +328,7 @@ export function initializeWsConnection(
         CODEX_SPEED_TIERS_CAPABILITY,
         CODEX_CONTEXT_TIER_CAPABILITY,
         CODEX_PERSISTENT_CAPABILITY,
+        REMOTE_CODEX_OPTIONS_CAPABILITY,
         ...durableTurnDispatchCapabilities(
           host._dispatchAuthority.enabled,
           host._durableTurnDispatchReady,

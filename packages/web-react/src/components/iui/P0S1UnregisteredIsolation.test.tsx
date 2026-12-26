@@ -149,7 +149,7 @@ describe('P0 Exit Gate #6 — S1 unregistered UI isolation negative proofs', () 
           { live },
         )
         await act(async () => {
-          await new Promise((resolve) => setTimeout(resolve, 20))
+          await vi.dynamicImportSettled()
         })
 
         expect(screen.queryByRole('button', { name: '查看并确认' }), label).not.toBeInTheDocument()
@@ -185,7 +185,7 @@ describe('P0 Exit Gate #6 — S1 unregistered UI isolation negative proofs', () 
       userId: '765',
     })
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await vi.dynamicImportSettled()
     })
     expect(screen.queryByRole('button', { name: '查看并确认' })).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -195,11 +195,11 @@ describe('P0 Exit Gate #6 — S1 unregistered UI isolation negative proofs', () 
     // 2. Account switch while forged handoff is rendered (no ReadOnlySystemActionsBoundary)
     const live = renderWithoutReadOnlyBoundary(handoffSource, { userId: '765' })
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await vi.dynamicImportSettled()
     })
     live.rerenderHarness('999', handoffSource)
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20))
+      await vi.dynamicImportSettled()
     })
     expect(screen.queryByRole('button', { name: '查看并确认' })).not.toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

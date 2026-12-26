@@ -12,10 +12,11 @@ describe("jobBackoffMs", () => {
 });
 
 describe("tapeJobScheduler stop waits in-flight tick (rev2 B6)", () => {
-  test("stop does not resolve until the current claim finishes", async () => {
+  test("stop does not resolve until the current claim finishes", { timeout: 2_000 }, async () => {
     let claims = 0;
     let settlements = 0;
-    let tickEntered = false;
+    let entered!: () => void;
+    const claimed = new Promise<void>((resolve) => { entered = resolve; });
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
@@ -26,7 +27,7 @@ describe("tapeJobScheduler stop waits in-flight tick (rev2 B6)", () => {
         if (s.includes("turn_tape_settlement_jobs") && s.includes("SKIP LOCKED")) settlements++;
         if (s.includes("FROM turn_tape_materialization_jobs") && s.includes("FOR UPDATE SKIP LOCKED")) {
           claims += 1;
-          tickEntered = true;
+          entered();
           await gate;
           return { rows: [] };
         }
@@ -38,17 +39,13 @@ describe("tapeJobScheduler stop waits in-flight tick (rev2 B6)", () => {
       intervalMs: 60_000,
       runOnStart: true,
     });
-    const started = Date.now();
-    while (!tickEntered && Date.now() - started < 2_000) {
-      await new Promise((r) => setTimeout(r, 5));
-    }
-    assert.equal(tickEntered, true, "runOnStart should claim immediately");
+    await claimed;
     const backlog = Array.from({ length: 100 }, () => handle.runNow());
     let stopped = false;
     const stopP = handle.stop().then(() => {
       stopped = true;
     });
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setImmediate(r));
     assert.equal(stopped, false, "stop must wait for in-flight tick");
     release();
     await Promise.all([stopP, ...backlog]);

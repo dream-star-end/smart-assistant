@@ -89,3 +89,30 @@ jobs:
           path: /tmp/v5-governance-slow/receipt.json
           if-no-files-found: error
           retention-days: 30
+
+  architecture-inventory:
+    name: Architecture responsibility snapshot (report only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+      - run: npm ci --prefer-offline
+      - name: Index rule versions, real entry points and growth by module
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm run impact:inventory --silent > "$RUNNER_TEMP/architecture-inventory.json"
+          jq -e '(.tree != null) and (.files > 0)' "$RUNNER_TEMP/architecture-inventory.json"
+          jq -r '"Architecture: \(.files) files, \(.pending | length) unreviewed growth keys (\(.unassigned) unassigned), \(.stale | length) stale. Not a business pass."' "$RUNNER_TEMP/architecture-inventory.json" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: architecture-inventory
+          path: ${{ runner.temp }}/architecture-inventory.json
+          retention-days: 30
+          if-no-files-found: error

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { access, mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
@@ -19,20 +19,27 @@ describe('acquireKernelFileLock', () => {
     const path = join(dir, 'auto-dream.lock')
     const first = await acquireKernelFileLock(path, 1_000)
 
+    const original = await stat(path)
     let secondAcquired = false
-    const secondPromise = acquireKernelFileLock(path, 2_000).then((lock) => {
+    const waiting = acquireKernelFileLock(path, 2_000).then((lock) => {
       secondAcquired = true
       return lock
     })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    assert.equal(secondAcquired, false, 'second contender waits while first owns flock')
-
-    await first.release()
-    const second = await secondPromise
-    assert.equal(secondAcquired, true)
-    await second.release()
-
-    await access(path)
+    try {
+      // Observe an actual kernel refusal rather than inferring contention from a sleep.
+      await assert.rejects(acquireKernelFileLock(path, 50), isKernelFileLockBusyError)
+      assert.equal(secondAcquired, false)
+      await first.release()
+      const second = await waiting
+      const current = await stat(path)
+      assert.equal(current.dev, original.dev)
+      assert.equal(current.ino, original.ino)
+      await second.release()
+    } finally {
+      await first.release()
+      await (await waiting).release()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('fails off after the bounded acquire timeout with KernelFileLockBusyError', async () => {
@@ -111,31 +118,49 @@ describe('acquireKernelFileLock', () => {
       exclusiveAcquired = true
       return lock
     })
-    await new Promise((resolve) => setTimeout(resolve, 100))
-    assert.equal(exclusiveAcquired, false)
-    await first.release()
-    await new Promise((resolve) => setTimeout(resolve, 50))
-    assert.equal(exclusiveAcquired, false, 'all shared holders must leave first')
-    await second.release()
-    const exclusive = await exclusivePromise
-    assert.equal(exclusiveAcquired, true)
-    await exclusive.release()
+    try {
+      await assert.rejects(acquireKernelFileLock(path, 50, 'exclusive'), isKernelFileLockBusyError)
+      assert.equal(exclusiveAcquired, false)
+      await first.release()
+      await assert.rejects(acquireKernelFileLock(path, 50, 'exclusive'), isKernelFileLockBusyError)
+      assert.equal(exclusiveAcquired, false, 'all shared holders must leave first')
+      await second.release()
+      const exclusive = await exclusivePromise
+      assert.equal(exclusiveAcquired, true)
+      await exclusive.release()
+    } finally {
+      await first.release()
+      await second.release()
+      await (await exclusivePromise).release()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('retries foreground shared-barrier contention within one bounded budget', async () => {
     const agentId = `kernel-barrier-retry-${randomUUID()}`
     const lockPath = paths.agentMemoryBarrier(agentId)
     const exclusive = await acquireKernelFileLock(lockPath, 1_000, 'exclusive')
-    const releaseLater = setTimeout(() => void exclusive.release().catch(() => {}), 220)
+    let attempts = 0
+    let release: Promise<void> | undefined
+    const mem = new MemoryDir(agentId, {
+      ...paths,
+      agentMemoryBarrier(id) {
+        assert.equal(id, agentId)
+        // Release on the second attempt: a single successful fast path cannot pass this case.
+        if (++attempts === 2) release = exclusive.release()
+        return lockPath
+      },
+    })
     try {
-      const shared = await new MemoryDir(agentId).acquireSharedBarrier({
+      const shared = await mem.acquireSharedBarrier({
         totalBudgetMs: 1_000,
         perAttemptMs: 60,
         retryDelayMs: 20,
       })
       await shared.release()
+      assert.ok(attempts >= 2)
     } finally {
-      clearTimeout(releaseLater)
+      await release
       await exclusive.release().catch(() => {})
       await rm(paths.agentDir(agentId), { recursive: true, force: true })
     }

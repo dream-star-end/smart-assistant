@@ -33,6 +33,7 @@ import {
   encodeTurnLeaseEnvelope,
   remoteCanonicalSha256,
   turnLeaseSigningInput,
+  zeroCountersForUsagePolicy,
   type AuthorityKeyring,
   type ModelAuthorityPayload,
   type RemoteDriverUsagePolicy,
@@ -44,12 +45,14 @@ import { loadRemoteDriverRegistry } from '../account-pool/remotePool/registry.js
 import { computeCost } from '../billing/calculator.js'
 import { ModelCatalogSnapshot } from '../billing/modelCatalog.js'
 import type { PreCheckRedis } from '../billing/preCheck.js'
+import { buildRemoteDriverTurnReceiptV5 } from '../billing/remoteDriverReceiptV5.js'
 import {
   REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
   RemoteSessionBoundaryError,
   createRemoteDriverTurnFinance,
 } from '../billing/remoteDriverTurnBilling.js'
 import {
+  parseContextV4,
   redactAuthEpochPrefix,
   sanitizeBillingDiagnostic,
   type RemoteDriverJournalContextV4,
@@ -109,15 +112,15 @@ interface StoredThreadRow {
 
 function makeFixture(opts: {
   driverId: 'antigravity' | 'codex'
+  codexModel?: string
   bindingAuthEpoch?: string
   uid?: string
   profileId?: string
   initialThread: StoredThreadRow | null
 }) {
   const reg = loadRemoteDriverRegistry().get(opts.driverId)!
-  const canonicalModel =
-    opts.driverId === 'antigravity' ? 'gemini-4-carbon-remote' : 'gpt-5-4-codex-remote'
-  const upstreamModel = opts.driverId === 'antigravity' ? 'gemini-4-carbon' : 'gpt-5-4-codex'
+  const upstreamModel = opts.driverId === 'antigravity' ? 'gemini-4-carbon' : opts.codexModel ?? 'gpt-5-4-codex'
+  const canonicalModel = `${upstreamModel}-remote`
   const usagePolicy = opts.driverId === 'antigravity' ? AGY_POLICY : CODEX_POLICY
   const nowMs = Date.parse('2026-12-22T03:00:00.000Z')
   const kp = generateKeyPairSync('ed25519')
@@ -476,7 +479,7 @@ function makeFixture(opts: {
     },
   )
 
-  function signTurn(suffix: string) {
+  function signTurn(suffix: string, codexServiceTier?: 'fast' | 'ultrafast') {
     const authorityTurnId = remoteCanonicalSha256({ suite: 'ocv5-1525-auth', suffix }).slice(0, 32)
     const requestId = `req_1525_${suffix}`
     const turnKey = remoteCanonicalSha256({ suite: 'ocv5-1525-turn', suffix })
@@ -496,10 +499,10 @@ function makeFixture(opts: {
       issuedAt: nowMs - 1_000,
       expiresAt: nowMs + 300_000,
       executionDescriptor: {
-        capabilityProfile:
-          desc.capabilityProfile as unknown as NonNullable<
-            ModelAuthorityPayload['executionDescriptor']
-          >['capabilityProfile'],
+        capabilityProfile: {
+          ...desc.capabilityProfile,
+          ...(codexServiceTier ? { codexServiceTier } : {}),
+        } as unknown as ModelAuthorityPayload['executionDescriptor']['capabilityProfile'],
         capabilitySchemaVersion: desc.capabilitySchemaVersion,
         contextWindow: desc.contextWindow ?? 200_000,
         supportedEfforts: [...desc.capabilityProfile.reasoning.supported],
@@ -542,8 +545,89 @@ function makeFixture(opts: {
     getThreadUpdateCount: () => threadUpdateCount,
     getRollbackCount: () => rollbackCount,
     getJournalState: () => journalState,
+    readJournal: () => parseContextV4(journalCtx?.remoteDriverV4),
+    readCost: () => settledUsage?.costCredits,
   }
 }
+
+test('OCV5-1620: signed remote Codex tier freezes pricing once across dispatch, receipt and recovery', async () => {
+  for (const [model, tier, expected, credits] of [
+    ['gpt-6.3-astra', undefined, '1.000', '2000'],
+    ['gpt-6.3-astra', 'fast', '2.000', '4000'],
+    ['gpt-6.2-sol', 'ultrafast', '6.000', '12000'],
+    ['gpt-6.3-astra', 'ultrafast', null, null],
+  ] as const) {
+    const f = makeFixture({
+      driverId: 'codex',
+      codexModel: model,
+      initialThread: {
+        uid: '42',
+        operation_id: OP_ID,
+        native_thread_id: NATIVE_SESSION_ID,
+        profile_id: PROFILE_ID,
+        auth_epoch: NEW_EPOCH,
+        upstream_model: model,
+        total: zeroCountersForUsagePolicy(CODEX_POLICY),
+        last_native_turn_id: null,
+        pending_request_id: null,
+        engine_id: 'codex',
+        driver_id: 'codex',
+        usage_semantics: CODEX_POLICY.semanticsId,
+        usage_mode: 'cumulative',
+      },
+    })
+    const signed = f.signTurn('tier', tier)
+    const admission = f.finance.admit({
+      binding: f.binding, usagePolicy: f.usagePolicy, sessionKey: f.binding.sessionKey,
+      turnKey: signed.turnKey, authorityEnvelope: signed.authorityEnvelope, leaseEnvelope: signed.leaseEnvelope,
+    })
+    if (!expected) {
+      await assert.rejects(admission, /REMOTE_DRIVER_TIER_UNSUPPORTED/)
+      continue
+    }
+    const turn = await admission
+    assert.equal(f.readJournal().pricing.multiplier, expected)
+    await turn.beforeHostStart()
+    const baseline = await turn.bindNativeThread(NATIVE_SESSION_ID, false)
+    const input = { sequence: 1, inputSha256: signed.turnKey }
+    // A compromised or stale relay cannot silently add or drop the paid tier.
+    await assert.rejects(turn.beforeDispatch({ ...input, serviceTier: tier ? 'standard' : 'fast' }),
+      /REMOTE_DRIVER_TIER_MISMATCH/)
+    assert.equal(f.readJournal().input, null)
+    await turn.beforeDispatch({ ...input, serviceTier: tier })
+    const receipt = buildRemoteReceiptV4({
+      ...f.binding,
+      authorityTurnId: signed.authorityTurnId,
+      turnKey: signed.turnKey,
+      requestId: signed.requestId,
+      nativeSessionId: NATIVE_SESSION_ID,
+      terminalId: 'codex-tier-1',
+      policy: f.usagePolicy,
+      countersBaseline: baseline,
+      countersFinal: { ...zeroCountersForUsagePolicy(CODEX_POLICY), inputTokens: 1_000_000, outputTokens: 200_000 },
+      nativeStatus: 'success',
+      rawEvidenceDigest: 'e'.repeat(64),
+      provenance: {
+        generation: f.binding.generation,
+        manifestHash: f.binding.manifestSha256,
+        coreDigest: f.binding.coreDigest,
+        probeFingerprint: f.binding.probeFingerprint,
+      },
+    })
+    assert.deepEqual(await turn.terminal(receipt), { state: 'proven', requestId: signed.requestId })
+    const ctx = f.readJournal()
+    assert.equal(ctx.turnReceiptV5?.serviceTier, tier ?? 'standard')
+    assert.equal(ctx.pricing.multiplier, expected)
+    assert.equal(f.readCost(), credits)
+    assert.throws(() => parseContextV4({ ...ctx, input: { ...input, serviceTier: tier ? 'standard' : 'fast' } }),
+      /REMOTE_DRIVER_TIER_MISMATCH/)
+    const mismatched = buildRemoteDriverTurnReceiptV5({
+      scope: ctx.scope, receiptV4: receipt, serviceTier: tier ? 'standard' : 'fast',
+    })
+    assert.throws(() => parseContextV4({ ...ctx, turnReceiptV5: mismatched }),
+      /REMOTE_TURN_RECEIPT_V5_SCOPE_MISMATCH/)
+  }
+})
 
 test('OCV5-1525 green (per_turn / Antigravity): stale auth_epoch rotates atomically, settles proven, and heals future turns', async () => {
   const f = makeFixture({

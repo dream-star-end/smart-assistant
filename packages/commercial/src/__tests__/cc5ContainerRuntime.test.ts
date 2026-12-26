@@ -224,6 +224,22 @@ async function fixture(
   const publicKeyring = `fixture-key:${(key.publicKey.export({ format: 'jwk' }) as { x: string }).x}`
   const events: string[] = []
   const states: Array<[string, string]> = []
+  let placed!: () => void
+  const firstPlacement = new Promise<void>((resolve) => { placed = resolve })
+  const waitForPlacement = async (request: Promise<unknown>) => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        firstPlacement,
+        request.then(() => assert.fail('lane resolved before placement')),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('lane placement never started')), 3_000)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   const places: Array<Record<string, unknown>> = []
   const opIdBySession = new Map<string, string>()
   const genBySession = new Map<string, number>()
@@ -258,6 +274,7 @@ async function fixture(
       const gen = (genBySession.get(request.sessionKey) ?? 0) + 1
       genBySession.set(request.sessionKey, gen)
       events.push(`place:${opId}`)
+      placed()
       await options.holdPlace
       if (options.failPlace) throw new Error('fixture node unreachable')
       return makeV4Placement({
@@ -412,6 +429,7 @@ async function fixture(
     events,
     states,
     places,
+    waitForPlacement,
     drainRelays,
     container,
     lane,
@@ -850,7 +868,7 @@ test('a container released while its lane is being prepared never ends up servin
   try {
     const handle = await f.container()
     const pending = f.lane()
-    while (f.events.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    await f.waitForPlacement(pending)
     const released = f.runtime.release('91')
     open()
     await assert.rejects(pending, /REMOTE_LANE_UNAVAILABLE/)
@@ -858,6 +876,7 @@ test('a container released while its lane is being prepared never ends up servin
     assert.equal(existsSync(handle.mountSource), false)
     assert.deepEqual(f.states.filter(([, s]) => s === 'running'), [])
   } finally {
+    open()
     await f.cleanup()
   }
 })
@@ -872,9 +891,10 @@ test('two different models queued for one chat each get their own lane in order'
   try {
     const handle = await f.container()
     const first = f.lane(SESSION, MODEL)
-    while (f.places.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    await f.waitForPlacement(first)
     const second = f.lane(SESSION, 'claude-haiku-5-5-remote')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.deepEqual(f.places.map((p) => p.canonicalModel), [MODEL], 'second model must wait')
     open()
     const [opus, haiku] = await Promise.all([first, second])
     assert.equal(opus.operationId, haiku.operationId)
@@ -888,6 +908,7 @@ test('two different models queued for one chat each get their own lane in order'
     )
     assert.equal(b.canonicalModel, 'claude-haiku-5-5-remote')
   } finally {
+    open()
     await f.cleanup()
   }
 })
@@ -903,7 +924,7 @@ test('a request queued for a container that was released meanwhile leaves the ot
     await f.container('91')
     const b = await f.container('92')
     const fresh = f.lane(SESSION, MODEL, '92')
-    while (f.events.length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    await f.waitForPlacement(fresh)
     const stale = f.lane(SESSION, MODEL, '91')
     const released = f.runtime.release('91')
     open()
@@ -918,6 +939,7 @@ test('a request queued for a container that was released meanwhile leaves the ot
     assert.ok(existsSync(join(b.mountSource, backend.operationId, 'relay.sock')))
     await f.runtime.release('92')
   } finally {
+    open()
     await f.cleanup()
   }
 })

@@ -19,6 +19,7 @@ import {
   buildTurnReceiptV5FromRemoteV4,
   computeCacheAffinityKey,
   remoteCanonicalSha256,
+  validateRemoteProbeSnapshot,
   verifyDualPoolReceiptParity,
   type RemoteDriverUsagePolicy,
   type RemoteProbeSnapshot,
@@ -41,7 +42,7 @@ import { RemoteDriverV4CommissioningService } from '../commissioningService.js'
 import { verifyDualPoolParityConformance } from '../dualPoolParityGate.js'
 import { buildExtendedRedProofArtifact, type ExtendedRedControlEntry } from '../extendedRedProof.js'
 import { loadRemoteDriverRegistry } from '../registry.js'
-import { selectSelfhostRemoteDriverViaUnifiedRouter } from '../remoteDriverRouterSelection.js'
+import { doesRemoteProfileSatisfyCapabilities, selectSelfhostRemoteDriverViaUnifiedRouter } from '../remoteDriverRouterSelection.js'
 import type { LogicalModelBindingReader } from '../unifiedPlacementRouter.js'
 
 const OP_ID = '11111111-1111-4111-8111-111111111111'
@@ -123,6 +124,58 @@ function makeValidExtendedControls(): readonly ExtendedRedControlEntry[] {
 }
 
 describe('OCV5-915 P3-1: UnifiedPlacementRouter Selection, Parity Gate & Billing V5', () => {
+  it('uses only the matching verified Codex model, CLI and plan for accelerated remote turns', async () => {
+    const model = 'gpt-6.2-sol'
+    const canonicalModel = `${model}-remote`
+    const base = makeProbeSnapshot({
+      driverId: 'codex', engineId: 'codex', upstreamModelId: model, supportsVision: true,
+    })
+    const sol = { ...base.models[0]!, defaultEffort: 'low', supportedEfforts: ['low', 'max', 'ultra', 'persistent'] }
+    const astra = { ...sol, upstreamModelId: 'gpt-6.3-astra' }
+    const pro = { ...base, models: [astra, sol], planType: 'pro', cliVersion: '0.180.0' }
+    const reg = loadRemoteDriverRegistry().get('codex')!
+    const admits = (probeSnapshot: unknown, serviceTier: 'fast' | 'ultrafast' = 'ultrafast') =>
+      doesRemoteProfileSatisfyCapabilities({
+        reg, canonicalModel, upstreamModelId: model, probeSnapshot,
+        requiredCapabilities: { reasoningEffort: 'max', serviceTier },
+      })
+    assert.equal(admits(pro), true)
+    assert.equal(admits({ ...pro, planType: 'plus' }, 'fast'), true)
+    assert.equal(admits({ ...pro, planType: 'plus' }), false)
+    assert.equal(admits({ ...pro, cliVersion: '0.169.9' }, 'fast'), false)
+    assert.equal(admits({ ...pro, models: [astra] }), false)
+    assert.equal(admits({ ...pro, authPresent: false }), false)
+    assert.equal(admits({ ...pro, models: [astra, { ...sol, supportedServiceTiers: [] }] }, 'fast'), false)
+    assert.equal(admits({ ...pro, driverId: 'cc' }), false)
+    assert.equal(admits(null), false)
+
+    const restricted = validateRemoteProbeSnapshot({
+      ...pro, models: [astra, { ...sol, supportedServiceTiers: ['standard'] }],
+    })
+    assert.equal(admits(restricted, 'fast'), false)
+    assert.throws(() => validateRemoteProbeSnapshot({
+      ...pro, models: [{ ...sol, supportedServiceTiers: ['invalid'] }],
+    }), /REMOTE_PROBE_MODEL_INVALID/)
+
+    const pool = {
+      async query(sql: string) {
+        if (!sql.includes('remote_model_offers')) return { rows: [] }
+        return { rows: [restricted, pro].map((probe, index) => ({
+          driver_id: 'codex', profile_id: index ? PROFILE_B : PROFILE_A, node_id: index ? NODE_B : NODE_A,
+          execution_ready: true, verified_fingerprint: 'c'.repeat(64),
+          weight: index ? 1 : 200, max_concurrent_lanes: 5, active_slots: 0,
+          probe_snapshot: probe, upstream_model_id: model, canonical_model_id: canonicalModel,
+        })) }
+      },
+    } as unknown as Pool
+    const result = await selectSelfhostRemoteDriverViaUnifiedRouter(pool, {
+      selfhost: true, uid: 42, sessionKey: 'agent:main:webchat:dm:sol_tier', canonicalModel,
+      engine: 'codex', requiredCapabilities: { reasoningEffort: 'max', serviceTier: 'ultrafast' },
+    })
+    assert.equal(result.selectedProfileId, PROFILE_B)
+    assert.deepEqual(result.routeResult?.ok && result.routeResult.matchedCapability.matchedModel?.supportedEfforts, ['low', 'max'])
+  })
+
   it('selectSelfhostRemoteDriverViaUnifiedRouter is strictly selfhost-gated and enforces uncommissioned guard, cache affinity, capability superset, and Q1 binding fallthrough', async () => {
     let queryCount = 0
     const mockPool = {

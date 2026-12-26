@@ -598,12 +598,11 @@ describe('refreshAccountToken — singleflight (#H8)', () => {
       keyFn,
     )
 
-    // 记录 http.post 被调用次数,并让 post 慢一点让并发真能撞上
+    // 在同一轮排入所有调用；首个 refresh 同步登记 in-flight，HTTP 前已有异步数据库读取。
     let postCount = 0
     const slowHttp: RefreshHttpClient = {
       async post() {
         postCount++
-        await new Promise((resolve) => setTimeout(resolve, 40))
         return {
           status: 200,
           body: JSON.stringify({
@@ -654,7 +653,6 @@ describe('refreshAccountToken — singleflight (#H8)', () => {
     const http: RefreshHttpClient = {
       async post() {
         postCount++
-        await new Promise((resolve) => setTimeout(resolve, 10))
         throw new Error('network down')
       },
     }

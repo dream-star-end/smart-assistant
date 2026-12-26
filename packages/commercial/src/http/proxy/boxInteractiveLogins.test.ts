@@ -230,7 +230,7 @@ test("POST /internal/box/login-signals: bounded lines for one login; the service
   assert.equal(seen.length, 2);
 });
 
-test("POST /internal/box/exec-target: the endpoint for an entitled uid; refusal, failure and overload are plain", async () => {
+test("POST /internal/box/exec-target: the endpoint for an entitled uid; refusal, failure and overload are plain", { timeout: 10_000 }, async (t) => {
   const asked: bigint[] = [];
   const answer = { kind: "target" as const, accountId: 25n, execUrl: "https://box.example.cursorvm.com/agent.v1.ControlService/Exec",
     execToken: "T0K", networkToken: "N3T" };
@@ -252,19 +252,29 @@ test("POST /internal/box/exec-target: the endpoint for an entitled uid; refusal,
   // Two in flight per uid at most.
   let release!: () => void;
   const gate = new Promise<void>((r) => { release = r; });
-  const slow = make(async () => { await gate; return answer; });
+  let started = 0;
+  let onBoth!: () => void;
+  const both = new Promise<void>((resolve) => { onBoth = resolve; });
+  const slow = make(async () => {
+    if (++started === 2) onBoth();
+    await gate;
+    return answer;
+  });
   const server = createServer((req, res) => { void slow(req, res, { hostUuid: "h", boundIp: "127.0.0.1" }); });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   try {
     const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/internal/box/exec-target`;
     const post = () => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    t.after(() => { release(); if (server.listening) server.close(); });
     const first = post(); const second = post();
-    await new Promise((r) => setTimeout(r, 100));
+    const early = () => { throw new Error("request returned before both slots were occupied"); };
+    await Promise.race([both, first.then(early), second.then(early)]);
     const third = await post();
+    assert.equal(started, 2);
     assert.equal(third.status, 429); await third.text();
     release();
     assert.deepEqual([(await first).status, (await second).status], [200, 200]);
-  } finally { server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r())); }
+  } finally { release(); server.closeAllConnections(); await new Promise<void>((r) => server.close(() => r())); }
 });
 
 test("interactive launch leaves a login with a full persisted 5h window, even with no scalar or bench", async () => {

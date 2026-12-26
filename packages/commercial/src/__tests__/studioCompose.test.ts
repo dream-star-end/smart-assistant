@@ -659,6 +659,14 @@ describe('subtitles (OCV5-588)', () => {
   })
 })
 
+async function waitForComposeCleanup(ready: () => Promise<boolean> | boolean): Promise<void> {
+  const deadline = Date.now() + 2_000
+  while (!(await ready())) {
+    assert.ok(Date.now() < deadline, 'compose cleanup did not settle')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
 type Created = { opts: Record<string, unknown>; removed: boolean; killed: boolean }
 
 function fakeDocker(behaviour: {
@@ -676,7 +684,12 @@ function fakeDocker(behaviour: {
   startHangs?: boolean
 }) {
   const created: Created[] = []
+  let started!: () => void
+  const firstStart = new Promise<void>((resolve) => { started = resolve })
+  let removeAttempts = 0
   const docker = {
+    firstStart,
+    removeAttempts: () => removeAttempts,
     created,
     modem: {
       demuxStream(stream: NodeJS.ReadableStream, out: Writable, _err: Writable) {
@@ -696,6 +709,7 @@ function fakeDocker(behaviour: {
           return stream
         },
         async start() {
+          started()
           if (behaviour.startHangs) await new Promise(() => {})
           if (behaviour.write && behaviour.outDir) await behaviour.write(behaviour.outDir)
           if (!behaviour.hang && !behaviour.waitNever)
@@ -717,6 +731,7 @@ function fakeDocker(behaviour: {
           if (!behaviour.waitNever) release({ StatusCode: 137 })
         },
         async remove() {
+          removeAttempts++
           if (behaviour.removeHangs) await new Promise(() => {})
           if (behaviour.removeRejects)
             throw Object.assign(new Error('docker unavailable'), { statusCode: 500 })
@@ -765,7 +780,7 @@ function fakeDocker(behaviour: {
       }
     },
   }
-  return docker as unknown as DockerLike & { created: Created[] }
+  return docker as unknown as DockerLike & { created: Created[]; firstStart: Promise<void>; removeAttempts: () => number }
 }
 
 describe('ComposeRunner (OCV5-588)', () => {
@@ -1011,7 +1026,7 @@ describe('ComposeRunner (OCV5-588)', () => {
       runner.run('job-00000011', { op: 'probe', file: 'a.mp4' }),
       (e: unknown) => e instanceof ComposeRunnerError && e.code === 'COMPOSE_TIMEOUT',
     )
-    await new Promise((r) => setTimeout(r, 20))
+    await waitForComposeCleanup(() => stuck.created[0]?.removed === true)
     assert.equal(stuck.created[0]!.removed, true)
     const ok = fakeDocker({ status: 0, stdout: '{"format":{}}' })
     const res = await mk(ok).run('job-00000011', { op: 'probe', file: 'a.mp4' })
@@ -1109,7 +1124,10 @@ describe('ComposeRunner (OCV5-588)', () => {
       1,
       'admitted (fails later only because the fake writes no output)',
     )
-    await new Promise((r) => setTimeout(r, 50))
+    await waitForComposeCleanup(async () => {
+      const files = await readdir(join(root, 'reservations'))
+      return files.length === 1 && files[0] === 'other-live.json'
+    })
     const left = (await readdir(join(root, 'reservations'))).sort()
     assert.deepEqual(
       left,
@@ -1201,7 +1219,7 @@ describe('ComposeRunner (OCV5-588)', () => {
       }).run('job-00000011', { op: 'frames', file: 'a.mp4', times: [1] }),
       ComposeRunnerError,
     )
-    await new Promise((r) => setTimeout(r, 100))
+    await waitForComposeCleanup(() => sticky.removeAttempts() >= 11)
     const left = await readdir(join(root, 'reservations'))
     assert.equal(
       left.filter((n) => n.startsWith('job-00000011')).length,
@@ -1333,7 +1351,7 @@ describe('ComposeRunner (OCV5-588)', () => {
       timeoutMsOverride: 300,
     })
     const first = r.run('job-00000007', { op: 'probe', file: 'a.mp4' }).catch((e) => e)
-    await new Promise((res) => setTimeout(res, 10))
+    await Promise.race([hang.firstStart, first.then(() => assert.fail('first job never started'))])
     await assert.rejects(
       r.run('job-00000008', { op: 'probe', file: 'a.mp4' }),
       (e: unknown) => e instanceof ComposeRunnerError && e.code === 'COMPOSE_BUSY',
@@ -1363,7 +1381,7 @@ describe('ComposeRunner (OCV5-588)', () => {
     await writeFile(join(inDir, 'a.mp4'), 'x')
     const ac = new AbortController()
     const runP = r.run('job-00000019', { op: 'probe', file: 'a.mp4' }, ac.signal)
-    await new Promise((res) => setTimeout(res, 20))
+    await Promise.race([hang.firstStart, runP.then(() => assert.fail('job finished before abort'))])
     ac.abort(new Error('lease lost'))
     await assert.rejects(runP, (e: unknown) => e instanceof ComposeRunnerError && e.code === 'COMPOSE_TIMEOUT')
     assert.equal(hang.created[0]?.killed, true, 'aborted compose container must be killed immediately')

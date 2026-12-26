@@ -434,16 +434,41 @@ class LocalPgProbe:
     """
     def __init__(self):
         self.client = None
+        self._retiring = None
 
-    def close(self):
+    def _retire(self):
+        # The permit loop must publish a denial immediately, even if the
+        # kernel cannot finish killing psql yet. Both pipes are unbuffered.
         child, self.client = self.client, None
         if child is not None:
+            self._retiring = child
             try:
                 child.kill()
-                child.wait(timeout=0.5)
-            finally:
-                child.stdin.close()
-                child.stdout.close()
+            except OSError:
+                pass
+            for pipe in (child.stdin, child.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+
+    def _reap(self, *, shutdown=False):
+        child = self._retiring
+        if child is not None:
+            try:
+                if shutdown:
+                    child.wait(timeout=0.5)
+                elif child.poll() is None:
+                    return False
+            except (OSError, subprocess.TimeoutExpired):
+                return False
+            self._retiring = None
+        return True
+
+    def close(self):
+        # Called after the daemon's shutdown revocation, not on the hot path.
+        self._retire()
+        self._reap(shutdown=True)
 
     def __call__(self, cfg):
         if (cfg.host_mode != 'site_db_shared' or cfg.database_url or not cfg.site_db_pg_user
@@ -451,6 +476,10 @@ class LocalPgProbe:
             return False, False, 'site_db pg local configuration'
         start = time.monotonic()
         deadline = start + min(cfg.pg_timeout_sec, cfg.site_db_pg_max_ms / 1000)
+        # Serialize retirement with the next sample: at most one child,
+        # including a still-exiting client, and no stale result or retry.
+        if not self._reap():
+            return False, False, 'site_db pg cleanup pending'
         try:
             if self.client is None:
                 pw = pwd.getpwnam(cfg.site_db_pg_user)
@@ -479,7 +508,7 @@ class LocalPgProbe:
                 raise TimeoutError()
             return True, True, 'ok'
         except Exception as exc:
-            self.close()
+            self._retire()
             return False, False, ('site_db pg slow' if isinstance(exc, TimeoutError)
                                   else 'site_db pg probe failed')
 

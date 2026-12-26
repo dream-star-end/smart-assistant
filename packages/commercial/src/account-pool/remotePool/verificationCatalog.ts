@@ -60,11 +60,15 @@ function buildCapabilityProfileFromProbe(
     return parseCapabilityProfile(canonicalModel, rawRowProfile)
   }
   const probedModel = verifiedProbe.models.find((m) => m.upstreamModelId === resolvedUpstreamModel)
-  const supported =
-    probedModel && probedModel.supportedEfforts.length > 0
-      ? [...probedModel.supportedEfforts]
-      : ['low']
-  const codexDefault = probedModel?.defaultEffort ?? null
+  // Native turn-only modes are retained in the probe but are not catalog
+  // defaults or platform reasoning levels, even during first commissioning.
+  const observed = probedModel?.supportedEfforts ?? []
+  const supported = driverId === 'codex'
+    ? observed.filter((effort) => effort !== 'ultra' && effort !== 'persistent')
+    : observed.length ? [...observed] : ['low']
+  const codexDefault = probedModel?.defaultEffort && supported.includes(probedModel.defaultEffort)
+    ? probedModel.defaultEffort
+    : null
   return parseCapabilityProfile(canonicalModel, {
     supports_vision: false,
     reasoning: {

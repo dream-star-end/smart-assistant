@@ -22,6 +22,7 @@ import { createServer, type Server } from "node:http";
 import { AddressInfo } from "node:net";
 import { createPool, closePool, setPoolOverride, resetPool } from "../db/index.js";
 import { query } from "../db/queries.js";
+import { securityEventWriteFailures } from "../admin/metrics.js";
 import { runMigrations } from "../db/migrate.js";
 import { resetTestSchemaForTest } from "./helpers/db.js";
 import { signAccess } from "../auth/jwt.js";
@@ -45,6 +46,42 @@ const FALLTHROUGH_MARKER = "__fallthrough_404__";
 
 class NoopMailer implements Mailer {
   async send(_msg: MailMessage): Promise<void> { /* drop */ }
+}
+
+// Observe the fire-and-forget write itself. Never resend the request.
+async function waitForAudit(predicate: () => Promise<boolean>): Promise<void> {
+  const deadline = Date.now() + 2_000;
+  while (!(await predicate())) {
+    assert.ok(Date.now() < deadline, "security audit did not settle");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+async function auditFor(uid: bigint, type: "route_blocked" | "route_bypass") {
+  const read = () => query<{
+    actor_user_id: string;
+    type: string;
+    target: string;
+    detail: { path: string };
+  }>(
+    "SELECT actor_user_id::text AS actor_user_id, type, target, detail FROM security_events WHERE actor_user_id=$1 AND type=$2",
+    [uid.toString(), type],
+  );
+  let result = await read();
+  if (result.rows.length === 0) {
+    await waitForAudit(async () => {
+      result = await read();
+      return result.rows.length > 0;
+    });
+  }
+  return result;
+}
+
+function bypassFailures() {
+  const out: string[] = [];
+  securityEventWriteFailures.render(out);
+  const row = out.find((line) => line.startsWith('security_event_write_failures_total{type="route_bypass"} '));
+  return row ? Number(row.split(" ").at(-1)) : 0;
 }
 
 async function probePg(): Promise<boolean> {
@@ -313,19 +350,7 @@ describe("BLOCKED_FOR_USER_RULES — user role → 403", () => {
     const secret = "query-secret-must-not-persist";
     const r = await fetchWith(`/api/cron?email=user%40example.com&token=${secret}`, "GET", tok);
     assert.equal(r.status, 403);
-    await new Promise((resolve) => setTimeout(resolve, 120));
-
-    const ev = await query<{
-      type: string;
-      target: string;
-      detail: { path: string };
-    }>(
-      `SELECT type, target, detail
-         FROM security_events
-        WHERE actor_user_id=$1 AND type='route_blocked'
-        ORDER BY id DESC LIMIT 1`,
-      [uid.toString()],
-    );
+    const ev = await auditFor(uid, "route_blocked");
     assert.equal(ev.rows.length, 1);
     assert.equal(ev.rows[0].target, "GET /api/cron");
     assert.deepEqual(ev.rows[0].detail, { path: "/api/cron" });
@@ -464,18 +489,7 @@ describe("BLOCKED_FOR_USER_RULES — admin double-check", () => {
     assert.equal(r.status, 404); // admin bypass → gateway mock 返 FALLTHROUGH 404
     assert.equal(r.text, FALLTHROUGH_MARKER);
 
-    // writeSecurityEvent 是 fire-and-forget 异步(不 await),给它一点时间刷盘
-    await new Promise((r) => setTimeout(r, 120));
-
-    const ev = await query<{
-      actor_user_id: string;
-      type: string;
-      target: string;
-      detail: { path: string } | null;
-    }>(
-      "SELECT actor_user_id::text AS actor_user_id, type, target, detail FROM security_events WHERE actor_user_id=$1 AND type=$2 ORDER BY id DESC LIMIT 1",
-      [uid.toString(), "route_bypass"],
-    );
+    const ev = await auditFor(uid, "route_bypass");
     assert.equal(ev.rows.length, 1, "must have written exactly one security event row");
     const row = ev.rows[0];
     assert.equal(row.type, "route_bypass");
@@ -494,6 +508,7 @@ describe("BLOCKED_FOR_USER_RULES — admin double-check", () => {
     if (skipIfNoHttp(t)) return;
     const uid = await createUser(`auditfail${Date.now()}@x.com`, "admin", "active");
     const tok = await tokenFor(uid, "admin");
+    const beforeFailures = bypassFailures();
     // 触发 writeSecurityEvent 抛错:DROP security_events 表让 INSERT 抛 undefined_table。
     // writeSecurityEvent 内部 catch(stderr),handler 不 await,fall through 不受影响。
     // finally 直接用 0129 migration 里的 DDL 手工复建(不动 schema_migrations)。
@@ -503,8 +518,8 @@ describe("BLOCKED_FOR_USER_RULES — admin double-check", () => {
       // admin bypass 照常 fall through,测试 mock server 回 404 + marker
       assert.equal(r.status, 404, `fall through expected, body=${r.text}`);
       assert.equal(r.text, FALLTHROUGH_MARKER);
-      // 给 best-effort 写审计的 promise 一点时间 settle 再继续(它应该 reject,但不能炸)
-      await new Promise((r) => setTimeout(r, 100));
+      await waitForAudit(async () => bypassFailures() > beforeFailures);
+      assert.equal(bypassFailures(), beforeFailures + 1);
     } finally {
       await query(
         `CREATE TABLE security_events (

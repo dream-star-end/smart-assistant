@@ -182,6 +182,7 @@ interface GuardRig {
   containerSeen: string[]
   signer: AuthoritySigner
   logs: CapturedLog[]
+  handshakes: () => number
   acquireCalls: () => number
 }
 
@@ -196,6 +197,7 @@ async function startGuardRig(opts: {
   const signer = AuthoritySigner.createEphemeral()
   const snapshot = buildTestSnapshot()
   let acquireCount = 0
+  let handshakes = 0
 
   const containerWss = new WebSocketServer({ port: 0 })
   await new Promise<void>((resolve) => containerWss.once('listening', resolve))
@@ -205,7 +207,12 @@ async function startGuardRig(opts: {
     ws.on('message', (data) => {
       containerSeen.push(data.toString())
     })
-    if (opts.attestMode === 'no-attest') return
+    // pong confirms the bridge has received all preceding frames on this connection.
+    const confirm = () => {
+      ws.once('pong', () => { handshakes++ })
+      ws.ping()
+    }
+    if (opts.attestMode === 'no-attest') return confirm()
     if (opts.authorityOn) {
       const consumer = new ModelAuthorityConsumer({
         keyring: signer.publicKeyring(),
@@ -231,6 +238,7 @@ async function startGuardRig(opts: {
           ],
         }),
       )
+      confirm()
     }
   })
 
@@ -291,6 +299,7 @@ async function startGuardRig(opts: {
     containerSeen,
     signer,
     logs,
+    handshakes: () => handshakes,
     acquireCalls: () => acquireCount,
   }
 }
@@ -556,8 +565,7 @@ describe('OCV5-1347 — Codex context-tier runtime capability guard (legacy !aut
     try {
       const ws = await openClient(rig.port)
       const frames = makeFrameCollector(ws)
-      // Give the mock container's container_attest frame a tick to reach bridge before sending.
-      await new Promise((resolve) => setTimeout(resolve, 60))
+      await waitFor(() => rig.handshakes() === 1)
       ws.send(inboundFrame(CODEX_ASTRA_400K_ID, 'cm-legacy-old-400k'))
 
       const err = await frames.next()
@@ -591,7 +599,7 @@ describe('OCV5-1347 — Codex context-tier runtime capability guard (legacy !aut
     const rig = await startGuardRig({ authorityOn: false, attestMode: 'new-container' })
     try {
       const ws = await openClient(rig.port)
-      await new Promise((resolve) => setTimeout(resolve, 60))
+      await waitFor(() => rig.handshakes() === 1)
       ws.send(inboundFrame(CODEX_ASTRA_400K_ID, 'cm-legacy-new-400k'))
       await waitFor(() => rig.containerSeen.some((s) => s.includes('cm-legacy-new-400k')))
       assert.equal(rig.acquireCalls(), 1)
@@ -605,7 +613,7 @@ describe('OCV5-1347 — Codex context-tier runtime capability guard (legacy !aut
     const rig = await startGuardRig({ authorityOn: false, attestMode: 'no-attest' })
     try {
       const ws = await openClient(rig.port)
-      await new Promise((resolve) => setTimeout(resolve, 60))
+      await waitFor(() => rig.handshakes() === 1)
       ws.send(inboundFrame(CODEX_ASTRA_400K_ID, 'cm-legacy-no-attest'))
       await waitFor(() => rig.containerSeen.some((s) => s.includes('cm-legacy-no-attest')))
       assert.equal(rig.acquireCalls(), 1)
@@ -622,8 +630,9 @@ describe('OCV5-1347 — Codex context-tier runtime capability guard (legacy !aut
         ['gpt-6.3-astra', 'cm-legacy-base-ok'],
         ['gpt-6.3-astra-1m', 'cm-legacy-1m-pass'],
       ] as const) {
+        const before = rig.handshakes()
         const ws = await openClient(rig.port)
-        await new Promise((resolve) => setTimeout(resolve, 60))
+        await waitFor(() => rig.handshakes() > before)
         ws.send(inboundFrame(model, cmid))
         await waitFor(() => rig.containerSeen.some((s) => s.includes(cmid)))
         ws.close()

@@ -1,0 +1,613 @@
+{
+  "schema": 1,
+  "flows": [
+    {
+      "id": "J01",
+      "title": "会话重连与多端",
+      "keywords": [
+        "重连",
+        "消息送达",
+        "终帧",
+        "迟到",
+        "跨端",
+        "reconcile",
+        "websocket"
+      ],
+      "paths": [
+        "packages/commercial/src/ws/helloOpenDispatchSnapshot.ts",
+        "packages/commercial/src/ws/bridge/inboundControls.ts",
+        "packages/commercial/src/db/sessionSnapshot*",
+        "packages/commercial/src/http/internalLosslessTurnTape*",
+        "packages/client-core/src/chat/",
+        "packages/web-react/src/lib/chat/",
+        "apps/android/src/com/clarvy/android/net/ChatStreamController.java",
+        "apps/harmony/entry/src/main/ets/net/ChatStreamController.ets",
+        "apps/desktop/src/main.mjs",
+        "apps/mobile/src/"
+      ],
+      "reads": [
+        "turn.final"
+      ],
+      "writes": [
+        "chat.projection"
+      ],
+      "journey": "hello → 快照 → 空终帧 → 各端归并 → 刷新",
+      "identity": "sessionId + clientMessageId + streamKey",
+      "expect": "同一轮结束可回读；A 迟到不清 B",
+      "counterexample": "乱序、重复、断线、后台转前台、历史回拉",
+      "tests": [
+        "packages/web-react/src/lib/chat/durableTurnDispatch.test.ts",
+        "packages/commercial/src/__tests__/sessionSnapshot.test.ts",
+        "scripts/__tests__/nativeReconcile.test.mjs"
+      ],
+      "targets": [
+        "web",
+        "desktop",
+        "android",
+        "harmony"
+      ]
+    },
+    {
+      "id": "J02",
+      "title": "自动续跑",
+      "keywords": [
+        "恢复",
+        "续跑",
+        "容器重建",
+        "准入",
+        "recovery",
+        "checkpoint"
+      ],
+      "paths": [
+        "packages/commercial/src/db/sessions/pgAutoRecovery*",
+        "packages/commercial/src/db/sessions/automaticRecovery*",
+        "packages/commercial/src/db/sessions/pgDispatch*",
+        "packages/commercial/src/dispatch/turnRecovery*",
+        "packages/commercial/src/db/sessionRecovery*",
+        "packages/commercial/src/db/sessions/pgTurnTapeFinalize*",
+        "packages/gateway/src/wsAutoResume*"
+      ],
+      "reads": [
+        "turn.final"
+      ],
+      "writes": [
+        "recovery.policy"
+      ],
+      "journey": "容器证据 → 调度 → 再准入 → 保存 → 用户可读",
+      "identity": "dispatchId + sourceTurn + generation",
+      "expect": "证据不变同结论，重建后只恢复一次",
+      "counterexample": "原容器活跃、排队中代际变化、无进展、关闭开关",
+      "tests": [
+        "packages/commercial/src/__tests__/selfhostContainerRebuildAutoResume.test.ts",
+        "packages/commercial/src/__tests__/turnRecoveryStore.test.ts"
+      ],
+      "targets": [
+        "isolated-pg",
+        "web"
+      ]
+    },
+    {
+      "id": "J03",
+      "title": "模型选择与启动",
+      "keywords": [
+        "本地模型",
+        "引擎升级",
+        "参数映射",
+        "启动参数",
+        "initialize",
+        "codex"
+      ],
+      "paths": [
+        "packages/protocol/src/engineModels.ts",
+        "packages/gateway/src/engine/codex*",
+        "packages/web-react/src/lib/modelPreferences*",
+        "packages/commercial/src/billing/modelPublicProjection.ts",
+        "packages/commercial/agent-sandbox/Dockerfile.openclaude-runtime",
+        "packages/commercial/agent-sandbox/build-image.sh",
+        "deploy/v5/runtime-image-pin.json",
+        "deploy/v5-selfhost/runtime-build.env"
+      ],
+      "reads": [],
+      "writes": [
+        "model.catalog"
+      ],
+      "journey": "目录 → 选择器 → 网关 → 候选二进制 → 首轮",
+      "identity": "model + engine + protocol + image",
+      "expect": "允许的参数实际到进程；初始化成功且首轮有正文",
+      "counterexample": "旧参数、不同版本、缺二进制、不允许的执行模式",
+      "tests": [
+        "packages/gateway/src/__tests__/codexShared.test.ts",
+        "packages/gateway/src/__tests__/codexRouteOverride.test.ts"
+      ],
+      "targets": [
+        "candidate-image",
+        "first-turn"
+      ]
+    },
+    {
+      "id": "J04",
+      "title": "远端调度",
+      "keywords": [
+        "远端",
+        "选型",
+        "探测",
+        "别名",
+        "远程驱动",
+        "remote-pool"
+      ],
+      "paths": [
+        "packages/commercial/src/account-pool/remotePool/",
+        "packages/commercial/src/account-pool/remoteBrainPoolAvailability.ts",
+        "packages/commercial/src/http/admin/remotePool*",
+        "packages/protocol/src/remotePool/",
+        "packages/protocol/src/inference-pool/",
+        "packages/gateway/src/remotePool/",
+        "scripts/agent-remote/",
+        "scripts/v5-generate-sandbox-red-proof-v2.ts"
+      ],
+      "reads": [
+        "model.catalog"
+      ],
+      "writes": [
+        "remote.offer"
+      ],
+      "journey": "探测 → 能力 → 选型 → 签发 → 执行回执",
+      "identity": "profile + probeVersion + upstreamModel",
+      "expect": "支持的能力与实际签发同一模型",
+      "counterexample": "别名、数组重排、缺模型、过期探测",
+      "tests": [
+        "packages/commercial/src/account-pool/remotePool/__tests__/epochJitterAndDriftGuard.test.ts",
+        "packages/commercial/src/account-pool/remotePool/__tests__/offerAliasParity.test.ts"
+      ],
+      "targets": [
+        "isolated-pool",
+        "driver"
+      ]
+    },
+    {
+      "id": "J05",
+      "title": "工坊视频参数",
+      "keywords": [
+        "画幅",
+        "时长",
+        "选模",
+        "首尾帧",
+        "veo",
+        "aspect"
+      ],
+      "paths": [
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-studio.py",
+        "packages/commercial/agent-sandbox/ccb-baseline/skills/media-studio/",
+        "packages/commercial/src/flow/protocol.ts",
+        "packages/commercial/src/media-studio/providers/",
+        "packages/commercial/src/media-studio/workflow/visualRequest.ts",
+        "packages/commercial/src/media-studio/workflow/types.ts",
+        "packages/web-react/src/lib/studio/videoOptions.ts"
+      ],
+      "reads": [],
+      "writes": [
+        "studio.constraints"
+      ],
+      "journey": "CLI / Web → 图配置 → 模型能力 → 校验 → 入队",
+      "identity": "provider + model + inputMode",
+      "expect": "省略取合法默认；显式非法不产生任务",
+      "counterexample": "Veo 4/5/6/8、Omni 5、首尾帧约束",
+      "tests": [
+        "packages/commercial/src/__tests__/studioProviders.test.ts",
+        "packages/commercial/src/__tests__/ocStudioDelivery.test.ts"
+      ],
+      "targets": [
+        "cli",
+        "web",
+        "provider"
+      ]
+    },
+    {
+      "id": "J06",
+      "title": "工坊版本交付",
+      "keywords": [
+        "工坊",
+        "工作流",
+        "交付",
+        "旧版",
+        "take",
+        "下载",
+        "studio"
+      ],
+      "paths": [
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-studio.py",
+        "packages/commercial/src/media-studio/workflow/",
+        "packages/commercial/src/media-studio/internalHttp.ts",
+        "packages/commercial/src/media-studio/orchestrator*",
+        "packages/web-react/src/components/studio/",
+        "packages/web-react/src/hooks/useStudioWorkflow*",
+        "packages/commercial/src/media-studio/store.ts"
+      ],
+      "reads": [
+        "studio.constraints"
+      ],
+      "writes": [
+        "studio.result"
+      ],
+      "journey": "图 → 目标集 → 排队 → 结果版本 → 下载",
+      "identity": "runId + nodeId + takeId + blobSha",
+      "expect": "下载属于本次成功结果；历史版可另查",
+      "counterexample": "超时、失败、取消、源完成子排队、重复运行",
+      "tests": [
+        "packages/commercial/src/__tests__/ocStudioDelivery.test.ts",
+        "packages/commercial/src/__tests__/studioWorkflow.test.ts",
+        "packages/commercial/src/__tests__/ocStudioCli.test.ts"
+      ],
+      "targets": [
+        "cli",
+        "isolated-backend",
+        "history"
+      ]
+    },
+    {
+      "id": "J07",
+      "title": "终态与结算",
+      "keywords": [
+        "回执",
+        "结算",
+        "终态",
+        "计费",
+        "挂账",
+        "billing"
+      ],
+      "paths": [
+        "packages/commercial/src/db/sessions/pgTurnTape*",
+        "packages/commercial/src/billing/remote*",
+        "packages/commercial/src/billing/finalize*",
+        "packages/commercial/src/billing/requestFinalize*"
+      ],
+      "reads": [
+        "remote.offer"
+      ],
+      "writes": [
+        "turn.final"
+      ],
+      "journey": "终态记录 → request 映射 → 入账 → 对账回读",
+      "identity": "turn + requestId + receipt",
+      "expect": "错误重试不重复入账；不确定保持待核",
+      "counterexample": "空回执、晚到用量、重复终态、结算与重启交错",
+      "tests": [
+        "packages/commercial/src/__tests__/remoteDriverTurnBillingNullReceipt.test.ts",
+        "packages/commercial/src/__tests__/pgSessionsFinalizeSingleflight.test.ts"
+      ],
+      "targets": [
+        "isolated-pg",
+        "readback"
+      ]
+    },
+    {
+      "id": "J08",
+      "title": "审批与写入",
+      "keywords": [
+        "审批",
+        "确认卡",
+        "幂等",
+        "proposal",
+        "receipt"
+      ],
+      "paths": [
+        "packages/commercial/src/system-assistant/",
+        "packages/commercial/src/pendingDecisions/",
+        "packages/client-core/src/chat/reducers/permission*"
+      ],
+      "reads": [],
+      "writes": [
+        "action.receipt"
+      ],
+      "journey": "确认 → 执行 → 同事务回执 → 结果恢复",
+      "identity": "actionId + idempotencyKey + binding",
+      "expect": "写入与正回执可核对，丢响应不执行第二次",
+      "counterexample": "提交回执丢失、并发重复、事务回滚",
+      "tests": [
+        "packages/commercial/src/__tests__/systemActionPgReceipts.integ.test.ts"
+      ],
+      "targets": [
+        "isolated-pg",
+        "web"
+      ]
+    },
+    {
+      "id": "J09",
+      "title": "委派回调",
+      "keywords": [
+        "委派",
+        "回调",
+        "父会话",
+        "蜂群",
+        "delegate"
+      ],
+      "paths": [
+        "packages/gateway/src/delegate*",
+        "packages/gateway/src/engineNotifier*",
+        "packages/gateway/src/swarmCommand*"
+      ],
+      "reads": [
+        "turn.final"
+      ],
+      "writes": [
+        "delegate.notify"
+      ],
+      "journey": "子任务终态 → 通知意图 → 注入 → 父会话消费",
+      "identity": "jobId + notifyId + parent session",
+      "expect": "父会话只消费一次；注入不等于消费",
+      "counterexample": "父会话忙、注入后崩溃、重发、读失败未知",
+      "tests": [
+        "packages/gateway/src/__tests__/engineNotifier.test.ts"
+      ],
+      "targets": [
+        "parent-tape"
+      ]
+    },
+    {
+      "id": "J10",
+      "title": "提醒与渠道",
+      "keywords": [
+        "提醒",
+        "渠道",
+        "定时",
+        "cron"
+      ],
+      "paths": [
+        "packages/gateway/src/cron*",
+        "packages/mcp-memory/src/memoryServerReminders.ts",
+        "packages/mcp-memory/src/reminder*",
+        "packages/channels/"
+      ],
+      "reads": [
+        "delegate.notify"
+      ],
+      "writes": [
+        "reminder.delivery"
+      ],
+      "journey": "任务完成 → 归档 → 路由 → 渠道或站内信",
+      "identity": "deliveryId + destination",
+      "expect": "实际目标收到一次，静默和失败各有理由",
+      "counterexample": "离线、渠道重试、全不可达、无须通知",
+      "tests": [
+        "packages/gateway/src/__tests__/cronDeliver.test.ts"
+      ],
+      "targets": [
+        "isolated-delivery"
+      ]
+    },
+    {
+      "id": "J11",
+      "title": "记忆与上下文",
+      "keywords": [
+        "记忆",
+        "工程上下文",
+        "召回",
+        "检索",
+        "memory"
+      ],
+      "paths": [
+        "packages/storage/src/projectMemory*",
+        "packages/storage/src/memory*",
+        "packages/gateway/src/engine/astraTurnRecall.ts",
+        "packages/gateway/src/promptSlotProject.ts",
+        "packages/mcp-memory/src/coreMemory*"
+      ],
+      "reads": [],
+      "writes": [
+        "memory.ledger"
+      ],
+      "journey": "项目文件 → 台账 → 有效性判断 → 提示词",
+      "identity": "project + fileVersion + digest",
+      "expect": "只取有效且登记匹配的版本；晚到结果不污染后续任务",
+      "counterexample": "过期、内容变更、未登记、上下文被截断",
+      "tests": [
+        "packages/storage/src/__tests__/projectMemoryDir.test.ts"
+      ],
+      "targets": [
+        "project-context"
+      ]
+    },
+    {
+      "id": "J12",
+      "title": "项目资产与历史",
+      "keywords": [
+        "资产",
+        "文件版本",
+        "项目文件",
+        "asset"
+      ],
+      "paths": [
+        "packages/commercial/src/db/sessions/pgProjectAssetsStore.ts",
+        "packages/commercial/src/http/internalProjectAssets*",
+        "packages/storage/src/sessionUpload*"
+      ],
+      "reads": [
+        "studio.result"
+      ],
+      "writes": [
+        "asset.version"
+      ],
+      "journey": "产出 → 版本归组 → 查找 → 打开 / 恢复",
+      "identity": "projectId + assetId + version",
+      "expect": "选中版本和实际打开文件一致",
+      "counterexample": "同名新旧版本、历史项目、列表缓存滞后",
+      "tests": [
+        "packages/commercial/src/__tests__/pgProjectAssetsStore.test.ts",
+        "packages/commercial/src/__tests__/projectAssetsBackendParity.test.ts"
+      ],
+      "targets": [
+        "project-readback"
+      ]
+    },
+    {
+      "id": "J13",
+      "title": "发布与生效",
+      "keywords": [
+        "发布",
+        "生效",
+        "交接",
+        "上线",
+        "lease",
+        "deploy"
+      ],
+      "paths": [
+        "scripts/v5-lease*",
+        "scripts/lib/v5_lease*",
+        "scripts/lib/deploy-selfhost/",
+        "scripts/lib/v5-selfhost*",
+        "scripts/deploy-v5*",
+        "packages/commercial/src/http/releaseNotices.ts",
+        "packages/commercial/src/agent-sandbox/v3ImageHandoff.ts",
+        "deploy/v5-selfhost/"
+      ],
+      "reads": [],
+      "writes": [
+        "release.delivery"
+      ],
+      "journey": "合并树 → 制品 → 主服务 → 运行时交接 → 投递 → 验收",
+      "identity": "tree + artifact + target + scenario",
+      "expect": "按目标版本有真实结果，四个发布轴不互相代替",
+      "counterexample": "主服务新容器旧、已投递未验、后续撤回",
+      "tests": [
+        "packages/commercial/src/__tests__/releaseNotices.test.ts"
+      ],
+      "targets": [
+        "master",
+        "runtime",
+        "delivery",
+        "business"
+      ]
+    },
+    {
+      "id": "J14",
+      "title": "智能界面与正文",
+      "keywords": [
+        "空答",
+        "正文",
+        "智能界面",
+        "预测",
+        "围栏",
+        "openui"
+      ],
+      "paths": [
+        "packages/client-core/src/assistantVisibleContent.ts",
+        "packages/client-core/src/nextBlock.ts",
+        "packages/client-core/src/uiFence.ts",
+        "packages/web-react/src/lib/assistantVisibleContent.ts",
+        "packages/web-react/src/components/iui/",
+        "packages/commercial/src/intelligentUi/"
+      ],
+      "reads": [
+        "chat.projection"
+      ],
+      "writes": [
+        "ui.visibility"
+      ],
+      "journey": "输出块 → 隐藏控制块 → 正文可见 → 回放",
+      "identity": "turn + message + rendererVersion",
+      "expect": "预测块不冒充正文，历史刷新仍可见有效内容",
+      "counterexample": "只有 next、混合围栏、旧端、断线回放",
+      "tests": [
+        "packages/web-react/src/lib/assistantVisibleContent.test.ts",
+        "packages/commercial/src/__tests__/visibleFinalize.test.ts"
+      ],
+      "targets": [
+        "web",
+        "history"
+      ]
+    },
+    {
+      "id": "J15",
+      "title": "站点交付",
+      "keywords": [
+        "站点",
+        "建站",
+        "部署记录",
+        "website"
+      ],
+      "paths": [
+        "packages/commercial/src/sites/",
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-site*"
+      ],
+      "reads": [],
+      "writes": [
+        "site.release"
+      ],
+      "journey": "发布 → 部署记录 → 边缘生效 → 回读",
+      "identity": "site + deployment + revision",
+      "expect": "外部读取与目标版本一致",
+      "counterexample": "发布成功但边缘旧、发布中断、撤回版本",
+      "tests": [
+        "packages/commercial/src/sites/__tests__/sitesEndToEnd.test.ts",
+        "packages/commercial/src/sites/__tests__/siteDeploymentsRollback.test.ts"
+      ],
+      "targets": [
+        "isolated-edge"
+      ]
+    },
+    {
+      "id": "J16",
+      "title": "治理规则与影响索引",
+      "keywords": [
+        "影响分析",
+        "选测",
+        "漏改",
+        "治理"
+      ],
+      "paths": [
+        "scripts/impact/",
+        "scripts/select-gates.ts",
+        "scripts/run-v5-fast.ts",
+        "scripts/check-architecture*",
+        "scripts/lib/incrementalHygieneArch.ts",
+        "arch/",
+        ".github/scripts/ci-commercial-paths-filter.sh",
+        ".github/workflows/v5-impact.yml",
+        ".github/workflows/v5-mobile.yml",
+        ".github/workflows/v5-desktop.yml",
+        ".github/workflows/v5-ci.yml",
+        "AGENTS.md",
+        "package.json",
+        ".github/workflows/v5-governance-slow.yml"
+      ],
+      "reads": [],
+      "writes": [
+        "impact.index"
+      ],
+      "journey": "任务意图 → 文件变更 → 选测分配 → 终态责任",
+      "identity": "base + tree + fixture + runner",
+      "expect": "现有门不被削减；未知不作成功；下游检查有明确去向",
+      "counterexample": "改名、未识别语言、共享制品、树漂移与缺证据",
+      "tests": [
+        "scripts/__tests__/impact.test.mjs",
+        "scripts/__tests__/checkArchitectureScope.test.ts",
+        "scripts/__tests__/selectGates.test.ts"
+      ],
+      "targets": [
+        "path-replay",
+        "ci"
+      ]
+    }
+  ],
+  "artifacts": [
+    {
+      "id": "driver.sandbox-proof",
+      "inputs": [
+        "scripts/agent-remote/core/",
+        "scripts/agent-remote/drivers/",
+        "scripts/agent-remote/conformance/",
+        "scripts/v5-generate-sandbox-red-proof-v2.ts"
+      ],
+      "output": "scripts/agent-remote/conformance/sandbox-red-proof.json"
+    },
+    {
+      "id": "container.image",
+      "inputs": [
+        "packages/commercial/agent-sandbox/Dockerfile.openclaude-runtime",
+        "packages/commercial/agent-sandbox/build-image.sh",
+        "deploy/v5-selfhost/runtime-build.env"
+      ],
+      "output": "deploy/v5/runtime-image-pin.json"
+    }
+  ]
+}

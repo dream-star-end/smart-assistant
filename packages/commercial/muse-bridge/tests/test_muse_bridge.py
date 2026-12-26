@@ -397,25 +397,48 @@ class E2E(unittest.TestCase):
         self.assertEqual(len([e for e in mm.S.events if e[:2] == ("src", "ref5")]), 8)
         self.assertEqual(len(argv_lines(self.argvlog)), n0, "CLI must not run without its source")
     def test_07d_never_mixes_legacy_and_subagent(self):
-        for call in argv_lines(self.argvlog):
+        # Run our own upload + resumed image edit; an empty log must not pass in isolation.
+        n0 = len(argv_lines(self.argvlog))
+        snapshot = "5421fa39-fc25:v6485l"
+        r = self.res(self.job("edit-resume", prompt="continue edit", resume_snapshot_id=snapshot,
+                              source_images=[{"base64": b64(PNG)}]))
+        self.assertTrue(r["ok"], r)
+        calls = argv_lines(self.argvlog)
+        self.assertEqual(len(calls) - n0, 2)
+        upload, edit = calls[n0:]
+        self.assertIn("--image-file", upload)
+        self.assertIn("--upload-only", upload)
+        self.assertEqual(edit[edit.index("--resume-from-snapshot-id") + 1], snapshot)
+        self.assertIn("--conversation-json", edit)
+        for call in calls:
             self.assertFalse(any(x in call for x in LEGACY) and any(x in call for x in SUBAGENT), call)
     def test_08_cancel_via_heartbeat(self):
         mm.S.cancel.add("c1"); t0 = time.time()
         r = self.res(self.job("c1", prompt="sleep"), 30)
         self.assertEqual(r["error_code"], "MUSE_CANCELLED"); self.assertLess(time.time() - t0, 15)
     def test_09_job_gone_bridge_continues(self):
-        mm.S.gone.add("g1"); self.job("g1", prompt="ok"); time.sleep(3)
-        r = self.res(self.job("after-gone", prompt="ok")); self.assertTrue(r["ok"])
+        # This bridge has one slot: the next result fences completion of the previous job.
+        mm.S.gone.add("g1")
+        self.job("g1")
+        self.assertTrue(self.res(self.job("after-gone"))["ok"])
+        self.assertIn(("g1", 0), mm.S.chunks)
+        self.assertEqual([e for e in mm.S.events if e[1] == "g1"], [("ack", "g1"), ("result-gone", "g1")])
+        self.assertNotIn("g1", mm.S.results)
     def test_09b_ack_gone_job_not_executed(self):
         n0 = len(argv_lines(self.argvlog))
-        mm.S.ack_gone.add("ag1"); self.job("ag1", prompt="ok"); time.sleep(4)
+        mm.S.ack_gone.add("ag1")
+        self.job("ag1")
+        self.assertTrue(self.res(self.job("after-ag", prompt="next job"))["ok"])
+        self.assertEqual([e for e in mm.S.events if e[1] == "ag1"], [("ack-gone", "ag1")])
         self.assertNotIn("ag1", mm.S.results)
-        self.assertEqual(len(argv_lines(self.argvlog)), n0, "CLI must not run without an ack")
-        self.assertTrue(self.res(self.job("after-ag", prompt="ok"))["ok"])
+        calls = argv_lines(self.argvlog)[n0:]
+        self.assertEqual(len(calls), 1, "CLI must not run without an ack")
+        self.assertEqual(json.loads(calls[0][calls[0].index("--conversation-json") + 1]), [{"text": "next job"}])
     def test_09c_flaky_ack_retried(self):
         mm.S.ack_flaky["af1"] = 1
         r = self.res(self.job("af1", prompt="ok"))
         self.assertTrue(r["ok"], r)
+        self.assertEqual([e for e in mm.S.events if e[1] == "af1"], [("ack-503", "af1"), ("ack", "af1")])
     def test_09d_stale_heartbeat_cannot_kill_next_job(self):
         # Codex r1 P1: job A's heartbeat is still in flight when A ends and B starts; its late
         # 410 must not kill B's CLI.
@@ -426,6 +449,7 @@ class E2E(unittest.TestCase):
         self.assertTrue(r["ok"], r)
     def test_10_tempdirs_cleaned(self):
         import glob
+        self.assertTrue(self.res(self.job("cleanup"))["ok"])
         # the result is posted before the job dir is removed, so give cleanup a moment
         for _ in range(100):
             left = glob.glob(os.path.join(self.tmp, "muse-job-*"))
@@ -440,9 +464,20 @@ class E2E(unittest.TestCase):
         r = subprocess.run([sys.executable, "-I", BRIDGE, "--state-dir", self.home, "status"], stdout=subprocess.PIPE, timeout=10)
         self.assertEqual(r.returncode, 0); self.assertIn("运行中".encode(), r.stdout)
     def test_13_stop_during_job_reports_lost(self):
-        self.job("s1", prompt="sleep"); time.sleep(3)
+        # The fake CLI appends to argvlog after launch, not at enqueue or ack.
+        # Stop only once the sleeping process is in flight, even on a loaded runner.
+        offset = os.path.getsize(self.argvlog)
+        deadline = time.monotonic() + 20
+        self.job("s1", prompt="sleep")
+        while os.path.getsize(self.argvlog) == offset:
+            self.assertIsNone(self.proc.poll(), "bridge exited before CLI launch")
+            if time.monotonic() >= deadline:
+                self.fail("sleeping job never reached the CLI")
+            time.sleep(0.02)
+        self.assertIn("s1", mm.S.acked)
         self.proc.send_signal(signal.SIGTERM)
-        r = self.res("s1", 20); self.assertEqual(r["error_code"], "MUSE_BRIDGE_LOST")
+        r = self.res("s1", max(0, deadline - time.monotonic()))
+        self.assertEqual(r["error_code"], "MUSE_BRIDGE_LOST")
         self.assertEqual(r.get("error_message"), "bridge 正在停止"); self.assertTrue(r.get("retryable"))
         self.assertEqual(self.proc.wait(20), 0)
     def test_14_log_hygiene(self):

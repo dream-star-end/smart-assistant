@@ -22,7 +22,7 @@ import * as path from 'node:path'
 import test from 'node:test'
 import Docker from 'dockerode'
 import pg from 'pg'
-import { computeCacheAffinityKey } from '@openclaude/protocol'
+import { computeCacheAffinityKey, type RemoteProbeSnapshot } from '@openclaude/protocol'
 import {
   EXEC_ENV_HOST_KINDS,
   createInMemoryFrameLinkPair,
@@ -79,14 +79,16 @@ import { createMockCasMetaPgPool } from './casMetaTestPool.js'
 
 const VALID_HEX64 = 'a'.repeat(64)
 
-function makeValidProbeSnapshot(upstreamModelId: string, supportsVision: boolean) {
+function makeValidProbeSnapshot(upstreamModelId: string, supportsVision: boolean): RemoteProbeSnapshot {
   return {
-    schemaVersion: 4, driverId: 'cc', driverVersion: '1.0.0', cliBinarySha256: VALID_HEX64,
-    cliVersion: '2.1.112', kernelRelease: '6.8.0-generic', osReleaseId: 'ubuntu-24.04',
-    cgroupV2Writable: true, systemdUserAvailable: true, lingerEnabled: true,
-    bwrapAvailable: true, usernsAvailable: true, unprivilegedNetnsClone: true,
-    models: [{ upstreamModelId, supportsVision, supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsAdaptiveThinking: true }],
-    probedAt: '2026-11-28T00:00:00.000Z',
+    schemaVersion: 4, engineId: 'cc', driverId: 'cc', driverVersion: '1.0.0',
+    source: 'claude-control:initialize', freshness: 'cli-observed',
+    authPresent: true, accountObserved: true, cliVersion: '2.1.112', cliSha256: VALID_HEX64,
+    models: [{
+      upstreamModelId, displayName: upstreamModelId, supportsVision,
+      supportedEfforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsAdaptiveThinking: true,
+    }],
+    rawResponseSha256: VALID_HEX64, observedAt: '2026-11-28T00:00:00.000Z',
   }
 }
 
@@ -270,6 +272,22 @@ test('W2-CS1: remoteRelay routes via UnifiedPlacementRouter hitting WRH cache af
   assert.equal(relaySelected.cacheAffinityKey, affinityKey)
   assert.equal(masterSelected.selectedProfileId, relaySelected.selectedProfileId)
   assert.equal(masterSelected.stickyHomeKey, relaySelected.stickyHomeKey)
+})
+
+test('W2-CS1: remoteRelay excludes a malformed probe even without capability requirements', async () => {
+  const offer = makeOfferRow({ profileId: 'prof-invalid-probe', nodeId: 'node-1' })
+  const pool = createMockRelayPgPool({
+    offerRows: [{ ...offer, probe_snapshot: { ...offer.probe_snapshot, cliSha256: 'invalid' } }],
+  })
+  const selected = await resolveRemoteRelayDriverV4Selection(pool, {
+    uid: 42,
+    sessionKey: 'sess-invalid-probe',
+    canonicalModel: 'claude-sonnet-4-6-remote',
+    engine: 'ccb',
+  })
+  assert.equal(selected.source, 'no_eligible_candidate')
+  assert.equal(selected.driverId, null)
+  assert.equal(selected.selectedProfileId, undefined)
 })
 
 test('W2-CS1: remoteRelay enforces fail-closed negative controls for CAPABILITY_UNSATISFIED and disabled logical bindings', async () => {

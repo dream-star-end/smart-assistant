@@ -595,10 +595,17 @@ describe("admin pricing — NOTIFY 联动", () => {
       await patchPricing(before[0].model_id, { multiplier: "3.000" }, { adminId: admin });
 
       // 最多等 3 秒,够 NOTIFY 回路
-      await Promise.race([
-        reloadedOnce,
-        new Promise((_, rej) => setTimeout(() => rej(new Error("NOTIFY timeout")), 3000)),
-      ]);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          reloadedOnce,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error("NOTIFY timeout")), 3000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
       // 缓存内应该也变了
       const p = cache.get(before[0].model_id);
       assert.ok(p);

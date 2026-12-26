@@ -3,16 +3,14 @@
  * lane runtime. Pure types + constants: zero `syncIo`, zero `R3-*`, zero `rt-cc5` imports.
  */
 import {
-  INFERENCE_SERVICE_TIERS,
   PLATFORM_REASONING_EFFORTS,
   authorityEngineToInferenceFamily,
   checkCapabilitySuperset,
   resolveLogicalModelId,
-  supportedServiceTiers as protocolSupportedServiceTiers,
+  remoteProbeModelForPlacement,
   validateDriverCapabilityManifest,
   validateRemoteProbeSnapshot,
   type AuthorityKeyring,
-  type InferenceServiceTier,
   type PlatformReasoningEffort,
   type RemoteExecutionBackend,
   type RemoteProbeSnapshot,
@@ -278,33 +276,6 @@ export function canonicalLaneCapabilityKey(
 }
 
 const LANE_EFFORT_SET: ReadonlySet<string> = new Set<string>(PLATFORM_REASONING_EFFORTS)
-const LANE_TIER_SET: ReadonlySet<string> = new Set<string>(INFERENCE_SERVICE_TIERS)
-
-function deriveSupportedTiersForLiveLane(
-  canonicalOrLogicalModel: string,
-  matchedModelRaw: unknown,
-): readonly InferenceServiceTier[] {
-  const probeTiers =
-    matchedModelRaw &&
-    typeof matchedModelRaw === 'object' &&
-    'supportedServiceTiers' in matchedModelRaw
-      ? (matchedModelRaw as { readonly supportedServiceTiers?: unknown }).supportedServiceTiers
-      : undefined
-  if (Array.isArray(probeTiers)) {
-    const valid = probeTiers.filter(
-      (t): t is InferenceServiceTier => typeof t === 'string' && LANE_TIER_SET.has(t),
-    )
-    return Object.freeze(['standard', ...valid.filter((t) => t !== 'standard')] as const)
-  }
-  const extra: InferenceServiceTier[] = []
-  for (const tier of protocolSupportedServiceTiers(canonicalOrLogicalModel)) {
-    const tierName: string = tier
-    if (LANE_TIER_SET.has(tierName) && tierName !== 'standard') {
-      extra.push(tier)
-    }
-  }
-  return Object.freeze(['standard', ...extra] as const)
-}
 
 /**
  * Verifies whether a live v4 lane's `verifiedProbe` natively satisfies a turn's
@@ -330,16 +301,9 @@ export function doesLiveLaneSatisfyCapabilities(
       lane.binding.upstreamModel.trim().length > 0
         ? lane.binding.upstreamModel.trim().toLowerCase()
         : logicalModel
-    const rawModels = Array.isArray((lane.verifiedProbe as { readonly models?: unknown }).models)
-      ? (lane.verifiedProbe as { readonly models: readonly unknown[] }).models
-      : []
-    const exactUpstreamIdx = snap.models.findIndex((m) => m.upstreamModelId === normalizedUpstream)
-    const logicalIdx =
-      exactUpstreamIdx >= 0
-        ? exactUpstreamIdx
-        : snap.models.findIndex((m) => m.upstreamModelId === logicalModel)
-    const matchedIdx = logicalIdx >= 0 ? logicalIdx : 0
-    const matched = snap.models[matchedIdx]
+    const matched = remoteProbeModelForPlacement(
+      snap, lane.binding.driverId, lane.canonicalModel, normalizedUpstream, logicalModel,
+    )
     if (!matched) {
       return false
     }
@@ -367,10 +331,7 @@ export function doesLiveLaneSatisfyCapabilities(
           supportsVision: matched.supportsVision,
           supportedEfforts: Object.freeze(validEfforts),
           defaultEffort,
-          supportedServiceTiers: deriveSupportedTiersForLiveLane(
-            lane.canonicalModel,
-            rawModels[matchedIdx],
-          ),
+          supportedServiceTiers: Object.freeze(matched.supportedServiceTiers),
           supportsReadOnly: true,
           supportsConsultTurn: true,
           supportsHermeticNoTools: true,

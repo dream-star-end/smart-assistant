@@ -3537,6 +3537,7 @@ describe("ResponseRating 只挂轮末条 assistant 正文(中间回复不出)", 
     expect(screen.getAllByTestId(RATING)).toHaveLength(1);
     expect(screen.queryByText("这条回复怎么样?")).toBeNull();
     // 且这唯一的评价行位于末条 B 之后(DOM 顺序诚实:非误挂在中间段 A 上)。
+    expect(screen.getByText("第二段回复内容")).toBeInTheDocument();
     const html = container.innerHTML;
     expect(html.indexOf(`data-testid="${RATING}"`)).toBeGreaterThan(html.indexOf("第二段回复内容"));
   });
@@ -3593,41 +3594,33 @@ describe("流式指针按 messageId 换行（A4）", () => {
     } as unknown as OutboundMessageWire;
   }
 
-  test("text/thinking 换 messageId 时开新行，不把后到段灌进旧气泡", () => {
+  // chat.test.ts checks reducer IDs and rows. Here verify an actual mounted
+  // renderer receives the next frame even though the row is mutated in place.
+  test("缺省 messageId 的后续分片更新已挂载的正文，不丢字也不重复创建气泡", () => {
     const s = sess();
-    applyOutboundMessage(
-      s,
-      msgFrame({ frameSeq: 1, blocks: [{ kind: "text", text: "卡片前", messageId: "srv-main-t1-s0" }] }),
-    );
-    applyOutboundMessage(
-      s,
-      msgFrame({ frameSeq: 2, blocks: [{ kind: "text", text: "卡片后", messageId: "srv-main-t1-s1" }] }),
-    );
-    expect(s.messages.filter((m) => m.role === "assistant").map((m) => [m.id, m.text])).toEqual([
-      ["srv-main-t1-s0", "卡片前"],
-      ["srv-main-t1-s1", "卡片后"],
-    ]);
-    applyOutboundMessage(
-      s,
-      msgFrame({ frameSeq: 3, blocks: [{ kind: "thinking", text: "先想", messageId: "srv-think-s0" }] }),
-    );
-    applyOutboundMessage(
-      s,
-      msgFrame({ frameSeq: 4, blocks: [{ kind: "thinking", text: "再想", messageId: "srv-think-s1" }] }),
-    );
-    expect(s.messages.filter((m) => m.role === "thinking").map((m) => [m.id, m.text])).toEqual([
-      ["srv-think-s0", "先想"],
-      ["srv-think-s1", "再想"],
-    ]);
-  });
-
-  test("text 缺省 messageId 时仍向当前流式指针追加", () => {
-    const s = sess();
-    applyOutboundMessage(s, msgFrame({ frameSeq: 1, blocks: [{ kind: "text", text: "Hel" }] }));
-    applyOutboundMessage(s, msgFrame({ frameSeq: 2, blocks: [{ kind: "text", text: "lo" }] }));
-    const asst = s.messages.filter((m) => m.role === "assistant");
-    expect(asst).toHaveLength(1);
-    expect(asst[0].text).toBe("Hello");
+    const cb = {};
+    const onRespondPermission = () => {};
+    function renderFrame(frameSeq: number, text: string) {
+      applyOutboundMessage(s, msgFrame({ frameSeq, blocks: [{ kind: "text", text }] }));
+      const row = s.messages.find((m) => m.role === "assistant")!;
+      return (
+        <MessageRenderer
+          message={row}
+          sig={messageSignature(row, { isLast: true, sending: true })}
+          isLast
+          sending
+          inActiveTurn
+          cb={cb}
+          onRespondPermission={onRespondPermission}
+        />
+      );
+    }
+    const view = render(renderFrame(1, "Hel"));
+    const bubble = screen.getByTestId("assistant-row");
+    expect(bubble).toHaveTextContent("Hel");
+    view.rerender(renderFrame(2, "lo"));
+    expect(screen.getByTestId("assistant-row")).toBe(bubble);
+    expect(bubble).toHaveTextContent("Hello");
   });
 });
 

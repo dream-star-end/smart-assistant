@@ -14,14 +14,14 @@ test('Semaphore limits concurrency, permit transfer does not leak', async () => 
     const release = await sem.acquire()
     active++
     peak = Math.max(peak, active)
-    await new Promise(r => {
-      setTimeout(r, 10)
-    })
+    await Promise.resolve()
     active--
     release()
   }
   await Promise.all(Array.from({ length: 6 }, () => task()))
   expect(peak).toBe(2) // never exceeds permits
+  const idle = await Promise.all([sem.acquire(), sem.acquire()])
+  for (const release of idle) release()
 })
 
 test('maxConcurrency returns DEFAULT_MAX_CONCURRENCY (=3)', () => {
@@ -63,21 +63,15 @@ test('Semaphore wakes up in FIFO order', async () => {
     order.push('p2')
     return r
   })
-  await new Promise(r => {
-    setTimeout(r, 5)
-  })
+  await Promise.resolve()
   expect(order).toEqual([])
   first()
-  await new Promise(r => {
-    setTimeout(r, 5)
-  })
+  const release1 = await p1
   expect(order).toEqual(['p1'])
-  ;(await p1)()
-  await new Promise(r => {
-    setTimeout(r, 5)
-  })
+  release1()
+  const release2 = await p2
   expect(order).toEqual(['p1', 'p2'])
-  ;(await p2)()
+  release2()
 })
 
 test('Semaphore.acquire with an aborted signal → immediately rejects, no permit consumed', async () => {
@@ -92,13 +86,10 @@ test('Semaphore.acquire with an aborted signal → immediately rejects, no permi
 
   // queued waiter
   const queued = sem.acquire(ac.signal)
-  await new Promise(r => {
-    setTimeout(r, 5)
-  })
 
   // abort → waiter should reject immediately
   ac.abort()
-  await expect(queued).rejects.toThrow()
+  await expect(queued).rejects.toThrow('Semaphore.acquire aborted')
 
   // no permit leak: after releasing first, a new acquire should get it immediately (no stale waiter preemption)
   first()

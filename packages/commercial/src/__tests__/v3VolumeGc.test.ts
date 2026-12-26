@@ -775,7 +775,9 @@ describe("startVolumeGcScheduler", () => {
     }
   });
 
-  test("stop() 幂等 — 多次调用不抛", async () => {
+  test("stop() 幂等 — 多次调用不抛", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let ticks = 0;
     const pool = new FakePool();
     const { docker } = makeDocker();
     const { containerService } = makeContainerService();
@@ -787,10 +789,16 @@ describe("startVolumeGcScheduler", () => {
         containerService,
         listAllHosts: makeListAllHosts(),
       },
-      { intervalMs: 9_999_999, runOnStart: false },
+      { intervalMs: 1_000, runOnStart: false, onTick: () => { ticks += 1; } },
     );
+    t.mock.timers.tick(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(ticks, 1);
     await sched.stop();
     await sched.stop();
+    t.mock.timers.tick(2_000);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(ticks, 1, "stopping twice must leave no recurring GC ticks");
   });
 
   test("runOnStart=true → tick 立即跑 + onTick 拿到 result", async () => {

@@ -9,6 +9,8 @@ import { loadBeforeAll } from '../test/moduleLoad'
 import { ModelSelector, compactMobileModelLabel, modelLabel, preloadModelSelectorPanel, teamEngineLabel } from './ModelSelector'
 import { parseModelDisplayMeta } from './ModelSelectorExtras'
 import { usePersistentTurn } from './composer/persistentTurn'
+import { sessionEffortsFor } from '../lib/modelPreferences'
+import { canRunPersistent } from '../lib/persistentTurn'
 import { EFFORT_OPTIONS } from './settings/labels'
 
 loadBeforeAll(preloadModelSelectorPanel)
@@ -1357,7 +1359,56 @@ describe('ModelSelector OCV5-434 / OCV5-798 GPT 速度档位(turn 级 serviceTie
     expect(screen.queryByTestId('model-trigger-speed-mobile')).toBeNull()
   })
 
-  it('Remote Codex 与非加速模型不渲染速度段', async () => {
+  it.each([
+    ['gpt-6.3-astra-remote', true, true, false],
+    ['gpt-6.2-sol-remote', true, false, true],
+    ['gpt-6-luna-remote', false, false, false],
+  ] as const)('云端远端 Codex 按实际能力显示思考和高级参数，不串用本地上下文：%s', async (id, ultra, persistent, ultrafast) => {
+    const model: PublicModel = {
+      id, engine: 'codex', placement: 'remote_pool', supported_efforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      remote_codex_options: { ultra, persistent, service_tiers: ultrafast ? ['fast', 'ultrafast'] : ['fast'] },
+    }
+    const onSelect = vi.fn()
+    const onEffort = vi.fn()
+    const onSpeed = vi.fn()
+    function Picker() {
+      const control = usePersistentTurn('web-remote', id, canRunPersistent(model, 'solo'), vi.fn())
+      return control.wrap(<ModelSelector open models={[model, { id: 'gpt-6.3-astra' }, { id: 'gpt-6.3-astra-1m' }]}
+        selectedId={id} onSelect={onSelect} onSelectServiceTier={onSpeed}
+        effortSupported={sessionEffortsFor(model, { enabled: true, mode: 'solo' })} onSelectEffort={onEffort} />)
+    }
+    render(<Picker />)
+    const advanced = await screen.findByTestId('model-picker-advanced-section')
+    if (!advanced.hasAttribute('open')) fireEvent.click(screen.getByTestId('model-picker-advanced-toggle'))
+    const effort = screen.getByTestId('model-picker-effort-slider')
+    expect(Array.from(effort.querySelectorAll('[data-effort]'), node => node.getAttribute('data-effort')))
+      .toEqual(['follow', 'low', 'medium', 'high', 'xhigh', 'max', ...(ultra ? ['ultra'] : [])])
+    fireEvent.click(document.querySelector(ultra ? '[data-effort="ultra"]' : '[data-effort="max"]')!)
+    expect(onEffort).toHaveBeenCalledWith(ultra ? 'ultra' : 'max')
+    expect(Boolean(advanced.querySelector('[data-gpt-ultrafast]'))).toBe(ultrafast)
+    expect(advanced.textContent?.includes('持续模式')).toBe(persistent)
+    expect(screen.queryByTestId('model-picker-context-slider')).toBeNull()
+    fireEvent.click(advanced.querySelector('[data-service-tier="fast"]')!)
+    expect(onSpeed).toHaveBeenCalledWith('fast')
+    expect(onSelect).not.toHaveBeenCalled()
+  })
+
+  it('远端未授权档位和本机执行环境不沿用历史加速选择', async () => {
+    const model: PublicModel = {
+      id: 'gpt-6.2-sol-remote', engine: 'codex', placement: 'remote_pool',
+      remote_codex_options: { ultra: true, persistent: false, service_tiers: ['fast'] },
+    }
+    const props = { models: [model], selectedId: model.id, onSelect: vi.fn(), onSelectServiceTier: vi.fn() }
+    const view = render(<ModelSelector {...props} open serviceTier="ultrafast" />)
+    expect(await screen.findByTestId('model-picker-speed-slider')).toHaveAttribute('data-slider-index', '0')
+    expect(document.querySelector('[data-gpt-ultrafast]')).toBeNull()
+    expect(screen.queryByTestId('model-trigger-speed-mobile')).toBeNull()
+    view.rerender(<ModelSelector {...props} open serviceTier="fast" executionEnv="desktop" />)
+    expect(screen.queryByTestId('model-picker-speed-slider')).toBeNull()
+    expect(screen.queryByTestId('model-trigger-speed-mobile')).toBeNull()
+  })
+
+  it('缺少执行能力证明的远端 Codex 与非加速模型不渲染速度段', async () => {
     for (const id of ['gpt-6-luna-remote', 'opencode-grok-4.7', 'glm-5.2']) {
       cleanup()
       render(<ModelSelector models={GPT_MODELS} selectedId={id} onSelect={() => {}} onSelectServiceTier={() => {}} />)

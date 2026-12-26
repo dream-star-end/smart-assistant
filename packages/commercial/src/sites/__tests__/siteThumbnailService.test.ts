@@ -418,7 +418,16 @@ describe('SiteThumbnailService', () => {
 
   test('deleteThumbnail cleans files and prevents in-flight capture from resurrecting deleted site', async () => {
     const dir = makeTempDir('oc-thumb-delete-')
-    const mock = createMockPlaywright({ delayMs: 40 })
+    let entered!: () => void
+    let release!: () => void
+    const navigating = new Promise<void>((resolve) => { entered = resolve })
+    const hold = new Promise<void>((resolve) => { release = resolve })
+    const mock = createMockPlaywright({
+      onGoto: async () => {
+        entered()
+        await hold
+      },
+    })
     const svc = new SiteThumbnailService({
       baseDomain: BASE_DOMAIN,
       storageDir: dir,
@@ -435,12 +444,26 @@ describe('SiteThumbnailService', () => {
       revision: 1,
       targetUrl: `https://s-del.${BASE_DOMAIN}/`,
     })
-    await delay(10)
-    await svc.deleteThumbnail('s_del')
-    await assert.rejects(inFlight, (err: unknown) => err instanceof SitesError && err.code === 'SITE_NOT_FOUND')
-    assert.equal(existsSync(join(dir, 's_del.webp')), false)
-    assert.equal(existsSync(join(dir, 's_del.meta.json')), false)
-    await svc.close()
+    const deleted = assert.rejects(inFlight, (err: unknown) => err instanceof SitesError && err.code === 'SITE_NOT_FOUND')
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        navigating,
+        deleted.then(() => assert.fail('capture ended before delete')),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('capture never entered navigation')), 2_000)
+        }),
+      ])
+      await svc.deleteThumbnail('s_del')
+      release()
+      await deleted
+      assert.equal(existsSync(join(dir, 's_del.webp')), false)
+      assert.equal(existsSync(join(dir, 's_del.meta.json')), false)
+    } finally {
+      clearTimeout(timer)
+      release()
+      await svc.close()
+    }
   })
 })
 

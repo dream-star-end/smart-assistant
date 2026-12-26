@@ -151,6 +151,7 @@ export interface UserChatBridgeDeps {
   resolveContainerEndpoint: ResolveContainerEndpoint;
   /** Boot-verified personal edition only. A container capability alone cannot grant it. */
   codexPersistentEnabled?: boolean;
+  remoteCodexOptions?: (uid: bigint, model: string) => Promise<import("@openclaude/protocol").RemoteCodexOptions | undefined>;
   imageHandoffEnabled?: boolean;
   chatIngress?: import("./selfhostChatIngress.js").ChatIngress;
   getFrontendBuildId?: () => string | null;

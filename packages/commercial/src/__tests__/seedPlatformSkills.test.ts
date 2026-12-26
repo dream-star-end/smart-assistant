@@ -23,6 +23,7 @@ import path from 'node:path'
 import { describe, test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import type { Pool, QueryResultRow } from 'pg'
+import ts from 'typescript'
 
 import { isMarketplaceCategoryId } from '@openclaude/protocol'
 import { marketplaceArtifactHash } from '@openclaude/storage'
@@ -718,10 +719,23 @@ describe('seedPlatformSkills — marketplaceDb official 标记与启动接线', 
       new URL('../bootstrap/internalProxyBootstrap.ts', import.meta.url),
       'utf8',
     )
-    assert.equal(
-      bootstrapSource.match(/seedPlatformSkills\(\)/g)?.length,
-      1,
-      'seedPlatformSkills must have exactly one leadership-gated call in internalProxyBootstrap.ts',
-    )
+    const source = ts.createSourceFile('internalProxyBootstrap.ts', bootstrapSource, ts.ScriptTarget.Latest, true)
+    const calls: ts.CallExpression[] = []
+    const visit = (node: ts.Node) => {
+      if (ts.isCallExpression(node) && node.expression.getText() === 'seedPlatformSkills') calls.push(node)
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+    assert.equal(calls.length, 1, 'expected exactly one actual seed call')
+    let callback: ts.Node = calls[0]!
+    while (callback.parent && !ts.isArrowFunction(callback)) callback = callback.parent
+    assert.ok(ts.isArrowFunction(callback) && ts.isCallExpression(callback.parent))
+    const registration = callback.parent
+    assert.equal(registration.expression.getText(), 'deps.setSeedPlatformAgentsForLeadership')
+    assert.equal(registration.arguments[0], callback)
+    const branch = registration.parent.parent
+    assert.ok(ts.isBlock(branch) && ts.isIfStatement(branch.parent))
+    assert.equal(branch.parent.thenStatement, branch)
+    assert.match(branch.parent.expression.getText(), /^deps\.runtimeChannel\s*===\s*['"]v5['"]$/)
   })
 })

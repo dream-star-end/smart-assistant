@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 
 import { createHostSupervisor } from '../src/hostSupervisor.mjs'
@@ -11,7 +11,7 @@ import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
 import { TunnelState } from '../src/tunnel/tunnelClient.mjs'
 import { createStub18445 } from './fixtures/stub-18445.mjs'
 import { EventEmitter } from 'node:events'
-import { ElectronToHost, HostToElectron } from '../src/host/ipc.mjs'
+import { ElectronToHost, HostToElectron, HOST_IPC_VERSION } from '../src/host/ipc.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const tlsDir = path.join(here, 'fixtures/tls')
@@ -93,30 +93,50 @@ test('supervisor spawn + stop makes Host exit; identity is not on argv/env', { t
     assert.equal(envText.includes('BEGIN CERTIFICATE'), false)
     await waitFor(() => states.includes(TunnelState.REGISTERED) || supervisor.lastStatus?.started, 6_000)
   } finally {
-    const pid = supervisor.pid
-    await supervisor.stop()
-    if (pid) {
-      await new Promise((r) => setTimeout(r, 150))
-      let alive = true
-      try { process.kill(pid, 0); alive = true } catch { alive = false }
-      assert.equal(alive, false)
+    const child = supervisor.child
+    try {
+      await supervisor.stop()
+      assert.ok(child, 'supervisor lost the host before shutdown')
+      await waitFor(() => child.exitCode != null || child.signalCode != null)
+      assert.equal(child.exitCode, 0, 'Host should handle shutdown without a forced kill')
+    } finally {
+      await stub.close()
     }
-    await stub.close()
   }
 })
 
-test('parent helper exit causes hostMain to exit via disconnect/ppid watch', async () => {
+test('parent helper exit causes hostMain to exit via disconnect/ppid watch', { timeout: 20_000 }, async () => {
+  // The grandchild inherits the report pipe. Waiting for its EOF (close, not
+  // exit) lets us verify hostMain's exit even after its parent is gone.
+  const observeHost = `
+    import { writeSync } from 'node:fs'
+    process.on('exit', code => writeSync(1, 'host-exit:' + code + '\\n'))
+    // Keep a handle live: a missing shutdown must fail, not exit on an empty loop.
+    setTimeout(() => process.exit(72), 12000)
+    await import(${JSON.stringify(pathToFileURL(hostMain).href)})
+  `
   const helper = `
     import { spawn } from 'node:child_process'
-    const child = spawn(process.execPath, ${JSON.stringify([hostMain])}, { stdio: ['pipe','pipe','pipe','ipc'] })
-    child.send({ type: '${ElectronToHost.HELLO}', v: 1 })
+    import { writeSync } from 'node:fs'
+    const child = spawn(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(observeHost)}],
+      { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
     child.on('message', (m) => {
-      if (m.type === 'hello-ok') process.exit(0)
+      if (m.type !== '${HostToElectron.HELLO_OK}' || m.pid !== child.pid || m.v !== ${HOST_IPC_VERSION}) return
+      writeSync(1, 'hello-ok\\n')
+      process.exit(0)
     })
-    setTimeout(() => process.exit(0), 3000)
+    child.send({ type: '${ElectronToHost.HELLO}', v: ${HOST_IPC_VERSION} })
+    setTimeout(() => process.exit(71), 5000)
   `
-  const parent = spawn(process.execPath, ['--input-type=module', '-e', helper], { stdio: ['ignore', 'ignore', 'ignore'] })
-  await new Promise((resolve) => parent.on('exit', resolve))
+  const parent = spawn(process.execPath, ['--input-type=module', '-e', helper], { stdio: ['ignore', 'pipe', 'inherit'] })
+  let report = ''
+  parent.stdout.setEncoding('utf8').on('data', chunk => { report += chunk })
+  const code = await new Promise((resolve, reject) => {
+    parent.once('error', reject)
+    parent.once('close', resolve)
+  })
+  assert.equal(code, 0, 'helper must complete the handshake before exiting')
+  assert.deepEqual(report.trim().split(/\r?\n/), ['hello-ok', 'host-exit:0'])
 })
 
 function makeFakeChild(pid = 5555) {

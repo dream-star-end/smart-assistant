@@ -64,7 +64,7 @@ async function startEgress(originPort) {
   return { proxy, lah }
 }
 
-function postMessages(port, { token, body, headers = {} }) {
+function postMessages(port, { token, body, headers = {}, onChunk }) {
   return new Promise((resolve, reject) => {
     const req = http.request({
       host: '127.0.0.1',
@@ -82,6 +82,7 @@ function postMessages(port, { token, body, headers = {} }) {
       res.on('data', (c) => {
         chunks.push(c)
         times.push(Date.now())
+        onChunk?.(c)
       })
       res.on('end', () => resolve({
         status: res.statusCode,
@@ -97,6 +98,12 @@ function postMessages(port, { token, body, headers = {} }) {
 }
 
 test('18791 forwards SSE chunks without buffering the whole package', async () => {
+  const firstEvent = 'data: {"text":"one"}\n\n'
+  const secondEvent = 'data: {"text":"two"}\n\n'
+  let allowEnd
+  const firstDelivered = new Promise((resolve) => { allowEnd = resolve })
+  let timedOut = false
+  let timer
   const origin = await serveOrigin((req, res) => {
     req.resume()
     req.on('end', () => {
@@ -104,23 +111,36 @@ test('18791 forwards SSE chunks without buffering the whole package', async () =
         'content-type': 'text/event-stream',
         'cache-control': 'no-cache',
       })
-      res.write('data: {"text":"one"}\n\n')
-      setTimeout(() => {
-        res.write('data: {"text":"two"}\n\n')
-        setTimeout(() => res.end(), 80)
-      }, 80)
+      res.write(firstEvent)
+      timer = setTimeout(() => {
+        timedOut = true
+        allowEnd()
+      }, 3_000)
+      void firstDelivered.then(() => {
+        clearTimeout(timer)
+        res.end(secondEvent)
+      })
     })
   })
   const { proxy, lah } = await startEgress(origin.port)
   try {
-    const result = await postMessages(proxy.port, { token: lah })
+    let received = ''
+    const result = await postMessages(proxy.port, {
+      token: lah,
+      onChunk(chunk) {
+        received += chunk.toString('utf8')
+        if (received.startsWith(firstEvent)) allowEnd()
+      },
+    })
+    assert.equal(timedOut, false, 'the first SSE event must arrive while upstream is still open')
     assert.equal(result.status, 200)
     assert.match(String(result.headers['content-type'] || ''), /text\/event-stream/)
-    assert.match(result.body, /one/)
-    assert.match(result.body, /two/)
+    assert.equal(result.body, firstEvent + secondEvent)
     assert.equal(proxy.stats.success >= 1, true)
-    assert.equal(result.chunks.length >= 1, true)
+    assert.ok(result.chunks.length >= 2)
   } finally {
+    clearTimeout(timer)
+    allowEnd()
     await proxy.stop()
     await origin.close()
   }
@@ -184,6 +204,9 @@ test('18792 masterProxy streams remote-relay SSE without buffering and destroys 
 
   let releaseSecondChunk
   const secondChunkGate = new Promise((resolve) => { releaseSecondChunk = resolve })
+  let firstDeadline
+  let closeDeadline
+  let timedOut = false
   let upstreamDisconnected
   const upstreamDisconnectedPromise = new Promise((resolve) => { upstreamDisconnected = resolve })
   let requestCount = 0
@@ -199,7 +222,12 @@ test('18792 masterProxy streams remote-relay SSE without buffering and destroys 
       })
       if (currentReq === 1) {
         res.write('event: frame\ndata: {"seq":1}\n\n')
+        firstDeadline = setTimeout(() => {
+          timedOut = true
+          releaseSecondChunk()
+        }, 3_000)
         void secondChunkGate.then(() => {
+          clearTimeout(firstDeadline)
           res.write('event: end\ndata: {"seq":2}\n\n')
           res.end()
         })
@@ -256,6 +284,7 @@ test('18792 masterProxy streams remote-relay SSE without buffering and destroys 
       req.on('error', reject)
       req.end('{"afterSeq":0}')
     })
+    assert.equal(timedOut, false, 'stream remained buffered until upstream ended')
     assert.equal(fullStream.released, true)
     assert.match(fullStream.received, /"seq":1/)
     assert.match(fullStream.received, /"seq":2/)
@@ -286,10 +315,13 @@ test('18792 masterProxy streams remote-relay SSE without buffering and destroys 
 
     const disconnectedInTime = await Promise.race([
       upstreamDisconnectedPromise.then(() => true),
-      new Promise((resolve) => setTimeout(() => resolve(false), 3_000)),
+      new Promise((resolve) => { closeDeadline = setTimeout(() => resolve(false), 3_000) }),
     ])
     assert.equal(disconnectedInTime, true, 'upstream SSE connection must close promptly when client disconnects')
   } finally {
+    clearTimeout(firstDeadline)
+    clearTimeout(closeDeadline)
+    releaseSecondChunk()
     await master.stop()
     await origin.close()
   }

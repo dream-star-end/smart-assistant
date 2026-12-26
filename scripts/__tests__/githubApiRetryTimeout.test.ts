@@ -241,7 +241,7 @@ describe('OCV5-918 Fix #3: GitHub API idempotent retry and timeout', () => {
 
       // Trigger late rejections from abandoned promises and confirm none escape unhandled
       for (const trigger of lateRejects) trigger()
-      await new Promise((r) => setTimeout(r, 30))
+      await new Promise<void>((resolve) => setImmediate(resolve))
       assert.deepEqual(unhandled, [])
     } finally {
       process.off('unhandledRejection', onUnhandled)

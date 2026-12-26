@@ -69,12 +69,31 @@ function sendRequest(opts: {
   });
 }
 
+// This delay is read only after a retryable failure, immediately before
+// scheduling a new dial. Coordinate the handoff/abort with that transition.
+function observedBackoff() {
+  let count = 0;
+  let started!: () => void;
+  const firstRetry = new Promise<void>((resolve) => { started = resolve; });
+  const delayMs = 75;
+  const delays = [delayMs];
+  Object.defineProperty(delays, 0, {
+    get: () => {
+      count++;
+      started();
+      return delayMs;
+    },
+  });
+  return { delays, delayMs, firstRetry, count: () => count };
+}
+
 test("egress forwarder retries ECONNREFUSED during master VIP handoff and preserves POST body", async () => {
   const upstreamPort = await reserveUnusedPort();
+  const backoff = observedBackoff();
   const forward = makeForwarder({
     controlBaseUrl: `http://127.0.0.1:${upstreamPort}`,
     retryBudgetMs: 2_500,
-    retryDelaysMs: [50, 100, 150],
+    retryDelaysMs: backoff.delays,
   });
   const egressServer = createServer((req, res) => forward(req, res, "172.31.0.2"));
   const egressPort = await listenHttp(egressServer);
@@ -91,25 +110,22 @@ test("egress forwarder retries ECONNREFUSED during master VIP handoff and preser
     });
   });
 
-  // Delay upstream bind by 180ms to simulate VIP cutover gap
-  const startTimer = setTimeout(() => {
-    void listenHttp(upstream, upstreamPort);
-  }, 180);
-
   try {
     const payload = JSON.stringify({ query: "cutover-test", n: 42 });
-    const resp = await sendRequest({
+    const pending = sendRequest({
       port: egressPort,
       method: "POST",
       path: "/internal/v3/project-search",
       body: payload,
       headers: { "content-type": "application/json" },
     });
+    await Promise.race([backoff.firstRetry, pending.then(() => assert.fail("request ended without retry"))]);
+    await listenHttp(upstream, upstreamPort);
+    const resp = await pending;
     assert.equal(resp.status, 200);
     assert.equal(receivedBody, payload);
     assert.deepEqual(JSON.parse(resp.body), { ok: true, echoed: payload });
   } finally {
-    clearTimeout(startTimer);
     await closeServer(upstream);
     await closeServer(egressServer);
   }
@@ -289,29 +305,41 @@ test("egress forwarder streams bodies exceeding maxRetryBodyBytes without buffer
 
 test("egress forwarder cancels retry promptly when client aborts", async () => {
   const deadPort = await reserveUnusedPort();
+  const backoff = observedBackoff();
   const forward = makeForwarder({
     controlBaseUrl: `http://127.0.0.1:${deadPort}`,
     retryBudgetMs: 3_000,
-    retryDelaysMs: [50, 100],
+    retryDelaysMs: backoff.delays,
   });
-  const egressServer = createServer((req, res) => forward(req, res, "172.31.0.2"));
+  let onClose!: (finished: boolean) => void;
+  const closed = new Promise<boolean>((resolve) => { onClose = resolve; });
+  const egressServer = createServer((req, res) => {
+    res.once("close", () => onClose(res.writableFinished));
+    forward(req, res, "172.31.0.2");
+  });
   const egressPort = await listenHttp(egressServer);
-
+  const req = httpRequest({
+    host: "127.0.0.1",
+    port: egressPort,
+    method: "GET",
+    path: "/internal/v3/project-search",
+  });
+  req.on("error", () => { /* expected local abort */ });
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("retry cancellation not observed")), 2_000);
+  });
   try {
-    await new Promise<void>((resolve) => {
-      const req = httpRequest({
-        host: "127.0.0.1",
-        port: egressPort,
-        method: "GET",
-        path: "/internal/v3/project-search",
-      });
-      req.on("error", () => resolve());
-      req.end();
-      setTimeout(() => req.destroy(), 80);
-    });
-    // Give close handlers a tick to settle; closeServer completes cleanly with no hanging sockets
-    await new Promise((r) => setTimeout(r, 50));
+    req.end();
+    await Promise.race([backoff.firstRetry, deadline]);
+    req.destroy();
+    assert.equal(await Promise.race([closed, deadline]), false);
+    // Observe across two full backoff periods: no new retry should be scheduled.
+    await new Promise((resolve) => setTimeout(resolve, 2 * backoff.delayMs));
+    assert.equal(backoff.count(), 1);
   } finally {
+    req.destroy();
+    clearTimeout(timer);
     await closeServer(egressServer);
   }
 });

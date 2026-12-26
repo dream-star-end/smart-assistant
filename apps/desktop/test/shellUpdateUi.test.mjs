@@ -206,7 +206,7 @@ test('index.html preserves existing update IDs and adds in-app download UI eleme
     'reveal-update-download-btn',
     'update-install-hint',
   ]) {
-    assert.equal(html.includes(`id="${id}"`), true, `missing DOM id #${id}`)
+    assert.equal(html.split(`id="${id}"`).length - 1, 1, `expected one DOM id #${id}`)
   }
 
   assert.equal(shellJs.includes('innerHTML'), false, 'shell.mjs must never use innerHTML')

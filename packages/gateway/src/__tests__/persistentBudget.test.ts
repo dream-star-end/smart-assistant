@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { Value } from '@sinclair/typebox/value'
 import { InboundMessage, parsePersistentLimits, parsePlatformReasoningEffort } from '@openclaude/protocol'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
-import { allowsPersistentTurn } from '../inbound/precheck.js'
+import { allowsPersistentTurn, allowsUltraTurn } from '../inbound/precheck.js'
 import { buildLeaderSubmitOptions } from '../inbound/finalizeInbound.js'
 import { executeTurnWithRetryLoop, type TurnRetryLoopDeps } from '../session/turnRetryLoop.js'
 import type { AgentSession } from '../sessionTypes.js'
@@ -161,4 +161,26 @@ test('Persistent turns have no wall-clock timer interrupt and no token cap in tu
   await loopPromise
   assert.equal(controller.signal.aborted, false)
   assert.deepEqual(persistCalls, [])
+})
+
+test('OCV5-1620 remote native options require a matching V4 grant and never authorize another turn', () => {
+  for (const [effortLevel, check] of [['ultra', allowsUltraTurn], ['persistent', allowsPersistentTurn]] as const) {
+    const id = model + '-remote'
+    const request = { ...frame, model: id, effortLevel }
+    const auth = { engine: 'codex', canonicalModel: id,
+      executionBackend: { kind: 'remote-driver-v4', driverId: 'codex', sessionKey },
+      capabilityProfile: { codexTurnEffort: effortLevel } }
+    const allowed = (patch = {}, change = {}) =>
+      check({ ...request, ...patch }, id, { ...auth, ...change } as never, 'main', sessionKey)
+    assert.ok(allowed())
+    assert.ok(!allowed({}, { capabilityProfile: {} }))
+    assert.ok(!allowed({}, { executionBackend: { ...auth.executionBackend, driverId: 'cc' } }))
+    assert.ok(!allowed({}, { executionBackend: { ...auth.executionBackend, sessionKey: 'other' } }))
+    assert.ok(!allowed({}, { canonicalModel: model }))
+    assert.ok(!allowed({ serviceTier: 'fast' }))
+    assert.ok(!allowed({ collabMode: 'advisor' }))
+    assert.ok(!allowed({ conversationMode: 'plan' }))
+    assert.ok(!allowed({ effortLevel: 'high' }))
+    assert.ok(!check(request, id, undefined, 'main', sessionKey))
+  }
 })

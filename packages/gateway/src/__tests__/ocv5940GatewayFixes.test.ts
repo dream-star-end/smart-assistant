@@ -17,7 +17,7 @@ import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, it } from 'node:test'
+import { afterEach, describe, it, type TestContext } from 'node:test'
 import { AUTHORITY_TURN_MAX_LIFETIME_MS } from '@openclaude/protocol'
 import {
   DETACHED_ASK_USER_TTL_MS,
@@ -63,6 +63,12 @@ function makeTempDir(prefix: string): string {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function advanceGrace(t: TestContext, ms: number) {
+  t.mock.timers.tick(ms)
+  // Timer callbacks start promise-backed persistence/renewal. Drain that turn before asserting.
+  await new Promise<void>((done) => setImmediate(done))
 }
 
 function makeTotals() {
@@ -462,7 +468,8 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     }
   }
 
-  it('upgrades disconnected CCB AskUserQuestion after grace to durable detached card, unblocks CCB, and resumes on next-day answer', async () => {
+  it('upgrades disconnected CCB AskUserQuestion after grace to durable detached card, unblocks CCB, and resumes on next-day answer', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { gateway, sinkPayloads, runnerResponses, stampedFrames, inboundDispatches } =
       makeTestGateway({ detachMs: 20 })
     const ccbRequestId = 'call_f8707e05c0094e8d8fc5b3d7'
@@ -486,7 +493,9 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     const armed = scheduleDisconnectedAskUserDetach(gateway, ccbRequestId)
     assert.equal(armed, true)
 
-    await sleep(45)
+    await advanceGrace(t, 19)
+    assert.equal(sinkPayloads.length, 0, 'must not detach before the grace deadline')
+    await advanceGrace(t, 1)
 
     // 1. Durable card persisted to Master PG via V3MasterSink with valid ask-user:<32 hex> id
     assert.equal(sinkPayloads.length, 1)
@@ -548,7 +557,8 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     assert.match(inboundDispatches[0].content.text, /不附带（仅宣传 LexiBlade）/)
   })
 
-  it('detaches when an initially connected WS disconnects mid-wait (_autoDenyPendingPermissions), but cancels if client reconnects within grace', async () => {
+  it('detaches when an initially connected WS disconnects mid-wait (_autoDenyPendingPermissions), but cancels if client reconnects within grace', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { gateway, sinkPayloads, runnerResponses } = makeTestGateway({ detachMs: 30 })
     const reqReconnect = 'perm-reconnect-in-grace'
     const ws = { readyState: 1 }
@@ -576,9 +586,9 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     assert.equal(runnerResponses.length, 0, 'must wait for grace window before detaching')
 
     // Client reconnects at 10ms (within 30ms grace!)
-    await sleep(10)
+    await advanceGrace(t, 10)
     gateway.clientsByPeer.set(PEER_KEY, new Set([{ readyState: 1 }]))
-    await sleep(40)
+    await advanceGrace(t, 20)
 
     assert.equal(sinkPayloads.length, 0, 'reconnected client must NOT trigger detached persist')
     assert.equal(runnerResponses.length, 0, 'reconnected client must keep live CCB prompt open')
@@ -588,7 +598,8 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     assert.equal(kept.blockingUserInput, true)
   })
 
-  it('preserves INC-20260904-EXITPLAN-PROMPT-BURIED: disconnected ExitPlanMode is NEVER detached or auto-denied', async () => {
+  it('preserves INC-20260904-EXITPLAN-PROMPT-BURIED: disconnected ExitPlanMode is NEVER detached or auto-denied', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { gateway, sinkPayloads, runnerResponses } = makeTestGateway({ detachMs: 15 })
     const exitPlanReqId = 'perm-exit-plan-1'
     const expectedExpiry = Date.now() + AUTHORITY_TURN_MAX_LIFETIME_MS
@@ -608,7 +619,7 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
 
     assert.equal(scheduleDisconnectedAskUserDetach(gateway, exitPlanReqId), false)
     gateway._autoDenyPendingPermissions(PEER_KEY)
-    await sleep(35)
+    await advanceGrace(t, 15)
 
     assert.equal(sinkPayloads.length, 0)
     assert.equal(runnerResponses.length, 0)
@@ -618,7 +629,8 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     assert.equal(preserved.blockingUserInput, true)
   })
 
-  it('auto-denies malformed AskUserQuestion payloads after disconnect grace so CCB never deadlocks', async () => {
+  it('auto-denies malformed AskUserQuestion payloads after disconnect grace so CCB never deadlocks', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { gateway, sinkPayloads, runnerResponses } = makeTestGateway({ detachMs: 15 })
     const badReqId = 'perm-malformed-ask'
     gateway._pendingPermissions.set(badReqId, {
@@ -635,7 +647,7 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     })
 
     assert.equal(scheduleDisconnectedAskUserDetach(gateway, badReqId), true)
-    await sleep(35)
+    await advanceGrace(t, 15)
 
     assert.equal(sinkPayloads.length, 0)
     assert.equal(gateway._pendingPermissions.has(badReqId), false)
@@ -644,7 +656,8 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     assert.equal(runnerResponses[0]!.response.behavior, 'deny')
   })
 
-  it('P1-1: ContainerLink / draining bridge socket stays OPEN but per-peer browser detach triggers AskUserQuestion detach without disturbing sibling sessions', async () => {
+  it('P1-1: ContainerLink / draining bridge socket stays OPEN but per-peer browser detach triggers AskUserQuestion detach without disturbing sibling sessions', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { gateway, sinkPayloads, runnerResponses } = makeTestGateway({ detachMs: 20 })
     const sharedContainerLinkWs = { readyState: 1 }
     const SIBLING_PEER_KEY = 'c:4:webchat:sibling-session'
@@ -683,7 +696,7 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     })
 
     assert.equal(scheduleDisconnectedAskUserDetach(gateway, reqId), true)
-    await sleep(45)
+    await advanceGrace(t, 20)
 
     assert.equal(sinkPayloads.length, 1, 'must persist detached card despite OPEN ContainerLink WS')
     assert.equal(runnerResponses.length, 1)
@@ -691,7 +704,8 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     assert.equal(runnerResponses[0]!.response.behavior, 'deny')
   })
 
-  it('P1-3: disconnected Codex free-text AskUserQuestion (options: []) is NEVER detached or auto-denied', async () => {
+  it('P1-3: disconnected Codex free-text AskUserQuestion (options: []) is NEVER detached or auto-denied', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { gateway, sinkPayloads, runnerResponses } = makeTestGateway({ detachMs: 15 })
     gateway.sessions.setLiveSession({
       sessionKey: SESSION_KEY,
@@ -730,20 +744,23 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
 
     assert.equal(scheduleDisconnectedAskUserDetach(gateway, codexReqId), false)
     gateway._autoDenyPendingPermissions(PEER_KEY)
-    await sleep(35)
+    await advanceGrace(t, 15)
 
     assert.equal(sinkPayloads.length, 0)
     assert.equal(runnerResponses.length, 0, 'Codex blocking question must remain untouched')
     assert.equal(gateway._pendingPermissions.has(codexReqId), true)
   })
 
-  it('P1-4 + R2-P1-3: unconfirmed persistence keeps original prompt and retries once storage recovers while user stays offline', async () => {
+  it('P1-4 + R2-P1-3: unconfirmed persistence keeps original prompt and retries once storage recovers while user stays offline', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { gateway, runnerResponses } = makeTestGateway({ detachMs: 15 })
+    let failures = 0
     let sinkHealthy = false
     const persistedCards: V3MasterSinkPayload[] = []
     setV3MasterSinkSingleton(
       mockSink(async (payload) => {
         if (!sinkHealthy) {
+          failures++
           return { ok: false, queued: false, droppedReason: 'disk_full' } as PersistOutcome
         }
         persistedCards.push(payload)
@@ -766,8 +783,9 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     })
 
     assert.equal(scheduleDisconnectedAskUserDetach(gateway, reqId), true)
-    await sleep(22)
+    await advanceGrace(t, 15)
 
+    assert.equal(failures, 1, 'must have attempted persistence before recovery')
     assert.equal(runnerResponses.length, 0, 'must NOT tell CCB the card was persisted when sink failed')
     assert.equal(
       gateway._pendingPermissions.has(reqId),
@@ -781,7 +799,7 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
 
     // Storage recovers while user remains offline -> scheduled retry upgrades cleanly
     sinkHealthy = true
-    await sleep(30)
+    await advanceGrace(t, 15)
     assert.equal(persistedCards.length, 1, 'retry must persist card once storage recovers')
     assert.equal(runnerResponses.length, 1, 'retry must unblock CCB runner after persistence succeeds')
     assert.equal(
@@ -790,7 +808,8 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     )
   })
 
-  it('R2-P1-1 & R2-P1-2: recoveryOnly hello keeps browser presence offline, and Remote CCB capabilities upgrade on disconnect', async () => {
+  it('R2-P1-1 & R2-P1-2: recoveryOnly hello keeps browser presence offline, and Remote CCB capabilities upgrade on disconnect', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const { gateway, sinkPayloads, runnerResponses } = makeTestGateway({ detachMs: 15 })
     // RemoteEngineAdapter with authorityEngine='ccb' sets supportsDisconnectedAskUserDetach: true
     gateway.sessions.setLiveSession({
@@ -832,14 +851,15 @@ describe('OCV5-940 Bug 3 — disconnected AskUserQuestion graceful detach & onli
     })
 
     assert.equal(scheduleDisconnectedAskUserDetach(gateway, remoteCcbReqId), true)
-    await sleep(35)
+    await advanceGrace(t, 15)
     assert.equal(sinkPayloads.length, 1, 'Remote CCB must upgrade offline AskUserQuestion despite open recovery WS')
     assert.equal(runnerResponses.length, 1)
   })
 })
 
 describe('OCV5-940 Bug 5 — fenced turn lease rejection reaps wedged CCB runner without harming new turns', () => {
-  it('TURN_NOT_ACTIVE immediately interrupts and forces shutdown after grace when turn remains stuck', async () => {
+  it('TURN_NOT_ACTIVE immediately interrupts and forces shutdown after grace when turn remains stuck', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const sub = new FakeCcbSubprocess()
     const adapter = new CcbAdapter({} as EngineCreateOpts, sub as unknown as SubprocessRunner)
     const turn = adapter.submitTurn({
@@ -877,11 +897,13 @@ describe('OCV5-940 Bug 5 — fenced turn lease rejection reaps wedged CCB runner
 
     assert.ok(tickBox.fn, 'initial lease renewal timer must be scheduled')
     tickBox.fn()
-    await sleep(5)
+    await advanceGrace(t, 0)
     assert.equal(sub.interrupts, 1, 'must immediately call runner.interrupt() on TURN_NOT_ACTIVE')
     assert.equal(sub.shutdowns, 0, 'must wait for shutdown grace before force-killing')
 
-    await sleep(35)
+    await advanceGrace(t, 19)
+    assert.equal(sub.shutdowns, 0)
+    await advanceGrace(t, 1)
     assert.equal(
       sub.shutdowns,
       1,
@@ -974,7 +996,8 @@ describe('OCV5-940 Bug 5 — fenced turn lease rejection reaps wedged CCB runner
     assert.equal(summary2.assistantText, 'turn 2 succeeded')
   })
 
-  it('cancels forced shutdown when turn finishes cooperatively or a successor turn becomes active, and ignores MODEL_CONFIG_CHANGED', async () => {
+  it('cancels forced shutdown when turn finishes cooperatively or a successor turn becomes active, and ignores MODEL_CONFIG_CHANGED', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     // Case A: Turn 1 receives TURN_FINALIZED, then Turn 1 finishes and Turn 2 starts within grace window
     const sub = new FakeCcbSubprocess()
     const adapter = new CcbAdapter({} as EngineCreateOpts, sub as unknown as SubprocessRunner)
@@ -1011,7 +1034,7 @@ describe('OCV5-940 Bug 5 — fenced turn lease rejection reaps wedged CCB runner
     }
 
     tick1.fn!()
-    await sleep(5)
+    await advanceGrace(t, 0)
     assert.equal(sub.interrupts, 1)
 
     // Turn 1 finishes cooperatively and Turn 2 starts immediately before the 30ms grace expires
@@ -1025,7 +1048,7 @@ describe('OCV5-940 Bug 5 — fenced turn lease rejection reaps wedged CCB runner
     })
     await turn2.submitted
 
-    await sleep(50)
+    await advanceGrace(t, 30)
     assert.equal(sub.shutdowns, 0, 'Turn 1 grace timer must NEVER shut down Turn 2')
 
     // Case B: MODEL_CONFIG_CHANGED stops renewal without interrupting or shutting down Turn 2
@@ -1052,7 +1075,7 @@ describe('OCV5-940 Bug 5 — fenced turn lease rejection reaps wedged CCB runner
     }
 
     tick2.fn!()
-    await sleep(35)
+    await advanceGrace(t, 20)
     assert.equal(sub.interrupts, 1, 'MODEL_CONFIG_CHANGED must NOT interrupt live turn')
     assert.equal(sub.shutdowns, 0, 'MODEL_CONFIG_CHANGED must NOT shut down live turn')
 

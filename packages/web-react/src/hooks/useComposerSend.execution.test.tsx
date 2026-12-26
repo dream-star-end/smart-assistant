@@ -117,10 +117,16 @@ test("a stale degraded model is blocked before it reaches the bridge", async () 
   }
 });
 
+const remoteAstra = {
+  id: "gpt-6.3-astra-remote", engine: "codex", placement: "remote_pool",
+  supported_efforts: ["max" as const],
+  remote_codex_options: { ultra: true, persistent: true, service_tiers: ["fast"] as const },
+} as const;
+
 for (const [model, mode] of [
   ["gpt-6.3-astra", "team"], ["gpt-6.2-sol", "team"],
   ["gpt-6.3-astra-400k", "solo"], ["gpt-6.3-astra-1m", "swarm"],
-  ["gpt-6.3-astra", "solo"], ["gpt-6.3-astra", "swarm"],
+  ["gpt-6.3-astra", "solo"], ["gpt-6.3-astra", "swarm"], [remoteAstra.id, "solo"],
 ] as const) {
   test("chat keeps the selected Ultra across turns and a remount until changed: " + model + "/" + mode, async () => {
     const id = "web1342";
@@ -130,7 +136,8 @@ for (const [model, mode] of [
     const send = vi.fn(async () => true);
     const fixture = {
       activeId: id, draftSessionId: id, user: { id: "u" }, auth, authRef: { current: auth },
-      agent: { id: "main" }, demo: false, modelId: model, models: [{ id: model, engine: "codex", supported_efforts: ["max"] }],
+      agent: { id: "main" }, demo: false, modelId: model,
+      models: [model === remoteAstra.id ? remoteAstra : { id: model, engine: "codex", supported_efforts: ["max"] }],
       publicCfg: { featureCodexUltraOnce: true }, preferenceEffort: "high", collabUi: { ...EMPTY_COLLAB_UI, mode },
       sessions: [{ id, ownerUserId: "u", messageCount: 1, modelId: model }],
       collabEpochRef: { current: 0 }, selectedSessionIdRef: { current: id },
@@ -195,16 +202,16 @@ test("Ultra selection stays local to eligible chat, never expands preheat, accou
   expect(astra.supported_efforts).toEqual(["max"]);
 });
 
-test("Persistent overrides a saved Ultra only for this submission, before queueing", async () => {
+test.each(["gpt-6.3-astra", remoteAstra.id])("Persistent overrides a saved Ultra only for this submission: %s", async (model) => {
   const id = "web1368";
-  const model = "gpt-6.3-astra";
   const noop = () => {};
   const auth = createMemoryAuthSession(noop, "fixture");
   const send = vi.fn(async (_payload: Record<string, unknown>) => true);
   const toast = vi.fn();
   const fixture = {
     activeId: id, draftSessionId: id, user: { id: "u" }, auth, authRef: { current: auth },
-    agent: { id: "main" }, demo: false, modelId: model, models: [{ id: model, engine: "codex", supported_efforts: ["max"] }],
+    agent: { id: "main" }, demo: false, modelId: model,
+    models: [model === remoteAstra.id ? remoteAstra : { id: model, engine: "codex", supported_efforts: ["max"] }],
     publicCfg: { featureCodexUltraOnce: true, featureCodexPersistent: true, featureSessionGoals: false }, sessionEffort: "ultra", collabUi: { ...EMPTY_COLLAB_UI, mode: "solo" },
     sessions: [{ id, ownerUserId: "u", messageCount: 1, modelId: model }],
     collabEpochRef: { current: 0 }, selectedSessionIdRef: { current: id },
@@ -236,10 +243,20 @@ test("Persistent overrides a saved Ultra only for this submission, before queuei
       expect(await execute()).toBe(false);
     }
     expect(send).toHaveBeenCalledTimes(2);
+    if (model === remoteAstra.id) {
+      hook.rerender({ ...fixture, sessionEffort: "max", serviceTier: "fast" });
+      expect(await hook.result.current.send("fast")).toBe(true);
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ model, effortLevel: "max", serviceTier: "fast" }));
+      hook.rerender({ ...fixture, serviceTier: "fast", models: [{ ...remoteAstra, supported_efforts: ["max"], remote_codex_options: undefined }] });
+      expect(await execute()).toBe(false);
+      expect(await hook.result.current.send("ordinary")).toBe(true);
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ model, effortLevel: null }));
+      expect(send.mock.calls.at(-1)?.[0]).not.toHaveProperty("serviceTier");
+    }
   } finally { hook.unmount(); }
 });
 
-test("only local Astra variants are eligible; replayEffort preserves persistent without limits", async () => {
+test("only eligible Astra variants are offered; replayEffort preserves persistent without limits", async () => {
   const { canRunPersistent, replayEffort } = await import("../lib/persistentTurn");
   const model = { id: "gpt-6.3-astra", engine: "codex" as const };
   for (const id of [model.id, `${model.id}-400k`, `${model.id}-1m`]) {

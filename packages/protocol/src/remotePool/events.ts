@@ -5,6 +5,9 @@
  *
  * Drivers return data only; they never authorize tools, release slots, or settle billing.
  */
+import { remoteCodexBaseId } from '../engineModels.js'
+import { INFERENCE_SERVICE_TIERS, type InferenceServiceTier } from '../inference-pool/contracts.js'
+import { remoteCodexServiceTiers, supportedServiceTiers } from '../serviceTiers.js'
 import { assertWellFormedJsonValue, remoteCanonicalSha256 } from './canonical.js'
 
 export const REMOTE_DRIVER_PROTOCOL_VERSION = 4 as const
@@ -180,6 +183,8 @@ export interface RemoteProbedModel {
   readonly upstreamModelId: string
   readonly displayName: string
   readonly supportedEfforts: readonly string[]
+  /** Absent on older probes; an explicit list restricts the model's speed tiers. */
+  readonly supportedServiceTiers?: readonly InferenceServiceTier[]
   readonly defaultEffort: string | null
   readonly supportsAdaptiveThinking: boolean
   readonly supportsVision: boolean
@@ -285,6 +290,10 @@ export function validateRemoteProbeSnapshot(raw: unknown): RemoteDriverModelSnap
         typeof m.displayName === 'string' &&
         Array.isArray(m.supportedEfforts) &&
         m.supportedEfforts.every((e) => typeof e === 'string') &&
+        (m.supportedServiceTiers === undefined ||
+          (Array.isArray(m.supportedServiceTiers) &&
+            m.supportedServiceTiers.every((tier) => INFERENCE_SERVICE_TIERS.includes(tier)) &&
+            new Set(m.supportedServiceTiers).size === m.supportedServiceTiers.length)) &&
         (m.defaultEffort === null ||
           (typeof m.defaultEffort === 'string' && m.supportedEfforts.includes(m.defaultEffort))) &&
         typeof m.supportsAdaptiveThinking === 'boolean' &&
@@ -296,6 +305,9 @@ export function validateRemoteProbeSnapshot(raw: unknown): RemoteDriverModelSnap
       upstreamModelId: m.upstreamModelId,
       displayName: m.displayName,
       supportedEfforts: [...(m.supportedEfforts as string[])],
+      ...(m.supportedServiceTiers === undefined
+        ? {}
+        : { supportedServiceTiers: [...(m.supportedServiceTiers as InferenceServiceTier[])] }),
       defaultEffort: m.defaultEffort as string | null,
       supportsAdaptiveThinking: m.supportsAdaptiveThinking,
       supportsVision: m.supportsVision,
@@ -320,6 +332,38 @@ export function validateRemoteProbeSnapshot(raw: unknown): RemoteDriverModelSnap
     rawResponseSha256: s.rawResponseSha256,
     observedAt: s.observedAt,
   })
+}
+
+/**
+ * Cold placement and live-lane reuse must consult the same model and account.
+ * Other drivers retain their historical alias fallback; Codex must never borrow
+ * a sibling's effort or speed capabilities just because it was probed first.
+ */
+export function remoteProbeModelForPlacement(
+  probe: RemoteProbeSnapshot,
+  driverId: string,
+  canonicalModel: string,
+  upstreamModel: string,
+  logicalModel: string,
+) {
+  const exact = probe.models.find((m) => m.upstreamModelId === upstreamModel)
+  const codexBase = remoteCodexBaseId(canonicalModel)
+  if (driverId === 'codex' || codexBase) {
+    if (driverId !== 'codex' || (codexBase && codexBase !== upstreamModel) ||
+        !exact || probe.driverId !== driverId || probe.engineId !== driverId ||
+        !probe.authPresent || !probe.accountObserved) return undefined
+    return {
+      ...exact,
+      supportedServiceTiers: ['standard' as const, ...remoteCodexServiceTiers(canonicalModel, probe, exact)],
+    }
+  }
+  const model = exact ?? probe.models.find((m) => m.upstreamModelId === logicalModel) ?? probe.models[0]
+  if (!model) return undefined
+  const tiers = model.supportedServiceTiers ?? supportedServiceTiers(canonicalModel)
+  return {
+    ...model,
+    supportedServiceTiers: ['standard' as const, ...tiers.filter((t) => t !== 'standard')],
+  }
 }
 
 function need(condition: unknown, code = 'REMOTE_DRIVER_EVENT_INVALID'): asserts condition {

@@ -701,7 +701,7 @@ test("OCV5-313 the stop wait is bounded and a late or failing stop is still obse
     const failing = echoRejectedService(async () => { throw new Error("BOX_CANCEL_IDENTITY_INVALID"); });
     const failed = await failing.service.fetch(call(resultBody));
     await assert.rejects(failed.text(), /BOX_TOOL_ECHO_CONTENT_MISMATCH/);
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(unhandled, []);
   } finally { process.off("unhandledRejection", onUnhandled); }
 });

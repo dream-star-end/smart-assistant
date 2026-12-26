@@ -362,7 +362,7 @@ describe('oc-trace PG dedup, concurrency, and time-window handoff', () => {
       query: async (sql, vars) => {
         activeQueries += 1
         maxConcurrentQueries = Math.max(maxConcurrentQueries, activeQueries)
-        await new Promise((resolve) => setTimeout(resolve, 10))
+        await new Promise<void>((resolve) => setImmediate(resolve))
         activeQueries -= 1
         if (vars.ids) queriedIdBatches.push(vars.ids)
         if (sql.includes('FROM turn_dispatches') && vars.ids?.includes(T_HIT)) {

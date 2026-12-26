@@ -116,7 +116,7 @@ class Client(unittest.TestCase):
         self.wt.dispatch.assert_called_once()
 
     def test_local_diagnostics_and_cold_deadline(self):
-        self.assertGreater(pool.RELAY_SEC, 10 + 300 + 300 + 90 + 890)
+        self.assertGreater(pool.RELAY_SEC, 2 * 10 + 300 + 300 + 90 + 90 + 890)
         with patch.dict(os.environ, {
             'OC_POOL_BROKER_ENV': '/nonexistent/oc-v5-pool-broker.env',
             'OC_POOL_SKIP_COMMERCIAL_QUEUE_CHECK': '',
@@ -164,6 +164,8 @@ class Client(unittest.TestCase):
         self.assertTrue(doc['remote_configured'])
         self.assertTrue(doc['available'])
         self.assertEqual(doc['targets_configured'], 1)
+        self.assertEqual((doc['queue_wait_sec'], doc['pressure_queue_wait_sec']), (8, 60))
+        self.assertIsNone(doc['queue_24h_last_1000_lines'])
         self.assertIsNone(doc['offload_history_24h_last_1000_lines'])
         self.assertNotIn('64.90.11.24', raw)
         self.assertNotIn('PRIVATE_KEY_SECRET', raw)

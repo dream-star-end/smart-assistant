@@ -111,33 +111,34 @@ test('fragmented decode across pushes', () => {
 
 test('unknown type fail-closes the mux http server', async () => {
   const pair = createMuxLoopbackPair()
-  let closed = false
+  const failures = []
   const server = attachMuxHttpServer({
     transport: pair.desktop,
     handler: async () => ({ status: 200, headers: [], body: '' }),
-    onFailClosed: () => { closed = true },
+    onFailClosed: (err) => failures.push(err.code),
   })
   pair.master.send(encodeFrame(0x99, 0, 1, Buffer.from('nope')))
-  await new Promise((r) => setTimeout(r, 20))
-  assert.equal(closed, true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(failures, ['PROTOCOL'])
   assert.equal(server.closed, true)
 })
 
 test('bad header payloadLen fail-closes the mux http server', async () => {
   const pair = createMuxLoopbackPair()
-  let closed = false
-  attachMuxHttpServer({
+  const failures = []
+  const server = attachMuxHttpServer({
     transport: pair.desktop,
     handler: async () => ({ status: 200, headers: [], body: '' }),
-    onFailClosed: () => { closed = true },
+    onFailClosed: (err) => failures.push(err.code),
   })
   const hdr = Buffer.alloc(10)
   hdr.writeUInt8(MuxType.HTTP_DATA, 0)
   hdr.writeUInt32BE(1, 2)
   hdr.writeUInt32BE(MAX_FRAME_PAYLOAD + 1, 6)
   pair.master.send(hdr)
-  await new Promise((r) => setTimeout(r, 20))
-  assert.equal(closed, true)
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(failures, ['BODY_TOO_LARGE'])
+  assert.equal(server.closed, true)
 })
 
 test('full 65536B payload Mux frame encodes and decodes cleanly (65546B wire)', () => {

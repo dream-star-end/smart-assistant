@@ -21,6 +21,9 @@ import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { describe, it } from 'node:test'
 import { createMemoryDirForAgentDir } from '@openclaude/storage'
+import { AGENT_ROUTES, type AgentRoutesIo } from '../routes/agents.js'
+import { dispatchRoutes } from '../routes/routeTable.js'
+import { handleAutoDreamReport, type AgentHandlersHost } from '../agentHandlers.js'
 import {
   deriveMemoryDescription,
   ensureMemoryContentDescription,
@@ -52,7 +55,6 @@ function extractMethodBody(source: string, methodName: string): string {
 
 const handleMemory = extractMethodBody(AGENT_HANDLERS_TS, 'handleMemory')
 const handleMemoryFile = extractMethodBody(AGENT_HANDLERS_TS, 'handleMemoryFile')
-const handleAutoDreamReport = extractMethodBody(AGENT_HANDLERS_TS, 'handleAutoDreamReport')
 
 describe('handleMemory(memdir)', () => {
   it('user 目标底层换 userProfile(读/写),结构不变', () => {
@@ -115,21 +117,54 @@ describe('handleMemoryFile(memdir files/:file)', () => {
 
 describe('dispatch 注册 files/:file 路由', () => {
   it('/memory/files/:file 路由存在并派发到 handleMemoryFile', () => {
-    // FINDINGS §7.5 2b: the dispatch lives in the AGENT_ROUTES table; the handler stays on the Gateway.
-    const AGENT_ROUTES_TS = readFileSync(join(__dirname, '..', 'routes', 'agents.ts'), 'utf-8')
-    assert.match(AGENT_ROUTES_TS, /\\\/memory\\\/files\\\/\(\[\^\/\]\+\)\$/)
-    assert.match(AGENT_ROUTES_TS, /io\.handleMemoryFile\(/)
+    const calls: string[][] = []
+    const io = {
+      handleMemoryFile: async (_req: IncomingMessage, _res: ServerResponse, id: string, file: string) => {
+        calls.push([id, file])
+      },
+    } as unknown as AgentRoutesIo
+    const dispatch = (file: string) => dispatchRoutes(AGENT_ROUTES, io, mockReq('GET'), mockRes().res,
+      new URL('http://localhost/api/agents/main/memory/files/' + file))
+    assert.equal(dispatch('project-a.md'), true)
+    assert.equal(dispatch('subdir/project-a.md'), false)
+    assert.deepEqual(calls, [['main', 'project-a.md']])
+    // The thin Gateway adapter must still forward into this route table.
     assert.match(SERVER_TS, /handleMemoryFile: \(\.\.\.args\) => gw\.handleMemoryFile\(\.\.\.args\)/)
   })
 })
 
 describe('Auto-Dream 用户可见报告路由', () => {
-  it('只允许 GET、隐藏系统 agent 返回 404，并调用严格投影服务', () => {
-    // FINDINGS §7.5 2b: the route pattern lives in the AGENT_ROUTES table
-    assert.match(readFileSync(join(__dirname, '..', 'routes', 'agents.ts'), 'utf-8'), /auto-dream-report/)
-    assert.match(handleAutoDreamReport, /isHiddenSystemAgentId\(agentId\)/)
-    assert.match(handleAutoDreamReport, /req\.method !== 'GET'/)
-    assert.match(handleAutoDreamReport, /this\.autoDream\.getPublicStatus\(agentId\)/)
+  it('只允许 GET、隐藏系统 agent 返回 404，并调用严格投影服务', async () => {
+    const calls: string[] = []
+    const publicStatus = { state: 'idle' }
+    const result = async (method: string, agentId: string) => {
+      const r = mockRes()
+      const host = {
+        sendError: (_res: ServerResponse, status: number) => r.res.writeHead(status),
+        sendJson: (_res: ServerResponse, status: number, body: unknown) => r.res.writeHead(status).end(JSON.stringify(body)),
+        autoDream: { getPublicStatus: async (id: string) => { calls.push(id); return publicStatus } },
+      } as unknown as AgentHandlersHost
+      let completed: Promise<void> | undefined
+      const io = {
+        handleAutoDreamReport(req: IncomingMessage, res: ServerResponse, id: string) {
+          completed = handleAutoDreamReport.call(host, req, res, id)
+          return completed
+        },
+        sendInternalError: () => {},
+      } as unknown as AgentRoutesIo
+      assert.ok(dispatchRoutes(AGENT_ROUTES, io, mockReq(method), r.res,
+        new URL(`http://localhost/api/agents/${agentId}/auto-dream-report`)))
+      assert.ok(completed)
+      await completed
+      return r
+    }
+    assert.equal((await result('POST', 'main')).status(), 405)
+    assert.equal((await result('GET', 'hidden-reviewer')).status(), 404)
+    assert.deepEqual(calls, [])
+    const r = await result('GET', 'main')
+    assert.equal(r.status(), 200)
+    assert.deepEqual(r.json(), publicStatus)
+    assert.deepEqual(calls, ['main'])
   })
 })
 
@@ -305,8 +340,12 @@ describe('OCV5-1007 后端记忆接口升级', () => {
 
   it('handleMemory GET 透出 source / sourceSessionId 且 routes/agents.ts 注册了 batch-delete', () => {
     assert.match(handleMemory, /sourceSessionId/)
-    const AGENT_ROUTES_TS = readFileSync(join(__dirname, '..', 'routes', 'agents.ts'), 'utf-8')
-    assert.match(AGENT_ROUTES_TS, /memory\\\/files\\\/batch-delete/)
-    assert.match(AGENT_ROUTES_TS, /handleAgentMemoryFilesBatchDelete\(/)
+    const r = mockRes()
+    const io = {
+      handleMemoryFile: () => assert.fail('batch-delete must not dispatch as a file name'),
+    } as unknown as AgentRoutesIo
+    assert.ok(dispatchRoutes(AGENT_ROUTES, io, mockReq('GET'), r.res,
+      new URL('http://localhost/api/agents/main/memory/files/batch-delete')))
+    assert.equal(r.status(), 405, 'only the dedicated POST handler rejects GET before reading storage')
   })
 })

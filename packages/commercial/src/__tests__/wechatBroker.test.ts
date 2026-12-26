@@ -14,7 +14,7 @@
  * Run: npx tsx --test packages/commercial/src/__tests__/wechatBroker.test.ts
  */
 
-import { describe, test } from "node:test"
+import { describe, test, type TestContext } from "node:test"
 import assert from "node:assert/strict"
 import type { IncomingMessage, ServerResponse } from "node:http"
 import { Readable } from "node:stream"
@@ -330,8 +330,19 @@ async function flushMicrotasks(rounds = 3): Promise<void> {
 
 // ─── 1. lifecycle ──────────────────────────────────────────────────────────
 
+// Advance one scheduling boundary at a time. The SQL promises must settle
+// before advancing again: each loop rearms itself in its own finally block.
+function brokerClock(t: TestContext) {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  return async (ms = 1) => {
+    t.mock.timers.tick(ms)
+    await new Promise((done) => setImmediate(done))
+  }
+}
+
 describe("wechatBroker — lifecycle", () => {
-  test("start() 启动后 stop() 能干净停下来:停后不再有 reconcile tick", async () => {
+  test("start() 启动后 stop() 能干净停下来:停后不再有 reconcile tick", async (t) => {
+    const advance = brokerClock(t)
     // 原来只有 `assert.ok(true) // 走到这里没抛即可` —— 用例名说"干净停下来",
     // 断言却只覆盖"不抛"。stop() 漏清 timer(会话泄漏/停不掉的经典形态)照样绿。
     // 现在用 allMasterWsessRows spy 锁真语义:stop() 之后 tick 计数必须冻结。
@@ -340,16 +351,18 @@ describe("wechatBroker — lifecycle", () => {
       makeDeps({ allMasterWsessRows: allRows.fn, reconcileIntervalMs: 5 }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 40))
+    await advance()
+    await advance(5)
     const ticksWhileRunning = allRows.spy.calls
-    assert.ok(ticksWhileRunning > 0, "启动后 reconcile 必须真的跑起来(否则本用例空过)")
+    assert.equal(ticksWhileRunning, 2, "启动后 reconcile 必须真的跑起来(否则本用例空过)")
     await broker.stop()
     const ticksAtStop = allRows.spy.calls
-    await new Promise((r) => setTimeout(r, 40))
+    await advance(10)
     assert.equal(allRows.spy.calls, ticksAtStop, "stop() 之后不得再有 reconcile tick")
   })
 
-  test("start() 是幂等的:连续 start 两次不会双开 timer", async () => {
+  test("start() 是幂等的:连续 start 两次不会双开 timer", async (t) => {
+    const advance = brokerClock(t)
     const allRows = makeAllMasterWsessRows([])
     const broker = makeWechatBroker(
       makeDeps({
@@ -360,25 +373,26 @@ describe("wechatBroker — lifecycle", () => {
     broker.start()
     broker.start() // 不应该再启动一次
     // 给 setTimeout(0) 跑一遍
-    await new Promise((r) => setTimeout(r, 20))
+    await advance()
     await broker.stop()
     // 首轮 reconcile tick 应该只跑一次,而不是两次(否则 spy.calls=2)
     assert.equal(allRows.spy.calls, 1, `expected 1 reconcile call, got ${allRows.spy.calls}`)
   })
 
-  test("start → stop → start 循环:第二次 start 必须重置 stopFlag(否则 timer 不再 schedule)", async () => {
+  test("start → stop → start 循环:第二次 start 必须重置 stopFlag(否则 timer 不再 schedule)", async (t) => {
+    const advance = brokerClock(t)
     const allRows = makeAllMasterWsessRows([])
     const broker = makeWechatBroker(
       makeDeps({ allMasterWsessRows: allRows.fn, reconcileIntervalMs: 60_000 }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 10))
+    await advance()
     await broker.stop()
     const callsAfterFirst = allRows.spy.calls
     assert.ok(callsAfterFirst >= 1)
 
     broker.start()
-    await new Promise((r) => setTimeout(r, 10))
+    await advance()
     await broker.stop()
     // 第二轮启动后 reconcile 必须再跑过一次
     assert.ok(
@@ -387,7 +401,8 @@ describe("wechatBroker — lifecycle", () => {
     )
   })
 
-  test("stop() 等 inFlight reconcile 跑完后再返回(slow allMasterWsessRows)", async () => {
+  test("stop() 等 inFlight reconcile 跑完后再返回(slow allMasterWsessRows)", async (t) => {
+    const advance = brokerClock(t)
     let resolveSlow: (() => void) | undefined
     const slow = new Promise<void>((r) => {
       resolveSlow = r
@@ -403,34 +418,43 @@ describe("wechatBroker — lifecycle", () => {
     )
     broker.start()
     // 让 setTimeout(0) 把 tickReconcile 推进 inFlight
-    await new Promise((r) => setTimeout(r, 5))
-    const stopPromise = broker.stop()
-    // 立刻 resolve slow tick
+    await advance()
+    let stopped = false
+    const stopPromise = broker.stop().then(() => { stopped = true })
+    await advance()
+    assert.equal(stopped, false, "stop must not finish before the pending reconcile")
+    assert.equal(rowsResolved, false)
     resolveSlow!()
     await stopPromise
     assert.equal(rowsResolved, true, "stop() 应该等 inFlight tickReconcile 走完")
   })
 
-  test("brokerEnabled = false 启动:reconcile / housekeeping tick 跳过(allMasterWsessRows 不被调)", async () => {
+  test("brokerEnabled = false 启动:reconcile / housekeeping tick 跳过(allMasterWsessRows 不被调)", async (t) => {
+    const advance = brokerClock(t)
     const allRows = makeAllMasterWsessRows([])
+    let enabledChecks = 0
     const broker = makeWechatBroker(
       makeDeps({
-        brokerEnabled: () => false,
+        brokerEnabled: () => { enabledChecks++; return false },
         allMasterWsessRows: allRows.fn,
         reconcileIntervalMs: 60_000,
       }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 10))
+    await advance()
     await broker.stop()
+    assert.ok(enabledChecks > 0, "the disabled gate must actually run")
     assert.equal(allRows.spy.calls, 0, "disabled 状态下 reconcile 不应触发")
   })
 
-  test("brokerEnabled() callback 抛 → broker 视为 disabled(防御性兜底)", async () => {
+  test("brokerEnabled() callback 抛 → broker 视为 disabled(防御性兜底)", async (t) => {
+    const advance = brokerClock(t)
     const allRows = makeAllMasterWsessRows([])
+    let enabledChecks = 0
     const broker = makeWechatBroker(
       makeDeps({
         brokerEnabled: () => {
+          enabledChecks++
           throw new Error("config service down")
         },
         allMasterWsessRows: allRows.fn,
@@ -438,8 +462,9 @@ describe("wechatBroker — lifecycle", () => {
       }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 10))
+    await advance()
     await broker.stop()
+    assert.ok(enabledChecks > 0, "the disabled gate must actually run")
     assert.equal(allRows.spy.calls, 0)
   })
 
@@ -450,17 +475,19 @@ describe("wechatBroker — lifecycle", () => {
     await assert.doesNotReject(() => broker.stop())
   })
 
-  test("stop() 幂等:重复 stop 不抛,且不会把已停的 broker 重新拉起", async () => {
+  test("stop() 幂等:重复 stop 不抛,且不会把已停的 broker 重新拉起", async (t) => {
+    const advance = brokerClock(t)
     const allRows = makeAllMasterWsessRows([])
     const broker = makeWechatBroker(
       makeDeps({ allMasterWsessRows: allRows.fn, reconcileIntervalMs: 5 }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 30))
+    await advance()
     await broker.stop()
     await assert.doesNotReject(() => broker.stop())
     const ticksAfterSecondStop = allRows.spy.calls
-    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(ticksAfterSecondStop, 1)
+    await advance(10)
     assert.equal(
       allRows.spy.calls,
       ticksAfterSecondStop,
@@ -468,7 +495,8 @@ describe("wechatBroker — lifecycle", () => {
     )
   })
 
-  test("start/stop race:start() 在 stop() inFlight 期间调入 → await stop 完成后 broker 已重启", async () => {
+  test("start/stop race:start() 在 stop() inFlight 期间调入 → await stop 完成后 broker 已重启", async (t) => {
+    const advance = brokerClock(t)
     // Codex r5 IMPORTANT#1:旧实现 start() 看到 inFlight 就早退,等 stop 完成留下
     // stopFlag=true、timer 都已清,重启意图被吞掉。新实现用 stoppingPromise +
     // restartRequested 双 flag,在 stop 的 finally 里完成重启。
@@ -495,7 +523,8 @@ describe("wechatBroker — lifecycle", () => {
 
     broker.start()
     // 让 setTimeout(0) 把第一次 tickReconcile 推进 inFlight
-    await new Promise((r) => setTimeout(r, 10))
+    await advance()
+    assert.equal(tickCount, 1, "first reconcile must be in flight")
 
     // 此刻 reconcileInFlight 非空(等 slow);开始 stop 但不 await
     const stopPromise = broker.stop()
@@ -506,7 +535,7 @@ describe("wechatBroker — lifecycle", () => {
     await stopPromise
 
     // 等第二轮 reconcile tick(由 doStart 调度的 delay=0 setTimeout)走起来
-    await new Promise((r) => setTimeout(r, 20))
+    await advance()
 
     // 最终清理
     await broker.stop()
@@ -518,7 +547,8 @@ describe("wechatBroker — lifecycle", () => {
     )
   })
 
-  test("start/stop race:start → stop → stop 双 stop 取消 pending restart(最后动作=stop 时不能 RUNNING 收尾)", async () => {
+  test("start/stop race:start → stop → stop 双 stop 取消 pending restart(最后动作=stop 时不能 RUNNING 收尾)", async (t) => {
+    const advance = brokerClock(t)
     // start; stopP=stop; start (此时 restartRequested=true); stop (第二次,应该取消
     // restartRequested);await stopP;期望:broker 停止,**没有**重启。
     let resolveSlow: (() => void) | undefined
@@ -536,7 +566,8 @@ describe("wechatBroker — lifecycle", () => {
     )
 
     broker.start()
-    await new Promise((r) => setTimeout(r, 10))
+    await advance()
+    assert.equal(tickCount, 1, "first reconcile must be in flight")
 
     const stopPromise1 = broker.stop()
     broker.start() // 在 stop 进行中 → restartRequested=true
@@ -546,7 +577,7 @@ describe("wechatBroker — lifecycle", () => {
     await Promise.all([stopPromise1, stopPromise2])
 
     // 给 setTimeout 机会调度新一轮 tick(若错误地重启了的话)
-    await new Promise((r) => setTimeout(r, 30))
+    await advance()
 
     // 必须停在 1 — 不能有第二轮 tick(意味着没重启)
     assert.equal(tickCount, 1, `expected tickCount=1 (no restart), got ${tickCount}`)
@@ -1702,11 +1733,14 @@ describe("wechatBroker — reconcile", () => {
     assert.equal(soft.spy.calls.length, 0)
   })
 
-  test("allMasterWsessRows 抛 → reconcile 安全退出,不调 softDelete,broker 仍能继续", async () => {
+  test("allMasterWsessRows 抛 → reconcile 安全退出,不调 softDelete,broker 仍能继续", async (t) => {
+    const advance = brokerClock(t)
+    let attempts = 0
     const soft = makeSoftDelete()
     const broker = makeWechatBroker(
       makeDeps({
         allMasterWsessRows: async () => {
+          attempts++
           throw new Error("master sqlite down")
         },
         softDeleteMasterSession: soft.fn,
@@ -1714,21 +1748,26 @@ describe("wechatBroker — reconcile", () => {
       }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 20))
+    await advance()
+    await advance(60_000)
     await broker.stop()
+    assert.equal(attempts, 2, "reconcile must rearm after a read error")
     assert.equal(soft.spy.calls.length, 0)
   })
 
-  test("activeWsessIdsFromPg(pgPool 查 wechat_session_pointer)抛 → reconcile 安全退出,不调 softDelete", async () => {
+  test("activeWsessIdsFromPg(pgPool 查 wechat_session_pointer)抛 → reconcile 安全退出,不调 softDelete", async (t) => {
+    const advance = brokerClock(t)
     // Codex r5 NIT:broker.ts:352 已 try/catch,加直接覆盖测试。
     const all = makeAllMasterWsessRows([
       { id: SESSION_A, userId: "c:1", createdAt: FIXED_NOW - 100_000 },
     ])
     const soft = makeSoftDelete()
     // pool 在 SELECT current_session_id 时直接抛
+    let failedReads = 0
     const pool = {
       query: async (sql: string) => {
         if (/SELECT current_session_id FROM wechat_session_pointer/i.test(sql)) {
+          failedReads++
           throw new Error("pg connection refused")
         }
         return { rows: [], rowCount: 0 }
@@ -1736,6 +1775,7 @@ describe("wechatBroker — reconcile", () => {
       connect: async () => ({
         query: async (sql: string) => {
           if (/SELECT current_session_id FROM wechat_session_pointer/i.test(sql)) {
+            failedReads++
             throw new Error("pg connection refused")
           }
           return { rows: [], rowCount: 0 }
@@ -1755,9 +1795,10 @@ describe("wechatBroker — reconcile", () => {
       }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 20))
+    await advance()
     await broker.stop()
     // rows 拉到了,但 activeWsess 查 PG 失败 → reconcile 早退,softDelete 不被调
+    assert.equal(failedReads, 1)
     assert.equal(all.spy.calls, 1)
     assert.equal(soft.spy.calls.length, 0)
   })
@@ -1766,7 +1807,8 @@ describe("wechatBroker — reconcile", () => {
 // ─── 5. housekeeping ──────────────────────────────────────────────────────
 
 describe("wechatBroker — housekeeping", () => {
-  test("housekeeping tick 调 runHousekeeping(fake pool 记录到 SQL)", async () => {
+  test("housekeeping tick 调 runHousekeeping(fake pool 记录到 SQL)", async (t) => {
+    const advance = brokerClock(t)
     const fake = makeFakePool()
     const broker = makeWechatBroker(
       makeDeps({
@@ -1776,7 +1818,7 @@ describe("wechatBroker — housekeeping", () => {
       }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 20))
+    await advance()
     await broker.stop()
     // housekeeping 应该至少触过 releaseStaleSending / dropAgedPending / purgeSent / purgeFailed 之一
     const housekeepingHit = fake.calls.some(
@@ -1788,19 +1830,22 @@ describe("wechatBroker — housekeeping", () => {
     assert.ok(housekeepingHit, `expected housekeeping SQL hit; got: ${fake.calls.join("|")}`)
   })
 
-  test("disabled 状态 housekeeping tick 跳过", async () => {
+  test("disabled 状态 housekeeping tick 跳过", async (t) => {
+    const advance = brokerClock(t)
     const fake = makeFakePool()
+    let enabledChecks = 0
     const broker = makeWechatBroker(
       makeDeps({
         pool: fake.pool,
-        brokerEnabled: () => false,
+        brokerEnabled: () => { enabledChecks++; return false },
         housekeepingIntervalMs: 60_000,
         reconcileIntervalMs: 60_000,
       }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 20))
+    await advance()
     await broker.stop()
+    assert.ok(enabledChecks > 0, "the disabled gate must actually run")
     // 不能跑过 housekeeping。注意:outboxWorker.pickOne 也是 UPDATE wechat_outbox SET status='sending'(不受
     // brokerEnabled gate 影响,设计上残存 queued 行允许继续 drain)。这里只查 housekeeping 特征 SQL:
     //   - releaseStaleSending → UPDATE ... SET status='queued'
@@ -1815,7 +1860,8 @@ describe("wechatBroker — housekeeping", () => {
     assert.equal(housekeepingSql, undefined)
   })
 
-  test("runHousekeeping 抛 → broker 不崩,后续 tick 仍可继续", async () => {
+  test("runHousekeeping 抛 → broker 不崩,后续 tick 仍可继续", async (t) => {
+    const advance = brokerClock(t)
     // 2026-07-26:本用例原来只有 `assert.ok(true) // 没崩即过` —— 用例名承诺的两件事
     // (① 注入的失败真被触发 ② 失败后 housekeeping 循环没死)一件都没验。只要
     // scheduleHousekeeping 的 finally 重排被删掉,或注入的 SQL 匹配漂了(空过),
@@ -1858,7 +1904,9 @@ describe("wechatBroker — housekeeping", () => {
       }),
     )
     broker.start()
-    await new Promise((r) => setTimeout(r, 80))
+    await advance()
+    assert.equal(housekeepingAttempts, 1)
+    await advance(5)
     await broker.stop()
     assert.equal(
       firstHouseError,

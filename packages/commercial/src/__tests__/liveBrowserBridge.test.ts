@@ -372,7 +372,7 @@ describe('createLiveBrowserBridge', () => {
     }
   })
 
-  it('P0 #1: handles client closing while resolveContainerEndpoint is pending with zero uncaught errors', async () => {
+  it('P0 #1: handles client closing while resolveContainerEndpoint is pending with zero uncaught errors', { timeout: 5_000 }, async () => {
     const keyDir = mkdtempSync(join(tmpdir(), 'lb-p0-'))
     const signer = AuthoritySigner.loadOrCreate(join(keyDir, 'keys.json'))
     const tickets = new LiveBrowserTicketStore()
@@ -380,13 +380,17 @@ describe('createLiveBrowserBridge', () => {
     const resolvePromise = new Promise<{ host: string; port: number; containerId: number }>((r) => {
       releaseResolve = r
     })
+    let resolving!: () => void
+    let disconnected!: () => void
+    const started = new Promise<void>((resolve) => { resolving = resolve })
+    const serverClosed = new Promise<void>((resolve) => { disconnected = resolve })
     let containerSocketCreated = false
 
     const bridge = createLiveBrowserBridge({
       tickets,
       signer,
       allowedOrigin: 'https://app.example.com',
-      resolveContainerEndpoint: () => resolvePromise,
+      resolveContainerEndpoint: () => { resolving(); return resolvePromise },
       createContainerSocket: (host, port) => {
         containerSocketCreated = true
         return new WebSocket(`ws://${host}:${port}/ws/live-browser`)
@@ -395,6 +399,7 @@ describe('createLiveBrowserBridge', () => {
 
     const publicServer = createServer()
     publicServer.on('upgrade', (req, socket, head) => {
+      socket.once('close', disconnected)
       if (!bridge.handleUpgrade(req, socket, head)) socket.destroy()
     })
     await new Promise<void>((resolve) => publicServer.listen(0, '127.0.0.1', resolve))
@@ -417,13 +422,13 @@ describe('createLiveBrowserBridge', () => {
       })
       // Client disconnects BEFORE resolveContainerEndpoint finishes
       const closed = new Promise<void>((resolve) => client.once('close', () => resolve()))
+      await started
       client.close()
-      await closed
-      await new Promise((r) => setTimeout(r, 20))
+      await Promise.all([closed, serverClosed])
 
       // Now resolver resolves to a closed port: bridge MUST NOT construct WS or throw uncaught error
       releaseResolve({ host: '127.0.0.1', port: 1, containerId: 777 })
-      await new Promise((r) => setTimeout(r, 60))
+      await new Promise((r) => setImmediate(r))
 
       assert.equal(containerSocketCreated, false)
       assert.equal(uncaught.length, 0)
@@ -648,7 +653,7 @@ describe('pendingDecisionsBootstrap browser_handoff resolve loop', () => {
         messageId: 'msg-1',
         text: modernText,
       })
-      await new Promise((r) => setTimeout(r, 30))
+      await new Promise((r) => setImmediate(r))
       const listed = await store.listPending('c:42', 10)
       assert.equal(listed.length, 1)
       assert.deepEqual(listed[0]!.metadata?.resumeWhen, modernCards[0]!.resumeWhen)

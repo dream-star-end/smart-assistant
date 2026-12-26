@@ -138,15 +138,18 @@ describe("core with raw transports", () => {
   });
 
   it("a transport whose post() throws never breaks the caller", () => {
+    const events: string[] = [];
     const sync = createCrossTabSyncCore({
       channelName: "x",
       transport: {
         mode: "storage",
-        post: () => {
+        post: (event) => {
+          events.push(event.type);
           throw new Error("quota");
         },
-        listen: () => () => {},
+        listen: () => () => { events.push("unlisten"); },
         close: () => {
+          events.push("close");
           throw new Error("closing");
         },
       },
@@ -154,6 +157,8 @@ describe("core with raw transports", () => {
     sync.publishSessionPersisted({ sessionId: "s", writeEpoch: 1, updatedAt: 1 });
     sync.close();
     sync.close();
+    sync.publishAuthLogout();
+    assert.deepEqual(events, ["session_persisted", "unlisten", "close"]);
   });
 
   it("noop adapter degrades silently", () => {

@@ -209,7 +209,8 @@ describe('HTTP Remote-Relay transport', () => {
     const { binding } = makeTestBindingAndKeyring()
     const bridgeToken = 'd'.repeat(64)
     const seenRequests: Array<{ url: string; bridge: string; body: Record<string, unknown> }> = []
-    let streamAbortedOnServer = false
+    let signalClose!: () => void
+    const closed = new Promise<void>((resolve) => { signalClose = resolve })
 
     const server = await startMockRelayServer(async (req, res) => {
       const rawBody = await readBody(req)
@@ -246,9 +247,7 @@ describe('HTTP Remote-Relay transport', () => {
       }
       if (req.url?.endsWith('/stream-hang')) {
         res.writeHead(200, { 'content-type': 'text/event-stream' })
-        res.once('close', () => {
-          streamAbortedOnServer = true
-        })
+        res.once('close', signalClose)
         res.write(`event: heartbeat\ndata: ${JSON.stringify({ seq: 1 })}\n\n`)
         return
       }
@@ -303,8 +302,18 @@ describe('HTTP Remote-Relay transport', () => {
         signal: abortCtrl.signal,
         onEvent: () => abortCtrl.abort(),
       })
-      await new Promise((r) => setTimeout(r, 40))
-      assert.equal(streamAbortedOnServer, true)
+      assert.equal(abortCtrl.signal.aborted, true)
+      let deadline: ReturnType<typeof setTimeout> | undefined
+      try {
+        await Promise.race([
+          closed,
+          new Promise<never>((_, reject) => {
+            deadline = setTimeout(() => reject(new Error('SSE abort did not close the server response')), 40)
+          }),
+        ])
+      } finally {
+        clearTimeout(deadline)
+      }
     } finally {
       await server.close()
     }

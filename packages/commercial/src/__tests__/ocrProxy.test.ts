@@ -520,6 +520,19 @@ describe('ocrProxy SCNet adapter', () => {
 
   test('client disconnect does not cancel in-progress result materialization', async () => {
     const store = new MemoryOcrStore()
+    let enter!: () => void
+    let release!: () => void
+    let commit!: (ok: boolean) => void
+    let downloads = 0
+    const started = new Promise<void>((resolve) => { enter = resolve })
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const completed = new Promise<boolean>((resolve) => { commit = resolve })
+    const markCompleted = store.markCompleted.bind(store)
+    store.markCompleted = async (input) => {
+      const ok = await markCompleted(input)
+      commit(ok)
+      return ok
+    }
     const fetchImpl = (async (url: string | URL | Request) => {
       const pathname = new URL(String(url)).pathname
       if (pathname.endsWith('/upload/presign')) return presignResponse()
@@ -540,7 +553,9 @@ describe('ocrProxy SCNet adapter', () => {
         resultDir: await resultDir(),
         uploadFile: consumeUpload,
         downloadResult: async () => {
-          await new Promise((done) => setTimeout(done, 80))
+          downloads++
+          enter()
+          await held
           return {
             documents: [
               {
@@ -555,6 +570,9 @@ describe('ocrProxy SCNet adapter', () => {
     )
     const ticket = await submit(base)
     const controller = new AbortController()
+    const disconnected = new Promise<void>((resolve) => {
+      servers.at(-1)!.once('request', (_req, res) => res.once('close', () => resolve()))
+    })
     const pending = post(
       base,
       '/v3/ocr/status',
@@ -562,13 +580,27 @@ describe('ocrProxy SCNet adapter', () => {
       { 'content-type': 'application/json' },
       controller.signal,
     )
-    setTimeout(() => controller.abort(), 10)
-    await assert.rejects(pending)
-    await new Promise((done) => setTimeout(done, 120))
+    let timer!: ReturnType<typeof setTimeout>
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('OCR disconnect or materialization timed out')), 5_000)
+    })
+    try {
+      await Promise.race([started, pending.then(() => assert.fail('status returned before download')), timeout])
+      controller.abort()
+      await Promise.race([assert.rejects(pending, { name: 'AbortError' }), timeout])
+      await Promise.race([disconnected, timeout])
+      release()
+      // No second status request may rescue a cancelled materialization.
+      assert.equal(await Promise.race([completed, timeout]), true)
+    } finally {
+      clearTimeout(timer)
+      release()
+    }
     const response = await post(base, '/v3/ocr/status', JSON.stringify({ ticket }), {
       'content-type': 'application/json',
     })
     assert.equal(((await response.json()) as any).status, 'completed')
+    assert.equal(downloads, 1)
   })
 
   test('rejects tampered/cross-tenant tickets and expires legacy worker tickets explicitly', async () => {

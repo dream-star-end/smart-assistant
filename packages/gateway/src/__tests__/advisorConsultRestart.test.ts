@@ -388,7 +388,8 @@ describe('Advisor consult: durable recovery after restart', () => {
       assert.equal(originalGot.body.advice, 'ORIGINAL_ADVICE')
     })
 
-    it('rejects signature-only, exp-extend, missing receipt, wrong receipt, other user', async () => {
+    it('rejects signature-only, exp-extend, missing receipt, wrong receipt, other user', async (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
       const dir = await mkdtemp(join(tmpdir(), 'oc-adv-neg-'))
       const store = new AdvisorConsultStore(join(dir, 'advisor.db'))
       const token = mintToken()
@@ -404,7 +405,7 @@ describe('Advisor consult: durable recovery after restart', () => {
         ttlMs: 1,
       })
       store.close()
-      await new Promise((r) => setTimeout(r, 5))
+      t.mock.timers.tick(5)
       resetDelegateContextKeyForTests()
       assert.equal(inspectConsultTurnToken(token)?.hmacOk, false)
 

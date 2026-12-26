@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ProjectScopeProvider } from "../../hooks/useProjectScope";
 import { api } from "../../lib/api";
@@ -172,6 +172,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -544,36 +545,38 @@ describe("SkillsWorkspaceView 市场安全预检与服务端搜索（P0-6 / P0-7
 
     const searchInput = screen.getByRole("searchbox", { name: "搜索技能" });
 
-    // 第一次输入 "long" -> 等 250ms 发出慢请求
+    // Keep the first request in flight while a second query wins.
+    vi.useFakeTimers();
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
     fireEvent.change(searchInput, { target: { value: "long" } });
-    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(auth, "long", "skill", 60), {
-      timeout: 1500,
-    });
+    await advance(249);
+    expect(searchSpy).not.toHaveBeenCalledWith(auth, "long", "skill", 60);
+    await advance(1);
+    expect(searchSpy).toHaveBeenCalledWith(auth, "long", "skill", 60);
 
-    // 第二次输入 "longtail" -> 快请求先返回长尾技能
     fireEvent.change(searchInput, { target: { value: "longtail" } });
-    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(auth, "longtail", "skill", 60), {
-      timeout: 1500,
-    });
+    await advance(250);
+    expect(searchSpy).toHaveBeenCalledWith(auth, "longtail", "skill", 60);
+    const recList = screen.getByTestId("skills-recommended-list");
+    expect(within(recList).getByText("长尾个税申报助手")).toBeInTheDocument();
 
-    const recList = await screen.findByTestId("skills-recommended-list");
-    expect(await within(recList).findByText("长尾个税申报助手")).toBeInTheDocument();
-
-    // 迟到的旧请求 "long" 返回其他结果，应被请求序号丢弃，不能覆盖当前 "longtail" 结果
-    resolveSlow({
-      results: [
-        {
-          slug: "stale-result",
-          kind: "skill",
-          name: "过期的旧搜索结果",
-          description: "不应覆盖新结果",
-          tags: [],
-          category: "efficiency",
-        },
-      ],
-      method: "all",
+    // Flush the stale response through React before asserting that it was ignored.
+    await act(async () => {
+      resolveSlow({
+        results: [
+          {
+            slug: "stale-result",
+            kind: "skill",
+            name: "过期的旧搜索结果",
+            description: "不应覆盖新结果",
+            tags: [],
+            category: "efficiency",
+          },
+        ],
+        method: "all",
+      });
+      await slowPromise;
     });
-    await new Promise((r) => setTimeout(r, 30));
     expect(screen.queryByText("过期的旧搜索结果")).not.toBeInTheDocument();
     expect(within(recList).getByText("长尾个税申报助手")).toBeInTheDocument();
 
@@ -582,7 +585,8 @@ describe("SkillsWorkspaceView 市场安全预检与服务端搜索（P0-6 / P0-7
     expect(screen.queryByText("长尾个税申报助手")).not.toBeInTheDocument();
     expect(within(recList).queryByTestId("skill-quick-action-deep-research")).toBeNull();
     expect(within(recList).getByTestId("skill-quick-action-hubspot-crm")).toBeEnabled();
-    await waitFor(() => expect(searchSpy).toHaveBeenCalledWith(auth, "hubspot", "skill", 60));
+    await advance(250);
+    expect(searchSpy).toHaveBeenCalledWith(auth, "hubspot", "skill", 60);
     expect(screen.queryByText("长尾个税申报助手")).not.toBeInTheDocument();
   });
 });
@@ -783,6 +787,7 @@ describe("SkillsWorkspaceView Wave 2B（P1-2 来源筛选与自建优先排序 /
     const slugsInOrder = Array.from(myList.querySelectorAll("[data-my-skill-card]")).map((el) =>
       el.getAttribute("data-my-skill-card"),
     );
+    expect(slugsInOrder).toEqual(expect.arrayContaining(["office-suite", "weekly-writer", "deep-research"]));
     expect(slugsInOrder.indexOf("office-suite")).toBeLessThan(slugsInOrder.indexOf("deep-research"));
     expect(slugsInOrder.indexOf("weekly-writer")).toBeLessThan(slugsInOrder.indexOf("deep-research"));
 

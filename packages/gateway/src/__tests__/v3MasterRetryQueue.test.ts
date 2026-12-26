@@ -841,32 +841,49 @@ describe("pendingCount", () => {
 
 // ─── kick single-flight ──────────────────────────────────────────────────
 
+async function waitForEmpty(q: ReturnType<typeof makeV3MasterRetryQueue>) {
+  const deadline = Date.now() + 2_000
+  while ((await q.pendingCount()) !== 0) {
+    if (Date.now() >= deadline) assert.fail("automatic drain did not unlink the queued entry")
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+}
+
 describe("kick — single-flight", () => {
-  test("concurrent kicks during a slow drain coalesce to one in-flight pass + one rerun", async () => {
-    let inflight = 0;
-    let maxInflight = 0;
-    let totalCalls = 0;
+  test("concurrent kicks coalesce while a delivery is in flight", async () => {
+    let sending!: () => void
+    const started = new Promise<void>((resolve) => { sending = resolve })
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let attempts = 0
+    let active = 0
+    let peak = 0
     const q = makeV3MasterRetryQueue({
       dir,
       attemptSend: async () => {
-        inflight++;
-        maxInflight = Math.max(maxInflight, inflight);
-        totalCalls++;
-        // Simulate a slow attempt so kicks during it pile up.
-        await new Promise((r) => setTimeout(r, 20));
-        inflight--;
+        attempts++
+        peak = Math.max(peak, ++active)
+        sending()
+        await held
+        active--
       },
-    });
-    await writeEntryDirect(entry());
-    // Spam-kick. Internal lock should serialise to at most 1 attempt at a time.
-    q.kick(); q.kick(); q.kick(); q.kick(); q.kick();
-    // Wait long enough for the drain loop to settle.
-    await new Promise((r) => setTimeout(r, 200));
-    assert.equal(maxInflight, 1, "no parallel attempts");
-    // The single entry was drained in the first pass; subsequent kicks
-    // would no-op (dir empty). totalCalls must be 1.
-    assert.equal(totalCalls, 1);
-  });
+    })
+    await writeEntryDirect(entry())
+    q.kick()
+    try {
+      await started
+      q.kick()
+      q.kick()
+      q.kick()
+      assert.equal(await q.pendingCount(), 1)
+    } finally {
+      release()
+    }
+    await waitForEmpty(q)
+    assert.equal(peak, 1)
+    assert.equal(attempts, 1)
+    assert.equal(active, 0)
+  })
 });
 
 describe("drainOnce — settlement handoff retry cap (rev2 B1)", () => {

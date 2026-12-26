@@ -9,10 +9,10 @@
  */
 import * as assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { mkdtemp } from 'node:fs/promises'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { before, describe, it } from 'node:test'
+import { after, before, describe, it } from 'node:test'
 
 // Point OPENCLAUDE_HOME at a throwaway dir BEFORE importing paths-aware modules.
 const testHome = await mkdtemp(join(tmpdir(), 'oc-skilldraft-'))
@@ -22,7 +22,7 @@ const { SkillDraftStore } = await import('../skillDraftStore.js')
 const { SkillStore, parseFrontmatter } = await import('../skillStore.js')
 const { paths } = await import('../paths.js')
 
-const RUN = 'run-abc123'
+after(() => rm(testHome, { recursive: true, force: true }))
 
 describe('SkillDraftStore', () => {
   let store: InstanceType<typeof SkillDraftStore>
@@ -33,7 +33,7 @@ describe('SkillDraftStore', () => {
 
   it('writes and reads back an update draft with format reusable by SkillStore', async () => {
     const res = await store.writeDraft({
-      runId: RUN,
+      runId: 'run-read',
       op: 'update',
       meta: { name: 'deploy-flow', description: 'How to deploy', tags: ['ops'] },
       body: '# Deploy\n\nstep 1',
@@ -43,7 +43,7 @@ describe('SkillDraftStore', () => {
     })
     assert.equal(res.ok, true)
 
-    const got = await store.readDraft(RUN, 'deploy-flow')
+    const got = await store.readDraft('run-read', 'deploy-flow')
     assert.ok(got)
     assert.equal(got?.meta.name, 'deploy-flow')
     assert.equal(got?.body.trim(), '# Deploy\n\nstep 1')
@@ -59,29 +59,42 @@ describe('SkillDraftStore', () => {
     assert.deepEqual(parsed.meta.tags, ['ops'])
   })
 
-  it('re-write preserves createdAt + baseVersion, bumps updatedAt, can switch author', async () => {
-    const first = await store.readDraft(RUN, 'deploy-flow')
-    const createdAt = first?.record.createdAt
-    await new Promise((r) => setTimeout(r, 5))
+  it('re-write preserves createdAt + baseVersion, bumps updatedAt, can switch author', async (t) => {
+    const runId = 'run-rewrite'
+    const start = Date.UTC(2025, 0, 1)
+    t.mock.timers.enable({ apis: ['Date'], now: start })
+    const seed = await store.writeDraft({
+      runId,
+      meta: { name: 'deploy-flow', description: 'How to deploy' },
+      body: 'initial body',
+      authoredBy: 'ai',
+      baseVersion: '1.0.3',
+    })
+    assert.ok(seed.ok)
+    const first = await store.readDraft(runId, 'deploy-flow')
+    assert.ok(first)
+    assert.equal(first.record.createdAt, new Date(start).toISOString())
+    assert.equal(first.record.updatedAt, first.record.createdAt)
+    t.mock.timers.tick(1_000)
     const res = await store.writeDraft({
-      runId: RUN,
+      runId,
       op: 'update',
       meta: { name: 'deploy-flow', description: 'How to deploy v2' },
       body: 'manual tweak',
       authoredBy: 'user',
     })
     assert.equal(res.ok, true)
-    const got = await store.readDraft(RUN, 'deploy-flow')
-    assert.equal(got?.record.createdAt, createdAt) // preserved
+    const got = await store.readDraft(runId, 'deploy-flow')
+    assert.equal(got?.record.createdAt, first.record.createdAt) // preserved
     assert.equal(got?.record.baseVersion, '1.0.3') // inherited (not passed this time)
     assert.equal(got?.record.authoredBy, 'user') // switched (manual edit)
-    assert.notEqual(got?.record.updatedAt, first?.record.updatedAt)
+    assert.equal(got?.record.updatedAt, new Date(start + 1_000).toISOString())
     assert.equal(got?.body.trim(), 'manual tweak')
   })
 
   it('rejects invalid skill name and invalid runId', async () => {
     const bad = await store.writeDraft({
-      runId: RUN,
+      runId: 'run-invalid',
       meta: { name: 'Bad Name', description: 'x' },
       body: 'y',
     })
@@ -96,32 +109,37 @@ describe('SkillDraftStore', () => {
 
   it('delete-op draft carries no SKILL.md but a readable record', async () => {
     const res = await store.writeDraft({
-      runId: RUN,
+      runId: 'run-delete',
       op: 'delete',
       meta: { name: 'stale-skill', description: '' },
       body: '',
       rationale: 'obsolete',
     })
     assert.equal(res.ok, true)
-    assert.equal(existsSync(paths.skillDraftMd(RUN, 'stale-skill')), false)
-    const got = await store.readDraft(RUN, 'stale-skill')
+    assert.equal(existsSync(paths.skillDraftMd('run-delete', 'stale-skill')), false)
+    const got = await store.readDraft('run-delete', 'stale-skill')
     assert.equal(got?.record.op, 'delete')
     assert.equal(got?.rawContent, '')
   })
 
   it('lists drafts in a run and discards one + whole run', async () => {
-    const list = await store.listDrafts(RUN)
+    const runId = 'run-list'
+    for (const name of ['deploy-flow', 'stale-skill']) {
+      const seed = await store.writeDraft({ runId, meta: { name, description: 'fixture' }, body: 'draft' })
+      assert.ok(seed.ok)
+    }
+    const list = await store.listDrafts(runId)
     const names = list.map((d) => d.name).sort()
     assert.deepEqual(names, ['deploy-flow', 'stale-skill'])
 
-    const del = await store.deleteDraft(RUN, 'stale-skill')
+    const del = await store.deleteDraft(runId, 'stale-skill')
     assert.equal(del.ok, true)
-    assert.equal((await store.listDrafts(RUN)).length, 1)
+    assert.deepEqual((await store.listDrafts(runId)).map((draft) => draft.name), ['deploy-flow'])
 
-    const delRun = await store.deleteRun(RUN)
+    const delRun = await store.deleteRun(runId)
     assert.equal(delRun.ok, true)
-    assert.equal((await store.listDrafts(RUN)).length, 0)
-    assert.equal(existsSync(paths.skillDraftRunDir(RUN)), false)
+    assert.equal((await store.listDrafts(runId)).length, 0)
+    assert.equal(existsSync(paths.skillDraftRunDir(runId)), false)
   })
 
   it('a promoted draft round-trips cleanly into an authoritative SkillStore', async () => {

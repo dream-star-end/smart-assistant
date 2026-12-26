@@ -22,9 +22,11 @@ import {
   type DispatchDecision,
   type ExcludedPathRule,
   ITEM_COOLDOWN_MS,
+  checkItemFeasibility,
   createEmptyCooldownLedger,
   isItemInCooldown,
   matchExcludedPathRule,
+  parseFileSizeBaselineCounts,
   planGardeningDispatch,
   readGovernorState,
   recordGardeningFailure,
@@ -520,7 +522,7 @@ describe('5. run-gardening-dispatch: default path exclusions, custom rules & CLI
       itemKey: `${category}:${file}`,
       category,
       file,
-      loc: 800,
+      loc: category === 'r2-export-star' ? 240 : 800,
       touches60d: 30,
       touches14d: 5,
       debtWeight: 40,
@@ -751,6 +753,192 @@ describe('5. run-gardening-dispatch: default path exclusions, custom rules & CLI
           'packages/commercial/src/agent-sandbox/v3supervisor.ts',
         ],
       )
+    } finally {
+      await rm(tmp, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('6. run-gardening-dispatch: feasibility guards, --limit 5 concurrency, and --exclude-file', () => {
+  const mkItem = (
+    file: string,
+    rank: number,
+    category: PrioritizedDebtItem['category'],
+    loc: number,
+    targetBaseline: string,
+  ): PrioritizedDebtItem => ({
+    rank,
+    itemKey: `${category}:${file}`,
+    category,
+    file,
+    loc,
+    touches60d: 30,
+    touches14d: 6,
+    debtWeight: 10,
+    magnetScore: 20_000 - rank * 100,
+    ttlUrgency: 1.3,
+    priorityScore: 26_000 - rank * 100,
+    targetBaseline,
+    autonomyTier: 'L3-auto',
+    details: 'test fixture',
+    suggestedAction: `clean ${file}`,
+  })
+
+  test('skips orange-zone export*, drifted file-size targets, and active-PR files while filling limit=5', async () => {
+    const t0 = new Date('2026-12-26T03:00:00Z')
+    const ledger = createEmptyCooldownLedger(t0)
+    const fileSizeBaselineCounts = parseFileSizeBaselineCounts({
+      files: { 'packages/gateway/src/giant.ts': 3000 },
+      orangeZoneFiles: {
+        'packages/gateway/src/sessionSubmit.ts': 1112,
+        'packages/gateway/src/server.ts': 943,
+      },
+    })
+    assert.equal(fileSizeBaselineCounts['packages/gateway/src/sessionSubmit.ts'], 1112)
+
+    const queue: PrioritizedDebtItem[] = [
+      // Blocked: r2-export-star already >= 780 LOC
+      mkItem(
+        'packages/protocol/src/index.ts',
+        1,
+        'r2-export-star',
+        871,
+        'arch/violations-baseline.json',
+      ),
+      // Blocked: actual 1423 - baseline 1112 = 311 >= 300
+      mkItem(
+        'packages/gateway/src/sessionSubmit.ts',
+        2,
+        'strangler-extract',
+        1423,
+        '.github/file-size-baseline.json',
+      ),
+      // Blocked: active PR already touches this file
+      mkItem(
+        'packages/gateway/src/server.ts',
+        3,
+        'strangler-extract',
+        943,
+        '.github/file-size-baseline.json',
+      ),
+      // Eligible 1..5
+      mkItem(
+        'packages/gateway/src/index.ts',
+        4,
+        'r2-export-star',
+        218,
+        'arch/violations-baseline.json',
+      ),
+      mkItem(
+        'packages/gateway/src/gatewayLifecycle.ts',
+        5,
+        'strangler-extract',
+        1591,
+        '.github/file-size-baseline.json',
+      ),
+      mkItem(
+        'packages/gateway/src/subprocessRunner.ts',
+        6,
+        'strangler-extract',
+        1732,
+        '.github/file-size-baseline.json',
+      ),
+      mkItem(
+        'packages/gateway/src/promptSlots.ts',
+        7,
+        'strangler-extract',
+        677,
+        'arch/violations-baseline.json',
+      ),
+      mkItem('packages/commercial/src/index.ts', 8, 'r3-env', 378, 'arch/violations-baseline.json'),
+      mkItem(
+        'packages/commercial/src/muse/hub.ts',
+        9,
+        'strangler-extract',
+        698,
+        'arch/violations-baseline.json',
+      ),
+    ]
+
+    assert.equal(
+      checkItemFeasibility(queue[0]!, { fileSizeBaselineCounts })?.code,
+      'export-star-orange-zone',
+    )
+    assert.equal(
+      checkItemFeasibility(queue[1]!, { fileSizeBaselineCounts })?.code,
+      'size-baseline-drift-exceeds-micro-pr',
+    )
+
+    const res = planGardeningDispatch({
+      snapshot: { prioritizedDebtQueue: queue },
+      ledger,
+      governorMode: 'autonomous',
+      limit: 5,
+      fileSizeBaselineCounts,
+      excludeFiles: ['packages/gateway/src/server.ts'],
+      now: t0,
+    })
+
+    assert.equal(res.status, 'dispatched')
+    assert.equal(res.selected.length, 5)
+    assert.deepEqual(
+      res.selected.map((s) => s.file),
+      [
+        'packages/gateway/src/index.ts',
+        'packages/gateway/src/gatewayLifecycle.ts',
+        'packages/gateway/src/subprocessRunner.ts',
+        'packages/gateway/src/promptSlots.ts',
+        'packages/commercial/src/index.ts',
+      ],
+    )
+    assert.deepEqual(
+      res.excludedByFeasibility.map((e) => ({ file: e.file, code: e.code })),
+      [
+        { file: 'packages/protocol/src/index.ts', code: 'export-star-orange-zone' },
+        {
+          file: 'packages/gateway/src/sessionSubmit.ts',
+          code: 'size-baseline-drift-exceeds-micro-pr',
+        },
+        { file: 'packages/gateway/src/server.ts', code: 'active-pr-file' },
+      ],
+    )
+
+    // CLI supports --limit 5, --size-baseline, and repeatable --exclude-file
+    const tmp = await mkdtemp(path.join(tmpdir(), 'gardening-dispatch-feas-'))
+    try {
+      const healthFile = path.join(tmp, 'arch-health.json')
+      const govFile = path.join(tmp, 'mode.json')
+      const cooldownFile = path.join(tmp, 'cooldown.json')
+      const sizeFile = path.join(tmp, 'file-size-baseline.json')
+      await writeFile(healthFile, JSON.stringify({ prioritizedDebtQueue: queue }))
+      await writeFile(govFile, JSON.stringify({ mode: 'autonomous', breakerTripped: false }))
+      await writeFile(
+        sizeFile,
+        JSON.stringify({ orangeZoneFiles: { 'packages/gateway/src/sessionSubmit.ts': 1112 } }),
+      )
+
+      const cliRes = (await runGardeningDispatchCli(
+        [
+          '--health',
+          healthFile,
+          '--governor-mode',
+          govFile,
+          '--cooldown',
+          cooldownFile,
+          '--size-baseline',
+          sizeFile,
+          '--limit',
+          '5',
+          '--exclude-file',
+          'packages/gateway/src/server.ts',
+          '--dry-run',
+        ],
+        () => {},
+      )) as DispatchDecision
+
+      assert.equal(cliRes.status, 'dispatched')
+      assert.equal(cliRes.selected.length, 5)
+      assert.equal(cliRes.excludedByFeasibility.length, 3)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }

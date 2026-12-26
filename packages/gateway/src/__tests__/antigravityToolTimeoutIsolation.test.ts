@@ -268,10 +268,24 @@ process.stdin.on('data', async (chunk) => {
     'printf "%s %s\\n" "$$" "$child_pid" > ${JSON.stringify(pidRecordFile)}',
     'wait "$child_pid"',
   ].join('\\n')
+  // Initial login can take longer than the deadline under CPU pressure.
+  // Yield once, then time the real wait/kill only after both processes exist.
+  const start = await postMcpExecute(brokerUrl, mcpToken, {
+    toolName: 'oc_bash',
+    callId: 'call-session-a-start',
+    arguments: { command: hangCmd, timeout_ms: 50 },
+  })
+  const job = start.json?.result?.output
+  if (job?.kind !== 'running' || !job.jobId) throw new Error('blocking command did not yield a job')
+  const readyUntil = Date.now() + 4000
+  while (!fs.existsSync(${JSON.stringify(pidRecordFile)}) || !fs.statSync(${JSON.stringify(pidRecordFile)}).size) {
+    if (Date.now() >= readyUntil) throw new Error('missing shell and grandchild PID pair')
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
   const resHang = await postMcpExecute(brokerUrl, mcpToken, {
     toolName: 'oc_bash',
     callId: 'call-session-a-hang',
-    arguments: { command: hangCmd, timeout_ms: 250, kill_on_timeout: true },
+    arguments: { job_id: job.jobId, action: 'wait', timeout_ms: 250, kill_on_timeout: true },
   })
   const hangOutput = resHang.json?.result?.output?.text || resHang.json?.result?.errorMessage || ''
   const hangIsError = Boolean(resHang.json?.result?.output?.isError || resHang.json?.result?.status === 'timeout')
@@ -468,7 +482,7 @@ process.stdin.on('data', async (chunk) => {
         const sessionKey = 'agent:main:webchat:dm:ocv5-853-broker-outer'
         const mcpTok = runtime.issueTurnMcpToken({ sessionKey, workspaceCwd: dir })
 
-        // 1. Side-effecting oc_bash hits outer ToolBroker timeout -> returns structured TOOL_CALL_TIMEOUT
+        // 1. The shell hard deadline must settle before the broker envelope deadline.
         //    and kills ONLY its child PGID while a sibling oc_bash call finishes cleanly.
         const sideEffectCmd = [
           `printf 'side-effect-run\\n' >> ${JSON.stringify(markerFile)}`,
@@ -497,6 +511,11 @@ process.stdin.on('data', async (chunk) => {
         // Wait for PID file and verify child + grandchild are dead.
         assert.equal(existsSync(pidFile), true)
         const pids = (await readFile(pidFile, 'utf8')).trim().split(/\s+/).map(Number).filter((n) => n > 1)
+        assert.equal(pids.length, 2, 'must verify both the shell and its grandchild')
+        assert.notEqual(pids[0], pids[1])
+        const timedOut = (outerTimeoutRes.body as { result?: { output?: { kind?: string; isError?: boolean } } }).result
+        assert.equal(timedOut?.output?.kind, 'hard_timeout')
+        assert.equal(timedOut?.output?.isError, true)
         trackedPids.push(...pids)
         for (const pid of pids) {
           assert.equal(await waitUntil(() => !isPidAlive(pid), 2_000), true, `process ${pid} must be reaped`)
@@ -533,6 +552,7 @@ process.stdin.on('data', async (chunk) => {
         })
         let lateReject!: (err: Error) => void
         let hungCalls = 0
+        let enteredCancel: (() => void) | undefined
         broker.registerTool({
           canonicalName: 'hung_ignores_signal',
           readOnly: false,
@@ -549,6 +569,7 @@ process.stdin.on('data', async (chunk) => {
           handler: async (_args, ctx) =>
             await new Promise<{ kind: string }>((resolve) => {
               ctx.signal.addEventListener('abort', () => resolve({ kind: 'killed' }), { once: true })
+              enteredCancel?.()
             }),
         })
         broker.registerTool({
@@ -584,8 +605,9 @@ process.stdin.on('data', async (chunk) => {
         assert.equal(coopTimeout.isError, true)
 
         // 2b: Explicit cancel() on cooperative handler MUST produce status='error' TOOL_CALL_CANCELLED (not status='ok')
+        const cancelReady = new Promise<void>((resolve) => { enteredCancel = resolve })
         const cancelPromise = invokeDirect('coop_resolves_on_abort', 'call-coop-cancel', 5_000)
-        await new Promise<void>((r) => setTimeout(r, 25))
+        await cancelReady
         await broker.cancel('call-coop-cancel', 'user_cancelled_single_call', lease.leaseId)
         const cancelRes = await cancelPromise
         assert.equal(cancelRes.status, 'error')
@@ -602,7 +624,7 @@ process.stdin.on('data', async (chunk) => {
 
         // Trigger late rejection AFTER timeout already settled.
         lateReject(new Error('late_handler_crash_after_timeout'))
-        await new Promise<void>((r) => setTimeout(r, 40))
+        await new Promise<void>((resolve) => setImmediate(resolve))
         assert.equal(unhandled.length, 0, `late rejection must not escape as unhandledRejection: ${String(unhandled[0])}`)
 
         // Replay of the hung side-effecting callId MUST return cached timeout without invoking handler again!

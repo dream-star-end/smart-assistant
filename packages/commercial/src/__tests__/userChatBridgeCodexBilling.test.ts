@@ -1571,6 +1571,10 @@ describe("userChatBridge / codex billing — engineSessionId fail-closed", () =>
     }));
     const frameToContainer = await waitContainerNextFrame(containerWs);
     const serverReqId = (JSON.parse(frameToContainer.data) as { requestId: string }).requestId;
+    let charged = 0;
+    ws.on("message", data => {
+      if (JSON.parse(String(data)).type === "outbound.cost_charged") charged++;
+    });
     containerWs.send(JSON.stringify({
       type: "outbound.codex_billing",
       requestId: serverReqId,
@@ -1580,13 +1584,11 @@ describe("userChatBridge / codex billing — engineSessionId fail-closed", () =>
     }));
     // fail-closed 路径:abort journal 必须出现
     await waitUntil(() => journalAborts(rig).length === 1, 1500);
-    // 不 settle、不扣费、不广播
+    // Keep watching after abort as well; an early or late charge must fail the test.
+    await new Promise((resolve) => setTimeout(resolve, 200));
     assert.equal(usageInserts(rig).length, 0, "fail-closed 不得 INSERT usage_records");
     assert.equal(ledgerInserts(rig).length, 0);
-    let cost: Record<string, unknown> | null = null;
-    try { cost = await waitJsonFrameOfType(ws, "outbound.cost_charged", 200); }
-    catch { /* timeout 即正确 */ }
-    assert.equal(cost, null);
+    assert.equal(charged, 0);
     // 告警日志(error 级)
     const err = logs.find((l) =>
       l.msg === "user-chat-bridge: codex_billing engineSessionId missing/invalid — waiving turn (fail-closed)",
@@ -2783,18 +2785,17 @@ describe("userChatBridge / codex relay — enabled groups fail closed", () => {
     await waitOpen(ws);
     const containerWs = await containerOpenP;
 
+    let forwarded = 0;
+    containerWs.on("message", () => { forwarded++; });
     ws.send(JSON.stringify({
       type: "inbound.message", agentId: "codex", model: "gpt-5.6-sol", content: "x",
     }));
     const errFrame = await waitJsonFrameOfType(ws, "error");
+    await new Promise((resolve) => setTimeout(resolve, 150));
     assert.equal(errFrame.code, "CODEX_ROUTE_UNAVAILABLE");
     assert.equal(rig.binding.acquireCalls, 0, "must not fall back to legacy pool after enabled groups were selected");
 
-    const forwarded = await Promise.race([
-      waitContainerNextFrame(containerWs, 150).then(() => true, () => false),
-      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 200)),
-    ]);
-    assert.equal(forwarded, false, "unavailable route must not forward the turn to the container");
+    assert.equal(forwarded, 0, "unavailable route must not forward the turn to the container");
 
     ws.close();
   });

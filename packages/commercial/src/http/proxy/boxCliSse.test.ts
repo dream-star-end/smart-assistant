@@ -209,13 +209,15 @@ test("real Connect transport callback delivers first model delta before remote e
       streamed += decoder.push(chunk);
       if (streamed.includes("event: content_block_delta")) seenDelta();
     } }).then((result) => { terminal = true; return result; });
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([firstDelta, new Promise<never>((_, reject) => setTimeout(() =>
-      reject(new Error("FIRST_DELTA_NOT_PROGRESSIVE")), 500))]);
+    await Promise.race([firstDelta, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("FIRST_DELTA_NOT_PROGRESSIVE")), 500);
+    })]);
     assert.equal(terminal, false, "the Box process has not exited yet");
     assert.ok(streamed.includes("event: content_block_delta"));
     assert.ok(!streamed.includes("event: message_stop"));
-  } finally { release(); }
+  } finally { clearTimeout(timer); release(); }
   const result = await pending;
   assert.equal(result.exitCode, 0);
   const final = decoder.finish();

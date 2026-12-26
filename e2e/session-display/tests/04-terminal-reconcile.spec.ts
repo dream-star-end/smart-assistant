@@ -27,7 +27,7 @@ test('@smoke 回复中途刷新:终态正确收敛,spinner 不永挂', async ({ 
   await openSession(page, sid);
   await selectExactModel(page, cfg.model);
   track(sid, { expectTurn: true });
-  await sendMessage(page, `e2e-reconcile-${uniq} 请简短回复一句话`);
+  const baseline = await sendMessage(page, `e2e-reconcile-${uniq} 请简短回复一句话`);
   await expect(SEL.userRows(page).filter({ hasText: `e2e-reconcile-${uniq}` })).toHaveCount(1);
 
   // 等进入"回复中"(typing 出现)或已很快出正文;随后中途刷新。
@@ -46,7 +46,7 @@ test('@smoke 回复中途刷新:终态正确收敛,spinner 不永挂', async ({ 
   // 终态必收敛。本用例只是 page.reload(),**不断网**(真断网场景在 03),刷新页面又是
   // 最常见的用户动作 —— 收敛结果就应当稳定是 reply。原来接受 'error' 通过,等于把
   // "刷新一下回复就没了"这条用户可见故障写进了合格线。
-  const outcome = await waitForTurnSettled(page, { timeoutMs: Math.max(90_000, cfg.turnTimeoutMs) });
+  const outcome = await waitForTurnSettled(page, { baseline, timeoutMs: Math.max(90_000, cfg.turnTimeoutMs) });
   expect(outcome, '仅刷新页面(未断网)时,终态必须收敛为真实回复').toBe('reply');
 
   // typing 指示最终必须消失(收敛证据)。

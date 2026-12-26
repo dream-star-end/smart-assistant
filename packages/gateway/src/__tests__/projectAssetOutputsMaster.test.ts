@@ -139,6 +139,8 @@ describe('output asset spool under concurrency', () => {
     const file = spool()
     await writeFile(file, `${JSON.stringify({ sessionId: 's-old', items: [{ containerPath: OUT, name: 'report.md' }] })}\n`)
     // The flush's send is held until we let it go; meanwhile another turn fails and queues.
+    let sending!: () => void
+    const started = new Promise<void>((resolve) => { sending = resolve })
     let releaseSend!: () => void
     const held = new Promise<void>((done) => (releaseSend = done))
     const calls: string[] = []
@@ -146,6 +148,7 @@ describe('output asset spool under concurrency', () => {
       const body = JSON.parse(init.body)
       calls.push(body.sessionId)
       if (body.sessionId === 's-old') {
+        sending()
         await held
         return { statusCode: 200, body: { text: async () => '{}' } }
       }
@@ -154,12 +157,17 @@ describe('output asset spool under concurrency', () => {
     const flush = collectSessionOutputAssets({
       userId: 'default', sessionId: 's-x', assistantText: '', env: ENV, fetcher: slowFetcher, sleep: noSleep, outputRoots, spoolFile: file,
     })
-    await new Promise((done) => setTimeout(done, 20))
-    await collectSessionOutputAssets({
-      userId: 'default', sessionId: 's-new', assistantText: TEXT, env: ENV, fetcher: slowFetcher, sleep: noSleep, outputRoots, spoolFile: file,
-    })
-    releaseSend()
-    await flush
+    try {
+      await Promise.race([started, flush.then(() => assert.fail('flush did not send s-old'))])
+      assert.deepEqual(calls, ['s-old'])
+      await collectSessionOutputAssets({
+        userId: 'default', sessionId: 's-new', assistantText: TEXT, env: ENV, fetcher: slowFetcher, sleep: noSleep, outputRoots, spoolFile: file,
+      })
+      assert.ok(calls.includes('s-new'), 'the second registration must actually attempt delivery')
+    } finally {
+      releaseSend()
+      await flush
+    }
     const left = (await readFile(file, 'utf8')).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l).sessionId)
     assert.deepEqual(left, ['s-new'])
   })

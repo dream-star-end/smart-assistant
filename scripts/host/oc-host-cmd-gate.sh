@@ -841,7 +841,7 @@ _classify_pkg_runner() { # <cmd_base> <args...>
       _scan_pkg_subcommands ":--prefix:-C:--workspace:-w:--userconfig:--cache:" "${words[@]}"
       local sub="$_PKG_SUB" sub2="$_PKG_SUB2"
       case "$sub:$sub2" in
-        run:typecheck|run-script:typecheck|run:build:web-react|run-script:build:web-react) _TS_BUILD=2 ;;
+        run:typecheck|run-script:typecheck|run:build:web-react|run-script:build:web-react|run:bundle|run-script:bundle) _TS_BUILD=2 ;;
         run:build|run-script:build) [[ "$_INNER_CMD" != *web-react* ]] || _TS_BUILD=2 ;;
         exec:tsc|x:tsc) _note_ts_cli "${words[@]}" ;;
       esac
@@ -1389,7 +1389,7 @@ _classify_cmd_tier() {
   # and inventories. The lexer still decides whether a token is a command.
   local seek_inventory=0 seek_ts=0
   if [[ "$cmd_str" == *docker* ]]; then seek_inventory=1; fi
-  if [[ "$cmd_str" == *tsc* || "$cmd_str" == *typecheck* || "$cmd_str" == *build* ]]; then seek_ts=1; fi
+  if [[ "$cmd_str" == *tsc* || "$cmd_str" == *typecheck* || "$cmd_str" == *build* || "$cmd_str" == *bundle* ]]; then seek_ts=1; fi
 
   _tokenize_shell_cmd "$cmd_str"
   if (( ${#_TOKENS[@]} > 0 )); then
@@ -2515,9 +2515,20 @@ _inventory_reserve() {
 # selfhost_residual_medium() so the gate never admits a residual medium job
 # that will immediately trigger pre-plan rc=80 on the next worker tick.
 _plan_residual_ok() {
-  (( _joint_limit >= 7 && ! _swap_hot )) || return 1
+  # OCV5-1633: distinguish normal host pressure from the separate
+  # compiler cap. Keep the charged limit for both budget checks above.
+  local pressure_limit="$1"
+  (( pressure_limit == 7 && ! _swap_hot )) || return 1
+  if (( _joint_limit != 7 )); then
+    # Only one compiler (3) plus this first ordinary medium (1), with
+    # complete pressure evidence. A prepare charge cannot fit here.
+    (( _joint_limit == 5 && _joint_next == 4 && _peer_active == 1 &&
+       _avail_mb >= 6144 && _swap_pct >= 0 )) || return 1
+    [[ -r "$_proc_root/pressure/memory" && -r "$_proc_root/pressure/io" ]] || return 1
+  fi
   if (( _avail_mb >= 0 && _avail_mb < 6144 )); then return 1; fi
   _swap_pct="$(_read_swap_used_pct)"
+  if (( _joint_limit == 5 && (_swap_pct < 0 || _swap_pct >= MAX_SWAP_PCT) )); then return 1; fi
   if (( _swap_pct >= 0 && _swap_pct >= 85 )); then return 1; fi
   _mem_full="$(_psi_full_pct "$_proc_root/pressure/memory")"
   _io_full="$(_psi_full_pct "$_proc_root/pressure/io")"
@@ -2537,15 +2548,18 @@ _plan_residual_ok() {
 # Only for a slot already confirmed occupied. The large compiler
 # publishes its first atomic record before releasing the joint selector.
 _root_tsc_holder() {
-  local key val legacy=""
+  local key val legacy="" small=0
   [[ -s "$1" ]] || return 1
   while IFS='=' read -r key val; do
     case "$key:$val" in
       root_tsc_budget:1) return 0 ;;
-      root_tsc_budget:0) return 1 ;;
+      root_tsc_budget:0) small=1 ;;
+      # OCV5-1633: the previous gate wrote a zero even for Vite bundle.
+      cmd_kind:npm:run:bundle|cmd_kind:npm:run-script:bundle) return 0 ;;
       cmd_kind:*) legacy="$val" ;;
     esac
   done 2>/dev/null <"$1" || return 0
+  (( small == 0 )) || return 1
   # Old gates did not publish a zero. A live legacy job can outlast refresh.
   case "$legacy" in
     npm:run:typecheck|npm:run-script:typecheck|npm:run:build|npm:run-script:build|npm:run:build:web-react|npm:run-script:build:web-react|tsc|npx:tsc|npm:exec:tsc|node:tsc.js) return 0 ;;
@@ -2559,6 +2573,7 @@ _root_tsc_holder() {
 _try_slot() {
   local s active=0 candidate=0 meta large=0
   _refresh_budget
+  local pressure_limit="$_joint_limit"
   # Detect a live compiler before low-memory deferral: its memory is
   # precisely why the second compiler must wait outside the FIFO.
   (( _budget > 0 || _ROOT_TSC_BUDGET )) || return 1
@@ -2624,7 +2639,7 @@ _try_slot() {
   if _plan_turn; then
     # Leave one short lane when pressure permits. Never launch a fresh
     # nested batch: the later test mutex could wait on the same train.
-    if [[ "$_POOL" == heavy ]] || (( _PLAN_BATCH || active > 0 )) || ! _plan_residual_ok; then
+    if [[ "$_POOL" == heavy ]] || (( _PLAN_BATCH || active > 0 )) || ! _plan_residual_ok "$pressure_limit"; then
       exec 9>&-
       _wait_reason=plan_turn
       return 1

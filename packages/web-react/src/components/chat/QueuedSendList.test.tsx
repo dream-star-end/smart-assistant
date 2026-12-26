@@ -804,6 +804,13 @@ describe("待发送列表", () => {
 
   test("Steward R4: 双标签页共享 IndexedDB 事务互斥竞争（普通发送 + 蜂群转投合计严格发出 1 次），且 Stop 后迟到转投回执绝不偷跑后续排队消息", async () => {
     // ── Part 1: W3C-serialized shared IndexedDB across two hydrated `ChatSocket` instances (`tabA` & `tabB`) ──
+    let pendingIdb = 0;
+    const settleDispatch = async () => {
+      // The pump and claim continuations run in microtasks. An upgrade also
+      // posts a later open-success task, so a microtask flush alone is unsafe.
+      await new Promise<void>((done) => setTimeout(done, 0));
+      await waitFor(() => expect(pendingIdb).toBe(0));
+    };
     const createSerializedSharedIdb = (): IDBFactory => {
       const dbs = new Map<string, { version: number; stores: Map<string, Map<string, unknown>>; chain: Promise<void> }>();
       const fire = (target: Record<string, unknown>, name: string, arg?: unknown) => {
@@ -812,6 +819,7 @@ describe("待发送列表", () => {
       };
       return {
         open(name: string, version?: number) {
+          pendingIdb += 1;
           const req: Record<string, unknown> = { onupgradeneeded: null, onsuccess: null, onerror: null };
           if (!dbs.has(name)) dbs.set(name, { version: 0, stores: new Map(), chain: Promise.resolve() });
           const entry = dbs.get(name)!;
@@ -882,6 +890,7 @@ describe("待发送列表", () => {
                 if (!entry.stores.has(String(sn))) throw new Error(`NotFoundError: ${String(sn)}`);
               }
               const tx: Record<string, unknown> = { oncomplete: null, onabort: null, onerror: null };
+              pendingIdb += 1;
               let pendingOps = 0;
               let started = false;
               let finished = false;
@@ -895,6 +904,7 @@ describe("待发送列表", () => {
                 queueMicrotask(() => {
                   if (finished || pendingOps > 0) return;
                   finished = true;
+                  pendingIdb -= 1;
                   fire(tx, "complete");
                   releaseTx?.();
                 });
@@ -944,13 +954,17 @@ describe("待发送列表", () => {
             close: () => {},
           };
           req.result = db;
+          const opened = () => {
+            pendingIdb -= 1;
+            fire(req, "success");
+          };
           queueMicrotask(() => {
             if (upgrading) {
               fire(req, "upgradeneeded", { oldVersion: entry.version });
               entry.version = reqVer;
-              setTimeout(() => fire(req, "success"), 0);
+              setTimeout(opened, 0);
             } else {
-              fire(req, "success");
+              opened();
             }
           });
           return req as unknown as IDBOpenDBRequest;
@@ -1019,12 +1033,12 @@ describe("待发送列表", () => {
     tabB1.ws = { readyState: 1 } as unknown as WebSocket;
     tabB1.relayReady = true;
     tabB1.kickDispatchPump();
-    await new Promise((r) => setTimeout(r, 20));
+    await settleDispatch();
     expect(wsFramesB1).toHaveLength(0);
     // Tab A proceeds with HTTP steer & commits cleanly -> total deliveries across [WS, HTTP steer] === 1!
     httpSteerSent1 += 1;
     expect(claimA1.commit()).toBe(true);
-    await new Promise((r) => setTimeout(r, 20));
+    await settleDispatch();
     expect(wsFramesA1.length + wsFramesB1.length + httpSteerSent1).toBe(1);
     expect(await storeB1.getPendingDispatches()).toHaveLength(0);
 
@@ -1058,7 +1072,7 @@ describe("待发送列表", () => {
     const claimA2 = tabA2.claimQueuedSteer("sess-mt-2", targetMsgId2)!;
     // Tab B's `loadStored` already entered the serialized IDB `readwrite` tx for `"chat"` before `claimA2`!
     const durableOk2 = await claimA2.ensureDurable();
-    await new Promise((r) => setTimeout(r, 20));
+    await settleDispatch();
     if (durableOk2) httpSteerSent2 += 1;
     const inboundSent2 = [...wsFramesA2, ...wsFramesB2].filter((f) => f.type === "inbound.message");
     expect(inboundSent2.length + httpSteerSent2).toBe(1);
@@ -1107,7 +1121,7 @@ describe("待发送列表", () => {
 
     // Late steer success receipt for A arrives -> MUST NOT clear Stop's `_dispatchPaused`, and B MUST send 0 WS frames!
     expect(claimStopA.commit()).toBe(true);
-    await new Promise((r) => setTimeout(r, 20));
+    await settleDispatch();
     expect(stopSess._dispatchPaused).toBe(true);
     expect(stopSess.messages.find((m) => m.id === msgB!.id)?.status).toBe("queued");
     const ordinaryInboundForB = stopFrames.filter(
@@ -1151,13 +1165,13 @@ describe("待发送列表", () => {
     ).toBe("conflict_other_channel");
     // Tab A closes before network send -> Tab B hydrates and atomically takes over on the same `"chat"` channel & idempotencyKey!
     chatStoreA.close();
-    await new Promise((r) => setTimeout(r, 15));
+    await settleDispatch();
     const tabBChatFrames: Array<Record<string, unknown>> = [];
     const tabBChatSock = makeTabSocket(chatStoreB, tabBChatFrames, true);
     const hydratedTakeoverChat = await chatStoreB.getAllForHydration();
     expect(hydratedTakeoverChat).toHaveLength(1);
     tabBChatSock.loadStored(hydratedTakeoverChat[0]!);
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     expect(tabBChatFrames).toHaveLength(1);
     expect(tabBChatFrames[0]?.idempotencyKey).toBe("cmid_takeover_chat_1:0");
     chatStoreB.close();
@@ -1186,12 +1200,12 @@ describe("待发送列表", () => {
     ).toBe("conflict_other_channel");
     // Tab A closes before HTTP steer -> Tab B hydrates (stays paused, 0 auto-chat!) and can take over `"steer"` with identical `idempotencyKey`!
     steerStoreA.close();
-    await new Promise((r) => setTimeout(r, 15));
+    await settleDispatch();
     const tabBSteerWsFrames: Array<Record<string, unknown>> = [];
     const steerSockB = makeTabSocket(steerStoreB, tabBSteerWsFrames, true);
     const hydratedSteerB = (await steerStoreB.getAllForHydration())[0]!;
     steerSockB.loadStored(hydratedSteerB);
-    await new Promise((r) => setTimeout(r, 20));
+    await settleDispatch();
     expect(tabBSteerWsFrames).toHaveLength(0);
     const claimSteerB = steerSockB.claimQueuedSteer("sess-takeover-steer", qSteer.msgId)!;
     expect(await claimSteerB.ensureDurable()).toBe(true);
@@ -1240,7 +1254,7 @@ describe("待发送列表", () => {
     retry404Sock.finishDispatch(r404Sid, "cmid-turn-r5");
     retry404Sock.clearSendingState(r404Sess);
     retry404Sock.kickDispatchPump();
-    await new Promise((r) => setTimeout(r, 20));
+    await settleDispatch();
     expect(retry404Frames).toHaveLength(0);
 
     // ── Part 5 (R6-B1): Attempt 0 settled in `SETTLED_DISPATCH_STORE` -> non-terminal turn error ->
@@ -1251,7 +1265,7 @@ describe("待发送列表", () => {
     const retrySock = makeTabSocket(retryStore, retryWsFrames, true);
     const retrySess = retrySock.ensureSession("sess-retry-r6", "main");
     await retrySock.sendMessage({ sessId: "sess-retry-r6", agentId: "main", text: "失败后显式重试同 msgId" });
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     expect(retryWsFrames).toHaveLength(1);
     const retryMsgId = retrySess.messages[0]!.id;
     expect(retryWsFrames[0]!.idempotencyKey).toBe(`web:${retryMsgId}:0`);
@@ -1260,7 +1274,7 @@ describe("待发送列表", () => {
     retrySock.confirmDispatchAdmission("sess-retry-r6", retryMsgId, true);
     retrySock.finishDispatch("sess-retry-r6", retryMsgId);
     retrySock.clearSendingState(retrySess);
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     const userRowAfterErr = retrySess.messages.find((m) => m.id === retryMsgId)!;
     userRowAfterErr.status = "error";
 
@@ -1278,7 +1292,7 @@ describe("待发送列表", () => {
 
     // User clicks explicit Retry (`attempt = 1` on same `msgId`) -> MUST acquire claim, send 1 WS frame, and keep user row!
     await retrySock.retryMessage({ sessId: "sess-retry-r6", msgId: retryMsgId, agentId: "main" });
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     expect(retryWsFrames).toHaveLength(2);
     expect(retryWsFrames[1]!.idempotencyKey).toBe(`web:${retryMsgId}:1`);
     const preservedRow = retrySess.messages.find((m) => m.id === retryMsgId);
@@ -1324,7 +1338,7 @@ describe("待发送列表", () => {
       return true;
     };
     sockFailB.kickDispatchPump();
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     expect(txFailWsB).toHaveLength(0);
     expect(sockFailB.dispatchSlots.has("sess-txfail")).toBe(false);
     expect(sockFailB.offlineQueue[0]?.state).toBe("queued");
@@ -1341,7 +1355,7 @@ describe("待发送列表", () => {
     const oooSockB = makeTabSocket(oooStoreB, oooFramesB, true);
     const oooSessB = oooSockB.ensureSession("sess-ooo-r7", "main");
     await oooSockB.sendMessage({ sessId: "sess-ooo-r7", agentId: "main", text: "跨标签页乱序回执保重试" });
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     expect(oooFramesB).toHaveLength(1);
     const oooMsgId = oooSessB.messages[0]!.id;
     expect(oooFramesB[0]!.idempotencyKey).toBe(`web:${oooMsgId}:0`);
@@ -1361,18 +1375,18 @@ describe("待发送列表", () => {
     oooSockA.clearSendingState(oooSockA.sessions.get("sess-ooo-r7")!);
     oooRowA.status = "error";
     await oooSockA.retryMessage({ sessId: "sess-ooo-r7", msgId: oooMsgId, agentId: "main" });
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     await oooStoreA.putSessionDurably(oooSockA.toStored("sess-ooo-r7")!);
 
     // NOW Tab B receives a LATE ACK + finish for `attempt = 0` (`web:<id>:0`)!
     oooSockB.confirmDispatchAdmission("sess-ooo-r7", oooMsgId, true);
     oooSockB.finishDispatch("sess-ooo-r7", oooMsgId);
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
 
     // Reload into fresh Tab C -> `attempt = 1` MUST still be in `PENDING_DISPATCH_STORE` and send once!
     oooStoreA.close();
     oooStoreB.close();
-    await new Promise((r) => setTimeout(r, 15));
+    await settleDispatch();
     const oooStoreC = new SessionStore("u-ooo-ack-r7", oooIdb);
     const pendingAfterLateAck = await oooStoreC.getPendingDispatches();
     expect(pendingAfterLateAck).toHaveLength(1);
@@ -1381,7 +1395,7 @@ describe("待发送列表", () => {
     const oooSockC = makeTabSocket(oooStoreC, oooFramesC, true);
     const oooHydratedC = (await oooStoreC.getAllForHydration())[0]!;
     oooSockC.loadStored(oooHydratedC);
-    await new Promise((r) => setTimeout(r, 30));
+    await settleDispatch();
     expect(oooFramesC).toHaveLength(1);
     expect(oooFramesC[0]!.idempotencyKey).toBe(`web:${oooMsgId}:1`);
     oooStoreC.close();
@@ -1407,7 +1421,7 @@ describe("待发送列表", () => {
     twoSockA.ws = { readyState: 1 } as unknown as WebSocket;
     twoSockA.relayReady = true;
     expect(await conflictedSteer.ensureDurable()).toBe(false);
-    await new Promise((r) => setTimeout(r, 30));
+    await settleDispatch();
 
     expect(twoSessA._dispatchPaused).toBe(false);
     expect(twoSessA.messages.some((m) => m.id === firstQueued!.msgId)).toBe(false);
@@ -1436,7 +1450,7 @@ describe("待发送列表", () => {
     };
     const noIdbSess = noIdbSock.ensureSession("sess-noidb-r8", "main");
     await noIdbSock.sendMessage({ sessId: "sess-noidb-r8", agentId: "main", text: "存储不可用时新消息在线降级发送" });
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     const localNewMsgId = noIdbSess.messages[0]!.id;
     expect(noIdbFrames).toHaveLength(1);
     expect(noIdbFrames[0]!.clientMessageId).toBe(localNewMsgId);
@@ -1477,13 +1491,13 @@ describe("待发送列表", () => {
     );
     expect(claimB1.status).toBe("acquired");
     taStoreB.close();
-    await new Promise((r) => setTimeout(r, 15));
+    await settleDispatch();
 
     // Tab A comes online and takes over -> BOTH wire frame AND IDB record MUST have `:1`!
     taSockA.ws = { readyState: 1 } as unknown as WebSocket;
     taSockA.relayReady = true;
     taSockA.kickDispatchPump();
-    await new Promise((r) => setTimeout(r, 30));
+    await settleDispatch();
     expect(taFramesA).toHaveLength(1);
     const persistedAfterTakeover = await new SessionStore("u-takeover-attempt-r8", takeoverAttemptIdb).getPendingDispatches();
     expect(persistedAfterTakeover).toHaveLength(1);
@@ -1535,7 +1549,7 @@ describe("待发送列表", () => {
 
     // 4) Tab A's stale HTTP request returns definite 400 -> Tab A calls `release({ definitelyNotDelivered: true })`!
     expect(r9ClaimA.release({ definitelyNotDelivered: true })).toBe(true);
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
 
     // 5) Tab C tries ordinary chat claim AGAIN -> MUST STILL be rejected (`conflict_other_channel`) while Tab B owns steer!
     const cAfterLateRelease = await r9StoreC.claimPendingDispatch(
@@ -1551,7 +1565,7 @@ describe("待发送列表", () => {
     //    Tab A's prior unconfirmed `_steerPendingKey`, keeping Tab C's chat claim blocked!
     expect(r9ClaimB.idempotencyKey).toBe(r9ClaimA.idempotencyKey);
     expect(r9ClaimB.release({ definitelyNotDelivered: true })).toBe(true);
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     const cAfterTabB404 = await r9StoreC.claimPendingDispatch(
       "sess-r9-rel",
       { msgId: qR9.msgId, payload: qR9.payload, enqueuedAt: qR9.enqueuedAt },
@@ -1577,7 +1591,7 @@ describe("待发送列表", () => {
     const firstOnlyClaim = r9SockA.claimQueuedSteer("sess-r10-first404", qFirst404.msgId)!;
     expect(await firstOnlyClaim.ensureDurable()).toBe(true);
     expect(firstOnlyClaim.release({ definitelyNotDelivered: true })).toBe(true);
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
     const cAfterFirstOnly404 = await r9StoreC.claimPendingDispatch(
       "sess-r10-first404",
       { msgId: qFirst404.msgId, payload: qFirst404.payload, enqueuedAt: qFirst404.enqueuedAt },
@@ -1630,7 +1644,7 @@ describe("待发送列表", () => {
       idempotencyKey: `web:${msgIdR11}:0`,
       deduplicated: true,
     } as never);
-    await new Promise((r) => setTimeout(r, 25));
+    await settleDispatch();
 
     // Attempt 1 MUST still be queued in memory AND persisted in IDB!
     expect(r11Sock.offlineQueue).toHaveLength(1);
@@ -1643,7 +1657,7 @@ describe("待发送列表", () => {
     r11Sock.ws = { readyState: 1 } as unknown as WebSocket;
     r11Sock.relayReady = true;
     r11Sock.kickDispatchPump();
-    await new Promise((r) => setTimeout(r, 30));
+    await settleDispatch();
     expect(r11SentFrames).toHaveLength(1);
     expect(r11SentFrames[0]!.idempotencyKey).toBe(`web:${msgIdR11}:1`);
     r11Store.close();

@@ -433,10 +433,7 @@ test('agent budget check inside semaphore critical section (queued waiter sees l
   const { hooks, ctx } = buildCtx({
     budgetTotal: 10,
     runner: async () => {
-      // make the runner a bit slow to ensure waiters truly queue
-      await new Promise(r => {
-        setTimeout(r, 5)
-      })
+      await Promise.resolve()
       return {
         kind: 'ok',
         output: 'x',
@@ -452,10 +449,8 @@ test('agent budget check inside semaphore critical section (queued waiter sees l
     () => hooks.agent('c'),
     () => hooks.agent('d'),
   ])
-  // at least 1 agent is caught as null by parallel (assertCanSpend throws)
-  expect(results.some(r => r === null)).toBe(true)
-  // not all 4 should run and spend 24; the cap is at-most-one-over (first two spend 12, last two blocked)
-  expect(ctx.resources.budget.spent()).toBeLessThanOrEqual(12)
+  expect(results.filter(r => r === null)).toHaveLength(2)
+  expect(ctx.resources.budget.spent()).toBe(12)
 })
 
 test('agent signal aborted → WorkflowAbortedError', async () => {
@@ -492,15 +487,15 @@ test('agent concurrency bounded by semaphore (does not exceed maxConcurrency)', 
     runner: async () => {
       active++
       peak = Math.max(peak, active)
-      await new Promise(r => {
-        setTimeout(r, 5)
-      })
+      await new Promise<void>(resolve => setImmediate(resolve))
       active--
       return { kind: 'ok', output: 'x', usage: { outputTokens: 1 } }
     },
   })
-  await hooks.parallel(Array.from({ length: 32 }, () => () => hooks.agent('p')))
-  expect(peak).toBeLessThanOrEqual(maxConcurrency())
+  const results = await hooks.parallel(Array.from({ length: 32 }, () => () => hooks.agent('p')))
+  expect(results.filter(value => value !== null)).toHaveLength(32)
+  expect(peak).toBe(maxConcurrency())
+  expect(active).toBe(0)
 })
 
 test('agentAdapterRegistry takes priority over agentRunner (dispatched to adapter by route)', async () => {

@@ -11,6 +11,7 @@ function data(rows: number[][], columns = ["距离", "振幅", "偏差", "第四
 function bounded(marks: Mark[]) {
   expect(marks.length).toBeLessThanOrEqual(6500);
   const points = marks.flatMap(m => m.kind === "path" ? m.points : [[m.x, m.y]]);
+  expect(points.length).toBeGreaterThan(0);
   expect(points.length).toBeLessThanOrEqual(30000);
   expect(points.every(([x, y]) => x >= 0 && x <= 900 && y >= 0 && y <= 540)).toBe(true);
   expect(marks.every(m => m.kind !== "text" || !/NaN|Infinity/.test(m.text))).toBe(true);

@@ -1321,13 +1321,15 @@ describe('OCV5-164 ledger retention + heartbeat reaper', () => {
  * occurrence needs a *timer* heartbeat. Protocol events are not one —
  * `tool_use_detected` is consumed inside sessionManager and never reaches
  * `onEvent`, so a legitimate long tool call emits nothing for far longer than
- * the timeout. These use a real `setInterval` (short cadence) + real sqlite.
+ * the timeout. These use a controlled interval clock + real sqlite.
  */
 describe('OCV5-164 cron delegate heartbeat', () => {
-  it('keeps a silent occurrence alive, and stops protecting it once halted', async () => {
+  it('keeps a silent occurrence alive, and stops protecting it once halted', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const dir = await mkdtemp(join(tmpdir(), 'oc-dlg-cron-hb-'))
     try {
-      const store = openStore(dir, { bootId: 'gw:hb' })
+      let now = Date.now()
+      const store = openStore(dir, { bootId: 'gw:hb', now: () => now })
       const enq = enqueueCronOccurrenceJob(store, {
         cronJobId: 'cron-hb',
         dueMinuteKey: 1,
@@ -1346,7 +1348,10 @@ describe('OCV5-164 cron delegate heartbeat', () => {
         intervalMs: 5,
       })
       // Simulate a long tool call: 120ms of work with zero protocol events.
-      await new Promise((r) => setTimeout(r, 120))
+      for (let i = 0; i < 24; i++) {
+        now += 5
+        t.mock.timers.tick(5)
+      }
       assert.ok(hb.beats() > 0, 'heartbeat must actually beat')
       const afterBeats = store.snapshotOf(enq.jobId)!.lastActivityAt!
       assert.ok(afterBeats > claimedAt, 'last_activity_at must move forward')
@@ -1357,7 +1362,8 @@ describe('OCV5-164 cron delegate heartbeat', () => {
       // Once execution ends the beat stops, and the row becomes reapable again.
       hb.stop()
       const frozen = store.snapshotOf(enq.jobId)!.lastActivityAt!
-      await new Promise((r) => setTimeout(r, 60))
+      now += 60
+      t.mock.timers.tick(60)
       assert.equal(store.snapshotOf(enq.jobId)!.lastActivityAt, frozen, 'stop() must stop writes')
       const reaped = store.reapStaleRunning({ timeoutMs: 30 })
       assert.equal(reaped.length, 1)
@@ -1368,7 +1374,8 @@ describe('OCV5-164 cron delegate heartbeat', () => {
     }
   })
 
-  it('interrupts the child session when the fence is gone (row already reaped)', async () => {
+  it('interrupts the child session when the fence is gone (row already reaped)', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const dir = await mkdtemp(join(tmpdir(), 'oc-dlg-cron-hb-fence-'))
     try {
       const store = openStore(dir, { bootId: 'gw:hbfence' })
@@ -1395,7 +1402,7 @@ describe('OCV5-164 cron delegate heartbeat', () => {
         },
         log: { warn: (msg) => warnings.push(msg) },
       })
-      await new Promise((r) => setTimeout(r, 60))
+      t.mock.timers.tick(60)
       assert.deepEqual(interrupted, ['sk-hb2'], 'child must be interrupted exactly once')
       assert.equal(hb.beats(), 1, 'beating must stop after the first rejected touch')
       assert.ok(warnings.some((w) => w.includes('interrupted child session')))
@@ -1406,7 +1413,8 @@ describe('OCV5-164 cron delegate heartbeat', () => {
     }
   })
 
-  it('warns instead of throwing when the child sessionKey is unknown', async () => {
+  it('warns instead of throwing when the child sessionKey is unknown', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const dir = await mkdtemp(join(tmpdir(), 'oc-dlg-cron-hb-nokey-'))
     try {
       const store = openStore(dir, { bootId: 'gw:hbnokey' })
@@ -1425,8 +1433,9 @@ describe('OCV5-164 cron delegate heartbeat', () => {
         intervalMs: 5,
         log: { warn: (msg) => warnings.push(msg) },
       })
-      await new Promise((r) => setTimeout(r, 60))
+      t.mock.timers.tick(60)
       assert.ok(warnings.some((w) => w.includes('child sessionKey missing')))
+      assert.equal(hb.beats(), 1, 'missing session must not rearm the lost fence')
       hb.stop()
       store.close()
     } finally {

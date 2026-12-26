@@ -962,6 +962,8 @@ export class StudioWorkflowStore {
         provider: take.provider,
         model: take.model,
       }
+      // A manually selected historical take is not the output of the latest run.
+      if (existingNode.active_take_id !== take.id) nextOutputData.deliveryReceipt = undefined
       const updated = await c.query<NodeDbRow>(
         `UPDATE studio_workflow_nodes
          SET active_take_id = $3, output_data = $4::jsonb, status = 'succeeded', stale = FALSE, last_error = NULL, progress = 100, updated_at = NOW()

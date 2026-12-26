@@ -364,31 +364,46 @@ describe('onResponse', () => {
     expect(s.lastHitRate).toBe(33) // 50/(100+50) ≈ 33
   })
 
-  test('same signature does NOT reset lastResetAt', async () => {
-    const u = usage(100, 0, 50)
-    onResponse(u)
-    const firstState = getCacheStatsState()
-    const firstResetAt = firstState.lastResetAt
+  test('same signature does NOT reset lastResetAt', () => {
+    const realNow = Date.now
+    let now = realNow()
+    Date.now = () => now
+    try {
+      const u = usage(100, 0, 50)
+      onResponse(u)
+      const firstState = getCacheStatsState()
+      const firstResetAt = firstState.lastResetAt
 
-    // Wait a tick to ensure Date.now() would differ
-    await new Promise(r => setTimeout(r, 5))
+      now += 5
+      expect(firstResetAt).toBe(now - 5)
 
-    onResponse(u) // same signature
-    const secondState = getCacheStatsState()
-    expect(secondState.lastResetAt).toBe(firstResetAt)
+      onResponse(u) // same signature
+      const secondState = getCacheStatsState()
+      expect(secondState.lastResetAt).toBe(firstResetAt)
+    } finally {
+      Date.now = realNow
+    }
   })
 
-  test('different signature RESETS lastResetAt', async () => {
-    const u1 = usage(100, 0, 50)
-    onResponse(u1)
-    const firstState = getCacheStatsState()
+  test('different signature RESETS lastResetAt', () => {
+    const realNow = Date.now
+    let now = realNow()
+    Date.now = () => now
+    try {
+      const u1 = usage(100, 0, 50)
+      onResponse(u1)
+      const firstState = getCacheStatsState()
 
-    await new Promise(r => setTimeout(r, 5))
+      now += 5
 
-    const u2 = usage(200, 0, 100) // different signature
-    onResponse(u2)
-    const secondState = getCacheStatsState()
-    expect(secondState.lastResetAt).toBeGreaterThan(firstState.lastResetAt!)
+      const u2 = usage(200, 0, 100) // different signature
+      onResponse(u2)
+      const secondState = getCacheStatsState()
+      expect(secondState.lastResetAt).toBe(now)
+      expect(secondState.lastResetAt).toBeGreaterThan(firstState.lastResetAt!)
+    } finally {
+      Date.now = realNow
+    }
   })
 
   test('lastHitRate is updated on signature change', () => {

@@ -273,6 +273,15 @@ test('frontdoor: retries transient ECONNREFUSED within 2000ms budget for HTTP an
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-frontdoor-retry-'))
   const controlSocket = path.join(tmpDir, 'frontdoor.sock')
   const stateFile = path.join(tmpDir, 'frontdoor-state.json')
+  let notifyRefusal
+  function firstRefusal(port) {
+    return new Promise((resolve, reject) => {
+      notifyRefusal = (target, error) => {
+        if (target.port !== port || error.code !== 'ECONNREFUSED') reject(error)
+        else resolve()
+      }
+    })
+  }
   const delayedPortA = await reserveFreePort()
   const delayedPortB = await reserveFreePort()
 
@@ -280,6 +289,11 @@ test('frontdoor: retries transient ECONNREFUSED within 2000ms budget for HTTP an
     port: 0,
     slotAPort: delayedPortA,
     slotBPort: delayedPortB,
+    dialUpstream(target) {
+      const socket = net.connect({ host: target.host, port: target.port })
+      socket.once('error', (error) => notifyRefusal(target, error))
+      return socket
+    },
     controlSocket,
     stateFile,
     retryBudgetMs: 2000,
@@ -289,18 +303,19 @@ test('frontdoor: retries transient ECONNREFUSED within 2000ms budget for HTTP an
   let upA = null
   let upB = null
   try {
-    // HTTP arrives while slot A is down; slot A binds 220ms later
+    // Do not bring the slot up until the real first dial was refused.
+    const refusedA = firstRefusal(delayedPortA)
     const reqPromise = httpReq(fd.port, '/retry-ok')
-    await new Promise((r) => setTimeout(r, 220))
+    await Promise.race([refusedA, reqPromise.then(() => assert.fail('HTTP returned without a refused dial'))])
     upA = await startMockUpstream('A', delayedPortA)
     const res = await reqPromise
     assert.equal(res.status, 200)
     assert.equal(JSON.parse(res.text).slot, 'A')
 
-    // Switch to B while B is down; WS upgrade retries and succeeds when B binds 220ms later
     await controlReq(controlSocket, 'POST', '/switch', { slot: 'B' })
+    const refusedB = firstRefusal(delayedPortB)
     const wsPromise = wsRawRoundtrip(fd.port, 'RETRY_HEAD', 'RETRY_MSG')
-    await new Promise((r) => setTimeout(r, 220))
+    await Promise.race([refusedB, wsPromise.then(() => assert.fail('WS returned without a refused dial'))])
     upB = await startMockUpstream('B', delayedPortB)
     const wsRes = await wsPromise
     assert.match(wsRes.headerText, /X-Slot-Label: B/)
@@ -320,11 +335,21 @@ test('frontdoor: cancels retry immediately on client disconnect without socket l
   const stateFile = path.join(tmpDir, 'frontdoor-state.json')
   const deadPortA = await reserveFreePort()
   const deadPortB = await reserveFreePort()
+  let reportRetry
+  const retryStarted = new Promise((resolve) => { reportRetry = resolve })
+  let dials = 0
 
   const fd = await startFrontdoor({
     port: 0,
     slotAPort: deadPortA,
     slotBPort: deadPortB,
+    dialUpstream(target) {
+      if (++dials === 1) return net.connect({ host: target.host, port: target.port })
+      // Hold the retry in the TCP-connect phase so abort must destroy that exact socket.
+      const socket = new net.Socket()
+      reportRetry(socket)
+      return socket
+    },
     controlSocket,
     stateFile,
     retryBudgetMs: 2000,
@@ -333,11 +358,26 @@ test('frontdoor: cancels retry immediately on client disconnect without socket l
 
   try {
     const req = http.request({ host: '127.0.0.1', port: fd.port, path: '/abort-me' })
-    req.on('error', () => {})
+    const failedEarly = new Promise((_, reject) => {
+      req.once('error', reject)
+      req.once('response', () => reject(new Error('request finished before retry')))
+    })
     req.end()
-    await new Promise((r) => setTimeout(r, 80))
+    const pending = await Promise.race([retryStarted, failedEarly])
+    const active = await controlReq(controlSocket, 'GET', '/status')
+    assert.equal(active.body.activeHttpRequests, 1)
+    const closed = new Promise((resolve) => pending.once('close', resolve))
     req.destroy()
-    await new Promise((r) => setTimeout(r, 120))
+    let timer
+    try {
+      await Promise.race([closed, new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('pending dial survived client abort')), 120)
+      })])
+    } finally {
+      clearTimeout(timer)
+    }
+    assert.equal(pending.destroyed, true)
+    assert.equal(dials, 2)
 
     const st = await controlReq(controlSocket, 'GET', '/status')
     assert.equal(st.body.activeHttpRequests, 0)
@@ -347,6 +387,16 @@ test('frontdoor: cancels retry immediately on client disconnect without socket l
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })
+
+async function waitForControl(child, controlSocket) {
+  const deadline = Date.now() + 5000
+  while (!fs.existsSync(controlSocket)) {
+    assert.equal(child.exitCode, null, 'frontdoor exited before creating its control socket')
+    assert.equal(child.signalCode, null, 'frontdoor was signalled during startup')
+    assert.ok(Date.now() < deadline, 'frontdoor CLI startup timeout')
+    await new Promise((resolve) => setTimeout(resolve, 30))
+  }
+}
 
 test('frontdoor CLI: handles SIGTERM cleanly and removes control socket', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'oc-frontdoor-cli-'))
@@ -370,19 +420,7 @@ test('frontdoor CLI: handles SIGTERM cleanly and removes control socket', async 
   })
 
   try {
-    await new Promise((resolve, reject) => {
-      const deadline = setTimeout(() => reject(new Error('frontdoor CLI startup timeout')), 5000)
-      const poll = () => {
-        if (fs.existsSync(controlSocket)) {
-          clearTimeout(deadline)
-          resolve()
-          return
-        }
-        setTimeout(poll, 30)
-      }
-      poll()
-    })
-
+    await waitForControl(child, controlSocket)
     const st = await controlReq(controlSocket, 'GET', '/status')
     assert.equal(st.status, 200)
     assert.equal(st.body.slot, 'A')
@@ -425,23 +463,7 @@ test('B01: frontdoor CLI starts and forwards traffic when invoked via symlinked 
   })
 
   try {
-    await new Promise((resolve, reject) => {
-      const deadline = setTimeout(() => reject(new Error('symlink frontdoor CLI failed to start')), 5000)
-      child.once('exit', (code) => {
-        clearTimeout(deadline)
-        reject(new Error(`symlink frontdoor exited early with code=${code}`))
-      })
-      const poll = () => {
-        if (fs.existsSync(controlSocket)) {
-          clearTimeout(deadline)
-          resolve()
-          return
-        }
-        setTimeout(poll, 30)
-      }
-      poll()
-    })
-
+    await waitForControl(child, controlSocket)
     const st = await controlReq(controlSocket, 'GET', '/status')
     assert.equal(st.status, 200)
     assert.equal(st.body.slot, 'A')
@@ -450,8 +472,11 @@ test('B01: frontdoor CLI starts and forwards traffic when invoked via symlinked 
     assert.equal(res.status, 200)
     assert.equal(JSON.parse(res.text).slot, 'A')
   } finally {
-    child.kill('SIGTERM')
-    await new Promise((r) => child.once('exit', r))
+    if (child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve))
+      child.kill('SIGTERM')
+      await exited
+    }
     await upA.close()
     fs.rmSync(tmpDir, { recursive: true, force: true })
   }

@@ -3,7 +3,7 @@
  */
 import { readSessionManagerSource } from './helpers/sessionManagerSource.js'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
@@ -453,10 +453,10 @@ describe('sessionManager mount contract', () => {
     //   - MAX_FANOUT_TASKS=4 deadlocked against per-parent=3 (4th task timed out 90s);
     //     raised global cap 5→6 (non-review 5, review 6) & per-parent default 3→4.
     //   - R1+R2 two-round cross-family audit exhausted member limit=8; raised 8→16.
-    const capSrc = readFileSync(new URL('../delegateCapacity.ts', import.meta.url), 'utf8')
-    assert.match(capSrc, /export const DELEGATE_MAX_CONCURRENT_DELEGATIONS = 6/)
-    assert.match(capSrc, /export const DELEGATE_REVIEW_RESERVED_SLOTS = 1/)
-    assert.match(capSrc, /export const DELEGATE_MAX_PER_PARENT_DEFAULT = 4/)
+    const caps = await import('../delegateCapacity.js')
+    assert.equal(caps.DELEGATE_MAX_CONCURRENT_DELEGATIONS, 6)
+    assert.equal(caps.DELEGATE_REVIEW_RESERVED_SLOTS, 1)
+    assert.equal(caps.DELEGATE_MAX_PER_PARENT_DEFAULT, 4)
     // OCV5-1210: the registry's old default (4) overrode the gateway fallback (16).
     const { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } = await import('../delegatePolicy.js')
     assert.equal(MEMBER_DELEGATIONS_PER_TURN_DEFAULT, 32)

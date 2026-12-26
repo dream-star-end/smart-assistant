@@ -181,11 +181,9 @@ describe("v3migrationLedger — markPhase / 终态 markers", () => {
     if (skipIfNoPg(t)) return;
     const { migrationId } = await createPlannedMigration(planned());
     const beforeRow = await query<{ updated_at: Date }>(
-      `SELECT updated_at FROM agent_migrations WHERE id = $1`,
+      `UPDATE agent_migrations SET updated_at = NOW() - INTERVAL '1 day' WHERE id = $1 RETURNING updated_at`,
       [migrationId.toString()],
     );
-    // 让时钟前进 ≥1ms — pg now() resolution
-    await new Promise((r) => setTimeout(r, 5));
     await markPhase(migrationId, "created", { newContainerInternalId: "new-cid-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" });
     const after = await query<{ phase: string; new_container_internal_id: string | null; paused_at: Date | null; updated_at: Date }>(
       `SELECT phase, new_container_internal_id, paused_at, updated_at FROM agent_migrations WHERE id = $1`,

@@ -171,7 +171,7 @@ export function isRemoteDriverServiceTier(raw: unknown): raw is InferenceService
   return raw === 'standard' || raw === 'fast' || raw === 'ultrafast'
 }
 
-export function isOptionalRemoteDriverServiceTier(raw: unknown): boolean {
+export function isOptionalRemoteDriverServiceTier(raw: unknown): raw is InferenceServiceTier | undefined {
   return raw === undefined || isRemoteDriverServiceTier(raw)
 }
 
@@ -179,13 +179,14 @@ export function validateContextV4TurnReceiptV5(
   rawTurnReceiptV5: unknown,
   scope: RemoteDriverScopeV4,
   receipt: RemoteReceiptV4 | null,
+  expectedServiceTier?: InferenceServiceTier,
 ): void {
   if (receipt === null) {
     need(rawTurnReceiptV5 === undefined, 'REMOTE_TURN_RECEIPT_V5_WITHOUT_V4')
     return
   }
   if (rawTurnReceiptV5 !== undefined) {
-    validateRemoteDriverTurnReceiptV5(rawTurnReceiptV5, scope, receipt)
+    validateRemoteDriverTurnReceiptV5(rawTurnReceiptV5, scope, receipt, expectedServiceTier)
   }
 }
 
@@ -225,7 +226,7 @@ export function prepareRemoteDriverDispatchInput(value: {
   }
 }
 
-export function validateContextV4Input(raw: unknown): void {
+export function validateContextV4Input(raw: unknown): asserts raw is PersistedDispatchInputV4 {
   need(raw !== null && typeof raw === 'object' && !Array.isArray(raw))
   const i = raw as Record<string, unknown>
   need(

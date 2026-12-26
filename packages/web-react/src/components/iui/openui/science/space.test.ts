@@ -15,6 +15,7 @@ function onPaper(marks: Mark[]) {
     if (mark.kind === "path") pts.push(...mark.points);
     else pts.push([mark.x, mark.y]);
   }
+  expect(pts.length).toBeGreaterThan(0);
   expect(pts.length).toBeLessThan(30000);
   expect(pts.every(([x, y]) => x >= 0 && x <= 900 && y >= 0 && y <= 540)).toBe(true);
   expect(marks.length).toBeLessThan(6500);

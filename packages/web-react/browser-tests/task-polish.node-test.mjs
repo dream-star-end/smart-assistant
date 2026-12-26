@@ -21,6 +21,17 @@ const bundle = await build({
     }))
   } }] : [],
 })
+async function releaseHeld(page, key) {
+  await page.evaluate(async (key) => {
+    const held = key === 'Poll' ? 'isHeld' : 'is' + key + 'Held'
+    if (!window[held]()) throw new Error(key + ' was not held')
+    window['release' + key]()
+    if (window[held]()) throw new Error(key + ' was not released')
+    // Let the in-page promise continuations and the subsequent React commit run.
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))
+  }, key)
+}
+
 test('task polish user flows (real Chromium, isolated)', { timeout: 240_000 }, async (t) => {
   const server = createServer((_req, res) => { if (_req.url === '/task-polish.js') { res.setHeader('Content-Type', 'text/javascript; charset=utf-8'); res.end(bundle.outputFiles[0].text); return } res.setHeader('Content-Type', 'text/html; charset=utf-8'); res.end('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{margin:0;font:14px sans-serif}.virtual-fixture{height:200px;width:240px;overflow-y:auto}[role=dialog]{position:fixed;inset:0;background:white;display:flex;flex-direction:column;overflow:auto}.sr-only{position:absolute;width:1px;height:1px;overflow:hidden}button{min-height:36px}details:not([open])>:not(summary){display:none}</style><div id="root"></div>') })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -146,8 +157,7 @@ test('task polish user flows (real Chromium, isolated)', { timeout: 240_000 }, a
           await page.getByTestId('ticket-run-models').filter({ hasText: '执行模型：actual-r2' }).waitFor({ state: 'attached' })
           await page.getByTestId('ticket-drawer-stop').waitFor()
           assert.equal(await page.getByTestId('ticket-drawer-stop').isDisabled(), false)
-          await page.evaluate(() => window.releaseStop())
-          await page.waitForTimeout(100)
+          await releaseHeld(page, 'Stop')
           assert.equal(await page.getByTestId('ticket-drawer-stop').isDisabled(), false)
           assert.deepEqual(await page.evaluate(() => window.executionStats()), { runId: 'r2', readyVersions: [2], patrolVersions: [3] })
           assert.deepEqual(errors, [])
@@ -162,8 +172,7 @@ test('task polish user flows (real Chromium, isolated)', { timeout: 240_000 }, a
           await page.waitForFunction(() => window.isTimelineHeld())
           await page.evaluate(() => window.completeExecution())
           await page.getByTestId('ticket-drawer-retry').waitFor()
-          await page.evaluate(() => window.releaseTimeline())
-          await page.waitForTimeout(100)
+          await releaseHeld(page, 'Timeline')
           assert.equal(await page.getByTestId('ticket-drawer-stop').count(), 0)
           assert.equal(await page.getByTestId('ticket-drawer-retry').isDisabled(), false)
           assert.deepEqual(errors, [])
@@ -184,8 +193,7 @@ test('task polish user flows (real Chromium, isolated)', { timeout: 240_000 }, a
           await page.getByTestId('ticket-run-models').filter({ hasText: '执行模型：actual-other' }).waitFor({ state: 'attached' })
           await page.getByTestId('ticket-drawer-edit').click()
           await page.getByRole('textbox', { name: '任务名称', exact: true }).fill('新票草稿')
-          await page.evaluate(() => window.releaseReady())
-          await page.waitForTimeout(100)
+          await releaseHeld(page, 'Ready')
           assert.deepEqual((await page.evaluate(() => window.executionStats())).patrolVersions, [])
           assert.equal(await page.getByRole('textbox', { name: '任务名称', exact: true }).inputValue(), '新票草稿')
           assert.deepEqual(errors, [])
@@ -197,7 +205,7 @@ test('task polish user flows (real Chromium, isolated)', { timeout: 240_000 }, a
           await page.getByTestId('ticket-drawer-edit').click()
           await page.getByRole('textbox', { name: '任务名称', exact: true }).fill('尚未保存的草稿')
           await page.evaluate(() => window.finish())
-          await page.waitForFunction(() => document.querySelector('[data-testid=client-status]')?.textContent === 'waiting_human', { timeout: 8000 })
+          await page.waitForFunction(() => document.querySelector('[data-testid=client-status]')?.textContent === 'waiting_human', null, { timeout: 8000 })
           assert.equal(await page.getByRole('textbox', { name: '任务名称', exact: true }).inputValue(), '尚未保存的草稿')
           assert.equal(await page.getByTestId('writes').textContent(), '0')
           await page.getByRole('button', { name: '放弃修改', exact: true }).click()
@@ -208,8 +216,7 @@ test('task polish user flows (real Chromium, isolated)', { timeout: 240_000 }, a
           await page.getByRole('textbox', { name: '任务名称', exact: true }).fill('保存后的新版本')
           await page.getByRole('button', { name: '保存', exact: true }).click()
           await page.getByRole('heading', { name: '保存后的新版本', exact: true }).waitFor()
-          await page.evaluate(() => window.releasePoll())
-          await page.waitForTimeout(100)
+          await releaseHeld(page, 'Poll')
           await page.getByRole('heading', { name: '保存后的新版本', exact: true }).waitFor()
           assert.equal((await page.evaluate(() => window.stats())).maxActive, 1)
           await page.getByTestId('ticket-drawer-edit').click()
@@ -227,8 +234,7 @@ test('task polish user flows (real Chromium, isolated)', { timeout: 240_000 }, a
           await page.evaluate(() => window.switchOwner())
           await page.getByTestId('ticket-drawer-edit').click()
           await page.getByRole('textbox', { name: '任务名称', exact: true }).fill('另一任务的草稿')
-          await page.evaluate(() => window.releasePoll())
-          await page.waitForTimeout(100)
+          await releaseHeld(page, 'Poll')
           assert.equal(await page.getByRole('textbox', { name: '任务名称', exact: true }).inputValue(), '另一任务的草稿')
           assert.deepEqual(errors, [])
         } finally { await context.close() }

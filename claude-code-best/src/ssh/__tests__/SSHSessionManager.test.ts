@@ -7,11 +7,22 @@ import { SSHSessionManagerImpl } from '../SSHSessionManager'
 import type { SSHSessionManagerOptions } from '../SSHSessionManager'
 import type { Subprocess } from 'bun'
 
+const drainStreamEvents = () => new Promise<void>(resolve => setImmediate(resolve))
+
+async function waitForLifecycle(check: () => boolean, budgetMs: number): Promise<void> {
+  const deadline = Date.now() + budgetMs
+  while (!check() && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  expect(check()).toBe(true)
+}
+
 function createMockSubprocess(options?: {
   exitCode?: number | null
   stdoutLines?: string[]
 }): {
   proc: Subprocess
+  stdinMessages: () => unknown[]
   writeToStdout: (data: string) => void
   simulateExit: (code?: number) => void
 } {
@@ -64,6 +75,11 @@ function createMockSubprocess(options?: {
 
   return {
     proc,
+    stdinMessages: () => stdinChunks.map(chunk => {
+      const line = new TextDecoder().decode(chunk)
+      expect(line.endsWith('\n')).toBe(true)
+      return JSON.parse(line)
+    }),
     writeToStdout(data: string) {
       const encoder = new TextEncoder()
       stdoutController.enqueue(encoder.encode(data + '\n'))
@@ -185,9 +201,10 @@ describe('SSHSessionManagerImpl', () => {
     manager.connect()
     writeToStdout(sdkMessage)
 
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
     simulateExit(0)
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
+    expect(opts.state.disconnectedCount).toBe(1)
 
     expect(opts.state.messages.length).toBe(1)
     expect((opts.state.messages[0] as Record<string, unknown>).type).toBe(
@@ -216,12 +233,14 @@ describe('SSHSessionManagerImpl', () => {
     writeToStdout(
       JSON.stringify({ type: 'system', subtype: 'post_turn_summary' }),
     )
+    writeToStdout(JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'sentinel' } }))
 
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
     simulateExit(0)
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
+    expect(opts.state.disconnectedCount).toBe(1)
 
-    expect(opts.state.messages.length).toBe(0)
+    expect(opts.state.messages).toEqual([{ type: 'assistant', message: { role: 'assistant', content: 'sentinel' } }])
   })
 
   test('processLine routes control_request to onPermissionRequest', async () => {
@@ -243,16 +262,17 @@ describe('SSHSessionManagerImpl', () => {
     manager.connect()
     writeToStdout(controlRequest)
 
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
     simulateExit(0)
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
+    expect(opts.state.disconnectedCount).toBe(1)
 
     expect(opts.state.permissionRequests.length).toBe(1)
     expect(opts.state.permissionRequests[0]!.requestId).toBe('req-123')
   })
 
   test('sendMessage writes NDJSON to stdin', async () => {
-    const { proc } = createMockSubprocess()
+    const { proc, stdinMessages } = createMockSubprocess()
     const opts = createMockOptions()
     const manager = new SSHSessionManagerImpl(proc, opts)
 
@@ -260,22 +280,31 @@ describe('SSHSessionManagerImpl', () => {
     const result = await manager.sendMessage('hello world')
 
     expect(result).toBe(true)
+    expect(stdinMessages()).toEqual([{
+      type: 'user',
+      message: { role: 'user', content: 'hello world' },
+      parent_tool_use_id: null,
+      session_id: '',
+    }])
   })
 
   test('sendInterrupt writes interrupt control request', () => {
-    const { proc } = createMockSubprocess()
+    const { proc, stdinMessages } = createMockSubprocess()
     const opts = createMockOptions()
     const manager = new SSHSessionManagerImpl(proc, opts)
 
     manager.connect()
     manager.sendInterrupt()
 
-    const stdin = proc.stdin as unknown as { write: ReturnType<typeof mock> }
-    expect(stdin.write).toBeDefined()
+    expect(stdinMessages()).toEqual([{
+      type: 'control_request',
+      request_id: expect.any(String),
+      request: { subtype: 'interrupt' },
+    }])
   })
 
   test('respondToPermissionRequest sends allow response', () => {
-    const { proc } = createMockSubprocess()
+    const { proc, stdinMessages } = createMockSubprocess()
     const opts = createMockOptions()
     const manager = new SSHSessionManagerImpl(proc, opts)
 
@@ -284,10 +313,18 @@ describe('SSHSessionManagerImpl', () => {
       behavior: 'allow',
       updatedInput: { command: 'ls -la' },
     })
+    expect(stdinMessages()).toEqual([{
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'req-123',
+        response: { behavior: 'allow', updatedInput: { command: 'ls -la' } },
+      },
+    }])
   })
 
   test('respondToPermissionRequest sends deny response', () => {
-    const { proc } = createMockSubprocess()
+    const { proc, stdinMessages } = createMockSubprocess()
     const opts = createMockOptions()
     const manager = new SSHSessionManagerImpl(proc, opts)
 
@@ -296,6 +333,14 @@ describe('SSHSessionManagerImpl', () => {
       behavior: 'deny',
       message: 'User denied',
     })
+    expect(stdinMessages()).toEqual([{
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        request_id: 'req-123',
+        response: { behavior: 'deny', message: 'User denied' },
+      },
+    }])
   })
 
   test('process exit without reconnect calls onDisconnected', async () => {
@@ -306,7 +351,7 @@ describe('SSHSessionManagerImpl', () => {
     manager.connect()
     simulateExit(1)
 
-    await new Promise(r => setTimeout(r, 100))
+    await drainStreamEvents()
 
     expect(opts.state.disconnectedCount).toBe(1)
     expect(manager.isConnected()).toBe(false)
@@ -314,7 +359,7 @@ describe('SSHSessionManagerImpl', () => {
 
   test('user disconnect does not trigger reconnect', async () => {
     let reconnectCalled = false
-    const { proc } = createMockSubprocess()
+    const { proc, simulateExit } = createMockSubprocess()
     const opts = createMockOptions({
       reconnect: async () => {
         reconnectCalled = true
@@ -327,7 +372,9 @@ describe('SSHSessionManagerImpl', () => {
     manager.connect()
     manager.disconnect()
 
-    await new Promise(r => setTimeout(r, 200))
+    simulateExit(0)
+    await drainStreamEvents()
+    expect(manager.isConnected()).toBe(false)
 
     expect(reconnectCalled).toBe(false)
     expect(opts.state.reconnectingCalls.length).toBe(0)
@@ -345,9 +392,10 @@ describe('SSHSessionManagerImpl', () => {
       JSON.stringify({ type: 'assistant', message: { role: 'assistant' } }),
     )
 
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
     simulateExit(0)
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
+    expect(opts.state.disconnectedCount).toBe(1)
 
     expect(opts.state.messages.length).toBe(1)
     expect(opts.state.errors.length).toBe(0)
@@ -362,12 +410,14 @@ describe('SSHSessionManagerImpl', () => {
     writeToStdout(JSON.stringify({ noTypeField: true }))
     writeToStdout(JSON.stringify([1, 2, 3]))
     writeToStdout(JSON.stringify('string'))
+    writeToStdout(JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: 'sentinel' } }))
 
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
     simulateExit(0)
-    await new Promise(r => setTimeout(r, 50))
+    await drainStreamEvents()
+    expect(opts.state.disconnectedCount).toBe(1)
 
-    expect(opts.state.messages.length).toBe(0)
+    expect(opts.state.messages).toEqual([{ type: 'assistant', message: { role: 'assistant', content: 'sentinel' } }])
   })
 
   test('process exit with reconnect factory attempts reconnection', async () => {
@@ -383,9 +433,11 @@ describe('SSHSessionManagerImpl', () => {
     manager.connect()
     simulateExit(1)
 
-    await new Promise(r => setTimeout(r, 3000))
+    await waitForLifecycle(() => opts.state.connectedCount === 2, 3000)
+    expect(manager.isConnected()).toBe(true)
+    expect(opts.reconnect).toHaveBeenCalledTimes(1)
 
-    expect(opts.state.reconnectingCalls.length).toBeGreaterThanOrEqual(1)
+    expect(opts.state.reconnectingCalls).toHaveLength(1)
     expect(opts.state.reconnectingCalls[0]!.attempt).toBe(1)
     expect(opts.state.reconnectingCalls[0]!.max).toBe(3)
   })
@@ -404,9 +456,9 @@ describe('SSHSessionManagerImpl', () => {
     manager.connect()
     simulateExit(1)
 
-    await new Promise(r => setTimeout(r, 12000))
-
-    expect(opts.state.reconnectingCalls.length).toBe(2)
+    await waitForLifecycle(() => opts.state.disconnectedCount === 1, 12000)
+    expect(opts.reconnect).toHaveBeenCalledTimes(2)
+    expect(opts.state.reconnectingCalls).toEqual([{ attempt: 1, max: 2 }, { attempt: 2, max: 2 }])
     expect(opts.state.disconnectedCount).toBe(1)
     expect(manager.isConnected()).toBe(false)
   }, 15000)

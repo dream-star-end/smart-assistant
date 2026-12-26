@@ -17,17 +17,21 @@ describe('prefetch', () => {
   test('runs all prefetch tests in isolated subprocess', async () => {
     const proc = Bun.spawn(['bun', 'test', RUNNER_REL], {
       cwd: PROJECT_ROOT,
+      env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' },
       stdout: 'pipe',
       stderr: 'pipe',
     })
-    const code = await proc.exited
+    const [code, stderr, stdout] = await Promise.all([
+      proc.exited,
+      new Response(proc.stderr).text(),
+      new Response(proc.stdout).text(),
+    ])
     if (code !== 0) {
-      const stderr = await new Response(proc.stderr).text()
-      const stdout = await new Response(proc.stdout).text()
       const output = (stderr + '\n' + stdout).slice(-3000)
       throw new Error(
         `prefetch test subprocess failed (exit ${code}):\n${output}`,
       )
     }
+    expect(stderr + stdout).toMatch(/^\s*[1-9]\d* pass\s*$/m)
   }, 60_000)
 })

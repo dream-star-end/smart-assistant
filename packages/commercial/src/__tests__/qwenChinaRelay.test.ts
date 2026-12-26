@@ -142,6 +142,7 @@ describe('V5 Qwen China relay', () => {
   })
 
   test('propagates downstream aborts to the upstream stream', async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined
     let upstreamClosed!: () => void
     const upstreamClose = new Promise<void>((resolve) => { upstreamClosed = resolve })
     const upstream = createServer(async (req, res) => {
@@ -164,9 +165,12 @@ describe('V5 Qwen China relay', () => {
       controller.abort()
       await Promise.race([
         upstreamClose,
-        new Promise((_, reject) => setTimeout(() => reject(new Error('upstream was not cancelled')), 2_000)),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error('upstream was not cancelled')), 2_000)
+        }),
       ])
     } finally {
+      clearTimeout(timer)
       await close(relay)
       await close(upstream)
     }

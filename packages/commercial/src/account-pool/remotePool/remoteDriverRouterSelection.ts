@@ -14,12 +14,11 @@
 import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import {
-  INFERENCE_SERVICE_TIERS,
   PLATFORM_REASONING_EFFORTS,
   authorityEngineToInferenceFamily,
   checkCapabilitySuperset,
   resolveLogicalModelId,
-  supportedServiceTiers as protocolSupportedServiceTiers,
+  remoteProbeModelForPlacement,
   validateDriverCapabilityManifest,
   validateRemoteProbeSnapshot,
   type DriverCapabilityManifest,
@@ -30,6 +29,7 @@ import {
   type RequiredTurnCapabilities,
 } from '@openclaude/protocol'
 import { normalizeSlotGroupId } from '@openclaude/protocol/collaboration'
+import { resolveProbedUpstreamModel } from './modelResolution.js'
 import { PgLogicalModelBindingStore } from '../../db/threeLayerStateStore.js'
 import {
   legacyBindingEngineForAuthority,
@@ -45,29 +45,6 @@ import {
 } from './unifiedPlacementRouter.js'
 
 const EFFORT_SET: ReadonlySet<string> = new Set<string>(PLATFORM_REASONING_EFFORTS)
-const TIER_SET: ReadonlySet<string> = new Set<string>(INFERENCE_SERVICE_TIERS)
-
-function deriveSupportedTiersForRemoteModel(
-  canonicalOrLogicalModel: string,
-  matchedProbeModel?: unknown,
-): readonly InferenceServiceTier[] {
-  const probeTiers =
-    matchedProbeModel && typeof matchedProbeModel === 'object' && 'supportedServiceTiers' in matchedProbeModel
-      ? (matchedProbeModel as { supportedServiceTiers?: unknown }).supportedServiceTiers
-      : undefined
-  if (Array.isArray(probeTiers)) {
-    const valid = probeTiers.filter((t): t is InferenceServiceTier => typeof t === 'string' && TIER_SET.has(t))
-    return Object.freeze(['standard', ...valid.filter((t) => t !== 'standard')] as const)
-  }
-  const extra: InferenceServiceTier[] = []
-  for (const tier of protocolSupportedServiceTiers(canonicalOrLogicalModel)) {
-    const tierName: string = tier
-    if (TIER_SET.has(tierName) && tierName !== 'standard') {
-      extra.push(tier)
-    }
-  }
-  return Object.freeze(['standard', ...extra] as const)
-}
 
 interface StickyBindingRow {
   readonly driver_id: string | null
@@ -138,6 +115,19 @@ export interface SelfhostRemoteDriverSelectionResult {
   readonly bindingReadError?: string
 }
 
+// OCV5-1624: published upstream IDs may be aliases. Resolve before capability
+// projection (including the in-transaction recheck), using the same rules as
+// availability and manifest signing. Never use another model's capabilities.
+function resolveOfferUpstream(driverId: string, offered: string, probe: unknown): string | null {
+  try {
+    const snapshot = validateRemoteProbeSnapshot(probe)
+    if (snapshot.driverId !== driverId) return null
+    return resolveProbedUpstreamModel(driverId, offered, snapshot)
+  } catch {
+    return null
+  }
+}
+
 function toSafeInt(value: unknown, fallback: number, min = 0): number {
   const num = typeof value === 'string' ? Number(value) : typeof value === 'number' ? value : Number.NaN
   if (!Number.isFinite(num)) return fallback
@@ -148,7 +138,8 @@ function deriveModelCapabilityFromProbe(
   logicalModel: string,
   upstreamModelId: string,
   probeSnapshot: unknown,
-  canonicalModelId?: string,
+  canonicalModelId: string,
+  driverId: string,
 ): LogicalModelCapability {
   let supportsVision = false
   let supportedEfforts: readonly PlatformReasoningEffort[] = Object.freeze([
@@ -156,23 +147,16 @@ function deriveModelCapabilityFromProbe(
   ])
   let defaultEffort: PlatformReasoningEffort | null = 'medium'
   let supportsAdaptiveThinking = true
-  let matchedModelRaw: unknown
+  let supportedServiceTiers: readonly InferenceServiceTier[] = ['standard']
 
   if (probeSnapshot !== null && probeSnapshot !== undefined) {
     try {
       const snap = validateRemoteProbeSnapshot(probeSnapshot)
-      const rawModels = Array.isArray((probeSnapshot as { models?: unknown }).models)
-        ? ((probeSnapshot as { models: readonly unknown[] }).models)
-        : []
-      const matchedIdx =
-        snap.models.findIndex((m) => m.upstreamModelId === upstreamModelId) >= 0
-          ? snap.models.findIndex((m) => m.upstreamModelId === upstreamModelId)
-          : snap.models.findIndex((m) => m.upstreamModelId === logicalModel) >= 0
-            ? snap.models.findIndex((m) => m.upstreamModelId === logicalModel)
-            : 0
-      const matched = snap.models[matchedIdx]
-      matchedModelRaw = rawModels[matchedIdx]
+      const matched = remoteProbeModelForPlacement(
+        snap, driverId, canonicalModelId, upstreamModelId, logicalModel,
+      )
       if (matched) {
+        supportedServiceTiers = matched.supportedServiceTiers
         supportsVision = matched.supportsVision
         const validEfforts = matched.supportedEfforts.filter((e): e is PlatformReasoningEffort =>
           EFFORT_SET.has(e),
@@ -184,6 +168,10 @@ function deriveModelCapabilityFromProbe(
             ? (matched.defaultEffort as PlatformReasoningEffort)
             : (validEfforts[0] ?? null)
         supportsAdaptiveThinking = matched.supportsAdaptiveThinking
+      } else {
+        supportedEfforts = []
+        defaultEffort = null
+        supportsAdaptiveThinking = false
       }
     } catch {
       // Malformed or incomplete probe snapshot falls back conservatively to no-vision default.
@@ -197,10 +185,7 @@ function deriveModelCapabilityFromProbe(
     supportsVision,
     supportedEfforts,
     defaultEffort,
-    supportedServiceTiers: deriveSupportedTiersForRemoteModel(
-      canonicalModelId ?? logicalModel,
-      matchedModelRaw,
-    ),
+    supportedServiceTiers: Object.freeze(supportedServiceTiers),
     supportsReadOnly: true,
     supportsConsultTurn: true,
     supportsHermeticNoTools: true,
@@ -217,17 +202,20 @@ export function doesRemoteProfileSatisfyCapabilities(params: {
   readonly requiredCapabilities?: RequiredTurnCapabilities
   readonly observedAt?: string
 }): boolean {
+  const normalizedUpstream = resolveOfferUpstream(
+    params.reg.driverId, params.upstreamModelId, params.probeSnapshot,
+  )
+  if (normalizedUpstream === null) return false
   if (!params.requiredCapabilities || Object.keys(params.requiredCapabilities).length === 0) {
     return true
   }
   const { logicalModel } = resolveLogicalModelId(params.canonicalModel)
-  const normalizedUpstream =
-    params.upstreamModelId.trim().length > 0 ? params.upstreamModelId.trim().toLowerCase() : logicalModel
   const capability = deriveModelCapabilityFromProbe(
     logicalModel,
     normalizedUpstream,
     params.probeSnapshot,
     params.canonicalModel,
+    params.reg.driverId,
   )
   const manifest: DriverCapabilityManifest = validateDriverCapabilityManifest({
     schemaVersion: 5,
@@ -269,6 +257,7 @@ function buildRemoteCandidateDescriptor(params: {
     typeof row.canonical_model_id === 'string' && row.canonical_model_id.length > 0
       ? row.canonical_model_id
       : logicalModel,
+    reg.driverId,
   )
 
   const manifest: DriverCapabilityManifest = validateDriverCapabilityManifest({
@@ -481,12 +470,20 @@ function filterEligibleOfferRows(
       row.execution_ready === true ||
       (row.verified_fingerprint !== null && row.verified_fingerprint !== undefined) ||
       (row.execution_ready === undefined && row.verified_fingerprint === undefined)
-    if (isCommissioned) hasCommissionedV4 = true
     if (!isCommissioned && row.has_healthy_legacy_offer === true) {
       blockedByUncommissionedGuard = true
       continue
     }
-    eligibleRows.push(row)
+    // Keep the existing unprobed staging path; never replace a present
+    // snapshot with another profile's data or with a positional fallback.
+    if (row.probe_snapshot != null) {
+      const resolved = resolveOfferUpstream(reg.driverId, row.upstream_model_id ?? '', row.probe_snapshot)
+      if (resolved === null) continue
+      eligibleRows.push({ ...row, upstream_model_id: resolved })
+    } else {
+      eligibleRows.push(row)
+    }
+    if (isCommissioned) hasCommissionedV4 = true
   }
   return { eligibleRows, blockedByUncommissionedGuard, hasCommissionedV4 }
 }

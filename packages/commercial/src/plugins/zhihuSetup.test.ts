@@ -11,6 +11,16 @@ function result<Row extends QueryResultRow>(rows: Row[] = []): QueryResult<Row> 
   return { command: 'SELECT', rowCount: rows.length, oid: 0, fields: [], rows }
 }
 
+async function waitForSetupState(read: () => Promise<string>, expected: 'active' | 'failed') {
+  const deadline = Date.now() + 2_000
+  let status = await read()
+  while (status === 'finalizing' && Date.now() < deadline) {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    status = await read()
+  }
+  assert.equal(status, expected)
+}
+
 function deferred() {
   let resolve!: () => void
   let reject!: () => void
@@ -107,10 +117,7 @@ describe('Zhihu managed setup', () => {
     assert.equal((await manager.status(7, setup.sessionId)).status, 'finalizing')
     assert.equal(creates, 0)
     done.resolve()
-    for (let index = 0; index < 30; index += 1) {
-      if ((await manager.status(7, setup.sessionId)).status === 'active') break
-      await new Promise((resolveWait) => setTimeout(resolveWait, 1))
-    }
+    await waitForSetupState(async () => (await manager.status(7, setup.sessionId)).status, 'active')
     assert.equal(creates, 1)
     assert.equal((await manager.status(7, setup.sessionId)).accountId, '91')
   })
@@ -164,10 +171,7 @@ describe('Zhihu managed setup', () => {
     assert.equal((await manager.status(7, setup.sessionId)).status, 'finalizing')
     assert.equal(refreshes.length, 0)
     done.resolve()
-    for (let index = 0; index < 30; index += 1) {
-      if ((await manager.status(7, setup.sessionId)).status === 'active') break
-      await new Promise((resolveWait) => setTimeout(resolveWait, 1))
-    }
+    await waitForSetupState(async () => (await manager.status(7, setup.sessionId)).status, 'active')
     assert.equal(refreshes.length, 1)
     assert.equal(leaseCalls.length, 3)
     assert.deepEqual(refreshes[0], {
@@ -257,11 +261,7 @@ describe('Zhihu managed setup', () => {
     const setup = await manager.start(7, true, '91')
     callbacks!.onAuthenticated({ cookies: [], origins: [] })
     done.resolve()
-    for (let index = 0; index < 30; index += 1) {
-      if ((await manager.status(7, setup.sessionId)).status === 'failed') break
-      await new Promise((resolveWait) => setTimeout(resolveWait, 1))
-    }
-    assert.equal((await manager.status(7, setup.sessionId)).status, 'failed')
+    await waitForSetupState(async () => (await manager.status(7, setup.sessionId)).status, 'failed')
     assert.equal(binds, 0)
   })
 

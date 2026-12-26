@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { WebSocketServer } from "ws";
 import { launchJourneyBrowser } from "./journey-browser.mjs";
-import { clickSend } from "./user-contract-browser.mjs";
+import { clickSend, waitUntil } from "./user-contract-browser.mjs";
 
 // OCV5-431: the gate's 发送 click must not depend on Playwright's post-click navigation
 // barrier. The real trigger of the 2026-10-15 hang was not reproduced (6 probe rounds, no
@@ -12,9 +12,9 @@ import { clickSend } from "./user-contract-browser.mjs";
 const PAGE = `<!doctype html><style>#cover{position:fixed;inset:0;background:transparent}</style>
 <div id="root"><textarea></textarea><button aria-label="发送">发送</button></div><script>
 const mode = new URLSearchParams(location.search).get("mode");
-const ws = new WebSocket("ws://" + location.host + "/ws");
+const ws = window.socket = new WebSocket("ws://" + location.host + "/ws");
 const button = document.querySelector("button");
-if (mode === "late") { button.disabled = true; setTimeout(() => { button.disabled = false; }, 300); }
+if (mode === "late") button.disabled = true;
 if (mode === "cover") { const c = document.createElement("div"); c.id = "cover"; c.setAttribute("role", "dialog"); document.body.append(c); }
 button.onclick = () => {
   ws.send(JSON.stringify({ type: "inbound.message", content: { text: document.querySelector("textarea").value } }));
@@ -23,6 +23,7 @@ button.onclick = () => {
 </script>`;
 
 async function fixture() {
+  const browser = await launchJourneyBrowser();
   const held = [];
   const server = createServer((req, res) => {
     if (req.url.startsWith("/hang")) { held.push(res); return; } // never answers
@@ -34,13 +35,11 @@ async function fixture() {
   wss.on("connection", (ws) => ws.on("message", (raw) => frames.push(JSON.parse(String(raw)))));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
-  const browser = await launchJourneyBrowser();
-  const open = async (mode) => {
+  const open = async (mode, marker = mode) => {
     const page = await browser.newPage();
     await page.goto(`${base}/?mode=${mode}`);
-    await page.waitForFunction(() => true);
-    await page.locator("textarea").fill(`G431-${mode}`);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await page.waitForFunction(() => window.socket.readyState === WebSocket.OPEN, null, { timeout: 3_000 });
+    await page.locator("textarea").fill(`G431-${marker}`);
     return page;
   };
   const close = async () => {
@@ -49,21 +48,27 @@ async function fixture() {
     wss.close();
     await new Promise((resolve) => server.close(resolve));
   };
-  return { open, frames, close };
+  const messages = () => frames.map((x) => x.content.text);
+  const expectSent = async (expected) => {
+    await waitUntil(() => frames.length >= expected.length, 3_000, "missing inbound frame");
+    assert.deepEqual(messages(), expected);
+  };
+  return { open, messages, expectSent, close };
 }
 
 test("OCV5-431: a click whose navigation never commits hangs locator.click but not clickSend", async () => {
   const f = await fixture();
   try {
-    const before = await f.open("hang");
+    const before = await f.open("hang", "control");
     await assert.rejects(before.getByRole("button", { name: "发送", exact: true }).click({ timeout: 3_000 }),
       /waiting for scheduled navigations to finish|Timeout/);
+    await f.expectSent(["G431-control"]);
     const page = await f.open("hang");
     const logs = [];
     const started = Date.now();
     await clickSend(page, (line) => logs.push(line), 3_000);
     assert.ok(Date.now() - started < 2_000, `clickSend took ${Date.now() - started}ms`);
-    assert.equal(f.frames.filter((x) => x.content.text === "G431-hang").length, 2);
+    await f.expectSent(["G431-control", "G431-hang"]);
     assert.match(logs.join("\n"), /send_click_navigation_request \["main \/hang"\]/);
   } finally {
     await f.close();
@@ -74,11 +79,15 @@ test("OCV5-431: clickSend waits for an enabled button and refuses a covered one"
   const f = await fixture();
   try {
     const late = await f.open("late");
-    await clickSend(late, () => {}, 3_000);
-    assert.equal(f.frames.filter((x) => x.content.text === "G431-late").length, 1);
+    assert.equal(await late.locator("button").isEnabled(), false);
+    await Promise.all([
+      clickSend(late, () => {}, 3_000),
+      late.evaluate(() => setTimeout(() => { document.querySelector("button").disabled = false; }, 300)),
+    ]);
+    await f.expectSent(["G431-late"]);
     const covered = await f.open("cover");
     await assert.rejects(clickSend(covered, () => {}, 3_000), /发送 button is covered by div#cover\[role=dialog\]/);
-    assert.equal(f.frames.filter((x) => x.content.text === "G431-cover").length, 0);
+    assert.deepEqual(f.messages(), ["G431-late"]);
   } finally {
     await f.close();
   }

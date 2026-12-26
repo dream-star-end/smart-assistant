@@ -5,7 +5,6 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import Sqlite from "better-sqlite3";
 import { signalReleaseIdle } from "../db/sessions/releaseIdleHints.js";
 import { makeReleaseDelivery, readNoticePage, releasePage, validReleaseAction, waitForReleaseWrite } from "../http/releaseNotices.js";
@@ -186,10 +185,15 @@ test("busy callback is coalesced; idle retries original transport only while sti
   }
   db.exec("UPDATE outbox SET last_error='in_flight',created_at=datetime('now','-90 minutes')");
   assert.equal(releasePage(db, i, project, 2).length, 1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   signalReleaseIdle("c:4", "original");
   signalReleaseIdle("c:3", "original");
   signalReleaseIdle("c:3", "original");
-  await delay(1700);
+  t.mock.timers.tick(1499);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 90);
+  t.mock.timers.tick(1);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(calls.length, 91);
   assert.deepEqual([...new Set(calls)], ["lsc-1"]);
   leader = false;
@@ -219,15 +223,58 @@ test("WAL change wakes a waiting reader; disconnect releases the watcher", async
   assert.equal(res.listenerCount("close"), 0);
 });
 
-test("new CI head, changed payload or receipt invalidates pending instructions", () => {
+function prAlertFixture() {
   const db = fixture();
   db.exec(`INSERT INTO pr_lease(id,owner,owner_uid,resource,mode,status,created_at,updated_at,want_pr,result_json,last_error)
     VALUES ('r','owner','3','deploy:selfhost','ride','waiting','x','x',12,'{"prAutoMerge":{"lockedHeadSha":"old"}}','ci-failed:checks');
     UPDATE outbox SET kind='alert',id='lease:r:pr-ci-failed:old';`);
+  return db;
+}
+
+test("new CI head, changed payload or receipt invalidates pending instructions", () => {
+  const db = prAlertFixture();
   assert.equal(validReleaseAction(db, i, "p", input), true);
   db.exec("UPDATE pr_lease SET result_json=json_set(result_json,'$.prAutoMerge.lockedHeadSha','new')");
   assert.equal(validReleaseAction(db, i, "p", input), false);
   db.exec("UPDATE outbox SET id='lease:r:pr-ci-failed:new',status='delivered'");
   assert.equal(validReleaseAction(db, i, "p", input), false);
   db.close();
+});
+
+test("busy PR failure survives unknown CI without dispatch until the same head fails again", async t => {
+  const db = prAlertFixture();
+  t.after(() => db.close());
+  const calls: string[] = [];
+  const delivery = makeReleaseDelivery(() => true, async action => {
+    calls.push(action.clientMessageId);
+    return calls.length === 1 ? { kind: "in_flight" } : { kind: "injected" };
+  }, async () => "p", async read => read(db));
+  assert.equal((await delivery.dispatch(input)).kind, "in_flight");
+  db.exec("UPDATE outbox SET last_error='in_flight'; UPDATE pr_lease SET last_error='waiting-ci:unknown'");
+  assert.equal(validReleaseAction(db, i, "p", input), false);
+  assert.equal((await delivery.dispatch(input)).kind, "in_flight");
+  assert.deepEqual(calls, [input.clientMessageId]);
+  db.exec("UPDATE pr_lease SET last_error='ci-failed:required-checks'");
+  assert.equal((await delivery.dispatch(input)).kind, "injected");
+  assert.deepEqual(calls, [input.clientMessageId, input.clientMessageId]);
+});
+
+test("unknown CI never defers a replaced, consumed or altered action", async t => {
+  const db = prAlertFixture();
+  t.after(() => db.close());
+  const delivery = makeReleaseDelivery(() => true, async () => assert.fail("unexpected dispatch"),
+    async () => "p", async read => read(db));
+  db.exec("UPDATE pr_lease SET last_error='waiting-ci:unknown'");
+  assert.equal((await delivery.dispatch({ ...input, text: "altered" })).kind, "superseded");
+  for (const change of [
+    "UPDATE pr_lease SET result_json=json_set(result_json,'$.prAutoMerge.lockedHeadSha','new')",
+    "UPDATE pr_lease SET status='cancelled'",
+    "UPDATE pr_lease SET last_error='waiting-merge-visibility'",
+    "UPDATE outbox SET status='delivered'",
+    "UPDATE outbox SET target_kind='ticket'",
+  ]) {
+    db.exec(`BEGIN; ${change}`);
+    assert.equal((await delivery.dispatch(input)).kind, "superseded", change);
+    db.exec("ROLLBACK");
+  }
 });

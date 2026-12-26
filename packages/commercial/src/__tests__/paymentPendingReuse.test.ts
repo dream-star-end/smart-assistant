@@ -638,7 +638,8 @@ describe("pending checkout order reuse (Hupijiao / multi-channel)", () => {
     const [a, b] = await Promise.all([
       runPendingCheckoutSingleflight("sf-key", async () => {
         runs++;
-        await new Promise((r) => setTimeout(r, 15));
+        // Both calls enter in the same turn, before the first promise resolves.
+        await Promise.resolve();
         return "ok";
       }),
       runPendingCheckoutSingleflight("sf-key", async () => {

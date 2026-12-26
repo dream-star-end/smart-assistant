@@ -34,7 +34,7 @@ gateway（容器网关打包）、protocol / kernel / client-core / channels（�
 - 仅相同 base、索引树、锁文件、Node/npm/TS、profile 和模式的**重叠**请求合用一次执行；
   结束之后重新请求必跑。私有目录内至多 256 个 flock 桶；碰撞会排队但不共用结果。
   先在容器内汇合，再向宿主请求计算槽。所有本机执行均以正常明文命令走 host 资源门。
-- 缺槽、未配置、拒绝、传输中断或 VM 被抢占时改走个人机；已收到的非零退出码（包括 75）
+- 缺槽经有限排队后仍忙、未配置、拒绝、传输中断或 VM 被抢占时改走个人机；已收到的非零退出码（包括 75）
   直接失败；应答畸形、任务错配、版本漂移不得视为通过。个人机也无容量时遵循原排队/退避语义。
 - 多树冷编译另外自动保留近来确实命中过的 TS 快照；仍做完整探针重放与真实 tsc，
   缓存时间只参与淘汰选择。此优化不依赖预检入口。
@@ -142,6 +142,7 @@ gateway（容器网关打包）、protocol / kernel / client-core / channels（�
     python3 -I -B scripts/lib/v5_pool_guard_checks.py
     python3 -I -B scripts/lib/v5_pool_runtime_checks.py
     python3 -I -B scripts/lib/v5_pool_router_checks.py
+    python3 -I -B scripts/lib/v5_pool_slots_checks.py
     python3 -I -B scripts/lib/v5_pool_health_checks.py
     python3 -I -B scripts/lib/v5_pool_cold_checks.py
 
@@ -178,7 +179,7 @@ gateway（容器网关打包）、protocol / kernel / client-core / channels（�
 - 多节点并行 STATUS，只在同一轮比较获准的空闲节点。每台须声明 standalone/site_db_shared，
   只在旧单点兼容缺失的 host_mode。优先已有精确锁文件的依赖，其次响应耗时（100ms 一档），
   再按最久未使用择优。传输/基础设施失败在多节点模式下退避 15/30/60/120 秒；状态只驻留于 broker 进程。
-  全局仍只允许一个在途分发。选定后不在不同节点重复发 RUN；不确定状态沿用本机预检回退，
+  非商业模式按端点分配在途槽位，商业模式保持全局独占。选定后不在不同节点重复发 RUN；不确定状态沿用本机预检回退，
   有效的非零结果原样返回。多节点模式记录 pool_route_v1 下标与粗分类，不打印地址。
 - 更新顺序：在空闲区间持个人 broker-dispatch.lock 和目标 ingress-run/ingress-deps 锁，确认无 VM 和
   待办目录，保存旧版本。先装同版本 peer 客机镜像、permit 与 ingress，再更新个人机 broker。
@@ -221,3 +222,28 @@ gateway（容器网关打包）、protocol / kernel / client-core / channels（�
   和同名 .timer 装到 /etc/systemd/system/，daemon-reload 并 enable --now 该 timer。每两分钟查近
   24h，连续 3 次未能分流时排入原私有告警队列；计划停单不触发，6h 以内去重。仅后续真实客机
   应答才发恢复，不把时间窗口滑出当成恢复。告警仅队列回执不是投递证明。回退 disable --now 该 timer。
+
+## 二期：分节点并发与宿主压力排队（OCV5-1630）
+
+- **每个非商业端点一个正在执行的任务**，单主机没有变成多槽。最多 4 台受信端点；不同端点的
+  RUN 可并行。每个请求最多选择并投递一个 RUN。重叠同输入在容器单飞层合并，不把串行旧结果当新结果。
+  维护方继续对 /run/oc-v5-pool/broker-dispatch.lock 取独占锁；正常非商业请求持共享锁，
+  与旧代理和运维的独占操作互斥。商业模式仍独占并检查生产发布队列，不开启新排队策略。
+- 同一代理内按进入候选队列的顺序分配；进程间按规范端点标识而非数组下标互斥。只探测未占用节点，
+  选定后立即释放未选中的临时锁。不持续询问忙机；外部 STATUS 若显式 busy，在预算内最多复核一次。
+  许可拒绝、协议错误、连接失败不重试。重建依赖与打包共用一个本机准备槽；冷依赖同步另有单独互斥，
+  防止传输时缓存被淘汰，已有依赖的节点无需等待其他节点上传。开始 RUN 前释放准备槽。
+- 代理环境 OC_POOL_QUEUE_SEC 默认 8 秒，OC_POOL_PRESSURE_QUEUE_SEC 默认 60 秒，均为 0–90
+  的整数，后者不得更小。该等待预算不会因切阶段而重置。可用内存不足 6144 MiB、交换区用量
+  ≥85%、内存或 I/O 的 full avg10 分别 ≥1% / ≥3%，或本机遥测不可用时，选择较长预算。
+  这并非整个预检时限。监听并发上限是配置节点数另加 4，超出直接拒绝。等待中不预占 VM 或
+  本地重任务槽。仅关闭写端的客户端仍可接收结果，响应端消失、禁用、停机或等待超时不再晚发。
+  未分流时仍受本机原资源门约束。仅需停用等待时将两项设为 0，持维护锁在无作业时刷新代理。
+- pool_wait_v1 的 acquired 只表示拿到节点，不是执行成功。--status 的 queue_24h_last_1000_lines
+  和完整监测的 queue 分别记录等待数、获槽数、压力等待数、最长等待及超时；取消不算连续基础设施
+  失败，不产生恢复。只有 pool_dispatch_v1 的 guest 和退出码才可用于判定真实远端结果。
+- 香港共享池保留单 VM、单许可。双实例内存预算及控制面隔离均未达标，禁止仅增加服务实例数。
+  慢 PG 探测立即拒绝并隔离异常客户端，后续探测先非阻塞回收；未退出时仍拒绝，避免反复派生。
+  在持个人 broker 独占维护锁、远端 ingress-run/deps 锁且作业目录为空时，备份并替换 permit，
+  仅重启许可及接入服务，核实 fresh SELECT 1、PG 与站点进程不变。回退使用相同空闲窗和备份。
+  不以普通容器或共享业务机的宿主 shell 替代缺少 KVM 的一次性隔离客机。

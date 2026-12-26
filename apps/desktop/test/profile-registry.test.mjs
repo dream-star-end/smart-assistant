@@ -316,13 +316,15 @@ test('Finding #8: concurrent native refreshes serialize & 401 REFRESH_RACE / sta
 
   const sentTokens = []
   let callNum = 0
-  const [res1, res2] = await Promise.all([
+  let release
+  const held = new Promise((resolve) => { release = resolve })
+  const both = Promise.all([
     refreshNativeProductAccessToken({
       registry: r, profileId: 'dogfood-sg', userId: '42', secureStore: store,
       fetchImpl: async (_url, init) => {
         sentTokens.push(init.headers['x-openclaude-refresh-token'])
         const n = ++callNum
-        await new Promise((resolve) => setTimeout(resolve, 20))
+        await held
         return jsonResponse(200, { access_token: `jwt-${n}`, refresh_token: `RT-${n + 1}`, refresh_exp: 99 })
       },
     }),
@@ -335,6 +337,13 @@ test('Finding #8: concurrent native refreshes serialize & 401 REFRESH_RACE / sta
       },
     }),
   ])
+  try {
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.deepEqual(sentTokens, ['RT-1'], 'second refresh must still be queued')
+  } finally {
+    release()
+  }
+  const [res1, res2] = await both
   assert.equal(res1.ok, true)
   assert.equal(res2.ok, true)
   assert.deepEqual(sentTokens, ['RT-1', 'RT-2'])

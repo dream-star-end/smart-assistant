@@ -291,14 +291,6 @@ describe('Opus 4.7 Prompt Engineering Audit', () => {
         prompt.includes('prefer editing an existing file')
       expect(hasFileAntiPattern).toBe(true)
     })
-
-    test('includes file creation anti-pattern', async () => {
-      const prompt = await getFullPrompt()
-      const hasFileAntiPattern =
-        prompt.includes('Do not create files unless') ||
-        prompt.includes('prefer editing an existing file')
-      expect(hasFileAntiPattern).toBe(true)
-    })
   })
 
   // ------------------------------------------------------------------

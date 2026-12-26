@@ -482,8 +482,10 @@ describe('OutboundError schema', () => {
 })
 
 describe('OutboundCodexBilling schema', () => {
-  it('accepts frame without traceId', () => {
-    assert.equal(Value.Check(OutboundCodexBilling, baseOutboundCodexBilling()), true)
+  it('accepts legacy frames without either traceId or engineSessionId', () => {
+    const legacy = baseOutboundCodexBilling() as object
+    assert.ok(!('traceId' in legacy) && !('engineSessionId' in legacy))
+    assert.equal(Value.Check(OutboundCodexBilling, legacy), true)
   })
   it('accepts valid traceId', () => {
     assert.equal(
@@ -549,9 +551,6 @@ describe('OutboundCodexBilling schema', () => {
   })
   // M2 — engineSessionId(engine-reported 计费的稳定会话维度)。
   // Optional(渐进部署:旧容器镜像不带)+ 形状钉死 'oceng-' + 48 hex 小写。
-  it('accepts frame without engineSessionId (渐进部署兼容)', () => {
-    assert.equal(Value.Check(OutboundCodexBilling, baseOutboundCodexBilling()), true)
-  })
   it('accepts valid engineSessionId (oceng- + 48 hex)', () => {
     assert.equal(
       Value.Check(OutboundCodexBilling, {

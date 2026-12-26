@@ -87,12 +87,22 @@ describe("captain isolated reds (OCV5-180 C readonly bounds)", () => {
           abort.push(reject);
         }),
     } as unknown as Pool;
-    const result = await Promise.race([
-      collectBusinessHealthSnapshot(pool, { statementTimeoutMs: 1 }).then(() => "settled"),
-      new Promise<string>((resolve) => setTimeout(() => resolve("still-pending"), 100)),
-    ]);
-    assert.equal(result, "settled");
-    for (const reject of abort) reject(new Error("test cleanup"));
+    let deadline: NodeJS.Timeout | undefined;
+    try {
+      const result = await Promise.race([
+        collectBusinessHealthSnapshot(pool, { statementTimeoutMs: 1 }),
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error("snapshot still pending")), 100);
+        }),
+      ]);
+      assert.ok(abort.length > 0, "the snapshot must have attempted a connection");
+      assert.equal(result.tapeMaterialization.unknown, true);
+      assert.equal(result.tapeMaterialization.count, null);
+      assert.equal(result.retentionUnknown, true);
+    } finally {
+      clearTimeout(deadline);
+      for (const reject of abort) reject(new Error("test cleanup"));
+    }
   });
 });
 
@@ -160,8 +170,9 @@ describe("bounded read-only helper", () => {
         releases += 1;
       },
     };
-    resolveConnect?.(late);
-    await delay(40);
+    assert.ok(resolveConnect);
+    resolveConnect(late);
+    await new Promise((r) => setImmediate(r));
     assert.equal(fnRuns, 0);
     assert.equal(releases, 1);
   });
@@ -184,8 +195,9 @@ describe("bounded read-only helper", () => {
         withBoundedReadOnly(pool, 25, async () => 1),
         (err: unknown) => err instanceof BoundedReadError && err.kind === "timeout",
       );
-      rejectConnect?.(new Error("late ECONNREFUSED"));
-      await delay(40);
+      assert.ok(rejectConnect);
+      rejectConnect(new Error("late ECONNREFUSED"));
+      await new Promise((r) => setImmediate(r));
       assert.equal(unhandled.length, 0);
     } finally {
       process.off("unhandledRejection", onUnhandled);

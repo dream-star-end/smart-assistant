@@ -376,7 +376,7 @@ describe("desktop TLS split assembly", () => {
     await secondClose;
   });
 
-  test("retryOnBusy stops cleanly and returns null when signal aborts while waiting", async () => {
+  test("retryOnBusy stops cleanly and returns null when signal aborts while waiting", async (t) => {
     const dir = await mkdtemp(path.join(os.tmpdir(), "oc-dca-abort-"));
     const prevCa = process.env.OPENCLAUDE_DEVICE_CA_DIR;
     const prevFlag = process.env.OC_DESKTOP_VIRTUAL_CONTAINER;
@@ -394,7 +394,28 @@ describe("desktop TLS split assembly", () => {
     const busyPort = busyAddr.port;
 
     const ac = new AbortController();
+    let samples = 0;
+    let markBusy!: () => void;
+    const busy = new Promise<void>((resolve) => { markBusy = resolve; });
+    const deadline = setTimeout(() => ac.abort(), 10_000);
+    t.after(async () => {
+      clearTimeout(deadline);
+      ac.abort();
+      if (blocker.listening) await new Promise<void>((resolve) => blocker.close(() => resolve()));
+      if (prevCa === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_DEVICE_CA_DIR");
+      else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
+      if (prevFlag === undefined) Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
+      else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
+      setDesktopSettingsLoader(null);
+      resetDesktopFlagCache();
+      await rm(dir, { recursive: true, force: true });
+    });
     const startPromise = startDesktopTlsListener({
+      // The second clock sample follows the first EADDRINUSE, not certificate setup.
+      now: () => {
+        if (++samples === 2) markBusy();
+        return Date.now();
+      },
       role: "master",
       allowRegister: true,
       bind: "127.0.0.1",
@@ -406,20 +427,9 @@ describe("desktop TLS split assembly", () => {
       handlers: stubHandlers([]),
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 55));
+    assert.equal(await Promise.race([busy.then(() => "busy"), startPromise.then(() => "ended")]), "busy");
     ac.abort();
-
-    const listener = await startPromise;
-    assert.equal(listener, null);
-
-    await new Promise<void>((resolve) => blocker.close(() => resolve()));
-    if (prevCa === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_DEVICE_CA_DIR");
-    else process.env.OPENCLAUDE_DEVICE_CA_DIR = prevCa;
-    if (prevFlag === undefined) Reflect.deleteProperty(process.env, "OC_DESKTOP_VIRTUAL_CONTAINER");
-    else process.env.OC_DESKTOP_VIRTUAL_CONTAINER = prevFlag;
-    setDesktopSettingsLoader(null);
-    resetDesktopFlagCache();
-    await rm(dir, { recursive: true, force: true });
+    assert.equal(await startPromise, null);
   });
 
   test("retryOnBusy backs off desktop_tls_port_busy_retry WARN exponentially and downgrades suppressed retries to debug", async () => {

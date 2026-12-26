@@ -251,16 +251,20 @@ test('createMasterCc5Runtime exposes AF_UNIX cutover drain socket driven by scri
   }
 })
 
-test('startRemoteReleaseDrainSocketServer degrades gracefully on AF_UNIX listen error without crashing process', async () => {
+test('startRemoteReleaseDrainSocketServer degrades gracefully on AF_UNIX listen error without crashing process', { timeout: 2_000 }, async () => {
   const drainGate = new RemoteReleaseDrainCoordinator()
   const badPath = '/dev/null/impossible-drain.sock'
   const handle = startRemoteReleaseDrainSocketServer(drainGate, {
     pool: () => ({ query: async () => ({ rows: [{ cnt: '0' }] }) }) as any,
     socketPath: badPath,
   })
-  await new Promise((r) => setTimeout(r, 60))
-  assert.equal(handle.server.listening, false)
-  await handle.close()
+  try {
+    const error = await new Promise<NodeJS.ErrnoException>((resolve) => handle.server.once('error', resolve))
+    assert.equal(error.code, 'ENOTDIR')
+    assert.equal(handle.server.listening, false)
+  } finally {
+    await handle.close()
+  }
 })
 
 test('remote_v4_cutover_drain and cleanup_cutover_unit_snap cover rc=0/1/75, PG fallback, ALLOW_INFLIGHT, and pre-mutation reopen', async () => {

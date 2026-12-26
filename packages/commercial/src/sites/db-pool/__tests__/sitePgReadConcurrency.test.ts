@@ -778,7 +778,8 @@ describe('SiteDbPoolService pure read concurrency bypass & write quota cache', (
     )
   })
 
-  test('ownerUsage short TTL expires and refreshes live measurements', async () => {
+  test('ownerUsage short TTL expires and refreshes live measurements', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 0, 1) })
     const harness = createLockingInMemoryRepo()
     const ownerId = 109
     const siteA = randomUUID()
@@ -864,10 +865,11 @@ describe('SiteDbPoolService pure read concurrency bypass & write quota cache', (
 
     await svc.executeRuntimeQuery(siteA, { sql: 'INSERT INTO t VALUES (1)' })
     assert.equal(listDbsCalls, 1)
+    t.mock.timers.tick(39)
     await svc.executeRuntimeQuery(siteA, { sql: 'INSERT INTO t VALUES (2)' })
     assert.equal(listDbsCalls, 1)
 
-    await new Promise((r) => setTimeout(r, 60))
+    t.mock.timers.tick(1)
     await svc.executeRuntimeQuery(siteA, { sql: 'INSERT INTO t VALUES (3)' })
     assert.equal(listDbsCalls, 2, 'expired TTL must trigger a live ownerUsage refresh')
   })

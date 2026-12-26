@@ -6,6 +6,7 @@ import {
   isClientMessageId,
   isCodexEngineModel,
   isCodexLocalPersistentModel,
+  remoteCodexBaseId,
   isCursorEngineModel,
   isGrokEngineModel,
   isHiddenSystemAgentId,
@@ -543,12 +544,15 @@ function classifyInboundMessage(args: {
   if (authz === null) return null;
   if (parsed.effortLevel === "persistent" || parsed.persistentLimits !== undefined) {
     // Never let an old container interpret Persistent as an ordinary turn, or
-    // bind it to a last-seen/remote model. Check before admission and billing.
+    // bind it to a last-seen model. A remote twin also needs V4 turn attestation.
+    const persistentModel = authz.isRemoteNative
+      ? (ctx.containerHasRemoteCodexOptions && ctx.shared.deps.remoteCodexOptions && remoteCodexBaseId(parsed.model))
+      : parsed.model;
     const hasInvalidLimits =
       parsed.persistentLimits !== undefined && !parsePersistentLimits(parsed.persistentLimits);
     const content = parsed.content as { imageEdit?: unknown; recovery?: { automatic?: unknown } } | undefined;
     if (ctx.shared.deps.codexPersistentEnabled !== true || ctx.endpoint?.desktop ||
-        !authz.isCodex || authz.isRemoteNative || !isCodexLocalPersistentModel(parsed.model) ||
+        !authz.isCodex || !isCodexLocalPersistentModel(persistentModel) ||
         authz.peekedEffectiveModel !== parsed.model || parsed.channel !== "webchat" ||
         (parsed.peer as { kind?: unknown } | undefined)?.kind !== "dm" ||
         !isClientMessageId(parsed.clientMessageId) || isCronOriginDispatch ||
@@ -561,7 +565,7 @@ function classifyInboundMessage(args: {
         terminalizeEnrichmentDispatch(ctx, args.pretrackedEnrichment, "invalid_persistent_turn");
       } else {
         sendErrorFrame(ctx.userWs, "INVALID_REQUEST",
-          "持续模式仅支持云端本地 GPT-6.3 Astra 的标准速度对话，请检查模型和模式。",
+          "持续模式仅支持已就绪的 GPT-6.3 Astra 标准速度对话，请检查模型和模式。",
           { ...agentInfo.turnIdentity, retryable: false });
       }
       return null;

@@ -6,7 +6,9 @@ const emptyDrain = async () => [] as bigint[];
 const noLowBalance = async () => 0;
 
 describe("subscription rollover billing-reconciliation cadence", () => {
-  test("boot, timer, and runNow overlap share one slow reconciliation", async () => {
+  test("boot, timer, and runNow overlap share one slow reconciliation", async (t) => {
+    t.mock.timers.enable({ apis: ["setInterval"] });
+    let drains = 0;
     let calls = 0;
     let release!: () => void;
     const pending = new Promise<void>((resolve) => {
@@ -15,7 +17,7 @@ describe("subscription rollover billing-reconciliation cadence", () => {
     const handle = startSubscriptionRolloverSweeper({
       intervalMs: 1_000,
       runOnStart: true,
-      rolloverFn: emptyDrain,
+      rolloverFn: async () => { drains += 1; return []; },
       orgRolloverFn: emptyDrain,
       lowBalanceFn: noLowBalance,
       reconcileEveryMs: 60_000,
@@ -27,7 +29,11 @@ describe("subscription rollover billing-reconciliation cadence", () => {
     });
     try {
       const manual = handle.runNow();
-      await new Promise((resolve) => setTimeout(resolve, 1_050));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(drains, 2, "boot and manual runs must both enter");
+      t.mock.timers.tick(1_000);
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.equal(drains, 3, "the interval must actually fire during reconciliation");
       assert.equal(calls, 1, "boot/timer/runNow must not start duplicate SQL scans");
       release();
       await manual;

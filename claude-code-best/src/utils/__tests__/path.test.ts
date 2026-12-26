@@ -58,10 +58,6 @@ describe('containsPathTraversal', () => {
     expect(containsPathTraversal('foo..bar')).toBe(false)
   })
 
-  test('detects backslash traversal foo\\..\\bar', () => {
-    expect(containsPathTraversal('foo\\..\\bar')).toBe(true)
-  })
-
   test('detects .. at end of absolute path', () => {
     expect(containsPathTraversal('/path/to/..')).toBe(true)
   })

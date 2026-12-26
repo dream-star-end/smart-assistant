@@ -757,6 +757,30 @@ describe("modelAuthorityGate — auxModels 次级模型", () => {
     const after = snap(EPOCH, {
       entries: [GLM, SOL, DISABLED, entry({ ...FLASH, state: "disabled" })],
     });
+    // Compare routability on the same epoch with the same already-issued turn
+    // lease: no new default bundle can be minted with an unavailable auxiliary.
+    const primary = await enforceModelAuthority({
+      catalog: source(after),
+      keyring,
+      headers: headers({ [TURN_LEASE_HEADER]: minted.bundle.lease }),
+      uid: UID,
+      containerId: CONTAINER_ID,
+      model: "glm-5.2",
+    });
+    assert.equal(primary.canonicalModel, "glm-5.2");
+    assert.equal(primary.authorityKind, "bridge_signed");
+    assert.equal(primary.authorityTurnId, minted.payload.authorityTurnId);
+    await expectReject(
+      enforceModelAuthority({
+        catalog: source(after),
+        keyring,
+        headers: headers({ [TURN_LEASE_HEADER]: minted.bundle.lease }),
+        uid: UID,
+        containerId: CONTAINER_ID,
+        model: DEFAULT_SECONDARY_UTILITY_MODEL,
+      }),
+      "MODEL_NOT_AVAILABLE",
+    );
     await expectReject(
       enforceModelAuthority({
         catalog: source(after),

@@ -472,13 +472,17 @@ describe('SubprocessRunner.start() 可重入(预热 × submit 竞态,INC-2026082
 
   it('失败后 in-flight 清空,可重试;两个并发等待者拿到同一个 rejection', async () => {
     const { runner, calls, setInternal } = bareRunner()
-    setInternal(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10))
-      throw new Error('spawn boom')
-    })
-    const [a, b] = await Promise.allSettled([runner.start(), runner.start()])
+    const failure = new Error('spawn boom')
+    let fail!: (error: Error) => void
+    const pending = new Promise<void>((_, reject) => { fail = reject })
+    setInternal(() => pending)
+    const both = Promise.allSettled([runner.start(), runner.start()])
+    fail(failure)
+    const [a, b] = await both
     assert.equal(a.status, 'rejected')
     assert.equal(b.status, 'rejected')
+    assert.equal(a.reason, failure)
+    assert.equal(b.reason, failure)
     assert.equal(calls(), 1)
     setInternal(async () => {})
     await runner.start() // 失败不粘住:重试可再次进入底层

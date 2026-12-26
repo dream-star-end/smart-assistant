@@ -949,7 +949,8 @@ describe('T2 审计回归验证 — Blocker #1/#2/#4/#5/#6/#7', () => {
     // Concurrent transactions: one updates defaults.model, the other writes claudeOAuth
     await Promise.all([
       updateConfig(async (cfg) => {
-        await new Promise((r) => setTimeout(r, 25))
+        // A second writer cannot enter while the first callback owns the transaction.
+        await assert.rejects(acquireKernelFileLock(`${cfgPath}.lock`, 25), isKernelFileLockBusyError)
         cfg.defaults.model = 'gpt-6.2-sol'
       }, cfgPath),
       updateConfig(async (cfg) => {
@@ -969,7 +970,6 @@ describe('T2 审计回归验证 — Blocker #1/#2/#4/#5/#6/#7', () => {
 
     // Zero-change updateConfig does not rewrite file
     const stBefore = await stat(cfgPath)
-    await new Promise((r) => setTimeout(r, 20))
     const noop = await updateConfig(() => 'unchanged', cfgPath)
     assert.equal(noop.result, 'unchanged')
     const stAfter = await stat(cfgPath)

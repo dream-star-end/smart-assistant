@@ -26,6 +26,20 @@ def stats(*lines):
 
 
 class Health(unittest.TestCase):
+    def test_queue_records_are_not_dispatches_or_recovery(self):
+        wait = 'pool_wait_v1 profile=client-core pressure=1 wait_ms=5024 acquired=1'
+        report = stats(FAIL, wait, BUSY.replace('reason=busy', 'reason=queue_timeout'),
+                       wait.replace('pressure=1', 'pressure=0').replace('acquired=1', 'acquired=0'))
+        self.assertEqual(report['queue'], dict(waited=2, acquired=1, under_pressure=1,
+                                              max_wait_ms=5024, timeouts=1))
+        self.assertEqual((report['decisions'], report['guest'], report['consecutive_unavailable']),
+                         (2, 0, 2))
+        self.assertEqual(stats(wait + ' bad')['invalid'], 1)
+        cancelled = BUSY.replace('reason=busy', 'reason=cancelled')
+        report = stats(FAIL, cancelled, cancelled, cancelled)
+        self.assertEqual((report['consecutive_unavailable'], report['cancelled'], report['guest']),
+                         (1, 3, 0))
+
     def test_delivery_vs_compiler_result(self):
         report = stats(FAIL, BUSY, GUEST + '0', GUEST + '75', GUEST + '255', FAIL)
         self.assertEqual(report['guest_rc'], {'0': 1, '75': 1, '255': 1})

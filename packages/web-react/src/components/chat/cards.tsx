@@ -235,6 +235,36 @@ function buildFeedbackCtx(m: ChatMessage): FeedbackContext {
 export const COPY_FAILED_TOAST = "复制失败，请手动选中文本复制";
 
 // ─── 复制按钮（富文本 / 纯文本） ───────────────────────────────────────
+function useCopyFeedback() {
+  const [copied, setCopied] = useState(false);
+  const toast = useToast();
+  const attempt = useRef(0);
+  const reset = useRef<number | null>(null);
+  useEffect(() => () => {
+    // A pending clipboard write may settle after the row has left the timeline.
+    attempt.current += 1;
+    if (reset.current !== null) window.clearTimeout(reset.current);
+  }, []);
+
+  async function copy(getText: () => string) {
+    const current = ++attempt.current;
+    try {
+      await navigator.clipboard.writeText(getText());
+    } catch {
+      if (current === attempt.current) toast(COPY_FAILED_TOAST, "error");
+      return;
+    }
+    if (current !== attempt.current) return;
+    if (reset.current !== null) window.clearTimeout(reset.current);
+    setCopied(true);
+    reset.current = window.setTimeout(() => {
+      reset.current = null;
+      setCopied(false);
+    }, 1500);
+  }
+  return { copied, copy };
+}
+
 function CopyIconButton({
   getText,
   label,
@@ -247,8 +277,7 @@ function CopyIconButton({
   /** 助手动作条用 muted,与 👍👎 / 更多同一灰度。 */
   variant?: "ghost" | "muted";
 }) {
-  const [done, setDone] = useState(false);
-  const toast = useToast();
+  const { copied: done, copy } = useCopyFeedback();
   return (
     <IconButton
       aria-label={label}
@@ -260,15 +289,7 @@ function CopyIconButton({
         "oc-btn-tactile [@media(hover:none)]:size-11",
         done && "text-success hover:text-success",
       )}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(getText());
-          setDone(true);
-          setTimeout(() => setDone(false), 1500);
-        } catch {
-          toast(COPY_FAILED_TOAST, "error");
-        }
-      }}
+      onClick={() => copy(getText)}
     >
       {done ? <Check size={15} strokeWidth={2} className="oc-check-pop" /> : icon}
     </IconButton>
@@ -277,22 +298,13 @@ function CopyIconButton({
 
 // ─── 请求ID 芯片 + 计费 meta ───────────────────────────────────────────
 function ReqIdChip({ traceId }: { traceId: string }) {
-  const [copied, setCopied] = useState(false);
-  const toast = useToast();
+  const { copied, copy } = useCopyFeedback();
   return (
     <button
       type="button"
       title={`请求ID ${traceId}（点击复制，用于反馈/排查）`}
       aria-label={`复制请求ID ${traceId}`}
-      onClick={async () => {
-        try {
-          await navigator.clipboard.writeText(traceId);
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        } catch {
-          toast(COPY_FAILED_TOAST, "error");
-        }
-      }}
+      onClick={() => copy(() => traceId)}
       // 触屏 44px 命中(a11y-B messages#2);桌面维持 20px 胶囊。
       className={cn(
         "oc-mobile-target oc-btn-tactile -mx-1.5 inline-flex items-center gap-1 rounded-md border border-transparent px-1.5 py-0.5 font-mono text-caption transition-colors [@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3",

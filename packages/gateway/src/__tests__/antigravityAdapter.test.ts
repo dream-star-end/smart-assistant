@@ -264,6 +264,15 @@ async function controlledTurn(h: Harness, name: string) {
   return { run, push, file }
 }
 
+async function waitForCliState(ready: () => boolean, label: string) {
+  // These watchdog tests replace Date.now, so use a monotonic deadline.
+  const deadline = performance.now() + 3_000
+  while (!ready()) {
+    if (performance.now() >= deadline) assert.fail(`fake AGY did not reach: ${label}`)
+    await new Promise<void>((done) => setTimeout(done, 10))
+  }
+}
+
 function fileStep(index: number, state: string, toolName = 'write_to_file') {
   return { event: 'step_update', step_update: {
     step_type: 'tool', step_index: index, state,
@@ -282,10 +291,10 @@ describe('INC-20261029-GEMINI-FILE-TIMEOUT native file watchdog', () => {
       h.adapter.setAntigravityRoute(ROUTE)
       const live = await controlledTurn(h, 'clock')
       now += 30 * 60_000
-      await new Promise((resolve) => setTimeout(resolve, 40))
+      await waitForCliState(() => h.adapter.lastActivityAt === now, 'heartbeat after clock advance')
       assert.equal(h.adapter.idleWatchdogActivityAt, now, 'long high thinking still uses process liveness')
       now += 463_029
-      await new Promise((resolve) => setTimeout(resolve, 40))
+      await waitForCliState(() => h.adapter.lastActivityAt === now, 'heartbeat after clock advance')
       assert.equal(h.adapter.idleWatchdogActivityAt, now, 'pre-tool high thinking has no file deadline')
       await live.push(fileStep(1, 'ACTIVE'), fileStep(11, 'DONE'), fileStep(12, 'ACTIVE', 'run_command'))
       assert.equal(h.adapter.idleWatchdogActivityAt, now, 'replayed history, DONE-only and non-file work do not arm the clock')
@@ -303,7 +312,7 @@ describe('INC-20261029-GEMINI-FILE-TIMEOUT native file watchdog', () => {
       await live.push(fileStep(15, 'ACTIVE', 'replace_file_content'))
       now += 15 * 60_000
       await live.push(fileStep(14, 'ACTIVE', 'view_file'))
-      await new Promise((resolve) => setTimeout(resolve, 40))
+      await waitForCliState(() => h.adapter.lastActivityAt === now, 'heartbeat after clock advance')
       assert.equal(h.adapter.lastActivityAt, now, 'the process heartbeat remains alive')
       assert.equal(h.adapter.idleWatchdogActivityAt, older, 'heartbeats and repeated ACTIVE cannot renew started work')
       assert.ok(now - h.adapter.idleWatchdogActivityAt > 15 * 60_000)
@@ -343,13 +352,15 @@ describe('INC-20261029-GEMINI-FILE-TIMEOUT native file watchdog', () => {
       await previous.push(fileStep(11, 'ACTIVE'))
       await appendFile(previous.file, `${JSON.stringify({ event: 'result', result: { status: 'ERROR', error: 'finished old turn' } })}\n`)
       await previous.run.summary
+      const previousClose = h.adapter.waitForOutputDrain()
       now += 1_000
       Reflect.deleteProperty(process.env, 'FAKE_AGY_EXIT_DELAY_MS')
       const current = await controlledTurn(h, 'new')
       await current.push(fileStep(11, 'ACTIVE'))
       const started = now
       now += 16 * 60_000
-      await new Promise((resolve) => setTimeout(resolve, 300))
+      await previousClose
+      await waitForCliState(() => h.adapter.lastActivityAt === now, 'new turn heartbeat')
       assert.equal(h.adapter.lastActivityAt, now)
       assert.equal(h.adapter.idleWatchdogActivityAt, started)
       await current.push(fileStep(11, 'DONE'))
@@ -969,7 +980,8 @@ setTimeout(() => process.exit(0), 120)
       })
       await first.submitted
       assert.equal((await first.summary)?.isError, false)
-      // Do NOT await output drain here: this must exercise a real late close.
+      // Capture this turn's drain before submitTurn installs the next one.
+      const previousClose = h.adapter.waitForOutputDrain()
       // The fake CLI emits stdout but does not maintain its native store.
       await seedNativeBaseline(h.dir, h.adapter.nativeSessionId!)
       Reflect.deleteProperty(process.env, 'FAKE_AGY_EXIT_DELAY_MS')
@@ -983,12 +995,15 @@ setTimeout(() => process.exit(0), 120)
         toolUseIdToName: new Map(),
       })
       await run.submitted
-      await new Promise((resolve) => setTimeout(resolve, 1500))
+      await previousClose
       let ticks = 0
       const onActivity = (): void => { ticks += 1 }
       h.adapter.on('activity', onActivity)
-      await new Promise((resolve) => setTimeout(resolve, 200))
-      h.adapter.off('activity', onActivity)
+      try {
+        await waitForCliState(() => ticks >= 3, 'turn 2 keepalives after turn 1 exit')
+      } finally {
+        h.adapter.off('activity', onActivity)
+      }
       assert.ok(ticks >= 3, `turn 2 keepalive must survive turn 1 close (ticks=${ticks})`)
       await h.adapter.shutdown()
       await run.summary
@@ -1621,7 +1636,7 @@ describe('Antigravity empty-result close barrier', () => {
         onEvent: e => events.push(e), sessionTotals: { totalCostUSD: 0, turns: 0 }, toolUseIdToName: new Map(),
       })
       await run.submitted
-      while (!existsSync(h.capture)) await new Promise(r => setTimeout(r, 10))
+      await waitForCliState(() => existsSync(h.capture), 'empty-result fixture capture')
       await new Promise(r => setTimeout(r, 100))
       assert.equal(h.adapter.interrupt('user'), true)
       const summary = await run.summary
@@ -1833,7 +1848,7 @@ describe('Antigravity route lifetime heartbeat', () => {
       h.adapter.setAntigravityRoute(ROUTE)
       const live = await controlledTurn(h, 'silent-route-lease')
       await live.push(fileStep(30, 'ACTIVE', 'run_command'))
-      await new Promise((resolve) => setTimeout(resolve, 220))
+      await waitForCliState(() => calls >= 2, 'two renewals during a silent tool')
       assert.ok(calls >= 2, 'actual adapter heartbeat runs without generation output')
       assert.equal(maximum, 1, 'no overlapping renewals')
       assert.ok(h.adapter.lastActivityAt > 0, 'renewal outage keeps activity alive')

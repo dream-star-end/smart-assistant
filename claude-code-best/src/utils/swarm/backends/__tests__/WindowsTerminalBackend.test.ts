@@ -222,9 +222,7 @@ describe('WindowsTerminalBackend', () => {
             )
             const match = decoded.match(/Set-Content -LiteralPath '([^']+)'/)
             if (match) {
-              setTimeout(() => {
-                writeFile(match[1]!, '123abc', 'utf-8').catch(() => {})
-              }, 30)
+              await writeFile(match[1]!, '123abc', 'utf-8')
             }
           }
         }
@@ -248,19 +246,34 @@ describe('WindowsTerminalBackend', () => {
   })
 
   test('killPane awaits in-flight spawn before killing (kill-while-spawn race)', async () => {
-    // simulatePidWrite: 800ms — sendCommandToPane stays in waitForPidFile for ~800ms.
+    // Hold back the simulated PID file until killPane has entered the spawn race.
     process.env.CLAUDE_WT_PANE_TIMEOUT_MS = '3000'
     const calls: Call[] = []
-    const backend = createBackend(calls, { simulatePidWrite: 800 })
+    let launched!: (path: string) => void
+    const launchPath = new Promise<string>(resolve => { launched = resolve })
+    const backend = new WindowsTerminalBackend({
+      runCommand: async (command, args) => {
+        calls.push({ command, args })
+        if (command === 'wt.exe') {
+          const { decodedLauncher } = decodeEncodedCommand({ command, args })
+          const pidPath = decodedLauncher.match(/Set-Content -LiteralPath '([^']+)'/)?.[1]
+          if (!pidPath) throw new Error('missing PID file in launcher')
+          launched(pidPath)
+        }
+        return { stdout: 'ok', stderr: '', code: 0 }
+      },
+      getPlatform: () => 'windows',
+      pidFileDir: tempDir,
+    })
     const pane = await backend.createTeammatePaneInSwarmView('racy', 'blue')
 
     // Start spawn but don't await it yet.
     const spawnP = backend.sendCommandToPane(pane.paneId, "Write-Output 'x'")
-    // 50ms later, call killPane — pane is still 'spawning', killPane must
-    // await spawnPromise (which resolves at ~800ms when simulate writes pid 54321),
-    // then kill using the cached pid.
-    await new Promise(r => setTimeout(r, 50))
+    const pidFile = await launchPath
     const killP = backend.killPane(pane.paneId)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    expect(calls.map(call => call.command)).toEqual(['wt.exe'])
+    await writeFile(pidFile, '54321', 'utf-8')
 
     // Both must resolve cleanly.
     await spawnP
@@ -287,9 +300,7 @@ describe('WindowsTerminalBackend', () => {
             )
             const match = decoded.match(/Set-Content -LiteralPath '([^']+)'/)
             if (match) {
-              setTimeout(() => {
-                writeFile(match[1]!, '54321', 'utf-8').catch(() => {})
-              }, 30)
+              await writeFile(match[1]!, '54321', 'utf-8')
             }
           }
           return { stdout: 'ok', stderr: '', code: 0 }

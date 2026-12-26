@@ -143,7 +143,8 @@ describe('handleQmdEmbedLocal', () => {
     assert.equal(missingWeights.status, 503)
   })
 
-  it('reuses one warm ONNX pipeline across requests and auto-disposes after idle TTL', async () => {
+  it('reuses one warm ONNX pipeline across requests and auto-disposes after idle TTL', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const modelDir = createFakeModelDir('warm-reuse')
     const cache = new Map<string, WarmQmdPipelineEntry>()
     const batches: string[][] = []
@@ -195,8 +196,11 @@ describe('handleQmdEmbedLocal', () => {
     assert.equal(factoryCalls, 1)
     assert.deepEqual(batches, [['query: first query'], ['passage: doc a', 'passage: doc b']])
 
-    // Wait past idleDisposeMs -> pipeline auto-disposes and evicts cache entry.
-    await new Promise((r) => setTimeout(r, 80))
+    t.mock.timers.tick(deps.idleDisposeMs - 1)
+    assert.equal(disposeCalls, 0)
+    assert.equal(cache.size, 1)
+    t.mock.timers.tick(1)
+    await new Promise<void>((done) => setImmediate(done))
     assert.equal(disposeCalls, 1)
     assert.equal(cache.size, 0)
 

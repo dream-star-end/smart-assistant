@@ -1,8 +1,18 @@
 # arch/：架构护栏与历史棘轮基线
 
-> **状态声明（2026-12-01 OCV5-955 个人版脱重甲）**：
-> 在个人版 `feat/v5-selfhost` 上，本目录下的架构护栏（`scripts/check-architecture.ts`）、门禁耦合（`scripts/check-gate-couplings.ts`）、A0/A1 单调裁判（`arch/a0-protected-paths.json` / `scripts/check-a0-monotonic.ts`）、单调基线与 4 项质量棘轮（`file-size` / `ai-smells` / `complexity` / `clones`）均已降级为 **legacy advisory（非阻断）**，不再阻断开发、PR CI（已设 `continue-on-error: true`）或发车列车。
-> 个人版默认阻断门以 `scripts/run-governance-fast.ts`（10 项纯机械 `core` 门：`security-sast`、`pg-migration-safety`、`agent-containers-sql`、`scheduler-wiring`、`no-weak-downgrade`、`context-static`、`incremental-hygiene`、`config-registry`、`hard-limits`、`ocp-protocol`）与 `.github/workflows/v5-ci.yml` 阻断面为准，详见 `docs/V5_SELFHOST_PLAYBOOK.md`；需要按需全量体检可使用 `npm run check:governance:fast -- --legacy-all` 或在列车侧设 `V5_SELFHOST_FULL_GOVERNANCE_GATES=1`。商业版 `feat/v5-aurora-rewrite` 独立维护其治理策略。
+**单主干、分开验证。** 研发基准为 `feat/v5-aurora-rewrite`。日常门以 `scripts/run-governance-fast.ts` 的 `RAW_CORE_GATES` 与 `.github/workflows/v5-ci.yml` 为准，增量结构检查是其中的 `incremental-hygiene`。每日慢检 `.github/workflows/v5-governance-slow.yml` 跑的是 `--legacy-all` 列表和死代码扫描，不能由此推断已运行本页两项全仓检查。个人版宿主仅在启用全量历史门时运行完整架构裁判（见 `scripts/v5-selfhost-master-release-lib.sh` 中的 `full_gates` 和 `master_job_architecture`）。不要将个人版发布、客户端打包和商业验证混为一谈。
+
+## 先看分母，再看违规数
+
+从仓库根运行 `node --import tsx scripts/check-architecture-scope.ts`；加 `--json <文件>` 保存逐文件清单，或 `--json -` 仅输出 JSON。可用 `--root <候选树>` 核验指定输入，解析目标代码但不会执行它。输出为范围诊断，不写入或替代原有基线及发布回执。
+
+- `baselineEligible` 严格复用全量检查器的 TS 文件发现，**不是**已经完成扫描；`incrementalEligible` 复用增量检查器的 JS/TS 规则，与前者可重叠，不能相加。增量只检查实际改动。
+- `parsedAdditional` 对基线外且在增量范围内的代码做语法树解析，记录静态内部引用、行号、可解析目标及动态引用次数。内部目标为空表示未解析，不是没有依赖。此处不声称已执行全量架构规则。
+- `specialistPending` 表示原生端、Go 节点代理和 Python 命令/驱动仍需专用构建、协议或设备验证。模块归属和 CI 触发都不是端侧行为证明。原生构建环境不足时保留未验，不把服务端测试当作替代。
+- 逐模块、逐代码面核对 `candidates`、`excludedVendor`、`unknown` 与 `unmapped`。未匹配、缺工具、解析失败各自保留。同分歧义不归入任意一个模块。`zeroBaselineInput` 标出 TS 基线零输入模块，`zeroInput` 明列所有口径都没有候选文件的模块。分母限包和 App 的源目录与上述专用子树，不等于仓库所有文件。业务结果始终另验。
+- 定向验证：`node --import tsx --test scripts/__tests__/checkArchitectureScope.test.ts`。其中包括真实 Git 差异下的 JS/CJS 环、动态依赖、原生与脚本归属、解析失败及空模块反例。
+
+## 原有 TS 全量基线
 
 | 文件 | 是什么 | 维护约定 |
 |---|---|---|
@@ -28,7 +38,7 @@
 | `R2-contract-node` | L0 契约导入 `node:*` | 移到 node 入口 |
 | `R3-env` / `R3-net` / `R3-crypto` / `R3-billing-sql` / `R3-handler-auth` / `R3-special-case` | `process.env`、出站网络、密码学原语、计费表写入、处理器内鉴权、引擎/提供方字面量特判出现在没有登记该权威的模块里 | 经对应的唯一实现（配置注册表、出站客户端、`platform/auth-crypto`、`billing` store、路由策略、描述符/适配器） |
 
-当前运行态（OCV5-955 后）：个人版 CI job `architecture` 以 `continue-on-error: true` 作为非阻断 advisory 运行，仅输出报告（上传 `architecture-report` 产物）供异步清债参考；检查器单测 `scripts/__tests__/checkArchitecture.test.ts` 与 `scripts/__tests__/checkArchitectureUpgrades.test.ts` 保持运行以防工具自身退化。
+检查器的规则、文件环与子域反例见 `scripts/__tests__/checkArchitecture.test.ts`、`scripts/__tests__/checkArchitectureUpgrades.test.ts`。以检查器实际执行记录和目标树的结果为准，不依赖固定 CI 作业名。
 
 ## gate-couplings.json：门禁 ↔ 源码路径耦合
 
@@ -36,4 +46,8 @@
 
 - `--base <ref>`：从 merge base 的树计算耦合。一个被点名的文件（或整个目录）在 HEAD 消失了、而该门禁在 HEAD 仍点名它 → `UNCOVERED`。
 - `--write`：重新生成快照；`--check`：检查快照是否过期。
-- 当前运行态（OCV5-955 后）：个人版 CI job `gate-couplings` 的耦合校验与快照新鲜度均设 `continue-on-error: true`（非阻断 advisory），仅检查器单测 `scripts/__tests__/checkGateCouplings.test.ts` 保持常规执行。
+- 通过 `npx tsx scripts/check-gate-couplings.ts --check` 独立核对快照，相关单测在 `scripts/__tests__/checkGateCouplings.test.ts`。它检查文本路径失效，不代表已找到跨进程消息、业务状态或用户可见结果的所有消费者。
+
+## 架构增长键与执行入口
+
+每日慢检另有独立的只读索引任务；本地用 `npm run impact:inventory --silent > "$OUT/architecture-inventory.json"`（OUT 在树外）。复用真实检查器和两张既有基线，逐键输出规则、模块责任、命中的业务契约、建议修法与过期项；`unreviewed` 是待复核，不能据此把候选认作实际故障、已结案或误报。模块不是个人签审人。文件环单列计数，未分派项不得跳过。以干净树、脚本摘要和工作流触发/调用位置核对规则版本；不刷新基线、不替代原治理回执。

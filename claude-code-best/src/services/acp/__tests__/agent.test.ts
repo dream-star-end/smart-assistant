@@ -210,6 +210,11 @@ function makeConn() {
   } as any
 }
 
+// The real process policy, not a legacy opt-in or a session option, determines
+// whether a privileged process must reject this mode. Never alter runner identity.
+const rootRestricted =
+  (process.geteuid?.() ?? process.getuid?.()) === 0 && !process.env.IS_SANDBOX
+
 function removeBypassMode(session: any) {
   session.modes = {
     ...session.modes,
@@ -422,27 +427,37 @@ describe('AcpAgent', () => {
     test('honors _meta.permissionMode bypass without any opt-in (always available when process allows)', async () => {
       // bypass is exposed by default; only the root/sandbox process guard remains.
       const agent = new AcpAgent(makeConn())
-      const res = await agent.newSession({
+      const pending = agent.newSession({
         cwd: '/tmp',
         _meta: { permissionMode: 'bypassPermissions' },
       } as any)
-
+      if (rootRestricted) {
+        await expect(pending).rejects.toThrow('bypassPermissions is not available when running as root')
+        expect(agent.sessions.size).toBe(0)
+        return
+      }
+      const res = await pending
       expect(res.modes?.currentModeId).toBe('bypassPermissions')
       expect(res.modes?.availableModes.map((mode: any) => mode.id)).toContain(
         'bypassPermissions',
       )
     })
 
-    test('honors _meta.permissionMode bypass regardless of local env gate', async () => {
+    test('legacy opt-in cannot override the process policy for _meta.permissionMode', async () => {
       // The old CLAUDE_CODE_ACP_ALLOW_BYPASS_PERMISSIONS opt-in no longer gates availability,
       // but setting it should still not break the request.
       process.env.CLAUDE_CODE_ACP_ALLOW_BYPASS_PERMISSIONS = '1'
       const agent = new AcpAgent(makeConn())
-      const res = await agent.newSession({
+      const pending = agent.newSession({
         cwd: '/tmp',
         _meta: { permissionMode: 'bypassPermissions' },
       } as any)
-
+      if (rootRestricted) {
+        await expect(pending).rejects.toThrow('bypassPermissions is not available when running as root')
+        expect(agent.sessions.size).toBe(0)
+        return
+      }
+      const res = await pending
       expect(res.modes?.currentModeId).toBe('bypassPermissions')
       expect(res.modes?.availableModes.map((mode: any) => mode.id)).toContain(
         'bypassPermissions',
@@ -989,22 +1004,31 @@ describe('AcpAgent', () => {
       ).rejects.toThrow('Session not found')
     })
 
-    test('availableModes includes bypassPermissions by default (no opt-in needed)', async () => {
+    test('availableModes exposes bypassPermissions only when the process allows it', async () => {
       const agent = new AcpAgent(makeConn())
       const { sessionId } = await agent.newSession({ cwd: '/tmp' } as any)
       const session = agent.sessions.get(sessionId)
       const modeIds = session?.modes.availableModes.map((m: any) => m.id)
-      expect(modeIds).toContain('bypassPermissions')
+      expect(modeIds).toContain('default')
+      if (rootRestricted) expect(modeIds).not.toContain('bypassPermissions')
+      else expect(modeIds).toContain('bypassPermissions')
     })
 
-    test('can switch to bypassPermissions without any opt-in gate', async () => {
+    test('switching to bypassPermissions respects process policy without a legacy opt-in', async () => {
       const agent = new AcpAgent(makeConn())
       const { sessionId } = await agent.newSession({ cwd: '/tmp' } as any)
-      await agent.setSessionMode({
+      const change = agent.setSessionMode({
         sessionId,
         modeId: 'bypassPermissions',
       } as any)
       const session = agent.sessions.get(sessionId)
+      if (rootRestricted) {
+        await expect(change).rejects.toThrow('Mode not available: bypassPermissions')
+        expect(session?.modes.currentModeId).toBe('default')
+        expect(session?.appState.toolPermissionContext.mode).toBe('default')
+        return
+      }
+      await change
       expect(session?.modes.currentModeId).toBe('bypassPermissions')
       expect(session?.appState.toolPermissionContext.mode).toBe(
         'bypassPermissions',
@@ -1059,16 +1083,24 @@ describe('AcpAgent', () => {
       const session = agent.sessions.get(sessionId)
       removeBypassMode(session)
 
-      // bypassPermissions passes the config-option layer (it's still listed in the
-      // option's options array — removeBypassMode only strips it from modes.availableModes
-      // and isBypassPermissionsModeAvailable), then applySessionMode rejects it with
-      // "Mode not available". This covers the second of the two validation layers.
+      if (rootRestricted) {
+        await expect(
+          agent.setSessionConfigOption({
+            sessionId,
+            configId: 'mode',
+            value: 'bypassPermissions',
+          } as any),
+        ).rejects.toThrow("Invalid value 'bypassPermissions' for config option mode")
+      }
+      // Exercise the second validation layer on every runner. The option must
+      // remain in the config list, but no longer be available to this session.
+      const value = rootRestricted ? 'plan' : 'bypassPermissions'
+      if (rootRestricted) {
+        expect(session.modes.availableModes.some((m: any) => m.id === value)).toBe(true)
+        session.modes.availableModes = session.modes.availableModes.filter((m: any) => m.id !== value)
+      }
       await expect(
-        agent.setSessionConfigOption({
-          sessionId,
-          configId: 'mode',
-          value: 'bypassPermissions',
-        } as any),
+        agent.setSessionConfigOption({ sessionId, configId: 'mode', value } as any),
       ).rejects.toThrow('Mode not available')
 
       expect(session?.modes.currentModeId).toBe('default')
@@ -1288,43 +1320,30 @@ describe('AcpAgent', () => {
   })
 
   describe('commands', () => {
-    test('sends filtered prompt-type commands to client', async () => {
+    async function availableCommands() {
       const conn = makeConn()
+      let publish!: (commands: Array<{ name: string; input?: unknown }>) => void
+      const published = new Promise<Array<{ name: string; input?: unknown }>>(resolve => { publish = resolve })
+      conn.sessionUpdate = mock(async ({ update }: any) => {
+        if (update.sessionUpdate === 'available_commands_update') publish(update.availableCommands)
+      })
       const agent = new AcpAgent(conn)
       await agent.newSession({ cwd: '/tmp' } as any)
+      return published
+    }
 
-      await new Promise(r => setTimeout(r, 10))
-
-      const calls = (conn.sessionUpdate as ReturnType<typeof mock>).mock.calls
-      const cmdUpdate = calls.find((c: any[]) => {
-        const update = c[0]?.update
-        return update?.sessionUpdate === 'available_commands_update'
-      })
-      expect(cmdUpdate).toBeDefined()
-
-      const cmds = (cmdUpdate as any[])[0].update.availableCommands
-      const names = cmds.map((c: any) => c.name)
+    test('sends filtered prompt-type commands to client', async () => {
+      const cmds = await availableCommands()
+      const names = cmds.map(c => c.name)
       expect(names).toContain('commit')
       expect(names).not.toContain('compact')
       expect(names).not.toContain('hidden-skill')
     })
 
     test('maps argumentHint to input.hint', async () => {
-      const conn = makeConn()
-      const agent = new AcpAgent(conn)
-      await agent.newSession({ cwd: '/tmp' } as any)
-
-      await new Promise(r => setTimeout(r, 10))
-
-      const calls = (conn.sessionUpdate as ReturnType<typeof mock>).mock.calls
-      const cmdUpdate = calls.find((c: any[]) => {
-        const update = c[0]?.update
-        return update?.sessionUpdate === 'available_commands_update'
-      })
-      const commit = (cmdUpdate as any[])[0].update.availableCommands.find(
-        (c: any) => c.name === 'commit',
-      )
-      expect(commit.input).toEqual({ hint: '[message]' })
+      const commands = await availableCommands()
+      const commit = commands.find(c => c.name === 'commit')
+      expect(commit?.input).toEqual({ hint: '[message]' })
     })
   })
 

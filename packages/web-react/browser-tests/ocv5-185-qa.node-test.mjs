@@ -766,9 +766,12 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
       try {
         const page = await openPage(ctx, `user=${USER_A}&sess=${SESS}&agent=main&live=0`);
         await page.evaluate(() => window.__qa.loadSession());
-        await page.waitForFunction(() => document.querySelector("[data-testid=qa-cards]") !== null);
-        const cards = parseCards(await page.getByTestId("qa-cards").textContent());
+        await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+        const cards = JSON.parse(await page.getByTestId("qa-cards").textContent());
         const card = cards.find((c) => c.requestId === "req-hist");
+        // Absence is allowed on an empty tape, but a settled request must never reopen.
+        assert.equal(cards.some((c) => c.requestId === "req-hist" && (!c.resolved || c.pending)), false);
+        assert.equal(await page.getByRole("dialog").count(), 0, "responded history must not ask again");
         writeFileSync(
           join(ARTIFACTS, "t2w-empty-tape-warning.json"),
           JSON.stringify(
@@ -1349,8 +1352,13 @@ test("OCV5-185 real dual Chromium permission QA", { timeout: 360_000 }, async (t
         await page.locator('[data-testid="permission-modal-host"][data-permission-request="req-b"]').waitFor({ state: "attached" });
         await page.getByTestId("permission-modal-host").getByTestId("permission-input-loading").waitFor();
         assert.equal(await page.getByRole("button", { name: "提交" }).count(), 0);
+        const planCard = page.locator('[data-testid="permission-card"][data-permission-request="req-c"]');
+        await planCard.getByTestId("permission-input-loading").waitFor({ state: "attached" });
+        await waitStore(() => store.heldLookups.some((h) => h.lookup.split(",").includes("req-c")), "held Plan C lookup");
         flushLookups(["req-c"]);
-        await new Promise((r) => setTimeout(r, 400));
+        await planCard.getByTestId("permission-input-loading").waitFor({ state: "detached" });
+        assert.equal(await planCard.count(), 1, "Plan C itself remains mounted after its lookup");
+        assert.equal(await page.getByTestId("permission-modal-host").getByTestId("permission-input-loading").count(), 1);
         assert.equal(
           await page.getByTestId("permission-modal-host").getAttribute("data-permission-request"),
           "req-b",

@@ -322,9 +322,13 @@ describe("layoutShareCard", () => {
     const two = "| 哪天 | 做什么 |\n| --- | --- |\n| 周六 | 吃火锅 |\n\n| 项目 | 单价 | 数量 | 备注 |\n| --- | --- | --- | --- |\n| 门票 | 80 | 4 | 实名预约 |";
     const layout = layoutShareCard({ ...base, messages: [{ role: "assistant", text: two }] }, measure);
     const texts = layout.ops.filter((o): o is Extract<typeof o, { t: "text" }> => o.t === "text");
-    const at = (t: string) => texts.find((o) => o.text === t);
+    const at = (t: string) => {
+      const cell = texts.find((o) => o.text === t);
+      if (!cell) throw new Error(`Missing table header: ${t}`);
+      return cell.x;
+    };
     // 第一张表两列、第二张表四列:第二列起点不同,说明没有合成一张 4 列表。
-    expect(at("做什么")?.x).not.toBe(at("单价")?.x);
+    expect(at("做什么")).not.toBe(at("单价"));
     // 两张表是两个带边框的底块。
     const boxes = layout.ops.filter((o) => o.t === "rect" && o.stroke && o.r === 8);
     expect(boxes).toHaveLength(2);

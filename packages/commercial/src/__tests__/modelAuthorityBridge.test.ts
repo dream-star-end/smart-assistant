@@ -228,6 +228,7 @@ function fakeCatalog(snapshot: ModelCatalogSnapshot, opts: { fenceFails?: boolea
 
 interface Rig {
   gateway: http.Server;
+  clientCloses: () => number;
   bridge: UserChatBridgeHandler;
   port: number;
   containerWss: WebSocketServer;
@@ -255,8 +256,8 @@ async function startRig(opts: {
   loadAgentModelResolver?: UserChatBridgeDeps["loadAgentModelResolver"];
   attestTimeoutMs?: number;
   fenceFails?: boolean;
-  /** 容器 attest 前的人为延迟(测缓冲与重放)。 */
-  attestDelayMs?: number;
+  /** 由用例控制何时发送 attest，不依赖两个计时器的先后。 */
+  holdAttest?: (send: () => void) => void;
   /** 平台次级模型在 catalog 里的状态(默认 active = 生产形态)。 */
   auxState?: "active" | "disabled" | "absent";
   /**
@@ -525,7 +526,7 @@ async function startRig(opts: {
         }),
       );
     };
-    if (opts.attestDelayMs) setTimeout(sendAttest, opts.attestDelayMs);
+    if (opts.holdAttest) opts.holdAttest(sendAttest);
     else sendAttest();
     ws.on("message", (data) => {
       const raw = typeof data === "string" ? data : Buffer.isBuffer(data) ? data.toString("utf8") : "";
@@ -655,7 +656,9 @@ async function startRig(opts: {
   });
 
   const gateway = http.createServer((_, res) => res.end());
+  let closed = 0;
   gateway.on("upgrade", (req, socket, head) => {
+    socket.once("close", () => { closed++; });
     if (!bridge.handleUpgrade(req, socket, head)) socket.destroy();
   });
   await new Promise<void>((r) => gateway.listen(0, "127.0.0.1", () => r()));
@@ -663,6 +666,7 @@ async function startRig(opts: {
 
   return {
     gateway,
+    clientCloses: () => closed,
     bridge,
     port,
     containerWss,
@@ -744,6 +748,14 @@ async function waitFor(pred: () => boolean, timeoutMs = 3000): Promise<void> {
     await new Promise((r) => setTimeout(r, 10));
   }
   throw new Error("waitFor timed out");
+}
+
+// A local close alone need not imply that the bridge already cleaned up.
+// Wait for both ends of this single browser connection before lifting a gate.
+async function detachClient(rig: Rig, ws: WebSocket): Promise<void> {
+  const before = rig.clientCloses();
+  ws.close();
+  await waitFor(() => ws.readyState === WebSocket.CLOSED && rig.clientCloses() === before + 1);
 }
 
 /** 取容器收到的第一条 inbound.message(过滤 hello 等)。 */
@@ -991,11 +1003,13 @@ describe("bridge 模型执行权威 — 签发注入(容器已 attest)", () => {
 
 describe("bridge 模型执行权威 — attestation 门(方案 §7 步 4 三类竞态)", () => {
   test("attest 晚到:期间的用户帧被缓冲,attest 到达后原样重放(不丢、不早发)", async () => {
-    const rig = await startRig({ attest: "yes", attestDelayMs: 250 });
+    let sendAttest: (() => void) | undefined;
+    const rig = await startRig({ attest: "yes", holdAttest: (send) => { sendAttest = send; } });
     try {
       const ws = await openClient(rig.port);
-      ws.send(inboundFrame());
-      // attest 未到 → 帧不得到达容器。
+      await waitFor(() => sendAttest !== undefined);
+      ws.send(inboundFrame({ clientMessageId: "cm-before-attest" }));
+      // 负观测期间不允许自动发送 attest，进程被抢占也不会提前解锁。
       await new Promise((r) => setTimeout(r, 120));
       assert.equal(
         rig.containerSeen.some((s) => s.includes("inbound.message")),
@@ -1003,8 +1017,10 @@ describe("bridge 模型执行权威 — attestation 门(方案 §7 步 4 三类�
         "未 attest 前不得放行用户帧(否则容器按 baked 判定跑 = 双信任源)",
       );
       // attest 到达 → 缓冲帧重放并带上签名。
+      sendAttest!();
       await waitFor(() => rig.containerSeen.some((s) => s.includes(MODEL_AUTHORITY_FIELD)), 3000);
       const f = firstInbound(rig.containerSeen);
+      assert.equal(f.clientMessageId, "cm-before-attest");
       const bundle = f[MODEL_AUTHORITY_FIELD] as { authority: string };
       verifyAuthority(bundle.authority, rig.signer.publicKeyring(), Date.now());
       ws.close();
@@ -2165,8 +2181,7 @@ describe("bridge B3 — 受理后 GoalState 失败 → dispatch CAS terminal(exe
       );
       await waitFor(() => admitCalls === 1);
       // admission 挂起中,客户端断连。preparation 计数必须让 bridge 进入 drain。
-      ws.close();
-      await new Promise((r) => setTimeout(r, 80));
+      await detachClient(rig, ws);
       releaseAdmit!();
       await waitFor(() =>
         rig.containerSeen.filter((s2) => {
@@ -2202,8 +2217,7 @@ describe("bridge B3 — 受理后 GoalState 失败 → dispatch CAS terminal(exe
         peer: { id: "sess-history-close", kind: "dm" },
       }));
       await waitFor(() => historyStarted);
-      ws.close();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await detachClient(rig, ws);
       assert.equal(rig.containerSeen.some((row) => row.includes('"type":"inbound.message"')), false);
       releaseHistory!([{ id: "old", role: "assistant", text: "late" }]);
       await waitFor(() => rig.containerSeen.filter((row) => row.includes('"type":"inbound.message"')).length === 1);
@@ -2421,8 +2435,7 @@ describe("bridge B3 — 受理后 GoalState 失败 → dispatch CAS terminal(exe
       await waitFor(() => queries.some((q) =>
         /SET lease_until/.test(q.sql) && q.params[1] === "cron-origin:cron-origin-enrichment-race"
       ), 500);
-      ws.close();
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await detachClient(rig, ws);
       assert.equal(queries.some((q) => q.params[2] === "client_disconnected_before_enrichment_transfer"), false);
       releaseHistory!([]);
       await waitFor(() => rig.containerSeen.filter((row) => row.includes('"type":"inbound.message"')).length === 1);
@@ -3793,6 +3806,7 @@ describe("OCV5-821: offline keepAlive and detached ContainerLink cron_origin del
         text: "发布列车已上线(离线回调)",
       });
       assert.equal(res.kind, "injected", "detached link with open dispatch must deliver cron_origin");
+      await waitFor(() => rig.containerSeen.some((raw) => raw.includes("lsc-821-detached-open")));
       const sentFrame = rig.containerSeen
         .map((raw) => JSON.parse(raw) as Record<string, unknown>)
         .find((f) => f.type === "inbound.message" && f.clientMessageId === "lsc-821-detached-open");
@@ -4082,10 +4096,7 @@ describe("OCV5-821: offline keepAlive and detached ContainerLink cron_origin del
       }));
       await waitFor(() => rig.containerSeen.some((raw) => raw.includes("cm-821-legacy-inflight")));
       assert.equal(admissions.length, 1);
-      const closed = new Promise<void>((r) => ws!.once("close", () => r()));
-      ws.close();
-      await closed;
-      await new Promise((r) => setTimeout(r, 30));
+      await detachClient(rig, ws);
 
       // Bridge is still in drain (container socket still open, executor still registered in map).
       assert.equal(rig.containerWss.clients.size, 1, "legacy bridge must still be draining");

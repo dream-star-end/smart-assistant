@@ -50,11 +50,9 @@ test('createSharedResources: maxConcurrency controls semaphore permits', async (
     fourthResolved = true
     return r
   })
-  await new Promise(res => {
-    setTimeout(res, 5)
-  })
+  await Promise.resolve()
   expect(fourthResolved).toBe(false)
-  releases1[0]!() // release one, the fourth should be woken up
+  releases1.shift()!() // release one, the fourth should be woken up
   releases1.push(await pending)
   for (const rel of releases1) rel()
 
@@ -68,11 +66,9 @@ test('createSharedResources: maxConcurrency controls semaphore permits', async (
     thirdResolved = true
     return r
   })
-  await new Promise(res => {
-    setTimeout(res, 5)
-  })
+  await Promise.resolve()
   expect(thirdResolved).toBe(false)
-  releases2[0]!()
+  releases2.shift()!()
   releases2.push(await pending2)
   for (const rel of releases2) rel()
 })
@@ -95,12 +91,12 @@ test('createEngineContext passes maxConcurrency through to resources.semaphore',
     secondResolved = true
     return r
   })
-  await new Promise(res => {
-    setTimeout(res, 5)
-  })
+  await Promise.resolve()
   expect(secondResolved).toBe(false)
   first()
-  await pending
+  const releaseSecond = await pending
+  expect(secondResolved).toBe(true)
+  releaseSecond()
 })
 
 test('createEngineContext copies journal and resets cursor', () => {

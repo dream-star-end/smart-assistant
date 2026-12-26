@@ -78,7 +78,7 @@ function writeTeamConfig(teamName: string, config: unknown): void {
   writeFileSync(join(teamDir, 'config.json'), JSON.stringify(config, null, 2))
 }
 
-beforeEach(() => {
+function setupTeamFixture() {
   terminateCalls = []
   previousConfigDir = process.env.CLAUDE_CONFIG_DIR
   previousAnthropicApiKey = process.env.ANTHROPIC_API_KEY
@@ -103,9 +103,9 @@ beforeEach(() => {
     agentNameRegistry: new Map(),
     mcp: { tools: [] },
   }
-})
+}
 
-afterEach(() => {
+function restoreTeamFixture() {
   if (previousConfigDir === undefined) {
     delete process.env.CLAUDE_CONFIG_DIR
   } else {
@@ -117,10 +117,13 @@ afterEach(() => {
     process.env.ANTHROPIC_API_KEY = previousAnthropicApiKey
   }
   rmSync(tempHome, { recursive: true, force: true })
-})
+}
 
-describe('Agent Teams lifecycle', () => {
-  test('runs TeamCreate -> spawn -> TaskUpdate -> SendMessage -> TeamDelete', async () => {
+// Import the real tools after installing the backend mock, under an isolated home.
+// A cold graph load must not run past a test's teardown into its neighbour's team.
+async function loadTeamTools() {
+  setupTeamFixture()
+  try {
     const { TeamCreateTool } = await import(
       '@claude-code-best/builtin-tools/tools/TeamCreateTool/TeamCreateTool.js'
     )
@@ -139,7 +142,20 @@ describe('Agent Teams lifecycle', () => {
     const { TeamDeleteTool } = await import(
       '@claude-code-best/builtin-tools/tools/TeamDeleteTool/TeamDeleteTool.js'
     )
+    return { TeamCreateTool, spawnTeammate, TaskCreateTool, TaskUpdateTool, SendMessageTool, TeamDeleteTool }
+  } finally {
+    restoreTeamFixture()
+  }
+}
 
+const { TeamCreateTool, spawnTeammate, TaskCreateTool, TaskUpdateTool, SendMessageTool, TeamDeleteTool } =
+  await loadTeamTools()
+
+beforeEach(setupTeamFixture)
+afterEach(restoreTeamFixture)
+
+describe('Agent Teams lifecycle', () => {
+  test('runs TeamCreate -> spawn -> TaskUpdate -> SendMessage -> TeamDelete', async () => {
     const context = {
       getAppState: () => state,
       setAppState: setState,
@@ -213,9 +229,6 @@ describe('Agent Teams lifecycle', () => {
   })
 
   test('TeamDelete waits for active teammates to become inactive before cleanup', async () => {
-    const { TeamDeleteTool } = await import(
-      '@claude-code-best/builtin-tools/tools/TeamDeleteTool/TeamDeleteTool.js'
-    )
     const now = Date.now()
     writeTeamConfig('alpha', {
       name: 'alpha',
@@ -256,15 +269,8 @@ describe('Agent Teams lifecycle', () => {
       },
     }
 
-    setTimeout(() => {
-      const config = readTeamConfig('alpha')
-      config.members = config.members.map((member: any) =>
-        member.name === 'worker' ? { ...member, isActive: false } : member,
-      )
-      writeTeamConfig('alpha', config)
-    }, 25)
 
-    const result = await TeamDeleteTool.call(
+    const pending = TeamDeleteTool.call(
       { wait_ms: 1000 },
       {
         getAppState: () => state,
@@ -274,6 +280,19 @@ describe('Agent Teams lifecycle', () => {
       undefined as any,
     )
 
+    // Do not mark the teammate idle until the real shutdown request was observed.
+    const deadline = Date.now() + 1000
+    while (terminateCalls.length === 0 && Date.now() < deadline) {
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    expect(terminateCalls).toEqual(['worker@alpha'])
+    const config = readTeamConfig('alpha')
+    config.members = config.members.map((member: any) =>
+      member.name === 'worker' ? { ...member, isActive: false } : member,
+    )
+    writeTeamConfig('alpha', config)
+
+    const result = await pending
     expect(result.data.success).toBe(true)
   })
 })

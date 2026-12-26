@@ -123,10 +123,14 @@ describe('skill shadow reporter', () => {
   test('50ms-style budget records one timeout and never retries', async () => {
     const events: SkillShadowEvent[] = []
     let rankCalls = 0
+    let releaseCatalog!: () => void
+    const catalogGate = new Promise<void>((resolve) => { releaseCatalog = resolve })
+    let catalogLoads = 0
     const reporter = makeSkillShadowReporter({
       config: config(),
       loadSkills: async () => {
-        await delay(40)
+        catalogLoads += 1
+        await catalogGate
         return oneSkill()
       },
       sendEvent: async (event) => {
@@ -150,7 +154,10 @@ describe('skill shadow reporter', () => {
     await waitForCount(events, 1)
     assert.equal(events[0].kind, 'selection')
     if (events[0].kind === 'selection') assert.equal(events[0].status, 'timeout')
-    await delay(60)
+    assert.equal(catalogLoads, 1, 'timeout must occur with a catalog load in flight')
+    releaseCatalog()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(catalogLoads, 1, 'timed-out catalog load must not be retried')
     assert.equal(events.length, 1, 'timed-out work was not retried/reported twice')
     assert.equal(rankCalls, 0, 'late catalog I/O did not start ranking after timeout')
     reporter.stop()

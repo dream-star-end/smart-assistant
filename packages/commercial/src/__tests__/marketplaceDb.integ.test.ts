@@ -1141,6 +1141,7 @@ describe('marketplaceDb (integ)', () => {
       await blocker.query('SELECT id FROM marketplace_skill_versions WHERE id = $1 FOR UPDATE', [
         skill.versionId,
       ])
+      const holder = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
       let settled = false
       const approval = reviewVersion({
         versionId: agent.versionId,
@@ -1156,7 +1157,19 @@ describe('marketplaceDb (integ)', () => {
           return { ok: false as const, error }
         },
       )
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      // A slow review that hasn't reached the locked row yet is not evidence of serialization.
+      const deadline = Date.now() + 2_000
+      let blocked = false
+      while (!blocked && !settled && Date.now() < deadline) {
+        const activity = await query(
+          `SELECT 1 FROM pg_stat_activity
+            WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid))`,
+          [holder.rows[0]!.pid],
+        )
+        blocked = activity.rows.length > 0
+        if (!blocked) await new Promise((resolve) => setTimeout(resolve, 20))
+      }
+      assert.ok(blocked, 'approval must actually contend with this transaction')
       assert.equal(settled, false, 'approval must wait for the required version lock')
       await blocker.query(
         `UPDATE marketplace_skill_listings
@@ -1210,11 +1223,11 @@ describe('marketplaceDb (integ)', () => {
         const activity = await query<{ n: string }>(
           `SELECT count(*)::text AS n FROM pg_stat_activity
             WHERE datname = current_database() AND pid <> $1
-              AND wait_event_type = 'Lock'
+              AND wait_event_type = 'Lock' AND $1::int = ANY(pg_blocking_pids(pid))
               AND query LIKE '%marketplace_skill_versions%FOR UPDATE%'`,
           [blockerPid.rows[0]!.pid],
         )
-        if (activity.rows[0]?.n !== '0') {
+        if (Number(activity.rows[0]?.n) > 0) {
           waitingOnOldVersion = true
           break
         }

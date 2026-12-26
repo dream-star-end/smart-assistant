@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { ChatLiveContext, type ChatLiveSource } from "../../hooks/chatLiveContext";
 import { AppModePreviewRail } from "./AppModePreviewRail";
@@ -292,7 +292,9 @@ test("构建期间切去别的会话再切回来，不会漏弹右栏；关闭�
   expect(screen.queryByTestId("composer-app-preview-rail")).toBeNull();
 
   // 5. Clicking the chat card's reopen button immediately brings the rail back and boots
-  openAppDevicePreview({ id: "a-done", platform: "harmony", projectDigest: project });
+  await act(async () => {
+    openAppDevicePreview({ id: "a-done", platform: "harmony", projectDigest: project });
+  });
   await screen.findByAltText("鸿蒙设备实时画面");
 });
 
@@ -461,36 +463,31 @@ test("运行态收起保活秒回、toggle 接口准确同步状态，切换 pan
   const ui = render(view([], "sess-keep"));
   expect(getAppDevicePreviewOpenState("sess-keep")).toBe(false);
 
-  ui.rerender(view([{ ...suggestion(), text: "【设备预览：鸿蒙#" + project + "】" }], "sess-keep"));
+  const receipt = { ...suggestion(), text: "【设备预览：鸿蒙#" + project + "】" };
+  ui.rerender(view([receipt], "sess-keep"));
   const image = await screen.findByAltText("鸿蒙设备实时画面");
   fireEvent.load(image);
   expect(getAppDevicePreviewOpenState("sess-keep")).toBe(true);
 
-  // Toggling paneShown switches inline <-> overlay WITHOUT unmounting the running emulator
-  ui.rerender(
-    view([{ ...suggestion(), text: "【设备预览：鸿蒙#" + project + "】" }], "sess-keep", undefined, undefined, {
-      paneShown: true,
-    }),
-  );
-  expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
-  expect(calls().some((c) => c.op === "stop")).toBe(false);
+  // Only the pane changes: the receipt and the running simulator stay put.
+  for (const paneShown of [true, false]) {
+    ui.rerender(view([receipt], "sess-keep", undefined, undefined, { paneShown }));
+    expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
+    expect(calls().some((c) => c.op === "stop")).toBe(false);
+  }
 
-  ui.rerender(
-    view([{ ...suggestion(), text: "【设备预览：鸿蒙#" + project + "】" }], "sess-keep", undefined, undefined, {
-      paneShown: false,
-    }),
-  );
-  expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
-
-  // Clicking close while active folds into keep-alive without stopping the simulator
   fireEvent.click(button("关闭应用开发预览"));
   expect(screen.queryByTestId("composer-app-preview-rail")).toBeNull();
+  expect(screen.getByTestId("composer-app-preview-rail-minimized")).toContainElement(image);
   expect(getAppDevicePreviewOpenState("sess-keep")).toBe(false);
   expect(calls().some((c) => c.op === "stop")).toBe(false);
 
-  // Calling toggleAppDevicePreview restores the EXACT same mounted <img> instantly!
-  toggleAppDevicePreview("sess-keep");
-  await waitFor(() => expect(screen.getByTestId("composer-app-preview-rail")).toBeVisible());
+  // The external store is updated by a passive effect after the DOM commit.
+  await act(async () => {
+    toggleAppDevicePreview("sess-keep");
+  });
+  expect(screen.getByTestId("composer-app-preview-rail")).toBeVisible();
+  expect(calls().some((c) => c.op === "stop")).toBe(false);
   expect(getAppDevicePreviewOpenState("sess-keep")).toBe(true);
   expect(screen.getByAltText("鸿蒙设备实时画面")).toBe(image);
   expect(calls().filter((c) => c.op === "start")).toHaveLength(1);
@@ -499,10 +496,10 @@ test("运行态收起保活秒回、toggle 接口准确同步状态，切换 pan
 test("新版本就绪展示热更新横幅，点击立即更新带 replace: true 切换新包；拖拽手柄持久化宽度", async () => {
   deviceFixture(false, "harmony");
   const nextSha = "c".repeat(64);
+  const ui = render(view([], "sess-hot"));
   const firstRow = { ...suggestion(project, Date.now() + 10), text: "【设备预览：鸿蒙#" + project + "】" };
   const secondRow = { ...suggestion(nextSha, Date.now() + 20), text: "【设备预览：鸿蒙#" + nextSha + "】" };
 
-  const ui = render(view([], "sess-hot"));
   ui.rerender(view([firstRow], "sess-hot"));
   const image = await screen.findByAltText("鸿蒙设备实时画面");
   fireEvent.load(image);

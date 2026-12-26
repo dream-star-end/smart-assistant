@@ -322,17 +322,19 @@ describe('syncMarketplaceHub — 单飞 + 成功 TTL 收口', () => {
     })
     fetchPayload = syncPayload([{ slug: 'swr-v2', md: skillMd('swr-v2', 'v2') }])
 
-    const swrReturned = await Promise.race([
-      syncMarketplaceHub({ now }).then(() => 'returned'),
-      new Promise<string>((r) => setTimeout(() => r('blocked'), 100)),
-    ])
-    assert.equal(swrReturned, 'returned', 'warm stale-while-revalidate must return without blocking on Hub')
-    await slowFetchStarted
-    assert.equal(fetchCalls, 2)
-    assert.ok(!existsSync(paths.hubSkillMd('swr-v2')), 'background refresh still in flight')
-
-    releaseSlowFetch()
-    await _waitForMarketplaceSyncIdleForTest()
+    let returned = false
+    const warm = syncMarketplaceHub({ now }).then(() => { returned = true })
+    try {
+      await slowFetchStarted
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      assert.equal(returned, true, 'warm sync must return while the Hub response is still held')
+      assert.equal(fetchCalls, 2)
+      assert.ok(!existsSync(paths.hubSkillMd('swr-v2')), 'background refresh still in flight')
+    } finally {
+      releaseSlowFetch()
+      await warm
+      await _waitForMarketplaceSyncIdleForTest()
+    }
     assert.ok(existsSync(paths.hubSkillMd('swr-v2')), 'background refresh materialized new skill')
   })
 

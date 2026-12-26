@@ -6,6 +6,25 @@ import { createWorkflowTool } from '../tool/WorkflowTool.js'
 import { createHostHandle, type WorkflowPorts } from '../ports.js'
 import type { AgentRunParams, AgentRunResult, ProgressEvent } from '../types.js'
 
+function trackRun() {
+  const runStatus = new Map<string, string>()
+  let settle!: (status: string) => void
+  const finished = new Promise<string>(resolve => { settle = resolve })
+  function record(id: string, status: string) {
+    runStatus.set(id, status)
+    settle(status)
+  }
+  return {
+    runStatus,
+    finished,
+    callbacks: {
+      complete: (id: string) => record(id, 'completed'),
+      fail: (id: string) => record(id, 'failed'),
+      kill: (id: string) => record(id, 'killed'),
+    },
+  }
+}
+
 function mockPorts(
   runsDir: string,
   results: Map<string, AgentRunResult>,
@@ -13,9 +32,10 @@ function mockPorts(
   ports: WorkflowPorts
   events: ProgressEvent[]
   runStatus: Map<string, string>
+  finished: Promise<string>
 } {
   const events: ProgressEvent[] = []
-  const runStatus = new Map<string, string>()
+  const { runStatus, finished, callbacks } = trackRun()
   const ports: WorkflowPorts = {
     agentRunner: {
       runAgentToResult: async (p: AgentRunParams) =>
@@ -27,9 +47,7 @@ function mockPorts(
         runId: 'run-x',
         signal: new AbortController().signal,
       }),
-      complete: id => void runStatus.set(id, 'completed'),
-      fail: id => void runStatus.set(id, 'failed'),
-      kill: id => void runStatus.set(id, 'killed'),
+      ...callbacks,
       pendingAction: () => null,
     },
     journalStore: {
@@ -45,13 +63,13 @@ function mockPorts(
       budgetTotal: null,
     }),
   }
-  return { ports, events, runStatus }
+  return { ports, events, runStatus, finished }
 }
 
 test('call returns launch message and completes in background', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-tool-'))
   try {
-    const { ports, runStatus } = mockPorts(
+    const { ports, runStatus, finished } = mockPorts(
       dir,
       new Map([
         ['compute', { kind: 'ok', output: '42', usage: { outputTokens: 1 } }],
@@ -65,9 +83,7 @@ test('call returns launch message and completes in background', async () => {
       undefined,
     )
     expect(res.data.output).toContain('run_id: run-x')
-    await new Promise(r => {
-      setTimeout(r, 50)
-    })
+    expect(await finished).toBe('completed')
     expect(runStatus.get('run-x')).toBe('completed')
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -141,7 +157,7 @@ test('name resolves to .claude/workflows/<name>.ts', async () => {
       join(dir, '.claude', 'workflows', 'release.ts'),
       `return agent('compute')`,
     )
-    const { ports, runStatus } = mockPorts(
+    const { ports, runStatus, finished } = mockPorts(
       dir,
       new Map([
         ['compute', { kind: 'ok', output: 'done', usage: { outputTokens: 1 } }],
@@ -155,9 +171,7 @@ test('name resolves to .claude/workflows/<name>.ts', async () => {
       undefined,
     )
     expect(res.data.output).toContain('run_id')
-    await new Promise(r => {
-      setTimeout(r, 50)
-    })
+    expect(await finished).toBe('completed')
     expect(runStatus.get('run-x')).toBe('completed')
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -185,7 +199,7 @@ test('scriptPath resolves to file content and runs in background', async () => {
   try {
     const scriptFile = join(dir, 'external.ts')
     await writeFile(scriptFile, `return agent('compute')`)
-    const { ports, runStatus } = mockPorts(
+    const { ports, runStatus, finished } = mockPorts(
       dir,
       new Map([
         ['compute', { kind: 'ok', output: 'done', usage: { outputTokens: 1 } }],
@@ -200,9 +214,7 @@ test('scriptPath resolves to file content and runs in background', async () => {
     )
     expect(res.data.output).toContain('run_id')
     expect(res.data.output).toContain('external.ts')
-    await new Promise(r => {
-      setTimeout(r, 50)
-    })
+    expect(await finished).toBe('completed')
     expect(runStatus.get('run-x')).toBe('completed')
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -212,7 +224,7 @@ test('scriptPath resolves to file content and runs in background', async () => {
 test('script runtime failure → onFinish routes to fail', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-tool-'))
   try {
-    const { ports, runStatus } = mockPorts(dir, new Map())
+    const { ports, runStatus, finished } = mockPorts(dir, new Map())
     const tool = createWorkflowTool(ports)
     await tool.call(
       { script: `throw new Error('boom')` },
@@ -220,9 +232,7 @@ test('script runtime failure → onFinish routes to fail', async () => {
       undefined,
       undefined,
     )
-    await new Promise(r => {
-      setTimeout(r, 50)
-    })
+    expect(await finished).toBe('failed')
     expect(runStatus.get('run-x')).toBe('failed')
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -273,7 +283,7 @@ test('name does not exist → returns error (does not enter background)', async 
 test('workflow aborted → onFinish routes to kill', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-tool-'))
   try {
-    const runStatus = new Map<string, string>()
+    const { runStatus, finished, callbacks } = trackRun()
     const ac = new AbortController()
     const ports: WorkflowPorts = {
       agentRunner: {
@@ -286,9 +296,7 @@ test('workflow aborted → onFinish routes to kill', async () => {
       progressEmitter: { emit: () => {} },
       taskRegistrar: {
         register: () => ({ runId: 'run-x', signal: ac.signal }),
-        complete: id => void runStatus.set(id, 'completed'),
-        fail: id => void runStatus.set(id, 'failed'),
-        kill: id => void runStatus.set(id, 'killed'),
+        ...callbacks,
         pendingAction: () => null,
       },
       journalStore: {
@@ -312,9 +320,7 @@ test('workflow aborted → onFinish routes to kill', async () => {
       undefined,
       undefined,
     )
-    await new Promise(r => {
-      setTimeout(r, 50)
-    })
+    expect(await finished).toBe('killed')
     expect(runStatus.get('run-x')).toBe('killed')
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -325,6 +331,7 @@ test('args defensively parses when a JSON-stringified object (backward compatibl
   const dir = await mkdtemp(join(tmpdir(), 'wf-tool-'))
   try {
     const capturedPrompts: unknown[] = []
+    const { callbacks, finished } = trackRun()
     const ports: WorkflowPorts = {
       agentRunner: {
         runAgentToResult: async (p: AgentRunParams) => {
@@ -338,9 +345,7 @@ test('args defensively parses when a JSON-stringified object (backward compatibl
           runId: 'run-x',
           signal: new AbortController().signal,
         }),
-        complete: () => {},
-        fail: () => {},
-        kill: () => {},
+        ...callbacks,
         pendingAction: () => null,
       },
       journalStore: {
@@ -367,9 +372,7 @@ test('args defensively parses when a JSON-stringified object (backward compatibl
       undefined,
       undefined,
     )
-    await new Promise(r => {
-      setTimeout(r, 50)
-    })
+    expect(await finished).toBe('completed')
     // if args not normalized: args.commit === undefined (string has no commit property)
     // if args normalized: args.commit === 'abc123'
     expect(capturedPrompts).toContain('abc123')
@@ -382,6 +385,7 @@ test('args keeps original value for non-legal JSON string without throwing', asy
   const dir = await mkdtemp(join(tmpdir(), 'wf-tool-'))
   try {
     const capturedPrompts: unknown[] = []
+    const { callbacks, finished } = trackRun()
     const ports: WorkflowPorts = {
       agentRunner: {
         runAgentToResult: async (p: AgentRunParams) => {
@@ -395,9 +399,7 @@ test('args keeps original value for non-legal JSON string without throwing', asy
           runId: 'run-x',
           signal: new AbortController().signal,
         }),
-        complete: () => {},
-        fail: () => {},
-        kill: () => {},
+        ...callbacks,
         pendingAction: () => null,
       },
       journalStore: {
@@ -424,9 +426,7 @@ test('args keeps original value for non-legal JSON string without throwing', asy
       undefined,
       undefined,
     )
-    await new Promise(r => {
-      setTimeout(r, 50)
-    })
+    expect(await finished).toBe('completed')
     // 'hello' is not valid JSON, should be kept as a string
     expect(capturedPrompts).toContain('hello')
   } finally {
@@ -504,10 +504,16 @@ test('name contains path separators or is absolute → rejected', async () => {
 test('returnValue is an object → complete (formatValue takes JSON branch)', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-tool-'))
   try {
-    const { ports, runStatus } = mockPorts(
+    const { ports, runStatus, finished } = mockPorts(
       dir,
       new Map([['x', { kind: 'ok', output: 'x', usage: { outputTokens: 1 } }]]),
     )
+    let formatted: string | undefined
+    const complete = ports.taskRegistrar.complete
+    ports.taskRegistrar.complete = (id, summary) => {
+      formatted = summary
+      complete(id, summary)
+    }
     const tool = createWorkflowTool(ports)
     await tool.call(
       {
@@ -517,10 +523,9 @@ test('returnValue is an object → complete (formatValue takes JSON branch)', as
       undefined,
       undefined,
     )
-    await new Promise(r => {
-      setTimeout(r, 50)
-    })
+    expect(await finished).toBe('completed')
     expect(runStatus.get('run-x')).toBe('completed')
+    expect(JSON.parse(formatted!)).toEqual({ ok: true, n: 1 })
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

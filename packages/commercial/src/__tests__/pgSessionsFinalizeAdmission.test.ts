@@ -31,8 +31,14 @@ describe("lossless tape physical finalize admission", () => {
     }));
     const releaseFirst = acquire(100);
     const releaseSecond = acquire(100);
+    // Both reservations fit, but a 200-byte tape only fits after one is released.
+    assert.throws(() => acquire(200), { code: "OC_TURN_TAPE_FINALIZE_CAPACITY", retryable: true });
     releaseSecond();
+    const releaseLarger = acquire(200);
     releaseFirst();
+    releaseLarger();
+    const releaseFull = acquire(333);
+    releaseFull();
   });
 
   test("does not attribute unrelated live memory pressure to an outstanding reservation", () => {

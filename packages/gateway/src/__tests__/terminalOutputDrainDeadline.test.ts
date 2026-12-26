@@ -68,7 +68,8 @@ describe('bounded terminal output drain', () => {
     assert.ok(Date.now() - startedAt < 5_000, 'a normal close must not wait for the deadline')
   })
 
-  test('a disabled deadline keeps the original unbounded barrier', async () => {
+  test('a disabled deadline keeps the original unbounded barrier', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     const manager = seam()
     manager._terminalOutputDrainTimeoutMs = 0
     let release!: () => void
@@ -81,7 +82,8 @@ describe('bounded terminal output drain', () => {
       .then(() => {
         settled = true
       })
-    await new Promise((tick) => setTimeout(tick, 100))
+    t.mock.timers.tick(60_000)
+    await new Promise<void>((done) => setImmediate(done))
     assert.equal(settled, false, 'a disabled deadline must not release the barrier early')
     release()
     await waiting

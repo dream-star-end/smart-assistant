@@ -10,7 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -1593,27 +1593,35 @@ describe('T2 Wave 2 增量复核残余收口 — B1/B2/B8/B11 真实反例实证
     await writer.save({ name: 'candidate-dup', description: 'duplicate workflow', priority: 10 }, '# Dup v1')
 
     // Simulate another archive operation holding .archive.lock
-    const release = await acquireFileLock(join(archiveRoot, '.archive.lock'))
+    const lockPath = join(archiveRoot, '.archive.lock')
+    const release = await acquireFileLock(lockPath)
+    const originalToken = await readFile(lockPath, 'utf8')
+    let guardToken: string | undefined
     const pendingArchive = archiveUserSkill(skillsDir, 'candidate-dup', {
       reason: 'l2_dedup',
       actor: 'auto-dream:l2',
       guard: {
-        maxPriorityExclusive: 60,
+        get maxPriorityExclusive() {
+          guardToken = readFileSync(lockPath, 'utf8')
+          return 60
+        },
         requireKeptSkillName: 'kept-primary',
         checkScopeSuperset: true,
       },
     })
 
-    // While pendingArchive is blocked waiting for the lock, user promotes candidate-dup to priority: 60!
-    await new Promise((r) => setTimeout(r, 80))
-    await writeFile(
-      join(skillsDir, 'candidate-dup', 'SKILL.md'),
-      '---\nname: candidate-dup\ndescription: "promoted protected workflow"\nversion: 1.0.1\npriority: 60\n---\n\n# Dup Promoted P60\n',
-      'utf8',
-    )
-    await release()
-
+    try {
+      await writeFile(
+        join(skillsDir, 'candidate-dup', 'SKILL.md'),
+        '---\nname: candidate-dup\ndescription: "promoted protected workflow"\nversion: 1.0.1\npriority: 60\n---\n\n# Dup Promoted P60\n',
+        'utf8',
+      )
+      assert.equal(guardToken, undefined, 'guard must not run under the competing lock')
+    } finally {
+      await release()
+    }
     const result = await pendingArchive
+    assert.ok(guardToken && guardToken !== originalToken, 'guard must run under the archive operation’s own lock')
     assert.equal(result.entry, null)
     assert.equal(result.skippedReason, 'guard_conflict_after_lock')
     const liveMd = await readFile(join(skillsDir, 'candidate-dup', 'SKILL.md'), 'utf8')

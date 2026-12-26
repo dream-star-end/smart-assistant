@@ -156,7 +156,8 @@ describe('acquireDelegateGrokRoute', () => {
     if (!result.ok) assert.equal(result.httpStatus, 502)
   })
 
-  test('release returns promptly and retries until the master acknowledges', async () => {
+  test('release returns promptly and retries until the master acknowledges', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     let releaseCalls = 0
     const fetcher = (async (url: string) => {
       if (url.includes('/mint')) {
@@ -175,14 +176,20 @@ describe('acquireDelegateGrokRoute', () => {
       releaseRetryMs: 5,
     })
     assert.equal(result.ok, true)
-    const started = Date.now()
-    if (result.ok) await result.lease.release()
-    assert.ok(Date.now() - started < 50, 'terminal cleanup must not delay delegate completion')
-    for (let i = 0; i < 20 && releaseCalls < 2; i += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 5))
-    }
+    // The user-facing release must resolve while the retry is still pending.
+    await result.lease.release()
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(releaseCalls, 1)
+    assert.deepEqual(warnings, ['delegate_grok_route_release_deferred'])
+    t.mock.timers.tick(4)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(releaseCalls, 1)
+    t.mock.timers.tick(1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
     assert.equal(releaseCalls, 2)
-    assert.ok(warnings.some((msg) => msg.includes('delegate_grok_route_release_deferred')))
+    t.mock.timers.tick(30_000)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(releaseCalls, 2, 'acknowledged release must stop retrying')
   })
 })
 

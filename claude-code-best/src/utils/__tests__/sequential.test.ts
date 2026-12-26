@@ -14,15 +14,19 @@ describe('sequential', () => {
 
   test('concurrent calls execute sequentially (FIFO order)', async () => {
     const order: number[] = []
+    let active = 0
     const fn = sequential(async (n: number) => {
+      expect(++active).toBe(1)
       order.push(n)
-      await new Promise(r => setTimeout(r, 10))
+      await Promise.resolve()
+      active--
       return n
     })
 
     const results = await Promise.all([fn(1), fn(2), fn(3)])
     expect(results).toEqual([1, 2, 3])
     expect(order).toEqual([1, 2, 3])
+    expect(active).toBe(0)
   })
 
   test('preserves arguments correctly', async () => {
@@ -77,7 +81,7 @@ describe('sequential', () => {
     const log: string[] = []
     const fn = sequential(async (label: string) => {
       log.push(`start:${label}`)
-      await new Promise(r => setTimeout(r, 5))
+      await Promise.resolve()
       log.push(`end:${label}`)
       return label
     })

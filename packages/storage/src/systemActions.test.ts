@@ -235,6 +235,13 @@ describe('master-private persistent system action approvals', () => {
     const hb = handle(s.confirm(USER, b.id, pb, 'worker-b'))
     s.finish(hb, 'succeeded', { summary: '第二项结果已落库', completion: 'done' })
     s.close()
+    const reopened = t.create()
+    try {
+      assert.equal(reopened.get(USER, a.id).result?.summary, '第一项结果已落库')
+      assert.equal(reopened.get(USER, b.id).result?.summary, '第二项结果已落库')
+    } finally {
+      reopened.close()
+    }
   })
   test('a wrong encryption key cannot read pending content', () => {
     const t = setup();

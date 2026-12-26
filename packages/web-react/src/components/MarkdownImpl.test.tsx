@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import MarkdownImpl, { TABLE_COLLAPSE_THRESHOLD, TABLE_COLLAPSE_VISIBLE_ROWS } from './MarkdownImpl'
 import { getLoadedMathPlugins } from './markdownMathPlugins'
 import { cachedCodeLanguage } from '../lib/codeLanguageDetect'
+import * as codeLanguageDetect from '../lib/codeLanguageDetect'
 import { subscribeWorkbenchProjection, type WorkbenchProjectionInput } from '../lib/chat/inspectorState'
 
 afterEach(cleanup)
@@ -505,12 +506,18 @@ describe('MarkdownImpl 代码高亮(OCV5-421)', () => {
     expect(live.container.querySelector('pre code > span')!.className).toContain('language-python') // 同一次渲染即上色
   })
 
-  test('流式尾段以代码块结尾(可能还没闭合)时不预取探测', async () => {
+  test('流式尾段以代码块结尾(可能还没闭合)时不预取探测', () => {
     const unique = Math.random().toString(36).slice(2).replace(/[0-9]/g, 'z')
     const body = Array.from({ length: 50 }, (_, i) => `def open_${unique}_${i}(url):\n    return [line for line in open(url) if line]`).join('\n')
-    render(<MarkdownImpl live autoDetectCode={false}>{`说明：\n\n\`\`\`\n${body}`}</MarkdownImpl>)
-    await new Promise((resolve) => setTimeout(resolve, 600))
-    expect(cachedCodeLanguage(`${body}\n`)).toBeUndefined()
+    const detect = vi.spyOn(codeLanguageDetect, 'detectCodeLanguageLater')
+    try {
+      const { container } = render(<MarkdownImpl live autoDetectCode={false}>{`说明：\n\n\`\`\`\n${body}`}</MarkdownImpl>)
+      expect(container.querySelector('pre code')?.textContent).toContain(`open_${unique}_49`)
+      expect(detect).not.toHaveBeenCalled()
+      expect(cachedCodeLanguage(`${body}\n`)).toBeUndefined()
+    } finally {
+      detect.mockRestore()
+    }
   })
 
   test('流式中未闭合的 $$ 不渲染半截公式,显示「公式生成中…」', () => {

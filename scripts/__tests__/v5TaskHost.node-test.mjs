@@ -159,7 +159,8 @@ test('lease worker: launches the flush as a transient systemd unit (own cgroup, 
  const w=readFileSync(join(root,'scripts/v5-lease-worker.sh'),'utf8');
  const fnSrc=w.match(/^flush_task_spool\(\) \{[^\n]*\n[\s\S]*?^\}/m)[0];
  const main=w.slice(w.indexOf('\nmain() {'),w.indexOf('\n}',w.indexOf('\nmain() {')));
- assert.ok(main.indexOf('flush_task_spool')>main.indexOf('deliver_outbox'),'runs after the lease outbox');
+ const outbox = main.indexOf('deliver_outbox');
+ assert.ok(outbox >= 0 && main.indexOf('flush_task_spool') > outbox, 'runs after the lease outbox');
  const sbin=join(f.dir,'sbin');mkdirSync(sbin);
  writeFileSync(join(sbin,'systemd-run'),`#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${JSON.stringify(join(f.dir,'systemd-run.args'))}\n`);chmodSync(join(sbin,'systemd-run'),0o755);
  const scripts=join(f.dir,'worker-scripts');mkdirSync(scripts);writeFileSync(join(scripts,'v5-task-host.sh'),'#!/usr/bin/env bash\n');chmodSync(join(scripts,'v5-task-host.sh'),0o755);

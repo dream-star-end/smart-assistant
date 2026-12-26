@@ -1,0 +1,66 @@
+name: V5 change impact
+on:
+  pull_request:
+    branches: [feat/v5-aurora-rewrite]
+  push:
+    branches: [feat/v5-aurora-rewrite]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: impact-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  impact:
+    name: Impact and outstanding checks (advisory)
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      # No checkout or PR code is present when using the read-only API token.
+      - name: Snapshot peer path declarations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ github.event.pull_request.number || '0' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          peers="$RUNNER_TEMP/impact-peers.json"
+          if ! gh pr list -R "$GITHUB_REPOSITORY" --base feat/v5-aurora-rewrite --state open --limit 40 \
+            --json number,files,changedFiles | jq --arg cur "$CURRENT" '
+            {complete: ((length < 40) and all(.[]; (.files | length) == .changedFiles)),
+             peers: [.[] | select((.number | tostring) != $cur) | {name: ("PR-" + (.number | tostring)), files: [.files[].path]}]}
+            ' > "$peers"; then
+            echo '{"complete":false,"peers":[]}' > "$peers"
+          fi
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.24.0'
+      - name: Compare the tested tree and report unknowns
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/impact/report.mjs --base "$BASE" --peers "$RUNNER_TEMP/impact-peers.json" --json > "$RUNNER_TEMP/impact.json"
+          node scripts/impact/summary.mjs "$RUNNER_TEMP/impact.json" >> "$GITHUB_STEP_SUMMARY"
+          node --test scripts/__tests__/impact.test.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: impact-${{ github.sha }}
+          path: ${{ runner.temp }}/impact.json
+          retention-days: 14
+          if-no-files-found: error
+      - name: Replay native reconcile handlers when affected
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! jq -e '(.flows | type == "array") and (all(.flows[]; .id != "J01")) and (.unknown | length == 0)' "$RUNNER_TEMP/impact.json" >/dev/null; then
+            java --version
+            node --test scripts/__tests__/nativeReconcile.test.mjs
+          fi

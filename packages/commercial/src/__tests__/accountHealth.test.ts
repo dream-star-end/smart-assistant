@@ -42,12 +42,16 @@ describe("InMemoryHealthRedis", () => {
     assert.equal(await r.get("x"), "1");
   });
 
-  test("set 带 exSec → ttlMs 生效,过期后 get 返 null", async () => {
+  test("set 带 exSec → ttlMs 生效,过期后 get 返 null", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
     const r = new InMemoryHealthRedis();
     await r.set("k", "v", { exSec: 0.05 }); // 50ms
     const ttl = r.ttlMs("k");
-    assert.ok(ttl !== null && ttl > 0 && ttl <= 50);
-    await new Promise((res) => setTimeout(res, 60));
+    assert.equal(ttl, 50);
+    t.mock.timers.tick(49);
+    assert.equal(await r.get("k"), "v");
+    assert.equal(r.ttlMs("k"), 1);
+    t.mock.timers.tick(1);
     assert.equal(await r.get("k"), null);
   });
 
@@ -60,21 +64,27 @@ describe("InMemoryHealthRedis", () => {
     assert.equal(await r.incr("c"), 1);
   });
 
-  test("expire 对已存在 key 设 TTL;不存在 key 不报错", async () => {
+  test("expire 对已存在 key 设 TTL;不存在 key 不报错", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
     const r = new InMemoryHealthRedis();
     await r.set("a", "1");
     await r.expire("a", 0.05);
     const ttl = r.ttlMs("a");
-    assert.ok(ttl !== null && ttl > 0 && ttl <= 50);
+    assert.equal(ttl, 50);
+    t.mock.timers.tick(50);
+    assert.equal(await r.get("a"), null);
     await r.expire("nonexistent", 1);
     assert.equal(await r.get("nonexistent"), null);
   });
 
-  test("snapshot 不返过期项", async () => {
+  test("snapshot 不返过期项", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
     const r = new InMemoryHealthRedis();
     await r.set("live", "1");
     await r.set("dying", "2", { exSec: 0.02 });
-    await new Promise((res) => setTimeout(res, 40));
+    t.mock.timers.tick(19);
+    assert.equal(r.snapshot()["dying"], "2");
+    t.mock.timers.tick(1);
     const snap = r.snapshot();
     assert.equal(snap["live"], "1");
     assert.equal(snap["dying"], undefined);

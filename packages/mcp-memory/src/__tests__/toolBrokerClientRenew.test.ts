@@ -165,8 +165,11 @@ describe('ToolBroker 401 single-flight auto-renewal and REAUTH fail-closed', () 
     await writeAtomic0600(dir, tokenFile, `${oldToken}\n`)
 
     const concurrency = 5
+    let releaseRefresh!: () => void
+    const allRenewing = new Promise<void>((resolve) => { releaseRefresh = resolve })
+    let renewStarts = 0
     let seenOldCount = 0
-    let releaseOldBarrier: (() => void) | null = null
+    let releaseOldBarrier!: () => void
     const allOldArrived = new Promise<void>((resolve) => {
       releaseOldBarrier = resolve
     })
@@ -199,12 +202,13 @@ describe('ToolBroker 401 single-flight auto-renewal and REAUTH fail-closed', () 
 
     let refreshCalls = 0
     const logs: McpToolBrokerRenewLogEvent[] = []
+    let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const env = {
         OPENCLAUDE_TOOL_BROKER_URL: srv.baseUrl,
         OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE: tokenFile,
       }
-      const results = await Promise.all(
+      const requests = Promise.all(
         Array.from({ length: concurrency }, (_, i) =>
           executeViaMcpToolBroker({
             toolName: 'oc_bash',
@@ -215,14 +219,24 @@ describe('ToolBroker 401 single-flight auto-renewal and REAUTH fail-closed', () 
               refreshCalls += 1
               assert.equal(ctx.statusCode, 401)
               assert.equal(ctx.tokenFile, tokenFile)
-              await new Promise<void>((r) => setTimeout(r, 35))
+              await allRenewing
               await writeAtomic0600(dir, tokenFile, `${newToken}\n`)
             },
-            onLog: (ev) => logs.push(ev),
+            onLog: (ev) => {
+              logs.push(ev)
+              if (ev.event === 'broker_401_renew_start' && ++renewStarts === concurrency) releaseRefresh()
+            },
           }),
         ),
       )
 
+      const results = await Promise.race([
+        requests,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error(`401 barrier: ${seenOldCount} arrivals, ${renewStarts} renewals`)), 5_000)
+        }),
+      ])
+      assert.equal(renewStarts, concurrency)
       assert.equal(refreshCalls, 1, 'concurrent 401s MUST coalesce into exactly 1 refresh flight')
       assert.equal(srv.requests.length, concurrency * 2)
       for (let i = 0; i < concurrency; i++) {
@@ -235,6 +249,9 @@ describe('ToolBroker 401 single-flight auto-renewal and REAUTH fail-closed', () 
       assert.equal(succeededLogs.filter((l) => l.joinedInFlight === true).length, concurrency - 1)
       assertNoPlaintextTokens(JSON.stringify({ results, logs }), [oldToken, newToken])
     } finally {
+      clearTimeout(timer)
+      releaseOldBarrier()
+      releaseRefresh()
       await srv.close()
       await rm(dir, { recursive: true, force: true })
     }
@@ -588,5 +605,6 @@ describe('ToolBroker 401 single-flight auto-renewal and REAUTH fail-closed', () 
       ['octm1.secret_a'],
     )
     assertNoPlaintextTokens(out, ['secret_a', 'secret_b', 'secret_c', 'secret_d'])
+    assert.equal(out, 'header x-openclaude-broker-mcp-token: [REDACTED_TOKEN] Bearer [REDACTED_TOKEN] [REDACTED_TOKEN] [REDACTED_TOKEN]')
   })
 })

@@ -1,7 +1,8 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import * as observationStore from '../observationStore.js'
 import { readObservations } from '../observationStore.js'
 import {
   hasToolHookObservationsForTurn,
@@ -15,16 +16,29 @@ import {
   runToolCallWithSkillLearningHooks,
 } from '../toolEventObserver.js'
 
+// Load the same optional dependencies as _getDeps before timing individual calls.
+// Import failures should fail module setup, not be swallowed by the fail-soft wrapper.
+await import('../runtimeObserver.js')
+await import('../featureCheck.js')
+const projectContext = await import('../projectContext.js')
+
+let previousHome: string | undefined
+let previousFlag: string | undefined
 let rootDir: string
 
 beforeEach(() => {
+  previousHome = process.env.CLAUDE_SKILL_LEARNING_HOME
+  previousFlag = process.env.SKILL_LEARNING_ENABLED
   rootDir = mkdtempSync(join(tmpdir(), 'skill-learning-tool-hook-'))
   resetToolHookBookkeeping()
   process.env.CLAUDE_SKILL_LEARNING_HOME = rootDir
 })
 
 afterEach(() => {
-  delete process.env.CLAUDE_SKILL_LEARNING_HOME
+  if (previousHome === undefined) delete process.env.CLAUDE_SKILL_LEARNING_HOME
+  else process.env.CLAUDE_SKILL_LEARNING_HOME = previousHome
+  if (previousFlag === undefined) delete process.env.SKILL_LEARNING_ENABLED
+  else process.env.SKILL_LEARNING_ENABLED = previousFlag
   rmSync(rootDir, { recursive: true, force: true })
 })
 
@@ -136,7 +150,6 @@ describe('toolEventObserver', () => {
   describe('runToolCallWithSkillLearningHooks', () => {
     afterEach(() => {
       resetToolHookDepsCache()
-      delete process.env.SKILL_LEARNING_ENABLED
     })
 
     test('invoke completes before recordToolStart promise resolves (fire-and-forget)', async () => {
@@ -150,26 +163,35 @@ describe('toolEventObserver', () => {
         resolveStart = res
       })
 
-      // We spy on appendObservation by replacing the module's behaviour
-      // without mocking: we just verify timing via a flag
-      let invokeCompleted = false
-
-      const result = await runToolCallWithSkillLearningHooks(
-        'TestTool',
-        {},
-        { sessionId: 'test-ff-session', turn: 99 },
-        async () => {
-          // Short delay to let any awaited hooks run first (they must not)
-          await new Promise(res => setTimeout(res, 5))
-          invokeCompleted = true
-          completionOrder.push('invoke')
-          return { data: 'done' }
-        },
-      )
-
-      // The invoke result is returned immediately — observation may still be in-flight
-      expect(result).toEqual({ data: 'done' })
-      expect(invokeCompleted).toBe(true)
+      // Keep the resolver from writing project metadata to the real config directory.
+      const project = spyOn(projectContext, 'resolveProjectContext').mockReturnValue(ctx().project)
+      const append = spyOn(observationStore, 'appendObservation').mockImplementation(async observation => {
+        completionOrder.push(observation.event)
+        if (observation.event === 'tool_start') {
+          await slowStartPromise
+          completionOrder.push('start persisted')
+        }
+        return observation
+      })
+      try {
+        const result = await runToolCallWithSkillLearningHooks(
+          'TestTool',
+          {},
+          { sessionId: 'test-ff-session', turn: 99 },
+          async () => {
+            completionOrder.push('invoke')
+            return { data: 'done' }
+          },
+        )
+        expect(result).toEqual({ data: 'done' })
+        expect(completionOrder).toEqual(['tool_start', 'invoke', 'tool_complete'])
+      } finally {
+        resolveStart()
+        append.mockRestore()
+        project.mockRestore()
+      }
+      await slowStartPromise
+      expect(completionOrder.at(-1)).toBe('start persisted')
     })
 
     test('flag off: wrapper skips observation entirely and returns invoke result', async () => {

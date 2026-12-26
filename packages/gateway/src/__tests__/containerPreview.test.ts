@@ -214,7 +214,7 @@ test('signed direct HTTP proxy tears down a streaming target when its downstream
     [CONTAINER_PREVIEW_VIEWPORT_HEADER]: JSON.stringify(viewport),
   }
   try {
-    await new Promise<void>((resolve, reject) => {
+    const first = await new Promise<{ status?: number; data: string }>((resolve, reject) => {
       const req = httpRequest(
         {
           host: '127.0.0.1',
@@ -223,21 +223,33 @@ test('signed direct HTTP proxy tears down a streaming target when its downstream
           headers,
         },
         (res) => {
-          res.once('data', () => {
+          let data = ''
+          res.on('data', (chunk: Buffer) => {
+            data += chunk.toString()
+            if (data.length < 'stream-chunk\n'.length) return
             res.destroy()
-            resolve()
+            resolve({ status: res.statusCode, data })
           })
+          res.once('end', () => resolve({ status: res.statusCode, data }))
+          res.once('error', reject)
         },
       )
       req.once('error', reject)
       req.end()
     })
-    await Promise.race([
-      targetClosed,
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('stream target was not closed')), 500),
-      ),
-    ])
+    assert.equal(first.status, 200)
+    assert.match(first.data, /^stream-chunk\n/)
+    let deadline: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        targetClosed,
+        new Promise<never>((_, reject) => {
+          deadline = setTimeout(() => reject(new Error('stream target was not closed')), 500)
+        }),
+      ])
+    } finally {
+      clearTimeout(deadline)
+    }
   } finally {
     await handler.shutdown()
     await new Promise<void>((resolve) => gateway.close(() => resolve()))

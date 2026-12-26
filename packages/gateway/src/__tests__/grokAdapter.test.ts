@@ -4,6 +4,7 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/grokAdapter.test.ts
  */
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path, { join } from 'node:path'
@@ -355,8 +356,11 @@ fs.writeFileSync(process.env.FAKE_GROK_READY, 'ready')
         toolUseIdToName: new Map(),
       })
       await run.submitted
-      while (true) {
-        try { await readFile(ready); break } catch { await new Promise<void>((resolve) => setTimeout(resolve, 10)) }
+      try {
+        await waitUntil(() => existsSync(ready), 3_000, 'Grok SIGINT handler installed')
+      } catch (error) {
+        await adapter.shutdown()
+        throw error
       }
       assert.equal(adapter.interrupt(), true)
       const summary = await run.summary
@@ -776,7 +780,7 @@ setTimeout(() => {
     await waitUntil(() => activity.count >= 1, 3_000, 'first stdout activity')
     const activityAt = adapter.lastActivityAt
     const countAfterStart = activity.count
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await waitUntil(() => activity.count - countAfterStart >= 2, 3_000, 'two real keepalives')
     assert.ok(
       activity.count - countAfterStart >= 2,
       `expected periodic keepalive activity, got ${activity.count - countAfterStart} extra emits`,
@@ -847,7 +851,7 @@ setInterval(() => {}, 1000)
     await waitUntil(() => activity.count >= 1, 3_000, 'live stdout activity')
     const activityAt = adapter.lastActivityAt
     const countAfterStdout = activity.count
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await waitUntil(() => activity.count - countAfterStdout >= 2, 3_000, 'two real keepalives')
     assert.ok(adapter.lastActivityAt > activityAt, 'live turn keepalive must keep ticking after abandoned close')
     assert.ok(activity.count - countAfterStdout >= 2, `expected live keepalive emits, got ${activity.count - countAfterStdout}`)
     live.end()

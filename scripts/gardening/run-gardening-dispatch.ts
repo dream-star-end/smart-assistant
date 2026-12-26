@@ -15,7 +15,8 @@
  *
  * Usage:
  *   npx tsx scripts/gardening/run-gardening-dispatch.ts --health <arch-health.json>
- *     [--cooldown <cooldown.json>] [--governor-mode <mode.json>] [--limit 3] [--dry-run]
+ *     [--cooldown <cooldown.json>] [--governor-mode <mode.json>] [--limit 5] [--dry-run]
+ *     [--size-baseline <.github/file-size-baseline.json>] [--exclude-file <file>]...
  *     [--exclude-prefix <prefix>]... [--include-excluded] [--out <dispatch.json>]
  *   npx tsx scripts/gardening/run-gardening-dispatch.ts --cooldown <cooldown.json>
  *     --record-failure <itemKey> --reason "<msg>" [--production-rollback]
@@ -43,6 +44,8 @@ export const GLOBAL_BREAKER_WINDOW_DAYS = 7
 export const GLOBAL_BREAKER_WINDOW_MS = GLOBAL_BREAKER_WINDOW_DAYS * 24 * 3600 * 1000
 export const GLOBAL_BREAKER_ROLLBACK_THRESHOLD = 2
 export const DEFAULT_WEEKLY_LIMIT = 3
+export const MAX_DISPATCH_LIMIT = 10
+export const R2_EXPORT_STAR_ORANGE_ZONE_LOC = 780
 export const DEFAULT_GOVERNOR_MODE_PATH = '/opt/openclaude/harness-gate/control/mode.json'
 
 export type GovernorMode = 'autonomous' | 'debt_first' | 'emergency_stop'
@@ -100,6 +103,76 @@ export interface ExcludedByPathPolicyEntry {
   file: string
   rule: string
   reason: string
+}
+
+export type FeasibilityExclusionCode =
+  | 'size-baseline-drift-exceeds-micro-pr'
+  | 'export-star-orange-zone'
+  | 'active-pr-file'
+
+export interface ExcludedByFeasibilityEntry {
+  itemKey: string
+  file: string
+  code: FeasibilityExclusionCode
+  reason: string
+}
+
+export function parseFileSizeBaselineCounts(raw: unknown): Record<string, number> {
+  const out: Record<string, number> = {}
+  const obj = asRecord(raw)
+  if (!obj) return out
+  for (const key of ['files', 'yellowZoneFiles', 'orangeZoneFiles']) {
+    const map = asRecord(obj[key])
+    if (!map) continue
+    for (const [file, val] of Object.entries(map)) {
+      if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
+        out[normalizeDispatchFilePath(file)] = val
+      }
+    }
+  }
+  return out
+}
+
+export function checkItemFeasibility(
+  item: PrioritizedDebtItem,
+  opts: {
+    fileSizeBaselineCounts?: Readonly<Record<string, number>>
+    excludeFiles?: ReadonlySet<string>
+  },
+): ExcludedByFeasibilityEntry | null {
+  const normFile = normalizeDispatchFilePath(item.file)
+  if (opts.excludeFiles?.has(normFile)) {
+    return {
+      itemKey: item.itemKey,
+      file: item.file,
+      code: 'active-pr-file',
+      reason: `File "${item.file}" is already touched by an open gardening PR.`,
+    }
+  }
+  if (item.category === 'r2-export-star' && item.loc >= R2_EXPORT_STAR_ORANGE_ZONE_LOC) {
+    return {
+      itemKey: item.itemKey,
+      file: item.file,
+      code: 'export-star-orange-zone',
+      reason: `Barrel file "${item.file}" is already ${item.loc} LOC (>= ${R2_EXPORT_STAR_ORANGE_ZONE_LOC} orange-zone guard); split barrel instead of expanding export *.`,
+    }
+  }
+  if (
+    item.category === 'strangler-extract' &&
+    item.targetBaseline === '.github/file-size-baseline.json' &&
+    opts.fileSizeBaselineCounts
+  ) {
+    const baselineLoc = opts.fileSizeBaselineCounts[normFile]
+    if (typeof baselineLoc === 'number' && item.loc - baselineLoc >= MAX_NET_LOC) {
+      return {
+        itemKey: item.itemKey,
+        file: item.file,
+        code: 'size-baseline-drift-exceeds-micro-pr',
+        reason: `Actual LOC (${item.loc}) exceeds .github/file-size-baseline.json (${baselineLoc}) by ${item.loc - baselineLoc} >= ${MAX_NET_LOC}; a single bounded micro-PR cannot monotonically lower the baseline.`,
+      }
+    }
+  }
+  return null
 }
 
 export const DEFAULT_EXCLUDED_PATH_RULES: readonly ExcludedPathRule[] = [
@@ -193,6 +266,7 @@ export interface DispatchDecision {
   recentProductionRollbacks7d: number
   activeCooldownKeys: string[]
   excludedByPathPolicy: ExcludedByPathPolicyEntry[]
+  excludedByFeasibility: ExcludedByFeasibilityEntry[]
   selected: GardeningTaskSpec[]
 }
 
@@ -377,10 +451,12 @@ export function planGardeningDispatch(args: {
   excludedPathRules?: readonly ExcludedPathRule[]
   excludePrefixes?: readonly string[]
   includeExcluded?: boolean
+  fileSizeBaselineCounts?: Readonly<Record<string, number>>
+  excludeFiles?: readonly string[]
 }): DispatchDecision {
   const now = args.now ?? new Date()
   const dryRun = args.dryRun ?? false
-  const limit = Math.min(3, Math.max(1, args.limit ?? DEFAULT_WEEKLY_LIMIT))
+  const limit = Math.min(MAX_DISPATCH_LIMIT, Math.max(1, args.limit ?? DEFAULT_WEEKLY_LIMIT))
 
   const activeCooldownKeys = Object.keys(args.ledger.items)
     .filter((k) => isItemInCooldown(args.ledger, k, now))
@@ -398,6 +474,7 @@ export function planGardeningDispatch(args: {
       recentProductionRollbacks7d: recentRollbacks,
       activeCooldownKeys,
       excludedByPathPolicy: [],
+      excludedByFeasibility: [],
       selected: [],
     }
   }
@@ -413,6 +490,7 @@ export function planGardeningDispatch(args: {
       recentProductionRollbacks7d: recentRollbacks,
       activeCooldownKeys,
       excludedByPathPolicy: [],
+      excludedByFeasibility: [],
       selected: [],
     }
   }
@@ -421,9 +499,14 @@ export function planGardeningDispatch(args: {
   const prefixRules = args.excludePrefixes ? buildExcludePrefixRules(args.excludePrefixes) : []
   const effectiveRules = prefixRules.length > 0 ? [...baseRules, ...prefixRules] : baseRules
   const includeExcluded = args.includeExcluded === true
+  const excludeFileSet = new Set(
+    (args.excludeFiles ?? []).map((f) => normalizeDispatchFilePath(f.trim())).filter(Boolean),
+  )
 
   const excludedByPathPolicy: ExcludedByPathPolicyEntry[] = []
+  const excludedByFeasibility: ExcludedByFeasibilityEntry[] = []
   const eligible: PrioritizedDebtItem[] = []
+  const pickedFiles = new Set<string>()
 
   for (const item of args.snapshot.prioritizedDebtQueue) {
     if (item.autonomyTier !== 'L3-auto') continue
@@ -438,13 +521,31 @@ export function planGardeningDispatch(args: {
         })
         continue
       }
+      const feasibilityIssue = checkItemFeasibility(item, {
+        fileSizeBaselineCounts: args.fileSizeBaselineCounts,
+        excludeFiles: excludeFileSet,
+      })
+      if (feasibilityIssue) {
+        excludedByFeasibility.push(feasibilityIssue)
+        continue
+      }
     }
     if (isItemInCooldown(args.ledger, item.itemKey, now)) continue
+    const normFile = normalizeDispatchFilePath(item.file)
+    if (pickedFiles.has(normFile)) continue
+    pickedFiles.add(normFile)
     eligible.push(item)
   }
 
   const picked = eligible.slice(0, limit).map(toTaskSpec)
   if (picked.length === 0) {
+    const reasons: string[] = []
+    if (excludedByPathPolicy.length > 0) {
+      reasons.push(`excluded by path policy (${excludedByPathPolicy.length})`)
+    }
+    if (excludedByFeasibility.length > 0) {
+      reasons.push(`excluded by feasibility (${excludedByFeasibility.length})`)
+    }
     return {
       schemaVersion: 1,
       generatedAt: now.toISOString(),
@@ -452,12 +553,13 @@ export function planGardeningDispatch(args: {
       governorMode: args.governorMode,
       status: 'no_eligible_items',
       reason:
-        excludedByPathPolicy.length > 0
-          ? `All candidate debt items are cooling down, excluded by path policy (${excludedByPathPolicy.length}), or require T2 human merge.`
+        reasons.length > 0
+          ? `All candidate debt items are cooling down, ${reasons.join(', ')}, or require T2 human merge.`
           : 'All candidate debt items are either cooling down or require T2 human merge.',
       recentProductionRollbacks7d: recentRollbacks,
       activeCooldownKeys,
       excludedByPathPolicy,
+      excludedByFeasibility,
       selected: [],
     }
   }
@@ -471,6 +573,7 @@ export function planGardeningDispatch(args: {
     recentProductionRollbacks7d: recentRollbacks,
     activeCooldownKeys,
     excludedByPathPolicy,
+    excludedByFeasibility,
     selected: picked,
   }
 }
@@ -579,7 +682,18 @@ export async function runGardeningDispatchCli(
   const limit = limitArg ? Number.parseInt(limitArg, 10) : DEFAULT_WEEKLY_LIMIT
   const dryRun = argv.includes('--dry-run')
   const excludePrefixes = readRepeatedFlag(argv, '--exclude-prefix')
+  const excludeFiles = readRepeatedFlag(argv, '--exclude-file')
   const includeExcluded = argv.includes('--include-excluded')
+
+  const explicitSizeBaseline = readFlag(argv, '--size-baseline')
+  const autoSizeBaseline =
+    !explicitSizeBaseline && typeof healthRaw.root === 'string' && healthRaw.root.trim().length > 0
+      ? path.join(healthRaw.root, '.github', 'file-size-baseline.json')
+      : undefined
+  const sizeBaselinePath = explicitSizeBaseline ?? autoSizeBaseline
+  const fileSizeBaselineCounts = sizeBaselinePath
+    ? parseFileSizeBaselineCounts(await readJsonOrNull(path.resolve(sizeBaselinePath)))
+    : undefined
 
   const decision = planGardeningDispatch({
     snapshot: { prioritizedDebtQueue: healthRaw.prioritizedDebtQueue as PrioritizedDebtItem[] },
@@ -590,7 +704,9 @@ export async function runGardeningDispatchCli(
     dryRun,
     now,
     excludePrefixes,
+    excludeFiles,
     includeExcluded,
+    fileSizeBaselineCounts,
   })
 
   const outPath = readFlag(argv, '--out')

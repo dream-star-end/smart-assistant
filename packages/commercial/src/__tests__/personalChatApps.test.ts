@@ -648,7 +648,7 @@ test('quick confirmation interception: short codes, 0-item guard, risk vs budget
   assert.equal(bridge.peekCache('2507')?.sync, false)
 })
 
-test('sendAssistantPush: 5-channel idempotent DM delivery, single-channel soft degradation, cross-uid isolation, and onTaskFinal primary skip', async () => {
+test('sendAssistantPush: 5-channel idempotent DM delivery, single-channel soft degradation, cross-uid isolation, and onTaskFinal primary skip', async (t) => {
   const allPlatforms: Platform[] = ['wechat', 'qq', 'wecom', 'feishu', 'dingtalk']
   const rows: Row[] = [
     ...allPlatforms.map((platform, idx) => ({
@@ -752,9 +752,15 @@ test('sendAssistantPush: 5-channel idempotent DM delivery, single-channel soft d
     assert.equal(viewAfter.find((v) => v.platform === 'feishu')?.error, undefined)
 
     // 4. onTaskFinal skips primary web-assistant-* sessions to prevent duplicate push
-    hub.onTaskFinal('7', 'web-assistant-abc', 'cmid-1')
-    await new Promise((r) => setTimeout(r, 50))
+    // uid 8 has an enabled, verified channel. uid 7 has notifications disabled
+    // and would pass even if the primary-session guard were removed.
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    hub.onTaskFinal('8', 'web-assistant-abc', 'cmid-1')
+    hub.onTaskFinal('8', 'web-other', 'cmid-2')
+    t.mock.timers.tick(2_999)
     assert.deepEqual(claimCalls, [])
+    t.mock.timers.tick(1)
+    assert.deepEqual(claimCalls, ['web-other'])
   } finally {
     hub.stop()
   }

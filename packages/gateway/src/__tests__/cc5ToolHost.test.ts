@@ -596,13 +596,16 @@ test(
 
       // 2. P0-3 + P0-2: Long-running Bash does NOT head-of-line block Read, and host.cancel kills only Bash.
       const startedAt = Date.now()
+      const startedFile = join(cwd, 'bash-started-978')
       const bashPromise = host.execute(
         'Bash',
-        { command: 'sleep 25' },
+        { command: 'echo started > bash-started-978; sleep 25' },
         identity('bash-cancel-978'),
       )
-      // Give Bash a brief moment to enter execution on the child tool host.
-      await new Promise((r) => setTimeout(r, 250))
+      while (!existsSync(startedFile)) {
+        assert.ok(Date.now() - startedAt < 15000, 'Bash did not start')
+        await new Promise((r) => setTimeout(r, 10))
+      }
 
       const readRes = await within(
         host.execute('Read', { file_path: sampleFile }, identity('read-concurrent-978')),

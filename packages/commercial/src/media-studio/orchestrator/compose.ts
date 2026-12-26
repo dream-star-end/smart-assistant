@@ -47,13 +47,16 @@ export interface ComposePayload {
   variant: ExportVariant
   takeId?: string
   inputsKey?: string
+  /** Root export task, stable across superseded takes, requeues and retries. */
+  exportId?: string
 }
 
-export function composePayload(task: StudioTask): ComposePayload {
+export function composePayload(task: Pick<StudioTask, 'id' | 'payload'>): ComposePayload {
   const p = task.payload as Partial<ComposePayload>
   const variant = parseVariant(p.variant) ?? DEFAULT_VARIANT
   return {
     reason: p.reason === 'export' ? 'export' : 'auto',
+    ...(p.reason === 'export' ? { exportId: p.exportId || task.id } : {}),
     variant,
     ...(typeof p.takeId === 'string' ? { takeId: p.takeId } : {}),
     ...(typeof p.inputsKey === 'string' ? { inputsKey: p.inputsKey } : {}),
@@ -247,7 +250,7 @@ export async function runCompose(
           projectId: task.projectId,
           kind: 'compose',
           idempotencyKey: `compose:${task.projectId}:export-wait:${task.id}`,
-          payload: { reason: 'export', variant: pl.variant },
+          payload: { reason: 'export', variant: pl.variant, exportId: pl.exportId },
           runAfterSeconds: 60,
         })
       }
@@ -335,7 +338,7 @@ export async function runCompose(
           [
             task.projectId,
             v.rows[0]!.next,
-            JSON.stringify({ variant: pl.variant, reason: pl.reason }),
+            JSON.stringify({ variant: pl.variant, reason: pl.reason, exportId: pl.exportId }),
           ],
         )
       ).rows[0]!.id
@@ -434,7 +437,7 @@ export async function runCompose(
           projectId: task.projectId,
           kind: 'compose',
           idempotencyKey: `compose:${task.projectId}:export-wait:${task.id}`,
-          payload: { reason: 'export', variant: pl.variant },
+          payload: { reason: 'export', variant: pl.variant, exportId: pl.exportId },
           runAfterSeconds: 60,
         })
       }
@@ -467,7 +470,7 @@ export async function runCompose(
           projectId: task.projectId,
           kind: 'compose',
           idempotencyKey: `compose:${task.projectId}:export-after:${task.id}`,
-          payload: { reason: 'export', variant: pl.variant },
+          payload: { reason: 'export', variant: pl.variant, exportId: pl.exportId },
           runAfterSeconds: 30,
         })
       }
@@ -485,7 +488,7 @@ export async function runCompose(
           projectId: task.projectId,
           kind: 'compose',
           idempotencyKey: `compose:${task.projectId}:${now.inputsKey}:${pl.reason}:${task.id}`,
-          payload: { reason: pl.reason, variant: pl.variant },
+          payload: { reason: pl.reason, variant: pl.variant, exportId: pl.exportId },
         })
         await appendStudioEvent(c, task.projectId, 'compose.superseded', {
           message: '合成期间配乐或镜头有改动，按最新的内容重新合成。',
@@ -578,6 +581,7 @@ export async function failCompose(
     }
     await appendStudioEvent(c, task.projectId, 'compose.failed', {
       code,
+      ...(pl.exportId ? { exportId: pl.exportId } : {}),
       message:
         pl.reason === 'auto'
           ? '成片没有合成成功，没有扣费。可以稍后让导演 agent 再试。'

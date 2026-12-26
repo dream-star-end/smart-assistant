@@ -145,6 +145,15 @@ function makeBilling() {
   }
 }
 
+// Stop at the requested lifecycle boundary, not after an assumed delay.
+async function waitForConsultPoint(name: string, reached: () => boolean) {
+  const until = Date.now() + 2_000
+  while (!reached()) {
+    assert.ok(Date.now() < until, `consult did not reach ${name}`)
+    await new Promise<void>((resolve) => setTimeout(resolve, 5))
+  }
+}
+
 async function http(
   gw: any,
   method: string,
@@ -405,7 +414,7 @@ describe('advisor consult route lifecycle', () => {
       { question: 'why red?' },
       consultHeaders(),
     )
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    await waitForConsultPoint('submit', () => typeof resume === 'function')
     assert.ok((gw._activeDelegationsByParent.get(PARENT_KEY)?.size ?? 0) >= 1)
     const interrupted = gw._interruptDelegationsForParent(PARENT_KEY)
     assert.equal(interrupted, true)
@@ -927,9 +936,15 @@ describe('advisor consult route lifecycle', () => {
     }
     const headers = consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-wait-1' })
     const firstP = http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, headers)
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    await waitForConsultPoint('first submit', () => typeof resume === 'function')
+    const wait = gw._delegateJobs.wait.bind(gw._delegateJobs)
+    let waiting = false
+    gw._delegateJobs.wait = (...args: unknown[]) => {
+      waiting = true
+      return wait(...args)
+    }
     const secondP = http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, headers)
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    await waitForConsultPoint('replay waiting on existing job', () => waiting)
     resume()
     const [first, second] = await Promise.all([firstP, secondP])
     assert.equal(first.status, 200, JSON.stringify(first.body))
@@ -951,7 +966,7 @@ describe('advisor consult route lifecycle', () => {
       { question: 'why red?' },
       consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-queue-stop' }),
     )
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await waitForConsultPoint('queue', () => gw._delegateQueueWaiters?.size === 1)
     assert.equal(gw._spawnCount ?? 0, 0)
     const interrupted = gw._interruptDelegationsForParent(PARENT_KEY)
     assert.equal(interrupted, true)
@@ -996,7 +1011,7 @@ describe('advisor consult route lifecycle', () => {
       { question: 'why red?' },
       consultHeaders(),
     )
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await waitForConsultPoint('usage before submit return', () => typeof resume === 'function')
     gw._interruptDelegationsForParent(PARENT_KEY)
     resume()
     const r = await pending
@@ -1251,7 +1266,7 @@ describe('M4c recovery contracts', () => {
       })
     }
     const pending = http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, consultHeaders())
-    await new Promise((resolve) => setTimeout(resolve, 40))
+    await waitForConsultPoint('interrupt handler', () => waiters.length === 1)
     assert.equal(gw._interruptDelegationsForParent(PARENT_KEY), true)
     const r = await pending
     assert.equal(r.status, 200, JSON.stringify(r.body))
@@ -1308,7 +1323,7 @@ describe('M4c recovery contracts', () => {
       { question: 'why red?' },
       consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-queue-stop-2' }),
     )
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await waitForConsultPoint('queue', () => gw._delegateQueueWaiters?.size === 1)
     gw._interruptDelegationsForParent(PARENT_KEY)
     gw._activeDelegations = 0
     const r = await pending
@@ -1521,7 +1536,7 @@ describe('M4c recovery contracts', () => {
     }
     const firstHeaders = consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-old-turn' })
     const pending = http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, firstHeaders)
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await waitForConsultPoint('old turn pending', () => typeof lateAdvice === 'function' && waiters.length === 1)
     gw._interruptDelegationsForParent(PARENT_KEY)
     const first = await pending
     assert.equal(first.body.status, 'cancelled')
@@ -1743,7 +1758,7 @@ describe('OCV5-210 R1 E2/W1', () => {
       })
     const headers = consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-e2-hist' })
     const pending = http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, headers)
-    await new Promise((r) => setTimeout(r, 30))
+    await waitForConsultPoint('history load', () => typeof release === 'function')
     gw._interruptDelegationsForParent(PARENT_KEY)
     const parent = gw.sessions.getByKey(PARENT_KEY)
     parent._currentTurnKey = 'b'.repeat(64)
@@ -1773,7 +1788,7 @@ describe('OCV5-210 R1 E2/W1', () => {
     }
     const headers = consultHeaders({ [CONSULT_INVOCATION_HEADER]: 'cinv-e2-admit' })
     const pending = http(gw, 'POST', '/api/agents/advisor/consult', { question: 'why red?' }, headers)
-    await new Promise((r) => setTimeout(r, 30))
+    await waitForConsultPoint('admission', () => typeof release === 'function')
     gw._interruptDelegationsForParent(PARENT_KEY)
     release({ requestId: REQUEST_ID, engineSessionId: `oceng-${'b'.repeat(48)}` })
     const got = await pending

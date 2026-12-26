@@ -1018,17 +1018,22 @@ describe('OCV5-926: terminal no-billing durable Codex journal reconciliation (in
     assert.equal(jBilled?.usage_id, usageId.toString())
     assert.equal(jBilled?.final_credits, '25')
 
-    // Wait briefly for fire-and-forget friction transition and verify failed → abandoned
-    await new Promise<void>((r) => setTimeout(r, 150))
+    // Observe the committed transition, not the speed of the asynchronous writer.
     const frictionKey = productFrictionEventKey({
       correlation: reqCancel,
       surface: 'ws',
       stage: 'billing_recovery',
     })
-    const fr = await query<{ outcome: string }>(
+    const readFriction = () => query<{ outcome: string }>(
       'SELECT outcome FROM product_friction_events WHERE event_key = $1',
       [frictionKey],
     )
+    const deadline = Date.now() + 2_000
+    let fr = await readFriction()
+    while (fr.rows[0]?.outcome !== 'abandoned' && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 20))
+      fr = await readFriction()
+    }
     assert.equal(fr.rows[0]?.outcome, 'abandoned')
   })
 })

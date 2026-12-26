@@ -39,6 +39,7 @@ import { RemoteContainerLane, type LaneToolHost } from '../containerLane.js'
 import { RemoteObservationGate } from '../observationGate.js'
 import { RemotePoolRelay } from '../relay.js'
 import { RemoteEngineAdapter } from '../remoteEngineAdapter.js'
+import { validateLaneTurnSubmission } from '../remoteTurnExecutor.js'
 import {
   REMOTE_V4_RESUME_PREFIX,
   extractPortableNativeSessionId,
@@ -84,6 +85,7 @@ function makeKeyFixture() {
     binding: RemotePoolBinding
     supportsVision?: boolean
     supportedEfforts?: readonly ('low' | 'medium' | 'high')[]
+    profile?: ModelAuthorityPayload['executionDescriptor']['capabilityProfile']
     authorityTurnId?: string
   }) => {
     const now = Date.now()
@@ -98,7 +100,7 @@ function makeKeyFixture() {
       canonicalModel: input.binding.canonicalModel,
       engine: input.binding.authorityEngine,
       executionDescriptor: {
-        capabilityProfile: {},
+        capabilityProfile: input.profile ?? {},
         capabilitySchemaVersion: 1,
         contextWindow: 200_000,
         supportedEfforts: [...(input.supportedEfforts ?? ['low', 'medium', 'high'])],
@@ -1181,8 +1183,16 @@ function makeFakeChild() {
   return proc
 }
 
-async function createRelayFixture() {
-  const binding = makeBinding()
+async function createRelayFixture(codex?: {
+  model: string
+  profile: ModelAuthorityPayload['executionDescriptor']['capabilityProfile']
+  efforts?: readonly string[]
+  plan?: string
+}) {
+  const binding = makeBinding(codex ? {
+    canonicalModel: `${codex.model}-remote`, upstreamModel: codex.model,
+    driverId: 'codex', engineId: 'codex', authorityEngine: 'codex',
+  } : {})
   const { keyring, signTurn } = makeKeyFixture()
   const journalDir = makeTempDir('oc-relay-v5-')
   const encodedCommands: RemoteDriverCommand[] = []
@@ -1318,7 +1328,17 @@ async function createRelayFixture() {
       coreDigest: binding.coreDigest,
     },
     driverContext: {},
-    verifiedProbe: {} as any,
+    verifiedProbe: {
+      schemaVersion: 4, driverId: binding.driverId, engineId: binding.engineId, driverVersion: binding.driverVersion,
+      source: 'codex-app-server:model/list', freshness: 'cli-observed', authPresent: true, accountObserved: true,
+      cliVersion: '0.180.0', cliSha256: HEX64_A, rawResponseSha256: HEX64_B, observedAt: new Date().toISOString(),
+      planType: codex?.plan ?? 'pro',
+      models: [{
+        upstreamModelId: binding.upstreamModel, displayName: binding.upstreamModel,
+        supportedEfforts: codex?.efforts ?? ['high'], defaultEffort: 'high',
+        supportsAdaptiveThinking: false, supportsVision: true,
+      }],
+    },
   }
 
   const relay = new RemotePoolRelay({
@@ -1342,7 +1362,7 @@ async function createRelayFixture() {
     driverId: binding.driverId,
     engineId: binding.engineId,
   }
-  const signed = signTurn({ binding, supportsVision: true })
+  const signed = signTurn({ binding, supportsVision: true, profile: codex?.profile })
   await relay.handleControl('/admit', {
     ...scope,
     authority: signed.authority,
@@ -1359,8 +1379,80 @@ async function createRelayFixture() {
     },
   })
 
-  return { relay, binding, scope, nativeSessionId, encodedCommands, dispatchDigests }
+  const stop = async () => {
+    await Promise.all([
+      relay.stop(),
+      relay.handleControl('/tool/stopped', {
+        ...scope, authorityTurnId: signed.payload.authorityTurnId, turnKey: signed.turnKey,
+      }),
+    ])
+  }
+  return { relay, binding, scope, nativeSessionId, encodedCommands, dispatchDigests, signed, keyring, stop }
 }
+
+test('Remote Codex requires matching signed controls, verifies the probe and isolates newTurn', async (t) => {
+  const astra = 'gpt-6.3-astra'
+  const sol = 'gpt-6.2-sol'
+  for (const [model, effort] of [[astra, 'persistent'], [astra, 'ultra'], [sol, 'ultra']] as const) {
+    const fx = await createRelayFixture({ model, profile: { codexTurnEffort: effort }, efforts: ['high', effort] })
+    t.after(fx.stop)
+    const { binding, keyring, signed } = fx
+    const backend = remotePoolBackendOf(binding)
+    const validate = (readOnly: boolean) => validateLaneTurnSubmission({
+      binding, keyring, backend, isStopping: false, seenAuthorityTurnIds: new Set(),
+      params: {
+        input: 'test', turnKey: signed.turnKey, readOnly, collabAgentPolicy: { effort, team: false },
+        modelAuthority: {
+          authorityEnvelope: signed.authority, leaseEnvelope: signed.lease,
+          executionDescriptor: {
+            canonicalModel: binding.canonicalModel, executionBackend: backend, contextWindow: 200_000,
+            capabilityZero: false, supportsThinking: true, supportsVision: true, supportedEfforts: ['high'],
+          },
+        },
+        onEvent() {}, sessionTotals: { totalCostUSD: 0, turns: 0 }, toolUseIdToName: new Map(),
+      },
+    })
+    assert.throws(() => validate(true), /REMOTE_CODEX_TURN_NOT_ALLOWED/)
+    const approved = validate(false)
+    assert.equal(approved.codexTurnEffort, effort)
+    const send = (overrides: object) => fx.relay.handleControl('/command', {
+      ...fx.scope, command: { kind: 'newTurn', commandId: randomUUID(), model, prompt: approved.prompt, ...overrides },
+    })
+    await assert.rejects(send({ effort: 'high' }), /REMOTE_EFFORT_NOT_SUPPORTED/)
+    await assert.rejects(send({ effort, serviceTier: 'fast' }), /REMOTE_EFFORT_NOT_SUPPORTED/)
+    assert.equal(fx.dispatchDigests.length, 0)
+    assert.ok(fx.encodedCommands.every((c) => !('effort' in c)))
+    await send({ effort: approved.codexTurnEffort })
+    const cmd = fx.encodedCommands.at(-1)
+    assert.ok(cmd?.kind === 'newTurn' && cmd.effort === effort)
+    assert.deepEqual(fx.dispatchDigests, [remoteCanonicalSha256(cmd)])
+  }
+  await assert.rejects(createRelayFixture({ model: astra, profile: { codexTurnEffort: 'ultra' } }),
+    /REMOTE_EFFORT_NOT_SUPPORTED/)
+  await assert.rejects(createRelayFixture({ model: sol, profile: { codexTurnEffort: 'persistent' }, efforts: ['persistent'] }),
+    /REMOTE_EFFORT_NOT_SUPPORTED/)
+  await assert.rejects(createRelayFixture({ model: sol, profile: { codexServiceTier: 'ultrafast' }, plan: 'plus' }),
+    /REMOTE_SERVICE_TIER_INVALID/)
+})
+
+test('Remote Codex paid tier is bound in both directions before the dispatch marker', async (t) => {
+  const model = 'gpt-6.2-sol'
+  for (const tier of [undefined, 'fast', 'ultrafast'] as const) {
+    const fx = await createRelayFixture({ model, profile: tier ? { codexServiceTier: tier } : {} })
+    t.after(fx.stop)
+    const send = (overrides: object) => fx.relay.handleControl('/command', {
+      ...fx.scope, command: { kind: 'newTurn', commandId: randomUUID(), model, prompt: 'hello', ...overrides },
+    })
+    await assert.rejects(send({ effort: 'ultra' }), /REMOTE_EFFORT_NOT_SUPPORTED/)
+    await assert.rejects(send({ serviceTier: tier === 'fast' ? 'ultrafast' : 'fast' }), /REMOTE_SERVICE_TIER_INVALID/)
+    if (tier) await assert.rejects(send({}), /REMOTE_SERVICE_TIER_INVALID/)
+    assert.equal(fx.dispatchDigests.length, 0)
+    await send({ effort: 'high', serviceTier: tier })
+    const cmd = fx.encodedCommands.at(-1)
+    assert.ok(cmd?.kind === 'newTurn' && cmd.serviceTier === tier && cmd.effort === 'high')
+    assert.deepEqual(fx.dispatchDigests, [remoteCanonicalSha256(cmd)])
+  }
+})
 
 test('RemotePoolRelay validates serviceTier and content on newTurn and hashes them into inputSha256', async () => {
   const fx = await createRelayFixture()

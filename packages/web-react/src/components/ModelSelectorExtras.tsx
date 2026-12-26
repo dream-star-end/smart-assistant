@@ -411,7 +411,7 @@ export function ModelSelectorExtras({
               },
             })
           }
-          return items
+          return items.filter(({ value }) => value === 'standard' || availableServiceTiers.includes(value))
         })()
       : []
 

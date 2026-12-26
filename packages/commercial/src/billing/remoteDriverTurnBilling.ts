@@ -41,7 +41,7 @@ import type { Logger } from '../logging/logger.js'
 import { emitRuntimeProcessTransition } from '../observability/runtimeEventBus.js'
 import { readConcurrentReceipt, withinForegroundAck } from './remoteExecutionReceipt.js'
 import { computeCost } from './calculator.js'
-import { parseBillingPricing, serializeBillingPricing } from './persistedBillingPricing.js'
+import { parseBillingPricing } from './persistedBillingPricing.js'
 import { preCheckWithCost, releasePreCheck, type PreCheckRedis } from './preCheck.js'
 import {
   claimInflightJournalForSettlement,
@@ -73,8 +73,10 @@ import {
   STALE_SETTLEMENT_MS,
   UUID_RE,
   asObject,
+  assertRemoteDriverDispatchTier,
   durableServiceTierOf,
   evaluateNativeThreadBoundaryV4,
+  freezeRemoteDriverPricing,
   logAuthEpochRotated,
   matchesCommittedContextV4,
   need,
@@ -873,6 +875,7 @@ export function createRemoteDriverTurnFinance(
         )
         const pricing = gate.snapshot.billingPricingFor(scope.canonicalModel)
         need(pricing)
+        const turnPricing = freezeRemoteDriverPricing(pricing, a)
 
         const client = await deps.pool.connect()
         let dispatch: { dispatch_id: string; attempt_no: number; session_id: string; owner_id?: string | null; client_message_id?: string | null; shutdown_ctx?: unknown; status?: string; lease_epoch?: string | number; turn_key: string | null; authority_turn_key: string | null }
@@ -1013,7 +1016,7 @@ export function createRemoteDriverTurnFinance(
                 delegateAgentId: a.billingAttribution.delegateAgentId ?? null,
               }
             : {}),
-          pricing: serializeBillingPricing(pricing),
+          ...turnPricing,
           billingRevision: gate.snapshot.billingRevision,
           authority: {
             kind: 'bridge_signed',
@@ -1184,6 +1187,7 @@ export function createRemoteDriverTurnFinance(
                 !inputAttempted,
             )
             const persistedInput = prepareRemoteDriverDispatchInput(value)
+            assertRemoteDriverDispatchTier(c.serviceTier, persistedInput.serviceTier)
             inputAttempted = true
             await fence()
             const row = await markDispatchInput(persistedInput)

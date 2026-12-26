@@ -50,7 +50,7 @@ import type { RepoBindErrorWire, RepoStatusWire } from "./lib/chat/frames";
 import { imageByteCache } from "./lib/chat/imageBytes";
 import { teardownComposerDrafts } from "./lib/composerDraft";
 import type { ImplicitTarget } from "./lib/implicitFeedback";
-import { effectiveEffortModelId, effortForModel } from "./lib/modelPreferences";
+import { effectiveEffortModelId, effortForModel, sessionServiceTierFor } from "./lib/modelPreferences";
 import { projectChipsBoardId } from "./lib/projectChips";
 import { clearContextTierForSession } from "./lib/sessionContextTier";
 import { clearSessionEffort } from "./lib/sessionEffort";
@@ -411,9 +411,10 @@ export function useWorkspaceSession({
     void activeId; void user?.id; void agent.id;
     return genWsSessionId();
   }, [activeId, user?.id, agent.id]);
-  const { sessionEffort, setSessionEffort, contextTier, setContextTier, serviceTier, setServiceTier,
+  const pickerModel = models.find(row => row.id === catalog.modelId);
+  const { sessionEffort, setSessionEffort, contextTier, setContextTier, serviceTier: storedTier, setServiceTier,
     swarmFamily, mirrorServiceTier, beginOptionsRead } = useSessionPickerOptions({
-    activeId, userId: demo ? undefined : user?.id, auth: demo ? null : auth, modelId: catalog.modelId,
+    activeId, userId: demo ? undefined : user?.id, auth: demo ? null : auth, model: pickerModel,
     draftSessionId, agentId: agent.id, sockRef, toast,
   });
   const [assistantArtifact, setAssistantArtifact] = useState<AssistantArtifactTarget | null>(null);
@@ -429,7 +430,7 @@ export function useWorkspaceSession({
       setAssistantArtifact({ path: targetPath, name: req.title, previewUrl: req.previewUrl });
     },
     setPaneRequest: pane.setPaneRequest, setPaneOpen: pane.setPaneOpen,
-    setPaneSheetOpen: pane.setPaneSheetOpen, serviceTier, setServiceTier: mirrorServiceTier,
+    setPaneSheetOpen: pane.setPaneSheetOpen, serviceTier: storedTier, setServiceTier: mirrorServiceTier,
   });
 
   const executionId = activeId ?? draftSessionId;
@@ -441,6 +442,7 @@ export function useWorkspaceSession({
     projectId: activeId ? null : draftProjectId,
   });
   const effectiveExecutionEnv = demo ? "cloud" : desktopExecEnv.executionEnv;
+  const serviceTier = sessionServiceTierFor(pickerModel, storedTier, effectiveExecutionEnv);
   const swarmStateRef = useRef<{ swarmMode: boolean; swarmRunning: boolean; disableSwarm?: () => void }>({
     swarmMode: false, swarmRunning: false,
   });
@@ -448,7 +450,7 @@ export function useWorkspaceSession({
     activeId, authorizeSwitch, getSwitchOptions, beginOptionsRead, getSwarmState: () => swarmStateRef.current,
     agent, auth, confirmDialog, demo, handleNew, modelId: catalog.modelId, modelPrefs: catalog.modelPrefs,
     modelSwitchPreparing: catalog.modelSwitchPreparing, models, queueModelPatch: sessionList.queueModelPatch,
-    resetSessionList: sessionList.reset, sessions, sessionsResetRef, serviceTier, setServiceTier,
+    resetSessionList: sessionList.reset, sessions, sessionsResetRef, serviceTier: storedTier, setServiceTier,
     userId: user?.id, legacyDefaultSwarmMode: catalog.modelPrefs.default_swarm_mode,
     executionEnv: effectiveExecutionEnv,
     setModelId: catalog.setModelId, setModelSwitchPreparing: catalog.setModelSwitchPreparing,

@@ -72,7 +72,7 @@ async function probe(): Promise<boolean> {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // ── fake docker:可配置 create 延时 / 抛错 / start 抛错;满足 ensureV3Volumes + create + start ──
-type IntegDockerOpts = { createDelayMs?: number; createThrows?: boolean; startThrows?: boolean };
+type IntegDockerOpts = { beforeCreate?: () => Promise<void>; createDelayMs?: number; createThrows?: boolean; startThrows?: boolean };
 function makeIntegFakeDocker(opts: IntegDockerOpts = {}): {
   docker: Docker;
   captured: { created: number; started: number; removed: number };
@@ -102,6 +102,7 @@ function makeIntegFakeDocker(opts: IntegDockerOpts = {}): {
     }),
     createContainer: async () => {
       captured.created++;
+      if (opts.beforeCreate) await opts.beforeCreate();
       if (opts.createDelayMs) await sleep(opts.createDelayMs);
       if (opts.createThrows) {
         const e = new Error("docker create boom") as Error & { statusCode: number };
@@ -529,20 +530,28 @@ describe("provisionV3Container saga — 真 PG 事务窗口", () => {
     const pool = createPool({ connectionString: TEST_DB_URL, max: 10 });
     try {
       await seedUser(4260);
-      const { docker } = makeIntegFakeDocker({ createDelayMs: 1500 });
-      // 不 await:provision 停在中段(docker create 睡 1.5s),Tx1 已提交 active/cid=NULL 占位行。
+      let enter!: () => void;
+      let release!: () => void;
+      const entered = new Promise<void>((resolve) => { enter = resolve; });
+      const held = new Promise<void>((resolve) => { release = resolve; });
+      const { docker } = makeIntegFakeDocker({ beforeCreate: () => { enter(); return held; } });
       const inflight = provisionV3Container(makeDeps(pool, docker, hostId), 4260, hostId);
-      await sleep(500); // Tx1 已提交但仍在中段(< createDelayMs)
-      // 观察者(模拟另一闭包的 WS ensureRunning 先手 getV3ContainerStatus)看到在途态。
-      const mid = await getV3ContainerStatus(makeDeps(pool, docker, hostId), 4260);
-      assert.ok(mid, "中段占位行可见");
-      assert.strictEqual(mid!.state, "provisioning", "young cid=NULL → provisioning(非可销毁的 stopped)");
-      assert.strictEqual(mid!.dockerContainerId, "");
-      const midRow = await query<{ state: string }>(
-        `SELECT state FROM agent_containers WHERE user_id=$1::bigint`,
-        ["4260"],
-      );
-      assert.strictEqual(midRow.rows[0]!.state, "active", "在途行未被观察者销毁");
+      try {
+        await Promise.race([entered, inflight.then(() => assert.fail("provision bypassed createContainer"))]);
+        // 观察者(模拟另一闭包的 WS ensureRunning 先手 getV3ContainerStatus)看到在途态。
+        const mid = await getV3ContainerStatus(makeDeps(pool, docker, hostId), 4260);
+        assert.ok(mid, "中段占位行可见");
+        assert.strictEqual(mid!.state, "provisioning", "young cid=NULL → provisioning(非可销毁的 stopped)");
+        assert.strictEqual(mid!.dockerContainerId, "");
+        const midRow = await query<{ state: string }>(
+          `SELECT state FROM agent_containers WHERE user_id=$1::bigint`,
+          ["4260"],
+        );
+        assert.strictEqual(midRow.rows[0]!.state, "active", "在途行未被观察者销毁");
+      } finally {
+        release();
+        await inflight;
+      }
       // provision 完成 → running + cid 落库(观察者若曾 provisioning-wait,下轮命中 running)。
       const res = await inflight;
       assert.ok(res.containerId > 0);

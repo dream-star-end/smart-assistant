@@ -214,7 +214,16 @@ describe('Muse public listener', () => {
     }
   })
 
-  it('keeps the loaded certificate when the files become unreadable', async () => {
+  it('keeps the loaded certificate when the files become unreadable', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
+    const warnings: string[] = []
+    const logger = {
+      child: () => logger,
+      info: () => {},
+      warn: (msg: string) => warnings.push(msg),
+      error: () => {},
+      debug: () => {},
+    } as never
     const certDir = mkdtempSync(join(dir, 'gone-'))
     const c = selfSignedCert(certDir, 'kept.test')
     const l = startMusePublicListener({
@@ -223,23 +232,25 @@ describe('Muse public listener', () => {
       certPath: c.cert,
       keyPath: c.key,
       handler,
-      logger: silent,
+      logger,
       certReloadMs: 30,
     })
     try {
       const port = (await l.ready)!
       rmSync(certDir, { recursive: true, force: true })
-      await new Promise((r) => setTimeout(r, 120))
+      t.mock.timers.tick(30)
+      assert.ok(warnings.includes('muse_public_tls_reload_failed'))
       assert.equal((await call(port, 'POST', '/api/muse-bridge/v1/hello')).cn, 'kept.test')
     } finally {
       await l.close()
     }
   })
 
-  it('waits for a busy port (previous master still exiting) and then listens', async () => {
+  it('waits for a busy port (previous master still exiting) and then listens', { timeout: 5_000 }, async (t) => {
     const blocker: Server = createNetServer()
     await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
     const port = (blocker.address() as { port: number }).port
+    t.after(() => { if (blocker.listening) blocker.close() })
     const l = startMusePublicListener({
       port,
       bind: '127.0.0.1',
@@ -250,7 +261,8 @@ describe('Muse public listener', () => {
       retryMs: 30,
     })
     try {
-      await new Promise((r) => setTimeout(r, 100))
+      const error = await new Promise<NodeJS.ErrnoException>((resolve) => l.server.once('error', resolve))
+      assert.equal(error.code, 'EADDRINUSE')
       await new Promise<void>((r) => blocker.close(() => r()))
       assert.equal(await l.ready, port)
       assert.equal((await call(port, 'POST', '/api/muse-bridge/v1/hello')).status, 200)
@@ -436,10 +448,11 @@ describe('Muse public listener', () => {
     }
   })
 
-  it('close() while retrying aborts cleanly and resolves ready to null', async () => {
+  it('close() while retrying aborts cleanly and resolves ready to null', { timeout: 5_000 }, async (t) => {
     const blocker: Server = createNetServer()
     await new Promise<void>((r) => blocker.listen(0, '127.0.0.1', () => r()))
     const port = (blocker.address() as { port: number }).port
+    t.after(() => { if (blocker.listening) blocker.close() })
     const l = startMusePublicListener({
       port,
       bind: '127.0.0.1',
@@ -451,7 +464,8 @@ describe('Muse public listener', () => {
       maxRetryMs: 20,
     })
     try {
-      await new Promise((r) => setTimeout(r, 35))
+      const error = await new Promise<NodeJS.ErrnoException>((resolve) => l.server.once('error', resolve))
+      assert.equal(error.code, 'EADDRINUSE')
       await l.close()
       assert.equal(await l.ready, null)
       const customListening = l.server
@@ -459,6 +473,7 @@ describe('Muse public listener', () => {
         .filter((fn) => fn.name !== 'setupConnectionsTracking')
       assert.equal(customListening.length, 0)
     } finally {
+      await l.close()
       await new Promise<void>((r) => blocker.close(() => r()))
     }
   })

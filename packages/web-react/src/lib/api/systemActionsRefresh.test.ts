@@ -133,8 +133,17 @@ function createObserverHarness(overrides?: {
     pluginsChanged,
   })
 
+  // The API dispatches observer work without awaiting it. Wait for the actual
+  // callbacks, including those which should be no-ops, not a wall-clock delay.
+  const observed = vi.fn(observer)
+  async function settleReceipts(count: number) {
+    expect(observed).toHaveBeenCalledTimes(count)
+    await Promise.all(observed.mock.results.map((result) => result.value))
+  }
+
   return {
-    observer,
+    observer: observed,
+    settleReceipts,
     ui,
     getPreferencesSnapshot,
     getInboxUnreadCountSnapshot,
@@ -450,8 +459,7 @@ describe('W4 §6.4.4 single-tab deterministic refresh contract', () => {
     currentSession = null
     auth.beginIdentity()
     releaseProjects()
-    await projectPending
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await expect(h2.settleReceipts(1)).rejects.toThrow(AuthEpochStaleError)
 
     expect(h2.projectsChanged).not.toHaveBeenCalled()
     expect(h2.ui.refreshSessions).not.toHaveBeenCalled()
@@ -509,26 +517,27 @@ describe('W4 §6.4.4 single-tab deterministic refresh contract', () => {
 
     const initial = await client.getDetail(ACTION_ID_1)
     expect(initial.state).toBe('unknown')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await h.settleReceipts(1)
     expect(h.getInboxUnreadCountSnapshot).not.toHaveBeenCalled()
     expect(h.inboxChanged).not.toHaveBeenCalled()
 
     const firstReconcile = await client.reconcile(ACTION_ID_1)
     expect(firstReconcile.state).toBe('unknown')
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await h.settleReceipts(2)
     expect(h.getInboxUnreadCountSnapshot).not.toHaveBeenCalled()
     expect(h.inboxChanged).not.toHaveBeenCalled()
 
     const secondReconcile = await client.reconcile(ACTION_ID_1)
     expect(secondReconcile.state).toBe('succeeded')
-    await vi.waitFor(() => expect(h.inboxChanged).toHaveBeenCalledTimes(1))
+    await h.settleReceipts(3)
+    expect(h.inboxChanged).toHaveBeenCalledTimes(1)
     expect(h.getInboxUnreadCountSnapshot).toHaveBeenCalledTimes(1)
     expect(h.ui.applyInboxUnreadCount).toHaveBeenCalledExactlyOnceWith(4)
 
     // Further getResult / getDetail observations must not re-refresh
     await client.getResult(ACTION_ID_1)
     await client.getDetail(ACTION_ID_1)
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await h.settleReceipts(5)
     expect(h.getInboxUnreadCountSnapshot).toHaveBeenCalledTimes(1)
     expect(h.inboxChanged).toHaveBeenCalledTimes(1)
   })
@@ -574,16 +583,17 @@ describe('W4 §6.4.4 single-tab deterministic refresh contract', () => {
     vi.stubGlobal('fetch', fetcher)
 
     await client.getDetail(ACTION_ID_2)
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await h.settleReceipts(1)
     expect(h.ui.notifyPluginsChanged).not.toHaveBeenCalled()
     expect(h.pluginsChanged).not.toHaveBeenCalled()
 
     await client.getResult(ACTION_ID_2)
-    await vi.waitFor(() => expect(h.pluginsChanged).toHaveBeenCalledTimes(1))
+    await h.settleReceipts(2)
+    expect(h.pluginsChanged).toHaveBeenCalledTimes(1)
     expect(h.ui.notifyPluginsChanged).toHaveBeenCalledTimes(1)
 
     await client.getResult(ACTION_ID_2)
-    await new Promise((resolve) => setTimeout(resolve, 10))
+    await h.settleReceipts(3)
     expect(h.pluginsChanged).toHaveBeenCalledTimes(1)
   })
 })

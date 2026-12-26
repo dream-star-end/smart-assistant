@@ -189,6 +189,7 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
             {
               id: '99999999-9999-4999-8999-999999999999',
               ownerKind: 'final',
+              final: { exportId: 'export-1' },
               status: 'succeeded',
               blobSha: MP4_SHA,
             },
@@ -208,7 +209,8 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
         return
       }
       if (method === 'POST' && url === `/internal/v3/studio/projects/${PROJECT_ID}/export`) {
-        send(202, { queued: true })
+        const wantsReceipt = (parsed as { deliveryReceiptVersion?: number }).deliveryReceiptVersion === 1
+        send(202, { queued: true, ...(wantsReceipt ? { exportId: 'export-1' } : {}) })
         return
       }
       if (method === 'GET' && url === `/internal/v3/studio/blobs/${PNG_SHA}`) {

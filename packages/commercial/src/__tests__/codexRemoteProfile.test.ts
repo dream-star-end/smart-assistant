@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { modelReasoningPolicy } from '@openclaude/protocol'
-import { projectCodexRemoteCapabilities } from '../account-pool/codexRemoteProfile.js'
+import { randomUUID } from 'node:crypto'
+import { withRemoteCodexTurnOptions } from '../ws/bridge/connectionAuthority.js'
+import { toProtocolDescriptor } from '../ws/bridge/authorityCatalog.js'
+import { projectCodexRemoteCapabilities, remoteCodexOptionsForProbe } from '../account-pool/codexRemoteProfile.js'
 import { parseCapabilityProfile } from '../billing/modelCatalog.js'
 
 // Actual node model/list records from the OCV5-746 rollout, not platform seed models.
@@ -37,7 +40,8 @@ test('ultra filtering also applies if Luna starts advertising it', () => {
     { supported: ['low', 'medium', 'high', 'xhigh', 'max'], codex_model_default: 'medium' })
 })
 
-test('only ultra is removed: observed subsets are neither expanded nor reordered', () => {
+test('turn-only levels are removed: observed subsets are neither expanded nor reordered', () => {
+  assert.deepEqual(project(['max', 'persistent', 'low'], 'low').reasoning.supported, ['max', 'low'])
   assert.deepEqual(project(['max', 'ultra', 'low'], 'max').reasoning,
     { supported: ['max', 'low'], codex_model_default: 'max' })
   assert.deepEqual(project(['low']).reasoning, { supported: ['low'], codex_model_default: 'low' })
@@ -54,4 +58,53 @@ for (const def of ['ultra', 'high', 'future']) test(`unusable observed default r
 })
 test('ultra-only models cannot publish an ultra default', () => {
   assert.throws(() => project(['ultra'], 'ultra'), /CODEX_REASONING_PROFILE_INVALID/)
+})
+
+test('OCV5-1620: verified V4 options match observed capabilities, never the global efforts', () => {
+  const probe = {
+    schemaVersion: 4, driverId: 'codex', engineId: 'codex', driverVersion: '1.0.0', cliVersion: '0.180.0',
+    source: 'codex-app-server:model/list', freshness: 'cli-observed', authPresent: true, accountObserved: true,
+    observedAt: new Date().toISOString(), planType: 'pro', cliSha256: 'b'.repeat(64), rawResponseSha256: 'c'.repeat(64),
+    models: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6-luna'].map(upstreamModelId => ({
+      upstreamModelId, displayName: upstreamModelId, defaultEffort: 'medium', supportsAdaptiveThinking: false,
+      supportsVision: true, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent', 'ultra'],
+    })),
+  }
+  const id = 'gpt-6.3-astra-remote'
+  assert.deepEqual(remoteCodexOptionsForProbe(id, probe), { ultra: true, persistent: true, service_tiers: ['fast'] })
+  assert.deepEqual(remoteCodexOptionsForProbe('gpt-6.2-sol-remote', probe),
+    { ultra: true, persistent: false, service_tiers: ['fast', 'ultrafast'] })
+  assert.deepEqual(remoteCodexOptionsForProbe('gpt-6-luna-remote', probe),
+    { ultra: false, persistent: false, service_tiers: ['fast'] })
+  assert.deepEqual(remoteCodexOptionsForProbe(id, { ...probe, cliVersion: '0.177.2' }),
+    { ultra: false, persistent: false, service_tiers: ['fast'] })
+  assert.equal(remoteCodexOptionsForProbe(id, { ...probe, models: probe.models.slice(1) }), undefined)
+  assert.equal(remoteCodexOptionsForProbe(id, { ...probe, authPresent: false }), undefined)
+  assert.equal(remoteCodexOptionsForProbe('gpt-6.3-astra', probe), undefined)
+})
+
+test('OCV5-1620: bridge binds per-turn options without changing the canonical route or saved effort', () => {
+  const model = 'gpt-6.3-astra-remote'
+  const input = { engine: 'codex', placement: 'remote_pool', canonicalModel: model,
+    upstreamModelId: 'gpt-6.3-astra', capabilitySchemaVersion: 1, contextWindow: 200000,
+    capabilityProfile: parseCapabilityProfile(model, project(['medium', 'xhigh', 'max'], 'medium')) }
+  const descriptor = toProtocolDescriptor(input as never)
+  assert.equal(descriptor.codexDefaultEffort, 'xhigh')
+  assert.equal(toProtocolDescriptor({ ...input, capabilityProfile: parseCapabilityProfile(model,
+    project(['medium'], 'medium')) } as never).codexDefaultEffort, 'medium')
+  const frame = { model, clientMessageId: randomUUID(), channel: 'webchat', peer: { kind: 'dm' }, collabMode: 'solo' }
+  const options = { ultra: true, persistent: true, service_tiers: ['fast'] as const }
+  const run = (patch: object, allowed = options) => withRemoteCodexTurnOptions(
+    { ...input, descriptor } as never, { ...frame, ...patch }, allowed)
+  for (const effortLevel of ['ultra', 'persistent']) {
+    assert.equal(run({ effortLevel })?.descriptor.capabilityProfile.codexTurnEffort, effortLevel)
+    for (const patch of [{ model: 'gpt-6.3-astra' }, { channel: 'cron' }, { collabMode: 'advisor' },
+      { serviceTier: 'fast' }, { conversationMode: 'plan' }]) assert.equal(run({ effortLevel, ...patch }), null)
+  }
+  assert.equal(run({ effortLevel: 'persistent' }, { ...options, persistent: false }), null)
+  assert.equal(run({ serviceTier: 'fast' })?.descriptor.capabilityProfile.codexServiceTier, 'fast')
+  assert.equal(run({ serviceTier: 'ultrafast' }), null)
+  assert.equal(descriptor.capabilityProfile.codexServiceTier, undefined)
+  assert.equal(descriptor.capabilityProfile.codexTurnEffort, undefined)
+  assert.deepEqual(descriptor.supportedEfforts, ['medium', 'xhigh', 'max'])
 })

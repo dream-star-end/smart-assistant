@@ -219,11 +219,13 @@ test('hostMain IPC handshake, start, and parent exit tears down Host', { timeout
     assert.ok(started)
     assert.equal(JSON.stringify(started).includes('oc-v3.'), false)
 
-    const pid = child.pid
-    child.kill('SIGTERM')
-    await waitFor(() => child.exitCode !== null || child.killed, 3_000)
-    await new Promise((r) => setTimeout(r, 200))
-    assert.equal(pid > 0, true)
+    assert.equal(hello.pid, child.pid)
+    assert.equal(child.connected, true)
+    // Closing parent IPC is the actual lifecycle event. child.killed only means a signal was sent.
+    child.disconnect()
+    await waitFor(() => child.exitCode !== null || child.signalCode !== null, 3_000)
+    assert.equal(child.signalCode, null)
+    assert.equal(child.exitCode, 0, 'Host must shut down cleanly after parent IPC disconnect')
   } finally {
     try { child.kill('SIGKILL') } catch { /* */ }
     await stub.close()

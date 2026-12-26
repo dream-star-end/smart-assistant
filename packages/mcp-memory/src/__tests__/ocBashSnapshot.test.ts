@@ -107,52 +107,63 @@ describe('ocBashJobManager disk snapshots (OCV5-844)', () => {
     }
   })
 
-  it('cleans up snapshot on normal exit, idle_timeout, max_lifetime, and disposeAll', async () => {
-    const regDir = mkdtempSync(join(tmpdir(), 'oc-bash-snap-exits-'))
+  it('leaves no snapshot after normal exit', async () => {
+    const regDir = mkdtempSync(join(tmpdir(), 'oc-bash-snap-exit-'))
+    const mgr = new OcBashJobManager({ registryDir: regDir, sessionKey: 'a:b:s1' })
     try {
-      // 1. Normal fast completion
-      const m1 = new OcBashJobManager({ registryDir: regDir, sessionKey: 'a:b:s1' })
-      const done = await m1.startAndWait({ command: 'echo hi', timeoutMs: 2000 })
+      const done = await mgr.startAndWait({ command: 'echo hi', timeoutMs: 2000 })
       assert.equal(done.kind, 'finished')
+      assert.equal(done.exitCode, 0)
       assert.deepEqual(readdirSync(regDir), [])
-      m1.disposeAll()
-
-      // 2. idle_timeout
-      const m2 = new OcBashJobManager({
-        registryDir: regDir,
-        sessionKey: 'a:b:s2',
-        idleJobTtlMs: 120,
-        killGraceMs: 50,
-      })
-      const r2 = await m2.startAndWait({ command: 'sleep 30', timeoutMs: 80 })
-      assert.equal(r2.kind, 'running')
-      assert.equal(readdirSync(regDir).length, 1)
-      await new Promise((r) => setTimeout(r, 450))
-      assert.deepEqual(readdirSync(regDir), [], 'snapshot removed after idle_timeout')
-      m2.disposeAll()
-
-      // 3. max_lifetime
-      const m3 = new OcBashJobManager({
-        registryDir: regDir,
-        sessionKey: 'a:b:s3',
-        maxJobLifetimeMs: 150,
-        killGraceMs: 50,
-      })
-      const r3 = await m3.startAndWait({ command: 'sleep 30', timeoutMs: 60 })
-      assert.equal(r3.kind, 'running')
-      assert.equal(readdirSync(regDir).length, 1)
-      await new Promise((r) => setTimeout(r, 450))
-      assert.deepEqual(readdirSync(regDir), [], 'snapshot removed after max_lifetime')
-      m3.disposeAll()
-
-      // 4. disposeAll
-      const m4 = new OcBashJobManager({ registryDir: regDir, sessionKey: 'a:b:s4' })
-      const r4 = await m4.startAndWait({ command: 'sleep 30', timeoutMs: 80 })
-      assert.equal(r4.kind, 'running')
-      assert.equal(readdirSync(regDir).length, 1)
-      m4.disposeAll()
-      assert.deepEqual(readdirSync(regDir), [], 'snapshot removed on disposeAll')
     } finally {
+      mgr.disposeAll()
+      rmSync(regDir, { recursive: true, force: true })
+    }
+  })
+
+  for (const reason of ['idle_timeout', 'max_lifetime'] as const) {
+    it(`removes the snapshot on ${reason} and records the right tombstone`, { timeout: 5_000 }, async () => {
+      const regDir = mkdtempSync(join(tmpdir(), 'oc-bash-snap-ttl-'))
+      // Polling continueJob would reset the idle timer. Observe the real process-group
+      // close instead; cleanup and tombstone publication finish in the same callback.
+      let onClose!: () => void
+      const closed = new Promise<void>((resolve) => {
+        onClose = resolve
+      })
+      const mgr = new OcBashJobManager({
+        registryDir: regDir,
+        sessionKey: 'a:b:ttl',
+        ...(reason === 'idle_timeout' ? { idleJobTtlMs: 120 } : { maxJobLifetimeMs: 150 }),
+        killGraceMs: 50,
+        untrackProcessGroup: onClose,
+      })
+      try {
+        const job = await mgr.startAndWait({ command: 'sleep 30', timeoutMs: 0 })
+        assert.equal(job.kind, 'running')
+        assert.deepEqual(readdirSync(regDir), [`${process.pid}-${job.jobId}.json`])
+        await closed
+        assert.deepEqual(readdirSync(regDir), [])
+        const status = await mgr.continueJob({ jobId: job.jobId, action: 'status', timeoutMs: 0 })
+        assert.equal(status.kind, 'tombstone')
+        assert.equal(status.tombstone.reason, reason)
+      } finally {
+        mgr.disposeAll()
+        rmSync(regDir, { recursive: true, force: true })
+      }
+    })
+  }
+
+  it('removes the running job snapshot synchronously on disposeAll', async () => {
+    const regDir = mkdtempSync(join(tmpdir(), 'oc-bash-snap-dispose-'))
+    const mgr = new OcBashJobManager({ registryDir: regDir, sessionKey: 'a:b:s4' })
+    try {
+      const job = await mgr.startAndWait({ command: 'sleep 30', timeoutMs: 0 })
+      assert.equal(job.kind, 'running')
+      assert.deepEqual(readdirSync(regDir), [`${process.pid}-${job.jobId}.json`])
+      mgr.disposeAll()
+      assert.deepEqual(readdirSync(regDir), [])
+    } finally {
+      mgr.disposeAll()
       rmSync(regDir, { recursive: true, force: true })
     }
   })

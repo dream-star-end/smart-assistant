@@ -556,8 +556,7 @@ describe('LiveBrowserStreamManager + LiveBrowserAutoResumeWatcher integration & 
       // Explicit resumeWhen on takeover retains watcher support (handoff_ready + Blocker Veto + clean stop)
       msgs.length = 0
       ws.send(JSON.stringify({ type: 'takeover', active: true, resumeWhen: { urlLeave: ['/login'] } }))
-      await waitForMsg((m) => m.type === 'state' && m.humanTakeover === true)
-      await new Promise((r) => setTimeout(r, 70))
+      await waitForMsg((m) => m.type === 'state' && m.humanTakeover === true && evalCount >= 1)
       assert.ok(evalCount >= 1)
       // Still on login page -> zero handoff_ready emitted
       assert.equal(msgs.some((m) => m.type === 'handoff_ready'), false)
@@ -620,14 +619,18 @@ describe('LiveBrowserStreamManager + LiveBrowserAutoResumeWatcher integration & 
     }
   })
 
-  it('LiveBrowserAutoResumeWatcher stops cleanly with zero late emissions after stop()', async () => {
+  it('LiveBrowserAutoResumeWatcher stops cleanly with zero late emissions after stop()', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
     let emitted = 0
-    let active = true
+    let probes = 0
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
     const watcher = new LiveBrowserAutoResumeWatcher({
       getCdp: () => ({
         cdp: {
           async send() {
-            await new Promise((r) => setTimeout(r, 30))
+            probes += 1
+            await pending
             return { result: { value: makeProbe() } }
           },
           onEvent: () => () => {},
@@ -636,7 +639,7 @@ describe('LiveBrowserStreamManager + LiveBrowserAutoResumeWatcher integration & 
         },
         sessionId: 'sid-1',
       }),
-      isActive: () => active,
+      isActive: () => true,
       isLoading: () => false,
       getFallbackUrl: () => 'https://example.com',
       getFallbackTitle: () => 'Example',
@@ -647,9 +650,12 @@ describe('LiveBrowserStreamManager + LiveBrowserAutoResumeWatcher integration & 
       },
     })
     watcher.start({ urlMatch: ['example.com'] })
-    active = false
+    assert.equal(probes, 1, 'a real probe must be in flight')
     watcher.stop()
-    await new Promise((r) => setTimeout(r, 80))
+    release()
+    await new Promise<void>((done) => setImmediate(done))
+    t.mock.timers.tick(80)
+    assert.equal(probes, 1)
     assert.equal(watcher.isRunning(), false)
     assert.equal(emitted, 0)
   })

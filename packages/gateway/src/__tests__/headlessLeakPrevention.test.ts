@@ -154,6 +154,8 @@ describe('OCV5-1198 handleTurnIdleTimeoutError bounded drain & escalation', () =
 
   it('does NOT call runner.shutdown() when interrupt() drains the turn within grace', async () => {
     let shutdownCalls = 0
+    let interruptCalls = 0
+    let drained = false
     const abort = new AbortController()
     const timeoutErr = new TurnIdleTimeoutError('idle timeout (300s no output)')
     abort.abort(timeoutErr)
@@ -166,7 +168,11 @@ describe('OCV5-1198 handleTurnIdleTimeoutError bounded drain & escalation', () =
       sessionKey: 'agent:main:webchat:dm:clean',
       runner: {
         interrupt() {
-          setTimeout(settleTurn, 5)
+          interruptCalls += 1
+          setImmediate(() => {
+            drained = true
+            settleTurn()
+          })
           return true
         },
         async shutdown() {
@@ -186,6 +192,8 @@ describe('OCV5-1198 handleTurnIdleTimeoutError bounded drain & escalation', () =
       drainGraceMs: 500,
       shutdownGraceMs: 500,
     })
+    assert.equal(interruptCalls, 1)
+    assert.equal(drained, true, 'idle handler must wait for the interrupted turn')
     assert.equal(shutdownCalls, 0)
   })
 })

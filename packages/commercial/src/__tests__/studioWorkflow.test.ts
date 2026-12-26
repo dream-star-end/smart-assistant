@@ -1059,6 +1059,9 @@ describe('Media Studio workflow DAG runner (waves, execution, failure cascade)',
     assert.deepEqual(enq.immediateNodeIds, [P1_ID])
     assert.equal(db.nodes.get(P1_ID)?.status, 'succeeded')
     assert.equal(db.nodes.get(P1_ID)?.progress, 100)
+    assert.deepEqual(db.nodes.get(P1_ID)?.output_data?.deliveryReceipt, {
+      runId: enq.runId, takeId: null, blobSha: null,
+    })
     assert.equal(db.nodes.get(P1_ID)?.output_data?.text, '雨夜霓虹街角特写')
 
     // Wave 1: only IMGA and IMGB are enqueued as studio_tasks; CMP and VID1 wait in queued state
@@ -1081,6 +1084,10 @@ describe('Media Studio workflow DAG runner (waves, execution, failure cascade)',
     await executeWorkflowNodeTask(deps, db.leaseTask(taskA.id), new AbortController().signal)
     assert.equal(db.nodes.get(IMGA_ID)?.status, 'succeeded')
     assert.ok(db.nodes.get(IMGA_ID)?.active_take_id)
+    assert.deepEqual(db.nodes.get(IMGA_ID)?.output_data?.deliveryReceipt, {
+      runId: enq.runId, taskId: taskA.id, takeId: db.nodes.get(IMGA_ID)?.active_take_id,
+      blobSha: db.nodes.get(IMGA_ID)?.output_data?.blobSha,
+    })
     assert.equal(db.tasks.size, 2) // CMP still waiting for IMGB
 
     // Execute IMGB (second branch) -> now both IMGA and IMGB succeeded, so CMP wave-2 task is enqueued!
@@ -1097,6 +1104,10 @@ describe('Media Studio workflow DAG runner (waves, execution, failure cascade)',
     await executeWorkflowNodeTask(deps, db.leaseTask(taskCmp.id), new AbortController().signal)
     assert.equal(db.nodes.get(CMP_ID)?.status, 'succeeded')
     assert.equal(db.nodes.get(CMP_ID)?.active_take_id, db.nodes.get(IMGB_ID)?.active_take_id)
+    assert.deepEqual(db.nodes.get(CMP_ID)?.output_data?.deliveryReceipt, {
+      runId: enq.runId, taskId: taskCmp.id, takeId: db.nodes.get(IMGB_ID)?.active_take_id,
+      blobSha: db.nodes.get(IMGB_ID)?.output_data?.blobSha,
+    })
     const taskVid = [...db.tasks.values()].find((t) => t.payload.nodeId === VID1_ID)
     assert.ok(taskVid, 'VID1 wave-3 task should be enqueued after compare_select finishes')
 
@@ -2309,7 +2320,9 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     await assert.rejects(store.selectNodeTake(USER_ID, PROJECT_ID, vidNode.id, foreignTakeId), {
       code: 'STUDIO_WORKFLOW_INVALID',
     })
+    db.nodes.get(vidNode.id)!.output_data = { deliveryReceipt: { runId: 'previous' } }
     const selected = await store.selectNodeTake(USER_ID, PROJECT_ID, vidNode.id, goodTakeId)
+    assert.equal(selected.node.outputData?.deliveryReceipt, undefined)
     assert.equal(selected.node.activeTakeId, goodTakeId)
     assert.equal(selected.node.outputData?.blobSha, sha)
     assert.equal(selected.node.outputData?.mime, 'video/mp4')

@@ -74,7 +74,8 @@ describe('reconcileCodexDisableDrift', () => {
 describe('startCodexDisableDriftReconciler', () => {
   const deps = { writeAuth: {} } as unknown as CodexDisableFanoutDeps
 
-  test('runOnStart 默认 true,boot 立即跑一次', async () => {
+  test('runOnStart 默认 true,boot 立即跑一次', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     let n = 0
     const h = startCodexDisableDriftReconciler({
       deps,
@@ -84,12 +85,13 @@ describe('startCodexDisableDriftReconciler', () => {
         return { found: 0, failed: 0 }
       },
     })
-    await new Promise((r) => setTimeout(r, 20))
+    await new Promise((r) => setImmediate(r))
     assert.equal(n, 1)
     h.stop()
   })
 
-  test('runOnStart=false → boot 不跑', async () => {
+  test('runOnStart=false → boot 不跑', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     let n = 0
     const h = startCodexDisableDriftReconciler({
       deps,
@@ -100,12 +102,17 @@ describe('startCodexDisableDriftReconciler', () => {
         return { found: 0, failed: 0 }
       },
     })
-    await new Promise((r) => setTimeout(r, 20))
+    t.mock.timers.tick(59_999)
+    await new Promise((r) => setImmediate(r))
     assert.equal(n, 0)
+    t.mock.timers.tick(1)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(n, 1, 'runOnStart=false 只抑制启动轮,不能禁掉定时任务')
     h.stop()
   })
 
-  test('stop 后不再 tick', async () => {
+  test('stop 后不再 tick', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     let n = 0
     const h = startCodexDisableDriftReconciler({
       deps,
@@ -116,24 +123,35 @@ describe('startCodexDisableDriftReconciler', () => {
         return { found: 0, failed: 0 }
       },
     })
+    t.mock.timers.tick(30_000)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(n, 1, '先确认定时任务确实在运行')
     h.stop()
-    await new Promise((r) => setTimeout(r, 60))
-    assert.equal(n, 0)
+    t.mock.timers.tick(2 * 30_000)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(n, 1, 'stop 后再跨两个完整周期不能触发')
   })
 
-  test('reconcile 抛错走 onError,sweeper 不挂', async () => {
+  test('reconcile 抛错走 onError,sweeper 不挂', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const errs: unknown[] = []
+    let attempts = 0
     const h = startCodexDisableDriftReconciler({
       deps,
       intervalMs: 60_000,
       reconcileFn: async () => {
-        throw new Error('boom')
+        if (++attempts === 1) throw new Error('boom')
+        return { found: 0, failed: 0 }
       },
       onError: (e) => errs.push(e),
     })
-    await new Promise((r) => setTimeout(r, 20))
+    await new Promise((r) => setImmediate(r))
     assert.equal(errs.length, 1)
     assert.equal((errs[0] as Error).message, 'boom')
+    t.mock.timers.tick(60_000)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(attempts, 2, '异常后下一轮仍须调度')
+    assert.equal(errs.length, 1)
     h.stop()
   })
 
@@ -149,17 +167,20 @@ describe('startCodexDisableDriftReconciler', () => {
       runOnStart: false,
       reconcileFn: async () => {
         calls += 1
-        await gate
+        if (calls === 1) await gate
         return { found: 0, failed: 0 }
       },
     })
     const p1 = h.runNow()
-    await new Promise((r) => setTimeout(r, 10))
+    await new Promise((r) => setImmediate(r))
+    assert.equal(calls, 1, '第一轮已经进入阻塞点')
     const r2 = await h.runNow()
     assert.deepEqual(r2, { found: 0, failed: 0 })
     assert.equal(calls, 1)
     release()
     await p1
+    await h.runNow()
+    assert.equal(calls, 2, '阻塞结束后恢复执行')
     h.stop()
   })
 

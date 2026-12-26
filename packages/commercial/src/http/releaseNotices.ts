@@ -117,19 +117,30 @@ export const handleReleaseNotices: RouteHandler = async (req, res, _ctx, deps) =
   sendJson(res, 200, { notices });
 };
 
-export function validReleaseAction(db: Database, i: Identity, project: string, input: CronOriginInjectInput) {
-  return Boolean(db.prepare(`SELECT 1 FROM outbox o
+function releaseActionState(db: Database, i: Identity, project: string, input: CronOriginInjectInput) {
+  // Unknown mergeability isn't recovery. Keep the same transport pending, but
+  // never authorize an alert until the worker reconfirms this head's failure.
+  const row = db.prepare(`SELECT CASE
+      WHEN o.kind='alert' AND p.status='waiting'
+        AND o.id='lease:'||p.id||':pr-ci-failed:'||json_extract(p.result_json,'$.prAutoMerge.lockedHeadSha')
+      THEN CASE WHEN p.last_error LIKE 'ci-failed:%' THEN 'current'
+                WHEN p.last_error='waiting-ci:unknown' THEN 'in_flight' END
+      WHEN (o.kind='alert' AND l.status='registered' AND o.id LIKE 'lease:%:ci-failed:%')
+        OR (o.kind='satisfied' AND s.on_success='verify' AND l.status='satisfied')
+        OR (o.kind='failed' AND l.status='failed') THEN 'current'
+      END AS state FROM outbox o
     JOIN release_subscription_v1 s ON s.lease_id=o.lease_id
     LEFT JOIN lease l ON l.id=o.lease_id LEFT JOIN pr_lease p ON p.id=o.lease_id
     WHERE o.transport_id=? AND o.status='pending' AND o.target_kind='session'
       AND o.target=s.session_key AND s.uid=? AND s.session_key=? AND s.project=?
-      AND trim(o.body)=? AND o.deadline>strftime('%Y-%m-%dT%H:%M:%SZ','now')
-      AND ((o.kind='alert' AND l.status='registered' AND o.id LIKE 'lease:%:ci-failed:%')
-        OR (o.kind='satisfied' AND s.on_success='verify' AND l.status='satisfied')
-        OR (o.kind='failed' AND l.status='failed')
-        OR (o.kind='alert' AND p.status='waiting' AND p.last_error LIKE 'ci-failed:%'
-          AND o.id='lease:'||p.id||':pr-ci-failed:'||json_extract(p.result_json,'$.prAutoMerge.lockedHeadSha')))`)
-    .get(input.clientMessageId, i.uid, key(i), project, input.text));
+      AND trim(o.body)=? AND o.deadline>strftime('%Y-%m-%dT%H:%M:%SZ','now')`)
+    .get(input.clientMessageId, i.uid, key(i), project, input.text) as
+      { state: "current" | "in_flight" | null } | undefined;
+  return row?.state ?? "superseded";
+}
+
+export function validReleaseAction(db: Database, i: Identity, project: string, input: CronOriginInjectInput) {
+  return releaseActionState(db, i, project, input) === "current";
 }
 
 type Inject = (input: CronOriginInjectInput) => Promise<CronOriginInjectResult>;
@@ -159,7 +170,8 @@ export function makeReleaseDelivery(
       // leave the row pending for its normal ticket fallback. "superseded"
       // would tombstone it and discard that notification.
       if (subscription.verify === 1 && subscription.deadline_reached === 1) return "in_flight";
-      if (!validReleaseAction(db, i, project, input)) return "superseded";
+      const action = releaseActionState(db, i, project, input);
+      if (action !== "current") return action;
       return subscription.verify === 1 ? "verify" : "current";
     });
     const status = await authorize();

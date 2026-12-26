@@ -1,4 +1,4 @@
-import { cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AuthSession } from "../lib/types";
 import { api } from "../lib/api";
@@ -46,7 +46,7 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
       }),
     );
 
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(probeSpy).not.toHaveBeenCalled();
     expect(result.current.studioAvailable).toBe(false);
   });
@@ -141,7 +141,7 @@ describe("useFeatureCapabilityProbes studio 404 suppression (OCV5-997)", () => {
         }),
       );
 
-      await new Promise((r) => setTimeout(r, 30));
+      await act(async () => { await vi.dynamicImportSettled(); });
       expect(probeSpy).not.toHaveBeenCalled();
       expect(result.current.studioAvailable).toBe(false);
     } finally {

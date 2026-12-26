@@ -544,7 +544,9 @@ assert_eq "light output intact under low memory" "light-ok-under-low-mem" "$out4
 
 # Security: container inline env vars MUST NOT bypass host guardrails
 rc4_bypass_mem=0
-err4_bypass_mem="$(env -u OC_HOST_GATE_ACTIVE \
+# The outer host test lane itself supplies a 1536 MiB heap. Test the
+# default CLI independently from an explicitly small inherited heap.
+err4_bypass_mem="$(env -u OC_HOST_GATE_ACTIVE -u NODE_OPTIONS \
   OC_HOST_GATE_SLOTS_DIR="$SLOTS_4" \
   OC_HOST_HEAVY_SLOTS=2 \
   OC_HOST_MEMINFO_FILE="$MEMINFO_LOW" \
@@ -559,6 +561,19 @@ assert_eq "inline MIN_AVAIL_MB=0 + HEAVY_SLOTS=16 + CLASS=light cannot bypass lo
 assert_contains "bypass attempt still reports low_memory" "low_memory" "$err4_bypass_mem"
 assert_contains "build-mode bypass attempt still enforces compiler floor" "threshold: 6144 MiB" "$err4_bypass_mem"
 assert_contains "ordinary heavy still enforces host threshold" "threshold: 2500 MiB" "$err4"
+
+for target4 in "npx tsc -b" "npm run bundle" "npm run typecheck"; do
+  rc4_small=0
+  err4_small="$(env -u OC_HOST_GATE_ACTIVE NODE_OPTIONS=--max-old-space-size=1536 \
+    OC_HOST_GATE_SLOTS_DIR="$SLOTS_4" OC_HOST_HEAVY_SLOTS=2 \
+    OC_HOST_MEMINFO_FILE="$MEMINFO_LOW" OC_HOST_MIN_AVAIL_MB=2500 \
+    OC_HOST_WAIT_TIMEOUT_SEC=0 OC_HOST_SYSTEMD_RUN_BIN=none \
+    SSH_ORIGINAL_COMMAND="$target4" "$GATE" 2>&1 >/dev/null)" || rc4_small=$?
+  floor4=6144
+  if [[ "$target4" == "npx tsc -b" ]]; then floor4=2500; fi
+  assert_eq "small host heap: $target4 refused under low memory" "75" "$rc4_small"
+  assert_contains "small host heap: $target4 threshold" "threshold: $floor4 MiB" "$err4_small"
+done
 
 SLOTS_4B="${TMP_ROOT}/slots-4b"
 env -u OC_HOST_GATE_ACTIVE \
