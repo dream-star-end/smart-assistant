@@ -201,6 +201,11 @@ gateway（容器网关打包）、protocol / kernel / client-core / channels（�
   连接、查询及完整读取仍受 150ms 门槛约束。慢、退出、额外输出、短读直接拒绝并丢弃进程，
   不在同一探测内重试、不缓存绿灯。pool_revoke_v1 在许可被撤销时只记录固定分类。
   撤掉该配置恢复逐次启动客户端；所有操作只在无在途作业、持维护互斥时切换池服务。
+- 香港共享节点采用比上文初装规格更紧的隔离：oc-v5-pool.service.d/40-shared-1625.conf 设置
+  `Environment=OC_POOL_VM_VCPUS=3`、`Environment=OC_POOL_CPU_QUOTA_MAX_PCT=400`、
+  `CPUQuota=400%`、`AllowedCPUs=4-15`、`Nice=10`，使 VM 不占用 0–3 核。不改变任何其他服务的
+  CPU 亲和性。此掩码仅适合该节点 0–15 的拓扑；原 6 vCPU 在重负载下触发过 PG 慢探测。
+  回退仅撤销该单元专属配置并 daemon-reload，下一台一次性 VM 才使用旧规格。
 - 个人宿主另用 `python3 -I -B scripts/lib/v5_pool_cold.py --dry-run` 检查已实测的冷存储额度。
   仅在 v3-dev-sg 有同值 6 GiB（OCV5-1626 接管后的额度）运行时保护时执行 --apply，随后 --verify；不重启，
   不改存储或服务参数。IOWeight=80 是相对优先级，不等于硬限速，效果依赖块设备调度器。
