@@ -35,11 +35,8 @@ import {
   parseProjectAssetContainerPath,
   PROJECT_ASSET_URL_RE,
 } from "@openclaude/storage";
-import {
-  ContainerIdentityError,
-  verifyContainerIdentity,
-  type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
+import { ContainerIdentityError, type ContainerIdentityRepo } from "../auth/containerIdentity.js";
+import { admitContainerRequest } from "../middleware/requestAdmission.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from "./util.js";
 
@@ -167,7 +164,7 @@ export function makeInternalProjectAssetsHandler(
     }
     let identity;
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         log.warn("identity_failed", { errcode: err.code, requestId });

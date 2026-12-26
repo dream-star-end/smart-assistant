@@ -8,6 +8,7 @@
  * 和 admin/accounts.ts 同构:业务失败走 HttpError,审计 best-effort。
  */
 
+import { runtimeImageTag } from "../configRegistry/computeSettings.js";
 import { randomUUID, randomBytes } from "node:crypto";
 import { HttpError } from "../http/util.js";
 import { writeAdminAuditBestEffort as bestEffortAudit } from "./audit.js";
@@ -619,7 +620,7 @@ export async function getBaselineVersions(): Promise<BaselineVersionView> {
 export async function adminDistributeImageToAllHosts(
   ctx: AdminAuditCtx,
 ): Promise<DistributeHostResult[]> {
-  const image = process.env.OC_RUNTIME_IMAGE?.trim() ?? "";
+  const image = runtimeImageTag();
   if (!image) {
     throw new HttpError(412, "PRECONDITION_FAILED", "OC_RUNTIME_IMAGE not set in env");
   }
@@ -653,7 +654,7 @@ export async function adminDistributeImageToHost(
   hostId: string,
   ctx: AdminAuditCtx,
 ): Promise<DistributeHostResult> {
-  const image = process.env.OC_RUNTIME_IMAGE?.trim() ?? "";
+  const image = runtimeImageTag();
   if (!image) {
     throw new HttpError(412, "PRECONDITION_FAILED", "OC_RUNTIME_IMAGE not set in env");
   }

@@ -3,6 +3,7 @@
  * The official CLI owns the OAuth exchange. We copy its resulting credential
  * into the normal encrypted account form, then delete the temporary HOME.
  */
+import { grokCliPathOverride, grokCliEnvironment } from '../configRegistry/hostProcessSettings.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
@@ -52,7 +53,7 @@ interface DeviceSession {
 const sessions = new Map<string, DeviceSession>()
 
 function cliPath(): string {
-  const configured = process.env.OC_GROK_CLI_BIN?.trim()
+  const configured = grokCliPathOverride()
   if (configured) return configured
   if (existsSync('/root/.grok/bin/grok')) return '/root/.grok/bin/grok'
   const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url))
@@ -79,15 +80,13 @@ export function buildGrokDeviceAuthEnv(
   home: string,
   grokHome: string,
   proxyUrl?: string | null,
-  base: NodeJS.ProcessEnv = process.env,
+  base?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const proxy = typeof proxyUrl === 'string' ? proxyUrl.trim() : ''
   return {
     // This is an authentication-only third-party child. Do not inherit
     // database/KMS/container credentials from the commercial master.
-    PATH: base.PATH ?? '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
-    LANG: base.LANG ?? 'C.UTF-8',
-    TERM: base.TERM ?? 'xterm-256color',
+    ...grokCliEnvironment(base),
     HOME: home,
     GROK_HOME: grokHome,
     GROK_CLI_AUTO_UPDATE: 'false',

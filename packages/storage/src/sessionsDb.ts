@@ -4,6 +4,7 @@
  * Modularized into ./sessions/*.ts with zero circular dependencies. This facade
  * preserves 100% of the historical named export surface for callers and tests.
  */
+import { pgSessionStoreRequested } from './storageRuntimeSettings.js'
 import {
   type ClientSessionsBackend,
   getActiveBackend,
@@ -36,7 +37,7 @@ export { getLocalSkillUsageMap, recordLocalSkillSearchHits, recordLocalSkillView
 export const scanRecentClientSessionMessages: ClientSessionsBackend['scanRecentClientSessionMessages'] =
   async (...args) => {
     if (
-      process.env.OC_SESSIONS_STORE?.trim().toLowerCase() === 'pg' &&
+      pgSessionStoreRequested() &&
       getActiveBackend() === sqliteBackend
     ) {
       return false

@@ -5,7 +5,7 @@ import {
   isServiceTier,
   type ModelSwitchCostRequest,
 } from '@openclaude/protocol'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { readJsonBody, sendJson, HttpError } from './util.js'
 import type { CommercialHttpDeps } from './handlers.js'
 import { ModelSwitchCostError } from '../billing/modelSwitchCost.js'
@@ -16,7 +16,7 @@ export async function handleModelSwitchCost(
   res: ServerResponse,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const match = new URL(req.url ?? '', 'http://local').pathname.match(
     /^\/api\/me\/sessions\/([^/]+)\/model-switch-estimate$/,
   )

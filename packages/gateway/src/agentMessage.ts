@@ -6,6 +6,8 @@
  * `this.x` reads/writes are unchanged. AgentMessageHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import { enginePreheatSetting } from './settings/sessionPolicy.js'
+import { internalBridgeSettings } from './settings/containerRuntime.js'
 import { runSessionPreheat, type SessionPreheatHost } from './sessionPreheat.js'
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import { resolveIdentityCompat, assertIdentityCompatReady } from '@openclaude/protocol'
@@ -158,9 +160,10 @@ export async function _sendAdapterOutboundMessage(this: AgentMessageHost, out: O
  * per-container nonce (HMAC(rootSecret, containerId)) injected at start.
  */
 export function checkBridgeBypass(this: AgentMessageHost, req: IncomingMessage, url: URL): boolean {
-  const TRUST_BRIDGE_IP = process.env.OPENCLAUDE_TRUST_BRIDGE_IP || ''
-  const OC_CONTAINER_ID = process.env.OC_CONTAINER_ID || ''
-  const OC_BRIDGE_NONCE = process.env.OC_BRIDGE_NONCE || ''
+  const bridge = internalBridgeSettings()
+  const TRUST_BRIDGE_IP = bridge.OPENCLAUDE_TRUST_BRIDGE_IP || ''
+  const OC_CONTAINER_ID = bridge.OC_CONTAINER_ID || ''
+  const OC_BRIDGE_NONCE = bridge.OC_BRIDGE_NONCE || ''
   if (!TRUST_BRIDGE_IP || !OC_CONTAINER_ID || !OC_BRIDGE_NONCE) return false
   // Codex R1/R2 SHOULD-3:形态校验与 /healthz 保持一致,防止 env 写错时 bypass 只
   // 看非空就放行(healthz 广播 ready 但 bypass 因细节 reject 会造成哑锁)。
@@ -191,7 +194,7 @@ export function _preheatSessionOnOpen(
   userId: string,
   row: { agentId?: string; modelId?: string; effortLevel?: string | null; reason?: string },
 ): void {
-  if (process.env.OC_ENGINE_PREHEAT !== '1') return
+  if (enginePreheatSetting() !== '1') return
   const aid = row.agentId || 'main'
   if (isHiddenSystemAgentId(aid)) return
   const stamps = this._sessionOpenPreheatAt ?? (this._sessionOpenPreheatAt = new Map())

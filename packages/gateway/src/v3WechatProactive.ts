@@ -27,7 +27,7 @@ const MAX_RESP_BYTES = 16 * 1024
 
 /** 复用 outbound 的 env 配置(同 master baseUrl + 容器 bearer)。 */
 export function readV3WechatProactiveConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): V3WechatOutboundConfig | null {
   return readV3WechatOutboundConfig(env)
 }

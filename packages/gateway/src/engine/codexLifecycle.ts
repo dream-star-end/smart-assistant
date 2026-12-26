@@ -1,4 +1,5 @@
 /** Native compaction export and process close barriers shared by the app-server runner. */
+import { directMasterSettings } from '../gatewayRuntimeSettings.js'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createReadStream, lstatSync, realpathSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
@@ -186,8 +187,7 @@ export async function handleCodexChatgptAuthTokensRefresh(args: {
   warn: (message: string, meta: Record<string, unknown>) => void
 }): Promise<void> {
   const { id, params, sessionKey, writeRaw, warn } = args
-  const baseUrl = process.env.OPENCLAUDE_V3_MASTER_BASE_URL
-  const token = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN
+  const { baseUrl, bearer: token } = directMasterSettings()
   if (!baseUrl || !token) {
     writeRaw(
       JSON.stringify({

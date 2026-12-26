@@ -9,6 +9,7 @@
  *   - Scopes `/release` to the exact `(dispatchId, ownerId, leaseEpoch, operationId, generation)`
  *     and checks HTTP 200 + `released === true` honestly (does not cache failed/unknown releases).
  */
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import {
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
   DELEGATE_REMOTE_LANE_RELEASE_PATH,
@@ -66,7 +67,7 @@ interface FetchResult {
  * Strictly requires paired Master internal endpoint + container token.
  * Mirrors `delegateGrokRoute.ts:182-188` — never falls back to third-party API URLs or keys.
  */
-export function resolveMasterInternalEndpoint(env: NodeJS.ProcessEnv = process.env): {
+export function resolveMasterInternalEndpoint(env: NodeJS.ProcessEnv = masterRequestSettings()): {
   baseUrl: string
   bearer: string
 } | null {

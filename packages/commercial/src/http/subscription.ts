@@ -20,7 +20,7 @@ import {
   BillingSubscriptionPlansResponseSchema,
 } from "@openclaude/protocol";
 import { contractPayload } from "./contractValidator.js";
-import { requireAuth } from "./auth.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import {
   DEFAULT_RATE_LIMITS,
   enforceRateLimit,
@@ -123,7 +123,7 @@ export async function handleGetMySubscription(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const view = await getUserSubscriptionView(user.id);
   const bal = await getBalanceBreakdown(user.id);
   sendJson(
@@ -265,7 +265,7 @@ export async function handleSubscribe(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const rlCfg = deps.rateLimits?.hupiCreate ?? DEFAULT_RATE_LIMITS.hupiCreate;
   await enforceRateLimit(deps, rlCfg, `user:${user.id}`);
 
@@ -313,7 +313,7 @@ export async function handleBuyPack(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const gateway = resolvePaymentGatewayFromDeps(deps);
   if (!gateway.ready || !gateway.activeProvider) {
     throw new HttpError(503, "PAYMENT_NOT_READY", "payment gateway is not configured");
@@ -399,7 +399,7 @@ export async function handleUpgrade(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const rlCfg = deps.rateLimits?.hupiCreate ?? DEFAULT_RATE_LIMITS.hupiCreate;
   await enforceRateLimit(deps, rlCfg, `user:${user.id}`);
 

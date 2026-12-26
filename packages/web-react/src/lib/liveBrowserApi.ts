@@ -12,6 +12,7 @@ import type {
   LiveBrowserTab,
   LiveBrowserViewport,
 } from "@openclaude/protocol/browser";
+import { fetchWithExecutionGuard } from "./api/browserTransport";
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./api/http";
 import type { AuthSession } from "./types";
 
@@ -153,7 +154,7 @@ async function browserPostJson<T>(
 ): Promise<T> {
   return jsonOrThrow<T>(
     callWithRefresh(auth, (token) =>
-      fetch(url, {
+      fetchWithExecutionGuard(url, {
         method: "POST",
         credentials: "include",
         headers: bearerHeaders(token, true),
@@ -177,7 +178,7 @@ export async function fetchLiveBrowserState(
   const url = `${browserBaseUrl(agentId)}/live${qs ? `?${qs}` : ""}`;
   return jsonOrThrow<LiveBrowserState>(
     callWithRefresh(auth, (token) =>
-      fetch(url, {
+      fetchWithExecutionGuard(url, {
         method: "GET",
         credentials: "include",
         headers: bearerHeaders(token),

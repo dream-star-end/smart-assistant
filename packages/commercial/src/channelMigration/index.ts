@@ -7,8 +7,40 @@
 //   volumesMigrate   L3 每用户容器卷迁移(rsync)
 //   cutover       P5 切换栅栏编排 + 路由/门控判定
 
-export * from "./channelState.js";
-export * from "./audit.js";
-export * from "./sessionsMigrate.js";
-export * from "./volumesMigrate.js";
-export * from "./cutover.js";
+export {
+  normUid,
+  isMigratedToV5,
+  migratedUserIds,
+  getChannelState,
+  markSeeding,
+  markMigrating,
+  markMigrated,
+  rollbackToV3,
+  releaseSeeding,
+  abortInflight,
+  routeChannelForUser,
+  v3MayServe,
+  type V5MigrationStatus,
+  type UserChannelState,
+  type TransitionResult,
+  type V3ServeGate,
+} from "./channelState.js";
+export { auditStart, auditFinish, withAudit, type MigrationPhase, type AuditHandle } from "./audit.js";
+export { migrateUserSessions, V3_MASTER_HOME, type SessionsMigrationOutcome } from "./sessionsMigrate.js";
+export {
+  isDockerNotFound,
+  assertV3VolumesOnSelfHost,
+  normalizeMigratedSkillOwnership,
+  migrateUserVolumes,
+  type VolumesMigrationDeps,
+  type RoleMigrationOutcome,
+  type VolumesMigrationOutcome,
+} from "./volumesMigrate.js";
+export {
+  defaultQuiesceV3,
+  cutoverUser,
+  preseedUser,
+  rollbackUser,
+  type CutoverDeps,
+  type CutoverResult,
+} from "./cutover.js";

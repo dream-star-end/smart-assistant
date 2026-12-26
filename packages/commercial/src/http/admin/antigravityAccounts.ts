@@ -19,7 +19,7 @@ import {
   startAntigravityAccountAuth,
 } from '../../admin/antigravityAccountAuth.js'
 import { writeAdminAuditBestEffort } from '../../admin/audit.js'
-import { requireAdmin, requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import { getPool } from '../../db/index.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../util.js'
@@ -31,6 +31,18 @@ export interface AdminAntigravityHandlerOverrides {
     secret: CommercialHttpDeps['jwtSecret'],
   ) => Promise<{ id: bigint }>
   auditFn?: typeof writeAdminAuditBestEffort
+}
+
+// The optional verifier is a test seam. Never retry a denied override with
+// the production policy or move either check after parsing/account I/O.
+function admitAccountAdmin(
+  policy: 'admin-read' | 'admin-live',
+  req: IncomingMessage,
+  deps: CommercialHttpDeps,
+  overrides?: AdminAntigravityHandlerOverrides,
+) {
+  const verify = overrides?.verifyAdmin
+  return verify == null ? admitRequest(policy, req, deps) : verify(req, deps.jwtSecret)
 }
 
 export const ANTIGRAVITY_ACCOUNTS_PATH = '/api/admin/antigravity-accounts'
@@ -59,7 +71,7 @@ export async function handleAdminAntigravityAuthStart(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   clientSecret()
   const body = objectBody((await readJsonBody(req)) ?? {})
   const label = typeof body.label === 'string' ? body.label : ''
@@ -85,7 +97,7 @@ export async function handleAdminAntigravityAuthComplete(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const secret = clientSecret()
   const body = objectBody((await readJsonBody(req)) ?? {})
   const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
@@ -163,7 +175,7 @@ export async function handleAdminAntigravityAccountsList(
   deps: CommercialHttpDeps,
   overrides?: AdminAntigravityHandlerOverrides,
 ): Promise<void> {
-  await (overrides?.verifyAdmin ?? requireAdmin)(req, deps.jwtSecret)
+  await admitAccountAdmin('admin-read', req, deps, overrides)
   const db = overrides?.pool ?? getPool()
   const rows = await db.query(
     `SELECT a.id::text AS id,
@@ -201,7 +213,7 @@ export async function handleAdminAntigravityAccountPatch(
   deps: CommercialHttpDeps,
   overrides?: AdminAntigravityHandlerOverrides,
 ): Promise<void> {
-  const admin = await (overrides?.verifyAdmin ?? requireAdminVerifyDb)(req, deps.jwtSecret)
+  const admin = await admitAccountAdmin('admin-live', req, deps, overrides)
   const path = (req.url ?? '').split('?')[0] ?? ''
   const id = path.slice(`${ANTIGRAVITY_ACCOUNTS_PATH}/`.length)
   if (!/^[1-9][0-9]{0,18}$/.test(id)) throw new HttpError(404, 'NOT_FOUND', 'account not found')

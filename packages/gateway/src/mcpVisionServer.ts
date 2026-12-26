@@ -5,6 +5,18 @@
  * (`oc-vision`) and the legacy `openclaude-vision` MCP server were retired
  * in OCV5-547; this module no longer exposes an MCP tool.
  */
+import { visionEndpointSettings } from './settings/containerRuntime.js'
+import {
+  codexHomeSettings,
+  codexVisionChildSettings,
+  visionBackendSetting,
+  visionCommand,
+  visionConcurrency,
+  visionLockDir,
+  visionRefreshDisabled,
+  visionRefreshTimeout,
+  visionRequestSettings,
+} from './settings/toolProcesses.js'
 import { isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
 import { type ChildProcessByStdio, spawn } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -69,7 +81,7 @@ const MINIMAX_MAX_IMAGE_HARD_CAP = reg('gateway.mcp_vision.minimax_max_image_har
 export type VisionBackend = 'grok' | 'minimax' | 'codex'
 
 export function visionBackend(): VisionBackend {
-  const configured = process.env.OPENCLAUDE_VISION_BACKEND?.trim().toLowerCase()
+  const configured = visionBackendSetting()?.trim().toLowerCase()
   if (configured === 'grok' || configured === 'minimax' || configured === 'codex') return configured
   // OCV5-1090: selfhost 退役 Grok，未显式指定时直接走原生多模态 MiniMax-M4，免去一次必败的 Grok 探测。
   if (isEngineLocalTurnExempt()) return 'minimax'
@@ -212,15 +224,16 @@ export function resolveVisionInput(args: VisionToolArgs): ResolvedVisionInput {
   // 默认超时 grok 120s(master 侧上游超时 90s,容器先放弃会出现“已扣费但没拿到结果”)、
   // minimax 60s;codex(gpt-5.5)→ 20MB / 120s。
   const backend = visionBackend()
+  const limits = visionRequestSettings()
   const viaMaster = backend !== 'codex'
   const maxImageBytes = parseBoundedInt(
-    process.env.OPENCLAUDE_VISION_MAX_IMAGE_BYTES,
+    limits.OPENCLAUDE_VISION_MAX_IMAGE_BYTES,
     viaMaster ? DEFAULT_MINIMAX_MAX_IMAGE_BYTES : DEFAULT_MAX_IMAGE_BYTES,
     MIN_CONFIGURED_IMAGE_BYTES,
     viaMaster ? MINIMAX_MAX_IMAGE_HARD_CAP : MAX_CONFIGURED_IMAGE_BYTES,
   )
   const timeoutMs = parseBoundedInt(
-    process.env.OPENCLAUDE_VISION_TIMEOUT_MS,
+    limits.OPENCLAUDE_VISION_TIMEOUT_MS,
     backend === 'grok'
       ? DEFAULT_GROK_TIMEOUT_MS
       : backend === 'minimax'
@@ -229,7 +242,7 @@ export function resolveVisionInput(args: VisionToolArgs): ResolvedVisionInput {
     10_000,
     300_000,
   )
-  const model = process.env.OPENCLAUDE_VISION_CODEX_MODEL?.trim() || DEFAULT_MODEL
+  const model = limits.OPENCLAUDE_VISION_CODEX_MODEL?.trim() || DEFAULT_MODEL
   const question = asOptionalNonEmptyString(args.question) ?? asOptionalNonEmptyString(args.prompt)
   const prompt = [
     'You are Clarvy (从简) vision helper. Answer using only the attached image.',
@@ -287,7 +300,7 @@ export function buildCodexVisionArgs(
 }
 
 function codexHomeDir(): string {
-  const codexHome = process.env.CODEX_HOME?.trim() || join(homedir(), '.codex')
+  const codexHome = codexHomeSettings().CODEX_HOME?.trim() || join(homedir(), '.codex')
   return codexHome
 }
 
@@ -324,7 +337,7 @@ type RefreshConfig = {
 }
 
 function commercialRefreshConfig(): RefreshConfig | null {
-  if (process.env.OPENCLAUDE_VISION_CODEX_REFRESH_DISABLED === '1') return null
+  if (visionRefreshDisabled() === '1') return null
   let endpoint: { masterBaseUrl: string; containerToken: string }
   try {
     endpoint = resolveConnectorEndpoint()
@@ -332,7 +345,7 @@ function commercialRefreshConfig(): RefreshConfig | null {
     return null
   }
   const timeoutMs = parseBoundedInt(
-    process.env.OPENCLAUDE_VISION_CODEX_REFRESH_TIMEOUT_MS,
+    visionRefreshTimeout(),
     DEFAULT_REFRESH_TIMEOUT_MS,
     MIN_REFRESH_TIMEOUT_MS,
     MAX_REFRESH_TIMEOUT_MS,
@@ -440,7 +453,7 @@ function pidIsAlive(pid: number): boolean {
 // 测试里多个 test 进程共享宿主 /tmp,同名 slot 会跨文件互踩(node --test 按文件并行),
 // 故允许 OPENCLAUDE_VISION_LOCK_DIR 显式指定锁域;生产不设置,默认 tmpdir() 语义不变。
 function lockPathForSlot(slot: number): string {
-  const base = process.env.OPENCLAUDE_VISION_LOCK_DIR?.trim() || tmpdir()
+  const base = visionLockDir()?.trim() || tmpdir()
   return join(base, `openclaude-vision-codex.${slot}.lock`)
 }
 
@@ -491,7 +504,7 @@ export function tryAcquireVisionLockSlotForTest(
 }
 
 function acquireVisionLock(timeoutMs: number): () => void {
-  const maxConcurrent = parseBoundedInt(process.env.OPENCLAUDE_VISION_MAX_CONCURRENT, 1, 1, 4)
+  const maxConcurrent = parseBoundedInt(visionConcurrency(), 1, 1, 4)
   const staleMs = Math.max(timeoutMs + LOCK_STALE_EXTRA_MS, 60_000)
   for (let i = 0; i < maxConcurrent; i++) {
     const release = tryAcquireSlot(i, staleMs)
@@ -534,36 +547,15 @@ export function buildCodexVisionEnv(
   runDir: string,
   codexHome = join(runDir, 'codex-home'),
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    PATH: process.env.PATH || DEFAULT_PATH,
+  return {
+    ...codexVisionChildSettings(DEFAULT_PATH),
     HOME: join(runDir, 'home'),
     CODEX_HOME: codexHome,
     CODEX_SQLITE_HOME: join(runDir, 'codex-state'),
     TMPDIR: runDir,
     TMP: runDir,
     TEMP: runDir,
-    LANG: process.env.LANG || 'C.UTF-8',
-    LC_ALL: process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG || 'C.UTF-8',
   }
-
-  for (const key of [
-    'HTTPS_PROXY',
-    'HTTP_PROXY',
-    'ALL_PROXY',
-    'NO_PROXY',
-    'https_proxy',
-    'http_proxy',
-    'all_proxy',
-    'no_proxy',
-    'SSL_CERT_FILE',
-    'SSL_CERT_DIR',
-    'NODE_EXTRA_CA_CERTS',
-  ]) {
-    const value = process.env[key]
-    if (value) env[key] = value
-  }
-
-  return env
 }
 
 function isCodexVisionAuthFailure(err: unknown): boolean {
@@ -594,7 +586,7 @@ async function runCodexVisionOnce(input: ResolvedVisionInput): Promise<string> {
     mkdirSync(join(runDir, 'codex-state'), { recursive: true, mode: 0o700 })
     const codexHome = prepareCodexVisionHome(runDir)
     const args = buildCodexVisionArgs({ ...input, imagePath: stagedImagePath }, outputFile, runDir)
-    const command = process.env.OPENCLAUDE_VISION_CODEX_CMD?.trim() || 'codex'
+    const command = visionCommand()?.trim() || 'codex'
 
     const result = await new Promise<{
       code: number | null
@@ -760,19 +752,7 @@ async function runMinimaxVision(
   try {
     let endpoint: { masterBaseUrl: string; containerToken: string }
     try {
-      const endpointEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        // Supervisor injects both values with the same internal proxy base. CCB keeps
-        // ANTHROPIC_BASE_URL; scrubbed Codex shells fall back to container-auth.json.
-        OPENCLAUDE_V3_MASTER_BASE_URL:
-          process.env.ANTHROPIC_BASE_URL ?? process.env.OPENCLAUDE_V3_MASTER_BASE_URL,
-      }
-      // Preserve the vision MCP's existing token-file priority: Codex injection puts
-      // the safe file path in env and must not accidentally select a stale raw token.
-      if (process.env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE?.trim()) {
-        endpointEnv.OPENCLAUDE_V3_CONTAINER_TOKEN = undefined
-      }
-      endpoint = resolveConnectorEndpoint(endpointEnv)
+      endpoint = resolveConnectorEndpoint(visionEndpointSettings('minimax'))
     } catch {
       throw new Error('minimax vision backend unavailable: container endpoint unavailable')
     }
@@ -918,13 +898,7 @@ async function runGrokVisionDetailed(input: ResolvedVisionInput): Promise<Vision
   try {
     let endpoint: { masterBaseUrl: string; containerToken: string }
     try {
-      const endpointEnv: NodeJS.ProcessEnv = { ...process.env }
-      // 与 minimax backend 同一 token-file 优先级:Codex 注入把安全的文件路径放进 env,
-      // 不能误选一个过期的裸 token。
-      if (process.env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE?.trim()) {
-        endpointEnv.OPENCLAUDE_V3_CONTAINER_TOKEN = undefined
-      }
-      endpoint = resolveConnectorEndpoint(endpointEnv)
+      endpoint = resolveConnectorEndpoint(visionEndpointSettings('grok'))
     } catch {
       throw new Error('grok vision backend unavailable: container endpoint unavailable')
     }

@@ -212,13 +212,21 @@ test('delegate handler wires the unified additive toolset resolver (no fatal int
 })
 
 test('delegate admission has a best-effort cgroup memory pressure guard (bounded queue)', () => {
-  assert.match(SERVER_TS, /OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO/)
+  const policy = readFileSync(join(__dirname, '..', 'settings', 'sessionPolicy.ts'), 'utf8')
+  const guard = readFileSync(join(__dirname, '..', 'delegateGuard.ts'), 'utf8')
+  const capacity = readFileSync(join(__dirname, '..', 'delegateCapacityRuntime.ts'), 'utf8')
+  assert.match(policy, /function delegatePressureLimit\([^)]*\)\s*\{\s*return env\.OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO\b/)
+  assert.match(guard, /import \{ delegatePressureLimit \} from '\.\/settings\/sessionPolicy\.js'/)
+  assert.match(guard, /Number\(delegatePressureLimit\(\)\)/)
   assert.match(SERVER_TS, /DELEGATE_MEMORY_PRESSURE_DEFAULT_RATIO\s*=\s*0\.85/)
   assert.match(SERVER_TS, /\/sys\/fs\/cgroup\/memory\.current/)
   assert.match(SERVER_TS, /\/sys\/fs\/cgroup\/memory\.max/)
   // 内存闸 + 并发闸并入同一个有界排队收口(行为断言见 delegateResourceQueue.test.ts,
   // 这里只守 server.ts 的接线不被回退成"立即 503/429")。
   assert.match(SERVER_TS, /OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS/)
+  assert.match(policy, /function delegateQueueWait\([^)]*\)\s*\{\s*return env\.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS\b/)
+  assert.match(capacity, /import \{ delegateQueueWait \} from '\.\/settings\/sessionPolicy\.js'/)
+  assert.match(capacity, /Number\(delegateQueueWait\(\)\)/)
   assert.match(SERVER_TS, /_readDelegateMemoryPressure\(\)/)
   assert.match(delegateCore, /await this\._waitForDelegateCapacity\(/)
   assert.match(delegateCore, /delegate resource pressure/)

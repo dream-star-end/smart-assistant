@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { requireAdmin, requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import { isSignalTrafficFilter, signalTrafficFilterValue } from '../../analytics/signalTraffic.js'
 import {
   listAutoDreamPlatformFindings,
@@ -19,7 +19,7 @@ export async function handleAdminListAutoDreamFindings(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const status = url.searchParams.get('status') ?? 'all'
   if (!STATUSES.has(status)) throw new HttpError(400, 'VALIDATION', 'invalid status')
@@ -69,7 +69,7 @@ export async function handleAdminUpdateAutoDreamFinding(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const isBatch = url.pathname === '/api/admin/auto-dream-findings/batch'
   const match = url.pathname.match(/^\/api\/admin\/auto-dream-findings\/(\d+)$/)

@@ -1,3 +1,4 @@
+import { windowsProfileSettings } from './settings/sessionPolicy.js'
 import { homedir, tmpdir } from 'node:os'
 import { resolve, win32 as pathWin32 } from 'node:path'
 
@@ -43,7 +44,7 @@ export function hasResolvedPrefix(
 
 export function trustedContainerHome(
   platform: NodeJS.Platform = process.platform,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = windowsProfileSettings(),
 ): string {
   if (platform === 'win32') {
     return pathWin32.resolve(env.USERPROFILE || homedir())
@@ -72,5 +73,3 @@ export function openclaudeTempPrefix(
   }
   return resolve('/tmp/openclaude-')
 }
-
-

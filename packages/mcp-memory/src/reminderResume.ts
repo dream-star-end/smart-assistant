@@ -5,6 +5,7 @@
  * 默认回流 origin-session，确保提醒与周期简报统一回到助理主长线（显式传 isolated 不覆盖）。
  */
 
+import { taskSessionKey } from './memoryRuntimeSettings.js'
 import { isAssistantPrimarySessionId, parseSessionKey } from '@openclaude/protocol'
 
 export const CLIENT_FORBIDDEN_RESUME_KEYS = [
@@ -44,12 +45,12 @@ export function rejectClientAssignedResumeIds(args: object): string | null {
 
 export function resolveReminderResume(
   args: { resume?: unknown },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): ReminderResumeResolution {
   if (args.resume === 'isolated') {
     return { ok: true }
   }
-  const originSessionKey = (env.OPENCLAUDE_SESSION_KEY ?? '').trim()
+  const originSessionKey = taskSessionKey(env)
   if (args.resume === undefined || args.resume === null) {
     if (isAssistantPrimaryWebchatSessionKey(originSessionKey)) {
       return { ok: true, resume: 'origin-session', originSessionKey }

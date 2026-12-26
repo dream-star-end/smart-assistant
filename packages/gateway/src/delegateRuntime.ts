@@ -3,6 +3,8 @@
  * slots and queue wait, reaper/reconcile, inflight surface.
  */
 export { assistantDelegation } from './delegateAssistantBridge.js'
+import { delegateDrainSettings, hiddenDelegationLimit } from './settings/sessionPolicy.js'
+import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
 import { nativeRuns } from './engine/nativeRuns.js'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -131,7 +133,8 @@ export function readDelegateMemoryPressure(
 }
 
 function parseNonNegativeMs(name: string, fallback: number): number {
-  const raw = Number(process.env[name])
+  const timings: NodeJS.ProcessEnv = delegateDrainSettings()
+  const raw = Number(timings[name])
   return Number.isFinite(raw) && raw >= 0 ? raw : fallback
 }
 
@@ -144,7 +147,7 @@ function resolveHiddenDelegationsPerTurn(): number {
     const parsedHot = Number(hot.trim())
     if (Number.isFinite(parsedHot) && parsedHot >= 1) return Math.floor(parsedHot)
   }
-  const raw = Number(process.env.OPENCLAUDE_HIDDEN_DELEGATIONS_PER_TURN)
+  const raw = Number(hiddenDelegationLimit())
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : MAX_HIDDEN_DELEGATIONS_PER_TURN
 }
 
@@ -179,9 +182,9 @@ const DELEGATE_RUNTIME_DEPS: DelegateRuntimeDeps = {
   localExecutionOverride: (...args) => localExecutionOverride(...args),
   toOutboundProgressBlock: (block: DelegateProgressBlock) => block as any as OutboundMessage['blocks'][number],
   listSessionBgCommands, resolveMemberDelegationsPerTurn, resolveHiddenDelegationsPerTurn, parseNonNegativeMs,
-  isReviewRequireLocalEngines: () => !isEngineLocalTurnExempt(process.env),
-  isPreferGrokDefaultExempt: () => isEngineLocalTurnExempt(process.env),
-  resolveTimeoutConfigForInput: (idleTimeoutMs) => resolveDelegateTimeoutConfig(process.env, idleTimeoutMs),
+  isReviewRequireLocalEngines: () => !isEngineLocalTurnExempt(),
+  isPreferGrokDefaultExempt: () => isEngineLocalTurnExempt(),
+  resolveTimeoutConfigForInput: (idleTimeoutMs) => resolveDelegateTimeoutConfig(undefined, idleTimeoutMs),
   isCodexAuthorityEngine: (engine) => engine === 'codex',
   resolveFinalGoalUsageEngine: (engineId) => (engineId === 'codex' ? 'codex' : 'ccb'),
   resolveBillingGoalUsageEngine: (engine) => (engine === 'cursor' ? 'cursor' : 'codex'),
@@ -263,7 +266,7 @@ export function _resolveDelegateProgressTarget(
   const parent =
     typeof args.parentSessionKey === 'string' ? this.sessions.getByKey(args.parentSessionKey) : undefined
   const profile = parent?._identityCompat?.assets?.profile
-  if (profile && parent?.userId && process.env.OC_USER_ID && parent.userId !== process.env.OC_USER_ID) {
+  if (profile && parent?.userId && containerOwnerSetting() && parent.userId !== containerOwnerSetting()) {
     return null
   }
   const sourceAgent =

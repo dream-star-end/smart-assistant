@@ -23,7 +23,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { PoolClient } from 'pg'
 import { writeAdminAudit } from '../../admin/audit.js'
-import { requireAdmin, requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import { isDefaultConnectorArtifact } from '../../connectors/defaults/index.js'
 import { oauth2ClientProvisioning } from '../../connectors/engine/credentialBag.js'
 import { ConnectorError } from '../../connectors/errors.js'
@@ -126,7 +126,7 @@ export async function handleAdminListPlatformOauthApps(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   requireConnectorMarketplaceChannel()
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const apps = await listPlatformOauthApps()
   // 投影里结构上没有 secret(listPlatformOauthApps 的 SQL 都不 SELECT 那一列)。
   sendJson(res, 200, {
@@ -147,7 +147,7 @@ export async function handleAdminPutPlatformOauthApp(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   requireConnectorMarketplaceChannel()
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const slug = extractSlug(url)
 
@@ -193,7 +193,7 @@ export async function handleAdminDeletePlatformOauthApp(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   requireConnectorMarketplaceChannel()
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const slug = extractSlug(url)
 

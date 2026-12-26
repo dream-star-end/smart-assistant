@@ -100,7 +100,7 @@ function formatSnapshot(snapshot: TaskApprovalSnapshot): string {
 export async function handlePresentTaskApproval(
   args: unknown,
   ctx: { delegationDepth: number },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
   if (ctx.delegationDepth > 0) {

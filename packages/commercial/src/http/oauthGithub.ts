@@ -49,7 +49,7 @@ import {
   type NativeStartParams,
 } from '../auth/nativeAuth.js'
 import { saveGithubLink } from '../github/tokenStore.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { invalidateReposCacheForUser } from './githubApi.js'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
 import { HttpError, readJsonBody } from './util.js'
@@ -108,7 +108,7 @@ export async function handleGithubStart(
   deps: CommercialHttpDeps,
   overrides: GithubStartOverrides = {},
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
 
   let cfg: ReturnType<typeof readGithubConfig>
   try {

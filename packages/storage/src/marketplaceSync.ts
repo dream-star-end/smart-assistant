@@ -21,6 +21,7 @@ import { dirname, join } from 'node:path'
 import { BUNDLE_ALLOWED_PREFIXES, validateBundlePath } from '@openclaude/protocol'
 
 import { type AgentDef, updateAgentsConfig } from './config.js'
+import { bindMarketplaceSync, type MarketplaceSyncReader } from './marketplaceSettings.js'
 import { paths } from './paths.js'
 import { marketplaceArtifactHash } from './skillEmbedding.js'
 import { SKILL_AGENT_SCOPE_FILE, normalizeSkillAgentScope } from './skillStore.js'
@@ -82,19 +83,14 @@ interface SyncResponse {
 }
 
 async function fetchInstalled(
-  base: string,
-  token: string,
+  read: MarketplaceSyncReader,
   timeoutMs: number,
 ): Promise<SyncResponse | null> {
   try {
     const ctl = new AbortController()
     const timer = setTimeout(() => ctl.abort(), timeoutMs)
     try {
-      const res = await fetch(`${base.replace(/\/+$/, '')}/internal/v3/marketplace/sync`, {
-        method: 'GET',
-        headers: { Authorization: `Bearer ${token}` },
-        signal: ctl.signal,
-      })
+      const res = await read(ctl.signal)
       if (!res.ok) {
         warnRateLimited('fetch', `sync fetch failed: HTTP ${res.status}`)
         return null
@@ -397,9 +393,8 @@ export interface SyncMarketplaceHubOptions {
  * negative backoff and awaits completion synchronously.
  */
 export async function syncMarketplaceHub(opts?: SyncMarketplaceHubOptions): Promise<void> {
-  const base = process.env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
-  const token = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
-  if (!base || !token) return // not a commercial container → nothing to sync
+  const read = bindMarketplaceSync()
+  if (!read) return // not a commercial container → nothing to sync
 
   const nowFn = opts?.now ?? Date.now
   const now = nowFn()
@@ -419,7 +414,7 @@ export async function syncMarketplaceHub(opts?: SyncMarketplaceHubOptions): Prom
 
   const flight = (async () => {
     try {
-      const installed = await fetchInstalled(base, token, opts?.timeoutMs ?? 8000)
+      const installed = await fetchInstalled(read, opts?.timeoutMs ?? 8000)
       if (installed === null) {
         _lastFailureAt = nowFn()
         return

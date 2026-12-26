@@ -10,7 +10,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { listPricing } from "../../admin/pricing.js";
 import { serializePricing } from "./pricing.js";
 import {
@@ -122,7 +122,7 @@ export async function handleAdminModelOpsOverview(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const [rows, providersBase, usageAgg, stats] = await Promise.all([
     listPricing(),
     listProvidersOverview(keyConfiguredMap()),
@@ -189,7 +189,7 @@ export async function handleAdminModelOpsStats(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const stats = await fetchInflightStats();
   sendJson(res, 200, stats);
 }
@@ -202,7 +202,7 @@ export async function handleAdminPutProviderOps(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailSlug(url, "/api/admin/providers/", /^[a-z0-9_-]{1,32}$/);
 

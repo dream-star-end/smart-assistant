@@ -6,6 +6,8 @@
  * packets; control and selection metadata remain bounded JSON.
  */
 
+import { containerPreviewSetting, previewTrustSettings } from './settings/containerRuntime.js'
+import { playwrightPackageCandidates, playwrightPackageSetting } from './settings/toolProcesses.js'
 import { existsSync } from 'node:fs'
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
 import { get as httpGet, request as httpRequest } from 'node:http'
@@ -217,16 +219,12 @@ function forceKillBrowserServer(server: BrowserServerLike): void {
 }
 
 export function resolvePlaywrightMcpPackageJson(explicit?: string): string {
-  const configured = explicit?.trim() || process.env.OPENCLAUDE_PLAYWRIGHT_MCP_PACKAGE_JSON?.trim()
+  const configured = explicit?.trim() || playwrightPackageSetting()?.trim()
   if (configured) {
     if (!existsSync(configured)) throw new Error('configured Playwright MCP package is unavailable')
     return configured
   }
-  const candidates = [
-    '/usr/lib/node_modules/@playwright/mcp/package.json',
-    '/usr/local/lib/node_modules/@playwright/mcp/package.json',
-  ]
-  const found = candidates.find((candidate) => existsSync(candidate))
+  const found = playwrightPackageCandidates().find((candidate) => existsSync(candidate))
   if (!found) throw new Error('Playwright MCP package is unavailable')
   return found
 }
@@ -275,7 +273,7 @@ export function verifyContainerPreviewUpgrade(
 }
 
 export class ContainerPreviewHandler {
-  private readonly env: NodeJS.ProcessEnv
+  private readonly env?: NodeJS.ProcessEnv
   private readonly launcher: ContainerPreviewBrowserLauncher
   private readonly log: ContainerPreviewLog
   private readonly now: () => number
@@ -292,7 +290,7 @@ export class ContainerPreviewHandler {
   private shuttingDown = false
 
   constructor(options: ContainerPreviewHandlerOptions = {}) {
-    this.env = options.env ?? process.env
+    this.env = options.env
     this.launcher = options.launcher ?? createPlaywrightContainerPreviewLauncher()
     this.log = options.log ?? NOOP_LOG
     this.now = options.now ?? Date.now
@@ -304,7 +302,7 @@ export class ContainerPreviewHandler {
   /** Authenticated master-only direct HTTP proxy into the signed loopback target. */
   handleHttp(req: IncomingMessage, res: ServerResponse): boolean {
     if (safePathname(req.url) !== CONTAINER_PREVIEW_DIRECT_PROXY_PATH) return false
-    if (this.shuttingDown || this.env.OC_CONTAINER_PREVIEW_ENABLED?.trim() !== '1') {
+    if (this.shuttingDown || containerPreviewSetting(this.env)?.trim() !== '1') {
       sendDirectText(res, 503, 'preview unavailable')
       return true
     }
@@ -335,7 +333,7 @@ export class ContainerPreviewHandler {
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
     const pathname = safePathname(req.url)
     if (pathname === CONTAINER_PREVIEW_DIRECT_PROXY_PATH) {
-      if (this.shuttingDown || this.env.OC_CONTAINER_PREVIEW_ENABLED?.trim() !== '1') {
+      if (this.shuttingDown || containerPreviewSetting(this.env)?.trim() !== '1') {
         rejectUpgrade(socket, 503, 'preview unavailable')
         return true
       }
@@ -353,7 +351,7 @@ export class ContainerPreviewHandler {
       return true
     }
     if (pathname !== CONTAINER_PREVIEW_INTERNAL_WS_PATH) return false
-    if (this.shuttingDown || this.env.OC_CONTAINER_PREVIEW_ENABLED?.trim() !== '1') {
+    if (this.shuttingDown || containerPreviewSetting(this.env)?.trim() !== '1') {
       rejectUpgrade(socket, 503, 'preview unavailable')
       return true
     }
@@ -428,7 +426,7 @@ export class ContainerPreviewHandler {
   }
 
   private authorize(req: IncomingMessage): AcceptedContainerPreviewAssertion {
-    const assertion = verifyContainerPreviewUpgrade(req, this.env, this.now())
+    const assertion = verifyContainerPreviewUpgrade(req, this.env ?? previewTrustSettings(), this.now())
     this.pruneConsumed(this.now())
     if (this.consumedAssertions.has(assertion.sessionId)) throw new Error('assertion replayed')
     if (this.consumedAssertions.size >= DIRECT_ASSERTION_CACHE_CAP) {

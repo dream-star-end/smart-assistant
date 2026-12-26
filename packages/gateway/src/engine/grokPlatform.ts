@@ -1,4 +1,4 @@
-import { baselineSkillsEnv, platformHome } from '../gatewayRuntimeSettings.js'
+import { mcpEndpointProbeSettings, memoryMcpLaunchSettings, baselineSkillsEnv, platformHome } from '../gatewayRuntimeSettings.js'
 import { configuredDelegateMcpBudgetEnvironment, GROK_MCP_TOOL_TIMEOUT_SEC } from '../contracts/engineMcpBudget.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 /**
@@ -134,7 +134,7 @@ export function projectGrokPlatform(input: GrokPlatformInput): GrokPlatformProje
   const callerDir = join(grokHome, 'caller', randomBytes(8).toString('hex'))
   mkdirSync(callerDir, { recursive: true, mode: 0o700 })
 
-  const launchEnv = process.env
+  const launchEnv = memoryMcpLaunchSettings()
   const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx', env: launchEnv })
   if (mcpLaunch && input.gatewayToken) {
     const tokenFile = join(callerDir, 'gateway-token')
@@ -156,7 +156,7 @@ export function projectGrokPlatform(input: GrokPlatformInput): GrokPlatformProje
       OC_AGENT_ID: input.agentId,
       ...identityCompatEnvironment(input.identityCompat),
       ...(input.projectId ? { OPENCLAUDE_PROJECT_ID: input.projectId } : {}),
-      OPENCLAUDE_HOME: launchEnv.OPENCLAUDE_HOME?.trim() || paths.home,
+      OPENCLAUDE_HOME: platformHome()?.trim() || paths.home,
       OPENCLAUDE_SESSION_KEY: input.sessionKey,
       ...systemHelpEnvironment(input.systemHelpContextFile, input.gatewayPort),
       OPENCLAUDE_GATEWAY_PORT: String(input.gatewayPort),
@@ -192,11 +192,11 @@ ${envLines}
 `
     if (!input.readOnly && !input.skillEvalMode) {
       const openclaudeHome = platformHome()?.trim() || paths.home
-      const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openclaudeHome }
+      const probeEnv: NodeJS.ProcessEnv = { ...mcpEndpointProbeSettings(), OPENCLAUDE_HOME: openclaudeHome }
       if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
         const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
         if (remoteLaunch) {
-          const remoteEnv = buildRemoteMcpBridgeEnv({ openclaudeHome, env: probeEnv })
+          const remoteEnv = buildRemoteMcpBridgeEnv({ openclaudeHome })
           const remoteEnvLines = Object.entries(remoteEnv)
             .map(([key, value]) => `${key} = ${tomlString(value)}`)
             .join('\n')

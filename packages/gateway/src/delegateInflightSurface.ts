@@ -16,7 +16,7 @@
  * the delegate / Completer / Notifier chain.
  */
 import { mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 import Database from 'better-sqlite3'
 import {
   isDelegateTerminalState,
@@ -26,7 +26,7 @@ import {
 } from '@openclaude/protocol'
 import type { DurableAgentGroup } from '@openclaude/protocol'
 
-import { resolveDelegateJobsDbPath } from './delegateDurable.js'
+import { resolveDelegateInflightSurfaceDbPath } from './gatewayRuntimeSettings.js'
 import { DEFAULT_DELEGATE_JOB_TTL_MS, type DelegateJobSnapshot } from './delegateJobs.js'
 import { createLogger } from './logger.js'
 
@@ -79,13 +79,7 @@ type TombstoneWrite = {
 const TOMBSTONE_RETRY_MS = 5
 const TOMBSTONE_RETRY_MAX_MS = 80
 
-export function resolveDelegateInflightSurfaceDbPath(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  const override = env.OPENCLAUDE_DELEGATE_INFLIGHT_DB?.trim()
-  if (override) return override
-  return join(dirname(resolveDelegateJobsDbPath(env)), 'delegate-inflight-surface.db')
-}
+export { resolveDelegateInflightSurfaceDbPath }
 
 /** INC-20260827-PHASE-B-DEFER-VANISH: a deferred stub is not exact process. */
 export function isDeferredExactProcessStub(group: unknown): boolean {

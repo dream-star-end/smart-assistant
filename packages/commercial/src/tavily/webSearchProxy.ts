@@ -9,11 +9,8 @@ import type { Dispatcher } from "undici";
 import { z } from "zod";
 
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
-import {
-  ContainerIdentityError,
-  verifyContainerIdentity,
-  type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
+import { ContainerIdentityError, type ContainerIdentityRepo } from "../auth/containerIdentity.js";
+import { admitContainerRequest } from "../middleware/requestAdmission.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
 import {
   ensureRequestId,
@@ -161,9 +158,9 @@ export function makeTavilyWebSearchHandler(
       return;
     }
 
-    let verified: Awaited<ReturnType<typeof verifyContainerIdentity>>;
+    let verified: Awaited<ReturnType<typeof admitContainerRequest>>;
     try {
-      verified = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      verified = await admitContainerRequest(req, ctx, deps.identityRepo);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn("identity_failed", { errcode: err.code });

@@ -14,12 +14,10 @@
  * 两段轻量常驻提示拼进同一个 slot:容器侧 gateway 只认白名单里的 slot 名,复用它不需要改容器。
  */
 
+import { isIntelligentUiServerEnabled, isInputPredictionServerEnabled } from "../configRegistry/experienceSettings.js";
 export const INTELLIGENT_UI_SLOT_NAME = "INTELLIGENT_UI";
 
-export function isIntelligentUiServerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.OC_INTELLIGENT_UI ?? "").trim().toLowerCase();
-  return !["0", "off", "false", "no", "disabled"].includes(raw);
-}
+export { isIntelligentUiServerEnabled, isInputPredictionServerEnabled };
 
 /** 偏好快照 → 该用户是否开启(缺省开)。 */
 export function intelligentUiPrefEnabled(prefs: { intelligent_ui?: boolean } | null | undefined): boolean {
@@ -29,16 +27,10 @@ export function intelligentUiPrefEnabled(prefs: { intelligent_ui?: boolean } | n
 /** `/api/me/preferences` 响应里的 features.intelligent_ui。 */
 export function intelligentUiFeatureView(
   prefs: { intelligent_ui?: boolean } | null | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): { available: boolean; enabled: boolean } {
   const available = isIntelligentUiServerEnabled(env);
   return { available, enabled: available && intelligentUiPrefEnabled(prefs) };
-}
-
-/** 输入预测总开关:env `OC_INPUT_PREDICTION`,取值规则同 OC_INTELLIGENT_UI。 */
-export function isInputPredictionServerEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.OC_INPUT_PREDICTION ?? "").trim().toLowerCase();
-  return !["0", "off", "false", "no", "disabled"].includes(raw);
 }
 
 export function inputPredictionPrefEnabled(prefs: { input_prediction?: boolean } | null | undefined): boolean {
@@ -48,7 +40,7 @@ export function inputPredictionPrefEnabled(prefs: { input_prediction?: boolean }
 /** `/api/me/preferences` 响应里的 features.input_prediction。 */
 export function inputPredictionFeatureView(
   prefs: { input_prediction?: boolean } | null | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): { available: boolean; enabled: boolean } {
   const available = isInputPredictionServerEnabled(env);
   return { available, enabled: available && inputPredictionPrefEnabled(prefs) };

@@ -2,6 +2,8 @@
  * Desktop enrollment + token lifecycle (design v2 §3).
  */
 
+import { desktopSelfHostUuid } from "../configRegistry/desktopNetwork.js";
+import { configuredPublicOrigin } from "../configRegistry/publicOrigins.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
@@ -144,7 +146,7 @@ export function createPgDesktopIdentityRepo(): DesktopIdentityRepo {
 }
 
 function publicOrigin(deps: CommercialHttpDeps): string {
-  const base = deps.verifyEmailUrlBase ?? process.env.OPENCLAUDE_PUBLIC_ORIGIN ?? "";
+  const base = deps.verifyEmailUrlBase ?? configuredPublicOrigin();
   try {
     if (base) return new URL(base).origin;
   } catch { /* ignore */ }
@@ -262,7 +264,7 @@ export async function handleDesktopEnrollConfirm(
 }
 
 async function lookupIssuedByHost(): Promise<string | null> {
-  const envId = process.env.COMPUTE_POOL_SELF_HOST_UUID?.trim();
+  const envId = desktopSelfHostUuid();
   if (envId) return envId;
   const r = await query<{ id: string }>(`SELECT id::text AS id FROM compute_hosts WHERE name = 'self' LIMIT 1`);
   return r.rows[0]?.id ?? null;

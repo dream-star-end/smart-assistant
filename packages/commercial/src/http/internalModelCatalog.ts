@@ -31,11 +31,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { errMsg } from "@openclaude/kernel";
 
-import {
-  ContainerIdentityError,
-  verifyContainerIdentity,
-  type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
+import { ContainerIdentityError, type ContainerIdentityRepo } from "../auth/containerIdentity.js";
+import { admitContainerRequest } from "../middleware/requestAdmission.js";
 import {
   CatalogUnknownError,
   MODEL_PROJECTION_ALGO_VERSION,
@@ -186,7 +183,7 @@ export function makeModelCatalogHandler(deps: ModelCatalogHandlerDeps): ModelCat
     try {
       identity = await (deps.verify
         ? deps.verify(req, ctx)
-        : verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization));
+        : admitContainerRequest(req, ctx, deps.identityRepo));
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         sendError(res, 401, "UNAUTHORIZED", "container identity verification failed", requestId);

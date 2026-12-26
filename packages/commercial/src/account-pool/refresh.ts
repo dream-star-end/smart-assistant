@@ -32,6 +32,7 @@
  *   - 错误消息不回显 refresh_token / 密文
  */
 
+import { cliVersionForOAuth } from '../configRegistry/claudeRuntime.js'
 import type { Pool, PoolClient } from 'pg'
 
 import { EVENTS } from '../admin/alertEvents.js'
@@ -100,7 +101,7 @@ export const CODEX_REFRESH_USER_AGENT = 'codex_cli_rs/0.180.0 (Linux; x86_64)'
 
 /** Claude Code CLI 风格 User-Agent。Node fetch 默认 `undici/...` 是非 CC 指纹。
  *  与 gateway/server.ts 的 CLAUDE_OAUTH_USER_AGENT 同源同语义,共用 env 覆盖名。 */
-export const CLAUDE_OAUTH_USER_AGENT = `claude-cli/${process.env.OPENCLAUDE_CC_VERSION_FOR_OAUTH || '2.1.888'} (external, cli)`
+export const CLAUDE_OAUTH_USER_AGENT = `claude-cli/${cliVersionForOAuth()} (external, cli)`
 
 /** refresh 成功但服务器没给 expires_in/expires_at 时的保底:1 小时。 */
 export const DEFAULT_FALLBACK_EXPIRES_MS = 60 * 60 * 1000

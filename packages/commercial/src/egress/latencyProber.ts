@@ -15,6 +15,7 @@
  * (缺省 300s,夹在 [30s, 1h];egress 进程 env 直读,与 EGRESS_DRAIN_MS 同款先例)。
  */
 
+import { latencyProbeIntervalMs } from "../configRegistry/providerMonitoring.js";
 import { request } from "undici";
 import { STATIC_KEY_PROVIDERS, type StaticProviderKeys } from "@openclaude/protocol";
 import { STATIC_PROVIDER_META } from "../http/proxy/staticProviderMeta.js";
@@ -34,13 +35,11 @@ export function startLatencyProber(opts: {
   staticProviderKeys: StaticProviderKeys;
   log: { info: (msg: string, extra?: Record<string, unknown>) => void; warn: (msg: string, extra?: Record<string, unknown>) => void };
 }): LatencyProberHandle | null {
-  if (process.env.COMMERCIAL_LATENCY_PROBE_DISABLED === "1") {
+  const intervalMs = latencyProbeIntervalMs();
+  if (intervalMs === null) {
     opts.log.info("latency_prober_disabled");
     return null;
   }
-  const raw = Number(process.env.COMMERCIAL_LATENCY_PROBE_INTERVAL_MS ?? 300_000);
-  const intervalMs = Math.min(Math.max(Number.isFinite(raw) && raw > 0 ? raw : 300_000, 30_000), 3_600_000);
-
   let stopped = false;
 
   const probeOne = async (specIdx: number): Promise<void> => {

@@ -7,6 +7,8 @@
  * and reports only SHA-256(message), ranked skill names, and turn identifiers.
  * It never changes the SKILLS prompt slot or model/tool execution.
  */
+import { masterRequestSettings, skillShadowSettings } from './settings/containerRuntime.js'
+import { usesLiveSettings } from './settings/sessionPolicy.js'
 import { createHash } from 'node:crypto'
 
 import { SKILL_SHADOW_PATH, type ToolCalledEvent } from '@openclaude/protocol'
@@ -95,8 +97,8 @@ export function parseSkillShadowSampleRate(raw: string | undefined): number {
   return Number.isFinite(parsed) && parsed > 0 && parsed <= 1 ? parsed : 0
 }
 
-function resolveEffectiveSkillShadowSampleRate(env: NodeJS.ProcessEnv): number {
-  if (env === process.env) {
+function resolveEffectiveSkillShadowSampleRate(env?: NodeJS.ProcessEnv): number {
+  if (usesLiveSettings(env)) {
     const hot = runtimeConfigClient.getRuntimeValue(SKILL_SHADOW_ENV)
     if (typeof hot === 'number') {
       return Number.isFinite(hot) && hot > 0 && hot <= 1 ? hot : 0
@@ -105,16 +107,17 @@ function resolveEffectiveSkillShadowSampleRate(env: NodeJS.ProcessEnv): number {
       return parseSkillShadowSampleRate(hot)
     }
   }
-  return parseSkillShadowSampleRate(env[SKILL_SHADOW_ENV])
+  return parseSkillShadowSampleRate((env ?? skillShadowSettings())[SKILL_SHADOW_ENV])
 }
 
 export function readSkillShadowConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): SkillShadowConfig | null {
   const sampleRate = resolveEffectiveSkillShadowSampleRate(env)
   if (sampleRate <= 0) return null
-  const masterBaseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
-  const containerToken = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
+  const endpoint = env ?? masterRequestSettings()
+  const masterBaseUrl = endpoint.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
+  const containerToken = endpoint.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   if (!masterBaseUrl || !containerToken) return null
   return {
     masterBaseUrl: masterBaseUrl.replace(/\/+$/, ''),

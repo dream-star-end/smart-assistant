@@ -488,7 +488,7 @@ export function piTimeoutMs(name: PiTimeoutName, fallback: number, env: Env = pr
 }
 
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 export function resolveDelegateJobsDbPath(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.OPENCLAUDE_DELEGATE_JOBS_DB?.trim()
@@ -586,6 +586,14 @@ export function remoteToolLaneInheritance(source: Env = process.env): Record<str
 /** Node's test runner may inherit the caller's real storage root. */
 export function useIsolatedFailureJournal(env: Env = process.env): boolean {
   return Boolean(env.NODE_TEST_CONTEXT)
+}
+
+export function resolveDelegateInflightSurfaceDbPath(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const override = env.OPENCLAUDE_DELEGATE_INFLIGHT_DB?.trim()
+  if (override) return override
+  return join(dirname(resolveDelegateJobsDbPath(env)), 'delegate-inflight-surface.db')
 }
 
 /** Exact container path check: no trimming or home-directory fallback. */

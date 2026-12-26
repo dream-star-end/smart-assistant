@@ -31,6 +31,8 @@
  * 图片路径必须落在 agent 可信产物区(uploads/generated/research;见 mcpVisionServer
  * 的 VISION_IMAGE_ROOTS),与视觉后端同一 SSRF 边界。
  */
+import { cliHomeSettings } from './settings/containerRuntime.js'
+import { figureTurnSettings } from './settings/toolProcesses.js'
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { checkSpec, parseFigSpec, specFollowUpQuestions, type FigSpec } from './figSpec.js'
@@ -287,8 +289,8 @@ async function main(): Promise<void> {
   // The next call still runs the deterministic checks, skips vision, and tells
   // the agent to deliver. A backend failure does not consume a round.
   // No turn id (a manual shell, or a test that left it unset) stays unlimited.
-  const turnId = resolveFigcheckTurnId(process.env)
-  const roundsDir = figcheckRoundsDir(process.env)
+  const turnId = resolveFigcheckTurnId(figureTurnSettings())
+  const roundsDir = figcheckRoundsDir(cliHomeSettings())
   const usedBefore = turnId
     ? peekFigcheckVisionRounds(roundsDir, turnId, resolved.imagePath)
     : 0

@@ -107,7 +107,7 @@ const ACCOUNT_INDEX_INFO = 'connector-account-index-v1'
  * account_key = HMAC-SHA256(identity, key=HKDF(KMS,'connector-account-index-v1'))
  * → 64 hex 字符(表 CHECK 16..128 ✓)。确定性索引:同账号重绑撞唯一索引 → rebind。
  */
-export function computeAccountKey(identity: string, env: NodeJS.ProcessEnv = process.env): string {
+export function computeAccountKey(identity: string, env?: NodeJS.ProcessEnv): string {
   const kms = loadKmsKey(env)
   try {
     const derived = Buffer.from(hkdfSync('sha256', kms, Buffer.alloc(0), ACCOUNT_INDEX_INFO, 32))

@@ -1,8 +1,8 @@
 /** Durable circuit for exact static-provider subscription quota exhaustion. */
 
+import { configuredRecheckMs } from "../configRegistry/providerMonitoring.js";
 import { query, type QueryRunner } from "../db/queries.js";
 
-const DEFAULT_RECHECK_MS = 30 * 60_000;
 export const PROVIDER_QUOTA_PROBE_LEASE_MS = 60_000;
 let testRunner: QueryRunner | undefined;
 
@@ -12,11 +12,6 @@ function runQuery(
   runner?: QueryRunner,
 ) {
   return query(sql, params, runner ?? testRunner);
-}
-
-function configuredRecheckMs(): number {
-  const raw = Number(process.env.OC_PROVIDER_QUOTA_RECHECK_MS);
-  return Number.isFinite(raw) && raw >= 1_000 ? Math.floor(raw) : DEFAULT_RECHECK_MS;
 }
 
 /** Match only Moonshot's documented billing-cycle quota rejection. */

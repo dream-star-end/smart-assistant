@@ -1,3 +1,4 @@
+import { dispatchVerifierSettings } from './settings/containerRuntime.js'
 import {
   extractTurnFailureCode,
   readStagedDispatchFailureCode,
@@ -150,20 +151,16 @@ export class DispatchAuthorityConsumer {
     this.clock = opts.clock ?? (() => Date.now())
   }
 
-  static fromEnv(env: NodeJS.ProcessEnv = process.env): DispatchAuthorityConsumer {
+  static fromEnv(env: NodeJS.ProcessEnv = dispatchVerifierSettings()): DispatchAuthorityConsumer {
     let keyring: AuthorityKeyring = new Map()
     try {
       keyring = parseAuthorityKeyring(env[MODEL_AUTHORITY_KEYRING_ENV])
     } catch {
       keyring = new Map()
     }
-    const uidRaw = (env[USER_ID_ENV] ?? '').trim()
-    const cidRaw = (env[CONTAINER_ID_ENV] ?? '').trim()
-    return new DispatchAuthorityConsumer({
-      keyring,
-      uid: uidRaw !== '' ? uidRaw : undefined,
-      containerId: cidRaw !== '' ? cidRaw : undefined,
-    })
+    const uid = env[USER_ID_ENV]?.trim() || undefined
+    const containerId = env[CONTAINER_ID_ENV]?.trim() || undefined
+    return new DispatchAuthorityConsumer({ keyring, uid, containerId })
   }
 
   /** 本容器是否真的能验签 dispatch 票据(有公钥 + 有身份)。 */
@@ -621,7 +618,7 @@ export async function queryMasterTapeState(
   attemptNo: number,
   deps?: { fetcher?: typeof undiciRequest; env?: NodeJS.ProcessEnv; timeoutMs?: number },
 ): Promise<MasterTapeStateResult> {
-  const cfg = readV3MasterSinkConfig(deps?.env ?? process.env)
+  const cfg = readV3MasterSinkConfig(deps?.env ?? undefined)
   if (!cfg) return { state: 'unreachable' }
   const fetcher = deps?.fetcher ?? undiciRequest
   const controller = new AbortController()

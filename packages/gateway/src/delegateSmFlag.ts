@@ -17,7 +17,7 @@ export {
 
 export function isDelegateInlinePushEnabled(
   engine: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): boolean {
   if (engine === 'ccb') return isDelegateInlinePushCcbEnabled(env)
   if (engine === 'codex') return isDelegateInlinePushCodexEnabled(env)

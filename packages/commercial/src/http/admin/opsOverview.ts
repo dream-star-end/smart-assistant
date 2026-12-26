@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { listRuleStates } from '../../admin/alertOutbox.js'
-import { requireAdmin } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import { query } from '../../db/queries.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { sendJson } from '../util.js'
@@ -21,7 +21,7 @@ export async function handleAdminOpsOverview(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const [slo, rules, incidents] = await Promise.all([
     query<SloRow>(
       `WITH windows(window_key,span_ms) AS (

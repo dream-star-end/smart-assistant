@@ -52,7 +52,7 @@ import { parseByteRange } from "@openclaude/gateway";
 import { parseAdminSessionRoute } from "./sessionRoute.js";
 export { parseAdminSessionRoute, type AdminSessionRoute } from "./sessionRoute.js";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
-import { requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import {
   getClientSession,
@@ -262,7 +262,7 @@ export async function handleAdminGetSession(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const route = parseAdminSessionRoute(url);
   if (route.kind === "media-sign") {
@@ -626,7 +626,7 @@ export async function handleAdminSignSessionMedia(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const route = parseAdminSessionRoute(url);
   if (route.kind === "tape-recovery") {

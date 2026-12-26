@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ContainerPreviewViewport } from '@openclaude/protocol'
 
 import { PreviewTicketPending } from '../types/containerErrors.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
 import { requireActiveAccountVerifyDb } from './requireUser.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
@@ -21,7 +21,7 @@ export async function handleCreateContainerPreviewTicket(
   ) {
     throw new HttpError(503, 'PREVIEW_UNAVAILABLE', '网页预览暂不可用')
   }
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   if (!(await requireActiveAccountVerifyDb(user.id, ['user', 'admin'], deps.v3Supervisor.pool))) {
     throw new HttpError(403, 'FORBIDDEN', 'account is not allowed to open a container preview')
   }
@@ -98,7 +98,7 @@ export async function handleHeartbeatContainerPreview(
   if (!deps.directContainerPreview || !deps.v3Supervisor) {
     throw new HttpError(503, 'PREVIEW_UNAVAILABLE', '网页预览暂不可用')
   }
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   if (!(await requireActiveAccountVerifyDb(user.id, ['user', 'admin'], deps.v3Supervisor.pool))) {
     throw new HttpError(403, 'FORBIDDEN', 'account is not allowed to use a container preview')
   }
@@ -118,7 +118,7 @@ export async function handleRevokeContainerPreview(
   if (!deps.directContainerPreview || !deps.v3Supervisor) {
     throw new HttpError(503, 'PREVIEW_UNAVAILABLE', '网页预览暂不可用')
   }
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   if (!(await requireActiveAccountVerifyDb(user.id, ['user', 'admin'], deps.v3Supervisor.pool))) {
     throw new HttpError(403, 'FORBIDDEN', 'account is not allowed to use a container preview')
   }

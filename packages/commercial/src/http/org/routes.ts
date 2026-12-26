@@ -14,7 +14,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError } from "../util.js";
-import { requireAuth } from "../../middleware/auth.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import { getPool } from "../../db/index.js";
 import { requireOrgRole } from "../../org/requireOrgRole.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
@@ -100,7 +100,7 @@ export async function dispatchOrgRoute(
 
   let auth: OrgRouteAuth;
   if (chosen.r.minRole === null) {
-    const u = await requireAuth(req, deps.jwtSecret);
+    const u = await admitRequest("signed-in", req, deps);
     auth = { userId: u.id };
   } else {
     const c = await requireOrgRole(req, deps.jwtSecret, getPool(), chosen.r.minRole);

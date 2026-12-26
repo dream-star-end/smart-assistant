@@ -9,6 +9,7 @@
  * exit), and only deletes the snapshot / reports 200 after confirming the entire verified group
  * has exited.
  */
+import { registryDirectorySettings } from './settings/sessionPolicy.js'
 import { lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { lstat, readdir, realpath, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -103,7 +104,7 @@ export interface SessionBgCommandsOps {
 }
 
 export function resolveSessionBgCommandsRegistryDir(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = registryDirectorySettings(),
 ): string {
   const explicit = env.OC_BASH_REGISTRY_DIR?.trim()
   if (explicit) return explicit

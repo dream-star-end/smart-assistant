@@ -14,6 +14,7 @@ import type {
   TutorialEvalSpec,
   TutorialEvalSpecDraft,
 } from "../types";
+import { fetchWithExecutionGuard } from "./browserTransport";
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./http";
 
 /**
@@ -34,7 +35,7 @@ export const adminApi = {
   adminPendingCommunityTutorials: (a: AuthSession, cursor?: string | null) =>
     jsonOrThrow<CommunityTutorialPage<CommunityTutorialPending>>(
       callWithRefresh(a, (token) =>
-        fetch(`/api/admin/tutorials/pending${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, {
+        fetchWithExecutionGuard(`/api/admin/tutorials/pending${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`, {
           credentials: "include",
           headers: bearerHeaders(token),
         }),
@@ -51,7 +52,7 @@ export const adminApi = {
   ) =>
     jsonOrThrow<{ ok: boolean }>(
       callWithRefresh(a, (token) =>
-        fetch(`/api/admin/tutorials/${encodeURIComponent(id)}/review`, {
+        fetchWithExecutionGuard(`/api/admin/tutorials/${encodeURIComponent(id)}/review`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -71,7 +72,7 @@ export const adminApi = {
     if (opts.cursor) qs.set("cursor", opts.cursor);
     return jsonOrThrow<CommunityTutorialPage<AdminBlogPost>>(
       callWithRefresh(a, (token) =>
-        fetch(`/api/admin/tutorials?${qs.toString()}`, {
+        fetchWithExecutionGuard(`/api/admin/tutorials?${qs.toString()}`, {
           credentials: "include",
           headers: bearerHeaders(token),
         }),
@@ -82,7 +83,7 @@ export const adminApi = {
   adminTakedownCommunityTutorial: (a: AuthSession, id: string, note: string) =>
     jsonOrThrow<{ ok: boolean }>(
       callWithRefresh(a, (token) =>
-        fetch(`/api/admin/tutorials/${encodeURIComponent(id)}/takedown`, {
+        fetchWithExecutionGuard(`/api/admin/tutorials/${encodeURIComponent(id)}/takedown`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -95,7 +96,7 @@ export const adminApi = {
   adminBlogModerationStats: (a: AuthSession) =>
     jsonOrThrow<BlogModerationStats>(
       callWithRefresh(a, (token) =>
-        fetch("/api/admin/tutorials/moderation-stats", {
+        fetchWithExecutionGuard("/api/admin/tutorials/moderation-stats", {
           credentials: "include",
           headers: bearerHeaders(token),
         }),
@@ -105,7 +106,7 @@ export const adminApi = {
   adminBlogModerations: (a: AuthSession, cursor?: string | null) =>
     jsonOrThrow<{ moderations: BlogModerationRecord[]; nextCursor: string | null }>(
       callWithRefresh(a, (token) =>
-        fetch(
+        fetchWithExecutionGuard(
           `/api/admin/tutorials/moderations${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
           { credentials: "include", headers: bearerHeaders(token) },
         ),
@@ -117,7 +118,7 @@ export const adminApi = {
   listTutorialEvalSpecs: (a: AuthSession, cursor?: string | null) =>
     jsonOrThrow<{ specs: TutorialEvalSpec[]; nextCursor?: string | null }>(
       callWithRefresh(a, (token) =>
-        fetch(
+        fetchWithExecutionGuard(
           `/api/admin/tutorials/case-specs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
           { credentials: "include", headers: bearerHeaders(token) },
         ),
@@ -127,7 +128,7 @@ export const adminApi = {
   createTutorialEvalSpec: (a: AuthSession, draft: TutorialEvalSpecDraft) =>
     jsonOrThrow<{ spec: TutorialEvalSpec }>(
       callWithRefresh(a, (token) =>
-        fetch("/api/admin/tutorials/case-specs", {
+        fetchWithExecutionGuard("/api/admin/tutorials/case-specs", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -139,7 +140,7 @@ export const adminApi = {
   listTutorialEvalJobs: (a: AuthSession, cursor?: string | null) =>
     jsonOrThrow<{ jobs: TutorialEvalJob[]; nextCursor?: string | null }>(
       callWithRefresh(a, (token) =>
-        fetch(
+        fetchWithExecutionGuard(
           `/api/admin/tutorials/eval-jobs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
           { credentials: "include", headers: bearerHeaders(token) },
         ),
@@ -153,7 +154,7 @@ export const adminApi = {
   ) =>
     jsonOrThrow<{ job: TutorialEvalJob }>(
       callWithRefresh(a, (token) =>
-        fetch("/api/admin/tutorials/eval-jobs", {
+        fetchWithExecutionGuard("/api/admin/tutorials/eval-jobs", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -170,7 +171,7 @@ export const adminApi = {
   listTutorialEvalCompass: (a: AuthSession, cursor?: string | null) =>
     jsonOrThrow<{ items?: TutorialEvalCompassItem[]; notes?: TutorialEvalCompassItem[]; nextCursor?: string | null }>(
       callWithRefresh(a, (token) =>
-        fetch(
+        fetchWithExecutionGuard(
           `/api/admin/tutorials/compass${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""}`,
           { credentials: "include", headers: bearerHeaders(token) },
         ),
@@ -183,7 +184,7 @@ export const adminApi = {
   recordTutorialEvalResult: (a: AuthSession, input: TutorialEvalRecordInput) =>
     jsonOrThrow<{ ok?: boolean; job?: TutorialEvalJob }>(
       callWithRefresh(a, (token) =>
-        fetch(`/api/admin/tutorials/eval-jobs/${encodeURIComponent(input.jobId)}/evidence`, {
+        fetchWithExecutionGuard(`/api/admin/tutorials/eval-jobs/${encodeURIComponent(input.jobId)}/evidence`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -201,7 +202,7 @@ export const adminApi = {
   adminMarketplacePending: (a: AuthSession) =>
     jsonOrThrow<{ pending: MarketplacePending[] }>(
       callWithRefresh(a, (t) =>
-        fetch("/api/admin/marketplace/pending", {
+        fetchWithExecutionGuard("/api/admin/marketplace/pending", {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -212,7 +213,7 @@ export const adminApi = {
   adminMarketplaceAiReviews: (a: AuthSession) =>
     jsonOrThrow<{ reviews: MarketplaceAiReview[] }>(
       callWithRefresh(a, (t) =>
-        fetch("/api/admin/marketplace/ai-reviews", {
+        fetchWithExecutionGuard("/api/admin/marketplace/ai-reviews", {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -233,7 +234,7 @@ export const adminApi = {
   ) =>
     jsonOrThrow<{ ok: boolean }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/admin/marketplace/${encodeURIComponent(versionId)}/review`, {
+        fetchWithExecutionGuard(`/api/admin/marketplace/${encodeURIComponent(versionId)}/review`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -251,7 +252,7 @@ export const adminApi = {
   ) =>
     jsonOrThrow<MarketplaceReviewBatchResult>(
       callWithRefresh(a, (t) =>
-        fetch("/api/admin/marketplace/review-batch", {
+        fetchWithExecutionGuard("/api/admin/marketplace/review-batch", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -264,7 +265,7 @@ export const adminApi = {
   adminMarketplaceRevoke: (a: AuthSession, slug: string, reason?: string) =>
     jsonOrThrow<{ ok: boolean; affectedInstalls: number; affectedUserIds: number[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/admin/marketplace/${encodeURIComponent(slug)}/revoke`, {
+        fetchWithExecutionGuard(`/api/admin/marketplace/${encodeURIComponent(slug)}/revoke`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -281,7 +282,7 @@ export const adminApi = {
   setMarketplaceFeatured: (a: AuthSession, slug: string, featuredRank: number | null) =>
     jsonOrThrow<{ ok: boolean; slug: string; featuredRank: number | null }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/admin/marketplace/${encodeURIComponent(slug)}/featured`, {
+        fetchWithExecutionGuard(`/api/admin/marketplace/${encodeURIComponent(slug)}/featured`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),

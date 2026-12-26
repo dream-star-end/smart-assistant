@@ -1,3 +1,4 @@
+import { advisorEngineSettings } from './settings/sessionPolicy.js'
 import { isBilledAdvisorMasterAdmittedEngine } from './engine/engineDelegateCapabilities.js'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -121,7 +122,7 @@ export const ADVISOR_PREAMBLE = [
  */
 export const PROVEN_HERMETIC_ADVISOR_ENGINES = ['antigravity'] as const
 
-export function openAdvisorEngines(env: NodeJS.ProcessEnv = process.env): Set<string> {
+export function openAdvisorEngines(env: NodeJS.ProcessEnv = advisorEngineSettings()): Set<string> {
   const raw = env.OC_ADVISOR_OPEN_ENGINES
   if (raw === '') return new Set()
   const engines = new Set<string>(PROVEN_HERMETIC_ADVISOR_ENGINES)
@@ -135,7 +136,7 @@ export function openAdvisorEngines(env: NodeJS.ProcessEnv = process.env): Set<st
 
 export function isAdvisorEngineOpen(
   engine: string | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = advisorEngineSettings(),
   provenEngines?: Iterable<string>,
 ): boolean {
   if (!engine || engine === 'ccb') return false

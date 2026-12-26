@@ -23,6 +23,7 @@
  *      automatically re-inject fresh full platform context once and advance
  *      `injectedAfterBaseline` after that turn succeeds.
  */
+import { antigravityPromptSettings } from '../settings/toolProcesses.js'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   chmodSync,
@@ -137,7 +138,7 @@ function stateFilePath(antigravityRootDir: string, sessionKey: string): string {
 /** `OC_ANTIGRAVITY_DEDUP_CONTEXT` wins; else `<openClaudeHome>/runtime-flags/antigravity-dedup-context`; default `on`. */
 export function resolveAntigravityDedupMode(
   openClaudeHome: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = antigravityPromptSettings(),
 ): AntigravityDedupMode {
   let raw = env.OC_ANTIGRAVITY_DEDUP_CONTEXT
   if (raw === undefined || raw.trim() === '') {

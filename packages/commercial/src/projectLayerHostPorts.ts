@@ -4,6 +4,14 @@
  * Official default host path is the deployed canonical copy; worktree/test
  * must pass an explicit override. hostApply never re-resolves.
  */
+import {
+  hostBin,
+  applyArmed,
+  allowLiveReadOverride,
+  liveReadScriptOverride,
+  projectLayerApiBase,
+  projectManifestRoot,
+} from './configRegistry/projectLayerSettings.js'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -74,7 +82,7 @@ function sha256FileSync(path: string): string {
 export function resolveLiveReadScript(explicit?: string): string {
   const path =
     (explicit && explicit.trim()) ||
-    process.env.OC_OCV5_LIVE_READ_SCRIPT?.trim() ||
+    liveReadScriptOverride() ||
     CANONICAL_HOST_LIVE_READ_SCRIPT
   if (!existsSync(path)) throw new Error(`live_read_script_missing:${path}`)
   return path
@@ -93,7 +101,7 @@ export function openLiveReadHandle(opts?: {
 }
 
 export function assertCanonicalReadyForApply(handle: LiveReadHandle): void {
-  const allow = process.env.OC_OCV5_LIVE_READ_ALLOW_OVERRIDE === '1'
+  const allow = allowLiveReadOverride()
   if (handle.path !== CANONICAL_HOST_LIVE_READ_SCRIPT && !allow) {
     throw new Error('apply_requires_canonical_script')
   }
@@ -149,9 +157,7 @@ export type LiveSnapshot = {
   applyModesWired?: string[]
 }
 
-export function hostBin(): string {
-  return process.env.OC_HOST_BIN || '/home/agent/.local/bin/host'
-}
+export { hostBin }
 
 /** Coordinator runs in the uid3 container; host python must see the host path. */
 export function liveReadScriptPathForHost(path: string): string {
@@ -252,15 +258,7 @@ export function portsFromSnapshot(snap: LiveSnapshot): ProjectLayerLivePorts {
   }
 }
 
-export function applyArmed(): boolean {
-  return process.env.OPENCLAUDE_PROJECT_LAYER_APPLY === '1'
-}
-
-function projectLayerApiBase(): string {
-  const base = process.env.OC_PROJECT_LAYER_API_BASE || process.env.OC_GATEWAY_BASE_URL || ''
-  if (!base) throw new Error('project_layer_api_base_missing')
-  return base.replace(/\/+$/, '')
-}
+export { applyArmed }
 
 function projectLayerApiToken(): string {
   return process.env.OC_PROJECT_LAYER_API_TOKEN || process.env.OC_GATEWAY_TOKEN || ''
@@ -562,7 +560,7 @@ export function makeApplyPorts(opts: {
   }
 }
 
-export function writeManifestPath(operationId: string, home = process.env.OPENCLAUDE_HOME || ''): string {
-  const base = process.env.OPENCLAUDE_GENERATED_DIR || join(home || '/home/agent/.openclaude', 'generated')
+export function writeManifestPath(operationId: string, home?: string): string {
+  const base = projectManifestRoot(home)
   return join(base, 'ocv5-mig-manifests', `${operationId}.json`)
 }

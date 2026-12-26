@@ -1,3 +1,5 @@
+import { join } from 'node:path'
+
 /** Read switches per assembly. Flag parsing and write enforcement remain in writeControls. */
 export function systemActionWriteSettings(env: NodeJS.ProcessEnv = process.env) {
   return {
@@ -20,4 +22,9 @@ export function proposalKeyringPath(env: NodeJS.ProcessEnv = process.env): strin
 
 export function inlineProposalKeyring(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return env[PROPOSAL_KEYRING_JSON_ENV]?.trim()
+}
+
+/** Defer the storage default when the operator has supplied a full path or a home override. */
+export function connectorPolicyPath(home: () => string, env: NodeJS.ProcessEnv = process.env): string {
+  return env.OPENCLAUDE_ACTION_POLICY_PATH?.trim() || join(env.OPENCLAUDE_HOME?.trim() || home(), 'action-policy.yaml')
 }

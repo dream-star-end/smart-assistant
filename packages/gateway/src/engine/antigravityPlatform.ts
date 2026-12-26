@@ -1,4 +1,6 @@
+import { antigravityStickyHomeSettings, stickyLaunchMode } from '../settings/toolProcesses.js'
 import {
+  isEngineLocalTurnExempt, platformHome,
   antigravityProjectionSettings, mcpBridgeLaunchSettings, mcpEndpointProbeSettings, memoryMcpLaunchSettings,
 } from '../gatewayRuntimeSettings.js'
 import { createLogger } from '../logger.js'
@@ -243,7 +245,7 @@ function projectHostPathDir(launchHome: string, hostBin: string | null | undefin
 }
 
 export function antigravityRoot(): string {
-  const openClaudeHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+  const openClaudeHome = platformHome()?.trim() || paths.home
   return privateDir(join(openClaudeHome, 'antigravity-cli'))
 }
 
@@ -316,7 +318,7 @@ interface LaunchOwnerRecord {
 /** `OC_ANTIGRAVITY_STICKY_LAUNCH_HOME` wins; else `<openClaudeHome>/runtime-flags/antigravity-sticky-launch-home`; default `on`. */
 export function resolveAntigravityStickyLaunchMode(
   openClaudeHome: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = antigravityStickyHomeSettings(),
 ): AntigravityStickyLaunchMode {
   let raw = env.OC_ANTIGRAVITY_STICKY_LAUNCH_HOME
   if (raw === undefined || raw.trim() === '') {
@@ -326,9 +328,7 @@ export function resolveAntigravityStickyLaunchMode(
     })
     raw = buf ? buf.toString('utf8') : undefined
   }
-  const normalized = raw?.trim().toLowerCase()
-  if (normalized === 'off' || normalized === '0' || normalized === 'false') return 'off'
-  return 'on'
+  return stickyLaunchMode(raw)
 }
 
 function sleepSyncMs(ms: number): void {
@@ -734,7 +734,7 @@ function buildAntigravityMcpServerEntry(params: {
       OPENCLAUDE_HOME: openClaudeHome, OPENCLAUDE_SESSION_KEY: input.sessionKey,
       OPENCLAUDE_GATEWAY_PORT: String(input.gatewayPort), OPENCLAUDE_GATEWAY_TOKEN_FILE: tokenFile, OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
       OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth), OPENCLAUDE_ENGINE: 'antigravity', ...mcpBrokerEnv,
-      ...(process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' ? { OPENCLAUDE_DOGFOOD_SKILL_SECTIONS: '1' } : {}),
+      ...(isEngineLocalTurnExempt() ? { OPENCLAUDE_DOGFOOD_SKILL_SECTIONS: '1' } : {}),
       ...(!readOnly && !assistantOrchestrator && hostPathDir ? { BASH_ENV: join(launchHome, '.profile') } : {}),
       ...(readOnly ? { OC_READ_ONLY_TURN: '1', OPENCLAUDE_ADVISOR_READ_ONLY: '1' } : {}),
       ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),

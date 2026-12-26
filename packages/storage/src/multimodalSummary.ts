@@ -18,6 +18,11 @@
 import { open, realpath, constants } from 'node:fs/promises'
 import { extname, isAbsolute } from 'node:path'
 import { paths } from './paths.js'
+import { requestSummaryText } from './retrievalHttp.js'
+import { type SummaryProviderConfig, summaryConfigFromEnv } from './retrievalSettings.js'
+
+export { type SummaryProviderConfig, summaryConfigFromEnv }
+export { isSummaryAvailable } from './retrievalSettings.js'
 
 // ── Types ────────────────────────────────────────
 
@@ -35,13 +40,6 @@ export interface SummaryProvider {
   summarizeImage(base64: string, mimeType: string, context?: string): Promise<string>
   /** Summarize a text document. */
   summarizeText(text: string, context?: string): Promise<string>
-}
-
-export interface SummaryProviderConfig {
-  apiKey?: string
-  baseUrl?: string
-  model?: string
-  maxTokens?: number
 }
 
 // ── Path safety ──────────────────────────────────
@@ -184,36 +182,7 @@ export class ClaudeSummaryProvider implements SummaryProvider {
     system: string,
     content: Array<Record<string, unknown>>,
   ): Promise<string> {
-    const resp = await fetch(`${this.baseUrl}/v1/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-api-key': this.apiKey,
-        'anthropic-version': '2023-06-01',
-      },
-      body: JSON.stringify({
-        model: this.model,
-        max_tokens: this.maxTokens,
-        system,
-        messages: [{ role: 'user', content }],
-      }),
-    })
-
-    if (!resp.ok) {
-      const body = await resp.text().catch(() => '')
-      const safeBody = body.slice(0, 200).replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***')
-      throw new Error(`Summary API error ${resp.status}: ${safeBody}`)
-    }
-
-    const json = await resp.json() as {
-      content: Array<{ type: string; text?: string }>
-    }
-
-    const textBlock = json.content?.find(b => b.type === 'text')
-    if (!textBlock?.text) {
-      throw new Error('Summary API returned no text content')
-    }
-    return textBlock.text
+    return requestSummaryText(this.baseUrl, this.apiKey, this.model, this.maxTokens, system, content)
   }
 }
 
@@ -221,39 +190,12 @@ export class ClaudeSummaryProvider implements SummaryProvider {
 
 let _provider: SummaryProvider | null = null
 
-export function summaryConfigFromEnv(): SummaryProviderConfig {
-  const raw = process.env.SUMMARY_MAX_TOKENS
-  let maxTokens = 300
-  if (raw !== undefined) {
-    if (!/^\d+$/.test(raw.trim())) {
-      throw new Error(`Invalid SUMMARY_MAX_TOKENS: "${raw}"`)
-    }
-    const parsed = Number(raw.trim())
-    if (!Number.isFinite(parsed) || parsed <= 0 || !Number.isInteger(parsed)) {
-      throw new Error(`Invalid SUMMARY_MAX_TOKENS: "${raw}"`)
-    }
-    maxTokens = parsed
-  }
-
-  return {
-    apiKey: process.env.SUMMARY_API_KEY ?? process.env.ANTHROPIC_API_KEY ?? '',
-    baseUrl: process.env.SUMMARY_BASE_URL,
-    model: process.env.SUMMARY_MODEL,
-    maxTokens,
-  }
-}
-
 export function getSummaryProvider(config?: SummaryProviderConfig): SummaryProvider {
   if (_provider) return _provider
 
   const cfg = config ?? summaryConfigFromEnv()
   _provider = new ClaudeSummaryProvider(cfg)
   return _provider
-}
-
-export function isSummaryAvailable(): boolean {
-  const key = process.env.SUMMARY_API_KEY ?? process.env.ANTHROPIC_API_KEY ?? ''
-  return key.length > 0
 }
 
 export function resetSummaryProvider(): void {

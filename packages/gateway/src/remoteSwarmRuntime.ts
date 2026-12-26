@@ -4,6 +4,7 @@
  * Thin facade over `packages/gateway/src/remoteSwarm/{types,boardWaiters,workerScheduler,operatorControl}.ts`,
  * preserving 100% of named exports, HMAC caller-token authority, and on-disk lock/roster semantics.
  */
+import { swarmWorkerLimit } from './settings/sessionPolicy.js'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -207,7 +208,7 @@ export class RemoteSwarmRuntime {
     log?: { warn?: (msg: string, fields?: Record<string, unknown>) => void }
   }) {
     this.rootBase = opts?.rootBase ?? antigravityRoot()
-    const envRaw = (process.env.OC_REMOTE_SWARM_MAX_WORKERS ?? '').trim().toLowerCase()
+    const envRaw = (swarmWorkerLimit() ?? '').trim().toLowerCase()
     const envCap =
       !envRaw || envRaw === '0' || envRaw === 'unlimited' || envRaw === 'inf' || envRaw === 'infinity'
         ? 0

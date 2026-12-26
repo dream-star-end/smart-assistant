@@ -43,7 +43,8 @@ import {
   sendJson,
 } from "./util.js";
 import type { CommercialHttpDeps, RequestContext } from "./handlers.js";
-import { requireAuth, type AuthedUser } from "./auth.js";
+import type { AuthedUser } from "./auth.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import {
   makePgApiKeyRepo,
   ApiKeyRepoError,
@@ -206,7 +207,7 @@ export async function handleListMyApiKeys(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   requireDeveloperApiAccess(user, deps);
   const repo = makePgApiKeyRepo(getPool());
   const rows = await repo.list(BigInt(user.id));
@@ -224,7 +225,7 @@ export async function handleCreateMyApiKey(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   requireDeveloperApiAccess(user, deps);
   const body = await readJsonBody(req);
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
@@ -322,7 +323,7 @@ export async function handleUpdateMyApiKey(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   requireDeveloperApiAccess(user, deps);
   const id = parseKeyIdPath(req);
   const body = await readJsonBody(req);
@@ -397,7 +398,7 @@ export async function handleListMyDeveloperApiModels(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   requireDeveloperApiAccess(user, deps);
 
   let catalogSnapshot: ModelCatalogSnapshot | null = null;
@@ -449,7 +450,7 @@ export async function handleGetMyApiKeyUsage(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   requireDeveloperApiAccess(user, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const window = parseUsageWindowQuery(url);
@@ -480,7 +481,7 @@ export async function handleListMyApiKeyUsageRecent(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   requireDeveloperApiAccess(user, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const window = parseUsageWindowQuery(url);
@@ -520,7 +521,7 @@ export async function handleListMyApiKeyMessages(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   requireDeveloperApiAccess(user, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const parsedKey = parseApiKeyIdQuery(url.searchParams.get("key_id"));
@@ -572,7 +573,7 @@ export async function handleRevokeMyApiKey(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   requireDeveloperApiAccess(user, deps);
   const id = parseKeyIdPath(req);
 

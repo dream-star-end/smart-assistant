@@ -1,3 +1,4 @@
+import { oauthCliVersion, personalBrowserSettings } from './settings/containerRuntime.js'
 import {
   baselineSkillsDirSetting,
   containerOwnerSetting,
@@ -181,7 +182,7 @@ export { GATEWAY_PENDING_PERMISSION_TTL_MS, BLOCKING_USER_INPUT_TOOLS, _isBlocki
 
 void _stripPrivateRoutingFields
 
-export const CLAUDE_OAUTH_USER_AGENT = `claude-cli/${process.env.OPENCLAUDE_CC_VERSION_FOR_OAUTH || '2.1.888'} (external, cli)`
+export const CLAUDE_OAUTH_USER_AGENT = `claude-cli/${oauthCliVersion() || '2.1.888'} (external, cli)`
 
 const DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT: LocalExecutionPort = {
   resolveLocalExecutionIfEnforced,
@@ -317,13 +318,13 @@ export class Gateway extends GatewayRuntimeState {
   private static readonly PENDING_PERMISSION_TTL_MS = GATEWAY_PENDING_PERMISSION_TTL_MS
   private static readonly DETACHED_ASK_USER_TTL_MS = DETACHED_ASK_USER_TTL_MS
   private static readonly PENDING_PERMISSION_SWEEP_MS = PENDING_PERMISSION_SWEEP_MS
-  private _modelAuthority = ModelAuthorityConsumer.fromEnv(process.env, (event, fields) =>
+  private _modelAuthority = ModelAuthorityConsumer.fromEnv(undefined, (event, fields) =>
     this.log.error(event, fields),
   )
   /** @internal */ readonly _failClosedOnRunningCasMiss = failClosedOnRunningCasMiss
   /** @internal */ readonly _runDurableDispatchAdmission = runDurableDispatchAdmission
   /** @internal */ _hasSystemHelpRelay(): boolean { return this.localTools.hasSystemHelpRelay() }
-  /** @internal */ _dispatchAuthority = DispatchAuthorityConsumer.fromEnv(process.env)
+  /** @internal */ _dispatchAuthority = DispatchAuthorityConsumer.fromEnv()
   private static readonly REPO_BIND_HELLO_GRACE_MS = REPO_BIND_HELLO_GRACE_MS
   private static readonly REPO_BIND_PENDING_TIMEOUT_MS = REPO_BIND_PENDING_TIMEOUT_MS
   private _repoWorkspace = new SessionRepoWorkspaceManager({
@@ -333,7 +334,6 @@ export class Gateway extends GatewayRuntimeState {
       this.log.error(msg, undefined, fields ? new Error(JSON.stringify(fields)) : undefined),
   })
 
-  private containerOwnerId(): string | undefined { return containerOwnerSetting() }
 
   constructor(/** @internal */ readonly deps: GatewayDeps) {
     super(deps.config.gateway.outboundRing ?? {})
@@ -342,7 +342,7 @@ export class Gateway extends GatewayRuntimeState {
     this.assistantRoutesIo = attachGatewayAssistant(this, {
       delegation: assistantDelegation,
       snapshotPeekProjection: () => this.sessions.snapshotPeekProjection(),
-      uid: this.containerOwnerId(),
+      uid: containerOwnerSetting(),
       port: () => this._resolveToolBrokerGatewayPort(),
       replay: args => this.injectSendToAgentCallback(args),
       sendLocal: args => this.trySendToAgentCallbackDispatch(args),
@@ -548,7 +548,7 @@ export class Gateway extends GatewayRuntimeState {
   private readonly preAuthRoutesIo: PreAuthRoutesIo = buildPreAuthRoutesIo(
     this,
     {
-      ultraOwner: () => this.containerOwnerId(),
+      ultraOwner: () => containerOwnerSetting(),
       handleSystemHelp: (req, res) => this.localTools.handleSystemHelp(req, res),
       handleRemoteSwarmLocal: (req, res, url) =>
         handleGatewayRemoteSwarmHttp({
@@ -664,7 +664,7 @@ export class Gateway extends GatewayRuntimeState {
   private liveBrowserHttpHost() {
     return {
       controller: this.liveBrowser,
-      hasAgent: async (id: string) => isPersonalStudioBrowser(id, process.env) || (await this._getAgentsConfig()).agents.some((a) => a.id === id),
+      hasAgent: async (id: string) => isPersonalStudioBrowser(id, personalBrowserSettings()) || (await this._getAgentsConfig()).agents.some((a) => a.id === id),
       sendJson: (r: ServerResponse, c: number, b: unknown) => this.sendJson(r, c, b),
       sendError: (r: ServerResponse, c: number, m: string) => this.sendError(r, c, m),
     }

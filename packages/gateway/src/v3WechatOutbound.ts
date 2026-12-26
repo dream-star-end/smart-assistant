@@ -50,6 +50,7 @@
  *   Drain resumes from the same dir on next boot.
  */
 
+import { outboundChannelSettings } from './settings/containerRuntime.js'
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import { request as undiciRequest } from "undici"
@@ -105,7 +106,7 @@ export interface V3WechatOutboundConfig {
 
 /** Read env-driven config。两个 env 都缺 → null(personal / dev 不挂 adapter)。 */
 export function readV3WechatOutboundConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = outboundChannelSettings(),
 ): V3WechatOutboundConfig | null {
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN

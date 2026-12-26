@@ -1,9 +1,10 @@
 /** Container → master privacy-safe tool-call reporter + bounded local diagnostic ring. */
 
+import { cliHomeDirectory, toolFailureEndpoint, toolFailureSettings } from './settings/containerRuntime.js'
+import { usesLiveSettings } from './settings/sessionPolicy.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { atomicWriteJson } from '@openclaude/kernel'
@@ -66,12 +67,12 @@ const ORPHAN_TMP_NAME_RE = /\.tmp-[A-Za-z0-9._-]+$/
 
 export const TOOL_FAILURE_AUDIT_ENV = 'OC_TOOL_FAILURE_AUDIT'
 
-export function isToolFailureAuditEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  if (env === process.env) {
+export function isToolFailureAuditEnabled(env?: NodeJS.ProcessEnv): boolean {
+  if (usesLiveSettings(env)) {
     const hot = runtimeConfigClient.getRuntimeValue(TOOL_FAILURE_AUDIT_ENV)
     if (typeof hot === 'boolean') return hot
   }
-  return env[TOOL_FAILURE_AUDIT_ENV] === '1'
+  return (env ?? toolFailureSettings())[TOOL_FAILURE_AUDIT_ENV] === '1'
 }
 
 export interface ToolFailureReportConfig {
@@ -439,24 +440,15 @@ export class ToolFailureReportError extends Error {
 }
 
 export function readToolFailureReportConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): ToolFailureReportConfig | null {
   // 显式开关叠加既有 env 条件:OC_TOOL_FAILURE_AUDIT != '1' 时无条件视为未配置。
   if (!isToolFailureAuditEnabled(env)) return null
-  const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
-  const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
-  if (!base || !token) return null
-  return {
-    masterBaseUrl: base.replace(/\/+$/, ''),
-    containerToken: token,
-  }
+  return toolFailureEndpoint(env)
 }
 
 export function defaultToolFailureQueueDir(): string {
-  const home =
-    process.env.OPENCLAUDE_HOME?.trim() ||
-    join(process.env.HOME?.trim() || homedir(), '.openclaude')
-  return join(home, 'tool-failure-report.d')
+  return join(cliHomeDirectory(), 'tool-failure-report.d')
 }
 
 type QueueKind = 'failure' | 'rollup' | 'turn'

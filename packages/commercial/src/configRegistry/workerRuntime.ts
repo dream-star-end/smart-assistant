@@ -58,3 +58,12 @@ export function isSystemActionsEnabled(env: NodeJS.ProcessEnv): boolean {
     ? env.OC_SYSTEM_ACTIONS_ENABLED === "1"
     : configRegistry.get<boolean>("system_actions_enabled");
 }
+
+/** Only an isolated injected source bypasses the live database-backed switch. */
+export function communityBlogEnabled(env?: NodeJS.ProcessEnv): boolean {
+  if (env !== undefined && env !== process.env) {
+    const raw = env.OC_COMMUNITY_BLOG_ENABLED?.trim().toLowerCase()
+    return raw === '1' || raw === 'true'
+  }
+  return configRegistry.get<boolean>('community_blog_enabled')
+}

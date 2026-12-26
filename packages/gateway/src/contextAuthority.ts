@@ -17,6 +17,7 @@
  * - companion (A5): this registry is the companion record. There is no CLI
  *   reader yet, so there is no file.
  */
+import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   DEFAULT_MEMORY_SEARCH_POLICY,
@@ -95,7 +96,7 @@ export class ContextAuthorityRegistry {
     this.now = deps.now ?? Date.now
     this.randomId = deps.randomId ?? randomUUID
     this.boot = this.randomId()
-    this.domainId = deps.domainId ?? (process.env.OC_USER_ID?.trim() || 'default')
+    this.domainId = deps.domainId ?? (containerOwnerSetting()?.trim() || 'default')
     this.root = deps.root ?? paths.home
   }
 

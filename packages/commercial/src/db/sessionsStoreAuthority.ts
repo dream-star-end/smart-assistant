@@ -13,6 +13,7 @@
 //   · decideSessionsStorePgUnreachable —— PG **不可达**(连接错误)时的兜底裁决。
 // resolveSessionsStoreAuthority 是读 env+PG+manifest+nonce 的 async 装配壳。
 
+import { sessionManifestPathOverride, sessionStoreIntent } from "../configRegistry/sessionStorageSettings.js";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Pool } from "pg";
@@ -219,8 +220,8 @@ export function decideSessionsStorePgUnreachable(
 }
 
 /** 本地权威 manifest 路径；双 slot 可用 env 覆盖为同一份 A-slot 权威文件。 */
-export function defaultManifestPath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.OC_SESSIONS_MANIFEST_PATH?.trim();
+export function defaultManifestPath(env?: NodeJS.ProcessEnv): string {
+  const override = sessionManifestPathOverride(env);
   if (override) return override;
   return join(paths.home, "sessions-store-authority.json");
 }
@@ -327,8 +328,8 @@ export interface ResolveSessionsStoreOptions {
 export async function resolveSessionsStoreAuthority(
   opts: ResolveSessionsStoreOptions = {},
 ): Promise<SessionsStoreDecision> {
-  const effectiveEnv = opts.env ?? process.env;
-  const env = parseSessionsStoreEnv(effectiveEnv.OC_SESSIONS_STORE);
+  const effectiveEnv = opts.env ?? undefined;
+  const env = parseSessionsStoreEnv(sessionStoreIntent(effectiveEnv));
   const pool = opts.pool ?? getPool();
   const manifestPath = opts.manifestPath ?? defaultManifestPath(effectiveEnv);
   // 灾难 nonce 与 manifest 同目录(backfill disaster-restore 写在 dirname(manifest) 下)。

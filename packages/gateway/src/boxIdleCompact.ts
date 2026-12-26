@@ -1,3 +1,4 @@
+import { boxCompactSettings } from './settings/sessionPolicy.js'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -402,12 +403,12 @@ export const IDLE_OPS_KEEP = 3
 
 /** Restores the pre-OCV5-297 behavior: dispatch an idle turn after every
  * terminal Box turn regardless of the leaf's compactRequired. */
-export function idleCompactAlways(env: NodeJS.ProcessEnv = process.env): boolean {
+export function idleCompactAlways(env: NodeJS.ProcessEnv = boxCompactSettings()): boolean {
   return env.OC_BOX_IDLE_COMPACT_ALWAYS === '1'
 }
 
 /** Bounded wait for a pending proof within one call. */
-export function idleProofWaitMs(env: NodeJS.ProcessEnv = process.env): number {
+export function idleProofWaitMs(env: NodeJS.ProcessEnv = boxCompactSettings()): number {
   const raw = Number(env.OC_BOX_IDLE_PROOF_WAIT_MS)
   return Number.isSafeInteger(raw) && raw >= 0 && raw <= 120_000 ? raw : 15_000
 }

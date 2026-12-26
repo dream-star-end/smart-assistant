@@ -133,7 +133,7 @@ export async function resolveCronJobExecution(args: {
   defaultModel?: string | null
   env?: NodeJS.ProcessEnv
 }): Promise<CronModelResolution> {
-  const env = args.env ?? process.env
+  const env = args.env
   const modelCheck = normalizeCronModelField(args.explicitModel)
   if (!modelCheck.ok) {
     return {

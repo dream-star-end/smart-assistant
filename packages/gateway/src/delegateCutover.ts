@@ -5,6 +5,7 @@
  * running rows `paused_for_cutover` with checkpoint `none` — no SIGTERM,
  * no `failed`. G1 reconciler then ClaimPaused or killed_by_cutover.
  */
+import { delegateCutoverSettings } from './settings/sessionPolicy.js'
 import { sleep as kernelSleep } from '@openclaude/kernel'
 import { DELEGATE_CUTOVER_FREEZE_MS } from '@openclaude/protocol'
 import type { DelegateJobSnapshot, DelegateJobStore } from './delegateJobs.js'
@@ -32,7 +33,7 @@ export type BeginCutoverResult = {
 
 const defaultSleep = (ms: number): Promise<void> => kernelSleep(ms, { unref: true })
 
-export function resolveDelegateCutoverFreezeMs(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveDelegateCutoverFreezeMs(env: NodeJS.ProcessEnv = delegateCutoverSettings()): number {
   const n = Number.parseInt(String(env.OC_DELEGATE_CUTOVER_FREEZE_MS ?? ''), 10)
   if (!Number.isFinite(n) || n < 0) return DELEGATE_CUTOVER_FREEZE_MS
   return Math.min(DELEGATE_CUTOVER_FREEZE_MS, Math.floor(n))

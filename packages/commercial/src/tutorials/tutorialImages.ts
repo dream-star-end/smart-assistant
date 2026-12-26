@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import sharp, { type Metadata } from 'sharp'
 
-import { configRegistry } from '../configRegistry/index.js'
+export { communityBlogEnabled } from '../configRegistry/workerRuntime.js'
 import { query, tx, type QueryRunner } from '../db/queries.js'
 import { sanitizeTutorialImageBytes } from './snapshotSanitizer.js'
 
@@ -34,14 +34,6 @@ export class TutorialImageError extends Error {
     super(message)
     this.name = 'TutorialImageError'
   }
-}
-
-export function communityBlogEnabled(env?: NodeJS.ProcessEnv): boolean {
-  if (env !== undefined && env !== process.env) {
-    const raw = env.OC_COMMUNITY_BLOG_ENABLED?.trim().toLowerCase()
-    return raw === '1' || raw === 'true'
-  }
-  return configRegistry.get<boolean>('community_blog_enabled')
 }
 
 /** 只认魔数，不信 Content-Type。 */

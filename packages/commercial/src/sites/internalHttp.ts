@@ -1,11 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import { SITES_AGENT_INTERNAL_PREFIX } from '@openclaude/protocol'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import {
   HttpError,
   REQUEST_ID_HEADER,
@@ -466,11 +463,7 @@ export function makeSitesInternalHandler(deps: SitesInternalDeps): SitesInternal
     try {
       let userId: number
       try {
-        const identity = await verifyContainerIdentity(
-          deps.identityRepo,
-          ctx,
-          req.headers.authorization,
-        )
+        const identity = await admitContainerRequest(req, ctx, deps.identityRepo)
         userId = identity.userId
       } catch (err) {
         if (err instanceof ContainerIdentityError) {

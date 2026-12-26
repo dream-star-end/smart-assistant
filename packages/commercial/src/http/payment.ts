@@ -30,7 +30,7 @@ import {
   sendJson,
   sendText,
 } from "./util.js";
-import { requireAuth } from "./auth.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import { DEFAULT_RATE_LIMITS, enforceRateLimit, type CommercialHttpDeps, type RequestContext } from "./handlers.js";
 import {
   listPlans,
@@ -152,7 +152,7 @@ export async function handleListPlans(
   // (不抛 401 —— 这是公开端点)
   let userId: string | null = null;
   try {
-    const u = await requireAuth(req, deps.jwtSecret);
+    const u = await admitRequest("signed-in", req, deps);
     userId = u.id;
   } catch (err) {
     // 2026-04-21 安全审计 Medium#4:此前这个 catch 完全静默,让老用户反馈
@@ -197,7 +197,7 @@ export async function handleCreateHupi(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const gateway = resolvePaymentGatewayFromDeps(deps);
   if (!gateway.ready || !gateway.activeProvider) {
     throw new HttpError(503, "PAYMENT_NOT_READY", "payment gateway is not configured");
@@ -763,7 +763,7 @@ export async function handleGetOrder(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret);
+  const user = await admitRequest("signed-in", req, deps);
   const orderNo = extractOrderNoFromUrl(req.url ?? "/");
   if (!orderNo) throw new HttpError(400, "VALIDATION", "order_no is required");
 

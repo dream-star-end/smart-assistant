@@ -1,3 +1,4 @@
+import { hostExecutablePath } from '../configRegistry/hostProcessSettings.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -314,9 +315,7 @@ export function resolveBwrapBinary(): string {
       throw new SitesError('EDGE_UNAVAILABLE', '边缘安全沙箱 bwrap 不可用', 503, true)
     return cachedBwrapBin
   }
-  const envPath = (process.env.PATH ?? '')
-    .split(':')
-    .filter(Boolean)
+  const envPath = hostExecutablePath(':')
     .map((d) => join(d, 'bwrap'))
   for (const cand of ['/usr/bin/bwrap', '/bin/bwrap', ...envPath]) {
     if (isExecutable(cand)) {

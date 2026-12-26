@@ -13,6 +13,11 @@
  *     RERANK_BASE_URL   — API base URL
  */
 
+import { requestRerank } from './retrievalHttp.js'
+import { type RerankerConfig, rerankerConfigFromEnv } from './retrievalSettings.js'
+
+export { type RerankerConfig, rerankerConfigFromEnv }
+
 // ── Interface ────────────────────────────────────
 
 export interface RerankResult {
@@ -36,19 +41,7 @@ export interface Reranker {
   rerank(query: string, documents: string[], topN?: number): Promise<RerankResult[]>
 }
 
-export interface RerankerConfig {
-  provider?: string
-  model?: string
-  apiKey?: string
-  baseUrl?: string
-  timeoutMs?: number
-}
-
 // ── Shared validation ────────────────────────────
-
-function sanitizeErrorBody(body: string): string {
-  return body.slice(0, 200).replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***')
-}
 
 function clampTopN(topN: number | undefined, docCount: number): number {
   if (topN === undefined) return docCount
@@ -88,10 +81,6 @@ function validateRerankResponse(
 
 // ── Jina Reranker ────────────────────────────────
 
-interface JinaRerankResponse {
-  results: Array<{ index: number; relevance_score: number }>
-}
-
 export class JinaReranker implements Reranker {
   readonly providerId = 'jina'
   readonly modelId: string
@@ -122,27 +111,15 @@ export class JinaReranker implements Reranker {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
 
     try {
-      const resp = await fetch(`${this.baseUrl}/rerank`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: this.modelId,
-          query,
-          documents,
-          top_n: effectiveTopN,
-        }),
-        signal: controller.signal,
-      })
-
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => '')
-        throw new Error(`Rerank API error ${resp.status}: ${sanitizeErrorBody(body)}`)
-      }
-
-      const json = (await resp.json()) as JinaRerankResponse
+      const json = await requestRerank(
+        this.baseUrl,
+        this.apiKey,
+        this.modelId,
+        query,
+        documents,
+        effectiveTopN,
+        controller.signal,
+      )
       return validateRerankResponse(json.results, documents.length)
     } catch (err) {
       if (err instanceof TypeError || (err instanceof DOMException && err.name === 'AbortError')) {
@@ -157,10 +134,6 @@ export class JinaReranker implements Reranker {
 }
 
 // ── Cohere Reranker ──────────────────────────────
-
-interface CohereRerankResponse {
-  results: Array<{ index: number; relevance_score: number }>
-}
 
 export class CohereReranker implements Reranker {
   readonly providerId = 'cohere'
@@ -192,28 +165,15 @@ export class CohereReranker implements Reranker {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
 
     try {
-      const resp = await fetch(`${this.baseUrl}/rerank`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`,
-        },
-        body: JSON.stringify({
-          model: this.modelId,
-          query,
-          // Cohere v2 /rerank accepts a list of strings
-          documents,
-          top_n: effectiveTopN,
-        }),
-        signal: controller.signal,
-      })
-
-      if (!resp.ok) {
-        const body = await resp.text().catch(() => '')
-        throw new Error(`Rerank API error ${resp.status}: ${sanitizeErrorBody(body)}`)
-      }
-
-      const json = (await resp.json()) as CohereRerankResponse
+      const json = await requestRerank(
+        this.baseUrl,
+        this.apiKey,
+        this.modelId,
+        query,
+        documents,
+        effectiveTopN,
+        controller.signal,
+      )
       return validateRerankResponse(json.results, documents.length)
     } catch (err) {
       if (err instanceof TypeError || (err instanceof DOMException && err.name === 'AbortError')) {
@@ -230,15 +190,6 @@ export class CohereReranker implements Reranker {
 // ── Factory ──────────────────────────────────────
 
 let _reranker: Reranker | null = null
-
-export function rerankerConfigFromEnv(): RerankerConfig {
-  return {
-    provider: process.env.RERANK_PROVIDER ?? 'jina',
-    model: process.env.RERANK_MODEL,
-    apiKey: process.env.RERANK_API_KEY ?? '',
-    baseUrl: process.env.RERANK_BASE_URL,
-  }
-}
 
 export function getReranker(config?: RerankerConfig): Reranker {
   if (_reranker) return _reranker

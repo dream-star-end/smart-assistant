@@ -11,6 +11,7 @@
  * actionable error directing clients to HTTP `/api/uploads`.
  */
 
+import { wsPayloadSettings } from './settings/sessionPolicy.js'
 export const DEFAULT_WS_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024
 export const MIN_WS_MAX_PAYLOAD_BYTES = 256 * 1024
 export const MAX_WS_MAX_PAYLOAD_BYTES = 448 * 1024 * 1024
@@ -29,7 +30,7 @@ function parseNonNegativeInt(raw: string | undefined): number | null {
  * Resolve `WebSocketServer` `maxPayload` in bytes.
  * Supports `OC_WS_MAX_PAYLOAD_BYTES` override for emergency rollback.
  */
-export function resolveWsMaxPayloadBytes(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveWsMaxPayloadBytes(env: NodeJS.ProcessEnv = wsPayloadSettings()): number {
   const parsed = parseNonNegativeInt(env.OC_WS_MAX_PAYLOAD_BYTES)
   if (parsed === null || parsed < MIN_WS_MAX_PAYLOAD_BYTES) {
     return DEFAULT_WS_MAX_PAYLOAD_BYTES
@@ -41,7 +42,7 @@ export function resolveWsMaxPayloadBytes(env: NodeJS.ProcessEnv = process.env): 
  * Resolve maximum decoded bytes allowed for legacy inline base64 WS attachments.
  * `OC_WS_LEGACY_BASE64_MAX_BYTES=0` disables inline base64 completely.
  */
-export function resolveLegacyBase64MaxBytes(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveLegacyBase64MaxBytes(env: NodeJS.ProcessEnv = wsPayloadSettings()): number {
   const parsed = parseNonNegativeInt(env.OC_WS_LEGACY_BASE64_MAX_BYTES)
   if (parsed !== null) {
     return Math.min(parsed, MAX_WS_MAX_PAYLOAD_BYTES)

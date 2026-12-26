@@ -5,6 +5,7 @@
  * 降噪 ≠ 防封。关：OC_CLAUDE_EGRESS_IDENTITY_GUARD=0。
  */
 
+import { egressIdentityGuardEnabled, pinnedEgressIp, pinnedEgressCountry } from "../../configRegistry/claudeRuntime.js";
 import {
   countryForTimezone,
   liveClaudeCliUserAgent,
@@ -60,18 +61,13 @@ let lastIpByAccount = new Map<string, { ip: string; atMs: number }>();
 let probeCache: { atMs: number; obs: IpObservation } | null = null;
 let testRuntime: Partial<GuardRuntime> | null = null;
 
-function envOn(name: string): string | null {
-  const v = process.env[name];
-  return v && v.trim() ? v.trim() : null;
-}
-
 function runtime(): GuardRuntime {
-  const enabled = process.env.OC_CLAUDE_EGRESS_IDENTITY_GUARD !== "0";
+  const enabled = egressIdentityGuardEnabled();
   return {
     nowMs: testRuntime?.nowMs ?? Date.now,
     probeExit: testRuntime?.probeExit ?? defaultProbeExit,
-    pinnedIp: testRuntime?.pinnedIp ?? envOn("OC_CLAUDE_EGRESS_PINNED_IP"),
-    pinnedCountry: testRuntime?.pinnedCountry ?? envOn("OC_CLAUDE_EGRESS_PINNED_COUNTRY"),
+    pinnedIp: testRuntime?.pinnedIp ?? pinnedEgressIp(),
+    pinnedCountry: testRuntime?.pinnedCountry ?? pinnedEgressCountry(),
     enabled: testRuntime?.enabled ?? enabled,
   };
 }

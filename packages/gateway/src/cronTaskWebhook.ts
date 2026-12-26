@@ -6,6 +6,7 @@
  * `this.x` reads/writes are unchanged. CronTaskWebhookHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
 import { resolveRuntimeExecutionAgent } from '@openclaude/storage'
 import { clientSessionIsActive } from '@openclaude/storage'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -38,9 +39,6 @@ import {
   type CronOriginFireResult,
 } from './cronOriginSession.js'
 
-function readCronContainerUserId(): string | undefined {
-  return process.env.OC_USER_ID?.trim()
-}
 import { getProject } from './taskboard/db/projects.js'
 import { postCronOriginInject, readV3CronOriginInjectConfig } from './v3CronOriginInject.js'
 import { getTaskboardDb } from './taskboard/db/index.js'
@@ -544,7 +542,7 @@ export async function injectCronOriginSession(
   }
   const userId =
     (typeof job.sourceUserId === 'string' && job.sourceUserId.trim()) ||
-    process.env.OC_USER_ID?.trim() ||
+    containerOwnerSetting()?.trim() ||
     'default'
   // biome-ignore lint/suspicious/noImplicitAnyLet: moved verbatim from server.ts (OCV5-479); pre-existing there
   let existing
@@ -708,7 +706,7 @@ export async function handleCronApi(
       if (originConflict) return this.sendError(res, 400, originConflict)
       const stampedOrigin = resolveCronOriginStampRequest({
         rawOriginSessionKey: parsed.originSessionKey, rawSourceSessionKey: parsed.sourceSessionKey,
-        getLiveSession: (key) => this.sessions.getByKey(key), containerUserId: readCronContainerUserId(),
+        getLiveSession: (key) => this.sessions.getByKey(key), containerUserId: containerOwnerSetting()?.trim(),
       })
       if (!stampedOrigin.ok) return this.sendError(res, stampedOrigin.status, stampedOrigin.error)
       job.resume = 'origin-session'
@@ -804,7 +802,7 @@ export async function handleCronItem(
       const stampedOrigin = resolveCronOriginStampRequest({
         rawOriginSessionKey: parsed.originSessionKey, rawSourceSessionKey: parsed.sourceSessionKey,
         existingResume: existing?.resume, existingSourceSessionKey: existing?.sourceSessionKey, existingSourceUserId: existing?.sourceUserId,
-        getLiveSession: (key) => this.sessions.getByKey(key), containerUserId: readCronContainerUserId(),
+        getLiveSession: (key) => this.sessions.getByKey(key), containerUserId: containerOwnerSetting()?.trim(),
       })
       if (!stampedOrigin.ok) return this.sendError(res, stampedOrigin.status, stampedOrigin.error)
       parsed.sourceSessionKey = stampedOrigin.sourceSessionKey

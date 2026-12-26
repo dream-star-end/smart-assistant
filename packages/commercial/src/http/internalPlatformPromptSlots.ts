@@ -49,9 +49,9 @@ import {
 import {
   type ContainerIdentity,
   ContainerIdentityError,
-  verifyContainerIdentity,
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js";
+import { admitContainerRequest } from "../middleware/requestAdmission.js";
 import { getLiteratureSkillConfig } from "../admin/literatureConfig.js";
 import { LITERATURE_SKILL_POINTER } from "../literatureSkill.js";
 import type { PricingCache } from "../billing/pricing.js";
@@ -173,11 +173,7 @@ export function makePlatformPromptSlotsHandler(
     try {
       const identity = await (deps.verify
         ? deps.verify(req, ctx)
-        : verifyContainerIdentity(
-            deps.identityRepo,
-            ctx,
-            req.headers.authorization,
-          ));
+        : admitContainerRequest(req, ctx, deps.identityRepo));
       containerUserId = identity.userId;
     } catch (err) {
       if (err instanceof ContainerIdentityError) {

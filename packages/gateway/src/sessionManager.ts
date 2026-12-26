@@ -1,3 +1,4 @@
+import { enginePreheatDeadlineMs, workspaceSettings } from './settings/sessionPolicy.js'
 import { turnRuntimeBase } from './gatewayRuntimeSettings.js'
 import { snapshotPeekProjection, startTurnRuntime, turnRuntime, type TurnCore } from './session/turnGeneration.js'
 import type { PreheatPreparation } from './speculativePreheat.js'
@@ -213,7 +214,7 @@ export function _tapeErrorCodeForGenericFailure(detail: string | undefined): str
 export function resolveDefaultWorkspaceCwd(
   workspaceMode: SessionWorkspaceMode = 'legacy',
   sessionId?: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = workspaceSettings(),
 ): string {
   const ws = env.OPENCLAUDE_DEFAULT_WORKSPACE?.trim()
   let baseDir: string | null = null
@@ -242,10 +243,8 @@ export function isTempSessionKey(sessionKey: string): boolean {
   )
 }
 
-export function resolveEnginePreheatDeadlineMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = Number(env.OC_ENGINE_PREHEAT_DEADLINE_MS)
-  if (Number.isFinite(raw) && raw >= 20) return Math.floor(raw)
-  return ENGINE_PREHEAT_DEADLINE_DEFAULT_MS
+export function resolveEnginePreheatDeadlineMs(env?: NodeJS.ProcessEnv): number {
+  return enginePreheatDeadlineMs(ENGINE_PREHEAT_DEADLINE_DEFAULT_MS, env)
 }
 
 /** Close a PG-active queue turn after a gateway/container restart without ever re-running it. */

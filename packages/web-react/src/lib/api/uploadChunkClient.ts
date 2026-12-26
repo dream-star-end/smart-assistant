@@ -6,7 +6,8 @@
  */
 import type { AuthSession } from "../types";
 import { ApiError } from "./http";
-import { canReportUploadProgress, sendWithUploadProgress } from "./uploadTransport";
+import { fetchWithExecutionGuard } from "./browserTransport";
+import { sendUploadBody } from "./uploadTransport";
 import { MAX_UPLOAD_FILE_BYTES, UPLOAD_CHUNK_BYTES, uploadFileLimitMessage } from "@openclaude/protocol/uploadLimits";
 import { uploadChunkCount, uploadChunkLength } from "@openclaude/protocol/uploadChunkSizing";
 
@@ -50,7 +51,7 @@ export async function uploadChunkedFile(
     const resumeId = uploadId;
     try {
       const res = await uploadOnce(a, opts, (t) =>
-        fetch(`/api/uploads/${resumeId}`, {
+        fetchWithExecutionGuard(`/api/uploads/${resumeId}`, {
           method: "GET",
           credentials: "include",
           headers: { Accept: "application/json", Authorization: `Bearer ${t}` },
@@ -73,7 +74,7 @@ export async function uploadChunkedFile(
   }
   if (!uploadId) {
     const res = await uploadOnce(a, opts, (t) =>
-      fetch("/api/uploads/init", {
+      fetchWithExecutionGuard("/api/uploads/init", {
         method: "POST",
         credentials: "include",
         headers: {
@@ -115,26 +116,17 @@ export async function uploadChunkedFile(
         "content-type": "application/octet-stream",
       };
       const onProgress = opts?.onProgress;
-      if (onProgress && canReportUploadProgress()) {
-        return sendWithUploadProgress(
-          url,
-          { method: "PUT", headers, body, signal: opts?.signal },
-          (chunkSent) => onProgress(before + chunkSent, file.size),
-        );
-      }
-      return fetch(url, {
-        method: "PUT",
-        credentials: "include",
-        headers,
-        body,
-        signal: opts?.signal,
-      });
+      return sendUploadBody(
+        url,
+        { method: "PUT", headers, body, signal: opts?.signal },
+        onProgress ? (chunkSent) => onProgress(before + chunkSent, file.size) : undefined,
+      );
     });
     sent += length;
     opts?.onProgress?.(sent, file.size);
   }
   const done = await uploadOnce(a, opts, (t) =>
-    fetch(`/api/uploads/${activeId}/complete`, {
+    fetchWithExecutionGuard(`/api/uploads/${activeId}/complete`, {
       method: "POST",
       credentials: "include",
       headers: { Accept: "application/json", Authorization: `Bearer ${t}` },

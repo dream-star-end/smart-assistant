@@ -24,7 +24,7 @@ import type { WeiboSetupManager } from '../plugins/weiboSetup.js'
 import { WeiboSetupError } from '../plugins/weiboSetup.js'
 import type { ZhihuSetupManager } from '../plugins/zhihuSetup.js'
 import { ZhihuSetupError } from '../plugins/zhihuSetup.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
 
@@ -296,7 +296,7 @@ export async function dispatchPluginsRoute(
   _ctx: RequestContext,
   deps: CommercialHttpDeps & PluginHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const userId = userIdFrom(user.id)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const path = url.pathname

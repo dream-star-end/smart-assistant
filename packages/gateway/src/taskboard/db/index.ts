@@ -26,20 +26,191 @@ import {
 } from './schema.js'
 import { ensureSettingsRow } from './settings.js'
 
-export * from './schema.js'
-export * from './projects.js'
-export * from './ensureProject.js'
-export * from './tickets.js'
-export * from './pipelines.js'
-export * from './runs.js'
-export * from './relations.js'
-export * from './comments.js'
-export * from './activity.js'
-export * from './seed.js'
-export * from './settings.js'
-export * from './costStats.js'
-export * from './templates.js'
-export * from './weeklyReport.js'
+export {
+  isTaskboardError,
+  nowMs,
+  newId,
+  parseJsonArray,
+  parseJsonArrayOrNull,
+  stringifyJsonArray,
+  boolToInt,
+  intToBool,
+  normalizeProjectKey,
+  type TaskboardDb,
+  TASKBOARD_SCHEMA_VERSION,
+  PROJECT_KEY_RE,
+  TASKBOARD_DDL_V1,
+  TASKBOARD_DDL_V2,
+  TASKBOARD_DDL_V11,
+  TaskboardError,
+  TaskboardVersionConflict,
+  TaskboardNotFound,
+  TaskboardLeaseHeld,
+  TaskboardCrossProjectError,
+  TaskboardCycleError,
+  TaskboardSingleParentError,
+  TaskboardDuplicateRelationError,
+  TaskboardValidationError,
+} from './schema.js'
+export {
+  createProject,
+  getProject,
+  getProjectByKey,
+  listProjects,
+  updateProject,
+  archiveProject,
+  type CreateProjectInput,
+  type UpdateProjectInput,
+} from './projects.js'
+export { deriveProjectKey, ensureProjectById } from './ensureProject.js'
+export {
+  createTicket,
+  getTicket,
+  getTicketByIdentifier,
+  getTicketByIdOrIdentifier,
+  listTickets,
+  countTicketsByTypeForBoardDefault,
+  updateTicket,
+  listReadyStageIds,
+  type CreateTicketInput,
+  type UpdateTicketPatch,
+  type TicketListQuery,
+} from './tickets.js'
+export {
+  createPipeline,
+  getPipeline,
+  listPipelines,
+  getDefaultPipeline,
+  updatePipeline,
+  createStage,
+  getStage,
+  listStages,
+  updateStage,
+  deleteStage,
+  reorderStages,
+  type CreatePipelineInput,
+  type UpdatePipelineInput,
+  type CreateStageInput,
+  type UpdateStageInput,
+} from './pipelines.js'
+export {
+  getLatestRunMetadata,
+  hasUnfinishedRun,
+  insertRun,
+  getRun,
+  listRuns,
+  updateRun,
+  acquireLease,
+  renewLease,
+  settleLeaseRun,
+  archiveExpiredRunOutput,
+  releaseLease,
+  reapExpiredLeases,
+  getActiveLease,
+  listRunsByIdsForTicket,
+  type CreateRunInput,
+  type UpdateRunPatch,
+  type SettleLeaseRunPatch,
+  type RunListQuery,
+  type AcquireLeaseOptions,
+} from './runs.js'
+export {
+  addRelation,
+  getRelation,
+  listRelations,
+  removeRelation,
+  removeRelationByEnds,
+  type AddRelationInput,
+} from './relations.js'
+export {
+  createComment,
+  getComment,
+  listComments,
+  listCommentsByIdsForTicket,
+  type CreateCommentInput,
+} from './comments.js'
+export {
+  createActivity,
+  getActivity,
+  listActivities,
+  listActivitiesByIdsForTicket,
+  type CreateActivityInput,
+} from './activity.js'
+export {
+  pipelineSeedId,
+  stageSeedId,
+  builtinTemplateId,
+  parseBuiltinTemplateId,
+  listBuiltinPipelineTemplates,
+  getBuiltinPipelineTemplate,
+  seedDefaultPipelines,
+  listSeedStageNames,
+  DEFAULT_PATROL_CRON,
+  SEED_AGENT_IDS,
+  type StageSeed,
+  type SeedResult,
+  type BuiltinPipelineTemplate,
+  type BuiltinExecutionOptions,
+} from './seed.js'
+export {
+  defaultSettings,
+  ensureSettingsRow,
+  getSettings,
+  updateSettings,
+  startOfLocalDayMs,
+  getUsage,
+  getUsageWithReferenceCosts,
+  countTicketStageRunsToday,
+  hasSkippedRunToday,
+  countConsecutiveStageFailures,
+  getStageCircuitSnapshot,
+  type TaskboardSettings,
+  type TaskboardUsage,
+  type StageCircuitSnapshot,
+} from './settings.js'
+export {
+  classifyRunCost,
+  queryCostStats,
+  ymdRangeMs,
+  COST_GROUP_BY,
+  type CostGroupBy,
+  type CostCoverage,
+  type CostSlice,
+  type CostTotals,
+  type CostBucket,
+  type CostStatsQuery,
+  type CostStatsResult,
+  type CostClass,
+} from './costStats.js'
+export {
+  getTemplate,
+  listTemplates,
+  createTemplateFromPipeline,
+  deleteTemplate,
+  applyTemplate,
+  applyTemplates,
+  TEMPLATE_SLUG_RE,
+  type TemplateStageSnapshot,
+  type PipelineTemplate,
+  type CreateTemplateFromPipelineInput,
+  type ApplyTemplateResult,
+  type ApplyTemplateOptions,
+} from './templates.js'
+export {
+  shanghaiMondayYmd,
+  isoWeekLabel,
+  periodFromMonday,
+  currentWeekPeriod,
+  periodFromIsoWeek,
+  buildWeeklyReport,
+  type WeeklyPeriod,
+  type TicketFlow,
+  type StageSpend,
+  type BlockedItem,
+  type FailedRunItem,
+  type WeeklyReport,
+  type WeeklyReportQuery,
+} from './weeklyReport.js'
 
 let _db: TaskboardDb | null = null
 let _walTimer: ReturnType<typeof setInterval> | null = null

@@ -1,6 +1,7 @@
 /** Best-effort notification for an explicit browser Stop of a Box-backed CCB
  * turn. The gateway keeps the request alive after interrupting the CLI; a
  * plain HTTP disconnect never calls this path. No paid/tool call is retried. */
+import { boxProxySettings } from '../settings/containerRuntime.js'
 import { readFileSync } from 'node:fs'
 
 type Fetcher = typeof fetch
@@ -11,7 +12,7 @@ export async function notifyBoxUserStop(input: { sessionId: string; turnKey: str
   deps: { env?: NodeJS.ProcessEnv; fetchImpl?: Fetcher;
     readFile?: (path: string) => string; timeoutMs?: number } = {}): Promise<'stopped' | 'pending' | 'skipped'> {
   if (!SESSION.test(input.sessionId) || !TURN.test(input.turnKey)) return 'skipped'
-  const env = deps.env ?? process.env
+  const env = deps.env ?? boxProxySettings()
   const base = env.ANTHROPIC_BASE_URL?.trim()
   const internal = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()
   if (!base || !internal || base !== internal) return 'skipped'

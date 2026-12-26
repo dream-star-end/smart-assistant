@@ -24,7 +24,7 @@ import {
   userAgentOf,
 } from "./util.js";
 import type { CommercialHttpDeps, RequestContext } from "./handlers.js";
-import { requireAdminVerifyDb } from "../admin/requireAdmin.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import type { AdminAuditCtx } from "../admin/accounts.js";
 import {
   listComputeHostsForAdmin,
@@ -84,7 +84,7 @@ export async function handleAdminListComputeHosts(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const hosts = await listComputeHostsForAdmin();
   sendJson(res, 200, { hosts });
 }
@@ -95,7 +95,7 @@ export async function handleAdminAddComputeHost(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) ?? {};
   const result = await createComputeHost(body, auditCtxOf(req, ctx, admin.id));
   sendJson(res, 201, result);
@@ -117,7 +117,7 @@ export async function handleAdminComputeHostGetSubresource(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const { id, action } = extractIdAndAction(url.pathname, "/api/admin/v3/compute-hosts/");
   switch (action) {
@@ -174,7 +174,7 @@ export async function handleAdminComputeHostAction(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const { id, action } = extractIdAndAction(url.pathname, "/api/admin/v3/compute-hosts/");
   const auditCtx = auditCtxOf(req, ctx, admin.id);
@@ -234,7 +234,7 @@ export async function handleAdminDistributeImageToAllHosts(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const auditCtx = auditCtxOf(req, ctx, admin.id);
   const results = await adminDistributeImageToAllHosts(auditCtx);
   sendJson(res, 200, { results });
@@ -246,7 +246,7 @@ export async function handleAdminBaselineVersion(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const view = await getBaselineVersions();
   sendJson(res, 200, view);
 }

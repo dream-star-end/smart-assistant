@@ -19,6 +19,7 @@
  * 为 NULL → SELECT 不命中)。运维需在容器化部署里保证 image 就位。
  */
 
+import { runtimeImageTag } from "../configRegistry/computeSettings.js";
 import { randomUUID } from "node:crypto";
 import { rootLogger } from "../logging/logger.js";
 import * as queries from "./queries.js";
@@ -55,7 +56,7 @@ export interface InitResult {
 export async function initComputePool(opts: InitOptions = {}): Promise<InitResult> {
   const operationId = randomUUID();
   const actor = "system:initComputePool";
-  const imageTag = opts.imageTag ?? process.env.OC_RUNTIME_IMAGE?.trim() ?? "";
+  const imageTag = opts.imageTag ?? runtimeImageTag();
   const backfillTotalMs = opts.backfillTotalMs ?? 5 * 60_000;
   const perHostMs = opts.perHostMs ?? 30_000;
   const concurrency = opts.concurrency ?? 4;

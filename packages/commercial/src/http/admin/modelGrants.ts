@@ -27,7 +27,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 
 const USER_MODEL_GRANTS_LIST_RE =
@@ -51,7 +51,7 @@ export async function handleAdminListUserModelGrants(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const m = matchUserModelGrantsList(url);
   if (!m) throw new HttpError(404, "NOT_FOUND", "endpoint not found");
@@ -73,7 +73,7 @@ export async function handleAdminAddUserModelGrant(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const m = matchUserModelGrantsList(url);
   if (!m) throw new HttpError(404, "NOT_FOUND", "endpoint not found");
@@ -130,7 +130,7 @@ export async function handleAdminRemoveUserModelGrant(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const m = matchUserModelGrantsItem(url);
   if (!m) throw new HttpError(404, "NOT_FOUND", "endpoint not found");

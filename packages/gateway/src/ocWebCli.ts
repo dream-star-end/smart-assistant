@@ -13,6 +13,7 @@
  * `exec npx tsx <this file> "$@"`, so TS is stripped by tsx at run time.
  */
 
+import { connectorSettings } from './settings/containerRuntime.js'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extractUrl, healthCheck, parseFile } from './mcpWebContextServer.js'
@@ -121,7 +122,7 @@ function usageError(message: string): OcWebCliResult {
   return { exitCode: 2, stdout: '', stderr: `oc-web: ${message}\n` }
 }
 
-export async function runOcWebCli(argv: string[], env: NodeJS.ProcessEnv = process.env): Promise<OcWebCliResult> {
+export async function runOcWebCli(argv: string[], env?: NodeJS.ProcessEnv): Promise<OcWebCliResult> {
   const [command, ...rest] = argv
   if (!command) return { exitCode: 2, stdout: '', stderr: `${USAGE}\n` }
   if (command === 'help' || command === '--help' || command === '-h') {
@@ -139,7 +140,7 @@ export async function runOcWebCli(argv: string[], env: NodeJS.ProcessEnv = proce
       if (timeout === undefined || !Number.isInteger(timeout) || timeout < 1 || timeout > 120_000) return usageError('--timeout-ms must be an integer from 1 to 120000')
       const maxChars = flags['max-chars'] === undefined ? 16_000 : numFlag(flags['max-chars'])
       if (maxChars === undefined || !Number.isInteger(maxChars) || maxChars < 1) return usageError('--max-chars must be a positive integer')
-      const result = await searchWeb(positional[0].trim(), timeout, env)
+      const result = await searchWeb(positional[0].trim(), timeout, env ?? connectorSettings())
       if (!result.ok) return formatResult(result, asJson)
       const markdown = result.results.map((hit, i) => `${i + 1}. ${hit.title}\n${hit.url}\n${hit.date ? `${hit.date}\n` : ''}${hit.snippet}`).join('\n\n').slice(0, maxChars)
       return formatResult({ ...result, markdown }, asJson)

@@ -6,6 +6,7 @@
  * heartbeat-timeout reaper contract.
  */
 
+import { delegateJobSettings } from './settings/sessionPolicy.js'
 import { randomBytes } from 'node:crypto'
 import { createLogger } from './logger.js'
 import {
@@ -107,7 +108,7 @@ export type {
 export const DELEGATE_HEARTBEAT_TIMEOUT_MS = 30 * 60_000
 
 /** Heartbeat timeout. Default 30min; env `OC_DELEGATE_HEARTBEAT_TIMEOUT_MS`. */
-export function resolveDelegateHeartbeatTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveDelegateHeartbeatTimeoutMs(env: NodeJS.ProcessEnv = delegateJobSettings()): number {
   return normalizeMs(
     env.OC_DELEGATE_HEARTBEAT_TIMEOUT_MS,
     DELEGATE_HEARTBEAT_TIMEOUT_MS,
@@ -117,7 +118,7 @@ export function resolveDelegateHeartbeatTimeoutMs(env: NodeJS.ProcessEnv = proce
 }
 
 /** Job result TTL. Default 2h; env `OPENCLAUDE_DELEGATE_JOB_TTL_MS` clamped to 1min..2h. */
-export function resolveDelegateJobTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveDelegateJobTtlMs(env: NodeJS.ProcessEnv = delegateJobSettings()): number {
   return normalizeMs(
     env.OPENCLAUDE_DELEGATE_JOB_TTL_MS,
     DEFAULT_DELEGATE_JOB_TTL_MS,

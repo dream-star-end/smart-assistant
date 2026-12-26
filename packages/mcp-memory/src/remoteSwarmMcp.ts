@@ -6,6 +6,7 @@
  * endpoint authenticated with the container gateway token and gateway-injected session/member
  * env vars (`OPENCLAUDE_REMOTE_SWARM_SESSION_KEY` / `OPENCLAUDE_REMOTE_SWARM_MEMBER`).
  */
+import { isSwarmLaunchEnabled, remoteSwarmCaller } from './memoryRuntimeSettings.js'
 import { REMOTE_SWARM_LOCAL_PREFIX } from '@openclaude/protocol'
 import {
   describeDelegateTransportError,
@@ -20,8 +21,8 @@ const REMOTE_SWARM_SESSION_HEADER = 'x-oc-remote-swarm-session'
 const REMOTE_SWARM_MEMBER_HEADER = 'x-oc-remote-swarm-member'
 const REMOTE_SWARM_TOKEN_HEADER = 'x-oc-remote-swarm-token'
 
-export function isRemoteSwarmEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return (env.OPENCLAUDE_REMOTE_SWARM_ENABLED ?? '').trim() === '1'
+export function isRemoteSwarmEnabled(env?: NodeJS.ProcessEnv): boolean {
+  return isSwarmLaunchEnabled(env)
 }
 
 export function isRemoteSwarmToolName(name: string): boolean {
@@ -31,7 +32,7 @@ export function isRemoteSwarmToolName(name: string): boolean {
 export async function handleRemoteSwarmTool(
   name: string,
   args: Record<string, unknown> | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ content: Array<{ type: 'text'; text: string }>; isError?: boolean }> {
   if (!isRemoteSwarmEnabled(env)) {
     return {
@@ -39,25 +40,19 @@ export async function handleRemoteSwarmTool(
       isError: true,
     }
   }
-  const sessionKey = (
-    env.OPENCLAUDE_REMOTE_SWARM_SESSION_KEY ||
-    env.OPENCLAUDE_SESSION_KEY ||
-    ''
-  ).trim()
+  const { sessionKey, callerToken, member } = remoteSwarmCaller(env)
   if (!sessionKey) {
     return {
       content: [{ type: 'text', text: 'error: missing OPENCLAUDE_REMOTE_SWARM_SESSION_KEY' }],
       isError: true,
     }
   }
-  const callerToken = (env.OPENCLAUDE_REMOTE_SWARM_TOKEN ?? '').trim()
   if (!callerToken) {
     return {
       content: [{ type: 'text', text: 'error: missing OPENCLAUDE_REMOTE_SWARM_TOKEN' }],
       isError: true,
     }
   }
-  const member = (env.OPENCLAUDE_REMOTE_SWARM_MEMBER || 'coordinator').trim() || 'coordinator'
   const url = `${gatewayBaseUrl(env)}${REMOTE_SWARM_LOCAL_PREFIX}/${encodeURIComponent(name)}`
   const timeoutMs = name === 'swarm_wait' ? 315_000 : 30_000
 

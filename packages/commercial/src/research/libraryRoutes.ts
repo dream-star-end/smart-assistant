@@ -18,7 +18,8 @@
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { NormalizedDocument } from "@openclaude/protocol/research";
-import { requireAuth, type AuthedUser } from "../http/auth.js";
+import type { AuthedUser } from "../auth/requestIdentity.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import { HttpError, readJsonBody, sendJson } from "../http/util.js";
 import {
   type BatchImportDeps,
@@ -57,7 +58,7 @@ export interface ResearchPdfRouteDeps {
 
 export interface ResearchLibraryRouteDeps {
   jwtSecret: string | Uint8Array;
-  /** Optional authenticator (e.g. cookie+Bearer + active DB verification); defaults to `requireAuth`. */
+  /** Optional authenticator (e.g. cookie+Bearer + active DB verification); defaults to signed-in JWT admission. */
   authenticate?: (req: IncomingMessage) => Promise<AuthedUser>;
   importDeps?: BatchImportDeps;
   spanDeps?: SpanLocatorDeps;
@@ -77,7 +78,7 @@ function admitLibraryRequest(
   if (req.method && req.method !== method) {
     throw new HttpError(405, "METHOD_NOT_ALLOWED", method + " required");
   }
-  return deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret);
+  return deps.authenticate ? deps.authenticate(req) : admitRequest("signed-in", req, deps);
 }
 
 const defaultImportLimiter = makeUserImportLimiter();

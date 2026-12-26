@@ -25,7 +25,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import {
   listUsers,
@@ -125,7 +125,7 @@ export async function handleAdminListUsers(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const sp = url.searchParams;
   const q = sp.get("q") ?? undefined;
@@ -192,7 +192,7 @@ export async function handleAdminUsersStats(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const out = await getUsersStats();
   sendJson(res, 200, out);
 }
@@ -221,7 +221,7 @@ export async function handleAdminGetUser(
     await handleAdminListUserModelGrants(req, res, ctx, deps);
     return;
   }
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
 
   // detail 子路径优先匹配
   const detailMatch = USER_DETAIL_RE.exec(url.pathname);
@@ -260,7 +260,7 @@ export async function handleAdminPatchUser(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const id = extractTailId(url, "/api/admin/users/");
 
@@ -325,7 +325,7 @@ export async function handleAdminAdjustCredits(
   }
   // adjustCredits 能凭空发积分(= 钱),金额硬 cap ¥100 万 —— 写路由统一走
   // requireAdminVerifyDb,见文件头注释。
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   // /api/admin/users/:id/credits → 提取 :id
   const prefix = "/api/admin/users/";
   const suffix = "/credits";
