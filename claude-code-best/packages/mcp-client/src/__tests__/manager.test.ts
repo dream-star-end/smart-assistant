@@ -116,13 +116,30 @@ describe('createMcpManager', () => {
     expect(manager.getConnections().size).toBe(0)
   })
 
-  test('on/off event handling', () => {
-    const manager = createMcpManager(createMockDeps()) as any
-    const handler = mock(() => {})
-    manager.on('error', handler)
-    manager.off('error', handler)
-    // No crash — just verifying it works
-    expect(true).toBe(true)
+  test('off removes only the selected error listener on connection failure', async () => {
+    const manager = createMcpManager(createMockDeps()) as McpManager & {
+      setConnectFn(fn: () => Promise<MCPServerConnection>): void
+    }
+    const failure = new Error('transport unavailable')
+    manager.setConnectFn(async () => {
+      throw failure
+    })
+    const removed = mock((_name: string, _error: Error) => {})
+    const retained = mock((_name: string, _error: Error) => {})
+    manager.on('error', removed)
+    manager.on('error', retained)
+
+    const config = { command: 'npx', args: [] }
+    await expect(manager.connect('first', config)).rejects.toThrow(failure)
+    expect(removed.mock.calls).toEqual([['first', failure]])
+    manager.off('error', removed)
+    await expect(manager.connect('second', config)).rejects.toThrow(failure)
+    expect(removed.mock.calls).toEqual([['first', failure]])
+    expect(retained.mock.calls).toEqual([
+      ['first', failure],
+      ['second', failure],
+    ])
+    expect(manager.getConnections().size).toBe(0)
   })
 
   test('getTools returns empty array for unknown server', () => {

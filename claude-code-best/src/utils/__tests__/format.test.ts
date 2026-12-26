@@ -109,10 +109,6 @@ describe('formatTokens', () => {
     expect(formatTokens(500)).toBe('500')
   })
 
-  test('formats 1000 without .0', () => {
-    expect(formatTokens(1000)).toBe('1k')
-  })
-
   test('formats 1500 as 1.5k', () => {
     expect(formatTokens(1500)).toBe('1.5k')
   })

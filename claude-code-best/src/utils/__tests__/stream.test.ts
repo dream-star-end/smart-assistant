@@ -51,7 +51,7 @@ describe('Stream', () => {
     stream[Symbol.asyncIterator]()
     const promise = stream.next()
     stream.error(new Error('boom'))
-    expect(promise).rejects.toThrow('boom')
+    await expect(promise).rejects.toThrow('boom')
   })
 
   test('error() after done — hasError is set but next returns done:true (isDone checked first)', async () => {
@@ -142,23 +142,24 @@ describe('Stream', () => {
       }
     })()
     stream.error(new Error('stream broken'))
-    expect(iterPromise).rejects.toThrow('stream broken')
+    await expect(iterPromise).rejects.toThrow('stream broken')
   })
 
   test('concurrent enqueue from multiple sources does not lose data', async () => {
     const stream = new Stream<number>()
-    // Rapid sequential enqueue
-    for (let i = 0; i < 100; i++) {
-      stream.enqueue(i)
+    async function produce(start: number) {
+      for (let i = start; i < 100; i += 2) {
+        await Promise.resolve()
+        stream.enqueue(i)
+      }
     }
+    await Promise.all([produce(0), produce(1)])
     stream.done()
 
     const results: number[] = []
     for await (const v of stream) {
       results.push(v)
     }
-    expect(results.length).toBe(100)
-    expect(results[0]).toBe(0)
-    expect(results[99]).toBe(99)
+    expect(results).toEqual(Array.from({ length: 100 }, (_, i) => i))
   })
 })

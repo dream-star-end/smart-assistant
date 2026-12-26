@@ -19,7 +19,7 @@ test('断线重连:回复到达或明确失败,绝不永久静默', async ({ pag
   await openSession(page, sid);
   await selectExactModel(page, cfg.model);
   track(sid, { expectTurn: true });
-  await sendMessage(page, `e2e-reconnect-${uniq} 请只回复:OK`);
+  const baseline = await sendMessage(page, `e2e-reconnect-${uniq} 请只回复:OK`);
 
   // user 行应立即上屏(乐观态)。
   await expect(SEL.userRows(page).filter({ hasText: `e2e-reconnect-${uniq}` })).toHaveCount(1);
@@ -39,13 +39,13 @@ test('断线重连:回复到达或明确失败,绝不永久静默', async ({ pag
 
   // 核心断言:有限时间内必达终态之一(回复 or 失败卡+重试),绝不永久静默。
   // waitForTurnSettled 超时会抛(= 永久静默 = 用例失败,正是要防的回归)。
-  const outcome = await waitForTurnSettled(page, { timeoutMs: Math.max(90_000, cfg.turnTimeoutMs) });
-  expect(['reply', 'error']).toContain(outcome);
+  const outcome = await waitForTurnSettled(page, { baseline, timeoutMs: Math.max(90_000, cfg.turnTimeoutMs) });
 
   if (outcome === 'error') {
     // 失败必须给出任一产品定义的明确重试动作。
-    const retryable = (await SEL.retryActionBtn(page).count()) > 0;
-    expect(retryable, '失败态必须给出重试入口').toBeTruthy();
+    const retry = SEL.retryActionBtn(page).first();
+    await expect(retry, '失败态必须给出可见重试入口').toBeVisible();
+    await expect(retry, '失败态的重试入口必须可操作').toBeEnabled();
   } else {
     await expect(SEL.assistantRows(page).locator('.prose').filter({ hasText: /\S/ }).first()).toBeVisible();
   }

@@ -43,9 +43,9 @@ test('@smoke login → 会话 → 发送 → 重登后展示完整且顺序正�
   await openSession(page, sid);
   await selectExactModel(page, cfg.model);
   track(sid, { expectTurn: true });
-  await sendMessage(page, marker);
+  const baseline = await sendMessage(page, marker);
 
-  const outcome1 = await waitForTurnSettled(page);
+  const outcome1 = await waitForTurnSettled(page, { baseline });
   expect(outcome1, '首轮应正常出回复(非错误卡)').toBe('reply');
 
   await expect(SEL.userRows(page).filter({ hasText: `e2e-marker-${uniq}` })).toHaveCount(1);
@@ -60,7 +60,11 @@ test('@smoke login → 会话 → 发送 → 重登后展示完整且顺序正�
 
   // API 佐证:会话已落库、含 user+assistant。
   const detail = await api.getSession(token, sid);
-  expect(detail.messages.length, '服务端应至少有 user+assistant 两条').toBeGreaterThanOrEqual(2);
+  expect(detail.messages.some((m) => m.role === 'user'), '服务端必须有本轮用户消息').toBeTruthy();
+  expect(
+    detail.messages.some((m) => m.role === 'assistant' && String(m.text ?? '').trim()),
+    '服务端必须有真实 assistant 正文，不能只靠消息总数推断',
+  ).toBeTruthy();
 
   // ── 登出 → 重登 ─────────────────────────────────────────────────────────
   await logoutViaUi(page);

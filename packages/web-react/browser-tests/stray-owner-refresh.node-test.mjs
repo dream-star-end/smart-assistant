@@ -91,11 +91,22 @@ test("OCV5-313: actual App refresh preserves owner isolation and quiet failed st
  for(const width of [1280,390]) await t.test(`${width} fresh and reload`,async()=>{
  preview.store.board=structuredClone(rows);preview.store.older=[];preview.store.revision++;
  const context=await browser.newContext({viewport:{width,height:950},isMobile:width===390,hasTouch:width===390});
- const page=await context.newPage();const errors=[];let responses=0;
- page.on("pageerror",e=>errors.push(e.message));page.on("response",r=>{if(new URL(r.url()).pathname===`/api/sessions/${BOARD_SESSION}`&&r.status()===200)responses++;});
+ const page=await context.newPage();const errors=[];
+ page.on("pageerror",e=>errors.push(e.message));
  try {await page.goto(preview.url);
  for(const phase of ["fresh","reload"]){
- if(phase==="reload"){const before=responses;preview.store.revision++;await page.reload();await page.waitForFunction(()=>document.querySelectorAll("[data-testid=user-row]").length===3);assert.ok(responses>before);}
+ if (phase === "reload") {
+   // IndexedDB can paint all three users before the detail GET has returned.
+   // Observe the new revision rather than sampling the request count at paint time.
+   const revision = ++preview.store.revision;
+   const [response] = await Promise.all([
+     page.waitForResponse(r => r.request().method() === "GET" &&
+       new URL(r.url()).pathname === `/api/sessions/${BOARD_SESSION}` && r.status() === 200),
+     page.reload(),
+   ]);
+   assert.equal((await response.json()).historyRevision, revision);
+   await page.waitForFunction(() => document.querySelectorAll("[data-testid=user-row]").length === 3);
+ }
  await page.getByText("OWNER_LATEST_USER",{exact:true}).waitFor();
  await page.waitForFunction(async ([id, revision]) => {
  if (!(await indexedDB.databases()).some(db=>db.name==="ocv5_sessions__u1")) return false;
