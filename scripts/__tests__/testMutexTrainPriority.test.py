@@ -497,6 +497,133 @@ const timer = setInterval(() => {
         stamp.unlink()
         check(3072)
 
+    def test_typecheck_reservation_includes_warm_unstamped_and_legacy_launches(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        slots = self.root / "slots"
+        npm = self.root / "bin/npm"
+        npm.write_text("""#!/bin/bash
+echo "$NODE_OPTIONS" >> "$TEST_SENTINEL"
+if [[ ${HOLD:-} == 1 ]]; then
+  for i in {1..600}; do [[ ! -e "$HOME/finish" ]] || exit 0; sleep .1; done
+  exit 91
+fi
+""")
+        npm.chmod(0o755)
+        for tool in ("npx", "tsc"):
+            (npm.parent / tool).symlink_to(npm)
+        self.env["PATH"] = str(npm.parent) + ":" + self.env["PATH"]
+        base = self.root / "oc-v5-data-u3/_data/workspace"
+        first, second = base / "wt-a", base / "wt-b"
+        for tree in (first, second):
+            (tree / "node_modules/.bin").mkdir(parents=True)
+            shutil.copy2(npm, tree / "node_modules/.bin/tsc")
+            (tree / "packages/protocol/dist-types").mkdir(parents=True)
+            (tree / "packages/web-react").mkdir()
+            (tree / "packages/web-react/tsconfig.tsbuildinfo").touch()
+            (tree / ".git").touch()
+            (tree / ".v5-worktree-cache.json").write_text(
+                json.dumps(dict(head=tree.name[-1] * 40, method="symlink", fresh=0)))
+
+        def run(command, **extra):
+            return subprocess.run(gate, cwd=self.root, env={**self.gate_env(command, "0"), **extra},
+                                  text=True, capture_output=True, timeout=10)
+
+        def blocked(command, reason="root_tsc_budget", **extra):
+            result = run(command, **extra)
+            self.assertEqual(result.returncode, 75, result.stderr)
+            self.assertIn("reason=" + reason, result.stderr)
+            self.assertFalse(list(slots.glob("*.wait.*")))
+            return result
+
+        cmd = f"cd {second} && npm run typecheck"
+        root = f"cd {second} && node_modules/.bin/tsc -b"
+        low = self.root / "low"
+        low.write_text("MemAvailable: 6290432 kB\n")
+        denied = blocked(cmd, "low_memory", OC_HOST_MEMINFO_FILE=str(low))
+        self.assertIn("threshold: 6144 MiB", denied.stderr)
+        self.assertFalse(list(slots.glob("*.meta")))
+        # Existing gate processes can outlive the atomic installation.
+        meta = slots / "heavy-3.meta"
+        with self.lock(meta.with_suffix(".lock")):
+            meta.write_text("cmd_kind=npm:run:typecheck\n")
+            blocked(cmd)
+            blocked(root)
+        meta.unlink()
+        self.assertFalse(self.sentinel.exists())
+
+        log = self.root / "holder.log"
+        holder = self.start(gate, log, {**self.gate_env(f"cd {first} && npm run typecheck"), "HOLD": "1"})
+        try:
+            self.until(self.sentinel.exists, "npm was not admitted")
+            [active] = slots.glob("*.meta")
+            self.assertIn("root_tsc_budget=1", active.read_text())
+            blocked(cmd, NODE_OPTIONS="--max-old-space-size=2048")
+            blocked(root)
+            for other in ("npm run-script typecheck", "npm -w packages/web-react run typecheck",
+                          "npm run typecheck --workspace packages/web-react", "npm run build:web-react",
+                          "npm run build --workspace packages/web-react", "npm ci && npm run typecheck",
+                          "npm exec -- tsc -b", "npx --no-install tsc --build", "time tsc -b",
+                          "node node_modules/typescript/bin/tsc --build",
+                          "bash -c 'npm run typecheck >log'", "echo \"$(npm run typecheck)\""):
+                with self.subTest(command=other):
+                    blocked(other)
+            # Only executable positions count, not text inside another job.
+            self.assertEqual(run("true 'npm run typecheck' 'tsc -b'", OC_HOST_CLASS="heavy").returncode, 0)
+            self.assertEqual(self.sentinel.read_text().splitlines(), ["--max-old-space-size=3072"])
+            # Observe a live waiter *between* admission attempts, not only
+            # after timeout cleanup. No compute slot or FIFO ticket is its own.
+            sleeper = self.root / "bin/sleep"
+            sleeper.write_text("""#!/bin/bash
+if [[ ${PAUSE_POLL:-} == 1 && "$1" == 0.05 ]]; then
+  touch "$HOME/paused"
+  for i in {1..300}; do [[ ! -e "$HOME/finish" ]] || break; /bin/sleep .1; done
+fi
+exec /bin/sleep "$@"
+""")
+            sleeper.chmod(0o755)
+            waiting_log = self.root / "waiting.log"
+            waiter = self.start(gate, waiting_log, {**self.gate_env(cmd, "30"), "PAUSE_POLL": "1",
+                                                    "NODE_OPTIONS": "--max-old-space-size=2048"})
+            self.until((self.root / "paused").exists, "second typecheck never waited")
+            self.assertIsNone(waiter.poll())
+            self.assertFalse(list(slots.glob("*.wait.*")))
+            self.assertEqual(run("true", OC_HOST_CLASS="medium").returncode, 0)
+            self.assertEqual(run("true", OC_HOST_CLASS="heavy").returncode, 0)
+            self.assertEqual(list(slots.glob("*.meta")), [active])
+        finally:
+            (self.root / "finish").touch()
+        self.assertEqual(holder.wait(timeout=8), 0, log.read_text())
+        self.assertEqual(waiter.wait(timeout=8), 0, waiting_log.read_text())
+        self.assertEqual(self.sentinel.read_text().splitlines(),
+                         ["--max-old-space-size=3072", "--max-old-space-size=2048"])
+        self.assertFalse(list(slots.glob("*.meta")))
+        self.assertFalse(list(slots.glob("*.wait.*")))
+
+    def test_compiler_wait_credit_never_stacks_or_travels_to_a_ticket(self):
+        # Drive the shipped timing functions with monotonic samples rather
+        # than sleeping for 23 minutes. All limits are in milliseconds.
+        src = (ROOT / "scripts/host/oc-host-cmd-gate.sh").read_text()
+        funcs = src[src.index("_account_wait() {"):src.index("_budget=0 _mem_full=0")]
+        subprocess.run(["bash", "-euc", funcs + """
+            _last_ms=1000 _now=1000 _queue_head='' _QUEUE_FILE='' _compiler_busy=1
+            _release_ms=0 _compiler_ms=0 RELEASE_GRACE_SEC=1200
+            _next_wait_interval
+            (( _compiler_until == 3500 && _paused_until == 0 ))
+            _now=6000; _account_wait
+            (( _compiler_ms == 2500 && _release_ms == 0 ))
+            _release_ms=1197000
+            _next_wait_interval; _now=7000; _account_wait
+            (( _compiler_ms == 3000 && _release_ms == 1197000 ))
+            _compiler_busy=0; _next_wait_interval
+            _paused_until=9500; _now=8100; _account_wait
+            (( _release_ms + _compiler_ms == 1200000 ))
+            _compiler_busy=1 OC_HOST_WAIT_TIMEOUT_SEC=1; _next_wait_interval
+            (( _compiler_until == 0 ))
+            unset OC_HOST_WAIT_TIMEOUT_SEC
+            _QUEUE_FILE=not-empty; _next_wait_interval
+            (( _compiler_until == 0 ))
+        """], check=True, env=self.env)
+
     def test_gate_busy_web_run_waits_outside_pool_then_runs_real_mutex(self):
         self.npm_fixture()
         gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]

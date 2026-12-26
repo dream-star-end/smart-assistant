@@ -367,7 +367,8 @@ printf '\n=== 3. Slot Timeout Fail-Fast & Secret Redaction (0700/0600) ===\n'
 SLOTS_3="${TMP_ROOT}/slots-3"
 FAKE_BIN_3="${TMP_ROOT}/fake-bin-3"
 mkdir -p "$FAKE_BIN_3"
-# Mock npx so holder actually sleeps while classified as heavy 'npx:tsc'
+# Ordinary project compiles still fill the plain heavy pool. The denied
+# caller below is still a build (-b), including the redaction inputs.
 cat > "${FAKE_BIN_3}/npx" <<'EOF'
 #!/usr/bin/env bash
 sleep 6
@@ -386,7 +387,7 @@ for i in 1 2; do
     OC_HOST_POLL_INTERVAL_SEC=0.05 \
     OC_HOST_SYSTEMD_RUN_BIN=none \
     OC_CALLER_SESSION="holder-sess-${i}" \
-    SSH_ORIGINAL_COMMAND="SECRET_TOKEN=supersecret_12345 npx tsc -b --token=my_secret_xyz" \
+    SSH_ORIGINAL_COMMAND="SECRET_TOKEN=supersecret_12345 npx tsc -p fixture.json --token=my_secret_xyz" \
     "$GATE" &
   holder_pids+=($!)
 done
@@ -556,7 +557,8 @@ err4_bypass_mem="$(env -u OC_HOST_GATE_ACTIVE \
 
 assert_eq "inline MIN_AVAIL_MB=0 + HEAVY_SLOTS=16 + CLASS=light cannot bypass low-mem guardrail (rc=75)" "75" "$rc4_bypass_mem"
 assert_contains "bypass attempt still reports low_memory" "low_memory" "$err4_bypass_mem"
-assert_contains "bypass attempt still enforces host threshold (2500)" "2500" "$err4_bypass_mem"
+assert_contains "build-mode bypass attempt still enforces compiler floor" "threshold: 6144 MiB" "$err4_bypass_mem"
+assert_contains "ordinary heavy still enforces host threshold" "threshold: 2500 MiB" "$err4"
 
 SLOTS_4B="${TMP_ROOT}/slots-4b"
 env -u OC_HOST_GATE_ACTIVE \
@@ -1729,7 +1731,7 @@ for i in 1 2 3; do
     OC_HOST_POLL_INTERVAL_SEC=0.05 \
     OC_HOST_SYSTEMD_RUN_BIN=none \
     OC_CALLER_SESSION="heavy13-${i}" \
-    SSH_ORIGINAL_COMMAND="npx tsc -b" \
+    SSH_ORIGINAL_COMMAND="npx tsc -p fixture.json" \
     "$GATE" &
   heavy13_pids+=($!)
 done
