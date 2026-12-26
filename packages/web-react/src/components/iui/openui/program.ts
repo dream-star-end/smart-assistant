@@ -48,6 +48,66 @@ function initial(n: ASTNode): Scalar {
   return -n.operand.v;
 }
 
+type CollectedStatement = { source: string; tail: boolean };
+
+// Preprocess physical lines into logical statements before per-statement checks:
+// - skip blank lines and pure `// ...` comment lines;
+// - strip trailing `// ...` comments only outside double-quoted strings;
+// - merge subsequent physical lines with a single space while `(`, `[`, or `"` is unclosed;
+// - strip one optional trailing `;` outside strings;
+// - when live, silently drop a trailing unclosed statement so committed frames stay ready.
+function collectStatements(raw: string, live: boolean): CollectedStatement[] {
+  const rawLines = raw.trimStart().split(/\r?\n/);
+  const statements: CollectedStatement[] = [];
+  let current = "";
+  let inString = false;
+  let esc = false;
+  const closers: string[] = [];
+
+  for (let lineIndex = 0; lineIndex < rawLines.length; lineIndex++) {
+    const rawLine = rawLines[lineIndex]!;
+    let end = rawLine.length;
+    for (let i = 0; i < rawLine.length; i++) {
+      const ch = rawLine[i]!;
+      if (inString) {
+        if (esc) esc = false;
+        else if (ch === "\\") esc = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (ch === "/" && rawLine[i + 1] === "/") {
+        end = i;
+        break;
+      }
+      if (ch === "(" || ch === "[") {
+        check(closers.push(ch === "(" ? ")" : "]") <= 16);
+      } else if (ch === ")" || ch === "]") {
+        check(closers.pop() === ch);
+      }
+    }
+
+    const chunk = rawLine.slice(0, end).trim();
+    if (chunk) {
+      current = current ? `${current} ${chunk}` : chunk;
+    }
+    if (current && !inString && closers.length === 0) {
+      const source = current.length > 1 && current.endsWith(";") ? current.slice(0, -1).trimEnd() : current;
+      statements.push({ source, tail: live && lineIndex === rawLines.length - 1 });
+      check(statements.length <= MAX_STATEMENTS + (live ? 1 : 0));
+      current = "";
+    }
+  }
+
+  if (current) {
+    check(live);
+  }
+  return statements;
+}
+
 // Never send a cut-off call, numeric default or partial expression to the SDK.
 function complete(source: string, tail: boolean) {
   if (tail && !source.endsWith(")")) return false;
@@ -165,14 +225,19 @@ function compileLine(source: string, components: object): Line {
   return { source, statement: { id, expression, reads }, tokens: tokens.length, capabilities, leaves };
 }
 
-function assemble(lines: Line[]): LocalFrame {
-  const root = lines[0]?.statement.expression;
-  check(lines.length <= MAX_STATEMENTS && lines[0]?.statement.id === "root");
-  check(root?.k === "Comp" && root.name === "Col" && root.args[0]?.k === "Arr" && root.args[0].els.length);
+function assemble(lines: Line[]): { frame: LocalFrame; ordered: Line[] } {
+  check(lines.length <= MAX_STATEMENTS);
+  const rootIndex = lines.findIndex((line) => line.statement.id === "root");
+  check(rootIndex >= 0);
+  const rootLine = lines[rootIndex]!;
+  const root = rootLine.statement.expression;
+  check(root.k === "Comp" && root.name === "Col" && root.args[0]?.k === "Arr" && root.args[0].els.length);
+  const ordered =
+    rootIndex === 0 ? lines : [rootLine, ...lines.slice(0, rootIndex), ...lines.slice(rootIndex + 1)];
   // Each per-line EOF takes the place of a newline in the full token stream.
-  check(lines.reduce((n, line) => n + line.tokens, 0) < 3000);
-  const byId = new Map(lines.map((line) => [line.statement.id, line]));
-  check(byId.size === lines.length);
+  check(ordered.reduce((n, line) => n + line.tokens, 0) < 3000);
+  const byId = new Map(ordered.map((line) => [line.statement.id, line]));
+  check(byId.size === ordered.length);
   const slots: LocalFrame["slots"] = {};
   const missing = new Set<string>();
   const blocked = new Set<string>();
@@ -211,13 +276,16 @@ function assemble(lines: Line[]): LocalFrame {
   }
   check(Object.keys(slots).length <= 64);
   check(!studios || !media);
-  const deferred = lines.flatMap(({ leaves }) => leaves
+  const deferred = ordered.flatMap(({ leaves }) => leaves
     .filter((leaf) => leaf.reads.some((id) => missing.has(id) || blocked.has(id)))
     .map((leaf) => leaf.id));
   return {
-    version: 1, statements: lines.map((line) => line.statement), slots,
-    capabilities: [...new Set(lines.flatMap((line) => line.capabilities))],
-    missing: [...missing], deferred,
+    ordered,
+    frame: {
+      version: 1, statements: ordered.map((line) => line.statement), slots,
+      capabilities: [...new Set(ordered.flatMap((line) => line.capabilities))],
+      missing: [...missing], deferred,
+    },
   };
 }
 
@@ -231,14 +299,10 @@ export function createLocalCompiler(components: object) {
   return (raw: string, live: boolean): Program => {
     try {
       check(raw.length <= MAX_BYTES && encoder.encode(raw).length <= MAX_BYTES);
-      const input = raw.trimStart().split(/\r?\n/);
-      check(input.length <= MAX_STATEMENTS + 1);
+      const input = collectStatements(raw, live);
       const lines: Line[] = [];
       let changed = false;
-      for (const [i, text] of input.entries()) {
-        const source = text.trim();
-        if (!source) continue;
-        const tail = live && i === input.length - 1;
+      for (const { source, tail } of input) {
         if (tail && !source.endsWith(")")) continue;
         const old = previous?.lines[lines.length];
         if (old?.source === source) lines.push(old);
@@ -249,8 +313,8 @@ export function createLocalCompiler(components: object) {
       }
       if (!lines.length && live) return { kind: "pending" };
       if (changed || lines.length !== previous?.lines.length) {
-        const frame = assemble(lines);
-        previous = { lines, program: { kind: "ready", frame, source: lines.map((line) => line.source).join("\n") } };
+        const { frame, ordered } = assemble(lines);
+        previous = { lines, program: { kind: "ready", frame, source: ordered.map((line) => line.source).join("\n") } };
       }
       if (!live && previous.program.frame.missing.length) return { kind: "invalid" };
       return previous.program;

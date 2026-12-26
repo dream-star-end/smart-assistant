@@ -12,11 +12,45 @@ import "../range.css";
 
 const Tools = createRetryableLazy(() => import("./studio/StudioTools").then(m => ({ default: m.StudioTools })));
 
-function Unavailable() {
-  const outdated = useSyncExternalStore(appUpdate.subscribe, () => appUpdate.getPillVisible() || appUpdate.getBannerVisible(), () => false);
+// limit-registered: web.openui.max_fallback_preview_chars
+const MAX_FALLBACK_PREVIEW_CHARS = 4096;
+
+function Unavailable({ code }: { code?: string }) {
+  const outdated = useSyncExternalStore(
+    appUpdate.subscribe,
+    () => appUpdate.getPillVisible() || appUpdate.getBannerVisible(),
+    () => false,
+  );
+  const [showSource, setShowSource] = useState(false);
+  const trimmed = code?.trim() ?? "";
+  const preview =
+    trimmed.length > MAX_FALLBACK_PREVIEW_CHARS
+      ? `${trimmed.slice(0, MAX_FALLBACK_PREVIEW_CHARS)}\n…`
+      : trimmed;
   return (
     <div className="text-meta text-muted" data-openui-fallback="">
-      {outdated ? "当前页面有新版。请先保存输入，再刷新页面查看交互，无需重发消息。" : "交互视图暂不可用，请参考正文。"}
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span>
+          {outdated
+            ? "当前页面有新版。请先保存输入，再刷新页面查看交互，无需重发消息。"
+            : "交互视图暂不可用，请参考正文。"}
+        </span>
+        {trimmed && (
+          <button
+            type="button"
+            className="cursor-pointer text-meta text-accent-strong underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            aria-expanded={showSource}
+            onClick={() => setShowSource((open) => !open)}
+          >
+            {showSource ? "收起原始代码" : "查看原始代码"}
+          </button>
+        )}
+      </div>
+      {showSource && preview && (
+        <pre className="mt-2 max-h-60 overflow-auto rounded-lg border border-border bg-surface p-2.5 font-mono text-caption whitespace-pre-wrap text-fg">
+          <code>{preview}</code>
+        </pre>
+      )}
     </div>
   );
 }
@@ -39,7 +73,7 @@ function Panel({ source, frame, live, blockId, reset, elapsed, snapshot }: ViewP
   }, [snapshot]);
   const [edited, setEdited] = useState(() => hasEdits(frame, initial));
   const [failed, setFailed] = useState(false);
-  if (failed || frame.version !== 1) return <Unavailable />;
+  if (failed || frame.version !== 1) return <Unavailable code={source} />;
   const waiting = live && frame.missing.length > 0;
   return (
     <ResetContext.Provider value={reset}>
@@ -102,7 +136,7 @@ function StudioView(props: ViewProps) {
   const snapshot = useRef<Record<string, unknown>>({});
   const source = draft?.source ?? props.source;
   return <>
-    <BlockBoundary resetKey={source} fallback={<Unavailable />}>
+    <BlockBoundary resetKey={source} fallback={<Unavailable code={source} />}>
       <LocalView key={source} {...props} source={source} frame={draft?.frame ?? props.frame}
         blockId={draft ? undefined : props.blockId} snapshot={snapshot} />
     </BlockBoundary>
@@ -117,14 +151,14 @@ export default memo(function OpenUiBlock({ code, live = false, blockId }: { code
   const [compile] = useState(() => createMeasuredCompiler(library.components));
   const { program, elapsed } = compile(code, live);
   if (program.kind === "pending") return <div aria-busy="true" className="text-meta text-muted">正在生成交互视图…</div>;
-  if (program.kind !== "ready") return <Unavailable />;
+  if (program.kind !== "ready") return <Unavailable code={code} />;
   if (!live && !program.frame.capabilities.includes("MediaCanvas") &&
       program.frame.capabilities.some(c => ["Cinema", "Lab", "VisualSheet", "Scene3D", "DragDiagram", "Timeline"].includes(c))) {
     return <StudioView key={JSON.stringify([blockId, program.source])} blockId={blockId}
       elapsed={elapsed} source={program.source} frame={program.frame} live={false} />;
   }
   return (
-    <BlockBoundary resetKey={program.source} fallback={<Unavailable />}>
+    <BlockBoundary resetKey={program.source} fallback={<Unavailable code={program.source} />}>
       <LocalView key={blockId} elapsed={elapsed} blockId={blockId} source={program.source} frame={program.frame} live={live} />
     </BlockBoundary>
   );

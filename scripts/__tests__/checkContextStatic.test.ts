@@ -189,9 +189,24 @@ describe('OCV5-885 check-context-static guards', async () => {
       ),
     )
 
+    const missingOpenUi = cloneMeasured(realMeasured)
+    missingOpenUi.webchat_first_turn.iuiSlotContent = (realMeasured.webchat_first_turn.iuiSlotContent ?? '').replace(
+      'Experiment/Diagram/Slider/Bars/Trend/CompareTrend/Scene3D/Science',
+      'legacy-only',
+    )
+    const missingOpenUiRes = evaluateResidentContracts(missingOpenUi, realBaseline, FIXED_NOW_MS)
+    assert.equal(missingOpenUiRes.pass, false)
+    assert.ok(missingOpenUiRes.issues.some((i) => i.target === 'webchat_first_turn:iui_trigger_catalog'))
+
+    const suppressedIui = cloneMeasured(realMeasured)
+    suppressedIui.webchat_first_turn.iuiSlotContent = `${realMeasured.webchat_first_turn.iuiSlotContent ?? ''}\n普通文字优先；仅 Web 聊天明确启用 openui 时可用。`
+    const suppressedIuiRes = evaluateResidentContracts(suppressedIui, realBaseline, FIXED_NOW_MS)
+    assert.equal(suppressedIuiRes.pass, false)
+    assert.ok(suppressedIuiRes.issues.some((i) => i.target === 'webchat_first_turn:iui_trigger_catalog'))
+
+    const onlyIuiNoPred = `${(realMeasured.webchat_first_turn.iuiSlotContent ?? '').split('\n\n')[0]!}\n按需加载 \`/run/oc/platform/current/bin/oc-system skill input-prediction\``
     const badPred = cloneMeasured(realMeasured)
-    badPred.webchat_first_turn.iuiSlotContent =
-      'table/chart/stats/compare/cards ```ui {"type":"table"}``` 按需加载 `/run/oc/platform/current/bin/oc-system skill input-prediction`'
+    badPred.webchat_first_turn.iuiSlotContent = onlyIuiNoPred
     const badPredRes = evaluateResidentContracts(badPred, realBaseline, FIXED_NOW_MS)
     assert.equal(badPredRes.pass, false)
     assert.ok(
@@ -227,8 +242,7 @@ describe('OCV5-885 check-context-static guards', async () => {
     })
 
     const badPred = cloneMeasured(realMeasured)
-    badPred.webchat_first_turn.iuiSlotContent =
-      'table/chart/stats/compare/cards ```ui {"type":"table"}``` 按需加载 `/run/oc/platform/current/bin/oc-system skill input-prediction`'
+    badPred.webchat_first_turn.iuiSlotContent = `${(realMeasured.webchat_first_turn.iuiSlotContent ?? '').split('\n\n')[0]!}\n按需加载 \`/run/oc/platform/current/bin/oc-system skill input-prediction\``
     const livePromptSha = badPred.webchat_first_turn.contentSha256
 
     const validPayload = {

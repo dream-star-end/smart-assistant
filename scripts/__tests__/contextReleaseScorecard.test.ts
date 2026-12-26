@@ -16,7 +16,9 @@ import {
   computeCappedSessionWeights,
   computeWilsonInterval,
   evaluateScorecardVerdict,
+  extractFencedBlocks,
   extractReleaseSha,
+  isValidOpenUiBlock,
   parseArgs,
   redactSecrets,
   renderMarkdownScorecard,
@@ -199,11 +201,12 @@ describe('CLI argument parsing and secret redaction', () => {
   })
 })
 
-describe('implicit protocol parsing (```ui, {"type":"next"}, ```options)', () => {
-  test('distinguishes rich ui blocks from trailing input-prediction next block', () => {
+describe('implicit protocol parsing (```ui, ```openui, {"type":"next"}, ```options)', () => {
+  test('distinguishes rich ui and openui blocks from trailing input-prediction next block', () => {
     const nextOnly = '你好，已完成。\n```ui\n{"type":"next","text":"帮我运行单测"}\n```'
     const a1 = analyzeAssistantProtocolText(nextOnly)
     assert.equal(a1.hasRichUi, false)
+    assert.equal(a1.hasOpenUi, false)
     assert.equal(a1.hasInputPrediction, true)
 
     const both = [
@@ -217,7 +220,59 @@ describe('implicit protocol parsing (```ui, {"type":"next"}, ```options)', () =>
     ].join('\n')
     const a2 = analyzeAssistantProtocolText(both)
     assert.equal(a2.hasRichUi, true)
+    assert.equal(a2.hasOpenUi, false)
     assert.equal(a2.hasInputPrediction, true)
+
+    const openUiAndNext = [
+      '你可以拖动角度滑块试算落点：',
+      '```openui',
+      '// 状态前置 + 跨行 + URL 字符串含 //',
+      '$angle = 60;',
+      'root = Col([',
+      '  Slider($angle, "发射角", 15, 75, 5, "°"),',
+      '  Text("参考 https://clarvy.com/docs")',
+      '])',
+      '```',
+      '```ui',
+      '{"type":"next","text":"换成 45 度再看"}',
+      '```',
+    ].join('\n')
+    const a3 = analyzeAssistantProtocolText(openUiAndNext)
+    assert.equal(a3.hasRichUi, true)
+    assert.equal(a3.hasOpenUi, true)
+    assert.equal(a3.hasInputPrediction, true)
+  })
+
+  test('extracts ui/openui/options fences (including openui-lang & tilde fences) and rejects invalid openui blocks', () => {
+    const mixed = [
+      '```openui-lang',
+      'root = Col([Text("ok")])',
+      '```',
+      '~~~options',
+      '["A","B"]',
+      '~~~',
+      '```uikit',
+      'not a ui fence',
+      '```',
+    ].join('\n')
+    const blocks = extractFencedBlocks(mixed)
+    assert.deepEqual(
+      blocks.map((b) => b.lang),
+      ['openui', 'options'],
+    )
+    assert.equal(isValidOpenUiBlock('root = Col([Text("ok")])'), true)
+    assert.equal(isValidOpenUiBlock('$x = 3\nroot = Col([Slider($x,"x",0,10,1)])'), true)
+    assert.equal(isValidOpenUiBlock(''), false)
+    assert.equal(isValidOpenUiBlock('// root = Col([Text("commented")])'), false)
+    assert.equal(isValidOpenUiBlock('root = Col([])'), false)
+    assert.equal(isValidOpenUiBlock('root = Col([Text("unclosed")'), false)
+    assert.equal(isValidOpenUiBlock('{"type":"table"}'), false)
+
+    const badOpenUiOnly = '```openui\n{"type":"table"}\n```\n```ui\n{"type":"next","text":"x"}\n```'
+    const resBad = analyzeAssistantProtocolText(badOpenUiOnly)
+    assert.equal(resBad.hasOpenUi, false)
+    assert.equal(resBad.hasRichUi, false)
+    assert.equal(resBad.hasInputPrediction, true)
   })
 
   test('validates ```options JSON schema accurately', () => {
@@ -823,15 +878,17 @@ describe('scorecard inline tape decoding', () => {
   const payload = (text: string) => Buffer.from(JSON.stringify({ text }))
   const row = { dispatch_id: 'a', session_id: 's', assistant: true }
 
-  test('mixed raw and gzip records fold per dispatch, including turns without assistant text', async () => {
+  test('mixed raw and gzip records fold per dispatch, including openui and turns without assistant text', async () => {
     const turns = await collect([
       { ...row, encoding: 'gzip', body: gzipSync(payload('```ui\n{"type":"next"}\n```\n```options\n["A","B"]\n```')) },
       { ...row, dispatch_id: 'b', assistant: false, body: null },
       { ...row, encoding: 'raw', body: payload('```ui\n{"type":"cards"}\n```\n```options\ninvalid\n```') },
+      { ...row, dispatch_id: 'c', encoding: 'gzip', body: gzipSync(payload('```openui\nroot = Col([Text("demo")])\n```')) },
     ])
     assert.deepEqual(turns, [
-      { dispatchId: 'a', sessionId: 's', hasRichUi: true, hasInputPrediction: true, optionsBlockCount: 2, optionsValidCount: 1 },
-      { dispatchId: 'b', sessionId: 's', hasRichUi: false, hasInputPrediction: false, optionsBlockCount: 0, optionsValidCount: 0 },
+      { dispatchId: 'a', sessionId: 's', hasRichUi: true, hasOpenUi: false, hasInputPrediction: true, optionsBlockCount: 2, optionsValidCount: 1 },
+      { dispatchId: 'b', sessionId: 's', hasRichUi: false, hasOpenUi: false, hasInputPrediction: false, optionsBlockCount: 0, optionsValidCount: 0 },
+      { dispatchId: 'c', sessionId: 's', hasRichUi: true, hasOpenUi: true, hasInputPrediction: false, optionsBlockCount: 0, optionsValidCount: 0 },
     ])
   })
 

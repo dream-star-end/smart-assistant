@@ -88,11 +88,30 @@ describe("1. 默认上下文里没有插件组件", () => {
 });
 
 describe("2. 前端类型的归属", () => {
-  test("前端每个类型要么在通用协议里，要么恰好属于一个插件（sources 只做旧消息兼容）", () => {
+  test("前端每个类型要么在通用协议里，要么恰好属于一个插件（退役/工具专属旧兼容类型显式登记）", () => {
     const all = frontendTypes();
     assert.ok(all.length >= 30, `parsed types: ${all.join(",")}`);
-    // sources 只做旧消息兼容; governance_approval 仅个人版自托管控制面使用,不对商业版通用系统提示词宣传(OCV5-914)
-    const frontendOnly = new Set(["sources", "governance_approval"]);
+    // sources 只做旧消息兼容; governance_approval 仅个人版自托管控制面使用(OCV5-914);
+    // OCV5-1610 三层分层：以下类型前端保留渲染器兼容历史消息或由工具专属技能说明，不再塞入通用 ui.md。
+    const frontendOnly = new Set([
+      "sources",
+      "governance_approval",
+      "calculator",
+      "recipe",
+      "swatches",
+      "tiles",
+      "route",
+      "gallery",
+      "flashcards",
+      "prompt_template",
+      "quiz",
+      "storyboard",
+      "cards",
+      "outline",
+      "suggestions",
+      "browser_handoff",
+      "studio_project_card",
+    ]);
     for (const t of all) {
       if (frontendOnly.has(t)) continue;
       const owners = PLUGIN_UI_COMPONENTS.filter((s) => s.types.includes(t)).length;

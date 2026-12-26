@@ -42,13 +42,13 @@ const PINNED: Record<string, string> = {
   'security-architect@1.0.1': '4bd306acc715789c8f4577d549195eb17d14bc1c364ffa8ac4c2eb0c03071be6',
   'frontend-site-builder@1.0.0': 'e9d852979b71dc3728251bb162e5c51f8ea6b2e32f018c203550d167993fdb05',
   'product-manager@1.0.0': '4a20f441640b4e53b9739d0361696c2f09b58c3b15deda0a5f1b8313b268ae2d',
-  'data-bi-analyst@1.0.0': '054021db52e62d7425cc438971c47289cd66b5df8422cf62f019c9827d9d1104',
+  'data-bi-analyst@1.0.1': '39807246c7212700306d24b0484c84162dd51bc6080bf771a0bf359e9a76f223',
   'business-research-analyst@1.0.1': 'b6fdd1608f6a15a7d8aeeeab1d10c977ee44961b28fb1c480e9dc1f1288a25da',
   'qa-automation-engineer@1.0.0': '1ddbcd35361cbc16d670b1a995325d259fbee79d2b80d0d9c28cf0e3b88163c6',
   'growth-marketing-expert@1.0.0': '0a7f3d6f086420919b0986f3801f270d32fb2eeee367585cccb49f843c27d623',
   'contract-compliance-reviewer@1.0.1': '19c8da7455bf443dff93692dcf5a891e9629a2d874bf0964e9aa8090016ad00b',
   'deep-writer-knowledge@1.0.0': '822d0f807f57af547cad5ff3a81a6c82b8408eea27d9098a3d9adc61260efb0f',
-  'research-assistant@1.0.5': 'ed02e7bb10ebafaba580d3b302470c9d9bc998aca236065530b490b34aab0c93',
+  'research-assistant@1.0.6': '68c4b1611ae8bd53c35f4975c443639bfda151fa45bbc2eaf8e140496015c163',
   'platform-admin-ops@1.0.0': '31dcb39d8360aa51f1f3d652fcc910e4ef9a81b90f0537dbdc23955f2927ca48',
 }
 
@@ -104,11 +104,11 @@ test('INC-20261011-GENERAL-ASSISTANT-STALE-MODEL: general-assistant does not pin
 test('OCV5-865: research-assistant binds flagship model, documents full research toolchain, and passes static scanner', () => {
   const def = PLATFORM_SEED_AGENT_DEFS.find((item) => item.slug === 'research-assistant')
   assert.ok(def)
-  assert.equal(def.body.version, '1.0.5')
+  assert.equal(def.body.version, '1.0.6')
   assert.equal(def.body.model, DEFAULT_CODEX_ENGINE_MODEL)
   assert.notEqual(def.body.model, 'deepseek-v4-flash')
   const persona = String(def.body.persona ?? '')
-  for (const tool of ['oc-ocr', 'oc-diagram', 'oc-figcheck', 'oc-docx', 'oc-slides', 'oc-poster', 'oc-stylecheck']) {
+  for (const tool of ['oc-ocr', 'oc-diagram', 'oc-figcheck', 'oc-docx', 'oc-slides', 'oc-poster', 'oc-stylecheck', 'Science', 'ScienceBoard']) {
     assert.ok(persona.includes(tool), `research-assistant persona must guide ${tool}`)
   }
   const scan = scanSkillArtifact({
@@ -136,6 +136,7 @@ test('OCV5-1098: 9 mature preset experts use model=auto, valid taxonomy/toolsets
     assert.ok(def, `missing mature preset expert: ${slug}`)
     const expectedVersion =
       slug === 'security-architect' ||
+      slug === 'data-bi-analyst' ||
       slug === 'business-research-analyst' ||
       slug === 'contract-compliance-reviewer'
         ? '1.0.1'

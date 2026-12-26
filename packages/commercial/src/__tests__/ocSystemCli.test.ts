@@ -36,6 +36,25 @@ describe('oc-system trusted static help', () => {
       assert.equal(r.stdout, readFileSync(join(guides, 'references', file), 'utf8'))
     }
   })
+  test('ui subtopic aliases route to split openui guides and reject invalid subtopics', () => {
+    const pairs: Array<[string, string]> = [
+      ['openui', 'openui.md'],
+      ['visual', 'openui-visual.md'],
+      ['openui-visual', 'openui-visual.md'],
+      ['science', 'openui-science.md'],
+      ['openui-science', 'openui-science.md'],
+    ]
+    for (const [sub, file] of pairs) {
+      const r = run(['skill', 'ui', sub])
+      assert.equal(r.status, 0, `skill ui ${sub}: ${r.stderr}`)
+      assert.equal(r.stdout, readFileSync(join(guides, 'references', file), 'utf8'))
+    }
+    for (const bad of [['skill', 'ui', 'bad'], ['skill', 'ui', '../SKILL']]) {
+      const r = run(bad)
+      assert.notEqual(r.status, 0, bad.join(' '))
+      assert.equal(r.stdout, '')
+    }
+  })
   test('unknown topics, traversal, absolute paths, writes and excess args cannot read or execute', () => {
     for (const args of [['skill', '../SKILL'], ['skill', '/etc/passwd'], ['skill', 'does-not-exist'],
       ['skill', 'preferences', 'extra'], ['prepare', 'theme'], ['execute', 'anything']]) {

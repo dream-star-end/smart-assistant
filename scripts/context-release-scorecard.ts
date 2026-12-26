@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import pg from 'pg'
 import {
   type PromptDecisionBucket,
+  type ProtocolFenceLang,
   type QueryFn,
   analyzeAssistantProtocolBlocks,
   analyzeAssistantProtocolText,
@@ -27,6 +28,7 @@ import {
   extractFencedBlocks,
   extractReleaseSha,
   isInputPredictionBlock,
+  isValidOpenUiBlock,
   resolveAutoCommits,
   summarizePromptDecisionRows,
   validateOptionsBlockJson,
@@ -113,6 +115,7 @@ export {
   extractReleaseSha,
   isAntigravityModel,
   isInputPredictionBlock,
+  isValidOpenUiBlock,
   normalTwoSidedPValue,
   resolveAutoCommits,
   summarizeAntigravityDenoised,
@@ -137,6 +140,7 @@ export type {
   OutputFormat,
   PromptDecisionBucket,
   PromptDecisionSummary,
+  ProtocolFenceLang,
   ProtocolTurnRow,
   QueryFn,
   RateComparison,
@@ -488,7 +492,8 @@ export function renderMarkdownScorecard(report: ScorecardReport): string {
     mdTable(
       ['协议指标', 'Before 原始', 'Before 加权', 'After 原始', 'After 加权', '加权变化'],
       [
-        rateRow('富组件 ```ui 触发率（排除 next）', report.metrics.uiComponentTriggerRate),
+        rateRow('富组件 ```ui/```openui 触发率（排除 next）', report.metrics.uiComponentTriggerRate),
+        rateRow('交互面板 ```openui 触发率', report.metrics.openUiTriggerRate),
         rateRow('输入预测 {"type":"next"} 触发率', report.metrics.inputPredictionTriggerRate),
         rateRow('```options 触发率', report.metrics.optionsTriggerRate),
         rateRow('```options JSON Schema 合规率', report.metrics.optionsSchemaValidRate),
