@@ -11,11 +11,10 @@ import type { AgentSession } from '../sessionTypes.js'
 
 const MIN = 60_000
 const START = Date.UTC(2026, 11, 18)
-const policy = { effort: 'persistent', team: false } as const
 
-function harness(persistent = true) {
+function harness(mode: 'persistent' | 'ultra' | 'default' = 'persistent') {
   const opts = { sessionKey: 'agent:main:webchat:dm:sleep', agentId: 'main',
-    model: 'gpt-6.3-astra', resumeSessionId: 'thread' }
+    model: 'gpt-6.3-astra-400k', resumeSessionId: 'thread' }
   const runner = new CodexAppServerRunner({ ...opts, cwd: process.cwd() })
   const host = runner as any
   // Replace only the transport. Real notifications feed the real parser and turn context.
@@ -23,7 +22,7 @@ function harness(persistent = true) {
   host.interrupt = () => true
   host.activeTurnId = 'turn'
   host.currentTurnCompleter = { resolve() {}, reject() {} }
-  host.currentCollabAgentPolicy = persistent ? policy : undefined
+  host.currentCollabAgentPolicy = mode === 'default' ? undefined : { effort: mode, team: false }
   const adapter = new CodexAdapter(opts as EngineCreateOpts, runner)
   const events: EngineEvent[] = []
   const submit = () => adapter.submitTurn({
@@ -72,15 +71,38 @@ test('native clock.sleep survives both silence clocks and early wake restores th
   await assert.rejects(watchdog.promise, TurnIdleTimeoutError)
 })
 
-test('only a valid native sleep on the active Persistent root can exempt a turn', t => {
+// OCV5-1644: Ultra also issues native sleep. Exercise the observed duration
+// and accept the native item's own start time without an envelope timestamp.
+for (const mode of ['ultra', 'default'] as const) {
+  test(`${mode}: 21m55s native wait survives the 911s cutoff and wakes normally`, async t => {
+    t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START })
+    const h = harness(mode)
+    const abort = new AbortController()
+    const watchdog = createTurnLivenessWatchdog({ session: h.session, logicalTurnAbort: abort, pickIdleTimeoutMs })
+    t.after(() => { watchdog.stop(); h.run.end() })
+    const duration = 1_315_000
+    h.feed('started', 'wait', duration, { startedAtMs: undefined })
+    t.mock.timers.tick(911_000)
+    if (abort.signal.aborted) await watchdog.promise
+    assert.equal(h.adapter.restingUntil, START + duration)
+    t.mock.timers.tick(duration - 911_000)
+    if (abort.signal.aborted) await watchdog.promise
+    h.feed('completed', 'wait', duration)
+    assert.equal(h.adapter.restingUntil, undefined)
+    assert.equal(h.adapter.pendingToolCalls, 0)
+    assert.equal(h.events.filter(e => e.kind === 'tool_use_detected').length, 1)
+    assert.equal(abort.signal.aborted, false)
+  })
+}
+
+test('only a valid native sleep on the active root can exempt a turn', t => {
   t.mock.timers.enable({ apis: ['Date'], now: START })
-  const h = harness()
-  const ordinary = harness(false)
-  t.after(() => { ordinary.run.end(); h.run.end() })
-  ordinary.feed('started')
-  assert.equal(ordinary.adapter.restingUntil, undefined)
+  const h = harness('ultra')
+  t.after(() => { h.run.end() })
   h.feed('started', 'other', MIN, { turnId: 'old' })
   h.feed('started', 'other', MIN, { threadId: 'child' })
+  h.feed('started', 'missing', MIN, { threadId: undefined })
+  h.feed('started', 'invalid-time', MIN, { startedAtMs: -1 })
   for (const ms of [0, -1, 1.1, Number.NaN, Number.POSITIVE_INFINITY, 12 * 60 * MIN + 1]) h.feed('started', 'invalid', ms)
   assert.equal(h.adapter.restingUntil, undefined)
   assert.equal(h.adapter.pendingToolCalls, 0)
@@ -95,6 +117,20 @@ test('only a valid native sleep on the active Persistent root can exempt a turn'
   const next = h.submit()
   assert.equal(h.adapter.restingUntil, undefined)
   next.end()
+})
+
+test('a regular tool named clock.sleep cannot defer the watchdog', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: START })
+  const h = harness('ultra')
+  const abort = new AbortController()
+  const watchdog = createTurnLivenessWatchdog({ session: h.session, logicalTurnAbort: abort, pickIdleTimeoutMs })
+  t.after(() => { watchdog.stop(); h.run.end() })
+  h.feed('started', 'regular', 50 * MIN, {
+    item: { type: 'dynamicToolCall', id: 'regular', tool: 'clock.sleep', durationMs: 50 * MIN, startedAtMs: START },
+  })
+  assert.equal(h.adapter.restingUntil, undefined)
+  t.mock.timers.tick(16 * MIN)
+  await assert.rejects(watchdog.promise, TurnIdleTimeoutError)
 })
 
 test('missing item/completed cannot suspend liveness forever', async t => {
