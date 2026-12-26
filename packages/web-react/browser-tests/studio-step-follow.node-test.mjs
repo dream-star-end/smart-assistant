@@ -291,8 +291,10 @@ test('#1260: real StudioApp preserves form drafts while progress remains live', 
       const banner = dialog.locator('.sfc-banner')
       const prompt = dialog.getByLabel('Flow 提示词')
       await banner.waitFor()
+      await prompt.click() // A visible offline banner can precede the form leaving its inert state.
       await prompt.fill('雨后的一道彩虹')
       await prompt.press('Control+Enter')
+      assert.equal(await prompt.inputValue(), '雨后的一道彩虹', 'offline draft before refresh')
       assert.ok(await dialog.getByRole('button', {name:'生成图片'}).isDisabled())
       for (const dark of [false, true]) {
         await page.evaluate(value => document.documentElement.classList.toggle('dark', value), dark)

@@ -995,6 +995,13 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
   const batch = a.stdout.split("\n").find(line => line.startsWith(prefix) && line.split(" ").includes(safety));
   assert.ok(batch);
   const firstBatch = batch.slice(prefix.length).split(" ");
+  // The ordered ops runner accepts TS only. Check real argv, including the separate MJS lane.
+  const impact = "scripts/__tests__/impact.test.mjs";
+  assert.ok(a.stdout.split("\n").includes("node --test " + impact));
+  assert.equal(full.stdout.split(/\s+/).filter(arg => arg === impact).length, 1);
+  for (const line of full.stdout.split("\n").filter(line => line.startsWith(prefix))) {
+    for (const file of line.slice(prefix.length).split(" ")) assert.match(file, /\.test\.ts$/);
+  }
   const mutation = "scripts/__tests__/v5MutationLease.test.ts";
   const convergence = "scripts/__tests__/ocGovernorConvergence.test.ts";
   assert.deepEqual(firstBatch.slice(0, 5), [safety, convergence, mutation, ...peers]);
@@ -1018,7 +1025,7 @@ test("v5-ops: exact ordered argv, independent failures and three required receip
     assert.equal(r.status, 2);
     assert.equal(r.stdout, "");
   }
-  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", safety], ["1/3", convergence], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
+  for (const [part, file] of [["1/3", "host-chat-pressure.test.sh"], ["1/3", impact], ["1/3", safety], ["1/3", convergence], ["1/3", mutation], ["1/3", peers[0]], ["1/3", peers[1]], ["2/3", "ci-classify.test.mjs"], ["3/3", longest[0]], ["3/3", "v5ValidationReceipt.test.py"]] as const) {
     for (const spec of [part, undefined]) {
       const stopped = run(spec, file);
       assert.equal(stopped.status, 41);
