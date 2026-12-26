@@ -11,6 +11,7 @@ import {
   type ServiceTier,
   turnErrorSemantics,
 } from '@openclaude/protocol'
+import { codexTurnProgram, type CodexCompletion, type CodexTurnProgram } from './codexTurnProgram.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
 import { isCodexUsageLimitError } from '../contracts/engineCodexError.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
@@ -677,6 +678,104 @@ async function tryAuthRotationRetryOnUsageLimit(args: {
   return { attempted: true, action: 'retry', stopDelegateContextRefresh: nextStop }
 }
 
+// The host consumes usage once, after all retries, regardless of which
+// program decoded the ACK. Keep interrupted-process recycling after emit.
+function emitNativeTurnResult(
+  this: CodexTurnExecutionHost,
+  turn: CodexCompletion,
+  startedAt: number,
+  requestId: string | undefined,
+  relayReplayed: boolean,
+): void {
+  const durationMs = Date.now() - startedAt
+  const status = turn?.status
+  const turnUsage = this.consumeActiveTurnUsage()
+  log.info('codex app-server turn end', {
+    sessionKey: this.opts.sessionKey,
+    status,
+    durationMs,
+    assistantChars: this.currentAssistantBuf.length,
+    ...(turnUsage
+      ? {
+          inputTokens: turnUsage.inputTokens,
+          outputTokens: turnUsage.outputTokens,
+          cachedInputTokens: turnUsage.cachedInputTokens,
+          reasoningOutputTokens: turnUsage.reasoningOutputTokens,
+        }
+      : {}),
+  })
+
+  const usagePayload = turnUsage ? _codexUsageToAnthropicShape(turnUsage) : undefined
+  const rateLimitsPayload = relayReplayed ? undefined : this._consumeRateLimitsForEmit()
+
+  if (status === 'completed') {
+    this.emitResult({
+      durationMs,
+      ok: true,
+      text: this.currentAssistantBuf,
+      usage: usagePayload,
+      requestId,
+      rateLimits: rateLimitsPayload,
+      ...authRotatedEmitField(this),
+      stopReason: 'end_turn',
+    })
+  } else if (status === 'failed') {
+    const errMsg = turn?.error?.message ?? 'codex turn failed'
+    const codexErrorInfo = turn?.error?.codexErrorInfo
+    const errorClass = this.classifyErrorClass(errMsg, codexErrorInfo)
+    log.error('codex app-server turn failed status', {
+      sessionKey: this.opts.sessionKey,
+      errMsg,
+      ...(errorClass ? { errorClass } : {}),
+      ...(codexErrorInfo !== undefined ? { codexErrorInfo } : {}),
+    })
+    this.emitResult({
+      durationMs,
+      ok: false,
+      error: errMsg,
+      usage: usagePayload,
+      requestId,
+      rateLimits: rateLimitsPayload,
+      ...authRotatedEmitField(this),
+      ...(errorClass ? { errorClass } : {}),
+    })
+  } else if (status === 'interrupted') {
+    this.activeTurnId = null
+    this.currentTurnCompleter = null
+    this.emitResult({
+      durationMs,
+      ok: false,
+      error: 'codex turn interrupted',
+      usage: usagePayload,
+      requestId,
+      rateLimits: rateLimitsPayload,
+      ...authRotatedEmitField(this),
+      stopReason: 'interrupted',
+      terminalCode: 'USER_CANCELLED',
+    })
+    // Recycle the interrupted app-server asynchronously after settling the
+    // turn so user Stop finishes in ~100ms instead of blocking on SIGTERM.
+    // recycleProcKeepQueue synchronously arms recycleInflight + shuttingDown
+    // so any immediate follow-up turn waits for the clean recycle before spawning.
+    void this.recycleAfterUserCancelled().catch((err: unknown) => {
+      log.warn('codex app-server async recycle after user-cancelled failed', {
+        sessionKey: this.opts.sessionKey,
+        err: err instanceof Error ? err.message : String(err),
+      })
+    })
+  } else {
+    this.emitResult({
+      durationMs,
+      ok: false,
+      error: `codex turn unexpected status=${status ?? 'unknown'}`,
+      usage: usagePayload,
+      requestId,
+      rateLimits: rateLimitsPayload,
+      ...authRotatedEmitField(this),
+    })
+  }
+}
+
 export async function runTurn(
   this: CodexTurnExecutionHost,
   prompt: string,
@@ -687,6 +786,7 @@ export async function runTurn(
   readOnly = false,
   turnServiceTier: ServiceTier | null = this._serviceTier,
   imageUrls: readonly string[] = [],
+  program: CodexTurnProgram = codexTurnProgram,
 ): Promise<void> {
   const turnTraceId = traceId === null ? undefined : traceId ?? this.opts.traceId
   const startedAt = Date.now()
@@ -836,11 +936,7 @@ export async function runTurn(
         })
       }
 
-      const completed = new Promise<{
-        status?: string
-        durationMs?: number
-        error?: { message?: string; codexErrorInfo?: unknown }
-      }>((resolve, reject) => {
+      const completed = new Promise<CodexCompletion>((resolve, reject) => {
         this.currentTurnCompleter = { resolve, reject }
       })
       void completed.catch(() => {})
@@ -862,7 +958,7 @@ export async function runTurn(
         return
       }
 
-      let tres: { turn?: { id?: string } } | undefined
+      let tres: unknown
       try {
         log.info('codex_turn_timing', {
           traceId: turnTraceId,
@@ -878,11 +974,11 @@ export async function runTurn(
         }
         const params = this.buildTurnStartParams(prompt, turnServiceTier)
         if (imageUrls.length && Array.isArray(params.input)) {
-          params.input = [...params.input, ...imageUrls.map(url => ({ type: 'image', url }))]
+          params.input = [...params.input, ...program.images(imageUrls)]
         }
-        tres = (await this.runWithTurnTrace(this.threadId, turnTraceId, () =>
+        tres = await this.runWithTurnTrace(this.threadId, turnTraceId, () =>
           this.sendRequest('turn/start', params),
-        )) as { turn?: { id?: string } } | undefined
+        )
       } catch (startErr) {
         if (this.shouldRetryTurnStart(startErr, retryState)) {
           this.currentTurnCompleter = null
@@ -946,27 +1042,25 @@ export async function runTurn(
         stage: 'turn_start_accepted',
         elapsedMs: performance.now() - timingStartedAt,
       })
-      const turnId = tres?.turn?.id
-      if (typeof turnId !== 'string' || !turnId) {
-        throw new Error('turn/start did not return turn.id')
-      }
-      this.activeTurnId = turnId
-      acceptedTurnId = turnId
-      if (this.pendingStartInterrupt) {
-        this.pendingStartInterrupt = false
-        this.interrupt()
-      }
-
-      const turn = await completed
-
-      if (this.inflightItemHandlers.size > 0) {
-        await Promise.allSettled([...this.inflightItemHandlers])
-      }
-      // Clear active turn ownership BEFORE reconciling/recycling Ultra children
-      // so a forced process recycle in `reconcileUltraChildrenOnExit` cannot
-      // trigger a duplicate forced `emitResult` inside `handleProcClose`.
-      this.activeTurnId = null
-      this.currentTurnCompleter = null
+      // Only the attempt that crossed native admission may own this result.
+      // Keep the live Stop target and terminal release in the resident runner.
+      const { turnId, turn } = await program.complete({
+        reply: tres, completed, handlers: this.inflightItemHandlers,
+        accepted: id => {
+          this.activeTurnId = id
+          acceptedTurnId = id
+          if (this.pendingStartInterrupt) {
+            this.pendingStartInterrupt = false
+            this.interrupt()
+          }
+        },
+        drained: () => {
+          // Clear ownership BEFORE recycling Ultra children: handleProcClose
+          // must not emit a second forced result for this attempt.
+          this.activeTurnId = null
+          this.currentTurnCompleter = null
+        },
+      })
       ultraChildrenReconciled = true
       await reconcileUltraChildrenOnExit(this, wantNativeMultiAgent, turn?.status === 'completed')
 
@@ -1003,93 +1097,7 @@ export async function runTurn(
         return
       }
 
-      const durationMs = Date.now() - startedAt
-      const status = turn?.status
-      const turnUsage = this.consumeActiveTurnUsage()
-      log.info('codex app-server turn end', {
-        sessionKey: this.opts.sessionKey,
-        status,
-        durationMs,
-        assistantChars: this.currentAssistantBuf.length,
-        ...(turnUsage
-          ? {
-              inputTokens: turnUsage.inputTokens,
-              outputTokens: turnUsage.outputTokens,
-              cachedInputTokens: turnUsage.cachedInputTokens,
-              reasoningOutputTokens: turnUsage.reasoningOutputTokens,
-            }
-          : {}),
-      })
-
-      const usagePayload = turnUsage ? _codexUsageToAnthropicShape(turnUsage) : undefined
-      const rateLimitsPayload = relayReplayed ? undefined : this._consumeRateLimitsForEmit()
-
-      if (status === 'completed') {
-        this.emitResult({
-          durationMs,
-          ok: true,
-          text: this.currentAssistantBuf,
-          usage: usagePayload,
-          requestId,
-          rateLimits: rateLimitsPayload,
-          ...authRotatedEmitField(this),
-          stopReason: 'end_turn',
-        })
-      } else if (status === 'failed') {
-        const errMsg = turn?.error?.message ?? 'codex turn failed'
-        const codexErrorInfo = turn?.error?.codexErrorInfo
-        const errorClass = this.classifyErrorClass(errMsg, codexErrorInfo)
-        log.error('codex app-server turn failed status', {
-          sessionKey: this.opts.sessionKey,
-          errMsg,
-          ...(errorClass ? { errorClass } : {}),
-          ...(codexErrorInfo !== undefined ? { codexErrorInfo } : {}),
-        })
-        this.emitResult({
-          durationMs,
-          ok: false,
-          error: errMsg,
-          usage: usagePayload,
-          requestId,
-          rateLimits: rateLimitsPayload,
-          ...authRotatedEmitField(this),
-          ...(errorClass ? { errorClass } : {}),
-        })
-      } else if (status === 'interrupted') {
-        this.activeTurnId = null
-        this.currentTurnCompleter = null
-        this.emitResult({
-          durationMs,
-          ok: false,
-          error: 'codex turn interrupted',
-          usage: usagePayload,
-          requestId,
-          rateLimits: rateLimitsPayload,
-          ...authRotatedEmitField(this),
-          stopReason: 'interrupted',
-          terminalCode: 'USER_CANCELLED',
-        })
-        // Recycle the interrupted app-server asynchronously after settling the
-        // turn so user Stop finishes in ~100ms instead of blocking on SIGTERM.
-        // recycleProcKeepQueue synchronously arms recycleInflight + shuttingDown
-        // so any immediate follow-up turn waits for the clean recycle before spawning.
-        void this.recycleAfterUserCancelled().catch((err: unknown) => {
-          log.warn('codex app-server async recycle after user-cancelled failed', {
-            sessionKey: this.opts.sessionKey,
-            err: err instanceof Error ? err.message : String(err),
-          })
-        })
-      } else {
-        this.emitResult({
-          durationMs,
-          ok: false,
-          error: `codex turn unexpected status=${status ?? 'unknown'}`,
-          usage: usagePayload,
-          requestId,
-          rateLimits: rateLimitsPayload,
-          ...authRotatedEmitField(this),
-        })
-      }
+      emitNativeTurnResult.call(this, turn, startedAt, requestId, relayReplayed)
       return
     }
   } catch (err) {
