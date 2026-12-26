@@ -153,11 +153,39 @@ limits.register({
   rationale: "Bound concurrent post-release verification per user independently of worker pacing; never gate user turns or incident alerts.",
 });
 
-function atVerifyCapacity(db: Database, uid: string, claims: ReleaseClaim[], input: CronOriginInjectInput) {
-  // A lost ACK must still reach the normal idempotent admission path, even if
-  // every slot is busy. This is never a local ACK or authorization to replay.
-  if (claims.some(c => c.clientMessageId === input.clientMessageId &&
-      c.sessionId === input.sessionId && c.agentId === input.agentId)) return false;
+const transitionBudget = "commercial.runtime_handoff.verify_transition_ms";
+limits.register({
+  id: transitionBudget, domain: "commercial.runtime_handoff", tier: "L2_budget",
+  owner: "commercial-supervisor", unit: "ms", value: 20 * 60_000, onHit: "backpressure",
+  rationale: "Give a newer train one bounded window before refilling a just-drained writer; reserve the same final window for delivery.",
+});
+
+type Transition = `verify_transition:${string}`;
+function transitionFor(db: Database, input: CronOriginInjectInput): Transition | undefined {
+  // An old verification wave can wake as soon as an intermediate writer is
+  // ready, pinning it for hours just before the next release. Only defer
+  // backlog, never fresh work. The worker persists this train's sequence so
+  // adjacent builds cannot keep extending the same pause.
+  const seconds = Math.floor(limits.resolve(transitionBudget) / 1000);
+  const seq = db.prepare(`SELECT CAST(t.seq AS TEXT)
+    FROM outbox o JOIN train t ON t.resource='deploy:selfhost'
+    WHERE o.transport_id=? AND o.status='pending' AND o.target_kind='session'
+      AND o.kind='satisfied' AND o.attempts=0
+      AND t.status NOT IN ('committed','failed') AND t.status IN ('planned','building','cutover')
+      AND unixepoch(o.created_at)<unixepoch(t.created_at)
+      AND unixepoch('now')-unixepoch(t.created_at) BETWEEN 0 AND ?
+      AND unixepoch(o.deadline)-unixepoch('now')>?
+      AND (o.last_error IN ('runtime_handoff','verify_capacity') OR o.last_error='verify_transition:'||t.seq)`)
+    .pluck().get(input.clientMessageId, seconds, seconds);
+  return typeof seq === "string" ? `verify_transition:${seq}` : undefined;
+}
+
+function ownsReceipt(claims: ReleaseClaim[], input: CronOriginInjectInput) {
+  return claims.some(c => c.clientMessageId === input.clientMessageId &&
+    c.sessionId === input.sessionId && c.agentId === input.agentId);
+}
+
+function atVerifyCapacity(db: Database, uid: string, claims: ReleaseClaim[]) {
   const max = limits.resolve(verifyBudget);
   const isVerify = db.prepare(`SELECT 1 FROM outbox o
     JOIN release_subscription_v1 s ON s.lease_id=o.lease_id
@@ -183,12 +211,12 @@ export function makeReleaseDelivery(
   // between the PG snapshot and admission. Never hold a DB lock across inject.
   const admitting = new Set<bigint>();
   async function dispatch(input: CronOriginInjectInput): Promise<
-    CronOriginInjectResult | { kind: "superseded" } | { kind: "in_flight"; reason: "runtime_handoff" | "verify_capacity" }
+    CronOriginInjectResult | { kind: "superseded" } | { kind: "in_flight"; reason: "runtime_handoff" | "verify_capacity" | Transition }
   > {
     const i = { uid: String(input.uid), sessionId: input.sessionId, agentId: input.agentId };
     const project = await projectFor(i);
     if (project === null) return { kind: "gone" };
-    const authorize = () => read<"gone" | "in_flight" | "superseded" | "verify" | "current">(db => {
+    const authorize = (fresh = false) => read<"gone" | "in_flight" | "superseded" | "verify" | "current" | { wait: Transition }>(db => {
       const subscription = db.prepare(`SELECT s.project,
         (o.kind='satisfied' AND s.on_success='verify' AND
          EXISTS (SELECT 1 FROM lease WHERE id=s.lease_id AND resource='deploy:selfhost')) AS verify,
@@ -204,9 +232,12 @@ export function makeReleaseDelivery(
       if (subscription.verify === 1 && subscription.deadline_reached === 1) return "in_flight";
       const action = releaseActionState(db, i, project, input);
       if (action !== "current") return action;
-      return subscription.verify === 1 ? "verify" : "current";
+      if (subscription.verify !== 1) return "current";
+      const wait = fresh && transitionFor(db, input);
+      return wait ? { wait } : "verify";
     });
     const status = await authorize();
+    if (typeof status === "object") return { kind: "in_flight", reason: status.wait };
     if (status === "in_flight") return { kind: "in_flight" };
     if (status !== "verify" && status !== "current") return { kind: status };
     if (!leader()) return { kind: "no_transport" };
@@ -221,10 +252,14 @@ export function makeReleaseDelivery(
       admitting.add(input.uid);
       try {
         const claims = await claimsFor(input);
-        const full = claims.length >= limits.resolve(verifyBudget)
-          && await read(db => atVerifyCapacity(db, i.uid, claims, input));
+        // A lost response must still reach normal idempotent reconciliation,
+        // including after a leader change. This is not a local ACK.
+        const fresh = !ownsReceipt(claims, input);
+        const full = fresh && claims.length >= limits.resolve(verifyBudget)
+          && await read(db => atVerifyCapacity(db, i.uid, claims));
         if (await projectFor(i) !== project) return { kind: "gone" };
-        const checked = await authorize();
+        const checked = await authorize(fresh);
+        if (typeof checked === "object") return { kind: "in_flight", reason: checked.wait };
         if (checked === "in_flight") return { kind: "in_flight" };
         if (checked !== "verify" && checked !== "current") return { kind: checked };
         if (checked === "verify" && full) {
