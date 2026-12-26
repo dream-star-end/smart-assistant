@@ -58,6 +58,21 @@ test('mixed-language titles, aliases and versions select the right pointer, not 
   assert.deepEqual(await pointers('clientele', index), [])
 })
 
+test('numbered references do not leak unrelated siblings through a shared prefix', async () => {
+  const index = [
+    '- [roadmap-search-3](memory/search.md) — 线上检索流程',
+    '- [roadmap-report-2](memory/report.md) — 经营周报',
+    '- [roadmap-report-20](memory/old.md) — 旧方案',
+    '- [发布记录](memory/ship.md) — OCV5-1641',
+    '- [OCV5-1642](memory/other.md) — 其他安排',
+  ].join('\n')
+  assert.deepEqual(await pointers('请按 roadmap-report-2 写经营周报', index), ['report.md'])
+  assert.deepEqual(await pointers('roadmap-report-1', index), [])
+  assert.deepEqual(await pointers('ＯＣＶ５-１６４１', index), ['ship.md'])
+  assert.deepEqual(await pointers('OCV5-1641 和线上检索流程', index), ['ship.md', 'search.md'])
+  assert.deepEqual(await pointers('OCV5-1642 与 roadmap-report-2', index), ['other.md', 'report.md'])
+})
+
 test('cold Core pointers: measure top-three recall separately from leaving unrelated queries blank', async (t) => {
   // Read only the synthetic corpus; user-profile positives are deliberately
   // excluded since the turn hint mechanism has no authority to fetch user.md.

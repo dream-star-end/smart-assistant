@@ -217,7 +217,7 @@ function countSubstring(haystack: string, needle: string): number {
   return count
 }
 
-async function memorySearchPolicyError(kind: 'core' | 'deep'): Promise<MemoryToolResult | null> {
+export async function memorySearchPolicyError(kind: 'core' | 'deep'): Promise<MemoryToolResult | null> {
   if (!isManagedAgentRuntime()) return null
   const sessionKey =
     process.env.OPENCLAUDE_SESSION_KEY?.trim() || process.env.OC_SESSION_KEY?.trim()
@@ -540,6 +540,28 @@ export async function handleCoreSearch(args: CoreSearchArgs): Promise<MemoryTool
   return guardedSearch('core', args, budget => searchCore(args, budget))
 }
 
+/** Ranking may outlive an edit, deletion or pause. Re-open only the sources
+ * about to leave this process (including the telemetry key), never paths
+ * supplied by a ranker. Byte equality preserves the original safety scan. */
+async function currentCorePage(
+  agentId: string, documents: CoreMemoryDocument[], exposed: Set<string>,
+): Promise<boolean> {
+  const snapshots = documents.filter(doc => exposed.has(doc.path))
+  if (snapshots.length !== exposed.size) return false
+  const dir = new MemoryDir(agentId)
+  const prefix = `${dir.dirPath()}/`
+  const checks = await Promise.all(snapshots.map(async doc => {
+    if (doc.path === paths.sharedUserMd) {
+      const profile = await readUserProfile().catch(() => null)
+      return profile?.text === doc.content
+    }
+    if (!doc.path.startsWith(prefix)) return false
+    const current = await dir.readReadonly(doc.path.slice(prefix.length))
+    return current?.content === doc.content
+  }))
+  return checks.every(Boolean)
+}
+
 async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<MemoryToolResult> {
   const query = args.query.trim()
   if (!query)
@@ -558,11 +580,12 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
     })
 
   const started = Date.now()
+  const today = args.today ?? memoryCalendarDate()
   const { documents, lexicalHits, strongLexicalHits, totalTermCharacters } =
     await loadAndScoreCoreLexical({
       agentId: args.agentId,
       query,
-      today: args.today,
+      today,
     })
 
   const snapshotMs = Date.now() - started
@@ -701,6 +724,14 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
     : []
   const weakArchivedPolicyReason =
     archivedSupplement.length > 0 ? 'weak_lexical_with_archived' : undefined
+  const revoked = await memorySearchPolicyError('core')
+  if (revoked) return revoked
+  const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
+  if (!await currentCorePage(args.agentId, documents, exposed) || today !== (args.today ?? memoryCalendarDate())) {
+    return toolError('Core memory changed during search; retry for current results.', {
+      outcome: 'error', policyReason: 'core_source_changed',
+    })
+  }
   if (!page.length)
     return toolOk(
       `Found ${hits.length} safe Core matches for "${query}", but offset ${offset} is past the last result.`,

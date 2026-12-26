@@ -141,14 +141,14 @@
       "sourceHash": "ed68f54a575538a1b6c30fd58f9105664285afd9c8220e500b2a18e9611747ad"
     },
     "memory-auto-dream": {
-      "contentHash": "3aa93078f6631520fae68b1837ef8f1417e3d37c03d0ad1ccb9a03f98b30145f",
-      "contentVersion": 17,
+      "contentHash": "89b644afb7b497f72a4c6e16eff64b18b7a891d26afa708ea3340c23f4e10f68",
+      "contentVersion": 18,
       "entryIdentityHash": "62cc37338a0dd5ace02c4e61a2af9dddab3268425b6c9722f3d0f9883291a7d5",
       "mediaHash": "04bb9c6d14cafbf99295298ad0d31d2676a7afacb9e0486d1b22253b0017fc9c",
       "mediaKey": "memory-auto-dream",
       "mediaVersion": 6,
       "registryHash": "d6eedd237f502594cdeabe6703344d61ca8d511710e70ed1b9a56e2827d33fee",
-      "sourceHash": "d1f944aae894d3a1f291f6b81212f8e017d4241452bf1d253facae347dcf46cb"
+      "sourceHash": "b70a7d6110e8d090f2182488039e0a2f4f767f1d900b41e7ffca5bdbb3d4746c"
     },
     "models-reasoning": {
       "contentHash": "50e16e1b26fc7bb9a0649c37c7fb1cc6a12d0d1695027cd51657c5e8456a6593",

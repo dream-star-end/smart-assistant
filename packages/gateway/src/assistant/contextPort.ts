@@ -9,6 +9,8 @@ const port = Symbol.for('openclaude.assistant.context.v1')
 export interface AssistantTail {
   text: string
   acknowledge?: () => void
+  providedMemoryCount?: number
+  withoutMemory?: string
 }
 export type BriefSession = Pick<
   AgentSession,

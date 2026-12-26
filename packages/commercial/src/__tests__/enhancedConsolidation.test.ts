@@ -6,6 +6,7 @@ import { makeEnhancedConsolidation } from '../autoDream/enhancedConsolidation.js
 import { PreferencesPatchSchema, PreferencesSchema } from '../user/preferences.js'
 
 const sample = {
+  authorizationEpoch: 'a'.repeat(32),
   enabled: true, mode: 'legacy_memory_v1', enhanced: true,
   modelId: 'deepseek-v4-flash', modelName: 'DeepSeek', minIntervalHours: 24, minNewSessions: 5,
 } as const
@@ -15,6 +16,7 @@ const make = (phase: string) => ({
   userId: 3n, signal: new AbortController().signal,
   body: {
     operation: 'memory.consolidate.v3', attemptId: randomUUID(), phase,
+    authorizationEpoch: sample.authorizationEpoch,
     evidence: phase === 'organize'
       ? { ...note, rawBytes: 14000, truncatedInPrompt: false, omittedBytes: 0 }
       : [mergeNote, { ...mergeNote, slug: 'other', harmful_count: phase === 'resolve' ? 1 : 0 }],
@@ -82,6 +84,9 @@ test('no dispatch without eligibility and budget, nor return after revocation', 
   let calls = 0
   const run = async () => { calls++; return '{}' }
   await assert.rejects(makeEnhancedConsolidation({ ...deps, run, policy: async () => ({ enabled:false }) })(job),/CONSENT/)
+  await assert.rejects(makeEnhancedConsolidation({
+    ...deps, run, policy: async () => ({ ...sample, authorizationEpoch: 'b'.repeat(32) }),
+  })(job), /CONSENT/)
   await assert.rejects(makeEnhancedConsolidation({ ...deps, run, reserve: async () => false })(job),/LIMIT/)
   assert.equal(calls,0)
   await assert.rejects(makeEnhancedConsolidation({

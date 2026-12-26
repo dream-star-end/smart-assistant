@@ -67,8 +67,9 @@ const evidenceSchema = z.union([
 // No user-supplied instruction, model, schema or tool definitions. The relay
 // derives the phase again, and rejects mixed categories and repeated sources.
 function readPacket(body: Record<string, unknown>) {
-  const { operation, attemptId, phase, evidence } = body
-  if (operation !== 'memory.consolidate.v3' || Object.keys(body).length !== 4 ||
+  const { operation, attemptId, phase, evidence, authorizationEpoch } = body
+  if (operation !== 'memory.consolidate.v3' || Object.keys(body).length !== 5 ||
+      typeof authorizationEpoch !== 'string' || !/^[0-9a-f]{32}$/.test(authorizationEpoch) ||
       typeof attemptId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(attemptId) ||
       typeof phase !== 'string' || !Object.hasOwn(targets, phase) ||
       Buffer.byteLength(JSON.stringify(body)) > limits.resolve('auto_dream.gemini.packet_bytes')) {
@@ -95,17 +96,18 @@ function readPacket(body: Record<string, unknown>) {
       : 'Condense one oversized note (markdown <=6000 chars), removing logs and repetition. If unsafe or incomplete return {"distill":[]}. Shape: {"distill":[{"slug":"...","distilledTitle":"...","distilledDescription":"...","distilledType":"...","distilledContent":"...","reason":"..."}]}',
     JSON.stringify(data),
   ].join('\n')
-  return { attemptId, prompt, target: targets[expected] }
+  return { attemptId, prompt, target: targets[expected], authorizationEpoch }
 }
 
 export function makeEnhancedConsolidation(deps: Dependencies) {
   return async ({ userId, body, signal }: DreamRequest): Promise<Record<string, unknown>> => {
-    const { attemptId, prompt, target } = readPacket(body)
+    const { attemptId, prompt, target, authorizationEpoch } = readPacket(body)
     const verify = async () => {
       signal.throwIfAborted()
       const policy = await deps.policy(userId)
       if (!policy.enabled || policy.mode !== 'legacy_memory_v1' ||
-          policy.modelId !== LEGACY_AUTO_DREAM_MODEL || !policy.enhanced) {
+          policy.modelId !== LEGACY_AUTO_DREAM_MODEL || !policy.enhanced ||
+          policy.authorizationEpoch !== authorizationEpoch) {
         throw new Error('AUTO_DREAM_INVALID_ENHANCED_CONSENT')
       }
       signal.throwIfAborted()

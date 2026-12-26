@@ -40,7 +40,7 @@ export { renderAutoDreamExcerpt }
 import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.js'
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
-import { consolidation } from './contracts/featurePorts.js'
+import { consolidation, memoryControls } from './contracts/featurePorts.js'
 import { withEnhancedConsolidation } from './autoDreamEnhanced.js'
 
 const USER_CHANNELS = new Set(['webchat', 'wechat', 'telegram'])
@@ -108,6 +108,7 @@ export const AUTO_DREAM_PROPOSAL_JSON_SCHEMA = {
           },
           type: { type: 'string', enum: ['user', 'feedback', 'project', 'reference'] },
           body: { type: 'string', maxLength: MAX_BODY_CHARS },
+          evidence: { type: 'string', maxLength: 160 },
         },
       },
     },
@@ -252,6 +253,7 @@ export interface AutoDreamTrigger {
 }
 
 export interface AutoDreamModelRun {
+  authorizationEpoch?: string
   /** Already scoped Core note projections only. Never send a free-form prompt to the relay. */
   evidence?: unknown
   enhanced?: true
@@ -323,6 +325,7 @@ interface MemorySnapshot {
 }
 
 interface ProposalUpsert {
+  evidence?: string
   file: string
   name: string
   description: string
@@ -397,6 +400,7 @@ export class AutoDreamService {
         await settleAutoDreamQueue({
           agentId: trigger.agentId, userId: trigger.userId, projectId: trigger.projectId,
           afterSeq: 0, reviewed: [],
+          learningEpoch: policy.enabled ? policy.learningEpoch : undefined,
           decision: { seq: trigger.markerSeq, allowed: policy.enabled && policy.mode === 'legacy_memory_v1' },
         })
       }
@@ -415,6 +419,7 @@ export class AutoDreamService {
    * Completely decoupled from paid Auto-Dream policy and strictly fail-open.
    */
   async maybeRunL1Hygiene(agentId: string): Promise<void> {
+    await memoryControls().reconcileMemoryRetirements(agentId).catch(() => this.log('memory_retirement_deferred', { agentId }))
     await this.maybeRunJanitor(agentId)
     await this.maybeRunRuntimeGc(agentId)
     const owner = consolidation()
@@ -515,7 +520,8 @@ export class AutoDreamService {
   ): Promise<void> {
     const { agentId, userId, projectId } = trigger
     if (projectId && !isProjectContextEnabled()) return
-    const scope = sha256Hex(JSON.stringify([agentId, userId, projectId ?? null, policy.enhanced === true]))
+    const scope = sha256Hex(JSON.stringify([agentId, userId, projectId ?? null, policy.enhanced === true,
+      ...(policy.authorizationEpoch || policy.learningEpoch ? [policy.authorizationEpoch, policy.learningEpoch] : [])]))
     const lockPath = paths.agentAutoDreamLock(agentId)
     const statePath = paths.agentAutoDreamState(agentId)
     let lock = await this.lockStage(lockPath, 'scan')
@@ -540,7 +546,7 @@ export class AutoDreamService {
       afterSeq = state.sessionsProcessedThroughSeq ?? 0
       if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new Error('AUTO_DREAM_INVALID_CURSOR')
       probe = state.probes?.[scope]
-      page = await loadAutoDreamQueue({ agentId, afterSeq, userId, projectId, limit: 100, probe })
+      page = await loadAutoDreamQueue({ agentId, afterSeq, userId, projectId, limit: 100, probe, learningEpoch: policy.learningEpoch })
       sessionCount = page.scopedCount
       if (!trigger.markerSeq && !page.sources.some((s) => s.id === trigger.sessionKey)) sessionCount++
       if (!resume) {
@@ -562,7 +568,7 @@ export class AutoDreamService {
       await lock.release().catch(() => {})
     }
 
-    const { excerpts, selected, reviewed } = await prepareExcerpts(trigger,
+    const { excerpts, selected, reviewed, userSlices } = await prepareExcerpts(trigger,
       resume ? page.sources.filter((r) => resume?.reviewed.some((a) => a.seq === r.seq)) : page.sources)
     if (!excerpts.length || (resume && JSON.stringify(resume.reviewed) !== JSON.stringify(reviewed))) {
       if (!resume && (probe || page.nextProbe)) {
@@ -593,6 +599,7 @@ export class AutoDreamService {
     const sessionsReviewed = new Set(excerpts.map((row) => row.sessionKey)).size
     const freshPolicy = await this.policyClient.get({ fresh: true })
     if (!freshPolicy.enabled || freshPolicy.mode !== 'legacy_memory_v1' ||
+        freshPolicy.authorizationEpoch !== policy.authorizationEpoch || freshPolicy.learningEpoch !== policy.learningEpoch ||
         freshPolicy.modelId !== policy.modelId || freshPolicy.enhanced !== policy.enhanced || (!resume && sessionCount < freshPolicy.minNewSessions)) return
 
     if (!resume) {
@@ -628,6 +635,7 @@ export class AutoDreamService {
       proposal = validateProposal(output, memory)
       const latest = await this.policyClient.get({ fresh: true })
       if (!latest.enabled || latest.mode !== 'legacy_memory_v1' || latest.modelId !== freshPolicy.modelId ||
+          latest.authorizationEpoch !== policy.authorizationEpoch || latest.learningEpoch !== policy.learningEpoch ||
           latest.enhanced !== policy.enhanced ||
           (projectId && !isProjectContextEnabled())) throw new Error('AUTO_DREAM_POLICY_CHANGED')
       for (const row of selected) {
@@ -655,7 +663,8 @@ export class AutoDreamService {
       if (!resume && reviewed.length) {
         // Persist the small validated proposal before mutation, so interrupted
         // submissions can finish without buying a second model call.
-        const compact = JSON.stringify({ ...JSON.parse(output), summary: '' })
+        const compact = JSON.stringify({ ...JSON.parse(output), summary: '' },
+          (key, value) => key === 'evidence' ? undefined : value)
         await writeState(statePath, { ...state, prepared: { scope, output: compact, reviewed } })
       }
       const memdir = new MemoryDir(trigger.agentId)
@@ -682,10 +691,15 @@ export class AutoDreamService {
           if (!result.ok)
             throw new Error(`AUTO_DREAM_MEMORY_ADD_ONLY_FAILED:${result.reason}:${result.error}`)
           appliedCreates = planned.filter((row) => result.created.includes(row.file))
+          for (const row of appliedCreates) {
+            const source = memoryControls().matchMemorySource(row.evidence, userSlices, selected)
+            await memoryControls().rememberMemoryOrigin(userId, agentId, row.file, row.content, source)
+              .catch(() => this.log('auto_dream_origin_unavailable', { agentId }))
+          }
         }
         await Promise.all(appliedCreates.map((row) => recordMemoryUsageEvent({
           agentId: trigger.agentId,
-          sessionKey: sourceKey,
+          sessionKey: memoryControls().matchMemorySource(row.evidence, userSlices, selected)?.id,
           operation: 'auto_add',
           memoryType: 'core',
           outcome: 'success',
@@ -761,7 +775,7 @@ export class AutoDreamService {
     }
     if (receipt) await this.notifyBestEffort(trigger.agentId, receipt)
     if (receipt?.status === 'success' && !trigger.projectId) {
-      await this.maybeRunSemanticConsolidation(trigger, freshPolicy.modelId, policy.enhanced)
+      await this.maybeRunSemanticConsolidation(trigger, freshPolicy.modelId, policy.enhanced, policy.authorizationEpoch, policy.learningEpoch)
     }
   }
 
@@ -1060,11 +1074,14 @@ export class AutoDreamService {
     trigger: AutoDreamTrigger,
     modelId: string,
     enhanced?: true,
+    authorizationEpoch?: string,
+    learningEpoch?: string,
   ): Promise<void> {
     const isStillAuthorized = async () => {
       const fresh = await this.policyClient.get({ fresh: true })
       return fresh.enabled && fresh.mode === 'legacy_memory_v1' &&
-        fresh.modelId === modelId && fresh.enhanced === enhanced
+        fresh.modelId === modelId && fresh.enhanced === enhanced &&
+        fresh.authorizationEpoch === authorizationEpoch && fresh.learningEpoch === learningEpoch
     }
     try {
       if (!(await isStillAuthorized())) return
@@ -1074,7 +1091,8 @@ export class AutoDreamService {
         agentDir: paths.agentDir(trigger.agentId),
         skillsDir: paths.sharedSkillsDir,
         model: modelId,
-        runModel: (input) => this.runSemanticModel({ ...input, enhanced }),
+        enhanced, authorizationEpoch,
+        runModel: (input) => this.runSemanticModel({ ...input, enhanced, authorizationEpoch }),
         allowSharedSkillMaintenance: trigger.agentId === 'main',
         isStillAuthorized,
         nowMs: this.now(),
@@ -1418,7 +1436,8 @@ function buildPrompt(
     'If any existing entry already covers a topic, even worded differently or in another language, skip it. Never reuse an existing file name.',
     '',
     'Return exactly one JSON object and no markdown. Exact schema:',
-    '{"upserts":[{"file":"slug.md","name":"...","description":"...","type":"user|feedback|project|reference","body":"..."}],"deletes":[],"summary":"short audit summary"}',
+    '{"upserts":[{"file":"slug.md","name":"...","description":"...","type":"user|feedback|project|reference","body":"...","evidence":"..."}],"deletes":[],"summary":"short audit summary"}',
+    'For evidence copy 6-160 exact consecutive characters from the supporting USER turn only. Omit when not uniquely attributable. Never use assistant text, identifiers or secrets as evidence.',
     `Limits: upserts<=${MAX_UPSERTS}, deletes must be empty, each body<=${MAX_BODY_CHARS} chars, aggregate bodies<=${MAX_TOTAL_BODY_CHARS} chars.`,
     'File names: lowercase ASCII slug, words joined by "-", ending in .md. Write name/description/body in the language the user uses.',
     'The summary must describe memory changes only. Never mention the model, system prompt, billing, or internal implementation.',
@@ -1432,7 +1451,7 @@ function buildPrompt(
     '</current_memory_json>',
     '',
     '<recent_sessions_json>',
-    JSON.stringify(excerpts),
+    JSON.stringify(excerpts.map(({ channel, text }, index) => ({ index, channel, text }))),
     '</recent_sessions_json>',
   ].join('\n')
 }
@@ -1460,9 +1479,12 @@ export function validateProposal(output: string, memory: MemorySnapshot): Propos
   const upsertFiles = new Set<string>()
   let totalBody = 0
   for (const item of top.upserts) {
-    if (!isExactObject(item, ['file', 'name', 'description', 'type', 'body']))
+    if (!isExactObject(item, ['file', 'name', 'description', 'type', 'body']) &&
+        !isExactObject(item, ['file', 'name', 'description', 'type', 'body', 'evidence']))
       throw new Error('AUTO_DREAM_INVALID_UPSERT')
     const row = item as Record<string, unknown>
+    if (row.evidence !== undefined && (typeof row.evidence !== 'string' || row.evidence.length > 160))
+      throw new Error('AUTO_DREAM_INVALID_EVIDENCE')
     if (typeof row.file !== 'string' || !MEMORY_FILE_RE.test(row.file))
       throw new Error('AUTO_DREAM_INVALID_FILE')
     if (upsertFiles.has(row.file)) throw new Error('AUTO_DREAM_DUPLICATE_FILE')
@@ -1491,6 +1513,7 @@ export function validateProposal(output: string, memory: MemorySnapshot): Propos
     if (!scanMemoryContent(content).ok) throw new Error('AUTO_DREAM_UNSAFE_MEMORY_CONTENT')
     upsertFiles.add(row.file)
     upserts.push({
+      ...(typeof row.evidence === 'string' ? { evidence: row.evidence } : {}),
       file: row.file,
       name: row.name.trim(),
       description: row.description.trim(),

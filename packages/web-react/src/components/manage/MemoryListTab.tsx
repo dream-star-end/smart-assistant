@@ -4,6 +4,7 @@ import {
   CheckSquare,
   Heart,
   ListChecks,
+  PauseCircle,
   ChevronRight,
   Plus,
   Search,
@@ -34,6 +35,7 @@ import type { MemoryGardenView } from "./MemoryWorkspaceView";
 import { MemoryDetailDrawer } from "./MemoryDetailDrawer";
 import {
   type MemoryFileMetaExt,
+  type MemorySessionNavigation,
   TYPE_META,
   formatMemorySource,
   groupMemoriesByTime,
@@ -69,7 +71,10 @@ export interface MemoryListTabProps {
   view?: MemoryGardenView;
   onShowAll?: () => void;
   searchSignal?: number;
-  onFilesLoaded?: (files: MemoryFileMetaExt[]) => void;
+  onFilesLoaded?: (files: MemoryFileMetaExt[], pausedSupported: boolean, recall?: boolean) => void;
+  onShowPaused?: () => void;
+  memorySession?: MemorySessionNavigation;
+  personalRecall?: boolean;
 }
 
 /**
@@ -87,6 +92,9 @@ export function MemoryListTab({
   openFileSignal = null,
   refreshSignal = 0,
   onFilesLoaded,
+  onShowPaused,
+  memorySession,
+  personalRecall,
   view = "long-term",
   onShowAll,
   searchSignal = 0,
@@ -99,7 +107,7 @@ export function MemoryListTab({
   const [err, setErr] = useState<string | null>(null);
 
   const home = view === "home";
-  const showList = view !== "projects" && view !== "about-me";
+  const showList = view !== "projects" && view !== "about-me" && view !== "paused";
   const searchRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [filterKind, setFilterKind] = useState<MemoryFilterKind>("all");
@@ -140,8 +148,10 @@ export function MemoryListTab({
     )
       .then((d) => {
         if (!alive) return;
-        setIndex(d);
-        onFilesLoaded?.((d.files ?? []) as MemoryFileMetaExt[]);
+        const files = ((d.files ?? []) as MemoryFileMetaExt[]).filter((file) => !file.paused);
+        setIndex({ ...d, files });
+        onFilesLoaded?.(files, agentId === "main" && d.pausedSupported === true,
+          agentId === "main" && typeof d.personalRecallEnabled === "boolean" ? d.personalRecallEnabled : undefined);
       })
       .catch((e) => {
         if (alive) setErr(apiErrorMessage(e, "加载记忆失败"));
@@ -464,6 +474,11 @@ export function MemoryListTab({
             </div>
           </div>
 
+          {onShowPaused && view === "long-term" && !batchMode && (
+            <button type="button" onClick={onShowPaused} className="garden-link self-start">
+              <PauseCircle size={15} aria-hidden="true" /> 查看已暂停的记忆 <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          )}
           {/* 分类筛选胶囊 */}
           <div
             role="group"
@@ -618,7 +633,7 @@ export function MemoryListTab({
                     {memoryTitle(f)}
                   </span>
                   <span className="text-caption text-muted">
-                    {personal ? "关于我" : "做事习惯"} · 所有适用对话
+                    {personal ? "关于我" : "做事习惯"} · {personalRecall === false ? "按需查找" : "所有适用对话"}
                   </span>
                 </span>
                 <TimeAgo value={f.mtimeMs} className="shrink-0 text-caption text-faint" />
@@ -744,7 +759,7 @@ export function MemoryListTab({
                                 即将过期
                               </Badge>
                             )}
-                            {file.source && (
+                            {file.source && formatMemorySource(file.source) !== "已保存的记忆" && (
                               <span>{formatMemorySource(file.source)}</span>
                             )}
                             <TimeAgo value={file.mtimeMs} className="text-meta text-faint" />
@@ -778,6 +793,16 @@ export function MemoryListTab({
           auth={auth}
           agentId={agentId}
           file={editingMeta}
+          memorySession={memorySession}
+          personalRecall={personalRecall}
+          onPauseChanged={() => {
+            const files = rawFiles.filter((item) => item.file !== editingMeta.file);
+            setActiveFile(null);
+            setIndex((prev) => prev && { ...prev, files });
+            onFilesLoaded?.(files, true, personalRecall);
+            reload();
+            toast("已暂停，可在「已暂停的记忆」中恢复。", "success");
+          }}
           hasPrev={activeIndex > 0}
           hasNext={activeIndex >= 0 && activeIndex < filtered.length - 1}
           onNavigate={navigateDrawer}

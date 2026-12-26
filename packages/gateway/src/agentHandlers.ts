@@ -8,12 +8,18 @@
  */
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { memoryControls } from './contracts/featurePorts.js'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, resolve } from 'node:path'
 import { AGENT_MODEL_AUTO, type DurableCodexBilling, isHiddenSystemAgentId } from '@openclaude/protocol'
 import {
   type AgentDef,
+  isPersonalMemoryRecallEnabled,
+  setPersonalMemoryRecallEnabled,
+  isKernelFileLockBusyError,
+  MemoryBarrierTimeoutError,
+  MemoryBoundaryError,
   MemoryDir,
   MEMORY_FILE_RE,
   parseMemoryFrontmatter,
@@ -513,6 +519,22 @@ export function ensureMemoryContentDescription(
 //                       单条记忆改走 /memory/files/:file)。
 //
 // 单条记忆文件的 CRUD 在 handleMemoryFile(files/:file 子路由)。
+function requestedMemoryView(req: IncomingMessage): 'active' | 'paused' | 'invalid' {
+  const views = new URL(req.url ?? '/', 'http://localhost').searchParams.getAll('view')
+  if (views.length === 0) return 'active'
+  // Never fall back to editing the other copy on ambiguous URLs.
+  return req.method === 'GET' && views.length === 1 && views[0] === 'paused' ? 'paused' : 'invalid'
+}
+
+function sendMemoryManagementError(host: AgentHandlersHost, res: ServerResponse, error: unknown): void {
+  if (isKernelFileLockBusyError(error) || error instanceof MemoryBarrierTimeoutError) {
+    // A transient lock is not a stale version: retain the editor's baseline.
+    return host.sendJson(res, 423, { code: 'memory_busy', retryable: true, error: '记忆正在使用中，请稍后重试。' })
+  }
+  if (error instanceof MemoryBoundaryError) return host.sendError(res, 400, 'unsafe memory directory')
+  throw error
+}
+
 export async function handleMemory(
   this: AgentHandlersHost,
   req: IncomingMessage,
@@ -577,7 +599,22 @@ export async function handleMemory(
 
   // ── 记忆索引 MEMORY.md(target='memory')──
   const md = new MemoryDir(agentId)
+  const view = requestedMemoryView(req)
+  if (view === 'invalid') return this.sendError(res, 400, 'invalid memory view')
   if (req.method === 'GET') {
+    if (view === 'paused') {
+      if (agentId !== 'main') return this.sendError(res, 404, 'memory view not found')
+      try {
+        const today = memoryCalendarDate()
+        const files = (await md.listPaused()).map(meta => ({
+          ...meta, bytes: meta.size, expiresAt: meta.expires ?? null,
+          expired: isMemoryExpired(meta.expires, today),
+        }))
+        return this.sendJson(res, 200, { kind: 'paused', files })
+      } catch (error) {
+        return sendMemoryManagementError(this, res, error)
+      }
+    }
     // GET 前懒迁移:把旧 blob 版 MEMORY.md 拆成 memdir(幂等,锁内)。
     await md.ensureMigrated()
     // reconcileIndex 锁内双向对账后返回索引文本;list 逐文件解析 frontmatter。
@@ -586,7 +623,7 @@ export async function handleMemory(
     // Fail-open 30d core_read hit counts & latest write source metadata from memory_usage_events.
     let hmacKey: string | null = null
     const hitByHash = new Map<string, number>()
-    const provenanceByHash = new Map<string, { source?: string; sourceSessionId?: string }>()
+    const provenanceByHash = new Map<string, { source?: string }>()
     try {
       const db = await getSessionsDb()
       const keyRow = db.prepare("SELECT value FROM memory_usage_kv WHERE key='hmac_key'").get() as
@@ -640,7 +677,6 @@ export async function handleMemory(
                 : metaSource || (r.sessionKey ? 'chat' : undefined)
           provenanceByHash.set(r.h, {
             ...(derivedSource ? { source: derivedSource } : {}),
-            ...(r.sessionKey ? { sourceSessionId: r.sessionKey } : {}),
           })
         }
       }
@@ -652,20 +688,16 @@ export async function handleMemory(
         const filePath = paths.agentMemoryFile(agentId, f.file)
         let bytes = 0
         let fmSource = typeof f.source === 'string' && f.source.trim() ? f.source.trim() : undefined
-        let fmSessionId: string | undefined
         try {
           const [st, raw] = await Promise.all([stat(filePath), readFile(filePath, 'utf-8')])
           bytes = st.size
           const { fm } = parseMemoryFrontmatter(raw)
           if (!fmSource && fm.source?.trim()) fmSource = fm.source.trim()
-          const rawSession =
-            fm.sourcesessionid || fm.source_session_id || fm.source_session || fm.session_id
-          if (rawSession?.trim()) fmSessionId = rawSession.trim()
         } catch {
           // fail-open
         }
         let hitCount30d = 0
-        let eventProv: { source?: string; sourceSessionId?: string } | undefined
+        let eventProv: { source?: string } | undefined
         if (hmacKey) {
           const h1 = createHmac('sha256', hmacKey).update(f.file.normalize('NFKC').trim()).digest('hex')
           const h2 = createHmac('sha256', hmacKey).update(`memory/${f.file}`.normalize('NFKC').trim()).digest('hex')
@@ -673,7 +705,6 @@ export async function handleMemory(
           eventProv = provenanceByHash.get(h1) ?? provenanceByHash.get(h2)
         }
         const source = fmSource ?? eventProv?.source
-        const sourceSessionId = fmSessionId ?? eventProv?.sourceSessionId
         const expiresAt = f.expires ?? null
         const expired = Boolean(f.expires && isMemoryExpired(f.expires, today))
         return {
@@ -683,12 +714,12 @@ export async function handleMemory(
           expired,
           hitCount30d,
           ...(source ? { source } : {}),
-          ...(sourceSessionId ? { sourceSessionId } : {}),
         }
       }),
     )
     this.sendJson(res, 200, {
       kind: 'index',
+      ...(agentId === 'main' ? { pausedSupported: true, personalRecallEnabled: isPersonalMemoryRecallEnabled(agentId) } : {}),
       // text 保留兼容:UI 可直接展示索引原文(只读折叠预览)。
       text,
       files,
@@ -698,6 +729,15 @@ export async function handleMemory(
     return
   }
   if (req.method === 'PUT') {
+    if (agentId === 'main' && this.readJsonBody) {
+      const body = await this.readJsonBody<{ personalRecallEnabled?: boolean }>(req)
+      if (body && typeof body.personalRecallEnabled === 'boolean' && Object.keys(body).length === 1) {
+        const current = await setPersonalMemoryRecallEnabled(body.personalRecallEnabled)
+        memoryControls().invalidateMemoryHints(agentId)
+        if (current !== body.personalRecallEnabled) return this.sendError(res, 409, 'memory preference changed')
+        return this.sendJson(res, 200, { ok: true, personalRecallEnabled: current })
+      }
+    }
     // memdir:索引由 reconcileIndex 自愈,不接受整段手写覆盖。单条改走 files/:file。
     return this.sendError(res, 410, 'memory index is auto-managed; edit memory/<file> instead')
   }
@@ -810,19 +850,64 @@ export async function handleMemoryFile(
     return this.sendError(res, 400, 'invalid memory file name')
   }
   const md = new MemoryDir(agentId)
+  const view = requestedMemoryView(req)
+  if (view === 'invalid') return this.sendError(res, 400, 'invalid memory view')
+  if (view === 'paused' && agentId !== 'main') return this.sendError(res, 404, 'memory view not found')
   if (req.method === 'GET') {
-    await md.ensureMigrated()
-    const hit = await md.read(safe)
-    if (!hit) return this.sendError(res, 404, 'memory file not found')
-    this.sendJson(res, 200, { file: safe, content: hit.content, version: hit.version })
-    return
+    try {
+      if (view === 'active') await md.ensureMigrated()
+      const hit = view === 'paused' ? await md.readPaused(safe) : await md.read(safe)
+      if (!hit) return this.sendError(res, 404, 'memory file not found')
+      return this.sendJson(res, 200, {
+        file: safe, content: hit.content, version: hit.version, paused: view === 'paused',
+        ...(await memoryControls().verifiedMemoryOrigin(this.getUserId?.(req), agentId, safe, hit.content)),
+      })
+    } catch (error) {
+      return sendMemoryManagementError(this, res, error)
+    }
   }
   if (req.method === 'PUT') {
-    const body = await this.readJsonBody<{ content?: string; version?: string; description?: string }>(req)
+    const body = await this.readJsonBody<{
+      content?: string; version?: string; description?: string; action?: unknown
+    }>(req)
+    if (!body || typeof body !== 'object') return this.sendError(res, 400, 'invalid memory request')
+    if ('action' in body) {
+      if (agentId !== 'main') return this.sendError(res, 404, 'memory action not found')
+      const { action, version } = body
+      // The prefix deliberately fails ordinary file CAS on pre-upgrade servers:
+      // a state-only request must never be treated as an empty file edit.
+      if ((action !== 'pause' && action !== 'resume' && action !== 'forget-paused') ||
+        Object.keys(body).length !== 2 || typeof version !== 'string' || !/^state:[a-f0-9]{16}$/.test(version)) {
+        return this.sendError(res, 400, 'invalid memory state request')
+      }
+      try {
+        const result = await md.changeState(safe, action, version.slice('state:'.length))
+        if (!result.ok) return this.sendError(res, result.status, result.error)
+        memoryControls().invalidateMemoryHints(agentId)
+        if (result.removed) {
+          await memoryControls().forgetMemoryOrigin(agentId, safe)
+          await recordMemoryUsageEvent({
+            agentId, operation: 'core_delete', memoryType: 'core', outcome: 'success',
+            topMatchKey: safe, metadata: { source: 'ui' },
+          }).catch(() => {})
+        }
+        return this.sendJson(res, 200, { ...result, file: safe })
+      } catch (error) {
+        // A rename may already have committed even if rebuilding the index failed.
+        memoryControls().invalidateMemoryHints(agentId)
+        return sendMemoryManagementError(this, res, error)
+      }
+    }
+    if (typeof body.content !== 'string' || (body.description != null && typeof body.description !== 'string') ||
+      (body.version != null && (typeof body.version !== 'string' || body.version.startsWith('state:')))) {
+      return this.sendError(res, 400, 'invalid memory content')
+    }
     const existed = Boolean(await md.read(safe))
     const finalContent = ensureMemoryContentDescription(body.content ?? '', body.description)
     const r = await md.write(safe, finalContent, body.version)
     if (r.ok) {
+      memoryControls().invalidateMemoryHints(agentId)
+      await memoryControls().forgetMemoryOrigin(agentId, safe)
       await recordMemoryUsageEvent({
         agentId,
         operation: existed ? 'core_update' : 'core_write',
@@ -846,11 +931,13 @@ export async function handleMemoryFile(
         conflict: { text: r.conflict.current, version: r.conflict.version },
       })
     }
-    return this.sendError(res, 400, r.error ?? 'save failed')
+    return this.sendError(res, r.reason === 'paused' ? 409 : 400, r.error ?? 'save failed')
   }
   if (req.method === 'DELETE') {
     const removed = await md.remove(safe)
     if (!removed) return this.sendError(res, 404, 'memory file not found')
+    memoryControls().invalidateMemoryHints(agentId)
+    await memoryControls().forgetMemoryOrigin(agentId, safe)
     await recordMemoryUsageEvent({
       agentId,
       operation: 'core_delete',

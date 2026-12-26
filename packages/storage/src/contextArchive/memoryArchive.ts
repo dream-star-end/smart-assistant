@@ -495,6 +495,13 @@ export async function restoreArchivedMemories(
         if (matches.length === 0) {
           return { restored: [], skipped: [], preservedEditedFiles: [] }
         }
+        // A batch restore must not bypass an explicit pause, even if the
+        // live name is free. Reject before touching synthetic merge targets.
+        const paused = await memdir.pausedFileNames()
+        if (matches.some(entry => paused.has(entry.file))) {
+          return { restored: [], preservedEditedFiles: [], skipped: matches.map(({ id, file }) =>
+            ({ id, file, reason: paused.has(file) ? 'paused' : 'batch_conflict' })) }
+        }
 
         // B1 step 1: Verify EVERY matched archived source exists AND passes full content/byte integrity
         // BEFORE touching or removing any live/synthetic file.

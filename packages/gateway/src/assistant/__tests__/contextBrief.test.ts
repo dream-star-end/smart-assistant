@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtempSync, rmSync } from 'node:fs'
-import { classifyMemoryTurnPolicy } from '@openclaude/storage'
+import { classifyMemoryTurnPolicy, setPersonalMemoryRecallEnabled } from '@openclaude/storage'
 import { openTaskboardDb } from '../../taskboard/db/index.js'
 import { AssistantCallbackInbox } from '../callbackInbox.js'
 import { DecisionRouter } from '../decisionRouter.js'
@@ -128,6 +128,8 @@ test('primary only, no unrelated conversation, no involuntary recall or unsuppor
   assert.equal(reads(), 0)
   const brief = await read('上次的差旅报销约定是什么')
   assert.match(brief!.text, /差旅报销约定/)
+  assert.equal(brief!.providedMemoryCount, 1)
+  assert.doesNotMatch(brief!.withoutMemory!, /差旅报销约定/)
   assert.doesNotMatch(brief!.text, /实验室安排|不复制|日程约束/)
   assert.equal(reads(), 1)
   const full = await read('工作台有哪些待办')
@@ -526,4 +528,21 @@ test('OCV5-1369: crowded screens retain exact counts and representative decision
   assert.match(brief.text, /需界面亲自操作":true/)
   assert.match(brief.text, /仅展示部分/)
   assert.equal((await read('我的待办'))?.acknowledge, undefined)
+})
+
+test('personal recall off does not read the index or suppress independent task status', async t => {
+  const { job, read, reads, inbox } = setup(t)
+  job('job-1', '独立任务')
+  for (let i = 0; i < 3; i++) job('past-' + i, '日程梳理' + i, 'failed')
+  inbox.updatePreferences(uid, { adaptiveRoutingEnabled: true, defaultNotifyPolicy: 'quiet_pill' })
+  await setPersonalMemoryRecallEnabled(false)
+  t.after(async () => { await setPersonalMemoryRecallEnabled(true) })
+  const follow = await read('继续日程梳理')
+  assert.match(follow!.text, /quiet_pill/)
+  assert.doesNotMatch(follow!.text, /多次失败/)
+  const brief = await read('工作台有哪些待办？上次的差旅报销约定是什么')
+  assert.equal(reads(), 0)
+  assert.match(brief!.text, /独立任务/)
+  assert.doesNotMatch(brief!.text, /差旅报销约定/)
+  assert.equal(brief!.providedMemoryCount, undefined)
 })

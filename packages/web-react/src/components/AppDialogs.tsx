@@ -387,6 +387,17 @@ function AppAccountDialogsHost(props: DialogHostProps) {
         <LazyBoundary fallback={<DialogFallback />}>
           <SettingsCenter
             preferencesRevision={ui.preferencesRevision}
+            memorySession={demo || !auth ? undefined : {
+              canOpen: (id) => session.sessions.some((s) => s.id === id),
+              open: (id) => {
+                if (!session.sessions.some((s) => s.id === id)) return;
+                actions.setSubscribeOpenSignal(0);
+                actions.setSettingsOpen(false);
+                projects.setDraftProject(null);
+                navigation.setBoardOpen(false);
+                session.selectSession(id);
+              },
+            }}
             activeSessionId={session.activeId}
             agentId={session.agent.id}
             agents={session.myAgents}

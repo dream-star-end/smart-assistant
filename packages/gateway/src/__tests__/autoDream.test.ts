@@ -53,6 +53,8 @@ const valid = () =>
 
 const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
 GatewayRuntimeState.installFeaturePorts()
+const { installMemoryControlsPort } = await import('../memoryTurnObserver.js')
+installMemoryControlsPort()
 
 describe('validateProposal', () => {
   it('accepts a strict bounded proposal and renders canonical frontmatter', () => {
