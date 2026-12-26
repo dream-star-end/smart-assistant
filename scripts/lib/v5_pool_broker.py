@@ -10,6 +10,7 @@ the returned JSON nonce/snapshot/rc strictly, and returns UNAVAILABLE\n on any
 refusal, preemption, timeout, or error to trigger seamless local fallback.
 """
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 import fcntl
 import hashlib
@@ -19,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import signal
 import socket
 import sqlite3
@@ -72,6 +74,8 @@ class BrokerConfig:
     transport: object = None
     deps_builder: object = None
     extra_remotes: tuple = ()
+    queue_sec: float = 8
+    pressure_queue_sec: float = 60
 
 
 def unique_keys(pairs):
@@ -440,6 +444,8 @@ class _DispatchLog:
         self.start = time.monotonic_ns()
         self.profile = 'unknown'
         self.code = 'request.invalid'
+        self.wait_left = 0.0
+        self.busy_nodes = set()
 
     def emit(self, result=None):
         # Never serialize a request, remote status, exception or path. The only
@@ -489,6 +495,53 @@ def _extra_nodes(cfg):
             for i, host in enumerate(cfg.extra_remotes, 1)]
 
 
+def _host_pressured(proc=Path('/proc')):
+    """Only lengthens the queue. This is never authority to run a local job."""
+    try:
+        info = dict((s.split(':')[0], int(s.split()[1])) for s in
+                    (proc / 'meminfo').read_text().splitlines()
+                    if s.startswith(('MemAvailable:', 'SwapFree:', 'SwapTotal:')))
+        if info['MemAvailable'] < 6144 * 1024:
+            return True
+        if info['SwapTotal'] and info['SwapFree'] * 100 <= info['SwapTotal'] * 15:
+            return True
+        for resource, ceiling in (('memory', 1), ('io', 3)):
+            metric = re.search(r'^full avg10=([0-9]+\.[0-9]+) ',
+                               (proc / 'pressure' / resource).read_text(), re.M)
+            if not metric or float(metric[1]) >= ceiling:
+                return True
+        return False
+    except (OSError, KeyError, IndexError, ValueError):
+        return True
+
+
+def _try_lock(path, mode=fcntl.LOCK_EX):
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        st = os.fstat(fd)
+        if (not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid()
+                or st.st_nlink != 1 or st.st_mode & 0o022):
+            raise PermissionError('unsafe broker lock')
+        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+        return os.fdopen(fd, 'r+b', buffering=0)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _disconnected(conn):
+    if conn is None:
+        return False
+    # The relay closes only its write half after sending one request. Do
+    # not interpret EOF/POLLRDHUP as cancellation of the response reader.
+    watcher = select.poll()
+    watcher.register(conn.fileno(), select.POLLHUP | select.POLLERR)
+    return bool(watcher.poll(0))
+
+
 class BrokerServer:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -497,6 +550,13 @@ class BrokerServer:
             self.nodes = [_Node(0, self.transport), *_extra_nodes(cfg)]
         except ValueError:
             self.nodes = []  # Fail closed without crashing the socket service.
+        self._changed = threading.Condition()
+        self._waiting = []
+        self._node_paths = []
+        for host in (cfg.remote_host, *cfg.extra_remotes) if self.nodes else ():
+            # Stable even if the administrator reorders the endpoint list.
+            tag = hashlib.sha256(host.encode('utf-8')).hexdigest()
+            self._node_paths.append(cfg.dispatch_lock_path.with_suffix('.node-' + tag))
         self._stop = False
 
     def _ensure_local_deps_image(self, lock_sha):
@@ -600,16 +660,19 @@ class BrokerServer:
             return 'deps', 0
         return ('warm' if lock_sha in deps else 'cold'), int((time.monotonic() - started) * 1000)
 
-    def _select(self, lock_sha, event):
-        # STATUS only. Keep one bounded timeout window and the original global
-        # dispatch lock; no competing uploads, guest races or speculative RUN.
-        if len(self.nodes) == 1:
-            probes = [self._probe(self.nodes[0], lock_sha)]
+    def _select(self, lock_sha, event, eligible):
+        # STATUS only, on free nodes. A busy VM is never probed by a waiter.
+        probes = [('reserved', 0)] * len(self.nodes)
+        if len(eligible) == 1:
+            node = eligible[0]
+            probes[node.index] = self._probe(node, lock_sha)
         else:
-            with ThreadPoolExecutor(max_workers=len(self.nodes)) as pool:
-                probes = list(pool.map(lambda node: self._probe(node, lock_sha), self.nodes))
+            with ThreadPoolExecutor(max_workers=len(eligible)) as pool:
+                for node, answer in zip(eligible, pool.map(lambda n: self._probe(n, lock_sha), eligible)):
+                    probes[node.index] = answer
         ranked = [(state != 'warm', ms // 100, node.last_used, node.index)
                   for node, (state, ms) in zip(self.nodes, probes) if state in ('warm', 'cold')]
+        event.busy_nodes = {idx for idx, (state, _) in enumerate(probes) if state == 'busy'}
         selected = min(ranked)[-1] if ranked else None
         if len(self.nodes) > 1:
             try:
@@ -619,16 +682,20 @@ class BrokerServer:
             except Exception:
                 pass
         if selected is None:
-            event.code = 'status.' + probes[0][0]
+            event.code = 'status.' + probes[eligible[0].index][0]
             return None, False
         node = self.nodes[selected]
         node.last_used = time.monotonic()
         return node, probes[selected][0] == 'warm'
 
-    def _remote_sync_deps(self, lock_sha, event, transport):
+    def _remote_sync_deps(self, lock_sha, event, transport, conn=None):
         event.code = 'deps.build'
-        path, sha, size = self._ensure_local_deps_image(lock_sha)
-        if not self._admit(event):
+        pack = self._stage_lock('pack', event, conn)
+        if pack is None:
+            raise RuntimeError('host preparation unavailable')
+        with pack:
+            path, sha, size = self._ensure_local_deps_image(lock_sha)
+        if not self._can_continue(event, conn):
             raise RuntimeError('admission revoked')
         event.code = 'deps.sync'
         header = (encode({'cmd': 'SYNC_DEPS', 'lock': lock_sha, 'sha256': sha, 'size': size}) + '\n').encode('ascii')
@@ -640,14 +707,16 @@ class BrokerServer:
                 and doc.get('lock') == lock_sha and doc.get('sha256') == sha):
             raise RuntimeError('SYNC_DEPS rejected')
 
-    def dispatch_request(self, req):
+    def dispatch_request(self, req, conn=None):
         event = _DispatchLog()
         result = None
         try:
-            result = self._dispatch(req, event)
+            result = self._dispatch(req, event, conn)
             return result
         finally:
-            event.emit(result)  # after releasing the dispatch lock
+            with self._changed:
+                self._changed.notify_all()
+            event.emit(result)
 
     def _admit(self, event):
         if not self.nodes:
@@ -661,23 +730,135 @@ class BrokerServer:
             return False
         return True
 
-    def _dispatch(self, req, event):
+    def _can_continue(self, event, conn):
+        if self._stop or _disconnected(conn):
+            event.code = 'admission.cancelled'
+            return False
+        return self._admit(event)
+
+    def _reserve(self, pin, event, conn, held):
+        """FIFO within one broker; flock arbitrates across processes.
+
+        Hold only a shared maintenance fence while queued. No VM permit,
+        prep lock, host compute slot or repeated remote STATUS while full.
+        """
+        cfg = self.cfg
+        if not cfg.skip_commercial_queue_check:
+            return self._select(pin['lock'], event, self.nodes)
+        ticket = object()
+        started = time.monotonic()
+        pressured = _host_pressured()
+        event.wait_left = cfg.pressure_queue_sec if pressured else cfg.queue_sec
+        deadline = started + event.wait_left
+        untried = set(range(len(self.nodes)))
+        retry_at = {}
+        waited = False
+        acquired = False
+        with self._changed:
+            self._waiting.append(ticket)
+        try:
+            while True:
+                if not self._can_continue(event, conn):
+                    return None, False
+                if waited and time.monotonic() >= deadline:
+                    event.code = 'admission.queue_timeout'
+                    return None, False
+                with self._changed:
+                    first = self._waiting[0] is ticket
+                if first:
+                    # Only the queue head takes tentative node leases. Never
+                    # block on a second file lock, even with reversed lists.
+                    with ExitStack() as candidates:
+                        free = {}
+                        for node, path in zip(self.nodes, self._node_paths):
+                            if node.index not in untried or time.monotonic() < retry_at.get(node.index, 0):
+                                continue
+                            lock = _try_lock(path)
+                            if lock is not None:
+                                owner = candidates.enter_context(ExitStack())
+                                owner.enter_context(lock)
+                                free[node.index] = owner
+                        if free:
+                            choices = [self.nodes[i] for i in free]
+                            node, warm = self._select(pin['lock'], event, choices)
+                            if node is not None:
+                                held.enter_context(free[node.index].pop_all())
+                                acquired = True
+                                return node, warm
+                            # An ineligible peer must not force fallback while a
+                            # different, locally held peer can still free up.
+                            # Only an explicit remote busy may be rechecked,
+                            # once, before any upload; never retry a refusal.
+                            untried.difference_update(free)
+                            for index in event.busy_nodes:
+                                if index in retry_at or event.wait_left <= 0:
+                                    continue
+                                retry_at[index] = time.monotonic() + min(2, event.wait_left / 2)
+                                untried.add(index)
+                            if not untried:
+                                return None, False
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    event.code = 'admission.queue_timeout'
+                    return None, False
+                waited = True
+                with self._changed:
+                    self._changed.wait(min(remaining, 0.25))
+        finally:
+            with self._changed:
+                self._waiting.remove(ticket)
+                self._changed.notify_all()
+            if waited:
+                event.wait_left = max(0.0, deadline - time.monotonic())
+                try:
+                    ms = int((time.monotonic() - started) * 1000)
+                    print(f'pool_wait_v1 profile={event.profile} pressure={int(pressured)} '
+                          f'wait_ms={ms} acquired={int(acquired)}', file=sys.stderr, flush=True)
+                except (OSError, ValueError):
+                    pass
+
+    def _stage_lock(self, name, event, conn):
+        # Bound host work independently of VM execution. A cold transfer
+        # cannot block warm nodes' packs; neither lock is held across RUN.
+        path = self.cfg.dispatch_lock_path.with_suffix('.' + name)
+        deadline = time.monotonic() + event.wait_left
+        lock = _try_lock(path)
+        while lock is None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                event.code = 'admission.' + name + '_busy'
+                return None
+            with self._changed:
+                self._changed.wait(min(left, 0.1))
+            if not self._can_continue(event, conn):
+                return None
+            if time.monotonic() < deadline:
+                lock = _try_lock(path)
+        event.wait_left = max(0.0, deadline - time.monotonic())
+        return lock
+
+    def _dispatch(self, req, event, conn=None):
         validate_request(req)
         event.profile = req['profile']
         if not self._admit(event):
             return None
 
         event.code = 'admission.lock'
-        node = None
         self.cfg.dispatch_lock_path.parent.mkdir(parents=True, exist_ok=True)
-        lock_fd = os.open(self.cfg.dispatch_lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        try:
-            try:
-                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
+        # Existing maintenance tools and older brokers use LOCK_EX. A
+        # commercial dispatch keeps its exclusive, non-queueing semantics.
+        fence = fcntl.LOCK_SH if self.cfg.skip_commercial_queue_check else fcntl.LOCK_EX
+        with ExitStack() as held:
+            lock = _try_lock(self.cfg.dispatch_lock_path, fence)
+            if lock is None:
                 event.code = 'admission.busy'
                 return None
+            held.enter_context(lock)
+            return self._run_reserved(req, event, conn, held)
 
+    def _run_reserved(self, req, event, conn, held):
+        node = None
+        try:
             event.code = 'snapshot.unverified'
             pin = req['snapshot']
             repo = locate_repo_for_snapshot(self.cfg, pin)
@@ -685,25 +866,35 @@ class BrokerServer:
                 return None
 
             event.code = 'status.transport'
-            node, warm = self._select(pin['lock'], event)
-            if node is None or not self._admit(event):
+            node, warm = self._reserve(pin, event, conn, held)
+            if node is None or not self._can_continue(event, conn):
                 return None
             if not warm:
-                self._remote_sync_deps(pin['lock'], event, node.transport)
+                # Protect the bounded dependency cache from eviction during
+                # transfer. Warm peers never wait on another node's cold sync.
+                cold = self._stage_lock('cold', event, conn)
+                if cold is None:
+                    return None
+                with cold:
+                    self._remote_sync_deps(pin['lock'], event, node.transport, conn)
 
             event.code = 'snapshot.pack'
             with tempfile.TemporaryDirectory(prefix='oc-pool-pack-') as tmpdir:
                 pack_path = Path(tmpdir) / 'source.pack'
-                pack_size, pack_sha = build_minimal_packfile(
-                    self.cfg, repo, pin['base'], pin['tree'], pack_path
-                )
+                pack = self._stage_lock('pack', event, conn)
+                if pack is None:
+                    return None
+                with pack:
+                    pack_size, pack_sha = build_minimal_packfile(
+                        self.cfg, repo, pin['base'], pin['tree'], pack_path
+                    )
                 header = (encode({
                     'cmd': 'RUN',
                     'req': req,
                     'pack_size': pack_size,
                     'pack_sha256': pack_sha,
                 }) + '\n').encode('ascii')
-                if not self._admit(event):
+                if not self._can_continue(event, conn):
                     return None
                 event.code = 'run.transport'
                 raw = node.transport.call(
@@ -727,8 +918,6 @@ class BrokerServer:
             if node is not None and (event.code.startswith('run.') or event.code == 'deps.sync'):
                 node.backoff()
             return None
-        finally:
-            os.close(lock_fd)
 
     def handle_connection(self, conn):
         with conn:
@@ -744,7 +933,7 @@ class BrokerServer:
                     conn.sendall(UNAVAILABLE)
                     return
                 req = json.loads(raw.decode('ascii'), object_pairs_hook=unique_keys)
-                result = self.dispatch_request(req)
+                result = self.dispatch_request(req, conn)
                 if result is None:
                     conn.sendall(UNAVAILABLE)
                 else:
@@ -775,7 +964,9 @@ class BrokerServer:
             os.chmod(sock_path, 0o600)
             server.listen(16)
             server.settimeout(0.5)
-            slots = threading.Semaphore(4)
+            # Keep four bounded waiting/handshake slots in addition to the
+            # non-commercial RUNs. No unbounded thread per listener.
+            slots = threading.Semaphore(4 + (len(self.nodes) if self.cfg.skip_commercial_queue_check else 0))
 
             def worker(client_conn):
                 try:
@@ -853,6 +1044,14 @@ def config_from_env():
         cfg.skip_commercial_queue_check = True
     if merged.get('OC_POOL_EXTRA_REMOTES'):
         cfg.extra_remotes = tuple(host.strip() for host in merged['OC_POOL_EXTRA_REMOTES'].split(','))
+    for key, attr in (('OC_POOL_QUEUE_SEC', 'queue_sec'), ('OC_POOL_PRESSURE_QUEUE_SEC', 'pressure_queue_sec')):
+        if key in merged:
+            val = merged[key]
+            if not re.fullmatch(r'[0-9]{1,2}', val) or int(val) > 90:
+                raise ValueError('invalid pool wait budget')
+            setattr(cfg, attr, int(val))
+    if cfg.queue_sec > cfg.pressure_queue_sec:
+        raise ValueError('invalid pool wait order')
     return cfg
 
 

@@ -24,6 +24,8 @@ COOLDOWN = 6 * 3600
 DECISION = re.compile(
     r'pool_dispatch_v1 profile=([a-z][a-z0-9-]{0,39}) route=(guest|unavailable) '
     r'stage=([a-z_]+) reason=([a-z_]+) elapsed_ms=[0-9]+ rc=(-|[0-9]{1,3})')
+WAIT = re.compile(
+    r'pool_wait_v1 profile=[a-z][a-z0-9-]{0,39} pressure=([01]) wait_ms=([0-9]{1,9}) acquired=([01])')
 
 
 def journal():
@@ -35,14 +37,22 @@ def journal():
     for line in result.stdout.splitlines():
         row = json.loads(line)
         message = row.get('MESSAGE')
-        if isinstance(message, str) and message.startswith('pool_dispatch_v1 '):
+        if isinstance(message, str) and message.startswith(('pool_dispatch_v1 ', 'pool_wait_v1 ')):
             yield int(row['__REALTIME_TIMESTAMP']), message
 
 
 def summarize(rows):
     codes, stages = Counter(), Counter()
-    streak = planned = invalid = last_guest = last_failure = 0
+    streak = planned = cancelled = invalid = last_guest = last_failure = 0
+    waited = acquired = pressure_waits = max_wait = timeouts = 0
     for timestamp, line in rows:
+        w = WAIT.fullmatch(line)
+        if w:
+            waited += 1
+            pressure_waits += int(w[1])
+            max_wait = max(max_wait, int(w[2]))
+            acquired += int(w[3])
+            continue  # Acquiring a node is not a guest result or a recovery.
         m = DECISION.fullmatch(line)
         if not m or m[1] == 'unknown':
             invalid += 1
@@ -57,8 +67,12 @@ def summarize(rows):
             streak = 0
             last_guest = timestamp
         elif rc == '-' and stage in ('admission', 'snapshot', 'status', 'deps', 'run'):
+            if stage == 'admission' and reason == 'queue_timeout':
+                timeouts += 1
             stages[stage] += 1
-            if stage == 'admission' and reason in ('disabled', 'release_queue'):
+            if stage == 'admission' and reason == 'cancelled':
+                cancelled += 1
+            elif stage == 'admission' and reason in ('disabled', 'release_queue'):
                 planned += 1  # Included in actual share, not an incident or recovery.
             else:
                 streak += 1
@@ -68,8 +82,10 @@ def summarize(rows):
     guest = sum(codes.values())
     total = guest + sum(stages.values())
     return dict(window_hours=24, decisions=total, guest=guest, guest_rc=dict(codes),
+                queue=dict(waited=waited, acquired=acquired, under_pressure=pressure_waits,
+                           max_wait_ms=max_wait, timeouts=timeouts),
                 remote_pct=round(100 * guest / total, 2) if total else None,
-                unavailable_by_stage=dict(stages), planned=planned, invalid=invalid,
+                unavailable_by_stage=dict(stages), planned=planned, cancelled=cancelled, invalid=invalid,
                 consecutive_unavailable=streak, last_guest_us=last_guest,
                 last_failure_us=last_failure)
 
