@@ -20,6 +20,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
 from v5_pool_peer import PROFILES
+from v5_pool_health import summarize, THRESHOLD
 
 HOST = '/home/agent/.local/bin/host'
 WORK = Path('/home/agent/.openclaude/workspace')
@@ -150,12 +151,18 @@ def host_status():
     remote_configured = bool(
         cfg.remote_host and os.path.isfile(cfg.ssh_key) and os.path.isfile(cfg.known_hosts)
     )
-    stats = None
+    stats = history = None
     try:
         r = subprocess.run(['journalctl', '-u', 'oc-v5-pool-broker.service', '-o', 'cat',
                             '--no-pager', '--since', '24 hours ago', '-n', '1000'],
                            capture_output=True, timeout=5, check=True)
-        stats = pool_stats(r.stdout.decode('utf-8', 'replace').splitlines())
+        lines = r.stdout.decode('utf-8', 'replace').splitlines()
+        stats = pool_stats(lines)
+        report = summarize((index, row) for index, row in enumerate(lines, 1)
+                           if row.startswith('pool_dispatch_v1 '))
+        history = {k: report[k] for k in ('decisions', 'guest', 'remote_pct', 'consecutive_unavailable')}
+        history['degraded'] = (report['consecutive_unavailable'] >= THRESHOLD
+                               if report['decisions'] else None)
     except (OSError, subprocess.SubprocessError):
         pass
     print(encode(dict(
@@ -164,8 +171,10 @@ def host_status():
         mode='standalone-remote' if cfg.skip_commercial_queue_check else 'commercial-remote',
         queue_check='skipped' if cfg.skip_commercial_queue_check else 'enforced',
         remote_configured=remote_configured,
+        targets_configured=(1 + len(cfg.extra_remotes)) if cfg.remote_host else 0,
         fence=fence,
         broker_decisions_24h_last_1000_lines=stats,
+        offload_history_24h_last_1000_lines=history,
         remote='not-probed',
     )))
     return 0

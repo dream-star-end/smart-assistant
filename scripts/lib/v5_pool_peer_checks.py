@@ -83,6 +83,13 @@ class Snapshot(unittest.TestCase):
 
 
 class Guest(unittest.TestCase):
+    def test_admission_diagnostics_are_bounded_and_not_results(self):
+        for exc, tag in [(ValueError('sensitive'), 'CHECK'),
+                         (peer.SnapshotMismatch('sensitive'), 'PIN'),
+                         (subprocess.CalledProcessError(1, ['sensitive']), 'TOOL'),
+                         (subprocess.TimeoutExpired(['sensitive'], 1), 'TIME')]:
+            self.assertEqual(peer.admission_error(exc), tag)
+
     def test_closed_protocol(self):
         wire = json.dumps(REQ).encode() + b'\n'
         self.assertEqual(peer.parse(wire), REQ)
