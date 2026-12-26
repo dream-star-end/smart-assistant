@@ -90,6 +90,7 @@ import {
   sendRequest as sendRequestImpl,
   buildCompactResumeParams,
 } from './codexRpcTransport.js'
+import type { CodexTurnProgram } from './codexTurnProgram.js'
 import {
   type CodexTurnExecutionHost,
   emitForcedShutdownResult as emitForcedShutdownResultImpl,
@@ -291,6 +292,8 @@ function inlineImageUrls(input: string | Array<{ type: string; source?: unknown 
 }
 
 interface QueuedTurn {
+  /** Local code pin, not part of the request or a mutable runner setting. */
+  program?: CodexTurnProgram
   prompt: string
   imageUrls: readonly string[]
   resolve: () => void
@@ -1088,6 +1091,7 @@ export class CodexAppServerRunner extends EventEmitter {
     traceId?: string | null,
     readOnly = false,
     serviceTier: ServiceTier | null = null,
+    program?: CodexTurnProgram,
   ): Promise<void> {
     const turnTraceId = traceId === null ? undefined : traceId ?? this.opts.traceId
     this.lastActivityAt = Date.now()
@@ -1103,6 +1107,7 @@ export class CodexAppServerRunner extends EventEmitter {
       : readOnly ? null : normalizeServiceTierForModel(this.opts.model, serviceTier)
     return new Promise((resolve, reject) => {
       this.queue.push({
+        program,
         prompt,
         imageUrls: inlineImageUrls(textOrBlocks),
         resolve,
@@ -1145,6 +1150,7 @@ export class CodexAppServerRunner extends EventEmitter {
         turn.readOnly === true,
         turn.serviceTier ?? null,
         turn.imageUrls,
+        turn.program,
       )
       turn.resolve()
     } catch (err) {
@@ -1699,6 +1705,7 @@ export class CodexAppServerRunner extends EventEmitter {
     readOnly = false,
     turnServiceTier: ServiceTier | null = this._serviceTier,
     imageUrls: readonly string[] = [],
+    program?: CodexTurnProgram,
   ): Promise<void> {
     return runTurnImpl.call(
       this as unknown as CodexTurnExecutionHost,
@@ -1710,6 +1717,7 @@ export class CodexAppServerRunner extends EventEmitter {
       readOnly,
       turnServiceTier,
       imageUrls,
+      program,
     )
   }
 

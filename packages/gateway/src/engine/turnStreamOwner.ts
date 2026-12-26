@@ -5,13 +5,16 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { CcbMessageParser } from '../ccbMessageParser.js'
+import type { CodexTurnProgram } from './codexTurnProgram.js'
 
 type Stream = typeof CcbMessageParser
-type Binding = { owner: object; stream: Stream }
+type Binding = { owner: object; stream: Stream; codex?: CodexTurnProgram }
 const attempts = new AsyncLocalStorage<{ binding?: Binding }>()
 
-export async function withTurnStream<T>(owner: object, stream: Stream, run: () => Promise<T>): Promise<T> {
-  const slot: { binding?: Binding } = { binding: { owner, stream } }
+export async function withTurnStream<T>(
+  owner: object, stream: Stream, run: () => Promise<T>, codex?: CodexTurnProgram,
+): Promise<T> {
+  const slot: { binding?: Binding } = { binding: { owner, stream, codex } }
   try {
     return await attempts.run(slot, run)
   } finally {
@@ -21,12 +24,20 @@ export async function withTurnStream<T>(owner: object, stream: Stream, run: () =
   }
 }
 
-export function openTurnStream(options: ConstructorParameters<Stream>[0]): CcbMessageParser {
+type StreamOptions = ConstructorParameters<Stream>[0]
+
+export function openTurnStream(options: StreamOptions): CcbMessageParser {
+  return openTurnExecution(options).parser
+}
+
+export function openTurnExecution(options: StreamOptions) {
   const slot = attempts.getStore()
-  if (!slot?.binding || slot.binding.owner !== options.sessionTotals) return new CcbMessageParser(options)
-  const { stream: Selected } = slot.binding
+  if (!slot?.binding || slot.binding.owner !== options.sessionTotals) {
+    return { parser: new CcbMessageParser(options), codex: undefined }
+  }
+  const { stream: Selected, codex } = slot.binding
   slot.binding = undefined
   // The adapter owns this instance until its last late event. No fallback to
   // a different generation on a constructor error, and no lookup per frame.
-  return new Selected(options)
+  return { parser: new Selected(options), codex }
 }
