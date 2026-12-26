@@ -682,8 +682,8 @@ test('P0-2: mid-flight refreshNativeProductAccessToken does not resurrect token 
   assert.equal(result.ok, false)
   assert.equal(result.error, 'session-cleared')
   assert.equal(await store.get(key), null)
-  // Allow fire-and-forget revocation microtask to settle
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  // Flush the pending best-effort revocation microtask, not a wall-clock delay.
+  await new Promise((resolve) => setImmediate(resolve))
   assert.deepEqual(revokedLate, ['RT-ROTATED-LATE'])
 })
 

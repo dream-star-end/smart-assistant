@@ -209,6 +209,22 @@ describe('CodexAppServerRunner registers its turn', () => {
   })
 })
 
+// Keep the CLI alive until the parent has observed the route, even on a busy worker.
+function holdForTraceCheck(started: string, onObserved: string): string {
+  return `
+const fs = require('node:fs')
+const started = ${JSON.stringify(started)}
+const deadline = Date.now() + 5000
+const untilObserved = setInterval(() => {
+  if (!fs.existsSync(started + '.observed')) {
+    if (!fs.existsSync(started) || Date.now() > deadline) process.exit(1)
+    return
+  }
+  clearInterval(untilObserved)
+  ${onObserved}
+}, 10)`
+}
+
 describe('GrokAdapter registers its turn', () => {
   it('the route token names the turn while its process runs, and nothing after', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'oc-grok-relaytrace-'))
@@ -216,7 +232,7 @@ describe('GrokAdapter registers its turn', () => {
     const started = join(dir, 'started')
     await writeFile(fake, `#!/usr/bin/env node
 require('node:fs').writeFileSync(process.env.FAKE_GROK_STARTED, '1')
-setTimeout(() => console.log(JSON.stringify({ type: 'end', stopReason: 'end_turn', sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', usage: { input_tokens: 1, output_tokens: 1 } })), 400)
+${holdForTraceCheck(started, `console.log(JSON.stringify({ type: 'end', stopReason: 'end_turn', sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', usage: { input_tokens: 1, output_tokens: 1 } }))`)}
 `)
     await chmod(fake, 0o755)
     const prevBin = process.env.OC_GROK_CLI_BIN
@@ -256,6 +272,7 @@ setTimeout(() => console.log(JSON.stringify({ type: 'end', stopReason: 'end_turn
         await new Promise((r) => setTimeout(r, 10))
       }
       assert.equal(routeRelayTrace(path), T1, 'while the turn process runs')
+      await writeFile(started + '.observed', '1')
       assert.ok(await run.summary)
       await adapter.waitForOutputDrain()
       assert.equal(routeRelayTrace(path), undefined, 'after the turn')
@@ -277,7 +294,7 @@ describe('ZcodeAdapter registers its turn', () => {
     const result = { sessionId: 'sess_relaytrace', response: 'ok', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 } }
     await writeFile(fake, `#!/usr/bin/env node
 require('node:fs').writeFileSync(${JSON.stringify(started)}, '1')
-setTimeout(() => process.stdout.write(${JSON.stringify(`${JSON.stringify(result)}\n`)}), 400)
+${holdForTraceCheck(started, `process.stdout.write(${JSON.stringify(`${JSON.stringify(result)}\n`)})`)}
 `)
     await chmod(fake, 0o755)
     const prevBin = process.env.OC_ZCODE_CLI_BIN
@@ -315,6 +332,7 @@ setTimeout(() => process.stdout.write(${JSON.stringify(`${JSON.stringify(result)
         await new Promise((r) => setTimeout(r, 10))
       }
       assert.equal(routeRelayTrace(path), T1, 'while the turn process runs')
+      await writeFile(started + '.observed', '1')
       await run.summary
       await adapter.waitForOutputDrain()
       assert.equal(routeRelayTrace(path), undefined, 'after the turn')

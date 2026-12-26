@@ -287,10 +287,12 @@ test('mobileKeyValueStorage namespaces keys through Preferences bridge', async (
 test('mobileRefreshLock serializes concurrent calls per profileId without blocking other profiles', async () => {
   const lock = createMobileRefreshLockAdapter()
   const events = []
+  let release
+  const held = new Promise((resolve) => { release = resolve })
 
   const p1 = lock.withRefreshLock('prod', async () => {
     events.push('prod:1:start')
-    await new Promise((r) => setTimeout(r, 30))
+    await held
     events.push('prod:1:end')
     return 'r1'
   })
@@ -305,6 +307,13 @@ test('mobileRefreshLock serializes concurrent calls per profileId without blocki
     return 'd1'
   })
 
+  try {
+    await pOther
+    assert.equal(lock.activeLockCount(), 1)
+    assert.deepEqual(events, ['prod:1:start', 'dogfood:1:start', 'dogfood:1:end'])
+  } finally {
+    release()
+  }
   assert.deepEqual(await Promise.all([p1, p2, pOther]), ['r1', 'r2', 'd1'])
   assert.ok(events.indexOf('prod:1:end') < events.indexOf('prod:2:start'))
   assert.ok(events.indexOf('dogfood:1:end') < events.indexOf('prod:1:end'))

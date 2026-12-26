@@ -144,10 +144,10 @@ describe("v5 selfheal drill admin transport safety", () => {
     );
   });
 
-  test("hard deadline aborts and rejects even when the operation never settles", async () => {
+  test("hard deadline aborts and rejects even when the operation never settles", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let observedAbort = false;
-    const started = Date.now();
-    await assert.rejects(
+    const rejection = assert.rejects(
       withHardDeadline("hung", 30, async (s) => {
         s.addEventListener("abort", () => {
           observedAbort = true;
@@ -156,41 +156,56 @@ describe("v5 selfheal drill admin transport safety", () => {
       }),
       /hard deadline/,
     );
+    t.mock.timers.tick(29);
+    assert.equal(observedAbort, false, "must not abort before the requested deadline");
+    t.mock.timers.tick(1);
     assert.equal(observedAbort, true);
-    assert.ok(Date.now() - started < 500, "deadline must not inherit an unbounded fetch/body wait");
+    await rejection;
   });
 
-  test("hard deadline consumes the operation rejection that arrives after abort", async () => {
-    await assert.rejects(
-      withHardDeadline("late reject", 20, async (signal) => {
-        await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
-        throw new Error("fetch aborted after timeout");
-      }),
+  test("hard deadline consumes the operation rejection that arrives after abort", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let rejectOperation!: (reason: Error) => void;
+    const rejection = assert.rejects(
+      withHardDeadline("late reject", 20, () => new Promise<never>((_, reject) => {
+        rejectOperation = reject;
+      })),
       /hard deadline/,
     );
-    // Let the losing operation settle; node:test would report an asynchronous
-    // unhandledRejection if withHardDeadline had not attached its own handler.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    t.mock.timers.tick(20);
+    await rejection;
+    // Reject only after the timeout has been observed. Let node:test report a
+    // leaked unhandledRejection on the next event-loop turn.
+    rejectOperation(new Error("fetch aborted after timeout"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
   });
 
-  test("GET /version also rejects redirects and bounds a stalled response body", async () => {
+  test("GET /version also rejects redirects and bounds a stalled response body", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let init: RequestInit | undefined;
-    const started = Date.now();
-    const result = await fetchVersionShort(
+    let readingBody = false;
+    const result = fetchVersionShort(
       "http://127.0.0.1:18795",
       async (_url, requestInit) => {
         init = requestInit;
         return {
           status: 200,
-          json: async () => await new Promise<never>(() => {}),
+          json: () => {
+            readingBody = true;
+            return new Promise<never>(() => {});
+          },
         } as unknown as Response;
       },
       30,
     );
-    assert.equal(result, null);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(readingBody, true, "must reach the stalled body before advancing time");
     assert.equal(init?.redirect, "manual");
+    t.mock.timers.tick(29);
+    assert.equal(init?.signal?.aborted, false);
+    t.mock.timers.tick(1);
     assert.equal(init?.signal?.aborted, true);
-    assert.ok(Date.now() - started < 500);
+    assert.equal(await result, null);
   });
 
   test("202 POST binds exact pending event+tuple, disables redirects, and verifies rrid in DB", async () => {
@@ -282,7 +297,7 @@ describe("v5 selfheal drill admin transport safety", () => {
     assert.equal(rrid, "rr-exact");
   });
 
-  test("response loss and timeout recover a newly committed exact DB request", async () => {
+  test("response loss and timeout recover a newly committed exact DB request", async (t) => {
     const lost = await postReleaseApproval(
       approvalDb([EXACT_ROW]),
       "42",
@@ -297,19 +312,29 @@ describe("v5 selfheal drill admin transport safety", () => {
     );
     assert.equal(lost, "rr-exact");
 
-    const started = Date.now();
-    const timedOut = await postReleaseApproval(
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    let init: RequestInit | undefined;
+    const timedOut = postReleaseApproval(
       approvalDb([EXACT_ROW]),
       "42",
       "secret-token",
       PENDING,
       "http://127.0.0.1:18790",
       new Set(),
-      async () => await new Promise<Response>(() => {}),
+      async (_url, requestInit) => {
+        init = requestInit;
+        return await new Promise<Response>(() => {});
+      },
       30,
     );
-    assert.equal(timedOut, "rr-exact");
-    assert.ok(Date.now() - started < 500);
+    // The pending-event lookup must finish and the actual POST must start first.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(init?.method, "POST");
+    t.mock.timers.tick(29);
+    assert.equal(init?.signal?.aborted, false);
+    t.mock.timers.tick(1);
+    assert.equal(init?.signal?.aborted, true);
+    assert.equal(await timedOut, "rr-exact");
   });
 });
 

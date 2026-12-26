@@ -418,18 +418,26 @@ describe("startComputeHostDiskMonitor — integration", () => {
     const deps = makeDeps();
     deps.hosts = [makeRow({ id: "h-1", name: "host-1", host: "1.1.1.1" })];
     let callCount = 0;
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
     const handle = startComputeHostDiskMonitor(
       buildOpts(deps, async () => {
         callCount += 1;
-        await new Promise((r) => setTimeout(r, 30));
+        await held;
         return { code: 0, stdout: fourLine(50), stderr: "" };
       }),
     );
     const p1 = handle._runOnce();
-    const p2 = handle._runOnce();
-    await Promise.all([p1, p2]);
-    await handle.stop();
-
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(callCount, 1, "probe has started and cannot finish before release");
+      assert.equal(handle._runOnce(), p1, "all callers must await the same probe");
+    } finally {
+      release();
+      await p1;
+      await handle.stop();
+    }
     assert.equal(callCount, 1, "inFlight guard should prevent re-entry");
+    assert.equal(deps.updated.length, 1, "shared probe must publish one sample");
   });
 });

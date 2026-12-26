@@ -53,6 +53,30 @@ function killPidBestEffort(pid: number | undefined): void {
   }
 }
 
+// Observing the registry stream does not advance the caller's continueJob cursor.
+async function waitForOutput(mgr: OcBashJobManager, jobId: string, marker: string) {
+  const observed = async () => {
+    let tail = ''
+    for await (const delta of mgr.registry.streamOutput(jobId)) {
+      if (delta.stream !== 'stdout') continue
+      tail = (tail + delta.chunk).slice(-marker.length)
+      if (tail === marker) return
+    }
+    assert.fail(`job exited before ${marker}`)
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      observed(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`job did not emit ${marker}`)), 5_000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => {
   it('validates lifecycle_class input in handleOcBash and rejects invalid or resume-time values', async () => {
     const mgr = new OcBashJobManager({ registryDir: null })
@@ -256,19 +280,17 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
 
   it('W02: concurrent continueJob(status) calls serialize under waiterInFlight without double-delivering output', { timeout: 10_000 }, async () => {
     const tmpDir = mkdtempSync(join(tmpdir(), 'oc-bash-w02-'))
-    const markerFile = join(tmpDir, 'emitted.marker')
+    const startFile = join(tmpDir, 'emit')
     const mgr = new OcBashJobManager({ registryDir: null })
     try {
       const started = await mgr.startAndWait({
-        command: `sleep 0.15; echo "ONCE_ONLY_LINE"; touch ${JSON.stringify(markerFile)}; sleep 2`,
+        command: `n=0; until test -f ${JSON.stringify(startFile)}; do n=$((n+1)); test "$n" -lt 300 || exit 1; sleep 0.02; done; echo ONCE_ONLY_LINE; exec sleep 30`,
         timeoutMs: 60,
       })
       assert.equal(started.kind, 'running')
-      const deadline = Date.now() + 4_000
-      while (!existsSync(markerFile) && Date.now() < deadline) {
-        await new Promise((r) => setTimeout(r, 20))
-      }
-      await new Promise((r) => setTimeout(r, 40))
+      assert.equal(started.stdout, '')
+      writeFileSync(startFile, '')
+      await waitForOutput(mgr, started.jobId, 'ONCE_ONLY_LINE\n')
 
       const [r1, r2] = await Promise.all([
         mgr.continueJob({ jobId: started.jobId, action: 'status', timeoutMs: 500 }),
@@ -277,7 +299,10 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
       const kinds = [r1.kind, r2.kind].sort()
       assert.deepEqual(kinds, ['busy', 'running'])
       const runningRes = r1.kind === 'running' ? r1 : (r2 as Extract<typeof r2, { kind: 'running' }>)
-      assert.match(runningRes.stdout, /ONCE_ONLY_LINE/)
+      assert.equal(runningRes.stdout, 'ONCE_ONLY_LINE\n')
+      const next = await mgr.continueJob({ jobId: started.jobId, action: 'status', timeoutMs: 500 })
+      assert.equal(next.kind, 'running')
+      assert.equal(next.stdout, '', 'the same line must not be delivered again')
     } finally {
       mgr.disposeAll()
       rmSync(tmpDir, { recursive: true, force: true })
@@ -333,13 +358,19 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
       while (existsSync(shortSnapPath) && Date.now() < exitDeadline) {
         await new Promise((r) => setTimeout(r, 25))
       }
-      await new Promise((r) => setTimeout(r, 350))
+      assert.ok(!existsSync(shortSnapPath), 'closed managed job must lose its snapshot')
+      // A status request collects unpruned results, so inspect the registry without claiming them.
+      const pruned = async () => !(await mgr.registry.listJobs(mgr.leaseId)).some(j => j.jobId === shortManaged.jobId)
+      const pruneBy = Date.now() + 350
+      while (!(await pruned()) && Date.now() < pruneBy) await new Promise((r) => setTimeout(r, 10))
+      assert.ok(await pruned(), 'uncollected result was not pruned after idle TTL')
       const afterShort = await mgr.continueJob({
         jobId: shortManaged.jobId,
         action: 'status',
         timeoutMs: 500,
       })
       assert.equal(afterShort.kind, 'tombstone')
+      assert.equal(afterShort.tombstone.reason, 'collected')
       assert.equal(isPidAlive(longSnap.pid), true, 'running managed_job must ignore idleJobTtlMs')
       assert.equal(isPidAlive(daemonSnap.pid), true, 'running daemon_service must ignore idleJobTtlMs')
 
@@ -428,32 +459,24 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
       maxLogFileBytes: 16 * 1024,
     })
     try {
-      // F03: Write 512KB from a managed_job while memory ring is 8KB and disk cap is 16KB
+      // Synchronize with the reader after rotation. Only release the final write
+      // AFTER unlink, so a buffered pre-unlink tail cannot satisfy this check.
+      const release = join(regDir, 'write-tail')
       const started = await mgr.startAndWait({
-        command: 'head -c 524288 /dev/zero | tr "\\0" "A"; printf "\\nTAIL-OK\\n"; sleep 0.35',
+        command: `head -c 524288 /dev/zero | tr "\\0" "A"; printf "ROTATED"; n=0; until test -f ${JSON.stringify(release)}; do n=$((n+1)); test "$n" -lt 300 || exit 1; sleep 0.02; done; printf "\\nTAIL-OK\\n"`,
         timeoutMs: 120,
         lifecycleClass: 'managed_job',
       })
       assert.equal(started.kind, 'running')
-      await new Promise((r) => setTimeout(r, 150))
-
+      await waitForOutput(mgr, started.jobId, 'ROTATED')
       const logsDir = join(regDir, 'logs')
-      let diskBytes = 0
-      if (existsSync(logsDir)) {
-        for (const name of readdirSync(logsDir)) {
-          diskBytes += statSync(join(logsDir, name)).size
-        }
-      }
-      assert.ok(
-        diskBytes <= 16 * 1024,
-        `detached rotating log sink must cap disk usage <= 16384 bytes (got ${diskBytes})`,
-      )
-
-      // F02: Unlink the active log file while the job is finishing; open POSIX read FD must STILL deliver TAIL-OK!
       const canonicalOut = join(logsDir, `${process.pid}-${started.jobId}.stdout.log`)
-      if (existsSync(canonicalOut)) {
-        rmSync(canonicalOut, { force: true })
-      }
+      assert.ok(existsSync(canonicalOut + '.1'), 'the 512 KiB burst must rotate the log')
+      const diskBytes = readdirSync(logsDir).reduce((total, name) => total + statSync(join(logsDir, name)).size, 0)
+      assert.ok(diskBytes > 0 && diskBytes <= 16 * 1024, `invalid log budget: ${diskBytes}`)
+      assert.ok(!started.stdout.includes('TAIL-OK'))
+      rmSync(canonicalOut)
+      writeFileSync(release, '')
       const done = await mgr.continueJob({
         jobId: started.jobId,
         action: 'wait',
@@ -606,17 +629,21 @@ describe('OcBashJobManager Layer 3 lifecycle governance (OCV5-908 P2-1)', () => 
         ephOut.kind === 'spawn_error' || ephOut.kind === 'finished' || ephOut.kind === 'terminated',
         `raced ephemeral_turn must fail closed or terminate cleanly, got ${ephOut.kind}`,
       )
-      await new Promise((r) => setTimeout(r, 80))
+      // Check the actual post-shutdown state, not the host's scheduling speed.
       if (existsSync(pidFile)) {
         const pid = Number(readFileSync(pidFile, 'utf8').trim())
+        const deadline = Date.now() + 80
+        while (isPidAlive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5))
         assert.equal(isPidAlive(pid), false, 'raced child process must not survive shutdown')
       }
       assert.equal(mgr.activeRunningCount(), 0)
       const jsonFiles = readdirSync(regDir).filter((f) => f.endsWith('.json'))
       assert.deepEqual(jsonFiles, [], 'no leftover snapshot files after raced shutdown')
       const logsDir = join(regDir, 'logs')
-      const logFiles = existsSync(logsDir) ? readdirSync(logsDir) : []
-      assert.deepEqual(logFiles, [], 'no leftover log files after raced shutdown')
+      const remainingLogs = () => existsSync(logsDir) ? readdirSync(logsDir) : []
+      const cleanupBy = Date.now() + 80
+      while (remainingLogs().length && Date.now() < cleanupBy) await new Promise((r) => setTimeout(r, 5))
+      assert.deepEqual(remainingLogs(), [], 'no leftover log files after raced shutdown')
 
       // 2. Direct ExecEnvJobRegistry concurrent startJob vs reapByClass & markEnvMigratedTombstones
       const reg = new ExecEnvJobRegistry({ survivableStdioDir: join(regDir, 'reg-logs'), killGraceMs: 40 })

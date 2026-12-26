@@ -212,7 +212,8 @@ test('waitForCommercialCutoverIdle renews fence during wait, holds fence on succ
 
 test('real private-port cutover fence + CLI/bash chain blocks admissions after final snapshot, protects other owners, and auto-expires on vanished controller', async () => {
   const secret = 'egress-secret-ordinary-cutover-b4'
-  const tracker = createCutoverInFlightTracker()
+  let frozenNow: number | undefined
+  const tracker = createCutoverInFlightTracker({ now: () => frozenNow ?? Date.now() })
   const verifySecret = (presented: string, expected: string) => {
     const a = Buffer.from(presented, 'utf8')
     const b = Buffer.from(expected, 'utf8')
@@ -511,6 +512,7 @@ test('real private-port cutover fence + CLI/bash chain blocks admissions after f
     tracker.setFencing(false, { ownerId: 'newer-deploy-owner:gen-9' })
 
     // 5. Vanished deploy controller: finite TTL auto-expires and unblocks admissions automatically
+    frozenNow = Date.now()
     const ephemeralClient = createPrivateSlotCutoverFenceClient({
       slot: 'A',
       ownerId: 'vanished-controller:gen-10',
@@ -523,7 +525,9 @@ test('real private-port cutover fence + CLI/bash chain blocks admissions after f
       (await fetch(`${controlBaseUrl}/simulated-non-survivable-turn`, { method: 'POST' })).status,
       503,
     )
-    await new Promise((resolve) => setTimeout(resolve, 1_150))
+    frozenNow += 999
+    assert.equal(tracker.isFencing(), true, 'the full lease must be honored')
+    frozenNow += 1
     assert.equal(tracker.isFencing(), false)
     const unblockedRes = await fetch(`${controlBaseUrl}/simulated-non-survivable-turn`, {
       method: 'POST',
@@ -537,14 +541,13 @@ test('real private-port cutover fence + CLI/bash chain blocks admissions after f
 
 test('official ordinary deploy checks after all builds and before live activation', () => {
   const source = readDeployV5SourceSync(fileURLToPath(new URL('../..', import.meta.url)))
-  const deploy = source.slice(
-    source.indexOf('\ndeploy() {'),
-    source.indexOf('\n}', source.indexOf('\ndeploy() {')),
-  )
+  const deploy = source.match(/^deploy\(\) \{[\s\S]*?^\}/m)?.[0]
+  assert.ok(deploy)
   const guard = deploy.indexOf('commercial_wait_for_cutover_idle "$kp_previous_release"')
-  assert.ok(guard > deploy.indexOf('build_release ||'))
-  assert.ok(guard > deploy.indexOf('build_runtime_release ||'))
-  assert.ok(guard > deploy.indexOf('sync_assets_to_pool "$BUILT_RELEASE"'))
+  for (const build of ['build_release ||', 'build_runtime_release ||', 'sync_assets_to_pool "$BUILT_RELEASE"']) {
+    const index = deploy.indexOf(build)
+    assert.ok(index >= 0 && index < guard, `missing or misplaced before idle check: ${build}`)
+  }
   assert.ok(guard < deploy.indexOf('begin_planned_maintenance deploy'))
   assert.ok(guard < deploy.indexOf('if activate_runtime_tuple'))
   assert.ok(guard < deploy.indexOf('if ! activate_release'))

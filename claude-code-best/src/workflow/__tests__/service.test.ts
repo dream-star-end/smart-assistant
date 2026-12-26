@@ -429,7 +429,11 @@ test('script completes normally → service routes to taskRegistrar.complete', a
 test('shutdown kills all running runs (taskRegistrar.kill called for each)', async () => {
   __resetWorkflowServiceForTests()
   const { ports, store, killed } = fakePorts()
-  // make adapter slower, so during settle the run is still running
+  let releaseAgents!: () => void
+  const held = new Promise<void>(resolve => { releaseAgents = resolve })
+  let bothStarted!: () => void
+  const ready = new Promise<void>(resolve => { bothStarted = resolve })
+  let started = 0
   const slowPorts = {
     ...ports,
     agentAdapterRegistry: {
@@ -437,7 +441,8 @@ test('shutdown kills all running runs (taskRegistrar.kill called for each)', asy
         id: 'claude-code',
         capabilities: { structuredOutput: true },
         run: async (): Promise<AgentRunResult> => {
-          await new Promise(r => setTimeout(r, 200))
+          if (++started === 2) bothStarted()
+          await held
           return { kind: 'ok', output: 'slow', usage: { outputTokens: 1 } }
         },
       }),
@@ -454,10 +459,15 @@ test('shutdown kills all running runs (taskRegistrar.kill called for each)', asy
     stubTUC,
     stubCanUseTool,
   )
+  await ready
   killed.length = 0
-  slowSvc.shutdown()
-  expect(killed).toContain(a)
-  expect(killed).toContain(b)
+  try {
+    slowSvc.shutdown()
+    expect(a).not.toBe(b)
+    expect([...killed].sort()).toEqual([a, b].sort())
+  } finally {
+    releaseAgents()
+  }
 })
 
 test('shutdown does not re-kill completed runs; idempotent (multiple calls safe)', async () => {

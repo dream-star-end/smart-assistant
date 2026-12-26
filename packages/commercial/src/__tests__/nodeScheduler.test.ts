@@ -499,11 +499,12 @@ describe("nodeScheduler.pickHost — host cooldown (v1.0.7)", () => {
     await assert.rejects(pickHost({}), NodePoolBusyError);
   });
 
-  test("过期 cooldown 自动失效(durationMs 已过 → 重新可调度)", async () => {
+  test("过期 cooldown 自动失效(durationMs 已过 → 重新可调度)", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 100_000 });
     fp.addHost(mkHost({ id: "hA", name: "n1", status: "ready", max_containers: 5 }));
-    // 标负毫秒 duration 不会写入(防御性);标 1ms 然后等 5ms 即过期
     markHostCooldown("hA", 1);
-    await new Promise((r) => setTimeout(r, 5));
+    await assert.rejects(pickHost({}), NodePoolBusyError);
+    t.mock.timers.tick(1);
     const r = await pickHost({});
     assert.equal(r.row.id, "hA");
   });

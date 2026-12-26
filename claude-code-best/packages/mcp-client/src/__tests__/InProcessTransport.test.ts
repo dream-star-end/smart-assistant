@@ -3,50 +3,35 @@ import { createLinkedTransportPair } from '../transport/InProcessTransport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 
 describe('InProcessTransport', () => {
-  test('creates linked pair', () => {
+  test('delivers requests and responses asynchronously to the opposite endpoint', async () => {
     const [client, server] = createLinkedTransportPair()
-    expect(client).toBeDefined()
-    expect(server).toBeDefined()
-  })
+    const requests: JSONRPCMessage[] = []
+    const responses: JSONRPCMessage[] = []
+    server.onmessage = msg => requests.push(msg)
+    client.onmessage = msg => responses.push(msg)
 
-  test('delivers messages from client to server', async () => {
-    const [client, server] = createLinkedTransportPair()
-
-    let received: JSONRPCMessage | null = null
-    server.onmessage = msg => {
-      received = msg
-    }
-
-    const message: JSONRPCMessage = {
+    const request: JSONRPCMessage = {
       jsonrpc: '2.0',
       method: 'test',
       params: {},
       id: 1,
     }
+    const sent = client.send(request)
+    expect(requests).toEqual([])
+    await sent
+    expect(requests).toEqual([request])
+    expect(responses).toEqual([])
 
-    await client.send(message)
-
-    // Wait for queueMicrotask to deliver
-    await new Promise(resolve => setTimeout(resolve, 10))
-
-    expect(received).not.toBeNull()
-    expect(received!.jsonrpc).toBe('2.0')
-    expect((received as any).method).toBe('test')
-  })
-
-  test('delivers messages from server to client', async () => {
-    const [client, server] = createLinkedTransportPair()
-
-    let received: JSONRPCMessage | null = null
-    client.onmessage = msg => {
-      received = msg
+    const response: JSONRPCMessage = {
+      jsonrpc: '2.0',
+      result: { value: 42 },
+      id: 1,
     }
-
-    await server.send({ jsonrpc: '2.0', result: 42, id: 1 } as any)
-
-    await new Promise(resolve => setTimeout(resolve, 10))
-
-    expect(received).not.toBeNull()
+    const replied = server.send(response)
+    expect(responses).toEqual([])
+    await replied
+    expect(responses).toEqual([response])
+    expect(requests).toEqual([request])
   })
 
   test('close triggers onclose on both sides', async () => {
@@ -85,8 +70,8 @@ describe('InProcessTransport', () => {
     const [client] = createLinkedTransportPair()
     await client.close()
 
-    expect(
-      client.send({ jsonrpc: '2.0', method: 'test' } as any),
+    await expect(
+      client.send({ jsonrpc: '2.0', method: 'test' }),
     ).rejects.toThrow('Transport is closed')
   })
 })

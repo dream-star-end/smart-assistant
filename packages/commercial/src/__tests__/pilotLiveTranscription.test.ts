@@ -179,6 +179,8 @@ test("Pilot continuous mode advertises keepaliveMs, accepts standby keepalive fr
   const upstreams: Upstream[] = [];
   let resolveFirstUpstream!: (u: Upstream) => void;
   const firstUpstreamReady = new Promise<Upstream>(resolve => { resolveFirstUpstream = resolve; });
+  let resolveSecondUpstream!: (u: Upstream) => void;
+  const secondUpstreamReady = new Promise<Upstream>(resolve => { resolveSecondUpstream = resolve; });
   const handler = createVoiceTranscribeHandler({
     jwtSecret: secret, maxSeconds: 10, openAiTranscribeTimeoutMs: 500,
     pilotContinuousNoAudioTimeoutMs: 20_000,
@@ -187,6 +189,7 @@ test("Pilot continuous mode advertises keepaliveMs, accepts standby keepalive fr
       const u = new Upstream();
       upstreams.push(u);
       if (upstreams.length === 1) resolveFirstUpstream(u);
+      if (upstreams.length === 2) resolveSecondUpstream(u);
       queueMicrotask(() => u.reply({ type: "session.created" }));
       return u as unknown as WebSocket;
     },
@@ -231,9 +234,15 @@ test("Pilot continuous mode advertises keepaliveMs, accepts standby keepalive fr
   const ws2 = new WebSocket("ws://127.0.0.1:" + address.port + VOICE_WS_PATH, ["bearer", token]);
   t.after(() => ws2.terminate());
   const frames2: Array<Record<string, unknown>> = [];
-  ws2.on("message", d => frames2.push(JSON.parse(String(d))));
+  const ev2 = new EventEmitter();
+  ws2.on("message", d => { const f = JSON.parse(String(d)); frames2.push(f); ev2.emit("frame:" + f.type, f); });
   await once(ws2, "open");
   ws2.send(JSON.stringify({ ...start, continuous: true }));
-  await new Promise(r => setTimeout(r, 40));
+  const u2 = await secondUpstreamReady;
+  if (!u2.sent.some(s => s.type === "session.update")) await once(u2, "session.update");
+  const readyAgain = once(ev2, "frame:ready");
+  u2.reply({ type: "session.updated" });
+  const [secondReady] = await readyAgain;
+  assert.equal(secondReady.keepaliveMs, 10_000);
   assert.equal(frames2.some(f => f.code === "VOICE_BUSY"), false);
 });

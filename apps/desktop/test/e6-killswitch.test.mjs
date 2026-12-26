@@ -66,9 +66,8 @@ test('E6 killswitch 503 does not tight-loop: backoff >= killSwitchBackoffMs and 
   })
   try {
     client.start()
-    await waitFor(() => client.connectTimes.length >= 1)
-    await new Promise((r) => setTimeout(r, 50))
-    assert.equal(client.connectTimes.length, 1)
+    await waitFor(() => events.some((row) => row.event === 'backoff'))
+    assert.ok(events.find((row) => row.event === 'backoff').extra.delay >= 80)
     await waitFor(() => client.connectTimes.length >= 2, 400)
     const gap = client.connectTimes[1] - client.connectTimes[0]
     assert.ok(gap >= 80, `gap=${gap}`)

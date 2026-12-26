@@ -115,7 +115,7 @@ it.each(['tabs', 'callout'])('entity-encoded %s downgrade cannot manufacture an 
   const embedded = `~~~&#117;i\n${ref}\n~~~`
   const block = type === 'tabs' ? { type, tabs: [{ label: '说明', body: embedded }] } : { type, tone: 'info', body: embedded }
   view(fence(JSON.stringify(block), 'UI'))
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+  await act(async () => { await vi.dynamicImportSettled() })
   expect(fetcher).not.toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: '查看并确认' })).not.toBeInTheDocument()
 })
@@ -129,7 +129,7 @@ it.each([
   const fetcher = vi.fn<typeof fetch>(async () => reply(prepared()))
   vi.stubGlobal('fetch', fetcher)
   view(source)
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)) })
+  await act(async () => { await vi.dynamicImportSettled() })
   expect(fetcher).not.toHaveBeenCalled()
   expect(screen.queryByRole('button', { name: '查看并确认' })).not.toBeInTheDocument()
 })

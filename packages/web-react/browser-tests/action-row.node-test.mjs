@@ -45,7 +45,8 @@ function board(ending) {
     s("a2-read-6", { role: "tool", text: "", toolName: "Read", inputJson: { file_path: "b.png" }, _completed: true, output: "ok", _clientMessageId: child }),
     ending === "answer"
       ? s("a2-final-7", { role: "assistant", text: "两张截图都看完了：布局一致。", _clientMessageId: child })
-      : s("a2-err-7", { role: "assistant", text: "", _errorCode: "ENGINE_ERROR", _clientMessageId: child }),
+      : s("a2-err-7", { role: "assistant", text: "", _errorCode: "ENGINE_ERROR", _clientMessageId: child,
+          _errorCardSnapshot: { disposition: "card", tone: "red", title: "ACTION_ROW_FINAL_ERROR", message: "Automatic recovery failed" } }),
   ];
 }
 
@@ -100,8 +101,7 @@ test("INC-20261012-TURN-DUPLICATE-ACTION-ROW: real App shows one action row per 
         page.on("pageerror", (e) => errors.push(e.message));
         try {
           await page.goto(preview.url);
-          await page.getByText(ending === "answer" ? "两张截图都看完了：布局一致。" : "看看这两张截图", { exact: true }).first().waitFor();
-          await new Promise((done) => setTimeout(done, 800));
+          await page.getByText(ending === "answer" ? "两张截图都看完了：布局一致。" : "ACTION_ROW_FINAL_ERROR", { exact: true }).first().waitFor();
           await page.screenshot({ path: join(process.env.OC_ACTION_ROW_SHOTS ?? assetDir, `action-row-${red ? "red" : "green"}-${width}-${ending}.png`), fullPage: true });
           const count = async (name) => {
             let n = 0;
@@ -117,7 +117,7 @@ test("INC-20261012-TURN-DUPLICATE-ACTION-ROW: real App shows one action row per 
           assert.equal(copies, ending === "answer" ? 1 : 0, "copy buttons on the turn's assistant rows");
           assert.equal(more, ending === "answer" ? 1 : 0, "more-actions buttons on the turn's assistant rows");
           if (ending === "answer") {
-            const footerText = await page.getByRole("button", { name: "复制", exact: true }).last()
+            const footerText = await page.getByTestId("assistant-footer").getByRole("button", { name: "复制", exact: true })
               .evaluate((el) => el.closest("[data-testid=assistant-footer]")?.parentElement?.textContent ?? "");
             assert.match(footerText, /两张截图都看完了/);
           }

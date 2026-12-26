@@ -14,6 +14,16 @@ import { createProgressStoreFromBus } from '../progress/store.js'
  * to avoid writing to the real project directory (Bun ESM module namespace is read-only, cannot monkey-patch getRunsDir).
  */
 
+async function waitForRunState(dir: string, id: string) {
+  const deadline = Date.now() + 50
+  for (;;) {
+    const state = await readRunState(dir, id)
+    if (state) return state
+    if (Date.now() >= deadline) throw new Error(`no terminal state persisted for ${id}`)
+    await new Promise<void>(resolve => setImmediate(resolve))
+  }
+}
+
 test('run_done completed → writes state.json to disk, returnValue consistent', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'wf-persist-'))
   try {
@@ -34,10 +44,7 @@ test('run_done completed → writes state.json to disk, returnValue consistent',
       returnValue: { ok: true, n: 3 },
     })
 
-    // writeRunState is async (void writeRunState(...) in the subscription); let the microtask complete
-    await new Promise(r => setTimeout(r, 50))
-
-    const got = await readRunState(dir, 'rW')
+    const got = await waitForRunState(dir, 'rW')
     expect(got).not.toBeNull()
     expect(got!.status).toBe('completed')
     expect(got!.returnValue).toEqual({ ok: true, n: 3 })
@@ -65,9 +72,7 @@ test('run_done failed → writes status=failed + error field to disk', async () 
       status: 'failed',
       error: 'boom',
     })
-    await new Promise(r => setTimeout(r, 50))
-
-    const got = await readRunState(dir, 'rF')
+    const got = await waitForRunState(dir, 'rF')
     expect(got).not.toBeNull()
     expect(got!.status).toBe('failed')
     expect(got!.error).toBe('boom')
@@ -90,9 +95,7 @@ test('run_done killed → writes status=killed to disk', async () => {
       meta: null,
     })
     bus.emit({ type: 'run_done', runId: 'rK', status: 'killed' })
-    await new Promise(r => setTimeout(r, 50))
-
-    const got = await readRunState(dir, 'rK')
+    const got = await waitForRunState(dir, 'rK')
     expect(got?.status).toBe('killed')
   } finally {
     await rm(dir, { recursive: true, force: true })
@@ -107,9 +110,11 @@ test('writeRunState internal IO exception is swallowed: attachRunStatePersistenc
     const bus = createProgressBus()
     const store = createProgressStoreFromBus(bus)
     // runsDir points to a dir whose parent path is a file: mkdir recursive fails
-    attachRunStatePersistence(bus, store, () =>
-      join(blockerDir, 'not-a-dir.txt'),
-    )
+    let attempted = 0
+    attachRunStatePersistence(bus, store, () => {
+      attempted++
+      return join(blockerDir, 'not-a-dir.txt')
+    })
 
     // an extra subscriber to verify it still gets notified (bus emit should not break due to internal exception in persistence listener)
     let otherNotified = 0
@@ -131,8 +136,8 @@ test('writeRunState internal IO exception is swallowed: attachRunStatePersistenc
       })
     }).not.toThrow()
 
-    // let writeRunState's microtask complete (exception swallowed internally)
-    await new Promise(r => setTimeout(r, 50))
+    expect(attempted).toBe(1)
+    await new Promise<void>(resolve => setImmediate(resolve))
 
     // this store subscriber still works normally (received both run_started + run_done events)
     expect(otherNotified).toBeGreaterThanOrEqual(2)
@@ -147,7 +152,11 @@ test('attachRunStatePersistence returns unsubscribe; after calling it no more di
   try {
     const bus = createProgressBus()
     const store = createProgressStoreFromBus(bus)
-    const unsub = attachRunStatePersistence(bus, store, () => dir)
+    let attempted = 0
+    const unsub = attachRunStatePersistence(bus, store, () => {
+      attempted++
+      return dir
+    })
 
     // first emit a run_done, verify disk write takes effect
     bus.emit({
@@ -157,8 +166,8 @@ test('attachRunStatePersistence returns unsubscribe; after calling it no more di
       meta: null,
     })
     bus.emit({ type: 'run_done', runId: 'r1', status: 'completed' })
-    await new Promise(r => setTimeout(r, 50))
-    expect(await readRunState(dir, 'r1')).not.toBeNull()
+    expect((await waitForRunState(dir, 'r1')).status).toBe('completed')
+    expect(attempted).toBe(1)
 
     // after unsubscribe, emit run_done again, should not write to disk
     unsub()
@@ -169,7 +178,7 @@ test('attachRunStatePersistence returns unsubscribe; after calling it no more di
       meta: null,
     })
     bus.emit({ type: 'run_done', runId: 'r2', status: 'completed' })
-    await new Promise(r => setTimeout(r, 50))
+    expect(attempted).toBe(1)
     expect(await readRunState(dir, 'r2')).toBeNull()
   } finally {
     await rm(dir, { recursive: true, force: true })

@@ -46,6 +46,7 @@ type Captured = {
   createContainer?: Parameters<Docker["createContainer"]>[0];
   started: boolean;
   stopped: boolean;
+  stopAttempts: string[];
   removed: boolean;
 };
 
@@ -66,7 +67,7 @@ function httpError(statusCode: number, message: string): Error {
 }
 
 function makeDocker(behavior: Behavior = {}): { docker: Docker; captured: Captured } {
-  const captured: Captured = { createVolumes: [], started: false, stopped: false, removed: false };
+  const captured: Captured = { createVolumes: [], started: false, stopped: false, stopAttempts: [], removed: false };
 
   const networkInspect = async () => {
     if (behavior.networkMissing) throw httpError(404, "network not found");
@@ -111,7 +112,8 @@ function makeDocker(behavior: Behavior = {}): { docker: Docker; captured: Captur
   const containerRemove = async () => {
     captured.removed = true;
   };
-  const containerStop = async () => {
+  const containerStop = async (name: string) => {
+    captured.stopAttempts.push(name);
     if (behavior.stopContainerMissing) throw httpError(404, "not found");
     if (behavior.stopAlreadyStopped) throw httpError(304, "already stopped");
     captured.stopped = true;
@@ -138,7 +140,7 @@ function makeDocker(behavior: Behavior = {}): { docker: Docker; captured: Captur
   const getContainer = (_name: string) =>
     ({
       inspect: containerInspect,
-      stop: containerStop,
+      stop: () => containerStop(_name),
       remove: containerRemove,
     }) as unknown as ReturnType<Docker["getContainer"]>;
 
@@ -538,25 +540,31 @@ describe("createContainer", () => {
 
 describe("stopContainer / removeContainer / getContainerStatus", () => {
   test("stopContainer noop when missing", async () => {
-    const { docker } = makeDocker({ stopContainerMissing: true });
-    await stopContainer(docker, 42); // must not throw
+    const { docker, captured } = makeDocker({ stopContainerMissing: true });
+    await stopContainer(docker, 42);
+    assert.deepEqual(captured.stopAttempts, [containerNameFor(42)]);
+    assert.equal(captured.stopped, false);
   });
 
   test("stopContainer tolerates 304 (already stopped)", async () => {
-    const { docker } = makeDocker({ stopAlreadyStopped: true });
+    const { docker, captured } = makeDocker({ stopAlreadyStopped: true });
     await stopContainer(docker, 42);
+    assert.deepEqual(captured.stopAttempts, [containerNameFor(42)]);
+    assert.equal(captured.stopped, false);
   });
 
   test("removeContainer is idempotent on 404", async () => {
-    // 真实模拟 remove() 抛 404,验证 supervisor 吞掉
+    const attempted: string[] = [];
     const brokenDocker = {
-      getContainer: () => ({
+      getContainer: (name: string) => ({
         remove: async () => {
+          attempted.push(name);
           throw httpError(404, "no such container");
         },
       }),
     } as unknown as Docker;
     await removeContainer(brokenDocker, 42);
+    assert.deepEqual(attempted, [containerNameFor(42)]);
   });
 
   test("removeContainer propagates non-404 errors as SupervisorError", async () => {

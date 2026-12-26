@@ -50,10 +50,19 @@ function fakePool(handler: (sql: string, params: unknown[]) => { rowCount?: numb
   return { pool, calls };
 }
 
+// Timer work queues promise continuations, which can schedule a trailing
+// dirty job. Flush both sides of the boundary with the in-memory DB.
+async function drainScheduled(t: import("node:test").TestContext) {
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  t.mock.timers.tick(30_000);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
 describe("live unit checkpoint scheduler", () => {
   afterEach(() => resetLiveUnitCheckpointScheduler());
 
-  it("does not reduce on the persist stack and swallows flush errors", async () => {
+  it("does not reduce on the persist stack and swallows flush errors", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let flushes = 0;
     configureLiveUnitCheckpointScheduler({
       debounceFrames: 1,
@@ -70,11 +79,12 @@ describe("live unit checkpoint scheduler", () => {
         live: true,
       });
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await drainScheduled(t);
     assert.equal(flushes, 1);
   });
 
-  it("skips legacy streams and tape-projected writes", async () => {
+  it("skips legacy streams and tape-projected writes", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let flushes = 0;
     configureLiveUnitCheckpointScheduler({
       debounceFrames: 1,
@@ -94,11 +104,12 @@ describe("live unit checkpoint scheduler", () => {
       streamKey: "dispatch:aaaa:1",
       live: false,
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await drainScheduled(t);
     assert.equal(flushes, 0);
   });
 
-  it("debounces to one flush per 50 frames / 200ms (test uses 2 frames)", async () => {
+  it("debounces to one flush per 50 frames / 200ms (test uses 2 frames)", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let flushes = 0;
     configureLiveUnitCheckpointScheduler({
       debounceFrames: 2,
@@ -116,7 +127,7 @@ describe("live unit checkpoint scheduler", () => {
     scheduleLiveUnitCheckpoint({} as Pool, input);
     assert.equal(flushes, 0);
     scheduleLiveUnitCheckpoint({} as Pool, input);
-    await new Promise((r) => setTimeout(r, 20));
+    await drainScheduled(t);
     assert.equal(flushes, 1);
   });
 });
@@ -170,7 +181,8 @@ describe("live unit checkpoint upsert / prune", () => {
 describe("OCV5-819 P0-1: singleflight lock, degraded circuit-breaker, and query byte/row budget", () => {
   afterEach(() => resetLiveUnitCheckpointScheduler());
 
-  it("enforces per-stream singleflight and coalesces concurrent frames into one trailing dirty flush", async () => {
+  it("enforces per-stream singleflight and coalesces concurrent frames into one trailing dirty flush", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let active = 0;
     let maxActive = 0;
     let totalRuns = 0;
@@ -193,17 +205,18 @@ describe("OCV5-819 P0-1: singleflight lock, degraded circuit-breaker, and query 
     for (let i = 0; i < 15; i += 1) {
       scheduleLiveUnitCheckpoint({} as Pool, input);
     }
-    await new Promise((r) => setTimeout(r, 15));
+    await drainScheduled(t);
     assert.equal(totalRuns, 1, "must not launch concurrent flushes for same stream");
     assert.equal(maxActive, 1);
 
     releaseFirst();
-    await new Promise((r) => setTimeout(r, 30));
+    await drainScheduled(t);
     assert.equal(totalRuns, 2, "must run one serial trailing dirty flush after singleflight releases");
     assert.equal(maxActive, 1);
   });
 
-  it("marks fallback-degraded streams (e.g. permission_request) and skips all future flushes", async () => {
+  it("marks fallback-degraded streams (e.g. permission_request) and skips all future flushes", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     let queryCount = 0;
     const warnings: string[] = [];
     configureLiveUnitCheckpointScheduler({
@@ -264,7 +277,7 @@ describe("OCV5-819 P0-1: singleflight lock, degraded circuit-breaker, and query 
       userId: "c:3",
       streamKey: "dispatch:perm:1",
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await drainScheduled(t);
     assert.equal(queryCount, 1, "degraded stream must never scan DB again");
   });
 
@@ -317,7 +330,8 @@ describe("OCV5-819 P0-1: singleflight lock, degraded circuit-breaker, and query 
     assert.equal(warnings.length, 1);
   });
 
-  it("OCV5-819 B3: epoch 4 replaces epoch 3 first slice and zero-progress upsert never self-loops", async () => {
+  it("OCV5-819 B3: epoch 4 replaces epoch 3 first slice and zero-progress upsert never self-loops", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     // 1. SQL WHERE allows newer reducer_epoch to overwrite old epoch even with smaller seq
     const { pool: upsertPool, calls } = fakePool(() => ({ rowCount: 1, rows: [] }));
     const res = await upsertLiveUnitCheckpoint(upsertPool, {
@@ -370,11 +384,12 @@ describe("OCV5-819 P0-1: singleflight lock, degraded circuit-breaker, and query 
       streamKey: "dispatch:noprogress:1",
       live: true,
     });
-    await new Promise((r) => setTimeout(r, 60));
+    await drainScheduled(t);
     assert.equal(readStarts.length, 1, "zero-progress upsert must not trigger infinite rescan loop");
   });
 
-  it("OCV5-819 B2+B8: multi-open-stream GET bypasses single-stream checkpoint and shares row/byte budget across snapshot+catchUp", async () => {
+  it("OCV5-819 B2+B8: multi-open-stream GET bypasses single-stream checkpoint and shares row/byte budget across snapshot+catchUp", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const streamA = "dispatch:aaaa:1";
     const streamB = "dispatch:bbbb:1";
     let checkpointReadCount = 0;
@@ -473,11 +488,12 @@ describe("OCV5-819 P0-1: singleflight lock, degraded circuit-breaker, and query 
     );
     assert.ok(page.units.some((u) => u.kind === "text" && u.text === "来自流A的正文"), "stream A text must not be shadowed");
     assert.ok(page.units.some((u) => u.kind === "tool" && u.toolName === "SwarmBoard"), "stream B SwarmBoard must be present");
-    await new Promise((r) => setTimeout(r, 20));
+    await drainScheduled(t);
     assert.equal(checkpointUpsertCount, 0, "multi-open-stream GET must not backfill aggregate into single-stream checkpoint");
   });
 
-  it("OCV5-819 R2-B8: new stream appearing during catchUp fails closed without polluting single-stream A checkpoint", async () => {
+  it("OCV5-819 R2-B8: new stream appearing during catchUp fails closed without polluting single-stream A checkpoint", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const streamA = "dispatch:onlyA:1";
     const streamB = "dispatch:lateB:1";
     let checkpointUpsertCount = 0;
@@ -542,7 +558,7 @@ describe("OCV5-819 P0-1: singleflight lock, degraded circuit-breaker, and query 
     const page = await readClientSessionLiveUnits(pool, "s-race", "c:3");
     assert.ok(page);
     assert.equal(page.degraded, "fallback", "new stream appearing in catchUp must fail closed instead of minting stale resume");
-    await new Promise((r) => setTimeout(r, 20));
+    await drainScheduled(t);
     assert.equal(checkpointUpsertCount, 0, "must never write mixed A+B state into stream A checkpoint");
   });
 });

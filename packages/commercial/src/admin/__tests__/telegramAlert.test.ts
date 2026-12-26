@@ -105,8 +105,16 @@ describe('telegramAlertSender.sendTelegramAlert', () => {
   }
 
   test('resolves on 200 ok:true', async () => {
-    mockFetch(200, { ok: true, result: { message_id: 42 } })
+    const deliveries: unknown[] = []
+    globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+      deliveries.push({ method: init?.method, body: JSON.parse(String(init?.body)) })
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 42 } }), { status: 200 })
+    }) as typeof fetch
     await sendTelegramAlert(input)
+    assert.deepEqual(deliveries, [{
+      method: 'POST',
+      body: { chat_id: input.chatId, text: input.text, disable_web_page_preview: true },
+    }])
   })
 
   test('throws TelegramPermanentError on 401 (bad token)', async () => {

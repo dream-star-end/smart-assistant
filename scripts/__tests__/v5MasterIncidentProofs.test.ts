@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -123,39 +123,66 @@ test('resolvePersistentGateDbRegistry rejects privateTmp paths and requires pers
   }
 })
 
+function stillExecuting(pid: number): boolean {
+  try {
+    if (process.platform !== 'linux') {
+      process.kill(pid, 0)
+      return true
+    }
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    // An orphan awaiting init's waitpid cannot execute any further user code.
+    return !['Z', 'X'].includes(stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3))
+  } catch (error) {
+    if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return false
+    throw error
+  }
+}
+
+async function readyPid(path: string, budget: number): Promise<number> {
+  const deadline = Date.now() + budget
+  while (Date.now() < deadline) {
+    const pid = existsSync(path) ? Number(readFileSync(path, 'utf8').trim()) : 0
+    if (Number.isInteger(pid) && pid > 1 && stillExecuting(pid)) return pid
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.fail(`child did not report a live PID at ${path}`)
+}
+
+async function assertStopped(pids: number[], budget: number) {
+  const deadline = Date.now() + budget
+  while (pids.some(stillExecuting) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(pids.filter(stillExecuting), [], 'process tree still running')
+}
+
 test('terminateProcessTree reaps parent and grandchild descendants without detached PGID', async () => {
   const scratch = mkdtempSync(join(tmpdir(), 'oc-tree-reap-'))
   const marker = join(scratch, 'grandchild-survived.txt')
   const ready = join(scratch, 'ready.txt')
+  let proc: ReturnType<typeof spawn> | undefined
+  let grandchild: number | undefined
   try {
-    // Non-detached child (same PGID as parent, matching runProofFile) spawns a grandchild
-    // that would write marker after 600ms if not reaped.
-    const parentScript = `
-      const { spawn } = require('node:child_process');
+    // Only the grandchild can announce readiness. It remains alive after the marker
+    // so a missed descendant can never pass merely by exiting on its own.
+    const childScript = `
       const fs = require('node:fs');
-      const child = spawn(process.execPath, ['-e', ${JSON.stringify(
-        `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'alive'), 600);`,
-      )}], { stdio: 'ignore' });
-      fs.writeFileSync(${JSON.stringify(ready)}, String(child.pid));
+      fs.writeFileSync(${JSON.stringify(ready)}, String(process.pid));
+      setTimeout(() => fs.writeFileSync(${JSON.stringify(marker)}, 'alive'), 600);
       setInterval(() => {}, 1000);
     `
-    const proc = spawn(process.execPath, ['-e', parentScript], {
-      stdio: 'ignore',
-    })
-    assert.ok(typeof proc.pid === 'number' && proc.pid > 0)
-
-    const waitReadyDeadline = Date.now() + 3_000
-    while (!existsSync(ready) && Date.now() < waitReadyDeadline) {
-      await new Promise((r) => setTimeout(r, 25))
-    }
-    assert.equal(existsSync(ready), true, 'grandchild should have spawned')
-
+    const parentScript = `
+      require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(childScript)}], { stdio: 'ignore' });
+      setInterval(() => {}, 1000);
+    `
+    proc = spawn(process.execPath, ['-e', parentScript], { stdio: 'ignore' })
+    assert.ok(typeof proc.pid === 'number' && proc.pid > 1)
+    grandchild = await readyPid(ready, 3_000)
+    assert.notEqual(grandchild, proc.pid)
     await terminateProcessTree(proc.pid, 500)
-
-    // Wait past the grandchild's 600ms timer to prove it was reaped and never writes marker.
-    await new Promise((r) => setTimeout(r, 800))
+    await assertStopped([proc.pid, grandchild], 800)
     assert.equal(existsSync(marker), false, 'reaped grandchild must never write marker')
   } finally {
+    if (proc?.pid && stillExecuting(proc.pid)) await terminateProcessTree(proc.pid, 100)
+    if (grandchild && stillExecuting(grandchild)) process.kill(grandchild, 'SIGKILL')
     rmSync(scratch, { recursive: true, force: true })
   }
 })
@@ -178,11 +205,13 @@ printf 'survived\\n' > "${marker}"
   )
   chmodSync(stubNpx, 0o755)
 
+  let runner: ReturnType<typeof spawn> | undefined
+  let worker: number | undefined
   try {
     // Launch real check-v5-master-incident-proofs.ts as its own outer PGID (matching
     // deploy-v5.sh's mutation lane supervisor). Workers MUST stay in this PGID so
     // `kill -KILL -$outerPgid` terminates them immediately even though runner cannot run finally.
-    const runner = spawn(
+    runner = spawn(
       process.execPath,
       ['--import', 'tsx', join(process.cwd(), 'scripts/check-v5-master-incident-proofs.ts')],
       {
@@ -198,19 +227,19 @@ printf 'survived\\n' > "${marker}"
         },
       },
     )
-    assert.ok(typeof runner.pid === 'number' && runner.pid > 0)
-    const deadline = Date.now() + 10_000
-    while (!existsSync(ready) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 50))
-    }
-    assert.equal(existsSync(ready), true, 'stub npx worker should start')
-
-    // Hard-stop outer PGID exactly like deploy-v5.sh lease-loss supervisor.
-    try { process.kill(-runner.pid, 'SIGKILL') } catch {}
-
-    await new Promise((r) => setTimeout(r, 900))
+    assert.ok(typeof runner.pid === 'number' && runner.pid > 1)
+    worker = await readyPid(ready, 10_000)
+    assert.notEqual(worker, runner.pid)
+    process.kill(-runner.pid, 'SIGKILL')
+    await assertStopped([runner.pid, worker], 900)
     assert.equal(existsSync(marker), false, 'worker must die with outer PGID SIGKILL and never write marker')
   } finally {
+    if (runner?.pid && stillExecuting(runner.pid)) {
+      try { process.kill(-runner.pid, 'SIGKILL') } catch { /* already gone */ }
+    }
+    if (worker && stillExecuting(worker)) {
+      try { process.kill(worker, 'SIGKILL') } catch { /* already gone */ }
+    }
     rmSync(scratch, { recursive: true, force: true })
   }
 })

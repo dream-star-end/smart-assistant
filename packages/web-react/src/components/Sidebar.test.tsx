@@ -1683,15 +1683,17 @@ describe("Sidebar 服务端搜索三态", () => {
     const seen: AbortSignal[] = [];
     const onSearchMessages = vi.fn(async (_q: string, signal: AbortSignal) => {
       seen.push(signal);
-      await new Promise((r) => setTimeout(r, 80));
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => resolve(), { once: true }));
       return [];
     });
     renderSidebar({ sessions: listSessions, onSearchMessages });
     const searchInput = openSidebarSearch();
     fireEvent.change(searchInput, { target: { value: "al" } });
     await waitFor(() => expect(onSearchMessages).toHaveBeenCalledTimes(1));
+    expect(seen[0]?.aborted).toBe(false);
     fireEvent.change(searchInput, { target: { value: "alpha" } });
     expect(seen[0]?.aborted).toBe(true);
+    await onSearchMessages.mock.results[0]!.value;
   });
 });
 

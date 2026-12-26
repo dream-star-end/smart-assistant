@@ -124,8 +124,12 @@ it('builtin preview clones bindings; custom snapshots retain their own agent/mod
   const db = freshDb()
   const src = createProject(db, { key: 'SRC2', name: '源' })
   const selected = getTemplate(db, 'builtin:bug', { executionAgentId: 'explicit-helper' })!
-  assert.ok(selected.stages.filter((s) => s.kind === 'ai').every((s) => s.agentId === 'explicit-helper' && s.model === null && s.patrolEnabled))
-  assert.ok(getTemplate(db, 'builtin:bug')!.stages.filter((s) => s.kind === 'ai').every((s) => s.agentId === null && !s.patrolEnabled))
+  const selectedAi = selected.stages.filter((s) => s.kind === 'ai')
+  const originalAi = getTemplate(db, 'builtin:bug')!.stages.filter((s) => s.kind === 'ai')
+  assert.ok(originalAi.length > 0, 'the bug template must include AI stages')
+  assert.deepEqual(selectedAi.map((s) => s.name), originalAi.map((s) => s.name))
+  assert.ok(selectedAi.every((s) => s.agentId === 'explicit-helper' && s.model === null && s.patrolEnabled))
+  assert.ok(originalAi.every((s) => s.agentId === null && !s.patrolEnabled))
   seedDefaultPipelines(db, src.id, ['feature'], { executionAgentId: 'custom-helper' })
   const pipe = listPipelines(db, src.id)[0]!
   const first = listStages(db, pipe.id)[0]!

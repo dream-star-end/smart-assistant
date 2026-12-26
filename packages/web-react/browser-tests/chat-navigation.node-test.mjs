@@ -30,10 +30,14 @@ test('Chat navigation: real components, production CSS, trusted pointer/touch', 
           await page.setContent('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>'+css+'</style><div id="root"></div>');
           await page.addScriptTag({content:bundle.outputFiles[0].text});
           await page.getByTestId('mobile-chat-scroll').waitFor();
-          if (!name.startsWith("header")) await page.evaluate(()=>{window.__mobilePage.growTimeline(); window.__mobilePage.growTimeline();});
-          await page.waitForTimeout(200);
-          await page.evaluate(()=>window.__mobilePage.armSticky());
-          await page.waitForTimeout(250);
+          if (!name.startsWith("header")) {
+            await page.evaluate(()=>{window.__mobilePage.growTimeline(); window.__mobilePage.growTimeline();});
+            await page.getByText('MOBILE_GROW_1_35').first().waitFor({state: 'attached'});
+            await page.evaluate(()=>window.__mobilePage.armSticky());
+            await atBottom(page);
+          } else {
+            await page.getByRole('button',{name:'选择对话模型'}).waitFor();
+          }
           await run(page);
           assert.deepEqual(errors,[]);
         } finally { await context.close(); }
@@ -42,7 +46,12 @@ test('Chat navigation: real components, production CSS, trusted pointer/touch', 
     const distance=page=>page.getByTestId('mobile-chat-scroll').evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop);
     const leave=async(page,px=300)=>{
       await page.getByTestId('mobile-chat-scroll').hover();
-      await page.mouse.wheel(0,-px); await page.waitForTimeout(280);
+      const before=await page.getByTestId('mobile-chat-scroll').evaluate(e=>e.scrollTop);
+      await page.mouse.wheel(0,-px);
+      await page.waitForFunction(top=>document.querySelector('[data-testid=mobile-chat-scroll]').scrollTop<top,before);
+      // Let the gesture fence expire before attempting the next trusted gesture.
+      await page.waitForTimeout(280);
+      assert.ok(await distance(page)>0, 'the upward gesture must actually move the scroller');
     };
     const atBottom=async page=>page.waitForFunction(()=>{const e=document.querySelector('[data-testid="mobile-chat-scroll"]');return e.scrollHeight-e.clientHeight-e.scrollTop<2;});
     for (const touch of [false,true]) await scenario(touch?'one tap resumes following despite touch-release fence':'one click resumes following after upward wheel',390,touch,async page=>{
@@ -53,8 +62,10 @@ test('Chat navigation: real components, production CSS, trusted pointer/touch', 
       if(touch) await btn.tap(); else await btn.click();
       await atBottom(page);
       assert.equal(await page.getByTestId('mobile-chat-scroll').evaluate(e=>e.scrollHeight),height,'button toggling must not change scroll geometry');
-      await page.evaluate(()=>window.__mobilePage.growTimeline()); await atBottom(page);
-      await page.waitForTimeout(250); assert.ok(await distance(page)<2);
+      await page.evaluate(()=>window.__mobilePage.growTimeline());
+      await page.waitForFunction(h=>document.querySelector('[data-testid=mobile-chat-scroll]').scrollHeight>h,height);
+      await atBottom(page);
+      assert.ok(await distance(page)<2);
       assert.equal(await page.getByTestId('scroll-to-bottom-dock').getAttribute('data-visible'),'false');
       await leave(page); assert.ok(await distance(page)>100,'new upward gesture still wins');
       if(!touch){ await btn.focus(); await page.keyboard.press('Enter'); await atBottom(page); }

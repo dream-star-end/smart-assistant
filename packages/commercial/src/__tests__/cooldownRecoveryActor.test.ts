@@ -105,16 +105,19 @@ describe('startCooldownRecoveryActor', () => {
     assert.equal(stub.callCount, 0, 'stop 后不再调 tracker')
   })
 
-  it('intervalMs < 1000 被钳到 1000(防 typo 把 DB 打穿)', async () => {
+  it('intervalMs < 1000 被钳到 1000(防 typo 把 DB 打穿)', (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const stub: TrackerStub = { callCount: 0, returnRows: [] }
-    // 不真触发 interval,只验证 startCooldownRecoveryActor 不抛 + handle 可用
     const actor = startCooldownRecoveryActor({
       tracker: makeTracker(stub),
       intervalMs: 50,
     })
-    // 直接 stop,不依赖 timer 真触发(测试稳定性)
+    t.mock.timers.tick(999)
+    assert.equal(stub.callCount, 0)
+    t.mock.timers.tick(1)
+    assert.equal(stub.callCount, 1)
     actor.stop()
-    const out = await actor.runNow()
-    assert.deepEqual(out, [])
+    t.mock.timers.tick(2_000)
+    assert.equal(stub.callCount, 1, 'stop 后跨过两个周期也不得恢复调度')
   })
 })

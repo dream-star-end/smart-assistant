@@ -479,9 +479,11 @@ test('maxConcurrency passthrough: parallel agents bounded by run-level concurren
   try {
     let active = 0
     let peak = 0
+    let runs = 0
     const ports: WorkflowPorts = {
       agentRunner: {
         runAgentToResult: async () => {
+          runs++
           active++
           peak = Math.max(peak, active)
           await new Promise(r => {
@@ -519,7 +521,9 @@ test('maxConcurrency passthrough: parallel agents bounded by run-level concurren
       maxConcurrency: 2,
     })
     expect(result.status).toBe('completed')
-    expect(peak).toBeLessThanOrEqual(2)
+    expect(runs).toBe(8)
+    expect(peak).toBe(2)
+    expect(active).toBe(0)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

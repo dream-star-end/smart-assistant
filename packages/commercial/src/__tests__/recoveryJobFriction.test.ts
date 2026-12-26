@@ -45,8 +45,10 @@ describe("notifyRecoveryJobTerminals", () => {
   });
 
   test("a throwing hook does not reject", async () => {
+    const calls: string[] = [];
     await notifyRecoveryJobTerminals(
-      () => {
+      (_user, _session, info) => {
+        calls.push(info.terminalStatus);
         throw new Error("friction writer boom");
       },
       "c:7",
@@ -57,8 +59,15 @@ describe("notifyRecoveryJobTerminals", () => {
         semanticAttempt: 1,
         status: "completed",
         pauseReason: null,
+      }, {
+        rootClientMessageId: "root-2",
+        errorCode: "liveness_timeout",
+        semanticAttempt: 1,
+        status: "paused",
+        pauseReason: "automatic_silent_no_progress",
       }],
     );
+    assert.deepEqual(calls, ["completed", "paused"]);
   });
 });
 

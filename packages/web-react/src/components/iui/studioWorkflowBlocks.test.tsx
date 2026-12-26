@@ -1126,7 +1126,7 @@ describe("OCV5-1392 studio_project_card, storyboardExpand, chat bridge & oc-stud
         </ToolCardActionsContext.Provider>,
       );
       await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 15));
+        await vi.dynamicImportSettled();
       });
       expect(fetcher, c.label).not.toHaveBeenCalled();
       expect(screen.queryByRole("button", { name: /导出 1080p 成片|继续运行待生成节点/ }), c.label).toBeNull();

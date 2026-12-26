@@ -19,6 +19,11 @@ env = {"PGDATABASE": "openclaude_commercial", "PGUSER": "openclaude_app",
 PSQL = r"""
 import os,sys
 mode = sys.argv[1]
+# With -u, print writes a value and its newline separately. A single-read
+# keeper probe can then see a partial reply and leave the newline for ROLLBACK.
+def reply(value):
+    os.write(1, (value + "\n").encode("ascii"))
+
 assert 'fixture-only' not in ' '.join(sys.argv)
 assert os.environ['PGAPPNAME'].startswith('oc-flow-cutover-')
 assert 'idle_in_transaction_session_timeout=24000' in os.environ['PGOPTIONS']
@@ -26,7 +31,7 @@ assert 'DATABASE_URL' not in os.environ
 if len(sys.argv) > 2 and sys.argv[-2] == '-c':
     sql = sys.argv[-1]
     assert all(k in sql for k in ['pg_locks','l.pid = 123','application_name','ShareRowExclusiveLock'])
-    print('f' if mode=='lost' else 't')
+    reply('f' if mode=='lost' else 't')
     sys.exit(0)
 query = ''
 for line in sys.stdin:
@@ -35,13 +40,16 @@ for line in sys.stdin:
         continue
     if "ELSE 'ready'" in line:
         assert 'READ COMMITTED' in query and "interval '90 seconds'" in query
-        print({'busy':'busy', 'identity':'invalid'}.get(mode, 'ready'))
+        if mode == 'incomplete':
+            os.write(1, b'busy')  # no newline: never a valid busy reply
+        else:
+            reply({'busy':'busy', 'identity':'invalid'}.get(mode, 'ready'))
     elif 'pg_backend_pid()' in line:
         assert 'SHARE ROW EXCLUSIVE MODE NOWAIT' in query
-        print({'race':'busy','bad_pid':'-1'}.get(mode, '123'))
+        reply({'race':'busy','bad_pid':'-1'}.get(mode, '123'))
     elif "'released'" in line:
         assert 'ROLLBACK;' in query
-        print('invalid' if mode=='bad_release' else 'released')
+        reply('invalid' if mode=='bad_release' else 'released')
 """
 
 
@@ -77,14 +85,16 @@ class Protocol(unittest.TestCase):
     def test_bad_role_or_environment_does_not_spawn(self):
         for patch_env in ({"PGDATABASE": "openclaude_v5_selfhost"}, {"PGUSER": "postgres"},
                           {"PGOPTIONS": "-c role=postgres"}, {"PGHOST": ""}):
-            with patch.object(subprocess, "Popen") as spawn, self.assertRaises(fence.FlowFenceError):
-                with fence.flow_admission_fence({**env, **patch_env}):
-                    self.fail("entered with invalid PG config")
-            spawn.assert_not_called()
+            with self.subTest(fields=list(patch_env)), patch.object(subprocess, "Popen") as spawn:
+                with self.assertRaisesRegex(fence.FlowFenceError, "invalid commercial database binding"):
+                    with fence.flow_admission_fence({**env, **patch_env}):
+                        self.fail("entered with invalid PG config")
+                spawn.assert_not_called()
 
     def test_unknown_and_ambiguous_evidence_rejected(self):
-        for mode in ("identity", "lost", "bad_pid"):
-            with self.subTest(mode=mode), self.simulated(mode), self.assertRaises(fence.FlowFenceError):
+        for mode, reason in (("identity", "primary and privileges"), ("lost", "writer fence lost"),
+                             ("bad_pid", "writer fence denied"), ("incomplete", "probe incomplete")):
+            with self.subTest(mode=mode), self.simulated(mode), self.assertRaisesRegex(fence.FlowFenceError, reason):
                 with fence.flow_admission_fence(env):
                     self.fail("entered on ambiguous evidence")
 

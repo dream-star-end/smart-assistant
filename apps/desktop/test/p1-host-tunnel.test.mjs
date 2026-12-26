@@ -69,9 +69,10 @@ function sampleRecord() {
 
 function createCustom18445({
   upgradeStatus,
-  delayRegisterAckMs = 0,
+  beforeRegisterAck,
   sessionKeptAlive = false,
   expiresIn = 3600,
+  refreshedExpiresIn = expiresIn,
   certRenewedOnRefresh = false,
 } = {}) {
   let generation = 0
@@ -114,7 +115,7 @@ function createCustom18445({
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({
           token: `oc-v3.42.${generation.toString(16).padStart(64, 'c')}`,
-          expires_in: expiresIn,
+          expires_in: refreshedExpiresIn,
           container_id: 42,
           generation,
           ...(sessionKeptAlive ? { session_kept_alive: true } : {}),
@@ -160,11 +161,8 @@ function createCustom18445({
               /* ignore: test socket already closed during delayed ack */
             }
           }
-          if (delayRegisterAckMs > 0) {
-            setTimeout(sendOk, delayRegisterAckMs).unref?.()
-          } else {
-            sendOk()
-          }
+          if (beforeRegisterAck) beforeRegisterAck(ws, sendOk)
+          else sendOk()
         })
       },
     })
@@ -251,7 +249,7 @@ test('P1-09: HTTP 426 Upgrade Required maps to UPDATE_REQUIRED and terminates re
 })
 
 test('P1-09 + P1-13: runtime passes resolvedManifest.keyring_fp and keeps live tunnel alive without double rotation', { timeout: 20_000 }, async () => {
-  const srv = createCustom18445({ sessionKeptAlive: true, expiresIn: 1 })
+  const srv = createCustom18445({ sessionKeptAlive: true, expiresIn: 1, refreshedExpiresIn: 3600 })
   const port = await srv.listen()
   const gatewayPort = await freePort()
   const origin = `https://127.0.0.1:${port}`
@@ -303,6 +301,7 @@ test('P1-09 + P1-13: runtime passes resolvedManifest.keyring_fp and keeps live t
     await new Promise((r) => setTimeout(r, 120))
     assert.equal(runtime.tunnel.state, TunnelState.REGISTERED)
     assert.equal(srv.registerFrames.length, 1, 'session_kept_alive must not drop or reconnect tunnel')
+    assert.equal(srv.refreshes.length, 1, 'one expiring session must trigger exactly one rotation')
     assert.equal(runtime.tunnel.generation, runtime.identity.getGeneration())
   } finally {
     await runtime.stop()
@@ -311,7 +310,16 @@ test('P1-09 + P1-13: runtime passes resolvedManifest.keyring_fp and keeps live t
 })
 
 test('P1-12: stop() and onSuspend() during async handshake never resurrect the tunnel', async () => {
-  const srv = createCustom18445({ delayRegisterAckMs: 120 })
+  const acknowledgements = []
+  const closed = []
+  const srv = createCustom18445({
+    beforeRegisterAck(ws, sendOk) {
+      const index = acknowledgements.length
+      ws.once('close', (code, reason) => { closed[index] = [code, reason.toString()] })
+      acknowledgements.push(sendOk)
+      if (index >= 2) sendOk()
+    },
+  })
   const port = await srv.listen()
   const pin = spkiSha256Base64FromPem(pem('origin.crt'))
   const mkClient = () => createTunnelClient({
@@ -339,7 +347,9 @@ test('P1-12: stop() and onSuspend() during async handshake never resurrect the t
     c1.start()
     await waitFor(() => srv.registerFrames.length >= 1, 2_000)
     c1.stop('user_stop')
-    await new Promise((r) => setTimeout(r, 200))
+    acknowledgements[0]()
+    await waitFor(() => closed[0] !== undefined, 2_000)
+    assert.deepEqual(closed[0], [1000, 'stopped'])
     assert.equal(c1.stopped, true)
     assert.equal(c1.state, TunnelState.OFFLINE)
 
@@ -348,7 +358,9 @@ test('P1-12: stop() and onSuspend() during async handshake never resurrect the t
     c2.start()
     await waitFor(() => srv.registerFrames.length > beforeFrames, 2_000)
     c2.onSuspend()
-    await new Promise((r) => setTimeout(r, 200))
+    acknowledgements[1]()
+    await waitFor(() => closed[1] !== undefined, 2_000)
+    assert.deepEqual(closed[1], [1000, 'suspend'])
     assert.equal(c2.state, TunnelState.RECONNECTING)
     c2.onResume()
     await waitFor(() => c2.state === TunnelState.REGISTERED, 2_000)

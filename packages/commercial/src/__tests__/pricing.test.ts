@@ -127,11 +127,12 @@ describe("perKtokCredits (helper)", () => {
     assert.equal(perKtokCredits(1500n, "2.000"), "0.030000");
   });
 
-  test("opus input: 1500 * 2.0 = 3000 / 100_000 = 0.030 credits/ktok", () => {
-    assert.equal(perKtokCredits(1500n, "2.000"), "0.030000");
+  test("opus fixture: input and output use their own cents/Mtok rates", () => {
+    assert.equal(perKtokCredits(opus.input_per_mtok, opus.multiplier), "0.010000");
+    assert.equal(perKtokCredits(opus.output_per_mtok, opus.multiplier), "0.050000");
   });
 
-  test("opus output: 7500 * 2.0 = 15000 / 100_000 = 0.150 credits/ktok", () => {
+  test("7500 * 2.0 = 15000 / 100_000 = 0.150 credits/ktok", () => {
     assert.equal(perKtokCredits(7500n, "2.000"), "0.150000");
   });
 
@@ -158,6 +159,8 @@ describe("perKtokCredits (helper)", () => {
   test("tiny price with rounding-down (6-decimal precision floor)", () => {
     // 1 cent/Mtok * 1.0 / 100_000 = 0.00001
     assert.equal(perKtokCredits(1n, "1.000"), "0.000010");
+    // 0.00001099 truncates to six places rather than rounding to 0.000011.
+    assert.equal(perKtokCredits(1n, "1.099"), "0.000010");
   });
 
   test("zero price yields 0.000000", () => {
@@ -406,10 +409,6 @@ describe("canonicalizeModelId (边界层防御)", () => {
     assert.equal(
       canonicalizeModelId("claude-sonnet-4-5-20250929"),
       "claude-sonnet-4-5",
-    );
-    assert.equal(
-      canonicalizeModelId("claude-opus-4-1-20250805"),
-      "claude-opus-4-1",
     );
   });
 

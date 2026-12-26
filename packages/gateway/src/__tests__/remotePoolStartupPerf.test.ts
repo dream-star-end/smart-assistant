@@ -607,7 +607,7 @@ test('RemotePoolSshHost acquires and releases mux leases on control() and open()
   assert.equal(released, 2)
   sockChild.kill('SIGTERM')
   appChild.kill('SIGTERM')
-  await new Promise((r) => setTimeout(r, 20))
+  await Promise.resolve() // fake.kill queues close in a microtask
   assert.equal(released, 4)
   void target
 })

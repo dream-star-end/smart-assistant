@@ -296,6 +296,8 @@ describe('admitOrPersistUserMessage chat upload asset hook', () => {
       },
     }
 
+    // This fixture omits resolveUserUploadsDir: collection only awaits in-memory
+    // promises, so a check-phase barrier drains the collector without a sleep.
     const ctxAdmit = makeStubCtx({ admitKind: 'admitted', createProjectAsset })
     const clearCtxTimers = (ctx: BridgeConnectionCtx) => {
       for (const s of ctx.enrichmentDispatches.values()) {
@@ -319,7 +321,7 @@ describe('admitOrPersistUserMessage chat upload asset hook', () => {
         turnLog: null,
       })
       assert.equal(res1.ok, true)
-      await new Promise((r) => setTimeout(r, 20))
+      await new Promise<void>((resolve) => setImmediate(resolve))
       assert.equal(calls.length, 1)
       assert.equal(calls[0]!.userId, 'c:3')
       assert.equal(calls[0]!.input.sessionId, 'sess-durable-1')
@@ -344,7 +346,7 @@ describe('admitOrPersistUserMessage chat upload asset hook', () => {
       recoveryJob: undefined,
       turnLog: null,
     })
-    await new Promise((r) => setTimeout(r, 20))
+    await new Promise<void>((resolve) => setImmediate(resolve))
     assert.equal(calls.length, 1)
 
     // Automatic recovery replay must NOT trigger again
@@ -364,7 +366,7 @@ describe('admitOrPersistUserMessage chat upload asset hook', () => {
         recoveryJob: { jobId: 'rj-1', leaseOwner: 'o', leaseEpoch: 1 } as never,
         turnLog: null,
       })
-      await new Promise((r) => setTimeout(r, 20))
+      await new Promise<void>((resolve) => setImmediate(resolve))
       assert.equal(calls.length, 1)
     } finally {
       clearCtxTimers(ctxRecovery)
@@ -400,7 +402,7 @@ describe('admitOrPersistUserMessage chat upload asset hook', () => {
       recoveryJob: undefined,
       turnLog: null,
     })
-    await new Promise((r) => setTimeout(r, 20))
+    await new Promise<void>((resolve) => setImmediate(resolve))
     assert.deepEqual(calls, ['budget.xlsx'])
 
     const ctxExists = makeStubCtx({
@@ -421,7 +423,7 @@ describe('admitOrPersistUserMessage chat upload asset hook', () => {
       recoveryJob: undefined,
       turnLog: null,
     })
-    await new Promise((r) => setTimeout(r, 20))
+    await new Promise<void>((resolve) => setImmediate(resolve))
     assert.deepEqual(calls, ['budget.xlsx'])
   })
 })

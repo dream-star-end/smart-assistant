@@ -6,7 +6,7 @@
  */
 
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 import type { Pool } from "pg";
 import {
   DEFAULT_INTERVAL_MS,
@@ -28,6 +28,23 @@ import {
 } from "../db/liveFrameMaintenanceScheduler.js";
 
 const fakePool = {} as Pool;
+
+// "缺省" 用例不能继承运行机器的维护开关和保留策略。
+const maintenanceEnv = new Map([
+  "COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED",
+  "COMMERCIAL_LIVE_FRAME_RETIRED_RETENTION_DAYS",
+  "COMMERCIAL_LIVE_FRAME_LEGACY_RETENTION_DAYS",
+  "COMMERCIAL_LIVE_FRAME_VACUUM_WATERMARK_ROWS",
+].map((key) => [key, process.env[key]] as const));
+beforeEach(() => {
+  for (const key of maintenanceEnv.keys()) delete process.env[key];
+});
+afterEach(() => {
+  for (const [key, value] of maintenanceEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+});
 
 describe("resolveLiveFrameMaintenanceDisabled", () => {
   test("仅 '1' 关闭,缺省/其它值保持开启", () => {
@@ -115,7 +132,7 @@ describe("startLiveFrameMaintenanceScheduler", () => {
         return { deletedFrames: 50, prunedStreams: 4, deletedStreams: 4 };
       },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setImmediate(r));
     assert.deepEqual(calls, ["prune", "retire", "pruneRetired", "pruneLegacyRetired"]);
     assert.equal(pruneOpts?.maxBatches, DEFAULT_PRUNE_MAX_BATCHES);
     assert.equal(pruneOpts?.batchSize, 5000);
@@ -187,7 +204,7 @@ describe("startLiveFrameMaintenanceScheduler", () => {
       runOnStart: false,
       pruneFn: async () => {
         calls += 1;
-        await gate;
+        if (calls === 1) await gate;
         return { deletedFrames: 0, prunedStreams: 0 };
       },
       retireFn: async () => ({ retired: 0 }),
@@ -195,7 +212,8 @@ describe("startLiveFrameMaintenanceScheduler", () => {
       pruneLegacyRetiredFn: async () => ({ deletedFrames: 0, prunedStreams: 0, deletedStreams: 0 }),
     });
     const p1 = h.runNow();
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setImmediate(r));
+    assert.equal(calls, 1, "第一轮已进入阻塞点");
     const r2 = await h.runNow();
     assert.deepEqual(r2, {
       deletedFrames: 0,
@@ -211,6 +229,8 @@ describe("startLiveFrameMaintenanceScheduler", () => {
     assert.equal(calls, 1, "重叠 tick 不应二次调用 prune");
     release();
     await p1;
+    await h.runNow();
+    assert.equal(calls, 2, "阻塞结束后恢复执行");
     h.stop();
   });
 
@@ -291,7 +311,8 @@ describe("startLiveFrameMaintenanceScheduler", () => {
     h.stop();
   });
 
-  test("disabled:true → 不建 timer、不跑 prune/retire/pruneRetired/pruneLegacyRetired", async () => {
+  test("disabled:true → 不建 timer、不跑 prune/retire/pruneRetired/pruneLegacyRetired", async (t) => {
+    const intervals = t.mock.method(globalThis, "setInterval");
     let n = 0;
     const h = startLiveFrameMaintenanceScheduler({
       pool: fakePool,
@@ -314,7 +335,8 @@ describe("startLiveFrameMaintenanceScheduler", () => {
         return { deletedFrames: 0, prunedStreams: 0, deletedStreams: 0 };
       },
     });
-    await new Promise((r) => setTimeout(r, 20));
+    t.after(() => h.stop());
+    assert.equal(intervals.mock.callCount(), 0);
     const out = await h.runNow();
     assert.equal(n, 0);
     assert.deepEqual(out, {
@@ -328,31 +350,26 @@ describe("startLiveFrameMaintenanceScheduler", () => {
       prunedLegacyRetiredStreams: 0,
       deletedLegacyRetiredStreams: 0,
     });
-    h.stop();
   });
 
-  test("COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED=1 时开关生效", async () => {
-    const prev = process.env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED;
+  test("COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED=1 时开关生效", async (t) => {
     process.env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED = "1";
-    try {
-      let n = 0;
-      const h = startLiveFrameMaintenanceScheduler({
-        pool: fakePool,
-        pruneFn: async () => {
-          n += 1;
-          return { deletedFrames: 0, prunedStreams: 0 };
-        },
-        retireFn: async () => {
-          n += 1;
-          return { retired: 0 };
-        },
-      });
-      await new Promise((r) => setTimeout(r, 20));
-      assert.equal(n, 0);
-      h.stop();
-    } finally {
-      if (prev === undefined) delete process.env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED;
-      else process.env.COMMERCIAL_LIVE_FRAME_MAINTENANCE_DISABLED = prev;
-    }
+    const intervals = t.mock.method(globalThis, "setInterval");
+    let n = 0;
+    const h = startLiveFrameMaintenanceScheduler({
+      pool: fakePool,
+      pruneFn: async () => {
+        n += 1;
+        return { deletedFrames: 0, prunedStreams: 0 };
+      },
+      retireFn: async () => {
+        n += 1;
+        return { retired: 0 };
+      },
+    });
+    t.after(() => h.stop());
+    assert.equal(intervals.mock.callCount(), 0);
+    await h.runNow();
+    assert.equal(n, 0);
   });
 });

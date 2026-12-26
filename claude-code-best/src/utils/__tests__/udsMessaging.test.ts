@@ -531,6 +531,8 @@ describe('UDS inbox retention', () => {
   test('default socket path can bind on Node.js', async () => {
     const path = getDefaultUdsSocketPath()
     await startUdsMessaging(path, { isExplicit: true })
+    const { isPeerAlive } = await import('../udsClient.js')
+    expect(await isPeerAlive(path)).toBe(true)
     await stopUdsMessaging()
   })
 
@@ -779,8 +781,10 @@ describe('UDS inbox retention', () => {
           sockets.push(socket)
         }
 
+      let reply = ''
         await new Promise<void>((resolve, reject) => {
           const extra = createConnection(path)
+        extra.on('data', chunk => { reply += String(chunk) })
           extra.on('close', () => resolve())
           extra.on('error', reject)
           extra.setTimeout(5_000, () => {
@@ -788,6 +792,10 @@ describe('UDS inbox retention', () => {
             reject(new Error('Timed out waiting for client cap close'))
           })
         })
+      // A normal authentication timeout also closes a socket, but sends an error frame.
+      expect(reply).toBe('')
+      expect(sockets.filter(socket => !socket.destroyed)).toHaveLength(MAX_UDS_CLIENTS)
+      expect(drainInbox()).toEqual([])
       } finally {
         for (const socket of sockets) {
           socket.destroy()

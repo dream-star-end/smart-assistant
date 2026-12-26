@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { TodoItem } from "./PinnedTaskTracker";
 import {
   deriveActivePlanStep,
@@ -11,6 +11,12 @@ import {
   TurnActivity,
   type TurnActivityInfo,
 } from "./TurnActivity";
+
+// Render and tick against one clock; a busy worker must not add a second
+// between constructing startedAt and the component reading Date.now().
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 
 afterEach(() => {
   cleanup();
@@ -57,7 +63,6 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
   }
 
   test("个人助理：先给真实等待状态，五秒后提示可停止，真实进度和确认优先", () => {
-    vi.useFakeTimers();
     const info = { personalAssistant: true, startedAt: Date.now(), agentName: "主助手" };
     const { rerender } = render(<TurnActivity info={info} />);
     const line = screen.getByLabelText("生成中");
@@ -74,7 +79,7 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
   });
 
   test("基础：computeTypingLabel 产出「思考中」+ 秒数", () => {
-    renderTA({ startedAt: Date.now() - 10_000 }); // ~10s
+    renderTA({ startedAt: Date.now() - 10_000 });
     expect(screen.getByLabelText("生成中").textContent).toContain("思考中");
     expect(screen.getByLabelText("生成中").textContent).toContain("10s");
   });
@@ -209,7 +214,6 @@ describe("TurnActivity（激活 computeTypingLabel 死代码：阶段反馈接�
   });
 
   test("OCV5-1215: scheduled 用服务端截止时间倒计时，不在浏览器重新发起请求", () => {
-    vi.useFakeTimers();
     const retryAt = Date.now() + 30_000;
     renderTA({
       startedAt: Date.now(),
@@ -432,7 +436,6 @@ describe("TurnActivity 读屏播报只跟阶段文案(M-04)", () => {
   });
 
   test("每秒 tick 只改秒数 span 的文本节点,阶段文案的文本节点保持同一引用", () => {
-    vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-09-15T00:00:10Z"));
     const startedAt = Date.now() - 10_000;
     renderTA({ startedAt, lastFrameAt: Date.now() });
@@ -440,21 +443,21 @@ describe("TurnActivity 读屏播报只跟阶段文案(M-04)", () => {
     const phaseEl = row.querySelector("[data-activity-phase]")!;
     const phaseNode = Array.from(phaseEl.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
     expect(phaseNode?.textContent).toBe("思考中");
-    const secondsBefore = row.querySelector("[data-elapsed]")?.textContent;
+    expect(row.querySelector("[data-elapsed]")).toHaveTextContent(/\b10s\b/);
 
     act(() => {
       vi.advanceTimersByTime(3_000);
     });
+    expect(row.querySelector("[data-activity-phase]")).toBe(phaseEl);
     const phaseNodeAfter = Array.from(phaseEl.childNodes).find((node) => node.nodeType === Node.TEXT_NODE);
     // 阶段未变:文本节点未被替换、内容未变(live region 无可播报的变更)。
     expect(phaseNodeAfter).toBe(phaseNode);
     expect(phaseNodeAfter?.textContent).toBe("思考中");
     // 秒数确实在跳,只是跳在 aria-hidden 里。
-    expect(row.querySelector("[data-elapsed]")?.textContent).not.toBe(secondsBefore);
+    expect(row.querySelector("[data-elapsed]")).toHaveTextContent(/\b13s\b/);
   });
 
   test("显式终态 phase=terminal 时立即停表收敛，不再推进 1s setInterval（OCV5-1150）", () => {
-    vi.useFakeTimers();
     const startedAt = Date.parse("2026-09-15T00:00:00Z");
     const settledAt = Date.parse("2026-09-15T00:00:07Z");
     vi.setSystemTime(new Date(settledAt));

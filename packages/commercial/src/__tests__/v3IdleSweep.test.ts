@@ -920,15 +920,27 @@ describe("startIdleSweepScheduler", () => {
     }
   });
 
-  test("stop() 幂等 — 多次调用不抛", async () => {
+  test("stop() 幂等 — 多次调用不抛", { timeout: 5_000 }, async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const pool = new FakePool();
     const { docker } = makeDocker();
+    let ticks = 0;
+    let tickComplete!: () => void;
+    const firstTick = new Promise<void>((resolve) => { tickComplete = resolve; });
     const sched = startIdleSweepScheduler(
       { docker, pool: pool as unknown as Pool, image: TEST_IMAGE },
-      { intervalMs: 9999, runOnStart: false },
+      { intervalMs: 1000, runOnStart: false, onTick: () => { ticks++; tickComplete(); } },
     );
+    t.mock.timers.tick(1000);
+    // The scan includes asynchronous I/O: a single event-loop turn is not a completion signal.
+    await firstTick;
+    assert.equal(ticks, 1);
     await sched.stop();
     await sched.stop(); // 第二次也不抛
+    t.mock.timers.tick(2000);
+    // stop also drains any work already in flight.
+    await sched.stop();
+    assert.equal(ticks, 1, "no sweeps after repeated stop");
   });
 
   test("runOnStart=true → tick 立刻跑一次,onTick 拿到 result", async () => {
@@ -1017,13 +1029,18 @@ describe("markV3ContainerActivity", () => {
   });
 
   test("pool.query 抛 → 不冒泡(自吞)", async () => {
+    const attempts: unknown[][] = [];
     const pool = {
-      query: async () => { throw new Error("connection lost"); },
+      query: async (_sql: string, args: unknown[]) => {
+        attempts.push(args);
+        throw new Error("connection lost");
+      },
     } as unknown as Pool;
     // 不应该抛
     await markV3ContainerActivity(
       { docker: {} as Docker, pool, image: TEST_IMAGE },
       100,
     );
+    assert.deepEqual(attempts, [["100"]], "activity write must be attempted before error recovery");
   });
 });

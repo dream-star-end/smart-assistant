@@ -1948,7 +1948,6 @@ describe('Aurora v5 — P7 最小路由', () => {
     // 后退 = 回上一个会话乙（jsdom back() 异步派发 popstate）。
     await act(async () => {
       window.history.back()
-      await new Promise((r) => setTimeout(r, 20))
     })
     await waitFor(() => expect(window.location.pathname).toBe('/s/webother02'))
     await waitFor(() => expect(screen.getByText('乙会话正文')).toBeInTheDocument())

@@ -290,7 +290,9 @@ describe('oc_bash', () => {
   it('reaps unpolled yielded jobs after idleJobTtlMs and reports tombstone error', { timeout: 10_000 }, async () => {
     const dir = mkdtempSync(join(tmpdir(), 'oc-cli-idle-'))
     const pidFile = join(dir, 'idle.pid')
-    const mgr = new OcBashJobManager({ idleJobTtlMs: 250 })
+    let onClose!: () => void
+    const closed = new Promise<void>((resolve) => { onClose = resolve })
+    const mgr = new OcBashJobManager({ idleJobTtlMs: 250, registryDir: null, untrackProcessGroup: onClose })
     let pid: number | undefined
     try {
       const yielded = await handleOcBash(
@@ -309,8 +311,8 @@ describe('oc_bash', () => {
       while (running(pid) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 30))
       assert.equal(running(pid), false, 'idle TTL must kill unpolled process group')
 
-      // Wait briefly for close listener tombstone promotion if needed.
-      await new Promise((resolve) => setTimeout(resolve, 50))
+      // Wait for process-group close, not just PID death. Polling the job itself resets its idle timer.
+      await closed
       const after = await handleOcBash({ job_id: jobId }, { jobManager: mgr })
       assert.equal(after.isError, true)
       assert.match(after.content[0]!.text, /terminated_idle|idle timeout/)

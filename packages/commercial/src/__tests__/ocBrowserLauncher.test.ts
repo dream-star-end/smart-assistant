@@ -392,7 +392,11 @@ test('positional or cancelled help flags cannot bypass the browser lock', async 
       ['snapshot', '--help', '--help=false'],
       ['snapshot', '--help', 'false'],
     ]) pending.push(run(f.launcher, args, env))
-    await new Promise((resolveWait) => setTimeout(resolveWait, 200))
+    const agentState = join(f.state, readdirSync(f.state)[0]!)
+    await waitForFixtureSignal(
+      () => readdirSync(agentState).filter((name) => /^pending\.[1-9]\d*$/.test(name)).length === pending.length,
+      'help-like arguments did not all register behind the lock',
+    )
     assert.equal(readFileSync(f.log, 'utf8').split('\n').filter((line) => line.startsWith('start\t')).length, 1)
   } finally {
     writeFileSync(f.release, '')

@@ -124,17 +124,20 @@ test("a failed advisor save shows inline only and no error is left after a later
       const advisorPut = putDone();
       await advisorBtn.click();
       assert.equal(await advisorPut, 503);
-      await page.waitForTimeout(300);
       const section = page.getByTestId("model-picker-collab-section");
+      await section.getByText(/协作配置保存失败/).waitFor();
       assert.equal(await section.getByText(/协作配置保存失败/).count(), 1, "inline error in the picker");
       assert.equal(await page.getByText(/协作配置保存失败/).count(), 1, "no extra error toast outside the picker");
       assert.equal(await pressed("solo"), "true", "advisor failure rolls back to solo");
+      const teamPut = putDone();
       await collabBtn("team").click();
-      await page.waitForTimeout(150);
+      assert.equal(await teamPut, 200);
+      assert.equal(await pressed("team"), "true");
       const soloPut = putDone();
       await collabBtn("solo").click();
       assert.equal(await soloPut, 200);
-      await page.waitForTimeout(300);
+      await page.getByText(/协作配置保存失败/).waitFor({ state: "hidden" });
+      assert.equal(await pressed("solo"), "true");
       assert.equal(await page.getByText(/协作配置保存失败/).count(), 0, "no stale save error after a successful save");
       assert.deepEqual(errors, []);
     } catch (error) {

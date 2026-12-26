@@ -164,7 +164,9 @@ def worker_case(c, allow, systemd):
         mock.write_text('#!/bin/bash\nwhile [[ "$1" != "'+str(fake)+'" ]]; do shift; done\nshift\nprintf "%s\\n" "$@" > "'+str(args_file)+'"\n')
         mock.chmod(0o755)
         ctl = bin_dir/'systemctl'
-        ctl.write_text('#!/bin/sh\nprintf "424242\\n"\n')
+        # No drain service is active in this fixture. A successful is-active would
+        # make the worker (correctly) defer dispatch instead of invoking the stub.
+        ctl.write_text('#!/bin/sh\ncase "$1" in\n  is-active) exit 3 ;;\n  show) printf "424242\\n" ;;\n  *) exit 1 ;;\nesac\n')
         ctl.chmod(0o755)
         c.env.update(INVOCATION_ID='private-fixture', PATH=str(bin_dir)+':'+c.env['PATH'])
     f.fm.need(register(c, allow).returncode == 0, 'actual worker registration')

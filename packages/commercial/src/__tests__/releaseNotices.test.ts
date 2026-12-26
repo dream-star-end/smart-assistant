@@ -5,7 +5,6 @@ import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
 import Sqlite from "better-sqlite3";
 import { signalReleaseIdle } from "../db/sessions/releaseIdleHints.js";
 import { makeReleaseDelivery, readNoticePage, releasePage, validReleaseAction, waitForReleaseWrite } from "../http/releaseNotices.js";
@@ -186,10 +185,15 @@ test("busy callback is coalesced; idle retries original transport only while sti
   }
   db.exec("UPDATE outbox SET last_error='in_flight',created_at=datetime('now','-90 minutes')");
   assert.equal(releasePage(db, i, project, 2).length, 1);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   signalReleaseIdle("c:4", "original");
   signalReleaseIdle("c:3", "original");
   signalReleaseIdle("c:3", "original");
-  await delay(1700);
+  t.mock.timers.tick(1499);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(calls.length, 90);
+  t.mock.timers.tick(1);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(calls.length, 91);
   assert.deepEqual([...new Set(calls)], ["lsc-1"]);
   leader = false;

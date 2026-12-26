@@ -149,7 +149,8 @@ describe('startFinalizeJournalReconciler', () => {
     assert.equal(drained, true)
   })
 
-  test('runOnStart 默认 true,boot 立即 reconcile 一次', async () => {
+  test('runOnStart 默认 true,boot 立即 reconcile 一次', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     let n = 0
     const h = startFinalizeJournalReconciler({
       intervalMs: 60_000,
@@ -160,12 +161,13 @@ describe('startFinalizeJournalReconciler', () => {
       gcFn: noGc,
       alertStuckFinalizingFn: async () => 0,
     })
-    await new Promise((r) => setTimeout(r, 20))
+    await new Promise((r) => setImmediate(r))
     assert.equal(n, 1)
-    h.stop()
+    await h.stop()
   })
 
-  test('runOnStart=false → boot 不跑', async () => {
+  test('runOnStart=false → boot 不跑', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     let n = 0
     const h = startFinalizeJournalReconciler({
       intervalMs: 60_000,
@@ -177,12 +179,17 @@ describe('startFinalizeJournalReconciler', () => {
       gcFn: noGc,
       alertStuckFinalizingFn: async () => 0,
     })
-    await new Promise((r) => setTimeout(r, 20))
+    t.mock.timers.tick(59_999)
+    await new Promise((r) => setImmediate(r))
     assert.equal(n, 0)
-    h.stop()
+    t.mock.timers.tick(1)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(n, 1, 'runOnStart=false 只抑制启动轮,不能禁掉定时任务')
+    await h.stop()
   })
 
-  test('stop 后不再 tick', async () => {
+  test('stop 后不再 tick', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     let n = 0
     const h = startFinalizeJournalReconciler({
       intervalMs: 5_000,
@@ -194,18 +201,25 @@ describe('startFinalizeJournalReconciler', () => {
       gcFn: noGc,
       alertStuckFinalizingFn: async () => 0,
     })
-    h.stop()
-    await new Promise((r) => setTimeout(r, 60))
-    assert.equal(n, 0)
+    t.mock.timers.tick(5_000)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(n, 1, '先确认定时任务确实在运行')
+    await h.stop()
+    t.mock.timers.tick(2 * 5_000)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(n, 1, 'stop 后再跨两个完整周期不能触发')
   })
 
-  test('reconcile 抛错走 onError,sweeper 不挂,GC 仍尝试', async () => {
+  test('reconcile 抛错走 onError,sweeper 不挂,GC 仍尝试', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const errs: unknown[] = []
+    let attempts = 0
     let gcRan = 0
     const h = startFinalizeJournalReconciler({
       intervalMs: 60_000,
       reconcileFn: async () => {
-        throw new Error('boom')
+        if (++attempts === 1) throw new Error('boom')
+        return { committed: 0, aborted: 0, durableWaived: 0 }
       },
       gcFn: async () => {
         gcRan++
@@ -214,11 +228,15 @@ describe('startFinalizeJournalReconciler', () => {
       alertStuckFinalizingFn: async () => 0,
       onError: (e) => errs.push(e),
     })
-    await new Promise((r) => setTimeout(r, 20))
+    await new Promise((r) => setImmediate(r))
     assert.equal(errs.length, 1)
     assert.equal((errs[0] as Error).message, 'boom')
     assert.equal(gcRan, 1, 'reconcile 失败不应阻断 GC')
-    h.stop()
+    t.mock.timers.tick(60_000)
+    await new Promise((r) => setImmediate(r))
+    assert.equal(attempts, 2, '异常后下一轮仍须调度')
+    assert.equal(errs.length, 1)
+    await h.stop()
   })
 
   test('running 守卫:上一轮未结束时跳过重叠 tick', async () => {
@@ -232,20 +250,23 @@ describe('startFinalizeJournalReconciler', () => {
       runOnStart: false,
       reconcileFn: async () => {
         calls++
-        await gate // 阻塞,模拟 DB 卡
+        if (calls === 1) await gate // 阻塞,模拟 DB 卡
         return { committed: 0, aborted: 0, durableWaived: 0 }
       },
       gcFn: noGc,
       alertStuckFinalizingFn: async () => 0,
     })
     const p1 = h.runNow() // 进入 running,卡在 gate
-    await new Promise((r) => setTimeout(r, 10))
+    await new Promise((r) => setImmediate(r))
+    assert.equal(calls, 1, '第一轮已经进入阻塞点')
     const r2 = await h.runNow() // running=true → 立即返回 0,不再调 reconcileFn
     assert.deepEqual(r2, { committed: 0, aborted: 0, durableWaived: 0, finalizingAlerted: 0, gc: 0 })
     assert.equal(calls, 1, '重叠 tick 不应二次调用 reconcileFn')
     release()
     await p1
-    h.stop()
+    await h.runNow()
+    assert.equal(calls, 2, '阻塞结束后恢复执行')
+    await h.stop()
   })
 
   test('GC cadence:首轮即 GC,之后按 gcIntervalMs 节流', async () => {
@@ -324,28 +345,32 @@ describe('alertStuckDurableFinalizing — 老化告警 · 行状态不变', () =
     ageMs: 60 * 3_600_000, // 60h,超 48h 告警龄
   }
 
-  test('命中老化行 → 恰一条告警,event=ops.daily_anomaly / dedupe 按行 id+天 / payload 判别', async () => {
+  test('命中老化行 → 恰一条告警,event=ops.daily_anomaly / dedupe 按行 id+天 / payload 判别', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 11, 31, 23, 59, 59, 999) })
     const sent: AlertEventInput[] = []
-    const n = await alertStuckDurableFinalizing(
+    const scan = () => alertStuckDurableFinalizing(
       DEFAULT_DURABLE_FINALIZING_ALERT_AGE_MS,
       100,
       (e) => sent.push(e),
       async () => [agingRow],
     )
-    assert.equal(n, 1)
+    assert.equal(await scan(), 1)
     assert.equal(sent.length, 1)
     const ev = sent[0]!
     assert.equal(ev.event_type, EVENTS.OPS_DAILY_ANOMALY)
     assert.equal(ev.severity, 'warning')
     // dedupe = 行 id + 天(YYYY-MM-DD),保证同一卡死行每天最多一条
-    const today = new Date().toISOString().slice(0, 10)
-    assert.equal(ev.dedupe_key, `${EVENTS.OPS_DAILY_ANOMALY}:finalize_stuck:req-stuck-1:${today}`)
+    assert.equal(ev.dedupe_key, `${EVENTS.OPS_DAILY_ANOMALY}:finalize_stuck:req-stuck-1:2026-12-31`)
     assert.equal(ev.dedupe_all_statuses, true)
     // payload 判别字段:让运维/后续拆分能区分本源与 shell 日检
     assert.equal(ev.payload?.source, 'finalizeJournalReconciler')
     assert.equal(ev.payload?.kind, 'durable_finalizing_stuck')
     assert.equal(ev.payload?.request_id, 'req-stuck-1')
     assert.equal(ev.payload?.age_ms, agingRow.ageMs)
+    t.mock.timers.tick(1)
+    assert.equal(await scan(), 1)
+    assert.equal(sent.length, 2)
+    assert.equal(sent[1]?.dedupe_key, `${EVENTS.OPS_DAILY_ANOMALY}:finalize_stuck:req-stuck-1:2027-01-01`)
   })
 
   test('无命中行 → 不发告警,返回 0(不刷屏)', async () => {

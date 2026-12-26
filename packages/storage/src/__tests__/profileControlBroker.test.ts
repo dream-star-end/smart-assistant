@@ -129,13 +129,29 @@ test('new broker cannot invent same-live-host child stop; another host needs pos
     await assert.rejects(t.broker.recover('765', t.action.id))
     const stillLive = await ProfileControlBroker.create({ ...t.options, currentExecutorId: 'host-new' })
     await assert.rejects(stillLive.recover('765', t.action.id)); await stillLive.drain()
-    const newer = await ProfileControlBroker.create({ ...t.options, currentExecutorId: 'host-new', executorProvenGone: async () => true })
-    const lock = await acquireAuthorityGenerationLock(join(t.hostRoot, 'u765/publish.lock'))
-    let finished = false
-    const recovery = newer.recover('765', t.action.id).then(r => { finished = true; return r })
-    await new Promise<void>(r => setTimeout(r, 100)); assert.equal(finished, false)
-    await lock.release()
-    const receipt = await recovery
+    const lockPath = join(t.hostRoot, 'u765/publish.lock')
+    let checks = 0
+    const newer = await ProfileControlBroker.create({
+      ...t.options,
+      currentExecutorId: 'host-new',
+      executorProvenGone: async () => true,
+      authorizeActor: async () => {
+        // The worker must still own the UID lock at its READY/GO handshake.
+        if (++checks === 2) {
+          let unexpected
+          try {
+            unexpected = await acquireAuthorityGenerationLock(lockPath, 100)
+          } catch (error) {
+            assert.match(String(error), /Authority lock acquire failed/)
+            return
+          }
+          await unexpected.release()
+          assert.fail('another writer could acquire the UID lock during recovery admission')
+        }
+      },
+    })
+    const receipt = await newer.recover('765', t.action.id)
+    assert.equal(checks, 2, 'recovery must reauthorize while holding the publication lock')
     assert.equal((await findProfileGenerationReceipt(t.store, t.record.binding))?.generation, receipt.generation)
     assert.equal(await readFile((await readAuthorityGeneration(t.store)).paths.sharedUserMd, 'utf8'), text)
     assert.equal((await readdir(join(t.hostRoot, 'u765/state/generations'))).length, 2)

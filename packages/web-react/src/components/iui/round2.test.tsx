@@ -518,11 +518,17 @@ describe("render · new components", () => {
     );
     const value = () => container.querySelector(".oc-iui-calc-primary-value")!.textContent;
     expect(value()).toBe("100");
-    fireEvent.click(screen.getByRole("button", { name: "增加数量" }));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 400));
-    });
-    expect(value()).toBe("110");
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(screen.getByRole("button", { name: "增加数量" }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(96); });
+      expect(Number(value())).toBeGreaterThan(100);
+      expect(Number(value())).toBeLessThan(110);
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+      expect(value()).toBe("110");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("tabs render a nested calculator inside the panel without a second card", () => {
