@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import pwd
 import re
+import signal
 import socket
 import stat
 import subprocess
@@ -197,12 +198,38 @@ def launch(job):
                             umask=0o077, start_new_session=True)
 
 
+def steal_yield_enabled():
+    return host_mode() == 'site_db_shared' and os.environ.get('OC_POOL_STEAL_YIELD') == '1'
+
+
+def cpu_ticks(proc=PROC):
+    # The last two fields are already part of user/nice, not more ticks.
+    with (proc / 'stat').open(encoding='ascii') as f:
+        row = f.readline(512).split()
+    require(len(row) >= 9 and row[0] == 'cpu' and all(x.isdecimal() for x in row[1:9]), 'cpu sample')
+    return sum(map(int, row[1:9])), int(row[8])
+
+
+def pace_job(job):
+    if not steal_yield_enabled():
+        return False
+    try:
+        marker = trusted(DISK / 'jobs' / job / 'ts-vcpus')
+    except FileNotFoundError:
+        return False
+    require(marker.st_size == 2 and marker.st_nlink == 1, 'TS marker')
+    return True
+
+
 def supervise(notify):
     job = admit(True)
     deadline = time.monotonic() + TTL
+    paced = pace_job(job)
     child = launch(job)
     try:
-        ready = False
+        ready = paused = False
+        previous = None
+        yields = 0
         while True:
             require(time.monotonic() < deadline, 'job expired')
             require(admit(False) == job, 'job changed')
@@ -210,11 +237,27 @@ def supervise(notify):
                 return 0 if child.returncode == 0 else 75
             notify(b'WATCHDOG=1' if ready else b'READY=1\nWATCHDOG=1')
             ready = True
-            time.sleep(1)
+            if paced:
+                current = cpu_ticks()
+                # Yield this foreground child only, never its supervisor or
+                # the DB. Every resume follows a fresh full admit above.
+                if paused:
+                    child.send_signal(signal.SIGCONT)
+                    paused = False
+                elif previous is not None:
+                    total, lost = current[0] - previous[0], current[1] - previous[1]
+                    if total > 0 and lost * 100 >= total * 12:
+                        child.send_signal(signal.SIGSTOP)
+                        paused = True
+                        yields += 1
+                previous = current
+            time.sleep(0.25 if paced else 1)
     finally:
         if child.poll() is None:
             child.kill()
             child.wait(timeout=2)
+        if paced:
+            print(f'pool_pace_v1 yields={yields}', file=sys.stderr, flush=True)
 
 
 def main():

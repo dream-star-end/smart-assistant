@@ -26,6 +26,18 @@ def stats(*lines):
 
 
 class Health(unittest.TestCase):
+    def test_small_guests_do_not_mask_large_job_failures(self):
+        lines = [s.replace('client-core', 'root-ts') for s in
+                 (GUEST + '124', FAIL, BUSY, GUEST + '0', GUEST + '256')]
+        report = stats(*lines, GUEST + '0', FAIL.replace('client-core', 'web-ts'),
+                       'pool_wait_v1 profile=root-ts pressure=1 wait_ms=1234 acquired=1')
+        self.assertEqual(report['large_compiles']['root-ts'],
+                         dict(decisions=4, guest=2, passed=1, remote_pct=50.0,
+                              admission_denied=1, run_unavailable=1))
+        self.assertEqual(report['large_compiles']['web-ts']['remote_pct'], 0)
+        self.assertNotIn('client-core', report['large_compiles'])
+        self.assertNotIn('web-build', report['large_compiles'])
+
     def test_queue_records_are_not_dispatches_or_recovery(self):
         wait = 'pool_wait_v1 profile=client-core pressure=1 wait_ms=5024 acquired=1'
         report = stats(FAIL, wait, BUSY.replace('reason=busy', 'reason=queue_timeout'),

@@ -124,7 +124,22 @@ def resolve_job_inputs(job, cfg):
     else:
         _check_trusted_socket(peer_sock, root, cfg.trusted_uid)
 
+    # Newly created by the trusted ingress, never unpacked from a source
+    # tree. Absence is the legacy path; malformed markers fail closed.
+    cap = cfg.vcpus
+    path = job_dir / 'ts-vcpus'
+    try:
+        marker = _check_trusted_file(path, root, cfg.trusted_uid)
+    except FileNotFoundError:
+        marker = None
+    if marker is not None:
+        _require(marker.st_size == 2 and marker.st_nlink == 1, 'invalid TS limit')
+        value = path.read_bytes()
+        _require(value in (b'1\n', b'2\n'), 'invalid TS cap')
+        cap = min(cap, int(value))
+
     return {
+        'cpu_limit': cap,
         'kernel': kernel,
         'initrd': initrd,
         'rootfs': rootfs,
@@ -154,13 +169,15 @@ def config_from_env(base=None):
 def build_qemu_argv(inputs, cfg):
     _require(1 <= cfg.vcpus <= 8, 'vcpus out of bounds')
     _require(2048 <= cfg.memory_mib <= 8192, 'memory_mib out of bounds')
+    cpus = inputs.get('cpu_limit', cfg.vcpus)
+    _require(type(cpus) is int and 1 <= cpus <= cfg.vcpus, 'invalid CPU limit')
     chardev_mode = 'server=on,wait=off' if cfg.chardev_server else 'server=off'
     return [
         str(cfg.qemu_bin),
         '-enable-kvm',
         '-machine', 'q35,accel=kvm,usb=off,vmport=off',
         '-cpu', 'host,-vmx,-pmu',
-        '-smp', str(cfg.vcpus),
+        '-smp', str(cpus),
         '-m', str(cfg.memory_mib),
         '-nodefaults',
         '-no-user-config',

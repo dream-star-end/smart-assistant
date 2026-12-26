@@ -30,10 +30,10 @@ REMOTE = Path('/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace')
 SOCK = Path('/run/oc-v5-pool/guest.sock')
 LIMIT = 2048
 BROKER_UID = 0
-# Cold path: status (10), deps build (300), sync (300), source packing
-# (60+30), shared queue/staging wait (<=90) and RUN (890). A client timeout
-# must not race a healthy guest.
+# Cold relay covers STATUS, deps, pack, wait and the complete SSH round trip.
+# Only the three large profiles need extra transit time. No VM TTL changes.
 RELAY_SEC = 1800
+COMPILE_RELAY_SEC = 2220
 LOCAL_SEC = 3600
 PAIR = ('root-ts', 'web-ts')
 
@@ -55,6 +55,10 @@ def decode(line):
         return data
     require(0 < len(line) <= LIMIT, 'invalid message size')
     return json.loads(line, object_pairs_hook=unique)
+
+
+def relay_budget(profile):
+    return COMPILE_RELAY_SEC if profile in (*PAIR, 'web-build') else RELAY_SEC
 
 
 def valid_snapshot(pin):
@@ -85,7 +89,7 @@ def relay():
         require(uid == BROKER_UID, 'untrusted broker')
         conn.sendall(encode(request).encode() + b'\n')
         conn.shutdown(socket.SHUT_WR)
-        conn.settimeout(RELAY_SEC)
+        conn.settimeout(relay_budget(request['profile']))
         with conn.makefile('rb') as stream:
             line = stream.readline(LIMIT + 1)
         if not line or line == b'UNAVAILABLE\n':
@@ -152,7 +156,7 @@ def host_status():
     remote_configured = bool(
         cfg.remote_host and os.path.isfile(cfg.ssh_key) and os.path.isfile(cfg.known_hosts)
     )
-    stats = history = queue = None
+    stats = history = queue = compiles = None
     try:
         r = subprocess.run(['journalctl', '-u', 'oc-v5-pool-broker.service', '-o', 'cat',
                             '--no-pager', '--since', '24 hours ago', '-n', '1000'],
@@ -162,6 +166,7 @@ def host_status():
         report = summarize((index, row) for index, row in enumerate(lines, 1)
                            if row.startswith(('pool_dispatch_v1 ', 'pool_wait_v1 ')))
         queue = report['queue']
+        compiles = report['large_compiles']
         history = {k: report[k] for k in ('decisions', 'guest', 'remote_pct', 'consecutive_unavailable')}
         history['degraded'] = (report['consecutive_unavailable'] >= THRESHOLD
                                if report['decisions'] else None)
@@ -177,6 +182,7 @@ def host_status():
         queue_wait_sec=cfg.queue_sec if cfg.skip_commercial_queue_check else 0,
         pressure_queue_wait_sec=cfg.pressure_queue_sec if cfg.skip_commercial_queue_check else 0,
         queue_24h_last_1000_lines=queue,
+        large_compiles_24h_last_1000_lines=compiles,
         fence=fence,
         broker_decisions_24h_last_1000_lines=stats,
         offload_history_24h_last_1000_lines=history,
@@ -213,7 +219,7 @@ class Worktree:
     def dispatch(self, job):
         try:
             r = self.host(['python3', '-I', '-B', 'scripts/v5-build-pool.py', '--relay'],
-                          RELAY_SEC + 15, data=encode(job).encode() + b'\n')
+                          relay_budget(job['profile']) + 15, data=encode(job).encode() + b'\n')
         except (OSError, subprocess.TimeoutExpired):
             return None
         if r.returncode in (75, 255) and not r.stdout:
@@ -226,7 +232,7 @@ class Worktree:
         return self.host(PROFILES[profile], LOCAL_SEC, capture=False).returncode
 
 
-def run_once(wt, profile, pin, local_only):
+def run_once(wt, profile, pin, local_only, remote_only=False):
     if not local_only:
         job = dict(v=1, nonce=secrets.token_hex(16), profile=profile, snapshot=pin)
         result = wt.dispatch(job)
@@ -237,6 +243,9 @@ def run_once(wt, profile, pin, local_only):
                     'mismatched guest result')
             log(f'guest {profile} tree={pin["tree"][:12]} rc={rc}')
             return rc  # Includes guest rc=75, never retry a completed failure.
+        if remote_only:
+            log('no verified guest result; remote-only, no local build')
+            return 75
         log('no isolated slot; using personal host')
     return wt.local(profile)
 
@@ -276,17 +285,20 @@ def singleflight(directory, key, execute):
         return rc
 
 
-def precheck(wt, profile, cache, local_only=False, expected=None):
+def precheck(wt, profile, cache, local_only=False, expected=None, remote_only=False):
+    require(not (local_only and remote_only), 'incompatible execution modes')
     pin = wt.snapshot() if expected is None else expected
     if not pin:
         log('unverified or dirty checkout; no sharing or offload')
-        return wt.local(profile)
-    key = hashlib.sha256(encode([1, pin, profile, PROFILES[profile], local_only]).encode()).hexdigest()
+        return 75 if remote_only else wt.local(profile)
+    # A fallback or local success cannot satisfy a strict remote caller.
+    mode = 'remote-only' if remote_only else local_only
+    key = hashlib.sha256(encode([1, pin, profile, PROFILES[profile], mode]).encode()).hexdigest()
 
     def execute():
         if wt.snapshot() != pin:
             return 75
-        return run_once(wt, profile, pin, local_only)
+        return run_once(wt, profile, pin, local_only, remote_only)
 
     rc = singleflight(cache, key, execute)
     if rc == 0 and wt.snapshot() != pin:
@@ -295,7 +307,7 @@ def precheck(wt, profile, cache, local_only=False, expected=None):
     return rc
 
 
-def run_profiles(wt, selection, cache, local_only):
+def run_profiles(wt, selection, cache, local_only, remote_only=False):
     # Composite typecheck is a client-side plan, never a new guest opcode.
     # Bind both halves to the same snapshot. For dirty trees keep the
     # original local, unshared command instead of checking a stale index.
@@ -303,13 +315,16 @@ def run_profiles(wt, selection, cache, local_only):
     if selection == 'typecheck':
         pin = wt.snapshot()
         if not pin:
+            if remote_only:
+                log('unverified or dirty checkout; remote-only, no local build')
+                return 75
             log('unverified or dirty checkout; local npm run typecheck via host admission')
             return wt.host(['npm', 'run', 'typecheck'], LOCAL_SEC, capture=False).returncode
     for profile in (PAIR if pin else (selection,)):
         # precheck revalidates the pinned tree before dispatch and after
         # each success (including a shared result). Do not snapshot twice.
         started = time.monotonic()
-        rc = precheck(wt, profile, cache, local_only, pin)
+        rc = precheck(wt, profile, cache, local_only, pin, remote_only)
         log(f'profile={profile} rc={rc} seconds={time.monotonic() - started:.1f}')
         if rc:
             return rc
@@ -327,9 +342,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile', nargs='?', choices=sorted([*PROFILES, 'typecheck']))
     parser.add_argument('--status', action='store_true', help='personal broker only; no remote probe')
-    parser.add_argument('--local', action='store_true', help='never contact the pool')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--local', action='store_true', help='never contact the pool')
+    modes.add_argument('--remote-only', action='store_true', help='do not fall back to a local build')
     args = parser.parse_args()
-    if args.status == bool(args.profile) or (args.status and args.local):
+    if args.status == bool(args.profile) or (args.status and (args.local or args.remote_only)):
         parser.error('choose a precheck profile or --status')
     require(not os.getenv('CI') and not os.getenv('GITHUB_ACTIONS'), 'not for CI')
     require(Path.cwd() == Path(__file__).resolve().parents[1], 'run at the worktree root')
@@ -340,8 +357,9 @@ def main():
     if args.status:
         return wt.host(['python3', '-I', '-B', 'scripts/v5-build-pool.py', '--host-status'],
                        15, capture=False).returncode
-    signal.alarm((RELAY_SEC + LOCAL_SEC + 240) * (2 if args.profile == 'typecheck' else 1))
-    return run_profiles(wt, args.profile, WORK.parent / '.build-pool-v1', args.local)
+    profiles = PAIR if args.profile == 'typecheck' else (args.profile,)
+    signal.alarm(sum(relay_budget(p) + LOCAL_SEC + 240 for p in profiles))
+    return run_profiles(wt, args.profile, WORK.parent / '.build-pool-v1', args.local, args.remote_only)
 
 
 if __name__ == '__main__':
