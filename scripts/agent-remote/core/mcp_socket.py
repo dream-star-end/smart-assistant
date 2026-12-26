@@ -173,7 +173,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
             emit_frame(sink, value)
 
     def fail_bridge(err_code: str, stage: str = "socket", exc: Optional[Exception] = None,
-                    call_key: Optional[str] = None) -> None:
+                    call_key: Optional[str] = None, observation: Optional[Dict[str, Any]] = None) -> None:
         nonlocal failed, error_emitted
         emit_now = False
         waiters: List[_InflightRequest] = []
@@ -195,6 +195,8 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
             try:
                 evidence = failure_evidence(err_code, stage, exc, call_key)
                 evidence.update({k: config[k] for k in ("operationId", "generation", "runId")})
+                if observation is not None:
+                    evidence["observation"] = observation
                 durable_record(root / "SOCKET-ERROR.json", remote_canonical_bytes(evidence))
             except Exception as write_error:  # noqa: BLE001
                 try:
@@ -374,6 +376,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
             entry: Optional[_InflightRequest] = None
             acquired_slot = False
             call_key: Optional[str] = None
+            observation: Optional[Dict[str, Any]] = None
             stage = "read_request"
             try:
                 need(self.headers.get("Transfer-Encoding") is None, "REMOTE_SOCKET_HTTP_INVALID")
@@ -407,12 +410,23 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                 if cur_cfg.get("requireNodeObservation", False):
                     stage = "read_observation"
                     obs_path = root / "observations" / (call_key + ".json")
-                    deadline = time.monotonic() + 2.0
+                    started = time.monotonic()
+                    deadline = started + 2.0
+                    stopped = False
                     while not obs_path.exists() and time.monotonic() < deadline:
                         if shutdown_event.is_set() or (root / "STOPPING.json").exists():
+                            stopped = True
                             break
                         time.sleep(0.01)
-                    need(obs_path.exists(), "REMOTE_SOCKET_OBSERVATION_MISSING")
+                    present = obs_path.exists()
+                    # Only the validated catalog alias, never a raw call ID,
+                    # arguments, native session or tool output.
+                    observation = {
+                        "tool": body["name"],
+                        "waitMs": int((time.monotonic() - started) * 1000),
+                        "state": "present" if present else "stopped" if stopped else "missing",
+                    }
+                    need(present, "REMOTE_SOCKET_OBSERVATION_MISSING")
                     obs = strict_json(read_private(obs_path.parent, obs_path.name, 65536))
                     stage = "validate_observation"
                     need(
@@ -616,7 +630,7 @@ def run_socket_bridge(root: Path, source: BinaryIO, sink: BinaryIO) -> int:
                         roundtrip_count = max(0, roundtrip_count - 1)
                         acquired_slot = False
                 if err_code != "REMOTE_SOCKET_EOF":
-                    fail_bridge(err_code, stage, exc, call_key)
+                    fail_bridge(err_code, stage, exc, call_key, observation)
                 self.send_error()
 
         def do_POST(self) -> None:  # noqa: N802

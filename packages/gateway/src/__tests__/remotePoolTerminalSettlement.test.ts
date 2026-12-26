@@ -51,7 +51,7 @@ const { engineFailureJournal } = await import('../engine/failureJournal.js')
 
 async function failuresFor(dispatchId: string) {
   await engineFailureJournal.drain()
-  const file = join(testHome, 'logs', 'engine-failures', 'failures.0.jsonl')
+  const file = join(engineFailureJournal.directory, 'failures.0.jsonl')
   const records = await readFile(file, 'utf8').catch((err) => {
     if (err.code === 'ENOENT') return ''
     throw err

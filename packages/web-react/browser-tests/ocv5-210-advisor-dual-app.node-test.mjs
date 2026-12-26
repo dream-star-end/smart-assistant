@@ -67,6 +67,7 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
   let defaultCollab = collabDoc({ defaultMode, session: { mode: defaultMode, advisorModel: null, configVersion: `v1:${defaultMode}:`, source: "default" } });
   const inbounds = [];
   const pendingFinals = new Map();
+  const completedTurns = new Map();
   let writeStatus = 0;
   let sessionWriteStatus = 0;
   let seq = 0;
@@ -293,7 +294,12 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
     wss.handleUpgrade(req, socket, head, (ws) => wss.emit("connection", ws, req));
   });
   wss.on("connection", (socket) => {
-    const send = (obj) => socket.send(JSON.stringify(obj));
+    const send = (obj) => {
+      socket.send(JSON.stringify(obj));
+      if (obj.type === "outbound.message" && obj.isFinal && !obj.meta?.reconcile) {
+        completedTurns.set(obj.clientMessageId, obj.peer.id);
+      }
+    };
     socket.on("message", (raw) => {
       let f;
       try {
@@ -303,6 +309,15 @@ function startFixture(bundle, { defaultMode = "solo", holdFinals = false } = {})
       }
       if (f.type === "inbound.hello") {
         send({ type: "sys.relay_ready", automaticRecoveryOwner: "master-v1" });
+        // A tab may close after final paints but before IndexedDB commits.
+        // Mirror helloOpenDispatchSnapshot: reconcile only the exact finished turn.
+        for (const peer of f.peers ?? []) {
+          const clientMessageId = peer.inFlightClientMessageId;
+          if (!peer.inFlight || !clientMessageId || completedTurns.get(clientMessageId) !== peer.peerId) continue;
+          send({ type: "outbound.message", channel: "webchat", peer: { id: peer.peerId, kind: "dm" },
+            clientMessageId, blocks: [], isFinal: true, ts: Date.now(),
+            meta: { reconcile: "turn_completed", clientMessageId } });
+        }
         return;
       }
       if (f.type === "ping") {

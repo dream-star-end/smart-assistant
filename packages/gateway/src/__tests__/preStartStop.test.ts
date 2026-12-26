@@ -14,6 +14,7 @@ import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 
 import { Gateway } from '../server.js'
+import { markSessionCompacting, unmarkSessionCompacting } from '../sessionCheckpointStore.js'
 import { PRE_ADMISSION_STOP_TTL_MS, preStartStopKey } from '../sessionManager.js'
 
 const PEER_ID = 'wsess-prestart0001'
@@ -91,6 +92,45 @@ describe('handleStop before the engine run exists (OCV5-435)', () => {
     await dispatch
   })
 
+  it('OCV5-1573: a delayed Stop cannot interrupt or fence a newer admitted resend', async () => {
+    const { gateway, fences } = makeGateway()
+    let interrupted = 0
+    gateway.sessions.interruptClientTurn = () => { interrupted++; return false }
+    let release!: () => void
+    gateway.dispatchInbound = () => new Promise<void>((resolve) => { release = resolve })
+    const dispatch = gateway._dispatchAdmittedClientTurn({ ...messageFrame(), idempotencyKey: `web:${CMID}:3` })
+    try {
+      assert.equal(await gateway.handleStop(stopFrame()), false)
+      assert.equal(await gateway.handleStop(stopFrame(`control:stop:${CMID}:attempt:2`)), false)
+      assert.equal(interrupted, 0)
+      assert.deepEqual(fences, [])
+      assert.equal(await gateway.handleStop(stopFrame(`control:stop:${CMID}:attempt:3`)), true)
+      assert.deepEqual(fences, [preStartStopKey(PEER_ID, CMID)])
+    } finally {
+      release()
+      await dispatch
+    }
+  })
+
+  it('OCV5-1573: opaque control or message identities keep legacy exact-message Stop', async () => {
+    for (const [idempotencyKey, controlId] of [
+      [`web:${CMID}:3`, 'control:stop:h1x2y3'],
+      ['opaque', `control:stop:${CMID}:attempt:2`],
+    ] as const) {
+      const { gateway, fences } = makeGateway()
+      let release!: () => void
+      gateway.dispatchInbound = () => new Promise<void>((resolve) => { release = resolve })
+      const dispatch = gateway._dispatchAdmittedClientTurn({ ...messageFrame(), idempotencyKey })
+      try {
+        assert.equal(await gateway.handleStop(stopFrame(controlId)), true)
+        assert.deepEqual(fences, [preStartStopKey(PEER_ID, CMID)])
+      } finally {
+        release()
+        await dispatch
+      }
+    }
+  })
+
   it('a Stop that overtook its message answers not-active but arms a short fence', async () => {
     const { gateway, fences, ttls, attempts, interrupts } = makeGateway()
     assert.equal(await gateway.handleStop(stopFrame()), false)
@@ -149,6 +189,7 @@ describe('handleStop preStart blocking-turn interrupt (OCV5-923)', () => {
     agentId?: string
     _runningClientMessageId?: string
     _persistActiveTurn?: unknown
+    _turnInternalCompact?: boolean
   }
 
   function makeBlockingGateway(lives: MockLiveSession[]) {
@@ -313,6 +354,27 @@ describe('handleStop preStart blocking-turn interrupt (OCV5-923)', () => {
     assert.equal(gateway._admittedClientTurns.size, 0)
     assert.equal(gateway._admittedClientTurnMeta.size, 0)
   })
+
+  for (const mode of ['auto', 'manual'] as const) {
+    it(`OCV5-1573: exact waiting Stop preserves auto compact ownership; mode=${mode}`, async () => {
+      const { gateway, fences, interrupts } = makeBlockingGateway([{
+        sessionKey: MAIN_SESSION_KEY, _persistActiveTurn: async () => {}, _turnInternalCompact: true,
+      }])
+      let release!: () => void
+      gateway.dispatchInbound = () => new Promise<void>((resolve) => { release = resolve })
+      assert.equal(markSessionCompacting(MAIN_SESSION_KEY, mode), true)
+      const dispatch = gateway._dispatchAdmittedClientTurn(messageFrame())
+      try {
+        assert.equal(await gateway.handleStop(stopFrame()), true)
+        assert.deepEqual(fences, [preStartStopKey(PEER_ID, CMID)])
+        assert.deepEqual(interrupts, mode === 'auto' ? [] : [MAIN_SESSION_KEY])
+      } finally {
+        unmarkSessionCompacting(MAIN_SESSION_KEY)
+        release()
+        await dispatch
+      }
+    })
+  }
 
   it('falls back to sessions.interrupt() only when blocking session has _persistActiveTurn without _runningClientMessageId', async () => {
     const M2 = 'm-queued-persist-m2'

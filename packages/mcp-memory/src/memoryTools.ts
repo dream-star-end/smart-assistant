@@ -21,6 +21,7 @@
  * ——CLI 直接取 content[0].text 打印,isError 决定退出码;单一返回形状不分叉。
  */
 import {
+  BOARD_PROJECT_ID_RE,
   type EmbeddingProvider,
   MemoryDir,
   ProjectMemoryDir,
@@ -81,6 +82,7 @@ export interface MemoryToolResult {
     semanticBackend?: 'local-onnx' | 'fts-only'
     resolvedModelDir?: string | null
     fallbackReason?: string | null
+    qmd?: { syncMs: number; searchMs: number; embeddedChunks: number; vecCount: number }
   }
 }
 
@@ -404,6 +406,8 @@ export async function hasStrongCoreMemoryHit(args: {
   return top ? { hit: true, path: top.path, label: top.label } : { hit: false }
 }
 
+type HybridResult = MarkdownSearchResult & Pick<NonNullable<MemoryToolResult['telemetry']>, 'qmd'>
+
 async function runMarkdownHybridQuery(
   scope: string,
   documents: readonly MarkdownSourceDocument[],
@@ -413,16 +417,28 @@ async function runMarkdownHybridQuery(
     enableVectors: boolean
     hybridIndexOptions?: MarkdownHybridIndexOptions
   },
-): Promise<MarkdownSearchResult | null> {
+): Promise<HybridResult | null> {
   let index: MarkdownHybridIndex | null = null
   try {
+    const started = Date.now()
     index = new MarkdownHybridIndex(opts.hybridIndexOptions)
-    const { search } = await index.syncAndSearch(scope, documents, query, {
+    const sync = await index.syncDocuments(scope, documents, { enableVectors: opts.enableVectors })
+    const ready = Date.now()
+    const search = await index.search(scope, query, {
       limit: opts.limit,
       enableVectors: opts.enableVectors,
       groupByFile: true,
     })
-    return search
+    return {
+      ...search,
+      fallbackReason: search.fallbackReason ?? sync.fallbackReason,
+      qmd: {
+        syncMs: ready - started,
+        searchMs: Date.now() - ready,
+        embeddedChunks: sync.embeddedChunks,
+        vecCount: search.vecCount,
+      },
+    }
   } catch {
     return null
   } finally {
@@ -443,15 +459,16 @@ function applyHybridHeadingExcerpts(hits: CoreHit[], hybridResult: MarkdownSearc
 }
 
 function hybridDiagOf(
-  hybridResult: MarkdownSearchResult | null,
-): Pick<NonNullable<MemoryToolResult['telemetry']>, 'semanticBackend' | 'resolvedModelDir' | 'fallbackReason'> {
+  hybridResult: HybridResult | null,
+): Pick<NonNullable<MemoryToolResult['telemetry']>, 'semanticBackend' | 'resolvedModelDir' | 'fallbackReason' | 'qmd'> {
   return hybridResult
     ? {
         semanticBackend: hybridResult.semanticBackend,
         resolvedModelDir: hybridResult.resolvedModelDir,
         fallbackReason: hybridResult.fallbackReason,
+        qmd: hybridResult.qmd,
       }
-    : {}
+    : { fallbackReason: 'index_unavailable' }
 }
 
 export async function handleCoreSearch(args: {
@@ -471,13 +488,20 @@ export async function handleCoreSearch(args: {
   const denied = await memorySearchPolicyError('core')
   if (denied) return denied
   const query = args.query.trim()
-  if (!query) return toolError('core-search requires a non-empty query string')
+  if (!query)
+    return toolError('core-search requires a non-empty query string', {
+      outcome: 'error', policyReason: 'core_invalid_query',
+    })
   const limit = args.limit ?? 5
   const offset = args.offset ?? 0
   if (!Number.isInteger(limit) || limit < 1 || limit > 20)
-    return toolError('core-search --limit must be an integer from 1 to 20')
+    return toolError('core-search --limit must be an integer from 1 to 20', {
+      outcome: 'error', policyReason: 'core_invalid_limit',
+    })
   if (!Number.isInteger(offset) || offset < 0)
-    return toolError('core-search --offset must be a non-negative integer')
+    return toolError('core-search --offset must be a non-negative integer', {
+      outcome: 'error', policyReason: 'core_invalid_offset',
+    })
 
   const { documents, lexicalHits, strongLexicalHits, totalTermCharacters } =
     await loadAndScoreCoreLexical({
@@ -670,20 +694,34 @@ export async function handleProjectSearch(args: {
   hybridIndexOptions?: MarkdownHybridIndexOptions
 }): Promise<MemoryToolResult> {
   const projectId = (args.projectId || process.env.OPENCLAUDE_PROJECT_ID || '').trim().toLowerCase()
-  if (!projectId) return toolError('project-search requires --project or OPENCLAUDE_PROJECT_ID')
+  if (!projectId) return toolError('project-search requires --project UUID or OPENCLAUDE_PROJECT_ID', {
+    outcome: 'error', policyReason: 'project_missing_id',
+  })
+  if (!BOARD_PROJECT_ID_RE.test(projectId)) return toolError('project-search --project must be a project UUID', {
+    outcome: 'error', policyReason: 'project_invalid_id',
+  })
   const query = args.query.trim()
-  if (!query) return toolError('project-search requires a non-empty query string')
+  if (!query)
+    return toolError('project-search requires a non-empty query string', {
+      outcome: 'error', policyReason: 'project_invalid_query',
+    })
   const limit = args.limit ?? 5
   const offset = args.offset ?? 0
   if (!Number.isInteger(limit) || limit < 1 || limit > 20)
-    return toolError('project-search --limit must be an integer from 1 to 20')
+    return toolError('project-search --limit must be an integer from 1 to 20', {
+      outcome: 'error', policyReason: 'project_invalid_limit',
+    })
   if (!Number.isInteger(offset) || offset < 0)
-    return toolError('project-search --offset must be a non-negative integer')
+    return toolError('project-search --offset must be a non-negative integer', {
+      outcome: 'error', policyReason: 'project_invalid_offset',
+    })
+  let failureStage = 'project_db_open_failed'
   try {
     const Database = (await import('better-sqlite3')).default
     const db = new Database(paths.taskboardDb, { readonly: true, fileMustExist: true, timeout: 5000 })
     let officialRows: ReturnType<ProjectMemoryLedger['listOfficial']>
     try {
+      failureStage = 'project_ledger_failed'
       db.pragma('busy_timeout = 5000')
       db.pragma('query_only = ON')
       const ledger = new ProjectMemoryLedger(db)
@@ -691,6 +729,7 @@ export async function handleProjectSearch(args: {
     } finally {
       db.close()
     }
+    failureStage = 'project_read_failed'
     const dir = new ProjectMemoryDir(projectId)
     const verifiedDocs: MarkdownSourceDocument[] = []
     for (const row of officialRows) {
@@ -706,6 +745,7 @@ export async function handleProjectSearch(args: {
       })
     }
 
+    failureStage = 'project_search_failed'
     const hybridResult = await runMarkdownHybridQuery(
       `project:${projectId}`,
       verifiedDocs,
@@ -807,7 +847,9 @@ export async function handleProjectSearch(args: {
       ...hybridDiag,
     })
   } catch (err) {
-    return toolError(`project-search failed: ${(err as Error).message}`)
+    return toolError(`project-search failed: ${(err as Error).message}`, {
+      outcome: 'error', policyReason: failureStage,
+    })
   }
 }
 

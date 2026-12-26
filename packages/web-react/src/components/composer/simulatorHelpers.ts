@@ -61,6 +61,7 @@ export type Capability = {
   video?: boolean;
   platform?: string;
   setup?: string;
+  reason?: string;
   app?: string;
   digest?: string;
 };
@@ -84,6 +85,7 @@ export const FATAL_LAB_CODES = new Set([
   "LAB_FORBIDDEN",
   "LAB_ARTIFACT_CHANGED",
   "LAB_UNAVAILABLE",
+  "LAB_RESOURCE_PRESSURE",
   "INVALID_LAB_REQUEST",
   "INVALID_DEVICE_REQUEST",
   "UNAUTHORIZED",
@@ -114,6 +116,8 @@ export function formatSimulatorError(error: unknown): string {
       return "仅已授权的个人版账号可用。";
     case "LAB_ARTIFACT_CHANGED":
       return "应用构建已更新，请重新检测后启动。";
+    case "LAB_RESOURCE_PRESSURE":
+      return "模拟器节点资源不足，已暂停预览，请稍后重新检测。";
     case "LAB_UNAVAILABLE":
       return "模拟器暂未就绪，请稍后重新检测。";
     default:
@@ -165,6 +169,9 @@ export async function probeSimulatorAvailability(params: {
     signal: AbortSignal.timeout(12000),
     body: JSON.stringify({ op: "availability", projectDigest }),
   });
+  if (data.reason === "LAB_RESOURCE_PRESSURE") {
+    return { ok: false, video: false, notice: formatSimulatorError({ code: data.reason }) };
+  }
   const canPlay = !!data.video && (await supportsVideo(platform));
   if (projectDigest !== undefined && (platform === "ios" || data.digest !== projectDigest)) {
     return {

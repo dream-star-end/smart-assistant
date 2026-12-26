@@ -9,7 +9,7 @@ import { paths } from '@openclaude/storage/paths'
 
 // The registry can fail before a SessionManager or any adapter has installed a hook.
 // Exercise its default journal, not an injected test sink.
-test('early constructor failures use the canonical log root and ordered classifier', async () => {
+test('early constructor failures use the isolated test spool and ordered classifier', async () => {
   const { paths: storagePaths } = await import('@openclaude/storage')
   assert.strictEqual(paths, storagePaths)
   const engine = 'startup-journal-test'
@@ -25,7 +25,8 @@ test('early constructor failures use the canonical log root and ordered classifi
     assert.throws(() => createEngine(engine, opts), err => err === failure)
   }
   await engineFailureJournal.drain()
-  const raw = await readFile(join(storagePaths.logsDir, 'engine-failures', 'failures.0.jsonl'), 'utf8')
+  assert.notEqual(engineFailureJournal.directory, join(storagePaths.logsDir, 'engine-failures'))
+  const raw = await readFile(join(engineFailureJournal.directory, 'failures.0.jsonl'), 'utf8')
   assert.ok(!raw.includes(secret))
   const rows = raw.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.engine === engine)
   assert.deepEqual(rows.map(row => [row.stage, row.causes[0].classification]), [

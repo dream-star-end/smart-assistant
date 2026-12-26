@@ -84,7 +84,12 @@ def main(mode, *pins):
     app, apk = artifact(digest)
     if mode == 'probe':
         # A receipt alone is not evidence that the slot is safe or available.
-        reply = subprocess.check_output([NODE, 'probe'], timeout=4.65, stdin=subprocess.DEVNULL)
+        try:
+            reply = subprocess.check_output([NODE, 'probe'], timeout=4.65, stdin=subprocess.DEVNULL)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode == 75:  # shared supervisor capacity gate, not an expired APK/HAP
+                raise SystemExit(75) from None
+            raise
         node = json.loads(reply)
         require(node['protocol'] == 1 and node['platform'] == PLATFORM and type(node['video']) is bool)
         print(json.dumps(dict(protocol=1, platform=PLATFORM, app=app.decode('ascii'),

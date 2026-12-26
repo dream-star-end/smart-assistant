@@ -302,6 +302,8 @@ export interface BlockingTurnSnapshotAtAdmission {
 export interface AdmittedClientTurnMeta {
   peerId: string
   clientMessageId: string
+  /** Browser resend identity, independent of the durable dispatch attemptNo. */
+  readonly sendAttempt?: number
   targetSessionKey?: string
   /** Immutable blocking-turn identity observed synchronously at admission (distinguishes observed-empty from unbound). */
   admissionSnapshot?: BlockingTurnSnapshotAtAdmission

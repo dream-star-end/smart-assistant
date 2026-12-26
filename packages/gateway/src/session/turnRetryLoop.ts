@@ -184,6 +184,7 @@ async function reserveLogicalTurn(args: {
   traceId?: string
   dispatchContext?: AgentSession['_currentDispatch']
   queueLifecycle?: TurnQueueLifecycle
+  alreadyCancelled: boolean
   deps: TurnRetryLoopDeps
   onZeroSubmitCancelled?: () => void
 }): Promise<{
@@ -221,7 +222,7 @@ async function reserveLogicalTurn(args: {
   // Start memory observation tracking asynchronously in the background so local fs/SQLite
   // scanning never delays `runOneTurn` dispatch; settled safely in `finally` at turn end.
   let memoryTrackingPromise: Promise<void> | null = null
-  if (!session._turnInternalCompact) {
+  if (!session._turnInternalCompact && !args.alreadyCancelled) {
     const memoryObservationText = extractMemoryObservationText(userTextOrBlocks)
     try {
       memoryTrackingPromise = Promise.resolve(
@@ -523,6 +524,7 @@ export async function executeTurnWithRetryLoop(args: {
   const reserved = await reserveLogicalTurn({
     session, userTextOrBlocks: args.userTextOrBlocks, requestId, traceId,
     dispatchContext: args.dispatchContext, queueLifecycle: args.queueLifecycle, deps,
+    alreadyCancelled: logicalTurnSignal?.aborted === true,
     onZeroSubmitCancelled: args.onZeroSubmitCancelled,
   })
   if (!reserved) return

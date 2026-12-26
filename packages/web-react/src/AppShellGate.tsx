@@ -15,6 +15,7 @@ import { parseSessionPath } from "./lib/sessionPath";
 import { isRunningInDesktopApp } from "./lib/desktopClientDetect";
 import { isStudioPath } from "./lib/studio/path";
 import type { PublicConfig } from "./lib/types";
+import { workspaceImportSettled } from "./registerSW";
 
 export type WorkspaceAuthLifecycleCallbacks = {
   onClearAuth?: () => void;
@@ -70,7 +71,9 @@ const LandingTutorialOverlay = createRetryableLazy(() =>
   import("./components/LandingTutorialOverlay").then((m) => ({ default: m.LandingTutorialOverlay })),
 );
 const AuthenticatedWorkspace = createRetryableLazy(() =>
-  import("./AuthenticatedWorkspace").then((m) => ({ default: m.AuthenticatedWorkspace })),
+  import("./AuthenticatedWorkspace")
+    .then((m) => ({ default: m.AuthenticatedWorkspace }))
+    .finally(workspaceImportSettled),
 );
 const SitePayCheckoutPage = createRetryableLazy(() =>
   import("./components/sites/SitePayCheckoutPage").then((m) => ({ default: m.SitePayCheckoutPage })),

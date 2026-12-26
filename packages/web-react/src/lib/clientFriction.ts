@@ -1,3 +1,4 @@
+import { SESSION_COMPACT_IN_PROGRESS } from "@openclaude/protocol/idleRecoveryError";
 import { detectClientDeviceClass, type ClientDeviceClass } from "./deviceClass";
 
 export type ClientFrictionPresentation =
@@ -294,12 +295,18 @@ function resolveDeviceClass(override: unknown): "desktop" | "mobile" | "tablet" 
 }
 
 function wireSignal(signal: ClientFrictionSignal, eventId: string): Record<string, unknown> {
+  const outcome = signal.outcome ?? "failed";
+  // Both the terminal frame and the visible card describe one unprocessed
+  // submission. Manual retry is available, but no recovery has occurred.
+  const compactRefusal = outcome === "failed" && signal.surface === "chat" &&
+    (signal.stage === "turn_error" || signal.stage === "problem_card") &&
+    signal.code === SESSION_COMPACT_IN_PROGRESS.toLowerCase();
   return {
     event_id: eventId,
     surface: signal.surface,
     stage: signal.stage,
     code: signal.code,
-    outcome: signal.outcome ?? "failed",
+    outcome,
     attempts: signal.attempts,
     latency_ms: signal.latencyMs,
     trace_id: signal.traceId,
@@ -307,14 +314,14 @@ function wireSignal(signal: ClientFrictionSignal, eventId: string): Record<strin
     correlation: boundedFrictionCorrelation(signal.correlation),
     presentation: boundedFrictionPresentation(signal.presentation),
     path: boundedFrictionPath(signal.path),
-    reason: boundedFrictionReason(signal.reason),
+    reason: boundedFrictionReason(signal.reason) ?? (compactRefusal ? "compaction_manual_retry" : undefined),
     model: signal.model,
     provider: signal.provider,
     entity_slug: signal.entitySlug,
     client_build: clientBuild(),
     browser_family: browserFamily(),
     device_class: resolveDeviceClass(signal.deviceClass),
-    error_name: signal.errorName,
+    error_name: signal.errorName ?? (compactRefusal ? SESSION_COMPACT_IN_PROGRESS : undefined),
     script_ref: signal.scriptRef,
     line_no: signal.lineNo,
     col_no: signal.colNo,

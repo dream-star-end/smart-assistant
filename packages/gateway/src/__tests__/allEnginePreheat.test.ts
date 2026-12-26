@@ -2,7 +2,6 @@ import './fixtures/isolatedGatewayHome.js'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { paths } from '@openclaude/storage'
 import { engineFailureJournal } from '../engine/failureJournal.js'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
@@ -315,7 +314,7 @@ test('RemoteEngineAdapter.preheat warms lane.preheatTools non-destructively and 
     })
     assert.equal(failOutcome, 'failed')
     await engineFailureJournal.drain()
-    const raw = await readFile(join(paths.logsDir, 'engine-failures', 'failures.0.jsonl'), 'utf8')
+    const raw = await readFile(join(engineFailureJournal.directory, 'failures.0.jsonl'), 'utf8')
     assert.match(raw, /"stage":"preheat"/)
     assert.match(raw, /"location":"remote"/)
     assert.doesNotMatch(raw, /toolhost transient error/)

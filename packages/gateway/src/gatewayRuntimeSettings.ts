@@ -577,3 +577,8 @@ export function remoteToolLaneInheritance(source: Env = process.env): Record<str
   }
   return laneEnv
 }
+
+/** Node's test runner may inherit the caller's real storage root. */
+export function useIsolatedFailureJournal(env: Env = process.env): boolean {
+  return Boolean(env.NODE_TEST_CONTEXT)
+}

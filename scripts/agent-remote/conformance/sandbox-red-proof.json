@@ -6,7 +6,7 @@
       "driverId": "codex",
       "engineId": "codex",
       "driverDigest": "940515b75cc25308b5e6a15aa283abf2ff7de94c2bda8b3ed606f1c253db2f3f",
-      "coreDigest": "cbcb6fcdbeeb9aa328dcf5f7b79b631546653835d51a20f27f148c3196cbb84f",
+      "coreDigest": "4a32466e765eb803d46794d182993fd33fae894ff005dace6e2063a4f06596a4",
       "controllerSha256": "fa5c3ed857ba562958e3b813f1adecc367a6511ae828c432e8e948cf1a70fdfc",
       "policySha256": "c60d5a823a66d0dfc271fa601424dbb644a3bb80d69e6562768e67d33bb85aac",
       "requirements": [
@@ -64,7 +64,7 @@
       "driverId": "cc",
       "engineId": "cc",
       "driverDigest": "a38a2e268d160e2e475ff73c9d9a40037310f65fa473d468b20c61b7c52ecc6e",
-      "coreDigest": "cbcb6fcdbeeb9aa328dcf5f7b79b631546653835d51a20f27f148c3196cbb84f",
+      "coreDigest": "4a32466e765eb803d46794d182993fd33fae894ff005dace6e2063a4f06596a4",
       "controllerSha256": "fa5c3ed857ba562958e3b813f1adecc367a6511ae828c432e8e948cf1a70fdfc",
       "policySha256": "8a160f9bc7294bee227e650bbab07463650c173b5fd373dae3677f7349f34416",
       "requirements": [
@@ -121,10 +121,10 @@
     "antigravity": {
       "driverId": "antigravity",
       "engineId": "antigravity",
-      "driverDigest": "2219fc2d405be82360c28767f80adf7b266a9bf8cbdd63b9c1e546f7d856981d",
-      "coreDigest": "cbcb6fcdbeeb9aa328dcf5f7b79b631546653835d51a20f27f148c3196cbb84f",
+      "driverDigest": "6afef5890319fad0e2f185bd07a783b390082be527a0e49623b7ea4da79df8ff",
+      "coreDigest": "4a32466e765eb803d46794d182993fd33fae894ff005dace6e2063a4f06596a4",
       "controllerSha256": "fa5c3ed857ba562958e3b813f1adecc367a6511ae828c432e8e948cf1a70fdfc",
-      "policySha256": "a723b0a2b9a205adf7c81620fd0d85ad41eb8edc23cfa7632320e2a28fa8d048",
+      "policySha256": "cf0665e25beb313bc984dd32f0798973921dfa1c32002e27c8a9a03598962120",
       "requirements": [
         {
           "requirementId": "R1",
@@ -177,5 +177,5 @@
       ]
     }
   },
-  "proofSha256": "cee40d2afd75e63192c852e8792bc13d19fe80137d78b2d2679b25318d07d678"
+  "proofSha256": "57588e4fa3b9437869245afb63f9c91ebec9d451420852903ac6c1f08953a6b4"
 }
