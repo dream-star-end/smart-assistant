@@ -149,8 +149,8 @@ const limits = createLimitRegistry();
 const verifyBudget = "commercial.runtime_handoff.verify_concurrency";
 limits.register({
   id: verifyBudget, domain: "commercial.runtime_handoff", tier: "L2_budget",
-  owner: "commercial-supervisor", unit: "turns", value: 4, onHit: "backpressure",
-  rationale: "Bound automatic post-release work across ticks to one normal worker batch; never gate user turns or incident alerts.",
+  owner: "commercial-supervisor", unit: "turns", value: 6, onHit: "backpressure",
+  rationale: "Bound concurrent post-release verification per user independently of worker pacing; never gate user turns or incident alerts.",
 });
 
 function atVerifyCapacity(db: Database, uid: string, claims: ReleaseClaim[], input: CronOriginInjectInput) {
