@@ -45,6 +45,7 @@
 .prose td{max-width:26rem}
 .prose table:has(tr>:nth-child(3)) td{min-width:5.5rem}
 @media (max-width:639px){
+.prose .markdown-table-action{min-width:44px;min-height:44px;justify-content:center}
 .prose table{font-size:13.5px}
 .prose th,.prose td{padding:8px 10px}
 .prose td{max-width:18rem}
