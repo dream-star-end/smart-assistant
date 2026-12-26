@@ -116,7 +116,7 @@ describe("PluginsWorkspaceView", () => {
     const searchInput = screen.getByRole("searchbox", { name: "搜索插件" });
     fireEvent.change(searchInput, { target: { value: "高德" } });
     expect(await screen.findByRole("button", { name: /^高德地图：/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^GitHub：/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^GitHub 仓库检索：/ })).not.toBeInTheDocument();
 
     // 清空搜索
     fireEvent.click(screen.getByRole("button", { name: "清空搜索" }));
@@ -184,7 +184,7 @@ describe("PluginsWorkspaceView", () => {
     const onAskInChat = vi.fn();
     renderView({ onAskInChat });
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Notion：/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Notion 知识库：/ }));
     expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
     expect(screen.getByText("插件详情")).toBeInTheDocument();
     await waitFor(() =>
@@ -225,7 +225,7 @@ describe("PluginsWorkspaceView", () => {
 
     renderView();
 
-    const quickEnableBtn = await screen.findByRole("button", { name: "一键启用「Context7」" });
+    const quickEnableBtn = await screen.findByRole("button", { name: "一键启用「Context7 技术文档」" });
     expect(screen.getByTestId("plugin-instant-badge-context7")).toHaveTextContent("免配置");
 
     fireEvent.click(quickEnableBtn);
@@ -241,12 +241,12 @@ describe("PluginsWorkspaceView", () => {
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(
-      await screen.findByText("已启用「Context7」（就绪 2 项能力），可直接在对话中使用"),
+      await screen.findByText("已启用「Context7 技术文档」（就绪 2 项能力），可直接在对话中使用"),
     ).toBeInTheDocument();
 
     // 进入 Context7 详情：不请求市场契约、不显示灰色噪声条、展示已就绪能力列表
     detailSpy.mockClear();
-    fireEvent.click(screen.getByRole("button", { name: /^Context7：/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Context7 技术文档：/ }));
     expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
     expect(detailSpy).not.toHaveBeenCalled();
     expect(screen.queryByTestId("plugin-store-disclosure")).not.toBeInTheDocument();
@@ -259,7 +259,7 @@ describe("PluginsWorkspaceView", () => {
     renderView();
 
     expect(await screen.findByLabelText("移动端搜索插件")).toBeInTheDocument();
-    fireEvent.click(await screen.findByRole("button", { name: /^Notion：/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Notion 知识库：/ }));
     expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
     expect(screen.queryByLabelText("移动端搜索插件")).not.toBeInTheDocument();
 
@@ -274,7 +274,7 @@ describe("PluginsWorkspaceView", () => {
   test("Plug-P2-1：详情态仅保留单层 52px 吸顶顶栏（无内层 sticky 返回栏），点击返回恢复列表标题", async () => {
     renderView();
 
-    fireEvent.click(await screen.findByRole("button", { name: /^Notion：/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Notion 知识库：/ }));
     const detail = await screen.findByTestId("plugin-detail");
 
     const shellSlot = await screen.findByTestId("plugin-detail-header-back");
@@ -577,7 +577,7 @@ describe("PluginsWorkspaceView", () => {
 
     // 5. 从「我的插件」进入详情后点返回，仍回到「我的插件」；点返回全部插件才回首页
     fireEvent.click(within(filterGroup).getByRole("button", { name: "全部" }));
-    fireEvent.click(screen.getByRole("button", { name: /^Notion：/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Notion 知识库：/ }));
     expect(await screen.findByTestId("plugin-detail")).toBeInTheDocument();
     fireEvent.click(
       within(await screen.findByTestId("plugin-detail-header-back")).getByRole("button", {

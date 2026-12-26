@@ -48,6 +48,8 @@ export interface PluginSamplePrompt {
 export interface PluginStoreMeta {
   slug: string;
   displayName: string;
+  /** Original service name for saved connections, bilingual search and product matching. */
+  serviceName?: string;
   tagline: string;
   description?: string;
   developer: string;
@@ -124,10 +126,10 @@ const TONGHUASHUN_SHARED_META = {
 const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   {
     slug: "context7",
-    displayName: "Context7",
+    displayName: "Context7 技术文档",
+    serviceName: "Context7",
     tagline: "实时查上万开源库与框架最新官方文档",
-    description:
-      "免配置直接启用，随时查阅上万个主流编程库与框架的最新官方文档和代码示例，写代码不再踩过时接口的坑。",
+    description: "按编程库和版本查找官方文档、接口用法和代码示例。",
     developer: "Upstash",
     section: "dev-docs",
     brandKey: "context7",
@@ -145,10 +147,10 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   },
   {
     slug: "deepwiki",
-    displayName: "DeepWiki",
+    displayName: "DeepWiki 代码解读",
+    serviceName: "DeepWiki",
     tagline: "深度解析任意 GitHub 开源仓库架构与源码",
-    description:
-      "无需手动下载代码，直接针对任意公开 GitHub 仓库梳理整体架构、模块依赖与核心实现逻辑，几分钟读懂陌生项目。",
+    description: "输入公开的 GitHub 仓库，了解项目结构、模块依赖和关键代码的工作方式。",
     developer: "Devin",
     section: "dev-docs",
     brandKey: "deepwiki",
@@ -229,10 +231,10 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   },
   {
     slug: "huggingface",
-    displayName: "Hugging Face",
+    displayName: "Hugging Face 模型库",
+    serviceName: "Hugging Face",
     tagline: "发现热门开源大模型、数据集、论文与体验应用",
-    description:
-      "免配置直连全球最大的开源 AI 社区，随时筛选热门开源模型、查阅数据集详情、追踪每日精选论文与在线演示应用。",
+    description: "查找开源模型、数据集和论文，比较模型用途和许可条件，浏览在线演示。",
     developer: "Hugging Face",
     section: "research-search",
     brandKey: "huggingface",
@@ -271,10 +273,10 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   },
   {
     slug: "microsoft-learn",
-    displayName: "Microsoft Learn",
+    displayName: "微软开发文档",
+    serviceName: "Microsoft Learn",
     tagline: "实时检索微软官方文档、云服务指南与代码示例",
-    description:
-      "免配置直连微软官方知识库，精准查阅 Azure、TypeScript、.NET、Windows 及办公开发平台的权威说明与实战示例。",
+    description: "查阅微软官方文档，查找 Azure、Windows、.NET 等平台的开发指南和代码示例。",
     developer: "Microsoft",
     section: "dev-docs",
     brandKey: "microsoft",
@@ -354,10 +356,10 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   },
   {
     slug: "github",
-    displayName: "GitHub",
+    displayName: "GitHub 仓库检索",
+    serviceName: "GitHub",
     tagline: "检索代码仓库、梳理变更记录与协作进度",
-    description:
-      "连接 GitHub 账号后，可直接在对话中浏览仓库代码、追踪 Issue 讨论并总结最近的 Pull Request 变更。",
+    description: "连接 GitHub 后，浏览仓库代码，查找问题讨论，总结合并请求中的改动。",
     developer: "GitHub",
     section: "dev-docs",
     brandKey: "github",
@@ -373,10 +375,10 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   },
   {
     slug: "linear",
-    displayName: "Linear",
+    displayName: "Linear 任务管理",
+    serviceName: "Linear",
     tagline: "跟进研发任务与迭代节奏，快速整理项目进度",
-    description:
-      "连接 Linear 团队空间后，可快速检索任务状态、汇总当前迭代进度并辅助拆分需求与排查阻塞项。",
+    description: "连接团队空间后，查看任务负责人和进度，汇总本轮迭代中尚未解决的问题。",
     developer: "Linear",
     section: "dev-docs",
     brandKey: "linear",
@@ -392,10 +394,10 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   },
   {
     slug: "notion",
-    displayName: "Notion",
+    displayName: "Notion 知识库",
+    serviceName: "Notion",
     tagline: "搜索笔记、整理知识库并自动沉淀会议纪要",
-    description:
-      "连接 Notion 工作区，让助手快速查找历史文档、汇总多维数据库，并把对话结论整理成结构化页面。",
+    description: "连接工作区后，搜索笔记和项目文档，汇总数据库内容，整理会议纪要。",
     developer: "Notion",
     section: "daily-work",
     brandKey: "notion",
@@ -601,10 +603,10 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   },
   {
     slug: "google-gmail",
-    displayName: "Gmail",
+    displayName: "Gmail 邮箱",
+    serviceName: "Gmail",
     tagline: "一键授权连接 Gmail，搜索阅读邮件并辅助起草与发信",
-    description:
-      "连接 Google 邮箱后，可在对话中按发件人、主题或日期检索邮件与会话，梳理待办重点，并在逐次确认下起草草稿、发信或归档打标签。",
+    description: "按发件人、主题或日期搜索邮件，提取待办事项。保存草稿、发送或归档前均需确认。",
     developer: "Google",
     section: "daily-work",
     brandKey: "gmail",
@@ -620,10 +622,10 @@ const CURATED_ENTRIES: readonly PluginStoreMeta[] = [
   },
   {
     slug: "google-drive",
-    displayName: "Google Drive",
+    displayName: "Google 云端硬盘",
+    serviceName: "Google Drive",
     tagline: "一键授权连接云端硬盘，检索文件并协助整理目录",
-    description:
-      "连接 Google 云端硬盘后，可在对话中按名称、类型或修改时间检索文件与评论，并在逐次确认下新建文件夹、重命名或复制模板文件。",
+    description: "按文件名、类型或修改时间查找文件，查看评论。新建文件夹、重命名或复制前均需确认。",
     developer: "Google",
     section: "daily-work",
     brandKey: "gdrive",
