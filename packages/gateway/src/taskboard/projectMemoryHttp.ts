@@ -1,8 +1,8 @@
 import { isRecord, readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
 import { withUserError } from '@openclaude/protocol'
 /**
- * Project memory REST: list / create / promote / reject / deprecate.
- * Promote/reject/deprecate require resolveTaskboardActor === 'human'.
+ * Project memory REST: list / create / edit / promote / reject / deprecate.
+ * Edit/promote/reject/deprecate require resolveTaskboardActor === 'human'.
  * Agent bearer / CLI accessToken cannot impersonate a browser JWT.
  *
  * Create auto-promotes in the ledger, so an agent write is live right away and
@@ -139,6 +139,38 @@ export async function handleCreateProjectMemory(
   })
 }
 
+async function handleEditProjectMemory(
+  res: ServerResponse,
+  body: Record<string, unknown>,
+  db: TaskboardDb,
+  actor: Actor,
+  idOrKey: string,
+): Promise<void> {
+  if (!requireHuman(res, actor)) return
+  const edit = body.edit
+  if (!isRecord(edit) || Object.keys(body).length !== 1) {
+    throw new TaskboardValidationError('an edit object is required')
+  }
+  const expectedVersion = requireExpectedVersion(edit)
+  const slug = asString(edit.slug)
+  const expectedSha256 = asString(edit.expectedSha256)
+  const content = asString(edit.content)
+  if (!slug || !content?.trim() || !Number.isSafeInteger(expectedVersion) || expectedVersion < 1 ||
+      !expectedSha256 || !/^[a-f0-9]{64}$/.test(expectedSha256)) {
+    throw new TaskboardValidationError('invalid project memory edit')
+  }
+  const project = resolveProjectOrThrow(db, idOrKey)
+  const result = await new ProjectMemoryLedger(db).editOfficial({
+    projectId: project.id, slug, expectedVersion, expectedSha256, content, actor: actorLabel(actor),
+  })
+  if (!result.ok) {
+    const code = result.error === 'not_found' ? 404 : result.error === 'version_conflict' ? 409 : 400
+    sendError(res, code, result.error)
+    return
+  }
+  sendJson(res, 200, result)
+}
+
 export async function handlePromoteProjectMemory(
   res: ServerResponse,
   body: Record<string, unknown>,
@@ -263,7 +295,8 @@ export async function dispatchProjectMemory(
     }
     if (method === 'POST') {
       const raw = await readJson(req)
-      await handleCreateProjectMemory(res, raw, db, actor, id)
+      if ('edit' in raw) await handleEditProjectMemory(res, raw, db, actor, id)
+      else await handleCreateProjectMemory(res, raw, db, actor, id)
       return true
     }
     sendError(res, 405, 'method not allowed')

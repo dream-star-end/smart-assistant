@@ -80,12 +80,14 @@ function postJson(
   url: string,
   token: string,
   body: string,
+  signal?: AbortSignal,
 ): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       url,
       {
         method: 'POST',
+        signal,
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
@@ -118,12 +120,14 @@ async function rankViaMasterRelay(
   base: string,
   token: string,
   post: typeof postJson,
+  signal?: AbortSignal,
 ): Promise<CoreMemorySemanticFile[] | null> {
   const chunks = chunkCoreMemoryDocuments(documents)
   if (chunks.length === 0) return []
   const rankedChunks: RemoteRank[] = []
   try {
     for (let at = 0; at < chunks.length; at += BATCH_SIZE) {
+      signal?.throwIfAborted()
       const batch = chunks.slice(at, at + BATCH_SIZE)
       const response = await post(
         `${base.replace(/\/+$/, '')}/internal/v3/core-memory-rank`,
@@ -132,6 +136,7 @@ async function rankViaMasterRelay(
           query,
           documents: batch.map((chunk) => ({ id: chunk.id, text: chunk.text })),
         }),
+        signal,
       )
       if (response.statusCode < 200 || response.statusCode >= 300) return null
       const parsed = JSON.parse(response.body) as {
@@ -192,11 +197,12 @@ export async function rankCoreMemorySemantically(
   const base = (options.baseUrl ?? process.env.OPENCLAUDE_V3_MASTER_BASE_URL)?.trim()
   const token = options.token ?? readContainerToken()
   if (base && token) {
-    return rankViaMasterRelay(query, documents, base, token, options.postImpl ?? postJson)
+    return rankViaMasterRelay(query, documents, base, token, options.postImpl ?? postJson, options.signal)
   }
   if (!localSemanticRequested(options)) return null
   try {
     const { rankCoreMemoryLocally } = await import('./coreMemoryLocalSemantic.js')
+    options.signal?.throwIfAborted()
     return await rankCoreMemoryLocally(query, documents, options)
   } catch {
     return null
