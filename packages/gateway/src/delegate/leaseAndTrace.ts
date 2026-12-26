@@ -3,6 +3,9 @@
  * plus the shared idempotent pre-spawn slot/quota cleanup contract.
  */
 import { isDelegateTerminalState } from '@openclaude/protocol'
+import { isEngineWaitProtected } from '../engine/engineIdleTimeouts.js'
+import { readTurnWait } from '../session/turnWait.js'
+import { DELEGATE_LEASE_HEARTBEAT_ABSOLUTE_MAX_BEATS } from './jobsTypes.js'
 import type { DelegateAntigravityRouteLease } from '../delegateAntigravityRoute.js'
 import type { ReleaseDelegateSlotOpts } from '../delegateCapacityRuntime.js'
 import type {
@@ -136,9 +139,20 @@ export function claimAndStartLeaseHeartbeat(
   input.claimToken = claimed.claimToken
   input.fencingEpoch = claimed.fencingEpoch
   const jobId = input.backgroundJobId
+  let totalBeats = 0
   const timer = setInterval(() => {
+    totalBeats += 1
     idleLeaseBeats += 1
-    const capHit = idleLeaseBeats > deps.DELEGATE_LEASE_HEARTBEAT_MAX_BEATS
+    let capHit = idleLeaseBeats > deps.DELEGATE_LEASE_HEARTBEAT_MAX_BEATS
+    // Only a bounded wait on the exact claimed turn can outlive the idle cap.
+    // It cannot extend ownership past the absolute budget or skip a single CAS.
+    if (capHit && totalBeats <= DELEGATE_LEASE_HEARTBEAT_ABSOLUTE_MAX_BEATS && input.traceId) {
+      const child = host.sessions.getByKey(sessionKey)
+      if (child?._persistActiveTurn && child._currentTurnTraceId === input.traceId) {
+        const wait = readTurnWait(child)
+        if (!wait.waitingForUserInput && isEngineWaitProtected(wait)) capHit = false
+      }
+    }
     const ok = !capHit && host._delegateJobs?.casHeartbeat(jobId, claimed.claimToken, claimed.fencingEpoch)
     if (!ok) handleDelegateLeaseFenceLost(host, timer, jobId, sessionKey, capHit)
   }, deps.DELEGATE_LEASE_HEARTBEAT_MS)

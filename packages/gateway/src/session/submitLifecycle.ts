@@ -4,6 +4,7 @@
  */
 import { paths } from '@openclaude/storage'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
+import { IDLE_CHECK_INTERVAL_MS } from '../engine/engineIdleTimeouts.js'
 import { notifyAuthorityCheckpointAck, type SessionAuthorityRuntimePort } from '../sessionAuthorityHook.js'
 import {
   ackPendingCheckpointIfTurnSucceeded,
@@ -13,6 +14,7 @@ import {
 import { log } from '../sessionManagerLog.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { shouldTripIdleWatchdog } from './sessionUtils.js'
+import { readTurnWait } from './turnWait.js'
 import type { SubmitOpts } from './types.js'
 import { TurnIdleTimeoutError } from './turnIdleTimeoutError.js'
 
@@ -69,7 +71,6 @@ export function createTurnLivenessWatchdog(args: {
     model?: string,
   ) => number
 }): { promise: Promise<never>; stop: () => void } {
-  const CHECK_INTERVAL = 15_000
   let livenessTimer: NodeJS.Timeout | null = null
   const promise = new Promise<never>((_, reject) => {
     livenessTimer = setInterval(() => {
@@ -77,7 +78,9 @@ export function createTurnLivenessWatchdog(args: {
       // lost, the normal watchdog still runs from the promised wake time.
       const { runner } = args.session
       const activity = runner.idleWatchdogActivityAt ?? runner.lastActivityAt
-      const idleMs = Date.now() - Math.max(activity, runner.restingUntil ?? 0)
+      const now = Date.now()
+      const wait = readTurnWait(args.session, now)
+      const idleMs = now - Math.max(activity, wait.restingUntil ?? 0)
       const threshold = args.pickIdleTimeoutMs(
         args.session.currentTurnStatus,
         args.session.runner.pendingToolCalls,
@@ -86,7 +89,7 @@ export function createTurnLivenessWatchdog(args: {
       )
       if (
         shouldTripIdleWatchdog({
-          waitingForUserInput: args.session.runner.waitingForUserInput === true,
+          ...wait,
           idleMs,
           thresholdMs: threshold,
         })
@@ -97,7 +100,7 @@ export function createTurnLivenessWatchdog(args: {
         args.logicalTurnAbort.abort(error)
         reject(error)
       }
-    }, CHECK_INTERVAL)
+    }, IDLE_CHECK_INTERVAL_MS)
   })
   return {
     promise,

@@ -99,6 +99,7 @@ function harness(t: TestContext) {
       authJsonPath: join(dir, 'auth.json'),
       hasAuth: false,
       advertisedMcpTools: [],
+      toolWaitBudgetMs: () => undefined,
       cleanup() {},
     },
   }

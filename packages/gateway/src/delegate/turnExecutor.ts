@@ -17,6 +17,7 @@ import {
 import { classifyDelegateOutputError } from '../errorClassify.js'
 import { triggerLocalCatalogRefreshOnConfigChanged } from '../modelCatalogClient.js'
 import { listSessionBgCommands } from '../sessionBgCommands.js'
+import { bindDelegateWait, readTurnWait } from '../session/turnWait.js'
 import type { SessionStreamEvent as StreamEvent } from '../ccbMessageParser.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { RunDelegateInput } from '../delegatePolicy.js'
@@ -90,6 +91,7 @@ function createTimeoutWatchdog(
       }
       const reason = deps.getDelegateTimeoutReason(now, lastActivityAt, timeoutConfig, {
         pendingToolCalls,
+        ...readTurnWait(session, now),
         hasActiveBackgroundJobs,
         ...(lastToolOrJobHeartbeatAt > 0 ? { lastToolOrJobHeartbeatAt } : {}),
       })
@@ -519,6 +521,9 @@ export async function executeDelegateTurn(
     undefined,
     buildDelegateSubmitOptions(session, routeBundle, input),
   )
+  const unbindWait = input.backgroundJobId && input.parentSessionKey && input.parentTraceId
+    ? bindDelegateWait(host.sessions.getByKey(input.parentSessionKey), session, input)
+    : undefined
   try {
     await Promise.race([submitPromise, watchdog.timeoutPromise])
     submitSettled = true
@@ -549,6 +554,7 @@ export async function executeDelegateTurn(
     }
     host._runLog.complete(dlgRun, { status: 'failed', error: state.error })
   } finally {
+    unbindWait?.()
     watchdog.clear()
     if (input.backgroundJobId) clearAssistantWorkerMilestone(input.backgroundJobId)
   }
