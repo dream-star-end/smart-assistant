@@ -10,16 +10,16 @@ selfhost_turn_clock() {
 
 # Keep the v1 first line for rolling upgrades. A heavy holder IS development
 # in progress. Near minute 15 do not refill its free siblings while it drains.
-# Each real observation buys only one heartbeat (including the gap between
-# its exit and the next planner tick), never a new 15-minute reservation.
+# Each real observation buys only one heartbeat; pressure at handoff may
+# bridge one more planner tick, never a new 15-minute reservation.
 selfhost_offer_turn() {
   local file="$1/plan.turn" seq="$2" heavy="${3:-0}" now started beat prior
-  local tail="" end suffix=""
+  local tail="" end suffix="" residual="${4:-0}" spent=""
   [[ "$seq" =~ ^[1-9][0-9]{0,17}$ ]] || return 0
   now="$(selfhost_turn_clock)" || return 1
   if [[ -e "$file" || -L "$file" ]]; then
     [[ -f "$file" && ! -L "$file" ]] || return 1
-    if { read -r prior started beat && { read -r tail || tail=""; }; } <"$file" &&
+    if { read -r prior started beat && { read -r tail || tail=""; } && { read -r spent || spent=""; }; } <"$file" &&
        [[ "$started:$beat" =~ ^[0-9]{1,12}:[0-9]{1,12}$ ]] &&
        (( 10#$started <= 10#$beat && 10#$beat <= now )); then
       end=$((10#$started + 900))
@@ -35,8 +35,13 @@ selfhost_offer_turn() {
       elif (( now >= end )); then
         return 0
       elif (( now >= 10#$started + 900 )) && [[ "$heavy" != 1 ]]; then
-        # A residual medium/batch cannot extend the last heavy's heartbeat.
-        return 0
+        # OCV5-1633: a single residual medium can fail the pressure
+        # probe just after heavy exit. Bridge exactly one more tick for
+        # the same live tail; never revive a stale hint or slide the cap.
+        [[ "$residual" == 1 && "$prior" == "$seq" && "$tail" == heavy-drain-v1 &&
+           -z "$spent" ]] && (( now > 10#$beat && now < 10#$beat + 75 )) || return 0
+        # Existing gates read only the first two lines.
+        suffix=$'\nheavy-drain-v1\nresidual-spent-v1'
       fi
     else
       started="$now"
@@ -101,7 +106,7 @@ selfhost_residual_medium() {
 # 1 = deploy busy, 76 = active batch, 80 = budget, 79 = ambiguous; close 8 on any error.
 selfhost_try_planning_lock() (
   local slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
-  local busy=0 heavy=0 medium=0 batch=0 pid ticks group scope res_ok=na hold_rc=80
+  local busy=0 heavy=0 medium=0 batch=0 pid ticks group scope res_ok=na hold_rc=80 residual=0
   local joint="$slots/joint.admission" file meta rc kind key value
   if [[ ! -e "$joint" && ! -L "$joint" ]]; then
     # Before the first SSH job there may be no selector yet. If it
@@ -157,7 +162,8 @@ selfhost_try_planning_lock() (
   fi
   if (( medium > 1 )) || [[ "$res_ok" == 0 ]]; then busy=1; fi
   if (( batch || heavy || busy )); then
-    selfhost_offer_turn "$slots" "${1:-}" "$heavy" || return 79
+    if (( !heavy && !batch && medium == 1 )) && [[ "$res_ok" == 0 ]]; then residual=1; fi
+    selfhost_offer_turn "$slots" "${1:-}" "$heavy" "$residual" || return 79
     (( batch == 0 )) || hold_rc=76
     printf 'selfhost-batch-admission: hold rc=%d heavy=%d medium=%d batch=%d residual_ok=%s\n' \
       "$hold_rc" "$heavy" "$medium" "$batch" "$res_ok" >&2
