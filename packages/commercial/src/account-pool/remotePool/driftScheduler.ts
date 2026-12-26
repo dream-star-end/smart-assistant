@@ -14,6 +14,7 @@ import { configRegistry } from '../../configRegistry/index.js'
 import { defaultCutoverInFlightTracker as cutover } from '../../logging/cutoverInFlight.js'
 import {
   claimDriverVerificationRun,
+  completeProductionDriverVerificationRun,
   extractRemoteProbeErrorCode,
   isRemoteProbeDigestMismatchError,
   reapExpiredDriverVerificationRuns,
@@ -550,11 +551,13 @@ export function startRemoteDriverDriftScheduler(
       maxAttempts: 2,
     })
     if (!claimed) return
+    let authorized = false
 
     try {
       await assertVerificationRunAuthorized(deps.pool, claimed.id, {
         allowManualUnbound: false,
       })
+      authorized = true
       await executeDriverVerificationRun(deps.executorDeps, {
         id: claimed.id,
         nodeId: claimed.nodeId,
@@ -569,6 +572,21 @@ export function startRemoteDriverDriftScheduler(
         leaseOwner: claimed.leaseOwner ?? leaseOwner,
       })
     } catch (err) {
+      // A rejected preflight never enters the executor's failure handler. Settle
+      // only definitive denials under the original lease, not ambiguous I/O errors.
+      if (!authorized && err instanceof Error && [
+        'REMOTE_VERIFICATION_PROFILE_NOT_AUTHORIZED',
+        'REMOTE_VERIFICATION_MODEL_NOT_ALLOWED',
+        'REMOTE_VERIFICATION_DAILY_RUN_CAP_EXCEEDED',
+      ].includes(err.message)) {
+        await completeProductionDriverVerificationRun(deps.pool, {
+          runId: claimed.id,
+          leaseOwner: claimed.leaseOwner ?? leaseOwner,
+          outcome: 'failed',
+          errorCode: err.message,
+          errorDetail: err.message,
+        })
+      }
       deps.log?.warn?.('remoteDriverDrift auto-reverify failed', {
         runId: claimed.id,
         error: String(err),
