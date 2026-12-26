@@ -862,8 +862,21 @@ for (const entry of ["header", "picker", "goal", "github"]) test(`team close per
     await page.getByRole("button", { name: "发送", exact: true }).waitFor();
     assert.equal(await teamPickerTrigger(page).count(), 0, "first-send GET must not reopen team");
     await page.close();
+    // EMPTY_COLLAB_UI is already solo. The picker and relay_ready can both
+    // pass before this session's GET finishes, and the GET may start at boot.
+    const configUrl = `${origin}/api/collaboration-config?sessionId=${encodeURIComponent(first.peer.id)}`;
+    let sessionConfig;
+    context.on("response", response => {
+      if (response.url() === configUrl && response.request().method() === "GET") sessionConfig ??= response;
+    });
     const reopened = await bootPage(context, origin);
     await reopened.page.getByRole("button", { name: "关闭团队首发回归", exact: true }).click();
+    const restored = await waitUntil(() => sessionConfig, 20_000, "reloaded page did not read the original session's collaboration config");
+    assert.equal(restored.frame().page(), reopened.page);
+    assert.equal(restored.status(), 200);
+    const { session } = await restored.json();
+    assert.equal(session.source, "session");
+    assert.equal(session.mode, "solo");
     if (entry === "goal") {
       // The independent goal GET can move the send button after hit testing.
       // Check the restored objective before measuring or clicking the composer.
