@@ -4,6 +4,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
+import { executionLinkVerifier } from './turnExecutionLink.js'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -22,7 +23,7 @@ export interface TurnCore {
 
 type Generation = { release: string; core?: TurnCore }
 type Pin = { generation: Generation; refs: number }
-type Status = 'boot' | 'ready' | 'disabled' | 'incompatible' | 'rejected' | 'capacity'
+type Status = 'boot' | 'ready' | 'bridged' | 'disabled' | 'incompatible' | 'rejected' | 'capacity'
 const RELEASE = /^rel-[a-f0-9]{12}$/
 const SHA = /^[a-f0-9]{64}$/
 const MAX_GENERATIONS = 12 // Node cannot unload an ESM namespace. Bound imports, even failed imports.
@@ -56,12 +57,14 @@ async function readSealed(path: string, max: number): Promise<Buffer> {
 export interface TurnSource {
   pointer(): Promise<string>
   load(digest: string): Promise<unknown>
+  canBridge?(base: string, target: string, digest: string): Promise<boolean>
 }
 
 // Both ancestors are root-owned and mounted read-only by the local supervisor.
 // Nothing here accepts a URL, path or source string from a client or a turn.
 export function sealedTurnSource(): TurnSource {
   return {
+    canBridge: executionLinkVerifier(readSealed),
     async pointer() {
       const dir = await lstat(DIR)
       if (!dir.isDirectory() || dir.uid !== 0 || (dir.mode & 0o022) !== 0) throw new Error('bad turn root')
@@ -120,10 +123,15 @@ export class TurnGenerations {
     if (next?.disabled === true) return this.reset('disabled')
     if (next?.version !== 1 || typeof next.release !== 'string' || !RELEASE.test(next.release)
       || typeof next.sha256 !== 'string' || !SHA.test(next.sha256)) return this.reset('rejected')
-    if (!SHA.test(this.host.abi) || next.abi !== this.host.abi || next.image !== this.host.image || next.boot !== this.host.boot) {
-      return this.reset('incompatible')
+    if (!SHA.test(this.host.abi) || typeof next.abi !== 'string' || !SHA.test(next.abi)
+      || next.image !== this.host.image || next.boot !== this.host.boot) return this.reset('incompatible')
+    const bridge = next.abi !== this.host.abi
+    if (next.release === this.host.release) return this.reset(bridge ? 'incompatible' : 'boot')
+    if (bridge) {
+      if (next.imageReady !== true || typeof next.bundle !== 'string' || !/^[0-9a-f]{12}$/.test(next.bundle)
+        || !await this.source.canBridge?.(this.host.abi, next.abi, next.sha256)) return this.reset('incompatible')
+      if (await this.source.pointer() !== raw) return this.reset('boot')
     }
-    if (next.release === this.host.release) return this.reset('boot')
     if (!this.loaded.has(next.sha256) && this.loaded.size >= MAX_GENERATIONS) {
       // A full ESM cache cannot be evicted. Keep the last verified generation
       // for new work instead of silently rolling it back to boot. The master
@@ -141,7 +149,9 @@ export class TurnGenerations {
     if (await this.source.pointer() !== raw) return this.reset('boot')
     this.current = { release: next.release, core }
     this.fullTarget = undefined
-    this.state = 'ready'
+    // Only the execution cohort moved. Do not satisfy serves(), stop the
+    // writer handoff, or release verification callbacks on an old host.
+    this.state = bridge ? 'bridged' : 'ready'
     this.applied = raw
   }
 
