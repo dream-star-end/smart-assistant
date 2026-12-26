@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ProjectScopeProvider } from "../../hooks/useProjectScope";
 import { api } from "../../lib/api";
+import { codexNativeApi } from "../../lib/api/codexNativeApi";
 import { createMemoryAuthSession } from "../../lib/authSession";
 import { CHAT_CREATE_TEMPLATES } from "../../lib/chatCreateTemplates";
 import { expertLocalApi } from "../../lib/expertLocalApi";
@@ -99,6 +100,7 @@ function renderWorkspace(props: Partial<SkillsWorkspaceViewProps> = {}) {
 }
 
 beforeEach(() => {
+  vi.spyOn(codexNativeApi, "read").mockResolvedValue({ enabled: false });
   vi.spyOn(api, "getPublicModels").mockResolvedValue({ models: [], lockedModels: [] });
   vi.spyOn(api, "listSkills").mockResolvedValue(LOCAL_SKILLS);
   vi.spyOn(api, "searchMarketplace").mockResolvedValue({ results: MARKET_CARDS, method: "all" });
@@ -405,6 +407,73 @@ describe("SkillsWorkspaceView 技能商店首页（参考图 1）", () => {
 });
 
 describe("SkillsWorkspaceView 二级「我的技能」与技能详情（参考图 2 / 3）", () => {
+  test("现有技能列表合并独立技能，去重、只读、点名、启停确认和筛选共用同一个入口", async () => {
+    const base = { description: "整理茶饮配方", enabled: true, toggleable: true, explicitOnly: false };
+    let enabled = true;
+    vi.mocked(codexNativeApi.read).mockImplementation(async (_auth, _signal, view) => {
+      if (view === "availability") return { enabled: true };
+      if (view !== "catalog") throw new Error("不应另开插件详情或连接页");
+      return {
+        plugins: [],
+        skillErrors: 0,
+        skills: [
+          { ...base, id: "a", name: "OFFICE-SUITE", scope: "user" as const },
+          { ...base, id: "b", name: "deep-research", scope: "user" as const },
+          { ...base, id: "c", name: "hubspot-crm", scope: "system" as const },
+          { ...base, id: "d", name: "tea-note", scope: "user" as const, enabled, explicitOnly: true },
+          { ...base, id: "e", name: "package:recipe", scope: "plugin" as const },
+        ],
+      };
+    });
+    const apply = vi.spyOn(codexNativeApi, "apply").mockImplementation(async (_auth, _signal, action) => {
+      if (action.action !== "skill") throw new Error("不应安装插件");
+      enabled = action.enabled;
+      return { ok: true as const };
+    });
+    renderWorkspace();
+    await waitFor(() => expect(screen.getByTestId("my-skills-count")).toHaveTextContent("5"));
+    expect(screen.queryByTestId("skill-quick-action-hubspot-crm")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("my-skills-entry-card"));
+    const list = await screen.findByTestId("my-skills-list");
+    expect(list.querySelectorAll("[data-my-skill-card]")).toHaveLength(5);
+    expect(list.querySelector('[data-my-skill-card="package:recipe"]')).toBeNull();
+    expect(within(list).getByRole("switch", { name: /只读/ })).toBeDisabled();
+    expect(within(list).getByRole("switch", { name: "停用 全能办公套件" })).toBeEnabled();
+    expect(screen.queryByTestId("my-skill-source-tea-note")).not.toBeInTheDocument();
+    const search = screen.getByRole("searchbox", { name: "搜索我的技能" });
+    fireEvent.change(search, { target: { value: "tea-note" } });
+    expect(list.querySelectorAll("[data-my-skill-card]")).toHaveLength(1);
+    fireEvent.click(within(list).getByRole("button", { name: "查看 tea-note" }));
+    expect(within(list).getByText("$tea-note")).toBeInTheDocument();
+    expect(within(list).getByText("需点名使用")).toBeInTheDocument();
+    expect(api.getSkill).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("switch", { name: "停用 tea-note" }));
+    expect(apply).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button", { name: "确认停用" }));
+    await screen.findByRole("switch", { name: "启用 tea-note" });
+    expect(apply).toHaveBeenCalledWith(auth, expect.anything(), {
+      action: "skill", id: "d", enabled: false, confirmed: true,
+    });
+    fireEvent.click(within(screen.getByTestId("my-skills-filter-pills")).getByText("已停用"));
+    expect(screen.getByRole("switch", { name: "启用 tea-note" })).toBeEnabled();
+    expect(api.installMarketplace).not.toHaveBeenCalled();
+    expect(api.updateSkill).not.toHaveBeenCalled();
+  });
+
+  test("部分技能读取失败时保留已有列表，可原位刷新恢复", async () => {
+    vi.mocked(codexNativeApi.read)
+      .mockResolvedValueOnce({ enabled: true })
+      .mockResolvedValueOnce({ plugins: [], skills: [], skillErrors: 2 })
+      .mockResolvedValue({ plugins: [], skills: [], skillErrors: 0 });
+    renderWorkspace();
+    fireEvent.click(await screen.findByTestId("my-skills-entry-card"));
+    const warning = await screen.findByText(/有 2 个技能暂时无法读取/);
+    expect(screen.getByRole("switch", { name: "停用 全能办公套件" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(warning).not.toBeInTheDocument());
+    expect(codexNativeApi.read).toHaveBeenLastCalledWith(auth, expect.anything(), "catalog", undefined);
+  });
+
   test("点击「我的技能」进入二级视图，翡翠绿开关乐观启停，并可返回商店首页", async () => {
     renderWorkspace();
     fireEvent.click(await screen.findByTestId("my-skills-entry-card"));

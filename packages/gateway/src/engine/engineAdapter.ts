@@ -654,6 +654,9 @@ export interface EngineAdapter extends EventEmitter, EngineRouteSetters {
   readonly idleWatchdogActivityAt?: number
   /** Bounded native clock sleep, cleared on resume, cancellation or completion. */
   readonly restingUntil?: number
+  /** Absolute expiry of an engine-confirmed, currently executing tool. Never
+   * derived from a proposal, pending count, display text or transport ping. */
+  readonly toolWaitUntil?: number
   /** Phase 5:当前活跃进程 spawn 时绑定的 ready repo snapshot(recycle 决策用)。 */
   getBoundRepoBinding(): { selectionVersion: number; workspaceDir: string } | null
   /**

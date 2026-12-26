@@ -3,6 +3,7 @@
  * Delegates state/events/terminal/finalization/retry mechanics to `src/session/turn*.ts`.
  */
 import { runnerFailureRecorder } from './engine/failureEvidence.js'
+import { readTurnWait } from './session/turnWait.js'
 import { normalizeAssistantOutputUiFences } from './uiFenceNormalize.js'
 import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import { withinMcpCallerScope } from './callerIdentity.js'
@@ -563,8 +564,7 @@ function wireAndRunAttempt(
   const idleTimeoutMs = pickTurnSilentBackstopMs(session.providerTag, session.model)
   state.idleTimer = setTimeout(() => {
     const fire = applyTurnIdleTimeoutTick({
-      waitingForUserInput: runner.waitingForUserInput === true,
-      restingUntil: runner.restingUntil,
+      ...readTurnWait(session),
       finalized: state.turn?.finalized === true,
       refresh: () => state.idleTimer?.refresh(),
     })

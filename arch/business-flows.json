@@ -129,7 +129,9 @@
         "packages/web-react/src/lib/turnEffortCapabilities.ts",
         "packages/protocol/src/serviceTiers.ts",
         "packages/gateway/src/__tests__/codexManagedControl.probe.mjs",
-        "packages/gateway/src/__tests__/codexManagedRunner.probe.mjs"
+        "packages/gateway/src/__tests__/codexManagedRunner.probe.mjs",
+        "packages/gateway/src/engine/piPlatform.ts",
+        "packages/gateway/src/engine/engineIdleTimeouts.ts"
       ],
       "reads": [],
       "writes": [
@@ -148,7 +150,12 @@
         "packages/gateway/src/__tests__/errorClassify.test.ts",
         "packages/gateway/src/__tests__/unifiedCollabMode.test.ts",
         "packages/web-react/src/lib/modelPreferences.test.ts",
-        "packages/protocol/src/__tests__/serviceTiers.test.ts"
+        "packages/protocol/src/__tests__/serviceTiers.test.ts",
+        "packages/gateway/src/__tests__/engineWait.test.ts",
+        "packages/gateway/src/__tests__/piToolWait.test.ts",
+        "packages/gateway/src/__tests__/piRpcProcess.test.ts",
+        "packages/gateway/src/__tests__/grokIdleWatchdog.test.ts",
+        "packages/gateway/src/__tests__/zcodeLiveness.test.ts"
       ],
       "targets": [
         "candidate-image",
@@ -380,7 +387,9 @@
         "packages/gateway/src/contracts/delegateTarget.ts",
         "packages/gateway/src/contracts/delegateDepth.ts",
         "packages/gateway/src/contracts/engineMcpBudget.ts",
-        "packages/gateway/src/engine/nativeReceiptPolicy.ts"
+        "packages/gateway/src/engine/nativeReceiptPolicy.ts",
+        "packages/gateway/src/engine/turnWait.ts",
+        "packages/gateway/src/session/turnWait.ts"
       ],
       "reads": [
         "turn.final"
@@ -397,7 +406,8 @@
         "packages/gateway/src/__tests__/sendToAgentCallback.test.ts",
         "packages/gateway/src/__tests__/delegateHttpRouting.test.ts",
         "packages/gateway/src/__tests__/nativeRuns.test.ts",
-        "packages/gateway/src/__tests__/delegateMcpBudget.test.ts"
+        "packages/gateway/src/__tests__/delegateMcpBudget.test.ts",
+        "packages/gateway/src/__tests__/delegateBoundWait.test.ts"
       ],
       "targets": [
         "parent-tape"
@@ -475,7 +485,10 @@
         "packages/gateway/src/autoDreamEnhanced.ts",
         "packages/gateway/src/autoDreamQueue.ts",
         "packages/storage/src/sessions/autoDreamStore.ts",
-        "packages/mcp-memory/src/searchBudget.ts"
+        "packages/mcp-memory/src/searchBudget.ts",
+        "packages/gateway/src/engine/memoryPromptPolicy.ts",
+        "packages/gateway/src/memoryProvenance.ts",
+        "packages/gateway/src/memoryTurnObserver.ts"
       ],
       "reads": [],
       "writes": [
@@ -494,7 +507,12 @@
         "packages/gateway/src/__tests__/astraMemoryRanking.test.ts",
         "packages/gateway/src/__tests__/autoDreamEnhanced.test.ts",
         "packages/gateway/src/__tests__/autoDreamQueue.test.ts",
-        "packages/mcp-memory/src/__tests__/interactiveRetrieval.test.ts"
+        "packages/mcp-memory/src/__tests__/interactiveRetrieval.test.ts",
+        "packages/gateway/src/__tests__/memoryOriginAndControls.test.ts",
+        "packages/gateway/src/__tests__/memoryPausedRoutes.test.ts",
+        "packages/gateway/src/__tests__/memoryPromptPolicy.test.ts",
+        "packages/gateway/src/__tests__/memoryRoutes.test.ts",
+        "packages/gateway/src/__tests__/promptGovernance.test.ts"
       ],
       "targets": [
         "project-context"
@@ -687,7 +705,8 @@
         "package.json",
         ".github/workflows/v5-governance-slow.yml",
         "scripts/lib/archGlob.mjs",
-        "scripts/lib/archMapUpgrades.ts"
+        "scripts/lib/archMapUpgrades.ts",
+        "scripts/run-governance-fast.ts"
       ],
       "reads": [],
       "writes": [
@@ -700,7 +719,9 @@
       "tests": [
         "scripts/__tests__/impact.test.mjs",
         "scripts/__tests__/checkArchitectureScope.test.ts",
-        "scripts/__tests__/selectGates.test.ts"
+        "scripts/__tests__/selectGates.test.ts",
+        "scripts/__tests__/ciSyncPerfGates.test.ts",
+        "scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts"
       ],
       "targets": [
         "path-replay",
@@ -814,7 +835,9 @@
         "packages/gateway/src/engine/codexNativeRpc.ts",
         "packages/commercial/src/http/containerApiProxy.ts",
         "packages/web-react/src/lib/api/codexNativeApi.ts",
-        "packages/web-react/src/components/manage/CodexNativeEntry.tsx"
+        "packages/web-react/src/components/manage/PluginsWorkspaceView.tsx",
+        "packages/web-react/src/components/settings/plugins/nativeStoreItems.ts",
+        "packages/web-react/src/hooks/useCodexNative.ts"
       ],
       "reads": [
         "action.receipt"
@@ -838,7 +861,8 @@
         "packages/gateway/src/__tests__/httpRouteTables.test.ts",
         "packages/gateway/src/__tests__/codexNativeRpc.test.ts",
         "packages/commercial/src/__tests__/containerApiProxy.test.ts",
-        "packages/web-react/src/components/manage/CodexNativeEntry.test.tsx",
+        "packages/web-react/src/components/manage/UnifiedPluginStore.test.tsx",
+        "packages/web-react/src/components/settings/plugins/nativeStoreItems.test.ts",
         "packages/gateway/src/__tests__/codexNativeActions.test.ts",
         "packages/gateway/src/__tests__/codexNativeGeneration.test.ts"
       ],

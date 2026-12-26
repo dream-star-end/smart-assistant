@@ -3,7 +3,10 @@ import type { CodexNativeAction, CodexNativePlugin, CodexNativeSkill } from "@op
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { createMemoryAuthSession } from "../../lib/authSession";
-import { TooltipProvider } from "../ui";
+import { api } from "../../lib/api";
+import { remoteMcpApi } from "../../lib/remoteMcpApi";
+import { ConnectorsTab } from "../settings/ConnectorsTab";
+import { ToastProvider, TooltipProvider } from "../ui";
 import { PluginsWorkspaceView } from "./PluginsWorkspaceView";
 
 const plugin: CodexNativePlugin = {
@@ -48,7 +51,8 @@ function mount(params: { enabled?: boolean; installed?: boolean; failWrites?: bo
     switch (view) {
       case "availability": return Response.json({ enabled: params.enabled !== false });
       case "catalog": return Response.json({
-        plugins: [item, external], skillErrors: 1,
+        plugins: [item, external, { ...plugin, name: "blocked", title: "Blocked", blocked: "受限" },
+          { ...plugin, name: "mixed", title: "Mixed", hasApps: true }], skillErrors: 1,
         skills: [
           { ...skill, id: "system", name: "core", scope: "system", toggleable: false },
           { ...skill, id: "mine", name: "personal", scope: "user", enabled },
@@ -60,84 +64,102 @@ function mount(params: { enabled?: boolean; installed?: boolean; failWrites?: bo
         }
         await params.delay;
         return Response.json({ plugin: item, skills: [{ ...skill, enabled }], apps: [], mcpServers: [], revision: "abc" });
-      case "connections":
-        return Response.json({
-          remote: "unavailable", message: "本地目录仍可使用", toolCount: null,
-          apps: [{ name: "Cloud", enabled: true, callable: false }],
-        });
       default: throw new Error("unexpected view");
     }
   }));
-  render(<TooltipProvider><PluginsWorkspaceView auth={auth} /></TooltipProvider>);
+  vi.spyOn(api, "getConnectors").mockResolvedValue({ providers: [], connections: [] });
+  vi.spyOn(api, "getDeclarativeManagement").mockResolvedValue({ connectors: [], connections: [] });
+  vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+  vi.spyOn(api, "getLocalPlugins").mockResolvedValue({ plugins: [] });
+  vi.spyOn(api, "getPreferences").mockResolvedValue({ prefs: {} });
+  vi.spyOn(api, "searchMarketplace").mockResolvedValue({ results: [], method: "all" });
+  vi.spyOn(api, "listMarketplaceMyPublishes").mockResolvedValue([]);
+  vi.spyOn(remoteMcpApi, "listServers").mockResolvedValue({ servers: [] });
+  render(
+    <ToastProvider><TooltipProvider>
+      <PluginsWorkspaceView auth={auth} ConnectorsComponent={ConnectorsTab} />
+    </TooltipProvider></ToastProvider>,
+  );
   return { auth, calls, changes };
 }
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
-describe("个人版 Codex 管理入口", () => {
-  test("未获准时不出现，不加载目录", async () => {
+const open = /Site Kit：.*打开详情/;
+
+describe("插件统一管理", () => {
+  test("不支持的环境不读附加目录，原有商店可用", async () => {
     const { calls } = mount({ enabled: false });
-    await act(async () => {});
+    await button("打开我的插件");
     expect(calls).toEqual(["availability"]);
-    expect(screen.queryByRole("button", { name: entry })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Site Kit/)).toBeNull();
+    expect(screen.queryByRole("button", { name: entry })).toBeNull();
   });
 
-  test("按需查询、搜索，确认后才安装；撤销确认不写入，变更后回读", async () => {
+  test("同一推荐卡和搜索，过滤受限与外部依赖，点击 + 只提交一次审核过的安装", async () => {
     const { calls, changes } = mount();
-    const open = await button(entry);
-    expect(calls).toEqual(["availability"]);
-    fireEvent.click(open);
-    await button(/Site Kit/);
-    fireEvent.change(screen.getByRole("searchbox", { name: "搜索 Codex 目录" }), { target: { value: "原型" } });
-    expect(screen.queryByRole("button", { name: /Remote Tools/ })).not.toBeInTheDocument();
+    await button(open);
+    expect(screen.queryByRole("button", { name: entry })).toBeNull();
+    expect(screen.queryByText(/Remote Tools|Blocked|Mixed/)).toBeNull();
     expect(calls).toEqual(["availability", "catalog"]);
-    await click(/Site Kit/);
-    await click("安装插件");
-    expect(await screen.findByText(/插件可能提供工作指引/)).toBeInTheDocument();
+    const search = screen.getByLabelText("移动端搜索插件");
+    fireEvent.change(search, { target: { value: "blocked" } });
+    expect(screen.queryByText("Blocked")).toBeNull();
+    fireEvent.change(search, { target: { value: "原型" } });
+    await click("安装「Site Kit」");
     await click("取消");
     expect(changes).toEqual([]);
+    await click("安装「Site Kit」");
+    expect(await screen.findByText(/可执行脚本/)).toBeInTheDocument();
+    await click("确认安装");
+    await button("管理「Site Kit」");
+    expect(changes).toEqual([{ action: "install", name: "site-kit", revision: "abc", confirmed: true }]);
+    expect(calls).toEqual(["availability", "catalog", "detail", "detail", "catalog"]);
+    fireEvent.change(search, { target: { value: "" } });
+    await click("打开我的插件");
+    expect(await screen.findByTestId("my-plugins-header-count")).toHaveTextContent("1");
+    fireEvent.click(await screen.findByRole("switch", { name: "启用「Site Kit」" }));
+    await click("确认停用");
+    await button(/Site Kit：已停用/);
+    expect(changes[1]).toMatchObject({ action: "disable", revision: "abc" });
+  });
+
+  test("详情复用商店顶栏，启停、附带技能、卸载后回读，返回同一列表", async () => {
+    const { calls, changes } = mount();
+    await click(open);
     await click("安装插件");
     await click("确认安装");
     await button("卸载插件");
-    expect(changes).toEqual([{ action: "install", name: "site-kit", revision: "abc", confirmed: true }]);
     expect(screen.getByText("需点名使用")).toBeInTheDocument();
     expect(screen.getByText("$site-kit:design")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("switch", { name: "停用 site-kit:design" }));
     await click("确认停用");
     await screen.findByRole("switch", { name: "启用 site-kit:design" });
     expect(changes[1]).toEqual({ action: "skill", id: "skill-ref", enabled: false, confirmed: true });
+    fireEvent.click(screen.getByRole("switch", { name: "启用「Site Kit」" }));
+    await click("确认停用");
+    await screen.findByText("已停用");
+    expect(screen.queryByRole("switch", { name: /site-kit:design/ })).toBeNull();
+    await waitFor(() => expect(screen.getByRole("switch", { name: "启用「Site Kit」" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("switch", { name: "启用「Site Kit」" }));
+    await click("确认启用");
+    await screen.findByRole("switch", { name: "启用 site-kit:design" });
     await click("卸载插件");
     await click("确认卸载");
     await button("安装插件");
-    expect(changes[2]).toEqual({ action: "uninstall", name: "site-kit", revision: "abc", confirmed: true });
+    expect(changes.map((c) => c.action)).toEqual(["install", "skill", "disable", "enable", "uninstall"]);
     expect(calls).not.toContain("connections");
-    expect(calls.filter((v) => v === "catalog")).toHaveLength(1);
     await click("返回插件列表");
-    await button(/Site Kit/);
-    expect(calls.filter((v) => v === "catalog")).toHaveLength(2);
-  });
-
-  test("插件可整包停用和恢复，停用状态不提供技能写入", async () => {
-    const { changes } = mount({ installed: true });
-    await click(entry);
-    await click(/Site Kit/);
-    await click("停用插件");
-    await click("确认停用");
-    await button("启用插件");
-    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
-    await click("启用插件");
-    await click("确认启用");
-    await button("停用插件");
-    expect(changes.map((a) => a.action)).toEqual(["disable", "enable"]);
+    await button("安装「Site Kit」");
   });
 
   test("版本冲突不冒充更新成功，也不会自动重放", async () => {
     const { changes } = mount({ installed: true, failWrites: true });
-    await click(entry);
-    await click(/Site Kit/);
+    await click(open);
     await click("更新插件");
     await click("确认更新");
     expect(await screen.findByText(/核对最新内容/)).toBeInTheDocument();
@@ -148,47 +170,19 @@ describe("个人版 Codex 管理入口", () => {
     expect(changes).toEqual([{ action: "update", name: "site-kit", revision: "abc", confirmed: true }]);
   });
 
-  test("被阻塞的 App 说明原因；连接状态按需查询且未知不当成零", async () => {
-    const { calls } = mount();
-    await click(entry);
-    await click(/Remote Tools/);
-    expect(await screen.findByText("需要专属账号授权")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "安装插件" })).not.toBeInTheDocument();
-    expect(calls).not.toContain("connections");
-    await click("返回插件列表");
-    await click("连接状态");
-    expect(await screen.findByText(/原生 MCP 工具：暂无法核实/)).toBeInTheDocument();
-    expect(screen.getByText("已启用，暂不可调用")).toBeInTheDocument();
-    expect(calls.at(-1)).toBe("connections");
-    await click("管理从简 MCP");
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  });
-
-  test("系统技能不可修改，个人技能可停用；提示未加载项", async () => {
-    const { changes } = mount();
-    await click(entry);
-    await click("独立技能");
-    expect(await screen.findByText("$core")).toBeInTheDocument();
-    expect(screen.getByText(/项技能未能读取/)).toBeInTheDocument();
-    expect(screen.getAllByRole("switch")).toHaveLength(1);
-    fireEvent.click(await screen.findByRole("switch", { name: "停用 personal" }));
-    await click("确认停用");
-    await screen.findByRole("switch", { name: "启用 personal" });
-    expect(changes[0]).toEqual({ action: "skill", id: "mine", enabled: false, confirmed: true });
-  });
-
-  test("旧账号详情晚到不能复用到换号后的界面", async () => {
+  test.each(["安装「Site Kit」", open])("旧账号操作 %s 晚到不会在新账号弹确认或提交", async (trigger) => {
     let resolve!: () => void;
     const delay = new Promise<void>((ready) => { resolve = ready; });
     const { auth, calls, changes } = mount({ delay });
-    await click(entry);
-    await click(/Site Kit/);
+    await click(trigger);
     await waitFor(() => expect(calls).toContain("detail"));
     await act(async () => {
       auth.commitToken(auth.beginIdentity(), "next-token");
       resolve();
     });
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await button(open);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByTestId("plugin-detail-bar")).toBeNull();
     expect(changes).toHaveLength(0);
     expect(calls.filter((v) => v === "availability")).toHaveLength(2);
   });

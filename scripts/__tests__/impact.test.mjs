@@ -44,6 +44,22 @@ test('moved runtime leaves still select their business regressions, not every jo
     assert.ok(!direct.includes('J22'), file)
   }
 })
+test('memory controls and governance regressions select the owner without claiming a production write', () => {
+  for (const [prefix, names, id, key] of [
+    ['packages/gateway/src/__tests__/', ['memoryOriginAndControls', 'memoryPausedRoutes', 'memoryPromptPolicy', 'memoryRoutes', 'promptGovernance'], 'J11', 'memory.ledger'],
+    ['scripts/__tests__/', ['ciSyncPerfGates', 'v5SelfhostGovernanceFastGates'], 'J16', 'impact.index'],
+  ]) {
+    for (const name of names) {
+      const file = prefix + name + '.test.ts'
+      const p = plan(file)
+      assert.deepEqual(p.flows.map((f) => f.id), [id], file)
+      assert.deepEqual(p.reads, [key], file)
+      assert.deepEqual(p.writes, [], file)
+    }
+    const unrelated = prefix + 'unregisteredSibling.test.ts'
+    assert.deepEqual(plan(unrelated).unknown, [unrelated])
+  }
+})
 test('business recall from user intent without requiring code vocabulary', () => {
   assert.deepEqual(
     analyze(map, [], { intent: '确认容器重建后继续' }).flows.map((x) => x.id),

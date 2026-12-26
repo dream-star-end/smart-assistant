@@ -38,6 +38,7 @@ import type {
   TurnToolEntry,
 } from './engineEvents.js'
 import { engineSessionId } from './engineSessionId.js'
+import { ENGINE_IDLE_TIMEOUT_MS, pickTurnSilentBackstopMs } from './engineIdleTimeouts.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import { type EngineCreateOpts, registerEngine } from './registry.js'
 import { BINARY_BLOCK_OMITTED_NOTICE, countBinaryInputBlocks, isBinaryInputBlock } from './promptInput.js'
@@ -141,6 +142,9 @@ const ROUTE_TOKEN_RE = /^[0-9a-f]{64}$/
 const PROCESS_KEEPALIVE_INTERVAL_DEFAULT_MS = 30_000
 const PROCESS_KEEPALIVE_INTERVAL_MIN_MS = 5_000
 const PROCESS_KEEPALIVE_INTERVAL_MAX_MS = 120_000
+// Liveness adds its ordinary idle window after the last heartbeat. Cap the
+// synthetic portion so that both together fit inside the silence budget.
+const PID_GRACE_MS = Math.max(0, pickTurnSilentBackstopMs('grok') - ENGINE_IDLE_TIMEOUT_MS.grok)
 const FIRST_STDOUT_DEFAULT_MS = 90_000
 const FIRST_STDOUT_MIN_MS = 20
 const FIRST_STDOUT_MAX_MS = 600_000
@@ -480,8 +484,17 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
   private traceId: string | undefined
   private drain: Promise<void> = Promise.resolve()
   private processKeepaliveTimer: NodeJS.Timeout | null = null
-  lastActivityAt = 0; permissionModeDegradation?: PermissionModeDegradationNotice
+  private activityAt = 0
+  private pidGraceUntil = 0
+  permissionModeDegradation?: PermissionModeDegradationNotice
   private platformGoal: GoalStateSnapshot | null = null
+
+  get lastActivityAt(): number { return this.activityAt }
+  set lastActivityAt(at: number) {
+    // Also covers submit reset and genuine progress from a delegated child.
+    this.activityAt = at
+    this.pidGraceUntil = at + PID_GRACE_MS
+  }
 
   constructor(opts: EngineCreateOpts) {
     super()
@@ -817,7 +830,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     let stdoutBuffer = ''
     proc.stdout.setEncoding('utf8')
     proc.stdout.on('data', (chunk: string) => {
-      if (ctx.spawnGeneration !== generation) return
+      if (ctx.spawnGeneration !== generation || ctx.replacingProc || ctx.abandoned || this.active !== ctx) return
       this.noteStdout(ctx)
       stdoutBuffer += chunk
       for (;;) {
@@ -877,7 +890,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
   }
 
   private noteStdout(ctx: GrokTurnContext): void {
-    if (ctx.abandoned || ctx.terminal) return
+    if (this.active !== ctx || ctx.abandoned || ctx.terminal || ctx.interrupted || ctx.replacingProc) return
     if (!ctx.sawStdout) {
       ctx.processTiming?.once('first_stdout')
       ctx.sawStdout = true
@@ -1454,7 +1467,7 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
     try {
       const ctx = this.active
       const pid = ctx?.proc?.pid
-      if (!ctx || ctx.terminal || ctx.abandoned || !isPidAlive(pid)) {
+      if (!ctx || ctx.terminal || ctx.abandoned || ctx.interrupted || ctx.replacingProc || !isPidAlive(pid)) {
         this.stopProcessKeepalive()
         return
       }
@@ -1464,7 +1477,10 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
       // thinking: do not refresh activity, so liveness can still fire, and the
       // first-stdout watchdog can cold-start without --resume.
       if (!ctx.sawStdout) return
-      this.lastActivityAt = Date.now()
+      // Bypass the real-progress setter: a surviving PID cannot renew itself.
+      const at = Math.min(Date.now(), this.pidGraceUntil)
+      if (at <= this.activityAt) return
+      this.activityAt = at
       this.emit('activity')
     } catch {
       // Keepalive must never throw into the interval.

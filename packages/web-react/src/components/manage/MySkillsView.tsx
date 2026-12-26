@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowUpCircle, SearchX, Sparkles, Trash2 } from "lucide-react";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import type { usePersonalCatalog } from "../../hooks/useCodexNative";
 import type { MarketplaceMyPublish } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
@@ -8,7 +9,7 @@ import {
   buildPublishGroupMap,
   type ScopedPublishesState,
 } from "../publish";
-import { Button, Spinner, Switch, Tooltip } from "../ui";
+import { Button, CopyChip, Spinner, Switch, Tooltip } from "../ui";
 import { WorkspaceCatalogGrid } from "../ui/WorkspaceCatalogGrid";
 import { WorkspaceCategoryPills, type WorkspaceFilterPill } from "../ui/WorkspaceFilterBar";
 import { SkillAppIcon } from "./SkillDetailModal";
@@ -27,6 +28,7 @@ export interface MySkillsViewProps {
   searchQuery: string;
   mineFilter: MineSkillFilter;
   busySlugs: ReadonlySet<string>;
+  personalChanges: Pick<ReturnType<typeof usePersonalCatalog>["changes"], "busy" | "change">;
   publishes: ScopedPublishesState;
   onMineFilterChange: (next: MineSkillFilter) => void;
   onClearSearch: () => void;
@@ -45,6 +47,7 @@ export function MySkillsView({
   searchQuery,
   mineFilter,
   busySlugs,
+  personalChanges,
   publishes,
   onMineFilterChange,
   onClearSearch,
@@ -58,6 +61,7 @@ export function MySkillsView({
   onEditAndResubmit,
 }: MySkillsViewProps) {
   const needle = searchQuery.trim();
+  const [expandedId, setExpandedId] = useState<string | null>(null);
   const publishBySlug = useMemo(
     () => buildPublishGroupMap(publishes.items),
     [publishes.items],
@@ -144,8 +148,26 @@ export function MySkillsView({
               ),
             }}
             renderItem={(item) => {
-              const busy = busySlugs.has(item.id);
+              const personal = item.personalSkill;
+              const expanded = expandedId === item.id;
+              const busy = personal ? personalChanges.busy : busySlugs.has(item.id);
               const isWritableLocal = item.writable && !item.isHub;
+              const canToggle = personal
+                ? personal.toggleable && personal.scope !== "system"
+                : isWritableLocal;
+              const toggle = (enabled: boolean) => {
+                if (!personal) return onToggleSkillEnabled(item, enabled);
+                if (!canToggle || busy) return;
+                const label = enabled ? "启用" : "停用";
+                void personalChanges.change(
+                  { action: "skill", id: personal.id, enabled, confirmed: true },
+                  {
+                    title: `${label}此技能？`,
+                    body: `将${label}「${item.displayName}」，从下一轮对话开始生效。`,
+                    confirmText: `确认${label}`,
+                  },
+                );
+              };
               const sourceLabel = item.isHub ? "社区" : item.writable ? "自建" : "内置";
               const publishGroup = isWritableLocal ? publishBySlug.get(item.slug) : undefined;
               return (
@@ -161,8 +183,9 @@ export function MySkillsView({
                   <div className="flex items-center gap-3.5">
                     <button
                       type="button"
-                      onClick={() => onSelectItem(item.id)}
-                      aria-haspopup="dialog"
+                      onClick={() => personal ? setExpandedId(expanded ? null : item.id) : onSelectItem(item.id)}
+                      aria-expanded={personal ? expanded : undefined}
+                      aria-haspopup={personal ? undefined : "dialog"}
                       aria-label={`查看 ${item.displayName}`}
                       className="flex min-w-0 flex-1 items-center gap-3.5 rounded-xl text-left outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
@@ -172,12 +195,15 @@ export function MySkillsView({
                           <span className="truncate text-title font-semibold leading-snug tracking-tight text-fg">
                             {item.displayName}
                           </span>
-                          <span
-                            data-testid={`my-skill-source-${item.slug}`}
-                            className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted"
-                          >
-                            {sourceLabel}
-                          </span>
+                          {!personal && (
+                            <span
+                              data-testid={`my-skill-source-${item.slug}`}
+                              className="inline-flex shrink-0 items-center rounded-md bg-hover px-1.5 py-0.5 text-micro font-medium text-muted"
+                            >
+                              {sourceLabel}
+                            </span>
+                          )}
+                          {personal?.explicitOnly && <span className="text-caption text-muted">需点名使用</span>}
                           {publishGroup && (
                             <PublishStatusBadge group={publishGroup} slug={item.slug} />
                           )}
@@ -207,18 +233,18 @@ export function MySkillsView({
                             </span>
                           )}
                         </span>
-                        <span className="line-clamp-2 text-meta leading-relaxed text-muted">
+                        <span className={cn("text-meta leading-relaxed text-muted", expanded ? "[overflow-wrap:anywhere]" : "line-clamp-2")}>
                           {item.summary}
                         </span>
                       </span>
                     </button>
 
                     <div className="flex shrink-0 items-center gap-1.5 pl-1">
-                      {isWritableLocal ? (
+                      {canToggle ? (
                         <Switch
                           checked={item.enabled}
                           disabled={busy}
-                          onCheckedChange={(checked) => onToggleSkillEnabled(item, checked)}
+                          onCheckedChange={toggle}
                           aria-label={
                             item.enabled ? `停用 ${item.displayName}` : `启用 ${item.displayName}`
                           }
@@ -263,12 +289,12 @@ export function MySkillsView({
                           </Button>
                         </>
                       ) : (
-                        <Tooltip content="系统内置技能，默认可用" side="left">
+                        <Tooltip content={personal ? "此技能为只读，无法更改启停状态" : "系统内置技能，默认可用"} side="left">
                           <span className="inline-flex items-center">
                             <Switch
                               checked={item.enabled}
                               disabled
-                              aria-label={`${item.displayName}（系统内置）`}
+                              aria-label={`${item.displayName}（${personal ? "只读" : "系统内置"}）`}
                               className="oc-skill-emerald-switch"
                             />
                           </span>
@@ -276,6 +302,13 @@ export function MySkillsView({
                       )}
                     </div>
                   </div>
+
+                  {personal && expanded && item.enabled && (
+                    <div className="flex min-w-0 items-center gap-2">
+                      <CopyChip value={`$${item.slug}`} />
+                      <span className="text-caption text-muted">复制到对话中使用</span>
+                    </div>
+                  )}
 
                   {item.isRemovedFromStore && (
                     <div

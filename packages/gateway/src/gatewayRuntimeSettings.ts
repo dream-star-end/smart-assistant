@@ -463,6 +463,11 @@ export function antigravityProjectionSettings(env: Env = process.env) {
   }
 }
 
+/** Read the launch-time denylist without adding it to other child environments. */
+export function disabledMemoryMcpTools(env: Env = process.env): ReadonlySet<string> {
+  return new Set(env.OPENCLAUDE_MCP_MEMORY_DISABLE?.split(',').map(name => name.trim()).filter(Boolean))
+}
+
 export function piProgramSettings(env: Env = process.env) {
   return { OPENCLAUDE_HOME: env.OPENCLAUDE_HOME, OC_PI_CLI_BIN: env.OC_PI_CLI_BIN }
 }

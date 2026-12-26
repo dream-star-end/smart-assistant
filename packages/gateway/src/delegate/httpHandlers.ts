@@ -12,6 +12,7 @@ import {
   resolveIdentityCompat,
 } from '@openclaude/protocol'
 import { recordAssistantAcceptance } from '../assistant/operations.js'
+import { noteDelegatePoll } from '../engine/turnWait.js'
 import { isTeamReviewExecution } from '../agentVisibility.js'
 import { preflightExplicitDelegateModel } from '../localExecution.js'
 import type { DelegateJobStore, DelegateJobWaitView } from '../delegateJobs.js'
@@ -663,7 +664,13 @@ export async function handleDelegateWaitOp(
   const jobId = typeof parsed.jobId === 'string' ? parsed.jobId.trim() : ''
   if (!jobId) return host.sendError(res, 400, 'jobId required')
   const store = host._ensureDelegateJobStore()
-  const view = await store.wait(jobId, deps.resolveDelegateWaitMs(parsed.waitMs))
+  const waitMs = deps.resolveDelegateWaitMs(parsed.waitMs)
+  const token = readDelegateContextHeader(req, deps.DELEGATE_CONTEXT_HEADER)
+  const caller = token ? deps.verifyDelegateContextToken(token) : undefined
+  if (caller?.traceId && !res.destroyed) {
+    noteDelegatePoll(host.sessions.getByKey(caller.sessionKey), caller.traceId, jobId, waitMs)
+  }
+  const view = await store.wait(jobId, waitMs)
   if (res.destroyed) return
   if (parsed.handoffOnRunning === true && (view.status === 'running' || view.status === 'queued')) {
     if (await deps.handoffDelegateWait(host, req, jobId, parsed.goal)) {

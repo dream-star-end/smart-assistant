@@ -15,6 +15,7 @@ import type {
   TurnToolEntry,
 } from './engineEvents.js'
 import type { ModelProgressEmitter } from './modelProgressEmitter.js'
+import type { PiPlatformProjection } from './piPlatform.js'
 import {
   classifyEngineError,
   type EngineTerminalErrorClass,
@@ -71,7 +72,14 @@ export interface PiTurnContext {
   currentMessageUsage: PiUsageTotals
   lastEmittedTurnUsageKey: string
   lastEmittedCallUsageKey: string
-  tools: Map<string, { entry: TurnToolEntry; startedAt: number; detectedEmitted: boolean }>
+  tools: Map<string, {
+    entry: TurnToolEntry
+    startedAt: number
+    detectedEmitted: boolean
+    /** Undefined before execution; null for a real execution with no trusted budget. */
+    waitUntil?: number | null
+  }>
+  toolWaitBudgetMs?: PiPlatformProjection['toolWaitBudgetMs']
   pendingToolIds: Set<string>
   executingToolIds: Set<string>
   currentMessageToolIds: Set<string>
@@ -485,9 +493,11 @@ export function discardUnexecutedCurrentMessageTools(
   reason = UNEXECUTED_TOOL_DISCARDED_NOTICE,
 ): void {
   for (const id of ctx.currentMessageToolIds) {
-    if (ctx.executingToolIds.has(id)) continue
-    ctx.pendingToolIds.delete(id)
     const rec = ctx.tools.get(id)
+    // agent_end can retire an execution before auto_retry_start. A tool that
+    // actually ran must never be relabelled as a discarded model proposal.
+    if (ctx.executingToolIds.has(id) || rec?.waitUntil !== undefined) continue
+    ctx.pendingToolIds.delete(id)
     if (rec && !rec.entry.completed) {
       ctx.tools.delete(id)
       ctx.params.onEvent({
