@@ -2,15 +2,12 @@
  * Build a remote model's local tool context without spawning the model. The caller
  * holds the returned context until the tool host's process group is verified stopped.
  */
+import { remoteToolLaneInheritance } from '../gatewayRuntimeSettings.js'
 import { identityCompatEnvironment } from '@openclaude/storage'
 import type { Cc5HostProfile } from '../execEnv/remoteToolCatalog.js'
 import type { LearningContextPaths } from '../learningContextBuilder.js'
 import { CCB_PLATFORM_DISALLOWED_TOOLS, type SubprocessRunnerOpts } from '../subprocessSpawnConfig.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
-
-/** Never handed to a remote lane's container tool host: it makes no model calls. */
-const CC5_LANE_CREDENTIAL_ENV =
-  /^(?:ANTHROPIC_|CLAUDE_CODE_OAUTH|OPENAI_|GEMINI_|GOOGLE_API|NODE_OPTIONS$)|(?:_API_KEY|_AUTH_TOKEN|_SECRET)$/
 
 export function buildRemoteToolLaneEnv(input: {
   opts: SubprocessRunnerOpts
@@ -27,17 +24,7 @@ export function buildRemoteToolLaneEnv(input: {
     disallowedTools: string[]
   }
 } {
-  const laneEnv: Record<string, string> = {}
-  for (const [key, value] of Object.entries(process.env)) {
-    if (
-      value !== undefined &&
-      !CC5_LANE_CREDENTIAL_ENV.test(key) &&
-      !key.startsWith('OPENCLAUDE_TOOL_BROKER_') &&
-      !key.startsWith('OC_TOOL_BROKER_')
-    ) {
-      laneEnv[key] = value
-    }
-  }
+  const laneEnv = remoteToolLaneInheritance()
   Object.assign(laneEnv, {
     OC_SESSION_KEY: input.opts.sessionKey,
     OPENCLAUDE_SESSION_KEY: input.opts.sessionKey,

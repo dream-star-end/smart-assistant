@@ -40,7 +40,7 @@ import {
   CONNECTOR_RPC_NETWORK,
   CONNECTOR_RPC_TIMEOUT,
   ConnectorError,
-} from './ocConnectorsClient.js'
+} from './transport/connectorEndpoint.js'
 import {
   type ContainerRemoteMcpServer,
   type ContainerRemoteMcpTool,
@@ -48,7 +48,7 @@ import {
   RemoteMcpProxyError,
   callContainerRemoteMcpTool,
   listContainerRemoteMcpServers,
-} from './ocRemoteMcpClient.js'
+} from './transport/remoteMcpRpc.js'
 
 export const OPENCLAUDE_REMOTE_MCP_SERVER_ID = 'openclaude-remote-mcp'
 export const OPENCLAUDE_REMOTE_MCP_CODEX_ID = 'openclaude_remote_mcp'

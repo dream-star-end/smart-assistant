@@ -1,3 +1,5 @@
+import { assistantDelegation } from '../../delegateAssistantBridge.js'
+import { snapshotPeekProjection } from './bootPeekProjection.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -22,6 +24,9 @@ import {
   buildAssistantRoutesIo,
   sameAssistantUserId,
 } from '../runtime.js'
+
+const { installAssistantBoardPort } = await import('../../taskboard/hostBindings.js')
+installAssistantBoardPort()
 
 describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', () => {
   const dirs: string[] = []
@@ -169,6 +174,7 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
     }
 
     const io = buildAssistantRoutesIo(gw as any, {
+      delegation: assistantDelegation, snapshotPeekProjection,
       uid: '2506',
       dbPath: join(dir, 'assistant-inbox.db'),
       router: Promise.resolve(new DecisionRouter({ enabled: false })),
@@ -244,6 +250,7 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
       _ensureDelegateJobStore: () => ({ listNonTerminal: () => [], snapshotOf: () => undefined }),
     }
     const io = buildAssistantRoutesIo(gw as any, {
+      delegation: assistantDelegation, snapshotPeekProjection,
       uid: '2506',
       dbPath: join(dir, 'assistant-inbox.db'),
       router: Promise.resolve(new DecisionRouter({ enabled: false })),
@@ -434,6 +441,7 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
       _ensureDelegateJobStore: () => ({ listNonTerminal: () => [], snapshotOf: () => undefined }),
     }
     const io = buildAssistantRoutesIo(gw as any, {
+      delegation: assistantDelegation, snapshotPeekProjection,
       uid: '2506',
       dbPath: join(dir, 'inbox.db'),
       router: Promise.resolve(new DecisionRouter({ enabled: false })),
@@ -553,6 +561,7 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
       }),
     }
     const io = buildAssistantRoutesIo(gw as any, {
+      delegation: assistantDelegation, snapshotPeekProjection,
       uid: '2506',
       dbPath: join(dir, 'inbox.db'),
       router: Promise.resolve(new DecisionRouter({ enabled: false })),
@@ -674,6 +683,7 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
     }
 
     const io = buildAssistantRoutesIo(gw as any, {
+      delegation: assistantDelegation, snapshotPeekProjection,
       uid: '2506',
       dbPath: join(dir, 'inbox.db'),
       router: Promise.resolve(new DecisionRouter({ enabled: false })),
@@ -904,6 +914,7 @@ describe('assistant runtime container userId normalization (OCV5-1248 P0-2)', ()
     } as any
 
     const io = buildAssistantRoutesIo(gw, {
+      delegation: assistantDelegation, snapshotPeekProjection,
       uid: '2506',
       dbPath: join(dir, 'inbox.db'),
       router: Promise.resolve({ route: async () => ({}) } as any),

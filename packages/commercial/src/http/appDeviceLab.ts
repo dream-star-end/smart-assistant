@@ -4,7 +4,7 @@ import { rootLogger } from '../logging/logger.js'
 import { HarmonyLab, harmonyScreen, launchHarmonyDemo, provisioned, type LabScreen } from './harmonyLab.js'
 import { videoWorker } from './harmonyStream.js'
 import type { RouteHandler } from './routes/shared.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { requireActiveAccountVerifyDb } from './requireUser.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
 
@@ -88,7 +88,7 @@ export function nativeRoute(platform: Platform, probe = inspect, start = launch)
     },
   )
   return async (req, res, _ctx, deps) => {
-    const user = await requireAuth(req, deps.jwtSecret)
+    const user = await admitRequest('signed-in', req, deps)
     const supervisor = deps.v3Supervisor
     if (!supervisor?.imageHandoff || user.id !== '3' ||
         !(await requireActiveAccountVerifyDb(user.id, ['user', 'admin'], supervisor.pool)))

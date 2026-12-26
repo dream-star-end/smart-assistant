@@ -184,6 +184,7 @@ test('desktop settings bind at request start, read after the gate and never synt
 
 test('process-only SDK, broker and remote MCP inputs cannot become public runtime settings', () => {
   const restricted = new Set([
+    'OPENCLAUDE_LOCAL_BRIDGE_TOKEN',
     'OPENCLAUDE_TOOL_BROKER_MCP_TOKEN',
     'OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE',
     'OPENCLAUDE_TOOL_BROKER_LEASE_ID',
@@ -192,6 +193,7 @@ test('process-only SDK, broker and remote MCP inputs cannot become public runtim
   ])
   for (const key of [
     ...restricted,
+    'OC_V5_RELEASE_BRIDGE_CLI',
     'OPENCLAUDE_REMOTE_MCP_ALLOW_HTTP_HOSTS',
     'OPENCLAUDE_REMOTE_MCP_LIST_TTL_MS',
     'OPENCLAUDE_REMOTE_MCP_LIST_TIMEOUT_MS',

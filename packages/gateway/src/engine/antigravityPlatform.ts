@@ -1,3 +1,6 @@
+import {
+  antigravityProjectionSettings, mcpBridgeLaunchSettings, mcpEndpointProbeSettings, memoryMcpLaunchSettings,
+} from '../gatewayRuntimeSettings.js'
 import { createLogger } from '../logger.js'
 import { configuredDelegateMcpBudgetEnvironment } from '../contracts/engineMcpBudget.js'
 /**
@@ -785,9 +788,20 @@ function issueTurnDelegateToken(input: AntigravityPlatformInput, nowMs?: number,
   return issueMcpCallerToken({ ...base, now: nowMs })
 }
 
+/**
+ * A fresh projection and a reused one must start and renew the same delegate
+ * identity. Keep only the receipt in the renewal closure, never the token.
+ */
+export function prepareAntigravityDelegateTurn(input: AntigravityPlatformInput) {
+  const token = issueTurnDelegateToken(input)
+  const receipt = input.consultTurn?.turnKey ? hashConsultTurnToken(token) : undefined
+  return { token, renew: (nowMs?: number) => issueTurnDelegateToken(input, nowMs, receipt) }
+}
+
 /** Launch and hot-reuse must interpret these inputs identically. Keep the
  * endpoint probe lazy: hermetic and tokenless launches never need to read it. */
-export function antigravityProjectionEnvironment(env: NodeJS.ProcessEnv) {
+export function antigravityProjectionEnvironment(source?: NodeJS.ProcessEnv) {
+  const env = antigravityProjectionSettings(source)
   const openClaudeHome = env.OPENCLAUDE_HOME?.trim() || paths.home
   return {
     openClaudeHome,
@@ -795,17 +809,16 @@ export function antigravityProjectionEnvironment(env: NodeJS.ProcessEnv) {
     rawLocalSwarmCap: env.OC_MAX_CONCURRENT_LOCAL_SWARMS,
     remoteBridgeEnv(mode: { readOnly: boolean; assistantOrchestrator: boolean; skillEvalMode: boolean }) {
       if (mode.readOnly || mode.assistantOrchestrator || mode.skillEvalMode) return null
-      const probeEnv: NodeJS.ProcessEnv = { ...env, OPENCLAUDE_HOME: openClaudeHome }
+      const probeEnv: NodeJS.ProcessEnv = { ...mcpEndpointProbeSettings(source), OPENCLAUDE_HOME: openClaudeHome }
       return hasRemoteMcpBridgeEndpoint(probeEnv)
-        ? buildRemoteMcpBridgeEnv({ openclaudeHome: openClaudeHome, env: probeEnv })
+        ? buildRemoteMcpBridgeEnv({ openclaudeHome: openClaudeHome, env: mcpBridgeLaunchSettings(source) })
         : null
     },
   }
 }
 
 export function projectAntigravityPlatform(input: AntigravityPlatformInput): AntigravityPlatformProjection {
-  const launchEnv = process.env
-  const { openClaudeHome, baselineSkillsDir, rawLocalSwarmCap, remoteBridgeEnv } = antigravityProjectionEnvironment(launchEnv)
+  const { openClaudeHome, baselineSkillsDir, rawLocalSwarmCap, remoteBridgeEnv } = antigravityProjectionEnvironment()
   const root = antigravityRoot()
   const stable = antigravityStableCliDir(root)
   const cacheDir = privateDir(join(root, 'cache'))
@@ -837,15 +850,15 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
 
     const advertisedMcpTools: string[] = []
     let delegateContextFile: string | null = null
-    let consultReceipt: string | undefined
+    let renewDelegate: ((nowMs?: number) => string) | null = null
     const localSwarmMaxConcurrent = rawLocalSwarmCap !== undefined ? parseLocalSwarmConcurrencyCap(rawLocalSwarmCap) : undefined
     const servers: Record<string, unknown> = {}
-    const mcpLaunch = hermeticNoTools ? null : resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx', env: launchEnv })
+    const mcpLaunch = hermeticNoTools ? null : resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx', env: memoryMcpLaunchSettings() })
     if (mcpLaunch && input.gatewayToken) {
       const tokenFile = join(launchHome, 'gateway-token')
       delegateContextFile = join(launchHome, 'delegate-context')
-      const initialDelegateToken = issueTurnDelegateToken(input)
-      consultReceipt = input.consultTurn?.turnKey ? hashConsultTurnToken(initialDelegateToken) : undefined
+      const { token: initialDelegateToken, renew } = prepareAntigravityDelegateTurn(input)
+      renewDelegate = renew
       writePrivate(tokenFile, input.gatewayToken)
       writePrivate(delegateContextFile, `${initialDelegateToken}\n`)
       servers[ANTIGRAVITY_MCP_SERVER] = buildAntigravityMcpServerEntry({
@@ -914,7 +927,7 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
     }
     projection.refreshTurnCredentials = createAntigravityTurnCredentialRefresher({
       launchHome, cliDir, credential: input.credential, delegateContextFile,
-      issueDelegateToken: delegateContextFile ? (nowMs) => issueTurnDelegateToken(input, nowMs, consultReceipt) : null,
+      issueDelegateToken: renewDelegate,
       renewBrokerTokens: turnHooks.renewBrokerTokens,
       isLeaseActive: () => activeLaunchOwners.get(launchHome) === leaseId,
       onTokenExpiryUpdated: (expiry) => { projection.cliTokenFileExpiry = expiry },

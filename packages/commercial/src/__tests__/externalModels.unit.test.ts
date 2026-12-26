@@ -10,6 +10,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
   derivePublicModelId,
+  externalModelDriver,
   inferModelFamily,
   inferNativeProtocol,
   makeExternalModelsHandler,
@@ -123,8 +124,12 @@ describe("projectDeveloperApiModels & projectExternalModels — multi-provider d
       assert.equal(inferNativeProtocol(bad as never, "opencodego", upstream), "anthropic");
       assert.equal(inferNativeProtocol("ccb", bad as never, upstream), "anthropic");
       assert.equal(inferModelFamily("custom", bad as never), "other");
+      assert.equal(externalModelDriver(bad as never), "static");
     }
     assert.equal(inferNativeProtocol("ccb", "opencodego", upstream.toUpperCase()), "gemini");
+    assert.equal(externalModelDriver("ccb"), "static", "Gemini wire format does not select an Antigravity account");
+    assert.equal(externalModelDriver("codex"), "codex");
+    assert.equal(externalModelDriver("antigravity"), "antigravity");
     assert.equal(inferNativeProtocol("codex", "opencodego", upstream), "openai_responses");
     assert.equal(inferNativeProtocol("antigravity", null, null as never), "gemini");
     assert.throws(() => inferNativeProtocol("ccb", "opencodego", null as never), TypeError);

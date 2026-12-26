@@ -17,14 +17,10 @@ import type { TurnToolEntry } from '../engine/engineEvents.js'
 import type { InboundDispatchHost } from '../inbound/types.js'
 import type { TapePersistResult } from '../session/types.js'
 import { isMatchingRejectedDispatch } from '../contracts/routeTurnControl.js'
-import { persistServerAuthoredTurnOutcome } from '../sessionTurnOutcome.js'
+import type { persistServerAuthoredTurnOutcome } from '../sessionTurnOutcome.js'
 import type { AgentSession } from '../sessionTypes.js'
-import {
-  failClosedOnRunningCasMiss,
-  getDispatchContext,
-  notifyDispatchRunningReceipt,
-  type DispatchTurnContext,
-} from '../turnDispatchInbox.js'
+import type { DispatchTurnContext } from '../turnDispatchInbox.js'
+import { getDispatchContext, notifyDispatchRunningReceipt } from '../contracts/routeDispatchFrames.js'
 import {
   deriveLosslessTurnKey,
   getV3MasterSinkOrNull,
@@ -250,7 +246,7 @@ export async function activateRoundtableTurnDispatch(opts: {
         recordErr = err
       }
     }
-    await failClosedOnRunningCasMiss({
+    await host._failClosedOnRunningCasMiss({
       userId: dispatchContext.uid,
       sessionId: dispatchContext.sessionId,
       clientMessageId: dispatchContext.clientMessageId,
@@ -377,7 +373,7 @@ export async function persistRoundtableTurn(opts: {
   })
 
   try {
-    const outcome = await persistServerAuthoredTurnOutcome({
+    const outcome = await host.sessions.persistServerAuthoredTurnOutcome({
       sessionKey,
       peerId: session.peerId,
       agentId: session.agentId,
@@ -456,7 +452,7 @@ export async function persistSidebandRoundtableConclusion(opts: {
       usageTotals,
       snapshot,
     })
-    const outcome = await persistServerAuthoredTurnOutcome({
+    const outcome = await host.sessions.persistServerAuthoredTurnOutcome({
       sessionKey,
       peerId: session.peerId,
       agentId: session.agentId,

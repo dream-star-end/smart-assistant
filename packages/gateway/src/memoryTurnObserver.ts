@@ -13,7 +13,7 @@ import {
 
 import { type GatewayEventBus, eventBus } from './eventBus.js'
 import { createLogger } from './logger.js'
-import { observeMemoryTurnForConsolidation } from './ocp07MemoryBridge.js'
+import { consolidation } from './contracts/featurePorts.js'
 
 const log = createLogger({ module: 'memoryTurnObserver' })
 
@@ -199,6 +199,7 @@ export function isCurrentEvidenceTool(
 }
 
 export function startMemoryTurnObserver(bus: Pick<GatewayEventBus, 'on'> = eventBus): void {
+  const { observeMemoryTurnForConsolidation } = consolidation()
   bus.on('tool.called', (event) => {
     if (!isCurrentEvidenceTool(event)) return
     void markMemoryTurnEvidence(event.sessionKey, event.turnIndex).catch((err) =>

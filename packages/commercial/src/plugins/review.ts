@@ -9,9 +9,9 @@ import { LITERATURE_PLUGIN_ARTIFACT_HASH } from './literatureDb/builtinArtifact.
  */
 
 import type { Pool, PoolClient } from 'pg'
-import { canonicalSha256Hex } from '../connectors/spec/canonical.js'
+import { canonicalSha256Hex } from './contracts/artifactDigest.js'
 import { signPluginContractV2, verifyPluginContractV2 } from '../connectors/spec/signer.js'
-import { ConnectorSpecError } from '../connectors/spec/types.js'
+import { ConnectorSpecError } from './contracts/verification.js'
 import { getPool } from '../db/index.js'
 import { type QueryRunner, tx } from '../db/queries.js'
 import { lockMarketplaceListing, lockMarketplaceVersion } from '../marketplace/locking.js'

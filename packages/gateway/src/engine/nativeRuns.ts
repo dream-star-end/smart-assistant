@@ -1,10 +1,10 @@
-import { nativeReceiptMode } from './engine/nativeReceiptPolicy.js'
+import { nativeReceiptMode } from './nativeReceiptPolicy.js'
 import type { OutboundContentBlock } from '@openclaude/protocol'
 import { NATIVE_MEMBER_LIMIT, nativeTerminal, type NativeDelegation } from '@openclaude/protocol/teamCards'
-import { resolveDelegateJobsDbPath } from './delegateDurable.js'
-import { bindNativeEvidence, isNativeReceipt, observeNativeDelegation, parsedAgentCalls } from './engine/nativeDelegation.js'
+import { resolveDelegateJobsDbPath } from '../gatewayRuntimeSettings.js'
+import { bindNativeEvidence, isNativeReceipt, observeNativeDelegation, parsedAgentCalls } from './nativeDelegation.js'
 import { nativeKey, NativeRunIndex } from './nativeRunIndex.js'
-import { createLogger } from './logger.js'
+import { createLogger } from '../logger.js'
 
 const log = createLogger({ module: 'nativeRuns' })
 type Context = {

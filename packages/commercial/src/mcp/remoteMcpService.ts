@@ -21,7 +21,7 @@ import type { QueryRunner } from '../db/queries.js'
 import {
   acquireDomainQuotaLock,
   REMOTE_MCP_QUOTA_LOCK_DOMAIN,
-} from '../system-assistant/pgReceipts.js'
+} from '../db/domainQuotaLock.js'
 import {
   type RemoteMcpAuthType,
   type RemoteMcpCallResult,

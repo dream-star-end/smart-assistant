@@ -1,17 +1,39 @@
 /** 原子连接器审核：安全编译/签名、功能验证方式留痕、市场上架在同一事务提交。 */
 import type { Pool, PoolClient } from 'pg'
-import { isDefaultConnectorArtifact } from '../connectors/defaults/index.js'
+import { isDefaultConnectorArtifact } from '../plugins/contracts/defaults/index.js'
 import { compileSpec } from '../connectors/spec/compiler.js'
 import {
+  listVerifiedContractsWithMeta,
+  loadVerifiedContractWithMeta,
   markDeclarativeVerifiedWithRunner,
   markFunctionalVerifiedWithRunner,
   securityApproveWithRunner,
 } from '../connectors/spec/review.js'
-import { ConnectorSpecError } from '../connectors/spec/types.js'
+import { ConnectorSpecError } from '../plugins/contracts/verification.js'
 import { getPool } from '../db/index.js'
 import { type QueryRunner, tx } from '../db/queries.js'
 import { lockMarketplaceListing, lockMarketplaceVersion } from './locking.js'
-import { MarketplaceError } from './marketplaceDb.js'
+import { MarketplaceError } from './marketplaceError.js'
+import { projectSignedConnectorContract } from './connectorProjection.js'
+
+/**
+ * Read side of the same review authority. Search and readiness receive only
+ * verified version IDs; only installation needs the full contract and pin.
+ * No caller-supplied verification options or mutable registration.
+ */
+export const verifiedConnectorCatalog = Object.freeze({
+  async verifiedIds(versionIds: readonly number[], runner: QueryRunner): Promise<ReadonlySet<number>> {
+    const verified = await listVerifiedContractsWithMeta(versionIds, runner)
+    return new Set(verified.keys())
+  },
+  async publicDetail(versionId: number, runner: QueryRunner) {
+    const verified = await loadVerifiedContractWithMeta(versionId, runner)
+    return projectSignedConnectorContract(verified.contract)
+  },
+  loadForInstall(versionId: number, runner: QueryRunner) {
+    return loadVerifiedContractWithMeta(versionId, runner)
+  },
+})
 
 export const AI_CONNECTOR_REVIEWER_EMAIL = 'marketplace-ai-reviewer@users.claudeai.chat'
 export const AI_CONNECTOR_REVIEWER_PASSWORD_SENTINEL =

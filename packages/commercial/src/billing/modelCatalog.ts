@@ -27,6 +27,7 @@
  * 分别在切片 2/3。
  */
 
+import { modelUsageClass } from './modelCatalogUsage.js';
 import { createHash } from "node:crypto";
 import { configRegistry } from "../configRegistry/index.js";
 import { isModelAvailable, isSelfhostLocalCcDisabled } from "./modelAvailability.js";
@@ -523,7 +524,7 @@ export class ModelCatalogSnapshot {
 
   isEngineReportedModel(modelId: string): boolean {
     const engine = this.activeByModel.get(this.aliasToCanonical(modelId))?.engine;
-    return engine === "codex" || engine === "grok";
+    return modelUsageClass(engine).engineReported;
   }
 
   isExternalBillingModel(modelId: string): boolean {

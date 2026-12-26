@@ -40,18 +40,11 @@ const INFERENCE_POOL_SET: ReadonlySet<string> = new Set<string>(INFERENCE_POOL_K
 const PRIORITY_MIN = 0
 const PRIORITY_MAX = 10_000
 
-const verifiedAdminByRequest = new WeakMap<IncomingMessage, AuthedUser>()
-
-export function setVerifiedAdminForRequest(req: IncomingMessage, admin: AuthedUser): void {
-  verifiedAdminByRequest.set(req, admin)
-}
-
-export function getVerifiedAdminForRequest(req: IncomingMessage): AuthedUser | null {
-  return verifiedAdminByRequest.get(req) ?? null
-}
+import { getVerifiedAdminForRequest } from '../../middleware/requestAdmission.js'
+export { getVerifiedAdminForRequest, setVerifiedAdminForRequest } from '../../middleware/requestAdmission.js'
 
 function assertVerifiedAdmin(req: IncomingMessage): AuthedUser {
-  const admin = verifiedAdminByRequest.get(req)
+  const admin = getVerifiedAdminForRequest(req)
   if (!admin) {
     throw new HttpError(401, 'UNAUTHORIZED', 'admin authentication required')
   }

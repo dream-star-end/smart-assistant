@@ -17,8 +17,8 @@ import {
   isProjectSearchEnabled,
   paths as storagePaths,
 } from '@openclaude/storage'
-import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueMcpCallerToken } from './delegateContext.js'
-import { ccbDelegateMcpBudgetEnvironment } from './delegateMcpBudget.js'
+import { hashConsultTurnToken, issueConsultTurnToken, issueDelegateContextToken, issueMcpCallerToken } from './callerIdentity.js'
+import { ccbDelegateMcpBudgetEnvironment } from './execEnv/ccbMcpBudget.js'
 import {
   atomicWriteJsonFile,
   buildCcbEfficiencySettings,
@@ -54,7 +54,6 @@ import {
   resolvePromptFreezeMode,
 } from './promptFreeze.js'
 import { type buildPromptContext, isRegisteredAssistantOrchestrator } from './promptSlots.js'
-import { persistRunContextSnapshot } from './runContextPersist.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { buildCcbSessionSettings } from './subprocess/spawnEnvBuilder.js'
 import {
@@ -394,15 +393,21 @@ export async function finalizeExtraPromptArtifact(input: {
     },
     log: input.log,
   })
-  await persistRunContextSnapshot({
-    descriptor: opts.runContext,
-    applied: freeze.chosen.applied,
-    promptContentSha256: freeze.chosen.contentSha256,
-    frozen: freeze.chosen.frozenProjectContext,
-    cwd: cwdDecision.cwd,
-    cwdSource: cwdDecision.source,
-    sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
-  })
+  // Hermetic or standalone tool contexts without a descriptor have no
+  // snapshot. Never silently drop a run because its writer was not wired.
+  if (opts.runContext?.persistSnapshot && opts.runContext.boardProjectId) {
+    const { persistRunContextSnapshot } = opts
+    if (!persistRunContextSnapshot) throw new Error('RUN_CONTEXT_WRITER_REQUIRED')
+    await persistRunContextSnapshot({
+      descriptor: opts.runContext,
+      applied: freeze.chosen.applied,
+      promptContentSha256: freeze.chosen.contentSha256,
+      frozen: freeze.chosen.frozenProjectContext,
+      cwd: cwdDecision.cwd,
+      cwdSource: cwdDecision.source,
+      sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
+    })
+  }
   const goalPrompt = renderCcbGoalPrompt(input.platformGoal)
   const mergedPrompt = [freeze.chosen.content, goalPrompt].filter(Boolean).join('\n\n')
   let extraPromptFile: string | undefined

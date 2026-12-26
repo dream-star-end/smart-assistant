@@ -7,7 +7,7 @@
  * touches (typed from the class itself).
  */
 import { resolveRuntimeExecutionAgent } from '@openclaude/storage'
-import { clientSessionIsActive } from './routes/clientSessions.js'
+import { clientSessionIsActive } from '@openclaude/storage'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { JobTerminal } from '@openclaude/protocol'
 import { resolveChatRunWorkspace } from './projectWorkspace.js'
@@ -54,7 +54,7 @@ import {
   localExecutionOverride,
 } from './localExecution.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
-import { WebhookValidationError, redactWebhookSecret } from './webhooks.js'
+import { WebhookValidationError, redactWebhookSecret } from './contracts/webhookProjection.js'
 
 export interface CronTaskWebhookHost {
   _delegateJobs: Gateway['_delegateJobs']

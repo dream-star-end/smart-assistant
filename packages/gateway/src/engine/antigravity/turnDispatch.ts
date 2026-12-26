@@ -2,6 +2,7 @@
  * Turn dispatch, persistent warm-pool spawning, and preheat orchestration
  * extracted from AntigravityAdapter to keep each module compact and single-purpose (OCV5-1133).
  */
+import { antigravityNodeOptionsSetting } from '../../gatewayRuntimeSettings.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, antigravityCliModelId } from '@openclaude/protocol'
@@ -174,7 +175,7 @@ export function buildPersistentLaunchFingerprint(
         cliModel,
         cwd,
         projectionFp,
-        antigravityNodeOptions(process.env.NODE_OPTIONS),
+        antigravityNodeOptions(antigravityNodeOptionsSetting()),
       ]),
       'utf8',
     )

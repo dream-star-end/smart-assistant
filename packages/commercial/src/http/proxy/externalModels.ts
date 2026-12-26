@@ -153,6 +153,7 @@ export function cleanPublicDisplayName(displayName: string): string {
 // One external presentation contract for both catalog rows and pricing-only
 // discovery. Fallback hints do not override the catalog's explicit capabilities.
 type DiscoveryPolicy = {
+  driver: "static" | "codex" | "antigravity";
   priority: number;
   publicName: "canonical" | "cursor-family";
   family: DeveloperApiModelFamily | null;
@@ -164,7 +165,7 @@ type DiscoveryPolicy = {
 };
 
 const ordinary: DiscoveryPolicy = {
-  priority: 9, publicName: "canonical", family: null, protocol: "anthropic", exposure: "normal",
+  driver: "static", priority: 9, publicName: "canonical", family: null, protocol: "anthropic", exposure: "normal",
   fallbackProvider: "anthropic", fallbackVision: false, thinking: "explicit",
 };
 const hidden: DiscoveryPolicy = { ...ordinary, exposure: "hidden" };
@@ -174,11 +175,11 @@ const hidden: DiscoveryPolicy = { ...ordinary, exposure: "hidden" };
 const discoveryPolicies: ReadonlyMap<unknown, DiscoveryPolicy> = new Map(Object.entries({
   ccb: { ...ordinary, priority: 1, protocol: "provider" },
   codex: {
-    ...ordinary, priority: 1, family: "gpt", protocol: "openai_responses",
+    ...ordinary, driver: "codex", priority: 1, family: "gpt", protocol: "openai_responses",
     fallbackProvider: "codex", fallbackVision: true, thinking: "fallback",
   },
   antigravity: {
-    ...ordinary, priority: 1, protocol: "gemini", exposure: "no-orchestrator",
+    ...ordinary, driver: "antigravity", priority: 1, protocol: "gemini", exposure: "no-orchestrator",
     fallbackProvider: "antigravity", fallbackVision: true, thinking: "always",
   },
   cursor: {
@@ -192,6 +193,11 @@ const discoveryPolicies: ReadonlyMap<unknown, DiscoveryPolicy> = new Map(Object.
 
 function discoveryPolicy(engine: ModelEngine): DiscoveryPolicy {
   return discoveryPolicies.get(engine) ?? ordinary;
+}
+
+/** Driver choice is not the public wire protocol (e.g. OpenCodeGo can expose Gemini). */
+export function externalModelDriver(engine: ModelEngine): DiscoveryPolicy["driver"] {
+  return discoveryPolicy(engine).driver;
 }
 
 type ProviderProjection = {

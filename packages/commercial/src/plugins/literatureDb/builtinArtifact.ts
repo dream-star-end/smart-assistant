@@ -1,5 +1,5 @@
 /** Immutable platform artifact. No compiler import: the compiler pins this complete data hash. */
-import { canonicalSha256Hex } from '../../connectors/spec/canonical.js'
+import { canonicalSha256Hex } from '../contracts/artifactDigest.js'
 
 export const LITERATURE_PLUGIN_SLUG = 'literature-db'
 export const LITERATURE_PLUGIN_VERSION = '0.1.0'

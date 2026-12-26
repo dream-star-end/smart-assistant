@@ -9,7 +9,8 @@ const home = await mkdtemp(join(tmpdir(), 'oc-turn-recall-'))
 process.env.OPENCLAUDE_HOME = home
 after(() => rm(home, { recursive: true, force: true }))
 const { MEMORY_FILE_RE } = await import('@openclaude/storage')
-const { AstraTurnRecall, readTurnRecallIndex } = await import('../engine/astraTurnRecall.js')
+const { AstraTurnRecall } = await import('../engine/astraTurnRecall.js')
+const { readTurnRecallIndex } = await import('../assistant/contextPort.js')
 const { contextAuthorities } = await import('../contextAuthority.js')
 
 const catalog: RecallCatalog = {

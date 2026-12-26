@@ -4,7 +4,7 @@
  * Layering: depends only on `remoteLeaseManager` (mount/lane path resolution & binding reload),
  * `types`, `toolCatalog` (types), and `execEnv/remoteNodeMemory`. Zero upward imports.
  */
-import { request as httpRequest } from 'node:http'
+import { requestRelay } from '../transport/relayHttp.js'
 import type { RemotePendingToolRequest } from '@openclaude/protocol'
 import {
   REMOTE_NODE_PROFILE_CAPACITY_EXHAUSTED,
@@ -132,7 +132,7 @@ export function remotePoolControlRequest(
     'content-length': Buffer.byteLength(payload),
   })
   return new Promise((resolve, reject) => {
-    const req = httpRequest(
+    const req = requestRelay(
       reqOpts,
       (res) => {
         const chunks: Buffer[] = []
@@ -261,7 +261,7 @@ export function remotePoolStreamRequest(
   return new Promise<void>((resolve, reject) => {
     let settled = false
     let idleTimer: ReturnType<typeof setTimeout> | undefined
-    let reqRef: ReturnType<typeof httpRequest> | undefined
+    let reqRef: ReturnType<typeof requestRelay> | undefined
 
     const finishResolve = (): void => {
       if (settled) return
@@ -301,7 +301,7 @@ export function remotePoolStreamRequest(
 
     options.signal.addEventListener('abort', onAbort, { once: true })
 
-    const req = httpRequest(
+    const req = requestRelay(
       reqOpts,
       (res) => {
         const status = res.statusCode ?? 0

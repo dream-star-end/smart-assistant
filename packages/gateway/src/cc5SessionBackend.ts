@@ -1,7 +1,6 @@
 /** Session admission for a signed remote-lane chat; no model or filesystem effects. */
 import {
   type RemoteExecutionBackend,
-  boxClaudeRunner,
   isCc5ExecutionBackend,
   isRemoteDriverChildSessionKey,
   isRemoteDriverExecutionBackend,
@@ -10,10 +9,8 @@ import {
   parseRemoteDriverExecutionBackend,
 } from '@openclaude/protocol'
 
-/** Remote-pool catalog ids always end in `-remote` (remoteBrainPool toRemotePoolModelId). */
-export function isRemoteChatModel(model: string): boolean {
-  return model.endsWith('-remote') || boxClaudeRunner(model) === 'interactive'
-}
+import { isRemoteChatModel } from './contracts/enginePreheat.js'
+export { isRemoteChatModel }
 import { isCc5ResumeId, parseCc5ResumeId } from './engine/cc5ResumeId.js'
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './execEnv/remoteResumeId.js'
 

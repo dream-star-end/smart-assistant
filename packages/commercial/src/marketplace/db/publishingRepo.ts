@@ -1,9 +1,9 @@
-import { isDefaultConnectorSlug } from '../../connectors/defaults/index.js'
+import { isDefaultConnectorSlug } from '../../plugins/contracts/defaults/index.js'
 import {
   isOfficialConnectorArtifact,
   OFFICIAL_MARKET_CONNECTOR_SLUGS,
   OFFICIAL_MARKET_CONNECTORS,
-} from '../../connectors/official/index.js'
+} from '../../plugins/contracts/official/index.js'
 import { query, tx } from '../../db/queries.js'
 import {
   BILI_ACCOUNT_PLUGIN_SLUG,

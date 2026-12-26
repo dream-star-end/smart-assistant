@@ -8,7 +8,7 @@ import { timingSafeBufEqual } from '../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { SiteDbPoolService } from '../sites/db-pool/service.js'
 import { SiteDbPoolError } from '../sites/db-pool/types.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from './routes/shared.js'
 import { HttpError, readJsonBody, sendJson } from './util.js'
 
@@ -127,7 +127,7 @@ export async function tryDispatchSitePgSlugRoute(
     }
 
     // ── Owner / Member Console Routes ──
-    const user = await requireAuth(req, deps.jwtSecret)
+    const user = await admitRequest('signed-in', req, deps)
     const userId = parseUserId(user.id)
     if (!deps.sites?.enabled) {
       throw new HttpError(503, 'SITES_DISABLED', '站点托管功能未启用')

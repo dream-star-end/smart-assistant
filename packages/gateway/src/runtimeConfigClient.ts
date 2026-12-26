@@ -18,26 +18,22 @@
  *   (`POST /internal/v3/runtime-config-invalidate`).
  */
 
+import { fetchRuntimeRead } from './transport/masterRead.js'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
 
 import {
   RUNTIME_CONFIG_PATH,
   RUNTIME_CONFIG_SCHEMA_VERSION,
-  SERVER_FEATURE_KEYS,
-  isEnvFlagOn,
-  readServerFeatures,
-  type OptionalServerFeatureKey,
   type RuntimeConfigWirePayload,
-  type ServerFeatureKey,
   type ServerFeatures,
 } from '@openclaude/protocol'
 import type { request as undiciRequest } from 'undici'
 
 import { applyGatewayLogLevel, createLogger } from './logger.js'
-import { resolveConnectorEndpoint } from './ocConnectorsClient.js'
+import { RuntimeSettingsReader } from './transport/runtimeSettingsReader.js'
+import { bindMemberDelegationLimitReader } from './gatewayRuntimeSettings.js'
 
 const configLog = createLogger({ module: 'runtimeConfig' })
 
@@ -48,9 +44,6 @@ export const DEFAULT_RUNTIME_CONFIG_JITTER_RATIO = 0.2
 export const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 3_000
 export const DEFAULT_RUNTIME_CONFIG_REFRESH_DEBOUNCE_MS = 1_000
 const MAX_BODY_BYTES = 512 * 1024
-
-const CORE_FEATURE_KEYS: readonly ServerFeatureKey[] = SERVER_FEATURE_KEYS
-const OPTIONAL_FEATURE_KEYS: readonly OptionalServerFeatureKey[] = ['taskboard', 'filecardSniff']
 
 export type RuntimeConfigChangeListener = (snapshot: RuntimeConfigWirePayload) => void
 
@@ -72,11 +65,6 @@ export interface RuntimeConfigClientDeps {
   /** When true, sync `OPENCLAUDE_LOG_LEVEL` / `log_level` changes into `gatewayLogLevel`. */
   syncLogLevel?: boolean
   log?: (event: string, fields: Record<string, unknown>) => void
-}
-
-function defaultLkgPath(env: NodeJS.ProcessEnv): string {
-  const home = env.OPENCLAUDE_HOME?.trim() || join(env.HOME?.trim() || homedir(), '.openclaude')
-  return join(home, 'runtime-config-lkg.json')
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -182,13 +170,6 @@ async function drainBodyQuietly(body: unknown): Promise<void> {
   }
 }
 
-function parseBoolString(raw: string): boolean | undefined {
-  const v = raw.trim().toLowerCase()
-  if (v === '1' || v === 'true' || v === 'yes' || v === 'on') return true
-  if (v === '0' || v === 'false' || v === 'no' || v === 'off') return false
-  return undefined
-}
-
 /** Compute a deterministic ETag for a `/api/features` payload when no Master ETag is cached. */
 export function computeFeaturesEtag(features: ServerFeatures, epoch: string): string {
   const digest = createHash('sha256')
@@ -198,7 +179,7 @@ export function computeFeaturesEtag(features: ServerFeatures, epoch: string): st
   return `"features-${epoch}-${digest}"`
 }
 
-export class RuntimeConfigClient {
+export class RuntimeConfigClient extends RuntimeSettingsReader {
   private snapshot: RuntimeConfigWirePayload | null = null
   private etag = ''
   private lkgLoaded = false
@@ -212,10 +193,8 @@ export class RuntimeConfigClient {
 
   private readonly listeners = new Set<RuntimeConfigChangeListener>()
 
-  private readonly env: NodeJS.ProcessEnv
   private readonly customFetcher: typeof undiciRequest | undefined
   private readonly random: () => number
-  private readonly explicitLkgPath: string | undefined
   private readonly pollIntervalMs: number
   private readonly jitterRatio: number
   private readonly timeoutMs: number
@@ -224,10 +203,9 @@ export class RuntimeConfigClient {
   private readonly log: (event: string, fields: Record<string, unknown>) => void
 
   constructor(deps: RuntimeConfigClientDeps = {}) {
-    this.env = deps.env ?? process.env
+    super(deps.env, deps.lkgPath)
     this.customFetcher = deps.fetcher
     this.random = deps.random ?? Math.random
-    this.explicitLkgPath = deps.lkgPath
     this.pollIntervalMs = Math.max(
       1,
       deps.pollIntervalMs ?? DEFAULT_RUNTIME_CONFIG_POLL_INTERVAL_MS,
@@ -243,18 +221,6 @@ export class RuntimeConfigClient {
     )
     this.syncLogLevel = deps.syncLogLevel ?? false
     this.log = deps.log ?? ((event, fields) => configLog.warn(event, fields))
-  }
-
-  private resolveLkgPath(): string {
-    return this.explicitLkgPath ?? defaultLkgPath(this.env)
-  }
-
-  private resolveEndpoint(): { masterBaseUrl: string; containerToken: string } | null {
-    try {
-      return resolveConnectorEndpoint(this.env)
-    } catch {
-      return null
-    }
   }
 
   /** True when Master endpoint and container bearer token are available. */
@@ -407,12 +373,7 @@ export class RuntimeConfigClient {
     timer.unref?.()
 
     try {
-      const fetcher = this.customFetcher ?? (await import('undici')).request
-      const res = await fetcher(url, {
-        method: 'GET',
-        headers,
-        signal: controller.signal,
-      })
+      const res = await fetchRuntimeRead(url, headers, controller.signal, this.customFetcher)
 
       if (res.statusCode === 304) {
         await drainBodyQuietly(res.body)
@@ -537,30 +498,6 @@ export class RuntimeConfigClient {
     }
   }
 
-  /**
-   * Merge live Master `features` with `readServerFeatures(env)` fallback.
-   * Preserves core 4 keys and includes optional `taskboard` / `filecardSniff` when provided.
-   */
-  getServerFeatures(): ServerFeatures {
-    this.ensureLkgLoadedIfEligible()
-    const envFeatures = readServerFeatures(this.env)
-    const snap = this.snapshot
-    if (!snap) return envFeatures
-
-    const out: Record<string, boolean> = {}
-    for (const key of CORE_FEATURE_KEYS) {
-      const fromSnap = snap.features[key]
-      out[key] = typeof fromSnap === 'boolean' ? fromSnap : envFeatures[key]
-    }
-    for (const optKey of OPTIONAL_FEATURE_KEYS) {
-      const fromSnap = snap.features[optKey]
-      if (typeof fromSnap === 'boolean') {
-        out[optKey] = fromSnap
-      }
-    }
-    return out as ServerFeatures
-  }
-
   /** Return the raw value from the latest Master `runtime` snapshot if present, else `undefined`. */
   getRuntimeValue(key: string): unknown {
     this.ensureLkgLoadedIfEligible()
@@ -569,71 +506,6 @@ export class RuntimeConfigClient {
       return undefined
     }
     return runtime[key]
-  }
-
-  /**
-   * Synchronously read a boolean runtime setting:
-   * Master runtime snapshot > env fallback > `fallback`.
-   */
-  getRuntimeBoolean(key: string, fallback: boolean): boolean {
-    const hot = this.getRuntimeValue(key)
-    if (typeof hot === 'boolean') return hot
-    if (typeof hot === 'number') return hot !== 0
-    if (typeof hot === 'string') {
-      const parsed = parseBoolString(hot)
-      if (parsed !== undefined) return parsed
-    }
-
-    const rawEnv = this.env[key]
-    if (rawEnv !== undefined && rawEnv.trim() !== '') {
-      const parsed = parseBoolString(rawEnv)
-      if (parsed !== undefined) return parsed
-      return isEnvFlagOn(rawEnv)
-    }
-    return fallback
-  }
-
-  /**
-   * Synchronously read a finite numeric runtime setting:
-   * Master runtime snapshot > env fallback > `fallback`.
-   */
-  getRuntimeNumber(key: string, fallback: number): number {
-    const hot = this.getRuntimeValue(key)
-    if (typeof hot === 'number' && Number.isFinite(hot)) return hot
-    if (typeof hot === 'string' && hot.trim() !== '') {
-      const n = Number(hot.trim())
-      if (Number.isFinite(n)) return n
-    }
-
-    const rawEnv = this.env[key]
-    if (rawEnv !== undefined && rawEnv.trim() !== '') {
-      const n = Number(rawEnv.trim())
-      if (Number.isFinite(n)) return n
-    }
-    return fallback
-  }
-
-  /**
-   * Synchronously read a string runtime setting:
-   * Master runtime snapshot > env fallback > `fallback`.
-   */
-  getRuntimeString(key: string, fallback: string): string {
-    const hot = this.getRuntimeValue(key)
-    if (typeof hot === 'string') return hot
-    if (typeof hot === 'number' || typeof hot === 'boolean') return String(hot)
-
-    const rawEnv = this.env[key]
-    if (typeof rawEnv === 'string') return rawEnv
-    return fallback
-  }
-
-  /** Non-secret launch facts are local, never overridden by a master snapshot. */
-  getLaunchSetting(key:
-    | 'OPENCLAUDE_HOME' | 'OPENCLAUDE_ACTION_POLICY_PATH' | 'OPENCLAUDE_PLATFORM_PROMPTS_DIR'
-    | 'OC_USER_ID' | 'OC_CONTAINER_ID' | 'CLAUDE_CONFIG_DIR' | 'OC_SELFHOST_ENGINE_LOCAL_TURNS'
-    | 'OC_USER_TZ'
-  ): string | undefined {
-    return this.env[key]
   }
 
   getEpoch(): string {
@@ -681,3 +553,6 @@ export class RuntimeConfigClient {
 
 /** Process-wide default runtime config client singleton. */
 export const runtimeConfigClient = new RuntimeConfigClient({ syncLogLevel: true })
+export const resolveMemberDelegationsPerTurn = bindMemberDelegationLimitReader(
+  () => runtimeConfigClient.getRuntimeValue('OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN'),
+)

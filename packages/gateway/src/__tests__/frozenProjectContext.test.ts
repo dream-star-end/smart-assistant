@@ -96,6 +96,13 @@ describe('single frozen project context', () => {
     assert.match(skillSlot?.content ?? '', /frozen-skill/)
     const memSlot = await buildProjectMemorySlot(ctx)
     assert.ok(memSlot)
+    const liveSlot = await buildProjectMemorySlot({ agentId: 'main', projectId: project.id })
+    assert.match(liveSlot?.content ?? '', /memory\/notes\.md/)
+    const { buildProjectMemorySlotWithLedger } = await import('../promptSlotIdentityAndMemory.js')
+    let reads = 0
+    const fromFreeze = await buildProjectMemorySlotWithLedger(ctx, async () => { reads++; return [] })
+    assert.equal(reads, 0)
+    assert.deepEqual(fromFreeze, memSlot)
 
     const built = await buildPromptContext(ctx)
     assert.equal(built.frozenProjectContext?.contextVersion, frozen.contextVersion)

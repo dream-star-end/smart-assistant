@@ -2,6 +2,9 @@
 
 import type { Pool } from 'pg'
 
+import { readTotalSpendableBalance } from '../billing/preCheck.js'
+import { spendTwoBucket } from '../billing/spend.js'
+import { resolveOrgBillingContext } from '../org/orgBilling.js'
 import type { CommercialConfig } from '../config.js'
 import { instanceStatePath } from '../configRegistry/instancePaths.js'
 import { rootLogger } from '../logging/logger.js'
@@ -34,7 +37,11 @@ export async function createFlowFromConfig(
     imagePriceCredits: cfg.OC_FLOW_PRICE_IMAGE_CREDITS,
     maxVideoFlowCredits: cfg.OC_FLOW_MAX_VIDEO_FLOW_CREDITS,
   })
-  const billing = createFlowBilling(pool, pricing)
+  const billing = createFlowBilling(pool, pricing, {
+    spendable: readTotalSpendableBalance,
+    resolveOrgBillingContext,
+    spendTwoBucket,
+  })
   const stateRoot = cfg.OC_FLOW_STATE_ROOT ?? FLOW_DEFAULT_STATE_ROOT
   const poolUid = cfg.OC_FLOW_POOL_UID ?? (personalStudio ? 3 : undefined)
   const poolContainer = poolUid !== undefined ? flowPoolContainerName(poolUid) : undefined

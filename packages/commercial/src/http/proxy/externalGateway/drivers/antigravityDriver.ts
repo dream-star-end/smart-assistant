@@ -14,11 +14,12 @@
  */
 
 import { createHash } from 'node:crypto'
-import { sendPoolRequest } from '../../../keyHandoff.js'
+import { sendPoolRequest } from '../../poolHandoff.js'
 import { inspectExternalQuota } from './quotaHandoff.js'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { antigravityCliModelId } from '@openclaude/protocol'
-import { type Dispatcher, request } from 'undici'
+import type { Dispatcher } from 'undici'
+import { providerTransport, type ProviderRequest } from '../../upstreamTransport.js'
 import {
   AntigravityEgressError,
   resolveAntigravityAccountEgressDispatcher,
@@ -69,7 +70,7 @@ const UPSTREAM_BODY_TIMEOUT_MS = reg('commercial.antigravity_driver.upstream_bod
 
 export interface AntigravityDriverDeps {
   clientSecret: () => string
-  requestFn?: typeof request
+  requestFn?: ProviderRequest
   pickAccount?: typeof pickAntigravityAccount
   resolveEgress?: typeof resolveAntigravityAccountEgressDispatcher
   freshToken?: (
@@ -137,7 +138,7 @@ function mapHttpStatusToApiKeyOutcome(status: number, detail: string) {
 }
 
 export function makeAntigravityDriver(deps: AntigravityDriverDeps) {
-  const requestFn = deps.requestFn ?? request
+  const requestFn = providerTransport(deps.requestFn)
   const pickAccount = deps.pickAccount ?? pickAntigravityAccount
   const resolveEgress = deps.resolveEgress ?? resolveAntigravityAccountEgressDispatcher
   const freshToken =

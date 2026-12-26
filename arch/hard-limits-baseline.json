@@ -3,8 +3,8 @@
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
   "generatedFrom": "3900b8c51",
   "summary": {
-    "totalEntries": 1156,
-    "totalFiles": 690
+    "totalEntries": 1149,
+    "totalFiles": 687
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -108,7 +108,6 @@
     "packages/commercial/src/account-pool/remotePool/driftScheduler.ts|DEFAULT_BUNDLE_SYNC_TIMEOUT_MS": 1,
     "packages/commercial/src/account-pool/remotePool/migrationCoordinator.ts|DEFAULT_CREDENTIAL_TTL_MS": 1,
     "packages/commercial/src/account-pool/remotePool/migrationCoordinator.ts|DEFAULT_DRAIN_TIMEOUT_MS": 1,
-    "packages/commercial/src/account-pool/remotePool/nodeRttProbe.ts|DEFAULT_SAMPLE_TIMEOUT_MS": 1,
     "packages/commercial/src/account-pool/remotePool/nodeRttProbe.ts|MAX_PLAUSIBLE_TRANSPORT_RTT_MS": 1,
     "packages/commercial/src/account-pool/remotePool/placement.ts|DEFAULT_BINDING_TTL_MS": 1,
     "packages/commercial/src/account-pool/remotePool/placement.ts|MAX_LANES_PER_SLOT_GROUP": 1,
@@ -207,8 +206,6 @@
     "packages/commercial/src/billing/remoteDriverTurnBilling.ts|MAX_INPROCESS_DEDUP_ENTRIES": 1,
     "packages/commercial/src/billing/remoteOrphanReclaimer.ts|DEFAULT_LIMIT": 1,
     "packages/commercial/src/billing/zcodeRouteContext.ts|ZCODE_RELAY_TTL_MS": 1,
-    "packages/commercial/src/bootstrap/modules/sitesAndMediaModule.ts|MAX_SITE_PREVIEW_BYTES": 1,
-    "packages/commercial/src/bootstrap/modules/sitesAndMediaModule.ts|MAX_SITE_PREVIEW_CHARS": 1,
     "packages/commercial/src/bootstrap/pendingDecisionsBootstrap.ts|PUSH_DEDUP_TTL_MS": 1,
     "packages/commercial/src/chatApps/assistantBridge.ts|ASSISTANT_PREFS_CACHE_TTL_MS": 1,
     "packages/commercial/src/chatApps/assistantBridge.ts|MAX_PREFS_CACHE_ENTRIES": 1,
@@ -227,7 +224,6 @@
     "packages/commercial/src/connectors/builtins/runtime.ts|BUVID_TTL_MS": 1,
     "packages/commercial/src/connectors/builtins/runtime.ts|DM_TEXT_MAX": 1,
     "packages/commercial/src/connectors/builtins/runtime.ts|WBI_KEY_TTL_MS": 1,
-    "packages/commercial/src/connectors/canonicalJson.ts|MAX_DEPTH": 1,
     "packages/commercial/src/connectors/engine/credentialBag.ts|MAX_SECRET_LEN": 1,
     "packages/commercial/src/connectors/engine/driver.ts|MAX_PROJECT_DEPTH": 1,
     "packages/commercial/src/connectors/engine/redact.ts|MAX_REDACT_DEPTH": 1,
@@ -829,8 +825,6 @@
     "packages/gateway/src/ocFigCheckCli.ts|BG_CHROMA_MAX": 1,
     "packages/gateway/src/ocFigCheckCli.ts|EDGE_INK_MAX": 1,
     "packages/gateway/src/ocFigCheckCli.ts|MONO_BG_MAX": 1,
-    "packages/gateway/src/ocRemoteMcpClient.ts|DEFAULT_TIMEOUT_MS": 1,
-    "packages/gateway/src/ocRemoteMcpClient.ts|MAX_ERROR_BODY_CHARS": 1,
     "packages/gateway/src/originInjectBackoff.ts|ORIGIN_INJECT_RETRY_BUDGET": 1,
     "packages/gateway/src/outboundRing.ts|FENCED_TURN_CAP": 1,
     "packages/gateway/src/pendingPermissionSnapshot.ts|GATEWAY_PENDING_PERMISSION_TTL_MS": 1,
@@ -988,7 +982,6 @@
     "packages/mcp-memory/src/projectFileSearch.ts|LIMIT_MAX": 1,
     "packages/mcp-memory/src/projectFileSearch.ts|QUERY_MAX": 1,
     "packages/mcp-memory/src/reminderFormat.ts|REMINDER_PROMPT_TITLE_MAX": 1,
-    "packages/mcp-memory/src/stdioProxy.ts|HANDSHAKE_TIMEOUT_MS": 1,
     "packages/mcp-memory/src/stdioProxy.ts|STDOUT_FLUSH_TIMEOUT_MS": 1,
     "packages/mcp-memory/src/toolBrokerClient.ts|DEFAULT_BROKER_TIMEOUT_MS": 1,
     "packages/protocol/src/antigravityFailover.ts|DEFAULT_MAX_COOLDOWN_MS": 1,

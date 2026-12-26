@@ -1,11 +1,9 @@
 import { siteDbAgentSecret, siteDbAgentSettings, siteDbDisplayLabels, siteDbTlsSettings } from '../../configRegistry/siteDbRuntime.js'
-import { readFileSync } from 'node:fs'
 import {
   type IncomingMessage,
   type ServerResponse,
-  createServer as createHttpServer,
 } from 'node:http'
-import { createServer as createHttpsServer } from 'node:https'
+import { createSiteAgentListener } from '../../transport/siteHttp.js'
 import { pathToFileURL } from 'node:url'
 import { NonceReplayCache, sha256Hex, verifySiteDbRequest } from './auth.js'
 import { PgSiteDbManager } from './pgPoolManager.js'
@@ -254,17 +252,7 @@ export function createSiteDbAgentServer(opts: SiteDbAgentServerOptions) {
     })
   }
 
-  const useTls = Boolean(opts.tlsCertPath && opts.tlsKeyPath)
-  const server = useTls
-    ? createHttpsServer(
-        {
-          cert: readFileSync(opts.tlsCertPath!),
-          key: readFileSync(opts.tlsKeyPath!),
-          minVersion: 'TLSv1.2',
-        },
-        listener,
-      )
-    : createHttpServer(listener)
+  const { server, useTls } = createSiteAgentListener(opts, listener)
 
   return {
     server,

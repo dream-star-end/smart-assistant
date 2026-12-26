@@ -61,6 +61,7 @@ import {
   markRelayCredentialSuccess,
   resolveCodexRouteContext,
   type ResolvedCodexRouteContext,
+  isCodexAccountProvider,
 } from '../account-pool/groups.js'
 import { getCodexTokenSnapshot } from '../account-pool/store.js'
 import { zeroBuffer } from '../crypto/keys.js'
@@ -1216,7 +1217,7 @@ function validateRefreshedBinding(
 }
 
 function isUsableActiveCodexBinding(row: CodexRelayBindingRow, originalGroupId: bigint | null): boolean {
-  if (row.provider !== 'codex' || row.accountStatus !== 'active' || row.codexAccountId === null) return false
+  if (!isCodexAccountProvider(row.provider) || row.accountStatus !== 'active' || row.codexAccountId === null) return false
   if (originalGroupId !== null && row.accountGroupId != null && row.accountGroupId !== originalGroupId) return false
   return true
 }
@@ -1462,7 +1463,7 @@ async function ensureActiveBoundCodexAccount(args: {
     sendJsonError(res, 503, 'NO_BOUND_CODEX_ACCOUNT', 'container has no codex account bound', requestId)
     return { ok: false }
   }
-  if (binding.provider === 'codex' && binding.accountStatus === 'cooldown') {
+  if (isCodexAccountProvider(binding.provider) && binding.accountStatus === 'cooldown') {
     const previousAccountId = binding.codexAccountId
     const recovery = await recoverPreflightCooldownBinding({
       req, res, containerId, expectedUserId, initialBinding: binding, deps, userLog,
@@ -1508,7 +1509,7 @@ async function ensureActiveBoundCodexAccount(args: {
     })
     return { ok: false }
   }
-  if (binding.provider !== 'codex' || binding.accountStatus !== 'active') {
+  if (!isCodexAccountProvider(binding.provider) || binding.accountStatus !== 'active') {
     const cooldownRemainingMs = computeRemainingMs(binding.cooldownUntil, deps.nowMs ?? (() => Date.now()))
     await cancelReservedImage('account_unavailable')
     userLog.warn('bound_account_not_active', {

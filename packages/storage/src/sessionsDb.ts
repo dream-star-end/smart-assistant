@@ -198,3 +198,8 @@ export const softDeleteMasterSession: ClientSessionsBackend['softDeleteMasterSes
 ) => getActiveBackend().softDeleteMasterSession(...args)
 export const claimSession: ClientSessionsBackend['claimSession'] = (...args) =>
   getActiveBackend().claimSession(...args)
+
+export async function clientSessionIsActive(sessionId: string, userId: string): Promise<boolean> {
+  const [state] = await classifyClientSessions([{ sessionId, userId }])
+  return state?.state === 'active'
+}

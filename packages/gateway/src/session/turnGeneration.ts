@@ -2,13 +2,13 @@
  * Hot code, single state owner. A generation contains only turn functions;
  * storage, dispatch, leases, runner objects and the WS remain in the boot host.
  */
-import { turnRuntimeBase } from '../gatewayRuntimeSettings.js'
+import nodeModule from 'node:module'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { peekProjection, type PeekProjection } from '../assistant/peekProjection.js'
+import type { PeekProjection } from '../assistant/peekProjection.js'
 
 // Defined only by the selfhost daemon bundler. A shared gateway import must
 // never give a host daemon the container's hot-code loader.
@@ -59,6 +59,41 @@ export interface TurnSource {
   load(digest: string): Promise<unknown>
 }
 
+// Node 22 container only. Use the already verified buffer for the single
+// static ESM slot: never reopen a mutable path between validation and linking.
+// Preserve the content-addressed URL for native module identity on rollback.
+// Only turnGeneration may resolve this slot. Other imports, including all
+// absolute boot references in the artifact, go through the normal loader.
+let linking = false
+async function linkSealedCore(path: string, bytes: Buffer, loadSlot: () => Promise<unknown>) {
+  // refresh() is single-flight. A second source must not intercept an in-flight slot.
+  if (linking || typeof nodeModule.registerHooks !== 'function') throw new Error('turn linker unavailable')
+  const url = pathToFileURL(path).href
+  let selected = false
+  const hooks = nodeModule.registerHooks({
+    resolve(specifier, context, next) {
+      if (selected || context.parentURL !== import.meta.url || specifier !== './sealedTurnSlot.js') {
+        return next(specifier, context)
+      }
+      selected = true
+      return { url, format: 'module', shortCircuit: true }
+    },
+    load(target, context, next) {
+      if (!selected || target !== url) return next(target, context)
+      return { format: 'module', source: bytes, shortCircuit: true }
+    },
+  })
+  linking = true
+  try {
+    const core = await loadSlot()
+    if (!selected) throw new Error('unresolved turn slot')
+    return core
+  } finally {
+    hooks.deregister()
+    linking = false
+  }
+}
+
 // Both ancestors are root-owned and mounted read-only by the local supervisor.
 // Nothing here accepts a URL, path or source string from a client or a turn.
 export function sealedTurnSource(): TurnSource {
@@ -76,7 +111,7 @@ export function sealedTurnSource(): TurnSource {
       // esbuild folds the short-circuit expression, but preserves an if (false)
       // block (including the dynamic import) in non-minified daemon bundles.
       const core = (typeof __OC_SELFHOST_DAEMON__ === 'undefined' || !__OC_SELFHOST_DAEMON__)
-        && import(pathToFileURL(path).href)
+        && linkSealedCore(path, bytes, () => import('./sealedTurnSlot.js'))
       if (!core) throw new Error('turn generations require the container gateway')
       return core
     },
@@ -94,7 +129,11 @@ export class TurnGenerations {
   private pending?: Promise<void>
   private calls = 0
 
-  constructor(private readonly host: TurnHost, private readonly source: TurnSource) {
+  constructor(
+    private readonly host: TurnHost,
+    private readonly source: TurnSource,
+    private readonly bootProjection: PeekProjection,
+  ) {
     this.current = { release: host.release }
   }
 
@@ -167,7 +206,7 @@ export class TurnGenerations {
   // Snapshot once per independent read, not once per await. A boot pin has
   // no core; do not accidentally advance such a pin to the current module.
   peekProjection(): PeekProjection {
-    return (this.scope.getStore() ?? this.current).core?.peekProjection ?? peekProjection
+    return (this.scope.getStore() ?? this.current).core?.peekProjection ?? this.bootProjection
   }
 
   serves(target: string): boolean {
@@ -191,19 +230,18 @@ let runtime: TurnGenerations | undefined
 
 export function turnRuntime(): TurnGenerations | undefined { return runtime }
 
-export function snapshotPeekProjection(): PeekProjection {
-  return runtime?.peekProjection() ?? peekProjection
+export function snapshotPeekProjection(bootProjection: PeekProjection): PeekProjection {
+  return runtime?.peekProjection() ?? bootProjection
 }
 
-export function startTurnRuntime(): void {
+export function startTurnRuntime(bootProjection: PeekProjection, base: string | undefined): void {
   if (typeof __OC_SELFHOST_DAEMON__ !== 'undefined' && __OC_SELFHOST_DAEMON__) return
-  const base = turnRuntimeBase()
   if (runtime || !base || import.meta.url !== 'file:///opt/openclaude/packages/gateway/dist/session/turnGeneration.js') return
   const [release, image, boot] = base.split('|')
   if (!RELEASE.test(release) || !/^sha256:[a-f0-9]{64}$/.test(image) || !/^[a-f0-9]{12}$/.test(boot)) return
   // Pin submissions even when the asynchronous bootstrap is still in flight.
   const host = { release, image, boot, abi: '' }
-  const lane = new TurnGenerations(host, sealedTurnSource())
+  const lane = new TurnGenerations(host, sealedTurnSource(), bootProjection)
   runtime = lane
   void readSealed(BASE_ABI, 128).then(bytes => {
     const abi = bytes.toString().trim()

@@ -593,6 +593,7 @@ describe('Wave 3: /api/features hot reload + ETag 304, /internal/v3/runtime-conf
   test('GET /healthz advertises runtime-config-v1 capability and runtimeConfig metadata', async () => {
     const io = {
       deps: { commercial: undefined },
+      sessions: { getTurnRuntime: () => undefined },
       _dispatchAuthority: { enabled: false },
       _durableTurnDispatchReady: false,
       getRuntimeConfigHealthz: () => ({ version: 1, epoch: '27' }),

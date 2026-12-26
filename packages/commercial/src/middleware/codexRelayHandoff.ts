@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { isCodexAccountProvider } from '../account-pool/groups.js'
 import type { IncomingMessage } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { ContainerIdentity, makeContainerRequestVerifier } from '../auth/containerIdentity.js'
@@ -74,7 +75,7 @@ export async function waitForCodexReplacement(args: HandoffArgs): Promise<Replac
   const signal = AbortSignal.any([args.signal, AbortSignal.timeout(2500)])
   const sameOwner = (row: CodexRelayBindingRow | null): row is CodexRelayBindingRow =>
     !!row && row.userId === BigInt(identity.userId) && row.state === 'active' &&
-    row.provider === 'codex' && row.accountGroupId === group
+    isCodexAccountProvider(row.provider) && row.accountGroupId === group
   const lookup = async (): Promise<Replacement | null> => {
     for (const ms of [0, 40, 100, 200, 400, 700, 900]) {
       if (ms) await delay(ms, undefined, { signal })

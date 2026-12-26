@@ -21,8 +21,8 @@ import {
   isOpenCodeGoResponsesUpstream,
   staticProviderOutputConfigEfforts,
 } from '@openclaude/protocol'
-import { request } from 'undici'
-import { sendPoolRequest, type KeyMember } from '../../../keyHandoff.js'
+import { providerTransport, type ProviderRequest } from '../../upstreamTransport.js'
+import { sendPoolRequest, type KeyMember } from '../../poolHandoff.js'
 import {
   apiKeyPoolHasMembers,
   apiKeyPoolShouldQuery,
@@ -67,7 +67,7 @@ const UPSTREAM_BODY_TIMEOUT_MS = 300_000
 
 export interface StaticAndAnthropicDriverDeps {
   staticProviderKeys: StaticProviderKeys
-  requestFn?: typeof request
+  requestFn?: ProviderRequest
   selectPoolApiKey?: (
     service: string,
     stickyKey: string,
@@ -215,7 +215,7 @@ function applyStaticProviderAnthropicSanitization(
 }
 
 export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps) {
-  const requestFn = deps.requestFn ?? request
+  const requestFn = providerTransport(deps.requestFn)
   const poolHasMembers = deps.poolHasMembers ?? apiKeyPoolHasMembers
   const selectPoolApiKey =
     deps.selectPoolApiKey ??
@@ -532,7 +532,7 @@ export function makeStaticAndAnthropicDriver(deps: StaticAndAnthropicDriverDeps)
 }
 
 async function sendPrepared(opts: {
-  requestFn: typeof request
+  requestFn: ProviderRequest
   url: string
   headers: Record<string, string>
   body: Record<string, unknown>

@@ -3,30 +3,14 @@ import {
   containerOwnerSetting,
   hasContainerCatalogEnv,
 } from './gatewayRuntimeSettings.js'
-import { assistantPromptProjector } from './assistant/promptProjector.js'
-import {
-  broadcastAssistantInflightToWsClients,
-  buildAssistantRoutesIo,
-  loadDecisionRouter,
-  registerAssistantTerminalHook,
-} from './assistant/runtime.js'
-import { registerAssistantPromptProjector } from './promptSlots.js'
-import { ASSISTANT_DEFAULT_MODEL_MAP, type SysAssistantInflight } from '@openclaude/protocol'
-import {
-  activeSystemHelpAttemptBinding,
-  activeSystemHelpAttemptContextFile,
-  getSystemHelpRelay,
-  installSystemHelpRelay,
-} from './systemHelpRelay.js'
+import { attachGatewayAssistant } from './gatewayAssistantHost.js'
+import { bindGatewayTools } from './gatewayToolHost.js'
 import { GatewayRuntimeState } from './gatewayRuntimeState.js'
 import { resolveGatewayListen } from './gatewayBind.js'
-import { handleSystemHelpLocal } from './systemHelpHttp.js'
-import { createGatewayRemoteSwarmRuntime, createGatewayToolBrokerRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
-import { bindNativeHookAdmission } from './nativeHookAdmission.js'
-import { observeNativeDelegation } from './engine/nativeDelegation.js'
+import { createGatewayRemoteSwarmRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
 import { handleToolBrokerLocalHttp } from './routes/toolBrokerLocalRoute.js'
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
-import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
+import { createTaskboardPreflight, installAssistantBoardPort, projectTaskboardRunSnapshots } from './taskboard/hostBindings.js'
 import { runSessionPreheat, validateEnginePreheatBody } from './sessionPreheat.js'
 export { runSessionPreheat, validateEnginePreheatBody }
 export type { EnginePreheatBody, EnginePreheatValidation, SessionPreheatHost } from './sessionPreheat.js'
@@ -55,21 +39,20 @@ import { buildAgentRoutesIo, syncMarketplaceHubSafe } from './routes/skillEvalHa
 export { collectAvailableMcpToolNames }
 import { randomBytes } from 'node:crypto'
 import { stat } from 'node:fs/promises'
-import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { disposeStandbyCc5ToolHostPool, prewarmStandbyCc5ToolHost } from './cc5ToolHost.js'
-import { CC5_AUTHORITY_KEYRING_FILE } from './execEnv/remoteToolPrimitives.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import { type InboundFrame, type OutboundMessage, shouldServeInline, type JobTerminal } from '@openclaude/protocol'
 import { getDelegateMaxConcurrent, getDelegateReviewReservedSlots } from './delegateCapacity.js'
 import { ContainerPreviewHandler } from './containerPreview.js'
 import { PromptQueueCoordinator, type PromptQueueDispatchRequest, type PromptQueueSessionContext } from './promptQueueCoordinator.js'
 import type { AgentSession } from './sessionManager.js'
-import { HttpPromptQueueClient, readPromptQueueClientConfig } from './promptQueueClient.js'
+import { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig } from './promptQueueClient.js'
+// The SDK and _initPromptQueueCoordinator must expose/use the same client and error constructor.
+export { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig }
 import { type AgentDef, type AgentsConfig, type OpenClaudeConfig, SkillDraftStore, TaskStore, paths, readAgentsConfig, readConfig, runRuntimeHygieneGc } from '@openclaude/storage'
 import { DETACHED_ASK_USER_TTL_MS, buildDetachedAskUserAnswerMessageId, type pendingFromDetachedAskUserMessage } from './detachedAskUser.js'
 import type { AskUserWaiterAnswer } from './askUserWaiter.js'
-import { filterUserVisibleAgentsForManagement, filterUserVisibleRoutesForManagement, userVisibleDefaultAgentId } from './agentVisibility.js'
+import { filterUserVisibleAgentsForManagement, filterUserVisibleRoutesForManagement, userVisibleDefaultAgentId } from '@openclaude/protocol'
 import type { AdvisorConsultStore } from './advisorConsultStore.js'
 import type { AdvisorConfigStore } from './advisorConfigStore.js'
 import type { SessionStreamEvent } from './ccbMessageParser.js'
@@ -84,7 +67,6 @@ import type { CronProjectPorts } from './cronProject.js'
 import type { CronOriginFireResult } from './cronOriginSession.js'
 import { clearCcbLocalAgentPendingForSession, type CcbLocalAgentNotification } from './ccbLocalAgentCallback.js'
 import type { SendToAgentIntent } from './sendToAgentIntentStore.js'
-import { projectTaskboardRunSnapshots } from './taskboard/runSnapshots.js'
 import { postInboxMessage } from './v3InboxPost.js'
 import type { DelegateProgressRouting } from './delegateProgress.js'
 import type { DelegateJobStore, DelegateJobHttpResult, DelegateJobSnapshot } from './delegateJobs.js'
@@ -104,7 +86,7 @@ import { SessionRepoWorkspaceManager, type SessionRepoBindFrame, type SessionRep
 import { SessionManager, persistInterruptedPromptQueueTurn } from './sessionManager.js'
 import type { WebhookRouter } from './webhooks.js'
 import { ModelAuthorityConsumer, isEngineLocalTurnExempt } from './modelAuthority.js'
-import { DispatchAuthorityConsumer, type DispatchTurnContext, type admitTurnDispatch } from './turnDispatchInbox.js'
+import { DispatchAuthorityConsumer, failClosedOnRunningCasMiss, runDurableDispatchAdmission, type DispatchTurnContext, type admitTurnDispatch } from './turnDispatchInbox.js'
 import type { LocalExecutionRejectCode } from './modelCatalogClient.js'
 import { runtimeConfigClient, type RuntimeConfigClient } from './runtimeConfigClient.js'
 import { AutoDreamService, formatAutoDreamReceipt, type AutoDreamModelRun } from './autoDream.js'
@@ -115,7 +97,7 @@ import { type AgentHandlersHost, handleAgentsCollection as handleAgentsCollectio
 import { type SkillHandlersHost, handleSkillsList as handleSkillsListImpl, handleSkillItem as handleSkillItemImpl, handleUserSkillsList as handleUserSkillsListImpl, _handleUserSkillFiles as _handleUserSkillFilesImpl, _handleUserSkillHistory as _handleUserSkillHistoryImpl, _handleUserSkillRestore as _handleUserSkillRestoreImpl, validateSkillAgentScopeInput as validateSkillAgentScopeInputImpl, handleUserSkillItem as handleUserSkillItemImpl, _handleSkillEvalsFile as _handleSkillEvalsFileImpl, _handleSkillEvalStart as _handleSkillEvalStartImpl, _handleSkillEvalRunStatus as _handleSkillEvalRunStatusImpl, _handleSkillEvalGenStart as _handleSkillEvalGenStartImpl, _handleSkillEvalGenStatus as _handleSkillEvalGenStatusImpl, _handleReleaseJobStatus as _handleReleaseJobStatusImpl, _runSkillEvalGen as _runSkillEvalGenImpl, _skillEvalTurn as _skillEvalTurnImpl, _runSkillEval as _runSkillEvalImpl, _startSkillAutoRegression as _startSkillAutoRegressionImpl, _skillAutoRegressionTick as _skillAutoRegressionTickImpl, _collectSkillFeedbackScenarios as _collectSkillFeedbackScenariosImpl, _handleSkillTrainStart as _handleSkillTrainStartImpl, _handleSkillTrainList as _handleSkillTrainListImpl, _handleSkillTrainRun as _handleSkillTrainRunImpl, _handleSkillTrainDrafts as _handleSkillTrainDraftsImpl, _handleSkillTrainDraftItem as _handleSkillTrainDraftItemImpl, _handleSkillTrainComment as _handleSkillTrainCommentImpl, _handleSkillTrainMerge as _handleSkillTrainMergeImpl } from './skillHandlers.js'
 import { type DelegateCallbacksHost, _dispatchDelegateNotify as _dispatchDelegateNotifyImpl, _adoptOrphanedStdoutWaitDelegates as _adoptOrphanedStdoutWaitDelegatesImpl, _retryDelegateNotifies as _retryDelegateNotifiesImpl, _persistSendToAgentIntent as _persistSendToAgentIntentImpl, _deliverInterruptedSendToAgentIntent as _deliverInterruptedSendToAgentIntentImpl, _persistInterruptedSendToAgentCallbacks as _persistInterruptedSendToAgentCallbacksImpl, _ensureDurableSendToAgentCallback as _ensureDurableSendToAgentCallbackImpl, handleCcbLocalAgentNotification as handleCcbLocalAgentNotificationImpl, handleCcbLocalAgentDelivered as handleCcbLocalAgentDeliveredImpl, flushCcbLocalAgentPendingOnFinalize as flushCcbLocalAgentPendingOnFinalizeImpl, queueCcbLocalAgentInject as queueCcbLocalAgentInjectImpl, injectCcbLocalAgentCallback as injectCcbLocalAgentCallbackImpl, tryCcbLocalAgentCallbackDispatch as tryCcbLocalAgentCallbackDispatchImpl, _queueSendToAgentCallback as _queueSendToAgentCallbackImpl, injectSendToAgentCallback as injectSendToAgentCallbackImpl, trySendToAgentCallbackDispatch as trySendToAgentCallbackDispatchImpl, _sendToAgentCallbackTurnAlreadyQueued as _sendToAgentCallbackTurnAlreadyQueuedImpl } from './delegateCallbacks.js'
 import { type DelegateSupervisionHost, _ensureDelegateInflightSurface as _ensureDelegateInflightSurfaceImpl, _projectDelegateInflightFromJob as _projectDelegateInflightFromJobImpl, _forgetDelegateInflight as _forgetDelegateInflightImpl, _dropDelegateInflightSurface as _dropDelegateInflightSurfaceImpl, _touchDelegateInflightSurface as _touchDelegateInflightSurfaceImpl, _armDelegateReconcileFollowup as _armDelegateReconcileFollowupImpl, _armDelegateReaper as _armDelegateReaperImpl, _delegateRunnerIdle as _delegateRunnerIdleImpl, _delegateChildAlive as _delegateChildAliveImpl, _forgetEvictedDelegateResumes as _forgetEvictedDelegateResumesImpl, _completeDelegateResumeClaim as _completeDelegateResumeClaimImpl, _persistAndCloseDelegateJobs as _persistAndCloseDelegateJobsImpl } from './delegateSupervision.js'
-import { type DelegateRuntimeHost, type DelegateTaskResult, _isDelegateHttpPath as _isDelegateHttpPathImpl, _hasValidDelegateContext as _hasValidDelegateContextImpl, _ensureDelegateJobStore as _ensureDelegateJobStoreImpl, _resolveDelegateParentEngine as _resolveDelegateParentEngineImpl, _resolveDelegateProgressTarget as _resolveDelegateProgressTargetImpl, _resolveDelegateParent as _resolveDelegateParentImpl, _markDelegateAncestorActivity as _markDelegateAncestorActivityImpl, handleDelegateTask as handleDelegateTaskImpl, _delegateResultToHttp as _delegateResultToHttpImpl, handleDelegateWait as handleDelegateWaitImpl, _runDelegateTask as _runDelegateTaskImpl, _runDelegateTaskCore as _runDelegateTaskCoreImpl, _runTaskboardDelegate as _runTaskboardDelegateImpl, _readDelegateMemoryPressure as _readDelegateMemoryPressureImpl, _tryReserveDelegateSlot as _tryReserveDelegateSlotImpl, _releaseDelegateSlot as _releaseDelegateSlotImpl, _waitForDelegateCapacity as _waitForDelegateCapacityImpl, _releasePreadmittedDelegateCapacity as _releasePreadmittedDelegateCapacityImpl, _admitDelegateCreate as _admitDelegateCreateImpl, _applyDelegateCapacityReject as _applyDelegateCapacityRejectImpl } from './delegateRuntime.js'
+import { assistantDelegation, type DelegateRuntimeHost, type DelegateTaskResult, _isDelegateHttpPath as _isDelegateHttpPathImpl, _hasValidDelegateContext as _hasValidDelegateContextImpl, _ensureDelegateJobStore as _ensureDelegateJobStoreImpl, _resolveDelegateParentEngine as _resolveDelegateParentEngineImpl, _resolveDelegateProgressTarget as _resolveDelegateProgressTargetImpl, _resolveDelegateParent as _resolveDelegateParentImpl, _markDelegateAncestorActivity as _markDelegateAncestorActivityImpl, handleDelegateTask as handleDelegateTaskImpl, _delegateResultToHttp as _delegateResultToHttpImpl, handleDelegateWait as handleDelegateWaitImpl, _runDelegateTask as _runDelegateTaskImpl, _runDelegateTaskCore as _runDelegateTaskCoreImpl, _runTaskboardDelegate as _runTaskboardDelegateImpl, _readDelegateMemoryPressure as _readDelegateMemoryPressureImpl, _tryReserveDelegateSlot as _tryReserveDelegateSlotImpl, _releaseDelegateSlot as _releaseDelegateSlotImpl, _waitForDelegateCapacity as _waitForDelegateCapacityImpl, _releasePreadmittedDelegateCapacity as _releasePreadmittedDelegateCapacityImpl, _admitDelegateCreate as _admitDelegateCreateImpl, _applyDelegateCapacityReject as _applyDelegateCapacityRejectImpl } from './delegateRuntime.js'
 import { type AdvisorHandlersHost, advisorConsultStore as advisorConsultStoreImpl, _ensureConsultBillingProjection as _ensureConsultBillingProjectionImpl, advisorConfigStore as advisorConfigStoreImpl, _projectAdvisorConsultSettled as _projectAdvisorConsultSettledImpl, _adviceFromConsult as _adviceFromConsultImpl, _advisorSessionKey as _advisorSessionKeyImpl, _closeStaleConsult as _closeStaleConsultImpl, _presentConsultBody as _presentConsultBodyImpl, _presentExistingConsult as _presentExistingConsultImpl, _freezeAdvisorTurn as _freezeAdvisorTurnImpl, _invocationFromLiveConsultTool as _invocationFromLiveConsultToolImpl, handleConsultAdvisor as handleConsultAdvisorImpl, _loadConsultHistoryTape as _loadConsultHistoryTapeImpl, _resolveAdvisorConsultExecution as _resolveAdvisorConsultExecutionImpl, _spawnCcbAdvisorConsult as _spawnCcbAdvisorConsultImpl, _advisorConsultRouteOverride as _advisorConsultRouteOverrideImpl, _spawnAdvisorConsult as _spawnAdvisorConsultImpl } from './advisorHandlers.js'
 import { type AskUserPermissionsHost, DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests, cancelDisconnectedAskUserForSession, handlePermissionResponse as handlePermissionResponseImpl, _broadcastPermissionSettled as _broadcastPermissionSettledImpl, handleEngineAskUser as handleEngineAskUserImpl, _finishInWindowAskUserWait as _finishInWindowAskUserWaitImpl, _compensateInWindowAskUserAnswer as _compensateInWindowAskUserAnswerImpl, _persistDetachedAskUserCard as _persistDetachedAskUserCardImpl, _patchDetachedAskUserResolved as _patchDetachedAskUserResolvedImpl, _loadDetachedAskUserCard as _loadDetachedAskUserCardImpl, _hydrateDetachedAskUserPending as _hydrateDetachedAskUserPendingImpl, _submitDetachedAskUserAnswer as _submitDetachedAskUserAnswerImpl, _forceDenyPendingPermission as _forceDenyPendingPermissionImpl, _reapCrashedSessionPendingPermissions as _reapCrashedSessionPendingPermissionsImpl, _settlePendingPermissionsForStop as _settlePendingPermissionsForStopImpl, _autoDenyPendingPermissions as _autoDenyPendingPermissionsImpl, _handlePeerBrowserPresence as _handlePeerBrowserPresenceImpl, _sweepStalePendingPermissions as _sweepStalePendingPermissionsImpl } from './askUserPermissions.js'
 export { DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests }
@@ -193,7 +175,8 @@ export { MAX_UPLOAD_SINGLE, MAX_UPLOAD_TOTAL, MAX_UPLOAD_FILE, SAFE_UPLOAD_EXTEN
 export { AUTO_DREAM_SCHEDULE_KEYS, normalizeAutoDreamSchedule } from './autoDreamSchedule.js'
 export { sanitizeAskUserQuestionUpdatedInput, sanitizeEngineAskUserQuestions, ASK_USER_QUESTION_STRING_MAX_LEN } from './askUserSanitize.js'
 export type { EngineAskUserSettlement } from './askUserSanitize.js'
-export { _buildSafeCodexRouteOverride, _buildSafeAntigravityRouteOverride, _buildSafeZcodeRouteOverride, _buildSafeGrokRouteOverride, CODEX_OFFICIAL_RELAY_PROVIDER_ID, CODEX_API_RELAY_ROUTE_KEYS, CODEX_OFFICIAL_RELAY_BASE_PATH, CODEX_ROUTE_PROVIDER_ID_RE, CODEX_ROUTE_BASE_URL_MAX, CODEX_ROUTE_PROVIDER_NAME_MAX } from './routeOverrides.js'
+import { _buildSafeCodexRouteOverride, _buildSafeAntigravityRouteOverride, _buildSafeZcodeRouteOverride, _buildSafeGrokRouteOverride, CODEX_OFFICIAL_RELAY_PROVIDER_ID, CODEX_API_RELAY_ROUTE_KEYS, CODEX_OFFICIAL_RELAY_BASE_PATH, CODEX_ROUTE_PROVIDER_ID_RE, CODEX_ROUTE_BASE_URL_MAX, CODEX_ROUTE_PROVIDER_NAME_MAX } from './routeOverrides.js'
+export { _buildSafeCodexRouteOverride, _buildSafeAntigravityRouteOverride, _buildSafeZcodeRouteOverride, _buildSafeGrokRouteOverride, CODEX_OFFICIAL_RELAY_PROVIDER_ID, CODEX_API_RELAY_ROUTE_KEYS, CODEX_OFFICIAL_RELAY_BASE_PATH, CODEX_ROUTE_PROVIDER_ID_RE, CODEX_ROUTE_BASE_URL_MAX, CODEX_ROUTE_PROVIDER_NAME_MAX }
 export { GATEWAY_PENDING_PERMISSION_TTL_MS, BLOCKING_USER_INPUT_TOOLS, _isBlockingUserInputTool, _permissionRequestExpiresAt, type PendingPermissionCatchupEntry, _pendingPermissionCatchupFrames, parsePermissionLookupQuery, projectRuntimePermissionSnapshot, attachPermissionSnapshotIfMissing } from './pendingPermissionSnapshot.js'
 
 void _stripPrivateRoutingFields
@@ -221,7 +204,10 @@ const DEFAULT_GATEWAY_FILE_POLICY_PORT: GatewayFilePolicyPort = {
 }
 
 registerGatewayPort('localExecution', DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT)
+installAssistantBoardPort()
+GatewayRuntimeState.installFeaturePorts()
 registerGatewayPort('preheat', DEFAULT_GATEWAY_PREHEAT_PORT)
+registerGatewayPort('preheatCodexRoute', _buildSafeCodexRouteOverride)
 registerGatewayPort('filePolicy', DEFAULT_GATEWAY_FILE_POLICY_PORT)
 registerGatewayPort('claudeOauthUserAgent', CLAUDE_OAUTH_USER_AGENT)
 registerGatewayPort('hasContainerCatalogEnv', hasContainerCatalogEnv)
@@ -325,7 +311,8 @@ export class Gateway extends GatewayRuntimeState {
     return view
   }
 
-  private readonly assistantRoutesIo: ReturnType<typeof buildAssistantRoutesIo>
+  private readonly assistantRoutesIo: ReturnType<typeof attachGatewayAssistant>
+  private readonly localTools: ReturnType<typeof bindGatewayTools>
   private readonly clientSessionsIo: ClientSessionsHttpIo = buildClientSessionsIo(this)
   private static readonly PENDING_PERMISSION_TTL_MS = GATEWAY_PENDING_PERMISSION_TTL_MS
   private static readonly DETACHED_ASK_USER_TTL_MS = DETACHED_ASK_USER_TTL_MS
@@ -333,6 +320,9 @@ export class Gateway extends GatewayRuntimeState {
   private _modelAuthority = ModelAuthorityConsumer.fromEnv(process.env, (event, fields) =>
     this.log.error(event, fields),
   )
+  /** @internal */ readonly _failClosedOnRunningCasMiss = failClosedOnRunningCasMiss
+  /** @internal */ readonly _runDurableDispatchAdmission = runDurableDispatchAdmission
+  /** @internal */ _hasSystemHelpRelay(): boolean { return this.localTools.hasSystemHelpRelay() }
   /** @internal */ _dispatchAuthority = DispatchAuthorityConsumer.fromEnv(process.env)
   private static readonly REPO_BIND_HELLO_GRACE_MS = REPO_BIND_HELLO_GRACE_MS
   private static readonly REPO_BIND_PENDING_TIMEOUT_MS = REPO_BIND_PENDING_TIMEOUT_MS
@@ -349,20 +339,21 @@ export class Gateway extends GatewayRuntimeState {
     super(deps.config.gateway.outboundRing ?? {})
     this.router = new Router(deps.agentsConfig)
     this.sessions = new SessionManager(deps.config)
-    this.assistantRoutesIo = buildAssistantRoutesIo(this, {
+    this.assistantRoutesIo = attachGatewayAssistant(this, {
+      delegation: assistantDelegation,
+      snapshotPeekProjection: () => this.sessions.snapshotPeekProjection(),
       uid: this.containerOwnerId(),
       port: () => this._resolveToolBrokerGatewayPort(),
-      router: loadDecisionRouter(join(paths.home, 'config', 'gcli.json'), ASSISTANT_DEFAULT_MODEL_MAP, { homeDir: paths.home }),
       replay: args => this.injectSendToAgentCallback(args),
       sendLocal: args => this.trySendToAgentCallbackDispatch(args),
       resolveGoal: jobId => this._activeSendToAgentCallbacks.get(jobId)?.goal,
-      broadcastInflightPush: (userId, frame) => this.broadcastInflightPush(userId, frame),
+    }, {
+      homeDir: paths.home,
+      clients: () => this.wsClients,
+      userId: ws => this.getWsUserId(ws),
     })
-    const personalAssistant = Boolean(this.assistantRoutesIo.coordination)
-    registerAssistantPromptProjector(key => assistantPromptProjector(key, personalAssistant))
-    registerAssistantTerminalHook(this, job => this.assistantRoutesIo.onDelegateTerminal(job))
     this.capsuleRuntime = installTurnAuthorityRuntime(this.sessions).capsuleRuntime
-    installSystemHelpRelay(this.sessions)
+    this.localTools = bindGatewayTools(this as unknown as DelegateRuntimeHost, () => this.sessions, () => this.log)
     this.sessions.onCcbTaskNotification = (session, payload) => {
       void this.handleCcbLocalAgentNotification(session, payload)
     }
@@ -488,20 +479,13 @@ export class Gateway extends GatewayRuntimeState {
   }
   private _ensureToolBrokerRuntime(): GatewayToolBrokerRuntime {
     const baselineSkillsDir = baselineSkillsDirSetting()
-    return (this._toolBrokerRuntime ??= createGatewayToolBrokerRuntime({
+    return (this._toolBrokerRuntime ??= this.localTools.createBroker({
       homeDir: paths.home,
       defaultMainModel: this.deps.config.defaults.model,
       approvalBridge: this._toolBrokerApprovalBridge(),
-      bindNativeAdmission: observeNativeDelegation()
-        ? key => bindNativeHookAdmission(this as unknown as DelegateRuntimeHost, key) : undefined,
       resolveGatewayPort: () => this._resolveToolBrokerGatewayPort(),
       resolveGatewayPortAuthority: () => this._resolveToolBrokerGatewayPortAuthority(),
-      resolveSystemHelpAttempt: (sessionKey) => activeSystemHelpAttemptBinding(this.sessions, sessionKey),
-      resolveSystemHelpContextFile: (sessionKey) => activeSystemHelpAttemptContextFile(this.sessions, sessionKey),
       ...(baselineSkillsDir ? { baselineSkillsDir } : {}),
-      registerAntigravityHook: true,
-      registerEfficiencyHook: true,
-      registerRemoteLaneBroker: true,
       log: this.log,
     }))
   }
@@ -538,27 +522,13 @@ export class Gateway extends GatewayRuntimeState {
     await reconcileGatewayRemoteSwarmOnBoot({ agentsConfig: this.deps.agentsConfig, log: this.log })
     await startImpl.call(this as unknown as GatewayLifecycleHost)
     this._resolveToolBrokerGatewayPortAuthority()
-    this._prewarmStandbyCc5ToolHostIfContainer()
-  }
-  private _prewarmStandbyCc5ToolHostIfContainer(): void {
-    if (!hasContainerCatalogEnv()) return
-    const executionRoot = join(paths.home, '.cc5-native-tools')
-    void stat(CC5_AUTHORITY_KEYRING_FILE)
-      .then(() => prewarmStandbyCc5ToolHost(executionRoot))
-      .catch((err) => {
-        const code = (err as NodeJS.ErrnoException | undefined)?.code
-        if (code !== 'ENOENT' && code !== 'EACCES') {
-          this.log.warn('standby cc5 toolhost prewarm failed', undefined, err)
-        }
-      })
+    this.localTools.prewarmStandbyIfContainer(paths.home)
   }
   public shutdown(exit = true): Promise<void> { return shutdownImpl.call(this as unknown as GatewayLifecycleHost, exit) }
   public get isShuttingDown(): boolean { return this._shuttingDown }
   private async _doShutdown(exit: boolean): Promise<void> {
     this._toolBrokerRuntime?.dispose()
-    await disposeStandbyCc5ToolHostPool().catch((err) => {
-      this.log.warn('standby cc5 toolhost dispose failed', undefined, err)
-    })
+    await this.localTools.disposeStandby()
     this.assistantRoutesIo.stop()
     return _doShutdownImpl.call(this as unknown as GatewayLifecycleHost, exit).finally(() => this.assistantRoutesIo.inbox.close())
   }
@@ -579,7 +549,7 @@ export class Gateway extends GatewayRuntimeState {
     this,
     {
       ultraOwner: () => this.containerOwnerId(),
-      handleSystemHelp: (req, res) => handleSystemHelpLocal(req, res, getSystemHelpRelay(this.sessions)),
+      handleSystemHelp: (req, res) => this.localTools.handleSystemHelp(req, res),
       handleRemoteSwarmLocal: (req, res, url) =>
         handleGatewayRemoteSwarmHttp({
           req, res, url,
@@ -648,9 +618,6 @@ export class Gateway extends GatewayRuntimeState {
   private getWsUserId(ws: WebSocket): string {
     const uid = (ws as WebSocket & { _userId?: unknown })._userId
     return typeof uid === 'string' && uid.length > 0 ? uid : 'default'
-  }
-  private broadcastInflightPush(userId: string, frame: SysAssistantInflight): void {
-    broadcastAssistantInflightToWsClients(this.wsClients, ws => this.getWsUserId(ws), userId, frame, containerOwnerSetting())
   }
   private static makePeerKey = makePeerKey
   /** @internal */ isHttps(req: IncomingMessage): boolean { return isHttpsImpl.call(this as unknown as GatewayHttpHost, req) }

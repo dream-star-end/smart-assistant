@@ -24,7 +24,7 @@ import {
   _unservedActiveTurnReplay,
   preparedModelSwitchCatchupFrame,
 } from './contracts/routeHelloReplay.js'
-import { readV3MasterSinkConfig } from './v3MasterSink.js'
+import { hasDirectMaster } from './gatewayRuntimeSettings.js'
 import { type WsConnectionHost, makeWsPeerKey } from './wsFrameDelivery.js'
 
 export type AutoResumeFromHelloPeers = Array<{
@@ -340,7 +340,7 @@ export async function autoResumeFromHello(
         // no-op:该 turn 仍在飞,前端会收到重播的流式帧。
       } else {
         const terminalEntry = lookupRecentTerminalEntry(session, inFlightCmid, {
-          masterAuthoritative: readV3MasterSinkConfig() !== null,
+          masterAuthoritative: hasDirectMaster(),
         })
         const outcome = terminalEntry?.outcome
         const basePeer = { id: peerId, kind: 'dm' as const }

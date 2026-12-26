@@ -5,7 +5,7 @@
 
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { isIPv4 } from "node:net";
+import { matchesPinnedDesktopOrigin } from "../transport/localEndpoints.js";
 import { createDesktopReleaseSettings, type DesktopReleaseSettings } from "../configRegistry/desktopReleaseSettings.js";
 import { readDesktopPublicHost } from "../desktop/publicHost.js";
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
@@ -91,7 +91,7 @@ function buildManifest(settings: DesktopReleaseSettings, personalHost?: string):
   // pin the same IP. The release tag still has to match that IP exactly.
   const ip = readDesktopPublicHost({ OC_DESKTOP_PUBLIC_HOST: publicHost });
   const tunnel = personal && site && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/.test(site);
-  const origin = tunnel && ip && isIPv4(ip) && baseUrl === `https://${ip}`
+  const origin = tunnel && ip && matchesPinnedDesktopOrigin(ip, baseUrl)
     ? baseUrl
     : site;
   const siteId = personal && origin ? createHash("sha256").update(origin).digest("hex").slice(0, 16) : null;

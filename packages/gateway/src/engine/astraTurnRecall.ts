@@ -1,5 +1,4 @@
-import { readRankedTurnContext } from '../contextFacade.js'
-import { digest, label, matchTopic } from '../contracts/engineRecallTopic.js'
+import { digest, label, recallPointer, recallTopic } from '../contracts/engineRecallTopic.js'
 
 export interface RecallCatalog {
   skills: { name: string; description: string }[]
@@ -18,31 +17,14 @@ function best(items: Hit[]) {
     .slice(0, 3).map(x => x.line)
 }
 
-const pointer = /^\s*[-*] +\[([^\]]{1,160})\]\(memory\/([\w-]{1,64}\.md)\)\s*(?:—\s*(.*))?$/u
-
-function topic(query: string) {
-  return matchTopic(query.replace(/请帮我|帮我|帮忙|检查一下|看看|需要|一下|这个|使用|分析|专家|委派|\b(?:please|could|would|should|explain|about|that|this|the|and|you|with|what|how|help|make|check|show|tell|more|give)\b/gi, ' '))
-}
-
-/** The authority still performs the access, identity, scan and post-read
- * revocation checks. Mirror MemoryDir.renderForInjectionReadonly, but check
- * expiry only for strong candidates instead of serially opening every note. */
-export async function readTurnRecallIndex(sessionId: string, query: string) {
-  const score = topic(query.slice(0, 320))
-  const context = await readRankedTurnContext(sessionId, pointer, score)
-  return context?.status === 'ready'
-    ? context.sources.find(source => source.kind === 'core-index')?.content ?? null
-    : null
-}
-
 function references(query: string, index: string, catalog: RecallCatalog, memoryFile: RegExp) {
-  const score = topic(query)
+  const score = recallTopic(query)
   const words = new Set(query.match(/[a-z0-9_-]+/gi) ?? [])
   const named = (name: string) => /[\u4e00-\u9fff]/.test(name)
     ? name.length > 1 && query.includes(name.toLowerCase()) : words.has(name.toLowerCase())
   const memory: Hit[] = []
   for (const row of index.slice(0, 25600).split('\n')) {
-    const m = pointer.exec(row)
+    const m = recallPointer.exec(row)
     if (!m || !memoryFile.test(m[2]!) || label(m[2]!, 170) !== m[2]) continue
     const title = label(m[1]!, 54)
     const hook = label(m[3] ?? '', 54)

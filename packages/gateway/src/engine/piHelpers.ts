@@ -98,6 +98,7 @@ export interface PiTurnContext {
 }
 
 export interface PiTurnSettlementHost {
+  classifyError(detail: string): ClassifiedErrorCode
   clearActiveIf(ctx: PiTurnContext): void
   emitExternalBilling(event: EngineExternalBillingEvent): void
   syncStreamWatchdog?(ctx: PiTurnContext): void
@@ -460,12 +461,7 @@ export function clearPiStreamStallTimer(ctx: PiTurnContext): void {
   }
 }
 
-export function envMs(name: string, fallback: number): number {
-  const raw = process.env[name]?.trim()
-  if (!raw) return fallback
-  const n = Number(raw)
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
-}
+
 
 const UNEXECUTED_TOOL_DISCARDED_NOTICE = '流式输出中断，未执行该工具调用'
 

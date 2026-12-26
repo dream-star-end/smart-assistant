@@ -9,7 +9,7 @@ import {
   ClientTimelineCursorStaleError,
   SESSION_LIST_LIMIT_MAX,
   batchClientSessions,
-  classifyClientSessions,
+  clientSessionIsActive,
   decodeClientTimelineCursor,
   encodeClientTimelineCursor,
   getClientSession,
@@ -372,10 +372,7 @@ export function isSessionEnsureProbe(data: { messages?: unknown; _baseSyncedAt?:
   return Array.isArray(data.messages) && data.messages.length === 0
 }
 
-export async function clientSessionIsActive(sessionId: string, userId: string): Promise<boolean> {
-  const [state] = await classifyClientSessions([{ sessionId, userId }])
-  return state?.state === 'active'
-}
+export { clientSessionIsActive }
 
 export function _parseHistoryRevisionCursor(raw: string | null): number | undefined {
   if (raw === null || !/^(0|[1-9]\d*)$/.test(raw)) return undefined

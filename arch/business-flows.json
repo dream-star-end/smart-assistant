@@ -127,7 +127,9 @@
         "packages/gateway/src/contracts/engineCodexError.ts",
         "packages/gateway/src/contracts/engineCollaboration.ts",
         "packages/web-react/src/lib/turnEffortCapabilities.ts",
-        "packages/protocol/src/serviceTiers.ts"
+        "packages/protocol/src/serviceTiers.ts",
+        "packages/gateway/src/__tests__/codexManagedControl.probe.mjs",
+        "packages/gateway/src/__tests__/codexManagedRunner.probe.mjs"
       ],
       "reads": [],
       "writes": [
@@ -457,7 +459,9 @@
         "packages/mcp-memory/src/coreMemory*",
         "packages/gateway/src/contracts/engineRecallTopic.ts",
         "packages/gateway/src/engine/memoryMcpLaunch.ts",
-        "packages/mcp-memory/src/memoryRuntimeSettings.ts"
+        "packages/mcp-memory/src/memoryRuntimeSettings.ts",
+        "packages/commercial/src/openai/platformSkillEmbedding.ts",
+        "packages/storage/src/paths.ts"
       ],
       "reads": [],
       "writes": [
@@ -471,7 +475,8 @@
         "packages/storage/src/__tests__/projectMemoryDir.test.ts",
         "packages/gateway/src/__tests__/astraTurnRecall.test.ts",
         "packages/gateway/src/__tests__/mcpMemoryEntry.test.ts",
-        "packages/mcp-memory/src/__tests__/markdownHybridIndex.test.ts"
+        "packages/mcp-memory/src/__tests__/markdownHybridIndex.test.ts",
+        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts"
       ],
       "targets": [
         "project-context"
@@ -530,7 +535,11 @@
         "packages/commercial/src/agent-sandbox/v3ImageHandoff.ts",
         "deploy/v5-selfhost/",
         "packages/commercial/src/configRegistry/desktopReleaseSettings.ts",
-        "packages/commercial/src/types/containerErrors.ts"
+        "packages/commercial/src/types/containerErrors.ts",
+        "packages/gateway/src/session/turnGeneration.ts",
+        "packages/gateway/src/session/sealedTurnSlot.ts",
+        "packages/cli/scripts/build-turn-generation.mjs",
+        "packages/cli/scripts/build-container-gateway.mjs"
       ],
       "reads": [],
       "writes": [
@@ -543,7 +552,10 @@
       "tests": [
         "packages/commercial/src/__tests__/releaseNotices.test.ts",
         "packages/commercial/src/__tests__/desktopReleases.test.ts",
-        "packages/commercial/src/__tests__/cutoverReadiness.test.ts"
+        "packages/commercial/src/__tests__/cutoverReadiness.test.ts",
+        "packages/gateway/src/__tests__/turnGeneration.test.ts",
+        "scripts/__tests__/turnGenerationLoader.test.mjs",
+        "scripts/v5-selfhost-turn-rollout-smoke.sh"
       ],
       "targets": [
         "master",
@@ -766,7 +778,12 @@
         "packages/gateway/src/execEnv/",
         "packages/gateway/src/contracts/engineSystemHelp.ts",
         "packages/gateway/src/contracts/engineMcpNames.ts",
-        "packages/gateway/src/contracts/launchNames.ts"
+        "packages/gateway/src/contracts/launchNames.ts",
+        "packages/gateway/src/transport/remoteMcpRpc.ts",
+        "packages/gateway/src/transport/connectorEndpoint.ts",
+        "packages/mcp-memory/src/stdioProxy.ts",
+        "packages/mcp-memory/src/daemonProtocol.ts",
+        "packages/mcp-memory/src/sessionContext.ts"
       ],
       "reads": [
         "action.receipt"
@@ -784,7 +801,9 @@
         "packages/gateway/src/execEnv/__tests__/toolBrokerOcpBridge.test.ts",
         "packages/gateway/src/__tests__/toolBrokerSystemHelpEnv.test.ts",
         "packages/gateway/src/__tests__/mcpRemoteBridge.test.ts",
-        "packages/gateway/src/__tests__/delegateContext.test.ts"
+        "packages/gateway/src/__tests__/delegateContext.test.ts",
+        "packages/gateway/src/__tests__/ocRemoteMcpClient.test.ts",
+        "packages/mcp-memory/src/__tests__/mcpDaemonStaticGuards.test.ts"
       ],
       "targets": [
         "gateway",
@@ -834,7 +853,9 @@
         "packages/protocol/src/ocp/",
         "packages/protocol/src/httpContracts.ts",
         "packages/gateway/src/contracts/httpErrorEnvelope.ts",
-        "packages/gateway/src/contracts/requestIo.ts"
+        "packages/gateway/src/contracts/requestIo.ts",
+        "packages/storage/package.json",
+        "packages/storage/src/paths.ts"
       ],
       "reads": [],
       "writes": [
@@ -912,6 +933,45 @@
       "tests": [
         "packages/web-react/src/lib/api/browserTransport.test.ts",
         "packages/web-react/src/lib/adapters/webAdapters.test.ts"
+      ]
+    },
+    {
+      "id": "J24",
+      "title": "Web 首屏和工作区按需加载",
+      "keywords": [
+        "首屏加载",
+        "懒加载",
+        "分包",
+        "冷启动输入"
+      ],
+      "paths": [
+        "packages/web-react/browser-tests/harness-page.mjs",
+        "packages/web-react/browser-tests/goal-start-harness.tsx",
+        "packages/web-react/browser-tests/process-disclosure-app-server.mjs",
+        "packages/web-react/src/appLazyViews.tsx",
+        "packages/web-react/src/AppShellGate.tsx",
+        "packages/web-react/vite.config.ts"
+      ],
+      "reads": [],
+      "writes": [
+        "browser.lazy-entry"
+      ],
+      "journey": "冷启动 → 会话可交互 → 首次打开工作区 → 命令与状态回读",
+      "identity": "build + session + lazy module",
+      "expect": "首屏不预先执行所有工作区；首开异步模块样式齐全，真实点击后仍收到同会话结果",
+      "counterexample": "未访问工作区拖住首页、按需模块缺少样式、输入被初始化覆盖、仅有 HTTP 回执没有交互终态",
+      "tests": [
+        "packages/web-react/browser-tests/advisor-task-recovery.node-test.mjs",
+        "packages/web-react/browser-tests/login-topup.node-test.mjs",
+        "packages/web-react/browser-tests/ocv5-210-advisor-ui.node-test.mjs",
+        "packages/web-react/browser-tests/roundtable.node-test.mjs",
+        "packages/web-react/browser-tests/sites-workspace.node-test.mjs",
+        "packages/web-react/browser-tests/swarm-board.node-test.mjs",
+        "packages/web-react/browser-tests/task-approval-card.node-test.mjs",
+        "packages/web-react/src/lib/firstScreenBudget.test.ts"
+      ],
+      "targets": [
+        "web"
       ]
     }
   ],

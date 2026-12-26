@@ -99,6 +99,7 @@ import {
   makeTurnTapeStateHandler,
   type ServerAuthoredHandler,
 } from "../../http/internalServerAuthored.js";
+import { prepareSearchEmbedding } from "../../openai/platformSkillEmbedding.js";
 import { fetchPlatformFlash } from "../../http/proxy/shared.js";
 import { createCronDeliveryInboxMessage, createInboxMessage } from "../../inbox/inbox.js";
 import {
@@ -232,6 +233,7 @@ export function assembleAuxAndInboxHandlers(
     identityRepo,
     redis: deps.redis,
     platformFlashApiKey: deps.cfg.OPENCODE_GO_API_KEY,
+    prepareEmbedding: prepareSearchEmbedding,
     platformFlashFetch: fetchPlatformFlash,
     minicheckDispatcher: directEgressDispatcher,
   });

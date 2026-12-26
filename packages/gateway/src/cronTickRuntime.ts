@@ -54,7 +54,7 @@ import {
   claimCronDelegateExecution,
   enqueueCronOccurrenceJob,
   settleCronDelegateJob,
-} from './delegateCronIdempotency.js'
+} from './jobs/cronDelegateJobs.js'
 import type { DelegateJobStore } from './delegateJobs.js'
 import { isDelegateNotifierEffective, isDelegateSmEnabled } from './gatewayRuntimeSettings.js'
 import { createLogger } from './logger.js'

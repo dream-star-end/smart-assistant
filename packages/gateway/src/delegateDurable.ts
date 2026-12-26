@@ -7,8 +7,8 @@
  * commercial PG migration). Flag OC_DELEGATE_DURABLE defaults off.
  */
 import { mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
+import { resolveDelegateJobsDbPath } from './gatewayRuntimeSettings.js'
 import Database from 'better-sqlite3'
 import type {
   DelegateCallback,
@@ -177,12 +177,7 @@ CREATE INDEX IF NOT EXISTS idx_delegate_jobs_expires_at
   ON delegate_jobs(expires_at);
 `
 
-export function resolveDelegateJobsDbPath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.OPENCLAUDE_DELEGATE_JOBS_DB?.trim()
-  if (override) return override
-  const home = env.OPENCLAUDE_HOME?.trim() || join(homedir(), '.openclaude')
-  return join(home, 'delegate-jobs.db')
-}
+export { resolveDelegateJobsDbPath }
 
 type SqliteDb = InstanceType<typeof Database>
 

@@ -1,5 +1,5 @@
 import { hasDirectMaster, standbyToolHostSettings } from './gatewayRuntimeSettings.js'
-import { preheatRequiresRoute } from './contracts/enginePreheat.js'
+import { preheatRequiresRoute, isRemoteChatModel } from './contracts/enginePreheat.js'
 import {
   isCanonicalSessionId,
   isHiddenSystemAgentId,
@@ -7,11 +7,11 @@ import {
   type SessionWorkspaceMode,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
-import { isRemoteChatModel } from './cc5SessionBackend.js'
-import { getSharedStandbyToolHostPool } from './execEnv/remoteToolHostPool.js'
-import { resolveLocalExecutionIfEnforced, localExecutionOverride } from './localExecution.js'
+import { resolveGatewayPort } from './gatewayTypes.js'
+import type { getSharedStandbyToolHostPool } from './execEnv/remoteToolHostPool.js'
+import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
 import { resolveEngine } from './engine/registry.js'
-import { _buildSafeCodexRouteOverride } from './routeOverrides.js'
+import type { _buildSafeCodexRouteOverride } from './routeOverrides.js'
 import type { PreheatPreparation } from './speculativePreheat.js'
 
 const ENGINE_PREHEAT_AGENT_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/
@@ -83,6 +83,8 @@ export function validateEnginePreheatBody(parsed: unknown): EnginePreheatValidat
 }
 
 export type SessionPreheatHost = {
+  _localExecution?: Pick<LocalExecutionPort, 'localExecutionOverride' | 'resolveLocalExecutionIfEnforced'>
+  buildPreheatCodexRoute?: typeof _buildSafeCodexRouteOverride
   log: { info: (msg: string, fields?: unknown) => void; warn: (msg: string, fields?: unknown, err?: unknown) => void }
   sessions: {
     getByKey: (key: string) => unknown
@@ -108,8 +110,8 @@ async function warmRemoteStandbyToolHostIfAvailable(
   if (!inContainer || rawStandby === '0' || rawStandby === 'false' || rawStandby === 'off') {
     return false
   }
-  return await getSharedStandbyToolHostPool()
-    .prewarm(DEFAULT_REMOTE_TOOLHOST_ROOT, process.env)
+  return await resolveGatewayPort<typeof getSharedStandbyToolHostPool>('standbyToolHostPool')()
+    .prewarm(DEFAULT_REMOTE_TOOLHOST_ROOT)
     .catch(() => false)
 }
 
@@ -166,6 +168,8 @@ export async function runSessionPreheat(
 
   const cfg = await host._getAgentsConfig()
   const agent = cfg.agents.find((a) => a.id === aid) ?? ({ id: aid } as AgentDef)
+  const { resolveLocalExecutionIfEnforced, localExecutionOverride } =
+    host._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
   const preExec = await resolveLocalExecutionIfEnforced({
     agent,
     kind: 'prewarm',
@@ -180,7 +184,9 @@ export async function runSessionPreheat(
       host.log.info('engine_preheat_skipped', { sessionKey, outcome: 'skipped_route_unknown' })
       return
     }
-    const route = _buildSafeCodexRouteOverride({
+    const buildRoute = host.buildPreheatCodexRoute ??
+      resolveGatewayPort<typeof _buildSafeCodexRouteOverride>('preheatCodexRoute')
+    const route = buildRoute({
       agent, model: preExec.canonicalModel, authority: preExec,
       rawRoute: row.codexRouteHint, officialRelayPort: host.deps.config.gateway?.port ?? 0,
     })

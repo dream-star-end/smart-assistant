@@ -34,3 +34,7 @@ export function siteDbTlsSettings(env: NodeJS.ProcessEnv = process.env) {
 export function siteDbDisplayLabels(env: NodeJS.ProcessEnv = process.env) {
   return { node: env.OC_SITEDB_NODE_NAME || 'auto', region: env.OC_SITEDB_REGION || 'default' }
 }
+
+export function siteDbPoolLimitSetting(env: NodeJS.ProcessEnv = process.env) {
+  return env.OC_SITE_DB_AGENT_SITE_POOL_MAX
+}

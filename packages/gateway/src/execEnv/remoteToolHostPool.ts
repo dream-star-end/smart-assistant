@@ -2,6 +2,7 @@
  * Process-level single-slot standby prewarm pool for UID-local `RemoteToolHost` (`--standby`).
  * Lives in `rt-exec-env` (rank 0): 100% async FS, zero `syncIo`, zero `emptyCatch`, zero `R3-env`.
  */
+import { desktopNativeProbeSettings, standbyToolHostInheritance } from '../gatewayRuntimeSettings.js'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
@@ -30,9 +31,6 @@ const DEFAULT_CLAIM_WAIT_MS = 15_000
 const DEFAULT_STOP_TIMEOUT_MS = reg('gateway.remote_tool_host_pool.default_stop_timeout_ms', 4_000, 'ms', 'Graceful stop wait timeout before SIGKILL on standby tool host')
 const MAX_READY_LINE_BYTES = reg('gateway.remote_tool_host_pool.max_ready_line_bytes', 64 * 1024, 'bytes', 'Maximum standby_ready NDJSON handshake line size', 'L0_physical')
 const MAX_STANDBY_ENV_OVERRIDE_KEYS = reg('gateway.remote_tool_host_pool.max_standby_env_override_keys', 128, 'keys', 'Maximum sanitized env override keys accepted on standby claim', 'L1_protocol')
-
-const STANDBY_CREDENTIAL_ENV_RE =
-  /(?:^|_)(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET|PASSWORD|PRIVATE_KEY|COOKIE|SESSION_TOKEN|BEARER|CREDENTIAL)(?:$|_)|^(?:ANTHROPIC|CLAUDE_CODE_OAUTH|OPENAI|GEMINI|GOOGLE|GROK|XAI|DEEPSEEK|OPENCLAUDE_V3_CONTAINER_TOKEN|OPENCLAUDE_TOOL_BROKER_|OC_TOOL_BROKER_)/i
 
 export interface StandbyPrewarmOptions {
   readonly maxInputBytes?: number
@@ -70,12 +68,13 @@ export function buildStandbyBaseEnv(
   baseEnv: NodeJS.ProcessEnv = {},
   options?: StandbyPrewarmOptions,
 ): NodeJS.ProcessEnv {
-  const sanitized: NodeJS.ProcessEnv = {}
-  for (const [key, value] of Object.entries(baseEnv)) {
-    if (value === undefined) continue
-    if (STANDBY_CREDENTIAL_ENV_RE.test(key)) continue
-    sanitized[key] = value
-  }
+  return finishStandbyEnvironment(standbyToolHostInheritance(baseEnv), options)
+}
+
+function finishStandbyEnvironment(
+  sanitized: NodeJS.ProcessEnv,
+  options?: StandbyPrewarmOptions,
+): NodeJS.ProcessEnv {
   return buildToolHostChildEnv({
     ...sanitized,
     IS_SANDBOX: '1',
@@ -206,10 +205,10 @@ export class StandbyRemoteToolHostPool {
 
   prewarm(
     executionRoot: string,
-    baseEnv: NodeJS.ProcessEnv,
+    baseEnv?: NodeJS.ProcessEnv,
     options?: StandbyPrewarmOptions,
   ): Promise<boolean> {
-    if (this.disabled || this.disposed || isDesktopExecEnvEnabled(baseEnv)) {
+    if (this.disabled || this.disposed || isDesktopExecEnvEnabled(baseEnv ?? desktopNativeProbeSettings())) {
       return Promise.resolve(false)
     }
     const supervisorPath = options?.supervisorPath ?? this.defaultSupervisorPath
@@ -230,7 +229,7 @@ export class StandbyRemoteToolHostPool {
 
     const lifecycleId = randomUUID()
     const root = join(executionRoot, `remotev4-standby-${lifecycleId}`)
-    const standbyEnv = buildStandbyBaseEnv(baseEnv, options)
+    const standbyEnv = finishStandbyEnvironment(standbyToolHostInheritance(baseEnv), options)
 
     let resolveReady!: (ready: boolean) => void
     const readyPromise = new Promise<boolean>((resolve) => {

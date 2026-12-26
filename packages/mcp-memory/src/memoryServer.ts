@@ -19,7 +19,7 @@ import { filterAdvisorReadOnlyMcpTools, isAdvisorReadOnlyMcpTool } from './advis
 import { handleTaskApprove, handleTaskComment, handleTaskCreate, handleTaskGet, handleTaskList, handleTaskUpdate } from './taskboardMcp.js'
 import { ASSISTANT_MCP_TOOLS, SKILL_PROPOSE_TOOL, TASKBOARD_MCP_TOOLS, filterMemoryMcpTools, normalizeAskUserQuestions, REMOTE_SWARM_TOOLS, TOOLS } from './toolDefs.js'
 import { handleRemoteSwarmTool, isRemoteSwarmEnabled, isRemoteSwarmToolName } from './remoteSwarmMcp.js'
-import { handlePresentOptions, shouldListPresentOptions } from './presentOptions.js'
+import { handlePresentOptions, shouldListPresentOptions, usesCursorQuestionBridge } from './presentOptions.js'
 import { handleSystemProposal } from './systemProposal.js'
 import { handlePresentTaskApproval, shouldListPresentTaskApproval } from './presentTaskApproval.js'
 import { createMcpMemorySession, toolError, toolOk, type McpCallToolRequest, type McpMemorySession } from './memoryServerSession.js'
@@ -185,7 +185,7 @@ async function handleListTools(s: McpMemorySession) {
   // ask_user 默认不暴露(Cursor 已改走正文 ```options 围栏)。仅当
   // OC_ASK_USER_MCP=1 且本进程是 Cursor 主会话时才恢复暴露。
   // discovery 过滤不是授权边界,CallTool 侧还有短路兜底。
-  if (s.ctx.delegationDepth > 0 || !(s.ctx.engineId === 'cursor') || !s.ctx.askUserMcpEscape) {
+  if (s.ctx.delegationDepth > 0 || !usesCursorQuestionBridge(s.ctx.engineId) || !s.ctx.askUserMcpEscape) {
     base = base.filter((t) => t.name !== 'ask_user')
   }
   // present_options 默认对 Cursor 主会话暴露(不看 OC_ASK_USER_MCP)。
@@ -419,7 +419,7 @@ async function handleAskUser(s: McpMemorySession, args: { questions?: unknown } 
       }),
     )
   }
-  if (!(s.ctx.engineId === 'cursor')) {
+  if (!usesCursorQuestionBridge(s.ctx.engineId)) {
     return toolError(
       'ask_user is only available on the Cursor engine; use the engine-native question tool',
     )

@@ -1,4 +1,4 @@
-import type { ModelAuthorityEngine } from '@openclaude/protocol'
+import { boxClaudeRunner, type ModelAuthorityEngine } from '@openclaude/protocol'
 
 /** Session warm-up is not a turn. Only a route-pinned thread must wait for
  * the matching route before startup/reconnect can consult the rollout store.
@@ -17,4 +17,9 @@ const PREHEAT_ROUTES: Readonly<Partial<Record<string, PreheatRoute>>> = Object.f
 /** A missing projection on a non-enforcing host retains the legacy fallback. */
 export function preheatRequiresRoute(engine: string | undefined): boolean {
   return typeof engine === 'string' && PREHEAT_ROUTES[engine] === 'pinned-thread'
+}
+
+/** Remote-pool catalog ids always end in `-remote` (remoteBrainPool toRemotePoolModelId). */
+export function isRemoteChatModel(model: string): boolean {
+  return model.endsWith('-remote') || boxClaudeRunner(model) === 'interactive'
 }

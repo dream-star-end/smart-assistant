@@ -205,10 +205,16 @@ function parseRelay(row: RawRelayCredentialRow): RelayCredentialRow {
   };
 }
 
+// Subscription bindings and API relay groups share the same provider namespace,
+// but only API groups additionally require the api_relay kind.
+export function isCodexAccountProvider(provider: unknown): provider is "codex" {
+  return provider === "codex";
+}
+
 /** Relay credential management, initial routing and handoff must agree on the
  * same group class. Enabled/status checks remain specific to each operation. */
 export function isCodexRelayGroup(group: Pick<AccountGroupRow, "kind" | "provider">): boolean {
-  return group.kind === "api_relay" && group.provider === "codex";
+  return group.kind === "api_relay" && isCodexAccountProvider(group.provider);
 }
 
 export function assertSupportedGroupCombo(kind: AccountGroupKind, provider: AccountGroupProvider): void {

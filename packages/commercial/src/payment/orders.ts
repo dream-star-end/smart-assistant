@@ -42,6 +42,7 @@ import {
 import { DEFAULT_ORG_MAX_MEMBERS, fulfillOrgProvisionTx } from "../org/orgProvision.js";
 import { installOrgLedgerPort } from "../billing/orgLedger.js";
 import { PAYMENT_PROVIDERS, type PaymentProvider } from "./gateway.js";
+import { paymentChannelPolicy } from "./providerPolicy.js";
 import {
   FIRST_TOPUP_PLAN_CODE,
   FirstTopupAlreadyUsedError,
@@ -1002,7 +1003,7 @@ export async function markOrderPaid(
     //   防毫秒级清理竞态导致“已扣款永久 409 丢账”；canceled/refunded 及虎皮椒 expired 仍拒付。
     const canCompensateExpiredWechat =
       current.status === "expired" &&
-      current.provider === "wechat_v3" &&
+      paymentChannelPolicy(current.provider)?.expiredOrderCompensation === true &&
       input.expectedProvider === "wechat_v3" &&
       input.expectedAmountCents !== undefined &&
       incomingProviderOrder !== null;

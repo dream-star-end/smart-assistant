@@ -7,7 +7,7 @@
  * socket and nothing else — NO MCP SDK, NO storage, NO JSON-RPC parsing — so a
  * proxy costs ~12–15 MiB RSS / one short-lived PID instead of 45–60 MiB.
  *
- * Imports are restricted to node builtins plus the two pure helper modules
+ * Imports are restricted to node builtins plus the two dependency-free helper modules
  * (daemonProtocol.ts, sessionContext.ts). Keep it that way: the proxy bundle size
  * is the whole point.
  *
@@ -20,19 +20,18 @@
  */
 import { type ChildProcess, spawn } from 'node:child_process'
 import { chmodSync, lstatSync, mkdirSync } from 'node:fs'
-import { type Socket, connect } from 'node:net'
 import { dirname, join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 
 import {
-  DAEMON_PROTOCOL_VERSION,
-  type DaemonAck,
-  type DaemonHello,
-  encodeLine,
+  type DaemonHandshakeResult,
   isDaemonModeEnabled,
   resolveDaemonSocketPath,
+  tryDaemonHandshake,
 } from './daemonProtocol.js'
-import { DAEMON_INHERIT_ENV_KEYS } from './sessionContext.js'
+import { type StdioLaunchSession, createStdioLaunchSession } from './sessionContext.js'
+
+export { buildDaemonEnv } from './sessionContext.js'
 
 export interface StdioProxyOptions {
   readonly env: NodeJS.ProcessEnv
@@ -51,16 +50,14 @@ export interface StdioProxyOptions {
   readonly onExit: (code: number) => void
 }
 
-const HANDSHAKE_TIMEOUT_MS = 5_000
 const RETRY_DELAY_MS = 50
 const STDOUT_WRITE_SLICE_BYTES = 16 * 1024
 export const STDOUT_FLUSH_TIMEOUT_MS = 5_000
 export const STDOUT_MAX_STALLED_CHECKS = 12
 
-type ConnectResult =
-  | { readonly kind: 'ok'; readonly socket: Socket; readonly leftover: Buffer }
-  | { readonly kind: 'unavailable' }
-  | { readonly kind: 'refused'; readonly reason: string }
+type ProxySessionOptions = Omit<StdioProxyOptions, 'env' | 'cwd'> & {
+  readonly session: StdioLaunchSession
+}
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
@@ -95,86 +92,11 @@ function socketLooksTrusted(path: string, uid: number | undefined): boolean {
   }
 }
 
-function tryHandshake(socketPath: string, hello: DaemonHello): Promise<ConnectResult> {
-  return new Promise((resolve) => {
-    const socket = connect(socketPath)
-    let settled = false
-    let buf = Buffer.alloc(0)
-    const finish = (r: ConnectResult) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      socket.off('data', onData)
-      socket.off('error', onError)
-      socket.off('close', onClose)
-      if (r.kind !== 'ok') socket.destroy()
-      else socket.pause()
-      resolve(r)
-    }
-    const timer = setTimeout(
-      () => finish({ kind: 'refused', reason: 'handshake timeout' }),
-      HANDSHAKE_TIMEOUT_MS,
-    )
-    const onError = () => finish({ kind: 'unavailable' })
-    const onClose = () => finish({ kind: 'refused', reason: 'daemon closed during handshake' })
-    const onData = (chunk: Buffer) => {
-      buf = Buffer.concat([buf, chunk])
-      const nl = buf.indexOf(0x0a)
-      if (nl < 0) return
-      let ack: DaemonAck
-      try {
-        ack = JSON.parse(buf.subarray(0, nl).toString('utf8')) as DaemonAck
-      } catch {
-        return finish({ kind: 'refused', reason: 'malformed ack' })
-      }
-      if (ack?.type === 'oc-mcp-ack' && ack.ok === true && ack.v === DAEMON_PROTOCOL_VERSION) {
-        return finish({ kind: 'ok', socket, leftover: buf.subarray(nl + 1) })
-      }
-      const reason = ack && ack.ok === false ? `${ack.code}: ${ack.message}` : 'unexpected ack'
-      finish({ kind: 'refused', reason })
-    }
-    socket.once('connect', () => socket.write(encodeLine(hello)))
-    socket.on('data', onData)
-    socket.on('error', onError)
-    socket.on('close', onClose)
-  })
-}
-
-function isEphemeralLaunchHome(home: string, openClaudeHome: string): boolean {
-  const normHome = home.replace(/\/+$/, '')
-  const normOcHome = openClaudeHome.replace(/\/+$/, '')
-  return (
-    normHome.startsWith(`${normOcHome}/antigravity-cli/launch/`) ||
-    normHome.startsWith('/tmp/openclaude-')
-  )
-}
-
-/**
- * Sanitised env for a freshly spawned daemon: process-global keys + runtime basics +
- * daemon tunables ONLY. Session identity (agent id, session key, token files,
- * train-run id …) must never become the daemon's ambient environment.
- */
-export function buildDaemonEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const daemonEnv: NodeJS.ProcessEnv = {}
-  for (const key of DAEMON_INHERIT_ENV_KEYS) {
-    if (env[key] !== undefined) daemonEnv[key] = env[key]
-  }
-  const ocHome = env.OPENCLAUDE_HOME?.trim()
-  if (ocHome && daemonEnv.HOME && isEphemeralLaunchHome(daemonEnv.HOME, ocHome)) {
-    daemonEnv.HOME = dirname(ocHome)
-  }
-  for (const key of Object.keys(env)) {
-    if (key.startsWith('OC_MCP_MEMORY_DAEMON')) daemonEnv[key] = env[key]
-  }
-  return daemonEnv
-}
-
 function spawnDaemon(
   serverCmd: readonly string[],
   socketPath: string,
-  env: NodeJS.ProcessEnv,
+  daemonEnv: StdioLaunchSession['daemonEnv'],
 ): void {
-  const daemonEnv = buildDaemonEnv(env)
   const [bin, ...args] = serverCmd
   const child = spawn(bin!, [...args, '--daemon', '--socket', socketPath], {
     cwd: '/',
@@ -186,15 +108,14 @@ function spawnDaemon(
   child.unref()
 }
 
-function runLegacy(opts: StdioProxyOptions, why: string): void {
+function runLegacy(opts: ProxySessionOptions, why: string): void {
   warn(`falling back to per-session server (${why})`)
   const [bin, ...args] = opts.serverCmd
   let child: ChildProcess
   try {
     child = spawn(bin!, args, {
-      cwd: opts.cwd,
+      ...opts.session.legacyChildOptions(),
       stdio: ['inherit', 'inherit', 'inherit'],
-      env: { ...opts.env, OC_MCP_MEMORY_DAEMON: '0' },
     })
   } catch (err) {
     warn(`legacy spawn failed: ${String(err)}`)
@@ -212,36 +133,34 @@ function runLegacy(opts: StdioProxyOptions, why: string): void {
 }
 
 export async function runStdioProxy(opts: StdioProxyOptions): Promise<void> {
-  if (!isDaemonModeEnabled(opts.env)) {
+  const { env, cwd, ...io } = opts
+  return runProxySession({ ...io, session: createStdioLaunchSession(env, cwd) })
+}
+
+async function runProxySession(opts: ProxySessionOptions): Promise<void> {
+  const { daemonEnv } = opts.session
+  if (!isDaemonModeEnabled(daemonEnv)) {
     runLegacy(opts, 'OC_MCP_MEMORY_DAEMON=0')
     return
   }
   const uid = opts.uid ?? (typeof process.getuid === 'function' ? process.getuid() : undefined)
-  const socketPath = resolveDaemonSocketPath(opts.env, uid ?? 0)
+  const socketPath = resolveDaemonSocketPath(daemonEnv, uid ?? 0)
   if (!ensurePrivateSocketDir(dirname(socketPath), uid)) {
     runLegacy(opts, `socket dir ${dirname(socketPath)} is not a private dir owned by us`)
     return
   }
-  const hello: DaemonHello = {
-    type: 'oc-mcp-hello',
-    v: DAEMON_PROTOCOL_VERSION,
-    env: Object.fromEntries(
-      Object.entries(opts.env).filter((e): e is [string, string] => typeof e[1] === 'string'),
-    ),
-    cwd: opts.cwd,
-  }
   const deadline = Date.now() + (opts.startTimeoutMs ?? 8_000)
   let spawned = false
-  let result: ConnectResult = { kind: 'unavailable' }
+  let result: DaemonHandshakeResult = { kind: 'unavailable' }
   while (Date.now() < deadline) {
     if (socketLooksTrusted(socketPath, uid)) {
-      result = await tryHandshake(socketPath, hello)
+      result = await tryDaemonHandshake(socketPath, opts.session.helloFields)
       if (result.kind !== 'unavailable') break
     }
     if (!spawned) {
       spawned = true
       try {
-        spawnDaemon(opts.serverCmd, socketPath, opts.env)
+        spawnDaemon(opts.serverCmd, socketPath, daemonEnv)
       } catch (err) {
         runLegacy(opts, `cannot start daemon: ${String(err)}`)
         return
@@ -567,14 +486,14 @@ export function runStdioProxyMain(): void {
     warn(`uncaughtException: ${String(err)}`)
     process.exit(1)
   })
-  const serverCmd = resolveServerCmd(process.env)
+  const session = createStdioLaunchSession()
+  const serverCmd = resolveServerCmd(session.daemonEnv)
   if (!serverCmd) {
     warn('cannot locate oc-memory-mcp.cjs next to the proxy (set OC_MCP_MEMORY_DAEMON_CMD)')
     process.exit(1)
   }
-  void runStdioProxy({
-    env: process.env,
-    cwd: process.cwd(),
+  void runProxySession({
+    session,
     stdin: process.stdin,
     stdout: process.stdout,
     serverCmd,

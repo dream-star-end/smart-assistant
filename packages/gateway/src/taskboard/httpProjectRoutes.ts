@@ -11,7 +11,7 @@ import {
   resolveProjectCwd,
   writeProjectInstructions,
 } from '@openclaude/storage'
-import { previewProjectContext, summarizeProjectContext } from '../projectContextPreview.js'
+import { projectInspection } from '../contracts/featurePorts.js'
 import {
   type TaskboardDb,
   TaskboardNotFound,
@@ -68,7 +68,7 @@ export async function ensureReservedProjectIfNeeded(
 ): Promise<void> {
   const scopedId = parseBoardProjectId(rawId)
   if ('present' in scopedId && scopedId.present && scopedId.value && !getProject(db, scopedId.value)) {
-    const { resolveTurnProjectContext } = await import('../projectContextRuntime.js')
+    const { resolveTurnProjectContext } = await projectInspection().runtime()
     await resolveTurnProjectContext({ boardProjectId: scopedId.value }).catch(() => null)
   }
 }
@@ -83,7 +83,7 @@ export async function handleEnsureProject(
     sendError(res, 400, 'invalid project id')
     return
   }
-  const { resolveTurnProjectContext } = await import('../projectContextRuntime.js')
+  const { resolveTurnProjectContext } = await projectInspection().runtime()
   await resolveTurnProjectContext({ boardProjectId: id.value })
   const project = getProject(db, id.value)
   if (!project) throw new TaskboardNotFound('project', id.value)
@@ -239,7 +239,7 @@ export async function handleGetProjectContext(
 ): Promise<void> {
   const project = resolveProject(db, idOrKey)
   if (!project) throw new TaskboardNotFound('project', idOrKey)
-  sendJson(res, 200, await summarizeProjectContext(project.id, db))
+  sendJson(res, 200, await projectInspection().summarizeProjectContext(project.id, db))
 }
 
 export async function handlePreviewProjectContext(
@@ -253,7 +253,7 @@ export async function handlePreviewProjectContext(
   sendJson(
     res,
     200,
-    await previewProjectContext({
+    await projectInspection().previewProjectContext({
       boardProjectId: project.id,
       agentId: agentId && /^[A-Za-z0-9_-]{1,64}$/.test(agentId) ? agentId : undefined,
     }),

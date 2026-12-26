@@ -3,7 +3,7 @@
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, rename } from 'node:fs/promises'
 import { join } from 'node:path'
-import { paths } from '@openclaude/storage'
+import { paths } from '@openclaude/storage/paths'
 import { createLogger } from '../logger.js'
 
 const log = createLogger({ module: 'engineFailureJournal' })

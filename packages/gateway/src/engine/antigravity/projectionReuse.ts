@@ -6,11 +6,11 @@ import { createLogger } from '../../logger.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { hashConsultTurnToken, issueConsultTurnToken, issueMcpCallerToken, issueParentCallerToken } from '../../delegateContext.js'
 import { projectedMcpServersFingerprint, resolveProjectedMcpServers } from '../mcpProjectionHelper.js'
 import { hasActiveAntigravityBrokerHookProvider } from '../antigravityBrokerHook.js'
 import {
   antigravityProjectionEnvironment,
+  prepareAntigravityDelegateTurn,
   cleanupAntigravityLaunch,
   isAntigravityLaunchLeaseActive,
   type AntigravityPlatformInput,
@@ -223,31 +223,13 @@ function atomicWritePrivateSync(targetPath: string, content: string): void {
   }
 }
 
-function issueDelegateToken(input: AntigravityPlatformInput, nowMs?: number, consultReceipt?: string): string {
-  const base = { agentId: input.agentId, sessionKey: input.sessionKey, traceId: input.traceId, depth: input.delegationDepth }
-  if (nowMs === undefined) return issueParentCallerToken({ ...base, consultTurn: input.consultTurn })
-  const consult = input.consultTurn
-  if (consult?.turnKey && consult.configVersion) {
-    return issueConsultTurnToken({
-      ...base,
-      turnKey: consult.turnKey,
-      turnIndex: consult.turnIndex,
-      collabMode: 'advisor',
-      configVersion: consult.configVersion,
-      now: nowMs,
-      ...(consultReceipt ? { receipt: consultReceipt } : {}),
-    })
-  }
-  return issueMcpCallerToken({ ...base, now: nowMs })
-}
-
 /**
  * Fingerprint of all launch-time projection invariants that require rebuilding a
  * persistent launchHome + CLI + MCP process when changed.
  */
 export function buildAntigravityProjectionFingerprint(
   input: Omit<AntigravityPlatformInput, 'credential' | 'traceId'>,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): string {
   const { openClaudeHome, baselineSkillsDir, rawLocalSwarmCap, remoteBridgeEnv } = antigravityProjectionEnvironment(env)
   const hermeticNoTools = input.hermeticNoTools === true
@@ -357,11 +339,11 @@ export function updateAntigravityProjectionForTurn(
       formatAntigravityOauthTokenPayload(input.credential, cliTokenFileExpiry),
     )
     projection.cliTokenFileExpiry = cliTokenFileExpiry
-    let consultReceipt: string | undefined
+    let renewDelegate: ((nowMs?: number) => string) | null = null
     if (projection.delegateContextFile) {
       failure = 'delegate_update_failed'
-      const nextDelegateToken = issueDelegateToken(input)
-      consultReceipt = input.consultTurn?.turnKey ? hashConsultTurnToken(nextDelegateToken) : undefined
+      const { token: nextDelegateToken, renew } = prepareAntigravityDelegateTurn(input)
+      renewDelegate = renew
       atomicWritePrivateSync(projection.delegateContextFile, `${nextDelegateToken}\n`)
     }
     if (projection.renewBrokerTokens) {
@@ -374,9 +356,7 @@ export function updateAntigravityProjectionForTurn(
       cliDir,
       credential: input.credential,
       delegateContextFile: projection.delegateContextFile,
-      issueDelegateToken: projection.delegateContextFile
-        ? (nowMs) => issueDelegateToken(input, nowMs, consultReceipt)
-        : null,
+      issueDelegateToken: renewDelegate,
       renewBrokerTokens: projection.renewBrokerTokens ?? null,
       isLeaseActive: () => isAntigravityLaunchLeaseActive(projection),
       onTokenExpiryUpdated: (expiry) => { projection.cliTokenFileExpiry = expiry },

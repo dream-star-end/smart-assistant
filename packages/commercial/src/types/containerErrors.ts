@@ -81,3 +81,6 @@ export type SupervisorErrorCode =
   | "RuntimePlacementInvalid"
   | "RuntimeActivationInProgress"
   | "Unknown";
+
+/** HTTP creation and the WS ticket store share the same pending signal. */
+export class PreviewTicketPending extends Error {}

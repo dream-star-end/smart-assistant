@@ -27,25 +27,21 @@ import { WebSocket } from 'ws'
 import type { HandlePermissionResponseFrame } from './askUserPermissions.js'
 import { checkLocalBridge } from './localBridgeAuth.js'
 import { wsConnectionsTotal } from './metrics.js'
-import { buildContainerAttestFrame } from './modelAuthority.js'
+import { buildContainerAttestFrame } from './contracts/routeModelAuthority.js'
+import type { PromptQueueDispatchControl } from './promptQueueCoordinator.js'
+import type { PromptQueueExecutionFence } from './session/types.js'
+import type { SessionRepoBindFrame } from './sessionRepoWorkspace.js'
 import {
   PROMPT_QUEUE_DISPATCH_RESULT_TYPE,
   PROMPT_QUEUE_GRANT_FIELD,
-  type PromptQueueDispatchControl,
-} from './promptQueueCoordinator.js'
-import type { PromptQueueExecutionFence } from './session/types.js'
-import type { SessionRepoBindFrame } from './sessionRepoWorkspace.js'
-import { captureSystemHelpFrame } from './systemHelpFrames.js'
-import { getSystemHelpRelay } from './systemHelpRelay.js'
-import {
+  captureSystemHelpFrame,
   attachDispatchReceiptSender,
   durableTurnDispatchCapabilities,
   getDispatchContext,
-  runDurableDispatchAdmission,
+  readUploadUserFailureCode,
   selectBridgeReceiptSocket,
-} from './turnDispatchInbox.js'
+} from './contracts/routeDispatchFrames.js'
 import { _parseConnectionTraceIdFromUpgrade } from './contracts/routeWireFrames.js'
-import { readUploadUserFailureCode } from './uploadTotalRejection.js'
 import type { AutoResumeFromHelloPeers } from './wsAutoResume.js'
 import { type WsConnectionHost, _sendStatusFrame, makeWsPeerKey } from './wsFrameDelivery.js'
 
@@ -338,7 +334,7 @@ export function initializeWsConnection(
       if (
         host._dispatchAuthority.enabled &&
         host._durableTurnDispatchReady &&
-        getSystemHelpRelay(host.sessions)
+        host._hasSystemHelpRelay()
       ) {
         attestFrame.capabilities.push(SYSTEM_HELP_CAPABILITY, SYSTEM_HELP_CAPABILITY_V2)
       }
@@ -637,7 +633,7 @@ export async function handleWsInboundMessageFrame(
       )
       if (targetWs) host._sendTurnDispatchReceipt(targetWs, dctx, row)
     })
-    await runDurableDispatchAdmission({
+    await host._runDurableDispatchAdmission({
       ctx: dctx,
       sendReceipt: (row) => host._sendTurnDispatchReceipt(ws, dctx, row),
       dispatch: () => host._dispatchAdmittedClientTurn(frame),

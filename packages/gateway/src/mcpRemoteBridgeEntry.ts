@@ -17,7 +17,7 @@ import { mcpBridgeLaunchSettings, mcpEndpointProbeSettings } from './gatewayRunt
 import { constants, accessSync, existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { createLogger } from './logger.js'
-import { hasContainerRemoteMcpEndpoint } from './ocRemoteMcpClient.js'
+import { hasContainerRemoteMcpEndpoint } from './transport/remoteMcpRpc.js'
 
 export {
   OPENCLAUDE_REMOTE_MCP_SERVER_ID,

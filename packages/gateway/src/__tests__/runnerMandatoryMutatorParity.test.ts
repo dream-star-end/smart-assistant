@@ -52,7 +52,7 @@ import '../engine/codexAdapter.js'
 import '../engine/grokAdapter.js'
 import '../engine/zcodeAdapter.js'
 import '../engine/antigravityAdapter.js'
-import '../engine/piAdapter.js'
+import '../sessionManager.js'
 import type { EngineAdapter } from '../engine/engineAdapter.js'
 import { type EngineCreateOpts, createEngine, registeredEngines } from '../engine/registry.js'
 

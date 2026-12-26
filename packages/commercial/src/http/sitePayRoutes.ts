@@ -14,7 +14,7 @@ import {
   parsePositiveCents,
 } from '../site-pay/types.js'
 import { authenticateActiveCommercialUser } from './activeUserAuth.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { getBearerToken } from './authHelpers.js'
 import {
   type CommercialHttpDeps,
@@ -453,7 +453,7 @@ export async function tryDispatchSitePaySlugRoute(
     const isWriteMethod = method !== 'GET' && method !== 'HEAD'
     const user = isWriteMethod
       ? await authenticateSitePayWriteUser(req, deps)
-      : await requireAuth(req, deps.jwtSecret)
+      : await admitRequest('signed-in', req, deps)
     const userId = parsePositiveUserId(user.id)
     const service = requireSitePayService(deps)
 
@@ -542,7 +542,7 @@ export async function handleGetCreatorEarnings(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   try {
-    const user = await requireAuth(req, deps.jwtSecret)
+    const user = await admitRequest('signed-in', req, deps)
     const userId = parsePositiveUserId(user.id)
     const service = requireSitePayService(deps)
     const result = await service.getCreatorEarnings(userId)

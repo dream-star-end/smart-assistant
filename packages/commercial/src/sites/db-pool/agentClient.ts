@@ -1,5 +1,4 @@
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import { siteRequestOver } from '../../transport/siteHttp.js'
 import { sha256Hex, signSiteDbRequest } from '../db-agent/auth.js'
 import type {
   CreateSiteDbResult,
@@ -78,7 +77,7 @@ function sendAgentJson<T>(
 
   return new Promise<T>((resolve, reject) => {
     const isHttps = url.protocol === 'https:'
-    const mod = isHttps ? httpsRequest : httpRequest
+    const mod = siteRequestOver(isHttps)
     const req = mod(
       {
         protocol: url.protocol,
@@ -239,7 +238,7 @@ export function createSiteDbAgentClient(): SiteDbAgentClient {
 
         const srcIsHttps = srcUrl.protocol === 'https:'
         const dstIsHttps = dstUrl.protocol === 'https:'
-        const srcReq = (srcIsHttps ? httpsRequest : httpRequest)(
+        const srcReq = (siteRequestOver(srcIsHttps))(
           {
             protocol: srcUrl.protocol,
             hostname: srcUrl.hostname,
@@ -265,7 +264,7 @@ export function createSiteDbAgentClient(): SiteDbAgentClient {
               return
             }
 
-            const dstReq = (dstIsHttps ? httpsRequest : httpRequest)(
+            const dstReq = (siteRequestOver(dstIsHttps))(
               {
                 protocol: dstUrl.protocol,
                 hostname: dstUrl.hostname,

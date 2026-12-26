@@ -667,7 +667,8 @@
         "packages/gateway/src/__tests__/turnDispatchInbox.test.ts",
         "packages/gateway/src/__tests__/emptyCompletedTurn.test.ts",
         "packages/gateway/src/__tests__/boxIdleRecovery.test.ts",
-        "packages/gateway/src/__tests__/boxIdleCompact.test.ts"
+        "packages/gateway/src/__tests__/boxIdleCompact.test.ts",
+        "packages/gateway/src/__tests__/transientRetryCircuitBreaker.test.ts"
       ],
       "targets": [
         "Gateway 轮次调度器",
@@ -697,7 +698,13 @@
         "packages/gateway/src/__tests__/prepareModelSwitchCheckpointFallback.test.ts",
         "packages/gateway/src/__tests__/multiDayResumeRetention.test.ts",
         "packages/gateway/src/__tests__/projectAssetCollector.test.ts",
-        "packages/gateway/src/__tests__/projectContextRuntime.test.ts"
+        "packages/gateway/src/__tests__/projectContextRuntime.test.ts",
+        "packages/gateway/src/__tests__/appDevelopmentMode.test.ts",
+        "packages/gateway/src/__tests__/chatInputAssets.test.ts",
+        "packages/gateway/src/__tests__/frozenProjectContext.test.ts",
+        "packages/gateway/src/__tests__/projectAssetOutputVersions.test.ts",
+        "packages/gateway/src/__tests__/projectAssetOutputsMaster.test.ts",
+        "packages/gateway/src/__tests__/runContextPersist.test.ts"
       ],
       "targets": [
         "Gateway 会话管理器",
@@ -733,7 +740,18 @@
         "packages/gateway/src/__tests__/win32DesktopCompat.test.ts",
         "packages/gateway/src/engine/__tests__/antigravityProjectionEnvironment.test.ts",
         "packages/gateway/src/engine/__tests__/assistantMultiEngineIsolation.test.ts",
-        "packages/gateway/src/engine/__tests__/ocpErrorClassifier.test.ts"
+        "packages/gateway/src/engine/__tests__/ocpErrorClassifier.test.ts",
+        "packages/gateway/src/__tests__/antigravityHybridSwarmProjection.test.ts",
+        "packages/gateway/src/__tests__/codexManagedControl.test.ts",
+        "packages/gateway/src/__tests__/codexManagedUltra.test.ts",
+        "packages/gateway/src/__tests__/engineFailureEvidence.test.ts",
+        "packages/gateway/src/__tests__/engineFailurePorts.test.ts",
+        "packages/gateway/src/__tests__/engineRegistry.test.ts",
+        "packages/gateway/src/__tests__/nativeControl.test.ts",
+        "packages/gateway/src/__tests__/piAdapter.test.ts",
+        "packages/gateway/src/engine/__tests__/engineRuntimeProjection.test.ts",
+        "packages/gateway/src/engine/__tests__/mcpProjectionHelper.test.ts",
+        "packages/gateway/src/engine/__tests__/piHashEditExtension.test.ts"
       ],
       "targets": [
         "Gateway 引擎适配层",
@@ -753,7 +771,8 @@
       "id": "gate-runtime-orchestration-sandbox",
       "title": "运行时编排、执行沙箱、圆桌协作与远程泳道",
       "modules": [
-        "gateway-runtime"
+        "gateway-runtime",
+        "gateway-wire-io"
       ],
       "journey": "Agent 触发工具调用、圆桌讨论、自主助理编排或远程执行泳道 → execEnv（动作策略/能力令牌/COW 沙箱/凭证代理）、roundtable、assistant、remotePool、inferencePool 与 storageSeam 协同调度 → 在隔离边界内完成执行并回传可审计收据与胶囊状态",
       "expect": "高危工具受动作策略与沙箱隔离约束、圆桌与远程泳道可独立启停并保持状态一致性、凭证代理不向子进程泄漏明文密钥",
@@ -767,7 +786,10 @@
         "packages/gateway/src/storageSeam/__tests__/capsuleSessionIsolation.test.ts",
         "packages/gateway/src/__tests__/goalPrompt.test.ts",
         "packages/gateway/src/__tests__/passiveStageTiming.test.ts",
-        "packages/gateway/src/__tests__/promptGovernance.test.ts"
+        "packages/gateway/src/__tests__/promptGovernance.test.ts",
+        "packages/gateway/src/__tests__/cursorSandRelay.test.ts",
+        "packages/gateway/src/__tests__/modelAuthorityConsume.test.ts",
+        "packages/gateway/src/__tests__/runnerMandatoryMutatorParity.test.ts"
       ],
       "targets": [
         "Gateway 核心运行时与执行沙箱",
@@ -787,7 +809,8 @@
       "id": "gate-multi-agent-delegation",
       "title": "多 Agent 子任务委派、并发配额与回调回收",
       "modules": [
-        "gateway-delegation"
+        "gateway-delegation",
+        "caller-identity"
       ],
       "journey": "主 Agent 发起单任务委派或并发扇出 → 校验递归深度与并发容量配额，路由至目标引擎（Antigravity/Grok/CCB 等）并维护托管作业与取消信号 → 子任务完成后通过回调归属校验将结果与成本精确汇回父会话",
       "expect": "同步/异步委派与续跑按预期返回子任务结论，超配额或取消指令即时生效且无僵尸子作业残留",
@@ -854,7 +877,8 @@
         "packages/gateway/src/__tests__/bridgeApiAllowlist.test.ts",
         "packages/gateway/src/__tests__/askUserWaiter.test.ts",
         "packages/gateway/src/__tests__/detachedAskUserPersist.test.ts",
-        "packages/gateway/src/__tests__/askUserHybridWait.test.ts"
+        "packages/gateway/src/__tests__/askUserHybridWait.test.ts",
+        "packages/gateway/src/__tests__/permissionModeDegradation.test.ts"
       ],
       "targets": [
         "Gateway 权限与审批门控",
@@ -912,7 +936,8 @@
         "packages/gateway/src/taskboard/__tests__/http.test.ts",
         "packages/gateway/src/taskboard/__tests__/moveHttp.test.ts",
         "packages/gateway/src/taskboard/__tests__/guardrails.test.ts",
-        "packages/gateway/src/taskboard/__tests__/patrol.test.ts"
+        "packages/gateway/src/taskboard/__tests__/patrol.test.ts",
+        "packages/gateway/src/taskboard/__tests__/projectMemoryHttp.test.ts"
       ],
       "targets": [
         "Gateway Taskboard HTTP/DB 服务",
@@ -971,7 +996,8 @@
         "packages/gateway/src/__tests__/memoryTurnPolicyLease.test.ts",
         "packages/gateway/src/__tests__/memoryUsageReporter.test.ts",
         "packages/gateway/src/__tests__/autoDream.test.ts",
-        "packages/gateway/src/__tests__/autoDreamL1L2Hygiene.test.ts"
+        "packages/gateway/src/__tests__/autoDreamL1L2Hygiene.test.ts",
+        "packages/gateway/src/__tests__/ocp07MemoryBridge.test.ts"
       ],
       "targets": [
         "Gateway 记忆观测器与 Auto-Dream 服务",
@@ -991,7 +1017,10 @@
       "title": "Agent MCP 工具面（记忆检索、命令执行、委派与任务调用）",
       "modules": [
         "mcp-memory",
-        "memory-settings"
+        "memory-settings",
+        "memory-wire-io",
+        "memory-session-context",
+        "memory-daemon-protocol"
       ],
       "journey": "推理引擎经 MCP 协议调用 openclaude-memory 服务端 → daemon 路由至 coreMemorySemantic、oc_bash/oc_grep/oc_glob、delegate、askUser、consultAdvisor、skills 与 taskboard 工具实现并经 containerPathGuard 校验边界 → 返回结构化工具结果、后台作业句柄或只读顾问结论",
       "expect": "所有平台 MCP 工具契约稳定、路径受容器边界保护、长命令保活可续管、记忆语义检索与委派等待可靠返回",
@@ -1002,7 +1031,8 @@
         "packages/mcp-memory/src/__tests__/advisorReadOnlyPolicy.test.ts",
         "packages/mcp-memory/src/__tests__/delegateWaitMcp.test.ts",
         "packages/mcp-memory/src/__tests__/localCliToolsMcp.test.ts",
-        "packages/mcp-memory/src/__tests__/askUserClient.test.ts"
+        "packages/mcp-memory/src/__tests__/askUserClient.test.ts",
+        "packages/mcp-memory/src/__tests__/stdioLaunchSession.test.ts"
       ],
       "targets": [
         "openclaude-memory MCP Server 进程",
@@ -1031,7 +1061,8 @@
         "packages/gateway/src/__tests__/mcpRemoteBridge.test.ts",
         "packages/gateway/src/__tests__/mcpVisionServer.test.ts",
         "packages/gateway/src/__tests__/mcpWebContextServer.test.ts",
-        "packages/gateway/src/__tests__/mcpVisionGrokBackend.test.ts"
+        "packages/gateway/src/__tests__/mcpVisionGrokBackend.test.ts",
+        "packages/gateway/src/__tests__/systemProposalMcp.test.ts"
       ],
       "targets": [
         "Gateway 内置 MCP 桥接进程",
@@ -1139,7 +1170,8 @@
       "id": "gate-commercial-channel-adapters",
       "title": "商业版多端 IM 桥接、容器传输与 Outbox 可靠投递",
       "modules": [
-        "adapters-channels"
+        "adapters-channels",
+        "chat-apps-orchestration"
       ],
       "journey": "商业版控制面接入个人微信 Broker、QQ 机器人或个人/飞书 ChatApps 消息 → 经 desktopContainerTransport/nodeHttpContainerTransport 路由到目标用户容器并执行模型指令或媒体摄取 → 通过 Outbox 与渲染管线可靠投递回复、附件及待决审批推送",
       "expect": "多租户微信/QQ/ChatApps 消息精准路由至对应用户容器，断网重试由 Outbox 保障不丢不重，跨端线协议一致",
@@ -1150,7 +1182,8 @@
         "packages/commercial/src/__tests__/wechatModelCommand.test.ts",
         "packages/commercial/src/__tests__/qqBotService.test.ts",
         "packages/commercial/src/__tests__/qqBotOutbox.test.ts",
-        "packages/commercial/src/__tests__/personalChatApps.test.ts"
+        "packages/commercial/src/__tests__/personalChatApps.test.ts",
+        "packages/commercial/src/__tests__/personalWechatDirect.test.ts"
       ],
       "targets": [
         "商业版 IM Broker 与 ChatApps 服务",
@@ -1200,7 +1233,8 @@
       "title": "平台 OpenAI/Gemini 辅助密钥池、内容审核与技能向量化",
       "modules": [
         "adapters-gemini",
-        "adapters-openai"
+        "adapters-openai",
+        "platform-embedding"
       ],
       "journey": "非对话辅助任务（记忆/技能向量化、多模态索引、发布内容安全预检）请求平台密钥或审核接口 → geminiPlatformKey 严守 platform-gemini 专属池隔离，openAiPlatformKey/platformSkillEmbedding 与 omniModeration 执行预检与向量生成 → 返回硬命中审核分类或向量结果且密钥永不入日志",
       "expect": "专属平台密钥池配置后严格隔离不回退主对话池，omni-moderation 命中高危分类及时拦截且上游不可用时安全降级为 miss 交由既有审核器兜底",
@@ -1306,7 +1340,8 @@
       "modules": [
         "gateway-shell",
         "gateway-core",
-        "gateway-settings"
+        "gateway-settings",
+        "gateway-transport-integrity"
       ],
       "journey": "网关进程启动或收到停机信号 → gatewayBind 与 gatewayLifecycle 组装 server、gatewayPorts、eventBus、logger、metrics 与 runLog → 绑定安全监听地址暴露健康探针，停机时按序排空活跃子进程组与迟到委派",
       "expect": "监听地址绑定符合安全约束、核心事件总线与结构化日志协同工作、进程退出时彻底回收子进程组不留僵尸进程",
@@ -1317,7 +1352,8 @@
         "packages/gateway/src/__tests__/processGroupShutdown.test.ts",
         "packages/gateway/src/__tests__/lateDelegateShutdown.test.ts",
         "packages/gateway/src/__tests__/loggerKernel.test.ts",
-        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts"
+        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts",
+        "packages/gateway/src/__tests__/gatewayShellAssembly.test.ts"
       ],
       "targets": [
         "Gateway 进程宿主与端口监听",
@@ -1336,7 +1372,10 @@
       "id": "gate-infra-master-client",
       "title": "[基础设施] 容器网关到 Master 控制面的可靠桥接客户端",
       "modules": [
-        "gateway-master-client"
+        "gateway-master-client",
+        "gateway-relay-receipts",
+        "gateway-connector-settings",
+        "gateway-remote-mcp-wire"
       ],
       "journey": "容器内网关发起模型目录拉取、轮次租约续期、运行时配置同步、队列拉取、连接器/OCR/科研请求或产出物回写 → 各 client 模块携认证凭据经重试队列与退避机制访问 Master → 保障控制面短暂抖动时容器侧状态最终一致",
       "expect": "模型目录、运行时配置与轮次租约准确同步，短暂网络抖动可经重试队列自动恢复且不丢失关键回写",
@@ -1366,7 +1405,9 @@
       "id": "gate-infra-storage-persistence",
       "title": "[基础设施] 本地会话库、记忆归档、技能库与权威代际存储",
       "modules": [
-        "storage"
+        "storage",
+        "embedding-http",
+        "storage-paths"
       ],
       "journey": "网关与工具层读写会话时间线、FTS 中文检索、记忆归档、产物库、技能文件或权威代际状态 → storage 通过事务锁、代际编码、Outbox 与损坏探测（probeSessionsDbCorrupt）执行原子落盘 → 重启后状态可完整恢复且无并发写撕裂",
       "expect": "SQLite 会话/记忆与文件系统技能/产物库保持事务一致性，中文 FTS 检索准确，权威代际锁防并发覆盖，库损坏可被及时探测隔离",
@@ -1377,7 +1418,8 @@
         "packages/storage/src/__tests__/ftsCjk.test.ts",
         "packages/storage/src/__tests__/archivalSearch.test.ts",
         "packages/storage/src/__tests__/artifactStore.test.ts",
-        "packages/storage/src/__tests__/probeSessionsDbCorrupt.test.ts"
+        "packages/storage/src/__tests__/probeSessionsDbCorrupt.test.ts",
+        "packages/storage/src/__tests__/embeddingConfig.test.ts"
       ],
       "targets": [
         "packages/storage 持久化层",
@@ -1410,7 +1452,8 @@
         "packages/protocol/src/__tests__/httpContracts.test.ts",
         "packages/protocol/src/__tests__/ocpContracts.test.ts",
         "packages/protocol/src/__tests__/remotePoolContract.test.ts",
-        "packages/gateway/src/__tests__/contextObservationFrames.test.ts"
+        "packages/gateway/src/__tests__/contextObservationFrames.test.ts",
+        "packages/protocol/src/__tests__/modelHistory.test.ts"
       ],
       "targets": [
         "packages/kernel 公共内核",
@@ -1430,7 +1473,8 @@
       "id": "svc-identity-auth",
       "title": "身份认证、组织租户与设备绑定",
       "modules": [
-        "identity"
+        "identity",
+        "commercial-request-admission"
       ],
       "journey": "用户登录/注册、OAuth 回调、API Key 鉴权或桌面设备登记 → 身份凭据校验、组织成员角色判定与会话令牌签发 → 返回合法身份上下文并严格隔离跨租户资源访问",
       "expect": "合法用户与已绑定设备可稳定完成登录与令牌续期，组织成员仅能按角色访问所属租户数据，API Key 与容器身份校验一致",
@@ -1470,7 +1514,9 @@
         "packages/commercial/src/__tests__/sessionMetadataHttp.test.ts",
         "packages/commercial/src/__tests__/authoritySigner.test.ts",
         "packages/commercial/src/__tests__/bridgeGrantsEpochFence.test.ts",
-        "packages/commercial/src/ws/bridge/__tests__/connectionAuthorityDiagnostics.test.ts"
+        "packages/commercial/src/ws/bridge/__tests__/connectionAuthorityDiagnostics.test.ts",
+        "packages/commercial/src/__tests__/routeAdmissionPolicy.test.ts",
+        "packages/commercial/src/__tests__/wave2CommercialPerf.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1592,7 +1638,8 @@
         "packages/commercial/src/__tests__/orgWalletFourPool.integ.test.ts",
         "packages/commercial/src/__tests__/prop.billingConservation.test.ts",
         "packages/commercial/src/__tests__/modelCatalogDb.integ.test.ts",
-        "packages/commercial/src/__tests__/billingReconciliation.test.ts"
+        "packages/commercial/src/__tests__/billingReconciliation.test.ts",
+        "packages/commercial/src/__tests__/modelCatalogAdmin.test.ts"
       ],
       "targets": [
         "Web 模型选择器与账单页",
@@ -1619,7 +1666,8 @@
         "packages/commercial/src/__tests__/payment.integ.test.ts",
         "packages/commercial/src/__tests__/orders.integ.test.ts",
         "packages/commercial/src/__tests__/hupijiaoSign.test.ts",
-        "packages/commercial/src/__tests__/pendingOrdersExpirer.test.ts"
+        "packages/commercial/src/__tests__/pendingOrdersExpirer.test.ts",
+        "packages/commercial/src/__tests__/orders.test.ts"
       ],
       "targets": [
         "Web 充值中心",
@@ -1694,7 +1742,8 @@
       "modules": [
         "connectors",
         "plugins",
-        "marketplace"
+        "marketplace",
+        "worker-browser-transport"
       ],
       "journey": "用户从市场搜索安装专家/技能/连接器并完成 OAuth2 授权 → 市场审核与能力清单校验、声明式连接器驱动执行及本地插件沙箱隔离运行 → 用户在对话中安全调用外部服务与插件能力",
       "expect": "市场条目经校验与审核后可一键安装，平台/自定义 OAuth2 凭据加密流转，本地插件仅在声明能力与沙箱边界内执行",
@@ -1703,7 +1752,9 @@
         "packages/commercial/src/__tests__/connectorsOauth2Flow.integ.test.ts",
         "packages/commercial/src/__tests__/connectorsMarketplace.integ.test.ts",
         "packages/commercial/src/__tests__/localPluginSandbox.test.ts",
-        "packages/commercial/src/__tests__/marketplaceDb.integ.test.ts"
+        "packages/commercial/src/__tests__/marketplaceDb.integ.test.ts",
+        "packages/commercial/src/marketplace/__tests__/myPublishDraft.test.ts",
+        "packages/commercial/src/plugins/workers/workerBundler.test.ts"
       ],
       "targets": [
         "Web 能力市场与连接器设置",
@@ -1754,7 +1805,8 @@
       "title": "持久化建站托管、站点库池与站点收款",
       "modules": [
         "sites",
-        "site-pay"
+        "site-pay",
+        "thumbnail-address"
       ],
       "journey": "用户发布静态或全栈站点、申请内置数据库并接入站点收款 → 站点仓库与边缘沙箱部署、数据库配额治理及双池创作者账本/AI 审核与 Webhook 结算 → 公网可访问站点且订单分账准确入账",
       "expect": "站点代码、环境变量与内置 SQLite/PG 池按配额隔离运行，边缘 SSO/AI 调用受控，合规站点收款经 Webhook 与巡检清分稳定结算",
@@ -1839,7 +1891,8 @@
       "title": "用户容器生命周期与远端算力池调度（基础设施）",
       "modules": [
         "app-container",
-        "compute-pool"
+        "compute-pool",
+        "commercial-handshake-metrics"
       ],
       "journey": "会话唤醒或管理端操作容器 → 单飞建容、冷卷文件回填、算力宿主机证书鉴权与磁盘/容器健康巡检 → 用户容器按预期运行态与产物挂载就绪，异常宿主机可安全吊销隔离",
       "expect": "并发唤醒同一用户仅创建单个容器实例，产物 CAS 与冷卷正确挂载，宿主机磁盘告警与吊销流程可控收敛",
@@ -1904,7 +1957,8 @@
         "packages/commercial/src/__tests__/egressResponseDrain.test.ts",
         "packages/commercial/src/__tests__/egressForwarderRetry.test.ts",
         "packages/commercial/src/admin/providerHealthGate.test.ts",
-        "packages/commercial/src/admin/providerQuotaCircuit.test.ts"
+        "packages/commercial/src/admin/providerQuotaCircuit.test.ts",
+        "packages/commercial/src/__tests__/egressDispatcher.test.ts"
       ],
       "targets": [
         "Commercial Egress 进程",
@@ -1978,7 +2032,8 @@
         "platform-pg",
         "platform-auth-crypto",
         "platform-ratelimit",
-        "platform-net"
+        "platform-net",
+        "commercial-request-digest"
       ],
       "journey": "上层服务发起数据库读写、JWT/AEAD/设备签名校验、频控判定及容器网络/端口分配 → PG 连接池与监听枢纽、统一密码学原语、Redis/PG 降级限流与运行态通道解析 → 支撑全链路高可靠持久化与安全防线",
       "expect": "PG 连接异常具备客户端错误守卫且会话后端稳定，JWT 与 AEAD 加解密及限流降级行为可预测，宿主机端口与容器网络解析无冲突",
@@ -2010,7 +2065,8 @@
       "modules": [
         "commercial-bootstrap",
         "commercial-flavor",
-        "platform-config"
+        "platform-config",
+        "platform-instance-directories"
       ],
       "journey": "Master 或 Egress 进程冷启动 → 校验商业版/自托管风味隔离、加载配置注册中心规范并按模块注册表有序装配各子系统 → 进程无漂移完成初始化并对外就绪",
       "expect": "不同部署风味与分片配置严格按契约解析，模块注册表依赖顺序明确且启动阶段即可暴露缺配或串环境问题",
@@ -2040,7 +2096,8 @@
         "commercial-logging",
         "commercial-types",
         "platform-envelope",
-        "platform-http"
+        "platform-http",
+        "commercial-wire-adapters"
       ],
       "journey": "跨进程 HTTP 请求与后台任务运行 → 注入请求 ID/安全头/出口追踪头、构建平台提示信封、输出结构化日志与运行态遥测事件并共享基础类型声明 → 全链路可观测、可脱敏且信封语义一致",
       "expect": "出口追踪头与安全响应头统一注入，日志遵循 kernel 级别与数据安全脱敏规范，平台信封按环境与能力准确组装",
@@ -2049,7 +2106,8 @@
         "packages/commercial/src/__tests__/commercialLoggerKernel.test.ts",
         "packages/commercial/src/__tests__/telemetryIteration.test.ts",
         "packages/commercial/src/platform/__tests__/platformEnvelopeBuilder.unit.test.ts",
-        "packages/commercial/src/__tests__/egressTrace.test.ts"
+        "packages/commercial/src/__tests__/egressTrace.test.ts",
+        "packages/commercial/src/__tests__/businessLayerContracts.test.ts"
       ],
       "targets": [
         "Commercial Master",

@@ -43,6 +43,9 @@ export interface SessionSummaryRow {
 }
 
 export interface SessionRegistryPort {
+  readonly persistServerAuthoredTurnOutcome: typeof import('../sessionTurnOutcome.js').persistServerAuthoredTurnOutcome
+  getTurnRuntime(): Pick<import('../session/turnGeneration.js').TurnGenerations, 'health' | 'serves'> | undefined
+  snapshotPeekProjection(): import('../assistant/peekProjection.js').PeekProjection
   config: OpenClaudeConfig
   sessions: Map<string, AgentSession>
   _runtimeRecycleDrainUntil: number

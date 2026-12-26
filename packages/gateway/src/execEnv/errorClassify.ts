@@ -53,6 +53,7 @@ export interface DelegateOutputError {
 /** 模型容量满载词族 —— model_capacity 规则与 OCV5-407 的排除条件共用同一份源。 */
 const CAPACITY_LEXICON = String.raw`at capacity|capacity.{0,40}(?:limit|exceed|full)|overloaded|model.{0,20}busy|experiencing\s+high\s+demand|spikes?\s+in\s+demand|\b529\b`
 
+import { REQUEST_FAILURE_RULES } from '../contracts/engineRequestFailure.js'
 import { classifyCodexErrorInfo } from '../contracts/engineCodexError.js'
 export { classifyCodexErrorInfo, isCodexUsageLimitError } from '../contracts/engineCodexError.js'
 
@@ -61,24 +62,7 @@ const PATTERNS: Array<{
   code: Exclude<ClassifiedErrorCode, 'unknown'>
   message: string
 }> = [
-  {
-    re: /\bANTIGRAVITY_START_OBSERVATION_FAILED\b|\btimeout waiting for cascade to start running\b/i,
-    code: 'antigravity_start_observation_failed',
-    message: '执行进度同步失败，本轮可能已有操作完成，已停止自动重试。请先核对执行结果，再决定是否继续。',
-  },
-  {
-    re: /BODY_FIELD_TOO_LARGE|PAYLOAD_TOO_LARGE|BOX_CONTEXT_TOO_LARGE|\bRequest too large\b|本轮资料未能完整处理|这轮资料暂时无法完整处理/i,
-    code: 'request_too_large',
-    message: '本轮资料未能完整处理，文件和对话均已保留。',
-  },
-  {
-    // Match both structured JSON `"code":"MODEL_CONFIG_CHANGED_RETRY_TURN"` and
-    // CCB-unwrapped plain-text 409 diagnostics (e.g.
-    // `API Error: 409 model configuration changed, please retry in a new turn`).
-    re: /(?:"code"\s*:\s*"MODEL_CONFIG_CHANGED_RETRY_TURN")|(?:\\"code\\"\s*:\s*\\"MODEL_CONFIG_CHANGED_RETRY_TURN\\")|(?:\b409\b[^\n]{0,120}(?:\bMODEL_CONFIG_CHANGED_RETRY_TURN\b|model configuration changed,\s*please (?:retry in a new turn|resend)\b))/i,
-    code: 'model_config_changed_retry_turn',
-    message: '模型配置已更新，请重发',
-  },
+  ...REQUEST_FAILURE_RULES,
   // anthropicProxy.ts:1362 sendJsonError(res, 402, "INSUFFICIENT_CREDITS", ...)
   // CCB 抛出的 message 形如 "402 INSUFFICIENT_CREDITS: insufficient credits: balance=... required=..."
   {

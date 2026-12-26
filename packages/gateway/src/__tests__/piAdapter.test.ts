@@ -25,20 +25,18 @@ import type {
   EngineExternalBillingEvent,
   SessionStreamEvent,
 } from '../engine/engineEvents.js'
-import { PiAdapter, _internals } from '../engine/piAdapter.js'
+import { _internals } from '../engine/piAdapter.js'
 import {
-  PI_AUTH_MISSING_MESSAGE,
   hasPiGoogleUltraAuth,
   piAuthJsonPath,
   piRoot,
-  piSessionHash,
   projectPiPlatform,
   resolvePiCliBin,
-  shouldForkPiSessionForCwd,
-} from '../engine/piPlatform.js'
+} from '../session/piPlatform.js'
+import { PI_AUTH_MISSING_MESSAGE, piSessionHash, shouldForkPiSessionForCwd } from '../engine/piPlatform.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { probeResumeArtifact, probeResumeArtifactForCapsule } from '../engine/resumeArtifacts.js'
-import { SessionManager, type AgentSession } from '../sessionManager.js'
+import { PiAdapter, SessionManager, type AgentSession } from '../sessionManager.js'
 import {
   setV3MasterSinkSingleton,
   type V3MasterSink,

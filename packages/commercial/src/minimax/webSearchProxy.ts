@@ -17,7 +17,7 @@ import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaud
 import type { Dispatcher } from "undici";
 import { z } from "zod";
 
-import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
+import { directEgressDispatcher } from "../http/proxy/upstreamDirectEgress.js";
 import {
   ContainerIdentityError,
   verifyContainerIdentity,

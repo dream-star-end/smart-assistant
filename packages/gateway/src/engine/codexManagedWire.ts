@@ -1,10 +1,9 @@
-import { createPublicKey, randomBytes, verify } from 'node:crypto'
-import { createConnection } from 'node:net'
+import { createPublicKey, randomBytes } from 'node:crypto'
+import { requestAdmissionSignature } from '../transport/managedSocket.js'
+export { endpoint } from '../transport/managedSocket.js'
 
 export const managedCommand = '/usr/local/bin/node /opt/openclaude/packages/gateway/dist/engine/codexManagedHook.js'
 export const maxFrame = 4096
-export const endpoint = (key: string) => '\0oc-codex-' + key
-
 /** Never forward instructions, the tool result, cwd contents or environment.
  * Every extra argument (including model, role, fork controls) fails closed. */
 export function spawnCall(p: Record<string, unknown> | null): p is Record<string, unknown> & { tool_use_id: string } {
@@ -36,20 +35,5 @@ export async function requestManagedSpawn(key: string, raw: unknown): Promise<bo
   if (frame.length > maxFrame) return false
   const publicKey = createPublicKey({ key: Buffer.from(key, 'base64url'), format: 'der', type: 'spki' })
   if (publicKey.asymmetricKeyType !== 'ed25519') return false
-  return new Promise<boolean>(resolve => {
-    const socket = createConnection(endpoint(key))
-    const timer = setTimeout(() => socket.destroy(), 1800)
-    const bytes: Buffer[] = []
-    socket.once('error', () => socket.destroy())
-    socket.once('close', () => { clearTimeout(timer); resolve(false) })
-    socket.on('data', chunk => {
-      if (socket.bytesRead > 64) socket.destroy()
-      else bytes.push(chunk)
-    })
-    socket.once('end', () => {
-      const signature = Buffer.concat(bytes)
-      resolve(signature.length === 64 && verify(null, frame, publicKey, signature))
-    })
-    socket.end(frame)
-  })
+  return requestAdmissionSignature(key, frame, publicKey)
 }

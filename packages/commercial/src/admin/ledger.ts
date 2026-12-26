@@ -18,7 +18,7 @@
  */
 
 import { query } from "../db/queries.js";
-import { LEDGER_REASONS, type LedgerReason } from "../billing/ledger.js";
+import { LEDGER_REASONS, type LedgerReason } from "../types/ledgerReasons.js";
 import { csvEscapeCell } from "./csvHelper.js";
 
 export { LEDGER_REASONS, type LedgerReason };

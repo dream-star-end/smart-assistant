@@ -1,3 +1,4 @@
+import { assistantRouterEndpointSettings, isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 import { getCatalogEngineCapabilities } from '../engine/engineAdapter.js'
 import { createLogger } from '../logger.js'
 import { readFile } from 'node:fs/promises'
@@ -47,7 +48,7 @@ export interface LoadDecisionRouterOptions {
 function resolvePairedPlatformEndpoint(
   opts: LoadDecisionRouterOptions,
 ): { baseUrl: string; bearer: string } | null {
-  const env = opts.env ?? process.env
+  const env = assistantRouterEndpointSettings(opts.env)
   const homeDir = opts.homeDir ?? env.OPENCLAUDE_HOME?.trim() ?? paths.home
   const endpointEnv: NodeJS.ProcessEnv = {
     ...env,
@@ -130,7 +131,7 @@ export async function loadDecisionRouter(
   baseModelMap: Partial<Record<AssistantComplexityTier, string>> = ASSISTANT_DEFAULT_MODEL_MAP,
   opts: LoadDecisionRouterOptions = {},
 ): Promise<DecisionRouter> {
-  const personal = (opts.env ?? process.env).OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
+  const personal = isEngineLocalTurnExempt(opts.env)
   const defaultMap: Partial<Record<AssistantComplexityTier, string>> = {
     ...(personal ? PERSONAL_MODELS : ASSISTANT_DEFAULT_MODEL_MAP),
     ...(baseModelMap === ASSISTANT_DEFAULT_MODEL_MAP ? {} : baseModelMap),

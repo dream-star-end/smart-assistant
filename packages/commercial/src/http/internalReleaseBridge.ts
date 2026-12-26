@@ -4,6 +4,7 @@
  * a host-side UID allowlist, then invokes the fixed oc-lease CLI with a typed
  * argv list. It never accepts a shell command, a DB path, or deploy arguments.
  */
+import { releaseAllowedUids, releaseBridgeEnabled, releaseCliSetting } from '../configRegistry/releaseRuntime.js'
 import { spawn } from 'node:child_process'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { isRecord, readBoundedJson } from '@openclaude/kernel'
@@ -51,12 +52,8 @@ export type InternalReleaseBridgeHandler = (
   ctx: { hostUuid: string; boundIp: string },
 ) => Promise<void>
 
-function envOf(deps: InternalReleaseBridgeDeps): NodeJS.ProcessEnv {
-  return deps.env ?? process.env
-}
-
-function allowedUid(env: NodeJS.ProcessEnv, uid: number): boolean {
-  const raw = env.OC_V5_RELEASE_BRIDGE_ALLOWED_UIDS?.trim()
+function allowedUid(env: NodeJS.ProcessEnv | undefined, uid: number): boolean {
+  const raw = releaseAllowedUids(env)
   if (!raw) return false
   return raw
     .split(',')
@@ -177,13 +174,14 @@ async function defaultRunCli(
   cliPath: string,
   args: string[],
   timeoutMs: number,
-  env: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv | undefined,
 ) {
   return await new Promise<{ code: number; stdout: string; stderr: string }>((resolve, reject) => {
     const child = spawn(cliPath, args, {
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
-      env,
+      // Without an explicit override Node inherits the host environment at spawn.
+      ...(env === undefined ? {} : { env }),
     })
     let stdout = ''
     let stderr = ''
@@ -228,9 +226,9 @@ async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> 
 export function makeInternalReleaseBridgeHandler(
   deps: InternalReleaseBridgeDeps,
 ): InternalReleaseBridgeHandler {
-  const env = envOf(deps)
+  const env = deps.env
   const cliPath =
-    deps.cliPath ?? env.OC_V5_RELEASE_BRIDGE_CLI ?? '/opt/openclaude/scripts/oc-lease.sh'
+    deps.cliPath ?? releaseCliSetting(env) ?? '/opt/openclaude/scripts/oc-lease.sh'
   const runCli = deps.runCli ?? ((args, timeoutMs) => defaultRunCli(cliPath, args, timeoutMs, env))
   const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
   return async (req, res, ctx) => {
@@ -240,7 +238,7 @@ export function makeInternalReleaseBridgeHandler(
     const url = new URL(req.url ?? '/', 'http://release.invalid')
     const path = url.pathname.replace(/\/+$/, '') || '/'
     try {
-      if (env.OC_V5_RELEASE_BRIDGE_ENABLED !== '1') {
+      if (!releaseBridgeEnabled(env)) {
         throw new HttpError(404, 'NOT_FOUND', 'release bridge disabled')
       }
       const identity = await verifyRequest(req, ctx).catch((err) => {

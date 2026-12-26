@@ -278,12 +278,7 @@ export interface PromptSlotApplied {
   meta?: Record<string, string>
 }
 
-export interface PromptSlotBreakdown {
-  systemBytes: number
-  memoryBytes: number
-  skillsBytes: number
-  projectBytes: number
-}
+export { type PromptSlotBreakdown, summarizePromptSlotBreakdown } from './contracts/promptSlotBreakdown.js'
 
 export interface PromptContextResult {
   boundProjectId?: string
@@ -466,29 +461,6 @@ export function selectPromptBlocks(
       /<!-- oc-channel:wechat:start -->\n([\s\S]*?)<!-- oc-channel:wechat:end -->\n\n?/g,
       (_all, body: string) => (channel === 'webchat' ? '' : `${body}\n`),
     )
-}
-
-/** OCV5-840: Aggregate applied prompt slot bytes into context-pressure breakdown categories. */
-export function summarizePromptSlotBreakdown(
-  applied: readonly Pick<PromptSlotApplied, 'name' | 'bytes'>[],
-): PromptSlotBreakdown {
-  let systemBytes = 0
-  let memoryBytes = 0
-  let skillsBytes = 0
-  let projectBytes = 0
-  for (const slot of applied) {
-    const bytes = Number.isFinite(slot.bytes) && slot.bytes > 0 ? slot.bytes : 0
-    if (slot.name === 'MEMORY' || slot.name === 'MEMORY_INDEX') {
-      memoryBytes += bytes
-    } else if (slot.name === 'SKILLS' || slot.name === 'SKILLS_LITERATURE') {
-      skillsBytes += bytes
-    } else if (slot.name === 'PROJECT' || slot.name === 'PROJECT_MEMORY') {
-      projectBytes += bytes
-    } else {
-      systemBytes += bytes
-    }
-  }
-  return { systemBytes, memoryBytes, skillsBytes, projectBytes }
 }
 
 /**

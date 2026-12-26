@@ -410,3 +410,170 @@ export function desktopNativeProbeSettings(env: Env = process.env) {
     OPENCLAUDE_DESKTOP_EXEC_ENV: env.OPENCLAUDE_DESKTOP_EXEC_ENV,
   }
 }
+
+export function managedHookSettings(env: Env = process.env) {
+  return { OC_CODEX_ADMISSION_PUBLIC: env.OC_CODEX_ADMISSION_PUBLIC }
+}
+
+/** No inherited provider environment, auth directory or journal override.
+ * The launcher uses env -i; a new variable must be reviewed before use. */
+export function isolatedWorkerHome(env: NodeJS.ProcessEnv, cwd: string | undefined) {
+  const allowed = new Set(['HOME', 'OPENCLAUDE_HOME', 'CODEX_HOME', 'PATH', 'OC_SELFHOST_ENGINE_LOCAL_TURNS'])
+  return Object.keys(env).every(k => allowed.has(k)) &&
+    env.PATH === '/usr/local/bin:/usr/bin:/bin' && env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' &&
+    env.HOME === '/tmp' && env.OPENCLAUDE_HOME === '/tmp/probe' &&
+    /^\/tmp\/oc-real-[\w-]+$/.test(env.CODEX_HOME ?? '') && env.CODEX_HOME === cwd
+}
+
+// Evaluate against the entire environment: projecting allowed keys before
+// checking the isolated worker would accidentally hide forbidden additions.
+export function isCurrentIsolatedWorkerHome(cwd: string | undefined): boolean {
+  return isolatedWorkerHome(process.env, cwd)
+}
+
+export function antigravityNodeOptionsSetting(env: Env = process.env) {
+  return env.NODE_OPTIONS
+}
+
+export function antigravityCacheTtlSetting(env: Env = process.env) {
+  return env.OC_ANTIGRAVITY_PROMPT_CACHE_TTL_MS
+}
+
+export function antigravityComposeSettings(env: Env = process.env) {
+  return {
+    OPENCLAUDE_HOME: env.OPENCLAUDE_HOME,
+    OPENCLAUDE_BASELINE_SKILLS_DIR: env.OPENCLAUDE_BASELINE_SKILLS_DIR,
+    OPENCLAUDE_PLATFORM_PROMPTS_DIR: env.OPENCLAUDE_PLATFORM_PROMPTS_DIR,
+    OC_USER_ROLE: env.OC_USER_ROLE,
+  }
+}
+
+export function memoryMcpLaunchSettings(env: Env = process.env) {
+  return {
+    OC_MCP_MEMORY_DAEMON: env.OC_MCP_MEMORY_DAEMON,
+    OPENCLAUDE_BASELINE_SKILLS_DIR: env.OPENCLAUDE_BASELINE_SKILLS_DIR,
+  }
+}
+
+export function antigravityProjectionSettings(env: Env = process.env) {
+  return {
+    ...memoryMcpLaunchSettings(env),
+    OPENCLAUDE_HOME: env.OPENCLAUDE_HOME,
+    OC_MAX_CONCURRENT_LOCAL_SWARMS: env.OC_MAX_CONCURRENT_LOCAL_SWARMS,
+  }
+}
+
+export function piProgramSettings(env: Env = process.env) {
+  return { OPENCLAUDE_HOME: env.OPENCLAUDE_HOME, OC_PI_CLI_BIN: env.OC_PI_CLI_BIN }
+}
+
+export type PiTimeoutName =
+  | 'OC_PI_INIT_TIMEOUT_MS'
+  | 'OC_PI_PROMPT_ACK_TIMEOUT_MS'
+  | 'OC_PI_STREAM_STALL_TIMEOUT_MS'
+  | 'OC_PI_FIRST_CHUNK_TIMEOUT_MS'
+  | 'OC_PI_ABORT_GRACE_MS'
+  | 'OC_PI_COMPACT_TIMEOUT_MS'
+
+export function piTimeoutMs(name: PiTimeoutName, fallback: number, env: Env = process.env): number {
+  const raw = env[name]?.trim()
+  if (!raw) return fallback
+  const n = Number(raw)
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
+}
+
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
+export function resolveDelegateJobsDbPath(env: NodeJS.ProcessEnv = process.env): string {
+  const override = env.OPENCLAUDE_DELEGATE_JOBS_DB?.trim()
+  if (override) return override
+  const home = env.OPENCLAUDE_HOME?.trim() || join(homedir(), '.openclaude')
+  return join(home, 'delegate-jobs.db')
+}
+
+import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } from '@openclaude/protocol'
+
+// Bind the gateway singleton once, not a snapshot. Every reservation sees the
+// current Master value (including LKG), then the live environment and protocol default.
+let memberLimitReader: (() => unknown) | undefined
+export function bindMemberDelegationLimitReader(read: () => unknown): () => number {
+  if (memberLimitReader) throw new Error('member delegation configuration already bound')
+  memberLimitReader = read
+  return resolveMemberDelegationsPerTurn
+}
+
+export function resolveMemberDelegationsPerTurn(): number {
+  // An isolated hook without its gateway must not grant capacity using a stale fallback.
+  if (!memberLimitReader) throw new Error('member delegation configuration is not bound')
+  const hot = memberLimitReader()
+  if (typeof hot === 'number' && Number.isFinite(hot) && hot >= 1) return Math.floor(hot)
+  if (typeof hot === 'string' && hot.trim() !== '') {
+    const parsedHot = Number(hot.trim())
+    if (Number.isFinite(parsedHot) && parsedHot >= 1) return Math.floor(parsedHot)
+  }
+  const raw = Number(process.env.OPENCLAUDE_TEAM_MEMBER_DELEGATIONS_PER_TURN)
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : MEMBER_DELEGATIONS_PER_TURN_DEFAULT
+}
+
+export function transientRetrySettings(env: Env = process.env) {
+  return { OPENCLAUDE_TRANSIENT_BREAKER: env.OPENCLAUDE_TRANSIENT_BREAKER }
+}
+
+// Assistant classifier: the connector still verifies a paired endpoint; never
+// forward its inputs to a runner or fall through from an injected empty source.
+export function assistantRouterEndpointSettings(env: Env = process.env) {
+  return {
+    HOME: env.HOME,
+    OPENCLAUDE_HOME: env.OPENCLAUDE_HOME,
+    OPENCLAUDE_V3_MASTER_BASE_URL: env.OPENCLAUDE_V3_MASTER_BASE_URL,
+    ANTHROPIC_BASE_URL: env.ANTHROPIC_BASE_URL,
+    OPENCLAUDE_V3_CONTAINER_TOKEN_FILE: env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE,
+    OPENCLAUDE_V3_CONTAINER_TOKEN: env.OPENCLAUDE_V3_CONTAINER_TOKEN,
+  }
+}
+
+export function remoteRelayHttpSettings(env: Env = process.env) {
+  return {
+    OPENCLAUDE_REMOTE_RELAY_URL: env.OPENCLAUDE_REMOTE_RELAY_URL,
+    OPENCLAUDE_LOCAL_BRIDGE_TOKEN: env.OPENCLAUDE_LOCAL_BRIDGE_TOKEN,
+  }
+}
+
+export function hasRemoteStandbyIdentity(env: Env = process.env): boolean {
+  return Boolean(env.OPENCLAUDE_V3_CONTAINER_TOKEN)
+}
+
+// The prewarmed (unclaimed) host and an attached lane deliberately have
+// different inherited-env policies. Neither returns the raw source.
+const STANDBY_CREDENTIAL_ENV_RE =
+  /(?:^|_)(?:API_KEY|AUTH_TOKEN|ACCESS_TOKEN|SECRET|PASSWORD|PRIVATE_KEY|COOKIE|SESSION_TOKEN|BEARER|CREDENTIAL)(?:$|_)|^(?:ANTHROPIC|CLAUDE_CODE_OAUTH|OPENAI|GEMINI|GOOGLE|GROK|XAI|DEEPSEEK|OPENCLAUDE_V3_CONTAINER_TOKEN|OPENCLAUDE_TOOL_BROKER_|OC_TOOL_BROKER_)/i
+
+export function standbyToolHostInheritance(baseEnv: Env = process.env): NodeJS.ProcessEnv {
+  const sanitized: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(baseEnv)) {
+    if (value === undefined) continue
+    if (STANDBY_CREDENTIAL_ENV_RE.test(key)) continue
+    sanitized[key] = value
+  }
+  return sanitized
+}
+
+/** Never handed to a remote lane's container tool host: it makes no model calls. */
+const CC5_LANE_CREDENTIAL_ENV =
+  /^(?:ANTHROPIC_|CLAUDE_CODE_OAUTH|OPENAI_|GEMINI_|GOOGLE_API|NODE_OPTIONS$)|(?:_API_KEY|_AUTH_TOKEN|_SECRET)$/
+
+export function remoteToolLaneInheritance(source: Env = process.env): Record<string, string> {
+  const laneEnv: Record<string, string> = {}
+  for (const [key, value] of Object.entries(source)) {
+    if (
+      value !== undefined &&
+      !CC5_LANE_CREDENTIAL_ENV.test(key) &&
+      !key.startsWith('OPENCLAUDE_TOOL_BROKER_') &&
+      !key.startsWith('OC_TOOL_BROKER_')
+    ) {
+      laneEnv[key] = value
+    }
+  }
+  return laneEnv
+}

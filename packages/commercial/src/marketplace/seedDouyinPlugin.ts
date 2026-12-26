@@ -11,7 +11,7 @@
 
 import { skillContentHash } from '@openclaude/storage'
 
-import { canonicalBytes } from '../connectors/spec/canonical.js'
+import { canonicalBytes } from '../plugins/contracts/artifactDigest.js'
 import { getPool } from '../db/index.js'
 import { query } from '../db/queries.js'
 import { assertFlavorIdentity } from '../flavor/assertFlavor.js'

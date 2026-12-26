@@ -2,7 +2,7 @@
  * Logical turn reservation, inbox activation, and automatic retry loop
  * extracted from `runOneTurnWithRetry`.
  */
-import { nativeRuns } from '../nativeRuns.js'
+import { nativeRuns } from '../engine/nativeRuns.js'
 import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import {
   getTurnDispatchByDispatchId,

@@ -22,10 +22,10 @@ import { validateDeclarativeParams } from '../connectors/engine/params.js'
 import {
   OFFICIAL_MARKET_CONNECTORS,
   type OfficialMarketConnector,
-} from '../connectors/official/index.js'
-import { canonicalBytes } from '../connectors/spec/canonical.js'
+} from '../plugins/contracts/official/index.js'
+import { canonicalBytes } from '../plugins/contracts/artifactDigest.js'
 import { compileSpec } from '../connectors/spec/compiler.js'
-import type { ExecContractT } from '../connectors/spec/types.js'
+import type { ExecContractT } from '../plugins/contracts/connectorSchema.js'
 import { getPool } from '../db/index.js'
 import { tx } from '../db/queries.js'
 import { approveMarketplaceConnectorVersionWithRunner } from './connectorReview.js'

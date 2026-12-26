@@ -7,7 +7,7 @@
  * - Error messages never leak key material, hex/base64 fragments, or raw JSON contents.
  */
 import { inlineProposalKeyring, proposalKeyringPath } from '../configRegistry/systemActionSettings.js'
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { sealProposalBytes, openProposalBytes } from '../crypto/proposalEnvelope.js'
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 
 export { PROPOSAL_KEYRING_FILE_ENV, PROPOSAL_KEYRING_JSON_ENV } from '../configRegistry/systemActionSettings.js'
@@ -17,8 +17,7 @@ const HEX_KEY_RE = /^[0-9a-fA-F]{64}$/
 const BASE64_KEY_RE = /^[A-Za-z0-9+/]+={0,2}$/
 const FORBIDDEN_KEY_IDS = new Set(['__proto__', 'constructor', 'prototype'])
 const KEY_BYTES = 32
-const IV_BYTES = 12
-const AUTH_TAG_BYTES = 16
+import { IV_BYTES, AUTH_TAG_BYTES } from '../crypto/proposalEnvelope.js'
 const MAX_KEYRING_FILE_BYTES = 1024 * 1024
 
 export type ProposalKeyringErrorCode =
@@ -161,11 +160,7 @@ export class ProposalKeyring {
     }
     const aadBuf = encodeCanonicalAad(aad, 'KEYRING_INVALID')
     const plainBuf = Buffer.isBuffer(plaintext) ? plaintext : Buffer.from(plaintext, 'utf8')
-    const iv = randomBytes(IV_BYTES)
-    const cipher = createCipheriv('aes-256-gcm', key, iv, { authTagLength: AUTH_TAG_BYTES })
-    cipher.setAAD(aadBuf)
-    const ciphertext = Buffer.concat([cipher.update(plainBuf), cipher.final()])
-    const tag = cipher.getAuthTag()
+    const { iv, ciphertext, tag } = sealProposalBytes(key, plainBuf, aadBuf)
     return { keyId: this.activeKeyId, ciphertext, iv, tag }
   }
 
@@ -191,12 +186,7 @@ export class ProposalKeyring {
     }
     const aadBuf = encodeCanonicalAad(aad, 'DECRYPT_FAILED')
     try {
-      const decipher = createDecipheriv('aes-256-gcm', key, sealed.iv, {
-        authTagLength: AUTH_TAG_BYTES,
-      })
-      decipher.setAAD(aadBuf)
-      decipher.setAuthTag(sealed.tag)
-      return Buffer.concat([decipher.update(sealed.ciphertext), decipher.final()])
+      return openProposalBytes(key, sealed, aadBuf)
     } catch {
       throw new ProposalKeyringError(
         'DECRYPT_FAILED',

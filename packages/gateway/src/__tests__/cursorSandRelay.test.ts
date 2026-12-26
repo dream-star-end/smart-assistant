@@ -11,7 +11,6 @@ import {
   CURSOR_SAND_DIRECT_CLIENT_SOURCE,
   CURSOR_SAND_DIRECT_CLIENT_VERSION,
   CURSOR_SAND_NON_RETRYABLE_SUFFIX,
-  CursorSandRelay,
   classifyUpstreamReadFailure,
   describeUpstreamError,
   encodeCursorSandRequest,
@@ -19,6 +18,7 @@ import {
   recoverXmlToolCalls,
   stripNonRetryableMarker,
 } from '../engine/cursorSandRelay.js'
+import { CursorSandRelay, getModelCatalogClient } from '../index.js'
 
 const root = protobuf.loadSync(
   resolve(process.cwd(), 'packages/gateway/src/engine/cursorSandInference.proto'),
@@ -854,6 +854,44 @@ test('relay passes non-Sand models (CCB sub-agent pin) through to the internal p
     assert.equal(seen[0].headers.get('x-oc-local-catalog'), 'local.catalog.token')
     assert.equal(seen[0].headers.get('x-oc-not-an-authority-header'), null)
     assert.equal(seen[0].body, payload)
+  } finally {
+    await relay.close()
+  }
+})
+
+test('passthrough refreshes the local catalog exactly once on a classified 409', async (t) => {
+  const reasons: Array<string | undefined> = []
+  t.mock.method(getModelCatalogClient(), 'invalidateOnConfigChanged', async (reason?: string) => {
+    reasons.push(reason)
+    return null
+  })
+  const changed = '{"code":"MODEL_CONFIG_CHANGED_RETRY_TURN"}'
+  let status = 200
+  let body = changed
+  const relay = new CursorSandRelay({
+    fetchImpl: async () => new Response(body, { status }),
+    readApiKey: () => Buffer.from('crsr_test'),
+    passthrough: { baseUrl: 'http://proxy.internal:18892', authToken: 'container-bearer' },
+  })
+  try {
+    const base = await relay.start()
+    const send = async () => {
+      const response = await fetch(base + '/v1/messages', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'glm-5.3-zai', stream: false, messages: [] }),
+      })
+      assert.equal(response.status, status)
+      assert.equal(await response.text(), body)
+    }
+    await send()
+    status = 409
+    body = '{"code":"OTHER_CONFLICT"}'
+    await send()
+    assert.deepEqual(reasons, [])
+    body = changed
+    await send()
+    assert.deepEqual(reasons, ['cursor_relay_passthrough_409'])
   } finally {
     await relay.close()
   }
@@ -1952,4 +1990,3 @@ test('Box terminal composition rejection: failing optional hook never duplicates
     assert.doesNotMatch(res.text(), /synthetic persistence failure|message_stop/)
   } finally { await f.relay.close() }
 })
-

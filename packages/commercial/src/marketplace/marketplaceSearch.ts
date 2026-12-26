@@ -13,15 +13,12 @@ import { type MarketplacePluginType, marketplaceArtifactCompatibility } from '@o
 import {
   cleanSkillQuery,
   cosineSim,
-  getSkillEmbeddingProvider,
   skillEmbedText,
-  skillEmbeddingBackendId,
 } from '@openclaude/storage'
 
-import { resolvePlatformSkillEmbeddingConfig } from '../openai/platformSkillEmbedding.js'
+import type { PrepareSearchEmbedding } from '../openai/platformSkillEmbedding.js'
 
-import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
-import { isDefaultConnectorArtifact } from '../connectors/defaults/index.js'
+import { isDefaultConnectorArtifact } from '../plugins/contracts/defaults/index.js'
 import { authenticateActiveCommercialUser } from '../http/activeUserAuth.js'
 import { makePgSkillEmbedCache } from '../http/skillEmbedCachePg.js'
 import { sendJson } from '../http/util.js'
@@ -92,6 +89,7 @@ export async function handleMarketplaceSearch(
     verifyActiveAccount?: (userId: string) => Promise<boolean>
     skipDbActiveCheck?: boolean
   },
+  prepareEmbedding: PrepareSearchEmbedding,
 ): Promise<void> {
   const user = await authenticateActiveCommercialUser(req, deps.jwtSecret, {
     pool: deps.v3Supervisor?.pool,
@@ -167,8 +165,8 @@ export async function handleMarketplaceSearch(
     }
   }
 
-  const embedCfg = await resolvePlatformSkillEmbeddingConfig()
-  if (!(embedCfg.apiKey ?? '').trim()) {
+  const openEmbedding = await prepareEmbedding()
+  if (!openEmbedding) {
     const kw = keyword()
     sendJson(res, 200, {
       results: kw.results,
@@ -182,11 +180,7 @@ export async function handleMarketplaceSearch(
   }
 
   try {
-    const provider = getSkillEmbeddingProvider({
-      ...embedCfg,
-      dispatcher: directEgressDispatcher(),
-    })
-    const backendId = `${skillEmbeddingBackendId(embedCfg.baseUrl)}/${provider.modelId}`
+    const { provider, backendId } = openEmbedding()
     const dim = provider.dimensions
 
     const [qv] = await provider.embed([cleanSkillQuery(q)], 'query')

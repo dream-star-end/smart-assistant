@@ -5,7 +5,7 @@
 import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import { normalizeAssistantOutputUiFences } from './uiFenceNormalize.js'
 import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/protocol'
-import { withinMcpCallerScope } from './delegateContext.js'
+import { withinMcpCallerScope } from './callerIdentity.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { getSystemHelpRelay } from './systemHelpRelay.js'
 import { refreshTurnModelAuthorityLease, RenewTurnLeaseError } from './masterTurnLease.js'
@@ -57,7 +57,9 @@ import {
   type ContextPressure,
   type OutboundContentBlock,
 } from '@openclaude/protocol'
-import { summarizePromptSlotBreakdown } from './promptSlots.js'
+import { summarizePromptSlotBreakdown } from './contracts/promptSlotBreakdown.js'
+import { peekProjection } from './assistant/peekProjection.js'
+import type { TurnCore } from './session/turnGeneration.js'
 import { classifyRunError } from './errorClassify.js'
 import { runnerFailure } from './session/runnerFailure.js'
 import type { GatewayEngineErrorEvent } from './ccbMessageParser.js'
@@ -67,7 +69,7 @@ import {
   advanceTransientBreaker,
   formatTransientCircuitOpenError,
   resolveTransientBreakerThreshold,
-} from './transientRetryCircuit.js'
+} from './session/transientRetryCircuit.js'
 import { pickTurnSilentBackstopMs } from './engine/engineIdleTimeouts.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { log } from './sessionManagerLog.js'
@@ -107,6 +109,12 @@ import { executeTurnWithRetryLoop, type TurnRetryLoopDeps } from './session/turn
 import type { AttemptTerminalOutcome, TurnCancellationDeps } from './sessionTurnCancel.js'
 
 export { LogicalTurnInterruptError, waitForRetryDelay } from './sessionTurnCancel.js'
+
+// The two boot dispatch entries compose the same four functions exported by
+// a loaded turn artifact. Never consult this fallback for a hot generation.
+export function createBootTurnCore(submit: TurnCore['submit']): TurnCore {
+  return { submit, runOneTurnWithRetry, _runOneTurn, peekProjection }
+}
 
 export function isNativeEngineTransientContinuationSafe(input: {
   providerTag: string | undefined

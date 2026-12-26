@@ -1,3 +1,4 @@
+import { standbyToolHostSettings } from '../gatewayRuntimeSettings.js'
 import { DEFAULT_TOOLHOST_SUPERVISOR_PATH } from './remoteToolHost.js'
 import { getSharedStandbyToolHostPool, type StandbyPrewarmOptions } from './remoteToolHostPool.js'
 import {
@@ -12,10 +13,10 @@ export function isStandbyCc5ToolHostEnabled(env: NodeJS.ProcessEnv): boolean {
 
 export function prewarmStandbyCc5ToolHost(
   executionRoot: string,
-  env: NodeJS.ProcessEnv,
+  env?: NodeJS.ProcessEnv,
   options?: StandbyPrewarmOptions,
 ): Promise<boolean> {
-  if (!isStandbyCc5ToolHostEnabled(env)) return Promise.resolve(false)
+  if (!isStandbyCc5ToolHostEnabled(env ?? standbyToolHostSettings())) return Promise.resolve(false)
   return getSharedStandbyToolHostPool().prewarm(executionRoot, env, {
     maxInputBytes: options?.maxInputBytes ?? REMOTE_V4_TOOL_INPUT_MAX_BYTES,
     maxResultBytes: options?.maxResultBytes ?? REMOTE_V4_TOOL_RESULT_MAX_BYTES,

@@ -17,7 +17,7 @@
 
 import { randomBytes } from "node:crypto";
 import type { Dispatcher } from "undici";
-import { directEgressDispatcher } from "../../account-pool/egressDispatcher.js";
+import { directEgressDispatcher } from "../../http/proxy/upstreamDirectEgress.js";
 import { signHupijiao } from "./sign.js";
 
 export interface HupijiaoConfig {

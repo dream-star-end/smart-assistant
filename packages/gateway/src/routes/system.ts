@@ -14,7 +14,6 @@
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
-import { turnRuntime } from '../session/turnGeneration.js'
 import { isHealthzFileProxyReady } from '../localBridgeAuth.js'
 import {
   getUsageSummary,
@@ -28,10 +27,8 @@ import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import type { RunLog } from '../runLog.js'
 import type { WebhookRouter } from '../webhooks.js'
-import {
-  durableTurnDispatchCapabilities,
-  type DispatchAuthorityConsumer,
-} from '../turnDispatchInbox.js'
+import { durableTurnDispatchCapabilities } from '../contracts/routeDispatchFrames.js'
+import type { DispatchAuthorityConsumer } from '../turnDispatchInbox.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface SystemRoutesIo {
@@ -121,7 +118,7 @@ export const SYSTEM_ROUTES: readonly HttpRoute<SystemRoutesIo>[] = [
         const { version, routes, bootId, workspace, nativeTools, authority } = io.deps.desktopExecution
         body.desktopExecution = { version, routes, bootId, workspace, nativeTools, authority }
       }
-      const lane = turnRuntime()
+      const lane = io.sessions.getTurnRuntime()
       if (lane) body.turnRuntime = lane.health()
       // RFC-v5-durable-turn-dispatch §3/§B5 — durable-turn-dispatch-v1 runtime capability
       // 在 healthz 与 attest 两处一致广播,且**绑定完整 readiness**(验签能力 ∧ sink 装配 ∧

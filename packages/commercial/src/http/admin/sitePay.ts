@@ -7,14 +7,13 @@
  *   so handlers always fail closed (401/403).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest, getVerifiedAdminForRequest } from '../../middleware/requestAdmission.js'
 import type { SitePayService } from '../../site-pay/service.js'
 import { SitePayError, parsePositiveCents } from '../../site-pay/types.js'
 import type { AuthedUser } from '../auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../routes/shared.js'
 import { HttpError, clientIpOf, readJsonBody, sendJson, userAgentOf } from '../util.js'
 import { parseNonNegativeInt, parsePositiveInt, translateRangeError } from './_shared.js'
-import { getVerifiedAdminForRequest } from './modelPoolBindings.js'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const ORDER_OR_REFUND_NO_RE = /^[A-Za-z0-9._-]{1,64}$/
@@ -40,7 +39,7 @@ async function requireVerifiedAdmin(
   deps: CommercialHttpDeps,
 ): Promise<{ admin: AuthedUser; adminId: number }> {
   const admin =
-    getVerifiedAdminForRequest(req) ?? (await requireAdminVerifyDb(req, deps.jwtSecret))
+    getVerifiedAdminForRequest(req) ?? (await admitRequest('admin-live', req, deps))
   if (admin.role !== 'admin') {
     throw new HttpError(403, 'FORBIDDEN', 'admin role required')
   }

@@ -5,7 +5,7 @@
 
 import type { Pool } from 'pg'
 
-import { grokCharged } from '../providers/charges.js'
+import { grokCharged, workflowQaChargeFor } from '../providers/charges.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import { appendStudioEvent } from '../store.js'
 import { bookTaskCharge, overBudget } from './budget.js'
@@ -66,16 +66,16 @@ async function reconcileBatch(
       // A2-1b-1: a QA task's charge is its Grok call; a generation's is its provider's ledger.
       // OCV5-1520: workflow_node bills via its provider ledger or Grok (qa_inspect).
       if (r.kind === 'workflow_node' && !r.provider) continue
-      const isGrokNode = r.kind === 'workflow_node' && r.provider === 'grok'
+      const qaCharge = r.kind === 'workflow_node' ? workflowQaChargeFor(r.provider) : undefined
       const provider =
-        r.kind === 'gen' || (r.kind === 'workflow_node' && !isGrokNode)
+        r.kind === 'gen' || (r.kind === 'workflow_node' && !qaCharge)
           ? deps.providers.get(r.provider)
           : undefined
-      if ((r.kind === 'gen' || (r.kind === 'workflow_node' && !isGrokNode)) && !provider) continue
+      if ((r.kind === 'gen' || (r.kind === 'workflow_node' && !qaCharge)) && !provider) continue
       // A ledger that cannot be read now is retried on a later pass, never booked as 0.
       const charged = provider
         ? await provider.chargedFor(BigInt(r.user_id), r.exec).catch(() => null)
-        : await grokCharged(deps.pool, BigInt(r.user_id), r.exec).catch(() => null)
+        : await (qaCharge?.read ?? grokCharged)(deps.pool, BigInt(r.user_id), r.exec).catch(() => null)
       if (charged === null || charged === BigInt(r.booked)) continue
       await bookTaskCharge(client, { id: r.id, projectId: r.project_id }, charged, {
         release: false,

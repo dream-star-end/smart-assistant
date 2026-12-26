@@ -1,9 +1,7 @@
 import { marketplaceCapabilityKind } from '@openclaude/protocol'
-import { isDefaultConnectorArtifact } from '../../connectors/defaults/index.js'
-import {
-  isAcceptedFunctionalVerificationState,
-  listVerifiedContractsWithMeta,
-} from '../../connectors/spec/review.js'
+import { isDefaultConnectorArtifact } from '../../plugins/contracts/defaults/index.js'
+import { isAcceptedFunctionalVerificationState } from '../../plugins/contracts/verification.js'
+import { verifiedConnectorCatalog } from '../connectorReview.js'
 import { getPool } from '../../db/index.js'
 import { type QueryRunner, query } from '../../db/queries.js'
 import { getActiveMembership } from '../../org/memberships.js'
@@ -226,7 +224,7 @@ export async function getAgentCapabilityReadinessBatch(
       ),
     ),
   ]
-  const verifiedConnectors = await listVerifiedContractsWithMeta(connectorVersionIds, runner)
+  const verifiedConnectors = await verifiedConnectorCatalog.verifiedIds(connectorVersionIds, runner)
   const result = new Map<string, AgentCapabilityReadiness>()
   for (const target of resolved) {
     result.set(target.key, {

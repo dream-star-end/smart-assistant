@@ -78,6 +78,7 @@ export const L0_SECRET_ENV_KEYS: ReadonlySet<string> = new Set(
 
 /** Additional L0 secret credentials added post-inventory (OCV5-1185 R2 CAS, OCV5-1224 Gemini). */
 export const ADDITIONAL_L0_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
+  l0SecretSpec('OPENCLAUDE_LOCAL_BRIDGE_TOKEN', 'Auth/Security/Secrets', 'gateway-master-client', 'Local bridge bearer for a single remote relay lane'),
   // Process inputs only; no writable setting or container projection.
   l0SecretSpec('OPENCLAUDE_TOOL_BROKER_MCP_TOKEN', 'Auth/Security/Secrets', 'mcp-memory', 'Process-local tool broker bearer, never forwarded to other CLI children'),
   l0SecretSpec('OPENCLAUDE_TOOL_BROKER_MCP_TOKEN_FILE', 'Auth/Security/Secrets', 'mcp-memory', 'Process-local broker credential file reference'),
@@ -125,6 +126,7 @@ export const ADDITIONAL_L0_SECRET_SPECS: readonly ConfigKeySpec<string | undefin
 // ─── 2. Non-Secret L0 Security Floors, Topology, Identity & Paths (§2.2) ─────
 
 export const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] = [
+  l0AnchorSpec('OC_V5_RELEASE_BRIDGE_CLI', 'Infra/Boot', 'app-container', 'Operator-selected local release bridge binary', 'T2'),
   // Process inputs only; no writable setting or container projection.
   l0AnchorSpec('OPENCLAUDE_REMOTE_MCP_ALLOW_HTTP_HOSTS', 'Container/Sandbox/RemotePool', 'remote-mcp', 'Operator-controlled development exception for HTTP MCP endpoints', 'T2'),
   l0AnchorSpec('OPENCLAUDE_REMOTE_MCP_LIST_TTL_MS', 'Container/Sandbox/RemotePool', 'gateway-mcp', 'Remote catalog cache lifetime in milliseconds', 'T1'),

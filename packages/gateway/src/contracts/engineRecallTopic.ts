@@ -32,3 +32,9 @@ export function matchTopic(query: string) {
     return score
   }
 }
+
+export const recallPointer = /^\s*[-*] +\[([^\]]{1,160})\]\(memory\/([\w-]{1,64}\.md)\)\s*(?:—\s*(.*))?$/u
+
+export function recallTopic(query: string) {
+  return matchTopic(query.replace(/请帮我|帮我|帮忙|检查一下|看看|需要|一下|这个|使用|分析|专家|委派|\b(?:please|could|would|should|explain|about|that|this|the|and|you|with|what|how|help|make|check|show|tell|more|give)\b/gi, ' '))
+}

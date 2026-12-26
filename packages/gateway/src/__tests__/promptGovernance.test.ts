@@ -81,6 +81,9 @@ function writeSkill(dir: string, name: string, description: string, priority?: n
   )
 }
 
+const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
+GatewayRuntimeState.installFeaturePorts()
+
 describe('OCV5-840 single-slot UTF-8 budgets & three-bucket skills', () => {
   it('SOUL clips oversized CJK persona to <= 8192 UTF-8 bytes with source path hint', () => {
     const agentId = 'soul-cap-agent'

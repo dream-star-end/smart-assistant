@@ -1,5 +1,6 @@
+import { transientRetrySettings } from '../gatewayRuntimeSettings.js'
 import { AUTOMATIC_TURN_RETRY_LIMIT } from '@openclaude/protocol'
-import type { AutomaticRetryState } from './engine/engineAdapter.js'
+import type { AutomaticRetryState } from '../engine/engineAdapter.js'
 
 /** Consecutive same-class transient failures before the in-process retry circuit opens. */
 export const TRANSIENT_SAME_CLASS_BREAKER = AUTOMATIC_TURN_RETRY_LIMIT + 1
@@ -7,7 +8,7 @@ export const TRANSIENT_SAME_CLASS_BREAKER = AUTOMATIC_TURN_RETRY_LIMIT + 1
 /** Marker classifyRunError maps to model_capacity (retry_or_switch). */
 export const TRANSIENT_CIRCUIT_OPEN_MARKER = 'TRANSIENT_CIRCUIT_OPEN'
 
-export function resolveTransientBreakerThreshold(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveTransientBreakerThreshold(env: NodeJS.ProcessEnv = transientRetrySettings()): number {
   const parsed = parseInt(String(env.OPENCLAUDE_TRANSIENT_BREAKER ?? ''), 10)
   return Number.isFinite(parsed) && parsed >= 1 ? parsed : TRANSIENT_SAME_CLASS_BREAKER
 }

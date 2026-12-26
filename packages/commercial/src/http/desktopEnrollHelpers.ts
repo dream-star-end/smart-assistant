@@ -5,8 +5,8 @@ import { getPool } from "../db/index.js";
 import { query, type QueryRunner } from "../db/queries.js";
 import { getDesktopFlagSnapshot, type DesktopFlagSnapshot } from "../desktop/flags.js";
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
-import { ownerHeartbeatIsFresh } from "../ws/desktopTunnelOwnerStore.js";
-import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
+import { ownerHeartbeatIsFresh } from "../desktop/ownerHeartbeat.js";
+import type { DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
 import { getBearerToken } from "./authHelpers.js";
 import type { CommercialHttpDeps, RequestContext } from "./handlers.js";
 import { requireActiveAccountVerifyDb } from "./requireUser.js";
@@ -208,11 +208,14 @@ export async function desktopDeviceLimit(runner?: QueryRunner): Promise<1 | 5> {
   return rows[0]?.ready === true ? 5 : 1;
 }
 
+type DesktopDevicePresence = Pick<DesktopTunnelRegistry, "instanceId" | "get" | "lookupOwner">;
+
 export async function handleDesktopDevicesListImpl(
   req: IncomingMessage,
   res: ServerResponse,
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
+  resolvePresence: () => DesktopDevicePresence,
   overrides: DesktopEnrollHandlerOverrides = {},
 ): Promise<void> {
   const user = await (overrides.loadUser ?? loadDesktopUser)(deps, req);
@@ -254,9 +257,7 @@ export async function handleDesktopDevicesListImpl(
     overrides.runner,
   );
 
-  const registry: DesktopTunnelRegistry =
-    (deps as CommercialHttpDeps & { desktopTunnelRegistry?: DesktopTunnelRegistry }).desktopTunnelRegistry ??
-    getDesktopTunnelRegistry();
+  const registry = resolvePresence();
   const nowMs = Date.now();
   // This is an untrusted UI hint, not an authorization credential. The
   // transport independently verifies the native capability on every attach.

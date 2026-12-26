@@ -10,14 +10,12 @@ import {
 import { getEngineContextMessages } from '@openclaude/storage'
 import { isCc5ResumeId, parseCc5ResumeId } from '../engine/cc5ResumeId.js'
 import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
-import { buildModeTitle, withBuildModeWorkflow } from '../inbound/appDevelopmentMode.js'
 import {
   applyPendingCheckpointToSession,
   beginCheckpointTurnOutcome,
   peekPendingCheckpoint,
   type PersistedCheckpointRecord,
 } from '../sessionCheckpointStore.js'
-import { attachHistoricalRemoteImagesToPayload } from '../remotePool/remoteInboundMultimodal.js'
 import { log } from '../sessionManagerLog.js'
 import type { AgentSession } from '../sessionTypes.js'
 import {
@@ -37,6 +35,9 @@ import type {
 } from './types.js'
 
 export interface SubmitContextPrepDeps {
+  buildModeTitle: typeof import('../inbound/appDevelopmentMode.js').buildModeTitle
+  withBuildModeWorkflow: typeof import('../inbound/appDevelopmentMode.js').withBuildModeWorkflow
+  attachHistoricalContextImages: typeof import('../historicalContextPayload.js').attachHistoricalContextImages
   isRemoteV4ResumeId: (id: string | null | undefined) => boolean
   parseRemoteV4ResumeId: (id: string | null | undefined) => { bindingId: string } | null | undefined
   buildHistoricalContextPrompt: (
@@ -278,26 +279,19 @@ async function loadLocalEngineContextMessages(
   )
 }
 
-function textFromTurnUserInput(input: TurnUserInput): string {
-  if (typeof input === 'string') return input
-  return input
-    .filter((block) => block.type === 'text' && typeof block.text === 'string')
-    .map((block) => block.text as string)
-    .join('\n')
-}
-
 function maybeAttachHistoricalRemoteImages(args: {
   session: AgentSession
   opts: SubmitOpts | undefined
+  deps: SubmitContextPrepDeps
   historyMessages: readonly unknown[] | null | undefined
   currentUserInput: TurnUserInput
   payload: TurnUserInput
 }): TurnUserInput {
-  if (!args.historyMessages || args.historyMessages.length === 0) return args.payload
-  return attachHistoricalRemoteImagesToPayload({
+  if (!args.historyMessages?.length) return args.payload
+  return args.deps.attachHistoricalContextImages({
     payload: args.payload,
     historyMessages: args.historyMessages,
-    currentUserText: textFromTurnUserInput(args.currentUserInput),
+    currentUserInput: args.currentUserInput,
     executionBackend: args.session.runner.executionBackend,
     supportsVision: args.opts?.modelAuthority?.executionDescriptor.supportsVision,
     runnerMultimodalInput: args.session.runner.capabilities.multimodalInput,
@@ -305,6 +299,7 @@ function maybeAttachHistoricalRemoteImages(args: {
 }
 
 async function applyNativeHandoffIfNeeded(args: {
+  deps: SubmitContextPrepDeps
   session: AgentSession
   userTextOrBlocks: TurnUserInput
   opts: SubmitOpts | undefined
@@ -326,8 +321,7 @@ async function applyNativeHandoffIfNeeded(args: {
     nativeHandoff.summaryText ?? '',
   )
   const payload = maybeAttachHistoricalRemoteImages({
-    session,
-    opts,
+    session, opts, deps: args.deps,
     historyMessages: historyForMedia,
     currentUserInput: userTextOrBlocks,
     payload: buildNativeModelHandoffPayload(
@@ -410,8 +404,7 @@ async function tryInjectFallbackHistoricalContext(args: {
     session._contextRebuildNotice = undefined
     session._forceHistoricalContextOnFirstTurn = false
     return maybeAttachHistoricalRemoteImages({
-      session,
-      opts,
+      session, opts, deps,
       historyMessages,
       currentUserInput: userTextOrBlocks,
       payload: historicalPrompt,
@@ -493,7 +486,7 @@ export async function prepareSubmitRunnerPayload(args: {
       try { workspaceCwd = deps.buildWorkspaceForSession?.(session) }
       catch { /* A repo transition must not redirect discovery to the wrong workspace. */ }
     }
-    userTextOrBlocks = await withBuildModeWorkflow(userTextOrBlocks, {
+    userTextOrBlocks = await deps.withBuildModeWorkflow(userTextOrBlocks, {
       mode, local, workspaceCwd, owner: session.repoSessionId ?? session.peerId, userId: session.userId,
       readOnly: Boolean(opts?.readOnly || session._turnReadOnly),
     })
@@ -522,7 +515,7 @@ export async function prepareSubmitRunnerPayload(args: {
   historyGuard.bindNativeHandoff(nativeHandoff)
   if (nativeHandoff) {
     runnerPayload = await applyNativeHandoffIfNeeded({
-      session, userTextOrBlocks, opts, effectiveMasterHistoricalMessages, nativeHandoff,
+      session, userTextOrBlocks, opts, effectiveMasterHistoricalMessages, nativeHandoff, deps,
     })
   }
   const pendingCheckpoint =
@@ -530,8 +523,7 @@ export async function prepareSubmitRunnerPayload(args: {
   if (pendingCheckpoint) {
     beginCheckpointTurnOutcome(session)
     runnerPayload = maybeAttachHistoricalRemoteImages({
-      session,
-      opts,
+      session, opts, deps,
       historyMessages: effectiveMasterHistoricalMessages,
       currentUserInput: userTextOrBlocks,
       payload: applyPendingCheckpointToSession(
@@ -559,7 +551,7 @@ export async function prepareSubmitRunnerPayload(args: {
     if (injected) runnerPayload = injected
   }
   if (!session._turnInternalCompact && session.turns === 0 && session.currentUserText) {
-    const titleText = mode ? buildModeTitle(session.currentUserText, mode) : session.currentUserText
+    const titleText = mode ? deps.buildModeTitle(session.currentUserText, mode) : session.currentUserText
     const title = titleText.slice(0, 50).replace(/\s+/g, ' ').trim()
     if (title) session.title = title
   }

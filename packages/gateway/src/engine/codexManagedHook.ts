@@ -1,5 +1,6 @@
 // Immutable entry point for isolated app-servers only. Exit 0 is a signed
 // permit, 2 an explicit denial. System onFailure=block covers crashes/timeouts.
+import { managedHookSettings } from '../gatewayRuntimeSettings.js'
 import { requestManagedSpawn } from './codexManagedWire.js'
 
 async function approved(env: NodeJS.ProcessEnv): Promise<boolean> {
@@ -15,7 +16,7 @@ async function approved(env: NodeJS.ProcessEnv): Promise<boolean> {
   return requestManagedSpawn(key, JSON.parse(Buffer.concat(chunks).toString('utf8')))
 }
 
-approved(process.env).catch(() => false).then(ok => {
+approved(managedHookSettings()).catch(() => false).then(ok => {
   if (!ok) process.stderr.write('managed-access-denied\n')
   process.exitCode = ok ? 0 : 2
 })

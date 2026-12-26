@@ -36,7 +36,7 @@ selfhost_turn_probe() {
         const other = (abi[0] === "0" ? "1" : "0") + abi.slice(1)
         let imports = 0
         const source = { pointer: async () => raw, load: async () => { imports++; return m } }
-        const lane = a => new TurnGenerations({ ...next, release: base, abi: a }, source)
+        const lane = a => new TurnGenerations({ ...next, release: base, abi: a }, source, m.peekProjection)
         const cold = lane(other)
         await cold.refresh()
         if (imports !== 0 || cold.health().active !== base || cold.health().state !== "incompatible") process.exit(6)

@@ -47,8 +47,7 @@ import {
 } from '@openclaude/storage'
 import { isCanonicalSessionId, PROJECT_ASSETS_REGISTER_PATH } from '@openclaude/protocol'
 import { request as undiciRequest } from 'undici'
-import { parseDocument } from './documentParser.js'
-import { deduplicateColdGeneratedCasFiles } from './generatedCasDedup.js'
+import { projectAssetIo } from './contracts/featurePorts.js'
 import { createLogger } from './logger.js'
 
 const log = createLogger({ module: 'projectAssets' })
@@ -345,7 +344,7 @@ export async function tryExtractProjectAssetExcerpt(opts: {
       filePath.toLowerCase().endsWith('.docx')
     if (looksDoc) {
       const parsed = await withTimeout(
-        parseDocument(filePath, mime || 'application/octet-stream'),
+        projectAssetIo().parseDocument(filePath, mime || 'application/octet-stream'),
         EXCERPT_PARSE_TIMEOUT_MS,
         'asset excerpt parseDocument',
       )
@@ -924,6 +923,7 @@ function maybeScheduleColdCasDedup(roots: OutputVersionRoots): void {
   if (coldDedupRunning) return
   const now = Date.now()
   if (now - lastColdDedupAt < COLD_DEDUP_MIN_INTERVAL_MS) return
+  const { deduplicateColdGeneratedCasFiles } = projectAssetIo()
   lastColdDedupAt = now
   coldDedupRunning = true
   void deduplicateColdGeneratedCasFiles({

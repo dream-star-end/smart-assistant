@@ -9,7 +9,7 @@ import {
   paths,
   readAgentsConfig,
 } from '@openclaude/storage'
-import { listCollaboratorAgents } from './collaboratorAgents.js'
+import { listCollaboratorAgents } from './contracts/visibleCollaborators.js'
 import {
   DELEGATE_MODEL_SECTION_UNAVAILABLE,
   renderDelegateModelSection,

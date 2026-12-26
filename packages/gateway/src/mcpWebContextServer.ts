@@ -19,7 +19,7 @@ import {
   parseBoundedInt,
 } from './webContextSafety.js'
 import { checkWebContextBrowserHealth, renderWebContextUrlWithBrowser } from './webContextBrowser.js'
-import { isFileBlocked } from './gatewayFilePolicy.js'
+import { isFileBlocked } from './contracts/fileDenyList.js'
 import { MCP_WEB_CONTEXT_LIMIT_IDS, mcpWebContextLimits } from './mcpWebContextLimits.js'
 import { offloadPayloadIfOversized } from './payloadOffloadGate.js'
 

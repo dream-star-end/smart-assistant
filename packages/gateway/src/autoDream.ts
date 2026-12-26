@@ -37,7 +37,7 @@ export { renderAutoDreamExcerpt }
 import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.js'
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
-import { runOcp07IdleConsolidationCycle } from './ocp07MemoryBridge.js'
+import { consolidation } from './contracts/featurePorts.js'
 
 const USER_CHANNELS = new Set(['webchat', 'wechat', 'telegram'])
 const SCAN_THROTTLE_MS = 10 * 60_000
@@ -396,6 +396,7 @@ export class AutoDreamService {
   async maybeRunL1Hygiene(agentId: string): Promise<void> {
     await this.maybeRunJanitor(agentId)
     await this.maybeRunRuntimeGc(agentId)
+    const { runOcp07IdleConsolidationCycle } = consolidation()
     try {
       runOcp07IdleConsolidationCycle({ agentId, now: this.now })
     } catch (err) {

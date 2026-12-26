@@ -4,7 +4,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { canDelegateAtDepth } from '../contracts/delegateDepth.js'
-import { nativeRuns } from '../nativeRuns.js'
+import { nativeRuns } from '../engine/nativeRuns.js'
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import {
   AGENT_MODEL_AUTO,

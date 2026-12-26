@@ -1,4 +1,4 @@
-import { snapshotPeekProjection } from '../session/turnGeneration.js'
+import type { PeekProjection } from './peekProjection.js'
 import { createLogger } from '../logger.js'
 import { createHash } from 'node:crypto'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
@@ -342,7 +342,7 @@ export async function peekWithMasterBridge(
   userId: string,
   id: string,
   limit: number,
-  projection = snapshotPeekProjection(),
+  projection: PeekProjection,
 ): Promise<unknown[]> {
   const cfg = bridge.readConfig()
   if (cfg) {

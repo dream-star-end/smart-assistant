@@ -32,7 +32,7 @@ export function isStandbyCc5ToolHostEnabled(env: NodeJS.ProcessEnv = standbyTool
 
 export function prewarmStandbyCc5ToolHost(
   executionRoot: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   options?: StandbyPrewarmOptions,
 ): Promise<boolean> {
   return prewarmStandby(executionRoot, env, { supervisorPath: DEFAULT_SUPERVISOR_PATH, ...options })

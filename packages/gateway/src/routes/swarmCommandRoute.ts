@@ -21,12 +21,12 @@ import { Readable } from 'node:stream'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { isCanonicalSessionId } from '@openclaude/protocol'
 import { antigravityRoot, antigravitySessionBrainDir } from '../engine/antigravityPlatform.js'
+import type { RemoteSwarmRuntime } from '../remoteSwarmRuntime.js'
 import {
-  type RemoteSwarmRuntime,
   lookupRemoteSwarmRuntimeForSession,
   remoteSwarmLocationForSession,
   resolveDefaultRemoteSwarmRuntime,
-} from '../remoteSwarmRuntime.js'
+} from '../contracts/remoteSwarmBinding.js'
 import { tryHandleRoundtableSwarmCommand } from '../roundtable/commandHandler.js'
 import type { RoundtableManager } from '../roundtable/roundtableManager.js'
 import {

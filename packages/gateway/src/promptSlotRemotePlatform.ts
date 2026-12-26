@@ -1,7 +1,7 @@
 import { directMasterSettings } from './gatewayRuntimeSettings.js'
 import { randomUUID } from 'node:crypto'
 import { PLATFORM_PROMPT_SLOTS_PATH, parsePromptPrivacyPolicy } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { platformSlotRequest } from './transport/platformSlots.js'
 import { createLogger } from './logger.js'
 import {
   type FetchPlatformSlotsDeps,
@@ -61,7 +61,7 @@ export async function fetchPlatformSlotsFromMasterDetailedWithTimeout(
   if (!baseUrl || !bearer) return null
   const normalized = baseUrl.replace(/\/+$/, '')
 
-  const fetcher = deps.fetcher ?? undiciRequest
+  const fetcher = deps.fetcher
   const timeoutMs = deps.timeoutMs ?? defaultTimeoutMs
 
   let url = `${normalized}${PLATFORM_PROMPT_SLOTS_PATH}`
@@ -92,14 +92,7 @@ export async function fetchPlatformSlotsFromMasterDetailedWithTimeout(
     let status: number
     let bodyText: string
     try {
-      const res = await fetcher(url, {
-        method: 'GET',
-        headers: {
-          authorization: `Bearer ${bearer}`,
-          ...(requestId ? { 'x-request-id': requestId } : {}),
-        },
-        signal: controller.signal,
-      })
+      const res = await platformSlotRequest(url, bearer, requestId, controller.signal, fetcher)
       status = res.statusCode
       bodyText = await readBoundedText(res.body, 256 * 1024)
     } catch (err) {

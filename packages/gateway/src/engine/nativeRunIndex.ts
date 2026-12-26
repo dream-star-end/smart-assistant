@@ -3,7 +3,7 @@
  * source. Separate SQLite file so no delegate schema bump or cross-writer lock.
  * Keys are scoped digests; no prompts, CLI ids, outputs, paths or model names.
  */
-import { nativeReceiptMode } from './engine/nativeReceiptPolicy.js'
+import { nativeReceiptMode } from './nativeReceiptPolicy.js'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'

@@ -14,7 +14,8 @@
  */
 
 import { lstat, readFile, readdir } from 'node:fs/promises'
-import { type IncomingMessage, type ServerResponse, request as httpRequest } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { postToDesktopRelay } from '../transport/desktopRelay.js'
 import { join } from 'node:path'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
@@ -260,17 +261,7 @@ function proxyPostToRelaySocket(args: {
       resolve()
     }
 
-    const upstreamReq = httpRequest(
-      {
-        socketPath,
-        agent: false,
-        method: 'POST',
-        path: `/${subPath}`,
-        headers: {
-          'content-type': 'application/json',
-          'content-length': String(body.length),
-        },
-      },
+    const upstreamReq = postToDesktopRelay(socketPath, subPath, body.length,
       (upstreamRes) => {
         const statusCode = upstreamRes.statusCode ?? 502
         const upstreamContentType =

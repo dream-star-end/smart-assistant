@@ -34,5 +34,13 @@ export async function grokCharged(pool: Pool, userId: bigint, requestId: string)
   return BigInt(r.rows[0]?.debited ?? '0')
 }
 
+// This marker is written before QA starts. Use the same reader for failures
+// and late reconciliation; never treat a failed read as a zero charge.
+export const workflowQaCharge = Object.freeze({ providerId: 'grok', read: grokCharged })
+
+export function workflowQaChargeFor(providerId: unknown) {
+  return providerId === workflowQaCharge.providerId ? workflowQaCharge : undefined
+}
+
 /** The orchestrator aborts any single provider call after this long (image2Run has no own timeout). */
 export const STUDIO_TASK_HARD_TIMEOUT_MS = 10 * 60_000

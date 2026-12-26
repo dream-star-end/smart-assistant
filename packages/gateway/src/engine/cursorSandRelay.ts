@@ -340,7 +340,9 @@ export function encodeCursorSandRequest(body: AnthropicMessagesBody): {
   return { bytes: payload, upstreamModel: model.upstreamModel, invocationId }
 }
 
-export class CursorSandRelay {
+export abstract class CursorSandRelay {
+  protected abstract onConfigChanged(): void
+
   private readonly deps: Required<
     Pick<
       RelayDeps,
@@ -477,6 +479,7 @@ export class CursorSandRelay {
 
   private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     await dispatchRelayHttpRequest({
+      onConfigChanged: () => this.onConfigChanged(),
       req,
       res,
       routeToken: this.routeToken,

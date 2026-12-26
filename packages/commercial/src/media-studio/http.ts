@@ -28,25 +28,19 @@ import { requireAuth } from '../middleware/auth.js'
 import type { RequestContext } from '../http/routes/routeContext.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import {
-  type CutoverInFlightTracker,
   defaultCutoverInFlightTracker,
 } from '../logging/cutoverInFlight.js'
 import {
   BLOB_TICKET_TTL_SECONDS,
-  type StudioAccess,
   createBlobTicket,
   sendBlobFile,
   verifyBlobTicket,
 } from './access.js'
 import type { Pool } from 'pg'
-import type { GrokRunner, GrokVisionCatalog } from '../grok/visionProxy.js'
-import { type StudioBlobStore, StudioBlobTooLargeError, StudioQuotaError } from './blobs.js'
+import { StudioBlobTooLargeError, StudioQuotaError } from './blobs.js'
 import { audioDurationMs } from './music/audioLength.js'
-import type { ComposeRunnerLike } from './orchestrator/compose.js'
-import type { OrchestratorApi } from './orchestrator/service.js'
-import type { ProviderRegistry } from './providers/registry.js'
 import { MEDIA_KINDS, MEDIA_SELECTION_KEYS, type MusicQuery } from './providers/types.js'
-import type { StudioStore } from './store.js'
+import { STUDIO_UPLOAD_MAX_BYTES, type StudioHttpDeps, enrichCreativeCapabilities } from './studioCapabilities.js'
 import { DIRECTOR_BODY_BYTES } from './workflow/directorAttachments.js'
 import { streamStudioDirector } from './workflow/directorStream.js'
 import { enqueueWorkflowRun } from './workflow/runner.js'
@@ -58,29 +52,7 @@ import {
 import type { DirectorReference } from './workflow/types.js'
 
 export const STUDIO_BROWSER_PREFIX = '/api/studio'
-export const STUDIO_UPLOAD_MAX_BYTES = 25 * 1024 * 1024
-
-export interface StudioHttpDeps {
-  creative?: import('./orchestrator/creativeRunner.js').CreativeRunner
-  access: StudioAccess
-  pool?: Pool
-  store: StudioStore
-  workflowStore?: StudioWorkflowStore
-  grok?: GrokRunner
-  catalog?: GrokVisionCatalog
-  blobs: StudioBlobStore
-  /** OCV5-591 A2-0; absent → every media kind reads as not configured. */
-  providers?: ProviderRegistry
-  /** OCV5-591 A2-1; absent → start / approve / take selection answer 503. */
-  orchestrator?: OrchestratorApi
-  /** OCV5-591 A2-1c: the compose sandbox (OCV5-588), when OC_STUDIO_FFMPEG_IMAGE_ID is set. */
-  compose?: ComposeRunnerLike
-  /** Available director models for this user (Grok + flagship static vision fallbacks). */
-  directorModels?: (user: { id: string; role?: string }) => Promise<
-    Array<{ id: string; label: string }>
-  >
-  tracker?: CutoverInFlightTracker
-}
+export { STUDIO_UPLOAD_MAX_BYTES, type StudioHttpDeps, enrichCreativeCapabilities }
 
 async function enrichMusicCatalogAvailability(
   base: { kinds: Array<{ kind: string; providers: Array<Record<string, unknown>> }> },
@@ -97,28 +69,6 @@ async function enrichMusicCatalogAvailability(
   if (count !== null) {
     catalog.trackCount = count
     catalog.empty = count === 0
-  }
-}
-
-export function enrichCreativeCapabilities(
-  studio: Pick<StudioHttpDeps, 'creative' | 'compose'>,
-  userId: string,
-): Record<string, unknown> | undefined {
-  const composeReady = Boolean(studio.compose?.configured())
-  const base = studio.creative?.allowed(userId) ? studio.creative.capabilities(userId) : null
-  if (!base && !composeReady) return undefined
-  const flowUpscale = Boolean(base?.upscale)
-  const upscaleMode: 'flow' | 'local' | 'off' = flowUpscale
-    ? 'flow'
-    : composeReady
-      ? 'local'
-      : 'off'
-  return {
-    ...(base ?? { sfx: false, engine: false, edge: false }),
-    upscale: flowUpscale || composeReady,
-    upscaleMode,
-    ...(flowUpscale && composeReady ? { localUpscaleFallback: true } : {}),
-    ambient: Boolean(studio.creative),
   }
 }
 

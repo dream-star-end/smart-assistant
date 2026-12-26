@@ -1,6 +1,6 @@
 import { denyNativeAtDepth } from './nativeAdmission.js'
 import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.js'
-import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
+import { engineSwarmReads } from '../remoteSwarmRuntime.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
@@ -193,13 +193,14 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
 
   private buildLifecycleHost(): AntigravityLifecycleHost {
     return {
+      delegates: engineSwarmReads.delegates,
       sessionKey: this.opts.sessionKey,
       deliveryDeps: this.deliveryDeps,
       getTimingHooks: () => timingTestHooks,
       ensureSwarmWatcher: (ctx, id) => ensureSwarmWatcher(ctx, id, this.lifecycleHost),
       ensureThinkingWatcher: (ctx, id) => ensureThinkingWatcher(ctx, id, this.lifecycleHost),
       stopKeepalive: (ctx) => stopAntigravityKeepalive(ctx),
-      commitTerminalSwarmBoard: (ctx, phase, opts) => commitTerminalSwarmBoard(ctx, phase, opts),
+      commitTerminalSwarmBoard: (ctx, phase, opts) => commitTerminalSwarmBoard(ctx, phase, opts, this.lifecycleHost.delegates),
       reapTurnProcessGroupBounded: (ctx, opts) => reapAntigravityTurnProcessGroupBounded(ctx, timingTestHooks, opts),
       commitNativeId: (conversationId) => {
         this.nativeId = conversationId
@@ -818,7 +819,7 @@ registerEngineRemoteContext('antigravity', async ({ opts, supportsVision, prompt
   const { learning, profile, env, cleanup, refreshMcpCaller, refreshBrokerHook, revokeBrokerHook } =
     await runner.prepareRemoteToolContext({ supportsVision, promptOnly })
   const mergedEnv = await applyRemoteSwarmMcpEnvToProfile({
-    swarmCtx: lookupRemoteSwarmMcpContext(opts.sessionKey),
+    swarmCtx: engineSwarmReads.lookupMcpContext(opts.sessionKey),
     env,
     mcpConfigPath: profile.mcpConfigPath ?? undefined,
     promptOnly,

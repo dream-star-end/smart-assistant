@@ -27,7 +27,7 @@ import {
   AuthorityRejected,
   MODEL_AUTHORITY_FIELD,
   attachTurnAuthority,
-} from './modelAuthority.js'
+} from './contracts/routeModelAuthority.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import {
   PRE_ADMISSION_STOP_TTL_MS,
@@ -42,6 +42,8 @@ import {
 import { handlePreStartStop } from './wsStopHandlers.js'
 
 export interface WsConnectionHost {
+  _hasSystemHelpRelay(): boolean
+  _runDurableDispatchAdmission: typeof import('./turnDispatchInbox.js').runDurableDispatchAdmission
   _activeTurnReplaysServed: Gateway['_activeTurnReplaysServed']
   _admittedClientTurns: Gateway['_admittedClientTurns']
   _admittedClientTurnMeta?: Gateway['_admittedClientTurnMeta']

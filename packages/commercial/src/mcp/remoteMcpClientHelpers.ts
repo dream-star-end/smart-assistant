@@ -3,6 +3,7 @@
  * helpers for Remote MCP client (`remoteMcpClient.ts`).
  */
 
+import { fetchAllowedMcpHttp } from '../transport/mcpHttp.js'
 import { remoteMcpHttpHosts } from '../configRegistry/integrationSettings.js'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
@@ -366,16 +367,8 @@ export async function performGuardedFetch(
   signal: AbortSignal,
 ): Promise<Response> {
   if (allowPlainHttp) {
-    const doFetch =
-      deps.fetchImpl ?? ((input: string, i: Record<string, unknown>) => fetch(input, i as RequestInit))
     try {
-      return await doFetch(url.toString(), {
-        method: init.method,
-        headers: init.headers,
-        body: init.body,
-        redirect: 'error',
-        signal,
-      })
+      return await fetchAllowedMcpHttp(url, init, deps.fetchImpl, signal)
     } catch (err) {
       throw mapFetchError(err)
     }

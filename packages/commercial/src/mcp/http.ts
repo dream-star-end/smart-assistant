@@ -24,7 +24,7 @@ import {
   type ContainerIdentityRepo,
   makeContainerRequestVerifier,
 } from '../auth/containerIdentity.js'
-import { requireAuth } from '../middleware/auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from '../http/handlers.js'
 import {
   HttpError,
@@ -158,7 +158,7 @@ export function createRemoteMcpRouteDispatcher(
       throw new HttpError(404, 'NOT_FOUND', 'unknown mcp route')
     }
 
-    const user = await requireAuth(req, deps.jwtSecret)
+    const user = await admitRequest('signed-in', req, deps)
     const userId = Number(user.id)
 
     const rest = pathname === '/api/mcp/servers' ? '' : pathname.slice('/api/mcp/servers/'.length)

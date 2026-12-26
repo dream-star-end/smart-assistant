@@ -56,7 +56,7 @@ export function openSystemActionsRuntime(deps: OpenSystemActionsRuntimeDeps): Sy
   const origin = normalizeConfirmationOrigin(deps.firstPartyOrigin)
   if (!origin) throw new Error('A fixed first-party origin is required for system actions')
 
-  const env = deps.env ?? process.env
+  const env = deps.env
   const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(env)
   const pgAuthorityRequested =
     writeControls.pgProposalsEnabled || writeControls.pgDarkPathOps.size > 0

@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { isAllowedDelegateModel } from '@openclaude/protocol'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
-import { resolveMemberDelegationsPerTurn, type DelegateRuntimeHost } from './delegateRuntime.js'
+import { resolveMemberDelegationsPerTurn } from './runtimeConfigClient.js'
+import type { DelegateRuntimeHost } from './delegate/runtimeTypes.js'
 import { nativeHookTool, observeNativeDelegation } from './engine/nativeDelegation.js'
-import { nativeRuns } from './nativeRuns.js'
+import { nativeRuns } from './engine/nativeRuns.js'
 
 /** Capture the gateway owner at token issue, not from the hook's model-controlled
  * arguments. A reused token must never reserve against the next live turn. This
