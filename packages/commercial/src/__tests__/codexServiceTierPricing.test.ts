@@ -35,7 +35,7 @@ function makePrice(id: string, input = 100, output = 400, multiplier = '1.000'):
 }
 
 describe('OCV5-798 composeCodexTurnPricing', () => {
-  it('composes 2x Fast on active local Codex GPT-6 and 6x Ultrafast exclusively on 6.2-sol(-1m)', () => {
+  it('composes 2x Fast on eligible local and remote Codex models and 6x Ultrafast only on eligible Sol variants', () => {
     const sol = makePrice('gpt-6.2-sol')
     assert.deepEqual(composeCodexTurnPricing(sol, '1.000', 'gpt-6.2-sol', null), {
       pricing: { ...sol, multiplier: '1.000' },
@@ -67,6 +67,10 @@ describe('OCV5-798 composeCodexTurnPricing', () => {
 
     const remote = makePrice('gpt-6-luna-remote', 53, 265, '0.400')
     assert.deepEqual(composeCodexTurnPricing(remote, '1.000', 'gpt-6-luna-remote', 'fast'), {
+      pricing: { ...remote, multiplier: '0.800' },
+      serviceTier: 'fast',
+    })
+    assert.deepEqual(composeCodexTurnPricing(remote, '1.000', 'gpt-6-luna-remote', 'ultrafast'), {
       pricing: { ...remote, multiplier: '0.400' },
       serviceTier: null,
     })

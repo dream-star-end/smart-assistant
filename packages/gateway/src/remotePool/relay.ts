@@ -47,6 +47,7 @@ import {
   isVisionTransportSupportedForDriver,
   normalizeRemoteEffort,
   normalizeRemoteServiceTierFromContract,
+  validateRemoteCodexTurn,
 } from './driverContract.js'
 import { DriverWorkerClient, type DriverWorkerInfo } from './driverWorkerClient.js'
 import { RemoteObservationGate, type RemoteObservationFenceDetail } from './observationGate.js'
@@ -1260,6 +1261,16 @@ export class RemotePoolRelay {
       'REMOTE_ADMIT_TICKET_INVALID',
     )
     const a = this.verifyAuthorityAndLease(v.authority, v.lease, false)
+    const signed = a.executionDescriptor.capabilityProfile
+    if (signed.codexTurnEffort !== undefined || signed.codexServiceTier !== undefined) {
+      remotePoolNeed(this.spec.manifest.model === this.binding.upstreamModel && this.spec.verifiedProbe,
+        'REMOTE_CODEX_TURN_NOT_ALLOWED')
+      validateRemoteCodexTurn(this.binding, signed, {
+        effort: signed.codexTurnEffort,
+        serviceTier: signed.codexServiceTier,
+        probe: this.spec.verifiedProbe,
+      })
+    }
     remotePoolNeed(!this.usedAuthorities.has(a.authorityTurnId), 'REMOTE_AUTHORITY_REPLAYED')
     this.usedAuthorities.add(a.authorityTurnId)
     this.starting = true
@@ -1575,21 +1586,23 @@ export class RemotePoolRelay {
           (cmd.nativeSessionId === undefined || cmd.nativeSessionId === this.nativeSessionId),
         'REMOTE_NEW_TURN_INVALID',
       )
-      if (cmd.effort !== undefined) {
-        remotePoolNeed(
-          typeof cmd.effort === 'string' &&
-            (this.admitted.payload.executionDescriptor.supportedEfforts as readonly string[]).includes(cmd.effort),
-          'REMOTE_EFFORT_NOT_SUPPORTED',
-        )
-      }
       const tierPatch: { serviceTier?: 'standard' | 'fast' | 'ultrafast' } = {}
       if (cmd.serviceTier !== undefined) {
         const normalizedTier = normalizeRemoteServiceTierFromContract(cmd.serviceTier)
         remotePoolNeed(normalizedTier !== undefined, 'REMOTE_SERVICE_TIER_INVALID')
         tierPatch.serviceTier = normalizedTier
       }
-      const normalizedEffort =
-        cmd.effort !== undefined ? normalizeRemoteEffort(cmd.effort) : undefined
+      const descriptor = this.admitted.payload.executionDescriptor
+      const native = validateRemoteCodexTurn(this.binding, descriptor.capabilityProfile, {
+        effort: cmd.effort, serviceTier: tierPatch.serviceTier,
+      })
+      if (!native && cmd.effort !== undefined) {
+        remotePoolNeed(
+          typeof cmd.effort === 'string' && (descriptor.supportedEfforts as readonly string[]).includes(cmd.effort),
+          'REMOTE_EFFORT_NOT_SUPPORTED',
+        )
+      }
+      const normalizedEffort = native ?? normalizeRemoteEffort(cmd.effort)
       const validatedContent =
         cmd.content !== undefined ? validateRemoteTurnContentBlocks(cmd.content) : undefined
       if (validatedContent?.some((b) => b.type === 'image')) {

@@ -20,7 +20,7 @@ import { useCallback, useState, useRef, useEffect, useMemo } from "react";
 import type { MediaRef, InboundMessage } from "../lib/chat/frames";
 import type { MessageReplyQuote } from "@openclaude/protocol/messageReplyTypes";
 import type { RoundtableHandoffPayload } from "@openclaude/protocol/roundtableTypes";
-import { type ServiceTier, normalizeServiceTierForModel } from "@openclaude/protocol/serviceTiers";
+import type { ServiceTier } from "@openclaude/protocol/serviceTiers";
 import { cursorModelSupportsContextTier, isCodexEngineModel } from "@openclaude/protocol/engineModels";
 import { parseSwarmSlashCommand } from "@openclaude/protocol/swarmTypes";
 import { parseCollabSlashCommand } from "../lib/collabSlashCommand";
@@ -71,7 +71,7 @@ import {
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { apiErrorMessage, api } from "../lib/api";
 import { useComposerMediaUpload } from "./useComposerMediaUpload";
-import { effortForModel, effectiveEffortModelId } from "../lib/modelPreferences";
+import { effortForModel, effectiveEffortModelId, sessionServiceTierFor } from "../lib/modelPreferences";
 import type { ImageEditActions } from "./useImageEditActions";
 import type { ImageEditSubmit, ImageCommentSubmit } from "../lib/imageViewerUtils";
 import type { Agent } from "../lib/agents";
@@ -237,7 +237,8 @@ export function useComposerSend({
       // marked unavailable. Do not let that stale selection reach the bridge:
       // the user gets an immediate, actionable model-switch hint instead of a
       // billable-looking ANTIGRAVITY_UNAVAILABLE red card after Send.
-      if (models.some((model) => model.id === effectiveModelId && model.degraded === true)) {
+      const activeModel = models.find(row => row.id === effectiveModelId);
+      if (activeModel?.degraded === true) {
         toast("当前模型暂不可用，请切换其他模型后再发送。", "info");
         return false;
       }
@@ -265,6 +266,7 @@ export function useComposerSend({
         toast(DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE, "info");
         return false;
       }
+      const normalizedTurnTier = sessionServiceTierFor(activeModel, serviceTier, route?.executionEnv);
       if (persistentTurn === true && route?.executionEnv === "desktop") {
         toast("本机对话暂不支持持续模式，切到云端后即可开启。", "info");
         return false;
@@ -272,7 +274,7 @@ export function useComposerSend({
       if (persistentTurn === true && (
           !publicCfg?.featureCodexPersistent || demo || assistantMode || imageEdit || activeExpertTeam ||
           !isTopLevelCollabAgent(agent.id) ||
-          !canRunPersistent(models.find(row => row.id === effectiveModelId), collabUi.mode, serviceTier) ||
+          !canRunPersistent(activeModel, collabUi.mode, normalizedTurnTier) ||
           (publicCfg.featureSessionGoals && sockRef.current?.getSession?.(sid)?.goalState?.status === "active"))) {
         toast("当前会话不能使用持续模式。请检查模型、速度和协作模式，消息未发送。", "info");
         return false;
@@ -370,7 +372,7 @@ export function useComposerSend({
         ? { state: effectiveInitialCollab, recoveredAdvisor: false }
         : await runPrepareAdvisorSend({
             agentId: agent.id, original: effectiveInitialCollab, auth, sessionId: originalSessionId,
-            parentEngine: models.find((row) => row.id === effectiveModelId)?.engine ?? collabUi.parentEngine,
+            parentEngine: activeModel?.engine ?? collabUi.parentEngine,
             isCurrent: recoveryIdentityIsCurrent,
             update: (state, recovered) => {
               if (!recoveryIsCurrent()) return false;
@@ -397,7 +399,7 @@ export function useComposerSend({
         // 显式档位选择存在才落地(未选择 = 继续继承全局偏好,不写键)。
         if (sessionEffort !== undefined) writeSessionEffort(sessionId, sessionEffort);
         writeContextTier(sessionId, contextTier);
-        writeSessionServiceTier(sessionId, normalizeServiceTierForModel(effectiveModelId, serviceTier));
+        writeSessionServiceTier(sessionId, normalizedTurnTier);
         sockRef.current?.ensureSession(sessionId, agent.id, sessionTitle);
         if (effectiveModelId) sockRef.current?.setSessionModel(sessionId, effectiveModelId);
         if (!assistantMode && auth && isTopLevelCollabAgent(agent.id) && !recoveredAdvisor && !activeExpertTeam) {
@@ -463,7 +465,7 @@ export function useComposerSend({
       const sendCollab = sendCollabFields({
         ...latestCollab,
         agentId: agent.id,
-        parentEngine: models.find((row) => row.id === effectiveModelId)?.engine ?? latestCollab.parentEngine,
+        parentEngine: activeModel?.engine ?? latestCollab.parentEngine,
         expertTeam: assistantMode ? null : activeExpertTeam,
         swarmSupported: modelIsAntigravity,
       });
@@ -484,7 +486,6 @@ export function useComposerSend({
       const teamLeaderTurn = effectiveCollabMode === "team";
       const effectiveSwarmMode = effectiveCollabMode === "swarm";
       const promptForTurn = formatMessageReplyPrompt(text,replyTo);
-      const normalizedTurnTier = normalizeServiceTierForModel(effectiveModelId, serviceTier);
       const effectiveTurnTier =
         normalizedTurnTier &&
         isTopLevelCollabAgent(agent.id) &&

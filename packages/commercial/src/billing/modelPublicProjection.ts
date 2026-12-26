@@ -29,6 +29,7 @@ export interface PublicModelProjection extends PublicModel {
   provider_id: string | null;
   placement?: ModelPlacement;
   supports_fast?: boolean;
+  remote_codex_options?: import("@openclaude/protocol").RemoteCodexOptions;
   remote_capabilities?: import("./modelCatalog.js").ModelCapabilityProfile["remote"];
 }
 

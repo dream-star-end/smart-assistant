@@ -9,6 +9,7 @@ import {
   collabModeToSwarmMode,
   isClientMessageId,
   isServiceTier,
+  remoteCodexBaseId,
   normalizeCollabMode,
   parsePersistentLimits,
   parseSessionWorkspaceMode,
@@ -140,13 +141,22 @@ async function resolveInitialAgentAndSessionKey(
 // picker grants permission to spawn children or changes the stored effort.
 export function allowsUltraTurn(frame: ExtendedInboundMessage, model: string | undefined,
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
-  return supportsLocalUltra(model) && allowsNativeRequest(frame, model, authority, agentId, sessionKey)
+  return frame.effortLevel === 'ultra' && supportsLocalUltra(remoteCodexBaseId(model) ?? model) &&
+    allowsNativeRequest(frame, model, authority, agentId, sessionKey)
 }
 
 function allowsNativeRequest(frame: ExtendedInboundMessage, model: string | undefined,
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
+  if (remoteCodexBaseId(model)) {
+    const backend = authority?.executionBackend
+    if (!authority || authority.canonicalModel !== model || authority.engine !== 'codex' ||
+        backend?.kind !== 'remote-driver-v4' || backend.driverId !== 'codex' ||
+        backend.sessionKey !== sessionKey || authority.capabilityProfile?.codexTurnEffort !== frame.effortLevel ||
+        authority.capabilityProfile.codexServiceTier != null || frame.conversationMode === 'plan') return false
+  } else if (authority && (authority.engine !== 'codex' || authority.executionBackend)) {
+    return false
+  }
   return frame.model === model &&
-    (!authority || (authority.engine === 'codex' && !authority.executionBackend)) &&
     frame.channel === 'webchat' && frame.peer.kind === 'dm' && isClientMessageId(frame.clientMessageId) &&
     isTopLevelInteractiveSessionKey(sessionKey) && isTopLevelCollabAgent(agentId) &&
     frame.serviceTier == null && (frame.collabMode === 'solo' || frame.collabMode === 'team' || frame.collabMode === 'swarm')
@@ -155,7 +165,7 @@ function allowsNativeRequest(frame: ExtendedInboundMessage, model: string | unde
 /** Same primary chat boundary as Ultra; no automatic renewal, cross-model fallback or goal loop. */
 export function allowsPersistentTurn(frame: ExtendedInboundMessage, model: string | undefined,
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
-  return frame.effortLevel === 'persistent' && supportsLocalPersistent(model) &&
+  return frame.effortLevel === 'persistent' && supportsLocalPersistent(remoteCodexBaseId(model) ?? model) &&
     allowsNativeRequest(frame, model, authority, agentId, sessionKey) &&
     (frame.persistentLimits === undefined || !!parsePersistentLimits(frame.persistentLimits)) &&
     !frame.content?.recovery?.automatic && !frame.content?.imageEdit
@@ -184,7 +194,7 @@ export async function resolveAgentAndModelRoute(
         : undefined
   if ((frame.effortLevel === 'persistent' || frame.persistentLimits !== undefined) &&
       !allowsPersistentTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
-    const message = '持续模式需要标准速度的本地 Astra 主对话，请重新选择后发送。'
+    const message = '持续模式需要已支持该功能的标准速度 Astra 主对话，请重新选择后发送。'
     deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
       message, legacyErrorText: `[error] ${message}` })
     return null

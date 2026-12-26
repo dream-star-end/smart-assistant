@@ -1,5 +1,5 @@
 import { type CursorContextTier, DEFAULT_CODEX_ENGINE_MODEL, DEFAULT_CODEX_ENGINE_MODEL_DISPLAY_NAME, contextFamilyByModelId, cursorFamilySupportsContextTier } from "@openclaude/protocol/engineModels";
-import { type ServiceTier, normalizeServiceTierForModel, serviceTierBillingMultiplierNumber } from "@openclaude/protocol/serviceTiers";
+import { type ServiceTier, serviceTierBillingMultiplierNumber } from "@openclaude/protocol/serviceTiers";
 import { AlertTriangle, ChevronDown, Loader2 } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useShortViewport, useViewportClass } from '../hooks/useMdViewport'
@@ -15,7 +15,7 @@ import {
 import { isDegraded, modelLabel, type LockedSelectInfo } from './modelSelectorMeta'
 import { type ExecutionEnv, filterModelsForExecutionEnv } from '../lib/modelExecutionEnv'
 import { usePersistentControl } from './composer/persistentTurn'
-import type { SessionEffort } from '../lib/modelPreferences'
+import { type SessionEffort, sessionServiceTierFor } from '../lib/modelPreferences'
 import { PRODUCT_CAPABILITIES } from '../lib/productCapabilities'
 import type { LockedPublicModel, PublicModel } from '../lib/types'
 import { cn } from '../lib/utils'
@@ -283,7 +283,7 @@ export function ModelSelector({
   const effectiveSelectedId = selected?.id
   const selectedCursor = cursorPickerDef(selected)
   const selectedDegraded = selected ? isDegraded(selected) : false
-  const effectiveServiceTier = normalizeServiceTierForModel(effectiveSelectedId, serviceTier)
+  const effectiveServiceTier = sessionServiceTierFor(selected, serviceTier, executionEnv)
   const triggerCostMultiplier = serviceTierBillingMultiplierNumber(effectiveSelectedId, effectiveServiceTier)
   const label = triggerLabel(effectiveModels, selected, loading, contextTier)
   const mobileLabel = compactMobileModelLabel(label)

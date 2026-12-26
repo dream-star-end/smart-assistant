@@ -1,5 +1,7 @@
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
-import { ASSISTANT_PRIMARY_MODEL_PREFERENCE, isAssistantPrimarySessionId, isCodexLocalUltraModel } from "@openclaude/protocol/browser";
+import { ASSISTANT_PRIMARY_MODEL_PREFERENCE, isAssistantPrimarySessionId, isCodexLocalUltraModel, remoteCodexBaseId } from "@openclaude/protocol/browser";
+import { type ServiceTier, supportedServiceTiers } from "@openclaude/protocol/serviceTiers";
+import { type ExecutionEnv, isRemotePoolModel } from "./modelExecutionEnv";
 import type { PublicModel } from "./types";
 
 export type PreferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -15,10 +17,37 @@ export type SessionEngineOptions = {
 };
 export type UltraContext = { enabled: boolean; mode: string; serviceTier?: string | null };
 
+/** The remote slug identifies a sibling, not a grant. Old catalogs and desktop
+ * runners must not inherit native or paid options from the local model. */
+export function codexTurnModel(model: PublicModel | null | undefined, option: "ultra" | "persistent") {
+  if (model?.engine !== "codex" || model.degraded) return undefined;
+  if (!isRemotePoolModel(model)) return model.id;
+  if (model.placement !== "remote_pool" || model.remote_codex_options?.[option] !== true) return undefined;
+  return remoteCodexBaseId(model.id);
+}
+
+export function sessionServiceTiersFor(model?: PublicModel, env: ExecutionEnv = "cloud"): readonly ServiceTier[] {
+  if (!model) return [];
+  const supported = supportedServiceTiers(model.id);
+  if (!isRemotePoolModel(model)) return supported;
+  const offered = model.remote_codex_options?.service_tiers;
+  if (env !== "cloud" || model.degraded || model.placement !== "remote_pool" ||
+      model.engine !== "codex" || !remoteCodexBaseId(model.id) || !Array.isArray(offered)) return [];
+  return supported.filter(tier => offered.includes(tier));
+}
+
+export function sessionServiceTierFor(
+  model: PublicModel | undefined,
+  tier?: ServiceTier | null,
+  env?: ExecutionEnv,
+): ServiceTier | null {
+  return tier && sessionServiceTiersFor(model, env).includes(tier) ? tier : null;
+}
+
 export function sessionEffortsFor(model?: PublicModel, ultra?: UltraContext): SessionEffort[] {
   const supported = model?.supported_efforts ?? [];
   return ultra?.enabled && !ultra.serviceTier && ultra.mode !== "advisor" &&
-    model?.engine === "codex" && isCodexLocalUltraModel(model.id)
+    isCodexLocalUltraModel(codexTurnModel(model, "ultra"))
     ? [...supported, "ultra"]
     : supported;
 }

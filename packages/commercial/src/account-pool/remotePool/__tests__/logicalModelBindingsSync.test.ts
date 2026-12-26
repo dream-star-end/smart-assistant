@@ -572,6 +572,48 @@ describe('syncLogicalModelPoolBindingsFromCatalog', () => {
     assert.equal(localRowAfter.priority, DEFAULT_LOCAL_POOL_PRIORITY)
   })
 
+  it('refreshes standard-only remote Codex bindings without enabling an admin-disabled model', async () => {
+    const pool = new InMemoryBindingPool()
+    const entries: CatalogBindingSourceEntry[] = []
+    for (const model of ['gpt-6.2-sol', 'gpt-6.3-astra', 'gpt-6-luna']) {
+      const disabled = model === 'gpt-6-luna'
+      pool.seed({
+        logical_model_id: model,
+        pool_kind: 'remote_pool',
+        driver_id: 'codex',
+        canonical_model_id: `${model}-remote`,
+        priority: 28,
+        capabilities_json: { supportedServiceTiers: ['standard'] },
+        enabled: !disabled,
+        admin_disabled: disabled,
+      })
+      entries.push({
+        modelId: `${model}-remote`,
+        engine: 'codex',
+        upstreamModelId: model,
+        capabilityProfile: makeProfile(),
+        state: 'active',
+        placement: 'remote_pool',
+      })
+    }
+
+    const stats = await syncLogicalModelPoolBindingsFromCatalog(pool, entries)
+    assert.equal(stats.enabled, 2)
+    const store = new PgLogicalModelBindingStore(pool)
+    for (const entry of entries) {
+      const { bindings } = await store.resolveBindingsForModel(entry.modelId)
+      if (entry.modelId === 'gpt-6-luna-remote') {
+        assert.equal(bindings.length, 0)
+        continue
+      }
+      assert.equal(bindings[0]?.priority, 28)
+      assert.deepEqual(
+        bindings[0]?.capabilities.supportedServiceTiers,
+        entry.modelId === 'gpt-6.2-sol-remote' ? ['standard', 'fast', 'ultrafast'] : ['standard', 'fast'],
+      )
+    }
+  })
+
   it('B7: preserves admin-overridden canonical_model_id on normal sync, refreshes actual target capabilities, disables when actual target goes offline, and resets only on overwriteAdminOverrides=true', async () => {
     const pool = new InMemoryBindingPool()
     // Admin overrode gpt-6.2-astra local_pool canonical_model_id to gpt-6.2-astra-alt

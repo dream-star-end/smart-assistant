@@ -145,6 +145,8 @@ export type PublicModel = {
   id: string;
   /** protocol modelReasoningPolicy 的 API 投影；空数组 = 不支持思考深度。 */
   supported_efforts?: Array<"low" | "medium" | "high" | "xhigh" | "max">;
+  /** Additional per-turn options from a verified V4 Codex offer, never preference defaults. */
+  remote_codex_options?: import("@openclaude/protocol/browser").RemoteCodexOptions;
   /** Catalog execution metadata used to decide whether a populated session needs native compaction before switching. */
   engine?: "ccb" | "codex" | "grok" | "cursor" | "zcode" | "antigravity" | "pi";
   /** Execution placement projected by GET /api/public/models ('local' default or 'remote_pool'). */

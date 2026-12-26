@@ -16,20 +16,30 @@
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import {
+  isCodexLocalPersistentModel,
+  isCodexLocalUltraModel,
+  isServiceTier,
+  remoteCodexBaseId,
+  remoteCodexNativeAvailable,
+  remoteProbeModelForPlacement,
+  supportsServiceTier,
   type InferenceServiceTier,
+  type ModelExecutionDescriptor,
   type PlatformReasoningEffort,
   REMOTE_DRIVER_PROTOCOL_VERSION,
   type RemoteDriverAuthorityEngine,
   type RemoteDriverUsagePolicy,
+  type RemoteProbeSnapshot,
   validateUsagePolicy,
 } from '@openclaude/protocol'
+import { isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
 import type {
   EngineCapabilities,
   NativeCompactMode,
   PromptSlotProfile,
 } from '../engine/engineAdapter.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
-import { remotePoolNeed } from './types.js'
+import { remotePoolNeed, type RemotePoolBinding } from './types.js'
 
 export const REMOTE_DRIVER_CONTRACT_SCHEMA_VERSION = 1 as const
 
@@ -715,6 +725,52 @@ export function normalizeRemoteServiceTierFromContract(
   return (contract.serviceTiers.canonical as readonly string[]).includes(trimmed)
     ? (trimmed as InferenceServiceTier)
     : undefined
+}
+
+/** Compare the actual turn with the signed, one-turn grants. Neither a model
+ * name nor an ordinary effort list grants native controls or a paid tier. */
+export function validateRemoteCodexTurn(
+  binding: Readonly<RemotePoolBinding>,
+  profile: ModelExecutionDescriptor['capabilityProfile'],
+  request: {
+    effort?: unknown
+    serviceTier?: unknown
+    readOnly?: boolean
+    probe?: RemoteProbeSnapshot
+  },
+): 'ultra' | 'persistent' | undefined {
+  const native = request.effort === 'ultra' || request.effort === 'persistent' ? request.effort : undefined
+  const tier = request.serviceTier === 'standard' ? undefined : request.serviceTier
+  const driver = REMOTE_DRIVER_CONTRACT.drivers.codex
+  if (profile.codexTurnEffort === undefined && profile.codexServiceTier === undefined &&
+      !native && (binding.authorityEngine !== driver?.authorityEngine || tier === undefined)) return
+  const base = remoteCodexBaseId(binding.canonicalModel)
+  remotePoolNeed(
+    driver && binding.authorityEngine === driver.authorityEngine &&
+      binding.driverId === driver.driverId && binding.engineId === driver.engineId &&
+      base !== undefined && base === binding.upstreamModel && !request.readOnly,
+    'REMOTE_CODEX_TURN_NOT_ALLOWED',
+  )
+  remotePoolNeed(
+    profile.codexTurnEffort === native && (!native || (tier === undefined &&
+      isTopLevelInteractiveSessionKey(binding.sessionKey) &&
+      (native === 'ultra' ? isCodexLocalUltraModel(base) : isCodexLocalPersistentModel(base)))),
+    'REMOTE_EFFORT_NOT_SUPPORTED',
+  )
+  remotePoolNeed(
+    profile.codexServiceTier === tier &&
+      (tier === undefined || (isServiceTier(tier) && supportsServiceTier(binding.canonicalModel, tier))),
+    'REMOTE_SERVICE_TIER_INVALID',
+  )
+  // The master relay also owns the observed, fingerprinted driver snapshot.
+  if (request.probe) {
+    const model = remoteProbeModelForPlacement(request.probe, binding.driverId, binding.canonicalModel, base, base)
+    remotePoolNeed(model && (!native ||
+      (remoteCodexNativeAvailable(request.probe.cliVersion) && model.supportedEfforts.includes(native))),
+      'REMOTE_EFFORT_NOT_SUPPORTED')
+    remotePoolNeed(tier === undefined || model.supportedServiceTiers.includes(tier), 'REMOTE_SERVICE_TIER_INVALID')
+  }
+  return native
 }
 
 export function lookupRemoteDriverErrorSpec(

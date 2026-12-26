@@ -1,5 +1,5 @@
 import { cursorModelSupportsContextTier } from "@openclaude/protocol/engineModels";
-import { normalizeServiceTierForModel, type ServiceTier } from "@openclaude/protocol/serviceTiers";
+import type { ServiceTier } from "@openclaude/protocol/serviceTiers";
 import {SWITCH_COST_WARNING,type AuthorizeSwitch} from './useModelSwitchCost';
 import {mintMsgId} from '../lib/chat/model';
 import { isAssistantPrimarySessionId, type ModelSwitchCostRequest } from '@openclaude/protocol/browser';
@@ -12,7 +12,7 @@ import { isAssistantPrimarySessionId, type ModelSwitchCostRequest } from '@openc
 import { useEffect, useRef, useCallback, useState } from "react";
 import { FORCED_UNATTENDED_SWITCH_SUFFIX, isForcedUnattendedModel } from "../lib/engineCapabilityHints";
 import type { ExecutionEnv } from "../lib/modelExecutionEnv";
-import { resolveAssistantPrimaryModel, resolveNewSessionModel, resolveSessionModel } from "../lib/modelPreferences";
+import { resolveAssistantPrimaryModel, resolveNewSessionModel, resolveSessionModel, sessionServiceTierFor } from "../lib/modelPreferences";
 import { useDesktopModelAutoAdapt } from "./useDesktopExecutionEnv";
 import { freshSessionRequiredForSwitch, freshSessionSwitchNotice, modelSwitchCompactionReason } from "../lib/modelSwitch";
 import {
@@ -239,12 +239,15 @@ export function useSessionModelAndCollab({
       if (id === modelId || modelSwitchPreparing) return;
       const sid = activeId;
       const selectionEpoch=++modelSelectionEpochRef.current;
+      const sourceRow = models.find((m) => m.id === modelId);
+      const targetRow = models.find((m) => m.id === id);
       const commit = (modelSwitchId?: string) => {
         if (activeModelSwitchSessionRef.current !== sid||modelSelectionEpochRef.current!==selectionEpoch) return;
         if (!sid) draftExplicitModelRef.current = id;
         setModelId(id);
         const currentTier = latestServiceTierRef.current !== undefined ? latestServiceTierRef.current : readSessionServiceTier(sid);
-        const nextTier = normalizeServiceTierForModel(id, currentTier);
+        const visibleTier = sessionServiceTierFor(sourceRow, currentTier, executionEnv);
+        const nextTier = sessionServiceTierFor(targetRow, visibleTier, executionEnv);
         if (sid && nextTier === null) writeSessionServiceTier(sid, null);
         if (setServiceTierRef.current && nextTier !== (latestServiceTierRef.current ?? null)) {
           setServiceTierRef.current(nextTier);
@@ -268,8 +271,6 @@ export function useSessionModelAndCollab({
         // 成功反馈只挂用户主动切换路径:boot 恢复模型偏好走上方 resolveSessionModel 的
         // setModelId,不经过 commit,不会误报。失败面已有 toast(压缩失败)或 server-wins
         // 盖回,成功此前静默;压缩切换(prepareModelSwitch)带明确等待,给压缩语义文案。
-        const targetRow = models.find((m) => m.id === id);
-        const sourceRow = modelId ? models.find((m) => m.id === modelId) : undefined;
         const enteredForcedUnattended =
           Boolean(modelId) &&
           !isForcedUnattendedModel(sourceRow, modelId) &&
@@ -346,7 +347,7 @@ export function useSessionModelAndCollab({
           ...(options?.collabMode?{collabMode:options.collabMode}:{}),
           ...(options?.advisorModel?{advisorModel:options.advisorModel}:{}),
           ...(cursorModelSupportsContextTier(id)&&options?.contextTier?{contextTier:options.contextTier}:{}),
-          ...(() => { const st = normalizeServiceTierForModel(id, options?.serviceTier); return st ? { serviceTier: st } : {}; })()},
+          ...(() => { const st = sessionServiceTierFor(targetRow, options?.serviceTier, executionEnv); return st ? { serviceTier: st } : {}; })()},
           {notice,primeNextTurn:true,isCurrent:()=>activeModelSwitchSessionRef.current===sid&&modelSelectionEpochRef.current===selectionEpoch}):undefined;
       } finally {
         releaseQuoting?.();
@@ -369,7 +370,7 @@ export function useSessionModelAndCollab({
         setModelSwitchPreparing(false);
       }
     },
-    [authorizeSwitch,getSwitchOptions,agent.id,demo, activeId, modelId, modelSwitchPreparing, models, sessions, setSessions, queueModelPatch, confirmDialog, toast, handleNew],
+    [authorizeSwitch,getSwitchOptions,agent.id,demo, executionEnv, activeId, modelId, modelSwitchPreparing, models, sessions, setSessions, queueModelPatch, confirmDialog, toast, handleNew],
   );
   // 回填给 useAuth 的 chat 域收尾（onClearAuth/onLoginSuccess 经 sessionsResetRef 调用）。
   sessionsResetRef.current = resetSessionList;
@@ -474,7 +475,7 @@ export function useSessionModelAndCollab({
             ...(cursorModelSupportsContextTier(modelId) && getSwitchOptions?.().contextTier
               ? { contextTier: getSwitchOptions!().contextTier }
               : {}),
-            ...(() => { const st = normalizeServiceTierForModel(modelId, getSwitchOptions?.().serviceTier); return st ? { serviceTier: st } : {}; })(),
+            ...(() => { const st = sessionServiceTierFor(models.find(m => m.id === modelId), getSwitchOptions?.().serviceTier, executionEnv); return st ? { serviceTier: st } : {}; })(),
             collabMode: mode,
             ...(advisorModel ? { advisorModel } : {}),
             teamMode: mode === "team",
@@ -617,7 +618,7 @@ export function useSessionModelAndCollab({
         failSave(apiErrorMessage(err, "协作配置保存失败"));
       }
     },
-    [authorizeSwitch,getSwitchOptions,activeId, agent.id, applyCollabDoc, auth, collabUi, demo, modelId, models, sessions, toast],
+    [authorizeSwitch,getSwitchOptions,activeId, executionEnv, agent.id, applyCollabDoc, auth, collabUi, demo, modelId, models, sessions, toast],
   );
   persistCollabRef.current = persistCollab;
   // Selecting first, then ticking "also use for new chats" must commit without a second click.

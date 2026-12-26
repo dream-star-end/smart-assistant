@@ -4,6 +4,7 @@
  * active turn poll loop, concurrent tool pump, and broker/host tool delivery.
  */
 import {
+  remoteCodexBaseId,
   remoteCanonicalSha256,
   type AuthorityKeyring,
   type ModelAuthorityPayload,
@@ -20,7 +21,7 @@ import {
   type RemoteLaneToolBroker,
   type SelfhostRemoteLaneBrokerBinding,
 } from './containerLaneBroker.js'
-import { REMOTE_DRIVER_CONTRACT, normalizeRemoteEffort } from './driverContract.js'
+import { REMOTE_DRIVER_CONTRACT, normalizeRemoteEffort, validateRemoteCodexTurn } from './driverContract.js'
 import type { RemoteObservationGate } from './observationGate.js'
 import {
   adoptRenewedAdmittedLease,
@@ -183,6 +184,7 @@ export interface ValidatedLaneTurnSubmission {
   readonly payload: ModelAuthorityPayload
   readonly prompt: string
   readonly readOnly: boolean
+  readonly codexTurnEffort?: 'ultra' | 'persistent'
   readonly serviceTier?: 'standard' | 'fast' | 'ultrafast'
   readonly content?: readonly RemoteDriverTurnContentBlock[]
 }
@@ -226,6 +228,12 @@ export function validateLaneTurnSubmission(input: {
     backend: input.backend,
     seenAuthorityTurnIds: input.seenAuthorityTurnIds,
   })
+  const policy = input.params.collabAgentPolicy
+  const codexTurnEffort = validateRemoteCodexTurn(input.binding, payload.executionDescriptor.capabilityProfile, {
+    effort: typeof policy === 'object' ? policy?.effort : undefined,
+    serviceTier,
+    readOnly: input.params.readOnly,
+  })
   return {
     authority,
     lease,
@@ -233,6 +241,7 @@ export function validateLaneTurnSubmission(input: {
     payload,
     prompt,
     readOnly: input.params.readOnly === true,
+    ...(codexTurnEffort ? { codexTurnEffort } : {}),
     ...(serviceTier !== undefined ? { serviceTier } : {}),
     ...(content !== undefined ? { content } : {}),
   }
@@ -723,6 +732,7 @@ export interface PreparedTurnExecutionContext {
     readonly payload: ModelAuthorityPayload
     readonly prompt: string
     readonly effort?: string
+    readonly codexTurnEffort?: ValidatedLaneTurnSubmission['codexTurnEffort']
     readonly serviceTier?: 'standard' | 'fast' | 'ultrafast'
     readonly content?: readonly RemoteDriverTurnContentBlock[]
   }
@@ -861,7 +871,16 @@ export async function executePreparedRemoteTurn(
     remotePoolNeed(ctx.isRemoteAppStoppedProven(), 'REMOTE_APP_STOP_UNPROVEN')
   }
 
-  const normalizedEffort = normalizeRemoteEffort(validated.effort)
+  // A native override never enters initialize/resume or the cached effort.
+  // Re-state the signed model default on a subsequent 'follow' turn so a
+  // warm Codex thread cannot carry persistent/ultra into another request.
+  const normalizedEffort = validated.codexTurnEffort ? undefined : normalizeRemoteEffort(validated.effort)
+  const descriptor = validated.payload.executionDescriptor
+  const turnEffort = validated.codexTurnEffort ?? normalizedEffort ??
+    (ctx.binding.authorityEngine === REMOTE_DRIVER_CONTRACT.drivers.codex?.authorityEngine &&
+      remoteCodexBaseId(ctx.binding.canonicalModel) === ctx.binding.upstreamModel &&
+      descriptor.codexDefaultEffort && descriptor.supportedEfforts.includes(descriptor.codexDefaultEffort)
+      ? normalizeRemoteEffort(descriptor.codexDefaultEffort) : undefined)
   const { admittedReply, instructions } = await ctx.admitTurnOnRelay(
     turn,
     catalog,
@@ -883,7 +902,7 @@ export async function executePreparedRemoteTurn(
     model: ctx.binding.upstreamModel,
     prompt: validated.prompt,
     nativeSessionId: admittedReply.nativeSessionId,
-    ...(normalizedEffort ? { effort: normalizedEffort } : {}),
+    ...(turnEffort ? { effort: turnEffort } : {}),
     ...(validated.serviceTier ? { serviceTier: validated.serviceTier } : {}),
     ...(resolvedContent && resolvedContent.length > 0 ? { content: resolvedContent } : {}),
     instructions,

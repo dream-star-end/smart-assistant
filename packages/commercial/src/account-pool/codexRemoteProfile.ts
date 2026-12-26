@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto'
-import { PLATFORM_REASONING_EFFORTS } from '@openclaude/protocol'
+import {
+  PLATFORM_REASONING_EFFORTS, isCodexLocalPersistentModel, isCodexLocalUltraModel,
+  remoteCodexBaseId, remoteCodexNativeAvailable, remoteCodexServiceTiers, validateRemoteProbeSnapshot,
+  type RemoteCodexOptions,
+} from '@openclaude/protocol'
+import type { Pool } from 'pg'
+import { loadRemoteDriverRegistry } from './remotePool/registry.js'
+
 export interface CodexExecutionSnapshot {
   version: 1
   modelList: Array<Record<string, any>>
@@ -37,9 +44,8 @@ export function projectCodexRemoteCapabilities(profile: Record<string, any>, ups
   if (!model || model.hidden === true) throw new Error('CODEX_MODEL_NOT_OBSERVED')
   const observed = Array.isArray(model.supportedReasoningEfforts)
     ? model.supportedReasoningEfforts.map((e: any) => e.reasoningEffort) : []
-  // Match the local Codex policy (protocol/engineModels): ultra enables native delegation,
-  // which is owned by OpenClaude. Keep the native snapshot intact; reject every other unknown.
-  const supported = observed.filter((e: any) => e !== 'ultra')
+  // Turn-only levels must never enter a default, delegated or preheat effort list.
+  const supported = observed.filter((e: any) => e !== 'ultra' && e !== 'persistent')
   if (supported.some((e: any) => !PLATFORM_REASONING_EFFORTS.includes(e)) || new Set(observed).size !== observed.length)
     throw new Error('CODEX_REASONING_PROFILE_INVALID')
   const def = model.defaultReasoningEffort ?? null
@@ -58,4 +64,62 @@ export function projectCodexRemoteCapabilities(profile: Record<string, any>, ups
 }
 export function codexManifestHash(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('hex')
+}
+
+/** V4 operates independently of the legacy segment-1 capability profile above.
+ * A saved selection can outlive a deployment; verify it again before signing. */
+export function remoteCodexOptionsForProbe(id: string, raw: unknown): RemoteCodexOptions | undefined {
+  const base = remoteCodexBaseId(id)
+  if (!base) return
+  const probe = validateRemoteProbeSnapshot(raw)
+  if (probe.driverId !== 'codex' || probe.engineId !== 'codex' || !probe.authPresent || !probe.accountObserved) return
+  const model = probe.models.find(m => m.upstreamModelId === base)
+  if (!model) return
+  const native = remoteCodexNativeAvailable(probe.cliVersion)
+  return {
+    ultra: native && isCodexLocalUltraModel(base) && model.supportedEfforts.includes('ultra'),
+    persistent: native && isCodexLocalPersistentModel(base) && model.supportedEfforts.includes('persistent'),
+    service_tiers: remoteCodexServiceTiers(id, probe, model),
+  }
+}
+
+let codexDriverDigest: string | undefined
+
+/** One read for all visible twins. Only advertise the intersection: a sticky
+ * session may be bound to any eligible profile. Never disclose node details. */
+export async function readRemoteCodexOptions(pool: Pool, ids: readonly string[]) {
+  const options = new Map<string, RemoteCodexOptions>()
+  const twins = ids.filter(id => remoteCodexBaseId(id))
+  if (!twins.length) return options
+  codexDriverDigest ??= loadRemoteDriverRegistry().get('codex')?.driverDigest
+  if (!codexDriverDigest) return options
+  const { rows } = await pool.query<{
+    id: string; upstream: string; current_driver: boolean; probe: unknown
+  }>(`SELECT o.canonical_model_id AS id, o.upstream_model_id AS upstream,
+            p.execution_manifest->>'driverDigest' = $2 AS current_driver, p.probe_snapshot AS probe
+       FROM remote_model_offers o
+       JOIN remote_agent_profiles p ON p.id=o.profile_id
+       JOIN remote_agent_nodes n ON n.id=p.node_id
+      WHERE o.canonical_model_id=ANY($1::text[]) AND o.enabled
+        AND p.engine='codex' AND p.driver_id='codex' AND p.execution_ready
+        AND p.execution_manifest->>'backendKind'='remote-driver-v4' AND p.verified_fingerprint IS NOT NULL
+        AND p.status IN ('active','degraded') AND p.disabled_by IS DISTINCT FROM 'admin'
+        AND n.status IN ('active','degraded') AND n.disabled_by IS DISTINCT FROM 'admin'`, [twins, codexDriverDigest])
+  const unavailable = new Set<string>()
+  for (const row of rows) {
+    const next = row.current_driver && row.upstream === remoteCodexBaseId(row.id)
+      ? remoteCodexOptionsForProbe(row.id, row.probe) : undefined
+    if (!next) {
+      unavailable.add(row.id)
+      continue
+    }
+    const prev = options.get(row.id)
+    options.set(row.id, prev ? {
+      ultra: prev.ultra && next.ultra,
+      persistent: prev.persistent && next.persistent,
+      service_tiers: prev.service_tiers.filter(t => next.service_tiers.includes(t)),
+    } : next)
+  }
+  for (const id of unavailable) options.delete(id)
+  return options
 }
