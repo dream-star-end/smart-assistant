@@ -3298,14 +3298,14 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
 
     // 切换分类筛选到「即装即用」，展示免配置成熟插件（Context7 等），不展示需要 Key 的高德地图
     fireEvent.click(within(filterGroup).getByRole("button", { name: "即装即用" }));
-    expect(screen.getByRole("button", { name: /^Context7：/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Context7 技术文档：/ })).toBeInTheDocument();
     expect(screen.getByTestId("plugin-instant-badge-context7")).toHaveTextContent("免配置");
     expect(screen.queryByRole("button", { name: /^高德地图：/ })).not.toBeInTheDocument();
 
     // 切换分类筛选到「效率与日常」，展示高德地图，隐藏研发类 GitHub
     fireEvent.click(within(filterGroup).getByRole("button", { name: "效率与日常" }));
     expect(screen.getByRole("button", { name: /^高德地图：/ })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^GitHub：/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^GitHub 仓库检索：/ })).not.toBeInTheDocument();
 
     // 底部引导条改写为自然 AI 引导 + 低调「粘贴 MCP 地址」
     const footer = screen.getByTestId("plugins-ai-assist-footer");
@@ -3355,7 +3355,7 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
       );
 
       // 1. 卡片直接点 + 一键启用 Context7
-      fireEvent.click(await screen.findByRole("button", { name: "一键启用「Context7」" }));
+      fireEvent.click(await screen.findByRole("button", { name: "一键启用「Context7 技术文档」" }));
       await waitFor(() =>
         expect(createSpy).toHaveBeenCalledWith(auth, {
           name: "Context7",
@@ -3368,11 +3368,11 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
       );
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(
-        await screen.findByText("已启用「Context7」（就绪 1 项能力），可直接在对话中使用"),
+        await screen.findByText("已启用「Context7 技术文档」（就绪 1 项能力），可直接在对话中使用"),
       ).toBeInTheDocument();
 
       // 2. 进入 DeepWiki 详情页点「一键启用」，异常时友好报错且不静默吞错
-      fireEvent.click(screen.getByRole("button", { name: /^DeepWiki：/ }));
+      fireEvent.click(screen.getByRole("button", { name: /^DeepWiki 代码解读：/ }));
       const cta = await screen.findByTestId("plugin-detail-cta");
       fireEvent.click(within(cta).getByRole("button", { name: "一键启用" }));
       expect(await screen.findByText(/上游暂时不可达/)).toBeInTheDocument();

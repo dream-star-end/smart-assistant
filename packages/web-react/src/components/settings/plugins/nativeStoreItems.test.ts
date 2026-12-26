@@ -74,6 +74,12 @@ describe("统一插件目录", () => {
     expect(offer.searchHaystack).toContain("游戏");
     expect(offer.searchHaystack).toContain("game prototypes");
     expect(offer.searchHaystack).toContain("game-studio");
+    expect(offer.searchHaystack).toContain("game studio");
+    expect(offer.searchHaystack).toContain("网页游戏工作室");
+    expect(offer.label).toBe("网页游戏工作室");
+    expect(managed.label).toBe(offer.label);
+    expect(managed.meta.displayName).toBe(offer.label);
+    expect(managed.meta.serviceName).toBe("Game Studio");
   });
 
   test("分类复用既有筛选，中文内容覆盖已知包，不承诺账号免配置", () => {
@@ -89,6 +95,9 @@ describe("统一插件目录", () => {
       expect(rows).toHaveLength(plugins.length);
       for (const row of rows) {
         expect(row.meta.section).toBe(section);
+        expect(row.label).toMatch(/[一-龥]/);
+        expect(row.meta.displayName).toBe(row.label);
+        expect(row.key).toBe(`native:${row.meta.slug}`);
         expect(row.description).toMatch(/[一-龥]/);
         for (const tag of row.meta.capabilities) expect(row.searchHaystack).toContain(tag.toLowerCase());
         expect(row.meta.instantInstall).toBeFalsy();
@@ -116,7 +125,8 @@ describe("统一插件目录", () => {
   test("同名或同标识只提供一个安装动作，已安装的优先；自定义连接分开管理", () => {
     const bySlug = card("game-studio", { label: "游戏工作室" });
     const byTitle = card("other-key", { label: "GAME_STUDIO" });
-    for (const existing of [bySlug, byTitle]) {
+    const byLocalizedTitle = card("another-key", { label: "网页游戏工作室" });
+    for (const existing of [bySlug, byTitle, byLocalizedTitle]) {
       expect(mergePluginStoreItems([existing], [plugin()])).toEqual([existing]);
       const installed = plugin({ installed: true, enabled: true });
       expect(mergePluginStoreItems([existing], [plugin(), installed]))

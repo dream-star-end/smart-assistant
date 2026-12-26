@@ -62,7 +62,7 @@ export function buildStoreHomeItems({
         tagline: meta.tagline,
         description: meta.description || meta.tagline,
         searchHaystack:
-          `${meta.displayName} ${row.label} ${c.key} ${meta.tagline} ${rawDesc} ${meta.developer}`.toLowerCase(),
+          `${meta.displayName} ${meta.serviceName ?? ""} ${row.label} ${c.key} ${meta.tagline} ${rawDesc} ${meta.developer}`.toLowerCase(),
         connected: true,
         enabled: row.enabled,
         enablementKnown: preferencesKnown,
@@ -89,7 +89,7 @@ export function buildStoreHomeItems({
         tagline: meta.tagline,
         description: meta.description || meta.tagline,
         searchHaystack:
-          `${meta.displayName} ${row.label} ${p.name} ${meta.tagline} ${p.description} ${meta.developer}`.toLowerCase(),
+          `${meta.displayName} ${meta.serviceName ?? ""} ${row.label} ${p.name} ${meta.tagline} ${p.description} ${meta.developer}`.toLowerCase(),
         connected: true,
         enabled: row.enabled,
         enablementKnown: preferencesKnown,
@@ -124,7 +124,7 @@ export function buildStoreHomeItems({
         tagline: meta.tagline,
         description: meta.description || meta.tagline,
         searchHaystack:
-          `${meta.displayName} ${row.label} ${c.key} ${meta.tagline} ${rawDesc} ${meta.developer}`.toLowerCase(),
+          `${meta.displayName} ${meta.serviceName ?? ""} ${row.label} ${c.key} ${meta.tagline} ${rawDesc} ${meta.developer}`.toLowerCase(),
         connected: false,
         enabled: row.enabled,
         enablementKnown: preferencesKnown,
@@ -160,7 +160,7 @@ export function buildStoreHomeItems({
         tagline: meta.tagline,
         description: meta.description || meta.tagline,
         searchHaystack:
-          `${meta.displayName} ${preset.name} ${preset.shortName} ${preset.slug} ${meta.tagline} ${preset.summary} ${preset.vendor} ${preset.keywords.join(" ")}`.toLowerCase(),
+          `${meta.displayName} ${meta.serviceName ?? ""} ${preset.name} ${preset.shortName} ${preset.slug} ${meta.tagline} ${preset.summary} ${preset.vendor} ${preset.keywords.join(" ")}`.toLowerCase(),
         connected,
         enabled,
         enablementKnown: true,
@@ -219,7 +219,7 @@ export function buildStoreHomeItems({
         tagline: meta.tagline,
         description: meta.description || meta.tagline,
         searchHaystack:
-          `${meta.displayName} ${card.name} ${card.slug} ${card.description} ${card.tags.join(" ")}`.toLowerCase(),
+          `${meta.displayName} ${meta.serviceName ?? ""} ${card.name} ${card.slug} ${card.description} ${card.tags.join(" ")}`.toLowerCase(),
         connected: false,
         enabled: true,
         enablementKnown: true,

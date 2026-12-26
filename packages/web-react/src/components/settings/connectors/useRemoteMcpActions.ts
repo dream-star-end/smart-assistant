@@ -74,7 +74,7 @@ export function useRemoteMcpActions({
       setInstallingPresetSlug(preset.slug);
       try {
         const res = await remoteMcpApi.createServer(auth, {
-          name: meta.displayName,
+          name: meta.serviceName ?? meta.displayName,
           slug: preset.slug,
           url: preset.defaultUrl,
           transport: preset.transport,
