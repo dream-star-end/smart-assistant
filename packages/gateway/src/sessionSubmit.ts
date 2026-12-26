@@ -103,7 +103,8 @@ import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.j
 import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './remotePool/resumeId.js'
 import { log } from './sessionManagerLog.js'
-import type { PreInjectHistoryGuard } from './sessionTurnCancel.js'
+import { LogicalTurnInterruptError, type PreInjectHistoryGuard } from './sessionTurnCancel.js'
+import { watchCompactStop } from './session/compactStop.js'
 import {
   isSessionAutoCompacting,
   isSessionCompacting,
@@ -210,6 +211,7 @@ export interface SessionSubmitHost {
   _resumeRejectedIds: SessionManager['_resumeRejectedIds']
   _saveResumeMap: SessionManager['_saveResumeMap']
   _sessionIdToKey: SessionManager['_sessionIdToKey']
+  consumePreStartStop?(peerId: string, clientMessageId: string): boolean
   _trackPersistence: SessionManager['_trackPersistence']
   applyIdleResetIfRequested: SessionManager['applyIdleResetIfRequested']
   authorityStateRuntime?: SessionManager['authorityStateRuntime']
@@ -618,33 +620,39 @@ export async function submit(
     session = await this.getOrCreate(buildIdentityRefreshOpts(session, model, opts))
   }
   cancelScheduledPostTurnAutoCompact(session.sessionKey)
+  let stoppedClient: string | undefined
   if (!opts?._internalCompact && isSessionAutoCompacting(session.sessionKey)) {
     // Keep the original dispatch and its stop fence. Taking session.lock here would
     // deadlock a native /compact that needs to submit its own internal turn.
-    const finishWait = beginIdleWait(session, onEvent)
+    let finishWait: (() => void) | undefined
     const signal = opts?.queueLifecycle?.signal
+    const dispatch = opts?.dispatchContext
+    const cmid = dispatch?.clientMessageId ?? opts?.replayLifecycle?.clientMessageId
+    const waiter = watchCompactStop(this, session.peerId, cmid, dispatch, signal)
     try {
-      const released = await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs, signal)
-      // A stop can settle a queued dispatch while the summary is being produced.
-      // Recheck before precompaction as well as at the existing under-lock fence.
-      if (await isDispatchCancelledBeforeStart(opts?.dispatchContext)) return
+      // Subscribe before the durable read so a racing queued CAS cannot be lost.
+      if (dispatch && await isDispatchCancelledBeforeStart(dispatch)) return
+      if (!waiter.signal.aborted) finishWait = beginIdleWait(session, onEvent)
+      const released = await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs, waiter.signal)
+      if (await isDispatchCancelledBeforeStart(dispatch)) return
+      stoppedClient = waiter.stoppedClient
       if (signal?.aborted) {
         throw Object.assign(new Error('DURABLE_DISPATCH_UNAVAILABLE'), { code: 'DURABLE_DISPATCH_UNAVAILABLE' })
       }
       if (session._plannedTeardown || session._replacing || this.sessions.get(session.sessionKey) !== session) {
         throw Object.assign(new Error('SYSTEM_INTERRUPT'), { code: 'SYSTEM_INTERRUPT' })
       }
-      if (!released) throw compactionInProgress()
+      if (!released && !stoppedClient) throw compactionInProgress()
     } finally {
-      finishWait()
+      waiter.dispose()
+      finishWait?.()
     }
   }
-  assertSessionSubmitReady(this, session, opts)
+  if (!stoppedClient) assertSessionSubmitReady(this, session, opts)
   if (!checkSubmitCommercialAndBillingGuards({
     session, requestId, traceId, modelSwitchInternal: opts?.modelSwitchInternal, onEvent,
     isCommercialManagedRuntime, isEngineLocalTurnExempt,
   })) return
-  const { transition, consumingModelSwitch } = resolveModelSwitchAdmission(session, model, opts)
   const queueTurn = opts?.queueLifecycle !== undefined
   validateSubmitQueueAdmission({
     session, queueTurn, queueExecutionFence: opts?.queueExecutionFence,
@@ -653,6 +661,21 @@ export async function submit(
     hasQueueExecutionKey: this._promptQueueExecutionKeys.has(session.sessionKey),
     hasDispatchFenceKey: this._promptQueueDispatchFences.has(session.sessionKey),
   })
+  if (stoppedClient) {
+    // Reuse the zero-submit running CAS and terminal tape. The preceding native
+    // /compact can still own session.lock and the live turn's mutable fields.
+    const cancelled: AgentSession = {
+      ...session, _turnInternalCompact: false, _currentDispatch: undefined, _currentTurnTraceId: traceId,
+      _platformGoal: opts?.platformGoal, _durableDelegateRuntimeEvents: undefined, _pendingAgentGroups: undefined,
+      _sealedOwnerTurnKeys: undefined, _ackedExactOwnerRuns: undefined,
+      _recentTerminalRing: session._recentTerminalRing ??= [],
+    }
+    return this.runOneTurnWithRetry(
+      cancelled, '', onEvent, requestId, traceId, undefined, undefined, stoppedClient,
+      opts?.dispatchContext, opts?.queueLifecycle, AbortSignal.abort(new LogicalTurnInterruptError('user')),
+    )
+  }
+  const { transition, consumingModelSwitch } = resolveModelSwitchAdmission(session, model, opts)
   pipeline.once('precompact_start')
   const compact = await maybeAutoCompactBeforeTurn(
     this as unknown as import('./sessionLifecycle.js').SessionLifecycleHost, session, userTextOrBlocks, onEvent,

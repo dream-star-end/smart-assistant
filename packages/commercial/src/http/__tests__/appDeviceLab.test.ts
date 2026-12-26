@@ -203,7 +203,7 @@ test('Harmony demo retains the fixed worker ABI, and pins the same single instan
     const peer = spawn(process.execPath, ['-e', 'process.stdin.on("data",()=>process.exit(0))'])
     t.after(() => { peer.kill() })
     return peer
-  })
+  }, async () => ({ video: true }))
   const info = await invoke(h, { op: 'availability' })
   assert.deepEqual(Object.keys(info).sort(), ['available', 'capabilities', 'video'])
   assert.deepEqual(info.capabilities, { text: true, keys: true, longpress: true, diagnostics: true, replace: true })
@@ -270,4 +270,71 @@ test('replace:true gracefully replaces an active instance on hot-update and supp
   assert.equal(diag.stage, 'ended')
   assert.equal(diag.active, false)
   assert.equal(diag.stopReason, 'client-stop')
+})
+
+test('resource pressure blocks Android, Harmony fixed and project previews before launching a worker', async () => {
+  for (const platform of ['android', 'harmony'] as const) {
+    for (const project of [false, true]) {
+      const h = nativeRoute(platform, async () => 'pressure' as const, () => assert.fail('must not launch'),
+        async () => 'pressure' as const)
+      const request = project ? { projectDigest: digest } : {}
+      const approval = platform === 'android' || project ? { approvedDigest: digest } : {}
+      const availability = await invoke(h, { op: 'availability', ...request })
+      assert.equal(availability.available, false)
+      assert.equal(availability.video, false)
+      assert.equal(availability.reason, 'LAB_RESOURCE_PRESSURE')
+      assert.match(availability.setup, /资源不足/)
+      assert.equal(availability.digest, undefined)
+      for (const op of ['start', 'video'])
+        await assert.rejects(invoke(h, { op, id, ...request, ...approval }), { code: 'LAB_RESOURCE_PRESSURE' })
+    }
+  }
+})
+
+test('Harmony demo refuses a failed probe, supports screenshot-only capacity, and does not evict on pressure', async t => {
+  let ready: { video: boolean } | 'pressure' | undefined
+  const peer = spawn(process.execPath, ['-e', 'process.stdin.on("data",()=>process.exit(0))'])
+  t.after(() => { peer.kill() })
+  const h = nativeRoute('harmony', async () => target, () => peer, async () => ready)
+  assert.equal((await invoke(h, { op: 'availability' })).available, false)
+  await assert.rejects(invoke(h, { op: 'start', id }), { code: 'LAB_UNAVAILABLE' })
+  ready = { video: false }
+  const info = await invoke(h, { op: 'availability' })
+  assert.equal(info.available, true)
+  assert.equal(info.video, false)
+  await assert.rejects(invoke(h, { op: 'video', id }), { code: 'LAB_UNAVAILABLE' })
+  assert.equal((await invoke(h, { op: 'start', id })).stage, 'allocating')
+  ready = 'pressure'
+  await assert.rejects(invoke(h, { op: 'start', id: 'e'.repeat(48), replace: true }), { code: 'LAB_RESOURCE_PRESSURE' })
+  const current = await invoke(h, { op: 'diagnostics', id })
+  assert.equal(current.active, true)
+  await invoke(h, { op: 'stop', id })
+})
+
+test('a late Harmony replace probe cannot stop a newer lease', async t => {
+  let resolve!: (value: { video: boolean }) => void
+  const waiting = new Promise<{ video: boolean }>(done => { resolve = done })
+  let started!: () => void
+  const probing = new Promise<void>(done => { started = done })
+  let probes = 0
+  const h = nativeRoute('harmony', async () => target, () => {
+    const peer = spawn(process.execPath, ['-e', 'process.stdin.on("data",()=>process.exit(0))'])
+    t.after(() => { peer.kill() })
+    return peer
+  }, async () => {
+    if (++probes === 2) {
+      started()
+      return waiting
+    }
+    return { video: true }
+  })
+  const next = 'b'.repeat(48)
+  await invoke(h, { op: 'video', id })
+  const delayed = invoke(h, { op: 'video', id: 'd'.repeat(48), replace: true })
+  await probing
+  await invoke(h, { op: 'video', id: next, replace: true })
+  resolve({ video: true })
+  await assert.rejects(delayed, { code: 'LAB_BUSY' })
+  assert.equal((await invoke(h, { op: 'diagnostics', id: next })).active, true)
+  await invoke(h, { op: 'stop', id: next })
 })

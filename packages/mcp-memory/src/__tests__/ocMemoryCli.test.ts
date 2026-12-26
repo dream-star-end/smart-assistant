@@ -159,3 +159,43 @@ test('oc-memory delegate rejects self-delegate', async () => {
     rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('core and project search record private, typed CLI failures without removing errors or denials', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'oc-qmd-observe-'))
+  const query = 'sensitive-test-value'
+  const { default: Database } = await import('better-sqlite3')
+  const cases = [
+    ['core-search', ['--limit', '21'], 'error', 'core_invalid_limit'],
+    ['core-search', ['--offset', '-1'], 'error', 'core_invalid_offset'],
+    ['project-search', [], 'error', 'project_missing_id'],
+    ['project-search', ['--project', 'invalid'], 'error', 'project_invalid_id'],
+    ['project-search', ['--project', 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'], 'error', 'project_db_open_failed'],
+    ['core-search', [], 'denied', 'missing_session'],
+  ] as const
+  try {
+    for (const [cmd, flags, outcome] of cases) {
+      const result = await runCli(home, [cmd, query, ...flags], {
+        OC_MANAGED_AGENT_RUNTIME: outcome === 'denied' ? '1' : '0',
+        OPENCLAUDE_SESSION_KEY: undefined,
+        OC_SESSION_KEY: undefined,
+        OPENCLAUDE_PROJECT_ID: undefined,
+      })
+      assert.equal(result.code, 1, cmd)
+    }
+    const db = new Database(join(home, 'sessions.db'), { readonly: true })
+    try {
+      const rows = db.prepare(`SELECT outcome,policy_reason,json_extract(metadata_json,'$.searchScope') AS scope
+        FROM memory_usage_events WHERE operation='core_search' ORDER BY rowid`).all()
+      assert.deepEqual(rows, cases.map(([cmd, , outcome, reason]) => ({
+        outcome, policy_reason: reason, scope: cmd === 'core-search' ? 'core' : 'project',
+      })))
+      const metadata = db.prepare('SELECT metadata_json FROM memory_usage_events').all()
+      assert.ok(!JSON.stringify(metadata).includes(query))
+      assert.ok(!JSON.stringify(metadata).includes(home))
+    } finally {
+      db.close()
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true })
+  }
+})

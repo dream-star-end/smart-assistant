@@ -1,7 +1,6 @@
 import './fixtures/isolatedGatewayHome.js'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { paths } from '@openclaude/storage'
 import { engineFailureJournal } from '../engine/failureJournal.js'
 import { MinimalPrivacyRunner } from './fixtures/minimalPrivacyRunner.js'
 import { promptPrivacyFingerprint } from '../promptPrivacyPolicy.js'
@@ -639,7 +638,7 @@ test('engine error before exit survives partial settlement; malformed stdout sta
     await runOneTurnAttempt.call(sm as unknown as TurnRunnerHost, session, 'probe', () => {}, 'req', trace)
     await sm.awaitPendingPersistence()
     await engineFailureJournal.drain()
-    const raw = await readFile(join(paths.logsDir, 'engine-failures', 'failures.0.jsonl'), 'utf8')
+    const raw = await readFile(join(engineFailureJournal.directory, 'failures.0.jsonl'), 'utf8')
     const rows = raw.trim().split('\n').map(s => JSON.parse(s)).filter(row => row.traceId === trace)
     assert.equal(rows[0].stage, 'runner')
     assert.equal(rows[0].causes[0].code, 'EPIPE')

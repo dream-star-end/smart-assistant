@@ -199,6 +199,11 @@ export async function handleStop(
   // the peer's live agent sessions and interrupt only the matching owner,
   // then cascade through the captain's delegate/reviewer/remote-swarm tree.
   if (clientMessageId) {
+    // A delayed control for a previous send must not interrupt or pre-fence a
+    // resend of the same message. Opaque/legacy IDs retain exact-message Stop.
+    const admitted = this._admittedClientTurnMeta?.get(preStartStopKey(frame.peer.id, clientMessageId))
+    const attempt = stopControlSendAttempt(frame.controlId, clientMessageId)
+    if (attempt !== undefined && admitted?.sendAttempt !== undefined && attempt !== admitted.sendAttempt) return false
     for (const live of this.sessions.list()) {
       if (!live.sessionKey.endsWith(suffix)) continue
       const selfInterrupted = this.sessions.interruptClientTurn(live.sessionKey, clientMessageId)

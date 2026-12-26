@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import sys
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -89,6 +90,13 @@ class Project(unittest.TestCase):
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     host.main(mode,key)
             probe.assert_called_once()
+            probe.side_effect = subprocess.CalledProcessError(75, [host.NODE, 'probe'])
+            with self.assertRaises(SystemExit) as pressure:
+                host.main('probe', self.digest)
+            self.assertEqual(pressure.exception.code, 75)
+            probe.side_effect = subprocess.CalledProcessError(1, [host.NODE, 'probe'])
+            with self.assertRaises(subprocess.CalledProcessError):
+                host.main('probe', self.digest)
             launch.assert_not_called()
 
 

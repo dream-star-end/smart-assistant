@@ -18,36 +18,25 @@ import { getTurnAuthority } from './modelAuthority.js'
 import { DISPATCH_AUTHORITY_FIELD, DispatchRejected, type DispatchTurnContext, type admitTurnDispatch, attachDispatchContext, buildTurnDispatchReceiptFrame } from './turnDispatchInbox.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import { userSentTurnFrames } from './turnFrames.js'
+import { isSessionAutoCompacting } from './sessionCheckpointStore.js'
+import type { AdmittedClientTurnMeta, BlockingTurnSnapshotAtAdmission } from './contracts/gatewayHandlerTypes.js'
+export type { AdmittedClientTurnMeta, BlockingTurnSnapshotAtAdmission }
 
 /** Bounds of Gateway._recentSettlements (FIFO evict + TTL); formerly Gateway statics. */
 const RECENT_SETTLEMENT_MAX = 1000
 const RECENT_SETTLEMENT_TTL_MS = 5 * 60_000
-
-/** Immutable snapshot of the blocking turn state observed synchronously when a turn was admitted. */
-export interface BlockingTurnSnapshotAtAdmission {
-  readonly observed: true
-  readonly runningCmid?: string
-  readonly persistTurnRef?: unknown
-}
-
-/** OCV5-923 — metadata for admitted webchat turns awaiting or running dispatch. */
-export interface AdmittedClientTurnMeta {
-  peerId: string
-  clientMessageId: string
-  targetSessionKey?: string
-  /** Immutable blocking-turn identity observed synchronously at admission (distinguishes observed-empty from unbound). */
-  admissionSnapshot?: BlockingTurnSnapshotAtAdmission
-  /** Synchronous admission-time snapshots across live sessions (used when route binds after async pre-checks). */
-  peerSnapshotsAtAdmission?: ReadonlyMap<string, BlockingTurnSnapshotAtAdmission>
-  /** Monotonic admission order sequence on this gateway instance. */
-  seq: number
-}
 
 function snapshotLiveSessionAtAdmission(
   live: unknown,
   selfClientMessageId: string,
 ): BlockingTurnSnapshotAtAdmission {
   if (!live || typeof live !== 'object') return { observed: true }
+  // A native post-turn /compact also mounts _persistActiveTurn. It is not
+  // an older user turn that an admitted follow-up Stop may interrupt.
+  if ('_turnInternalCompact' in live && live._turnInternalCompact === true &&
+      'sessionKey' in live && typeof live.sessionKey === 'string' && isSessionAutoCompacting(live.sessionKey)) {
+    return { observed: true }
+  }
   const runningCmid = (live as { _runningClientMessageId?: unknown })._runningClientMessageId
   const persistTurnRef = (live as { _persistActiveTurn?: unknown })._persistActiveTurn
   return {
@@ -303,6 +292,7 @@ export async function _dispatchAdmittedClientTurn(this: TurnDispatchHost, frame:
     return this.dispatchInbound(frame)
   }
   const key = preStartStopKey(frame.peer.id, clientMessageId)
+  const sendAttempt = messageSendAttempt(frame.idempotencyKey, clientMessageId)
   const admitted = (this._admittedClientTurns ??= new Map())
   admitted.set(key, (admitted.get(key) ?? 0) + 1)
   const metaMap = (this._admittedClientTurnMeta ??= new Map())
@@ -324,6 +314,7 @@ export async function _dispatchAdmittedClientTurn(this: TurnDispatchHost, frame:
     const entry: AdmittedClientTurnMeta = {
       peerId: frame.peer.id,
       clientMessageId,
+      sendAttempt,
       ...(targetSessionKey
         ? {
             targetSessionKey,
@@ -338,7 +329,7 @@ export async function _dispatchAdmittedClientTurn(this: TurnDispatchHost, frame:
   this.sessions.adoptPreStartStopOnAdmission(
     frame.peer.id,
     clientMessageId,
-    messageSendAttempt((frame as { idempotencyKey?: unknown }).idempotencyKey, clientMessageId),
+    metaMap.get(key)?.sendAttempt,
   )
   try {
     await this.dispatchInbound(frame)

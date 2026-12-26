@@ -19,7 +19,7 @@ import '../engine/antigravityAdapter.js'
 
 const traceId = `ee603468${'b'.repeat(24)}`
 const dispatchId = randomUUID()
-const folder = join(paths.logsDir, 'engine-failures')
+const folder = engineFailureJournal.directory
 const secret = 'private-prompt-sk-test-example'
 const opts: EngineCreateOpts = {
   sessionKey: `agent:main:webchat:dm:${secret}`, agentId: 'main', agentBaseDir: paths.home,
@@ -62,6 +62,7 @@ test('all registered engines and a future factory share the actual session attem
     assert.equal(runner.listenerCount('overflow'), 0)
   }
   const saved = (await records()).filter(row => row.traceId === traceId)
+  await assert.rejects(stat(join(paths.logsDir, 'engine-failures')), { code: 'ENOENT' })
   assert.deepEqual(saved.map(row => row.engine), [...engines, 'evidence-test'])
   for (const row of saved) {
     assert.equal(row.stage, 'submit')

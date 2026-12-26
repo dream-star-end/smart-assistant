@@ -1,7 +1,9 @@
+import { getUserError } from "@openclaude/protocol/userErrorCatalog";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import { api } from "../lib/api";
 import { createMemoryAuthSession } from "../lib/authSession";
+import { ExecutionPool } from "../lib/chat/executionPool";
 import type { ChatSession } from "../lib/chat/model";
 import {
   isArchiveHistoryRevisionCompatible,
@@ -9,6 +11,71 @@ import {
   SESSION_MEMORY_LRU_MAX,
   useChatSocket,
 } from "./useChatSocket";
+
+test("OCV5-1573: terminal compaction refusal reports a manual retry, not an anonymous failure", async () => {
+  const auth = createMemoryAuthSession(() => {}, "fixture");
+  const reports: Array<Record<string, unknown>> = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url === "/api/client-errors") reports.push(JSON.parse(String(init.body)));
+    return new Response(null, { status: 200 });
+  });
+  // Observe the hook's real transport without opening a network connection.
+  const route = vi.spyOn(ExecutionPool.prototype, "forSession");
+  const { result, unmount } = renderHook(() =>
+    useChatSocket({ auth, enabled: false, ready: false, laneReady: false }),
+  );
+  try {
+    const id = "s-compact-1573";
+    const cmid = crypto.randomUUID();
+    const code = "session_compact_in_progress";
+    const userError = getUserError(code);
+    const traceId = "a".repeat(32);
+    await act(async () => {
+      result.current.ensureSession(id, "main");
+      const routed = route.mock.results.at(-1);
+      if (routed?.type !== "return") throw new Error("missing transport");
+      const socket = routed.value;
+      const session = socket.sessions.get(id)!;
+      session.messages.push({ id: cmid, role: "user", ts: 1, text: "PRIVATE_INPUT", status: "sent" });
+      session._activeClientMessageId = cmid;
+      session._sendingInFlight = true;
+      const frame = {
+        sessionKey: `agent:main:webchat:dm:${id}`, channel: "webchat",
+        peer: { kind: "dm", id }, clientMessageId: cmid, traceId,
+      } as const;
+      socket.dispatch({ ...frame, type: "outbound.turn_status", status: "compacting" });
+      expect(session._turnStatus).toBe("compacting");
+      socket.dispatch({ ...frame, type: "outbound.turn_status", status: null });
+      expect(reports).toHaveLength(0);
+      socket.dispatch({
+        ...frame, type: "outbound.error", code,
+        message: "PRIVATE_DETAIL", isFinal: false, recoveryDisposition: "terminal",
+        userError: { ...userError, actions: [...userError.actions] },
+      });
+      expect(session.messages[0]?.status).toBe("error");
+      expect(session.messages.at(-1)?._errorCardSnapshot).toMatchObject({
+        tone: "yellow", title: "正在整理长对话", message: "正在整理长对话，本条消息尚未处理，请稍后继续。",
+      });
+      expect(session._sendingInFlight).toBeFalsy();
+      await vi.waitFor(() => expect(reports).toHaveLength(2));
+    });
+    expect(reports.map((r) => r.stage).sort()).toEqual(["problem_card", "turn_error"]);
+    expect(reports.find((r) => r.stage === "problem_card")).toMatchObject({
+      presentation: "yellow", path: "immediate", correlation: `${id}:${cmid}`,
+    });
+    expect(JSON.stringify(reports)).not.toContain("PRIVATE_");
+    for (const report of reports) {
+      expect(report).toMatchObject({
+        code, session_id: id, trace_id: traceId, outcome: "failed",
+        error_name: "SESSION_COMPACT_IN_PROGRESS", reason: "compaction_manual_retry",
+      });
+    }
+  } finally {
+    unmount();
+    route.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
 
 test("only an unsaved local draft model can be patched after a session probe", async () => {
   const auth = createMemoryAuthSession(() => {}, "fixture");

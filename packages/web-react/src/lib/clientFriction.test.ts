@@ -167,6 +167,26 @@ describe("client friction reporter", () => {
     ]);
   });
 
+  test("compaction attribution is limited to exact chat refusals and preserves existing diagnostics", () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const signal = { surface: "chat", stage: "turn_error", code: "session_compact_in_progress" };
+    reportClientFriction({ ...signal, code: "internal_error" });
+    reportClientFriction({ ...signal, code: "session_compact_in_progress_other" });
+    reportClientFriction({ ...signal, surface: "runtime" });
+    reportClientFriction({ ...signal, stage: "send" });
+    reportClientFriction({ ...signal, stage: "problem_card", outcome: "recovered" });
+    reportClientFriction({ ...signal, errorName: "TypeError", reason: "prior_reason" });
+    const reports = fetchMock.mock.calls.map((call) => JSON.parse(String((call[1] as RequestInit).body)));
+    expect(reports).toHaveLength(6);
+    for (const report of reports.slice(0, 5)) {
+      expect(report).not.toHaveProperty("error_name");
+      expect(report).not.toHaveProperty("reason");
+    }
+    expect(reports[4].outcome).toBe("recovered");
+    expect(reports[5]).toMatchObject({ error_name: "TypeError", reason: "prior_reason" });
+  });
+
   test("problem_card dims pass through; invalid path/reason/presentation dropped", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);

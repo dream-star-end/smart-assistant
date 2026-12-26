@@ -558,6 +558,8 @@ async function createLocalOnnxEmbedder(modelDir: string): Promise<MarkdownHybrid
     const pipe = (await transformers.pipeline('feature-extraction', modelDir, {
       dtype: 'q8',
       local_files_only: true,
+      // Avoid the default per-core spinning pool contending with other CLI calls.
+      session_options: { intraOpNumThreads: 4, interOpNumThreads: 1 },
     })) as unknown as FeatureExtractionPipeline
 
     const modelId = `local-onnx:multilingual-e5-small-q8:${modelDir}`
@@ -940,10 +942,12 @@ export class MarkdownHybridIndex {
     if (!Number.isSafeInteger(dimensions) || dimensions <= 0) return false
 
     const storedDims = Number(this.getMeta('vec_dimensions') ?? '0')
-    const storedModel = this.getMeta('vec_model_id') ?? ''
     const hasTable = this.tableExists('md_chunks_vec')
 
-    if (hasTable && storedDims === dimensions && storedModel === modelId) {
+    // The vector table is partitioned by scope. A same-dimension model change
+    // is handled by embedded_model on each chunk, never by evicting unrelated
+    // scopes. In particular a probe/search must not cause a global backfill.
+    if (hasTable && storedDims === dimensions) {
       this.vecTableDims = dimensions
       return true
     }
@@ -951,8 +955,6 @@ export class MarkdownHybridIndex {
     const rebuild = this.db.transaction(() => {
       if (hasTable && storedDims !== dimensions) {
         this.db.exec('DROP TABLE IF EXISTS md_chunks_vec')
-      } else if (hasTable && storedModel !== modelId) {
-        this.db.exec('DELETE FROM md_chunks_vec')
       }
       if (!this.tableExists('md_chunks_vec')) {
         this.db.exec(
@@ -963,9 +965,8 @@ export class MarkdownHybridIndex {
           )`,
         )
       }
-      if (storedModel !== modelId || storedDims !== dimensions) {
-        this.db.prepare(`UPDATE md_chunks SET embedded_model = ''`).run()
-      }
+      // A newly created vec0 table has no rows, even if old metadata survived.
+      this.db.prepare(`UPDATE md_chunks SET embedded_model = ''`).run()
       this.setMeta('vec_dimensions', String(dimensions))
       this.setMeta('vec_model_id', modelId)
     })
@@ -1057,29 +1058,29 @@ export class MarkdownHybridIndex {
     }
   }
 
-  private deleteFileRows(scope: string, path: string): void {
+  private deleteFileRows(scope: string, path: string, keepVectors?: ReadonlyMap<string, string>): void {
     const chunkRows = this.db
       .prepare('SELECT chunk_id FROM md_chunks WHERE scope = ? AND path = ?')
       .all(scope, path) as Array<{ chunk_id: string }>
     if (this.vecExtensionLoaded && this.tableExists('md_chunks_vec')) {
       const delVec = this.db.prepare('DELETE FROM md_chunks_vec WHERE chunk_id = ?')
-      for (const row of chunkRows) delVec.run(row.chunk_id)
+      for (const row of chunkRows) if (!keepVectors?.has(row.chunk_id)) delVec.run(row.chunk_id)
     }
     this.db.prepare('DELETE FROM md_chunks_fts WHERE scope = ? AND path = ?').run(scope, path)
     this.db.prepare('DELETE FROM md_chunks WHERE scope = ? AND path = ?').run(scope, path)
     this.db.prepare('DELETE FROM md_files WHERE scope = ? AND path = ?').run(scope, path)
   }
 
-  private getPathsNeedingVectorBackfill(scope: string, modelId: string): Set<string> {
+  private getPathsNeedingVectorBackfill(scope: string, modelId: string): Map<string, Map<string, string>> {
     const rows = this.db
       .prepare(
-        `SELECT path, COUNT(*) AS missing
+        `SELECT path, json_group_array(json_array(chunk_id, embedded_model)) AS missing
          FROM md_chunks
          WHERE scope = ? AND embedded_model != ?
          GROUP BY path`,
       )
-      .all(scope, modelId) as Array<{ path: string; missing: number }>
-    return new Set(rows.filter((r) => (r.missing ?? 0) > 0).map((r) => r.path))
+      .all(scope, modelId) as Array<{ path: string; missing: string }>
+    return new Map(rows.map(r => [r.path, new Map(JSON.parse(r.missing) as [string, string][])]))
   }
 
   /**
@@ -1117,6 +1118,7 @@ export class MarkdownHybridIndex {
     let skippedFiles = 0
     let deletedFiles = 0
     let embeddedChunks = 0
+    let incompleteEmbeddings = false
 
     type PendingFile = {
       doc: MarkdownSourceDocument
@@ -1124,7 +1126,8 @@ export class MarkdownHybridIndex {
       mtimeMs: number
       contentSha256: string
       chunks: MarkdownChunk[]
-      vectors: Float32Array[] | null
+      sameContent: boolean
+      needed: Map<string, string>
     }
     const pendingFiles: PendingFile[] = []
     const mtimeUpdates: Array<{ path: string; mtimeMs: number }> = []
@@ -1165,58 +1168,9 @@ export class MarkdownHybridIndex {
         mtimeMs,
         contentSha256,
         chunks,
-        vectors: null,
+        sameContent,
+        needed: (sameContent && pathsNeedingVectorBackfill?.get(doc.path)) || new Map(),
       })
-    }
-
-    // Compute embeddings outside SQLite write transaction so DB locks stay sub-millisecond.
-    if (activeEmbedder && pendingFiles.length > 0) {
-      const flatInputs: string[] = []
-      const slices: Array<{ item: PendingFile; start: number; count: number }> = []
-      for (const item of pendingFiles) {
-        if (item.chunks.length === 0) continue
-        const start = flatInputs.length
-        for (const c of item.chunks) {
-          const prefix = [item.doc.label, c.headingPath].filter(Boolean).join(' | ')
-          flatInputs.push(prefix ? `${prefix}\n${c.text}` : c.text)
-        }
-        slices.push({ item, start, count: item.chunks.length })
-      }
-      if (flatInputs.length > 0) {
-        const normalizedFlat: Array<Float32Array | null> = new Array(flatInputs.length).fill(null)
-        for (let at = 0; at < flatInputs.length; at += EMBED_BATCH_SIZE) {
-          const end = Math.min(flatInputs.length, at + EMBED_BATCH_SIZE)
-          try {
-            const rawVectors = await activeEmbedder.embed(flatInputs.slice(at, end), 'document')
-            if (rawVectors.length === end - at) {
-              for (let i = 0; i < rawVectors.length; i++) {
-                const raw = rawVectors[i]
-                if (raw) {
-                  normalizedFlat[at + i] = normalizeUnitVector(raw, activeEmbedder.dimensions)
-                }
-              }
-            }
-          } catch {
-            // Graceful degradation: FTS5 chunks are still committed even if embedding fails.
-          }
-        }
-        for (const slice of slices) {
-          const normalized: Float32Array[] = []
-          let valid = true
-          for (let i = 0; i < slice.count; i++) {
-            const norm = normalizedFlat[slice.start + i]
-            if (!norm) {
-              valid = false
-              break
-            }
-            normalized.push(norm)
-          }
-          if (valid) {
-            slice.item.vectors = normalized
-            embeddedChunks += normalized.length
-          }
-        }
-      }
     }
 
     const removedPaths = existingRows
@@ -1257,15 +1211,26 @@ export class MarkdownHybridIndex {
         `INSERT INTO md_chunks_fts(chunk_id, scope, path, heading_path, content)
          VALUES (?, ?, ?, ?, ?)`,
       )
-      const insertVec =
-        activeEmbedder && this.tableExists('md_chunks_vec')
-          ? this.db.prepare(
-              'INSERT INTO md_chunks_vec(chunk_id, scope, embedding) VALUES (?, ?, ?)',
-            )
-          : null
-
+      const existingChunks = this.db.prepare(
+        'SELECT chunk_id, chunk_sha256, embedded_model FROM md_chunks WHERE scope = ? AND path = ?',
+      )
       for (const item of pendingFiles) {
-        this.deleteFileRows(scope, item.doc.path)
+        indexedFiles++
+        if (item.sameContent) continue // Only missing embeddings; FTS and good vectors are current.
+        const keep = new Map<string, string>()
+        if (this.isVectorTableReady() && existingByPath.get(item.doc.path)?.label === item.doc.label) {
+          // chunk_sha256 covers both heading and text. Preserve even on a lexical-only edit.
+          const hashes = new Map(item.chunks.map(c => [c.chunkId, c.chunkSha256]))
+          const rows = existingChunks.all(scope, item.doc.path) as Array<{
+            chunk_id: string; chunk_sha256: string; embedded_model: string
+          }>
+          for (const row of rows) {
+            if (row.embedded_model && hashes.get(row.chunk_id) === row.chunk_sha256) {
+              keep.set(row.chunk_id, row.embedded_model)
+            }
+          }
+        }
+        this.deleteFileRows(scope, item.doc.path, keep)
         upsertFile.run(
           scope,
           item.doc.path,
@@ -1275,10 +1240,10 @@ export class MarkdownHybridIndex {
           item.contentSha256,
           now,
         )
-        const embeddedModelTag =
-          activeEmbedder && item.vectors ? activeEmbedder.modelId : ''
         for (let i = 0; i < item.chunks.length; i++) {
           const chunk = item.chunks[i]!
+          const previous = keep.get(chunk.chunkId) ?? ''
+          if (activeEmbedder && previous !== activeEmbedder.modelId) item.needed.set(chunk.chunkId, previous)
           insertChunk.run(
             chunk.chunkId,
             scope,
@@ -1289,7 +1254,7 @@ export class MarkdownHybridIndex {
             chunk.endOffset,
             chunk.text,
             chunk.chunkSha256,
-            embeddedModelTag,
+            previous,
           )
           insertFts.run(
             chunk.chunkId,
@@ -1298,14 +1263,16 @@ export class MarkdownHybridIndex {
             tokenizeMarkdownCjkForFts(chunk.headingPath),
             tokenizeMarkdownCjkForFts(`${item.doc.label}\n${chunk.text}`),
           )
-          if (insertVec && item.vectors) {
-            insertVec.run(chunk.chunkId, scope, item.vectors[i]!)
-          }
         }
-        indexedFiles++
       }
     })
-    applyTx()
+    if (pendingFiles.length || removedPaths.length || mtimeUpdates.length) applyTx.immediate()
+
+    if (activeEmbedder && pendingFiles.length > 0) {
+      const backfill = await this.backfillVectors(scope, activeEmbedder, pendingFiles)
+      embeddedChunks = backfill.written
+      incompleteEmbeddings = backfill.failed
+    }
 
     return {
       indexedFiles,
@@ -1316,8 +1283,79 @@ export class MarkdownHybridIndex {
       modelId: activeEmbedder?.modelId ?? null,
       semanticBackend,
       resolvedModelDir: resolved.resolvedModelDir,
-      fallbackReason,
+      fallbackReason: incompleteEmbeddings ? 'document_embedding_failed' : fallbackReason,
     }
+  }
+
+  /**
+   * Commit every successful batch independently. FTS and complete vectors survive
+   * process interruption; the next invocation only computes still-missing chunks.
+   * Neither tokenization nor ONNX inference holds a SQLite write lock here.
+   */
+  private async backfillVectors(
+    scope: string,
+    embedder: MarkdownHybridEmbedder,
+    files: Array<{
+      doc: MarkdownSourceDocument; chunks: MarkdownChunk[]; contentSha256: string; needed: Map<string, string>
+    }>,
+  ): Promise<{ written: number; failed: boolean }> {
+    const work = files.flatMap(file => file.chunks.filter(c => file.needed.has(c.chunkId)).map(c => {
+      const prefix = [file.doc.label, c.headingPath].filter(Boolean).join(' | ')
+      const text = prefix ? `${prefix}\n${c.text}` : c.text
+      return {
+        id: c.chunkId, label: file.doc.label, sha: file.contentSha256,
+        previous: file.needed.get(c.chunkId)!, text, bytes: Buffer.byteLength(text),
+      }
+    }))
+    // E5 pads an entire batch to the longest sequence. UTF-8 sizes also
+    // distinguish dense CJK from Latin. Keep identity attached while sorting.
+    work.sort((a, b) => a.bytes - b.bytes)
+
+    // A newer writer might finish during inference. Recheck scope, exact file
+    // and label inside the write transaction before touching its vector.
+    const mark = this.db.prepare(
+      `UPDATE md_chunks SET embedded_model = ?
+       WHERE chunk_id = ? AND scope = ? AND embedded_model = ?
+       AND EXISTS (
+         SELECT 1 FROM md_files AS f WHERE f.scope = md_chunks.scope AND f.path = md_chunks.path
+           AND f.content_sha256 = ? AND f.label = ?
+       )`,
+    )
+    const remove = this.db.prepare('DELETE FROM md_chunks_vec WHERE chunk_id = ?')
+    const insert = this.db.prepare('INSERT INTO md_chunks_vec(chunk_id, scope, embedding) VALUES (?, ?, ?)')
+    const save = this.db.transaction((batch: typeof work, vectors: Array<Float32Array | null>) => {
+      let count = 0
+      for (const [i, item] of batch.entries()) {
+        const vec = vectors[i]
+        if (!vec) continue
+        const result = mark.run(embedder.modelId, item.id, scope, item.previous, item.sha, item.label)
+        if (result.changes === 0) continue
+        remove.run(item.id)
+        insert.run(item.id, scope, vec)
+        count++
+      }
+      return count
+    })
+    let written = 0
+    let failed = false
+    for (let at = 0; at < work.length; at += EMBED_BATCH_SIZE) {
+      const batch = work.slice(at, at + EMBED_BATCH_SIZE)
+      let vectors: Array<Float32Array | null>
+      try {
+        const rows = await embedder.embed(batch.map(item => item.text), 'document')
+        if (rows.length !== batch.length) {
+          failed = true
+          continue
+        }
+        vectors = rows.map(row => normalizeUnitVector(row, embedder.dimensions))
+        if (vectors.some(v => !v)) failed = true
+      } catch {
+        failed = true
+        continue
+      }
+      written += save.immediate(batch, vectors)
+    }
+    return { written, failed }
   }
 
   private queryFts5(
@@ -1363,27 +1401,50 @@ export class MarkdownHybridIndex {
     embedder: MarkdownHybridEmbedder,
     fetchLimit: number,
     minVecScore: number,
-  ): Promise<Array<{ chunkId: string; vecScore: number }>> {
-    if (!this.vecExtensionLoaded || !this.tableExists('md_chunks_vec')) return []
-    const countRow = this.db
-      .prepare('SELECT COUNT(*) AS n FROM md_chunks WHERE scope = ? AND embedded_model = ?')
-      .get(scope, embedder.modelId) as { n: number }
-    if (!countRow || countRow.n === 0) return []
+  ): Promise<Array<{ chunkId: string; vecScore: number }> | null> {
+    if (!this.vecExtensionLoaded || !this.tableExists('md_chunks_vec')) return null
+    const hasVectors = this.db
+      .prepare('SELECT 1 FROM md_chunks WHERE scope = ? AND embedded_model = ? LIMIT 1')
+      .get(scope, embedder.modelId)
+    if (!hasVectors) return []
 
     try {
       const [rawQueryVec] = await embedder.embed([query], 'query')
-      if (!rawQueryVec) return []
+      if (!rawQueryVec) return null
       const queryVec = normalizeUnitVector(rawQueryVec, embedder.dimensions)
-      if (!queryVec) return []
+      if (!queryVec) return null
 
-      const rows = this.db
+      // Normally only the k nearest rows need model checks. A correlated
+      // EXISTS runs after vec0 has picked them, so keep track of rejected rows.
+      type Neighbor = { chunk_id: string; distance: number }
+      const pool = this.db
         .prepare(
-          `SELECT chunk_id, distance
+          `SELECT chunk_id, distance, EXISTS (
+             SELECT 1 FROM md_chunks AS c
+             WHERE c.chunk_id = md_chunks_vec.chunk_id
+               AND c.scope = md_chunks_vec.scope AND c.embedded_model = ?
+           ) AS eligible
            FROM md_chunks_vec
            WHERE embedding MATCH ? AND scope = ? AND k = ?
            ORDER BY distance`,
         )
-        .all(queryVec, scope, fetchLimit) as Array<{ chunk_id: string; distance: number }>
+        .all(embedder.modelId, queryVec, scope, fetchLimit) as Array<Neighbor & { eligible: number }>
+      let rows: Neighbor[] = pool.filter(row => row.eligible)
+      if (pool.length === fetchLimit && rows.length < fetchLimit) {
+        // During partial backfill, stale rows can crowd out valid hits. Only
+        // then use vec0's primary-key IN filter, applied before the k cutoff.
+        rows = this.db
+          .prepare(
+            `SELECT chunk_id, distance
+             FROM md_chunks_vec
+             WHERE embedding MATCH ? AND scope = ? AND k = ?
+               AND chunk_id IN (
+                 SELECT chunk_id FROM md_chunks WHERE scope = ? AND embedded_model = ?
+               )
+             ORDER BY distance`,
+          )
+          .all(queryVec, scope, fetchLimit, scope, embedder.modelId) as Neighbor[]
+      }
 
       const out: Array<{ chunkId: string; vecScore: number }> = []
       for (const row of rows) {
@@ -1393,7 +1454,7 @@ export class MarkdownHybridIndex {
       }
       return out
     } catch {
-      return []
+      return null
     }
   }
 
@@ -1457,10 +1518,11 @@ export class MarkdownHybridIndex {
     const groupByFile = opts.groupByFile ?? true
 
     const bm25Rows = this.queryFts5(scope, trimmed, fetchLimit)
-    const vecRows = activeEmbedder
+    const vectorResult = activeEmbedder
       ? await this.queryVec(scope, trimmed, activeEmbedder, fetchLimit, minVecScore)
       : []
 
+    const vecRows = vectorResult ?? []
     const bm25ById = new Map(bm25Rows.map((r) => [r.chunkId, r.bm25Score]))
     const vecById = new Map(vecRows.map((r) => [r.chunkId, r.vecScore]))
 
@@ -1524,7 +1586,7 @@ export class MarkdownHybridIndex {
       modelId: activeEmbedder?.modelId ?? null,
       semanticBackend,
       resolvedModelDir: resolved.resolvedModelDir,
-      fallbackReason,
+      fallbackReason: vectorResult === null ? 'vector_query_failed' : fallbackReason,
     }
   }
 
@@ -1538,6 +1600,7 @@ export class MarkdownHybridIndex {
       enableVectors: opts.enableVectors,
     })
     const search = await this.search(scope, query, opts)
+    search.fallbackReason ??= sync.fallbackReason
     return { sync, search }
   }
 

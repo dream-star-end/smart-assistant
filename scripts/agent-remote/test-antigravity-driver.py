@@ -762,11 +762,26 @@ for line in sys.stdin:
             "file_path": "/tmp/long.txt", "content": full_cmd[:512] + "\u2026",
         }},
     }}), flush=True)
+    # OCV5-1553: rejected calls can also truncate a declared field. No
+    # PreToolUse for either incomplete Write. A third, valid Write follows
+    # in the same burst, with its own hook arriving AFTER the stream frame.
+    for idx in (10, 11, 12):
+        params = {"content": full_cmd[:512] + "\u2026"}
+        if idx == 12:
+            params["file_path"] = "/tmp/long.txt"
+        print(json.dumps({"event": "step_update", "step_update": {
+            "conversation_id": conv_id, "step_index": idx, "step_type": "tool", "state": "ACTIVE",
+            "tool_info": {"name": "mcp_ocbridge_Write", "parameters": params},
+        }}), flush=True)
+    write_hook["stepIdx"] = 12
+    write_hook["toolCall"]["id"] = "toolu_12"
+    subprocess.run(["/usr/bin/python3", "-I", "-B", str(deny_py)], input=json.dumps(write_hook),
+                   text=True, capture_output=True, check=True)
     sys.stdout.write(json.dumps({
         "event": "step_update",
         "step_update": {
             "conversation_id": conv_id,
-            "step_index": 10,
+            "step_index": 13,
             "step_type": "agent_response",
             "state": "DONE",
             "text_delta": "done",
@@ -855,7 +870,13 @@ for line in sys.stdin:
                             observed_at[su["step_index"]] = time.monotonic()
                             obs_args.append(sev)
                 self.assertLess(observed_at[9] - observed_at[6], 2.0, "Write missed the MCP observation deadline")
-                self.assertEqual(len(obs_args), 5)
+                self.assertLess(observed_at[12] - observed_at[9], 2.0, "missing hooks starved the next valid observation")
+                self.assertEqual(list(observed_at), [5, 6, 7, 8, 9, 10, 11, 12])
+                self.assertEqual(len(obs_args), 8)
+                for event in obs_args[5:7]:
+                    self.assertEqual(event["arguments"], {"content": long_cmd[:512] + "\u2026"})
+                self.assertEqual(obs_args[7]["arguments"], full_args)
+                self.assertEqual(obs_args[7]["argsHash"], remote_canonical_sha256(full_args))
                 self.assertEqual(obs_args[4]["arguments"], full_args)
                 self.assertEqual(obs_args[4]["argsHash"], remote_canonical_sha256(full_args))
                 self.assertTrue(all("Edits" not in p for _, _, p in presented_params))

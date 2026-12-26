@@ -28,7 +28,7 @@ import {
   type TurnDispatchInboxRow,
   type TurnDispatchInboxState,
   casTurnDispatchState,
-  cancelQueuedTurnDispatchExact,
+  cancelQueuedTurnDispatchExact as cancelQueuedInStorage,
   getTurnDispatchByDispatchId,
   getTurnDispatchByLogicalKey,
   insertQueuedTurnDispatch,
@@ -39,9 +39,17 @@ import {
 import { request as undiciRequest } from 'undici'
 
 import { createLogger } from './logger.js'
+import { wakeCompactRejection } from './session/compactStop.js'
 import { readV3MasterSinkConfig } from './v3MasterSink.js'
 
-export { DISPATCH_AUTHORITY_FIELD, DURABLE_TURN_DISPATCH_CAPABILITY, cancelQueuedTurnDispatchExact }
+export { DISPATCH_AUTHORITY_FIELD, DURABLE_TURN_DISPATCH_CAPABILITY }
+
+// Shared by the cancel-if-queued endpoint and the live recovery sweep.
+export async function cancelQueuedTurnDispatchExact(input: Parameters<typeof cancelQueuedInStorage>[0]) {
+  const result = await cancelQueuedInStorage(input)
+  if (result.applied) wakeCompactRejection(input)
+  return result
+}
 
 const log = createLogger({ module: 'turnDispatchInbox' })
 
