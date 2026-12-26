@@ -38,7 +38,7 @@ function swarmTopTintTone(active: boolean, phase: SwarmPhase): "accent" | "succe
   return phase === "error" ? "danger" : "warning";
 }
 
-function HeaderStatusSubline({
+function SwarmStatusSummary({
   snapshot,
   active,
   collapsed,
@@ -60,9 +60,9 @@ function HeaderStatusSubline({
     const working = crew.working.length;
     const waiting = crew.waiting.length;
     return (
-      <span className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-faint tabular-nums">
-        <span className="inline-flex items-center gap-1.5 font-medium text-warning">
-          <StatusPill tone="running" decorative className="bg-warning! ring-2 ring-warning/10" />
+      <span className={cn("flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-faint tabular-nums", collapsed && "mt-1")}>
+        <span className="inline-flex items-center gap-2 pl-0.5 text-muted">
+          <StatusPill tone="running" decorative className="ring-2 ring-accent/10" />
           {working > 0 ? `${working} 人执行中` : phase.label}
         </span>
         {(collapsed || !working) && waiting > 0 && (
@@ -223,11 +223,11 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
     const title = seatTitle(member);
     titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
   }
-  const renderMemberCard = (member: SwarmMemberSnapshot, tiled = false) => (
+  const renderMemberCard = (member: SwarmMemberSnapshot) => (
     <StudioMemberSeatCard
       key={member.name}
       member={member}
-      tiled={tiled}
+      showMetrics={showMetrics}
       showName={(titleCounts.get(seatTitle(member)) ?? 0) > 1}
       phase={snapshot.phase}
       active={active}
@@ -251,13 +251,22 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
     );
   }
 
+  const summary = (
+    <SwarmStatusSummary
+      snapshot={snapshot}
+      active={active}
+      collapsed={collapsed}
+      counts={counts}
+      dirtyWorktrees={dirtyWorktrees}
+    />
+  );
   return (
     <div
       data-testid="swarm-inline-card"
       data-swarm-id={snapshot.swarmId}
       data-active={active ? "true" : undefined}
       data-swarm-inline-active={active ? "true" : undefined}
-      className="@container oc-swarm-studio-card oc-inline-board min-w-0 rounded-2xl border! border-[color-mix(in_oklch,var(--warning)_12%,var(--border))]! bg-[color-mix(in_oklch,var(--warning)_1.75%,var(--surface))]! px-3 py-1 shadow-soft! sm:px-5"
+      className="@container oc-swarm-studio-card oc-inline-board oc-surface-card min-w-0 rounded-2xl px-3 py-1 sm:px-5"
     >
       <InlineBoardHeader
         mode="swarm"
@@ -272,10 +281,10 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
             title="耗时与用量详情"
             aria-expanded={showMetrics}
             data-testid="swarm-inline-telemetry-toggle"
-            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg text-caption text-faint tabular-nums hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 rounded-lg text-meta text-faint tabular-nums hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
             onClick={() => setShowMetrics((v) => !v)}
           >
-            <Clock3 size={14} aria-hidden />
+            <Clock3 size={14} aria-hidden className="hidden @[352px]:block" />
             <span className="sr-only">耗时与用量详情</span>
             <SwarmElapsedTicker
               active={active}
@@ -297,13 +306,7 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
           </button>
         )}
       >
-        <HeaderStatusSubline
-          snapshot={snapshot}
-          active={active}
-          collapsed={collapsed}
-          counts={counts}
-          dirtyWorktrees={dirtyWorktrees}
-        />
+        {(collapsed || !active) && summary}
       </InlineBoardHeader>
       {!collapsed && (
         <div>
@@ -320,8 +323,8 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
             {snapshot.members.length > 0 ? (
               <div>
                 {primaryMembers.length > 0 && (
-                  <div className="mb-3 grid grid-cols-1 gap-2 @[560px]:mb-4 @[560px]:grid-cols-[repeat(auto-fit,minmax(30%,1fr))] @[560px]:gap-3" data-testid="swarm-member-grid">
-                    {primaryMembers.map((member) => renderMemberCard(member, primaryMembers.length > 1))}
+                  <div className="mb-2 grid grid-cols-1" data-testid="swarm-member-grid">
+                    {primaryMembers.map(renderMemberCard)}
                   </div>
                 )}
 
@@ -343,18 +346,19 @@ export const SwarmInlineCard = memo(function SwarmInlineCard({
               </div>
             ) : null}
             <StudioArchivedOrStandbyBar
+              summary={active && summary}
               standbyMembers={demotedStandby}
               killedMembers={killedMembers}
-              renderMember={(member) => renderMemberCard(member)}
+              renderMember={renderMemberCard}
               actions={recentPosts.length > 0 && (
                 <button
                   type="button"
-                  className="ml-auto inline-flex min-h-11 items-center gap-1 rounded-lg font-medium text-warning hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
+                  className="ml-auto inline-flex min-h-11 items-center gap-1 rounded-lg hover:text-fg focus-visible:ring-2 focus-visible:ring-ring"
                   aria-expanded={showActivity}
                   onClick={() => setShowActivity((v) => !v)}
                 >
                   最新动态
-                  <ChevronRight size={14} aria-hidden className={cn(showActivity && "rotate-90")} />
+                  <ChevronRight size={14} aria-hidden className={showActivity ? "-rotate-90" : "rotate-90"} />
                 </button>
               )}
             />
