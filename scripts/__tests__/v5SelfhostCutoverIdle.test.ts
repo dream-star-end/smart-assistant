@@ -94,7 +94,8 @@ test('cutover refuses before survivor/mutation and does not compensate idle fail
   const body = deploy.match(/^cmd_cutover\(\) \{[\s\S]*?\n\}/m)?.[0]
   assert.ok(body)
   const check = body.indexOf('cutover_wait_for_user_idle || return 1')
-  assert.ok(check > body.indexOf('write_prev_release_file "$prev_val"'))
+  const backup = body.indexOf('write_prev_release_file "$prev_val"')
+  assert.ok(backup >= 0 && check > backup)
   assert.ok(check < body.indexOf('cutover_persist_phase "pre-install"'))
   assert.ok(check < body.indexOf('cutover_arm_survivor "$backup"'))
   assert.ok(check < body.indexOf('CUTOVER_MUTATED=1'))

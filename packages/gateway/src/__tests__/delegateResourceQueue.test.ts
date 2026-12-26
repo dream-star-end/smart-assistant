@@ -28,7 +28,13 @@ import { OutboundRingBuffer } from '../outboundRing.js'
 const PARENT_KEY = 'agent:main:webchat:dm:wsess-queue-test'
 const PARENT_PEER = 'wsess-queue-test'
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+async function waitForQueuedDelegate(gw: ReturnType<typeof makeGateway>) {
+  const deadline = Date.now() + 2_000
+  while (!gw._delegateQueueWaiters?.size && Date.now() < deadline) {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+  assert.equal(gw._delegateQueueWaiters?.size, 1, '必须先观察到真实排队，才能释放容量或打断')
+}
 
 // 每个用例自行设置;afterEach 统一还原,避免污染同进程其它测试。
 const ORIG_QUEUE_WAIT_MS = process.env.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS
@@ -169,10 +175,13 @@ describe('资源闸有界排队 — 命中后等待,条件恢复即放行', () =
     process.env.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS = '5000'
     const gw = makeGateway()
     gw._activeDelegations = DELEGATE_MAX_CONCURRENT_DELEGATIONS // 满载
-    setTimeout(() => {
-      gw._activeDelegations = 0 // 模拟并发释放
-    }, 40)
-    const r = await delegate(gw, 'coding-assistant', taskBody())
+    const pending = delegate(gw, 'coding-assistant', taskBody())
+    try {
+      await waitForQueuedDelegate(gw)
+    } finally {
+      gw._activeDelegations = 0
+    }
+    const r = await pending
     assert.equal(r.status, 200, '并发释放后必须放行而不是 429')
     assert.equal(r.body.ok, true)
     assert.equal(gw._activeDelegations, 0)
@@ -279,8 +288,7 @@ describe('资源闸有界排队 — Stop 级联中断', () => {
     gw._readDelegateMemoryPressure = () => HIGH_MEM
     const t0 = Date.now()
     const pending = delegate(gw, 'coding-assistant', taskBody())
-    await sleep(50) // 让请求进入排队
-    assert.equal(gw._delegateQueueWaiters?.size, 1, '此刻应有一个排队等待者')
+    await waitForQueuedDelegate(gw)
     const interrupted = gw._interruptDelegationsForParent(PARENT_KEY)
     assert.equal(interrupted, true, 'Stop 级联必须报告命中了排队中的委派')
     const r = await pending

@@ -469,7 +469,9 @@ describe('v3ToolFailureReporter', () => {
     })
     reporter.start()
     listener!(toolEvent())
-    for (let i = 0; i < 20 && sent === 0; i += 1) await new Promise((r) => setTimeout(r, 20))
+    for (let i = 0; i < 20 && (sent === 0 || await reporter.pendingCount() !== 0); i += 1) {
+      await new Promise((r) => setTimeout(r, 20))
+    }
     assert.equal(sent, 1)
     assert.equal(await reporter.pendingCount(), 0)
     reporter.stop()

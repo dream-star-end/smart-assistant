@@ -53,12 +53,12 @@ function fakePool(events: ReturnType<typeof row>[], bootMax: number) {
   return { pool: pool as unknown as Pool, queries }
 }
 
-const until = async (ok: () => boolean) => {
-  const started = Date.now()
-  while (!ok()) {
-    if (Date.now() - started > 2000) throw new Error('timed out')
-    await new Promise((r) => setTimeout(r, 5))
-  }
+// The pump runs its boot SELECT immediately, then polls every 10 ms.
+// Drain all in-memory query continuations before advancing the next tick.
+async function nextPoll(t: import('node:test').TestContext) {
+  await new Promise<void>((resolve) => setImmediate(resolve))
+  t.mock.timers.tick(10)
+  await new Promise<void>((resolve) => setImmediate(resolve))
 }
 
 describe('studio push (A2-1c-2)', () => {
@@ -84,7 +84,8 @@ describe('studio push (A2-1c-2)', () => {
     )
   })
 
-  test('the pump starts after the newest event at boot and delivers only newer ones, once, in order', async () => {
+  test('the pump starts after the newest event at boot and delivers only newer ones, once, in order', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const events = [row(1), row(2)]
     const { pool } = fakePool(events, 2)
     const sent: Array<{ uid: bigint; frame: StudioEventFrame }> = []
@@ -95,11 +96,11 @@ describe('studio push (A2-1c-2)', () => {
       everyMs: 10,
     })
     try {
-      await new Promise((r) => setTimeout(r, 40))
+      await nextPoll(t)
       assert.equal(sent.length, 0, 'history is not replayed')
       events.push(row(3), row(4, { user_id: '247' }))
-      await until(() => sent.length === 2)
-      await new Promise((r) => setTimeout(r, 40))
+      await nextPoll(t)
+      await nextPoll(t)
       assert.deepEqual(
         sent.map((s) => [s.uid, s.frame.event.id]),
         [
@@ -112,7 +113,8 @@ describe('studio push (A2-1c-2)', () => {
     }
   })
 
-  test('a failing send does not stop the pump or redeliver; stop ends polling', async () => {
+  test('a failing send does not stop the pump or redeliver; stop ends polling', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const events: ReturnType<typeof row>[] = []
     const { pool, queries } = fakePool(events, 0)
     const sent: string[] = []
@@ -125,18 +127,19 @@ describe('studio push (A2-1c-2)', () => {
       log: silent,
       everyMs: 10,
     })
-    await new Promise((r) => setTimeout(r, 30))
+    await nextPoll(t)
     events.push(row(1), row(2))
-    await until(() => sent.length === 2)
-    await new Promise((r) => setTimeout(r, 40))
+    await nextPoll(t)
+    await nextPoll(t)
     assert.deepEqual(sent, ['1', '2'])
     stop()
     const n = queries.length
-    await new Promise((r) => setTimeout(r, 50))
+    await nextPoll(t)
     assert.equal(queries.length, n, 'no queries after stop')
   })
 
-  test('an event that commits after a higher id is still delivered (code r1 P1)', async () => {
+  test('an event that commits after a higher id is still delivered (code r1 P1)', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const events = [row(1)]
     const { pool } = fakePool(events, 1)
     const sent: string[] = []
@@ -147,20 +150,21 @@ describe('studio push (A2-1c-2)', () => {
       everyMs: 10,
     })
     try {
-      await new Promise((r) => setTimeout(r, 30))
+      await nextPoll(t)
       // 2 is still in flight when 3 commits and is read.
       events.push(row(3))
-      await until(() => sent.length === 1)
+      await nextPoll(t)
       events.push(row(2))
-      await until(() => sent.length === 2)
-      await new Promise((r) => setTimeout(r, 40))
+      await nextPoll(t)
+      await nextPoll(t)
       assert.deepEqual(sent, ['3', '2'], 'each once')
     } finally {
       stop()
     }
   })
 
-  test('a gap that never fills expires; events of deleted projects are not sent', async () => {
+  test('a gap that never fills expires; events of deleted projects are not sent', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] })
     const events = [row(1)]
     const { pool, queries } = fakePool(events, 1)
     let clock = 0
@@ -173,13 +177,15 @@ describe('studio push (A2-1c-2)', () => {
       now: () => clock,
     })
     try {
-      await new Promise((r) => setTimeout(r, 30))
+      await nextPoll(t)
       events.push(row(3), row(4, { live: false }))
-      await until(() => sent.length === 1)
+      await nextPoll(t)
+      assert.ok(queries.some(([ids]) => Array.isArray(ids) && ids.includes('2')), 'id 2 must be probed before expiry')
       clock = GAP_TTL_MS + 1
-      await new Promise((r) => setTimeout(r, 40))
+      await nextPoll(t)
       const n = queries.length
-      await new Promise((r) => setTimeout(r, 40))
+      await nextPoll(t)
+      assert.ok(queries.length > n, 'the pump must still poll after gap expiry')
       const gapQueries = queries.slice(n).filter((q) => Array.isArray(q[0]))
       assert.equal(gapQueries.length, 0, 'the rolled-back id is no longer checked')
       assert.deepEqual(sent, ['3'])

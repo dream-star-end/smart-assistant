@@ -804,7 +804,7 @@ describe('pick — pin observe mode', () => {
 })
 
 describe('pick — pin off / 降级', () => {
-  test('off (default) + 有 csap 行也不读不写', async (t) => {
+  test('off (default) + 忽略 unbound 并保留原 csap 状态', async (t) => {
     if (skipIfNoDb(t)) return
     const uid = await mkUser('off')
     const a = await createAccount(
@@ -823,30 +823,36 @@ describe('pick — pin off / 降级', () => {
     const r = await s.pick({ mode: 'chat', sessionId: sid, userId: uid })
     r.token.fill(0)
     r.refresh?.fill(0)
+    assert.equal(r.account_id, BigInt(a.id))
+    assert.deepEqual(await readPinRow(uid, sid), { account_id: a.id.toString(), status: 'unbound' })
   })
 
   test('enforce 缺 userId → 自动降级 off + 不抛(灰度期兼容旧 caller)', async (t) => {
     if (skipIfNoDb(t)) return
-    await createAccount(
+    const a = await createAccount(
       { runtime_channel: 'v3', label: 'degr-noUid', plan: 'pro', token: 'T', egress_proxy_id: await insertTestEgressProxy(KEY) },
       keyFn,
     )
     const { tracker } = mkTracker()
     const s = mkScheduler(tracker)
     // 缺 userId,pinMode=enforce 应当 silent-degrade,正常返回
+    const sid = `sess-noUid-${Date.now()}`
     const r = await s.pick({
       mode: 'chat',
-      sessionId: `sess-noUid-${Date.now()}`,
+      sessionId: sid,
       pinMode: 'enforce',
     })
     r.token.fill(0)
     r.refresh?.fill(0)
+    assert.equal(r.account_id, BigInt(a.id))
+    const pins = await query('SELECT 1 FROM chat_session_account_pin WHERE session_id = $1', [sid])
+    assert.equal(pins.rows.length, 0)
   })
 
   test('enforce 缺 sessionId → 自动降级 off + 不抛', async (t) => {
     if (skipIfNoDb(t)) return
     const uid = await mkUser('noSid')
-    await createAccount(
+    const a = await createAccount(
       { runtime_channel: 'v3', label: 'degr-noSid', plan: 'pro', token: 'T', egress_proxy_id: await insertTestEgressProxy(KEY) },
       keyFn,
     )
@@ -855,6 +861,9 @@ describe('pick — pin off / 降级', () => {
     const r = await s.pick({ mode: 'chat', userId: uid, pinMode: 'enforce' })
     r.token.fill(0)
     r.refresh?.fill(0)
+    assert.equal(r.account_id, BigInt(a.id))
+    const pins = await query('SELECT 1 FROM chat_session_account_pin WHERE user_id = $1', [uid])
+    assert.equal(pins.rows.length, 0)
   })
 })
 

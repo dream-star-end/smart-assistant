@@ -37,7 +37,13 @@ import { Gateway, PerTurnDelegationGuard } from '../server.js'
 
 const PARENT_KEY = 'agent:main:webchat:dm:wsess-fanout'
 const PARENT_PEER = 'wsess-fanout'
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
+async function waitForQueuedDelegate(gw: ReturnType<typeof makeGateway>) {
+  const deadline = Date.now() + 2_000
+  while (!gw._delegateQueueWaiters?.size && Date.now() < deadline) {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+  assert.equal(gw._delegateQueueWaiters?.size, 1, '必须先观察到真实排队，才能释放容量或打断')
+}
 
 const ORIG_QUEUE_WAIT_MS = process.env.OPENCLAUDE_DELEGATE_QUEUE_WAIT_MS
 afterEach(() => {
@@ -134,15 +140,16 @@ describe('fan-out 并行委派 — per-parent 分桶消化并发,超桶排队而
     // 一次并行派发 5 个独立子任务:前 4 个并发运行(不饿死 4 路扇出),第 5 个进排队。
     const pending = [0, 1, 2, 3, 4].map((i) => delegate(gw, taskBody(`子任务 ${i}`)))
     // 让前 4 个过闸占满 per-parent 桶(4),第 5 个进排队。
-    await sleep(80)
-    assert.equal(
-      gw._runningDelegationsByParent.get(PARENT_KEY),
-      4,
-      'per-parent 桶应恰好占满 4(不超发且放行完整 4 路扇出)',
-    )
-    assert.equal(gw._delegateQueueWaiters?.size, 1, '第 5 个应在排队,而不是被拒绝')
-    // 放行:前 4 个收尾释放槽 → 第 5 个被唤醒过闸执行。
-    gw._releaseHold()
+    try {
+      await waitForQueuedDelegate(gw)
+      assert.equal(
+        gw._runningDelegationsByParent.get(PARENT_KEY),
+        4,
+        'per-parent 桶应恰好占满 4(不超发且放行完整 4 路扇出)',
+      )
+    } finally {
+      gw._releaseHold()
+    }
     const results = await Promise.all(pending)
     for (const [i, r] of results.entries()) {
       assert.equal(r.status, 200, `子任务 ${i} 最终应放行(排队而非硬拒)`)

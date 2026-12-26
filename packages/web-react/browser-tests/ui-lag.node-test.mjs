@@ -60,13 +60,13 @@ test("#1240 drawer left open below md, window widened: the first click on the co
     await page.getByRole("button", { name: "打开菜单" }).click();
     await page.getByRole("dialog", { name: "会话导航" }).waitFor();
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.waitForTimeout(500);
+    await page.getByRole("dialog", { name: "会话导航" }).waitFor({ state: "hidden" });
     const composer = page.getByPlaceholder(/对话/);
     const b = await composer.boundingBox();
     await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
     await page.mouse.click(b.x + b.width / 2, b.y + 10);
-    await page.waitForTimeout(300);
-    assert.equal(await page.evaluate(() => document.activeElement?.tagName), "TEXTAREA", "first click focuses the composer");
+    assert.equal(await composer.evaluate((el) => el === document.activeElement && el.tagName === "TEXTAREA"), true,
+      "first click focuses the composer itself");
     assert.equal(await page.getByRole("dialog", { name: "会话导航" }).count(), 0, "no hidden modal drawer remains");
   } finally {
     await ctx.close();
@@ -89,29 +89,34 @@ test("#1240 rename while a session-list refresh is in flight: the first rename s
     const input = page.getByRole("dialog").getByRole("textbox");
     await input.fill("office-1029pm");
     // The PATCH is held; meanwhile a window-focus refresh brings back the list as it was before the rename.
-    let releasePatch;
-    const patchSeen = new Promise((seen) => {
-      page.route(`**/api/sessions/${BOARD_SESSION}`, async (route) => {
-        if (route.request().method() !== "PATCH") return route.fallback();
-        seen();
-        await new Promise((release) => { releasePatch = release; });
-        await route.fulfill({ json: { ok: true, updatedAt: Date.now() } });
-      });
+    let releasePatch, markSeen;
+    const patchSeen = new Promise((seen) => { markSeen = seen; });
+    await page.route(`**/api/sessions/${BOARD_SESSION}`, async (route) => {
+      if (route.request().method() !== "PATCH") return route.fallback();
+      markSeen();
+      await new Promise((release) => { releasePatch = release; });
+      await route.fulfill({ json: { ok: true, updatedAt: Date.now() } });
     });
+    const settled = async (response) => {
+      assert.equal(response.ok(), true);
+      await response.finished();
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    };
     await input.press("Enter");
     await patchSeen;
     await page.getByRole("dialog").waitFor({ state: "hidden" });
     const refresh = async () => {
       const listed = page.waitForResponse((r) => r.url().includes("/api/sessions/list"));
       await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-      await listed;
-      await page.waitForTimeout(300);
+      await settled(await listed);
     };
     await refresh();
     assert.equal(await sidebar.getByRole("button", { name: "office-1029pm", exact: true }).count(), 1,
       "a list response that predates the rename does not put the old title back while the PATCH is in flight");
+    const patched = page.waitForResponse((r) => r.request().method() === "PATCH"
+      && new URL(r.url()).pathname === `/api/sessions/${BOARD_SESSION}`);
     releasePatch();
-    await page.waitForTimeout(300);
+    await settled(await patched);
     await refresh();
     assert.equal(await sidebar.getByRole("button", { name: "office-1029pm", exact: true }).count(), 1,
       "an older list snapshot after the PATCH landed does not put the old title back");

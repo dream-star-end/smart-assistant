@@ -757,6 +757,19 @@ describe("modelAuthorityGate — auxModels 次级模型", () => {
     const after = snap(EPOCH, {
       entries: [GLM, SOL, DISABLED, entry({ ...FLASH, state: "disabled" })],
     });
+    // Disabling an auxiliary entry may change the execution revision. A fresh
+    // ticket must still admit the primary model on this same catalog.
+    const current = signerFor(after);
+    const primary = await enforceModelAuthority({
+      catalog: source(after),
+      keyring: current.keyring,
+      headers: headers({ [AUTHORITY_HEADER]: current.minted.bundle.authority }),
+      uid: UID,
+      containerId: CONTAINER_ID,
+      model: "glm-5.2",
+    });
+    assert.equal(primary.canonicalModel, "glm-5.2");
+    assert.equal(primary.authorityKind, "bridge_signed");
     await expectReject(
       enforceModelAuthority({
         catalog: source(after),

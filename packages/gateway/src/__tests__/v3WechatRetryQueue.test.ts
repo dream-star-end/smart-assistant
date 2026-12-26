@@ -121,6 +121,14 @@ describe("enqueueDurable + pendingCount", () => {
   })
 })
 
+async function waitForEmpty(q: ReturnType<typeof makeV3WechatRetryQueue>) {
+  const deadline = Date.now() + 2_000
+  while ((await q.pendingCount()) !== 0) {
+    if (Date.now() >= deadline) assert.fail("automatic drain did not unlink the queued entry")
+    await new Promise<void>((resolve) => setImmediate(resolve))
+  }
+}
+
 describe("drainOnce", () => {
   test("success → unlink entry", async () => {
     let attempts = 0
@@ -132,9 +140,8 @@ describe("drainOnce", () => {
     })
     await q.enqueueDurable(entry())
     // wait for auto-kick to drain
-    await new Promise((r) => setTimeout(r, 50))
-    assert.equal(await q.pendingCount(), 0)
-    assert.ok(attempts >= 1)
+    await waitForEmpty(q)
+    assert.equal(attempts, 1)
   })
 
   test("billing sideband drains through the same durable retry queue", async () => {
@@ -146,9 +153,8 @@ describe("drainOnce", () => {
       },
     })
     await q.enqueueDurable(entry(billingPayload()))
-    await new Promise((r) => setTimeout(r, 50))
-    assert.equal(await q.pendingCount(), 0)
-    assert.deepEqual(sent[0], billingPayload())
+    await waitForEmpty(q)
+    assert.deepEqual(sent, [billingPayload()])
   })
 
   test("old on-disk raw billing reason is scrubbed before rewrite and send", async () => {
@@ -371,25 +377,37 @@ describe("drainOnce", () => {
 })
 
 describe("kick + single-flight", () => {
-  test("concurrent kicks coalesce", async () => {
+  test("concurrent kicks coalesce while a delivery is in flight", async () => {
+    let sending!: () => void
+    const started = new Promise<void>((resolve) => { sending = resolve })
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    let attempts = 0
     let active = 0
-    let maxActive = 0
+    let peak = 0
     const q = makeV3WechatRetryQueue({
       dir,
       attemptSend: async () => {
-        active++
-        maxActive = Math.max(maxActive, active)
-        await new Promise((r) => setTimeout(r, 10))
+        attempts++
+        peak = Math.max(peak, ++active)
+        sending()
+        await held
         active--
       },
     })
     await q.enqueueDurable(entry())
-    q.kick()
-    q.kick()
-    q.kick()
-    // Wait long enough for both passes to settle
-    await new Promise((r) => setTimeout(r, 100))
-    // No concurrent attempt — single-flight invariant
-    assert.equal(maxActive, 1)
+    try {
+      await started
+      q.kick()
+      q.kick()
+      q.kick()
+      assert.equal(await q.pendingCount(), 1)
+    } finally {
+      release()
+    }
+    await waitForEmpty(q)
+    assert.equal(peak, 1)
+    assert.equal(attempts, 1)
+    assert.equal(active, 0)
   })
 })

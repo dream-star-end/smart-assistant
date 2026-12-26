@@ -749,7 +749,7 @@ describe('muse hub', () => {
 
   it('concurrent submissions cannot overrun the rate limit or the queue (Codex r1 P1)', async () => {
     store.countRecent = async () => {
-      await new Promise((r) => setTimeout(r, 20))
+      await new Promise((r) => setImmediate(r))
       return { hour: 0, day: 0 }
     }
     const limited = makeHub(store, clock, root, {
@@ -959,19 +959,40 @@ describe('muse bridge http', () => {
     assert.equal((await hub.view('3', id, 0))?.status, 'running')
   })
 
-  it('a live poll keeps waiting after its body is read and receives a job submitted later', async () => {
+  // Observe the first poll only after the HTTP body has been read and the real
+  // hub has registered its waiter. Do not substitute a fake poll response.
+  function observeFirstPoll() {
+    const poll = hub.poll.bind(hub)
+    return new Promise<{ signal: AbortSignal | undefined; result: Promise<MuseWireJob | null> }>((resolve) => {
+      hub.poll = (id, ms, signal) => {
+        hub.poll = poll
+        const result = poll(id, ms, signal)
+        resolve({ signal, result })
+        return result
+      }
+    })
+  }
+
+  it('a live poll keeps waiting after its body is read and receives a job submitted later', { timeout: 5_000 }, async () => {
     const sid = (await post('/hello', {})).json.session_id
+    const started = observeFirstPoll()
     const polling = post('/poll', {}, { 'x-muse-bridge-session': sid })
-    await new Promise((r) => setTimeout(r, 200))
+    const { signal } = await Promise.race([
+      started,
+      polling.then(() => { throw new Error('poll returned before reaching the hub') }),
+    ])
+    await new Promise((resolve) => setImmediate(resolve))
+    assert.equal(signal?.aborted, false)
     const id = await hub.submit('3', null, { kind: 'image', prompt: 'x' })
     const r = await polling
     assert.equal(r.status, 200)
     assert.equal(r.json.job.id, id)
   })
 
-  it('an aborted poll does not swallow the next job', async () => {
+  it('an aborted poll does not swallow the next job', { timeout: 5_000 }, async () => {
     const sid = (await post('/hello', {})).json.session_id
-    await new Promise<void>((resolve) => {
+    const started = observeFirstPoll()
+    const request = new Promise<void>((resolve, reject) => {
       const req = httpRequest(`${base}/poll`, {
         method: 'POST',
         headers: {
@@ -980,14 +1001,20 @@ describe('muse bridge http', () => {
           'content-type': 'application/json',
         },
       })
-      req.on('error', () => resolve())
+      req.on('error', (err) => {
+        if ((err as NodeJS.ErrnoException).code !== 'ECONNRESET') reject(err)
+      })
+      req.once('close', () => resolve())
       req.end('{}')
-      setTimeout(() => {
-        req.destroy()
-        resolve()
-      }, 200)
+      void started.then(() => req.destroy())
     })
-    await new Promise((r) => setTimeout(r, 100))
+    const { signal, result } = await Promise.race([
+      started,
+      request.then(() => { throw new Error('poll closed before reaching the hub') }),
+    ])
+    await request
+    assert.equal(await result, null)
+    assert.equal(signal?.aborted, true)
     const id = await hub.submit('3', null, { kind: 'image', prompt: 'x' })
     const r = await post('/poll', {}, { 'x-muse-bridge-session': sid })
     assert.equal(r.status, 200)

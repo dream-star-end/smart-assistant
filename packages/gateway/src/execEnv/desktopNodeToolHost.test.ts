@@ -313,15 +313,47 @@ describe('DesktopNodeToolHost', () => {
         undefined,
         { OPENCLAUDE_ENGINE_CWD: workspace, PATH: process.env.PATH },
       )
+      const marker = join(workspace, 'sleeper.pid')
+      await writeFile(join(workspace, 'sleeper.cjs'), [
+        "require('node:fs').writeFileSync('sleeper.pid', String(process.pid))",
+        'setTimeout(() => {}, 30_000)',
+      ].join('\n'))
       const started = Date.now()
       const callPromise = host.execute(
         'Bash',
-        { command: 'sleep 30 & wait' },
+        { command: 'node sleeper.cjs; echo finished' },
         ID('call-long-sleep'),
       )
-      await new Promise((r) => setTimeout(r, 150))
+      let pid = 0
+      while (!pid && Date.now() - started < 5_000) {
+        pid = Number(await readFile(marker, 'utf8').catch((error: NodeJS.ErrnoException) => {
+          if (error.code !== 'ENOENT') throw error
+          return ''
+        }))
+        if (!pid) await new Promise((r) => setTimeout(r, 10))
+      }
+      assert.ok(Number.isInteger(pid) && pid > 1, 'Bash descendant must be running before cancel')
+      process.kill(pid, 0)
       assert.equal(host.cancelToolCall('call-long-sleep', 'user_abort'), true)
       await assert.rejects(() => callPromise, /CC5_TOOLHOST_CALL_CANCELLED/)
+      for (;;) {
+        try {
+          process.kill(pid, 0)
+        } catch (err) {
+          assert.equal((err as NodeJS.ErrnoException).code, 'ESRCH')
+          break
+        }
+        // An orphaned zombie may await reaping by container PID 1 but can no longer execute.
+        if (process.platform === 'linux') {
+          const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch((err: NodeJS.ErrnoException) => {
+            if (err.code !== 'ENOENT') throw err
+            return ''
+          })
+          if (!stat || /\) Z /.test(stat)) break
+        }
+        assert.ok(Date.now() - started < 5_000, 'Bash descendant survived cancellation')
+        await new Promise((r) => setTimeout(r, 10))
+      }
       assert.ok(Date.now() - started < 5_000, 'cancelled Bash should settle promptly')
       await host.close()
     } finally {

@@ -380,8 +380,8 @@ describe('compileSpec', () => {
       properties: { pageId: { type: 'string' } },
       required: ['pageId'],
     }
-    // 不抛即通过
-    compileSpec(spec, baseDecision())
+    const { execContract } = compileSpec(spec, baseDecision())
+    assert.equal(execContract.actions[0]!.request.pathTemplate, '/v1/pages/{/params/pageId}')
   })
 
   test('path 占位符非 /params/<顶层字段>(嵌套/非 params)→ BAD_PATH_PLACEHOLDER', () => {

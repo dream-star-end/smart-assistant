@@ -295,11 +295,12 @@ describe("internalCostEvent — 秘钥闸", () => {
     const blocked = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let entered = false;
+    let signalEntered!: () => void;
+    const entered = new Promise<void>((resolve) => { signalEntered = resolve; });
     const h = makeCostEventHandler({
       ...deps,
       broadcastToUser: async () => {
-        entered = true;
+        signalEntered();
         await blocked;
       },
     });
@@ -309,13 +310,24 @@ describe("internalCostEvent — 秘钥闸", () => {
         events: [{ kind: "broadcast", uid: "7", payload: { type: "outbound.cost_charged" } }],
       },
     });
-    while (!entered) await new Promise((resolve) => setTimeout(resolve, 1));
-    const ackedEarly = await Promise.race([
-      pending.then(() => true),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), 20)),
-    ]);
-    assert.equal(ackedEarly, false, "relay 未完成时不得提前 ACK");
-    release();
+    let timer!: ReturnType<typeof setTimeout>;
+    try {
+      await Promise.race([
+        entered,
+        pending.then(() => assert.fail("handler returned without entering broadcast")),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("broadcast never started")), 5_000);
+        }),
+      ]);
+      const ackedEarly = await Promise.race([
+        pending.then(() => true),
+        new Promise<false>((resolve) => setTimeout(() => resolve(false), 20)),
+      ]);
+      assert.equal(ackedEarly, false, "relay 未完成时不得提前 ACK");
+    } finally {
+      clearTimeout(timer);
+      release();
+    }
     assert.equal((await pending).status, 200);
 
     const rejected = makeCostEventHandler({

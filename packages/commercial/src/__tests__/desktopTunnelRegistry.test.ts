@@ -75,13 +75,17 @@ describe("DesktopTunnelRegistry", () => {
     assert.deepEqual(reasons, ["desktop_offline"]);
   });
 
-  test("expiry timer drops the slot", async () => {
+  test("expiry timer drops the slot", async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
     const reg = createMemoryDesktopTunnelRegistry();
     let closed = 0;
     await reg.attach(3, { close: () => { closed += 1; } }, {
       deviceId: "d3", uid: 1, expiresAt: new Date(Date.now() + 25),
     });
-    await new Promise((r) => setTimeout(r, 80));
+    t.mock.timers.tick(24);
+    assert.equal(closed, 0);
+    assert.ok(reg.get(3));
+    t.mock.timers.tick(1);
     assert.equal(closed, 1);
     assert.equal(reg.get(3), undefined);
     assert.equal(reg.size(), 0);
@@ -158,7 +162,8 @@ describe("DesktopTunnelRegistry", () => {
     owners.upsert = orig;
   });
 
-  test("refreshSession keeps live tunnel attached, advances generation/expiry/fence, and notifies handle", async () => {
+  test("refreshSession keeps live tunnel attached, advances generation/expiry/fence, and notifies handle", async (t) => {
+    t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
     const owners = createMemoryDesktopTunnelOwnerStore();
     const reg = createMemoryDesktopTunnelRegistry({ instanceId: "self", owners });
     let closed = 0;
@@ -184,11 +189,15 @@ describe("DesktopTunnelRegistry", () => {
     assert.equal(reg.isFenced?.(11, 1), true);
     assert.equal(reg.isFenced?.(11, 2), false);
     // Original 40ms expiry timer must have been replaced by the extended expiry.
-    await new Promise((r) => setTimeout(r, 70));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(40);
     assert.equal(closed, 0);
     assert.equal(reg.get(11)?.generation, 2);
     const owner = await owners.get(11);
     assert.equal(owner?.generation, 2);
+    t.mock.timers.tick(60_000 - 40);
+    assert.equal(closed, 1);
+    assert.equal(reg.get(11), undefined);
     reg.dropAll();
   });
 });

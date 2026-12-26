@@ -920,15 +920,23 @@ describe("startIdleSweepScheduler", () => {
     }
   });
 
-  test("stop() 幂等 — 多次调用不抛", async () => {
+  test("stop() 幂等 — 多次调用不抛", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
     const pool = new FakePool();
     const { docker } = makeDocker();
+    let ticks = 0;
     const sched = startIdleSweepScheduler(
       { docker, pool: pool as unknown as Pool, image: TEST_IMAGE },
-      { intervalMs: 9999, runOnStart: false },
+      { intervalMs: 1000, runOnStart: false, onTick: () => { ticks++; } },
     );
+    t.mock.timers.tick(1000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ticks, 1);
     await sched.stop();
     await sched.stop(); // 第二次也不抛
+    t.mock.timers.tick(2000);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(ticks, 1, "no sweeps after repeated stop");
   });
 
   test("runOnStart=true → tick 立刻跑一次,onTick 拿到 result", async () => {
@@ -1017,13 +1025,18 @@ describe("markV3ContainerActivity", () => {
   });
 
   test("pool.query 抛 → 不冒泡(自吞)", async () => {
+    const attempts: unknown[][] = [];
     const pool = {
-      query: async () => { throw new Error("connection lost"); },
+      query: async (_sql: string, args: unknown[]) => {
+        attempts.push(args);
+        throw new Error("connection lost");
+      },
     } as unknown as Pool;
     // 不应该抛
     await markV3ContainerActivity(
       { docker: {} as Docker, pool, image: TEST_IMAGE },
       100,
     );
+    assert.deepEqual(attempts, [["100"]], "activity write must be attempted before error recovery");
   });
 });

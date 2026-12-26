@@ -337,11 +337,11 @@ describe('OCV5-1172 Edge site pay security (#07/#09), ctx.pay IPC, and oc-site d
     const receivedFrames: Array<Record<string, unknown>> = []
     let rejectedErr: Error | null = null
     const abortCtrl = new AbortController()
-    const waitForFrame = (id: number) =>
+    const waitForFrame = (id: number, frames = receivedFrames) =>
       new Promise<Record<string, unknown>>((resolveFrame, rejectFrame) => {
         const deadline = Date.now() + 3_000
         const check = () => {
-          const hit = receivedFrames.find((f) => f.id === id)
+          const hit = frames.find((f) => f.id === id)
           if (hit) return resolveFrame(hit)
           if (Date.now() > deadline) return rejectFrame(new Error(`timeout waiting for pay_res id=${id}`))
           setTimeout(check, 15).unref()
@@ -437,10 +437,7 @@ describe('OCV5-1172 Edge site pay security (#07/#09), ctx.pay IPC, and oc-site d
       executeSitePay: executeControlPlaneSitePay,
     })
     malformedSession.onData(encodeIpcFrame({ type: 'pay_req', id: 11, op: 'createOrder', visitorToken: '', payload: { title: 'M', amountCents: 100 } }))
-    await new Promise<void>((r) => {
-      const check = () => (malformedFrames.some((f) => f.id === 11) ? r() : setTimeout(check, 15).unref())
-      check()
-    })
+    assert.equal((await waitForFrame(11, malformedFrames)).type, 'pay_res')
     assert.equal(controlReqs[prevMalCount]!.headers.authorization, 'Basic malformed_creds')
 
     const anonFrames: Array<Record<string, unknown>> = []
@@ -471,10 +468,7 @@ describe('OCV5-1172 Edge site pay security (#07/#09), ctx.pay IPC, and oc-site d
       executeSitePay: executeControlPlaneSitePay,
     })
     anonSession.onData(encodeIpcFrame({ type: 'pay_req', id: 12, op: 'createOrder', visitorToken: 'vtok_injected_by_child', payload: { title: 'A', amountCents: 100 } }))
-    await new Promise<void>((r) => {
-      const check = () => (anonFrames.some((f) => f.id === 12) ? r() : setTimeout(check, 15).unref())
-      check()
-    })
+    assert.equal((await waitForFrame(12, anonFrames)).type, 'pay_res')
     assert.equal(controlReqs[prevAnonCount]!.headers.authorization, undefined)
 
     // 2) getOrder returns merchant fields (sku/buyerSub) while stripping buyerUserId

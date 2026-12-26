@@ -2367,14 +2367,15 @@ describe('stderr PATH_NOT_ALLOWED line buffer', () => {
   const denied =
     'rmcp::transport::worker: HTTP 404: {"error":{"code":"PATH_NOT_ALLOWED","message":"codex relay path not allowed"}}\n'
 
-  it('split chunks do not refresh activity; 3 complete denied lines abort patrol session', async () => {
+  it('split chunks do not refresh activity; 3 complete denied lines abort patrol session', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 100_000 })
     const runner = new CodexAppServerRunner({
       sessionKey: 'agent:stage-triage:taskboard:ticket:stage:run',
       agentId: 'stage-triage',
       cwd: await mkdtemp(join(tmpdir(), 'codex-aps-stderr-')),
     })
     const t0 = runner.lastActivityAt
-    await new Promise((r) => setTimeout(r, 5))
+    t.mock.timers.tick(5)
     const mid = denied.indexOf('PATH_NOT_ALLOWED') + 8
     runner.feedStderrForTests(denied.slice(0, mid))
     assert.equal(runner.lastActivityAt, t0)
@@ -2413,14 +2414,15 @@ describe('stderr PATH_NOT_ALLOWED line buffer', () => {
     await runner.shutdown()
   })
 
-  it('webchat aborts on chatgpt.com Responses websocket direct connect', async () => {
+  it('webchat aborts on chatgpt.com Responses websocket direct connect', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 100_000 })
     const runner = new CodexAppServerRunner({
       sessionKey: 'agent:main:webchat:dm:abc',
       agentId: 'main',
       cwd: await mkdtemp(join(tmpdir(), 'codex-aps-ws-')),
     })
     const t0 = runner.lastActivityAt
-    await new Promise((r) => setTimeout(r, 5))
+    t.mock.timers.tick(5)
     let abortedName = ''
     ;(runner as any).currentTurnCompleter = {
       resolve: () => {},
@@ -4205,13 +4207,13 @@ describe('PR2 v1.0.66 — requestId queue-entry transit', () => {
     })
 
     // 触发 turn/completed 让 runTurn 走到 emitResult
-    setTimeout(() => {
-      runner.handleNotification('turn/completed', {
-        turnId: 'turn-1',
-        turn: { id: 'turn-1', status: 'completed', durationMs: 5 },
-      })
-    }, 1)
-    await runner.runTurn('hi', 'req-rl-1')
+    const pending1 = runner.runTurn('hi', 'req-rl-1')
+    await waitFor(() => runner.activeTurnId === 'turn-1' && !!runner.currentTurnCompleter)
+    runner.handleNotification('turn/completed', {
+      turnId: 'turn-1',
+      turn: { id: 'turn-1', status: 'completed', durationMs: 5 },
+    })
+    await pending1
 
     const resultMsg = h.messages.find((m: any) => m.type === 'result' && m.requestId === 'req-rl-1')
     assert.ok(resultMsg, 'emitResult must fire')
@@ -4260,22 +4262,22 @@ describe('PR2 v1.0.66 — requestId queue-entry transit', () => {
     })
 
     // turn1 — 第一次 emit,带 rateLimits
-    setTimeout(() => {
-      runner.handleNotification('turn/completed', {
-        turnId: 'turn-1',
-        turn: { id: 'turn-1', status: 'completed', durationMs: 1 },
-      })
-    }, 1)
-    await runner.runTurn('first', 'req-1')
+    const pending1 = runner.runTurn('first', 'req-1')
+    await waitFor(() => runner.activeTurnId === 'turn-1' && !!runner.currentTurnCompleter)
+    runner.handleNotification('turn/completed', {
+      turnId: 'turn-1',
+      turn: { id: 'turn-1', status: 'completed', durationMs: 1 },
+    })
+    await pending1
 
     // turn2,无新 notification — dedup 应让 result 不带 rateLimits
-    setTimeout(() => {
-      runner.handleNotification('turn/completed', {
-        turnId: 'turn-2',
-        turn: { id: 'turn-2', status: 'completed', durationMs: 1 },
-      })
-    }, 1)
-    await runner.runTurn('second', 'req-2')
+    const pending2 = runner.runTurn('second', 'req-2')
+    await waitFor(() => runner.activeTurnId === 'turn-2' && !!runner.currentTurnCompleter)
+    runner.handleNotification('turn/completed', {
+      turnId: 'turn-2',
+      turn: { id: 'turn-2', status: 'completed', durationMs: 1 },
+    })
+    await pending2
 
     // turn3,**收到新 notification**(util 改 15→25)— 应再带
     runner.handleNotification('account/rateLimits/updated', {
@@ -4283,17 +4285,18 @@ describe('PR2 v1.0.66 — requestId queue-entry transit', () => {
         primary: { usedPercent: 25, windowDurationMins: _CODEX_5H_WINDOW_MINS },
       },
     })
-    setTimeout(() => {
-      runner.handleNotification('turn/completed', {
-        turnId: 'turn-3',
-        turn: { id: 'turn-3', status: 'completed', durationMs: 1 },
-      })
-    }, 1)
-    await runner.runTurn('third', 'req-3')
+    const pending3 = runner.runTurn('third', 'req-3')
+    await waitFor(() => runner.activeTurnId === 'turn-3' && !!runner.currentTurnCompleter)
+    runner.handleNotification('turn/completed', {
+      turnId: 'turn-3',
+      turn: { id: 'turn-3', status: 'completed', durationMs: 1 },
+    })
+    await pending3
 
     const r1 = h.messages.find((m: any) => m.type === 'result' && m.requestId === 'req-1')
     const r2 = h.messages.find((m: any) => m.type === 'result' && m.requestId === 'req-2')
     const r3 = h.messages.find((m: any) => m.type === 'result' && m.requestId === 'req-3')
+    assert.ok(r1 && r2 && r3, 'all three turns must emit a result, including the deduplicated turn')
     assert.equal(r1?.rateLimits?.util5h, 15, 'turn1 first emit carries snapshot')
     assert.equal(r2?.rateLimits, undefined, 'turn2 dedup skips identical snapshot')
     assert.equal(r3?.rateLimits?.util5h, 25, 'turn3 carries newly observed snapshot')

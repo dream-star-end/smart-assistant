@@ -113,6 +113,7 @@ interface Rig {
   onContainerFrame: (listener: (raw: string) => void) => () => void;
   /** grants checker 被加载的次数(初始 1)。 */
   loads: () => number;
+  attestSent: Promise<void>;
   /** 模拟 admin 撤权 + DB epoch bump(catalog 与 grants 同时前进)。 */
   revoke: (nextEpoch: bigint) => void;
   /** 模拟 epoch bump 但 grants 仍授权。 */
@@ -123,6 +124,8 @@ interface Rig {
 
 async function startRig(): Promise<Rig> {
   const containerSeen: string[] = [];
+  let markAttested!: () => void;
+  const attestSent = new Promise<void>((resolve) => { markAttested = resolve; });
   const containerListeners = new Set<(raw: string) => void>();
   let snapshot = snapshotAt(10n);
   let allowed = true;
@@ -142,6 +145,7 @@ async function startRig(): Promise<Rig> {
         authorityTtlMs: 120_000,
       }),
     );
+    markAttested();
     ws.on("message", (data) => {
       const raw = typeof data === "string" ? data : String(data);
       containerSeen.push(raw);
@@ -200,6 +204,7 @@ async function startRig(): Promise<Rig> {
       return () => { containerListeners.delete(listener); };
     },
     loads: () => loads,
+    attestSent,
     revoke: (nextEpoch) => {
       allowed = false;
       snapshot = snapshotAt(nextEpoch);
@@ -226,6 +231,18 @@ async function connect(rig: Rig): Promise<WebSocket> {
     ws.once("open", () => resolve());
     ws.once("error", reject);
   });
+  // The initial checker is installed before the bridge opens the container
+  // socket. Sending the attestation need not imply processing: send() already
+  // waits for an inbound frame or a refusal.
+  let timer!: ReturnType<typeof setTimeout>;
+  try {
+    await Promise.race([rig.attestSent, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("no container attestation")), 5_000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(rig.loads(), 1, "initial grants checker must be installed");
   return ws;
 }
 
@@ -315,7 +332,6 @@ describe("bridge grants checker · epoch fence(R1 BLOCKER-1)", () => {
     const rig = await startRig();
     rigs.push(rig);
     const ws = await connect(rig);
-    await new Promise((r) => setTimeout(r, 100)); // 等 attest
 
     const loadsAfterConnect = rig.loads();
     const frames = await send(rig, ws, "s-steady");
@@ -335,7 +351,6 @@ describe("bridge grants checker · epoch fence(R1 BLOCKER-1)", () => {
     const rig = await startRig();
     rigs.push(rig);
     const ws = await connect(rig);
-    await new Promise((r) => setTimeout(r, 100));
 
     // 第一帧正常(证明连接是通的、模型本来是被授权的)
     await send(rig, ws, "s-1");
@@ -365,7 +380,6 @@ describe("bridge grants checker · epoch fence(R1 BLOCKER-1)", () => {
     const rig = await startRig();
     rigs.push(rig);
     const ws = await connect(rig);
-    await new Promise((r) => setTimeout(r, 100));
 
     await send(rig, ws, "s-1");
     const forwardedBefore = forwardedInbound(rig.containerSeen).length;
@@ -392,7 +406,6 @@ describe("bridge grants checker · epoch fence(R1 BLOCKER-1)", () => {
     const rig = await startRig();
     rigs.push(rig);
     const ws = await connect(rig);
-    await new Promise((r) => setTimeout(r, 100));
 
     await send(rig, ws, "s-1");
     const forwardedBefore = forwardedInbound(rig.containerSeen).length;

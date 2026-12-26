@@ -52,6 +52,8 @@ describe('codexDisableFanout', () => {
   test('enqueue dedup: second call while in-flight is silently dropped', async () => {
     _resetInflightFanoutForTest()
     let queryCount = 0
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
     const deps: CodexDisableFanoutDeps = {
       writeAuth: {
         selfHostId: null,
@@ -59,22 +61,26 @@ describe('codexDisableFanout', () => {
         containerGid: 1000,
         codexContainerDir: '/tmp/x',
       },
-      // queryFn called for provider check; gate fanout on this taking forever
+      // Hold account verification until all duplicate enqueues have been submitted.
       queryFn: async () => {
         queryCount += 1
-        // hang the first call so the second enqueue happens while first inflight
-        await new Promise((r) => setTimeout(r, 30))
-        // after sleep return empty containers shape
+        if (queryCount > 1) return { rows: [], rowCount: 0 } as never
+        await held
         return { rows: [{ provider: 'codex', status: 'disabled' }], rowCount: 1 } as never
       },
     }
     enqueueCodexDisableFanout(OLD_ACCOUNT, deps)
     enqueueCodexDisableFanout(OLD_ACCOUNT, deps) // dedup'd
     enqueueCodexDisableFanout(OLD_ACCOUNT, deps) // dedup'd
-    await new Promise((r) => setTimeout(r, 80))
+    assert.equal(queryCount, 1, 'only one verification while the provider is pending')
+    release()
+    await settle()
     // 第二次 SELECT (containers list) 后 fanout 立刻结束 — provCheck + list = 2 次
     // 第一次入队完成才能释放 inflight,所以总 query 数应该是 provCheck + list = 2 次
     assert.equal(queryCount, 2, 'only the first enqueue runs; dups dropped')
+    enqueueCodexDisableFanout(OLD_ACCOUNT, deps)
+    await settle()
+    assert.equal(queryCount, 3, 'a finished attempt must not suppress a new provider check')
   })
 
   test('provider check: non-codex account skipped (no containers query)', async () => {
@@ -269,24 +275,31 @@ describe('runWithConcurrency', () => {
     let active = 0
     let maxActive = 0
     const items = Array.from({ length: 8 }, (_, i) => i)
-    await runWithConcurrency(items, 3, async () => {
+    const visited: number[] = []
+    await runWithConcurrency(items, 3, async (item) => {
+      visited.push(item)
       active += 1
       if (active > maxActive) maxActive = active
-      await new Promise((r) => setTimeout(r, 5))
+      await new Promise((r) => setImmediate(r))
       active -= 1
     })
-    assert.ok(maxActive <= 3, `maxActive=${maxActive} exceeded cap of 3`)
-    assert.ok(maxActive >= 1)
+    assert.equal(maxActive, 3)
+    assert.deepEqual(visited.sort((a, b) => a - b), items)
   })
 
   test('long-tail item does not block other workers', async () => {
     const done: number[] = []
-    await runWithConcurrency([0, 1, 2], 2, async (n) => {
-      // item 0 sleeps long; items 1+2 should finish first via worker-pool
-      if (n === 0) await new Promise((r) => setTimeout(r, 40))
+    let release!: () => void
+    const slow = new Promise<void>((resolve) => { release = resolve })
+    const work = runWithConcurrency([0, 1, 2], 2, async (n) => {
+      if (n === 0) await slow
       done.push(n)
     })
-    assert.equal(done[done.length - 1], 0, 'long-tail item 0 finishes last')
+    await new Promise((r) => setImmediate(r))
+    release()
+    assert.deepEqual(done, [1, 2], 'second worker must drain the queue before item 0 completes')
+    await work
+    assert.deepEqual(done, [1, 2, 0])
   })
 })
 

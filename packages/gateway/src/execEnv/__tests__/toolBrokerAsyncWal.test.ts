@@ -133,9 +133,9 @@ describe('P1-5a per-key WAL queue', () => {
     const res = await Promise.all(calls.map((c) => broker.invoke(c)))
     assert.deepEqual(res.map((r) => r.status), ['ok', 'ok', 'ok', 'ok'])
     for (const id of ['c1', 'c2', 'c3', 'c4']) {
-      assert.ok(
-        events.indexOf(`attempt:end:${id}`) < events.indexOf(`result:start:${id}`),
-        `attempt must complete before result for ${id}: ${events.join(',')}`,
+      assert.deepEqual(
+        events.filter((event) => event.endsWith(`:${id}`)),
+        [`attempt:start:${id}`, `attempt:end:${id}`, `result:start:${id}`, `result:end:${id}`],
       )
     }
     assert.ok(maxConcurrentAttempts > 1, `different keys must write concurrently (max=${maxConcurrentAttempts})`)
@@ -281,6 +281,8 @@ describe('P1-5a shutdown drain', () => {
     const started = new Promise<void>((r) => {
       resultStarted = r
     })
+    let releaseResult!: () => void
+    const gate = new Promise<void>((resolve) => { releaseResult = resolve })
     let resultDone = false
     const attempts = new Map<string, DiskWalAttemptRecord>()
     const adapter: ToolBrokerDurableWalAdapter = {
@@ -291,7 +293,7 @@ describe('P1-5a shutdown drain', () => {
       },
       async writeResult() {
         resultStarted()
-        await sleep(120)
+        await gate
         resultDone = true
       },
       readAttempt: (k) => attempts.get(k) ?? null,
@@ -303,7 +305,12 @@ describe('P1-5a shutdown drain', () => {
     await started
     assert.equal(resultDone, false)
     assert.equal(broker.pendingWalKeyCount, 1)
-    await broker.shutdown()
+    let shutdownDone = false
+    const shutdown = broker.shutdown().then(() => { shutdownDone = true })
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(shutdownDone, false, 'shutdown must not resolve while writeResult is held')
+    releaseResult()
+    await shutdown
     assert.equal(resultDone, true, 'shutdown must drain the in-flight result write')
     assert.equal(broker.pendingWalKeyCount, 0)
     assert.equal((await pending).status, 'ok')
@@ -311,11 +318,16 @@ describe('P1-5a shutdown drain', () => {
   })
 
   it('shutdown() settles even when a queued WAL op fails', async () => {
+    let resultStarted!: () => void
+    const started = new Promise<void>((resolve) => { resultStarted = resolve })
+    let releaseResult!: () => void
+    const gate = new Promise<void>((resolve) => { releaseResult = resolve })
     const adapter: ToolBrokerDurableWalAdapter = {
       durable: true,
       writeAttempt: () => 'created',
       async writeResult() {
-        await sleep(10)
+        resultStarted()
+        await gate
         throw new Error('disk full')
       },
       readAttempt: () => null,
@@ -323,10 +335,12 @@ describe('P1-5a shutdown drain', () => {
     }
     const broker = new ToolBrokerServer({ durableWalAdapter: adapter, allowEphemeralSideEffects: true })
     registerEcho(broker, 'side_effect', () => 'x')
-    const pending = broker.invoke(makeCall('drain-2', 'side_effect')).catch((e: unknown) => e)
-    await sleep(2)
-    await broker.shutdown()
-    await pending
+    const failed = assert.rejects(broker.invoke(makeCall('drain-2', 'side_effect')), /disk full/)
+    await started
+    assert.equal(broker.pendingWalKeyCount, 1)
+    const shutdown = broker.shutdown()
+    releaseResult()
+    await Promise.all([shutdown, failed])
     assert.equal(broker.pendingWalKeyCount, 0)
   })
 })

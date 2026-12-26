@@ -213,8 +213,8 @@ describe('tutorial eval control plane', () => {
       body: { specId, idempotencyKey: 'eval-recover-12345678', evalUserId: evalUser.id },
     })
     const job2Id = ((await job2.json()) as { job: { id: string } }).job.id
-    await claimEvalJob({ ownerId: 'worker-b', leaseMs: 1 })
-    await new Promise((resolve) => setTimeout(resolve, 20))
+    const secondLease = await claimEvalJob({ ownerId: 'worker-b', leaseMs: 60_000 })
+    assert.equal(secondLease?.id, job2Id)
     await query(
       `UPDATE tutorial_eval_jobs SET lease_expires_at = NOW() - INTERVAL '1 second' WHERE id = $1::bigint`,
       [job2Id],

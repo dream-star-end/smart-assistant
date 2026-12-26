@@ -223,7 +223,7 @@ describe("W05-IMPL-01 owner_epoch and owner SQL chain", () => {
 
   test("failed DELETE is retried from the 90s ledger", async () => {
     const inner = createMemoryDesktopTunnelOwnerStore();
-    let fail = true;
+    let attempts = 0;
     const wrap = {
       ...inner,
       rows: inner.rows,
@@ -233,7 +233,7 @@ describe("W05-IMPL-01 owner_epoch and owner SQL chain", () => {
         generation: number,
         ownerEpoch: number,
       ) {
-        if (fail) throw new Error("pool blip");
+        if (++attempts === 1) throw new Error("pool blip");
         return inner.deleteIfMatch(agentContainerId, instanceId, generation, ownerEpoch);
       },
     };
@@ -242,10 +242,11 @@ describe("W05-IMPL-01 owner_epoch and owner SQL chain", () => {
       deviceId: "d5", uid: 1, expiresAt: new Date(Date.now() + 60_000), generation: 1,
     });
     assert.equal(reg.drop(5, "ws_close"), true);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(attempts, 1);
     assert.ok(await inner.get(5));
-    fail = false;
     await reg.retryPendingOwnerDeletes();
+    assert.equal(attempts, 2);
     assert.equal(await inner.get(5), null);
   });
 

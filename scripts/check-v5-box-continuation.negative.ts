@@ -529,16 +529,29 @@ test("SIGTERM is not a successful proof", async () => {
   const dir = stage();
   const bin = loader();
   const child = spawn(bin.cmd, [...bin.args, join(dir, "scripts/check-v5-box-continuation.ts"), "--expect-sha", SHA], {
-    cwd: dir, detached: true, stdio: "ignore",
+    cwd: dir, detached: true, stdio: ["ignore", "pipe", "pipe"],
   });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (data: Buffer) => { stdout += data.toString("utf8"); });
+  child.stderr.on("data", (data: Buffer) => { stderr += data.toString("utf8"); });
   try {
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    for (let i = 0; i < 160 && !stderr.includes("OC_B1_SUPERVISOR worker="); i++) {
+      assert.equal(child.exitCode, null, stderr);
+      await delay(25);
+    }
+    assert.match(stderr, /OC_B1_SUPERVISOR worker=\d+ pgid=\d+/, stderr);
     assert.equal(child.exitCode, null);
-    process.kill(-child.pid!, "SIGTERM");
-    const code = await new Promise<number>((resolve) => child.on("close", (status) => resolve(status ?? 1)));
-    assert.notEqual(code, 0);
+    assert.ok(child.pid && child.pid > 1);
+    const stopped = closed(child, 8_000);
+    process.kill(-child.pid, "SIGTERM");
+    assert.notEqual(await stopped, 0);
+    assert.match(stderr, /SUPERVISOR_SIGNAL/);
+    assert.doesNotMatch(stdout, /"ok":true/);
   } finally {
-    try { process.kill(-child.pid!, "SIGKILL"); } catch { /* already gone */ }
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      try { process.kill(-child.pid, "SIGKILL"); } catch { /* already gone */ }
+    }
     rmSync(dir, { recursive: true, force: true });
   }
 });

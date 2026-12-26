@@ -212,6 +212,8 @@ describe("LiveBrowserStage", () => {
     fetchLiveMock.mockResolvedValue({ available: false, active: false, reason: "unavailable" });
     render(<LiveBrowserStage agentId="main" auth={MOCK_AUTH} />);
     await screen.findByTestId("live-browser-unavailable");
+    expect(screen.queryByTestId("live-browser-takeover-btn")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("live-browser-active")).not.toBeInTheDocument();
   });
 
   test("enforces watch-only mode while assistant is running and exits takeover automatically", async () => {
@@ -293,11 +295,15 @@ describe("LiveBrowserStage", () => {
 
     // Type + wheel then immediately hand back before dispatch: no text/wheel action sent after handback!
     sendActionMock.mockClear();
-    fireEvent.keyDown(stage, { key: "z" });
-    fireEvent.wheel(stage, { deltaY: 120 });
-    fireEvent.click(screen.getByTestId("live-browser-handback-btn"));
-
-    await new Promise((r) => setTimeout(r, 280));
+    vi.useFakeTimers();
+    try {
+      fireEvent.keyDown(stage, { key: "z" });
+      fireEvent.wheel(stage, { deltaY: 120 });
+      fireEvent.click(screen.getByTestId("live-browser-handback-btn"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(280); });
+    } finally {
+      vi.useRealTimers();
+    }
     const canvasCalls = sendActionMock.mock.calls.filter(
       (c) => (c[2] as { action?: string })?.action !== "takeover",
     );

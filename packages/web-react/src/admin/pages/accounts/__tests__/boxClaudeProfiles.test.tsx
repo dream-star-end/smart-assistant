@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ToastProvider, TooltipProvider } from "../../../../components/ui";
 
@@ -110,19 +110,23 @@ describe("BoxClaudeProfilesModal", () => {
   });
 
   test("a slow answer for a previously opened account never lands in the current one", async () => {
-    let releaseA: (v: unknown) => void = () => {};
+    let releaseA!: (v: unknown) => void;
+    const pendingA = new Promise((resolve) => { releaseA = resolve; });
     adminGet.mockImplementation((_path: string, params: { account_id: string }) =>
-      params.account_id === "25" ? new Promise((resolve) => { releaseA = resolve; })
+      params.account_id === "25" ? pendingA
         : Promise.resolve(view([{ ...base, config_dir: "/home/box/.claude", email_hint: "b-only@x" }, second])));
     const { rerender } = open();
+    await waitFor(() => expect(adminGet.mock.results.some((r) => r.value === pendingA)).toBe(true));
     rerender(
       <ToastProvider><TooltipProvider>
         <BoxClaudeProfilesModal open onOpenChange={() => {}} accountId="26" accountLabel="box-26" />
       </TooltipProvider></ToastProvider>,
     );
     expect(await screen.findByText("/home/box/.claude-b")).toBeTruthy();
-    releaseA(view([{ ...base, profile: "zzz", config_dir: "/home/box/.claude-zzz" }]));
-    await new Promise((r) => setTimeout(r, 30));
+    await act(async () => {
+      releaseA(view([{ ...base, profile: "zzz", config_dir: "/home/box/.claude-zzz" }]));
+      await pendingA;
+    });
     expect(screen.queryByText("/home/box/.claude-zzz")).toBeNull();
     expect(screen.getByText("/home/box/.claude-b")).toBeTruthy();
   });

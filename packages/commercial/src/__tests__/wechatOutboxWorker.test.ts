@@ -898,8 +898,10 @@ describe('OutboxWorker.tick & lifecycle', () => {
     assert.match(errors[0]!, /network down/)
   })
 
-  test('start/stop: start then immediate stop should not leak timer', async () => {
-    const { pool } = buildPool(() => [])
+  test('start/stop: start then immediate stop should not leak timer', async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    let picks = 0
+    const { pool } = buildPool(() => { picks++; return [] })
     activeWorker = new OutboxWorker({
       pool,
       sendText: async () => ({ ok: true }),
@@ -910,9 +912,17 @@ describe('OutboxWorker.tick & lifecycle', () => {
     })
     activeWorker.start()
     await activeWorker.stop()
-    // 再 start/stop 不抛
+    t.mock.timers.tick(1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(picks, 0, 'cancelled initial tick must not pick a row')
     activeWorker.start()
+    t.mock.timers.tick(1)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(picks, 1, 'restart must actually resume polling')
     await activeWorker.stop()
+    t.mock.timers.tick(999_999)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(picks, 1, 'scheduled next tick must not run after stop')
   })
 })
 

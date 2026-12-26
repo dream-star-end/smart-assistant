@@ -350,16 +350,13 @@ describe('plugin error guidance table', () => {
     assert.equal(PLUGIN_PASSTHROUGH_ERROR_CODES.includes('WEIBO_ACTION_FAILED'), true)
   })
 
-  test('LOGIN_EXPIRED_ACCOUNT tells the agent to rescan and is not retry-safe', () => {
-    assertExact('LOGIN_EXPIRED_ACCOUNT', {}, READ_AUTH_EXACT.LOGIN_EXPIRED_ACCOUNT!)
-  })
-
   test('WEIBO_ACTION_FAILED is not swallowed as a generic connection error', () => {
     assertExact('WEIBO_ACTION_FAILED', {}, READ_AUTH_EXACT.WEIBO_ACTION_FAILED!)
     assert.notEqual(weiboRuntimePublicMessage('WEIBO_ACTION_FAILED'), 'Weibo action failed')
   })
 
   test('read and auth codes have exact guidance', () => {
+    assert.ok(READ_AUTH_EXACT.LOGIN_EXPIRED_ACCOUNT, 'expired accounts must remain in the read/reauth matrix')
     for (const [code, expected] of Object.entries(READ_AUTH_EXACT)) {
       // CONNECTION_ERROR 的历史表项是 rpc 层的通用文案(不带 provider);微博专用文案见上面的用例。
       assertExact(code, code === 'CONNECTION_ERROR' ? { provider: null } : {}, expected)

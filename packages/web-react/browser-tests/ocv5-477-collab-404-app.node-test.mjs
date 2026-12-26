@@ -106,7 +106,7 @@ test("commercial 404 collaboration-config: solo/team stay selectable and team st
       const firstPut = putDone();
       await page.getByPlaceholder(/和「全能助手」对话/).fill("团队首发在 404 下也要发出");
       await page.getByRole("button", { name: "发送" }).click();
-      await firstPut;
+      assert.equal((await firstPut).status(), 404);
       await page.getByTestId("queued-send-row").filter({ hasText: "团队首发在 404 下也要发出" }).waitFor();
 
       await page.getByRole("button", { name: "选择对话模型" }).click();
@@ -120,16 +120,15 @@ test("commercial 404 collaboration-config: solo/team stay selectable and team st
       assert.equal(calls.filter((row) => row.kind === "collab" && row.method === "PUT").length, putsBefore);
       const soloPut = putDone();
       await collabBtn("solo").click();
-      await soloPut;
-      await page.waitForTimeout(200);
-      assert.equal(await pressed("solo"), "true", "solo must stick after a 404 save");
+      assert.equal((await soloPut).status(), 404);
       await page.getByTestId("model-picker-collab-section").getByText(/协作配置保存失败/).waitFor();
+      assert.equal(await pressed("solo"), "true", "solo must stick after a 404 save");
       assert.equal(await page.getByTestId("model-picker-collab-section").getByText(/协作配置保存失败/).count(), 1, "persistence failure stays visible while the solo choice remains selected");
 
       const teamPut = putDone();
       await collabBtn("team").click();
-      await teamPut;
-      await page.waitForTimeout(200);
+      assert.equal((await teamPut).status(), 404);
+      await page.getByTestId("model-picker-collab-section").getByText(/协作配置保存失败/).waitFor();
       assert.equal(await pressed("team"), "true", "team must stick after a 404 save");
       assert.ok(calls.filter((row) => row.kind === "collab" && row.method === "PUT").length >= 3);
       assert.deepEqual(errors, []);

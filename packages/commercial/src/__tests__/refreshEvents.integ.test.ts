@@ -310,6 +310,19 @@ describe('FK ON DELETE CASCADE', () => {
 // refresh.ts 各路径落事件 — 验证 err_msg 是固定字符串(无 raw error 泄露)
 // ────────────────────────────────────────────────────────────────────
 
+async function awaitRefreshEvent(id: bigint) {
+  const deadline = Date.now() + 2_000
+  for (;;) {
+    const events = await listRefreshEvents(id)
+    if (events.length) {
+      assert.equal(events.length, 1)
+      return events
+    }
+    assert.ok(Date.now() < deadline, 'refresh event not persisted')
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
 describe('refresh.ts 落事件 — err_msg 固定字符串', () => {
   test('成功路径 → ok=true 事件', async (t) => {
     if (skipIfNoDb(t)) return
@@ -319,9 +332,7 @@ describe('refresh.ts 落事件 — err_msg 固定字符串', () => {
       body: JSON.stringify({ access_token: 'NEW', expires_in: 3600 }),
     })
     await refreshAccountToken(id, { http, keyFn })
-    // refresh 内部 fire-and-forget 落事件,等微任务尾巴
-    await new Promise((r) => setTimeout(r, 50))
-    const evs = await listRefreshEvents(id)
+    const evs = await awaitRefreshEvent(id)
     assert.equal(evs.length, 1)
     assert.equal(evs[0].ok, true)
   })
@@ -334,8 +345,7 @@ describe('refresh.ts 落事件 — err_msg 固定字符串', () => {
       refreshAccountToken(id, { http, keyFn }),
       (e: unknown) => e instanceof RefreshError && e.code === 'network_transient',
     )
-    await new Promise((r) => setTimeout(r, 50))
-    const evs = await listRefreshEvents(id)
+    const evs = await awaitRefreshEvent(id)
     assert.equal(evs.length, 1)
     assert.equal(evs[0].ok, false)
     assert.equal(evs[0].err_code, 'network_transient')
@@ -358,8 +368,7 @@ describe('refresh.ts 落事件 — err_msg 固定字符串', () => {
       refreshAccountToken(id, { http, keyFn }),
       (e: unknown) => e instanceof RefreshError && e.code === 'network_transient',
     )
-    await new Promise((r) => setTimeout(r, 50))
-    const evs = await listRefreshEvents(id)
+    const evs = await awaitRefreshEvent(id)
     assert.equal(evs.length, 1)
     assert.equal(evs[0].err_code, 'network_transient')
     assert.equal(evs[0].err_msg, 'HTTP 502')
@@ -379,8 +388,7 @@ describe('refresh.ts 落事件 — err_msg 固定字符串', () => {
       refreshAccountToken(id, { http, keyFn }),
       (e: unknown) => e instanceof RefreshError && e.code === 'http_error',
     )
-    await new Promise((r) => setTimeout(r, 50))
-    const evs = await listRefreshEvents(id)
+    const evs = await awaitRefreshEvent(id)
     assert.equal(evs.length, 1)
     assert.equal(evs[0].err_code, 'http_error')
     assert.equal(evs[0].err_msg, 'HTTP 400')
@@ -397,8 +405,7 @@ describe('refresh.ts 落事件 — err_msg 固定字符串', () => {
       refreshAccountToken(id, { http, keyFn }),
       (e: unknown) => e instanceof RefreshError && e.code === 'bad_response',
     )
-    await new Promise((r) => setTimeout(r, 50))
-    const evs = await listRefreshEvents(id)
+    const evs = await awaitRefreshEvent(id)
     assert.equal(evs[0].err_code, 'bad_response')
     assert.equal(evs[0].err_msg, 'invalid JSON')
     assert.ok(!evs[0].err_msg!.includes('html'))
@@ -415,8 +422,7 @@ describe('refresh.ts 落事件 — err_msg 固定字符串', () => {
       refreshAccountToken(id, { http, keyFn }),
       (e: unknown) => e instanceof RefreshError && e.code === 'bad_response',
     )
-    await new Promise((r) => setTimeout(r, 50))
-    const evs = await listRefreshEvents(id)
+    const evs = await awaitRefreshEvent(id)
     assert.equal(evs[0].err_code, 'bad_response')
     assert.equal(evs[0].err_msg, 'missing access_token')
     assert.ok(!evs[0].err_msg!.includes('leaked'))

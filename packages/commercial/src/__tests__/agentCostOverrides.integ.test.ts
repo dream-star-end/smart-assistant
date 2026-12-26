@@ -179,13 +179,11 @@ describe("0056_agent_cost_overrides", () => {
 
   test("UPDATE 更新 updated_at(显式写 now())", async (t) => {
     if (skipIfNoPg(t)) return;
-    await query("INSERT INTO agent_cost_overrides(agent_id) VALUES ($1)", ["codex"]);
+    await query("INSERT INTO agent_cost_overrides(agent_id, updated_at) VALUES ($1, NOW() - INTERVAL '1 day')", ["codex"]);
     const before = await query<{ updated_at: Date }>(
       "SELECT updated_at FROM agent_cost_overrides WHERE agent_id=$1",
       ["codex"],
     );
-    // 等 1ms 保证时间戳不同
-    await new Promise((r) => setTimeout(r, 5));
     await query(
       "UPDATE agent_cost_overrides SET cost_multiplier=$2, updated_at=NOW() WHERE agent_id=$1",
       ["codex", "1.500"],

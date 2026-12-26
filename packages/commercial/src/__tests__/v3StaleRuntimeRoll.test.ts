@@ -1103,7 +1103,11 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       assert.deepEqual(rig.removeForceFlags, [{ id: cid, force: false }]);
       assert.equal(rig.provisionedIds.length, 1);
       assert.equal(row.state, "vanished");
-      assert.ok(pool.eventLog.indexOf("create:" + DESIRED_IMAGE_ID) > pool.eventLog.indexOf("docker-remove:" + cid));
+      const removedAt = pool.eventLog.indexOf("docker-remove:" + cid);
+      const createdAt = pool.eventLog.indexOf("create:" + DESIRED_IMAGE_ID);
+      assert.notEqual(removedAt, -1, "the previous container must be removed");
+      assert.notEqual(createdAt, -1, "a replacement must be created");
+      assert.ok(removedAt < createdAt);
       assert.equal(pool.rows.filter(r => r.state === "active").length, 1);
     } finally {
       unregister?.();
@@ -1301,7 +1305,11 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
         assert.deepEqual(rig.removeForceFlags, [{ id: cid, force: false }]);
         assert.equal(rig.provisionedIds.length, 1);
         assert.equal(pool.rows.filter(r => r.state === "active").length, 1);
-        assert.ok(pool.eventLog.indexOf("docker-remove:" + cid) < pool.eventLog.indexOf("create:" + DESIRED_IMAGE_ID));
+        const removedAt = pool.eventLog.indexOf("docker-remove:" + cid);
+        const createdAt = pool.eventLog.indexOf("create:" + DESIRED_IMAGE_ID);
+        assert.notEqual(removedAt, -1, "the previous container must be removed");
+        assert.notEqual(createdAt, -1, "a replacement must be created");
+        assert.ok(removedAt < createdAt);
       } finally {
         off?.();
         rmSync(root, { recursive: true, force: true });
@@ -2650,32 +2658,35 @@ test("OCV5-1541: stale overlap evidence cannot release a newer reservation or su
   }
 });
 
-test("OCV5-1393: coalesced headless terminal edges survive an in-progress check and cannot revive a canceled handoff", async () => {
+test("OCV5-1393: coalesced headless terminal edges survive an in-progress check and cannot revive a canceled handoff", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 100_000 });
   const id = 9139303;
   let release!: () => void;
   const busy = new Promise<void>(resolve => { release = resolve; });
-  let first!: () => void;
-  const started = new Promise<void>(resolve => { first = resolve; });
   let n = 0;
   try {
     atImageBoundary(id, async () => {
-      if (++n === 1) { first(); await busy; }
+      if (++n === 1) await busy;
       else atImageBoundary(id);
     });
     noteImageTurnEnd(id);
-    const deadline = setTimeout(first, 2000);
-    await started;
-    clearTimeout(deadline);
+    t.mock.timers.tick(99);
+    assert.equal(n, 0);
+    t.mock.timers.tick(1);
     assert.equal(n, 1);
     for (let i = 0; i < 100; i++) signalImageBoundary(id);
+    assert.equal(n, 1);
     release();
-    await new Promise(r => setTimeout(r, 350));
+    await new Promise<void>(resolve => setImmediate(resolve));
+    t.mock.timers.tick(99);
+    assert.equal(n, 1);
+    t.mock.timers.tick(1);
     assert.equal(n, 2);
     assert.equal(writerWaitMs(id), 0);
     atImageBoundary(id, () => { n++; });
     signalImageBoundary(id);
     atImageBoundary(id);
-    await new Promise(r => setTimeout(r, 180));
+    t.mock.timers.tick(1_000);
     assert.equal(n, 2);
   } finally {
     release();
