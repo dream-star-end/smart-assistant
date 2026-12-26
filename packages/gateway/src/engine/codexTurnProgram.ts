@@ -32,7 +32,17 @@ export const codexTurnProgram: CodexTurnProgram = Object.freeze({
     // before awaiting any output. Completion failures never become start retries.
     attempt.accepted(turnId)
     const turn = await attempt.completed
-    if (attempt.handlers.size) await Promise.allSettled([...attempt.handlers])
+    // Another item/completed can register while earlier file I/O drains.
+    // Recheck synchronously before releasing Stop and result ownership.
+    if (attempt.handlers.size) {
+      const waited = new Set<Promise<void>>()
+      for (;;) {
+        const batch = [...attempt.handlers].filter(handler => !waited.has(handler))
+        if (!batch.length) break
+        for (const handler of batch) waited.add(handler)
+        await Promise.allSettled(batch)
+      }
+    }
     attempt.drained()
     return { turnId, turn }
   },

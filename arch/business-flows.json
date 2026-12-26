@@ -1137,6 +1137,41 @@
       "targets": [
         "isolated-pg"
       ]
+    },
+    {
+      "id": "J27",
+      "title": "桌面本机网关启动与桥接",
+      "keywords": [
+        "本机网关",
+        "桌面桥接",
+        "本机监听"
+      ],
+      "paths": [
+        "packages/gateway/src/gatewayBind.ts",
+        "packages/gateway/src/localBridgeAuth.ts",
+        "packages/gateway/src/settings/containerRuntime.ts",
+        "apps/desktop/src/host/gatewayProcess.mjs",
+        "apps/desktop/test/fixtures/real-local-bridge-gateway.mjs",
+        "apps/desktop/test/fixtures/bridge-source-loader.mjs"
+      ],
+      "reads": [],
+      "writes": [
+        "desktop.loopback"
+      ],
+      "journey": "桌面宿主启动 → 本机监听 → 健康检查 → HTTP 与 WebSocket 桥接",
+      "identity": "host process + bind address + local bridge",
+      "expect": "独立桌面环境和工作区均可加载真实网关模块，本机监听与桥接校验保持一致",
+      "counterexample": "无工作区 tsx 时仍须启动；非本机来源或不匹配的桥接凭据不得受信",
+      "tests": [
+        "apps/desktop/test/host-gateway-integration.test.mjs",
+        "packages/gateway/src/__tests__/gatewayBind.test.ts",
+        "packages/gateway/src/__tests__/localBridgeAuth.test.ts",
+        "packages/gateway/src/__tests__/wsHandshakeLocalBridge.test.ts"
+      ],
+      "targets": [
+        "desktop",
+        "gateway"
+      ]
     }
   ],
   "artifacts": [
