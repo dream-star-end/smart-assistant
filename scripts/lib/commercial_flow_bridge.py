@@ -38,6 +38,12 @@ CGROUP = Path("/sys/fs/cgroup")
 PROGRAMS = Path("packages/commercial/flow-bridge")
 FILES = ("flow_bridge.py", "project_seal.js", "studio_browser.js", "studio_runner.py")
 VERSION = "1.2-flow-pool"
+# Both old workers use the same protocol version, but their registration
+# formats differ. Key the expected evidence to the sealed predecessor.
+ROLLBACK_WIDTH = {
+    "ffb18a719efbfa92304d9efeb4e0210ab286eb65": 1,
+    "39bec9f0916edf1cec6478b2508f9301fa9dab86": 4,
+}
 CLEAN_ENV = {"PATH": "/usr/bin:/bin", "LC_ALL": "C"}
 
 
@@ -281,7 +287,9 @@ def hello(target, mark, row):
     # master's event (not its peer) and the local worker's registration.
     if row["id"] != mark["id"] or row["seen"] <= mark["now"]:
         return False
-    width = 4 if target.action == "refresh" else 1
+    width = 4 if target.action == "refresh" else ROLLBACK_WIDTH.get(target.sha)
+    if width is None:
+        return False
     profile = rb" INFO registered; profiles=[1-9][0-9]*" + (rb", capacity=4" if width == 4 else b"") + rb"$"
     if not any(re.search(profile, line) for line in delta(WORKER_LOG, mark["workerLog"])):
         return False

@@ -51,6 +51,10 @@ if [[ "$FLOW" == 1 ]]; then
   REPO_ROOT=$PWD
   MUTATION_LANE_INFLIGHT_ACTIVE=1
   git() { [[ "$*" == "-C $PWD rev-parse HEAD" ]] || deny git; printf '%040d\n' 2; }
+  _studio_flow_predecessor() {
+    [[ "$#" == 1 && "$1" == "$(printf '%040d' 2)" ]] || deny wrong-tools
+    echo ffb18a719efbfa92304d9efeb4e0210ab286eb65
+  }
   _v5_image_verify_source() {
     if [[ "$1" == "$NEXT" ]]; then [[ "$2" == "$(printf '%040d' 2)" ]] || deny wrong-source
     else [[ "$1" == "$PREV" && "$2" == ffb18a719efbfa92304d9efeb4e0210ab286eb65 ]] || deny wrong-old; fi

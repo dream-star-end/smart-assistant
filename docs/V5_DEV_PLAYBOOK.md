@@ -801,6 +801,29 @@ finalize/abort/recover 等写 lane 的统一硬门；目标 rollback/canary rele
   签名、队列、回退及验收标准不变。仅当生产仍为原前任且指定迁移已应用、395 项和原备份复核无误才发车。
   本批只能复验既有迁移，不能在缺失时补做；不重放旧队列或切流。
 
+#### OCV5-1612 Google Flow 首尾帧修复（第三个封存快照，仅限本次）
+
+- 生产前任只认稳定 B 槽 `39bec9f0916edf1cec6478b2508f9301fa9dab86`。业务锁定
+  `7bae3ccc738d62403956df70213f6707eef16767`（tree `137a2a13c411bb4fd119bb8a873461b1279cc1ce`）。
+  工具提交必须直接且仅以此为父。只允许 `scripts/lib/v5-commercial-flow-scope.py`、
+  `scripts/lib/v5-commercial-flow-rollout.sh`、`scripts/lib/v5-commercial-migration-prepare.sh`、
+  `scripts/lib/commercial_flow_bridge.py`、`scripts/__tests__/test_commercial_flow_bridge.py`、
+  `scripts/__tests__/v5CommercialFlowRollout.test.mjs`、`scripts/__tests__/v5-commercial-migration-prepare.test.sh`、
+  `scripts/__tests__/v5CommercialStrictEgress.test.mjs` 及本文九个既有普通文件变化。
+  其余 14951 个文件名称、模式、类型及对象清单 SHA-256 为
+  `f2e517f0bef59edf3feaeb3a81433908fa0995107e6eaa425e69b3bba94adcee`。保持前两批范围独立。
+- 在 PR head 和单父受保护合入 SHA 上各运行上述 `verify`，并用同一脚本的 `predecessor` 验证前任；
+  `bridge-digest` 分别核前任 `92b2d3b58c94097c382dd346f652fcca856dc806712a5fdee42181ecdb7b1759`
+  和候选 `ab365f491fc759117c17d6d8efa9f7236d495936b661e61fa9d613febade8bbc`。
+  如需验证回退握手，按前任完整 SHA 选择证据：本批 `39bec9f09` 要求 worker 和 master 均为 4 路，
+  前两批 `ffb18a719` 仍要求旧格式和 1 路；未知前任不能通过。不可据此推断启用的窗口数量。
+  完整 CI、同树、正式验签、隔离演练和个人版核验通过后，仅对该合入 SHA 走上述队列、写租约和联合蓝绿流程。
+  按本人批准用 `--defer-notes` 记录本批延期原因，保留全部九项素材，不改正式公告。
+- 两侧迁移清单必须完全相同；远端仅复验 395 条记录和已生效的并发保护、索引及权限，
+  必须收到 `already-applied` 且 `backup: null`，不得补迁移。仅空闲时 B → A 交接，失败只按官方流程
+  停止或还原原 B 槽和原桥，不二次发车。仍在线的服务窗口不重复接管或启用；遇到未知编辑或需本人登录则停。
+  不重放用户任务，不另作付费试单。
+
 #### OCV5-1453 一次性桌面兼容版（不适用于常规升级）
 
 生产 `0652508cb` 的 Docker 写入依赖旧唯一索引。不能直接运行

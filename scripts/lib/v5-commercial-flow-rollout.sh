@@ -5,6 +5,19 @@ _studio_flow_product_scope() {
   ( cd "$REPO_ROOT" && python3 -I -B scripts/lib/v5-commercial-flow-scope.py "$@" )
 }
 
+# Derive the rollback identity from the verified commit, including on recover.
+# Neither a CLI option, inherited flag nor a currently mounted slot can select it.
+_studio_flow_predecessor() {
+  local head previous
+  head="$(git -C "$REPO_ROOT" --no-replace-objects rev-parse HEAD)" || return 1
+  [[ "$head" =~ ^[0-9a-f]{40}$ && "${1:-$head}" == "$head" ]] || return 1
+  previous="$(_studio_flow_product_scope predecessor "$head")" || return 1
+  case "$previous" in
+    ffb18a719efbfa92304d9efeb4e0210ab286eb65|39bec9f0916edf1cec6478b2508f9301fa9dab86) printf '%s\n' "$previous" ;;
+    *) return 1 ;;
+  esac
+}
+
 studio_flow_assert_scope() {
   local pin head
   [[ "${STUDIO_FLOW_ROLLOUT:-0}" == 1 && "$MODE" == deploy && "$DRY" == 0 &&
@@ -55,13 +68,20 @@ _studio_flow_worker() (
 
 studio_flow_transition() {
   local action="$1" slot="$2" release="$3" tools source
-  local previous=ffb18a719efbfa92304d9efeb4e0210ab286eb65
+  local previous
   [[ "$DRY" == 0 && "$KL_HOST" == kl-mirror && "$slot" =~ ^[AB]$ &&
      "$release" =~ ^/opt/openclaude/openclaude-v5-releases/rel-[0-9a-f]{7,40}-[0-9]{8}-[0-9]{6}$ &&
      "$DS_generation" =~ ^[1-9][0-9]*$ && "${MUTATION_LEASE_BYPASSED:-1}" == 0 &&
      "${MUTATION_LEASE_ACTIVE:-0}" == 1 && "${MUTATION_LANE_INFLIGHT_ACTIVE:-0}" == 1 ]] || return 1
   tools="$(git -C "$REPO_ROOT" rev-parse HEAD)" || return 1
   [[ "$tools" =~ ^[0-9a-f]{40}$ ]] || return 1
+  previous="$(_studio_flow_predecessor "$tools")" || return 1
+  if [[ "$previous" == 39bec9f0916edf1cec6478b2508f9301fa9dab86 ]]; then
+    [[ "$DS_active_slot" == B ]] || return 1
+    if [[ "$action" == refresh ]]; then
+      _v5_image_verify_source "$DS_active_release" "$previous" || return 1
+    fi
+  fi
   case "$action:$DS_phase:$DS_transition_step" in
     preflight:stable:0)
       [[ "$slot" == "$DS_active_slot" && "$release" == "$DS_active_release" &&

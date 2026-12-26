@@ -17,7 +17,11 @@ b = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(b)
 
 
-class BridgeTest(unittest.TestCase):
+class BridgeFixture(unittest.TestCase):
+    previous_slot = "A"
+    previous_sha = "ffb18a719efbfa92304d9efeb4e0210ab286eb65"
+    previous_width = 1
+
     def setUp(self):
         stack = ExitStack()
         self.addCleanup(stack.close)
@@ -41,8 +45,9 @@ class BridgeTest(unittest.TestCase):
         stack.enter_context(patch.object(b, "LAUNCHER_SHA", hashlib.sha256(b"selector").hexdigest()))
         self.targets = {}
         self.units = {}
-        for i, slot in enumerate("AB"):
-            sha = str(i + 1) * 40
+        self.next_slot = "B" if self.previous_slot == "A" else "A"
+        for i, slot in enumerate((self.previous_slot, self.next_slot)):
+            sha = self.previous_sha if slot == self.previous_slot else "2" * 40
             path = b.ROOT / ("rel-" + sha[:9] + "-20261225-004000")
             code = path / b.PROGRAMS
             code.mkdir(parents=True)
@@ -65,7 +70,7 @@ class BridgeTest(unittest.TestCase):
         b.WORKER_LOG.touch()
         self.group = b.CGROUP / "system.slice" / b.BRIDGE
         self.group.mkdir(parents=True)
-        self.install("A", 101)
+        self.install(self.previous_slot, 101)
         self.admission = "4" * 32
         b.LOCK.touch()
         (temp / "mutation.lock.admission-nonce").write_text(self.admission)
@@ -78,8 +83,8 @@ class BridgeTest(unittest.TestCase):
         (owner / "stat").write_text("44 (lease) S 42")
         (owner / "fdinfo/9").write_text("lock:\t1: FLOCK  ADVISORY  WRITE 234 00:18:3113 0 EOF\n")
         self.row = dict(id="cred", hostname=hashlib.sha256(b.socket.gethostname().encode()).hexdigest(),
-                        version=b.VERSION, seen=100, now=110, busy=False, active="A",
-                        old=str(self.targets["A"]["release"]), op="p3-deploy-bg-rt-joint-flow-proof")
+                        version=b.VERSION, seen=100, now=110, busy=False, active=self.previous_slot,
+                        old=str(self.targets[self.previous_slot]["release"]), op="p3-deploy-bg-rt-joint-flow-proof")
         self.fenced = False
         self.missing = set()
         self.set_stage("preflight")
@@ -87,15 +92,16 @@ class BridgeTest(unittest.TestCase):
         self.set_stage("refresh")
 
     def set_stage(self, stage):
-        slot = "B" if stage == "refresh" else "A"
+        slot = self.next_slot if stage == "refresh" else self.previous_slot
         self.target = types.SimpleNamespace(**self.targets[slot], generation=5 if stage == "preflight" else 6,
                                             action=stage)
         phase, step = {"preflight": ("stable", 0), "refresh": ("finalizing", 6), "rollback": ("aborting", 3)}[stage]
         self.row.update(phase=phase, step=step, generation=self.target.generation,
-                        leader=slot, control=slot, new=None if stage == "preflight" else str(self.targets["B"]["release"]),
-                        candidate=None if stage == "preflight" else "B")
-        self.units[b.MASTERS["B"]].update(ActiveState="active" if slot == "B" else "inactive",
-                                         MainPID="1001" if slot == "B" else "0")
+                        leader=slot, control=slot, new=None if stage == "preflight" else str(self.targets[self.next_slot]["release"]),
+                        candidate=None if stage == "preflight" else self.next_slot)
+        self.units[b.MASTERS[self.next_slot]].update(
+            ActiveState="active" if slot == self.next_slot else "inactive",
+            MainPID="1001" if slot == self.next_slot else "0")
 
     def install(self, slot, pid):
         self.units[b.BRIDGE] = dict(LoadState="loaded", ActiveState="active", SubState="running",
@@ -150,18 +156,22 @@ class BridgeTest(unittest.TestCase):
             return
         slot = self.target.slot
         self.install(slot, 1 + int(self.units[b.BRIDGE]["MainPID"]))
+        self.register(slot)
+
+    def register(self, slot):
+        width = self.previous_width if slot == self.previous_slot else 4
         self.row["now"] += 10
         if "db" not in self.missing:
             self.row["seen"] = self.row["now"]
         if "master" not in self.missing:
             ts = b.datetime.utcfromtimestamp(self.row["seen"]).isoformat() + "Z"
             line = dict(msg="flow_bridge_hello", credentialId="cred", bridgeVersion=b.VERSION, ts=ts,
-                        maxConcurrency=4 if slot == "B" else 1)
+                        maxConcurrency=1 if "wrong-master" in self.missing else width)
             with self.master_logs[slot].open("a") as out:
                 out.write(json.dumps(line) + "\n")
         if "worker" not in self.missing:
             with b.WORKER_LOG.open("a") as out:
-                suffix = ", capacity=4" if slot == "B" and "width" not in self.missing else ""
+                suffix = ", capacity=4" if width == 4 and "width" not in self.missing else ""
                 out.write("time INFO registered; profiles=1" + suffix + "\n")
 
     def run_handoff(self):
@@ -169,6 +179,80 @@ class BridgeTest(unittest.TestCase):
             return b.handoff(self.target, {}, "local", self.admission, self.barrier)
         finally:
             self.assertFalse(self.fenced)
+
+
+class PairedRollbackTest(BridgeFixture):
+    previous_slot = "B"
+    previous_sha = "39bec9f0916edf1cec6478b2508f9301fa9dab86"
+    previous_width = 4
+
+    def test_return_to_four_way_b_and_recover_without_resignal(self):
+        self.assertEqual(self.run_handoff()[0]["slot"], "A")
+        self.set_stage("rollback")
+        old, result = self.run_handoff()
+        self.assertEqual((old["slot"], result), ("B", "verified"))
+        journal = json.loads(b.BASELINE.read_text())
+        del journal["rollback"]["verified"]
+        b.save_receipt(journal)
+        self.assertEqual(self.run_handoff(), (old, "verified"))
+        self.register("B")
+        self.assertEqual(self.run_handoff(), (old, "verified"))
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_original_b_reregistered_before_abort(self):
+        self.set_stage("rollback")
+        self.register("B")
+        self.assertEqual(self.run_handoff()[1], "original-worker")
+        self.send.assert_not_called()
+
+    def test_unconfirmed_a_can_return_to_verified_b(self):
+        self.missing = {"master"}
+        with self.assertRaisesRegex(b.BridgeRefused, "registration-timeout"):
+            self.run_handoff()
+        self.missing.clear()
+        self.set_stage("rollback")
+        old, result = self.run_handoff()
+        self.assertEqual((old["slot"], result), ("B", "verified"))
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_unknown_predecessor_cannot_inherit_either_width(self):
+        self.set_stage("rollback")
+        self.target.sha = "a" * 40
+        for width in (1, 4):
+            mark = b.proof(self.target, b.worker(), self.row)
+            self.previous_width = width
+            self.register("B")
+            self.assertFalse(b.hello(self.target, mark, self.row))
+        self.send.assert_not_called()
+
+    def test_old_single_worker_format_is_not_a_paired_receipt(self):
+        self.run_handoff()
+        self.set_stage("rollback")
+        self.previous_width = 1
+        with self.assertRaisesRegex(b.BridgeRefused, "registration-timeout"):
+            self.run_handoff()
+        with self.assertRaisesRegex(b.BridgeRefused, "unconfirmed-replacement"):
+            self.run_handoff()
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_b_requires_matching_capacity_in_both_logs(self):
+        self.set_stage("rollback")
+        for missing in ("width", "wrong-master"):
+            with self.subTest(missing=missing):
+                self.missing = {missing}
+                self.register("B")
+                with self.assertRaisesRegex(b.BridgeRefused, "unknown-original-worker"):
+                    self.run_handoff()
+        self.send.assert_not_called()
+
+
+class BridgeTest(BridgeFixture):
+    def test_legacy_rollback_rejects_capacity_four(self):
+        self.run_handoff()
+        self.set_stage("rollback")
+        self.previous_width = 4
+        with self.assertRaisesRegex(b.BridgeRefused, "registration-timeout"):
+            self.run_handoff()
 
     def test_dual_slot_promotion_and_revert(self):
         self.set_stage("preflight")

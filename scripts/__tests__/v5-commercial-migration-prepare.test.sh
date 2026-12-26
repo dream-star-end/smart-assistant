@@ -17,7 +17,7 @@ BUILT_RELEASE_SOURCE_COMMIT=$(printf '1%.0s' {1..40})
 BUILT_RELEASE=$RELEASES_ROOT/rel-111111111-20261225-040506
 CAPTURED_RELEASE_PREDECESSOR=$RELEASES_ROOT/rel-ffb18a719-20261224-010203
 ACTIVE_SLOT=A ACTIVE_STATE_LOCK_VERSION=212 ACTIVE_STATE_RELEASE=$CAPTURED_RELEASE_PREDECESSOR ACTIVE_SRC=previous
-bad= trace=
+bad= trace= fixture_receipt=
 worker_flag="$(mktemp)"
 trap 'rm -f -- "$worker_flag"' EXIT
 assert_mutation_lease_alive() { [[ "$bad" != expired ]]; }
@@ -25,6 +25,7 @@ assert_development_release_queue() { [[ "$bad" != unqueued ]]; }
 fake_queue() { if [[ "$bad" == stale ]]; then echo other; else echo "$BUILT_RELEASE_SOURCE_COMMIT"; fi; }
 git() { if [[ "$bad" == drift ]]; then echo other; else echo "$BUILT_RELEASE_SOURCE_COMMIT"; fi; }
 assert_ci_green_process_local() { [[ "$bad" != ci ]]; }
+_studio_flow_predecessor() { echo ffb18a719efbfa92304d9efeb4e0210ab286eb65; }
 assert_no_rollout_in_progress() { [[ "$bad" != rolling ]]; }
 bg_current_release() { echo "$CAPTURED_RELEASE_PREDECESSOR"; }
 required_migrations_csv() {
@@ -51,6 +52,7 @@ ssh() {
   printf delegate >"$worker_flag"
   [[ "$bad" != remote ]] || return 86
   [[ "$bad" != silent ]] || return 0
+  if [[ -n "${fixture_receipt:-}" ]]; then printf '%s\n' "$fixture_receipt"; return 0; fi
   printf '{"sourceCommit":"%s","slot":"A","revision":"212","version":"20261225014828_image_usage_three_inflight","verified":true,"result":"already-applied"}\n' "$BUILT_RELEASE_SOURCE_COMMIT"
 }
 for bad in stale drift ci expired unqueued rolling delta missing marker metadata; do
@@ -72,6 +74,59 @@ for invalid in 'STUDIO_FLOW_ROLLOUT=0' 'DRY=1' 'REQUIRE_DUAL_SLOT=0' 'RESTART_EG
   if (export "$invalid"; v5_image_migration_preflight 2>/dev/null); then echo "accepted $invalid" >&2; exit 1; fi
 done
 echo 'PASS: queue, locks, scope, verified candidate, no early activation and refencing'
+
+# OCV5-1612: no migration delta, and a verification-only receipt even under lease.
+(
+  CAPTURED_RELEASE_PREDECESSOR=$RELEASES_ROOT/rel-39bec9f09-20261225-220228
+  ACTIVE_SLOT=B ACTIVE_STATE_RELEASE=$CAPTURED_RELEASE_PREDECESSOR
+  prior=39bec9f0916edf1cec6478b2508f9301fa9dab86
+  version=20261225014828_image_usage_three_inflight
+  _studio_flow_predecessor() { [[ "$bad" != scope ]] || return 1; echo "$prior"; }
+  required_migrations_csv() {
+    case "$bad:$2" in
+      plus:remote) echo previous ;;
+      minus:remote) echo "previous,extra,$version" ;;
+      reordered:local) echo "second,previous,$version" ;;
+      reordered:remote) echo "previous,second,$version" ;;
+      wrong-tail:*) echo "previous,$version,later" ;;
+      *) echo "previous,$version" ;;
+    esac
+  }
+  release_marker_probe() {
+    if [[ "$1" == "$BUILT_RELEASE" ]]; then printf 'strong\t%s\n' "$BUILT_RELEASE_SOURCE_COMMIT"
+    elif [[ "$bad" == weak ]]; then printf 'legacy\t%s\n' "$prior"
+    elif [[ "$bad" == wrong-source ]]; then printf 'strong\t%s\n' "$BUILT_RELEASE_SOURCE_COMMIT"
+    else printf 'strong\t%s\n' "$prior"; fi
+  }
+  good=$(printf '{"sourceCommit":"%s","slot":"B","revision":"212","version":"%s","verified":true,"result":"already-applied","backup":null}' "$BUILT_RELEASE_SOURCE_COMMIT" "$version")
+  fixture_receipt=$good
+  for bad in scope slot weak wrong-source plus minus reordered wrong-tail missing; do
+    ACTIVE_SLOT=B; if [[ "$bad" == slot ]]; then ACTIVE_SLOT=A; fi
+    trace=; : >"$worker_flag"
+    if v5_image_migration_preflight 2>/dev/null || v5_image_migration_apply "$BUILT_RELEASE" 2>/dev/null; then
+      echo "1612 accepted invalid preflight: $bad" >&2; exit 1
+    fi
+    [[ ! -s "$worker_flag" && -z "$trace" ]]
+  done
+  for bad in missing-backup missing-result applied applied-null backup duplicate; do
+    case "$bad" in
+      missing-backup) fixture_receipt=$(jq -c 'del(.backup)' <<<"$good") ;;
+      missing-result) fixture_receipt=$(jq -c 'del(.result)' <<<"$good") ;;
+      applied) fixture_receipt=$(jq -c '.result="applied" | .backup=("a"*64)' <<<"$good") ;;
+      applied-null) fixture_receipt=$(jq -c '.result="applied"' <<<"$good") ;;
+      backup) fixture_receipt=$(jq -c '.backup=("a"*64)' <<<"$good") ;;
+      duplicate) fixture_receipt="$good $good" ;;
+    esac
+    trace=; : >"$worker_flag"
+    if v5_image_migration_apply "$BUILT_RELEASE" 2>/dev/null; then echo "1612 accepted $bad receipt" >&2; exit 1; fi
+    [[ -s "$worker_flag" && -z "$trace" ]]
+  done
+  bad= trace= fixture_receipt=$good
+  v5_image_migration_preflight
+  v5_image_migration_apply "$BUILT_RELEASE"
+  [[ "$trace" == ,repo,candidate,acl ]]
+)
+echo 'PASS: 1612 requires a sealed B predecessor, identical migrations and a no-write receipt'
 
 python3 -I -B - <<'PY'
 import importlib.util

@@ -203,6 +203,126 @@ deploy
   assert.doesNotMatch(result.stdout,/forbidden/)
 })
 
+test('Studio: OCV5-1612 binds one tool-only child, its predecessor and both bridge digests', () => {
+  const result = spawnSync('python3', ['-I', '-B', '-c', String.raw`
+import hashlib, os, runpy, subprocess, tempfile
+from pathlib import Path
+m = runpy.run_path("scripts/lib/v5-commercial-flow-scope.py")
+prior, digest = m["predecessor"], m["bridge_digest"]
+g = prior.__globals__
+assert m["PAIRED_PREVIOUS"] == "39bec9f0916edf1cec6478b2508f9301fa9dab86"
+assert m["PAIRED_SNAPSHOT"] == "7bae3ccc738d62403956df70213f6707eef16767"
+assert m["PAIRED_TREE"] == "137a2a13c411bb4fd119bb8a873461b1279cc1ce"
+assert m["PAIRED_DIGEST"] == "f2e517f0bef59edf3feaeb3a81433908fa0995107e6eaa425e69b3bba94adcee"
+assert m["PAIRED_OLD_BRIDGE"] == "92b2d3b58c94097c382dd346f652fcca856dc806712a5fdee42181ecdb7b1759"
+assert m["PAIRED_NEW_BRIDGE"] == "ab365f491fc759117c17d6d8efa9f7236d495936b661e61fa9d613febade8bbc"
+tools = {"docs/V5_DEV_PLAYBOOK.md", "scripts/lib/v5-commercial-flow-scope.py",
+         "scripts/lib/commercial_flow_bridge.py", "scripts/__tests__/test_commercial_flow_bridge.py",
+         "scripts/lib/v5-commercial-flow-rollout.sh", "scripts/lib/v5-commercial-migration-prepare.sh",
+         "scripts/__tests__/v5CommercialStrictEgress.test.mjs",
+         "scripts/__tests__/v5CommercialFlowRollout.test.mjs",
+         "scripts/__tests__/v5-commercial-migration-prepare.test.sh"}
+assert m["PAIRED_FILES"] == tools
+def git(*args):
+    return subprocess.check_output(["git", *args]).strip().decode()
+def commit(*parents):
+    git("add", "-A")
+    flags = [v for p in parents for v in ("-p", p)]
+    return git("commit-tree", git("write-tree"), *flags, "-m", "fixture")
+def reject(fn, sha):
+    try: fn(sha)
+    except ValueError: return
+    raise AssertionError("unapproved frame rollout: " + sha)
+def bridge():
+    h = hashlib.sha256()
+    for name in ("flow_bridge.py", "project_seal.js", "studio_browser.js", "studio_runner.py"):
+        h.update(name.encode()+b"\0"+hashlib.sha256((folder/name).read_bytes()).digest())
+    return h.hexdigest()
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+    git("init", "-q")
+    git("config", "user.name", "Isolated fixture")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    folder = Path("packages/commercial/flow-bridge")
+    folder.mkdir(parents=True)
+    for path in tools | {"scripts/lib/v5-commercial-migration-prepare.py"}:
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text("original")
+    for name in m["FILES"]: (folder/name).write_text(name)
+    prev = commit()
+    g["PAIRED_PREVIOUS"], g["PAIRED_OLD_BRIDGE"] = prev, bridge()
+    (folder/"studio_browser.js").write_text("paired")
+    snap = commit(prev)
+    g["PAIRED_SNAPSHOT"], g["PAIRED_TREE"] = snap, git("write-tree")
+    g["PAIRED_NEW_BRIDGE"] = bridge()
+    items = m["manifest"](snap)
+    frozen = b"".join(p.encode()+b"\0"+items[p]+b"\0" for p in sorted(items.keys() - tools))
+    g["PAIRED_DIGEST"] = hashlib.sha256(frozen).hexdigest()
+    for path in tools: Path(path).write_text("updated")
+    sealed = commit(snap)
+    assert prior(sealed) == prev
+    assert digest(prev) == g["PAIRED_OLD_BRIDGE"] != g["PAIRED_NEW_BRIDGE"] == digest(sealed)
+    for ref in (snap, commit(prev), commit(sealed), commit(snap, prev)):
+        reject(prior, ref)
+    for key in ("PAIRED_TREE", "PAIRED_DIGEST", "PAIRED_OLD_BRIDGE", "PAIRED_NEW_BRIDGE"):
+        saved = g[key]
+        g[key] = "0"*len(saved)
+        reject(prior, sealed)
+        reject(digest, sealed)
+        g[key] = saved
+    for name in ("scripts/lib/v5-commercial-migration-prepare.py", "changelog.json",
+                 "packages/commercial/flow-bridge/studio_browser.js", *sorted(tools)):
+        path = Path(name)
+        content = path.read_bytes() if path.exists() else None
+        path.write_text("original" if name in tools else "drift")
+        bad = commit(snap)
+        reject(prior, bad)
+        reject(digest, bad)
+        if content is None: path.unlink()
+        else: path.write_bytes(content)
+`], { cwd:root, env, encoding:'utf8', timeout:30000 })
+  ok(result)
+})
+
+test('Studio: only B → A uses the paired worker, abort goes back to the sealed B worker', () => {
+  const result = run(['-euc',String.raw`
+source "$1"
+source "$2"
+DRY=0 KL_HOST=kl-mirror DS_generation=9 REPO_ROOT=.
+MUTATION_LEASE_BYPASSED=0 MUTATION_LEASE_ACTIVE=1 MUTATION_LANE_INFLIGHT_ACTIVE=1
+toolsSha=$(printf '%040d' 7)
+prev=39bec9f0916edf1cec6478b2508f9301fa9dab86
+old=/opt/openclaude/openclaude-v5-releases/rel-39bec9f09-20261225-220228
+new=/opt/openclaude/openclaude-v5-releases/rel-000000007-20261226-110000
+git(){ echo "$toolsSha"; }
+_studio_flow_product_scope(){ [[ "$*" == "predecessor $toolsSha" ]] && echo "$prev"; }
+_v5_image_verify_source(){ [[ "$1:$2" == "$old:$prev" || "$1:$2" == "$new:$toolsSha" ]]; }
+verify_slot_running_release(){ :; }
+commercial_assert_no_active_flow_jobs(){ [[ "$busy" == no ]]; }
+assert_mutation_lease_alive(){ :; }
+_studio_flow_worker(){ echo "$1 $2 $4"; }
+DS_phase=stable DS_transition_step=0 DS_active_slot=B DS_active_release=$old
+DS_candidate_slot= DS_candidate_release= DS_desired_leader_slot=B DS_desired_control_slot=B
+BUILT_RELEASE_SOURCE_COMMIT=$toolsSha busy=no
+studio_flow_transition preflight B "$old"
+DS_phase=finalizing DS_transition_step=6 DS_candidate_slot=A DS_candidate_release=$new
+OP=p3-deploy-bg-joint-flow-test DS_operation_id=$OP DS_desired_leader_slot=A DS_desired_control_slot=A
+if (DS_active_release=$new; studio_flow_transition refresh A "$new"); then exit 10; fi
+if (DS_active_slot=A; studio_flow_transition refresh A "$new"); then exit 11; fi
+if (busy=yes; studio_flow_transition refresh A "$new"); then exit 12; fi
+if (prev=$toolsSha; studio_flow_transition refresh A "$new"); then exit 13; fi
+studio_flow_transition refresh A "$new"
+DS_phase=aborting DS_transition_step=3 DS_desired_leader_slot=B DS_desired_control_slot=B
+studio_flow_transition rollback B "$old"
+`,'_',lib,join(root,'scripts/lib/v5-commercial-strict-egress.sh')])
+  ok(result)
+  const prev = '39bec9f0916edf1cec6478b2508f9301fa9dab86'
+  assert.deepEqual(result.stdout.trim().split('\n'), [
+    'preflight B ' + prev, 'refresh A ' + '7'.padStart(40,'0'), 'rollback B ' + prev,
+  ])
+})
+
 test('Studio: no acknowledgement by exit code alone, untouched nonce and exact generation', () => {
   const probe=String.raw`
 source "$1"
