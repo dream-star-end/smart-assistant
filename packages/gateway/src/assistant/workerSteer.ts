@@ -10,7 +10,7 @@ import {
   type AssistantWorkerSteerResponse,
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
-import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import { isPlatformAgentId } from '../delegateModel.js'
 import { antigravityRoot } from '../engine/antigravityPlatform.js'
 import {

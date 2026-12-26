@@ -356,7 +356,9 @@
         "packages/gateway/src/cron*",
         "packages/mcp-memory/src/memoryServerReminders.ts",
         "packages/mcp-memory/src/reminder*",
-        "packages/channels/"
+        "packages/channels/",
+        "packages/gateway/src/contracts/originWebchatSession.ts",
+        "packages/gateway/src/contracts/assistantDuty.ts"
       ],
       "reads": [
         "delegate.notify"
@@ -369,7 +371,8 @@
       "expect": "实际目标收到一次，静默和失败各有理由",
       "counterexample": "离线、渠道重试、全不可达、无须通知",
       "tests": [
-        "packages/gateway/src/__tests__/cronDeliver.test.ts"
+        "packages/gateway/src/__tests__/cronDeliver.test.ts",
+        "packages/gateway/src/__tests__/cronOriginSession.test.ts"
       ],
       "targets": [
         "isolated-delivery"
@@ -568,7 +571,9 @@
         ".github/workflows/v5-ci.yml",
         "AGENTS.md",
         "package.json",
-        ".github/workflows/v5-governance-slow.yml"
+        ".github/workflows/v5-governance-slow.yml",
+        "scripts/lib/archGlob.mjs",
+        "scripts/lib/archMapUpgrades.ts"
       ],
       "reads": [],
       "writes": [
@@ -586,6 +591,190 @@
       "targets": [
         "path-replay",
         "ci"
+      ]
+    },
+    {
+      "id": "J17",
+      "title": "助手值班与原会话续接",
+      "keywords": [
+        "助手值班",
+        "管家任务",
+        "原会话续接",
+        "值班调度"
+      ],
+      "paths": [
+        "packages/gateway/src/assistant/",
+        "packages/gateway/src/contracts/assistantDuty.ts",
+        "packages/gateway/src/contracts/originWebchatSession.ts"
+      ],
+      "reads": [
+        "reminder.delivery"
+      ],
+      "writes": [
+        "assistant.schedule"
+      ],
+      "journey": "创建值班 → 绑定原会话 → 到期执行 → 回读任务",
+      "identity": "owner + jobId + sessionKey",
+      "expect": "办公室和调度器识别同一任务，续接只到原会话",
+      "counterexample": "群组、跨渠道、无效原会话或重复回调不得串投",
+      "tests": [
+        "packages/gateway/src/assistant/__tests__/schedules.test.ts",
+        "packages/gateway/src/assistant/__tests__/office.test.ts",
+        "packages/gateway/src/assistant/__tests__/workerSteer.test.ts",
+        "packages/gateway/src/assistant/__tests__/callbackInbox.test.ts"
+      ],
+      "targets": [
+        "assistant",
+        "scheduler"
+      ]
+    },
+    {
+      "id": "J18",
+      "title": "圆桌协作与停止",
+      "keywords": [
+        "圆桌",
+        "多人讨论",
+        "成员停止"
+      ],
+      "paths": [
+        "packages/gateway/src/roundtable/"
+      ],
+      "reads": [
+        "delegate.notify"
+      ],
+      "writes": [
+        "roundtable.turn"
+      ],
+      "journey": "发起讨论 → 成员轮转 → 结束 → 历史回读",
+      "identity": "roundtableId + sessionKey + turn",
+      "expect": "同轮结果可回读，停止后不再派发",
+      "counterexample": "中途停止、成员回调迟到、媒体只读上下文",
+      "tests": [
+        "packages/gateway/src/roundtable/__tests__/roundtableStopLifecycle.test.ts",
+        "packages/gateway/src/roundtable/__tests__/roundtableRuntime.test.ts",
+        "packages/gateway/src/roundtable/__tests__/roundtableTurnPersistence.test.ts"
+      ],
+      "targets": [
+        "gateway",
+        "history"
+      ]
+    },
+    {
+      "id": "J19",
+      "title": "工具执行与隔离",
+      "keywords": [
+        "执行沙箱",
+        "工具代理",
+        "工具隔离"
+      ],
+      "paths": [
+        "packages/gateway/src/execEnv/"
+      ],
+      "reads": [
+        "action.receipt"
+      ],
+      "writes": [
+        "tool.execution"
+      ],
+      "journey": "工具请求 → 权限判断 → 隔离执行 → 结果归属",
+      "identity": "sessionKey + toolCallId",
+      "expect": "结果仅回本轮，拒绝或中止有明确终态",
+      "counterexample": "拒绝后不得产生写入，迟到结果不得冒充新请求",
+      "tests": [
+        "packages/gateway/src/execEnv/__tests__/execEnvLayer3.test.ts",
+        "packages/gateway/src/execEnv/__tests__/cowSandbox.test.ts",
+        "packages/gateway/src/execEnv/__tests__/toolBrokerOcpBridge.test.ts"
+      ],
+      "targets": [
+        "gateway",
+        "isolated-runtime"
+      ]
+    },
+    {
+      "id": "J20",
+      "title": "登录与跨页身份同步",
+      "keywords": [
+        "跨页登录",
+        "会话身份",
+        "账号切换"
+      ],
+      "paths": [
+        "packages/web-react/src/hooks/useAuth*",
+        "packages/web-react/src/lib/auth*"
+      ],
+      "reads": [],
+      "writes": [
+        "auth.projection"
+      ],
+      "journey": "身份回读 → 页面恢复 → 标签页同步 → 会话加载",
+      "identity": "instance + user + session",
+      "expect": "新身份只看自己的会话，过期态清除",
+      "counterexample": "跨页退出或迟到旧请求不得复现前一身份",
+      "tests": [
+        "packages/web-react/src/hooks/useAuthSessionSync.test.tsx",
+        "packages/web-react/src/lib/authBroadcast.test.ts",
+        "packages/web-react/src/lib/authSession.test.ts"
+      ],
+      "targets": [
+        "web",
+        "cross-tab"
+      ]
+    },
+    {
+      "id": "J21",
+      "title": "接口及工具协议公开面",
+      "keywords": [
+        "接口契约",
+        "协议导出",
+        "OCP"
+      ],
+      "paths": [
+        "packages/protocol/src/contracts/",
+        "packages/protocol/src/ocp/",
+        "packages/protocol/src/httpContracts.ts"
+      ],
+      "reads": [],
+      "writes": [
+        "protocol.exports"
+      ],
+      "journey": "公开契约 → 调用方解析 → 响应或明确拒绝",
+      "identity": "schema + method + route",
+      "expect": "公开值与类型保持兼容；有效请求可被消费",
+      "counterexample": "丢失导出、旧版本或无效结构不得默认为合法",
+      "tests": [
+        "packages/protocol/src/__tests__/httpContracts.test.ts",
+        "packages/protocol/src/__tests__/ocpContracts.test.ts"
+      ],
+      "targets": [
+        "protocol",
+        "consumer"
+      ]
+    },
+    {
+      "id": "J22",
+      "title": "文献插件账号与查询",
+      "keywords": [
+        "文献插件",
+        "文献数据库"
+      ],
+      "paths": [
+        "packages/commercial/src/plugins/literatureDb/"
+      ],
+      "reads": [],
+      "writes": [
+        "research.plugin"
+      ],
+      "journey": "插件装配 → 账号状态 → 检索结果或明确错误",
+      "identity": "plugin + account + request",
+      "expect": "只回读所选账号的结果，未就绪须明示",
+      "counterexample": "账号过期和服务未配置不冒充成功",
+      "tests": [
+        "packages/commercial/src/plugins/literatureDb/builtinContract.test.ts",
+        "packages/commercial/src/plugins/literatureDb/accountState.test.ts",
+        "packages/commercial/src/plugins/literatureDb/jieyouHttpClient.test.ts"
+      ],
+      "targets": [
+        "isolated-plugin"
       ]
     }
   ],

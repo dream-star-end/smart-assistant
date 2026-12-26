@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto'
 import { loadRunHistoryStrict } from '../cronStore.js'
-import { ASSISTANT_DUTY_PREFIX, type CronJob } from '../cronTypes.js'
+import type { CronJob } from '../cronTypes.js'
+import { ASSISTANT_DUTY_PREFIX } from '../contracts/assistantDuty.js'
 import type { TaskboardDb } from '../taskboard/db/schema.js'
 import { personalBoard } from './officeQueue.js'
 
 export const CHANGE_PREFIX = ASSISTANT_DUTY_PREFIX + 'changes-'
-export { REPORT_PREFIX } from '../cronTypes.js'
+export { REPORT_PREFIX } from '../contracts/assistantDuty.js'
 
 export function isChangeDuty(job: CronJob): boolean {
   return job.id.startsWith(CHANGE_PREFIX)

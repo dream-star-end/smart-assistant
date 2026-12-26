@@ -281,14 +281,12 @@ export async function runFast(opts: FastCliOptions): Promise<number> {
   console.log(formatSelection(sel, source));
   // Advisory only: an unavailable or stale report cannot erase any selected gate.
   if (sel.files.length) {
-    const report = spawnSync(process.execPath, ["--import", "tsx", "scripts/impact/report.mjs", "--stdin", "--brief"], {
-      cwd: opts.cwd,
-      input: JSON.stringify(sel.files),
-      encoding: "utf8",
-      timeout: 5_000,
-    });
-    if (report.status === 0 && report.stdout?.trim()) console.log(report.stdout.trimEnd());
-    else console.warn("[check:v5:fast] 影响报告不可用，业务影响范围未知，仍按原选门执行。");
+    try {
+      const { brief } = await import("./impact/brief.mjs");
+      console.log(brief(opts.cwd, sel.files, sel.selected));
+    } catch {
+      console.warn("[check:v5:fast] 影响报告不可用，业务影响范围未知，仍按原选门执行。");
+    }
   }
 
   if (sel.selected.length === 0) {

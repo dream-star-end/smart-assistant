@@ -1,24 +1,31 @@
 import { execFileSync } from 'node:child_process'
+import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 
 // Keep the workflow classifier authoritative. Paths are NUL-delimited stdin, never shell source.
-export function classify(files) {
+export function classify(files, { root = '.', timeout = 60000, aggregate = false } = {}) {
   if (!files.length) return []
-  const source = readFileSync('.github/scripts/ci-commercial-paths-filter.sh', 'utf8')
+  const source = readFileSync(join(root, '.github/scripts/ci-commercial-paths-filter.sh'), 'utf8')
   const end = source.indexOf('\nscan_diff_range() {')
   if (end < 0 || !source.slice(0, end).includes('classify_path() {'))
     throw Error('CI classifier not recognized')
   const flags = execFileSync(
     'bash',
-    ['-c', source.slice(0, end) + readFileSync('scripts/impact/ci-areas.sh', 'utf8')],
+    [
+      '-c',
+      source.slice(0, end) +
+        (aggregate ? '\naggregate=1\n' : '\naggregate=0\n') +
+        readFileSync(join(root, 'scripts/impact/ci-areas.sh'), 'utf8'),
+    ],
     {
       input: `${files.join('\0')}\0`,
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
-      timeout: 60000,
+      timeout,
     },
   ).split('\n')
-  if (flags.pop() !== '' || flags.length !== files.length) throw Error('incomplete CI path sweep')
+  if (flags.pop() !== '' || flags.length !== (aggregate ? 1 : files.length))
+    throw Error('incomplete CI path sweep')
   return flags.map((s) => s.trim().split(' ').filter(Boolean))
 }
 
@@ -35,8 +42,8 @@ const lanes = {
   node_agent_go: ['build:node-agent', 'test:node-agent'],
   browser: ['test:browser'],
 }
-export function allocate(files, selected) {
-  const rows = classify(files)
+export function allocate(files, selected, options) {
+  const rows = classify(files, options)
   const areas = [...new Set(rows.flat())].sort()
   const deferred = areas.filter((a) => !lanes[a]?.every((g) => selected.includes(g)))
   return {
@@ -44,9 +51,11 @@ export function allocate(files, selected) {
     selected,
     areas,
     deferred,
-    paths: files.map((file, i) => ({
-      file,
-      deferred: rows[i].filter((a) => deferred.includes(a)),
-    })),
+    paths: options?.aggregate
+      ? []
+      : files.map((file, i) => ({
+          file,
+          deferred: rows[i].filter((a) => deferred.includes(a)),
+        })),
   }
 }

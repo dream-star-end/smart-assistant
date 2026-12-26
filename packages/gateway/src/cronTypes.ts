@@ -15,9 +15,7 @@ export function cronDeliveryId(jobId: string, dueMinuteKey: number): string {
   return `cron.${createHash('sha256').update(`${jobId}\0${dueMinuteKey}`).digest('hex')}`
 }
 
-// Exclusive namespace: duties use the cron executor, but only the owner's office UI may manage them.
-export const ASSISTANT_DUTY_PREFIX = 'oc-assistant-duty-'
-export const REPORT_PREFIX = ASSISTANT_DUTY_PREFIX + 'report-'
+export { ASSISTANT_DUTY_PREFIX, REPORT_PREFIX } from './contracts/assistantDuty.js'
 export const MAX_RUN_HISTORY_PER_JOB = 20
 export const MAX_RUN_SUMMARY_CHARS = 240
 export const DEFAULT_CRON_LABEL_MAX_CHARS = 50

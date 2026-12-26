@@ -52,3 +52,12 @@ OC_CODEX_CANDIDATE_IMAGE="$IMAGE_ID" node --import tsx --test packages/gateway/s
 使用 npm run impact:score -- "$OUT/holdout.json"。每个独立样本包含唯一 id、原始 files、人工冻结的 required 和 critical 业务链 ID 数组。加入 warmMs、previousWaitMs、waitMs 与 falsePasses 才计入完整样本。样本按时间隔离，不能把制定规则用过的案例作为留出集；关键漏项和未知明列。业务链召回只是代理指标，不等价于逐项验收覆盖。至少 30 例后再看 95% 召回、10% 无关上限、热 P95 2s、等待 P95 增幅 5% 及零关键漏项/假绿。另以连续 30 个新 PR 和同类 14 日补修追踪复核。即使满足也只是可评估，不自动升级为阻断。
 
 治理报告异常时保留原 CI 和域级检查，报告未知，不降低原检查强度。业务回退与检查器回退分开：保留旧媒体版本与回读，运行时未切换时不重放生成，不动历史账务或授权规则。上线前按当前发布规程另行验证。
+
+## 模块建议、责任缺口和快路径
+
+业务链和领域建议是两个不同层次。精确路径仍用 business-flows.json；business-domains.json 只维护模块 ID、用户结果、负控与参考用例。真正的源路径按 modules.json 的同一套 glob、最具体规则和歧义判断解析，非 TS 专轨在 special 中声明。新增模块、同优先级冲突、旧归属消失和不支持的输入分别保留，不把目录有归属算作行为覆盖。目录级测试不是每个文件都要跑的测试；优先检查实际引用、相邻回归及用户可观测结果。
+
+- 快选沿用已选门和同一进程，最多显示 4 条场景；CI 责任取真实分类器并集。缺失时提示，不减少任何门、不跑全量依赖扫描，不改交互会话。
+- 完整命令输出 domains.routes、hints、unmatched、retired 和 relatedTests。unknown 仍指未命中精确场景的文件，只有领域建议也不能发放业务通过。测试文件仅提示，不把它当生产写入。意图只在没有命中精确契约时建议领域。
+- 原有慢速索引同时输出 routing（direct、domainOnly、excluded、missing、drift）及每个增长键的责任模块。用 `node scripts/impact/debt.mjs BEFORE.json AFTER.json` 对照两份干净树索引；按表和完整键区分新增、加重、减轻、消失和未变，queue 按模块汇总。checkChanges 提示基线、检查器、范围或路由漂移。消失可能是改名、移动或范围变化，需证明原依赖已消除且接口和行为保持后才能销账。绝不从该报告自动改写基线。
+- 验证：`node --test scripts/__tests__/impact.test.mjs`；架构全量复核在快车道外使用 `npm run impact:inventory --silent`。不要混淆短路径用时、整套测试耗时和线上产品响应时间。

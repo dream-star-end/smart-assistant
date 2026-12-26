@@ -1,0 +1,2098 @@
+{
+  "schema": 1,
+  "special": {
+    "go.node-agent": {
+      "match": [
+        "packages/commercial/node-agent/**/*.go"
+      ]
+    },
+    "python.runtime": {
+      "match": [
+        "packages/commercial/agent-sandbox/platform-runtime/bin/*.py"
+      ]
+    },
+    "python.drivers": {
+      "match": [
+        "scripts/agent-remote/drivers/**/*.py"
+      ]
+    }
+  },
+  "domains": [
+    {
+      "id": "client-core-runtime",
+      "title": "跨端客户端内核与零DOM协议契约（基础设施）",
+      "modules": [
+        "client-core"
+      ],
+      "journey": "多端宿主适配器注入 → REST/WebSocket 与回合状态机 → 跨端一致的会话/待决策/鉴权状态",
+      "expect": "不依赖浏览器 DOM 即可在 Web/桌面/移动端以相同协议状态机处理重连、回合归并、凭证隔离与待决策队列",
+      "counterexample": "误引入 window/document DOM 依赖、跨实例 profileId/origin 凭证串台、迟到终帧覆盖当前轮次",
+      "tests": [
+        "packages/client-core/src/__tests__/zeroDom.test.ts",
+        "packages/client-core/src/__tests__/socketCore.test.ts",
+        "packages/client-core/src/__tests__/turnLifecycle.test.ts",
+        "packages/client-core/src/__tests__/pendingDecisionsController.test.ts",
+        "packages/client-core/src/__tests__/adaptersAndAuth.test.ts",
+        "packages/client-core/src/__tests__/connectionSelfHeal.test.ts",
+        "packages/client-core/src/api/__tests__/typedRestClient.test.ts"
+      ],
+      "targets": [
+        "client-core",
+        "web",
+        "desktop",
+        "mobile"
+      ],
+      "keywords": [
+        "客户端内核",
+        "零DOM",
+        "多端一致性",
+        "适配器契约",
+        "状态机",
+        "基础设施"
+      ]
+    },
+    {
+      "id": "client-web-design-primitives",
+      "title": "Web基础设计原语与安全渲染组件（通用工具/基础设施）",
+      "modules": [
+        "web-primitives"
+      ],
+      "journey": "业务域组件调用原语 → 设计令牌/弹窗/错误边界/公式与嵌入CSP处理 → 统一无耦合视觉与安全降级",
+      "expect": "弹窗、抽屉、主题令牌、分块错误边界与公式/嵌入安全封装可稳定复用于全站且不反向耦合业务逻辑",
+      "counterexample": "异步 chunk 加载失败导致整页白屏、弹窗焦点/关闭态异常、设计令牌漂移或公式分隔符误转义",
+      "tests": [
+        "packages/web-react/src/components/ChunkErrorBoundary.test.tsx",
+        "packages/web-react/src/components/ui/Modal.test.tsx",
+        "packages/web-react/src/components/ui/ConfirmDialog.test.tsx",
+        "packages/web-react/src/components/ui/WorkspacePageShell.test.tsx",
+        "packages/web-react/src/components/mathDelimiters.test.tsx",
+        "packages/web-react/src/lib/ui/statusTone.test.ts",
+        "packages/web-react/src/test/designTokens.test.ts"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "设计原语",
+        "基础组件",
+        "主题令牌",
+        "错误边界",
+        "通用工具",
+        "基础设施"
+      ]
+    },
+    {
+      "id": "client-web-api-and-adapters",
+      "title": "Web接口客户端、宿主适配与纯逻辑工具层（通用工具/基础设施）",
+      "modules": [
+        "web-lib"
+      ],
+      "journey": "前端视图与状态层调用 → 浏览器存储/跨标签刷新锁/REST客户端与纯计算工具 → 一致的接口契约与鉴权续期",
+      "expect": "多标签页并发刷新令牌由互斥锁串行协调，模型偏好、可见正文提取、上传进度与系统动作接口按契约返回",
+      "counterexample": "多标签并发刷新令牌触发误登出、隐藏控制块泄露为可见正文、接口拆分后路径或鉴权头丢失",
+      "tests": [
+        "packages/web-react/src/lib/adapters/webAdapters.test.ts",
+        "packages/web-react/src/lib/adapters/webSessionStorage.test.ts",
+        "packages/web-react/src/lib/api/apiSplit.test.ts",
+        "packages/web-react/src/lib/api/systemActionsApi.test.ts",
+        "packages/web-react/src/lib/refreshCrossTabLock.test.ts",
+        "packages/web-react/src/lib/modelPreferences.test.ts",
+        "packages/web-react/src/lib/assistantVisibleContent.test.ts",
+        "packages/web-react/src/sec-authrefresh.sec.test.tsx"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "接口客户端",
+        "浏览器适配",
+        "令牌刷新锁",
+        "纯逻辑工具",
+        "模型偏好",
+        "基础设施"
+      ]
+    },
+    {
+      "id": "client-web-chat-state-sync",
+      "title": "Web会话流式状态机、断线归并与持久化（状态基础设施）",
+      "modules": [
+        "web-state"
+      ],
+      "journey": "WebSocket帧/快照/历史回拉进入 → Reducer与游标去重归并 → 无串轮无丢失的本地持久化时间线",
+      "expect": "断线重连、多标签同步、在飞回合水合与历史分页合并后消息有序完整，旧轮迟到事件不清空或污染当前轮",
+      "counterexample": "乱序帧或重复终帧导致消息重复/空白、跨标签页丢失用户消息、刷新后在飞回合状态丢弃或错位",
+      "tests": [
+        "packages/web-react/src/lib/chat/durableTurnDispatch.test.ts",
+        "packages/web-react/src/lib/chat/truthReducer.test.ts",
+        "packages/web-react/src/lib/chat/sessionSnapshot.test.ts",
+        "packages/web-react/src/lib/chat/replayFrames.contract.test.ts",
+        "packages/web-react/src/lib/chat/tabSync.test.ts",
+        "packages/web-react/src/lib/chat/socket/serverHistoryMerge.test.ts",
+        "packages/web-react/src/lib/chat/permissionReconcile.test.ts",
+        "packages/web-react/src/lib/timeline/projectLifecycle.test.ts",
+        "packages/web-react/src/lib/persist.test.ts"
+      ],
+      "targets": [
+        "web",
+        "history"
+      ],
+      "keywords": [
+        "会话状态机",
+        "断线重连",
+        "消息归并",
+        "多标签同步",
+        "本地持久化",
+        "状态基础设施"
+      ]
+    },
+    {
+      "id": "client-web-hooks-orchestration",
+      "title": "Web路由鉴权编排与跨领域Hook桥接（编排基础设施）",
+      "modules": [
+        "web-hooks"
+      ],
+      "journey": "URL深链/鉴权事件/用户交互触发 → 领域Hook协调状态与副作用 → 各工作区视图与流式上下文同步更新",
+      "expect": "路由编解码、登录态同步、流式渲染隔离及编辑重发/工坊/蜂群/工作台桥接回调稳定衔接且不触发串流泄漏",
+      "counterexample": "切换会话后旧会话流回调写入新会话、未登录或账号切换时状态未清理、深链参数解析失效或异步chunk失败卡死",
+      "tests": [
+        "packages/web-react/src/hooks/useAppRoute.test.ts",
+        "packages/web-react/src/hooks/useAuthSessionSync.test.tsx",
+        "packages/web-react/src/hooks/useChatSocket.test.ts",
+        "packages/web-react/src/hooks/streamingIsolation.test.tsx",
+        "packages/web-react/src/hooks/useChatCardActionsEditResend.test.tsx",
+        "packages/web-react/src/hooks/useStudioWorkflow.test.ts",
+        "packages/web-react/src/hooks/useSwarmUi.test.tsx",
+        "packages/web-react/src/hooks/useWorkbenchBridge.test.ts"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "路由编解码",
+        "鉴权同步",
+        "流式隔离",
+        "Hook编排",
+        "深链跳转",
+        "基础设施"
+      ]
+    },
+    {
+      "id": "client-web-app-shell-boot",
+      "title": "Web应用冷启动、路由外壳与全局拖拽装配",
+      "modules": [
+        "web-app"
+      ],
+      "journey": "访问主站或管理端入口 → AppShellGate鉴权/懒加载与视口路由 → 进入对应工作区并响应全局弹窗与文件拖放",
+      "expect": "冷启动快速呈现可用外壳，按路由按需加载工作区或管理端容器，全局文件拖放与弹窗协调不阻塞主界面",
+      "counterexample": "冷启动死循环卡在加载门、懒加载视图异常无降级、桌面/移动视口切换后主工作区丢失或拖放遮罩卡死",
+      "tests": [
+        "packages/web-react/src/App.test.tsx",
+        "packages/web-react/src/App.coldStart.test.tsx",
+        "packages/web-react/src/AppShellGate.test.tsx",
+        "packages/web-react/src/appLazyViews.test.ts",
+        "packages/web-react/src/components/AppDialogs.test.tsx",
+        "packages/web-react/src/components/GlobalFileDropOverlay.test.tsx",
+        "packages/web-react/src/admin/AdminShell.test.tsx"
+      ],
+      "targets": [
+        "web",
+        "admin"
+      ],
+      "keywords": [
+        "冷启动",
+        "应用外壳",
+        "懒加载",
+        "视口路由",
+        "全局拖放",
+        "工作区装配"
+      ]
+    },
+    {
+      "id": "client-web-chat-thread",
+      "title": "Web对话主链、输入发送、消息与工具卡渲染",
+      "modules": [
+        "web-domain-chat"
+      ],
+      "journey": "用户在输入栏选模/附文件并发送 → 实时消息流、Markdown/代码块与工具执行卡渲染 → 审批交互、停止、编辑重发或分享回放",
+      "expect": "流式输出与历史消息完整可见无空白，工具卡折叠/展开与审批确认正常，停止与编辑重发去重可靠且分享页可只读回放",
+      "counterexample": "重复点击发送产生重复轮次、流式Markdown/代码围栏崩溃空白、工具错误误显阻断红卡、分享会话暴露可写操作",
+      "tests": [
+        "packages/web-react/src/components/Composer.test.tsx",
+        "packages/web-react/src/components/Composer.editResend.test.tsx",
+        "packages/web-react/src/components/MessageRenderer.test.tsx",
+        "packages/web-react/src/components/Markdown.test.tsx",
+        "packages/web-react/src/components/ToolCard.test.tsx",
+        "packages/web-react/src/components/ModelSelector.test.tsx",
+        "packages/web-react/src/components/chat/PermissionCard.test.tsx",
+        "packages/web-react/src/components/SharedSessionPage.test.tsx",
+        "e2e/session-display/tests/01-login-relogin-display.spec.ts",
+        "e2e/session-display/tests/03-reconnect-inflight.spec.ts",
+        "e2e/session-display/tests/07-resend-dedup.spec.ts",
+        "e2e/session-display/tests/10-stop-turn.spec.ts"
+      ],
+      "targets": [
+        "web",
+        "e2e-browser"
+      ],
+      "keywords": [
+        "对话主链",
+        "输入框发送",
+        "消息渲染",
+        "工具卡片",
+        "模型选择器",
+        "编辑重发",
+        "分享回放"
+      ]
+    },
+    {
+      "id": "client-web-sidebar-projects",
+      "title": "Web侧栏会话导航、项目工作区与待决策停靠",
+      "modules": [
+        "web-domain-sidebar"
+      ],
+      "journey": "侧栏或命令面板检索/切换 → 项目层级、会话状态点、项目资产与待决策停靠区 → 精准定位目标会话或项目资料",
+      "expect": "虚拟列表流畅展示会话运行状态点与累计用时，项目新建/设置/归档与资产预览同步更新，待决策项可一键定位处理",
+      "counterexample": "会话状态点与实际运行态不一致、长列表滚动掉帧或错行、项目切换后资产列表串项、命令面板快捷键无响应",
+      "tests": [
+        "packages/web-react/src/components/Sidebar.test.tsx",
+        "packages/web-react/src/components/CommandPalette.test.tsx",
+        "packages/web-react/src/components/ProjectAssetsPanel.test.tsx",
+        "packages/web-react/src/components/project/ProjectHome.test.tsx",
+        "packages/web-react/src/components/sidebar/PendingDecisionsDock.test.tsx",
+        "packages/web-react/src/components/sidebar/VirtualList.test.tsx"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "侧栏导航",
+        "项目工作区",
+        "会话状态点",
+        "项目资产",
+        "命令面板",
+        "待决策停靠"
+      ]
+    },
+    {
+      "id": "client-web-workbench-preview",
+      "title": "Web右侧工作台、实时浏览器接管与产物预览批注",
+      "modules": [
+        "web-domain-workbench"
+      ],
+      "journey": "会话点击产物/容器预览或浏览器接管 → InspectorPanel加载实时浏览器舞台、文档/代码产物或图片批注器 → 用户交互接管或批注回传",
+      "expect": "右侧工作台按增量流畅展示实时浏览器画面并支持人工接管/自动续跑，容器网页、Office文档与图片缩放批注清晰可用",
+      "counterexample": "实时浏览器接管后未解除锁定或画面卡死、产物预览错读旧版本/无法打开、图片批注保存坐标偏移或阻塞主对话滚动",
+      "tests": [
+        "packages/web-react/src/components/InspectorPanel.test.tsx",
+        "packages/web-react/src/components/InspectorPanel.browser.test.tsx",
+        "packages/web-react/src/components/InspectorPanel.outputs.test.tsx",
+        "packages/web-react/src/components/ContainerWebPreview.test.tsx",
+        "packages/web-react/src/components/chat/LiveBrowserStage.test.tsx",
+        "packages/web-react/src/components/chat/DeliverableRichPreview.test.tsx",
+        "packages/web-react/src/components/ImageAnnotationEditor.test.tsx"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "右侧工作台",
+        "实时浏览器",
+        "人工接管",
+        "容器预览",
+        "产物预览",
+        "图片批注"
+      ]
+    },
+    {
+      "id": "client-web-intelligent-ui",
+      "title": "Web智能界面卡片、OpenUI渲染与系统确认卡",
+      "modules": [
+        "web-domain-iui"
+      ],
+      "journey": "助手输出结构化UI/OpenUI/系统提案块 → 智能界面注册表安全校验与渲染 → 用户完成图表联动、选项点选或系统动作确认",
+      "expect": "已注册智能组件与系统提案确认卡按契约渲染并回传明确操作回执，未注册或异常块被安全隔离不破坏对话流",
+      "counterexample": "未注册组件越权渲染或抛出未捕获异常拖垮消息流、系统确认卡重复提交触发二次执行、只读分享态误暴露写按钮",
+      "tests": [
+        "packages/web-react/src/components/iui/IuiBlock.test.tsx",
+        "packages/web-react/src/components/iui/SystemActionBlock.test.tsx",
+        "packages/web-react/src/components/iui/governanceApproval.test.tsx",
+        "packages/web-react/src/components/iui/P0S1UnregisteredIsolation.test.tsx"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "智能界面",
+        "OpenUI",
+        "系统确认卡",
+        "交互卡片",
+        "治理审批",
+        "组件隔离"
+      ]
+    },
+    {
+      "id": "client-web-swarm-taskboard",
+      "title": "Web多智能体蜂群圆桌协作与四列任务看板",
+      "modules": [
+        "web-domain-swarm"
+      ],
+      "journey": "进入蜂群/圆桌对话或任务看板 → 查看成员进展/委派跟踪并执行任务流转与定时任务配置 → 看板列状态与成员产出实时一致",
+      "expect": "蜂群面板、圆桌讨论、委派进度条与四列任务看板拖拽/筛选/审批流转准确反映服务端状态且终态不误占在办队列",
+      "counterexample": "跨列拖拽后顺序或状态回弹不一致、只读围栏下误允许他人改单、委派成员卡在运行态不收敛或定时任务列表空白",
+      "tests": [
+        "packages/web-react/src/components/chat/SwarmBoard.test.tsx",
+        "packages/web-react/src/components/chat/RoundtableBoard.test.tsx",
+        "packages/web-react/src/components/chat/TeamPanel.test.tsx",
+        "packages/web-react/src/components/chat/PinnedDelegateTracker.test.tsx",
+        "packages/web-react/src/components/taskboard/taskboard.test.tsx",
+        "packages/web-react/src/components/taskboard/boardMove.test.tsx"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "蜂群协作",
+        "圆桌讨论",
+        "多智能体",
+        "委派追踪",
+        "任务看板",
+        "定时任务"
+      ]
+    },
+    {
+      "id": "client-web-media-studio",
+      "title": "Web媒体工坊DAG画布创作与媒体任务中心",
+      "modules": [
+        "web-domain-studio"
+      ],
+      "journey": "打开媒体工坊或媒体任务中心 → 编排图/视频/配乐/语音DAG节点并配置参数 → 实时跟踪生成版本、剪辑审核与成品导出",
+      "expect": "画布节点连线、生图/视频/音乐/音色工作流与最终成片导出状态与当前成功版本严格对应，媒体任务中心可统一回溯",
+      "counterexample": "非法画幅/时长组合未被拦截即提交、导出下载命中失败或过期旧版本、切换项目后画布节点或素材引用串台",
+      "tests": [
+        "packages/web-react/src/components/studio/StudioApp.test.tsx",
+        "packages/web-react/src/components/studio/StudioWorkflowShell.test.tsx",
+        "packages/web-react/src/components/studio/workflow/WorkflowCanvas.test.tsx",
+        "packages/web-react/src/components/studio/FinalExport.test.tsx",
+        "packages/web-react/src/components/MediaTaskCenter.test.tsx"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "媒体工坊",
+        "DAG画布",
+        "视频剪辑",
+        "音色配乐",
+        "成品导出",
+        "媒体任务中心"
+      ]
+    },
+    {
+      "id": "client-web-sites-workspace",
+      "title": "Web持久化建站管理、云数据库恢复与站点支付配置",
+      "modules": [
+        "web-domain-sites"
+      ],
+      "journey": "进入站点工作区 → 管理已发布站点、部署历史、云端PG数据库备份恢复与收款结账页 → 站点配置与预览状态准确同步",
+      "expect": "站点列表、标签页切换、缩略图预览、云数据库恢复确认与支付收银台流程完整可执行，危险操作具备明确二次确认",
+      "counterexample": "数据库恢复未核对目标站点/版本导致误覆盖、收款配置状态与结账页脱节、部署列表缓存滞后显示旧线上状态",
+      "tests": [
+        "packages/web-react/src/components/sites/SitesWorkspaceView.test.tsx",
+        "packages/web-react/src/components/sites/SiteOverhaulTabs.test.tsx",
+        "packages/web-react/src/components/sites/SiteDbRestore.test.tsx",
+        "packages/web-react/src/components/sites/__tests__/SitePayTab.test.tsx"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "持久化建站",
+        "站点管理",
+        "云数据库恢复",
+        "站点支付",
+        "部署预览"
+      ]
+    },
+    {
+      "id": "client-web-manage-org-tutorials",
+      "title": "Web能力管理中心、组织计费与教程案例社区",
+      "modules": [
+        "web-domain-manage"
+      ],
+      "journey": "进入管理中心/组织中心/教程广场 → 配置技能、插件、自动化、记忆、专家或组织成员/账单与发布教程 → 配置生效且案例可回放",
+      "expect": "技能编辑、插件启停、定时任务、长期记忆、组织订阅/发票与会话发布教程闭环均能正确落盘并即时反馈",
+      "counterexample": "无权限成员越权修改组织账单或团队配置、教程发布泄露私有敏感内容或回放失败、自动化/技能保存后列表未刷新",
+      "tests": [
+        "packages/web-react/src/components/manage/SkillsWorkspaceView.test.tsx",
+        "packages/web-react/src/components/manage/PluginsWorkspaceView.test.tsx",
+        "packages/web-react/src/components/manage/AutomationsWorkspaceView.test.tsx",
+        "packages/web-react/src/components/manage/MemoryWorkspaceView.test.tsx",
+        "packages/web-react/src/components/org/OrgWorkspaceView.test.tsx",
+        "packages/web-react/src/components/tutorials/TutorialReplay.test.tsx",
+        "packages/web-react/src/components/publish/publish.test.tsx"
+      ],
+      "targets": [
+        "web"
+      ],
+      "keywords": [
+        "技能管理",
+        "插件市场",
+        "自动化任务",
+        "长期记忆",
+        "组织计费",
+        "教程案例"
+      ]
+    },
+    {
+      "id": "client-web-auth-settings",
+      "title": "Web登录鉴权引导、设备配对与个人设置中心",
+      "modules": [
+        "web-domain-settings"
+      ],
+      "journey": "访问登录门/桌面配对页或打开设置中心 → 完成账号鉴权、连接器授权、支付订阅、快捷键与设备绑定 → 个人配置与额度状态持久生效",
+      "expect": "登录与账号切换清晰无串态，桌面端/原生端授权配对顺利回调，连接器、消息通道、API密钥、用量与偏好设置正确保存",
+      "counterexample": "账号切换后残留上一账号凭证或提示未弹出、桌面配对码失效无明确报错、快捷键冲突未提示或支付弹窗状态卡死",
+      "tests": [
+        "packages/web-react/src/components/AuthGate.test.tsx",
+        "packages/web-react/src/components/SettingsCenter.test.tsx",
+        "packages/web-react/src/components/DesktopEnrollPage.test.tsx",
+        "packages/web-react/src/components/settings/AccountTab.test.tsx",
+        "packages/web-react/src/components/settings/ConnectorsTab.test.tsx",
+        "packages/web-react/src/components/settings/PaymentDialogs.test.tsx",
+        "packages/web-react/src/components/settings/DesktopDevicesSection.test.tsx"
+      ],
+      "targets": [
+        "web",
+        "desktop"
+      ],
+      "keywords": [
+        "登录鉴权",
+        "个人设置",
+        "连接器授权",
+        "设备配对",
+        "充值订阅",
+        "快捷键配置"
+      ]
+    },
+    {
+      "id": "client-web-admin-console",
+      "title": "Web管理后台运营总览、算力账号池与治理巡检",
+      "modules": [
+        "web-domain-admin"
+      ],
+      "journey": "管理员登录后台路由 → 访问总览/用户/组织/远端池/宿主机/容器/账本/治理与追踪瀑布图 → 实时观测系统态势并执行运营管控",
+      "expect": "非管理员访问被鉴权拦截，各后台子页路由、筛选分页、远端池调度、治理配置与告警审计数据准确展示并可安全操作",
+      "counterexample": "普通用户越权进入管理后台页面、管理接口错误未提示静默为空、高危运维操作缺少确认或路由元数据失配导致404",
+      "tests": [
+        "packages/web-react/src/admin/__tests__/router.test.tsx",
+        "packages/web-react/src/admin/__tests__/adminApi.test.ts",
+        "packages/web-react/src/admin/auth.test.tsx",
+        "packages/web-react/src/admin/pages/dashboard/__tests__/dashboard.test.tsx",
+        "packages/web-react/src/admin/pages/users/__tests__/users.test.tsx",
+        "packages/web-react/src/admin/pages/remotePools/__tests__/remotePools.test.tsx",
+        "packages/web-react/src/admin/pages/governance/GovernancePage.test.tsx"
+      ],
+      "targets": [
+        "web",
+        "admin"
+      ],
+      "keywords": [
+        "管理后台",
+        "运营总览",
+        "账号池",
+        "远端池",
+        "宿主机容器",
+        "治理审计"
+      ]
+    },
+    {
+      "id": "client-desktop-host-shell",
+      "title": "桌面端Electron外壳、本机网关代理、反向隧道与托管巡航",
+      "modules": [
+        "app-desktop"
+      ],
+      "journey": "启动桌面端原生窗口/托盘 → 完成设备配对、本机网关与WSS反向隧道建连 → 支持本机执行审批、自动更新与桌面Pilot控制",
+      "expect": "原生标题栏/菜单/托盘与协议回调符合系统体验，本机代理与隧道断线自愈、安全审批窗拦截敏感命令且客户端内核契约一致",
+      "counterexample": "配对撤销或Killswitch开启后仍保持未授权隧道、工作区路径越界未被审批拦截、恶意更新包或失配SPKI证书被放行",
+      "tests": [
+        "apps/desktop/test/desktop-bootstrap.test.mjs",
+        "apps/desktop/test/desktop-chrome.test.mjs",
+        "apps/desktop/test/client-core-conformance.test.ts",
+        "apps/desktop/test/host-gateway-integration.test.mjs",
+        "apps/desktop/test/p1-host-tunnel.test.mjs",
+        "apps/desktop/test/approval-bridge.test.mjs",
+        "apps/desktop/test/pilot-controller.test.mjs",
+        "apps/desktop/test/update-checker.test.mjs",
+        "apps/desktop/src/__tests__/pendingDecisionsBridge.test.mjs"
+      ],
+      "targets": [
+        "desktop"
+      ],
+      "keywords": [
+        "桌面端",
+        "Electron外壳",
+        "本机模式",
+        "反向隧道",
+        "审批窗口",
+        "自动更新",
+        "桌面巡航"
+      ]
+    },
+    {
+      "id": "client-mobile-capacitor-shell",
+      "title": "移动端Capacitor原生壳、安全存储适配与待决策运行时",
+      "modules": [
+        "app-mobile"
+      ],
+      "journey": "移动端拉起System Browser PKCE登录与深链回调 → 5项原生适配器接管安全存储/刷新锁/生命周期 → 运行待决策与会话持久化",
+      "expect": "按(profileId, origin, userId)严格隔离多实例刷新令牌，深链回调与单进程刷新锁正确衔接client-core契约并响应待决策流转",
+      "counterexample": "伪造或畸形openclaude://深链回调被放行、多实例切换发生令牌键碰撞、并发刷新令牌竞态导致登录态失效",
+      "tests": [
+        "apps/mobile/test/mobile-adapters.test.mjs",
+        "apps/mobile/test/client-core-conformance.test.ts",
+        "apps/mobile/src/__tests__/pendingDecisionsRuntime.test.mjs"
+      ],
+      "targets": [
+        "mobile"
+      ],
+      "keywords": [
+        "移动端壳",
+        "Capacitor",
+        "PKCE深链",
+        "安全存储适配",
+        "待决策运行时"
+      ]
+    },
+    {
+      "id": "client-android-native-app",
+      "title": "Android纯原生客户端流式对话、抽屉二级页与断线归并",
+      "modules": [
+        "app-android"
+      ],
+      "journey": "Android原生登录与KeyStore解密 → RFC 6455 WebSocket直连/ws/user-chat-bridge → 单主画布流式对话、抽屉待确认/探索/设置与断线重连归并",
+      "expect": "前后台切换与切网后快速恢复在飞回合，旧轮迟到终帧或重复reconcile不破坏当前在飞轮次游标与缓冲，历史可完整回读",
+      "counterexample": "旧轮A迟到终帧误清正在生成的轮次B或重置frameSeq/ACK定时器、重复终帧触发二次刷新、无JDK/离线构建验签失配",
+      "tests": [
+        "scripts/__tests__/nativeReconcile.test.mjs"
+      ],
+      "targets": [
+        "android"
+      ],
+      "keywords": [
+        "Android原生",
+        "安卓客户端",
+        "流式对话",
+        "断线归并",
+        "离线缓存"
+      ]
+    },
+    {
+      "id": "client-harmony-native-app",
+      "title": "HarmonyOS NEXT纯原生客户端流式对话、抽屉二级页与断线归并",
+      "modules": [
+        "app-harmony"
+      ],
+      "journey": "鸿蒙ArkTS客户端PKCE登录与AssetStore托管 → NetworkKit WebSocket直连对话流 → 单主画布合帧渲染、抽屉二级页与断线归并",
+      "expect": "前后台与切网重连后在飞回合不丢帧不闪烁，旧轮迟到/中断/tape终帧严格隔离不清空当前活跃轮次，当前终帧准确收敛并触发回读",
+      "counterexample": "旧轮A迟到或tape_commit终帧误清轮次B的流式缓冲与ACK、重复终帧多次触发回调、缺少clientMessageId的旧协议终帧被静默丢弃",
+      "tests": [
+        "scripts/__tests__/nativeReconcile.test.mjs"
+      ],
+      "targets": [
+        "harmony"
+      ],
+      "keywords": [
+        "鸿蒙原生",
+        "HarmonyOS",
+        "ArkTS客户端",
+        "流式对话",
+        "断线归并"
+      ]
+    },
+    {
+      "id": "gate-http-ws-gateway-entry",
+      "title": "网关 HTTP/WS 接入、鉴权与分段文件传输",
+      "modules": [
+        "gateway-interface"
+      ],
+      "journey": "Web/桌面客户端经 HTTP 与 WebSocket 接入网关 → auth 校验 JWT 令牌并分发至 routes/*（会话 CRUD/搜索/归档、项目路由、分段上传与 Range/CAS 媒体回源）→ 客户端收到合法响应帧、分页会话列表或可断点续传的媒体流",
+      "expect": "合法凭据可稳定完成会话/项目读写、大文件分片上传与 Range 媒体拉取，非法或过期令牌被明确拒绝且不泄露租户数据",
+      "counterexample": "JWT 过期或签名被篡改、上传分片越界或缺少必填字段的 PATCH 会话请求仍返回 200 并写入非法状态",
+      "tests": [
+        "packages/gateway/src/__tests__/authJwtFreeze.test.ts",
+        "packages/gateway/src/__tests__/httpRouteTables.test.ts",
+        "packages/gateway/src/__tests__/httpRange.test.ts",
+        "packages/gateway/src/__tests__/clientSessionsPatchValidation.test.ts",
+        "packages/gateway/src/__tests__/chatProjectRoutes.test.ts"
+      ],
+      "targets": [
+        "Gateway HTTP/WS 服务",
+        "Web 与桌面客户端接入层"
+      ],
+      "keywords": [
+        "网关路由",
+        "HTTP接入",
+        "WebSocket",
+        "JWT鉴权",
+        "分片上传",
+        "Range下载",
+        "会话CRUD"
+      ]
+    },
+    {
+      "id": "gate-turn-dispatch-queue",
+      "title": "对话轮次调度、消息排队与空闲恢复",
+      "modules": [
+        "gateway-turn"
+      ],
+      "journey": "用户连续发送消息或进入空闲等待 → inboundDispatch 与 promptQueueCoordinator 按序排队并经 turnAuthorityRuntime 分配权威轮次 → boxIdleCompact/boxIdleRecovery 处理空闲压缩、空轮次兜底与终止态结算，前端收到有序输出帧与用量统计",
+      "expect": "并发输入严格串行不串话、空完成轮次有明确兜底、空闲回收与恢复后对话可继续推进且无重复回放",
+      "counterexample": "连发两条指令导致同一会话并发抢占执行、空轮次静默卡死无终态，或空闲压缩后丢失排队中的后续提示词",
+      "tests": [
+        "packages/gateway/src/__tests__/promptQueueCoordinator.test.ts",
+        "packages/gateway/src/__tests__/turnDispatchInbox.test.ts",
+        "packages/gateway/src/__tests__/emptyCompletedTurn.test.ts",
+        "packages/gateway/src/__tests__/boxIdleRecovery.test.ts",
+        "packages/gateway/src/__tests__/boxIdleCompact.test.ts"
+      ],
+      "targets": [
+        "Gateway 轮次调度器",
+        "Web/IM 对话消息时间线"
+      ],
+      "keywords": [
+        "轮次调度",
+        "提示词队列",
+        "排队执行",
+        "空闲压缩",
+        "空闲恢复",
+        "空轮次兜底",
+        "权威轮次"
+      ]
+    },
+    {
+      "id": "gate-session-project-continuity",
+      "title": "会话生命周期、模型切换交接与项目上下文",
+      "modules": [
+        "gateway-session"
+      ],
+      "journey": "用户新建或恢复历史会话、绑定项目资产或中途切换模型 → sessionCreate/resumeStore/projectContextRuntime 加载历史与项目索引，modelSwitchCheckpointHandoff 生成切换检查点 → 刷新页面或切换模型后会话历史、项目资产索引与上下文连续无断层",
+      "expect": "跨天恢复、服务重启与多模型切换均保持会话上下文与项目绑定一致，且自动压缩状态正确同步",
+      "counterexample": "切换模型后丢失历史上下文或未写检查点回退、绑定项目后未生效或会话间上下文互相串扰",
+      "tests": [
+        "packages/gateway/src/__tests__/modelSwitchMatrix.test.ts",
+        "packages/gateway/src/__tests__/prepareModelSwitchCheckpointFallback.test.ts",
+        "packages/gateway/src/__tests__/multiDayResumeRetention.test.ts",
+        "packages/gateway/src/__tests__/projectAssetCollector.test.ts",
+        "packages/gateway/src/__tests__/projectContextRuntime.test.ts"
+      ],
+      "targets": [
+        "Gateway 会话管理器",
+        "Web 侧栏会话与项目工作区"
+      ],
+      "keywords": [
+        "会话恢复",
+        "模型切换",
+        "检查点交接",
+        "项目上下文",
+        "项目资产",
+        "自动压缩",
+        "会话持久化"
+      ]
+    },
+    {
+      "id": "gate-engine-execution-adapters",
+      "title": "多推理引擎适配、常驻进程与流式解析",
+      "modules": [
+        "gateway-engines"
+      ],
+      "journey": "调度层将轮次下发至 CCB / Antigravity / Codex / Cursor 等引擎适配器 → 启动或复用常驻子进程并挂载死锁守卫与流协议解析 → 向网关输出标准化的思考、文本、工具事件与用量回执",
+      "expect": "各引擎适配器均可按统一事件协议产出流式响应，遇死锁或计划关闭时可安全回收进程而不拖垮网关",
+      "counterexample": "引擎子进程卡死未触发 deadlock 回收导致会话永久挂起，或流式事件解析丢帧导致正文截断与孤儿进程泄漏",
+      "tests": [
+        "packages/gateway/src/__tests__/antigravityAdapter.test.ts",
+        "packages/gateway/src/__tests__/antigravityDeadlockReclaim.test.ts",
+        "packages/gateway/src/__tests__/ccbAdapterTurnParity.test.ts",
+        "packages/gateway/src/__tests__/codexAdapterTurnParity.test.ts",
+        "packages/gateway/src/engine/ccbAdapterPlannedShutdown.test.ts"
+      ],
+      "targets": [
+        "Gateway 引擎适配层",
+        "容器内多引擎子进程运行时"
+      ],
+      "keywords": [
+        "推理引擎",
+        "Antigravity适配",
+        "CCB适配",
+        "Codex适配",
+        "常驻进程",
+        "死锁回收",
+        "流式解析"
+      ]
+    },
+    {
+      "id": "gate-runtime-orchestration-sandbox",
+      "title": "运行时编排、执行沙箱、圆桌协作与远程泳道",
+      "modules": [
+        "gateway-runtime"
+      ],
+      "journey": "Agent 触发工具调用、圆桌讨论、自主助理编排或远程执行泳道 → execEnv（动作策略/能力令牌/COW 沙箱/凭证代理）、roundtable、assistant、remotePool、inferencePool 与 storageSeam 协同调度 → 在隔离边界内完成执行并回传可审计收据与胶囊状态",
+      "expect": "高危工具受动作策略与沙箱隔离约束、圆桌与远程泳道可独立启停并保持状态一致性、凭证代理不向子进程泄漏明文密钥",
+      "counterexample": "工具绕过 actionPolicy 或 COW 沙箱直接修改受保护目录、圆桌停止后成员继续运行，或远程泳道取消后仍产生幽灵工具回执",
+      "tests": [
+        "packages/gateway/src/__tests__/actionPolicyEngine.test.ts",
+        "packages/gateway/src/execEnv/__tests__/cowSandbox.test.ts",
+        "packages/gateway/src/execEnv/__tests__/capabilityToken.test.ts",
+        "packages/gateway/src/roundtable/__tests__/roundtableRuntime.test.ts",
+        "packages/gateway/src/remotePool/__tests__/laneRuntimeLifecycle.test.ts",
+        "packages/gateway/src/storageSeam/__tests__/capsuleSessionIsolation.test.ts"
+      ],
+      "targets": [
+        "Gateway 核心运行时与执行沙箱",
+        "圆桌模式与远程执行泳道"
+      ],
+      "keywords": [
+        "执行沙箱",
+        "动作策略",
+        "能力令牌",
+        "圆桌讨论",
+        "远程泳道",
+        "自主助理",
+        "存储接缝"
+      ]
+    },
+    {
+      "id": "gate-multi-agent-delegation",
+      "title": "多 Agent 子任务委派、并发配额与回调回收",
+      "modules": [
+        "gateway-delegation"
+      ],
+      "journey": "主 Agent 发起单任务委派或并发扇出 → 校验递归深度与并发容量配额，路由至目标引擎（Antigravity/Grok/CCB 等）并维护托管作业与取消信号 → 子任务完成后通过回调归属校验将结果与成本精确汇回父会话",
+      "expect": "同步/异步委派与续跑按预期返回子任务结论，超配额或取消指令即时生效且无僵尸子作业残留",
+      "counterexample": "超出并发或递归上限仍放行导致委派风暴、取消子任务后迟到回调污染已结束父会话，或跨路由委派丢失成本归集",
+      "tests": [
+        "packages/gateway/src/__tests__/delegateCapacityReject.test.ts",
+        "packages/gateway/src/__tests__/delegateAsyncJobs.test.ts",
+        "packages/gateway/src/__tests__/delegateResume.test.ts",
+        "packages/gateway/src/__tests__/delegateAntigravityRoute.test.ts",
+        "packages/gateway/src/__tests__/collaboratorAgents.test.ts"
+      ],
+      "targets": [
+        "Gateway 委派调度器",
+        "多 Agent 协作会话"
+      ],
+      "keywords": [
+        "子任务委派",
+        "多Agent协作",
+        "并发配额",
+        "委派取消",
+        "异步回调",
+        "委派续跑"
+      ]
+    },
+    {
+      "id": "gate-advisor-consult-readonly",
+      "title": "顾问模式只读会诊与路由隔离",
+      "modules": [
+        "gateway-advisor"
+      ],
+      "journey": "用户开启顾问模式或主 Agent 发起顾问咨询 → advisorConfigStore 与 advisorMode 选定顾问路由（Codex/Antigravity/CCB）并以只读策略发起会诊 → 返回独立审查/策略建议且不触发任何写操作",
+      "expect": "顾问咨询可跨重启维持配置并输出结构化建议，只读约束在所有引擎路由上强制生效",
+      "counterexample": "顾问轮次越权调用写入/修改工具、关闭顾问模式后仍错误路由至顾问引擎，或重启后丢失顾问配置",
+      "tests": [
+        "packages/gateway/src/__tests__/advisorMode.test.ts",
+        "packages/gateway/src/__tests__/advisorNoWriteTurn.test.ts",
+        "packages/gateway/src/__tests__/advisorConfigStore.test.ts",
+        "packages/gateway/src/__tests__/advisorCodexRoute.test.ts",
+        "packages/gateway/src/__tests__/advisorConsultRestart.test.ts"
+      ],
+      "targets": [
+        "Gateway 顾问路由服务",
+        "只读顾问执行端"
+      ],
+      "keywords": [
+        "顾问模式",
+        "只读会诊",
+        "顾问路由",
+        "方案审查",
+        "无写约束"
+      ]
+    },
+    {
+      "id": "gate-permissions-askuser-guard",
+      "title": "交互式用户确认、路径 ACL 与桥接白名单门控",
+      "modules": [
+        "gateway-permissions"
+      ],
+      "journey": "Agent 发起敏感文件读写、内部桥接调用或需用户拍板的交互提问 → pathAcl/gatewayFilePolicy/bridgeApiAllowlist 执行边界拦截，askUserWaiter 与 detachedAskUser 挂起并在客户端断连时持久化待决问题 → 用户确认或拒绝后恢复执行或阻断操作",
+      "expect": "未授权路径与非白名单桥接 API 被严格拦截，用户确认卡在断线重连后仍可正常提交并精确结算等待者",
+      "counterexample": "路径穿越绕过 pathAcl 读取容器敏感目录、客户端断连导致挂起提问永久丢失，或拒绝审批后工具仍继续执行",
+      "tests": [
+        "packages/gateway/src/__tests__/pathAcl.test.ts",
+        "packages/gateway/src/__tests__/bridgeApiAllowlist.test.ts",
+        "packages/gateway/src/__tests__/askUserWaiter.test.ts",
+        "packages/gateway/src/__tests__/detachedAskUserPersist.test.ts",
+        "packages/gateway/src/__tests__/askUserHybridWait.test.ts"
+      ],
+      "targets": [
+        "Gateway 权限与审批门控",
+        "Web/IM 交互确认界面"
+      ],
+      "keywords": [
+        "路径权限",
+        "ACL门控",
+        "桥接白名单",
+        "用户确认",
+        "断连持久提问",
+        "审批拦截"
+      ]
+    },
+    {
+      "id": "gate-cron-scheduled-delivery",
+      "title": "定时任务调度、原会话续跑与多渠道投递",
+      "modules": [
+        "gateway-cron"
+      ],
+      "journey": "用户创建一次性提醒或周期 Cron 任务（可指定 resume origin-session）→ cronExpr 与 cronJobRunner 到点按模型策略和并发守卫触发执行并上报心跳 → cronDeliver/cronChannels 将执行结果投递至目标 Web/IM 渠道",
+      "expect": "定时任务按时触发不重发不漏发，支持恢复原会话上下文执行，并把结果准确送达绑定渠道",
+      "counterexample": "Cron 并发重入导致同一时刻重复触发、原会话此前失败 epoch 未推进致任务卡死，或任务执行后丢失渠道投递",
+      "tests": [
+        "packages/gateway/src/__tests__/cron.test.ts",
+        "packages/gateway/src/__tests__/cronConcurrency.test.ts",
+        "packages/gateway/src/__tests__/cronDeliver.test.ts",
+        "packages/gateway/src/__tests__/cronOriginSession.test.ts",
+        "packages/gateway/src/__tests__/cronModelPolicy.test.ts"
+      ],
+      "targets": [
+        "Gateway Cron 调度器",
+        "管理中心定时任务页与消息渠道"
+      ],
+      "keywords": [
+        "定时任务",
+        "Cron调度",
+        "一次性提醒",
+        "原会话续跑",
+        "渠道投递",
+        "并发防重"
+      ]
+    },
+    {
+      "id": "gate-taskboard-workflow",
+      "title": "任务看板工单状态机、流水线与巡检执行",
+      "modules": [
+        "gateway-taskboard"
+      ],
+      "journey": "用户或 Agent 通过任务看板 HTTP 接口或 oc-task 创建/移动工单、发表评论与触发流水线 → guardrails、entryCondition 与 taskboard/db 校验状态流转与准入条件，驱动运行快照与巡检 → 看板列状态、成本统计与活动日志实时落库并通知相关方",
+      "expect": "工单流转严格遵守 4 列状态机与护栏规则，支持项目归属、运行控制、成本汇总与定时巡检自愈",
+      "counterexample": "未满足 entryCondition 的工单被非法移入执行列、并发移动覆盖版本号丢失审计，或巡检对终态工单重复派发",
+      "tests": [
+        "packages/gateway/src/taskboard/__tests__/stateMachine.test.ts",
+        "packages/gateway/src/taskboard/__tests__/http.test.ts",
+        "packages/gateway/src/taskboard/__tests__/moveHttp.test.ts",
+        "packages/gateway/src/taskboard/__tests__/guardrails.test.ts",
+        "packages/gateway/src/taskboard/__tests__/patrol.test.ts"
+      ],
+      "targets": [
+        "Gateway Taskboard HTTP/DB 服务",
+        "Web 4列任务看板与 oc-task CLI"
+      ],
+      "keywords": [
+        "任务看板",
+        "工单状态机",
+        "流水线",
+        "准入条件",
+        "巡检执行",
+        "成本统计"
+      ]
+    },
+    {
+      "id": "gate-skills-eval-training",
+      "title": "技能读写管理、影子检索与评测训练闭环",
+      "modules": [
+        "gateway-skills"
+      ],
+      "journey": "用户或 Agent 读取、保存自定义技能或发起技能评测/训练作业 → skillHandlers 与 userSkillWrite 校验并落盘技能文件，skillRetrievalShadow 与 skillEvalJobs/skillTrainJobs 异步运行检索观测与评测打分 → 技能可在会话中检索命中并产出评测与使用指标",
+      "expect": "技能 CRUD 合法受控且不越界写入，影子检索与评测训练作业独立运行并可追溯结果",
+      "counterexample": "非法路径或坏 frontmatter 技能写入破坏技能库、影子检索异常阻断主对话流程，或评测作业失败后无状态回写",
+      "tests": [
+        "packages/gateway/src/__tests__/skillHandlers.test.ts",
+        "packages/gateway/src/__tests__/userSkillWrite.test.ts",
+        "packages/gateway/src/__tests__/skillEval.test.ts",
+        "packages/gateway/src/__tests__/skillTrain.test.ts",
+        "packages/gateway/src/__tests__/skillRetrievalShadow.test.ts"
+      ],
+      "targets": [
+        "Gateway 技能服务",
+        "技能管理页与 oc-skill CLI"
+      ],
+      "keywords": [
+        "技能管理",
+        "自定义技能",
+        "技能评测",
+        "技能训练",
+        "影子检索",
+        "技能使用上报"
+      ]
+    },
+    {
+      "id": "gate-memory-autodream",
+      "title": "轮次记忆观测与 Auto-Dream 自动沉淀整理",
+      "modules": [
+        "gateway-memory",
+        "gateway-autodream"
+      ],
+      "journey": "对话轮次结束触发 memoryTurnObserver 快照比对与策略租约校验 → 上报记忆使用证据并桥接至 Auto-Dream 调度器 → autoDream 与语义合并器在限额与卫生策略下自动去重、沉淀并整理 L1/L2 长期记忆",
+      "expect": "长期记忆变动可准确观测归因（含共享软链目录识别），Auto-Dream 按节流策略静默整理且不破坏核心记忆索引",
+      "counterexample": "Auto-Dream 突破限额频繁触发或与活跃轮次并发写冲突导致记忆文件损坏，或将共享目录误归因为单 Agent 私有写入",
+      "tests": [
+        "packages/gateway/src/__tests__/memoryTurnObserver.test.ts",
+        "packages/gateway/src/__tests__/memoryTurnPolicyLease.test.ts",
+        "packages/gateway/src/__tests__/memoryUsageReporter.test.ts",
+        "packages/gateway/src/__tests__/autoDream.test.ts",
+        "packages/gateway/src/__tests__/autoDreamL1L2Hygiene.test.ts"
+      ],
+      "targets": [
+        "Gateway 记忆观测器与 Auto-Dream 服务",
+        "Agent 长期记忆目录"
+      ],
+      "keywords": [
+        "长期记忆",
+        "记忆观测",
+        "Auto-Dream",
+        "夜间整理",
+        "语义合并",
+        "记忆卫生"
+      ]
+    },
+    {
+      "id": "gate-mcp-memory-tools",
+      "title": "Agent MCP 工具面（记忆检索、命令执行、委派与任务调用）",
+      "modules": [
+        "mcp-memory"
+      ],
+      "journey": "推理引擎经 MCP 协议调用 openclaude-memory 服务端 → daemon 路由至 coreMemorySemantic、oc_bash/oc_grep/oc_glob、delegate、askUser、consultAdvisor、skills 与 taskboard 工具实现并经 containerPathGuard 校验边界 → 返回结构化工具结果、后台作业句柄或只读顾问结论",
+      "expect": "所有平台 MCP 工具契约稳定、路径受容器边界保护、长命令保活可续管、记忆语义检索与委派等待可靠返回",
+      "counterexample": "工具参数绕过 containerPathGuard 越权读写、顾问只读策略失效放行写操作，或 delegate_wait 丢失作业完成通知",
+      "tests": [
+        "packages/mcp-memory/src/__tests__/coreMemorySemantic.test.ts",
+        "packages/mcp-memory/src/__tests__/containerPathGuard.test.ts",
+        "packages/mcp-memory/src/__tests__/advisorReadOnlyPolicy.test.ts",
+        "packages/mcp-memory/src/__tests__/delegateWaitMcp.test.ts",
+        "packages/mcp-memory/src/__tests__/localCliToolsMcp.test.ts",
+        "packages/mcp-memory/src/__tests__/askUserClient.test.ts"
+      ],
+      "targets": [
+        "openclaude-memory MCP Server 进程",
+        "容器内 Agent 工具调用面"
+      ],
+      "keywords": [
+        "MCP工具",
+        "记忆检索",
+        "oc_bash",
+        "路径守卫",
+        "委派工具",
+        "技能与任务MCP"
+      ]
+    },
+    {
+      "id": "gate-mcp-bridges-media",
+      "title": "Gateway 内置 MCP 桥接、视觉理解与网页上下文提取",
+      "modules": [
+        "gateway-mcp"
+      ],
+      "journey": "引擎通过 stdio/桥接接入内置 MCP 服务 → mcpStdioGuard 守护协议帧，mcpRemoteBridgeServer 代理远端 MCP，mcpVisionServer 与 mcpWebContextServer 分别调用视觉后端（Grok/MiniMax）及受限网页抓取解析 → 向 Agent 返回图片解析说明、清洁网页正文或远端 MCP 工具输出",
+      "expect": "内置视觉/网页/远端桥接 MCP 遵守体积与并发限额，stdio 杂散输出不破坏 JSON-RPC 帧流",
+      "counterexample": "网页抓取无体积上限导致内存溢出、子进程 stdout 杂散日志打断 MCP 协议握手，或视觉后端异常未返回结构化错误",
+      "tests": [
+        "packages/gateway/src/__tests__/mcpMemoryEntry.test.ts",
+        "packages/gateway/src/__tests__/mcpRemoteBridge.test.ts",
+        "packages/gateway/src/__tests__/mcpVisionServer.test.ts",
+        "packages/gateway/src/__tests__/mcpWebContextServer.test.ts",
+        "packages/gateway/src/__tests__/mcpVisionGrokBackend.test.ts"
+      ],
+      "targets": [
+        "Gateway 内置 MCP 桥接进程",
+        "视觉理解与网页提取服务"
+      ],
+      "keywords": [
+        "MCP桥接",
+        "远端MCP",
+        "视觉解析",
+        "网页提取",
+        "stdio守卫"
+      ]
+    },
+    {
+      "id": "gate-cli-tools-surface",
+      "title": "容器内 oc-* 专业工具链 CLI 命令面",
+      "modules": [
+        "gateway-cli-tools"
+      ],
+      "journey": "Agent 或用户在容器终端调用 oc-web / oc-lit / oc-litrag / oc-cite / oc-ingest / oc-ocr / oc-connect / oc-market / oc-plugin / oc-slides / oc-task 等命令 → CLI 解析参数并调用对应网关或 Master 能力 → 在 stdout 输出结构化结果或落盘交付文件并返回准确退出码",
+      "expect": "各领域 CLI 命令参数校验清晰、输出可被 Agent 稳定解析、失败时返回非零退出码与可操作错误信息",
+      "counterexample": "子命令缺少必选参数仍静默返回 0、外部接口报错时输出不可解析堆栈导致 Agent 误判成功",
+      "tests": [
+        "packages/commercial/src/__tests__/ocCliSurfaceCoverage.test.ts",
+        "packages/gateway/src/__tests__/ocWebCli.test.ts",
+        "packages/gateway/src/__tests__/ocLitragCli.test.ts",
+        "packages/gateway/src/__tests__/ocConnectCli.test.ts",
+        "packages/gateway/src/__tests__/ocTaskCli.test.ts",
+        "packages/gateway/src/__tests__/ocSlidesCli.test.ts"
+      ],
+      "targets": [
+        "容器内 oc-* CLI 工具集",
+        "Agent Bash 工具调用链"
+      ],
+      "keywords": [
+        "容器CLI",
+        "oc-web",
+        "oc-lit",
+        "oc-task",
+        "oc-connect",
+        "oc-slides",
+        "oc-ocr"
+      ]
+    },
+    {
+      "id": "gate-channel-wechat-ilink",
+      "title": "微信 iLink 渠道收发、媒体加解密与会话退避",
+      "modules": [
+        "channel-wechat"
+      ],
+      "journey": "微信用户发送文字、图片或文件 → channel-wechat 的 iLink worker 归一化 canonicalSenderId、解密下载入站媒体并派发网关 → 回复经 iLinkSend/iLinkMedia 加密上传并送达微信，遇会话过期执行退避重连",
+      "expect": "微信图文与附件双向收发准确送达且发送者标识唯一规范，iLink 会话失效时自动指数退避不空转打爆接口",
+      "counterexample": "同一微信用户的不同 ID 形态未归一化导致会话分裂、图片加解密损坏发不出附件，或会话过期后死循环高频重试",
+      "tests": [
+        "packages/channels/wechat/src/__tests__/canonicalSenderId.test.ts",
+        "packages/channels/wechat/src/__tests__/iLinkImage.test.ts",
+        "packages/channels/wechat/src/__tests__/iLinkMedia.test.ts",
+        "packages/channels/wechat/src/__tests__/iLinkMediaSend.test.ts",
+        "packages/channels/wechat/src/__tests__/processIlinkMessageForWorker.test.ts",
+        "packages/channels/wechat/src/__tests__/workerSessionExpiredBackoff.test.ts"
+      ],
+      "targets": [
+        "packages/channels/wechat 渠道适配器",
+        "微信 iLink 终端通道"
+      ],
+      "keywords": [
+        "微信渠道",
+        "iLink协议",
+        "微信发图",
+        "媒体加解密",
+        "发送者归一化",
+        "会话退避"
+      ]
+    },
+    {
+      "id": "gate-channels-feishu-telegram-webchat",
+      "title": "飞书、Telegram 与 WebChat 渠道插件收发适配",
+      "modules": [
+        "channel-feishu",
+        "channel-telegram",
+        "channel-webchat"
+      ],
+      "journey": "飞书/Telegram Webhook 事件或 WebChat 帧进入渠道适配器 → 完成签名解密（飞书 crypto）、审批回调解析（Telegram approvalCallback）或 WebChat 帧映射 → 统一转为 InboundFrame 进网关并将 OutboundMessage 渲染为卡片/Bot 消息/WebChat 推送",
+      "expect": "三类渠道均可稳定双向通信，飞书加密签名与卡片交互正常，Telegram 群聊 @ 规则与审批回调准确路由",
+      "counterexample": "伪造 Webhook 签名未被飞书/Telegram 校验拒绝、审批回调按钮点击无响应，或 WebChat 出站消息格式与协议不匹配",
+      "tests": [
+        "packages/channels/feishu/src/__tests__/feishuChannel.test.ts",
+        "packages/channels/telegram/src/__tests__/telegramChannel.test.ts",
+        "packages/channels/webchat/src/__tests__/webchatAdapter.test.ts"
+      ],
+      "targets": [
+        "飞书机器人渠道端",
+        "Telegram Bot 渠道端",
+        "WebChat 嵌入式渠道端"
+      ],
+      "keywords": [
+        "飞书渠道",
+        "飞书卡片",
+        "Telegram机器人",
+        "审批回调",
+        "WebChat适配"
+      ]
+    },
+    {
+      "id": "gate-commercial-channel-adapters",
+      "title": "商业版多端 IM 桥接、容器传输与 Outbox 可靠投递",
+      "modules": [
+        "adapters-channels"
+      ],
+      "journey": "商业版控制面接入个人微信 Broker、QQ 机器人或个人/飞书 ChatApps 消息 → 经 desktopContainerTransport/nodeHttpContainerTransport 路由到目标用户容器并执行模型指令或媒体摄取 → 通过 Outbox 与渲染管线可靠投递回复、附件及待决审批推送",
+      "expect": "多租户微信/QQ/ChatApps 消息精准路由至对应用户容器，断网重试由 Outbox 保障不丢不重，跨端线协议一致",
+      "counterexample": "消息路由串至他人容器、容器重启期间出站媒体丢失未重投，或 IM 模型切换指令解析失败导致会话卡死",
+      "tests": [
+        "packages/commercial/src/__tests__/wechatBroker.test.ts",
+        "packages/commercial/src/__tests__/wechatOutboxWorker.test.ts",
+        "packages/commercial/src/__tests__/wechatModelCommand.test.ts",
+        "packages/commercial/src/__tests__/qqBotService.test.ts",
+        "packages/commercial/src/__tests__/qqBotOutbox.test.ts",
+        "packages/commercial/src/__tests__/personalChatApps.test.ts"
+      ],
+      "targets": [
+        "商业版 IM Broker 与 ChatApps 服务",
+        "微信/QQ/飞书多租户通道"
+      ],
+      "keywords": [
+        "微信Broker",
+        "QQ机器人",
+        "ChatApps桥接",
+        "Outbox投递",
+        "容器传输",
+        "IM远程控制"
+      ]
+    },
+    {
+      "id": "gate-adapter-ai-providers",
+      "title": "商业版模型与媒体供应商代理（Grok、MiniMax、Codex Auth 与 Cursor）",
+      "modules": [
+        "adapters-providers"
+      ],
+      "journey": "容器或商业版能力调用上游 AI 供应商 → 经 grok（视觉/搜索/流式响应）、minimax（媒体代理/音色/计费）、codex-auth（远程认证文件提取）、cursor（访问控制）与 http/proxy/upstream 转发 → 返回上游流式结果或媒体产物并完成准确计费与访问鉴权",
+      "expect": "各供应商代理凭据仅驻留控制面、流式与媒体下载主机受白名单校验、MiniMax/Grok 调用按单价准确计费",
+      "counterexample": "MiniMax 媒体代理允许下载非白名单任意内网 URL（SSRF）、Codex 认证提取账号 ID 错位，或 Grok 视觉代理绕过计费直接放行",
+      "tests": [
+        "packages/commercial/src/__tests__/grokVisionProxyHandler.test.ts",
+        "packages/commercial/src/__tests__/grokWebSearchProxyHandler.test.ts",
+        "packages/commercial/src/__tests__/minimaxMediaProxyDownloadHost.test.ts",
+        "packages/commercial/src/__tests__/minimaxMediaPricing.test.ts",
+        "packages/commercial/src/__tests__/codexAuthFile.test.ts",
+        "packages/commercial/src/__tests__/cursorAccess.test.ts"
+      ],
+      "targets": [
+        "商业版上游 AI 供应商代理层",
+        "Grok / MiniMax / Codex / Cursor 适配接口"
+      ],
+      "keywords": [
+        "供应商代理",
+        "Grok视觉搜索",
+        "MiniMax媒体计费",
+        "Codex认证",
+        "Cursor访问",
+        "上游转发"
+      ]
+    },
+    {
+      "id": "gate-adapter-platform-keys-moderation",
+      "title": "平台 OpenAI/Gemini 辅助密钥池、内容审核与技能向量化",
+      "modules": [
+        "adapters-gemini",
+        "adapters-openai"
+      ],
+      "journey": "非对话辅助任务（记忆/技能向量化、多模态索引、发布内容安全预检）请求平台密钥或审核接口 → geminiPlatformKey 严守 platform-gemini 专属池隔离，openAiPlatformKey/platformSkillEmbedding 与 omniModeration 执行预检与向量生成 → 返回硬命中审核分类或向量结果且密钥永不入日志",
+      "expect": "专属平台密钥池配置后严格隔离不回退主对话池，omni-moderation 命中高危分类及时拦截且上游不可用时安全降级为 miss 交由既有审核器兜底",
+      "counterexample": "platform-gemini 池成员被管理员禁用后意外回退消耗主对话 gemini 池或环境变量密钥，或密钥明文泄漏至异常日志",
+      "tests": [
+        "packages/commercial/src/__tests__/geminiApiKeyPool.test.ts",
+        "packages/commercial/src/__tests__/openAiApiKeyPool.test.ts",
+        "packages/commercial/src/__tests__/omniModeration.test.ts"
+      ],
+      "targets": [
+        "商业版平台辅助密钥池",
+        "内容安全预检与技能语义向量服务"
+      ],
+      "keywords": [
+        "平台密钥池",
+        "Gemini隔离池",
+        "OpenAI密钥",
+        "内容审核",
+        "omni-moderation",
+        "技能向量化"
+      ]
+    },
+    {
+      "id": "gate-adapter-github-workspace",
+      "title": "商业版 GitHub 授权令牌与会话仓库工作区绑定",
+      "modules": [
+        "adapters-github"
+      ],
+      "journey": "用户在会话中选择并绑定 GitHub 仓库与分支 → tokenStore 管理加密 OAuth 令牌，sessionWorkspaces 按状态机（pending → cloning → ready/failed/cleared）落库并仅在语义变化时递增 selection_version → 容器桥接据此幂等克隆或清理工作区",
+      "expect": "会话仓库绑定状态机转换合法、重复提交同值不空刷版本号、撤销 GitHub 授权后令牌与绑定状态同步清理",
+      "counterexample": "重复 PUT 相同仓库分支误增 selection_version 触发容器反复重克隆，或 GitHub 令牌未加密存储且撤销后仍可拉取私有库",
+      "tests": [
+        "packages/commercial/src/__tests__/githubTokenStore.test.ts",
+        "packages/commercial/src/__tests__/sessionWorkspaces.test.ts",
+        "packages/commercial/src/__tests__/sessionRepoBindBridge.test.ts"
+      ],
+      "targets": [
+        "商业版 GitHub 集成服务",
+        "会话代码仓库工作区绑定接口"
+      ],
+      "keywords": [
+        "GitHub集成",
+        "仓库绑定",
+        "工作区克隆",
+        "OAuth令牌存储",
+        "幂等版本号"
+      ]
+    },
+    {
+      "id": "gate-adapter-ocr-service",
+      "title": "商业版受管 OCR 文档解析代理与结果镜像",
+      "modules": [
+        "adapters-ocr"
+      ],
+      "journey": "容器携带容器身份认证向 /v3/ocr/* 提交文档解析任务 → ocrProxy 校验租户归属并凭 Master 侧密钥上传至 SCNet，轮询并在完成屏障前将结果镜像落盘至 Master 自有存储 → 容器凭有效票据安全下载解析结果，支持中途取消",
+      "expect": "上游 OCR 密钥绝不暴露给容器，租户边界由 PostgreSQL 强校验，结果在完成态前已镜像落盘且支持异常空页检测与定期 GC",
+      "counterexample": "跨租户伪造 jobId 或过期票据下载他人 OCR 文档结果、结果 URL 未镜像落盘即提前标为 completed 导致下载 404",
+      "tests": [
+        "packages/commercial/src/__tests__/ocrProxy.test.ts",
+        "packages/commercial/src/__tests__/ocrStore.integ.test.ts",
+        "packages/commercial/src/__tests__/scnetFileUpload.test.ts",
+        "packages/commercial/src/__tests__/scnetResultDownload.test.ts"
+      ],
+      "targets": [
+        "商业版 /v3/ocr/* 代理服务",
+        "SCNet 受管文档解析桥接层"
+      ],
+      "keywords": [
+        "OCR文档解析",
+        "SCNet代理",
+        "租户隔离票据",
+        "结果镜像落盘",
+        "文档上传下载"
+      ]
+    },
+    {
+      "id": "gate-infra-cli-launcher",
+      "title": "[基础设施] 本地 openclaude CLI 引导配置、网关启动与诊断配对",
+      "modules": [
+        "cli"
+      ],
+      "journey": "开发者或自托管用户在终端运行 openclaude onboard / gateway / doctor / agents / pairing → 解析端口、绑定地址与配置文件，执行健康检查并默认脱敏 access token → 成功拉起网关或完成 Agent 与渠道配对管理",
+      "expect": "CLI 命令可正确解析默认与覆盖端口、doctor 默认脱敏敏感令牌且仅在 --show-token 时显式输出，引导与配对流程可重复执行",
+      "counterexample": "doctor 默认把明文 gateway access token 打印到终端日志、非法端口参数未拦截导致启动崩溃",
+      "tests": [
+        "packages/cli/src/__tests__/gatewayPort.test.ts"
+      ],
+      "targets": [
+        "packages/cli 命令行入口",
+        "本地与自托管运维终端"
+      ],
+      "keywords": [
+        "CLI启动器",
+        "onboard引导",
+        "doctor诊断",
+        "渠道配对",
+        "网关端口配置"
+      ]
+    },
+    {
+      "id": "gate-infra-shell-core",
+      "title": "[基础设施] 网关进程宿主、优雅启停与核心事件/日志/端口契约",
+      "modules": [
+        "gateway-shell",
+        "gateway-core"
+      ],
+      "journey": "网关进程启动或收到停机信号 → gatewayBind 与 gatewayLifecycle 组装 server、gatewayPorts、eventBus、logger、metrics 与 runLog → 绑定安全监听地址暴露健康探针，停机时按序排空活跃子进程组与迟到委派",
+      "expect": "监听地址绑定符合安全约束、核心事件总线与结构化日志协同工作、进程退出时彻底回收子进程组不留僵尸进程",
+      "counterexample": "默认配置意外监听非预期公网网卡、停机时强杀导致活跃委托状态损坏，或子进程组未回收造成资源泄漏",
+      "tests": [
+        "packages/gateway/src/__tests__/gatewayBind.test.ts",
+        "packages/gateway/src/__tests__/healthzDeps.test.ts",
+        "packages/gateway/src/__tests__/processGroupShutdown.test.ts",
+        "packages/gateway/src/__tests__/lateDelegateShutdown.test.ts",
+        "packages/gateway/src/__tests__/loggerKernel.test.ts"
+      ],
+      "targets": [
+        "Gateway 进程宿主与端口监听",
+        "核心事件总线与结构化日志底座"
+      ],
+      "keywords": [
+        "网关宿主",
+        "端口绑定",
+        "优雅停机",
+        "健康探针",
+        "事件总线",
+        "结构化日志"
+      ]
+    },
+    {
+      "id": "gate-infra-master-client",
+      "title": "[基础设施] 容器网关到 Master 控制面的可靠桥接客户端",
+      "modules": [
+        "gateway-master-client"
+      ],
+      "journey": "容器内网关发起模型目录拉取、轮次租约续期、运行时配置同步、队列拉取、连接器/OCR/科研请求或产出物回写 → 各 client 模块携认证凭据经重试队列与退避机制访问 Master → 保障控制面短暂抖动时容器侧状态最终一致",
+      "expect": "模型目录、运行时配置与轮次租约准确同步，短暂网络抖动可经重试队列自动恢复且不丢失关键回写",
+      "counterexample": "Master 瞬断导致轮次租约或产出物上报永久丢弃、配置拉取异常覆盖掉本地最后已知有效配置",
+      "tests": [
+        "packages/gateway/src/__tests__/masterTurnLease.test.ts",
+        "packages/gateway/src/__tests__/modelCatalogClient.test.ts",
+        "packages/gateway/src/__tests__/runtimeConfigClient.unit.test.ts",
+        "packages/gateway/src/__tests__/promptQueueClient.test.ts",
+        "packages/gateway/src/__tests__/v3MasterRetryQueue.test.ts",
+        "packages/gateway/src/__tests__/ocReleaseBridgeClient.test.ts"
+      ],
+      "targets": [
+        "Gateway Master HTTP 客户端层",
+        "容器与控制面内部通信链路"
+      ],
+      "keywords": [
+        "Master客户端",
+        "轮次租约",
+        "模型目录同步",
+        "运行时配置",
+        "重试队列",
+        "控制面桥接"
+      ]
+    },
+    {
+      "id": "gate-infra-storage-persistence",
+      "title": "[基础设施] 本地会话库、记忆归档、技能库与权威代际存储",
+      "modules": [
+        "storage"
+      ],
+      "journey": "网关与工具层读写会话时间线、FTS 中文检索、记忆归档、产物库、技能文件或权威代际状态 → storage 通过事务锁、代际编码、Outbox 与损坏探测（probeSessionsDbCorrupt）执行原子落盘 → 重启后状态可完整恢复且无并发写撕裂",
+      "expect": "SQLite 会话/记忆与文件系统技能/产物库保持事务一致性，中文 FTS 检索准确，权威代际锁防并发覆盖，库损坏可被及时探测隔离",
+      "counterexample": "并发写入会话或代理配置引发代际锁撕裂、删除或裁剪客户端消息时破坏时间线序号，或损坏数据库静默返回空列表",
+      "tests": [
+        "packages/storage/src/__tests__/authorityGenerationLock.test.ts",
+        "packages/storage/src/__tests__/clientSessionsPlan.test.ts",
+        "packages/storage/src/__tests__/ftsCjk.test.ts",
+        "packages/storage/src/__tests__/archivalSearch.test.ts",
+        "packages/storage/src/__tests__/artifactStore.test.ts",
+        "packages/storage/src/__tests__/probeSessionsDbCorrupt.test.ts"
+      ],
+      "targets": [
+        "packages/storage 持久化层",
+        "本地 SQLite 与文件存储引擎"
+      ],
+      "keywords": [
+        "持久化存储",
+        "会话数据库",
+        "中文全文检索",
+        "归档记忆",
+        "产物存储",
+        "权威代际锁"
+      ]
+    },
+    {
+      "id": "gate-infra-kernel-protocol-sdk",
+      "title": "[基础设施] 公共内核原语、跨端协议契约与插件 SDK 边界",
+      "modules": [
+        "kernel",
+        "protocol",
+        "plugin-sdk"
+      ],
+      "journey": "Gateway、商业版服务端、客户端与第三方渠道插件共同依赖 kernel（错误/脱敏/追踪/限额注册表）、protocol（帧 Schema、HTTP/OCP/exec-env/remotePool/storage-seam 契约）与 plugin-sdk（Channel/Provider/Automation/Capability 接口）→ 跨端消息编解码、敏感信息脱敏与插件契约保持单一权威口径",
+      "expect": "协议帧与契约 Schema 保持向后兼容，敏感字段统一脱敏不外泄，插件 SDK 稳定支撑渠道与能力扩展而无协议漂移",
+      "counterexample": "协议帧字段破坏性变更导致旧客户端解析失败、脱敏器漏掉 Bearer/API Key，或渠道插件实现偏离 PluginMeta/ChannelAdapter 契约",
+      "tests": [
+        "packages/kernel/src/__tests__/kernel.test.ts",
+        "packages/kernel/src/__tests__/limitRegistry.test.ts",
+        "packages/protocol/src/__tests__/framesSchema.test.ts",
+        "packages/protocol/src/__tests__/httpContracts.test.ts",
+        "packages/protocol/src/__tests__/ocpContracts.test.ts",
+        "packages/protocol/src/__tests__/remotePoolContract.test.ts",
+        "packages/gateway/src/__tests__/contextObservationFrames.test.ts"
+      ],
+      "targets": [
+        "packages/kernel 公共内核",
+        "packages/protocol 跨端协议层",
+        "packages/plugin-sdk 插件接口契约"
+      ],
+      "keywords": [
+        "公共内核",
+        "协议契约",
+        "帧Schema",
+        "日志脱敏",
+        "限额注册表",
+        "插件SDK"
+      ]
+    },
+    {
+      "id": "svc-identity-auth",
+      "title": "身份认证、组织租户与设备绑定",
+      "modules": [
+        "identity"
+      ],
+      "journey": "用户登录/注册、OAuth 回调、API Key 鉴权或桌面设备登记 → 身份凭据校验、组织成员角色判定与会话令牌签发 → 返回合法身份上下文并严格隔离跨租户资源访问",
+      "expect": "合法用户与已绑定设备可稳定完成登录与令牌续期，组织成员仅能按角色访问所属租户数据，API Key 与容器身份校验一致",
+      "counterexample": "跨组织用户伪造租户 ID、过期/篡改令牌或未授权角色尝试越权读写时被拒绝（401/403），不会静默降级放行",
+      "tests": [
+        "packages/commercial/src/__tests__/login.integ.test.ts",
+        "packages/commercial/src/__tests__/orgRoleAndTenantIsolation.integ.test.ts",
+        "packages/commercial/src/__tests__/desktopIdentity.test.ts",
+        "packages/commercial/src/__tests__/apiKeyIdentity.unit.test.ts"
+      ],
+      "targets": [
+        "Web 工作台",
+        "桌面端与移动端",
+        "Commercial Master HTTP"
+      ],
+      "keywords": [
+        "登录认证",
+        "组织租户隔离",
+        "角色权限",
+        "桌面设备绑定",
+        "API Key 身份"
+      ]
+    },
+    {
+      "id": "svc-http-ws-gateway",
+      "title": "商业版 HTTP/WS 接入与会话实时桥接",
+      "modules": [
+        "interface-http",
+        "interface-ws"
+      ],
+      "journey": "客户端通过 HTTP API 与 WebSocket 接入商业版控制面 → 路由鉴权、权威签名/纪元围栏校验与会话消息桥接广播 → 实时流式事件、上传附件归集与会话元数据稳定送达",
+      "expect": "浏览器与端侧长连断线重连后能按纪元围栏恢复会话流，不串会话、不丢活跃状态，HTTP 接口契约与预览票据校验有效",
+      "counterexample": "过期桥接授权、失效纪元或非法签名尝试接入会话 WS/预览接口时被立即拦截，旧连接不会覆盖新连接状态",
+      "tests": [
+        "packages/commercial/src/__tests__/userChatBridge.test.ts",
+        "packages/commercial/src/__tests__/sessionMetadataHttp.test.ts",
+        "packages/commercial/src/__tests__/authoritySigner.test.ts",
+        "packages/commercial/src/__tests__/bridgeGrantsEpochFence.test.ts"
+      ],
+      "targets": [
+        "Web 工作台",
+        "桌面端与移动端",
+        "Commercial Master HTTP/WS"
+      ],
+      "keywords": [
+        "HTTP 路由接入",
+        "WebSocket 桥接",
+        "流式会话广播",
+        "权威签名",
+        "预览票据"
+      ]
+    },
+    {
+      "id": "svc-turn-dispatch-session",
+      "title": "回合派发、提示词队列与会话交互",
+      "modules": [
+        "app-turn",
+        "dispatch",
+        "sessions"
+      ],
+      "journey": "用户在会话发送消息或订阅智能体事件 → 回合生命周期管理、派发签名与容器投递、排队提示词持久化及智能 UI/评分落库 → 回合有序执行、异常拒绝可恢复且前端状态一致",
+      "expect": "并发输入按队列有序投递，服务重启或容器瞬时拒收后可按派发记录恢复回合，用户交互评分与智能 UI 片段可靠落库",
+      "counterexample": "容器停止围栏生效或附件全量失败时不再盲目重放脏回合，也不会造成同一回合重复派发扣费",
+      "tests": [
+        "packages/commercial/src/__tests__/turnRecoveryRefusedDispatch.integ.test.ts",
+        "packages/commercial/src/__tests__/agentSubscriptions.integ.test.ts",
+        "packages/commercial/src/__tests__/promptQueueStore.integ.test.ts",
+        "packages/commercial/src/__tests__/intelligentUi.test.ts",
+        "packages/commercial/src/__tests__/responseRatings.integ.test.ts"
+      ],
+      "targets": [
+        "Web 工作台",
+        "Commercial Master",
+        "用户容器运行时"
+      ],
+      "keywords": [
+        "回合派发",
+        "重启恢复",
+        "提示词队列",
+        "智能体订阅",
+        "回答评分"
+      ]
+    },
+    {
+      "id": "svc-goal-pending-decisions",
+      "title": "长程目标状态机与待决策人工审批协同",
+      "modules": [
+        "goal",
+        "pending-decisions"
+      ],
+      "journey": "长程目标推进或触发高风险连接器动作/浏览器接管 → 目标状态持久化、待决策中心生成短码并桥接 IM 远程指令与接管存储 → 用户确认或驳回后精确恢复执行或终止动作",
+      "expect": "目标状态跨回合准确收敛，待决策项可在 Web 与 IM 端以短码一致查收并单次消费，浏览器接管状态实时可追踪",
+      "counterexample": "未经授权或重复提交已失效的短码决策指令不会二次放行高风险操作，目标终态不会回退为运行态",
+      "tests": [
+        "packages/commercial/src/__tests__/goalState.integ.test.ts",
+        "packages/commercial/src/goal/goalStateService.test.ts",
+        "packages/commercial/src/__tests__/pendingDecisions.test.ts",
+        "packages/commercial/src/__tests__/imRemoteControl.test.ts"
+      ],
+      "targets": [
+        "Web 工作台",
+        "IM 渠道",
+        "Commercial Master"
+      ],
+      "keywords": [
+        "目标模式",
+        "待决策中心",
+        "人工审批",
+        "浏览器接管",
+        "IM 远程指令"
+      ]
+    },
+    {
+      "id": "svc-llm-proxy-accounts",
+      "title": "大模型代理转发与上游账号池调度",
+      "modules": [
+        "llm-proxy",
+        "accounts"
+      ],
+      "journey": "容器回合或外接 API 发起推理请求 → 模型路由解析、上游账号池槽位分配与容量排队 → 流式返回模型首字与完整响应，并记录上下文/缓存与用量指纹",
+      "expect": "请求按策略命中健康且匹配的账号池，首字延迟与流式透传稳定，单账号限流或失活时自动回收槽位并切换候选账号",
+      "counterexample": "被拉黑、配额耗尽或未匹配租户约束的账号不会被调度，连接中断后占用槽位由 reaper 回收不会永久泄漏",
+      "tests": [
+        "packages/commercial/src/__tests__/anthropicProxy.integ.test.ts",
+        "packages/commercial/src/__tests__/accountScheduler.integ.test.ts",
+        "packages/commercial/src/__tests__/accountSlotReaper.test.ts",
+        "packages/commercial/src/__tests__/proxyFirstTextTiming.test.ts",
+        "packages/commercial/src/http/proxy/boxProxyPool.test.ts"
+      ],
+      "targets": [
+        "Commercial Egress/Proxy",
+        "用户容器与外接 API 客户端"
+      ],
+      "keywords": [
+        "模型代理",
+        "账号池调度",
+        "槽位回收",
+        "流式首字",
+        "容错切换"
+      ]
+    },
+    {
+      "id": "svc-billing-catalog",
+      "title": "模型目录定价与四池钱包计费结算",
+      "modules": [
+        "billing",
+        "catalog"
+      ],
+      "journey": "前端拉取可用模型目录与执行推理/增值能力 → 权威模型目录定价解析与组织四池钱包扣减/退款/对账 → 余额变动、流水账本与模型价格口径完全守恒",
+      "expect": "模型可见性与实时单价以服务端目录为准，正常消费按四池顺序扣费，失败回合准确退款且账本总额守恒",
+      "counterexample": "余额不足、禁用模型或篡改客户端单价参数时拒绝放行或按服务端权威价结算，不会出现负余额或重复扣款",
+      "tests": [
+        "packages/commercial/src/__tests__/orgWalletFourPool.integ.test.ts",
+        "packages/commercial/src/__tests__/prop.billingConservation.test.ts",
+        "packages/commercial/src/__tests__/modelCatalogDb.integ.test.ts",
+        "packages/commercial/src/__tests__/billingReconciliation.test.ts"
+      ],
+      "targets": [
+        "Web 模型选择器与账单页",
+        "Commercial Master 计费引擎"
+      ],
+      "keywords": [
+        "模型目录",
+        "定价配置",
+        "四池钱包",
+        "计费守恒",
+        "账务对账"
+      ]
+    },
+    {
+      "id": "svc-payment-orders",
+      "title": "充值支付下单与回调履约",
+      "modules": [
+        "payment"
+      ],
+      "journey": "用户选择充值档位发起支付 → 创建或复用待支付订单、生成微信/虎皮椒签名二维码 → 接收支付异步回调并在单事务内完成订单履约与积分入账",
+      "expect": "未支付订单在有效期内可幂等复用，超时自动关闭，真实支付回调校验签名通过后单次入账对应积分",
+      "counterexample": "伪造回调签名、金额不匹配或重复回调通知均被拒绝或幂等忽略，不会重复发币或履约已过期订单",
+      "tests": [
+        "packages/commercial/src/__tests__/payment.integ.test.ts",
+        "packages/commercial/src/__tests__/orders.integ.test.ts",
+        "packages/commercial/src/__tests__/hupijiaoSign.test.ts",
+        "packages/commercial/src/__tests__/pendingOrdersExpirer.test.ts"
+      ],
+      "targets": [
+        "Web 充值中心",
+        "Commercial Master 支付回调端点"
+      ],
+      "keywords": [
+        "充值下单",
+        "微信支付",
+        "虎皮椒签名",
+        "订单过期",
+        "回调入账"
+      ]
+    },
+    {
+      "id": "svc-inbox-notifications",
+      "title": "站内收件箱触达与渠道无损迁移",
+      "modules": [
+        "inbox"
+      ],
+      "journey": "系统事件、内容风控提醒、邮件通知或用户渠道迁移触发 → 收件箱信噪比分级、邮件纯文本/富文本降级与渠道会话及数据卷迁移切流 → 用户收到清晰通知且迁移前后历史资产延续",
+      "expect": "重要通知按优先级投递至收件箱或邮件，附件与富文本在受限客户端优雅降级，渠道迁移具备审计记录与状态收敛",
+      "counterexample": "低价值噪声事件不会轰炸收件箱，渠道迁移中途失败时不会静默覆盖目标渠道活跃状态",
+      "tests": [
+        "packages/commercial/src/__tests__/inbox.integ.test.ts",
+        "packages/commercial/src/__tests__/inboxSignalQuality.test.ts",
+        "packages/commercial/src/__tests__/channelMigration.integ.test.ts",
+        "packages/commercial/src/inbox/__tests__/emailRichFallback.test.ts"
+      ],
+      "targets": [
+        "Web 收件箱",
+        "邮件与 IM 渠道",
+        "Commercial Master"
+      ],
+      "keywords": [
+        "站内收件箱",
+        "邮件通知",
+        "信号降噪",
+        "渠道迁移",
+        "内容风控提醒"
+      ]
+    },
+    {
+      "id": "svc-system-assistant",
+      "title": "系统助手只读查询与受控提案执行",
+      "modules": [
+        "system-assistant"
+      ],
+      "journey": "用户在对话中询问平台配置或发起系统设置变更 → 系统助手执行只读查询或通过密钥环签发带纪元围栏的确认提案 → 用户显式确认后应用变更并记录审计",
+      "expect": "低风险查询即时返回权威状态，中/高风险系统改动必须经过签名提案与权限核验后才生效，私密状态严格按主体隔离",
+      "counterexample": "过期提案、伪造签名或越权跨用户修改系统偏好时被准入门控直接拒绝，不会产生静默副作用",
+      "tests": [
+        "packages/commercial/src/__tests__/systemAssistantParityBaseline.test.ts",
+        "packages/commercial/src/__tests__/p0Pr2aProposalKeyring.test.ts",
+        "packages/commercial/src/__tests__/p0Pr2bAdmissionAndGrant.test.ts",
+        "packages/commercial/src/__tests__/systemActionPrivateState.test.ts"
+      ],
+      "targets": [
+        "Web 对话与系统确认卡",
+        "Commercial Master"
+      ],
+      "keywords": [
+        "系统助手",
+        "确认提案",
+        "密钥环校验",
+        "配置代办",
+        "权限授予"
+      ]
+    },
+    {
+      "id": "svc-connectors-plugins-marketplace",
+      "title": "连接器授权、插件沙箱与能力市场",
+      "modules": [
+        "connectors",
+        "plugins",
+        "marketplace"
+      ],
+      "journey": "用户从市场搜索安装专家/技能/连接器并完成 OAuth2 授权 → 市场审核与能力清单校验、声明式连接器驱动执行及本地插件沙箱隔离运行 → 用户在对话中安全调用外部服务与插件能力",
+      "expect": "市场条目经校验与审核后可一键安装，平台/自定义 OAuth2 凭据加密流转，本地插件仅在声明能力与沙箱边界内执行",
+      "counterexample": "未过审条目、畸形清单或插件越权访问未声明资源时被拦截，连接器凭据不会泄露至日志或无关租户",
+      "tests": [
+        "packages/commercial/src/__tests__/connectorsOauth2Flow.integ.test.ts",
+        "packages/commercial/src/__tests__/connectorsMarketplace.integ.test.ts",
+        "packages/commercial/src/__tests__/localPluginSandbox.test.ts",
+        "packages/commercial/src/__tests__/marketplaceDb.integ.test.ts"
+      ],
+      "targets": [
+        "Web 能力市场与连接器设置",
+        "用户容器运行时",
+        "Commercial Master"
+      ],
+      "keywords": [
+        "官方连接器",
+        "OAuth2 授权",
+        "本地插件沙箱",
+        "能力市场",
+        "审核发布"
+      ]
+    },
+    {
+      "id": "svc-media-studio-muse",
+      "title": "媒体生成、媒体工坊编排与 Muse 桥接",
+      "modules": [
+        "media",
+        "media-studio",
+        "muse"
+      ],
+      "journey": "用户发起图像/视频/音频生成、媒体工坊 DAG 多轨合成或 Muse 桥接任务 → 媒体 worker 执行、工坊编排合成与 Muse Hub 调度计费 → 成品资产持久回传至会话与工坊可播放下载",
+      "expect": "生图/视频/音频与工坊合成按节点依赖产出合格媒体文件，Muse 任务异步回调准确入账并送达原会话",
+      "counterexample": "媒体上游不可用、时长超限或计费余额不足时明确返回可读错误并回滚预占，不交付损坏空文件或重复扣费",
+      "tests": [
+        "packages/commercial/src/__tests__/mediaGeneration.integ.test.ts",
+        "packages/commercial/src/__tests__/mediaStudio.integ.test.ts",
+        "packages/commercial/src/__tests__/studioCompose.test.ts",
+        "packages/commercial/src/__tests__/museBilling.integ.test.ts",
+        "packages/commercial/src/__tests__/museBoxExecHub.test.ts"
+      ],
+      "targets": [
+        "Web 媒体工坊与对话",
+        "Commercial Master",
+        "Muse 与媒体执行节点"
+      ],
+      "keywords": [
+        "媒体生成",
+        "媒体工坊",
+        "视频合成",
+        "Muse 桥接",
+        "多模态创作"
+      ]
+    },
+    {
+      "id": "svc-sites-hosting-pay",
+      "title": "持久化建站托管、站点库池与站点收款",
+      "modules": [
+        "sites",
+        "site-pay"
+      ],
+      "journey": "用户发布静态或全栈站点、申请内置数据库并接入站点收款 → 站点仓库与边缘沙箱部署、数据库配额治理及双池创作者账本/AI 审核与 Webhook 结算 → 公网可访问站点且订单分账准确入账",
+      "expect": "站点代码、环境变量与内置 SQLite/PG 池按配额隔离运行，边缘 SSO/AI 调用受控，合规站点收款经 Webhook 与巡检清分稳定结算",
+      "counterexample": "站点超配额建库、边缘请求超时或未通过 AI 审核/伪造支付 Webhook 时拒绝放行并触发巡检阻断，不破坏他站隔离",
+      "tests": [
+        "packages/commercial/src/sites/__tests__/sitesEndToEnd.test.ts",
+        "packages/commercial/src/__tests__/siteDbPoolQuota.integ.test.ts",
+        "packages/commercial/src/__tests__/sitePayWebhookAndSweeper.integ.test.ts",
+        "packages/commercial/src/site-pay/__tests__/sitePayCore.test.ts"
+      ],
+      "targets": [
+        "公网建站边缘服务",
+        "Web 站点管理",
+        "Commercial Master"
+      ],
+      "keywords": [
+        "持久化建站",
+        "边缘托管",
+        "站点数据库池",
+        "站点收款",
+        "创作者分账"
+      ]
+    },
+    {
+      "id": "svc-research-tutorials",
+      "title": "科研文献检索入库与社区教程发布回放",
+      "modules": [
+        "research",
+        "tutorials"
+      ],
+      "journey": "用户进行学术文献检索/全文入库或将会话发布为社区教程/博客 → 科研引用校验与 RAG 入库、或教程快照脱敏预检与公开路由渲染 → 文献引用准确可追溯、教程可公开回放且无隐私泄漏",
+      "expect": "文献元数据、PMID/ADS 引用与全文切片准确入库，教程发布前自动脱敏密钥与私有路径并按规范回放工具链",
+      "counterexample": "含敏感凭据的快照或未过预检的社区内容不会明文公开，坏链接或缺失标识的文献不会被伪造成有效引用",
+      "tests": [
+        "packages/commercial/src/__tests__/researchIngestRag.test.ts",
+        "packages/commercial/src/__tests__/researchLitCite.test.ts",
+        "packages/commercial/src/__tests__/communityTutorials.integ.test.ts",
+        "packages/commercial/src/__tests__/tutorialSnapshots.integ.test.ts",
+        "packages/commercial/src/__tests__/snapshotSanitizer.test.ts"
+      ],
+      "targets": [
+        "Web 科研资料库与教程社区",
+        "Commercial Master",
+        "用户容器科研工具"
+      ],
+      "keywords": [
+        "科研检索",
+        "文献入库",
+        "引用校验",
+        "教程发布",
+        "快照脱敏"
+      ]
+    },
+    {
+      "id": "svc-product-feedback",
+      "title": "客户端异常上报与产品摩擦事件采集",
+      "modules": [
+        "feedback"
+      ],
+      "journey": "客户端捕获渲染错误、崩溃围栏或交互摩擦信号 → 服务端按防抖与事件契约校验入库并关联终态对账 → 真实体验问题可量化追踪且不产生红卡误报噪声",
+      "expect": "真实故障与摩擦事件被完整归档用于体验分析，短时抖动与预期中断经去抖过滤不刷屏",
+      "counterexample": "畸形上报负载或高频重复错误风暴不会拖垮采集接口，也不会在正常停机重启时误写严重崩溃记录",
+      "tests": [
+        "packages/commercial/src/__tests__/productFrictionEvents.test.ts",
+        "packages/commercial/src/__tests__/clientErrors.test.ts",
+        "packages/commercial/src/__tests__/crashFencingAndProblemCardDebounce.test.ts"
+      ],
+      "targets": [
+        "Web 与桌面客户端",
+        "Commercial Master 反馈接收端"
+      ],
+      "keywords": [
+        "产品摩擦事件",
+        "客户端报错上报",
+        "红卡去抖",
+        "崩溃围栏"
+      ]
+    },
+    {
+      "id": "svc-infra-container-compute-pool",
+      "title": "用户容器生命周期与远端算力池调度（基础设施）",
+      "modules": [
+        "app-container",
+        "compute-pool"
+      ],
+      "journey": "会话唤醒或管理端操作容器 → 单飞建容、冷卷文件回填、算力宿主机证书鉴权与磁盘/容器健康巡检 → 用户容器按预期运行态与产物挂载就绪，异常宿主机可安全吊销隔离",
+      "expect": "并发唤醒同一用户仅创建单个容器实例，产物 CAS 与冷卷正确挂载，宿主机磁盘告警与吊销流程可控收敛",
+      "counterexample": "并发请求不会拉起双份容器冲突，已吊销或证书失效的远端算力主机无法继续接入调度",
+      "tests": [
+        "packages/commercial/src/__tests__/ensureContainerSingleflight.test.ts",
+        "packages/commercial/src/__tests__/agentSupervisor.integ.test.ts",
+        "packages/commercial/src/__tests__/computePoolState.test.ts",
+        "packages/commercial/src/__tests__/computeHostRevoke.integ.test.ts"
+      ],
+      "targets": [
+        "Docker 与远端算力宿主机",
+        "Commercial Master 沙箱调度器"
+      ],
+      "keywords": [
+        "容器生命周期",
+        "单飞建容",
+        "算力池调度",
+        "宿主机吊销",
+        "冷卷挂载"
+      ]
+    },
+    {
+      "id": "svc-infra-remote-relay",
+      "title": "蓝绿远端中继守护与 AF_UNIX RPC 传输（基础设施）",
+      "modules": [
+        "remote-relay",
+        "remote-relay-client",
+        "remote-relay-protocol"
+      ],
+      "journey": "Master 通过 AF_UNIX RPC 客户端连接独立 remote-relay 守护进程 → 共享协议编解码、常时密钥校验与蓝绿切换交接 → 远端中继流量在守护进程升级期间平滑交接不断流",
+      "expect": "Master 与 remote-relay 间 RPC 契约、错误码与鉴权一致，蓝绿交接期间既有远端会话与新请求均能正确路由",
+      "counterexample": "密钥不匹配或协议版本/负载损坏的 RPC 请求被直接拒绝，不会绕过鉴权或导致交接死锁",
+      "tests": [
+        "packages/commercial/src/__tests__/remoteRelayRpc.test.ts",
+        "packages/commercial/src/__tests__/remoteRelayHandover.test.ts",
+        "packages/commercial/src/__tests__/w2R2ResidualClosure.test.ts"
+      ],
+      "targets": [
+        "Commercial Master",
+        "Standalone remote-relay 守护进程"
+      ],
+      "keywords": [
+        "远端中继",
+        "蓝绿交接",
+        "AF_UNIX RPC",
+        "中继协议"
+      ]
+    },
+    {
+      "id": "svc-infra-egress-provider-ops",
+      "title": "独立出口转发与供应商健康熔断治理（基础设施）",
+      "modules": [
+        "egress",
+        "provider-ops"
+      ],
+      "journey": "推理与联网检索流量经独立 egress 进程出网 → 监听规划、可重试转发、停机优雅排空与供应商健康门控/配额熔断及脱敏指标汇总 → 故障上游快速熔断隔离且发布排空不腰斩在途响应",
+      "expect": "出口进程与主进程职责隔离，供应商异常触发健康门控或配额熔断并在恢复探测通过后放量，关闭时等待在途响应排空",
+      "counterexample": "触发熔断或健康检查失败的供应商不会继续接收突发流量，指标与用户影响记录不会泄露明文密钥或敏感内容",
+      "tests": [
+        "packages/commercial/src/__tests__/egressSplit.test.ts",
+        "packages/commercial/src/__tests__/egressResponseDrain.test.ts",
+        "packages/commercial/src/__tests__/egressForwarderRetry.test.ts",
+        "packages/commercial/src/admin/providerHealthGate.test.ts",
+        "packages/commercial/src/admin/providerQuotaCircuit.test.ts"
+      ],
+      "targets": [
+        "Commercial Egress 进程",
+        "运维监控面"
+      ],
+      "keywords": [
+        "出口代理",
+        "响应排空",
+        "供应商熔断",
+        "健康门控",
+        "运维指标"
+      ]
+    },
+    {
+      "id": "svc-infra-admin-ops-config-sync",
+      "title": "管理后台运维治理、审计告警与配置同步（基础设施）",
+      "modules": [
+        "admin-ops",
+        "config-sync"
+      ],
+      "journey": "运维管理员执行账号/定价/容器管理、部署自愈与告警规则配置 → 管理域落库审计并通过 PG LISTEN/NOTIFY 配置总线推送至 Master 与 Egress → 变更跨进程实时生效并支持回滚预览",
+      "expect": "管理端诊断统计、告警投递与配置热同步一致可靠，每次高风险运维写操作均产生可检索审计记录",
+      "counterexample": "未通过出口预检的账号配置或非法告警条件无法下发，配置同步总线断连重连后不会丢弃最新配置版本",
+      "tests": [
+        "packages/commercial/src/__tests__/adminAccounts.integ.test.ts",
+        "packages/commercial/src/__tests__/adminPricing.integ.test.ts",
+        "packages/commercial/src/__tests__/opsMonitorConditionContract.test.ts",
+        "packages/commercial/src/admin/__tests__/configSyncBus.unit.test.ts",
+        "packages/commercial/src/admin/__tests__/systemSettingsRollbackPreview.unit.test.ts"
+      ],
+      "targets": [
+        "Web 管理后台",
+        "Commercial Master 与 Egress 进程"
+      ],
+      "keywords": [
+        "运维治理",
+        "后台审计",
+        "告警规则",
+        "配置同步总线",
+        "自愈巡检"
+      ]
+    },
+    {
+      "id": "svc-infra-background-jobs-backup",
+      "title": "后台优化作业与 R7 云端冷备份（基础设施）",
+      "modules": [
+        "app-jobs"
+      ],
+      "journey": "定时调度触发 AutoDream 参数优化记录或 R7 GCS 备份代理 → 校验作业上下文并签发受限 GCS 凭证/落库优化状态 → 后台批处理与加密冷备份按计划静默完成",
+      "expect": "GCS 备份代理按对象路径前缀与有效期签发最小权限上传/读取能力，AutoDream 优化器数据表结构与读写契约一致",
+      "counterexample": "越界对象路径、过期签名或缺失配置时备份代理拒绝签发，不会暴露全局桶写权限",
+      "tests": [
+        "packages/commercial/src/__tests__/gcsBackupBroker.test.ts",
+        "packages/commercial/src/__tests__/migration0190.integ.test.ts"
+      ],
+      "targets": [
+        "Commercial Master 后台作业调度器",
+        "GCS 备份存储"
+      ],
+      "keywords": [
+        "后台作业",
+        "AutoDream 优化",
+        "云端备份",
+        "GCS 代理"
+      ]
+    },
+    {
+      "id": "svc-infra-platform-storage-security",
+      "title": "PostgreSQL 存储底座、加解密鉴权、限流与容器网络（基础设施）",
+      "modules": [
+        "platform-pg",
+        "platform-auth-crypto",
+        "platform-ratelimit",
+        "platform-net"
+      ],
+      "journey": "上层服务发起数据库读写、JWT/AEAD/设备签名校验、频控判定及容器网络/端口分配 → PG 连接池与监听枢纽、统一密码学原语、Redis/PG 降级限流与运行态通道解析 → 支撑全链路高可靠持久化与安全防线",
+      "expect": "PG 连接异常具备客户端错误守卫且会话后端稳定，JWT 与 AEAD 加解密及限流降级行为可预测，宿主机端口与容器网络解析无冲突",
+      "counterexample": "篡改密文/签名验证必败，Redis 不可用时限流按既定降级策略兜底而不无限放行，PG 连接报错不会导致未捕获进程崩溃",
+      "tests": [
+        "packages/commercial/src/__tests__/pgPoolAndListenHub.test.ts",
+        "packages/commercial/src/__tests__/pgSessionsBackend.integ.test.ts",
+        "packages/commercial/src/__tests__/crypto.test.ts",
+        "packages/commercial/src/__tests__/jwt.test.ts",
+        "packages/commercial/src/__tests__/rateLimit.integ.test.ts",
+        "packages/commercial/src/__tests__/projectLayerHostPorts.test.ts"
+      ],
+      "targets": [
+        "Commercial Master",
+        "Commercial Egress",
+        "PostgreSQL / Redis"
+      ],
+      "keywords": [
+        "PostgreSQL 存储",
+        "鉴权加解密",
+        "接口限流",
+        "容器网络",
+        "连接池守护"
+      ]
+    },
+    {
+      "id": "svc-infra-bootstrap-config",
+      "title": "进程启动装配、运行风味守卫与配置注册中心（基础设施）",
+      "modules": [
+        "commercial-bootstrap",
+        "commercial-flavor",
+        "platform-config"
+      ],
+      "journey": "Master 或 Egress 进程冷启动 → 校验商业版/自托管风味隔离、加载配置注册中心规范并按模块注册表有序装配各子系统 → 进程无漂移完成初始化并对外就绪",
+      "expect": "不同部署风味与分片配置严格按契约解析，模块注册表依赖顺序明确且启动阶段即可暴露缺配或串环境问题",
+      "counterexample": "在错误部署风味下启动商业调度器或缺失必填运行时配置时启动即 fail-fast 退出，防止带病上线污染生产数据",
+      "tests": [
+        "packages/commercial/src/__tests__/bootstrapModuleRegistry.test.ts",
+        "packages/commercial/src/flavor/assertFlavor.test.ts",
+        "packages/commercial/src/flavor/commercialSchedulerPolicy.test.ts",
+        "packages/commercial/src/configRegistry/__tests__/configRegistry.unit.test.ts",
+        "packages/commercial/src/__tests__/config.test.ts"
+      ],
+      "targets": [
+        "Commercial Master 启动器",
+        "Commercial Egress 启动器"
+      ],
+      "keywords": [
+        "启动装配",
+        "风味守卫",
+        "配置注册中心",
+        "模块注册表"
+      ]
+    },
+    {
+      "id": "svc-infra-http-logging-types",
+      "title": "HTTP 公共原语、平台信封、结构化日志观测与共享类型（基础设施）",
+      "modules": [
+        "commercial-logging",
+        "commercial-types",
+        "platform-envelope",
+        "platform-http"
+      ],
+      "journey": "跨进程 HTTP 请求与后台任务运行 → 注入请求 ID/安全头/出口追踪头、构建平台提示信封、输出结构化日志与运行态遥测事件并共享基础类型声明 → 全链路可观测、可脱敏且信封语义一致",
+      "expect": "出口追踪头与安全响应头统一注入，日志遵循 kernel 级别与数据安全脱敏规范，平台信封按环境与能力准确组装",
+      "counterexample": "未授权追踪头或敏感字段不会被原样回显或落盘，切流在途统计与事件总线不会因单订阅方异常中断主流程",
+      "tests": [
+        "packages/commercial/src/__tests__/commercialLoggerKernel.test.ts",
+        "packages/commercial/src/__tests__/telemetryIteration.test.ts",
+        "packages/commercial/src/platform/__tests__/platformEnvelopeBuilder.unit.test.ts",
+        "packages/commercial/src/__tests__/egressTrace.test.ts"
+      ],
+      "targets": [
+        "Commercial Master",
+        "Commercial Egress"
+      ],
+      "keywords": [
+        "结构化日志",
+        "运行态遥测",
+        "平台信封",
+        "HTTP 公共原语",
+        "共享类型"
+      ]
+    },
+    {
+      "id": "external-go.node-agent",
+      "title": "计算节点代理",
+      "modules": [
+        "go.node-agent"
+      ],
+      "journey": "Master → 代理 → 容器和文件操作 → 回读",
+      "expect": "实际节点返回目标容器与文件状态；控制端观测一致",
+      "counterexample": "分段读、断连或目标失效，不能串实例",
+      "tests": [
+        "packages/commercial/node-agent/internal/files/files_test.go",
+        "packages/commercial/src/compute-pool/__tests__/nodeAgentClient.test.ts"
+      ],
+      "targets": [
+        "node-agent",
+        "master"
+      ],
+      "keywords": [
+        "节点代理",
+        "节点文件"
+      ]
+    },
+    {
+      "id": "external-python.runtime",
+      "title": "容器工具 CLI",
+      "modules": [
+        "python.runtime"
+      ],
+      "journey": "工具入参 → 容器命令 → 主服务 → 产物回读",
+      "expect": "按实际命令检查退出码和本次回执；历史产物不算成功",
+      "counterexample": "缺运行时、服务拒绝或超时不得报完成",
+      "tests": [
+        "packages/commercial/src/__tests__/ocStudioDelivery.test.ts"
+      ],
+      "targets": [
+        "container-cli",
+        "master"
+      ],
+      "keywords": [
+        "工具命令",
+        "运行时脚本"
+      ]
+    },
+    {
+      "id": "external-python.drivers",
+      "title": "远端驱动适配",
+      "modules": [
+        "python.drivers"
+      ],
+      "journey": "运行参数 → 驱动 → 帧回传 → 终态",
+      "expect": "驱动和消费端对同一轮身份与终态达成一致",
+      "counterexample": "版本不兼容、漏帧、迟到回调",
+      "tests": [
+        "scripts/agent-remote/tests/test_v5_protocol_upgrades.py",
+        "scripts/agent-remote/tests/test_antigravity_vision.py"
+      ],
+      "targets": [
+        "driver",
+        "gateway"
+      ],
+      "keywords": [
+        "远端驱动"
+      ]
+    }
+  ]
+}

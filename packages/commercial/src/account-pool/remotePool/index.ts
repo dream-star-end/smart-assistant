@@ -13,7 +13,18 @@ export * from './verificationCases.js'
 export * from './verificationExecutor.js'
 export * from './commissioningService.js'
 export * from './driftScheduler.js'
-export * from './nodeRttProbe.js'
+export {
+  type NodeTransportRttMeasurement,
+  type MeasureNodeTransportRttInput,
+  type NodeRttProbeFn,
+  computePercentileMs,
+  measureTcpHandshakeOnce,
+  measureNodeTransportRtt,
+  type NodeRttQueryable,
+  recordNodeTransportRtt,
+  type ReconciledProfileSlots,
+  reconcileRemoteProfileSlotCounts,
+} from './nodeRttProbe.js'
 export {
   PRE_DISPATCH_RETRYABLE_ERROR_CODES,
   UnifiedPlacementRouter,

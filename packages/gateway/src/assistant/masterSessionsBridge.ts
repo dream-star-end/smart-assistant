@@ -19,7 +19,7 @@ import {
   type AssistantVisibleSurfaceSnapshot,
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
-import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import type { OwnedSession } from '../routes/assistant.js'
 import type { V3WechatOutboundConfig } from '../v3WechatOutbound.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'

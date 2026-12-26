@@ -9,10 +9,11 @@ import type {
 import { isHiddenSystemAgentId } from '../agentVisibility.js'
 import type { CronJobUpdates, CronJobWithMeta } from '../cronCrud.js'
 import { frequencyQuotaError, validateCronSchedule } from '../cronExpr.js'
-import { parseOriginWebchatSessionKey, type CronOriginFireResult } from '../cronOriginSession.js'
+import type { CronOriginFireResult } from '../cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import type { CronScheduler } from '../cronScheduler.js'
+import { ASSISTANT_DUTY_PREFIX } from '../contracts/assistantDuty.js'
 import {
-  ASSISTANT_DUTY_PREFIX,
   cronReminderContent,
   deriveDefaultCronLabel,
   isUserInitiatedCronJob,

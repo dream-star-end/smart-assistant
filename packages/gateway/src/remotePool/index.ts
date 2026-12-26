@@ -7,5 +7,12 @@ export * from './sshTransport.js'
 export * from './resumeId.js'
 export * from './relay.js'
 export * from './containerLane.js'
-export * from './remoteEngineAdapter.js'
-export * from './registerRemoteDriver.js'
+export {
+  formatOrthogonalCapsuleToken,
+  parseOrthogonalResumeToken,
+  type ParsedOrthogonalResumeToken,
+  RemoteEngineAdapter,
+} from './remoteEngineAdapter.js'
+export {
+  syncSelfhostUnifiedPoolAdapterWrapper,
+} from './registerRemoteDriver.js'
