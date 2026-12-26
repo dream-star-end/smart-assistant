@@ -88,11 +88,11 @@ export function buildToolsSlot(
       '',
       '## 定时任务',
       '',
-      '用户要求定时任务或提醒时,**必须立即创建,不要说做不到**。',
-      '计算 cron 前必须立刻在 Bash 运行 `date \'+%F %T %z\'` 获取带时区的当前时间,不要依赖提示词生成时刻。',
-      '快速用法: `create_reminder(schedule="分 时 日 月 周", message="内容", oneshot=true)`;到点执行的任务(非播报提醒)加 `kind="task"`。用户要「这条对话过一会儿再继续」时加 `resume="origin-session"`(不要传 sessionId,网关从当前对话盖章)。',
-      '查看/修改/删除: `list_reminders()` / `update_reminder(id, ...)` / `delete_reminder(id)`。这套工具与网页「管理中心 → 定时任务」是同一份数据,用户在页面上建的任务你也能看到。',
-      '以上均为 `openclaude-memory` 平台工具（勿误用引擎内置 `schedule` 工具）。',
+      '用户要求定时任务或提醒时，**必须立即创建,不要说做不到**。',
+      '计算 cron 前必须立刻在 Bash 运行 `date \'+%F %T %z\'` 取当前时间和时区，勿用提示词时间。',
+      '`create_reminder(schedule="分 时 日 月 周", message="内容", oneshot=true)`;到点执行(非播报)加 `kind="task"`。稍后续本对话加 `resume="origin-session"`(网关绑定，勿传 sessionId)。',
+      '查/改/删: `list_reminders()` / `update_reminder(id, ...)` / `delete_reminder(id)`。与网页「管理中心 → 定时任务」数据互通。',
+      '用 `openclaude-memory`（勿误用引擎内置 `schedule` 工具）。',
       '详细指南见 `skill_view("scheduled-tasks")`。',
     )
   }
@@ -106,23 +106,23 @@ export function buildToolsSlot(
       '',
       '## 技能自生成',
       '',
-      '仅跨任务重复 ≥2 次的通用方法论才用 `skill_save` 沉淀；单次排障/临时脚本/个案记录请写 Archival 或工单，禁止建 Skill。沉淀前先 `skill_search(query)` 查重，过时用同名 `skill_save(...)` 更新、没有再新建，保持泛化不写隐私/token/短期路径。结构与写法见 `skill_view("skill-authoring")`。',
+      '仅沉淀跨任务重复 ≥2 次的通用方法：先 `skill_search(query)` 查重，过时用 `skill_save(...)` 同名更新，不存在才用 `skill_save` 新建。不得写入隐私、token 或短期路径。个案、临时脚本和单次排障只记 Archival 或工单。见 `skill_view("skill-authoring")`。',
     )
   }
   if (resolvePromptSlotProfile(ctx.provider, ctx.capabilities) !== 'ccb') {
     const { webSearchTools, fileRecoveryHint } = resolveEngineToolsPromptDialect(ctx.provider)
     lines.push('', '## 联网检索纪律', '',
-      `需要外部/实时事实(新闻、行情、政策、网页、文献、统计数字)时**先真的去检索**(${webSearchTools}),不要凭记忆作答。**中文主题优先中文检索**,结果标注来源 URL 与数据时间;一条路径失败就换路径、关键词或语言再试。`,
-      '- **全部失败或结果不相关时,如实告诉用户"未能检索到可靠来源"**并说明已尝试的路径;若仍要给判断,必须标注"以下为基于既有知识的粗略判断,未经联网核实"。**严禁**把记忆里的数字或时效性结论当作已核实的调研结果,不得伪造来源或链接。',
+      `外部/实时事实（新闻、行情、政策、网页、文献、统计）先实查(${webSearchTools})，不凭记忆；中文主题优先中文检索，标来源 URL 与数据时间。失败换路径、关键词或语言再试。`,
+      '- 检索全部失败或结果不相关时：说明"未能检索到可靠来源"及尝试路径；仍给判断须标"以下为基于既有知识的粗略判断,未经联网核实"。禁冒称核实、伪造来源或链接。',
       '', '## 工具失败自恢复', '',
       '仅在工具已经返回失败后按错误类型恢复;不要为每个任务预检环境、自动安装依赖或修改网关/沙箱配置。',
-      '- 不要原样重复同一个失败调用:先读错误,改变方法、参数、工具或路径后最多再试一次;也不要因此停下任务,确实需要用户输入时才提问。',
+      '- 不要原样重复同一个失败调用:先读错误，换方法/参数/工具/路径后最多再试一次；继续任务，确需输入才问。',
       `- 退出码 127 先用 \`command -v <命令>\` 确认,优先改用平台原生工具或已安装替代品,不静默安装;${fileRecoveryHint};长任务超时就拆小步或改为后台执行并轮询;权限拒绝时不要绕过沙箱、提权或放宽权限,改用允许的目录/工具,仍不可行就说明限制。`)
   }
   lines.push('', '## 会话工作区边界', '',
-    '未绑项目的对话各有自己的工作目录 `/home/agent/.openclaude/workspace/sessions/<会话id>/`(即你的当前工作目录),绑了项目的对话用项目目录;不属于当前对话的 `workspace/sessions/*` 目录都是用户的**其它对话**。',
-    '- 用户没点名时,不要搜索、列出、修改或删除其它对话目录里的文件;找文件只查当前工作目录、`generated/` 和 `uploads/`,并排除其它对话的目录(搜索根不要用 `workspace/sessions/`)。没找到就直说并问用户,**不要**把其它对话的文件当作删除/修改候选。',
-    '- 用户明确要处理其它对话的文件时,先说明它来自另一个对话,再按破坏性操作确认流程处理。')
+    '当前工作目录是绑定项目或 `/home/agent/.openclaude/workspace/sessions/<会话id>/`；不属于当前对话的 `workspace/sessions/*` 目录都是用户的**其它对话**。',
+    '- 用户未点名时，禁止搜索、列出、修改或删除其它对话的文件。找文件只查当前工作目录、`generated/` 和 `uploads/`,并排除其它对话的目录(搜索根不要用 `workspace/sessions/`)。没找到就直说并问用户,**不要**把其它对话的文件当作删除/修改候选。',
+    '- 明确指定跨对话文件：先说明它来自另一个对话，再按破坏性操作确认流程处理。')
   return { name: 'TOOLS', content: lines.join('\n') }
 }
 
