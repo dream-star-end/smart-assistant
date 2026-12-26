@@ -179,16 +179,20 @@ test('commercial deployment rejects the parameter without invoking external oper
 
 test('an early claimed train keeps its exact source when shared HEAD advances during auxiliary setup', () => {
   const deploy = readFileSync(path.join(root, 'scripts/deploy-v5-selfhost.sh'), 'utf8')
-  // P4 moves legacy setup/build into explicit branches; extract a balanced region.
-  const start = deploy.indexOf('  if [[ "$SELFHOST_SPLIT_PREPARED" != 1 ]]; then\n    ensure_selfhost_env_keys', deploy.indexOf('cmd_deploy()'))
+  // Extract the whole legacy setup branch, including the flip-space check
+  // added before ensure_selfhost_env_keys; never run the deploy entrypoint.
+  const entry = deploy.indexOf('\ncmd_deploy() {')
+  const start = deploy.indexOf('  if [[ "$SELFHOST_SPLIT_PREPARED" != 1 ]]; then', entry)
   const end = deploy.indexOf('  build_master_release "$sha"', start)
-  assert.ok(start > 0 && end > start)
+  assert.ok(entry > 0 && start > entry && end > start)
   const actual = `${deploy.slice(start, end)}  build_master_release "$sha"\nfi\n`
   const a = 'a'.repeat(40)
   const b = 'b'.repeat(40)
   for (const active of [0, 1]) {
     const r = spawnSync('bash', ['-c', `set -Eeuo pipefail
 sha=${a}; LEASE_TRAIN_ACTIVE=${active}; BUILT_MASTER_RELEASE=fixture; SELFHOST_SPLIT_PREPARED=0
+unset LEASE_TARGET_SHA
+selfhost_require_flip_capacity() { echo "CAPACITY:$1"; }
 ensure_selfhost_env_keys() { :; }; seed_web_assets_pool_from_live() { :; }; ensure_node_modules() { :; }
 install_aux_units() { :; }; refresh_ccb_proxy_path() { :; }
 source_commit() { echo ${b}; }
@@ -202,6 +206,7 @@ log() { :; }
 build_master_release() { echo "MASTER:$1 BG:\${MASTER_RUNTIME_BG_AFTER_ADMISSION:-0}"; }
 ${actual}`], { encoding: 'utf8' })
     assert.equal(r.status, 0, r.stderr)
+    assert.match(r.stdout, new RegExp(`CAPACITY:${a}`))
     const expected = active ? a : b
     // OCV5-648 (P2): build_master_release starts the runtime bg build from its own $1 after admission
     assert.match(r.stdout, new RegExp(`MASTER:${expected} BG:1`))

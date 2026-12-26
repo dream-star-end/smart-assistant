@@ -108,27 +108,37 @@ describe('withAutonomyPersistenceLock', () => {
 
     try {
       const order: string[] = []
+      let firstEntered!: () => void
+      const ready = new Promise<void>(resolve => { firstEntered = resolve })
+      let releaseFirst!: () => void
+      const held = new Promise<void>(resolve => { releaseFirst = resolve })
 
       const first = withAutonomyPersistenceLock(tempDir, async () => {
         order.push('a-start')
-        await new Promise(resolve => setTimeout(resolve, 10))
+        firstEntered()
+        await held
         order.push('a-end')
         return 'a'
       })
 
+      await ready
       const second = withAutonomyPersistenceLock(tempDir2, async () => {
         order.push('b-start')
-        await new Promise(resolve => setTimeout(resolve, 10))
         order.push('b-end')
         return 'b'
       })
 
-      const [r1, r2] = await Promise.all([first, second])
+      let r2
+      try {
+        r2 = await second
+        expect(order).toEqual(['a-start', 'b-start', 'b-end'])
+      } finally {
+        releaseFirst()
+      }
+      const r1 = await first
       expect(r1).toBe('a')
       expect(r2).toBe('b')
-      // Both should start before either ends (parallel)
-      expect(order.indexOf('a-start')).toBeLessThan(order.indexOf('a-end'))
-      expect(order.indexOf('b-start')).toBeLessThan(order.indexOf('b-end'))
+      expect(order).toEqual(['a-start', 'b-start', 'b-end', 'a-end'])
     } finally {
       await cleanupTempDir(tempDir2)
     }

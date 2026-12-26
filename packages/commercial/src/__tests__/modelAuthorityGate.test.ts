@@ -757,19 +757,30 @@ describe("modelAuthorityGate — auxModels 次级模型", () => {
     const after = snap(EPOCH, {
       entries: [GLM, SOL, DISABLED, entry({ ...FLASH, state: "disabled" })],
     });
-    // Disabling an auxiliary entry may change the execution revision. A fresh
-    // ticket must still admit the primary model on this same catalog.
-    const current = signerFor(after);
+    // Compare routability on the same epoch with the same already-issued turn
+    // lease: no new default bundle can be minted with an unavailable auxiliary.
     const primary = await enforceModelAuthority({
       catalog: source(after),
-      keyring: current.keyring,
-      headers: headers({ [AUTHORITY_HEADER]: current.minted.bundle.authority }),
+      keyring,
+      headers: headers({ [TURN_LEASE_HEADER]: minted.bundle.lease }),
       uid: UID,
       containerId: CONTAINER_ID,
       model: "glm-5.2",
     });
     assert.equal(primary.canonicalModel, "glm-5.2");
     assert.equal(primary.authorityKind, "bridge_signed");
+    assert.equal(primary.authorityTurnId, minted.payload.authorityTurnId);
+    await expectReject(
+      enforceModelAuthority({
+        catalog: source(after),
+        keyring,
+        headers: headers({ [TURN_LEASE_HEADER]: minted.bundle.lease }),
+        uid: UID,
+        containerId: CONTAINER_ID,
+        model: DEFAULT_SECONDARY_UTILITY_MODEL,
+      }),
+      "MODEL_NOT_AVAILABLE",
+    );
     await expectReject(
       enforceModelAuthority({
         catalog: source(after),

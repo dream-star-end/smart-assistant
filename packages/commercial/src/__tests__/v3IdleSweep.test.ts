@@ -920,22 +920,26 @@ describe("startIdleSweepScheduler", () => {
     }
   });
 
-  test("stop() 幂等 — 多次调用不抛", async (t) => {
+  test("stop() 幂等 — 多次调用不抛", { timeout: 5_000 }, async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     const pool = new FakePool();
     const { docker } = makeDocker();
     let ticks = 0;
+    let tickComplete!: () => void;
+    const firstTick = new Promise<void>((resolve) => { tickComplete = resolve; });
     const sched = startIdleSweepScheduler(
       { docker, pool: pool as unknown as Pool, image: TEST_IMAGE },
-      { intervalMs: 1000, runOnStart: false, onTick: () => { ticks++; } },
+      { intervalMs: 1000, runOnStart: false, onTick: () => { ticks++; tickComplete(); } },
     );
     t.mock.timers.tick(1000);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    // The scan includes asynchronous I/O: a single event-loop turn is not a completion signal.
+    await firstTick;
     assert.equal(ticks, 1);
     await sched.stop();
     await sched.stop(); // 第二次也不抛
     t.mock.timers.tick(2000);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    // stop also drains any work already in flight.
+    await sched.stop();
     assert.equal(ticks, 1, "no sweeps after repeated stop");
   });
 

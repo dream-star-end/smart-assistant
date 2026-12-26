@@ -238,7 +238,7 @@ describe('Desktop PendingDecisionsBridge (@openclaude/client-core)', () => {
         maxConcurrentRefreshes = Math.max(maxConcurrentRefreshes, activeRefreshes)
         try {
           assert.equal(refreshHdr, currentRt, 'serialized refresh must never double-spend stale RT')
-          await new Promise((resolve) => setTimeout(resolve, 10))
+          await new Promise((resolve) => setImmediate(resolve))
           rotationStep += 1
           currentRt = `rt-desk-${rotationStep}`
           return {
@@ -298,6 +298,8 @@ describe('Desktop PendingDecisionsBridge (@openclaude/client-core)', () => {
     assert.equal(bridgeRes.status, 'ok')
     assert.equal(directRes.ok, true)
     assert.equal(maxConcurrentRefreshes, 1)
+    assert.deepEqual(requests.filter((r) => r.url.endsWith('/api/auth/refresh')).map((r) => r.refreshHdr),
+      ['rt-desk-1', 'rt-desk-2'])
     assert.equal(await secureStore.get(rtKey), 'rt-desk-3')
     assert.deepEqual(bridge.getSnapshot().items.map((i) => i.id), ['turn_permission:d-1'])
     assert.equal(requests.some((r) => r.auth === 'Bearer rt-desk-1'), false)

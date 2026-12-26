@@ -515,7 +515,7 @@ describe('Langfuse integration', () => {
         input: {},
         output: 'out',
       })
-      // startObservation should not be called beyond the initial trace creation (none here)
+      expect(mockStartObservation).not.toHaveBeenCalled()
     })
 
     test('records tool child observation via global startObservation', async () => {

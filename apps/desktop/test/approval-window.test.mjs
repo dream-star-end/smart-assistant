@@ -70,7 +70,7 @@ test('pending → allow → permission_response allow frame', async () => {
     agentId: 'main',
     inputJson: { command: 'rm -rf /tmp/proj' },
   }), { sendJson: (frame) => injected.push(frame) })
-  await new Promise((r) => setTimeout(r, 20))
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   assert.equal(typeof lastId, 'string')
   const store = createPendingApprovalStore()
   store.add({ id: lastId, kind: 'rm-rf', command: 'rm -rf /tmp/proj', detail: { toolName: 'Bash' } })
@@ -82,7 +82,8 @@ test('pending → allow → permission_response allow frame', async () => {
   assert.equal(response.behavior, 'allow')
   assert.equal(response.type, 'inbound.permission_response')
   assert.equal(forward, false)
-  assert.equal(injected.length, 1)
+  assert.deepEqual(injected, [response])
+  assert.equal(approval.pendingCount(), 0)
 })
 
 test('pending → deny injects permission_response deny', async () => {
@@ -94,6 +95,7 @@ test('pending → deny injects permission_response deny', async () => {
     },
   })
   const bridge = createApprovalBridge({ approval })
+  const injected = []
   const pending = bridge.inspectOutbound(JSON.stringify({
     type: 'outbound.permission_request',
     requestId: 'req-deny',
@@ -101,14 +103,17 @@ test('pending → deny injects permission_response deny', async () => {
     channel: 'webchat',
     peer: { kind: 'webchat', id: 'u' },
     inputJson: { command: 'rm -rf /tmp/proj' },
-  }), { sendJson: () => {} })
-  await new Promise((r) => setTimeout(r, 20))
+  }), { sendJson: (frame) => injected.push(frame) })
+  assert.equal(approval.pendingCount(), 1, 'approval must be outstanding before the decision')
   const store = createPendingApprovalStore()
   store.add({ id: lastId, kind: 'rm-rf', command: 'rm -rf /tmp/proj' })
   assert.equal(store.resolve(lastId, false).approved, false)
   approval.deny(lastId)
   const { response } = await pending
   assert.equal(response.behavior, 'deny')
+  assert.equal(response.requestId, 'req-deny')
+  assert.deepEqual(injected, [response])
+  assert.equal(approval.pendingCount(), 0)
 })
 
 test('timeout 120s → deny', async () => {

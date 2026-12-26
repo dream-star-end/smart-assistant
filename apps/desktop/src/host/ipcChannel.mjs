@@ -27,6 +27,9 @@ export function detectHostIpcChannel(proc = process) {
     return {
       kind: 'process.send',
       send(message) {
+        // Shutdown can still emit final state after the parent has disconnected.
+        // Node reports sends on a closed IPC channel as asynchronous errors.
+        if (proc.connected === false) return
         proc.send(message)
       },
       onMessage(handler) {

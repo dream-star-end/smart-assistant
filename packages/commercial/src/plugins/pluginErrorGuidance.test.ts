@@ -350,6 +350,17 @@ describe('plugin error guidance table', () => {
     assert.equal(PLUGIN_PASSTHROUGH_ERROR_CODES.includes('WEIBO_ACTION_FAILED'), true)
   })
 
+  test('LOGIN_EXPIRED_ACCOUNT tells the agent to rescan and is not retry-safe', () => {
+    // The incident spans two consumers: public text and action guidance.
+    const code = 'LOGIN_EXPIRED_ACCOUNT'
+    const guidance = resolvePluginErrorGuidance({ code, provider: 'weibo' })
+    assert.equal(weiboRuntimePublicMessage(code), '微博登录已过期')
+    assert.equal(guidance.message, weiboRuntimePublicMessage(code))
+    assert.equal(guidance.requiresReauth, true)
+    assert.equal(guidance.retrySafe, 'after_reauth')
+    assert.equal(guidance.nextAction, '引导用户重新扫码授权微博')
+  })
+
   test('WEIBO_ACTION_FAILED is not swallowed as a generic connection error', () => {
     assertExact('WEIBO_ACTION_FAILED', {}, READ_AUTH_EXACT.WEIBO_ACTION_FAILED!)
     assert.notEqual(weiboRuntimePublicMessage('WEIBO_ACTION_FAILED'), 'Weibo action failed')

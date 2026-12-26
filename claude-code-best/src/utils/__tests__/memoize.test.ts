@@ -49,28 +49,36 @@ describe('memoizeWithTTL', () => {
   })
 
   test('returns stale value and triggers background refresh after TTL', async () => {
-    let calls = 0
-    const fn = memoizeWithTTL((x: number) => {
-      calls++
-      return x * calls
-    }, 1) // 1ms TTL
+    const realNow = Date.now
+    let now = realNow()
+    Date.now = () => now
+    try {
+      let calls = 0
+      const fn = memoizeWithTTL((x: number) => {
+        calls++
+        return x * calls
+      }, 1) // 1ms TTL
 
-    const first = fn(10)
-    expect(first).toBe(10) // calls=1, 10*1
+      const first = fn(10)
+      expect(first).toBe(10) // calls=1, 10*1
 
-    // Wait for TTL to expire
-    await new Promise(r => setTimeout(r, 10))
+      // Cross the TTL, but keep time fixed while the refresh runs.
+      now += 2
 
-    // Should return stale value (10) and trigger background refresh
-    const second = fn(10)
-    expect(second).toBe(10) // stale value returned immediately
+      // Should return stale value (10) and trigger background refresh
+      const second = fn(10)
+      expect(second).toBe(10) // stale value returned immediately
 
-    // Wait for background refresh microtask
-    await new Promise(r => setTimeout(r, 10))
+      // Wait for background refresh microtask
+      await Promise.resolve()
 
-    // Now cache should have refreshed value (calls=2 during refresh, 10*2=20)
-    const third = fn(10)
-    expect(third).toBe(20)
+      // Now cache should have refreshed value (calls=2 during refresh, 10*2=20)
+      const third = fn(10)
+      expect(third).toBe(20)
+      expect(calls).toBe(2)
+    } finally {
+      Date.now = realNow
+    }
   })
 })
 
@@ -93,7 +101,7 @@ describe('memoizeWithTTLAsync', () => {
     let calls = 0
     const fn = memoizeWithTTLAsync(async (x: number) => {
       calls++
-      await new Promise(r => setTimeout(r, 20))
+      await Promise.resolve()
       return x
     }, 60_000)
 
@@ -118,20 +126,29 @@ describe('memoizeWithTTLAsync', () => {
   })
 
   test('returns stale value on TTL expiry', async () => {
-    let calls = 0
-    const fn = memoizeWithTTLAsync(async () => {
-      calls++
-      return calls
-    }, 1) // 1ms TTL
+    const realNow = Date.now
+    let now = realNow()
+    Date.now = () => now
+    try {
+      let calls = 0
+      const fn = memoizeWithTTLAsync(async () => {
+        calls++
+        return calls
+      }, 1) // 1ms TTL
 
-    const first = await fn()
-    expect(first).toBe(1)
+      const first = await fn()
+      expect(first).toBe(1)
 
-    await new Promise(r => setTimeout(r, 10))
+      now += 2
 
-    // Should return stale value (1) immediately
-    const second = await fn()
-    expect(second).toBe(1)
+      // Should return stale value (1) immediately
+      const second = await fn()
+      expect(second).toBe(1)
+      expect(calls).toBe(2)
+      expect(await fn()).toBe(2)
+    } finally {
+      Date.now = realNow
+    }
   })
 })
 

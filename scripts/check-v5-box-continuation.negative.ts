@@ -527,7 +527,12 @@ for (const kind of ["progress", "keep-budget", "promote-wrapper"]) {
 
 test("SIGTERM is not a successful proof", async () => {
   const dir = stage();
-  const bin = loader();
+  // Spawn the actual supervisor as group leader. The tsx CLI otherwise adds
+  // another process that may die before the supervisor can report the signal.
+  const entry = join(SOURCE, "node_modules/tsx/dist/loader.mjs");
+  const bin = !process.execArgv.includes("--experimental-transform-types") && existsSync(entry)
+    ? { cmd: process.execPath, args: ["--import", entry] }
+    : loader();
   const child = spawn(bin.cmd, [...bin.args, join(dir, "scripts/check-v5-box-continuation.ts"), "--expect-sha", SHA], {
     cwd: dir, detached: true, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -536,11 +541,24 @@ test("SIGTERM is not a successful proof", async () => {
   child.stdout.on("data", (data: Buffer) => { stdout += data.toString("utf8"); });
   child.stderr.on("data", (data: Buffer) => { stderr += data.toString("utf8"); });
   try {
-    for (let i = 0; i < 160 && !stderr.includes("OC_B1_SUPERVISOR worker="); i++) {
-      assert.equal(child.exitCode, null, stderr);
-      await delay(25);
-    }
-    assert.match(stderr, /OC_B1_SUPERVISOR worker=\d+ pgid=\d+/, stderr);
+    await new Promise<void>((resolveReady, reject) => {
+      const ready = () => {
+        if (/OC_B1_SUPERVISOR worker=\d+ pgid=\d+ /.test(stderr)) finish();
+      };
+      const earlyExit = () => finish(new Error(`supervisor exited before startup: ${stderr}`));
+      const timer = setTimeout(() => finish(new Error(`supervisor not ready: ${stderr}`)), 8_000);
+      function finish(error?: Error) {
+        clearTimeout(timer);
+        child.stderr.off("data", ready);
+        child.off("close", earlyExit);
+        child.off("error", finish);
+        if (error) reject(error);
+        else resolveReady();
+      }
+      child.stderr.on("data", ready);
+      child.once("close", earlyExit);
+      child.once("error", finish);
+    });
     assert.equal(child.exitCode, null);
     assert.ok(child.pid && child.pid > 1);
     const stopped = closed(child, 8_000);

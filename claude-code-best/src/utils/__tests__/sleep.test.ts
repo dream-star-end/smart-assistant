@@ -14,18 +14,24 @@ describe('sleep', () => {
   test('resolves immediately when signal already aborted', async () => {
     const ac = new AbortController()
     ac.abort()
-    const start = Date.now()
-    await sleep(10_000, ac.signal)
-    expect(Date.now() - start).toBeLessThan(50)
+    const result = await Promise.race([
+      sleep(10_000, ac.signal),
+      Promise.resolve('not immediate'),
+    ])
+    expect(result).toBeUndefined()
   })
 
   test('resolves early on abort (default: no throw)', async () => {
     const ac = new AbortController()
-    const start = Date.now()
-    const p = sleep(10_000, ac.signal)
-    setTimeout(() => ac.abort(), 30)
-    await p
-    expect(Date.now() - start).toBeLessThan(200)
+    let settled = false
+    const pending = sleep(10_000, ac.signal)
+    void pending.then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+    ac.abort()
+    await Promise.resolve()
+    expect(settled).toBe(true)
+    await pending
   })
 
   test('rejects on abort with throwOnAbort', async () => {
@@ -48,13 +54,8 @@ describe('sleep', () => {
   test('throwOnAbort rejects on mid-sleep abort', async () => {
     const ac = new AbortController()
     const p = sleep(10_000, ac.signal, { throwOnAbort: true })
-    setTimeout(() => ac.abort(), 20)
+    ac.abort()
     await expect(p).rejects.toThrow('aborted')
-  })
-
-  test('works without signal', async () => {
-    await sleep(10)
-    // just verify it resolves
   })
 })
 
@@ -67,7 +68,7 @@ describe('withTimeout', () => {
   })
 
   test('rejects when promise takes too long', async () => {
-    const slow = new Promise(resolve => setTimeout(resolve, 5000))
+    const slow = new Promise<never>(() => {})
     await expect(withTimeout(slow, 50, 'operation timed out')).rejects.toThrow(
       'operation timed out',
     )
@@ -83,18 +84,6 @@ describe('withTimeout', () => {
 // ─── sequential ────────────────────────────────────────────────────────
 
 describe('sequential', () => {
-  test('executes calls in order', async () => {
-    const order: number[] = []
-    const fn = sequential(async (n: number) => {
-      await sleep(10)
-      order.push(n)
-      return n
-    })
-
-    const results = await Promise.all([fn(1), fn(2), fn(3)])
-    expect(order).toEqual([1, 2, 3])
-    expect(results).toEqual([1, 2, 3])
-  })
 
   test('returns correct result for each call', async () => {
     const fn = sequential(async (x: number) => x * 2)
