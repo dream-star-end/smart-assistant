@@ -126,6 +126,8 @@ export const TURN_ERROR_TAXONOMY = {
   service_restart: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true },
   // Only retry the metadata read locally, never replay a turn without fresh consent.
   prompt_privacy_unavailable: { retryable: true, cta: 'retry' },
+  // Waiting for compaction is owned by submit; a terminal rejection must not trigger another turn.
+  session_compact_in_progress: { retryable: true, cta: 'retry', expected: true },
   session_persist_unavailable: { retryable: true, cta: 'retry' },
   /** Soft-deleted conversation. Same-peer retry cannot revive it; restore from
    * the recycle bin (or start a new session) is the only recovery. */

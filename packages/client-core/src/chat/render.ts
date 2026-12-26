@@ -1,4 +1,4 @@
-import { parseIdleRecoveryPending, idleRecoveryPendingMessage, PROMPT_PRIVACY_MESSAGE } from "@openclaude/protocol/idleRecoveryError";
+import { parseIdleRecoveryPending, idleRecoveryPendingMessage, PROMPT_PRIVACY_MESSAGE, SESSION_COMPACT_MESSAGE } from "@openclaude/protocol/idleRecoveryError";
 /**
  * P5 渲染层**纯逻辑核心** —— 与 React 无关、可独立单测。
  *
@@ -34,6 +34,7 @@ export const DISPATCH_LOST_ERROR_CODES = new Set([
   "dispatch_lost",
   "dispatch_not_accepted",
   "prompt_privacy_unavailable",
+  "session_compact_in_progress",
   "service_restart",
   "durable_dispatch_unavailable",
 ]);
@@ -646,6 +647,7 @@ const ERROR_LABELS: Record<string, string> = {
   new_session_required: "需要新开对话",
   durable_dispatch_unavailable: "派发未能接入执行通道",
   prompt_privacy_unavailable: "助手隐私设置核验失败",
+  session_compact_in_progress: "正在整理长对话",
   project_context_unavailable: "项目信息暂未加载",
   stopped: "已停止本轮生成",
   user_cancelled: "已取消本轮",
@@ -959,6 +961,10 @@ export function errorPresentation(
   context?: BoxReplayPresentationContext,
 ): ErrorPresentation {
   let normalized = normalizeTurnErrorCode(code);
+  if (normalized === "session_compact_in_progress") {
+    return { code: normalized, fixedMessage: true, title: ERROR_LABELS.session_compact_in_progress,
+      message: SESSION_COMPACT_MESSAGE, waived: false };
+  }
   if (/MODEL_AUTHORITY_INVALID|MODEL_AUTHORITY_EXPIRED/i.test(`${code ?? ""}\n${text ?? ""}\n${detail ?? ""}`)) {
     normalized = "model_authority_expired";
   }

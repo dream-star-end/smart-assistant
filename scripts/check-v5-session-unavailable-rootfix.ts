@@ -824,8 +824,7 @@ await runTapProof({
 console.log('[preparation-lane-coverage] PASS — all eight lanes and 30 exact positive/negative cases, zero skip/cancel')
 
 await runTapProof({
-  fromRoot: candidateRoot,
-  files: ['scripts/__tests__/turnDispatchReceiptCoverage.test.ts'],
+  fromRoot: candidateRoot, files: ['scripts/__tests__/turnDispatchReceiptCoverage.test.ts'],
   expected: [
     'accepts the production bridge connection and extracted receipt handler',
     'ignores whitespace and comment/string decoys',
@@ -842,6 +841,8 @@ await runTapProof({
     'rejects an attachment helper call that does not forward the receipt code',
     'accepts the production attachment-total failure helper',
     'rejects a helper that returns an arbitrary string',
+    'requires a confirmed, exact, imported PROMPT_PRIVACY_UNAVAILABLE refusal',
+    'requires a confirmed, exact, imported SESSION_COMPACT_IN_PROGRESS refusal',
     'rejects an attachment code that is not the parsed byte count',
     'rejects a historical return hidden after an unconditional return',
     'rejects a local function shadowing the protocol helper',
@@ -850,10 +851,9 @@ await runTapProof({
     'rejects an enrichment fence that no longer stops a terminalized turn',
     'rejects malformed source instead of accepting a partial parse',
   ],
-  label: 'turn-dispatch-receipt-coverage',
-  timeoutMs: 120_000,
+  label: 'turn-dispatch-receipt-coverage', timeoutMs: 120_000,
 })
-console.log('[turn-dispatch-receipt-coverage] PASS — extracted receipt wiring, rejection convergence and enrichment fence; 22 exact cases')
+console.log('[turn-dispatch-receipt-coverage] PASS — extracted receipt wiring, rejection convergence and enrichment fence; 24 exact cases')
 
 await runTapProof({
   fromRoot: candidateRoot,
@@ -1152,10 +1152,10 @@ console.log(
   '[codex-capacity-retry] PASS — INC-20261013-CODEX-CAPACITY-NOT-AVAILABLE executed at-capacity classify and 6-attempt silent retry on throw and resolved shapes',
 )
 
-// OCV5-655: run real catalog/emitter/switch gates with synthetic runners, no paid turns.
-// Exact leaves prevent a removed engine, filtered test or skipped assertion from passing proof.
+// OCV5-655: exact catalog/emitter/switch leaves reject missing engines and skipped tests; runners are synthetic.
 const PRESENTATION_CONTRACT_LEAVES = [
   'every catalog error has safe Chinese copy, known actions and a valid wire envelope',
+  'compaction admission rejection has an exact durable code and only an explicit retry',
   'account verification requires action, not automatic continuation',
   'display aliases do not modify billing or automatic recovery policy',
   'HTTP and WS envelopes preserve all legacy fields and never interpolate raw errors',
@@ -1175,10 +1175,9 @@ await runTapProof({
     'packages/gateway/src/__tests__/modelSwitchMatrix.test.ts',
   ],
   expected: PRESENTATION_CONTRACT_LEAVES,
-  label: 'user-errors-engine-switch',
-  timeoutMs: 120_000,
+  label: 'user-errors-engine-switch', timeoutMs: 120_000,
 })
-console.log('[user-errors-engine-switch] PASS — INC-20261028-ERRORS-ENGINE-SWITCH executed all 43 catalog, emitter and six-engine switch leaves without paid calls plus the required account verification case (44 total)')
+console.log(`[user-errors-engine-switch] PASS — INC-20261028-ERRORS-ENGINE-SWITCH executed all 43 catalog, emitter and six-engine switch leaves without paid calls plus account verification and compaction admission (${PRESENTATION_CONTRACT_LEAVES.length} total)`)
 
 await runTapProof({
   fromRoot: candidateRoot,

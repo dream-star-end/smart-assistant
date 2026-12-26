@@ -6,6 +6,7 @@ import { beginIdleWait, endIdleWait } from './boxIdleWait.js'
 import { recoverUnconfirmedIdle } from './boxIdleRecovery.js'
 import {
   BOX_NATIVE_CONTEXT_OWNER,
+  SESSION_COMPACT_IN_PROGRESS,
   isBoxApiModel,
   isRemoteExecutionGenerationAdvance,
   isServiceTier,
@@ -572,10 +573,14 @@ async function syncRunnerConfigBeforeTurn(args: {
   }
 }
 
+function compactionInProgress(): Error {
+  return Object.assign(new Error(SESSION_COMPACT_IN_PROGRESS), { code: SESSION_COMPACT_IN_PROGRESS })
+}
+
 function assertSessionSubmitReady(host: SessionSubmitHost, session: AgentSession, opts: SubmitOpts | undefined): void {
   if (host.isRuntimeRecycleDraining()) throw new RuntimeRecycleDrainingError()
   if (!opts?._internalCompact && isSessionCompacting(session.sessionKey)) {
-    throw Object.assign(new Error('SESSION_COMPACT_IN_PROGRESS'), { code: 'SESSION_COMPACT_IN_PROGRESS' })
+    throw compactionInProgress()
   }
 }
 
@@ -614,7 +619,25 @@ export async function submit(
   }
   cancelScheduledPostTurnAutoCompact(session.sessionKey)
   if (!opts?._internalCompact && isSessionAutoCompacting(session.sessionKey)) {
-    await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs)
+    // Keep the original dispatch and its stop fence. Taking session.lock here would
+    // deadlock a native /compact that needs to submit its own internal turn.
+    const finishWait = beginIdleWait(session, onEvent)
+    const signal = opts?.queueLifecycle?.signal
+    try {
+      const released = await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs, signal)
+      // A stop can settle a queued dispatch while the summary is being produced.
+      // Recheck before precompaction as well as at the existing under-lock fence.
+      if (await isDispatchCancelledBeforeStart(opts?.dispatchContext)) return
+      if (signal?.aborted) {
+        throw Object.assign(new Error('DURABLE_DISPATCH_UNAVAILABLE'), { code: 'DURABLE_DISPATCH_UNAVAILABLE' })
+      }
+      if (session._plannedTeardown || session._replacing || this.sessions.get(session.sessionKey) !== session) {
+        throw Object.assign(new Error('SYSTEM_INTERRUPT'), { code: 'SYSTEM_INTERRUPT' })
+      }
+      if (!released) throw compactionInProgress()
+    } finally {
+      finishWait()
+    }
   }
   assertSessionSubmitReady(this, session, opts)
   if (!checkSubmitCommercialAndBillingGuards({

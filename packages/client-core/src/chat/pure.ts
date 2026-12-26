@@ -6,7 +6,7 @@
  * state.js 已单独标注）。它们是 parity 验收的天然测试锚点：现网每个都有对应单测，
  * 漏掉/改坏任一个 = 重现一类历史已修 bug。
  */
-import { PROMPT_PRIVACY_MESSAGE } from "@openclaude/protocol/idleRecoveryError";
+import { PROMPT_PRIVACY_MESSAGE, SESSION_COMPACT_MESSAGE } from "@openclaude/protocol/idleRecoveryError";
 import { EXPECTED_TURN_ERROR_CODES, isDisplayableServerMessage, isKnownTurnErrorCode, normalizeTurnErrorCode, REPORT_EXEMPT_TURN_ERROR_CODES, type TurnErrorCode, turnErrorSemantics } from "@openclaude/protocol/turnErrorTaxonomy";
 import { formatLiveActivityAction } from "./liveActivityLabel";
 import type {
@@ -968,6 +968,7 @@ export const BRIDGE_ERROR_MESSAGES: Record<TurnErrorCode, string> = {
   durable_dispatch_unavailable: "本轮派发未能接入执行通道，已中断。请点击继续。",
   // 未开始的任务也通过原会话继续，不重放其它任务。
   prompt_privacy_unavailable: PROMPT_PRIVACY_MESSAGE,
+  session_compact_in_progress: SESSION_COMPACT_MESSAGE,
   project_context_unavailable: "这个会话所在项目的指令和文件暂时没有加载出来，本轮还没有开始，也不会计费。请稍后在原会话继续。",
   stopped: "本轮生成已停止。",
   user_cancelled: "本轮已取消。",
