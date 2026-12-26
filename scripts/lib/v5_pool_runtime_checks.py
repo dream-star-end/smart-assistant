@@ -20,7 +20,7 @@ import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 def _load(name, filename):
@@ -401,6 +401,60 @@ class PermitDaemonTests(unittest.TestCase):
 
 
 class PgProbeTests(unittest.TestCase):
+    def test_slow_reap_revokes_now_and_blocks_respawn_until_exit(self):
+        probe = permit_mod.LocalPgProbe()
+        old = Mock(stdin=io.BytesIO(), stdout=io.BytesIO())
+        old.poll.return_value = None
+        old.wait.side_effect = subprocess.TimeoutExpired('psql', 0.5)
+        probe.client = old
+        with tempfile.TemporaryDirectory() as tmp, patch.object(os, 'geteuid', return_value=0), \
+                patch.object(permit_mod, 'probe_isolated', return_value=(True, 'ok')), \
+                patch.object(permit_mod, 'probe_disks', return_value=(True, 'ok')), \
+                patch.object(permit_mod.pwd, 'getpwnam', return_value=SimpleNamespace(pw_uid=42, pw_gid=42)), \
+                patch.object(subprocess, 'Popen') as spawn, \
+                patch.object(permit_mod.select, 'select', return_value=([], [], [])):
+            cfg = permit_mod.PermitConfig(
+                host_mode='site_db_shared', proc=_make_proc(Path(tmp)),
+                disabled_flag=Path(tmp, 'disabled'), permit_path=Path(tmp, 'permit.json'),
+                site_db_pg_probe=probe, site_db_agent_probe=lambda _: (True, 'ok'),
+                site_db_backup_probe=lambda _: (True, 'ok'))
+            daemon = permit_mod.PermitDaemon(cfg)
+            daemon.active_job = JOB_A
+            daemon.job_deadline = time.monotonic() + 300
+            result, doc = daemon.tick()
+            self.assertFalse(result.admissible)
+            self.assertIn('site_db pg slow', result.reasons)
+            self.assertEqual(doc, json.loads(cfg.permit_path.read_bytes()))
+            self.assertEqual(doc['job'], '')
+            self.assertFalse(doc['latency_ok'])
+            self.assertIsNone(daemon.active_job)
+            self.assertIsNone(probe.client)
+            self.assertTrue(old.stdin.closed and old.stdout.closed)
+            old.kill.assert_called_once()
+            for _ in range(3):
+                self.assertFalse(daemon.handle_ctl({'op': 'acquire', 'job': JOB_B})['ok'])
+            old.wait.assert_not_called()
+            spawn.assert_not_called()
+            # A later tick may start a fresh sample, never reuse the old answer.
+            old.poll.return_value = -9
+            spawn.side_effect = OSError('cannot launch')
+            self.assertFalse(daemon.tick()[0].admissible)
+            spawn.assert_called_once()
+
+    def test_shutdown_reaps_or_retains_single_child_despite_wait_timeout(self):
+        probe = permit_mod.LocalPgProbe()
+        child = Mock()
+        probe.client = child
+        child.poll.return_value = None
+        child.wait.side_effect = [subprocess.TimeoutExpired('psql', 0.5), -9]
+        probe.close()
+        self.assertIsNone(probe.client)
+        child.wait.assert_called_once_with(timeout=0.5)
+        probe.close()
+        self.assertEqual(child.wait.call_count, 2)
+        probe.close()
+        self.assertEqual(child.wait.call_count, 2)
+
     def test_real_pipe_reconnects_each_tick_and_never_replays(self):
         cfg = permit_mod.PermitConfig(host_mode='site_db_shared', site_db_pg_max_ms=1500)
         self.assertIsNone(cfg.site_db_pg_probe)
@@ -431,6 +485,8 @@ print('bad', flush=True)
             self.assertFalse(permit_mod.probe_site_db_pg(cfg)[0])
             self.assertIsNone(probe.client)
             self.assertEqual(launcher.call_count, 1)
+            # Drain the bad-answer fixture before injecting a separate timeout.
+            probe.close()
             with patch.object(permit_mod.select, 'select', return_value=([], [], [])):
                 self.assertEqual(permit_mod.probe_site_db_pg(cfg), (False, False, 'site_db pg slow'))
             self.assertIsNone(probe.client)
