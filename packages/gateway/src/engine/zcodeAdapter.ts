@@ -713,16 +713,30 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     ctx.contentTimer.unref()
   }
 
+  /** Only progress on the current turn can refresh both silence clocks. */
+  private markActivity(ctx: ZcodeTurnContext): void {
+    if (this.active !== ctx || ctx.terminal || ctx.abandoned || ctx.interrupted) return
+    this.lastActivityAt = Date.now()
+    this.emit('activity')
+  }
+
   private acceptRelayDelta(
     ctx: ZcodeTurnContext,
     event: { seq: number; kind: 'thinking' | 'text'; text: string },
   ): void {
+    if (event.seq <= ctx.relayAfter) return
+    ctx.relayAfter = event.seq
+    if (!event.text) return
     const partKind: ZcodeContentPart['kind'] = event.kind === 'thinking' ? 'reasoning' : 'text'
     const segments = partKind === 'reasoning' ? ctx.thinkingSegments : ctx.assistantSegments
     const maxChars = partKind === 'reasoning' ? ZCODE_THINKING_MAX_CHARS : ZCODE_ASSISTANT_MAX_CHARS
     const used = segments.reduce((sum, segment) => sum + segment.text.length, 0)
     const text = event.text.slice(0, Math.max(0, maxChars - used))
-    if (!text) return
+    // The rendering cap is not a stall: a new non-empty relay frame arrived.
+    if (!text) {
+      this.markActivity(ctx)
+      return
+    }
     let segment = ctx.relayLastKind === partKind ? segments.at(-1) : undefined
     if (!segment) {
       segment = {
@@ -790,7 +804,6 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
           if (
             typeof event.seq !== 'number' ||
             !Number.isSafeInteger(event.seq) ||
-            event.seq <= ctx.relayAfter ||
             (event.kind !== 'thinking' && event.kind !== 'text') ||
             typeof event.text !== 'string'
           ) continue
@@ -799,7 +812,6 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
             kind: event.kind,
             text: event.text,
           })
-          ctx.relayAfter = event.seq
         }
       }
       if (
@@ -859,8 +871,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     segmentIndex: number,
   ): void {
     if (!delta) return
-    this.lastActivityAt = Date.now()
-    this.emit('activity')
+    this.markActivity(ctx)
     if (part.kind === 'reasoning') {
       ctx.modelProgress.markThinkingStart()
     } else {
@@ -980,6 +991,8 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
 
   private ensureToolStart(ctx: ZcodeTurnContext, record: ZcodeHookRecord): void {
     if (ctx.tools.has(record.toolCallId)) return
+    // A synthetic start paired with a post-only hook is not a second signal.
+    if (record.hookEventName === 'PreToolUse') this.markActivity(ctx)
     ctx.modelProgress.markContentOrTool()
     ctx.relayLastKind = null
     const input = inputObject(record.toolInput)
@@ -1022,6 +1035,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     this.ensureToolStart(ctx, record)
     const state = ctx.tools.get(record.toolCallId)
     if (!state || state.entry.completed === true) return
+    this.markActivity(ctx)
     const isError = record.hookEventName === 'PostToolUseFailure'
     const outputJson = isError ? record.error : record.toolResponse
     const output = isError
@@ -1232,14 +1246,12 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     this.emit('spawn', { resumed: this.nativeId !== null })
     proc.stdout.setEncoding('utf8')
     proc.stdout.on('data', (chunk: string) => {
-      this.lastActivityAt = Date.now()
-      this.emit('activity')
+      this.markActivity(ctx)
       ctx.stdout += chunk
     })
     proc.stderr.setEncoding('utf8')
     proc.stderr.on('data', (chunk: string) => {
-      this.lastActivityAt = Date.now()
-      this.emit('activity')
+      this.markActivity(ctx)
       ctx.stderr += chunk
     })
     proc.once('error', (err) => {

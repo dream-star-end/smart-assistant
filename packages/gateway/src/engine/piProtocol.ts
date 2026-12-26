@@ -65,7 +65,7 @@ function emitUsageUpdates(ctx: PiTurnContext): void {
   }
 }
 
-function registerStreamingTool(ctx: PiTurnContext, id: string, toolName: string): void {
+function registerStreamingTool(ctx: PiTurnContext, id: string, toolName: string, waitUntil?: number | null): void {
   ctx.modelProgress.markContentOrTool()
   ctx.lastWasText = false
   ctx.lastWasThinking = false
@@ -87,7 +87,7 @@ function registerStreamingTool(ctx: PiTurnContext, id: string, toolName: string)
     arrivedAt: now,
     eventOrdinal: ctx.params.nextDurableEventOrdinal?.(),
   }
-  ctx.tools.set(id, { entry, startedAt: now, detectedEmitted: false })
+  ctx.tools.set(id, { entry, startedAt: now, detectedEmitted: false, waitUntil })
   ctx.currentMessageToolIds.add(id)
   ctx.params.toolUseIdToName.set(id, toolName)
   ctx.params.onEvent({
@@ -305,35 +305,41 @@ function handleMessageUpdate(ctx: PiTurnContext, record: Record<string, unknown>
   }
 }
 
-function handleToolExecutionStart(ctx: PiTurnContext, record: Record<string, unknown>): void {
+function handleToolExecutionStart(ctx: PiTurnContext, record: Record<string, unknown>): boolean {
   const id =
     typeof record.toolCallId === 'string' && record.toolCallId.trim()
       ? record.toolCallId.trim()
       : ''
-  if (!id) return
+  if (!id || !ctx.promptDispatched || ctx.interrupted || ctx.sawAgentEnd || ctx.inAutoRetryBackoff) return false
+  const existing = ctx.tools.get(id)
+  if (existing?.entry.completed || existing?.waitUntil !== undefined) return false
   ctx.executingToolIds.add(id)
   ctx.pendingToolIds.add(id)
   ctx.awaitingModelStream = false
   ctx.streamChunkSeenInMessage = false
   const toolName =
     typeof record.toolName === 'string' && record.toolName.trim() ? record.toolName.trim() : 'tool'
-  const existing = ctx.tools.get(id)
-  if (!existing) {
-    finalizeToolCall(ctx, id, toolName, record.args ?? {})
-  } else {
+  // Only an execution event from this launch can arm a wait. Do not fall back
+  // to the model's proposed name/args, or refresh it on deltas or replay.
+  const budgetMs = ctx.toolWaitBudgetMs?.(toolName, recordOf(record.args))
+  const waitUntil = budgetMs ? Date.now() + budgetMs : null
+  if (!existing) registerStreamingTool(ctx, id, toolName, waitUntil)
+  else {
     existing.startedAt = Date.now()
-    if (!existing.detectedEmitted) {
-      finalizeToolCall(ctx, id, toolName, record.args ?? existing.entry.inputJson)
-    }
+    existing.waitUntil = waitUntil
   }
+  if (!existing?.detectedEmitted) {
+    finalizeToolCall(ctx, id, toolName, record.args ?? existing?.entry.inputJson ?? {})
+  }
+  return true
 }
 
-function handleToolExecutionEnd(ctx: PiTurnContext, record: Record<string, unknown>): void {
+function handleToolExecutionEnd(ctx: PiTurnContext, record: Record<string, unknown>): boolean {
   const id =
     typeof record.toolCallId === 'string' && record.toolCallId.trim()
       ? record.toolCallId.trim()
       : ''
-  if (!id) return
+  if (!id || ctx.tools.get(id)?.entry.completed) return false
   ctx.executingToolIds.add(id)
   ctx.pendingToolIds.add(id)
   ctx.awaitingModelStream = false
@@ -390,6 +396,7 @@ function handleToolExecutionEnd(ctx: PiTurnContext, record: Record<string, unkno
       ...(isError ? { terminationReason: 'tool_error' as const } : {}),
     },
   })
+  return true
 }
 
 function handleMessageEnd(ctx: PiTurnContext, record: Record<string, unknown>): void {
@@ -631,45 +638,45 @@ function dispatchPiSessionEvent(
   type: string,
   record: Record<string, unknown>,
   host: PiTurnSettlementHost,
-): void {
+): boolean {
   switch (type) {
     case 'turn_start':
+      ctx.sawAgentEnd = false
       ctx.inAutoRetryBackoff = false
       if (ctx.executingToolIds.size === 0 && !ctx.inCompaction) {
         ctx.awaitingModelStream = true
         ctx.streamChunkSeenInMessage = false
       }
-      return
+      return true
     case 'message_start':
       if (recordOf(record.message)?.role === 'assistant') beginAssistantMessage(ctx)
-      return
+      return true
     case 'message_update':
       handleMessageUpdate(ctx, record)
-      return
+      return true
     case 'message_end':
       handleMessageEnd(ctx, record)
-      return
+      return true
     case 'tool_execution_start':
-      handleToolExecutionStart(ctx, record)
-      return
+      return handleToolExecutionStart(ctx, record)
     case 'tool_execution_update':
-      return
+      if (typeof record.toolCallId !== 'string' || !ctx.executingToolIds.has(record.toolCallId.trim())) return false
+      return true
     case 'tool_execution_end':
-      handleToolExecutionEnd(ctx, record)
-      return
+      return handleToolExecutionEnd(ctx, record)
     case 'turn_end':
       ctx.numTurns += 1
-      return
+      return true
     case 'compaction_start':
       ctx.inCompaction = true
       ctx.awaitingModelStream = false
       ctx.streamChunkSeenInMessage = false
       ctx.params.onEvent({ kind: 'turn_status', status: 'compacting' })
-      return
+      return true
     case 'compaction_end':
       ctx.inCompaction = false
       ctx.params.onEvent({ kind: 'turn_status', status: null })
-      return
+      return true
     case 'auto_retry_start': {
       ctx.inAutoRetryBackoff = true
       ctx.awaitingModelStream = false
@@ -677,6 +684,7 @@ function dispatchPiSessionEvent(
       ctx.lastWasText = false
       ctx.lastWasThinking = false
       discardUnexecutedCurrentMessageTools(ctx)
+      ctx.executingToolIds.clear()
       const attempt = safeCount(record.attempt) || 1
       const max = safeCount(record.maxAttempts) || attempt
       const delayMs = safeCount(record.delayMs)
@@ -687,7 +695,7 @@ function dispatchPiSessionEvent(
           retry: { attempt, max, delayMs, retryAt: Date.now() + delayMs },
         },
       })
-      return
+      return true
     }
     case 'auto_retry_end':
       ctx.inAutoRetryBackoff = false
@@ -701,16 +709,17 @@ function dispatchPiSessionEvent(
             : ''
         ctx.errorDetail = finalErr || ctx.errorDetail || 'Pi auto-retry failed'
       }
-      return
+      return true
     case 'agent_end':
+      ctx.executingToolIds.clear()
       ctx.sawAgentEnd = true
       ctx.awaitingModelStream = false
       ctx.streamChunkSeenInMessage = false
-      return
+      return true
     case 'agent_settled':
       if (ctx.streamStallDetail && !ctx.interrupted) {
         finishPiTurnError(ctx, ctx.streamStallDetail, host)
-        return
+        return true
       }
       if (record.aborted === true) {
         ctx.interrupted = true
@@ -727,9 +736,9 @@ function dispatchPiSessionEvent(
       } else {
         finishPiTurnSuccess(ctx, host)
       }
-      return
+      return true
     default:
-      return
+      return false
   }
 }
 
@@ -738,8 +747,10 @@ export function handlePiSessionEvent(
   type: string,
   record: Record<string, unknown>,
   host: PiTurnSettlementHost,
+  onActivity: () => void,
 ): void {
-  dispatchPiSessionEvent(ctx, type, record, host)
+  if (!dispatchPiSessionEvent(ctx, type, record, host)) return
+  if (!ctx.terminal && !ctx.interrupted) onActivity()
   if (!ctx.terminal) {
     host.syncStreamWatchdog?.(ctx)
   }

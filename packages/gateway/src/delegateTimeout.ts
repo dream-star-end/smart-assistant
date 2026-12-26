@@ -1,3 +1,5 @@
+import { type EngineWait, IDLE_TIMEOUT_TOOL_MS, isEngineWaitProtected } from './engine/engineIdleTimeouts.js'
+
 export type DelegateTimeoutConfig = {
   idleTimeoutMs: number
   checkIntervalMs: number
@@ -5,7 +7,7 @@ export type DelegateTimeoutConfig = {
   activeToolIdleTimeoutMs?: number
 }
 
-export type DelegateActivityState = {
+export type DelegateActivityState = EngineWait & {
   /** Number of currently running/pending tool calls in the child runner. */
   pendingToolCalls?: number
   /** Whether the child session has live background commands (`oc_bash`). */
@@ -22,7 +24,7 @@ export type DelegateTimeoutReason = {
 
 const DEFAULT_IDLE_TIMEOUT_MS = 300_000
 /** Aligned with main engine `IDLE_TIMEOUT_TOOL_MS` (15m) so long builds/tests are not cut off at 5m. */
-export const ACTIVE_TOOL_IDLE_TIMEOUT_MS = 15 * 60_000
+export const ACTIVE_TOOL_IDLE_TIMEOUT_MS = IDLE_TIMEOUT_TOOL_MS
 const MAX_IDLE_TIMEOUT_MS = 45 * 60_000
 const DEFAULT_CHECK_INTERVAL_MS = 5_000
 
@@ -62,6 +64,7 @@ export function getDelegateTimeoutReason(
   config: DelegateTimeoutConfig,
   activity?: DelegateActivityState,
 ): DelegateTimeoutReason | null {
+  if (activity && isEngineWaitProtected(activity, now)) return null
   const heartbeatAt =
     typeof activity?.lastToolOrJobHeartbeatAt === 'number' &&
     Number.isFinite(activity.lastToolOrJobHeartbeatAt)

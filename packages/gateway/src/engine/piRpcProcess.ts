@@ -326,7 +326,6 @@ export class PiRpcProcess {
   }
 
   private handleJsonLine(line: string): void {
-    this.cb.onActivity()
     let parsed: unknown
     try {
       parsed = JSON.parse(line)
@@ -343,6 +342,7 @@ export class PiRpcProcess {
       if (id) {
         const pending = this.pendingRpc.get(id)
         if (pending) {
+          this.cb.onActivity()
           this.pendingRpc.delete(id)
           clearTimeout(pending.timer)
           pending.resolve(record)
