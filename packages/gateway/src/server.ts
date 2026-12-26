@@ -1,3 +1,8 @@
+import {
+  baselineSkillsDirSetting,
+  containerOwnerSetting,
+  hasContainerCatalogEnv,
+} from './gatewayRuntimeSettings.js'
 import { assistantPromptProjector } from './assistant/promptProjector.js'
 import {
   broadcastAssistantInflightToWsClients,
@@ -338,7 +343,7 @@ export class Gateway extends GatewayRuntimeState {
       this.log.error(msg, undefined, fields ? new Error(JSON.stringify(fields)) : undefined),
   })
 
-  private containerOwnerId(): string | undefined { return process.env.OC_USER_ID }
+  private containerOwnerId(): string | undefined { return containerOwnerSetting() }
 
   constructor(/** @internal */ readonly deps: GatewayDeps) {
     super(deps.config.gateway.outboundRing ?? {})
@@ -482,7 +487,7 @@ export class Gateway extends GatewayRuntimeState {
     return isGatewayToolBrokerSelfhostEnabled(this.deps.toolBrokerSelfhostEnabled)
   }
   private _ensureToolBrokerRuntime(): GatewayToolBrokerRuntime {
-    const baselineSkillsDir = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
+    const baselineSkillsDir = baselineSkillsDirSetting()
     return (this._toolBrokerRuntime ??= createGatewayToolBrokerRuntime({
       homeDir: paths.home,
       defaultMainModel: this.deps.config.defaults.model,
@@ -645,7 +650,7 @@ export class Gateway extends GatewayRuntimeState {
     return typeof uid === 'string' && uid.length > 0 ? uid : 'default'
   }
   private broadcastInflightPush(userId: string, frame: SysAssistantInflight): void {
-    broadcastAssistantInflightToWsClients(this.wsClients, ws => this.getWsUserId(ws), userId, frame, process.env.OC_USER_ID)
+    broadcastAssistantInflightToWsClients(this.wsClients, ws => this.getWsUserId(ws), userId, frame, containerOwnerSetting())
   }
   private static makePeerKey = makePeerKey
   /** @internal */ isHttps(req: IncomingMessage): boolean { return isHttpsImpl.call(this as unknown as GatewayHttpHost, req) }
@@ -927,11 +932,7 @@ export class Gateway extends GatewayRuntimeState {
   private deliver(out: DeliverOut, adapter?: ChannelAdapter): void { deliverImpl.call(this as unknown as WsConnectionHost, out, adapter) }
 }
 
-export function hasContainerCatalogEnv(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(
-    env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim() && env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim(),
-  )
-}
+export { hasContainerCatalogEnv }
 
 export { shouldServeInline }
 

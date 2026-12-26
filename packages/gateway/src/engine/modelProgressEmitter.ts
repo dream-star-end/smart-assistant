@@ -1,3 +1,4 @@
+import { unifiedModelProgress as isUnifiedModelProgressEnabled } from '../gatewayRuntimeSettings.js'
 import type { ModelProgressPhase } from '../ccbParserTypes.js'
 
 export type { ModelProgressPhase }
@@ -15,9 +16,7 @@ export interface ModelProgressEmitterOptions {
  * OCV5-1146 (P0-2c): Env rollback switch. Set `OC_GATEWAY_UNIFIED_MODEL_PROGRESS=0`
  * to disable unified non-CCB `model_progress` heartbeat emissions immediately.
  */
-export function isUnifiedModelProgressEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_GATEWAY_UNIFIED_MODEL_PROGRESS !== '0'
-}
+export { unifiedModelProgress as isUnifiedModelProgressEnabled } from '../gatewayRuntimeSettings.js'
 
 /**
  * Per-turn edge-triggered & flood-gated `model_progress` heartbeat state machine.
@@ -40,7 +39,7 @@ export class ModelProgressEmitter {
   private readonly emitPhase: (phase: ModelProgressPhase) => void
   private readonly isFinalizedFn?: () => boolean
   private readonly nowMs: () => number
-  private readonly env: NodeJS.ProcessEnv
+  private readonly env: NodeJS.ProcessEnv | undefined
 
   constructor(
     emitPhase: (phase: ModelProgressPhase) => void,
@@ -49,7 +48,7 @@ export class ModelProgressEmitter {
     this.emitPhase = emitPhase
     this.isFinalizedFn = opts?.isFinalized
     this.nowMs = opts?.nowMs ?? Date.now
-    this.env = opts?.env ?? process.env
+    this.env = opts?.env
   }
 
   get isCallStarted(): boolean {

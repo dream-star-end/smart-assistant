@@ -314,6 +314,7 @@ describe('OCV5-1133 Wave 2: Compose & Trajectory Baseline Caches', () => {
       await writeFile(memFile, '# Memory v1\n')
 
       const baseInput = {
+        assetPaths: paths,
         openClaudeHome: dir,
         agentId,
         sessionKey: 'agent:main:webchat:dm:w2-cache',

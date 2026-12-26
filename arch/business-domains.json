@@ -85,7 +85,8 @@
       "id": "client-web-api-and-adapters",
       "title": "Web接口客户端、宿主适配与纯逻辑工具层（通用工具/基础设施）",
       "modules": [
-        "web-lib"
+        "web-lib",
+        "web-request-transport"
       ],
       "journey": "前端视图与状态层调用 → 浏览器存储/跨标签刷新锁/REST客户端与纯计算工具 → 一致的接口契约与鉴权续期",
       "expect": "多标签页并发刷新令牌由互斥锁串行协调，模型偏好、可见正文提取、上传进度与系统动作接口按契约返回",
@@ -98,7 +99,8 @@
         "packages/web-react/src/lib/refreshCrossTabLock.test.ts",
         "packages/web-react/src/lib/modelPreferences.test.ts",
         "packages/web-react/src/lib/assistantVisibleContent.test.ts",
-        "packages/web-react/src/sec-authrefresh.sec.test.tsx"
+        "packages/web-react/src/sec-authrefresh.sec.test.tsx",
+        "packages/web-react/src/lib/api/browserTransport.test.ts"
       ],
       "targets": [
         "web"
@@ -205,6 +207,9 @@
         "视口路由",
         "全局拖放",
         "工作区装配"
+      ],
+      "fixtures": [
+        "packages/web-react/browser-tests/harness.tsx"
       ]
     },
     {
@@ -271,6 +276,9 @@
         "项目资产",
         "命令面板",
         "待决策停靠"
+      ],
+      "fixtures": [
+        "packages/web-react/browser-tests/ui-preview/scenes-project.tsx"
       ]
     },
     {
@@ -373,7 +381,8 @@
         "packages/web-react/src/components/studio/StudioWorkflowShell.test.tsx",
         "packages/web-react/src/components/studio/workflow/WorkflowCanvas.test.tsx",
         "packages/web-react/src/components/studio/FinalExport.test.tsx",
-        "packages/web-react/src/components/MediaTaskCenter.test.tsx"
+        "packages/web-react/src/components/MediaTaskCenter.test.tsx",
+        "packages/web-react/src/lib/studio/videoOptions.test.ts"
       ],
       "targets": [
         "web"
@@ -385,6 +394,9 @@
         "音色配乐",
         "成品导出",
         "媒体任务中心"
+      ],
+      "fixtures": [
+        "packages/web-react/browser-tests/studio-step-follow-harness.tsx"
       ]
     },
     {
@@ -400,7 +412,8 @@
         "packages/web-react/src/components/sites/SitesWorkspaceView.test.tsx",
         "packages/web-react/src/components/sites/SiteOverhaulTabs.test.tsx",
         "packages/web-react/src/components/sites/SiteDbRestore.test.tsx",
-        "packages/web-react/src/components/sites/__tests__/SitePayTab.test.tsx"
+        "packages/web-react/src/components/sites/__tests__/SitePayTab.test.tsx",
+        "packages/web-react/src/components/sites/SitePayCheckoutPage.test.tsx"
       ],
       "targets": [
         "web"
@@ -490,7 +503,8 @@
         "packages/web-react/src/admin/pages/dashboard/__tests__/dashboard.test.tsx",
         "packages/web-react/src/admin/pages/users/__tests__/users.test.tsx",
         "packages/web-react/src/admin/pages/remotePools/__tests__/remotePools.test.tsx",
-        "packages/web-react/src/admin/pages/governance/GovernancePage.test.tsx"
+        "packages/web-react/src/admin/pages/governance/GovernancePage.test.tsx",
+        "packages/web-react/src/admin/pages/accounts/__tests__/accounts.test.tsx"
       ],
       "targets": [
         "web",
@@ -713,7 +727,13 @@
         "packages/gateway/src/__tests__/antigravityDeadlockReclaim.test.ts",
         "packages/gateway/src/__tests__/ccbAdapterTurnParity.test.ts",
         "packages/gateway/src/__tests__/codexAdapterTurnParity.test.ts",
-        "packages/gateway/src/engine/ccbAdapterPlannedShutdown.test.ts"
+        "packages/gateway/src/engine/ccbAdapterPlannedShutdown.test.ts",
+        "packages/gateway/src/__tests__/antigravityAcceleration.test.ts",
+        "packages/gateway/src/__tests__/codexLaunchOverrides.test.ts",
+        "packages/gateway/src/__tests__/win32DesktopCompat.test.ts",
+        "packages/gateway/src/engine/__tests__/antigravityProjectionEnvironment.test.ts",
+        "packages/gateway/src/engine/__tests__/assistantMultiEngineIsolation.test.ts",
+        "packages/gateway/src/engine/__tests__/ocpErrorClassifier.test.ts"
       ],
       "targets": [
         "Gateway 引擎适配层",
@@ -744,7 +764,10 @@
         "packages/gateway/src/execEnv/__tests__/capabilityToken.test.ts",
         "packages/gateway/src/roundtable/__tests__/roundtableRuntime.test.ts",
         "packages/gateway/src/remotePool/__tests__/laneRuntimeLifecycle.test.ts",
-        "packages/gateway/src/storageSeam/__tests__/capsuleSessionIsolation.test.ts"
+        "packages/gateway/src/storageSeam/__tests__/capsuleSessionIsolation.test.ts",
+        "packages/gateway/src/__tests__/goalPrompt.test.ts",
+        "packages/gateway/src/__tests__/passiveStageTiming.test.ts",
+        "packages/gateway/src/__tests__/promptGovernance.test.ts"
       ],
       "targets": [
         "Gateway 核心运行时与执行沙箱",
@@ -967,7 +990,8 @@
       "id": "gate-mcp-memory-tools",
       "title": "Agent MCP 工具面（记忆检索、命令执行、委派与任务调用）",
       "modules": [
-        "mcp-memory"
+        "mcp-memory",
+        "memory-settings"
       ],
       "journey": "推理引擎经 MCP 协议调用 openclaude-memory 服务端 → daemon 路由至 coreMemorySemantic、oc_bash/oc_grep/oc_glob、delegate、askUser、consultAdvisor、skills 与 taskboard 工具实现并经 containerPathGuard 校验边界 → 返回结构化工具结果、后台作业句柄或只读顾问结论",
       "expect": "所有平台 MCP 工具契约稳定、路径受容器边界保护、长命令保活可续管、记忆语义检索与委派等待可靠返回",
@@ -1281,7 +1305,8 @@
       "title": "[基础设施] 网关进程宿主、优雅启停与核心事件/日志/端口契约",
       "modules": [
         "gateway-shell",
-        "gateway-core"
+        "gateway-core",
+        "gateway-settings"
       ],
       "journey": "网关进程启动或收到停机信号 → gatewayBind 与 gatewayLifecycle 组装 server、gatewayPorts、eventBus、logger、metrics 与 runLog → 绑定安全监听地址暴露健康探针，停机时按序排空活跃子进程组与迟到委派",
       "expect": "监听地址绑定符合安全约束、核心事件总线与结构化日志协同工作、进程退出时彻底回收子进程组不留僵尸进程",
@@ -1291,7 +1316,8 @@
         "packages/gateway/src/__tests__/healthzDeps.test.ts",
         "packages/gateway/src/__tests__/processGroupShutdown.test.ts",
         "packages/gateway/src/__tests__/lateDelegateShutdown.test.ts",
-        "packages/gateway/src/__tests__/loggerKernel.test.ts"
+        "packages/gateway/src/__tests__/loggerKernel.test.ts",
+        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts"
       ],
       "targets": [
         "Gateway 进程宿主与端口监听",
@@ -1413,7 +1439,8 @@
         "packages/commercial/src/__tests__/login.integ.test.ts",
         "packages/commercial/src/__tests__/orgRoleAndTenantIsolation.integ.test.ts",
         "packages/commercial/src/__tests__/desktopIdentity.test.ts",
-        "packages/commercial/src/__tests__/apiKeyIdentity.unit.test.ts"
+        "packages/commercial/src/__tests__/apiKeyIdentity.unit.test.ts",
+        "packages/commercial/src/__tests__/httpAdmissionOrder.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1442,7 +1469,8 @@
         "packages/commercial/src/__tests__/userChatBridge.test.ts",
         "packages/commercial/src/__tests__/sessionMetadataHttp.test.ts",
         "packages/commercial/src/__tests__/authoritySigner.test.ts",
-        "packages/commercial/src/__tests__/bridgeGrantsEpochFence.test.ts"
+        "packages/commercial/src/__tests__/bridgeGrantsEpochFence.test.ts",
+        "packages/commercial/src/ws/bridge/__tests__/connectionAuthorityDiagnostics.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1473,7 +1501,9 @@
         "packages/commercial/src/__tests__/agentSubscriptions.integ.test.ts",
         "packages/commercial/src/__tests__/promptQueueStore.integ.test.ts",
         "packages/commercial/src/__tests__/intelligentUi.test.ts",
-        "packages/commercial/src/__tests__/responseRatings.integ.test.ts"
+        "packages/commercial/src/__tests__/responseRatings.integ.test.ts",
+        "packages/commercial/src/__tests__/enginePreheatPreparation.test.ts",
+        "packages/commercial/src/__tests__/sessionRecoveryEvidence.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1532,7 +1562,9 @@
         "packages/commercial/src/__tests__/accountScheduler.integ.test.ts",
         "packages/commercial/src/__tests__/accountSlotReaper.test.ts",
         "packages/commercial/src/__tests__/proxyFirstTextTiming.test.ts",
-        "packages/commercial/src/http/proxy/boxProxyPool.test.ts"
+        "packages/commercial/src/http/proxy/boxProxyPool.test.ts",
+        "packages/commercial/src/__tests__/externalModels.unit.test.ts",
+        "packages/commercial/src/account-pool/__tests__/remoteBrainPool.test.ts"
       ],
       "targets": [
         "Commercial Egress/Proxy",
@@ -1761,7 +1793,8 @@
         "packages/commercial/src/__tests__/researchLitCite.test.ts",
         "packages/commercial/src/__tests__/communityTutorials.integ.test.ts",
         "packages/commercial/src/__tests__/tutorialSnapshots.integ.test.ts",
-        "packages/commercial/src/__tests__/snapshotSanitizer.test.ts"
+        "packages/commercial/src/__tests__/snapshotSanitizer.test.ts",
+        "packages/commercial/src/__tests__/researchPdfLayout.test.ts"
       ],
       "targets": [
         "Web 科研资料库与教程社区",

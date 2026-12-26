@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { setTimeout as delay } from 'node:timers/promises'
-import { verifyContainerIdentity, type ContainerIdentity } from '../auth/containerIdentity.js'
+import type { ContainerIdentity, makeContainerRequestVerifier } from '../auth/containerIdentity.js'
 import { extractChatGptAccountId } from '../codex-auth/extractAccountId.js'
 import { zeroBuffer } from '../crypto/keys.js'
 import { buildUpstreamHeaders, CODEX_UPSTREAM_AUTH_HEADER } from './codexUpstreamHeaders.js'
@@ -61,7 +61,8 @@ type Replacement = { egress: CodexRelayDispatcherInfo; headers: Headers }
 type HandoffArgs = {
   req: IncomingMessage; ctx: CodexRelayCtx; identity: ContainerIdentity
   group: bigint; from: bigint; signal: AbortSignal
-  deps: Pick<CodexRelayDeps, 'db'|'identityRepo'>
+  db: CodexRelayDeps['db']
+  verifyRequest: ReturnType<typeof makeContainerRequestVerifier>
   resolveDispatcher: NonNullable<CodexRelayDeps['resolveDispatcher']>
   readBoundAccountAccessToken: NonNullable<CodexRelayDeps['readBoundAccountAccessToken']>
 }
@@ -69,7 +70,7 @@ type HandoffArgs = {
 // Fanout is the sole writer (locked pick, auth file, PG commit). Never
 // race it with a second picker; only consume a committed same-group move.
 export async function waitForCodexReplacement(args: HandoffArgs): Promise<Replacement | null> {
-  const { req, ctx, identity, from, group, deps } = args
+  const { req, ctx, identity, from, group, db, verifyRequest } = args
   const signal = AbortSignal.any([args.signal, AbortSignal.timeout(2500)])
   const sameOwner = (row: CodexRelayBindingRow | null): row is CodexRelayBindingRow =>
     !!row && row.userId === BigInt(identity.userId) && row.state === 'active' &&
@@ -78,7 +79,7 @@ export async function waitForCodexReplacement(args: HandoffArgs): Promise<Replac
     for (const ms of [0, 40, 100, 200, 400, 700, 900]) {
       if (ms) await delay(ms, undefined, { signal })
       signal.throwIfAborted()
-      const binding = await deps.db.readContainerBinding(identity.containerId)
+      const binding = await db.readContainerBinding(identity.containerId)
       if (!sameOwner(binding) || binding.codexAccountId === null) return null
       const next = binding.codexAccountId
       if (next === from) continue
@@ -91,9 +92,9 @@ export async function waitForCodexReplacement(args: HandoffArgs): Promise<Replac
       try {
         if (signal.aborted || !projectReplacement(headers, token)) return null
       } finally { zeroBuffer(token) }
-      const owner = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      const owner = await verifyRequest(req, ctx)
       if (owner.userId !== identity.userId || owner.containerId !== identity.containerId) return null
-      const last = await deps.db.readContainerBinding(identity.containerId)
+      const last = await db.readContainerBinding(identity.containerId)
       if (sameOwner(last) && last.codexAccountId === next && last.accountStatus === 'active' && !signal.aborted) {
         return { egress, headers }
       }

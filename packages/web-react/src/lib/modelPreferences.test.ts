@@ -1,4 +1,6 @@
 import { describe, expect, test } from "vitest";
+import { supportsUltraContext } from "./codexUltraTurn";
+import { canRunPersistent } from "./persistentTurn";
 import type { PublicModel } from "./types";
 import {
   effectiveEffortModelId,
@@ -9,6 +11,7 @@ import {
   resolveAssistantPrimaryModel,
   resolveNewSessionModel,
   resolveSessionModel,
+  sessionEffortsFor,
 } from "./modelPreferences";
 
 const MODELS: PublicModel[] = [
@@ -27,6 +30,21 @@ const MODELS: PublicModel[] = [
 ];
 
 describe("model preferences", () => {
+  test("projects distinct turn cohorts only for explicitly routed catalog models", () => {
+    const context = { enabled: true, mode: "team", session: "s", standardSpeed: true };
+    const capabilities = (id: string, engine?: PublicModel["engine"]) => [
+      sessionEffortsFor({ id, engine }, context).includes("ultra"),
+      supportsUltraContext({ ...context, model: id, engine: engine ?? "" }),
+      canRunPersistent({ id, engine }, "team"),
+    ];
+    expect(capabilities("gpt-6.3-astra", "codex")).toEqual([true, true, true]);
+    expect(capabilities("gpt-6.3-astra-400k", "codex")).toEqual([true, false, true]);
+    expect(capabilities("gpt-6.2-sol", "codex")).toEqual([true, true, false]);
+    expect(capabilities("gpt-6.3-astra", "ccb")).toEqual([false, false, false]);
+    expect(capabilities("gpt-6.3-astra")).toEqual([false, false, false]);
+    expect(supportsUltraContext({ ...context, model: "gpt-6.3-astra", engine: "constructor" })).toBe(false);
+  });
+
   test("extracts wrapped snapshots and preferred visible model wins", () => {
     const prefs = extractPrefs({
       prefs: { default_model: "gpt-5.6-terra", default_effort: "max" },

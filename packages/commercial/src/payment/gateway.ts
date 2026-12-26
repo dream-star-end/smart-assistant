@@ -11,6 +11,7 @@
  *   channel switches.
  */
 
+import { paymentRuntime } from "../configRegistry/paymentRuntime.js";
 import { loadPemMaterial, validatePaymentCallbackAndEndpointUrls } from "../config.js";
 import {
   createHttpHupijiaoClient,
@@ -134,8 +135,7 @@ export function createPaymentGatewayFromConfig(
 ): PaymentGateway {
   const baseUrl = (cfg.PUBLIC_BASE_URL ?? "").trim().replace(/\/+$/, "");
   const requested = cfg.PAYMENT_PROVIDER;
-  const nodeEnv = cfg.NODE_ENV ?? process.env.NODE_ENV;
-  const isProd = (nodeEnv ?? "").trim().toLowerCase() === "production";
+  const { nodeEnv, isProduction: isProd } = paymentRuntime(cfg.NODE_ENV);
 
   if (requested !== undefined && requested !== "wechat_v3" && requested !== "hupijiao") {
     throw new Error(`Unsupported PAYMENT_PROVIDER="${String(requested)}"`);

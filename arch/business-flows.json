@@ -23,7 +23,10 @@
         "apps/android/src/com/clarvy/android/net/ChatStreamController.java",
         "apps/harmony/entry/src/main/ets/net/ChatStreamController.ets",
         "apps/desktop/src/main.mjs",
-        "apps/mobile/src/"
+        "apps/mobile/src/",
+        "packages/gateway/src/contracts/routeHelloReplay.ts",
+        "packages/gateway/src/contracts/routeWireFrames.ts",
+        "packages/gateway/src/contracts/routeTurnControl.ts"
       ],
       "reads": [
         "turn.final"
@@ -38,7 +41,11 @@
       "tests": [
         "packages/web-react/src/lib/chat/durableTurnDispatch.test.ts",
         "packages/commercial/src/__tests__/sessionSnapshot.test.ts",
-        "scripts/__tests__/nativeReconcile.test.mjs"
+        "scripts/__tests__/nativeReconcile.test.mjs",
+        "packages/gateway/src/__tests__/helloTurnStatusResend.test.ts",
+        "packages/gateway/src/__tests__/pendingPermissionHelloReplay.test.ts",
+        "packages/gateway/src/__tests__/terminalStreamFence.test.ts",
+        "packages/gateway/src/__tests__/preStartStop.test.ts"
       ],
       "targets": [
         "web",
@@ -65,7 +72,11 @@
         "packages/commercial/src/dispatch/turnRecovery*",
         "packages/commercial/src/db/sessionRecovery*",
         "packages/commercial/src/db/sessions/pgTurnTapeFinalize*",
-        "packages/gateway/src/wsAutoResume*"
+        "packages/gateway/src/wsAutoResume*",
+        "packages/commercial/src/configRegistry/workerRuntime.ts",
+        "packages/commercial/src/db/liveDispatchLease.ts",
+        "packages/gateway/src/contracts/routeHelloReplay.ts",
+        "packages/gateway/src/contracts/routeTurnControl.ts"
       ],
       "reads": [
         "turn.final"
@@ -79,7 +90,10 @@
       "counterexample": "原容器活跃、排队中代际变化、无进展、关闭开关",
       "tests": [
         "packages/commercial/src/__tests__/selfhostContainerRebuildAutoResume.test.ts",
-        "packages/commercial/src/__tests__/turnRecoveryStore.test.ts"
+        "packages/commercial/src/__tests__/turnRecoveryStore.test.ts",
+        "packages/commercial/src/__tests__/commercialLayerContracts.test.ts",
+        "packages/commercial/src/configRegistry/__tests__/runtimeEnvironment.unit.test.ts",
+        "packages/gateway/src/__tests__/ocv51180GatewayErrorTruth.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -105,7 +119,14 @@
         "packages/commercial/agent-sandbox/Dockerfile.openclaude-runtime",
         "packages/commercial/agent-sandbox/build-image.sh",
         "deploy/v5/runtime-image-pin.json",
-        "deploy/v5-selfhost/runtime-build.env"
+        "deploy/v5-selfhost/runtime-build.env",
+        "packages/commercial/src/configRegistry/turnRouting.ts",
+        "packages/commercial/src/dispatch/masterCodexFailover.ts",
+        "packages/gateway/src/contracts/enginePreheat.ts",
+        "packages/gateway/src/contracts/engineCatalogHeaders.ts",
+        "packages/gateway/src/contracts/engineCodexError.ts",
+        "packages/gateway/src/contracts/engineCollaboration.ts",
+        "packages/web-react/src/lib/turnEffortCapabilities.ts"
       ],
       "reads": [],
       "writes": [
@@ -117,7 +138,13 @@
       "counterexample": "旧参数、不同版本、缺二进制、不允许的执行模式",
       "tests": [
         "packages/gateway/src/__tests__/codexShared.test.ts",
-        "packages/gateway/src/__tests__/codexRouteOverride.test.ts"
+        "packages/gateway/src/__tests__/codexRouteOverride.test.ts",
+        "packages/commercial/src/__tests__/modelSwitchCostHttp.test.ts",
+        "packages/commercial/src/__tests__/modelAuthorityGate.test.ts",
+        "packages/gateway/src/engine/__tests__/engineBoundaryPolicy.test.ts",
+        "packages/gateway/src/__tests__/errorClassify.test.ts",
+        "packages/gateway/src/__tests__/unifiedCollabMode.test.ts",
+        "packages/web-react/src/lib/modelPreferences.test.ts"
       ],
       "targets": [
         "candidate-image",
@@ -143,7 +170,8 @@
         "packages/protocol/src/inference-pool/",
         "packages/gateway/src/remotePool/",
         "scripts/agent-remote/",
-        "scripts/v5-generate-sandbox-red-proof-v2.ts"
+        "scripts/v5-generate-sandbox-red-proof-v2.ts",
+        "packages/gateway/src/contracts/remoteAdmission.ts"
       ],
       "reads": [
         "model.catalog"
@@ -157,7 +185,9 @@
       "counterexample": "别名、数组重排、缺模型、过期探测",
       "tests": [
         "packages/commercial/src/account-pool/remotePool/__tests__/epochJitterAndDriftGuard.test.ts",
-        "packages/commercial/src/account-pool/remotePool/__tests__/offerAliasParity.test.ts"
+        "packages/commercial/src/account-pool/remotePool/__tests__/offerAliasParity.test.ts",
+        "packages/gateway/src/remotePool/__tests__/bindingContract.test.ts",
+        "packages/gateway/src/__tests__/remotePoolCore.test.ts"
       ],
       "targets": [
         "isolated-pool",
@@ -194,7 +224,8 @@
       "counterexample": "Veo 4/5/6/8、Omni 5、首尾帧约束",
       "tests": [
         "packages/commercial/src/__tests__/studioProviders.test.ts",
-        "packages/commercial/src/__tests__/ocStudioDelivery.test.ts"
+        "packages/commercial/src/__tests__/ocStudioDelivery.test.ts",
+        "packages/commercial/src/media-studio/__tests__/flowAdapter.test.ts"
       ],
       "targets": [
         "cli",
@@ -293,7 +324,10 @@
       "paths": [
         "packages/commercial/src/system-assistant/",
         "packages/commercial/src/pendingDecisions/",
-        "packages/client-core/src/chat/reducers/permission*"
+        "packages/client-core/src/chat/reducers/permission*",
+        "packages/commercial/src/configRegistry/systemActionSettings.ts",
+        "packages/commercial/src/db/revocationEpochStore.ts",
+        "packages/commercial/src/configRegistry/workerRuntime.ts"
       ],
       "reads": [],
       "writes": [
@@ -304,7 +338,10 @@
       "expect": "写入与正回执可核对，丢响应不执行第二次",
       "counterexample": "提交回执丢失、并发重复、事务回滚",
       "tests": [
-        "packages/commercial/src/__tests__/systemActionPgReceipts.integ.test.ts"
+        "packages/commercial/src/__tests__/systemActionPgReceipts.integ.test.ts",
+        "packages/commercial/src/__tests__/revocationEpochBoundary.test.ts",
+        "packages/commercial/src/__tests__/p0Pr2aProposalKeyring.test.ts",
+        "packages/commercial/src/__tests__/systemActionsCommercialBootstrap.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -324,7 +361,13 @@
       "paths": [
         "packages/gateway/src/delegate*",
         "packages/gateway/src/engineNotifier*",
-        "packages/gateway/src/swarmCommand*"
+        "packages/gateway/src/swarmCommand*",
+        "packages/gateway/src/contracts/delegateCallbackPayload.ts",
+        "packages/gateway/src/contracts/cronDelegateLease.ts",
+        "packages/gateway/src/contracts/delegateTarget.ts",
+        "packages/gateway/src/contracts/delegateDepth.ts",
+        "packages/gateway/src/contracts/engineMcpBudget.ts",
+        "packages/gateway/src/engine/nativeReceiptPolicy.ts"
       ],
       "reads": [
         "turn.final"
@@ -337,7 +380,11 @@
       "expect": "父会话只消费一次；注入不等于消费",
       "counterexample": "父会话忙、注入后崩溃、重发、读失败未知",
       "tests": [
-        "packages/gateway/src/__tests__/engineNotifier.test.ts"
+        "packages/gateway/src/__tests__/engineNotifier.test.ts",
+        "packages/gateway/src/__tests__/sendToAgentCallback.test.ts",
+        "packages/gateway/src/__tests__/delegateHttpRouting.test.ts",
+        "packages/gateway/src/__tests__/nativeRuns.test.ts",
+        "packages/gateway/src/__tests__/delegateMcpBudget.test.ts"
       ],
       "targets": [
         "parent-tape"
@@ -358,7 +405,12 @@
         "packages/mcp-memory/src/reminder*",
         "packages/channels/",
         "packages/gateway/src/contracts/originWebchatSession.ts",
-        "packages/gateway/src/contracts/assistantDuty.ts"
+        "packages/gateway/src/contracts/assistantDuty.ts",
+        "packages/gateway/src/contracts/cronDelegateLease.ts",
+        "packages/gateway/src/contracts/cronPresentation.ts",
+        "packages/gateway/src/contracts/cronSchedule.ts",
+        "packages/gateway/src/storageSeam/cronHistory.ts",
+        "packages/gateway/src/gatewayRuntimeSettings.ts"
       ],
       "reads": [
         "delegate.notify"
@@ -372,7 +424,10 @@
       "counterexample": "离线、渠道重试、全不可达、无须通知",
       "tests": [
         "packages/gateway/src/__tests__/cronDeliver.test.ts",
-        "packages/gateway/src/__tests__/cronOriginSession.test.ts"
+        "packages/gateway/src/__tests__/cronOriginSession.test.ts",
+        "packages/gateway/src/__tests__/cron.test.ts",
+        "packages/gateway/src/__tests__/cronExecutionHeartbeat.test.ts",
+        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts"
       ],
       "targets": [
         "isolated-delivery"
@@ -393,7 +448,10 @@
         "packages/storage/src/memory*",
         "packages/gateway/src/engine/astraTurnRecall.ts",
         "packages/gateway/src/promptSlotProject.ts",
-        "packages/mcp-memory/src/coreMemory*"
+        "packages/mcp-memory/src/coreMemory*",
+        "packages/gateway/src/contracts/engineRecallTopic.ts",
+        "packages/gateway/src/engine/memoryMcpLaunch.ts",
+        "packages/mcp-memory/src/memoryRuntimeSettings.ts"
       ],
       "reads": [],
       "writes": [
@@ -404,7 +462,10 @@
       "expect": "只取有效且登记匹配的版本；晚到结果不污染后续任务",
       "counterexample": "过期、内容变更、未登记、上下文被截断",
       "tests": [
-        "packages/storage/src/__tests__/projectMemoryDir.test.ts"
+        "packages/storage/src/__tests__/projectMemoryDir.test.ts",
+        "packages/gateway/src/__tests__/astraTurnRecall.test.ts",
+        "packages/gateway/src/__tests__/mcpMemoryEntry.test.ts",
+        "packages/mcp-memory/src/__tests__/markdownHybridIndex.test.ts"
       ],
       "targets": [
         "project-context"
@@ -461,7 +522,9 @@
         "scripts/deploy-v5*",
         "packages/commercial/src/http/releaseNotices.ts",
         "packages/commercial/src/agent-sandbox/v3ImageHandoff.ts",
-        "deploy/v5-selfhost/"
+        "deploy/v5-selfhost/",
+        "packages/commercial/src/configRegistry/desktopReleaseSettings.ts",
+        "packages/commercial/src/types/containerErrors.ts"
       ],
       "reads": [],
       "writes": [
@@ -472,7 +535,9 @@
       "expect": "按目标版本有真实结果，四个发布轴不互相代替",
       "counterexample": "主服务新容器旧、已投递未验、后续撤回",
       "tests": [
-        "packages/commercial/src/__tests__/releaseNotices.test.ts"
+        "packages/commercial/src/__tests__/releaseNotices.test.ts",
+        "packages/commercial/src/__tests__/desktopReleases.test.ts",
+        "packages/commercial/src/__tests__/cutoverReadiness.test.ts"
       ],
       "targets": [
         "master",
@@ -498,7 +563,9 @@
         "packages/client-core/src/uiFence.ts",
         "packages/web-react/src/lib/assistantVisibleContent.ts",
         "packages/web-react/src/components/iui/",
-        "packages/commercial/src/intelligentUi/"
+        "packages/commercial/src/intelligentUi/",
+        "packages/gateway/src/contracts/sessionChannels.ts",
+        "packages/web-react/src/lib/tableTsv.ts"
       ],
       "reads": [
         "chat.projection"
@@ -512,7 +579,9 @@
       "counterexample": "只有 next、混合围栏、旧端、断线回放",
       "tests": [
         "packages/web-react/src/lib/assistantVisibleContent.test.ts",
-        "packages/commercial/src/__tests__/visibleFinalize.test.ts"
+        "packages/commercial/src/__tests__/visibleFinalize.test.ts",
+        "packages/gateway/src/__tests__/intelligentUi.test.ts",
+        "packages/web-react/src/components/iui/core.test.ts"
       ],
       "targets": [
         "web",
@@ -530,7 +599,10 @@
       ],
       "paths": [
         "packages/commercial/src/sites/",
-        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-site*"
+        "packages/commercial/agent-sandbox/platform-runtime/bin/oc-site*",
+        "packages/commercial/src/configRegistry/siteRuntime.ts",
+        "packages/commercial/src/configRegistry/siteThumbnailPaths.ts",
+        "packages/commercial/src/configRegistry/siteDbRuntime.ts"
       ],
       "reads": [],
       "writes": [
@@ -542,7 +614,10 @@
       "counterexample": "发布成功但边缘旧、发布中断、撤回版本",
       "tests": [
         "packages/commercial/src/sites/__tests__/sitesEndToEnd.test.ts",
-        "packages/commercial/src/sites/__tests__/siteDeploymentsRollback.test.ts"
+        "packages/commercial/src/sites/__tests__/siteDeploymentsRollback.test.ts",
+        "packages/commercial/src/configRegistry/__tests__/runtimeEnvironment.unit.test.ts",
+        "packages/commercial/src/sites/__tests__/siteThumbnailService.test.ts",
+        "packages/commercial/src/sites/db-agent/__tests__/siteDbAgent.test.ts"
       ],
       "targets": [
         "isolated-edge"
@@ -605,7 +680,13 @@
       "paths": [
         "packages/gateway/src/assistant/",
         "packages/gateway/src/contracts/assistantDuty.ts",
-        "packages/gateway/src/contracts/originWebchatSession.ts"
+        "packages/gateway/src/contracts/originWebchatSession.ts",
+        "packages/gateway/src/contracts/cronPresentation.ts",
+        "packages/gateway/src/contracts/cronSchedule.ts",
+        "packages/gateway/src/storageSeam/cronHistory.ts",
+        "packages/gateway/src/contracts/assistantDispatch.ts",
+        "packages/gateway/src/contracts/delegateTarget.ts",
+        "packages/gateway/src/contracts/delegateCallbackPayload.ts"
       ],
       "reads": [
         "reminder.delivery"
@@ -621,7 +702,10 @@
         "packages/gateway/src/assistant/__tests__/schedules.test.ts",
         "packages/gateway/src/assistant/__tests__/office.test.ts",
         "packages/gateway/src/assistant/__tests__/workerSteer.test.ts",
-        "packages/gateway/src/assistant/__tests__/callbackInbox.test.ts"
+        "packages/gateway/src/assistant/__tests__/callbackInbox.test.ts",
+        "packages/gateway/src/__tests__/cronRunNow.test.ts",
+        "packages/gateway/src/assistant/__tests__/assistantRoutes.test.ts",
+        "packages/gateway/src/assistant/__tests__/runtime.test.ts"
       ],
       "targets": [
         "assistant",
@@ -637,7 +721,10 @@
         "成员停止"
       ],
       "paths": [
-        "packages/gateway/src/roundtable/"
+        "packages/gateway/src/roundtable/",
+        "packages/commercial/src/configRegistry/turnRouting.ts",
+        "packages/gateway/src/contracts/routeTurnControl.ts",
+        "packages/gateway/src/gatewayRuntimeSettings.ts"
       ],
       "reads": [
         "delegate.notify"
@@ -652,7 +739,9 @@
       "tests": [
         "packages/gateway/src/roundtable/__tests__/roundtableStopLifecycle.test.ts",
         "packages/gateway/src/roundtable/__tests__/roundtableRuntime.test.ts",
-        "packages/gateway/src/roundtable/__tests__/roundtableTurnPersistence.test.ts"
+        "packages/gateway/src/roundtable/__tests__/roundtableTurnPersistence.test.ts",
+        "packages/commercial/src/configRegistry/__tests__/runtimeEnvironment.unit.test.ts",
+        "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts"
       ],
       "targets": [
         "gateway",
@@ -668,7 +757,10 @@
         "工具隔离"
       ],
       "paths": [
-        "packages/gateway/src/execEnv/"
+        "packages/gateway/src/execEnv/",
+        "packages/gateway/src/contracts/engineSystemHelp.ts",
+        "packages/gateway/src/contracts/engineMcpNames.ts",
+        "packages/gateway/src/contracts/launchNames.ts"
       ],
       "reads": [
         "action.receipt"
@@ -683,7 +775,10 @@
       "tests": [
         "packages/gateway/src/execEnv/__tests__/execEnvLayer3.test.ts",
         "packages/gateway/src/execEnv/__tests__/cowSandbox.test.ts",
-        "packages/gateway/src/execEnv/__tests__/toolBrokerOcpBridge.test.ts"
+        "packages/gateway/src/execEnv/__tests__/toolBrokerOcpBridge.test.ts",
+        "packages/gateway/src/__tests__/toolBrokerSystemHelpEnv.test.ts",
+        "packages/gateway/src/__tests__/mcpRemoteBridge.test.ts",
+        "packages/gateway/src/__tests__/delegateContext.test.ts"
       ],
       "targets": [
         "gateway",
@@ -731,7 +826,9 @@
       "paths": [
         "packages/protocol/src/contracts/",
         "packages/protocol/src/ocp/",
-        "packages/protocol/src/httpContracts.ts"
+        "packages/protocol/src/httpContracts.ts",
+        "packages/gateway/src/contracts/httpErrorEnvelope.ts",
+        "packages/gateway/src/contracts/requestIo.ts"
       ],
       "reads": [],
       "writes": [
@@ -743,7 +840,9 @@
       "counterexample": "丢失导出、旧版本或无效结构不得默认为合法",
       "tests": [
         "packages/protocol/src/__tests__/httpContracts.test.ts",
-        "packages/protocol/src/__tests__/ocpContracts.test.ts"
+        "packages/protocol/src/__tests__/ocpContracts.test.ts",
+        "packages/gateway/src/taskboard/__tests__/http.test.ts",
+        "packages/gateway/src/__tests__/delegateHttpRouting.test.ts"
       ],
       "targets": [
         "protocol",
@@ -775,6 +874,38 @@
       ],
       "targets": [
         "isolated-plugin"
+      ]
+    },
+    {
+      "id": "J23",
+      "title": "浏览器请求与资源过期续签",
+      "keywords": [
+        "请求取消",
+        "资源续签",
+        "请求传输"
+      ],
+      "paths": [
+        "packages/web-react/src/lib/api/browserTransport.ts",
+        "packages/web-react/src/lib/api/resourceFetch.ts",
+        "packages/web-react/src/lib/api/http.ts"
+      ],
+      "reads": [
+        "auth.projection"
+      ],
+      "writes": [
+        "browser.transport"
+      ],
+      "identity": "request + execution signal + active session",
+      "journey": "请求 → 当前执行校验 → 浏览器网络 → 结果归属",
+      "expect": "拒绝或取消的执行不发请求；鉴权与签名资源策略分离",
+      "counterexample": "切换身份、请求取消、资源过期、重复续签和离线",
+      "targets": [
+        "web",
+        "signed-asset"
+      ],
+      "tests": [
+        "packages/web-react/src/lib/api/browserTransport.test.ts",
+        "packages/web-react/src/lib/adapters/webAdapters.test.ts"
       ]
     }
   ],

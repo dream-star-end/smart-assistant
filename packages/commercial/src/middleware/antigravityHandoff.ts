@@ -5,7 +5,7 @@ import { antigravityModelCoolingUntil } from '../account-pool/antigravityModelCo
 import { pickAntigravityAccount } from '../account-pool/antigravityPool.js'
 import { releaseInflight } from '../account-pool/policy/affinity.js'
 import { canHandoffRequest, isQuotaRefusal, isSelfContainedRequest, readHandoffError } from '../account-pool/policy/requestHandoff.js'
-import { verifyContainerIdentity } from '../auth/containerIdentity.js'
+import { makeContainerRequestVerifier } from '../auth/containerIdentity.js'
 import { resolveAntigravityRelayRoute, type AntigravityRelayRoute } from '../billing/antigravityRouteContext.js'
 import type { AntigravityRelayDeps } from '../http/internalAntigravityRelay.js'
 
@@ -59,6 +59,7 @@ export function createAntigravitySpill(args: {
   modelId: string; payload: Payload
 }) {
   const { route, req, res, ctx, deps, modelId, payload } = args
+  const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
   let lease: string | undefined
   let checked: ReturnType<typeof independent> | undefined
   const check = () => {
@@ -96,7 +97,7 @@ export function createAntigravitySpill(args: {
       const { accountId } = picked
       const { headers, dispatcher, project } = await credentials(accountId, prior?.project)
       if (!project || project.length > 256 || project === payload.project || ended()) return null
-      const identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      const identity = await verifyRequest(req, ctx)
       if (identity.containerId !== route.containerId || BigInt(identity.userId) !== route.userId) return null
       const current = await (deps.resolveRoute ?? resolveAntigravityRelayRoute)({
         token: route.token, containerId: route.containerId, userId: route.userId,

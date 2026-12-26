@@ -1,3 +1,4 @@
+import { nativeProfileHintBase } from "../../configRegistry/integrationSettings.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Pool } from "pg";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
@@ -972,7 +973,7 @@ function resolveNativeProfileHint(deps: CommercialHttpDeps, req?: IncomingMessag
     deps.publicOrigin,
     deps.verifyEmailUrlBase,
     deps.resetPasswordUrlBase,
-    process.env.COMMERCIAL_BASE_URL,
+    nativeProfileHintBase(),
   ];
   for (const candidate of candidates) {
     const origin = profileHintFromConfig(candidate);

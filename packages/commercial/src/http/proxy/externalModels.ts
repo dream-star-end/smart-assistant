@@ -150,11 +150,77 @@ export function cleanPublicDisplayName(displayName: string): string {
     .trim();
 }
 
+// One external presentation contract for both catalog rows and pricing-only
+// discovery. Fallback hints do not override the catalog's explicit capabilities.
+type DiscoveryPolicy = {
+  priority: number;
+  publicName: "canonical" | "cursor-family";
+  family: DeveloperApiModelFamily | null;
+  protocol: DeveloperApiNativeProtocol | "provider";
+  exposure: "normal" | "hidden" | "no-orchestrator" | "cursor-opt-out";
+  fallbackProvider: string;
+  fallbackVision: boolean;
+  thinking: "explicit" | "always" | "fallback";
+};
+
+const ordinary: DiscoveryPolicy = {
+  priority: 9, publicName: "canonical", family: null, protocol: "anthropic", exposure: "normal",
+  fallbackProvider: "anthropic", fallbackVision: false, thinking: "explicit",
+};
+const hidden: DiscoveryPolicy = { ...ordinary, exposure: "hidden" };
+
+// Map compares wire values without string coercion, inherited keys or treating
+// an unrecognized engine as CCB (which would apply CCB-only provider rules).
+const discoveryPolicies: ReadonlyMap<unknown, DiscoveryPolicy> = new Map(Object.entries({
+  ccb: { ...ordinary, priority: 1, protocol: "provider" },
+  codex: {
+    ...ordinary, priority: 1, family: "gpt", protocol: "openai_responses",
+    fallbackProvider: "codex", fallbackVision: true, thinking: "fallback",
+  },
+  antigravity: {
+    ...ordinary, priority: 1, protocol: "gemini", exposure: "no-orchestrator",
+    fallbackProvider: "antigravity", fallbackVision: true, thinking: "always",
+  },
+  cursor: {
+    ...ordinary, priority: 5, publicName: "cursor-family", exposure: "cursor-opt-out",
+    fallbackProvider: "cursor", fallbackVision: true,
+  },
+  zcode: hidden,
+  grok: hidden,
+  pi: hidden,
+} satisfies Record<ModelEngine, DiscoveryPolicy>));
+
+function discoveryPolicy(engine: ModelEngine): DiscoveryPolicy {
+  return discoveryPolicies.get(engine) ?? ordinary;
+}
+
+type ProviderProjection = {
+  excluded: boolean;
+  requiresOfficialKey: boolean;
+  protocol: (upstream: string) => DeveloperApiNativeProtocol;
+};
+const standardProvider: ProviderProjection = {
+  excluded: false, requiresOfficialKey: false, protocol: () => "anthropic",
+};
+const providerProjections = new Map<unknown, ProviderProjection>([
+  ["box_cli", { ...standardProvider, excluded: true }],
+  ["anthropic", { ...standardProvider, requiresOfficialKey: true }],
+  ["opencodego", {
+    ...standardProvider,
+    protocol(upstreamModelId: string): DeveloperApiNativeProtocol {
+      if (upstreamModelId.toLowerCase() === GEMINI_GO_MODEL) return "gemini";
+      if (isOpenCodeGoResponsesUpstream(upstreamModelId)) return "openai_responses";
+      if (isOpenCodeGoChatUpstream(upstreamModelId)) return "openai_chat";
+      return "anthropic";
+    },
+  }],
+]);
+
 export function derivePublicModelId(
   canonicalId: string,
   engine: ModelEngine,
 ): { publicId: string; aliases: string[] } {
-  if (engine === "cursor") {
+  if (discoveryPolicy(engine).publicName === "cursor-family") {
     const publicId = publicCursorFamilyModelId(canonicalId);
     return {
       publicId,
@@ -180,7 +246,8 @@ export function inferModelFamily(
   publicId: string,
   engine: ModelEngine,
 ): DeveloperApiModelFamily {
-  if (engine === "codex") return "gpt";
+  const family = discoveryPolicy(engine).family;
+  if (family) return family;
   const lower = publicId.toLowerCase();
   if (
     lower.startsWith("gpt-") ||
@@ -208,15 +275,10 @@ export function inferNativeProtocol(
   providerId: string | null,
   upstreamModelId: string,
 ): DeveloperApiNativeProtocol {
-  if (engine === "codex") return "openai_responses";
-  if (engine === "antigravity") return "gemini";
-  if (engine === "ccb" && providerId === "opencodego") {
-    if (upstreamModelId.toLowerCase() === GEMINI_GO_MODEL) return "gemini";
-    if (isOpenCodeGoResponsesUpstream(upstreamModelId)) return "openai_responses";
-    if (isOpenCodeGoChatUpstream(upstreamModelId)) return "openai_chat";
-    return "anthropic";
-  }
-  return "anthropic";
+  const protocol = discoveryPolicy(engine).protocol;
+  return protocol === "provider"
+    ? (providerProjections.get(providerId) ?? standardProvider).protocol(upstreamModelId)
+    : protocol;
 }
 
 function isExcludedFromDeveloperApi(
@@ -226,36 +288,17 @@ function isExcludedFromDeveloperApi(
   opts: { anthropicApiKeyConfigured?: boolean; includeCursor?: boolean },
 ): boolean {
   const lower = canonicalId.toLowerCase();
-  if (providerId === "box_cli" || lower.startsWith("box-") || lower.startsWith("cc5-")) {
-    return true;
-  }
-  if (engine === "zcode" || engine === "grok" || engine === "pi") {
-    return true;
-  }
-  if (engine === "antigravity" && lower.includes("orchestrator")) {
-    return true;
-  }
-  if (engine === "cursor" && opts.includeCursor === false) {
-    return true;
-  }
-  if (engine === "ccb" && providerId === "anthropic" && opts.anthropicApiKeyConfigured !== true) {
-    return true;
-  }
-  return false;
+  const provider = providerProjections.get(providerId) ?? standardProvider;
+  if (provider.excluded || lower.startsWith("box-") || lower.startsWith("cc5-")) return true;
+  const policy = discoveryPolicy(engine);
+  if (policy.exposure === "hidden") return true;
+  if (policy.exposure === "no-orchestrator" && lower.includes("orchestrator")) return true;
+  if (policy.exposure === "cursor-opt-out" && opts.includeCursor === false) return true;
+  return policy.protocol === "provider" && provider.requiresOfficialKey && opts.anthropicApiKeyConfigured !== true;
 }
 
 function enginePriority(engine: ModelEngine, isRemote: boolean): number {
-  const remotePenalty = isRemote ? 10 : 0;
-  switch (engine) {
-    case "codex":
-    case "antigravity":
-    case "ccb":
-      return 1 + remotePenalty;
-    case "cursor":
-      return 5 + remotePenalty;
-    default:
-      return 9 + remotePenalty;
-  }
+  return discoveryPolicy(engine).priority + (isRemote ? 10 : 0);
 }
 
 function pricingToPublicJson(row: ModelPricing): DeveloperApiModelInfo["pricing"] {
@@ -416,7 +459,7 @@ export function projectDeveloperApiModels(
       aliasSet.delete(publicId);
 
       let displayName = cleanPublicDisplayName(row.displayName);
-      if (row.engine === "cursor") {
+      if (discoveryPolicy(row.engine).publicName === "cursor-family") {
         const cm = cursorModelById(row.modelId);
         if (cm && cm.effort !== null) {
           displayName = cursorFamilyPublicLabel(cm.family, cm.fast);
@@ -425,7 +468,7 @@ export function projectDeveloperApiModels(
 
       const reasoningLevels = [...row.supportedEfforts];
       const supportsThinking =
-        row.supportsThinking || reasoningLevels.length > 0 || row.engine === "antigravity";
+        row.supportsThinking || reasoningLevels.length > 0 || discoveryPolicy(row.engine).thinking === "always";
 
       const desc: ExternalModelDescriptor = {
         engine: row.engine,
@@ -518,15 +561,8 @@ export function projectDeveloperApiModels(
           : isCodex
             ? "codex"
             : "ccb";
-      const providerId: string | null = staticSpec
-        ? staticSpec.id
-        : engine === "codex"
-          ? "codex"
-          : engine === "antigravity"
-            ? "antigravity"
-            : engine === "cursor"
-              ? "cursor"
-              : "anthropic";
+      const policy = discoveryPolicy(engine);
+      const providerId: string | null = staticSpec ? staticSpec.id : policy.fallbackProvider;
 
       if (
         isExcludedFromDeveloperApi(modelId, engine, providerId, {
@@ -543,7 +579,7 @@ export function projectDeveloperApiModels(
 
       const { publicId, aliases } = derivePublicModelId(modelId, engine);
       let displayName = cleanPublicDisplayName(row.display_name);
-      if (isCursor) {
+      if (policy.publicName === "cursor-family") {
         const cm = cursorModelById(modelId);
         if (cm && cm.effort !== null) {
           displayName = cursorFamilyPublicLabel(cm.family, cm.fast);
@@ -555,9 +591,9 @@ export function projectDeveloperApiModels(
         : [...modelReasoningPolicy(modelId).supported];
       const supportsVision = staticSpec
         ? staticProviderSupportsVision(staticSpec, upstreamModelId)
-        : engine === "antigravity" || engine === "codex" || engine === "cursor";
+        : policy.fallbackVision;
       const supportsThinking =
-        reasoningLevels.length > 0 || engine === "antigravity" || engine === "codex";
+        reasoningLevels.length > 0 || policy.thinking !== "explicit";
 
       const desc: ExternalModelDescriptor = {
         engine,
@@ -645,7 +681,7 @@ export function resolveExternalModel(input: {
     const withoutEffort = lower.replace(/-(?:low|medium|high|xhigh|max)(-fast)?$/, "$1");
     if (withoutEffort !== lower) {
       matched = input.models.find(
-        (m) => m.engine === "cursor" && m.info.id.toLowerCase() === withoutEffort,
+        (m) => discoveryPolicy(m.engine).publicName === "cursor-family" && m.info.id.toLowerCase() === withoutEffort,
       );
     }
   }

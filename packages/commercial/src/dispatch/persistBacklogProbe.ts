@@ -38,13 +38,7 @@ export function hasRegisteredDispatchPersistBacklog(dispatchId: string): boolean
   return false;
 }
 
-/**
- * Env rollback switch: set `OC_V5_PERSIST_BACKLOG_PROBE=0` to revert
- * `turnDispatchReconciler` to the legacy `persistBacklogUndetermined: false` behavior.
- */
-export function isPersistBacklogProbeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_V5_PERSIST_BACKLOG_PROBE !== "0";
-}
+export { isPersistBacklogProbeEnabled } from "../configRegistry/turnRouting.js";
 
 /** Test-only helper to reset the process-wide probe registry. */
 export function _clearDispatchPersistBacklogProbesForTest(): void {

@@ -13,6 +13,7 @@
  *   - Not under `/api/*` so neither browser proxy nor external callers can reach it
  *   - Requested `modelDir` is constrained to the known local read-only model dirs
  */
+import { qmdPathSettings } from './gatewayRuntimeSettings.js'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createLimitRegistry } from '@openclaude/kernel'
@@ -404,7 +405,7 @@ export async function handleQmdEmbedLocal(
     texts.push(item)
   }
 
-  const env = deps.env ?? process.env
+  const env = deps.env ?? qmdPathSettings()
   const modelCheck = resolveValidatedModelDir(
     body.modelDir as string | undefined,
     env,

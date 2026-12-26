@@ -136,13 +136,24 @@ export async function handleAdminPoolsList(
   sendJson(res, 200, { pools, policy: policySummary(), box_claude: boxClaude, ...(flow ? { google_flow: flow } : {}) });
 }
 
+// Bind each mutation to its freshly verified administrator. Project request metadata
+// only at the existing post-success audit sites (including no audit on login probes).
+async function authorizePoolMutation(
+  req: IncomingMessage,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+) {
+  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  return () => ({ adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent });
+}
+
 export async function handleAdminFlowPoolPatch(
   req: IncomingMessage,
   res: ServerResponse,
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const auditActor = await authorizePoolMutation(req, ctx, deps);
   if (!deps.flowHub?.poolView()) {
     throw new HttpError(403, "FORBIDDEN", "当前实例未启用 Flow 服务账号池");
   }
@@ -177,7 +188,7 @@ export async function handleAdminFlowPoolPatch(
       ? await deps.flowHub.configureMusic(body.slot, body.active, (slot) => verifyMusic(slot, poolContainer))
       : await deps.flowHub.configurePool(body.slot, body.active);
     await writeAdminAuditBestEffort(
-      { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },
+      auditActor(),
       "flow_pool.patch", "flow_pool:" + body.slot, { status: before?.status, music: before?.music }, { active: body.active, channel: body.channel ?? "flow" },
     );
     sendJson(res, 200, view);
@@ -193,7 +204,7 @@ export async function handleAdminPoolKeyCreate(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const auditActor = await authorizePoolMutation(req, ctx, deps);
   const body = (await readJsonBody(req)) as {
     service?: unknown;
     api_key?: unknown;
@@ -223,7 +234,7 @@ export async function handleAdminPoolKeyCreate(
     throw err;
   }
   await writeAdminAuditBestEffort(
-    { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },
+    auditActor(),
     "pool_key.create",
     `pool_key:${created.id}`,
     null,
@@ -238,7 +249,7 @@ export async function handleAdminPoolKeyPatch(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const auditActor = await authorizePoolMutation(req, ctx, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const m = /^\/api\/admin\/pools\/keys\/([1-9][0-9]{0,18})$/.exec(url.pathname);
   if (!m) throw new HttpError(404, "NOT_FOUND", "not found");
@@ -249,7 +260,7 @@ export async function handleAdminPoolKeyPatch(
   const row = await setApiKeyAdminStatus(m[1], body.status, isGoogleAudioPoolEnabled(deps) ? undefined : AUDIO_POOL);
   if (!row) throw new HttpError(404, "NOT_FOUND", "key not found");
   await writeAdminAuditBestEffort(
-    { adminId: admin.id, ip: ctx.clientIp, userAgent: ctx.userAgent },
+    auditActor(),
     "pool_key.patch",
     `pool_key:${row.id}`,
     null,

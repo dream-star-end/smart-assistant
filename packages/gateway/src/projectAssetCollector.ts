@@ -14,6 +14,7 @@
  * 带 digest + url 指向这份不可变副本,containerPath 只作源路径。同一路径写两次
  * 不同内容 = 两个版本,各自可下载;源文件之后被覆盖或删除不影响旧版本。
  */
+import { directMasterSettings, hasDirectMaster } from './gatewayRuntimeSettings.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
 import {
@@ -358,8 +359,6 @@ export async function tryExtractProjectAssetExcerpt(opts: {
   }
 }
 
-const ENV_MASTER_URL = 'OPENCLAUDE_V3_MASTER_BASE_URL'
-const ENV_CONTAINER_TOKEN = 'OPENCLAUDE_V3_CONTAINER_TOKEN'
 const REGISTER_TIMEOUT_MS = 5_000
 const REGISTER_RETRY_DELAYS_MS = [0, 1_000, 5_000]
 const SPOOL_MAX_ENTRIES = 500
@@ -789,9 +788,7 @@ async function postRegistration(
   reg: OutputAssetRegistration,
   opts: CollectSessionOutputAssetsOpts,
 ): Promise<RegisterOutcome> {
-  const env = opts.env ?? process.env
-  const base = env[ENV_MASTER_URL]
-  const bearer = env[ENV_CONTAINER_TOKEN]
+  const { baseUrl: base, bearer } = directMasterSettings(opts.env)
   if (!base || !bearer) return 'unreachable'
   const fetcher = opts.fetcher ?? undiciRequest
   const sleep = opts.sleep ?? ((ms: number) => kernelSleep(ms))
@@ -951,8 +948,7 @@ function maybeScheduleColdCasDedup(roots: OutputVersionRoots): void {
 }
 
 export async function collectSessionOutputAssets(opts: CollectSessionOutputAssetsOpts): Promise<void> {
-  const env = opts.env ?? process.env
-  const viaMaster = Boolean(env[ENV_MASTER_URL] && env[ENV_CONTAINER_TOKEN])
+  const viaMaster = hasDirectMaster(opts.env)
   if (viaMaster) {
     await flushOutputAssetSpool(opts).catch((err) => log.warn('output asset spool flush failed', {}, err))
   }
@@ -1066,8 +1062,7 @@ export interface CollectSessionInputAssetsOpts {
  * When `viaMaster` is true, master registers them directly on turn admission.
  */
 export async function collectSessionInputAssets(opts: CollectSessionInputAssetsOpts): Promise<void> {
-  const env = opts.env ?? process.env
-  const viaMaster = Boolean(env[ENV_MASTER_URL] && env[ENV_CONTAINER_TOKEN])
+  const viaMaster = hasDirectMaster(opts.env)
   if (viaMaster) return
   if (!opts.userId || !opts.sessionId || opts.savedMedia.length === 0) return
 

@@ -21,6 +21,7 @@
  * 照 ocWebCli 范式:核心是纯函数 runOcConnectCli(argv, deps) → { exitCode, stdout, stderr },
  * 依赖(transport/stdin/落盘)可注入,安全边界与格式不会随入口漂移;底部 isDirectExecution 接真依赖。
  */
+import { containerRedactionSettings } from './gatewayRuntimeSettings.js'
 import { writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -622,13 +623,13 @@ function formatCallResponse(
 }
 
 /** 防御性脱敏:即便上游/异常意外带出容器 token,也不落到输出里(客户端本就不该有凭据)。 */
-function redactSecrets(text: string, env: NodeJS.ProcessEnv): string {
+function redactSecrets(text: string, env: NodeJS.ProcessEnv = containerRedactionSettings()): string {
   const tok = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   if (tok && tok.length >= 8 && text.includes(tok)) return text.split(tok).join('[REDACTED]')
   return text
 }
 
-function errorResult(err: unknown, env: NodeJS.ProcessEnv, surface: CliSurface): OcConnectResult {
+function errorResult(err: unknown, env: NodeJS.ProcessEnv | undefined, surface: CliSurface): OcConnectResult {
   let msg: string
   if (err instanceof ConnectorError) {
     if (err.code === CONNECTOR_RPC_TIMEOUT || err.code === CONNECTOR_RPC_NETWORK) {
@@ -650,7 +651,7 @@ async function runOcCapabilityCli(
   deps: OcConnectDeps,
   surface: CliSurface,
 ): Promise<OcConnectResult> {
-  const env = deps.env ?? process.env
+  const env = deps.env
   const transport =
     deps.transport ?? ((op, body) => callConnectors(op, body, { env, surface: surface.rpcSurface }))
   const readStdin = deps.readStdin ?? readStdinReal
@@ -790,7 +791,7 @@ function summarizeMcpTools(tools: Array<{ name: string; description: string }>) 
 }
 
 async function runOcPluginMcpCli(subArgv: string[], deps: OcConnectDeps): Promise<OcConnectResult> {
-  const env = deps.env ?? process.env
+  const env = deps.env
   const mcpOpts = { env, ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}) }
   const listMcp = deps.mcp?.list ?? (() => listContainerRemoteMcpServers(mcpOpts))
   const probeMcp = deps.mcp?.probe ?? ((input) => probeContainerRemoteMcpServer(input, mcpOpts))

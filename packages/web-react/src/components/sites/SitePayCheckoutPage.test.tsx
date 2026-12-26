@@ -154,6 +154,8 @@ describe("SitePayCheckoutPage H5 支付域名白名单与凭据拦截", () => {
     // 未知/其他 provider 一律拒绝
     expect(safeProviderH5Url("https://wx.tenpay.com/pay", "dev_mock")).toBeNull();
     expect(safeProviderH5Url("https://wx.tenpay.com/pay", "unknown")).toBeNull();
+    expect(safeProviderH5Url("https://wx.tenpay.com/pay", "__proto__")).toBeNull();
+    expect(safeProviderH5Url("https://wx.tenpay.com/pay", "constructor")).toBeNull();
     expect(safeProviderH5Url("https://wx.tenpay.com/pay", null)).toBeNull();
 
     // 拒绝外部域、伪造后缀、明文 HTTP、非 HTTPS 协议及带凭据 URL

@@ -16,6 +16,7 @@
  *   `out_trade_no` & `transaction_id`.
  */
 
+import { paymentRuntime } from "../../configRegistry/paymentRuntime.js";
 import {
   createDecipheriv,
   createSign,
@@ -498,7 +499,7 @@ export function createHttpWechatPayV3Client(cfg: WeChatPayV3Config): WechatPayV3
   const notifyUrl = cfg.notifyUrl.trim();
   const apiV3Key = cfg.apiV3Key.trim();
   const publicKeyId = cfg.publicKeyId?.trim() || null;
-  const isProd = (cfg.nodeEnv ?? process.env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+  const isProd = paymentRuntime(cfg.nodeEnv).isProduction;
 
   if (!mchId || !appId || !serialNo || !notifyUrl) {
     throw new Error("WeChat Pay V3 config missing required mchId/appId/serialNo/notifyUrl");

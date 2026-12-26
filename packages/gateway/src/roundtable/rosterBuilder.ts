@@ -4,6 +4,7 @@
  * - Or hydrates installed AgentDefs from `expertTeam.memberSlugs` and assigns
  *   diverse-family models from `pickDeliberationPanel` for members without a fixed model.
  */
+import { isDeliberationCandidate } from '../engine/engineDelegateCapabilities.js'
 import {
   AGENT_MODEL_AUTO,
   isAllowedDelegateModel,
@@ -131,7 +132,7 @@ function pickDiverseModelsFromView(
       const canonical = view.canonicalize(pref)
       if (!view.isRoutable(canonical)) continue
       const desc = view.resolve(canonical)
-      if (!desc || !desc.available || desc.engine === 'cursor') continue
+      if (!desc || !isDeliberationCandidate(desc)) continue
       addIfEligible(canonical, desc.displayName)
     }
     // 2. Complement using existing teamMode `pickDeliberationPanel`
@@ -151,7 +152,7 @@ function pickDiverseModelsFromView(
         const canonical = view.canonicalize(pref)
         if (!view.isRoutable(canonical)) continue
         const desc = view.resolve(canonical)
-        if (!desc || !desc.available || desc.engine === 'cursor') continue
+        if (!desc || !isDeliberationCandidate(desc)) continue
         addIfEligible(canonical, desc.displayName, true)
       }
     }

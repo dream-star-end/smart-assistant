@@ -2,9 +2,9 @@
  * Pure types and helper functions shared across Pi adapter modules (`gateway-engines`, L2).
  */
 import type { GoalStateSnapshot, TurnTokenUsageSnapshot } from '@openclaude/protocol'
-import type { PassiveStageTiming } from '../passiveStageTiming.js'
+import type { PassiveStageTiming } from '../contracts/engineStageTiming.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import type { TurnParams } from './engineAdapter.js'
 import type {
   EngineExternalBillingEvent,

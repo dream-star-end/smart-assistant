@@ -16,7 +16,7 @@ import { buildDurableSwarmBoardInput, formatSwarmWorkingDetail } from '../engine
 import type { TurnToolEntry } from '../engine/engineEvents.js'
 import type { InboundDispatchHost } from '../inbound/types.js'
 import type { TapePersistResult } from '../session/types.js'
-import { isMatchingRejectedDispatch } from '../sessionTurnCancel.js'
+import { isMatchingRejectedDispatch } from '../contracts/routeTurnControl.js'
 import { persistServerAuthoredTurnOutcome } from '../sessionTurnOutcome.js'
 import type { AgentSession } from '../sessionTypes.js'
 import {

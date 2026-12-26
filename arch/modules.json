@@ -71,6 +71,33 @@
     "egress"
    ]
   },
+  "gateway-settings": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/gatewayRuntimeSettings.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "authorities": [
+    "env"
+   ],
+   "note": "Process-specific configuration projection only. No raw ambient environment exported to downstream business modules."
+  },
+  "memory-settings": {
+   "layer": "L1",
+   "match": [
+    "packages/mcp-memory/src/memoryRuntimeSettings.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "authorities": [
+    "env"
+   ],
+   "note": "Process-specific configuration projection only. No raw ambient environment exported to downstream business modules."
+  },
   "gateway-core": {
    "layer": "L1",
    "match": [
@@ -1517,6 +1544,19 @@
     "browser"
    ],
    "note": "F2 frontend state machines: chat socket/reducer, swarm/workbench state, timeline & persistence stores"
+  },
+  "web-request-transport": {
+   "layer": "F0",
+   "match": [
+    "packages/web-react/src/lib/api/browserTransport.ts"
+   ],
+   "scope": [
+    "browser"
+   ],
+   "authorities": [
+    "net"
+   ],
+   "note": "Only the browser request transport. No app, session, auth, retry or URL resolution policy."
   },
   "web-lib": {
    "layer": "F1",

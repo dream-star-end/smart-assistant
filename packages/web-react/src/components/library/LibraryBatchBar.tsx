@@ -2,8 +2,8 @@ import { Copy, FolderInput, Trash2 } from "lucide-react";
 import { useMemo } from "react";
 import { formatBytes } from "../../lib/chat/download";
 import type { ProjectAsset } from "../../lib/types";
-import { tableToTsv } from "../iui/toMarkdown";
-import { copyTextToClipboard } from "../manage/skillDetail/skillFileHelpers";
+import { tableToTsv } from "../../lib/tableTsv";
+import { copyTextToClipboard } from "../../lib/clipboard";
 import { Button, Checkbox, Select, type SelectOption, useToast } from "../ui";
 import { formatFileKindLabel } from "./LibraryFileVisual";
 import { classifyAssetCategory, formatAssetSourceLabel, type LibraryProjectOption } from "./libraryUtils";
@@ -25,8 +25,7 @@ function selectionSize(assets: readonly ListAsset[]) {
 
 function selectionTsv(assets: readonly ListAsset[]) {
   return tableToTsv({
-    type: "table",
-    columns: ["名称", "类型", "来源", "大小"].map((label) => ({ label, align: "left" as const, bar: false })),
+    columns: ["名称", "类型", "来源", "大小"].map((label) => ({ label })),
     rows: assets.map((asset) => {
       // 名称字段本身也可能是路径或地址；类型同样只从文件名和 MIME 推断。
       const raw = asset.name.trim();

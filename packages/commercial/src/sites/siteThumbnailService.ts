@@ -4,9 +4,9 @@ import { existsSync, readdirSync, statSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { isIP } from 'node:net'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import sharp from 'sharp'
+import { createSiteThumbnailPaths } from '../configRegistry/siteThumbnailPaths.js'
 import { rootLogger } from '../logging/logger.js'
 import { SitesError } from './types.js'
 
@@ -146,41 +146,32 @@ function findNewestPlaywrightChromium(cacheDir: string): string | null {
  * ~/.cache/ms-playwright/chromium-* → /usr/local/share/ms-playwright/chromium-*。
  * 找不到时返回 null（优雅降级，不崩溃主进程）。
  */
-export function resolveSiteThumbnailBrowserExecutable(
-  env: NodeJS.ProcessEnv = process.env,
-): string | null {
-  const thumbExplicit = env.OC_SITES_THUMB_BROWSER?.trim()
+export function resolveSiteThumbnailBrowserExecutable(env?: NodeJS.ProcessEnv): string | null {
+  return findThumbnailBrowser(createSiteThumbnailPaths(env))
+}
+
+function findThumbnailBrowser(paths: ReturnType<typeof createSiteThumbnailPaths>): string | null {
+  const thumbExplicit = paths.preferredBrowser()
   if (thumbExplicit) {
     if (isRegularFile(thumbExplicit)) return thumbExplicit
     thumbLog.warn('OC_SITES_THUMB_BROWSER points to a non-existent file', { path: thumbExplicit })
     return null
   }
-  const e2eExplicit = env.OC_E2E_BROWSER?.trim()
+  const e2eExplicit = paths.fallbackBrowser()
   if (e2eExplicit && isRegularFile(e2eExplicit)) {
     return e2eExplicit
   }
   for (const candidate of SYSTEM_BROWSER_CANDIDATES) {
     if (isRegularFile(candidate)) return candidate
   }
-  const home = env.HOME?.trim() || homedir()
-  const cacheDirs = Array.from(
-    new Set([
-      join(home, '.cache', 'ms-playwright'),
-      '/root/.cache/ms-playwright',
-      '/usr/local/share/ms-playwright',
-    ]),
-  )
-  for (const cacheDir of cacheDirs) {
+  for (const cacheDir of paths.cacheDirectories()) {
     const found = findNewestPlaywrightChromium(cacheDir)
     if (found) return found
   }
   return null
 }
 
-export function resolveSiteThumbnailStorageDir(env: NodeJS.ProcessEnv = process.env): string {
-  const ocHome = env.OPENCLAUDE_HOME?.trim() || join(env.HOME?.trim() || homedir(), '.openclaude')
-  return join(ocHome, 'site-thumbnails')
-}
+export { resolveSiteThumbnailStorageDir } from '../configRegistry/siteThumbnailPaths.js'
 
 function normalizeHost(raw: string): string {
   let host = raw.trim().toLowerCase()
@@ -454,7 +445,7 @@ export class SiteThumbnailService {
   private readonly navigationTimeoutMs: number
   private readonly settleDelayMs: number
   private readonly explicitBrowserExecutable?: string | null
-  private readonly env: NodeJS.ProcessEnv
+  private readonly paths: ReturnType<typeof createSiteThumbnailPaths>
   private readonly loadChromium: () => PlaywrightChromiumLike
   private readonly encodeWebp: (rawPng: Buffer) => Promise<Buffer>
   private readonly resolveHostIps: (hostname: string) => Promise<string[]>
@@ -476,8 +467,8 @@ export class SiteThumbnailService {
 
   constructor(opts: SiteThumbnailServiceOptions) {
     this.baseDomain = opts.baseDomain
-    this.env = opts.env ?? process.env
-    this.storageDir = opts.storageDir ?? resolveSiteThumbnailStorageDir(this.env)
+    this.paths = createSiteThumbnailPaths(opts.env)
+    this.storageDir = opts.storageDir ?? this.paths.storageDir()
     this.maxConcurrency = Math.max(1, Math.trunc(opts.maxConcurrency ?? DEFAULT_THUMBNAIL_MAX_CONCURRENCY))
     this.idleCloseMs = Math.max(10, Math.trunc(opts.idleCloseMs ?? DEFAULT_THUMBNAIL_IDLE_CLOSE_MS))
     this.navigationTimeoutMs = Math.max(100, Math.trunc(opts.navigationTimeoutMs ?? DEFAULT_THUMBNAIL_NAV_TIMEOUT_MS))
@@ -665,7 +656,7 @@ export class SiteThumbnailService {
       const executablePath =
         this.explicitBrowserExecutable !== undefined
           ? this.explicitBrowserExecutable
-          : resolveSiteThumbnailBrowserExecutable(this.env)
+          : findThumbnailBrowser(this.paths)
       if (!executablePath) {
         throw new SitesError(
           'THUMBNAIL_BROWSER_UNAVAILABLE',

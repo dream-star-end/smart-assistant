@@ -33,7 +33,7 @@ import {
   type AntigravityStreamHost,
 } from '../antigravity/streamProtocol.js'
 import type { EngineEvent, TurnSummary } from '../engineEvents.js'
-import { PassiveStageTiming } from '../../passiveStageTiming.js'
+import { PassiveStageTiming } from '../../contracts/engineStageTiming.js'
 
 const PROTOCOL_CLASSES = new Set<string>(
   EngineTerminalErrorClassSchema.anyOf.map((branch) => branch.const),

@@ -24,6 +24,7 @@
  * `mcpStdioGuard.js` first before starting this server.
  */
 
+import { containerRedactionSettings, remoteMcpTimingSettings } from './gatewayRuntimeSettings.js'
 import { createHash } from 'node:crypto'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
@@ -462,21 +463,22 @@ interface InternalBreakerEntry {
  * timeout enforcement, and tool call proxying through Master.
  */
 export function createRemoteMcpBridge(deps: RemoteMcpBridgeDeps = {}): RemoteMcpBridgeController {
-  const env = deps.env ?? process.env
+  const env = deps.env
+  const timing = remoteMcpTimingSettings(env)
   const clock = deps.clock ?? (() => Date.now())
   const listFn = deps.listServers ?? listContainerRemoteMcpServers
   const callFn = deps.callTool ?? callContainerRemoteMcpTool
 
   const listCacheTtlMs =
     deps.listCacheTtlMs ??
-    parseBoundedInt(env.OPENCLAUDE_REMOTE_MCP_LIST_TTL_MS, DEFAULT_LIST_TTL_MS, 0, 300_000)
+    parseBoundedInt(timing.listTtl, DEFAULT_LIST_TTL_MS, 0, 300_000)
   const staleLkgMaxMs = deps.staleLkgMaxMs ?? DEFAULT_STALE_LKG_MAX_MS
   const listTimeoutMs =
     deps.listTimeoutMs ??
-    parseBoundedInt(env.OPENCLAUDE_REMOTE_MCP_LIST_TIMEOUT_MS, DEFAULT_LIST_TIMEOUT_MS, 1_000, 30_000)
+    parseBoundedInt(timing.listTimeout, DEFAULT_LIST_TIMEOUT_MS, 1_000, 30_000)
   const callTimeoutMs =
     deps.callTimeoutMs ??
-    parseBoundedInt(env.OPENCLAUDE_REMOTE_MCP_CALL_TIMEOUT_MS, DEFAULT_CALL_TIMEOUT_MS, 2_000, 180_000)
+    parseBoundedInt(timing.callTimeout, DEFAULT_CALL_TIMEOUT_MS, 2_000, 180_000)
   const failureThreshold = deps.circuitFailureThreshold ?? DEFAULT_CIRCUIT_FAILURE_THRESHOLD
   const failureWindowMs = deps.circuitFailureWindowMs ?? DEFAULT_CIRCUIT_FAILURE_WINDOW_MS
   const cooldownMs = deps.circuitCooldownMs ?? DEFAULT_CIRCUIT_COOLDOWN_MS
@@ -669,7 +671,7 @@ export function createRemoteMcpBridge(deps: RemoteMcpBridgeDeps = {}): RemoteMcp
         clientCallOpts(callTimeoutMs),
       )
       recordServerSuccess(route.slug)
-      return normalizeCallToolResult(result, env)
+      return normalizeCallToolResult(result, env ?? containerRedactionSettings())
     } catch (err) {
       if (isCircuitBreakerTrippingError(err)) {
         recordServerFailure(route.slug)
@@ -690,7 +692,7 @@ export function createRemoteMcpBridge(deps: RemoteMcpBridgeDeps = {}): RemoteMcp
               serverName: route.serverName,
               slug: route.slug,
               toolName: route.rawToolName,
-              env,
+              env: env ?? containerRedactionSettings(),
             }),
           },
         ],

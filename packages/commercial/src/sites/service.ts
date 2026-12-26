@@ -1,4 +1,6 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { timingSafeBufEqual } from '../crypto/digest.js'
+import { shouldStartDefaultSiteThumbnails } from '../configRegistry/siteRuntime.js'
 import type { SitePayPublishHookInput } from '../site-pay/types.js'
 import type { SiteDeploymentsListDto } from './edgeDeployments.js'
 import { deriveSiteDbEnvKey } from './envCrypto.js'
@@ -131,16 +133,11 @@ export class SitesService {
     this.edge = cfg.edge
     this.overhaulRepo = cfg.overhaulRepo
     this.resolveTxt = cfg.resolveTxt ?? defaultResolveTxtWithTimeout
-    const isTestRunner = Boolean(
-      process.env.VITEST ||
-        process.env.NODE_ENV === 'test' ||
-        process.env.NODE_TEST_CONTEXT ||
-        process.execArgv.includes('--test'),
-    )
+    const startDefaultThumbnails = shouldStartDefaultSiteThumbnails()
     this.thumbnails =
       cfg.thumbnailService !== undefined
         ? (cfg.thumbnailService ?? undefined)
-        : !isTestRunner
+        : startDefaultThumbnails
           ? new SiteThumbnailService({ baseDomain: this.baseDomain })
           : undefined
     this.overhaul = new SitesOverhaulService({
@@ -185,7 +182,7 @@ export class SitesService {
     const a = Buffer.from(this.edgeSecret, 'utf8')
     const b = Buffer.from(provided, 'utf8')
     if (a.length !== b.length) return false
-    return timingSafeEqual(a, b)
+    return timingSafeBufEqual(a, b)
   }
 
   private triggerSitePayPublishHook(input: SitePayPublishHookInput): void {

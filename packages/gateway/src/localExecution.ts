@@ -32,6 +32,7 @@ import {
 } from './modelCatalogClient.js'
 import { suggestDelegateModels } from './delegateModelCatalogPrompt.js'
 import {
+  isBilledAdvisorMasterAdmittedEngine,
   isBilledDelegateMasterAdmittedEngine,
   isCommercialBilledDelegateEngine,
 } from './engine/engineDelegateCapabilities.js'
@@ -313,7 +314,7 @@ export function decideLocalExecution(args: {
     // also admit master billing + provider route via OCV5-729; OCV5-1112: antigravity advisors).
     if (
       (kind === 'billed_delegate' && isBilledDelegateMasterAdmittedEngine(engine)) ||
-      (kind === 'billed_advisor' && (engine === 'codex' || engine === 'antigravity'))
+      (kind === 'billed_advisor' && isBilledAdvisorMasterAdmittedEngine(engine))
     ) {
       return decorate({ canonicalModel, engine, supportsVision: descriptor.supportsVision, ...agentMark })
     }

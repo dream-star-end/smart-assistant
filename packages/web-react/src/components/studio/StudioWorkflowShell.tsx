@@ -54,7 +54,7 @@ import type { ProviderInfo, ProvidersView, StudioProject, StudioProjectView } fr
 import { isActiveNode, legacyStoryboardCopies, needsRun } from "../../lib/studio/workflowProposal";
 import type { WorkflowGraphView } from "../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../lib/types";
-import { StudioTakeCompareBlock } from "../iui/StudioWorkflowBlocks";
+import { domainViews, viewSlot } from "../../hooks/domainViews";
 import { StudioIuiContext } from "../../lib/studio/iuiContext";
 import { cacheDraft, readDraft } from "./directorDraft";
 import { resolveNodeTakes } from "../../lib/studio/workflowMedia";
@@ -65,6 +65,8 @@ import { BriefPage } from "./pages/Brief";
 import { FinalPage } from "./pages/Final";
 import { StudioTimelineEditor } from "./workflow/StudioTimelineEditor";
 import { WorkflowCanvas, type WorkflowFocusRequest } from "./workflow/WorkflowCanvas";
+
+const StudioTakeCompareBlock = viewSlot(async () => (await domainViews().studioCards()).StudioTakeCompareBlock);
 
 const SWS_DOT_TONE: Record<string, string> = {
   ok: "bg-success",

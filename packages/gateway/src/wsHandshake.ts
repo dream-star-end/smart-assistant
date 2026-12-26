@@ -5,6 +5,7 @@
  * Extracted from `wsConnection.ts` to use `@openclaude/protocol` discriminated
  * unions and explicit runtime guards.
  */
+import { containerInstanceId, gatewayBridgeIp } from './gatewayRuntimeSettings.js'
 import type { IncomingMessage } from 'node:http'
 import {
   CODEX_CONTEXT_TIER_CAPABILITY,
@@ -19,9 +20,9 @@ import {
   SYSTEM_HELP_CAPABILITY,
   SYSTEM_HELP_CAPABILITY_V2,
   isClientMessageId,
+  isHiddenSystemAgentId,
 } from '@openclaude/protocol'
 import { WebSocket } from 'ws'
-import { isHiddenSystemAgentId } from './agentVisibility.js'
 import type { HandlePermissionResponseFrame } from './askUserPermissions.js'
 import { checkLocalBridge } from './localBridgeAuth.js'
 import { wsConnectionsTotal } from './metrics.js'
@@ -42,7 +43,7 @@ import {
   runDurableDispatchAdmission,
   selectBridgeReceiptSocket,
 } from './turnDispatchInbox.js'
-import { _parseConnectionTraceIdFromUpgrade } from './turnFrames.js'
+import { _parseConnectionTraceIdFromUpgrade } from './contracts/routeWireFrames.js'
 import { readUploadUserFailureCode } from './uploadTotalRejection.js'
 import type { AutoResumeFromHelloPeers } from './wsAutoResume.js'
 import { type WsConnectionHost, _sendStatusFrame, makeWsPeerKey } from './wsFrameDelivery.js'
@@ -282,7 +283,7 @@ export function initializeWsConnection(
   // X-OpenClaude-Local-Bridge (timing-safe, loopback-only) and participates in bridge
   // attestation, model authority, and durable turn dispatch identically to docker bridges.
   const remoteIp = req.socket.remoteAddress || ''
-  const TRUST_BRIDGE_IP = process.env.OPENCLAUDE_TRUST_BRIDGE_IP || ''
+  const TRUST_BRIDGE_IP = gatewayBridgeIp()
   const isDockerBridge =
     !!TRUST_BRIDGE_IP && (remoteIp === TRUST_BRIDGE_IP || remoteIp === `::ffff:${TRUST_BRIDGE_IP}`)
   const isLocalBridge = !isDockerBridge && checkLocalBridge(req)
@@ -320,7 +321,7 @@ export function initializeWsConnection(
       const attestFrame = buildContainerAttestFrame(
         host._modelAuthority,
         authorityConn,
-        Number(process.env.OC_CONTAINER_ID) || null,
+        containerInstanceId(),
       )
       attestFrame.capabilities = [
         ...attestFrame.capabilities,

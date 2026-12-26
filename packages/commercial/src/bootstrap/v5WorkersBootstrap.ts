@@ -13,7 +13,6 @@ import {
   type CronWakeRunner,
 } from "../agent-sandbox/cronWake.js";
 import { releasePreCheck, type PreCheckRedis } from "../billing/preCheck.js";
-import { resolveConfigWithLegacy } from "../configRegistry/index.js";
 import { applyTurnWaiver } from "../billing/refund.js";
 import * as computeQueries from "../compute-pool/queries.js";
 import { installPgSessionsRuntimeDeps } from "./pgSessionsRuntimeDeps.js";
@@ -41,6 +40,8 @@ import { getRuntimeChannel } from "../runtimeChannel.js";
 import { makeDesktopContainerTransport } from "../wechat/desktopContainerTransport.js";
 import { makeNodeHttpContainerTransport } from "../wechat/nodeHttpContainerTransport.js";
 import type { UserChatBridgeHandler } from "../ws/userChatBridge.js";
+
+export { resolveConfirmedContainerRebuildAutoResumeEnabled } from "../configRegistry/workerRuntime.js";
 
 export function recordRecoveryJobTerminalFriction(
   userId: string,
@@ -80,28 +81,6 @@ export function recordRecoveryJobTerminalFriction(
       userId: BigInt(uidMatch[1]!),
     }).catch(() => {});
   }
-}
-
-/**
- * Personal V5 selfhost opt-in: enable automatic continuation for `SERVICE_RESTART`
- * turns whose owning docker container is authoritatively confirmed vanished/replaced
- * in PG. Disabled unless `service_restart_auto_continue` is set (or the legacy selfhost default applies).
- */
-export function resolveConfirmedContainerRebuildAutoResumeEnabled(
-  flavorIdentity: { readonly status: string; readonly flavor?: string },
-  runtimeChannel: string,
-  env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  if (runtimeChannel !== "v5") return false;
-  // OCV5-1166: ConfigRegistry `service_restart_auto_continue` is authoritative; while unset the legacy
-  // selfhost-flavor default (opt-out via OC_SELFHOST_CONTAINER_REBUILD_AUTO_RESUME=0) applies.
-  return resolveConfigWithLegacy<boolean>(
-    "service_restart_auto_continue",
-    () => (flavorIdentity.status === "ok" && flavorIdentity.flavor === "selfhost"
-      ? env.OC_SELFHOST_CONTAINER_REBUILD_AUTO_RESUME !== "0"
-      : undefined),
-    { env },
-  );
 }
 
 export function buildTapeJobSchedulerSetup(deps: {

@@ -1,20 +1,11 @@
 import { CC5_TOOLHOST_CALL_TIMEOUT_MS } from './execEnv/remoteToolPrimitives.js'
+import { configuredDelegateMcpBudgetEnvironment } from './contracts/engineMcpBudget.js'
 
-/** Keep delegate polling inside the engine's tools/call window. The budget
- * includes job start and HTTP polling; leave time to hand off and return. */
-export const DELEGATE_MCP_REPLY_MARGIN_MS = 15_000
-export const GROK_MCP_TOOL_TIMEOUT_SEC = 600
-const TURN_MAX_MS = 12 * 60 * 60_000
 const UNKNOWN_MCP_TOOL_TIMEOUT_MS = 60_000
 
-export function delegateMcpBudgetEnvironment(
-  toolTimeoutMs = UNKNOWN_MCP_TOOL_TIMEOUT_MS,
-): Record<string, string> {
-  return {
-    OPENCLAUDE_DELEGATE_MCP_BUDGET_MS: String(
-      Math.max(1, Math.min(TURN_MAX_MS, toolTimeoutMs) - DELEGATE_MCP_REPLY_MARGIN_MS),
-    ),
-  }
+/** Clients without a declared deadline use the conservative fallback policy. */
+export function delegateMcpBudgetEnvironment(toolTimeoutMs = UNKNOWN_MCP_TOOL_TIMEOUT_MS): Record<string, string> {
+  return configuredDelegateMcpBudgetEnvironment(toolTimeoutMs)
 }
 
 /** Match CCB getMcpToolTimeoutMs; for tool-only remote hosts, also expose resumable `oc_bash`. */

@@ -76,7 +76,9 @@ const SitePayCheckoutPage = createRetryableLazy(() =>
   import("./components/sites/SitePayCheckoutPage").then((m) => ({ default: m.SitePayCheckoutPage })),
 );
 const SharedSessionPage = createRetryableLazy(() =>
-  import("./components/SharedSessionPage").then((m) => ({ default: m.SharedSessionPage })),
+  Promise.all([import("./components/SharedSessionPage"), import("./appLazyViews")]).then(([m]) => ({
+    default: m.SharedSessionPage,
+  })),
 );
 
 const SITE_PAY_CHECKOUT_RE = /^\/sites\/pay\/([A-Za-z0-9._-]{1,64})\/?$/;

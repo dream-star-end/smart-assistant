@@ -331,7 +331,7 @@ export function startSkillShadowReporter(
     resolveTraceId?: TraceIdResolver
   } = {},
 ): SkillShadowReporter | null {
-  const config = readSkillShadowConfig(opts.env ?? process.env)
+  const config = readSkillShadowConfig(opts.env)
   if (!config) return null
   const reporter = makeSkillShadowReporter({
     config,

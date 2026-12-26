@@ -36,7 +36,8 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH, MODEL_CATALOG_PROJECTION_FORMAT, BOX_NATIVE_CONTEXT_OWNER, isBoxApiModel } from '@openclaude/protocol'
+import { Value } from '@sinclair/typebox/value'
+import { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH, MODEL_CATALOG_PROJECTION_FORMAT, BOX_NATIVE_CONTEXT_OWNER, PublicModelEngineSchema, isBoxApiModel } from '@openclaude/protocol'
 import { request as undiciRequest } from 'undici'
 import { createLogger } from './logger.js'
 import { resolveConnectorEndpoint } from './ocConnectorsClient.js'
@@ -45,16 +46,7 @@ const catalogLog = createLogger({ module: 'modelCatalog' })
 
 export { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH }
 
-/**
- * 上游 `/v1/messages` 的凭据 header。
- *
- * **parity 契约**:验签/fence 端的同名常量在 commercial `http/proxy/modelAuthorityGate.ts`。
- * 两侧各持一份是有意的(gateway 不允许 import commercial —— 容器不该看见计费/DB 代码);
- * 漂移由 commercial 侧 `__tests__/modelAuthorityGate.test.ts` 的跨包断言守护。
- */
-export const AUTHORITY_HEADER = 'x-oc-model-authority'
-export const TURN_LEASE_HEADER = 'x-oc-turn-lease'
-export const LOCAL_CATALOG_HEADER = 'x-oc-local-catalog'
+export { AUTHORITY_HEADER, TURN_LEASE_HEADER, LOCAL_CATALOG_HEADER } from './contracts/engineCatalogHeaders.js'
 export const LOCAL_CATALOG_KIND = 'local_catalog'
 
 /** v3 supervisor 注入的容器出站 env(与 v3MasterSink / promptSlots 同一条通道)。 */
@@ -852,12 +844,7 @@ export function parseCatalogResponse(raw: unknown): LocalCatalogView {
     if (
       !r ||
       typeof r.model_id !== 'string' ||
-      (r.engine !== 'ccb' &&
-        r.engine !== 'codex' &&
-        r.engine !== 'grok' &&
-        r.engine !== 'cursor' &&
-        r.engine !== 'zcode' &&
-        r.engine !== 'antigravity' && r.engine !== 'pi') ||
+      !Value.Check(PublicModelEngineSchema, r.engine) ||
       typeof r.supports_vision !== 'boolean' ||
       typeof r.capability_zero !== 'boolean' ||
       typeof r.supports_thinking !== 'boolean' ||

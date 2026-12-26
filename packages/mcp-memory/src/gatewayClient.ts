@@ -7,9 +7,15 @@
  */
 import { readFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
+import {
+  delegateContextFile,
+  gatewayFallbackToken,
+  gatewayPortSetting,
+  gatewayTokenFile,
+} from './memoryRuntimeSettings.js'
 
-export function readGatewayToken(env: NodeJS.ProcessEnv = process.env): string {
-  const file = env.OPENCLAUDE_GATEWAY_TOKEN_FILE
+export function readGatewayToken(env?: NodeJS.ProcessEnv): string {
+  const file = gatewayTokenFile(env)
   if (file) {
     try {
       return readFileSync(file, 'utf8').trim()
@@ -19,15 +25,15 @@ export function readGatewayToken(env: NodeJS.ProcessEnv = process.env): string {
       )
     }
   }
-  return env.OPENCLAUDE_GATEWAY_TOKEN || ''
+  return gatewayFallbackToken(env)
 }
 
-export function gatewayBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
-  const gatewayPort = env.OPENCLAUDE_GATEWAY_PORT || '18789'
+export function gatewayBaseUrl(env?: NodeJS.ProcessEnv): string {
+  const gatewayPort = gatewayPortSetting(env)
   return `http://127.0.0.1:${gatewayPort}`
 }
 
-export function gatewayAuthHeaders(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function gatewayAuthHeaders(env?: NodeJS.ProcessEnv): Record<string, string> {
   return {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${readGatewayToken(env)}`,
@@ -38,8 +44,8 @@ export function gatewayAuthHeaders(env: NodeJS.ProcessEnv = process.env): Record
 export const DELEGATE_CONTEXT_HEADER = 'x-openclaude-delegate-context'
 export const CONSULT_INVOCATION_HEADER = 'x-openclaude-consult-invocation'
 
-export function readDelegateContextTokenFromFile(env: NodeJS.ProcessEnv = process.env): string {
-  const file = env.OPENCLAUDE_DELEGATE_CONTEXT_FILE
+export function readDelegateContextTokenFromFile(env?: NodeJS.ProcessEnv): string {
+  const file = delegateContextFile(env)
   if (!file) return ''
   try {
     return readFileSync(file, 'utf8').trim()
@@ -48,7 +54,7 @@ export function readDelegateContextTokenFromFile(env: NodeJS.ProcessEnv = proces
   }
 }
 
-export function gatewayDelegateHeaders(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function gatewayDelegateHeaders(env?: NodeJS.ProcessEnv): Record<string, string> {
   const headers = gatewayAuthHeaders(env)
   const token = readDelegateContextTokenFromFile(env)
   if (token) headers[DELEGATE_CONTEXT_HEADER] = token

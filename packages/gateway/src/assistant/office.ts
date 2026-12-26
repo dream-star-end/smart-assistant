@@ -1,3 +1,4 @@
+import { localClockZone } from '../gatewayRuntimeSettings.js'
 import { instructions } from './dutySpec.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { AssistantDuty, AssistantNotifyPolicy, AssistantOfficeReport, AssistantQuotaAnomaly } from '@openclaude/protocol'
@@ -6,7 +7,7 @@ import type { CronJob } from '../cronTypes.js'
 import { ASSISTANT_DUTY_PREFIX } from '../contracts/assistantDuty.js'
 import type { CronJobWithMeta } from '../cronCrud.js'
 import type { CronScheduler } from '../cronScheduler.js'
-import { readArchivedCronOutput } from '../cronStore.js'
+import { readArchivedCronOutput } from '../storageSeam/cronHistory.js'
 import type { TaskboardDb } from '../taskboard/db/schema.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantError, type Body, field } from './operations.js'
@@ -209,7 +210,7 @@ export class AssistantOffice {
       }
       if (jobs.length >= 6) throw new AssistantError(409, 'DUTY_LIMIT')
       // Spread checks out; the first one starts at the next matching minute.
-      const local = new Date(new Date(now + 120_000).toLocaleString('en-US', { timeZone: process.env.TZ || 'Asia/Shanghai' }))
+      const local = new Date(new Date(now + 120_000).toLocaleString('en-US', { timeZone: localClockZone() }))
       const minute = local.getMinutes()
       const hour = local.getHours() % hours
       const slots = Array.from({ length: 24 / hours }, (_, i) => hour + i * hours)

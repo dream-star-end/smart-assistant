@@ -1,6 +1,6 @@
 import { isMarketplacePluginType, type MarketplacePluginType } from '@openclaude/protocol'
 import { loadVerifiedContractWithMeta } from '../../connectors/spec/review.js'
-import { ConnectorSpecError } from '../../connectors/spec/types.js'
+import { ConnectorSpecError } from '../../plugins/contracts/verification.js'
 import { type QueryRunner, query } from '../../db/queries.js'
 import { getActiveMembership } from '../../org/memberships.js'
 import { isMarketplaceArtifactAvailable as isPluginArtifactAvailable } from '../../plugins/catalogPolicy.js'

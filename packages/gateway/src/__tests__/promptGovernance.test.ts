@@ -41,7 +41,7 @@ const {
   enforceGlobalPromptBudget,
   summarizePromptSlotBreakdown,
 } = await import('../promptSlots.js')
-const { renderCcbGoalPrompt } = await import('../goalPrompt.js')
+const { renderCcbGoalPrompt } = await import('../contracts/engineGoalPrompt.js')
 const { renderDelegateModelSection } = await import('../delegateModelCatalogPrompt.js')
 const { resolvePromptFreezeMode } = await import('../promptFreeze.js')
 const { cc5RemotePrompt, compileCc5ToolCatalog } = await import('../cc5ToolCatalog.js')

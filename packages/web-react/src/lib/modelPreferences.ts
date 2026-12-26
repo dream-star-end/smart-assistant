@@ -1,5 +1,6 @@
 import { DEFAULT_CODEX_ENGINE_MODEL } from "@openclaude/protocol/engineModels";
-import { ASSISTANT_PRIMARY_MODEL_PREFERENCE, isAssistantPrimarySessionId, isCodexLocalUltraModel } from "@openclaude/protocol/browser";
+import { ASSISTANT_PRIMARY_MODEL_PREFERENCE, isAssistantPrimarySessionId } from "@openclaude/protocol/browser";
+import { supportsTurnEffort } from "./turnEffortCapabilities";
 import type { PublicModel } from "./types";
 
 export type PreferenceEffort = "low" | "medium" | "high" | "xhigh" | "max";
@@ -18,7 +19,7 @@ export type UltraContext = { enabled: boolean; mode: string; serviceTier?: strin
 export function sessionEffortsFor(model?: PublicModel, ultra?: UltraContext): SessionEffort[] {
   const supported = model?.supported_efforts ?? [];
   return ultra?.enabled && !ultra.serviceTier && ultra.mode !== "advisor" &&
-    model?.engine === "codex" && isCodexLocalUltraModel(model.id)
+    supportsTurnEffort(model, "sessionUltra")
     ? [...supported, "ultra"]
     : supported;
 }

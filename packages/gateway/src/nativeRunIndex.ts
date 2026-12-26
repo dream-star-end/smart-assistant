@@ -3,6 +3,7 @@
  * source. Separate SQLite file so no delegate schema bump or cross-writer lock.
  * Keys are scoped digests; no prompts, CLI ids, outputs, paths or model names.
  */
+import { nativeReceiptMode } from './engine/nativeReceiptPolicy.js'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -84,7 +85,7 @@ export class NativeRunIndex {
       if (db.prepare('SELECT 1 FROM native_turn WHERE request=? AND owner<>?').get(request, owner)) return false
       // The controlled Codex lane never adopts a previous process's open
       // owner. Check durable vs in-memory claims under the same write lock.
-      if (engine === 'codex') {
+      if (nativeReceiptMode(engine) === 'managed-evidence') {
         const held = db.prepare('SELECT COUNT(*) AS n FROM native_hold WHERE owner=?').get(owner) as { n: number }
         if (held.n !== expectedCodexHolds || held.n >= 2) return false
       }
@@ -125,7 +126,7 @@ export class NativeRunIndex {
   /** Private side channel for bound children, including receipts received
    * after the parent emitted its result. Never invent a new owner here. */
   evidence(owner: string, key: string, snapshot: NativeDelegation, slot: number, tokens?: number): void {
-    if (snapshot.engine !== 'codex' || !snapshot.members[slot]) return
+    if (nativeReceiptMode(snapshot.engine) !== 'managed-evidence' || !snapshot.members[slot]) return
     const db = this.open()
     db.transaction(() => {
       const states = snapshot.members.map(m => m.state)

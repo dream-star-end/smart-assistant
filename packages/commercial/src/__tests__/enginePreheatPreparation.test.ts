@@ -2,6 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { EnginePreheatRequest } from '../dispatch/enginePreheatClient.js'
 import { makeEnginePreheatPreparation, makeDraftEnginePreparation } from '../dispatch/enginePreheatPreparation.js'
+const unexpectedBindingRead = async (): Promise<never> => {
+  throw new Error('project lookup only belongs to a viable local Codex route')
+}
 const args = { userId: 'c:3', sessionId: 'fixture-session', agentId: 'main', modelId: 'alias' }
 function fixture(groups: Array<{ id: bigint; kind: string }>, active = new Set([1n])) {
   const reads: string[] = []
@@ -36,17 +39,17 @@ test('missing model, denied authorization, and unknown route never speculate', a
   assert.equal(await f.prepare(3n, { ...args, modelId: undefined }), null)
   assert.deepEqual(f.reads, [])
   assert.equal(await f.prepare(3n, args), null)
-  const denied = makeEnginePreheatPreparation({ resolveAllowedModel: async () => null,
+  const denied = makeEnginePreheatPreparation({ loadProjectBinding: unexpectedBindingRead, resolveAllowedModel: async () => null,
     listGroups: async () => { throw Error('must not read groups') }, hasOfficial: async () => true })
   assert.equal(await denied(3n, args), null)
 })
 test('non-Codex authorization keeps its existing preparation without Codex group reads', async () => {
-  const prepare = makeEnginePreheatPreparation({ resolveAllowedModel: async () => ({ engine: 'ccb', canonicalModel: 'fixture-ccb' }),
+  const prepare = makeEnginePreheatPreparation({ loadProjectBinding: unexpectedBindingRead, resolveAllowedModel: async () => ({ engine: 'ccb', canonicalModel: 'fixture-ccb' }),
     listGroups: async () => { throw Error('must not read groups') }, hasOfficial: async () => true })
   assert.deepEqual(await prepare(3n, args), { modelId: 'fixture-ccb' })
 })
 test('fresh catalogue or account availability errors only skip the optimization', async () => {
-  const prepare = makeEnginePreheatPreparation({ resolveAllowedModel: async () => { throw Error('unavailable') },
+  const prepare = makeEnginePreheatPreparation({ loadProjectBinding: unexpectedBindingRead, resolveAllowedModel: async () => { throw Error('unavailable') },
     listGroups: async () => [], hasOfficial: async () => true })
   assert.equal(await prepare(3n, args), null)
 })
@@ -76,13 +79,14 @@ test('new-draft workspace mode uses server new-row policy, existing legacy remai
   assert.equal(sent.length, 2)
 })
 test('explicit codexOnly guard still refuses non-Codex when requested', async () => {
-  const prepare = makeEnginePreheatPreparation({ resolveAllowedModel: async () => ({ engine: 'ccb', canonicalModel: 'fixture-ccb' }),
+  const prepare = makeEnginePreheatPreparation({ loadProjectBinding: unexpectedBindingRead, resolveAllowedModel: async () => ({ engine: 'ccb', canonicalModel: 'fixture-ccb' }),
     listGroups: async () => { throw Error('must not read groups') }, hasOfficial: async () => true })
   assert.equal(await prepare(3n, { ...args, codexOnly: true }), null)
 })
 
 test('local Antigravity and remote-pool models are admitted for preheat without Codex OAuth group reads', async () => {
   const prepareLocalAg = makeEnginePreheatPreparation({
+    loadProjectBinding: unexpectedBindingRead,
     resolveAllowedModel: async () => ({ engine: 'antigravity', canonicalModel: 'antigravity-gemini-4-neon' }),
     listGroups: async () => { throw Error('must not read groups') },
     hasOfficial: async () => true,
@@ -94,6 +98,7 @@ test('local Antigravity and remote-pool models are admitted for preheat without 
 
   const remoteCalls: Array<{ uid: string; sessionKey: string; canonicalModelId: string }> = []
   const prepareRemote = makeEnginePreheatPreparation({
+    loadProjectBinding: unexpectedBindingRead,
     resolveAllowedModel: async () => ({ engine: 'antigravity', canonicalModel: 'antigravity-gemini-4-neon-remote' }),
     listGroups: async () => { throw Error('must not read groups') },
     hasOfficial: async () => true,
@@ -111,6 +116,7 @@ test('local Antigravity and remote-pool models are admitted for preheat without 
 
   // Remote codex model also skips local official_oauth group reads.
   const prepareRemoteCodex = makeEnginePreheatPreparation({
+    loadProjectBinding: unexpectedBindingRead,
     resolveAllowedModel: async () => ({ engine: 'codex', canonicalModel: 'gpt-5.4-codex-remote' }),
     listGroups: async () => { throw Error('must not read local codex groups for remote model') },
     hasOfficial: async () => true,
@@ -122,6 +128,7 @@ test('local Antigravity and remote-pool models are admitted for preheat without 
 
   // Local Pi engine model is admitted for container preheat without Codex OAuth group reads.
   const prepareLocalPi = makeEnginePreheatPreparation({
+    loadProjectBinding: unexpectedBindingRead,
     resolveAllowedModel: async () => ({ engine: 'pi', canonicalModel: 'pi-gemini-4-neon' }),
     listGroups: async () => { throw Error('must not read codex groups for pi model') },
     hasOfficial: async () => true,

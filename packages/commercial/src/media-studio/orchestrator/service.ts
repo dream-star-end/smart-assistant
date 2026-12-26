@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { HttpError } from '../../http/util.js'
 import { ComposeSpecError, type MusicEdit, validateMusicEdit } from '../compose/spec.js'
 import { voiceCustomOn } from '../providers/adapters/minimaxSpeech.js'
+import { studioFlowChannel } from '../providers/flowCapabilities.js'
 import type { MediaRequest } from '../providers/types.js'
 import { enqueueStudioTask } from '../queue.js'
 import { STUDIO_MAX_TARGET_SEC, appendStudioEvent } from '../store.js'
@@ -189,10 +190,9 @@ export function makeOrchestratorApi(
               [projectId, PAUSE_PROVIDER_CODES],
             )
             for (const row of pending.rows) {
-              const image = row.provider === 'flow-image'
-              const ready = deps.providers.candidates(image ? 'image' : 'video',
-                image ? 'image.generate' : 'video.from_image', { id: userId })
-              if (!ready.some((p) => p.id === row.provider))
+              const channel = studioFlowChannel(row.provider)
+              const ready = channel && deps.providers.candidates(channel.kind, channel.resumeOp, { id: userId })
+              if (!ready?.some((p) => p.id === row.provider))
                 throw new HttpError(409, 'STUDIO_FLOW_UNAVAILABLE', 'Flow still offline')
             }
           }

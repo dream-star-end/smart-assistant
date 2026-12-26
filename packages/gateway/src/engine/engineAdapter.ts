@@ -294,6 +294,21 @@ export function getEngineCapabilities(providerOrEngine: string | undefined): Eng
   return profile ? DEFAULT_ENGINE_CAPABILITIES[profile] : undefined
 }
 
+/**
+ * Catalog and session owners supply canonical engine ids, never provider aliases.
+ * A provider such as codex-native must not inherit a catalog-only capability.
+ */
+export function getCatalogEngineCapabilities(engine: string | undefined): EngineCapabilities | undefined {
+  if (typeof engine !== 'string' || normalizeKnownEngineId(engine) !== engine) return undefined
+  return getEngineCapabilities(engine)
+}
+
+/** Both inbound selection and final submit must prove the same local native
+ * effort target. All user, session and model gates stay with their callers. */
+export function supportsLocalNativeEffortTarget(engine: string, executionBackend: unknown): boolean {
+  return engine === 'codex' && !executionBackend
+}
+
 export function resolvePromptSlotProfile(
   providerOrEngine: string | undefined,
   capabilities?: Partial<EngineCapabilities>,

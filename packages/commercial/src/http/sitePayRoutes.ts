@@ -4,7 +4,7 @@
  *   - §4.2 Edge runtime proxy (`x-oc-site-edge-secret` timingSafeEqual + `x-oc-site-slug`)
  *   - §4.3 Public visitor checkout & payment callbacks (unauthenticated, rate-limited & verified)
  */
-import { timingSafeEqual } from 'node:crypto'
+import { timingSafeBufEqual } from '../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { RateLimitConfig } from '../middleware/rateLimit.js'
 import type { SitePayService } from '../site-pay/service.js'
@@ -187,7 +187,7 @@ function timingSafeStringEqual(expected: string, provided: string): boolean {
   const a = Buffer.from(expected, 'utf8')
   const b = Buffer.from(provided, 'utf8')
   if (a.length !== b.length) return false
-  return timingSafeEqual(a, b)
+  return timingSafeBufEqual(a, b)
 }
 
 function verifyEdgeRuntimeAuth(

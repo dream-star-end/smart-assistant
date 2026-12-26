@@ -1,8 +1,24 @@
+import { isAntigravityEngineModel, STATIC_KEY_INBOUND_MODEL_IDS } from '@openclaude/protocol'
+import { nativeReceiptMode } from './nativeReceiptPolicy.js'
 import {
   NATIVE_MEMBER_LIMIT, nativeModel, nativeTerminal,
   type NativeDelegation, type NativeEngine, type NativeMember, type NativeState,
 } from '@openclaude/protocol/teamCards'
-import { isEngineLocalTurnExempt } from '../modelAuthority.js'
+import { isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
+
+// Engine-specific tool signatures only. The hook owner still decides whether
+// the request, model, session and durable reservation are admissible.
+export function nativeHookTool(tool: string) {
+  if (tool.toLowerCase() === 'invoke_subagent') {
+    return { engine: 'antigravity' as const, requiresCallId: false, matchesModel: isAntigravityEngineModel }
+  }
+  if (!/^(Agent|Task)$/i.test(tool)) return undefined
+  return {
+    engine: 'ccb' as const,
+    requiresCallId: true,
+    matchesModel: (model: string) => STATIC_KEY_INBOUND_MODEL_IDS.includes(model),
+  }
+}
 
 // Only the personal deployment projects new events. This does NOT grant spawn,
 // route a tool, change model effort or mark a child billable.
@@ -65,7 +81,7 @@ export class NativeMembers {
       ...(this.truncated ? { truncated: true } : {}),
     }
     receipts.add(receipt)
-    if (this.engine === 'codex') evidence.set(receipt, this.channel)
+    if (nativeReceiptMode(this.engine) === 'managed-evidence') evidence.set(receipt, this.channel)
     return receipt
   }
 }

@@ -15,9 +15,9 @@ import { existsSync, statSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { paths } from '@openclaude/storage'
+import { qmdModelOverrides, qmdModelHome } from './memoryRuntimeSettings.js'
 
-export const QMD_MODEL_DIR_ENV = 'OPENCLAUDE_QMD_MODEL_DIR'
-export const CORE_MEMORY_MODEL_DIR_ENV = 'OPENCLAUDE_CORE_MEMORY_MODEL_DIR'
+export { CORE_MEMORY_MODEL_DIR_ENV, QMD_MODEL_DIR_ENV } from './memoryRuntimeSettings.js'
 
 const LOCAL_ONNX_CANDIDATE_FILES = [
   'onnx/model_quantized.onnx',
@@ -63,9 +63,9 @@ export function hasLocalOnnxModelFiles(dir: string): boolean {
   return inspectLocalOnnxModelDir(dir).ok
 }
 
-function defaultLocalModelCandidates(env: NodeJS.ProcessEnv = process.env): string[] {
+function defaultLocalModelCandidates(env?: NodeJS.ProcessEnv): string[] {
   const candidates: string[] = []
-  const envHome = env.OPENCLAUDE_HOME?.trim() || paths.home
+  const envHome = qmdModelHome(env) || paths.home
   candidates.push(join(envHome, 'models', 'qmd-e5'))
   candidates.push('/run/oc/qmd-e5')
   candidates.push('/opt/openclaude/models/qmd-e5')
@@ -115,7 +115,7 @@ function probeCandidateList(
 
 export function resolveLocalQmdModelProbe(
   options?: { modelDir?: string | null; disableLocalModel?: boolean },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): LocalQmdModelProbe {
   if (options?.disableLocalModel || options?.modelDir === null) {
     return {
@@ -142,8 +142,7 @@ export function resolveLocalQmdModelProbe(
           checkedDirs: explicit ? [explicit] : [],
         }
   }
-  const qmdOverride = env.OPENCLAUDE_QMD_MODEL_DIR?.trim()
-  const coreOverride = env.OPENCLAUDE_CORE_MEMORY_MODEL_DIR?.trim()
+  const { qmdOverride, coreOverride } = qmdModelOverrides(env)
   if (qmdOverride !== undefined || coreOverride !== undefined) {
     const configured = [qmdOverride, coreOverride].filter((v): v is string => Boolean(v))
     return probeCandidateList(configured, 'configured_model_dir_not_found')
@@ -153,7 +152,7 @@ export function resolveLocalQmdModelProbe(
 
 export function resolveLocalQmdModelDir(
   options?: { modelDir?: string | null; disableLocalModel?: boolean },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): string | null {
   return resolveLocalQmdModelProbe(options, env).modelDir
 }

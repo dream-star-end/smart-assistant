@@ -89,7 +89,7 @@ import {
   isEngineEnabled,
   resolveEngine,
 } from './engine/registry.js'
-import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthority.js'
+import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
 import { normalizeEngineTag } from './resumeStore.js'
 import { adoptRunContext } from './runContextPersist.js'
 import { pickIdleTimeoutMs } from './engine/engineIdleTimeouts.js'
@@ -129,7 +129,7 @@ import type {
   SubmitOpts,
   TurnUserInput,
 } from './session/types.js'
-import { dispatchTimingFields, PassiveStageTiming } from './passiveStageTiming.js'
+import { dispatchTimingFields, PassiveStageTiming } from './contracts/engineStageTiming.js'
 import { applyEngineRoutes } from './engine/routeOverrides.js'
 import {
   applyRuntimeIdentityAdmission,

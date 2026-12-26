@@ -1,3 +1,4 @@
+import { nativeReceiptMode } from './engine/nativeReceiptPolicy.js'
 import type { OutboundContentBlock } from '@openclaude/protocol'
 import { NATIVE_MEMBER_LIMIT, nativeTerminal, type NativeDelegation } from '@openclaude/protocol/teamCards'
 import { resolveDelegateJobsDbPath } from './delegateDurable.js'
@@ -65,7 +66,7 @@ export class NativeRuns {
     // CCB can emit the tool_use *before* PreToolUse. Replace only that
     // exact empty placeholder. Never discount a launched or completed task.
     const early = current?.groups.get(key)
-    if (early && (engine !== 'ccb' || early.snapshot.engine !== engine ||
+    if (early && (nativeReceiptMode(engine) !== 'parsed-placeholder' || early.snapshot.engine !== engine ||
         early.snapshot.truncated || early.snapshot.members.length)) return false
     if (early) current!.groups.delete(key)
     try {
@@ -90,7 +91,7 @@ export class NativeRuns {
     const raw = (block.inputJson as { nativeDelegation?: unknown } | null)?.nativeDelegation
     let snapshot: NativeDelegation
     if (isNativeReceipt(raw) && raw.engine === engine) snapshot = raw
-    else if (engine === 'ccb' && parsedAgentCalls.has(block)) {
+    else if (nativeReceiptMode(engine) === 'parsed-placeholder' && parsedAgentCalls.has(block)) {
       snapshot = { version: 1, engine: 'ccb', revision: 1, members: [] }
     } else return
     const parent = session.sessionKey
@@ -111,7 +112,7 @@ export class NativeRuns {
       this.index.record({ key, owner, request, snapshot, pending: active })
       return true
     })
-    if (saved && snapshot.engine === 'codex') {
+    if (saved && nativeReceiptMode(snapshot.engine) === 'managed-evidence') {
       bindNativeEvidence(snapshot, (next, slot, tokens) => {
         this.safely(() => this.index.evidence(owner, key, next, slot, tokens))
       })

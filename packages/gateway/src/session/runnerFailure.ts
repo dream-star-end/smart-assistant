@@ -1,4 +1,4 @@
-import { extractRemoteAdmissionErrorCode } from '../execEnv/remoteNodeMemory.js'
+import { extractRemoteAdmissionErrorCode } from '../contracts/remoteAdmission.js'
 
 /** Shared by the rejection and EventEmitter paths, which can race on the
  * same turn. Never infer a remote interruption from arbitrary stderr text. */

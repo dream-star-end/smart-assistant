@@ -329,6 +329,7 @@ describe('OCV5-1233 multi-engine isolation & prompt projection', () => {
 
       // Fingerprints change when assistantOrchestrator flips
       const composeBase = {
+        assetPaths: paths,
         openClaudeHome: join(dir, 'home'),
         agentId: 'main',
         sessionKey: ORCH_KEY,

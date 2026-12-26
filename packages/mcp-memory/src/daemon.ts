@@ -35,6 +35,7 @@ import {
 } from './daemonProtocol.js'
 import { type McpMemoryServerHandle, createMcpMemoryServer, startMarketplaceHubSync } from './memoryServer.js'
 import { DAEMON_GLOBAL_ENV_KEYS, createMcpSessionContext } from './sessionContext.js'
+import { daemonFingerprintSettings } from './memoryRuntimeSettings.js'
 
 const log = (line: string): void => {
   try {
@@ -129,7 +130,7 @@ async function listenExclusive(srv: NetServer, socketPath: string): Promise<'lis
 export async function startMemoryDaemon(opts: MemoryDaemonOptions): Promise<MemoryDaemonHandle | null> {
   const idleExitMs = opts.idleExitMs ?? 10 * 60_000
   const maxConnections = opts.maxConnections ?? 64
-  const globalEnv = opts.globalEnv ?? process.env
+  const globalEnv = opts.globalEnv ?? daemonFingerprintSettings(DAEMON_GLOBAL_ENV_KEYS)
   const expectedFingerprint = daemonEnvFingerprint(globalEnv)
   const live = new Set<Live>()
   let idleTimer: NodeJS.Timeout | null = null
@@ -305,16 +306,17 @@ function argValue(argv: readonly string[], flag: string): string | undefined {
 }
 
 /** Process entry for `oc-memory-mcp.cjs --daemon [--socket <path>]`. */
-export function runMemoryDaemonFromArgv(argv: readonly string[]): void {
+export function runMemoryDaemonFromArgv(argv: readonly string[], env: NodeJS.ProcessEnv): void {
   // Resolve the socket path BEFORE scrubbing: it may depend on env that stays anyway,
   // but the explicit override key is a daemon tunable and survives the scrub.
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0
-  const socketPath = argValue(argv, '--socket') ?? resolveDaemonSocketPath(process.env, uid)
-  const removed = scrubSessionEnv(process.env)
+  const socketPath = argValue(argv, '--socket') ?? resolveDaemonSocketPath(env, uid)
+  const removed = scrubSessionEnv(env)
   if (removed.length > 0) log(`scrubbed ${removed.length} per-session env keys from daemon process.env`)
-  const idleRaw = Number.parseInt(process.env.OC_MCP_MEMORY_DAEMON_IDLE_MS ?? '', 10)
+  const idleRaw = Number.parseInt(env.OC_MCP_MEMORY_DAEMON_IDLE_MS ?? '', 10)
   startMemoryDaemon({
     socketPath,
+    globalEnv: daemonFingerprintSettings(DAEMON_GLOBAL_ENV_KEYS, env),
     ...(Number.isFinite(idleRaw) && idleRaw >= 0 ? { idleExitMs: idleRaw } : {}),
     onStopped: () => process.exit(0),
   })

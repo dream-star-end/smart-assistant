@@ -2,11 +2,12 @@
  * OCV5-22 B3: cron fire Enqueue-then-project. Unique idempotency key is the
  * occurrence execution right; retries return the original dlgjob id.
  */
+import { CronDelegateClaimDeniedError } from './contracts/cronDelegateLease.js'
 import {
   cronDelegateIdempotencyKey,
   isDelegateTerminalState,
   type DelegateCallbackState,
-  type DelegateJobState,
+
 } from '@openclaude/protocol'
 import type { DelegateJobStore } from './delegateJobs.js'
 
@@ -43,25 +44,7 @@ export function enqueueCronOccurrenceJob(
 
 export type CronDelegateFence = { claimToken: string; fencingEpoch: number }
 
-export class CronDelegateClaimDeniedError extends Error {
-  readonly code = 'DELEGATE_CLAIM_DENIED'
-  constructor(
-    readonly reason: 'terminal' | 'not_claimable',
-    readonly state?: DelegateJobState,
-  ) {
-    super(`cron delegate claim denied: ${reason}${state ? ` (${state})` : ''}`)
-    this.name = 'CronDelegateClaimDeniedError'
-  }
-}
-
-export function isCronDelegateClaimDenied(err: unknown): err is CronDelegateClaimDeniedError {
-  return (
-    err instanceof CronDelegateClaimDeniedError ||
-    (typeof err === 'object' &&
-      err !== null &&
-      (err as { code?: string }).code === 'DELEGATE_CLAIM_DENIED')
-  )
-}
+export { CronDelegateClaimDeniedError, isCronDelegateClaimDenied } from './contracts/cronDelegateLease.js'
 
 /**
  * Durable job row is the execution right. A failed claim must not fall back to

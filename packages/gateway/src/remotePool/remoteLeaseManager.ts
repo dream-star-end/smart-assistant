@@ -5,6 +5,7 @@
  * Zero sync I/O (`syncIo=0`): root-owned JSON filesystem reads are injected via
  * `SupervisorRootJsonReader` from `containerLane.ts`.
  */
+import { remoteMountOr } from '../gatewayRuntimeSettings.js'
 import { dirname } from 'node:path'
 import {
   TURN_LEASE_RENEW_AFTER_MS,
@@ -103,8 +104,7 @@ export interface RemoteAdmittedIdentity {
 }
 
 export function remotePoolMount(): string {
-  const value = process.env.OC_REMOTE_POOL_MOUNT
-  return value?.startsWith('/') && !value.includes('..') ? value.replace(/\/+$/, '') : CC5_MOUNT
+  return remoteMountOr(CC5_MOUNT)
 }
 
 export function remotePoolLanePaths(

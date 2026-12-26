@@ -37,7 +37,21 @@ export function makeIndex(definition, catalog) {
       if (new Set(values).size !== values.length)
         throw Error(`duplicate domain entry: ${row.id}.${name}`)
     }
-    for (const p of row.tests) {
+    // Fixtures select their owner's existing checks. They are neither runnable
+    // tests nor evidence, and may not claim a production source as a test.
+    const fixtures = row.fixtures === undefined ? [] : row.fixtures
+    if (
+      !Array.isArray(fixtures) ||
+      new Set(fixtures).size !== fixtures.length ||
+      fixtures.some((p) =>
+        typeof p !== 'string' ||
+        !p.startsWith('packages/web-react/browser-tests/') ||
+        !p.endsWith('.tsx') ||
+        p.split('/').some((part) => !part || part === '.' || part === '..') ||
+        row.tests.includes(p)
+      )
+    ) throw Error('invalid domain fixtures: ' + row.id)
+    for (const p of [...row.tests, ...fixtures]) {
       if (!/^[\w./@+-]+$/.test(p) || p.startsWith('/') || p.split('/').includes('..'))
         throw Error(`invalid test path: ${p}`)
       if (!tests.has(p)) tests.set(p, [])

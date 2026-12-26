@@ -31,7 +31,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test'
  *      memory state into codex's private store.
  */
 import { _internals } from '../codexLaunchOverrides.js'
-import { resolveMcpMemoryEntry } from '../mcpMemoryEntry.js'
+import { resolveMcpMemoryEntry } from '../engine/memoryMcpLaunch.js'
 
 const { tomlValue, CODEX_PREAMBLE, codexMcpToolTimeoutSec } = _internals
 

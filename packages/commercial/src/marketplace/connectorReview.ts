@@ -360,4 +360,4 @@ export async function rejectMarketplaceConnectorVersion(args: {
   }, pool)
 }
 
-export { projectSignedConnectorContract } from '../connectors/spec/projection.js'
+export { projectSignedConnectorContract } from './connectorProjection.js'

@@ -17,7 +17,8 @@ import {
   type CollaborationMode,
 } from '@openclaude/protocol'
 
-export const DELEGATE_CONTEXT_HEADER = 'x-openclaude-delegate-context'
+import { DELEGATE_CONTEXT_HEADER } from './contracts/launchNames.js'
+export { DELEGATE_CONTEXT_HEADER }
 /**
  * Refreshed at every engine turn boundary. It must outlive the complete
  * platform turn plus settlement grace, otherwise an active 8h+ async delegate

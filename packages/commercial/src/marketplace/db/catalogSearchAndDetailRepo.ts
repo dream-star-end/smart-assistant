@@ -4,12 +4,12 @@ import {
   marketplaceReviewSource,
 } from '@openclaude/protocol'
 import { isDefaultConnectorArtifact } from '../../connectors/defaults/index.js'
-import { projectSignedConnectorContract } from '../../connectors/spec/projection.js'
+import { projectSignedConnectorContract } from '../connectorProjection.js'
 import {
   listVerifiedContractsWithMeta,
   loadVerifiedContractWithMeta,
 } from '../../connectors/spec/review.js'
-import { ConnectorSpecError } from '../../connectors/spec/types.js'
+import { ConnectorSpecError } from '../../plugins/contracts/verification.js'
 import { getPool } from '../../db/index.js'
 import { query } from '../../db/queries.js'
 import { isOfficialBiliAccountPluginIdentity } from '../../plugins/biliAccountContract.js'

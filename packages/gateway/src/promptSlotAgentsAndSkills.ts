@@ -161,7 +161,7 @@ function renderDelegateModelSectionForCtx(ctx: PromptSlotContext): string | null
   if (ctx.delegateModelCatalog === false) return null
   if (ctx.delegateModelCatalog === null) return DELEGATE_MODEL_SECTION_UNAVAILABLE
   if (ctx.delegateModelCatalog) {
-    return renderDelegateModelSection(ctx.delegateModelCatalog, process.env)
+    return renderDelegateModelSection(ctx.delegateModelCatalog)
   }
   try {
     const peek = getModelCatalogClient().peekView()
@@ -172,7 +172,6 @@ function renderDelegateModelSectionForCtx(ctx: PromptSlotContext): string | null
         projectionRevision: peek.view.projectionRevision,
         verifiedAt: peek.verifiedAt,
       },
-      process.env,
     )
   } catch {
     return DELEGATE_MODEL_SECTION_UNAVAILABLE

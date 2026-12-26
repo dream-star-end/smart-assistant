@@ -1,5 +1,15 @@
 import type { StudioAsset } from './types'
 
+// Canonical providers for routing and for identifying completed takes. A model
+// prefix alone can inform draft controls, never the provenance of a take.
+export const FLOW_PROVIDER_IDS = { image: 'flow-image', video: 'flow-video' } as const
+
+export function flowProviderKind(id?: string) {
+  if (id === FLOW_PROVIDER_IDS.image) return 'image'
+  if (id === FLOW_PROVIDER_IDS.video) return 'video'
+  return undefined
+}
+
 export type FlowMode = 't2i' | 'i2i' | 'layers' | 'svg' | 't2v' | 'i2v' | 'r2v'
 export type FlowAspect = '16:9' | '9:16' | '1:1' | '4:3' | '3:4'
 export interface FlowOutputFile {

@@ -1,3 +1,5 @@
+import { hasDirectMaster, standbyToolHostSettings } from './gatewayRuntimeSettings.js'
+import { preheatRequiresRoute } from './contracts/enginePreheat.js'
 import {
   isCanonicalSessionId,
   isHiddenSystemAgentId,
@@ -101,10 +103,8 @@ async function warmRemoteStandbyToolHostIfAvailable(
   if (typeof host.preheatRemoteStandbyToolHost === 'function') {
     return await host.preheatRemoteStandbyToolHost({ sessionKey, modelId }).catch(() => false)
   }
-  const inContainer = Boolean(
-    process.env.OPENCLAUDE_V3_CONTAINER_TOKEN && process.env.OPENCLAUDE_V3_MASTER_BASE_URL,
-  )
-  const rawStandby = process.env.OC_CC5_TOOLHOST_STANDBY?.trim().toLowerCase()
+  const inContainer = hasDirectMaster()
+  const rawStandby = standbyToolHostSettings().OC_CC5_TOOLHOST_STANDBY?.trim().toLowerCase()
   if (!inContainer || rawStandby === '0' || rawStandby === 'false' || rawStandby === 'off') {
     return false
   }
@@ -175,7 +175,7 @@ export async function runSessionPreheat(
   const effectiveModel = preExec?.canonicalModel ?? row.modelId ?? agent.model ?? host.deps.config.defaults.model
   const engine = preExec?.engine ?? resolveEngine(effectiveModel, agent)
   let preparation: PreheatPreparation | undefined
-  if (engine === 'codex') {
+  if (preheatRequiresRoute(engine)) {
     if (!preExec || !row.codexRouteHint) {
       host.log.info('engine_preheat_skipped', { sessionKey, outcome: 'skipped_route_unknown' })
       return

@@ -3,7 +3,7 @@
  * progress emission, owner locator freezing, and capacity-reject mapping.
  */
 import { randomBytes } from 'node:crypto'
-import { canDelegateAtDepth } from './depth.js'
+import { canDelegateAtDepth } from '../contracts/delegateDepth.js'
 import { nativeRuns } from '../nativeRuns.js'
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import {

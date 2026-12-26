@@ -5,7 +5,7 @@ import {
   ensureAuthzEpochRow,
   lockAuthzEpochRowsInOrder,
   recordRevokedActionScope,
-} from "../../auth/revocationEpochs.js";
+} from "../revocationEpochStore.js";
 import { rootLogger } from "../../logging/logger.js";
 import type {
   AppendForRequestResult,

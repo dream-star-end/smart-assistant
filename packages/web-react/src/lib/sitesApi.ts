@@ -297,7 +297,7 @@ export const sitesApi = {
   listSites: (a: AuthSession): Promise<SitesSummaryResponse & { sites: SiteItem[] }> =>
     jsonOrThrow<SitesSummaryResponse & { sites: SiteItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch('/api/sites', {
+        fetchWithExecutionGuard('/api/sites', {
           credentials: 'include',
           headers: bearerHeaders(t),
         }),
@@ -307,7 +307,7 @@ export const sitesApi = {
   getSiteDetail: (a: AuthSession, slug: string): Promise<SiteDetailResponse> =>
     jsonOrThrow<SiteDetailResponse>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}`, {
           credentials: 'include',
           headers: bearerHeaders(t),
         }),
@@ -329,7 +329,7 @@ export const sitesApi = {
   ): Promise<{ site: SiteItem }> =>
     jsonOrThrow<{ site: SiteItem }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}`, {
           method: 'PATCH',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -341,7 +341,7 @@ export const sitesApi = {
   renameSite: (a: AuthSession, slug: string, newSlug: string): Promise<{ site: SiteItem }> =>
     jsonOrThrow<{ site: SiteItem }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/rename`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/rename`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -353,7 +353,7 @@ export const sitesApi = {
   verifyCustomDomain: (a: AuthSession, slug: string): Promise<{ site: SiteItem }> =>
     jsonOrThrow<{ site: SiteItem }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/verify-domain`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/verify-domain`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -365,7 +365,7 @@ export const sitesApi = {
   deleteSite: (a: AuthSession, slug: string): Promise<{ ok: boolean; slug: string }> =>
     jsonOrThrow<{ ok: boolean; slug: string }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}`, {
           method: 'DELETE',
           credentials: 'include',
           headers: bearerHeaders(t),
@@ -380,7 +380,7 @@ export const sitesApi = {
   ): Promise<{ envVar: SiteEnvVarItem; envVars: SiteEnvVarItem[] }> =>
     jsonOrThrow<{ envVar: SiteEnvVarItem; envVars: SiteEnvVarItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/env`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/env`, {
           method: 'PUT',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -396,7 +396,7 @@ export const sitesApi = {
   ): Promise<{ ok: boolean; envVars: SiteEnvVarItem[] }> =>
     jsonOrThrow<{ ok: boolean; envVars: SiteEnvVarItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/env/${encodeURIComponent(key)}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/env/${encodeURIComponent(key)}`, {
           method: 'DELETE',
           credentials: 'include',
           headers: bearerHeaders(t),
@@ -411,7 +411,7 @@ export const sitesApi = {
   ): Promise<{ analytics: SiteAnalyticsData; attribution?: SiteAttributionData }> =>
     jsonOrThrow<{ analytics: SiteAnalyticsData; attribution?: SiteAttributionData }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/analytics?days=${days}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/analytics?days=${days}`, {
           credentials: 'include',
           headers: bearerHeaders(t),
         }),
@@ -443,7 +443,7 @@ export const sitesApi = {
     const suffix = qs.toString() ? `?${qs.toString()}` : ''
     return jsonOrThrow<{ db: SiteDbInspectData }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/db${suffix}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/db${suffix}`, {
           credentials: 'include',
           headers: bearerHeaders(t),
         }),
@@ -602,7 +602,7 @@ export const sitesApi = {
   getSiteSharing: (a: AuthSession, slug: string): Promise<SiteSharingResponse> =>
     jsonOrThrow<SiteSharingResponse>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/sharing`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/sharing`, {
           credentials: 'include',
           headers: bearerHeaders(t),
         }),
@@ -616,7 +616,7 @@ export const sitesApi = {
   ): Promise<{ collaborator: SiteCollaboratorItem; collaborators: SiteCollaboratorItem[] }> =>
     jsonOrThrow<{ collaborator: SiteCollaboratorItem; collaborators: SiteCollaboratorItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/collaborators`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/collaborators`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -633,7 +633,7 @@ export const sitesApi = {
   ): Promise<{ collaborator: SiteCollaboratorItem; collaborators: SiteCollaboratorItem[] }> =>
     jsonOrThrow<{ collaborator: SiteCollaboratorItem; collaborators: SiteCollaboratorItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/collaborators/${targetUserId}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/collaborators/${targetUserId}`, {
           method: 'PATCH',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -649,7 +649,7 @@ export const sitesApi = {
   ): Promise<{ ok: boolean; collaborators: SiteCollaboratorItem[] }> =>
     jsonOrThrow<{ ok: boolean; collaborators: SiteCollaboratorItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/collaborators/${targetUserId}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/collaborators/${targetUserId}`, {
           method: 'DELETE',
           credentials: 'include',
           headers: bearerHeaders(t),
@@ -660,7 +660,7 @@ export const sitesApi = {
   leaveSite: (a: AuthSession, slug: string): Promise<{ ok: boolean; slug: string }> =>
     jsonOrThrow<{ ok: boolean; slug: string }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/leave`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/leave`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -680,7 +680,7 @@ export const sitesApi = {
   ): Promise<{ invite: SiteInviteItem; token: string; invites: SiteInviteItem[] }> =>
     jsonOrThrow<{ invite: SiteInviteItem; token: string; invites: SiteInviteItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/invites`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/invites`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -696,7 +696,7 @@ export const sitesApi = {
   ): Promise<{ ok: boolean; invites: SiteInviteItem[] }> =>
     jsonOrThrow<{ ok: boolean; invites: SiteInviteItem[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/invites/${encodeURIComponent(inviteId)}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/invites/${encodeURIComponent(inviteId)}`, {
           method: 'DELETE',
           credentials: 'include',
           headers: bearerHeaders(t),
@@ -707,7 +707,7 @@ export const sitesApi = {
   previewSiteInvite: (a: AuthSession, token: string): Promise<{ invite: SiteInvitePreview }> =>
     jsonOrThrow<{ invite: SiteInvitePreview }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/site-invites/${encodeURIComponent(token)}`, {
+        fetchWithExecutionGuard(`/api/site-invites/${encodeURIComponent(token)}`, {
           credentials: 'include',
           headers: bearerHeaders(t),
         }),
@@ -720,7 +720,7 @@ export const sitesApi = {
   ): Promise<{ site: SiteItem; role: UserSiteAccessRole; alreadyMember: boolean }> =>
     jsonOrThrow<{ site: SiteItem; role: UserSiteAccessRole; alreadyMember: boolean }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/site-invites/${encodeURIComponent(token)}/accept`, {
+        fetchWithExecutionGuard(`/api/site-invites/${encodeURIComponent(token)}/accept`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -735,7 +735,7 @@ export const sitesApi = {
   ): Promise<{ preview: SitePreviewSession }> =>
     jsonOrThrow<{ preview: SitePreviewSession }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/preview-session`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/preview-session`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -755,7 +755,7 @@ export const sitesApi = {
         ? `?rev=${encodeURIComponent(String(rev))}`
         : ''
     const res = await callWithRefresh(a, (t) =>
-      fetch(`/api/sites/${encodeURIComponent(slug)}/thumbnail${qs}`, {
+      fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/thumbnail${qs}`, {
         credentials: 'include',
         signal,
         headers: {
@@ -798,7 +798,7 @@ export const sitesApi = {
   refreshSiteThumbnail: (a: AuthSession, slug: string): Promise<SiteThumbnailRefreshResult> =>
     jsonOrThrow<SiteThumbnailRefreshResult>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/thumbnail/refresh`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/thumbnail/refresh`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -810,7 +810,7 @@ export const sitesApi = {
   listSiteDeployments: (a: AuthSession, slug: string): Promise<SiteDeploymentsResponse> =>
     jsonOrThrow<SiteDeploymentsResponse>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/deployments`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/deployments`, {
           credentials: 'include',
           headers: bearerHeaders(t),
         }),
@@ -824,7 +824,7 @@ export const sitesApi = {
   ): Promise<SiteRollbackResponse> =>
     jsonOrThrow<SiteRollbackResponse>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/deployments/rollback`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/deployments/rollback`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -836,7 +836,7 @@ export const sitesApi = {
   getSitePgOverview: (a: AuthSession, slug: string): Promise<SitePgOverview> =>
     jsonOrThrow<SitePgOverview>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/pg`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/pg`, {
           credentials: 'include',
           headers: bearerHeaders(t),
         }),
@@ -858,7 +858,7 @@ export const sitesApi = {
       quotaUpgraded?: boolean
     }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/pg/provision`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/pg/provision`, {
           method: 'POST',
           credentials: 'include',
           headers: bearerHeaders(t, true),
@@ -870,7 +870,7 @@ export const sitesApi = {
   destroySitePg: (a: AuthSession, slug: string): Promise<{ deleted: boolean }> =>
     jsonOrThrow<{ deleted: boolean }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/pg`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/pg`, {
           method: 'DELETE',
           credentials: 'include',
           headers: bearerHeaders(t),

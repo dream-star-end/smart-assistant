@@ -1,3 +1,4 @@
+import { promptAudience } from './gatewayRuntimeSettings.js'
 import { createHash } from 'node:crypto'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import {
@@ -25,7 +26,7 @@ export const BASELINE_RESTRICT_END = '<!-- oc-baseline-restrict:end -->'
 /** 只认显式 admin。缺省 / 非法 / 查询失败一律 user,避免角色不明时摘掉租户守则。 */
 export function resolvePromptUserRole(ctx?: { userRole?: string }): 'user' | 'admin' {
   if (ctx?.userRole === 'admin') return 'admin'
-  return process.env.OC_USER_ROLE === 'admin' ? 'admin' : 'user'
+  return promptAudience()
 }
 
 function stripTrailingHorizontalWhitespacePerLine(text: string): string {
@@ -428,21 +429,8 @@ export function intelligentUiFingerprint(content: string | undefined): Intellige
   return content === undefined ? false : createHash('sha256').update(content, 'utf8').digest('hex')
 }
 
-/**
- * 只有 Web 对话会话(`agent:<aid>:webchat:...`)注入 Intelligent UI 协议:
- * 微信 / QQ / cron / 委派 / 子 agent / webhook / openai 兼容通道的输出不经 web 渲染器,
- * 注入后用户会在那些通道里收到原始 JSON。
- */
-export function isWebchatSessionKey(sessionKey: string | undefined): boolean {
-  if (!sessionKey) return false
-  const parts = sessionKey.split(':')
-  return parts[0] === 'agent' && parts[2] === 'webchat'
-}
-
-/** Only these session outputs are rendered by the web IUI renderer. Routing stays unchanged. */
-export function isWebRenderedIuiSessionKey(sessionKey: string | undefined): boolean {
-  return isWebchatSessionKey(sessionKey) || /^agent:[^:]+:taskboard:[^:]+:[^:]+:[^:]+$/.test(sessionKey ?? '')
-}
+import { isWebchatSessionKey } from './contracts/sessionChannels.js'
+export { isWebchatSessionKey, isWebRenderedIuiSessionKey } from './contracts/sessionChannels.js'
 
 /** OCV5-382 / OCV5-1149: capability-driven prompt slot profile; null keeps every engine's lines. */
 export function promptEngineOf(

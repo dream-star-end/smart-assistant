@@ -7,6 +7,12 @@
  * into server.ts. server.ts re-exports these names for existing importers.
  */
 import { AUTHORITY_TURN_MAX_LIFETIME_MS } from '@openclaude/protocol'
+import type { PendingPermissionCatchupEntry } from './contracts/routeHelloReplay.js'
+
+export {
+  type PendingPermissionCatchupEntry,
+  _pendingPermissionCatchupFrames,
+} from './contracts/routeHelloReplay.js'
 
 export const GATEWAY_PENDING_PERMISSION_TTL_MS = 30 * 60_000
 
@@ -36,59 +42,6 @@ export function _permissionRequestExpiresAt(
   return (
     nowMs + (blockingUserInput ? AUTHORITY_TURN_MAX_LIFETIME_MS : GATEWAY_PENDING_PERMISSION_TTL_MS)
   )
-}
-
-export interface PendingPermissionCatchupEntry {
-  sessionKey: string
-  peerKey: string
-  toolName: string
-  input: Record<string, unknown>
-  toolUseId?: string
-  clientMessageId?: string
-  channel: string
-  peer: { id: string; kind: 'dm' | 'group' }
-  expiresAt: number
-  detachedAskUser?: boolean
-}
-
-/**
- * INC-20260903-PENDING-PERMISSION-LOST — hello-time catch-up for prompts that
- * are still waiting for the user. `_sendStampedSessionFrame` only reaches
- * sockets registered at emit time; a browser that (re)attaches during the
- * bridge reconnect window never sees the request, while the engine sits in
- * waitingForUserInput with the watchdog legitimately suppressed. The pending
- * map is the gateway's authority for "still answerable", so replay it to the
- * newly registered socket. Frames are deliberately unstamped (no frameSeq):
- * the reducer dedupes permission prompts by requestId and a fresh ring seq
- * would collide with the client cursor.
- */
-export function _pendingPermissionCatchupFrames(
-  pending: ReadonlyMap<string, PendingPermissionCatchupEntry>,
-  sessionKey: string,
-  peerKey: string,
-  nowMs: number = Date.now(),
-): Array<Record<string, unknown>> {
-  const frames: Array<Record<string, unknown>> = []
-  for (const [requestId, entry] of pending) {
-    if (entry.sessionKey !== sessionKey || entry.peerKey !== peerKey) continue
-    if (!(typeof entry.expiresAt === 'number' && entry.expiresAt > nowMs)) continue
-    frames.push({
-      type: 'outbound.permission_request',
-      sessionKey,
-      channel: entry.channel,
-      peer: entry.peer,
-      requestId,
-      toolName: entry.toolName,
-      ...(entry.toolUseId ? { toolUseId: entry.toolUseId } : {}),
-      ...(entry.clientMessageId ? { clientMessageId: entry.clientMessageId } : {}),
-      inputPreview: JSON.stringify(entry.input).slice(0, 400),
-      inputJson: entry.input,
-      expiresAt: entry.expiresAt,
-      ...(entry.detachedAskUser ? { detachedAskUser: true } : {}),
-      ts: nowMs,
-    })
-  }
-  return frames
 }
 
 const PERMISSION_LOOKUP_MAX_IDS = 16

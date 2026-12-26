@@ -60,6 +60,27 @@ describe("pdfLayout & ingest page+bbox", () => {
     assert.deepEqual(res.blocks[3]?.bbox, [0.1, 0.2, 0.88, 0.34]);
   });
 
+  it("keeps Python engine provenance separate from pdfjs and preserves legacy receipts", async () => {
+    for (const [engine, expected] of [
+      ["pypdfium2", "pypdfium2"], [undefined, "pdfplumber"], ["pdfjs", "pdfplumber"],
+      ["unknown", "pdfplumber"], [["docling"], "pdfplumber"],
+    ] as const) {
+      const result = await extractPdfLayoutWithPython(Buffer.from("%PDF-1.4 fixture"), {
+        runner: async (_command, args) => {
+          assert.ok(args[1]?.includes('"engine": "pdfplumber"'));
+          assert.ok(args[1]?.includes('"engine": "pypdfium2"'));
+          return {
+            code: 0,
+            stderr: "",
+            stdout: JSON.stringify({ ok: true, engine, blocks: [{ page: 1, text: "Retained layout text with enough characters to satisfy the paragraph threshold." }] }),
+          };
+        },
+      });
+      assert.equal(result?.engine, expected);
+      assert.equal(result?.blocks[0]?.text, "Retained layout text with enough characters to satisfy the paragraph threshold.");
+    }
+  });
+
   it("extractPdfLayoutWithDocling 无 venv 时零报错跳过；有 venv 时串行执行且强制 num_workers=0", async () => {
     const skipped = await extractPdfLayoutWithDocling(Buffer.from("%PDF-1.4 fake"), {
       doclingPythonPath: "/nonexistent/doclingenv/bin/python",

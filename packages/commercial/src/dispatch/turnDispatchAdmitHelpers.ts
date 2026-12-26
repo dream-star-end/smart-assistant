@@ -4,7 +4,7 @@
  *
  * SQL strings intentionally use literal column lists (zero template interpolation) for SAST compliance.
  */
-import type { Pool, PoolClient } from 'pg'
+import type { Queryable } from '../db/queries.js'
 import {
   clearContainerCrashFence,
   clearContainerStopTaint,
@@ -13,8 +13,7 @@ import {
   markContainerStopTainted,
 } from './containerStopFence.js'
 
-/** Pool 或事务内 client 都可作查询面(admit 走 client 与 append 同 tx,或经 Pool 自动包显式事务;reconciler 走 pool)。 */
-export type Queryable = Pick<Pool | PoolClient, 'query'>
+export type { Queryable }
 
 export interface TransactionalPoolLike extends Queryable {
   connect(): Promise<Queryable & { release: (err?: Error | boolean) => void }>

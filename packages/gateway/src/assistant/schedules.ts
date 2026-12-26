@@ -8,7 +8,8 @@ import type {
 } from '@openclaude/protocol'
 import { isHiddenSystemAgentId } from '../agentVisibility.js'
 import type { CronJobUpdates, CronJobWithMeta } from '../cronCrud.js'
-import { frequencyQuotaError, validateCronSchedule } from '../cronExpr.js'
+import { cronFrequencyError, validateCronSchedule } from '../contracts/cronSchedule.js'
+import { getMaxPerHour } from '../gatewayRuntimeSettings.js'
 import type { CronOriginFireResult } from '../cronOriginSession.js'
 import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import type { CronScheduler } from '../cronScheduler.js'
@@ -17,10 +18,8 @@ import {
   cronReminderContent,
   deriveDefaultCronLabel,
   isUserInitiatedCronJob,
-  type CronDeliveryContext,
-  type CronJob,
-  type CronRunStatus,
-} from '../cronTypes.js'
+} from '../contracts/cronPresentation.js'
+import type { CronDeliveryContext, CronJob, CronRunStatus } from '../cronTypes.js'
 import { isWithinQuietHours } from './callbackDelivery.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import type { MasterChatAppsPushInput } from './masterSessionsBridge.js'
@@ -113,7 +112,7 @@ export function parseAssistantSchedulePatch(body: Body): AssistantSchedulePatchR
   if (label !== undefined) patch.label = label
   const schedule = field(body, 'schedule', 128)
   if (schedule !== undefined) {
-    if (validateCronSchedule(schedule) || frequencyQuotaError(schedule)) {
+    if (validateCronSchedule(schedule) || cronFrequencyError(schedule, getMaxPerHour())) {
       throw new AssistantError(400, 'INVALID_schedule')
     }
     patch.schedule = schedule

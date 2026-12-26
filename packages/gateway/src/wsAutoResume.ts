@@ -5,24 +5,25 @@
  *
  * Extracted from `wsConnection.ts` with strict protocol types.
  */
-import { isClientMessageId, normalizeTurnErrorCode } from '@openclaude/protocol'
+import { preheatRequiresRoute } from './contracts/enginePreheat.js'
+import { isClientMessageId, isHiddenSystemAgentId, normalizeTurnErrorCode } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
 import { WebSocket } from 'ws'
-import { isHiddenSystemAgentId } from './agentVisibility.js'
-import { localExecutionOverride, resolveLocalExecutionIfEnforced } from './localExecution.js'
+import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
+import { resolveGatewayPort } from './gatewayTypes.js'
 import { outboundRingReplayHitTotal, outboundRingReplayMissTotal } from './metrics.js'
-import { _pendingPermissionCatchupFrames } from './pendingPermissionSnapshot.js'
-import { lookupRecentTerminalEntry } from './session/sessionUtils.js'
+import { lookupRecentTerminalEntry } from './contracts/routeTurnControl.js'
 import {
   _helloTurnStatusResendPhase,
   _matchActiveTurnReplayCandidate,
   _noteActiveTurnReplayServed,
+  _pendingPermissionCatchupFrames,
   _shouldInterruptUnknownInFlight,
   _shouldPushTurnInterruptedFinal,
   _turnStatusWireFields,
   _unservedActiveTurnReplay,
   preparedModelSwitchCatchupFrame,
-} from './turnFrames.js'
+} from './contracts/routeHelloReplay.js'
 import { readV3MasterSinkConfig } from './v3MasterSink.js'
 import { type WsConnectionHost, makeWsPeerKey } from './wsFrameDelivery.js'
 
@@ -116,7 +117,9 @@ export async function autoResumeFromHello(
             // 模型权威 §3:预热的 engine/model 取 catalog 投影(不查 baked);预热非 turn
             // → 不套 codex 真值表。投影拉不到 → 抛 → 下方既有 catch:跳过预热(不回落 baked),
             // 真正的 turn 到来时带 envelope 走 §2 判定。
-            const preExec = await resolveLocalExecutionIfEnforced({
+            const localExec =
+              this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
+            const preExec = await localExec.resolveLocalExecutionIfEnforced({
               agent,
               kind: 'prewarm',
               defaultModel: this.deps.config.defaults.model,
@@ -124,11 +127,11 @@ export async function autoResumeFromHello(
             // As sessionPreheat: a Codex pre-warm without its route would check the chat's
             // thread against the local rollout store and drop a remote lane's thread id. The
             // socket is still registered and its replay cursor still served below.
-            if (preExec?.engine !== 'codex')
+            if (!preheatRequiresRoute(preExec?.engine))
               session = await this.sessions.getOrCreate({
                 sessionKey,
                 agent,
-                ...localExecutionOverride(preExec),
+                ...localExec.localExecutionOverride(preExec),
                 channel: 'webchat',
                 peerId,
                 // Pre-warm path still knows the authenticated userId from the

@@ -1,8 +1,8 @@
 import type { GrokRouteOverride } from './routeOverrides.js'
 import { freezeGrokExecutionDescriptor } from '@openclaude/protocol'
 import { isV3ContainerRuntime } from '../hostStaticProviders.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
-import { PassiveStageTiming } from '../passiveStageTiming.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
+import { PassiveStageTiming } from '../contracts/engineStageTiming.js'
 import { identityCompatEnvironment, paths, type IdentityCompatRuntimeContext } from '@openclaude/storage'
 /**
  * First-class adapter for xAI's official Grok CLI. The CLI runs once per turn
@@ -56,7 +56,7 @@ import {
   resumedEnvelopePreamble,
   writeResumedEnvelopeState,
 } from './resumedEnvelopeDedup.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import { bindRouteTrace } from '../relayTrace.js'
 import {
   CREDIT_EXHAUSTED_DETAIL,

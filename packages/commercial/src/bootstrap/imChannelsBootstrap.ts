@@ -30,7 +30,10 @@ import {
   type SubscriptionRolloverHandle,
 } from "../billing/subscriptionRolloverSweeper.js";
 import type { CommercialConfig } from "../config.js";
-import { configRegistry } from "../configRegistry/index.js";
+import {
+  isProviderHealthDisabled,
+  resolveProviderHealthIntervalMs,
+} from "../configRegistry/workerRuntime.js";
 import { getPool } from "../db/index.js";
 import type { LeaderBundle } from "../deploy/leaderBundle.js";
 import type { createSlotRelayClient } from "../deploy/slotRelay.js";
@@ -502,15 +505,9 @@ export function startEagerDomainSchedulers(args: {
   }
 
   let providerHealthScheduler: ProviderHealthSchedulerHandle | undefined;
-  const providerHealthDisabled =
-    env !== process.env
-      ? env.OC_PROVIDER_HEALTH_DISABLED === "1"
-      : configRegistry.get<boolean>("provider_health_disabled");
+  const providerHealthDisabled = isProviderHealthDisabled(env);
   if (runtimeChannel === "v5" && !providerHealthDisabled) {
-    const intervalMs =
-      env !== process.env
-        ? parseInterval(env.OC_PROVIDER_HEALTH_INTERVAL_MS, 10_000, 60_000)
-        : Math.max(10_000, configRegistry.get<number>("provider_health_interval_ms"));
+    const intervalMs = resolveProviderHealthIntervalMs(env);
     providerHealthScheduler = trackScheduler("providerHealth", "v5-owned", startProviderHealthScheduler({ intervalMs }));
   }
 

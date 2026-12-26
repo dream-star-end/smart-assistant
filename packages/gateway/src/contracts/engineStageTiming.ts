@@ -31,6 +31,7 @@ export class PassiveStageTiming {
       this.emit({ ...this.identity, stage, elapsedMs: Math.max(0, this.now() - this.startedAt) })
     } catch {
       // Observability must not alter engine execution, stream delivery or billing.
+      return
     }
   }
 }

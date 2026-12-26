@@ -112,7 +112,7 @@ class LazyMcpClientPool {
 
   constructor(
     private readonly servers: Map<string, BatchMcpServerConfig>,
-    private readonly baseEnv: NodeJS.ProcessEnv,
+    private readonly baseEnv: NodeJS.ProcessEnv | undefined,
   ) {}
 
   getClient(serverId: string, signal: AbortSignal): Promise<ManagedMcpClient> {
@@ -410,7 +410,7 @@ const SANDBOX_BOOTSTRAP_SOURCE = `
 `
 
 export async function runMcpBatch(options: RunMcpBatchOptions): Promise<RunMcpBatchResult> {
-  const env = options.env ?? process.env
+  const env = options.env
 
   // First security gate: fail-closed on read-only / advisor turns.
   if (isReadOnlyTurnEnv(env)) {
@@ -687,7 +687,7 @@ export async function runMcpBatchCli(
     return { exitCode: 0, stdout: `${MCP_BATCH_USAGE}\n`, stderr: '' }
   }
 
-  const env = deps.env ?? process.env
+  const env = deps.env
   if (isReadOnlyTurnEnv(env)) {
     const err = new ReadOnlyTurnForbiddenError()
     return { exitCode: 1, stdout: '', stderr: `oc-memory mcp-batch: ${err.message}\n` }

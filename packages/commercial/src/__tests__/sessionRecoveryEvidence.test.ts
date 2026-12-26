@@ -16,6 +16,7 @@ import {
 import { decideRecoveryEligibility } from "../db/sessions/automaticRecoveryDecision.js";
 import { scheduleAutomaticRecoveryForFinalizedTurn } from "../db/sessions/pgAutoRecoveryPolicy.js";
 import type { PgSessionsDeps } from "../db/sessions/deps.js";
+import { fenceCrashedDockerContainerForTurn } from "../dispatch/turnRecoveryStore.js";
 import { filterMonotonicLiveFramePayloads } from "../dispatch/leftoverFrameFence.js";
 
 const progress = (phase: Parameters<typeof makeDelegateProgressBlock>[0]["phase"], executionId = "execution-a") =>
@@ -357,6 +358,7 @@ test("OCV5-1491: empty engine crash replays the question, not a continuation of 
       async cancelPendingPermissionPromptsForTurn() { return 0; },
       async settleStopControlsForTurn() { return 0; },
       async settleRecoveryJobForTape() { return []; },
+      fenceCrashedDockerContainerForTurn,
       async enqueueAutomaticRecoveryJob(_client: PoolClient, job: (typeof jobs)[number]) {
         jobs.push(job);
         return true;
@@ -455,6 +457,7 @@ test("OCV5-1267: empty RUNNER_CRASHED with gateway terminal_error never fabricat
       async cancelPendingPermissionPromptsForTurn() { return 0; },
       async settleStopControlsForTurn() { return 0; },
       async settleRecoveryJobForTape() { return []; },
+      fenceCrashedDockerContainerForTurn,
       async enqueueAutomaticRecoveryJob(
         _client: unknown,
         job: { recoveryMode: string; request: Record<string, unknown> },

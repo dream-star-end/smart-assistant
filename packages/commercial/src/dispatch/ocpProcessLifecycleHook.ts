@@ -11,6 +11,7 @@ import { createHash } from 'node:crypto'
 import { type AgentProcessState, LeaseEpoch, ProcessId, RootTaskId } from '@openclaude/protocol/ocp'
 import type { QueryRunner } from '../db/queries.js'
 import { rootLogger } from '../logging/logger.js'
+import { recordOcpHookEvent, resetOcpHookStatsForTest } from '../observability/dispatchSunset.js'
 import { emitRuntimeProcessTransition } from '../observability/runtimeEventBus.js'
 import { type AgentProcess, ProcessConflict, isTerminal } from './agentProcessKernel.js'
 import { AgentProcessStore } from './agentProcessStore.js'
@@ -31,28 +32,15 @@ export interface OcpProcessTransitionEvent {
   reason?: string
 }
 export type OcpProcessTransitionListener = (event: OcpProcessTransitionEvent) => void
-export interface OcpProcessHookStats {
-  readonly attempted: number
-  readonly succeeded: number
-  readonly failed: number
-}
 
-export const LEGACY_DISPATCH_SUNSET_CONTRACT = Object.freeze({
-  schemaVersion: 1 as const,
-  legacySurface: 'turn_dispatches',
-  replacementAuthority: 'ocp_agent_processes + ocp_step_journal',
-  expiresAfter: '2027-01-17',
-  dualWriteMode: 'shadow_authoritative' as const,
-  owner: 'commercial-dispatch',
-})
+export {
+  LEGACY_DISPATCH_SUNSET_CONTRACT,
+  type LegacyDispatchSunsetStatus,
+  type OcpProcessHookStats,
+  getLegacyDispatchSunsetStatus,
+  getOcpProcessHookStats,
+} from '../observability/dispatchSunset.js'
 
-export interface LegacyDispatchSunsetStatus {
-  readonly contract: typeof LEGACY_DISPATCH_SUNSET_CONTRACT
-  readonly expired: boolean
-  readonly daysRemaining: number
-  readonly hookStats: OcpProcessHookStats
-  readonly parityOk: boolean
-}
 export type OcpAdmittedDispatchRow = Pick<
   TurnDispatchRow,
   'dispatchId' | 'userId' | 'sessionId' | 'agentId' | 'leaseEpoch'
@@ -84,35 +72,10 @@ const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-
 const ocpLog = rootLogger.child({ component: 'ocp-process-lifecycle' })
 const transitionListeners = new Set<OcpProcessTransitionListener>()
 const pendingPoolChains = new Map<string, Promise<void>>()
-const hookStats = { attempted: 0, succeeded: 0, failed: 0 }
 
 export function registerOcpProcessTransitionListener(listener: OcpProcessTransitionListener): () => void {
   transitionListeners.add(listener)
   return () => { transitionListeners.delete(listener) }
-}
-
-export function getOcpProcessHookStats(): OcpProcessHookStats {
-  return { ...hookStats }
-}
-
-const SUNSET_DAY_MS = 86_400_000
-
-export function getLegacyDispatchSunsetStatus(nowIso?: string): LegacyDispatchSunsetStatus {
-  const nowMs = nowIso === undefined ? Date.now() : Date.parse(nowIso)
-  if (!Number.isFinite(nowMs)) {
-    throw new RangeError(`Invalid nowIso timestamp: ${String(nowIso)}`)
-  }
-  const todayUtcMs = Date.parse(`${new Date(nowMs).toISOString().slice(0, 10)}T00:00:00.000Z`)
-  const expiresAfterMs = Date.parse(`${LEGACY_DISPATCH_SUNSET_CONTRACT.expiresAfter}T00:00:00.000Z`)
-  const diffDays = Math.round((expiresAfterMs - todayUtcMs) / SUNSET_DAY_MS)
-  const currentStats = getOcpProcessHookStats()
-  return {
-    contract: LEGACY_DISPATCH_SUNSET_CONTRACT,
-    expired: diffDays < 0,
-    daysRemaining: Math.max(0, diffDays),
-    hookStats: currentStats,
-    parityOk: currentStats.failed === 0,
-  }
 }
 
 export async function flushOcpProcessHooksForTest(): Promise<void> {
@@ -120,9 +83,7 @@ export async function flushOcpProcessHooksForTest(): Promise<void> {
 }
 
 export function _resetOcpProcessHooksForTest(): void {
-  hookStats.attempted = 0
-  hookStats.succeeded = 0
-  hookStats.failed = 0
+  resetOcpHookStatsForTest()
   transitionListeners.clear()
   pendingPoolChains.clear()
 }
@@ -230,7 +191,7 @@ async function runHookDetailed(
   dispatchId: string,
   fn: () => Promise<OcpProcessTransitionEvent[]>,
 ): Promise<{ ok: boolean; transitioned: boolean }> {
-  hookStats.attempted += 1
+  recordOcpHookEvent('attempted')
   try {
     let events: OcpProcessTransitionEvent[]
     try {
@@ -240,11 +201,11 @@ async function runHookDetailed(
       // Re-read committed state once so concurrent accepted/terminal hooks never drop terminal state.
       events = await fn()
     }
-    hookStats.succeeded += 1
+    recordOcpHookEvent('succeeded')
     notifyTransitionListeners(events)
     return { ok: true, transitioned: events.length > 0 }
   } catch (err) {
-    hookStats.failed += 1
+    recordOcpHookEvent('failed')
     ocpLog.warn('ocp process lifecycle hook degraded', { op, dispatchId, err })
     return { ok: false, transitioned: false }
   }

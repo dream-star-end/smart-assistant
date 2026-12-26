@@ -94,6 +94,7 @@ import type {
 import type {
   bindRecoveryJobDispatch,
   enqueueAutomaticRecoveryJob,
+  fenceCrashedDockerContainerForTurn,
   lockRecoveryRoot,
   pauseSilentRecoveryLineage,
   settleRecoveryJobForTape,
@@ -211,6 +212,7 @@ export interface PgSessionsDeps {
     getDispatch: typeof getDispatch;
     bindRecoveryJobDispatch: typeof bindRecoveryJobDispatch;
     enqueueAutomaticRecoveryJob: typeof enqueueAutomaticRecoveryJob;
+    fenceCrashedDockerContainerForTurn: typeof fenceCrashedDockerContainerForTurn;
     lockRecoveryRoot: typeof lockRecoveryRoot;
     pauseSilentRecoveryLineage: typeof pauseSilentRecoveryLineage;
     settleRecoveryJobForTape: typeof settleRecoveryJobForTape;
@@ -319,6 +321,8 @@ export function createRuntimePgSessionsDispatchDeps(): PgSessionsDispatchDeps {
       requireDep("dispatch", "bindRecoveryJobDispatch", runtimeRegistry.dispatch.bindRecoveryJobDispatch)(...args),
     enqueueAutomaticRecoveryJob: (...args) =>
       requireDep("dispatch", "enqueueAutomaticRecoveryJob", runtimeRegistry.dispatch.enqueueAutomaticRecoveryJob)(...args),
+    fenceCrashedDockerContainerForTurn: (...args) =>
+      requireDep("dispatch", "fenceCrashedDockerContainerForTurn", runtimeRegistry.dispatch.fenceCrashedDockerContainerForTurn)(...args),
     lockRecoveryRoot: (...args) =>
       requireDep("dispatch", "lockRecoveryRoot", runtimeRegistry.dispatch.lockRecoveryRoot)(...args),
     pauseSilentRecoveryLineage: (...args) =>

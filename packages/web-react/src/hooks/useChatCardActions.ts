@@ -10,7 +10,7 @@ import { useCallback, useMemo, useRef } from "react";
 import { findStopTarget } from "../lib/implicitFeedback";
 import { api } from "../lib/api";
 import type { FeedbackContext, CardCallbacks } from "../components/chat/cards";
-import { appEditContent } from "../components/chat/userContextChips";
+import { appEditContent } from "../lib/sessionBuildMode";
 import type { ConfirmChoice, ConfirmOpts } from "../components/ui/ConfirmDialog";
 import { accountDraftKey, NEW_COMPOSER_DRAFT_KEY, readDraft } from "../lib/composerDraft";
 import { composerAttachmentCache } from "../lib/composerAttachments";

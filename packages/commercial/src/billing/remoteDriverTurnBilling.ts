@@ -13,7 +13,9 @@ import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
 import {
   assertLeaseMatchesAuthority,
+  assertRemotePoolBinding,
   normalizeUsageWithPolicy,
+  remotePoolBackendOf,
   sameRemoteExecutionBackend,
   validateUsagePolicy,
   verifyAuthority,
@@ -24,12 +26,7 @@ import {
 } from '@openclaude/protocol'
 import { shouldAutoPromoteHeadlessDispatch } from '@openclaude/protocol/collaboration'
 import { type AgentProcessState, LeaseEpoch, ProcessId } from '@openclaude/protocol/ocp'
-import {
-  assertRemotePoolBinding,
-  remotePoolBackendOf,
-  type RemotePoolFinancePort,
-  type RemotePoolFinanceTurn,
-} from '@openclaude/gateway/remote-pool'
+import type { RemotePoolFinancePort, RemotePoolFinanceTurn } from '@openclaude/gateway/remote-pool'
 import type { Cc5FinanceTerminalOutcome } from '@openclaude/gateway/cc5-finance'
 import { loadSettledUsageAttribution } from '../db/pgSessionsBackend.js'
 import {

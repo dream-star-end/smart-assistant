@@ -9,7 +9,7 @@ import { pipeline } from 'node:stream/promises'
 import { STUDIO_AGENT_INTERNAL_PREFIX } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 
-import { ContainerIdentityError, type ContainerIdentityRepo, verifyContainerIdentity } from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo, makeContainerRequestVerifier } from '../auth/containerIdentity.js'
 import { HttpError, REQUEST_ID_HEADER, ensureRequestId, readJsonBody, sendJson, setSecurityHeaders } from '../http/util.js'
 import { type CutoverInFlightTracker, defaultCutoverInFlightTracker } from '../logging/cutoverInFlight.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
@@ -721,6 +721,7 @@ async function handleProjectRoutes(c: RouteCtx): Promise<void> {
 
 export function makeStudioInternalHandler(deps: StudioInternalDeps): StudioInternalHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'studioInternal' })
+  const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
   const pollStep = Math.max(50, deps.pollStepMs ?? LONG_POLL_INTERVAL_MS)
 
   return async function handle(req, res, ctx) {
@@ -735,7 +736,7 @@ export function makeStudioInternalHandler(deps: StudioInternalDeps): StudioInter
     try {
       let identity
       try {
-        identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+        identity = await verifyRequest(req, ctx)
       } catch (err) {
         if (err instanceof ContainerIdentityError) {
           log.warn('studio_identity_failed', { errcode: err.code })

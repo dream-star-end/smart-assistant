@@ -91,8 +91,9 @@ import {
   type CronRunOutcome,
   type CronRunRecord,
 } from './cronTypes.js'
-import { isCronDelegateClaimDenied } from './delegateCronIdempotency.js'
-import { DELEGATE_LEASE_HEARTBEAT_MS, type DelegateJobStore } from './delegateJobs.js'
+import { isCronDelegateClaimDenied } from './contracts/cronDelegateLease.js'
+import type { DelegateJobStore } from './delegateJobs.js'
+import { DELEGATE_LEASE_HEARTBEAT_MS } from './contracts/cronDelegateLease.js'
 import { createLogger } from './logger.js'
 import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
 import { postCronIndex, readV3CronIndexConfig, type CronIndexPayload } from './v3CronIndexPush.js'
@@ -1082,7 +1083,7 @@ export class CronScheduler {
         untrack: key => this.untrackActiveIsolatedSession(job.id,key),
         active: key => !this.stopped && !!this.activeIsolatedSessions.get(job.id)?.has(key),
         unchanged: () => version === getCronYamlVersion(),
-      }) : undefined,
+      }, finalizeIsolatedCronRun) : undefined,
       hasOriginSessionFire: Boolean(this.onOriginSessionFire),
       runOriginSessionJob: (j, d, ctx, p) => this.runOriginSessionJob(j, d, ctx, p),
       job,

@@ -4,6 +4,7 @@
  * Moved verbatim out of subprocessRunner.ts — FINDINGS §8 (cc2), OCV5-478. subprocessRunner.ts
  * imports these back and re-exports its former exports, so its import surface is unchanged.
  */
+import { ccbProcessSettings } from './gatewayRuntimeSettings.js'
 import {
   BOX_API_MODELS,
   type Cc5ExecutionBackend,
@@ -256,13 +257,13 @@ export function isCcbRoutableSubagentModel(model: string | undefined): boolean {
  *  the sub-agent 403s. */
 export function resolveCcbSubagentModel(sessionModel?: string): string {
   if (isCcbRoutableSubagentModel(sessionModel)) return sessionModel!.trim()
-  const override = process.env.OPENCLAUDE_CCB_SUBAGENT_MODEL?.trim()
+  const override = ccbProcessSettings().subagent
   if (isCcbRoutableSubagentModel(override)) return override!
   return DEFAULT_CCB_SUBAGENT_MODEL
 }
 
 export function resolveSecondaryUtilityModel(): string {
-  return process.env.OPENCLAUDE_SECONDARY_MODEL?.trim() || DEFAULT_SECONDARY_UTILITY_MODEL
+  return ccbProcessSettings().secondary || DEFAULT_SECONDARY_UTILITY_MODEL
 }
 
 export function _buildSecondaryUtilityModelEnv(): Record<string, string> {
@@ -1505,7 +1506,7 @@ export function buildOfficialClaudeCliArgs(input: OfficialClaudeCliArgsInput): s
 // Keep the existing env name for rolling operational compatibility; it now
 // controls stderr only.
 function readStderrBufCap(): number {
-  const raw = Number(process.env.OPENCLAUDE_CCB_MAX_STDOUT_BUF_BYTES)
+  const raw = ccbProcessSettings().maxStdoutBytes
   if (Number.isFinite(raw) && raw > 0) {
     return Math.min(Math.max(raw, 1 << 20), 256 << 20)
   }

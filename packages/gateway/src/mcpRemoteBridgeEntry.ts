@@ -2,7 +2,7 @@
  * Launch descriptor resolver for the container-side Remote MCP stdio bridge
  * (`openclaude-remote-mcp`).
  *
- * Mirrors `mcpMemoryEntry.ts`:
+ * Mirrors `engine/memoryMcpLaunch.ts`:
  * - Fast path: precompiled ESM entrypoint (`packages/gateway/dist/mcpRemoteBridgeServer.js`)
  *   launched directly by `/usr/local/bin/node` (zero tsx cold start).
  * - Dev fallback: `node <tsx-cli> <src>` or `npx tsx <src>` when `dist/` is absent.
@@ -13,14 +13,17 @@
  *   `resolveConnectorEndpoint()` (preferring `OPENCLAUDE_V3_CONTAINER_TOKEN_FILE` / inherited env
  *   or `<OPENCLAUDE_HOME>/container-auth.json`).
  */
+import { mcpBridgeLaunchSettings, mcpEndpointProbeSettings } from './gatewayRuntimeSettings.js'
 import { constants, accessSync, existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 import { createLogger } from './logger.js'
 import { hasContainerRemoteMcpEndpoint } from './ocRemoteMcpClient.js'
 
-export const OPENCLAUDE_REMOTE_MCP_SERVER_ID = 'openclaude-remote-mcp'
-export const OPENCLAUDE_REMOTE_MCP_CODEX_ID = 'openclaude_remote_mcp'
-export const OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC = 120
+export {
+  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
+  OPENCLAUDE_REMOTE_MCP_CODEX_ID,
+  OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
+} from './contracts/engineMcpNames.js'
 
 const log = createLogger({ module: 'mcpRemoteBridgeEntry' })
 const BUNDLE_NODE_BIN = '/usr/local/bin/node'
@@ -48,7 +51,7 @@ function readableFile(path: string): boolean {
  * (via env or `<OPENCLAUDE_HOME>/container-auth.json`) and the bridge is not explicitly disabled.
  */
 export function hasRemoteMcpBridgeEndpoint(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = mcpEndpointProbeSettings(),
   readFile?: (path: string, encoding: BufferEncoding) => string,
 ): boolean {
   if (env.OPENCLAUDE_REMOTE_MCP_BRIDGE_DISABLED === '1') return false
@@ -126,7 +129,7 @@ export function buildRemoteMcpBridgeEnv(opts: {
   openclaudeHome?: string
   env?: NodeJS.ProcessEnv
 } = {}): Record<string, string> {
-  const sourceEnv = opts.env ?? process.env
+  const sourceEnv = opts.env ?? mcpBridgeLaunchSettings()
   const out: Record<string, string> = {}
   const openclaudeHome = opts.openclaudeHome?.trim() || sourceEnv.OPENCLAUDE_HOME?.trim()
   if (openclaudeHome) out.OPENCLAUDE_HOME = openclaudeHome

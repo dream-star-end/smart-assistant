@@ -1,3 +1,4 @@
+import { isBilledAdvisorMasterAdmittedEngine } from './engine/engineDelegateCapabilities.js'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 
@@ -147,7 +148,7 @@ export function isAdvisorEngineOpen(
 }
 
 export const CCB_ADVISOR_PROFILE_VERSION = 'ccb-advisor-v1' as const
-export const CCB_ADVISOR_HERMETIC_ENV = 'OPENCLAUDE_CCB_ADVISOR_HERMETIC'
+export { CCB_ADVISOR_HERMETIC_ENV } from './contracts/launchNames.js'
 
 export type ProvenCcbAdvisorModel = {
   modelId: string
@@ -263,18 +264,11 @@ export function listProvenAdvisorModels(input: {
     if (row.available === false) continue
     const modelId = row.modelId.trim()
     if (!isAllowedAdvisorModelId(modelId)) continue
-    if (row.engine === 'codex' && proven.has('codex')) {
+    if (isBilledAdvisorMasterAdmittedEngine(row.engine) && proven.has(row.engine)) {
       const key = `${row.engine}:${modelId}`
       if (seen.has(key)) continue
       seen.add(key)
-      advisorModels.push({ id: modelId, label: row.displayName, engine: 'codex' })
-      continue
-    }
-    if (row.engine === 'antigravity' && proven.has('antigravity')) {
-      const key = `${row.engine}:${modelId}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      advisorModels.push({ id: modelId, label: row.displayName, engine: 'antigravity' })
+      advisorModels.push({ id: modelId, label: row.displayName, engine: row.engine })
       continue
     }
     if (
@@ -321,7 +315,7 @@ export function advisorExecutionFromSnapshotJson(snapshotJson: string | null | u
     const exec = parsed?.execution
     if (!exec || typeof exec !== 'object' || Array.isArray(exec)) return null
     const rec = exec as Record<string, unknown>
-    if (rec.engine !== 'ccb' && rec.engine !== 'codex' && rec.engine !== 'antigravity') return null
+    if (rec.engine !== 'ccb' && !isBilledAdvisorMasterAdmittedEngine(rec.engine)) return null
     if (typeof rec.modelId !== 'string' || !rec.modelId.trim()) return null
     if (typeof rec.providerId !== 'string' || !rec.providerId.trim()) return null
     return {

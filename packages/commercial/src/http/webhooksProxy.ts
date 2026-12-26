@@ -13,9 +13,9 @@
  *      (including webhook signature/secret headers) is forwarded via bridge HMAC.
  */
 
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { timingSafeBufEqual, hmacSha256BufUtf8, hmacSha256HexUtf8 } from '../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { ContainerUnreadyError } from '../ws/userChatBridge.js'
+import { ContainerUnreadyError } from '../types/containerErrors.js'
 import {
   ContainerInternalRequestError,
   requestUserContainerInternal,
@@ -60,12 +60,8 @@ export function computeWebhookIngressToken(
   uid: string | number | bigint,
   webhookId: string,
 ): string {
-  const derivedKey = createHmac('sha256', bridgeSecret)
-    .update(WEBHOOK_INGRESS_KDF_DOMAIN)
-    .digest()
-  return createHmac('sha256', derivedKey)
-    .update(`${String(uid)}:${webhookId}`)
-    .digest('hex')
+  const derivedKey = hmacSha256BufUtf8(Buffer.from(bridgeSecret, 'utf8'), WEBHOOK_INGRESS_KDF_DOMAIN)
+  return hmacSha256HexUtf8(derivedKey, `${String(uid)}:${webhookId}`)
     .slice(0, 32)
 }
 
@@ -85,7 +81,7 @@ export function verifyWebhookIngressToken(
   const expectedBuf = Buffer.from(expected, 'utf8')
   const actualBuf = Buffer.from(token, 'utf8')
   if (expectedBuf.length !== actualBuf.length) return false
-  return timingSafeEqual(expectedBuf, actualBuf)
+  return timingSafeBufEqual(expectedBuf, actualBuf)
 }
 
 export function webhookIngressPath(

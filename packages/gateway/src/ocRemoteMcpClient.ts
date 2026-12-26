@@ -164,7 +164,7 @@ async function parseMasterErrorPayload(
 
 /** Non-throwing check whether this container has a valid Master endpoint configured. */
 export function hasContainerRemoteMcpEndpoint(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   readFile?: (path: string, encoding: BufferEncoding) => string,
 ): boolean {
   try {

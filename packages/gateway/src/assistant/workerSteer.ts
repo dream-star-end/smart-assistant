@@ -11,7 +11,7 @@ import {
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
 import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
-import { isPlatformAgentId } from '../delegateModel.js'
+import { isPlatformAgentId } from '../contracts/delegateTarget.js'
 import { antigravityRoot } from '../engine/antigravityPlatform.js'
 import {
   lookupRemoteSwarmRuntimeForSession,

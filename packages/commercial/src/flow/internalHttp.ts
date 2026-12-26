@@ -17,7 +17,7 @@ import {
   type ContainerIdentity,
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
 } from '../auth/containerIdentity.js'
 import { REQUEST_ID_HEADER, ensureRequestId, sendJson, setSecurityHeaders } from '../http/util.js'
 import {
@@ -78,6 +78,7 @@ function sendErr(res: ServerResponse, err: FlowError, requestId: string): void {
 
 export function makeFlowInternalHandler(deps: FlowInternalDeps): FlowInternalHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'flowInternal' })
+  const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
   const tracker = deps.tracker ?? defaultCutoverInFlightTracker
 
   return async function handle(req, res, ctx) {
@@ -91,7 +92,7 @@ export function makeFlowInternalHandler(deps: FlowInternalDeps): FlowInternalHan
     try {
       let identity: ContainerIdentity
       try {
-        identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+        identity = await verifyRequest(req, ctx)
       } catch (err) {
         if (err instanceof ContainerIdentityError) {
           log.warn('flow_identity_failed', { errcode: err.code })

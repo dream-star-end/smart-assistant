@@ -4,6 +4,7 @@
 
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
+import { STUDIO_FLOW_CHANNELS } from './flowCapabilities.js'
 
 import {
   MEDIA_KINDS,
@@ -56,7 +57,8 @@ export type ProviderEntry = z.infer<typeof EntrySchema>
 // The default instance IDs and the curated view share adapter identifiers. A configured
 // instance can have a different ID; selection must still follow its adapter.
 const GPT_IMAGE_ADAPTER = 'gpt-image'
-const FLOW_IMAGE_ADAPTER = 'flow-image'
+const FLOW_IMAGE_ADAPTER = STUDIO_FLOW_CHANNELS.image.id
+const FLOW_VIDEO_ADAPTER = STUDIO_FLOW_CHANNELS.video.id
 
 /** Without OC_STUDIO_PROVIDERS: today's switches decide (OC_IMAGE2_ENABLED, Muse bridge, MiniMax key). */
 export const DEFAULT_PROVIDER_ENTRIES: readonly ProviderEntry[] = [
@@ -64,7 +66,7 @@ export const DEFAULT_PROVIDER_ENTRIES: readonly ProviderEntry[] = [
   { id: 'muse-image', adapter: 'muse-image', enabled: true, priority: 20 },
   { id: 'muse-video', adapter: 'muse-video', enabled: true, priority: 10 },
   { id: FLOW_IMAGE_ADAPTER, adapter: FLOW_IMAGE_ADAPTER, enabled: true, priority: 30 },
-  { id: 'flow-video', adapter: 'flow-video', enabled: true, priority: 20 },
+  { id: FLOW_VIDEO_ADAPTER, adapter: FLOW_VIDEO_ADAPTER, enabled: true, priority: 20 },
   { id: 'minimax-speech', adapter: 'minimax-speech', enabled: true, priority: 10 },
   // Music: no default *generation* provider (user decision 2026-10-23 09:44). The curated catalog and
   // the user's own tracks are sources, not paid services (MUSIC-PLAN, approved 14:11).

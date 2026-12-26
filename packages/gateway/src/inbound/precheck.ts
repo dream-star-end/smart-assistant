@@ -2,6 +2,7 @@
  * Inbound precheck stage: duplicate idempotency handling, agent/model routing,
  * defensive turn-option sanitization, and workspace availability gating (OCV5-928).
  */
+import { supportsLocalNativeEffortTarget } from '../engine/engineAdapter.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   PLATFORM_REASONING_EFFORTS,
@@ -146,7 +147,7 @@ export function allowsUltraTurn(frame: ExtendedInboundMessage, model: string | u
 function allowsNativeRequest(frame: ExtendedInboundMessage, model: string | undefined,
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
   return frame.model === model &&
-    (!authority || (authority.engine === 'codex' && !authority.executionBackend)) &&
+    (!authority || supportsLocalNativeEffortTarget(authority.engine, authority.executionBackend)) &&
     frame.channel === 'webchat' && frame.peer.kind === 'dm' && isClientMessageId(frame.clientMessageId) &&
     isTopLevelInteractiveSessionKey(sessionKey) && isTopLevelCollabAgent(agentId) &&
     frame.serviceTier == null && (frame.collabMode === 'solo' || frame.collabMode === 'team' || frame.collabMode === 'swarm')

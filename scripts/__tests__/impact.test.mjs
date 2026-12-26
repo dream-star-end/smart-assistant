@@ -25,6 +25,24 @@ test('registered checks and artifact targets exist; no unresolved consumers or d
   assert.throws(() => validate({ ...map, flows: [...map.flows, map.flows[0]] }))
   assert.throws(() => validate({ ...map, flows: map.flows.slice(1) }))
 })
+test('moved runtime leaves still select their business regressions, not every journey', () => {
+  const cases = [
+    ['packages/gateway/src/contracts/routeHelloReplay.ts', ['J01', 'J02']],
+    ['packages/gateway/src/contracts/cronDelegateLease.ts', ['J09', 'J10']],
+    ['packages/gateway/src/contracts/remoteAdmission.ts', ['J04']],
+    ['packages/commercial/src/db/revocationEpochStore.ts', ['J08']],
+    ['packages/gateway/src/contracts/sessionChannels.ts', ['J14']],
+    ['packages/web-react/src/lib/api/browserTransport.ts', ['J23']],
+  ]
+  for (const [file, ids] of cases) {
+    const direct = map.flows.filter((x) => x.paths.includes(file)).map((x) => x.id)
+    for (const id of ids) {
+      assert.ok(direct.includes(id), file + ' -> ' + id)
+      assert.ok(plan(file).flows.some((x) => x.id === id), id)
+    }
+    assert.ok(!direct.includes('J22'), file)
+  }
+})
 test('business recall from user intent without requiring code vocabulary', () => {
   assert.deepEqual(
     analyze(map, [], { intent: '确认容器重建后继续' }).flows.map((x) => x.id),
@@ -208,6 +226,30 @@ test('actual CI-only browser responsibility is surfaced by path, not silently sk
   assert.ok(!assignment.deferred.includes('gateway'))
   assert.deepEqual(assignment.paths[1].deferred, [])
   assert.ok(!allocate([http], ['test:browser']).deferred.includes('browser'))
+})
+
+test('test fixtures choose a real suite without becoming an executable check or a proof', async () => {
+  const { loadIndex, route, makeIndex } = await import('../impact/domains.mjs')
+  const index = loadIndex()
+  for (const owner of index.contracts.values()) {
+    for (const fixture of owner.fixtures ?? []) {
+      assert.ok(existsSync(fixture), fixture)
+      const selected = route(index, plan(fixture))
+      assert.ok(selected.routes.some((x) => x.id === owner.id), fixture)
+      assert.ok(!selected.routes.flatMap((x) => x.tests).includes(fixture))
+      assert.equal(project(plan(fixture), null).overall, 'unverified')
+    }
+  }
+  const fixture = 'packages/web-react/browser-tests/studio-step-follow-harness.tsx'
+  const unknown = 'packages/web-react/browser-tests/brand-new-harness.tsx'
+  const selected = route(index, plan(fixture, unknown))
+  assert.deepEqual(selected.unmatched, [unknown])
+  assert.ok(selected.routes.some((x) => x.id === 'client-web-media-studio'))
+  const catalog = read('arch/business-domains.json')
+  for (const invalid of ['packages/web-react/src/App.tsx', fixture, [fixture, fixture], [fixture.replace('studio-', '../studio-')]]) {
+    catalog.domains[0].fixtures = Array.isArray(invalid) ? invalid : invalid === fixture ? invalid : [invalid]
+    assert.throws(() => makeIndex(read('arch/modules.json'), catalog), /invalid domain fixtures/)
+  }
 })
 
 test('module routing is total over the registered map without turning advice into a pass', async () => {

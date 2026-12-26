@@ -1,6 +1,6 @@
 import { parseBuildMode, type BuildMode } from '@openclaude/protocol'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
-import { userSentTurnFrames } from '../turnFrames.js'
+import { userSentTurnFrames } from '../contracts/routeWireFrames.js'
 import type { ExtendedInboundMessage } from './types.js'
 
 // A mode is a request for a workflow, never an authority or a sticky session option.

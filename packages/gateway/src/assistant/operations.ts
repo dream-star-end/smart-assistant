@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { AssistantDispatchRequest, AssistantDispatchResponse, AssistantRouteDecision } from '@openclaude/protocol'
-import { isPlatformAgentId, parseDelegateModel } from '../delegateModel.js'
+import { isPlatformAgentId, parseDelegateModel } from '../contracts/delegateTarget.js'
 import { AssistantError } from './assistantError.js'
 import { type AssistantCallbackInbox, type Operation, OperationConflict } from './callbackInbox.js'
 export { AssistantError }

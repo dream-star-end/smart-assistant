@@ -2,9 +2,10 @@ import { denyNativeAtDepth } from './nativeAdmission.js'
 import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.js'
 import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
-import { identityCompatEnvironment } from '@openclaude/storage'
+import { identityCompatEnvironment, paths } from '@openclaude/storage'
+import { probeEnvFacts } from '../envProbe.js'
 /**
  * Official Google Antigravity CLI adapter (OCV5-415, experimental, hidden).
  *
@@ -32,7 +33,7 @@ import { persistRunContextSnapshot } from '../runContextPersist.js'
 import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import { bindRouteTrace } from '../relayTrace.js'
 import {
   ANTIGRAVITY_PREAMBLE, antigravityRoot, antigravitySessionBrainDir,
@@ -166,6 +167,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       opts: this.opts,
       deliveryDeps: this.deliveryDeps,
       lifecycleHost: this.lifecycleHost,
+      resolveHostBin: () => probeEnvFacts().hostBin,
       getTimingHooks: () => timingTestHooks,
       getRoute: () => this.route,
       getNativeId: () => this.nativeId,
@@ -612,6 +614,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     const memFp = memoryInstructionsFingerprint(this.opts.agentId)
     const openClaudeHome = dirname(antigravityRoot())
     const cacheFingerprint = buildComposePlatformFingerprint({
+      assetPaths: paths,
       openClaudeHome,
       agentId: this.opts.agentId,
       sessionKey: this.opts.sessionKey,

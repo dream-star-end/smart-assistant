@@ -92,6 +92,8 @@ it("presents a single row as named values, not a fabricated time series", async 
 
 it.each([
   [{id:"not-requested"},/暂时看不到/],
+  [{engine:"constructor"},/暂时看不到/],
+  [{engine:["python"]},/暂时看不到/],
   [{status:"running"},/正在计算/], [{status:"queued"},/计算已排队/],
   [{status:"failed"},/未完成/], [{status:"cancelled"},/已取消/],
   [{status:"timed_out"},/3 小时/],

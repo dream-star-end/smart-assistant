@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { loadRunHistoryStrict } from '../cronStore.js'
+import { loadRunHistoryStrict } from '../storageSeam/cronHistory.js'
 import type { CronJob } from '../cronTypes.js'
 import { ASSISTANT_DUTY_PREFIX } from '../contracts/assistantDuty.js'
 import type { TaskboardDb } from '../taskboard/db/schema.js'

@@ -1,4 +1,5 @@
 import { HttpError } from '../../http/util.js'
+import { flowVideoControls, studioFlowChannel } from '../providers/flowCapabilities.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import { defaultModelFor, kindOf, supportsOp, type MediaOp, type StudioUser, type ModelInfo } from '../providers/types.js'
 import type { WorkflowEdge, WorkflowNode } from './types.js'
@@ -29,7 +30,7 @@ export function videoLimits(model?: ModelInfo, endFrame = false) {
   const rule = model?.pricing
   const min = rule && 'minSec' in rule ? rule.minSec ?? 1 : 1
   const max = rule && 'maxSec' in rule ? rule.maxSec ?? 15 : 15
-  const step = model?.durationStep ?? (model?.id === 'veo-lite' ? 2 : 1)
+  const step = model?.durationStep ?? flowVideoControls(model?.id)?.durationStep ?? 1
   return { min, max: endFrame ? Math.min(max, model?.maxEndFrameSec ?? max) : max, step }
 }
 
@@ -98,17 +99,17 @@ export function validateVisual(
   if (director && picked?.provider.status(user).state === 'offline') {
     error('所选模型离线，请根据当前可用通道重新选择，用户指定时先询问')
   }
-  const flowVideo = !image && picked?.provider.adapter === 'flow-video'
+  const flowVideo = !image && studioFlowChannel(picked?.provider.adapter)?.kind === 'video'
   // Flow selects r2v as soon as it sees any reference; mixing it with a frame
   // silently loses the requested starting/ending pose. Correct the proposal before saving.
-  if (director && first && refs && (flowVideo || config.provider === 'flow-video' ||
-      config.model === 'omni-1.2-flash' || config.model === 'veo-lite')) {
+  if (director && first && refs && (flowVideo || studioFlowChannel(config.provider)?.kind === 'video' ||
+      flowVideoControls(config.model))) {
     error('Flow 的首尾帧与 image_ref 不能混接。要固定起点，请先用参考图制作首帧，只接 image；仅锁定身份请用 r2v。')
   }
   if (config.aspect && !['16:9', '9:16', ...(flowVideo ? [] : ['1:1'])].includes(String(config.aspect))) {
     error(flowVideo ? 'Flow 视频仅支持 16:9 或 9:16' : '画幅仅支持 16:9、9:16 或 1:1')
   }
-  if (model?.maxSources && sources > model.maxSources && (director || image || model.id === 'veo-lite' || model.id === 'omni-1.2-flash')) {
+  if (model?.maxSources && sources > model.maxSources && (director || image || flowVideoControls(model.id))) {
     error('当前模型最多可接入 ' + model.maxSources + ' 张图片，请减少参考图')
   }
 }

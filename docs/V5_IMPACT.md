@@ -61,3 +61,7 @@ OC_CODEX_CANDIDATE_IMAGE="$IMAGE_ID" node --import tsx --test packages/gateway/s
 - 完整命令输出 domains.routes、hints、unmatched、retired 和 relatedTests。unknown 仍指未命中精确场景的文件，只有领域建议也不能发放业务通过。测试文件仅提示，不把它当生产写入。意图只在没有命中精确契约时建议领域。
 - 原有慢速索引同时输出 routing（direct、domainOnly、excluded、missing、drift）及每个增长键的责任模块。用 `node scripts/impact/debt.mjs BEFORE.json AFTER.json` 对照两份干净树索引；按表和完整键区分新增、加重、减轻、消失和未变，queue 按模块汇总。checkChanges 提示基线、检查器、范围或路由漂移。消失可能是改名、移动或范围变化，需证明原依赖已消除且接口和行为保持后才能销账。绝不从该报告自动改写基线。
 - 验证：`node --test scripts/__tests__/impact.test.mjs`；架构全量复核在快车道外使用 `npm run impact:inventory --silent`。不要混淆短路径用时、整套测试耗时和线上产品响应时间。
+
+### 浏览器夹具与单测归属
+
+业务域表的可选 `fixtures` 只接受 `packages/web-react/browser-tests/` 内精确的 TSX 测试夹具路径。改夹具时提示对应域的真实测试，不把夹具当成可执行用例、业务写入或通过凭证。未登记的夹具仍显示未匹配；禁止整目录通配。新增或迁移测试时一并核对域归属与真实执行入口。

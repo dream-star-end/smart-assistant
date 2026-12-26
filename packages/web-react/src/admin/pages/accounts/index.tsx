@@ -67,12 +67,50 @@ import {
 const STATUS_KEY = "admin_acc_status";
 const PROVIDER_KEY = "admin_acc_provider";
 
-const PROVIDER_SECTIONS = [
-  { id: "claude", title: "Claude", shortLabel: "Claude", desc: "Claude Code 订阅账号" },
-  { id: "codex", title: "Codex", shortLabel: "Codex", desc: "Codex 订阅账号" },
-  { id: "grok", title: "Grok", shortLabel: "Grok", desc: "Grok Build 订阅账号" },
-  { id: "cursor", title: "Cursor(Box)", shortLabel: "Cursor", desc: "Cursor 订阅账号" },
-] as const;
+type ProviderSection = {
+  id: string;
+  title: string;
+  shortLabel: string;
+  desc: string;
+  hiddenColumns: readonly string[];
+  poolService?: string;
+  keyTitle?: string;
+  hideOauthExpiry?: boolean;
+  boxClaude?: boolean;
+  actions?: (row: AccountRow) => {
+    resetQuotaClass?: boolean;
+    sandSession?: boolean;
+    grokUsage?: boolean;
+  };
+};
+
+// Keep the provider filter, pool routing, column profile and row actions together.
+// A credential-specific action is never inferred from the mere presence of usage data.
+const STANDARD_HIDDEN = ["cursor_plan", "cursor_pool", "grok_plan"];
+const PROVIDER_SECTIONS: readonly ProviderSection[] = [
+  { id: "claude", title: "Claude", shortLabel: "Claude", desc: "Claude Code 订阅账号", hiddenColumns: STANDARD_HIDDEN },
+  {
+    id: "codex", title: "Codex", shortLabel: "Codex", desc: "Codex 订阅账号",
+    hiddenColumns: STANDARD_HIDDEN, keyTitle: "中转 key",
+  },
+  {
+    id: "grok", title: "Grok", shortLabel: "Grok", desc: "Grok Build 订阅账号",
+    hiddenColumns: ["cursor_plan", "cursor_pool", "plan"],
+    actions: () => ({ grokUsage: true }),
+  },
+  {
+    id: "cursor", title: "Cursor(Box)", shortLabel: "Cursor", desc: "Cursor 订阅账号",
+    hiddenColumns: ["grok_plan"], poolService: "box", boxClaude: true, hideOauthExpiry: true,
+    actions: (row) => ({
+      resetQuotaClass: row.cursor_quota_class !== "unknown",
+      sandSession: row.cursor_credential_kind === "session",
+    }),
+  },
+];
+const SECTION_BY_ID = new Map(PROVIDER_SECTIONS.map((section) => [section.id, section]));
+const ACCOUNT_SERVICES = new Set(PROVIDER_SECTIONS.flatMap((section) =>
+  section.poolService ? [section.id, section.poolService] : [section.id],
+));
 
 const STATUS_QUICK_PILLS = [
   { value: "", label: "全部" },
@@ -80,26 +118,6 @@ const STATUS_QUICK_PILLS = [
   { value: "cooldown", label: "冷却中" },
   { value: "issue", label: "异常或停用" },
 ] as const;
-
-/** 0262/0276 — 按 provider 段切换的列:Cursor 段隐藏 Grok 列,Grok 段隐藏通用 plan 与 Cursor 列,其余段隐藏 Cursor 与 Grok 列。 */
-const CURSOR_ONLY_COLUMNS = new Set(["cursor_plan", "cursor_pool"]);
-const GROK_ONLY_COLUMNS = new Set(["grok_plan"]);
-
-function unionSets(...sets: Array<ReadonlySet<string>>): Set<string> {
-  const out = new Set<string>();
-  for (const s of sets) for (const k of s) out.add(k);
-  return out;
-}
-
-function hiddenColumnsForSection(sectionId: string): Set<string> {
-  if (sectionId === "cursor") return new Set(GROK_ONLY_COLUMNS);
-  if (sectionId === "grok") {
-    const hidden = new Set(CURSOR_ONLY_COLUMNS);
-    hidden.add("plan");
-    return hidden;
-  }
-  return unionSets(CURSOR_ONLY_COLUMNS, GROK_ONLY_COLUMNS);
-}
 
 function errMsg(e: unknown): string {
   return apiErrorMessage(e, "请求失败");
@@ -111,12 +129,6 @@ type AccountsData = {
   snapshot: AccountPoolSnapshot | null;
   pools: PoolsResponse | null;
 };
-
-/** Account-pool services: their subscription accounts are the rows above; the pool adds keys. */
-// Cursor accounts are the "box" pool on the server (Box runs on them): same rows, one group.
-const ACCOUNT_SERVICES = new Set(["claude", "codex", "grok", "cursor", "box"]);
-/** Pool service holding an account section's extra members. */
-const POOL_SERVICE_OF: Record<string, string> = { cursor: "box" };
 
 /** The non-account members (API keys, relay keys) of an account-pool service. */
 function keyMembersOf(pools: PoolsResponse | null, service: string): PoolView | null {
@@ -187,6 +199,8 @@ export default function AccountsPage() {
     return counts;
   }, [visibleRows]);
 
+  const allProviders = !provider;
+  const visibleSections = PROVIDER_SECTIONS.filter((section) => allProviders || provider === section.id);
   const activeFilterCount = (searchQuery.trim() ? 1 : 0) + (status ? 1 : 0) + (provider ? 1 : 0);
   const resetFilters = useCallback(() => {
     setSearchQuery("");
@@ -372,7 +386,7 @@ export default function AccountsPage() {
       title: "到期时间",
       width: 148,
       render: (a) => {
-        const showOauth = a.provider !== "cursor" && Boolean(a.oauth_expires_at);
+        const showOauth = !SECTION_BY_ID.get(a.provider)?.hideOauthExpiry && Boolean(a.oauth_expires_at);
         const showSub = Boolean(a.subscription_end_at);
         if (!showOauth && !showSub) return <span className="text-faint">—</span>;
         return (
@@ -437,6 +451,7 @@ export default function AccountsPage() {
       align: "right",
       render: (a) => {
         const cooling = isAccountCooling(a);
+        const actions = SECTION_BY_ID.get(a.provider)?.actions?.(a);
         return (
           <div className="flex items-center justify-end gap-1 whitespace-nowrap">
             {cooling && (
@@ -460,32 +475,32 @@ export default function AccountsPage() {
                 {!cooling && a.cooldown_until && (
                   <DropdownMenuItem onSelect={() => doReset(a)}>释放冷却</DropdownMenuItem>
                 )}
-                {a.provider === "cursor" && a.cursor_quota_class !== "unknown" && (
+                {actions?.resetQuotaClass && (
                   <DropdownMenuItem onSelect={() => doResetQuotaClass(a)}>
                     重置配额分类 (解除 {a.cursor_quota_class})
                   </DropdownMenuItem>
                 )}
-                {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
+                {actions?.sandSession && (
                   <DropdownMenuItem onSelect={() => setCursorUsageAcc({ id: a.id, label: a.label })}>
                     Cursor 额度 / 用量
                   </DropdownMenuItem>
                 )}
-                {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
+                {actions?.sandSession && (
                   <DropdownMenuItem onSelect={() => setBoxClaudeAcc({ id: a.id, label: a.label })}>
                     Box 内的 Claude Code 账号
                   </DropdownMenuItem>
                 )}
-                {a.provider === "cursor" && a.cursor_credential_kind === "session" && (
+                {actions?.sandSession && (
                   <DropdownMenuItem onSelect={() => doRefreshCursorUsage(a)}>
                     立即刷新 Sand 用量
                   </DropdownMenuItem>
                 )}
-                {a.provider === "grok" && (
+                {actions?.grokUsage && (
                   <DropdownMenuItem onSelect={() => setGrokUsageAcc({ id: a.id, label: a.label })}>
                     Grok 额度 / 用量
                   </DropdownMenuItem>
                 )}
-                {a.provider === "grok" && (
+                {actions?.grokUsage && (
                   <DropdownMenuItem onSelect={() => doRefreshGrokUsage(a)}>
                     立即刷新 Grok 额度
                   </DropdownMenuItem>
@@ -646,10 +661,7 @@ export default function AccountsPage() {
           onChange={onProviderChange}
           options={[
             { label: "全部", value: "" },
-            { label: "Claude", value: "claude" },
-            { label: "Codex", value: "codex" },
-            { label: "Grok", value: "grok" },
-            { label: "Cursor(Box)", value: "cursor" },
+            ...PROVIDER_SECTIONS.map((section) => ({ label: section.title, value: section.id })),
           ]}
         />
         <SelectFilter
@@ -670,12 +682,12 @@ export default function AccountsPage() {
       >
         <button
           type="button"
-          aria-pressed={provider === ""}
+          aria-pressed={allProviders}
           onClick={() => onProviderChange("")}
           className={cn(
             "oc-btn-tactile rounded-full border px-3 py-1 text-meta transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring",
             "[@media(hover:none)]:min-h-11 [@media(hover:none)]:px-3.5",
-            provider === ""
+            allProviders
               ? "border-accent/40 bg-accent-soft/60 font-semibold text-accent"
               : "border-border bg-surface/60 font-medium text-muted hover:bg-hover hover:text-fg",
           )}
@@ -711,14 +723,13 @@ export default function AccountsPage() {
         </div>
       ) : (
         <div className="flex flex-col gap-6">
-          {!provider && pools?.google_flow && <FlowPoolSection view={pools.google_flow} refresh={refresh} />}
-          {!provider && audioPool && (
+          {allProviders && pools?.google_flow && <FlowPoolSection view={pools.google_flow} refresh={refresh} />}
+          {allProviders && audioPool && (
             <PoolSection pool={audioPool} loading={loading && !data} onAdd={setAddKeyFor} onToggle={togglePoolMember} />
           )}
-          {PROVIDER_SECTIONS.filter((section) => !provider || provider === section.id).map((section) => {
+          {visibleSections.map((section) => {
             const sectionRows = visibleRows.filter((row) => row.provider === section.id);
-            const hidden = hiddenColumnsForSection(section.id);
-            const sectionColumns = columns.filter((c) => !hidden.has(c.key));
+            const sectionColumns = columns.filter((c) => !section.hiddenColumns.includes(c.key));
             return (
               <section key={section.id} id={`pool-section-${section.id}`} className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-3">
@@ -740,14 +751,14 @@ export default function AccountsPage() {
                   emptyTitle={searchQuery.trim() || status ? `${section.title} 无匹配筛选条件的账号` : `${section.title} 暂无订阅账号`}
                 />
                 {(() => {
-                  const keys = keyMembersOf(pools, POOL_SERVICE_OF[section.id] ?? section.id);
+                  const keys = keyMembersOf(pools, section.poolService ?? section.id);
                   return keys ? (
                     <PoolSection
                       pool={keys}
                       loading={loading && !data}
                       onAdd={(svc) => setAddKeyFor(svc)}
                       onToggle={togglePoolMember}
-                      title={section.id === "codex" ? "中转 key" : "API key"}
+                      title={section.keyTitle ?? "API key"}
                       bare
                     />
                   ) : null;
@@ -755,10 +766,10 @@ export default function AccountsPage() {
               </section>
             );
           })}
-          {!provider || provider === "cursor" ? (
+          {visibleSections.some((section) => section.boxClaude) ? (
             <BoxClaudeSection view={data ? (pools ? pools.box_claude : null) : undefined} loading={loading && !data} />
           ) : null}
-          {!provider
+          {allProviders
             ? otherPools.map((p) => (
                 <PoolSection
                   key={p.service}

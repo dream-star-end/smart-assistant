@@ -1,14 +1,15 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
 import {
+  assertRemotePoolBinding,
   normalizeUsageWithPolicy,
   validateUsagePolicy,
   type AuthorityKeyring,
   type RemoteDriverUsagePolicy,
+  type RemotePoolBinding,
   type RemoteReceiptV4,
   type TurnReceiptV5,
 } from '@openclaude/protocol'
-import { assertRemotePoolBinding, type RemotePoolBinding } from '@openclaude/gateway/remote-pool'
 import type { UserModelAuthzLoader } from '../auth/userModelAuthz.js'
 import type { CatalogSource } from '../http/proxy/modelAuthorityGate.js'
 import type { Logger } from '../logging/logger.js'

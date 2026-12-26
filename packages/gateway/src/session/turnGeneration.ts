@@ -2,6 +2,7 @@
  * Hot code, single state owner. A generation contains only turn functions;
  * storage, dispatch, leases, runner objects and the WS remain in the boot host.
  */
+import { turnRuntimeBase } from '../gatewayRuntimeSettings.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
 import { lstat, readFile } from 'node:fs/promises'
@@ -196,7 +197,7 @@ export function snapshotPeekProjection(): PeekProjection {
 
 export function startTurnRuntime(): void {
   if (typeof __OC_SELFHOST_DAEMON__ !== 'undefined' && __OC_SELFHOST_DAEMON__) return
-  const base = process.env.OC_TURN_RUNTIME_BASE
+  const base = turnRuntimeBase()
   if (runtime || !base || import.meta.url !== 'file:///opt/openclaude/packages/gateway/dist/session/turnGeneration.js') return
   const [release, image, boot] = base.split('|')
   if (!RELEASE.test(release) || !/^sha256:[a-f0-9]{64}$/.test(image) || !/^[a-f0-9]{12}$/.test(boot)) return

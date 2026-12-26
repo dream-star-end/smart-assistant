@@ -56,7 +56,7 @@ import {
   settleCronDelegateJob,
 } from './delegateCronIdempotency.js'
 import type { DelegateJobStore } from './delegateJobs.js'
-import { isDelegateNotifierEffective, isDelegateSmEnabled } from './delegateSmFlag.js'
+import { isDelegateNotifierEffective, isDelegateSmEnabled } from './gatewayRuntimeSettings.js'
 import { createLogger } from './logger.js'
 import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
 

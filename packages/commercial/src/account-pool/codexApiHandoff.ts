@@ -3,7 +3,7 @@ import { decryptToBuffer } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { query, type QueryRunner } from '../db/queries.js'
 import {
-  groupLookupModelId, hashRouteToken, pickRelayCredentialForGroup, type ResolvedCodexRouteContext,
+  groupLookupModelId, hashRouteToken, isCodexRelayGroup, pickRelayCredentialForGroup, type ResolvedCodexRouteContext,
 } from './groups.js'
 
 /**
@@ -23,7 +23,7 @@ export async function rebindCodexApiRoute(args: {
 }): Promise<ResolvedCodexRouteContext | null> {
   const { group, modelId, credential: old } = args.route
   const { runner, signal } = args
-  if (!group.enabled || group.kind !== 'api_relay' || group.provider !== 'codex' ||
+  if (!group.enabled || !isCodexRelayGroup(group) ||
       modelId === CODEX_ASTRA_400K_ID || group.id !== old.group_id ||
       old.preferred_auth_method !== 'apikey' || old.wire_api !== 'responses' || signal.aborted) return null
   const next = await pickRelayCredentialForGroup(group.id, runner, old)

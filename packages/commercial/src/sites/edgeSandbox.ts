@@ -29,6 +29,11 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
+  resolveSiteAdmissionLimits,
+  resolveSiteOutboundFetchLimit,
+  siteSqliteModuleCandidates,
+} from '../configRegistry/siteRuntime.js'
+import {
   type ControlPlaneAiChatArgs,
   type ControlPlaneSitePayArgs,
   type ControlPlaneSitePgArgs,
@@ -62,24 +67,11 @@ export {
   assertSafeSiteSql,
 }
 
-function parsePositiveIntEnv(name: string, fallback: number, min = 1, max = 2048): number {
-  const raw = process.env[name]?.trim()
-  if (!raw || !/^\d+$/.test(raw)) return fallback
-  const n = Number(raw)
-  if (!Number.isSafeInteger(n) || n < min) return fallback
-  return Math.min(max, n)
-}
-
 const SANDBOX_MAX_RSS_BYTES = 256 * 1024 * 1024
 /** Online `.backup()` writes up to 256 MiB into `--tmpfs /tmp` (counted in cgroup memory.max); user code never runs in this mode. */
 const SANDBOX_BACKUP_MAX_MEMORY_BYTES = 512 * 1024 * 1024
 const SANDBOX_MAX_PIDS = 24
-export const GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES = parsePositiveIntEnv(
-  'OC_SITES_GLOBAL_MAX_OUTBOUND_FETCHES',
-  64,
-  1,
-  512,
-)
+export const GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES = resolveSiteOutboundFetchLimit()
 const SANDBOX_MAX_FETCH_BODY_BYTES = 1024 * 1024
 const SANDBOX_MAX_FETCH_RESPONSE_BYTES = 2 * 1024 * 1024
 const SANDBOX_MAX_SITE_PAY_BODY_BYTES = 64 * 1024
@@ -109,10 +101,11 @@ export function runWithEdgeSecret<T>(
 
 const CROSS_ORIGIN_SAFE_HEADERS = new Set(['accept', 'accept-language', 'user-agent'])
 
-export const GLOBAL_MAX_CONCURRENT = parsePositiveIntEnv('OC_SITES_GLOBAL_MAX_CONCURRENT', 48, 1, 512)
-export const GLOBAL_MAX_QUEUE = parsePositiveIntEnv('OC_SITES_GLOBAL_MAX_QUEUE', 96, 1, 2048)
-export const PER_SITE_MAX_CONCURRENT = parsePositiveIntEnv('OC_SITES_PER_SITE_MAX_CONCURRENT', 24, 1, 256)
-export const PER_SITE_MAX_QUEUE = parsePositiveIntEnv('OC_SITES_PER_SITE_MAX_QUEUE', 64, 1, 1024)
+const startupLimits = resolveSiteAdmissionLimits()
+export const GLOBAL_MAX_CONCURRENT = startupLimits.globalMaxConcurrent
+export const GLOBAL_MAX_QUEUE = startupLimits.globalMaxQueue
+export const PER_SITE_MAX_CONCURRENT = startupLimits.perSiteMaxConcurrent
+export const PER_SITE_MAX_QUEUE = startupLimits.perSiteMaxQueue
 export const ADMISSION_QUEUE_TIMEOUT_MS = 5_000
 
 export const SANDBOX_SPAWN_ENV: Readonly<Record<string, string>> = Object.freeze({
@@ -148,10 +141,7 @@ export class EdgeSandboxAdmission {
 
   constructor(
     private readonly limits = {
-      globalMaxConcurrent: parsePositiveIntEnv('OC_SITES_GLOBAL_MAX_CONCURRENT', GLOBAL_MAX_CONCURRENT, 1, 512),
-      globalMaxQueue: parsePositiveIntEnv('OC_SITES_GLOBAL_MAX_QUEUE', GLOBAL_MAX_QUEUE, 1, 2048),
-      perSiteMaxConcurrent: parsePositiveIntEnv('OC_SITES_PER_SITE_MAX_CONCURRENT', PER_SITE_MAX_CONCURRENT, 1, 256),
-      perSiteMaxQueue: parsePositiveIntEnv('OC_SITES_PER_SITE_MAX_QUEUE', PER_SITE_MAX_QUEUE, 1, 1024),
+      ...resolveSiteAdmissionLimits(startupLimits),
       queueTimeoutMs: ADMISSION_QUEUE_TIMEOUT_MS,
     },
   ) {}
@@ -358,12 +348,7 @@ function resolvePrlimitBinary(): string {
 export function resolveBetterSqliteModulePath(): string | null {
   if (cachedSqliteModPath !== undefined) return cachedSqliteModPath
   const req = createRequire(import.meta.url)
-  const candidates = [
-    process.env.OC_SITES_SQLITE_MODULE_PATH?.trim(),
-    'better-sqlite3',
-    '/opt/openclaude/openclaude-v5/node_modules/better-sqlite3',
-    '/opt/openclaude/openclaude-v5-selfhost/node_modules/better-sqlite3',
-  ].filter((x): x is string => Boolean(x))
+  const candidates = siteSqliteModuleCandidates()
 
   for (const cand of candidates) {
     try {
@@ -775,12 +760,7 @@ async function executeTrustedOutboundFetch(
   headers: Record<string, string>
   bodyBase64: string
 }> {
-  const maxOutboundFetches = parsePositiveIntEnv(
-    'OC_SITES_GLOBAL_MAX_OUTBOUND_FETCHES',
-    GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES,
-    1,
-    512,
-  )
+  const maxOutboundFetches = resolveSiteOutboundFetchLimit(GLOBAL_MAX_ACTIVE_OUTBOUND_FETCHES)
   if (activeOutboundFetches >= maxOutboundFetches) {
     throw new Error('FETCH_BUSY: global outbound fetch concurrency reached')
   }

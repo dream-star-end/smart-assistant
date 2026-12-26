@@ -1,5 +1,6 @@
 // OCV5-1378 Typed HTTP + real-time SSE client for Media Studio DAG workflow & live director stream.
 
+import { fetchWithExecutionGuard } from '../api/browserTransport'
 import { assertAuthResponseCurrent, bearerHeaders, callWithRefresh } from "../api";
 import type { AuthSession } from "../types";
 import type { StudioTake } from "./types";
@@ -18,7 +19,7 @@ import type {
 
 async function wfCall<T>(auth: AuthSession, path: string, init?: RequestInit): Promise<T> {
   const response = await callWithRefresh(auth, (token) =>
-    fetch(`${STUDIO_API}${path}`, {
+    fetchWithExecutionGuard(`${STUDIO_API}${path}`, {
       ...init,
       credentials: "include",
       headers: { ...bearerHeaders(token, init?.body !== undefined), ...init?.headers },
@@ -132,7 +133,7 @@ export const studioWorkflowApi = {
     signal?: AbortSignal,
   ): Promise<void> {
     const response = await callWithRefresh(auth, (token) =>
-      fetch(`${STUDIO_API}/projects/${encodeURIComponent(projectId)}/director/stream`, {
+      fetchWithExecutionGuard(`${STUDIO_API}/projects/${encodeURIComponent(projectId)}/director/stream`, {
         method: "POST",
         credentials: "include",
         headers: {

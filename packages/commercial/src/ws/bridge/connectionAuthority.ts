@@ -47,7 +47,7 @@ import {
   trackEnrichmentDispatch,
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE, ModelNotAvailableError } from "./constants.js";
-import { isNonCcbAuthorityEngine } from "./enginePolicy.js";
+import { authorityLanePolicy, isNonCcbAuthorityEngine } from "./enginePolicy.js";
 import type {
   AdmittedDispatch,
   BridgeConnectionCtx,
@@ -200,7 +200,7 @@ function isCodexContextTierUnsupportedOnContainer(
   exec: Pick<ResolvedTurnExecution, "engine" | "placement" | "canonicalModel" | "upstreamModelId">,
 ): boolean {
   return (
-    exec.engine === "codex" && exec.placement !== "remote_pool" && !ctx.endpoint?.desktop &&
+    authorityLanePolicy(exec).checkCodexContextTier && !ctx.endpoint?.desktop &&
     !ctx.containerHasCodexContextTiers && codexModelRequiresRuntimeContextTierCapability(exec.canonicalModel, exec.upstreamModelId)
   );
 }

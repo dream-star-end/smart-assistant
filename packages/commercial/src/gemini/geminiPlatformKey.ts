@@ -16,6 +16,7 @@
  *
  * Lookup failures mean "not configured". The key is never logged.
  */
+import { geminiFallbackSetting } from '../configRegistry/integrationSettings.js'
 import {
   apiKeyPoolHasMembers,
   apiKeyPoolShouldQuery,
@@ -89,7 +90,7 @@ export async function selectGeminiPlatformKey(
   const hasMembers = deps?.hasMembers ?? apiKeyPoolHasMembers
   const selectKey = deps?.selectKey ?? selectApiKey
   const now = (deps?.now ?? Date.now)()
-  const env = deps?.env ?? process.env
+  const env = deps?.env
 
   const hit = cache.get(sticky)
   if (hit && now - hit.at < TTL_MS) return hit.key
@@ -103,7 +104,7 @@ export async function selectGeminiPlatformKey(
     }
   }
 
-  const envKey = cleanKey(env.GEMINI_API_KEY) || null
+  const envKey = cleanKey(geminiFallbackSetting(env)) || null
   if (envKey) setCachedKey(sticky, envKey, now)
   else cache.delete(sticky)
   return envKey

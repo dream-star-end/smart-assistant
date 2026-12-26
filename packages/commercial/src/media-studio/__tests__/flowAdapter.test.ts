@@ -27,7 +27,10 @@ import { flowCandidateFailure, pausesProvider, providerPauseMessage } from '../o
 import { makeOrchestratorApi } from '../orchestrator/service.js'
 import type { BuiltinAdapterDeps } from '../providers/adapters/deps.js'
 import { flowImageAdapter, flowVideoAdapter } from '../providers/adapters/flow.js'
+import { studioFlowChannel } from '../providers/flowCapabilities.js'
 import { type AdapterFactory, createProviderRegistry } from '../providers/registry.js'
+import { clipDuration, validateVisual, videoLimits } from '../workflow/visualRequest.js'
+import type { WorkflowNode } from '../workflow/types.js'
 import type { MediaRunContext } from '../providers/types.js'
 import { StudioStore } from '../store.js'
 
@@ -392,6 +395,42 @@ function registry(hub: FlowBridgeHub, pool?: Pool) {
   })
 }
 
+it('shares Flow controls with the workflow without treating a configured alias as a built-in take', async () => {
+  const { hub, online } = bridge()
+  await online()
+  const providers = createProviderRegistry({
+    entries: [{ id: 'office-video', adapter: 'flow-video', enabled: true, priority: 1 }],
+    factories: [flowVideoAdapter],
+    deps: { flowHub: hub },
+    warn: (msg) => assert.fail(msg),
+  })
+  const models = providers.get('office-video')!.models()
+  assert.deepEqual(models.map(m => [m.id, m.durationStep, m.maxEndFrameSec]), [
+    ['omni-1.2-flash', undefined, 10], ['veo-lite', 2, undefined],
+  ])
+  assert.deepEqual(models.map(m => clipDuration(undefined, m)), [5, 6])
+  assert.equal(videoLimits(models[0], true).max, 10)
+  assert.equal(videoLimits({ ...models[1]!, durationStep: undefined }).step, 2)
+  assert.equal(videoLimits({ ...models[1]!, durationStep: 1 }).step, 1)
+  assert.equal(studioFlowChannel('office-video'), undefined)
+  assert.equal(studioFlowChannel('flow-image')?.resumeOp, 'image.generate')
+  assert.equal(studioFlowChannel('flow-video')?.resumeOp, 'video.from_image')
+  const node: WorkflowNode = {
+    id: 'v', projectId: 'p', kind: 'gen_video', label: 'clip', position: { x: 0, y: 0 },
+    config: { provider: 'office-video' }, status: 'idle', stale: false, activeTakeId: null,
+    outputData: null, lastError: null, progress: 0, progressLabel: '', groupId: null,
+    createdAt: '', updatedAt: '',
+  }
+  const edges = ['image', 'image_ref'].map(port => ({
+    id: port, projectId: 'p', sourceNodeId: port, sourcePort: 'image', targetNodeId: 'v', targetPort: port,
+  }))
+  assert.throws(() => validateVisual(node, edges, providers, user, {}, true), /不能混接/)
+  for (const config of [{ provider: 'flow-video' }, { model: 'veo-lite' }, { model: 'omni-1.2-flash' }]) {
+    assert.throws(() => validateVisual({ ...node, config }, edges, undefined, user, {}, true), /不能混接/)
+  }
+  assert.doesNotThrow(() => validateVisual(node, edges, undefined, user, {}, true))
+})
+
 it('quotes catalog image models, per-second clips and the Veo ceiling; plans use individual shot durations', async () => {
   const { hub, online } = bridge()
   await online()
@@ -662,7 +701,9 @@ it('validates all five Flow modes, exact CLI durations and source bounds before 
     { ...direct, mode: 'r2v', sources: refs },
     { ...veo, sources: refs.slice(0, 3) },
   ]) {
-    assert.equal(parseStudioFlow(body).input.mode, body.mode)
+    const parsed = parseStudioFlow(body)
+    assert.equal(parsed.input.mode, body.mode)
+    assert.equal(parsed.providerId, body.mode.endsWith('v') ? 'flow-video' : 'flow-image')
   }
   for (const body of [
     { ...direct, durationSec: 11 },
@@ -725,7 +766,10 @@ it('pins model, ordered frames, tenant, reservation accounting and request ident
           assert.deepEqual(args, [direct.targetShotId, project])
           return { rowCount: 1 }
         }
-        if (sql.includes('FROM studio_tasks')) return { rowCount: 0 }
+        if (sql.includes('FROM studio_tasks')) {
+          assert.equal(args[1], 'gen_video')
+          return { rowCount: 0 }
+        }
         if (sql.includes('JOIN studio_blobs')) {
           assert.deepEqual(args, [project, user.id, [a.assetId], [b.takeId]])
           const frame = { mime: 'image/png', bytes: '12' }

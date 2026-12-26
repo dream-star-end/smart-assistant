@@ -1,4 +1,5 @@
 import { Pool, type PoolConfig } from "pg";
+import { resolvePgPoolMax } from "../configRegistry/pgRuntime.js";
 import { loadConfig } from "../config.js";
 
 /**
@@ -16,22 +17,12 @@ import { loadConfig } from "../config.js";
 
 let pool: Pool | null = null;
 
-export const DEFAULT_PG_POOL_MAX = 50;
-export const MIN_PG_POOL_MAX = 5;
-export const MAX_PG_POOL_MAX = 50;
-
-export function resolvePgPoolMax(
-  envValue: string | number | undefined = process.env.COMMERCIAL_PG_POOL_MAX,
-): number {
-  if (envValue === undefined || envValue === "") return DEFAULT_PG_POOL_MAX;
-  const raw = typeof envValue === "number" ? envValue : Number(String(envValue).trim());
-  if (!Number.isInteger(raw) || raw < MIN_PG_POOL_MAX || raw > MAX_PG_POOL_MAX) {
-    throw new RangeError(
-      `COMMERCIAL_PG_POOL_MAX must be an integer in [${MIN_PG_POOL_MAX}, ${MAX_PG_POOL_MAX}], got ${String(envValue)}`,
-    );
-  }
-  return raw;
-}
+export {
+  DEFAULT_PG_POOL_MAX,
+  MIN_PG_POOL_MAX,
+  MAX_PG_POOL_MAX,
+  resolvePgPoolMax,
+} from "../configRegistry/pgRuntime.js";
 
 export interface CreatePoolOptions {
   /** 可选 override connection string。默认 loadConfig().DATABASE_URL。 */

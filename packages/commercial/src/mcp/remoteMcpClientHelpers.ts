@@ -3,6 +3,7 @@
  * helpers for Remote MCP client (`remoteMcpClient.ts`).
  */
 
+import { remoteMcpHttpHosts } from '../configRegistry/integrationSettings.js'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   type DnsResolver,
@@ -147,7 +148,7 @@ function resolveAllowHttpHosts(deps?: RemoteMcpClientDeps): Set<string> {
     const clean = h.trim().toLowerCase()
     if (clean) out.add(clean)
   }
-  const envRaw = (deps?.env ?? process.env).OPENCLAUDE_REMOTE_MCP_ALLOW_HTTP_HOSTS
+  const envRaw = remoteMcpHttpHosts(deps?.env)
   if (typeof envRaw === 'string' && envRaw.trim()) {
     for (const part of envRaw.split(',')) {
       const clean = part.trim().toLowerCase()

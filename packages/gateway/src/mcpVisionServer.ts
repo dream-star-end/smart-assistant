@@ -5,6 +5,7 @@
  * (`oc-vision`) and the legacy `openclaude-vision` MCP server were retired
  * in OCV5-547; this module no longer exposes an MCP tool.
  */
+import { isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
 import { type ChildProcessByStdio, spawn } from 'node:child_process'
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
@@ -71,7 +72,7 @@ export function visionBackend(): VisionBackend {
   const configured = process.env.OPENCLAUDE_VISION_BACKEND?.trim().toLowerCase()
   if (configured === 'grok' || configured === 'minimax' || configured === 'codex') return configured
   // OCV5-1090: selfhost 退役 Grok，未显式指定时直接走原生多模态 MiniMax-M4，免去一次必败的 Grok 探测。
-  if (process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1') return 'minimax'
+  if (isEngineLocalTurnExempt()) return 'minimax'
   return 'grok'
 }
 
@@ -326,7 +327,7 @@ function commercialRefreshConfig(): RefreshConfig | null {
   if (process.env.OPENCLAUDE_VISION_CODEX_REFRESH_DISABLED === '1') return null
   let endpoint: { masterBaseUrl: string; containerToken: string }
   try {
-    endpoint = resolveConnectorEndpoint(process.env)
+    endpoint = resolveConnectorEndpoint()
   } catch {
     return null
   }

@@ -1,6 +1,7 @@
 import type { BuildMode } from "@openclaude/protocol/browser";
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type RefObject } from "react";
 import { Smartphone } from "lucide-react";
+import { domainViews, domainViewsRegistered } from "../../hooks/domainViews";
 import {
   inferBuildModeFromMessages,
   readSessionBuildMode,
@@ -52,7 +53,10 @@ export function useComposerBuildMode(
     // Fetch only preview code. Mounting opens a session / prompts for device
     // access, so that stays on the existing, explicit preview path.
     if (!app && !website) return;
-    const preview = app ? import("./HarmonySimulator") : import("../ContainerWebPreview");
+    const preview = app
+      ? import("./HarmonySimulator")
+      : domainViewsRegistered() && domainViews().containerPreview?.();
+    if (!preview) return;
     void preview.catch(() => { /* A failed warmup must not block typing. */ });
   }, [app, website]);
 

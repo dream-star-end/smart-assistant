@@ -1,7 +1,7 @@
 import { constants, accessSync, existsSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
 
-import { createLogger } from './logger.js'
+import { createLogger } from '../logger.js'
 
 const log = createLogger({ module: 'mcpMemoryEntry' })
 
@@ -15,7 +15,7 @@ let warnedTsxFallback = false
  * from creating a runtime dependency cycle through subprocessRunner.
  */
 export function resolveMcpMemoryEntry(claudeCodePath?: string): string | null {
-  const moduleDir = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]):/, '$1:')
+  const moduleDir = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]):/, '$1:')
   const candidates: string[] = [
     resolve(moduleDir, '../../mcp-memory/src/index.ts'),
     resolve(process.cwd(), 'packages/mcp-memory/src/index.ts'),
@@ -50,7 +50,7 @@ export type McpMemoryLaunch = {
  * launch resolve to the legacy per-session `oc-memory-mcp.cjs` stdio server again —
  * no restart of anything but the next engine spawn is needed. Default: on.
  */
-export function isMcpMemoryDaemonEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isMcpMemoryDaemonEnabled(env: NodeJS.ProcessEnv): boolean {
   const raw = (env.OC_MCP_MEMORY_DAEMON ?? '').trim().toLowerCase()
   return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'no')
 }
@@ -88,13 +88,14 @@ export function resolveMcpMemoryLaunch(
   opts: {
     fallback: 'node-tsx' | 'npx-tsx'
     nodeBin?: string
-    env?: NodeJS.ProcessEnv
+    /** Supplied by the same launch environment used for the accompanying platform projection. */
+    env: NodeJS.ProcessEnv
     platform?: NodeJS.Platform
   },
 ): McpMemoryLaunch | null {
   const platform = opts.platform ?? process.platform
   const nodeBin = opts.nodeBin ?? (platform === 'win32' ? process.execPath : BUNDLE_NODE_BIN)
-  const moduleDir = new URL('.', import.meta.url).pathname.replace(/^\/([A-Za-z]):/, '$1:')
+  const moduleDir = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]):/, '$1:')
   const bundleCandidates: string[] = []
   if (claudeCodePath) {
     bundleCandidates.push(
@@ -111,7 +112,7 @@ export function resolveMcpMemoryLaunch(
         // The proxy lives next to the server bundle (same dist/) and re-launches it with
         // `--daemon` / as the legacy fallback, so both must come from one build.
         const proxy = resolve(dirname(bundle), 'oc-memory-proxy.cjs')
-        if (isMcpMemoryDaemonEnabled(opts.env ?? process.env) && readableFile(proxy)) {
+        if (isMcpMemoryDaemonEnabled(opts.env) && readableFile(proxy)) {
           return { command: nodeBin, args: [proxy], entry: proxy, bundled: true, daemonProxy: true }
         }
         return { command: nodeBin, args: [bundle], entry: bundle, bundled: true }

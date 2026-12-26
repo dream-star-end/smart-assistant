@@ -6,7 +6,7 @@ import { describe, test } from 'node:test'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import { atomicWriteJsonFile, shellQuote } from '../efficiencyHookConfig.js'
 import { resolveHarnessBinaryLaunch } from '../learningContextBuilder.js'
-import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import { resolveMcpMemoryLaunch } from '../engine/memoryMcpLaunch.js'
 import {
   buildCcbCliArgs,
   finalizeCcbSpawnEnv,
@@ -178,7 +178,7 @@ describe('Win32 toolBrokerBashJobs & mcpMemoryEntry compatibility', () => {
 
   test('resolveMcpMemoryLaunch uses process.execPath and npx.cmd on win32', () => {
     const launchFallback = resolveMcpMemoryLaunch(undefined, {
-      fallback: 'npx-tsx',
+      fallback: 'npx-tsx', env: {},
       nodeBin: '/nonexistent-node-bin',
       platform: 'win32',
     })
@@ -193,7 +193,7 @@ describe('Win32 toolBrokerBashJobs & mcpMemoryEntry compatibility', () => {
       const bundlePath = join(dir, 'openclaude/packages/mcp-memory/dist/oc-memory-mcp.cjs')
       atomicWriteJsonFile(bundlePath, {})
       const bundled = resolveMcpMemoryLaunch(ccbDir, {
-        fallback: 'npx-tsx',
+        fallback: 'npx-tsx', env: {},
         platform: 'win32',
       })
       assert.ok(bundled)

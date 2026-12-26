@@ -85,44 +85,8 @@ const DEFAULT_REPLAY_CAPACITY = 8192
 /** 容器身份 env(v3supervisor 注入)。 */
 const CONTAINER_ID_ENV = 'OC_CONTAINER_ID'
 const USER_ID_ENV = 'OC_USER_ID'
-/** 强制门 env:master flag 开启时由 supervisor 注入,容器侧同构 fail-closed。 */
-const REQUIRE_AUTHORITY_ENV = 'OC_MODEL_AUTHORITY'
-
-/**
- * flag 门的**单一权威**判定(`OC_MODEL_AUTHORITY=1`)。
- *
- * 两条路径同读这里:
- *   - bridge turn:inbound 必须带有效 authority(ModelAuthorityConsumer.required);
- *   - 本地路径(cron/synthetic/delegate/wechat/prewarm):判定源必须是 master 的 catalog
- *     投影(server.ts resolveLocalExecutionIfEnforced;registry.resolveEngine 的 requireAuthority 门)。
- *
- * 两者**不允许各自解释 flag** —— 半开状态(bridge 强制、本地仍 baked)正是本批要消灭的
- * 旁路形状:本地路径会继续用镜像里的 baked 表判 engine/可用性,与 catalog 漂移。
- * flag 未设 → 恒 false → 全部旧行为零变化(个人版 / 过渡期)。
- */
-export function isModelAuthorityRequired(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env[REQUIRE_AUTHORITY_ENV] === '1'
-}
-
-/**
- * selfhost 豁免门(`OC_SELFHOST_ENGINE_LOCAL_TURNS=1`,deploy-v5-selfhost 显式写入):
- * 允许 engine-reported 计费引擎(codex/grok/cursor)在本地 turn
- * (delegate / skill-eval / 无 envelope inbound)上执行。
- *
- * 语义(单租户自用部署的知情选择):
- *   - delegate 的 codex/grok 路径会向 master 签 requestId + inflight journal
- *     (见 handleDelegateTask),usage 进 usage_records.mode=delegate。
- *   - 其它无 envelope 本地 turn 仍可能拿不到 bridge requestId;token 统计仍落
- *     event/usage log(turn.completed)与 durable tape(engineBilling)。
- *   - 生产(claudeai.chat)**不设此 env** -> decideLocalExecution 的 DELEGATE_CODEX_UNSUPPORTED
- *     与 sessionManager 的 CODEX_BILLING_GUARD 维持原样 fail-closed,零行为变化。
- *   - 两处消费点(decideLocalExecution 真值表 / CODEX_BILLING_GUARD)同读本判定,
- *     不允许各自解释 -- 与 isModelAuthorityRequired 同构的单一权威。
- */
-const SELFHOST_ENGINE_LOCAL_TURNS_ENV = 'OC_SELFHOST_ENGINE_LOCAL_TURNS'
-export function isEngineLocalTurnExempt(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env[SELFHOST_ENGINE_LOCAL_TURNS_ENV] === '1'
-}
+import { isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
+export { isEngineLocalTurnExempt, isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
 
 // ---------------------------------------------------------------------------
 // 类型

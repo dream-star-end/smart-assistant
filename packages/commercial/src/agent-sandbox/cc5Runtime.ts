@@ -33,6 +33,7 @@ import {
   startRemoteReleaseDrainSocketServer,
 } from '../account-pool/remotePool/index.js'
 import { placeSelfhostRemoteLaneWithRetry } from '../account-pool/remotePool/sharedLanePlacementRuntime.js'
+import { DEFAULT_CC5_BASE_ROOT } from '../configRegistry/runtimeLabels.js'
 import { getPool } from '../db/index.js'
 import {
   DEFAULT_REMOTE_RELAY_ACTIVE_SOCKET,
@@ -40,16 +41,8 @@ import {
   isExternalRemoteLaneRuntime,
 } from './remoteRelayClient.js'
 
-export const DEFAULT_CC5_BASE_ROOT = '/run/oc-cc5-t1555u'
+export { DEFAULT_CC5_BASE_ROOT, resolveCc5BaseRoot } from '../configRegistry/runtimeLabels.js'
 const BASE_ROOT = DEFAULT_CC5_BASE_ROOT
-
-export function resolveCc5BaseRoot(env: NodeJS.ProcessEnv = process.env): string {
-  const raw = env.OC_REMOTE_RELAY_BASE_ROOT?.trim()
-  if (raw && raw.startsWith('/') && raw.length > 1 && !raw.split('/').includes('..')) {
-    return raw.replace(/\/+$/, '')
-  }
-  return DEFAULT_CC5_BASE_ROOT
-}
 
 const desktopCc5ActivationLocks = new Map<string, Promise<void>>()
 

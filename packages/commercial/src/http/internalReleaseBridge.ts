@@ -16,7 +16,7 @@ import {
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
 } from '../auth/containerIdentity.js'
 import {
   HttpError,
@@ -232,6 +232,7 @@ export function makeInternalReleaseBridgeHandler(
   const cliPath =
     deps.cliPath ?? env.OC_V5_RELEASE_BRIDGE_CLI ?? '/opt/openclaude/scripts/oc-lease.sh'
   const runCli = deps.runCli ?? ((args, timeoutMs) => defaultRunCli(cliPath, args, timeoutMs, env))
+  const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
   return async (req, res, ctx) => {
     setSecurityHeaders(res)
     const requestId = ensureRequestId(req)
@@ -242,11 +243,7 @@ export function makeInternalReleaseBridgeHandler(
       if (env.OC_V5_RELEASE_BRIDGE_ENABLED !== '1') {
         throw new HttpError(404, 'NOT_FOUND', 'release bridge disabled')
       }
-      const identity = await verifyContainerIdentity(
-        deps.identityRepo,
-        ctx,
-        req.headers.authorization,
-      ).catch((err) => {
+      const identity = await verifyRequest(req, ctx).catch((err) => {
         if (err instanceof ContainerIdentityError)
           throw new HttpError(401, 'UNAUTHORIZED', 'container identity verification failed')
         throw err

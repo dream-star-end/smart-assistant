@@ -26,6 +26,7 @@ import {
   postJsonToGateway,
   readGatewayToken,
 } from './gatewayClient.js'
+import { isQmdWarmEmbedDisabled } from './memoryRuntimeSettings.js'
 import {
   CORE_MEMORY_MODEL_DIR_ENV,
   type LocalQmdModelProbe,
@@ -50,7 +51,7 @@ export {
 }
 export const DEFAULT_QMD_EMBEDDING_DIMENSIONS = 384
 export const DEFAULT_MARKDOWN_INDEX_FILENAME = 'markdown-memory-index.db'
-export const QMD_WARM_EMBED_ENV = 'OPENCLAUDE_QMD_WARM_EMBED'
+export { QMD_WARM_EMBED_ENV } from './memoryRuntimeSettings.js'
 
 const _qmdLim = createLimitRegistry()
 _qmdLim.register({
@@ -610,7 +611,7 @@ function getInProcessLocalOnnxEmbedder(modelDir: string): Promise<MarkdownHybrid
  */
 export function createGatewayWarmOnnxEmbedder(
   modelDir: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fallbackLoader: (dir: string) => Promise<MarkdownHybridEmbedder | null> = getInProcessLocalOnnxEmbedder,
 ): MarkdownHybridEmbedder {
   const modelId = `local-onnx:multilingual-e5-small-q8:${modelDir}`
@@ -669,12 +670,12 @@ export function createGatewayWarmOnnxEmbedder(
 
 export async function loadLocalOnnxEmbedder(
   options?: { modelDir?: string | null; disableLocalModel?: boolean },
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Promise<MarkdownHybridEmbedder | null> {
   const modelDir = resolveLocalQmdModelDir(options, env)
   if (!modelDir) return null
 
-  const warmDisabled = env[QMD_WARM_EMBED_ENV] === '0'
+  const warmDisabled = isQmdWarmEmbedDisabled(env)
   const token = warmDisabled ? '' : readGatewayToken(env)
   if (token) {
     const cacheKey = `${modelDir}\0${gatewayBaseUrl(env)}\0${token}`

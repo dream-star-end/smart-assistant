@@ -11,7 +11,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, resolve } from 'node:path'
-import { AGENT_MODEL_AUTO, type DurableCodexBilling } from '@openclaude/protocol'
+import { AGENT_MODEL_AUTO, type DurableCodexBilling, isHiddenSystemAgentId } from '@openclaude/protocol'
 import {
   type AgentDef,
   MemoryDir,
@@ -36,8 +36,7 @@ import {
   updateAgentsConfig,
   isMarketplacePersonaTarget,
 } from '@openclaude/storage'
-import { isHiddenSystemAgentId } from './agentVisibility.js'
-import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
+import { ALLOWED_INBOUND_MODELS } from './localExecution.js'
 import type { CronJob } from './cron.js'
 import { USER_PROFILE_INJECT_MAX_CHARS } from './promptSlots.js'
 import { buildMemoryContextView } from './contextFacade.js'

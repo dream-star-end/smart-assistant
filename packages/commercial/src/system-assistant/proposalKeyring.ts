@@ -6,11 +6,11 @@
  * - Never silently generates or overwrites encryption keys.
  * - Error messages never leak key material, hex/base64 fragments, or raw JSON contents.
  */
+import { inlineProposalKeyring, proposalKeyringPath } from '../configRegistry/systemActionSettings.js'
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 
-export const PROPOSAL_KEYRING_FILE_ENV = 'OC_SYSTEM_ACTION_KEYRING_FILE'
-export const PROPOSAL_KEYRING_JSON_ENV = 'OC_SYSTEM_ACTION_KEYRING_JSON'
+export { PROPOSAL_KEYRING_FILE_ENV, PROPOSAL_KEYRING_JSON_ENV } from '../configRegistry/systemActionSettings.js'
 
 const KEY_ID_RE = /^[A-Za-z0-9._-]{1,64}$/
 const HEX_KEY_RE = /^[0-9a-fA-F]{64}$/
@@ -318,12 +318,12 @@ export function loadProposalKeyringFromFile(filePath: string): ProposalKeyring {
   }
 }
 
-export function loadProposalKeyringFromEnv(env: NodeJS.ProcessEnv = process.env): ProposalKeyring {
-  const filePath = env[PROPOSAL_KEYRING_FILE_ENV]?.trim()
+export function loadProposalKeyringFromEnv(env?: NodeJS.ProcessEnv): ProposalKeyring {
+  const filePath = proposalKeyringPath(env)
   if (filePath) {
     return loadProposalKeyringFromFile(filePath)
   }
-  const inlineJson = env[PROPOSAL_KEYRING_JSON_ENV]?.trim()
+  const inlineJson = inlineProposalKeyring(env)
   if (inlineJson) {
     return parseProposalKeyringJson(inlineJson)
   }

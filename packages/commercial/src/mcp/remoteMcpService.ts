@@ -262,7 +262,7 @@ function encryptCredentialsForRow(
   creds: RemoteMcpCredentials,
   userId: number,
   serverId: string,
-  env: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv | undefined,
   boundOrigin: string,
 ): {
   encrypted: Buffer | null
@@ -293,7 +293,7 @@ function encryptCredentialsForRow(
 
 function decryptCredentialsFromRow(
   row: RemoteMcpServerRow,
-  env: NodeJS.ProcessEnv,
+  env: NodeJS.ProcessEnv | undefined,
   targetUrl?: string | URL,
 ): RemoteMcpCredentials {
   if (!row.encrypted_credentials || !row.credentials_nonce) {
@@ -424,12 +424,14 @@ export function toContainerServerView(row: RemoteMcpServerRow): ContainerRemoteM
 
 export class RemoteMcpService {
   private readonly poolProvider: () => RemoteMcpQueryPool
-  private readonly env: NodeJS.ProcessEnv
+  private readonly env: NodeJS.ProcessEnv | undefined
   private readonly clientDeps: RemoteMcpClientDeps
 
   constructor(deps: RemoteMcpServiceDeps = {}) {
     this.poolProvider = deps.pool ? () => deps.pool! : () => getPool() as unknown as Pool
-    this.env = deps.env ?? process.env
+    // Resolve defaults at the owning consumers (loadKmsKey and the MCP URL policy).
+    // Never store the ambient process dictionary or a snapshot of KMS material.
+    this.env = deps.env
     this.clientDeps = { env: this.env, ...(deps.clientDeps ?? {}) }
   }
 

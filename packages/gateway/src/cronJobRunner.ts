@@ -50,9 +50,10 @@ import {
   type CronRunDurabilityHooks,
   type CronRunOutcome,
 } from './cronTypes.js'
-import { isCronDelegateClaimDenied } from './delegateCronIdempotency.js'
-import { NOTIFY_MAX_CALLBACK_EPOCH, type DelegateJobStore } from './delegateJobs.js'
-import { isDelegateNotifierEffective } from './delegateSmFlag.js'
+import { isCronDelegateClaimDenied } from './contracts/cronDelegateLease.js'
+import type { DelegateJobStore } from './delegateJobs.js'
+import { NOTIFY_MAX_CALLBACK_EPOCH } from './contracts/cronDelegateLease.js'
+import { isDelegateNotifierEffective } from './gatewayRuntimeSettings.js'
 import { classifyDelegateOutputError } from './errorClassify.js'
 import { localExecutionOverride } from './localExecution.js'
 import { createLogger } from './logger.js'

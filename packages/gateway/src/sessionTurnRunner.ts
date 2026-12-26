@@ -16,6 +16,7 @@ import { paths } from '@openclaude/storage'
 import {
   isPersistentTurn,
   isUltraTurn,
+  supportsLocalNativeEffortTarget,
   type AutomaticRetryState,
   type CollabAgentPolicy,
   type EngineTurnRun,
@@ -367,7 +368,7 @@ function submitEngineTurnAttempt(args: {
   let submittedTurn: EngineTurnRun
   try {
     if ((isPersistentTurn(params.collabAgentPolicy) || isUltraTurn(params.collabAgentPolicy)) &&
-        (session.runner.engineId !== 'codex' || session.runner.executionBackend ||
+        (!supportsLocalNativeEffortTarget(session.runner.engineId, session.runner.executionBackend) ||
           session.parentSessionKey || session._advisorTurn || session._turnReadOnly)) {
       throw new Error(isPersistentTurn(params.collabAgentPolicy)
         ? '持续模式仅支持本地 Codex 主会话，本次未发送。' : 'Ultra 仅支持本地 Codex 主会话，本次未发送。')

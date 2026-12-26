@@ -6,7 +6,7 @@ import { identityCompatEnvironment } from '@openclaude/storage'
 import type { Cc5HostProfile } from '../execEnv/remoteToolCatalog.js'
 import type { LearningContextPaths } from '../learningContextBuilder.js'
 import { CCB_PLATFORM_DISALLOWED_TOOLS, type SubprocessRunnerOpts } from '../subprocessSpawnConfig.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 
 /** Never handed to a remote lane's container tool host: it makes no model calls. */
 const CC5_LANE_CREDENTIAL_ENV =

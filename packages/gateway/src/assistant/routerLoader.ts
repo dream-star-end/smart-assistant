@@ -1,3 +1,4 @@
+import { getCatalogEngineCapabilities } from '../engine/engineAdapter.js'
 import { createLogger } from '../logger.js'
 import { readFile } from 'node:fs/promises'
 import { paths } from '@openclaude/storage'
@@ -9,6 +10,7 @@ import {
   getLocalCatalogToken,
   getModelCatalogClient,
   type LocalCatalogView,
+  type LocalCatalogModel,
 } from '../modelCatalogClient.js'
 import { resolveConnectorEndpoint } from '../ocConnectorsClient.js'
 import { DecisionRouter, type PlatformLlmRouterConfig } from './decisionRouter.js'
@@ -66,6 +68,12 @@ function resolvePairedPlatformEndpoint(
   }
 }
 
+// The classifier uses the platform proxy, never an engine-reported or
+// external route. Older snapshots may omit available (true by default).
+function canRouteClassifier(model: LocalCatalogModel | null): boolean {
+  return !!model && getCatalogEngineCapabilities(model.engine)?.billingMode === 'proxy' && model.available !== false
+}
+
 function createCcbModelResolver(
   opts: LoadDecisionRouterOptions,
 ): (preferredModel: string) => Promise<string | null | undefined> {
@@ -90,15 +98,15 @@ function createCcbModelResolver(
     const canonical = view.canonicalize(preferredModel)
     if (view.isRoutable(canonical)) {
       const resolved = view.resolve(canonical)
-      if (resolved?.engine === 'ccb' && resolved.available !== false) {
+      if (canRouteClassifier(resolved)) {
         return canonical
       }
     }
     const fallback =
       view.models.find(
-        m => m.engine === 'ccb' && m.available !== false && !m.capabilityZero && view!.isRoutable(m.modelId),
+        m => canRouteClassifier(m) && !m.capabilityZero && view!.isRoutable(m.modelId),
       ) ??
-      view.models.find(m => m.engine === 'ccb' && m.available !== false && view!.isRoutable(m.modelId))
+      view.models.find(m => canRouteClassifier(m) && view!.isRoutable(m.modelId))
     return fallback ? fallback.modelId : null
   }
 }

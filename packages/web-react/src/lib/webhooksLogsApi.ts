@@ -1,3 +1,4 @@
+import { fetchWithExecutionGuard } from './api/browserTransport'
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./api/http";
 import type { AuthSession } from "./types";
 
@@ -17,7 +18,7 @@ export const webhooksLogsApi = {
   listWebhookLogs: (a: AuthSession, id: string): Promise<WebhookLogEntry[]> =>
     jsonOrThrow<{ logs?: WebhookLogEntry[] }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/webhooks/${encodeURIComponent(id)}/logs`, {
+        fetchWithExecutionGuard(`/api/webhooks/${encodeURIComponent(id)}/logs`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),

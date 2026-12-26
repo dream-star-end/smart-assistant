@@ -66,7 +66,7 @@ import {
   resolveAdvisorConsultKind,
 } from './engine/engineAdapter.js'
 import { resolveEngine } from './engine/registry.js'
-import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './modelAuthority.js'
+import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
 import type { CodexProviderConfigOverride } from './engine/codexShared.js'
 import type { AntigravityRouteOverride } from './engine/antigravityAdapter.js'

@@ -48,7 +48,7 @@ import {
 } from './util.js'
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from '../auth/containerIdentity.js'
 import {
@@ -264,7 +264,7 @@ function hasRawPathTraversal(reqUrl: string): boolean {
  *
  * Security boundary:
  *  - Raw un-normalized path is checked for dot-segments/traversal BEFORE parsing.
- *  - Response is only sent AFTER `verifyContainerIdentity` and active binding checks
+ *  - Response is only sent AFTER container identity verification and active binding checks
  *    succeed (invalid/missing auth still returns 401/409).
  *  - Never forwarded to upstream `chatgpt.com` (zero residential proxy traffic,
  *    zero upstream credential read/exposure or failure marking).
@@ -1649,6 +1649,7 @@ export function makeDefaultCodexRelayDb(): CodexRelayDb {
 
 export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'internalCodexRelay' })
+  const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
   const envUpstreamBaseUrl = deps.upstreamBaseUrl ?? readCodexUpstreamBaseUrl()
   // Validate once at construction; invalid env should fail loudly during boot
   // rather than at first user request.
@@ -1724,9 +1725,9 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
       }
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof verifyRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await verifyRequest(req, ctx)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn('identity_failed', { errcode: err.code })
@@ -2571,7 +2572,8 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
           const bytes = replayBody?.take()
           if (!bytes) break
           const next = await waitForCodexReplacement({
-            req, ctx, identity, group: binding.accountGroupId, from: egress.accountId, deps,
+            req, ctx, identity, group: binding.accountGroupId, from: egress.accountId,
+            db: deps.db, verifyRequest,
             resolveDispatcher, readBoundAccountAccessToken, signal: controller.signal,
           })
           if (!next || res.headersSent || res.destroyed || controller.signal.aborted) break
@@ -2607,7 +2609,7 @@ export function makeCodexRelayHandler(deps: CodexRelayDeps): CodexRelayHandler {
             committed: res.headersSent || res.destroyed })) break
           const bytes = replayBody.take(codexTransportModelId(rejectedRoute.modelId))
           if (!bytes) break
-          const owner = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization).catch(() => null)
+          const owner = await verifyRequest(req, ctx).catch(() => null)
           if (owner?.containerId !== identity.containerId || owner.userId !== identity.userId) break
           const next: ResolvedCodexRouteContext | null = await (deps.rebindApiRoute ?? rebindCodexApiRoute)({
             token: routeReq.token, userId: BigInt(identity.userId), containerId: identity.containerId,

@@ -6,6 +6,7 @@
  * - Read, lookup, denial, and reconciliation channels (`catalog`, `read`, `result`, `lookup-by-key`, `deny`,
  *   `rescueBinding`, `reconcile`) MUST NEVER be blocked by write controls.
  */
+import { systemActionWriteSettings } from '../configRegistry/systemActionSettings.js'
 import { SystemOperationRejected } from './operations.js'
 
 export interface SystemActionWriteControls {
@@ -56,14 +57,15 @@ function setContainsIgnoreCase(set: ReadonlySet<string>, candidate: string): boo
 }
 
 export function resolveSystemActionWriteControls(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): SystemActionWriteControls {
+  const settings = systemActionWriteSettings(env)
   return Object.freeze({
-    pgProposalsEnabled: parseBoolFlag(env.OC_SYSTEM_ACTIONS_PG_PROPOSALS),
-    pgDarkPathOps: parseNormalizedCsvSet(env.OC_SYSTEM_ACTIONS_PG_DARK_OPS),
-    globalWriteKillSwitch: parseBoolFlag(env.OC_SYSTEM_ACTIONS_WRITE_KILL_SWITCH),
-    disabledDomains: parseNormalizedCsvSet(env.OC_SYSTEM_ACTIONS_DISABLED_DOMAINS),
-    disabledOperations: parseNormalizedCsvSet(env.OC_SYSTEM_ACTIONS_DISABLED_OPS),
+    pgProposalsEnabled: parseBoolFlag(settings.pgProposals),
+    pgDarkPathOps: parseNormalizedCsvSet(settings.pgDarkOps),
+    globalWriteKillSwitch: parseBoolFlag(settings.killSwitch),
+    disabledDomains: parseNormalizedCsvSet(settings.disabledDomains),
+    disabledOperations: parseNormalizedCsvSet(settings.disabledOps),
   })
 }
 

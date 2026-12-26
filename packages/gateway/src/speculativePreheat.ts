@@ -1,3 +1,4 @@
+import { preheatOverrides } from './gatewayRuntimeSettings.js'
 import type { CodexProviderConfigOverride } from './engine/codexShared.js'
 import type { AgentSession } from './sessionTypes.js'
 import {
@@ -38,27 +39,27 @@ function parseBoundedInt(raw: string | undefined, fallback: number, min: number,
   return Math.max(min, Math.min(max, Math.floor(n)))
 }
 
-export function resolveMaxUnusedPreheats(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveMaxUnusedPreheats(env?: NodeJS.ProcessEnv): number {
   return parseBoundedInt(
-    env.OC_PREHEAT_MAX_CONCURRENT,
+    preheatOverrides(env).concurrent,
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.defaultMaxUnused),
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.minUnusedCap),
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.maxUnusedCap),
   )
 }
 
-export function resolveUnusedPreheatTtlMs(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveUnusedPreheatTtlMs(env?: NodeJS.ProcessEnv): number {
   return parseBoundedInt(
-    env.OC_PREHEAT_TTL_MS,
+    preheatOverrides(env).ttl,
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.unusedTtlMs),
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.minUnusedTtlMs),
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.maxUnusedTtlMs),
   )
 }
 
-export function resolvePreheatDebounceMs(env: NodeJS.ProcessEnv = process.env): number {
+export function resolvePreheatDebounceMs(env?: NodeJS.ProcessEnv): number {
   return parseBoundedInt(
-    env.OC_PREHEAT_DEBOUNCE_MS,
+    preheatOverrides(env).debounce,
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.defaultDebounceMs),
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.minDebounceMs),
     speculativePreheatLimits.resolve(SPECULATIVE_PREHEAT_LIMIT_IDS.maxDebounceMs),

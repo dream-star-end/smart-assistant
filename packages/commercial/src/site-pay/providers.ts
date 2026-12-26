@@ -15,6 +15,7 @@
  * - `dev_mock` is strictly gated to explicit `NODE_ENV=development|test` allowlist (#20).
  */
 
+import { paymentRuntime } from '../configRegistry/paymentRuntime.js'
 import { randomBytes } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import type { Dispatcher } from 'undici'
@@ -328,8 +329,7 @@ export class WeChatPayV3Provider implements SitePaymentProvider {
     const notifyUrl = cfg.notifyUrl.trim()
     const apiV3Key = cfg.apiV3Key.trim()
     const publicKeyId = cfg.publicKeyId?.trim() || null
-    const isProd =
-      (cfg.nodeEnv ?? process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    const isProd = paymentRuntime(cfg.nodeEnv).isProduction
 
     if (!mchId || !appId || !serialNo || !notifyUrl) {
       throw new Error('Site-Pay WeChat Pay V3 config missing required mchId/appId/serialNo/notifyUrl')
@@ -943,8 +943,7 @@ export class HupijiaoSiteProvider implements SitePaymentProvider {
   constructor(cfg: HupijiaoSiteProviderConfig) {
     this.cfg = cfg
     this.endpoint = (cfg.endpoint ?? 'https://api.xunhupay.com').replace(/\/+$/, '')
-    this.isProduction =
-      (cfg.nodeEnv ?? process.env.NODE_ENV ?? '').trim().toLowerCase() === 'production'
+    this.isProduction = paymentRuntime(cfg.nodeEnv).isProduction
     this.fetchImpl = cfg.fetchImpl ?? fetch
   }
 

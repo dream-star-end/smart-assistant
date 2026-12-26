@@ -151,6 +151,29 @@ describe("AccountsPage", () => {
     expect(screen.getByText("Codex 订阅账号 · 1 条")).toBeTruthy();
   });
 
+  test.each(["session", "api_key"])("Cursor %s: 仅会话凭据展示 Sand 与 Box 操作", async (credential) => {
+    const account = {
+      ...ROW, provider: "cursor", cursor_credential_kind: credential, cursor_quota_class: "other_ok",
+      oauth_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    const defaults = adminGet.getMockImplementation()!;
+    adminGet.mockImplementation((path: string) =>
+      path === "/accounts" ? Promise.resolve({ rows: [account] }) : defaults(path),
+    );
+    renderPage(<AccountsPage />);
+    const table = (await screen.findByText("acct-tokyo")).closest("section")!;
+    expect(within(table).queryByTitle("OAuth 到期")).toBeNull();
+    expect(within(table).getByText("套餐 / 账期")).toBeTruthy();
+    fireEvent.pointerDown(within(table).getByRole("button", { name: "更多操作" }), {
+      button: 0, ctrlKey: false, pointerType: "mouse",
+    });
+    expect(await screen.findByRole("menuitem", { name: /重置配额分类/ })).toBeTruthy();
+    for (const name of ["Cursor 额度 / 用量", "Box 内的 Claude Code 账号", "立即刷新 Sand 用量"]) {
+      expect(Boolean(screen.queryByRole("menuitem", { name }))).toBe(credential === "session");
+    }
+    expect(screen.queryByRole("menuitem", { name: "立即刷新 Grok 额度" })).toBeNull();
+  });
+
   const GROK_ROW = {
     ...ROW,
     id: "12",

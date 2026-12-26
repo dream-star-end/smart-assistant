@@ -11,6 +11,7 @@ import {
   type RemoteNodeStatus,
   type RemoteProfileStatus,
   type RemoteQuotaWindow,
+  remoteProfilePolicy,
   toRemotePoolModelId,
 } from '../remoteBrainPoolModels.js'
 import type { RemoteDriverRegistryEntry } from '../remotePool/registry.js'
@@ -81,7 +82,7 @@ export function mapProfileRow(
   const v4Readiness = evaluateV4ProfileReadiness(r, regMap)
   const executionReady = v4Readiness.isV4
     ? v4Readiness.ready
-    : r.engine === 'codex'
+    : remoteProfilePolicy(r.engine)?.probe === 'snapshot'
       ? codexExecutionReady(r)
       : undefined
   return {

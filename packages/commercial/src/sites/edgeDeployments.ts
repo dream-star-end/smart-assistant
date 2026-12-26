@@ -1,23 +1,20 @@
 import { existsSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { join, sep } from 'node:path'
+import {
+  MAX_RETAINED_SITE_DEPLOYMENTS_CAP,
+  resolveMaxRetainedSiteDeployments,
+} from '../configRegistry/siteRuntime.js'
 import { atomicWriteJson } from '@openclaude/kernel'
 import { collectBundleFromRelease, readJsonIfExists } from './edgeHealthAndDbBackup.js'
 import type { StoredSiteMeta } from './edgeServerHandlers.js'
 import { SitesError } from './types.js'
 
-export const DEFAULT_MAX_RETAINED_SITE_DEPLOYMENTS = 5
-export const MIN_RETAINED_SITE_DEPLOYMENTS = 2
-export const MAX_RETAINED_SITE_DEPLOYMENTS_CAP = 20
-
-export function resolveMaxRetainedSiteDeployments(
-  raw = process.env.OC_SITES_MAX_RETAINED_DEPLOYMENTS,
-): number {
-  const trimmed = typeof raw === 'string' ? raw.trim() : ''
-  if (!trimmed || !/^-?\d+$/.test(trimmed)) return DEFAULT_MAX_RETAINED_SITE_DEPLOYMENTS
-  const parsed = Number.parseInt(trimmed, 10)
-  if (!Number.isFinite(parsed)) return DEFAULT_MAX_RETAINED_SITE_DEPLOYMENTS
-  return Math.max(MIN_RETAINED_SITE_DEPLOYMENTS, Math.min(MAX_RETAINED_SITE_DEPLOYMENTS_CAP, parsed))
-}
+export {
+  DEFAULT_MAX_RETAINED_SITE_DEPLOYMENTS,
+  MIN_RETAINED_SITE_DEPLOYMENTS,
+  MAX_RETAINED_SITE_DEPLOYMENTS_CAP,
+  resolveMaxRetainedSiteDeployments,
+} from '../configRegistry/siteRuntime.js'
 
 export const MAX_RETAINED_SITE_DEPLOYMENTS = resolveMaxRetainedSiteDeployments()
 

@@ -4,6 +4,7 @@
  * Moved verbatim out of api.ts — FINDINGS §8 (cc2), OCV5-475. api.ts
  * imports these back and re-exports its former exports, so its import surface is unchanged.
  */
+import { fetchWithExecutionGuard } from './browserTransport'
 import type { AuthRefreshResponseContract } from "@openclaude/protocol/httpContractsTypes";
 import type { AuthSession, RefreshOutcome, RefreshResult } from "../types";
 import { reportClientFriction } from "../clientFriction";
@@ -103,7 +104,7 @@ async function refreshAttempt(signal: AbortSignal): Promise<RawRefreshOutcome> {
     // keepalive（OCV5-636）：refresh 在途时页面被关/跳走/F5，普通 fetch 会被取消，但服务端已轮换
     // oc_rt —— Set-Cookie 丢失后浏览器一直带旧 token，45s 宽限一过就被判 theft 整族吊销（所有
     // tab 一起掉登录）。keepalive 让请求在文档卸载后照常完成，新 cookie 仍落进 cookie 罐。
-    res = await fetch("/api/auth/refresh", {
+    res = await fetchWithExecutionGuard("/api/auth/refresh", {
       method: "POST",
       credentials: "include",
       keepalive: true,
@@ -566,18 +567,12 @@ export async function jsonOrThrow<T>(p: Promise<Response> | Response): Promise<T
   return body;
 }
 
-/** Local execution capability; never accepted from model/card JSON. */
-export type RequestExecutionGuard = { signal?: AbortSignal; assertCurrent: () => void }
-export function fetchWithExecutionGuard(input: RequestInfo | URL, init: RequestInit, guard?: RequestExecutionGuard): Promise<Response> {
-  guard?.assertCurrent()
-  if (guard?.signal?.aborted) throw new DOMException('aborted', 'AbortError')
-  return fetch(input, { ...init, ...(guard ? { signal: guard.signal } : {}) })
-}
+export { fetchWithExecutionGuard, type RequestExecutionGuard } from './browserTransport'
 
 /** Authenticated fetch with transparent refresh, credentials, Bearer header, and epoch fence. */
 export async function fetchAuthenticated(auth: AuthSession, path: string, init?: RequestInit): Promise<Response> {
   const res = await callWithRefresh(auth, (token) =>
-    fetch(path, {
+    fetchWithExecutionGuard(path, {
       ...init,
       credentials: "include",
       headers: { ...bearerHeaders(token, init?.body !== undefined), ...init?.headers },

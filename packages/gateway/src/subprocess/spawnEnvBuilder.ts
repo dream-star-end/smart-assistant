@@ -7,7 +7,7 @@
 import { resolve } from 'node:path'
 import type { ServiceTier } from '@openclaude/protocol'
 import { identityCompatEnvironment, paths as storagePaths } from '@openclaude/storage'
-import { CCB_ADVISOR_HERMETIC_ENV } from '../advisorMode.js'
+import { CCB_ADVISOR_HERMETIC_ENV } from '../contracts/launchNames.js'
 import { boxAutoCompactWindowEnv } from '../boxContextBudget.js'
 import type { CcbTranscriptRestoreSocket } from '../ccbTranscriptRestore.js'
 import { figcheckTurnIdEnv } from '../figcheckRounds.js'
@@ -31,7 +31,7 @@ import {
   isOfficialClaudeCursorSandLoopbackEnv,
   usesStaticFirstPromptLayout,
 } from '../subprocessSpawnConfig.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import type { SpawnOpts } from '../terminalBackend.js'
 
 /**

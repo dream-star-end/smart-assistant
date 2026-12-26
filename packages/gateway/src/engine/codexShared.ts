@@ -24,7 +24,7 @@ import {
   type PlatformReasoningEffort,
 } from '@openclaude/protocol'
 import { createLogger } from '../logger.js'
-import { isEngineLocalTurnExempt } from '../modelAuthority.js'
+import { codexFeatureSettings, isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 
 const log = createLogger({ module: 'codexShared' })
 
@@ -211,7 +211,7 @@ function envFlagExplicitOn(value: string | undefined): boolean {
  * 不依赖 collaborationMode / multi_agent_v2,关闭本 feature 不影响其可用性。
  */
 export function buildCodexMultiAgentDisableArgs(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = codexFeatureSettings(),
 ): string[] {
   if (envFlagExplicitOn(env.OC_CODEX_NATIVE_MULTI_AGENT)) return []
   return ['-c', 'features.multi_agent_v2=false']
@@ -235,7 +235,7 @@ export function buildCodexMultiAgentDisableArgs(
  */
 export function buildCodexReasoningSummaryArgs(
   provider: string | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = codexFeatureSettings(),
 ): string[] {
   if (provider !== 'codex-native') return []
   if (!envFlagDefaultTrue(env.OC_CODEX_REASONING_SUMMARY)) return []

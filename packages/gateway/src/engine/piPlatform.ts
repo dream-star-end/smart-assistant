@@ -41,8 +41,8 @@ import {
 } from '@openclaude/storage'
 import { resolveProjectedMcpServers, toPiMcpServerEntry } from './mcpProjectionHelper.js'
 import { issueParentCallerToken } from '../delegateContext.js'
-import { delegateMcpBudgetEnvironment } from '../delegateMcpBudget.js'
-import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import { configuredDelegateMcpBudgetEnvironment } from '../contracts/engineMcpBudget.js'
+import { resolveMcpMemoryLaunch } from './memoryMcpLaunch.js'
 import {
   OPENCLAUDE_REMOTE_MCP_SERVER_ID,
   OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
@@ -50,7 +50,7 @@ import {
   hasRemoteMcpBridgeEndpoint,
   resolveMcpRemoteBridgeLaunch,
 } from '../mcpRemoteBridgeEntry.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { renderPiHashEditExtensionSource } from './piHashEditExtension.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 
@@ -383,7 +383,8 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
   let refreshMcpCaller: PiPlatformProjection['refreshMcpCaller']
   const advertisedMcpTools: string[] = []
   const servers: Record<string, unknown> = {}
-  const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+  const launchEnv = process.env
+  const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx', env: launchEnv })
   if (mcpLaunch && input.gatewayToken) {
     const tokenFile = join(launchAgentDir, 'gateway-token')
     const delegateContextFile = join(launchAgentDir, 'delegate-context')
@@ -402,13 +403,13 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
       finally { rmSync(tmp, { force: true }) }
     }
 
-    const baselineSkillsDir = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
+    const baselineSkillsDir = launchEnv.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
     servers[PI_MCP_SERVER] = {
       command: mcpLaunch.command,
       args: [...mcpLaunch.args],
       timeout: PI_MCP_TOOL_TIMEOUT_SEC,
       env: {
-        ...delegateMcpBudgetEnvironment(PI_MCP_TOOL_TIMEOUT_SEC * 1000),
+        ...configuredDelegateMcpBudgetEnvironment(PI_MCP_TOOL_TIMEOUT_SEC * 1000),
         OPENCLAUDE_AGENT_ID: input.agentId,
         OC_AGENT_ID: input.agentId,
         ...identityCompatEnvironment(input.identityCompat),

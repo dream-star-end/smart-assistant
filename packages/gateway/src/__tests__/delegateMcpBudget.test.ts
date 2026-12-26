@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { ccbDelegateMcpBudgetEnvironment, delegateMcpBudgetEnvironment } from '../delegateMcpBudget.js'
 import {
-  ccbDelegateMcpBudgetEnvironment,
   DELEGATE_MCP_REPLY_MARGIN_MS,
-  delegateMcpBudgetEnvironment,
+  configuredDelegateMcpBudgetEnvironment,
   GROK_MCP_TOOL_TIMEOUT_SEC,
-} from '../delegateMcpBudget.js'
+} from '../contracts/engineMcpBudget.js'
 
 const budget = (env: Record<string, string>) => Number(env.OPENCLAUDE_DELEGATE_MCP_BUDGET_MS)
 
 describe('delegate MCP foreground budget', () => {
   it('lets a seven-minute Grok fan-out finish before its configured tools/call deadline', () => {
-    const ms = budget(delegateMcpBudgetEnvironment(GROK_MCP_TOOL_TIMEOUT_SEC * 1000))
+    const ms = budget(configuredDelegateMcpBudgetEnvironment(GROK_MCP_TOOL_TIMEOUT_SEC * 1000))
     assert.ok(ms > 7 * 60_000)
     assert.equal(ms, 585_000)
     assert.ok(ms < GROK_MCP_TOOL_TIMEOUT_SEC * 1000)

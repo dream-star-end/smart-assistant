@@ -48,6 +48,7 @@ import { CLIP_POINTS, contactSheet } from '../orchestrator/qa.js'
 import { speechParts } from '../orchestrator/speech.js'
 import { gptImageAdapter } from '../providers/adapters/gptImage.js'
 import { grokCharged } from '../providers/charges.js'
+import { studioFlowChannel } from '../providers/flowCapabilities.js'
 import type { ProviderRegistry } from '../providers/registry.js'
 import {
   type MediaInput,
@@ -923,7 +924,7 @@ export async function collectUpstreamInputs(
             ? out.hasAudio
             : undefined
     const flowJob =
-      (take?.provider === 'flow-video' || take?.provider === 'flow-image') &&
+      take && studioFlowChannel(take.provider) &&
       take.provider_ref?.table === 'flow_media_jobs'
         ? str(take.provider_ref.id) || undefined
         : undefined

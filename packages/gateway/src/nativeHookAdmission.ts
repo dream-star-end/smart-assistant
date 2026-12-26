@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { isAllowedDelegateModel, isAntigravityEngineModel, STATIC_KEY_INBOUND_MODEL_IDS } from '@openclaude/protocol'
+import { isAllowedDelegateModel } from '@openclaude/protocol'
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
 import { resolveMemberDelegationsPerTurn, type DelegateRuntimeHost } from './delegateRuntime.js'
-import { observeNativeDelegation } from './engine/nativeDelegation.js'
+import { nativeHookTool, observeNativeDelegation } from './engine/nativeDelegation.js'
 import { nativeRuns } from './nativeRuns.js'
 
 /** Capture the gateway owner at token issue, not from the hook's model-controlled
@@ -18,11 +18,10 @@ export function bindNativeHookAdmission(host: DelegateRuntimeHost, parent: strin
   const owner = session?.userId
   const mode = session?._collabModeTurn
   return (tool: string, callId?: string, args: Readonly<Record<string, unknown>> = {}): boolean => {
-    const engine = tool.toLowerCase() === 'invoke_subagent' ? 'antigravity' : 'ccb'
-    if (engine === 'ccb' && (!/^(Agent|Task)$/i.test(tool) || !callId)) return false
-    if (!model || !isAllowedDelegateModel(model) || model.endsWith('-remote') ||
-        !(engine === 'antigravity' ? isAntigravityEngineModel(model) :
-          STATIC_KEY_INBOUND_MODEL_IDS.includes(model))) return false
+    const signature = nativeHookTool(tool)
+    if (!signature || (signature.requiresCallId && !callId)) return false
+    if (!model || !isAllowedDelegateModel(model) || model.endsWith('-remote') || !signature.matchesModel(model)) return false
+    const { engine } = signature
     // Model switching or a different execution target requires platform
     // routing. Do not interpret user-provided aliases as same-model evidence.
     if (Object.keys(args).some(k => /^(model|model_?id|model_?name|execution_?target)$/i.test(k))) return false

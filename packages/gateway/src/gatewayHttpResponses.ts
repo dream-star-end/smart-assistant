@@ -6,8 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { withUserError } from '@openclaude/protocol'
 import type { Logger } from './logger.js'
 import { localExecutionRejectCode, type LocalExecutionRejectCode } from './modelCatalogClient.js'
-import { mapLocalExecutionRejectCodeToHttp } from './routes/autoDreamMountHandlers.js'
-import { readJsonBodySafe } from './routes/skillEvalHandlers.js'
+import { mapLocalExecutionRejectCodeToHttp, readJsonBodySafe } from './contracts/requestIo.js'
 
 export function sendGatewayJson(res: ServerResponse, code: number, body: unknown): void {
   res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' })

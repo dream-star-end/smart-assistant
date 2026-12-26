@@ -60,7 +60,7 @@ function fetchInboxUnreadSnapshot(a: AuthSession): Promise<InboxUnreadSnapshot> 
     unread_by_category?: InboxUnreadByCategory;
   }>(
     callWithRefresh(a, (t) =>
-      fetch("/api/me/messages/unread_count", {
+      fetchWithExecutionGuard("/api/me/messages/unread_count", {
         credentials: "include",
         headers: bearerHeaders(t),
       }),

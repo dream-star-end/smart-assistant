@@ -1,3 +1,4 @@
+import { fetchWithExecutionGuard } from './api/browserTransport'
 import type { Agent } from "./agents";
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./api";
 import type { AuthSession, MarketplaceCard } from "./types";
@@ -134,7 +135,7 @@ export const expertLocalApi = {
   async listLocalAgents(auth: AuthSession): Promise<LocalAgentRecord[]> {
     const result = await jsonOrThrow<{ agents?: LocalAgentRecord[] } | LocalAgentRecord[]>(
       callWithRefresh(auth, (token) =>
-        fetch("/api/agents", {
+        fetchWithExecutionGuard("/api/agents", {
           credentials: "include",
           headers: bearerHeaders(token),
         }),
@@ -150,7 +151,7 @@ export const expertLocalApi = {
   ): Promise<LocalAgentRecord> {
     const result = await jsonOrThrow<{ agent?: LocalAgentRecord }>(
       callWithRefresh(auth, (token) =>
-        fetch("/api/agents", {
+        fetchWithExecutionGuard("/api/agents", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -171,7 +172,7 @@ export const expertLocalApi = {
   ): Promise<LocalAgentRecord> {
     const result = await jsonOrThrow<{ agent?: LocalAgentRecord }>(
       callWithRefresh(auth, (token) =>
-        fetch(`/api/agents/${encodeURIComponent(id)}`, {
+        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(id)}`, {
           method: "PUT",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -188,7 +189,7 @@ export const expertLocalApi = {
   async deletePrivateAgent(auth: AuthSession, id: string): Promise<void> {
     const result = await jsonOrThrow<{ ok?: boolean }>(
       callWithRefresh(auth, (token) =>
-        fetch(`/api/agents/${encodeURIComponent(id)}`, {
+        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(id)}`, {
           method: "DELETE",
           credentials: "include",
           headers: bearerHeaders(token),
@@ -203,7 +204,7 @@ export const expertLocalApi = {
   async getAgentPersona(auth: AuthSession, id: string): Promise<AgentPersonaDocument> {
     const doc = await jsonOrThrow<AgentPersonaDocument>(
       callWithRefresh(auth, (token) =>
-        fetch(`/api/agents/${encodeURIComponent(id)}/persona`, {
+        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(id)}/persona`, {
           credentials: "include",
           headers: bearerHeaders(token),
         }),
@@ -218,7 +219,7 @@ export const expertLocalApi = {
   async saveAgentPersona(auth: AuthSession, id: string, text: string): Promise<void> {
     const result = await jsonOrThrow<{ ok?: boolean }>(
       callWithRefresh(auth, (token) =>
-        fetch(`/api/agents/${encodeURIComponent(id)}/persona`, {
+        fetchWithExecutionGuard(`/api/agents/${encodeURIComponent(id)}/persona`, {
           method: "PUT",
           credentials: "include",
           headers: bearerHeaders(token, true),
@@ -243,7 +244,7 @@ export const expertLocalApi = {
     }).toString();
     const res = await jsonOrThrow<MarketplaceAgentSearchPage>(
       callWithRefresh(auth, (token) =>
-        fetch(`/api/marketplace/search?${queryStr}`, {
+        fetchWithExecutionGuard(`/api/marketplace/search?${queryStr}`, {
           credentials: "include",
           headers: bearerHeaders(token),
         }),
@@ -265,7 +266,7 @@ export const expertLocalApi = {
   ): Promise<MyPublishDraftDetail> {
     const res = await jsonOrThrow<{ detail?: MyPublishDraftDetail }>(
       callWithRefresh(auth, (token) =>
-        fetch(`/api/marketplace/my-publishes/${encodeURIComponent(versionId)}`, {
+        fetchWithExecutionGuard(`/api/marketplace/my-publishes/${encodeURIComponent(versionId)}`, {
           credentials: "include",
           cache: "no-store",
           headers: bearerHeaders(token),

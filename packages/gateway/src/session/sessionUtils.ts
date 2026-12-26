@@ -11,6 +11,7 @@ import {
   normalizeTurnErrorCode,
 } from '@openclaude/protocol'
 import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
+import { lookupRecentTerminalEntry } from '../contracts/routeTurnControl.js'
 import {
   BOX_ACTIVE_TURN_IDLE_MS,
   BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,
@@ -21,6 +22,15 @@ import { collectSessionOutputAssets } from '../projectAssetCollector.js'
 import { log } from '../sessionManagerLog.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { ParsedVerdict } from './types.js'
+
+export {
+  type RecentTerminalEntry,
+  PRE_ADMISSION_STOP_TTL_MS,
+  PRE_START_STOP_TTL_MS,
+  lookupRecentTerminalEntry,
+  preStartStopKey,
+  stopControlSendAttempt,
+} from '../contracts/routeTurnControl.js'
 
 export {
   BOX_ACTIVE_TURN_IDLE_MS,
@@ -45,9 +55,6 @@ export function _wireTerminalCodeForTape(
 const _lim = createLimitRegistry()
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'gateway.session_utils', tier, unit, rationale, onHit, owner: 'gateway', value }); return _lim.resolve(id) }
 export const RESUME_MAP_INACTIVE_TTL_MS = reg('gateway.session_utils.resume_map_inactive_ttl_ms', 90 * 24 * 60 * 60 * 1000, 'ms', 'Inactive resume-map retention window before pruning stale session entries', 'L2_budget')
-
-export const PRE_START_STOP_TTL_MS = reg('gateway.session_utils.pre_start_stop_ttl_ms', 10 * 60_000, 'ms', 'Pre-start stop tombstone TTL covering slow engine startup', 'L2_budget')
-export const PRE_ADMISSION_STOP_TTL_MS = reg('gateway.session_utils.pre_admission_stop_ttl_ms', 30_000, 'ms', 'Pre-admission stop marker TTL before queue admission expires', 'L2_budget')
 
 export const TRANSIENT_RETRY_INPUT = '上一条消息因上游瞬时错误中断，请继续完成该任务。'
 export const MODEL_THINKING_WORKING_DETAIL = 'thinking'
@@ -140,12 +147,6 @@ export function scheduleSessionOutputAssetCollection(opts: {
   })
 }
 
-export interface RecentTerminalEntry {
-  clientMessageId: string
-  outcome: 'completed' | 'interrupted' | 'crashed'
-  errorCode?: string
-}
-
 export function recordRecentTerminal(
   session: AgentSession,
   clientMessageId: string,
@@ -170,15 +171,6 @@ export function recordRecentTerminal(
   while (ring.length > RECENT_TERMINAL_RING_CAP) ring.shift()
 }
 
-export function lookupRecentTerminalEntry(
-  session: AgentSession,
-  clientMessageId: string,
-  options: { masterAuthoritative?: boolean } = {},
-): RecentTerminalEntry | undefined {
-  if (options.masterAuthoritative) return undefined
-  return session._recentTerminalRing?.find((e) => e.clientMessageId === clientMessageId)
-}
-
 export function lookupRecentTerminal(
   session: AgentSession,
   clientMessageId: string,
@@ -193,26 +185,12 @@ export function takeDurableEventOrdinal(session: AgentSession): number {
   return ordinal
 }
 
-export function stopControlSendAttempt(controlId: unknown, clientMessageId: string): number | undefined {
-  if (typeof controlId !== 'string') return undefined
-  const base = `control:stop:${clientMessageId}`
-  if (controlId === base) return 0
-  const match = controlId.startsWith(`${base}:attempt:`)
-    ? /^(\d{1,9})$/.exec(controlId.slice(base.length + ':attempt:'.length))
-    : null
-  return match ? Number(match[1]) : undefined
-}
-
 export function messageSendAttempt(idempotencyKey: unknown, clientMessageId: string): number | undefined {
   if (typeof idempotencyKey !== 'string') return undefined
   const prefix = `web:${clientMessageId}:`
   if (!idempotencyKey.startsWith(prefix)) return undefined
   const match = /^(\d{1,9})$/.exec(idempotencyKey.slice(prefix.length))
   return match ? Number(match[1]) : undefined
-}
-
-export function preStartStopKey(peerId: string, clientMessageId: string): string {
-  return `${peerId.replace(/[^a-zA-Z0-9_-]/g, '_')}\u0000${clientMessageId}`
 }
 
 export function activeGoalAttribution(session: AgentSession):

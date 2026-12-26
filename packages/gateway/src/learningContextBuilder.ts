@@ -28,8 +28,16 @@ import {
 import { decideEngineCwd, resolveDesktopWorkspaceDir } from './engineCwd.js'
 import { probeDesktopNativeContext } from './execEnv/desktopNativeContext.js'
 import { isDesktopExecEnvEnabled } from './execEnv/desktopNodeToolHelpers.js'
-import { renderCcbGoalPrompt } from './goalPrompt.js'
-import type { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
+import { renderCcbGoalPrompt } from './contracts/engineGoalPrompt.js'
+import {
+  baselineSkillsEnv,
+  ccbMcpDeadlineSettings,
+  desktopNativeProbeSettings,
+  desktopWorkspaceSettings,
+  officialClaudeBinaryPath,
+  platformHome,
+} from './gatewayRuntimeSettings.js'
+import type { resolveMcpMemoryLaunch } from './engine/memoryMcpLaunch.js'
 import {
   OPENCLAUDE_REMOTE_MCP_SERVER_ID,
   buildRemoteMcpBridgeEnv,
@@ -108,7 +116,7 @@ export function resolveHarnessBinaryLaunch(input: {
 } {
   if (input.harness === 'official-cc') {
     assertOfficialCcSpawnPreconditions(input.opts)
-    const command = process.env.OPENCLAUDE_OFFICIAL_CLAUDE_PATH?.trim() || '/usr/local/bin/claude'
+    const command = officialClaudeBinaryPath()
     if (!isAbsolute(command)) {
       throw new Error('Official Claude Code binary path must be absolute')
     }
@@ -165,7 +173,7 @@ export function readSessionRepoSnapshot(input: {
       repoSnapshot = null
     }
   }
-  const desktopWorkspaceDir = resolveDesktopWorkspaceDir(process.env, process.platform, input.opts.agentBaseDir)
+  const desktopWorkspaceDir = resolveDesktopWorkspaceDir(desktopWorkspaceSettings(), process.platform, input.opts.agentBaseDir)
   const isReady = repoSnapshot?.status === 'ready' && Boolean(repoSnapshot.workspaceDir)
   const effectiveAddDir =
     isReady && repoSnapshot?.workspaceDir
@@ -349,7 +357,7 @@ export async function finalizeExtraPromptArtifact(input: {
     agentBaseDir: opts.agentBaseDir,
     repoSnapshot: input.repoSnapshot,
     projectBound: Boolean(opts.projectId),
-    desktopWorkspaceDir: resolveDesktopWorkspaceDir(process.env, process.platform, opts.agentBaseDir),
+    desktopWorkspaceDir: resolveDesktopWorkspaceDir(desktopWorkspaceSettings(), process.platform, opts.agentBaseDir),
   })
   const freshPrompt: FrozenPromptBuild = {
     content: promptResult.content,
@@ -447,7 +455,7 @@ function toMcpConfigEntry(srv: McpServerConfig): McpConfigEntry {
 
 /** Only remote tool lanes on the desktop have a built-in Node host instead of container MCPs. */
 export function isDesktopNativeToolContext(toolOnly: boolean): boolean {
-  return toolOnly && isDesktopExecEnvEnabled(process.env)
+  return toolOnly && isDesktopExecEnvEnabled(desktopWorkspaceSettings())
 }
 
 /**
@@ -485,22 +493,23 @@ export function writeLearningMcpConfig(input: {
       })}\n`,
       { mode: 0o600 },
     )
+    const home = platformHome()
     mcpServers['openclaude-memory'] = {
       type: 'stdio',
       command: mcpLaunch.command,
       args: mcpLaunch.args,
       env: {
-        ...ccbDelegateMcpBudgetEnvironment(process.env, { toolOnly: input.toolOnly }),
+        ...ccbDelegateMcpBudgetEnvironment(ccbMcpDeadlineSettings(), { toolOnly: input.toolOnly }),
         OPENCLAUDE_AGENT_ID: opts.agentId,
         OPENCLAUDE_ADVISOR_READ_ONLY: input.readOnly ? '1' : '0',
         ...(assistantOrchestrator ? { OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' } : {}),
         OC_AGENT_ID: opts.agentId,
         ...identityCompatEnvironment(opts.identityCompat),
         ...(opts.projectId ? { OPENCLAUDE_PROJECT_ID: opts.projectId } : {}),
-        ...(isProjectSearchEnabled(process.env)
+        ...(isProjectSearchEnabled()
           ? { OC_PROJECT_CONTEXT: '1', OC_P5_PROJECT_SEARCH: '1' }
           : {}),
-        ...(process.env.OPENCLAUDE_HOME ? { OPENCLAUDE_HOME: process.env.OPENCLAUDE_HOME } : {}),
+        ...(home ? { OPENCLAUDE_HOME: home } : {}),
         OPENCLAUDE_SESSION_KEY: opts.sessionKey,
         ...(opts.systemHelpContextFile
           ? { OPENCLAUDE_SYSTEM_HELP_CONTEXT_FILE: opts.systemHelpContextFile }
@@ -510,9 +519,7 @@ export function writeLearningMcpConfig(input: {
         OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
         OPENCLAUDE_DELEGATION_DEPTH: String(opts.delegationDepth ?? 0),
         ...input.engineEnv,
-        ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
-          ? { OPENCLAUDE_BASELINE_SKILLS_DIR: process.env.OPENCLAUDE_BASELINE_SKILLS_DIR }
-          : {}),
+        ...baselineSkillsEnv(),
         ...(opts.skillEvalMode ? { OPENCLAUDE_SKILL_EVAL_MODE: '1' } : {}),
         ...(opts.skillEvalExclude ? { OPENCLAUDE_SKILL_EVAL_EXCLUDE: opts.skillEvalExclude } : {}),
         ...(opts.skillEvalDraft
@@ -531,7 +538,7 @@ export function writeLearningMcpConfig(input: {
   }
 
   // Built-in: openclaude-remote-mcp (credential-isolated Remote MCP bridge)
-  if (!nativeDesktop && !input.readOnly && !assistantOrchestrator && !opts.skillEvalMode && hasRemoteMcpBridgeEndpoint(process.env)) {
+  if (!nativeDesktop && !input.readOnly && !assistantOrchestrator && !opts.skillEvalMode && hasRemoteMcpBridgeEndpoint()) {
     try {
       const remoteMcpLaunch = resolveMcpRemoteBridgeLaunch(opts.config.auth.claudeCodePath, {
         fallback: input.toolOnly ? 'node-tsx' : 'npx-tsx',
@@ -541,7 +548,7 @@ export function writeLearningMcpConfig(input: {
           type: 'stdio',
           command: remoteMcpLaunch.command,
           args: remoteMcpLaunch.args,
-          env: buildRemoteMcpBridgeEnv({ openclaudeHome: process.env.OPENCLAUDE_HOME }),
+          env: buildRemoteMcpBridgeEnv({ openclaudeHome: platformHome() }),
         }
       }
     } catch (err) {
@@ -587,7 +594,7 @@ export async function verifyDesktopNativeToolContext(input: {
   config: OpenClaudeConfig
 }): Promise<void> {
   await probeDesktopNativeContext({
-    env: process.env,
+    env: desktopNativeProbeSettings(),
     workspaceDir: input.workspaceDir,
     disallowedTools: CCB_PLATFORM_DISALLOWED_TOOLS,
     prepare: async (sessionDir, cwd) => {

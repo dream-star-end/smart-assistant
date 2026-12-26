@@ -1,3 +1,5 @@
+import { preheatRequiresRoute } from './contracts/enginePreheat.js'
+import { dispatchSweepPeriod } from './gatewayRuntimeSettings.js'
 import { officeFor } from './assistant/officeControl.js'
 import { rankReady } from './assistant/workPlan.js'
 import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
@@ -272,7 +274,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   }
 
   try {
-    await reconcileDelegateBootState(this, process.env)
+    await reconcileDelegateBootState(this)
     const summary = await recoverInterruptedSendToAgentIntents(
       (intent) => this._deliverInterruptedSendToAgentIntent(intent),
       process.env,
@@ -1337,7 +1339,7 @@ export async function bootAutoResume(this: GatewayLifecycleHost): Promise<void> 
       })
       // As sessionPreheat: a Codex pre-warm without its route would check the chat's
       // thread against the local rollout store and drop a remote lane's thread id.
-      if (preExec?.engine === 'codex') {
+      if (preheatRequiresRoute(preExec?.engine)) {
         this.log.info('engine_preheat_skipped', { sessionKey, outcome: 'skipped_route_unknown' })
         continue
       }
@@ -1420,9 +1422,7 @@ export function _startTurnDispatchRecoveryLoop(
   if (this._turnDispatchRecoveryTimer) return
   // e2e 用 OC_TURN_DISPATCH_SWEEP_MS 压缩 tick 周期复现"sweep 撞在飞 turn"场景;
   // 生产不设 → 60s。clamp 防误配(过小空转,过大失去收敛时效)。
-  const envMs = Number(process.env.OC_TURN_DISPATCH_SWEEP_MS)
-  const RETRY_MS =
-    Number.isFinite(envMs) && envMs > 0 ? Math.min(Math.max(envMs, 1_000), 600_000) : 60_000
+  const RETRY_MS = dispatchSweepPeriod()
   this._turnDispatchRecoveryTimer = setInterval(() => {
     void (async () => {
       try {

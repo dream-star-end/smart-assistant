@@ -6,12 +6,11 @@ import { createLogger } from '../../logger.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { paths } from '@openclaude/storage'
 import { hashConsultTurnToken, issueConsultTurnToken, issueMcpCallerToken, issueParentCallerToken } from '../../delegateContext.js'
-import { hasRemoteMcpBridgeEndpoint } from '../../mcpRemoteBridgeEntry.js'
 import { projectedMcpServersFingerprint, resolveProjectedMcpServers } from '../mcpProjectionHelper.js'
 import { hasActiveAntigravityBrokerHookProvider } from '../antigravityBrokerHook.js'
 import {
+  antigravityProjectionEnvironment,
   cleanupAntigravityLaunch,
   isAntigravityLaunchLeaseActive,
   type AntigravityPlatformInput,
@@ -250,12 +249,11 @@ export function buildAntigravityProjectionFingerprint(
   input: Omit<AntigravityPlatformInput, 'credential' | 'traceId'>,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  const openClaudeHome = env.OPENCLAUDE_HOME?.trim() || paths.home
+  const { openClaudeHome, baselineSkillsDir, rawLocalSwarmCap, remoteBridgeEnv } = antigravityProjectionEnvironment(env)
   const hermeticNoTools = input.hermeticNoTools === true
   const readOnly = input.readOnly === true || hermeticNoTools
   const assistantOrchestrator = input.assistantOrchestrator === true
-  const probeEnv: NodeJS.ProcessEnv = { ...env, OPENCLAUDE_HOME: openClaudeHome }
-  const remoteMcpEnabled = !readOnly && !assistantOrchestrator && !input.skillEvalMode && hasRemoteMcpBridgeEndpoint(probeEnv)
+  const remoteMcpEnabled = remoteBridgeEnv({ readOnly, assistantOrchestrator, skillEvalMode: Boolean(input.skillEvalMode) }) !== null
   const gatewayTokenHash = input.gatewayToken
     ? createHash('sha256').update(input.gatewayToken, 'utf8').digest('hex').slice(0, 16)
     : ''
@@ -303,8 +301,8 @@ export function buildAntigravityProjectionFingerprint(
         hermeticNoTools,
         input.workspaceCwd ?? null,
         input.swarmPlaybookPolicy ?? null,
-        env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || null,
-        env.OC_MAX_CONCURRENT_LOCAL_SWARMS ?? null,
+        baselineSkillsDir ?? null,
+        rawLocalSwarmCap ?? null,
         remoteMcpEnabled,
         hasBrokerHook,
         ...(configuredMcpFp ? [`mcp:${configuredMcpFp}`] : []),

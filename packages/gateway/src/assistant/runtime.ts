@@ -1,3 +1,4 @@
+import { isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 import { createLogger } from '../logger.js'
 import { sendJobId } from './receiptLedger.js'
 import { attachOffice, markOfficeHeartbeat } from './officeControl.js'
@@ -15,7 +16,8 @@ import {
   type AssistantRouteDecision,
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
-import { stripSwarmCommandPrefix, type AssistantRoutesIo } from '../routes/assistant.js'
+import type { AssistantRoutesIo } from '../routes/assistant.js'
+import { stripSwarmCommandPrefix } from '../contracts/assistantDispatch.js'
 import type { CronOriginFireResult } from '../cronOriginSession.js'
 import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import type { CronDeliveryContext, CronJob } from '../cronTypes.js'
@@ -25,7 +27,7 @@ import { cancelSingleDelegateJob } from '../delegateCancel.js'
 import { DELEGATE_CONTEXT_HEADER, issueDelegateContextToken, readDelegateContextHeader } from '../delegateContext.js'
 import type { DelegateCallbacksHost } from '../delegateCallbacks.js'
 import type { DelegateJobSnapshot } from '../delegateJobs.js'
-import { callbackPayloadFromDurableJob } from '../sendToAgentCallback.js'
+import { callbackPayloadFromDurableJob } from '../contracts/delegateCallbackPayload.js'
 import { type ArtifactDirs, extractAssistantArtifacts } from './artifacts.js'
 import { PERSONAL_MODELS, ROUTINE_MODEL } from './routerLoader.js'
 import { installAssistantContext } from './contextBrief.js'
@@ -532,7 +534,7 @@ function createAssistantDelegateFn(
     let result = await postDelegate(payload)
     // A rejected or ambiguous personal dispatch must not be retried without
     // its model: the worker default may be weaker or already running.
-    if (process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS !== '1' && !result.ok && payload.model && !modelExplicit && [400, 403, 422, 503].includes(result.status)) {
+    if (!isEngineLocalTurnExempt() && !result.ok && payload.model && !modelExplicit && [400, 403, 422, 503].includes(result.status)) {
       result = await postDelegate(buildModelFallbackDelegatePayload(payload))
     }
     const receipt = (await result.json()) as Partial<Awaited<ReturnType<AssistantRoutesIo['delegate']>>>
@@ -603,7 +605,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   }
   const strictBridge = { ...masterBridge, masterOnly: true }
   const coordination: AssistantRoutesIo['coordination'] =
-    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' && ports.uid && /^\d+$/.test(ports.uid)
+    isEngineLocalTurnExempt() && ports.uid && /^\d+$/.test(ports.uid)
       ? {
           uid: ports.uid,
           lookup: key => gw.sessions.getByKey(key),

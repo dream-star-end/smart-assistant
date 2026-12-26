@@ -6,6 +6,7 @@
 import { existsSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { RemoteLaneRuntimePort } from '@openclaude/gateway/cc5-container-runtime'
+import { getChatProjectBindBySessionId } from '@openclaude/storage'
 import { writeAdminAuditBestEffort } from '../../admin/audit.js'
 import { requireAdmin, requireAdminVerifyDb } from '../../admin/requireAdmin.js'
 import {
@@ -443,6 +444,7 @@ function resolveContainerPreheatClient(
     transport: makeNodeHttpContainerTransport(),
     bridgeSecret: deps.bridgeSecret,
     resolvePreparation: makeEnginePreheatPreparation({
+      loadProjectBinding: getChatProjectBindBySessionId,
       resolveAllowedModel: async (uid, modelId) => {
         const active = (
           await getPool().query<{ status: string }>('SELECT status FROM users WHERE id = $1', [

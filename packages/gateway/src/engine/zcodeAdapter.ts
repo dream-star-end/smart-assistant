@@ -1,5 +1,5 @@
 import type { ZcodeRouteOverride } from './routeOverrides.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { identityCompatEnvironment, paths, type IdentityCompatRuntimeContext } from '@openclaude/storage'
 /**
  * Experimental community ZCode CLI adapter (zcode.cjs 0.18.4; behaviour notes below were measured on 0.16.3).
@@ -44,7 +44,7 @@ import {
   resumedEnvelopePreamble,
   writeResumedEnvelopeState,
 } from './resumedEnvelopeDedup.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import { bindRouteTrace } from '../relayTrace.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import {

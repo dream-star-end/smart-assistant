@@ -79,13 +79,7 @@ function parseSessionItems(payload: string): UserContextChip[] {
   return chips;
 }
 
-/** Editing a sent/queued message restores the mode independently of the draft.
- * Keep hand-written same-line text and other explicit context lines verbatim. */
-export function appEditContent(text: string): { text: string; appMode?: boolean; websiteMode?: boolean } {
-  const build = parseBuildMode(text);
-  if (!build) return { text };
-  return build.mode === "app" ? { appMode: true, text: build.text } : { websiteMode: true, text: build.text };
-}
+export { appEditContent } from "../../lib/sessionBuildMode";
 
 function parseContextLine(line: string): UserContextChip[] | null {
   const trimmed = line.trim();

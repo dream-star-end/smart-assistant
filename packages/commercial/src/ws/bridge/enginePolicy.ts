@@ -39,6 +39,23 @@ export function matchesAuthorityEngine(
   return actual === expected;
 }
 
+// A coordinated dispatch may change placement after resolving the live catalog.
+// Context-tier attestation excludes remote execution, whereas persistent execution
+// requires a positive local placement. Keep those tests distinct on legacy input.
+export function authorityLanePolicy(exec: {
+  engine: ModelAuthorityEngine;
+  placement: "local" | "remote_pool";
+}) {
+  const codex = matchesAuthorityEngine(exec.engine, "codex");
+  const remoteNative = exec.placement === "remote_pool";
+  return {
+    checkCodexContextTier: codex && !remoteNative,
+    permitsPersistentPlacement: codex && exec.placement === "local",
+    antigravityLane: matchesAuthorityEngine(exec.engine, "antigravity"),
+    remoteNative,
+  };
+}
+
 const SERVER_BILLING_REQUEST_ID_ENGINES = new Set<ModelAuthorityEngine>([
   "codex",
   "antigravity",

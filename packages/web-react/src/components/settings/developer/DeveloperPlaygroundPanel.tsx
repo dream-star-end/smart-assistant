@@ -1,3 +1,4 @@
+import { fetchWithExecutionGuard } from '../../../lib/api/browserTransport'
 import { Brain, Check, Copy, Eye, EyeOff, Play, Square, Terminal } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type {
@@ -474,7 +475,7 @@ export function DeveloperPlaygroundPanel({
     });
 
     try {
-      const res = await fetch(req.url, {
+      const res = await fetchWithExecutionGuard(req.url, {
         method: "POST",
         headers: req.headers,
         body: JSON.stringify(req.body),

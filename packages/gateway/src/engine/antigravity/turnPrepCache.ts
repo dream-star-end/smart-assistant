@@ -14,8 +14,7 @@ import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { paths } from '@openclaude/storage'
-import { promptPrivacyFingerprint } from '../../promptSlots.js'
+import { promptPrivacyFingerprint } from '../../contracts/enginePromptPrivacy.js'
 import type { AntigravityNativeBinding } from '../antigravityNativeTrajectory.js'
 import { CONVERSATION_ID_RE } from './types.js'
 
@@ -28,6 +27,10 @@ export interface ComposedPlatformContent {
 }
 
 export interface ComposeFingerprintInput {
+  /** Only the path lookups used by the cache. No storage client or runtime import. */
+  readonly assetPaths: Pick<typeof import('@openclaude/storage').paths,
+    'agentDir' | 'agentMemoryDir' | 'agentMemoryMd' | 'agentSkillsDir' | 'projectSkillsDir' |
+    'agentClaudeMd' | 'sharedUserMd' | 'agentsDir'>
   readonly openClaudeHome: string
   readonly agentId: string
   readonly sessionKey: string
@@ -103,6 +106,7 @@ export function resolveAntigravityPromptCacheTtlMs(env: NodeJS.ProcessEnv = proc
 
 export function buildComposePlatformFingerprint(input: ComposeFingerprintInput): string {
   const env = input.env ?? process.env
+  const paths = input.assetPaths
   const agentDir = paths.agentDir(input.agentId)
   const memoryDir = paths.agentMemoryDir(input.agentId)
   const memoryMd = paths.agentMemoryMd(input.agentId)

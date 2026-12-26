@@ -1,5 +1,5 @@
 import { isAllowedDelegateModel, isCodexManagedProbeModel } from '@openclaude/protocol'
-import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../agentVisibility.js'
+import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../contracts/engineCollaboration.js'
 import type { DelegateRuntimeHost } from '../delegateRuntime.js'
 import { observeNativeDelegation } from './nativeDelegation.js'
 import type { CodexAppServerRunner } from './codexAppServerRunner.js'

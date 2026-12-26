@@ -9,6 +9,9 @@ import assert from "node:assert/strict";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
+  derivePublicModelId,
+  inferModelFamily,
+  inferNativeProtocol,
   makeExternalModelsHandler,
   projectDeveloperApiModels,
   projectExternalModels,
@@ -18,6 +21,7 @@ import {
 } from "../http/proxy/externalModels.js";
 import { IdentityError, type ProxyIdentity } from "../auth/proxyIdentity.js";
 import type { UserModelAuthz } from "../auth/userModelAuthz.js";
+import type { ModelCatalogSnapshot } from "../billing/modelCatalog.js";
 import type { ModelPricing, PricingCache } from "../billing/pricing.js";
 
 function pricingRow(model_id: string, over: Partial<ModelPricing> = {}): ModelPricing {
@@ -110,6 +114,55 @@ describe("projectDeveloperApiModels & projectExternalModels — multi-provider d
     assert.deepEqual(rows.map((r) => r.id), ["fable-5.1", "grok-4.6-fast"]);
     assert.equal(rows[0]!.display_name, "Fable 5.1");
     assert.doesNotMatch(JSON.stringify(rows), /cursor/i);
+  });
+
+  test("treats engine and provider values as opaque keys, never as inherited or coercible properties", () => {
+    const opaque = new Proxy({}, { get() { throw new Error("unexpected property read"); } });
+    const upstream = "gemini-4-argon-contributor";
+    for (const bad of ["constructor", "__proto__", "toString", "unknown", null, 7, ["codex"], ["opencodego"], opaque]) {
+      assert.equal(inferNativeProtocol(bad as never, "opencodego", upstream), "anthropic");
+      assert.equal(inferNativeProtocol("ccb", bad as never, upstream), "anthropic");
+      assert.equal(inferModelFamily("custom", bad as never), "other");
+    }
+    assert.equal(inferNativeProtocol("ccb", "opencodego", upstream.toUpperCase()), "gemini");
+    assert.equal(inferNativeProtocol("codex", "opencodego", upstream), "openai_responses");
+    assert.equal(inferNativeProtocol("antigravity", null, null as never), "gemini");
+    assert.throws(() => inferNativeProtocol("ccb", "opencodego", null as never), TypeError);
+    assert.deepEqual(derivePublicModelId("cursor-fable-5.1-low", ["cursor"] as never),
+      { publicId: "cursor-fable-5.1-low", aliases: [] });
+  });
+
+  test("catalog keeps local precedence, explicit flags, alias ordering and winning pricing", () => {
+    const row = (modelId: string, engine: string, providerId: string, sortOrder: number) => ({
+      modelId, engine, providerId, sortOrder, displayName: modelId, supportedEfforts: [],
+      supportsVision: false, supportsThinking: false, defaultEffort: null, contextWindow: null,
+    });
+    const rows = [
+      row("fable-5.1-remote", "antigravity", "antigravity", 1),
+      row("cursor-fable-5.1-high", "cursor", "cursor", 2),
+      row("fable-5.1", "codex", "codex", 9),
+      row("hidden-g", "grok", "grok", 0),
+      row("hidden-z", "zcode", "zcode", 0),
+      row("hidden-p", "pi", "pi", 0),
+      row("hidden-box", "codex", "box_cli", 0),
+      row("hidden-key", "ccb", "anthropic", 0),
+    ];
+    for (const order of [rows, [...rows].reverse()]) {
+      const catalogSnapshot = {
+        listForUser: () => order, aliasesForUser: () => ({ alt: "fable-5.1" }),
+        billingPricingFor: (id: string) => pricingRow(id, { multiplier: id === "fable-5.1" ? "2.500" : "1.000" }),
+        resolve: (id: string) => ({ upstreamModelId: id }),
+      } as unknown as ModelCatalogSnapshot;
+      const projected = projectDeveloperApiModels({ catalogSnapshot, authz: ADMIN_AUTHZ });
+      assert.equal(projected.length, 1);
+      const winner = projected[0]!;
+      assert.equal(winner.engine, "codex");
+      assert.equal(winner.sortOrder, 1);
+      assert.equal(winner.info.supports_vision, false);
+      assert.equal(winner.info.supports_thinking, false);
+      assert.equal(winner.info.pricing.multiplier, "2.500");
+      assert.deepEqual(winner.info.aliases, ["alt", "cursor-fable-5.1-high", "fable-5.1-remote"]);
+    }
   });
 
   test("honours canUseModel visibility, grants, and denials", () => {
