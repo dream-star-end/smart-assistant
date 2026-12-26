@@ -56,36 +56,77 @@ export function resolveConfirmedRebuildRecoveryMode(params: {
     : "replay";
 }
 
-export function decideRecoveryEligibility(facts: {
-  status: "completed" | "crashed" | "interrupted";
+type RecoveryModeFacts = {
+  status: string;
   errorCode: string;
-  recoveryRecords: MessageLike[];
-  leftoverRecords: unknown[];
+  recoveryRecords: readonly unknown[];
+  leftoverRecords: readonly unknown[];
   assessment: RecoveryEligibility["assessment"];
   sourceIsAutomaticRecovery: boolean;
   hasSuccessfulUpstreamUsage: boolean;
   confirmedContainerRebuildServiceRestart: boolean;
   leftoverTruncated: boolean;
-}): RecoveryAssessmentResult {
+};
+
+type ModeDecision =
+  | { ok: true; mode: RecoveryEligibility["mode"]; combinedRecords: unknown[] }
+  | { ok: false; reason: "checkpoint_unsafe" | "completed_without_checkpoint" | "replay_not_proven" };
+type RequestedMode = { automatic: boolean; mode: RecoveryEligibility["mode"] };
+type AdmissionModeDecision = ModeDecision | { ok: false; reason: "recovery_mode_mismatch" };
+
+/** OCV5-1624: use the same mode and safety rules on two independently read snapshots.
+ * Scheduling chooses a mode. Admission checks the queued mode without rewriting
+ * the original prompt, and must keep explicit manual continuation distinct. */
+export function decideFinalizedRecoveryMode(facts: RecoveryModeFacts): ModeDecision;
+export function decideFinalizedRecoveryMode(
+  facts: RecoveryModeFacts,
+  requested: RequestedMode,
+): AdmissionModeDecision;
+export function decideFinalizedRecoveryMode(
+  facts: RecoveryModeFacts,
+  requested?: RequestedMode,
+): AdmissionModeDecision {
   const {
     status, errorCode, recoveryRecords, leftoverRecords, assessment, sourceIsAutomaticRecovery,
-    hasSuccessfulUpstreamUsage, confirmedContainerRebuildServiceRestart, leftoverTruncated,
+    hasSuccessfulUpstreamUsage, leftoverTruncated,
   } = facts;
+  const automatic = requested === undefined || requested.automatic;
+  const rebuild = automatic && facts.confirmedContainerRebuildServiceRestart;
   const combinedRecords = [...recoveryRecords, ...leftoverRecords];
-  if (unsafeRemoteLeaseCheckpoint(errorCode, combinedRecords)) {
+  if (automatic && unsafeRemoteLeaseCheckpoint(errorCode, combinedRecords)) {
     return { ok: false, reason: "checkpoint_unsafe" };
   }
-  const emptyOriginalReplay = shouldReplayOriginalAfterEmptyExecution({
-    errorCode,
-    records: combinedRecords,
-    sourceIsAutomaticRecovery,
-    hasSuccessfulUpstreamUsage,
-  });
   if (status === "completed" && assessment.mode !== "checkpoint") {
     return { ok: false, reason: "completed_without_checkpoint" };
   }
+  // A synthetic checkpoint may allow an automatic replay. This exception
+  // must not make an unsafe *checkpoint request* eligible for admission.
+  const emptyOriginalReplay =
+    automatic &&
+    (!requested || requested.mode === "replay") &&
+    shouldReplayOriginalAfterEmptyExecution({
+      errorCode,
+      records: combinedRecords,
+      sourceIsAutomaticRecovery,
+      hasSuccessfulUpstreamUsage,
+    });
+  const replayOverSyntheticCheckpoint = emptyOriginalReplay && assessment.mode === "checkpoint";
+  const mode = rebuild
+    ? resolveConfirmedRebuildRecoveryMode({
+        assessmentMode: assessment.mode,
+        hasSuccessfulUpstreamUsage,
+        combinedRecords,
+      })
+    : replayOverSyntheticCheckpoint
+      ? "replay"
+      : assessment.mode;
+  if (requested && requested.mode !== mode) {
+    return { ok: false, reason: "recovery_mode_mismatch" };
+  }
+
   if (
-    !confirmedContainerRebuildServiceRestart &&
+    automatic &&
+    !rebuild &&
     shouldDeclineLiveServiceRestartRecovery({
       errorCode,
       records: recoveryRecords,
@@ -95,9 +136,9 @@ export function decideRecoveryEligibility(facts: {
   ) {
     return { ok: false, reason: "checkpoint_unsafe" };
   }
-  const replayOverSyntheticCheckpoint = emptyOriginalReplay && assessment.mode === "checkpoint";
   const checkpointUnsafe =
-    !confirmedContainerRebuildServiceRestart &&
+    automatic &&
+    !rebuild &&
     assessment.mode === "checkpoint" &&
     !assessment.checkpointSafe &&
     !replayOverSyntheticCheckpoint &&
@@ -110,30 +151,29 @@ export function decideRecoveryEligibility(facts: {
       }));
   if (checkpointUnsafe) return { ok: false, reason: "checkpoint_unsafe" };
 
+  // Manual replay still needs proof; manual continuation is not a replay.
   const replayUnproven =
-    !confirmedContainerRebuildServiceRestart &&
+    !rebuild &&
     assessment.mode === "replay" &&
     !emptyOriginalReplay &&
     (!assessment.checkpointSafe || !recoveryWithoutCheckpointIsProven(errorCode));
   if (replayUnproven) return { ok: false, reason: "replay_not_proven" };
+  return { ok: true, mode, combinedRecords };
+}
 
-  const resolvedMode: "checkpoint" | "replay" = confirmedContainerRebuildServiceRestart
-    ? resolveConfirmedRebuildRecoveryMode({
-        assessmentMode: assessment.mode,
-        hasSuccessfulUpstreamUsage,
-        combinedRecords,
-      })
-    : replayOverSyntheticCheckpoint
-      ? "replay"
-      : assessment.mode;
-
+export function decideRecoveryEligibility(facts: RecoveryModeFacts & {
+  status: "completed" | "crashed" | "interrupted";
+  recoveryRecords: MessageLike[];
+}): RecoveryAssessmentResult {
+  const decision = decideFinalizedRecoveryMode(facts);
+  if (!decision.ok) return decision;
   return {
     ok: true,
     eligibility: {
-      mode: resolvedMode,
-      assessment,
-      recoveryRecords,
-      combinedRecords,
+      mode: decision.mode,
+      assessment: facts.assessment,
+      recoveryRecords: facts.recoveryRecords,
+      combinedRecords: decision.combinedRecords,
     },
   };
 }

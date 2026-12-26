@@ -2,6 +2,8 @@
 
 > **定位声明**：本文是**代码仓库改码 30 秒薄路由卡**，服务于所有在源码库开发/审查的 Coding Agent（**不是**容器运行时助手提示词 `/opt/openclaude/AGENTS.md` 或持久卷 `/home/agent/.openclaude/agents/main/CLAUDE.md`）。全系统自 2026-12-09 起统一为单主干 `feat/v5-aurora-rewrite`（原 `feat/v5-selfhost` 已归档退役）：`dogfood`（个人版 `v3-dev-sg`）研发与快发手册见 `docs/V5_SELFHOST_PLAYBOOK.md`，`prod`（商业版 `kl-mirror`）发布手册见 `docs/V5_DEV_PLAYBOOK.md`，单主干双环境与 Worktree 隔离路由见 `CLAUDE.md`，全仓文档总导航与架构总览见 `docs/README.md` 与 `docs/ARCHITECTURE.md`。
 
+**变更影响**：开工用 `npm run impact -- --intent "任务关键词"` 找入口及反例；提交前用 `npm run impact -- --base <共同基准SHA> --peer <相邻分支>`，PR 见 V5 change impact。未知、未跑、跳过都不等于业务通过；[责任分配与证据绑定](docs/V5_IMPACT.md)。
+
 ## 1. 30 秒极速执行路由卡（单主干 `feat/v5-aurora-rewrite`）
 
 **个人版独立树不取产物的开发预检**：按 [隔离池入口与回退边界](docs/V5_BUILD_POOL.md) 优先在容器的工作树根运行 `python3 -I -B scripts/v5-build-pool.py <profile>`；正式构建、合并门仍走下面的原命令。

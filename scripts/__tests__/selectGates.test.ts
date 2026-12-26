@@ -17,7 +17,8 @@ import {
   groupByPhase,
   selectGates,
 } from "../select-gates.ts";
-import { gateCommand, runFast } from "../run-v5-fast.ts";
+import { parse as parseYaml } from "yaml";
+import { collectChangedFiles, gateCommand, runFast } from "../run-v5-fast.ts";
 import { CORE_GOVERNANCE_GATES } from "../run-governance-fast.ts";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -96,6 +97,104 @@ describe("selectGates scenarios", () => {
     const expensive = phases.find((p) => p.cost === "expensive");
     assert.ok(expensive?.gates.some((g) => g.id === "test:commercial:unit:gate"));
     assert.ok(expensive?.gates.some((g) => g.id === "test:browser"));
+  });
+});
+
+describe("OCV5-1624: real consumers and host adapters", () => {
+  test("client-core implementation and protocol both reach the shared core, web and host tests", () => {
+    for (const path of ["packages/client-core/src/chat/deliveryConfirm.ts", "packages/protocol/src/frames.ts"]) {
+      const s = selectGates([path]);
+      assert.equal(s.typecheck.projects.includes("packages/client-core"), true, "must build client-core");
+      assert.equal(s.typecheck.webReact, true);
+      for (const must of ["test:client-core", "test:web-react", "test:browser", "check:v5:incidents"] as const) {
+        assert.ok(s.selected.includes(must), `${path} missing ${must}`);
+      }
+      for (const host of ["mobile", "desktop"]) {
+        const args = s.selected.map(id => gateCommand(gateMeta(id)).args.join(" "));
+        assert.ok(args.includes(`--prefix apps/${host} run test:conformance`), host);
+      }
+    }
+    assert.ok(!ids(["packages/client-core/src/chat/deliveryConfirm.ts"]).includes("test:commercial:unit:gate"));
+    assert.ok(!ids(["docs/playbook.md"]).includes("test:client-core"));
+  });
+
+  test("Go and CLI select real package runners, not just TypeScript gates", () => {
+    for (const path of ["internal/control/work.go", "go.mod", "go.sum"]) {
+      const checks = ids([`packages/commercial/node-agent/${path}`]);
+      assert.equal(checks.includes("build:node-agent"), true, "must build and vet Go");
+      assert.ok(checks.includes("test:node-agent"));
+      assert.ok(checks.includes("test:commercial:unit:gate"));
+      assert.ok(!checks.includes("test:browser"));
+    }
+    assert.ok(ids(["packages/cli/src/index.ts"]).includes("test:cli"));
+    assert.ok(!ids(["packages/commercial/src/http/router.ts"]).includes("test:node-agent"));
+    const scripts = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")).scripts;
+    for (const id of ALL_GATE_IDS) {
+      const gate = gateMeta(id);
+      const args = gateCommand(gate).args;
+      const target = args[0] === "--prefix"
+        ? JSON.parse(readFileSync(join(REPO_ROOT, args[1]!, "package.json"), "utf8")).scripts
+        : scripts;
+      assert.ok(target[gate.npmScript], `${id} must be executable`);
+    }
+  });
+
+  test("mobile CI and local adapter gates exercise the same commands on shell and shared-core changes", () => {
+    const yaml = parseYaml(readFileSync(join(REPO_ROOT, ".github/workflows/v5-mobile.yml"), "utf8"));
+    const steps: string[] = yaml.jobs["mobile-check"].steps.map((s: { run?: string }) => s.run ?? "");
+    const install = steps.findIndex(run => run.includes("npm ci") && run.includes("--workspace packages/client-core"));
+    assert.notEqual(install, -1);
+    for (const event of ["pull_request", "push"]) {
+      for (const prefix of ["apps/mobile", "packages/client-core", "packages/protocol"]) {
+        assert.ok(yaml.on[event].paths.includes(`${prefix}/**`));
+      }
+    }
+    const local = ids(["apps/mobile/src/index.mjs"]).map(id => gateCommand(gateMeta(id)).args.join(" "));
+    for (const script of ["check", "typecheck", "test:conformance"]) {
+      const args = `--prefix apps/mobile run ${script}`;
+      assert.ok(steps.indexOf(`npm ${args}`) > install, script);
+      assert.ok(local.includes(args), script);
+    }
+    assert.ok(!local.some(args => args.includes("apps/desktop")));
+  });
+
+  test("renames out of a package preserve the deleted side and unusual paths, invalid bases never mean docs only", t => {
+    const cwd = mkdtempSync(join(tmpdir(), "oc-select-"));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const git = (...args: string[]) => execFileSync("git", [
+      "-c", "user.name=fixture", "-c", "user.email=test@example.invalid", ...args,
+    ], { cwd, env: { PATH: process.env.PATH, HOME: cwd, GIT_CONFIG_NOSYSTEM: "1" } });
+    git("init", "-q");
+    const name = "packages/client-core/src/示例\nfile.ts";
+    mkdirSync(dirname(join(cwd, name)), { recursive: true });
+    writeFileSync(join(cwd, name), "export const value = 0;");
+    git("add", ".");
+    git("commit", "-qm", "base");
+    git("mv", name, "README.md");
+    git("commit", "-qm", "move");
+    const { files } = collectChangedFiles(cwd, "HEAD^");
+    assert.deepEqual(files, ["README.md", name]);
+    // Cross-check the actual CI classifier, not a second implementation in this test.
+    const ci = execFileSync("bash", [join(REPO_ROOT, ".github/scripts/ci-commercial-paths-filter.sh")], {
+      cwd,
+      env: {
+        PATH: process.env.PATH,
+        EVENT: "pull_request",
+        PR_BASE_SHA: git("rev-parse", "HEAD^").toString().trim(),
+        PR_HEAD_SHA: git("rev-parse", "HEAD").toString().trim(),
+      },
+      encoding: "utf8",
+    });
+    const expected = [
+      ["client_core", "test:client-core"], ["web_react", "test:web-react"],
+      ["browser", "test:browser"], ["incidents", "check:v5:incidents"],
+    ] as const;
+    for (const [area, gate] of expected) {
+      assert.ok(ci.split("\n").includes(`${area}=true`), area);
+      assert.ok(ids(files).includes(gate), gate);
+    }
+    assert.match(ci, /^gateway=false$/m, "CI must classify this as a scoped diff, not an unknown full run");
+    assert.throws(() => collectChangedFiles(cwd, "no-such-ref"), /git diff/);
   });
 });
 

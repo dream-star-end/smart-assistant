@@ -1460,6 +1460,30 @@ public final class ChatStreamController {
         boolean isFinal = obj.optBoolean("isFinal", false);
         String clientMessageId = optStr(obj, "clientMessageId");
 
+        JSONArray blocks = obj.optJSONArray("blocks");
+        JSONObject meta = obj.optJSONObject("meta");
+        String reconcile = optStr(meta, "reconcile");
+
+        // An async hello/tape reconciliation for A can arrive after B started.
+        // Fence before touching ACKs, cursor, pending delta or the active buffers.
+        if (!reconcile.isEmpty()) {
+            if (clientMessageId.isEmpty()) {
+                clientMessageId = optStr(meta, "clientMessageId");
+            }
+            if (!clientMessageId.isEmpty() && !st.inFlightClientMessageId.isEmpty()
+                    && !clientMessageId.equals(st.inFlightClientMessageId)) {
+                return;
+            }
+        }
+        boolean completed = isFinal && "turn_completed".equals(reconcile)
+                && (blocks == null || blocks.length() == 0);
+        // Only coalesce an exact replay. A later tape commit still needs a fresh history read.
+        String reconcileKey = completed && !clientMessageId.isEmpty()
+                ? clientMessageId + ":" + optStr(meta, "reconcileSource") + ":" + obj.optLong("ts", 0L) : "";
+        if (!st.streaming && !reconcileKey.isEmpty() && reconcileKey.equals(st.lastReconcileKey)) {
+            return;
+        }
+
         // P2-2: Reset frameSeq deduplication when a new turn clientMessageId arrives
         if (clientMessageId.length() > 0) {
             cancelAckTimer(clientMessageId);
@@ -1480,12 +1504,12 @@ public final class ChatStreamController {
             }
         }
 
-        JSONArray blocks = obj.optJSONArray("blocks");
-        JSONObject meta = obj.optJSONObject("meta");
-        String reconcile = meta != null ? optStr(meta, "reconcile") : "";
-
         // Reconcile shortcut: turn completed while disconnected -> reload full history, do not create empty bubble
-        if (isFinal && "turn_completed".equals(reconcile) && (blocks == null || blocks.length() == 0)) {
+        if (completed) {
+            st.lastReconcileKey = reconcileKey;
+            if (clientMessageId.isEmpty()) {
+                cancelAckTimer(st.inFlightClientMessageId);
+            }
             cancelPendingDeltaFlush();
             synchronized (st) {
                 st.streaming = false;
@@ -2660,6 +2684,7 @@ public final class ChatStreamController {
         String agentId = "main";
         String inFlightClientMessageId = "";
         String lastTurnClientMessageId = "";
+        String lastReconcileKey = "";
         long lastFrameSeq = 0L;
         long thinkingStartAtMs = 0L;
         Models.ChatMessage currentAssistant = null;

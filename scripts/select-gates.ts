@@ -2,7 +2,7 @@
 /**
  * select-gates.ts — 本地快车道 `check:v5:fast` 的「路径 → 门」映射。
  *
- * 这不是 CI 权威。CI 与 `npm run check:v5` 仍是全量 18 步,由
+ * 这不是 CI 权威。CI 与 `npm run check:v5` 的完整门清单由
  * `scripts/check-ci-parity.ts` 双向核对。本文件只回答:「这一组改动在本地
  * 预检时该跑哪些门」,好把「改一行也要串行 15 分钟」压成「只跑被触及的门,
  * 且独立门并行」。
@@ -44,6 +44,14 @@ export type GateId =
   | "typecheck"
   | "test:v5:ops"
   | "test:protocol"
+  | "test:client-core"
+  | "test:cli"
+  | "build:node-agent"
+  | "test:node-agent"
+  | "test:desktop:conformance"
+  | "test:mobile:conformance"
+  | "check:mobile"
+  | "typecheck:mobile"
   | "test:kernel"
   | "test:channels"
   | "test:gateway"
@@ -56,8 +64,9 @@ export type GateId =
 
 export interface GateMeta {
   id: GateId;
-  /** 根 package.json 脚本名;typecheck 在 scoped 时由 runner 改写成 tsc --build */
-  npmScript: GateId;
+  /** Host adapters have independent package.json scripts outside the root workspaces. */
+  npmPrefix?: "apps/mobile" | "apps/desktop";
+  npmScript: GateId | "check" | "test:conformance";
   npmArgs?: string[];
   /** 基线敏感门禁: run-v5-fast 需把自身的 `--base <ref>` 透传给脚本 */
   passBaseFlag?: boolean;
@@ -65,7 +74,7 @@ export interface GateMeta {
   lock: GateLock;
 }
 
-/** 本地快车道可选门清单(含 check:v5 19 门 + Wave 1/2 轻量治理快门),按 cost 组织便于打印「跳过了哪些」。 */
+/** 本地快车道可选门清单(含按包、宿主和治理职责的检查),按 cost 组织便于打印「跳过了哪些」。 */
 export const ALL_GATES: GateMeta[] = [
   { id: "check:ci-parity", npmScript: "check:ci-parity", cost: "cheap", lock: null },
   { id: "check:v5:incidents", npmScript: "check:v5:incidents", cost: "cheap", lock: null },
@@ -102,6 +111,14 @@ export const ALL_GATES: GateMeta[] = [
   { id: "typecheck", npmScript: "typecheck", cost: "medium", lock: null },
   { id: "test:v5:ops", npmScript: "test:v5:ops", cost: "medium", lock: null },
   { id: "test:protocol", npmScript: "test:protocol", cost: "medium", lock: null },
+  { id: "test:client-core", npmScript: "test:client-core", cost: "medium", lock: null },
+  { id: "test:cli", npmScript: "test:cli", cost: "medium", lock: null },
+  { id: "build:node-agent", npmScript: "build:node-agent", cost: "medium", lock: null },
+  { id: "test:node-agent", npmScript: "test:node-agent", cost: "expensive", lock: null },
+  { id: "test:desktop:conformance", npmPrefix: "apps/desktop", npmScript: "test:conformance", cost: "cheap", lock: null },
+  { id: "test:mobile:conformance", npmPrefix: "apps/mobile", npmScript: "test:conformance", cost: "cheap", lock: null },
+  { id: "check:mobile", npmPrefix: "apps/mobile", npmScript: "check", cost: "cheap", lock: null },
+  { id: "typecheck:mobile", npmPrefix: "apps/mobile", npmScript: "typecheck", cost: "medium", lock: null },
   { id: "test:kernel", npmScript: "test:kernel", cost: "cheap", lock: null },
   { id: "test:channels", npmScript: "test:channels", cost: "medium", lock: null },
   { id: "test:gateway", npmScript: "test:gateway", cost: "medium", lock: null },
@@ -124,6 +141,7 @@ export const ALL_GATE_IDS: GateId[] = ALL_GATES.map((g) => g.id);
 /** tsc --build 工程图(根 tsconfig.json references)。web-react 不在图内,单独跑。 */
 export const COMPOSITE_PROJECTS = [
   "packages/protocol",
+  "packages/client-core",
   "packages/kernel",
   "packages/storage",
   "packages/plugin-sdk",
@@ -142,7 +160,9 @@ export type CompositeProject = (typeof COMPOSITE_PROJECTS)[number];
  * 依据:各包 tsconfig.json 的 references(2026-08 复核)。
  */
 export const TYPECHECK_DEPENDENTS: Record<CompositeProject, CompositeProject[]> = {
+  "packages/client-core": [],
   "packages/protocol": [
+    "packages/client-core",
     "packages/plugin-sdk",
     "packages/gateway",
     "packages/channels/wechat",
@@ -194,7 +214,7 @@ function isMdOrText(file: string): boolean {
 }
 
 /**
- * 显式映射表。多条规则命中取并集;没有任何规则命中 → 空集(docs-only 快车道)。
+ * 显式映射表。多条规则命中取并集;没有任何规则命中 → 无本地自动门(不代表仅文档)。
  * 新增目录时往这里加一行,不要在 runner 里写隐式 if。
  */
 export const GATE_RULES: GateRule[] = [
@@ -462,6 +482,7 @@ export const GATE_RULES: GateRule[] = [
     gates: [
       "typecheck",
       "test:protocol",
+      "test:cli",
       "test:channels",
       "test:gateway",
       "test:mcp-memory",
@@ -474,6 +495,40 @@ export const GATE_RULES: GateRule[] = [
     ],
     typecheckProjects: [...COMPOSITE_PROJECTS],
     typecheckWebReact: true,
+  },
+  {
+    id: "client-core",
+    comment:
+      "共享实现独立于 Web 的薄转出；同步 CI 的本包、Web、浏览器和事故检查。协议是其直接上游。",
+    match: (f) => f.startsWith("packages/client-core/") || f.startsWith("packages/protocol/"),
+    gates: [
+      "test:client-core",
+      "test:web-react",
+      "test:browser",
+      "check:v5:incidents",
+      "test:desktop:conformance",
+      "test:mobile:conformance",
+    ],
+    typecheckProjects: ["packages/client-core"],
+    typecheckWebReact: true,
+  },
+  {
+    id: "mobile-shell",
+    comment: "Capacitor 的语法、类型、适配器契约是不同入口；不把壳测试当原生设备验证。",
+    match: (f) => f.startsWith("apps/mobile/") || f === ".github/workflows/v5-mobile.yml",
+    gates: ["check:mobile", "typecheck:mobile", "test:mobile:conformance"],
+  },
+  {
+    id: "desktop-host",
+    comment: "桌面 host 适配器一致性；真实安装包在专用工作流验证。",
+    match: (f) => f.startsWith("apps/desktop/") || f === ".github/workflows/v5-desktop.yml",
+    gates: ["test:desktop:conformance"],
+  },
+  {
+    id: "node-agent-go",
+    comment: "TypeScript 单测不编译 Go；沿用正式 build/vet → race test 两道入口。",
+    match: (f) => f.startsWith("packages/commercial/node-agent/"),
+    gates: ["build:node-agent", "test:node-agent"],
   },
   {
     id: "gateway",
@@ -579,9 +634,9 @@ export const GATE_RULES: GateRule[] = [
   },
   {
     id: "cli",
-    comment: "composite 叶子。只建自己。",
+    comment: "CLI 既有独立单测也有 composite 构建；Gateway 的联动测试交由 CI。",
     match: (f) => f.startsWith("packages/cli/"),
-    gates: ["typecheck"],
+    gates: ["typecheck", "test:cli"],
     typecheckProjects: ["packages/cli"],
   },
   {

@@ -5,11 +5,21 @@ on:
     branches: [feat/v5-aurora-rewrite]
     paths:
       - 'apps/mobile/**'
+      - 'packages/client-core/**'
+      - 'packages/protocol/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
       - '.github/workflows/v5-mobile.yml'
   push:
     branches: [feat/v5-aurora-rewrite]
     paths:
       - 'apps/mobile/**'
+      - 'packages/client-core/**'
+      - 'packages/protocol/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.base.json'
       - '.github/workflows/v5-mobile.yml'
     tags:
       - 'mobile-v*'
@@ -35,6 +45,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22.12.0"
+          cache: npm
+
+      - name: Install shared core and root TypeScript tools
+        run: npm ci --prefer-offline --include-workspace-root --workspace packages/client-core
 
       - name: Verify Capacitor shell configuration
         shell: bash
@@ -62,6 +76,12 @@ jobs:
 
       - name: Run mobile adapter syntax checks and unit tests
         run: npm --prefix apps/mobile run check
+
+      - name: Typecheck mobile host adapters against current client-core
+        run: npm --prefix apps/mobile run typecheck
+
+      - name: Run mobile client-core conformance
+        run: npm --prefix apps/mobile run test:conformance
 
       - name: Publish mobile release tag summary
         if: startsWith(github.ref, 'refs/tags/mobile-v')
