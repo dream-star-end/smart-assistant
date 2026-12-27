@@ -93,7 +93,6 @@
   "R2-same-layer|packages/gateway/src/projectContextRuntime.ts|gateway-taskboard": 1,
   "R2-same-layer|packages/gateway/src/projectWorkspace.ts|gateway-taskboard": 1,
   "R2-same-layer|packages/gateway/src/promptSlots.ts|gateway-session": 1,
-  "R2-same-layer|packages/gateway/src/promptSlots.ts|gateway-taskboard": 1,
   "R2-same-layer|packages/gateway/src/sessionLifecycle.ts|gateway-runtime": 1,
   "R2-same-layer|packages/gateway/src/sessionManager.ts|gateway-runtime": 3,
   "R2-same-layer|packages/gateway/src/sessionSubmit.ts|gateway-memory": 1,
