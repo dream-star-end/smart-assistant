@@ -194,6 +194,15 @@ describe('InboundMessage schema', () => {
   it('accepts frame without traceId / clientTraceId (backward compat)', () => {
     assert.equal(Value.Check(InboundMessage, baseInbound()), true)
   })
+  it('restricts personal chat snapshots to known pairs and never accepts a group inventory', () => {
+    const valid = (context: unknown) =>
+      Value.Check(InboundMessage, { ...(baseInbound() as object), _chatAppsContext: context })
+    assert.equal(valid({ group: false, states: { qq: 'online', wechat: 'paused' } }), true)
+    assert.equal(valid({ group: false, states: { qq: 'pending' } }), false)
+    assert.equal(valid({ group: false, states: { qq: 'online' }, sender: 'raw-id' }), false)
+    assert.equal(valid({ group: true, platform: 'wecom' }), true)
+    assert.equal(valid({ group: true, platform: 'wecom', states: { qq: 'online' } }), false)
+  })
   it('accepts only declared master workspace modes', () => {
     assert.equal(Value.Check(InboundMessage, {
       ...(baseInbound() as object),

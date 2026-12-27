@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { WebSocket } from 'ws'
+import type { Platform } from '../../chatApps/protocol.js'
 import { parseClientTelemetryFromUserAgent } from '../turnPerformance.js'
-import { attachAuthenticatedPeer } from './upgradeHandshake.js'
 import type { BridgeSharedState } from './types.js'
+import { attachAuthenticatedPeer } from './upgradeHandshake.js'
 
 export interface PairedTurn {
   uid: bigint
@@ -14,6 +15,8 @@ export interface PairedTurn {
   text: string
   signal: AbortSignal
   current: () => Promise<boolean>
+  source?: { platform: Platform; group: boolean }
+  onPreview?: (text: string) => void
 }
 
 // A single-turn, in-process user transport. It can emit only one predetermined
@@ -21,7 +24,10 @@ export interface PairedTurn {
 export class ChatPeer extends EventEmitter {
   readyState: number = WebSocket.OPEN
   bufferedAmount = 0
-  constructor(readonly onFrame: (frame: any) => void) {
+  constructor(
+    readonly onFrame: (frame: any) => void,
+    readonly source?: PairedTurn['source'],
+  ) {
     super()
   }
   ping() {
@@ -46,44 +52,67 @@ export class ChatPeer extends EventEmitter {
   }
 }
 
+// The web client renders UI fences (including next-input predictions). A channel
+// must never receive their raw payload, even when the opening fence, tag or
+// closing fence is split over multiple deltas. Keep ordinary code fences intact.
+function visibleText(raw: string, final: boolean): string {
+  const text = raw
+    .replace(/\x60{3}[ \t]*(?:open)?ui\b[\s\S]*?(?:\x60{3}|$)/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  if (final) return text
+  if ('[error]'.startsWith(text) || text.startsWith('[error]')) return ''
+  return text.replace(/(?:\x60{1,2}|\x60{3}[ \t]*(?:o|op|ope|open|openu|u)?)$/i, '').trimEnd()
+}
+
 export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text: string) => void) {
-  let sent = false,
-    answer = ''
+  let sent = false
+  let finished = false
+  let answer = ''
+  let lastSeq = -1
+  function end(text: string) {
+    finished = true
+    done(text)
+  }
   return (frame: any) => {
+    if (finished || turn.signal.aborted) return
     if (frame.type === 'sys.relay_ready' && !sent) {
       sent = true
       submit()
       return
     }
     const id = frame.clientMessageId ?? frame.meta?.clientMessageId
-    if (frame.type === 'error' && (!id || id === turn.message)) {
-      done('消息未能送达，请在从简检查模型和账户状态。')
-      return
-    }
+    if (frame.type === 'error' && (!id || id === turn.message))
+      return end('消息未能送达，请在从简检查模型和账户状态。')
     if (!sent || frame.peer?.id !== turn.peer || id !== turn.message) return
-    if (frame.type === 'outbound.permission_request') {
-      done('这一步需要你在从简网页中确认。')
-      return
-    }
-    if (frame.type === 'outbound.error') {
-      done('本次任务未完成，请在从简查看详情。')
-      return
-    }
+    if (frame.type === 'outbound.permission_request') return end('这一步需要你在从简网页中确认。')
+    if (frame.type === 'outbound.error') return end('本次任务未完成，请在从简查看详情。')
     if (frame.type !== 'outbound.message') return
+    if (Number.isSafeInteger(frame.frameSeq)) {
+      if (frame.frameSeq <= lastSeq) return
+      lastSeq = frame.frameSeq
+    }
+    let changed = false
     for (const block of frame.blocks ?? []) {
       if (block.parentToolUseId) continue
-      if (block.kind === 'tool_use') answer = ''
-      if (block.kind === 'text' && typeof block.text === 'string')
-        answer = (answer + block.text).slice(-64000)
+      if (block.kind === 'tool_use' && answer) {
+        answer = ''
+        changed = true
+      }
+      if (block.kind === 'text' && typeof block.text === 'string' && answer.length < 64000) {
+        // Keep the beginning, not a sliding tail that could lose the opening UI fence.
+        answer += block.text.slice(0, 64000 - answer.length)
+        changed = true
+      }
     }
-    if (frame.isFinal) {
-      if (frame.meta?.errorCode || frame.meta?.interrupted || answer.startsWith('[error]'))
-        return done('任务中断，请在从简查看详情。')
-      done(
-        answer.replace(/\x60{3}ui\s*[\s\S]*?\x60{3}/g, '').trim() ||
-          '请打开从简查看本次任务的结果。',
-      )
+    if (!frame.isFinal) {
+      if (changed) turn.onPreview?.(visibleText(answer, false))
+      return
     }
+    const text = visibleText(answer, true)
+    if (frame.meta?.errorCode || frame.meta?.interrupted || text.startsWith('[error]'))
+      return end('任务中断，请在从简查看详情。')
+    end(text || '请打开从简查看本次任务的结果。')
   }
 }
 
@@ -111,7 +140,7 @@ export function pairedTurn(shared: BridgeSharedState, turn: PairedTurn): Promise
                 content: { text: turn.text },
                 model: turn.model,
                 clientMessageId: turn.message,
-                idempotencyKey: 'web:' + turn.message + ':0',
+                idempotencyKey: `web:${turn.message}:0`,
                 ts: Date.now(),
               })
             })
@@ -119,6 +148,7 @@ export function pairedTurn(shared: BridgeSharedState, turn: PairedTurn): Promise
         },
         finish,
       ),
+      turn.source,
     )
     function abort() {
       finish('')

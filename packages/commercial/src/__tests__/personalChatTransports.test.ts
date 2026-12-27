@@ -113,6 +113,33 @@ test('WeCom: subscribe then send and await the correlated platform ACK', async (
   receive({ headers: JSON.parse(String(wire[2])).headers, errcode: 40001 })
   await assert.rejects(failed)
 })
+test('WeCom: only the original callback owns its stream and all updates wait for ACKs', async () => {
+  const { channel, connect, events, wire, receive } = harness()
+  await wecom(channel, connect)
+  receive({ headers: JSON.parse(String(wire[0])).headers, errcode: 0 })
+  const headers = { req_id: 'owner-callback' }
+  receive({
+    cmd: 'aibot_msg_callback', headers,
+    body: { from: { userid: 'owner' }, chattype: 'group', chatid: 'group', msgid: '1', text: { content: 'hi' } },
+  })
+  const stream = events[0]!.stream!
+  const writing = stream('第', false)
+  const first = JSON.parse(String(wire[1]))
+  assert.deepEqual(first.headers, headers)
+  assert.equal(first.cmd, 'aibot_respond_msg')
+  assert.equal(first.body.msgtype, 'stream')
+  assert.ok(first.body.stream.id)
+  assert.equal(first.body.stream.finish, false)
+  await assert.rejects(stream('并发', false))
+  receive({ headers, errcode: 0 })
+  await writing
+  const finishing = stream('第一次', true)
+  const last = JSON.parse(String(wire[2]))
+  assert.deepEqual(last.headers, headers)
+  assert.deepEqual(last.body.stream, { id: first.body.stream.id, content: '第一次', finish: true })
+  receive({ headers, errcode: 40001 })
+  await assert.rejects(finishing)
+})
 test('DingTalk: accept callback, ack message ID, never send to arbitrary callback hosts or groups without mention', async (t) => {
   const { channel, events, connect, wire, receive } = harness()
   const dest = 'https://oapi.dingtalk.com/robot/sendBySession?session=test'
