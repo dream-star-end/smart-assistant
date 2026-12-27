@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom/vitest";
 import type { AuthSession } from "../../lib/types";
@@ -9,6 +9,7 @@ import ChatAppsDialog from "./ChatAppsDialog";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 const auth = { snapshot: () => ({ epoch: 7 }) } as AuthSession;
@@ -108,6 +109,79 @@ describe("聊天应用", () => {
   });
 });
 
+describe("消息渠道回复与连接进度", () => {
+  const bound: AppBinding = {
+    platform: "feishu",
+    revision: "first",
+    agent: "main",
+    model: "model-a",
+    verified: true,
+    state: "online",
+    group: false,
+    notify: false,
+  };
+  it.each([
+    ["wechat", "微信", "正在输入"],
+    ["qq", "QQ", "同一条 QQ 消息"],
+    ["wecom", "企业微信", "同一条消息"],
+    ["feishu", "飞书", "同一张飞书卡片"],
+    ["dingtalk", "钉钉", "开通 AI 卡片权限"],
+  ] as const)("%s 仅在专属机器人详情说明回复方式", async (platform, name, expected) => {
+    vi.spyOn(chatAppsApi, "list").mockResolvedValue({ items: [{ ...bound, platform }] });
+    dialog();
+    const manage = await screen.findByRole("button", { name: "管理" + name });
+    expect(screen.queryByText(/回复方式/)).toBeNull();
+    expect(screen.getByText(/开启助理同步后/)).toBeVisible();
+    fireEvent.click(manage);
+    const mode = screen.getByText(/回复方式/);
+    expect(mode).toHaveTextContent(expected);
+    expect(mode).toHaveTextContent(platform === "wechat" ? "一次发出" : "普通消息");
+  });
+
+  it("列表只轮询过渡状态，后台暂停，回到前台立即刷新，稳定后停止", async () => {
+    vi.useFakeTimers();
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const list = vi
+      .spyOn(chatAppsApi, "list")
+      .mockResolvedValueOnce({ items: [{ ...bound, verified: false }] })
+      .mockResolvedValueOnce({ items: [{ ...bound, state: "retrying" }] })
+      .mockResolvedValue({ items: [bound] });
+    await act(async () => { dialog(); });
+    expect(screen.getByText("待配对")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByText("正在重连")).toBeVisible();
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(list).toHaveBeenCalledTimes(2);
+    visibility.mockReturnValue("visible");
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(screen.getByText("已连接")).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("恢复重连保留当前设置草稿，换绑后不会把草稿写给另一个机器人", async () => {
+    vi.useFakeTimers();
+    const list = vi
+      .spyOn(chatAppsApi, "list")
+      .mockResolvedValue({ items: [{ ...bound, state: "connecting" }] });
+    await act(async () => { dialog(); });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "管理飞书" })); });
+    const toggle = () => screen.getByRole("switch", { name: "群聊中回复我的 @" });
+    fireEvent.click(toggle());
+    expect(toggle()).toBeChecked();
+    list.mockResolvedValueOnce({ items: [bound] });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2500); });
+    expect(screen.getByText("已连接")).toBeVisible();
+    expect(toggle()).toBeChecked();
+    list.mockResolvedValue({ items: [{ ...bound, revision: "second" }] });
+    await act(async () => { fireEvent.click(screen.getByText("刷新")); });
+    expect(toggle()).not.toBeChecked();
+    expect(screen.queryByText("保存设置")).toBeNull();
+  });
+});
+
 describe("QQ 统一管理", () => {
   it("原有平台绑定从唯一的 QQ 管理入口打开，沿用关闭偏好，可更新并解绑", async () => {
     let bound = true,
@@ -128,6 +202,7 @@ describe("QQ 统一管理", () => {
     dialog();
     fireEvent.click(await screen.findByRole("button", { name: "管理QQ" }));
     expect(await screen.findByText(/9876/)).toBeVisible();
+    expect(screen.queryByText(/回复方式/)).toBeNull();
     expect(screen.queryByText("获取QQ二维码")).toBeNull();
     const control = screen.getByRole("switch", { name: "主动推送到 QQ" });
     expect(control).not.toBeChecked();

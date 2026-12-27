@@ -77,6 +77,8 @@ export function createPersonalChatDispatch(deps: {
       text: routed.text,
       signal: routed.signal,
       current: routed.current,
+      source: routed.source,
+      onPreview: routed.onPreview,
     })
   }
 }

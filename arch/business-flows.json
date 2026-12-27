@@ -544,7 +544,8 @@
         "packages/commercial/src/__tests__/authorityAndEvidenceReaders.unit.test.ts",
         "packages/commercial/src/__tests__/egressWireContracts.unit.test.ts",
         "packages/commercial/src/__tests__/usageAndDeliveryBoundaries.test.ts",
-        "packages/commercial/src/__tests__/domainReadContracts.unit.test.ts"
+        "packages/commercial/src/__tests__/domainReadContracts.unit.test.ts",
+        "packages/storage/src/__tests__/sixTablesSqlArchitecture.test.ts"
       ],
       "targets": [
         "isolated-pg",

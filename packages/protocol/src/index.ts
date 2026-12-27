@@ -1,3 +1,4 @@
+export { PERSONAL_CHAT_PLATFORMS, PERSONAL_CHAT_LABELS, PersonalChatContext } from './personalChatContext.js'
 export {
   PROMPT_PRIVACY_MESSAGE, PROMPT_PRIVACY_UNAVAILABLE, SESSION_COMPACT_IN_PROGRESS, SESSION_COMPACT_MESSAGE,
   canonicalUserFailureCode, idleRecoveryPendingMessage, parseIdleRecoveryPending,

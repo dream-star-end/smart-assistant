@@ -93,6 +93,7 @@ async function startRig(opts: {
   heartbeatIntervalMs?: number;
   loadAllowedModelChecker?: UserChatBridgeDeps["loadAllowedModelChecker"];
   loadMasterSessionMessages?: UserChatBridgeDeps["loadMasterSessionMessages"];
+  channelStates?: UserChatBridgeDeps["channelStates"];
   loadGoalState?: UserChatBridgeDeps["loadGoalState"];
   persistMasterUserMessage?: UserChatBridgeDeps["persistMasterUserMessage"];
   persistOutboundFrame?: UserChatBridgeDeps["persistOutboundFrame"];
@@ -142,6 +143,7 @@ async function startRig(opts: {
     heartbeatIntervalMs: opts.heartbeatIntervalMs,
     loadAllowedModelChecker: opts.loadAllowedModelChecker,
     loadMasterSessionMessages: opts.loadMasterSessionMessages,
+    channelStates: opts.channelStates,
     loadGoalState: opts.loadGoalState,
     persistMasterUserMessage: opts.persistMasterUserMessage,
     persistOutboundFrame: opts.persistOutboundFrame,
@@ -2484,6 +2486,80 @@ describe("userChatBridge — model authorization", () => {
         .find((frame) => frame.clientMessageId === "m-team-fallback");
       await waitFor(() => findForwarded() !== undefined, 5000);
       assert.equal(findForwarded()!.model, DEFAULT_CODEX_ENGINE_MODEL);
+      ws.close();
+      await waitClose(ws);
+    } finally {
+      await stopRig(rig);
+    }
+  });
+
+  test("paired transport carries origin and delivers exactly one visible stream through loopback", async () => {
+    const rig = await startRig({ channelStates: () => ({ wecom: "online", qq: "paused" }) });
+    const controller = new AbortController();
+    try {
+      const previews: string[] = [];
+      const peer = "im" + "a".repeat(28);
+      const message = "im-" + "b".repeat(32);
+      const turn = rig.bridge.pairedTurn!({
+        uid: 211n, agent: "main", model: DEFAULT_CODEX_ENGINE_MODEL, peer, message,
+        text: "question", source: { platform: "wecom", group: false },
+        onPreview: text => previews.push(text),
+        current: async () => !controller.signal.aborted, signal: controller.signal,
+      });
+      await waitFor(() => rig.containerSeen.some(({ data }) => data.toString().includes(message)), 10000);
+      const request = rig.containerSeen.map(({ data }) => JSON.parse(data.toString()))
+        .find(frame => frame.clientMessageId === message);
+      assert.deepEqual(request._chatAppsContext, {
+        platform: "wecom", group: false, states: { wecom: "online", qq: "paused" },
+      });
+      const container = rig.containerSockets[0]!;
+      const send = (blocks: unknown[], isFinal = false) => container.send(JSON.stringify({
+        type: "outbound.message", channel: "webchat", peer: { id: peer, kind: "dm" },
+        sessionKey: "agent:main:webchat:dm:" + peer, clientMessageId: message, blocks, isFinal,
+      }));
+      send([{ kind: "thinking", text: "hidden" }, { kind: "text", text: "first" }]);
+      await waitFor(() => previews.length > 0, 5000);
+      assert.deepEqual(previews, ["first"]);
+      send([{ kind: "text", text: " part" }]);
+      send([], true);
+      await waitFor(() => container.readyState === WebSocket.CLOSED, 5000);
+      assert.equal(await turn, "first part");
+      assert.deepEqual(previews, ["first", "first part"]);
+    } finally {
+      controller.abort();
+      await stopRig(rig);
+    }
+  });
+
+  test("personal chat snapshot uses the authenticated uid each turn and never rewrites stored text", async () => {
+    let state: "online" | "paused" | undefined = "online";
+    const stored: unknown[] = [];
+    const rig = await startRig({
+      channelStates: (uid) => uid === "211" && state ? { wechat: state } : undefined,
+      persistMasterUserMessage: async (_uid, _id, message) => {
+        stored.push(structuredClone(message));
+        return { applied: true };
+      },
+    });
+    try {
+      const containerOpenP = waitNextContainerSocket(rig);
+      const ws = openClient(rig.gatewayPort, await makeJwt("211"));
+      await new Promise<void>((resolve) => ws.once("open", () => resolve()));
+      const container = await containerOpenP;
+      for (state of ["online", "paused", undefined] as const) {
+        const id = `m-snapshot-${stored.length}`;
+        const forwarded = waitContainerMessage(rig, container);
+        ws.send(JSON.stringify({
+          type: "inbound.message", channel: "webchat", peer: { id: "snap", kind: "dm" },
+          clientMessageId: id, idempotencyKey: `web:${id}:0`, content: { text: "hello" },
+          _chatAppsContext: { group: true, platform: "feishu" },
+        }));
+        const frame = await forwarded;
+        assert.deepEqual(frame._chatAppsContext, state ? { group: false, states: { wechat: state } } : undefined);
+        assert.deepEqual(frame.content, { text: "hello" });
+      }
+      assert.equal(stored.length, 3);
+      assert.doesNotMatch(JSON.stringify(stored), /chatAppsContext|wechat|feishu/);
       ws.close();
       await waitClose(ws);
     } finally {
