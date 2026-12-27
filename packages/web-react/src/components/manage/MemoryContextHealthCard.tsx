@@ -1,12 +1,12 @@
+import { MemoryLearningOptions } from "./MemoryLearningOptions";
 import { Archive, ChevronRight, RotateCcw, Sparkles } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
 import {
   type AutoDreamFeatureView,
   extractAutoDreamFeature,
   extractPrefs,
 } from "../../lib/modelPreferences";
-import { taskboardApi, type ProjectMemoryItem } from "../../lib/taskboard";
 import type {
   AuthSession,
   ContextHealthReport,
@@ -14,11 +14,8 @@ import type {
 } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
-  Alert,
   Badge,
   Button,
-  ListGroup,
-  ListRow,
   ListSkeleton,
   StatusDot,
   Switch,
@@ -26,7 +23,8 @@ import {
   useToast,
   useConfirm,
 } from "../ui";
-import { projectNoteStatus, readProjectNote } from "./MemoryProjectDetail";
+
+export { DeprecatedProjectMemoryDisclosure } from "./DeprecatedProjectMemoryDisclosure";
 
 /** 自动新增记忆的保留天数（storage AUTO_MEMORY_TTL_DAYS）。 */
 const AUTO_MEMORY_TTL_DAYS = 30;
@@ -55,39 +53,6 @@ function getAutoDreamRunningSnapshot(): boolean | null {
 /** 仅单测隔离用：重置共享自动整理运行态。 */
 export function _resetAutoDreamRunningForTest(): void {
   publishAutoDreamRunning(null);
-}
-
-/**
- * 订阅并主动初始化自动学习开关运行态，供顶栏状态胶囊与自动整理弹窗共享实时状态。
- */
-export function useAutoDreamRunning(auth: AuthSession | null): boolean | null {
-  const shared = useSyncExternalStore(
-    subscribeAutoDreamRunning,
-    getAutoDreamRunningSnapshot,
-    getAutoDreamRunningSnapshot,
-  );
-  useEffect(() => {
-    if (!auth) return;
-    let alive = true;
-    api
-      .getPreferences(auth)
-      .then((snap) => {
-        if (!alive) return;
-        const parsed = extractAutoDreamFeature(snap);
-        const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
-        publishAutoDreamRunning(
-          parsed ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false : rawEnabled,
-        );
-      })
-      .catch(() => {
-        if (!alive) return;
-        publishAutoDreamRunning(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [auth]);
-  return shared;
 }
 
 export type RestoreOutcomePayload = {
@@ -236,6 +201,39 @@ function describeHygieneRun(run: ContextHygieneRunRecord, scope: "memory" | "all
   return parts.length > 0 ? parts.join(" · ") : "已自动检查，当前保持干净";
 }
 
+function healthMetrics(s: ContextHealthReport["summary"], memoryOnly: boolean, archiveTotal: number) {
+  return [
+    { label: "长期记忆", value: `${s.coreMemoryCount} 条`, sub: "对话中自动参考" },
+    memoryOnly
+      ? {
+          label: "待整理记忆",
+          value: `${(s.expiredMemoryCount ?? 0) + (s.oversizedMemoryCount ?? 0)} 条`,
+          sub: "已过期或篇幅较长",
+        }
+      : { label: "已启用技能", value: `${s.activeSkillCount} 个`, sub: "按需自动调用" },
+    {
+      label: memoryOnly ? "已收纳记忆" : "已收纳记录",
+      value: `${archiveTotal} ${memoryOnly ? "条" : "项"}`,
+      sub: "随时可恢复原样",
+    },
+  ];
+}
+
+function AutoCareHeading({ memoryOnly, running }: { memoryOnly: boolean; running: boolean | null }) {
+  const subject = memoryOnly ? "记忆" : "上下文";
+  return (
+    <h4 className="flex flex-wrap items-center gap-2 text-section font-semibold leading-5 tracking-tight text-fg">
+      <StatusDot tone={running ? "success" : "neutral"} className="shrink-0" />
+      <span>{subject}{running ? "自动保持干净" : "自动整理"}</span>
+      {running !== null && (
+        <Badge tone={running ? "success" : "neutral"} size="sm" className="oc-badge-craft">
+          {running ? "运行中" : "已暂停"}
+        </Badge>
+      )}
+    </h4>
+  );
+}
+
 /**
  * OCV5-841: 「上下文自动整理」安心托管状态卡（Clarvy Atelier 暖色调）。
  * 状态徽标如实绑定真实自动整理开关态：开启且生效时显示「运行中」，关闭/暂停时显示「已暂停」。
@@ -264,49 +262,10 @@ export function ContextHealthSummaryCard({
 
   const s = report.summary;
   const memoryOnly = scope === "memory";
-  const archiveTotal = memoryOnly
-    ? (s.archivedMemoryCount ?? 0)
-    : (s.archivedMemoryCount ?? 0) + (s.archivedSkillCount ?? 0);
+  const archiveTotal = (s.archivedMemoryCount ?? 0) + (memoryOnly ? 0 : (s.archivedSkillCount ?? 0));
   const summaryLine = summarizeRecentAutoCare(report, effectiveRunning, scope);
-
+  const metrics = healthMetrics(s, memoryOnly, archiveTotal);
   const isRunning = effectiveRunning === true;
-  const isPaused = effectiveRunning === false;
-
-  const metrics = memoryOnly
-    ? [
-        {
-          label: "长期记忆",
-          value: `${s.coreMemoryCount} 条`,
-          sub: "对话中自动参考",
-        },
-        {
-          label: "待整理记忆",
-          value: `${(s.expiredMemoryCount ?? 0) + (s.oversizedMemoryCount ?? 0)} 条`,
-          sub: "已过期或篇幅较长",
-        },
-        {
-          label: "已收纳记忆",
-          value: `${s.archivedMemoryCount ?? 0} 条`,
-          sub: "随时可恢复原样",
-        },
-      ]
-    : [
-        {
-          label: "长期记忆",
-          value: `${s.coreMemoryCount} 条`,
-          sub: "对话中自动参考",
-        },
-        {
-          label: "已启用技能",
-          value: `${s.activeSkillCount} 个`,
-          sub: "按需自动调用",
-        },
-        {
-          label: "已收纳记录",
-          value: `${archiveTotal} 项`,
-          sub: "随时可恢复原样",
-        },
-      ];
 
   return (
     <section
@@ -326,27 +285,7 @@ export function ContextHealthSummaryCard({
             <Sparkles size={15} strokeWidth={1.8} />
           </span>
           <div className="min-w-0">
-            <h4 className="flex flex-wrap items-center gap-2 text-section font-semibold leading-5 tracking-tight text-fg">
-              <StatusDot tone={isRunning ? "success" : "neutral"} className="shrink-0" />
-              <span>
-                {memoryOnly
-                  ? isRunning
-                    ? "记忆自动保持干净"
-                    : "记忆自动整理"
-                  : isRunning
-                    ? "上下文自动保持干净"
-                    : "上下文自动整理"}
-              </span>
-              {isRunning ? (
-                <Badge tone="success" size="sm" className="oc-badge-craft">
-                  运行中
-                </Badge>
-              ) : isPaused ? (
-                <Badge tone="neutral" size="sm" className="oc-badge-craft">
-                  已暂停
-                </Badge>
-              ) : null}
-            </h4>
+            <AutoCareHeading memoryOnly={memoryOnly} running={effectiveRunning} />
             <p className="mt-1 max-w-[66ch] text-caption leading-relaxed text-muted">
               {summaryLine}
             </p>
@@ -389,10 +328,137 @@ export function ContextHealthSummaryCard({
   );
 }
 
+function useLearningPreferences(auth: AuthSession) {
+  const [feature, setFeature] = useState<AutoDreamFeatureView | null>(null);
+  const [enhanced, setEnhanced] = useState(false);
+  const [prefsEnabled, setPrefsEnabled] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
+
+  const applySnapshot = useCallback((snap: unknown) => {
+    const parsed = extractAutoDreamFeature(snap);
+    const prefs = extractPrefs(snap);
+    const rawEnabled = prefs.auto_dream_enabled === true;
+    const enabled = parsed?.legacy_enabled ?? parsed?.enabled ?? rawEnabled;
+    setEnhanced(prefs.auto_dream_enhanced === true);
+    setFeature(parsed);
+    setPrefsEnabled(rawEnabled);
+    publishAutoDreamRunning(enabled && parsed?.effective !== false);
+    return { enabled, enhanced: prefs.auto_dream_enhanced === true };
+  }, []);
+
+  useEffect(() => {
+    let alive = true;
+    const epoch = auth.snapshot().epoch;
+    const current = () => alive && auth.snapshot().epoch === epoch;
+    setLoadFailed(false);
+    api.getPreferences(auth)
+      .then((snap) => {
+        if (!current()) return;
+        applySnapshot(snap);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (!current()) return;
+        setFeature(null);
+        setLoaded(true);
+        setLoadFailed(true);
+        publishAutoDreamRunning(null);
+      });
+    return () => { alive = false; };
+  }, [auth, applySnapshot]);
+
+  const on = feature ? (feature.legacy_enabled ?? feature.enabled) === true : prefsEnabled;
+  const unavailable = Boolean(feature && !on && !(feature.eligible && feature.available));
+  const unavailableReason =
+    feature && !on && !feature.eligible
+      ? "当前套餐暂未包含此功能，升级后即可开启。"
+      : feature && !on && !feature.available
+        ? "暂时无法自动记住新内容，仍可手动添加记忆。"
+        : loadFailed
+          ? "读取自动学习记忆状态失败，请稍后重试。"
+          : null;
+  const canEnhance = feature?.enhanced_available === true && on && feature.effective &&
+    feature.optimizer_enabled !== true;
+  return {
+    feature, on, enhanced, canEnhance, unavailable, unavailableReason, loaded, loadFailed,
+    applySnapshot, setEnhanced, setFeature,
+  };
+}
+
+function useLearningControls(auth: AuthSession, onChanged: () => void) {
+  const prefs = useLearningPreferences(auth);
+  const { canEnhance, enhanced, unavailable, loadFailed, setEnhanced, setFeature, applySnapshot } = prefs;
+  const [confirm, confirmEl] = useConfirm();
+  const live = useRef(true);
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
+  const [saving, setSaving] = useState(false);
+  const toast = useToast();
+
+  const toggleEnhancement = async (checked: boolean) => {
+    if (saving || (checked && !canEnhance)) return;
+    const epoch = auth.snapshot().epoch;
+    const current = () => live.current && auth.snapshot().epoch === epoch;
+    if (checked && !await confirm({
+      title: "开启增强整理？",
+      body: "允许使用额外的 AI 服务整理已授权的记忆片段，计入现有用量。可随时关闭。",
+      confirmText: "允许并开启",
+      cancelText: "取消",
+    })) return;
+    if (!current()) return;
+    setSaving(true);
+    try {
+      const snap = await api.patchPreferences(auth, checked
+        ? { auto_dream_enhanced: true, auto_dream_enabled: true }
+        : { auto_dream_enhanced: false });
+      if (!current()) return;
+      const enabled = extractPrefs(snap).auto_dream_enhanced === true;
+      setEnhanced(enabled);
+      setFeature(extractAutoDreamFeature(snap));
+      if (enabled !== checked) {
+        toast("增强整理设置未生效，请重新打开查看。", "error");
+        return;
+      }
+      toast(checked ? "已开启增强整理" : "已关闭增强整理", "success");
+      onChanged();
+    } catch {
+      if (current()) toast("这次没有保存成功，请稍后重试。", "error");
+    } finally {
+      if (current()) setSaving(false);
+    }
+  };
+
+  const toggleLearning = async (checked: boolean) => {
+    if (saving || unavailable || loadFailed) return;
+    const epoch = auth.snapshot().epoch;
+    const current = () => live.current && auth.snapshot().epoch === epoch;
+    setSaving(true);
+    try {
+      const snap = await api.patchPreferences(auth, !checked && enhanced
+        ? { auto_dream_enabled: false, auto_dream_enhanced: false } : { auto_dream_enabled: checked });
+      if (!current()) return;
+      const applied = applySnapshot(snap);
+      if (applied.enabled !== checked || (!checked && applied.enhanced)) {
+        toast("设置未生效，请重新查看。", "error");
+        return;
+      }
+      toast(checked ? "已开启「自动记住新内容」" : "已关闭「自动记住新内容」", "success");
+      onChanged();
+    } catch {
+      if (current()) toast(checked ? "开启失败" : "关闭失败", "error");
+    } finally {
+      if (current()) setSaving(false);
+    }
+  };
+
+  return { prefs, saving, toggleLearning, toggleEnhancement, confirmEl };
+}
+
 /**
- * 自动整理记忆开关（OCV5-392）+ OCV5-841 轻柔可逆一键整理与自动整理历史。
- * 只给能用的账号（订阅够、模型在线）和已经开着的账号显示；读偏好失败时不渲染，
- * 不阻断记忆列表。开 = 同时收回遗留的「全面优化」授权（后端 normalizeAutoDreamPreferencePatch）。
+ * 只有打开设置时才加载偏好。关闭学习不会关闭自动参考；开启时后端互斥旧版全面优化。
  */
 export function AutoDreamToggleRow({
   auth,
@@ -407,55 +473,119 @@ export function AutoDreamToggleRow({
   scope?: "memory" | "all";
   onChanged: () => void;
 }) {
-  const [feature, setFeature] = useState<AutoDreamFeatureView | null>(null);
-  const [confirm, confirmEl] = useConfirm();
-  const [enhanced, setEnhanced] = useState(false);
-  const live = useRef(true);
-  useEffect(() => {
-    live.current = true;
-    return () => { live.current = false; };
-  }, []);
-  const [prefsEnabled, setPrefsEnabled] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [saving, setSaving] = useState(false);
+  const { prefs, saving, toggleLearning, toggleEnhancement, confirmEl } = useLearningControls(auth, onChanged);
+  const { loaded, loadFailed, feature, on, enhanced, canEnhance, unavailable, unavailableReason } = prefs;
+  if (!loaded) {
+    return (
+      <section
+        aria-label="自动学习记忆"
+        className="oc-surface-card overflow-hidden rounded-xl px-4 py-3.5"
+      >
+        <ListSkeleton rows={1} />
+      </section>
+    );
+  }
+  if (scope === "memory") {
+    return (
+      <>
+        <MemoryLearningOptions
+          on={on} enhanced={enhanced} feature={feature} ttlDays={AUTO_MEMORY_TTL_DAYS}
+          busy={saving} unavailable={unavailableReason} failed={loadFailed}
+          canEnhance={canEnhance} onLearning={toggleLearning} onEnhancement={toggleEnhancement}
+        />
+        {confirmEl}
+      </>
+    );
+  }
+
+  return (
+    <section
+      aria-label="自动学习记忆"
+      data-testid="auto-dream-toggle-card"
+      className="oc-surface-card overflow-hidden rounded-xl"
+    >
+      <div className="flex items-start justify-between gap-4 px-4 py-3.5">
+        <div className="flex min-w-0 items-start gap-3">
+          <span
+            className={cn(
+              "oc-icon-badge mt-0.5 size-8 shrink-0 rounded-lg",
+              on && "oc-icon-badge-accent",
+            )}
+            aria-hidden="true"
+          >
+            <Sparkles size={15} strokeWidth={1.75} />
+          </span>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h4 className="text-section font-semibold leading-5 tracking-tight text-fg">
+                自动学习记忆
+              </h4>
+              <Badge
+                tone={on ? "success" : "neutral"}
+                size="sm"
+                className="oc-badge-craft"
+              >
+                {on ? "已开启" : "已关闭"}
+              </Badge>
+            </div>
+            <p className="mt-1 max-w-[68ch] text-body tabular-nums text-muted">
+              {feature ? (
+                <>
+                  关闭后不再自动学习新记忆，不影响已有记忆。开启时每 {feature.min_interval_hours} 小时最多一次，累计{" "}
+                  {feature.min_new_sessions} 个新会话后从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
+                  {AUTO_MEMORY_TTL_DAYS} 天，按实际用量扣积分）。
+                </>
+              ) : (
+                <>
+                  开启后系统会定期从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
+                  {AUTO_MEMORY_TTL_DAYS} 天）。
+                </>
+              )}
+              过期记忆、重复内容与久未使用的技能会自动收纳到已收纳记录，随时可恢复原样。
+            </p>
+            {on && feature && !feature.effective && (
+              <p className="mt-1.5 flex items-center gap-1.5 text-meta text-warning">
+                <StatusDot tone="warning" />
+                <span>当前暂不可用，整理已安全暂停。</span>
+              </p>
+            )}
+            {unavailableReason && (
+              <p className="mt-1.5 flex items-center gap-1.5 text-meta text-muted">
+                <StatusDot tone="neutral" />
+                <span>{unavailableReason}</span>
+              </p>
+            )}
+          </div>
+        </div>
+        <Switch
+          aria-label="自动学习记忆"
+          className="mt-0.5 shrink-0"
+          checked={on}
+          disabled={saving || unavailable || loadFailed}
+          onCheckedChange={toggleLearning}
+        />
+      </div>
+      <MemoryCleanupTools auth={auth} agentId={agentId} recentHygieneRuns={recentHygieneRuns}
+        scope={scope} onChanged={onChanged} />
+      {confirmEl}
+    </section>
+  );
+}
+
+interface CleanupProps {
+  auth: AuthSession;
+  agentId: string;
+  scope: "memory" | "all";
+  recentHygieneRuns?: ContextHygieneRunRecord[];
+  onChanged: () => void;
+}
+
+function useMemoryCleanup({ auth, agentId, scope, recentHygieneRuns, onChanged }: CleanupProps) {
+  const toast = useToast();
   const [runningHygiene, setRunningHygiene] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [runs, setRuns] = useState<ContextHygieneRunRecord[] | null>(null);
   const [undoingBatch, setUndoingBatch] = useState<string | null>(null);
-  const toast = useToast();
-
-  useEffect(() => {
-    let alive = true;
-    setLoadFailed(false);
-    api
-      .getPreferences(auth)
-      .then((snap) => {
-        if (!alive) return;
-        const parsed = extractAutoDreamFeature(snap);
-        const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
-        setEnhanced(extractPrefs(snap).auto_dream_enhanced === true);
-        setFeature(parsed);
-        setPrefsEnabled(rawEnabled);
-        setLoaded(true);
-        publishAutoDreamRunning(
-          parsed
-            ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false
-            : rawEnabled,
-        );
-      })
-      .catch(() => {
-        if (!alive) return;
-        setFeature(null);
-        setLoaded(true);
-        setLoadFailed(true);
-        publishAutoDreamRunning(null);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [auth]);
-
   useEffect(() => {
     if (!historyOpen || typeof api.getContextHygieneHistory !== "function") return;
     let alive = true;
@@ -523,200 +653,45 @@ export function AutoDreamToggleRow({
     }
   };
 
-  if (!loaded) {
-    return (
-      <section
-        aria-label="自动学习记忆"
-        className="oc-surface-card overflow-hidden rounded-xl px-4 py-3.5"
-      >
-        <ListSkeleton rows={1} />
-      </section>
-    );
-  }
-  const on = feature ? (feature.legacy_enabled ?? feature.enabled) === true : prefsEnabled;
-  const unavailable = Boolean(feature && !on && !(feature.eligible && feature.available));
-  const unavailableReason =
-    feature && !on && !feature.eligible
-      ? "当前套餐暂未包含此功能，升级后即可开启。"
-      : feature && !on && !feature.available
-        ? "当前环境暂未开放自动学习记忆，你仍可使用下方手动整理与回收站。"
-        : loadFailed
-          ? "读取自动学习记忆状态失败，请稍后重试。"
-          : null;
   const displayedRuns = runs ?? recentHygieneRuns ?? [];
-  const canEnhance = feature?.enhanced_available === true && on && feature.effective &&
-    feature.optimizer_enabled !== true;
-  const toggleEnhancement = async (checked: boolean) => {
-    if (saving || (checked && !canEnhance)) return;
-    const epoch = auth.snapshot().epoch;
-    const current = () => live.current && auth.snapshot().epoch === epoch;
-    if (checked && !await confirm({
-      title: "开启增强整理？",
-      body: "允许使用额外的 AI 服务整理已授权的记忆片段，计入现有用量。可随时关闭。",
-      confirmText: "允许并开启",
-      cancelText: "取消",
-    })) return;
-    if (!current()) return;
-    setSaving(true);
-    try {
-      const snap = await api.patchPreferences(auth, checked
-        ? { auto_dream_enhanced: true, auto_dream_enabled: true }
-        : { auto_dream_enhanced: false });
-      if (!current()) return;
-      const enabled = extractPrefs(snap).auto_dream_enhanced === true;
-      setEnhanced(enabled);
-      setFeature(extractAutoDreamFeature(snap));
-      if (enabled !== checked) {
-        toast("增强整理设置未生效，请重新打开查看。", "error");
-        return;
-      }
-      toast(checked ? "已开启增强整理" : "已关闭增强整理", "success");
-      onChanged();
-    } catch {
-      if (current()) toast("这次没有保存成功，请稍后重试。", "error");
-    } finally {
-      if (current()) setSaving(false);
-    }
-  };
+  return { displayedRuns, runningHygiene, runHygieneNow, historyOpen, setHistoryOpen, undoBatch, undoingBatch };
+}
 
+/** 手动收纳不执行对话学习，不应让用户误以为可以手动触发付费整理。 */
+export function MemoryCleanupTools(props: CleanupProps) {
+  const { scope } = props;
+  const { displayedRuns, runningHygiene, runHygieneNow, historyOpen, setHistoryOpen, undoBatch, undoingBatch } =
+    useMemoryCleanup(props);
   return (
-    <section
-      aria-label="自动学习记忆"
-      data-testid="auto-dream-toggle-card"
-      className="oc-surface-card overflow-hidden rounded-xl"
-    >
-      <div className="flex items-start justify-between gap-4 px-4 py-3.5">
-        <div className="flex min-w-0 items-start gap-3">
-          <span
-            className={cn(
-              "oc-icon-badge mt-0.5 size-8 shrink-0 rounded-lg",
-              on && "oc-icon-badge-accent",
-            )}
+    <div className="border-t border-border/80">
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+        <Button
+          size="sm"
+          variant="secondary"
+          className="oc-btn-tactile oc-btn-secondary-craft min-h-9 max-sm:min-h-11 gap-1.5 px-2.5 text-caption"
+          title={`仅收纳已过期记忆，随时可在「${scope === "memory" ? "记忆回收站" : "已收纳记录"}」中恢复原样`}
+          loading={runningHygiene}
+          disabled={runningHygiene}
+          onClick={() => void runHygieneNow()}
+        >
+          <Sparkles size={12} strokeWidth={1.8} aria-hidden="true" />
+          {scope === "memory" ? "收纳过期记忆" : "立即整理"}
+        </Button>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-expanded={historyOpen}
+          className="min-h-11 gap-1 px-2 text-caption font-normal text-muted"
+          onClick={() => setHistoryOpen((v) => !v)}
+        >
+          <ChevronRight
+            size={12}
             aria-hidden="true"
-          >
-            <Sparkles size={15} strokeWidth={1.75} />
-          </span>
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h4 className="text-section font-semibold leading-5 tracking-tight text-fg">
-                自动学习记忆
-              </h4>
-              <Badge
-                tone={on ? "success" : "neutral"}
-                size="sm"
-                className="oc-badge-craft"
-              >
-                {on ? "已开启" : "已关闭"}
-              </Badge>
-            </div>
-            <p className="mt-1 max-w-[68ch] text-body tabular-nums text-muted">
-              {feature ? (
-                <>
-                  关闭后不再自动学习新记忆，不影响已有记忆。开启时每 {feature.min_interval_hours} 小时最多一次，累计{" "}
-                  {feature.min_new_sessions} 个新会话后从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
-                  {AUTO_MEMORY_TTL_DAYS} 天，按实际用量扣积分）。
-                </>
-              ) : (
-                <>
-                  开启后系统会定期从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
-                  {AUTO_MEMORY_TTL_DAYS} 天）。
-                </>
-              )}
-              {scope === "memory"
-                ? "过期记忆与重复内容会自动收纳到记忆回收站，随时可恢复原样。"
-                : "过期记忆、重复内容与久未使用的技能会自动收纳到已收纳记录，随时可恢复原样。"}
-            </p>
-            {on && feature && !feature.effective && (
-              <p className="mt-1.5 flex items-center gap-1.5 text-meta text-warning">
-                <StatusDot tone="warning" />
-                <span>当前暂不可用，整理已安全暂停。</span>
-              </p>
-            )}
-            {unavailableReason && (
-              <p className="mt-1.5 flex items-center gap-1.5 text-meta text-muted">
-                <StatusDot tone="neutral" />
-                <span>{unavailableReason}</span>
-              </p>
-            )}
-            <div className="mt-2.5 flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                variant="secondary"
-                className="oc-btn-tactile oc-btn-secondary-craft h-7 gap-1.5 px-2.5 text-caption"
-                title={`仅收纳已过期记忆，随时可在「${scope === "memory" ? "记忆回收站" : "已收纳记录"}」中恢复原样`}
-                loading={runningHygiene}
-                disabled={runningHygiene}
-                onClick={() => void runHygieneNow()}
-              >
-                <Sparkles size={12} strokeWidth={1.8} aria-hidden="true" />
-                立即整理
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                aria-expanded={historyOpen}
-                className="h-7 gap-1 px-2 text-caption font-normal text-muted"
-                onClick={() => setHistoryOpen((v) => !v)}
-              >
-                <ChevronRight
-                  size={12}
-                  aria-hidden="true"
-                  className={cn("transition-transform", historyOpen && "rotate-90")}
-                />
-                最近整理记录
-              </Button>
-            </div>
-          </div>
-        </div>
-        <Switch
-          aria-label="自动学习记忆"
-          className="mt-0.5 shrink-0"
-          checked={on}
-          disabled={saving || unavailable || loadFailed}
-          onCheckedChange={async (checked) => {
-            const epoch = auth.snapshot().epoch;
-            const current = () => live.current && auth.snapshot().epoch === epoch;
-            setSaving(true);
-            try {
-              const snap = await api.patchPreferences(auth, !checked && enhanced
-                ? { auto_dream_enabled: false, auto_dream_enhanced: false } : { auto_dream_enabled: checked });
-              if (!current()) return;
-              const parsed = extractAutoDreamFeature(snap);
-              const rawEnabled = extractPrefs(snap).auto_dream_enabled === true;
-              setEnhanced(extractPrefs(snap).auto_dream_enhanced === true);
-              setFeature(parsed);
-              setPrefsEnabled(rawEnabled);
-              publishAutoDreamRunning(
-                parsed
-                  ? (parsed.legacy_enabled ?? parsed.enabled) === true && parsed.effective !== false
-                  : rawEnabled,
-              );
-              toast(checked ? "已开启自动学习记忆" : "已关闭自动学习记忆", "success");
-              onChanged();
-            } catch {
-              if (current()) toast(checked ? "开启失败" : "关闭失败", "error");
-            } finally {
-              if (current()) setSaving(false);
-            }
-          }}
-        />
+            className={cn("transition-transform", historyOpen && "rotate-90")}
+          />
+          {scope === "memory" ? "收纳记录" : "最近整理记录"}
+        </Button>
       </div>
-      {scope === "memory" && (feature?.enhanced_available === true || enhanced) && (
-        <div className="flex items-center justify-between gap-3 border-t border-border/80 px-4 py-3">
-          <div>
-            <h4 className="text-section font-medium text-fg">增强整理</h4>
-            <p className="mt-1 text-caption text-muted">
-              {canEnhance || enhanced
-                ? "允许额外的 AI 服务帮助整理相关记忆，计入现有用量。"
-                : "开启自动学习记忆后可用。"}
-            </p>
-          </div>
-          <Switch aria-label="增强整理" checked={enhanced}
-            disabled={saving || loadFailed || (!enhanced && !canEnhance)}
-            onCheckedChange={toggleEnhancement} />
-        </div>
-      )}
-      {confirmEl}
       {historyOpen && (
         <div className="border-t border-border/80 bg-bg/40 px-4 py-3 text-caption">
           {displayedRuns.length === 0 ? (
@@ -754,125 +729,13 @@ export function AutoDreamToggleRow({
                         onClick={() => void undoBatch(run.batchId!)}
                       >
                         <RotateCcw size={11} strokeWidth={1.8} aria-hidden="true" />
-                        撤销本次自动整理
+                        {scope === "memory" ? "撤销本次收纳" : "撤销本次自动整理"}
                       </Button>
                     )}
                   </li>
                 );
               })}
             </ul>
-          )}
-        </div>
-      )}
-    </section>
-  );
-}
-
-/** OCV5-840: 已废弃项目记忆的按需折叠视图，支持一键恢复，消解「只进不出」的不可逆焦虑。 */
-export function DeprecatedProjectMemoryDisclosure({
-  auth,
-  projectId,
-  onRestored,
-}: {
-  auth: AuthSession;
-  projectId: string;
-  onRestored: () => void;
-}) {
-  const toast = useToast();
-  const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<ProjectMemoryItem[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const [busySlug, setBusySlug] = useState<string | null>(null);
-  const [tick, setTick] = useState(0);
-
-  useEffect(() => {
-    void tick;
-    if (!open || !projectId) return;
-    let alive = true;
-    setLoading(true);
-    setErr(null);
-    void taskboardApi
-      .listProjectMemories(auth, projectId, "deprecated")
-      .then((res) => {
-        if (alive) setItems((res.official ?? []).filter((o) => o.projectId === projectId && o.deprecated));
-      })
-      .catch(() => {
-        if (alive) setErr("加载已停用的项目记忆失败，请稍后重试。");
-      })
-      .finally(() => {
-        if (alive) setLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [open, auth, projectId, tick]);
-
-  const restore = async (item: ProjectMemoryItem) => {
-    setBusySlug(item.slug);
-    try {
-      await taskboardApi.restoreProjectMemory(auth, projectId, item.slug);
-      toast(`已恢复「${readProjectNote(item).title}」`, "success");
-      setTick((t) => t + 1);
-      onRestored();
-    } catch {
-      toast("恢复失败，请稍后重试。", "error");
-    } finally {
-      setBusySlug(null);
-    }
-  };
-
-  return (
-    <div className="pt-1">
-      <Button
-        variant="ghost"
-        size="sm"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="-ml-3 gap-1 font-normal text-muted"
-      >
-        <ChevronRight size={13} aria-hidden="true" className={cn("transition-transform", open && "rotate-90")} />
-        查看已停用的项目记忆
-      </Button>
-      {open && (
-        <div className="mt-2">
-          {loading ? (
-            <ListSkeleton rows={2} />
-          ) : err ? (
-            <Alert tone="danger" density="compact" className="oc-callout oc-callout-danger rounded-xl">
-              {err}
-            </Alert>
-          ) : items.length === 0 ? (
-            <p className="oc-surface-recessed rounded-xl px-3.5 py-2.5 text-caption text-muted">
-              没有已停用的项目记忆。
-            </p>
-          ) : (
-            <ListGroup aria-label="已停用的项目记忆">
-              {items.map((item) => (
-                <ListRow
-                  key={item.slug}
-                  className="flex items-center justify-between gap-3 py-2.5"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-body font-medium text-muted">
-                      {readProjectNote(item).title}
-                    </div>
-                    {projectNoteStatus(item) && <span className="text-caption text-muted">{projectNoteStatus(item)}</span>}
-                  </div>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="oc-btn-tactile oc-btn-secondary-craft shrink-0 gap-1"
-                    loading={busySlug === item.slug}
-                    disabled={busySlug !== null || Boolean(projectNoteStatus(item))}
-                    onClick={() => void restore(item)}
-                  >
-                    <RotateCcw size={12} strokeWidth={1.8} aria-hidden="true" />
-                    恢复
-                  </Button>
-                </ListRow>
-              ))}
-            </ListGroup>
           )}
         </div>
       )}

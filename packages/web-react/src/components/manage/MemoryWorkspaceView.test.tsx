@@ -9,7 +9,7 @@ import { taskboardApi } from "../../lib/taskboard";
 import type { AuthSession } from "../../lib/types";
 import { expectAriaControlsResolvable } from "../../test/ariaControls";
 import { ToastProvider, TooltipProvider } from "../ui";
-import { MemoryUsageSection } from "./MemoryShared";
+import { MemoryUsageSection } from "./MemoryUsageSection";
 import { _resetAutoDreamRunningForTest } from "./MemoryContextHealthCard";
 import {
   MemoryWorkspaceView,
@@ -232,10 +232,9 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.queryByText(/已启用技能/)).not.toBeInTheDocument();
     expect(screen.queryByText(/本实例运行手册/)).not.toBeInTheDocument();
 
-    // 顶栏状态胶囊与 + 记住主按钮
-    await waitFor(() =>
-      expect(screen.getByTestId("memory-automation-pill")).toHaveTextContent("自动学习已开启"),
-    );
+    expect(screen.getByRole("button", { name: "记忆设置" })).toHaveAttribute("aria-haspopup", "dialog");
+    expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    expect(api.getPreferences).not.toHaveBeenCalled();
     expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
 
     expectAriaControlsResolvable();
@@ -291,10 +290,18 @@ describe("MemoryWorkspaceView", () => {
     renderView({ agentId: "coder" });
     await screen.findByText("深色模式偏好");
 
-    // 点击状态胶囊 → 打开 MemoryAutomationModal
+    // 使用偏好不加载整理记录或已收纳的私人数据。
     fireEvent.click(screen.getByTestId("memory-automation-pill"));
     const autoModal = await screen.findByTestId("memory-automation-modal");
-    expect(within(autoModal).getByText("记忆回收站")).toBeInTheDocument();
+    expect(within(autoModal).getByRole("tab", { name: "使用偏好" })).toHaveAttribute("aria-selected", "true");
+    expect(api.getContextHealth).not.toHaveBeenCalled();
+    expect(api.getAutoDreamReport).not.toHaveBeenCalled();
+    expect(api.listArchivedMemories).not.toHaveBeenCalled();
+    fireEvent.click(within(autoModal).getByRole("tab", { name: "最近变化" }));
+    expect(await within(autoModal).findByText("暂无学习记录")).toBeInTheDocument();
+    expect(api.listArchivedMemories).not.toHaveBeenCalled();
+    fireEvent.click(within(autoModal).getByRole("tab", { name: "回收站" }));
+    expect(await within(autoModal).findByText("记忆回收站为空")).toBeInTheDocument();
     expect(api.getContextHealth).toHaveBeenCalledWith(auth, "main", { scope: "memory" });
     expect(api.getAutoDreamReport).toHaveBeenCalledWith(auth, "main");
     expect(api.listArchivedSkills).not.toBeCalled();
@@ -306,9 +313,7 @@ describe("MemoryWorkspaceView", () => {
 
     // 默认非开发者模式：⋯ 菜单不展示「命中统计与诊断」
     openDropdown(screen.getByTestId("memory-more-trigger"));
-    expect(await screen.findByTestId("memory-more-automation-item")).toHaveTextContent(
-      "自动学习与记忆回收站",
-    );
+    expect(await screen.findByRole("menuitem", { name: "记忆回收站" })).toBeVisible();
     expect(screen.queryByRole("menuitem", { name: "命中统计与诊断" })).not.toBeInTheDocument();
     fireEvent.keyDown(document.body, { key: "Escape" });
 
@@ -327,7 +332,7 @@ describe("MemoryWorkspaceView", () => {
     expect(editDrawer.textContent).not.toMatch(/pref-dark|查看原始|源码|索引/);
     fireEvent.click(within(editDrawer).getByRole("button", { name: "关闭抽屉" }));
     openDropdown(screen.getByTestId("memory-more-trigger"));
-    await screen.findByTestId("memory-more-automation-item");
+    await screen.findByRole("menuitem", { name: "最近变化" });
     expect(screen.queryByRole("menuitem", { name: /本实例运行手册|命中统计与诊断/ })).not.toBeInTheDocument();
     expect(api.getMemoryUsage).not.toHaveBeenCalled();
   });
@@ -376,7 +381,7 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-quick-add")).toBeInTheDocument();
   });
 
-  test("窄屏（<sm）顶栏外露「怎么用」问号按钮与主操作，自动记忆入口独立成行，同时在 ⋯ 菜单中可达且不再渲染移动端切换条", async () => {
+  test("窄屏保留帮助与添加，在概览提供唯一设置入口，更多菜单直达最近变化及回收站", async () => {
     const onOpenHelp = vi.fn();
     renderView({ onOpenHelp });
     expect(await screen.findByText("深色模式偏好")).toBeInTheDocument();
@@ -387,7 +392,9 @@ describe("MemoryWorkspaceView", () => {
 
     const autoPill = screen.getByTestId("memory-automation-pill");
     expect(autoPill).toBeVisible();
-    expect(autoPill).toHaveTextContent("自动记忆");
+    expect(autoPill).toHaveAccessibleName("记忆设置");
+    expect(screen.getAllByRole("button", { name: "记忆设置" })).toHaveLength(1);
+    expect(screen.queryByText("自动学习")).not.toBeInTheDocument();
 
     // 顶栏「怎么用」问号按钮在移动端（<sm）直接外露，与其余工作区一致
     const topHelpBtn = screen.getByRole("button", { name: "怎么用" });
@@ -400,16 +407,14 @@ describe("MemoryWorkspaceView", () => {
     expect(screen.getByTestId("memory-quick-add").className).not.toContain("hidden");
     expect(screen.getByTestId("memory-more-trigger").className).not.toContain("hidden");
 
-    // ⋯ 菜单保留自动学习状态指示，不再重复收纳「怎么用」
-    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已开启"));
     openDropdown(screen.getByTestId("memory-more-trigger"));
-    const statusBadge = await screen.findByTestId("memory-more-automation-status");
-    expect(statusBadge.className).toContain("sm:hidden");
-    expect(statusBadge).toHaveTextContent("已开启");
+    expect(await screen.findByRole("menuitem", { name: "记忆回收站" })).toBeVisible();
+    expect(screen.getByRole("menuitem", { name: "最近变化" })).toBeVisible();
+    expect(screen.queryByRole("menuitem", { name: /记忆设置|自动学习/ })).not.toBeInTheDocument();
     expect(screen.queryByTestId("memory-more-help-item")).not.toBeInTheDocument();
   });
 
-  test("记住新内容抽屉具备 z-[var(--z-modal)] 层级，且自动学习记忆关闭态下弹窗顶部依然直观呈现开关卡片", async () => {
+  test("记住新内容抽屉具备 z-[var(--z-modal)] 层级，且关闭学习时仍能在设置中开启", async () => {
     vi.spyOn(api, "getPreferences").mockResolvedValue({
       prefs: { auto_dream_enabled: false },
       features: {
@@ -436,14 +441,14 @@ describe("MemoryWorkspaceView", () => {
     expect(sheetDialog?.className).toContain("z-[var(--z-modal)]");
     fireEvent.click(within(createDrawer).getByRole("button", { name: "关闭抽屉" }));
 
-    // 2. 自动学习关闭态下打开弹窗，顶部仍可见「自动学习记忆」开关卡与「已关闭」标识
+    // 2. 关闭状态直接由开关表达，不再堆叠状态徽标。
     const autoPill = screen.getByTestId("memory-automation-pill");
-    await waitFor(() => expect(autoPill).toHaveTextContent("自动学习已关闭"));
+    expect(autoPill).toHaveAccessibleName("记忆设置");
     fireEvent.click(autoPill);
     const autoModal = await screen.findByTestId("memory-automation-modal");
     const toggleCard = await within(autoModal).findByTestId("auto-dream-toggle-card");
-    expect(within(toggleCard).getByText("已关闭")).toBeInTheDocument();
-    expect(within(toggleCard).getByRole("switch", { name: "自动学习记忆" })).toBeEnabled();
+    expect(within(toggleCard).getByRole("switch")).not.toBeChecked();
+    expect(within(toggleCard).getByRole("switch", { name: "自动记住新内容" })).toBeEnabled();
   });
 });
 
@@ -470,6 +475,12 @@ test("增强整理仅在明确授权后请求开启，关闭只撤回该授权",
   renderView({ embedded: true });
   expect(screen.queryByText("增强整理")).not.toBeInTheDocument();
   fireEvent.click(screen.getByTestId("memory-automation-pill"));
+  const details = await screen.findByRole("button", { name: /更多学习选项/ });
+  expect(details).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("switch", { name: "增强整理" })).not.toBeInTheDocument();
+  expect(screen.getByText(/按实际用量扣积分/)).toBeVisible();
+  fireEvent.click(details);
+  expect(details).toHaveAttribute("aria-expanded", "true");
   const toggle = await screen.findByRole("switch", { name: "增强整理" });
   expect(toggle).not.toBeChecked();
   fireEvent.click(toggle);
@@ -617,9 +628,11 @@ test("自动参考与自动学习独立，仅根据确认回执更新；失败�
   renderView();
   await screen.findByText("周五例会");
   fireEvent.click(screen.getByTestId("memory-automation-pill"));
-  const recall = await screen.findByRole("switch", { name: "自动参考个人记忆" });
-  const learning = await screen.findByRole("switch", { name: "自动学习记忆" });
+  const recall = await screen.findByRole("switch", { name: "参考已有记忆" });
+  const learning = await screen.findByRole("switch", { name: "自动记住新内容" });
   await waitFor(() => expect(learning).toBeChecked());
+  expect(screen.getAllByRole("switch")).toHaveLength(2);
+  expectAriaControlsResolvable();
   expect(recall).toBeChecked();
   fireEvent.click(recall);
   await waitFor(() => expect(recall).not.toBeChecked());
@@ -645,4 +658,49 @@ test("暂停遭遇 423 时保持详情和生效状态，不自动重试", async 
   expect(screen.getByText("未暂停")).toBeInTheDocument();
   expect(change).toHaveBeenCalledTimes(1);
   expect(api.getMemoryIndex).toHaveBeenCalledTimes(1);
+});
+
+test("更多菜单直达最近变化，过往失败不会显示为设置异常或承诺下次会话数量", async () => {
+  vi.mocked(api.getAutoDreamReport).mockResolvedValue({
+    status: "failed", pendingSessions: 39, lastReport: {
+      status: "failed", sessionsReviewed: 8, finishedAt: new Date().toISOString(),
+      created: [], updated: [], deleted: [], summary: "internal failure detail",
+    },
+  });
+  renderView();
+  await screen.findByText("深色模式偏好");
+  openDropdown(screen.getByTestId("memory-more-trigger"));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "最近变化" }));
+  expect(await screen.findByText("本次参考了 8 个对话")).toBeVisible();
+  expect(screen.getByText(/本次整理未完成/)).toBeVisible();
+  expect(screen.queryByText(/39 个|internal failure/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("tab", { name: "使用偏好" }));
+  expect(screen.queryByText(/本次整理未完成/)).not.toBeInTheDocument();
+  expect(await screen.findByRole("switch", { name: "自动记住新内容" })).toBeChecked();
+});
+
+test("停止记住新内容时一并撤回增强整理，不会改动已有记忆的参考授权", async () => {
+  vi.mocked(api.getMemoryIndex).mockResolvedValue({
+    kind: "index", text: "", files: [active], personalRecallEnabled: true,
+  });
+  vi.mocked(api.getPreferences).mockResolvedValue({
+    prefs: { auto_dream_enabled: true, auto_dream_enhanced: true },
+  });
+  const recall = vi.spyOn(api, "setPersonalMemoryRecall");
+  const patch = vi.spyOn(api, "patchPreferences").mockResolvedValue({
+    prefs: { auto_dream_enabled: false, auto_dream_enhanced: false },
+  });
+  renderView();
+  await screen.findByText("周五例会");
+  fireEvent.click(screen.getByRole("button", { name: "记忆设置" }));
+  expect(await screen.findByText("增强整理已开启")).toBeVisible();
+  expect(screen.getAllByRole("switch")).toHaveLength(2);
+  const learning = screen.getByRole("switch", { name: "自动记住新内容" });
+  fireEvent.click(learning);
+  await waitFor(() => expect(learning).not.toBeChecked());
+  expect(screen.getByRole("switch", { name: "参考已有记忆" })).toBeChecked();
+  expect(recall).not.toHaveBeenCalled();
+  expect(patch).toHaveBeenCalledTimes(1);
+  expect(patch).toHaveBeenCalledWith(auth, { auto_dream_enabled: false, auto_dream_enhanced: false });
 });

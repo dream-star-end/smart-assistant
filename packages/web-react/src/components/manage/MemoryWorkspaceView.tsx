@@ -7,7 +7,9 @@ import {
   MoreHorizontal,
   PauseCircle,
   Plus,
-  Sparkles,
+  History,
+  Settings2,
+  Archive,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useAuthAccessGeneration } from "../../hooks/useAuthAccessGeneration";
@@ -28,8 +30,7 @@ import {
   WorkspacePageShell,
 } from "../ui";
 import { MemoryAboutMeTab } from "./MemoryAboutMeTab";
-import { MemoryAutomationModal } from "./MemoryAutomationModal";
-import { useAutoDreamRunning } from "./MemoryContextHealthCard";
+import { MemoryAutomationModal, type MemorySettingsTab } from "./MemoryAutomationModal";
 import { MemoryListTab } from "./MemoryListTab";
 import { MemoryPausedPanel } from "./MemoryPausedPanel";
 import { MemoryProjectTab } from "./MemoryProjectTab";
@@ -125,20 +126,10 @@ export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
   return <AuthenticatedMemoryWorkspace key={props.auth.snapshot?.().epoch ?? generation} {...props} auth={props.auth} />;
 }
 
-function AuthenticatedMemoryWorkspace({
-  auth,
-  memorySession,
-  embedded = false,
-  initialTab,
-  onOpenMobileNav,
-  sidebarCollapsed,
-  onExpandSidebar,
-  sessionUnreadCount,
-  onOpenHelp,
-}: Omit<MemoryWorkspaceViewProps, "auth"> & { auth: AuthSession }) {
+function useMemoryGarden(initialTab?: MemoryWorkspaceTab) {
   const [view, setView] = useState<MemoryGardenView>(initialTab ?? "home");
   const [searchSignal, setSearchSignal] = useState(0);
-  const [automationOpen, setAutomationOpen] = useState(false);
+  const [settings, setSettings] = useState<MemorySettingsTab | null>(null);
   const [createSignal, setCreateSignal] = useState(0);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [openFileSignal, setOpenFileSignal] = useState<{ file: string; seq: number } | null>(null);
@@ -150,7 +141,6 @@ function AuthenticatedMemoryWorkspace({
     setPausedSupported(paused);
     setPersonalRecall(recall);
   }, []);
-  const autoDreamRunning = useAutoDreamRunning(auth);
   const home = view === "home";
   const activeTab = view === "projects" || view === "about-me" ? view : "long-term";
   const counts = useMemo(() => {
@@ -169,8 +159,21 @@ function AuthenticatedMemoryWorkspace({
     setOpenFileSignal((prev) => ({ file: file.file, seq: (prev?.seq ?? 0) + 1 }));
   }, []);
   const handleAutomationChanged = useCallback(() => setRefreshSignal((n) => n + 1), []);
-  const status = autoDreamRunning == null ? "查看设置" : autoDreamRunning ? "已开启" : "已关闭";
-  const headerControls = (
+  return {
+    view, setView, home, activeTab, settings, setSettings, counts, loadedFiles, receiveIndex, pausedSupported,
+    personalRecall, setPersonalRecall, createSignal, setCreateSignal, refreshSignal, searchSignal, setSearchSignal,
+    openFileSignal, handleOpenMemoryFromReport, handleAutomationChanged,
+  };
+}
+
+type Garden = ReturnType<typeof useMemoryGarden>;
+
+function GardenActions({ garden, onOpenHelp }: {
+  garden: Garden;
+  onOpenHelp?: MemoryWorkspaceViewProps["onOpenHelp"];
+}) {
+  const { home, pausedSupported, setView, setSearchSignal, setSettings, setCreateSignal } = garden;
+  return (
     <>
       <IconButton
         size="sm" shape="square" aria-label="搜索记忆" title="搜索记忆"
@@ -182,21 +185,13 @@ function AuthenticatedMemoryWorkspace({
       >
         <Search size={17} strokeWidth={1.8} />
       </IconButton>
-      <button
-        type="button"
-        data-testid="memory-automation-pill"
-        onClick={() => setAutomationOpen(true)}
-        className="garden-automation oc-btn-tactile"
-        title="管理记忆设置与回收站"
-      >
-        <span>{personalRecall == null ? "自动记忆" : "自动学习"}</span>
-        <span className="sr-only">自动学习{status}</span>
-        {autoDreamRunning == null ? (
-          <span className="text-caption text-muted">{status}</span>
-        ) : (
-          <span aria-hidden="true" className="garden-indicator" data-enabled={autoDreamRunning} />
-        )}
-      </button>
+      {!home && (
+        <IconButton size="sm" shape="square" aria-label="记忆设置" title="记忆设置"
+          data-testid="memory-automation-pill" onClick={() => setSettings("preferences")}
+          className="size-9 shrink-0 rounded-lg text-muted hover:bg-hover max-sm:size-11">
+          <Settings2 size={17} aria-hidden="true" />
+        </IconButton>
+      )}
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           <IconButton
@@ -214,18 +209,13 @@ function AuthenticatedMemoryWorkspace({
               已暂停的记忆
             </DropdownMenuItem>
           )}
-          <DropdownMenuItem
-            data-testid="memory-more-automation-item"
-            onSelect={() => setAutomationOpen(true)}
-            className="justify-between"
-          >
-            <span className="inline-flex items-center gap-2.5">
-              <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>{personalRecall == null ? "自动学习与记忆回收站" : "记忆设置与回收站"}</span>
-            </span>
-            <span data-testid="memory-more-automation-status" className="ml-3 text-caption text-muted sm:hidden">
-              {status}
-            </span>
+          <DropdownMenuItem onSelect={() => setSettings("activity")}>
+            <History size={15} aria-hidden="true" />
+            最近变化
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => setSettings("archive")}>
+            <Archive size={15} aria-hidden="true" />
+            记忆回收站
           </DropdownMenuItem>
         </DropdownMenuContent>
       </DropdownMenu>
@@ -251,7 +241,13 @@ function AuthenticatedMemoryWorkspace({
       )}
     </>
   );
+}
 
+function GardenNavigation({ garden, onOpenHelp }: {
+  garden: Garden;
+  onOpenHelp?: MemoryWorkspaceViewProps["onOpenHelp"];
+}) {
+  const { view, setView, home, counts, activeTab, personalRecall, setSettings } = garden;
   const tabs: TabItem[] = home ? [
     { value: "about-me", label: <Collection name="关于我" picture="heart" count={counts?.personal} /> },
     { value: "long-term", label: <Collection name="做事习惯" picture="notes" count={counts?.habits} /> },
@@ -261,9 +257,8 @@ function AuthenticatedMemoryWorkspace({
     { value: "about-me", label: "关于我" },
     { value: "projects", label: "项目约定" },
   ];
-
-  const content = (
-    <div className="memory-garden">
+  return (
+    <>
       <div className="garden-header">
         {!home && (
           <IconButton size="sm" shape="square" aria-label="返回我的记忆"
@@ -275,7 +270,7 @@ function AuthenticatedMemoryWorkspace({
           {home ? "我的记忆" : view === "paused" ? "已暂停" : view === "habits" ? "做事习惯" : view === "personal" ? "个人偏好"
             : view === "projects" ? "项目约定" : view === "about-me" ? "关于我" : "全部记忆"}
         </h2>
-        {headerControls}
+        <GardenActions garden={garden} onOpenHelp={onOpenHelp} />
       </div>
       {home && (
         <section className="garden-hero oc-surface-card" aria-label="记忆概览">
@@ -286,8 +281,10 @@ function AuthenticatedMemoryWorkspace({
                 : <>已记住 <strong>{counts.all}</strong> 条个人记忆</>}
             </h3>
             <p className="text-body text-muted">{personalRecall === false ? "已关闭自动参考，仍可主动查找。" : "你可以随时查看、修改或忘记它们。"}</p>
-            <button type="button" className="garden-link" onClick={() => setAutomationOpen(true)}>
-              查看最近变化 <ChevronRight size={15} />
+            <button type="button" className="garden-link garden-settings" data-testid="memory-automation-pill"
+              aria-haspopup="dialog" onClick={() => setSettings("preferences")}>
+              <Settings2 size={16} aria-hidden="true" />
+              记忆设置 <ChevronRight size={15} aria-hidden="true" />
             </button>
           </div>
         </section>
@@ -303,6 +300,30 @@ function AuthenticatedMemoryWorkspace({
         items={tabs}
         className={home ? "garden-collections" : undefined}
       />
+    </>
+  );
+}
+
+function AuthenticatedMemoryWorkspace({
+  auth,
+  memorySession,
+  embedded = false,
+  initialTab,
+  onOpenMobileNav,
+  sidebarCollapsed,
+  onExpandSidebar,
+  sessionUnreadCount,
+  onOpenHelp,
+}: Omit<MemoryWorkspaceViewProps, "auth"> & { auth: AuthSession }) {
+  const garden = useMemoryGarden(initialTab);
+  const {
+    view, setView, activeTab, settings, setSettings, counts, pausedSupported, personalRecall, setPersonalRecall,
+    createSignal, refreshSignal, searchSignal, openFileSignal, receiveIndex, loadedFiles,
+    handleOpenMemoryFromReport, handleAutomationChanged,
+  } = garden;
+  const content = (
+    <div className="memory-garden">
+      <GardenNavigation garden={garden} onOpenHelp={onOpenHelp} />
       <div
         role="tabpanel" id={`memory-ws-panel-${activeTab}`}
         aria-labelledby={`memory-ws-tab-${activeTab}`}
@@ -330,7 +351,8 @@ function AuthenticatedMemoryWorkspace({
         />
       </div>
       <MemoryAutomationModal
-        open={automationOpen} onOpenChange={setAutomationOpen} auth={auth}
+        open={settings !== null} initialTab={settings ?? "preferences"}
+        onOpenChange={(next) => { if (!next) setSettings(null); }} auth={auth}
         agentId={UNIFIED_MEMORY_AGENT_ID} files={loadedFiles ?? []}
         personalRecall={personalRecall} onRecallChanged={setPersonalRecall}
         onChanged={handleAutomationChanged} onOpenMemory={handleOpenMemoryFromReport}

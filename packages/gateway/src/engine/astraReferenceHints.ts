@@ -1,20 +1,11 @@
 import { digest } from '../contracts/engineRecallTopic.js'
 
-// No broad text cache. Only machine-like references already observed during
-// authorized candidate verification can suggest a file for a *new* live read.
+// No broad text cache. This process-local overlay supplements the writer's
+// cold hints after an authorized live read (including hand-edited notes).
 // The scope is the exact Core index path (including the effective agent).
 const recent = new Map<string, { until: number; ids: Set<string> }>()
-const references = /\b(?:[a-z]{3,12}-\d{3,9}|[a-f0-9]{8,40})\b/gi
-function identifiers(text: string) {
-  const ids = new Set<string>()
-  for (const [id] of text.matchAll(references)) {
-    if (/[a-z]/i.test(id) && /\d/.test(id)) ids.add(id.toLowerCase())
-    if (ids.size === 8) break
-  }
-  return ids
-}
 
-export function referenceProbe(query: string) {
+export function referenceProbe(query: string, identifiers: (text: string) => Set<string>) {
   const wanted = identifiers(query.slice(0, 320))
   const pending = new Map<string, Set<string>>()
   let scope = ''
@@ -22,6 +13,7 @@ export function referenceProbe(query: string) {
   const key = (row: string) => digest(`${scope}\0${row}`)
   const token = (id: string) => digest(`${scope}\0id:${id}`)
   return {
+    wanted,
     bind(indexPath: string) {
       scope = indexPath
       lookups = [...wanted].map(token)
