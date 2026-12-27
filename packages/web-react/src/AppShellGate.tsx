@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { AuthMode } from "./components/AuthGate";
 import { BootSplash } from "./components/BootSplash";
 import { LazyBoundary } from "./components/ChunkErrorBoundary";
@@ -11,6 +11,7 @@ import { useVisualViewportVars } from "./hooks/useVisualViewportVars";
 import { api } from "./lib/api";
 import { hasAuthHint } from "./lib/authHint";
 import { readNetworkInformation, shouldPrefetchCenters } from "./lib/prefetchPolicy";
+import { createSessionListHandoff, type SessionListHandoff } from "./lib/sessionListHandoff";
 import { parseSessionPath } from "./lib/sessionPath";
 import { isRunningInDesktopApp } from "./lib/desktopClientDetect";
 import { isStudioPath } from "./lib/studio/path";
@@ -29,6 +30,7 @@ export type PendingImageCacheClear = "memory" | "persistent" | null;
 
 export interface AuthenticatedWorkspaceProps {
   authState: UseAuth;
+  initialSessionList?: SessionListHandoff;
   themeState: ReturnType<typeof useTheme>;
   view: "home" | "app";
   setView: React.Dispatch<React.SetStateAction<"home" | "app">>;
@@ -96,6 +98,11 @@ function parseSitePayOrderNo(pathname: string): string | null {
 function parsePublicShareToken(pathname: string): string | null {
   const m = PUBLIC_SHARE_RE.exec(pathname);
   return m ? m[1]! : null;
+}
+
+function WorkspaceFallback({ initialList }: { initialList?: SessionListHandoff }) {
+  useEffect(() => { initialList?.start(); }, [initialList]);
+  return <BootSplash slowHint="正在加载工作区…" />;
 }
 
 function SplashFallback() {
@@ -231,6 +238,14 @@ function AppShellGateInner() {
     requestReset,
     confirmReset,
   } = authState;
+
+  // Only a committed workspace fallback can start the request. The static
+  // preload during boot, public routes and pending switches cannot access it.
+  const identity = authState.resolvedIdentity;
+  const initialList = useMemo(
+    () => auth && identity && !demo ? createSessionListHandoff(auth, identity) : undefined,
+    [auth, identity, demo],
+  );
 
   // A returning session deep link needs the workspace after refresh + /me.
   // Overlap static code loading only: the boot/account gates still own the mount.
@@ -456,8 +471,9 @@ function AppShellGateInner() {
   }
 
   return (
-    <LazyBoundary fallback={<BootSplash slowHint="正在加载工作区…" />}>
+    <LazyBoundary fallback={<WorkspaceFallback initialList={initialList} />}>
       <AuthenticatedWorkspace
+        initialSessionList={initialList}
         authState={authState}
         themeState={themeState}
         view={view}

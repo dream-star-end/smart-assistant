@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatMessage } from "../../../lib/chat/model";
 import { createStickToBottomController } from "../../../lib/chat/stickToBottom";
@@ -202,6 +202,40 @@ describe("U5: MessageList 右缘静默目录导览与单 Writer 跳转", () => {
       expect(screen.queryByTestId("quiet-outline-rail")).toBeNull();
     } finally {
       scroller.remove();
+    }
+  });
+
+  it("长会话每帧只查一次已挂载行，窗口切换后重新定位，不遍历历史逐条查询 DOM", () => {
+    const scroller = document.createElement("div");
+    mockScrollerWidth(scroller, 1080);
+    const mounted = document.createElement("div");
+    mounted.dataset.chatVirtualKey = "u48";
+    scroller.appendChild(mounted);
+    const items = Array.from({ length: 60 }, (_, i) =>
+      makeSingleItem(makeMsg(`u${i}`, "user", `提问 ${i}`), i),
+    );
+    const queued: FrameRequestCallback[] = [];
+    const raf = vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(cb => queued.push(cb));
+    const query = vi.spyOn(scroller, "querySelector");
+    const scan = vi.spyOn(scroller, "querySelectorAll");
+    try {
+      render(<QuietOutlineRail renderItems={items} scrollParent={scroller} onJumpToAnchor={() => {}} />);
+      fireEvent.mouseEnter(screen.getByTestId("quiet-outline-rail"));
+      const buttons = screen.getAllByTestId("quiet-outline-item");
+      act(() => { queued.shift()?.(16); });
+      expect(buttons[48]).toHaveAttribute("aria-current", "location");
+      expect(query).not.toHaveBeenCalled();
+      expect(scan).toHaveBeenCalledTimes(1);
+
+      mounted.dataset.chatVirtualKey = "u21";
+      fireEvent.scroll(scroller);
+      fireEvent.scroll(scroller);
+      act(() => { queued.shift()?.(32); });
+      expect(buttons[21]).toHaveAttribute("aria-current", "location");
+      expect(buttons[48]).not.toHaveAttribute("aria-current");
+      expect(scan).toHaveBeenCalledTimes(2);
+    } finally {
+      raf.mockRestore();
     }
   });
 

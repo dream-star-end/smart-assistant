@@ -312,11 +312,14 @@ export function checkDomPaintCoverage(
   const sr = scroller.getBoundingClientRect();
   if (sr.height <= 0) return { desynced: false, reason: "ok" };
 
+  // While switching panes a spacer may retain a CSS height but have no box
+  // at all. Its all-zero rect is not evidence of a gap at viewport y=0:
+  // it would mask a real intrusion on the opposite side and undo recovery.
   const topSpacer = root.querySelector<HTMLElement>("[data-testid='timeline-paint-spacer-top']");
   if (topSpacer) {
     const tr = topSpacer.getBoundingClientRect();
     const cssH = parseFloat(topSpacer.style.height) || 0;
-    const h = tr.height > 0 ? tr.height : cssH;
+    const h = tr.height > 0 ? tr.height : tr.width > 0 ? cssH : 0;
     if (h > 0 && tr.top < sr.bottom - 1 && tr.top + h > sr.top + 1) {
       return { desynced: true, reason: "top_spacer_in_viewport" };
     }
@@ -326,7 +329,7 @@ export function checkDomPaintCoverage(
   if (bottomSpacer) {
     const br = bottomSpacer.getBoundingClientRect();
     const cssH = parseFloat(bottomSpacer.style.height) || 0;
-    const h = br.height > 0 ? br.height : cssH;
+    const h = br.height > 0 ? br.height : br.width > 0 ? cssH : 0;
     if (h > 0 && br.top < sr.bottom - 1 && br.top + h > sr.top + 1) {
       return { desynced: true, reason: "bottom_spacer_in_viewport" };
     }

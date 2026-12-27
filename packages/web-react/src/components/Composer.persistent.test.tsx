@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, test, vi } from "vitest";
 import { Composer } from "./Composer";
 import { PersistentTurnControl } from "./composer/PersistentTurnControl";
+import { usePersistentControl } from "./composer/persistentTurn";
 import { ToastProvider } from "./ui";
 
 afterEach(() => { cleanup(); localStorage.clear(); });
@@ -11,6 +12,34 @@ function submit(text: string) {
   fireEvent.change(screen.getByLabelText("消息输入框"), { target: { value: text } });
   fireEvent.click(screen.getByRole("button", { name: "发送" }));
 }
+
+test("draft edits skip model context consumers; selection still follows the current model and owner", () => {
+  const renders = vi.fn();
+  function ModelSlot() {
+    const control = usePersistentControl();
+    renders();
+    return <button type="button" onClick={() => control?.select(true)}>
+      {control?.stale ? "stale" : control?.active ? "active" : "inactive"}
+    </button>;
+  }
+  const modelSlot = <ModelSlot />;
+  const ui = (key: string, model: string) => (
+    <Composer draftKey={key} activeModelId={model} persistentAvailable modelSlot={modelSlot} onSend={vi.fn()} />
+  );
+  const { rerender } = render(ui("first", "a"));
+  const input = screen.getByLabelText("消息输入框");
+  renders.mockClear();
+  for (let i = 1; i <= 12; i++) fireEvent.change(input, { target: { value: "字".repeat(i) } });
+  expect(renders).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.click(screen.getByText("inactive"));
+  expect(screen.getByText("active")).toBeVisible();
+  rerender(ui("first", "b"));
+  expect(screen.getByText("stale")).toBeVisible();
+  rerender(ui("second", "b"));
+  fireEvent.click(screen.getByText("inactive"));
+  expect(screen.getByText("active")).toBeVisible();
+});
 
 test("persistent slash is one single-turn request without budget limits, not an account or session effort", async () => {
   const send = vi.fn(async () => true);

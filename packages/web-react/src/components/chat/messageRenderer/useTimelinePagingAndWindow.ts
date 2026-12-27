@@ -15,7 +15,6 @@ import {
   EAGER_PAYLOAD_TAIL_ITEMS,
   measuredRangePx,
   PAINT_MIN_ITEMS,
-  paintWindowEnabled,
   ROW_GAP_PX,
   rowHeightEstimatePx,
   selectPaintRange,
@@ -36,7 +35,7 @@ import {
   renderItemKey,
   TIMELINE_WINDOW_EXPAND_ITEMS,
 } from "./types";
-import { captureLiveUnitsAnchor } from "./viewportScrollEffects";
+import { captureLiveUnitsAnchor, paintViewportHeight } from "./viewportScrollEffects";
 
 type LiveUnitsAutoFillParams = {
   liveHasMore: boolean;
@@ -268,22 +267,21 @@ export function useArchiveAndLiveUnitsPaging(params: ArchiveAndLiveUnitsPagingPa
 
 function seedInitialEagerKeySets(
   visibleItems: RenderItem[],
+  visibleKeys: readonly string[],
   eagerPayloadKeysRef: MutableRefObject<Set<string> | null>,
   eagerMediaKeysRef: MutableRefObject<Set<string> | null>,
 ): void {
   if (eagerPayloadKeysRef.current !== null || visibleItems.length === 0) return;
-  const tail = visibleItems.slice(-EAGER_PAYLOAD_TAIL_ITEMS);
-  const eager = new Set(tail.map(renderItemKey));
-  for (const item of tail) {
+  const eager = new Set(visibleKeys.slice(-EAGER_PAYLOAD_TAIL_ITEMS));
+  for (let i = Math.max(0, visibleItems.length - EAGER_PAYLOAD_TAIL_ITEMS); i < visibleItems.length; i++) {
+    const item = visibleItems[i]!;
     if (item.kind !== "process") continue;
     for (const message of item.members) {
       if (message._payloadDeferred) eager.add(message._timelineUnitKey ?? message.id);
     }
   }
   eagerPayloadKeysRef.current = eager;
-  eagerMediaKeysRef.current = new Set(
-    visibleItems.slice(-EAGER_MEDIA_TAIL_ITEMS).map(renderItemKey),
-  );
+  eagerMediaKeysRef.current = new Set(visibleKeys.slice(-EAGER_MEDIA_TAIL_ITEMS));
 }
 
 export type ComputePaintWindowParams = {
@@ -325,38 +323,38 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
         startOverrideRef.current ?? defaultTailStart(renderItems.length),
         defaultTailStart(renderItems.length),
       );
-  const visibleItems = renderItems.slice(windowStart);
+  const visibleItems = windowStart === 0 ? renderItems : renderItems.slice(windowStart);
+  const visibleKeys = visibleItems.map(renderItemKey);
   visibleCountRef.current = visibleItems.length;
-  visibleKeysRef.current = visibleItems.map(renderItemKey);
-  seedInitialEagerKeySets(visibleItems, eagerPayloadKeysRef, eagerMediaKeysRef);
+  visibleKeysRef.current = visibleKeys;
+  seedInitialEagerKeySets(visibleItems, visibleKeys, eagerPayloadKeysRef, eagerMediaKeysRef);
 
-  const paintOn = paintWindowEnabled(scrollParent, visibleItems.length) && !archiveLoading && !archiveQueued;
-  const lastUserVisible = lastUserItemIndex(visibleItems);
-  const pinPaintStart = sending && lastUserVisible >= 0 ? lastUserVisible : undefined;
+  const clientHeight = archiveLoading || archiveQueued ? 0 : paintViewportHeight(scrollParent, visibleItems.length);
+  const lastUserVisible = sending ? lastUserItemIndex(visibleItems) : -1;
+  const pinPaintStart = lastUserVisible >= 0 ? lastUserVisible : undefined;
   pinStartRef.current = pinPaintStart;
   const estimatePx = params.paintGeometry.estimatePx;
-  const keyAt = (index: number) => renderItemKey(visibleItems[index]!);
+  const keyAt = (index: number) => visibleKeys[index] ?? "";
 
   let paintStart = 0;
   let paintEnd = visibleItems.length;
-  if (paintOn && scrollParent) {
+  if (clientHeight && scrollParent) {
     // During a prepend scrollTop still belongs to the OLD window. Keep
     // the actual reading row mounted until the layout effect has aligned it.
     const anchor = params.expandSnapshot?.anchor;
     const visIdx = findPin ? findPin.renderIndex - windowStart
-      : anchor ? visibleKeysRef.current.indexOf(anchor.key) : -1;
+      : anchor ? visibleKeys.indexOf(anchor.key) : -1;
     if (visIdx >= 0 && visIdx < visibleItems.length) {
       // Both search and prepend need enough predecessors BEFORE alignment:
       // adding unmeasured short rows on the next frame moves the anchor.
       // Never reprice the spacer or mount a whole page for tiny estimates.
       const neighborhoodPx = Math.min(estimatePx, rowHeightEstimatePx(rowHeightCacheRef.current));
-      const desired = findPaintNeighborhood(scrollParent.clientHeight, neighborhoodPx);
+      const desired = findPaintNeighborhood(clientHeight, neighborhoodPx);
       const extra = findPin ? desired : Math.min(desired, PAINT_MIN_ITEMS * 2);
       paintStart = Math.max(0, visIdx - extra);
       paintEnd = Math.min(visibleItems.length, visIdx + 1 + extra);
     } else {
       const followBottom = followBottomRef?.current === true;
-      const scrollTop = params.paintGeometry.logicalTop(scrollParent);
       const forced = forcedPaintRangeRef?.current ?? null;
       const honorForced =
         !followBottom &&
@@ -370,15 +368,15 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
         paintEnd = Math.max(paintStart, Math.min(forced.end, visibleItems.length));
       } else {
         if (forcedPaintRangeRef && forced) forcedPaintRangeRef.current = null;
+        const scrollTop = followBottom ? 0 : params.paintGeometry.logicalTop(scrollParent);
         const desired = computePaintRange({
-          count: visibleItems.length, scrollTop,
-          clientHeight: scrollParent.clientHeight, followBottom, keyAt,
+          count: visibleItems.length, scrollTop, clientHeight, followBottom, keyAt,
           heights: rowHeightCacheRef.current, pinStart: pinPaintStart, estimatePx,
           gapPx: ROW_GAP_PX,
         });
         const chosen = selectPaintRange({
           prev: paintRange, next: desired, followBottom, count: visibleItems.length,
-          scrollTop, clientHeight: scrollParent.clientHeight,
+          scrollTop, clientHeight,
           keyAt, heights: rowHeightCacheRef.current, pinStart: pinPaintStart, estimatePx,
           gapPx: ROW_GAP_PX,
         });
@@ -387,7 +385,8 @@ export function computeTimelinePaintWindow(params: ComputePaintWindowParams) {
       }
     }
   }
-  const paintedItems = visibleItems.slice(paintStart, paintEnd);
+  const paintedItems = paintStart === 0 && paintEnd === visibleItems.length
+    ? visibleItems : visibleItems.slice(paintStart, paintEnd);
   const topSpacerPx = paintStart > 0
     ? measuredRangePx(0, paintStart, keyAt, rowHeightCacheRef.current, estimatePx, ROW_GAP_PX)
     : 0;

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useToast } from "../components/ui";
 import { ApiError, api, apiErrorMessage, retryTransientRead } from "../lib/api";
 import type { ChatMessage } from "../lib/chat/model";
+import type { SessionListHandoff } from "../lib/sessionListHandoff";
 import type { StoredSession } from "../lib/persist";
 import { isHiddenQuickAskSession } from "../lib/quickAskSession";
 import { clearSessionServiceTier } from "../lib/sessionServiceTier";
@@ -149,6 +150,7 @@ function upsertSessions(
 }
 
 export type UseSessionListOptions = {
+  initialSessionList?: SessionListHandoff;
   demo: boolean;
   auth: AuthSession | null;
   /** AuthSession 稳定引用（= App authRef.current，整个生命周期同一对象）：异步/事件回调用。 */
@@ -779,7 +781,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
   );
 
   const refreshSessionList = useCallback(
-    async (opts?: { initial?: boolean; cancelled?: () => boolean }) => {
+    async (opts?: { initial?: boolean; cancelled?: () => boolean; handoff?: SessionListHandoff }) => {
       if (demo || !auth || !userId) return;
       if (listRefreshInflightRef.current && !opts?.initial) return;
       const request = {};
@@ -787,8 +789,20 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
       const isCurrent = () => generation === listGenerationRef.current && !opts?.cancelled?.();
       listRefreshInflightRef.current = request;
       try {
-        const metas = await api.listSessions(cbRef.current.authSession);
+        const session = cbRef.current.authSession;
+        const handoff = opts?.handoff?.take(session, userId);
+        const epoch = handoff ? session.snapshot().epoch : undefined;
+        let metas = await (handoff?.request ?? api.listSessions(session));
         if (!isCurrent()) return false;
+        if (handoff && !handoff.current()) {
+          // A token refresh can supersede the early read without changing
+          // accounts. Reissue normally; never adopt rows across identities.
+          if (session !== cbRef.current.authSession || session.snapshot().epoch !== epoch ||
+              userIdRef.current !== userId) return false;
+          metas = await api.listSessions(session);
+          if (!isCurrent() || session !== cbRef.current.authSession ||
+              session.snapshot().epoch !== epoch || userIdRef.current !== userId) return false;
+        }
         for (const m of metas) {
           if (m.runState !== "running") {
             const fill = terminalFillRef.current.get(m.id);
@@ -827,7 +841,7 @@ export function useSessionList(opts: UseSessionListOptions): UseSessionList {
   useEffect(() => {
     if (demo || !auth || !userId) return;
     let cancelled = false;
-    refreshSessionList({ initial: true, cancelled: () => cancelled }).then(settled => {
+    refreshSessionList({ initial: true, cancelled: () => cancelled, handoff: cbRef.current.initialSessionList }).then(settled => {
       if (settled && !cancelled) setServerListSettled(true);
     });
     return () => {

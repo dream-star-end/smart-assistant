@@ -1,6 +1,6 @@
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Plus } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { memo, useEffect, useMemo, useState } from "react";
 import type { Agent } from "../lib/agents";
 import type { ExpertTeamPreset } from "../lib/expertCatalog";
 import { goalNearBudget } from "../lib/goalPresentation";
@@ -107,7 +107,7 @@ export interface ComposerPlusMenuProps {
   onOpenPluginAuth?: (agent: Agent) => void;
 }
 
-export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
+export const ComposerPlusMenu = memo(function ComposerPlusMenu(props: ComposerPlusMenuProps) {
   const { open, onOpenChange, disabled, visibleGoal } = props;
   const [contentMounted, setContentMounted] = useState(open);
 
@@ -170,4 +170,4 @@ export function ComposerPlusMenu(props: ComposerPlusMenuProps) {
     ),
     [open, onOpenChange, trigger, content],
   );
-}
+});

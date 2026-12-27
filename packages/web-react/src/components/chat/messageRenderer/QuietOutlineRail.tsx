@@ -197,10 +197,22 @@ function resolveAnchorElement(
   pin: Pick<OutlinePinState, "renderKey" | "headingIndex">,
 ): HTMLElement | null {
   const row = scroller.querySelector(`[data-chat-virtual-key="${escapeFindSelector(pin.renderKey)}"]`);
+  return resolveRowTarget(row, pin.headingIndex);
+}
+
+function resolveRowTarget(
+  row: Element | null | undefined,
+  headingIndex: number | undefined,
+  frameHeadings?: Map<HTMLElement, NodeListOf<Element>>,
+): HTMLElement | null {
   if (!(row instanceof HTMLElement)) return null;
-  if (pin.headingIndex !== undefined) {
-    const headings = row.querySelectorAll("h1, h2, h3");
-    const target = headings[pin.headingIndex];
+  if (headingIndex !== undefined) {
+    let headings = frameHeadings?.get(row);
+    if (!headings) {
+      headings = row.querySelectorAll("h1, h2, h3");
+      frameHeadings?.set(row, headings);
+    }
+    const target = headings[headingIndex];
     if (target instanceof HTMLElement) return target;
   }
   return row;
@@ -388,9 +400,18 @@ function useActiveOutlineAnchorId(
     const sync = () => {
       raf = 0;
       const viewTop = scrollParent.getBoundingClientRect().top + 96;
+      // A scroll frame can cover hundreds of off-window anchors. Scan the
+      // mounted window once and discard the index before the next frame:
+      // virtual rows and streaming headings may have changed by then.
+      const rows = new Map<string, Element>();
+      for (const row of scrollParent.querySelectorAll("[data-chat-virtual-key]")) {
+        const key = row.getAttribute("data-chat-virtual-key");
+        if (key !== null && !rows.has(key)) rows.set(key, row);
+      }
+      const headings = new Map<HTMLElement, NodeListOf<Element>>();
       let current: string | null = null;
       for (const anchor of anchors) {
-        const el = resolveAnchorElement(scrollParent, anchor);
+        const el = resolveRowTarget(rows.get(anchor.renderKey), anchor.headingIndex, headings);
         if (!el) continue;
         if (el.getBoundingClientRect().top <= viewTop) {
           current = anchor.id;
@@ -431,6 +452,8 @@ function formatOrdinal(n: number): string {
   return String(n).padStart(2, "0");
 }
 
+const NO_OUTLINE_ITEMS: readonly RenderItem[] = [];
+
 export const QuietOutlineRail = memo(function QuietOutlineRail({
   renderItems,
   scrollParent,
@@ -440,9 +463,23 @@ export const QuietOutlineRail = memo(function QuietOutlineRail({
   scrollParent: HTMLElement | null | undefined;
   onJumpToAnchor: (anchor: OutlineAnchor) => void;
 }) {
-  const anchors = useStableOutlineAnchors(renderItems);
   const hasRoom = useScrollerHasOutlineRoom(scrollParent);
-  const visible = hasRoom && anchors.length >= OUTLINE_MIN_ANCHORS;
+  const anchors = useStableOutlineAnchors(hasRoom ? renderItems : NO_OUTLINE_ITEMS);
+  return (
+    <OutlineControls anchors={anchors} scrollParent={scrollParent} onJumpToAnchor={onJumpToAnchor} />
+  );
+});
+
+// Body-only stream updates keep the same anchors and callback. In particular,
+// an expanded directory need not rebuild every button on each text delta.
+const OutlineControls = memo(function OutlineControls({
+  anchors, scrollParent, onJumpToAnchor,
+}: {
+  anchors: readonly OutlineAnchor[];
+  scrollParent: HTMLElement | null | undefined;
+  onJumpToAnchor: (anchor: OutlineAnchor) => void;
+}) {
+  const visible = anchors.length >= OUTLINE_MIN_ANCHORS;
   const [activeId, setActiveId] = useActiveOutlineAnchorId(scrollParent, anchors, visible);
   const [expanded, setExpanded] = useState(false);
   const navRef = useRef<HTMLElement>(null);
