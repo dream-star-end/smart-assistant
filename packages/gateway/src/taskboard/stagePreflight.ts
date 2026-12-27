@@ -9,10 +9,10 @@ import {
   resolveRuntimeExecutionAgent,
 } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from '@openclaude/protocol'
-import { DELEGATE_DEFAULT_PREFERRED_MODELS } from '../delegatePolicy.js'
+import { DELEGATE_DEFAULT_PREFERRED_MODELS } from '../contracts/inboundModels.js'
 import { resolveLocalExecutionIfEnforced } from '../localExecution.js'
-import { isEngineLocalTurnExempt } from '../modelAuthority.js'
-import { ModelCatalogUnavailableError } from '../modelCatalogClient.js'
+import { isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
+import { ModelCatalogUnavailableError } from '../contracts/executionRejection.js'
 import type { PipelineStage } from './domain.js'
 
 export type TaskboardExecutionSpec = Pick<PipelineStage, 'kind' | 'agentId' | 'model'>

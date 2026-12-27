@@ -1,4 +1,4 @@
-import { inboundSessionKey } from "@openclaude/gateway";
+import { deriveSessionKey } from "@openclaude/protocol";
 import type { Queryable } from "../dispatch/turnDispatchStore.js";
 
 export type PreparedHelloPeer = {
@@ -11,6 +11,17 @@ export type PreparedHelloPeer = {
 
 type Peer = PreparedHelloPeer;
 
+/** Registration and replay must derive the same webchat DM key from the peer,
+ * never from a browser-supplied key. Match gateway defaulting before projection. */
+export function containerLinkSessionKey(agentId: unknown, peerId: unknown): string {
+  if (typeof peerId !== "string" || !peerId) return "";
+  return deriveSessionKey({
+    agentId: typeof agentId === "string" && agentId ? agentId : "main",
+    channel: "webchat",
+    peer: { id: peerId, kind: "dm" },
+  });
+}
+
 /** Extract unique `(peerId, sessionKey)` targets referenced by an `inbound.hello` frame. */
 export function extractHelloPeerTargets(peers: unknown[]): { sessionIds: string[]; sessionKeys: string[] } {
   const sessionIdSet = new Set<string>();
@@ -19,9 +30,8 @@ export function extractHelloPeerTargets(peers: unknown[]): { sessionIds: string[
     if (!value || typeof value !== "object") continue;
     const raw = value as { peerId?: unknown; agentId?: unknown };
     if (typeof raw.peerId !== "string" || !raw.peerId) continue;
-    const agentId = typeof raw.agentId === "string" && raw.agentId ? raw.agentId : "main";
     sessionIdSet.add(raw.peerId);
-    sessionKeySet.add(inboundSessionKey({ agentId, channel: "webchat", peer: { id: raw.peerId, kind: "dm" } }));
+    sessionKeySet.add(containerLinkSessionKey(raw.agentId, raw.peerId));
   }
   return { sessionIds: [...sessionIdSet], sessionKeys: [...sessionKeySet] };
 }
@@ -41,7 +51,7 @@ export class ContainerLinkHello {
       const raw = value as { peerId?: unknown; agentId?: unknown };
       if (typeof raw.peerId !== "string" || !raw.peerId) continue;
       const agentId = typeof raw.agentId === "string" && raw.agentId ? raw.agentId : "main";
-      const sessionKey = inboundSessionKey({ agentId, channel: "webchat", peer: { id: raw.peerId, kind: "dm" } });
+      const sessionKey = containerLinkSessionKey(agentId, raw.peerId);
       const peer: Peer = {
         peerId: raw.peerId,
         agentId,
@@ -63,7 +73,7 @@ export class ContainerLinkHello {
   }
   committed(hello: { peers: Peer[] }): void {
     for (const peer of hello.peers) {
-      this.registered.add(inboundSessionKey({ agentId: peer.agentId, channel: "webchat", peer: { id: peer.peerId, kind: "dm" } }));
+      this.registered.add(containerLinkSessionKey(peer.agentId, peer.peerId));
     }
   }
 

@@ -17,7 +17,7 @@ import { isHiddenSystemAgentId, userVisibleDefaultAgentId } from '@openclaude/pr
 import type { RunLog } from './runLog.js'
 import type { LocalExecutionDecision, LocalExecutionPort } from './contracts/gatewayPorts.js'
 import type { SessionRegistryPort } from './contracts/sessionRegistryPort.js'
-import { localExecutionRejectCode } from './modelCatalogClient.js'
+import { localExecutionRejectCode } from './contracts/executionRejection.js'
 
 export interface OpenAICompatDeps {
   config: OpenClaudeConfig

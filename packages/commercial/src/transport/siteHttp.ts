@@ -3,6 +3,32 @@ import { createServer as createHttpServer, request as httpRequest, type RequestL
 import { createServer as createHttpsServer, request as httpsRequest } from 'node:https'
 import type { SiteDbAgentServerOptions } from '../sites/db-agent/server.js'
 
+/** Wire lifecycle only. The edge owns routing, bind defaults, analytics and live subscribers. */
+export function createSiteEdgeListener(listener: RequestListener) {
+  const server = createHttpServer(listener)
+  return {
+    server,
+    listen(bind: string, port: number): Promise<{ port: number; address: string }> {
+      return new Promise((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(port, bind, () => {
+          server.removeListener('error', reject)
+          const addr = server.address()
+          resolve(!addr || typeof addr === 'string' ? { port, address: bind } : { port: addr.port, address: addr.address })
+        })
+      })
+    },
+    async close(): Promise<void> {
+      if (!server.listening) return
+      server.closeIdleConnections?.()
+      server.closeAllConnections?.()
+      await new Promise<void>((resolve, reject) => {
+        server.close((err) => (err ? reject(err) : resolve()))
+      })
+    },
+  }
+}
+
 export function createSiteAgentListener(
   opts: Pick<SiteDbAgentServerOptions, 'tlsCertPath' | 'tlsKeyPath'>,
   listener: RequestListener,

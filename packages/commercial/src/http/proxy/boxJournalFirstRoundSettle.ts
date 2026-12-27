@@ -28,7 +28,7 @@ import {
   validUsageEvidence,
 } from './boxJournalPrimitives.js'
 import type { BoxReplayMessagePointer } from './boxReplayMessageFile.js'
-import { parseBoxStoredToolHandoff } from './boxStoredToolHandoff.js'
+import { assertWritableBoxHandoff, parseBoxStoredToolHandoff } from './boxStoredToolHandoff.js'
 import { type BoxTerminalProof, parseBoxTerminalProof } from './boxTerminalProof.js'
 import { BOX_TOOL_MAX_ROUNDS, BOX_TOOL_SPOOL_MAX_BYTES } from './boxToolCapacity.js'
 import { BOX_MCP_TOOL_NAME } from './boxToolCatalog.js'
@@ -540,18 +540,7 @@ export async function recordBoxToolHandoff(
     verifiedPendingToolUseIds: pendingIds,
     usage,
   }
-  if (!parseBoxStoredToolHandoff(frozen)) {
-    throw new BoxDurableJournalError('BOX_TOOL_HANDOFF_EVIDENCE_INVALID')
-  }
-  let encoded: string
-  try {
-    encoded = JSON.stringify(frozen)
-  } catch {
-    throw new BoxDurableJournalError('BOX_TOOL_HANDOFF_EVIDENCE_INVALID')
-  }
-  if (Buffer.byteLength(encoded) > 8 * 1024 * 1024) {
-    throw new BoxDurableJournalError('BOX_TOOL_HANDOFF_TOO_LARGE')
-  }
+  assertWritableBoxHandoff(frozen)
   const durableRevision = randomUUID()
   const changed = await updateJournalRecordToolHandoff(pool, {
     requestId: input.requestId,

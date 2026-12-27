@@ -56,11 +56,14 @@ import {
   platformPresetAgentSlugs,
 } from '../marketplace/platformPresets.js'
 import { PLATFORM_ADMIN_AGENT_SLUGS } from '../marketplace/seedPlatformAgents.js'
-import { PluginBlueprintError, compilePluginBlueprint } from '../marketplace/pluginBlueprint.js'
+import { PluginBlueprintError, compilePluginBlueprint } from '../connectors/spec/pluginBlueprint.js'
 import {
   type ConnectorPublishPrepared,
+  type ConnectorPublishReject,
   prepareConnectorPublish,
-} from '../marketplace/publishConnectorPipeline.js'
+} from '../connectors/spec/publishConnectorPipeline.js'
+import { pluginPreparationView } from '../marketplace/pluginBlueprint.js'
+import { connectorPublishInput } from '../marketplace/publishConnectorPipeline.js'
 import {
   PUBLISH_MAX_REQUEST_BYTES,
   prepareSkillPublish,
@@ -427,36 +430,12 @@ export function makeMarketplaceAgentHandler(deps: MarketplaceAgentDeps): Marketp
             requestId,
           )
         const prepared = prepareConnectorPublish(body)
-        if (!prepared.ok)
-          return send(
-            res,
-            prepared.status,
-            {
-              error: { code: prepared.code, message: prepared.message },
-              ...(prepared.riskFlags ? { riskFlags: prepared.riskFlags } : {}),
-            },
-            requestId,
-          )
+        if (!prepared.ok) return sendPluginRejection(res, requestId, prepared)
         send(
           res,
           200,
           {
-            ok: true,
-            ...marketplaceArtifactCompatibility('connector', 'declarative-http'),
-            validationHash: prepared.validationHash,
-            plugin: {
-              slug: prepared.slug,
-              version: prepared.version,
-              name: prepared.name,
-              description: prepared.description,
-              category: prepared.humanMeta.category,
-              useCases: prepared.humanMeta.useCases,
-              outcomeExamples: prepared.humanMeta.outcomeExamples,
-              tags: prepared.tags,
-              visibility: body.visibility === 'org' ? 'org' : 'public',
-            },
-            permissionSummary: prepared.permissionSummary,
-            riskFlags: prepared.riskFlags,
+            ...pluginPreparationView(prepared, body.visibility === 'org' ? 'org' : 'public'),
             note: '校验通过；发布前请向用户展示以上摘要并取得明确确认。',
           },
           requestId,
@@ -478,16 +457,7 @@ export function makeMarketplaceAgentHandler(deps: MarketplaceAgentDeps): Marketp
             requestId,
           )
         const prepared = prepareConnectorPublish(draft)
-        if (!prepared.ok)
-          return send(
-            res,
-            prepared.status,
-            {
-              error: { code: prepared.code, message: prepared.message },
-              ...(prepared.riskFlags ? { riskFlags: prepared.riskFlags } : {}),
-            },
-            requestId,
-          )
+        if (!prepared.ok) return sendPluginRejection(res, requestId, prepared)
         sendPluginPreparation(
           res,
           requestId,
@@ -525,16 +495,7 @@ export function makeMarketplaceAgentHandler(deps: MarketplaceAgentDeps): Marketp
             requestId,
           )
         const prepared = prepareConnectorPublish(draft)
-        if (!prepared.ok)
-          return send(
-            res,
-            prepared.status,
-            {
-              error: { code: prepared.code, message: prepared.message },
-              ...(prepared.riskFlags ? { riskFlags: prepared.riskFlags } : {}),
-            },
-            requestId,
-          )
+        if (!prepared.ok) return sendPluginRejection(res, requestId, prepared)
         if (envelope.confirmationHash !== prepared.validationHash)
           return send(
             res,
@@ -608,6 +569,22 @@ function agentPluginPublishBody(value: unknown): Record<string, unknown> {
   return draft.format === 'plugin-blueprint-v1' ? compilePluginBlueprint(draft) : draft
 }
 
+function sendPluginRejection(
+  res: ServerResponse,
+  requestId: string,
+  prepared: ConnectorPublishReject,
+): void {
+  send(
+    res,
+    prepared.status,
+    {
+      error: { code: prepared.code, message: prepared.message },
+      ...(prepared.riskFlags ? { riskFlags: prepared.riskFlags } : {}),
+    },
+    requestId,
+  )
+}
+
 function sendPluginPreparation(
   res: ServerResponse,
   requestId: string,
@@ -618,22 +595,7 @@ function sendPluginPreparation(
     res,
     200,
     {
-      ok: true,
-      ...marketplaceArtifactCompatibility('connector', 'declarative-http'),
-      validationHash: prepared.validationHash,
-      plugin: {
-        slug: prepared.slug,
-        version: prepared.version,
-        name: prepared.name,
-        description: prepared.description,
-        category: prepared.humanMeta.category,
-        useCases: prepared.humanMeta.useCases,
-        outcomeExamples: prepared.humanMeta.outcomeExamples,
-        tags: prepared.tags,
-        visibility,
-      },
-      permissionSummary: prepared.permissionSummary,
-      riskFlags: prepared.riskFlags,
+      ...pluginPreparationView(prepared, visibility),
       note: '准备完成；发布前请向用户展示以上摘要并取得一次明确确认。',
     },
     requestId,
@@ -647,32 +609,7 @@ async function publishPreparedPlugin(
   userId: number,
   orgId: string | null,
 ): Promise<void> {
-  const { versionId } = await publishSkillVersion({
-    slug: prepared.slug,
-    ownerUserId: userId,
-    version: prepared.version,
-    name: prepared.name,
-    description: prepared.description,
-    tags: prepared.tags,
-    rawSkillMd: null,
-    rawArtifact: prepared.rawArtifact,
-    manifest: {
-      connector: true,
-      proposedSecurityDecision: prepared.proposedSecurityDecision,
-    },
-    kind: 'connector',
-    pluginType: 'declarative-http',
-    artifactHash: prepared.artifactHash,
-    embeddingHash: prepared.embeddingHash,
-    riskFlags: prepared.riskFlags,
-    policyVersion: prepared.policyVersion,
-    submittedBy: userId,
-    orgId,
-    category: prepared.humanMeta.category,
-    useCases: prepared.humanMeta.useCases,
-    outcomeExamples: prepared.humanMeta.outcomeExamples,
-    humanMd: prepared.humanMeta.humanMd,
-  })
+  const { versionId } = await publishSkillVersion(connectorPublishInput(prepared, userId, orgId))
   send(
     res,
     200,

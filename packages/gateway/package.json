@@ -14,6 +14,11 @@
       "openclaude-precompiled": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./credential-codec": {
+      "types": "./src/security/credentialCodec.ts",
+      "openclaude-precompiled": "./dist/security/credentialCodec.js",
+      "default": "./src/security/credentialCodec.ts"
+    },
     "./remote-finance": {
       "types": "./src/remoteFinance.ts",
       "openclaude-precompiled": "./dist/remoteFinance.js",
@@ -53,6 +58,41 @@
       "types": "./src/media/imageProcessing.ts",
       "openclaude-precompiled": "./dist/media/imageProcessing.js",
       "default": "./src/media/imageProcessing.ts"
+    },
+    "./cron-schedule": {
+      "types": "./src/contracts/cronSchedule.ts",
+      "openclaude-precompiled": "./dist/contracts/cronSchedule.js",
+      "default": "./src/contracts/cronSchedule.ts"
+    },
+    "./cron-presentation": {
+      "types": "./src/contracts/cronPresentation.ts",
+      "openclaude-precompiled": "./dist/contracts/cronPresentation.js",
+      "default": "./src/contracts/cronPresentation.ts"
+    },
+    "./inbound-models": {
+      "types": "./src/contracts/inboundModels.ts",
+      "openclaude-precompiled": "./dist/contracts/inboundModels.js",
+      "default": "./src/contracts/inboundModels.ts"
+    },
+    "./box-exec-wire": {
+      "types": "./src/engine/boxExecWire.ts",
+      "openclaude-precompiled": "./dist/engine/boxExecWire.js",
+      "default": "./src/engine/boxExecWire.ts"
+    },
+    "./outbound-ring": {
+      "types": "./src/outboundRing.ts",
+      "openclaude-precompiled": "./dist/outboundRing.js",
+      "default": "./src/outboundRing.ts"
+    },
+    "./bridge-policy": {
+      "types": "./src/bridgeApiAllowlist.ts",
+      "openclaude-precompiled": "./dist/bridgeApiAllowlist.js",
+      "default": "./src/bridgeApiAllowlist.ts"
+    },
+    "./review-store": {
+      "types": "./src/contentReviewStore.ts",
+      "openclaude-precompiled": "./dist/contentReviewStore.js",
+      "default": "./src/contentReviewStore.ts"
     }
   },
   "dependencies": {

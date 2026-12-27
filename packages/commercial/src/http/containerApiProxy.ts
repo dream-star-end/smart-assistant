@@ -19,7 +19,7 @@ import {
   COLLAB_BRIDGE_SESSION_HEADER,
   COLLAB_BRIDGE_SESSION_ID_RE,
   matchCommercialContainerApiProxy,
-} from '@openclaude/gateway'
+} from '@openclaude/gateway/bridge-policy'
 import { isPlatformContainerIp } from '../containerNet.js'
 import type { V3ContainerStatus, V3SupervisorDeps } from '../agent-sandbox/v3supervisor.js'
 import { V3_CONTAINER_PORT, getV3ContainerStatus } from '../agent-sandbox/v3supervisor.js'

@@ -20,7 +20,7 @@ import {
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import { DESKTOP_IDENTITY_PUBLIC_MESSAGE, getDesktopFlagSnapshot } from "../desktop/flags.js";
 import { extractDeviceIdFromSpiffe } from "../desktop/deviceCa.js";
-import { getDesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
+import { getDesktopTunnelRegistry } from "../desktop/tunnelDirectory.js";
 
 export { extractDeviceIdFromSpiffe } from "../desktop/deviceCa.js";
 
@@ -92,6 +92,16 @@ export interface VerifyDesktopIdentityOptions {
   allowUpdateRequired?: boolean;
 }
 
+/** Expiration is terminal even when the process-local tunnel directory is absent. */
+function assertDesktopSessionCurrent(row: DesktopContainerRow): void {
+  if (row.session_secret_expires_at && row.session_secret_expires_at.getTime() <= Date.now()) {
+    try {
+      getDesktopTunnelRegistry().drop(row.id);
+    } catch { /* registry optional */ }
+    throw new DesktopIdentityError("EXPIRED", `container ${row.id} token expired`);
+  }
+}
+
 export async function verifyDesktopIdentity(
   repo: DesktopIdentityRepo,
   ctx: DesktopIdentityTlsCtx,
@@ -113,12 +123,7 @@ export async function verifyDesktopIdentity(
   if (!row.secret_hash) {
     throw new DesktopIdentityError("BAD_SECRET", `container ${row.id} has no secret_hash`);
   }
-  if (row.session_secret_expires_at && row.session_secret_expires_at.getTime() <= Date.now()) {
-    try {
-      getDesktopTunnelRegistry().drop(row.id);
-    } catch { /* registry optional */ }
-    throw new DesktopIdentityError("EXPIRED", `container ${row.id} token expired`);
-  }
+  assertDesktopSessionCurrent(row);
   const candidate = hashSecret(secret);
   if (!compareHash(candidate, row.secret_hash)) {
     throw new DesktopIdentityError("BAD_SECRET", `secret mismatch for container ${row.id}`);

@@ -3,8 +3,8 @@
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
   "generatedFrom": "28dace703",
   "summary": {
-    "totalEntries": 1141,
-    "totalFiles": 682
+    "totalEntries": 1136,
+    "totalFiles": 679
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -125,7 +125,6 @@
     "packages/commercial/src/admin/cursorSessionAuth.ts|POLL_REQUEST_TIMEOUT_MS": 1,
     "packages/commercial/src/admin/cursorSessionAuth.ts|SESSION_TTL_MS": 1,
     "packages/commercial/src/admin/cursorSessionUsage.ts|CURSOR_USAGE_CACHE_TTL_MS": 1,
-    "packages/commercial/src/admin/cursorSessionUsage.ts|REQUEST_TIMEOUT_MS": 1,
     "packages/commercial/src/admin/durableMetricRollups.ts|MAX_KEPT_BUCKETS": 1,
     "packages/commercial/src/admin/durableMetricRollups.ts|MAX_SERIES_PER_BUCKET": 1,
     "packages/commercial/src/admin/feedback.ts|DEFAULT_LIMIT": 1,
@@ -461,7 +460,6 @@
     "packages/commercial/src/media-studio/providers/adapters/musicLibrary.ts|PAGE_MAX": 1,
     "packages/commercial/src/media-studio/providers/charges.ts|STUDIO_TASK_HARD_TIMEOUT_MS": 1,
     "packages/commercial/src/media-studio/providers/registry.ts|MAX_PROVIDER_ENTRIES": 1,
-    "packages/commercial/src/middleware/maintenanceMode.ts|CACHE_TTL_MS": 1,
     "packages/commercial/src/minimax/mediaClient.ts|MAX_CLONE_SAMPLE_BYTES": 1,
     "packages/commercial/src/minimax/mediaClient.ts|UPSTREAM_TIMEOUT_MS": 1,
     "packages/commercial/src/minimax/mediaProxy.ts|DOWNLOAD_TIMEOUT_MS": 1,
@@ -811,8 +809,6 @@
     "packages/gateway/src/liveBrowserStream.ts|MAX_CONTROL_BYTES": 1,
     "packages/gateway/src/liveBrowserStream.ts|MAX_LOSSLESS_BYTES": 1,
     "packages/gateway/src/liveBrowserStream.ts|MAX_QUEUED_CONTROLS": 1,
-    "packages/gateway/src/masterTurnLease.ts|ATTEMPT_TIMEOUT_MS": 1,
-    "packages/gateway/src/masterTurnLease.ts|MAX_RESPONSE_BYTES": 1,
     "packages/gateway/src/modelCatalogClient.ts|AGENT_COST_OVERRIDE_TTL_MS": 1,
     "packages/gateway/src/modelCatalogClient.ts|CATALOG_TTL_MS": 1,
     "packages/gateway/src/modelCatalogClient.ts|FETCH_TIMEOUT_MS": 1,
@@ -1012,7 +1008,6 @@
     "packages/storage/src/memoryTurnPolicy.ts|MEMORY_TURN_POLICY_TTL_MS": 1,
     "packages/storage/src/multimodalSummary.ts|MAX_FILE_SIZE": 1,
     "packages/storage/src/projectContext.ts|PROJECT_INSTRUCTIONS_MAX": 1,
-    "packages/storage/src/sessionUploadReferences.ts|UPLOAD_REFERENCE_MAX_ROWS": 1,
     "packages/storage/src/sessions/sidecarLogs.ts|MAX_ZERO_EXEC_RESERVED_TURNS": 1,
     "packages/storage/src/sessionsDbSidebar.ts|SEARCH_SNIPPET_MAX": 1,
     "packages/storage/src/sessionsDbSidebar.ts|SESSION_BATCH_IDS_MAX": 1,

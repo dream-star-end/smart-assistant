@@ -80,6 +80,14 @@ export async function isAutoDreamEligible(userId: bigint | number | string): Pro
   return r.rows[0]?.eligible === true
 }
 
+// Both the feature projection and the run policy must fail closed when
+// telemetry cannot be read. Legacy mode never invokes this dependency.
+function readOptimizerReadiness(userId: bigint | number | string) {
+  return import('../analytics/telemetryReadiness.js')
+    .then((mod) => mod.evaluateTelemetryReadiness(userId))
+    .catch(() => null)
+}
+
 /** GET/preferences projection. Catalog failures degrade to available=false. */
 export async function getAutoDreamFeature(
   userId: bigint | number | string,
@@ -94,11 +102,7 @@ export async function getAutoDreamFeature(
   const mode: AutoDreamMode = optimizerEnabled ? 'optimizer_v2' : 'legacy_memory_v1'
   const { eligible, model } = await resolveAutoDreamEntitlement(userId, mode)
   const available = model !== null
-  const readiness = optimizerEnabled
-    ? await import('../analytics/telemetryReadiness.js')
-        .then((mod) => mod.evaluateTelemetryReadiness(userId))
-        .catch(() => null)
-    : null
+  const readiness = optimizerEnabled ? await readOptimizerReadiness(userId) : null
   return {
     eligible,
     available,
@@ -144,9 +148,7 @@ export async function getAutoDreamPolicy(userId: bigint | number | string): Prom
   const legacyEnabled = snap.prefs.auto_dream_enabled === true
   if (!optimizerEnabled && !legacyEnabled) return { enabled: false }
   if (optimizerEnabled) {
-    const readiness = await import('../analytics/telemetryReadiness.js')
-      .then((mod) => mod.evaluateTelemetryReadiness(userId))
-      .catch(() => null)
+    const readiness = await readOptimizerReadiness(userId)
     if (!readiness?.ready) return { enabled: false }
   }
   const eligible = await isAutoDreamEligible(userId)

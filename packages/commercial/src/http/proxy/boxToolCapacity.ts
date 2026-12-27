@@ -2,10 +2,11 @@
  * before its sidecar file is published; failure after publication is unknown
  * and cannot be safely replayed. Keep this in sync with the Python runner and
  * supervisor bounds, then verify the actual Box echo format before enabling. */
-import { BOX_TOOL_MAX_ROUNDS } from "../../billing/boxToolLimits.js";
-export { BOX_TOOL_MAX_ROUNDS };
+import { BOX_TOOL_SPOOL_MAX_BYTES } from "../../billing/boxToolLimits.js";
+export {
+  BOX_TOOL_MAX_ROUNDS, BOX_TOOL_MESSAGE_STREAM_MAX_BYTES, BOX_TOOL_SPOOL_MAX_BYTES,
+} from "../../billing/boxToolLimits.js";
 export const BOX_TOOL_MAX_WALL_MS = 4 * 60 * 60 * 1000;
-export const BOX_TOOL_SPOOL_MAX_BYTES = 256 * 1024 * 1024;
 export const BOX_TOOL_MAX_LINE_BYTES = 16 * 1024 * 1024;
 export const BOX_TOOL_POST_ECHO_RESERVE_BYTES = 2 * 1024 * 1024;
 const ECHO_ENVELOPE_BYTES = 4096;
@@ -34,9 +35,3 @@ export function reserveBoxToolEcho(spoolOffset: number, lastUserMessage: unknown
   }
   return echoUpperBound;
 }
-/** OCV5-368: bytes of CLI stream JSONL one visible message may span, and the
- * bound on that message's private replay file (a completed message is always
- * smaller than the stream it was decoded from). Box Opus and Sonnet answer up
- * to 128000 output tokens; the live spool runs about 10 bytes per thinking
- * token and 50 per text token, so a full text answer is about 6.4 MB. */
-export const BOX_TOOL_MESSAGE_STREAM_MAX_BYTES = 16 * 1024 * 1024;

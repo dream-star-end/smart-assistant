@@ -15,8 +15,8 @@
  */
 
 import { internalBridgeSettings } from '../settings/containerRuntime.js'
-import { equalWireBytes } from '../transportIntegrity.js'
-import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { equalWireBytes, internalBridgeV2Signature } from '../transportIntegrity.js'
+import { createHash, randomBytes } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { bridgePeer } from '../transport/gatewayListener.js'
 
@@ -30,7 +30,6 @@ export const BRIDGE_SIG_HEADER = 'x-oc-bridge-sig'
 export const DEFAULT_BRIDGE_MAX_SKEW_MS = 60_000
 const DEFAULT_REPLAY_CACHE_MAX_ENTRIES = 20_000
 const SAFE_REQ_NONCE_RE = /^[A-Za-z0-9._:-]{16,128}$/
-const SIGNING_KEY_DOMAIN = 'openclaude:internal-bridge-sig:v2'
 
 export type ReplayCacheConsumeStatus = 'accepted' | 'replay' | 'capacity_exceeded'
 
@@ -84,12 +83,6 @@ export class InternalBridgeReplayCache {
 
 const defaultReplayCache = new InternalBridgeReplayCache()
 
-function deriveInternalBridgeSigningKey(sharedContainerSecretHex: string): Buffer {
-  return createHmac('sha256', Buffer.from(sharedContainerSecretHex, 'hex'))
-    .update(SIGNING_KEY_DOMAIN)
-    .digest()
-}
-
 /**
  * Canonicalize `pathAndQuery` deterministically so signatures match identically
  * across direct local HTTP and remote Go node-agent tunnels (which re-encode query params).
@@ -132,8 +125,7 @@ export function computeInternalBridgeRequestSig(params: {
     canonicalTarget,
     bodySha256,
   ].join('\n')
-  const signingKey = deriveInternalBridgeSigningKey(params.bridgeNonce)
-  return createHmac('sha256', signingKey).update(payload).digest('hex')
+  return internalBridgeV2Signature(params.bridgeNonce, payload)
 }
 
 /**

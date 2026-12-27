@@ -6,7 +6,7 @@
  * `this.x` reads/writes are unchanged. ChannelHandlersHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
-import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
+import { containerOwnerSetting, isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
 import { inboundChannelSettings } from './settings/containerRuntime.js'
 import { equalWireBytes } from './transportIntegrity.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -27,7 +27,6 @@ import {
   updateWechatBindingStatus,
   WechatAccountAlreadyBoundError,
 } from '@openclaude/storage'
-import { isModelAuthorityRequired } from './modelAuthority.js'
 import {
   buildTurnDispatchStateResponse,
   getTurnDispatchState,
@@ -42,7 +41,7 @@ import {
   V3_WECHAT_OUTBOUND_ADAPTER_ID,
   resolveGatewayPort,
 } from './gatewayTypes.js'
-import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
+import { ALLOWED_INBOUND_MODELS } from './contracts/inboundModels.js'
 import { validateWechatInboundCompensateBody } from './contracts/wechatCompensation.js'
 import type { SessionPreheatHost, SessionPreheatPort } from './contracts/gatewayPorts.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'

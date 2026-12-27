@@ -9,6 +9,7 @@ import { ToastProvider } from './components/ui'
 import { byteCacheKey, imageByteCache } from './lib/chat/imageBytes'
 import { createMemoryImageDiskBackend, imageDiskCache } from './lib/chat/imageDiskCache'
 import { setAuthHint } from './lib/authHint'
+import { teardownComposerDrafts } from './lib/composerDraft'
 import { prefetchMarkdownImpl } from './components/Markdown'
 import { loadBeforeAll } from './test/moduleLoad'
 import { preloadToolBody } from './components/tool/lazyToolBody'
@@ -297,6 +298,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  // Unmount flushes the last editor into sessionStorage. Give each app
+  // fixture an independent login, including the in-memory draft queue.
+  teardownComposerDrafts('u1')
+  teardownComposerDrafts('u2')
   imageDiskCache.setBackendForTest(null)
   imageByteCache.clear({ clearPersistent: true })
   vi.unstubAllGlobals()
@@ -2322,6 +2327,7 @@ test('桌面助手只把本机的文字交给主输入框，未连通时保留�
     const textarea = await screen.findByPlaceholderText('和「全能助手」对话…')
     await waitFor(() => expect(textarea).not.toBeDisabled())
     await screen.findByTestId('chat-header-execution')
+    expect(textarea).toHaveValue('')
     await act(async () => { request('pc-first', '打开记事本') })
     expect(textarea).toHaveValue('打开记事本')
     await act(async () => { request('pc-second', '打开计算器') })

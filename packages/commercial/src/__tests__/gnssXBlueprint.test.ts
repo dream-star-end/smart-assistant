@@ -29,8 +29,8 @@ import {
   buildGnssXBlueprint,
   selectedGnssXToolNames,
 } from '../marketplace/gnssX/gnssXBlueprint.js'
-import { compilePluginBlueprint } from '../marketplace/pluginBlueprint.js'
-import { prepareConnectorPublish } from '../marketplace/publishConnectorPipeline.js'
+import { compilePluginBlueprint } from '../connectors/spec/pluginBlueprint.js'
+import { prepareConnectorPublish } from '../connectors/spec/publishConnectorPipeline.js'
 import { connectorRpcErrorEnvelope } from '../plugins/pluginErrorGuidance.js'
 
 const SNAPSHOT_URL = new URL('../marketplace/gnssX/gnssXToolsSnapshot.json', import.meta.url)

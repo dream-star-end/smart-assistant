@@ -49,7 +49,7 @@ import {
   type ConnectorSpecT,
   type ExecContractT,
 } from '../connectors/spec/types.js'
-import { prepareConnectorPublish } from '../marketplace/publishConnectorPipeline.js'
+import { prepareConnectorPublish } from '../connectors/spec/publishConnectorPipeline.js'
 import { seedOfficialMarketConnector } from '../marketplace/seedOfficialConnectors.js'
 
 // ─── helpers ────────────────────────────────────────────────────────────────

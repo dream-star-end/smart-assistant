@@ -30,7 +30,9 @@ import { startLogTimingReporter } from '../logging/logTimingReporter.js';
 
 import { BoxSwitchStore, boxSwitchCompactionEnabled } from "../http/proxy/boxSwitchCompaction.js";
 import { boxApiModelById } from "@openclaude/protocol";
-import { createServer as createHttpServer } from "node:http";
+import {
+  createEgressHealthListener, createEgressStreamListener, installEgressProxyFromEnvironment,
+} from "../transport/relayHttp.js";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -140,7 +142,7 @@ import { shutdownDurableMetricRollups } from "../admin/durableMetricRollups.js";
 import { computeListenPlan, type SlotHealthBody } from "./listenPlan.js";
 import { selfhostResponseDrain } from "./responseDrain.js";
 import { type DesktopTlsListener, startDesktopTlsListener } from "../http/desktopTlsListener.js";
-import { createPgDesktopIdentityRepo } from "../http/desktopEnroll.js";
+import { createPgDesktopIdentityRepo } from "../desktop/identityRepo.js";
 import { makeDesktopIdentityStrategy } from "../auth/desktopIdentity.js";
 import { extractDesktopTlsContext } from "../desktop/tlsContext.js";
 import { getDesktopFlagSnapshot } from "../desktop/flags.js";
@@ -174,8 +176,7 @@ export async function startEgress(): Promise<void> {
   // 代理影响(staticProviderMeta egress="direct" 是那条链的单一权威)。
   // 漏装的后果:出海上游从 egress 进程直连出境 → 风控/地域封锁风险。
   if (hasHttpProxy()) {
-    const { setGlobalDispatcher, EnvHttpProxyAgent } = await import("undici");
-    setGlobalDispatcher(new EnvHttpProxyAgent());
+    await installEgressProxyFromEnvironment();
     log.info("egress_global_proxy_agent_installed", {});
   }
   const cfg = loadConfig();
@@ -763,7 +764,7 @@ export async function startEgress(): Promise<void> {
   const forward = makeForwarder({ controlBaseUrl });
 
   const trackRequest = responseDrain?.track ?? (<T>(work: T) => Promise.resolve(work));
-  const server = createHttpServer((req, res) => {
+  const server = createEgressStreamListener((req, res) => {
     const path = (req.url ?? "/").split("?")[0];
     const peerIp = req.socket.remoteAddress ?? "";
     // OCV5-569 (plan §7.4): step 0, before any branch — bind the turn trace (or why there is none).
@@ -941,10 +942,6 @@ export async function startEgress(): Promise<void> {
     }
     forward(req, res, peerIp);
   });
-  // LLM 流可长达数十分钟,禁 socket 空闲超时误杀(与 master internal listener 同语义)。
-  server.requestTimeout = 0;
-  server.keepAliveTimeout = 120_000;
-  server.headersTimeout = 125_000;
 
   // 共享口:sd_activation 时接管 systemd 传入的 SO_REUSEPORT fd(与另一个槽同组),
   // 否则自 bind(legacy 单 unit / 开发)。注意 systemd 的 socket 已 listen(),node 只是
@@ -975,7 +972,7 @@ export async function startEgress(): Promise<void> {
 
   // 私有健康口(仅有槽时):部署脚本靠它判定「本槽已接管共享口」。只答 GET,不转发。
   // 必须在共享口 listen 成功**之后**才起,否则脚本会把「进程活着但还没接管」误判就绪。
-  let slotHealthServer: ReturnType<typeof createHttpServer> | null = null;
+  let slotHealthServer: ReturnType<typeof createEgressHealthListener> | null = null;
   if (slot && listenPlan.privatePort) {
     const body: SlotHealthBody = {
       ok: true,
@@ -985,20 +982,10 @@ export async function startEgress(): Promise<void> {
       processStartId,
       pid: process.pid,
     };
-    slotHealthServer = createHttpServer((req, res) => {
-      const p = (req.url ?? "/").split("?")[0];
-      if (req.method === "GET" && (p === "/internal/v5/egress-slot-health" || p === "/healthz")) {
-        res.statusCode = 200;
-        res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({
-          ...body, inflight: snapshotInflight().total_current,
-          ...(responseDrain ? { responseDrain: "selfhost-v1" } : {}),
-        }));
-        return;
-      }
-      res.statusCode = 404;
-      res.end();
-    });
+    slotHealthServer = createEgressHealthListener(() => ({
+      ...body, inflight: snapshotInflight().total_current,
+      ...(responseDrain ? { responseDrain: "selfhost-v1" } : {}),
+    }));
     const shs = slotHealthServer;
     await new Promise<void>((resolve, reject) => {
       shs.once("error", reject);

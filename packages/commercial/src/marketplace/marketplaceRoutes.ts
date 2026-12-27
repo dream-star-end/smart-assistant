@@ -64,7 +64,8 @@ import {
 } from './marketplaceMeta.js'
 import { isActiveAdminUser, platformPresetAgentSlugs } from './platformPresets.js'
 import { PLATFORM_ADMIN_AGENT_SLUGS, isPlatformPresetPaused } from './seedPlatformAgents.js'
-import { prepareConnectorPublish } from './publishConnectorPipeline.js'
+import type { prepareConnectorPublish as prepareConnectorDraft } from '../connectors/spec/publishConnectorPipeline.js'
+import { connectorPublishInput } from './publishConnectorPipeline.js'
 import { PUBLISH_MAX_REQUEST_BYTES, prepareSkillPublish } from './publishSkillPipeline.js'
 import {
   evaluateMarketplacePendingSla,
@@ -426,6 +427,7 @@ export async function handleMarketplaceConnectorPublish(
   req: IncomingMessage,
   res: ServerResponse,
   deps: MarketplaceAuthDeps,
+  prepareConnectorPublish: typeof prepareConnectorDraft,
 ): Promise<void> {
   if (!marketplaceConnectorsEnabled())
     throw new HttpError(404, 'NOT_FOUND', 'connector marketplace is not available')
@@ -451,32 +453,7 @@ export async function handleMarketplaceConnectorPublish(
     riskFlags: prepared.riskFlags,
   })
   try {
-    const { versionId } = await publishSkillVersion({
-      slug: prepared.slug,
-      ownerUserId: uid(user),
-      version: prepared.version,
-      name: prepared.name,
-      description: prepared.description,
-      tags: prepared.tags,
-      rawSkillMd: null,
-      rawArtifact: prepared.rawArtifact,
-      manifest: {
-        connector: true,
-        proposedSecurityDecision: prepared.proposedSecurityDecision,
-      },
-      kind: 'connector',
-      pluginType: 'declarative-http',
-      artifactHash: prepared.artifactHash,
-      embeddingHash: prepared.embeddingHash,
-      riskFlags: prepared.riskFlags,
-      policyVersion: prepared.policyVersion,
-      submittedBy: uid(user),
-      orgId,
-      category: prepared.humanMeta.category,
-      useCases: prepared.humanMeta.useCases,
-      outcomeExamples: prepared.humanMeta.outcomeExamples,
-      humanMd: prepared.humanMeta.humanMd,
-    })
+    const { versionId } = await publishSkillVersion(connectorPublishInput(prepared, uid(user), orgId))
     sendPendingMarketplaceReceipt(
       res, versionId, prepared.riskFlags, precheck,
       '已提交 AI 自动审核；不确定或高风险项会转交管理员复核。',

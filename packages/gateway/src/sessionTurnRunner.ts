@@ -51,7 +51,8 @@ import {
   shouldFailClosedEmptyModelTurn,
 } from './contracts/completionOutput.js'
 import { applyPlatformCostIfMissing } from './usageCost.js'
-import { failClosedOnRunningCasMiss, notifyDispatchRunningReceipt } from './turnDispatchInbox.js'
+import { failClosedOnRunningCasMiss } from './session/dispatchAdmission.js'
+import { notifyDispatchRunningReceipt } from './contracts/routeDispatchFrames.js'
 import {
   resolveEffectiveModelHistoryContextWindow,
   type ContextBreakdown,

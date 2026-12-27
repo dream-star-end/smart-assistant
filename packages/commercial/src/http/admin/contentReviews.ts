@@ -5,7 +5,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
-import { getContentReviewStore } from '@openclaude/gateway'
+import { getContentReviewStore } from '@openclaude/gateway/review-store'
 
 import { admitRequest } from '../../middleware/requestAdmission.js'
 import {

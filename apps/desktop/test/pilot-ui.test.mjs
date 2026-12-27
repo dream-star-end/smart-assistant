@@ -3,7 +3,9 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 import { pilotResponse, PILOT_ORIGIN } from '../src/pilot/assets.mjs'
+import { submitSmokeCommand } from '../src/pilot/smoke.mjs'
 
 const asset = name => readFile(new URL('../src/pilot/' + name, import.meta.url), 'utf8')
 
@@ -43,6 +45,17 @@ test('Quick input is a chat handoff only, with real office examples and no secon
   const controller = await asset('controller.mjs')
   assert.doesNotMatch(controller, /(?:planner|session|decision-client|windows|mac|workflows|observe-image)\.mjs/)
   assert.match(controller, /await onSubmit\(/)
+})
+
+test('packaged smoke submits through the existing input without redeclaring renderer globals', () => {
+  const events = []
+  const field = { value: '', dispatchEvent: event => events.push(event.type) }
+  const send = { click: () => events.push(field.value) }
+  const scope = { Event, document: { querySelector: selector => ({ '#command': field, '#send': send })[selector] } }
+  runInNewContext("const command = document.querySelector('#command')", scope)
+  runInNewContext(submitSmokeCommand, scope)
+  assert.deepEqual(events, ['input', '打开计算器'])
+  assert.equal(runInNewContext('command', scope), field)
 })
 
 // Packaged Win/macOS CI installs only electron-builder and Electron, not a browser.

@@ -31,46 +31,10 @@
  */
 
 import type { IncomingMessage } from "node:http";
-import { getSystemSetting } from "../admin/systemSettings.js";
 import { verifyCommercialJwtSync } from "../auth/jwtSync.js";
 import { admitRequest } from "./requestAdmission.js";
 
-// ─── 60s 进程内缓存 ───────────────────────────────────────────────────
-let _cachedValue: boolean | null = null;
-let _cachedAt = 0;
-const CACHE_TTL_MS = 60_000;
-
-/**
- * 读 maintenance_mode 开关,60s 进程内缓存。
- *
- * 出错 fail-open:读取失败(DB 挂)→ false,避免维护模式误触发把站打挂。
- * 如果真想维护,admin 照常生效 DB 恢复后自然拿到 true。
- */
-export async function isInMaintenance(): Promise<boolean> {
-  const now = Date.now();
-  if (_cachedValue !== null && now - _cachedAt < CACHE_TTL_MS) {
-    return _cachedValue;
-  }
-  try {
-    const r = await getSystemSetting("maintenance_mode");
-    _cachedValue = r.value === true;
-    _cachedAt = now;
-    return _cachedValue;
-  } catch {
-    // DB 故障 → fail-open(别把网站关掉只因 DB hiccup)
-    _cachedValue = false;
-    _cachedAt = now;
-    return false;
-  }
-}
-
-/**
- * 清空缓存(测试用)。生产代码不应调,让 60s 自然过期即可。
- */
-export function _clearMaintenanceCache(): void {
-  _cachedValue = null;
-  _cachedAt = 0;
-}
+export { isInMaintenance, _clearMaintenanceCache } from "../admin/maintenanceStatus.js";
 
 /**
  * 判定请求是否来自 "active admin"。

@@ -28,7 +28,7 @@ import {
   fetchCursorSessionUsage,
   setCachedCursorUsage,
   type CursorUsageSnapshot,
-} from "../admin/cursorSessionUsage.js";
+} from "../providers/cursorSessionUsage.js";
 import { getPool } from "../db/index.js";
 import { getCursorTokenSnapshot, listAccounts, type AccountRow } from "./store.js";
 import { scheduleCursorAuthSync } from "./cursorMaterializer.js";

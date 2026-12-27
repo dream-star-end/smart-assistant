@@ -2,6 +2,7 @@
  * Non-Grok internal relay handlers (Codex, Zcode, Antigravity) and delegate
  * billing/trace/remote-lane handlers for the internal proxy dispatcher.
  */
+import { isPlatformPresetPaused } from "../../marketplace/seedPlatformAgents.js";
 import { expireCodexRouteContext } from "../../account-pool/groups.js";
 import { V3_CONTAINER_PORT } from "../../agent-sandbox/v3supervisor.js";
 import { selectAdvisorCodexAdmitRoute } from "../../billing/advisorCodexAdmitRoute.js";
@@ -53,6 +54,42 @@ export interface InternalRelayRoutesAssembly {
   dispatchDelegateBillingAndTrace: InternalRouteDispatcher;
 }
 
+/** Bind the live preset guard and catalog fence once per relay assembly. */
+function installDelegateBilling(
+  deps: InternalProxyBootstrapDeps,
+  modelCatalogForProxy: InternalProxySharedAssembly["modelCatalogForProxy"],
+): void {
+  const advisorCodexRelayDb = makeDefaultCodexRelayDb();
+  deps.delegateEngineBillingRuntimeRef.current = createDelegateEngineBillingRuntime({
+    isPlatformPresetPaused,
+    getPool,
+    preCheckRedis: deps.preCheckRedis,
+    pricing: deps.pricing,
+    catalog: {
+      async assertFresh() {
+        const cache = modelCatalogForProxy ?? peekModelCatalogCache();
+        if (!cache) throw new Error("DELEGATE_ENGINE_BILLING_CATALOG_UNAVAILABLE");
+        return cache.assertFresh();
+      },
+    },
+    loadUserModelAuthz: deps.loadUserModelAuthz,
+    createCodexDelegateRoute: async ({ containerId, userId, modelId }) => {
+      const createRoute = deps.commercialCodexRouteRef.current;
+      if (!createRoute) return { kind: "unavailable" as const, reason: "selector_unwired" };
+      return selectAdvisorCodexAdmitRoute({
+        containerId,
+        userId,
+        modelId,
+        createRoute,
+        readBinding: (id) => advisorCodexRelayDb.readContainerBinding(id),
+      });
+    },
+    expireCodexDelegateRoute: (token) => expireCodexRouteContext(token).then(() => {}),
+    broadcastToUser: (uid, payload) => deps.bridgeBroadcastRef.current(uid, payload),
+    logger: rootLogger.child({ subsys: "openTurnAttribution" }),
+  });
+}
+
 export function assembleInternalRelayRoutes(
   deps: InternalProxyBootstrapDeps,
   shared: InternalProxySharedAssembly,
@@ -97,34 +134,7 @@ export function assembleInternalRelayRoutes(
   });
   const antigravityRelayHandler = antigravityRouteRuntime.relayHandler;
 
-  const advisorCodexRelayDb = makeDefaultCodexRelayDb();
-  deps.delegateEngineBillingRuntimeRef.current = createDelegateEngineBillingRuntime({
-    getPool,
-    preCheckRedis: deps.preCheckRedis,
-    pricing: deps.pricing,
-    catalog: {
-      async assertFresh() {
-        const cache = modelCatalogForProxy ?? peekModelCatalogCache();
-        if (!cache) throw new Error("DELEGATE_ENGINE_BILLING_CATALOG_UNAVAILABLE");
-        return cache.assertFresh();
-      },
-    },
-    loadUserModelAuthz: deps.loadUserModelAuthz,
-    createCodexDelegateRoute: async ({ containerId, userId, modelId }) => {
-      const createRoute = deps.commercialCodexRouteRef.current;
-      if (!createRoute) return { kind: "unavailable" as const, reason: "selector_unwired" };
-      return selectAdvisorCodexAdmitRoute({
-        containerId,
-        userId,
-        modelId,
-        createRoute,
-        readBinding: (id) => advisorCodexRelayDb.readContainerBinding(id),
-      });
-    },
-    expireCodexDelegateRoute: (token) => expireCodexRouteContext(token).then(() => {}),
-    broadcastToUser: (uid, payload) => deps.bridgeBroadcastRef.current(uid, payload),
-    logger: rootLogger.child({ subsys: "openTurnAttribution" }),
-  });
+  installDelegateBilling(deps, modelCatalogForProxy);
   const delegateTraceHandler = makeDelegateTraceHandler({ pool: getPool(), identityRepo });
   const delegateEngineBillingHandler = makeDelegateEngineBillingHandler({
     identityRepo,

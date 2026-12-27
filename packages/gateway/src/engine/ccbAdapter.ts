@@ -54,11 +54,12 @@ import type {
 import { type EngineCreateOpts, registerEngine } from './registry.js'
 import { notifyClaimFenceOf } from '../engineNotifier.js'
 import { createLogger } from '../logger.js'
-import { RenewTurnLeaseError, refreshTurnModelAuthorityLease } from '../masterTurnLease.js'
+import { RenewTurnLeaseError } from '../contracts/turnLeaseRenewal.js'
 import { notifyBoxUserStop } from './boxUserStopClient.js'
 import {
   FENCED_TURN_LEASE_CODES,
   FENCED_TURN_SHUTDOWN_GRACE_MS,
+  refreshCcbTurnLease,
   startCcbTurnLeaseRenewal,
 } from './ccbLeaseRenewal.js'
 
@@ -748,7 +749,7 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     ctx: CcbTurnContext,
     turnKey: string,
     authority: TurnModelAuthority,
-    refresh = refreshTurnModelAuthorityLease,
+    refresh = refreshCcbTurnLease,
     fencedShutdownGraceMs = FENCED_TURN_SHUTDOWN_GRACE_MS,
   ): () => void {
     return startCcbTurnLeaseRenewal({

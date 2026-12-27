@@ -8,11 +8,12 @@ import { configurePluginCatalog } from '../plugins/catalogPolicy.js'
  * 生成确定性 semver，崩溃在 insert/签名/功能验收任一点都可从原状态继续。
  */
 
+import assert from 'node:assert/strict'
 import type { Pool } from 'pg'
 import { getPool } from '../db/index.js'
 import { assertFlavorIdentity } from '../flavor/assertFlavor.js'
 import { tx } from '../db/queries.js'
-import { approveMarketplaceConnectorVersionWithRunner } from '../marketplace/connectorReview.js'
+import type { approveMarketplaceConnectorVersionWithRunner as approveVersion } from '../marketplace/connectorReview.js'
 import { availableDefaultConnectors } from './defaults/index.js'
 import { canonicalSha256Hex } from './spec/canonical.js'
 
@@ -56,6 +57,21 @@ async function ensureSystemUser(
   return Number(row.id)
 }
 
+interface SeedVersionState {
+  id: string
+  owner_user_id: string
+  kind: string
+  raw_artifact: string
+  artifact_hash: string
+  submitted_by: string
+  status: string
+  security_review_state: string
+  functional_verify_state: string
+  exec_revoked_at: Date | null
+  current_approved_version_id: string | null
+  state: string
+}
+
 export interface SeedResult {
   seeded: string[]
   skipped: string[]
@@ -74,7 +90,16 @@ export async function ensureConnectorSeedPrincipals(
   return { author, reviewer }
 }
 
-export async function seedDefaultConnectors(pool: Pool = getPool()): Promise<SeedResult> {
+/** The caller binds the marketplace's transaction-aware reviewer at composition time.
+ * Reject missing wiring before the first lookup or write, even for an empty catalog. */
+export async function seedDefaultConnectors(
+  pool: Pool,
+  approveMarketplaceConnectorVersionWithRunner: typeof approveVersion,
+): Promise<SeedResult> {
+  assert(
+    typeof approveMarketplaceConnectorVersionWithRunner === 'function',
+    'default connector seed requires a marketplace reviewer',
+  )
   const { author, reviewer } = await ensureConnectorSeedPrincipals(pool)
   const seeded: string[] = []
   const skipped: string[] = []
@@ -110,20 +135,7 @@ export async function seedDefaultConnectors(pool: Pool = getPool()): Promise<See
           JSON.stringify(d.useCases),
         ],
       )
-      const before = await client.query<{
-        id: string
-        owner_user_id: string
-        kind: string
-        raw_artifact: string
-        artifact_hash: string
-        submitted_by: string
-        status: string
-        security_review_state: string
-        functional_verify_state: string
-        exec_revoked_at: Date | null
-        current_approved_version_id: string | null
-        state: string
-      }>(
+      const before = await client.query<SeedVersionState>(
         `SELECT v.id::text, l.owner_user_id::text, l.kind, v.raw_artifact, v.artifact_hash,
                 v.submitted_by::text, v.status, v.security_review_state,
                 v.functional_verify_state, v.exec_revoked_at,

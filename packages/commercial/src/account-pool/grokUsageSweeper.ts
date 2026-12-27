@@ -30,7 +30,7 @@ import {
   fetchGrokAccountUsage,
   setCachedGrokUsage,
   type GrokUsageSnapshot,
-} from "../admin/grokAccountUsage.js";
+} from "../providers/grokAccountUsage.js";
 import { getPool } from "../db/index.js";
 import { listAccounts, type AccountRow } from "./store.js";
 import { getFreshGrokAccessToken, GrokOAuthRefreshError } from "./grokOAuth.js";

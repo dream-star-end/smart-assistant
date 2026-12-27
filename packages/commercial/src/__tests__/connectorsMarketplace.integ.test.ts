@@ -44,6 +44,7 @@ import {
   AI_CONNECTOR_REVIEWER_EMAIL,
   AI_CONNECTOR_REVIEWER_PASSWORD_SENTINEL,
   approveMarketplaceConnectorVersion,
+  approveMarketplaceConnectorVersionWithRunner,
   ensureAiConnectorReviewer,
 } from '../marketplace/connectorReview.js'
 import {
@@ -62,6 +63,7 @@ import {
   reviewVersion,
   revokeListing,
 } from '../marketplace/marketplaceDb.js'
+import { prepareConnectorPublish } from '../connectors/spec/publishConnectorPipeline.js'
 import { handleMarketplaceConnectorPublish } from '../marketplace/marketplaceRoutes.js'
 import { listMarketBrowseCatalog } from '../marketplace/platformPresets.js'
 import { createManagedBrowserPluginAccount } from '../plugins/accounts.js'
@@ -313,6 +315,7 @@ async function publishViaRoute(args: {
     ),
     res,
     { jwtSecret: JWT_SECRET },
+    prepareConnectorPublish,
   )
   assert.equal(output.status, 200, output.body)
   const parsed = JSON.parse(output.body) as { versionId: string; status: string }
@@ -441,6 +444,7 @@ describe('v5 connector marketplace', () => {
         ),
         res,
         { jwtSecret: JWT_SECRET },
+        prepareConnectorPublish,
       ),
       (error: unknown) =>
         error instanceof HttpError && error.status === 403 && error.code === 'SLUG_OWNED_BY_OTHER',
@@ -588,7 +592,7 @@ describe('v5 connector marketplace', () => {
       true,
     )
 
-    await seedDefaultConnectors(getPool())
+    await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner)
     const approvedConnectorSlugs = (await listApprovedForSearch('connector')).map((row) => row.slug)
     assert.ok(approvedConnectorSlugs.includes('notion'), '预装工件仍是内部上架事实')
     const marketConnectorSlugs = (await listMarketBrowseCatalog('connector')).map((row) => row.slug)
@@ -1218,6 +1222,7 @@ describe('v5 connector marketplace', () => {
           ),
           res,
           { jwtSecret: JWT_SECRET },
+          prepareConnectorPublish,
         ),
         (error: unknown) => error instanceof HttpError && error.status === 404,
       )
@@ -1403,7 +1408,7 @@ describe('v5 connector marketplace', () => {
 
   test('Agent can depend on an official preinstalled Plugin without creating a personal install', async (t) => {
     if (skipIfNoDb(t)) return
-    await seedDefaultConnectors(getPool())
+    await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner)
     const owner = await createUser()
     const reviewer = await createUser('admin')
     const installer = await createUser()

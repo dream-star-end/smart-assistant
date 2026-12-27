@@ -5,6 +5,15 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createPilotController } from './controller.mjs'
 import { BAR_URL, OVERLAY_URL } from './assets.mjs'
 
+// executeJavaScript runs in the same lexical environment as bar.js.
+// Keep local names inside a function, including on repeated smoke probes.
+export const submitSmokeCommand = `(() => {
+  const command = document.querySelector('#command')
+  command.value = '打开计算器'
+  command.dispatchEvent(new Event('input'))
+  document.querySelector('#send').click()
+})()`
+
 export async function runPilotSmoke(electron) {
   const { BrowserWindow, screen } = electron
   const opened = [], stages = []
@@ -53,12 +62,7 @@ export async function runPilotSmoke(electron) {
     controller.open()
     const bar = await check(BAR_URL, "typeof window.pilot?.send === 'function' && !!document.querySelector('#command') && !window.require")
     assert.ok(await bar.executeJavaScript("!window.pilot.model && !window.pilot.mode && !window.pilot.select"))
-    await bar.executeJavaScript(`
-      const command = document.querySelector('#command')
-      command.value = '打开计算器'
-      command.dispatchEvent(new Event('input'))
-      document.querySelector('#send').click()
-    `)
+    await bar.executeJavaScript(submitSmokeCommand)
     await check(BAR_URL, "document.querySelector('#message')?.textContent === '草稿已保留'")
     assert.equal(await bar.executeJavaScript("document.querySelector('#command').value"), '打开计算器')
     assert.deepEqual(submitted, [{text: '打开计算器', intent: 'act', owner: true, aborted: false}])
