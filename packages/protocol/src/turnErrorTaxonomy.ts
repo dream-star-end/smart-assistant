@@ -120,7 +120,7 @@ export const TURN_ERROR_TAXONOMY = {
   platform_credential_expired: { retryable: true, cta: 'retry' },
   /** gateway errorClassify: the Box proxy refused the turn with 409
    * BOX_CAPACITY_HELD before any model call (OCV5-649). */
-  box_capacity_held: { retryable: true, automaticRecovery: true, cta: 'retry' },
+  box_capacity_held: { retryable: true, cta: 'retry' },
   service_restart: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true },
   // Only retry the metadata read locally, never replay a turn without fresh consent.
   prompt_privacy_unavailable: { retryable: true, cta: 'retry' },
@@ -141,7 +141,7 @@ export const TURN_ERROR_TAXONOMY = {
   },
   /** gateway 在派发前读不到会话所属项目(主控超时/出错),本轮挂起未执行未计费;
    *  恢复时重新校验项目上下文。 */
-  project_context_unavailable: { retryable: true, automaticRecovery: true, cta: 'retry', allowPublicServerMessage: true },
+  project_context_unavailable: { retryable: true, cta: 'retry', allowPublicServerMessage: true },
   /** bridge bindAuthorityTurnDispatch 失败(含 cron-origin 未收养成功)。重试走新 dispatch。 */
   durable_dispatch_unavailable: { retryable: true, automaticRecovery: true, cta: 'retry' },
   stopped: { retryable: false, cta: 'none', expected: true, reportable: false },

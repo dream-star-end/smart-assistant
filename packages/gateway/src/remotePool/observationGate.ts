@@ -238,6 +238,19 @@ export class RemoteObservationGate {
   ): Promise<ObservedRemoteToolCall> {
     remotePoolNeed(!this.fencedReason, this.fencedReason ?? 'REMOTE_OBSERVATION_FENCED')
     remotePoolNeed(this.activeTurn, 'REMOTE_TOOL_REQUEST_OUTSIDE_TURN')
+    if (rawRequest.operationId !== undefined) {
+      remotePoolNeed(rawRequest.operationId === this.scope.operationId, 'REMOTE_TOOL_SCOPE_MISMATCH')
+    }
+    if (rawRequest.generation !== undefined) {
+      remotePoolNeed(rawRequest.generation === this.scope.generation, 'REMOTE_TOOL_SCOPE_MISMATCH')
+    }
+    if (rawRequest.profileId !== undefined) {
+      remotePoolNeed(rawRequest.profileId === this.scope.profileId, 'REMOTE_TOOL_SCOPE_MISMATCH')
+    }
+    if (rawRequest.authEpoch !== undefined) {
+      remotePoolNeed(rawRequest.authEpoch === this.scope.authEpoch, 'REMOTE_TOOL_SCOPE_MISMATCH')
+    }
+
     try {
       const req = validatePendingToolRequest({
         rpcId: rawRequest.rpcId,
@@ -249,19 +262,6 @@ export class RemoteObservationGate {
         arguments: rawRequest.arguments,
         argsHash: rawRequest.argsHash,
       })
-
-      if (rawRequest.operationId !== undefined) {
-        remotePoolNeed(rawRequest.operationId === this.scope.operationId, 'REMOTE_TOOL_SCOPE_MISMATCH')
-      }
-      if (rawRequest.generation !== undefined) {
-        remotePoolNeed(rawRequest.generation === this.scope.generation, 'REMOTE_TOOL_SCOPE_MISMATCH')
-      }
-      if (rawRequest.profileId !== undefined) {
-        remotePoolNeed(rawRequest.profileId === this.scope.profileId, 'REMOTE_TOOL_SCOPE_MISMATCH')
-      }
-      if (rawRequest.authEpoch !== undefined) {
-        remotePoolNeed(rawRequest.authEpoch === this.scope.authEpoch, 'REMOTE_TOOL_SCOPE_MISMATCH')
-      }
 
       // Atomic claim burn BEFORE awaiting: two concurrent requests for the same `callId` can NEVER both pass!
       if (

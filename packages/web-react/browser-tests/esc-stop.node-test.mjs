@@ -8,7 +8,7 @@ import { resolveBrowserExecutable } from "../../../scripts/lib/resolve-browser.m
 const { build } = createRequire(import.meta.url)("esbuild");
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 
-test("#1233: double Escape stops, and never stops a replacement turn", { timeout: 60000 }, async (t) => {
+test("#1233: trusted Escape confirms, cancels safely, and never stops a replacement turn", { timeout: 60000 }, async (t) => {
   const red = process.env.OC_ESC_STOP_RED === "1";
   let replacements = 0;
   const bundle = await build({

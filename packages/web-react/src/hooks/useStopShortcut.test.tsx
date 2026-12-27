@@ -14,7 +14,7 @@ function Harness(props: { enabled: boolean; turnKey: string; onStop: () => void 
   return useStopShortcut({ ...props, getStopAction: () => props.onStop });
 }
 
-test("Esc gives a non-modal hint and a second press within two seconds stops once", () => {
+test("Esc requests confirmation; cancel keeps running and explicit confirm stops once", () => {
   vi.useFakeTimers();
   const onStop = vi.fn();
   render(<ToastProvider><Harness enabled turnKey="s1:turn1" onStop={onStop} /></ToastProvider>);

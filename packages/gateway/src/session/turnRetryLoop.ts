@@ -571,8 +571,10 @@ export async function executeTurnWithRetryLoop(args: {
   })
   if (!reserved) return
   const loop = createRetryLoopState(session, args.userTextOrBlocks, args.clientMessageId, args.automaticRetryState)
+  const isCc5NativeBackend = session.runner.executionBackend?.kind === 'cc5-interactive-v1'
   const canRetry = (): boolean =>
     loop.retryState.attempt < Math.min(loop.retryState.max, AUTOMATIC_TURN_RETRY_LIMIT) &&
+    !isCc5NativeBackend &&
     (!session.runner.executionBackend || !masterOwnsM4Recovery(session))
   const forwardAttemptEvent = (event: SessionStreamEvent): void => {
     // A refused call can still emit a zero-token usage envelope.

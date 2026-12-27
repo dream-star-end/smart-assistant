@@ -469,12 +469,12 @@ test('RemoteObservationGate denies a bad call without revoking unrelated claims'
   assert.equal((await gate.authorize({ ...request, callId: 'call_ok' })).callId, 'call_ok')
   await assert.rejects(gate.authorize(request), /REPLAYED_CLAIM/)
   assert.equal(gate.isFenced, true)
-  for (const delta of [{ authEpoch: 'wrong' }, { argsHash: HEX64_A }]) {
-    const other = new RemoteObservationGate(binding, new Set(['run_command']), () => {})
-    other.beginTurn()
-    await assert.rejects(other.authorize({ ...request, ...delta }), /MISMATCH/)
-    assert.equal(other.isFenced, true)
-  }
+  const other = new RemoteObservationGate(binding, new Set(['run_command']), () => {})
+  other.beginTurn()
+  await assert.rejects(other.authorize({ ...request, authEpoch: 'wrong' }), /REMOTE_TOOL_SCOPE_MISMATCH/)
+  assert.equal(other.isFenced, false)
+  await assert.rejects(other.authorize({ ...request, argsHash: HEX64_A }), /ARGS_HASH_MISMATCH/)
+  assert.equal(other.isFenced, true)
 })
 
 test('RemoteObservationGate aligns schema-filtered args (strips CLI toolSummary) and fails closed on 1-byte tamper', async () => {

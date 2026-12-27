@@ -54,6 +54,8 @@ describe('automatic turn recovery policy', () => {
       'codex_billing', // billing admission result is not a model continuation proof
       'prompt_privacy_unavailable', // pre-submit privacy gate, no automatic turn replay
       'platform_credential_expired', // OCV5-556: replay reuses the dead launch credential; the next message gets a fresh one
+      'box_capacity_held', // OCV5-649: refused before any model call; recovery only waits on the same held slot
+      'project_context_unavailable', // held turn card requires explicit user Continue after project context reloads
     ])
     const actual = Object.entries(TURN_ERROR_TAXONOMY)
       .filter(([, semantics]) =>
@@ -75,8 +77,6 @@ describe('automatic turn recovery policy', () => {
       'liveness_timeout',
       'err_container_timeout',
       'session_compact_in_progress',
-      'box_capacity_held',
-      'project_context_unavailable',
       'durable_dispatch_unavailable',
     ]) {
       assert.equal(supportsAutomaticTurnRecovery(code), true, code)
@@ -85,6 +85,8 @@ describe('automatic turn recovery policy', () => {
       'antigravity_start_observation_failed',
       'auth_error',
       'platform_credential_expired',
+      'box_capacity_held',
+      'project_context_unavailable',
       'insufficient_credits',
       'context_too_long',
       'bad_request',
