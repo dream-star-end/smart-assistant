@@ -1,13 +1,13 @@
-import { Preview, RISK_META, plainTitle, resolveRiskTier } from "./SystemActionPreview";
+import { Preview, RISK_META, resolveRiskTier } from "./SystemActionPreview";
 import type { SystemActionChange, SystemActionDetail, SystemActionSummary } from "@openclaude/protocol/browser";
-import { AlertTriangle, ArrowRight, Ban, CheckCircle2, Clock, Info } from "lucide-react";
+import { AlertTriangle, ArrowRight, Ban, CheckCircle2, Clock, Info, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { registerReplyCard } from "../../lib/systemActionReply";
 import { useToolCardActions } from "../../lib/chat/tool/context";
+import { cn } from "../../lib/utils";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
-import { Frame } from "./shell";
 
 const REVERIFY_OPERATION = "admin.pools.antigravity-reverify";
 const LABELS: Record<SystemActionSummary["state"], string> = {
@@ -50,7 +50,7 @@ function ReceiptChanges({ changes }: { changes?: SystemActionChange[] }) {
   if (!changes?.length) return null;
   return (
     <dl
-      className="mt-2.5 divide-y divide-border/50 rounded-lg border border-border/60 bg-surface-2/50 px-3 py-1"
+      className="oc-surface-recessed mt-2.5 divide-y divide-border/45 rounded-xl px-3.5"
       aria-label="变更明细"
     >
       {changes.map((c, i) => {
@@ -58,14 +58,14 @@ function ReceiptChanges({ changes }: { changes?: SystemActionChange[] }) {
         return (
           <div
             key={`${i}:${c.label}`}
-            className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 py-1.5 text-caption"
+            className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2 text-meta"
           >
             <dt className="shrink-0 text-muted">{c.label}</dt>
             <dd className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 text-right">
               {hasTransition && (
                 <>
                   <span className="max-w-full break-words text-faint line-through">{c.before}</span>
-                  <ArrowRight size={11} className="shrink-0 text-faint" aria-hidden />
+                  <ArrowRight size={12} className="shrink-0 text-faint" aria-hidden />
                 </>
               )}
               <span className="max-w-full break-words font-medium text-fg">
@@ -133,7 +133,7 @@ function CompactTerminalCard({
       <div className="flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2">
           <span
-            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-surface-2 text-muted"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-hover text-muted"
             aria-hidden
           >
             {isExpired ? <Clock size={13} /> : <Ban size={13} />}
@@ -148,7 +148,7 @@ function CompactTerminalCard({
             <Button
               size="sm"
               variant="ghost"
-              className="oc-iui-btn !h-7 !px-2 text-caption"
+              className="h-7 px-2 text-caption"
               disabled={busy}
               onClick={onRefresh}
             >
@@ -486,41 +486,96 @@ export function SystemActionBlock({
       />
     );
   }
+  const headerIconClass =
+    (previewTier === "high" && !expired) || detail?.state === "failed"
+      ? "oc-badge-danger text-danger"
+      : detail?.state === "unknown"
+        ? "bg-warning-soft text-warning"
+        : detail?.state === "succeeded" || previewTier === "low"
+          ? "bg-success-soft text-success"
+          : "bg-accent-soft text-accent";
+  const headerIcon =
+    previewTier === "high" && !expired ? (
+      <ShieldAlert size={14} strokeWidth={2} />
+    ) : detail?.state === "failed" || detail?.state === "unknown" ? (
+      <AlertTriangle size={14} strokeWidth={2} />
+    ) : detail?.state === "succeeded" ? (
+      <CheckCircle2 size={14} strokeWidth={2} />
+    ) : (
+      <ShieldCheck size={14} strokeWidth={2} />
+    );
+  const showReplyHint = Boolean(
+    allowed &&
+      detail?.replySessionId &&
+      detail.replyAgentId &&
+      detail.state === "prepared" &&
+      !expired &&
+      !error &&
+      !busy &&
+      !confirmation,
+  );
+  const hasActionButtons = Boolean(
+    allowed &&
+      ((detail?.state === "unknown" && actions?.reconcile) ||
+        (detail?.state === "prepared" && !expired) ||
+        error ||
+        expired ||
+        detail?.state === "unknown"),
+  );
   return (
     <>
-      <Frame
-        kind="form"
-        className={previewTier === "high" && !expired ? "border-status-failed/30" : undefined}
-        title={plainTitle(detail?.title ?? "系统操作")}
-        actions={
-          <div className="flex flex-wrap items-center gap-1.5">
+      <section
+        className={cn(
+          "oc-iui my-2 overflow-hidden rounded-2xl border bg-surface shadow-soft",
+          previewTier === "high" && !expired ? "border-status-failed/30" : "border-border",
+        )}
+        data-iui="system-action"
+        aria-label={detail?.title ?? "系统操作"}
+      >
+        <header className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 border-b border-border/60 bg-hover/30 px-4 py-3">
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span
+              className={cn(
+                "flex size-7 shrink-0 items-center justify-center rounded-lg",
+                headerIconClass,
+              )}
+              aria-hidden
+            >
+              {headerIcon}
+            </span>
+            <h3 className="min-w-0 text-title font-semibold leading-snug tracking-[-0.01em] text-fg">
+              {detail?.title ?? "系统操作"}
+            </h3>
+          </div>
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {previewRiskMeta && !expired && (
               <Badge tone={previewRiskMeta.tone} size="sm" data-risk-tier={previewTier}>
                 {previewRiskMeta.label}
               </Badge>
             )}
-            {statusTone ? (
-              <Badge tone={statusTone} size="sm">
-                {status}
-              </Badge>
-            ) : (
-              <span className="oc-iui-chip">{status}</span>
-            )}
+            <Badge tone={statusTone ?? "neutral"} size="sm">
+              {status}
+            </Badge>
           </div>
-        }
-      >
-        <div className="space-y-3.5 px-4 pb-4">
+        </header>
+        <div className="space-y-3 px-4 py-3.5">
           {!allowed && <p className="text-body text-muted">请在本人登录的会话中核验并操作。</p>}
           {allowed && !detail && !error && (
             <output className="block text-body text-muted">正在读取操作详情…</output>
           )}
-          {allowed && detail?.preview && <Preview value={detail.preview} inModal={Boolean(detail.replySessionId) || isReverify} />}
+          {allowed && detail?.preview && (
+            <Preview
+              value={detail.preview}
+              inModal={false}
+              showFullConsequences={Boolean(detail.replySessionId) || isReverify}
+            />
+          )}
           {detail && <ResultBanner detail={detail} />}
           {detail?.state === "unknown" && (
-            <div className="oc-callout oc-callout-warning flex items-start gap-2 rounded-md px-3.5 py-2.5 text-warning">
-              <AlertTriangle size={15} className="mt-0.5 shrink-0" aria-hidden />
+            <div className="oc-callout oc-callout-warning flex items-start gap-2.5 rounded-xl px-3.5 py-2.5">
+              <AlertTriangle size={15} className="mt-0.5 shrink-0 text-warning" aria-hidden />
               <div className="min-w-0 space-y-1 text-body">
-                <p>先核对实际结果，再决定下一步；请勿重复执行。</p>
+                <p className="font-medium text-warning">先核对实际结果，再决定下一步；请勿重复执行。</p>
                 {detail.result?.summary && (
                   <output className="block text-caption text-muted">{detail.result.summary}</output>
                 )}
@@ -536,7 +591,7 @@ export function SystemActionBlock({
             <p
               className={
                 isReverify
-                  ? "oc-callout oc-callout-warning rounded-md px-3.5 py-2.5 text-body text-warning"
+                  ? "oc-callout oc-callout-warning rounded-xl px-3.5 py-2.5 text-body text-warning"
                   : "text-body text-muted"
               }
               role="alert"
@@ -544,57 +599,59 @@ export function SystemActionBlock({
               {error}
             </p>
           )}
-          {allowed && detail?.replySessionId && detail.replyAgentId && detail.state === "prepared" && !expired && !error && !busy && !confirmation && (
-            <p className="text-body text-muted">
-              可点「{viewLabel}」，也可在本会话输入「确认」或「帮我确认」。看到「发送确认」后发送，Agent 会核对结果。
-            </p>
-          )}
-          {allowed && (
-            <div className="flex flex-wrap justify-end gap-2">
-              {detail?.state === "unknown" && actions?.reconcile && (
-                <Button
-                  variant="accent"
-                  size="sm"
-                  className="oc-iui-btn is-primary"
-                  loading={busy}
-                  onClick={() => void reconcile()}
-                >
-                  核对结果
-                </Button>
+          {(showReplyHint || hasActionButtons) && (
+            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5 border-t border-border/50 pt-3">
+              {showReplyHint ? (
+                <p className="min-w-0 flex-1 text-caption leading-relaxed text-faint">
+                  可点「{viewLabel}」，也可在本会话输入「确认」或「帮我确认」
+                </p>
+              ) : (
+                <span />
               )}
-              {detail?.state === "prepared" && !expired && (
-                <>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="oc-iui-btn"
-                    disabled={busy}
-                    onClick={() => void deny()}
-                  >
-                    暂时不用
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={previewTier === "high" ? "danger" : "accent"}
-                    className={previewTier === "high" ? "oc-iui-btn" : "oc-iui-btn is-primary"}
-                    aria-haspopup={isReverify ? "dialog" : undefined}
-                    loading={busy}
-                    onClick={() => void openConfirmation()}
-                  >
-                    {viewLabel}
-                  </Button>
-                </>
-              )}
-              {(error || expired || detail?.state === "unknown") && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="oc-iui-btn"
-                  disabled={busy}
-                  onClick={() => void refresh()}
-                >
-                  刷新状态
-                </Button>
+              {hasActionButtons && (
+                <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
+                  {detail?.state === "unknown" && actions?.reconcile && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      loading={busy}
+                      onClick={() => void reconcile()}
+                    >
+                      核对结果
+                    </Button>
+                  )}
+                  {detail?.state === "prepared" && !expired && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => void deny()}
+                      >
+                        暂时不用
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant={previewTier === "high" ? "danger" : "primary"}
+                        aria-haspopup={isReverify ? "dialog" : undefined}
+                        loading={busy}
+                        onClick={() => void openConfirmation()}
+                      >
+                        {viewLabel}
+                      </Button>
+                    </>
+                  )}
+                  {(error || expired || detail?.state === "unknown") && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy}
+                      onClick={() => void refresh()}
+                    >
+                      刷新状态
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           )}
@@ -605,7 +662,7 @@ export function SystemActionBlock({
               (detail.state === "succeeded" && detail.result?.completion === "awaiting_user")) &&
             actions?.renderContinuation?.(proposalId)}
         </div>
-      </Frame>
+      </section>
       <Modal
         open={Boolean(confirmation)}
         onOpenChange={(open) => {
@@ -630,11 +687,11 @@ export function SystemActionBlock({
         }
         footer={
           <>
-            <Button disabled={busy} onClick={() => setChallenge(null)}>
+            <Button variant="ghost" disabled={busy} onClick={() => setChallenge(null)}>
               取消
             </Button>
             <Button
-              variant={modalTier === "high" ? "danger" : "accent"}
+              variant={modalTier === "high" ? "danger" : "primary"}
               loading={busy}
               disabled={expired || !confirmation?.detail.preview}
               onClick={() => void confirm()}

@@ -30,7 +30,13 @@ import {
 } from './nodeRttProbe.js'
 import { computeProductionConformanceSuiteDigest } from './profileCutover.js'
 import { loadRemoteDriverRegistry } from './registry.js'
-import { assertVerificationRunAuthorized, loadVerificationPolicy } from './verificationBudget.js'
+import { verifySandboxRedProofForDriver } from './sandboxRedProof.js'
+import {
+  assertVerificationRunAuthorized,
+  authorizeProfileInVerificationPolicy,
+  loadVerificationPolicy,
+  type RemoteDriverVerificationPolicy,
+} from './verificationBudget.js'
 import { syncProfileOffersCatalogState } from './verificationCatalog.js'
 import { queueRecoveredRuntimeVerification, type RuntimeRetryTarget } from './verificationRuntimeRetry.js'
 import {
@@ -174,6 +180,103 @@ function hasVerifiedNonFallbackSnapshot(profileRow: Record<string, unknown> | un
   }
 }
 
+const SHA256_HEX_RE = /^[a-f0-9]{64}$/
+
+interface VerifiedPolicySyncCandidate {
+  readonly profileId: string
+  readonly driverId: string
+  readonly driverDigest: string
+  readonly coreDigest: string
+  readonly policySha256: string
+  readonly accountFingerprint: string | null
+  readonly observedAuthEpoch: string | null
+}
+
+async function syncVerifiedPolicySha256Bindings(input: {
+  readonly pool: Pool
+  readonly policy: RemoteDriverVerificationPolicy
+  readonly candidates: readonly VerifiedPolicySyncCandidate[]
+  readonly suiteDigest: string
+  readonly proofPath?: string
+  readonly verifySandboxRedProof?: typeof verifySandboxRedProofForDriver
+  readonly closing: () => boolean
+  readonly log?: RemoteDriverDriftSchedulerDeps['log']
+}): Promise<RemoteDriverVerificationPolicy> {
+  let policy = input.policy
+  const verifyProof = input.verifySandboxRedProof ?? verifySandboxRedProofForDriver
+  for (const target of input.candidates) {
+    if (input.closing()) break
+    const bound = policy.authorizedProfiles[target.profileId]
+    if (
+      !bound ||
+      bound.driverId !== target.driverId ||
+      bound.accountFingerprint === null ||
+      bound.accountFingerprint !== target.accountFingerprint ||
+      bound.authEpoch === null ||
+      bound.authEpoch !== target.observedAuthEpoch ||
+      bound.policySha256 === target.policySha256 ||
+      !SHA256_HEX_RE.test(target.policySha256)
+    ) {
+      continue
+    }
+    try {
+      verifyProof({
+        driverId: target.driverId,
+        expectedDriverDigest: target.driverDigest,
+        expectedCoreDigest: target.coreDigest,
+        expectedSuiteDigest: input.suiteDigest,
+        expectedPolicySha256: target.policySha256,
+        ...(input.proofPath ? { proofPath: input.proofPath } : {}),
+      })
+    } catch (err) {
+      input.log?.warn?.('remoteDriverDrift skipped policySha256 sync: sandbox red proof invalid', {
+        profileId: target.profileId,
+        driverId: target.driverId,
+        error: extractRemoteProbeErrorCode(err),
+      })
+      continue
+    }
+    try {
+      policy = await authorizeProfileInVerificationPolicy(
+        input.pool,
+        {
+          ...bound,
+          policySha256: target.policySha256,
+          authorizedAt: new Date().toISOString(),
+        },
+        async (_tx, current) => {
+          const lockedBound = current.authorizedProfiles[target.profileId]
+          if (
+            !current.autoVerifyEnabled ||
+            !lockedBound ||
+            lockedBound.driverId !== bound.driverId ||
+            lockedBound.accountFingerprint === null ||
+            lockedBound.accountFingerprint !== target.accountFingerprint ||
+            lockedBound.authEpoch === null ||
+            lockedBound.authEpoch !== target.observedAuthEpoch ||
+            lockedBound.policySha256 !== bound.policySha256
+          ) {
+            throw new Error('REMOTE_VERIFICATION_POLICY_BINDING_CHANGED')
+          }
+        },
+      )
+      input.log?.info?.('remoteDriverDrift auto-synced verified policySha256 binding', {
+        profileId: target.profileId,
+        driverId: target.driverId,
+        previousPolicySha256: bound.policySha256,
+        policySha256: target.policySha256,
+      })
+    } catch (err) {
+      input.log?.warn?.('remoteDriverDrift failed to persist verified policySha256 sync', {
+        profileId: target.profileId,
+        driverId: target.driverId,
+        error: extractRemoteProbeErrorCode(err),
+      })
+    }
+  }
+  return policy
+}
+
 export interface RemoteDriverDriftSchedulerDeps {
   readonly pool: Pool
   readonly executorDeps?: DriverVerificationExecutorDeps
@@ -190,6 +293,8 @@ export interface RemoteDriverDriftSchedulerDeps {
   readonly keyDir?: string
   readonly registryPath?: string
   readonly suiteDigest?: string
+  readonly proofPath?: string
+  readonly verifySandboxRedProof?: typeof verifySandboxRedProofForDriver
   readonly intervalMs?: number
   readonly initialDelayMs?: number
   readonly leaseOwner?: string
@@ -276,6 +381,7 @@ export function startRemoteDriverDriftScheduler(
 
     const refreshedNodes = new Set<string>()
     const runtimeRetries: RuntimeRetryTarget[] = []
+    const policySyncCandidates: VerifiedPolicySyncCandidate[] = []
     for (const p of profiles) {
       if (closing()) return
       let syncFailureDetail: string | undefined
@@ -435,9 +541,30 @@ export function startRemoteDriverDriftScheduler(
           policySha256: probed.policySha256,
           suiteDigest,
         })
+        const probeHealthy =
+          probed.snapshot.authPresent &&
+          probed.snapshot.accountObserved &&
+          probed.snapshot.models.length > 0
+        if (probeHealthy && (!recorded.executionReady || recorded.drifted)) {
+          policySyncCandidates.push({
+            profileId: p.id,
+            driverId: probed.driverId,
+            driverDigest: probed.driverDigest,
+            coreDigest: probed.coreDigest,
+            policySha256: probed.policySha256,
+            accountFingerprint:
+              typeof probed.profileRow.account_fingerprint === 'string' &&
+              probed.profileRow.account_fingerprint.length > 0
+                ? probed.profileRow.account_fingerprint
+                : null,
+            observedAuthEpoch:
+              observedAuthEpoch !== null && observedAuthEpoch !== undefined
+                ? String(observedAuthEpoch)
+                : null,
+          })
+        }
         if (
-          !recorded.executionReady && !recorded.drifted && !recorded.verificationRunId &&
-          probed.snapshot.authPresent && probed.snapshot.accountObserved && probed.snapshot.models.length > 0
+          probeHealthy && !recorded.executionReady && !recorded.drifted && !recorded.verificationRunId
         ) {
           runtimeRetries.push({ ...recorded, observedAuthEpoch })
         }
@@ -524,8 +651,21 @@ export function startRemoteDriverDriftScheduler(
 
     if (closing() || !deps.executorDeps) return
 
-    const policy = await loadVerificationPolicy(deps.pool)
+    let policy = await loadVerificationPolicy(deps.pool)
     if (closing() || !policy.autoVerifyEnabled) return
+    if (policySyncCandidates.length > 0) {
+      policy = await syncVerifiedPolicySha256Bindings({
+        pool: deps.pool,
+        policy,
+        candidates: policySyncCandidates,
+        suiteDigest,
+        proofPath: deps.proofPath,
+        verifySandboxRedProof: deps.verifySandboxRedProof,
+        closing,
+        log: deps.log,
+      })
+      if (closing()) return
+    }
     for (const target of runtimeRetries) {
       try {
         const runId = await queueRecoveredRuntimeVerification(

@@ -113,7 +113,7 @@ function renderPrimaryButton(
   disabled: boolean | undefined, busy: boolean | undefined, stopping: boolean | undefined,
   swarmMode: boolean, att: ComposerAttachmentsState, pred: ComposerPredictionState,
   submitting: boolean, canSend: boolean, showRunningSend: boolean, showPrimaryStop: boolean,
-  onPrimaryAction: (event: { isTrusted: boolean }) => void, actionReply = false,
+  onPrimaryAction: (event: { isTrusted: boolean }) => void, actionReply = false, actionReplyHigh = false,
 ) {
   const hintId = pred[0];
   const sendable = pred[9];
@@ -140,7 +140,12 @@ function renderPrimaryButton(
       className={cn(
         "oc-btn-tactile oc-spring-press oc-icon-nudge flex shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
         actionReply
-          ? "relative inline-flex h-9 min-w-[5.5rem] whitespace-nowrap bg-danger px-3 text-caption font-semibold text-white [@media(hover:none)]:h-11"
+          ? cn(
+              "relative inline-flex h-8 whitespace-nowrap px-3.5 text-caption font-medium [@media(hover:none)]:h-10",
+              actionReplyHigh
+                ? "oc-btn-danger-craft bg-danger text-danger-fg"
+                : "oc-btn-primary-craft bg-primary text-primary-fg",
+            )
           : cn("size-8", COMPOSER_ACTION_CLASS, toneClass),
       )}
     >
@@ -163,7 +168,8 @@ export function renderComposerBottomToolbar(
   pred: ComposerPredictionState, voiceState: VoiceState, voiceUnavailableReason: string | null,
   onVoiceClick: () => void, plusSlot: ReactNode, attachSlot: ReactNode, submitting: boolean,
   canSend: boolean, showRunningSend: boolean, showPrimaryStop: boolean,
-  onStopTurn: () => void, onPrimaryAction: (event: { isTrusted: boolean }) => void, actionReply = false,
+  onStopTurn: () => void, onPrimaryAction: (event: { isTrusted: boolean }) => void,
+  actionReply = false, actionReplyHigh = false,
 ) {
   const [, , , , , , onFiles, fileRef, fileInputId] = att;
   const hasModelSlot = Boolean(modelSlot);
@@ -218,7 +224,7 @@ export function renderComposerBottomToolbar(
         )}
         {renderPrimaryButton(
           disabled, busy, stopping, swarmMode, att, pred, submitting, canSend,
-          showRunningSend, showPrimaryStop, onPrimaryAction, actionReply,
+          showRunningSend, showPrimaryStop, onPrimaryAction, actionReply, actionReplyHigh,
         )}
       </div>
     </div>

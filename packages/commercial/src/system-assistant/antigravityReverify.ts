@@ -1,17 +1,31 @@
-/** Owner-confirmed reverify only. No initial commissioning, overrides, enable switches or credentials. */
+/** Personal selfhost owner reverify only (low-risk direct apply). No initial commissioning, overrides, enable switches or credentials. */
 import { remoteCanonicalSha256 } from '@openclaude/protocol'
 import { z } from 'zod'
 import type { RemoteDriverV4CommissioningService } from '../account-pool/remotePool/commissioningService.js'
 import type { RemoteDriverVerificationPolicy } from '../account-pool/remotePool/verificationBudget.js'
 import { writeAdminAuditBestEffort } from '../admin/audit.js'
 import type { QueryRunner } from '../db/queries.js'
-import { type SystemActor, type SystemOperation, SystemOperationRejected } from './operations.js'
+import {
+  adaptCapabilitySpecToOperation,
+  type SystemActor,
+  type SystemOperation,
+  SystemOperationRejected,
+  type WriteCapabilitySpec,
+} from './operations.js'
 
 export type ReverifyService = Pick<RemoteDriverV4CommissioningService, 'getPolicy' | 'getJobStatus' | 'startReverify'>
 
 const request = z.object({ profileId: z.string().uuid() }).strict()
 const hash = /^[a-f0-9]{64}$/
 const frozen = request.extend({ version: z.string().regex(hash) }).strict()
+const receiptSchema = z.object({
+  completion: z.literal('accepted'),
+  effectReference: z.string().min(1).max(512),
+  summary: z.string().min(1).max(4000),
+}).strict()
+
+type ReverifyInput = z.infer<typeof request>
+type ReverifyFrozenArgs = z.infer<typeof frozen>
 type Target = {
   node_id: string
   label: string
@@ -23,7 +37,7 @@ type Target = {
   offers: string[]
 }
 
-// Use the same eligibility predicate at preview, confirmation and inside the binding write.
+// Use the same eligibility predicate at preview, execution and inside the binding write.
 const ELIGIBLE_TARGET = `
      SELECT p.node_id, n.label, p.ready_generation::text AS generation,
             p.account_fingerprint, p.auth_epoch::text AS auth_epoch,
@@ -87,27 +101,54 @@ export function antigravityReverify(
     const target = await snapshot(runner(), profileId, owner, policy)
     return { ...target, policy, api }
   }
-  return {
-    id: 'admin.pools.antigravity-reverify', version: 1, title: '重新授权并复验远端反重力',
-    topic: 'admin-ops', executor: 'master', roles: ['admin'], effect: 'write', riskTier: 'high',
-    schema: request, frozenSchema: frozen, visible, authorize,
+  type CurrentSnapshot = Awaited<ReturnType<typeof current>>
+  const spec: WriteCapabilitySpec<ReverifyInput, CurrentSnapshot, ReverifyFrozenArgs> = {
+    effect: 'write',
+    id: 'admin.pools.antigravity-reverify',
+    operationVersion: 1,
+    title: '重新授权并复验远端反重力',
+    topic: 'admin-ops',
+    executor: 'master',
+    roles: ['admin'],
+    policyId: 'policy.admin.op.admin.pools.antigravity-reverify',
     input: { profileId: '已登记、未就绪的远端 Antigravity 配置 UUID' },
-    prepare: async (actor, raw) => {
-      const { profileId } = request.parse(raw)
-      const { row, model, authEpochChanged, version, policy } = await current(profileId, actor.userId)
+    publicInputSchema: request,
+    frozenArgsSchema: frozen,
+    receiptSchema,
+    baseRiskTier: 'low',
+    maxRiskTier: 'low',
+    concurrencyPolicy: 'optimistic_cas',
+    auditSpec: {
+      action: 'remote_pool.driver_v4_commissioning',
+      targetType: 'remote_agent_profile',
+      requireSameTxAudit: false,
+    },
+    visible,
+    authorizeSubject: authorize,
+    loadSnapshot: async (actor, input) => current(input.profileId, actor.userId),
+    evaluateRiskTier: () => 'low',
+    evaluateExecutionRiskTier: () => 'low',
+    recheckRiskOnExecute: false,
+    freeze: (_actor, input, snap, riskTier) => {
+      const { row, model, authEpochChanged, version, policy } = snap
       return {
-        args: { profileId, version }, expectedVersion: version, resourceKey: 'remote-reverify:' + profileId,
+        args: { profileId: input.profileId, version },
+        expectedVersion: version,
+        resourceKey: 'remote-reverify:' + input.profileId,
         preview: {
           title: '复验远端反重力 · ' + row.label,
           description: authEpochChanged
             ? '检测到同账号登录态已刷新，核对远端驱动后将更新授权代次并发起一次真实推理复验。'
             : '核对远端驱动后，为已登记账号授权当前策略并发起一次真实推理复验。',
-          scope: row.label + ' · ' + profileId + ' · 第 ' + row.generation + ' 代',
+          scope: row.label + '（第 ' + row.generation + ' 代）',
           before: [
             { label: '状态', value: '未就绪' },
             ...(authEpochChanged ? [{ label: '登录态变化', value: '同账号已重新登录，复验通过后同步更新授权代次' }] : []),
           ],
-          after: [{ label: '验证模型', value: model }, { label: '目标策略摘要', value: row.policy_sha.slice(0, 16) }],
+          after: [
+            { label: '验证模型', value: model },
+            { label: '策略状态', value: '同步当前驱动策略' },
+          ],
           consequences: [
             '只有复验通过才恢复符合条件的模型，保留手动停用项。不修改预算。',
             '授权写入后即使验证失败也会保留，后续自动复验仍按原有设置执行。',
@@ -120,6 +161,7 @@ export function antigravityReverify(
             ],
           },
           destructive: false,
+          riskTier,
         },
       }
     },
@@ -156,4 +198,5 @@ export function antigravityReverify(
       }
     },
   }
+  return adaptCapabilitySpecToOperation(spec)
 }
