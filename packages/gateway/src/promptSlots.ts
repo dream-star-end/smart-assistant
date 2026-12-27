@@ -22,6 +22,7 @@ import { createLogger } from './logger.js'
 import {
   SPAWN_REUSE_TURN_READ_MS,
   type LaunchRunTarget,
+  projectPromptDb,
   recordProjectRunContext,
   resolveTurnProjectContext,
 } from './projectContextRuntime.js'
@@ -251,13 +252,7 @@ export function buildProjectAssetsSection(
   return buildProjectAssetsSectionWithBudget(assets, opts, PROJECT_ASSETS_INJECT_EXCERPT_MAX)
 }
 
-// Keep the board connection lazy: a frozen prompt must never read a newer
-// ledger. Only this composition layer knows how to open the board database.
-async function projectPromptDb() {
-  const { getTaskboardDb } = await import('./taskboard/db/index.js')
-  return getTaskboardDb()
-}
-
+// Only live reads open the board; frozen prompts must not read a newer ledger.
 export function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
   return buildProjectMemorySlotWithLedger(ctx, async boardId =>
     new ProjectMemoryLedger(await projectPromptDb()).listOfficial(boardId),
