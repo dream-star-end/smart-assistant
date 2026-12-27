@@ -176,6 +176,17 @@ describe('CODEX_PREAMBLE', () => {
       'preamble should disclaim authoritative tool list',
     )
   })
+
+  it('establishes explicit user instruction and confirmation precedence over default platform conventions', () => {
+    assert.match(CODEX_PREAMBLE, /## Instruction precedence/)
+    assert.match(CODEX_PREAMBLE, /Non-overridable safety boundaries/i)
+    assert.match(
+      CODEX_PREAMBLE,
+      /Explicit user instructions and confirmations take precedence/i,
+    )
+    assert.match(CODEX_PREAMBLE, /pause and confirm/i)
+    assert.match(CODEX_PREAMBLE, /states in chat that they have confirmed/i)
+  })
 })
 
 describe('resolveMcpMemoryEntry', () => {

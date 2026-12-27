@@ -203,6 +203,11 @@ test('OCV5-798: readOnly turn forces Standard default even when serviceTier is f
     readOnly: false,
   })
   assert.equal(normSol.serviceTierForTurn, 'ultrafast')
+  const collab = normSol.collaborationMode as { settings?: { developer_instructions?: string } }
+  assert.match(
+    collab.settings?.developer_instructions ?? '',
+    /asks you to pause and confirm first/i,
+  )
 })
 
 test('OCV5-805: ensureCodexTurnServiceTierSupported checks model/list on every call, paginates, retries once, and times out cleanly', async () => {
