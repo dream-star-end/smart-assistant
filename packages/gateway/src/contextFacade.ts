@@ -81,7 +81,7 @@ export async function readTurnContext(
  */
 export async function readRankedTurnContext(
   sessionId: string, pointer: RegExp, query: string,
-  semantic?: { file?: string }, find = findTurnFile,
+  semantic?: { file?: string }, find: typeof findTurnFile = findTurnFile,
 ) {
   let selected: string | undefined
   const revision = memoryHintRevision()
