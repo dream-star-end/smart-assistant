@@ -27,6 +27,7 @@ import type {
   BlobTicketOperation,
   LocalCasArtifactBlobStore,
 } from '../agent-sandbox/artifactBlobStore.js'
+import type { ColdVolumeFileRehydrator } from '../agent-sandbox/coldVolumeFiles.js'
 import type { ServerAuthoredHandler } from './internalServerAuthored.js'
 import { ensureRequestId, sendError, sendJson, setSecurityHeaders } from './util.js'
 
@@ -41,11 +42,15 @@ const BLOB_KIND_SET: ReadonlySet<string> = new Set<string>(ARTIFACT_BLOB_KINDS)
 const TICKET_OP_SET: ReadonlySet<string> = new Set<string>(['read', 'write', 'materialize'])
 
 export interface InternalArtifactBlobsDeps {
+  readonly generatedRecall?: {
+    readonly hostUuid: string
+    readonly getReader: () => ColdVolumeFileRehydrator | null
+  }
   readonly getStore: () => LocalCasArtifactBlobStore | undefined
   readonly verify: (
     req: IncomingMessage,
     ctx: Parameters<ServerAuthoredHandler>[2],
-  ) => Promise<{ userId: number | bigint }>
+  ) => Promise<{ userId: number | bigint; hostUuid?: string }>
 }
 
 class PayloadTooLargeError extends Error {
@@ -190,21 +195,76 @@ function mapBlobStoreError(res: ServerResponse, err: unknown, requestId: string)
 export function makeInternalArtifactBlobsHandler(
   deps: InternalArtifactBlobsDeps,
 ): ServerAuthoredHandler {
+  // Bound memory used by synchronous sealed-file reads. No unbounded queue,
+  // only one agent reclaim per user and two per serving process at once.
+  const recalling = new Set<string>()
   return async (req, res, ctx) => {
     setSecurityHeaders(res)
     const requestId = ensureRequestId(req)
     res.setHeader('x-request-id', requestId)
     res.setHeader('cache-control', 'no-store')
 
-    let tenantId: string
+    let uid: bigint | number
+    let verifiedHost: string | undefined
     try {
       const identity = await deps.verify(req, ctx)
-      tenantId = `c:${identity.userId.toString()}`
+      uid = identity.userId
+      verifiedHost = identity.hostUuid
     } catch {
       sendError(res, 401, 'UNAUTHORIZED', 'container identity verification failed', requestId)
       return
     }
 
+    const tenantId = `c:${uid.toString()}`
+    // Deliberately independent of the ordinary artifact CAS. Respond only
+    // with status; the trusted reader publishes to the caller's own volume.
+    if (req.url === `${ARTIFACT_BLOB_INTERNAL_PREFIX}recall-generated`) {
+      if (req.method !== 'POST') {
+        sendError(res, 405, 'METHOD_NOT_ALLOWED', 'POST required', requestId)
+        return
+      }
+      const local = deps.generatedRecall
+      if (!local?.hostUuid || local.hostUuid !== ctx.hostUuid || verifiedHost !== local.hostUuid) {
+        sendError(res, 403, 'RECALL_NOT_LOCAL', 'local volume required', requestId)
+        return
+      }
+      const reader = local.getReader()
+      if (!reader?.recallArchivedGenerated) {
+        sendError(res, 503, 'RECALL_DISABLED', 'archive reader unavailable', requestId)
+        return
+      }
+      let body: Record<string, unknown>
+      try {
+        body = await readJsonBodyBounded(req, MAX_JSON_BODY_BYTES)
+      } catch (err) {
+        mapBlobStoreError(res, err, requestId)
+        return
+      }
+      if (Object.keys(body).length !== 1 || typeof body.containerPath !== 'string') {
+        sendError(res, 400, 'INVALID_RECALL', 'one generated path required', requestId)
+        return
+      }
+      if (recalling.has(tenantId) || recalling.size >= 2) {
+        sendError(res, 429, 'RECALL_BUSY', 'archive reader busy', requestId)
+        return
+      }
+      recalling.add(tenantId)
+      try {
+        const { status } = await reader.recallArchivedGenerated({ uid, containerPath: body.containerPath })
+        if (status === 'rehydrated' || status === 'already_present') {
+          sendJson(res, 200, { ok: true, status })
+        } else if (status === 'miss' || status === 'security_rejected') {
+          sendError(res, 404, 'RECALL_MISS', 'archived file not found', requestId)
+        } else {
+          sendError(res, 503, 'RECALL_UNAVAILABLE', 'archive restore unavailable', requestId)
+        }
+      } catch {
+        sendError(res, 503, 'RECALL_UNAVAILABLE', 'archive restore unavailable', requestId)
+      } finally {
+        recalling.delete(tenantId)
+      }
+      return
+    }
     const store = deps.getStore()
     if (!store) {
       sendError(res, 503, 'ARTIFACT_BLOB_STORE_UNAVAILABLE', 'artifact blob store not initialized', requestId)

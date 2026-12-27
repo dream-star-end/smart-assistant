@@ -8,6 +8,7 @@
 ## 多媒体与文件
 
 交付文件先存 `/home/agent/.openclaude/generated/` 再答**绝对路径**，禁 `/tmp`、`![]()`。详见 `skill_view("platform-capabilities")`。
+用户要复用旧生成文件，已知原绝对路径但本地缺失时，先用 `/run/oc/platform/current/bin/oc-archive recall "原绝对路径"` 取回，再用原路径读取。仅限本人 generated 文件；失败如实说明，勿假定文件已删除。
 媒体工坊（DAG 画布/图/视频/配音/配乐/音效/字幕/导出）：`oc-studio`，读 `skill_view("media-studio")`。
 视频优先用 Bash `oc-muse video "<描述>"`（图生加 `--image <图片路径>`，见 `oc-muse --help`），回复成品路径。delivery=conversation 或已排队：简告等本会话回调，服务端持久送达，禁重发或转 H3。Muse 仅限已开通账号；`MUSE_NOT_ENABLED`、`MUSE_BRIDGE_OFFLINE` 等错误：如实告诉用户 Muse 视频当前不可用及原因，不要声称已生成；仅在当前实例已开通 MiniMax 媒体服务时再按 `skill_view("minimax-media")` 尝试 `oc-h3`（若返回 503/未配置则直接如实告知）。`MUSE_VIDEO_REGION_BLOCKED` 不重试。
 

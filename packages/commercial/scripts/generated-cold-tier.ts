@@ -7,15 +7,15 @@ import { pathToFileURL } from 'node:url'
 import { verifyLocalLease } from '../../../ops/ocv5-308/model-release-operator.js'
 import { readGeneratedColdKey } from '../src/agent-sandbox/coldGeneratedStore.js'
 import {
+  DEFAULT_VOLUME_BASE_DIR,
+  createColdVolumeFileBlobStoreFromEnv,
+  defaultVolumeDataDirForUid,
+  resolveColdVolumeFileR2ConfigFromEnv,
+} from '../src/agent-sandbox/coldVolumeFiles.js'
+import {
   PERSONAL_GENERATED_ROOT,
   personalGeneratedDrive,
 } from '../src/agent-sandbox/selfhostGeneratedDrive.js'
-import {
-  createColdVolumeFileBlobStoreFromEnv,
-  defaultVolumeDataDirForUid,
-  DEFAULT_VOLUME_BASE_DIR,
-  resolveColdVolumeFileR2ConfigFromEnv,
-} from '../src/agent-sandbox/coldVolumeFiles.js'
 import { closePool, getPool } from '../src/db/index.js'
 import { getRuntimeChannel } from '../src/runtimeChannel.js'
 import { scanGeneratedCandidates } from './lib/generatedColdCandidates.js'
@@ -96,6 +96,26 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
   }
   if (host === 'v3-dev-sg' || db === 'openclaude_v5_selfhost')
     throw new Error('Wrong commercial storage')
+  // An HTTP preview is not proof that the sandbox can open the original path.
+  // Require the additional operator receipt *before* any commercial retirement.
+  if (p.mode === 'release') {
+    for (const proof of p.proofs ?? []) {
+      const drill = proof?.agentRecall
+      if (
+        !drill ||
+        drill.via !== 'oc-archive-v1' ||
+        !/^ocv1:[a-f0-9]{64}$/.test(drill.ref) ||
+        drill.ref !== proof.restoredRef ||
+        !/^[a-f0-9]{64}$/.test(drill.sha256) ||
+        drill.sha256 !== proof.sha256 ||
+        !Number.isSafeInteger(drill.checkedMs) ||
+        drill.checkedMs <= 0 ||
+        drill.checkedMs > now ||
+        proof.expiresMs > drill.checkedMs + 86_400_000
+      )
+        throw new Error('Missing or invalid agent recall drill')
+    }
+  }
   const endpoint = new URL(p.endpoint)
   if (
     endpoint.username ||
