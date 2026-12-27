@@ -244,6 +244,13 @@ function xlsxCommandProbe(command: string): Probe {
  * adding a bin/oc-* file or a public operation without a probe makes this suite red.
  */
 const OC_SURFACES: Record<string, Record<string, Probe>> = {
+  'oc-archive': {
+    // Exercise the actual dispatcher without consulting the host's identity or network.
+    recall: scriptProbe('oc-archive.py', ['recall', '/home/agent/.openclaude/uploads/file.pdf'], {
+      code: 2,
+      stderr: /请指定 generated 内单个非隐藏文件的规范绝对路径/,
+    }),
+  },
   'oc-artifact-qa': {
     inspect: scriptProbe('oc-artifact-qa.py', ['inspect', '--help'], {
       code: 0,
@@ -1041,6 +1048,11 @@ function productionSurfaces(): Record<string, Set<string>> {
   assert.equal(memory.delete('memory'), true, 'oc-memory: retired memory branch not discovered')
   memory.add('memory.retired')
   return {
+    'oc-archive': singlePurpose(
+      'packages/commercial/agent-sandbox/platform-runtime/bin/oc-archive.py',
+      'recall',
+      /if len\(args\) != 2 or args\[0\] != "recall":/,
+    ),
     'oc-artifact-qa': pythonArgparseCommands(
       'packages/commercial/agent-sandbox/platform-runtime/bin/oc-artifact-qa.py',
     ),

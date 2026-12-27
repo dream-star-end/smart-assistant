@@ -10,6 +10,9 @@ import stat
 import sys
 
 
+# Pin the installed bundle revision, never the moving current link. This
+# standalone command has no siblings and never resolves user data under it.
+SELF_ROOT = Path(__file__).resolve().parent.parent
 HOME = Path("/home/agent/.openclaude")
 PREFIX = "/home/agent/.openclaude/generated/"
 ROUTES = Path("/proc/net/route")
