@@ -562,8 +562,19 @@ export function useComposerSend({
         toast("运行位置已更改，消息未发送。请确认目标后重试。", "info");
         return false;
       }
-      if (sendCollab.swarmFallbackToSolo && !slashSwarm?.matched) {
+      const downgradedSwarmToSolo = Boolean(sendCollab.swarmFallbackToSolo && !slashSwarm?.matched);
+      if (downgradedSwarmToSolo) {
         toast("当前模型暂不支持蜂群模式，本次已按单人模式发送", "info");
+        latestCollab = {
+          ...latestCollab,
+          mode: "solo",
+          advisorModel: null,
+          configVersion: "",
+        };
+        if (recoveryIsCurrent()) {
+          setCollabUi(latestCollab);
+          setCollabSaveError(null);
+        }
       }
       if (persistInitialCollab && keepCollabChoiceOnSaveFailure(latestCollab.mode)) void persistInitialCollab();
       const currentSessions = sessionsRef.current;
@@ -661,6 +672,21 @@ export function useComposerSend({
         auth, sessionId, rev: latestCollab.rev, isCurrent: recoveryIsCurrent,
         ensureSession: (recoverySession) => sockRef.current?.ensureServerSession(recoverySession, agent.id, sessionTitle),
       });
+      if (
+        downgradedSwarmToSolo &&
+        originalSessionId &&
+        !assistantMode &&
+        auth &&
+        isTopLevelCollabAgent(agent.id) &&
+        !activeExpertTeam
+      ) {
+        clearSessionSwarmMode(sessionId);
+        void runSaveInitialCollaboration(auth, sessionId, latestCollab, false, recoveryIdentity!)
+          .then((doc) => {
+            if (doc && recoveryIsCurrent()) applyCollabDoc(doc);
+          })
+          .catch(() => {});
+      }
       // 侧栏：提到顶 + 更新标题/时间/计数/模型（专属助理主会话始终隐藏于工程侧栏）。
       const execDevice = sessionDevice(userRef.current?.id, sessionId!);
       if (!isAssistantPrimary) {
