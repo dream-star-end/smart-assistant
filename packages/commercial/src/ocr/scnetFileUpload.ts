@@ -1,14 +1,15 @@
 import { randomBytes } from 'node:crypto'
 import type { Readable } from 'node:stream'
 import { Readable as NodeReadable } from 'node:stream'
-import { type Dispatcher, fetch as undiciFetch } from 'undici'
+import type { Dispatcher } from 'undici'
+import { sendPinnedTransfer } from '../transport/pinnedTransfer.js'
 
 import {
   type DnsResolver,
   type PinnedAddress,
   makePinnedDispatcher,
   resolvePinnedAddress,
-} from '../connectors/outboundPolicy.js'
+} from '../transport/validatedOrigin.js'
 
 export interface ScnetUploadCredential {
   uploadUrl: string
@@ -145,13 +146,10 @@ export async function uploadScnetFile(
   const url = httpsUrl(input.credential.uploadUrl, 'upload')
   const pin = await resolvePinnedAddress(url.hostname, deps.resolver)
   const dispatcher = (deps.makeDispatcher ?? makePinnedDispatcher)(pin) as CloseableDispatcher
-  const fetchImpl =
-    deps.fetchImpl ??
-    ((target: string, init: Record<string, unknown>) =>
-      undiciFetch(target, init as never) as unknown as Promise<Response>)
+  const fetchImpl = deps.fetchImpl
   const upload = multipart(input)
   try {
-    const response = await fetchImpl(url.toString(), {
+    const response = await sendPinnedTransfer(fetchImpl, url, dispatcher, {
       method: 'POST',
       headers: {
         'content-type': upload.contentType,
@@ -159,8 +157,6 @@ export async function uploadScnetFile(
       },
       body: upload.body,
       duplex: 'half',
-      redirect: 'error',
-      dispatcher,
     })
     await response.text()
     if (response.status !== 200 && response.status !== 204) {

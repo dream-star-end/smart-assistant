@@ -13,7 +13,7 @@
  * so a later finalize can retry.
  */
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
-import { parseOriginWebchatSessionKey } from './cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from './contracts/originWebchatSession.js'
 
 export { parseOriginWebchatSessionKey }
 

@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
-  "generatedFrom": "3900b8c51",
+  "generatedFrom": "28dace703",
   "summary": {
-    "totalEntries": 1148,
-    "totalFiles": 686
+    "totalEntries": 1142,
+    "totalFiles": 683
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -98,7 +98,6 @@
     "packages/commercial/src/account-pool/policy/affinity.ts|INFLIGHT_TTL_MS": 1,
     "packages/commercial/src/account-pool/proxy.ts|DEFAULT_MAX_SSE_BUFFER": 1,
     "packages/commercial/src/account-pool/quota.ts|QUOTA_OUTSTANDING_CAP": 1,
-    "packages/commercial/src/account-pool/refresh.ts|REFRESH_FETCH_TIMEOUT_MS": 1,
     "packages/commercial/src/account-pool/refreshEvents.ts|DEFAULT_LIST_LIMIT": 1,
     "packages/commercial/src/account-pool/refreshEvents.ts|MAX_LIST_LIMIT": 1,
     "packages/commercial/src/account-pool/remoteBrainPool.ts|DEFAULT_REMOTE_PREHEAT_TIMEOUT_MS": 1,
@@ -132,7 +131,6 @@
     "packages/commercial/src/admin/feedback.ts|DEFAULT_LIMIT": 1,
     "packages/commercial/src/admin/feedback.ts|MAX_LIMIT": 1,
     "packages/commercial/src/admin/grokAccountUsage.ts|GROK_USAGE_CACHE_TTL_MS": 1,
-    "packages/commercial/src/admin/grokAccountUsage.ts|REQUEST_TIMEOUT_MS": 1,
     "packages/commercial/src/admin/grokDeviceAuth.ts|MAX_OUTPUT_CHARS": 1,
     "packages/commercial/src/admin/grokDeviceAuth.ts|SESSION_TTL_MS": 1,
     "packages/commercial/src/admin/grokDeviceAuth.ts|START_TIMEOUT_MS": 1,
@@ -233,8 +231,6 @@
     "packages/commercial/src/connectors/ledger.ts|NON_TERMINAL_LIMIT": 1,
     "packages/commercial/src/connectors/ledger.ts|WRITE_CONFIRM_TTL_MS": 1,
     "packages/commercial/src/connectors/oauthPending.ts|OAUTH_PENDING_TTL_MS": 1,
-    "packages/commercial/src/connectors/outboundPolicy.ts|CONNECT_TIMEOUT_MS": 1,
-    "packages/commercial/src/connectors/outboundPolicy.ts|TOTAL_TIMEOUT_MS": 1,
     "packages/commercial/src/connectors/platformOauthApps.ts|MAX_CLIENT_ID_LEN": 1,
     "packages/commercial/src/connectors/platformOauthApps.ts|MAX_CLIENT_SECRET_LEN": 1,
     "packages/commercial/src/connectors/providers/feishu.ts|REFRESH_LOCK_TTL_MS": 1,
@@ -846,8 +842,6 @@
     "packages/gateway/src/promptSlots.ts|SKILLS_PLATFORM_BUCKET_MAX": 1,
     "packages/gateway/src/promptSlots.ts|SKILLS_PROJECT_BUCKET_MAX": 1,
     "packages/gateway/src/promptSlots.ts|SKILLS_USER_BUCKET_MAX": 1,
-    "packages/gateway/src/relayTrace.ts|MAX_CODEX_TURNS": 1,
-    "packages/gateway/src/relayTrace.ts|MAX_TURN_METADATA_CHARS": 1,
     "packages/gateway/src/remotePool/driverWorkerClient.ts|DEFAULT_TIMEOUT_MS": 1,
     "packages/gateway/src/remotePool/driverWorkerClient.ts|MAX_INFLIGHT": 1,
     "packages/gateway/src/remotePool/relay.ts|INITIAL_PREFLIGHT_REUSE_TTL_MS": 1,

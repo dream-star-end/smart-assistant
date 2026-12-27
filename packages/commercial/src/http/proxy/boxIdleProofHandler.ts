@@ -1,7 +1,8 @@
 /** Read-only idle proof. Identity comes from the container token.
  * The body may only name the outer runner session and turn key. */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { IdentityError, type IdentityStrategy } from "../../auth/proxyIdentity.js";
+import { IdentityError } from "../../types/proxyIdentityError.js";
+import type { IdentityStrategy } from "../../auth/proxyIdentity.js";
 import { BoxDurableJournalError, type BoxDurableJournal } from "./boxDurableJournal.js";
 import type { BoxIdleProof } from "./boxIdleChain.js";
 import type { BoxReplayMessagePointer } from "./boxReplayMessageFile.js";

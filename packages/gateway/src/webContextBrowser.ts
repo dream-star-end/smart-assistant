@@ -1,4 +1,4 @@
-import { browserLockDir, webBrowserConcurrency, webBrowserSettings } from './settings/toolProcesses.js'
+import { browserLockDir, webBrowserChildSettings, webBrowserConcurrency, webBrowserSettings } from './settings/toolProcesses.js'
 import { randomBytes } from 'node:crypto'
 import {
   existsSync,
@@ -12,7 +12,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { request as httpRequest } from 'node:http'
+import { probeBrowserProxy } from './transport/localPreview.js'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -596,13 +596,7 @@ export async function renderWebContextUrlWithBrowser(
           headless: true,
           chromiumSandbox: false,
           timeout: remainingBudgetMs(deadlineMs, 1_000),
-          env: {
-            ...process.env,
-            HOME: browserHomeDir,
-            XDG_CONFIG_HOME: join(browserHomeDir, '.config'),
-            XDG_CACHE_HOME: join(browserHomeDir, '.cache'),
-            XDG_DATA_HOME: join(browserHomeDir, '.local', 'share'),
-          },
+          env: webBrowserChildSettings(browserHomeDir),
           args: [
             `--proxy-server=${proxy.serverUrl}`,
             '--proxy-bypass-list=<-loopback>',
@@ -842,24 +836,7 @@ export async function checkWebContextBrowserHealth(
   try {
     const proxy = await startWebContextSsrfProxy({ socketTimeoutMs: 3_000 })
     try {
-      const status = await new Promise<number>((resolve, reject) => {
-        const req = httpRequest(
-          {
-            host: proxy.host,
-            port: proxy.port,
-            method: 'GET',
-            path: 'http://example.com/',
-            timeout: 2_000,
-          },
-          (res) => {
-            res.resume()
-            resolve(res.statusCode ?? 0)
-          },
-        )
-        req.on('timeout', () => req.destroy(new Error('proxy health probe timed out')))
-        req.on('error', reject)
-        req.end()
-      })
+      const status = await probeBrowserProxy(proxy.host, proxy.port)
       proxyOk = status === 407
       if (!proxyOk) proxyErr = `unexpected proxy probe status: ${status}`
     } finally {

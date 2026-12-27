@@ -6,7 +6,7 @@ import {
   type ContainerIdentity,
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
 } from '../auth/containerIdentity.js'
 import {
   HttpError,
@@ -283,7 +283,7 @@ async function authenticate(
   repo: ContainerIdentityRepo,
 ): Promise<ContainerIdentity | null> {
   try {
-    return await verifyContainerIdentity(repo, ctx, req.headers.authorization)
+    return await makeContainerRequestVerifier(repo)(req, ctx)
   } catch (err) {
     if (err instanceof ContainerIdentityError) {
       sendError(res, 401, 'UNAUTHORIZED', 'container identity verification failed', requestId)

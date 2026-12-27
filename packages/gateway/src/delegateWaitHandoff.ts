@@ -1,6 +1,6 @@
 /** Preserve existing callback delivery without creating new billable parent turns. */
 import type { IncomingMessage } from 'node:http'
-import { parseOriginWebchatSessionKey } from './cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from './contracts/originWebchatSession.js'
 import { isFlagOffJobOwnedOriginInject } from './delegateCallbackOwner.js'
 import { DELEGATE_CONTEXT_HEADER, verifyDelegateContextToken } from './delegateContext.js'
 import type { DelegateRuntimeHost } from './delegateRuntime.js'

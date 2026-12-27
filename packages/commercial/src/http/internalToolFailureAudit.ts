@@ -38,9 +38,7 @@ export const TOOL_AUDIT_SCHEMA_HEADER = 'X-OpenClaude-Tool-Audit-Schema'
  * fatal 直接 drop,不污染重试队列。必须显式 '1' 才开 —— 防止这套代码合回 v3
  * 生产分支时,靠容器必备 env 的存在性静默对现网用户开启明文遥测。
  */
-export function isToolFailureAuditEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_TOOL_FAILURE_AUDIT === '1'
-}
+export { isToolFailureAuditEnabled } from '../configRegistry/v3SupervisorEnv.js'
 
 // A rollup can contain at most 256 bounded dimensions. 512 KiB covers their
 // worst-case UTF-8 representation while keeping the authenticated endpoint

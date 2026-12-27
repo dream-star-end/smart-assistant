@@ -25,12 +25,10 @@ import type {
   RequestOptions,
   ServerResponse,
 } from 'node:http'
-import { request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import { openLocalPreview, openTunnelPreview } from '../transport/containerHttp.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Duplex, Readable } from 'node:stream'
-import type { TLSSocket } from 'node:tls'
 
 import {
   CONTAINER_PREVIEW_ASSERTION_HEADER,
@@ -717,12 +715,7 @@ export function createDirectContainerPreviewService(
       timeout: CONNECT_TIMEOUT_MS,
     }
     if (!endpoint.tunnel) {
-      return httpRequest({
-        ...options,
-        hostname: endpoint.host,
-        port: endpoint.port,
-        family: 4,
-      })
+      return openLocalPreview(options, endpoint.host, endpoint.port)
     }
     if (signal.aborted) throw new DOMException('aborted', 'AbortError')
     const target = endpoint.tunnel.nodeAgent
@@ -743,26 +736,7 @@ export function createDirectContainerPreviewService(
       host: `${target.host}:${target.agentPort}`,
     }
     if (pskHex) remoteHeaders.authorization = `Bearer ${pskHex}`
-    let consumed = false
-    const createConnection = (): TLSSocket => {
-      if (consumed) throw new Error('preview tunnel TLS socket already consumed')
-      consumed = true
-      return socket
-    }
-    try {
-      return httpsRequest({
-        ...options,
-        hostname: target.host,
-        port: target.agentPort,
-        path: tunnelPath,
-        headers: remoteHeaders,
-        agent: false,
-        createConnection,
-      })
-    } catch (err) {
-      if (!consumed) socket.destroy()
-      throw err
-    }
+    return openTunnelPreview(options, target.host, target.agentPort, tunnelPath, remoteHeaders, socket)
   }
 
   async function revokeRecord(record: DirectSession, reason: string): Promise<void> {

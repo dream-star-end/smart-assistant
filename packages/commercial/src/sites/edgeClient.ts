@@ -1,5 +1,5 @@
-import { type IncomingMessage, type ServerResponse, request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { siteRequestOver } from '../transport/siteHttp.js'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import {
   DEFAULT_STREAMING_PROXY_MAX_WALL_MS,
@@ -257,7 +257,7 @@ export function proxyControlPlaneStreamingPost(args: {
   maxWallMs?: number
 }): Promise<number> {
   const target = new URL(args.targetUrl)
-  const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const doReq = siteRequestOver(target.protocol === 'https:')
   const idleTimeoutMs = args.timeoutMs ?? 60_000
   const maxWallMs = args.maxWallMs ?? Math.max(idleTimeoutMs, DEFAULT_STREAMING_PROXY_MAX_WALL_MS)
 
@@ -413,7 +413,7 @@ function executeSignedEdgeHttp(params: {
   reqTimeout: number
 }): Promise<{ status: number; rawBuf: Buffer }> {
   const { target, method, headers, body, maxResBytes, reqTimeout } = params
-  const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const doReq = siteRequestOver(target.protocol === 'https:')
   return new Promise<{ status: number; rawBuf: Buffer }>((resolve, reject) => {
     let settled = false
     let activeRes: IncomingMessage | null = null

@@ -17,6 +17,7 @@
  *            (codex CLI 约定,后端不真起 listener,前端粘 callback URL 解析 code)
  */
 
+import { postOAuthExchange } from '../transport/accountHttp.js'
 import { createHash, randomBytes } from "node:crypto";
 
 const ACCOUNT_PROVIDERS = ["claude", "codex"] as const;
@@ -152,13 +153,7 @@ export async function exchangeAccountOAuth(
   // claude token endpoint 期望带 state 字段;codex (auth.openai.com) 不带
   if (p.provider === "claude") tokenBody.state = state;
 
-  const tokenRes = await fetch(prov.tokenUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    // 出站硬超时:token 端点挂起时 admin 绑定请求无限卡(同 refresh.ts 收口)。
-    signal: AbortSignal.timeout(30_000),
-    body: JSON.stringify(tokenBody),
-  });
+  const tokenRes = await postOAuthExchange(prov.tokenUrl, tokenBody);
 
   if (!tokenRes.ok) {
     const errText = await tokenRes.text().catch(() => "");

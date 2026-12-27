@@ -28,7 +28,7 @@ export function extractBearer(req: IncomingMessage): string | null {
  * 失败抛 HttpError(401, UNAUTHORIZED)。具体内部原因(token 缺失 / 解析错 / 过期 /
  * 算法不允许 / 篡改)统一不外泄,避免给攻击者 oracle。
  */
-export async function requireAuth(
+async function readBearerPrincipal(
   req: IncomingMessage,
   jwtSecret: string | Uint8Array,
 ): Promise<AuthedUser> {
@@ -46,4 +46,36 @@ export async function requireAuth(
     throw err;
   }
   return { id: claims.sub, role: claims.role, jti: claims.jti };
+}
+
+export type ClaimPolicy = "signed-in" | "admin-read";
+
+/** Bearer-only policies. Neither accepts session cookies or cached router state.
+ * Keep the claim check independent of the DB-backed write gate. */
+export function admitClaims(
+  policy: ClaimPolicy,
+  req: IncomingMessage,
+  jwtSecret: string | Uint8Array,
+): Promise<AuthedUser> {
+  switch (policy) {
+    case "signed-in":
+      return readBearerPrincipal(req, jwtSecret);
+    case "admin-read":
+      return readBearerPrincipal(req, jwtSecret).then((user) => {
+        if (user.role !== "admin") {
+          throw new HttpError(403, "FORBIDDEN", "admin role required");
+        }
+        return user;
+      });
+    default:
+      throw new TypeError("Unknown claim admission policy");
+  }
+}
+
+/** Compatibility for callers of the original JWT-only entry point. */
+export function requireAuth(
+  req: IncomingMessage,
+  jwtSecret: string | Uint8Array,
+): Promise<AuthedUser> {
+  return admitClaims("signed-in", req, jwtSecret);
 }

@@ -17,7 +17,7 @@ import {
   type RemoteExecutionBackend,
   isRemoteDriverExecutionBackend,
 } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 import type { CcbExecutionDescriptor, TurnModelAuthority } from './subprocessSpawnConfig.js'
 
 const ENSURE_TIMEOUT_MS = 25_000
@@ -78,22 +78,18 @@ export function resolveMasterInternalEndpoint(env: NodeJS.ProcessEnv = masterReq
 }
 
 async function postJson(
-  fetcher: typeof undiciRequest,
+  fetcher: MasterRequest | undefined,
   url: string,
   bearer: string,
   body: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<FetchResult> {
-  const response = await fetcher(url, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${bearer}`,
-      'content-type': 'application/json; charset=utf-8',
-    },
+  const response = await postMasterJson(url, {
+    bearer,
+    utf8: true,
     body: JSON.stringify(body),
-    headersTimeout: timeoutMs,
-    bodyTimeout: timeoutMs,
-  })
+    inactivityMs: timeoutMs,
+  }, fetcher)
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of response.body) {
@@ -136,7 +132,7 @@ export async function acquireDelegateRemoteLane(args: {
   turnKey?: string
   log?: DelegateRemoteLaneLog
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
 }): Promise<DelegateRemoteLaneAcquire> {
   const ep = resolveMasterInternalEndpoint(args.env)
   if (!ep) {
@@ -147,7 +143,7 @@ export async function acquireDelegateRemoteLane(args: {
       reason: 'master internal endpoint or container token missing',
     }
   }
-  const fetcher = args.fetcher ?? undiciRequest
+  const fetcher = args.fetcher
   let res: FetchResult
   try {
     res = await postJson(
@@ -344,11 +340,11 @@ export async function releaseDelegateRemoteLaneSession(args: {
   generation?: string
   log?: DelegateRemoteLaneLog
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
 }): Promise<DelegateRemoteLaneReleaseResult> {
   const ep = resolveMasterInternalEndpoint(args.env)
   if (!ep) return { released: false, state: 'master_unconfigured' }
-  const fetcher = args.fetcher ?? undiciRequest
+  const fetcher = args.fetcher
   try {
     const reply = await postJson(
       fetcher,

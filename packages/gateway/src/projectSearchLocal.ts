@@ -34,7 +34,7 @@ import {
   type ProjectAssetSource,
 } from '@openclaude/storage'
 import { PROJECT_SEARCH_LOCAL_PATH, PROJECT_SEARCH_PATH } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
 
 import { resolveUploadExcerptPath } from './projectAssetCollector.js'
 import { isLoopbackRemoteAddress } from './v3CodexRelay.js'
@@ -74,7 +74,7 @@ export interface ProjectSearchLocalResult {
 
 export interface ProjectSearchLocalDeps {
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   /** Local (no master) backend seams. */
   getBindByBoardProjectId?: typeof getChatProjectBindByBoardProjectId
   search?: typeof searchChatProjectAssets
@@ -139,17 +139,13 @@ async function searchViaMaster(
   baseUrl: string,
   bearer: string,
   params: URLSearchParams,
-  fetcher: typeof undiciRequest,
+  fetcher: MasterRequest | undefined,
 ): Promise<{ ok: true; assets: ProjectAsset[] } | { ok: false; result: ProjectSearchLocalResult }> {
   const url = `${baseUrl.replace(/\/+$/, '')}${PROJECT_SEARCH_PATH}?${params.toString()}`
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), MASTER_TIMEOUT_MS)
   try {
-    const res = await fetcher(url, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${bearer}` },
-      signal: controller.signal,
-    })
+    const res = await readMasterStream(url, bearer, controller.signal, fetcher)
     const text = await res.body.text().catch(() => '')
     if (res.statusCode === 404) {
       return { ok: false, result: err(404, 'PROJECT_NOT_FOUND', 'this run’s project was not found') }
@@ -210,7 +206,7 @@ export async function handleProjectSearchLocal(
   if (baseUrl && bearer) {
     const params = new URLSearchParams({ boardProjectId: parsed.value, q: query, limit: String(limit) })
     if (source) params.set('source', source)
-    const read = await searchViaMaster(baseUrl, bearer, params, deps.fetcher ?? undiciRequest)
+    const read = await searchViaMaster(baseUrl, bearer, params, deps.fetcher)
     if (!read.ok) return read.result
     assets = read.assets
   } else {

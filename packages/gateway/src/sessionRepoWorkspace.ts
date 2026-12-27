@@ -36,6 +36,7 @@
  *     只在空时清。这样并发 bind v2 即使在 unbind v1 释放锁后立刻写 v2 token 也不会被误删。
  */
 
+import { gitCloneChildSettings } from './settings/toolProcesses.js'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdir, writeFile, chmod, rename, rm, readFile, mkdtemp, stat, readdir, rmdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -803,14 +804,7 @@ esac
 
       await new Promise<void>((resolve, reject) => {
         const proc = spawn('git', cloneArgs, {
-          env: {
-            ...process.env,
-            GIT_ASKPASS: askpassPath!,
-            GIT_TERMINAL_PROMPT: '0',
-            // 避免 git 走系统级 credential helper(可能弹 keyring/osx keychain),
-            GIT_CONFIG_NOSYSTEM: '1',
-            HOME: '/home/agent', // 防 fallback 到无效 HOME
-          },
+          env: gitCloneChildSettings(askpassPath!),
           stdio: ['ignore', 'pipe', 'pipe'],
         })
         state.cloneProc = proc

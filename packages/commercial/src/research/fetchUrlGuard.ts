@@ -20,9 +20,9 @@
  */
 
 import { resolve4, resolve6 } from 'node:dns/promises'
-import { isIP } from 'node:net'
+import { parseIpLiteral } from '../transport/ipLiteral.js'
 
-import { isGlobalUnicastIp } from '../connectors/outboundPolicy.js'
+import { isGlobalUnicastIp } from '../transport/validatedOrigin.js'
 
 export interface FetchGuardResolver {
   resolve4(hostname: string): Promise<string[]>
@@ -109,8 +109,7 @@ export async function vetFetchTarget(
   const host = url.hostname.replace(/^\[|\]$/g, '')
   if (!host) return { ok: false, reason: 'empty host' }
 
-  const family = isIP(host)
-  if (family !== 0) {
+  if (parseIpLiteral(host)) {
     return isGlobalUnicastIp(host)
       ? { ok: true, url }
       : {

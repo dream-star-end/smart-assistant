@@ -9,9 +9,9 @@
 
 import { chmod, lstat, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
-import { ConnectorError } from '../connectors/errors.js'
+import { ConnectorError } from '../types/connectorErrors.js'
 import type { DnsResolver, PinnedAddress } from '../connectors/outboundPolicy.js'
-import { normalizeHttpsOrigin, resolvePinnedAddress } from '../connectors/outboundPolicy.js'
+import { normalizeHttpsOrigin, resolvePinnedAddress } from '../transport/validatedOrigin.js'
 import { type BrowserStorageStateV1, validateBrowserStorageState } from './accounts.js'
 import {
   type ManagedBrowserPluginContractV1,

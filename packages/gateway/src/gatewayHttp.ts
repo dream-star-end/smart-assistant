@@ -3,6 +3,7 @@
  *
  * Gateway (server.ts) forwards with the instance as this. OCV5-493.
  */
+import { exchangeOAuthGrant } from './transport/gatewayListener.js'
 import { ASSISTANT_ROUTES, type AssistantRoutesIo } from './routes/assistant.js'
 import { PRE_AUTH_ROUTES, type PreAuthRoutesIo } from './routes/preAuth.js'
 import { PLATFORM_ROUTES, type PlatformRoutesIo } from './routes/platform.js'
@@ -702,28 +703,20 @@ export async function _refreshToken(
   }
 
   try {
-    const tokenRes = await fetch(prov.tokenUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(providerKey === 'claude'
-          ? {
-              'User-Agent':
-                this._claudeOauthUserAgent ??
-                resolveOptionalGatewayPort<string>('claudeOauthUserAgent') ??
-                'claude-cli/2.1.888 (external, cli)',
-            }
-          : {}),
-      },
-      // 出站硬超时:refresh 挂起会卡住定时续期链路(与 commercial refresh.ts 同款收口)。
-      signal: AbortSignal.timeout(30_000),
-      body: JSON.stringify({
+    const tokenRes = await exchangeOAuthGrant(
+      prov.tokenUrl,
+      providerKey === 'claude'
+        ? this._claudeOauthUserAgent ??
+          resolveOptionalGatewayPort<string>('claudeOauthUserAgent') ??
+          'claude-cli/2.1.888 (external, cli)'
+        : undefined,
+      {
         grant_type: 'refresh_token',
         client_id: prov.clientId,
         refresh_token: oauth.refreshToken,
         ...(providerKey === 'claude' ? { scope: prov.scopes } : {}),
-      }),
-    })
+      },
+    )
 
     if (!tokenRes.ok) {
       this.log.error('oauth refresh failed', { provider: providerKey, status: tokenRes.status })

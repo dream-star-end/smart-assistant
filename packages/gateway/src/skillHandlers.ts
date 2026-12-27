@@ -34,7 +34,7 @@ import {
   loadSessionTurns,
   type SkillMetadata,
 } from '@openclaude/storage'
-import { isHiddenSystemAgentId } from './agentVisibility.js'
+import { isHiddenSystemAgentId } from '@openclaude/protocol'
 import { SkillTrainJobStore } from './skillTrainJobs.js'
 import { type SkillEvalRun, SkillEvalJobStore, armsForMode } from './skillEvalJobs.js'
 import {

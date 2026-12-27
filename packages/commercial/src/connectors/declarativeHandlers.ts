@@ -17,7 +17,7 @@ import { isPluginAvailable } from '../plugins/catalogPolicy.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 import { getPool } from '../db/index.js'
-import { requireAuth } from '../http/auth.js'
+import { admitClaims } from '../auth/requestIdentity.js'
 import type { CommercialHttpDeps } from '../http/handlers.js'
 import { HttpError, readJsonBody, sendJson } from '../http/util.js'
 import { bindDeclarativeConnector } from './engine/bind.js'
@@ -317,7 +317,7 @@ export async function dispatchDeclarativeConnectors(
   const pool = getPool()
   try {
     const run = matchDeclarativeAction(req, res, deps, pool, subSegs, method)
-    const user = await requireAuth(req, deps.jwtSecret)
+    const user = await admitClaims('signed-in', req, deps.jwtSecret)
     await run(Number(user.id))
   } catch (err) {
     throw toHttp(err)

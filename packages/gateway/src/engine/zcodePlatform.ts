@@ -6,10 +6,10 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } 
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
-import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@openclaude/storage'
+import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@openclaude/storage/launch'
 
-import { paths } from '@openclaude/storage'
-import { issueMcpCallerToken } from '../delegateContext.js'
+import { paths } from '@openclaude/storage/paths'
+import { issueMcpCallerToken } from '../callerIdentity.js'
 import { resolveMcpMemoryLaunch } from './memoryMcpLaunch.js'
 import {
   OPENCLAUDE_REMOTE_MCP_CODEX_ID,

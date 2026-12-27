@@ -13,7 +13,7 @@ import {
   readFileSync,
   statSync,
 } from 'node:fs'
-import { request } from 'node:http'
+import { postControlFrame } from './transport/relayHttp.js'
 import { dirname, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import {
@@ -229,17 +229,8 @@ export function cc5ControlRequest(
 ): Promise<Record<string, unknown>> {
   const payload = JSON.stringify(body)
   return new Promise((resolve, reject) => {
-    const req = request(
-      {
-        socketPath,
-        agent: false,
-        path,
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          'content-length': Buffer.byteLength(payload),
-        },
-      },
+    const req = postControlFrame(
+      { socketPath, path, payload },
       (res) => {
         const chunks: Buffer[] = []
         let size = 0

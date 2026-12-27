@@ -53,7 +53,7 @@ import {
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
 
-import { paths } from '@openclaude/storage'
+import { paths } from '@openclaude/storage/paths'
 
 import { createLogger } from './logger.js'
 import {

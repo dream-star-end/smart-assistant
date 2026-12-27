@@ -4,6 +4,7 @@
 // 2026-10-23 13:03: all three make real calls. The MiniMax plan / account must allow design and
 // clone; when it does not, the upstream refusal is reported as a clear, non-retryable code.
 
+import { fetchVoicePreview } from '../../../transport/mediaFetch.js'
 import { voiceCustomOn } from '../../../configRegistry/studioSettings.js'
 import { HttpError } from '../../../http/util.js'
 import { miniMaxDebitedCredits } from '../../../minimax/mediaBilling.js'
@@ -91,6 +92,7 @@ export function voiceRefusal(err: HttpError): MediaProviderError | null {
   return null
 }
 
+// Oversized sample audio is omitted, never truncated into an invalid take.
 const MAX_PREVIEW_AUDIO_BYTES = 10 * 1024 * 1024
 
 export const minimaxSpeechAdapter: AdapterFactory<BuiltinAdapterDeps> = {
@@ -118,13 +120,7 @@ export const minimaxSpeechAdapter: AdapterFactory<BuiltinAdapterDeps> = {
     const design = mm?.design ?? designVoice
     const clone = mm?.clone ?? cloneVoice
     const fetchPreview =
-      mm?.fetchPreview ??
-      (async (url: string) => {
-        const res = await fetch(url, { signal: AbortSignal.timeout(60_000) })
-        if (!res.ok) return null
-        const buf = Buffer.from(await res.arrayBuffer())
-        return buf.length > 0 && buf.length <= MAX_PREVIEW_AUDIO_BYTES ? buf : null
-      })
+      mm?.fetchPreview ?? ((url: string) => fetchVoicePreview(url, MAX_PREVIEW_AUDIO_BYTES))
     /** Design or clone one voice; the preview audio (when there is one) becomes the take's blob. */
     const createVoice = async (
       ctx: MediaRunContext,

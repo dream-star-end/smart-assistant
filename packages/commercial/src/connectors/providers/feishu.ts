@@ -16,8 +16,8 @@
 
 import { randomBytes } from 'node:crypto'
 import type { Pool } from 'pg'
-import { fetch as undiciFetch } from 'undici'
-import { directEgressDispatcher } from '../../account-pool/egressDispatcher.js'
+import { sendFixedConnector } from '../../transport/connectorHttp.js'
+import { directEgressDispatcher } from '../../transport/directEgress.js'
 import { ConnectorError } from '../errors.js'
 import { TOTAL_TIMEOUT_MS, assertFixedDomainUrl } from '../outboundPolicy.js'
 import { pkceChallengeS256 } from '../pkce.js'
@@ -115,17 +115,6 @@ function anyAbortSignal(signals: Array<AbortSignal | undefined>): AbortSignal {
   return controller.signal
 }
 
-function doFeishuFetch(deps: FeishuDeps) {
-  return (
-    deps.fetchImpl ??
-    ((input: string, i: Record<string, unknown>) =>
-      undiciFetch(input, {
-        ...i,
-        dispatcher: directEgressDispatcher(), // 国内域直连,绕全局出海代理
-      } as never) as unknown as Promise<Response>)
-  )
-}
-
 async function feishuJson(
   url: string,
   init: { method: string; headers?: Record<string, string>; body?: string },
@@ -134,11 +123,10 @@ async function feishuJson(
   const u = assertFixedDomainUrl('feishu', url)
   let res: Response
   try {
-    res = await doFeishuFetch(deps)(u.toString(), {
+    res = await sendFixedConnector(deps.fetchImpl, u, {
       ...init,
-      redirect: 'error',
       signal: anyAbortSignal([AbortSignal.timeout(TOTAL_TIMEOUT_MS), deps.signal]),
-    })
+    }, directEgressDispatcher)
   } catch (err) {
     throw mapFetchFailure(err, 'feishu')
   }

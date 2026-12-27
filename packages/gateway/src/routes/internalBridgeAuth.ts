@@ -17,7 +17,7 @@
 import { internalBridgeSettings } from '../settings/containerRuntime.js'
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
-import { isIPv4 } from 'node:net'
+import { bridgePeer } from '../transport/gatewayListener.js'
 
 export const BRIDGE_CONTAINER_ID_HEADER = 'x-oc-container-id'
 export const BRIDGE_TS_HEADER = 'x-oc-bridge-ts'
@@ -205,7 +205,8 @@ export function verifyInternalBridgeHeaderPrecheck(
   if (!trustIp || !containerId || !bridgeNonce) {
     return { ok: false, status: 401, code: 'UNAUTHORIZED', error: 'unauthorized' }
   }
-  if (!isIPv4(trustIp)) {
+  const matchesBridge = bridgePeer(trustIp)
+  if (!matchesBridge) {
     return { ok: false, status: 401, code: 'UNAUTHORIZED', error: 'unauthorized' }
   }
   if (!/^[1-9][0-9]{0,18}$/.test(containerId)) {
@@ -216,7 +217,7 @@ export function verifyInternalBridgeHeaderPrecheck(
   }
 
   const remoteIp = req.socket?.remoteAddress || ''
-  if (remoteIp !== trustIp && remoteIp !== `::ffff:${trustIp}`) {
+  if (!matchesBridge(remoteIp)) {
     return { ok: false, status: 401, code: 'UNAUTHORIZED', error: 'unauthorized' }
   }
 

@@ -13,7 +13,7 @@
 
 import type { IncomingMessage } from "node:http";
 import type { Pool } from "pg";
-import { requireAuth } from "../http/auth.js";
+import { admitClaims } from "../auth/requestIdentity.js";
 import { HttpError } from "../http/util.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
 import { roleAtLeast, type OrgRole, type OrgRoleGate } from "./types.js";
@@ -66,7 +66,7 @@ export async function requireOrgRole(
   minRole: OrgRoleGate,
   options?: RequireOrgRoleOptions,
 ): Promise<OrgAuthContext> {
-  const user = await requireAuth(req, jwtSecret); // 401 on bad token(透传)
+  const user = await admitClaims("signed-in", req, jwtSecret); // 401 on bad token(透传)
 
   let rows: Array<{
     org_id: string;

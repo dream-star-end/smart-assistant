@@ -35,7 +35,7 @@ import { z } from "zod"
 
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentity,
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js"
@@ -470,11 +470,7 @@ export function makeOutboundReceiverHandler(
     // 1) Container identity(双因子,与 anthropicProxy / internalServerAuthored 同源)
     let identity
     try {
-      identity = await verifyContainerIdentity(
-        deps.identityRepo,
-        ctx,
-        req.headers.authorization,
-      )
+      identity = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn("identity_failed", { errcode: err.code })

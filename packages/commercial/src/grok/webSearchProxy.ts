@@ -12,11 +12,11 @@ import type { Dispatcher } from "undici";
 import { request as undiciRequest } from "undici";
 import { z } from "zod";
 
-import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
+import { directEgressDispatcher } from "../transport/directEgress.js";
 import { getFreshGrokAccessToken } from "../account-pool/grokOAuth.js";
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js";
 import { query } from "../db/queries.js";
@@ -249,7 +249,7 @@ export function makeGrokWebSearchHandler(deps: GrokWebSearchHandlerDeps): GrokWe
 
     let verified;
     try {
-      verified = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      verified = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn("identity_failed", { errcode: err.code });

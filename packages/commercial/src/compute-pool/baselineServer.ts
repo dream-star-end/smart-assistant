@@ -23,7 +23,8 @@
  * 收敛到所有 host。
  */
 
-import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
+import type { Server as HttpsServer } from "node:https";
+import { createMutualTlsListener } from "../transport/serviceListeners.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { TLSSocket } from "node:tls";
 import { readFile } from "node:fs/promises";
@@ -86,15 +87,8 @@ export class BaselineServer {
     // unref 让 setInterval 不阻挡 process exit
     this.rebuildTimer.unref?.();
 
-    this.server = createHttpsServer(
-      {
-        key,
-        cert,
-        ca: caPem,
-        requestCert: true,
-        rejectUnauthorized: true,
-        minVersion: "TLSv1.2",
-      },
+    this.server = createMutualTlsListener(
+      'baseline', { key, cert, ca: caPem },
       (req, res) => {
         this.handle(req, res).catch((e) => {
           this.log.error("handler error", {

@@ -25,10 +25,11 @@
  * 故 v3 保持纯人审、零行为变更。env 开关 OC_MARKETPLACE_AI_REVIEW_DISABLED=1 关停。
  */
 
+import { requestTextReview } from '../transport/reviewCalls.js'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { marketplaceCategoryLabel } from '@openclaude/protocol'
 import type { Dispatcher } from 'undici'
-import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { directEgressDispatcher } from '../transport/directEgress.js'
 import { DEFAULT_CONNECTOR_SLUGS } from '../plugins/contracts/defaults/index.js'
 import { fetchPlatformFlash } from '../http/proxy/shared.js'
 import {
@@ -411,7 +412,7 @@ function extractContentText(raw: unknown): string {
 type LlmResult = { ok: true; text: string } | { ok: false; error: string }
 
 async function callReviewModelOnce(userPrompt: string, deps: ReviewDeps): Promise<LlmResult> {
-  const fetchImpl: FetchLike = deps.fetchImpl ?? ((i, init) => fetch(i, init))
+  const fetchImpl = deps.fetchImpl
   const dispatcher = (deps.makeDispatcher ?? directEgressDispatcher)()
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), CALL_TIMEOUT_MS)
@@ -424,14 +425,8 @@ async function callReviewModelOnce(userPrompt: string, deps: ReviewDeps): Promis
       system: AI_REVIEW_SYSTEM_PROMPT,
       messages: [{ role: 'user', content: userPrompt }],
     }
-    const res = await fetchPlatformFlash(fetchImpl, {
-      goKey: deps.apiKey,
-      body,
-      init: {
-        signal: controller.signal,
-        // 与 voiceTranscribe 同:显式直连,绕 gateway 全局出海代理。
-        ...(dispatcher ? { dispatcher } : {}),
-      } as RequestInit & { dispatcher?: Dispatcher },
+    const res = await requestTextReview(fetchPlatformFlash, {
+      goKey: deps.apiKey, body, signal: controller.signal, dispatcher, fetchImpl,
     })
     if (!res.ok) return { ok: false, error: `HTTP ${res.status}` }
     const json = await res.json().catch(() => null)

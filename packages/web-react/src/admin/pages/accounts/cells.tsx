@@ -1,5 +1,6 @@
 import { Badge, Tooltip } from "../../../components/ui";
 import { TimeAgo } from "../../components";
+import { accountProviderPolicy } from "../../lib/providerPolicy";
 import type { AccountRow } from "./types";
 
 type Tone = "neutral" | "accent" | "success" | "warning" | "danger" | "info";
@@ -162,7 +163,7 @@ export function LifetimeCell({ a }: { a: AccountRow }) {
 
 /** label 单元格尾部的告警芯片行(最近出错 / OAuth 到期 / 冷却 / 订阅到期)。 */
 export function CursorPoolCell({ a }: { a: AccountRow }) {
-  if (a.provider !== "cursor") return <span className="text-faint">—</span>;
+  if (accountProviderPolicy(a.provider).quota !== "sand") return <span className="text-faint">—</span>;
   const poolLabel =
     a.cursor_quota_class === "other_ok"
       ? "Other OK"
@@ -254,7 +255,7 @@ export function LastUsed({ iso }: { iso: string | null }) {
  * api_key 行没有 cursor.com 面,永远 —。tooltip 带刷新时间与最近一次失败原因。
  */
 export function CursorSandUsageCell({ a }: { a: AccountRow }) {
-  if (a.provider !== "cursor") return <span className="text-faint">—</span>;
+  if (accountProviderPolicy(a.provider).quota !== "sand") return <span className="text-faint">—</span>;
   const pct = a.cursor_sand_usage_pct;
   const updatedAt = a.cursor_usage_updated_at ?? null;
   const err = a.cursor_usage_error ?? null;
@@ -294,7 +295,7 @@ export function CursorSandUsageCell({ a }: { a: AccountRow }) {
 
 /** 0262 — 套餐 membership(pro/ultra/free)+ 账期到期日。 */
 export function CursorPlanCell({ a }: { a: AccountRow }) {
-  if (a.provider !== "cursor") return <span className="text-faint">—</span>;
+  if (accountProviderPolicy(a.provider).quota !== "sand") return <span className="text-faint">—</span>;
   const membership = a.cursor_plan_membership ?? null;
   const end = a.cursor_billing_cycle_end ?? null;
   if (!membership && !end) return <span className="text-faint">—</span>;
@@ -317,7 +318,7 @@ export function CursorPlanCell({ a }: { a: AccountRow }) {
  * 非 grok 行永远 —。tooltip 带 GrokBuild 占比、刷新时间与最近一次失败原因。
  */
 export function GrokCreditUsageCell({ a }: { a: AccountRow }) {
-  if (a.provider !== "grok") return <span className="text-faint">—</span>;
+  if (accountProviderPolicy(a.provider).quota !== "weekly-credits") return <span className="text-faint">—</span>;
   const pct = a.grok_credit_usage_pct;
   const updatedAt = a.grok_usage_updated_at ?? null;
   const err = a.grok_usage_error ?? null;
@@ -353,7 +354,7 @@ export function GrokCreditUsageCell({ a }: { a: AccountRow }) {
 
 /** 0276 — 订阅档 + 周额度周期结束(重置倒计时)。 */
 export function GrokPlanCell({ a }: { a: AccountRow }) {
-  if (a.provider !== "grok") return <span className="text-faint">—</span>;
+  if (accountProviderPolicy(a.provider).quota !== "weekly-credits") return <span className="text-faint">—</span>;
   const tier = a.grok_subscription_tier ?? null;
   const end = a.grok_credit_period_end ?? null;
   if (!tier && !end) return <span className="text-faint">—</span>;

@@ -1,3 +1,4 @@
+import { OFFICIAL_ACCOUNT_PROVIDERS, isCodexAccountProvider, isOfficialAccountProvider } from "../providers/accountCapabilities.js";
 import { createHash, randomBytes } from "node:crypto";
 import { classifyHttpOutcome, type PoolOutcome } from "./policy/outcome.js";
 import { healthWeight, rankWRH } from "./policy/select.js";
@@ -8,13 +9,13 @@ import { CODEX_ASTRA_400K_ID, codexTransportModelId, isCodexLongContextModel } f
 import { encrypt, decryptToBuffer } from "../crypto/aead.js";
 import { loadKmsKey, zeroBuffer } from "../crypto/keys.js";
 import { query, tx, type QueryRunner } from "../db/queries.js";
-import { getRuntimeChannel } from "../runtimeChannel.js";
+import { getRuntimeChannel } from "../configRegistry/runtimeChannel.js";
 import { activePoolWhere } from "./poolCandidates.js";
 
 export const ACCOUNT_GROUP_KINDS = ["official_oauth", "api_relay"] as const;
 export type AccountGroupKind = (typeof ACCOUNT_GROUP_KINDS)[number];
 
-export const ACCOUNT_GROUP_PROVIDERS = ["claude", "codex", "grok", "cursor"] as const;
+export const ACCOUNT_GROUP_PROVIDERS = [...OFFICIAL_ACCOUNT_PROVIDERS] as const;
 export type AccountGroupProvider = (typeof ACCOUNT_GROUP_PROVIDERS)[number];
 
 export const RELAY_CREDENTIAL_STATUSES = ["active", "disabled", "cooldown"] as const;
@@ -207,9 +208,7 @@ function parseRelay(row: RawRelayCredentialRow): RelayCredentialRow {
 
 // Subscription bindings and API relay groups share the same provider namespace,
 // but only API groups additionally require the api_relay kind.
-export function isCodexAccountProvider(provider: unknown): provider is "codex" {
-  return provider === "codex";
-}
+export { isCodexAccountProvider };
 
 /** Relay credential management, initial routing and handoff must agree on the
  * same group class. Enabled/status checks remain specific to each operation. */
@@ -218,7 +217,7 @@ export function isCodexRelayGroup(group: Pick<AccountGroupRow, "kind" | "provide
 }
 
 export function assertSupportedGroupCombo(kind: AccountGroupKind, provider: AccountGroupProvider): void {
-  if (kind === "official_oauth" && (provider === "claude" || provider === "codex" || provider === "grok" || provider === "cursor")) return;
+  if (kind === "official_oauth" && isOfficialAccountProvider(provider)) return;
   if (isCodexRelayGroup({ kind, provider })) return;
   throw new RangeError("unsupported_group_kind_provider");
 }
@@ -306,7 +305,7 @@ export async function getAccountGroup(id: bigint | string): Promise<AccountGroup
  */
 export function groupLookupModelId(modelId: string, provider?: AccountGroupProvider): string {
   const id = normalizeModelId(modelId);
-  if (provider !== "codex" || !isCodexLongContextModel(id)) return id;
+  if (!isCodexAccountProvider(provider) || !isCodexLongContextModel(id)) return id;
   return normalizeModelId(codexTransportModelId(id) ?? id);
 }
 
@@ -318,7 +317,7 @@ export async function listEnabledGroupsForModel(args: {
 }): Promise<AccountGroupRow[]> {
   // ChatGPT-signed-in Codex has no long-context multiplier. Never fall through
   // to API-key pricing above 272K for the same-price Astra 400K tier.
-  const oauthOnly = args.provider === "codex" && args.modelId.trim() === CODEX_ASTRA_400K_ID;
+  const oauthOnly = isCodexAccountProvider(args.provider) && args.modelId.trim() === CODEX_ASTRA_400K_ID;
   if (oauthOnly && args.kind && args.kind !== "official_oauth") return [];
   const params: unknown[] = [groupLookupModelId(args.modelId, args.provider)];
   const where = ["g.enabled = TRUE", "gm.model_id = $1"];

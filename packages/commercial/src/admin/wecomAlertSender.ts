@@ -16,6 +16,7 @@
  * 不做:图文 / 卡片 / @人;markdown 已够告警用。
  */
 
+import { postWecomAlert } from '../transport/alertDelivery.js'
 import type { Dispatcher } from 'undici'
 import { directEgressDispatcher } from '../http/proxy/upstreamDirectEgress.js'
 
@@ -65,7 +66,7 @@ export async function sendWecomAlert(
   input: WecomSendInput,
   deps: WecomSendDeps = {},
 ): Promise<void> {
-  const fetchImpl: FetchLike = deps.fetchImpl ?? ((i, init) => fetch(i, init))
+  const fetchImpl = deps.fetchImpl
   const dispatcher = (deps.makeDispatcher ?? directEgressDispatcher)()
   const content =
     input.markdown.length > WECOM_MAX_CONTENT_CHARS
@@ -77,14 +78,7 @@ export async function sendWecomAlert(
   const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
   let resp: Response
   try {
-    resp = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ msgtype: 'markdown', markdown: { content } }),
-      signal: ctrl.signal,
-      // 国内域名显式直连,绕 gateway 全局出海代理(见文件头注)。
-      ...(dispatcher ? { dispatcher } : {}),
-    } as RequestInit & { dispatcher?: Dispatcher })
+    resp = await postWecomAlert(url, content, ctrl.signal, dispatcher, fetchImpl)
   } catch (err) {
     clearTimeout(timer)
     const msg = (err as Error)?.message ?? String(err)

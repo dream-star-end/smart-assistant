@@ -43,7 +43,7 @@ import {
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
 } from "../auth/containerIdentity.js";
 import { makePgSkillEmbedCache } from "../http/skillEmbedCachePg.js";
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from "../http/util.js";
@@ -316,7 +316,7 @@ export function makeResearchProxyHandler(deps: ResearchProxyDeps): ResearchProxy
     // 1) 身份双因子
     let identity: { containerId: number; userId: number };
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      identity = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         sendErr(res, 401, "UNAUTHORIZED", "container identity verification failed", requestId);

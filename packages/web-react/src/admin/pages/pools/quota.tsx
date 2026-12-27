@@ -1,4 +1,5 @@
 import { Badge } from "../../../components/ui";
+import { accountProviderPolicy } from "../../lib/providerPolicy";
 import type { AccountRow } from "../accounts/types";
 import type { MemberQuota, QuotaWindowView } from "./types";
 
@@ -24,7 +25,8 @@ const STALE_MS = 6 * 3_600_000;
  * account's own traffic; Grok and Cursor Sand from the hourly usage sweepers.
  */
 export function accountQuota(a: AccountRow, now = Date.now()): MemberQuota {
-  if (a.provider === "grok") {
+  const source = accountProviderPolicy(a.provider).quota;
+  if (source === "weekly-credits") {
     const pct = num(a.grok_credit_usage_pct);
     if (pct === null) {
       return {
@@ -39,7 +41,7 @@ export function accountQuota(a: AccountRow, now = Date.now()): MemberQuota {
     }
     return { windows: [{ label: "每周", usedPct: pct, resetsAt: a.grok_credit_period_end ?? null }], updatedAt: a.grok_usage_updated_at ?? null, note: null };
   }
-  if (a.provider === "cursor") {
+  if (source === "sand") {
     const pct = num(a.cursor_sand_usage_pct);
     if (pct === null) {
       return {

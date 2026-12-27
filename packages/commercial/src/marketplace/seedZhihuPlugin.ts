@@ -1,3 +1,4 @@
+import { configuredPluginOwner, pluginSeedInputs, pluginSigningInputs } from '../configRegistry/pluginReviewSettings.js'
 import { assertPluginAvailable, configurePluginCatalog } from '../plugins/catalogPolicy.js'
 /** Idempotent version-controlled publication of the official Zhihu Plugin. */
 
@@ -217,16 +218,6 @@ function ownerFromLocatedVersion(row: LocatedVersion): number {
   return ownerUserId
 }
 
-function configuredOwner(env: NodeJS.ProcessEnv): number | null {
-  const raw = env.OPENCLAUDE_PLATFORM_OWNER_USER_ID
-  if (raw === undefined || raw === '') return null
-  if (!/^\d{1,16}$/.test(raw)) throw new Error('OPENCLAUDE_PLATFORM_OWNER_USER_ID is invalid')
-  const ownerUserId = Number(raw)
-  if (!Number.isSafeInteger(ownerUserId) || ownerUserId <= 0)
-    throw new Error('OPENCLAUDE_PLATFORM_OWNER_USER_ID is invalid')
-  return ownerUserId
-}
-
 async function initialOwner(): Promise<number> {
   const row = await query<{ id: string }>(
     "SELECT id::text FROM users WHERE role = 'admin' AND status = 'active' ORDER BY id ASC LIMIT 1",
@@ -278,7 +269,7 @@ async function recordedListingOwner(env: NodeJS.ProcessEnv): Promise<number | nu
 }
 
 export async function findApprovedZhihuPlugin(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = pluginSigningInputs(),
 ): Promise<{ versionId: string; ownerUserId: number } | null> {
   const row = await locateVersion()
   if (
@@ -312,14 +303,14 @@ export async function seedZhihuPlugin(input: {
   expectedScope?: OfficialManagedBrowserTransitionScope
   beforeListingOpen?: (target: { versionId: string }) => Promise<void>
 }): Promise<SeedZhihuPluginResult> {
-  configurePluginCatalog(assertFlavorIdentity({ env: input.env ?? process.env }))
+  configurePluginCatalog(assertFlavorIdentity({ env: input.env ?? undefined }))
   assertPluginAvailable(ZHIHU_PLUGIN_SLUG)
   if (input.functionalVerified !== true)
     throw new Error('Zhihu Plugin requires live functional verification')
-  const env = input.env ?? process.env
+  const env = pluginSeedInputs(input.env ?? undefined)
   let located = await locateVersion()
   const recordedOwner = located ? ownerFromLocatedVersion(located) : await recordedListingOwner(env)
-  const requestedOwner = input.ownerUserId ?? configuredOwner(env)
+  const requestedOwner = input.ownerUserId ?? configuredPluginOwner(env)
   if (recordedOwner !== null && requestedOwner !== null && recordedOwner !== requestedOwner)
     throw new Error('Zhihu Plugin platform owner configuration drifted')
   const ownerUserId = recordedOwner ?? requestedOwner ?? (await initialOwner())
@@ -428,7 +419,7 @@ export async function seedZhihuPlugin(input: {
 }
 
 export async function findApprovedZhihuPluginForDeploy(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = pluginSigningInputs(),
 ): Promise<{ versionId: string; ownerUserId: number } | null> {
   const row = await locateVersion()
   if (!row) return null

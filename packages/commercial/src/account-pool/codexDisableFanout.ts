@@ -33,9 +33,10 @@
  * 不堆积队列。两次 disable 事件靠后台 acquire/M1 兜底,不靠 fanout 完美。
  */
 
+import { accountCapabilities } from '../providers/accountCapabilities.js'
 import type { QueryRunner } from '../db/queries.js'
 import { query as defaultQuery, tx as defaultTx } from '../db/queries.js'
-import { getRuntimeChannel } from '../runtimeChannel.js'
+import { getRuntimeChannel } from '../configRegistry/runtimeChannel.js'
 import { sqlQuotaHardExhausted } from './quota.js'
 import {
   type LazyMigrateOutcome,
@@ -118,7 +119,7 @@ async function runFanout(
       logger?.warn?.('codex_fanout_account_not_found', { accountId: String(accountId) })
       return
     }
-    if (provCheck.rows[0]!.provider !== 'codex') {
+    if (!accountCapabilities(provCheck.rows[0]!.provider).managesContainerBindings) {
       logger?.warn?.('codex_fanout_skip_non_codex', {
         accountId: String(accountId),
         provider: provCheck.rows[0]!.provider,

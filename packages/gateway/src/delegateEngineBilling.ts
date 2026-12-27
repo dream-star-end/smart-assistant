@@ -28,7 +28,7 @@ import {
 } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 import { AdvisorConsultStore } from './advisorConsultStore.js'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 // Concatenated so the internal-route scanner does not treat these as new
 // gateway literals until @openclaude/protocol in the live node_modules tree
@@ -222,7 +222,7 @@ export function defaultDelegateEngineBillingQueuePath(): string {
 
 export function createDelegateEngineBillingClient(args?: {
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   queuePath?: string
   retryMs?: number
   /** Default true: drain leftover queue files after construct (C1). Tests may set false. */
@@ -231,7 +231,7 @@ export function createDelegateEngineBillingClient(args?: {
   onSettled?: (billing: DelegateEngineBillingSettlePayload) => void | Promise<void>
 }): DelegateEngineBillingClient {
   const injectedEnv = args?.env
-  const fetcher = args?.fetcher ?? undiciRequest
+  const fetcher = args?.fetcher
   const queuePath =
     args?.queuePath ?? join(paths.agentDir('_platform'), 'delegate-engine-billing.json')
   const retryMs = args?.retryMs ?? 60_000
@@ -250,14 +250,10 @@ export function createDelegateEngineBillingClient(args?: {
     const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
     const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
     if (!base || !token) throw new Error('DELEGATE_ENGINE_BILLING_MASTER_NOT_CONFIGURED')
-    const response = await fetcher(`${base}${path}`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-      },
+    const response = await postMasterJson(`${base}${path}`, {
+      bearer: token,
       body: JSON.stringify(body),
-    })
+    }, fetcher)
     const chunks: Buffer[] = []
     let size = 0
     for await (const raw of response.body) {

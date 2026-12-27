@@ -1,6 +1,6 @@
 import { masterRequestSettings } from './settings/containerRuntime.js'
 import { AUTO_DREAM_POLICY_PATH } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
 
 export { AUTO_DREAM_POLICY_PATH }
 const FETCH_TIMEOUT_MS = 5_000
@@ -32,7 +32,7 @@ export type AutoDreamOptimizerPolicy = Exclude<AutoDreamPolicy, { enabled: false
 
 export interface AutoDreamPolicyClientDeps {
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   now?: () => number
   timeoutMs?: number
   ttlMs?: number
@@ -41,7 +41,7 @@ export interface AutoDreamPolicyClientDeps {
 /** Fail-closed container client. Any config/network/schema error means off. */
 export class AutoDreamPolicyClient {
   private readonly env?: NodeJS.ProcessEnv
-  private readonly fetcher: typeof undiciRequest
+  private readonly fetcher?: MasterRequest
   private readonly now: () => number
   private readonly timeoutMs: number
   private readonly ttlMs: number
@@ -49,7 +49,7 @@ export class AutoDreamPolicyClient {
 
   constructor(deps: AutoDreamPolicyClientDeps = {}) {
     this.env = deps.env
-    this.fetcher = deps.fetcher ?? undiciRequest
+    this.fetcher = deps.fetcher
     this.now = deps.now ?? Date.now
     this.timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS
     this.ttlMs = deps.ttlMs ?? CACHE_TTL_MS
@@ -78,11 +78,7 @@ export class AutoDreamPolicyClient {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
-      const res = await this.fetcher(`${base}${AUTO_DREAM_POLICY_PATH}`, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      })
+      const res = await readMasterStream(`${base}${AUTO_DREAM_POLICY_PATH}`, token, controller.signal, this.fetcher?.bind(this))
       if (res.statusCode !== 200) {
         for await (const _chunk of res.body) {
           /* drain */

@@ -1,3 +1,4 @@
+import { REMOTE_PROFILE_POLICIES, remoteProfilePolicy } from './remoteBrainPoolModels.js'
 import { createHash } from 'node:crypto'
 import {
   PLATFORM_REASONING_EFFORTS, isCodexLocalPersistentModel, isCodexLocalUltraModel,
@@ -28,14 +29,21 @@ export function parseCodexExecutionSnapshot(raw: unknown): CodexExecutionSnapsho
     s.modelCatalog.models.some(m => !ids.includes(m.slug))) throw new Error('CODEX_EXECUTION_SNAPSHOT_INVALID')
   return structuredClone(s)
 }
+// Commissioning and live readiness must agree on this exact legacy runner.
+// Admission, freshness and observed-model checks remain specific to each path.
+export function matchesCodexAppServer(profile: Record<string, unknown>): boolean {
+  const policy = remoteProfilePolicy(profile.engine)
+  return policy === REMOTE_PROFILE_POLICIES.codex && profile.runner_mode === policy.runner
+}
+
 export function codexExecutionReady(profile: Record<string, any>): boolean {
   const p = profile.probe_snapshot, m = profile.execution_manifest
   try {
     const s = parseCodexExecutionSnapshot(p?.execution_snapshot)
-    return profile.engine === 'codex' && profile.runner_mode === 'app-server' && profile.execution_ready === true &&
-      p.probe_schema_version === 2 && p.source === 'codex-app-server:model/list' && p.freshness === 'cli-observed' &&
+    return matchesCodexAppServer(profile) && profile.execution_ready === true &&
+      p.probe_schema_version === REMOTE_PROFILE_POLICIES.codex.schemaVersion && p.source === REMOTE_PROFILE_POLICIES.codex.source && p.freshness === 'cli-observed' &&
       p.auth_present === true && p.account_observed === true && p.models_observed === true && !p.error_code &&
-      m?.version === 1 && m.backendKind === 'codex-app-server-v1' && m.authEpoch === profile.auth_epoch &&
+      m?.version === 1 && m.backendKind === REMOTE_PROFILE_POLICIES.codex.backend && m.authEpoch === profile.auth_epoch &&
       m.snapshotSha256 === p.snapshot_sha256 && m.controllerSha256 === s.controllerSha256 &&
       m.gatewayRevision === 'codex-remote-adapter-v1' && /^[a-f0-9]{64}$/.test(m.e2eReceiptSha256) &&
       m.installed === true && m.text === true

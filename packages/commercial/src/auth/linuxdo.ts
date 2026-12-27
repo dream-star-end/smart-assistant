@@ -26,6 +26,7 @@
  *     setRefreshCookie 写入)—— 那是已登录后的会话,不需要跨站语义。
  */
 
+import { linuxdoLoginSettings } from '../configRegistry/loginSettings.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { appendSetCookie } from '../http/cookies.js'
@@ -69,13 +70,13 @@ export class LinuxdoConfigMissingError extends Error {
   }
 }
 
-export function readLinuxdoConfig(env: NodeJS.ProcessEnv = process.env): LdcConfig {
-  const clientId = env.LINUXDO_CLIENT_ID
-  const clientSecret = env.LINUXDO_CLIENT_SECRET
+export function readLinuxdoConfig(env?: NodeJS.ProcessEnv): LdcConfig {
+  const settings = linuxdoLoginSettings(env)
+  const { clientId, clientSecret } = settings
   if (!clientId || !clientSecret) {
     throw new LinuxdoConfigMissingError('LINUXDO_CLIENT_ID / LINUXDO_CLIENT_SECRET not set')
   }
-  const redirectUri = env.LINUXDO_REDIRECT_URI || DEFAULT_REDIRECT
+  const redirectUri = settings.redirectUri || DEFAULT_REDIRECT
   return { clientId, clientSecret, redirectUri }
 }
 

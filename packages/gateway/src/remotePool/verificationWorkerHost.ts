@@ -4,7 +4,8 @@
  * filtered `Cc5ToolHost` factory, and relay HTTP-over-stdio proxy server.
  */
 import { lstatSync, readFileSync } from 'node:fs'
-import { type Server, createServer } from 'node:http'
+import type { Server } from 'node:http'
+import { createVerificationListener } from '../transport/relayHttp.js'
 import { isAbsolute, join, relative, resolve } from 'node:path'
 import { Cc5ToolHost, type Cc5HostProfile } from './toolCatalog.js'
 import type { EngineTurnRun } from '../engine/engineAdapter.js'
@@ -118,41 +119,20 @@ export function createRelayProxyServer(input: {
   readonly nextHttpId: () => number
   readonly emit: (frame: Record<string, unknown>) => void
 }): Server {
-  return createServer(async (req, res) => {
-    try {
-      remotePoolNeed(
-        req.method === 'POST' && input.pendingHttp.size < 16,
-        'VERIFICATION_HTTP_OVERFLOW',
-      )
-      const chunks: Buffer[] = []
-      let bytes = 0
-      for await (const chunk of req) {
-        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-        bytes += buf.length
-        remotePoolNeed(bytes <= 4 * 1024 * 1024, 'VERIFICATION_HTTP_BODY_TOO_LARGE')
-        chunks.push(buf)
-      }
+  return createVerificationListener(
+    (method) => remotePoolNeed(
+      method === 'POST' && input.pendingHttp.size < 16,
+      'VERIFICATION_HTTP_OVERFLOW',
+    ),
+    4 * 1024 * 1024,
+    (path, body) => {
       const id = input.nextHttpId()
-      const bodyStr = Buffer.concat(chunks).toString('utf8')
-      const reply = await new Promise<{ status: number; body: string }>((resolveReq, rejectReq) => {
-        input.pendingHttp.set(id, { resolve: resolveReq, reject: rejectReq })
-        input.emit({
-          kind: 'http_req',
-          id,
-          laneId: input.laneId,
-          path: req.url ?? '/',
-          body: bodyStr,
-        })
+      return new Promise<{ status: number; body: string }>((resolve, reject) => {
+        input.pendingHttp.set(id, { resolve, reject })
+        input.emit({ kind: 'http_req', id, laneId: input.laneId, path, body })
       })
-      res.writeHead(reply.status, { 'content-type': 'application/json' })
-      res.end(reply.body)
-    } catch {
-      if (!res.headersSent) {
-        res.writeHead(503, { 'content-type': 'application/json' })
-      }
-      res.end('{}')
-    }
-  })
+    },
+  )
 }
 
 export function createVerificationHostFactory(input: {

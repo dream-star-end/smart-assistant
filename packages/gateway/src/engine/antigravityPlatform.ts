@@ -19,14 +19,10 @@ import {
   seedAntigravitySummaryCache, writePrivateBytes,
 } from './antigravity/summaryCache.js'
 import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS } from '@openclaude/protocol'
-import {
-  type IdentityCompatRuntimeContext,
-  type McpServerConfig,
-  type OpenClaudeConfig,
-  identityCompatEnvironment,
-  paths,
-} from '@openclaude/storage'
-import { hashConsultTurnToken, issueConsultTurnToken, issueMcpCallerToken, issueParentCallerToken } from '../delegateContext.js'
+import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@openclaude/storage/launch'
+import type { McpServerConfig, OpenClaudeConfig } from '@openclaude/storage'
+import { paths } from '@openclaude/storage/paths'
+import { hashConsultTurnToken, issueConsultTurnToken, issueMcpCallerToken, issueParentCallerToken } from '../callerIdentity.js'
 import { resolveMcpMemoryLaunch } from './memoryMcpLaunch.js'
 import { OPENCLAUDE_REMOTE_MCP_SERVER_ID, OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC, buildRemoteMcpBridgeEnv, hasRemoteMcpBridgeEndpoint, resolveMcpRemoteBridgeLaunch } from '../mcpRemoteBridgeEntry.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'

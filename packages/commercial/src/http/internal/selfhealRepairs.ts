@@ -26,6 +26,7 @@
  *        — capability 鉴权 → getRepairContext(结构化只读脱敏,防注入)。
  */
 
+import { rawSelfhealWebhook } from "../../configRegistry/selfhealRuntime.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PoolClient } from "pg";
@@ -92,7 +93,7 @@ async function verifyWebhookSig(
   rawBody: string,
   now: number,
 ): Promise<boolean> {
-  const secret = process.env.OC_SELFHEAL_WEBHOOK_HMAC;
+  const secret = rawSelfhealWebhook();
   if (!secret) return false;
   const ts = req.headers["x-selfheal-ts"];
   const nonce = req.headers["x-selfheal-nonce"];

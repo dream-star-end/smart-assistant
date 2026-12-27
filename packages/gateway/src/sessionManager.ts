@@ -58,7 +58,7 @@ import {
   lateDelegateGroupIdentity,
   type DelegateOwnerTurnLocator,
 } from './delegateLateCompletion.js'
-import { classifyRunError } from './errorClassify.js'
+import { classifyRunError } from './execEnv/errorClassify.js'
 import type { RemoteTargetController } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import type { TurnModelAuthority } from './subprocessRunner.js'

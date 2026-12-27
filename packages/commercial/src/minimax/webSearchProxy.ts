@@ -20,7 +20,7 @@ import { z } from "zod";
 import { directEgressDispatcher } from "../http/proxy/upstreamDirectEgress.js";
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
@@ -237,7 +237,7 @@ export function makeMiniMaxWebSearchHandler(deps: MiniMaxWebSearchHandlerDeps): 
     // 双因子容器身份校验(与 media/server-authored 同一 verifyContainerIdentity)。
     let verified;
     try {
-      verified = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      verified = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn("identity_failed", { errcode: err.code });

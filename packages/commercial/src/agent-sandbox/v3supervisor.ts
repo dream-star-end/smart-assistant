@@ -4,12 +4,11 @@
  * Modularized into `./v3supervisor/{types,namingAndLocks,dockerErrorsAndImages,containerEnv,mountsAndVolumes,dockerLifecycle}.ts`
  * (OCV5-928) while preserving 100% of public exports, container env contracts, and host authority boundaries.
  */
-import { createHmac } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import type { Pool, PoolClient } from "pg";
 import type { Cc5PreparedContainer } from "@openclaude/gateway/cc5-container-runtime";
 import { canUseRemotePoolV4, serverFeatureContainerEnv } from "@openclaude/protocol";
-import { computeInboundNonce } from "../bridgeSecret.js";
+import { computeBridgeNonce, computeInboundNonce } from "../bridgeSecret.js";
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
 import {
   getV3SupervisorProcessEnv,
@@ -381,9 +380,7 @@ async function assembleMasterContainerEnv(opts: {
   if (opts.deps.bridgeSecret) {
     env.push(
       `OC_CONTAINER_ID=${String(opts.rowId)}`,
-      `OC_BRIDGE_NONCE=${createHmac("sha256", opts.deps.bridgeSecret)
-        .update(String(opts.rowId))
-        .digest("hex")}`,
+      `OC_BRIDGE_NONCE=${computeBridgeNonce(opts.deps.bridgeSecret, opts.rowId)}`,
       `OPENCLAUDE_INBOUND_NONCE=${computeInboundNonce(opts.deps.bridgeSecret, opts.rowId)}`,
     );
   }

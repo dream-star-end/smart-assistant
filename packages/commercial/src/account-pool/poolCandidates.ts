@@ -14,8 +14,9 @@
  * (that is the scheduler's job), does not decrypt tokens, and does not know
  * about provider-specific quota columns beyond what `activePoolWhere` needs.
  */
+import { accountCapabilities } from "../providers/accountCapabilities.js";
 import type { AccountProvider } from "./store.js";
-import { getCodexAccountRuntimeChannel, getRuntimeChannel, type RuntimeChannel } from "../runtimeChannel.js";
+import { getCodexAccountRuntimeChannel, getRuntimeChannel, type RuntimeChannel } from "../configRegistry/runtimeChannel.js";
 
 /**
  * Which `claude_accounts.runtime_channel` a provider's pool is partitioned by,
@@ -26,8 +27,9 @@ import { getCodexAccountRuntimeChannel, getRuntimeChannel, type RuntimeChannel }
  *   - claude / cursor → shared (no channel filter)
  */
 export function accountPoolChannelFor(provider: AccountProvider): RuntimeChannel | null {
-  if (provider === "codex") return getCodexAccountRuntimeChannel();
-  if (provider === "grok") return getRuntimeChannel();
+  const { partition } = accountCapabilities(provider);
+  if (partition === "codex-pool") return getCodexAccountRuntimeChannel();
+  if (partition === "instance") return getRuntimeChannel();
   return null;
 }
 

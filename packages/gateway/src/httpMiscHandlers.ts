@@ -6,6 +6,7 @@
  * `this.x` reads/writes are unchanged. HttpMiscHandlersHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import { exchangeOAuthGrant } from './transport/gatewayListener.js'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   constants as fsConstants,
@@ -1422,30 +1423,22 @@ export async function handleOAuthCallback(
   this.log.info('oauth exchanging code', { provider: providerKey, codeLen: cleanCode.length })
 
   try {
-    const tokenRes = await fetch(prov.tokenUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(providerKey === 'claude'
-          ? {
-              'User-Agent':
-                this._claudeOauthUserAgent ??
-                resolveOptionalGatewayPort<string>('claudeOauthUserAgent') ??
-                'claude-cli/2.1.888 (external, cli)',
-            }
-          : {}),
-      },
-      // 出站硬超时:token 端点挂起时回调请求无限卡(与 commercial refresh.ts 同款收口)。
-      signal: AbortSignal.timeout(30_000),
-      body: JSON.stringify({
+    const tokenRes = await exchangeOAuthGrant(
+      prov.tokenUrl,
+      providerKey === 'claude'
+        ? this._claudeOauthUserAgent ??
+          resolveOptionalGatewayPort<string>('claudeOauthUserAgent') ??
+          'claude-cli/2.1.888 (external, cli)'
+        : undefined,
+      {
         grant_type: 'authorization_code',
         client_id: prov.clientId,
         code: cleanCode,
         code_verifier: pending.codeVerifier,
         redirect_uri: prov.redirect,
         ...(providerKey === 'claude' ? { state } : {}),
-      }),
-    })
+      },
+    )
 
     if (!tokenRes.ok) {
       // plan v3 §11(日志脱敏): 不入 log 原 body —— OAuth provider 错误响应

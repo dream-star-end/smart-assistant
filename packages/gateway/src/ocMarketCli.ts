@@ -35,6 +35,7 @@
  *   --visibility org      publish org-private (requires the user to be an active
  *                         org member; default public)
  */
+import { sendCliJson } from './transport/masterFetch.js'
 import { cliHomeSettings, connectorSettings } from './settings/containerRuntime.js'
 import { readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -344,15 +345,7 @@ async function call(
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), 30_000)
   try {
-    const res = await fetch(url, {
-      method,
-      headers: {
-        ...(endpoint.token ? { Authorization: `Bearer ${endpoint.token}` } : {}),
-        ...(body ? { 'content-type': 'application/json' } : {}),
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: ctl.signal,
-    })
+    const res = await sendCliJson(url, { service: 'market', token: endpoint.token, method }, body, ctl.signal)
     const text = await res.text()
     let json: any
     try {

@@ -26,7 +26,7 @@
 
 import { exec as _execCb } from "node:child_process";
 import { promisify } from "node:util";
-import { EVENTS } from "../admin/alertEvents.js";
+import { EVENTS } from "../types/alertEvents.js";
 import { enqueueAlert as _enqueueAlert } from "../admin/alertOutbox.js";
 import { getPool } from "../db/index.js";
 import { query as _query } from "../db/queries.js";

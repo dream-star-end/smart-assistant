@@ -25,7 +25,8 @@ import {
   staticProviderSupportsVision,
 } from "@openclaude/protocol";
 import type { Logger } from "../../logging/logger.js";
-import { IdentityError, type ProxyIdentity } from "../../auth/proxyIdentity.js";
+import { IdentityError } from "../../types/proxyIdentityError.js";
+import type { ProxyIdentity } from "../../auth/proxyIdentity.js";
 import type { UserModelAuthz, UserModelAuthzLoader } from "../../auth/userModelAuthz.js";
 import type { ModelCatalogSnapshot, ModelEngine, UserModelScope } from "../../billing/modelCatalog.js";
 import type { ModelPricing, PricingCache } from "../../billing/pricing.js";

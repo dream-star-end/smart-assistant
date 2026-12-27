@@ -27,7 +27,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 import { createLimitRegistry, readBoundedJson, sendJson, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.connectors_rpc', tier, unit, rationale, onHit, owner: 'commercial-connectors', value }), _lim.resolve(id))
-import { ContainerIdentityError, type ContainerIdentityRepo, verifyContainerIdentity } from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentity, type ContainerIdentityRepo, makeContainerRequestVerifier } from '../auth/containerIdentity.js'
 import { getPool } from '../db/index.js'
 import { getGithubLinkPublic } from '../github/tokenStore.js'
 import type { PluginEnablement } from '../plugins/enablement.js'
@@ -370,9 +370,9 @@ export function makeConnectorsRpcHandler(deps: ConnectorsRpcDeps): ConnectorsRpc
     const path = (req.url ?? '/').split('?')[0]
 
     // 1) 容器身份双因子(唯一的非 200 业务外错误面)
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: ContainerIdentity
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         log('warn', 'identity_failed', { errcode: err.code, boundIp: ctx.boundIp })

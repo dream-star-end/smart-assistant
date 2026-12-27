@@ -1,6 +1,7 @@
 /** xAI OAuth refresh for Grok subscription accounts. */
 import type { Pool } from 'pg'
-import { request, type Dispatcher } from 'undici'
+import type { request, Dispatcher } from 'undici'
+import { postProviderGrant } from '../transport/providerGrant.js'
 import { getPool } from '../db/index.js'
 import { directEgressDispatcher } from './egressDispatcher.js'
 import { AccountHealthTracker, InMemoryHealthRedis } from './health.js'
@@ -71,12 +72,9 @@ export async function getFreshGrokAccessToken(
       form.set('principal_type', snapshot.principal_type)
       form.set('principal_id', snapshot.principal_id)
     }
-    const response = await (deps.requestFn ?? request)(GROK_OAUTH_TOKEN_ENDPOINT, {
-      method: 'POST',
-      dispatcher: route.dispatcher,
-      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
-      body: form.toString(),
-    })
+    const response = await postProviderGrant(
+      deps.requestFn, GROK_OAUTH_TOKEN_ENDPOINT, route.dispatcher, form,
+    )
     const raw = await response.body.text()
     if (response.statusCode < 200 || response.statusCode >= 300) {
       let oauthCode: string | null = null

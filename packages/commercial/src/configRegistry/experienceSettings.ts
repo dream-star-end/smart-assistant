@@ -68,3 +68,8 @@ export function seedByRevisionOverride(env: NodeJS.ProcessEnv = process.env): bo
   if (env[SEED_AUTHORITY_BY_REV_ENV] === "1") return true;
   return undefined;
 }
+
+export function delegateInflightSurfaceAdvertised(env: NodeJS.ProcessEnv = process.env): boolean {
+  const raw = String(env.OC_DELEGATE_INFLIGHT_SURFACE ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on";
+}

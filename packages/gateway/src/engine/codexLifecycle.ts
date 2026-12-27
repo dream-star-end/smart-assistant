@@ -1,4 +1,6 @@
 /** Native compaction export and process close barriers shared by the app-server runner. */
+import { processShutdownTimeout } from '../settings/toolProcesses.js'
+import { postCodexRefresh } from '../transport/masterFetch.js'
 import { directMasterSettings } from '../gatewayRuntimeSettings.js'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createReadStream, lstatSync, realpathSync } from 'node:fs'
@@ -46,8 +48,7 @@ export async function readLatestCodexNativeHandoff(
 }
 
 export function runnerShutdownTimeoutMs(name: string, fallback: number): number {
-  const raw = Number(process.env[name])
-  return Number.isFinite(raw) && raw >= 0 ? raw : fallback
+  return processShutdownTimeout(name, fallback)
 }
 
 export function waitForCloseWithin(closePromise: Promise<void>, timeoutMs: number): Promise<boolean> {
@@ -202,16 +203,8 @@ export async function handleCodexChatgptAuthTokensRefresh(args: {
     )
     return
   }
-  const url = `${baseUrl.replace(/\/+$/, '')}/internal/v3/codex/token-refresh`
   try {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify(params ?? {}),
-    })
+    const resp = await postCodexRefresh(baseUrl, token, params)
     const text = await resp.text()
     if (resp.status >= 200 && resp.status < 300) {
       let parsed: unknown

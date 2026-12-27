@@ -9,8 +9,8 @@ import {
   type ContainerIdentityContext,
   type ContainerIdentityRepo,
 } from '../auth/containerIdentity.js'
-import { requireAuth, type AuthedUser } from '../auth/requestIdentity.js'
-import { requireAdmin, requireAdminVerifyDb } from '../admin/requireAdmin.js'
+import type { AuthedUser } from '../auth/requestIdentity.js'
+export { admitRequest, type RouteAdmission } from '../auth/userAdmission.js'
 
 const verifiedAdminByRequest = new WeakMap<IncomingMessage, AuthedUser>()
 
@@ -20,25 +20,6 @@ export function setVerifiedAdminForRequest(req: IncomingMessage, admin: AuthedUs
 
 export function getVerifiedAdminForRequest(req: IncomingMessage): AuthedUser | null {
   return verifiedAdminByRequest.get(req) ?? null
-}
-
-type Credentials = { readonly jwtSecret: string | Uint8Array }
-
-export type RouteAdmission = 'signed-in' | 'admin-read' | 'admin-live'
-
-/** Reads retain claim verification. Sensitive actions must re-check the
- * active database role unless the owning router already did so on this request. */
-export function admitRequest(
-  policy: RouteAdmission,
-  req: IncomingMessage,
-  deps: Credentials,
-): Promise<AuthedUser> {
-  switch (policy) {
-    case 'signed-in': return requireAuth(req, deps.jwtSecret)
-    case 'admin-read': return requireAdmin(req, deps.jwtSecret)
-    case 'admin-live': return requireAdminVerifyDb(req, deps.jwtSecret)
-    default: throw new TypeError('Unknown route admission policy')
-  }
 }
 
 /** Internal routes use only the listener's host/IP binding and this request's

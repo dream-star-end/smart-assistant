@@ -25,6 +25,7 @@
  */
 
 import { createHmac, randomBytes } from "node:crypto";
+import { hmacSha256HexUtf8 } from "./crypto/requestDigest.js";
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
@@ -50,6 +51,12 @@ export function computeInboundNonce(secret: string, containerId: number | string
   return createHmac("sha256", secret)
     .update(`inbound:${String(containerId)}`)
     .digest("base64url");
+}
+
+/** Legacy file/API bridge wire contract. Do not substitute the domain-separated
+ * inbound nonce above: both the input and the encoding are different. */
+export function computeBridgeNonce(secret: string, containerId: number | string): string {
+  return hmacSha256HexUtf8(secret, String(containerId));
 }
 
 /**

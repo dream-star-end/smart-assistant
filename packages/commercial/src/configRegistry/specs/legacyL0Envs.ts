@@ -30,6 +30,13 @@ export const LEGACY_L0_ANCHOR_SPECS: readonly ConfigKeySpec<string | undefined>[
   l0AnchorSpec('SUMMARY_MAX_TOKENS', 'Container/Sandbox/RemotePool', 'storage', 'Maximum token cap for multimodal summary generation', 'T1'),
 
   // Read-only boot and per-process inputs. No setting key, UI or outbound projection.
+  // Deployment-only bounds, separate from the editable box_egress_capacity_profile.
+  // boxCapacityPolicy validates each independently and keeps the active profile's fallback.
+  l0AnchorSpec('OC_BOX_MAX_RUNS_PER_ACCOUNT', 'AccountPool/Proxy', 'llm-proxy', 'Box deployment override for concurrent runs per account (1–16)'),
+  l0AnchorSpec('OC_BOX_MAX_RUNS_PER_USER', 'AccountPool/Proxy', 'llm-proxy', 'Box deployment override for concurrent runs per user (1–16)'),
+  l0AnchorSpec('OC_BOX_PROXY_MAX_CONCURRENT', 'AccountPool/Proxy', 'llm-proxy', 'Box deployment override for proxy concurrency per user (1–64)'),
+  l0AnchorSpec('OC_BOX_PROXY_RATE_PER_MIN', 'AccountPool/Proxy', 'llm-proxy', 'Box deployment override for proxy requests per minute (30–1200)'),
+
   l0AnchorSpec('OC_CLAUDE_EGRESS_PINNED_IP', 'Infra/Boot', 'egress', 'Expected outbound address for the Claude identity guard', 'T2'),
   l0AnchorSpec('OC_CLAUDE_EGRESS_PINNED_COUNTRY', 'Infra/Boot', 'egress', 'Expected outbound country for the Claude identity guard', 'T2'),
   l0AnchorSpec('OPENCLAUDE_PUBLIC_BASE_URL', 'Infra/Boot', 'commercial-bootstrap', 'Public origin used when constructing broker URLs', 'T1'),

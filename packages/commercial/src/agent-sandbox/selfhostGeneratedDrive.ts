@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { hostname } from 'node:os'
 import { SEALED_MAX_BYTES } from './coldGeneratedStore.js'
-import { COLD_SEAL_OVERHEAD } from './coldVolumeEnvelope.js'
+import { COLD_SEAL_OVERHEAD } from '../crypto/coldVolumeEnvelope.js'
 import type { ColdVolumeFileBlobStore } from './coldVolumeFiles.js'
 
 // No caller-specified binary, account, remote, file path, inherited secrets or

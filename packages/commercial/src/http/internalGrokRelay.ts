@@ -5,7 +5,8 @@ import { createPassiveRelayTiming } from '../middleware/passiveRelayTiming.js'
 /** Master-side relay for official Grok CLI subscription traffic. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pipeline } from 'node:stream/promises'
-import { request, type Dispatcher } from 'undici'
+import type { request, Dispatcher } from 'undici'
+import { grokRelayTransport } from '../transport/providerRelay.js'
 import { Readable } from 'node:stream'
 import { moveGrokRoute, type GrokHandoffScheduler } from '../account-pool/grokRouteHandoff.js'
 import { canHandoffRequest, isSelfContainedRequest, readHandoffError } from '../account-pool/policy/requestHandoff.js'
@@ -307,8 +308,7 @@ export function makeGrokRelayHandler(deps: {
           [String(accountId), statusCode],
         )
       })
-      const url = `${GROK_OFFICIAL_UPSTREAM_BASE_URL}${suffix}${parsed.search}`
-      const send = deps.requestFn ?? request
+      const send = grokRelayTransport(deps.requestFn, GROK_OFFICIAL_UPSTREAM_BASE_URL, suffix, parsed.search)
       const prepare = async (target: typeof active) => {
         const route = await (deps.resolveDispatcher ?? (async () =>
           ({ dispatcher: directEgressDispatcher() })))(target.accountId)
@@ -323,7 +323,7 @@ export function makeGrokRelayHandler(deps: {
       const first = await prepare(context)
       stage('upstream_prepare_complete')
       stage('fetch_started')
-      let upstream = await send(url, { ...first, body: method === 'GET' ? undefined : tap ? Readable.from(capturedBody(), { objectMode: false }) : req })
+      let upstream = await send(first, method === 'GET' ? undefined : tap ? Readable.from(capturedBody(), { objectMode: false }) : req)
       let body: Readable = upstream.body
       let recorded = false
       const contentType = String(upstream.headers['content-type'] ?? '')
@@ -359,7 +359,7 @@ export function makeGrokRelayHandler(deps: {
               active = replacement.next
               stage('quota_handoff')
               body.destroy()
-              upstream = await send(url, { ...replacement.options, body: wire })
+              upstream = await send(replacement.options, wire)
               body = upstream.body
               recorded = false
             }

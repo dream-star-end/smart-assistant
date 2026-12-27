@@ -7,7 +7,7 @@
  * - 0334 之前的老账号 registration_ip 为 NULL，不占名额。
  */
 
-import { isIP } from "node:net";
+import { parseIpLiteral } from '../transport/ipLiteral.js'
 import type { PoolClient } from "pg";
 
 export const MAX_ACCOUNTS_PER_REGISTRATION_IP = 20;
@@ -34,7 +34,7 @@ export async function claimRegistrationIpSlot(
   if (options?.oauthVerified || options?.enterpriseInvite) {
     return true;
   }
-  if (!ip || isIP(ip) === 0) return false;
+  if (!ip || !parseIpLiteral(ip)) return false;
   await client.query(
     `SELECT pg_advisory_xact_lock(hashtext('registration_ip:' || $1::inet::text))`,
     [ip],

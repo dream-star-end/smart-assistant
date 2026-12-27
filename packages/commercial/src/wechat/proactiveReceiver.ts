@@ -25,7 +25,7 @@ import { z } from "zod"
 
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js"
 import {
@@ -173,7 +173,7 @@ export function makeProactiveReceiverHandler(
     // 1) Container identity — bindingUserId 严格取自 identity,绝不从 body。
     let identity
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn("identity_failed", { errcode: err.code })

@@ -1,5 +1,5 @@
 import { resolveConfigWithLegacy } from '../configRegistry/index.js'
-import { ConnectorError } from '../connectors/errors.js'
+import { ConnectorError } from '../types/connectorErrors.js'
 import type { FlavorIdentity } from '../flavor/assertFlavor.js'
 
 /** Product availability is independent of installs, signatures and user preferences. */

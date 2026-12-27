@@ -1,3 +1,5 @@
+import { boxModelApiEnabled, boxToolBridgeEnabled } from "../configRegistry/boxSettings.js";
+import { egressDrainMs, egressListenSettings, hasHttpProxy, markEgressProcess, platformRoot, systemdInvocationId } from "../configRegistry/bootSettings.js";
 import { createBoxFailureDiagnostics } from "../http/proxy/boxFailureDiagnostic.js";
 import { FileBoxContextTransport } from "../http/proxy/boxContextTransport.js";
 import { startLogTimingReporter } from '../logging/logTimingReporter.js';
@@ -152,17 +154,17 @@ export function resolveCostOutboxDir(home: string, slot: string | null | undefin
 const log = rootLogger.child({ subsys: "egressMain" });
 
 /** SIGTERM 后给在飞流的 drain 上限(systemd TimeoutStopSec 须 ≥ 此值+缓冲)。 */
-const EGRESS_DRAIN_MS = Number(process.env.EGRESS_DRAIN_MS ?? 30 * 60_000);
+const EGRESS_DRAIN_MS = egressDrainMs();
 
 export async function startEgress(): Promise<void> {
   const flavorIdentity = assertFlavorIdentity(); configureModelAvailability(flavorIdentity);
-  process.env.OC_EGRESS_PROCESS = "1";
+  markEgressProcess();
   // D3④:进程实例标识 —— 优先 systemd invocation id(每次 (re)start 变化),否则随机
   // UUID。finalize 门槛用它区分"队列自然排空"与"egress 中途重启计数归零假绿"。
-  const processStartId = process.env.INVOCATION_ID ?? randomUUID();
+  const processStartId = systemdInvocationId() ?? randomUUID();
   // 蓝绿双槽:sd_listen_fds 传入的共享 SO_REUSEPORT socket + 每槽私有健康口。
   // 在任何 await 之前算好(LISTEN_* 是 systemd 在 exec 时注入的,越早读越不会被子进程搅)。
-  const listenPlan = computeListenPlan(process.env, process.pid);
+  const listenPlan = computeListenPlan(egressListenSettings(), process.pid);
   const slot = listenPlan.slot;
   // 出口拓扑与拆分前的 master 完全对齐(packages/cli gateway.ts 同款):
   // 有 HTTP(S)_PROXY env(日本 sing-box 节点)→ 装全局 EnvHttpProxyAgent,给
@@ -170,12 +172,7 @@ export async function startEgress(): Promise<void> {
   // 在 makeStaticKeyUpstream 里显式挂 directEgressDispatcher() 直连,不受全局
   // 代理影响(staticProviderMeta egress="direct" 是那条链的单一权威)。
   // 漏装的后果:出海上游从 egress 进程直连出境 → 风控/地域封锁风险。
-  if (
-    process.env.HTTP_PROXY ||
-    process.env.HTTPS_PROXY ||
-    process.env.http_proxy ||
-    process.env.https_proxy
-  ) {
+  if (hasHttpProxy()) {
     const { setGlobalDispatcher, EnvHttpProxyAgent } = await import("undici");
     setGlobalDispatcher(new EnvHttpProxyAgent());
     log.info("egress_global_proxy_agent_installed", {});
@@ -316,7 +313,7 @@ export async function startEgress(): Promise<void> {
   const sharedProxyConcurrency = new ConcurrencyLimiter(DEFAULT_MAX_CONCURRENT_PER_UID);
   // OCV5-297: one capacity policy feeds the registry, the durable journal cap
   // and the Box proxy pool/rate. Commercial defaults leave all three unchanged.
-  const boxCapacity = resolveBoxCapacityPolicy(process.env);
+  const boxCapacity = resolveBoxCapacityPolicy();
   const boxProxyConcurrency = boxCapacity.proxyConcurrency === null ? undefined
     : new ConcurrencyLimiter(boxCapacity.proxyConcurrency);
   const boxProxyRateLimit = boxCapacity.proxyRatePerMinute === null ? undefined
@@ -329,7 +326,7 @@ export async function startEgress(): Promise<void> {
   // Off by default. Keep the same authenticated /v1/messages handler and
   // OpenClaude user-container agent; Box owns only the supervised model call.
   // Missing staged assets make egress refuse startup when explicitly enabled.
-  const boxResolver = process.env.OC_BOX_MODEL_API === "1"
+  const boxResolver = boxModelApiEnabled()
     ? createProductionBoxAccountResolver() : null;
   // The in-process registry and the durable journal share the same caps; the
   // journal remains the cross-process (A/B slot) authority.
@@ -342,11 +339,11 @@ export async function startEgress(): Promise<void> {
   // capsules. Its already-injected platform state root gives this instance a
   // durable sibling directory; commercial instances with Box off create none.
   const boxReplayWriter = createBoxReplayWriter(boxResolver !== null,
-    process.env.OC_PLATFORM_ROOT);
+    platformRoot());
   const boxRecoveryWriter = boxReplayWriter
-    ?? createBoxReplayRecoveryWriter(process.env.OC_PLATFORM_ROOT);
-  const boxReplayReader = createBoxReplayReader(process.env.OC_PLATFORM_ROOT);
-  const boxFailureDiagnostics = createBoxFailureDiagnostics(process.env.OC_PLATFORM_ROOT);
+    ?? createBoxReplayRecoveryWriter(platformRoot());
+  const boxReplayReader = createBoxReplayReader(platformRoot());
+  const boxFailureDiagnostics = createBoxFailureDiagnostics(platformRoot());
   const boxReplayJournal = boxJournal ?? new BoxDurableJournal(getPool());
   const boxStopResolver = boxResolver ?? createProductionBoxAccountResolver();
   const boxReplay = boxReplayReader ? {
@@ -435,7 +432,7 @@ export async function startEgress(): Promise<void> {
   // This second flag stays OFF until actual Box detached lifetime, multi-round
   // live acceptance, remote cleanup/reconciliation and T2 review all pass.
   const boxToolModel = boxResolver && boxJournal
-    && process.env.OC_BOX_MODEL_API === "1" && process.env.OC_BOX_TOOL_BRIDGE === "1"
+    && boxToolBridgeEnabled()
     ? new BoxToolFetch({
       supervisorAsset: readFileSync(join(process.cwd(), "scripts/ocv5-289/box_supervisor.py")),
       keeperAsset: readFileSync(join(process.cwd(), "scripts/ocv5-289/box_keeper.py")),
@@ -596,7 +593,7 @@ export async function startEgress(): Promise<void> {
       log.error("box_stop_local_cleanup_failed"));
   }, 60_000);
   boxStopCleanupTimer.unref();
-  const contextDirectory = boxReplayDirectory(process.env.OC_PLATFORM_ROOT);
+  const contextDirectory = boxReplayDirectory(platformRoot());
   const proxyHandler = makeAnthropicProxyHandler({
     ...(contextDirectory ? { boxContextTransport:
       new FileBoxContextTransport(`${contextDirectory}/context-transport`) } : {}),

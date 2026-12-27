@@ -13,7 +13,7 @@
  */
 
 import type { NormalizedDocument, SourceRecord } from "@openclaude/protocol/research";
-import { getResearchConfigPublic, type ResearchConfigPublic } from "../admin/researchConfig.js";
+import { getResearchConfigPublic, type ResearchConfigPublic } from "../db/researchConfigRead.js";
 import { type CiteDeps, parseIdentifier, resolveArxiv, resolveDoi } from "./cite.js";
 import { mintDocument } from "./ingest.js";
 import {

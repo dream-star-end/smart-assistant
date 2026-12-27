@@ -1,3 +1,4 @@
+import { configuredPublicOrigin } from '../configRegistry/publicOrigins.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 import { admitRequest } from '../middleware/requestAdmission.js'
@@ -40,7 +41,7 @@ function parseOptionalNullableFiniteNumber(value: unknown, field: string): numbe
 }
 
 function resolveBrowserParentOrigin(req: IncomingMessage, deps: SitesBrowserDeps): string {
-  const configured = (deps.verifyEmailUrlBase ?? process.env.OPENCLAUDE_PUBLIC_ORIGIN ?? '').trim()
+  const configured = (deps.verifyEmailUrlBase ?? configuredPublicOrigin()).trim()
   if (configured) {
     try {
       return new URL(configured).origin

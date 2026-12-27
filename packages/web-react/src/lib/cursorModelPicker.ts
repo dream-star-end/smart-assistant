@@ -1,6 +1,8 @@
-import { type ContextTierFamily, type ContextTierFamilyId, type CursorEngineFamilyId, type CursorEngineModel, type PlatformReasoningEffort, contextFamilyByModelId, contextFamilyCollapsedByDefault, contextFamilyDefaultLong, cursorFamilyDefaultEffort, cursorFamilyDefaultFast, cursorFamilyEfforts, cursorModelById, isMorePickerModelId } from "@openclaude/protocol/engineModels";
+import { type ContextTierFamily, type ContextTierFamilyId, type CursorEngineFamilyId, type PlatformReasoningEffort, contextFamilyByModelId, contextFamilyCollapsedByDefault, contextFamilyDefaultLong, cursorFamilyDefaultEffort, cursorFamilyDefaultFast, cursorFamilyEfforts, cursorModelById, isMorePickerModelId } from "@openclaude/protocol/engineModels";
 import { formatCostX } from "@openclaude/protocol/modelCostIndex";
 import type { LockedPublicModel, PublicModel } from './types'
+import { cursorPickerDef } from './catalogProviderPolicy'
+export { cursorDefFor, cursorPickerDef } from './catalogProviderPolicy'
 
 export type CursorPickerRow = {
   family: CursorEngineFamilyId
@@ -61,21 +63,6 @@ export type ModelPickerRow =
   | { kind: 'grok-build-family'; row: GrokBuildPickerRow }
   | { kind: 'locked-cursor-family'; row: LockedCursorFamilyRow }
   | { kind: 'locked-plain'; model: LockedPublicModel }
-
-export function cursorDefFor(modelId: string | null | undefined): CursorEngineModel | undefined {
-  return cursorModelById(modelId)
-}
-
-/** The Cursor picker entry for a catalog row: only a row the catalog routes to the Cursor engine is a
- * Cursor family (its levels are separate ids). OCV5-378: box-claude-* run on the Box model route
- * (engine ccb) and take the platform effort picker. A row without an engine (legacy projection)
- * keeps the static list. */
-export function cursorPickerDef(
-  model: { id: string; engine?: string } | null | undefined,
-): CursorEngineModel | undefined {
-  if (!model || (model.engine !== undefined && model.engine !== 'cursor')) return undefined
-  return cursorModelById(model.id)
-}
 
 export function modelCostLabel(
   model: { cost_x?: number } | undefined,

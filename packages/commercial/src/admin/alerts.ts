@@ -20,6 +20,7 @@
  * 并 iLink send。即便 WeChat 挂掉,outbox 会积压 + 指数退避,rule 继续工作。
  */
 
+import { telegramAlertSettings } from "../configRegistry/integrationSettings.js";
 import { snapshotForAlerts, type CollectDeps } from "./metrics.js";
 import { runRulesOnce, type RunRulesResult } from "./alertRules.js";
 import {
@@ -90,9 +91,8 @@ function defaultOnError(scope: string, err: unknown): void {
 // ─── Telegram sender(保留兼容)─────────────────────────────────────────
 
 /** @deprecated T-63 后告警走 iLink WeChat,Telegram sender 保留兼容。 */
-export function createTelegramSender(env: NodeJS.ProcessEnv = process.env): AlertSender {
-  const token = env.ALERT_TG_BOT_TOKEN ?? "";
-  const chat = env.ALERT_TG_CHAT ?? "";
+export function createTelegramSender(env?: NodeJS.ProcessEnv): AlertSender {
+  const { token, chat } = telegramAlertSettings(env);
   if (!token || !chat) {
     return {
       async send(text) {

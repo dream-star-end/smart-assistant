@@ -25,6 +25,7 @@
  * (documentStyle=pdf + availabilityCode OA|F + site=Europe_PMC);arxiv.org/pdf/<id>。
  */
 
+import { createResearchProxy } from '../transport/accountProxy.js'
 import {
   FETCH_MAX_REDIRECTS,
   type FetchGuardResolver,
@@ -608,10 +609,7 @@ async function buildProxyFetch(proxyUrl: string): Promise<FetchLike | null> {
   const u = safeCandidateUrl(proxyUrl)
   if (!u) return null
   try {
-    const { ProxyAgent, fetch: undiciFetch } = await import('undici')
-    const agent = new ProxyAgent(u)
-    const impl = ((input: string | URL | Request, init?: RequestInit) =>
-      undiciFetch(input as any, { ...(init as any), dispatcher: agent })) as unknown as FetchLike
+    const impl = await createResearchProxy(u)
     cachedProxy = { url: proxyUrl, impl }
     return impl
   } catch {

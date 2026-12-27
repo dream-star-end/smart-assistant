@@ -14,6 +14,8 @@
  * model (user decision D6, 2026-10-23).
  */
 
+import { imageModelInputs } from '../configRegistry/imageModelSettings.js'
+
 export const DEFAULT_IMAGE_MODEL = 'gpt-image-2'
 export const IMAGE_MODEL_RE = /^gpt-image-[0-9][0-9a-z.-]{0,40}$/
 
@@ -23,7 +25,7 @@ export interface ImageModelPolicy {
 }
 
 export function parseImageModelPolicy(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = imageModelInputs(),
   warn: (msg: string) => void = () => {},
 ): ImageModelPolicy {
   const raw = env.OC_IMAGE2_ALLOWED_MODELS?.trim()

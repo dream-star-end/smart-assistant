@@ -6,6 +6,9 @@
  */
 import { authorityRequirement } from './settings/sessionPolicy.js'
 import {
+  buildCcbSpawnProcessEnv,
+  ccbDesktopHostPin,
+  piChildSettings,
   ccbEgressSettings,
   ccbHarnessSettings,
   claudeCodeLaunchSettings,
@@ -53,11 +56,7 @@ export function spawnPiRpcChild(
 ) {
   return spawn(command, args, {
     cwd,
-    env: {
-      ...process.env,
-      PI_CODING_AGENT_DIR: projection.launchAgentDir,
-      PI_CODING_AGENT_SESSION_DIR: projection.sessionDir,
-    },
+    env: piChildSettings(projection),
     detached: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   })
@@ -311,86 +310,7 @@ export function _buildCcbSubagentModelEnv(input: {
   return { [CCB_SUBAGENT_MODEL_ENV]: resolveCcbSubagentModel(input.sessionModel) }
 }
 
-const CCB_TRANSPORT_INTERNAL_KEYS = [
-  'OPENCLAUDE_CCB_HTTPS_PROXY',
-  'OPENCLAUDE_CCB_NO_PROXY',
-  'OPENCLAUDE_CCB_TZ',
-] as const
-
-function assertCredentialFreeHttpProxy(value: string): string {
-  let parsed: URL
-  try {
-    parsed = new URL(value)
-  } catch {
-    throw new Error('OPENCLAUDE_CCB_HTTPS_PROXY must be a valid URL')
-  }
-  if (
-    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-    parsed.username ||
-    parsed.password ||
-    !parsed.hostname ||
-    (parsed.pathname !== '' && parsed.pathname !== '/') ||
-    parsed.search ||
-    parsed.hash
-  ) {
-    throw new Error('OPENCLAUDE_CCB_HTTPS_PROXY must be a credential-free http(s) origin')
-  }
-  return parsed.toString().replace(/\/$/, '')
-}
-
-/**
- * Build the inherited CCB environment while keeping platform-only transport
- * controls out of the child. When enabled, the same HTTPS proxy is written in
- * both cases, legacy HTTP/ALL proxy variables are removed, and the current
- * internal ANTHROPIC_BASE_URL host must be explicitly present in NO_PROXY.
- */
-export function buildCcbSpawnProcessEnv(
-  source: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...source }
-  for (const key of CCB_TRANSPORT_INTERNAL_KEYS) delete env[key]
-
-  const proxyRaw = source.OPENCLAUDE_CCB_HTTPS_PROXY?.trim()
-  const noProxyRaw = source.OPENCLAUDE_CCB_NO_PROXY?.trim()
-  if (proxyRaw) {
-    const proxy = assertCredentialFreeHttpProxy(proxyRaw)
-    if (!noProxyRaw) {
-      throw new Error('OPENCLAUDE_CCB_NO_PROXY is required with OPENCLAUDE_CCB_HTTPS_PROXY')
-    }
-    const noProxyHosts = new Set(
-      noProxyRaw
-        .split(',')
-        .map((part) => part.trim().replace(/^\[|\]$/g, ''))
-        .filter(Boolean),
-    )
-    const anthropicBase = source.ANTHROPIC_BASE_URL?.trim()
-    if (anthropicBase) {
-      let internalHost: string
-      try {
-        internalHost = new URL(anthropicBase).hostname
-      } catch {
-        throw new Error('ANTHROPIC_BASE_URL must be valid when CCB HTTPS proxying is enabled')
-      }
-      if (!noProxyHosts.has(internalHost)) {
-        throw new Error('OPENCLAUDE_CCB_NO_PROXY must include the ANTHROPIC_BASE_URL host')
-      }
-    }
-    // biome-ignore lint/performance/noDelete: moved verbatim from subprocessRunner.ts (OCV5-478)
-    delete env.HTTP_PROXY
-    // biome-ignore lint/performance/noDelete: moved verbatim from subprocessRunner.ts (OCV5-478)
-    delete env.http_proxy
-    // biome-ignore lint/performance/noDelete: moved verbatim from subprocessRunner.ts (OCV5-478)
-    delete env.ALL_PROXY
-    // biome-ignore lint/performance/noDelete: moved verbatim from subprocessRunner.ts (OCV5-478)
-    delete env.all_proxy
-    env.HTTPS_PROXY = proxy
-    env.https_proxy = proxy
-    env.NO_PROXY = noProxyRaw
-    env.no_proxy = noProxyRaw
-  }
-
-  return env
-}
+export { buildCcbSpawnProcessEnv }
 
 /**
  * Final CCB spawn env: inherit process env, overlay provider routing, then
@@ -448,7 +368,7 @@ export function finalizeCcbSpawnEnv(input: {
   platform?: NodeJS.Platform
   probeFile?: (p: string) => boolean
 }): NodeJS.ProcessEnv {
-  const source = input.source ?? process.env
+  const source = input.source
   const env: NodeJS.ProcessEnv = {
     ...buildCcbSpawnProcessEnv(source),
     ...input.providerEnv,
@@ -458,10 +378,10 @@ export function finalizeCcbSpawnEnv(input: {
   }
   // Desktop Host injects oc-lah.* + 18791. Keep that pin even if oauth-direct
   // tries to clear inherited ANTHROPIC_* (zero change when token is not oc-lah).
-  const lah = source.ANTHROPIC_AUTH_TOKEN
-  if (typeof lah === 'string' && /^oc-lah\.[0-9a-f]{64}$/i.test(lah)) {
-    env.ANTHROPIC_AUTH_TOKEN = lah
-    if (source.ANTHROPIC_BASE_URL) env.ANTHROPIC_BASE_URL = source.ANTHROPIC_BASE_URL
+  const pin = ccbDesktopHostPin(source)
+  if (pin) {
+    env.ANTHROPIC_AUTH_TOKEN = pin.token
+    if (pin.origin) env.ANTHROPIC_BASE_URL = pin.origin
     // biome-ignore lint/performance/noDelete: moved verbatim from subprocessRunner.ts (OCV5-478)
     delete env.ANTHROPIC_API_KEY
   }

@@ -14,7 +14,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
-import { getResearchConfigPublic } from '../admin/researchConfig.js'
+import { getResearchConfigPublic } from '../db/researchConfigRead.js'
 import { query } from '../db/queries.js'
 import { ingestBlob, type IngestOutcome } from './researchHandlers.js'
 import { defaultBlobDir, writeBlobBytesDefault } from './blobStore.js'

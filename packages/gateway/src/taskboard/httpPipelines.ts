@@ -5,7 +5,7 @@
  * imports these back and re-exports its former exports, so its import surface is unchanged.
  */
 import type { ServerResponse } from 'node:http'
-import { isHiddenSystemAgentId } from '../agentVisibility.js'
+import { isHiddenSystemAgentId } from '@openclaude/protocol'
 import { getLocalCatalogView } from '../modelCatalogClient.js'
 import { type TaskboardDb, TaskboardNotFound, TaskboardValidationError } from './db/index.js'
 import {

@@ -4,7 +4,7 @@
  */
 
 import { desktopPublicHostCandidate } from '../configRegistry/desktopNetwork.js'
-import net from 'node:net'
+import { parseIpLiteral } from '../transport/ipLiteral.js'
 
 export {
   readDesktopPublicTlsPort,
@@ -19,16 +19,16 @@ const DNS_HOST_RE = /^(?=.{1,253}$)(?!-)[A-Za-z0-9-]{1,63}(?<!-)(\.(?!-)[A-Za-z0
 export function readDesktopPublicHost(env?: NodeJS.ProcessEnv): string | null {
   const raw = desktopPublicHostCandidate(env)
   if (!raw) return null
-  if (net.isIP(raw)) return raw
+  if (parseIpLiteral(raw)) return raw
   if (raw.includes('/') || raw.includes(':') || raw.includes(' ')) return null
   if (!DNS_HOST_RE.test(raw)) return null
   return raw
 }
 
 export function isIpLiteral(host: string): boolean {
-  return net.isIP(host) !== 0
+  return parseIpLiteral(host) !== null
 }
 
 export function formatDesktopHostForUrl(host: string): string {
-  return net.isIP(host) === 6 ? `[${host}]` : host
+  return parseIpLiteral(host)?.family === 6 ? `[${host}]` : host
 }

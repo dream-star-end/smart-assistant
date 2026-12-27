@@ -6,7 +6,7 @@
  * proof that the parent model consumed `notifyId` is a tape row whose id or
  * body carries that id (or the paired ResumeInject `dlgcb.*` clientMessageId).
  */
-import { parseOriginWebchatSessionKey } from './cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from './contracts/originWebchatSession.js'
 
 export type ParentTapeMessage = {
   id?: unknown

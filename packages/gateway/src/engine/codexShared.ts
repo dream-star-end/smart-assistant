@@ -382,74 +382,7 @@ export function buildCodexTelemetryHardeningArgs(chatgptRelayBaseUrl?: string | 
   return args
 }
 
-/** Env keys scrubbed from the codex subprocess environment.
- *  Rationale: codex CLI uses ChatGPT oauth from ~/.codex/auth.json — it has
- *  no need for Anthropic / CCB / gateway auth tokens, and passing them
- *  through would silently leak secrets to a different provider's process.
- *  Matched as exact keys OR as prefixes (for the _TOKEN/_KEY families).
- *
- *  安全红线:这条 scrub 与 promptSlots 的 `provider !== 'codex-native'`
- *  literature gate 成对 —— 一个断凭证 env,一个断"会用但调不通"的提示注入。
- *  任何一侧松动都要过安全评审。 */
-const ENV_SCRUB_KEYS = new Set<string>([
-  'ANTHROPIC_API_KEY',
-  'ANTHROPIC_AUTH_TOKEN',
-  'ANTHROPIC_BASE_URL',
-  'ANTHROPIC_MODEL',
-  'CLAUDE_CODE_OAUTH_TOKEN',
-  'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
-  'OPENCLAUDE_GATEWAY_TOKEN',
-  'OPENCLAUDE_ACCESS_TOKEN',
-  'GATEWAY_AUTH_TOKEN',
-  'MINIMAX_API_KEY',
-  'DEEPSEEK_API_KEY',
-])
-const ENV_SCRUB_PREFIXES = ['ANTHROPIC_', 'CLAUDE_CODE_', 'OPENCLAUDE_']
-
-/** Proxy env keys scrubbed from the codex subprocess(v5 telemetry-block nit1,
- *  A 网络面 fail-closed 的前提)。
- *
- *  容器把 HTTP(S)_PROXY 指向内部 Anthropic egress 代理(supervisor.ts 注入
- *  HTTP_PROXY/HTTPS_PROXY=172.31.0.1:18892)。codex reqwest 若继承,它对
- *  chatgpt.com / ab.chatgpt.com 的遥测直连会先 CONNECT 到内部代理 —— 于是
- *  host 侧网络层 A(按 dst IP 匹配 chatgpt 网段)看到的 TCP dst 是代理 IP
- *  而非 chatgpt,规则不命中 → 不 fail-closed → 遥测经代理外泄破坏账号 IP 纯净。
- *  剥掉全大小写变体后,codex 的唯一合法出口 = 容器 loopback relay(127.0.0.1
- *  直连),其余对外遥测走直连 → 落进网络层 A 的 dst 匹配 → REJECT。 */
-const ENV_SCRUB_PROXY_KEYS = new Set<string>([
-  'HTTP_PROXY',
-  'http_proxy',
-  'HTTPS_PROXY',
-  'https_proxy',
-  'ALL_PROXY',
-  'all_proxy',
-])
-
-/** codex 子进程强制 NO_PROXY:loopback + v5 网关。正向声明直连,不能只靠
- *  scrub —— 即便某代理键漏网/被下游重设,loopback relay(数据面)与网关仍直连,
- *  绝不被代理劫走。172.31.0.1 = v5 桥网关(与本封堵方案同为 v5-image 作用域)。 */
-const CODEX_FORCED_NO_PROXY = '127.0.0.1,localhost,172.31.0.1'
-
-/**
- * Build the env passed to a codex subprocess. Shared scrubbing rules for any
- * codex CLI spawn shape (`codex app-server` today) — codex's own CLI must not
- * see OpenClaude/Anthropic credentials, nor inherit the container-wide egress
- * proxy(遥测直连必须走直连,才能被 host 网络层 A 按 dst 匹配封堵)。
- */
-export function buildCodexEnv(): NodeJS.ProcessEnv {
-  const out: NodeJS.ProcessEnv = {}
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v === undefined) continue
-    if (ENV_SCRUB_KEYS.has(k)) continue
-    if (ENV_SCRUB_PROXY_KEYS.has(k)) continue
-    if (ENV_SCRUB_PREFIXES.some((p) => k.startsWith(p))) continue
-    out[k] = v
-  }
-  // nit1:正向覆盖 NO_PROXY(大小写两变体,reqwest/undici 各认不同大小写)。
-  out.NO_PROXY = CODEX_FORCED_NO_PROXY
-  out.no_proxy = CODEX_FORCED_NO_PROXY
-  return out
-}
+export { buildCodexEnv } from '../settings/toolProcesses.js'
 
 /**
  * Compute a SHA-256 hex fingerprint of `$CODEX_HOME/auth.json` (or `~/.codex/auth.json`).

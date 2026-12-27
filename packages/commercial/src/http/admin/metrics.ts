@@ -5,6 +5,7 @@
  * 路径变化(plan §1.2 + §4.5 mechanical byte-equal gate)。
  */
 
+import { metricsScrapeBearer } from "../../configRegistry/telemetrySettings.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { admitRequest } from "../../middleware/requestAdmission.js";
 import { renderPrometheus } from "../../admin/metrics.js";
@@ -39,7 +40,7 @@ export async function handleAdminMetrics(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const scrapeBearer = process.env.COMMERCIAL_METRICS_BEARER ?? "";
+  const scrapeBearer = metricsScrapeBearer();
   let authorized = false;
   if (scrapeBearer.length >= 32) {
     const h = req.headers["authorization"];

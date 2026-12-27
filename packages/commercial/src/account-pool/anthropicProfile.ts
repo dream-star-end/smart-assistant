@@ -24,12 +24,12 @@
  *   - bad_shape 包含 JSON parse 错 / 缺 `account.uuid` / uuid 不符合 `isUuidLike`
  */
 
+import { requestAccountProfile } from '../transport/accountHttp.js'
 import type { Dispatcher } from "undici";
 
 import { isUuidLike } from "../http/proxy/shared.js";
 
-/** Anthropic OAuth profile 端点,与 CCB `getOauthProfile.ts:40` 保持一致。 */
-export const PROFILE_ENDPOINT = "https://api.anthropic.com/api/oauth/profile";
+export { PROFILE_ENDPOINT } from '../transport/accountHttp.js'
 
 /** 默认 fetch 超时(ms)。 */
 export const PROFILE_DEFAULT_TIMEOUT_MS = 10_000;
@@ -108,16 +108,7 @@ async function _profileOnce(
   let status: number;
   let bodyText: string;
   try {
-    const init: RequestInit & { dispatcher?: unknown } = {
-      method: "GET",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "Content-Type": "application/json",
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    };
-    if (dispatcher) init.dispatcher = dispatcher;
-    const res = await fetch(PROFILE_ENDPOINT, init);
+    const res = await requestAccountProfile(accessToken, dispatcher, timeoutMs);
     status = res.status;
     bodyText = await res.text();
   } catch (err) {

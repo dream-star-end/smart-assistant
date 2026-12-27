@@ -34,8 +34,8 @@ import { withUserError } from '@openclaude/protocol'
  */
 
 import type { ClientRequest, IncomingMessage, ServerResponse } from "node:http";
-import { request as httpRequest } from "node:http";
-import { createHmac } from "node:crypto";
+import { openContainerBridge, type BridgeRequest } from '../transport/containerHttp.js'
+import { computeBridgeNonce } from "../bridgeSecret.js";
 import { basename } from "node:path";
 import { ACTIVE_CONTENT_TYPES, isActiveContentType } from "@openclaude/protocol";
 import type { TLSSocket } from "node:tls";
@@ -160,7 +160,7 @@ export interface ContainerFileProxyDeps {
   /** 测试钩子:注入 capability probe */
   capabilityProbe?: CapabilityProbeDeps;
   /** 测试钩子:注入 http.request(避开真 TCP)。签名与 node:http.request 兼容。 */
-  httpRequestImpl?: typeof httpRequest;
+  httpRequestImpl?: BridgeRequest;
   /**
    * 可选:覆盖 success 响应的 `Cache-Control` 头。
    *
@@ -368,9 +368,7 @@ function buildUpstreamHeaders(
     }
   }
   up["X-OpenClaude-Container-Id"] = String(status.containerId);
-  up["X-OpenClaude-Bridge-Nonce"] = createHmac("sha256", bridgeSecret)
-    .update(String(status.containerId))
-    .digest("hex");
+  up["X-OpenClaude-Bridge-Nonce"] = computeBridgeNonce(bridgeSecret, status.containerId);
   up["Accept-Encoding"] = "identity";
   return up;
 }
@@ -456,16 +454,8 @@ function dispatchViaLocalHttp(
 
   const up = buildUpstreamHeaders(req, status, deps.bridgeSecret);
 
-  const requestImpl = deps.httpRequestImpl ?? httpRequest;
-  const upstream = requestImpl({
-    host: status.boundIp,
-    port: status.port,
-    method: "GET",
-    path: reqUrl.pathname + reqUrl.search,
-    headers: up,
-    family: 4,
-    timeout: CONNECT_MS,
-  });
+  const requestImpl = deps.httpRequestImpl;
+  const upstream = openContainerBridge(requestImpl, status, 'GET', reqUrl.pathname + reqUrl.search, up, CONNECT_MS);
   hooks.setCurrentUpstream(upstream);
   if (hooks.clientClosedRef()) {
     try { upstream.destroy(); } catch {}

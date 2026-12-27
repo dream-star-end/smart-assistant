@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { DELEGATE_CONTEXT_TTL_MS } from '../delegateContext.js'
+import { DELEGATE_CONTEXT_TTL_MS } from '../callerIdentity.js'
 
 export class TaskboardCancelledError extends Error {
   readonly code = 'USER_CANCELLED'

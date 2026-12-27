@@ -6,6 +6,7 @@
  * the new Plugin entitlement to users who still have the legacy persistent Skill.
  */
 
+import { configuredPluginOwner, pluginSeedInputs, pluginSigningInputs } from '../configRegistry/pluginReviewSettings.js'
 import { skillContentHash } from '@openclaude/storage'
 
 import { canonicalBytes } from '../plugins/contracts/artifactDigest.js'
@@ -165,18 +166,8 @@ async function resolveRecordedListingOwner(env: NodeJS.ProcessEnv): Promise<numb
   return ownerUserId
 }
 
-function configuredOwner(env: NodeJS.ProcessEnv): number | null {
-  const raw = env.OPENCLAUDE_PLATFORM_OWNER_USER_ID
-  if (raw === undefined || raw === '') return null
-  if (!/^\d{1,16}$/.test(raw)) throw new Error('OPENCLAUDE_PLATFORM_OWNER_USER_ID is invalid')
-  const ownerUserId = Number(raw)
-  if (!Number.isSafeInteger(ownerUserId) || ownerUserId <= 0)
-    throw new Error('OPENCLAUDE_PLATFORM_OWNER_USER_ID is invalid')
-  return ownerUserId
-}
-
 export async function findApprovedKnowledgePlanetPlugin(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = pluginSigningInputs(),
 ): Promise<{ versionId: string; ownerUserId: number } | null> {
   const row = await locateVersion()
   if (!row) return null
@@ -203,7 +194,7 @@ export async function findApprovedKnowledgePlanetPlugin(
  * active-only lookup above.
  */
 export async function findApprovedKnowledgePlanetPluginForDeploy(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = pluginSigningInputs(),
 ): Promise<{ versionId: string; ownerUserId: number } | null> {
   const row = await locateVersion()
   if (!row) return null
@@ -375,12 +366,12 @@ export async function seedKnowledgePlanetPlugin(input: {
 }): Promise<SeedKnowledgePlanetPluginResult> {
   if (input.functionalVerified !== true)
     throw new Error('Knowledge Planet Plugin requires live functional verification')
-  const env = input.env ?? process.env
+  const env = pluginSeedInputs(input.env ?? undefined)
   let located = await locateVersion()
   const recordedOwner = located
     ? ownerFromLocatedVersion(located)
     : await resolveRecordedListingOwner(env)
-  const requestedOwner = input.ownerUserId ?? configuredOwner(env)
+  const requestedOwner = input.ownerUserId ?? configuredPluginOwner(env)
   if (recordedOwner !== null && requestedOwner !== null && recordedOwner !== requestedOwner)
     throw new Error('Knowledge Planet Plugin platform owner configuration drifted')
   const ownerUserId = recordedOwner ?? requestedOwner ?? (await resolveInitialOfficialOwner())

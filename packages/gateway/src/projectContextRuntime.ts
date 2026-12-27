@@ -37,7 +37,7 @@ import {
   type ProjectAsset,
   type ProjectContextSnapshot,
 } from '@openclaude/storage'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
 
 import { createLogger } from './logger.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
@@ -87,7 +87,7 @@ export interface ResolveTurnProjectContextOpts {
   sessionId?: string
   boardProjectId?: string
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   timeoutMs?: number
   /** Prompt building only: on a failed read, use this session's latest successful resolution. */
   reuseLastOnFailure?: boolean
@@ -139,16 +139,12 @@ async function ensureBoardForProject(boardProjectId: string, remote: MasterBody 
 type MasterRead = { ok: true; body: MasterBody } | { ok: false; reason: ProjectContextUnavailableReason }
 
 async function fetchMasterOnce(url: string, bearer: string, opts: ResolveTurnProjectContextOpts): Promise<MasterRead> {
-  const fetcher = opts.fetcher ?? undiciRequest
+  const fetcher = opts.fetcher
   const timeoutMs = opts.timeoutMs ?? FETCH_TIMEOUT_MS
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetcher(url, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${bearer}` },
-      signal: controller.signal,
-    })
+    const res = await readMasterStream(url, bearer, controller.signal, fetcher)
     if (res.statusCode !== 200) {
       await res.body.text().catch(() => '')
       return { ok: false, reason: 'http_error' }

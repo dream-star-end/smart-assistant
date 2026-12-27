@@ -15,6 +15,7 @@
  * (plan §1.2 + §4.5 mechanical byte-equal gate)。
  */
 
+import { inboxDeliverySettings } from "../../configRegistry/integrationSettings.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
 import { admitRequest } from "../../middleware/requestAdmission.js";
@@ -153,8 +154,7 @@ export async function handleAdminGetInboxEmailConfig(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   await admitRequest("admin-read", req, deps);
-  const provider = process.env.RESEND_API_KEY?.trim() ? "resend" : "stub";
-  const enabled = process.env.COMMERCIAL_INBOX_EMAIL_DISABLED !== "1";
+  const { provider, enabled } = inboxDeliverySettings();
   sendJson(res, 200, { enabled, provider });
 }
 

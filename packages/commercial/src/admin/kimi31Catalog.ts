@@ -1,5 +1,6 @@
 /** OCV5-611 operator-only catalog preparation. No migration or activation.
  * Prices are the steward-approved platform prices, not a vendor cost claim. */
+import { matchesCcbRoute } from '../providers/engineRouting.js'
 import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import { writeAdminAudit } from './audit.js'
@@ -55,9 +56,8 @@ const KIMI31_SQL = {
 } as const
 
 export function exactKimi31Catalog(row: Kimi31CatalogRow): boolean {
-  return row.model_id === KIMI31_MODEL_ID && row.engine === 'ccb'
-    && row.provider_id === 'moonshot' && row.upstream_model_id === KIMI31_MODEL_ID
-    && row.context_window === 1_048_576 && row.capability_schema_version === 1
+  return row.model_id === KIMI31_MODEL_ID && matchesCcbRoute(row, 'moonshot', KIMI31_MODEL_ID, 1_048_576)
+    && row.capability_schema_version === 1
     && ['staged', 'active', 'disabled'].includes(row.state)
     && isDeepStrictEqual(row.capability_profile, KIMI31_VERSION.capability_profile)
 }

@@ -86,7 +86,8 @@
       "title": "Web接口客户端、宿主适配与纯逻辑工具层（通用工具/基础设施）",
       "modules": [
         "web-lib",
-        "web-request-transport"
+        "web-request-transport",
+        "web-provider-policy"
       ],
       "journey": "前端视图与状态层调用 → 浏览器存储/跨标签刷新锁/REST客户端与纯计算工具 → 一致的接口契约与鉴权续期",
       "expect": "多标签页并发刷新令牌由互斥锁串行协调，模型偏好、可见正文提取、上传进度与系统动作接口按契约返回",
@@ -491,7 +492,8 @@
       "id": "client-web-admin-console",
       "title": "Web管理后台运营总览、算力账号池与治理巡检",
       "modules": [
-        "web-domain-admin"
+        "web-domain-admin",
+        "web-admin-provider-policy"
       ],
       "journey": "管理员登录后台路由 → 访问总览/用户/组织/远端池/宿主机/容器/账本/治理与追踪瀑布图 → 实时观测系统态势并执行运营管控",
       "expect": "非管理员访问被鉴权拦截，各后台子页路由、筛选分页、远端池调度、治理配置与告警审计数据准确展示并可安全操作",
@@ -772,7 +774,8 @@
       "title": "运行时编排、执行沙箱、圆桌协作与远程泳道",
       "modules": [
         "gateway-runtime",
-        "gateway-wire-io"
+        "gateway-wire-io",
+        "gateway-relay-tracing"
       ],
       "journey": "Agent 触发工具调用、圆桌讨论、自主助理编排或远程执行泳道 → execEnv（动作策略/能力令牌/COW 沙箱/凭证代理）、roundtable、assistant、remotePool、inferencePool 与 storageSeam 协同调度 → 在隔离边界内完成执行并回传可审计收据与胶囊状态",
       "expect": "高危工具受动作策略与沙箱隔离约束、圆桌与远程泳道可独立启停并保持状态一致性、凭证代理不向子进程泄漏明文密钥",
@@ -1287,7 +1290,8 @@
       "id": "gate-adapter-ocr-service",
       "title": "商业版受管 OCR 文档解析代理与结果镜像",
       "modules": [
-        "adapters-ocr"
+        "adapters-ocr",
+        "ocr-ticket-codec"
       ],
       "journey": "容器携带容器身份认证向 /v3/ocr/* 提交文档解析任务 → ocrProxy 校验租户归属并凭 Master 侧密钥上传至 SCNet，轮询并在完成屏障前将结果镜像落盘至 Master 自有存储 → 容器凭有效票据安全下载解析结果，支持中途取消",
       "expect": "上游 OCR 密钥绝不暴露给容器，租户边界由 PostgreSQL 强校验，结果在完成态前已镜像落盘且支持异常空页检测与定期 GC",
@@ -1343,7 +1347,8 @@
         "gateway-shell",
         "gateway-core",
         "gateway-settings",
-        "gateway-transport-integrity"
+        "gateway-transport-integrity",
+        "gateway-listener-wire"
       ],
       "journey": "网关进程启动或收到停机信号 → gatewayBind 与 gatewayLifecycle 组装 server、gatewayPorts、eventBus、logger、metrics 与 runLog → 绑定安全监听地址暴露健康探针，停机时按序排空活跃子进程组与迟到委派",
       "expect": "监听地址绑定符合安全约束、核心事件总线与结构化日志协同工作、进程退出时彻底回收子进程组不留僵尸进程",
@@ -1751,7 +1756,8 @@
         "connectors",
         "plugins",
         "marketplace",
-        "worker-browser-transport"
+        "worker-browser-transport",
+        "service-origin-validation"
       ],
       "journey": "用户从市场搜索安装专家/技能/连接器并完成 OAuth2 授权 → 市场审核与能力清单校验、声明式连接器驱动执行及本地插件沙箱隔离运行 → 用户在对话中安全调用外部服务与插件能力",
       "expect": "市场条目经校验与审核后可一键安装，平台/自定义 OAuth2 凭据加密流转，本地插件仅在声明能力与沙箱边界内执行",
@@ -2107,7 +2113,10 @@
         "commercial-types",
         "platform-envelope",
         "platform-http",
-        "commercial-wire-adapters"
+        "commercial-wire-adapters",
+        "commercial-upstream-wire",
+        "commercial-pinned-sockets",
+        "service-transfer-limits"
       ],
       "journey": "跨进程 HTTP 请求与后台任务运行 → 注入请求 ID/安全头/出口追踪头、构建平台提示信封、输出结构化日志与运行态遥测事件并共享基础类型声明 → 全链路可观测、可脱敏且信封语义一致",
       "expect": "出口追踪头与安全响应头统一注入，日志遵循 kernel 级别与数据安全脱敏规范，平台信封按环境与能力准确组装",

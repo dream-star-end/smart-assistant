@@ -12,7 +12,8 @@
 
 import { readFileSync, statSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { type Server as HttpsServer, createServer as createHttpsServer } from 'node:https'
+import type { Server as HttpsServer } from 'node:https'
+import { createMuseListener } from '../transport/serviceListeners.js'
 import type { Socket } from 'node:net'
 
 import type { CommercialConfig } from '../config.js'
@@ -113,10 +114,7 @@ function notFound(res: ServerResponse): void {
 export function startMusePublicListener(deps: MusePublicListenerDeps): MusePublicListener {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'musePublicListener' })
   let tls = readTls(deps.certPath, deps.keyPath)
-  const server: HttpsServer = createHttpsServer({ cert: tls.cert, key: tls.key })
-  server.headersTimeout = HEADERS_TIMEOUT_MS
-  server.requestTimeout = REQUEST_TIMEOUT_MS
-  server.keepAliveTimeout = 5_000
+  const server = createMuseListener(tls, HEADERS_TIMEOUT_MS, REQUEST_TIMEOUT_MS)
 
   server.on('request', (req: IncomingMessage, res: ServerResponse) => {
     let path: string

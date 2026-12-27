@@ -34,7 +34,8 @@
  *     ws 也不可能起来,跳过 ws probe 直接 false。
  */
 
-import { request as httpRequest } from "node:http";
+import { probeHealthzHttp } from '../transport/containerHealth.js'
+export { probeHealthzHttp }
 import { randomBytes } from "node:crypto";
 import type { TLSSocket } from "node:tls";
 import { WebSocket } from "ws";
@@ -87,38 +88,6 @@ export type ReadinessEndpoint =
   | { kind: "node-tunnel"; hostId: string; containerInternalId: string };
 
 // ─── direct probes(self-host)────────────────────────────────────────
-
-/**
- * 单次 HTTP GET /healthz —— 2xx → ready,其他全部 false(不抛)。
- *
- * 不暴露 fetch 实现细节;失败原因(ECONNREFUSED / 超时 / 5xx)在 caller 看来都一样。
- */
-export async function probeHealthzHttp(host: string, port: number, timeoutMs: number): Promise<boolean> {
-  return await new Promise<boolean>((resolve) => {
-    const req = httpRequest(
-      {
-        host,
-        port,
-        path: "/healthz",
-        method: "GET",
-        timeout: timeoutMs,
-      },
-      (res) => {
-        const ok = !!res.statusCode && res.statusCode >= 200 && res.statusCode < 300;
-        // 必须 resume + drain,否则 socket 不归还(影响下次 probe 的 keepalive 池)
-        res.resume();
-        res.on("end", () => resolve(ok));
-        res.on("error", () => resolve(false));
-      },
-    );
-    req.on("timeout", () => {
-      try { req.destroy(); } catch { /* */ }
-      resolve(false);
-    });
-    req.on("error", () => resolve(false));
-    req.end();
-  });
-}
 
 /**
  * 单次 WS upgrade probe —— 连 ws://host:port/ws,握手成功 = ready。

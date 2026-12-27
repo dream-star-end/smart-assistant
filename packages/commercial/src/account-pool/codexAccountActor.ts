@@ -33,7 +33,7 @@
 import type { PoolClient } from 'pg'
 
 import { tx } from '../db/queries.js'
-import { getRuntimeChannel } from '../runtimeChannel.js'
+import { getRuntimeChannel } from '../configRegistry/runtimeChannel.js'
 import { writeCodexContainerAuthFile } from '../codex-auth/codexAuthFile.js'
 import { query } from '../db/queries.js'
 import { refreshCodexAccountToken, type RefreshCodexDeps } from './refresh.js'

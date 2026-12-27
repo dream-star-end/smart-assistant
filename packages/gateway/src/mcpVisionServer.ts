@@ -5,6 +5,7 @@
  * (`oc-vision`) and the legacy `openclaude-vision` MCP server were retired
  * in OCV5-547; this module no longer exposes an MCP tool.
  */
+import { postVision } from './transport/masterFetch.js'
 import { visionEndpointSettings } from './settings/containerRuntime.js'
 import {
   codexHomeSettings,
@@ -26,9 +27,9 @@ import type { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { CODEX_TOKEN_REFRESH_PATH, DEFAULT_CODEX_ENGINE_MODEL, GROK_VISION_PATH } from '@openclaude/protocol'
-import { paths } from '@openclaude/storage'
+import { paths } from '@openclaude/storage/paths'
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L2_budget', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'gateway.mcp_vision', tier, unit, rationale, onHit, owner: 'gateway-vision', value }), _lim.resolve(id))
-import { classifyRunError } from './errorClassify.js'
+import { classifyRunError } from './execEnv/errorClassify.js'
 import {
   LOCAL_CATALOG_HEADER,
   getLocalCatalogToken,
@@ -803,23 +804,12 @@ async function runMinimaxVision(
         },
       ],
     }
-    const url = `${endpoint.masterBaseUrl}/v1/messages`
     // **timer 覆盖 fetch + SSE body 读取全程**(不是只到响应头):reader.read() 若卡住,
     // controller.abort() 会中断它,避免无限挂住 MCP tool 和 acquireVisionLock(Codex diff review #1)。
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), input.timeoutMs)
     try {
-      const resp = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${endpoint.containerToken}`,
-          'anthropic-version': '2023-06-01',
-          [LOCAL_CATALOG_HEADER]: catalogToken,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      })
+      const resp = await postVision(endpoint, { catalogHeader: LOCAL_CATALOG_HEADER, catalogToken }, body, controller.signal)
       if (!resp.ok) {
         const detail = (await resp.text().catch(() => '')).slice(0, 300)
         if (
@@ -919,15 +909,7 @@ async function runGrokVisionDetailed(input: ResolvedVisionInput): Promise<Vision
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), input.timeoutMs)
     try {
-      const resp = await fetch(`${endpoint.masterBaseUrl}${GROK_VISION_PATH}`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${endpoint.containerToken}`,
-        },
-        body: JSON.stringify(body),
-        signal: controller.signal,
-      })
+      const resp = await postVision(endpoint, { path: GROK_VISION_PATH }, body, controller.signal)
       const raw = await resp.text()
       if (!resp.ok) {
         const msg = `grok vision upstream ${resp.status}${raw ? `: ${raw.slice(0, 300)}` : ''}`

@@ -5,7 +5,7 @@
  * imports these back and re-exports its former exports, so its import surface is unchanged.
  */
 import type { ServerResponse } from 'node:http'
-import { filterUserVisibleAgentsForManagement } from '../agentVisibility.js'
+import { filterUserVisibleAgentsForManagement } from '@openclaude/protocol'
 import { COST_GROUP_BY, queryCostStats, ymdRangeMs } from './db/costStats.js'
 import { type TaskboardDb, TaskboardNotFound, TaskboardValidationError } from './db/index.js'
 import {

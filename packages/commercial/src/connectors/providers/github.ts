@@ -9,7 +9,7 @@
  */
 
 import type { Pool } from 'pg'
-import { fetch as undiciFetch } from 'undici'
+import { sendFixedConnector } from '../../transport/connectorHttp.js'
 import {
   getGithubLinkWithToken,
   revokeGithubLinkAndClearSessions,
@@ -45,20 +45,16 @@ async function ghFetch(
     throw new ConnectorError('CONNECTION_NOT_FOUND', 'github not linked')
   }
   const url = assertFixedDomainUrl('github', `${GITHUB_BASE}${path}`)
-  const doFetch =
-    deps.fetchImpl ??
-    ((input: string, i: Record<string, unknown>) =>
-      undiciFetch(input, i as never) as unknown as Promise<Response>)
+  const doFetch = deps.fetchImpl
   let res: Response
   try {
-    res = await doFetch(url.toString(), {
+    res = await sendFixedConnector(doFetch, url, {
       method: 'GET',
       headers: {
         Authorization: `Bearer ${link.accessToken}`,
         Accept: 'application/vnd.github+json',
         'User-Agent': 'OpenClaude/v3',
       },
-      redirect: 'error',
       signal: AbortSignal.timeout(TOTAL_TIMEOUT_MS),
     })
   } catch (err) {

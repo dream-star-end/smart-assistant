@@ -9,6 +9,7 @@
  * Reads: requireAdmin. Writes: requireAdminVerifyDb. Nothing here ever returns
  * a credential: the Box script emits a masked email hint and a one-way fingerprint.
  */
+import { accountCapabilities } from "../../providers/accountCapabilities.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
 import { admitRequest } from "../../middleware/requestAdmission.js";
@@ -39,7 +40,7 @@ function accountIdFrom(raw: unknown): bigint {
 
 async function requireBoxAccount(id: bigint): Promise<void> {
   const account = await getAccount(id);
-  if (!account || account.provider !== "cursor") {
+  if (!account || !accountCapabilities(account.provider).usesSand) {
     throw new HttpError(404, "NOT_FOUND", "Cursor Box account not found");
   }
 }

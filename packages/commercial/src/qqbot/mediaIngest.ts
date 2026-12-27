@@ -10,14 +10,15 @@ import {
   type InboundMessage,
 } from "@tencent-connect/qqbot-nodejs";
 import { isVoiceAttachment } from "@tencent-connect/qqbot-nodejs/protocol";
-import { fetch as undiciFetch, type Dispatcher } from "undici";
+import type { Dispatcher } from "undici";
+import { readPinnedMediaHop } from "../transport/pinnedTransfer.js";
 
 import type { UserMediaLocation } from "../agent-sandbox/userMedia.js";
 import {
   makePinnedDispatcher,
   resolvePinnedAddress,
   type DnsResolver,
-} from "../connectors/outboundPolicy.js";
+} from "../transport/validatedOrigin.js";
 
 const CONTAINER_UPLOADS_DIR = "/home/agent/.openclaude/uploads";
 const MAX_DOWNLOAD_REDIRECTS = 3;
@@ -245,17 +246,8 @@ export async function downloadQqMedia(
       );
       const dispatcher = (args.makeDispatcher ?? makePinnedDispatcher)(pin);
       try {
-        const fetchImpl =
-          args.fetchImpl ??
-          ((url: string, init: Record<string, unknown>) =>
-            undiciFetch(url, init as never) as unknown as Promise<Response>);
         const response = await raceAbort(
-          fetchImpl(current.toString(), {
-            method: "GET",
-            redirect: "manual",
-            signal: controller.signal,
-            dispatcher,
-          }),
+          readPinnedMediaHop(args.fetchImpl, current, dispatcher, controller.signal),
           controller.signal,
         );
         if (isRedirectStatus(response.status)) {

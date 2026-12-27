@@ -3,8 +3,8 @@ import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ContainerIdentityRepo } from '../auth/containerIdentity.js'
-import { ContainerIdentityError, verifyContainerIdentity } from '../auth/containerIdentity.js'
-import { requireAuth } from '../http/auth.js'
+import { ContainerIdentityError, makeContainerRequestVerifier } from '../auth/containerIdentity.js'
+import { admitClaims } from '../auth/requestIdentity.js'
 import type { RequestContext } from '../http/handlers.js'
 import {
   HttpError,
@@ -408,11 +408,7 @@ export function makeMediaGenerationInternalHandler(
     const requestId = ensureRequestId(req)
     res.setHeader(REQUEST_ID_HEADER, requestId)
     try {
-      const identity = await verifyContainerIdentity(
-        deps.identityRepo,
-        ctx,
-        req.headers.authorization,
-      )
+      const identity = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx)
       await dispatchForUser(
         req,
         res,
@@ -468,7 +464,7 @@ export async function dispatchMediaGenerationRoute(
     )
     return
   }
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitClaims('signed-in', req, deps.jwtSecret)
   const ticketPath = /^\/api\/media-generation\/jobs\/([0-9a-f-]{36})\/result-ticket$/.exec(
     url.pathname,
   )

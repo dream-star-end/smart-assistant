@@ -28,7 +28,7 @@ import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import { AeadError } from '../crypto/aead.js'
 import { getPool } from '../db/index.js'
 import { revokeGithubLinkAndClearSessions } from '../github/tokenStore.js'
-import { requireAuth, type AuthedUser } from '../http/auth.js'
+import { admitClaims, type AuthedUser } from '../auth/requestIdentity.js'
 import type { CommercialHttpDeps, RequestContext } from '../http/handlers.js'
 import { HttpError, sendJson } from '../http/util.js'
 import { dispatchDeclarativeConnectors } from './declarativeHandlers.js'
@@ -245,7 +245,7 @@ export async function dispatchConnectorsRoute(
   }
 
   const run = matchProtectedAction(req, res, ctx, deps, segs, method)
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitClaims('signed-in', req, deps.jwtSecret)
   await run(user)
 }
 

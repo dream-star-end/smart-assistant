@@ -23,7 +23,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { request as httpRequest } from "node:http";
+import { openMasterForward } from '../transport/relayHttp.js';
 
 import { rootLogger, type Logger } from "../logging/logger.js";
 import { isDelegateRouteForwardException } from "@openclaude/protocol";
@@ -117,7 +117,7 @@ export function makeForwarder(opts: ForwarderOpts): Forwarder {
 
     let aborted = false;
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
-    let currentUp: ReturnType<typeof httpRequest> | null = null;
+    let currentUp: ReturnType<typeof openMasterForward> | null = null;
 
     const cleanupTimer = (): void => {
       if (retryTimer !== null) {
@@ -164,7 +164,7 @@ export function makeForwarder(opts: ForwarderOpts): Forwarder {
     };
 
     const attachUpstreamResponse = (
-      up: ReturnType<typeof httpRequest>,
+      up: ReturnType<typeof openMasterForward>,
       onResponse: () => void,
     ): void => {
       up.on("response", (upRes) => {
@@ -195,14 +195,7 @@ export function makeForwarder(opts: ForwarderOpts): Forwarder {
 
     const streamDirect = (prefetchedChunks?: Buffer[]): void => {
       if (aborted) return;
-      const up = httpRequest({
-        protocol: base.protocol,
-        hostname: base.hostname,
-        port: base.port,
-        method: req.method,
-        path,
-        headers,
-      });
+      const up = openMasterForward(base, req.method, path, headers, 'stream');
       currentUp = up;
       attachUpstreamResponse(up, () => {
         /* response headers committed */
@@ -237,15 +230,7 @@ export function makeForwarder(opts: ForwarderOpts): Forwarder {
         if (aborted || res.destroyed) return;
         let responseStarted = false;
         let socketConnected = false;
-        const up = httpRequest({
-          protocol: base.protocol,
-          hostname: base.hostname,
-          port: base.port,
-          method: req.method,
-          path,
-          headers: attemptHeaders,
-          agent: false,
-        });
+        const up = openMasterForward(base, req.method, path, attemptHeaders, 'buffered');
         currentUp = up;
         up.once("socket", (sock) => {
           if (!sock.connecting) {

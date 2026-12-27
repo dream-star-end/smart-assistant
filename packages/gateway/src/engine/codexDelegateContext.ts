@@ -1,7 +1,7 @@
 import { constants as fsConstants } from 'node:fs'
 import { lstat, open, rename, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
-import { hashConsultTurnToken, issueParentCallerToken } from '../delegateContext.js'
+import { hashConsultTurnToken, issueParentCallerToken } from '../callerIdentity.js'
 
 /**
  * Atomically write (`0600` temp file + `rename`) the caller snapshot for this

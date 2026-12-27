@@ -22,6 +22,7 @@ vi.mock("../../../lib/adminApi", async () => {
   return { ...actual, adminGet: (...a: unknown[]) => adminGet(...a), adminSend: (...a: unknown[]) => adminSend(...a) };
 });
 
+import { AccountFormModal } from "../AccountFormModal";
 import AccountsPage from "../index";
 
 const ROW = {
@@ -250,5 +251,48 @@ describe("AccountsPage", () => {
     await waitFor(() =>
       expect(adminSend).toHaveBeenCalledWith("POST", "/accounts/7/reset-cooldown"),
     );
+  });
+});
+
+describe("provider-specific form boundaries", () => {
+  test("no active proxy: direct key creation keeps its fields and sends no OAuth proxy", async () => {
+    adminSend.mockResolvedValueOnce({ account: { id: "9" } });
+    renderPage(<AccountFormModal mode="create" open onOpenChange={vi.fn()} onSaved={vi.fn()} />);
+    await screen.findByText(/该 provider 需要代理池 active 条目/);
+    fireEvent.click(screen.getByRole("combobox"));
+    const options = await screen.findAllByRole("option");
+    expect(options.map((o) => o.textContent)).toEqual(["Cursor", "CCB", "Codex", "Grok Build"]);
+    fireEvent.click(options[0]!);
+    fireEvent.change(await screen.findByLabelText(/label.*账号标签/), { target: { value: "  direct  " } });
+    const create = screen.getByRole("button", { name: "创建" });
+    fireEvent.click(create);
+    expect(await screen.findByText("Cursor API Key 必填")).toBeTruthy();
+    expect(adminSend).not.toHaveBeenCalled();
+    expect(screen.queryByText(/oauth_refresh_token/)).toBeNull();
+    fireEvent.change(screen.getByLabelText(/Cursor API Key/), { target: { value: "  test-fixture  " } });
+    fireEvent.click(create);
+    await waitFor(() => expect(adminSend).toHaveBeenCalledTimes(1));
+    expect(adminSend).toHaveBeenCalledWith("POST", "/accounts", {
+      label: "direct", plan: "pro", provider: "cursor", oauth_token: "test-fixture",
+      cursor_credential_kind: "api_key", cursor_sand_enabled: false, cursor_quota_class: "unknown",
+    });
+  });
+
+  test("editing a direct session locks Sand and preserves blank credentials", async () => {
+    adminSend.mockResolvedValueOnce({});
+    const account = {
+      ...ROW, provider: "cursor", cursor_credential_kind: "session" as const, cursor_auth_id: null,
+      cursor_sand_enabled: false, egress_proxy_id: null,
+    };
+    renderPage(<AccountFormModal mode="edit" account={account} open onOpenChange={vi.fn()} onSaved={vi.fn()} />);
+    expect(await screen.findByText("Cursor 会话 accessToken (留空则不修改)")).toBeTruthy();
+    expect(screen.getByText("Cursor 会话 refreshToken (留空不改)")).toBeTruthy();
+    const sand = screen.getByRole<HTMLInputElement>("checkbox");
+    expect(sand.checked && sand.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+    await waitFor(() => expect(adminSend).toHaveBeenCalledWith("PATCH", "/accounts/7", {
+      label: ROW.label, status: ROW.status, plan: ROW.plan,
+      cursor_sand_enabled: true, cursor_quota_class: "unknown",
+    }));
   });
 });

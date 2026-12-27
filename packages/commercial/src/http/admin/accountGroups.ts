@@ -1,3 +1,4 @@
+import { isOfficialAccountProvider } from "../../providers/accountCapabilities.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, readJsonBody, sendJson } from "../util.js";
 import { admitRequest } from "../../middleware/requestAdmission.js";
@@ -80,7 +81,7 @@ function parseGroupCreate(b: Record<string, unknown>): AdminCreateAccountGroupIn
   if (b.kind !== "official_oauth" && b.kind !== "api_relay") {
     throw new HttpError(400, "VALIDATION", "kind must be official_oauth or api_relay");
   }
-  if (b.provider !== "claude" && b.provider !== "codex" && b.provider !== "grok" && b.provider !== "cursor") {
+  if (!isOfficialAccountProvider(b.provider)) {
     throw new HttpError(400, "VALIDATION", "provider must be claude, codex, grok, or cursor");
   }
   const input: AdminCreateAccountGroupInput = {

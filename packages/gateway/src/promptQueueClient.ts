@@ -24,7 +24,7 @@ import {
   PromptQueueSnapshot as PromptQueueSnapshotSchema,
 } from '@openclaude/protocol'
 import { Value } from '@sinclair/typebox/value'
-import { request as undiciRequest } from 'undici'
+import { postMasterJson } from './transport/masterRpc.js'
 
 export {
   PROMPT_QUEUE_MUTATION_PATH,
@@ -231,17 +231,12 @@ export class HttpPromptQueueClient implements PromptQueueClientApi {
     const abort = new AbortController()
     const timer = setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS)
     try {
-      const response = await undiciRequest(`${this.config.baseUrl}${path}`, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${this.config.bearer}`,
-          'content-type': 'application/json',
-          'content-length': String(Buffer.byteLength(serialized)),
-        },
+      const response = await postMasterJson(`${this.config.baseUrl}${path}`, {
+        bearer: this.config.bearer,
+        withLength: true,
         body: serialized,
         signal: abort.signal,
-        headersTimeout: REQUEST_TIMEOUT_MS,
-        bodyTimeout: REQUEST_TIMEOUT_MS,
+        inactivityMs: REQUEST_TIMEOUT_MS,
       })
       const chunks: Buffer[] = []
       let total = 0

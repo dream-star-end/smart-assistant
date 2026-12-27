@@ -1,4 +1,5 @@
 /** Privileged, proof-only lane recovery. No provision/launch/input port is reachable here. */
+import { remoteProfilePolicy } from './remoteBrainPoolModels.js'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { promisify } from 'node:util'
@@ -101,7 +102,13 @@ export async function reconcileRemoteLane(pool: Pick<Pool, 'query'>, operationId
     need(updated.rowCount === 1)
     return // Capacity only. Native pending owner, journals, receipts and balances remain untouched.
   }
-  if (row.engine === 'codex' && row.remote_start_attempted === false) {
+  // Only the legacy placement policies have a recoverable backend. Unknown
+  // and probe-only profiles cannot borrow the no-start or CC fallback paths.
+  const profile = remoteProfilePolicy(row.engine)
+  const legacyBackend = profile && 'backend' in profile ? profile.backend : undefined
+  const codexLane = legacyBackend === 'codex-app-server-v1'
+  const ccLane = legacyBackend === 'cc5-interactive-v1'
+  if (codexLane && row.remote_start_attempted === false) {
     // This CAS fences a live old relay too: its before-provision CAS must see state=running.
     const released = await pool.query(`UPDATE remote_agent_bindings SET state='released',updated_at=NOW()
       WHERE operation_id=$1 AND generation=$2 AND engine='codex' AND state<>'released' AND remote_start_attempted=FALSE`,
@@ -110,7 +117,7 @@ export async function reconcileRemoteLane(pool: Pick<Pool, 'query'>, operationId
     return // no node root nor local tool effect can exist before remote start
   }
   let spec = row.recovery_spec as RecoverySpec
-  if (!spec && row.engine === 'cc') {
+  if (!spec && ccLane) {
     // 0333 CC lanes used this exact deterministic task-root scheme and immutable node/profile IDs.
     // Reconstruct only this legacy format, then still require both independent stop proofs.
     const legacy = (await pool.query(`SELECT n.*,p.id AS profile_id,p.profile_name,p.engine,p.runner_mode
@@ -133,18 +140,18 @@ export async function reconcileRemoteLane(pool: Pick<Pool, 'query'>, operationId
   await (fixtures.proveLocal ?? proveRemoteLaneContainerStopped)(row.docker_id)
   let noHostEffect = false
   if (fixtures.proveRemote) noHostEffect = (await fixtures.proveRemote(spec))?.noHostEffect === true
-  else if (row.engine === 'codex') {
+  else if (codexLane) {
     need(spec.codex && spec.codex.manifest.operationId === operationId && spec.codex.manifest.generation === generation
       && spec.codex.manifest.runId === spec.runId && spec.codex.manifest.root === spec.taskRoot)
     noHostEffect = (await new CodexSshHost(spec.target,spec.codex!,fixtures.spawnLegacyCodexSsh,true).stop()).noHostEffect === true
   } else {
-    need(row.engine === 'cc' && !spec.codex)
+    need(ccLane && !spec.codex)
     await new Cc5SshHost({ target:spec.target,taskRoot:spec.taskRoot,operationId,runId:spec.runId,
       controllerPath:resolveLegacyCcControllerPath(spec.controllerPath),toolSocketPath:'/run/oc-remote-recovery-unused.sock' }).stop()
   }
   const updated = await pool.query(`UPDATE remote_agent_bindings SET state='released',no_host_effect_proven=$5,updated_at=NOW()
     WHERE operation_id=$1 AND generation=$2 AND docker_id=$3 AND recovery_spec=$4::jsonb AND state<>'released'`,
-  [operationId,generation,row.docker_id,JSON.stringify(spec),row.engine === 'codex' && noHostEffect])
+  [operationId,generation,row.docker_id,JSON.stringify(spec),codexLane && noHostEffect])
   need(updated.rowCount === 1)
   // Capacity only: never clear native pending_request_id or fabricate a terminal/zero receipt.
 }

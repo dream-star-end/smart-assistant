@@ -1,13 +1,6 @@
 /** A single pinned HTTP(S) hop. No scripts, redirects, implicit proxy, or POST replay. */
-import {
-  type ClientRequest,
-  Agent as HttpAgent,
-  type IncomingHttpHeaders,
-  type IncomingMessage,
-  type RequestOptions,
-  request as httpRequest,
-} from 'node:http'
-import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
+import type { ClientRequest, Agent as HttpAgent, IncomingHttpHeaders, IncomingMessage, RequestOptions } from 'node:http'
+import { isolatedLiteratureHop } from '../../transport/literatureHop.js'
 import { type Duplex, Transform, type Writable } from 'node:stream'
 import { finished, pipeline } from 'node:stream/promises'
 import type { DnsResolver, PinnedAddress } from '../../connectors/outboundPolicy.js'
@@ -231,22 +224,10 @@ export class LiteratureHttpTransport {
         controller.signal,
       )
       if (controller.signal.aborted) throw new LiteratureError('CANCELLED')
-      // Capture before Agent.oncreate assigns the socket to the request. Cancellation in that
-      // window may emit request.close without ever emitting request.socket.
-      agent =
-        url.protocol === 'http:'
-          ? new HttpAgent({ keepAlive: false })
-          : new HttpsAgent({ keepAlive: false })
-      const connect = agent.createConnection.bind(agent)
-      agent.createConnection = (options, callback) => {
-        const socket = connect(options, callback)
-        if (socket) capture(socket)
-        return socket
-      }
+      const hop = isolatedLiteratureHop(url, capture)
+      agent = hop.agent
       return await new Promise<T>((resolve, reject) => {
-        const current = (
-          this.options.requestFactory ?? (url.protocol === 'http:' ? httpRequest : httpsRequest)
-        )(
+        const current = (this.options.requestFactory ?? hop.request)(
           {
             ...literatureSocketOptions(url, pin, method, input.body, input.cookie),
             agent,

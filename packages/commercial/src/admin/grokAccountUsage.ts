@@ -31,10 +31,10 @@
  * safe to serialise to the admin UI as-is.
  */
 import type { Dispatcher } from 'undici'
-import { request } from 'undici'
+import type { request } from 'undici'
+import { readGrokUsage } from '../transport/accountUsage.js'
 
-export const GROK_USAGE_UPSTREAM_BASE_URL = 'https://cli-chat-proxy.grok.com/v1'
-const REQUEST_TIMEOUT_MS = 15_000
+export { GROK_USAGE_UPSTREAM_BASE_URL } from '../transport/accountUsage.js'
 /** xAI billing is not a hot path; short cache so list refreshes don't hammer it. */
 export const GROK_USAGE_CACHE_TTL_MS = 60_000
 
@@ -246,22 +246,7 @@ async function getJson(
   path: string,
   args: FetchGrokAccountUsageArgs,
 ): Promise<{ status: number; body: unknown }> {
-  const requestFn = args.requestFn ?? request
-  const res = await requestFn(`${GROK_USAGE_UPSTREAM_BASE_URL}${path}`, {
-    method: 'GET',
-    headers: buildGrokUsageHeaders(args.accessToken),
-    ...(args.dispatcher ? { dispatcher: args.dispatcher } : {}),
-    headersTimeout: args.timeoutMs ?? REQUEST_TIMEOUT_MS,
-    bodyTimeout: args.timeoutMs ?? REQUEST_TIMEOUT_MS,
-  })
-  const text = await res.body.text()
-  let body: unknown = null
-  try {
-    body = text ? JSON.parse(text) : null
-  } catch {
-    body = null
-  }
-  return { status: res.statusCode, body }
+  return readGrokUsage(path, args, buildGrokUsageHeaders)
 }
 
 function shortReason(err: unknown): string {

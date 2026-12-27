@@ -21,7 +21,7 @@ import {
 } from "../http/util.js";
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js";
 import {
@@ -290,7 +290,7 @@ export function makeMiniMaxMediaHandler(deps: MiniMaxMediaHandlerDeps): MiniMaxM
 
     let verified;
     try {
-      verified = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      verified = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn("identity_failed", { errcode: err.code });

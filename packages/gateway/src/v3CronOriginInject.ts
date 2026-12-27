@@ -2,7 +2,7 @@
 // 有 OPENCLAUDE_V3_MASTER_BASE_URL + container token 才启用；缺 env → 调用方走本地 sqlite 路径。
 
 import { CRON_ORIGIN_INJECT_PATH } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 import {
   readV3WechatOutboundConfig,
@@ -49,7 +49,7 @@ export type CronOriginInjectClientResult =
 
 export interface PostCronOriginInjectOpts {
   config?: V3WechatOutboundConfig | null
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   timeoutMs?: number
 }
 
@@ -95,7 +95,7 @@ export async function postCronOriginInject(
   if (!config) {
     return { kind: 'retryable', code: 'NO_MASTER' }
   }
-  const fetcher = opts.fetcher ?? undiciRequest
+  const fetcher = opts.fetcher
   const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   const body = JSON.stringify({
     sessionId: payload.sessionId,
@@ -106,15 +106,12 @@ export async function postCronOriginInject(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetcher(`${config.baseUrl}${CRON_ORIGIN_INJECT_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${config.bearer}`,
-      },
+    const res = await postMasterJson(`${config.baseUrl}${CRON_ORIGIN_INJECT_PATH}`, {
+      bearer: config.bearer,
+      utf8: true,
       body,
       signal: controller.signal,
-    })
+    }, fetcher)
     const chunks: Buffer[] = []
     let capturedBytes = 0
     let bodyReadComplete = true

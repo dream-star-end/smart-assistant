@@ -7,7 +7,7 @@
 // 172.30/16,v5 下 master→容器 dispatch 求证 100% 被自己拦死(§2.4 收敛链上线
 // 即瘫),就是网段判定各持一份私有副本漂移出来的事故。禁止再复制这段逻辑。
 
-import { isIPv4 } from "node:net";
+import { parseIpLiteral } from './transport/ipLiteral.js'
 
 import { getRuntimeChannel } from "./runtimeChannel.js";
 
@@ -28,7 +28,7 @@ export function containerSubnetPrefixForChannel(): string {
  * SSRF 边界:只允许打本 channel 的 docker bridge 段,host 配置漂移时宁可拒发。
  */
 export function isPlatformContainerIp(ip: string): boolean {
-  if (!isIPv4(ip)) return false;
+  if (parseIpLiteral(ip)?.family !== 4) return false;
   const p = ip.split(".").map(Number);
   return p[0] === 172 && p[1] === containerSubnetSecondOctetForChannel();
 }

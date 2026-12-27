@@ -61,7 +61,7 @@ import {
 import { summarizePromptSlotBreakdown } from './contracts/promptSlotBreakdown.js'
 import { peekProjection } from './assistant/peekProjection.js'
 import type { TurnCore } from './session/turnGeneration.js'
-import { classifyRunError } from './errorClassify.js'
+import { classifyRunError } from './execEnv/errorClassify.js'
 import { runnerFailure } from './session/runnerFailure.js'
 import type { GatewayEngineErrorEvent } from './ccbMessageParser.js'
 import type { TurnModelAuthority } from './subprocessRunner.js'

@@ -4,6 +4,7 @@
  * 路由实现按业务域拆分至 `./routes/*.ts`；本文件保留 100% 具名兼容导出、
  * 统一 `requireAuth` 边界装配以及公开配置入口。
  */
+import { legacyImage2Enabled, delegateInflightSurfaceAdvertised } from "../configRegistry/experienceSettings.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { getSystemSetting } from "../admin/systemSettings.js";
 import { isDeveloperApiPublic } from "../auth/developerApiPolicy.js";
@@ -119,10 +120,7 @@ export function _resetAllowRegistrationCacheForTests(): void {
  * 与 gateway isDelegateInflightSurfaceEnabled 同一谓词（1|true|on）。
  * 复制在这里，不 import gateway（循环依赖）。缺省 / 其它值 = 关。
  */
-export function delegateInflightSurfaceAdvertised(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = String(env.OC_DELEGATE_INFLIGHT_SURFACE ?? "").trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "on";
-}
+export { delegateInflightSurfaceAdvertised }
 
 export async function handleGetPublicConfig(
   _req: IncomingMessage,
@@ -136,7 +134,7 @@ export async function handleGetPublicConfig(
     turnstile_bypass: deps.turnstileBypass === true || deps.turnstileEnforce === false,
     require_email_verified: deps.requireEmailVerified === true,
     feature_remote_ssh: deps.remoteSshEnabled === true,
-    feature_image2: process.env.OC_IMAGE2_ENABLED === "true",
+    feature_image2: legacyImage2Enabled(),
     feature_community_blog: communityBlogEnabled(),
     feature_community_blog_ai_review: tutorialModerationMode() === "on",
     feature_delegate_inflight: delegateInflightSurfaceAdvertised(),

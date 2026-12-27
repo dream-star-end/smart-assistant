@@ -60,7 +60,7 @@ import {
   readFinalizeTimeoutMs,
   tapeRuntimeBatching,
 } from './settings/containerRuntime.js'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson, readMasterStream } from './transport/masterRpc.js'
 import { createHash } from 'node:crypto'
 import {
   LOSSLESS_TURN_TAPE_LEGACY_AGENT_ID,
@@ -134,7 +134,7 @@ export function readV3MasterSinkConfig(env: NodeJS.ProcessEnv = masterSinkSettin
 export interface AttemptSendDeps {
   config: V3MasterSinkConfig
   /** Override only for tests — real callers use undici. */
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   /** Override only for tests — real callers use Date.now. */
   now?: () => number
   /** Override only for tests — real callers use ATTEMPT_TIMEOUT_MS. */
@@ -314,7 +314,7 @@ async function postLosslessTurnTapeEnvelope(
   envelope: LosslessTurnTapePartRequest | LosslessTurnTapeVisibleRequest | LosslessTurnTapeFinalizeRequest,
   deps: AttemptSendDeps,
 ): Promise<{ settlementHandoff?: boolean }> {
-  const fetcher = deps.fetcher ?? undiciRequest
+  const fetcher = deps.fetcher
   const isFinalize = envelope.action === 'finalize'
   // Finalize keeps no content-size deadline (headersTimeout/bodyTimeout stay 0)
   // but gains its own bounded AbortController deadline (default 300s, env
@@ -325,27 +325,15 @@ async function postLosslessTurnTapeEnvelope(
     ? readFinalizeTimeoutMs(FINALIZE_TIMEOUT_MS)
     : deps.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-  let res: Awaited<ReturnType<typeof undiciRequest>>
+  let res: Awaited<ReturnType<MasterRequest>>
   try {
-    res = await fetcher(`${deps.config.baseUrl}${SERVER_AUTHORED_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${deps.config.bearer}`,
-      },
+    res = await postMasterJson(`${deps.config.baseUrl}${SERVER_AUTHORED_PATH}`, {
+      bearer: deps.config.bearer,
+      utf8: true,
       body: JSON.stringify(envelope),
       signal: controller.signal,
-      ...(isFinalize
-        ? {
-            // A large lossless tape can legitimately take minutes to verify
-            // and materialize. Undici's default headers timeout would turn
-            // that valid work into overlapping retries. The bounded signal
-            // above is the sole wall-clock owner; there is no content-size timer.
-            headersTimeout: 0,
-            bodyTimeout: 0,
-          }
-        : {}),
-    })
+      inactivityMs: isFinalize ? 0 : undefined,
+    }, fetcher)
   } catch (err) {
     clearTimeout(timer)
     const aborted = err instanceof Error
@@ -440,27 +428,21 @@ export async function fetchAskUserPermissionCard(
     sessionId: string
     requestId: string
     config?: V3MasterSinkConfig | null
-    fetcher?: typeof undiciRequest
+    fetcher?: MasterRequest
     timeoutMs?: number
   },
 ): Promise<Record<string, unknown> | null> {
   const config = args.config === undefined ? readV3MasterSinkConfig() : args.config
   if (!config) return null
-  const fetcher = args.fetcher ?? undiciRequest
+  const fetcher = args.fetcher
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), args.timeoutMs ?? ATTEMPT_TIMEOUT_MS)
   const url = `${config.baseUrl}${SERVER_AUTHORED_PATH}`
     + `?sessionId=${encodeURIComponent(args.sessionId)}`
     + `&requestId=${encodeURIComponent(args.requestId)}`
-  let res: Awaited<ReturnType<typeof undiciRequest>>
+  let res: Awaited<ReturnType<MasterRequest>>
   try {
-    res = await fetcher(url, {
-      method: 'GET',
-      headers: {
-        authorization: `Bearer ${config.bearer}`,
-      },
-      signal: controller.signal,
-    })
+    res = await readMasterStream(url, config.bearer, controller.signal, fetcher)
   } catch (err) {
     clearTimeout(timer)
     throw new V3SinkError(`network error: ${err instanceof Error ? err.message : String(err)}`, 'transient')
@@ -489,20 +471,17 @@ export async function fetchAskUserPermissionCard(
 }
 
 async function postServerAuthoredJson(body: unknown, deps: AttemptSendDeps): Promise<void> {
-  const fetcher = deps.fetcher ?? undiciRequest
+  const fetcher = deps.fetcher
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), deps.timeoutMs ?? ATTEMPT_TIMEOUT_MS)
-  let res: Awaited<ReturnType<typeof undiciRequest>>
+  let res: Awaited<ReturnType<MasterRequest>>
   try {
-    res = await fetcher(`${deps.config.baseUrl}${SERVER_AUTHORED_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${deps.config.bearer}`,
-      },
+    res = await postMasterJson(`${deps.config.baseUrl}${SERVER_AUTHORED_PATH}`, {
+      bearer: deps.config.bearer,
+      utf8: true,
       body: JSON.stringify(body),
       signal: controller.signal,
-    })
+    }, fetcher)
   } catch (err) {
     clearTimeout(timer)
     throw new V3SinkError(`network error: ${err instanceof Error ? err.message : String(err)}`, 'transient')

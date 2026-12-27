@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import type { Pool, PoolClient } from 'pg'
 import type { CodexRemoteBinding } from '@openclaude/gateway/remote-finance'
 import type { CodexLaneSpec, RemoteCcTarget } from '@openclaude/gateway/codex-commissioning'
-import { codexManifestHash, parseCodexExecutionSnapshot, projectCodexRemoteCapabilities } from './codexRemoteProfile.js'
+import { codexManifestHash, matchesCodexAppServer, parseCodexExecutionSnapshot, projectCodexRemoteCapabilities } from './codexRemoteProfile.js'
+import { REMOTE_PROFILE_POLICIES } from './remoteBrainPoolModels.js'
 import { remoteNodeExecKeyDir } from './remoteBrainPool.js'
 import type { CommissionContainerSource } from './codexCommissioningContainer.js'
 import { configRegistry } from '../configRegistry/index.js'
@@ -42,13 +43,13 @@ async function profile(q: Pick<Pool,'query'> | PoolClient, id: string, lock=fals
       FROM remote_agent_profiles p JOIN remote_agent_nodes n ON n.id=p.node_id WHERE p.id=$1 FOR UPDATE OF p,n`,[id])
     : q.query(`SELECT p.*,n.ssh_host,n.ssh_port,n.ssh_user,n.key_id,n.host_key_fp,n.status AS node_status,n.disabled_by AS node_disabled
       FROM remote_agent_profiles p JOIN remote_agent_nodes n ON n.id=p.node_id WHERE p.id=$1`,[id]))).rows[0]
-  requireCommission(r && r.engine==='codex' && r.runner_mode==='app-server' && r.profile_name==='default' &&
+  requireCommission(r && matchesCodexAppServer(r) && r.profile_name==='default' &&
     ['active','degraded'].includes(r.status) && r.disabled_by!=='admin' && ['active','degraded'].includes(r.node_status) && r.node_disabled!=='admin','PROFILE_UNAVAILABLE')
   return r
 }
 function observed(p: any) {
   const b=p.probe_snapshot,s=parseCodexExecutionSnapshot(b?.execution_snapshot)
-  requireCommission(!p.execution_ready && b.probe_schema_version===2 && b.source==='codex-app-server:model/list' &&
+  requireCommission(!p.execution_ready && b.probe_schema_version===REMOTE_PROFILE_POLICIES.codex.schemaVersion && b.source===REMOTE_PROFILE_POLICIES.codex.source &&
     b.freshness==='cli-observed' && b.auth_present===true && b.account_observed===true && b.models_observed===true &&
     !b.error_code && /^[a-f0-9]{64}$/.test(b.snapshot_sha256) && s.controllerSha256===controllerSha(),'PROBE_NOT_ELIGIBLE')
   requireCommission(projectCodexRemoteCapabilities(p,COMMISSION_UPSTREAM).reasoning.supported.includes('low'),'LOW_NOT_OBSERVED')

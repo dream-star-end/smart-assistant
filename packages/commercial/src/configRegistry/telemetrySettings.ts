@@ -16,3 +16,7 @@ export function metricRollupLabels(env: NodeJS.ProcessEnv = process.env) {
 export function retentionOverrides(env: NodeJS.ProcessEnv = process.env): string {
   return env.COMMERCIAL_AUDIT_RETENTION_OVERRIDES ?? "";
 }
+
+export function metricsScrapeBearer(env: NodeJS.ProcessEnv = process.env): string {
+  return env.COMMERCIAL_METRICS_BEARER ?? ''
+}

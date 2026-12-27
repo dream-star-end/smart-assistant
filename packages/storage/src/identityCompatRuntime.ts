@@ -4,7 +4,7 @@ import { parseTurnPromptProof, type TurnPromptProof } from '@openclaude/protocol
 import { IdentityCompatError, parseIdentityCompatProjection, resolveIdentityCompat, assertIdentityCompatReady, type IdentityCompatProjection } from '@openclaude/protocol'
 import { readAgentsConfig, type AgentDef, type AgentsConfig } from './config.js'
 import { resolveIdentityCompatAssets, type IdentityCompatAssets } from './identityCompatAssets.js'
-import { bindIdentityProjection, identityCompatUserId } from './marketplaceSettings.js'
+import { bindIdentityProjection } from './marketplaceSettings.js'
 
 export interface IdentityCompatRuntimeContext { assets?: IdentityCompatAssets; fingerprint?: string }
 
@@ -57,9 +57,4 @@ export async function resolveRuntimeExecutionAgent(
   }
 }
 
-/** Explicit empty value clears inherited/stale derived context on every engine. */
-export function identityCompatEnvironment(context?: IdentityCompatRuntimeContext): Record<string, string> {
-  const profile = context?.assets ? JSON.stringify(context.assets.profile) : ''
-  const uid = context?.assets ? identityCompatUserId() : undefined
-  return { OC_IDENTITY_COMPAT_PROFILE: profile, ...(uid ? { OC_USER_ID: uid } : {}) }
-}
+export { identityCompatEnvironment } from './launch.js'

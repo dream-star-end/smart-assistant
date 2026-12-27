@@ -267,7 +267,9 @@
     "packages/commercial/src/minimax/**",
     "packages/commercial/src/grok/**",
     "packages/commercial/src/cursor/**",
-    "packages/commercial/src/codex-auth/**"
+    "packages/commercial/src/codex-auth/**",
+    "packages/commercial/src/providers/accountCapabilities.ts",
+    "packages/commercial/src/providers/engineRouting.ts"
    ],
    "scope": [
     "master",
@@ -1770,7 +1772,18 @@
     "packages/commercial/src/transport/mcpHttp.ts",
     "packages/commercial/src/transport/siteHttp.ts",
     "packages/commercial/src/transport/sitePreview.ts",
-    "packages/commercial/src/transport/startupDecision.ts"
+    "packages/commercial/src/transport/startupDecision.ts",
+    "packages/commercial/src/transport/providerRelay.ts",
+    "packages/commercial/src/transport/reviewCalls.ts",
+    "packages/commercial/src/transport/serviceListeners.ts",
+    "packages/commercial/src/transport/connectorHttp.ts",
+    "packages/commercial/src/transport/adminSession.ts",
+    "packages/commercial/src/transport/alertDelivery.ts",
+    "packages/commercial/src/transport/containerHealth.ts",
+    "packages/commercial/src/transport/mediaFetch.ts",
+    "packages/commercial/src/transport/containerHttp.ts",
+    "packages/commercial/src/transport/literatureHop.ts",
+    "packages/commercial/src/transport/accountProxy.ts"
    ],
    "scope": [
     "master"
@@ -1809,7 +1822,12 @@
     "packages/gateway/src/transport/managedSocket.ts",
     "packages/gateway/src/transport/masterRead.ts",
     "packages/gateway/src/transport/platformSlots.ts",
-    "packages/gateway/src/transport/relayHttp.ts"
+    "packages/gateway/src/transport/relayHttp.ts",
+    "packages/gateway/src/transport/masterRpc.ts",
+    "packages/gateway/src/transport/masterFetch.ts",
+    "packages/gateway/src/transport/localPreview.ts",
+    "packages/gateway/src/transport/contentReview.ts",
+    "packages/gateway/src/transport/sandRelay.ts"
    ],
    "scope": [
     "container"
@@ -2046,7 +2064,8 @@
    "match": [
     "packages/storage/src/storageRuntimeSettings.ts",
     "packages/storage/src/embeddingSettings.ts",
-    "packages/storage/src/retrievalSettings.ts"
+    "packages/storage/src/retrievalSettings.ts",
+    "packages/storage/src/launch.ts"
    ],
    "scope": [
     "master",
@@ -2101,6 +2120,139 @@
    ],
    "allow": [
     "storage-marketplace-http"
+   ]
+  },
+  "commercial-upstream-wire": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/transport/boxAccountTransport.ts",
+    "packages/commercial/src/transport/accountHttp.ts",
+    "packages/commercial/src/transport/egressProbes.ts",
+    "packages/commercial/src/transport/relayHttp.ts",
+    "packages/commercial/src/transport/accountUsage.ts",
+    "packages/commercial/src/transport/providerGrant.ts",
+    "packages/commercial/src/transport/directEgress.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Direct connection pool, upstream account operations and service probes shared by master and egress. No account selection or authentication policy.",
+   "authorities": [
+    "net"
+   ],
+   "allow": [
+    "service-transfer-limits"
+   ]
+  },
+  "commercial-pinned-sockets": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/transport/ipLiteral.ts",
+    "packages/commercial/src/transport/pinnedTransfer.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "IP literal classification and pinned HTTP connections; no account or access policy.",
+   "authorities": [
+    "net"
+   ],
+   "allow": [
+    "service-transfer-limits"
+   ]
+  },
+  "service-origin-validation": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/transport/validatedOrigin.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "One origin, address classification and DNS pinning policy for connector, OCR and plugin traffic. Socket and HTTP adapters remain separate.",
+   "allow": [
+    "commercial-pinned-sockets"
+   ]
+  },
+  "ocr-ticket-codec": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/crypto/ocrTickets.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Versioned OCR result tickets only, including key selection and mandatory owner check. No configuration or persistence access.",
+   "authorities": [
+    "crypto"
+   ]
+  },
+  "gateway-listener-wire": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/transport/gatewayListener.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Gateway HTTP server binding, streaming defaults and loopback handling; route admission remains at the interface.",
+   "authorities": [
+    "net"
+   ]
+  },
+  "gateway-relay-tracing": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/telemetry/relayBindings.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "One in-process owner for route, thread and turn trace bindings. No runner, transport or engine dependencies.",
+   "allow": [
+    "kernel"
+   ]
+  },
+  "web-provider-policy": {
+   "layer": "F0",
+   "match": [
+    "packages/web-react/src/lib/catalogProviderPolicy.ts"
+   ],
+   "scope": [
+    "browser"
+   ],
+   "note": "Model catalog family and option projections shared by chat model pickers. No admin or login code.",
+   "authorities": [
+    "special-case"
+   ]
+  },
+  "web-admin-provider-policy": {
+   "layer": "F0",
+   "match": [
+    "packages/web-react/src/admin/lib/providerPolicy.ts"
+   ],
+   "scope": [
+    "browser"
+   ],
+   "note": "Admin-only presentation policy for account editors, pools, usage and notices. Does not grant permissions or make requests.",
+   "authorities": [
+    "special-case"
+   ]
+  },
+  "service-transfer-limits": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/transport/transferLimits.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Finite transfer budgets shared by account traffic and origin-pinned connections. LimitRegistry only; no network or environment access.",
+   "allow": [
+    "kernel"
    ]
   }
  }

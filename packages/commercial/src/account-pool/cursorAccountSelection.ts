@@ -1,5 +1,6 @@
 /** Shared, dependency-light Cursor pool selection. Keep Box model resolution
  * out of the full external proxy module and its unrelated runtime imports. */
+import { accountCapabilities } from "../providers/accountCapabilities.js";
 import type { AccountRow } from "./store.js";
 import { computeCursorSlotWeight, cursorModelFamily } from "./cursorQuota.js";
 
@@ -17,7 +18,7 @@ export function cursorSelectableAccounts(args: {
 }): Array<{ row: AccountRow; weight: number }> {
   const nowMs = args.now.getTime();
   let eligible = args.accounts.filter((row) => {
-    if (row.provider !== "cursor") return false;
+    if (!accountCapabilities(row.provider).usesSand) return false;
     if (row.status !== "active") return false;
     if (!row.cursor_sand_enabled) return false;
     if (row.cooldown_until && row.cooldown_until.getTime() > nowMs) return false;

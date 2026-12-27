@@ -5,7 +5,7 @@
  */
 import type { Dispatcher } from "undici";
 
-import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
+import { directEgressDispatcher } from "../transport/directEgress.js";
 
 export const OMNI_MODERATION_URL = "https://api.openai.com/v1/moderations";
 export const OMNI_MODERATION_MODEL = "omni-moderation-latest";

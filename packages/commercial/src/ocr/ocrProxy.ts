@@ -5,7 +5,9 @@
  * cancellation and the completion barrier; provider result URLs are mirrored
  * into master-owned files before a job becomes completed.
  */
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { ocrSettings } from '../configRegistry/ocrSettings.js'
+import { parseTicketKeys, openTicket, sealTicket, type TicketPayload, type TicketKey } from '../crypto/ocrTickets.js'
 import { type Stats, createReadStream } from 'node:fs'
 import { rm, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -18,11 +20,11 @@ import {
   sleep as kernelSleep,
 } from '@openclaude/kernel'
 
-import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { directEgressDispatcher } from '../transport/directEgress.js'
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
 } from '../auth/containerIdentity.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from '../http/util.js'
 import { rootLogger } from '../logging/logger.js'
@@ -58,8 +60,6 @@ const FILE_NOT_READY_PREFIX = 'file_url is not reachable or the file cannot be r
 const log = rootLogger.child({ subsys: 'scnet-ocr' })
 
 type HandlerCtx = { hostUuid: string; boundIp: string }
-type TicketPayload = { v: 1 | 2; uid: number; job: string }
-type TicketKey = { kid: string; key: Buffer }
 
 export interface OcrProxyDeps {
   identityRepo: ContainerIdentityRepo
@@ -138,69 +138,6 @@ async function readJson(req: IncomingMessage, maxBytes = 16 * 1024): Promise<any
   }
 }
 
-function parseTicketKeys(raw: string): TicketKey[] {
-  const keys = raw
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .map((entry) => {
-      const split = entry.indexOf(':')
-      if (split <= 0) throw new Error('invalid ticket key entry')
-      const kid = entry.slice(0, split)
-      const key = Buffer.from(entry.slice(split + 1), 'base64')
-      if (!/^[A-Za-z0-9_-]{1,32}$/.test(kid) || key.length !== 32) {
-        throw new Error('invalid ticket key')
-      }
-      return { kid, key }
-    })
-  if (keys.length === 0) throw new Error('no ticket keys configured')
-  return keys
-}
-
-function sealTicket(payload: TicketPayload, key: TicketKey): string {
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', key.key, iv)
-  cipher.setAAD(Buffer.from(key.kid))
-  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(payload)), cipher.final()])
-  return [
-    key.kid,
-    iv.toString('base64url'),
-    ciphertext.toString('base64url'),
-    cipher.getAuthTag().toString('base64url'),
-  ].join('.')
-}
-
-function openTicket(ticket: unknown, uid: number, keys: TicketKey[]): TicketPayload {
-  if (typeof ticket !== 'string' || ticket.length > 2048) throw new Error('invalid_ticket')
-  const [kid, ivRaw, ciphertextRaw, tagRaw, extra] = ticket.split('.')
-  if (!kid || !ivRaw || !ciphertextRaw || !tagRaw || extra !== undefined)
-    throw new Error('invalid_ticket')
-  const key = keys.find((candidate) => candidate.kid === kid)
-  if (!key) throw new Error('invalid_ticket')
-  try {
-    const iv = Buffer.from(ivRaw, 'base64url')
-    const ciphertext = Buffer.from(ciphertextRaw, 'base64url')
-    const tag = Buffer.from(tagRaw, 'base64url')
-    if (iv.length !== 12 || tag.length !== 16) throw new Error('invalid_ticket')
-    const decipher = createDecipheriv('aes-256-gcm', key.key, iv)
-    decipher.setAAD(Buffer.from(kid))
-    decipher.setAuthTag(tag)
-    const payload = JSON.parse(
-      Buffer.concat([decipher.update(ciphertext), decipher.final()]).toString('utf8'),
-    )
-    if (
-      (payload?.v !== 1 && payload?.v !== 2) ||
-      payload?.uid !== uid ||
-      typeof payload?.job !== 'string'
-    ) {
-      throw new Error('invalid_ticket')
-    }
-    return payload as TicketPayload
-  } catch {
-    throw new Error('invalid_ticket')
-  }
-}
-
 async function jsonOf(response: Response): Promise<any> {
   const text = await response.text()
   if (!text) return {}
@@ -247,9 +184,7 @@ function publicStatus(ticket: string, job: OcrJob): Record<string, unknown> {
 export function makeOcrProxyHandler(deps: OcrProxyDeps): OcrProxyHandler {
   const fetchImpl = deps.fetchImpl ?? fetch
   const apiBase = (deps.apiBaseUrl ?? SCNET_API_BASE).replace(/\/$/, '')
-  const apiKey = deps.apiKey ?? process.env.OC_SCNET_OCR_API_KEY ?? ''
-  const keyConfig = deps.ticketKeys ?? process.env.OC_OCR_TICKET_KEYS ?? ''
-  const resultDir = deps.resultDir ?? process.env.OC_OCR_RESULT_DIR ?? ''
+  const { apiKey, keyConfig, resultDir } = ocrSettings(deps)
   const now = deps.now ?? Date.now
   const sleep = deps.sleep ?? ((delayMs: number) => kernelSleep(delayMs))
   const materializations = new Map<string, Promise<void>>()
@@ -432,7 +367,7 @@ export function makeOcrProxyHandler(deps: OcrProxyDeps): OcrProxyHandler {
 
     let identity: { containerId: number; userId: number }
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx)
     } catch (error) {
       if (error instanceof ContainerIdentityError) {
         sendErr(res, 401, 'UNAUTHORIZED', 'container identity verification failed', requestId)

@@ -13,8 +13,8 @@
  *   - Supports both local docker bridge HTTP and remote compute-pool mTLS tunnel (denies revoked hosts).
  */
 
-import { createHmac } from 'node:crypto'
-import { request as defaultHttpRequest } from 'node:http'
+import { computeBridgeNonce } from '../bridgeSecret.js'
+import { openContainerBridge, type BridgeRequest } from '../transport/containerHttp.js'
 import type { TLSSocket } from 'node:tls'
 import { buildSignedInternalBridgeHeaders } from '@openclaude/gateway'
 import {
@@ -70,7 +70,7 @@ export interface ContainerInternalClientDeps {
   getHostById?: (id: string) => Promise<ComputeHostRow | null>
   tunnelDial?: typeof defaultTunnelDial
   rowToTarget?: typeof hostRowToTarget
-  httpRequestImpl?: typeof defaultHttpRequest
+  httpRequestImpl?: BridgeRequest
   /** Test seam ONLY: override container IP/port allowlist for 127.0.0.1 ephemeral servers. */
   isEndpointAllowed?: (status: V3ContainerStatus) => boolean
 }
@@ -110,9 +110,7 @@ export function buildContainerBridgeHeaders(
       headers[k] = v
     }
   }
-  const bridgeNonce = createHmac('sha256', bridgeSecret)
-    .update(String(containerId))
-    .digest('hex')
+  const bridgeNonce = computeBridgeNonce(bridgeSecret, containerId)
   const bodyBuf = Buffer.isBuffer(body) ? body : Buffer.alloc(0)
   const bodyLen = Buffer.isBuffer(body) ? body.length : body
 
@@ -169,18 +167,10 @@ async function sendLocalRequest(
   const connectMs = input.connectTimeoutMs ?? DEFAULT_CONNECT_MS
   const idleMs = input.idleTimeoutMs ?? DEFAULT_IDLE_MS
   const maxBytes = input.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES
-  const requestImpl = deps.httpRequestImpl ?? defaultHttpRequest
+  const requestImpl = deps.httpRequestImpl
 
   return await new Promise<ContainerInternalResponse>((resolve, reject) => {
-    const upstream = requestImpl({
-      host: status.boundIp,
-      port: status.port,
-      method: input.method,
-      path: input.pathAndQuery,
-      headers,
-      family: 4,
-      timeout: connectMs,
-    })
+    const upstream = openContainerBridge(requestImpl, status, input.method, input.pathAndQuery, headers, connectMs)
     let settled = false
     const finishOk = (resp: ContainerInternalResponse) => {
       if (settled) return

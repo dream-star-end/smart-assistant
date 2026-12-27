@@ -16,6 +16,7 @@
  * vector store; this env still names the model the new process will embed with.
  */
 
+import { embeddingInputs } from "../configRegistry/embeddingSettings.js";
 import {
   GEMINI_EMBEDDING_2_DIMENSIONS,
   GEMINI_EMBEDDING_2_MODEL,
@@ -53,7 +54,7 @@ export interface CoreMemoryEmbeddingEnvOptions {
 }
 
 export function buildCoreMemoryEmbeddingContainerEnv(
-  sourceEnv: NodeJS.ProcessEnv = process.env,
+  sourceEnv: NodeJS.ProcessEnv = embeddingInputs(),
   opts: CoreMemoryEmbeddingEnvOptions = {},
 ): string[] {
   const geminiKey = Object.prototype.hasOwnProperty.call(opts, "geminiApiKey")
@@ -100,5 +101,5 @@ export function appendCoreMemoryEmbeddingEnv(
   env: string[],
   opts: CoreMemoryEmbeddingEnvOptions = {},
 ): void {
-  env.push(...buildCoreMemoryEmbeddingContainerEnv(process.env, opts));
+  env.push(...buildCoreMemoryEmbeddingContainerEnv(undefined, opts));
 }

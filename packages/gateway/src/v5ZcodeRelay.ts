@@ -4,7 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { sendJson } from "@openclaude/kernel";
 import { TRACE_ID_HEADER, ZCODE_RELAY_PREFIX } from "@openclaude/protocol";
-import { routeRelayTrace } from "./relayTrace.js";
+import { routeRelayTrace } from "./telemetry/relayBindings.js";
 import { isLoopbackRemoteAddress } from "./v3CodexRelay.js";
 
 export const V5_ZCODE_RELAY_PREFIX = ZCODE_RELAY_PREFIX;

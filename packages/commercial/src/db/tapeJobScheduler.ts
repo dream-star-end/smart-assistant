@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 import type { Pool } from "pg";
-import { EVENTS } from "../admin/alertEvents.js";
+import { EVENTS } from "../types/alertEvents.js";
 import { enqueueAlert } from "../admin/alertOutbox.js";
 import {
   claimDueMaterializationJobs,

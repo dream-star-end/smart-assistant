@@ -29,7 +29,7 @@
 
 import type { QueryResultRow } from "pg";
 import { query } from "../db/queries.js";
-import { getRuntimeChannel } from "../runtimeChannel.js";
+import { getRuntimeChannel } from "../configRegistry/runtimeChannel.js";
 import type { AccountStatus } from "./store.js";
 import {
   DEFAULT_POLICY,

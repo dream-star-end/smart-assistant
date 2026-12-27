@@ -1,3 +1,4 @@
+import { miniMaxMediaSources } from '../configRegistry/integrationSettings.js'
 import { readFileSync } from 'node:fs'
 
 import { type Logger, rootLogger } from '../logging/logger.js'
@@ -25,7 +26,7 @@ export interface MiniMaxMediaKey {
 const KEY_RE = /^[\x21-\x7e]{1,512}$/
 
 export function resolveMiniMaxMediaKey(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = miniMaxMediaSources(),
   read: (path: string) => string = (p) => readFileSync(p, 'utf8'),
 ): MiniMaxMediaKey {
   const file = env.MINIMAX_MEDIA_KEY_FILE?.trim()

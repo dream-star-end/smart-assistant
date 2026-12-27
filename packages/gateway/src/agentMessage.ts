@@ -13,7 +13,7 @@ import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import { resolveIdentityCompat, assertIdentityCompatReady } from '@openclaude/protocol'
 import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isIPv4 } from 'node:net'
+import { bridgePeer } from './transport/gatewayListener.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import type { OutboundMessage } from '@openclaude/protocol'
 import { isHiddenSystemAgentId } from './agentVisibility.js'
@@ -168,11 +168,12 @@ export function checkBridgeBypass(this: AgentMessageHost, req: IncomingMessage, 
   // Codex R1/R2 SHOULD-3:形态校验与 /healthz 保持一致,防止 env 写错时 bypass 只
   // 看非空就放行(healthz 广播 ready 但 bypass 因细节 reject 会造成哑锁)。
   // 用 net.isIPv4 严格校验,不用松正则 —— out-of-range octet 也要拒。
-  if (!isIPv4(TRUST_BRIDGE_IP)) return false
+  const matchesBridge = bridgePeer(TRUST_BRIDGE_IP)
+  if (!matchesBridge) return false
   if (!/^[1-9][0-9]{0,18}$/.test(OC_CONTAINER_ID)) return false
   if (!/^[0-9a-f]{64}$/i.test(OC_BRIDGE_NONCE)) return false
   const remoteIp = req.socket.remoteAddress || ''
-  if (remoteIp !== TRUST_BRIDGE_IP && remoteIp !== `::ffff:${TRUST_BRIDGE_IP}`) return false
+  if (!matchesBridge(remoteIp)) return false
   const m = req.method || ''
   const p = url.pathname
   if (!matchBridgeApiAllowlist(p, m)) return false

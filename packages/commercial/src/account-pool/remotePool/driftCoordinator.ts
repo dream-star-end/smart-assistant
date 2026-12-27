@@ -29,7 +29,7 @@ import {
  */
 import type { Pool, PoolClient } from 'pg'
 import { hasPinnedCliUpgrade } from './cliReverification.js'
-import { EVENTS } from '../../admin/alertEvents.js'
+import { EVENTS } from '../../types/alertEvents.js'
 import { legacyProfileEngineForAuthority, loadRemoteDriverRegistry } from './registry.js'
 import {
   SHA256_RE,

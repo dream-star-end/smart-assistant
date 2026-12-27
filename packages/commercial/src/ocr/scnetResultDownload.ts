@@ -2,14 +2,15 @@ import { randomUUID } from 'node:crypto'
 import type { Dirent } from 'node:fs'
 import { lstat, mkdir, open, readdir, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
-import { type Dispatcher, fetch as undiciFetch } from 'undici'
+import type { Dispatcher } from 'undici'
+import { sendPinnedTransfer } from '../transport/pinnedTransfer.js'
 
 import {
   type DnsResolver,
   type PinnedAddress,
   makePinnedDispatcher,
   resolvePinnedAddress,
-} from '../connectors/outboundPolicy.js'
+} from '../transport/validatedOrigin.js'
 import type { ExpiredOcrArtifact, OcrJob } from './ocrStore.js'
 
 export const OCR_RESULT_RETENTION_MS = 7 * 24 * 60 * 60_000
@@ -61,15 +62,10 @@ export async function downloadScnetResultJson(
   const url = resultUrl(rawUrl)
   const pin = await resolvePinnedAddress(url.hostname, deps.resolver)
   const dispatcher = (deps.makeDispatcher ?? makePinnedDispatcher)(pin) as CloseableDispatcher
-  const fetchImpl =
-    deps.fetchImpl ??
-    ((input: string, init: Record<string, unknown>) =>
-      undiciFetch(input, init as never) as unknown as Promise<Response>)
+  const fetchImpl = deps.fetchImpl
   try {
-    const response = await fetchImpl(url.toString(), {
+    const response = await sendPinnedTransfer(fetchImpl, url, dispatcher, {
       method: 'GET',
-      redirect: 'error',
-      dispatcher,
     })
     if (!response.ok) {
       throw new ScnetResultHttpError(

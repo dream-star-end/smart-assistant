@@ -19,7 +19,7 @@
  * 视为缺 capability。
  */
 
-import type { Dispatcher } from 'undici'
+import { readContainerCapabilities } from '../transport/containerHealth.js'
 import type { V3ContainerStatus } from '../agent-sandbox/v3supervisor.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 
@@ -82,11 +82,7 @@ async function defaultFetchHealthz(
   port: number,
   timeoutMs: number,
 ): Promise<HealthzResponse> {
-  const res = await fetch(`http://${boundIp}:${port}/healthz`, {
-    method: 'GET',
-    signal: AbortSignal.timeout(timeoutMs),
-    dispatcher: directEgressDispatcher(),
-  } as RequestInit & { dispatcher: Dispatcher })
+  const res = await readContainerCapabilities(boundIp, port, timeoutMs, directEgressDispatcher)
   if (!res.ok) throw new Error(`/healthz status=${res.status}`)
   return (await res.json()) as HealthzResponse
 }

@@ -24,7 +24,7 @@ import { recordOrgAuditEvent } from "./orgAudit.js";
 import { getOrgLedgerPort } from "../db/orgLedgerPort.js";
 import { grantOrgSubscriptionTx } from "./orgSubscriptions.js";
 import { enqueueAlert } from "../admin/alertOutbox.js";
-import { EVENTS } from "../admin/alertEvents.js";
+import { EVENTS } from "../types/alertEvents.js";
 
 /**
  * 自助开通新建 org 的默认席位上限。**与 orgs.ts::createOrg 的 maxMembers 默认(100)一致**——

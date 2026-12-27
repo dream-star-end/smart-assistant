@@ -11,7 +11,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import { spawn } from "node:child_process";
 import { promises as fs } from "node:fs";
-import net from "node:net";
+import { parseIpLiteral } from '../transport/ipLiteral.js'
 import os from "node:os";
 import path from "node:path";
 import { createLimitRegistry, sleep, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
@@ -140,7 +140,7 @@ export const DESKTOP_ORIGIN_SAN_LOCAL = "DNS:localhost,IP:127.0.0.1";
 export function desktopOriginSanString(publicHost?: string | null): string {
   const host = typeof publicHost === "string" ? publicHost.trim() : "";
   if (!host) return DESKTOP_ORIGIN_SAN_LOCAL;
-  if (net.isIP(host)) return `IP:${host},${DESKTOP_ORIGIN_SAN_LOCAL}`;
+  if (parseIpLiteral(host)) return `IP:${host},${DESKTOP_ORIGIN_SAN_LOCAL}`;
   if (/[\s,/=]/.test(host)) return DESKTOP_ORIGIN_SAN_LOCAL;
   return `DNS:${host},${DESKTOP_ORIGIN_SAN_LOCAL}`;
 }
@@ -166,7 +166,7 @@ export async function originCertCoversHost(certPem: string, host: string): Promi
   const h = host.trim();
   if (!h) return true;
   const { dns, ip } = await extractSanEntries(certPem);
-  if (net.isIP(h)) {
+  if (parseIpLiteral(h)) {
     return ip.some((x) => x.toLowerCase() === h.toLowerCase());
   }
   return dns.some((x) => x.toLowerCase() === h.toLowerCase());

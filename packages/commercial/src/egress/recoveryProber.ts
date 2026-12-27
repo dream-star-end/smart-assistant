@@ -42,7 +42,8 @@
 import { recoveryProbeIntervalMs } from '../configRegistry/providerMonitoring.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { STATIC_KEY_PROVIDERS, type StaticKeyProviderSpec } from '@openclaude/protocol'
-import { request } from 'undici'
+import type { request } from 'undici'
+import { probeProviderRecovery } from '../transport/egressProbes.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import { query as _query } from '../db/queries.js'
 import { recordProviderProbeSuccess as _recordSuccess } from '../http/proxy/providerHealthSink.js'
@@ -156,7 +157,7 @@ function completedInference(value: unknown): boolean {
 export async function requestRecoveryProbe(
   spec: StaticKeyProviderSpec,
   key: string,
-  send: typeof request = request,
+  send?: typeof request,
 ): Promise<RecoveryProbeResult> {
   const meta = STATIC_PROVIDER_META[spec.id]
   const dispatcher = meta.egress === 'direct' ? directEgressDispatcher() : undefined
@@ -168,18 +169,9 @@ export async function requestRecoveryProbe(
   for (const candidate of probeCandidates(spec)) {
     model = candidate
     try {
-      const res = await send(spec.upstreamEndpoint, {
-        method: 'POST',
-        dispatcher,
-        headers,
-        body: JSON.stringify({
-          model,
-          max_tokens: PROBE_MAX_TOKENS,
-          messages: [{ role: 'user', content: 'ping' }],
-        }),
-        headersTimeout: PROBE_TIMEOUT_MS,
-        bodyTimeout: PROBE_TIMEOUT_MS,
-      })
+      const res = await probeProviderRecovery(
+        send, spec.upstreamEndpoint, dispatcher, headers, model, PROBE_MAX_TOKENS, PROBE_TIMEOUT_MS,
+      )
       statusCode = res.statusCode
       const chunks: Buffer[] = []
       let bytes = 0

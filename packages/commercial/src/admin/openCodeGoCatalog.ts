@@ -1,3 +1,4 @@
+import { matchesCcbRoute } from '../providers/engineRouting.js'
 import {
   OPENCODE_GO_EXTRA_MODELS,
   getStaticProvider,
@@ -464,10 +465,7 @@ async function applyGoModel(db: PoolClient, model: (typeof GO_CATALOG_MODELS)[nu
     return
   }
   if (
-    entry.engine !== 'ccb' ||
-    entry.provider_id !== 'opencodego' ||
-    entry.upstream_model_id !== model.upstreamModelId ||
-    entry.context_window !== model.contextWindow ||
+    !matchesCcbRoute(entry, 'opencodego', model.upstreamModelId, model.contextWindow) ||
     !same(canonicalJson(entry.capability_profile), canonicalJson(profile)) ||
     entry.capability_schema_version !== 1
   )
@@ -510,12 +508,7 @@ async function applyGemini(db: PoolClient, mode: Mode) {
   const current = canonicalJson(entry.capability_profile)
   const wanted = on ? target : legacy
   const other = on ? legacy : target
-  if (
-    entry.engine !== 'ccb' ||
-    entry.provider_id !== 'opencodego' ||
-    entry.upstream_model_id !== GEMINI_GO_MODEL_ID ||
-    entry.context_window !== 1_000_000
-  )
+  if (!matchesCcbRoute(entry, 'opencodego', GEMINI_GO_MODEL_ID, 1_000_000))
     throw new Error('Gemini 4: refuses drifted catalog')
   if (!same(current, canonicalJson(wanted))) {
     if (!same(current, canonicalJson(other)))

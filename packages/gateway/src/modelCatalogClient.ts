@@ -40,7 +40,7 @@ import { dirname, join } from 'node:path'
 
 import { Value } from '@sinclair/typebox/value'
 import { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH, MODEL_CATALOG_PROJECTION_FORMAT, BOX_NATIVE_CONTEXT_OWNER, PublicModelEngineSchema, isBoxApiModel } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
 import { createLogger } from './logger.js'
 import { resolveConnectorEndpoint } from './ocConnectorsClient.js'
 
@@ -199,7 +199,7 @@ interface Snapshot {
 
 export interface ModelCatalogClientDeps {
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   now?: () => number
   /** LKG 落盘路径覆盖(测试)。生产 = `$OPENCLAUDE_HOME/model-catalog-lkg.json`。 */
   lkgPath?: string
@@ -255,7 +255,7 @@ export class ModelCatalogClient {
   }
 
   private readonly env?: NodeJS.ProcessEnv
-  private readonly fetcher: typeof undiciRequest
+  private readonly fetcher?: MasterRequest
   private readonly now: () => number
   private readonly lkgPath: string
   private readonly ttlMs: number
@@ -278,7 +278,7 @@ export class ModelCatalogClient {
       // still fails closed through `configured`/ModelCatalogUnavailableError.
     }
     this.env = resolvedEnv
-    this.fetcher = deps.fetcher ?? undiciRequest
+    this.fetcher = deps.fetcher
     this.now = deps.now ?? Date.now
     this.lkgPath = deps.lkgPath ?? defaultLkgPath(sourceEnv)
     this.ttlMs = deps.ttlMs ?? CATALOG_TTL_MS
@@ -633,11 +633,7 @@ export class ModelCatalogClient {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
-      const res = await this.fetcher(`${base}${path}`, {
-        method: 'GET',
-        headers: { authorization: `Bearer ${bearer}` },
-        signal: controller.signal,
-      })
+      const res = await readMasterStream(`${base}${path}`, bearer, controller.signal, this.fetcher?.bind(this))
       const text = await readBoundedText(res.body, MAX_BODY_BYTES)
       if (res.statusCode !== 200) {
         throw new ModelCatalogUnavailableError(`master returned ${res.statusCode}`)

@@ -8,6 +8,7 @@
  * 鉴权:GET requireAdmin;PUT requireAdminVerifyDb(与 pricing.ts 同款分层)。
  */
 
+import { isEgressSplitEnabled } from "../../configRegistry/bootSettings.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
 import { admitRequest } from "../../middleware/requestAdmission.js";
@@ -74,7 +75,7 @@ export async function fetchInflightStats(): Promise<StatsResult> {
     const snap = snapshotInflight();
     return { by_model: snap.by_model, source, started_at: snap.started_at };
   };
-  if (process.env.OC_EGRESS_SPLIT !== "1") return local("local");
+  if (!isEgressSplitEnabled()) return local("local");
   // 地址推导与 egress bind 用同一权威函数(内部按 OC_RUNTIME_CHANNEL 判定),不猜 env。
   const url = `http://${ocGatewayIpForChannel()}:${ocInternalProxyPortForChannel()}/internal/v5/egress-stats`;
   try {

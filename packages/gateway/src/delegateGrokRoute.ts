@@ -17,7 +17,7 @@ import {
   DELEGATE_GROK_ROUTE_RENEW_PATH as RENEW_PATH,
   isGrokEngineModel,
 } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 /**
  * Whether a local delegate turn must mint a master Grok relay route.
@@ -86,22 +86,18 @@ interface FetchResult {
 }
 
 async function postJson(
-  fetcher: typeof undiciRequest,
+  fetcher: MasterRequest | undefined,
   url: string,
   bearer: string,
   body: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<FetchResult> {
-  const response = await fetcher(url, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${bearer}`,
-      'content-type': 'application/json; charset=utf-8',
-    },
+  const response = await postMasterJson(url, {
+    bearer,
+    utf8: true,
     body: JSON.stringify(body),
-    headersTimeout: timeoutMs,
-    bodyTimeout: timeoutMs,
-  })
+    inactivityMs: timeoutMs,
+  }, fetcher)
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of response.body) {
@@ -126,7 +122,7 @@ function errorText(result: FetchResult): string {
 }
 
 function scheduleReleaseUntilAck(args: {
-  fetcher: typeof undiciRequest
+  fetcher: MasterRequest | undefined
   baseUrl: string
   bearer: string
   routeToken: string
@@ -174,7 +170,7 @@ export async function acquireDelegateGrokRoute(args: {
   sessionId?: string
   log: DelegateGrokRouteLog
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   heartbeatMs?: number
   /** Test seam; production starts at one second and backs off to 30 seconds. */
   releaseRetryMs?: number
@@ -189,7 +185,7 @@ export async function acquireDelegateGrokRoute(args: {
       reason: 'master 内部通道未配置(OPENCLAUDE_V3_MASTER_BASE_URL/TOKEN 缺失),无法铸造 grok relay route',
     }
   }
-  const fetcher = args.fetcher ?? undiciRequest
+  const fetcher = args.fetcher
   const sessionId =
     typeof args.sessionId === 'string' && SESSION_ID_RE.test(args.sessionId)
       ? args.sessionId

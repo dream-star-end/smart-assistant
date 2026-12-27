@@ -37,7 +37,7 @@ import {
   parseQuotaBackoffPctEnv,
   pickCodexAccountForBindingInTx,
 } from './scheduler.js'
-import { getRuntimeChannel } from '../runtimeChannel.js'
+import { getRuntimeChannel } from '../configRegistry/runtimeChannel.js'
 import {
   type AccountPlan,
   type CodexTokenSnapshot,

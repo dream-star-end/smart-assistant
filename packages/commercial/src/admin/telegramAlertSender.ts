@@ -1,3 +1,4 @@
+import { postTelegramAlert } from '../transport/alertDelivery.js'
 /**
  * M4 / P1-4 — Telegram Bot 告警发送。
  *
@@ -53,16 +54,7 @@ export async function sendTelegramAlert(input: TelegramSendInput): Promise<void>
   const timer = setTimeout(() => ctrl.abort(), REQUEST_TIMEOUT_MS)
   let resp: Response
   try {
-    resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: chatId,
-        text: truncated,
-        disable_web_page_preview: true,
-      }),
-      signal: ctrl.signal,
-    })
+    resp = await postTelegramAlert(url, chatId, truncated, ctrl.signal)
   } catch (err) {
     clearTimeout(timer)
     const msg = (err as Error)?.message ?? String(err)

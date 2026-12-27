@@ -7,7 +7,7 @@
  * account. Every knob can be overridden by env within a fixed ceiling; an
  * invalid value is reported and ignored so a typo cannot stop egress startup.
  */
-import { resolveConfigWithLegacy } from "../../configRegistry/index.js";
+import { boxCapacityInputs, type BoxCapacityInputs } from "../../configRegistry/boxCapacity.js";
 import { rootLogger } from "../../logging/logger.js";
 
 const log = rootLogger.child({ subsys: "box-capacity" });
@@ -37,18 +37,16 @@ const HIGH_CONCURRENCY: BoxCapacityPolicy = {
   maxRunsPerAccount: 10, maxRunsPerUser: 10, proxyConcurrency: 20, proxyRatePerMinute: 120,
 };
 
-export function isSelfhostEgressFlavor(env: NodeJS.ProcessEnv): boolean {
-  return env.SELFHOST_CURSOR_EGRESS === "1" || env.OC_SELFHOST_CURSOR_EGRESS === "1";
-}
+export { isSelfhostEgressFlavor } from "../../configRegistry/boxCapacity.js";
 
 export function validRunCapacity(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 1
     && (value as number) <= BOX_RUNS_CEILING;
 }
 
-function readInt(env: NodeJS.ProcessEnv, name: string, min: number, max: number,
+function readInt(env: BoxCapacityInputs, name: keyof BoxCapacityInputs["overrides"], min: number, max: number,
   fallback: number | null): number | null {
-  const raw = env[name];
+  const raw = env.overrides[name];
   if (raw === undefined || raw.trim() === "") return fallback;
   const value = /^[0-9]{1,6}$/.test(raw.trim()) ? Number(raw.trim()) : Number.NaN;
   if (!Number.isSafeInteger(value) || value < min || value > max) {
@@ -58,12 +56,18 @@ function readInt(env: NodeJS.ProcessEnv, name: string, min: number, max: number,
   return value;
 }
 
-export function resolveBoxCapacityPolicy(env: NodeJS.ProcessEnv = process.env): BoxCapacityPolicy {
-  const profile = resolveConfigWithLegacy<"default" | "high-concurrency">(
-    "box_egress_capacity_profile",
-    () => (isSelfhostEgressFlavor(env) ? "high-concurrency" : undefined),
-    { env },
-  );
+export function resolveBoxCapacityPolicy(env?: NodeJS.ProcessEnv): BoxCapacityPolicy {
+  return resolveCapacity(boxCapacityInputs(env));
+}
+
+/** Keep the source selected at request start; resolve overrides after the await. */
+export function boxCapacityReader(env?: NodeJS.ProcessEnv): () => BoxCapacityPolicy {
+  const inputs = boxCapacityInputs(env);
+  return () => resolveCapacity(inputs);
+}
+
+function resolveCapacity(env: BoxCapacityInputs): BoxCapacityPolicy {
+  const profile = env.profile;
   const base = profile === "high-concurrency" ? HIGH_CONCURRENCY : COMMERCIAL;
   const maxRunsPerAccount = readInt(env, "OC_BOX_MAX_RUNS_PER_ACCOUNT", 1, BOX_RUNS_CEILING,
     base.maxRunsPerAccount)!;

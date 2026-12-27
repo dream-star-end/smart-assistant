@@ -24,7 +24,7 @@
  * chars,truncate 不丢精度。
  */
 
-import { Agent, request as defaultHttpRequest } from "node:http"
+import { createChannelBridgePool, type BridgeRequest } from '../transport/containerHttp.js'
 import type { IncomingMessage } from "node:http"
 
 import { isPlatformContainerIp } from "../containerNet.js"
@@ -52,7 +52,7 @@ export function defaultIsHostAllowed(host: string): boolean {
 }
 
 /** node:http.request 的最小 typing(默认 `import {request}` 即可,测试可注入 mock)。 */
-export type HttpRequestImpl = typeof defaultHttpRequest
+export type HttpRequestImpl = BridgeRequest
 
 export interface MakeNodeHttpContainerTransportOptions {
   /**
@@ -91,12 +91,12 @@ export function makeNodeHttpContainerTransport(
 ): ContainerTransport {
   const log = (opts.logger ?? rootLogger).child({ subsys: "wechatContainerTransport" })
   const isHostAllowed = opts.isHostAllowed ?? defaultIsHostAllowed
-  const httpRequestImpl = opts.httpRequestImpl ?? defaultHttpRequest
+  const injected = opts.httpRequestImpl
   const keepAliveMsecs = opts.keepAliveMsecs ?? DEFAULT_KEEP_ALIVE_MSECS
   const maxSockets = opts.maxSockets ?? 16
 
   // node:http.Agent 的 keep-alive 池由 transport 实例持有,master 进程生命周期复用。
-  const agent = new Agent({ keepAlive: true, keepAliveMsecs, maxSockets })
+  const httpRequestImpl = createChannelBridgePool(injected, keepAliveMsecs, maxSockets)
 
   // 请求执行体(POST/GET 共用):HMAC/身份 header 由调用方(inboundDispatcher / dispatch
    // containerDispatchClient)组装并塞进 headers;本层只管 SSRF 白名单 + 绝对 deadline +
@@ -150,7 +150,6 @@ export function makeNodeHttpContainerTransport(
             method,
             path,
             headers: reqHeaders,
-            agent,
           },
           (res: IncomingMessage) => {
             const chunks: Buffer[] = []
