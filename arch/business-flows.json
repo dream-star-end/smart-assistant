@@ -1317,7 +1317,8 @@
         "packages/gateway/src/__tests__/webRootOverlay.test.ts",
         "packages/gateway/src/__tests__/staticAssetsPool.test.ts",
         "packages/gateway/src/__tests__/showcaseFrameHeaders.test.ts",
-        "packages/gateway/src/__tests__/releaseJobStore.test.ts"
+        "packages/gateway/src/__tests__/releaseJobStore.test.ts",
+        "scripts/__tests__/v5ReleaseSafety.test.ts"
       ],
       "targets": [
         "master",

@@ -221,7 +221,7 @@ describe('sessionSubmit wiring', () => {
     return i
   }
   it('turn authority starts after the policy lease is written and ends before it stops', () => {
-    assert.ok(at('contextTurn = contextAuthorities.beginTurn(') > at('memoryTurnPolicyLease = await startMemoryTurnPolicyLease('))
+    assert.ok(at('contextTurn = contextAuthorities.beginTurn(') > at('memoryTurnPolicyLease = await acquireMemoryTurnLease(memoryTurnPolicyRecords, {'))
     assert.ok(at("logicalTurnAbort.signal.addEventListener('abort', () => contextTurn?.rotate()") > at('contextTurn = contextAuthorities.beginTurn('))
     assert.ok(at('contextTurn?.end()') < at('await memoryTurnPolicyLease?.stop()'))
     assert.ok(at('contextTurn?.end()') > at('logicalTurnAbort.signal.addEventListener'))

@@ -653,7 +653,8 @@
         "packages/gateway/src/__tests__/uploadFsOpsSeam.test.ts",
         "packages/gateway/src/__tests__/showcaseFrameHeaders.test.ts",
         "packages/gateway/src/__tests__/staticAssetsPool.test.ts",
-        "packages/gateway/src/__tests__/webRootOverlay.test.ts"
+        "packages/gateway/src/__tests__/webRootOverlay.test.ts",
+        "packages/commercial/src/__tests__/w2MediaCasR2Closure.test.ts"
       ],
       "targets": [
         "Gateway HTTP/WS 服务",
@@ -1618,7 +1619,8 @@
         "packages/commercial/src/__tests__/intelligentUi.test.ts",
         "packages/commercial/src/__tests__/responseRatings.integ.test.ts",
         "packages/commercial/src/__tests__/enginePreheatPreparation.test.ts",
-        "packages/commercial/src/__tests__/sessionRecoveryEvidence.test.ts"
+        "packages/commercial/src/__tests__/sessionRecoveryEvidence.test.ts",
+        "packages/gateway/src/__tests__/preheatSessionOnOpen.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1725,7 +1727,8 @@
         "packages/commercial/src/__tests__/modelCatalogAdmin.integ.test.ts",
         "packages/commercial/src/__tests__/modelCatalogPublication.test.ts",
         "packages/commercial/src/__tests__/modelCatalog.test.ts",
-        "packages/commercial/src/__tests__/modelAuthorityDbGuards.integ.test.ts"
+        "packages/commercial/src/__tests__/modelAuthorityDbGuards.integ.test.ts",
+        "packages/commercial/src/__tests__/boxGptWebCommercial.test.ts"
       ],
       "targets": [
         "Web 模型选择器与账单页",
@@ -2035,7 +2038,8 @@
       "tests": [
         "packages/commercial/src/__tests__/remoteRelayRpc.test.ts",
         "packages/commercial/src/__tests__/remoteRelayHandover.test.ts",
-        "packages/commercial/src/__tests__/w2R2ResidualClosure.test.ts"
+        "packages/commercial/src/__tests__/w2R2ResidualClosure.test.ts",
+        "packages/commercial/src/__tests__/w2StewardClosure.test.ts"
       ],
       "targets": [
         "Commercial Master",
