@@ -1,5 +1,13 @@
 import { request as httpRequest } from 'node:http'
 
+type MemoryHttpOptions = {
+  headers: Record<string, string | number>
+  body?: string
+  timeoutMs: number
+  signal?: AbortSignal
+  freshConnection?: true
+}
+
 /**
  * POST JSON to the in-container gateway over node:http. We deliberately avoid
  * global fetch / undici here: the only knob we need is "wait long enough for the
@@ -10,11 +18,14 @@ import { request as httpRequest } from 'node:http'
 function requestJson(
   method: 'GET' | 'POST',
   url: string,
-  opts: { headers: Record<string, string | number>; body?: string; timeoutMs: number; signal?: AbortSignal },
+  opts: MemoryHttpOptions,
   purpose: 'gateway' | 'semantic',
 ): Promise<{ statusCode: number; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = httpRequest(url, { method, headers: opts.headers, signal: opts.signal }, (res) => {
+    const req = httpRequest(url, {
+      method, headers: opts.headers, signal: opts.signal,
+      agent: opts.freshConnection ? false : undefined,
+    }, (res) => {
       const chunks: Buffer[] = []
       res.on('data', (chunk) => chunks.push(chunk as Buffer))
       res.on('end', () =>
@@ -41,7 +52,7 @@ function requestJson(
 export function requestGatewayJson(
   method: 'GET' | 'POST',
   url: string,
-  opts: { headers: Record<string, string>; body?: string; timeoutMs: number; signal?: AbortSignal },
+  opts: MemoryHttpOptions & { headers: Record<string, string> },
 ) {
   return requestJson(method, url, opts, 'gateway')
 }
@@ -55,16 +66,16 @@ export function postSemanticBatch(
     signal,
     headers: {
       'Content-Type': 'application/json',
-      Authorization: 'Bearer ' + token,
+      Authorization: `Bearer ${token}`,
       'Content-Length': Buffer.byteLength(body),
     },
   }, 'semantic')
 }
 
 export function postRerankChat(baseUrl: string, apiKey: string, body: string, signal: AbortSignal) {
-  return fetch(baseUrl.replace(/\/+$/, '') + '/chat/completions', {
+  return fetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
     body, signal,
   })
 }

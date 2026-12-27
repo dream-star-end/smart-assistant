@@ -203,6 +203,9 @@ async function callAssistantGateway(
         ? await getJsonFromGateway(url, { headers, timeoutMs: ASSISTANT_GATEWAY_TIMEOUT_MS })
         : await postJsonToGateway(url, {
             headers,
+            // A long lookup may leave a retired keep-alive socket in the pool.
+            // Start these side effects on a fresh loopback connection; never replay them.
+            freshConnection: true,
             body: JSON.stringify(opts.body ?? {}),
             timeoutMs: ASSISTANT_GATEWAY_TIMEOUT_MS,
           })

@@ -77,6 +77,7 @@ export function buildToolsSlot(
     hasMcpTool(ctx, 'skill_view')
       ? '`oc-memory core-search` / `session-search` / `archival-add|search|delete`(Bash)。规则见上方 `# Memory`;详情 `skill_view("memory-management")`。'
       : '`oc-memory core-search` / `session-search` / `archival-add|search|delete`(Bash)。规则见上方 `# Memory`。',
+    '语义超时或部分结果不等于没有记忆。仅在确需且授权仍有效时，对原 core-search/project-search 原范围加 `--deep` 复核一次；拒绝或撤权不重试，仍失败说明未核实。',
   ]
   if (
     hasMcpTool(ctx, 'create_reminder')

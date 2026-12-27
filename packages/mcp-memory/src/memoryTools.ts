@@ -477,6 +477,9 @@ function hybridDiagOf(
 }
 
 interface InteractiveSearch {
+  /** CLI and MCP explicitly opt into a single foreground clock. Managed turns
+   * are always foreground, even if their adapter omits this flag. */
+  interactive?: true
   /** Explicit opt-in to the original full search with per-backend deadlines. */
   deep?: boolean
   /** Test seam. The CLI does not accept arbitrary timeouts. */
@@ -493,7 +496,9 @@ async function guardedSearch(
 ): Promise<MemoryToolResult> {
   const denied = await memorySearchPolicyError('core')
   if (denied) return denied
-  const budget = args.deep ? undefined : new SearchBudget(args.searchBudgetMs)
+  const foreground = args.interactive || args.searchBudgetMs !== undefined || isManagedAgentRuntime()
+  const budget = args.deep ? undefined
+    : foreground ? new SearchBudget(args.searchBudgetMs) : SearchBudget.offline()
   let result: MemoryToolResult
   try {
     result = await search(budget)
@@ -512,8 +517,8 @@ async function guardedSearch(
     || telemetry.fallbackReason === 'vector_query_failed'
   if (!incomplete) return result
   const reason = timedOut ? 'timeout' : 'incomplete'
-  const notice = `Semantic search ${timedOut ? 'timed out' : 'was incomplete'}; ` +
-    (args.deep ? 'retry later.' : 'retry with --deep (MCP: deep=true) for full results.')
+  const retry = args.deep ? 'retry later.' : 'retry with --deep (MCP: deep=true) for full results.'
+  const notice = `Semantic search ${timedOut ? 'timed out' : 'was incomplete'}; ${retry}`
   const diag = {
     ...telemetry,
     policyReason: `${scope}_search_${reason}`,

@@ -436,7 +436,7 @@ export async function buildMemorySlotParts(
     userMd: paths.sharedUserMd,
   })
   if (mode === 'project-only') return {
-    instructions: instructions + '\n已暂停自动引用个人记忆。除非用户明确要求，不主动检索或引用个人记忆。',
+    instructions: `${instructions}\n已暂停自动引用个人记忆。除非用户明确要求，不主动检索或引用个人记忆。`,
     index: null,
   }
   if (onDemand || mode === 'narrow') return { instructions, index: null }

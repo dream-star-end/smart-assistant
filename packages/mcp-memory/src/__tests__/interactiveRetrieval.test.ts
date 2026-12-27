@@ -11,6 +11,7 @@ process.env.OPENCLAUDE_HOME = home
 process.env.OC_MEMORY_POLICY_HOME = home
 const { handleCoreSearch, handleProjectSearch } = await import('../memoryTools.js')
 const { MarkdownHybridIndex } = await import('../markdownHybridIndex.js')
+const { SearchBudget } = await import('../searchBudget.js')
 const { MemoryDir, ProjectMemoryLedger, ensureProjectMemoryLedger, writeMemoryTurnPolicy } =
   await import('@openclaude/storage')
 const projectId = '11111111-eeee-4eee-8eee-eeeeeeeeeeee'
@@ -74,6 +75,59 @@ test('empty scope has no inference, even when a vector model is available', asyn
   })
   assert.equal(result.telemetry?.outcome, 'no_match')
   assert.equal(result.telemetry?.semanticBackend, 'fts-only')
+})
+
+test('offline index construction cannot spend the query clock or escape cancellation', async (t) => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  const foreground = new SearchBudget()
+  assert.equal(foreground.indexing, foreground)
+  await foreground.indexing.run(async () => { now += 1_600 })
+  await assert.rejects(foreground.run(async () => { now += 500 }), { name: 'AbortError' })
+  const offline = SearchBudget.offline()
+  assert.notEqual(offline.indexing, offline)
+  assert.equal(offline.indexing.signal, offline.signal)
+  await offline.indexing.run(async () => { now += 5_000 })
+  assert.equal(await offline.run(async () => 2), 2)
+  await assert.rejects(offline.run(async () => { now += 2_100 }), { name: 'AbortError' })
+  assert.ok(offline.indexing.signal.aborted)
+  const stalled = SearchBudget.offline()
+  await stalled.indexing.run(async () => { now += 35_000 })
+  await assert.rejects(stalled.indexing.run(async () => { now += 26_000 }), { name: 'AbortError' })
+  assert.ok(stalled.signal.aborted)
+  let started = false
+  await assert.rejects(stalled.run(async () => { started = true }), { name: 'AbortError' })
+  assert.equal(started, false)
+})
+
+test('cold interactive calls cannot claim a miss, save late rows or start a query after expiry', async () => {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const started: string[] = []
+  const args = {
+    agentId, query: 'preferred seat', interactive: true as const,
+    hybridIndexOptions: {
+      dbPath: join(home, 'cold-interactive.db'),
+      embedder: {
+        modelId: 'mock:cold-core', dimensions: 384,
+        async embed(texts: string[], kind: 'document' | 'query') {
+          started.push(kind)
+          if (started.length === 1) await pending
+          return texts.map(() => Float32Array.of(1, ...new Array(383).fill(0)))
+        },
+      },
+    },
+  }
+  const first = await handleCoreSearch(args)
+  release()
+  assert.equal(first.isError, true)
+  assert.equal(first.telemetry?.policyReason, 'core_search_timeout')
+  assert.doesNotMatch(first.content[0]!.text, /No safe/)
+  assert.deepEqual(started, ['document'])
+  const second = await handleCoreSearch(args)
+  assert.equal(second.telemetry?.qmd?.embeddedChunks, 1)
+  assert.match(second.content[0]!.text, /靠窗/)
+  assert.deepEqual(started, ['document', 'document', 'query'])
 })
 
 before(async () => {
@@ -191,8 +245,8 @@ test('turn opt-out denies project access before search and while results are in 
     assert.equal(result.telemetry?.outcome, 'denied')
     assert.doesNotMatch(result.content[0]!.text, /travel.md|靠窗/)
   } finally {
-    delete process.env.OC_MANAGED_AGENT_RUNTIME
-    delete process.env.OPENCLAUDE_SESSION_KEY
+    Reflect.deleteProperty(process.env, 'OC_MANAGED_AGENT_RUNTIME')
+    Reflect.deleteProperty(process.env, 'OPENCLAUDE_SESSION_KEY')
   }
 })
 
