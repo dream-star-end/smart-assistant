@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
+import { confirmationFollowup } from "./lib/systemActionReply";
 import {
   AccountSwitchNotice, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
   ContainerWebPreview, DesktopEnrollPage, ErrorBanner, ExpertsWorkspaceView, IdentityRecoveryNotice,
@@ -161,10 +162,12 @@ export function renderAuthenticatedWorkspace(
   );
 
   const guardAndSend = useCallback<ComponentProps<typeof AppChatViewport>["guardAndSend"]>(
-    (text, media, replyTo, target, roundtableHandoff, persistentTurn) => {
+    (text, media, replyTo, target, roundtableHandoff, persistentTurn, receiptProposalId) => {
       siteAuth.flushActiveReferral(authRef);
+      const prompt = receiptProposalId ? confirmationFollowup(text, receiptProposalId) : text;
       return backgroundTurn.guardSend(text, media, () =>
-        composerSend.send(text, media, undefined, undefined, replyTo, target, roundtableHandoff, persistentTurn),
+        composerSend.send(prompt, media, undefined, receiptProposalId ? text : undefined,
+          replyTo, target, roundtableHandoff, persistentTurn),
       );
     },
     [siteAuth.flushActiveReferral, authRef, backgroundTurn.guardSend, composerSend.send],

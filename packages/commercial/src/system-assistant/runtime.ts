@@ -8,6 +8,7 @@ import { normalizeConfirmationOrigin } from '../auth/browserConfirmation.js'
 import type { QueryRunner } from '../db/queries.js'
 import { HttpError } from '../http/util.js'
 import { makeSystemActionsBrowserHandler } from './browserHttp.js'
+import { readPersonalConfirmationOrigin } from './personalConfirmationOrigin.js'
 import { currentSystemActionExecutor, persistSystemActionExecutor, recoverStoppedSystemActionExecutors } from './executorIdentity.js'
 import { SystemHelpGrantSigner, type SystemHelpIdentityScope } from './helpGrant.js'
 import type { SystemOperationRegistry } from './operations.js'
@@ -24,6 +25,7 @@ export interface OpenSystemActionsRuntimeDeps {
   registry: SystemOperationRegistry
   jwtSecret: string | Uint8Array
   firstPartyOrigin: string
+  isSelfhost?: boolean
   runner: QueryRunner
   onRecoveryError?: () => void
   env?: NodeJS.ProcessEnv
@@ -145,7 +147,11 @@ export function openSystemActionsRuntime(deps: OpenSystemActionsRuntimeDeps): Sy
     } finally {
       catalogCursorSecret.fill(0)
     }
-    const browser = makeSystemActionsBrowserHandler({ service, runner: deps.runner, jwtSecret: deps.jwtSecret, firstPartyOrigin: origin })
+    const browser = makeSystemActionsBrowserHandler({
+      service, runner: deps.runner, jwtSecret: deps.jwtSecret, firstPartyOrigin: origin,
+      ...(deps.isSelfhost === true && deps.flavor === 'dogfood'
+        ? { personalConfirmationOrigin: readPersonalConfirmationOrigin } : {}),
+    })
     const recover = () => {
       if (!admission || closed) return
       const stoppedIds: string[] = []

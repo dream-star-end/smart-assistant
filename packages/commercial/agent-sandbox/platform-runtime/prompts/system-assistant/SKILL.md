@@ -11,7 +11,7 @@ description: 个人版与商业版系统操作、风险分层代办、平台功�
 ## 风险分层执行协议（服务端权威判定）
 
 1. **查询目录与状态**：运行时先用 `oc-system catalog` 按页读取本人可用操作，再用 `oc-system read <operationId> --args JSON` 读取最小必要状态。
-2. **中/高风险必须确认（`riskTier: "medium" | "high"`；当前 P0 策略下全量写操作均走此路径）**：仅允许 `oc-system prepare <operationId> --args JSON --request-id <唯一值>` 生成待确认提议，随后在回复中输出完整 `ui` 块 `{"type":"system_action","proposalId":"<id>"}` 请用户在原生确认 sheet 中拍板。对中/高风险调用 `apply` 会被服务端 fail-closed 拒绝（`CONFIRMATION_REQUIRED`）。`high` / `destructive: true` 需在正文中先讲清影响范围与不可逆后果。
+2. **中/高风险必须确认（`riskTier: "medium" | "high"`；当前 P0 策略下全量写操作均走此路径）**：仅允许 `oc-system prepare <operationId> --args JSON --request-id <唯一值>` 生成待确认提议，随后在回复中输出完整 `ui` 块 `{"type":"system_action","proposalId":"<id>"}` 用户可点卡片，或在原会话输入「确认」看到「发送确认」后发送。收到确认消息后查询原提议的 result，按回执续办，不把文字当成已执行的证据。对中/高风险调用 `apply` 会被服务端 fail-closed 拒绝（`CONFIRMATION_REQUIRED`）。`high` / `destructive: true` 需在正文中先讲清影响范围与不可逆后果。
 3. **低风险直通（`riskTier: "low"`）**：当前 P0 无开放的 `low` 直通写操作；未来仅当某操作经服务端动态准入并在 `catalog` 中标注 `riskTier: "low"` 时，方支持 `oc-system apply <operationId> --args JSON --request-id <唯一值>` 直接生效并贴回执卡。
 4. **幂等与安全红线**：断流重试复用同一 `--request-id`，先用 `oc-system result <proposalId>`（或 `--request-id <key>`）核实状态。CLI 严禁且不提供 `confirm`/`execute` 入口；目录未列出的能力不得伪称已执行。
 

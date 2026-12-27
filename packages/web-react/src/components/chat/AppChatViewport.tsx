@@ -257,6 +257,7 @@ export type AppChatViewportProps = {
     target?: { sessionId: string; projectId?: string | null },
     roundtableHandoff?: RoundtableHandoffPayload,
     persistentTurn?: boolean,
+    receiptProposalId?: string,
   ) => unknown;
   retryErrorSend: (retryText: string) => void;
   uploadMedia: (file: File) => Promise<MediaRef>;

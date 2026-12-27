@@ -8,6 +8,10 @@ import { ToolCardActionsContext } from '../components/tool/context'
 import { createMemoryAuthSession } from '../lib/authSession'
 import * as intelligentUi from '../lib/intelligentUi'
 import { useSystemActionCardActions } from './useSystemActionCardActions'
+import { loadBeforeAll } from '../test/moduleLoad'
+// Keep cold Vite compilation out of the sheet's interaction deadline. No
+// identity, challenge, client instance or network request is pre-created.
+loadBeforeAll(() => import('../lib/api/systemActionsApi'))
 const id = 'b5be0795-e604-45ee-bd8b-a519324b5cf4'
 const nonce = 'A'.repeat(43)
 function prepared() {
@@ -25,7 +29,8 @@ function setup() {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 it('a real native confirmation sheet closes on token refresh at the same identity epoch', async () => {
   const { auth, input } = setup()
-  const fetcher = vi.fn<typeof fetch>(async url => reply(String(url).endsWith('/challenge') ? { detail: prepared(), nonce } : prepared()))
+  const detail = { ...prepared(), replySessionId: 'web-test', replyAgentId: 'editor' }
+  const fetcher = vi.fn<typeof fetch>(async url => reply(String(url).endsWith('/challenge') ? { detail, nonce } : detail))
   vi.stubGlobal('fetch', fetcher)
   let beforeRefresh: SystemActionCardActions | undefined
   function Harness() {
@@ -36,6 +41,7 @@ it('a real native confirmation sheet closes on token refresh at the same identit
   render(<Harness />)
   fireEvent.click(await screen.findByRole('button', { name: '查看并确认' }))
   await screen.findByRole('dialog')
+  expect(screen.queryByText(/本会话输入「确认」/)).not.toBeInTheDocument()
   act(() => { auth.commitToken(0, 'fixture-access-b') })
   expect(auth.snapshot().epoch).toBe(0)
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())

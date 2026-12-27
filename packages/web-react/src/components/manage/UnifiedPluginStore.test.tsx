@@ -115,7 +115,14 @@ describe("插件统一管理", () => {
     expect(screen.queryByText("Blocked")).toBeNull();
     fireEvent.change(search, { target: { value: "原型" } });
     await click("安装「Site Kit」");
+    expect(await screen.findByText(/可执行脚本/)).toBeInTheDocument();
     await click("取消");
+    // The button retains its name while the cancelled review releases its lock.
+    await waitFor(() => {
+      expect(screen.queryByText(/可执行脚本/)).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "安装「Site Kit」" })).toBeEnabled();
+    });
+    expect(calls).toEqual(["availability", "catalog", "detail"]);
     expect(changes).toEqual([]);
     await click("安装「Site Kit」");
     expect(await screen.findByText(/可执行脚本/)).toBeInTheDocument();

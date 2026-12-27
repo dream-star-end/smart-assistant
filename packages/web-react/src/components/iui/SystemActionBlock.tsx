@@ -1,13 +1,15 @@
 import { Preview, RISK_META, plainTitle, resolveRiskTier } from "./SystemActionPreview";
 import type { SystemActionChange, SystemActionDetail, SystemActionSummary } from "@openclaude/protocol/browser";
 import { AlertTriangle, ArrowRight, Ban, CheckCircle2, Clock, Info } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { registerReplyCard } from "../../lib/systemActionReply";
 import { useToolCardActions } from "../../lib/chat/tool/context";
 import { Badge } from "../ui/Badge";
 import { Button } from "../ui/Button";
 import { Modal } from "../ui/Modal";
 import { Frame } from "./shell";
 
+const REVERIFY_OPERATION = "admin.pools.antigravity-reverify";
 const LABELS: Record<SystemActionSummary["state"], string> = {
   prepared: "待你确认",
   approved_waiting_browser: "待本设备执行",
@@ -19,13 +21,21 @@ const LABELS: Record<SystemActionSummary["state"], string> = {
   unknown: "结果待核对",
 };
 
-function actionErrorMessage(err: unknown, fallback: string): string {
+function actionErrorMessage(
+  err: unknown,
+  fallback: string,
+  reverifyStep?: "challenge" | "confirm",
+): string {
   const code =
     err && typeof err === "object" && typeof (err as { code?: unknown }).code === "string"
       ? (err as { code: string }).code
       : undefined;
   switch (code) {
     case "BROWSER_CONFIRMATION_REQUIRED":
+      if (reverifyStep === "challenge")
+        return "复验未提交。当前网址或登录状态未通过验证。请在浏览器中直接打开你的从简站点，用本人账号登录并回到此会话。";
+      if (reverifyStep === "confirm")
+        return "复验结果尚未核实，请勿重复执行。请在浏览器中直接打开你的从简站点，用本人账号登录后回到此会话刷新状态。";
       return "请在本人登录的第一方页面重新打开确认（当前访问域名或登录态未通过第一方校验）。";
     case "REAUTH_PROOF_REQUIRED":
       return "请在本机重新验证身份后再确认。";
@@ -211,9 +221,14 @@ export function SystemActionBlock({
   const [, tick] = useState(0);
   const detail = record?.scope === scopeKey ? record.detail : null;
   const confirmation = challenge?.scope === scopeKey ? challenge : null;
+  const isReverify = detail?.operationId === REVERIFY_OPERATION;
+  const reverifyDialog = confirmation?.detail.operationId === REVERIFY_OPERATION;
+  const viewLabel = isReverify ? "查看复验" : "查看并确认";
   const allowed = !readOnly && Boolean(actions);
   const active = detail && ["prepared", "approved_waiting_browser"].includes(detail.state);
   const expired = Boolean(active && detail.expiresAt <= Date.now()) || detail?.state === "expired";
+  const replyAvailable = useRef(false);
+  replyAvailable.current = !busy && !confirmation && !expired && !error;
 
   const accept = useCallback(
     (d: SystemActionDetail, key: string) => {
@@ -294,6 +309,30 @@ export function SystemActionBlock({
     return () => clearInterval(timer);
   }, [allowed, actions, detail?.state, proposalId, scopeKey, accept]);
 
+  // Count other pending cards too: never guess which action "确认" refers to.
+  useLayoutEffect(() => {
+    if (!allowed || !actions || !detail || !active || expired) return;
+    let present = true;
+    const unregister = registerReplyCard(actions, {
+      detail,
+      available: () => present && scope.current === scopeKey && replyAvailable.current,
+      begin: () => { setBusy(true); setError(""); },
+      finish: (result, stage, failure) => {
+        if (!present || scope.current !== scopeKey) return;
+        setBusy(false);
+        if (result) {
+          setRecord({ scope: scopeKey, detail: { ...detail, ...result, preview: null } });
+        } else {
+          setError(actionErrorMessage(failure, stage === "challenge"
+            ? "操作未提交，请刷新卡片核对状态。"
+            : "结果尚未核实，请刷新状态，勿重复执行。", isReverify ? stage : undefined));
+          void refresh({ preserveError: true });
+        }
+      },
+    });
+    return () => { present = false; unregister(); };
+  }, [actions, allowed, active, detail, expired, scopeKey]);
+
   async function openConfirmation() {
     if (!actions || !allowed || busy || expired || detail?.state !== "prepared") return;
     const key = scopeKey;
@@ -313,7 +352,13 @@ export function SystemActionBlock({
       setChallenge({ ...c, scope: key });
     } catch (err) {
       if (scope.current === key) {
-        setError(actionErrorMessage(err, "操作或价格可能已变化，请刷新并重新查看。"));
+        setError(
+          actionErrorMessage(
+            err,
+            "操作或价格可能已变化，请刷新并重新查看。",
+            isReverify ? "challenge" : undefined,
+          ),
+        );
         void refresh({ preserveError: true });
       }
     } finally {
@@ -322,6 +367,11 @@ export function SystemActionBlock({
   }
   async function confirm() {
     if (!actions || !confirmation || busy || expired || !confirmation.detail.preview) return;
+    // A backgrounded tab can resume before its expiry timer has fired.
+    if (confirmation.detail.expiresAt <= Date.now()) {
+      tick((n) => n + 1);
+      return;
+    }
     const key = scopeKey;
     const c = confirmation;
     setBusy(true);
@@ -338,7 +388,13 @@ export function SystemActionBlock({
       setRecord({ scope: key, detail: { ...c.detail, ...result, preview: null } });
     } catch (err) {
       if (scope.current === key) {
-        setError(actionErrorMessage(err, "结果尚未核实，请刷新状态，勿重复执行。"));
+        setError(
+          actionErrorMessage(
+            err,
+            "结果尚未核实，请刷新状态，勿重复执行。",
+            reverifyDialog ? "confirm" : undefined,
+          ),
+        );
         void refresh({ preserveError: true });
       }
     } finally {
@@ -458,7 +514,7 @@ export function SystemActionBlock({
           {allowed && !detail && !error && (
             <output className="block text-body text-muted">正在读取操作详情…</output>
           )}
-          {allowed && detail?.preview && <Preview value={detail.preview} />}
+          {allowed && detail?.preview && <Preview value={detail.preview} inModal={Boolean(detail.replySessionId) || isReverify} />}
           {detail && <ResultBanner detail={detail} />}
           {detail?.state === "unknown" && (
             <div className="oc-callout oc-callout-warning flex items-start gap-2 rounded-md px-3.5 py-2.5 text-warning">
@@ -477,8 +533,20 @@ export function SystemActionBlock({
             </div>
           )}
           {error && detail?.state !== "unknown" && (
-            <p className="text-body text-muted" role="alert">
+            <p
+              className={
+                isReverify
+                  ? "oc-callout oc-callout-warning rounded-md px-3.5 py-2.5 text-body text-warning"
+                  : "text-body text-muted"
+              }
+              role="alert"
+            >
               {error}
+            </p>
+          )}
+          {allowed && detail?.replySessionId && detail.replyAgentId && detail.state === "prepared" && !expired && !error && !busy && !confirmation && (
+            <p className="text-body text-muted">
+              可点「{viewLabel}」，也可在本会话输入「确认」或「帮我确认」。看到「发送确认」后发送，Agent 会核对结果。
             </p>
           )}
           {allowed && (
@@ -509,10 +577,11 @@ export function SystemActionBlock({
                     size="sm"
                     variant={previewTier === "high" ? "danger" : "accent"}
                     className={previewTier === "high" ? "oc-iui-btn" : "oc-iui-btn is-primary"}
+                    aria-haspopup={isReverify ? "dialog" : undefined}
                     loading={busy}
                     onClick={() => void openConfirmation()}
                   >
-                    查看并确认
+                    {viewLabel}
                   </Button>
                 </>
               )}
@@ -543,9 +612,15 @@ export function SystemActionBlock({
           if (!open && !busy) setChallenge(null);
         }}
         size="sm"
-        mobile="sheet"
+        mobile={reverifyDialog ? "fullscreen" : "sheet"}
         title={confirmation?.detail.preview?.title ?? "确认系统操作"}
-        description={modalRiskMeta?.modalDescription ?? "请核对范围、费用和后果，确认后才会执行。"}
+        description={
+          reverifyDialog
+            ? expired
+              ? "本次确认已过期，请取消并重新发起复验。"
+              : "复验尚未执行。授权后可能无法撤销，请核对账号、费用和后果。"
+            : modalRiskMeta?.modalDescription ?? "请核对范围、费用和后果，确认后才会执行。"
+        }
         headerActions={
           modalRiskMeta ? (
             <Badge tone={modalRiskMeta.tone} size="sm" data-risk-tier={modalTier}>
@@ -564,7 +639,7 @@ export function SystemActionBlock({
               disabled={expired || !confirmation?.detail.preview}
               onClick={() => void confirm()}
             >
-              {modalRiskMeta?.confirmLabel ?? "确认执行"}
+              {reverifyDialog ? "确认复验" : modalRiskMeta?.confirmLabel ?? "确认执行"}
             </Button>
           </>
         }

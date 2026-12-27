@@ -95,6 +95,146 @@ describe('verified system action sheet', () => {
   })
 })
 
+describe("explicit owner approval for the remote reverify card", () => {
+  function reverifyActions() {
+    const a = actions();
+    const d: SystemActionDetail = {
+      ...detail(),
+      operationId: "admin.pools.antigravity-reverify",
+      replySessionId: "web-fixture",
+      replyAgentId: "main",
+      title: "重新授权并复验远端反重力",
+      preview: {
+        title: "复验远端反重力 · 示例配置",
+        description: "授权当前策略并发起一次真实推理复验。",
+        scope: "示例配置 · 第 2 代",
+        before: [{ label: "状态", value: "未就绪" }],
+        after: [{ label: "验证模型", value: "示例模型" }],
+        consequences: ["复验通过后才恢复模型。", "即使验证失败也会保留授权。"],
+        price: {
+          kind: "usage",
+          label: "按实际推理用量计费",
+          rates: [{ label: "本轮预算", value: "1.25 积分" }],
+        },
+        destructive: false,
+        riskTier: "high",
+      },
+    };
+    a.getDetail = vi.fn(async () => d);
+    a.getConfirmation = vi.fn(async () => ({ detail: d, nonce: "fresh-nonce" }));
+    a.confirm = vi.fn(async (): Promise<SystemActionSummary> => ({
+      ...d,
+      state: "succeeded",
+      result: { summary: "已受理复验，尚未确认恢复。", completion: "accepted" },
+    }));
+    return { a, d };
+  }
+
+  it("matches visible and accessible names, reviews costs and risks, and requires a fresh second action after cancellation", async () => {
+    const { a, d } = reverifyActions();
+    vi.mocked(a.getConfirmation).mockResolvedValueOnce({ detail: d, nonce: "cancelled-nonce" });
+    render(view(a));
+    const open = await screen.findByRole("button", { name: "查看复验" });
+    expect(open).toHaveTextContent("查看复验");
+    expect(open).toHaveAttribute("aria-haspopup", "dialog");
+    expect(screen.getByText(/本会话输入「确认」/)).toBeVisible();
+    expect(screen.getByText("即使验证失败也会保留授权。")).toBeVisible();
+    expect(screen.queryByText(/查看并确认/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "确认复验" })).not.toBeInTheDocument();
+    expect(a.getConfirmation).not.toHaveBeenCalled();
+
+    fireEvent.click(open);
+    const review = within(await screen.findByRole("dialog"));
+    expect(review.getByText(/复验尚未执行/)).toBeVisible();
+    expect(review.getByText("高风险操作")).toBeVisible();
+    expect(review.getByText("示例配置 · 第 2 代")).toBeVisible();
+    expect(review.getByText("按实际推理用量计费")).toBeVisible();
+    expect(review.getByText("本轮预算：1.25 积分")).toBeVisible();
+    expect(review.getByText("即使验证失败也会保留授权。")).toBeVisible();
+    expect(review.getByRole("button", { name: "确认复验" })).toHaveTextContent("确认复验");
+    fireEvent.click(review.getByRole("button", { name: "取消" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(a.confirm).not.toHaveBeenCalled();
+    expect(a.deny).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "查看复验" }));
+    const second = within(await screen.findByRole("dialog"));
+    expect(a.getConfirmation).toHaveBeenCalledTimes(2);
+    expect(a.confirm).not.toHaveBeenCalled();
+    fireEvent.click(second.getByRole("button", { name: "确认复验" }));
+    await screen.findByText("已提交");
+    expect(a.confirm).toHaveBeenCalledExactlyOnceWith(id, {
+      nonce: "fresh-nonce",
+      previewHash: d.previewHash,
+    });
+    expect(screen.getByText("已受理复验，尚未确认恢复。")).toBeVisible();
+    expect(screen.queryByText(/本会话输入「确认」/)).not.toBeInTheDocument();
+  });
+
+  it("drops the open reverify dialog and its reply hint when the identity changes", async () => {
+    const { a } = reverifyActions();
+    const r = render(view(a));
+    fireEvent.click(await screen.findByRole("button", { name: "查看复验" }));
+    await screen.findByRole("button", { name: "确认复验" });
+    const next = actions();
+    next.identityKey = "replacement-identity";
+    r.rerender(view(next));
+    await screen.findByRole("button", { name: "查看并确认" });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText(/本会话输入「确认」/)).not.toBeInTheDocument();
+    expect(a.confirm).not.toHaveBeenCalled();
+    expect(next.confirm).not.toHaveBeenCalled();
+  });
+
+  it("blocks an expired challenge even if the background tab's timer has not fired", async () => {
+    const { a, d } = reverifyActions();
+    render(view(a));
+    fireEvent.click(await screen.findByRole("button", { name: "查看复验" }));
+    const review = within(await screen.findByRole("dialog"));
+    const confirm = review.getByRole("button", { name: "确认复验" });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(d.expiresAt);
+    try {
+      fireEvent.click(confirm);
+      expect(confirm).toBeDisabled();
+      expect(review.getByText(/本次确认已过期/)).toBeVisible();
+      expect(review.queryByText(/本会话输入「确认」/)).not.toBeInTheDocument();
+      expect(a.confirm).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(["challenge", "confirm"])("distinguishes a 403 during %s without resubmission", async (step) => {
+    const { a } = reverifyActions();
+    const denied = Object.assign(new Error("forbidden"), {
+      status: 403, code: "BROWSER_CONFIRMATION_REQUIRED",
+    });
+    if (step === "challenge") vi.mocked(a.getConfirmation).mockRejectedValueOnce(denied);
+    else vi.mocked(a.confirm).mockRejectedValueOnce(denied);
+    render(view(a));
+    fireEvent.click(await screen.findByRole("button", { name: "查看复验" }));
+    if (step === "confirm") {
+      const review = within(await screen.findByRole("dialog"));
+      fireEvent.click(review.getByRole("button", { name: "确认复验" }));
+    }
+    await waitFor(() => expect(a.getDetail).toHaveBeenCalledTimes(2));
+    const alert = screen.getByRole("alert");
+    expect(alert).toBeVisible();
+    expect(alert).toHaveTextContent(/浏览器.*本人账号.*此会话/);
+    if (step === "challenge") {
+      expect(alert).toHaveTextContent("复验未提交");
+      expect(a.confirm).not.toHaveBeenCalled();
+    } else {
+      expect(alert).not.toHaveTextContent("未提交");
+      expect(alert).toHaveTextContent("请勿重复执行");
+      expect(a.confirm).toHaveBeenCalledTimes(1);
+    }
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText(/本会话输入「确认」/)).not.toBeInTheDocument();
+    expect(a.getConfirmation).toHaveBeenCalledTimes(1);
+  });
+});
+
 it('checks unknown receipts without submitting the business operation again', async () => {
   const a = actions()
   const unknown = { ...detail(), state: 'unknown' as const, preview: null, result: { summary: '等待核对', completion: 'accepted' as const } }

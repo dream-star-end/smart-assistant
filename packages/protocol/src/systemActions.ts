@@ -56,6 +56,9 @@ export interface SystemActionSummary {
 export interface SystemActionDetail extends SystemActionSummary {
   preview: SystemActionPreview | null
   previewHash: string
+  /** First-party only: original chat of a pending action, never supplied by Markdown. */
+  replySessionId?: string
+  replyAgentId?: string
 }
 export interface SystemActionReference { type: 'system_action'; proposalId: string }
 
