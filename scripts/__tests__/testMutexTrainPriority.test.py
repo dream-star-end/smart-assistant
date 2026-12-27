@@ -530,6 +530,25 @@ exit 91
         self.release_pair(first, "a")
         self.assertFalse(list(self.slots.glob("compiler.queue.*")))
 
+    def test_root_bundle_alias_uses_web_pair_budget(self):
+        first = self.pair_holder()
+        for cmd in ("npm run bundle:web-react", "npm run-script bundle:web-react"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.pair_job("b", cmd, available=7540).returncode, 75)
+                started = self.base / "wt-b/started"
+                self.assertFalse(started.exists())
+                second = self.pair_job("b", cmd, hold=True)
+                self.until(started.exists, "root bundle alias not paired")
+                meta = (self.slots / "heavy-2.meta").read_text()
+                self.assertIn("root_tsc_budget=1", meta)
+                self.assertIn("compiler_heap_mb=3072", meta)
+                self.assertIn("compiler_family=tsc-web-" + "b" * 40, meta)
+                self.assertEqual(self.pair_job("c").returncode, 75)
+                self.release_pair(second, "b")
+                started.unlink()
+                (self.base / "wt-b/finish").unlink()
+        self.release_pair(first, "a")
+
     def test_dynamic_compiler_pair_denies_unproven_capacity(self):
         first = self.pair_holder()
         def denied(**kwargs):
@@ -738,6 +757,9 @@ fi
             blocked(root)
             meta.write_text("cmd_kind=npm:run-script:bundle\nroot_tsc_budget=0\n")
             blocked(cmd)
+            for action in ("run", "run-script"):
+                meta.write_text(f"cmd_kind=npm:{action}:bundle:web-react\nroot_tsc_budget=0\n")
+                blocked(root)
         meta.unlink()
         self.assertFalse(self.sentinel.exists())
 
@@ -752,6 +774,7 @@ fi
             for other in ("npm run-script typecheck", "npm -w packages/web-react run typecheck",
                           "npm run bundle", "npm run-script bundle", "npm -w packages/web-react run bundle",
                           "npm run bundle --workspace packages/web-react", "npm ci && npm run bundle",
+                          "npm run bundle:web-react", "npm run-script bundle:web-react",
                           "npm run typecheck --workspace packages/web-react", "npm run build:web-react",
                           "npm run build --workspace packages/web-react", "npm ci && npm run typecheck",
                           "npm exec -- tsc -b", "npx --no-install tsc --build", "time tsc -b",
