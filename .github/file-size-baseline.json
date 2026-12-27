@@ -155,7 +155,7 @@
     "packages/gateway/src/skillHandlers.ts": 1356,
     "packages/gateway/src/storageSeam/authorityStateBridge.ts": 1059,
     "packages/gateway/src/storageSeam/engineStateCapsuleStore.ts": 1984,
-    "packages/gateway/src/subprocessRunner.ts": 1736,
+    "packages/gateway/src/subprocessRunner.ts": 1709,
     "packages/gateway/src/subprocessSpawnConfig.ts": 1405,
     "packages/gateway/src/swarmCommand.ts": 1445,
     "packages/gateway/src/taskboard/patrol.ts": 1466,
