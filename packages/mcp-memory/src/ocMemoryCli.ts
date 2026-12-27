@@ -399,6 +399,7 @@ async function main(): Promise<void> {
     // Keep invalid calls in the denominator; handlers return typed failures.
     const args = {
       query,
+      interactive: true as const,
       deep: flags.deep === 'true',
       limit: flags.limit === undefined ? undefined : Number(flags.limit),
       offset: flags.offset === undefined ? undefined : Number(flags.offset),

@@ -14,6 +14,7 @@
  *   - Requested `modelDir` is constrained to the known local read-only model dirs
  */
 import { qmdPathSettings } from './gatewayRuntimeSettings.js'
+import { createHash } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createLimitRegistry } from '@openclaude/kernel'
@@ -113,6 +114,7 @@ export type WarmFeatureExtractionPipeline = ((
 export interface WarmQmdPipelineEntry {
   pipePromise: Promise<WarmFeatureExtractionPipeline>
   queue: Promise<void>
+  lastDocuments?: { digest: string; rows: Promise<number[][]> }
   inFlight: number
   idleTimer: ReturnType<typeof setTimeout> | null
   disposed: boolean
@@ -308,6 +310,32 @@ function runSerialized<T>(entry: WarmQmdPipelineEntry, task: () => Promise<T>): 
   return next
 }
 
+/** A foreground deadline closes the client, not the native ONNX operation.
+ * Join its work on an authorized retry instead of queueing it all over again.
+ * Keep at most the latest document batch per loaded model, never query text,
+ * rankings, source paths or SQLite handles. Admission and source checks still
+ * run for each caller. The exact batch (including order) affects q8 output. */
+async function embedBatch(
+  entry: WarmQmdPipelineEntry,
+  kind: 'document' | 'query',
+  texts: string[],
+  infer: () => Promise<number[][]>,
+): Promise<number[][]> {
+  if (kind === 'query') return runSerialized(entry, infer)
+  const digest = createHash('sha256').update(JSON.stringify(texts)).digest('hex')
+  let batch = entry.lastDocuments
+  if (batch?.digest !== digest) {
+    batch = { digest, rows: runSerialized(entry, infer) }
+    entry.lastDocuments = batch
+  }
+  try {
+    return (await batch.rows).map(row => row.slice())
+  } catch (error) {
+    if (entry.lastDocuments === batch) entry.lastDocuments = undefined
+    throw error
+  }
+}
+
 export async function disposeWarmQmdEmbedders(
   cache: Map<string, WarmQmdPipelineEntry> = defaultWarmCache,
 ): Promise<void> {
@@ -449,7 +477,7 @@ export async function handleQmdEmbedLocal(
   try {
     const pipe = await entry.pipePromise
     const prefix = kind === 'query' ? 'query: ' : 'passage: '
-    const vectors = await runSerialized(entry, async () => {
+    const vectors = await embedBatch(entry, kind, texts, async () => {
       const out: number[][] = []
       for (let at = 0; at < texts.length; at += QMD_EMBED_ONNX_BATCH_SIZE) {
         const batch = texts.slice(at, at + QMD_EMBED_ONNX_BATCH_SIZE).map((t) => `${prefix}${t}`)

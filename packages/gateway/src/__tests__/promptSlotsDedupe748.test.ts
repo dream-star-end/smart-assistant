@@ -59,6 +59,43 @@ after(() => {
   rmSync(TEST_HOME, { recursive: true, force: true })
 })
 
+// Check the assembled prompts. Deferring directories must preserve capability
+// routes and boundaries, even after switching the layout for prefix caching.
+describe('resident platform guidance with on-demand directories', () => {
+  for (const provider of ['codex-native', 'ccb', 'cursor', 'antigravity', 'grok', 'zcode']) {
+    for (const cacheLayout of ['legacy', 'static-first'] as const) {
+      it(`${provider}/${cacheLayout} keeps handoffs, current constraints and approval routes`, async () => {
+        const deferred: string[] = []
+        const result = await buildPromptContext({
+          agentId: 'coding-assistant',
+          provider,
+          cacheLayout,
+          userRole: 'user',
+          sessionKey: 'agent:coding-assistant:webchat:dm:guidance',
+          availableMcpTools: [...PLATFORM_MCP_TOOL_NAMES],
+          delegateModelCatalog: false,
+          deferCollaborators: (directory) => deferred.push(directory),
+          deferSkills: () => {},
+        })
+        assert.equal(deferred.length, 1)
+        assert.ok(deferred[0]?.includes('research-assistant'))
+        assert.ok(!result.content.includes('research-assistant'))
+        assert.ok(result.content.includes('OC_COLLABORATORS_FILE'))
+        for (const required of [
+          'system_proposal', 'turnRef', 'present_task_approval', 'browser_handoff',
+          'create_reminder(', 'resume="origin-session"', 'skill_save', 'oc-site',
+          'oc-muse video', 'MUSE_VIDEO_REGION_BLOCKED', 'delivery=conversation',
+          'oc-web parse', 'oc-system skill ui-preview', 'generated/', 'uploads/',
+          '未完成项', '不可逆操作', '先读任务及评论并核真实证据', '分段核全',
+        ]) {
+          assert.ok(result.content.includes(required), `${provider} lost ${required}`)
+        }
+        assert.doesNotMatch(result.content, /当前未注册|oc-engine:|oc-channel:/)
+      })
+    }
+  }
+})
+
 type BaselineEngine = 'ccb' | 'codex' | 'cursor' | null
 
 function baselineEngineOf(provider: string): BaselineEngine {

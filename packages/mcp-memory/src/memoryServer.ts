@@ -70,6 +70,7 @@ async function callCoreMemorySearch(
   if (args?.deep !== undefined && typeof args.deep !== 'boolean') return toolError('deep must be a boolean')
   const res = await handleCoreSearch({
     agentId: s.ctx.agentId,
+    interactive: true,
     query,
     deep: args?.deep === true,
     ...(limit !== undefined ? { limit } : {}),

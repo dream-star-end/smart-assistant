@@ -263,4 +263,49 @@ describe('handleQmdEmbedLocal', () => {
     assert.equal(attempts, 2)
     await disposeWarmQmdEmbedders(cache)
   })
+
+  it('joins a cold document retry without sharing queries, failures or unverified input', async () => {
+    const modelDir = createFakeModelDir('resume-documents')
+    const cache = new Map<string, WarmQmdPipelineEntry>()
+    const batches: string[][] = []
+    const pipe = makeFakePipeline(batches)
+    let failOnce = true
+    const pipeline: WarmFeatureExtractionPipeline = async (texts, options) => {
+      if (texts[0] === 'passage: failed' && failOnce) {
+        failOnce = false
+        throw new Error('transient inference failure')
+      }
+      return pipe(texts, options)
+    }
+    const send = (texts: string[], kind = 'document', authorized = true) =>
+      handleQmdEmbedLocal({
+        method: 'POST', remoteAddress: '127.0.0.1', authorized,
+        rawBody: JSON.stringify({ kind, texts, modelDir }),
+      }, { cache, allowedModelDirs: [modelDir], pipelineFactory: async () => pipeline })
+    try {
+      const batch = ['new', 'note']
+      const [first, retry] = await Promise.all([send(batch), send(batch)])
+      assert.equal(first.status, 200)
+      assert.deepEqual(first, retry)
+      assert.equal(batches.length, 1)
+      assert.notEqual((await send(batch, 'document', false)).status, 200)
+      const original = (first.body as { vectors: number[][] }).vectors
+      original[0]![0] = 99
+      assert.deepEqual(await send(batch), retry)
+      assert.equal(batches.length, 1)
+      await send(batch, 'query')
+      await send(batch, 'query')
+      await send([...batch].reverse())
+      await send(['new', 'edited'])
+      await send(batch)
+      assert.equal(batches.length, 6)
+      assert.equal((await send(['failed'])).status, 503)
+      assert.equal((await send(['failed'])).status, 200)
+      await disposeWarmQmdEmbedders(cache)
+      assert.equal((await send(['failed'])).status, 200)
+      assert.equal(batches.length, 8)
+    } finally {
+      await disposeWarmQmdEmbedders(cache)
+    }
+  })
 })

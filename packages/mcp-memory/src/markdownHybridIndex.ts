@@ -987,7 +987,9 @@ export class MarkdownHybridIndex {
     return true
   }
 
-  private async resolveEmbedderWithDiagnostics(enableVectors: boolean): Promise<{
+  private async resolveEmbedderWithDiagnostics(
+    enableVectors: boolean, budget = this.options.searchBudget,
+  ): Promise<{
     embedder: MarkdownHybridEmbedder | null
     semanticBackend: QmdSemanticBackend
     resolvedModelDir: string | null
@@ -1040,7 +1042,6 @@ export class MarkdownHybridIndex {
       }
     }
     const load = () => loadLocalOnnxEmbedder({ modelDir: probe.modelDir }, this.options.env)
-    const budget = this.options.searchBudget
     const embedder = budget ? await budget.run(load).catch(() => null) : await load()
     if (!embedder) {
       return {
@@ -1105,7 +1106,7 @@ export class MarkdownHybridIndex {
     opts?: { enableVectors?: boolean },
   ): Promise<MarkdownSyncStats> {
     const enableVectors = opts?.enableVectors ?? true
-    const resolved = await this.resolveEmbedderWithDiagnostics(enableVectors)
+    const resolved = await this.resolveEmbedderWithDiagnostics(enableVectors, this.options.searchBudget?.indexing)
     const embedder = resolved.embedder
     const vectorEnabled = Boolean(
       embedder && this.ensureVecTable(embedder.dimensions, embedder.modelId),
@@ -1354,7 +1355,7 @@ export class MarkdownHybridIndex {
       let vectors: Array<Float32Array | null>
       try {
         const texts = batch.map(item => item.text)
-        const budget = this.options.searchBudget
+        const budget = this.options.searchBudget?.indexing
         const rows = budget
           ? await budget.run(signal => embedder.embed(texts, 'document', signal))
           : await embedder.embed(texts, 'document')
