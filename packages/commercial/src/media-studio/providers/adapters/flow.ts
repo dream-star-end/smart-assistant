@@ -10,6 +10,7 @@ import {
   type FlowJobStatus,
   type FlowKind,
   type FlowModelPricingRule,
+  flowDurationCredits,
   parseFlowSubmission,
   resolveFlowPricingConfig,
 } from '../../../flow/protocol.js'
@@ -29,6 +30,12 @@ function pricing(rule: FlowModelPricingRule, deps: BuiltinAdapterDeps): ModelPri
     return {
       mode: 'per_second',
       creditsPerSec: rule.flowCreditsPerSec * multiplier,
+      ...(rule.additionalFlowRate && {
+        additionalRate: {
+          afterSec: rule.additionalFlowRate.afterSec,
+          creditsPerSec: rule.additionalFlowRate.creditsPerSec * multiplier,
+        },
+      }),
       minSec: rule.minDurationSec,
       maxSec: rule.maxDurationSec,
     }
@@ -93,7 +100,7 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
               ? p.credits
               : p.mode === 'quote'
                 ? p.maxCredits
-                : clipSeconds(model.id, req.durationSec) * p.creditsPerSec,
+                : flowDurationCredits(clipSeconds(model.id, req.durationSec), p.creditsPerSec, p.additionalRate),
           )
         },
         affinity: () => null,
