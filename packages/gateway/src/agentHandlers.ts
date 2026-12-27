@@ -45,7 +45,7 @@ import {
 } from '@openclaude/storage'
 import { ALLOWED_INBOUND_MODELS } from './contracts/inboundModels.js'
 import type { CronJob } from './cron.js'
-import { USER_PROFILE_INJECT_MAX_CHARS } from './promptSlots.js'
+import { USER_PROFILE_INJECT_MAX_CHARS } from './contracts/platformPrompt.js'
 import { buildMemoryContextView } from './contextFacade.js'
 export {
   _runAutoDreamModel,

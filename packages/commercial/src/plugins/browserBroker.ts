@@ -7,7 +7,8 @@
  * marketplace-controlled destinations.
  */
 
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { timingSafeBufEqual } from '../crypto/digest.js'
 import { chmod, chown, lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { type Server, type Socket, createConnection, createServer, isIP } from 'node:net'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
@@ -124,7 +125,7 @@ function equalToken(actual: unknown, expected: string): boolean {
   if (typeof actual !== 'string' || !TOKEN_RE.test(actual)) return false
   const left = Buffer.from(actual)
   const right = Buffer.from(expected)
-  return left.length === right.length && timingSafeEqual(left, right)
+  return left.length === right.length && timingSafeBufEqual(left, right)
 }
 
 function parseAuthFrame(frame: Buffer): { token: string; host: string; port: number } {

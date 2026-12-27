@@ -22,15 +22,23 @@ import {
   DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH as RELEASE_PATH,
   DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH as RENEW_PATH,
 } from '@openclaude/protocol'
-import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
+import type { MasterRequest } from './transport/masterRpc.js'
+import {
+  type FetchResult,
+  postAntigravityRouteJson as postJson,
+  RENEW_RELEASE_TIMEOUT_MS,
+  ROUTE_TOKEN_RE,
+} from './engine/antigravityRouteRenewal.js'
+export {
+  type AntigravityRouteRenewResult,
+  renewAntigravityRouteLease,
+  renewAntigravityRouteLeaseDetailed,
+} from './engine/antigravityRouteRenewal.js'
 
 const MINT_TIMEOUT_MS = 15_000
-const RENEW_RELEASE_TIMEOUT_MS = 5_000
-const MAX_RESPONSE_BYTES = 32 * 1024
 const HEARTBEAT_INTERVAL_MS = 60_000
 const RELEASE_RETRY_MIN_MS = 1_000
 const RELEASE_RETRY_MAX_MS = 30_000
-const ROUTE_TOKEN_RE = /^[0-9a-f]{64}$/
 const REQUEST_ID_RE = /^[0-9a-f]{32}$/
 
 const pendingReleaseTasks = new Map<string, Promise<void>>()
@@ -65,37 +73,6 @@ export type DelegateAntigravityRouteAcquire =
 export interface DelegateAntigravityRouteLog {
   warn: (msg: string, fields?: Record<string, unknown>) => void
   debug?: (msg: string, fields?: Record<string, unknown>) => void
-}
-
-interface FetchResult {
-  statusCode: number
-  text: string
-}
-
-async function postJson(
-  fetcher: MasterRequest | undefined,
-  url: string,
-  bearer: string,
-  body: Record<string, unknown>,
-  timeoutMs: number,
-): Promise<FetchResult> {
-  const response = await postMasterJson(url, {
-    bearer,
-    utf8: true,
-    body: JSON.stringify(body),
-    inactivityMs: timeoutMs,
-  }, fetcher)
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of response.body) {
-    const bytes = chunk instanceof Buffer ? chunk : Buffer.from(chunk as string)
-    total += bytes.length
-    if (total > MAX_RESPONSE_BYTES) {
-      throw new Error('delegate antigravity route response too large')
-    }
-    chunks.push(bytes)
-  }
-  return { statusCode: response.statusCode, text: Buffer.concat(chunks, total).toString('utf8') }
 }
 
 function errorCode(result: FetchResult): string | undefined {
@@ -326,87 +303,4 @@ export async function acquireDelegateAntigravityRoute(args: {
     httpStatus: 502,
     reason: `master antigravity route mint HTTP ${mint.statusCode}: ${errorText(mint)}`,
   }
-}
-
-/** Detailed outcome for Antigravity route lease renewal (OCV5-887 P2-03). */
-export type AntigravityRouteRenewResult = 'ok' | 'revoked' | 'transient_error' | 'unconfigured'
-
-type RouteRenewTransportResult =
-  | { kind: 'unconfigured' }
-  | { kind: 'invalid_token' }
-  | { kind: 'response'; result: FetchResult }
-
-async function requestAntigravityRouteRenew(
-  routeToken: string,
-  opts: { env?: NodeJS.ProcessEnv; fetcher?: MasterRequest } = {},
-): Promise<RouteRenewTransportResult> {
-  const env = opts.env ?? masterRequestSettings()
-  const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.replace(/\/+$/, '')
-  const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
-  if (!base || !bearer) return { kind: 'unconfigured' }
-  if (!ROUTE_TOKEN_RE.test(routeToken)) return { kind: 'invalid_token' }
-  const result = await postJson(
-    opts.fetcher,
-    `${base}${RENEW_PATH}`,
-    bearer,
-    { routeToken },
-    RENEW_RELEASE_TIMEOUT_MS,
-  )
-  return { kind: 'response', result }
-}
-
-/**
- * Renew a minted Antigravity relay route lease, explicitly distinguishing
- * authoritative revocation (`revoked`) from transient master/network failures
- * (`transient_error`) so queued healthy swarms are not killed by a brief 503.
- */
-export async function renewAntigravityRouteLeaseDetailed(
-  routeToken: string,
-  opts: { env?: NodeJS.ProcessEnv; fetcher?: MasterRequest } = {},
-): Promise<AntigravityRouteRenewResult> {
-  let outcome: RouteRenewTransportResult
-  try {
-    outcome = await requestAntigravityRouteRenew(routeToken, opts)
-  } catch {
-    return 'transient_error'
-  }
-  if (outcome.kind === 'unconfigured') return 'unconfigured'
-  if (outcome.kind === 'invalid_token') return 'revoked'
-  const { result } = outcome
-  if (result.statusCode === 200) {
-    try {
-      const parsed = JSON.parse(result.text) as { ok?: unknown }
-      if (parsed?.ok === true) return 'ok'
-      if (parsed?.ok === false) return 'revoked'
-      return 'transient_error'
-    } catch {
-      return 'transient_error'
-    }
-  }
-  if (
-    result.statusCode === 401 ||
-    result.statusCode === 403 ||
-    result.statusCode === 404 ||
-    result.statusCode === 410
-  ) {
-    return 'revoked'
-  }
-  return 'transient_error'
-}
-
-/** Main turns use the same identity-scoped renew endpoint, never the mint endpoint.
- *  B8: Works across both Selfhost and Commercial containers; returns `true` when
- *  the master renew endpoint explicitly confirmed liveness (`HTTP 200` + `{ ok: true }`),
- *  `'unconfigured'` when master internal transport is absent, and `false` on invalid token. */
-export async function renewAntigravityRouteLease(
-  routeToken: string,
-  opts: { env?: NodeJS.ProcessEnv; fetcher?: MasterRequest } = {},
-): Promise<boolean | 'unconfigured'> {
-  const outcome = await requestAntigravityRouteRenew(routeToken, opts)
-  if (outcome.kind === 'unconfigured') return 'unconfigured'
-  if (outcome.kind === 'invalid_token') return false
-  const { result } = outcome
-  if (result.statusCode !== 200) throw new Error(`Antigravity route renewal HTTP ${result.statusCode}`)
-  if (JSON.parse(result.text)?.ok !== true) throw new Error('Antigravity route renewal rejected')
-  return true
 }

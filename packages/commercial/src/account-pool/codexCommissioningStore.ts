@@ -11,7 +11,7 @@ import { REMOTE_PROFILE_POLICIES } from './remoteBrainPoolModels.js'
 import { remoteNodeExecKeyDir } from './remoteBrainPool.js'
 import type { CommissionContainerSource } from './codexCommissioningContainer.js'
 import { configRegistry } from '../configRegistry/index.js'
-import { admitDispatch } from '../dispatch/turnDispatchStore.js'
+import { admitDispatch, casToTerminal, heartbeatLease } from '../dispatch/turnDispatchStore.js'
 import { assertLegacyTrackNotRetiredTx } from './remotePool/legacyRetirementRuntime.js'
 export const COMMISSION_MODEL = 'gpt-6-luna-remote'
 export const COMMISSION_UPSTREAM = 'gpt-6-luna'
@@ -148,4 +148,26 @@ export async function revokeCommission(pool: Pool, run: CommissionRun, sha: stri
     await q.query('UPDATE remote_agent_profiles SET execution_ready=FALSE,updated_at=NOW() WHERE id=$1',[run.profileId])
     await q.query('COMMIT'); run.revoked=true
   } catch(e){await q.query('ROLLBACK');throw e} finally{q.release()}
+}
+
+/** The owner, dispatch id and lease epoch come from one admission. Keep
+ * renewal and the terminal CAS together; the caller still proves both
+ * host stops and billing before calling complete, and always stops the timer. */
+export function startCommissionFence(pool: Pool, run: CommissionRun, fail: (error: Error) => void) {
+  const heartbeat = setInterval(() => {
+    void heartbeatLease(pool, {
+      dispatchId: run.dispatchId, ownerId: run.ownerId, leaseEpoch: run.leaseEpoch,
+    }).then((ok) => {
+      if (!ok) fail(new Error('CODEX_COMMISSION_DISPATCH_FENCED'))
+    }, fail)
+  }, 25_000)
+  return {
+    stop() { clearInterval(heartbeat) },
+    async complete() {
+      const terminal = await casToTerminal(pool, {
+        dispatchId: run.dispatchId, expectedEpoch: run.leaseEpoch, outcome: 'completed',
+      })
+      requireCommission(terminal, 'DISPATCH_TERMINAL_FAILED')
+    },
+  }
 }

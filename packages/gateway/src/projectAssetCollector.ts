@@ -40,15 +40,21 @@ import {
   digestFromProjectAssetUrl,
   parseProjectAssetContainerPath,
   parseProjectAssetExcerpt,
+  PROJECT_ASSET_EXCERPT_MAX,
   parseProjectAssetName,
   paths as storagePaths,
-  PROJECT_ASSET_EXCERPT_MAX,
   PROJECT_ASSET_URL_RE,
 } from '@openclaude/storage'
 import { isCanonicalSessionId, PROJECT_ASSETS_REGISTER_PATH } from '@openclaude/protocol'
 import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 import { projectAssetIo } from './contracts/featurePorts.js'
 import { createLogger } from './logger.js'
+import { bindProjectExcerpt, mimeFromAssetName } from './files/projectExcerpt.js'
+
+export { mimeFromAssetName }
+export const { resolveUploadExcerptPath, tryExtractProjectAssetExcerpt } = bindProjectExcerpt({
+  parseProjectAssetContainerPath, parseProjectAssetExcerpt, PROJECT_ASSET_EXCERPT_MAX, PROJECT_ASSET_URL_RE,
+})
 
 const log = createLogger({ module: 'projectAssets' })
 
@@ -66,8 +72,6 @@ const WORKSPACE_SESSIONS_PREFIX = '/home/agent/.openclaude/workspace/sessions/'
 /** Promoted copies of workspace session files live here so register stays on generated/. */
 const GENERATED_SESSION_WS_REL = 'session-ws/'
 const COPY_CHUNK_BYTES = 1024 * 1024
-const EXCERPT_PARSE_TIMEOUT_MS = 8_000
-const EXCERPT_TEXT_BYTES_MAX = 16 * 1024
 
 const TRAILING_PUNCT_CHARS = new Set([
   '.', ',', ';', ':', '!', '?', '。', '，', '、', ')', ']', '}', '>',
@@ -77,34 +81,6 @@ function stripTrailingAssetPunct(raw: string): string {
   let end = raw.length
   while (end > 0 && TRAILING_PUNCT_CHARS.has(raw[end - 1]!)) end -= 1
   return end === raw.length ? raw : raw.slice(0, end)
-}
-
-const EXT_MIME: Record<string, string> = {
-  pdf: 'application/pdf',
-  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-  txt: 'text/plain',
-  md: 'text/markdown',
-  markdown: 'text/markdown',
-  csv: 'text/csv',
-  json: 'application/json',
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-  svg: 'image/svg+xml',
-  mp3: 'audio/mpeg',
-  wav: 'audio/wav',
-  mp4: 'video/mp4',
-  webm: 'video/webm',
-  html: 'text/html',
-  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-}
-
-export function mimeFromAssetName(name: string): string | undefined {
-  const ext = name.split('.').pop()?.toLowerCase()
-  return ext ? EXT_MIME[ext] : undefined
 }
 
 export function extractGeneratedOutputPaths(text: string): string[] {
@@ -275,86 +251,6 @@ async function materializePromotedCopy(srcReal: string, destFs: string): Promise
     }
   } finally {
     await rm(tmp, { force: true }).catch(() => {})
-  }
-}
-
-function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
-    p.then(
-      (v) => {
-        clearTimeout(t)
-        resolve(v)
-      },
-      (e) => {
-        clearTimeout(t)
-        reject(e)
-      },
-    )
-  })
-}
-
-export function resolveUploadExcerptPath(url?: string | null, containerPath?: string | null): string | null {
-  const parsedPath = containerPath ? parseProjectAssetContainerPath(containerPath) : null
-  if (parsedPath) return parsedPath
-  if (url && PROJECT_ASSET_URL_RE.test(url)) {
-    return `/home/agent/.openclaude/uploads/${url.slice('/api/media/'.length)}`
-  }
-  return null
-}
-
-function isExcerptableMime(mime: string | undefined, pathOrName: string): boolean {
-  const m = (mime ?? '').toLowerCase()
-  const p = pathOrName.toLowerCase()
-  if (m === 'application/pdf' || p.endsWith('.pdf')) return true
-  if (m.includes('wordprocessingml.document') || p.endsWith('.docx')) return true
-  if (m.startsWith('text/')) return true
-  if (m === 'application/json' || m === 'application/csv' || m === 'text/csv' || m === 'text/markdown') return true
-  if (/\.(md|markdown|csv|json|txt)$/.test(p)) return true
-  return false
-}
-
-async function readPlainExcerpt(filePath: string): Promise<string | null> {
-  const buf = await readFile(filePath)
-  const slice = buf.subarray(0, Math.min(buf.length, EXCERPT_TEXT_BYTES_MAX))
-  const text = slice.toString('utf8').replace(/\u0000/g, '')
-  const excerpt = parseProjectAssetExcerpt(text)
-  return excerpt
-}
-
-/** 尽力解析前 2000 字符;失败/超时返回 null,调用方不得因此拒绝登记。 */
-export async function tryExtractProjectAssetExcerpt(opts: {
-  source: string
-  mime?: string | null
-  url?: string | null
-  containerPath?: string | null
-  name?: string | null
-}): Promise<string | null> {
-  if (opts.source !== 'upload') return null
-  const filePath = resolveUploadExcerptPath(opts.url, opts.containerPath)
-  if (!filePath) return null
-  const hint = `${opts.mime ?? ''} ${opts.name ?? ''} ${filePath}`
-  if (!isExcerptableMime(opts.mime ?? undefined, hint)) return null
-  try {
-    const mime = (opts.mime ?? mimeFromAssetName(opts.name ?? filePath) ?? '').toLowerCase()
-    const looksDoc =
-      mime === 'application/pdf' ||
-      mime.includes('wordprocessingml.document') ||
-      filePath.toLowerCase().endsWith('.pdf') ||
-      filePath.toLowerCase().endsWith('.docx')
-    if (looksDoc) {
-      const parsed = await withTimeout(
-        projectAssetIo().parseDocument(filePath, mime || 'application/octet-stream'),
-        EXCERPT_PARSE_TIMEOUT_MS,
-        'asset excerpt parseDocument',
-      )
-      if (!parsed?.markdown) return null
-      return parseProjectAssetExcerpt(parsed.markdown.slice(0, PROJECT_ASSET_EXCERPT_MAX))
-    }
-    return await withTimeout(readPlainExcerpt(filePath), EXCERPT_PARSE_TIMEOUT_MS, 'asset excerpt read')
-  } catch (err) {
-    log.warn('asset excerpt extraction failed', { filePath }, err)
-    return null
   }
 }
 

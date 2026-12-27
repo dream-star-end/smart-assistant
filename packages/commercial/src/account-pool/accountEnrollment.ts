@@ -9,6 +9,8 @@ import { fetchAnthropicAccountUuid } from "./anthropicProfile.js";
 import { normalizeCursorApiKey, scheduleCursorAuthSync } from "./cursorMaterializer.js";
 import { isCursorQuotaClass, type CursorQuotaClass } from "./cursorQuota.js";
 import { scheduleCursorSandPreparation } from "./cursorSandActor.js";
+import { getPool } from "../db/index.js";
+import { assertEligibleEgressHost, reassignEgressHost } from "./egressAssignment.js";
 import { getDispatcherForAccount } from "./egressDispatcher.js";
 import { getAccountGroup, listAccountGroups, type AccountGroupRow } from "./groups.js";
 import {
@@ -68,6 +70,14 @@ function parseSessionAccess(raw: string) {
   return { token, expMs };
 }
 
+function optionalCursorAuthId(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.length === 0 || value.length > 256) {
+    throw new RangeError("invalid_cursor_auth_id");
+  }
+  return value;
+}
+
 export function prepareAccountCredential(provider: AccountProvider, input: {
   oauth_token: string;
   oauth_refresh_token?: string | null;
@@ -107,12 +117,7 @@ export function prepareAccountCredential(provider: AccountProvider, input: {
       throw new RangeError("invalid_cursor_machine_id");
     }
     cursorMachineId = input.cursor_machine_id;
-    if (input.cursor_auth_id !== undefined && input.cursor_auth_id !== null) {
-      if (typeof input.cursor_auth_id !== "string" || input.cursor_auth_id.length === 0 || input.cursor_auth_id.length > 256) {
-        throw new RangeError("invalid_cursor_auth_id");
-      }
-      cursorAuthId = input.cursor_auth_id;
-    }
+    cursorAuthId = optionalCursorAuthId(input.cursor_auth_id);
     if (input.cursor_sand_enabled === false) throw new RangeError("cursor_session_requires_sand");
   } else if (input.cursor_machine_id || input.cursor_auth_id) {
     throw new RangeError("cursor_machine_id_requires_session_kind");
@@ -151,6 +156,13 @@ export function validateAccountPatch(patch: {
       throw new RangeError("invalid_label");
     }
   }
+  validateTokenPatch(patch);
+}
+
+function validateTokenPatch(patch: {
+  oauth_token?: string;
+  oauth_refresh_token?: string | null;
+}): void {
   if (patch.oauth_token !== undefined) {
     if (typeof patch.oauth_token !== "string" || patch.oauth_token.length === 0) {
       throw new RangeError("invalid_oauth_token");
@@ -222,4 +234,23 @@ export async function resolveNewAccountUuid(
     throw new RangeError(`uuid_fetch_failed:${r.kind}`);
   }
   return r.uuid;
+}
+
+/** Explicit assignments are preflighted before token or label changes. */
+export async function validateEgressChange(hostId: string): Promise<void> {
+  if (typeof hostId !== "string" || hostId.length === 0) throw new RangeError("invalid_egress_host_uuid");
+  if (hostId === "auto") return;
+  if (!/^[0-9a-fA-F-]{36}$/.test(hostId)) throw new RangeError("invalid_egress_host_uuid");
+  await assertEligibleEgressHost(hostId);
+}
+
+/** Keep the audit projection paired with the actual reassignment, after store update. */
+export async function applyEgressChange(id: bigint | string, hostId: string | null) {
+  const beforeRow = await getPool().query<{ egress_host_uuid: string | null }>(
+    "SELECT egress_host_uuid FROM claude_accounts WHERE id = $1",
+    [String(id)],
+  );
+  const before = beforeRow.rowCount === 0 ? null : beforeRow.rows[0]!.egress_host_uuid;
+  const after = await reassignEgressHost(id, hostId);
+  return { before, after };
 }

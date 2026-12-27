@@ -12,7 +12,6 @@ import {
   MemoryDir,
   type MemoryType,
   ProjectMemoryDir,
-  ProjectMemoryLedger,
   acquireKernelFileLock,
   findStrongLexicalMemory,
   isForbiddenAutoMemoryTarget,
@@ -41,6 +40,7 @@ import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.j
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
 import { consolidation, memoryControls } from './contracts/featurePorts.js'
+import { projectBoard } from './contracts/projectBoardPort.js'
 import { bindLearningEvidence, compactProposal, type EvidenceAnchors } from './autoDreamEvidence.js'
 import { withEnhancedConsolidation } from './autoDreamEnhanced.js'
 import {
@@ -270,13 +270,6 @@ type DreamAttempt = DreamScan & {
   freshPolicy: DreamPolicy
 }
 type ValidatedAttempt = DreamAttempt & { proposal: Proposal; anchors: EvidenceAnchors }
-
-// Resolve the live board only when processing a project. Do not retain
-// ledger handles across a board close/reopen or open SQLite for personal notes.
-async function projectMemoryLedger(): Promise<ProjectMemoryLedger> {
-  const { getTaskboardDb } = await import('./taskboard/db/index.js')
-  return new ProjectMemoryLedger(getTaskboardDb())
-}
 
 function sameLearningPolicy(actual: AutoDreamPolicy, expected: DreamPolicy): actual is DreamPolicy {
   return actual.enabled && actual.mode === 'legacy_memory_v1' && actual.modelId === expected.modelId &&
@@ -795,7 +788,7 @@ export class AutoDreamService {
   ): Promise<ProposalUpsert[]> {
     const projectId = trigger.projectId
     if (!projectId) return []
-    const ledger = await projectMemoryLedger()
+    const ledger = await projectBoard().openProjectMemory()
     const applied: ProposalUpsert[] = []
     for (const row of planned) {
       const created = await ledger.createCandidate({
@@ -921,7 +914,7 @@ export class AutoDreamService {
     today: string,
   ): Promise<{ hit: boolean; path?: string }> {
     try {
-      const ledger = await projectMemoryLedger()
+      const ledger = await projectBoard().openProjectMemory()
       const dir = new ProjectMemoryDir(projectId)
       for (const row of ledger.listOfficial(projectId)) {
         const read = await dir.readOfficial(row.slug, row.contentSha256)
@@ -1352,7 +1345,7 @@ async function addProjectSnapshot(
 ) {
   const { rendered, index } = snapshot
   try {
-    const ledger = await projectMemoryLedger()
+    const ledger = await projectBoard().openProjectMemory()
     const dir = new ProjectMemoryDir(projectId)
     const official = ledger.listOfficial(projectId)
     for (const row of official) {

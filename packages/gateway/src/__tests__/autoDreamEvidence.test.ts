@@ -13,6 +13,8 @@ import { installMemoryControlsPort } from '../memoryTurnObserver.js'
 import { verifiedMemoryOrigin } from '../memoryProvenance.js'
 
 GatewayRuntimeState.installFeaturePorts()
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
 installMemoryControlsPort()
 
 const userId = 'c:401'

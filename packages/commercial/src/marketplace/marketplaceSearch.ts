@@ -19,7 +19,7 @@ import {
 import type { PrepareSearchEmbedding } from '../openai/platformSkillEmbedding.js'
 
 import { isDefaultConnectorArtifact } from '../plugins/contracts/defaults/index.js'
-import { authenticateActiveCommercialUser } from '../http/activeUserAuth.js'
+import { authenticateActiveCommercialUser } from '../auth/activeCommercialUser.js'
 import { makePgSkillEmbedCache } from '../db/skillEmbedCachePg.js'
 import { sendJson } from '../http/util.js'
 import {

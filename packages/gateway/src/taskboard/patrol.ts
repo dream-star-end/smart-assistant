@@ -31,6 +31,7 @@ import { hasPendingTaskboardExecution } from './executionState.js'
 //     setInterval,以便测试进程能退出。
 
 import {
+  createRunContextDescriptor,
   getUsageSummary,
   isProjectContextEnabled,
   loadFrozenProjectContext,
@@ -39,11 +40,8 @@ import {
   resolveProjectCwd,
   type FrozenProjectContext,
 } from '@openclaude/storage'
-import { createRunContextDescriptor } from '../runContextPersist.js'
-import {
-  resolveTurnProjectContext,
-  type ResolveTurnProjectContextOpts,
-} from '../projectContextRuntime.js'
+import { projectInspection } from '../contracts/featurePorts.js'
+import type { resolveTurnProjectContext, ResolveTurnProjectContextOpts } from '../projectContextRuntime.js'
 import { getProject } from './db/projects.js'
 import { createActivity } from './db/activity.js'
 import { createComment, listComments } from './db/comments.js'
@@ -177,7 +175,8 @@ export async function freezeStageProjectContext(opts: {
   projectContextText: string | null
   resolved: Awaited<ReturnType<typeof resolveTurnProjectContext>>
 }> {
-  const resolved = await resolveTurnProjectContext({
+  const runtime = await projectInspection().runtime()
+  const resolved = await runtime.resolveTurnProjectContext({
     boardProjectId: opts.boardProjectId,
     env: opts.env,
     fetcher: opts.fetcher,

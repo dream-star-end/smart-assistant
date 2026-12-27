@@ -1,5 +1,7 @@
 import type { BoundSystemHelpAttempt, SystemHelpRelay } from '../systemHelpRelay.js'
 
+export const SYSTEM_HELP_LOCAL_PATH = '/api/internal/system-help'
+
 /**
  * CLI file projection only. The cross-engine system_proposal MCP never receives
  * a System Help file, bootstrap or grant; it uses the gateway RPC below.

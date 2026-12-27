@@ -44,6 +44,11 @@ import {
   durableMetricDroppedSeriesTotal,
   observeDurableHistogram,
 } from "./durableMetricRollups.js";
+import {
+  Counter, type LabelValues, type SeriesDef, liveUnitCheckpointEvents, renderLabels, serializeLabels,
+} from "../observability/counter.js";
+
+export { liveUnitCheckpointEvents } from "../observability/counter.js";
 
 // ─── label normalization ─────────────────────────────────────────────
 
@@ -72,59 +77,6 @@ export function normalizeRoute(path: string): string {
     if (re.test(path)) return label;
   }
   return path;
-}
-
-// ─── escaping ────────────────────────────────────────────────────────
-
-function escLabel(v: string): string {
-  return v.replace(/\\/g, "\\\\").replace(/\n/g, "\\n").replace(/"/g, '\\"');
-}
-
-// ─── counter / gauge ─────────────────────────────────────────────────
-
-type LabelValues = Readonly<Record<string, string | number>>;
-
-interface SeriesDef {
-  name: string;
-  help: string;
-  labelNames: readonly string[];
-}
-
-class Counter {
-  readonly def: SeriesDef;
-  private readonly values = new Map<string, { labels: LabelValues; count: number }>();
-
-  constructor(def: SeriesDef) {
-    this.def = def;
-  }
-
-  inc(labels: LabelValues, delta = 1): void {
-    const key = serializeLabels(this.def.labelNames, labels);
-    const entry = this.values.get(key);
-    if (entry) {
-      entry.count += delta;
-    } else {
-      // 只保留白名单里的 label,多余字段丢弃;缺失字段补 ""
-      const norm: Record<string, string | number> = {};
-      for (const name of this.def.labelNames) norm[name] = labels[name] ?? "";
-      this.values.set(key, { labels: norm, count: delta });
-    }
-  }
-
-  reset(): void {
-    this.values.clear();
-  }
-
-  render(out: string[]): void {
-    out.push(`# HELP ${this.def.name} ${this.def.help}`);
-    out.push(`# TYPE ${this.def.name} counter`);
-    // 稳定输出:按 label key 字典序
-    const keys = [...this.values.keys()].sort();
-    for (const k of keys) {
-      const v = this.values.get(k)!;
-      out.push(`${this.def.name}${renderLabels(v.labels)} ${v.count}`);
-    }
-  }
 }
 
 /** Gauge 只做"按 series render"——值由外部 collector 在 scrape 时填入。 */
@@ -236,18 +188,6 @@ function bucketLabel(v: number): string {
   return v.toString();
 }
 
-function serializeLabels(names: readonly string[], v: LabelValues): string {
-  return names.map((n) => `${n}=${String(v[n] ?? "")}`).join("|");
-}
-
-function renderLabels(v: LabelValues): string {
-  const parts: string[] = [];
-  for (const [k, val] of Object.entries(v)) {
-    parts.push(`${k}="${escLabel(String(val))}"`);
-  }
-  return parts.length ? `{${parts.join(",")}}` : "";
-}
-
 // ─── registry ─────────────────────────────────────────────────────────
 
 export const containerLinkRebuilt = new Counter({ name: "container_link_rebuilt_total", help: "Container links rebuilt from open dispatches", labelNames: [] });
@@ -256,11 +196,6 @@ export const containerLinkGap = new Counter({ name: "container_link_gap_total", 
 export const containerLinkSendEvents = new Counter({
   name: "container_link_send_events_total",
   help: "ContainerLink send queue, hello timeout, and admitted lease cap events",
-  labelNames: ["outcome"],
-});
-export const liveUnitCheckpointEvents = new Counter({
-  name: "live_unit_checkpoint_events_total",
-  help: "Live unit checkpoint flush outcomes and degraded circuit-breaker trips",
   labelNames: ["outcome"],
 });
 export const containerLinkControlDelivered = new Counter({ name: "container_link_control_delivered_total", help: "Successful durable control transport sends, including retries", labelNames: ["via"] });

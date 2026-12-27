@@ -1,42 +1,9 @@
-import { createHmac, hkdfSync } from 'node:crypto'
+import { hmacSha256HexUtf8 } from '../crypto/digest.js'
+import { deriveSiteDbEnvKey, deriveEdgeEnvKey, deriveEnvDigestKey } from '../crypto/siteMaterial.js'
 import { decrypt, encrypt } from '../crypto/aead.js'
 import { SitesError } from './types.js'
 
-export function deriveSiteDbEnvKey(secret: string): Buffer {
-  return Buffer.from(
-    hkdfSync(
-      'sha256',
-      Buffer.from(secret, 'utf8'),
-      Buffer.from('oc-site-db-env-v1', 'utf8'),
-      Buffer.alloc(0),
-      32,
-    ),
-  )
-}
-
-export function deriveEdgeEnvKey(edgeSecret: string, slug: string): Buffer {
-  return Buffer.from(
-    hkdfSync(
-      'sha256',
-      Buffer.from(edgeSecret, 'utf8'),
-      Buffer.from('oc-site-edge-env-v1', 'utf8'),
-      Buffer.from(slug, 'utf8'),
-      32,
-    ),
-  )
-}
-
-function deriveEnvDigestKey(edgeSecret: string): Buffer {
-  return Buffer.from(
-    hkdfSync(
-      'sha256',
-      Buffer.from(edgeSecret, 'utf8'),
-      Buffer.from('oc-site-env-digest-v1', 'utf8'),
-      Buffer.alloc(0),
-      32,
-    ),
-  )
-}
+export { deriveSiteDbEnvKey, deriveEdgeEnvKey }
 
 /** Keyed HMAC-SHA-256 digest bound to immutable siteId; empty string when env map is empty. */
 export function computeEnvMapDigest(
@@ -46,9 +13,7 @@ export function computeEnvMapDigest(
 ): string {
   const entries = Object.entries(envMap).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
   if (entries.length === 0) return ''
-  return createHmac('sha256', deriveEnvDigestKey(edgeSecret))
-    .update(`${siteId}\0${JSON.stringify(entries)}`, 'utf8')
-    .digest('hex')
+  return hmacSha256HexUtf8(deriveEnvDigestKey(edgeSecret), `${siteId}\0${JSON.stringify(entries)}`)
 }
 
 export function encryptSiteSecretForDb(args: {

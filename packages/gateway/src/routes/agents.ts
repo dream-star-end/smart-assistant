@@ -13,17 +13,20 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
-import {
+import * as storage from '@openclaude/storage'
+import { bindContextHealthApi } from '../context/controlPlane.js'
+
+const {
   handleAgentContextHealth,
-  handleAgentContextHygieneHistory,
+  handleAgentMemoryFilesBatchDelete,
   handleAgentContextHygieneRun,
+  handleAgentContextHygieneHistory,
   handleAgentMemoryArchive,
   handleAgentMemoryArchiveRestore,
-  handleAgentMemoryFilesBatchDelete,
-  handleSkillArchiveItem,
   handleSkillsArchiveList,
+  handleSkillArchiveItem,
   handleSkillsArchiveRestore,
-} from '../contextHealthApi.js'
+} = bindContextHealthApi(storage)
 
 export interface AgentRoutesIo {
   _handleReleaseJobStatus(req: IncomingMessage, res: ServerResponse, id: string): void

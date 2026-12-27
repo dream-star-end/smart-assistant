@@ -4,7 +4,7 @@
  * `remotePoolTransport`, ToolHost/context lifecycle to `remoteToolHostLifecycle`, and
  * single-turn execution to `remoteTurnExecutor`.
  */
-import { desktopNativeProbeSettings, remoteRelayHttpSettings } from '../gatewayRuntimeSettings.js'
+import { desktopComputerTurnSettings, desktopNativeProbeSettings, remoteRelayHttpSettings } from '../gatewayRuntimeSettings.js'
 import { refreshScopedMcpCaller } from '../callerIdentity.js'
 import { randomUUID } from 'node:crypto'
 import {
@@ -349,7 +349,7 @@ export class RemoteContainerLane {
 
   private currentComputerPort() {
     if (this.activeTurn && !this.activeTurn.onPermission) return
-    return desktopComputerPortForTurn(this.opts, this.laneOptions, this.activeTurn?.readOnly, process.env)
+    return desktopComputerPortForTurn(this.opts, this.laneOptions, this.activeTurn?.readOnly, desktopComputerTurnSettings())
   }
 
   private computeCurrentToolCatalogFingerprint(supportsVision?: boolean): string {

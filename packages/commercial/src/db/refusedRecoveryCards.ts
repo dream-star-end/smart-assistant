@@ -2,7 +2,7 @@
 import type { Pool } from "pg";
 import { isClientMessageId } from "@openclaude/protocol";
 import type { MessageLike } from "@openclaude/storage";
-import { lockRecoveryRoot } from "../dispatch/turnRecoveryStore.js";
+import { lockRecoveryRoot } from "./recoveryRootLock.js";
 import { appendRecoveryGiveUpTerminalCard, withTx } from "./pgSessionsBackend.js";
 
 /**

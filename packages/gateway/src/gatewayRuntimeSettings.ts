@@ -422,6 +422,15 @@ export function desktopNativeProbeSettings(env: Env = process.env) {
   }
 }
 
+// Desktop capability checks consume only the trusted process switches, never
+// the merged tool-host environment or a per-agent override. Read again per turn.
+export function desktopComputerTurnSettings(env: Env = process.env) {
+  return {
+    OPENCLAUDE_DESKTOP_EXEC_ENV: env.OPENCLAUDE_DESKTOP_EXEC_ENV,
+    OC_DESKTOP_COMPUTER_USE: env.OC_DESKTOP_COMPUTER_USE,
+  }
+}
+
 export function managedHookSettings(env: Env = process.env) {
   return { OC_CODEX_ADMISSION_PUBLIC: env.OC_CODEX_ADMISSION_PUBLIC }
 }

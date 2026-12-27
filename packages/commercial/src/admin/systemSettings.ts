@@ -47,10 +47,10 @@ import {
 import { writeCondition } from "../selfheal/conditions.js";
 import { SYSTEM_MAINTENANCE_ON } from "../selfheal/conditionKeys.js";
 import { rootLogger } from "../logging/logger.js";
+import { assertAutoDreamModelSelectable } from "../billing/autoDreamModels.js";
 import {
-  DEFAULT_AUTO_DREAM_MODEL,
-  assertAutoDreamModelSelectable,
-} from "../billing/autoDreamModels.js";
+  featureSettingDefaults, readResolvedSetting, settingTimestamp as toIsoString,
+} from "../db/featureSettingRead.js";
 
 // ─── Allowlist + per-key schema ───────────────────────────────────────
 
@@ -88,9 +88,9 @@ export const KEY_SCHEMAS = {
   alerts_silent_new_user_threshold: z.number().int().min(1).max(10_000),
   // ── Onboarding inbox 自动触达(R1..R6;详见 inbox/onboarding.ts)──
   /** 总开关;false → onboarding 调度器 tick 立即返回,不写任何 inbox。 */
-  onboarding_enabled: z.boolean(),
+  onboarding_enabled: featureSettingDefaults.onboarding_enabled.schema,
   /** dry-run;true → 走完整 SELECT 但事务回滚,不写 inbox(用来观察会触达多少人)。 */
-  onboarding_dry_run: z.boolean(),
+  onboarding_dry_run: featureSettingDefaults.onboarding_dry_run.schema,
   // ── 邮箱域名黑名单(反薅羊毛 — 2026-05-22) ──
   /**
    * 注册/邮箱验证拒收的域名列表(精确根域 + 边界 suffix 匹配)。
@@ -154,7 +154,7 @@ export const KEY_SCHEMAS = {
   /** OCV5-424: Antigravity turns per minute per Google account before spilling. */
   pool_affinity_antigravity_rate_per_min: z.number().int().min(1).max(10_000),
   /** V5 Auto-Dream background consolidator model; validated against the live catalog on write. */
-  auto_dream_model: z.string().min(1).max(64),
+  auto_dream_model: featureSettingDefaults.auto_dream_model.schema,
   /**
    * P1 desktop virtual container hot switch. Default off.
    * Ignored unless OC_DESKTOP_VIRTUAL_CONTAINER=1 (env fail-closed).
@@ -193,8 +193,8 @@ export const DEFAULTS: { [K in SystemSettingKey]: SystemSettingValue<K> } = {
   alerts_login_failure_spike_threshold: 30,
   alerts_login_failure_window_min: 10,
   alerts_silent_new_user_threshold: 5,
-  onboarding_enabled: false,
-  onboarding_dry_run: false,
+  onboarding_enabled: featureSettingDefaults.onboarding_enabled.defaultValue,
+  onboarding_dry_run: featureSettingDefaults.onboarding_dry_run.defaultValue,
   // 一次性邮箱常见域名 seed(2026-05-22)。policy:concrete domains only,无
   // wildcard / forwarding service(如 33mail / anonaddy 不收录,避免误伤);
   // 后续运营调整走 admin UI,不需要发版。
@@ -247,7 +247,7 @@ export const DEFAULTS: { [K in SystemSettingKey]: SystemSettingValue<K> } = {
   pool_affinity_rate_per_min: 30,
   pool_affinity_antigravity_inflight: 3,
   pool_affinity_antigravity_rate_per_min: 20,
-  auto_dream_model: DEFAULT_AUTO_DREAM_MODEL,
+  auto_dream_model: featureSettingDefaults.auto_dream_model.defaultValue,
   desktop_virtual_container: false,
   desktop_allowlist: [] as string[],
   log_level: "env",
@@ -507,14 +507,6 @@ function isUndefinedTableError(err: unknown): boolean {
   return typeof e.message === "string" && /relation\s+.+\s+does\s+not\s+exist/i.test(e.message);
 }
 
-function toIsoString(val: unknown): string {
-  if (val instanceof Date) {
-    return Number.isNaN(val.getTime()) ? new Date(0).toISOString() : val.toISOString();
-  }
-  if (typeof val === "string" && val.length > 0) return val;
-  return new Date().toISOString();
-}
-
 async function runInTx<T>(
   db: SystemSettingsDb | null | undefined,
   fn: (client: PoolClient) => Promise<T>,
@@ -716,40 +708,7 @@ export async function getSystemSetting<K extends SystemSettingKey>(
 ): Promise<SystemSettingRow<K>>;
 export async function getSystemSetting(key: string): Promise<SystemSettingRow<string>>;
 export async function getSystemSetting(key: string): Promise<SystemSettingRow<string>> {
-  const { schema, defaultValue } = resolveWritableSpec(key);
-  const r = await query<{
-    value: unknown;
-    description: string | null;
-    updated_at: Date;
-    updated_by: string | null;
-  }>(
-    `SELECT value, description, updated_at, updated_by::text AS updated_by
-       FROM system_settings WHERE key = $1`,
-    [key],
-  );
-  if (r.rows.length === 0) {
-    const fallbackValue = configRegistry.hasSettingKey(key)
-      ? configRegistry.getBySettingKey(key)
-      : defaultValue;
-    return {
-      key,
-      value: fallbackValue,
-      description: null,
-      updated_at: new Date(0).toISOString(),
-      updated_by: null,
-      is_default: true,
-    };
-  }
-  const row = r.rows[0];
-  const parsed = schema.safeParse(row.value);
-  return {
-    key,
-    value: parsed.success ? parsed.data : defaultValue,
-    description: row.description,
-    updated_at: toIsoString(row.updated_at),
-    updated_by: row.updated_by,
-    is_default: false,
-  };
+  return readResolvedSetting(key, resolveWritableSpec(key));
 }
 
 export interface SetSystemSettingCtx {

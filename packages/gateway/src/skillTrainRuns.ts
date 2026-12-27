@@ -15,7 +15,7 @@ import { SkillEvalJobStore } from './skillEvalJobs.js'
 import { MAX_SESSION_EXCERPTS, SESSION_EXCERPT_MAX_CHARS, buildSessionExcerpt, buildSessionSearchQuery, selectUsageSessionHits, type GenSessionExcerpt } from './skillEvalGen.js'
 import { SKILL_TRAIN_DEFAULT_MODEL } from './skillTrain.js'
 import { postInboxMessage } from './v3InboxPost.js'
-import { buildSkillTrainCompleteNotice } from './ocSkillLocalRelay.js'
+import { buildSkillTrainCompleteNotice } from './contracts/skillTrainNotice.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface SkillTrainRunsHost {

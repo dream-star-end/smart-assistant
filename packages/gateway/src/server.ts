@@ -6,7 +6,7 @@ import {
 } from './gatewayRuntimeSettings.js'
 import { attachGatewayAssistant } from './gatewayAssistantHost.js'
 import { bindGatewayTools } from './gatewayToolHost.js'
-import { TurnSessionRuntime } from './turnSessionRuntime.js'
+import { TurnSessionRuntime, HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig } from './turnSessionRuntime.js'
 import { createGatewayRemoteSwarmRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
 import { handleToolBrokerLocalHttp } from './routes/toolBrokerLocalRoute.js'
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
@@ -46,7 +46,6 @@ import { getDelegateMaxConcurrent, getDelegateReviewReservedSlots } from './dele
 import { ContainerPreviewHandler } from './containerPreview.js'
 import type { PromptQueueDispatchRequest, PromptQueueSessionContext } from './promptQueueCoordinator.js'
 import type { AgentSession } from './sessionManager.js'
-import { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig } from './promptQueueClient.js'
 // The SDK and _initPromptQueueCoordinator must expose/use the same client and error constructor.
 export { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig }
 import { type AgentDef, type AgentsConfig, type OpenClaudeConfig, SkillDraftStore, TaskStore, paths, readAgentsConfig, readConfig } from '@openclaude/storage'
@@ -75,18 +74,16 @@ import type { DefaultEngineNotifier } from './engineNotifier.js'
 import type { parseParentEngine } from './contracts/callbackPolicy.js'
 import type { defaultDelegateEngineBilling } from './delegateEngineBilling.js'
 import type { AdvisorAdmitRouteOk } from './advisorCodexRoute.js'
-import { mapLocalExecutionErrorToHttp, readGatewayJsonBody, sendGatewayError, sendGatewayInternalError, sendGatewayJson } from './gatewayHttpResponses.js'
+import { mapLocalExecutionErrorToHttp, readGatewayJsonBody, sendGatewayError, sendGatewayInternalError, sendGatewayJson } from './contracts/requestIo.js'
 import { outboundRingEvictedTotal, outboundRingSizeBytes } from './metrics.js'
 import { RateLimiter } from './rateLimit.js'
 import type { EvictionStats } from './outboundRing.js'
 import { Router } from './router.js'
 import { RunLog } from './runLog.js'
 import type { SessionRepoBindFrame, SessionRepoStatusOut } from './sessionRepoWorkspace.js'
-import { SessionManager } from './sessionManager.js'
 import type { WebhookRouter } from './webhooks.js'
 import type { DispatchTurnContext, admitTurnDispatch } from './turnDispatchInbox.js'
 import type { LocalExecutionRejectCode } from './modelCatalogClient.js'
-import { runtimeConfigClient, type RuntimeConfigClient } from './runtimeConfigClient.js'
 import { createDreamService, createDreamOptimizer } from './autoDreamGatewayServices.js'
 import type { AutoDreamService, AutoDreamModelRun } from './autoDream.js'
 import type { AutoDreamOptimizerService, AutoDreamAuditDataset, AutoDreamOptimizerModelRun, AutoDreamOptimizerProposal } from './autoDreamOptimizer.js'
@@ -164,10 +161,18 @@ import { type PromptQueueDispatchHost, _promptQueueContext as _promptQueueContex
 import { type SkillTrainRunsHost, _collectGenSessionExcerpts as _collectGenSessionExcerptsImpl, _trainingAgent as _trainingAgentImpl, _ownedTrainRun as _ownedTrainRunImpl, _onTrainEvent as _onTrainEventImpl, _maybeAutoEvalTrainRun as _maybeAutoEvalTrainRunImpl } from './skillTrainRuns.js'
 import { type AgentMessageHost, handleAgentMessage as handleAgentMessageImpl, _sendAdapterOutboundMessage as _sendAdapterOutboundMessageImpl, checkBridgeBypass as checkBridgeBypassImpl, _preheatSessionOnOpen as _preheatSessionOnOpenImpl } from './agentMessage.js'
 import { type DelegateGuardHost, _checkDelegateResourceGate as _checkDelegateResourceGateImpl, _formatDelegateConcurrencyReject as _formatDelegateConcurrencyRejectImpl, _registerActiveDelegation as _registerActiveDelegationImpl, _interruptDelegationsForParent as _interruptDelegationsForParentImpl, _liveMainSessionForClient as _liveMainSessionForClientImpl, _catalogEngineForModel as _catalogEngineForModelImpl, _loadClientSession as _loadClientSessionImpl, _parentEngineForCollabSession as _parentEngineForCollabSessionImpl, _collaborationCapabilityFields as _collaborationCapabilityFieldsImpl, _consultWaitMs as _consultWaitMsImpl, _consultJobFailedState as _consultJobFailedStateImpl, _consultStillLive as _consultStillLiveImpl } from './delegateGuard.js'
-export { ALLOWED_INBOUND_MODELS, DELEGATE_DEFAULT_PREFERRED_MODELS, DELEGATE_GROK_FALLBACK_MODEL, assertKnownExplicitDelegateModel, DELEGATE_QUEUE_MAX_WAITERS, MAX_HIDDEN_DELEGATIONS_PER_TURN, MEMBER_DELEGATIONS_PER_TURN_DEFAULT, PerTurnDelegationGuard, resolveDelegateParentClientSessionId } from './delegatePolicy.js'
-export type { DelegateGateBlock, RunDelegateInput } from './delegatePolicy.js'
-import { PerTurnDelegationGuard } from './delegatePolicy.js'
-import type { DelegateGateBlock, RunDelegateInput } from './delegatePolicy.js'
+import {
+  ALLOWED_INBOUND_MODELS, DELEGATE_DEFAULT_PREFERRED_MODELS, DELEGATE_GROK_FALLBACK_MODEL,
+  assertKnownExplicitDelegateModel, DELEGATE_QUEUE_MAX_WAITERS, MAX_HIDDEN_DELEGATIONS_PER_TURN,
+  MEMBER_DELEGATIONS_PER_TURN_DEFAULT, PerTurnDelegationGuard, resolveDelegateParentClientSessionId,
+  type DelegateGateBlock, type RunDelegateInput,
+} from './delegatePolicy.js'
+export {
+  ALLOWED_INBOUND_MODELS, DELEGATE_DEFAULT_PREFERRED_MODELS, DELEGATE_GROK_FALLBACK_MODEL,
+  assertKnownExplicitDelegateModel, DELEGATE_QUEUE_MAX_WAITERS, MAX_HIDDEN_DELEGATIONS_PER_TURN,
+  MEMBER_DELEGATIONS_PER_TURN_DEFAULT, PerTurnDelegationGuard, resolveDelegateParentClientSessionId,
+  type DelegateGateBlock, type RunDelegateInput,
+}
 export { COMPENSATE_SESSION_ID_RE, COMPENSATE_BINDING_USER_ID_RE, COMPENSATE_TRACE_ID_MAX_LEN, validateWechatInboundCompensateBody } from './contracts/wechatCompensation.js'
 export type { WechatStartOutcome, WechatInboundCompensatePayload, WechatInboundCompensateValidation } from './contracts/wechatCompensation.js'
 import type { UpdateWechatIdempotencyPatch } from './channelHandlers.js'
@@ -247,7 +252,6 @@ export class Gateway extends TurnSessionRuntime {
     getUserId: (req) => this.getUserId(req),
   }
   private router: Router
-  /** @internal */ sessions: SessionManager
   readonly capsuleRuntime: EngineCapsuleRuntime | undefined
   private autoDream: AutoDreamService
   private autoDreamOptimizer: AutoDreamOptimizerService
@@ -263,7 +267,6 @@ export class Gateway extends TurnSessionRuntime {
   private _containerPreview: ContainerPreviewHandler
   private readonly liveBrowser = new LiveBrowserController()
   /** @internal */ rateLimiter = new RateLimiter()
-  /** @internal */ _runtimeConfigClient: RuntimeConfigClient = runtimeConfigClient
 
   private _seenIdempotencyKeys = new Map<string, GatewayIdempotencyEntry>()
   private static readonly IDEMPOTENCY_MAX_KEYS = 1000
@@ -343,7 +346,7 @@ export class Gateway extends TurnSessionRuntime {
   constructor(/** @internal */ readonly deps: GatewayDeps) {
     super(deps.config.gateway.outboundRing ?? {})
     this.router = new Router(deps.agentsConfig)
-    this.sessions = new SessionManager(deps.config)
+    this.initializeSessions(deps.config)
     this.assistantRoutesIo = attachGatewayAssistant(this, {
       delegation: assistantDelegation,
       snapshotPeekProjection: () => this.sessions.snapshotPeekProjection(),
@@ -359,12 +362,10 @@ export class Gateway extends TurnSessionRuntime {
     })
     this.capsuleRuntime = installTurnAuthorityRuntime(this.sessions).capsuleRuntime
     this.localTools = bindGatewayTools(this as unknown as DelegateRuntimeHost, () => this.sessions, () => this.log)
-    this.sessions.onCcbTaskNotification = (session, payload) => {
-      void this.handleCcbLocalAgentNotification(session, payload)
-    }
-    this.sessions.onCcbTaskNotificationDelivered = (session, payload) => {
-      this.handleCcbLocalAgentDelivered(session.sessionKey, payload.taskId)
-    }
+    this.attachCcbNotifications(
+      (session, payload) => { void this.handleCcbLocalAgentNotification(session, payload) },
+      (session, payload) => this.handleCcbLocalAgentDelivered(session.sessionKey, payload.taskId),
+    )
     this.autoDream = this._createAutoDreamService()
     this.autoDreamOptimizer = this._createAutoDreamOptimizerService()
     this._containerPreview = new ContainerPreviewHandler({
@@ -566,10 +567,6 @@ export class Gateway extends TurnSessionRuntime {
   /** @internal */ checkHttpAuth(req: IncomingMessage): boolean { return checkHttpAuthImpl.call(this as unknown as GatewayHttpHost, req) }
   /** @internal */ checkBridgeBypass(req: IncomingMessage, url: URL): boolean { return checkBridgeBypassImpl.call(this as unknown as AgentMessageHost, req, url) }
   /** @internal */ checkInboundBypass(req: IncomingMessage, url: URL): boolean { return checkInboundBypassImpl.call(this as unknown as ChannelHandlersHost, req, url) }
-  /** @internal */ getRuntimeServerFeatures() { return this._runtimeConfigClient.getServerFeatures() }
-  /** @internal */ getRuntimeConfigMeta() { return { epoch: this._runtimeConfigClient.getEpoch(), etag: this._runtimeConfigClient.getEtag() } }
-  /** @internal */ refreshRuntimeConfig() { return this._runtimeConfigClient.refreshNow() }
-  /** @internal */ getRuntimeConfigHealthz() { return { version: 1, epoch: this._runtimeConfigClient.getEpoch() } }
   /** @internal */ handleTurnCancelIfQueued(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleTurnCancelIfQueuedImpl.call(this as unknown as ChannelHandlersHost, req, res) }
   /** @internal */ handleTurnRejectIfAbsent(req: IncomingMessage, res: ServerResponse): Promise<void> { return handleTurnRejectIfAbsentImpl.call(this as unknown as ChannelHandlersHost, req, res) }
   /** @internal */ handleTurnDispatchState(url: URL, res: ServerResponse): Promise<void> { return handleTurnDispatchStateImpl.call(this as unknown as ChannelHandlersHost, url, res) }

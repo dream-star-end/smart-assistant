@@ -21,7 +21,7 @@ import {
   type RunContextDescriptor,
 } from '@openclaude/storage'
 import type { EngineCwdDecision } from './engineCwd.js'
-import { getRun, getTaskboardDb, updateRun } from './taskboard/db/index.js'
+import { projectBoard } from './contracts/projectBoardPort.js'
 
 export interface FrozenProjectContextDigests {
   contextVersion: number
@@ -139,15 +139,11 @@ export async function persistRunContextSnapshot(
     const written = await writeProjectRunContextFile(snapshot)
     const snapshotId = safeRunIdSegment(desc.runId)
     try {
-      const db = getTaskboardDb()
-      const run = getRun(db, desc.runId)
-      if (run) {
-        updateRun(db, desc.runId, {
-          contextSnapshotId: snapshotId,
-          contextSha256: written.sha256,
-          contextVersion: frozen?.contextVersion ?? 0,
-        })
-      }
+      projectBoard().recordRunSnapshot(desc.runId, {
+        contextSnapshotId: snapshotId,
+        contextSha256: written.sha256,
+        contextVersion: frozen?.contextVersion ?? 0,
+      })
     } catch {
       /* webchat / tests without matching run row */
     }

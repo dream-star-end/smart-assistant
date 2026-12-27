@@ -88,7 +88,6 @@ export {
   type CcbSpawnForTests, SubprocessRunner,
 } from './subprocessRunner.js'
 // M0 engine 适配层(EngineAdapter 契约 / 中立事件权威源 / registry / CCB 实现)
-import './engine/engineEvents.js'
 export type {
   DurableRuntimeEvent, TurnRetryMeta, EngineTurnPhase, PermissionRequest, DetectedToolUse, DetectedToolResult,
   TurnToolEntry, SegmentRecord, EngineFinalMeta, EngineContentEvent, EngineEvent, EngineBillingEvent,
@@ -236,7 +235,7 @@ export {
 // Bounded paid Box-model transport reuses the existing Connect Exec wire codec.
 export {
   encodeExecRequest, parseExecFramesStrict, type BoxCcExecRequest, type ExecFrame,
-} from './engine/cursorBoxCcExec.js'
+} from './engine/boxExecWire.js'
 export {
   loadBoxBridgeMod, assertRemoteCcInteractiveRunner, boxCcInteractiveLaunchExec, type BoxBridgeMod,
 } from './engine/cursorBoxCcInteractive.js'
@@ -330,11 +329,11 @@ export {
 // Per-model extra system prompt 注入钩子 — commercial 启动时 setModelHintProvider(...)
 // 注册查询函数(查 PricingCache.extra_system_prompt)。Personal 不调即 noop。
 // 仅 export setter + 类型,不暴露 promptSlots 内部 helper,避免被外部误依赖。
-export { setModelHintProvider, type ModelHintProvider } from './promptSlots.js'
+export { setModelHintProvider, type ModelHintProvider } from './contracts/platformPrompt.js'
 // Literature skill 注入钩子 — commercial 启动时 setLiteratureSkillProvider(...)
 // 注册"读 DB → 返渲染好的 SKILLS_LITERATURE slot"查询函数。Personal 不调即 noop。
 // 仅 export setter + 类型,不暴露内部 helper,避免外部误依赖 buildLiteratureSkillSlot()。
-export { setLiteratureSkillProvider, type LiteratureSkillProvider } from './promptSlots.js'
+export { setLiteratureSkillProvider, type LiteratureSkillProvider } from './contracts/platformPrompt.js'
 // host 静态 provider 平台直连 key seam — commercial 启动时 setHostStaticProviderKeys(...)
 // 注入平台静态 key 表(供 host 平台 agent 合成首帧解析到静态模型后 CCB 子进程直连上游)。
 // Personal 不调即恒 null = 整块 no-op(settings.json 继续掌权,零行为变化)。见 hostStaticProviders。
@@ -348,7 +347,7 @@ export {
 // Content review management seams: commercial consumes the package boundary,
 // never another package's src path. Keep the public surface intentionally small.
 export { getContentReviewStore } from './contentReviewStore.js'
-export { shouldBanForStrikes, violationInbox } from './contentReviewNotice.js'
+export { shouldBanForStrikes, violationInbox } from './contracts/contentStrike.js'
 export {
   BRIDGE_CONTAINER_ID_HEADER, BRIDGE_NONCE_HEADER, BRIDGE_REQ_NONCE_HEADER, BRIDGE_SIG_HEADER, BRIDGE_TS_HEADER,
   InternalBridgeReplayCache, buildSignedInternalBridgeHeaders, canonicalizeBridgePathAndQuery,

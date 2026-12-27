@@ -45,7 +45,8 @@ import { getTaskboardDb } from './taskboard/db/index.js'
 import { isDelegateDurableEffective, isDelegateNotifierEffective } from './gatewayRuntimeSettings.js'
 import { DefaultEngineNotifier } from './engineNotifier.js'
 import { retryPendingNotifies } from './delegateNotifyDispatch.js'
-import { formatJobTerminalMarkdown, isJobTerminalFailure } from './jobTerminal.js'
+import { formatJobTerminalMarkdown } from './terminalMarkdown.js'
+import { isJobTerminalFailure } from './contracts/callbackPolicy.js'
 import {
   resolveSyntheticTurnModel,
   resolveLocalExecutionIfEnforced,

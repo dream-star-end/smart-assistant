@@ -1,5 +1,7 @@
 import { edgeStartupInputs } from '../configRegistry/siteRuntime.js'
-import { createHash, randomBytes, scrypt } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { verifySitePasswordAsync } from '../crypto/siteMaterial.js'
+export { verifySitePasswordAsync }
 import { hmacSha256HexUtf8, hmacSha256BufUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
@@ -73,22 +75,6 @@ const UNLOCK_MAX_FAILS = 10
 const DEFAULT_UNLOCK_COOKIE_TTL_SEC = 7 * 24 * 3600
 const MAX_CONTROL_JSON_BYTES = 1024 * 1024
 const MAX_UNLOCK_BODY_BYTES = 8 * 1024
-
-export async function verifySitePasswordAsync(
-  password: string,
-  salt: string,
-  expectedHash: string,
-): Promise<boolean> {
-  if (!password || !salt || !/^[a-f0-9]{128}$/.test(expectedHash)) return false
-  const actual = await new Promise<Buffer>((resolve, reject) => {
-    scrypt(password, salt, 64, (err, derivedKey) => {
-      if (err) reject(err)
-      else resolve(derivedKey)
-    })
-  })
-  const expected = Buffer.from(expectedHash, 'hex')
-  return actual.length === expected.length && timingSafeBufEqual(actual, expected)
-}
 
 function readJsonSyncIfExists<T>(filePath: string): T | null {
   try {

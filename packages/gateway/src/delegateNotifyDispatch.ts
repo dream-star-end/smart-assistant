@@ -21,13 +21,8 @@ import {
   type DelegateJobStore,
 } from './delegateJobs.js'
 import { createLogger } from './logger.js'
-import {
-  buildJobTerminalFromSnapshot,
-  isHeartbeatSilentOutput,
-  laneForCallback,
-  parseParentEngine,
-  resultRefFromSnapshot,
-} from './jobTerminal.js'
+import { buildJobTerminalFromSnapshot, resultRefFromSnapshot } from './terminalSnapshot.js'
+import { isHeartbeatSilentOutput, laneForCallback, parseParentEngine } from './contracts/callbackPolicy.js'
 import { parseOriginWebchatSessionKey } from './contracts/originWebchatSession.js'
 import { isLegacyCronOriginLane } from './contracts/cronContinuation.js'
 import { NOTIFY_CLAIM_FENCE, type NotifyClaimFence } from './engineNotifier.js'

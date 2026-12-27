@@ -1,6 +1,7 @@
 /** Root-only, short-lived encrypted bridge from release verification to deploy-time account bind. */
 
-import { hkdfSync, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { hkdfSha256Key } from '../crypto/digest.js'
 import { constants, type Stats } from 'node:fs'
 import { chmod, lstat, mkdir, open, rename, rm } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
@@ -142,7 +143,7 @@ function metadataAad(metadata: object): Buffer {
 function deriveKey(env: NodeJS.ProcessEnv | undefined, info: string = HKDF_INFO): Buffer {
   const kms = loadKmsKey(env)
   try {
-    return Buffer.from(hkdfSync('sha256', kms, Buffer.alloc(0), info, 32))
+    return hkdfSha256Key(kms, info)
   } finally {
     zeroBuffer(kms)
   }

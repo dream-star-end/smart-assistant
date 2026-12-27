@@ -1,4 +1,4 @@
-import { SYSTEM_HELP_LOCAL_PATH } from '../systemHelpRelay.js'
+import { SYSTEM_HELP_LOCAL_PATH } from '../contracts/systemHelpBinding.js'
 /**
  * Pre-auth routes (local relays, project search, login): dispatched BEFORE the auth gate
  *
@@ -15,7 +15,7 @@ import { SYSTEM_HELP_LOCAL_PATH } from '../systemHelpRelay.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { checkToken, verifyPassword, signJwt } from '../auth.js'
 import { LOCAL_RELAY_BINDINGS } from '../v3LocalRelayBindings.js'
-import { decideSkillLocalRelay, SKILL_LOCAL_RELAY_PREFIX } from '../ocSkillLocalRelay.js'
+import { decideSkillLocalRelay, SKILL_LOCAL_RELAY_PREFIX } from '../contracts/skillLocalRelay.js'
 import { handleProjectSearchLocal, PROJECT_SEARCH_LOCAL_PATH } from '../projectSearchLocal.js'
 import {
   handleQmdEmbedLocal,
