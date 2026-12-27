@@ -3,7 +3,7 @@ import { mkdir, rename, rm } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import type { Dispatcher } from 'undici'
+import { requestMediaWorker } from '../transport/mediaFetch.js'
 import { directEgressDispatcher } from '../http/proxy/upstreamDirectEgress.js'
 import type { MediaInputRow, MediaJobRow } from './store.js'
 
@@ -64,10 +64,7 @@ export class MediaWorkerClient {
   }
 
   private request(url: string, init: RequestInit = {}): Promise<Response> {
-    return fetch(url, {
-      ...init,
-      dispatcher: directEgressDispatcher(),
-    } as RequestInit & { dispatcher: Dispatcher })
+    return requestMediaWorker(url, init, directEgressDispatcher())
   }
 
   private signal(timeoutMs: number, external?: AbortSignal): AbortSignal {

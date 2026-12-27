@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import { readFileSync,lstatSync,realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { request } from 'node:http'
+import { postCommissionFrame } from '../transport/relayHttp.js'
 import { randomBytes } from 'node:crypto'
 import { CodexSshHost,CodexRemoteRelay,commissioningLines } from '@openclaude/gateway/codex-commissioning'
 import { codexBackend } from '@openclaude/gateway/remote-finance'
@@ -75,12 +75,7 @@ print(json.dumps({'sentinel':marker,'proof':v,'independentDockerRead':True}))`
 function relayCall(socketPath:string,path:string,body:string):Promise<{status:number;body:string}>{
   requireCommission(/^\/(?:admit|rpc|poll|baseline|tool\/next|tool\/result|tool\/ack|tool\/stopped|stop|renew|abandon)$/.test(path),'CONTROL_PATH')
   requireCommission(Buffer.byteLength(body)<=2*1024*1024,'CONTROL_BODY')
-  return new Promise((resolve,reject)=>{
-    const req=request({socketPath,path,method:'POST',headers:{'content-length':Buffer.byteLength(body)}},res=>{
-      let data='';res.on('data',chunk=>{data+=chunk;if(Buffer.byteLength(data)>2*1024*1024)req.destroy(new Error('COMMISSION_RESPONSE_LIMIT'))})
-      res.on('end',()=>resolve({status:res.statusCode??500,body:data}));res.on('error',reject)
-    });req.on('error',reject);req.setTimeout(60000,()=>req.destroy(new Error('COMMISSION_RELAY_TIMEOUT')));req.end(body)
-  })
+  return postCommissionFrame(socketPath, path, body)
 }
 export class CodexCommissioning {
   private readonly evidence:CommissionEvidence

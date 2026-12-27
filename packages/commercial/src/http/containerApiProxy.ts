@@ -8,9 +8,9 @@ import { isAssistantPrimarySessionId, withUserError } from '@openclaude/protocol
  *   - API proxy forwards small JSON/control requests with a strict body cap.
  */
 
-import { createHmac } from 'node:crypto'
+import { computeBridgeNonce } from '../bridgeSecret.js'
 import type { ClientRequest, IncomingMessage, ServerResponse } from 'node:http'
-import { request as httpRequest } from 'node:http'
+import { openContainerBridge, type BridgeRequest } from '../transport/containerHttp.js'
 import type { TLSSocket } from 'node:tls'
 import {
   CODEX_NATIVE_BRIDGE_HEADER,
@@ -61,7 +61,7 @@ export interface ContainerApiProxyDeps {
   tunnelDial?: typeof dialTunnelSocket
   rowToTarget?: typeof hostRowToTarget
   getStatus?: (uid: number) => Promise<V3ContainerStatus | null>
-  httpRequestImpl?: typeof httpRequest
+  httpRequestImpl?: BridgeRequest
   /** Master-owned collab parent. Missing/throw must fail closed; never hydrate tape. */
   lookupCollabSessionParent?: (input: {
     uid: bigint
@@ -151,9 +151,7 @@ function buildBridgeHeaders(
   // FORWARD_REQUEST_HEADERS deliberately excludes commercial auth material
   // and collab parent headers. Client-forged X-OpenClaude-Collab-* are dropped.
   headers['X-OpenClaude-Container-Id'] = String(status.containerId)
-  headers['X-OpenClaude-Bridge-Nonce'] = createHmac('sha256', bridgeSecret)
-    .update(String(status.containerId))
-    .digest('hex')
+  headers['X-OpenClaude-Bridge-Nonce'] = computeBridgeNonce(bridgeSecret, status.containerId)
   if (collabParent) {
     headers[COLLAB_BRIDGE_SESSION_HEADER] = collabParent.sessionId
     headers[COLLAB_BRIDGE_AGENT_HEADER] = collabParent.agentId
@@ -306,18 +304,10 @@ async function dispatchLocal(
   const reqUrl = new URL(req.url ?? '/', `http://${host}`)
   const headers = buildBridgeHeaders(req, status, deps.bridgeSecret, body, collabParent)
   if (reqUrl.pathname === '/api/codex-native') headers[CODEX_NATIVE_BRIDGE_HEADER] = 'selfhost'
-  const requestImpl = deps.httpRequestImpl ?? httpRequest
+  const requestImpl = deps.httpRequestImpl
 
   await new Promise<void>((resolve) => {
-    const upstream = requestImpl({
-      host: status.boundIp,
-      port: status.port,
-      method: req.method ?? 'GET',
-      path: reqUrl.pathname + reqUrl.search,
-      headers,
-      family: 4,
-      timeout: CONNECT_MS,
-    })
+    const upstream = openContainerBridge(requestImpl, status, req.method ?? 'GET', reqUrl.pathname + reqUrl.search, headers, CONNECT_MS)
     let settled = false
     const finish = () => {
       if (settled) return

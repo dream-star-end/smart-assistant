@@ -61,7 +61,7 @@ export function readV3ImageGuardRaw(env: Env = process.env): string | undefined 
 
 export function readV3MasterFeatureFlagContainerEnv(env: Env = process.env): string[] {
   const out: string[] = []
-  if (env.OC_TOOL_FAILURE_AUDIT === '1') out.push('OC_TOOL_FAILURE_AUDIT=1')
+  if (isToolFailureAuditEnabled(env)) out.push('OC_TOOL_FAILURE_AUDIT=1')
   if (env.OC_PROJECT_CONTEXT === '1') out.push('OC_PROJECT_CONTEXT=1')
   if (['1', 'true', 'yes', 'on'].includes((env.OC_P5_PROJECT_SEARCH ?? '').trim().toLowerCase())) {
     out.push('OC_P5_PROJECT_SEARCH=1')
@@ -80,7 +80,7 @@ export function readV3ObservabilityContainerEnv(env: Env = process.env): string[
 }
 
 export function readV3MarketSkillUsageEnvEntry(env: Env = process.env): string {
-  return env.OC_MARKET_SKILL_USAGE === '0' ? 'OC_MARKET_SKILL_USAGE=0' : 'OC_MARKET_SKILL_USAGE=1'
+  return isSkillUsageEnabled(env) ? 'OC_MARKET_SKILL_USAGE=1' : 'OC_MARKET_SKILL_USAGE=0'
 }
 
 export function readV3TransportProxyRawEnv(env: Env = process.env) {
@@ -113,4 +113,16 @@ export function readV3ModelAuthorityRawEnv(env: Env = process.env) {
 
 export function readV3QmdModelDirRaw(env: Env = process.env): string | undefined {
   return env.OPENCLAUDE_QMD_MODEL_DIR
+}
+
+export function isSkillUsageEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OC_MARKET_SKILL_USAGE !== '0'
+}
+
+export function isToolFailureAuditEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OC_TOOL_FAILURE_AUDIT === '1'
+}
+
+export function isModelAuthorityEnforced(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OC_MODEL_AUTHORITY === "1";
 }

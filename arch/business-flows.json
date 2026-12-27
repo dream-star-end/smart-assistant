@@ -131,7 +131,16 @@
         "packages/gateway/src/__tests__/codexManagedControl.probe.mjs",
         "packages/gateway/src/__tests__/codexManagedRunner.probe.mjs",
         "packages/gateway/src/engine/piPlatform.ts",
-        "packages/gateway/src/engine/engineIdleTimeouts.ts"
+        "packages/gateway/src/engine/engineIdleTimeouts.ts",
+        "packages/commercial/src/providers/accountCapabilities.ts",
+        "packages/commercial/src/providers/engineRouting.ts",
+        "packages/web-react/src/lib/catalogProviderPolicy.ts",
+        "packages/web-react/src/admin/lib/providerPolicy.ts",
+        "packages/storage/src/launch.ts",
+        "packages/web-react/src/admin/lib/providerPolicy.test.ts",
+        "packages/commercial/src/__tests__/providerCapabilities.test.ts",
+        "packages/web-react/src/lib/cursorModelPicker.test.ts",
+        "packages/commercial/src/http/proxy/boxCapacityPolicy.test.ts"
       ],
       "reads": [],
       "writes": [
@@ -155,7 +164,11 @@
         "packages/gateway/src/__tests__/piToolWait.test.ts",
         "packages/gateway/src/__tests__/piRpcProcess.test.ts",
         "packages/gateway/src/__tests__/grokIdleWatchdog.test.ts",
-        "packages/gateway/src/__tests__/zcodeLiveness.test.ts"
+        "packages/gateway/src/__tests__/zcodeLiveness.test.ts",
+        "packages/web-react/src/admin/lib/providerPolicy.test.ts",
+        "packages/commercial/src/__tests__/providerCapabilities.test.ts",
+        "packages/web-react/src/lib/cursorModelPicker.test.ts",
+        "packages/commercial/src/http/proxy/boxCapacityPolicy.test.ts"
       ],
       "targets": [
         "candidate-image",
@@ -351,7 +364,9 @@
         "packages/gateway/src/pendingPermissionSnapshot.ts",
         "packages/gateway/src/engine/codexMcpElicitation.ts",
         "packages/commercial/src/middleware/requestAdmission.ts",
-        "packages/commercial/src/auth/activeFileUser.ts"
+        "packages/commercial/src/auth/activeFileUser.ts",
+        "packages/commercial/src/auth/userAdmission.ts",
+        "packages/commercial/src/__tests__/serviceAdmissionPolicy.test.ts"
       ],
       "reads": [],
       "writes": [
@@ -368,7 +383,8 @@
         "packages/commercial/src/__tests__/systemActionsCommercialBootstrap.test.ts",
         "packages/gateway/src/engine/__tests__/codexMcpElicitation.test.ts",
         "packages/gateway/src/__tests__/pendingPermissionHelloReplay.test.ts",
-        "packages/commercial/src/__tests__/routeAdmissionBindings.test.ts"
+        "packages/commercial/src/__tests__/routeAdmissionBindings.test.ts",
+        "packages/commercial/src/__tests__/serviceAdmissionPolicy.test.ts"
       ],
       "targets": [
         "isolated-pg",
@@ -551,7 +567,9 @@
         "packages/storage/src/sessionUpload*",
         "packages/web-react/src/lib/api/uploadTransport.ts",
         "packages/web-react/src/lib/api/uploadChunkClient.ts",
-        "packages/web-react/src/lib/api/uploadClient.ts"
+        "packages/web-react/src/lib/api/uploadClient.ts",
+        "packages/commercial/src/crypto/coldVolumeEnvelope.ts",
+        "packages/commercial/src/agent-sandbox/coldVolumeEnvelope.ts"
       ],
       "reads": [
         "studio.result"
@@ -566,7 +584,8 @@
       "tests": [
         "packages/commercial/src/__tests__/pgProjectAssetsStore.test.ts",
         "packages/commercial/src/__tests__/projectAssetsBackendParity.test.ts",
-        "packages/web-react/src/lib/api/uploadProgress.test.ts"
+        "packages/web-react/src/lib/api/uploadProgress.test.ts",
+        "packages/commercial/src/__tests__/coldVolumeEnvelope.test.ts"
       ],
       "targets": [
         "project-readback"
@@ -684,7 +703,10 @@
         "packages/commercial/agent-sandbox/platform-runtime/bin/oc-site*",
         "packages/commercial/src/configRegistry/siteRuntime.ts",
         "packages/commercial/src/configRegistry/siteThumbnailPaths.ts",
-        "packages/commercial/src/configRegistry/siteDbRuntime.ts"
+        "packages/commercial/src/configRegistry/siteDbRuntime.ts",
+        "packages/commercial/src/sites/types.ts",
+        "packages/commercial/src/crypto/digest.ts",
+        "packages/commercial/src/crypto/requestDigest.ts"
       ],
       "reads": [],
       "writes": [
@@ -731,7 +753,8 @@
         ".github/workflows/v5-governance-slow.yml",
         "scripts/lib/archGlob.mjs",
         "scripts/lib/archMapUpgrades.ts",
-        "scripts/run-governance-fast.ts"
+        "scripts/run-governance-fast.ts",
+        "packages/commercial/src/configRegistry/__tests__/operationalInputs.unit.test.ts"
       ],
       "reads": [],
       "writes": [
@@ -746,7 +769,8 @@
         "scripts/__tests__/checkArchitectureScope.test.ts",
         "scripts/__tests__/selectGates.test.ts",
         "scripts/__tests__/ciSyncPerfGates.test.ts",
-        "scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts"
+        "scripts/__tests__/v5SelfhostGovernanceFastGates.test.ts",
+        "packages/commercial/src/configRegistry/__tests__/operationalInputs.unit.test.ts"
       ],
       "targets": [
         "path-replay",
@@ -864,7 +888,24 @@
         "packages/web-react/src/components/settings/plugins/nativeStoreItems.ts",
         "packages/web-react/src/hooks/useCodexNative.ts",
         "packages/gateway/src/settings/toolProcesses.ts",
-        "packages/gateway/src/settings/containerRuntime.ts"
+        "packages/gateway/src/settings/containerRuntime.ts",
+        "packages/gateway/src/transport/masterRpc.ts",
+        "packages/gateway/src/transport/masterFetch.ts",
+        "packages/gateway/src/transport/gatewayListener.ts",
+        "packages/gateway/src/transport/localPreview.ts",
+        "packages/gateway/src/transport/contentReview.ts",
+        "packages/gateway/src/telemetry/relayBindings.ts",
+        "packages/gateway/src/transport/sandRelay.ts",
+        "packages/commercial/src/transport/directEgress.ts",
+        "packages/commercial/src/transport/providerRelay.ts",
+        "packages/commercial/src/transport/boxAccountTransport.ts",
+        "packages/commercial/src/transport/relayHttp.ts",
+        "packages/commercial/src/bridgeSecret.ts",
+        "packages/commercial/src/http/containerFileProxy.ts",
+        "packages/commercial/src/http/containerInternalClient.ts",
+        "packages/commercial/src/agent-sandbox/v3supervisor.ts",
+        "packages/gateway/src/__tests__/gatewayWireBoundaries.test.ts",
+        "packages/gateway/src/__tests__/serverFeaturesRoute.test.ts"
       ],
       "reads": [
         "action.receipt"
@@ -891,7 +932,10 @@
         "packages/web-react/src/components/manage/UnifiedPluginStore.test.tsx",
         "packages/web-react/src/components/settings/plugins/nativeStoreItems.test.ts",
         "packages/gateway/src/__tests__/codexNativeActions.test.ts",
-        "packages/gateway/src/__tests__/codexNativeGeneration.test.ts"
+        "packages/gateway/src/__tests__/codexNativeGeneration.test.ts",
+        "packages/commercial/src/__tests__/sharedBoundaries.test.ts",
+        "packages/gateway/src/__tests__/gatewayWireBoundaries.test.ts",
+        "packages/gateway/src/__tests__/serverFeaturesRoute.test.ts"
       ],
       "targets": [
         "gateway",
@@ -910,7 +954,9 @@
         "packages/web-react/src/hooks/useAuth*",
         "packages/web-react/src/lib/auth*",
         "packages/storage/src/marketplaceSettings.ts",
-        "packages/storage/src/marketplaceHttp.ts"
+        "packages/storage/src/marketplaceHttp.ts",
+        "packages/commercial/src/auth/userAdmission.ts",
+        "packages/commercial/src/__tests__/serviceAdmissionPolicy.test.ts"
       ],
       "reads": [],
       "writes": [
@@ -923,7 +969,8 @@
       "tests": [
         "packages/web-react/src/hooks/useAuthSessionSync.test.tsx",
         "packages/web-react/src/lib/authBroadcast.test.ts",
-        "packages/web-react/src/lib/authSession.test.ts"
+        "packages/web-react/src/lib/authSession.test.ts",
+        "packages/commercial/src/__tests__/serviceAdmissionPolicy.test.ts"
       ],
       "targets": [
         "web",
@@ -956,7 +1003,11 @@
         "packages/gateway/src/remotePool/index.ts",
         "packages/gateway/src/taskboard/db/index.ts",
         "packages/protocol/src/index.ts",
-        "packages/protocol/src/remotePool/index.ts"
+        "packages/protocol/src/remotePool/index.ts",
+        "packages/storage/src/launch.ts",
+        "packages/storage/src/identityCompatRuntime.ts",
+        "packages/gateway/src/__tests__/sharedRuntimeBoundaries.test.ts",
+        "packages/commercial/src/__tests__/sharedBoundaries.test.ts"
       ],
       "reads": [],
       "writes": [
@@ -970,7 +1021,9 @@
         "packages/protocol/src/__tests__/httpContracts.test.ts",
         "packages/protocol/src/__tests__/ocpContracts.test.ts",
         "packages/gateway/src/taskboard/__tests__/http.test.ts",
-        "packages/gateway/src/__tests__/delegateHttpRouting.test.ts"
+        "packages/gateway/src/__tests__/delegateHttpRouting.test.ts",
+        "packages/gateway/src/__tests__/sharedRuntimeBoundaries.test.ts",
+        "packages/commercial/src/__tests__/sharedBoundaries.test.ts"
       ],
       "targets": [
         "protocol",
@@ -985,7 +1038,15 @@
         "文献数据库"
       ],
       "paths": [
-        "packages/commercial/src/plugins/literatureDb/"
+        "packages/commercial/src/plugins/literatureDb/",
+        "packages/commercial/src/transport/validatedOrigin.ts",
+        "packages/commercial/src/transport/pinnedTransfer.ts",
+        "packages/commercial/src/transport/ipLiteral.ts",
+        "packages/commercial/src/transport/connectorHttp.ts",
+        "packages/commercial/src/transport/literatureHop.ts",
+        "packages/commercial/src/types/connectorErrors.ts",
+        "packages/commercial/src/__tests__/networkTransports.unit.test.ts",
+        "packages/commercial/src/transport/transferLimits.ts"
       ],
       "reads": [],
       "writes": [
@@ -998,7 +1059,8 @@
       "tests": [
         "packages/commercial/src/plugins/literatureDb/builtinContract.test.ts",
         "packages/commercial/src/plugins/literatureDb/accountState.test.ts",
-        "packages/commercial/src/plugins/literatureDb/jieyouHttpClient.test.ts"
+        "packages/commercial/src/plugins/literatureDb/jieyouHttpClient.test.ts",
+        "packages/commercial/src/__tests__/networkTransports.unit.test.ts"
       ],
       "targets": [
         "isolated-plugin"
@@ -1085,7 +1147,10 @@
         "项目资料库"
       ],
       "paths": [
-        "packages/commercial/src/research/libraryRoutes.ts"
+        "packages/commercial/src/research/libraryRoutes.ts",
+        "packages/commercial/src/crypto/ocrTickets.ts",
+        "packages/commercial/src/configRegistry/ocrSettings.ts",
+        "packages/commercial/src/ocr/ocrProxy.ts"
       ],
       "reads": [],
       "writes": [
@@ -1100,7 +1165,8 @@
         "packages/commercial/src/__tests__/researchLibrary.integ.test.ts",
         "packages/commercial/src/__tests__/researchIngestRag.test.ts",
         "packages/commercial/src/__tests__/researchLitCite.test.ts",
-        "packages/commercial/src/__tests__/researchPdfLayout.test.ts"
+        "packages/commercial/src/__tests__/researchPdfLayout.test.ts",
+        "packages/commercial/src/__tests__/ocrProxy.test.ts"
       ],
       "targets": [
         "isolated-http",

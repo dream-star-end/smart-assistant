@@ -11,7 +11,7 @@
  *
  * slug 权威 = seedPlatformAgents 的定义(同源导出),不在此重复列举。
  */
-import { getResearchConfigPublic } from '../admin/researchConfig.js'
+import { getResearchConfigPublic } from '../db/researchConfigRead.js'
 import { isDefaultConnectorArtifact } from '../plugins/contracts/defaults/index.js'
 import {
   type ApprovedSearchRow,

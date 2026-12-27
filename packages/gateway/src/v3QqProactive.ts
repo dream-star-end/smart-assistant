@@ -1,5 +1,5 @@
 import { QQ_PROACTIVE_PATH } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 import { type V3WechatOutboundConfig, readV3WechatOutboundConfig } from './v3WechatOutbound.js'
 import type { ProactiveDeliveryResult } from './v3WechatProactive.js'
@@ -19,28 +19,22 @@ export async function sendV3QqProactive(args: {
   text: string
   outboundId: string
   traceId?: string
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   timeoutMs?: number
 }): Promise<ProactiveDeliveryResult> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), args.timeoutMs ?? ATTEMPT_TIMEOUT_MS)
   try {
-    const response = await (args.fetcher ?? undiciRequest)(
-      `${args.config.baseUrl}${QQ_PROACTIVE_PATH}`,
-      {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json; charset=utf-8',
-          authorization: `Bearer ${args.config.bearer}`,
-        },
-        body: JSON.stringify({
-          text: args.text,
-          outboundId: args.outboundId,
-          ...(args.traceId ? { traceId: args.traceId } : {}),
-        }),
-        signal: controller.signal,
-      },
-    )
+    const response = await postMasterJson(`${args.config.baseUrl}${QQ_PROACTIVE_PATH}`, {
+      bearer: args.config.bearer,
+      utf8: true,
+      body: JSON.stringify({
+        text: args.text,
+        outboundId: args.outboundId,
+        ...(args.traceId ? { traceId: args.traceId } : {}),
+      }),
+      signal: controller.signal,
+    }, args.fetcher)
     const body = await readBounded(response.body)
     if (response.statusCode < 200 || response.statusCode >= 300) {
       return {

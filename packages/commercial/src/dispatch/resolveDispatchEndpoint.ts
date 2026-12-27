@@ -4,7 +4,7 @@
  */
 
 import { getPool } from "../db/index.js";
-import { getRuntimeChannel } from "../runtimeChannel.js";
+import { getRuntimeChannel } from "../configRegistry/runtimeChannel.js";
 import { getDesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
 import type { DispatchIdentity, RunningContainerEndpoint } from "./containerDispatchClient.js";
 import { isContainerStopFenced } from "./containerStopFence.js";

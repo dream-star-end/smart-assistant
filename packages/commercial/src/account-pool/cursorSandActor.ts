@@ -1,7 +1,8 @@
+import { cursorAuthDirectory } from "../configRegistry/cursorSettings.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ProxyAgent, fetch as fetchUndici } from "undici";
-import { getRuntimeChannel } from "../runtimeChannel.js";
+import { getRuntimeChannel } from "../configRegistry/runtimeChannel.js";
 import { rootLogger } from "../logging/logger.js";
 import { getAccount, getCursorTokenSnapshot, getTokenForUse, listAccounts } from "./store.js";
 import { resolveAccountEgressDispatcher } from "./egressDispatcher.js";
@@ -20,7 +21,7 @@ export function scheduleCursorSandPreparation(reason: string): void { current?.s
 export function startCursorSandPreparationActor(): { stop: () => Promise<void> } {
   if (!cursorSandLifecycleEnabled() || getRuntimeChannel() !== "v5") return { stop: async () => {} };
   if (current) throw new Error("SAND_PREPARATION_ALREADY_RUNNING");
-  const authDir = process.env.OC_V5_CURSOR_AUTH_DIR!.replace(/\/+$/, "");
+  const authDir = cursorAuthDirectory()!.replace(/\/+$/, "");
   const assets = loadCursorSandInstaller();
   let alive = true;
   const coordinator = new CursorSandLifecycleCoordinator({
@@ -55,7 +56,7 @@ export function cursorSandPublicStatus(account: { id: bigint | string; provider:
   if (account.status !== "active") return { phase: "disabled" };
   if (lastError) return { phase: "error", errorCode: lastError };
   try {
-    const dir = process.env.OC_V5_CURSOR_AUTH_DIR!;
+    const dir = cursorAuthDirectory()!;
     const file = join(dir, SAND_STATE_FILE);
     if (!existsSync(file)) return { phase: "preparing" };
     const st = statSync(file), key = `${dir}:${st.ino}:${st.size}:${st.mtimeMs}`;

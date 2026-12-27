@@ -3,7 +3,7 @@ import { masterRequestSettings } from './settings/containerRuntime.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { GROK_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
-import { routeRelayTrace } from './relayTrace.js'
+import { routeRelayTrace } from './telemetry/relayBindings.js'
 import { isLoopbackRemoteAddress } from './v3CodexRelay.js'
 
 export const V5_GROK_RELAY_PREFIX = GROK_RELAY_PREFIX

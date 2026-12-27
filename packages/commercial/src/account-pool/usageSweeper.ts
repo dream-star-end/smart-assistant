@@ -13,7 +13,7 @@
  */
 import { sleep as kernelSleep } from "@openclaude/kernel";
 import { rootLogger } from "../logging/logger.js";
-import { getRuntimeChannel } from "../runtimeChannel.js";
+import { getRuntimeChannel } from "../configRegistry/runtimeChannel.js";
 import { listAccounts, type AccountProvider, type AccountRow } from "./store.js";
 
 /** Pace between accounts: both Cursor's web face and xAI billing rate-limit per session. */

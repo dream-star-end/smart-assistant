@@ -32,10 +32,11 @@
  *   - 错误消息不回显 refresh_token / 密文
  */
 
+import { defaultHttp, type RefreshHttpClient } from '../transport/accountHttp.js'
 import { cliVersionForOAuth } from '../configRegistry/claudeRuntime.js'
 import type { Pool, PoolClient } from 'pg'
 
-import { EVENTS } from '../admin/alertEvents.js'
+import { EVENTS } from '../types/alertEvents.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
 import { loadKmsKey } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
@@ -129,22 +130,7 @@ export class RefreshError extends Error {
   }
 }
 
-/**
- * HTTP client 抽象。生产注入 `defaultHttp`(基于 fetch),测试用可控 mock。
- * 把"网络层"抽出来便于在集成测试里不真的去打 Anthropic。
- */
-export interface RefreshHttpClient {
-  post(
-    url: string,
-    headers: Record<string, string>,
-    body: string,
-    /**
-     * 可选 undici Dispatcher(常为 ProxyAgent),按账号粒度指定出口。
-     * 默认实现透传给 fetch 的 dispatcher 字段(undici 实现 / Node 18+)。
-     */
-    dispatcher?: unknown,
-  ): Promise<{ status: number; body: string }>
-}
+export { defaultHttp, REFRESH_FETCH_TIMEOUT_MS, type RefreshHttpClient } from '../transport/accountHttp.js'
 
 export interface RefreshedTokens {
   token: Buffer
@@ -210,27 +196,6 @@ export interface RefreshDeps {
 export function shouldRefresh(expiresAt: Date | null, now: Date, skewMs: number): boolean {
   if (expiresAt === null) return false
   return expiresAt.getTime() - now.getTime() <= skewMs
-}
-
-/** OAuth token 端点出站超时。刷新在推理请求分发前被同步 await(upstream.ts),
- *  上游挂起会让用户 turn 无限卡 + 占 per-uid 并发槽,必须有硬上限。30s 足够容纳
- *  正常 token 交换(实测 <2s)+ 网络抖动,又不至于把用户 turn 卡死太久。 */
-export const REFRESH_FETCH_TIMEOUT_MS = 30_000
-
-/** 基于全局 fetch 的默认实现。生产走 globalThis.fetch。 */
-export const defaultHttp: RefreshHttpClient = {
-  async post(url, headers, body, dispatcher) {
-    const init: RequestInit & { dispatcher?: unknown } = {
-      method: 'POST',
-      headers,
-      body,
-      signal: AbortSignal.timeout(REFRESH_FETCH_TIMEOUT_MS),
-    }
-    if (dispatcher) init.dispatcher = dispatcher
-    const res = await fetch(url, init)
-    const text = await res.text()
-    return { status: res.status, body: text }
-  },
 }
 
 interface OAuthRefreshJson {

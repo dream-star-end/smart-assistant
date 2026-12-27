@@ -18,7 +18,7 @@ import {
 } from '@openclaude/protocol'
 import { type AgentsConfig, countRuntimeRecycleUnsafeTurnDispatches } from '@openclaude/storage'
 import type { DelegateJobStore, DelegateJobSnapshot } from '../delegateJobs.js'
-import { isDelegateCutoverEffective } from '../delegateSmFlag.js'
+import { isDelegateCutoverEffective } from '../gatewayRuntimeSettings.js'
 import {
   beginDelegateCutover,
   endDelegateCutover,

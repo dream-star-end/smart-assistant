@@ -5,6 +5,7 @@
  * keeps its own short timeout. JEV's timeout starts only after that call
  * settles, so a slow miss, error, or timeout still falls through to JEV.
  */
+import { type ContentReviewDeps, reviewFetch, resetReviewConnection } from './transport/contentReview.js'
 import { reviewCredentialSettings } from './settings/containerRuntime.js'
 import { reviewEnabledSettings } from './settings/sessionPolicy.js'
 import { createHash } from 'node:crypto'
@@ -18,7 +19,7 @@ import {
 
 export const CONTENT_REVIEW_FLAG = 'OC_JEV_CONTENT_REVIEW'
 export const CONTENT_REVIEW_KEY = 'OC_JEV_API_KEY'
-export const CONTENT_REVIEW_URL = 'https://ai-gateway.vercel.sh/v1/evaluate'
+export { CONTENT_REVIEW_URL, type ContentReviewDeps } from './transport/contentReview.js'
 export const CONTENT_REVIEW_MIN = 0.9
 const MAX_INFLIGHT = 2
 
@@ -39,37 +40,7 @@ export interface ContentReviewAlert {
   body: string
 }
 
-type ReviewResponse = { status: number; json: () => Promise<unknown> }
-
-export interface ContentReviewDeps {
-  fetchImpl?: (
-    url: string,
-    init: {
-      method: string
-      headers: Record<string, string>
-      body: string
-      signal: AbortSignal
-      dispatcher: object
-    },
-  ) => Promise<ReviewResponse>
-  timeoutMs?: number
-  undici?: {
-    Agent: new (opts?: { connections?: number; pipelining?: number; keepAliveTimeout?: number }) => object
-    fetch: (
-      url: string,
-      init: {
-        method: string
-        headers: Record<string, string>
-        body: string
-        signal: AbortSignal
-        dispatcher: object
-      },
-    ) => Promise<ReviewResponse>
-  }
-}
-
 let inflight = 0
-let cachedAgent: object | null = null
 let testDeps: ContentReviewDeps | null = null
 let alerter: ((event: ContentReviewAlert) => void | Promise<void>) | null = null
 /** True means a hard violation was already confirmed. False or a throw falls through to JEV. */
@@ -118,12 +89,12 @@ export function setContentReviewPrefilter(fn: ((text: string) => Promise<boolean
 
 export function setContentReviewDepsForTests(deps: ContentReviewDeps | null): void {
   testDeps = deps
-  cachedAgent = null
+  resetReviewConnection()
 }
 
 export function resetContentReviewForTests(): void {
   inflight = 0
-  cachedAgent = null
+  resetReviewConnection()
   testDeps = null
   alerter = null
   prefilter = null
@@ -183,7 +154,7 @@ export async function runUserContentReview(input: {
       state: text.slice(0, 12_000),
       questions: { risk: { type: 'choice', criteria: CRITERIA } },
     })
-    const res = await reviewFetch(key, body, signal)
+    const res = await reviewFetch(key, body, signal, MAX_INFLIGHT, () => testDeps)
     if (res.status !== 200) return null
     const parsed = parseRisk(await res.json())
     return await persistReview(input, text, parsed)
@@ -233,27 +204,6 @@ async function persistReview(
     getContentReviewStore().markAlerted(record.id)
   }
   return record
-}
-
-async function reviewFetch(key: string, body: string, signal: AbortSignal): Promise<ReviewResponse> {
-  const dispatcher = testDeps?.fetchImpl ? { direct: true } : await directDispatcher()
-  const init = {
-    method: 'POST',
-    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
-    body,
-    signal,
-    dispatcher,
-  }
-  if (testDeps?.fetchImpl) return testDeps.fetchImpl(CONTENT_REVIEW_URL, init)
-  const undici = testDeps?.undici ?? ((await import('undici')) as NonNullable<ContentReviewDeps['undici']>)
-  return undici.fetch(CONTENT_REVIEW_URL, init)
-}
-
-async function directDispatcher(): Promise<object> {
-  if (cachedAgent) return cachedAgent
-  const undici = testDeps?.undici ?? ((await import('undici')) as NonNullable<ContentReviewDeps['undici']>)
-  cachedAgent = new undici.Agent({ connections: MAX_INFLIGHT, pipelining: 1, keepAliveTimeout: 30_000 })
-  return cachedAgent
 }
 
 function parseRisk(body: unknown): { choice: string | null; confidence: number | null; thresholdMet: boolean } {

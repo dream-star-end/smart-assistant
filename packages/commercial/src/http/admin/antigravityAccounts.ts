@@ -9,6 +9,7 @@
  * Never returns token material. Disable/enable writes status and disabled_by
  * in one UPDATE (OCV5-424 provenance rule).
  */
+import { antigravityOauthSecret } from '../../configRegistry/integrationSettings.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 import { AntigravityOAuthError } from '../../account-pool/antigravityOAuth.js'
@@ -48,7 +49,7 @@ function admitAccountAdmin(
 export const ANTIGRAVITY_ACCOUNTS_PATH = '/api/admin/antigravity-accounts'
 
 function clientSecret(): string {
-  const secret = process.env.OC_ANTIGRAVITY_OAUTH_CLIENT_SECRET?.trim() ?? ''
+  const secret = antigravityOauthSecret()
   if (!secret)
     throw new HttpError(
       503,

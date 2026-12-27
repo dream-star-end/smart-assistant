@@ -14,7 +14,7 @@
 // 周期(方案第 3 节),不影响任务执行/送达(那两条仍在容器内)。所以这里既不重试也
 // 不落盘队列——刻意比 v3ToolFailureReporter 更轻。
 
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 import {
   readV3WechatOutboundConfig,
@@ -48,7 +48,7 @@ export interface PostCronIndexOpts {
   /** 显式注入配置(测试用);不传则读 env,读不到即 no-op。 */
   config?: V3WechatOutboundConfig | null
   /** Override only for tests。 */
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   /** Override only for tests。 */
   timeoutMs?: number
 }
@@ -63,7 +63,7 @@ export async function postCronIndex(
 ): Promise<void> {
   const config = opts.config !== undefined ? opts.config : readV3CronIndexConfig()
   if (!config) return
-  const fetcher = opts.fetcher ?? undiciRequest
+  const fetcher = opts.fetcher
   const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   // master 的 BodySchema 是 .strict():只认 { nextFireAt, enabledCount }。uid 由 master
   // 从 bearer 权威解析,故这里**不能**捎带 agentId(会被 strict 拒成 400)。
@@ -74,15 +74,12 @@ export async function postCronIndex(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetcher(`${config.baseUrl}${CRON_INDEX_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${config.bearer}`,
-      },
+    const res = await postMasterJson(`${config.baseUrl}${CRON_INDEX_PATH}`, {
+      bearer: config.bearer,
+      utf8: true,
       body,
       signal: controller.signal,
-    })
+    }, fetcher)
     // 主动 drain body 释放连接;内容无用,不解析。
     try {
       for await (const _chunk of res.body) {

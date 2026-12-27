@@ -7,7 +7,7 @@ import {
   type ColdContext,
   openColdObject,
   sealColdObject,
-} from './coldVolumeEnvelope.js'
+} from '../crypto/coldVolumeEnvelope.js'
 
 export const SEALED_GENERATED_PREFIX = 'ocv1:'
 export const SEALED_MAX_BYTES = 64 * 1024 * 1024

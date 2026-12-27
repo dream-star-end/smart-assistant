@@ -42,6 +42,7 @@
  * fetch 全部 redirect:'manual',3xx 一律按失败(okStatus 只认 2xx),重定向逃逸封死。
  */
 
+import { rawSelfhealWebhook, selfhealDispatchUrl } from "../configRegistry/selfhealRuntime.js";
 import { createHash, createHmac, randomBytes } from "node:crypto";
 import type { PoolClient } from "pg";
 import { query as _query, tx as _tx } from "../db/queries.js";
@@ -144,11 +145,11 @@ export interface CancelDelivery {
 // ─── env / 签名 helpers ────────────────────────────────────────────────
 
 function dispatchBaseUrl(): string | null {
-  const u = process.env.OC_SELFHEAL_DISPATCH_URL;
+  const u = selfhealDispatchUrl();
   return u && u.length > 0 ? u.replace(/\/+$/, "") : null;
 }
 function webhookSecret(): string | null {
-  const s = process.env.OC_SELFHEAL_WEBHOOK_HMAC;
+  const s = rawSelfhealWebhook();
   return s && s.length > 0 ? s : null;
 }
 function sha256Hex(s: string): string {

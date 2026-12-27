@@ -19,7 +19,8 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { type Dispatcher, request } from 'undici'
+import type { Dispatcher, request } from 'undici'
+import { sendAntigravityRelay } from '../transport/providerRelay.js'
 import {
   type AntigravityEgressDispatcher,
   AntigravityEgressError,
@@ -826,10 +827,8 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
         return
       }
       const send = (attempt: { dispatcher: Dispatcher; headers: Record<string, string>; body?: Buffer }) =>
-        (deps.requestFn ?? request)(`${ANTIGRAVITY_UPSTREAM_BASE_URL}/v1internal:${rpc}${parsed.search}`, {
-          method: method as 'GET' | 'POST',
-          dispatcher: attempt.dispatcher, headers: attempt.headers, body: attempt.body,
-        })
+        sendAntigravityRelay(deps.requestFn, ANTIGRAVITY_UPSTREAM_BASE_URL, rpc, parsed.search,
+          method as 'GET' | 'POST', attempt)
       stage('fetch_started')
       let upstream = await send(first)
       let responseBody: AsyncIterable<Buffer> = upstream.body

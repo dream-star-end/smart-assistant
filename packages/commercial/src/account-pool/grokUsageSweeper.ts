@@ -22,6 +22,7 @@
  * is IPv6-only and RST. Always use `directEgressDispatcher()` (same as
  * internalGrokRelay).
  */
+import { accountCapabilities } from "../providers/accountCapabilities.js";
 import type { Dispatcher } from "undici";
 import { rootLogger } from "../logging/logger.js";
 import {
@@ -138,7 +139,7 @@ export async function refreshGrokAccountUsage(
   const dispatcher = deps.dispatcher ?? directEgressDispatcher();
   const id = account.id;
 
-  if (account.provider !== "grok") {
+  if (accountCapabilities(account.provider).usage !== "credits") {
     return { ok: false, reason: "not a Grok account", skipped: "not_grok" };
   }
 
@@ -235,7 +236,7 @@ export interface GrokUsageSweepDeps extends RefreshGrokAccountUsageDeps {
 export type GrokUsageSweepSummary = UsageSweepSummary;
 
 export function isGrokUsageSweepCandidate(row: AccountRow): boolean {
-  return row.provider === "grok"
+  return accountCapabilities(row.provider).usage === "credits"
     && (row.status === "active" || row.status === "cooldown");
 }
 

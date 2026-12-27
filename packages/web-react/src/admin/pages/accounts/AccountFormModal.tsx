@@ -2,6 +2,12 @@ import { CheckCircle2, KeyRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Button, Input, Modal, Spinner, Textarea, useToast } from "../../../components/ui";
 import { adminGet, adminSend, apiErrorMessage } from "../../lib/adminApi";
+import {
+  type AccountProvider,
+  accountCredentials,
+  accountProviderOptions,
+  accountProviderPolicy,
+} from "../../lib/providerPolicy";
 import { Field, Select } from "./form";
 import {
   ACCOUNT_PLANS,
@@ -21,9 +27,9 @@ const isNull = (v: string) => v.trim().toUpperCase() === "NULL";
 
 /**
  * 账号创建 / 编辑模态。
- *  - create:provider 单选(v5 ccb-only 仅 claude)+ OAuth 接入向导(start→授权→粘 code→exchange 自动回填 token)+ 表单。
+ *  - create:provider 单选 + 凭证接入向导 + 表单。
  *  - edit:无向导,含 status 字段;token/refresh/expires/subEnd 留空=不改,输入 NULL=显式清空。
- * egress 代理池条目必选(0055);官方 OAuth 分组可选。依赖(active 代理 + official_oauth 分组)开窗时拉取。
+ * OAuth 账号须选 egress 代理池条目(0055);官方 OAuth 分组可选。依赖(active 代理 + official_oauth 分组)开窗时拉取。
  */
 export function AccountFormModal({
   open,
@@ -57,7 +63,7 @@ export function AccountFormModal({
   const [groupId, setGroupId] = useState("");
   const [egressId, setEgressId] = useState("");
   const [saving, setSaving] = useState(false);
-  const [providerCreate, setProviderCreate] = useState<"claude" | "codex" | "grok" | "cursor">("claude");
+  const [providerCreate, setProviderCreate] = useState<AccountProvider>("claude");
   const [cursorSandEnabled, setCursorSandEnabled] = useState(false);
   const [cursorQuotaClass, setCursorQuotaClass] = useState<"unknown" | "other_ok" | "cursor_only">("unknown");
 
@@ -83,7 +89,9 @@ export function AccountFormModal({
   const [cursorSessionEmail, setCursorSessionEmail] = useState<string | null>(null);
 
   const provider = isCreate ? providerCreate : account?.provider || "claude";
-  const isCursorSession = provider === "cursor" && (isCreate ? cursorCredentialKind === "session" : account?.cursor_credential_kind === "session");
+  const policy = accountProviderPolicy(provider);
+  const credentials = accountCredentials(policy, isCreate ? cursorCredentialKind : account?.cursor_credential_kind, isCreate);
+  const { isCursorSession, supportsSand, requiredHint } = credentials;
   const prefillEgress = account?.egress_proxy_id != null ? String(account.egress_proxy_id) : "";
   const prefillGroup = account?.group_id != null ? String(account.group_id) : "";
 
@@ -361,7 +369,7 @@ export function AccountFormModal({
     setOauthHint(null);
   }, [resetCursorSessionFields]);
 
-  const changeProvider = useCallback((next: "claude" | "codex" | "grok" | "cursor") => {
+  const changeProvider = useCallback((next: AccountProvider) => {
     if (grokSessionId) {
       void adminSend("DELETE", `/accounts/grok-device/${encodeURIComponent(grokSessionId)}`).catch(() => {});
     }
@@ -431,34 +439,29 @@ export function AccountFormModal({
     if (isCreate) {
       const tk = token.trim();
       if (!tk) {
-        toast(
-          provider === "cursor"
-            ? (isCursorSession ? "请先完成 Cursor 账号登录，会话凭证会自动填入" : "Cursor API Key 必填")
-            : "oauth_token 必填",
-          "error",
-        );
+        toast(requiredHint, "error");
         return;
       }
       if (isCursorSession && (!cursorMachineId || !refresh.trim())) {
         toast("Cursor 会话凭证不完整（缺 machine id 或 refresh token），请重新登录", "error");
         return;
       }
-      if (provider !== "cursor" && !egressId) {
+      if (policy.requiresEgress && !egressId) {
         toast("egress 代理池条目 必选", "error");
         return;
       }
       body.oauth_token = tk;
-      if (provider !== "cursor") body.egress_proxy_id = egressId;
+      if (policy.requiresEgress) body.egress_proxy_id = egressId;
       body.provider = provider;
       if (refresh.trim()) body.oauth_refresh_token = isNull(refresh) ? null : refresh.trim();
       if (expires.trim()) body.oauth_expires_at = isNull(expires) ? null : expires.trim();
-      if (provider === "grok" && grokPrincipalType && grokPrincipalId) {
+      if (policy.login === "device-code" && grokPrincipalType && grokPrincipalId) {
         body.oauth_principal_type = grokPrincipalType;
         body.oauth_principal_id = grokPrincipalId;
       }
       if (subEnd.trim()) body.subscription_end_at = isNull(subEnd) ? null : subEnd.trim();
       if (groupId) body.group_id = groupId;
-      if (provider === "cursor") {
+      if (supportsSand) {
         body.cursor_quota_class = cursorQuotaClass;
         if (isCursorSession) {
           // 0257 — 会话凭证只服务 Sand 直连,后端强制 sand=true;machine id 必须与登录时一致。
@@ -472,7 +475,7 @@ export function AccountFormModal({
         }
       }
     } else {
-      if (provider === "cursor") {
+      if (supportsSand) {
         body.cursor_sand_enabled = isCursorSession ? true : cursorSandEnabled;
         body.cursor_quota_class = cursorQuotaClass;
       }
@@ -481,11 +484,11 @@ export function AccountFormModal({
       if (refresh.trim()) body.oauth_refresh_token = isNull(refresh) ? null : refresh.trim();
       if (expires.trim()) body.oauth_expires_at = isNull(expires) ? null : expires.trim();
       if (subEnd.trim()) body.subscription_end_at = isNull(subEnd) ? null : subEnd.trim();
-      if (provider !== "cursor" && !egressId) {
+      if (policy.requiresEgress && !egressId) {
         toast("egress 代理池条目 不可清空", "error");
         return;
       }
-      if (provider !== "cursor" && egressId !== prefillEgress) body.egress_proxy_id = egressId;
+      if (policy.requiresEgress && egressId !== prefillEgress) body.egress_proxy_id = egressId;
       if (groupId !== prefillGroup) body.group_id = groupId || null;
     }
     setSaving(true);
@@ -506,7 +509,7 @@ export function AccountFormModal({
     }
   }, [
     label, plan, isCreate, token, egressId, provider, refresh, expires, subEnd, groupId,
-    grokPrincipalType, grokPrincipalId, isCursorSession, cursorMachineId, cursorAuthId,
+    policy, supportsSand, requiredHint, grokPrincipalType, grokPrincipalId, isCursorSession, cursorMachineId, cursorAuthId,
     statusEdit, prefillEgress, prefillGroup, account, cursorSandEnabled, cursorQuotaClass, onOpenChange, onSaved, toast,
   ]);
 
@@ -537,14 +540,11 @@ export function AccountFormModal({
         <div className="oc-callout oc-callout-danger rounded-xl px-4 py-6 text-center text-sm text-danger">
           加载失败:{depsError}
         </div>
-      ) : isCreate && provider !== "cursor" && proxies.length === 0 ? (
+      ) : isCreate && policy.requiresEgress && proxies.length === 0 ? (
         <div className="flex flex-col gap-4">
           <Field label="provider">
-            <Select value={provider} onChange={(e) => changeProvider(e.target.value as "claude" | "codex" | "grok" | "cursor")}>
-              <option value="cursor">Cursor</option>
-              <option value="claude">CCB</option>
-              <option value="codex">Codex</option>
-              <option value="grok">Grok Build</option>
+            <Select value={provider} onChange={(e) => changeProvider(e.target.value as AccountProvider)}>
+              {accountProviderOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
             </Select>
           </Field>
           <div className="oc-callout oc-callout-warning rounded-xl px-4 py-5 text-center text-sm text-warning">
@@ -555,16 +555,13 @@ export function AccountFormModal({
         <div className="flex flex-col gap-4">
           {isCreate && (
             <Field label="provider">
-              <Select value={provider} onChange={(e) => changeProvider(e.target.value as "claude" | "codex" | "grok" | "cursor")}>
-                <option value="cursor">Cursor</option>
-                <option value="claude">CCB</option>
-                <option value="codex">Codex</option>
-                <option value="grok">Grok Build</option>
+              <Select value={provider} onChange={(e) => changeProvider(e.target.value as AccountProvider)}>
+                {accountProviderOptions.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
               </Select>
             </Field>
           )}
 
-          {provider !== "cursor" && <Field
+          {policy.requiresEgress && <Field
             label={`egress 代理池条目${isCreate ? "(必选)" : "(必选;不可清空)"}`}
             hint={`OAuth 登录与后续模型请求固定走同一条账号出口;此处仅显示 active 项${
               !isCreate && egressId && !egressInActive ? ",当前条目已被禁用" : ""
@@ -589,7 +586,7 @@ export function AccountFormModal({
             </Select>
           </Field>}
 
-          {isCreate && provider === "cursor" && (
+          {isCreate && supportsSand && (
             <div className="oc-callout oc-callout-info rounded-xl p-4">
               <div className="mb-2.5 flex items-center gap-2 text-body font-semibold text-fg">
                 <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg">
@@ -648,7 +645,7 @@ export function AccountFormModal({
             </div>
           )}
 
-          {isCreate && provider !== "cursor" && (
+          {isCreate && !supportsSand && (
             <div className="oc-callout oc-callout-info rounded-xl p-4">
               <div className="mb-2.5 flex items-center gap-2 text-body font-semibold text-fg">
                 <span className="oc-icon-badge oc-icon-badge-accent size-7 rounded-lg">
@@ -656,7 +653,7 @@ export function AccountFormModal({
                 </span>
                 OAuth 授权(推荐)
               </div>
-              {provider === "grok" ? (
+              {policy.login === "device-code" ? (
                 <>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button size="sm" variant="accent" onClick={startGrokOAuth} disabled={exchanging || !!grokSessionId}>
@@ -715,7 +712,7 @@ export function AccountFormModal({
             </div>
           )}
 
-          {provider === "cursor" && (
+          {supportsSand && (
             <div className="oc-surface-recessed flex items-center justify-between gap-3 rounded-xl p-3.5">
               <div className="flex flex-col">
                 <span className="text-body font-medium text-fg">启用 Sand 客户端模式</span>
@@ -737,7 +734,7 @@ export function AccountFormModal({
             </div>
           )}
 
-          {provider === "cursor" && (
+          {supportsSand && (
             <Field
               label="Cursor 配额分类 (Quota Class)"
               hint="两池调度控制：cursor_only 会跳过 Opus 等高级模型；手动切为「未观察」或「全部可用」可直接放开调度限制。"
@@ -780,26 +777,18 @@ export function AccountFormModal({
             )}
           </div>
 
-          <Field label={provider === "cursor"
-            ? (isCursorSession
-              ? `Cursor 会话 accessToken ${isCreate ? "(由登录自动填入)" : "(留空则不修改)"}`
-              : `Cursor API Key ${isCreate ? "(必填)" : "(留空则不修改)"}`)
-            : `oauth_token ${isCreate ? "(必填)" : "(留空则不修改)"}`}>
+          <Field label={credentials.label}>
             <Textarea
               className="oc-field-control font-mono"
               value={token}
               rows={2}
               onChange={(e) => setToken(e.target.value)}
               readOnly={isCreate && isCursorSession}
-              placeholder={isCreate
-                ? (provider === "cursor"
-                  ? (isCursorSession ? "登录完成后自动填入" : "粘贴 crsr_ 开头的 Cursor API Key")
-                  : "粘贴 OAuth access token")
-                : "不动 → 留空"}
+              placeholder={credentials.placeholder}
             />
           </Field>
 
-          {(provider !== "cursor" || isCursorSession) && <Field
+          {credentials.showRefreshFields && <Field
             label={isCursorSession
               ? `Cursor 会话 refreshToken ${isCreate ? "(由登录自动填入)" : "(留空不改)"}`
               : `oauth_refresh_token ${isCreate ? "(可选)" : "(留空不改;输入 NULL 清空)"}`}
@@ -813,7 +802,7 @@ export function AccountFormModal({
             />
           </Field>}
 
-          {(provider !== "cursor" || isCursorSession) && <Field label={`oauth_expires_at ${isCreate ? "(可选 ISO 时间)" : "(留空不动;输入 NULL 清空)"}`}>
+          {credentials.showRefreshFields && <Field label={`oauth_expires_at ${isCreate ? "(可选 ISO 时间)" : "(留空不动;输入 NULL 清空)"}`}>
             <Input
               className="oc-field-control font-mono"
               value={expires}

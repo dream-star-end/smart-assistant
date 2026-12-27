@@ -14,6 +14,7 @@
  * level further (refresh.ts → applyOutcome); applyProbeResult then leaves it alone.
  */
 
+import { poolMemberIdentity } from '../providers/accountCapabilities.js'
 import { loadKmsKey } from '../crypto/keys.js'
 import { query } from '../db/queries.js'
 import { getDispatcherForAccount, resolveAccountEgressDispatcher } from './egressDispatcher.js'
@@ -157,24 +158,25 @@ export function createAccountPoolAdapter(deps: AccountPoolAdapterDeps): PoolAdap
            FROM claude_accounts
           ORDER BY provider, id`,
       )
-      return res.rows.map((r) => ({
-        // Box runs on Cursor-provider accounts: the pool is shown as 'box'.
-        service: r.provider === 'cursor' ? 'box' : r.provider,
-        memberKind: 'account' as const,
-        id: r.id,
-        credentialType:
-          r.provider === 'cursor' && r.cursor_credential_kind === 'api_key' ? ('api_key' as const) : ('subscription' as const),
-        label: r.label,
-        status: r.status,
-        disabledBy: r.disabled_by,
-        healthScore: r.health_score,
-        cooldownReason: r.cooldown_reason,
-        cooldownUntil: r.cooldown_until?.toISOString() ?? null,
-        nextProbeAt: r.next_probe_at?.toISOString() ?? null,
-        lastError: r.last_error ? r.last_error.slice(0, 160) : null,
-        lastUsedAt: r.last_used_at?.toISOString() ?? null,
-        hints: { plan: r.plan, quota_5h_pct: r.quota_5h_pct, quota_7d_pct: r.quota_7d_pct },
-      }))
+      return res.rows.map((r) => {
+        const { service, credentialType } = poolMemberIdentity(r)
+        return {
+          service,
+          memberKind: 'account' as const,
+          id: r.id,
+          credentialType,
+          label: r.label,
+          status: r.status,
+          disabledBy: r.disabled_by,
+          healthScore: r.health_score,
+          cooldownReason: r.cooldown_reason,
+          cooldownUntil: r.cooldown_until?.toISOString() ?? null,
+          nextProbeAt: r.next_probe_at?.toISOString() ?? null,
+          lastError: r.last_error ? r.last_error.slice(0, 160) : null,
+          lastUsedAt: r.last_used_at?.toISOString() ?? null,
+          hints: { plan: r.plan, quota_5h_pct: r.quota_5h_pct, quota_7d_pct: r.quota_7d_pct },
+        }
+      })
     },
   }
 }

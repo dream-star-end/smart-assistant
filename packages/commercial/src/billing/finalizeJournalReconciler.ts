@@ -46,7 +46,7 @@ import {
 } from './finalizeTerminalNoBilling.js'
 import { transitionProductFrictionEventIfPresent } from '../productFriction/events.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
-import { EVENTS } from '../admin/alertEvents.js'
+import { EVENTS } from '../types/alertEvents.js'
 
 export {
   DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,

@@ -6,7 +6,7 @@
 //
 // 语义同 postInboxMessage:fire-and-forget,永不抛。无 env → 个人/dev no-op。
 
-import { request as undiciRequest } from 'undici'
+import { postMasterJson } from './transport/masterRpc.js'
 
 import { createLogger } from './logger.js'
 import { InboxPostDeliveryError, type PostInboxOpts, readV3InboxPostConfig } from './v3InboxPost.js'
@@ -42,7 +42,7 @@ export async function postInboxAlert(
 ): Promise<void> {
   const config = opts.config !== undefined ? opts.config : readV3InboxPostConfig()
   if (!config) return
-  const fetcher = opts.fetcher ?? undiciRequest
+  const fetcher = opts.fetcher
   const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   const body = JSON.stringify({
     title: cap(args.title, MAX_TITLE_CHARS),
@@ -53,15 +53,12 @@ export async function postInboxAlert(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetcher(`${config.baseUrl}${INBOX_ALERT_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${config.bearer}`,
-      },
+    const res = await postMasterJson(`${config.baseUrl}${INBOX_ALERT_PATH}`, {
+      bearer: config.bearer,
+      utf8: true,
       body,
       signal: controller.signal,
-    })
+    }, fetcher)
     try {
       for await (const _chunk of res.body) {
         // discard
@@ -86,7 +83,7 @@ export async function postInboxAlertDurable(
 ): Promise<boolean> {
   const config = opts.config !== undefined ? opts.config : readV3InboxPostConfig()
   if (!config) return false
-  const fetcher = opts.fetcher ?? undiciRequest
+  const fetcher = opts.fetcher
   const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   const body = JSON.stringify({
     title: cap(args.title, MAX_TITLE_CHARS),
@@ -97,15 +94,12 @@ export async function postInboxAlertDurable(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetcher(`${config.baseUrl}${INBOX_ALERT_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${config.bearer}`,
-      },
+    const res = await postMasterJson(`${config.baseUrl}${INBOX_ALERT_PATH}`, {
+      bearer: config.bearer,
+      utf8: true,
       body,
       signal: controller.signal,
-    })
+    }, fetcher)
     let responseText = ''
     try {
       const chunks: Buffer[] = []

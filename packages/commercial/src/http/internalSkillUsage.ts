@@ -27,9 +27,7 @@ export { SKILL_USAGE_PATH } from '@openclaude/protocol'
  * fall through 到 internalProxyHandler 返 404,容器侧把 404 分类为 fatal 直接 drop,与
  * "功能未部署"等价);v3supervisor 对应地在 '0' 时才透传 '0',否则注入 '1'。
  */
-export function isSkillUsageEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_MARKET_SKILL_USAGE !== '0'
-}
+export { isSkillUsageEnabled } from '../configRegistry/v3SupervisorEnv.js'
 
 /** 单批上限(与容器侧 flush 批大小对齐;超出视为 sender bug → 400)。 */
 export const MAX_EVENTS_PER_BATCH = 100

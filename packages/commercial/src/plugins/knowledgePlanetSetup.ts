@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 
 import type { DnsResolver } from '../connectors/outboundPolicy.js'
-import { resolvePinnedAddress } from '../connectors/outboundPolicy.js'
+import { resolvePinnedAddress } from '../transport/validatedOrigin.js'
 import { getPool } from '../db/index.js'
 import {
   PluginAccountError,

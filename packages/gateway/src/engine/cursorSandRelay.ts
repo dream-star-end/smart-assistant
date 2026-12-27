@@ -18,7 +18,7 @@
  * never enter argv, logs, or the child environment.
  */
 import { randomBytes, randomUUID } from 'node:crypto'
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import {
   CURSOR_SESSION_CLIENT_VERSION,
   cursorModelById,
@@ -26,7 +26,7 @@ import {
   isCursorMachineId,
   parseTraceIdCandidate,
 } from '@openclaude/protocol'
-import { type Dispatcher, Agent as UndiciAgent } from 'undici'
+import { bindSandLoopback, sandStreamRequest } from '../transport/sandRelay.js'
 import { createLogger } from '../logger.js'
 import {
   type CursorSandBoxConnection,
@@ -149,20 +149,6 @@ export const CURSOR_SAND_DIRECT_CLIENT_SOURCE = 'sand-desktop'
 // ── Baselined limits (stay in cursorSandRelay.ts for hard-limit baseline stability) ──
 const UPSTREAM_HEADERS_TIMEOUT_MS = 10 * 60_000
 const MAX_BODY_BYTES = 16 * 1024 * 1024
-
-let sandUpstreamDispatcher: Dispatcher | null = null
-function upstreamDispatcher(): Dispatcher {
-  if (!sandUpstreamDispatcher) {
-    sandUpstreamDispatcher = new UndiciAgent({
-      headersTimeout: UPSTREAM_HEADERS_TIMEOUT_MS,
-      // Liveness is enforced by the relay's stall watchdog (see consumeInferenceFrames),
-      // not by a fixed per-chunk deadline that ignores our own SSE pings.
-      bodyTimeout: 0,
-      keepAliveTimeout: 30_000,
-    })
-  }
-  return sandUpstreamDispatcher
-}
 
 function inferenceTools(tools: unknown): JsonObject[] {
   if (!Array.isArray(tools)) return []
@@ -446,22 +432,13 @@ export abstract class CursorSandRelay {
 
   async start(): Promise<string> {
     if (this.origin) return `${this.origin}/route/${this.routeToken}`
-    const server = createServer((req, res) => {
+    const { server, origin } = await bindSandLoopback((req, res) => {
       void this.handle(req, res).catch(async (error: unknown) => {
         await handleRelayTopLevelError(res, error, this.upstreamLabel, this.traceFields())
       })
     })
-    await new Promise<void>((resolvePromise, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => resolvePromise())
-    })
-    const address = server.address()
-    if (!address || typeof address === 'string') {
-      server.close()
-      throw new Error('CURSOR_SAND_RELAY_BIND_FAILED')
-    }
     this.server = server
-    this.origin = `http://127.0.0.1:${address.port}`
+    this.origin = origin
     return `${this.origin}/route/${this.routeToken}`
   }
 
@@ -513,8 +490,7 @@ export abstract class CursorSandRelay {
   }
 
   private fetchUpstream(url: string, init: RequestInit): Promise<Response> {
-    const request: RequestInit & { dispatcher?: Dispatcher } = { ...init }
-    if (this.deps.fetchImpl === fetch) request.dispatcher = upstreamDispatcher()
+    const request = sandStreamRequest(init, this.deps.fetchImpl, UPSTREAM_HEADERS_TIMEOUT_MS)
     return this.deps.fetchImpl(url, request)
   }
 
@@ -538,7 +514,7 @@ export abstract class CursorSandRelay {
     if (this.credentialKind === 'session' && this.machineId !== null) {
       headers['x-cursor-checksum'] = cursorSessionChecksum(this.machineId, this.deps.now())
     }
-    const init: RequestInit & { dispatcher?: Dispatcher } = {
+    const init: RequestInit = {
       method: 'POST',
       headers,
       body: new Uint8Array(connectEnvelope(bytes)),

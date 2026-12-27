@@ -8,7 +8,7 @@ import {
   fetchIdentityCompatProjection,
   resolveRuntimeExecutionAgent,
 } from '@openclaude/storage'
-import { isHiddenSystemAgentId } from '../agentVisibility.js'
+import { isHiddenSystemAgentId } from '@openclaude/protocol'
 import { DELEGATE_DEFAULT_PREFERRED_MODELS } from '../delegatePolicy.js'
 import { resolveLocalExecutionIfEnforced } from '../localExecution.js'
 import { isEngineLocalTurnExempt } from '../modelAuthority.js'

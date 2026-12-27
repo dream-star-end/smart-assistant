@@ -9,6 +9,7 @@
  * --verify-and-seed-user); this module never infers verification.
  */
 
+import { configuredPluginOwner, pluginSeedInputs, pluginSigningInputs } from '../configRegistry/pluginReviewSettings.js'
 import { skillContentHash } from '@openclaude/storage'
 
 import { canonicalBytes } from '../plugins/contracts/artifactDigest.js'
@@ -91,16 +92,6 @@ function ownerFromLocatedVersion(row: LocatedVersion): number {
   return ownerUserId
 }
 
-function configuredOwner(env: NodeJS.ProcessEnv): number | null {
-  const raw = env.OPENCLAUDE_PLATFORM_OWNER_USER_ID
-  if (raw === undefined || raw === '') return null
-  if (!/^\d{1,16}$/.test(raw)) throw new Error('OPENCLAUDE_PLATFORM_OWNER_USER_ID is invalid')
-  const ownerUserId = Number(raw)
-  if (!Number.isSafeInteger(ownerUserId) || ownerUserId <= 0)
-    throw new Error('OPENCLAUDE_PLATFORM_OWNER_USER_ID is invalid')
-  return ownerUserId
-}
-
 async function initialOwner(): Promise<number> {
   const row = await query<{ id: string }>(
     "SELECT id::text FROM users WHERE role = 'admin' AND status = 'active' ORDER BY id ASC LIMIT 1",
@@ -165,7 +156,7 @@ export function parseDouyinSeedCliArgs(argv: readonly string[]): DouyinSeedCli {
 }
 
 export async function findApprovedDouyinPlugin(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = pluginSigningInputs(),
 ): Promise<{ versionId: string; ownerUserId: number } | null> {
   const row = await locateVersion()
   if (
@@ -201,12 +192,13 @@ export async function seedDouyinPlugin(input: {
   ownerUserId?: number
   env?: NodeJS.ProcessEnv
 }): Promise<SeedDouyinPluginResult> {
-  const env = input.env ?? process.env
-  assertFlavorIdentity({ env })
+  const source = input.env ?? undefined
+  const env = pluginSeedInputs(source)
+  assertFlavorIdentity({ env: source })
   if (input.functionalVerified !== true)
     throw new Error('Douyin Plugin requires live functional verification')
   let located = await locateVersion()
-  const requestedOwner = input.ownerUserId ?? configuredOwner(env)
+  const requestedOwner = input.ownerUserId ?? configuredPluginOwner(env)
   const recordedOwner = located ? ownerFromLocatedVersion(located) : null
   if (recordedOwner !== null && requestedOwner !== null && recordedOwner !== requestedOwner)
     throw new Error('Douyin Plugin platform owner configuration drifted')

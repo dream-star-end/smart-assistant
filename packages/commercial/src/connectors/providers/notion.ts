@@ -7,7 +7,7 @@
  * actions:search / get_page / create_page★。
  */
 
-import { fetch as undiciFetch } from 'undici'
+import { sendFixedConnector } from '../../transport/connectorHttp.js'
 import { ConnectorError } from '../errors.js'
 import { TOTAL_TIMEOUT_MS, assertFixedDomainUrl } from '../outboundPolicy.js'
 import type { NotionSecret } from '../store.js'
@@ -34,13 +34,10 @@ async function notionFetch(
   deps: NotionDeps,
 ): Promise<unknown> {
   const url = assertFixedDomainUrl('notion', `${NOTION_BASE}${path}`)
-  const doFetch =
-    deps.fetchImpl ??
-    ((input: string, i: Record<string, unknown>) =>
-      undiciFetch(input, i as never) as unknown as Promise<Response>)
+  const doFetch = deps.fetchImpl
   let res: Response
   try {
-    res = await doFetch(url.toString(), {
+    res = await sendFixedConnector(doFetch, url, {
       method: init.method,
       headers: {
         Authorization: `Bearer ${token}`,
@@ -48,7 +45,6 @@ async function notionFetch(
         'Content-Type': 'application/json',
       },
       ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
-      redirect: 'error',
       signal: AbortSignal.timeout(TOTAL_TIMEOUT_MS),
     })
   } catch (err) {

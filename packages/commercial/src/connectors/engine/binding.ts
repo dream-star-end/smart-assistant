@@ -27,7 +27,7 @@ import {
   lockMarketplaceListing,
   lockMarketplaceUserSlug,
   lockMarketplaceVersion,
-} from '../../marketplace/locking.js'
+} from '../../db/marketplaceLocks.js'
 import { assertConnectorBindEntitlement } from '../entitlement.js'
 import { ConnectorError } from '../errors.js'
 import type { ExecContractT } from '../spec/types.js'

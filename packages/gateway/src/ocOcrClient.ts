@@ -1,5 +1,6 @@
 /** Container-side transport for the V5 async OCR service. */
-import { createReadStream, createWriteStream, renameSync, rmSync, statSync } from 'node:fs'
+import { postOcrTicket, submitOcrStream } from './transport/masterFetch.js'
+import { createWriteStream, renameSync, rmSync, statSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
@@ -56,34 +57,13 @@ export async function submitOcr(
 ): Promise<any> {
   const ep = endpoint()
   const size = statSync(file).size
-  const response = await fetch(`${ep.masterBaseUrl}/v3/ocr/submit`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${ep.containerToken}`,
-      'content-type': mimeFor(file),
-      'content-length': String(size),
-      'x-ocr-filename': basename(file),
-      'x-ocr-mode': options.mode,
-      'x-ocr-fallback': String(options.fallback),
-    },
-    body: createReadStream(file) as unknown as BodyInit,
-    duplex: 'half',
-    signal: AbortSignal.timeout(60 * 60_000),
-  } as RequestInit & { duplex: 'half' })
+  const response = await submitOcrStream(ep, file, size, mimeFor(file), options)
   return parseResponse(response)
 }
 
 async function jobJson(operation: 'status' | 'cancel', ticket: string): Promise<any> {
   const ep = endpoint()
-  const response = await fetch(`${ep.masterBaseUrl}/v3/ocr/${operation}`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${ep.containerToken}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({ ticket }),
-    signal: AbortSignal.timeout(30_000),
-  })
+  const response = await postOcrTicket(ep, { operation, ticket })
   return parseResponse(response)
 }
 
@@ -96,15 +76,7 @@ export async function downloadOcr(
   output: string,
 ): Promise<void> {
   const ep = endpoint()
-  const response = await fetch(`${ep.masterBaseUrl}/v3/ocr/result`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${ep.containerToken}`,
-      'content-type': 'application/json',
-    },
-    body: JSON.stringify({ ticket, format }),
-    signal: AbortSignal.timeout(60 * 60_000),
-  })
+  const response = await postOcrTicket(ep, { operation: 'result', ticket, format })
   if (!response.ok) await parseResponse(response)
   if (!response.body) throw new Error('OCR result response has no body')
   const temp = join(dirname(output), `.${basename(output)}.${process.pid}.${Date.now()}.tmp`)

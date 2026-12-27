@@ -13,7 +13,7 @@
 // 基建版兼容:A slot + desired_control_slot='A'(seed)→ 启动即 bind 127.0.0.1:18894(与今日
 // egress 控制口现状同)+ 新增私有口 18896。
 
-import { createServer } from "node:http";
+import { createControlServer } from "../transport/serviceListeners.js";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { DesiredWatch, Slot } from "./deployState.js";
 
@@ -78,20 +78,8 @@ export function createControlListener(opts: ControlListenerOptions): ControlList
   }
 
   function makeServer(): Server {
-    return createServer((req, res) => {
-      try {
-        opts.handler(req, res);
-      } catch (err) {
-        log.error("[controlListener] handler threw", err);
-        if (!res.headersSent) {
-          try {
-            res.statusCode = 500;
-            res.end();
-          } catch {
-            /* socket gone */
-          }
-        }
-      }
+    return createControlServer((req, res) => opts.handler(req, res), (err) => {
+      log.error("[controlListener] handler threw", err);
     });
   }
 

@@ -33,6 +33,7 @@
  * logs, errors or the returned snapshot. The returned object is safe to serialise
  * to the admin UI as-is.
  */
+import { fetchCursorUsageJson as fetchJson } from '../transport/adminSession.js'
 import { CURSOR_SESSION_CLIENT_VERSION, cursorSessionChecksum } from '@openclaude/protocol'
 
 export const CURSOR_API2_ORIGIN = 'https://api2.cursor.sh'
@@ -379,35 +380,6 @@ export function buildCursorWebHeaders(accessToken: string, authId: string): Reco
   }
 }
 
-/** Compact, secret-free reason string for `errors`. */
-function describeFailure(err: unknown): string {
-  if (err instanceof Error) {
-    if (err.name === 'TimeoutError' || err.name === 'AbortError') return 'timeout'
-    return err.message.slice(0, 120)
-  }
-  return 'unknown'
-}
-
-async function fetchJson(
-  fetchImpl: FetchLike,
-  url: string,
-  init: RequestInit,
-  timeoutMs: number,
-): Promise<{ ok: true; body: unknown } | { ok: false; reason: string }> {
-  try {
-    const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) })
-    const text = await res.text()
-    if (!res.ok) return { ok: false, reason: `http_${res.status}` }
-    try {
-      return { ok: true, body: JSON.parse(text) as unknown }
-    } catch {
-      return { ok: false, reason: 'non_json' }
-    }
-  } catch (err) {
-    return { ok: false, reason: describeFailure(err) }
-  }
-}
-
 /**
  * Fetch every usage surface in parallel and fold into one snapshot. Individual
  * failures land in `errors`; the call itself only rejects when *all* api2
@@ -417,7 +389,7 @@ export async function fetchCursorSessionUsage(
   input: CursorSessionUsageInput,
   opts: CursorSessionUsageOptions = {},
 ): Promise<CursorUsageSnapshot> {
-  const fetchImpl: FetchLike = opts.fetchImpl ?? ((u, i) => fetch(u, i))
+  const fetchImpl = opts.fetchImpl
   const now = opts.now ?? (() => Date.now())
   const timeoutMs = opts.timeoutMs ?? REQUEST_TIMEOUT_MS
   const nowMs = now()

@@ -1,9 +1,11 @@
+import { readRelayEvents } from '../transport/masterFetch.js'
 import { platformHome } from '../gatewayRuntimeSettings.js'
 import { directContainerToken } from '../settings/containerRuntime.js'
 import { processHome, zcodeChildHome, zcodeCliBin, zcodePaths } from '../settings/toolProcesses.js'
 import type { ZcodeRouteOverride } from './routeOverrides.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
-import { identityCompatEnvironment, paths, type IdentityCompatRuntimeContext } from '@openclaude/storage'
+import { identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage/launch'
+import { paths } from '@openclaude/storage/paths'
 /**
  * Experimental community ZCode CLI adapter (zcode.cjs 0.18.4; behaviour notes below were measured on 0.16.3).
  * Not an official standalone CLI. Adapter never reads or logs the Coding Plan
@@ -33,7 +35,7 @@ import type {
 import { type EngineCreateOpts, registerEngine } from './registry.js'
 import { BINARY_BLOCK_OMITTED_NOTICE, countBinaryInputBlocks, isBinaryInputBlock } from './promptInput.js'
 import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
-import { classifyRunError } from '../errorClassify.js'
+import { classifyRunError } from '../execEnv/errorClassify.js'
 import { createLogger } from '../logger.js'
 import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWithin } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
@@ -49,7 +51,7 @@ import {
   writeResumedEnvelopeState,
 } from './resumedEnvelopeDedup.js'
 import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
-import { bindRouteTrace } from '../relayTrace.js'
+import { bindRouteTrace } from '../telemetry/relayBindings.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import {
   cleanupZcodePlatformArtifacts,
@@ -762,14 +764,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), ZCODE_RELAY_POLL_TIMEOUT_MS)
     try {
-      const response = await fetch(
-        `${ctx.relayBaseUrl}/events?after=${ctx.relayAfter}`,
-        {
-          method: 'GET',
-          headers: { authorization: `Bearer ${containerToken}` },
-          signal: controller.signal,
-        },
-      )
+      const response = await readRelayEvents(ctx.relayBaseUrl, ctx.relayAfter, containerToken, controller.signal)
       if (!response.ok) return
       const body = await response.json() as {
         events?: unknown

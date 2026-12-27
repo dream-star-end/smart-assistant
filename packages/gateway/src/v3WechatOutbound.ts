@@ -53,11 +53,11 @@
 import { outboundChannelSettings } from './settings/containerRuntime.js'
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
-import { request as undiciRequest } from "undici"
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 import type { ChannelAdapter, ChannelContext } from "@openclaude/plugin-sdk"
 import type { OutboundCodexBilling, OutboundMessage } from "@openclaude/protocol"
-import { paths } from "@openclaude/storage"
+import { paths } from "@openclaude/storage/paths"
 
 import { createLogger } from "./logger.js"
 import {
@@ -127,7 +127,7 @@ export interface AttemptSendDeps {
   config: V3WechatOutboundConfig
   path?: string
   /** Override only for tests — real callers use undici。 */
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   /** Override only for tests。 */
   timeoutMs?: number
 }
@@ -141,24 +141,21 @@ export async function attemptSend(
   deps: AttemptSendDeps,
 ): Promise<void> {
   const url = `${deps.config.baseUrl}${deps.path ?? WECHAT_OUTBOUND_PATH}`
-  const fetcher = deps.fetcher ?? undiciRequest
+  const fetcher = deps.fetcher
   const timeoutMs = deps.timeoutMs ?? ATTEMPT_TIMEOUT_MS
 
   const body = JSON.stringify(payload)
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-  let res: Awaited<ReturnType<typeof undiciRequest>>
+  let res: Awaited<ReturnType<MasterRequest>>
   try {
-    res = await fetcher(url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        authorization: `Bearer ${deps.config.bearer}`,
-      },
+    res = await postMasterJson(url, {
+      bearer: deps.config.bearer,
+      utf8: true,
       body,
       signal: controller.signal,
-    })
+    }, fetcher)
   } catch (err) {
     clearTimeout(timer)
     const msg = err instanceof Error ? err.message : String(err)

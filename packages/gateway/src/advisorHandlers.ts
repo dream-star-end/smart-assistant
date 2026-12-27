@@ -14,7 +14,8 @@ import {
   isAllowedAdvisorModelId,
   type DurableCodexBilling,
 } from '@openclaude/protocol'
-import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from './agentVisibility.js'
+import { isTopLevelCollabAgent } from './contracts/engineCollaboration.js'
+import { isTopLevelInteractiveSessionKey } from '@openclaude/protocol'
 import { DELEGATE_CONTEXT_HEADER } from './contracts/launchNames.js'
 import {
   CONSULT_INVOCATION_HEADER,

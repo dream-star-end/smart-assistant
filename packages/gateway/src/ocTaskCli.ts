@@ -11,6 +11,7 @@
  * 契约:单行 JSON + `schemaVersion`;退出码 0/2/3/4/5/6。
  * identifier 一律用服务端返回值,本 CLI **绝不**拼 `OCV5-<n>`。
  */
+import { sendCliJson } from './transport/masterFetch.js'
 import { currentAgentId } from './gatewayRuntimeSettings.js'
 import { taskCliEndpointSettings, taskCliPort } from './settings/containerRuntime.js'
 import { readFileSync } from 'node:fs'
@@ -745,15 +746,7 @@ export async function taskboardFetch(
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), opts.timeoutMs ?? 30_000)
   try {
-    const res = await fetch(url, {
-      method,
-      headers: {
-        authorization: `Bearer ${endpoint.token}`,
-        ...(opts.body !== undefined ? { 'content-type': 'application/json' } : {}),
-      },
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-      signal: ctl.signal,
-    })
+    const res = await sendCliJson(url, { service: 'tasks', token: endpoint.token, method }, opts.body, ctl.signal)
     const text = await res.text()
     let json: unknown
     try {

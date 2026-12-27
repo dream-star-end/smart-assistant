@@ -25,6 +25,7 @@
  * token / refresh 的明文 **永远不进 audit**;只记 `"token": "<redacted>"` 之类占位。
  */
 
+import { accountCapabilities, hasCursorSession } from "../providers/accountCapabilities.js";
 import { getPool } from "../db/index.js";
 import { query } from "../db/queries.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
@@ -105,6 +106,7 @@ export { maskEgressProxy };
 
 /** AccountRow 序列化到 audit 安全子集:固定字段,永远不含密文/nonce。 */
 function snapshotForAudit(r: AccountRow): Record<string, unknown> {
+  const { usesSand } = accountCapabilities(r.provider);
   return {
     id: r.id.toString(),
     provider: r.provider,
@@ -115,11 +117,18 @@ function snapshotForAudit(r: AccountRow): Record<string, unknown> {
     group_id: r.group_id !== null ? r.group_id.toString() : null,
     egress_proxy: maskEgressProxy(r.egress_proxy),
     egress_proxy_id: r.egress_proxy_id !== null ? r.egress_proxy_id.toString() : null,
-    cursor_sand_enabled: r.provider === "cursor" ? r.cursor_sand_enabled : null,
-    cursor_credential_kind: r.provider === "cursor" ? r.cursor_credential_kind : null,
+    cursor_sand_enabled: usesSand ? r.cursor_sand_enabled : null,
+    cursor_credential_kind: usesSand ? r.cursor_credential_kind : null,
   };
 }
 
+
+/** Keep sync and preparation paired after each successful admin mutation. */
+function scheduleAccountSync(row: AccountRow, reason: string): void {
+  if (!accountCapabilities(row.provider).usesSand) return;
+  scheduleCursorAuthSync(reason);
+  scheduleCursorSandPreparation(reason);
+}
 
 function isPositiveBigintId(id: unknown): id is string | number | bigint {
   if (typeof id === "bigint") return id > 0n;
@@ -323,12 +332,13 @@ export async function adminCreateAccount(
   }
   // 0257 — Cursor 凭据类型:api_key(默认)走 crsr_ 归一化;session 是账号
   // session JWT,不能过 normalizeCursorApiKey(会拒),改为校验 JWT 形状 + exp。
+  const capabilities = accountCapabilities(provider);
   const cursorCredentialKind: CursorCredentialKind = input.cursor_credential_kind ?? "api_key";
   if (!isCursorCredentialKind(cursorCredentialKind)) throw new RangeError("invalid_cursor_credential_kind");
-  if (cursorCredentialKind === "session" && provider !== "cursor") {
+  if (cursorCredentialKind === "session" && !capabilities.usesSand) {
     throw new RangeError("cursor_credential_kind_requires_cursor_provider");
   }
-  if (provider !== "cursor" && (input.cursor_machine_id || input.cursor_auth_id)) {
+  if (!capabilities.usesSand && (input.cursor_machine_id || input.cursor_auth_id)) {
     throw new RangeError("cursor_credential_kind_requires_cursor_provider");
   }
   let cursorMachineId: string | null = null;
@@ -358,7 +368,7 @@ export async function adminCreateAccount(
   } else if (input.cursor_machine_id || input.cursor_auth_id) {
     throw new RangeError("cursor_machine_id_requires_session_kind");
   }
-  const oauthToken = provider === "cursor"
+  const oauthToken = capabilities.usesSand
     ? (cursorCredentialKind === "session" ? input.oauth_token.trim() : normalizeCursorApiKey(input.oauth_token))
     : input.oauth_token;
   let expiresAt: Date | null = cursorSessionExpiresAt;
@@ -387,7 +397,7 @@ export async function adminCreateAccount(
     throw new RangeError("invalid_oauth_refresh_token");
   }
   // Official OAuth account pools must be able to rotate short-lived access tokens.
-  if ((provider === "codex" || provider === "grok") && refresh === null) {
+  if (capabilities.requiresRefresh && refresh === null) {
     throw new RangeError(`${provider}_account_requires_refresh_token`);
   }
   const principalType = input.oauth_principal_type ?? null;
@@ -395,7 +405,7 @@ export async function adminCreateAccount(
   if (
     (principalType !== null || principalId !== null) &&
     (
-      provider !== "grok" ||
+      !capabilities.acceptsPrincipal ||
       typeof principalType !== "string" || principalType.length === 0 ||
       typeof principalId !== "string" || principalId.length === 0
     )
@@ -403,7 +413,7 @@ export async function adminCreateAccount(
     throw new RangeError("invalid_oauth_principal");
   }
   let egressProxyId: string | null = null;
-  if (provider !== "cursor") {
+  if (capabilities.egress !== "direct") {
     if (input.egress_proxy_id === undefined || input.egress_proxy_id === null) {
       throw new RangeError("invalid_egress_proxy_id_missing");
     }
@@ -413,7 +423,7 @@ export async function adminCreateAccount(
     }
     await ensureEgressProxyExistsOrThrow(egressProxyId);
     // 反封 #1 — claude 一号一代理:同一住宅代理不得被多个 claude 账号共用。
-    if (provider === "claude") {
+    if (capabilities.egress === "exclusive") {
       await ensureEgressProxyNotBoundToOtherClaude(egressProxyId);
     }
   }
@@ -421,7 +431,7 @@ export async function adminCreateAccount(
   // 反封 #1 — 出口代理地域驱动 persona:读代理 region(可空),建号时传给 store
   // 让 accept_language/timezone 与代理国一致。非 claude / 未设 region → null(随机)。
   const personaRegion =
-    provider === "claude" && egressProxyId !== null
+    capabilities.egress === "exclusive" && egressProxyId !== null
       ? await getEgressProxyRegion(egressProxyId)
       : null;
 
@@ -441,7 +451,7 @@ export async function adminCreateAccount(
   //     "token 输入错"(token_invalid) vs "Anthropic 抖动"(http_5xx/network)
   //   - codex 跳过(Phase 6 hook 只盯 claude;backfill 脚本同语义)
   let accountUuid: string | null = null;
-  if (provider === "claude") {
+  if (capabilities.requiresAccountUuid) {
     accountUuid = await fetchAccountUuidForCreate(input.oauth_token, String(egressProxyId));
   }
 
@@ -499,7 +509,7 @@ export async function adminCreateAccount(
       // 不记明文 token / proxy 密码 —— snapshotForAudit 已 mask
     },
   );
-  if (row.provider === "cursor") { scheduleCursorAuthSync("account.create"); scheduleCursorSandPreparation("account.create"); }
+  scheduleAccountSync(row, "account.create");
   return row;
 }
 
@@ -687,7 +697,7 @@ export async function adminPatchAccount(
   if (patch.health_score !== undefined) storePatch.health_score = patch.health_score;
   // 0257 — session 凭据行:token 是 Cursor session JWT,不能过 crsr_ 归一化;
   // 只能换成另一条合法 session JWT(同 machine id 下的重新登录),且不可关 Sand。
-  const isCursorSession = before.provider === "cursor" && before.cursor_credential_kind === "session";
+  const isCursorSession = hasCursorSession(before);
   if (isCursorSession && patch.cursor_sand_enabled === false) {
     throw new RangeError("cursor_session_requires_sand");
   }
@@ -701,7 +711,7 @@ export async function adminPatchAccount(
       storePatch.token = token;
       if (expiresAt === undefined) storePatch.oauth_expires_at = new Date(expMs);
     } else {
-      storePatch.token = before.provider === "cursor" ? normalizeCursorApiKey(patch.oauth_token) : patch.oauth_token;
+      storePatch.token = accountCapabilities(before.provider).usesSand ? normalizeCursorApiKey(patch.oauth_token) : patch.oauth_token;
     }
   }
   if (patch.oauth_refresh_token !== undefined) {
@@ -746,7 +756,7 @@ export async function adminPatchAccount(
   //
   // ctx.triggerCodexDisableFanout 未注入(单测 / 早期 boot)→ 静默 skip。
   if (
-    after.provider === "codex"
+    accountCapabilities(after.provider).managesContainerBindings
     && patch.status === "disabled"
     && before.status === "active"
     && ctx.triggerCodexDisableFanout !== undefined
@@ -825,7 +835,7 @@ export async function adminPatchAccount(
   }
 
   await bestEffortAudit(ctx, "account.patch", `account:${String(id)}`, changedBefore, changedAfter);
-  if (after.provider === "cursor") { scheduleCursorAuthSync("account.patch"); scheduleCursorSandPreparation("account.patch"); }
+  scheduleAccountSync(after, "account.patch");
   return after;
 }
 
@@ -902,7 +912,7 @@ export async function adminResetCooldown(
     auditBefore,
     auditAfter,
   );
-  if (after.provider === "cursor") { scheduleCursorAuthSync("account.reset_cooldown"); scheduleCursorSandPreparation("account.reset_cooldown"); }
+  scheduleAccountSync(after, "account.reset_cooldown");
   return after;
 }
 
@@ -941,7 +951,7 @@ export async function adminDeleteAccount(
   if (!before) return false;
 
   // 决策 B + migration 0054:codex 账号若有 active 容器绑定,先返 409 阻止
-  if (before.provider === "codex") {
+  if (accountCapabilities(before.provider).managesContainerBindings) {
     // P1d 防御:删 codex 账号的绑定计数 + force 清绑都按本实例 channel —— 否则 v3 admin 删账号
     // 会被 v5 active 绑定阻塞、force 还会清掉 v5 非 active 行的 codex_account_id(跨 channel 变更)。
     const activeCount = await query<{ c: string }>(
@@ -978,7 +988,7 @@ export async function adminDeleteAccount(
     snapshotForAudit(before),
     null,
   );
-  if (before.provider === "cursor") { scheduleCursorAuthSync("account.delete"); scheduleCursorSandPreparation("account.delete"); }
+  scheduleAccountSync(before, "account.delete");
   return true;
 }
 

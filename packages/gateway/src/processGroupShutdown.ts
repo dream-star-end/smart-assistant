@@ -7,6 +7,7 @@
  * turn's stdout open, and a caller blocked on the close barrier would never
  * write a terminal state. */
 
+import { processShutdownTimeout } from './settings/toolProcesses.js'
 import { spawnSync as spawnSyncDefault } from 'node:child_process'
 import type { Readable } from 'node:stream'
 import { parseProcStatFull } from '@openclaude/protocol'
@@ -384,8 +385,7 @@ export async function killProcessTreeAsync(
 }
 
 export function shutdownTimeoutMs(name: string, fallback: number): number {
-  const raw = Number(process.env[name])
-  return Number.isFinite(raw) && raw >= 0 ? raw : fallback
+  return processShutdownTimeout(name, fallback)
 }
 
 export function waitForCloseWithin(

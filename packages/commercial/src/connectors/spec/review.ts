@@ -15,6 +15,7 @@
  * 任一不满足 **抛 fail-closed 错误**,绝不返回可执行 contract。
  */
 
+import { pluginSigningInputs } from '../../configRegistry/pluginReviewSettings.js'
 import { isAcceptedFunctionalVerificationState } from '../../plugins/contracts/verification.js'
 import { isMarketplacePluginType } from '@openclaude/protocol'
 import { Value } from '@sinclair/typebox/value'
@@ -76,7 +77,7 @@ export async function securityApproveWithRunner(
   client: QueryRunner,
 ): Promise<ApprovedContract> {
   const policyVersion = CURRENT_SECURITY_POLICY_VERSION
-  const env = input.env ?? process.env
+  const env = input.env ?? pluginSigningInputs()
   const r = await client.query<{
     slug: string
     submitted_by: string
@@ -519,7 +520,7 @@ export async function loadVerifiedContractWithMeta(
 ): Promise<VerifiedContract> {
   // P0-1:下限只能抬高,传入值绝不能把它压到 CURRENT 以下。
   const policyFloor = Math.max(CURRENT_SECURITY_POLICY_VERSION, opts.minPolicyVersion ?? 0)
-  const env = opts.env ?? process.env
+  const env = opts.env ?? pluginSigningInputs()
   const row = (await readStoredContractRows([versionId], pool))[0]
   if (!row) throw new ConnectorSpecError('VERSION_NOT_FOUND', `version ${versionId}`)
   return verifyStoredContractRow(row, policyFloor, env)
@@ -535,7 +536,7 @@ export async function listVerifiedContractsWithMeta(
   opts: LoadContractOptions = {},
 ): Promise<Map<number, VerifiedContract>> {
   const policyFloor = Math.max(CURRENT_SECURITY_POLICY_VERSION, opts.minPolicyVersion ?? 0)
-  const env = opts.env ?? process.env
+  const env = opts.env ?? pluginSigningInputs()
   const rows = await readStoredContractRows(versionIds, pool)
   const out = new Map<number, VerifiedContract>()
   for (const row of rows) {

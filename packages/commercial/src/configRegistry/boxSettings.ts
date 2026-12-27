@@ -59,3 +59,11 @@ export function boxReplayDirectory(platformRoot: string | undefined,
 export function cursorSandLifecycleEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.OC_CURSOR_SAND_LIFECYCLE === "1" && Boolean(env.OC_V5_CURSOR_AUTH_DIR?.startsWith("/"));
 }
+
+export function boxModelApiEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.OC_BOX_MODEL_API === "1";
+}
+
+export function boxToolBridgeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return boxModelApiEnabled(env) && env.OC_BOX_TOOL_BRIDGE === "1";
+}

@@ -17,12 +17,13 @@
  * - Frame size cap (~1.2 MiB base64 ceiling with automatic JPEG quality step-down) to stay well
  *   under commercial `containerApiProxy`'s 2 MiB response body limit.
  */
+import { liveBrowserChildSettings, liveBrowserHome } from './settings/toolProcesses.js'
 import { createHash } from 'node:crypto'
 import { execFile as execFileCb, spawn } from 'node:child_process'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { lookup as dnsLookup } from 'node:dns/promises'
-import { createConnection } from 'node:net'
+import { runBrowserRpc } from './transport/localPreview.js'
 import { basename, dirname, join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { LIVE_BROWSER_MAX_URL_CHARS, LiveBrowserError, acquireHumanTakeoverLease, assertLiveBrowserUrlPublic, isPrivateOrReservedIp, readActiveHumanTakeoverLease, releaseHumanTakeoverLease, renewHumanTakeoverLease, validateLiveBrowserUrl } from './liveBrowserSecurity.js'
@@ -380,87 +381,7 @@ export function sendPlaywrightDaemonRpc(
   opts: { cwd: string; timeoutMs: number; maxBytes?: number },
 ): Promise<PlaywrightDaemonRpcResult> {
   const maxBytes = opts.maxBytes ?? DAEMON_RPC_MAX_BYTES
-  const reqId = 1
-  return new Promise((resolve, reject) => {
-    const socket = createConnection(endpoint.socketPath)
-    let settled = false
-    const chunks: Buffer[] = []
-    let totalBytes = 0
-    const finish = (err: Error | null, res?: PlaywrightDaemonRpcResult) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      socket.destroy()
-      if (err) reject(err)
-      else resolve(res ?? { text: '' })
-    }
-    const timer = setTimeout(() => {
-      finish(new Error('playwright daemon rpc timed out'))
-    }, opts.timeoutMs)
-
-    socket.once('error', (err) => finish(err))
-    socket.once('close', () => {
-      if (!settled) finish(new Error('daemon socket closed'))
-    })
-    socket.once('connect', () => {
-      const payload = JSON.stringify({
-        id: reqId,
-        method: 'run',
-        params: { args, cwd: opts.cwd, version: endpoint.version },
-      })
-      socket.write(`${payload}\n`)
-    })
-    socket.on('data', (chunk: Buffer) => {
-      if (settled) return
-      let remaining = chunk
-      while (remaining.length > 0 && !settled) {
-        const nlIdx = remaining.indexOf(0x0a)
-        const frameLen = nlIdx >= 0 ? totalBytes + nlIdx : totalBytes + remaining.length
-        if (frameLen > maxBytes) {
-          finish(new Error('playwright daemon response too large'))
-          return
-        }
-        if (nlIdx < 0) {
-          chunks.push(remaining)
-          totalBytes += remaining.length
-          return
-        }
-        if (nlIdx > 0) chunks.push(remaining.subarray(0, nlIdx))
-        const line = Buffer.concat(chunks, frameLen).toString('utf8')
-        chunks.length = 0
-        totalBytes = 0
-        remaining = remaining.subarray(nlIdx + 1)
-        if (!line.trim()) continue
-        try {
-          const msg = JSON.parse(line) as {
-            id?: unknown
-            error?: unknown
-            result?: { text?: unknown; isError?: unknown }
-          }
-          // Strictly pair on exact reqId; skip unsolicited notifications or mismatched frames
-          // and keep scanning any sticky frames in the same buffer.
-          if (msg.id !== reqId) {
-            continue
-          }
-          if (msg.error) {
-            finish(new Error(typeof msg.error === 'string' ? msg.error : JSON.stringify(msg.error)))
-            return
-          }
-          const text = typeof msg.result?.text === 'string' ? msg.result.text : ''
-          const isError = msg.result?.isError === true
-          if (isError) {
-            finish(new Error(text.slice(0, 400) || 'playwright daemon command failed'))
-            return
-          }
-          finish(null, { text, isError: false })
-          return
-        } catch (err) {
-          finish(err instanceof Error ? err : new Error(String(err)))
-          return
-        }
-      }
-    })
-  })
+  return runBrowserRpc(endpoint, args, opts, maxBytes)
 }
 
 const TAB_URL_SEP_RE = /\]\((?=(?:https?:|about:|chrome:|chrome-error:|file:|data:|blob:))/g
@@ -912,7 +833,7 @@ export class LiveBrowserController {
     this.bin = deps.ocBrowserBin ?? DEFAULT_OC_BROWSER_BIN
     this.stateRoot = deps.stateRoot ?? STATE_ROOT
     this.injectedEnv = deps.env
-    this.browserHome = deps.browserHome ?? process.env.OPENCLAUDE_HOME ?? '/home/agent/.openclaude'
+    this.browserHome = deps.browserHome ?? liveBrowserHome()
     this.checkExists = deps.existsSync ?? existsSync
     this.execFn = deps.execFn ?? defaultExecFn
     // When tests inject a mock execFn without a daemon socket hook, stay on the mock CLI path.
@@ -1063,12 +984,7 @@ export class LiveBrowserController {
   }
 
   private envFor(agentId: string): NodeJS.ProcessEnv {
-    return {
-      ...(this.injectedEnv ?? process.env),
-      OPENCLAUDE_AGENT_ID: agentId,
-      OC_AGENT_ID: agentId,
-      OPENCLAUDE_LIVE_BROWSER_INTERNAL: '1',
-    }
+    return liveBrowserChildSettings(agentId, this.injectedEnv)
   }
 
   private getQueue(agentId: string): AgentQueueState {

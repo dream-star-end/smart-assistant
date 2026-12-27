@@ -33,9 +33,10 @@
 import { tutorialVisionEnabled, tutorialVisionReader } from '../configRegistry/experienceSettings.js'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
-import { request as undiciRequest, type Dispatcher } from 'undici'
+import type { Dispatcher } from 'undici'
+import { requestTextReview, requestVisionReview } from '../transport/reviewCalls.js'
 
-import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { directEgressDispatcher } from '../transport/directEgress.js'
 import { omniCategoryLabels, omniHardHit } from '../openai/omniModeration.js'
 import { selectOpenAiPlatformKey } from '../openai/openAiPlatformKey.js'
 import { getFreshGrokAccessToken } from '../account-pool/grokOAuth.js'
@@ -340,7 +341,7 @@ export function platformModerationTransport(goKey?: string): ModerationTransport
       cachedDispatcher ??= directEgressDispatcher()
       let res: Response
       try {
-        res = await fetchPlatformFlash((input, init) => fetch(input, init), {
+        res = await requestTextReview(fetchPlatformFlash, {
           goKey: goKey?.trim() || undefined,
           body: {
             model: TUTORIAL_MODERATION_TEXT_MODEL,
@@ -352,10 +353,8 @@ export function platformModerationTransport(goKey?: string): ModerationTransport
             tools: [TEXT_TOOL],
             tool_choice: { type: 'tool', name: TEXT_TOOL_NAME },
           },
-          init: {
-            signal: AbortSignal.timeout(TEXT_TIMEOUT_MS),
-            dispatcher: cachedDispatcher,
-          } as RequestInit & { dispatcher?: Dispatcher },
+          signal: AbortSignal.timeout(TEXT_TIMEOUT_MS),
+          dispatcher: cachedDispatcher,
         })
       } catch (error) {
         if (error instanceof Error && /no usable upstream key/.test(error.message))
@@ -389,11 +388,9 @@ export function platformModerationTransport(goKey?: string): ModerationTransport
       if (!id) throw new ModerationCallError('VISION_NOT_CONFIGURED', 'no active grok account')
       const token = await getFreshGrokAccessToken(BigInt(id))
       try {
-        const res = await undiciRequest(GROK_VISION_UPSTREAM, {
-          method: 'POST',
+        const res = await requestVisionReview(GROK_VISION_UPSTREAM, {
           dispatcher: directEgressDispatcher(),
-          headersTimeout: VISION_TIMEOUT_MS,
-          bodyTimeout: VISION_TIMEOUT_MS,
+          timeoutMs: VISION_TIMEOUT_MS,
           headers: grokVisionHeaders(token, GROK_VISION_MODEL),
           body: grokVisionBody({
             upstreamModel: VISION_UPSTREAM_MODEL,

@@ -1,8 +1,8 @@
-import { createServer } from 'node:http'
+import { createTranscriptReader } from './transport/relayHttp.js'
 import { mkdtemp, chmod, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { request } from 'undici'
+import { readMasterStream } from './transport/masterRpc.js'
 import { pipeline } from 'node:stream/promises'
 import { CCB_TRANSCRIPT_RESTORE_PATH, type CcbTranscriptRestoreBinding } from '@openclaude/protocol'
 import { readV3MasterSinkConfig } from './v3MasterSink.js'
@@ -16,16 +16,13 @@ export async function createCcbTranscriptRestoreSocket(binding: CcbTranscriptRes
   const dir = await mkdtemp(join(tmpdir(), 'oc-ccb-restore-'))
   await chmod(dir, 0o700)
   const socketPath = join(dir, 'reader.sock')
-  const server = createServer(async (req, res) => {
-    if (req.method !== 'GET' || req.url !== '/restore') { res.writeHead(404).end(); return }
+  const server = createTranscriptReader(async (res) => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 120000)
     res.once('close', () => { if (!res.writableFinished) controller.abort() })
     try {
       const query = new URLSearchParams({ ...binding })
-      const upstream = await request(`${cfg.baseUrl}${CCB_TRANSCRIPT_RESTORE_PATH}?${query}`, {
-        method: 'GET', headers: { authorization: `Bearer ${cfg.bearer}` }, signal: controller.signal,
-      })
+      const upstream = await readMasterStream(`${cfg.baseUrl}${CCB_TRANSCRIPT_RESTORE_PATH}?${query}`, cfg.bearer, controller.signal)
       res.writeHead(upstream.statusCode, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' })
       await pipeline(upstream.body, res)
     } catch { if (!res.headersSent) res.writeHead(503).end(); else res.destroy() }

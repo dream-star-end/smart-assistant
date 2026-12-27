@@ -2,7 +2,8 @@
  * turn identity; account/nonce/epoch/request ID come from the durable journal.
  * This route is not part of the public Anthropic Messages model API. */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { IdentityError, type IdentityStrategy } from "../../auth/proxyIdentity.js";
+import { IdentityError } from "../../types/proxyIdentityError.js";
+import type { IdentityStrategy } from "../../auth/proxyIdentity.js";
 import { BoxDurableJournalError, type BoxDurableJournal } from "./boxDurableJournal.js";
 import type { BoxUserStopCoordinator } from "./boxUserStopCoordinator.js";
 

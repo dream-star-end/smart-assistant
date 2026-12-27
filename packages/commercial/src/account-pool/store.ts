@@ -24,6 +24,7 @@
  *   - 本模块只管 CRUD + 加密/解密
  */
 
+import { OFFICIAL_ACCOUNT_PROVIDERS, accountCapabilities, assertSnapshotProvider } from "../providers/accountCapabilities.js";
 import type { PoolClient, QueryResultRow } from "pg";
 import { getPool } from "../db/index.js";
 import { query, tx } from "../db/queries.js";
@@ -52,7 +53,7 @@ export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
  *   - 所有不传 provider 的调用方(scheduler.pick / listAccounts / createAccount)
  *     默认按 'claude' 走,与 v2 行为一致
  */
-export const ACCOUNT_PROVIDERS = ["claude", "codex", "grok", "cursor"] as const;
+export const ACCOUNT_PROVIDERS = [...OFFICIAL_ACCOUNT_PROVIDERS] as const;
 export type AccountProvider = (typeof ACCOUNT_PROVIDERS)[number];
 
 /** 不含任何加密 / nonce 列的账号元信息 —— 安全打 log / 返 admin UI。 */
@@ -549,7 +550,8 @@ export async function createAccount(
     throw new TypeError("token must be non-empty string");
   }
   // 0055:claude/codex/grok 必填;cursor 直连 CLI,允许省略。
-  if (provider !== "cursor" && (input.egress_proxy_id === undefined || input.egress_proxy_id === null)) {
+  const capabilities = accountCapabilities(provider);
+  if (capabilities.egress !== "direct" && (input.egress_proxy_id === undefined || input.egress_proxy_id === null)) {
     throw new TypeError("egress_proxy_id is required (0055)");
   }
   const egressProxyId = input.egress_proxy_id == null ? null : String(input.egress_proxy_id);
@@ -595,7 +597,7 @@ export async function createAccount(
       throw new TypeError(`invalid cursor_credential_kind: ${String(credentialKind)}`);
     }
     if (credentialKind === "session") {
-      if (provider !== "cursor") throw new TypeError("cursor_credential_kind=session requires provider=cursor");
+      if (!capabilities.usesSand) throw new TypeError("cursor_credential_kind=session requires provider=cursor");
       if (input.cursor_sand_enabled !== true) throw new TypeError("cursor session credentials are Sand-only");
       if (!input.cursor_machine_id || !/^[a-z0-9]{16,64}$/.test(input.cursor_machine_id)) {
         throw new TypeError("cursor session credentials require a stable machine id");
@@ -1199,11 +1201,7 @@ export async function getCodexTokenSnapshotInTx(
   );
   if (res.rows.length === 0) return null;
   const row = res.rows[0];
-  if (row.provider !== "codex") {
-    throw new TypeError(
-      `getCodexTokenSnapshot called on non-codex account ${String(id)} (provider=${row.provider})`,
-    );
-  }
+  assertSnapshotProvider("codex", row.provider, id);
 
   const key = keyFn();
   let token: Buffer | null = null;
@@ -1255,9 +1253,7 @@ export async function getGrokTokenSnapshotInTx(
   );
   if (res.rows.length === 0) return null;
   const row = res.rows[0];
-  if (row.provider !== "grok") {
-    throw new TypeError(`getGrokTokenSnapshot called on non-grok account ${String(id)} (provider=${row.provider})`);
-  }
+  assertSnapshotProvider("grok", row.provider, id);
   const key = keyFn();
   let token: Buffer | null = null;
   let refresh: Buffer | null = null;
@@ -1437,9 +1433,7 @@ export async function getCursorTokenSnapshotInTx(
   );
   if (res.rows.length === 0) return null;
   const row = res.rows[0];
-  if (row.provider !== "cursor") {
-    throw new TypeError(`getCursorTokenSnapshot called on non-cursor account ${String(id)} (provider=${row.provider})`);
-  }
+  assertSnapshotProvider("cursor", row.provider, id);
   const credentialKind: CursorCredentialKind = row.cursor_credential_kind === "session" ? "session" : "api_key";
   const key = keyFn();
   let token: Buffer | null = null;

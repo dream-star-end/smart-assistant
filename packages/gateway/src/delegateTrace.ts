@@ -1,6 +1,6 @@
 import { masterRequestSettings } from './settings/containerRuntime.js'
 import { DELEGATE_TRACE_PATH } from '@openclaude/protocol'
-import { request } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 export type DelegateTraceInput = {
   sessionKey: string
@@ -13,20 +13,18 @@ export type DelegateTraceInput = {
 /** No automatic retry: a lost response is explicitly unbound, never a guessed canonical. */
 export async function mintDelegateTrace(
   input: DelegateTraceInput,
-  deps: { env?: NodeJS.ProcessEnv; fetcher?: typeof request } = {},
+  deps: { env?: NodeJS.ProcessEnv; fetcher?: MasterRequest } = {},
 ): Promise<{ traceId: string; parentTraceId?: string } | null> {
   const env = deps.env ?? masterRequestSettings()
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   if (!base || !bearer) return null
-  const response = await (deps.fetcher ?? request)(`${base}${DELEGATE_TRACE_PATH}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+  const response = await postMasterJson(`${base}${DELEGATE_TRACE_PATH}`, {
+    bearer,
     body: JSON.stringify(input),
     signal: AbortSignal.timeout(3_000),
-    headersTimeout: 3_000,
-    bodyTimeout: 3_000,
-  })
+    inactivityMs: 3_000,
+  }, deps.fetcher)
   const chunks: Buffer[] = []
   let bytes = 0
   for await (const raw of response.body) {

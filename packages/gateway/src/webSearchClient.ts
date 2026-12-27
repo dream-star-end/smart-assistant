@@ -1,3 +1,4 @@
+import { postSearch } from './transport/masterFetch.js'
 import { GROK_SEARCH_PATH, MINIMAX_SEARCH_PATH, TAVILY_SEARCH_PATH } from '@openclaude/protocol'
 import { resolveConnectorEndpoint } from './ocConnectorsClient.js'
 
@@ -27,11 +28,7 @@ export async function searchWeb(query: string, timeoutMs: number, env: NodeJS.Pr
   // Preserve failover order without sending a query to multiple providers on success.
   const searchProvider = async (path: string): Promise<WebSearchHit[] | undefined> => {
     try {
-      const response = await fetch(`${endpoint.masterBaseUrl}${path}`, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(timeoutMs),
-        headers: { Authorization: `Bearer ${endpoint.containerToken}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ q: query }),
-      })
+      const response = await postSearch(endpoint, path, query, timeoutMs)
       if (!response.ok) { await response.body?.cancel(); return undefined }
       const results = hitsFrom(await response.json())
       return results.length ? results : undefined

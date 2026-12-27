@@ -1,4 +1,5 @@
-import { createHash, createHmac, randomBytes, scryptSync, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, scryptSync } from 'node:crypto'
+import { hmacSha256BufUtf8, hmacSha256HexUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import { gunzipSync, gzipSync } from 'node:zlib'
 
 export const SITE_EDGE_PREFIX = '/__oc_sites_edge/v1'
@@ -418,7 +419,7 @@ export function verifySitePassword(password: string, salt: string, expectedHash:
   if (!password || !salt || !/^[a-f0-9]{128}$/.test(expectedHash)) return false
   const actual = scryptSync(password, salt, 64)
   const expected = Buffer.from(expectedHash, 'hex')
-  return actual.length === expected.length && timingSafeEqual(actual, expected)
+  return timingSafeBufEqual(actual, expected)
 }
 
 export function normalizeSiteTitle(raw: unknown, fallbackSlug: string): string {
@@ -472,11 +473,11 @@ export interface SitePreviewTokenPayload {
 }
 
 function derivePreviewTokenKey(secret: string): Buffer {
-  return createHmac('sha256', secret).update('oc-site-preview-token-v2').digest()
+  return hmacSha256BufUtf8(secret, 'oc-site-preview-token-v2')
 }
 
 export function siteHmacSha256Hex(key: string | Buffer, data: string): string {
-  return createHmac('sha256', key).update(data, 'utf8').digest('hex')
+  return hmacSha256HexUtf8(key, data)
 }
 
 export function signSitePreviewToken(args: {
@@ -520,12 +521,10 @@ export function verifySitePreviewToken(args: {
   if (!/^[A-Za-z0-9_-]{16,1024}$/.test(payloadB64) || !/^[a-f0-9]{64}$/.test(sig)) {
     return null
   }
-  const expectedSig = createHmac('sha256', derivePreviewTokenKey(args.secret))
-    .update(payloadB64)
-    .digest('hex')
+  const expectedSig = siteHmacSha256Hex(derivePreviewTokenKey(args.secret), payloadB64)
   const a = Buffer.from(sig, 'hex')
   const b = Buffer.from(expectedSig, 'hex')
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return null
+  if (!timingSafeBufEqual(a, b)) return null
   try {
     const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8')) as Record<
       string,
@@ -607,7 +606,7 @@ export function signEdgeHeaders(args: {
   const bodySha256 = createHash('sha256').update(args.body).digest('hex')
   const metaB64 = args.meta ? Buffer.from(JSON.stringify(args.meta), 'utf8').toString('base64url') : ''
   const canonical = `${args.method.toUpperCase()}\n${args.pathname}\n${timestamp}\n${nonce}\n${revision}\n${metaB64}\n${bodySha256}`
-  const signature = createHmac('sha256', args.secret).update(canonical).digest('hex')
+  const signature = siteHmacSha256Hex(args.secret, canonical)
   return {
     'x-oc-sites-timestamp': timestamp,
     'x-oc-sites-nonce': nonce,
@@ -703,10 +702,10 @@ export function verifyEdgeHeaderSignature(args: {
   }
 
   const canonical = `${args.method.toUpperCase()}\n${args.pathname}\n${timestampStr}\n${nonce}\n${revisionStr}\n${metaB64}\n${bodyShaHeader}`
-  const expected = createHmac('sha256', args.secret).update(canonical).digest('hex')
+  const expected = siteHmacSha256Hex(args.secret, canonical)
   const a = Buffer.from(sig, 'hex')
   const b = Buffer.from(expected, 'hex')
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+  if (!timingSafeBufEqual(a, b)) {
     throw new SitesError('INVALID_INPUT', 'edge signature mismatch', 401)
   }
 

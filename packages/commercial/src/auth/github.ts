@@ -24,6 +24,7 @@
  *   - 失败信息不泄露 client_secret 或 token 任何片段
  */
 
+import { githubLoginSettings } from '../configRegistry/loginSettings.js'
 import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { appendSetCookie } from '../http/cookies.js'
@@ -92,10 +93,8 @@ export class GithubOAuthError extends Error {
  * 从 env 读 GitHub OAuth 配置。任一必填项缺失抛 GithubConfigMissingError。
  * 不在模块加载时校验 — 允许未配 GitHub OAuth 时服务正常启动。
  */
-export function readGithubConfig(env: NodeJS.ProcessEnv = process.env): GithubOAuthConfig {
-  const clientId = env.GITHUB_OAUTH_CLIENT_ID
-  const clientSecret = env.GITHUB_OAUTH_CLIENT_SECRET
-  const redirectUri = env.GITHUB_OAUTH_REDIRECT_URI
+export function readGithubConfig(env?: NodeJS.ProcessEnv): GithubOAuthConfig {
+  const { clientId, clientSecret, redirectUri } = githubLoginSettings(env)
   if (!clientId || !clientSecret || !redirectUri) {
     throw new GithubConfigMissingError(
       'GITHUB_OAUTH_CLIENT_ID / GITHUB_OAUTH_CLIENT_SECRET / GITHUB_OAUTH_REDIRECT_URI not set',

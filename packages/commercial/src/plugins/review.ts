@@ -14,7 +14,7 @@ import { signPluginContractV2, verifyPluginContractV2 } from '../connectors/spec
 import { ConnectorSpecError } from './contracts/verification.js'
 import { getPool } from '../db/index.js'
 import { type QueryRunner, tx } from '../db/queries.js'
-import { lockMarketplaceListing, lockMarketplaceVersion } from '../marketplace/locking.js'
+import { lockMarketplaceListing, lockMarketplaceVersion } from '../db/marketplaceLocks.js'
 import {
   type CompiledRuntimePluginArtifact,
   type ManagedBrowserPluginContractV1,

@@ -16,7 +16,7 @@
  */
 
 import { latencyProbeIntervalMs } from "../configRegistry/providerMonitoring.js";
-import { request } from "undici";
+import { probeProviderLatency } from '../transport/egressProbes.js'
 import { STATIC_KEY_PROVIDERS, type StaticProviderKeys } from "@openclaude/protocol";
 import { STATIC_PROVIDER_META } from "../http/proxy/staticProviderMeta.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
@@ -53,12 +53,7 @@ export function startLatencyProber(opts: {
     let statusCode: number | null = null;
     let error: string | null = null;
     try {
-      const res = await request(spec.upstreamEndpoint, {
-        method: "GET",
-        dispatcher,
-        headersTimeout: PROBE_TIMEOUT_MS,
-        bodyTimeout: PROBE_TIMEOUT_MS,
-      });
+      const res = await probeProviderLatency(spec.upstreamEndpoint, dispatcher, PROBE_TIMEOUT_MS);
       statusCode = res.statusCode;
       ok = true; // 任何 HTTP 响应 = 网络路径通(transport 语义,见文件头)
       await res.body.dump().catch(() => {});

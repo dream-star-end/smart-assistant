@@ -24,3 +24,7 @@ export function literatureCaptchaDirectory(env: NodeJS.ProcessEnv = process.env)
 export function hasLiteratureKmsKey(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.OPENCLAUDE_KMS_KEY)
 }
+
+export function literatureDownstreamProxy(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.LITERATURE_DOWNSTREAM_PROXY_URL
+}

@@ -5,6 +5,7 @@
  * 降噪 ≠ 防封。关：OC_CLAUDE_EGRESS_IDENTITY_GUARD=0。
  */
 
+import { defaultProbeExit, type IpObservation } from '../../transport/accountHttp.js'
 import { egressIdentityGuardEnabled, pinnedEgressIp, pinnedEgressCountry } from "../../configRegistry/claudeRuntime.js";
 import {
   countryForTimezone,
@@ -29,11 +30,7 @@ export class ClaudeIdentityGuardError extends Error {
   }
 }
 
-export type IpObservation = {
-  ip: string;
-  country: string | null;
-  timezone: string | null;
-};
+export type { IpObservation } from '../../transport/accountHttp.js'
 
 export type ClaudeIdentityGuardInput = {
   accountId: bigint;
@@ -104,35 +101,6 @@ function extractDeviceId(metadataUserId: unknown): string | null {
     /* not JSON */
   }
   return null;
-}
-
-async function defaultProbeExit(dispatcher: unknown): Promise<IpObservation> {
-  const ac = new AbortController();
-  const timer = setTimeout(() => ac.abort(), 15_000);
-  try {
-    const init: RequestInit & { dispatcher?: unknown } = {
-      method: "GET",
-      signal: ac.signal,
-    };
-    if (dispatcher) init.dispatcher = dispatcher;
-    const res = await fetch("https://ipinfo.io/json", init);
-    if (!res.ok) throw new Error(`ipinfo http ${res.status}`);
-    const body = (await res.json()) as {
-      ip?: unknown;
-      country?: unknown;
-      timezone?: unknown;
-    };
-    if (typeof body.ip !== "string" || body.ip.length === 0) {
-      throw new Error("ipinfo missing ip");
-    }
-    return {
-      ip: body.ip,
-      country: typeof body.country === "string" ? body.country : null,
-      timezone: typeof body.timezone === "string" ? body.timezone : null,
-    };
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 function assertDevice(input: ClaudeIdentityGuardInput): void {

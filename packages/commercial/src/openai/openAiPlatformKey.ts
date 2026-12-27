@@ -15,6 +15,7 @@
  *
  * Lookup failures mean "not configured". The key is never logged.
  */
+import { openAiFallbackReader } from "../configRegistry/integrationSettings.js";
 import {
   apiKeyPoolHasMembers,
   apiKeyPoolShouldQuery,
@@ -88,7 +89,7 @@ export async function selectOpenAiPlatformKey(
   const hasMembers = deps?.hasMembers ?? apiKeyPoolHasMembers;
   const selectKey = deps?.selectKey ?? selectApiKey;
   const now = (deps?.now ?? Date.now)();
-  const env = deps?.env ?? process.env;
+  const readFallback = openAiFallbackReader(deps?.env ?? undefined);
 
   const hit = cache.get(sticky);
   if (hit && now - hit.at < TTL_MS) return hit.key;
@@ -102,7 +103,7 @@ export async function selectOpenAiPlatformKey(
     }
   }
 
-  const envKey = cleanKey(env.OPENAI_API_KEY) || null;
+  const envKey = cleanKey(readFallback()) || null;
   if (envKey) setCachedKey(sticky, envKey, now);
   else cache.delete(sticky);
   return envKey;

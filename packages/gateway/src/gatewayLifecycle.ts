@@ -13,7 +13,7 @@ import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
  */
 import { gatewayUploadMaintenance } from './gatewayUploadLifecycle.js'
 import { resolveWsMaxPayloadBytes } from './wsPayloadPolicy.js'
-import { createServer } from 'node:http'
+import { createGatewayListener } from './transport/gatewayListener.js'
 import { join, resolve } from 'node:path'
 import type { ChannelContext } from '@openclaude/plugin-sdk'
 import type { OutboundMessage } from '@openclaude/protocol'
@@ -40,7 +40,7 @@ import {
   isDelegateNotifierEffective,
   isDelegateSmEnabled,
   resolveDelegateCallbackOwner,
-} from './delegateSmFlag.js'
+} from './gatewayRuntimeSettings.js'
 import {
   DefaultEngineNotifier,
   writeInlinePushForSession,
@@ -469,15 +469,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
     logger: () => this.log,
   })
 
-  this.httpServer = createServer((req, res) => this.handleHttp(req, res))
-  // Loopback CLI relays (Antigravity Go net/http, Codex, CCB, MCP) stream SSE for
-  // minutes and pool idle connections across tool executions (Go DefaultTransport
-  // IdleConnTimeout = 90s). Node's default requestTimeout (300s) and keepAliveTimeout
-  // (5s) otherwise close pooled sockets mid-tool-call (~5.0s-5.7s), causing
-  // `read tcp 127.0.0.1:xxxxx->127.0.0.1:18789: read: connection reset by peer`.
-  this.httpServer.requestTimeout = 0
-  this.httpServer.keepAliveTimeout = 120_000
-  this.httpServer.headersTimeout = 125_000
+  this.httpServer = createGatewayListener((req, res) => this.handleHttp(req, res))
   // V3 2H: 改用 noServer + 手动 upgrade dispatch,以便商业化模块的 /ws/user-chat-bridge
   // 与 /ws/agent 路径在 gateway 自身的 /ws 之前优先匹配。原 `path: '/ws'` 模式下
   // ws lib 会对所有非 /ws 请求 socket.destroy(),把商业化路径吃掉。

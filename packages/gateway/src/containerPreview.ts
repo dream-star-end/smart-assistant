@@ -10,10 +10,9 @@ import { containerPreviewSetting, previewTrustSettings } from './settings/contai
 import { playwrightPackageCandidates, playwrightPackageSetting } from './settings/toolProcesses.js'
 import { existsSync } from 'node:fs'
 import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
-import { get as httpGet, request as httpRequest } from 'node:http'
-import { get as httpsGet, request as httpsRequest } from 'node:https'
+import { connectPreview, probePreview } from './transport/localPreview.js'
 import { createRequire } from 'node:module'
-import { isIPv4 } from 'node:net'
+import { bridgePeer } from './transport/gatewayListener.js'
 import type { Duplex } from 'node:stream'
 
 import {
@@ -251,9 +250,10 @@ export function verifyContainerPreviewUpgrade(
   now: number = Date.now(),
 ): AcceptedContainerPreviewAssertion {
   const trustIp = env.OPENCLAUDE_TRUST_BRIDGE_IP?.trim() ?? ''
-  if (!isIPv4(trustIp)) throw new Error('trusted bridge IP unavailable')
+  const matchesBridge = bridgePeer(trustIp)
+  if (!matchesBridge) throw new Error('trusted bridge IP unavailable')
   const remote = req.socket.remoteAddress ?? ''
-  if (remote !== trustIp && remote !== `::ffff:${trustIp}`) throw new Error('wrong bridge source')
+  if (!matchesBridge(remote)) throw new Error('wrong bridge source')
 
   const rawHeader = req.headers[CONTAINER_PREVIEW_ASSERTION_HEADER]
   if (typeof rawHeader !== 'string') throw new Error('missing assertion')
@@ -573,7 +573,6 @@ async function proxyDirectHttp(
     sendDirectText(res, 413, 'request too large')
     return
   }
-  const requestImpl = target.protocol === 'https:' ? httpsRequest : httpRequest
   await new Promise<void>((resolve) => {
     let settled = false
     let requestBytes = 0
@@ -583,17 +582,7 @@ async function proxyDirectHttp(
       settled = true
       resolve()
     }
-    const upstream = requestImpl({
-      protocol: target.protocol,
-      hostname: target.hostname,
-      port: target.port || undefined,
-      method: req.method ?? 'GET',
-      path: target.pathname + target.search,
-      headers: directTargetHeaders(req.headers, target, false),
-      family: target.hostname === '::1' ? 6 : 4,
-      rejectUnauthorized: false,
-      timeout: DIRECT_CONNECT_TIMEOUT_MS,
-    })
+    const upstream = connectPreview(target, req.method ?? 'GET', directTargetHeaders(req.headers, target, false), DIRECT_CONNECT_TIMEOUT_MS)
     let responseStream: IncomingMessage | null = null
     res.once('close', () => {
       upstream.destroy()
@@ -728,19 +717,8 @@ function proxyDirectUpgrade(
     return
   }
   const target = new URL(canonicalTarget)
-  const requestImpl = target.protocol === 'https:' ? httpsRequest : httpRequest
   let upgraded = false
-  const upstream = requestImpl({
-    protocol: target.protocol,
-    hostname: target.hostname,
-    port: target.port || undefined,
-    method: 'GET',
-    path: target.pathname + target.search,
-    headers: directTargetHeaders(req.headers, target, true),
-    family: target.hostname === '::1' ? 6 : 4,
-    rejectUnauthorized: false,
-    timeout: DIRECT_CONNECT_TIMEOUT_MS,
-  })
+  const upstream = connectPreview(target, 'GET', directTargetHeaders(req.headers, target, true), DIRECT_CONNECT_TIMEOUT_MS)
   const fail = (reason: string): void => {
     if (upgraded) return
     log.warn('container_preview.direct_target_ws_failed', { reason })
@@ -1628,7 +1606,6 @@ function probeOnce(
 }> {
   return new Promise((resolve, reject) => {
     const parsed = new URL(url)
-    const get = parsed.protocol === 'https:' ? httpsGet : httpGet
     let settled = false
     let totalTimer: ReturnType<typeof setTimeout> | null = null
     const finish = (value: {
@@ -1648,41 +1625,31 @@ function probeOnce(
       if (totalTimer) clearTimeout(totalTimer)
       reject(err)
     }
-    const req = get(
-      parsed,
-      {
-        headers: {
-          Accept: 'text/html,application/xhtml+xml',
-          'User-Agent': 'OpenClaude-Preview-Probe/1',
-        },
-        ...(parsed.protocol === 'https:' ? { rejectUnauthorized: false } : {}),
-      },
-      (res) => {
-        const chunks: Buffer[] = []
-        let total = 0
-        const result = () => ({
-          status: res.statusCode ?? 0,
-          location: typeof res.headers.location === 'string' ? res.headers.location : null,
-          contentType:
-            typeof res.headers['content-type'] === 'string' ? res.headers['content-type'] : '',
-          body: Buffer.concat(chunks),
-        })
-        res.on('data', (raw: Buffer | string) => {
-          if (total >= PROBE_SNIFF_BYTES) return
-          const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
-          const remaining = PROBE_SNIFF_BYTES - total
-          const kept = chunk.subarray(0, remaining)
-          chunks.push(kept)
-          total += kept.byteLength
-          if (total >= PROBE_SNIFF_BYTES) {
-            finish(result())
-            res.destroy()
-          }
-        })
-        res.on('end', () => finish(result()))
-        res.once('error', fail)
-      },
-    )
+    const req = probePreview(parsed, (res) => {
+      const chunks: Buffer[] = []
+      let total = 0
+      const result = () => ({
+        status: res.statusCode ?? 0,
+        location: typeof res.headers.location === 'string' ? res.headers.location : null,
+        contentType:
+          typeof res.headers['content-type'] === 'string' ? res.headers['content-type'] : '',
+        body: Buffer.concat(chunks),
+      })
+      res.on('data', (raw: Buffer | string) => {
+        if (total >= PROBE_SNIFF_BYTES) return
+        const chunk = Buffer.isBuffer(raw) ? raw : Buffer.from(raw)
+        const remaining = PROBE_SNIFF_BYTES - total
+        const kept = chunk.subarray(0, remaining)
+        chunks.push(kept)
+        total += kept.byteLength
+        if (total >= PROBE_SNIFF_BYTES) {
+          finish(result())
+          res.destroy()
+        }
+      })
+      res.on('end', () => finish(result()))
+      res.once('error', fail)
+    })
     // ClientRequest#setTimeout is inactivity-only. Keep a true wall-clock
     // deadline as well so an endless trickle response cannot pin a preview
     // slot indefinitely.

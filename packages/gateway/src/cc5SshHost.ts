@@ -3,7 +3,7 @@ import { nodeMemoryError } from './execEnv/remoteNodeMemory.js'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from 'node:fs'
-import { request } from 'node:http'
+import { postControlFrame } from './transport/relayHttp.js'
 import { dirname, isAbsolute } from 'node:path'
 import { PassThrough, type Readable, type Writable } from 'node:stream'
 
@@ -435,13 +435,11 @@ export class Cc5SshHost implements Cc5InteractiveHostPort {
   private async forwardTool(body: Buffer, sequence: number): Promise<void> {
     requireHost(!this.closing && this.originalReady)
     const receipt = await new Promise<Buffer>((resolve, reject) => {
-      const req = request(
+      const req = postControlFrame(
         {
           socketPath: this.config.toolSocketPath,
-          agent: false,
-          method: 'POST',
           path: '/roundtrip',
-          headers: { 'Content-Type': 'application/json', 'Content-Length': body.length },
+          payload: body,
           signal: this.abort.signal,
         },
         (res) => {

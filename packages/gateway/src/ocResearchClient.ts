@@ -5,6 +5,7 @@
  * + master base(OPENCLAUDE_V3_MASTER_BASE_URL),POST master 的 /v3/research/*。
  * 平台 token/key 全留 master,容器只带自己的身份 bearer。
  */
+import { postResearch } from './transport/masterFetch.js'
 import { cliTokenSettings } from "./settings/containerRuntime.js";
 import { researchCliSettings } from "./settings/toolProcesses.js";
 import { readFileSync } from "node:fs";
@@ -118,19 +119,10 @@ export function parseFlags(args: string[]): { positional: string[]; flags: Recor
 /** POST /v3/research/<path> 并返回 JSON;非 2xx → fail。 */
 export async function callResearch(tool: string, path: string, body: unknown): Promise<any> {
   const endpoint = resolveResearchEndpoint(tool);
-  const url = `${endpoint.masterBaseUrl}/v3/research/${path}`;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 60_000);
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${endpoint.containerToken}`,
-        "content-type": "application/json",
-      },
-      body: JSON.stringify(body ?? {}),
-      signal: ctl.signal,
-    });
+    const res = await postResearch(endpoint, { path, json: body }, ctl.signal);
     const text = await res.text();
     let json: any;
     try {
@@ -165,20 +157,10 @@ export async function uploadBlob(tool: string, filePath: string): Promise<any> {
     fail(tool, `cannot read file: ${filePath}`);
   }
   const mime = guessMime(filePath);
-  const url = `${endpoint.masterBaseUrl}/v3/research/blob`;
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 120_000);
   try {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${endpoint.containerToken}`,
-        "content-type": mime,
-      },
-      // Buffer → Uint8Array(BodyInit/BufferSource);fetch 类型不直接收 Buffer
-      body: new Uint8Array(bytes),
-      signal: ctl.signal,
-    });
+    const res = await postResearch(endpoint, { mime, bytes }, ctl.signal);
     const text = await res.text();
     let json: any;
     try {

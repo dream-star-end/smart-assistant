@@ -11,7 +11,7 @@
 // 配置复用 readV3WechatOutboundConfig(同 OPENCLAUDE_V3_MASTER_BASE_URL +
 // OPENCLAUDE_V3_CONTAINER_TOKEN);两 env 缺 → 个人/dev/master 不启用,调用方应跳过。
 
-import { request as undiciRequest } from "undici"
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 import {
   readV3WechatOutboundConfig,
@@ -40,7 +40,7 @@ export interface SendProactiveArgs {
   outboundId: string
   traceId?: string
   /** Override only for tests。 */
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   /** Override only for tests。 */
   timeoutMs?: number
 }
@@ -89,7 +89,7 @@ export async function sendV3WechatProactive(
   args: SendProactiveArgs,
 ): Promise<ProactiveDeliveryResult> {
   const url = `${args.config.baseUrl}${WECHAT_PROACTIVE_PATH}`
-  const fetcher = args.fetcher ?? undiciRequest
+  const fetcher = args.fetcher
   const timeoutMs = args.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   const body = JSON.stringify({
     text: args.text,
@@ -101,15 +101,12 @@ export async function sendV3WechatProactive(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetcher(url, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json; charset=utf-8",
-        authorization: `Bearer ${args.config.bearer}`,
-      },
+    const res = await postMasterJson(url, {
+      bearer: args.config.bearer,
+      utf8: true,
       body,
       signal: controller.signal,
-    })
+    }, fetcher)
     let respText = ""
     try {
       let total = 0

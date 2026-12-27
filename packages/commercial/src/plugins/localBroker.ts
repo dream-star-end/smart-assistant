@@ -15,12 +15,12 @@ import { chmod, chown, lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { type Server, type Socket, createServer } from 'node:net'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { ConnectorError } from '../connectors/errors.js'
+import { ConnectorError } from '../types/connectorErrors.js'
 import {
   type DnsResolver,
   normalizeHttpsOrigin,
   pinnedHttpsFetch,
-} from '../connectors/outboundPolicy.js'
+} from '../transport/validatedOrigin.js'
 
 const ACTION_RE = /^[a-z][a-z0-9_-]{0,63}$/
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/

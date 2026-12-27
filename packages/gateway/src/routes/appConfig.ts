@@ -13,7 +13,8 @@
  */
 import { createHash } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
-import { readServerFeatures, type ServerFeatures } from '@openclaude/protocol'
+import type { ServerFeatures } from '@openclaude/protocol'
+import { serverFeatureSnapshot } from '../gatewayRuntimeSettings.js'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import { type HttpRoute, predicateRoute } from './routeTable.js'
 
@@ -67,7 +68,7 @@ export const APP_CONFIG_ROUTES: readonly HttpRoute<AppConfigRoutesIo>[] = [
       }
       const features = io.getServerFeatures
         ? io.getServerFeatures()
-        : readServerFeatures(process.env)
+        : serverFeatureSnapshot()
       const meta = io.getRuntimeConfigMeta
         ? io.getRuntimeConfigMeta()
         : { epoch: '0', etag: '' }
@@ -109,7 +110,7 @@ export const APP_CONFIG_ROUTES: readonly HttpRoute<AppConfigRoutesIo>[] = [
       }
       const features = io.getServerFeatures
         ? io.getServerFeatures()
-        : readServerFeatures(process.env)
+        : serverFeatureSnapshot()
       const meta = io.getRuntimeConfigMeta
         ? io.getRuntimeConfigMeta()
         : { epoch: '0', etag: '' }

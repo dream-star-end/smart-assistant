@@ -41,7 +41,7 @@
  *   - ctx === null 时仍写 system[N+1] 占位块(保 block 数恒定)
  */
 
-import { createHmac } from "node:crypto";
+import { hmacSha256BufUtf8, hmacSha256HexUtf8 } from "../crypto/requestDigest.js";
 
 import type { Logger } from "../logging/logger.js";
 import type { PlatformContext } from "./volumeContextReader.js";
@@ -94,9 +94,7 @@ const REDACTED_PLACEHOLDER = "[redacted-by-platform]";
  * 同一 userId 派生稳定,跨机器一致;ApiKey 跨实例切换不影响。
  */
 export function deriveFp3(serverSecret: Buffer | string, userId: bigint): string {
-  return createHmac("sha256", serverSecret)
-    .update("fp3:" + userId.toString())
-    .digest("hex")
+  return hmacSha256HexUtf8(serverSecret, "fp3:" + userId.toString())
     .slice(0, 3);
 }
 
@@ -106,9 +104,7 @@ export function deriveFp3(serverSecret: Buffer | string, userId: bigint): string
  * 同一 userId 派生稳定 → 多机看到的 metadata.user_id.account_uuid byte-level identical。
  */
 export function deriveAccountUuid(serverSecret: Buffer | string, userId: bigint): string {
-  const raw = createHmac("sha256", serverSecret)
-    .update("account_uuid:" + userId.toString())
-    .digest()
+  const raw = hmacSha256BufUtf8(serverSecret, "account_uuid:" + userId.toString())
     .subarray(0, 16);
   // UUID v4 version + RFC 4122 variant bit
   raw[6] = (raw[6]! & 0x0f) | 0x40;
@@ -509,9 +505,7 @@ function rewriteMetadata(
  * 的人格,同时与"客户端真 session_id"形态可区分(便于 observability 区分来源)。
  */
 function deriveSessionId(serverSecret: Buffer | string, userId: bigint): string {
-  return createHmac("sha256", serverSecret)
-    .update(`session:${userId.toString()}`)
-    .digest("hex")
+  return hmacSha256HexUtf8(serverSecret, `session:${userId.toString()}`)
     .slice(0, 36);
 }
 

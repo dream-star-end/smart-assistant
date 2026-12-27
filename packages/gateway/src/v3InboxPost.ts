@@ -15,7 +15,7 @@
 // 语义:fire-and-forget,永不抛。刻意只在「在线没送到 + 微信没接管」时才由 onDeliver
 // 调用(见 server.ts),避免「送达成功还推站内信」的通知重复(boss UX 铁律)。
 
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 import {
   readV3WechatOutboundConfig,
@@ -59,7 +59,7 @@ export interface PostInboxOpts {
   /** 显式注入配置(测试用);不传则读 env,读不到即 no-op。 */
   config?: V3WechatOutboundConfig | null
   /** Override only for tests。 */
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   /** Override only for tests。 */
   timeoutMs?: number
 }
@@ -100,7 +100,7 @@ export async function postInboxMessage(
 ): Promise<void> {
   const config = opts.config !== undefined ? opts.config : readV3InboxPostConfig()
   if (!config) return
-  const fetcher = opts.fetcher ?? undiciRequest
+  const fetcher = opts.fetcher
   const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   // master 的 BodySchema 是 .strict():只认 { title, bodyMd, level?, deliveryKey?, category?, threadKey? }。
   // uid 由 master 从 bearer 权威解析,故这里**不能**捎带 agentId(会被 strict 拒成 400);
@@ -115,15 +115,12 @@ export async function postInboxMessage(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetcher(`${config.baseUrl}${INBOX_POST_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${config.bearer}`,
-      },
+    const res = await postMasterJson(`${config.baseUrl}${INBOX_POST_PATH}`, {
+      bearer: config.bearer,
+      utf8: true,
       body,
       signal: controller.signal,
-    })
+    }, fetcher)
     try {
       for await (const _chunk of res.body) {
         // discard
@@ -150,7 +147,7 @@ export async function postInboxMessageDurable(
 ): Promise<boolean> {
   const config = opts.config !== undefined ? opts.config : readV3InboxPostConfig()
   if (!config) return false
-  const fetcher = opts.fetcher ?? undiciRequest
+  const fetcher = opts.fetcher
   const timeoutMs = opts.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   const body = JSON.stringify({
     title: cap(args.title, MAX_TITLE_CHARS),
@@ -162,15 +159,12 @@ export async function postInboxMessageDurable(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
-    const res = await fetcher(`${config.baseUrl}${INBOX_POST_PATH}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json; charset=utf-8',
-        authorization: `Bearer ${config.bearer}`,
-      },
+    const res = await postMasterJson(`${config.baseUrl}${INBOX_POST_PATH}`, {
+      bearer: config.bearer,
+      utf8: true,
       body,
       signal: controller.signal,
-    })
+    }, fetcher)
     const responseText = await readResponseBody(res.body as AsyncIterable<unknown>).catch(() => '')
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw new InboxPostDeliveryError(

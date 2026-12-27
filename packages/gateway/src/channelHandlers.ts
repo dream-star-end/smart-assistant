@@ -10,7 +10,7 @@ import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
 import { inboundChannelSettings } from './settings/containerRuntime.js'
 import { timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isIPv4 } from 'node:net'
+import { bridgePeer } from './transport/gatewayListener.js'
 import { resolve } from 'node:path'
 import {
   TURN_CANCEL_IF_QUEUED_PATH,
@@ -18,7 +18,7 @@ import {
   TURN_REJECT_IF_ABSENT_PATH,
   type InboundFrame,
 } from '@openclaude/protocol'
-import { classifyRunError } from './errorClassify.js'
+import { classifyRunError } from './execEnv/errorClassify.js'
 import { checkLocalBridge } from './localBridgeAuth.js'
 import {
   deleteClientSession,
@@ -139,12 +139,13 @@ export function checkInboundBypass(
   }
   const { TRUST_BRIDGE_IP, OC_CONTAINER_ID, INBOUND_NONCE } = inboundChannelSettings()
   if (!TRUST_BRIDGE_IP || !OC_CONTAINER_ID || !INBOUND_NONCE) return false
-  if (!isIPv4(TRUST_BRIDGE_IP)) return false
+  const matchesBridge = bridgePeer(TRUST_BRIDGE_IP)
+  if (!matchesBridge) return false
   if (!/^[1-9][0-9]{0,18}$/.test(OC_CONTAINER_ID)) return false
   // base64url(32B) → 43 chars,无 padding,字符集 [A-Za-z0-9_-]
   if (!/^[A-Za-z0-9_-]{43}$/.test(INBOUND_NONCE)) return false
   const remoteIp = req.socket.remoteAddress || ''
-  if (remoteIp !== TRUST_BRIDGE_IP && remoteIp !== `::ffff:${TRUST_BRIDGE_IP}`) return false
+  if (!matchesBridge(remoteIp)) return false
   if (!isInboundBypassMethodAllowed(req.method || '', url.pathname)) return false
   // Phase 1 只用一个端点,但前缀放开方便后续 broker → 容器扩控制面(notify-user 等)。
   // 任何不以 /internal/v3/ 开头的路径直接拒,确保 bypass 不会泄到其它路由。

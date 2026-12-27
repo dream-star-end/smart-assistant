@@ -10,7 +10,7 @@
  */
 import { BOX_API_MODELS } from "@openclaude/protocol";
 import { query } from "../../db/queries.js";
-import { resolveBoxCapacityPolicy } from "../proxy/boxCapacityPolicy.js";
+import { boxCapacityReader } from "../proxy/boxCapacityPolicy.js";
 import { listBoxProfileQuotas, listBoxProfiles, type BoxProfileQuota, type BoxProfileRow } from "../proxy/boxClaudeProfileStore.js";
 import { isMaskedEmail } from "../proxy/boxProfileDiscovery.js";
 import { fetchInflightStats, type StatsResult } from "./modelOps.js";
@@ -114,8 +114,9 @@ async function modelRows(): Promise<{ pricing: Map<string, { enabled: boolean; v
 
 export async function collectBoxClaude(
   inflight: () => Promise<StatsResult> = fetchInflightStats,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Promise<BoxClaudeView> {
+  const readCapacity = boxCapacityReader(env);
   const [{ pricing, catalog }, stats, rows, quotas] = await Promise.all([
     modelRows(),
     inflight().catch(() => null),
@@ -133,7 +134,7 @@ export async function collectBoxClaude(
       inflight: stats ? { current: s?.current ?? 0, peak: s?.peak ?? 0 } : null,
     };
   };
-  const caps = resolveBoxCapacityPolicy(env);
+  const caps = readCapacity();
   const quotaOf = (r: BoxProfileRow) => quotas.find((q) => q.accountId === r.accountId && q.profile === r.profile);
   return {
     routes: [

@@ -2,6 +2,7 @@
 // adapter or a missing key only makes that instance unavailable (and is reported by id, never with
 // the key, its file path or its env name).
 
+import { studioCredentialReader, type KeyResolution } from '../../configRegistry/studioCredentials.js'
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
 import { STUDIO_FLOW_CHANNELS } from './flowCapabilities.js'
@@ -29,7 +30,6 @@ import {
 export const MAX_PROVIDER_ENTRIES = 32
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,39}$/
 const ENV_NAME_RE = /^[A-Z][A-Z0-9_]{0,63}$/
-const KEY_RE = /^[\x21-\x7e]{1,512}$/
 /** Literal secrets are refused outright: keys belong in a file (keyFile) or the environment (keyEnv). */
 const SECRET_FIELDS = ['key', 'apiKey', 'api_key', 'token', 'secret', 'password'] as const
 
@@ -85,7 +85,7 @@ export const DEFAULT_PROVIDER_ENTRIES: readonly ProviderEntry[] = [
   { id: STUDIO_MUSIC_SOURCES.personal.id, adapter: STUDIO_MUSIC_SOURCES.personal.adapter, enabled: true, priority: 20 },
 ]
 
-export type KeyResolution = { key: string } | { missing: 'MISSING_KEY' | 'KEY_UNREADABLE' }
+export { resolveEntryKey, type KeyResolution } from '../../configRegistry/studioCredentials.js'
 
 /** What an adapter builds; the registry wraps it with config, key and op/model checks. */
 export interface AdapterImpl {
@@ -204,29 +204,6 @@ export function parseProviderConfig(
     }
     return res.data
   })
-}
-
-export function resolveEntryKey(
-  entry: Pick<ProviderEntry, 'keyFile' | 'keyEnv'>,
-  env: NodeJS.ProcessEnv,
-  read: (path: string) => string,
-): KeyResolution | undefined {
-  if (entry.keyFile) {
-    let raw: string
-    try {
-      raw = read(entry.keyFile)
-    } catch {
-      return { missing: 'KEY_UNREADABLE' }
-    }
-    const key = raw.trim()
-    return KEY_RE.test(key) ? { key } : { missing: 'KEY_UNREADABLE' }
-  }
-  if (entry.keyEnv) {
-    const key = env[entry.keyEnv]?.trim()
-    if (!key) return { missing: 'MISSING_KEY' }
-    return KEY_RE.test(key) ? { key } : { missing: 'KEY_UNREADABLE' }
-  }
-  return undefined
 }
 
 function stateRank(s: ProviderStatus['state']): number {
@@ -413,7 +390,7 @@ export function createProviderRegistry<D>(input: {
   readFile?: (path: string) => string
   warn: (msg: string) => void
 }): ProviderRegistry {
-  const env = input.env ?? process.env
+  const readCredential = studioCredentialReader(input.env ?? undefined)
   const read = input.readFile ?? ((p: string) => readFileSync(p, 'utf8'))
   const byAdapter = new Map(input.factories.map((f) => [f.adapter, f]))
   const providers: MediaProvider[] = []
@@ -464,7 +441,7 @@ export function createProviderRegistry<D>(input: {
       unavailable({ state: 'disabled', reason: 'INVALID_CONFIG' })
       continue
     }
-    const key = resolveEntryKey(e, env, read) ?? factory.defaultKey?.(input.deps as never)
+    const key = readCredential(e, read) ?? factory.defaultKey?.(input.deps as never)
     if (key && 'missing' in key) {
       if (key.missing === 'KEY_UNREADABLE')
         input.warn(`media provider ${e.id}: key is not readable`)

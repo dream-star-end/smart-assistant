@@ -40,6 +40,7 @@ import {
 import { INBOX_LEVEL_META } from '../../../lib/inboxLevels'
 import { cn } from '../../../lib/utils'
 import { SectionCard, SelectFilter } from '../../components'
+import { type EmailDelivery, emailDeliveryPolicy } from '../../lib/providerPolicy'
 import { adminGet, adminSend, apiErrorMessage } from '../../lib/adminApi'
 import {
   type CreateMessagePayload,
@@ -140,8 +141,9 @@ export function ComposeCard({ onSent }: { onSent: () => void }) {
   const [dragging, setDragging] = useState(false)
   const [assets, setAssets] = useState<ComposerAsset[]>([])
 
-  const [emailCfg, setEmailCfg] = useState<EmailConfig | null>(null)
-  const [emailHint, setEmailHint] = useState('加载中…')
+  const [emailDelivery, setEmailDelivery] = useState<EmailDelivery>({
+    disabled: false, warning: false, hint: '加载中…',
+  })
   const previewInputKey = `${audience}\0${category}\0${userId.trim()}`
   const previewInputKeyRef = useRef(previewInputKey)
   previewInputKeyRef.current = previewInputKey
@@ -166,26 +168,20 @@ export function ComposeCard({ onSent }: { onSent: () => void }) {
     adminGet<EmailConfig>('/messages/email-config')
       .then((cfg) => {
         if (!alive) return
-        setEmailCfg(cfg)
-        if (cfg.enabled === false) {
-          setEmailHint('邮件 worker 已禁用（COMMERCIAL_INBOX_EMAIL_DISABLED=1），勾选无效。')
-        } else if (cfg.provider === 'stub') {
-          setEmailHint('当前为 stub mailer（未配 RESEND_API_KEY），邮件只打日志，不真发出。')
-        } else {
-          setEmailHint(`已启用，provider=${cfg.provider}。富内容在邮件中降级为登录查看提示。`)
-        }
+        setEmailDelivery(emailDeliveryPolicy(cfg))
       })
       .catch((error) => {
         if (!alive) return
-        setEmailCfg({ enabled: false, provider: 'stub' })
-        setEmailHint(`探测邮件配置失败：${apiErrorMessage(error, '请求失败')}`)
+        setEmailDelivery({
+          disabled: true, warning: true, hint: `探测邮件配置失败：${apiErrorMessage(error, '请求失败')}`,
+        })
       })
     return () => {
       alive = false
     }
   }, [])
 
-  const emailDisabled = emailCfg?.enabled === false
+  const { disabled: emailDisabled, hint: emailHint } = emailDelivery
   const previewBody = useMemo(() => {
     let value = body
     for (const asset of assets) {
@@ -680,7 +676,7 @@ export function ComposeCard({ onSent }: { onSent: () => void }) {
               <div
                 className={cn(
                   'oc-callout flex items-center gap-2 rounded-lg px-3 py-2 text-meta',
-                  emailDisabled || emailCfg?.provider === 'stub'
+                  emailDelivery.warning
                     ? 'oc-callout-warning text-muted'
                     : 'oc-callout-info text-muted',
                 )}

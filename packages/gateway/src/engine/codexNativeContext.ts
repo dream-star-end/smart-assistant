@@ -1,5 +1,5 @@
 import type { ContextObservation } from '@openclaude/protocol'
-import { adoptCodexTurnTrace, bindCodexThreadTrace } from '../relayTrace.js'
+import { adoptCodexTurnTrace, bindCodexThreadTrace } from '../telemetry/relayBindings.js'
 
 const NATIVE_COMPACT_RATIO = 0.8
 type Measurement = { threadId: string; tokens: number; window: number; input?: number }

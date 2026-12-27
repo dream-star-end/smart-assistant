@@ -15,7 +15,7 @@
 
 import { readFile } from 'node:fs/promises'
 import type { ResearchConfigPublic } from '../admin/researchConfig.js'
-import { getResearchConfigPublic } from '../admin/researchConfig.js'
+import { getResearchConfigPublic } from '../db/researchConfigRead.js'
 import type { FetchFulltextConfig, FetchRecordInput } from './fetchFulltext.js'
 import { type FetchRecordOutcome, fetchRecordIntoLibrary } from './researchHandlers.js'
 import { defaultBlobDir, writeBlobBytesDefault } from './researchProxy.js'

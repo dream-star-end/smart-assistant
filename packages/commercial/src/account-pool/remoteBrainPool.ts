@@ -9,6 +9,7 @@
  *   and `<base_slug>-remote` so the frontend picker automatically displays the " 远端" suffix.
  */
 
+import { remoteModelBase } from '../providers/engineRouting.js'
 import {
   remotePoolKeyDirectory,
   remotePoolPublicKeyOverride,
@@ -160,20 +161,16 @@ export const REMOTE_SSH_PROBE_TIMEOUT_MS = 45_000
 const DEFAULT_REMOTE_PREHEAT_TIMEOUT_MS = 8_000
 const LEGACY_CC_CLI_VERSION_FALLBACK = 'claude-2.1.316 (tmux+oc-bridge)'
 
+const orchestratorAliases = new Map([
+  ['gemini-pro-orchestrator', 'antigravity-orchestrator-carbon'],
+  ['gemini-pro-orchestrator-neon', 'antigravity-orchestrator-neon'],
+])
+
 export function defaultRemoteCanonicalModelId(
   engine: RemoteBrainEngine,
   upstreamModelId: string,
 ): string {
-  const raw = upstreamModelId.trim().toLowerCase()
-  if (engine === 'antigravity') {
-    if (raw === 'gemini-pro-orchestrator') return 'antigravity-orchestrator-carbon-remote'
-    if (raw === 'gemini-pro-orchestrator-neon') return 'antigravity-orchestrator-neon-remote'
-    const base = raw
-      .replace(/-(?:low|medium|high|xhigh|max)$/, '')
-      .replace(/5-5$/, '5.5')
-    return toRemotePoolModelId(base.startsWith('antigravity-') ? base : `antigravity-${base}`)
-  }
-  return toRemotePoolModelId(upstreamModelId)
+  return toRemotePoolModelId(remoteModelBase(engine, upstreamModelId, orchestratorAliases))
 }
 
 export function ensureRemoteNodeKeypair(

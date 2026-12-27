@@ -11,7 +11,7 @@
  * it). Nothing is duplicated key-side.
  */
 
-import { request as httpRequest } from 'node:http'
+import { requestMasterSearch, type SearchRequestFn } from '../transport/relayHttp.js'
 
 import { GROK_SEARCH_PATH, MINIMAX_SEARCH_PATH } from '@openclaude/protocol'
 
@@ -29,21 +29,7 @@ export const MASTER_WEB_SEARCH_PATHS = [MINIMAX_SEARCH_PATH, GROK_SEARCH_PATH] a
 const ATTEMPT_TIMEOUT_MS = 12_000
 const MAX_RESULTS = 10
 
-export interface SearchHttpResponse {
-  status: number
-  text: string
-}
-
-export type SearchRequestFn = (
-  url: string,
-  init: {
-    method: 'POST'
-    headers: Record<string, string>
-    body: string
-    signal?: AbortSignal
-    timeoutMs: number
-  },
-) => Promise<SearchHttpResponse>
+export type { SearchHttpResponse, SearchRequestFn } from '../transport/relayHttp.js'
 
 export interface MasterWebSearchDeps {
   /** master control listener, e.g. http://127.0.0.1:18894 */
@@ -56,48 +42,6 @@ export interface MasterWebSearchDeps {
 function isObj(v: unknown): v is Record<string, unknown> {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v))
 }
-
-/** Loopback HTTP, never through the global egress proxy. */
-const defaultRequestFn: SearchRequestFn = (url, init) =>
-  new Promise((resolve, reject) => {
-    if (init.signal?.aborted) {
-      reject(new Error('web search aborted'))
-      return
-    }
-    const parsed = new URL(url)
-    const req = httpRequest(
-      {
-        protocol: parsed.protocol,
-        hostname: parsed.hostname,
-        port: parsed.port,
-        method: init.method,
-        path: `${parsed.pathname}${parsed.search}`,
-        headers: {
-          ...init.headers,
-          'content-length': Buffer.byteLength(init.body),
-        },
-      },
-      (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (chunk) =>
-          chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk as string)),
-        )
-        res.on('end', () =>
-          resolve({
-            status: res.statusCode ?? 0,
-            text: Buffer.concat(chunks).toString('utf8'),
-          }),
-        )
-        res.on('error', reject)
-      },
-    )
-    req.setTimeout(init.timeoutMs, () => req.destroy(new Error('web search request timed out')))
-    const onAbort = () => req.destroy(new Error('web search aborted'))
-    init.signal?.addEventListener('abort', onAbort, { once: true })
-    req.on('close', () => init.signal?.removeEventListener('abort', onAbort))
-    req.on('error', reject)
-    req.end(init.body)
-  })
 
 /** One proxy response → hits. Non-array `organic` is a protocol failure, [] is "no hits". */
 export function hitsFromSearchResponse(text: string): WebSearchHit[] {
@@ -132,7 +76,7 @@ function statusError(status: number, path: string): WebSearchError {
 
 export function makeMasterWebSearch(deps: MasterWebSearchDeps): WebSearchExecutor {
   const log = (deps.logger ?? rootLogger).child({ subsys: 'egressWebSearch' })
-  const requestFn = deps.requestFn ?? defaultRequestFn
+  const requestFn = deps.requestFn ?? requestMasterSearch
   const timeoutMs = deps.timeoutMs ?? ATTEMPT_TIMEOUT_MS
   const base = deps.controlBaseUrl.replace(/\/+$/, '')
 

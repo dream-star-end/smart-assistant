@@ -497,7 +497,7 @@ export function resolveDelegateJobsDbPath(env: NodeJS.ProcessEnv = process.env):
   return join(home, 'delegate-jobs.db')
 }
 
-import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT } from '@openclaude/protocol'
+import { MEMBER_DELEGATIONS_PER_TURN_DEFAULT, readServerFeatures } from '@openclaude/protocol'
 
 // Bind the gateway singleton once, not a snapshot. Every reservation sees the
 // current Master value (including LKG), then the live environment and protocol default.
@@ -599,4 +599,8 @@ export function resolveDelegateInflightSurfaceDbPath(
 /** Exact container path check: no trimming or home-directory fallback. */
 export function nativeCodexHome(env: NodeJS.ProcessEnv = process.env): string | undefined {
   return env.CODEX_HOME
+}
+
+export function serverFeatureSnapshot(env: Env = process.env) {
+  return readServerFeatures(env)
 }

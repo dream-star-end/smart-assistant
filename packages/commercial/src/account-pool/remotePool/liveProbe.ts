@@ -5,6 +5,7 @@
  * `executeLiveRemoteDriverProbe` exposes the full probe output + `nonBlobDriverContext`
  * for `commissioningService.ts` and `driftScheduler.ts` (`R12`).
  */
+import { implicitProbeDriver } from '../../providers/engineRouting.js'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -101,13 +102,7 @@ export async function executeLiveRemoteDriverProbe(
   const driverId =
     (row.driver_id ? String(row.driver_id) : undefined) ??
     input.driverId ??
-    (row.engine === 'codex'
-      ? 'codex'
-      : row.engine === 'antigravity'
-        ? 'antigravity'
-        : row.engine === 'cc'
-          ? 'cc'
-          : '')
+    implicitProbeDriver(row.engine)
   const regMap = loadRemoteDriverRegistry(input.registryPath)
   const reg = regMap.get(driverId)
   need(reg !== undefined, 'REMOTE_DRIVER_NOT_REGISTERED')

@@ -30,6 +30,7 @@ import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import {
+  siteEdgeSecret,
   resolveSiteAdmissionLimits,
   resolveSiteOutboundFetchLimit,
   siteSqliteModuleCandidates,
@@ -1561,7 +1562,7 @@ export async function runInSiteSandbox(opts: {
   const resolvedEdgeSecret =
     opts.edgeSecret ??
     runtimeCtx?.edgeSecret ??
-    (process.env.OC_SITES_EDGE_SECRET?.trim() || undefined)
+    (siteEdgeSecret() || undefined)
   if (isDbRequiredMode(opts.mode) && sqliteMounts.length === 0) {
     throw new SitesError('INTERNAL', '内置站点数据库驱动 better-sqlite3 未就绪', 503)
   }

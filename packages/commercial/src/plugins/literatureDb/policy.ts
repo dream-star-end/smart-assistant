@@ -1,6 +1,6 @@
 /** OCV5-524: user-approved exception belongs only to this site adapter. */
 import type { DnsResolver, PinnedAddress } from '../../connectors/outboundPolicy.js'
-import { resolvePinnedAddress } from '../../connectors/outboundPolicy.js'
+import { resolvePinnedAddress } from '../../transport/validatedOrigin.js'
 import { LiteratureError } from './errors.js'
 
 export const LITERATURE_SITE = 'http://www.jieyoutsg.com' as const

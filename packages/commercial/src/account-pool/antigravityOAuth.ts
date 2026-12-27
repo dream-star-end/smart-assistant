@@ -13,7 +13,8 @@ import { sleep as kernelSleep } from '@openclaude/kernel'
  * Both are minted with the official CLI's installed-app client.
  */
 import type { Pool, PoolClient } from 'pg'
-import { type Dispatcher, request } from 'undici'
+import type { Dispatcher, request } from 'undici'
+import { postProviderGrant, readGrantUserInfo } from '../transport/providerGrant.js'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
@@ -140,24 +141,12 @@ async function postToken(
   let response: Awaited<ReturnType<typeof request>>
   let raw: string
   try {
-    response = await (deps.requestFn ?? request)(ANTIGRAVITY_OAUTH_TOKEN_ENDPOINT, {
-      method: 'POST',
-      dispatcher: deps.dispatcher ?? directEgressDispatcher(),
-      headers: {
-        'content-type': 'application/x-www-form-urlencoded',
-        accept: 'application/json',
-        'user-agent': deps.userAgent ?? ANTIGRAVITY_OAUTH_USER_AGENT,
-        'accept-language': deps.acceptLanguage ?? 'en-US,en;q=0.9',
-      },
-      body: new URLSearchParams({
-        ...form,
-        client_id: ANTIGRAVITY_OAUTH_CLIENT_ID,
-        client_secret: deps.clientSecret,
-      }).toString(),
-      ...(timeoutMs > 0
-        ? { headersTimeout: timeoutMs, bodyTimeout: timeoutMs, signal: ac!.signal }
-        : {}),
-    })
+    response = await postProviderGrant(
+      deps.requestFn, ANTIGRAVITY_OAUTH_TOKEN_ENDPOINT, deps.dispatcher ?? directEgressDispatcher(),
+      new URLSearchParams({ ...form, client_id: ANTIGRAVITY_OAUTH_CLIENT_ID, client_secret: deps.clientSecret }),
+      { userAgent: deps.userAgent ?? ANTIGRAVITY_OAUTH_USER_AGENT, language: deps.acceptLanguage },
+      timeoutMs > 0 ? { timeoutMs, signal: ac!.signal } : undefined,
+    )
     raw = await response.body.text()
   } catch (err) {
     if (timedOut) {
@@ -267,18 +256,9 @@ export async function fetchAntigravityAccountEmail(
   deps: Pick<AntigravityOAuthDeps, 'requestFn' | 'dispatcher' | 'acceptLanguage' | 'userAgent'>,
   accessToken: string,
 ): Promise<string> {
-  const response = await (deps.requestFn ?? request)(
-    'https://www.googleapis.com/oauth2/v2/userinfo',
-    {
-      method: 'GET',
-      dispatcher: deps.dispatcher ?? directEgressDispatcher(),
-      headers: {
-        authorization: `Bearer ${accessToken}`,
-        accept: 'application/json',
-        'user-agent': deps.userAgent ?? ANTIGRAVITY_OAUTH_USER_AGENT,
-        'accept-language': deps.acceptLanguage ?? 'en-US,en;q=0.9',
-      },
-    },
+  const response = await readGrantUserInfo(
+    deps.requestFn, deps.dispatcher ?? directEgressDispatcher(), accessToken,
+    { userAgent: deps.userAgent ?? ANTIGRAVITY_OAUTH_USER_AGENT, language: deps.acceptLanguage },
   )
   const raw = await response.body.text()
   if (response.statusCode !== 200) throw new AntigravityOAuthError(response.statusCode, null)

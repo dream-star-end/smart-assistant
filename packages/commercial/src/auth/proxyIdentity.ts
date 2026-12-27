@@ -27,7 +27,7 @@ import { IdentityError } from "../types/proxyIdentityError.js";
 import type { IncomingMessage } from "node:http";
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from "./containerIdentity.js";
 import { canUseModel } from "../billing/authzModels.js";
@@ -248,11 +248,7 @@ export function makeContainerIdentityStrategy(
     async resolve(req, ctx) {
       let identity;
       try {
-        identity = await verifyContainerIdentity(
-          deps.repo,
-          ctx,
-          req.headers.authorization,
-        );
+        identity = await makeContainerRequestVerifier(deps.repo)(req, ctx);
       } catch (err) {
         if (err instanceof ContainerIdentityError) {
           throw new IdentityError(err.code, err.message);

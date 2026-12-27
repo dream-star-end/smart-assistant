@@ -10,6 +10,11 @@
       "openclaude-precompiled": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./launch": {
+      "types": "./src/launch.ts",
+      "openclaude-precompiled": "./dist/launch.js",
+      "default": "./src/launch.ts"
+    },
     "./paths": {
       "types": "./src/paths.ts",
       "openclaude-precompiled": "./dist/paths.js",

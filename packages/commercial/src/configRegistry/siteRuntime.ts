@@ -98,3 +98,15 @@ export function edgeListenerSettings(defaultMaxSiteBytes: number, env: NodeJS.Pr
     controlPlaneOrigin: env.OC_SITES_CONTROL_ORIGIN?.trim() || undefined,
   }
 }
+
+export function siteEdgeSecret(env: NodeJS.ProcessEnv = process.env): string {
+  return env.OC_SITES_EDGE_SECRET?.trim() ?? ''
+}
+
+/** One startup source. The caller must validate the secret before reading listener settings. */
+export function edgeStartupInputs(env: NodeJS.ProcessEnv = process.env) {
+  return {
+    secret: siteEdgeSecret(env),
+    listener: (defaultMaxSiteBytes: number) => edgeListenerSettings(defaultMaxSiteBytes, env),
+  }
+}

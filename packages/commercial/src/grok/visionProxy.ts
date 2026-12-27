@@ -40,11 +40,12 @@ import { request as undiciRequest } from "undici";
 import { z } from "zod";
 
 import { AUTO_DREAM_GEMINI_TARGETS, PILOT_DECISION_MODEL, PILOT_HELIUM_MODEL } from "../platformDefaults.js";
-import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
+import { directEgressDispatcher } from "../transport/directEgress.js";
 import { getFreshGrokAccessToken } from "../account-pool/grokOAuth.js";
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
+  type ContainerIdentity,
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js";
 import { scopeFromAuthz, type UserModelAuthzLoader } from "../auth/userModelAuthz.js";
@@ -1567,9 +1568,9 @@ export function makeGrokVisionHandler(deps: GrokVisionHandlerDeps): GrokVisionHa
       return;
     }
 
-    let verified: Awaited<ReturnType<typeof verifyContainerIdentity>>;
+    let verified: ContainerIdentity;
     try {
-      verified = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      verified = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx);
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         reqLog.warn("identity_failed", { errcode: err.code });

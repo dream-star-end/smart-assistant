@@ -26,7 +26,7 @@ import {
   lockMarketplaceListing,
   lockMarketplaceUserSlug,
   lockMarketplaceVersion,
-} from '../marketplace/locking.js'
+} from '../db/marketplaceLocks.js'
 import type { ManagedBrowserPluginContractV1 } from './contracts.js'
 import { type VerifiedRuntimePluginContract, loadVerifiedRuntimePluginContract } from './review.js'
 

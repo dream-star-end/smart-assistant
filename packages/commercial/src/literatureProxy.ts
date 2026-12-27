@@ -43,8 +43,9 @@ import {
 } from "@openclaude/kernel";
 import {
   ContainerIdentityError,
+  type ContainerIdentity,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
 } from "./auth/containerIdentity.js";
 import { getLiteratureConfig, type LiteratureDeepxivConfigRow } from "./admin/literatureConfig.js";
 
@@ -397,9 +398,9 @@ export function makeLiteratureProxyHandler(deps: LiteratureProxyDeps): Literatur
     }
 
     // 1) 容器身份双因子(同 anthropicProxy)
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>;
+    let identity: ContainerIdentity;
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization);
+      identity = await makeContainerRequestVerifier(deps.identityRepo)(req, ctx);
     } catch (err) {
       incMetric("auth_failed");
       if (err instanceof ContainerIdentityError) {

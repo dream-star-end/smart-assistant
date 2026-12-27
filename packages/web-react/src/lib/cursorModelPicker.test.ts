@@ -369,6 +369,13 @@ describe('collapsed GPT family group (2026-09-05)', () => {
     expect(visible.map(rowKey)).toEqual(['gpt-5.6-sol', 'gpt-5.6-terra'])
   })
 
+  it('leaves custom standard names intact and never labels the group from Fast alone', () => {
+    const fast = { id: 'grok-build-fast', display_name: 'Fast only' }
+    const standard = { id: 'grok-build', display_name: '  My standard  ' }
+    expect(modelPickerRows([fast])[0]).toMatchObject({ row: { label: 'Grok 4.7' } })
+    expect(modelPickerRows([fast, standard])[0]).toMatchObject({ row: { label: '  My standard  ' } })
+  })
+
   it('collapses official Grok 4.7 and Fast into one row labeled from the standard model', () => {
     const rows = modelPickerRows([
       { id: 'grok-build-fast', display_name: 'Grok 4.7 Fast' },

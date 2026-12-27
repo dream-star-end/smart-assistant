@@ -46,7 +46,7 @@ import {
   PROJECT_ASSET_URL_RE,
 } from '@openclaude/storage'
 import { isCanonicalSessionId, PROJECT_ASSETS_REGISTER_PATH } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 import { projectAssetIo } from './contracts/featurePorts.js'
 import { createLogger } from './logger.js'
 
@@ -412,7 +412,7 @@ export interface CollectSessionOutputAssetsOpts {
   /** Chat project the turn resolved when it started. undefined = not resolved (flag off). */
   chatProjectId?: string | null
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   sleep?: (ms: number) => Promise<void>
   spoolFile?: string
   /** Test seam: outputs live under /home/agent, which tests cannot create. */
@@ -771,7 +771,7 @@ async function postRegistration(
 ): Promise<RegisterOutcome> {
   const { baseUrl: base, bearer } = directMasterSettings(opts.env)
   if (!base || !bearer) return 'unreachable'
-  const fetcher = opts.fetcher ?? undiciRequest
+  const fetcher = opts.fetcher
   const sleep = opts.sleep ?? ((ms: number) => kernelSleep(ms))
   const url = `${base.replace(/\/+$/, '')}${PROJECT_ASSETS_REGISTER_PATH}`
   for (const delay of REGISTER_RETRY_DELAYS_MS) {
@@ -779,12 +779,11 @@ async function postRegistration(
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), REGISTER_TIMEOUT_MS)
     try {
-      const res = await fetcher(url, {
-        method: 'POST',
-        headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' },
+      const res = await postMasterJson(url, {
+        bearer,
         body: JSON.stringify(reg),
         signal: controller.signal,
-      })
+      }, fetcher)
       const text = await res.body.text().catch(() => '')
       if (res.statusCode === 200) return 'registered'
       // A 4xx will not change on retry (bad item, foreign session, identity).

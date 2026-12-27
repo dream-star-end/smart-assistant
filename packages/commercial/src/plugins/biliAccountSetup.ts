@@ -8,9 +8,9 @@ import { randomUUID } from 'node:crypto'
 
 import type { Pool } from 'pg'
 
-import { ConnectorError } from '../connectors/errors.js'
+import { ConnectorError } from '../types/connectorErrors.js'
 import type { DnsResolver } from '../connectors/outboundPolicy.js'
-import { resolvePinnedAddress } from '../connectors/outboundPolicy.js'
+import { resolvePinnedAddress } from '../transport/validatedOrigin.js'
 import { getPool } from '../db/index.js'
 import { type PluginLeaseRedis, acquirePluginAccountLease } from './accountLease.js'
 import {

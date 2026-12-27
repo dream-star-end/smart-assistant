@@ -6,7 +6,8 @@ import { boxUnboundEgressSetting, preferDefaultBoxLogin } from "../../configRegi
 import { createHash, timingSafeEqual } from "node:crypto";
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ProxyAgent, fetch as undiciFetch, type Dispatcher } from "undici";
+import type { ProxyAgent, Dispatcher } from "undici";
+import { boxAccountTransport } from "../../transport/boxAccountTransport.js";
 import { getAccount, getCursorTokenSnapshot, getTokenForUse, listAccounts,
   type AccountRow, type AccountToken, type CursorTokenSnapshot } from "../../account-pool/store.js";
 import { resolveAccountEgressDispatcher, type EgressResolution } from "../../account-pool/egressDispatcher.js";
@@ -732,8 +733,6 @@ export function createProductionBoxAccountResolver(): BoxAccountResolver {
       // cc2 first, cc1 shared with the commercial edition) turns this on.
       ...(preferDefaultBoxLogin()
         ? { policy: { ...BOX_PROFILE_POLICY, defaultFirst: true } } : {}) },
-    makeProxyAgent: (uri) => new ProxyAgent(uri),
-    fetch: (url, init, dispatcher) => undiciFetch(url,
-      { ...init, dispatcher } as Parameters<typeof undiciFetch>[1]) as unknown as Promise<Response>,
+    ...boxAccountTransport(),
   });
 }

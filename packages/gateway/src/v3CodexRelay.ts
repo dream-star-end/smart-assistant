@@ -15,7 +15,7 @@ import { Readable } from 'node:stream'
 import { sendJson } from '@openclaude/kernel'
 import { CODEX_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
 
-import { codexRelayTrace } from './relayTrace.js'
+import { codexRelayTrace } from './telemetry/relayBindings.js'
 import { codexRelayEvidence } from './relayReceipt/codexRelayEvidence.js'
 import { CODEX_REPLAY_HEADER, noteCodexReplay } from './relayReceipt/codexReplayReceipt.js'
 

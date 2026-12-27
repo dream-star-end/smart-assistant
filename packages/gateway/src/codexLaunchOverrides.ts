@@ -3,14 +3,13 @@ import { mcpEndpointProbeSettings, memoryMcpLaunchSettings, baselineSkillsEnv, c
 import { configuredDelegateMcpBudgetEnvironment } from './contracts/engineMcpBudget.js'
 import { systemHelpEnvironment } from './contracts/engineSystemHelp.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
+import { paths } from '@openclaude/storage/paths'
 import {
-  paths,
   identityCompatEnvironment,
   isProjectSearchEnabled,
   type IdentityCompatRuntimeContext,
-  type McpServerConfig,
-  type OpenClaudeConfig,
-} from '@openclaude/storage'
+} from '@openclaude/storage/launch'
+import type { McpServerConfig, OpenClaudeConfig } from '@openclaude/storage'
 /**
  * codexLaunchOverrides — assemble per-spawn `-c` overrides for codex CLI.
  *
@@ -47,7 +46,7 @@ import { createHash } from 'node:crypto'
 import { estimateModelHistoryTokens } from '@openclaude/protocol'
 import { resolve } from 'node:path'
 import { createLogger } from './logger.js'
-import { issueDelegateContextToken } from './delegateContext.js'
+import { issueDelegateContextToken } from './callerIdentity.js'
 import { modelHintAppliedTotal } from './metrics.js'
 import { persistRunContextSnapshot } from './runContextPersist.js'
 import { buildPromptContext, type IntelligentUiApplied, PLATFORM_MCP_TOOL_NAMES, resolvePromptUserRole } from './promptSlots.js'

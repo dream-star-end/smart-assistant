@@ -19,6 +19,7 @@
  *   oc-skill evals-generate <name> --confirm            AI 生成评测用例(草稿,待用户在编辑器保存)
  *   oc-skill evals-gen-status <runId>                   查生成进度/结果
  */
+import { sendCliJson } from './transport/masterFetch.js'
 import { cliHomeSettings } from './settings/containerRuntime.js'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -139,12 +140,7 @@ async function call(method: 'GET' | 'POST', op: string, body?: unknown): Promise
   const ctl = new AbortController()
   const timer = setTimeout(() => ctl.abort(), 30_000)
   try {
-    const res = await fetch(url, {
-      method,
-      headers: body !== undefined ? { 'content-type': 'application/json' } : {},
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: ctl.signal,
-    })
+    const res = await sendCliJson(url, { service: 'skills', method }, body, ctl.signal)
     const text = await res.text()
     let json: any
     try {

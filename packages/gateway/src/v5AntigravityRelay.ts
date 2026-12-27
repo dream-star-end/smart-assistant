@@ -13,7 +13,7 @@ import { Readable } from 'node:stream'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { ANTIGRAVITY_RELAY_PREFIX, TRACE_ID_HEADER } from '@openclaude/protocol'
 import { createLogger, type Logger } from './logger.js'
-import { routeRelayTrace } from './relayTrace.js'
+import { routeRelayTrace } from './telemetry/relayBindings.js'
 import { isLoopbackRemoteAddress } from './v3CodexRelay.js'
 
 export const V5_ANTIGRAVITY_RELAY_PREFIX = ANTIGRAVITY_RELAY_PREFIX

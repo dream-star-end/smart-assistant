@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BOX_RUNS_CEILING, resolveBoxCapacityPolicy, validRunCapacity } from "./boxCapacityPolicy.js";
+import { BOX_RUNS_CEILING, boxCapacityReader, resolveBoxCapacityPolicy, validRunCapacity } from "./boxCapacityPolicy.js";
 
 describe("OCV5-297 Box capacity policy", () => {
   it("commercial keeps one run and no Box pool or Box rate", () => {
@@ -37,6 +37,23 @@ describe("OCV5-297 Box capacity policy", () => {
     assert.deepEqual(policy, {
       maxRunsPerAccount: 10, maxRunsPerUser: 10, proxyConcurrency: 20, proxyRatePerMinute: 120,
     });
+  });
+
+  it("pins the source but reads the live rate, retaining the exact policy ceiling and fallback", () => {
+    const original = process.env;
+    const source = { SELFHOST_CURSOR_EGRESS: "1", OC_BOX_PROXY_RATE_PER_MIN: "240" };
+    try {
+      process.env = source;
+      const read = boxCapacityReader();
+      process.env = { OC_BOX_PROXY_RATE_PER_MIN: "60" };
+      source.OC_BOX_PROXY_RATE_PER_MIN = "1200";
+      assert.equal(read().proxyRatePerMinute, 1200);
+      source.OC_BOX_PROXY_RATE_PER_MIN = "1201";
+      assert.equal(read().proxyRatePerMinute, 120);
+      assert.equal(resolveBoxCapacityPolicy({ OC_BOX_PROXY_RATE_PER_MIN: "1201" }).proxyRatePerMinute, null);
+    } finally {
+      process.env = original;
+    }
   });
 
   it("shares one ceiling with the registry and the journal", () => {

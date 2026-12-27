@@ -13,7 +13,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { AgentsConfig, OpenClaudeConfig } from '@openclaude/storage'
-import { isHiddenSystemAgentId, userVisibleDefaultAgentId } from './agentVisibility.js'
+import { isHiddenSystemAgentId, userVisibleDefaultAgentId } from '@openclaude/protocol'
 import type { RunLog } from './runLog.js'
 import type { LocalExecutionDecision, LocalExecutionPort } from './contracts/gatewayPorts.js'
 import type { SessionRegistryPort } from './contracts/sessionRegistryPort.js'

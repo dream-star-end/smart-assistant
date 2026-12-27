@@ -53,8 +53,8 @@ import {
 import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
 import { CodexRelayPathDeniedTracker } from './codexRelayPathGuard.js'
 import { writeCodexDelegateContext } from './codexDelegateContext.js'
-import { type ClassifiedErrorCode, classifyCodexTurnError, classifyRunError } from '../errorClassify.js'
-import { withCodexTurnTrace } from '../relayTrace.js'
+import { type ClassifiedErrorCode, classifyCodexTurnError, classifyRunError } from '../execEnv/errorClassify.js'
+import { withCodexTurnTrace } from '../telemetry/relayBindings.js'
 import {
   isPersistentTurn,
   type AutomaticRetryState,

@@ -1,3 +1,4 @@
+import { tutorialVisionEnabled } from '../configRegistry/experienceSettings.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 
@@ -505,7 +506,7 @@ export async function handleAdminTutorialModerationStats(
   res.setHeader('Cache-Control', 'private, no-store')
   sendJson(res, 200, {
     mode: tutorialModerationMode(),
-    vision: process.env.OC_TUTORIAL_MODERATION_VISION?.trim().toLowerCase() !== 'off',
+    vision: tutorialVisionEnabled(),
     ...stats,
   })
 }

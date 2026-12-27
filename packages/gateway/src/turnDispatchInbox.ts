@@ -47,7 +47,7 @@ import {
   recordTurnDispatchRunning,
   scanOpenTurnDispatches,
 } from '@openclaude/storage'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, readMasterStream } from './transport/masterRpc.js'
 
 import { createLogger } from './logger.js'
 import { wakeCompactRejection } from './session/compactStop.js'
@@ -616,22 +616,18 @@ export { TURN_TAPE_STATE_PATH }
 export async function queryMasterTapeState(
   dispatchId: string,
   attemptNo: number,
-  deps?: { fetcher?: typeof undiciRequest; env?: NodeJS.ProcessEnv; timeoutMs?: number },
+  deps?: { fetcher?: MasterRequest; env?: NodeJS.ProcessEnv; timeoutMs?: number },
 ): Promise<MasterTapeStateResult> {
   const cfg = readV3MasterSinkConfig(deps?.env ?? undefined)
   if (!cfg) return { state: 'unreachable' }
-  const fetcher = deps?.fetcher ?? undiciRequest
+  const fetcher = deps?.fetcher
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), deps?.timeoutMs ?? 10_000)
   try {
     const url =
       `${cfg.baseUrl}${TURN_TAPE_STATE_PATH}` +
       `?dispatchId=${encodeURIComponent(dispatchId)}&attemptNo=${encodeURIComponent(String(attemptNo))}`
-    const res = await fetcher(url, {
-      method: 'GET',
-      headers: { authorization: `Bearer ${cfg.bearer}` },
-      signal: controller.signal,
-    })
+    const res = await readMasterStream(url, cfg.bearer, controller.signal, fetcher)
     if (res.statusCode < 200 || res.statusCode >= 300) {
       // Even a rejected legacy lookup owns a connection until its body is
       // drained or cancelled. Never interpret an error body as a tape.

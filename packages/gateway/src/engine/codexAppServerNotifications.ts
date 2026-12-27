@@ -14,7 +14,7 @@ import {
   type TurnTokenUsageSnapshot,
   isToolExitCode,
 } from '@openclaude/protocol'
-import { paths } from '@openclaude/storage'
+import { paths } from '@openclaude/storage/paths'
 import { _sanitizeThreadId, copyImagePathsToPublicDir } from './codexShared.js'
 import { handleClockSleep } from './codexClockSleep.js'
 import { requestMcpApproval } from './codexMcpElicitation.js'

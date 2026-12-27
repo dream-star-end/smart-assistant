@@ -1,3 +1,4 @@
+import { boxExecAllowlist, boxWebAllowlist, cursorCredentialUids, cursorMountAllowlist } from "../configRegistry/cursorSettings.js";
 import {
   BOX_GPT_WEB_ALLOWED_UIDS_ENV,
   BOX_GPT_WEB_CONTAINER_ALLOWED_ENV,
@@ -33,14 +34,14 @@ export function parseCursorCredentialUids(raw: string | undefined): CursorCreden
  * root-only credential pool into a container (resolveV5CursorAuthMount): OC_V5_CURSOR_CREDENTIAL_UIDS
  * when set, else the owner uid. The interactive Box route asks the master for a Box exec target under
  * the same entitlement instead of reading that pool. */
-export function isCursorCredentialEntitled(uid: number | string | bigint, env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.OC_V5_CURSOR_CREDENTIAL_UIDS?.trim() ? env.OC_V5_CURSOR_CREDENTIAL_UIDS : env.OC_V5_CURSOR_OWNER_UID;
+export function isCursorCredentialEntitled(uid: number | string | bigint, env?: NodeJS.ProcessEnv): boolean {
+  const raw = cursorMountAllowlist(env);
   return isCursorCredentialMember(uid, raw);
 }
 
 export function isCursorCredentialMember(
   uid: number | string | bigint,
-  raw = process.env.OC_V5_CURSOR_CREDENTIAL_UIDS,
+  raw = cursorCredentialUids(),
 ): boolean {
   const text = String(uid);
   if (!/^[1-9][0-9]*$/.test(text)) return false;
@@ -54,7 +55,7 @@ export function isCursorCredentialMember(
 /** Explicit allowlist for the Box exec endpoint (OCV5-575). When set it replaces the credential-mount
  * rule below: commercial mounts Cursor for everyone (`all`) but hands the Box exec endpoint only to the
  * uids listed here. A wildcard is refused; an empty or malformed list allows nobody. */
-export const BOX_EXEC_TARGET_UIDS_ENV = "OC_BOX_EXEC_TARGET_UIDS";
+export { BOX_EXEC_TARGET_UIDS_ENV } from "../configRegistry/cursorSettings.js";
 
 /** Who may receive a Box exec endpoint from the master (POST /internal/box/exec-target). With
  * OC_BOX_EXEC_TARGET_UIDS set, exactly the uids it lists. Otherwise the same entitlement as the
@@ -62,12 +63,9 @@ export const BOX_EXEC_TARGET_UIDS_ENV = "OC_BOX_EXEC_TARGET_UIDS";
  * the shared Box itself, so it goes only to explicitly listed uids (OCV5-380). */
 export function boxExecTargetEntitlement(
   uid: number | string | bigint,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): "entitled" | "not_entitled" | "wildcard_refused" {
-  const explicit = env[BOX_EXEC_TARGET_UIDS_ENV];
-  const raw = explicit !== undefined
-    ? explicit
-    : env.OC_V5_CURSOR_CREDENTIAL_UIDS?.trim() ? env.OC_V5_CURSOR_CREDENTIAL_UIDS : env.OC_V5_CURSOR_OWNER_UID;
+  const raw = boxExecAllowlist(env);
   if (parseCursorCredentialUids(raw) === "all") return "wildcard_refused";
   return isCursorCredentialMember(uid, raw) ? "entitled" : "not_entitled";
 }
@@ -75,15 +73,15 @@ export function boxExecTargetEntitlement(
 /** The uid may use `box-gpt-6-astra-pro` (OC_BOX_GPT_WEB_ALLOWED_UIDS; unset = personal owner 3). */
 export function isBoxGptWebAllowedUser(
   uid: number | string | bigint | null | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): boolean {
-  return isBoxGptWebAllowedUid(uid, env[BOX_GPT_WEB_ALLOWED_UIDS_ENV]);
+  return isBoxGptWebAllowedUid(uid, boxWebAllowlist(BOX_GPT_WEB_ALLOWED_UIDS_ENV, env));
 }
 
 /** The per-container capability flag the container gateway checks before it launches the Box runner. */
 export function boxGptWebContainerEnv(
   uid: number | string | bigint,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): string {
   return `${BOX_GPT_WEB_CONTAINER_ALLOWED_ENV}=${isBoxGptWebAllowedUser(uid, env) ? "1" : "0"}`;
 }

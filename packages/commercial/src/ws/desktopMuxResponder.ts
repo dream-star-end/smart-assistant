@@ -2,7 +2,7 @@
  * Desktop-side mux peer: OPEN_HTTP/OPEN_WS from master are forwarded to a local origin.
  */
 
-import http from "node:http";
+import { openDesktopMuxRequest } from "../transport/desktopRelay.js";
 import WebSocket from "ws";
 import {
   FLAG_FIN,
@@ -118,13 +118,7 @@ export function attachDesktopMuxResponder(opts: DesktopMuxResponderOpts): { clos
   function dispatchHttp(streamId: number, p: { method: string; path: string; headers: Record<string, string>; chunks: Buffer[] }): Promise<void> {
     const body = Buffer.concat(p.chunks);
     return new Promise((resolve) => {
-      const req = http.request({
-        hostname: origin.hostname,
-        port: origin.port,
-        path: p.path,
-        method: p.method,
-        headers: p.headers,
-      }, (res) => {
+      const req = openDesktopMuxRequest(origin, p, (res) => {
         const headerList = Object.entries(res.headers).flatMap(([k, v]) => {
           if (v === undefined) return [];
           const val = Array.isArray(v) ? v.join(",") : v;

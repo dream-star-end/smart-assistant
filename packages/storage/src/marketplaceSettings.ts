@@ -25,8 +25,3 @@ export function bindIdentityProjection() {
     throw new IdentityCompatError('COMPAT_AUTHORITY_UNAVAILABLE', 'incomplete container identity')
   return { uid, read: (scope?: string) => requestIdentityProjection(base, token, scope) }
 }
-
-/** Preserve the raw child-process identity field; admission above uses the trimmed id. */
-export function identityCompatUserId(): string | undefined {
-  return process.env.OC_USER_ID
-}

@@ -22,6 +22,7 @@
  * the others. A failed refresh leaves the previous numbers in place and
  * records `cursor_usage_error`; a success clears it. Never logs tokens.
  */
+import { hasCursorSession } from "../providers/accountCapabilities.js";
 import {
   CursorUsageUnavailableError,
   fetchCursorSessionUsage,
@@ -136,7 +137,7 @@ export async function refreshCursorAccountUsage(
     ?? (() => scheduleCursorAuthSync("cursor.usage-refresh"));
   const id = account.id;
 
-  if (account.provider !== "cursor" || account.cursor_credential_kind !== "session") {
+  if (!hasCursorSession(account)) {
     return { ok: false, reason: "not a Cursor session credential", skipped: "not_session" };
   }
   const tokenSnap = await getTokenSnapshot(id);
@@ -214,8 +215,7 @@ export interface CursorUsageSweepDeps extends RefreshCursorAccountUsageDeps {
 export type CursorUsageSweepSummary = UsageSweepSummary;
 
 export function isCursorUsageSweepCandidate(row: AccountRow): boolean {
-  return row.provider === "cursor"
-    && row.cursor_credential_kind === "session"
+  return hasCursorSession(row)
     && (row.status === "active" || row.status === "cooldown")
     && row.cursor_auth_id !== null;
 }

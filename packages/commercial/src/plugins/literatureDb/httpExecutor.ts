@@ -1,7 +1,7 @@
-import { hasLiteratureKmsKey } from '../../configRegistry/pluginSettings.js'
+import { literatureDownstreamProxy, hasLiteratureKmsKey } from '../../configRegistry/pluginSettings.js'
 import crypto from 'node:crypto'
 import http from 'node:http'
-import { type DnsResolver, resolvePinnedAddress } from '../../connectors/outboundPolicy.js'
+import { type DnsResolver, resolvePinnedAddress } from '../../transport/validatedOrigin.js'
 import { loadKmsKey, zeroBuffer } from '../../crypto/keys.js'
 import { type JieyouAccountState, parseJieyouAccountState } from './accountState.js'
 import {
@@ -520,7 +520,7 @@ export function createPinnedDownstreamRequester(
   hopTimeoutMs = DOWNSTREAM_HOP_TIMEOUT_MS,
   maxTotalTimeoutMs = DOWNSTREAM_MAX_TOTAL_TIMEOUT_MS,
   requestImpl: typeof http.request = http.request,
-  proxyUrl = process.env.LITERATURE_DOWNSTREAM_PROXY_URL,
+  proxyUrl = literatureDownstreamProxy(),
   proxyHeaderTimeoutMs = Math.min(hopTimeoutMs, DOWNSTREAM_PROXY_HEADER_TIMEOUT_MS),
 ): DownstreamHttpRequester {
   const proxy = parseLoopbackProxyUrl(proxyUrl)

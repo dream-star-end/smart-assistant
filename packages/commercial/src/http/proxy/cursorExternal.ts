@@ -478,7 +478,7 @@ export function makeCursorExternalRoute(deps: CursorExternalDeps): CursorExterna
     const relayBody: Record<string, unknown> = { ...body };
     if (body.stream !== true) relayBody.stream = false;
     const billingRequestId = newCursorExternalBillingId(() => randomBytes(16));
-    const basis = captureCursorPricingBasis(pricing, process.env, new Date(nowMs));
+    const basis = captureCursorPricingBasis(pricing, undefined, new Date(nowMs));
     const outbox = deps.outbox;
 
     const intent: CursorExternalIntentRecord = {

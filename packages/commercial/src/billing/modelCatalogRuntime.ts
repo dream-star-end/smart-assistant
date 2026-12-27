@@ -17,6 +17,7 @@
  * 还不如启动就响亮失败)。
  */
 
+import { isModelAuthorityEnforced } from "../configRegistry/v3SupervisorEnv.js";
 import type { AuthorityKeyring } from "@openclaude/protocol";
 
 import { ModelCatalogCache } from "./modelCatalog.js";
@@ -34,9 +35,7 @@ let runtimeGeneration = 0;
 let keyringReader: AuthorityKeyringReader | null = null;
 
 /** `OC_MODEL_AUTHORITY=1` —— 判定权在 catalog(强制模式)。未开 = 影子期。 */
-export function isModelAuthorityEnforced(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_MODEL_AUTHORITY === "1";
-}
+export { isModelAuthorityEnforced }
 
 /**
  * 取(必要时初始化)本进程唯一的 catalog cache。幂等 + 单飞。

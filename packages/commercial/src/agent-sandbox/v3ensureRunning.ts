@@ -82,7 +82,7 @@ import { observeContainerEnsureDuration } from "../admin/metrics.js";
 import { isV5Channel } from "../runtimeChannel.js";
 import { randomUUID } from "node:crypto";
 import { basename as pathBasename } from "node:path";
-import { request as httpRequest } from "node:http";
+import { postLocalDrain } from '../transport/containerHealth.js'
 import {
   RUNTIME_RELEASE_LABEL_KEY,
   RUNTIME_BOOT_HASH_LABEL_KEY,
@@ -201,16 +201,10 @@ function requestLocalRuntimeRecycleDrain(
       settled = true;
       resolve(result);
     };
-    const req = httpRequest({
-      host: status.boundIp,
-      port: status.port,
-      path: RUNTIME_RECYCLE_DRAIN_PATH,
-      method: "POST",
-      headers: {
-        ...buildDrainRequestHeaders(bridgeSecret, status.containerId, options.ownerToken, options.mode),
-        ...(options.turnTarget && !options.ownerToken && !options.mode
-          ? { "x-openclaude-turn-target": options.turnTarget } : {}),
-      },
+    postLocalDrain(status, RUNTIME_RECYCLE_DRAIN_PATH, timeoutMs, {
+      ...buildDrainRequestHeaders(bridgeSecret, status.containerId, options.ownerToken, options.mode),
+      ...(options.turnTarget && !options.ownerToken && !options.mode
+        ? { "x-openclaude-turn-target": options.turnTarget } : {}),
     }, (res) => {
       const code = res.statusCode ?? 0;
       const wantsBody = Boolean(options.onResponseMeta || (code === 409 && options.onConflictReason));
@@ -249,10 +243,7 @@ function requestLocalRuntimeRecycleDrain(
       if (code === 200) finish("accepted");
       else if (code === 409) finish("busy");
       else finish("failed");
-    });
-    req.setTimeout(timeoutMs, () => req.destroy(new Error("runtime recycle drain timeout")));
-    req.once("error", () => finish("failed"));
-    req.end();
+    }, () => finish("failed"));
   });
 }
 

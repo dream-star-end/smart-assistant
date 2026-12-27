@@ -1,3 +1,4 @@
+import { accountCapabilities, hasCursorSession, isOfficialAccountProvider } from "../../providers/accountCapabilities.js";
 import { cursorSandPublicStatus } from "../../account-pool/cursorSandActor.js";
 /**
  * /api/admin/accounts/* — 账号池管理(列表/详情/创建/修改/删除/cooldown 重置/
@@ -91,6 +92,7 @@ function serializeAccount(
   a: AccountRow,
   poolLabels?: Map<string, string>,
 ): Record<string, unknown> {
+  const { usesSand, usage } = accountCapabilities(a.provider);
   const epid = a.egress_proxy_id !== null ? a.egress_proxy_id.toString() : null;
   return {
     id: a.id.toString(),
@@ -127,29 +129,29 @@ function serializeAccount(
     egress_host_uuid: a.egress_host_uuid,
     /** UI 区分 oauth 过期"可自愈(待 lazy refresh)"vs"需人工"的依据。 */
     has_refresh_token: a.has_refresh_token,
-    cursor_quota_class: a.provider === "cursor" ? a.cursor_quota_class : null,
-    cursor_sand_enabled: a.provider === "cursor" ? a.cursor_sand_enabled : null,
+    cursor_quota_class: usesSand ? a.cursor_quota_class : null,
+    cursor_sand_enabled: usesSand ? a.cursor_sand_enabled : null,
     cursor_sand_box: cursorSandPublicStatus(a),
     /** 0257 — Sand 凭证形态:api_key(crsr_ 换 token)| session(账号登录会话)。 */
-    cursor_credential_kind: a.provider === "cursor" ? a.cursor_credential_kind : null,
-    cursor_auth_id: a.provider === "cursor" ? a.cursor_auth_id : null,
+    cursor_credential_kind: usesSand ? a.cursor_credential_kind : null,
+    cursor_auth_id: usesSand ? a.cursor_auth_id : null,
     /** 0262 — Sand / Grok Bot 池用量(cursorUsageSweeper 每小时刷新;仅 session 行有值)。 */
-    cursor_sand_usage_pct: a.provider === "cursor" ? a.cursor_sand_usage_pct : null,
-    cursor_sand_period_start: a.provider === "cursor" ? (a.cursor_sand_period_start?.toISOString() ?? null) : null,
-    cursor_sand_next_reset_at: a.provider === "cursor" ? (a.cursor_sand_next_reset_at?.toISOString() ?? null) : null,
-    cursor_sand_access_state: a.provider === "cursor" ? a.cursor_sand_access_state : null,
-    cursor_plan_membership: a.provider === "cursor" ? a.cursor_plan_membership : null,
-    cursor_billing_cycle_end: a.provider === "cursor" ? (a.cursor_billing_cycle_end?.toISOString() ?? null) : null,
-    cursor_usage_updated_at: a.provider === "cursor" ? (a.cursor_usage_updated_at?.toISOString() ?? null) : null,
-    cursor_usage_error: a.provider === "cursor" ? a.cursor_usage_error : null,
+    cursor_sand_usage_pct: usesSand ? a.cursor_sand_usage_pct : null,
+    cursor_sand_period_start: usesSand ? (a.cursor_sand_period_start?.toISOString() ?? null) : null,
+    cursor_sand_next_reset_at: usesSand ? (a.cursor_sand_next_reset_at?.toISOString() ?? null) : null,
+    cursor_sand_access_state: usesSand ? a.cursor_sand_access_state : null,
+    cursor_plan_membership: usesSand ? a.cursor_plan_membership : null,
+    cursor_billing_cycle_end: usesSand ? (a.cursor_billing_cycle_end?.toISOString() ?? null) : null,
+    cursor_usage_updated_at: usesSand ? (a.cursor_usage_updated_at?.toISOString() ?? null) : null,
+    cursor_usage_error: usesSand ? a.cursor_usage_error : null,
     /** 0276 — Grok Build credit pool (grokUsageSweeper 每小时刷新;仅 grok 行有值)。 */
-    grok_credit_usage_pct: a.provider === "grok" ? a.grok_credit_usage_pct : null,
-    grok_build_usage_pct: a.provider === "grok" ? a.grok_build_usage_pct : null,
-    grok_credit_period_start: a.provider === "grok" ? (a.grok_credit_period_start?.toISOString() ?? null) : null,
-    grok_credit_period_end: a.provider === "grok" ? (a.grok_credit_period_end?.toISOString() ?? null) : null,
-    grok_subscription_tier: a.provider === "grok" ? a.grok_subscription_tier : null,
-    grok_usage_updated_at: a.provider === "grok" ? (a.grok_usage_updated_at?.toISOString() ?? null) : null,
-    grok_usage_error: a.provider === "grok" ? a.grok_usage_error : null,
+    grok_credit_usage_pct: usage === "credits" ? a.grok_credit_usage_pct : null,
+    grok_build_usage_pct: usage === "credits" ? a.grok_build_usage_pct : null,
+    grok_credit_period_start: usage === "credits" ? (a.grok_credit_period_start?.toISOString() ?? null) : null,
+    grok_credit_period_end: usage === "credits" ? (a.grok_credit_period_end?.toISOString() ?? null) : null,
+    grok_subscription_tier: usage === "credits" ? a.grok_subscription_tier : null,
+    grok_usage_updated_at: usage === "credits" ? (a.grok_usage_updated_at?.toISOString() ?? null) : null,
+    grok_usage_error: usage === "credits" ? a.grok_usage_error : null,
     created_at: a.created_at.toISOString(),
     updated_at: a.updated_at.toISOString(),
   };
@@ -198,7 +200,7 @@ export async function handleAdminListAccounts(
   let providerFilter: AccountRow["provider"] | undefined;
   if (providerRaw === null || providerRaw === "" || providerRaw === "all") {
     providerFilter = undefined;
-  } else if (providerRaw === "claude" || providerRaw === "codex" || providerRaw === "grok" || providerRaw === "cursor") {
+  } else if (isOfficialAccountProvider(providerRaw)) {
     providerFilter = providerRaw;
   } else {
     throw new HttpError(400, "VALIDATION", "provider must be claude/codex/grok/cursor/all");
@@ -334,7 +336,7 @@ async function handleAccountCursorUsage(
 ): Promise<void> {
   const a = await adminGetAccount(id);
   if (!a) throw new HttpError(404, "NOT_FOUND", "account not found");
-  if (a.provider !== "cursor" || a.cursor_credential_kind !== "session") {
+  if (!hasCursorSession(a)) {
     throw new HttpError(409, "CONFLICT", "cursor usage is only available for Cursor account-session credentials");
   }
   const force = url.searchParams.get("refresh") === "1";
@@ -397,7 +399,7 @@ async function handleAccountGrokUsage(
 ): Promise<void> {
   const a = await adminGetAccount(id);
   if (!a) throw new HttpError(404, "NOT_FOUND", "account not found");
-  if (a.provider !== "grok") {
+  if (accountCapabilities(a.provider).usage !== "credits") {
     throw new HttpError(409, "CONFLICT", "grok usage is only available for Grok accounts");
   }
   const force = url.searchParams.get("refresh") === "1";
@@ -502,7 +504,7 @@ export async function handleAdminCreateAccount(
   // 强制要求 oauth_refresh_token(refresh actor 60s tick 依赖)。
   let provider: AdminCreateAccountInput["provider"];
   if (b.provider !== undefined) {
-    if (b.provider === "claude" || b.provider === "codex" || b.provider === "grok" || b.provider === "cursor") provider = b.provider;
+    if (isOfficialAccountProvider(b.provider)) provider = b.provider;
     else throw new HttpError(400, "VALIDATION", "provider must be 'claude', 'codex', 'grok', or 'cursor'");
   }
   // 0055: 拒绝 legacy raw egress_proxy 字段。所有出口必须通过 egress_proxies 池
@@ -510,11 +512,11 @@ export async function handleAdminCreateAccount(
   if (b.egress_proxy !== undefined) {
     throw new HttpError(400, "VALIDATION", "legacy_egress_proxy_not_allowed");
   }
-  const isCursor = provider === "cursor";
-  if (!isCursor && (b.egress_proxy_id === undefined || b.egress_proxy_id === null || b.egress_proxy_id === "")) {
+  const direct = accountCapabilities(provider).egress === "direct";
+  if (!direct && (b.egress_proxy_id === undefined || b.egress_proxy_id === null || b.egress_proxy_id === "")) {
     throw new HttpError(400, "VALIDATION", "egress_proxy_id is required");
   }
-  if (!isCursor && typeof b.egress_proxy_id !== "string" && typeof b.egress_proxy_id !== "number") {
+  if (!direct && typeof b.egress_proxy_id !== "string" && typeof b.egress_proxy_id !== "number") {
     throw new HttpError(400, "VALIDATION", "egress_proxy_id must be string or number");
   }
 
@@ -522,7 +524,7 @@ export async function handleAdminCreateAccount(
     label: b.label,
     plan: b.plan as AdminCreateAccountInput["plan"],
     oauth_token: b.oauth_token,
-    ...(isCursor ? {} : { egress_proxy_id: String(b.egress_proxy_id) }),
+    ...(direct ? {} : { egress_proxy_id: String(b.egress_proxy_id) }),
     ...(provider !== undefined ? { provider } : {}),
   };
   if (b.group_id !== undefined) {

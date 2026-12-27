@@ -21,6 +21,7 @@
  *   token 格式 = `${attempt}.${exp}.${jti}.${sig}`(4 段,'.' 分隔,不透明携带)。
  */
 
+import { selfhealMasterSecret } from "../configRegistry/selfhealRuntime.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 /** capability 有效期:90min(RFC 定值)。 */
@@ -51,7 +52,7 @@ export interface CapabilityVerifyResult {
 }
 
 function masterSecret(): string {
-  const s = process.env.OC_SELFHEAL_MASTER_SECRET;
+  const s = selfhealMasterSecret();
   if (!s || s.length === 0) {
     throw new Error("OC_SELFHEAL_MASTER_SECRET is not configured");
   }

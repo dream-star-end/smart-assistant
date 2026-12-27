@@ -4,7 +4,7 @@
  * content enters an alert.
  */
 
-import { EVENTS } from "../admin/alertEvents.js";
+import { EVENTS } from "../types/alertEvents.js";
 import { safeEnqueueAlert, type AlertEventInput } from "../admin/alertOutbox.js";
 import { getPool } from "../db/index.js";
 import { query, type QueryRunner } from "../db/queries.js";

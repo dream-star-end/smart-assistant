@@ -6,6 +6,7 @@
  * pool stays the injection path so CURSOR_API_KEY never enters Docker Env.
  * Values are never logged — only sha256[:16] fingerprints.
  */
+import { cursorAuthDirectory } from "../configRegistry/cursorSettings.js";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -22,7 +23,7 @@ import {
 import { join } from "node:path";
 
 import { rootLogger } from "../logging/logger.js";
-import { getRuntimeChannel } from "../runtimeChannel.js";
+import { getRuntimeChannel } from "../configRegistry/runtimeChannel.js";
 import { cursorSandLifecycleEnabled, readSandLifecycleState, readySandBinding, renderManagedSandPolicy, writeSandJsonAtomic, SAND_POLICY_FILE, type SandLifecycleState, type SandReadyBinding } from "./cursorSandState.js";
 import {
   createAccount,
@@ -98,8 +99,8 @@ export function cursorSessionTokenExpiry(token: string): Date | null {
   }
 }
 
-export function cursorAuthDirFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
-  const dir = env.OC_V5_CURSOR_AUTH_DIR?.trim() ?? "";
+export function cursorAuthDirFromEnv(env?: NodeJS.ProcessEnv): string | null {
+  const dir = cursorAuthDirectory(env)?.trim() ?? "";
   if (!dir || !dir.startsWith("/")) return null;
   return dir.replace(/(?<!^)\/+$/, "");
 }

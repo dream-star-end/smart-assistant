@@ -27,7 +27,7 @@ import os from "node:os";
 import path from "node:path";
 import { randomBytes, createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { isIP } from "node:net";
+import { parseIpLiteral } from '../transport/ipLiteral.js'
 
 export { caDir, leafDays };
 
@@ -280,7 +280,7 @@ export async function ensureMasterLeaf(): Promise<MasterLeafMaterial> {
     for (const part of ipRaw.split(",")) {
       const s = part.trim();
       if (!s) continue;
-      if (isIP(s) === 0) {
+      if (!parseIpLiteral(s)) {
         // eslint-disable-next-line no-console
         console.warn(
           "[certAuthority] ignoring non-IP value in OPENCLAUDE_MASTER_CERT_IP_SANS:",

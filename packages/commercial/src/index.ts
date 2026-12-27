@@ -12,6 +12,7 @@
  *   5. channelsAndConnectors — HTTP router、预览桥、Codex/WeChat/QQ、UserChatBridge、语音
  *   6. governanceAndOps — 池适配器、后台调度器、leader 收口、内容审核与运行时状态
  */
+import { autoMigrateSetting, baselineServerSettings, commercialBootChannel, followerGuardSettings } from "./configRegistry/bootSettings.js";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
@@ -108,13 +109,13 @@ export function resolveControlPlaneLeader(
  *   - 其他值 → true,但打 warning
  */
 function shouldAutoMigrate(
-  env: Record<string, string | undefined> = process.env,
+  env: Record<string, string | undefined> | undefined = undefined,
   warn: (msg: string) => void = (m) => {
     // eslint-disable-next-line no-console
     console.warn(m);
   },
 ): boolean {
-  const raw = env.COMMERCIAL_AUTO_MIGRATE;
+  const raw = autoMigrateSetting(env);
   if (raw === undefined || raw === "" || raw === "1") return true;
   if (raw === "0") return false;
   warn(
@@ -150,10 +151,10 @@ export async function registerCommercial(
 
   await bindCandidateRuntime(flavorIdentity);
   const cfg = loadConfig();
-  const runtimeChannel = process.env.OC_RUNTIME_CHANNEL?.trim() || "v3";
+  const runtimeChannel = commercialBootChannel();
   const controlPlaneEnabled = resolveControlPlaneLeader(process.env, runtimeChannel);
 
-  validateV5FollowerGuards(runtimeChannel, process.env);
+  validateV5FollowerGuards(runtimeChannel, followerGuardSettings());
 
   if (runtimeChannel === "v5" && flavorIdentity.status === "ok" && flavorIdentity.flavor === "selfhost") {
     await verifyHostMoveBeforeStart(getPool());
@@ -266,7 +267,7 @@ export async function registerCommercial(
     createSandboxAndRemotePoolModule({
       maybeStartV3BaselineServer: async (v3Deps, selfHostUuid) => {
         if (v3Deps && selfHostUuid && runtimeChannel !== "v5") {
-          return startV3BaselineServer(process.env);
+          return startV3BaselineServer(baselineServerSettings());
         }
         return undefined;
       },

@@ -27,6 +27,7 @@
  * 分别在切片 2/3。
  */
 
+import { cursorCredentialUids } from "../configRegistry/cursorSettings.js";
 import { modelUsageClass } from './modelCatalogUsage.js';
 import { createHash } from "node:crypto";
 import { configRegistry } from "../configRegistry/index.js";
@@ -677,7 +678,7 @@ export class ModelCatalogSnapshot {
       (cursorOk ||
         (entry?.engine === "cursor" &&
           scope.uid === 0 &&
-          parseCursorCredentialUids(process.env.OC_V5_CURSOR_CREDENTIAL_UIDS) === "all"));
+          parseCursorCredentialUids(cursorCredentialUids()) === "all"));
     const denied = scope.deniedModelIds?.has(canonical) === true;
     const meetsPlan = pricing
       ? meetsMinPlan({

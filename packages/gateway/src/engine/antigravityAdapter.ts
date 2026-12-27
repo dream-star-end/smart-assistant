@@ -5,7 +5,8 @@ import { engineSwarmReads } from '../remoteSwarmRuntime.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
-import { identityCompatEnvironment, paths } from '@openclaude/storage'
+import { identityCompatEnvironment } from '@openclaude/storage/launch'
+import { paths } from '@openclaude/storage/paths'
 import { probeEnvFacts } from '../envProbe.js'
 /**
  * Official Google Antigravity CLI adapter (OCV5-415, experimental, hidden).
@@ -36,7 +37,7 @@ import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlot
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
-import { bindRouteTrace } from '../relayTrace.js'
+import { bindRouteTrace } from '../telemetry/relayBindings.js'
 import {
   ANTIGRAVITY_PREAMBLE, antigravityRoot, antigravitySessionBrainDir,
   projectAntigravityPlatform, type AntigravityPlatformProjection,

@@ -9,6 +9,7 @@
  * 其余 error/unavailable 落 audit 痕、0 扣。
  * 零输出免单对齐 f3818040 / codexFinalizer。
  */
+import { CURSOR_SETTLE_SURCHARGE_ENV, cursorSurchargeInputs } from "../configRegistry/cursorSettings.js";
 import type { Pool } from "pg";
 import { composeMultiplier } from "@openclaude/protocol";
 import { computeCost, type TokenUsage } from "./calculator.js";
@@ -35,7 +36,7 @@ export type CursorEngineStatus = "success" | "error" | "unavailable";
  */
 export const CURSOR_SETTLE_SURCHARGE_FAMILIES: ReadonlyArray<string> = ["cursor-opus-", "cursor-fable-"];
 export const CURSOR_SETTLE_SURCHARGE_MULTIPLIER = "2.000";
-export const CURSOR_SETTLE_SURCHARGE_ENV = "COMMERCIAL_CURSOR_SETTLE_SURCHARGE_MULTIPLIER";
+export { CURSOR_SETTLE_SURCHARGE_ENV };
 
 /** Parse the env override into a canonical "d.ddd" string; null = use default. */
 export function parseCursorSettleSurcharge(raw: string | undefined): string | null {
@@ -49,7 +50,7 @@ export function parseCursorSettleSurcharge(raw: string | undefined): string | nu
 
 export function cursorSettleMultiplier(
   modelId: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = cursorSurchargeInputs(),
 ): string | null {
   if (!CURSOR_SETTLE_SURCHARGE_FAMILIES.some((prefix) => modelId.startsWith(prefix))) return null;
   const surcharge = parseCursorSettleSurcharge(env[CURSOR_SETTLE_SURCHARGE_ENV]) ?? CURSOR_SETTLE_SURCHARGE_MULTIPLIER;
@@ -83,7 +84,7 @@ export interface PreparedCursorSettlePlan {
 
 export function captureCursorPricingBasis(
   pricing: ModelPricing,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = cursorSurchargeInputs(),
   capturedAt: Date = new Date(),
 ): CursorPricingBasis {
   return {
@@ -120,7 +121,7 @@ export function modelPricingFromBasis(basis: CursorPricingBasis): ModelPricing {
 function applyCursorSettleMultiplier(
   pricing: ModelPricing,
   capturedSurcharge?: string | null,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = cursorSurchargeInputs(),
 ): { pricing: ModelPricing; surcharge: string | null } {
   const surcharge =
     capturedSurcharge !== undefined ? capturedSurcharge : cursorSettleMultiplier(pricing.model_id, env);

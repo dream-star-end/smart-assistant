@@ -26,7 +26,7 @@ import {
 } from '@openclaude/storage'
 import { cancelSingleDelegateJob } from '../delegateCancel.js'
 import { handleInflightDelegatesRequest } from '../delegateInflightSurface.js'
-import { isDelegateInflightSurfaceEffective } from '../delegateSmFlag.js'
+import { isDelegateInflightSurfaceEffective } from '../gatewayRuntimeSettings.js'
 import { attachPermissionSnapshotIfMissing, parsePermissionLookupQuery } from '../pendingPermissionSnapshot.js'
 import { cancelSessionBgCommand, listSessionBgCommands } from '../sessionBgCommands.js'
 import { isPatrolSessionKey } from '../taskboard/domain.js'

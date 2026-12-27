@@ -3,7 +3,8 @@
  */
 
 import { resolveDesktopTlsEndpoint } from "../configRegistry/desktopNetwork.js";
-import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
+import type { Server as HttpsServer } from "node:https";
+import { createMutualTlsListener } from "../transport/serviceListeners.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Socket } from "node:net";
 import { assertOriginCertCoversHost, ensureDesktopOriginCert } from "../desktop/deviceCa.js";
@@ -151,15 +152,8 @@ export async function startDesktopTlsListener(opts: DesktopTlsListenerOpts): Pro
     ? new Set<Promise<void>>() : undefined;
   let draining = false;
 
-  const server = createHttpsServer(
-    {
-      key: origin.keyPem,
-      cert: origin.certPem,
-      ca: origin.caCertPem,
-      requestCert: true,
-      rejectUnauthorized: true,
-      minVersion: "TLSv1.3",
-    },
+  const server = createMutualTlsListener(
+    'desktop', { key: origin.keyPem, cert: origin.certPem, ca: origin.caCertPem },
     (req, res) => {
       if (draining) {
         // Existing keep-alive, not a request admitted before the slot retired.

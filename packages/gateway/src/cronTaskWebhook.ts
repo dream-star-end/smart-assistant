@@ -42,7 +42,7 @@ import {
 import { getProject } from './taskboard/db/projects.js'
 import { postCronOriginInject, readV3CronOriginInjectConfig } from './v3CronOriginInject.js'
 import { getTaskboardDb } from './taskboard/db/index.js'
-import { isDelegateDurableEffective, isDelegateNotifierEffective } from './delegateSmFlag.js'
+import { isDelegateDurableEffective, isDelegateNotifierEffective } from './gatewayRuntimeSettings.js'
 import { DefaultEngineNotifier } from './engineNotifier.js'
 import { retryPendingNotifies } from './delegateNotifyDispatch.js'
 import { formatJobTerminalMarkdown, isJobTerminalFailure } from './jobTerminal.js'

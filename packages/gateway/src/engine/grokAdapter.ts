@@ -5,7 +5,8 @@ import { freezeGrokExecutionDescriptor } from '@openclaude/protocol'
 import { isV3ContainerRuntime } from '../hostStaticProviders.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { PassiveStageTiming } from '../contracts/engineStageTiming.js'
-import { identityCompatEnvironment, paths, type IdentityCompatRuntimeContext } from '@openclaude/storage'
+import { identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage/launch'
+import { paths } from '@openclaude/storage/paths'
 /**
  * First-class adapter for xAI's official Grok CLI. The CLI runs once per turn
  * in headless streaming-json mode; subscription credentials never enter the
@@ -61,7 +62,7 @@ import {
   writeResumedEnvelopeState,
 } from './resumedEnvelopeDedup.js'
 import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
-import { bindRouteTrace } from '../relayTrace.js'
+import { bindRouteTrace } from '../telemetry/relayBindings.js'
 import {
   CREDIT_EXHAUSTED_DETAIL,
   runningCostFenForUsage,

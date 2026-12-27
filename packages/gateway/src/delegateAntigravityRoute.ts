@@ -22,7 +22,7 @@ import {
   DELEGATE_ANTIGRAVITY_ROUTE_RELEASE_PATH as RELEASE_PATH,
   DELEGATE_ANTIGRAVITY_ROUTE_RENEW_PATH as RENEW_PATH,
 } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 const MINT_TIMEOUT_MS = 15_000
 const RENEW_RELEASE_TIMEOUT_MS = 5_000
@@ -73,22 +73,18 @@ interface FetchResult {
 }
 
 async function postJson(
-  fetcher: typeof undiciRequest,
+  fetcher: MasterRequest | undefined,
   url: string,
   bearer: string,
   body: Record<string, unknown>,
   timeoutMs: number,
 ): Promise<FetchResult> {
-  const response = await fetcher(url, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${bearer}`,
-      'content-type': 'application/json; charset=utf-8',
-    },
+  const response = await postMasterJson(url, {
+    bearer,
+    utf8: true,
     body: JSON.stringify(body),
-    headersTimeout: timeoutMs,
-    bodyTimeout: timeoutMs,
-  })
+    inactivityMs: timeoutMs,
+  }, fetcher)
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of response.body) {
@@ -127,7 +123,7 @@ function errorText(result: FetchResult): string {
 }
 
 function scheduleReleaseUntilAck(args: {
-  fetcher: typeof undiciRequest
+  fetcher: MasterRequest | undefined
   baseUrl: string
   bearer: string
   routeToken: string
@@ -200,7 +196,7 @@ export async function acquireDelegateAntigravityRoute(args: {
   requestId: string
   log: DelegateAntigravityRouteLog
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   heartbeatMs?: number
   /** Test seam; production starts at one second and backs off to 30 seconds. */
   releaseRetryMs?: number
@@ -219,7 +215,7 @@ export async function acquireDelegateAntigravityRoute(args: {
         'master 内部通道未配置(OPENCLAUDE_V3_MASTER_BASE_URL/TOKEN 缺失),无法铸造 antigravity relay route',
     }
   }
-  const fetcher = args.fetcher ?? undiciRequest
+  const fetcher = args.fetcher
 
   let mint: FetchResult
   try {
@@ -342,7 +338,7 @@ type RouteRenewTransportResult =
 
 async function requestAntigravityRouteRenew(
   routeToken: string,
-  opts: { env?: NodeJS.ProcessEnv; fetcher?: typeof undiciRequest } = {},
+  opts: { env?: NodeJS.ProcessEnv; fetcher?: MasterRequest } = {},
 ): Promise<RouteRenewTransportResult> {
   const env = opts.env ?? masterRequestSettings()
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.replace(/\/+$/, '')
@@ -350,7 +346,7 @@ async function requestAntigravityRouteRenew(
   if (!base || !bearer) return { kind: 'unconfigured' }
   if (!ROUTE_TOKEN_RE.test(routeToken)) return { kind: 'invalid_token' }
   const result = await postJson(
-    opts.fetcher ?? undiciRequest,
+    opts.fetcher,
     `${base}${RENEW_PATH}`,
     bearer,
     { routeToken },
@@ -366,7 +362,7 @@ async function requestAntigravityRouteRenew(
  */
 export async function renewAntigravityRouteLeaseDetailed(
   routeToken: string,
-  opts: { env?: NodeJS.ProcessEnv; fetcher?: typeof undiciRequest } = {},
+  opts: { env?: NodeJS.ProcessEnv; fetcher?: MasterRequest } = {},
 ): Promise<AntigravityRouteRenewResult> {
   let outcome: RouteRenewTransportResult
   try {
@@ -404,7 +400,7 @@ export async function renewAntigravityRouteLeaseDetailed(
  *  `'unconfigured'` when master internal transport is absent, and `false` on invalid token. */
 export async function renewAntigravityRouteLease(
   routeToken: string,
-  opts: { env?: NodeJS.ProcessEnv; fetcher?: typeof undiciRequest } = {},
+  opts: { env?: NodeJS.ProcessEnv; fetcher?: MasterRequest } = {},
 ): Promise<boolean | 'unconfigured'> {
   const outcome = await requestAntigravityRouteRenew(routeToken, opts)
   if (outcome.kind === 'unconfigured') return 'unconfigured'

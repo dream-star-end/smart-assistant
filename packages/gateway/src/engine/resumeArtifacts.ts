@@ -35,7 +35,7 @@ import { isRemoteV4ResumeId } from '../remotePool/resumeId.js'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { paths } from '@openclaude/storage'
+import { paths } from '@openclaude/storage/paths'
 
 export type ResumeArtifactEngine = 'ccb' | 'cursor' | 'codex' | 'grok' | 'zcode' | 'antigravity' | 'pi'
 

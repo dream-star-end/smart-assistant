@@ -9,7 +9,7 @@ import {
   lockMarketplaceListing,
   lockMarketplaceUserSlug,
   lockMarketplaceVersion,
-} from '../marketplace/locking.js'
+} from '../db/marketplaceLocks.js'
 import {
   type PluginAccountLease,
   PluginAccountLeaseError,

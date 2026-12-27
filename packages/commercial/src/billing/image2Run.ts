@@ -39,7 +39,7 @@ import {
   waitForImageRetry,
 } from '../http/internalCodexRelay.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
-import { codexBindingAffinityKey } from '../runtimeChannel.js'
+import { codexBindingAffinityKey } from '../configRegistry/runtimeChannel.js'
 import {
   IMAGE2_UNIT_COST,
   ImageDailyLimitError,

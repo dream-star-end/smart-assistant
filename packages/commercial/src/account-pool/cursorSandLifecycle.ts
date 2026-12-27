@@ -1,4 +1,5 @@
 /** Bounded preparation coordinator. No account writes, inference calls, or cloud deletion. */
+import { accountCapabilities } from "../providers/accountCapabilities.js";
 import { randomBytes } from "node:crypto";
 import type { AccountRow, CursorTokenSnapshot, ListAccountsOptions } from "./store.js";
 import { listAllCursorAccounts } from "./cursorMaterializer.js";
@@ -21,7 +22,7 @@ export interface SandLifecycleDeps {
 }
 const nonce = (): string => "oc-sand-" + randomBytes(16).toString("hex");
 function active(row: AccountRow | null): row is AccountRow {
-  return row !== null && row.provider === "cursor" && row.status === "active" && row.cursor_sand_enabled === true && row.runtime_channel === "v5";
+  return row !== null && accountCapabilities(row.provider).usesSand && row.status === "active" && row.cursor_sand_enabled === true && row.runtime_channel === "v5";
 }
 function agentList(value: unknown): Array<Record<string, unknown>> {
   if (!Array.isArray(value) || value.some((x) => !x || typeof x !== "object" || typeof x.id !== "string")) throw new SandProvisionError("AGENT_LIST_INVALID");

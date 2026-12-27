@@ -17,7 +17,8 @@
 import { boxInteractiveMasterEnabled } from "../../configRegistry/boxSettings.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
-import { IdentityError, type IdentityStrategy } from "../../auth/proxyIdentity.js";
+import { IdentityError } from "../../types/proxyIdentityError.js";
+import type { IdentityStrategy } from "../../auth/proxyIdentity.js";
 import type { BoxInteractiveLogins } from "./boxInteractiveLogins.js";
 
 const _lim = createLimitRegistry();

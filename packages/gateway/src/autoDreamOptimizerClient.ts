@@ -10,8 +10,8 @@ import {
   AUTO_DREAM_OPTIMIZER_SETTLE_PATH as SETTLE_PATH,
   type DurableCodexBilling,
 } from '@openclaude/protocol'
-import { paths } from '@openclaude/storage'
-import { request as undiciRequest } from 'undici'
+import { paths } from '@openclaude/storage/paths'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 
 import type { AutoDreamOptimizerProposal, AutoDreamPlatformFinding } from './autoDreamOptimizer.js'
 import type { CodexProviderConfigOverride } from './engine/codexShared.js'
@@ -54,7 +54,7 @@ export class AutoDreamOptimizerClient {
 
   constructor(
     private readonly env?: NodeJS.ProcessEnv,
-    private readonly fetcher: typeof undiciRequest = undiciRequest,
+    private readonly fetcher?: MasterRequest,
   ) {}
 
   async consolidate(
@@ -385,15 +385,11 @@ export class AutoDreamOptimizerClient {
     const base = endpoint.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
     const token = endpoint.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
     if (!base || !token) throw new Error('AUTO_DREAM_MASTER_NOT_CONFIGURED')
-    const response = await this.fetcher(`${base}${path}`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-      },
+    const response = await postMasterJson(`${base}${path}`, {
+      bearer: token,
       body: JSON.stringify(body),
-      ...(signal ? { signal } : {}),
-    })
+      signal,
+    }, this.fetcher?.bind(this))
     const chunks: Buffer[] = []
     let size = 0
     for await (const raw of response.body) {

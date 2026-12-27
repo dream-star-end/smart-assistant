@@ -36,7 +36,8 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Logger } from "../../logging/logger.js";
-import { IdentityError, type ProxyIdentity } from "../../auth/proxyIdentity.js";
+import { IdentityError } from "../../types/proxyIdentityError.js";
+import type { ProxyIdentity } from "../../auth/proxyIdentity.js";
 import type { ApiKeyRepo } from "../../auth/apiKeyRepo.js";
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
 import { getApiKeyUsageReport } from "../../billing/apiKeyUsageReport.js";

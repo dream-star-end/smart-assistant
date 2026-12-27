@@ -5,6 +5,7 @@
  * must pass an explicit override. hostApply never re-resolves.
  */
 import {
+  projectLayerApiToken,
   hostBin,
   applyArmed,
   allowLiveReadOverride,
@@ -259,10 +260,6 @@ export function portsFromSnapshot(snap: LiveSnapshot): ProjectLayerLivePorts {
 }
 
 export { applyArmed }
-
-function projectLayerApiToken(): string {
-  return process.env.OC_PROJECT_LAYER_API_TOKEN || process.env.OC_GATEWAY_TOKEN || ''
-}
 
 async function hostApply(
   script: LiveReadHandle,

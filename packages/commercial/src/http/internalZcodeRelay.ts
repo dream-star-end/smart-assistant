@@ -7,7 +7,8 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
-import { request } from "undici";
+import type { request } from "undici";
+import { sendZcodeRelay } from "../transport/providerRelay.js";
 import type { Dispatcher } from "undici";
 import { sendPoolRequest, type KeyMember } from "../middleware/keyHandoff.js";
 import { apiKeyPoolHasMembers, apiKeyPoolShouldQuery, reportApiKeyOutcome, selectApiKey } from "../account-pool/apiKeyPool.js";
@@ -455,18 +456,8 @@ export function makeZcodeRelayHandler(deps: {
       // process-global EnvHttpProxyAgent (Japanese sing-box). api.z.ai via
       // that proxy ECONNRESETs; empty catch mapped it to 503.
       const dispatcher = deps.dispatcher ?? directEgressDispatcher();
-      const send = (key: string) => (deps.requestFn ?? request)(ZCODE_OFFICIAL_UPSTREAM, {
-        method: "POST",
-        headers: {
-          "x-api-key": key,
-          authorization: `Bearer ${key}`,
-          "anthropic-version": anthropicVersion,
-          "content-type": "application/json",
-          accept: typeof req.headers.accept === "string" ? req.headers.accept : "application/json",
-        },
-        body,
-        dispatcher,
-        signal: controller.signal,
+      const send = (key: string) => sendZcodeRelay(deps.requestFn, ZCODE_OFFICIAL_UPSTREAM, {
+        key, anthropicVersion, accept: req.headers.accept, body, dispatcher, signal: controller.signal,
       });
       if (req.aborted || res.destroyed) return;
       const upstream = member ? await sendPoolRequest({

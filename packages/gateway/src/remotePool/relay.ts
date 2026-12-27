@@ -7,7 +7,8 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { closeSync, constants, fsyncSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { createControlServer } from '../transport/relayHttp.js'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { isRecord, readBoundedJson } from '@openclaude/kernel'
@@ -229,26 +230,17 @@ export interface RemotePoolRelayOptions {
 
 export class RemotePoolRelay {
   readonly binding: Readonly<RemotePoolBinding>
-  readonly controlServer = createServer((req, res) => {
-    void this.serveHttp(req, res).catch((err) => {
+  readonly controlServer = createControlServer(
+    (req, res) => this.serveHttp(req, res),
+    (err) => {
       const code = relayErrorCode(err)
       this.fence(code)
-      if (!res.headersSent) {
-        res.writeHead(403, { 'content-type': 'application/json' })
-        res.end(
-          JSON.stringify({
-            ok: false,
-            ...(memoryRejection(err) ??
-              capacityRejection(err) ?? {
-                error: /^[A-Z][A-Z0-9_]+$/.test(code) ? code : 'REMOTE_CONTROL_REJECTED',
-              }),
-          }),
-        )
-      } else {
-        res.destroy()
-      }
-    })
-  })
+      return code
+    },
+    (err, code) => memoryRejection(err) ?? capacityRejection(err) ?? {
+      error: /^[A-Z][A-Z0-9_]+$/.test(code) ? code : 'REMOTE_CONTROL_REJECTED',
+    },
+  )
 
   private readonly keys: AuthorityKeyring
   private readonly host: RemotePoolHostPort

@@ -1,7 +1,7 @@
 /** Container gateway → commercial master rolling turn-lease client. */
 import { masterRequestSettings } from './settings/containerRuntime.js'
 import { TURN_LEASE_RENEW_PATH as RENEW_PATH } from '@openclaude/protocol'
-import { request as undiciRequest } from 'undici'
+import { type MasterRequest, postMasterJson } from './transport/masterRpc.js'
 const ATTEMPT_TIMEOUT_MS = 10_000
 const MAX_RESPONSE_BYTES = 32 * 1024
 
@@ -37,7 +37,7 @@ export class RenewTurnLeaseError extends Error {
 }
 export interface RenewTurnLeaseOpts {
   env?: NodeJS.ProcessEnv
-  fetcher?: typeof undiciRequest
+  fetcher?: MasterRequest
   signal?: AbortSignal
   /** Remote-v4 callers must use the stronger journal/binding epoch proof. */
   remote?: boolean
@@ -51,14 +51,13 @@ export async function renewTurnLease(
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL?.replace(/\/+$/, '')
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
   if (!baseUrl || !bearer) throw new RenewTurnLeaseError(400, 'RENEWAL_NOT_CONFIGURED')
-  const response = await (opts.fetcher ?? undiciRequest)(`${baseUrl}${RENEW_PATH}`, {
-    method: 'POST',
-    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json; charset=utf-8' },
+  const response = await postMasterJson(`${baseUrl}${RENEW_PATH}`, {
+    bearer,
+    utf8: true,
     body: JSON.stringify({ turnKey, lease, ...(opts.remote ? { remote: true } : {}) }),
-    headersTimeout: ATTEMPT_TIMEOUT_MS,
-    bodyTimeout: ATTEMPT_TIMEOUT_MS,
-    ...(opts.signal ? { signal: opts.signal } : {}),
-  })
+    signal: opts.signal,
+    inactivityMs: ATTEMPT_TIMEOUT_MS,
+  }, opts.fetcher)
   const chunks: Buffer[] = []
   let total = 0
   for await (const chunk of response.body) {

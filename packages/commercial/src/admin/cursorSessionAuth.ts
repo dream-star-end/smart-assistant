@@ -13,6 +13,7 @@
  * Secrets never leave this module in logs: only lengths / prefixes of the
  * uuid are surfaced, and the verifier is dropped once the session settles.
  */
+import { pollCursorLogin } from '../transport/adminSession.js'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   CURSOR_MACHINE_ID_PATTERN,
@@ -163,7 +164,7 @@ async function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
-async function pollOnce(session: LoginSession, fetchImpl: FetchLike, now: () => number): Promise<'pending' | 'done'> {
+async function pollOnce(session: LoginSession, fetchImpl: FetchLike | undefined, now: () => number): Promise<'pending' | 'done'> {
   const verifier = session.verifier
   if (!verifier) return 'done'
   const url = new URL(CURSOR_AUTH_POLL_URL)
@@ -176,11 +177,7 @@ async function pollOnce(session: LoginSession, fetchImpl: FetchLike, now: () => 
   session.abort.signal.addEventListener('abort', onOuterAbort, { once: true })
   let response: Response
   try {
-    response = await fetchImpl(url.toString(), {
-      method: 'GET',
-      headers: buildCursorPollHeaders(session.machineId, now()),
-      signal: requestAbort.signal,
-    })
+    response = await pollCursorLogin(fetchImpl, url.toString(), buildCursorPollHeaders(session.machineId, now()), requestAbort.signal)
   } catch (err) {
     if (session.abort.signal.aborted) return 'done'
     // Network hiccups are retried until the session TTL fires.
@@ -217,7 +214,7 @@ async function pollOnce(session: LoginSession, fetchImpl: FetchLike, now: () => 
   return 'done'
 }
 
-async function runPollLoop(session: LoginSession, fetchImpl: FetchLike, intervalMs: number, now: () => number): Promise<void> {
+async function runPollLoop(session: LoginSession, fetchImpl: FetchLike | undefined, intervalMs: number, now: () => number): Promise<void> {
   while (session.state === 'pending' && !session.abort.signal.aborted) {
     const outcome = await pollOnce(session, fetchImpl, now)
     if (outcome === 'done') break
@@ -226,7 +223,7 @@ async function runPollLoop(session: LoginSession, fetchImpl: FetchLike, interval
 }
 
 export function startCursorSessionAuth(opts: CursorSessionAuthOptions = {}): CursorSessionAuthStatus {
-  const fetchImpl: FetchLike = opts.fetchImpl ?? ((input, init) => fetch(input, init))
+  const fetchImpl = opts.fetchImpl
   const now = opts.now ?? (() => Date.now())
   const verifier = base64url(randomBytes(32))
   const challenge = base64url(createHash('sha256').update(verifier).digest())

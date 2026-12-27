@@ -16,6 +16,7 @@
  *   - state / cookie nonce 原值不落库(只落 sha256),日志禁记原值。
  */
 
+import { connectorsRedirectUri } from '../configRegistry/integrationSettings.js'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
@@ -75,8 +76,8 @@ function sha256(s: string): Buffer {
  * OAuth 回跳地址(authorize 与 token 交换两阶段必须**同一个值**,RFC 6749 §4.1.3)。
  * v1 feishu 与声明式 oauth2 共用同一条回调路由 → 共用同一权威读取口(禁第二份 env 解析)。
  */
-export function readConnectorsOauthRedirectUri(env: NodeJS.ProcessEnv = process.env): string {
-  const v = env.OC_CONNECTORS_OAUTH_REDIRECT_URI?.trim()
+export function readConnectorsOauthRedirectUri(env?: NodeJS.ProcessEnv): string {
+  const v = connectorsRedirectUri(env)
   if (!v) throw new ConnectorError('OAUTH_NOT_CONFIGURED', 'OC_CONNECTORS_OAUTH_REDIRECT_URI unset')
   return v
 }

@@ -23,6 +23,7 @@
  * 注入 deps.mailer,把这里换成注入即可(测试已用 deps.mailer 注入,切换零成本)。
  */
 
+import { lowBalanceMailSettings } from "../configRegistry/integrationSettings.js";
 import { query } from "../db/queries.js";
 import { createInboxMessage } from "../inbox/inbox.js";
 import { stubMailer, createResendMailer, type Mailer } from "../auth/mail.js";
@@ -31,8 +32,7 @@ import { stubMailer, createResendMailer, type Mailer } from "../auth/mail.js";
 let cachedMailer: Mailer | null = null;
 function envMailer(): Mailer {
   if (cachedMailer) return cachedMailer;
-  const resendKey = process.env.RESEND_API_KEY?.trim();
-  const mailFrom = process.env.MAIL_FROM?.trim() || "auth@claudeai.chat";
+  const { resendKey, mailFrom } = lowBalanceMailSettings();
   cachedMailer = resendKey ? createResendMailer({ apiKey: resendKey, from: mailFrom }) : stubMailer;
   return cachedMailer;
 }

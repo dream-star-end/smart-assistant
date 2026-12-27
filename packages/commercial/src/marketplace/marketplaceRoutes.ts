@@ -7,7 +7,7 @@ import { marketplaceArtifactHash, skillContentHash } from '@openclaude/storage'
 import { ConnectorSpecError } from '../connectors/spec/types.js'
 
 import { writeAdminAuditBestEffort } from '../admin/audit.js'
-import { requireAdminVerifyDb } from '../admin/requireAdmin.js'
+import { admitRequest } from '../auth/userAdmission.js'
 import { isSignalTrafficFilter, signalTrafficFilterValue } from '../analytics/signalTraffic.js'
 import { query } from '../db/queries.js'
 import {
@@ -728,7 +728,7 @@ export async function handleMarketplaceMyPublishDetail(
     BigInt(detail.submittedBy) === callerId || BigInt(detail.ownerUserId) === callerId
   if (!isAuthor) {
     try {
-      await requireAdminVerifyDb(req, deps.jwtSecret)
+      await admitRequest('admin-live', req, deps)
     } catch {
       throw new HttpError(403, 'FORBIDDEN', '仅作者本人或管理员可读取该版本草稿')
     }
@@ -900,7 +900,7 @@ export async function handleAdminMarketplaceFunnel(
   res: ServerResponse,
   deps: { jwtSecret: string | Uint8Array },
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const traffic = url.searchParams.get('traffic_class') ?? 'production_user'
   if (!isSignalTrafficFilter(traffic)) {
@@ -1063,7 +1063,7 @@ export async function handleAdminMarketplacePending(
   res: ServerResponse,
   deps: { jwtSecret: string | Uint8Array },
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   const rows = await listPendingVersions()
   sendJson(res, 200, {
     pending: rows.map((row) => ({
@@ -1089,7 +1089,7 @@ export async function handleAdminMarketplaceAiReviews(
   res: ServerResponse,
   deps: { jwtSecret: string | Uint8Array },
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret)
+  await admitRequest('admin-live', req, deps)
   sendJson(res, 200, { reviews: await listRecentAiReviews() })
 }
 
@@ -1099,7 +1099,7 @@ export async function handleAdminMarketplaceReview(
   res: ServerResponse,
   deps: { jwtSecret: string | Uint8Array },
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const versionId = slugFromPrefix(req, '/api/admin/marketplace/').replace(/\D.*$/, '')
   // path is /api/admin/marketplace/:id/review — extract the numeric id
   const m = (req.url ?? '').match(/\/api\/admin\/marketplace\/(\d+)\/review/)
@@ -1168,7 +1168,7 @@ export async function handleAdminMarketplaceReviewBatch(
   res: ServerResponse,
   deps: { jwtSecret: string | Uint8Array },
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const body = (await readJsonBody(req)) as Record<string, unknown>
   const decision = body.decision
   if (decision !== 'approve' && decision !== 'reject')
@@ -1265,7 +1265,7 @@ async function resolveListingMutation(
   deps: { jwtSecret: string | Uint8Array },
   action: 'revoke' | 'featured',
 ) {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const pattern = action === 'revoke'
     ? /\/api\/admin\/marketplace\/([a-z0-9][a-z0-9-]{1,63})\/revoke/
     : /\/api\/admin\/marketplace\/([a-z0-9][a-z0-9-]{1,63})\/featured/

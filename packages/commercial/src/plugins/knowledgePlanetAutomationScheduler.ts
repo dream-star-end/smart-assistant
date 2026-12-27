@@ -1,9 +1,10 @@
+import { pluginSigningInputs } from '../configRegistry/pluginReviewSettings.js'
 import { createHash, randomUUID } from 'node:crypto'
 
 import type { Pool, PoolClient } from 'pg'
 import type { Dispatcher } from 'undici'
 
-import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { directEgressDispatcher } from '../transport/directEgress.js'
 import { type TokenUsage, computeCost } from '../billing/calculator.js'
 import {
   type PreCheckRedis,
@@ -1405,7 +1406,7 @@ export function startKnowledgePlanetAutomationScheduler(
   const intervalMs = Math.max(60_000, options.intervalMs ?? KNOWLEDGE_PLANET_AUTOMATION_INTERVAL_MS)
   const fetchImpl: FetchLike = options.fetchImpl ?? ((input, init) => fetch(input, init))
   const dispatcher = (options.makeDispatcher ?? directEgressDispatcher)()
-  const env = options.env ?? process.env
+  const env = options.env ?? pluginSigningInputs()
   let stopped = false
   let inflight = false
 

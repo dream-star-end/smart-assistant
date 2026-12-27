@@ -6,7 +6,8 @@
 // approval 的 DB fence 事务与 LeaderBundle drain 都有界。
 
 import { timingSafeEqual } from "node:crypto";
-import { request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { postSlotJson } from '../transport/relayHttp.js';
 import { readBoundedJson } from "@openclaude/kernel";
 
 export const SLOT_ONLINE_PATH = "/internal/v5/slot-online";
@@ -154,18 +155,7 @@ export function createSlotRelayClient(opts: ClientOptions): SlotRelayClient {
         settled = true;
         resolve(uids);
       };
-      const req = httpRequest({
-        host: "127.0.0.1",
-        port,
-        path,
-        method: "POST",
-        signal,
-        headers: {
-          "content-type": "application/json",
-          "content-length": String(data.length),
-          "x-oc-egress-secret": opts.secret,
-        },
-      }, (res) => {
+      const req = postSlotJson(port, path, signal, data.length, opts.secret, (res) => {
         const chunks: Buffer[] = [];
         let size = 0;
         res.on("data", (raw) => {

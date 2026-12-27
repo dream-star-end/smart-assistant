@@ -76,7 +76,7 @@ export function makeInternalProjectSearchHandler(
   deps: InternalProjectSearchHandlerDeps,
 ): InternalProjectSearchHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: "internalProjectSearch" });
-  const enabled = deps.enabled ?? (() => isProjectSearchEnabled(process.env));
+  const enabled = deps.enabled ?? (() => isProjectSearchEnabled());
   const getByBoard = deps.getBindByBoardProjectId ?? getChatProjectBindByBoardProjectId;
   const search = deps.search ?? searchChatProjectAssets;
 

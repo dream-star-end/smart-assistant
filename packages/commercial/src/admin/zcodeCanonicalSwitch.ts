@@ -2,6 +2,7 @@
  * Post-deploy atomic switch of public glm-5.3-zai between ccb and zcode.
  * Uses audited admin catalog switchVersion. Never run from a pre-cutover migration.
  */
+import { glm53Efforts, glm53SwitchTarget } from "../providers/engineRouting.js";
 import { CatalogConflictError, switchVersion, type AdminOpsCtx } from "./modelCatalogOps.js";
 import { query } from "../db/queries.js";
 
@@ -40,7 +41,7 @@ export function glm53ZaiCapabilityProfileForEngine(
       // ZCode 0.16.3's Anthropic transport emits reasoning parts but has no
       // per-turn effort control. Advertising high/max would create a UI knob
       // that the adapter must ignore. CCB rollback restores the proven pair.
-      supported: engine === "zcode" ? [] : ["high", "max"],
+      supported: glm53Efforts(engine),
       codex_model_default: null,
     },
   };
@@ -90,16 +91,12 @@ export function evaluateGlm53ZaiSwitch(
       `lock_version mismatch (expected ${expectedLockVersion}, current ${live.lock_version})`,
     );
   }
-  if (direction === "ccb-to-zcode") {
-    if (live.engine !== "ccb" || live.provider_id !== "zai") {
-      throw new CatalogConflictError("precondition failed: glm-5.3-zai is not ccb/zai");
-    }
-    return { engine: "zcode", provider_id: "zcode" };
+  const target = glm53SwitchTarget(live, direction);
+  if (!target) {
+    const expected = direction === "ccb-to-zcode" ? "ccb/zai" : "zcode/zcode";
+    throw new CatalogConflictError(`precondition failed: glm-5.3-zai is not ${expected}`);
   }
-  if (live.engine !== "zcode" || live.provider_id !== "zcode") {
-    throw new CatalogConflictError("precondition failed: glm-5.3-zai is not zcode/zcode");
-  }
-  return { engine: "ccb", provider_id: "zai" };
+  return target;
 }
 
 export async function switchGlm53ZaiEngine(
@@ -129,7 +126,7 @@ export async function switchGlm53ZaiEngine(
     || after.provider_id !== next.provider_id
     || after.upstream_model_id !== "glm-5.3"
     || JSON.stringify(glm53ZaiSupportedEfforts(after.capability_profile))
-      !== JSON.stringify(next.engine === "zcode" ? [] : ["high", "max"])
+      !== JSON.stringify(glm53Efforts(next.engine))
   ) {
     throw new CatalogConflictError("postcondition failed: glm-5.3-zai engine switch did not land");
   }
