@@ -270,7 +270,7 @@ export function useGlobalAppHotkeys(input: {
   hotkeyOverrides?: Record<string, string>;
   onToggleSidebar?: () => void;
   onCopyLink?: () => void;
-  onOpenSettings?: () => void;
+  onOpenSettings?: (section?: "devices") => void;
 }) {
   const {
     inWorkspace,
@@ -309,7 +309,8 @@ export function useGlobalAppHotkeys(input: {
     const onOpenSettingsEvent = (e: Event) => {
       if (!inWorkspace || !onOpenSettings) return;
       e.preventDefault();
-      onOpenSettings();
+      if ((e as CustomEvent).detail?.section === "devices") onOpenSettings("devices");
+      else onOpenSettings();
     };
     window.addEventListener("clarvy:open-settings", onOpenSettingsEvent);
     return () => window.removeEventListener("clarvy:open-settings", onOpenSettingsEvent);

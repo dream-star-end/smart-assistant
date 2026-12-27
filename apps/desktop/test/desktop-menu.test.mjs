@@ -156,36 +156,39 @@ test('macOS application menu includes App and standard Edit role groups without 
     }
   }
 
-  // Without local-first actions, keep the 9 base / 15 extended items (separate main Settings & desktop settings).
+  // Without local-first actions, only settings, update and about extend the nine base items.
   const more = buildMoreMenuTemplate({
     platform: 'darwin',
     includeDesktopExtras: true,
     actions: {},
     navigation: {},
   })
-  assert.equal(more.filter((item) => typeof item.click === 'function').length, 15)
+  assert.equal(more.filter((item) => typeof item.click === 'function').length, 12)
 })
 
-test('native File opens a project without triggering the separate cross-device action', () => {
+test('native File opens a project without exposing a separate cross-device action', () => {
   for (const platform of ['win32', 'darwin', 'linux']) {
     const calls = []
     const actions = {
       openProject: () => calls.push('project'),
+      openMainSettings: () => calls.push('settings'),
       remoteAccess: () => calls.push('remote'),
     }
     const more = buildMoreMenuTemplate({ platform, actions })
     assertDesktopMenuContract(more, platform)
-    assert.throws(() => assertDesktopMenuContract(more.filter(item => item.id !== 'remote-access'), platform))
+    assert.throws(() => assertDesktopMenuContract(more.filter(item => item.id !== 'open-settings'), platform))
     const groups = buildApplicationMenuTemplate({ platform, actions })
     const project = groups.find(g => g.label === '文件').submenu.find(item => item.id === 'open-project')
     assert.equal(project?.accelerator, 'CmdOrCtrl+O')
     assert.equal(project.registerAccelerator, false)
     project.click()
     assert.deepEqual(calls, ['project'])
-    const remote = groups.find(g => g.label === '设置').submenu.find(item => item.id === 'remote-access')
-    assert.equal(remote.accelerator, undefined)
-    remote.click()
-    assert.deepEqual(calls, ['project', 'remote'])
+    const items = groups.flatMap(group => group.submenu)
+    assert.equal(items.some(item => item.id === 'remote-access'), false)
+    const settings = items.filter(item => item.label === '设置…')
+    assert.equal(settings.length, 1)
+    settings[0].click()
+    assert.deepEqual(calls, ['project', 'settings'])
   }
 })
 
@@ -232,4 +235,13 @@ test('desktop menu dynamically updates check-updates label and click action from
   assert.equal(item.label, '打开更新安装包 (v0.6.0)')
   item.click()
   assert.deepEqual(calls, ['installUpdate'])
+  const progress = buildMoreMenuTemplate({
+    actions: {
+      openSettings: () => calls.push('openSettings'),
+      checkUpdates: () => calls.push('checkUpdates'),
+    },
+    updateDownload: { status: 'downloading', percent: 30 },
+  })
+  progress.find(item => item.id === 'check-updates').click()
+  assert.deepEqual(calls, ['installUpdate', 'checkUpdates'])
 })

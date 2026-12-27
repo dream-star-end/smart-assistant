@@ -90,8 +90,8 @@ test('P1-02: darwin tray icon skips Mach-O getFileIcon, resizes PNG, exits fulls
   appMenu.submenu.find((i) => i.id === 'app-about').click()
   appMenu.submenu.find((i) => i.id === 'app-settings').click()
   assert.deepEqual(called, ['about', 'settings'])
-  assert.equal(settingsMenu.submenu.some((i) => i.id === 'show-about'), false)
-  assert.equal(settingsMenu.submenu.some((i) => i.id === 'open-settings'), false)
+  assert.equal(settingsMenu, undefined)
+  assert.equal(appMenu.submenu.filter(i => i.id === 'app-settings').length, 1)
 })
 
 test('P1-04: updateChecker enforces externalOnly on non-prod origins while main pushes capability hint to web', async () => {
@@ -137,10 +137,12 @@ test('P1-05 & P1-06: main.mjs validates establishNativeWebSession, signals auth 
   assert.match(mainSrc, /clarvy:native-auth-failed/)
   assert.match(mainSrc, /notifyNativeAuthFailed\(/)
 
-  // P1-06: close authWindow, viewerWindows, and localHostWindow on profile switch and main close; guard OAuth return origin
+  // P1-06: close authWindow and viewerWindows on profile switch and main close; guard OAuth return origin
   assert.match(mainSrc, /function closeAuxiliaryWindows\(/)
   assert.match(mainSrc, /if \(appOrigin !== activePublicOrigin\(\)\)/)
-  assert.match(mainSrc, /installAuxiliaryWindowRecovery\(localHostWindow\)/)
+  assert.doesNotMatch(mainSrc, /localHostWindow|presentApprovalWindow|LOCAL_HOST_URL/)
+  assert.match(mainSrc, /installAuxiliaryWindowRecovery\(viewer\)/)
+  assert.match(mainSrc, /installAuxiliaryWindowRecovery\(oauth\)/)
   assert.match(mainSrc, /hideWindowForTray\(window,/)
 })
 

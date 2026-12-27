@@ -3,13 +3,15 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import http from 'node:http'
 import net from 'node:net'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 
 import { createHostRuntime } from '../src/host/runtime.mjs'
 import { ElectronToHost, HostToElectron } from '../src/host/ipc.mjs'
-import { MuxType } from '../src/tunnel/mux.mjs'
+import { encodeJsonFrame, MuxType } from '../src/tunnel/mux.mjs'
+import { createHostSupervisor } from '../src/hostSupervisor.mjs'
 import { spkiSha256Base64FromPem } from '../src/tunnel/bootstrap.mjs'
 import { TunnelState } from '../src/tunnel/tunnelClient.mjs'
 import { createStub18445 } from './fixtures/stub-18445.mjs'
@@ -278,6 +280,85 @@ test('runtime: artifact download failure surfaces failed progress and rejects st
       assert.equal(progressEvents.some((p) => p.stage === 'failed'), true)
     } finally {
       await runtime.stop().catch(() => {})
+    }
+  })
+})
+
+// The fixture gateway only echoes WS frames. Run the real supervisor, Host,
+// local socket and mTLS mux; the command strings below are never executed.
+test('desktop approval modes apply at boot and live; only pending shared decisions reach Web', { timeout: 25_000 }, async t => {
+  const root = fs.mkdtempSync(path.join(tmpdir(), 'clarvy-mode-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  await withMaster(async (stub, port) => {
+    const origin = `https://127.0.0.1:${port}`
+    const prompts = []
+    const resolved = []
+    let statusReplies = 0
+    const supervisor = createHostSupervisor({
+      identityLoader: async () => sampleRecord(),
+      config: {
+        registerOrigin: origin, egressOrigin: origin,
+        spkiPin: spkiSha256Base64FromPem(pem('origin.crt')), deviceCaPem: pem('ca.crt'),
+        keyringFp: 'abc', gatewayCommand: process.execPath, gatewayArgs: [stubGateway],
+        gatewayPort: await freePort(), egressPort: 0, masterPort: 0,
+        workspaceRoots: [root], permissionMode: 'bypassPermissions',
+      },
+      onApprovalRequest: info => prompts.push(info),
+      onApprovalResolved: info => resolved.push(info),
+      onMessage: msg => { if (msg.type === HostToElectron.STATUS) statusReplies++ },
+    })
+    try {
+      await supervisor.start()
+      await waitFor(() => supervisor.state === TunnelState.REGISTERED, 8_000)
+      const session = stub.sessions.find(s => s.registered)
+      stub.sendOpenWs(session)
+      const send = frame => session.ws.sendBinary(encodeJsonFrame(MuxType.WS_DATA, 3, {
+        opcode: 1, data: Buffer.from(JSON.stringify(frame)).toString('base64'),
+      }))
+      const received = () => session.frames.filter(f => f.type === MuxType.WS_DATA)
+        .map(f => JSON.parse(Buffer.from(JSON.parse(f.payload).data, 'base64')))
+      const change = async (permissionMode, allowRemoteApproval) => {
+        const before = statusReplies
+        assert.equal(supervisor.setApprovalMode({ permissionMode, allowRemoteApproval }), true)
+        // IPC ordering barrier, no sleep race against the independent tunnel.
+        supervisor.child.send({ type: ElectronToHost.STATUS })
+        await waitFor(() => statusReplies > before)
+      }
+      const request = {
+        type: 'outbound.permission_request', toolName: 'Bash', channel: 'webchat',
+        peer: { id: 'web-test', kind: 'dm' }, inputJson: { command: 'python build.py' },
+        expiresAt: Date.now() + 30 * 60_000,
+      }
+      send({ ...request, requestId: 'full' })
+      await waitFor(() => received().length > 0)
+      assert.deepEqual(received().map(f => [f.type, f.requestId, f.behavior]), [
+        ['inbound.permission_response', 'full', 'allow'],
+      ])
+      assert.equal(prompts.length, 0)
+
+      await change('default', true)
+      send({ ...request, requestId: 'share' })
+      await waitFor(() => prompts.length > 0 && received().length > 1)
+      assert.equal(prompts[0].detail.peerId, 'web-test')
+      assert.equal(received()[1].type, 'outbound.permission_request')
+      assert.equal(received()[1].expiresAt, prompts[0].deadlineAt)
+      assert.ok(prompts[0].deadlineAt < request.expiresAt)
+      send({ type: 'inbound.permission_response', requestId: 'share', behavior: 'deny', peer: request.peer })
+      await waitFor(() => resolved.length > 0 && received().length > 2)
+      assert.equal(resolved[0].id, prompts[0].id)
+      assert.equal(received()[2].behavior, 'deny')
+
+      await change('default', false)
+      send({ ...request, requestId: 'local' })
+      await waitFor(() => prompts.length > 1)
+      assert.equal(prompts[1].detail.remoteAllowed, false)
+      assert.equal(supervisor.sendApprovalResult(prompts[1].id, true), true)
+      await waitFor(() => received().length > 3)
+      assert.deepEqual(received().slice(3).map(f => [f.type, f.requestId, f.behavior]), [
+        ['inbound.permission_response', 'local', 'allow'],
+      ])
+    } finally {
+      await supervisor.stop()
     }
   })
 })

@@ -2,7 +2,7 @@ import { Download, FileText, FolderOpen, X } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
 import { useClientEnv } from "../hooks/useClientEnv";
 import { useDesktopRelease } from "../hooks/useDesktopRelease";
-import { isRunningInDesktopApp, resolveVisitorDownloads } from "../lib/desktopClientEnv";
+import { isRunningInDesktopApp, resolveVisitorDownloads, supportsFolderProjects } from "../lib/desktopClientEnv";
 import { PROJECT_COLORS } from "../lib/projectColors";
 import { cn } from "../lib/utils";
 import { Button, Field, IconButton, Input, Modal, SegmentedControl, Textarea, useToast } from "./ui";
@@ -66,7 +66,8 @@ export function CreateProjectDialog({
   const toast = useToast();
   const env = useClientEnv();
   // 本机文件夹只在桌面版提供；「从此会话创建」沿用云端项目。
-  const canUseLocalFolder = isRunningInDesktopApp() && fromSessionTitle == null;
+  const folderFirst = supportsFolderProjects() && fromSessionTitle == null;
+  const canUseLocalFolder = isRunningInDesktopApp() && fromSessionTitle == null && !folderFirst;
   const local = canUseLocalFolder && location === "local";
   const { release } = useDesktopRelease({ enabled: open && webFolderDropHint && !canUseLocalFolder });
   const visitorDownloads = webFolderDropHint
@@ -133,7 +134,7 @@ export function CreateProjectDialog({
       onOpenChange={(o) => {
         if (!saving) onOpenChange(o);
       }}
-      title={fromSessionTitle != null ? "从此会话创建项目" : "新建项目"}
+      title={fromSessionTitle != null ? "从此会话创建项目" : folderFirst ? "新建云端项目" : "新建项目"}
       description={
         fromSessionTitle != null
           ? "创建后，这条会话会移进新项目。"
@@ -248,7 +249,9 @@ export function CreateProjectDialog({
                 setDragOver(false);
                 const folders = droppedFolderNames(e.dataTransfer.items);
                 if (folders.size > 0) {
-                  if (canUseLocalFolder) {
+                  if (folderFirst) {
+                    toast("云端项目只能添加文件。要在本机工作，请从侧栏打开项目文件夹。", "info");
+                  } else if (canUseLocalFolder) {
                     toast(
                       "这里只能添加文件。已为你切换到「选择本机文件夹」，创建后可直接读写整个文件夹",
                       "info",

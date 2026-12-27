@@ -45,7 +45,7 @@ describe("AccountMenuContent desktop entries (U6)", () => {
     expect(screen.queryByTestId("account-menu-desktop-settings")).toBeNull();
   });
 
-  it("Windows 桌面端渲染「下载记录（Ctrl+J）」与「桌面版设置 / 切换服务器」并触发零 preload 桥", () => {
+  it("Windows 桌面端只保留一个设置入口，下载记录仍可直达", () => {
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
@@ -61,10 +61,10 @@ describe("AccountMenuContent desktop entries (U6)", () => {
 
     cleanup();
     renderOpenAccountMenu();
-    const settingsItem = screen.getByTestId("account-menu-desktop-settings");
-    expect(settingsItem).toHaveTextContent("桌面版设置 / 切换服务器");
-    fireEvent.click(settingsItem);
-    expect(openSpy).toHaveBeenCalledWith("/__desktop/settings", "_blank");
+    expect(screen.queryByTestId("account-menu-desktop-settings")).toBeNull();
+    expect(screen.getAllByRole("menuitem", { name: /设置/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("menuitem", { name: "设置" }));
+    expect(openSpy).not.toHaveBeenCalledWith("/__desktop/settings", "_blank");
   });
 
   it("macOS 桌面端显示 ⌘J 下载快捷键", () => {

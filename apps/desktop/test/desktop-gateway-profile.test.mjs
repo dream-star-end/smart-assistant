@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
+import { buildGatewayEnv } from '../src/host/gatewayProcess.mjs'
 
 import {
   DESKTOP_EXEC_ENV_ENGINES,
@@ -139,4 +140,26 @@ test('buildDesktopExecGatewayEnv injects desktop exec env, remote-relay loopback
   assert.equal(withoutBridge.OPENCLAUDE_REMOTE_RELAY_URL, 'http://127.0.0.1:18792/internal/v3/remote-relay')
   assert.equal(withoutBridge.OPENCLAUDE_ENGINES, 'ccb,codex,antigravity')
   assert.equal(Object.hasOwn(withoutBridge, 'OPENCLAUDE_LOCAL_BRIDGE_TOKEN'), false)
+})
+
+test('desktop native profile accepts only explicit agent modes from the Host, not launch overlays', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'clarvy-profile-mode-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  for (const permissionMode of [undefined, 'acceptEdits', 'plan', 'default', 'bypassPermissions']) {
+    const env = buildGatewayEnv({
+      permissionMode,
+      baseEnv: { OC_DESKTOP_PERMISSION_MODE: 'bypassPermissions' },
+      extraEnv: {
+        OPENCLAUDE_HOME: root,
+        OC_DESKTOP_PERMISSION_MODE: 'bypassPermissions',
+        oc_desktop_permission_mode: 'bypassPermissions',
+      },
+    })
+    assert.equal(env.oc_desktop_permission_mode, undefined)
+    const config = prepareDesktopGatewayProfile(env)
+    const expected = permissionMode === 'bypassPermissions' ? permissionMode : 'default'
+    assert.equal(config.defaults.permissionMode, expected)
+    assert.equal(env.OC_DESKTOP_PERMISSION_MODE, undefined)
+    assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'openclaude.json'))).defaults.permissionMode, expected)
+  }
 })

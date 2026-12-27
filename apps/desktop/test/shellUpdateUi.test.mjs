@@ -106,8 +106,8 @@ function setupShellDom() {
     'settings-scrim',
     'settings-dialog',
     'settings-close',
-    'advanced-server-disclosure',
-    'advanced-server-summary',
+    'settings-heading',
+    'profiles-section',
     'active-env-badge',
     'profiles-list',
     'add-profile-form',
@@ -115,10 +115,6 @@ function setupShellDom() {
     'profile-name-input',
     'add-profile-submit',
     'profile-feedback',
-    'setting-auto-launch',
-    'setting-close-to-tray',
-    'setting-remote-access',
-    'open-local-settings-btn',
     'update-section',
     'update-platform',
     'app-version-label',
@@ -193,7 +189,8 @@ test('index.html preserves existing update IDs and adds in-app download UI eleme
   for (const id of [
     'update-pill',
     'update-pill-label',
-    'update-section-title',
+    'settings-heading',
+    'update-section',
     'app-version-label',
     'update-status-text',
     'update-sha-text',
@@ -446,8 +443,15 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
   initializeShell()
   assert.deepEqual(sentCommands, [{ type: 'ready' }])
 
+  pushState({ shellMode: 'settings', settingsPanel: 'servers' })
+  assert.equal(elements.get('settings-heading').textContent, '切换服务器')
+  assert.equal(elements.get('profiles-section').hidden, false)
+  assert.equal(elements.get('update-section').hidden, true)
+  assert.equal(elements.get('app-version-label').hidden, true)
+  assert.equal(elements.get('update-pill').hidden, true)
   pushState({
-    shellMode: 'toolbar',
+    shellMode: 'settings',
+    settingsPanel: 'update',
     appVersion: '0.5.0',
     update: {
       status: 'recommended',
@@ -471,10 +475,10 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
   assert.equal(elements.get('update-platform').hidden, true)
 
   assert.equal(elements.get('app-version-label').hidden, true)
-  let scrolled = false
-  elements.get('update-section').scrollIntoView = () => { scrolled = true }
-  await elements.get('update-pill').click()
-  assert.equal(scrolled, true)
+  assert.equal(elements.get('settings-heading').textContent, '版本更新')
+  assert.equal(elements.get('update-section').hidden, false)
+  assert.equal(elements.get('profiles-section').hidden, true)
+  assert.equal(elements.get('active-env-badge').hidden, true)
   assert.deepEqual(sentCommands, [{ type: 'ready' }])
 
   await elements.get('download-update-btn').click()
@@ -482,6 +486,7 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
 
   pushState({
     shellMode: 'settings',
+    settingsPanel: 'update',
     appVersion: '0.5.0',
     update: {
       status: 'recommended',
@@ -511,6 +516,7 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
 
   pushState({
     shellMode: 'settings',
+    settingsPanel: 'update',
     appVersion: '0.5.0',
     update: {
       status: 'recommended',
@@ -541,7 +547,7 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
   await elements.get('download-update-btn').click()
   assert.deepEqual(updateActions.at(-1), { action: 'install' })
 
-  // Offline mode hides default official URL and switch-server button, shows them for custom servers
+  // Server switching must still work offline, even without a previous custom profile.
   pushState({
     shellMode: 'offline',
     loading: { active: false },
@@ -550,7 +556,9 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
     error: { kind: 'offline', message: '网络连接不可用，请检查后重试。' },
   })
   assert.equal(elements.get('offline-server').hidden, true)
-  assert.equal(elements.get('offline-settings').hidden, true)
+  assert.equal(elements.get('offline-settings').hidden, false)
+  await elements.get('offline-settings').click()
+  assert.deepEqual(sentCommands.at(-1), { type: 'settings-open' })
 
   pushState({
     shellMode: 'offline',
@@ -577,6 +585,7 @@ test('initializeShell renders state pushes and invokes clarvyShell.updateAction 
   }
   pushState({
     shellMode: 'settings',
+    settingsPanel: 'update',
     appVersion: '0.5.0',
     update: {
       status: 'recommended',

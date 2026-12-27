@@ -57,7 +57,7 @@ describe("CreateProjectDialog", () => {
   });
 
   describe("local folder (desktop)", () => {
-    const desktopUa = "Mozilla/5.0 (Macintosh) ClarvyDesktop/1.2.3 (darwin; arm64)";
+    const desktopUa = "Mozilla/5.0 (Macintosh) ClarvyDesktop/0.6.1 (darwin; arm64)";
     afterEach(() => vi.restoreAllMocks());
     const asDesktop = () => vi.spyOn(navigator, "userAgent", "get").mockReturnValue(desktopUa);
 
@@ -66,7 +66,16 @@ describe("CreateProjectDialog", () => {
       expect(screen.queryByRole("radiogroup", { name: "工作位置" })).toBeNull();
     });
 
-    it("desktop: choosing a local folder allows an empty name, collapses cloud upload, and asks to name it after the folder", async () => {
+    it("folder-first desktop: the cloud form no longer creates a local placeholder", () => {
+      vi.spyOn(navigator, "userAgent", "get").mockReturnValue("ClarvyDesktop/0.6.2 (win32; x64)");
+      render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={vi.fn()} />);
+      expect(screen.getByRole("dialog", { name: "新建云端项目" })).toBeInTheDocument();
+      expect(screen.queryByRole("radiogroup", { name: "工作位置" })).toBeNull();
+      expect(screen.queryByText("创建并选择文件夹")).toBeNull();
+      expect(screen.getByRole("button", { name: "创建并开始" })).toBeDisabled();
+    });
+
+    it("legacy desktop: choosing a local folder allows an empty name, collapses cloud upload, and asks to name it after the folder", async () => {
       asDesktop();
       const onSubmit = vi.fn().mockResolvedValue(true);
       render(<CreateProjectDialog open onOpenChange={() => {}} onSubmit={onSubmit} />);

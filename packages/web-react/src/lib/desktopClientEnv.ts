@@ -39,8 +39,10 @@ export type DesktopShellAction =
   | "browser-login"
   | "settings"
   | "downloads"
+  | "pilot"
   | "local-host"
   | "open-project"
+  | "open-folder-project"
   | "check-update"
   | { type: "open-in-browser"; path: string }
   /** 为项目选择 / 更换本机文件夹（桌面弹原生选择框）。projectId = ChatProject.id。 */
@@ -58,7 +60,7 @@ export interface ProjectFolderBoundDetail {
   projectId: string;
   ok: boolean;
   cancelled: boolean;
-  action: "bind" | "unbind" | "reveal";
+  action: "bind" | "unbind" | "reveal" | "open";
   folderName: string | null;
   deviceId: string | null;
   /** 桌面侧短错误码（login-required / workspace-failed / no-permission …）。 */
@@ -69,7 +71,7 @@ export function parseProjectFolderBoundDetail(raw: unknown): ProjectFolderBoundD
   if (!raw || typeof raw !== "object") return null;
   const d = raw as Record<string, unknown>;
   if (typeof d.projectId !== "string" || !d.projectId) return null;
-  const action = d.action === "unbind" || d.action === "reveal" ? d.action : "bind";
+  const action = d.action === "unbind" || d.action === "reveal" || d.action === "open" ? d.action : "bind";
   return {
     projectId: d.projectId,
     ok: d.ok === true,
@@ -116,6 +118,8 @@ export function projectFolderErrorMessage(code: string | null): string | null {
       return null;
     case "login-required":
       return "请先在桌面版登录并连接这台电脑，再关联本机文件夹";
+    case "sync-failed":
+      return "文件夹关联已在本机更新，但未能同步。请检查网络后重试。";
     case "profile-changed":
       return "账号已切换，请重新操作";
     default:
@@ -169,11 +173,35 @@ export async function detectVisitorMacArch(userAgent?: string): Promise<DesktopA
   return null;
 }
 
+/** 只有能确定壳版本时才投放新版原生入口；未知版本不可按「无需升级」推断。 */
+export function desktopVersionAtLeast(
+  minimumVersion: string,
+  env: ClientEnvironment = getClientEnvironment(),
+): boolean {
+  if (!env.isDesktopApp) return false;
+  const current = parseSemver(env.desktopVersion);
+  const minimum = parseSemver(minimumVersion);
+  return !!current && !!minimum && compareSemver(current, minimum) >= 0;
+}
+
+/** 0.5.7 起才支持网页触发 Pilot。仅显示默认键位；系统快捷键冲突时仍可点击。 */
+export function desktopPilotShortcut(env: ClientEnvironment): string | null {
+  if (!desktopVersionAtLeast("0.5.7", env)) return null;
+  if (env.desktopPlatform === "win32") return "Ctrl+Shift+空格";
+  if (env.desktopPlatform === "darwin") return "⌘+Shift+空格";
+  return null;
+}
+
+/** 0.6.2 起原生先选文件夹、授权成功才创建项目。旧壳仍用「先建项目再关联」。 */
+export const supportsFolderProjects = () => desktopVersionAtLeast("0.6.2");
+
 export function resolveDesktopShellActionPath(action: DesktopShellAction): string {
   if (action === "browser-login") return "/__desktop/auth/browser-login";
   if (action === "settings") return "/__desktop/settings";
   if (action === "downloads") return "/__desktop/downloads";
+  if (action === "pilot") return "/__desktop/pilot";
   if (action === "open-project") return "/__desktop/open-project";
+  if (action === "open-folder-project") return "/__desktop/open-folder-project";
   if (action === "local-host") return "/__desktop/local-host";
   if (action === "check-update") return "/__desktop/check-update";
   if (action.type !== "open-in-browser") {
@@ -192,6 +220,8 @@ export function resolveDesktopShellActionPath(action: DesktopShellAction): strin
  */
 export function triggerDesktopShellAction(action: DesktopShellAction): boolean {
   if (!isRunningInDesktopApp() || typeof window === "undefined") return false;
+  if (action === "open-folder-project" && !supportsFolderProjects()) return false;
+  if (action === "pilot" && !desktopPilotShortcut(getClientEnvironment())) return false;
   const targetPath = resolveDesktopShellActionPath(action);
   try {
     window.open(targetPath, "_blank");

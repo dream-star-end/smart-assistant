@@ -145,6 +145,10 @@ export function createProjectRootsStore({
       const doc = await load()
       return doc.projects
     },
+    async projectIdsForPath(rootPath) {
+      const projects = await this.getProjects()
+      return Object.keys(projects).filter(id => samePath(projects[id], rootPath))
+    },
     async getProjectPath(projectId) {
       if (!isValidProjectId(projectId)) return null
       const projects = await this.getProjects()

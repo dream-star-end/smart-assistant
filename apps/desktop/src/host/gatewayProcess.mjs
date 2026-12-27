@@ -5,7 +5,7 @@ import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FORBIDDEN_GATEWAY_ENV, randomHex, createLahToken, stripForbiddenGatewayEnv } from './tokens.mjs'
-import { DESKTOP_EXEC_ENV_ENGINES, buildDesktopExecGatewayEnv } from './desktopGatewayProfile.mjs'
+import { DESKTOP_EXEC_ENV_ENGINES, buildDesktopExecGatewayEnv, normalizeDesktopPermissionMode } from './desktopGatewayProfile.mjs'
 import { desktopBaseEnvironment, desktopStartupFailure, verifyGatewayHealth } from './desktopExecution.mjs'
 
 export const GATEWAY_PORT = 18789
@@ -108,6 +108,7 @@ export function buildGatewayEnv({
   authorityKeyring,
   containerId,
   userId,
+  permissionMode,
   extraEnv = {},
 }) {
   const resolvedMasterPort = Number(masterProxyPort) || 18792
@@ -133,6 +134,12 @@ export function buildGatewayEnv({
     }),
   })
   for (const key of FORBIDDEN_GATEWAY_ENV) delete env[key]
+  // Only the Host's selected mode is authoritative, never the shell or an
+  // extra environment overlay. Windows folds variable names at process spawn.
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === 'OC_DESKTOP_PERMISSION_MODE') delete env[key]
+  }
+  env.OC_DESKTOP_PERMISSION_MODE = normalizeDesktopPermissionMode(permissionMode)
   // These values are supplied by Host from the authenticated desktop control
   // plane.  They are deliberately applied *after* stripForbiddenGatewayEnv so
   // user-controlled base/extra env cannot impersonate a container identity.
@@ -240,6 +247,7 @@ export function createGatewayProcess({
   authorityKeyring,
   containerId,
   userId,
+  getPermissionMode,
   extraEnv = {},
   cwd,
   healthzPath = '/healthz',
@@ -392,6 +400,7 @@ export function createGatewayProcess({
       authorityKeyring,
       containerId,
       userId,
+      permissionMode: getPermissionMode?.(),
       extraEnv: currentExtraEnv,
     })
     // Windows de-duplicates env keys case-insensitively at spawn.

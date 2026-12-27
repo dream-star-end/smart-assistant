@@ -375,6 +375,7 @@ function AppChatTimeline(
     <LazyBoundary fallback={<MessageListSkeleton slow={false} />}>
       <AppChatLiveTimelineLazy
         demo={props.demo}
+        execution={props.assistant.enabled ? undefined : props.chat.execution}
         activeId={activeId}
         activeSess={props.activeSess}
         teamLeaderActive={props.teamLeaderActive}

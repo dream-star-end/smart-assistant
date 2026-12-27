@@ -80,6 +80,7 @@ export type SidebarProjectData = {
 export type SidebarProjectActions = {
   onToggleProjectCollapsed?: (id: string) => void;
   onCreateProject?: () => void;
+  onOpenFolderProject?: () => void;
   onRenameProject?: (p: ChatProject) => void;
   onDeleteProject?: (p: ChatProject) => void;
   /** 在指定项目下直接新建会话（真实项目组专用，default 未分类走顶部 onNew）。 */

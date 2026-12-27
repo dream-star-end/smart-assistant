@@ -553,11 +553,22 @@ export function createSmokeRunner({
       'recovered product view did not accept real pointer input',
     )
 
-    menuTemplate.find(item => item.id === 'open-desktop-settings').click()
+    await productContents.executeJavaScript(`window.addEventListener('clarvy:open-settings', event => {
+      event.preventDefault()
+      document.body.dataset.settingsOpened = 'yes'
+    }, { once: true })`)
+    menuTemplate.find(item => item.id === 'open-settings').click()
+    await waitForCondition(
+      () => productContents.executeJavaScript("document.body.dataset.settingsOpened === 'yes'"),
+      'settings menu did not reach the product settings center',
+    )
+    assertNativeFrame(window, smokeShellView, smokeProductView)
+    await shellContents.executeJavaScript("window.auroraDesktop.send({ type: 'settings-open' })")
     await waitForCondition(
       async () => smokeShellView.getVisible() && shellContents.isFocused() &&
-        (await shellContents.executeJavaScript("document.activeElement?.id === 'settings-close'")),
-      'native settings menu did not focus the trusted settings view',
+        (await shellContents.executeJavaScript(`document.activeElement?.id === 'settings-close' &&
+          !document.querySelector('#profiles-section').hidden && document.querySelector('#update-section').hidden`)),
+      'server recovery did not focus the trusted server picker',
     )
     await clickElementWithInput(window, shellContents, '#settings-close')
     await waitForCondition(() => productContents.isFocused(), 'closing settings lost product focus')

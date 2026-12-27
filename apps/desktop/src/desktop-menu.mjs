@@ -65,12 +65,8 @@ export const DESKTOP_COMMANDS = Object.freeze([
 ])
 
 const DESKTOP_EXTRA_ACTION_NAMES = [
-  'remoteAccess',
-  'openLocalSettings',
   'openMainSettings',
-  'openDesktopSettings',
   'openSettings',
-  'toggleAutoLaunch',
   'checkUpdates',
   'installUpdate',
   'showAbout',
@@ -123,85 +119,41 @@ function hasDesktopExtraActions(options = {}) {
   return DESKTOP_EXTRA_ACTION_NAMES.some((name) => typeof actions[name] === 'function')
 }
 
-function buildDesktopExtraMenuItems({
-  actions = {},
-  settings = {},
-  update = null,
-  updateDownload = null,
-  omitAbout = false,
-  omitSettings = false,
-} = {}) {
-  const updateItem = resolveUpdateMenuPresentation({ update, updateDownload })
-  const triggerMainSettings = () => {
-    if (typeof actions.openMainSettings === 'function') actions.openMainSettings()
-    else if (typeof actions.openSettings === 'function') actions.openSettings()
+function buildSettingsItem(actions, id = 'open-settings') {
+  return {
+    id,
+    label: '设置…',
+    accelerator: 'CmdOrCtrl+,',
+    registerAccelerator: false,
+    click: () => {
+      if (typeof actions.openMainSettings === 'function') actions.openMainSettings()
+      else actions.openSettings?.()
+    },
   }
-  const triggerDesktopSettings = () => {
-    if (typeof actions.openDesktopSettings === 'function') actions.openDesktopSettings()
-    else if (typeof actions.openSettings === 'function') actions.openSettings()
+}
+
+function buildUpdateItem({ actions = {}, update, updateDownload }) {
+  const item = resolveUpdateMenuPresentation({ update, updateDownload })
+  return {
+    id: 'check-updates',
+    label: item.label,
+    click: () => {
+      if (item.mode === 'install' && typeof actions.installUpdate === 'function') actions.installUpdate()
+      else actions.checkUpdates?.()
+    },
   }
+}
+
+function buildDesktopExtraMenuItems(options) {
   return [
-    ...(typeof actions.remoteAccess === 'function' ? [{
-      id: 'remote-access', label: '跨设备访问…', click: actions.remoteAccess,
-    }] : []),
-    ...(omitSettings ? [] : [{
-      id: 'open-settings',
-      label: '设置…',
-      accelerator: 'CmdOrCtrl+,',
-      registerAccelerator: false,
-      click: triggerMainSettings,
-    }]),
-    {
-      id: 'open-local-settings',
-      label: '我的电脑设置…',
-      click: () => {
-        if (typeof actions.openLocalSettings === 'function') actions.openLocalSettings()
-      },
-    },
-    {
-      id: 'open-desktop-settings',
-      label: '桌面端设置…',
-      click: triggerDesktopSettings,
-    },
-    {
-      id: 'toggle-auto-launch',
-      type: 'checkbox',
-      label: '开机自启',
-      checked: settings.autoLaunch === true,
-      click: (menuItem) => {
-        if (typeof actions.toggleAutoLaunch === 'function') {
-          actions.toggleAutoLaunch(menuItem?.checked === true)
-        }
-      },
-    },
+    buildSettingsItem(options.actions ?? {}),
     { type: 'separator' },
+    buildUpdateItem(options),
     {
-      id: 'check-updates',
-      label: updateItem.label,
-      click: () => {
-        if (updateItem.mode === 'install') {
-          if (typeof actions.installUpdate === 'function') actions.installUpdate()
-          else if (typeof actions.openDesktopSettings === 'function') actions.openDesktopSettings()
-          else if (typeof actions.openSettings === 'function') actions.openSettings()
-          else if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
-          return
-        }
-        if (updateItem.mode === 'open-settings') {
-          if (typeof actions.openDesktopSettings === 'function') actions.openDesktopSettings()
-          else if (typeof actions.openSettings === 'function') actions.openSettings()
-          else if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
-          return
-        }
-        if (typeof actions.checkUpdates === 'function') actions.checkUpdates()
-      },
-    },
-    ...(omitAbout ? [] : [{
       id: 'show-about',
       label: '关于从简',
-      click: () => {
-        if (typeof actions.showAbout === 'function') actions.showAbout()
-      },
-    }]),
+      click: () => options.actions?.showAbout?.(),
+    },
   ]
 }
 
@@ -304,19 +256,7 @@ function buildMacAppMenu(options = {}) {
         }
       : { id: 'app-about', label: '关于从简', role: 'about' }
   const settingsItems = hasDesktopExtraActions(options)
-    ? [
-        { type: 'separator' },
-        {
-          id: 'app-settings',
-          label: '设置…',
-          accelerator: 'CmdOrCtrl+,',
-          registerAccelerator: false,
-          click: () => {
-            if (typeof actions.openMainSettings === 'function') actions.openMainSettings()
-            else if (typeof actions.openSettings === 'function') actions.openSettings()
-          },
-        },
-      ]
+    ? [buildUpdateItem(options), { type: 'separator' }, buildSettingsItem(actions, 'app-settings')]
     : []
   return {
     label: '从简',
@@ -390,22 +330,9 @@ export function buildApplicationMenuTemplate(options = {}) {
       submenu: viewSubmenu,
     },
   ]
-  const macPrefix = platform === 'darwin' ? [buildMacAppMenu(options)] : []
-  const macWindowSuffix = platform === 'darwin' ? [buildMacWindowMenu()] : []
-  if (!hasDesktopExtraActions(options)) return [...macPrefix, ...base, ...macWindowSuffix]
-  return [
-    ...macPrefix,
-    ...base,
-    ...macWindowSuffix,
-    {
-      label: '设置',
-      submenu: buildDesktopExtraMenuItems({
-        ...options,
-        omitAbout: platform === 'darwin',
-        omitSettings: platform === 'darwin',
-      }),
-    },
-  ]
+  if (platform === 'darwin') return [buildMacAppMenu(options), ...base, buildMacWindowMenu()]
+  if (!hasDesktopExtraActions(options)) return base
+  return [...base, { label: '设置', submenu: buildDesktopExtraMenuItems(options) }]
 }
 
 export function applyNavigationEnabled(menu, navigation = {}) {

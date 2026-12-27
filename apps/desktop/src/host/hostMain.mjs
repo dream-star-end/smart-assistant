@@ -52,7 +52,6 @@ async function main() {
   let runtime = null
   let shuttingDown = false
   let pendingWorkspaceRoots = null
-  let pendingAllowRemoteApproval = false
   const brokerSessions = new Map()
 
   function createIpcGatewayBroker() {
@@ -245,8 +244,9 @@ async function main() {
         return
       }
       if (raw.type === ElectronToHost.SET_APPROVAL_MODE || raw.type === 'SET_APPROVAL_MODE') {
-        pendingAllowRemoteApproval = raw.allowRemoteApproval === true
-        runtime?.setRemoteApprovalAllowed?.(pendingAllowRemoteApproval)
+        // Supervisor replays both options in START on startup or restart.
+        runtime?.setRemoteApprovalAllowed(raw.allowRemoteApproval === true)
+        runtime?.setPermissionMode(raw.permissionMode)
         return
       }
       if (raw.type === ElectronToHost.START || raw.type === ElectronToHost.ENROLL_RESULT) {
@@ -300,7 +300,8 @@ async function main() {
           onUpdateRequired: (info) => send({ type: HostToElectron.ERROR, code: 'UPDATE_REQUIRED', ...info }),
           onApprovalRequest: (info) => send({ type: HostToElectron.APPROVAL_REQUEST, ...info }),
           onApprovalResolved: (info) => send({ type: HostToElectron.APPROVAL_RESOLVED, ...info }),
-          allowRemoteApproval: config.allowRemoteApproval === true || pendingAllowRemoteApproval === true,
+          allowRemoteApproval: config.allowRemoteApproval === true,
+          permissionMode: config.permissionMode,
           onFallback: (info) => send({ type: HostToElectron.FALLBACK, ...info }),
           onEvent: (event, extra) => {
             if (event === 'workspace_denied') hostLog.warn('workspace_denied', extra)

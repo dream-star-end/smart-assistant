@@ -828,7 +828,7 @@ describe("CommandPalette", () => {
     expect(onSelectModel).not.toHaveBeenCalled();
   });
 
-  it("U6: 仅在桌面端注入「下载记录」与「桌面版设置 / 切换服务器」命令项，Web 端零变化", () => {
+  it("桌面端可搜桌面助手、下载记录，原桌面设置关键词仅指向主设置", () => {
     const origUa = navigator.userAgent;
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     try {
@@ -841,14 +841,21 @@ describe("CommandPalette", () => {
       type(web.input, ">下载");
       expect(document.querySelector('[data-palette-key="action:desktop-downloads"]')).toBeNull();
       expect(document.querySelector('[data-palette-key="action:desktop-settings"]')).toBeNull();
+      type(web.input, ">切换服务器");
+      expect(keys()).not.toContain("action:open-settings");
+      type(web.input, ">Skydive");
+      expect(keys()).not.toContain("action:desktop-pilot");
       web.unmount();
 
-      // 2. Electron 桌面端（Windows）：展示下载记录 (Ctrl+J) 与 桌面版设置 / 切换服务器
+      // 2. Windows：旧壳保留下载、通过主设置管理本机，不投放不支持的动作。
       Object.defineProperty(navigator, "userAgent", {
         value: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
         configurable: true,
       });
-      const desk = setup({ onOpenSettings: vi.fn() });
+      const onOpenSettings = vi.fn();
+      const desk = setup({ onOpenSettings });
+      type(desk.input, ">桌面助手");
+      expect(keys()).not.toContain("action:desktop-pilot");
       type(desk.input, ">下载");
       const dlOpt = document.querySelector('[data-palette-key="action:desktop-downloads"]') as HTMLElement;
       expect(dlOpt).not.toBeNull();
@@ -857,11 +864,27 @@ describe("CommandPalette", () => {
       expect(openSpy).toHaveBeenCalledWith("/__desktop/downloads", "_blank");
 
       type(desk.input, ">切换服务器");
-      const setOpt = document.querySelector('[data-palette-key="action:desktop-settings"]') as HTMLElement;
-      expect(setOpt).not.toBeNull();
-      expect(setOpt).toHaveTextContent("桌面版设置 / 切换服务器");
-      fireEvent.click(setOpt);
-      expect(openSpy).toHaveBeenCalledWith("/__desktop/settings", "_blank");
+      expect(keys()).not.toContain("action:desktop-settings");
+      fireEvent.click(screen.getByText("打开设置"));
+      expect(onOpenSettings).toHaveBeenCalledOnce();
+      expect(openSpy).not.toHaveBeenCalledWith("/__desktop/settings", "_blank");
+      desk.unmount();
+
+      // 3. 新版 macOS：中英文关键词均直达同一个助手。
+      Object.defineProperty(navigator, "userAgent", {
+        value: "ClarvyDesktop/0.6.1 (darwin; arm64)",
+        configurable: true,
+      });
+      const mac = setup();
+      type(mac.input, ">");
+      expect(screen.getByRole("option", { name: /桌面助手/ })).toHaveTextContent("⌘+Shift+空格");
+      for (const query of ["Skydive", "Pilot", "桌面助手", "看屏"]) {
+        type(mac.input, query === "Skydive" ? query : `>${query}`);
+        expect(keys()).toContain("action:desktop-pilot");
+      }
+      const item = screen.getByRole("option", { name: /桌面助手/ });
+      fireEvent.click(item);
+      expect(openSpy).toHaveBeenLastCalledWith("/__desktop/pilot", "_blank");
     } finally {
       Object.defineProperty(navigator, "userAgent", { value: origUa, configurable: true });
       openSpy.mockRestore();

@@ -192,7 +192,7 @@ test('needsApproval permission_request is not forwarded to the product tunnel', 
   })
   const other = JSON.stringify({ type: 'outbound.message', text: 'hi' })
   assert.equal(shouldForwardGatewayFrame(destructive, false), false)
-  assert.equal(shouldForwardGatewayFrame(readonly, false), true)
+  assert.equal(shouldForwardGatewayFrame(readonly, false), false)
   assert.equal(shouldForwardGatewayFrame(other, false), true)
   assert.equal(shouldForwardGatewayFrame(destructive, true), true)
 })

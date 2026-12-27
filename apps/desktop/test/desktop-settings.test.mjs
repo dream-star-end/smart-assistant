@@ -213,3 +213,25 @@ test('DesktopSettingsStore links remoteAccess with tray persistence unless user 
   assert.equal(store.closeToTrayExplicit, true)
   assert.equal(store.shouldKeepInTray({ localBridgeActive: true }), false)
 })
+
+test('same-server remote access is isolated per device, including a legacy upgrade and re-enrollment', async () => {
+  let file
+  const fsImpl = {
+    mkdir: async () => {}, rename: async () => {},
+    writeFile: async (_, data) => { file = data }, readFile: async () => file,
+  }
+  const store = new DesktopSettingsStore({ userDataPath: 'settings-test', fsImpl })
+  await store.setRemoteAccessEnabled(true, 'prod')
+  assert.equal(await store.restoreRemoteAccess('prod', 'new', false), false)
+  assert.equal(await store.restoreRemoteAccess('prod', 'first', true), true)
+  assert.equal(store.getRemoteAccessForProfile(), false)
+  assert.equal(await store.restoreRemoteAccess('prod', 'other', true), false)
+  await store.setRemoteAccessEnabled(true, 'prod', 'other')
+  await store.setRemoteAccessEnabled(false, 'prod', 'first')
+  const reloaded = new DesktopSettingsStore({ userDataPath: 'settings-test', fsImpl })
+  await reloaded.load()
+  assert.equal(await reloaded.restoreRemoteAccess('prod', 'first', true), false)
+  assert.equal(await reloaded.restoreRemoteAccess('prod', 'other', true), true)
+  assert.equal(await reloaded.restoreRemoteAccess('prod', 'repaired', false), false)
+  assert.equal(await reloaded.restoreRemoteAccess('corp', 'other', true), false)
+})

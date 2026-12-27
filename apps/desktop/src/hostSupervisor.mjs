@@ -1,6 +1,7 @@
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ElectronToHost, HostToElectron, HOST_IPC_VERSION, isIpcRecord } from './host/ipc.mjs'
+import { normalizeDesktopPermissionMode } from './host/desktopGatewayProfile.mjs'
 import { killProcessTree } from './host/gatewayProcess.mjs'
 import { spawnHostProcess } from './host/hostTransport.mjs'
 import { TunnelState } from './tunnel/tunnelClient.mjs'
@@ -526,13 +527,13 @@ export function createHostSupervisor({
     return sendApprovalResult(resp, approvedArg, options)
   }
 
-  function setApprovalMode({ allowRemoteApproval = false } = {}) {
-    const allowed = allowRemoteApproval === true
-    pendingConfig = { ...(pendingConfig || {}), allowRemoteApproval: allowed }
-    return send({
-      type: ElectronToHost.SET_APPROVAL_MODE,
-      allowRemoteApproval: allowed,
-    })
+  function setApprovalMode({ allowRemoteApproval = false, permissionMode = pendingConfig?.permissionMode } = {}) {
+    const mode = {
+      allowRemoteApproval: allowRemoteApproval === true,
+      permissionMode: normalizeDesktopPermissionMode(permissionMode),
+    }
+    pendingConfig = { ...(pendingConfig || {}), ...mode }
+    return send({ type: ElectronToHost.SET_APPROVAL_MODE, ...mode })
   }
 
   function isRunning() {

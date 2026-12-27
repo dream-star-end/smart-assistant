@@ -6,7 +6,6 @@ import {
   LifeBuoy,
   Monitor,
   Moon,
-  SlidersHorizontal,
   Sparkles,
   Sun,
 } from "lucide-react";
@@ -280,45 +279,27 @@ export function AccountMenuContent({
 
       {/* 3b. 桌面端直达入口（零高度菜单栏的鼠标可达路径，仅桌面壳渲染，Web 端零变化） */}
       {desktopApp && (
-        <>
-          <DropdownMenuItem
-            data-product-control
-            data-testid="account-menu-desktop-downloads"
-            onSelect={() => {
-              triggerDesktopShellAction("downloads");
-            }}
-            style={nextStagger()}
-            className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
+        <DropdownMenuItem
+          data-product-control
+          data-testid="account-menu-desktop-downloads"
+          onSelect={() => {
+            triggerDesktopShellAction("downloads");
+          }}
+          style={nextStagger()}
+          className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
+        >
+          <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
+            <Download size={16} strokeWidth={1.65} />
+          </span>
+          <span className="flex-1 text-body font-medium text-fg">下载记录</span>
+          <kbd
+            aria-hidden="true"
+            data-testid="account-menu-desktop-downloads-shortcut"
+            className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint"
           >
-            <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-              <Download size={16} strokeWidth={1.65} />
-            </span>
-            <span className="flex-1 text-body font-medium text-fg">下载记录</span>
-            <kbd
-              aria-hidden="true"
-              data-testid="account-menu-desktop-downloads-shortcut"
-              className="ml-auto shrink-0 font-mono text-micro font-normal tracking-tight text-faint"
-            >
-              {downloadsShortcutLabel()}
-            </kbd>
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            data-product-control
-            data-testid="account-menu-desktop-settings"
-            onSelect={() => {
-              triggerDesktopShellAction("settings");
-            }}
-            style={nextStagger()}
-            className="oc-spring-press oc-stagger-in h-9 gap-2.5 rounded-lg px-2.5"
-          >
-            <span className="flex size-5 shrink-0 items-center justify-center text-muted" aria-hidden>
-              <SlidersHorizontal size={16} strokeWidth={1.65} />
-            </span>
-            <span className="min-w-0 flex-1 truncate text-body font-medium text-fg">
-              桌面版设置 / 切换服务器
-            </span>
-          </DropdownMenuItem>
-        </>
+            {downloadsShortcutLabel()}
+          </kbd>
+        </DropdownMenuItem>
       )}
 
       {/* 4. 帮助与反馈（合并帮助案例 / 意见反馈 / 更新日志） */}

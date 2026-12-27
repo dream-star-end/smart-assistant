@@ -566,7 +566,7 @@ describe("DesktopDevicesSection", () => {
     expect(screen.queryByTestId("desktop-devices-empty")).toBeNull();
   });
 
-  test("仅限本机的电脑显示「仅限该电脑」，诊断信息折叠收进次级入口；桌面端提供直达开启按钮", async () => {
+  test("仅限本机的电脑显示授权指引；不能把当前 PC 的授权入口错当成远程电脑的开关", async () => {
     Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 Chrome/136.0.0.0", configurable: true });
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
     const device = { ...ACTIVE_DEVICES.devices[0]!, id: "dev-linux-1", platform: "sim", online: false, local_only: true };
@@ -590,7 +590,7 @@ describe("DesktopDevicesSection", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringContaining("设备 ID：dev-linux-1")));
     unmount();
 
-    // 桌面端提供直达按钮开启跨设备使用
+    // 另一台电脑没有跨设备授权，不能打开当前电脑的设置来冒充远程授权。
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.3 (darwin; arm64)",
       configurable: true,
@@ -598,10 +598,10 @@ describe("DesktopDevicesSection", () => {
     const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
     resetDesktopExecutionEnvStoreForTest();
     render(<DesktopDevicesSection auth={auth} />);
-    const allowBtn = await screen.findByTestId("desktop-device-allow-remote-dev-linux-1");
-    expect(allowBtn).toHaveTextContent("开启跨设备访问");
-    fireEvent.click(allowBtn);
-    expect(openSpy).toHaveBeenCalledWith("/__desktop/local-host", "_blank");
+    const remoteRow = within(await screen.findByTestId("desktop-device-dev-linux-1"));
+    expect(remoteRow.getByText(/允许同账号跨设备访问/)).toBeVisible();
+    expect(remoteRow.queryByRole("button", { name: /开启跨设备访问|暂停|启用/ })).toBeNull();
+    expect(openSpy).not.toHaveBeenCalled();
   });
 
   test("桌面端本机未启用时主按钮直接显示「启用这台电脑」，点击直达并监听状态变化自动刷新", async () => {
@@ -668,5 +668,145 @@ describe("DesktopDevicesSection", () => {
     fireEvent.click(screen.getByTestId("desktop-action-local-host"));
     expect(onCloseSettings).toHaveBeenCalledTimes(2);
     expect(openSpy).toHaveBeenLastCalledWith("/__desktop/local-host", "_blank");
+  });
+});
+
+describe("桌面版统一设置", () => {
+  const nativeState = {
+    phase: "ready", message: "", signedIn: true, autoLaunch: false, closeToTray: true,
+    remoteAccess: false, permissionMode: "default",
+    folders: [
+      { id: "folder-id-1", name: "工作目录", available: true },
+      { id: "folder-id-2", name: "移走的文件夹", available: false },
+    ],
+  };
+
+  function setupDesktop(killSwitch = false) {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.6.2 (win32; x64)", configurable: true,
+    });
+    vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
+    vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
+      ...ACTIVE_DEVICES,
+      kill_switch: killSwitch,
+      native_local: { version: 1, account: "3", state: "ready", device_id: "dev-win-1" },
+      devices: [ACTIVE_DEVICES.devices[0]!, {
+        ...ACTIVE_DEVICES.devices[0]!, id: "other", public_name: "另一台电脑", online: false, local_only: true,
+      }],
+    });
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    render(<DesktopDevicesSection auth={auth} />);
+    return (op: string, state: typeof nativeState | null = nativeState) => {
+      const url = new URL(String(open.mock.calls.at(-1)?.[0]), location.origin);
+      expect(url.pathname).toBe("/__desktop/preferences");
+      expect(url.searchParams.get("op")).toBe(op);
+      if (op !== "refresh") expect(url.searchParams.get("scope")).toBe("account-scope");
+      act(() => {
+        window.dispatchEvent(new CustomEvent("clarvy:desktop-preferences", {
+          detail: { request: url.searchParams.get("request"), scope: "account-scope", state },
+        }));
+      });
+      return url.searchParams;
+    };
+  }
+
+  test("主设置只保留两档审批，收到原生回执前不升级权限，取消时保持原值", async () => {
+    const respond = setupDesktop();
+    respond("refresh");
+    await screen.findByTestId("desktop-device-dev-win-1");
+    expect(screen.queryByTestId("desktop-action-settings")).toBeNull();
+    expect(screen.queryByTestId("desktop-action-local-host")).toBeNull();
+    expect(screen.queryByTestId("desktop-download-card")).toBeNull();
+    expect(screen.getAllByRole("radio")).toHaveLength(2);
+    const automatic = screen.getByRole("radio", { name: "自动审批" });
+    const full = screen.getByRole("radio", { name: "完全允许" });
+    expect(automatic).toBeChecked();
+    expect(screen.getByText(/高风险操作在对话中向你确认/)).toBeVisible();
+    fireEvent.click(full);
+    expect(automatic).toBeChecked();
+    expect(full).toBeDisabled();
+    respond("full-access");
+    expect(automatic).toBeChecked();
+    fireEvent.click(full);
+    respond("full-access", { ...nativeState, permissionMode: "bypassPermissions" });
+    expect(full).toBeChecked();
+    fireEvent.click(automatic);
+    respond("automatic");
+    expect(automatic).toBeChecked();
+  });
+
+  test("只调整当前电脑，不对远端设备显示本机开关；授权按不透明文件夹 ID 操作", async () => {
+    const respond = setupDesktop();
+    respond("refresh");
+    const remote = within(await screen.findByTestId("desktop-device-other"));
+    expect(remote.getByText(/允许同账号跨设备访问/)).toBeVisible();
+    expect(remote.queryByRole("switch")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "暂停" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("switch", { name: "允许同账号跨设备访问" }));
+    respond("remote-on", { ...nativeState, remoteAccess: true });
+    expect(screen.getByRole("switch", { name: "允许同账号跨设备访问" })).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "移除授权 工作目录" }));
+    expect(respond("remove-folder").get("folder")).toBe("folder-id-1");
+    fireEvent.click(screen.getByRole("button", { name: "重新定位 移走的文件夹" }));
+    expect(respond("relocate-folder").get("folder")).toBe("folder-id-2");
+    fireEvent.click(screen.getByRole("button", { name: "暂停" }));
+    respond("pause", { ...nativeState, phase: "paused" });
+    fireEvent.click(screen.getByRole("button", { name: "启用这台电脑" }));
+    respond("connect", { ...nativeState, phase: "folder", folders: [] });
+    expect(screen.getByText("等待添加文件夹")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "重试连接" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "添加文件夹" }));
+    respond("add-folder");
+  });
+
+  test("检查更新、开机和托盘偏好留在设置内；服务器和诊断按需展开", async () => {
+    const respond = setupDesktop();
+    respond("refresh");
+    await screen.findByTestId("desktop-device-dev-win-1");
+    fireEvent.click(screen.getByRole("switch", { name: "开机自动启动" }));
+    respond("autostart-on", { ...nativeState, autoLaunch: true });
+    expect(screen.getByRole("switch", { name: "开机自动启动" })).toBeChecked();
+    fireEvent.click(screen.getByRole("switch", { name: /最小化到托盘/ }));
+    respond("tray-off");
+    fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
+    respond("update");
+    const advanced = screen.getByText("服务器与诊断");
+    expect(advanced.closest("details")?.open).toBe(false);
+    fireEvent.click(advanced);
+    fireEvent.click(screen.getByRole("button", { name: "管理服务器" }));
+    respond("servers");
+    const prefs = within(screen.getByTestId("desktop-preferences"));
+    fireEvent.click(prefs.getByRole("button", { name: "复制诊断信息" }));
+    respond("diagnostics");
+  });
+
+  test("服务维护期间不扩大授权，但仍允许撤回已保存的完全允许和跨设备访问", async () => {
+    const respond = setupDesktop(true);
+    respond("refresh", { ...nativeState, permissionMode: "bypassPermissions", remoteAccess: true });
+    await screen.findByTestId("desktop-killswitch-alert");
+    expect(screen.getByRole("button", { name: "添加文件夹" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("radio", { name: "自动审批" }));
+    respond("automatic", { ...nativeState, remoteAccess: true });
+    expect(screen.getByRole("radio", { name: "完全允许" })).toBeDisabled();
+    const access = screen.getByRole("switch", { name: "允许同账号跨设备访问" });
+    fireEvent.click(access);
+    respond("remote-off");
+    expect(access).not.toBeChecked();
+    expect(access).toBeDisabled();
+  });
+
+  test("读取失败不给伪造默认值，重试后区分本机重新授权和服务重绑", async () => {
+    const respond = setupDesktop();
+    respond("refresh", null);
+    await screen.findByTestId("desktop-device-dev-win-1");
+    expect(screen.queryByRole("radio")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    respond("refresh", { ...nativeState, phase: "revoked" });
+    expect(screen.getByRole("radio", { name: "完全允许" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "重新授权" }));
+    respond("connect", { ...nativeState, phase: "pin-changed" });
+    fireEvent.click(screen.getByRole("button", { name: "重新绑定" }));
+    respond("rebind");
+    expect(screen.getByText("已就绪")).toBeVisible();
   });
 });

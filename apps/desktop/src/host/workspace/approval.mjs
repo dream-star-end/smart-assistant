@@ -901,9 +901,12 @@ export function createApprovalController({
     return result
   }
 
-  async function requestApproval({ kind, detail = {}, command, onCreated } = {}) {
+  async function requestApproval({ kind, detail = {}, command, onCreated, expiresAt } = {}) {
     const classified = classifyDestructiveOp({ kind, detail, command })
     const id = randomOpId()
+    const createdAt = now()
+    const deadlineAt = Math.min(createdAt + timeoutMs, Number.isFinite(expiresAt) ? expiresAt : Number.POSITIVE_INFINITY)
+    if (deadlineAt <= createdAt) return { id, approved: false, reason: 'timeout' }
     const request = {
       id,
       kind: kind || classified.reason,
@@ -912,13 +915,14 @@ export function createApprovalController({
       needsApproval: classified.needsApproval,
       classified: classified.reason,
       readOnly: classified.readOnly === true,
-      createdAt: now(),
+      createdAt,
+      deadlineAt,
     }
 
     const outcome = await new Promise((resolve) => {
       const timer = setTimer(() => {
         finish(id, false, 'timeout')
-      }, timeoutMs)
+      }, deadlineAt - createdAt)
       pending.set(id, { ...request, timer, resolve })
       try {
         onCreated?.(request)
@@ -937,7 +941,9 @@ export function createApprovalController({
     requestApproval,
     approve(id, options = {}) {
       if (typeof id !== 'string' || id.length === 0) return { ok: false, error: 'invalid-id', approved: false }
-      if (!pending.has(id)) return { ok: false, error: 'unknown-op', approved: false }
+      const request = pending.get(id)
+      if (!request) return { ok: false, error: 'unknown-op', approved: false }
+      if (now() >= request.deadlineAt) return finish(id, false, 'timeout')
       const scope = options?.scope === 'session' ? 'session' : 'once'
       return finish(id, true, 'approved', { scope })
     },

@@ -4,7 +4,7 @@ import { ToastProvider } from "../components/ui";
 import { ApiError, api } from "../lib/api";
 import { createMemoryAuthSession } from "../lib/authSession";
 import type { ChatProject } from "../lib/types";
-import { PROJECTS_RETRY_MS, useChatProjects } from "./useChatProjects";
+import { PROJECTS_RETRY_MS, useChatProjects, useFolderProjectHandoff } from "./useChatProjects";
 
 afterEach(() => {
   cleanup();
@@ -419,5 +419,89 @@ describe("useChatProjects archive / pin / fenced delete / restore", () => {
       await result.current.setProjectArchived(bound, true);
     });
     expect(result.current.projects[0]?.archivedAt ?? null).toBe(null);
+  });
+});
+
+describe("folder project handoff", () => {
+  test("a late pre-picker list cannot erase a project opened by the native shell", async () => {
+    let finish!: (projects: ChatProject[]) => void;
+    const old = new Promise<ChatProject[]>(resolve => { finish = resolve; });
+    vi.spyOn(api, "listChatProjects").mockReturnValueOnce(old).mockResolvedValue([proj("p-new")]);
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    const { result } = renderHook(() => useChatProjects({
+      demo: false, auth, authSession: auth, userId: "u1", promptText: async () => null, confirmDialog: async () => true,
+    }));
+    await act(async () => {
+      expect(await result.current.reloadFolderProject("p-new")).toBe(true);
+      finish([]);
+    });
+    expect(result.current.projects.map(row => row.id)).toEqual(["p-new"]);
+  });
+
+  test("a paired web tab refreshes once on return without navigating or accepting native open events", async () => {
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    const refresh = vi.fn().mockResolvedValue(null);
+    const reloadProjects = vi.fn().mockResolvedValue(undefined);
+    const reloadFolderProject = vi.fn();
+    const onOpen = vi.fn();
+    const { rerender } = renderHook((paired: boolean) => useFolderProjectHandoff({
+      auth, userId: "u1", refresh, reloadProjects, reloadFolderProject, hasOtherDevice: paired, onOpen,
+    }), { initialProps: false });
+    window.dispatchEvent(new Event("focus"));
+    expect(refresh).not.toHaveBeenCalled();
+    rerender(true);
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("online"));
+    window.dispatchEvent(new CustomEvent("clarvy:project-folder-bound", {
+      detail: { action: "open", projectId: "p1", deviceId: "d1", ok: true },
+    }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(reloadProjects).toHaveBeenCalledTimes(1);
+    expect(reloadFolderProject).not.toHaveBeenCalled();
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  test("a concurrent native readiness refresh does not lose a successful project binding", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("ClarvyDesktop/0.6.2 (darwin; arm64)");
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    const refresh = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce({
+      native_local: { account: "u1", device_id: "d1" },
+      devices: [{ id: "d1", project_roots: [{ project_id: "p1" }] }],
+    });
+    const onOpen = vi.fn();
+    renderHook(() => useFolderProjectHandoff({
+      auth, userId: "u1", refresh, reloadProjects: vi.fn(), reloadFolderProject: async () => true,
+      hasOtherDevice: false, onOpen,
+    }), { wrapper: ToastProvider });
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent("clarvy:project-folder-bound", {
+        detail: { action: "open", projectId: "p1", deviceId: "d1", ok: true },
+      }));
+    });
+    expect(refresh).toHaveBeenLastCalledWith({ force: false, silent: true });
+    expect(onOpen).toHaveBeenCalledWith("p1");
+  });
+
+  test("mismatched device or account switch while loading never opens the folder", async () => {
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("ClarvyDesktop/0.6.2 (darwin; arm64)");
+    const auth = createMemoryAuthSession(() => {}, "tok");
+    const refresh = vi.fn().mockResolvedValue({
+      native_local: { account: "u1", device_id: "d1" },
+      devices: [{ id: "d1", project_roots: [{ project_id: "p1" }] }],
+    });
+    const onOpen = vi.fn();
+    const { rerender } = renderHook((userId: string) => useFolderProjectHandoff({
+      auth, userId, refresh, reloadProjects: vi.fn(), reloadFolderProject: async () => true,
+      hasOtherDevice: false, onOpen,
+    }), { initialProps: "u1", wrapper: ToastProvider });
+    const emit = (deviceId: string) => window.dispatchEvent(new CustomEvent("clarvy:project-folder-bound", {
+      detail: { action: "open", projectId: "p1", deviceId, ok: true },
+    }));
+    await act(async () => { emit("d2"); });
+    expect(screen.getByRole("alert").textContent).toContain("未能确认");
+    emit("d1");
+    rerender("u2");
+    await act(async () => {});
+    expect(onOpen).not.toHaveBeenCalled();
   });
 });

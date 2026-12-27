@@ -12,6 +12,13 @@ export const GATEWAY_PROFILE_PRODUCT = 'Clarvy'
 export const GATEWAY_PROFILE_DIRNAME = 'gateway'
 export const DESKTOP_EXEC_ENV_ENGINES = 'ccb,codex,antigravity'
 
+// The host consumes the gateway's native permission modes, not independent
+// privilege flags. Invalid/missing values (including older settings) fail closed.
+/** @returns {Extract<import('@openclaude/gateway').EnginePermissionMode, 'default' | 'bypassPermissions'>} */
+export function normalizeDesktopPermissionMode(value) {
+  return value === 'bypassPermissions' ? 'bypassPermissions' : 'default'
+}
+
 export function buildDesktopRemoteRelayUrl(masterProxyPort = 18792) {
   const port = Number(masterProxyPort) || 18792
   return `http://127.0.0.1:${port}/internal/v3/remote-relay`
@@ -90,6 +97,7 @@ export function buildDesktopGatewayConfig({
   claudeCodeEntry = '',
   claudeCodeRuntime = 'node',
   accessToken,
+  permissionMode,
 } = {}) {
   return {
     gateway: {
@@ -105,7 +113,7 @@ export function buildDesktopGatewayConfig({
     },
     defaults: {
       model: 'claude-sonnet-4-6',
-      permissionMode: 'default',
+      permissionMode: normalizeDesktopPermissionMode(permissionMode),
     },
     channels: {
       webchat: { enabled: true },
@@ -144,7 +152,9 @@ export function prepareDesktopGatewayProfile(env) {
     claudeCodeEntry: env.OPENCLAUDE_CLAUDE_CODE_ENTRY || '',
     claudeCodeRuntime: env.OPENCLAUDE_CLAUDE_CODE_RUNTIME || 'node',
     accessToken: env.OPENCLAUDE_GATEWAY_TOKEN || undefined,
+    permissionMode: env.OC_DESKTOP_PERMISSION_MODE,
   })
+  Reflect.deleteProperty(env, 'OC_DESKTOP_PERMISSION_MODE')
   writeDesktopGatewayProfile(profileDir, config)
 
   // isolated_v1 needs an existing base before the gateway can create sessions/<id>.

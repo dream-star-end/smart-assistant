@@ -24,6 +24,7 @@ import type { ChangelogResponse } from "../lib/api";
 import type { RepoBindErrorWire, RepoStatusWire } from "../lib/chat/frames";
 import { taskContinuationPrompt } from "../lib/chat/manualTaskContinuation";
 import type { ChatMessage, ChatSession } from "../lib/chat/model";
+import { triggerDesktopShellAction } from "../lib/desktopClientEnv";
 import type { ManageTab } from "../lib/manageTabs";
 import { type ExecutionEnv, isModelIdRemotePool } from "../lib/modelExecutionEnv";
 import type { PrefsView } from "../lib/modelPreferences";
@@ -509,8 +510,10 @@ function buildPaletteActionCallbacks(props: DialogHostProps) {
       ? () => navigation.openSettings?.("preferences")
       : () => actions.setSettingsOpen(true),
     onToggleTheme: ui.onToggleTheme ?? (() => ui.setTheme((t) => (t === "dark" ? "light" : "dark"))),
-    onCreateProject: (name?: string) =>
-      projectOverlays.actions.setCreateProjectFrom(name ? { title: name } : {}),
+    onCreateProject: (name?: string) => {
+      if (!account.demo && !name && triggerDesktopShellAction("open-folder-project")) return;
+      projectOverlays.actions.setCreateProjectFrom(name ? { title: name } : {});
+    },
   };
   if (account.demo) return base;
   return {

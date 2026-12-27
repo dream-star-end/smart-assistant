@@ -5,6 +5,7 @@ import os from 'node:os'
 import {
   createLoginDriver,
   installLocalRequests,
+  localRequest,
   newLocalScope,
   prepareLocalIdentity,
   projectRoot,
@@ -87,9 +88,6 @@ import { fetchClientBootstrap } from './clientBootstrap.mjs'
 import {
   createEnrollmentController,
   enrollPlatformName,
-  LOCAL_HOST_PARTITION,
-  LOCAL_HOST_URL,
-  registerLocalHostProtocol,
 } from './enroll.mjs'
 import {
   createMemoryIdentityStore,
@@ -108,14 +106,15 @@ import {
   clearBootstrapCache,
   publicOriginFromProductUrl,
 } from './desktopBootstrap.mjs'
+import { createDesktopPreferencesBridge, readPermissionMode, savePermissionMode } from './desktop-preferences.mjs'
+import { showPrivateApprovals } from './private-approvals.mjs'
 import { runLocalHostSmoke } from './localHostSmoke.mjs'
 import { createSmokeRunner } from './smokeRunner.mjs'
 import { createHostLogger, resolveLogsDirectory } from './host/log.mjs'
 import {
-  APPROVAL_PENDING_CHANNEL,
   createPendingApprovalStore,
-  presentApprovalWindow,
 } from './approvalWindow.mjs'
+import { openFolderProject, publicProjectRoots } from './host/workspace/openFolderProject.mjs'
 import { snapshotWorkspace } from './host/workspace/snapshot.mjs'
 import { createWorkspaceStore } from './host/workspace/workspaces.mjs'
 import {
@@ -128,9 +127,7 @@ import { confirmsRoute, createLocalExecution, hasExecutionChannel, routingReques
 import { createPowerEventBridge } from './powerEvents.mjs'
 import {
   IPC_CHANNELS,
-  LOCAL_STATUS_CHANNEL,
   SHELL_INVOKE_CHANNELS,
-  createLocalHostIpcHandler,
   isTrustedShellEvent,
   parseShellCommand,
   parseUpdateAction,
@@ -239,7 +236,6 @@ const ZOOM_STEP = 0.1
 const ZOOM_PERSIST_DEBOUNCE_MS = 250
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const SHELL_PRELOAD_PATH = path.join(__dirname, 'shell-preload.cjs')
-const LOCAL_PRELOAD_PATH = path.join(__dirname, 'local-preload.cjs')
 const smokeTest = process.argv.includes('--smoke-test')
 const smokeLocalHost = process.argv.includes('--smoke-local-host')
 
@@ -257,6 +253,7 @@ let authWindow = null
 let shellReady = false
 let activeStartUrl = null
 let shellMode = 'toolbar'
+let settingsPanel = 'servers'
 let windowStateStore = null
 let detachWindowState = null
 let removeWindowListeners = null
@@ -270,11 +267,7 @@ let desktopTrayApi = null
 let pilot = null
 let isQuitting = false
 let pendingDeepLinkTarget = null
-let pendingProjectFolderPath = null
-let localHostWindow = null
-let localHostWindowLoaded = false
 let enrollmentController = null
-let localHostIpcHandler = null
 let workspaceStore = null
 let desktopBootstrapState = null
 let clientBootstrapState = null
@@ -311,8 +304,7 @@ function consumeExplicitSaveAsUrl(urls) {
 }
 
 function isRemoteAccessActive() {
-  if (localLogin.current) return localLogin.current.remote === true
-  return desktopSettingsStore?.getRemoteAccessForProfile(profileOriginRegistry.activeProfileId) === true
+  return localLogin.current?.remote === true
 }
 
 function isLocalBridgeOnline() {
@@ -320,34 +312,27 @@ function isLocalBridgeOnline() {
     hasExecutionChannel(tunnelState, lastGatewayState) && !lastHostError && !routingError
 }
 
-function shouldAllowRemoteApproval() {
-  if (isRemoteAccessActive()) return true
-  const mainInForeground =
-    isAlive(mainWindow) &&
-    typeof mainWindow.isVisible === 'function' &&
-    mainWindow.isVisible() === true &&
-    typeof mainWindow.isFocused === 'function' &&
-    mainWindow.isFocused() === true
-  return !mainInForeground
+// Losing focus must never change who can approve a local operation.
+function hostApprovalConfig() {
+  return {
+    allowRemoteApproval: localLogin.current?.remote === true && !localScope,
+    permissionMode: localLogin.current?.permissionMode || 'default',
+  }
 }
 
 function syncHostApprovalMode() {
-  hostSupervisor?.setApprovalMode?.({
-    allowRemoteApproval: shouldAllowRemoteApproval(),
-  })
+  return hostSupervisor?.setApprovalMode?.(hostApprovalConfig())
 }
 
 function applyAllSurfacesTheme() {
   const dark = nativeTheme.shouldUseDarkColors === true
   const bg = productBackgroundColor(dark)
   productView?.setBackgroundColor?.(bg)
-  if (isAlive(localHostWindow)) localHostWindow.setBackgroundColor?.(bg)
   for (const viewer of viewerWindows) {
     if (isAlive(viewer)) viewer.setBackgroundColor?.(bg)
   }
   pilot?.setTheme?.(dark ? 'dark' : 'light')
   pushShellState()
-  void pushLocalHostStatus()
 }
 
 function syncProductThemeColor(color, webContents) {
@@ -635,7 +620,7 @@ function notifyUpdateAvailableQuietly(result) {
     if (typeof notification.on === 'function') {
       notification.on('click', () => {
         showMainWindow()
-        openSettingsPanel()
+        openSettingsPanel('update')
       })
     }
     retainNotification(notification, liveNotifications, {
@@ -647,7 +632,7 @@ function notifyUpdateAvailableQuietly(result) {
   }
 }
 
-function closeAuxiliaryWindows({ includeLocalHost = true } = {}) {
+function closeAuxiliaryWindows() {
   if (authWindow && !authWindow.isDestroyed()) {
     authWindow.close()
   }
@@ -656,11 +641,6 @@ function closeAuxiliaryWindows({ includeLocalHost = true } = {}) {
     if (!viewer.isDestroyed()) viewer.close()
   }
   viewerWindows.clear()
-  if (includeLocalHost && isAlive(localHostWindow)) {
-    localHostWindow.destroy()
-    localHostWindow = null
-    localHostWindowLoaded = false
-  }
 }
 
 function ensureNativeAuthController() {
@@ -857,7 +837,6 @@ function notifyLocalChange() {
   if (page && !page.isDestroyed() && isPinnedOrigin(page.getURL(), activePublicOrigin())) {
     void page.executeJavaScript("window.dispatchEvent(new Event('clarvy:devices-changed'))").catch(() => {})
   }
-  void pushLocalHostStatus()
 }
 
 function localStatus(state) {
@@ -955,17 +934,30 @@ function dispatchProjectFolderBound(detail) {
       `window.dispatchEvent(new CustomEvent('clarvy:project-folder-bound', { detail: ${JSON.stringify(detail)} }))`,
     )
     .catch(() => {})
-  void page.executeJavaScript("window.dispatchEvent(new Event('clarvy:devices-changed'))").catch(() => {})
+  if (detail.action !== 'open') {
+    void page.executeJavaScript("window.dispatchEvent(new Event('clarvy:devices-changed'))").catch(() => {})
+  }
 }
 
-async function syncProjectRootsToServer() {
+// Full-snapshot writes must arrive in order: readiness can race a first bind.
+let projectRootsSyncTail = Promise.resolve()
+function syncProjectRootsToServer() {
   const owner = enrollmentController
-  const deviceId = owner?.getStatus?.()?.deviceId || localLogin.current?.id
+  const account = localLogin.current
+  const task = projectRootsSyncTail.then(() => postProjectRoots(owner, account))
+  projectRootsSyncTail = task.catch(() => {})
+  return task
+}
+
+async function postProjectRoots(owner, account) {
+  const current = () => owner === enrollmentController && account === localLogin.current && !profileSwitching && !isQuitting
+  if (!current()) return { ok: false, error: 'profile-changed' }
+  const deviceId = owner?.getStatus?.()?.deviceId || account?.id
   if (!owner || !deviceId) return { ok: false, error: 'device-not-bound' }
   try {
     const origin = activePublicOrigin()
-    const projectRoots = await ensureProjectRootsStore().listProjectRoots()
-    if (owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
+    const projectRoots = publicProjectRoots(await ensureProjectRootsStore().listProjectRoots())
+    if (!current()) return { ok: false, error: 'profile-changed' }
     const productSession = session.fromPartition(activeProductPartition())
     const sessionFetch = createSessionCookieFetch(productSession)
     const headers = {
@@ -1032,11 +1024,9 @@ async function resetLocalAccount() {
   restartCount = 0
   localScope = null
   localPhase = 'starting'
-  localHostIpcHandler = null
   enrollmentController = null
   workspaceStore = projectRootsStore = appIdentityStore = null
   lastHostError = null
-  if (isAlive(localHostWindow)) localHostWindow.destroy()
   ensureLocalMode().disableLocal('account-change')
   await stopLocalAgentHost()
 }
@@ -1058,7 +1048,6 @@ const localLogin = createLoginDriver({
     const origin = activePublicOrigin()
     const root = localAccountRoot()
     const old = localProfileRoot()
-    if (isAlive(localHostWindow)) localHostWindow.destroy()
     workspaceStore = null
     projectRootsStore = null
     appIdentityStore = createAppIdentityStore(root)
@@ -1084,23 +1073,20 @@ const localLogin = createLoginDriver({
     }
     if (!valid()) return
     lastHostError = null
+    const permissionMode = await readPermissionMode(path.join(root, record.deviceId))
+    if (!valid()) return
+    const saved = account.devices.find(d => d.id === record.deviceId)
+    const remote = await desktopSettingsStore?.restoreRemoteAccess(
+      profileOriginRegistry.activeProfileId, record.deviceId, Boolean(saved && !repair),
+    )
+    if (!valid()) return
+    account.permissionMode = permissionMode
     account.id = record.deviceId
-    account.remote = desktopSettingsStore?.getRemoteAccessForProfile(profileOriginRegistry.activeProfileId) === true
+    account.remote = remote === true
     workspaceStore = null
     projectRootsStore = null
     owner.markExistingIdentity(record)
-    const saved = account.devices.find(d => d.id === account.id)
-    const resumePendingFolder = async () => {
-      if (!valid() || !pendingProjectFolderPath) return
-      const queuedFolder = pendingProjectFolderPath
-      pendingProjectFolderPath = null
-      await applyWorkspaceRoot(queuedFolder)
-    }
     if (!repair && saved?.routing_mode === 'cloud') {
-      if (pendingProjectFolderPath) {
-        await resumePendingFolder()
-        return
-      }
       localStatus('paused')
       return
     }
@@ -1109,7 +1095,6 @@ const localLogin = createLoginDriver({
       localStatus('failed')
       return
     }
-    await resumePendingFolder()
   },
   failure(code) {
     const state = ['revoked', 'limit', 'unavailable'].includes(code) ? code : 'failed'
@@ -1153,26 +1138,19 @@ async function rebindLocalDevice() {
   }
   if (localLogin.current) {
     await localLogin.retry(true)
-  } else {
-    void pushLocalHostStatus()
   }
   return { ok: true }
 }
 
 async function openNativeProject() {
-  if (profileSwitching) return openLocalHostWindow()
-  const picked = await dialog.showOpenDialog(mainWindow, { title: '打开项目文件夹并授权访问', properties: ['openDirectory'] })
-  if (picked.canceled || !picked.filePaths[0]) return
-  const chosenPath = picked.filePaths[0]
   const owner = enrollmentController
   const account = localLogin.current
-  if (!account?.id || !owner || profileSwitching) {
-    pendingProjectFolderPath = chosenPath
-    openLocalHostWindow()
-    return
-  }
-  const result = await applyWorkspaceRoot(chosenPath)
-  if (!result.ok && owner === enrollmentController) {
+  if (!account?.id || !owner || profileSwitching) return openDeviceSettings()
+  const picked = await dialog.showOpenDialog(mainWindow, { title: '选择要授权的文件夹', properties: ['openDirectory'] })
+  if (picked.canceled || !picked.filePaths[0] || owner !== enrollmentController ||
+      account !== localLogin.current || profileSwitching || isQuitting) return
+  const result = await applyWorkspaceRoot(picked.filePaths[0])
+  if (!result.ok && owner === enrollmentController && account === localLogin.current) {
     void dialog.showMessageBox(mainWindow, {
       type: 'warning',
       title: '无法打开文件夹',
@@ -1181,14 +1159,62 @@ async function openNativeProject() {
   }
 }
 
+// Ctrl/Cmd+O, sidebar + and recent projects share one folder-first flow.
+// The settings-only directory picker above must never create a project.
+let openingFolderProject = false
+async function openProjectFromFolder(existingPath) {
+  if (openingFolderProject || profileSwitching || isQuitting) return
+  const owner = enrollmentController
+  const account = localLogin.current
+  if (!account?.id || !owner) {
+    void showMessage(mainWindow, {
+      type: 'info', title: '打开项目文件夹',
+      message: '请先完成登录，待这台电脑连接后再打开项目文件夹。',
+    })
+    return
+  }
+  const origin = activePublicOrigin()
+  const deviceId = account.id
+  const isCurrent = () => owner === enrollmentController && account === localLogin.current &&
+    account.id === deviceId && !profileSwitching && !isQuitting
+  openingFolderProject = true
+  try {
+    const result = await openFolderProject({
+      isCurrent,
+      store: ensureProjectRootsStore(),
+      pick: async () => {
+        if (existingPath) return existingPath
+        const picked = await dialog.showOpenDialog(mainWindow, {
+          title: '打开项目文件夹并授权访问',
+          buttonLabel: '打开文件夹',
+          properties: process.platform === 'darwin' ? ['openDirectory', 'createDirectory'] : ['openDirectory'],
+          message: '选择或新建文件夹。从简将在授权的文件夹中工作。',
+        })
+        return picked.canceled ? null : picked.filePaths[0]
+      },
+      authorize: root => applyWorkspaceRoot(root, { hotOnly: true }),
+      request: body => localRequest(origin, account.auth, '/api/chat-projects', body),
+      sync: syncProjectRootsToServer,
+    })
+    if (!result || !isCurrent()) return
+    if (result.ok) {
+      dispatchProjectFolderBound({ ...result, deviceId })
+    } else {
+      void showMessage(mainWindow, { type: 'warning', title: '无法打开项目', message: result.message })
+    }
+  } catch {
+    if (isCurrent()) void showMessage(mainWindow, {
+      type: 'warning', title: '无法打开项目', message: '无法打开这个项目，请检查网络和文件夹权限后重试。',
+    })
+  } finally {
+    openingFolderProject = false
+  }
+}
+
 async function openRecentProject(folderPath) {
   if (typeof folderPath !== 'string' || !folderPath.trim()) return
   const account = localLogin.current
-  if (!account?.id || !enrollmentController || profileSwitching) {
-    pendingProjectFolderPath = folderPath.trim()
-    openLocalHostWindow()
-    return
-  }
+  if (!account?.id || !enrollmentController || profileSwitching) return openProjectFromFolder()
   const checked = await validateProjectRoot(folderPath, {
     home: app.getPath('home'),
     protectedRoots: [identityRoot(), app.getPath('userData')],
@@ -1210,17 +1236,16 @@ async function openRecentProject(folderPath) {
     }
     return
   }
-  const result = await applyWorkspaceRoot(checked.root)
-  if (!result.ok) {
-    void showMessage(mainWindow, {
-      type: 'warning',
-      title: '无法打开文件夹',
-      message: result.message || '打开文件夹失败，请重试。',
-    })
-  }
+  if (account !== localLogin.current) return
+  const known = await ensureProjectRootsStore().projectIdsForPath(checked.root)
+  if (account !== localLogin.current) return
+  // Recent folders are shared by the app, not an authorization for this account.
+  if (!known.length) return openDroppedFolder(checked.root)
+  return openProjectFromFolder(checked.root)
 }
 
 async function openDroppedFolder(folderPath) {
+  const account = localLogin.current
   if (typeof folderPath !== 'string' || !folderPath.trim()) return
   const checked = await validateProjectRoot(folderPath, {
     home: app.getPath('home'),
@@ -1237,27 +1262,15 @@ async function openDroppedFolder(folderPath) {
   const folderName = folderNameForPath(checked.root, process.platform)
   const choice = await showMessage(mainWindow, {
     type: 'question',
-    title: '设为当前本机工作目录',
-    message: `将「${folderName}」设为当前本机工作目录？`,
+    title: '打开项目文件夹',
+    message: `将「${folderName}」作为项目打开？`,
     detail: `${checked.root}\n授权后，从简可在此目录内直接协助读写文件与运行任务。`,
-    buttons: ['取消', '设为当前本机工作目录'],
+    buttons: ['取消', '打开项目'],
     defaultId: 1,
     cancelId: 0,
   })
-  if (choice.response !== 1) return
-  if (!localLogin.current?.id) {
-    pendingProjectFolderPath = checked.root
-    openLocalHostWindow()
-    return
-  }
-  const result = await applyWorkspaceRoot(checked.root)
-  if (!result.ok) {
-    void showMessage(mainWindow, {
-      type: 'warning',
-      title: '无法打开文件夹',
-      message: result.message || '打开文件夹失败，请稍后重试。',
-    })
-  }
+  if (choice.response !== 1 || account !== localLogin.current) return
+  await openProjectFromFolder(checked.root)
 }
 
 async function bindProjectFolder(projectId) {
@@ -1275,7 +1288,7 @@ async function bindProjectFolder(projectId) {
       deviceId,
       error: 'login-required',
     })
-    openLocalHostWindow()
+    openDeviceSettings()
     return { ok: false, error: 'login-required' }
   }
   const picked = await dialog.showOpenDialog(isAlive(mainWindow) ? mainWindow : undefined, {
@@ -1331,8 +1344,12 @@ async function bindProjectFolder(projectId) {
     })
     return { ok: false, error: errCode }
   }
+  const current = () => owner === enrollmentController && account === localLogin.current &&
+    !profileSwitching && !isQuitting
+  if (!current()) return { ok: false, error: 'profile-changed' }
   const projStore = ensureProjectRootsStore()
   const bound = await projStore.bindProject(projectId, checked.root)
+  if (!current()) return { ok: false, error: 'profile-changed' }
   if (!bound.ok) {
     dispatchProjectFolderBound({
       projectId,
@@ -1349,6 +1366,7 @@ async function bindProjectFolder(projectId) {
   // Authorize directory with hotOnly=true so running local gateway is never restarted;
   // gateway reads OPENCLAUDE_PROJECT_ROOTS_FILE per turn automatically.
   const wsRes = await applyWorkspaceRoot(checked.root, { hotOnly: true })
+  if (!current()) return { ok: false, error: 'profile-changed' }
   if (!wsRes.ok) {
     dispatchProjectFolderBound({
       projectId,
@@ -1362,16 +1380,16 @@ async function bindProjectFolder(projectId) {
     })
     return wsRes
   }
-  void syncProjectRootsToServer()
+  const synced = await syncProjectRootsToServer()
+  if (!current()) return { ok: false, error: 'profile-changed' }
   dispatchProjectFolderBound({
     projectId,
-    ok: true,
+    ok: synced.ok,
     cancelled: false,
     action: 'bind',
     folderName: bound.folderName,
-    path: checked.root,
     deviceId,
-    error: null,
+    error: synced.ok ? null : 'sync-failed',
   })
   return { ok: true, projectId, folderName: bound.folderName, path: checked.root }
 }
@@ -1391,17 +1409,20 @@ async function unbindProjectFolder(projectId) {
     })
     return { ok: false, error: 'login-required' }
   }
+  const account = localLogin.current
   const result = await ensureProjectRootsStore().unbindProject(projectId)
-  void syncProjectRootsToServer()
+  if (account !== localLogin.current) return { ok: false, error: 'profile-changed' }
+  const synced = await syncProjectRootsToServer()
+  if (account !== localLogin.current) return { ok: false, error: 'profile-changed' }
   dispatchProjectFolderBound({
     projectId,
-    ok: result.ok === true,
+    ok: result.ok === true && synced.ok,
     cancelled: false,
     action: 'unbind',
     folderName: null,
     path: null,
     deviceId,
-    error: result.ok ? null : (result.error || 'workspace-failed'),
+    error: !synced.ok ? 'sync-failed' : result.ok ? null : (result.error || 'workspace-failed'),
   })
   return result
 }
@@ -1437,44 +1458,31 @@ async function revealProjectFolder(projectId) {
 async function setRemoteAccessEnabled(enabled, { quiet = false } = {}) {
   const next = enabled === true
   const profileId = profileOriginRegistry.activeProfileId
-  await desktopSettingsStore?.setRemoteAccessEnabled(next, profileId)
   const account = localLogin.current
-  if (account) {
-    const changed = account.remote !== next
-    account.remote = next
-    if (changed && hostSupervisor && !localAction && !profileSwitching) {
-      // Seamlessly reconnect tunnel with updated scope so the change applies without manual restart.
-      void toggleLocalMode(true, true)
+  if (localAction || profileSwitching) return { ok: false, error: 'busy' }
+  if (!account?.id) return { ok: false, error: 'not-ready' }
+  await desktopSettingsStore?.setRemoteAccessEnabled(next, profileId, account.id)
+  if (profileId !== profileOriginRegistry.activeProfileId || account !== localLogin.current) return { ok: false, error: 'profile-changed' }
+  const changed = account.remote !== next
+  account.remote = next
+  if (changed && hostSupervisor) {
+    if (!next) syncHostApprovalMode()
+    // Revoke the previous connection before changing scope, even when reconnect fails.
+    await stopLocalAgentHost()
+    if (account !== localLogin.current || profileSwitching) return { ok: false, error: 'profile-changed' }
+    const restarted = await toggleLocalMode(true, true)
+    if (!restarted.ok) {
+      localStatus('failed')
+      return restarted
     }
   }
   pushShellState()
-  void pushLocalHostStatus()
+  notifyLocalChange()
   syncHostApprovalMode()
   if (app.isReady?.()) installApplicationMenu()
   desktopTrayApi?.rebuild()
   if (!quiet) ensureAppLogger().info('remote_access_changed', { enabled: next, profileId })
   return { ok: true, remoteAccess: next }
-}
-
-async function changeRemoteAccess() {
-  const profileId = profileOriginRegistry.activeProfileId
-  const current = localLogin.current
-    ? localLogin.current.remote === true
-    : desktopSettingsStore?.getRemoteAccessForProfile(profileId) === true
-  const enable = !current
-  const { response } = await dialog.showMessageBox(mainWindow, {
-    type: 'question',
-    title: '跨设备访问',
-    message: enable ? '允许同账号的其他设备使用这台电脑？' : '关闭其他设备对这台电脑的访问？',
-    detail: enable
-      ? '开启后，你在网页端或同账号其他设备也可调用这台电脑已授权的项目文件夹。设置会自动保存并无缝生效。'
-      : '关闭后，仅允许在本机桌面端使用。设置会自动保存并无缝生效。',
-    buttons: ['取消', enable ? '开启跨设备访问' : '关闭跨设备访问'],
-    defaultId: 1,
-    cancelId: 0,
-  })
-  if (response !== 1 || profileSwitching) return
-  await setRemoteAccessEnabled(enable)
 }
 
 function buildDiagnosticsReport() {
@@ -1569,6 +1577,7 @@ async function applyWorkspaceRoot(rootPath, { hotOnly = false } = {}) {
     if (app.isReady?.()) installApplicationMenu()
     desktopTrayApi?.rebuild()
     const inspected = await inspectWorkspaceRoots(result.roots || [])
+    if (store !== workspaceStore || profileSwitching) return { ok: false, error: 'profile-changed' }
     if (!hostSupervisor) {
       if (localPhase !== 'paused') await toggleLocalMode(true, true)
     } else {
@@ -1581,7 +1590,7 @@ async function applyWorkspaceRoot(rootPath, { hotOnly = false } = {}) {
         if (snap.warning) console.warn('[windows] git snapshot:', snap.warning)
       })
     }
-    void pushLocalHostStatus()
+    notifyLocalChange()
     return { ...result, workspaceItems: inspected.workspaceItems }
   }
   return result
@@ -1595,9 +1604,8 @@ async function relocateWorkspaceRoot(oldPath) {
   if (!owner || !localLogin.current?.id || profileSwitching) {
     return { ok: false, error: 'login-required', message: '请先完成登录再重新选择文件夹位置。' }
   }
-  const win = ensureLocalHostWindow()
-  const picked = await dialog.showOpenDialog(isAlive(win) ? win : mainWindow, {
-    title: '重新选择项目文件夹位置',
+  const picked = await dialog.showOpenDialog(mainWindow, {
+    title: `重新授权「${path.basename(oldPath)}」的位置`,
     properties: ['openDirectory'],
   })
   if (owner !== enrollmentController) return { ok: false, error: 'profile-changed', message: '服务器已切换。' }
@@ -1650,7 +1658,7 @@ async function relocateWorkspaceRoot(oldPath) {
   } else if (hostSupervisor) {
     hostSupervisor.setWorkspace?.(inspected.validRoots)
   }
-  void pushLocalHostStatus()
+  notifyLocalChange()
   return { ok: true, roots: replaced, workspaceItems: inspected.workspaceItems }
 }
 
@@ -1685,7 +1693,7 @@ async function removeWorkspaceRoot(rootPath) {
   } else {
     hostSupervisor?.setWorkspace?.(inspected.validRoots)
   }
-  void pushLocalHostStatus()
+  notifyLocalChange()
   return { ok: true, roots: nextRoots, workspaceItems: inspected.workspaceItems, removed: rootPath }
 }
 let appIdentityStore = null
@@ -1877,10 +1885,16 @@ function handleDesktopShellTrigger(trigger) {
           notifyNativeAuthFailed('browser-login-failed')
         })
       return true
+    case 'preferences':
+      void handlePreferences(trigger)
+      return true
     case 'open-settings':
-      return openSettingsPanel()
+      return localLogin.current ? openProductSettings('devices') : openSettingsPanel('servers')
     case 'open-downloads':
       return openDownloadsPanel()
+    case 'open-folder-project':
+      void openProjectFromFolder()
+      return true
     case 'open-project':
       void openNativeProject()
       return true
@@ -1903,7 +1917,7 @@ function handleDesktopShellTrigger(trigger) {
       }
       return false
     case 'open-local-host':
-      openLocalHostWindow()
+      openDeviceSettings()
       return true
     case 'open-pilot':
       if (pilot) {
@@ -1934,7 +1948,7 @@ function installWindowOpenPolicy(webContents, windowKind, appOrigin) {
       appOrigin,
     })
     if (trigger) {
-      handleDesktopShellTrigger(trigger)
+      if (webContents === productWebContents && appOrigin === activePublicOrigin()) handleDesktopShellTrigger(trigger)
       return { action: 'deny' }
     }
 
@@ -2337,20 +2351,12 @@ function shellStateSnapshot(navigation = navigationSnapshot()) {
     downloads: publicDownloads(),
     error: productState.error,
     shellMode,
+    settingsPanel,
     zoomFactor,
     platform: process.platform,
     appVersion: typeof app.getVersion === 'function' ? app.getVersion() : '0.5.0',
     activeProfile: activeProfileForShell(),
     profiles: listProfilesForShell(),
-    settings: {
-      autoLaunch: desktopSettingsStore?.autoLaunch === true,
-      closeToTray: desktopSettingsStore?.closeToTray === true,
-      remoteAccess: localLogin.current
-        ? localLogin.current.remote === true
-        : desktopSettingsStore?.getRemoteAccessForProfile(profileOriginRegistry.activeProfileId) === true,
-      localModeEnabled: ensureLocalMode().desired,
-      localConnected: isLocalBridgeOnline(),
-    },
     oauthFeedback: lastOAuthFeedback,
     update: latestUpdateState,
     checkingUpdate,
@@ -2555,7 +2561,8 @@ function openDownloadsPanel() {
   return executeShellCommand({ type: 'downloads-open' })
 }
 
-function openSettingsPanel() {
+function openSettingsPanel(panel = 'servers') {
+  settingsPanel = panel === 'update' ? 'update' : 'servers'
   if (!isAlive(mainWindow)) {
     void ensureNormalMainWindow().then(() => {
       if (isAlive(mainWindow)) {
@@ -2570,10 +2577,10 @@ function openSettingsPanel() {
   return true
 }
 
-function openProductSettings() {
+function openProductSettings(section) {
   if (!isAlive(mainWindow)) {
     void ensureNormalMainWindow().then(() => {
-      if (isAlive(mainWindow)) openProductSettings()
+      if (isAlive(mainWindow)) openProductSettings(section)
     })
     return true
   }
@@ -2587,7 +2594,7 @@ function openProductSettings() {
   void productWebContents
     .executeJavaScript(
       `(() => {
-        const custom = new CustomEvent('clarvy:open-settings', { cancelable: true });
+        const custom = new CustomEvent('clarvy:open-settings', { cancelable: true, detail: ${JSON.stringify(section === 'devices' ? { section } : {})} });
         if (!window.dispatchEvent(custom)) return true;
         const primary = new KeyboardEvent('keydown', {
           key: ',', code: 'Comma',
@@ -2602,10 +2609,10 @@ function openProductSettings() {
           ctrlKey: ${isMac ? 'false' : 'true'},
           shiftKey: true, bubbles: true, cancelable: true,
         });
-        window.dispatchEvent(fallback);
-        return true;
+        return !window.dispatchEvent(fallback);
       })()`,
     )
+    .then(handled => { if (!handled) openSettingsPanel('servers') })
     .catch(() => {})
   return true
 }
@@ -2660,18 +2667,12 @@ function menuActions() {
     zoomReset: () => setProductZoom(DEFAULT_ZOOM_FACTOR, { immediate: true }),
     openDownloads: openDownloadsPanel,
     openDownloadsFolder,
-    openLocalSettings: () => openLocalHostWindow(),
-    openProject: () => void openNativeProject(),
+    openProject: () => void openProjectFromFolder(),
     openRecentProject: (folderPath) => void openRecentProject(folderPath),
-    remoteAccess: () => void changeRemoteAccess(),
     openPilot: pilot ? () => pilot.open() : undefined,
     pilotShortcut: pilot?.registered === true,
     openMainSettings: () => openProductSettings(),
-    openDesktopSettings: () => openSettingsPanel(),
-    openSettings: () => openSettingsPanel(),
-    toggleAutoLaunch: (enabled) => {
-      void setAutoLaunchEnabled(enabled)
-    },
+    openSettings: () => openProductSettings(),
     checkUpdates: () => {
       void checkUpdatesQuietly({ openSettingsOnFinish: true })
     },
@@ -2718,9 +2719,9 @@ function desktopActions(source = 'product') {
     forward: goForward,
     ...(source === 'product' ? {
       openDownloads: openDownloadsPanel,
-      openProject: () => void openNativeProject(),
+      openProject: () => void openProjectFromFolder(),
       openMainSettings: openProductSettings,
-      openSettings: openSettingsPanel,
+      openSettings: openProductSettings,
     } : {}),
     reload: () => reloadProduct(),
     reloadIgnoringCache: () => reloadProduct({ ignoreCache: true }),
@@ -2811,6 +2812,7 @@ function executeShellCommand(command) {
     }
     case 'settings-open':
       if (!canOpenSettings(productState)) return false
+      settingsPanel = 'servers'
       setShellMode('settings')
       return true
     case 'settings-close': {
@@ -2819,7 +2821,7 @@ function executeShellCommand(command) {
       return true
     }
     case 'open-local-settings':
-      openLocalHostWindow()
+      openDeviceSettings()
       return true
     case 'open-pilot':
       if (pilot) {
@@ -2903,6 +2905,7 @@ function installProductEvents(webContents, { appOrigin, isSmoke }) {
       notifyDesktopUpdateState()
       if (!isSmoke && isPinnedOrigin(webContents.getURL(), appOrigin)) {
         void webContents.executeJavaScript(buildProductDropBridgeScript()).catch(() => {})
+        if (pendingApprovals.size) syncPrivateApprovals()
       }
     }
   })
@@ -2994,17 +2997,11 @@ function installWindowLifecycle(window, localShellView, localProductView) {
 
   window.on('show', () => {
     desktopTrayApi?.rebuild()
-    syncHostApprovalMode()
   })
   window.on('hide', () => {
     desktopTrayApi?.rebuild()
-    syncHostApprovalMode()
-  })
-  window.on('blur', () => {
-    syncHostApprovalMode()
   })
   window.on('focus', () => {
-    syncHostApprovalMode()
     if (smokeTest || smokeLocalHost || isQuitting) return
     const nowMs = Date.now()
     if (nowMs - lastFocusUpdateCheckAt >= UPDATE_FOCUS_THROTTLE_MS) {
@@ -3060,7 +3057,7 @@ function installWindowLifecycle(window, localShellView, localProductView) {
       }
       return
     }
-    closeAuxiliaryWindows({ includeLocalHost: true })
+    closeAuxiliaryWindows()
   })
   window.once('closed', () => {
     pilot?.close()
@@ -3231,161 +3228,116 @@ function createAppIdentityStore(directory = localProfileRoot()) {
   return createMemoryIdentityStore()
 }
 
-function localHostWebPreferences() {
-  return {
-    partition: LOCAL_HOST_PARTITION,
-    preload: LOCAL_PRELOAD_PATH,
-    contextIsolation: true,
-    sandbox: true,
-    nodeIntegration: false,
-    nodeIntegrationInWorker: false,
-    nodeIntegrationInSubFrames: false,
-    webSecurity: true,
-    allowRunningInsecureContent: false,
-    webviewTag: false,
-    plugins: false,
-    experimentalFeatures: false,
-    enableWebSQL: false,
-    navigateOnDragDrop: false,
-    safeDialogs: true,
-    safeDialogsMessage: '此页面正在尝试创建更多对话框。',
-    devTools: !app.isPackaged,
-  }
+// The old local-host URL remains a deep link, never a second window.
+function openDeviceSettings() {
+  return openProductSettings('devices')
 }
 
-function flushPendingApprovalsToWindow() {
-  if (!localHostWindowLoaded || !isAlive(localHostWindow)) return
-  const wc = localHostWindow.webContents
-  if (!wc || wc.isDestroyed?.()) return
-  for (const item of pendingApprovals.list()) {
-    wc.send(APPROVAL_PENDING_CHANNEL, {
-      opId: item.opId,
-      summary: item.summary,
-      deadlineAt: item.deadlineAt,
-    })
-  }
+function preferencesOwner() {
+  const page = productWebContents
+  const origin = activePublicOrigin()
+  if (!page || page.isDestroyed() || profileSwitching || isQuitting || !isPinnedOrigin(page.getURL(), origin)) return null
+  return { page, origin, account: localLogin.current, device: localLogin.current?.id, enrollment: enrollmentController }
 }
 
-async function buildLocalHostStatusSnapshot() {
-  const owner = enrollmentController
-  const base =
-    typeof enrollmentController?.getStatus === 'function'
-      ? enrollmentController.getStatus()
-      : { phase: 'idle', hasIdentity: false, enrollmentId: null }
-  let workspaces = []
-  let workspaceItems = []
-  try {
-    workspaces = await ensureWorkspaceStore().getRoots()
-    const inspected = await inspectWorkspaceRoots(workspaces)
-    workspaceItems = inspected.workspaceItems
-  } catch {
-    workspaces = []
-    workspaceItems = []
-  }
-  if (owner !== enrollmentController) return null
-  const activeProfile = activeProfileForShell()
-  const pendingList = pendingApprovals.list()
-  return {
-    ...base,
-    localMode: ensureLocalMode().mode,
-    tunnelState,
-    desiredLocal: ensureLocalMode().desired,
-    nativeState: localPhase,
-    executionStage: execution?.stage ?? null,
-    executionReady: isLocalBridgeOnline(),
-    signedIn: !!localLogin.current,
-    remoteEnabled: localLogin.current
-      ? localLogin.current.remote === true
-      : desktopSettingsStore?.getRemoteAccessForProfile(activeProfile.id) === true,
-    restoringIdentity,
-    routingError,
-    pendingApprovals: pendingList.length,
-    pendingApprovalsList: pendingList,
-    workspaces,
-    workspaceItems,
-    bootstrapReady: desktopBootstrapState?.ready === true,
-    bootstrapDisabled: desktopBootstrapState?.disabled === true,
-    bootstrapPinChanged: desktopBootstrapState?.pinChanged === true,
-    bootstrapMessage: desktopBootstrapState?.message || '',
-    gatewayState: lastGatewayState,
-    hostError: lastHostError,
-    activeProfileId: activeProfile.id,
-    activeProfileName: activeProfile.name,
-    activeOrigin: activeProfile.origin,
-    themeMode: nativeTheme.shouldUseDarkColors === true ? 'dark' : 'light',
-  }
-}
-
-async function pushLocalHostStatus() {
-  if (!localHostWindowLoaded || !isAlive(localHostWindow)) return
-  const wc = localHostWindow.webContents
-  if (!wc || wc.isDestroyed?.()) return
-  try {
-    const snapshot = await buildLocalHostStatusSnapshot()
-    if (snapshot && !wc.isDestroyed?.()) {
-      wc.send(LOCAL_STATUS_CHANNEL, snapshot)
+const handlePreferences = createDesktopPreferencesBridge({
+  owner: preferencesOwner,
+  async snapshot() {
+    const account = localLogin.current
+    const roots = account?.id ? await ensureWorkspaceStore().getRoots() : []
+    const { workspaceItems } = await inspectWorkspaceRoots(roots)
+    return {
+      signedIn: Boolean(account),
+      phase: desktopBootstrapState?.pinChanged ? 'pin-changed' : localPhase,
+      message: lastHostError?.code === 'LOCAL_SETUP' ? lastHostError.message : '',
+      remoteAccess: isRemoteAccessActive(),
+      autoLaunch: desktopSettingsStore?.autoLaunch === true,
+      closeToTray: desktopSettingsStore?.shouldKeepInTray({ localBridgeActive: isLocalBridgeOnline() }) === true,
+      permissionMode: account?.permissionMode || 'default',
+      workspaceItems,
     }
-  } catch {
-    /* best-effort status push */
-  }
-}
+  },
+  perform: performPreference,
+  reply({ page, origin }, receipt) {
+    const code = `if (location.origin === ${JSON.stringify(origin)}) window.dispatchEvent(new CustomEvent('clarvy:desktop-preferences', { detail: ${JSON.stringify(receipt)} }))`
+    void page.executeJavaScript(code).catch(() => {})
+  },
+})
 
-function ensureLocalHostWindow() {
-  if (isAlive(localHostWindow)) return localHostWindow
-  const desktopSession = session.fromPartition(LOCAL_HOST_PARTITION)
-  if (!protocolSessions.has(desktopSession)) {
-    registerLocalHostProtocol(desktopSession.protocol)
-    protocolSessions.add(desktopSession)
+async function performPreference(op, folder, current) {
+  const account = localLogin.current
+  const cancelled = { ok: false, error: 'cancelled' }
+  const confirm = async (message, detail, button) => {
+    const result = await showMessage(mainWindow, {
+      type: 'question', message, detail, buttons: ['取消', button], defaultId: 0, cancelId: 0,
+    })
+    return result.response === 1 && current()
   }
-  desktopSession.setPermissionCheckHandler(() => false)
-  desktopSession.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false)
-  })
-  localHostWindowLoaded = false
-  localHostWindow = new BrowserWindow({
-    width: 560,
-    height: 700,
-    minWidth: 440,
-    minHeight: 520,
-    show: false,
-    autoHideMenuBar: true,
-    backgroundColor: productBackgroundColor(nativeTheme.shouldUseDarkColors === true),
-    title: `${APP_DISPLAY_NAME} · 我的电脑`,
-    webPreferences: localHostWebPreferences(),
-  })
-  installAuxiliaryWindowRecovery(localHostWindow)
-  installWebContentsHardening(localHostWindow.webContents)
-  localHostWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  localHostWindow.webContents.on('will-navigate', (event, targetUrl) => {
-    if (targetUrl !== LOCAL_HOST_URL) event.preventDefault()
-  })
-  localHostWindow.webContents.on('did-finish-load', () => {
-    localHostWindowLoaded = true
-    flushPendingApprovalsToWindow()
-    void pushLocalHostStatus()
-  })
-  localHostWindow.once('closed', () => {
-    localHostWindow = null
-    localHostWindowLoaded = false
-  })
-  void localHostWindow.loadURL(LOCAL_HOST_URL)
-  return localHostWindow
-}
-
-function openLocalHostWindow() {
-  if (shellMode === 'settings') {
-    setShellMode(shellModeAfterSettingsClose(productState))
+  // Do not accept background document writes, direct paths or elevated
+  // permissions from a product script. All grants use a native affordance.
+  if (!isAlive(mainWindow) || !mainWindow.isFocused() || shellMode !== 'toolbar') return cancelled
+  if (op === 'servers') return openSettingsPanel('servers')
+  if (op === 'update') return checkUpdatesQuietly({ openSettingsOnFinish: true })
+  if (op === 'diagnostics') return copyDiagnosticsToClipboard()
+  if (op === 'autostart-on' || op === 'autostart-off') {
+    if (op === 'autostart-on' && !await confirm('登录系统后自动启动从简？', '可在设置中随时关闭。', '开启')) return cancelled
+    return setAutoLaunchEnabled(op === 'autostart-on')
   }
-  const win = ensureLocalHostWindow()
-  if (!isAlive(win)) return null
-  if (win.isMinimized()) win.restore()
-  win.show()
-  win.focus()
-  if (localHostWindowLoaded) {
-    flushPendingApprovalsToWindow()
-    void pushLocalHostStatus()
+  if (op === 'tray-on' || op === 'tray-off') return setCloseToTrayEnabled(op === 'tray-on')
+  if (!account || localAction) return { ok: false, error: 'not-ready' }
+  if (op === 'rebind' && desktopBootstrapState?.pinChanged) {
+    if (!await confirm('重新绑定这台电脑？', '服务器身份已更改。请先核实服务器地址和变更原因。', '重新绑定')) return cancelled
+    return rebindLocalDevice()
   }
-  return win
+  if (op === 'connect' && (!account.id || localPhase === 'revoked')) return enrollmentController?.start()
+  if (!account.id) return { ok: false, error: 'not-ready' }
+  switch (op) {
+    case 'automatic':
+    case 'full-access': {
+      const mode = op === 'full-access' ? 'bypassPermissions' : 'default'
+      if (mode === account.permissionMode) return
+      if (mode === 'bypassPermissions' && !await confirm('完全允许本机操作？',
+        'Agent 可在已授权范围内直接修改文件、执行命令，不再逐项询问。此设置也适用于获准从其他设备发来的任务。',
+        '完全允许')) return cancelled
+      const saved = await savePermissionMode(path.join(localAccountRoot(), account.id), mode)
+      if (!current()) return cancelled
+      account.permissionMode = saved
+      if (syncHostApprovalMode() === false && hostSupervisor?.isRunning()) {
+        // Never leave a running, more-permissive process behind a failed revoke.
+        await stopLocalAgentHost()
+        if (!current()) return cancelled
+        localStatus('failed')
+        return { ok: false, message: '设置已保存，请重新连接这台电脑以应用。' }
+      }
+      return
+    }
+    case 'remote-on':
+    case 'remote-off':
+      if (account.remote === (op === 'remote-on')) return
+      if (op === 'remote-on' && !await confirm('允许同账号跨设备访问？',
+        '同账号网页端和其他设备将能调用这台电脑的已授权文件夹，并使用这台电脑的审批模式。', '开启')) return cancelled
+      return setRemoteAccessEnabled(op === 'remote-on')
+    case 'connect':
+      if (localPhase === 'paused' && !await confirm('启用这台电脑？', '从简将能访问已授权的文件夹。', '启用')) return cancelled
+      return toggleLocalMode(true, true)
+    case 'pause':
+      if (!await confirm('暂停使用这台电脑？', '这会中断正在执行的本机任务。文件和授权都会保留。', '暂停')) return cancelled
+      return toggleLocalMode(false)
+    case 'add-folder': {
+      const picked = await dialog.showOpenDialog(mainWindow, {
+        title: '选择要授权的文件夹', buttonLabel: '允许访问', properties: ['openDirectory'],
+      })
+      if (!current() || picked.canceled || !picked.filePaths?.[0]) return cancelled
+      return applyWorkspaceRoot(picked.filePaths[0])
+    }
+    case 'remove-folder':
+      if (!await confirm('移除文件夹授权？', `${folder}\n移除后会取消相关项目的关联，不会删除本地文件。`, '移除授权')) return cancelled
+      return removeWorkspaceRoot(folder)
+    case 'relocate-folder':
+      return relocateWorkspaceRoot(folder)
+    default:
+      return { ok: false, error: 'invalid-action' }
+  }
 }
 
 function installEnrollment() {
@@ -3404,7 +3356,7 @@ function installEnrollment() {
   const controller = enrollmentController
   const isCurrent = () => controller === enrollmentController
   // A local retry never opens an external confirmation page. A revoked device
-  // can only be replaced after an explicit action in the trusted local window.
+  // can only be replaced after an explicit action in a native confirmation.
   controller.start = async () => {
     if (!isCurrent()) throw new Error('服务器已切换')
     const repair = localPhase === 'revoked'
@@ -3413,57 +3365,11 @@ function installEnrollment() {
         type: 'question', message: '重新授权这台电脑？', detail: '之前的设备已撤销。仅限本机使用。',
         buttons: ['取消', '重新授权'], cancelId: 0, defaultId: 0,
       })
-      if (answer.response !== 1 || !isCurrent()) throw new Error('已取消')
+      if (answer.response !== 1 || !isCurrent()) return { ok: false, error: 'cancelled' }
     }
     await localLogin.retry(repair)
     return {}
   }
-  localHostIpcHandler = createLocalHostIpcHandler({
-    getLocalWebContents: () => (isAlive(localHostWindow) ? localHostWindow.webContents : null),
-    enrollment: enrollmentController,
-    audit: (entry) => ensureAppLogger().info(entry.event || 'ipc', entry),
-    localMode: ensureLocalMode(),
-    onFallbackCloud: () => toggleLocalMode(false),
-    onConnectLocal: () => toggleLocalMode(true, true),
-    onRebindDevice: () => rebindLocalDevice(),
-    onSetRemoteAccess: (enabled) => setRemoteAccessEnabled(enabled),
-    onCopyDiagnostics: () => copyDiagnosticsToClipboard(),
-    getProductStatus: () => buildLocalHostStatusSnapshot(),
-    workspace: {
-      setWorkspace: (rootPath) => applyWorkspaceRoot(rootPath),
-      removeWorkspace: (rootPath) => removeWorkspaceRoot(rootPath),
-      relocateWorkspace: (oldPath) => relocateWorkspaceRoot(oldPath),
-      chooseWorkspace: async () => {
-        const win = ensureLocalHostWindow()
-        if (isAlive(win)) win.show()
-        const picked = await dialog.showOpenDialog(isAlive(win) ? win : undefined, {
-          title: '选择本机目录',
-          properties: ['openDirectory'],
-        })
-        if (!isCurrent()) return { ok: false, error: 'profile-changed' }
-        if (picked.canceled || !picked.filePaths?.[0]) {
-          return { ok: false, error: 'cancelled' }
-        }
-        return applyWorkspaceRoot(picked.filePaths[0])
-      },
-    },
-    approval: {
-      approve(id, options) {
-        const resolved = pendingApprovals.resolve(id, true)
-        if (!resolved.ok) return resolved
-        hostSupervisor?.sendApprovalResult(id, true, options)
-        void pushLocalHostStatus()
-        return resolved
-      },
-      deny(id) {
-        const resolved = pendingApprovals.resolve(id, false)
-        if (!resolved.ok) return resolved
-        hostSupervisor?.sendApprovalResult(id, false)
-        void pushLocalHostStatus()
-        return resolved
-      },
-    },
-  })
   return enrollmentController
 }
 
@@ -3485,7 +3391,6 @@ async function loadClientBootstrapForActiveProfile() {
       deployEnv: result.data.deployEnv || prevMeta.deployEnv || 'prod',
     })
     pushShellState()
-    void pushLocalHostStatus()
   }
   return result
 }
@@ -3603,7 +3508,7 @@ async function installDownloadedUpdate() {
 }
 
 async function checkUpdatesQuietly({ openSettingsOnFinish = false } = {}) {
-  if (openSettingsOnFinish) openSettingsPanel()
+  if (openSettingsOnFinish) openSettingsPanel('update')
   const downloader = ensureUpdateDownloader()
   if (profileSwitching || confirmingInstall || ['downloading', 'verifying', 'installing'].includes(downloader.getState().status)) {
     return { ok: false, error: '请等待当前操作完成。' }
@@ -3677,7 +3582,6 @@ async function loadDesktopBootstrap() {
     applyHostFallback('pin_changed')
     ensureAppLogger().warn('bootstrap_pin_changed', { message: BOOTSTRAP_PIN_CHANGED_MESSAGE })
   }
-  void pushLocalHostStatus()
   return desktopBootstrapState
 }
 
@@ -3760,7 +3664,6 @@ function syncRequestedRoute(mode, controller, canSend = () => true) {
     const result = await syncDesktopRoutingMode(mode)
     if (controller !== enrollmentController || active !== execution) return false
     routingError = !result.ok
-    void pushLocalHostStatus()
     return result.ok
   })
   routingTail = write.catch(() => false)
@@ -3780,6 +3683,7 @@ async function stopLocalAgentHost() {
     pendingApprovals.take(item.opId)
     sup?.sendApprovalResult(item.opId, false)
   }
+  syncPrivateApprovals()
   tunnelState = 'offline'
   lastGatewayState = null
   if (sup) {
@@ -3790,13 +3694,12 @@ async function stopLocalAgentHost() {
     }
   }
   desktopTrayApi?.rebuild()
-  void pushLocalHostStatus()
 }
 
 async function handleFallbackCloud(reason = 'user', { syncRemote = true } = {}) {
   const owner = enrollmentController
   if (!owner || profileSwitching) return { ok: false, error: 'profile-changed' }
-  if (localLogin.current) localLogin.current.remote = false
+  // Pausing stops the tunnel, but must not silently change the saved switch.
   localStatus('paused')
   const result = ensureLocalMode().fallbackCloud(reason)
   lastHostError = null
@@ -3806,7 +3709,6 @@ async function handleFallbackCloud(reason = 'user', { syncRemote = true } = {}) 
   const synced = syncRemote ? await syncRequestedRoute('cloud', owner) : true
   desktopTrayApi?.rebuild()
   pushShellState()
-  void pushLocalHostStatus()
   return synced ? result : { ok: false, error: 'routing-failed' }
 }
 
@@ -3825,7 +3727,7 @@ async function toggleLocalMode(enabled, quiet = false, { syncRemote = true, reas
     if (startingServices) await startingServices
     if (!owner || owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
     if (!localLogin.current?.id || !owner.getStatus().hasIdentity || desktopBootstrapState?.disabled) {
-      openLocalHostWindow()
+      openDeviceSettings()
       return { ok: false, error: 'not-ready', message: desktopBootstrapState?.message }
     }
     if (!desktopHostConfig().ready) await loadDesktopBootstrap()
@@ -3863,7 +3765,6 @@ async function toggleLocalMode(enabled, quiet = false, { syncRemote = true, reas
     installLocalAgentHost(inspected.validRoots)
     desktopTrayApi?.rebuild()
     pushShellState()
-    void pushLocalHostStatus()
     return { ok: true, mode: 'connecting' }
   } finally {
     localAction = null
@@ -3904,7 +3805,6 @@ function applyHostFallback(reason) {
   void desktopSettingsStore?.setLocalModeEnabled(false)
   desktopTrayApi?.rebuild()
   pushShellState()
-  void pushLocalHostStatus()
   ensureAppLogger().warn('local_suspended', { reason })
 }
 
@@ -3993,9 +3893,8 @@ async function switchProfile(profileId) {
 
 async function activateProfile(profileId) {
   authSessionGeneration += 1
-  pendingProjectFolderPath = null
   pilot?.close()
-  closeAuxiliaryWindows({ includeLocalHost: true })
+  closeAuxiliaryWindows()
   downloads.clear()
   activeDownloadProgress.clear()
   downloadProgressThrottle.cancel()
@@ -4004,7 +3903,6 @@ async function activateProfile(profileId) {
   await localLogin.clear()
   // Stop the old process before changing its origin. No pending approval,
   // folder picker, credential or late callback can cross the boundary.
-  localHostIpcHandler = null
   enrollmentController = null
   ensureLocalMode().disableLocal('profile-change')
   await stopLocalAgentHost()
@@ -4029,7 +3927,6 @@ async function activateProfile(profileId) {
   installEnrollment()
   desktopTrayApi?.rebuild()
   pushShellState()
-  void pushLocalHostStatus()
   return { ok: true, profile: activeProfileForShell() }
 }
 
@@ -4273,26 +4170,11 @@ async function installDesktopTray() {
     }),
     onShow: showMainWindow,
     onHide: hideMainWindow,
-    onToggleCloseToTray: (value) => {
-      void setCloseToTrayEnabled(value === true)
-    },
-    onToggleAutoLaunch: (value) => {
-      void setAutoLaunchEnabled(value === true)
-    },
-    onToggleLocalMode: (enabled) => {
-      void toggleLocalMode(enabled === true)
-    },
-    onOpenLocalSettings: () => {
-      openLocalHostWindow()
-    },
     onOpenRecentProject: (folderPath) => {
       void openRecentProject(folderPath)
     },
-    onOpenDownloads: openDownloadsPanel,
     onOpenPilot: pilot ? () => pilot.open() : undefined,
-    onOpenSettings: () => {
-      openSettingsPanel()
-    },
+    onOpenSettings: () => openProductSettings(),
     onCheckUpdates: () => {
       void checkUpdatesQuietly({ openSettingsOnFinish: true })
     },
@@ -4338,12 +4220,6 @@ function isTrustedMainShellEvent(event) {
 }
 
 ipcMain.on(IPC_CHANNELS.command, onShellCommand)
-ipcMain.handle(IPC_CHANNELS.localHost, (event, payload) => {
-  if (!localHostIpcHandler) {
-    return { ok: false, error: 'forbidden' }
-  }
-  return localHostIpcHandler(event, payload)
-})
 // IPC channel: openclaude:native-oauth-begin
 ipcMain.handle(SHELL_INVOKE_CHANNELS.nativeOAuthBegin, (event, payload) => {
   if (!isTrustedMainShellEvent(event)) {
@@ -4465,7 +4341,7 @@ ipcMain.handle(SHELL_INVOKE_CHANNELS.localSettings, (event, payload) => {
   }
   const input = payload && typeof payload === 'object' ? payload : {}
   if (input.action === 'open') {
-    openLocalHostWindow()
+    openDeviceSettings()
     return { ok: true }
   }
   return { ok: false, error: 'invalid-action' }
@@ -4676,6 +4552,51 @@ app.on('activate', () => {
   else showMainWindow()
 })
 
+let privateApprovalRevision = 0
+function syncPrivateApprovals() {
+  const revision = ++privateApprovalRevision
+  const ctx = preferencesOwner()
+  const supervisor = hostSupervisor
+  if (!ctx) return
+  void showPrivateApprovals(ctx.page, ctx.origin, pendingApprovals.list()).then(result => {
+    if (!result || revision !== privateApprovalRevision || !supervisor ||
+        supervisor !== hostSupervisor || ctx.page !== productWebContents ||
+        ctx.account !== localLogin.current || !isAlive(mainWindow)) return
+    if (!mainWindow.isFocused() || shellMode !== 'toolbar') return syncPrivateApprovals()
+    const decision = pendingApprovals.resolve(result.opId, result.allow)
+    if (decision.ok) supervisor.sendApprovalResult(result.opId, decision.approved, { scope: 'once' })
+    syncPrivateApprovals()
+  }).catch(() => {
+    // Navigations discard the isolated world. did-finish-load remounts the live queue.
+  })
+}
+
+function notifyApproval(item) {
+  if (smokeTest || smokeLocalHost || typeof Notification !== 'function' ||
+      Notification.isSupported?.() === false) return
+  const account = localLogin.current
+  const page = productWebContents
+  const show = () => {
+    if (account !== localLogin.current || !pendingApprovals.has(item.opId)) return
+    try {
+      const notification = new Notification({ title: '本机操作需要确认', body: '打开对话查看并决定是否允许。' })
+      notification.on('click', () => {
+        if (account !== localLogin.current || !pendingApprovals.has(item.opId)) return
+        showMainWindow()
+        if (item.sessionId) applyDeepLink(`openclaude://chat/${item.sessionId}`)
+      })
+      retainNotification(notification, liveNotifications, {
+        releaseOnClose: shouldReleaseNotificationOnClose(process.platform),
+      })
+      notification.show()
+    } catch { /* notifications may be disabled */ }
+  }
+  if (isAlive(mainWindow) && mainWindow.isFocused() && page && !page.isDestroyed()) {
+    void page.executeJavaScript("document.getElementById('pending-approval-bar-slot')?.dataset.sessionId")
+      .then(sessionId => { if (!item.sessionId || sessionId !== item.sessionId) show() }).catch(show)
+  } else show()
+}
+
 function installLocalAgentHost(prevalidatedRoots = null) {
   if (smokeTest || hostSupervisor) return hostSupervisor
   const wsStore = ensureWorkspaceStore()
@@ -4710,7 +4631,6 @@ function installLocalAgentHost(prevalidatedRoots = null) {
     lastHostError = normalized
     refreshExecution()
     ensureAppLogger().warn('host_error', { errCode: normalized.code, message: normalized.message })
-    void pushLocalHostStatus()
   }
   const identityStore = appIdentityStore
   const supervisor = createHostSupervisor({
@@ -4727,7 +4647,7 @@ function installLocalAgentHost(prevalidatedRoots = null) {
     config: {
       ...desktopHostConfig(),
       localProofHash: localScope?.hash,
-      allowRemoteApproval: shouldAllowRemoteApproval(),
+      ...hostApprovalConfig(),
       gatewayExtraEnv: {
         ...desktopHostConfig().gatewayExtraEnv,
         OPENCLAUDE_HOME: path.join(localAccountRoot(), localLogin.current.id, 'gateway'),
@@ -4741,7 +4661,6 @@ function installLocalAgentHost(prevalidatedRoots = null) {
       refreshExecution()
       desktopTrayApi?.rebuild()
       pushShellState()
-      void pushLocalHostStatus()
     },
     onError: handleHostError,
     onHostError: handleHostError,
@@ -4751,7 +4670,6 @@ function installLocalAgentHost(prevalidatedRoots = null) {
       if (lastGatewayState?.executionReady) lastHostError = null
       refreshExecution()
       pushShellState()
-      void pushLocalHostStatus()
     },
     onFallback: (info) => {
       if (hostSupervisor === supervisor) applyHostFallback(info?.reason || info?.code || 'host_unavailable')
@@ -4760,49 +4678,15 @@ function installLocalAgentHost(prevalidatedRoots = null) {
       if (hostSupervisor !== supervisor) return
       if (typeof info?.id === 'string' && info.id) {
         pendingApprovals.take(info.id)
-        void pushLocalHostStatus()
+        syncPrivateApprovals()
       }
     },
     onApprovalRequest: (info) => {
       if (hostSupervisor !== supervisor) return
       const payload = pendingApprovals.add(info)
-      const win = ensureLocalHostWindow()
-      if (payload && isAlive(win) && !win.webContents.isDestroyed?.()) {
-        if (localHostWindowLoaded) {
-          win.webContents.send(APPROVAL_PENDING_CHANNEL, {
-            opId: payload.opId,
-            summary: payload.summary,
-            deadlineAt: payload.deadlineAt,
-          })
-          void pushLocalHostStatus()
-        }
-        presentApprovalWindow(win, {
-          mainWindow,
-          platform: process.platform,
-          app,
-        })
-        if (!smokeTest && !smokeLocalHost && typeof Notification === 'function' &&
-            (typeof Notification.isSupported !== 'function' || Notification.isSupported())) {
-          const summaryText = payload.summary?.summary
-            ? `${String(payload.summary.summary).slice(0, 80)}，点击查看并确认`
-            : '从简请求执行一项本机操作，点击查看并确认'
-          let notification = null
-          try {
-            notification = new Notification({
-              title: '需要你确认操作',
-              body: summaryText,
-            })
-            notification.on?.('click', () => {
-              openLocalHostWindow()
-            })
-            retainNotification(notification, liveNotifications, {
-              releaseOnClose: shouldReleaseNotificationOnClose(process.platform),
-            })
-            notification.show?.()
-          } catch {
-            if (notification) liveNotifications.delete(notification)
-          }
-        }
+      if (payload) {
+        if (!payload.remote) syncPrivateApprovals()
+        notifyApproval(payload)
       }
       ensureAppLogger().info('approval_request', { id: info?.id, kind: info?.kind })
     },
@@ -4860,7 +4744,6 @@ app.on('before-quit', (event) => {
   pilot = null
   clearLocalTimers()
   nativeAuthController?.dispose?.()
-  if (isAlive(localHostWindow)) localHostWindow.destroy()
   void windowStateStore?.flush().catch(() => {})
   appLogger?.flushSync?.()
   if (smokeTest || hostStopStarted || !hostSupervisor) return

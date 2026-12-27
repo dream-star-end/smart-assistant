@@ -1,4 +1,4 @@
-import { Archive, Check, ListChecks, MoreHorizontal, Plus } from "lucide-react";
+import { Archive, Check, Cloud, FolderPlus, ListChecks, MoreHorizontal, Plus } from "lucide-react";
 import { cn } from "../../lib/utils";
 import {
   DropdownMenu,
@@ -37,24 +37,27 @@ type SidebarViewBarActionProps = {
   multiSelect: boolean;
   onEnterMultiSelect: () => void;
   onCreateProject?: () => void;
+  onOpenFolderProject?: () => void;
   onOpenProjectArchive?: () => void;
   envFilter?: SidebarEnvFilter;
   onEnvFilterChange?: (next: SidebarEnvFilter) => void;
 };
 
-function CreateProjectButton({ mobile, onCreate }: { mobile?: boolean; onCreate: () => void }) {
+function CreateProjectButton({ mobile, onCreate, folder }: { mobile?: boolean; onCreate: () => void; folder?: boolean }) {
+  const Icon = folder ? FolderPlus : Plus;
+  const label = folder ? "打开项目文件夹" : "新建项目";
   return (
     <IconButton
       data-testid="sidebar-create-project"
-      aria-label="新建项目"
-      title="新建项目"
+      aria-label={label}
+      title={label}
       variant={mobile ? "ghost" : "muted"}
       size={mobile ? "md" : "xs"}
       shape={mobile ? "round" : "square"}
       className={mobile ? "size-11" : "oc-btn-tactile rounded-md"}
       onClick={onCreate}
     >
-      <Plus size={mobile ? 18 : 14} strokeWidth={mobile ? 1.75 : 1.65} aria-hidden />
+      <Icon size={mobile ? 18 : 14} strokeWidth={mobile ? 1.75 : 1.65} aria-hidden />
     </IconButton>
   );
 }
@@ -69,6 +72,7 @@ function SidebarViewBarActions({
   multiSelect,
   onEnterMultiSelect,
   onCreateProject,
+  onOpenFolderProject,
   onOpenProjectArchive,
   envFilter,
   onEnvFilterChange,
@@ -76,11 +80,14 @@ function SidebarViewBarActions({
   const showBatch = canBatch && !multiSelect;
   const showFilter = Boolean(envFilter && onEnvFilterChange);
   const activeFilter = envFilter && envFilter !== "all" ? ENV_FILTER_LABEL[envFilter] : null;
-  const hasMoreActions = Boolean(showBatch || onOpenProjectArchive || showFilter);
+  const newCloudProject = onOpenFolderProject && onCreateProject;
+  const hasMoreActions = Boolean(showBatch || onOpenProjectArchive || showFilter || newCloudProject);
 
   return (
     <div className={cn("flex shrink-0 items-center", mobile ? "text-muted" : "gap-0.5 text-muted [@media(hover:none)]:gap-0")}>
-      {onCreateProject && <CreateProjectButton mobile={mobile} onCreate={onCreateProject} />}
+      {onCreateProject && (
+        <CreateProjectButton mobile={mobile} folder={!!onOpenFolderProject} onCreate={onOpenFolderProject ?? onCreateProject} />
+      )}
       {hasMoreActions && (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -108,6 +115,12 @@ function SidebarViewBarActions({
             align="end"
             className={cn("w-52", mobile && "w-56 [&_[role^=menuitem]]:min-h-11")}
           >
+            {newCloudProject && (
+              <DropdownMenuItem onSelect={newCloudProject}>
+                <Cloud size={15} aria-hidden />
+                新建云端项目
+              </DropdownMenuItem>
+            )}
             {showBatch && (
               <DropdownMenuItem data-sidebar-multiselect onSelect={onEnterMultiSelect}>
                 <ListChecks size={15} aria-hidden />

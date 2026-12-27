@@ -4,6 +4,7 @@ import { MessageList, type MessageListArchive } from "../MessageRenderer";
 import { SessionTimelineBoundary } from "../SessionTimelineBoundary";
 import { Alert } from "../ui";
 import type { CardCallbacks } from "./cards";
+import { DesktopApprovalSession } from "./desktopApprovalSession";
 import { ResponseRatingProvider } from "./ResponseRating";
 import { extractLatestTodos } from "./todoExtract";
 import { deriveActivePlanStep, type TurnActivityInfo } from "./TurnActivity";
@@ -14,6 +15,7 @@ import { selectTurnActivitySnapshot } from "../../lib/chat/turnLifecycle";
 
 export type AppChatLiveTimelineProps = {
   demo: boolean;
+  execution?: Pick<NonNullable<UseChatSocket["execution"]>, "executionEnv" | "sessionId">;
   activeId: string | undefined;
   activeSess: ChatSession | undefined;
   teamLeaderActive: boolean;
@@ -95,6 +97,8 @@ export function AppChatLiveTimeline(props: AppChatLiveTimelineProps) {
   const activeSess = live.session;
   const chatVersion = live.version;
   const transientNotice = live.transientNotice;
+  const desktopSession = props.execution?.executionEnv === "desktop" && props.execution.sessionId === activeId
+    ? activeId : undefined;
 
   useLayoutEffect(() => {
     if (chatVersion < 0 || demo || !liveCtx?.onLiveTimelineCommit) return;
@@ -137,25 +141,27 @@ export function AppChatLiveTimeline(props: AppChatLiveTimelineProps) {
             </Alert>
           </div>
         )}
-        <MessageList
-          processDisclosure
-          key={activeId}
-          messages={wsMessages}
-          messageRevision={chatVersion}
-          sending={props.wsSending}
-          liveTurnUsage={activeSess?._liveTurnUsage}
-          turnActivity={turnActivity}
-          transientNotice={transientNotice}
-          historyLoading={props.historyLoading}
-          archive={props.messageListArchive}
-          cb={props.cardCallbacks}
-          onRespondPermission={props.onRespondPermission}
-          scrollParent={props.chatScrollParent}
-          historyGeneration={`${activeId ?? "none"}::${activeSess?._timelineGeneration ?? "legacy"}`}
-          sessionId={activeId}
-          followBottomRef={props.stickToBottomRef}
-          find={props.messageListFind}
-        />
+        <DesktopApprovalSession.Provider value={desktopSession}>
+          <MessageList
+            processDisclosure
+            key={activeId}
+            messages={wsMessages}
+            messageRevision={chatVersion}
+            sending={props.wsSending}
+            liveTurnUsage={activeSess?._liveTurnUsage}
+            turnActivity={turnActivity}
+            transientNotice={transientNotice}
+            historyLoading={props.historyLoading}
+            archive={props.messageListArchive}
+            cb={props.cardCallbacks}
+            onRespondPermission={props.onRespondPermission}
+            scrollParent={props.chatScrollParent}
+            historyGeneration={`${activeId ?? "none"}::${activeSess?._timelineGeneration ?? "legacy"}`}
+            sessionId={activeId}
+            followBottomRef={props.stickToBottomRef}
+            find={props.messageListFind}
+          />
+        </DesktopApprovalSession.Provider>
       </SessionTimelineBoundary>
     </ResponseRatingProvider>
   );

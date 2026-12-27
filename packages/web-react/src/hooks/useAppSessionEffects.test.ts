@@ -354,6 +354,14 @@ describe("useGlobalAppHotkeys（导航 A-P0-3）", () => {
       expect(window.dispatchEvent(insideEv)).toBe(false);
       expect(insideEv.defaultPrevented).toBe(true);
       expect(onOpenSettings).toHaveBeenCalledTimes(1);
+      expect(onOpenSettings).toHaveBeenLastCalledWith();
+      const devices = new CustomEvent("clarvy:open-settings", {
+        cancelable: true, detail: { section: "devices" },
+      });
+      expect(window.dispatchEvent(devices)).toBe(false);
+      expect(onOpenSettings).toHaveBeenLastCalledWith("devices");
+      window.dispatchEvent(new CustomEvent("clarvy:open-settings", { detail: { section: "unknown" } }));
+      expect(onOpenSettings).toHaveBeenLastCalledWith();
     } finally {
       menu.remove();
     }

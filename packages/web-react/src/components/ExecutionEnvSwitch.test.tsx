@@ -307,6 +307,56 @@ describe("会话运行位置", () => {
     await waitFor(() => expect(sessionDevice("42", "later")).toBe("pc"));
   });
 
+  it("云端项目不会意外使用这台电脑上无关的最后一个工作目录", async () => {
+    ua(NATIVE_UA);
+    vi.mocked(api.getDesktopDevices).mockResolvedValue(NATIVE_READY);
+    const { result } = renderHook(() => useSessionExecution(auth, "42", "cloud-project", () => true,
+      { draft: true, projectId: "cloud" }));
+    await waitFor(() => expect(result.current.loaded).toBe(true));
+    expect(result.current.executionEnv).toBe("cloud");
+    expect(result.current.awaitingConfirmation).toBe(false);
+    expect(sessionDevice("42", "cloud-project")).toBeNull();
+  });
+
+  it("未拿到绑定记录或暂时不能切换时，不把本地项目的第一条消息误发到云端", async () => {
+    let resolve!: (data: DesktopDevicesResponse) => void;
+    vi.mocked(api.getDesktopDevices).mockReturnValue(new Promise(r => { resolve = r; }));
+    let canChange = false;
+    const { result, rerender } = renderHook(() => useSessionExecution(auth, "42", "waiting", () => canChange,
+      { draft: true, projectId: "local" }));
+    expect(result.current.awaitingConfirmation).toBe(true);
+    await act(async () => resolve({ ...NATIVE_READY,
+      devices: [{ ...PC, project_roots: [{ project_id: "local", folder_name: "site", path: "site" }] }],
+    }));
+    expect(result.current.awaitingConfirmation).toBe(true);
+    canChange = true;
+    rerender();
+    await waitFor(() => expect(result.current.deviceId).toBe("pc"));
+    expect(result.current.awaitingConfirmation).toBe(false);
+  });
+
+  it("初次获取项目绑定失败时不把草稿静默发到云端，但仍可手动改用云端", async () => {
+    vi.mocked(api.getDesktopDevices).mockRejectedValueOnce(new Error("offline"));
+    const { result } = renderHook(() => useSessionExecution(auth, "42", "unverified", () => true,
+      { draft: true, projectId: "local" }));
+    await waitFor(() => expect(result.current.loadFailed).toBe(true));
+    expect(result.current.awaitingConfirmation).toBe(true);
+    expect(result.current.localMessage).toContain("无法确认项目");
+    await act(async () => { await result.current.switchExecutionEnv("cloud"); });
+    expect(result.current.awaitingConfirmation).toBe(false);
+  });
+
+  it("新版运行位置中的打开项目与侧栏使用同一个原生选目录入口", async () => {
+    ua("ClarvyDesktop/0.6.2 (win32; x64) ClarvyLocal/1");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue(NATIVE_READY);
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    render(<SessionComposer />);
+    await waitFor(() => expect(sessionDevice("42", "draft")).toBe("pc"));
+    await openChoices();
+    fireEvent.click(await screen.findByText("打开项目文件夹"));
+    expect(open).toHaveBeenCalledWith("/__desktop/open-folder-project", "_blank");
+  });
+
   it("项目绑定了某台电脑上的文件夹时，项目内新对话默认在那台电脑运行", async () => {
     ua("Chrome/136");
     vi.mocked(api.getDesktopDevices).mockResolvedValue({

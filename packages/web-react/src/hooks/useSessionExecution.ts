@@ -73,7 +73,7 @@ export function useSessionExecution(
   // UA enables the native default, never the destination. Only an authenticated
   // native hint matched against this account's online devices may set the pin.
   const native = !!auth && !!userId && isRunningInDesktopApp() && /\bClarvyLocal\/1\b/.test(navigator.userAgent);
-  const devices = useDesktopExecutionEnv(auth, { manageDevices: true, watchFocus: native || !!deviceId });
+  const devices = useDesktopExecutionEnv(auth, { manageDevices: true, watchFocus: native || !!deviceId || !!projectId });
   const epoch = auth?.snapshot().epoch;
   const view = native && devices.nativeLocal?.account === userId ? devices.nativeLocal : undefined;
   const current = devices.devices.find(d => d.id === view?.device_id);
@@ -82,15 +82,16 @@ export function useSessionExecution(
     (d.id !== view?.device_id || view?.state === "ready"));
   const handoff = draft && !pref ? peekExecutionHandoff(userId) : null;
   const projectCloudOverride = draft && !pref && peekProjectCloudStart(projectId);
-  // A draft without an explicit choice starts where it can run right now:
-  // the project's bound computer (even when offline, so messages never silently
-  // fall back to cloud unless the user explicitly chose cloud), then this
-  // computer (unless the user last chose cloud), otherwise cloud.
+  // Unbound (cloud) projects must not run in the last unrelated local folder.
+  // Conversely a bound project cannot silently fall back while the PC is
+  // offline, while device metadata is loading, or before its draft is pinned.
   const defaultTarget = !draft || pref ? undefined
     : handoff ? handoff.deviceId
     : projectCloudOverride ? null
-    : (projectId ? pickProjectDevice(devices.devices, projectId, view?.device_id, usable)?.id : undefined)
-      ?? (native && usable(current) && lastDraftChoice(userId) !== "cloud" ? current!.id : undefined);
+    : projectId ? pickProjectDevice(devices.devices, projectId, view?.device_id, usable)?.id
+    : native && usable(current) && lastDraftChoice(userId) !== "cloud" ? current!.id : undefined;
+  const resolvingProject = Boolean(auth && draft && projectId && !pref && !handoff && !projectCloudOverride &&
+    (!devices.loaded || defaultTarget));
   const paired = devices.devices.find(d => d.id === deviceId);
   const pairedUsable = usable(paired);
   const here = Boolean(deviceId && deviceId === view?.device_id);
@@ -114,6 +115,8 @@ export function useSessionExecution(
     const name = paired ? (paired.id === view?.device_id ? "这台电脑" : paired.public_name.trim() || "该电脑") : "";
     const unavailable = devices.killSwitch || (devices.loaded && !devices.loadFailed && !devices.localModeAvailable);
     const localMessage = storageError ? "无法保存运行位置，请检查浏览器存储设置。"
+      : resolvingProject && devices.loadFailed ? "暂时无法确认项目的运行位置，请重试或明确选择云端。"
+      : resolvingProject ? "正在确认项目的运行位置…"
       : !deviceId || pairedUsable ? undefined
       : unavailable ? "本机执行临时维护中，消息不会自动发往云端。"
       : here && view?.state !== "ready" ? (
@@ -137,7 +140,7 @@ export function useSessionExecution(
       ...devices, nativeLocal: view, sessionId, deviceId, draft, canChange, localMessage,
       deviceUsable: usable, localStartupTimedOut: slow,
       executionEnv: deviceId ? "desktop" : "cloud",
-      awaitingConfirmation: Boolean(deviceId && !pairedUsable),
+      awaitingConfirmation: resolvingProject || Boolean(deviceId && !pairedUsable),
       async switchExecutionEnv(next, requestedId) {
         // Existing conversations keep their environment; the UI offers a new
         // conversation in the other place instead of moving this one.
@@ -152,7 +155,7 @@ export function useSessionExecution(
       },
     };
   }, [auth, userId, sessionId, canChange, epoch, deviceId, draft, devices, native, view, current, paired,
-    pairedUsable, here, slow, storageError]);
+    pairedUsable, here, slow, storageError, resolvingProject]);
 }
 
 function pickProjectDevice(

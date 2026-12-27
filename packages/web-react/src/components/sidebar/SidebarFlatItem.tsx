@@ -146,16 +146,18 @@ function renderHintItem(
         <div className="flex flex-col gap-1">
           <span className="text-body font-semibold text-fg">{item.text}</span>
           <span className="text-caption leading-relaxed text-faint">
-            新建一个会话开始聊天；相关会话多了，可以建项目归到一起。
+            {ctx.projectActions?.onOpenFolderProject
+              ? "打开电脑上的文件夹作为项目，或创建云端项目。"
+              : "新建一个会话开始聊天；相关会话多了，可以建项目归到一起。"}
           </span>
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={ctx.sessionActions.onNew}>
-            新建会话
+          <Button variant="secondary" size="sm" onClick={ctx.projectActions?.onOpenFolderProject ?? ctx.sessionActions.onNew}>
+            {ctx.projectActions?.onOpenFolderProject ? "打开文件夹" : "新建会话"}
           </Button>
           {ctx.projectActions?.onCreateProject && (
             <Button variant="ghost" size="sm" onClick={ctx.projectActions.onCreateProject}>
-              新建项目
+              {ctx.projectActions.onOpenFolderProject ? "新建云端项目" : "新建项目"}
             </Button>
           )}
         </div>

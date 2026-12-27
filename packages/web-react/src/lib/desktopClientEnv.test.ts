@@ -6,6 +6,8 @@ import {
   applyClientEnvRootClasses,
   buildOpenInDesktopUrl,
   desktopDeviceErrorByCode,
+  desktopPilotShortcut,
+  desktopVersionAtLeast,
   detectVisitorMacArch,
   formatDesktopFileSize,
   getClientEnvironment,
@@ -142,6 +144,29 @@ describe("desktopClientEnv", () => {
     );
     expect(androidBrowser.visitorOs).toBe("other");
     expect(androidBrowser.capabilities.canOpenInDesktop).toBe(false);
+  });
+
+  test("客户端能力按实际版本比较，不将网页、未知版本或候选版当作正式版", () => {
+    const win = (version: string) => getClientEnvironment(`ClarvyDesktop/${version} (win32; x64)`);
+    expect(desktopVersionAtLeast("0.6.2", win("0.6.2"))).toBe(true);
+    expect(desktopVersionAtLeast("0.6.2", win("0.10.0"))).toBe(true);
+    expect(desktopVersionAtLeast("0.6.2", win("0.6.2-rc.1"))).toBe(false);
+    expect(desktopVersionAtLeast("0.6.2", win("1"))).toBe(false);
+    expect(desktopVersionAtLeast("0.6.2", getClientEnvironment("Chrome/136"))).toBe(false);
+  });
+
+  test("桌面助手仅在已接入原生入口的 Win/Mac 客户端派发", () => {
+    const openSpy = vi.spyOn(window, "open").mockReturnValue(null);
+    for (const ua of ["Chrome/136", "ClarvyDesktop/0.5.6 (win32; x64)", "ClarvyDesktop/0.6.1 (linux; x64)"]) {
+      Object.defineProperty(navigator, "userAgent", { value: ua, configurable: true });
+      expect(desktopPilotShortcut(getClientEnvironment())).toBeNull();
+      expect(triggerDesktopShellAction("pilot")).toBe(false);
+    }
+    expect(openSpy).not.toHaveBeenCalled();
+    Object.defineProperty(navigator, "userAgent", { value: "ClarvyDesktop/0.5.7 (darwin; arm64)", configurable: true });
+    expect(desktopPilotShortcut(getClientEnvironment())).toBe("⌘+Shift+空格");
+    expect(triggerDesktopShellAction("pilot")).toBe(true);
+    expect(openSpy).toHaveBeenCalledWith("/__desktop/pilot", "_blank");
   });
 
   test("triggerDesktopShellAction dispatches zero-preload /__desktop/* window.open only in desktop app", () => {

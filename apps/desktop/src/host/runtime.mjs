@@ -6,7 +6,8 @@ import { createMuxHttpForwarder } from './muxForward.mjs'
 import { createLocalBridgeToken, createLahToken, createLahGwToken } from './tokens.mjs'
 import { createTunnelClient, TunnelState } from '../tunnel/tunnelClient.mjs'
 import { createApprovalController } from './workspace/approval.mjs'
-import { classifyPermissionFrame, createApprovalBridge, shouldForwardGatewayFrame } from './approvalBridge.mjs'
+import { createApprovalBridge } from './approvalBridge.mjs'
+import { normalizeDesktopPermissionMode } from './desktopGatewayProfile.mjs'
 import { fetchArtifact } from './runtime/fetchArtifact.mjs'
 import {
   assertAuthorityKeyringFingerprint,
@@ -78,6 +79,7 @@ export function createHostRuntime(opts = {}) {
   let approval = null
   let approvalBridge = null
   let remoteApprovalEnabled = allowRemoteApproval === true
+  let permissionMode = normalizeDesktopPermissionMode(opts.permissionMode)
   let deferredRestartTimer = null
   let pendingWorkspaceRestart = false
   let currentWorkspaceRoots = Array.isArray(workspaceRoots)
@@ -221,6 +223,7 @@ export function createHostRuntime(opts = {}) {
       prompt: async (request) => {
         onApprovalRequest?.({
           id: request.id,
+          deadlineAt: request.deadlineAt,
           kind: request.kind,
           detail: request.detail,
           command: request.command,
@@ -232,7 +235,8 @@ export function createHostRuntime(opts = {}) {
       approval,
       workspaceRoots: roots,
       workspaceRoot: roots[0] || '',
-      allowRemoteApproval: () => remoteApprovalEnabled,
+      allowRemoteApproval: remoteApprovalEnabled,
+      permissionMode,
       onRemoteResolved: (info) => onApprovalResolved?.(info),
       audit: (entry) => emit(entry.event, entry),
     })
@@ -242,11 +246,13 @@ export function createHostRuntime(opts = {}) {
       localBridgeToken: tokens.localBridge,
       onGatewayFrame: (data, isBinary, { sendJson }) => {
         if (isBinary) return true
-        const forward = approvalBridge.shouldForwardOutbound(data, isBinary)
-        void approvalBridge.inspectOutbound(data, { sendJson }).catch((err) => {
+        const decision = approvalBridge.dispatchOutbound(data, { sendJson })
+        void decision.completion?.catch((err) => {
           emit('approval_bridge_error', { message: err.message })
         })
-        return forward
+        if (!decision.forward) return false
+        // Only shared, still-pending approvals need a shorter expiry on web.
+        return decision.intercepted ? Buffer.from(JSON.stringify(decision.frame)) : true
       },
       onClientFrame: (data, isBinary) => approvalBridge.inspectInbound(data, isBinary),
     })
@@ -364,6 +370,9 @@ export function createHostRuntime(opts = {}) {
       claudeCodeEntry,
       claudeCodeRuntime,
       authorityKeyring: resolvedAuthorityKeyring,
+      // Bootstrap/recovery and the live approval bridge read one device mode.
+      // Desktop turns use remote_pool + native tools, not a cloud CLI's flags.
+      getPermissionMode: () => permissionMode,
       containerId,
       userId,
       extraEnv: spawnOpts.extraEnv,
@@ -504,7 +513,11 @@ export function createHostRuntime(opts = {}) {
     },
     setRemoteApprovalAllowed(allowed) {
       remoteApprovalEnabled = allowed === true
-      approvalBridge?.setRemoteApprovalAllowed?.(() => remoteApprovalEnabled)
+      approvalBridge?.setRemoteApprovalAllowed(remoteApprovalEnabled)
+    },
+    setPermissionMode(value) {
+      permissionMode = normalizeDesktopPermissionMode(value)
+      approvalBridge?.setPermissionMode(permissionMode)
     },
     get identity() {
       return identity

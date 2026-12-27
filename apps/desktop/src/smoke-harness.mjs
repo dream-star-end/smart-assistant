@@ -17,11 +17,7 @@ export function assertDesktopMenuContract(menuTemplate, platform) {
     '下载记录',
     '打开下载文件夹',
     '打开项目文件夹…',
-    '跨设备访问…',
     '设置…',
-    '我的电脑设置…',
-    '桌面端设置…',
-    '开机自启',
     '检查更新',
     '关于从简',
   ])
@@ -35,9 +31,8 @@ export function assertDesktopMenuContract(menuTemplate, platform) {
   assert.ok(shortcuts.every((item) => item.registerAccelerator === false))
   assert.equal(items.find(item => item.id === 'open-project')?.accelerator, 'CmdOrCtrl+O')
   assert.equal(items.find(item => item.id === 'open-settings')?.accelerator, 'CmdOrCtrl+,')
-  assert.equal(items.find(item => item.id === 'open-desktop-settings')?.accelerator, undefined)
-  assert.equal(items.find(item => item.id === 'remote-access').accelerator, undefined)
-  assert.equal(menuTemplate.filter((item) => typeof item.click === 'function').length, 17)
+  assert.equal(items.some(item => ['open-local-settings', 'open-desktop-settings', 'remote-access', 'toggle-auto-launch'].includes(item.id)), false)
+  assert.equal(menuTemplate.filter((item) => typeof item.click === 'function').length, 13)
 }
 
 export function waitForCondition(check, message, timeoutMs = 4_000) {

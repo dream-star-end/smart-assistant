@@ -2298,6 +2298,54 @@ describe('Aurora v5 — desktop enroll 特判', () => {
 })
 
 describe('Aurora v5 — 项目主页(P1 review)', () => {
+  test('桌面版项目按钮先选文件夹，不建占位项；原生绑定和服务端读回后再打开项目输入框', async () => {
+    vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('ClarvyDesktop/0.6.2 (win32; x64) ClarvyLocal/1')
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const project = { id: 'paper-01', name: '论文', sortOrder: 1, createdAt: 1, updatedAt: 1, sessionCount: 0 }
+    let bound = false
+    fetchMock = vi.fn(async (url: string) => {
+      const u = String(url)
+      if (u.includes('/api/auth/refresh')) return REFRESH_OK
+      if (u.includes('/api/public/config')) return PUBLIC_CONFIG
+      if (u.includes('/api/public/models')) return okJson(MODELS)
+      if (u.includes('/api/agent/status')) return okJson(AGENT_READY)
+      if (u.includes('/api/me/preferences')) return okJson({ prefs: {} })
+      if (u.includes('/api/chat-projects')) return okJson({ projects: bound ? [project] : [] })
+      if (u.includes('/api/desktop/devices')) {
+        return okJson({
+          local_mode_available: true, active_routing_mode: 'desktop', kill_switch: false,
+          native_local: { version: 1, account: 'u1', device_id: 'pc', state: 'ready' },
+          devices: [{ id: 'pc', public_name: '电脑', online: true, routing_mode: 'desktop',
+            project_roots: bound ? [{ project_id: project.id, folder_name: '论文', path: '论文' }] : [] }],
+        })
+      }
+      if (u.includes('/api/me')) return okJson({ user: { id: 'u1', email: 'a@b.com', role: 'user', display_name: 'Alice', credits: '300' } })
+      return okJson({})
+    }) as unknown as FetchMock
+    vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+    setAuthHint()
+    render(<App />)
+    const create = await screen.findByRole('button', { name: '打开文件夹' })
+    expect(screen.getByRole('button', { name: '新建云端项目' })).toBeInTheDocument()
+    fireEvent.click(create)
+    expect(open).toHaveBeenCalledWith('/__desktop/open-folder-project', '_blank')
+    expect(screen.queryByTestId('project-home')).toBeNull()
+    expect(screen.queryByPlaceholderText('例如：博士论文第三章')).toBeNull()
+    bound = true
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('clarvy:project-folder-bound', {
+        detail: { action: 'open', ok: true, projectId: project.id, folderName: project.name, deviceId: 'pc' },
+      }))
+    })
+    expect(await screen.findByRole('textbox', { name: '在「论文」里开始' })).toBeInTheDocument()
+    expect(screen.getByTestId('project-local-folder-chip')).toHaveTextContent('论文（这台电脑）')
+    expect(window.location.pathname).toBe('/p/paper-01')
+    fireEvent.click(screen.getByRole('button', { name: '打开项目文件夹' }))
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls.some(([url, init]) =>
+      String(url).endsWith('/api/chat-projects') && init?.method === 'POST')).toBe(false)
+  }, 20000)
+
   const PROJECTS = { projects: [{ id: 'p1', name: '论文综述', sortOrder: 0, createdAt: 1, updatedAt: 1, sessionCount: 0 }] }
   function withProjects(list: Promise<ReturnType<typeof okJson>> | ReturnType<typeof okJson> = okJson(PROJECTS)) {
     const base = routedFetchTwoSessions()

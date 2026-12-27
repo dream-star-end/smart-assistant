@@ -69,7 +69,9 @@ export function useProjectLocalFolders(
 
   useEffect(() => {
     if (demo || !authSession) return;
-    const onBound = () => void env.refresh({ force: true, silent: true });
+    const onBound = (event: Event) => {
+      if ((event as CustomEvent).detail?.action !== "open") void env.refresh({ force: true, silent: true });
+    };
     window.addEventListener(PROJECT_FOLDER_BOUND_EVENT, onBound);
     return () => window.removeEventListener(PROJECT_FOLDER_BOUND_EVENT, onBound);
   }, [demo, authSession, env.refresh]);

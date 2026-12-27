@@ -153,6 +153,7 @@ export function normalizeDesktopSettings(value) {
   const activeProfileId = validProfileIds.has(rawActiveId) ? rawActiveId : DEFAULT_PROFILE_ID
   const localModeByProfile = normalizeProfileBoolMap(src.localModeByProfile, validProfileIds)
   const remoteAccessByProfile = normalizeProfileBoolMap(src.remoteAccessByProfile, validProfileIds)
+  const remoteDevices = normalizeProfileBoolMap(src.remoteDevices)
   const zoomFactorByProfile = normalizeProfileZoomMap(src.zoomFactorByProfile, validProfileIds)
   const recentWorkspaces = normalizeRecentWorkspaces(src.recentWorkspaces)
 
@@ -167,6 +168,7 @@ export function normalizeDesktopSettings(value) {
     profileBindings,
     localModeByProfile,
     remoteAccessByProfile,
+    ...(Object.keys(remoteDevices).length ? { remoteDevices } : {}),
     zoomFactorByProfile,
     recentWorkspaces,
   }
@@ -184,6 +186,7 @@ function cloneSettings(settings) {
     profileBindings: settings.profileBindings.map((binding) => ({ ...binding })),
     localModeByProfile: { ...(settings.localModeByProfile || {}) },
     remoteAccessByProfile: { ...(settings.remoteAccessByProfile || {}) },
+    ...(settings.remoteDevices ? { remoteDevices: { ...settings.remoteDevices } } : {}),
     zoomFactorByProfile: { ...(settings.zoomFactorByProfile || {}) },
     recentWorkspaces: (settings.recentWorkspaces || []).map((item) => ({ ...item })),
   }
@@ -345,11 +348,28 @@ export class DesktopSettingsStore {
     })
   }
 
-  async setRemoteAccessEnabled(value, profileId = this.settings.activeProfileId) {
+  // A profile can be used by multiple people. New or re-enrolled devices
+  // never inherit another account's grant from pre-0.6.2 profile settings.
+  async restoreRemoteAccess(profileId, deviceId, existing) {
+    if (!deviceId) return false
+    if (this.getRemoteAccessForProfile(profileId)) {
+      if (!existing) return false
+      await this.setRemoteAccessEnabled(true, profileId, deviceId)
+    }
+    return this.settings.remoteDevices?.[`${profileId}:${deviceId}`] === true
+  }
+
+  async setRemoteAccessEnabled(value, profileId = this.settings.activeProfileId, deviceId = null) {
     const enabled = value === true
     const nextMap = { ...(this.settings.remoteAccessByProfile || {}), [profileId]: enabled }
     const autoTray = enabled && this.settings.closeToTrayExplicit !== true ? { closeToTray: true } : {}
-    return this.update({ remoteAccessByProfile: nextMap, ...autoTray })
+    if (!deviceId) return this.update({ remoteAccessByProfile: nextMap, ...autoTray })
+    delete nextMap[profileId]
+    const remoteDevices = { ...this.settings.remoteDevices }
+    const key = `${profileId}:${deviceId}`
+    if (enabled) remoteDevices[key] = true
+    else delete remoteDevices[key]
+    return this.update({ remoteAccessByProfile: nextMap, remoteDevices, ...autoTray })
   }
 
   async recordRecentWorkspace(rootPath, now = Date.now()) {

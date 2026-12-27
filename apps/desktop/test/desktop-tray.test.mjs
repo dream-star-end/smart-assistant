@@ -183,7 +183,7 @@ test('hideWindowForTray exits macOS native fullscreen before hiding to prevent b
   assert.deepEqual(winEvents, ['hide'])
 })
 
-test('buildTrayMenuTemplate exposes slim 6-7 item tray menu without low-frequency toggles', () => {
+test('tray exposes the desktop assistant and just one settings entry', () => {
   const calls = []
   const hidden = buildTrayMenuTemplate({
     windowVisible: false,
@@ -201,15 +201,14 @@ test('buildTrayMenuTemplate exposes slim 6-7 item tray menu without low-frequenc
     onShowAbout: () => calls.push('showAbout'),
     onQuit: () => calls.push('quit'),
   })
-  assert.equal(hidden.filter((item) => item.type !== 'separator').length, 6)
+  assert.equal(hidden.filter((item) => item.type !== 'separator').length, 5)
   assert.equal(hidden[0].label, '显示从简')
   hidden[0].click()
   assert.equal(hidden[1].type, 'separator')
-  assert.equal(hidden[2].label, '我的电脑：未开启')
-  hidden[2].click()
+  assert.equal(hidden.some(item => item.label?.startsWith('我的电脑')), false)
 
   const pilot = hidden.find((item) => item.label === '从简桌面助手')
-  const openSettings = hidden.find((item) => item.label === '桌面设置…')
+  const openSettings = hidden.find((item) => item.label === '设置…')
   const about = hidden.find((item) => item.label === '关于从简')
   const quit = hidden.find((item) => item.label === '退出从简')
   assert.ok(pilot && openSettings && about && quit)
@@ -223,7 +222,6 @@ test('buildTrayMenuTemplate exposes slim 6-7 item tray menu without low-frequenc
 
   assert.deepEqual(calls, [
     'show',
-    'openLocalSettings',
     'openPilot',
     'openSettings',
     'showAbout',
@@ -238,7 +236,7 @@ test('buildTrayMenuTemplate exposes slim 6-7 item tray menu without low-frequenc
     onHide: () => calls.push('hide'),
   })
   assert.equal(visible[0].label, '隐藏从简')
-  assert.equal(visible[2].label, '我的电脑：已就绪')
+  assert.equal(visible[2].label, '设置…')
   visible[0].click()
   assert.deepEqual(calls.at(-1), 'hide')
 })
@@ -323,14 +321,29 @@ test('buildTrayMenuTemplate dynamically adapts update label and click action to 
   assert.ok(dlItem)
   dlItem.click()
 
-  assert.deepEqual(calls, ['install', 'settings'])
+  assert.deepEqual(calls, ['install', 'check'])
 })
 
 test('a selected computer or registered tunnel alone does not advertise readiness', () => {
   const state = { localMode: 'local', localModeEnabled: true, tunnelState: 'registered' }
-  const label = extra => buildTrayMenuTemplate({ ...state, ...extra }).find(item => item.label?.startsWith('我的电脑：')).label
+  class Tray {
+    setContextMenu() {}
+    setToolTip(label) { this.label = label }
+    on() {}
+  }
+  let extra = {}
+  const api = createDesktopTray({
+    Tray, Menu: { buildFromTemplate: items => items },
+    getState: () => ({ ...state, ...extra }),
+  })
+  const label = change => {
+    extra = change
+    api.rebuild()
+    return api.tray.label
+  }
   assert.equal(label({}), '我的电脑：正在连接')
   assert.equal(label({ localPhase: 'folder' }), '我的电脑：待选择文件夹')
   assert.equal(label({ localPhase: 'failed' }), '我的电脑：连接异常')
   assert.equal(label({ executionReady: true }), '我的电脑：已就绪')
+  assert.equal(label({ executionReady: true, remoteAccess: true }), '我的电脑：已就绪 · 跨设备访问在线')
 })
