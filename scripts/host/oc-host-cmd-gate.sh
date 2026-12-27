@@ -1625,6 +1625,21 @@ if (( _CLI_CLASSIFY_ONLY )); then
   exit 0
 fi
 
+# OCV5-1657: selectors serialize a single scheduling decision. An inline
+# maintenance drain must not reserve either of them while waiting for a
+# compiler. Catch both direct flock and the FD-redirection form of the
+# incident. This is an operator guardrail, not a parser for arbitrary scripts.
+_selector_path='[^;&|[:space:]]*/(heavy|medium|joint)\.admission([^[:alnum:]_.-]|$)'
+_selector_redir='[<>]+[[:blank:]]*'"$_selector_path"
+_selector_flock=$'(^|[;&|(\n])[[:blank:]]*((if|then|!|exec)[[:blank:]]+)?(/usr/bin/|/bin/)?flock[[:blank:]]+'
+_selector_direct="$_selector_flock"'([^;&|[:space:]]+[[:blank:]]+)*'"$_selector_path"
+if [[ "$_INNER_CMD" == *.admission* && "$_INNER_CMD" =~ $_selector_flock &&
+      ( "$_INNER_CMD" =~ $_selector_redir || "$_INNER_CMD" =~ $_selector_direct ) ]]; then
+  _log_syslog "action=reject rc=75 class=$_CMD_CLASS reason=manual_admission_lock pid=$_GATE_PID cmd_kind=$_CMD_KIND"
+  printf '%s\n' '[oc-host-cmd-gate] EX_TEMPFAIL (75): not started (reason=manual_admission_lock). Do not drain under an admission lock. Use the guarded v5-host-disk-gc.sh commit window.' >&2
+  exit 75
+fi
+
 # ─── Light Path: zero-queue direct exec ───────────────────────────────────────
 if [[ "$_CMD_CLASS" == "light" ]]; then
   _log_syslog "action=passthrough class=light session=${CALLER_SESSION} pid=${_GATE_PID} cmd_kind=${_CMD_KIND}"
@@ -1753,6 +1768,7 @@ fi
 
 _JOB_ID="g-${_GATE_PID}-${RANDOM}"
 _QUEUE_FILE="" _QUEUE_FD=""
+_COMPILER_TICKET="" _COMPILER_FD="" _COMPILER_HEAD=0
 DEPLOY_LOCK_PATH="${OC_HOST_DEPLOY_LOCK_PATH:-/run/openclaude-v5-selfhost/deploy.lock}"
 LEASE_DB_PATH="${OC_HOST_LEASE_DB_PATH:-/var/lib/openclaude-v5-selfhost/lease.db}"
 _DONE_FILE="${SLOTS_DIR}/.done-${_JOB_ID}"
@@ -1938,12 +1954,19 @@ _queue_leave() {
   if [[ -n "$_QUEUE_FD" ]]; then exec {_QUEUE_FD}>&-; _QUEUE_FD=""; fi
 }
 
+_compiler_leave() {
+  [[ -z "$_COMPILER_TICKET" ]] || rm -f -- "$_COMPILER_TICKET"
+  _COMPILER_TICKET=""
+  if [[ -n "$_COMPILER_FD" ]]; then exec {_COMPILER_FD}>&-; _COMPILER_FD=""; fi
+}
+
 _cleanup() {
   if (( _CLEANED_UP )); then
     return 0
   fi
   _CLEANED_UP=1
   _queue_leave
+  _compiler_leave
 
   # Mark controlled cleanup so watchdog does not treat normal/handled exit as SIGKILL
   ( umask 077 && : > "$_DONE_FILE" ) 2>/dev/null || true
@@ -2226,6 +2249,13 @@ _defer_family() {
   _queue_leave
   _queue_head=""
   _wait_reason=${1:-test_family}
+  # A verified shortfall in the weighted budget used to drop the
+  # compiler at the ordinary timeout even when all its peers were live.
+  # Recheck on each poll; never credit missing evidence or failed probes.
+  if (( _ROOT_TSC_BUDGET )) && [[ "$_wait_reason" == joint_budget ]] &&
+     (( _joint_next > _joint_limit && _joint_limit >= 4 && _avail_mb >= MIN_AVAIL_MB )); then
+    _compiler_busy=1
+  fi
 }
 
 # A planning reservation already leaves one non-batch medium slot. Let
@@ -2252,6 +2282,66 @@ _residual_turn() {
       flock -n -E 75 "$file" true 2>/dev/null || rc=$?
       (( rc == 0 )) || return 1
     fi
+  done
+  return 1
+}
+
+# One independent FIFO for competing large compilers. Keep our *place*,
+# never a compute slot or the general FIFO head while a peer is compiling.
+# Only a live flock is authoritative; dead clients leave harmless, collectable
+# names. FD 8 serializes assignment, cleanup of abandoned tickets and handoff.
+_compiler_turn() {
+  (( _ROOT_TSC_BUDGET )) || return 0
+  local LC_ALL=C prefix="$SLOTS_DIR/compiler.queue." file suffix seq=0 first="" rc
+  for file in "$prefix"*; do
+    suffix="${file#"$prefix"}"
+    [[ "$suffix" =~ ^([0-9]{16})-g-[0-9]+-[0-9]+$ ]] || continue
+    seq=$((10#${BASH_REMATCH[1]}))
+    [[ -z "$first" ]] || continue
+    if [[ "$file" != "$_COMPILER_TICKET" ]]; then
+      # Only our own cleanup can unlink a live ticket concurrently.
+      [[ ! -L "$file" ]] || return 1
+      [[ -f "$file" ]] || continue
+      rc=0
+      { flock -n -E 75 6 6<"$file"; } 2>/dev/null || rc=$?
+      if (( rc == 0 )); then
+        rm -f -- "$file" || return 1
+        continue
+      fi
+      (( rc == 75 )) || return 1
+    fi
+    first="$file"
+    [[ -z "$_COMPILER_TICKET" ]] || break
+  done
+  if [[ -z "$_COMPILER_TICKET" ]]; then
+    printf -v _COMPILER_TICKET '%s%016d-%s' "$prefix" "$((seq+1))" "$_JOB_ID"
+    exec {_COMPILER_FD}>>"$_COMPILER_TICKET" || { _COMPILER_TICKET=""; return 1; }
+    flock -n "$_COMPILER_FD" || { _compiler_leave; return 1; }
+  fi
+  if [[ -n "$first" && "$first" != "$_COMPILER_TICKET" ]]; then
+    _compiler_busy=1
+    _defer_family compiler_fifo
+    return 1
+  fi
+  _COMPILER_HEAD=1
+  # Don't publish even a transient general FIFO ticket on each poll of a
+  # long compiler. Only defer on positive evidence; this probe cannot admit.
+  # _try_slot still handles races, old slots and detached scope holders.
+  if _running_compiler; then
+    _compiler_busy=1
+    _defer_family root_tsc_budget
+    return 1
+  fi
+  return 0
+}
+
+_running_compiler() {
+  local file rc
+  for file in "$SLOTS_DIR"/heavy-*.meta; do
+    [[ -f "$file" && -f "${file%.meta}.lock" ]] || continue
+    rc=0
+    { flock -s -n -E 75 6 6<"${file%.meta}.lock"; } 2>/dev/null || rc=$?
+    if (( rc == 75 )) && _root_tsc_holder "$file"; then return 0; fi
   done
   return 1
 }
@@ -2721,7 +2811,8 @@ _next_wait_interval() {
   local hint=""
   _paused_until=0 _compiler_until=0
   # No ticket hint, no slot, no sharing this credit with another waiter.
-  # Require a fresh occupied compiler or locked cold family each interval.
+  # Each interval requires a live compiler, an older locked compiler
+  # ticket, a proven joint shortfall or a locked cold family. No extra cap.
   if (( _compiler_busy && RELEASE_GRACE_SEC )) && [[ -z "${OC_HOST_WAIT_TIMEOUT_SEC:-}$_QUEUE_FILE" ]]; then
     _compiler_until=$(( _now + 2500 ))
     return 0
@@ -2730,12 +2821,22 @@ _next_wait_interval() {
      read -r hint 2>/dev/null < "$_queue_head" && [[ "$hint" =~ ^[1-9][0-9]{0,14}$ ]] &&
      (( hint > _now && hint <= _now + 2500 )); then
     _paused_until=$hint
+  elif (( ${_COMPILER_HEAD:-0} && RELEASE_GRACE_SEC > 0 )) &&
+       [[ -z "${OC_HOST_WAIT_TIMEOUT_SEC:-}" && -n "$_COMPILER_TICKET" &&
+          -f "$LEASE_DB_PATH" && ! -L "$LEASE_DB_PATH" ]]; then
+    # During a long train the ordinary FIFO head may hit pressure *before*
+    # the release probe, erasing the hint even though the train is still
+    # active. The compiler head alone can confirm this outside all selectors.
+    # Accounting only: no admission, no publication and no unknown-state credit.
+    local rc=0
+    _release_snapshot "$LEASE_DB_PATH" || rc=$?
+    if (( rc == 76 || rc == 77 )); then _paused_until=$(( _now + 2500 )); fi
   fi
 }
 
 _budget=0 _mem_full=0 _io_full=0 _swap_hot=0 _reported_reservation=0
 _joint_limit=0 _joint_next=0 _reported_joint=0 _reported_peer=0 _reported_family=0
-_first_attempt=1
+_first_attempt=1 _reported_fifo=0
 while true; do
   # The execution watchdog starts only after admission. Do not resurrect
   # a queued SSH request whose parent vanished during a long reservation.
@@ -2745,7 +2846,7 @@ while true; do
   if (( _first_attempt || _now < _deadline_ms + _release_ms + _compiler_ms )); then
     _wait_reason=slot_busy _compiler_busy=0
     exec 8>>"$SLOTS_DIR/$_POOL.admission" || exit 75
-    if flock -n 8 && _queue_turn && _shared_select 7>>"$SLOTS_DIR/joint.admission"; then
+    if flock -n 8 && _compiler_turn && _queue_turn && _shared_select 7>>"$SLOTS_DIR/joint.admission"; then
       _now="$(_now_ms)"
       _account_wait
       if (( _first_attempt || _now < _deadline_ms + _release_ms + _compiler_ms )); then
@@ -2753,6 +2854,7 @@ while true; do
           _log_syslog "action=residual class=$_POOL reason=plan_batch job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
         fi
         _queue_leave
+        _compiler_leave
         exec 8>&-
         break
       fi
@@ -2765,12 +2867,23 @@ while true; do
     fi
     _first_attempt=0
     exec 8>&-
+    # A busy selector cannot admit us, but a separately verified in-flight
+    # compiler is still a handoff, not ordinary short-queue time. Never
+    # remove a ticket, probe the ledger or launch outside the selector.
+    if (( _ROOT_TSC_BUDGET )) && [[ "$_wait_reason" == slot_busy && -z "$_QUEUE_FILE" ]] &&
+       _running_compiler; then
+      _compiler_busy=1
+      _wait_reason=root_tsc_budget
+    fi
     _next_wait_interval
   fi
 
   if (( ! _reported_reservation )) && [[ "$_wait_reason" =~ ^(deploy_lock|train_active|drive_granted|plan_turn|release_unknown)$ ]]; then
     _reported_reservation=1
     _log_syslog "action=queued class=$_POOL reason=$_wait_reason job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
+  elif (( ! _reported_fifo )) && [[ "$_wait_reason" == compiler_fifo ]]; then
+    _reported_fifo=1
+    _log_syslog "action=queued class=$_POOL reason=compiler_fifo job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
   elif (( ! _reported_family )) && [[ "$_wait_reason" == root_tsc_budget ]]; then
     _reported_family=1
     _log_syslog "action=queued class=$_POOL reason=root_tsc_budget job_id=$_JOB_ID cmd_kind=$_CMD_KIND"
@@ -2807,6 +2920,7 @@ while true; do
     fi
     case "$_wait_reason" in
       test_family) printf '  Not started: %s tests are busy; waiting outside the compute pool.\n' "$_TEST_FAMILY" >&2 ;;
+      compiler_fifo) printf '  Not started: waiting behind an earlier large compiler request.\n' >&2 ;;
       root_tsc_budget) printf '  Not started: waiting outside compute slots for a large TypeScript compiler.\n' >&2 ;;
       older_peer) printf '  Not started: last weighted opening yielded to older %s waiter.\n' "$_peer_pool" >&2 ;;
       joint_budget) printf '  Not started: shared heavy/medium budget (%s requested, limit %s).\n' "$_joint_next" "$_joint_limit" >&2 ;;

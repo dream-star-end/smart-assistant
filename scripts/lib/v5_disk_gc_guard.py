@@ -4,12 +4,18 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import sqlite3
 import stat
 import subprocess
 import sys
 import time
+
+
+PERSONAL_DEPLOY = Path('/run/openclaude-v5-selfhost/deploy.lock')
+SLOTS = Path('/run/oc-host-cmd/slots')
+PRESSURE = Path('/proc/pressure')
 
 
 class Skip(Exception):
@@ -25,6 +31,41 @@ def identity(p):
     st = p.lstat()
     require(stat.S_ISREG(st.st_mode) and st.st_nlink == 1, f'unsafe control file: {p.name}')
     return [st.st_dev, st.st_ino]
+
+
+def try_lock(stack, path):
+    key = identity(path)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    file = stack.enter_context(os.fdopen(fd, 'rb'))
+    try:
+        fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise Skip(f'busy: {path.name}') from None
+    st = os.fstat(file.fileno())
+    require([st.st_dev, st.st_ino] == key == identity(path), 'lock replaced')
+
+
+def compute_idle():
+    """Probe occupied slots only. A queue ticket is not a running job."""
+    root = SLOTS.lstat()
+    require(stat.S_ISDIR(root.st_mode) and root.st_uid == os.geteuid()
+            and not root.st_mode & 0o022, 'unsafe compute slots')
+    for path in SLOTS.iterdir():
+        if not path.name.startswith(('heavy-', 'medium-')):
+            continue
+        # After detach or gate exit metadata may outlive the flock. Never
+        # reclaim it here; the selector is responsible for resolving it.
+        require(path.suffix != '.meta', 'compute job or detached holder')
+        if path.suffix == '.lock':
+            with contextlib.ExitStack() as probe:
+                try_lock(probe, path)
+                # Publication may have raced readdir before the lock dropped.
+                require(not os.path.lexists(path.with_suffix('.meta')), 'compute holder appeared')
+    for resource in ('io', 'memory'):
+        full = [s for s in (PRESSURE / resource).read_text().splitlines() if s.startswith('full ')]
+        # Match the personal pressure check: full avg10 must be below 1%.
+        require(len(full) == 1 and re.match(r'full +avg10=0\.[0-9]{2}(?: |$)', full[0]),
+                f'busy or unknown {resource} pressure')
 
 
 def evidence(locks, database, state):
@@ -97,17 +138,21 @@ def guard(mode, deploy, database, state, private):
     if mode == 'commit':
         program = sys.stdin.buffer.read()
         require(program.endswith(b'\ncommit_gc </dev/null\n'), 'incomplete commit')
+    # OCV5-1657. No drain under an admission lock. The real SSH gate
+    # acquires its slot BEFORE the shared deploy.lock probe. Work admitted
+    # in this gap must therefore be visible on the second pass; later
+    # arrivals cannot start until the existing bounded commit finishes.
+    personal_commit = mode == 'commit' and deploy == PERSONAL_DEPLOY
+    if personal_commit:
+        compute_idle()
     with contextlib.ExitStack() as stack:
         started = time.monotonic()
         # Bound even the SQLite probe before handing off to the command timer.
         signal.alarm(3)
         for path in locks:
-            key = identity(path)
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-            file = stack.enter_context(os.fdopen(fd, 'rb'))
-            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            st = os.fstat(file.fileno())
-            require([st.st_dev, st.st_ino] == key == identity(path), 'lock replaced')
+            try_lock(stack, path)
+        if personal_commit:
+            compute_idle()
         idle(database, state)
         ids = evidence(locks, database, state)
         if mode == 'probe':

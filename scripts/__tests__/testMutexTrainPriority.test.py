@@ -612,6 +612,119 @@ exec /bin/sleep "$@"
         self.assertFalse(list(slots.glob("*.meta")))
         self.assertFalse(list(slots.glob("*.wait.*")))
 
+    def test_maintenance_cannot_drain_inside_the_selector(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        slots = self.root / "slots"
+        slots.mkdir()
+        for name in ("heavy", "medium", "joint"):
+            path = slots / (name + ".admission")
+            path.touch()
+            for cmd in (f'exec 6<"{path}";flock -w 5 6 || exit 1; touch executed',
+                        f'flock -n "{path}" touch executed',
+                        f'slots={slots}\nexec 6<"$slots/{path.name}"\n  flock -n 6\ntouch executed'):
+                run = subprocess.run(gate, env=self.gate_env(cmd), cwd=self.root,
+                                     capture_output=True, text=True, timeout=4)
+                self.assertEqual(run.returncode, 75, (cmd, run.stderr))
+                self.assertIn("reason=manual_admission_lock", run.stderr)
+                self.assertFalse(self.sentinel.exists())
+        # Inspecting a selector or using a private, unrelated mutex is fine.
+        for cmd in (f'cat {path}', f'echo flock -n {path}', f'ls {path}; flock -n own.lock true'):
+            run = subprocess.run(gate, env=self.gate_env(cmd), cwd=self.root,
+                                 capture_output=True, text=True, timeout=4)
+            self.assertEqual(run.returncode, 0, (cmd, run.stderr))
+
+    def test_compiler_fifo_survives_contention_cancellation_and_release(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        slots = self.root / "slots"
+        slots.mkdir()
+        tsc = self.root / "bin/tsc"
+        tsc.write_text("""#!/bin/bash
+echo "$LABEL" >> "$TEST_SENTINEL"
+exit "$RESULT"
+""")
+        tsc.chmod(0o755)
+        self.env["PATH"] = str(tsc.parent) + ":" + self.env["PATH"]
+        held = self.lock(slots / "heavy-1.lock")
+        meta = slots / "heavy-1.meta"
+        meta.write_text("root_tsc_budget=1\n")
+        # Kernel has released the dead waiter's flock, but not its name.
+        ghost = slots / "compiler.queue.0000000000000001-g-123-456"
+        ghost.touch()
+
+        def tickets():
+            return sorted(slots.glob("compiler.queue.*"))
+
+        def submit(name, count, result="0"):
+            log = self.root / (name + ".log")
+            p = self.start(gate, log, {**self.gate_env("tsc -b"), "LABEL": name, "RESULT": result})
+            self.until(lambda: len(tickets()) == count and not ghost.exists(), name + " not queued")
+            return p
+
+        dead = submit("cancelled", 1)
+        first = submit("first", 2, "75")
+        second = submit("second", 3)
+        dead.kill()
+        dead.wait(timeout=5)
+        self.until(lambda: len(tickets()) == 2, "abandoned ticket not collected")
+        self.assertFalse(self.sentinel.exists())
+        self.assertFalse(list(slots.glob("*.wait.*")))
+        for kind in ("heavy", "medium"):
+            run = subprocess.run(gate, env={**self.gate_env("true"), "OC_HOST_CLASS": kind},
+                                 cwd=self.root, text=True, capture_output=True, timeout=6)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+        # The owner of the next turn still has to pass release and memory
+        # checks. Never launch after cancellation or replay an actual exit 75.
+        release = self.lock(self.deploy)
+        meta.unlink()
+        held.close()
+        self.until(lambda: any(f.read_text()[:1] in tuple("123456789") for f in slots.glob("heavy.wait.*")),
+                   "no release wait")
+        self.assertFalse(self.sentinel.exists())
+        release.close()
+        self.assertEqual(first.wait(timeout=8), 75)
+        self.assertEqual(second.wait(timeout=8), 0)
+        self.assertEqual(self.sentinel.read_text().splitlines(), ["first", "second"])
+        self.assertFalse(tickets())
+
+    def test_busy_selector_requires_actual_compiler_evidence(self):
+        gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        slots = self.root / "slots"
+        slots.mkdir()
+        self.lock(slots / "heavy.admission")
+        (slots / "heavy-3.meta").write_text("root_tsc_budget=1\n")
+        cmd = "tsc -b"
+        env = self.gate_env(cmd, "0")
+        def reason():
+            run = subprocess.run(gate, env=env, cwd=self.root,
+                                 capture_output=True, text=True, timeout=4)
+            self.assertEqual(run.returncode, 75)
+            self.assertFalse(list(slots.glob("compiler.queue.*")))
+            return run.stderr
+        with self.lock(slots / "heavy-3.lock"):
+            self.assertIn("reason=root_tsc_budget", reason())
+        self.assertIn("reason=slot_busy", reason())  # stale metadata alone
+
+    def test_compiler_head_rechecks_missing_train_hint_without_granting_admission(self):
+        src = (ROOT / "scripts/host/oc-host-cmd-gate.sh").read_text()
+        funcs = src[src.index("_release_snapshot() {"):src.index("_release_probe() (")]
+        funcs += src[src.index("_next_wait_interval() {"):src.index("_budget=0 _mem_full=0")]
+        def check(expected, **env):
+            subprocess.run(["bash", "-euc", funcs + """
+                _now=3000 _queue_head='' _QUEUE_FILE=behind-busy-head _compiler_busy=0
+                _COMPILER_HEAD=1 _COMPILER_TICKET=first RELEASE_GRACE_SEC=1200
+                _next_wait_interval
+                (( _paused_until == EXPECTED && _compiler_until == 0 ))
+            """], cwd=self.root, env={**self.env, "EXPECTED": str(expected),
+                                     "LEASE_DB_PATH": str(self.db), **env}, check=True)
+        check(0)
+        self.train("building")
+        check(5500)
+        check(0, OC_HOST_WAIT_TIMEOUT_SEC="5")
+        bad = self.root / "broken.db"
+        bad.write_text("not a ledger")
+        check(0, LEASE_DB_PATH=str(bad))
+
     def test_compiler_wait_credit_never_stacks_or_travels_to_a_ticket(self):
         # Drive the shipped timing functions with monotonic samples rather
         # than sleeping for 23 minutes. All limits are in milliseconds.
