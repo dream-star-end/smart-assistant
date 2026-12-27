@@ -5,6 +5,7 @@ import { spawn } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { win32 } from 'node:path'
 import { createInterface } from 'node:readline'
+import { createWindowDiscovery } from './window-discovery.mjs'
 
 const bootstrap = `
 $ErrorActionPreference = 'Stop'
@@ -108,7 +109,7 @@ function encodeAction(action) {
       if (typeof action.text !== 'string' || !action.text || action.text.length > 4096 || action.text.includes('\0')) {
         throw new Error('PILOT_INVALID_TEXT')
       }
-      return { ...request, text: action.text }
+      return { ...request, text: action.text, ...(action.verifyInput === true ? { verifyInput: true } : {}) }
     case 'scroll':
       if (!Number.isFinite(action.delta) || !action.delta || Math.abs(action.delta) > 120) {
         throw new Error('PILOT_INVALID_SCROLL')
@@ -259,7 +260,10 @@ export function createWindowsDriver({ excludePid = process.pid, spawnProcess = s
     })
   }
 
+  const discovery = createWindowDiscovery(send, excludePid)
   return {
+    listWindows: discovery.listWindows,
+    focusWindow: discovery.focusWindow,
     async observe({ signal } = {}) {
       const snapshot = await send({ type: 'observe' }, signal)
       if (!snapshot.window?.id || !Array.isArray(snapshot.controls) || !Array.isArray(snapshot.windows)) {
@@ -272,7 +276,7 @@ export function createWindowsDriver({ excludePid = process.pid, spawnProcess = s
       return send({ type: 'restore', id }, signal)
     },
     async act(action, { signal } = {}) { return send(encodeAction(action), signal) },
-    stop() { softStop() },
-    dispose() { disposed = true; close() },
+    stop() { discovery.reset(); softStop() },
+    dispose() { disposed = true; discovery.reset(); close() },
   }
 }

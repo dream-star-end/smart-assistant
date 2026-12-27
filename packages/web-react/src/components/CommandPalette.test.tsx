@@ -878,7 +878,7 @@ describe("CommandPalette", () => {
       const mac = setup();
       type(mac.input, ">");
       expect(screen.getByRole("option", { name: /桌面助手/ })).toHaveTextContent("⌘+Shift+空格");
-      for (const query of ["Skydive", "Pilot", "桌面助手", "看屏"]) {
+      for (const query of ["Skydive", "Pilot", "桌面助手", "看屏", "computer use", "本机对话"]) {
         type(mac.input, query === "Skydive" ? query : `>${query}`);
         expect(keys()).toContain("action:desktop-pilot");
       }

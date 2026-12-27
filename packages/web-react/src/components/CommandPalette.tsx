@@ -106,7 +106,7 @@ function desktopShellPaletteItems(queryTerm: string, env: ClientEnvironment): De
       key: "action:desktop-pilot",
       actionId: "desktop-pilot",
       label: "桌面助手",
-      keywords: "pilot skydive desktop assistant 从简桌面助手 看屏 指引 语音 操作电脑 悬浮条",
+      keywords: "pilot skydive desktop assistant computer use 从简桌面助手 看屏 指引 语音 操作电脑 本机对话 悬浮条",
       hint: pilotShortcut,
     });
   }

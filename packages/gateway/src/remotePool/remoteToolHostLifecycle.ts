@@ -23,6 +23,8 @@ import type { TurnParams } from '../engine/engineAdapter.js'
 import type { PermissionRequest } from '../engine/engineEvents.js'
 import { resolveEngineRemoteContextBuilder, type EngineCreateOpts } from '../engine/registry.js'
 import { isDesktopTurnWorkspace } from '../engineCwd.js'
+import { desktopComputerPort, type DesktopComputerPort } from '../execEnv/desktopComputer.js'
+import { isEffectiveSwarmReadOnlyTurn } from './swarmReadOnlyLeasePolicy.js'
 import {
   DesktopNodeToolHost,
   isDesktopExecEnvEnabled,
@@ -310,6 +312,22 @@ export async function resolveRemoteTurnVisionContent(input: {
 
 export { isDesktopExecEnvEnabled, resolveDesktopExecutionRoot }
 
+/** Resolve from the trusted process, not the merged per-agent environment. */
+export function desktopComputerPortForTurn(
+  opts: EngineCreateOpts,
+  laneOptions: RemoteContainerLaneOptions,
+  readOnly: boolean | undefined,
+  env: NodeJS.ProcessEnv,
+  port?: DesktopComputerPort,
+): DesktopComputerPort | undefined {
+  if (env.OPENCLAUDE_DESKTOP_EXEC_ENV !== '1' || opts.agentId !== 'main' ||
+      !/^agent:main:webchat:dm:[A-Za-z0-9_.-]+$/.test(opts.sessionKey) ||
+      opts.permissionMode === 'plan' || opts.hermeticNoTools || opts.advisorExecutionLock || opts.skillEvalMode || opts.skillTrainRunId ||
+      opts.workload || opts.delegationDepth || laneOptions.hostFactory || laneOptions.brokerTransport ||
+      isEffectiveSwarmReadOnlyTurn(readOnly, opts.sessionKey)) return
+  return desktopComputerPort(env, port)
+}
+
 export function resolveLaneStandbyPool(
   laneOptions: RemoteContainerLaneOptions,
   env: NodeJS.ProcessEnv,
@@ -385,6 +403,7 @@ export async function buildLanePlatformContext(input: {
 }
 
 export async function spawnOrClaimLaneToolHost(input: {
+  readonly computerPort?: DesktopComputerPort
   readonly executionRoot: string
   readonly driverId: string
   readonly laneOptions: RemoteContainerLaneOptions
@@ -418,6 +437,7 @@ export async function spawnOrClaimLaneToolHost(input: {
     // authorized folder just because the device also has a legacy default.
     const turnCwd = isDesktopTurnWorkspace(input.profile.cwd, desktopEnv) ? input.profile.cwd : undefined
     const host = new DesktopNodeToolHost(input.profile, input.onPermission, desktopEnv, {
+      computerPort: input.computerPort,
       maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
       ...(turnCwd ? { cwd: turnCwd } : {}),
     })
@@ -531,7 +551,7 @@ export function buildWireCatalogTools(
 
 export async function handleLaneHostPermission(input: {
   readonly raw: Record<string, unknown>
-  readonly turn: ActiveLaneTurn | undefined
+  readonly turn: Pick<ActiveLaneTurn, 'abort' | 'cancelRequested' | 'onPermission'> | undefined
   readonly isStopping: () => boolean
 }): Promise<Record<string, unknown>> {
   const { raw, turn } = input
@@ -654,6 +674,7 @@ export interface InitializedLaneToolsResult {
 }
 
 export async function initializeLaneToolHostAndCatalog(input: {
+  readonly computerPort?: DesktopComputerPort
   readonly opts: EngineCreateOpts
   readonly laneOptions: RemoteContainerLaneOptions
   readonly executionRoot: string
@@ -697,6 +718,7 @@ export async function initializeLaneToolHostAndCatalog(input: {
   let attachedHost: LaneToolHost | undefined
   try {
     const { root, host } = await spawnOrClaimLaneToolHost({
+      computerPort: input.computerPort,
       executionRoot: input.executionRoot,
       driverId: input.binding.driverId,
       laneOptions: input.laneOptions,

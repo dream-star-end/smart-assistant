@@ -20,7 +20,7 @@ function fixture() {
     assert.equal(opts.shell, false)
     const proc = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(), stdout: new PassThrough(),
-      reply(value) { proc.stdout.write(JSON.stringify({ seq: commands.at(-1).seq, ...value }) + '\n') },
+      reply(value) { proc.stdout.write(`${JSON.stringify({ seq: commands.at(-1).seq, ...value })}\n`) },
       kill() { proc.emit('exit') },
     })
     proc.stdin.on('data', payload => {
@@ -34,6 +34,8 @@ function fixture() {
       commands.push(request)
       if (request.type === 'observe') {
         proc.reply({ result: { window: { id: 'w' }, controls: [{ id: 'c' }], windows: [{ id: 'w2' }] } })
+      } else if (request.type === 'listWindows') {
+        proc.reply({ result: { windows: [{ id: '3:abc', app: '页面', title: '文档' }] } })
       } else if (request.type !== 'move') proc.reply({ ready: true })
     })
     proc.stdin.on('end', () => proc.emit('exit'))
@@ -72,12 +74,29 @@ test('stale labels, malformed input and unknown actions never reach the native p
   await driver.observe()
   for (const action of [
     { type: 'key', key: 'ctrl+control+p' }, { type: 'key', key: 'cmd+constructor' },
-    { type: 'doubleClick', x: NaN, y: 42 }, { type: 'click', targetId: 'changed' },
-    { type: 'focus', id: 'old' }, { type: 'scroll', delta: Infinity },
+    { type: 'doubleClick', x: Number.NaN, y: 42 }, { type: 'click', targetId: 'changed' },
+    { type: 'focus', id: 'old' }, { type: 'scroll', delta: Number.POSITIVE_INFINITY },
     { type: 'type', text: 'a'.repeat(4097) }, { type: 'shell' }, { type: 'key', windowId: 'other', key: 'tab' },
   ]) await assert.rejects(driver.act({ windowId: 'w', ...action }), /PILOT_/)
   await assert.rejects(driver.restore('w2'), /WINDOW_CHANGED/)
   assert.equal(commands.length, 1)
+})
+
+test('macOS focus grants are not interchangeable with control observations and survive planned helper rotation', async t => {
+  const { driver, commands, children } = fixture()
+  t.after(() => driver.dispose())
+  await assert.rejects(driver.focusWindow('3:abc'), /PILOT_INVALID_WINDOW/)
+  for (let i = 0; i < 47; i++) await driver.observe()
+  await assert.rejects(driver.focusWindow('w2'), /PILOT_INVALID_WINDOW/)
+  assert.deepEqual(await driver.listWindows(), [{ id: '3:abc', app: '页面', title: '文档' }])
+  assert.equal(children.length, 2)
+  assert.deepEqual(await driver.focusWindow('3:abc'), { ok: true })
+  assert.equal(children.length, 2)
+  assert.deepEqual(commands.at(-1), { type: 'focusWindow', id: '3:abc', seq: 49, excludePid: 4 })
+  await assert.rejects(driver.focusWindow('3:abc'), /PILOT_INVALID_WINDOW/)
+  await driver.listWindows()
+  driver.stop()
+  await assert.rejects(driver.focusWindow('3:abc'), /PILOT_INVALID_WINDOW/)
 })
 
 test('abort closes helper before its next commit; late checkpoints cannot reach replacement', async () => {
@@ -182,13 +201,99 @@ test('native path verifies the live control signature, excludes password fields,
 
 test('native typing preserves surrogate pairs and refuses a focused protected field', () => {
   const { send, app, secret, events } = nativeFixture()
-  const text = '中'.repeat(15) + '🌷文'
+  const text = `${'中'.repeat(15)}🌷文`
   const req = { type: 'type', text, windowId: send({ type: 'observe' }).window.id }
   send(req)
   assert.deepEqual(events.filter(e => e.down).map(e => e.text), ['中'.repeat(15), '🌷文'])
   app.AXFocusedUIElement = secret
   assert.throws(() => send(req), /NO_TARGET/)
   assert.equal(events.length, 4)
+})
+
+test('native Mac discovery skips Clarvy, background agents, invalid and hidden windows; focus requires the original AX object', () => {
+  const { $, send, app, current, events } = nativeFixture()
+  current.processIdentifier = 4 // The frontmost app is Clarvy itself.
+  $.NSWorkspace.sharedWorkspace.runningApplications.js = [
+    { processIdentifier: 4, activationPolicy: 0 },
+    { processIdentifier: 5, activationPolicy: 1 },
+    { processIdentifier: 3, activationPolicy: 0 },
+  ]
+  const win = app.AXFocusedWindow
+  app.AXWindows.push({ ...win, AXTitle: '隐藏', AXHidden: true }, { AXTitle: '无几何' })
+  const discover = () => send({ type: 'listWindows' }).windows
+  const windows = discover()
+  assert.equal(windows.length, 1)
+  const { id, title, bounds } = windows[0]
+  assert.match(id, /^3:/)
+  assert.equal(title, '工作簿')
+  assert.equal(bounds.x, -180)
+  assert.equal(current.processIdentifier, 4)
+  assert.deepEqual(events, [])
+  const focus = () => send({ type: 'focusWindow', id })
+  app.AXWindows[0] = { ...win }
+  assert.throws(focus, /PILOT_INVALID_WINDOW/)
+  assert.equal(current.processIdentifier, 4)
+  app.AXWindows = [win, { ...win }]
+  assert.equal(discover().length, 0)
+  app.AXWindows = [win]
+  discover()
+  win.AXHidden = true
+  assert.throws(focus, /PILOT_INVALID_WINDOW/)
+  win.AXHidden = false
+  discover()
+  assert.equal(focus().ok, true)
+  assert.equal(current.processIdentifier, 3)
+  assert.deepEqual(events, ['AXRaise'])
+  assert.throws(focus, /PILOT_INVALID_WINDOW/)
+  $.AXIsProcessTrusted = () => false
+  assert.throws(discover, /PILOT_MAC_ACCESSIBILITY/)
+})
+
+test('native Mac rejects protected controls identified only by role for keys and raw coordinates', () => {
+  const { $, send, app, events } = nativeFixture()
+  const windowId = send({ type: 'observe' }).window.id
+  const secure = { AXRole: 'AXSecureTextField', AXWindow: app.AXFocusedWindow }
+  app.AXFocusedUIElement = secure
+  $.AXUIElementCopyElementAtPosition = (_, x, y, ref) => { ref[0] = secure; return 0 }
+  assert.throws(() => send({ type: 'key', windowId, code: 36, flags: 0 }), /PILOT_NO_TARGET/)
+  assert.throws(() => send({ type: 'click', windowId, x: -45, y: 22 }), /PILOT_NO_TARGET/)
+  assert.deepEqual(events, [])
+})
+
+test('Mac opt-in text receipt checks the exact edit locally, never returns values or acknowledges unrelated changes', () => {
+  const { $, send, app, button, context } = nativeFixture()
+  const windowId = send({ type: 'observe' }).window.id
+  const input = { AXRole: 'AXTextArea', AXValue: 'private  tail' }
+  app.AXFocusedUIElement = input
+  const get = $.AXUIElementCopyAttributeValue
+  let reads = 0
+  $.AXUIElementCopyAttributeValue = (el, key, out) => {
+    if (key !== 'AXValue') return get(el, key, out)
+    assert.equal(el, input)
+    reads++
+    out[0] = { js: el.AXValue }
+    return 0
+  }
+  const req = { type: 'type', text: '输入🙂', windowId, verifyInput: true }
+  $.CGEventPost = (_, event) => { if (event.down) input.AXValue = `private ${event.text} tail` }
+  const receipt = send(req)
+  assert.equal(JSON.stringify(receipt), '{"ok":true,"inputVerified":true}')
+  assert.equal(reads, 2)
+  assert.equal(send(req).inputVerified, undefined) // Already existed, no change.
+  $.CGEventPost = () => { input.AXValue = 'other edit 输入🙂 tail' }
+  assert.equal(send(req).inputVerified, undefined)
+  $.CGEventPost = () => { app.AXFocusedUIElement = button }
+  assert.equal(send(req).inputVerified, undefined)
+  app.AXFocusedUIElement = input
+  input.AXNumberOfCharacters = 20000
+  const previous = reads
+  assert.equal(send(req).inputVerified, undefined)
+  assert.equal(reads, previous)
+  assert.equal(context.inserted('abc', 'axc', 'x'), true) // Selection replacement.
+  assert.equal(context.inserted('aaa', 'aaaa', 'a'), true)
+  assert.equal(context.inserted('abc', 'abc', 'b'), false)
+  assert.equal(context.inserted('abc', 'axdyc', 'x'), false)
+  assert.equal(context.inserted('abc', 'ac', 'b'), false)
 })
 
 test('native drag releases the button even when interrupted mid-movement', () => {
@@ -206,7 +311,7 @@ test('native macOS sets 0.3s AX messaging timeout on app.root and detects passwo
   $.AXUIElementSetMessagingTimeout = (el, sec) => { timeouts.push([el, sec]) }
   // Build a large tree exceeding the 120-control / 480-node cap with a password box placed after the cap.
   const win = app.AXFocusedWindow
-  const makeBtn = i => ({ AXRole: 'AXButton', AXTitle: '按钮' + i, AXPosition: { x: -100, y: 20 + i }, AXSize: { width: 40, height: 12 } })
+  const makeBtn = i => ({ AXRole: 'AXButton', AXTitle: `按钮${i}`, AXPosition: { x: -100, y: 20 + i }, AXSize: { width: 40, height: 12 } })
   const fillerGroups = Array.from({ length: 10 }, (_, g) => ({
     AXRole: 'AXGroup',
     AXChildren: Array.from({ length: 55 }, (_, i) => makeBtn(g * 55 + i)),
@@ -237,7 +342,7 @@ test('macOS compiles and starts the bundled JXA before an immediate EOF', { skip
   const temp = await mkdtemp(path.join(os.tmpdir(), 'pilot-mac-'))
   t.after(() => rm(temp, { recursive: true, force: true }))
   for (const [exe, extra] of [['osacompile', ['-o', path.join(temp, 'driver.scpt')]], ['osascript', []]]) {
-    const proc = spawnSync('/usr/bin/' + exe, [...extra, '-l', 'JavaScript', '-e', macProgram],
+    const proc = spawnSync(`/usr/bin/${exe}`, [...extra, '-l', 'JavaScript', '-e', macProgram],
       { input: '00000000', timeout: 10000, encoding: 'utf8' })
     assert.equal(proc.status, 0, proc.stderr)
   }

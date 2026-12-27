@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>从简 Pilot</title>
+    <title>从简快捷输入</title>
     <link rel="stylesheet" href="../../shell/shell.css">
     <link rel="stylesheet" href="pilot.css">
     <script defer src="bar.js"></script>
@@ -13,40 +13,20 @@
   <body>
     <main id="pilot" aria-label="从简桌面助手" data-phase="idle">
       <div class="surface">
-        <section id="library" aria-label="示例与工作流" hidden>
-          <div class="heading" id="examples">
+        <section id="library" aria-label="指令示例" hidden>
+          <div class="heading">
             <h2>试着说</h2>
-            <span id="shortcut"></span>
+            <span>点击示例填入，回车发送</span>
           </div>
           <div class="samples">
-            <button type="button">帮我导出当前文档为 PDF</button>
-            <button type="button">帮我把下载文件夹按类型整理</button>
-            <button type="button">帮我填写当前页面表单</button>
+            <button type="button">打开计算器，算一下 37 × 17</button>
+            <button type="button">帮我把文档另存为 PDF</button>
+            <button type="button">在 Excel 里按完成率排序</button>
             <button type="button">教我把这张表做成汇总图</button>
           </div>
-          <div class="heading">
-            <div>
-              <h2 id="continuous-title">连续聆听</h2>
-              <p class="flow-hint" id="continuous-help">说完稍停即执行，按停止结束聆听。</p>
-            </div>
-            <button id="continuous" type="button" role="switch" aria-checked="false" aria-labelledby="continuous-title" aria-describedby="continuous-help"></button>
-          </div>
-          <div class="heading">
-            <h2>我的工作流</h2>
-            <button type="button" id="record">录制多步</button>
-            <button type="button" id="save">记住刚才的操作</button>
-          </div>
-          <div id="save-row" class="save-row" hidden>
-            <input id="save-name" type="text" placeholder="给这个流程起个名字" aria-label="流程名称" maxlength="60" spellcheck="false" autocomplete="off">
-            <button type="button" id="save-confirm">保存</button>
-            <button type="button" id="save-cancel">取消</button>
-          </div>
-          <div id="workflows"></div>
         </section>
         <section id="feedback" hidden>
-          <div id="mission" hidden><p id="goal"></p><p id="cost" class="flow-hint"></p></div>
           <p id="message" role="status" aria-live="polite" aria-atomic="true"></p>
-          <div id="choices" role="group" aria-label="选择目标" hidden></div>
         </section>
         <div id="strip">
           <button id="grip" type="button" aria-label="移动悬浮条，按方向键微调" title="拖动悬浮条">
@@ -56,22 +36,17 @@
           </button>
           <div class="editor">
             <div class="summary">
-              <strong id="brand">从简桌面助手</strong>
-              <div id="modes" role="group" aria-label="桌面助手模式">
-                <button type="button" data-mode="agent" aria-pressed="true">帮我做</button>
-                <button type="button" data-mode="guide" aria-pressed="false">只指引</button>
-              </div>
+              <strong id="brand">从简 · 快捷输入</strong>
               <svg id="meter" width="23" height="16" viewBox="0 0 23 16" aria-hidden="true" hidden>
                 <rect x="1"/><rect x="5"/><rect x="9"/><rect x="13"/><rect x="17"/><rect x="21"/>
               </svg>
               <span id="phase" role="status"></span>
-              <span id="target" dir="auto"></span>
               <kbd id="hotkey" hidden></kbd>
             </div>
-            <input id="command" type="text" placeholder="输入指令" aria-label="输入指令，按回车发送"
-                   spellcheck="false" autocomplete="off" maxlength="2000">
+            <textarea id="command" rows="1" placeholder="输入任务，回车发送到对话" aria-label="输入任务，回车发送到对话，Shift 加回车换行"
+                      spellcheck="false" autocomplete="off" autofocus></textarea>
           </div>
-          <button id="more" type="button" title="示例与工作流" aria-label="示例与工作流" aria-controls="library" aria-expanded="false">
+          <button id="more" type="button" title="指令示例" aria-label="指令示例" aria-controls="library" aria-expanded="false">
             <svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">
               <path d="M4 6.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z M8 4.5v15 M11.5 9h5 M11.5 13h3"/>
             </svg>
@@ -90,7 +65,7 @@
               <path d="m5 12 4 4 10-10" stroke-width="2.4"/>
             </svg>
           </button>
-          <button id="send" type="button" title="发送 (Enter)" aria-label="发送" hidden>
+          <button id="send" type="button" title="发送到对话 (Enter)" aria-label="发送到对话" hidden>
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
               <path d="M12 20V4m-7 7 7-7 7 7" stroke-width="2.2"/>
             </svg>

@@ -30,7 +30,7 @@ function harness(t, reply = (msg, send) => send({ result: msg.type === 'observe'
       }
       const req = JSON.parse(line)
       requests.push(req)
-      reply(req, obj => proc.stdout.write(JSON.stringify({ seq: req.seq, ...obj }) + '\r\n'))
+      reply(req, obj => proc.stdout.write(`${JSON.stringify({ seq: req.seq, ...obj })}\r\n`))
     })
     input.on('close', () => proc.kill())
     return proc
@@ -52,7 +52,7 @@ test('Windows helper sends only packaged code to a fixed PowerShell command; dat
   assert.equal(proc.options.shell, false)
   assert.equal(proc.argv.join(' ').includes(text), false)
   const files = await Promise.all(['windows.cs', 'windows-excel.cs'].map(
-    file => readFile(new URL('../src/pilot/' + file, import.meta.url), 'utf8'),
+    file => readFile(new URL(`../src/pilot/${file}`, import.meta.url), 'utf8'),
   ))
   assert.equal(proc.program, files.join('\n'))
   assert.deepEqual(requests, [
@@ -89,13 +89,72 @@ test('Windows tool shapes map primary to Ctrl, keep multi-screen pixels and pref
   ])
 })
 
+test('Windows can focus an external app without any foreground observation; grants are single-use and invalidated by stop', async t => {
+  const { driver, requests } = harness(t, (msg, send) => {
+    if (msg.type === 'listWindows') return send({ result: { windows: observed.windows } })
+    if (msg.type === 'focusWindow') return send({ result: { ok: true } })
+    send({ error: 'PILOT_NO_TARGET' })
+  })
+  const id = observed.windows[0].id
+  await assert.rejects(driver.focusWindow(id), /PILOT_INVALID_WINDOW/)
+  assert.deepEqual(await driver.listWindows(), observed.windows)
+  await assert.rejects(driver.focusWindow('741:2'), /PILOT_INVALID_WINDOW/)
+  await assert.rejects(driver.focusWindow('43:4'), /PILOT_INVALID_WINDOW/)
+  assert.deepEqual(await driver.focusWindow(id), { ok: true })
+  await assert.rejects(driver.focusWindow(id), /PILOT_INVALID_WINDOW/)
+  assert.deepEqual(requests, [
+    { type: 'listWindows', seq: 1, excludePid: 741 },
+    { type: 'focusWindow', id, seq: 2, excludePid: 741 },
+  ])
+  await driver.listWindows()
+  driver.stop()
+  await assert.rejects(driver.focusWindow(id), /PILOT_INVALID_WINDOW/)
+  await assert.rejects(driver.listWindows({ signal: AbortSignal.abort() }), { name: 'AbortError' })
+  assert.equal(requests.length, 3)
+})
+
+test('Windows editor receipt is explicitly requested only for text and cannot be forged by input fields', async t => {
+  const { driver, requests } = harness(t, (req, reply) => reply({
+    result: req.verifyInput ? { ok: true, inputVerified: true } : { ok: true },
+  }))
+  const typed = { type: 'type', windowId: '42:9', text: '文字' }
+  assert.deepEqual(await driver.act({ ...typed, inputVerified: true }), { ok: true })
+  assert.deepEqual(await driver.act({ ...typed, verifyInput: true }), { ok: true, inputVerified: true })
+  await driver.act({ type: 'key', windowId: '42:9', key: 'tab', verifyInput: true })
+  assert.equal(requests[0].inputVerified, undefined)
+  assert.equal(requests[1].verifyInput, true)
+  assert.equal(requests[2].verifyInput, undefined)
+})
+
+test('window discovery rejects duplicate, own and stale targets without falling back to foreground', async t => {
+  const other = observed.windows[0]
+  const lists = [[other], [], [other, other], [{ ...other, id: '741:45' }], [other], [other]]
+  const { driver, requests } = harness(t, (msg, send) => {
+    if (msg.type === 'listWindows') return send({ result: { windows: lists.shift() } })
+    if (lists.length) send({ error: 'PILOT_INVALID_WINDOW' })
+    else send({ result: { ok: false } })
+  })
+  await driver.listWindows()
+  assert.deepEqual(await driver.listWindows(), [])
+  await assert.rejects(driver.focusWindow(other.id), /PILOT_INVALID_WINDOW/)
+  await assert.rejects(driver.listWindows(), /PILOT_INVALID_WINDOW/)
+  await assert.rejects(driver.listWindows(), /PILOT_INVALID_WINDOW/)
+  assert.equal(requests.length, 4)
+  await driver.listWindows()
+  await assert.rejects(driver.focusWindow(other.id), /PILOT_INVALID_WINDOW/)
+  await driver.listWindows()
+  await assert.rejects(driver.focusWindow(other.id), /PILOT_FOCUS_FAILED/)
+  await assert.rejects(driver.focusWindow(other.id), /PILOT_INVALID_WINDOW/)
+  assert.equal(requests.filter(r => r.type === 'focusWindow').length, 2)
+})
+
 test('invalid actions and pre-cancelled calls never launch the Windows worker', async t => {
   const { driver, children } = harness(t)
   for (const entry of [
     { type: 'execute' }, { type: 'key', key: 'ctrl+primary+x' }, { type: 'key', key: 'constructor' },
     { type: 'scroll', delta: 0 }, { type: 'click', x: 120 }, { type: 'click', targetId: '' },
     { type: 'drag', x: 12, y: 4, toY: 53 }, { type: 'type', text: 'a'.repeat(4097) },
-    { type: 'focus', id: null }, { type: 'move', x: NaN, y: 12 },
+    { type: 'focus', id: null }, { type: 'move', x: Number.NaN, y: 12 },
   ]) await assert.rejects(driver.act({ windowId: '42:9', ...entry }), /PILOT_INVALID/)
   await assert.rejects(driver.act({ type: 'key', key: 'tab' }), /WINDOW_CHANGED/)
   await assert.rejects(driver.observe({ signal: AbortSignal.abort() }), { name: 'AbortError' })
@@ -141,6 +200,8 @@ test('Windows PowerShell compiles and starts the real UIA helper', { skip: proce
     spawnProcess: (file, args, options) => spawn(file, args, { ...options, stdio: ['pipe', 'pipe', 'inherit'] }),
   })
   t.after(() => driver.dispose())
+  const windows = await driver.listWindows()
+  assert.ok(windows.every(w => !w.id.startsWith(`${process.pid}:`)))
   assert.deepEqual(await driver.restore('never-observed'), { ok: false })
   await assert.rejects(driver.act({ type: 'click', windowId: 'never-observed', targetId: 'unknown' }), /WINDOW_CHANGED/)
 })
@@ -191,4 +252,7 @@ test('windows.cs replaces unbounded FindAll/FindFirst with bounded TreeWalker BF
   assert.match(cs, /ReadBudgetMs\s*=\s*1500/)
   assert.match(cs, /Math\.Abs\(actual\.X - p\.X\) > 1 \|\| Math\.Abs\(actual\.Y - p\.Y\) > 1/)
   assert.match(cs, /Math\.Round\(rect\.X \+ rect\.Width \/ 2\)/)
+  assert.match(cs, /if \(req\.targetId == null\) CheckPrivatePoint\(p\)/)
+  assert.match(cs, /CheckPrivatePoint\(end\)/)
+  assert.match(cs, /hit == null \|\| hit\.Current\.IsPassword/)
 })

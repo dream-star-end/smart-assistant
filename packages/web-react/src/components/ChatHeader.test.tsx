@@ -574,6 +574,16 @@ describe("ChatHeader Web ↔ Desktop 跨端协同入口", () => {
     expect(screen.queryByTestId("overflow-desktop-pilot-item")).toBeNull();
   });
 
+  it("新版电脑入口明确进入本机对话，旧版仍标注原有助手", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "ClarvyDesktop/0.7.0 (win32; x64) ClarvyLocal/1",
+      configurable: true,
+    });
+    renderHeader({ sessionId: "sess_local_07" });
+    openOverflowMenu();
+    expect(await screen.findByTestId("overflow-desktop-pilot-item")).toHaveTextContent("用语音或文字继续本机对话");
+  });
+
   it("桌面端更多菜单可直接唤起桌面助手或打开当前网页，不再跳转本机工作区", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.6.1 (win32; x64)",

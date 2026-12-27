@@ -1,4 +1,4 @@
-import { problem } from './decision-client.mjs'
+import { problem } from './problem.mjs'
 import { center } from './scene.mjs'
 import { projectPoint } from './observe-image.mjs'
 

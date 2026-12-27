@@ -3,6 +3,7 @@
 import { spawn } from 'node:child_process'
 import { createInterface } from 'node:readline'
 import { macProgram } from './mac-native.mjs'
+import { createWindowDiscovery } from './window-discovery.mjs'
 
 const virtualKeys = {
   a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11, q: 12,
@@ -45,7 +46,7 @@ function encodeAction(action) {
       if (typeof action.text !== 'string' || !action.text || action.text.length > 4096 || action.text.includes('\0')) {
         throw new Error('PILOT_INVALID_TEXT')
       }
-      return { ...request, text: action.text }
+      return { ...request, text: action.text, ...(action.verifyInput === true ? { verifyInput: true } : {}) }
     case 'scroll':
       if (!Number.isFinite(action.delta) || !action.delta || Math.abs(action.delta) > 120) {
         throw new Error('PILOT_INVALID_SCROLL')
@@ -129,7 +130,8 @@ export function createMacDriver({ excludePid = process.pid, spawnProcess = spawn
     if (pending) return Promise.reject(new Error('PILOT_BUSY'))
     // Do not keep an unbounded number of Core Foundation create/copy
     // references in a long-lived OSA runtime. IDs survive helper rotation.
-    if (worker && sent >= 48) close()
+    // Reserve a slot for focusing a listed native window in the same helper.
+    if (worker && (sent >= 48 || (sent === 47 && request.type === 'listWindows'))) close()
     const body = JSON.stringify({ ...request, seq: ++seq, excludePid })
     return new Promise((resolve, reject) => {
       const abort = () => close()
@@ -152,7 +154,10 @@ export function createMacDriver({ excludePid = process.pid, spawnProcess = spawn
     })
   }
 
+  const discovery = createWindowDiscovery(send, excludePid)
   return {
+    listWindows: discovery.listWindows,
+    focusWindow: discovery.focusWindow,
     async observe({ signal } = {}) {
       const snapshot = await send({ type: 'observe' }, signal)
       if (!snapshot.window?.id || !Array.isArray(snapshot.controls) || !Array.isArray(snapshot.windows)) {
@@ -175,7 +180,7 @@ export function createMacDriver({ excludePid = process.pid, spawnProcess = spawn
       if (!observed || id !== observed.windowId) throw new Error('PILOT_WINDOW_CHANGED')
       return send({ type: 'restore', id }, signal)
     },
-    stop() { close() },
-    dispose() { disposed = true; observed = undefined; close() },
+    stop() { discovery.reset(); close() },
+    dispose() { disposed = true; discovery.reset(); observed = undefined; close() },
   }
 }

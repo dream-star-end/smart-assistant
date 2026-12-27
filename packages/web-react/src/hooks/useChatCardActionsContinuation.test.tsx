@@ -26,6 +26,39 @@ afterEach(() => {
   cleanup();
 });
 
+test("stopping or leaving a running local chat stops the local desktop driver, not a remote desktop", () => {
+  const ua = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("ClarvyDesktop/0.7.0 (win32; x64) ClarvyLocal/1");
+  const open = vi.spyOn(window, "open").mockReturnValue(null);
+  const { input } = setup();
+  const stop = vi.fn();
+  Object.assign(input, {
+    sending: true, stoppedTurnRef: { current: false }, setChatError: vi.fn(),
+    chat: {
+      stop, isSending: () => true, getMessages: () => [],
+      execution: { sessionId: "s1", deviceId: "pc", nativeLocal: { device_id: "pc" } },
+    },
+  });
+  try {
+    const { result, rerender } = renderHook(useChatCardActions, { initialProps: input });
+    result.current.stopTurn();
+    expect(open).toHaveBeenCalledWith("/__desktop/computer-stop", "_blank");
+    expect(stop).toHaveBeenCalledWith("s1", undefined);
+    rerender({ ...input, sending: false });
+    rerender(input);
+    rerender({ ...input, activeId: "s2" });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(stop).toHaveBeenCalledOnce();
+    Object.assign(input.chat.execution!, { deviceId: "other" });
+    rerender(input);
+    result.current.stopTurn();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(stop).toHaveBeenCalledTimes(2);
+  } finally {
+    open.mockRestore();
+    ua.mockRestore();
+  }
+});
+
 test("manual Continue retains original goal and media in the same session, without replay", async () => {
   const original = { ...user, _media: [{ kind: "image", url: "https://example.test/original.png" }] } as ChatMessage;
   const { input, sock } = setup([original, error]);

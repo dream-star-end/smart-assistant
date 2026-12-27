@@ -122,6 +122,40 @@ describe("会话运行位置", () => {
     await waitFor(() => expect(sessionDevice("42", "third")).toBe("pc"));
   });
 
+  it("0.7 的 folder 状态引导在我的电脑启用，不再要求先授权目录", async () => {
+    ua("ClarvyDesktop/0.7.0 (win32; x64) ClarvyLocal/1");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({
+      ...NATIVE_READY, devices: [{ ...PC, local_only: true }],
+      native_local: { ...NATIVE_READY.native_local!, state: "folder" },
+    });
+    selectSessionDevice("42", "draft", "pc");
+    render(<SessionComposer status />);
+    const enable = await screen.findByRole("button", { name: "去启用" });
+    expect(screen.getByTestId("execution-status-bar")).toHaveTextContent("启用这台电脑");
+    expect(screen.queryByRole("button", { name: "选择文件夹" })).toBeNull();
+    fireEvent.click(enable);
+    expect(manage).toHaveBeenCalledOnce();
+    await openChoices();
+    const option = await local();
+    expect(option).toBeDisabled();
+    expect(option).toHaveTextContent("请在「我的电脑」里启用这台电脑");
+    fireEvent.click(screen.getByTestId("execution-env-enable-local-host"));
+    expect(manage).toHaveBeenCalledTimes(2);
+    manage.mockClear();
+  });
+
+  it("0.6 的 folder 状态保留原有文件夹入口", async () => {
+    ua("ClarvyDesktop/0.6.2 (win32; x64) ClarvyLocal/1");
+    vi.mocked(api.getDesktopDevices).mockResolvedValue({
+      ...NATIVE_READY, devices: [PC], native_local: { ...NATIVE_READY.native_local!, state: "folder" },
+    });
+    selectSessionDevice("42", "draft", "pc");
+    render(<SessionComposer status />);
+    expect(await screen.findByRole("button", { name: "选择文件夹" })).toBeVisible();
+    expect(screen.getByTestId("execution-status-bar")).toHaveTextContent("选择项目文件夹后");
+    expect(screen.queryByRole("button", { name: "去启用" })).toBeNull();
+  });
+
   it("本机还没选文件夹 / 服务端未开放时新对话直接在云端，可以发送，不被拦截", async () => {
     ua(NATIVE_UA);
     vi.mocked(api.getDesktopDevices).mockResolvedValue({

@@ -40,6 +40,7 @@ export type DesktopShellAction =
   | "settings"
   | "downloads"
   | "pilot"
+  | "computer-stop"
   | "local-host"
   | "open-project"
   | "open-folder-project"
@@ -195,11 +196,15 @@ export function desktopPilotShortcut(env: ClientEnvironment): string | null {
 /** 0.6.2 起原生先选文件夹、授权成功才创建项目。旧壳仍用「先建项目再关联」。 */
 export const supportsFolderProjects = () => desktopVersionAtLeast("0.6.2");
 
+/** 0.7.0 起可以只启用本机操作，不需要先授权项目文件夹。 */
+export const supportsDesktopComputerUse = (env?: ClientEnvironment) => desktopVersionAtLeast("0.7.0", env);
+
 export function resolveDesktopShellActionPath(action: DesktopShellAction): string {
   if (action === "browser-login") return "/__desktop/auth/browser-login";
   if (action === "settings") return "/__desktop/settings";
   if (action === "downloads") return "/__desktop/downloads";
   if (action === "pilot") return "/__desktop/pilot";
+  if (action === "computer-stop") return "/__desktop/computer-stop";
   if (action === "open-project") return "/__desktop/open-project";
   if (action === "open-folder-project") return "/__desktop/open-folder-project";
   if (action === "local-host") return "/__desktop/local-host";
@@ -221,6 +226,7 @@ export function resolveDesktopShellActionPath(action: DesktopShellAction): strin
 export function triggerDesktopShellAction(action: DesktopShellAction): boolean {
   if (!isRunningInDesktopApp() || typeof window === "undefined") return false;
   if (action === "open-folder-project" && !supportsFolderProjects()) return false;
+  if (action === "computer-stop" && !supportsDesktopComputerUse()) return false;
   if (action === "pilot" && !desktopPilotShortcut(getClientEnvironment())) return false;
   const targetPath = resolveDesktopShellActionPath(action);
   try {

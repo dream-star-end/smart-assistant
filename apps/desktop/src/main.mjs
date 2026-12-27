@@ -41,6 +41,8 @@ import {
 } from 'electron'
 
 import { createPilotController } from './pilot/controller.mjs'
+import { createComputerInput } from './computer-input.mjs'
+import { createComputerRuntime } from './computer-runtime.mjs'
 import { attachProductContextMenu } from './context-menu.mjs'
 import { nativeWindowOptions, resolveThemeModeFromColor } from './desktop-chrome.mjs'
 import {
@@ -106,7 +108,7 @@ import {
   clearBootstrapCache,
   publicOriginFromProductUrl,
 } from './desktopBootstrap.mjs'
-import { createDesktopPreferencesBridge, readPermissionMode, savePermissionMode } from './desktop-preferences.mjs'
+import { createDesktopPreferencesBridge, hasSessionWorkspace, readPermissionMode, savePermissionMode, setSessionWorkspace } from './desktop-preferences.mjs'
 import { showPrivateApprovals } from './private-approvals.mjs'
 import { runLocalHostSmoke } from './localHostSmoke.mjs'
 import { createSmokeRunner } from './smokeRunner.mjs'
@@ -265,6 +267,7 @@ let profilesReady = false
 let pendingLaunchLink = null
 let desktopTrayApi = null
 let pilot = null
+let computer = null
 let isQuitting = false
 let pendingDeepLinkTarget = null
 let enrollmentController = null
@@ -841,6 +844,7 @@ function notifyLocalChange() {
 
 function localStatus(state) {
   if (localPhase === state) return
+  if (localPhase === 'ready' && computer?.active) computer.stop()
   localPhase = state
   desktopTrayApi?.rebuild()
   pushShellState()
@@ -1079,6 +1083,8 @@ const localLogin = createLoginDriver({
     const remote = await desktopSettingsStore?.restoreRemoteAccess(
       profileOriginRegistry.activeProfileId, record.deviceId, Boolean(saved && !repair),
     )
+    if (!valid()) return
+    account.sessionWorkspace = !repair && !!saved && await hasSessionWorkspace(path.join(root, record.deviceId))
     if (!valid()) return
     account.permissionMode = permissionMode
     account.id = record.deviceId
@@ -1683,12 +1689,21 @@ async function removeWorkspaceRoot(rootPath) {
   }
   if (store !== workspaceStore) return { ok: false, error: 'profile-changed', message: '服务器已切换。' }
   workspaceStore = null
-  ensureWorkspaceStore()
+  const replacement = ensureWorkspaceStore()
+  const account = localLogin.current
+  const changed = () => account !== localLogin.current || replacement !== workspaceStore
   const removedBindings = await ensureProjectRootsStore().removePath(rootPath).catch(() => ({ changed: false }))
   if (removedBindings.changed) void syncProjectRootsToServer()
   const inspected = await inspectWorkspaceRoots(nextRoots)
+  if (changed()) return { ok: false, error: 'profile-changed' }
   if (inspected.validRoots.length === 0 && localPhase !== 'paused') {
     await stopLocalAgentHost()
+    if (changed()) return { ok: false, error: 'profile-changed' }
+    if (!nextRoots.length && account?.sessionWorkspace) {
+      account.sessionWorkspace = false
+      await setSessionWorkspace(path.join(localAccountRoot(), account.id), false)
+      if (changed()) return { ok: false, error: 'profile-changed' }
+    }
     localStatus(nextRoots.length === 0 ? 'folder' : 'failed')
   } else {
     hostSupervisor?.setWorkspace?.(inspected.validRoots)
@@ -1884,6 +1899,9 @@ function handleDesktopShellTrigger(trigger) {
           )
           notifyNativeAuthFailed('browser-login-failed')
         })
+      return true
+    case 'computer-stop':
+      if (computer?.active) computer.stop()
       return true
     case 'preferences':
       void handlePreferences(trigger)
@@ -3315,11 +3333,21 @@ async function performPreference(op, folder, current) {
     case 'remote-off':
       if (account.remote === (op === 'remote-on')) return
       if (op === 'remote-on' && !await confirm('允许同账号跨设备访问？',
-        '同账号网页端和其他设备将能调用这台电脑的已授权文件夹，并使用这台电脑的审批模式。', '开启')) return cancelled
+        '同账号网页端和其他设备可向此电脑发送本机任务、审批应用操作或共享截图。仅在你信任这些设备时开启。', '开启')) return cancelled
       return setRemoteAccessEnabled(op === 'remote-on')
-    case 'connect':
-      if (localPhase === 'paused' && !await confirm('启用这台电脑？', '从简将能访问已授权的文件夹。', '启用')) return cancelled
+    case 'connect': {
+      const roots = await ensureWorkspaceStore().getRoots()
+      if (!current() || !account.id) return cancelled
+      if (!roots.length && !account.sessionWorkspace) {
+        if (!await confirm('启用这台电脑？',
+          '本机任务使用独立的对话目录，无需选择项目文件夹。首次查看应用或共享窗口截图时会在对话中向你确认。', '启用')) return cancelled
+        await setSessionWorkspace(path.join(localAccountRoot(), account.id), true)
+        if (!current()) return cancelled
+        account.sessionWorkspace = true
+      } else if (localPhase === 'paused' && !await confirm('启用这台电脑？',
+        '恢复本机任务。首次操作应用和共享截图仍需确认。', '启用')) return cancelled
       return toggleLocalMode(true, true)
+    }
     case 'pause':
       if (!await confirm('暂停使用这台电脑？', '这会中断正在执行的本机任务。文件和授权都会保留。', '暂停')) return cancelled
       return toggleLocalMode(false)
@@ -3671,6 +3699,7 @@ function syncRequestedRoute(mode, controller, canSend = () => true) {
 }
 
 async function stopLocalAgentHost() {
+  if (computer?.active) computer.stop()
   clearLocalTimers()
   localScope = null
   powerBridge?.setPollingActive?.(false)
@@ -3736,14 +3765,14 @@ async function toggleLocalMode(enabled, quiet = false, { syncRemote = true, reas
     }
     const roots = await ensureWorkspaceStore().getRoots()
     if (owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
-    if (!roots.length) {
+    if (!roots.length && !localLogin.current?.sessionWorkspace) {
       localStatus('folder')
       if (!quiet) void openNativeProject()
       return { ok: true, mode: 'folder' }
     }
     const inspected = await inspectWorkspaceRoots(roots)
     if (owner !== enrollmentController) return { ok: false, error: 'profile-changed' }
-    if (inspected.validRoots.length === 0) {
+    if (roots.length > 0 && inspected.validRoots.length === 0) {
       lastHostError = {
         code: 'PROJECT_MOVED',
         message: '已授权的项目文件夹均已移动、删除或无法访问。请重新选择位置，或移除后添加新文件夹。',
@@ -4155,6 +4184,7 @@ async function installDesktopTray() {
     icon,
     tooltip: '从简',
     getState: () => ({
+      computerActive: computer?.active === true,
       windowVisible: isAlive(mainWindow) && mainWindow.isVisible(),
       closeToTray: desktopSettingsStore?.closeToTray === true,
       autoLaunch: desktopSettingsStore?.autoLaunch === true,
@@ -4174,6 +4204,7 @@ async function installDesktopTray() {
       void openRecentProject(folderPath)
     },
     onOpenPilot: pilot ? () => pilot.open() : undefined,
+    onStopComputer: () => computer?.stop(),
     onOpenSettings: () => openProductSettings(),
     onCheckUpdates: () => {
       void checkUpdatesQuietly({ openSettingsOnFinish: true })
@@ -4470,10 +4501,19 @@ if (!hasSingleInstanceLock) {
         return
       }
       if (process.platform === 'win32' || process.platform === 'darwin') {
+        const input = createComputerInput({ owner: preferencesOwner, show: showMainWindow })
+        computer = createComputerRuntime({
+          desktopCapturer, globalShortcut, powerMonitor, screen,
+          paint: marks => pilot?.paint(marks),
+          onActivity: () => desktopTrayApi?.rebuild(),
+          onStop: stopComputerApprovals,
+        })
         pilot = createPilotController(
           { BrowserWindow, screen, ipcMain, dialog, powerMonitor, globalShortcut, session, safeStorage, desktopCapturer, nativeTheme },
           {
-            getRoot: localAccountRoot,
+            getOwner: input.capture,
+            onSubmit: input.submit,
+            onStop: () => computer?.stop(),
             getAuth: async () => {
               const origin = activePublicOrigin()
               const owner = localLogin.current
@@ -4551,6 +4591,18 @@ app.on('activate', () => {
   if (!isAlive(mainWindow)) void ensureNormalMainWindow()
   else showMainWindow()
 })
+
+function stopComputerApprovals() {
+  pilot?.stop()
+  let changed = false
+  for (const item of pendingApprovals.list()) {
+    if (!/^(?:mcp__ocbridge__)?computer$/i.test(item.summary.tool)) continue
+    if (!pendingApprovals.take(item.opId)) continue
+    hostSupervisor?.sendApprovalResult(item.opId, false, { scope: 'once' })
+    changed = true
+  }
+  if (changed) syncPrivateApprovals()
+}
 
 let privateApprovalRevision = 0
 function syncPrivateApprovals() {
@@ -4635,6 +4687,10 @@ function installLocalAgentHost(prevalidatedRoots = null) {
   const identityStore = appIdentityStore
   const supervisor = createHostSupervisor({
     utilityProcess,
+    attachComputer: computer ? (child) => computer.attach(child, () =>
+      hostSupervisor === supervisor && account === localLogin.current && owner === enrollmentController &&
+      !isQuitting && !profileSwitching && isLocalBridgeOnline() && ensureLocalMode().desired
+    ) : undefined,
     env: process.env,
     workspacesPath: wsStore.filePath,
     identityLoader: async () => {
@@ -4740,6 +4796,8 @@ app.on('before-quit', (event) => {
     periodicUpdateTimer = null
   }
   powerBridge?.setPollingActive?.(false)
+  computer?.dispose()
+  computer = null
   pilot?.dispose()
   pilot = null
   clearLocalTimers()

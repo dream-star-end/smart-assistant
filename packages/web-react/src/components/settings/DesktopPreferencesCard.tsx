@@ -2,7 +2,7 @@ import { ChevronRight, FolderOpen, Monitor } from "lucide-react";
 import type { ReactNode } from "react";
 import type { UseClientEnvResult } from "../../hooks/useClientEnv";
 import type { DesktopReleaseLatest } from "../../lib/api";
-import { resolveDesktopUpdateCapability } from "../../lib/desktopClientEnv";
+import { resolveDesktopUpdateCapability, supportsDesktopComputerUse } from "../../lib/desktopClientEnv";
 import { useDesktopPreferences } from "../../lib/desktopPreferences";
 import { Alert, Badge, Button, SegmentedControl, Spinner, Switch } from "../ui";
 
@@ -11,14 +11,16 @@ const APPROVAL_OPTIONS = [
   { value: "bypassPermissions", label: "完全允许" },
 ] as const;
 
-function connectionStatus(phase: string) {
+function connectionStatus(phase: string, computerUse: boolean) {
   switch (phase) {
     case "ready": return { label: "已就绪", button: "暂停", action: "pause" } as const;
     case "paused": return { label: "已暂停", button: "启用这台电脑", action: "connect" } as const;
     case "revoked": return { label: "授权已撤销", button: "重新授权", action: "connect" } as const;
     case "pin-changed": return { label: "服务身份已变更", button: "重新绑定", action: "rebind" } as const;
     case "starting": return { label: "正在连接" };
-    case "folder": return { label: "等待添加文件夹" };
+    case "folder": return computerUse
+      ? { label: "未启用", button: "启用这台电脑", action: "connect" } as const
+      : { label: "等待添加文件夹" };
     case "limit": return { label: "已达绑定上限" };
     case "unavailable": return { label: "暂不可用" };
     default: return { label: "连接失败", button: "重试连接", action: "connect" } as const;
@@ -59,7 +61,8 @@ export function DesktopPreferencesCard({
     );
   }
 
-  const status = connectionStatus(state.phase);
+  const computerUse = supportsDesktopComputerUse(env);
+  const status = connectionStatus(state.phase, computerUse);
   const ready = state.signedIn && state.phase === "ready";
   const canManage = state.signedIn && !["pin-changed", "revoked", "limit", "starting", "unavailable"].includes(state.phase);
   // A server-side pause must not prevent the owner from reducing a saved local grant.
@@ -95,6 +98,9 @@ export function DesktopPreferencesCard({
           )}
         </div>
         {!state.signedIn && <p className="text-meta text-muted">请登录后管理本机文件夹与权限。</p>}
+        {state.signedIn && computerUse && state.phase === "folder" && (
+          <p className="text-meta text-muted">操作应用不必添加文件夹。首次操作应用和共享窗口截图前，都会请你确认。</p>
+        )}
         {state.message && <p className="break-words text-meta text-muted">{state.message}</p>}
         {error && (
           <Alert tone="warning" action={<Button size="sm" disabled={busy} onClick={() => run("refresh")}>刷新</Button>}>
@@ -127,7 +133,7 @@ export function DesktopPreferencesCard({
       <div className="py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h4 className="text-body font-medium text-fg">已授权文件夹</h4>
-          <Button size="sm" variant={state.phase === "folder" ? "primary" : "secondary"}
+          <Button size="sm" variant={state.phase === "folder" && !computerUse ? "primary" : "secondary"}
             disabled={busy || !canUseLocal} onClick={() => run("add-folder")}>
             添加文件夹
           </Button>
