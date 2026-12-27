@@ -87,6 +87,10 @@ test('hidden and unsafe names, executable files, links and non-generated paths s
     'x.html',
     'a.zip',
     'a.docm',
+    '报告[1].pdf',
+    'a?.pdf',
+    'a*.png',
+    'a\u00a0b.pdf',
     'a.svg',
     'a.pdf.tmp',
     'a\\b.pdf',
@@ -190,7 +194,7 @@ test('pressure stop is resumable and invalid cursors or budgets never expand the
   ]) {
     await assert.rejects(scanGeneratedCandidates({ ...args, cursor }))
   }
-  for (const n of [NaN, Infinity, -1, 0, 1.5]) {
+  for (const n of [Number.NaN, Number.POSITIVE_INFINITY, -1, 0, 1.5]) {
     await assert.rejects(scanGeneratedCandidates({ ...args, maxEntries: n }))
     await assert.rejects(scanGeneratedCandidates({ ...args, maxFiles: n }))
   }
