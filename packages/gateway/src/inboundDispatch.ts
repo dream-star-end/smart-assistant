@@ -40,7 +40,7 @@ import {
   isRecoverableFailoverError,
 } from './antigravityFailoverRuntime.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
-import { EMPTY_COMPLETED_TURN_NOTICE, hasPlatedAssistantOutput } from './emptyCompletedTurn.js'
+import { EMPTY_COMPLETED_TURN_NOTICE, hasPlatedAssistantOutput } from './contracts/completionOutput.js'
 import {
   MAX_INLINE_TEXT_BYTES,
   MAX_UPLOAD_FILE,
@@ -64,7 +64,7 @@ import type {
 } from './inbound/types.js'
 import { contextRebuildsTotal } from './metrics.js'
 import { getTurnAuthority, isEngineLocalTurnExempt, stripModelAuthorityField } from './modelAuthority.js'
-import { _isBlockingUserInputTool, _permissionRequestExpiresAt } from './pendingPermissionSnapshot.js'
+import { _isBlockingUserInputTool, _permissionRequestExpiresAt } from './contracts/permissionPrompt.js'
 import { collectSessionInputAssets } from './projectAssetCollector.js'
 import { resolveChatRunWorkspace } from './projectWorkspace.js'
 import {
@@ -72,7 +72,7 @@ import {
   shouldInterceptRoundtableTurn,
 } from './roundtable/inboundBridge.js'
 import { createRunContextDescriptor, webchatRunId } from './runContextPersist.js'
-import { isUploadMimeAllowed, uploadExtForMime } from './gatewayFilePolicy.js'
+import { isUploadMimeAllowed, uploadExtForMime } from './files/mediaAccess.js'
 import {
   V3_QQBOT_OUTBOUND_ADAPTER_ID,
   V3_WECHAT_OUTBOUND_ADAPTER_ID,

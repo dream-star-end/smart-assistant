@@ -1,4 +1,4 @@
-import { PROJECT_CONTEXT_PATH } from '@openclaude/protocol'
+import { readProjectMembership } from '../transport/masterFetch.js'
 import { BOARD_PROJECT_ID_RE } from '@openclaude/storage'
 import { mayProjectPersonalHints, memoryHintRevision } from '../engine/memoryPromptPolicy.js'
 import { containerOwnerSetting, directMasterSettings, isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
@@ -24,9 +24,7 @@ interface Sources {
 async function membership(peer: string, signal: AbortSignal): Promise<unknown> {
   const { baseUrl, bearer } = directMasterSettings()
   if (!baseUrl || !bearer) return null
-  const url = `${baseUrl.replace(/\/+$/, '') + PROJECT_CONTEXT_PATH}?sessionId=${encodeURIComponent(peer)}`
-  const response = await fetch(url, { signal, redirect: 'error', headers: { authorization: `Bearer ${bearer}` } })
-  return response.ok ? response.json() : null
+  return readProjectMembership(baseUrl, bearer, peer, signal)
 }
 
 function matches(value: unknown, uid: string, board: string, chat: string) {

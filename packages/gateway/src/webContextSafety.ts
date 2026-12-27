@@ -1,4 +1,5 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { equalWireBytes } from './transportIntegrity.js'
+import { randomBytes } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import {
   Agent as HttpAgent,
@@ -735,7 +736,7 @@ function isAuthorizedProxyAuth(
   if (!match) return false
   const provided = Buffer.from(match[1], 'utf8')
   if (provided.length !== expectedBase64Buf.length) return false
-  return timingSafeEqual(provided, expectedBase64Buf)
+  return equalWireBytes(provided, expectedBase64Buf)
 }
 
 function copyHeadersWithoutHopByHop(

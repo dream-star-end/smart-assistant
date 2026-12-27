@@ -31,11 +31,11 @@ import {
   shouldDeleteAgedUpload,
 } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
-import { isUploadMimeAllowed, uploadExtForMime } from './gatewayFilePolicy.js'
+import { isUploadMimeAllowed, uploadExtForMime } from './files/mediaAccess.js'
 import type { HttpMiscHandlersHost } from './httpMiscHandlers.js'
 import { publishOpenedUpload } from './httpMiscHandlers.js'
 import { SAFE_UPLOAD_EXTENSION_RE } from './httpUploadStatic.js'
-import { resolveOpenedPath } from './openedPath.js'
+import { resolveOpenedPath } from './files/pathAccess.js'
 import {
   MAX_UPLOAD_CHUNK_COUNT,
   UPLOAD_ID_RE,

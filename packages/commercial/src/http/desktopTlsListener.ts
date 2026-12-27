@@ -33,7 +33,7 @@ import {
   sendDesktopNotFound,
   type DesktopRemoteRelayPostPath,
 } from "./desktopInternalDispatch.js";
-import { getDesktopTunnelRegistry, sweepDesktopOwnersBeforeListen } from "../ws/desktopTunnelRegistry.js";
+import { getDesktopTunnelRegistry, sweepDesktopOwnersBeforeListen } from "../desktop/tunnelDirectory.js";
 import { HttpError, sendJson } from "./util.js";
 import { type Logger, rootLogger } from "../logging/logger.js";
 import type { V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";

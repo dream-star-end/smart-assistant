@@ -10,7 +10,7 @@ import { withinMcpCallerScope } from './callerIdentity.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { getSystemHelpRelay } from './systemHelpRelay.js'
 import { refreshTurnModelAuthorityLease, RenewTurnLeaseError } from './masterTurnLease.js'
-import { consumeUnusedPreheat } from './speculativePreheat.js'
+import { consumeUnusedPreheat } from './engine/preheatReservations.js'
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
@@ -45,11 +45,11 @@ import {
   createTurnUsageRecorder,
   mapTurnTerminalStatus,
   type TurnTerminalStatus,
-} from './turnUsage.js'
+} from './telemetry/turnUsage.js'
 import {
   emptyCompletedTurnAssistantText,
   shouldFailClosedEmptyModelTurn,
-} from './emptyCompletedTurn.js'
+} from './contracts/completionOutput.js'
 import { applyPlatformCostIfMissing } from './usageCost.js'
 import { failClosedOnRunningCasMiss, notifyDispatchRunningReceipt } from './turnDispatchInbox.js'
 import {

@@ -17,7 +17,7 @@ import {
   modelReasoningPolicy,
   type StaticProviderId,
 } from "@openclaude/protocol";
-import { STATIC_PROVIDER_META } from "../http/proxy/staticProviderMeta.js";
+import { STATIC_PROVIDER_META } from "../types/staticProviderCommercial.js";
 import { query, tx } from "../db/queries.js";
 import { providerDegradedKey } from "../selfheal/conditionKeys.js";
 import { rootLogger } from "../logging/logger.js";

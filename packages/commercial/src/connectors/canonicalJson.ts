@@ -6,4 +6,4 @@ export {
   canonicalStringify,
   canonicalHash,
   canonicalDigestHex,
-} from '../plugins/contracts/canonicalJson.js'
+} from '../db/canonicalRecord.js'

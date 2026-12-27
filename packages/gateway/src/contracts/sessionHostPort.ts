@@ -21,7 +21,7 @@ import type {
   TurnToolEntry,
 } from '../engine/engineEvents.js'
 import type { resolveExecutionModel } from '../localExecution.js'
-import type { RemoteTargetController } from '../remoteTarget.js'
+import type { RemoteTargetController } from './remoteTarget.js'
 import type { ResumeStore } from '../resumeStore.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
 import type { AgentSession } from '../sessionTypes.js'

@@ -26,7 +26,7 @@ import {
   CODEX_REMOTE_BILLING_RECOVERY_VERSION,
   REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION,
   REMOTE_NATIVE_BILLING_RECOVERY_VERSION,
-} from '../../billing/remoteNativeBillingIdentity.js'
+} from '../../types/remoteBillingContext.js'
 import { configRegistry } from '../../configRegistry/index.js'
 import { getPool } from '../../db/index.js'
 import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'

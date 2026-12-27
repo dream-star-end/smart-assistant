@@ -17,7 +17,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   INTERNAL_SWARM_USER_ID_HEADER,
   SESSION_BG_COMMAND_ID_RE,
-} from '@openclaude/gateway'
+} from '@openclaude/gateway/container-routes'
 import { parseUltraConsentRequest, parseUltraConsentResult } from '@openclaude/protocol'
 import { verifyClientSessionOwnership } from '@openclaude/storage'
 import { getV3ContainerStatus, type V3ContainerStatus } from '../agent-sandbox/v3supervisor.js'

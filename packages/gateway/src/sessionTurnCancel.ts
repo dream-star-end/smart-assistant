@@ -22,7 +22,7 @@ import type { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import type { AgentSession } from './sessionTypes.js'
 import { log } from './sessionManagerLog.js'
 import type { TurnRunnerHost } from './sessionTurnRunner.js'
-import type { createTurnUsageRecorder, mapTurnTerminalStatus } from './turnUsage.js'
+import type { createTurnUsageRecorder, mapTurnTerminalStatus } from './telemetry/turnUsage.js'
 import { getV3MasterSinkOrNull } from './v3MasterSink.js'
 
 /** Injected callbacks from the gateway turn layer so this module stays acyclic and leaf-scoped. */

@@ -1,7 +1,8 @@
+import { accountCapabilities } from "../providers/accountCapabilities.js";
 import { cursorAuthDirectory } from "../configRegistry/cursorSettings.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { ProxyAgent, fetch as fetchUndici } from "undici";
+import { openSandTransport } from "../providers/accountConnections.js";
 import { getRuntimeChannel } from "../configRegistry/runtimeChannel.js";
 import { rootLogger } from "../logging/logger.js";
 import { getAccount, getCursorTokenSnapshot, getTokenForUse, listAccounts } from "./store.js";
@@ -36,11 +37,11 @@ export function startCursorSandPreparationActor(): { stop: () => Promise<void> }
         egress = await resolveAccountEgressDispatcher(account.id, { egressProxy: token.egress_proxy, egressTarget: token.egress_target, egressProxyId: token.egress_proxy_id, egressHostUuid: token.egress_host_uuid });
       } finally { token.token.fill(0); token.refresh?.fill(0); }
       if (egress.kind === "unavailable") throw new SandProvisionError("ACCOUNT_PROXY_UNAVAILABLE");
-      let owned: ProxyAgent | undefined;
-      const proxyFile = join(authDir, ".https-proxy");
-      const dispatcher = egress.kind === "ready" ? egress.dispatcher : existsSync(proxyFile) ? (owned = new ProxyAgent(readFileSync(proxyFile, "utf8").trim())) : undefined;
-      return { client: new CursorSandProvisionClient({ fetchImpl: (url, init) => fetchUndici(url, { ...init, dispatcher } as Parameters<typeof fetchUndici>[1]) as unknown as Promise<Response> }),
-        close: async () => { await owned?.destroy(); } };
+      const transport = openSandTransport(egress, () => {
+        const proxyFile = join(authDir, ".https-proxy");
+        return existsSync(proxyFile) ? readFileSync(proxyFile, "utf8").trim() : undefined;
+      });
+      return { client: new CursorSandProvisionClient({ fetchImpl: transport.fetchImpl }), close: transport.close };
     },
   });
   const scheduler = createCursorAuthSyncScheduler({ run: async () => { await coordinator.tick(); lastError = null; },
@@ -52,7 +53,7 @@ export function startCursorSandPreparationActor(): { stop: () => Promise<void> }
 }
 
 export function cursorSandPublicStatus(account: { id: bigint | string; provider: string; status: string; cursor_sand_enabled: boolean }): { phase: "preparing" | "ready" | "error" | "disabled"; errorCode?: string; updatedAt?: number } | null {
-  if (!cursorSandLifecycleEnabled() || account.provider !== "cursor" || !account.cursor_sand_enabled) return null;
+  if (!cursorSandLifecycleEnabled() || !accountCapabilities(account.provider).usesSand || !account.cursor_sand_enabled) return null;
   if (account.status !== "active") return { phase: "disabled" };
   if (lastError) return { phase: "error", errorCode: lastError };
   try {

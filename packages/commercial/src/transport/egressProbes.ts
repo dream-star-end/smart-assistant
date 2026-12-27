@@ -25,3 +25,10 @@ export function probeProviderRecovery(
     bodyTimeout: timeoutMs,
   })
 }
+
+// Master → private egress. A direct dispatcher is mandatory even when the
+// process has a global proxy. Stats failure and fallback belong to the caller.
+export function fetchEgressStats(endpoint: string, signal: AbortSignal, dispatcher: Dispatcher) {
+  const request: RequestInit & { dispatcher: Dispatcher } = { signal, dispatcher }
+  return fetch(endpoint, request)
+}

@@ -8,13 +8,13 @@
 
 import { ContainerUnreadyError } from "../types/containerErrors.js";
 import type { ResolveContainerEndpoint } from "../ws/userChatBridge.js";
-import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
+import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../desktop/tunnelDirectory.js";
 import { getDesktopFlagSnapshot, isDesktopEntitled, type DesktopFlagSnapshot } from "../desktop/flags.js";
 import { query } from "../db/queries.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import type { DesktopEndpointHint } from "../ws/containerTransportKind.js";
 import { makeUidSingleflight } from "./ensureContainerSingleflight.js";
-import { ownerHeartbeatIsFresh, type DesktopTunnelOwnerRow } from "../ws/desktopTunnelOwnerStore.js";
+import { ownerHeartbeatIsFresh, type DesktopTunnelOwnerRow } from "../desktop/ownerHeartbeat.js";
 import { rootLogger } from "../logging/logger.js";
 import {
   invalidateDesktopRowMiss,

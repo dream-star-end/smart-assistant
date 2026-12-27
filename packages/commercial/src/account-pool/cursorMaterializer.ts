@@ -6,6 +6,7 @@
  * pool stays the injection path so CURSOR_API_KEY never enters Docker Env.
  * Values are never logged — only sha256[:16] fingerprints.
  */
+import { accountCapabilities } from "../providers/accountCapabilities.js";
 import { cursorAuthDirectory } from "../configRegistry/cursorSettings.js";
 import { createHash } from "node:crypto";
 import {
@@ -181,7 +182,7 @@ export async function listAllCursorAccounts(
 
 export function eligibleCursorRows(rows: AccountRow[], now: Date): AccountRow[] {
   return rows
-    .filter((row) => row.provider === "cursor")
+    .filter((row) => accountCapabilities(row.provider).usesSand)
     .filter((row) => row.status === "active")
     .filter((row) => row.cooldown_until == null || row.cooldown_until.getTime() <= now.getTime())
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));

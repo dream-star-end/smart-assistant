@@ -13,11 +13,8 @@ import { isAssistantOrchestratorSession } from './assistant/orchestratorGuard.js
 import { clientSessionIsActive } from './routes/clientSessions.js'
 import { isDelegateTerminalState } from '@openclaude/protocol'
 import { appendServerAuthoredMessage } from '@openclaude/storage'
-import {
-  ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE,
-  parseOriginWebchatSessionKey,
-  type CronOriginFireResult,
-} from './cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from './contracts/originWebchatSession.js'
+import { ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE, type CronOriginFireResult } from './originInjectBackoff.js'
 import {
   buildSendToAgentCallbackText,
   callbackPayloadFromDurableJob,
@@ -59,7 +56,7 @@ import {
 } from './delegateSmFlag.js'
 import { isFlagOffJobOwnedOriginInject } from './delegateCallbackOwner.js'
 import { dispatchJobTerminalNotify, retryPendingNotifies } from './delegateNotifyDispatch.js'
-import { parseParentEngine } from './jobTerminal.js'
+import { parseParentEngine } from './contracts/callbackPolicy.js'
 import { delegateCallbackMessageId, persistDelegateJobSnapshots } from './delegateCompleter.js'
 import { getTurnDispatchState, normalizeDispatchUserId } from './turnDispatchInbox.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'

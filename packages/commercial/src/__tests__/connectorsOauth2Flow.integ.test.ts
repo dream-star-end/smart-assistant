@@ -45,6 +45,7 @@ import {
   META_TOKEN_EXPIRES_AT,
   decryptBagFromRow,
   getDeclarativeConnection,
+  getDeclarativeConnectionAnyStatus,
 } from '../connectors/engine/binding.js'
 import type { EngineHttpDeps } from '../connectors/engine/driver.js'
 import { executeDeclarativeAction } from '../connectors/engine/execute.js'
@@ -1087,7 +1088,16 @@ describe('oauth2-auth-code · refresh 轮换', () => {
     assert.equal(countPath('/user'), 0)
 
     // **袋原封不动**:仍是旧 token,meta 的过期时刻也没动 —— 事务回滚了,没留下半吊子状态。
-    const after = await readBag(connectionId, userId, versionId)
+    // A relink failure marks the connection unhealthy after the transaction rolls back.
+    // The active-only reader must refuse it. Inspect the same owner's retained row separately.
+    assert.equal(await getDeclarativeConnection(connectionId, userId, getPool()), null)
+    const row = await getDeclarativeConnectionAnyStatus(connectionId, userId, getPool())
+    assert.ok(row)
+    assert.equal(row.status, 'error')
+    assert.equal(row.last_error_code, 'RELINK_REQUIRED')
+    assert.ok(row.secret_enc?.toString('latin1') === before.cipher, 'refresh failure must not rewrite the bag')
+    const { contract } = await loadVerifiedContractWithMeta(versionId, getPool())
+    const after = { bag: decryptBagFromRow(row, contract), meta: row.meta }
     assert.deepEqual(after.bag, before.bag)
     assert.equal(after.meta[META_TOKEN_EXPIRES_AT], before.meta[META_TOKEN_EXPIRES_AT])
   })

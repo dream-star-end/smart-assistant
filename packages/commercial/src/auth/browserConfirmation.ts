@@ -1,7 +1,7 @@
 /** Independent browser proof. A container token or access JWT alone cannot approve writes. */
 import type { IncomingMessage } from 'node:http'
 import type { QueryRunner } from '../db/queries.js'
-import { extractBearer } from '../http/auth.js'
+import { extractBearer } from './requestIdentity.js'
 import { HttpError } from '../http/util.js'
 import { verifyAccess, refreshTokenHash, type AccessClaims } from './jwt.js'
 import { constantTimeEqualUtf8, verifyDeviceSignature } from '../crypto/deviceSignature.js'

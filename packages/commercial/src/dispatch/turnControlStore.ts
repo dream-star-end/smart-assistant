@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { isClientMessageId } from '@openclaude/protocol'
-import { canonicalDigestHex } from '../connectors/canonicalJson.js'
+import { canonicalDigestHex } from '../db/canonicalRecord.js'
 import { noteImageTurnEnd } from './imageHandoffGate.js'
 import { recordOcpDispatchTerminal } from './ocpProcessLifecycleHook.js'
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => (_lim.register({ id, domain: 'commercial.turn_control', tier, unit, rationale, onHit, owner: 'commercial-dispatch', value }), _lim.resolve(id))

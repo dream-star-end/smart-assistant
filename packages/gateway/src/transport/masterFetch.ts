@@ -1,3 +1,4 @@
+import { PROJECT_CONTEXT_PATH } from '@openclaude/protocol'
 /** Web Fetch wire formats. Resolve the endpoint at each call site, keep
  * cancellation alive through consumption, and do not buffer the response. */
 import { createReadStream } from 'node:fs'
@@ -117,4 +118,13 @@ export function readRelayEvents(base: string, after: number, token: string, sign
   return fetch(`${base}/events?after=${after}`, {
     method: 'GET', headers: { authorization: `Bearer ${token}` }, signal,
   })
+}
+
+/** Ask the master for live project membership. Never follow an origin change. */
+export async function readProjectMembership(
+  baseUrl: string, bearer: string, peer: string, signal: AbortSignal,
+): Promise<unknown> {
+  const url = `${baseUrl.replace(/\/+$/, '') + PROJECT_CONTEXT_PATH}?sessionId=${encodeURIComponent(peer)}`
+  const response = await fetch(url, { signal, redirect: 'error', headers: { authorization: `Bearer ${bearer}` } })
+  return response.ok ? response.json() : null
 }

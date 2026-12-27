@@ -13,6 +13,7 @@
  *     handle registry + `O_NOFOLLOW` containment inside the container preview cache root.
  */
 
+import { INTERNAL_OFFICE_PREVIEW_PATH, INTERNAL_OFFICE_PREVIEW_PAGE_PATH, CONTAINER_PAGE_TOKEN_PREFIX } from '../contracts/containerRoutes.js'
 import { randomBytes } from 'node:crypto'
 import { constants as fsConstants, type Stats } from 'node:fs'
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
@@ -25,7 +26,7 @@ import {
   TRUSTED_CONTAINER_HOME,
   isFileBlocked,
   isTrustedContainerFileServeEnabled,
-} from '../gatewayFilePolicy.js'
+} from '../files/mediaAccess.js'
 import {
   MAX_XLSX_ROWS_PER_SHEET,
   OfficePreviewError,
@@ -33,7 +34,7 @@ import {
   type OfficePreviewOptions,
   type OfficePreviewResult,
 } from '../officePreview.js'
-import { isPathWithinRoot } from '../pathAcl.js'
+import { isPathWithinRoot } from '../files/pathAccess.js'
 import {
   verifyInternalBridgeAuthDetailed,
   verifyInternalBridgeHeaderPrecheck,
@@ -43,9 +44,7 @@ import {
 import type { PlatformRoutesIo } from './platform.js'
 import { type HttpRoute, predicateRoute } from './routeTable.js'
 
-export const INTERNAL_OFFICE_PREVIEW_PATH = '/internal/office-preview'
-export const INTERNAL_OFFICE_PREVIEW_PAGE_PATH = '/internal/office-preview/page'
-export const CONTAINER_PAGE_TOKEN_PREFIX = 'cph:'
+export { INTERNAL_OFFICE_PREVIEW_PATH, INTERNAL_OFFICE_PREVIEW_PAGE_PATH, CONTAINER_PAGE_TOKEN_PREFIX }
 
 const DEFAULT_HANDLE_TTL_MS = 30 * 60_000
 const DEFAULT_HANDLE_MAX_ENTRIES = 1_000

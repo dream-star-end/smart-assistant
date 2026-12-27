@@ -1,4 +1,5 @@
 import { readRankedTurnContext } from '../contextFacade.js'
+import { findTurnFile } from '../localRecallIndex.js'
 import { recallPointer } from '../contracts/engineRecallTopic.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { TurnUserInput } from '../session/types.js'
@@ -83,7 +84,7 @@ export function withAssistantTail<T extends TurnUserInput>(input: T, tail?: Assi
  * expiry only for strong candidates instead of serially opening every note. */
 export async function readTurnRecallIndex(
   sessionId: string, query: string, semantic?: { file?: string },
-  find?: typeof import('../turnSemantic.js').findTurnFile,
+  find: typeof findTurnFile = findTurnFile,
 ) {
   const context = await readRankedTurnContext(sessionId, recallPointer, query.slice(0, 320), semantic, find)
   return context?.status === 'ready'

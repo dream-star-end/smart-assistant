@@ -29,7 +29,7 @@
 import { linuxdoLoginSettings } from '../configRegistry/loginSettings.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
-import { appendSetCookie } from '../http/cookies.js'
+import { appendSetCookie } from './cookieHeader.js'
 
 // ─── Config ──────────────────────────────────────────────────────────
 

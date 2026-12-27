@@ -6,11 +6,12 @@
  */
 import { resolve } from 'node:path'
 import type { ServiceTier } from '@openclaude/protocol'
-import { identityCompatEnvironment, paths as storagePaths } from '@openclaude/storage'
+import { identityCompatEnvironment } from '@openclaude/storage/launch'
+import { paths as storagePaths } from '@openclaude/storage/paths'
 import { CCB_ADVISOR_HERMETIC_ENV } from '../contracts/launchNames.js'
-import { boxAutoCompactWindowEnv } from '../boxContextBudget.js'
+import { boxAutoCompactWindowEnv } from '../engine/boxContextBudget.js'
 import type { CcbTranscriptRestoreSocket } from '../ccbTranscriptRestore.js'
-import { figcheckTurnIdEnv } from '../figcheckRounds.js'
+import { figcheckTurnIdEnv } from '../contracts/figcheckTurnId.js'
 import type { LearningContextPaths } from '../learningContextBuilder.js'
 import {
   MODEL_EXECUTION_DESCRIPTOR_ENV,

@@ -24,6 +24,7 @@
  * is charged because no usage evidence exists.
  */
 
+import { billingLane } from "../providers/billingLanes.js";
 import type { Pool } from "pg";
 import type { DurableCodexBilling } from "@openclaude/protocol";
 
@@ -188,7 +189,7 @@ export async function runCursorAuditReconcileTick(
       // Prefer the durable frame written by the fixed gateway; rebuild from
       // tape usage for legacy tapes.
       let frame: DurableCodexBilling | null = null;
-      if (row.tape_engine_billing && row.tape_engine_billing.engine === "cursor") {
+      if (row.tape_engine_billing && billingLane(row.tape_engine_billing.engine).external === "cursor") {
         frame = row.tape_engine_billing as unknown as DurableCodexBilling;
       } else if (row.tape_finalized_at) {
         frame = billingFrameFromTape(row);

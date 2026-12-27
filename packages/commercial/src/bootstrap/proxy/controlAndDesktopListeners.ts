@@ -78,7 +78,7 @@ import {
 } from "../../http/internalTurnLeaseRenew.js";
 import { rootLogger } from "../../logging/logger.js";
 import { wrapIoredis } from "../../middleware/rateLimit.js";
-import { getDesktopTunnelRegistry } from "../../ws/desktopTunnelRegistry.js";
+import { getDesktopTunnelRegistry } from "../../desktop/tunnelDirectory.js";
 import type { AuxAndInboxAssembly } from "./auxProxiesAndInbox.js";
 import type { InternalProxyBootstrapDeps, InternalProxySharedAssembly } from "./types.js";
 

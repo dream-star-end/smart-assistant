@@ -24,7 +24,7 @@ import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
 import { tx } from '../db/queries.js'
-import { appendSetCookie } from '../http/cookies.js'
+import { appendSetCookie } from '../auth/cookieHeader.js'
 import { ConnectorError } from './errors.js'
 
 export const OAUTH_PENDING_TTL_MS = 10 * 60 * 1000 // 10min

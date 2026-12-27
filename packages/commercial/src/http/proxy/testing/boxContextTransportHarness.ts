@@ -9,6 +9,7 @@ import {
   encodeAuthorityEnvelope, encodeTurnLeaseEnvelope, turnLeaseSigningInput,
   type ModelAuthorityPayload, type TurnLease,
 } from "@openclaude/protocol";
+import { installBoxProbeSettings } from "../../../configRegistry/boxProbeSettings.js";
 import { makeAnthropicProxyHandler } from "../index.js";
 import { AUTHORITY_HEADER, TURN_LEASE_HEADER, LOCAL_CATALOG_HEADER, encodeLocalCatalogToken } from "../modelAuthorityGate.js";
 import type { AnthropicProxyDeps } from "../proxyDepsTypes.js";
@@ -75,30 +76,33 @@ export function contextProbeHarness(store: BoxContextTransport, options: {
   const log: any = { child: () => log, info: (event: string, data: unknown) => logs.push({ event, data }),
     warn: (event: string, data: unknown) => logs.push({ event, data }),
     error: (event: string, data: unknown) => logs.push({ event, data }) };
-  const previous = process.env.OC_BOX_MODEL_API;
-  const previousHealth = process.env.OC_PROVIDER_HEALTH_ENFORCE;
-  process.env.OC_BOX_MODEL_API = "1";
-  process.env.OC_PROVIDER_HEALTH_ENFORCE = "0"; // synthetic catalog never queries a live health database
-  const handler = makeAnthropicProxyHandler({
-    pgPool: { query: forbiddenDb, connect: forbiddenDb },
-    pricing: { get: () => pricing }, scheduler: {},
-    preCheckRedis: { atomicReserve: forbiddenPrecheck, eval: forbiddenPrecheck,
-      releaseReservation: async () => true },
-    identity: { resolve: async () => ({ uid: 765n, containerId: 765n,
-      ...(options.external ? { apiKey: { id: 765n, creditLimit: null, spentCredits: 0n } } : {}) }),
-      authorize: async () => {} },
-    loadUserModelAuthz: async () => ({ role: "user", grantedModelIds: new Set<string>() }),
-    rateLimitRedis: { incr: async () => 1, expire: async () => 1 },
-    modelCatalog: { assertFresh: async () => snapshot }, modelAuthorityEnforce: true,
-    authorityKeyring: () => keyring, logger: log,
-    boxContextTransport: {
-      put: async (b: BoxContextBinding, m: readonly unknown[]) => { counts.puts++; return store.put(b, m); },
-      get: async (b: BoxContextBinding, r: string) => { counts.gets++; return store.get(b, r); },
-    },
-    boxModel: { fetch: async () => { counts.models++; throw new Error("stage executed model"); },
-      switchCompaction: {} },
-    cursorExternal: { handle: async () => { counts.cursor++; throw new Error("stage executed Cursor"); } },
-  } as unknown as AnthropicProxyDeps);
+  const restoreSettings = installBoxProbeSettings();
+  let handler: ReturnType<typeof makeAnthropicProxyHandler>;
+  try {
+    handler = makeAnthropicProxyHandler({
+      pgPool: { query: forbiddenDb, connect: forbiddenDb },
+      pricing: { get: () => pricing }, scheduler: {},
+      preCheckRedis: { atomicReserve: forbiddenPrecheck, eval: forbiddenPrecheck,
+        releaseReservation: async () => true },
+      identity: { resolve: async () => ({ uid: 765n, containerId: 765n,
+        ...(options.external ? { apiKey: { id: 765n, creditLimit: null, spentCredits: 0n } } : {}) }),
+        authorize: async () => {} },
+      loadUserModelAuthz: async () => ({ role: "user", grantedModelIds: new Set<string>() }),
+      rateLimitRedis: { incr: async () => 1, expire: async () => 1 },
+      modelCatalog: { assertFresh: async () => snapshot }, modelAuthorityEnforce: true,
+      authorityKeyring: () => keyring, logger: log,
+      boxContextTransport: {
+        put: async (b: BoxContextBinding, m: readonly unknown[]) => { counts.puts++; return store.put(b, m); },
+        get: async (b: BoxContextBinding, r: string) => { counts.gets++; return store.get(b, r); },
+      },
+      boxModel: { fetch: async () => { counts.models++; throw new Error("stage executed model"); },
+        switchCompaction: {} },
+      cursorExternal: { handle: async () => { counts.cursor++; throw new Error("stage executed Cursor"); } },
+    } as unknown as AnthropicProxyDeps);
+  } catch (error) {
+    restoreSettings();
+    throw error;
+  }
   function headers() {
     const now = Date.now();
     const common = { v: MODEL_AUTHORITY_VERSION, keyId: KEY, uid: 765, containerId: 765,
@@ -131,12 +135,7 @@ export function contextProbeHarness(store: BoxContextTransport, options: {
         { hostUuid: "g607-fixture", boundIp: "127.0.0.1" });
       return res;
     },
-    close() {
-      if (previous === undefined) Reflect.deleteProperty(process.env, "OC_BOX_MODEL_API");
-      else process.env.OC_BOX_MODEL_API = previous;
-      if (previousHealth === undefined) Reflect.deleteProperty(process.env, "OC_PROVIDER_HEALTH_ENFORCE");
-      else process.env.OC_PROVIDER_HEALTH_ENFORCE = previousHealth;
-    },
+    close: restoreSettings,
   };
 }
 

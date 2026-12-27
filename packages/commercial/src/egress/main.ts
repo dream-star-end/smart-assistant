@@ -1,3 +1,4 @@
+import { accountCapabilities } from "../providers/accountCapabilities.js";
 import { boxModelApiEnabled, boxToolBridgeEnabled } from "../configRegistry/boxSettings.js";
 import { egressDrainMs, egressListenSettings, hasHttpProxy, markEgressProcess, platformRoot, systemdInvocationId } from "../configRegistry/bootSettings.js";
 import { createBoxFailureDiagnostics } from "../http/proxy/boxFailureDiagnostic.js";
@@ -563,7 +564,7 @@ export async function startEgress(): Promise<void> {
     logins: new BoxInteractiveLogins({
       accountActive: async (id) => {
         const row = await getAccount(id);
-        return row?.provider === "cursor" && row.status === "active";
+        return row != null && accountCapabilities(row.provider).usesSand && row.status === "active";
       },
       list: (ids) => listBoxProfiles(ids),
       health: productionBoxProfileHealth(),

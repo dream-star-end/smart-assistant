@@ -14,6 +14,7 @@
  *     100% authoritative.
  */
 
+import { INTERNAL_SWARM_COMMAND_PATH, INTERNAL_SWARM_USER_ID_HEADER } from '../contracts/containerRoutes.js'
 import { lstatSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
@@ -44,9 +45,8 @@ import {
 import type { PlatformRoutesIo } from './platform.js'
 import { type HttpRoute, predicateRoute } from './routeTable.js'
 
-export const INTERNAL_SWARM_COMMAND_PATH = '/internal/swarm/command'
+export { INTERNAL_SWARM_COMMAND_PATH, INTERNAL_SWARM_USER_ID_HEADER }
 export const INTERNAL_SWARM_COMMAND_PATH_RE = /^\/internal\/swarm\/command(?:\/([^/]+))?\/?$/
-export const INTERNAL_SWARM_USER_ID_HEADER = 'x-openclaude-user-id'
 
 const CONVERSATION_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SAFE_USER_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/

@@ -23,7 +23,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
-import { isPathWithinRoot } from "./pathAcl.js";
+import { isPathWithinRoot } from "./files/pathAccess.js";
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "gateway.office_preview", tier, unit, rationale, onHit, owner: "gateway-office", value }), _lim.resolve(id));
 
 const execFileAsync = promisify(execFileCb);

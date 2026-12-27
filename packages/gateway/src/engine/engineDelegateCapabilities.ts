@@ -48,3 +48,21 @@ export function isCommercialBilledDelegateEngine(engine: string): boolean {
 export function isBilledDelegateMasterAdmittedEngine(engine: string): boolean {
   return BILLED_DELEGATE_MASTER_ADMITTED_ENGINES.has(engine)
 }
+
+/** CCB advisors require a provider-specific profile proof, not master engine admission. */
+export function advisorNeedsProfileProof(engine: unknown): engine is 'ccb' {
+  return engine === 'ccb'
+}
+
+/** A master billing lane alone cannot create a remote driver. In particular Grok
+ * has master billing but is not a supported remote-lane execution backend. */
+export function isRemoteDelegateEngine(engine: unknown): engine is 'ccb' | 'codex' | 'antigravity' {
+  return engine === 'ccb' || engine === 'codex' || engine === 'antigravity'
+}
+
+/** Keep raw engine identity separate from the two reporting vocabularies. */
+export const delegateUsagePolicy = {
+  isCodexAuthorityEngine: (engine?: string) => engine === 'codex',
+  resolveFinalGoalUsageEngine: (engineId?: string): 'codex' | 'ccb' => engineId === 'codex' ? 'codex' : 'ccb',
+  resolveBillingGoalUsageEngine: (engine?: string): 'cursor' | 'codex' => engine === 'cursor' ? 'cursor' : 'codex',
+} as const

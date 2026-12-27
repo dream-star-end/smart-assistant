@@ -4,7 +4,7 @@ import {
   type ParsedOrthogonalResumeToken,
 } from '@openclaude/protocol/collaboration'
 import { isCc5ResumeId } from './cc5ResumeId.js'
-import { isRemoteV4ResumeId } from '../remotePool/resumeId.js'
+import { isRemoteV4ResumeId } from '../contracts/remoteResumeId.js'
 /**
  * Engine-agnostic "is this native resume id still resumable on disk?" probe.
  *

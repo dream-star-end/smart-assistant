@@ -22,7 +22,7 @@ import {
   ContainerIdentityError,
   makeContainerRequestVerifier,
   type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
+} from "../crypto/containerVerifier.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
 import {
   ensureRequestId,

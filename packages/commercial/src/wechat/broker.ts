@@ -37,10 +37,8 @@ import type { Pool } from "pg"
 import type { PendingDecisionItem } from "@openclaude/protocol"
 
 import { type Logger, rootLogger } from "../logging/logger.js"
-import {
-  parseImRemoteCommand,
-  type ImRemoteControlHandler,
-} from "../pendingDecisions/index.js"
+import { parseImRemoteCommand } from "../chatApps/imCommands.js"
+import type { ImRemoteControlHandler } from "../pendingDecisions/imCommandBridge.js"
 import {
   REQUEST_ID_HEADER,
   ensureRequestId,

@@ -37,7 +37,7 @@ import type {
   RuntimePluginCatalogEntry,
   RuntimePluginTargetEntry,
 } from '../plugins/runtime.js'
-import { canonicalDigestHex } from './canonicalJson.js'
+import { canonicalDigestHex } from '../db/canonicalRecord.js'
 import {
   type DeclarativeConnectionRow,
   getDeclarativeConnection,

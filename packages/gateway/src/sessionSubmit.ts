@@ -1,8 +1,9 @@
 /**
  * Session submit path: submit, getOrCreate / exclusive create, idle finish, external turns, resume-id resolution.
  */
+import { requiresNativeCodex } from './engine/providerPin.js'
 import { resolveGatewayPort } from './gatewayTypes.js'
-import { beginIdleWait, endIdleWait } from './boxIdleWait.js'
+import { beginIdleWait, endIdleWait } from './engine/idleWait.js'
 import { recoverUnconfirmedIdle } from './boxIdleRecovery.js'
 import {
   BOX_NATIVE_CONTEXT_OWNER,
@@ -18,8 +19,8 @@ import { decideEngineCwd } from './engineCwd.js'
 import { readAssistantTail, readTurnRecallIndex, withAssistantTail } from './assistant/contextPort.js'
 import { isCcbSlashCommandPrompt } from './ccbNativeCompaction.js'
 import { restartRunnerForConfigChange } from './engine/runnerConfigRestart.js'
-import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs, cancelIdlePreExpiry } from './boxContextBudget.js'
-import { cc5SessionBackend, assertFreshCc5Session } from './cc5SessionBackend.js'
+import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs, cancelIdlePreExpiry } from './engine/boxContextBudget.js'
+import { cc5SessionBackend, assertFreshCc5Session } from './engine/remoteSessionScope.js'
 import { buildModeTitle, withBuildModeWorkflow } from './inbound/appDevelopmentMode.js'
 import { attachHistoricalContextImages, buildHistoricalContextPayload, buildHistoricalContextPrompt } from './historicalContextPayload.js'
 import { getSystemHelpRelay, isSystemHelpBrokerEngineSupported } from './systemHelpRelay.js'
@@ -104,7 +105,7 @@ import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestrato
 import { memoryControls } from './contracts/featurePorts.js'
 import { contextAuthorities, type ContextTurnHandle } from './contextAuthority.js'
 import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEfficiencyGuard.js'
-import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './remotePool/resumeId.js'
+import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { log } from './sessionManagerLog.js'
 import { LogicalTurnInterruptError, type PreInjectHistoryGuard } from './sessionTurnCancel.js'
 import { watchCompactStop } from './session/compactStop.js'
@@ -1043,7 +1044,7 @@ async function reconcileCanonicalSessionAfterLock(args: {
       throw new Error('CC5_BACKEND_SCOPE_CHANGED')
     }
     const desiredEngineNow =
-      opts.model !== undefined || opts.executionAuthority !== undefined || opts.agent.provider === 'codex-native'
+      opts.model !== undefined || opts.executionAuthority !== undefined || requiresNativeCodex(opts.agent.provider)
         ? engineId
         : canonical.providerTag
     const canonicalDiff = needsSessionReplacement({
@@ -1160,7 +1161,7 @@ async function resolveOrReplaceExistingSession(args: {
 > {
   const { host, existing, opts, identityAgentFingerprint, identityCreationOpts, engineId, executionModel, executionBackend, ownsDispatchFence, workspaceMode } = args
   const desiredEngine =
-    opts.model !== undefined || opts.executionAuthority !== undefined || opts.agent.provider === 'codex-native'
+    opts.model !== undefined || opts.executionAuthority !== undefined || requiresNativeCodex(opts.agent.provider)
       ? engineId
       : existing.providerTag
   const nextProjectId = opts.projectId === undefined ? (existing.projectId ?? null) : opts.projectId

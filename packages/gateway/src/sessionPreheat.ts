@@ -12,7 +12,7 @@ import type { getSharedStandbyToolHostPool } from './execEnv/remoteToolHostPool.
 import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
 import { resolveEngine } from './engine/registry.js'
 import type { _buildSafeCodexRouteOverride } from './routeOverrides.js'
-import type { PreheatPreparation } from './speculativePreheat.js'
+import type { PreheatPreparation } from './engine/preheatReservations.js'
 
 const ENGINE_PREHEAT_AGENT_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/
 const ENGINE_PREHEAT_REASON_RE = /^[a-zA-Z0-9._:-]{1,64}$/

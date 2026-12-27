@@ -9,6 +9,7 @@
  *   - Scopes `/release` to the exact `(dispatchId, ownerId, leaseEpoch, operationId, generation)`
  *     and checks HTTP 200 + `released === true` honestly (does not cache failed/unknown releases).
  */
+import { isRemoteDelegateEngine } from './engine/engineDelegateCapabilities.js'
 import { masterRequestSettings } from './settings/containerRuntime.js'
 import {
   DELEGATE_REMOTE_LANE_ENSURE_PATH,
@@ -212,7 +213,7 @@ export async function acquireDelegateRemoteLane(args: {
 
   if (
     !canonicalModel ||
-    (engine !== 'ccb' && engine !== 'codex' && engine !== 'antigravity') ||
+    !isRemoteDelegateEngine(engine) ||
     !executionBackend ||
     !isRemoteDriverExecutionBackend(executionBackend) ||
     !modelAuthority ||

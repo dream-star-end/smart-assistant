@@ -1,6 +1,6 @@
 import type { OutboundMessage, SessionContextPressure, SysContextCompacted } from '@openclaude/protocol'
 import type { EngineContentEvent } from './engine/engineEvents.js'
-import { _inheritOutboundRouting } from './turnFrames.js'
+import { _inheritOutboundRouting } from './contracts/turnPresentation.js'
 
 type ContextObservation = Extract<EngineContentEvent, { kind: 'context_pressure' | 'context_compacted' }>
 

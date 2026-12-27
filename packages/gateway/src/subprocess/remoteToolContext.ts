@@ -3,7 +3,7 @@
  * holds the returned context until the tool host's process group is verified stopped.
  */
 import { remoteToolLaneInheritance } from '../gatewayRuntimeSettings.js'
-import { identityCompatEnvironment } from '@openclaude/storage'
+import { identityCompatEnvironment } from '@openclaude/storage/launch'
 import type { Cc5HostProfile } from '../execEnv/remoteToolCatalog.js'
 import type { LearningContextPaths } from '../learningContextBuilder.js'
 import { CCB_PLATFORM_DISALLOWED_TOOLS, type SubprocessRunnerOpts } from '../subprocessSpawnConfig.js'

@@ -4,6 +4,7 @@
  * Moved verbatim out of server.ts (FINDINGS §7.6, OCV5-484); server.ts re-exports
  * these names, so importers are unchanged.
  */
+import { requiresNativeCodex } from './engine/providerPin.js'
 import { syntheticTurnModel } from './settings/sessionPolicy.js'
 import { join, resolve } from 'node:path'
 import {
@@ -161,7 +162,7 @@ export function decideLocalExecution(args: {
 
   // ① provider 硬 pin:engine 恒 codex,换模型无效 → 本地 turn 一律拒(prewarm 除外)。
   if (
-    agent.provider === 'codex-native' &&
+    requiresNativeCodex(agent.provider) &&
     kind !== 'prewarm' &&
     kind !== 'auto_dream' &&
     // selfhost 豁免门开着时放行(modelAuthority.isEngineLocalTurnExempt,代价说明见彼处)。
@@ -621,7 +622,7 @@ export function resolveSyntheticTurnModel(
   defaultModel: string | undefined | null,
 ): SyntheticTurnModel | undefined {
   // 硬 pin 的 codex-native:model 替换无效(见 registry.resolveEngine),保持 fail-closed。
-  if (agent.provider === 'codex-native') return undefined
+  if (requiresNativeCodex(agent.provider)) return undefined
   const effective = resolveExecutionModel(agent.model, defaultModel)
   if (
     !isCodexEngineModel(effective) &&

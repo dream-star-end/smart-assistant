@@ -1,7 +1,8 @@
 /** Logical-turn help relay: opaque bootstrap only, never a master signing key or browser approval. */
 import { masterRequestSettings } from './settings/containerRuntime.js'
 import { createLogger } from './logger.js'
-import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { equalWireBytes } from './transportIntegrity.js'
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -388,7 +389,7 @@ export class SystemHelpRelay {
     const binding = this.#active.get(input.nonce)
     if (!binding) throw new SystemHelpRelayError('INVALID_CONTEXT')
     const supplied = Buffer.from(input.context); const expected = Buffer.from(binding.logical.bootstrap)
-    if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new SystemHelpRelayError('INVALID_CONTEXT')
+    if (supplied.length !== expected.length || !equalWireBytes(supplied, expected)) throw new SystemHelpRelayError('INVALID_CONTEXT')
     return this.#dispatch(binding, input.command)
   }
 

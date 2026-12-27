@@ -112,7 +112,8 @@
     "packages/gateway/src/gatewayTypes.ts",
     "packages/gateway/src/sessionTypes.ts",
     "packages/gateway/src/runLog.ts",
-    "packages/gateway/src/execEnv/errorClassify.ts"
+    "packages/gateway/src/execEnv/errorClassify.ts",
+    "packages/gateway/src/telemetry/turnUsage.ts"
    ],
    "scope": [
     "master",
@@ -138,7 +139,8 @@
       "packages/gateway/src/logger.ts",
       "packages/gateway/src/metrics.ts",
       "packages/gateway/src/eventBus.ts",
-      "packages/gateway/src/runLog.ts"
+      "packages/gateway/src/runLog.ts",
+      "packages/gateway/src/telemetry/turnUsage.ts"
      ],
      "note": "Gateway core runtime telemetry & event plumbing"
     }
@@ -269,7 +271,10 @@
     "packages/commercial/src/cursor/**",
     "packages/commercial/src/codex-auth/**",
     "packages/commercial/src/providers/accountCapabilities.ts",
-    "packages/commercial/src/providers/engineRouting.ts"
+    "packages/commercial/src/providers/engineRouting.ts",
+    "packages/commercial/src/providers/billingLanes.ts",
+    "packages/commercial/src/providers/accountConnections.ts",
+    "packages/commercial/src/providers/searchTransport.ts"
    ],
    "scope": [
     "master",
@@ -519,7 +524,9 @@
    "match": [
     "packages/commercial/src/billing/modelCatalog*.ts",
     "packages/commercial/src/billing/pricing.ts",
-    "packages/commercial/src/billing/persistedBillingPricing.ts"
+    "packages/commercial/src/billing/persistedBillingPricing.ts",
+    "packages/commercial/src/catalog/accessPolicy.ts",
+    "packages/commercial/src/catalog/remoteDisplay.ts"
    ],
    "scope": [
     "master",
@@ -2253,6 +2260,87 @@
    "note": "Finite transfer budgets shared by account traffic and origin-pinned connections. LimitRegistry only; no network or environment access.",
    "allow": [
     "kernel"
+   ]
+  },
+  "gateway-remote-mcp-launch": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/remoteMcpLaunch.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Resolve the executable and project child environment for remote MCP workers. No engine loading or dispatch.",
+   "allow": [
+    "gateway-settings",
+    "gateway-core",
+    "gateway-remote-mcp-wire"
+   ]
+  },
+  "gateway-file-access": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/files/pathAccess.ts",
+    "packages/gateway/src/files/mediaAccess.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Descriptor resolution, normalized path containment and scoped media selection shared by HTTP uploads, serving and preview. No HTTP dispatch."
+  },
+  "gateway-image-processing": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/media/imageProcessing.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Image preparation and compositing used by the relay and the inbound editor. No account selection or routing."
+  },
+  "gateway-session-credentials": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/security/sessionToken.ts",
+    "packages/gateway/src/security/credentialCodec.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Gateway login credential codecs and signed session representation; no HTTP, access policy or state.",
+   "authorities": [
+    "crypto"
+   ]
+  },
+  "canonical-json-record": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/db/canonicalRecord.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Stable JSON representation and digest used in persisted command identities and connector records.",
+   "allow": [
+    "kernel"
+   ]
+  },
+  "container-request-verifier": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/crypto/containerVerifier.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Verify container requests against the supplied identity lookup. No database, routing or request handler.",
+   "authorities": [
+    "crypto"
    ]
   }
  }

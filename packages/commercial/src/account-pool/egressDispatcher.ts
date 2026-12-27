@@ -36,8 +36,10 @@
  *   - 不在 log 里打 raw proxyUrl(可能含密码),只打 host
  */
 
-import { ProxyAgent, type Dispatcher } from "undici";
-import { timingSafeEqual, type X509Certificate } from "node:crypto";
+import type { Dispatcher } from "undici";
+import { makeAccountDispatcher } from "../providers/accountConnections.js";
+import type { X509Certificate } from "node:crypto";
+import { timingSafeBufEqual } from "../crypto/digest.js";
 
 import { rootLogger } from "../logging/logger.js";
 import {
@@ -286,7 +288,7 @@ function _getPlainDispatcher(
   }
   let dispatcher: Dispatcher;
   try {
-    dispatcher = new ProxyAgent({ uri: proxyUrl });
+    dispatcher = makeAccountDispatcher({ kind: "plain", uri: proxyUrl });
   } catch (err) {
     log.warn("egress_proxy_invalid", {
       accountId: String(accountId),
@@ -358,26 +360,12 @@ async function _getMtlsDispatcher(
 
   let dispatcher: Dispatcher;
   try {
-    dispatcher = new ProxyAgent({
+    dispatcher = makeAccountDispatcher({
+      kind: "mtls",
       uri: `https://${target.host}:${target.port}`,
-      // proxyTls = 跟 forward proxy 之间的 TLS(我方 client 出示 master leaf,验对方 host leaf)
-      // requestTls 由 undici 自动用于 CONNECT 后的 upstream(api.anthropic.com)TLS,不在此覆盖
-      proxyTls: {
-        ca: master.ca,
-        cert: master.cert,
-        key: master.key,
-        rejectUnauthorized: true,
-        servername: "node-agent", // SNI(server 侧不强校)
-        // sync hook:与 nodeAgentClient.verifyServerCert 等价但不依赖 openssl 子进程
-        checkServerIdentity: (_servername, peerCert) => {
-          return _verifyMtlsPeerSync(peerCert, expectedFp, expectedSpiffe, hostId);
-        },
-      },
-      // PSK 第二因子,Bearer hex —— 与 nodeAgentClient rpcCall 同格式
-      // 注:每个新 socket undici 都会带这个 header(ProxyAgent 把 headers 注入 CONNECT 请求)
-      headers: {
-        authorization: `Bearer ${pskBuf.toString("hex")}`,
-      },
+      master,
+      verify: (peerCert) => _verifyMtlsPeerSync(peerCert, expectedFp, expectedSpiffe, hostId),
+      psk: pskBuf,
     });
   } catch (err) {
     pskBuf.fill(0);
@@ -437,7 +425,7 @@ function _verifyMtlsPeerSync(
   } catch {
     return new Error(`mtls peer ${hostId}: malformed fingerprint hex`);
   }
-  if (fpA.length === 0 || fpA.length !== fpB.length || !timingSafeEqual(fpA, fpB)) {
+  if (fpA.length === 0 || !timingSafeBufEqual(fpA, fpB)) {
     return new Error(
       `mtls peer ${hostId}: cert fingerprint mismatch (expected ${expectedFp}, got ${fpNorm})`,
     );

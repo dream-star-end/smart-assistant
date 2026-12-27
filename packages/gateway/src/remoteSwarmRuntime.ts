@@ -5,7 +5,8 @@
  * preserving 100% of named exports, HMAC caller-token authority, and on-disk lock/roster semantics.
  */
 import { swarmWorkerLimit } from './settings/sessionPolicy.js'
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { equalWireBytes } from './transportIntegrity.js'
+import { createHmac, randomBytes } from 'node:crypto'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SwarmMemoryGateOptions } from './cgroupMemoryGuard.js'
@@ -308,7 +309,7 @@ export class RemoteSwarmRuntime {
       .digest('base64url')
     const sigBuf = Buffer.from(parts[2], 'utf8')
     const expBuf = Buffer.from(expectedSig, 'utf8')
-    if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) return false
+    if (sigBuf.length !== expBuf.length || !equalWireBytes(sigBuf, expBuf)) return false
     const cleanSession = expectedSessionKey.trim()
     const cleanMember = expectedMemberName.trim().toLowerCase()
     if (!decodeCallerTokenPayload(parts[1], cleanSession, cleanMember, now)) return false

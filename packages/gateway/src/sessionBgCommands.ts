@@ -9,6 +9,7 @@
  * exit), and only deletes the snapshot / reports 200 after confirming the entire verified group
  * has exited.
  */
+import { SESSION_BG_COMMAND_ID_RE } from './contracts/containerRoutes.js'
 import { registryDirectorySettings } from './settings/sessionPolicy.js'
 import { lstatSync, readdirSync, readFileSync, unlinkSync } from 'node:fs'
 import { lstat, readdir, realpath, unlink } from 'node:fs/promises'
@@ -25,7 +26,7 @@ function parseSnapshotLifecycleClass(raw: unknown): JobLifecycleClass {
     : 'ephemeral_turn'
 }
 
-export const SESSION_BG_COMMAND_ID_RE = /^[0-9]+-ocb_[0-9]+$/
+export { SESSION_BG_COMMAND_ID_RE }
 export const SESSION_BG_COMMANDS_MAX_ITEMS = 20
 export const SESSION_BG_COMMAND_KILL_GRACE_MS = 400
 export const SESSION_BG_COMMAND_KILL_CONFIRM_MS = 400

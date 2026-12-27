@@ -7,7 +7,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { canonicalStringify } from './canonicalJson.js'
+import { canonicalStringify } from '../../db/canonicalRecord.js'
 
 /** 确定性 canonical UTF-8 字节(键排序递归稳定)。 */
 export function canonicalBytes(value: unknown): Buffer {

@@ -15,7 +15,8 @@
  */
 
 import { internalBridgeSettings } from '../settings/containerRuntime.js'
-import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { equalWireBytes } from '../transportIntegrity.js'
+import { createHash, createHmac, randomBytes } from 'node:crypto'
 import type { IncomingMessage } from 'node:http'
 import { bridgePeer } from '../transport/gatewayListener.js'
 
@@ -279,7 +280,7 @@ export function verifyInternalBridgeAuthDetailed(
     body: opts.body,
   })
   try {
-    if (!timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expectedSig, 'hex'))) {
+    if (!equalWireBytes(Buffer.from(sig, 'hex'), Buffer.from(expectedSig, 'hex'))) {
       return { ok: false, status: 401, code: 'UNAUTHORIZED', error: 'bridge signature mismatch' }
     }
   } catch {

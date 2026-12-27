@@ -23,7 +23,7 @@ import {
 import type { Stats } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { UPLOAD_CHUNK_BYTES, isStaleUploadPartName, uploadChunkLength } from '@openclaude/protocol'
-import { resolveOpenedPath } from './openedPath.js'
+import { resolveOpenedPath } from './files/pathAccess.js'
 
 export const UPLOAD_ID_RE = /^[a-f0-9]{32}$/
 export const MAX_UPLOAD_CHUNK_COUNT = 128

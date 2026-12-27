@@ -1,7 +1,7 @@
 import { internalBridgeSettings, localBridgeSettings } from './settings/containerRuntime.js'
-import { timingSafeEqual } from 'node:crypto'
+import { equalWireBytes } from './transportIntegrity.js'
 import type { IncomingHttpHeaders } from 'node:http'
-import { isIPv4 } from 'node:net'
+import { bridgePeer } from './transport/gatewayListener.js'
 
 /** Header mux injects on loopback HTTP/WS. Node lower-cases incoming names. */
 export const LOCAL_BRIDGE_HEADER = 'x-openclaude-local-bridge'
@@ -56,7 +56,7 @@ export function checkLocalBridge(
   if (!TOKEN_RE.test(hdr)) return false
   if (hdr.length !== expected.length) return false
   try {
-    return timingSafeEqual(Buffer.from(hdr, 'hex'), Buffer.from(expected, 'hex'))
+    return equalWireBytes(Buffer.from(hdr, 'hex'), Buffer.from(expected, 'hex'))
   } catch {
     return false
   }
@@ -72,7 +72,7 @@ export function isHealthzFileProxyReady(env: NodeJS.ProcessEnv = internalBridgeS
   const containerId = env.OC_CONTAINER_ID || ''
   const bridgeNonce = env.OC_BRIDGE_NONCE || ''
   return (
-    isIPv4(trustBridgeIp) &&
+    bridgePeer(trustBridgeIp) !== undefined &&
     /^[1-9][0-9]{0,18}$/.test(containerId) &&
     /^[0-9a-f]{64}$/i.test(bridgeNonce)
   )

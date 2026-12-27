@@ -28,10 +28,8 @@ import {
   parseParentEngine,
   resultRefFromSnapshot,
 } from './jobTerminal.js'
-import {
-  isLegacyCronOriginLane,
-  parseOriginWebchatSessionKey,
-} from './cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from './contracts/originWebchatSession.js'
+import { isLegacyCronOriginLane } from './contracts/cronContinuation.js'
 import { NOTIFY_CLAIM_FENCE, type NotifyClaimFence } from './engineNotifier.js'
 
 const log = createLogger({ module: 'delegateNotifyDispatch' })

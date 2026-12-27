@@ -6,6 +6,7 @@
  * `this.x` reads/writes are unchanged. AdvisorHandlersHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import { advisorNeedsProfileProof } from './engine/engineDelegateCapabilities.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
 import {
@@ -825,7 +826,7 @@ export async function handleConsultAdvisor(
         error: spawned.error,
       })
     }
-    if (resolvedExec.value.engine === 'ccb') {
+    if (advisorNeedsProfileProof(resolvedExec.value.engine)) {
       releaseEarly()
       store.update(inserted.record.consultId, { state: 'failed' })
       return this.sendError(res, 500, 'unexpected ccb consult engine after ccb_proxy branch')

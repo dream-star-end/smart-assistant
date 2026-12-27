@@ -1,3 +1,5 @@
+import { billingLane } from '../providers/billingLanes.js'
+import { isCodexAccountProvider } from '../providers/accountCapabilities.js'
 /**
  * Advisor-consult admit route metadata. Master selects via the same
  * createCommercialCodexRoute authority as WS, then strips hardcoded
@@ -68,7 +70,7 @@ export function projectAdvisorAdmitRoute(
     return { kind: 'official_oauth', groupId }
   }
   if (decision.kind === 'api_relay') {
-    if (decision.engine !== undefined && decision.engine !== 'codex') {
+    if (decision.engine !== undefined && billingLane(decision.engine).reported !== 'codex') {
       return { kind: 'unavailable', reason: 'unsupported_engine' }
     }
     const token = typeof decision.token === 'string' ? decision.token : ''
@@ -112,7 +114,7 @@ export function officialOAuthBindingDenial(
   if (!binding) return 'no_bound_codex_account'
   if (binding.userId !== userId) return 'no_bound_codex_account'
   if (binding.state !== 'active') return 'no_bound_codex_account'
-  if (binding.provider !== 'codex') return 'no_bound_codex_account'
+  if (!isCodexAccountProvider(binding.provider)) return 'no_bound_codex_account'
   if (binding.accountStatus !== 'active') return 'no_bound_codex_account'
   if (binding.codexAccountId === null) return 'no_bound_codex_account'
   if (!GROUP_ID_RE.test(selectedGroupId)) return 'bound_account_group_unknown'

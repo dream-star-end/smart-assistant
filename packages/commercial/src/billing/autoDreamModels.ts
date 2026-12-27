@@ -1,3 +1,4 @@
+import { billingLane } from '../providers/billingLanes.js'
 import { getModelCatalogCache } from './modelCatalogRuntime.js'
 
 export const TERRA_AUTO_DREAM_MODEL = 'gpt-5.6-terra'
@@ -61,7 +62,7 @@ export async function resolveLegacyAutoDreamModel(): Promise<AutoDreamModelOptio
   if (
     !descriptor ||
     !pricing ||
-    descriptor.engine !== 'ccb' ||
+    !billingLane(descriptor.engine).proxy ||
     descriptor.canonicalModel !== LEGACY_AUTO_DREAM_MODEL ||
     pricing.visibility !== 'public' ||
     !snapshot.activeModelIds().includes(LEGACY_AUTO_DREAM_MODEL)

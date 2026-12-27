@@ -21,7 +21,7 @@ import {
   type IdentityCompatAssets,
   type MemoryTurnPolicyDecision,
 } from '@openclaude/storage'
-import { findTurnFile } from './turnSemantic.js'
+import type { TurnSemanticIndex } from './engine/semanticIndex.js'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import { referenceProbe } from './engine/astraReferenceHints.js'
 import { mayProjectPersonalHints, memoryHintRevision } from './engine/memoryPromptPolicy.js'
@@ -81,7 +81,7 @@ export async function readTurnContext(
  */
 export async function readRankedTurnContext(
   sessionId: string, pointer: RegExp, query: string,
-  semantic?: { file?: string }, find: typeof findTurnFile = findTurnFile,
+  semantic: { file?: string } | undefined, find: TurnSemanticIndex['find'],
 ) {
   let selected: string | undefined
   const revision = memoryHintRevision()

@@ -6,7 +6,7 @@
  */
 import { isCc5ResumeId } from './engine/cc5ResumeId.js'
 import { pickResumableId, probeResumeArtifact } from './engine/resumeArtifacts.js'
-import { isRemoteV4ResumeId } from './remotePool/resumeId.js'
+import { isRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { CCB_PROVIDER_TAG, normalizeEngineTag } from './resumeStore.js'
 import { log } from './sessionManagerLog.js'
 import type { SessionSubmitHost } from './sessionSubmit.js'

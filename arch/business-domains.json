@@ -629,7 +629,8 @@
       "id": "gate-http-ws-gateway-entry",
       "title": "网关 HTTP/WS 接入、鉴权与分段文件传输",
       "modules": [
-        "gateway-interface"
+        "gateway-interface",
+        "gateway-file-access"
       ],
       "journey": "Web/桌面客户端经 HTTP 与 WebSocket 接入网关 → auth 校验 JWT 令牌并分发至 routes/*（会话 CRUD/搜索/归档、项目路由、分段上传与 Range/CAS 媒体回源）→ 客户端收到合法响应帧、分页会话列表或可断点续传的媒体流",
       "expect": "合法凭据可稳定完成会话/项目读写、大文件分片上传与 Range 媒体拉取，非法或过期令牌被明确拒绝且不泄露租户数据",
@@ -1054,7 +1055,8 @@
       "id": "gate-mcp-bridges-media",
       "title": "Gateway 内置 MCP 桥接、视觉理解与网页上下文提取",
       "modules": [
-        "gateway-mcp"
+        "gateway-mcp",
+        "gateway-image-processing"
       ],
       "journey": "引擎通过 stdio/桥接接入内置 MCP 服务 → mcpStdioGuard 守护协议帧，mcpRemoteBridgeServer 代理远端 MCP，mcpVisionServer 与 mcpWebContextServer 分别调用视觉后端（Grok/MiniMax）及受限网页抓取解析 → 向 Agent 返回图片解析说明、清洁网页正文或远端 MCP 工具输出",
       "expect": "内置视觉/网页/远端桥接 MCP 遵守体积与并发限额，stdio 杂散输出不破坏 JSON-RPC 帧流",
@@ -1348,7 +1350,8 @@
         "gateway-core",
         "gateway-settings",
         "gateway-transport-integrity",
-        "gateway-listener-wire"
+        "gateway-listener-wire",
+        "gateway-session-credentials"
       ],
       "journey": "网关进程启动或收到停机信号 → gatewayBind 与 gatewayLifecycle 组装 server、gatewayPorts、eventBus、logger、metrics 与 runLog → 绑定安全监听地址暴露健康探针，停机时按序排空活跃子进程组与迟到委派",
       "expect": "监听地址绑定符合安全约束、核心事件总线与结构化日志协同工作、进程退出时彻底回收子进程组不留僵尸进程",
@@ -1382,7 +1385,8 @@
         "gateway-master-client",
         "gateway-relay-receipts",
         "gateway-connector-settings",
-        "gateway-remote-mcp-wire"
+        "gateway-remote-mcp-wire",
+        "gateway-remote-mcp-launch"
       ],
       "journey": "容器内网关发起模型目录拉取、轮次租约续期、运行时配置同步、队列拉取、连接器/OCR/科研请求或产出物回写 → 各 client 模块携认证凭据经重试队列与退避机制访问 Master → 保障控制面短暂抖动时容器侧状态最终一致",
       "expect": "模型目录、运行时配置与轮次租约准确同步，短暂网络抖动可经重试队列自动恢复且不丢失关键回写",
@@ -1486,7 +1490,8 @@
       "title": "身份认证、组织租户与设备绑定",
       "modules": [
         "identity",
-        "commercial-request-admission"
+        "commercial-request-admission",
+        "container-request-verifier"
       ],
       "journey": "用户登录/注册、OAuth 回调、API Key 鉴权或桌面设备登记 → 身份凭据校验、组织成员角色判定与会话令牌签发 → 返回合法身份上下文并严格隔离跨租户资源访问",
       "expect": "合法用户与已绑定设备可稳定完成登录与令牌续期，组织成员仅能按角色访问所属租户数据，API Key 与容器身份校验一致",
@@ -2048,7 +2053,8 @@
         "platform-auth-crypto",
         "platform-ratelimit",
         "platform-net",
-        "commercial-request-digest"
+        "commercial-request-digest",
+        "canonical-json-record"
       ],
       "journey": "上层服务发起数据库读写、JWT/AEAD/设备签名校验、频控判定及容器网络/端口分配 → PG 连接池与监听枢纽、统一密码学原语、Redis/PG 降级限流与运行态通道解析 → 支撑全链路高可靠持久化与安全防线",
       "expect": "PG 连接异常具备客户端错误守卫且会话后端稳定，JWT 与 AEAD 加解密及限流降级行为可预测，宿主机端口与容器网络解析无冲突",

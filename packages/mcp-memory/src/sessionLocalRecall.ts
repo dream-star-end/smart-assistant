@@ -125,8 +125,8 @@ async function localSearch(
   ctx: MemoryToolsContext, key: string, query: string, limit: number, scope: Scope, check: Check,
 ): Promise<Search> {
   const env = ctx.sessionEnv
-  const fetch = () => lexical(env, key, ctx.agentId, query, Math.max(limit, 8), scope)
-  const base = await fetch()
+  const readVisibleSessions = () => lexical(env, key, ctx.agentId, query, Math.max(limit, 8), scope)
+  const base = await readVisibleSessions()
   const budget = new SearchBudget(ctx.sessionBudgetMs)
   try {
     if (!scanMemoryContent(query).ok) return plain(base, limit, 'unsafe_query')
@@ -143,7 +143,7 @@ async function localSearch(
     if (!sameTurn(key, env) || await check()) return plain([], limit)
     const scores = await scoreLocal(query, candidates, model, budget, check)
     // Re-read rather than trust a snippet cached before asynchronous inference.
-    const live = await fetch()
+    const live = await readVisibleSessions()
     if (await check() || !sameTurn(key, env)) return plain([], limit)
     const current = window && await explicit(key, env) ? window : undefined
     if (current) current.commit()
@@ -162,7 +162,7 @@ async function localSearch(
       }),
     }
   } catch {
-    return plain(await fetch(), limit, budget.signal.aborted ? 'semantic_timeout' : 'local_unavailable')
+    return plain(await readVisibleSessions(), limit, budget.signal.aborted ? 'semantic_timeout' : 'local_unavailable')
   }
 }
 

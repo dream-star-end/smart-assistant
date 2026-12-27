@@ -8,7 +8,7 @@
  */
 import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
 import { inboundChannelSettings } from './settings/containerRuntime.js'
-import { timingSafeEqual } from 'node:crypto'
+import { equalWireBytes } from './transportIntegrity.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { bridgePeer } from './transport/gatewayListener.js'
 import { resolve } from 'node:path'
@@ -43,10 +43,10 @@ import {
   resolveGatewayPort,
 } from './gatewayTypes.js'
 import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
-import { validateWechatInboundCompensateBody } from './wechatInboundCompensate.js'
+import { validateWechatInboundCompensateBody } from './contracts/wechatCompensation.js'
 import type { SessionPreheatHost, SessionPreheatPort } from './contracts/gatewayPorts.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
-import type { WechatStartOutcome } from './wechatInboundCompensate.js'
+import type { WechatStartOutcome } from './contracts/wechatCompensation.js'
 
 export interface ChannelHandlersHost {
   _preheatPort: SessionPreheatPort
@@ -156,7 +156,7 @@ export function checkInboundBypass(
   if (!/^[A-Za-z0-9_-]{43}$/.test(hdrNonce)) return false
   if (hdrNonce.length !== INBOUND_NONCE.length) return false
   try {
-    return timingSafeEqual(
+    return equalWireBytes(
       Buffer.from(hdrNonce, 'base64url'),
       Buffer.from(INBOUND_NONCE, 'base64url'),
     )

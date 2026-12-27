@@ -16,7 +16,7 @@
  */
 import { accessSync, closeSync, constants, existsSync, openSync, readFileSync, readSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { hasContainerIdentity } from './execEnv/containerIdentity.js'
+import { hasContainerIdentity } from './contracts/containerIdentity.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
 
 interface EnvPromptSlot {

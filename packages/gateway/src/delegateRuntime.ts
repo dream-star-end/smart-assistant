@@ -3,6 +3,7 @@
  * slots and queue wait, reaper/reconcile, inflight surface.
  */
 export { assistantDelegation } from './delegateAssistantBridge.js'
+import { delegateUsagePolicy } from './engine/engineDelegateCapabilities.js'
 import { delegateDrainSettings, hiddenDelegationLimit } from './settings/sessionPolicy.js'
 import { containerOwnerSetting } from './gatewayRuntimeSettings.js'
 import { nativeRuns } from './engine/nativeRuns.js'
@@ -44,7 +45,7 @@ import {
   isDelegateNotifierEffective, isDelegateSmEnabled,
 } from './delegateSmFlag.js'
 import { DelegateInflightSurfaceStore } from './delegateInflightSurface.js'
-import { parseParentEngine } from './jobTerminal.js'
+import { parseParentEngine } from './contracts/callbackPolicy.js'
 import { openDelegateDurableDb } from './delegateDurable.js'
 import { reconcileDelegateJobsOnBoot, restoreResumeOccupancyFromJobs } from './delegateReconciler.js'
 import {
@@ -185,9 +186,7 @@ const DELEGATE_RUNTIME_DEPS: DelegateRuntimeDeps = {
   isReviewRequireLocalEngines: () => !isEngineLocalTurnExempt(),
   isPreferGrokDefaultExempt: () => isEngineLocalTurnExempt(),
   resolveTimeoutConfigForInput: (idleTimeoutMs) => resolveDelegateTimeoutConfig(undefined, idleTimeoutMs),
-  isCodexAuthorityEngine: (engine) => engine === 'codex',
-  resolveFinalGoalUsageEngine: (engineId) => (engineId === 'codex' ? 'codex' : 'ccb'),
-  resolveBillingGoalUsageEngine: (engine) => (engine === 'cursor' ? 'cursor' : 'codex'),
+  ...delegateUsagePolicy,
 }
 
 export function _isDelegateHttpPath(this: DelegateRuntimeHost, pathname: string): boolean {

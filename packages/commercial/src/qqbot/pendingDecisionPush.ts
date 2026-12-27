@@ -9,11 +9,9 @@
 
 import type { Pool } from 'pg'
 import type { PendingDecisionItem } from '@openclaude/protocol'
-import {
-  formatPendingDecisionPush,
-  type ImRemoteControlHandler,
-  type ShortCodeRegistry,
-} from '../pendingDecisions/index.js'
+import { formatPendingDecisionPush } from '../chatApps/imCommands.js'
+import type { ImRemoteControlHandler } from '../pendingDecisions/imCommandBridge.js'
+import type { ShortCodeRegistry } from '../pendingDecisions/shortCodeRegistry.js'
 import { getQqBinding } from './store.js'
 
 export interface QqPendingDecisionPushResult {

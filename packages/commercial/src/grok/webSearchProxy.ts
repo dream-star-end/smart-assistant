@@ -8,11 +8,9 @@
 // hot path.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { Dispatcher } from "undici";
-import { request as undiciRequest } from "undici";
+import { extractGrokResults, requestGrokSearch, type OrganicHit, type SearchRequest } from "../providers/searchTransport.js";
 import { z } from "zod";
 
-import { directEgressDispatcher } from "../transport/directEgress.js";
 import { getFreshGrokAccessToken } from "../account-pool/grokOAuth.js";
 import {
   ContainerIdentityError,
@@ -33,46 +31,46 @@ import {
 import { classifyGrokRelayStatus } from "../http/internalGrokRelay.js";
 
 export const GROK_WEB_SEARCH_PATH = "/internal/v3/grok-search";
-export const GROK_SEARCH_UPSTREAM = "https://cli-chat-proxy.grok.com/v1/responses";
-
+export { GROK_SEARCH_UPSTREAM, type OrganicHit } from "../providers/searchTransport.js";
 const UPSTREAM_TIMEOUT_MS = 22_000;
 const MAX_RESULTS = 8;
+
+function searchBody(query: string): string {
+  return JSON.stringify({
+    model: "grok-4.7",
+    input: [
+      {
+        role: "user",
+        content:
+          `只用网页搜索一次。查询：${query}\n只输出 JSON：{"results":[{"title":"","url":"","snippet":""}]}，最多 5 条，不要解释。`,
+      },
+    ],
+    tools: [{ type: "web_search" }],
+    reasoning: { effort: "low" },
+    max_output_tokens: 700,
+    max_tool_calls: 1,
+    store: false,
+  });
+}
+
+export function organicFromGrokResponse(json: unknown): OrganicHit[] {
+  return extractGrokResults(json, MAX_RESULTS);
+}
+
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_PER_CONTAINER = 8;
 const rateState = new Map<string, { count: number; windowStart: number }>();
 
 const SearchRequestSchema = z.object({ q: z.string().min(1).max(1000) }).strict();
 
-export interface OrganicHit {
-  title: string;
-  url: string;
-  snippet: string;
-  date?: string;
-}
-
 type HandlerCtx = { hostUuid: string; boundIp: string };
-
-type UpstreamResponse = {
-  statusCode: number;
-  body: { text: () => Promise<string> };
-};
 
 export interface GrokWebSearchHandlerDeps {
   identityRepo: ContainerIdentityRepo;
   logger?: Logger;
   pickAccountId?: () => Promise<bigint | null>;
   freshToken?: (accountId: bigint) => Promise<Buffer>;
-  requestFn?: (
-    url: string,
-    init: {
-      method: "POST";
-      headers: Record<string, string>;
-      body: string;
-      dispatcher?: Dispatcher;
-      headersTimeout: number;
-      bodyTimeout: number;
-    },
-  ) => Promise<UpstreamResponse>;
+  requestFn?: SearchRequest;
   recordStatus?: (accountId: bigint, statusCode: number) => Promise<void>;
   now?: () => number;
 }
@@ -99,100 +97,6 @@ function allowSearch(containerKey: string, now: number): boolean {
 
 export function __resetGrokWebSearchRateState(): void {
   rateState.clear();
-}
-
-function isObj(v: unknown): v is Record<string, unknown> {
-  return Boolean(v && typeof v === "object" && !Array.isArray(v));
-}
-
-function httpUrl(value: unknown): string {
-  return typeof value === "string" && /^https?:\/\//i.test(value) ? value : "";
-}
-
-function hitFromRecord(raw: Record<string, unknown>): OrganicHit | null {
-  const url = httpUrl(raw.url) || httpUrl(raw.link);
-  if (!url) return null;
-  const date = typeof raw.date === "string" && raw.date ? raw.date : undefined;
-  return {
-    title: typeof raw.title === "string" ? raw.title : "",
-    url,
-    snippet: typeof raw.snippet === "string" ? raw.snippet : "",
-    ...(date ? { date } : {}),
-  };
-}
-
-function parseModelJson(text: string): OrganicHit[] {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(text.slice(start, end + 1));
-  } catch {
-    return [];
-  }
-  const rows = isObj(parsed) && Array.isArray(parsed.results) ? parsed.results : [];
-  const out: OrganicHit[] = [];
-  for (const row of rows) {
-    if (!isObj(row)) continue;
-    const hit = hitFromRecord(row);
-    if (hit) out.push(hit);
-  }
-  return out;
-}
-
-function dedupe(items: OrganicHit[]): OrganicHit[] {
-  const seen = new Set<string>();
-  const out: OrganicHit[] = [];
-  for (const item of items) {
-    if (seen.has(item.url)) continue;
-    seen.add(item.url);
-    out.push(item);
-    if (out.length >= MAX_RESULTS) break;
-  }
-  return out;
-}
-
-/** Prefer the model's titled JSON. Fall back to raw search-call URLs. */
-export function organicFromGrokResponse(json: unknown): OrganicHit[] {
-  const output = isObj(json) && Array.isArray(json.output) ? json.output : [];
-  const fromJson: OrganicHit[] = [];
-  const fromSources: OrganicHit[] = [];
-  for (const item of output) {
-    if (!isObj(item)) continue;
-    if (item.type === "message" && Array.isArray(item.content)) {
-      for (const block of item.content) {
-        if (isObj(block) && typeof block.text === "string") fromJson.push(...parseModelJson(block.text));
-      }
-    }
-    if (item.type !== "web_search_call" || !isObj(item.action)) continue;
-    const sources = Array.isArray(item.action.sources) ? item.action.sources : [];
-    for (const source of sources) {
-      if (!isObj(source)) continue;
-      const url = httpUrl(source.url);
-      if (url) fromSources.push({ title: "", url, snippet: "" });
-    }
-  }
-  return dedupe(fromJson.length > 0 ? fromJson : fromSources);
-}
-
-function searchBody(query: string): string {
-  return JSON.stringify({
-    model: "grok-4.7",
-    input: [
-      {
-        role: "user",
-        content:
-          `只用网页搜索一次。查询：${query}\n` +
-          '只输出 JSON：{"results":[{"title":"","url":"","snippet":""}]}，最多 5 条，不要解释。',
-      },
-    ],
-    tools: [{ type: "web_search" }],
-    reasoning: { effort: "low" },
-    max_output_tokens: 700,
-    max_tool_calls: 1,
-    store: false,
-  });
 }
 
 async function defaultPickAccountId(): Promise<bigint | null> {
@@ -232,7 +136,7 @@ export function makeGrokWebSearchHandler(deps: GrokWebSearchHandlerDeps): GrokWe
   const log = (deps.logger ?? rootLogger).child({ subsys: "grokWebSearchProxy" });
   const pickAccountId = deps.pickAccountId ?? defaultPickAccountId;
   const freshToken = deps.freshToken ?? ((id: bigint) => getFreshGrokAccessToken(id));
-  const requestFn = deps.requestFn ?? ((url, init) => undiciRequest(url, init));
+  const requestFn = deps.requestFn ?? undefined;
   const recordStatus = deps.recordStatus ?? defaultRecordStatus;
   const now = deps.now ?? Date.now;
 
@@ -299,24 +203,10 @@ export function makeGrokWebSearchHandler(deps: GrokWebSearchHandlerDeps): GrokWe
     try {
       accessToken = await freshToken(accountId);
       const bearer = accessToken.toString("utf8");
-      const upstream = await requestFn(GROK_SEARCH_UPSTREAM, {
-        method: "POST",
-        dispatcher: directEgressDispatcher(),
-        headersTimeout: UPSTREAM_TIMEOUT_MS,
-        bodyTimeout: UPSTREAM_TIMEOUT_MS,
-        headers: {
-          authorization: `Bearer ${bearer}`,
-          "content-type": "application/json",
-          accept: "application/json",
-          "x-xai-token-auth": "xai-grok-cli",
-          "x-authenticateresponse": "authenticate-response",
-          "x-grok-model-override": "grok-build",
-          "x-grok-client-mode": "headless",
-          "x-grok-client-version": "1.0.106",
-          "x-grok-client-identifier": "openclaude-search",
-        },
-        body: searchBody(searchQuery),
-      });
+      const upstream = await requestGrokSearch(bearer, searchBody(searchQuery), {
+        timeoutMs: UPSTREAM_TIMEOUT_MS,
+        modelOverride: "grok-build",
+      }, requestFn);
       const text = await upstream.body.text();
       void recordStatus(accountId, upstream.statusCode).catch(() => {});
       if (upstream.statusCode >= 400) {

@@ -10,7 +10,7 @@
  *   - 维护期闸门、全局 `/api/admin/*` DB 复核闸门与主路由分发壳
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { SWARM_COMMAND_ROUTE_RE } from '@openclaude/gateway'
+import { SWARM_COMMAND_ROUTE_RE } from '@openclaude/gateway/container-routes'
 import { incrGatewayRequest } from '../admin/metrics.js'
 import { admitActiveFileUser, admitRequest } from '../middleware/requestAdmission.js'
 import { writeSecurityEvent } from '../admin/securityEvents.js'

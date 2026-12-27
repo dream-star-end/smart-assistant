@@ -21,7 +21,7 @@ import {
   buildRemoteMcpBridgeEnv,
   hasRemoteMcpBridgeEndpoint,
   resolveMcpRemoteBridgeLaunch,
-} from '../mcpRemoteBridgeEntry.js'
+} from '../remoteMcpLaunch.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 
 export const GROK_MEMORY_MCP_TOOLS = PLATFORM_MEMORY_MCP_TOOLS

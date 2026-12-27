@@ -11,7 +11,7 @@ import { internalBridgeSettings } from './settings/containerRuntime.js'
 import { runSessionPreheat, type SessionPreheatHost } from './sessionPreheat.js'
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
 import { resolveIdentityCompat, assertIdentityCompatReady } from '@openclaude/protocol'
-import { timingSafeEqual } from 'node:crypto'
+import { equalWireBytes } from './transportIntegrity.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { bridgePeer } from './transport/gatewayListener.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
@@ -183,7 +183,7 @@ export function checkBridgeBypass(this: AgentMessageHost, req: IncomingMessage, 
   if (!/^[0-9a-f]{64}$/i.test(hdrNonce)) return false
   if (hdrNonce.length !== OC_BRIDGE_NONCE.length) return false
   try {
-    return timingSafeEqual(Buffer.from(hdrNonce, 'hex'), Buffer.from(OC_BRIDGE_NONCE, 'hex'))
+    return equalWireBytes(Buffer.from(hdrNonce, 'hex'), Buffer.from(OC_BRIDGE_NONCE, 'hex'))
   } catch {
     return false
   }

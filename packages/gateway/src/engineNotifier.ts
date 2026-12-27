@@ -13,9 +13,9 @@ import {
   type NotifyResult,
 } from '@openclaude/protocol'
 import { ccbStdinUserContent } from './ccbNativeCompaction.js'
-import { isDelegateInlinePushEnabled } from './delegateSmFlag.js'
+import { isDelegateInlinePushEnabled } from './engine/inlineDelivery.js'
 import type { ParentTapeIngestState } from './delegateNotifyTape.js'
-import { isHeartbeatSilentOutput, laneForCallback } from './jobTerminal.js'
+import { isHeartbeatSilentOutput, laneForCallback } from './contracts/callbackPolicy.js'
 
 /** Prefer not-lose: after this window of only-unknown tape reads, send B once. */
 export const TAPE_ORACLE_UNKNOWN_HOLD_MS = 60_000
