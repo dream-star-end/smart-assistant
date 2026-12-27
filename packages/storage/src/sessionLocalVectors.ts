@@ -4,6 +4,8 @@
  * match before each vector is saved or served. No duplicate history text.
  */
 import type Database from 'better-sqlite3'
+import { sqliteRecallReader, type RecallOwner as Owner } from './sessions/clientSessionsRead.js'
+import { ensureSessionVectorCache } from './sessions/schemaClientSessions.js'
 import { sha256Hex } from '@openclaude/kernel'
 import { scanMemoryContent } from './memoryShared.js'
 import { classifyMemoryTurnPolicy } from './memoryTurnPolicy.js'
@@ -25,7 +27,6 @@ export function hasPersistentSessionVectors(db: Database.Database): boolean {
 }
 
 type Caller = { agentId: string; key: string; owner: string; project: string }
-type Owner = { user_id: string; agent_id: string; project_id: string | null; board: string | null; deleted_at: number | null }
 type Source = {
   id: number; session: string; peer: string; turn: number; title: string | null; lastAt: number
   content: string; history_revision: number; timeline_generation: number
@@ -53,10 +54,7 @@ function safePassage(row: Source): HistoryPassage | undefined {
 }
 
 export function sessionRecallScope(db: Database.Database, caller: Caller) {
-  const ownerOf = db.prepare(`SELECT c.user_id,c.agent_id,c.project_id,c.deleted_at,p.board_project_id AS board
-    FROM client_sessions c LEFT JOIN chat_projects p ON p.id=c.project_id
-    AND p.user_id=c.user_id AND p.deleted_at IS NULL WHERE c.id=?`)
-  const owner = (peer: string) => ownerOf.get(peer) as Owner | undefined
+  const { owner, read } = sqliteRecallReader(db)
   const prefix = `agent:${caller.agentId}:webchat:dm:`
   const peer = caller.key.startsWith(prefix) ? caller.key.slice(prefix.length) : ''
   const origin = peer && caller.owner ? owner(peer) : undefined
@@ -83,15 +81,8 @@ export function sessionRecallScope(db: Database.Database, caller: Caller) {
     window(modelId: string, dimensions: number) {
       if (!origin || !current()) return
       const key = sha256Hex(JSON.stringify([1, caller.agentId, caller.owner, origin.project_id, caller.project, modelId, dimensions]))
-      const read = db.prepare(`SELECT f.rowid id, f.session_id session, f.turn_idx turn, f.content,
-        m.peer_id peer,m.title,m.last_at lastAt,c.history_revision,c.timeline_generation
-        FROM sessions_fts f JOIN sessions_meta m ON m.id=f.session_id
-        JOIN client_sessions c ON c.id=m.peer_id AND c.agent_id=m.agent_id
-        WHERE f.rowid=? AND f.role='user' AND length(CAST(f.content AS BLOB)) BETWEEN 1 AND 8192
-          AND m.channel='webchat' AND m.agent_id=?
-          AND m.id=(? || m.peer_id) AND m.id<>? AND c.user_id=? AND c.deleted_at IS NULL AND c.project_id IS ?`)
       return openWindow(db, key, dimensions, id => {
-        const row = read.get(id, caller.agentId, prefix, caller.key, caller.owner, origin.project_id) as Source | undefined
+        const row = read(id, caller.agentId, caller.key, caller.owner, origin.project_id)
         return row && safePassage(row)
       }, current)
     },
@@ -102,18 +93,7 @@ function openWindow(
   db: Database.Database, scope: string, dimensions: number,
   read: (id: number) => HistoryPassage | undefined, current: () => boolean,
 ) {
-  db.exec(`
-    CREATE TABLE IF NOT EXISTS session_local_vectors (
-      scope TEXT NOT NULL, src INTEGER NOT NULL, peer TEXT NOT NULL, version TEXT NOT NULL, vec BLOB NOT NULL,
-      PRIMARY KEY(scope,src)
-    );
-    CREATE INDEX IF NOT EXISTS local_vectors_peer ON session_local_vectors(peer);
-    CREATE TABLE IF NOT EXISTS session_vector_pages (scope TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
-    CREATE TRIGGER IF NOT EXISTS invalidate_local_session_update AFTER UPDATE OF
-      deleted_at,user_id,agent_id,project_id,timeline_generation,history_revision ON client_sessions
-      BEGIN DELETE FROM session_local_vectors WHERE peer=OLD.id; END;
-    CREATE TRIGGER IF NOT EXISTS invalidate_local_session_delete AFTER DELETE ON client_sessions
-      BEGIN DELETE FROM session_local_vectors WHERE peer=OLD.id; END;`)
+  ensureSessionVectorCache(db)
   const cached = db.prepare('SELECT src,version,vec FROM session_local_vectors WHERE scope=? ORDER BY src DESC LIMIT ?')
     .all(scope, CAP) as Array<{src:number; version:string; vec:Buffer}>
   const passages = new Map<number, HistoryPassage>()

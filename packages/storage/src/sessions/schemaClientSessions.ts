@@ -358,3 +358,20 @@ export function ensureClientSessionsSchema(db: Database.Database): void {
   ensureUsageAggregationTables(db)
   ensureTurnDispatchInboxAndWatermark(db)
 }
+
+// Derived sidecar only. Keep invalidation hooks in the SQLite schema owner;
+// the vector ranker never establishes grants or mutates client_sessions.
+export function ensureSessionVectorCache(db: Database.Database) {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS session_local_vectors (
+      scope TEXT NOT NULL, src INTEGER NOT NULL, peer TEXT NOT NULL, version TEXT NOT NULL, vec BLOB NOT NULL,
+      PRIMARY KEY(scope,src)
+    );
+    CREATE INDEX IF NOT EXISTS local_vectors_peer ON session_local_vectors(peer);
+    CREATE TABLE IF NOT EXISTS session_vector_pages (scope TEXT PRIMARY KEY, cursor INTEGER NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS invalidate_local_session_update AFTER UPDATE OF
+      deleted_at,user_id,agent_id,project_id,timeline_generation,history_revision ON client_sessions
+      BEGIN DELETE FROM session_local_vectors WHERE peer=OLD.id; END;
+    CREATE TRIGGER IF NOT EXISTS invalidate_local_session_delete AFTER DELETE ON client_sessions
+      BEGIN DELETE FROM session_local_vectors WHERE peer=OLD.id; END;`)
+}
