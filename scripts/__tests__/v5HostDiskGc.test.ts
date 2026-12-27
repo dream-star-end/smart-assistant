@@ -250,7 +250,7 @@ PY`
     }
   })
 
-  test('a recycled candidate path between selection and commit cancels the entire sweep', (t) => {
+  test('a recycled or vanished candidate between selection and commit skips only that entry while sweeping unchanged items', (t) => {
     const sb = makeSandbox()
     t.after(() => rmSync(sb.base, { recursive: true, force: true }))
     // du is called after find selected this exact inode.
@@ -263,8 +263,48 @@ PY`
       fi
       exec "${du}" "$@"
     `, { mode: 0o755 })
-    assertSkipped(sb, apply(sb))
-    assert.equal(readFileSync(sb.staleCache, 'utf8').trim(), 'replacement')
+    const result = apply(sb)
+    assert.equal(result.status, 0, result.stderr)
+    assert.match(result.stderr, /skipped candidate \(candidate changed\)/)
+    assert.equal(readFileSync(sb.staleCache, 'utf8').trim(), 'replacement', 'replaced candidate must be preserved')
+    assert.equal(existsSync(sb.retiredWt), false, 'unchanged safe candidates must still be cleaned')
+    assert.match(readFileSync(sb.dockerLog, 'utf8'), /^rmi /m, 'docker sweep must still run')
+
+    // Disappeared candidate is also skipped without cancelling the sweep, while protected ancestors still fail closed.
+    const sb2 = makeSandbox()
+    t.after(() => rmSync(sb2.base, { recursive: true, force: true }))
+    sb2.env.PATH = `${sb2.binDir}:${process.env.PATH}`
+    writeFileSync(path.join(sb2.binDir, 'du'), `#!/bin/bash
+      if [[ "$*" == *"${sb2.staleCache}"* ]]; then
+        rm -f "${sb2.staleCache}"
+      fi
+      exec "${du}" "$@"
+    `, { mode: 0o755 })
+    const res2 = apply(sb2)
+    assert.equal(res2.status, 0, res2.stderr)
+    assert.match(res2.stderr, /skipped candidate \(disappeared\)/)
+    assert.equal(existsSync(sb2.retiredWt), false, 'unchanged candidates must still be cleaned when one vanished')
+
+    // Direct unit check on verify_candidates: protected parent still raises Skip (fail-closed).
+    execFileSync('python3', ['-IB', '-c', `
+import pathlib, runpy, sys, tempfile
+guard = runpy.run_path(sys.argv[1])
+with tempfile.TemporaryDirectory() as td:
+    p = pathlib.Path(td)
+    protected = p / 'protected.nul'
+    plan = p / 'candidates.nul'
+    target = p / 'live' / 'child'
+    target.mkdir(parents=True)
+    protected.write_bytes(str(target).encode() + b'\\0')
+    st = (p / 'live').lstat()
+    stamp = f'{st.st_dev}:{st.st_ino}:{st.st_mtime_ns // 10**9}.{st.st_mtime_ns % 10**9:09d}:{st.st_ctime_ns // 10**9}.{st.st_ctime_ns % 10**9:09d}:{st.st_size}'.encode()
+    plan.write_bytes(stamp + b'\\0' + str(p / 'live').encode() + b'\\0')
+    try:
+        guard['verify_candidates'](plan, protected, p / 'skipped.nul')
+    except guard['Skip']:
+        sys.exit(0)
+    raise AssertionError('protected ancestor must fail closed with Skip')
+`, path.join(root, 'scripts/lib/v5_disk_gc_guard.py')])
   })
 
   test('tsx sweep batches busy checks and only removes eligible cache files', (t) => {
