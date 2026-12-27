@@ -20,7 +20,7 @@ function best(items: Hit[]) {
     .slice(0, 3).map(x => x.line)
 }
 
-function references(query: string, index: string, catalog: RecallCatalog, memoryFile: RegExp, pointers: Set<string>) {
+function references(query: string, index: string, catalog: RecallCatalog, memoryFile: RegExp, pointers: Set<string>, semanticFile?: string) {
   const score = recallTopic(query)
   const words = new Set(query.match(/[a-z0-9_-]+/gi) ?? [])
   const named = (name: string) => /[\u4e00-\u9fff]/.test(name)
@@ -32,7 +32,7 @@ function references(query: string, index: string, catalog: RecallCatalog, memory
     if (!m || !memoryFile.test(m[2]!) || label(m[2]!, 170) !== m[2]) continue
     const title = label(m[1]!, 54)
     const hook = label(m[3] ?? '', 54)
-    const rank = rankMemory(m[1]!, m[3] ?? '')
+    const rank = m[2] === semanticFile ? 6 : rankMemory(m[1]!, m[3] ?? '')
     if (rank >= 6) memory.push({ score: rank, line: `[${title}](memory/${m[2]})${hook ? ` — ${hook}` : ''}` })
   }
   const skills: Hit[] = []
@@ -115,7 +115,7 @@ export class AstraTurnRecall {
         let body = ''
         const ids = new Set<string>()
         const pointers = new Set<string>()
-        for (const line of references(query, allowed ? index ?? '' : '', catalog, this.memoryFile, pointers)) {
+        for (const line of references(query, allowed ? index ?? '' : '', catalog, this.memoryFile, pointers, delivery?.semantic?.file)) {
           const id = digest(pointers.has(line) ? `${memoryHintRevision()}:${line}` : line)
           if (this.seen.has(id) || ids.has(id)) continue
           if (Buffer.byteLength(`${start + body}\n${line}${end}`) > 1500) continue

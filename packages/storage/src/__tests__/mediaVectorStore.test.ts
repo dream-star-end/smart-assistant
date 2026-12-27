@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, afterEach, beforeEach, describe, it } from 'node:test'
@@ -219,6 +219,60 @@ describe('mediaVectorStore', () => {
     assert.equal(typeof indexMediaFile, 'function')
     assert.equal(typeof searchMediaByQuery, 'function')
     assert.equal(typeof deleteMediaVectorsByPath, 'function')
+  })
+
+  it('existing media search skips absent, mismatched, filtered and revoked indexes without embedding or rebuilding', async () => {
+    const provider = new FakeMultimodalProvider({ dimensions: 4 })
+    const options = { provider, existingIndexOnly: true }
+    assert.deepEqual((await searchMediaByQuery('photo', options)).hits, [])
+    const photo = join(mediaDir, 'existing.png')
+    await writeFile(photo, 'synthetic')
+    await indexMediaFile(photo, { provider })
+    resetMediaVectorStore()
+    resetVectorStore()
+    await closeSessionsDb() // CLI/MCP may open the index from a different process.
+    const other = new FakeMultimodalProvider({ dimensions: 4, modelId: 'other' })
+    for (const extra of [
+      { mimePrefix: 'audio/' }, { provider: other }, { stillAllowed: async () => false },
+    ]) {
+      assert.deepEqual((await searchMediaByQuery('photo', { ...options, ...extra })).hits, [])
+    }
+    assert.equal(provider.embedCalls + other.embedCalls + other.embedMultimodalCalls, 0)
+    assert.equal((await searchMediaByQuery('photo', options)).hits[0]?.filePath, photo)
+    assert.equal(provider.embedCalls, 1)
+    assert.equal(provider.embedMultimodalCalls, 1)
+    let checks = 0
+    const revoked = await searchMediaByQuery('photo', { ...options, stillAllowed: async () => ++checks === 1 })
+    assert.deepEqual(revoked.hits, [])
+    assert.equal(checks, 2)
+  })
+
+  it('existing media search skips deleted, replaced and disallowed files, refilling topK with valid PDF pages', async () => {
+    let rank = 0
+    const provider = new FakeMultimodalProvider({
+      dimensions: 4,
+      onEmbedMultimodal: inputs => inputs.map(() => new Float32Array([1, rank++, 0, 0])),
+    })
+    const [gone, changed, alias, hidden, target] =
+      ['gone.png', 'changed.png', 'alias.png', 'hidden.png', 'target.png'].map(n => join(mediaDir, n))
+    for (const file of [gone, changed, alias, hidden]) {
+      await writeFile(file, file)
+      await indexMediaFile(file, { provider })
+    }
+    await rm(gone)
+    await writeFile(changed, 'x'.repeat(Buffer.byteLength(changed)))
+    await rm(alias)
+    await writeFile(target, alias)
+    await symlink(target, alias)
+    const pdf = join(mediaDir, 'manual.pdf')
+    await createSyntheticPdf(pdf, 7)
+    await indexMediaFile(pdf, { provider })
+    const result = await searchMediaByQuery('manual', {
+      provider, existingIndexOnly: true, topK: 1,
+      allowPath: path => ![hidden, target].includes(path),
+    })
+    assert.deepEqual(result.hits.map(h => [h.filePath, h.pageStart, h.pageEnd]), [[pdf, 1, 6]])
+    assert.equal(provider.embedCalls, 1)
   })
 
   it('indexes images + 13-page PDF, deduplicates by sha256, and ranks cross-modal search with mimePrefix filter', async () => {

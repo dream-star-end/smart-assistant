@@ -16,6 +16,7 @@ import type Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
 import { currentEmbeddingProvider, type EmbeddingProvider } from './embedding.js'
 import { literalFtsQuery } from './ftsQuery.js'
+import { sessionFtsCandidates } from './sessions/sidecarLogs.js'
 import { getSessionsDb } from './sessionsDb.js'
 
 // ── Initialization ───────────────────────────────
@@ -812,42 +813,8 @@ export async function hybridSessionSearch(
   const db = await getSessionsDb()
   const fetchLimit = limit * 4
 
-  // 1. BM25 search (existing logic from searchSessions)
-  const cleanQuery = literalFtsQuery(query)
-  if (!cleanQuery && !provider) return []
-
-  const agentFilter = agentId ? 'AND m.agent_id = ?' : ''
-  const bm25Params = agentId ? [cleanQuery, agentId, fetchLimit] : [cleanQuery, fetchLimit]
-
-  const bm25Rows = cleanQuery
-    ? (db.prepare(`
-        SELECT
-          f.session_id,
-          f.turn_idx,
-          snippet(sessions_fts, 3, '<mark>', '</mark>', '...', 16) AS snippet,
-          bm25(sessions_fts) AS score,
-          m.agent_id, m.channel, m.peer_id, m.title, m.last_at
-        FROM sessions_fts f
-        LEFT JOIN sessions_meta m ON m.id = f.session_id
-        WHERE sessions_fts MATCH ?
-        ${agentFilter}
-        ORDER BY score
-        LIMIT ?
-      `).all(...bm25Params) as Array<{
-        session_id: string; turn_idx: number; snippet: string; score: number
-        agent_id: string | null; channel: string | null; peer_id: string | null
-        title: string | null; last_at: number | null
-      }>)
-    : []
-
-  // Dedupe BM25 to unique sessions
-  const bm25Deduped: typeof bm25Rows = []
-  const seenBm25 = new Set<string>()
-  for (const r of bm25Rows) {
-    if (seenBm25.has(r.session_id)) continue
-    seenBm25.add(r.session_id)
-    bm25Deduped.push(r)
-  }
+  // 1. Same scoped exact-first lexical retrieval as searchSessions.
+  const bm25Deduped = sessionFtsCandidates(db, query, fetchLimit, agentId, '...')
 
   // 2. Vector search. Skip KNN when the stored index belongs to another model.
   let vecResults: Array<{ id: string; distance: number }> = []
@@ -875,23 +842,14 @@ export async function hybridSessionSearch(
   }
 
   // 3. RRF fusion
-  const bm25Ids = bm25Deduped.map(r => r.session_id)
+  const bm25Ids = bm25Deduped.map(r => r.sessionId)
   const fused = reciprocalRankFusion(bm25Ids, vecSessionIds)
 
   // 4. Build metadata map from BM25 results
   const metaMap = new Map<string, {
     agentId: string; channel: string; peerId: string; title: string; lastAt: number; snippet: string
   }>()
-  for (const r of bm25Deduped) {
-    metaMap.set(r.session_id, {
-      agentId: r.agent_id ?? 'unknown',
-      channel: r.channel ?? 'unknown',
-      peerId: r.peer_id ?? 'unknown',
-      title: r.title ?? '(untitled)',
-      lastAt: r.last_at ?? 0,
-      snippet: r.snippet,
-    })
-  }
+  for (const r of bm25Deduped) metaMap.set(r.sessionId, r)
 
   // Load metadata for vector-only hits
   const missingSessionIds = fused

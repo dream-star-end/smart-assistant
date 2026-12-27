@@ -10,7 +10,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readFile, stat } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { open, readFile, realpath, stat } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
@@ -96,6 +97,10 @@ export interface SearchMediaOptions {
   topK?: number
   mimePrefix?: string
   provider?: EmbeddingProvider | null
+  /** Query an existing compatible index only. Never rebuild or re-embed on a tool read. */
+  existingIndexOnly?: boolean
+  allowPath?: (path: string) => boolean
+  stillAllowed?: () => Promise<boolean>
 }
 
 // ── Internal State & Helpers ─────────────────────────────
@@ -477,16 +482,23 @@ export async function indexMediaFile(
     return skippedResult(targetPath, prepared.reason, { mimeType, sha256 })
   }
 
-  const chunks = prepared.chunks
+  return embedPreparedMedia(db, provider, prepared.chunks, {
+    filePath: targetPath, mimeType, sha256, mtimeMs, sizeBytes,
+  })
+}
+
+async function embedPreparedMedia(
+  db: Database.Database,
+  provider: MultimodalEmbeddingProvider,
+  chunks: MediaChunk[],
+  source: Pick<MediaEmbeddingRecord, 'filePath' | 'mimeType' | 'sha256' | 'mtimeMs' | 'sizeBytes'>,
+): Promise<MediaIndexResult> {
+  const { filePath: targetPath, mimeType, sha256, mtimeMs, sizeBytes } = source
   const inputs: MultimodalEmbeddingInput[] = chunks.map((chunk) => ({
-    parts: [
-      {
-        inlineData: {
-          mimeType: normalizeMediaMime(chunk.mimeType),
-          data: chunk.data.toString('base64'),
-        },
-      },
-    ],
+    parts: [{ inlineData: {
+      mimeType: normalizeMediaMime(chunk.mimeType),
+      data: chunk.data.toString('base64'),
+    } }],
   }))
 
   let rawVectors: Float32Array[]
@@ -573,6 +585,49 @@ export async function indexMediaFile(
 
 // ── Cross-Modal Search ───────────────────────────────────
 
+function indexMatches(db: Database.Database, provider: EmbeddingProvider): boolean {
+  return tableExists(db, 'media_vec') && tableExists(db, 'media_embeddings') &&
+    tableExists(db, 'embedding_index_identity') && !!db.prepare(
+      'SELECT 1 FROM embedding_index_identity WHERE id = 1 AND backend = ? AND model = ? AND dimensions = ?',
+    ).get(provider.backendId || provider.providerId, provider.modelId, provider.dimensions)
+}
+
+async function openSearchIndex(provider: EmbeddingProvider, existingOnly?: boolean) {
+  if (!existingOnly) return initMediaVectorStore(provider.dimensions, provider)
+  const db = await getSessionsDb()
+  if (!indexMatches(db, provider)) return null
+  if (!_sqliteVecLoadedDbs.has(db)) {
+    sqliteVec.load(db)
+    _sqliteVecLoadedDbs.add(db)
+  }
+  return db
+}
+
+// Metadata alone cannot distinguish a same-size replacement. Hash only the ranked
+// files locally (once per PDF), bounding the read even if a file grows concurrently.
+async function fileMatches(row: MediaEmbeddingRow, allow?: SearchMediaOptions['allowPath']): Promise<boolean> {
+  try {
+    if (allow && !allow(row.file_path)) return false
+    const path = await realpath(row.file_path)
+    if (allow && !allow(path)) return false
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    try {
+      const before = await file.stat()
+      if (!before.isFile() || before.size !== row.size_bytes || before.size === 0) return false
+      const hash = createHash('sha256')
+      const stream = file.createReadStream({ autoClose: false, end: before.size - 1 })
+      for await (const chunk of stream) hash.update(chunk)
+      if (hash.digest('hex') !== row.sha256 || await realpath(row.file_path) !== path) return false
+      const after = await stat(path)
+      return before.dev === after.dev && before.ino === after.ino && before.ctimeMs === after.ctimeMs
+    } finally {
+      await file.close()
+    }
+  } catch {
+    return false
+  }
+}
+
 /**
  * Search indexed multimodal media chunks using a text query.
  * Returns `{ status: 'degraded', reason: 'multimodal_provider_unavailable', hits: [] }`
@@ -583,13 +638,7 @@ export async function searchMediaByQuery(
   opts?: SearchMediaOptions,
 ): Promise<MediaSearchResult> {
   const provider = resolveMultimodalProvider(opts?.provider)
-  if (!provider) {
-    return {
-      status: 'degraded',
-      reason: 'multimodal_provider_unavailable',
-      hits: [],
-    }
-  }
+  if (!provider) return { status: 'degraded', reason: 'multimodal_provider_unavailable', hits: [] }
 
   const trimmed = query.trim()
   if (!trimmed) {
@@ -600,42 +649,41 @@ export async function searchMediaByQuery(
   const topK = Math.max(1, Math.min(50, Math.floor(Number.isFinite(rawTopK) ? rawTopK : 5)))
   const mimePrefix = opts?.mimePrefix?.trim().toLowerCase() ?? ''
 
-  let db: Database.Database
+  let db: Database.Database | null
   try {
-    db = await initMediaVectorStore(provider.dimensions, provider)
+    db = await openSearchIndex(provider, opts?.existingIndexOnly)
+    if (!db || !db.prepare(
+      'SELECT 1 FROM media_embeddings JOIN media_vec USING(id) WHERE instr(lower(mime_type), ?) = 1 LIMIT 1',
+    ).get(mimePrefix)) return { status: 'ok', hits: [] }
   } catch {
-    return {
-      status: 'degraded',
-      reason: 'vector_store_unavailable',
-      hits: [],
-    }
+    return { status: 'degraded', reason: 'vector_store_unavailable', hits: [] }
   }
 
-  const hasAny = db.prepare('SELECT 1 FROM media_embeddings LIMIT 1').get()
-  if (!hasAny) {
-    return { status: 'ok', hits: [] }
-  }
-
+  if (opts?.stillAllowed && !(await opts.stillAllowed())) return { status: 'ok', hits: [] }
   let queryVec: Float32Array
   try {
     const [rawVec] = await provider.embed([trimmed], 'query')
     if (!rawVec || rawVec.length !== provider.dimensions) {
-      return {
-        status: 'degraded',
-        reason: 'embedding_dimension_mismatch',
-        hits: [],
-      }
+      return { status: 'degraded', reason: 'embedding_dimension_mismatch', hits: [] }
     }
     queryVec = l2Normalize(rawVec)
   } catch {
-    return {
-      status: 'degraded',
-      reason: 'embedding_failed',
-      hits: [],
-    }
+    return { status: 'degraded', reason: 'embedding_failed', hits: [] }
   }
 
-  const fetchK = mimePrefix ? Math.min(200, Math.max(topK * 5, 50)) : topK
+  if (opts?.stillAllowed && !(await opts.stillAllowed())) return { status: 'ok', hits: [] }
+  if (opts?.existingIndexOnly && !indexMatches(db, provider)) return { status: 'ok', hits: [] }
+  return verifiedHits(db, queryVec, topK, mimePrefix, opts?.allowPath)
+}
+
+async function verifiedHits(
+  db: Database.Database,
+  queryVec: Float32Array,
+  topK: number,
+  mimePrefix: string,
+  allowPath?: SearchMediaOptions['allowPath'],
+): Promise<MediaSearchResult> {
+  const fetchK = Math.min(200, Math.max(topK * 5, 50))
   const vecRows = db
     .prepare(
       `SELECT id, distance
@@ -659,33 +707,25 @@ export async function searchMediaByQuery(
     )
     .all(...ids) as MediaEmbeddingRow[]
 
-  const metaById = new Map<string, MediaEmbeddingRow>()
-  for (const row of metaRows) {
-    metaById.set(row.id, row)
-  }
-
+  const metaById = new Map(metaRows.map(row => [row.id, row]))
+  const verified = new Map<string, boolean>()
   const hits: MediaSearchHit[] = []
   for (const vecRow of vecRows) {
     const meta = metaById.get(vecRow.id)
     if (!meta) continue
     if (mimePrefix && !meta.mime_type.toLowerCase().startsWith(mimePrefix)) continue
-    hits.push({
-      id: meta.id,
-      filePath: meta.file_path,
-      mimeType: meta.mime_type,
-      pageStart: meta.page_start,
-      pageEnd: meta.page_end,
-      sizeBytes: meta.size_bytes,
-      mtimeMs: meta.mtime_ms,
-      sha256: meta.sha256,
-      score: cosineDistanceToScore(vecRow.distance),
-    })
+    const key = `${meta.sha256}:${meta.file_path}`
+    if (!verified.has(key)) verified.set(key, await fileMatches(meta, allowPath))
+    if (!verified.get(key)) continue
+    const { createdAt: _, ...record } = rowToRecord(meta)
+    hits.push({ ...record, score: cosineDistanceToScore(vecRow.distance) })
+    if (hits.length === topK) break
   }
 
-  hits.sort((a, b) => b.score - a.score)
+  const stillIndexed = db.prepare('SELECT 1 FROM media_embeddings WHERE id = ? AND file_path = ? AND sha256 = ?')
   return {
     status: 'ok',
-    hits: hits.slice(0, topK),
+    hits: hits.filter(hit => stillIndexed.get(hit.id, hit.filePath, hit.sha256)),
   }
 }
 

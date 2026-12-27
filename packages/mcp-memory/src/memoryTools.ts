@@ -21,6 +21,7 @@
  * ——CLI 直接取 content[0].text 打印,isError 决定退出码;单一返回形状不分叉。
  */
 import { policySessionKey, currentProjectId } from './memoryRuntimeSettings.js'
+import { retrieveSessions } from './sessionLocalRecall.js'
 import {
   BOARD_PROJECT_ID_RE,
   type EmbeddingProvider,
@@ -35,7 +36,6 @@ import {
   getEmbeddingProvider,
   getSessionsDb,
   hybridArchivalSearch,
-  hybridSessionSearch,
   initVectorStore,
   isEmbeddingAvailable,
   loadSessionTurns,
@@ -54,7 +54,6 @@ import {
   readMemoryTurnPolicy,
   reciprocalRankFusion,
   searchArchivedMemories,
-  searchSessions,
   upsertArchivalVector,
 } from '@openclaude/storage'
 import {
@@ -66,6 +65,7 @@ import { SearchBudget } from './searchBudget.js'
 import {
   MarkdownHybridIndex,
   type MarkdownHybridIndexOptions,
+  type MarkdownHybridEmbedder,
   type MarkdownSearchHit,
   type MarkdownSearchResult,
   type MarkdownSourceDocument,
@@ -87,6 +87,7 @@ export interface MemoryToolResult {
     fallbackReason?: string | null
     qmd?: { syncMs: number; searchMs: number; embeddedChunks: number; vecCount: number }
     snapshotMs?: number
+    sessionVectors?: { contributed: number; embedded: number }
   }
 }
 
@@ -112,6 +113,11 @@ export function toolError(
 export interface MemoryToolsContext {
   agentId: string
   embeddingProvider: EmbeddingProvider | null
+  /** The MCP daemon serves several conversations; never borrow the launching turn. */
+  sessionEnv?: Readonly<NodeJS.ProcessEnv>
+  /** Optional in-process test seams; not exposed to tool arguments. */
+  sessionEmbedder?: MarkdownHybridEmbedder | null
+  sessionBudgetMs?: number
   /** Track in-flight embedding tasks so archival_delete can await before cleanup
    *  (add/delete race), and the CLI can drain before exit. */
   pendingEmbeds: Map<string, Promise<void>>
@@ -218,9 +224,9 @@ function countSubstring(haystack: string, needle: string): number {
   return count
 }
 
-export async function memorySearchPolicyError(kind: 'core' | 'deep'): Promise<MemoryToolResult | null> {
-  if (!isManagedAgentRuntime()) return null
-  const sessionKey = policySessionKey()
+export async function memorySearchPolicyError(kind: 'core' | 'deep', env?: Readonly<NodeJS.ProcessEnv>): Promise<MemoryToolResult | null> {
+  if (!isManagedAgentRuntime(undefined, env)) return null
+  const sessionKey = policySessionKey(env)
   if (!sessionKey) return toolError('memory search is unavailable without an active turn policy', {
     outcome: 'denied',
     policyReason: 'missing_session',
@@ -993,31 +999,33 @@ export async function handleSessionSearch(
     summarize?: boolean
   },
 ): Promise<MemoryToolResult> {
-  const denied = await memorySearchPolicyError('deep')
+  const denied = await memorySearchPolicyError('deep', ctx.sessionEnv)
   if (denied) return denied
   // Default: search only THIS agent's sessions. Pass agentId to search another agent.
   const searchAgentId = args.agentId ?? ctx.agentId
   const limit = args.limit ?? 5
 
-  // Use hybrid search (BM25 + vector) when embedding is available, else BM25-only
-  const hits = ctx.embeddingProvider
-    ? await hybridSessionSearch(args.query, ctx.embeddingProvider, limit, searchAgentId)
-    : (await searchSessions(args.query, limit, searchAgentId)).map((h) => ({
-        ...h,
-        bm25Rank: null as number | null,
-        vecRank: null as number | null,
-      }))
+  const result = await retrieveSessions(ctx, args.query, searchAgentId, limit, () => memorySearchPolicyError('deep', ctx.sessionEnv))
+  const revoked = await memorySearchPolicyError('deep', ctx.sessionEnv)
+  if (revoked) return revoked
+  const { hits, vectors } = result
+  const retrievalMode = !vectors ? 'bm25' : hits.some(h => h.bm25Rank !== null) ? 'hybrid' : 'semantic'
+  const diagnostics = {
+    fallbackReason: result.reason,
+    sessionVectors: { contributed: vectors, embedded: result.embedded },
+    semanticBackend: result.local ? 'local-onnx' as const : !vectors ? 'fts-only' as const : undefined,
+  }
 
   if (hits.length === 0) {
     const scope = args.agentId ? ` (agent: ${args.agentId})` : ''
     return toolOk(`No past sessions match "${args.query}"${scope}.`, {
       outcome: 'no_match',
-      retrievalMode: ctx.embeddingProvider ? 'hybrid' : 'bm25',
+      retrievalMode, ...diagnostics,
       resultCount: 0,
     })
   }
   const scope = args.agentId ? ` (agent: ${args.agentId})` : ''
-  const mode = ctx.embeddingProvider ? 'hybrid' : 'BM25'
+  const mode = retrievalMode === 'bm25' ? 'BM25' : retrievalMode
   const lines: string[] = [
     `Found ${hits.length} past sessions matching "${args.query}"${scope} (${mode}):`,
     '',
@@ -1035,6 +1043,8 @@ export async function handleSessionSearch(
     lines.push('Full summaries:')
     lines.push('')
     for (const h of hits.slice(0, 3)) {
+      // A new local vector match authorizes only the current verified passage.
+      if (result.local && h.bm25Rank === null) continue
       const turns = await loadSessionTurns(h.sessionId)
       const text = turns
         .map((t) => `[${t.role}] ${t.content}`)
@@ -1045,9 +1055,13 @@ export async function handleSessionSearch(
       lines.push('')
     }
   }
+  if (args.summarize) {
+    const denied = await memorySearchPolicyError('deep', ctx.sessionEnv)
+    if (denied) return denied
+  }
+  if (result.valid && !result.valid()) return toolError('Session history changed during search; retry for current results.')
   return toolOk(lines.join('\n'), {
-    outcome: 'hit',
-    retrievalMode: ctx.embeddingProvider ? 'hybrid' : 'bm25',
+    outcome: 'hit', retrievalMode, ...diagnostics,
     resultCount: hits.length,
     topMatchKey: hits[0]?.sessionId,
   })

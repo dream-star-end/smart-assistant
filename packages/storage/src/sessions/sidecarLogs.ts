@@ -1,4 +1,4 @@
-import { cjkFtsColumn, literalFtsQuery } from '../ftsQuery.js'
+import { cjkFtsColumn, literalFtsQuery, sessionFallbackFtsQuery } from '../ftsQuery.js'
 import { pruneOrphanedSessionsFtsRows } from '../sessionsDbIndexes.js'
 import { getSessionsDb } from './sqliteHandle.js'
 import type {
@@ -227,30 +227,44 @@ export async function reserveTurnIndex(
   return reserve.immediate()
 }
 
+interface SessionFtsRow {
+  session_id: string
+  snippet: string
+  score: number
+  agent_id: string | null
+  channel: string | null
+  peer_id: string | null
+  title: string | null
+  last_at: number | null
+}
+
 export async function searchSessions(
   query: string,
   limit: number | null = 5,
   agentId?: string,
 ): Promise<SearchHit[]> {
   const db = await getSessionsDb()
+  const boundedLimit = limit === null ? null : Math.max(1, Math.floor(limit))
+  const hits = sessionFtsCandidates(db, query, boundedLimit === null ? null : boundedLimit * 4, agentId)
+  return boundedLimit === null ? hits : hits.slice(0, boundedLimit)
+}
+
+// Shared by plain and hybrid session search. Both passes use the same
+// prepared statement, scope and tokenizer, before per-session deduplication.
+export function sessionFtsCandidates(
+  db: Awaited<ReturnType<typeof getSessionsDb>>,
+  query: string,
+  rowLimit: number | null,
+  agentId?: string,
+  ellipsis = '…',
+): SearchHit[] {
   const cleanQuery = literalFtsQuery(query)
   if (!cleanQuery) return []
   const agentFilter = agentId ? 'AND m.agent_id = ?' : ''
-  const boundedLimit = limit === null ? null : Math.max(1, Math.floor(limit))
-  const params = agentId
-    ? boundedLimit === null
-      ? [cleanQuery, agentId]
-      : [cleanQuery, agentId, boundedLimit * 4]
-    : boundedLimit === null
-      ? [cleanQuery]
-      : [cleanQuery, boundedLimit * 4]
-  const rows = db
-    .prepare(
-      `
+  const statement = db.prepare(`
     SELECT
       f.session_id,
-      f.turn_idx,
-      snippet(sessions_fts, 3, '<mark>', '</mark>', '…', 16) AS snippet,
+      snippet(sessions_fts, 3, '<mark>', '</mark>', ?, 16) AS snippet,
       bm25(sessions_fts) AS score,
       m.agent_id,
       m.channel,
@@ -262,21 +276,19 @@ export async function searchSessions(
     WHERE sessions_fts MATCH ?
     ${agentFilter}
     ORDER BY score
-    ${boundedLimit === null ? '' : 'LIMIT ?'}
-  `,
-    )
-    .all(...params) as Array<{
-    session_id: string
-    turn_idx: number
-    snippet: string
-    score: number
-    agent_id: string | null
-    channel: string | null
-    peer_id: string | null
-    title: string | null
-    last_at: number | null
-  }>
+    LIMIT ?
+  `)
+  const run = (match: string, count: number) => statement
+    .all(ellipsis, match, ...(agentId ? [agentId] : []), count) as SessionFtsRow[]
+  const rows = run(cleanQuery, rowLimit ?? -1)
+  if (rows.length === 0) {
+    const keywords = sessionFallbackFtsQuery(query)
+    if (keywords) return uniqueSessionHits(run(keywords, Math.min(rowLimit ?? 80, 80)))
+  }
+  return uniqueSessionHits(rows)
+}
 
+function uniqueSessionHits(rows: SessionFtsRow[]): SearchHit[] {
   const seen = new Set<string>()
   const out: SearchHit[] = []
   for (const r of rows) {
@@ -292,7 +304,6 @@ export async function searchSessions(
       snippet: r.snippet,
       score: r.score,
     })
-    if (boundedLimit !== null && out.length >= boundedLimit) break
   }
   return out
 }

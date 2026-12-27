@@ -226,6 +226,61 @@ describe('mediaTools handlers', () => {
     assert.match(errs[0]!, /boom/)
   })
 
+  it('media_search checks the connection turn policy and stable subject before and after retrieval', async () => {
+    const { writeMemoryTurnPolicy } = await import('@openclaude/storage')
+    const previous = process.env.OC_MEMORY_POLICY_HOME
+    const home = mkdtempSync(join(tmpdir(), 'oc-media-policy-'))
+    process.env.OC_MEMORY_POLICY_HOME = home
+    const key = 'synthetic-media'
+    const env = {
+      OC_MANAGED_AGENT_RUNTIME: '1', OPENCLAUDE_SESSION_KEY: key,
+      OC_AGENT_ID: 'synthetic', OPENCLAUDE_PROJECT_ID: 'project-a',
+    }
+    const args = { query: 'recording' }
+    const hit = {
+      id: 'synthetic', filePath: '/tmp/private.mp4', mimeType: 'video/mp4', score: 1,
+      pageStart: null, pageEnd: null, sizeBytes: 10, mtimeMs: 1, sha256: 'abc',
+    }
+    let calls = 0
+    const searchFn = async () => {
+      calls++
+      return { status: 'ok' as const, hits: [hit] }
+    }
+    try {
+      const missing = await handleMediaSearch(args, { env: { ...env, OPENCLAUDE_SESSION_KEY: '' }, searchFn })
+      assert.equal(missing.isError, true)
+      for (const reason of ['explicit_ignore', 'inherited_parent_deny', 'on_demand_core', 'inherited_parent_core'] as const) {
+        await writeMemoryTurnPolicy(key, { allowed: reason.endsWith('core'), reason })
+        const denied = await handleMediaSearch(args, { env, searchFn })
+        assert.equal(denied.isError, true)
+        assert.doesNotMatch(denied.content[0]!.text, /private/)
+      }
+      assert.equal(calls, 0)
+      await writeMemoryTurnPolicy(key, { allowed: true, reason: 'on_demand_session' })
+      const allowed = await handleMediaSearch(args, { env, searchFn: async (_q, opts) => {
+        assert.equal(opts?.existingIndexOnly, true)
+        assert.equal(opts?.allowPath?.('/tmp/.ssh/private.mp4'), false)
+        assert.equal(opts?.allowPath?.(hit.filePath), true)
+        return searchFn()
+      } })
+      assert.match(allowed.content[0]!.text, /private\.mp4.*00:00.*整段/)
+      for (const name of ['OC_USER_ID', 'OC_AGENT_ID', 'OPENCLAUDE_PROJECT_ID', 'OPENCLAUDE_SESSION_KEY', 'revoke']) {
+        const current = { ...env }
+        const revoked = await handleMediaSearch(args, { env: current, searchFn: async () => {
+          if (name === 'revoke') await writeMemoryTurnPolicy(key, { allowed: false, reason: 'explicit_ignore' })
+          else Object.assign(current, { [name]: 'changed' })
+          return searchFn()
+        } })
+        assert.equal(revoked.isError, true)
+        assert.doesNotMatch(revoked.content[0]!.text, /private/)
+      }
+    } finally {
+      if (previous === undefined) Reflect.deleteProperty(process.env, 'OC_MEMORY_POLICY_HOME')
+      else process.env.OC_MEMORY_POLICY_HOME = previous
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
   it('validates media_search params, clamps topK, sorts hits, and handles degraded/empty states', async () => {
     const badQuery = await handleMediaSearch(
       { query: '   ' },

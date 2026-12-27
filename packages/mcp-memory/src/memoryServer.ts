@@ -93,7 +93,7 @@ async function callSessionMemorySearch(
   }
   const agentId = typeof args?.agentId === 'string' && args.agentId.trim() ? args.agentId.trim() : undefined
   const memoryCtx = await createMemoryToolsContext(s.ctx.agentId)
-  const res = await handleSessionSearch(memoryCtx, {
+  const res = await handleSessionSearch({ ...memoryCtx, sessionEnv: s.ctx.env }, {
     query,
     ...(limit !== undefined ? { limit } : {}),
     ...(agentId ? { agentId } : {}),
