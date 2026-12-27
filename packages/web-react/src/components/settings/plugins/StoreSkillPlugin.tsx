@@ -12,7 +12,7 @@ type PackageAction = Exclude<CodexNativeAction["action"], "skill">;
 const verbs = { install: "安装", update: "更新", uninstall: "卸载", enable: "启用", disable: "停用" };
 
 function supported(detail: CodexNativeDetail) {
-  return installablePlugin(detail.plugin) && detail.apps.length === 0 && detail.mcpServers.length === 0;
+  return installablePlugin(detail.plugin) && detail.mcpServers.length === 0;
 }
 
 // One review and one write path for the store's +, the detail CTA and My Plugins.
@@ -29,10 +29,14 @@ export function reviewStorePlugin(
         !fresh.revision || (action === "install") === p.installed ||
         (action === "enable" && p.enabled) || (action === "disable" && !p.enabled) ||
         (action !== "uninstall" && action !== "disable" && !supported(fresh))) return null;
+    const payload = { action, name: p.name, revision: fresh.revision, confirmed: true as const };
+    if (action === "enable" || action === "disable") {
+      return { action: payload };
+    }
     const verb = verbs[action];
-    const version = action === "uninstall" || action === "disable" ? p.installedVersion : p.version;
+    const version = action === "uninstall" ? p.installedVersion : p.version;
     return {
-      action: { action, name: p.name, revision: fresh.revision, confirmed: true },
+      action: payload,
       options: {
         title: `确认${verb}「${item.label}」？`,
         danger: action === "uninstall",
@@ -41,7 +45,6 @@ export function reviewStorePlugin(
           <span className="break-words [overflow-wrap:anywhere]">
             {p.name}{version && ` · ${version}`}<br />
             {action === "uninstall" ? "将移除此插件及其附带的技能，不会撤销外部服务的授权。"
-              : action === "disable" ? "从下一轮对话起停用，保留已安装的内容和技能设置。"
               : `含 ${fresh.skills.length} 项技能，下一轮对话起生效。插件可能提供指令和可执行脚本，已安装版本可能自动同步。请只使用可信插件。`}
           </span>
         ),
@@ -85,11 +88,6 @@ function Skills({ skills, changes, active }: { skills: CodexNativeSkill[]; chang
                 disabled={changes.busy}
                 onCheckedChange={(enabled) => void changes.change(
                   { action: "skill", id: skill.id, enabled, confirmed: true },
-                  {
-                    title: `确认${label}此技能？`,
-                    body: `将在下一轮对话中${label}「${title}」，不影响其他技能。`,
-                    confirmText: `确认${label}`,
-                  },
                 )}
               />
             )}

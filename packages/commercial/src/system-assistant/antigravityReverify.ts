@@ -44,6 +44,8 @@ const ELIGIBLE_TARGET = `
                          WHERE r.profile_id = p.id AND r.state IN ('pending', 'running'))`
 const LOCKED_TARGET = ELIGIBLE_TARGET + ' FOR SHARE OF p, n, u'
 
+const ADMIN_UID_RE = /^[1-9][0-9]{0,18}$/
+
 async function snapshot(
   runner: QueryRunner, profileId: string, owner: string, policy: RemoteDriverVerificationPolicy,
   locked = false,
@@ -56,11 +58,13 @@ async function snapshot(
   if (!row || !binding || !model || !row.offers.includes(model) ||
       !hash.test(row.fingerprint) || !hash.test(row.policy_sha) ||
       !row.account_fingerprint || !row.auth_epoch || binding.profileId !== profileId ||
-      binding.driverId !== 'antigravity' || binding.authorizedByUid !== Number(owner) ||
-      binding.accountFingerprint !== row.account_fingerprint || binding.authEpoch !== row.auth_epoch) {
+      binding.driverId !== 'antigravity' ||
+      !Number.isSafeInteger(binding.authorizedByUid) || binding.authorizedByUid <= 0 ||
+      binding.accountFingerprint !== row.account_fingerprint) {
     throw new SystemOperationRejected('CONFLICT')
   }
-  return { row, model, version: remoteCanonicalSha256({ row, limits, binding }) }
+  const authEpochChanged = binding.authEpoch !== row.auth_epoch
+  return { row, model, authEpochChanged, version: remoteCanonicalSha256({ row, limits, binding }) }
 }
 
 export function antigravityReverify(
@@ -70,7 +74,7 @@ export function antigravityReverify(
   audit = writeAdminAuditBestEffort,
 ): SystemOperation {
   const visible = async (actor: SystemActor) =>
-    actor.role === 'admin' && actor.userId === '3' && actor.agentId === 'main' && !!service()
+    actor.role === 'admin' && ADMIN_UID_RE.test(actor.userId) && actor.agentId === 'main' && !!service()
   const authorize = async (actor: SystemActor) => {
     if (!await visible(actor)) throw new SystemOperationRejected('FORBIDDEN')
     await authorizeAdmin(actor)
@@ -90,14 +94,19 @@ export function antigravityReverify(
     input: { profileId: '已登记、未就绪的远端 Antigravity 配置 UUID' },
     prepare: async (actor, raw) => {
       const { profileId } = request.parse(raw)
-      const { row, model, version, policy } = await current(profileId, actor.userId)
+      const { row, model, authEpochChanged, version, policy } = await current(profileId, actor.userId)
       return {
         args: { profileId, version }, expectedVersion: version, resourceKey: 'remote-reverify:' + profileId,
         preview: {
           title: '复验远端反重力 · ' + row.label,
-          description: '核对远端驱动后，为已登记账号授权当前策略并发起一次真实推理复验。',
+          description: authEpochChanged
+            ? '检测到同账号登录态已刷新，核对远端驱动后将更新授权代次并发起一次真实推理复验。'
+            : '核对远端驱动后，为已登记账号授权当前策略并发起一次真实推理复验。',
           scope: row.label + ' · ' + profileId + ' · 第 ' + row.generation + ' 代',
-          before: [{ label: '状态', value: '未就绪' }],
+          before: [
+            { label: '状态', value: '未就绪' },
+            ...(authEpochChanged ? [{ label: '登录态变化', value: '同账号已重新登录，复验通过后同步更新授权代次' }] : []),
+          ],
           after: [{ label: '验证模型', value: model }, { label: '目标策略摘要', value: row.policy_sha.slice(0, 16) }],
           consequences: [
             '只有复验通过才恢复符合条件的模型，保留手动停用项。不修改预算。',

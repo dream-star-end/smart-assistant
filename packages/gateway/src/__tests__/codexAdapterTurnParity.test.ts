@@ -2000,6 +2000,31 @@ test("OCV5-1645: a hot attempt drains tool handlers before releasing its owner a
   assert.deepEqual(order, ["one", "drained"]);
 });
 
+test("OCV5-1659: codexTurnProgram bounds handler drain with timeout and still calls drained() on stuck handler", async () => {
+  const { CODEX_HANDLER_DRAIN_TIMEOUT_MS, codexTurnProgram } = await import("../engine/codexTurnProgram.js");
+  assert.equal(CODEX_HANDLER_DRAIN_TIMEOUT_MS, 15_000);
+  const stuck = new Promise<void>(() => {});
+  const order: string[] = [];
+  const warnings: unknown[][] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warnings.push(args); };
+  try {
+    const res = await codexTurnProgram.complete({
+      reply: { turn: { id: "stuck-turn" } },
+      completed: Promise.resolve({ status: "completed" }),
+      handlers: new Set([stuck]),
+      drainTimeoutMs: 25,
+      accepted: (id: string) => { order.push(id); },
+      drained: () => { order.push("drained"); },
+    });
+    assert.equal(res.turnId, "stuck-turn");
+    assert.deepEqual(order, ["stuck-turn", "drained"]);
+    assert.ok(warnings.some(args => String(args[0]).includes("handler drain timed out")));
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
 test("OCV5-1645: a pinned turn keeps ownership of a second tool completion arriving during drain", async () => {
   const { withTurnStream } = await import("../engine/turnStreamOwner.js");
   const { codexTurnProgram } = await import("../engine/codexTurnProgram.js");

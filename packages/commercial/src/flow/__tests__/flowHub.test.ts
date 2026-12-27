@@ -663,12 +663,42 @@ describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
     assert.ok(assembled.hub)
     hubs.push(assembled.hub)
     assert.equal(assembled.hub.pricingSummary().max_video_flow_credits, 0)
+    assert.equal((assembled.hub as unknown as { queueMax: number }).queueMax, 60)
+    assert.equal((assembled.hub as unknown as { userInflightMax: number }).userInflightMax, 12)
     assert.deepEqual((assembled.hub as unknown as { quotas: unknown }).quotas, {
       imagePerHour: 0,
       imagePerDay: 0,
       videoPerHour: 0,
       videoPerDay: 0,
     })
+
+    const assembledPool = await createFlowFromConfig(
+      {
+        OC_FLOW_BRIDGE_ENABLED: true,
+        OC_FLOW_STATE_ROOT: assembleDir,
+        OC_FLOW_POOL_UID: 3,
+      } as CommercialConfig,
+      fakePool,
+    )
+    assert.ok(assembledPool.hub)
+    hubs.push(assembledPool.hub)
+    assert.equal((assembledPool.hub as unknown as { queueMax: number }).queueMax, 60)
+    assert.equal((assembledPool.hub as unknown as { userInflightMax: number }).userInflightMax, 24)
+
+    const assembledOverride = await createFlowFromConfig(
+      {
+        OC_FLOW_BRIDGE_ENABLED: true,
+        OC_FLOW_STATE_ROOT: assembleDir,
+        OC_FLOW_POOL_UID: 3,
+        OC_FLOW_QUEUE_MAX: 15,
+        OC_FLOW_USER_INFLIGHT_MAX: 7,
+      } as CommercialConfig,
+      fakePool,
+    )
+    assert.ok(assembledOverride.hub)
+    hubs.push(assembledOverride.hub)
+    assert.equal((assembledOverride.hub as unknown as { queueMax: number }).queueMax, 15)
+    assert.equal((assembledOverride.hub as unknown as { userInflightMax: number }).userInflightMax, 7)
 
     const dir = await mkdtemp(join(tmpdir(), 'flow-unlimited-'))
     dirs.push(dir)

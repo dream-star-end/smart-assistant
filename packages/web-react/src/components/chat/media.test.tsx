@@ -193,16 +193,16 @@ describe("MediaSignProvider 批签", () => {
     expect(await screen.findByRole("link", { name: /b\.docx/ })).toBeInTheDocument();
   });
 
-  test("OCV5-1577 含 .. 的非法路径在本地预筛拦截，不连坐同批正常图片", async () => {
+  test("OCV5-1577 路径段级 .. 穿越在本地预筛拦截，放行合法双点文件名，不连坐同批正常图片", async () => {
     const sign = vi.fn(async (paths: string[]) => {
-      if (paths.some((p) => p.includes(".."))) {
-        throw Object.assign(new Error("paths must not contain .."), { status: 400, code: "VALIDATION" });
+      if (paths.some((p) => /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(p))) {
+        throw Object.assign(new Error("paths must not contain .. traversal"), { status: 400, code: "VALIDATION" });
       }
       return Object.fromEntries(paths.map((p) => [p, `/api/media-signed?t=${encodeURIComponent(p)}`]));
     });
-    const good1 = "/home/agent/.openclaude/generated/u1.png";
-    const bad = "/home/agent/.openclaude/generated/u1..u6-*.png";
-    const good2 = "/home/agent/.openclaude/generated/u2.png";
+    const good1 = "/home/agent/.openclaude/generated/report..final.png";
+    const bad = "/home/agent/.openclaude/generated/../secret.png";
+    const good2 = "/home/agent/.openclaude/generated/2026..2027.png";
 
     render(
       <MediaSignProvider sign={sign} authKey="u3">

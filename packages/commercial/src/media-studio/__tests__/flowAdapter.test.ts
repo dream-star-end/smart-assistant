@@ -29,7 +29,7 @@ import type { BuiltinAdapterDeps } from '../providers/adapters/deps.js'
 import { flowImageAdapter, flowVideoAdapter } from '../providers/adapters/flow.js'
 import { studioFlowChannel } from '../providers/flowCapabilities.js'
 import { type AdapterFactory, createProviderRegistry } from '../providers/registry.js'
-import { clipDuration, validateVisual, videoLimits } from '../workflow/visualRequest.js'
+import { clipDuration, pickVisual, validateVisual, videoLimits } from '../workflow/visualRequest.js'
 import type { WorkflowNode } from '../workflow/types.js'
 import type { MediaRunContext } from '../providers/types.js'
 import { StudioStore } from '../store.js'
@@ -1077,4 +1077,93 @@ it('OCV5-1590: sole slot BUSY holds queued work for verification without revivin
   assert.equal((await hub.view('3', second, 0))?.error_code, 'FLOW_POOL_UNCERTAIN')
   assert.equal(await hub.poll(session, 0), null)
   assert.deepEqual(settlements, [])
+})
+
+it('OCV5-1659 (P1-1): gen_image accepts 4:3/3:4, clipDuration smartly aligns reasonable durations, and unpinned nodes fall back when project default lacks sub-op', async () => {
+  const { hub, online } = bridge()
+  await online()
+  const t2iOnly: AdapterFactory<BuiltinAdapterDeps> = {
+    adapter: 't2i-only',
+    kind: 'image',
+    label: 'T2I Only',
+    models: () => [{ id: 't2i-v1', label: 'T2I v1', ops: ['image.generate'], isDefault: true }],
+    create: () => ({
+      status: () => null,
+      estimateMaxCost: () => 5n,
+      chargedFor: async () => 0n,
+      run: async () => { throw new Error('unused') },
+    }),
+  }
+  const providers = createProviderRegistry({
+    entries: [
+      { id: 't2i-only', adapter: 't2i-only', enabled: true, priority: 0 },
+      { id: 'flow-image', adapter: 'flow-image', enabled: true, priority: 1 },
+      { id: 'flow-video', adapter: 'flow-video', enabled: true, priority: 1 },
+      { id: 'other', adapter: 'other', enabled: true, priority: 2 },
+    ],
+    factories: [t2iOnly, flowImageAdapter, flowVideoAdapter, other],
+    deps: { flowHub: hub },
+    warn: (msg) => assert.fail(msg),
+  })
+  const videoModels = providers.get('flow-video')!.models()
+  const omni = videoModels.find((m) => m.id === 'omni-1.2-flash')!
+  const veo = videoModels.find((m) => m.id === 'veo-lite')!
+
+  // 1. clipDuration smart alignment within reasonable bounds, hard 400 on invalid / clearly out-of-range
+  assert.equal(clipDuration(4.5, omni), 5)
+  assert.equal(clipDuration(5, veo), 6)
+  assert.equal(clipDuration(4.5, veo), 6)
+  assert.equal(clipDuration(7, veo), 8)
+  assert.equal(clipDuration(12, omni, true), 10)
+  for (const bad of [0, -1, 'abc', 999, 17]) {
+    assert.throws(() => clipDuration(bad, omni), { code: 'INVALID_INPUT', status: 400 })
+  }
+  for (const bad of [0, -1, 11, 999]) {
+    assert.throws(() => clipDuration(bad, veo), { code: 'INVALID_INPUT', status: 400 })
+  }
+
+  // 2. gen_image accepts 4:3 / 3:4; Flow video stays 16:9 / 9:16; non-Flow video stays 16:9 / 9:16 / 1:1
+  const baseNode = (kind: 'gen_image' | 'gen_video', config: Record<string, unknown>): WorkflowNode => ({
+    id: 'n1', projectId: 'p', kind, label: 'node', position: { x: 0, y: 0 }, config,
+    status: 'idle', stale: false, activeTakeId: null, outputData: null, lastError: null,
+    progress: 0, progressLabel: '', groupId: null, createdAt: '', updatedAt: '',
+  })
+  for (const aspect of ['16:9', '9:16', '1:1', '4:3', '3:4']) {
+    assert.doesNotThrow(() => validateVisual(baseNode('gen_image', { aspect }), [], providers, user, {}))
+  }
+  assert.throws(() => validateVisual(baseNode('gen_image', { aspect: '21:9' }), [], providers, user, {}), /图片画幅仅支持/)
+  assert.throws(
+    () => validateVisual(baseNode('gen_video', { provider: 'flow-video', aspect: '1:1' }), [], providers, user, {}),
+    /Flow 视频仅支持 16:9 或 9:16/,
+  )
+  const editEdges = [{
+    id: 'e1', projectId: 'p', sourceNodeId: 'src', sourcePort: 'image', targetNodeId: 'n1', targetPort: 'image',
+  }]
+  assert.doesNotThrow(
+    () => validateVisual(baseNode('gen_video', { provider: 'other', aspect: '1:1' }), editEdges, providers, user, {}),
+  )
+  assert.throws(
+    () => validateVisual(baseNode('gen_video', { provider: 'other', aspect: '4:3' }), editEdges, providers, user, {}),
+    /画幅仅支持 16:9、9:16 或 1:1/,
+  )
+
+  // 3. Unpinned node falls back when project default doesn't support sub-op (image.edit); explicit node pin still rejects 400
+  const projectDefaults = { imageProvider: 't2i-only', imageModel: 't2i-v1' }
+  const pickedFallback = pickVisual(providers, user, 'image.edit', projectDefaults, {})
+  assert.equal(pickedFallback?.provider.id, 'flow-image')
+  assert.doesNotThrow(() =>
+    validateVisual(baseNode('gen_image', { mode: 'i2i', aspect: '4:3' }), editEdges, providers, user, projectDefaults),
+  )
+  assert.throws(
+    () =>
+      validateVisual(
+        baseNode('gen_image', { mode: 'i2i', provider: 't2i-only', model: 't2i-v1' }),
+        editEdges,
+        providers,
+        user,
+        projectDefaults,
+      ),
+    /指定模型不可用或不支持 image\.edit/,
+  )
+  await hub.stop()
 })

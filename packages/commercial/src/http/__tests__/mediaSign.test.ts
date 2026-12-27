@@ -468,10 +468,25 @@ describe('normalizeSignBatchInput', () => {
     if (!r.ok) assert.equal(r.reason, 'bad-path')
   })
 
-  test('rejects path with ..', () => {
-    const r = normalizeSignBatchInput(['/root/../etc/passwd'])
-    assert.equal(r.ok, false)
-    if (!r.ok) assert.equal(r.reason, 'bad-path')
+  test('rejects path with .. path segment, allows double-dot inside filename', () => {
+    for (const bad of [
+      '/root/../etc/passwd',
+      '/root/..',
+      '../etc/passwd',
+      'C:\\Users\\..\\secret.png',
+      'C:\\Users\\..',
+    ]) {
+      const r = normalizeSignBatchInput([bad])
+      assert.equal(r.ok, false, bad)
+      if (!r.ok) assert.equal(r.reason, 'bad-path')
+    }
+    const ok = normalizeSignBatchInput([
+      '/home/agent/.openclaude/generated/report..final.png',
+      '/home/agent/2026..2027.pdf',
+      'C:\\Users\\report..final.png',
+    ])
+    assert.equal(ok.ok, true)
+    if (ok.ok) assert.equal(ok.paths.length, 3)
   })
 
   test('rejects empty string path', () => {
@@ -650,12 +665,17 @@ describe('isContainerPathAllowed', () => {
     assert.equal(isContainerPathAllowed('/home/agent2/x.png'), false)
   })
 
-  test('rejects parent-traversal `..`', () => {
+  test('rejects parent-traversal `..` segment while allowing double-dot inside filename', () => {
     assert.equal(isContainerPathAllowed('/home/agent/../etc/passwd'), false)
     assert.equal(isContainerPathAllowed('/home/agent/.codex/..'), false)
     // 即使 traversal 被 resolvePath 折叠,我们仍然在折叠前的字面值里拒,
     // defense-in-depth 不依赖 resolvePath 形态。
     assert.equal(isContainerPathAllowed('/home/agent/..'), false)
+    assert.equal(isContainerPathAllowed('/home/agent/a\\..\\b.png'), false)
+    // 合法含双点文件名应放行
+    assert.equal(isContainerPathAllowed('/home/agent/.openclaude/generated/report..final.png'), true)
+    assert.equal(isContainerPathAllowed('/home/agent/.openclaude/uploads/2026..2027.pdf'), true)
+    assert.equal(isContainerPathAllowed('/opt/openclaude/report..final.pdf'), true)
   })
 
   test('rejects NUL / control-char injection', () => {

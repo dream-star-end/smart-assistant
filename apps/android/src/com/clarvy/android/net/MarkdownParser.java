@@ -96,6 +96,7 @@ public final class MarkdownParser {
         List<String> proseLines = new ArrayList<String>(16);
 
         boolean inFence = false;
+        boolean inMathBlock = false;
         char fenceChar = '`';
         int fenceLen = 3;
         String fenceLang = "";
@@ -160,6 +161,23 @@ public final class MarkdownParser {
             pos = nextPos;
 
             if (!inFence) {
+                if (inMathBlock) {
+                    proseLines.add(line);
+                    appendLine(cleaned, line);
+                    String mTrim = line.trim();
+                    if (mTrim.equals("$$") || mTrim.endsWith("$$")) {
+                        inMathBlock = false;
+                        flushProse(proseLines, result.blocks);
+                        if (nextPos <= totalLen) {
+                            safeEndOffset = nextPos;
+                            safeBlockCount = result.blocks.size();
+                            safeOptionCount = result.optionGroups.size();
+                            safeCleanedLen = cleaned.length();
+                            safeNextSuggestion = result.nextSuggestion;
+                        }
+                    }
+                    continue;
+                }
                 FenceHeader header = parseFenceOpen(line);
                 if (header != null) {
                     flushProse(proseLines, result.blocks);
@@ -202,8 +220,13 @@ public final class MarkdownParser {
                         safeNextSuggestion = result.nextSuggestion;
                     }
                 } else {
+                    String trimmedLine = line.trim();
                     proseLines.add(line);
                     appendLine(cleaned, line);
+                    if (trimmedLine.startsWith("$$")
+                            && !(trimmedLine.length() >= 4 && trimmedLine.endsWith("$$"))) {
+                        inMathBlock = true;
+                    }
                 }
             } else {
                 if (isFenceClose(line, fenceChar, fenceLen)) {
@@ -768,7 +791,7 @@ public final class MarkdownParser {
             if (trimmed.startsWith("$$")) {
                 flushParagraph(paragraph, blocks);
                 StringBuilder mathBuf = new StringBuilder();
-                if (trimmed.length() > 4 && trimmed.endsWith("$$")) {
+                if (trimmed.length() >= 4 && trimmed.endsWith("$$")) {
                     mathBuf.append(trimmed.substring(2, trimmed.length() - 2).trim());
                     idx++;
                 } else {

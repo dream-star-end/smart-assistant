@@ -104,11 +104,12 @@ describe("插件统一管理", () => {
     expect(screen.queryByRole("button", { name: entry })).toBeNull();
   });
 
-  test("同一推荐卡和搜索，过滤受限与外部依赖，点击 + 只提交一次审核过的安装", async () => {
+  test("同一推荐卡和搜索，过滤受限与 MCP 依赖并放开非阻断混合插件，安装需审核确认、开关点击即生效", async () => {
     const { calls, changes } = mount();
     await button(open);
     expect(screen.queryByRole("button", { name: entry })).toBeNull();
-    expect(screen.queryByText(/Remote Tools|Blocked|Mixed/)).toBeNull();
+    expect(screen.queryByText(/Remote Tools|Blocked/)).toBeNull();
+    expect(screen.getByRole("button", { name: /Mixed：.*打开详情/ })).toBeInTheDocument();
     expect(calls).toEqual(["availability", "catalog"]);
     const search = screen.getByLabelText("移动端搜索插件");
     fireEvent.change(search, { target: { value: "blocked" } });
@@ -134,12 +135,12 @@ describe("插件统一管理", () => {
     await click("打开我的插件");
     expect(await screen.findByTestId("my-plugins-header-count")).toHaveTextContent("1");
     fireEvent.click(await screen.findByRole("switch", { name: "启用「Site Kit」" }));
-    await click("确认停用");
+    expect(screen.queryByRole("dialog")).toBeNull();
     await button(/Site Kit：已停用/);
-    expect(changes[1]).toMatchObject({ action: "disable", revision: "abc" });
+    expect(changes[1]).toMatchObject({ action: "disable", revision: "abc", confirmed: true });
   });
 
-  test("详情复用商店顶栏，启停、附带技能、卸载后回读，返回同一列表", async () => {
+  test("详情复用商店顶栏，启停与附带技能点击即生效，安装/卸载保留确认，返回同一列表", async () => {
     const { calls, changes } = mount();
     await click(open);
     await click("安装插件");
@@ -148,16 +149,16 @@ describe("插件统一管理", () => {
     expect(screen.getByText("需点名使用")).toBeInTheDocument();
     expect(screen.getByText("$site-kit:design")).toBeInTheDocument();
     fireEvent.click(await screen.findByRole("switch", { name: "停用 site-kit:design" }));
-    await click("确认停用");
+    expect(screen.queryByRole("dialog")).toBeNull();
     await screen.findByRole("switch", { name: "启用 site-kit:design" });
     expect(changes[1]).toEqual({ action: "skill", id: "skill-ref", enabled: false, confirmed: true });
     fireEvent.click(screen.getByRole("switch", { name: "启用「Site Kit」" }));
-    await click("确认停用");
+    expect(screen.queryByRole("dialog")).toBeNull();
     await screen.findByText("已停用");
     expect(screen.queryByRole("switch", { name: /site-kit:design/ })).toBeNull();
     await waitFor(() => expect(screen.getByRole("switch", { name: "启用「Site Kit」" })).toBeEnabled());
     fireEvent.click(screen.getByRole("switch", { name: "启用「Site Kit」" }));
-    await click("确认启用");
+    expect(screen.queryByRole("dialog")).toBeNull();
     await screen.findByRole("switch", { name: "启用 site-kit:design" });
     await click("卸载插件");
     await click("确认卸载");
@@ -199,8 +200,7 @@ describe("插件统一管理", () => {
       await click(/复制指令.*网页游戏试玩检查/);
       expect(writeText).toHaveBeenCalledWith("$game-studio:game-playtest");
       fireEvent.click(await screen.findByRole("switch", { name: "停用 网页游戏试玩检查" }));
-      await screen.findByText(/停用「网页游戏试玩检查」/);
-      await click("确认停用");
+      expect(screen.queryByRole("dialog")).toBeNull();
       await screen.findByRole("switch", { name: "启用 网页游戏试玩检查" });
       expect(screen.queryByText(/复制指令/)).toBeNull();
       expect(screen.getByText(/在浏览器中试玩游戏/)).toBeInTheDocument();

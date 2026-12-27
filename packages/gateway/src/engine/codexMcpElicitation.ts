@@ -27,25 +27,74 @@ function label(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_. -]{0,79}$/.test(value)
 }
 
-// Render the complete simple argument set, not a server-provided prompt or
-// "display" override. Don't ask for blind consent when a target or payload
-// would have to be truncated, contains secrets, or needs a richer form.
+const REDACTED = '[已隐藏]'
+const SECRET_KEY_RE = /auth|token|secret|password|passwd|cookie|credential|api_?key|private|signature|bearer/i
+const WHOLE_SECRET_VALUE_RE = /^(?:bearer\s+\S+|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)\S*)$/i
+const SECRET_PREFIX_RE = /(?:bearer\s+\S+|(?<![A-Za-z0-9_-])(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[^\s"'`&;,\])}]*)/gi
+const SECRET_QUERY_PARAM_RE =
+  /([?&][^=&#]*(?:auth|token|secret|password|passwd|cookie|credential|api_?key|private|signature|bearer)[^=&#]*=)[^&#]*/gi
+const MAX_PARAM_ENTRIES = 10 // limit-registered: gateway.codex_mcp_elicitation.max_param_entries
+const MAX_PARAM_STRING_CHARS = 120 // limit-registered: gateway.codex_mcp_elicitation.max_param_string_chars
+const MAX_PARAM_SUMMARY_CHARS = 220 // limit-registered: gateway.codex_mcp_elicitation.max_param_summary_chars
+const MAX_PROMPT_CHARS = 360 // limit-registered: gateway.codex_mcp_elicitation.max_prompt_chars
+const MAX_NESTED_DEPTH = 4 // limit-registered: gateway.codex_mcp_elicitation.max_nested_depth
+
+function truncateText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text
+  let cut = Math.max(0, maxChars - 1)
+  if (cut > 0) {
+    const code = text.charCodeAt(cut - 1)
+    if (code >= 0xd800 && code <= 0xdbff) cut--
+  }
+  return `${text.slice(0, cut)}…`
+}
+
+function stripControlChars(raw: string): string {
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: normalize control chars for single-line preview
+  return raw.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')
+}
+
+function sanitizeStringValue(raw: string): string {
+  const cleaned = stripControlChars(raw)
+  if (WHOLE_SECRET_VALUE_RE.test(cleaned.trim())) return REDACTED
+  const redacted = cleaned
+    .replace(SECRET_QUERY_PARAM_RE, `$1${REDACTED}`)
+    .replace(SECRET_PREFIX_RE, REDACTED)
+  return truncateText(redacted, MAX_PARAM_STRING_CHARS)
+}
+
+function sanitizeParamValue(val: unknown, depth: number): unknown {
+  if (val == null || typeof val === 'boolean') return val
+  if (typeof val === 'number') return Number.isFinite(val) ? val : String(val)
+  if (typeof val === 'string') return sanitizeStringValue(val)
+  if (depth >= MAX_NESTED_DEPTH) return '…'
+  if (Array.isArray(val)) {
+    const out = val.slice(0, MAX_PARAM_ENTRIES).map(item => sanitizeParamValue(item, depth + 1))
+    if (val.length > MAX_PARAM_ENTRIES) out.push('…')
+    return out
+  }
+  if (typeof val === 'object') {
+    const entries = Object.entries(val as Record<string, unknown>)
+    const out: Record<string, unknown> = {}
+    for (const [rawKey, v] of entries.slice(0, MAX_PARAM_ENTRIES)) {
+      const k = truncateText(stripControlChars(rawKey), 40) || '_'
+      out[k] = SECRET_KEY_RE.test(rawKey) ? REDACTED : sanitizeParamValue(v, depth + 1)
+    }
+    if (entries.length > MAX_PARAM_ENTRIES) out['…'] = `共${entries.length}项`
+    return out
+  }
+  return sanitizeStringValue(String(val))
+}
+
+// Render a redacted, bounded preview of the tool arguments instead of a
+// server-provided prompt override, without silently declining ordinary calls.
 function safeParameters(value: unknown): string | null {
   if (value == null) return ''
   if (typeof value !== 'object' || Array.isArray(value)) return null
   const entries = Object.entries(value)
   if (!entries.length) return ''
-  if (entries.length > 10) return null
-  for (const [key, v] of entries) {
-    if (!/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/.test(key) ||
-      /auth|token|secret|password|passwd|cookie|credential|api_?key|private|signature|bearer|url|uri/i.test(key)) return null
-    if (typeof v === 'boolean' || Number.isSafeInteger(v)) continue
-    if (typeof v !== 'string' || v.length > 120 ||
-      !/^[\p{L}\p{N} ,._@\/+-]*$/u.test(v) ||
-      /bearer |^(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)|[a-zA-Z0-9_-]{36,}/i.test(v)) return null
-  }
-  const summary = JSON.stringify(value)
-  return summary.length <= 180 ? summary : null
+  const preview = sanitizeParamValue(value, 0)
+  return truncateText(JSON.stringify(preview), MAX_PARAM_SUMMARY_CHARS)
 }
 
 function approvalPrompt(params: Record<string, unknown>): string | null {
@@ -65,7 +114,7 @@ function approvalPrompt(params: Record<string, unknown>): string | null {
   if (args === null) return null
   const source = meta.connector_name ? `${params.serverName} / ${meta.connector_name}` : params.serverName
   const prompt = `仅允许本次调用：${source} → ${meta.tool_name}${args ? `，参数：${args}` : ''}`
-  return prompt.length <= 360 ? prompt : null
+  return truncateText(prompt, MAX_PROMPT_CHARS)
 }
 
 function interactive(host: CodexNotificationHost): boolean {

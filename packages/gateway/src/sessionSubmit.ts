@@ -109,6 +109,9 @@ import { log } from './sessionManagerLog.js'
 import { LogicalTurnInterruptError, type PreInjectHistoryGuard } from './sessionTurnCancel.js'
 import { watchCompactStop } from './session/compactStop.js'
 import {
+  AUTO_COMPACT_CANCEL_GRACE_MS,
+  AUTO_COMPACT_WAIT_TIMEOUT_MS,
+  cancelAutoCompaction,
   isSessionAutoCompacting,
   isSessionCompacting,
   waitForAutoCompaction,
@@ -585,6 +588,29 @@ function compactionInProgress(): Error {
   return Object.assign(new Error(SESSION_COMPACT_IN_PROGRESS), { code: SESSION_COMPACT_IN_PROGRESS })
 }
 
+function cancelInFlightAutoCompaction(session: AgentSession, waitMs: number): boolean {
+  let cancelled = cancelAutoCompaction(session.sessionKey)
+  if (session._turnInternalCompact) {
+    cancelled = true
+    try {
+      session._externalTurnAbort?.abort(new LogicalTurnInterruptError('system'))
+    } catch (err) {
+      log.debug('auto_compact_abort_failed', { sessionKey: session.sessionKey, err: String(err) })
+    }
+    try {
+      session.runner.interrupt?.('system')
+    } catch (err) {
+      log.debug('auto_compact_runner_interrupt_failed', { sessionKey: session.sessionKey, err: String(err) })
+    }
+  }
+  log.warn('auto_compact_wait_timeout', {
+    sessionKey: session.sessionKey,
+    waitMs,
+    cancelled,
+  })
+  return cancelled
+}
+
 function assertSessionSubmitReady(host: SessionSubmitHost, session: AgentSession, opts: SubmitOpts | undefined): void {
   if (host.isRuntimeRecycleDraining()) throw new RuntimeRecycleDrainingError()
   if (!opts?._internalCompact && isSessionCompacting(session.sessionKey)) {
@@ -639,7 +665,7 @@ export async function submit(
       // Subscribe before the durable read so a racing queued CAS cannot be lost.
       if (dispatch && await isDispatchCancelledBeforeStart(dispatch)) return
       if (!waiter.signal.aborted) finishWait = beginIdleWait(session, onEvent)
-      const released = await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs, waiter.signal)
+      let released = await waitForAutoCompaction(session.sessionKey, opts?._autoCompactWaitTimeoutMs, waiter.signal)
       if (await isDispatchCancelledBeforeStart(dispatch)) return
       stoppedClient = waiter.stoppedClient
       if (signal?.aborted) {
@@ -647,6 +673,21 @@ export async function submit(
       }
       if (session._plannedTeardown || session._replacing || this.sessions.get(session.sessionKey) !== session) {
         throw Object.assign(new Error('SYSTEM_INTERRUPT'), { code: 'SYSTEM_INTERRUPT' })
+      }
+      if (!released && !stoppedClient && isSessionAutoCompacting(session.sessionKey)) {
+        const waitMs = opts?._autoCompactWaitTimeoutMs ?? AUTO_COMPACT_WAIT_TIMEOUT_MS
+        if (cancelInFlightAutoCompaction(session, waitMs)) {
+          const graceMs = Math.min(AUTO_COMPACT_CANCEL_GRACE_MS, Math.max(50, waitMs))
+          released = await waitForAutoCompaction(session.sessionKey, graceMs, waiter.signal)
+          if (await isDispatchCancelledBeforeStart(dispatch)) return
+          stoppedClient = waiter.stoppedClient
+          if (signal?.aborted) {
+            throw Object.assign(new Error('DURABLE_DISPATCH_UNAVAILABLE'), { code: 'DURABLE_DISPATCH_UNAVAILABLE' })
+          }
+          if (session._plannedTeardown || session._replacing || this.sessions.get(session.sessionKey) !== session) {
+            throw Object.assign(new Error('SYSTEM_INTERRUPT'), { code: 'SYSTEM_INTERRUPT' })
+          }
+        }
       }
       if (!released && !stoppedClient) throw compactionInProgress()
     } finally {

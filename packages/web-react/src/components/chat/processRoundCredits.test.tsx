@@ -1,7 +1,12 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
-import { ProcessDisclosure, processRoundCredits, type ProcessSection } from "./ProcessDisclosure";
+import { ArtifactInspectContext } from "../tool/context";
+import {
+  ProcessDisclosure,
+  processRoundCredits,
+  type ProcessSection,
+} from "./ProcessDisclosure";
 
 afterEach(cleanup);
 
@@ -119,5 +124,96 @@ describe("assistant receipts are not task results", () => {
       expect(screen.queryByTestId("process-glyph-done")).toBeNull();
     }
     expect(screen.getByTestId("process-round-credits").textContent).toContain("5 积分");
+  });
+});
+
+describe("ProcessDisclosure sealedPrefixSig", () => {
+  test("前序段非末条并行工具晚完成或补齐输出/错误时，刷新改动文件数与步骤耗时", () => {
+    const openPane = vi.fn();
+
+    const baseTs = 1_700_000_000_000;
+    const earlyToolRunning: ChatMessage = {
+      id: "tool-early",
+      role: "tool",
+      toolName: "Write",
+      text: "Write",
+      ts: baseTs,
+      _completed: false,
+      partialJson: "",
+    };
+    const lateToolDone: ChatMessage = {
+      id: "tool-last",
+      role: "tool",
+      toolName: "Read",
+      text: "Read",
+      ts: baseTs + 100,
+      _completed: true,
+      completedAt: baseTs + 500,
+      output: "ok",
+    };
+    const tailNarrative: ChatMessage = {
+      id: "narr-tail",
+      role: "assistant",
+      text: "正在汇总结果",
+      ts: baseTs + 600,
+    };
+
+    const buildSections = (early: ChatMessage): ProcessSection<ChatMessage>[] => [
+      {
+        key: "sec-tools",
+        narrative: false,
+        goal: false,
+        items: [early, lateToolDone],
+        messages: [early, lateToolDone],
+      },
+      {
+        key: "sec-tail",
+        narrative: true,
+        goal: false,
+        items: [tailNarrative],
+        messages: [tailNarrative],
+      },
+    ];
+
+    const renderView = (early: ChatMessage) => (
+      <ArtifactInspectContext.Provider value={{ openPane }}>
+        <ProcessDisclosure
+          sections={buildSections(early)}
+          active
+          open
+          setOpen={() => {}}
+          detailOpen={() => true}
+          setDetailOpen={() => {}}
+          renderItem={() => null}
+          keyOf={(item) => item.id}
+          messagesOf={(item) => [item]}
+          activity={{ startedAt: baseTs, agentName: "助手" }}
+        />
+      </ArtifactInspectContext.Provider>
+    );
+
+    const { rerender } = render(renderView(earlyToolRunning));
+    expect(screen.queryByTestId("process-pane-changes")).toBeNull();
+    expect(screen.queryByTestId("process-group-duration")).toBeNull();
+
+    // 前序段首条工具晚完成（末条 tool-last 保持不变）：改动文件数与步骤耗时必须刷新
+    const earlyToolFinished: ChatMessage = {
+      ...earlyToolRunning,
+      _completed: true,
+      completedAt: baseTs + 2_500,
+      output: "written",
+      partialJson: JSON.stringify({ file_path: "/home/agent/demo.ts", content: "export const x = 1;\n" }),
+    };
+    rerender(renderView(earlyToolFinished));
+    expect(screen.getByTestId("process-pane-changes").textContent).toMatch(/改动\s*1 个文件/);
+    expect(screen.getByTestId("process-group-duration").textContent).toBe("2.9 秒");
+
+    // 若该前序工具后续转为 error，改动文件数也随之回退刷新
+    const earlyToolFailed: ChatMessage = {
+      ...earlyToolFinished,
+      error: true,
+    };
+    rerender(renderView(earlyToolFailed));
+    expect(screen.queryByTestId("process-pane-changes")).toBeNull();
   });
 });

@@ -3,7 +3,7 @@ import { test, type TestContext } from "node:test"
 import { canHandoffLocalVolumes } from "../agent-sandbox/handoffVolumes.js"
 import { verifyLocalVolumes } from "../agent-sandbox/v3supervisor/localVolumeContinuity.js"
 import type { ResumedOwner } from "../agent-sandbox/v3supervisor/hostMoveProof.js"
-import type { V3ContainerStatus, V3SupervisorDeps } from "../agent-sandbox/v3supervisor/types.js"
+import { supervisorLog, type V3ContainerStatus, type V3SupervisorDeps } from "../agent-sandbox/v3supervisor/types.js"
 
 const labels = {
   "com.openclaude.v3.managed": "1",
@@ -137,18 +137,54 @@ test("wrong volume metadata, newer same-name replacements and missing rebind evi
   }, { sources: { ...names, data: prior.Mountpoint }, signal: new AbortController().signal }), /local user volumes/)
 })
 
-test("a hung volume inspection actively aborts; no later volume request or success after expiry", async t => {
+test("a hung volume inspection actively aborts all concurrent requests; no later volume request or success after expiry", async t => {
   const f = fixture(t)
-  let signal: AbortSignal | undefined
+  const signals: AbortSignal[] = []
   let calls = 0
   f.docker.getVolume = () => ({
     inspect: ({ abortSignal }) => {
-      signal = abortSignal
+      signals.push(abortSignal)
       calls++
       return new Promise<never>(() => {})
     },
   })
   assert.equal(await f.probe(), false)
-  assert.equal(signal?.aborted, true)
-  assert.equal(calls, 1)
+  assert.equal(calls, volumes.length)
+  assert.ok(signals.every(s => s.aborted))
+})
+
+test("OCV5-1659: five volume inspects run concurrently within handoff budget and log warnings on failure", async t => {
+  const f = fixture(t)
+  let inFlight = 0
+  let maxInFlight = 0
+  f.docker.getVolume = (name: string) => ({
+    inspect: async () => {
+      inFlight++
+      maxInFlight = Math.max(maxInFlight, inFlight)
+      await new Promise(resolve => setTimeout(resolve, 150))
+      inFlight--
+      return f.data.get(name)!
+    },
+  })
+  // 5 x 150ms = 750ms serially would exceed the 500ms budget; Promise.all completes in ~150ms.
+  assert.equal(await f.probe(), true)
+  assert.equal(maxInFlight, volumes.length)
+
+  const warnCalls: Array<{ msg: string; meta: Record<string, unknown> | undefined }> = []
+  const origWarn = supervisorLog.warn
+  supervisorLog.warn = ((msg: string, meta?: Record<string, unknown>) => {
+    warnCalls.push({ msg, meta })
+  }) as typeof supervisorLog.warn
+  try {
+    f.docker.getContainer = () => ({
+      inspect: async () => { throw new Error("docker daemon transient error") },
+    })
+    assert.equal(await f.probe(), false)
+    assert.ok(
+      warnCalls.some(c => c.msg === "local volume handoff preflight failed" && String(c.meta?.err).includes("docker daemon transient error")),
+      "canHandoffLocalVolumes must log warning on failure instead of silently swallowing",
+    )
+  } finally {
+    supervisorLog.warn = origWarn
+  }
 })

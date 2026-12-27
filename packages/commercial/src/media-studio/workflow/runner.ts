@@ -2270,10 +2270,14 @@ async function runComposeCutNode(
   }
 
   const keepVideoAudio = input.node.config.keepVideoAudio === true
-  const rawClipAudioGain = Number(input.node.config.clipAudioGainDb)
+  const rawGainVal = input.node.config.clipAudioGainDb
+  const rawClipAudioGain =
+    rawGainVal === undefined || rawGainVal === null || rawGainVal === ''
+      ? Number.NaN
+      : Number(rawGainVal)
   const clipAudioGainDb = keepVideoAudio
     ? Number.isFinite(rawClipAudioGain)
-      ? round2(Math.max(-30, Math.min(-6, rawClipAudioGain)))
+      ? round2(Math.max(-30, Math.min(0, rawClipAudioGain)))
       : -18
     : undefined
 
@@ -2780,6 +2784,8 @@ async function dispatchWorkflowNode(
         '当前没有可用的图像生成模型通道，请先配置或切换图像服务',
       )
     }
+    const rawAspect = str(node.config.aspect)
+    const isFlowImageAspect = rawAspect === '4:3' || rawAspect === '3:4'
     const aspect = toAspect(node.config.aspect, projectAspect)
     const maxRefs =
       picked.provider.id === gptImageAdapter.adapter ||
@@ -2798,6 +2804,9 @@ async function dispatchWorkflowNode(
       ...(picked.model ? { model: picked.model } : {}),
       prompt,
       aspect,
+      ...(isFlowImageAspect && studioFlowChannel(picked.provider.adapter)?.kind === 'image'
+        ? { flow: { mode: op === 'image.edit' ? 'i2i' : 't2i', aspect: rawAspect } }
+        : {}),
       ...(mediaInputs.length > 0 ? { inputs: mediaInputs } : {}),
     }
     return runProviderMediaNode(deps, task, signal, {
@@ -2808,7 +2817,7 @@ async function dispatchWorkflowNode(
       req,
       mediaKind: 'image',
       progressLabel: `正在调用 ${picked.provider.label} 生成图像...`,
-      extraOutput: { aspect, prompt },
+      extraOutput: { aspect: isFlowImageAspect ? rawAspect : aspect, prompt },
     })
   }
 

@@ -332,6 +332,7 @@ public final class ChatScreen extends FrameLayout {
     public void clearTransientCaches() {
         parsedCache.evictAll();
         signedMediaCache.evictAll();
+        approvalUiDecisions.clear();
     }
 
     public void releaseActiveMediaPlayers() {
@@ -402,6 +403,7 @@ public final class ChatScreen extends FrameLayout {
             new HashMap<String, Map<String, String>>();
     private final Set<String> expandedCodeBlockKeys = new HashSet<String>();
     private final Set<String> wrappedCodeBlockKeys = new HashSet<String>();
+    private final Map<String, String> approvalUiDecisions = new HashMap<String, String>();
     private MediaPlayer activeAudioPlayer = null;
     private String activeAudioKey = "";
     private Runnable activeAudioProgressRunnable = null;
@@ -2431,7 +2433,8 @@ public final class ChatScreen extends FrameLayout {
             retryWrap.addView(excl, exLp);
 
             TextView retryLbl = new TextView(ctx);
-            retryLbl.setText("点按重发");
+            boolean isCompactErr = ChatStreamController.isCompactInProgressCode(msg.errorCode);
+            retryLbl.setText(isCompactErr ? "整理中未送达 · 点按重发" : "点按重发");
             retryLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
             retryLbl.setTextColor(palette.danger);
             retryWrap.addView(retryLbl);
@@ -4805,7 +4808,7 @@ public final class ChatScreen extends FrameLayout {
         }
 
         if ("ui_card".equals(block.type)) {
-            return buildUiCardView(block.uiType, block.uiPayloadJson, block.text);
+            return buildUiCardView(block.uiType, block.uiPayloadJson, block.text, blockKey);
         }
 
         if ("openui".equals(block.type)) {
@@ -4818,7 +4821,7 @@ public final class ChatScreen extends FrameLayout {
         if ("code".equals(block.type)) {
             String langLower = block.language == null ? "" : block.language.trim().toLowerCase(Locale.US);
             if ("ui".equals(langLower)) {
-                return buildUiCardView("", block.text, block.text);
+                return buildUiCardView("", block.text, block.text, blockKey);
             }
             if ("openui".equals(langLower)) {
                 return buildInteractiveViewCard(extractInteractiveViewTitle(block.text), extractInteractiveViewSummary(block.text));
@@ -4970,7 +4973,7 @@ public final class ChatScreen extends FrameLayout {
         return card;
     }
 
-    private View buildUiCardView(String uiType, String payloadJson, String fallbackText) {
+    private View buildUiCardView(String uiType, String payloadJson, String fallbackText, String blockKey) {
         String raw = (payloadJson != null && !payloadJson.trim().isEmpty())
                 ? payloadJson.trim()
                 : (fallbackText == null ? "" : fallbackText.trim());
@@ -4995,7 +4998,7 @@ public final class ChatScreen extends FrameLayout {
             return buildBrowserHandoffCard(obj);
         }
         if ("task_approval".equals(type) || "system_proposal".equals(type) || "governance_approval".equals(type)) {
-            return buildApprovalUiCard(type, obj);
+            return buildApprovalUiCard(type, obj, blockKey);
         }
         if ("callout".equals(type)) {
             return buildUiCalloutCard(obj);
@@ -5192,11 +5195,114 @@ public final class ChatScreen extends FrameLayout {
         return card;
     }
 
+    private static boolean isApprovalStatusSettled(String localDecision, String statusRaw) {
+        if (localDecision != null && !localDecision.isEmpty()) {
+            return true;
+        }
+        String st = statusRaw == null ? "" : statusRaw.trim().toLowerCase(Locale.US);
+        return "approved".equals(st)
+                || "accepted".equals(st)
+                || "applied".equals(st)
+                || "confirmed".equals(st)
+                || "done".equals(st)
+                || "completed".equals(st)
+                || "rejected".equals(st)
+                || "denied".equals(st)
+                || "cancelled".equals(st)
+                || "canceled".equals(st)
+                || "expired".equals(st);
+    }
+
+    private static boolean isApprovalStatusApproved(String localDecision, String statusRaw) {
+        if ("approved".equals(localDecision)) {
+            return true;
+        }
+        if ("rejected".equals(localDecision)) {
+            return false;
+        }
+        String st = statusRaw == null ? "" : statusRaw.trim().toLowerCase(Locale.US);
+        return "approved".equals(st)
+                || "accepted".equals(st)
+                || "applied".equals(st)
+                || "confirmed".equals(st)
+                || "done".equals(st)
+                || "completed".equals(st);
+    }
+
+    private static String formatApprovalStatusLabel(String localDecision, String statusRaw) {
+        if ("approved".equals(localDecision)) {
+            return "已批准";
+        }
+        if ("rejected".equals(localDecision)) {
+            return "已拒绝";
+        }
+        String st = statusRaw == null ? "" : statusRaw.trim().toLowerCase(Locale.US);
+        if ("approved".equals(st)
+                || "accepted".equals(st)
+                || "applied".equals(st)
+                || "confirmed".equals(st)
+                || "done".equals(st)
+                || "completed".equals(st)) {
+            return "已批准";
+        }
+        if ("rejected".equals(st) || "denied".equals(st)) {
+            return "已拒绝";
+        }
+        if ("cancelled".equals(st) || "canceled".equals(st)) {
+            return "已取消";
+        }
+        if ("expired".equals(st)) {
+            return "已过期";
+        }
+        if ("pending".equals(st) || "waiting".equals(st) || "waiting_human".equals(st) || "backlog".equals(st)) {
+            return "待确认";
+        }
+        return "";
+    }
+
+    private String lookupApprovalDecision(String cardKey, String refKey) {
+        if (refKey != null && !refKey.isEmpty()) {
+            String byRef = approvalUiDecisions.get(refKey);
+            if (byRef != null && !byRef.isEmpty()) {
+                return byRef;
+            }
+        }
+        if (cardKey != null && !cardKey.isEmpty()) {
+            String byCard = approvalUiDecisions.get(cardKey);
+            if (byCard != null && !byCard.isEmpty()) {
+                return byCard;
+            }
+        }
+        return "";
+    }
+
+    private void recordApprovalDecision(String cardKey, String refKey, String decision) {
+        if (cardKey != null && !cardKey.isEmpty()) {
+            approvalUiDecisions.put(cardKey, decision);
+        }
+        if (refKey != null && !refKey.isEmpty()) {
+            approvalUiDecisions.put(refKey, decision);
+        }
+    }
+
+    private void styleApprovalStatusBadge(TextView badgeTv, String label, boolean settled, boolean approved) {
+        if (label == null || label.isEmpty()) {
+            badgeTv.setVisibility(GONE);
+            return;
+        }
+        badgeTv.setText(label);
+        badgeTv.setVisibility(VISIBLE);
+        int fg = approved ? palette.success : (settled ? palette.faint : palette.warning);
+        int bg = approved ? palette.successSoft : (settled ? palette.hover : palette.warningSoft);
+        badgeTv.setTextColor(fg);
+        badgeTv.setBackground(ThemePalette.rounded(bg, 0, 0, ThemePalette.dp(getContext(), 999)));
+    }
+
     /**
      * Clean 1dp bordered .oc-iui-card approval block for task_approval / system_proposal / governance_approval.
      * Uses .oc-icon-badge-warning + craft "拒绝 / 批准执行" buttons (strictly zero 3dp left thick bar).
      */
-    private View buildApprovalUiCard(String type, JSONObject obj) {
+    private View buildApprovalUiCard(String type, JSONObject obj, String blockKey) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
         float r14 = ThemePalette.dp(ctx, 14);
@@ -5205,12 +5311,34 @@ public final class ChatScreen extends FrameLayout {
         String fallbackTitle = "system_proposal".equals(type)
                 ? "系统设置变更确认"
                 : ("governance_approval".equals(type) ? "高风险操作审批" : "任务审批确认");
-        final String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""), fallbackTitle);
+        final String title = firstNonEmpty(obj.optString("title", ""), obj.optString("heading", ""),
+                obj.optString("name", ""), fallbackTitle);
         String summary = firstNonEmpty(obj.optString("summary", ""), obj.optString("impact", ""),
                 obj.optString("description", ""), obj.optString("reason", ""), obj.optString("message", ""),
                 "该操作需要你确认后才会执行。");
-        final String refId = firstNonEmpty(obj.optString("id", ""), obj.optString("identifier", ""),
-                obj.optString("reference", ""));
+        final String refId = firstNonEmpty(
+                obj.optString("ticketId", ""),
+                obj.optString("ticket_id", ""),
+                obj.optString("proposalId", ""),
+                obj.optString("proposal_id", ""),
+                obj.optString("identifier", ""),
+                obj.optString("reference", ""),
+                obj.optString("id", ""));
+        final String rawStatus = obj.optString("status", "").trim();
+        final String approveLabel = firstNonEmpty(obj.optString("approveLabel", ""),
+                obj.optString("approve_label", ""), "批准执行");
+        final String rejectLabel = firstNonEmpty(obj.optString("rejectLabel", ""),
+                obj.optString("reject_label", ""), "拒绝");
+
+        String sidPrefix = (activeSessionId != null ? activeSessionId : "") + "|ap|";
+        final String refKey = refId.isEmpty() ? "" : (sidPrefix + "ref|" + refId);
+        final String cardKey = (blockKey != null && !blockKey.isEmpty())
+                ? (sidPrefix + "blk|" + blockKey)
+                : (sidPrefix + "sig|" + type + "|" + title + "|" + summary.hashCode());
+        String localDecision = lookupApprovalDecision(cardKey, refKey);
+        boolean settled = isApprovalStatusSettled(localDecision, rawStatus);
+        boolean approved = isApprovalStatusApproved(localDecision, rawStatus);
+        String statusLabel = formatApprovalStatusLabel(localDecision, rawStatus);
 
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -5254,6 +5382,17 @@ public final class ChatScreen extends FrameLayout {
         titleTv.setTextColor(palette.fg);
         titleRow.addView(titleTv, new LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f));
 
+        final TextView badgeTv = new TextView(ctx);
+        badgeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        badgeTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        badgeTv.setPadding(ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 2),
+                ThemePalette.dp(ctx, 7), ThemePalette.dp(ctx, 2));
+        LinearLayout.LayoutParams bdgLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        bdgLp.leftMargin = ThemePalette.dp(ctx, 8);
+        styleApprovalStatusBadge(badgeTv, statusLabel, settled, approved);
+        titleRow.addView(badgeTv, bdgLp);
+
         TextView bodyTv = new TextView(ctx);
         bodyTv.setText(summary);
         bodyTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
@@ -5264,6 +5403,21 @@ public final class ChatScreen extends FrameLayout {
         bLp.topMargin = ThemePalette.dp(ctx, 8);
         card.addView(bodyTv, bLp);
 
+        final TextView statusTv = new TextView(ctx);
+        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        statusTv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
+        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
+                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        stLp.topMargin = ThemePalette.dp(ctx, 10);
+
+        if (settled) {
+            statusTv.setText(approved ? "✓ 已批准执行" : (statusLabel.isEmpty() ? "已处理" : statusLabel));
+            statusTv.setTextColor(approved ? palette.success : palette.faint);
+            statusTv.setVisibility(VISIBLE);
+            card.addView(statusTv, stLp);
+            return card;
+        }
+
         final LinearLayout btnRow = new LinearLayout(ctx);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams brLp = new LinearLayout.LayoutParams(
@@ -5271,20 +5425,17 @@ public final class ChatScreen extends FrameLayout {
         brLp.topMargin = ThemePalette.dp(ctx, 12);
         card.addView(btnRow, brLp);
 
-        final TextView statusTv = new TextView(ctx);
         statusTv.setVisibility(GONE);
-        statusTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
-                LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
-        stLp.topMargin = ThemePalette.dp(ctx, 10);
         card.addView(statusTv, stLp);
 
-        TextView rejectBtn = makeActionButton(ctx, "拒绝", false);
+        TextView rejectBtn = makeActionButton(ctx, rejectLabel, false);
         rejectBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticConfirm(v);
+                recordApprovalDecision(cardKey, refKey, "rejected");
                 btnRow.setVisibility(GONE);
+                styleApprovalStatusBadge(badgeTv, "已拒绝", true, false);
                 statusTv.setText("已拒绝");
                 statusTv.setTextColor(palette.faint);
                 statusTv.setVisibility(VISIBLE);
@@ -5298,12 +5449,14 @@ public final class ChatScreen extends FrameLayout {
         rjLp.rightMargin = ThemePalette.dp(ctx, 8);
         btnRow.addView(rejectBtn, rjLp);
 
-        TextView approveBtn = makeActionButton(ctx, "批准执行", true);
+        TextView approveBtn = makeActionButton(ctx, approveLabel, true);
         approveBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
                 ThemePalette.hapticConfirm(v);
+                recordApprovalDecision(cardKey, refKey, "approved");
                 btnRow.setVisibility(GONE);
+                styleApprovalStatusBadge(badgeTv, "已批准", true, true);
                 statusTv.setText("✓ 已批准执行");
                 statusTv.setTextColor(palette.success);
                 statusTv.setVisibility(VISIBLE);
@@ -7065,7 +7218,10 @@ public final class ChatScreen extends FrameLayout {
             banner.addView(icon, icLp);
 
             TextView tv = new TextView(ctx);
-            tv.setText("正在整理长对话上下文，几秒后即可继续发送");
+            String compactMsg = (message != null && !message.trim().isEmpty())
+                    ? message.trim()
+                    : "正在整理长对话上下文，本次消息未送达，请几秒后点按消息重试";
+            tv.setText(compactMsg);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             tv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
             tv.setTextColor(palette.warning);

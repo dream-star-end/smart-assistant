@@ -76,10 +76,18 @@ export async function verifyLocalVolumes(
   handoff?: { sources: V3VolumeBundle; signal: AbortSignal },
 ): Promise<void> {
   assertLocalVolumeHost(deps, uid, owner.host)
-  for (const [role, name] of Object.entries(names)) {
-    handoff?.signal.throwIfAborted()
-    const options = handoff ? { abortSignal: handoff.signal } : undefined
-    const info = await deps.docker.getVolume(name).inspect(options).catch(() => undefined)
+  handoff?.signal.throwIfAborted()
+  const entries = Object.entries(names) as Array<[keyof V3VolumeBundle, string]>
+  const options = handoff ? { abortSignal: handoff.signal } : undefined
+  const inspected = await Promise.all(
+    entries.map(async ([role, name]) => ({
+      role,
+      name,
+      info: await deps.docker.getVolume(name).inspect(options).catch(() => undefined),
+    })),
+  )
+  handoff?.signal.throwIfAborted()
+  for (const { role, name, info } of inspected) {
     const created = Date.parse((info as { CreatedAt?: string } | undefined)?.CreatedAt ?? "")
     if (!info || info.Name !== name || info.Driver !== "local" || info.Scope !== "local" ||
         info.Labels?.[V3_MANAGED_LABEL_KEY] !== "1" || info.Labels[V3_UID_LABEL_KEY] !== String(uid) ||
@@ -87,11 +95,11 @@ export async function verifyLocalVolumes(
         !Number.isFinite(created) || !Number.isFinite(owner.observedAt) || created > owner.observedAt) {
       unavailable(uid, owner.host, "unverified_" + role)
     }
-    if (handoff && info.Mountpoint !== handoff.sources[role as keyof V3VolumeBundle]) {
+    if (handoff && info.Mountpoint !== handoff.sources[role]) {
       unavailable(uid, owner.host, "mount_mismatch_" + role)
     }
     if (owner.rebound && !await matchesReboundVolume(owner.rebound.owner,
-        role as keyof V3VolumeBundle, info, owner.rebound.firstUse).catch(() => false)) {
+        role, info, owner.rebound.firstUse).catch(() => false)) {
       unavailable(uid, owner.host, "replaced_" + role)
     }
   }

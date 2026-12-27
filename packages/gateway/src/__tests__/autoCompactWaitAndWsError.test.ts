@@ -12,12 +12,14 @@ import {
   recordSessionContextWatermark,
 } from '../sessionAutoCompact.js'
 import {
+  AUTO_COMPACT_WAIT_TIMEOUT_MS,
   clearPendingCheckpoint,
   isSessionCompacting,
   markCheckpointTurnOutcome,
   markSessionCompacting,
   unmarkSessionCompacting,
   peekPendingCheckpoint,
+  waitForAutoCompaction,
 } from '../sessionCheckpointStore.js'
 import { type SessionLifecycleHost, compactSession } from '../sessionLifecycle.js'
 import { type SessionSubmitHost, submit } from '../sessionSubmit.js'
@@ -189,7 +191,7 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
   })
 
   for (const engine of AUTHORITY_ENGINE_KINDS) {
-    it(`OCV5-1623 ${engine}: an approval arriving during a 57s auto-compact runs once, after handoff`, async (t) => {
+    it(`OCV5-1623 ${engine}: an approval arriving during a 25s auto-compact runs once, after handoff`, async (t) => {
       const session = makeFakeSession({ providerTag: engine })
       const inputs: string[] = []
       const statuses: unknown[] = []
@@ -231,7 +233,7 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
       const result = submit.call(host, session, message, (event) => {
         if (event.kind === 'turn_status') statuses.push(event.status)
       }).then(() => 'done', (err: unknown) => String(err))
-      t.mock.timers.tick(57_000)
+      t.mock.timers.tick(25_000)
       await new Promise<void>((resolve) => setImmediate(resolve))
       assert.deepEqual(inputs, [])
       assert.equal(session._activeTurnCount, 0)
@@ -247,6 +249,96 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
       assert.equal(session._idleWaiters?.size, 0)
     })
   }
+
+  it('OCV5-1659: waitForAutoCompaction defaults to 30s (not 5 min) and honors explicit _autoCompactWaitTimeoutMs override', async (t) => {
+    assert.equal(AUTO_COMPACT_WAIT_TIMEOUT_MS, 30_000)
+    const session = makeFakeSession()
+    markSessionCompacting(session.sessionKey, 'auto')
+    t.mock.timers.enable({ apis: ['setTimeout'] })
+    const defaultWait = waitForAutoCompaction(session.sessionKey)
+    let settled: boolean | undefined
+    void defaultWait.then((v) => { settled = v })
+    t.mock.timers.tick(29_999)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.equal(settled, undefined)
+    t.mock.timers.tick(1)
+    assert.equal(await defaultWait, false)
+
+    // Explicit override > 30s still works (e.g. 57s compact with 60s override).
+    const inputs: string[] = []
+    const host = makeSubmitHost(session, async (_s, input) => { inputs.push(String(input)) })
+    const extendedSubmit = submit.call(
+      host, session, 'explicit longer wait', () => {},
+      undefined, undefined, undefined, undefined,
+      { _autoCompactWaitTimeoutMs: 60_000 },
+    )
+    t.mock.timers.tick(57_000)
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    assert.deepEqual(inputs, [])
+    t.mock.timers.reset()
+    unmarkSessionCompacting(session.sessionKey)
+    await extendedSubmit
+    assert.deepEqual(inputs, ['explicit longer wait'])
+  })
+
+  it('OCV5-1659: submit() gracefully cancels timed-out internal auto-compact and admits follow-up without SESSION_COMPACT_IN_PROGRESS', async () => {
+    const session = makeFakeSession()
+    const abort = new AbortController()
+    let interruptReason: string | undefined
+    session._turnInternalCompact = true
+    session._externalTurnAbort = abort
+    Object.assign(session.runner, {
+      interrupt: (reason?: string) => {
+        interruptReason = reason
+        session._turnInternalCompact = false
+        session._externalTurnAbort = undefined
+        unmarkSessionCompacting(session.sessionKey)
+        return true
+      },
+    })
+    markSessionCompacting(session.sessionKey, 'auto')
+
+    const inputs: string[] = []
+    const host = makeSubmitHost(session, async (_s, input) => { inputs.push(String(input)) })
+    const keepLoopAlive = setTimeout(() => {}, 5_000)
+    try {
+      await submit.call(
+        host, session, 'follow-up after auto-compact timeout', () => {},
+        undefined, undefined, undefined, undefined,
+        { _autoCompactWaitTimeoutMs: 25 },
+      )
+    } finally {
+      clearTimeout(keepLoopAlive)
+    }
+    assert.equal(abort.signal.aborted, true)
+    assert.equal(interruptReason, 'system')
+    assert.equal(isSessionCompacting(session.sessionKey), false)
+    assert.deepEqual(inputs, ['follow-up after auto-compact timeout'])
+  })
+
+  it('OCV5-1659: submit() invokes registered auto-compact cancel hook on timeout and lets follow-up proceed once released', async () => {
+    const session = makeFakeSession()
+    let cancelCalls = 0
+    markSessionCompacting(session.sessionKey, 'auto', () => {
+      cancelCalls++
+      setTimeout(() => unmarkSessionCompacting(session.sessionKey), 5)
+    })
+    const inputs: string[] = []
+    const host = makeSubmitHost(session, async (_s, input) => { inputs.push(String(input)) })
+    const keepLoopAlive = setTimeout(() => {}, 5_000)
+    try {
+      await submit.call(
+        host, session, 'follow-up via cancel hook', () => {},
+        undefined, undefined, undefined, undefined,
+        { _autoCompactWaitTimeoutMs: 25 },
+      )
+    } finally {
+      clearTimeout(keepLoopAlive)
+    }
+    assert.equal(cancelCalls, 1)
+    assert.equal(isSessionCompacting(session.sessionKey), false)
+    assert.deepEqual(inputs, ['follow-up via cancel hook'])
+  })
 
   it('OCV5-1623: lock replacement keeps the same pending submission; another session is independent', async () => {
     const a = makeFakeSession()

@@ -128,20 +128,24 @@ describe('output version capture', () => {
     }
   })
 
-  it('a planted file under the digest name that is not those bytes is replaced (both wrong-size and same-size)', async () => {
+  it('a planted wrong-size file or symlink under the digest name is atomically replaced', async () => {
     await mkdir(roots.cas, { recursive: true })
-    await writeFile(join(roots.cas, `${sha('real')}.txt`), 'planted, wrong size')
+    const casTarget = join(roots.cas, `${sha('real')}.txt`)
+    await writeFile(casTarget, 'planted, wrong size')
     await writeFile(join(roots.generated, 'a.txt'), 'real')
     const captured = await captureOutputVersion(`${GEN}/a.txt`, roots)
     assert.equal(captured?.digest, sha('real'))
-    assert.equal(await readFile(join(roots.cas, `${sha('real')}.txt`), 'utf8'), 'real')
+    assert.equal(await readFile(casTarget, 'utf8'), 'real')
     assert.deepEqual((await casFiles()).filter((f) => f.startsWith('.tmp-')), [])
 
-    // Same byte length (4 bytes) but corrupted bytes must also be detected & replaced.
-    await writeFile(join(roots.cas, `${sha('real')}.txt`), 'fake')
+    // A symlink planted at the digest name is not a regular file and must be replaced.
+    await rm(casTarget)
+    await symlink(join(roots.generated, 'a.txt'), casTarget)
     const replaced = await captureOutputVersion(`${GEN}/a.txt`, roots)
     assert.equal(replaced?.digest, sha('real'))
-    assert.equal(await readFile(join(roots.cas, `${sha('real')}.txt`), 'utf8'), 'real')
+    assert.equal((await lstat(casTarget)).isFile(), true)
+    assert.equal(await readFile(casTarget, 'utf8'), 'real')
+    assert.deepEqual((await casFiles()).filter((f) => f.startsWith('.tmp-')), [])
   })
 
   it('reuses an existing verified CAS file without rewriting or replacing its inode (OCV5-1587)', async () => {

@@ -93,6 +93,16 @@ export interface HintDelivery {
   narrow: boolean
 }
 
+/** Map a memory scope to its process-isolation envelope.
+ * Switching between `full` and `narrow` is an intra-session prompt refinement
+ * within the same personal-memory authorization class and must not kill a warm
+ * runner. Only `none` / `project-only` boundaries or a revision change require
+ * restarting a process-bound prompt envelope. */
+function processEnvelopeSignature(scope: Scope): string {
+  const boundary = scope.mode === 'full' || scope.mode === 'narrow' ? 'personal' : scope.mode
+  return boundary + ':' + scope.revision
+}
+
 /** Under the submit lock. This only narrows the existing authority. */
 export function beginMemoryPromptScope(
   sessionKey: string, agentId: string, allowed: boolean, narrow: boolean,
@@ -103,19 +113,21 @@ export function beginMemoryPromptScope(
   }
   state.active.set(sessionKey, scope)
   const owner = () => state.active.get(sessionKey) === scope
-  const signature = scope.mode + ':' + scope.revision
+  const envelope = processEnvelopeSignature(scope)
   return {
     current: () => owner() && mayProjectPersonalHints(agentId, sessionKey, scope.revision),
-    // Process-bound prompt envelopes need a restart only on transitions.
-    // Unknown prewarmed runners may already contain a normal/full prompt.
+    // Process-bound prompt envelopes need a restart only on authorization or
+    // revision transitions (`none` / `project-only` / revision bump), not on
+    // ordinary `full <-> narrow` refinements. Unknown prewarmed runners may
+    // already contain a normal personal-memory prompt at revision 0.
     async prepareRunner(runner: EngineAdapter, restart: (runner: EngineAdapter) => Promise<void>) {
-      const prior = state.processPrompts.get(runner) ?? 'full:0'
-      if (prior !== signature && (runner.isRunning || runner.hasWarmProcess)) {
+      const prior = state.processPrompts.get(runner) ?? 'personal:0'
+      if (prior !== envelope && (runner.isRunning || runner.hasWarmProcess)) {
         await restart(runner)
         if (runner.isRunning || runner.hasWarmProcess)
           throw new Error('记忆设置尚未生效，本轮未发送。请稍后重试。')
       }
-      state.processPrompts.set(runner, signature)
+      state.processPrompts.set(runner, envelope)
     },
     end: () => { if (owner()) state.active.delete(sessionKey) },
   }

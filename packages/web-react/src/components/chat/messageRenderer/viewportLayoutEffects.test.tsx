@@ -1,13 +1,14 @@
-import { render } from '@testing-library/react'
-import { useRef } from 'react'
-import { describe, expect, it, vi } from 'vitest'
-import type { VisibleVirtualRowAnchor } from '../../../lib/chat/archivePaging'
-import { createPaintGeometry } from './paintGeometry'
-import type { FindPinState, FollowBottomControllerRef, SyncPaintRangeFn } from './types'
+import { fireEvent, render } from "@testing-library/react";
+import { useRef } from "react";
+import { describe, expect, it, vi } from "vitest";
+import type { VisibleVirtualRowAnchor } from "../../../lib/chat/archivePaging";
+import { createPaintGeometry } from "./paintGeometry";
+import type { FindPinState, FollowBottomControllerRef, ForcedPaintRangeState, SyncPaintRangeFn } from "./types";
 import {
   useListResizeFollowLayoutEffect,
   useRowMeasureAndSpanAnchorLayoutEffect,
-} from './viewportLayoutEffects'
+} from "./viewportLayoutEffects";
+import { useScrollPaintRangeEffect } from "./viewportScrollEffects";
 
 function Harness({
   paintStart,
@@ -311,4 +312,131 @@ describe('useListResizeFollowLayoutEffect (R2 reflow reduction)', () => {
       globalThis.ResizeObserver = origRO
     }
   })
+
+  it("clears stale lastViewportAnchorRef when returning to sticky auto-follow (resize, row-measure, and scroll effects)", () => {
+    let roCallback: ResizeObserverCallback | null = null;
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        roCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+    }
+    const origRO = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = FakeResizeObserver as unknown as typeof ResizeObserver;
+    try {
+      const scrollParent = document.createElement("div");
+      const scrollToBottom = vi.fn();
+      const followBottomRef: FollowBottomControllerRef = {
+        current: true,
+        scrollToBottom,
+        isInteracting: () => false,
+      };
+      const cache = new Map<string, number>();
+      const paintGeometry = createPaintGeometry(cache);
+      const staleAnchor: VisibleVirtualRowAnchor = {
+        key: "tape:old-row",
+        top: 42,
+        scrollTop: 120,
+        scrollHeight: 1000,
+        dataIndex: "2",
+      };
+      const anchorBox = { current: staleAnchor as VisibleVirtualRowAnchor | null };
+
+      function StickyAnchorHarness({
+        following,
+        version,
+      }: {
+        following: boolean;
+        version: number;
+      }) {
+        followBottomRef.current = following;
+        const listRootRef = useRef<HTMLDivElement | null>(null);
+        const viewportPreserveLockRef = useRef(false);
+        const findPinRef = useRef<FindPinState | null>(null);
+        const rowHeightCacheRef = useRef(cache);
+        const syncPaintRangeRef = useRef<SyncPaintRangeFn | null>(null);
+        const lastPaintSpanRef = useRef({ start: 0, end: 10 });
+        const followBottomRefBox = useRef<FollowBottomControllerRef | undefined>(followBottomRef);
+        followBottomRefBox.current = followBottomRef;
+        const visibleCountRef = useRef(10);
+        const visibleKeysRef = useRef<string[]>([]);
+        const pinStartRef = useRef<number | undefined>(undefined);
+        const forcedPaintRangeRef = useRef<ForcedPaintRangeState | null>(null);
+
+        useListResizeFollowLayoutEffect({
+          paintGeometry,
+          scrollParent,
+          followBottomRef,
+          windowVersion: version,
+          messagesLength: 10,
+          listRootRef,
+          viewportPreserveLockRef,
+          findPinRef,
+          lastViewportAnchorRef: anchorBox,
+          rowHeightCacheRef,
+          syncPaintRangeRef,
+        });
+
+        useRowMeasureAndSpanAnchorLayoutEffect({
+          paintGeometry,
+          paintStart: 0,
+          paintEnd: 10,
+          scrollParent,
+          windowVersion: version,
+          sessionId: "s-sticky-clear",
+          visibleItemsLength: 10,
+          listRootRef,
+          rowHeightCacheRef,
+          syncPaintRangeRef,
+          lastPaintSpanRef,
+          followBottomRefBox,
+          viewportPreserveLockRef,
+          findPinRef,
+          lastViewportAnchorRef: anchorBox,
+        });
+
+        useScrollPaintRangeEffect({
+          paintGeometry,
+          scrollParent,
+          windowVersion: version,
+          sessionId: "s-sticky-clear",
+          messagesLength: 10,
+          listRootRef,
+          visibleCountRef,
+          visibleKeysRef,
+          followBottomRefBox,
+          rowHeightCacheRef,
+          pinStartRef,
+          lastViewportAnchorRef: anchorBox,
+          forcedPaintRangeRef,
+          syncPaintRangeRef,
+          setPaintRange: () => {},
+        });
+
+        return <div ref={listRootRef} data-timeline-window-count="10" />;
+      }
+
+      const { rerender } = render(<StickyAnchorHarness following version={0} />);
+      // Initial mount under sticky auto-follow clears stale anchor
+      expect(anchorBox.current).toBeNull();
+
+      // Simulate stale anchor left behind before a ResizeObserver tick under sticky auto-follow
+      anchorBox.current = staleAnchor;
+      (roCallback as ResizeObserverCallback | null)?.([], {} as ResizeObserver);
+      expect(anchorBox.current).toBeNull();
+
+      // Simulate manual scroll back to bottom (sticky auto-follow becomes true on scroll event)
+      anchorBox.current = staleAnchor;
+      fireEvent.scroll(scrollParent);
+      expect(anchorBox.current).toBeNull();
+
+      // Simulate layout re-measure under sticky auto-follow
+      anchorBox.current = staleAnchor;
+      rerender(<StickyAnchorHarness following version={1} />);
+      expect(anchorBox.current).toBeNull();
+    } finally {
+      globalThis.ResizeObserver = origRO;
+    }
+  });
 })

@@ -95,13 +95,12 @@ test('MCP disconnect and turn end explicitly deny, including concurrent numeric 
   for (const p of h.prompts) assert.equal(h.respond(p), false)
 })
 
-test('MCP rejects OAuth, unsupported forms, sensitive fields and unbound requests without persisting secrets', () => {
+test('MCP rejects OAuth, unsupported forms and unbound requests without persisting secrets', () => {
   for (const invalid of [
     { mode: 'url', url: 'https://example.invalid/auth?token=x' },
     { mode: 'openai/form' }, { requestedSchema: {} }, { requestedSchema: { type: 'object', properties: { pin: {} } } },
     { turnId: null }, { turnId: 'wrong' }, { threadId: 'wrong' }, { _meta: {} },
-    { _meta: { ...params._meta, tool_params: { api_key: 'sample' } } },
-    { _meta: { ...params._meta, tool_params: { target: 'https://example.invalid/?code=sample' } } },
+    { _meta: { ...params._meta, tool_params: ['not-an-object'] } },
   ]) {
     const h = harness()
     h.send(invalid)
@@ -118,6 +117,61 @@ test('MCP rejects OAuth, unsupported forms, sensitive fields and unbound request
     assert.deepEqual(h.writes[0]?.result, denied)
     assert.equal(h.prompts.length, 0)
   }
+})
+
+test('MCP formats rich non-secret args, redacts secrets, and truncates long payloads instead of silent decline', () => {
+  const uuid = '550e8400-e29b-41d4-a716-446655440000'
+  const gitSha = '0123456789abcdef0123456789abcdef01234567'
+  const h1 = harness()
+  h1.send({
+    _meta: {
+      ...params._meta,
+      tool_params: {
+        url: 'https://github.com/org/repo/issues/123?tab=readme&page=2',
+        uuid,
+        commit: gitSha,
+        title: '中文标题（含标点：a=1&b=2）\n第二行',
+        score: 3.14,
+        nested: { tags: ['a', 'b'] },
+      },
+    },
+  })
+  assert.equal(h1.writes.length, 0)
+  assert.equal(h1.prompts.length, 1)
+  const p1 = h1.prompts[0]!.request.input.prompt
+  assert.match(p1, /https:\/\/github\.com\/org\/repo\/issues\/123\?tab=readme&page=2/)
+  assert.match(p1, new RegExp(uuid))
+  assert.match(p1, new RegExp(gitSha))
+  assert.ok(p1.length <= 360)
+
+  const h2 = harness()
+  h2.send({
+    _meta: {
+      ...params._meta,
+      tool_params: {
+        api_key: 'super-secret-value',
+        uri: 'https://example.invalid/hook?token=leak-token&ok=1',
+        note: 'Bearer jwt-secret-123 and sk-proj-999 and ghp_abc123 and xoxb-555 and task-123',
+      },
+    },
+  })
+  assert.equal(h2.writes.length, 0)
+  assert.equal(h2.prompts.length, 1)
+  const p2 = h2.prompts[0]!.request.input.prompt
+  assert.match(p2, /\[已隐藏\]/)
+  assert.match(p2, /ok=1/)
+  assert.match(p2, /task-123/)
+  assert.doesNotMatch(JSON.stringify([h2.tape, h2.prompts]), /super-secret-value|leak-token|jwt-secret-123|sk-proj-999|ghp_abc123|xoxb-555/)
+
+  const h3 = harness()
+  const manyParams: Record<string, unknown> = {}
+  for (let i = 0; i < 14; i++) manyParams[`field_${i}`] = `长内容_${'甲'.repeat(150)}`
+  h3.send({ _meta: { ...params._meta, tool_params: manyParams } })
+  assert.equal(h3.writes.length, 0)
+  assert.equal(h3.prompts.length, 1)
+  const p3 = h3.prompts[0]!.request.input.prompt
+  assert.ok(p3.includes('…'))
+  assert.ok(p3.length <= 360)
 })
 
 test('MCP rejects deny, mismatched input, stale turns, expired grants and changed catalogs', () => {

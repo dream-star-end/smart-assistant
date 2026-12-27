@@ -790,12 +790,13 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   sendPermissionResponse(_requestId: string, _response: unknown): boolean { return false }
   getPartialSnapshot(): PartialSnapshot { return snapshotOf(this.active) }
   get pendingToolCalls(): number { return this.active?.pendingToolIds.size ?? 0 }
-  get idleWatchdogActivityAt(): number {
+  get idleWatchdogActivityAt(): number | undefined {
     const ctx = this.active
-    let at = this.lastActivityAt
-    if (ctx && !ctx.terminal && !ctx.abandoned && !ctx.sawResult) {
-      for (const startedAt of ctx.boundedFileToolStartedAt.values()) at = Math.min(at, startedAt)
+    if (!ctx || ctx.terminal || ctx.abandoned || ctx.sawResult || ctx.boundedFileToolStartedAt.size === 0) {
+      return undefined
     }
+    let at = this.lastActivityAt
+    for (const startedAt of ctx.boundedFileToolStartedAt.values()) at = Math.min(at, startedAt)
     return at
   }
   get isRunning(): boolean { return !!this.active?.proc && !this.active.proc.killed && !this.active.terminal }

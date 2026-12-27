@@ -23,7 +23,8 @@ const owner: SystemActor = { userId: '3', role: 'admin', sessionId: 'owner-chat'
 const profileId = randomUUID()
 const model = 'antigravity-gemini-4-carbon-remote'
 
-async function harness(t: TestContext) {
+async function harness(t: TestContext, actorUid = '3') {
+  const actor: SystemActor = { ...owner, userId: actorUid }
   const target = {
     node_id: randomUUID(), label: 'test-node', generation: '53', auth_epoch: 'test-epoch',
     account_fingerprint: 'account-private', policy_sha: 'a'.repeat(64),
@@ -39,7 +40,8 @@ async function harness(t: TestContext) {
   const state = { admin: true, eligible: true, busy: false, started: 0, audits: 0, locked: 0 }
   const query = async (sql: string, params: unknown[]) => {
     if (sql.includes('FROM remote_agent_profiles')) {
-      assert.deepEqual(params, [profileId, '3'])
+      assert.equal(params[0], profileId)
+      assert.match(String(params[1]), /^[1-9][0-9]*$/)
       assert.match(sql, /p.driver_id = 'antigravity'/)
       assert.match(sql, /p.disabled_by IS NULL AND p.execution_ready = FALSE/)
       assert.match(sql, /n.disabled_by IS NULL/)
@@ -47,7 +49,7 @@ async function harness(t: TestContext) {
       if (sql.includes('FOR SHARE')) state.locked++
       return { rows: state.eligible && state.admin ? [target] : [] }
     }
-    assert.deepEqual(params, ['3'])
+    assert.match(String(params[0]), /^[1-9][0-9]*$/)
     assert.match(sql, /FROM users WHERE .*status='active' AND deleted_at IS NULL/)
     return { rows: state.admin ? [{ role: 'admin', ok: 1 }] : [] }
   }
@@ -65,7 +67,7 @@ async function harness(t: TestContext) {
     getJobStatus: () => state.busy ? job : null,
     startReverify: async (input, uid, check) => {
       assert.deepEqual(input, { profileId })
-      assert.equal(uid, 3)
+      assert.equal(uid, Number(actorUid))
       assert.ok(check)
       guard = check
       state.started++
@@ -75,7 +77,7 @@ async function harness(t: TestContext) {
   const registry = new SystemOperationRegistry(wrapLegacyWriteOperations(adminOperations({
     runner, authorize: makeAuthorizeSystemActor(runner), remoteDriverV4: () => api,
     reverifyAudit: async (ctx, action, id, _before, after) => {
-      assert.equal(ctx.adminId, '3')
+      assert.equal(ctx.adminId, actorUid)
       assert.equal(action, 'remote_pool.driver_v4_commissioning')
       assert.equal(id, profileId)
       assert.equal((after as { job_id: string }).job_id, job.jobId)
@@ -86,11 +88,11 @@ async function harness(t: TestContext) {
   const ledger = new SystemActionStore({ dbPath: join(dir, 'ledger.sqlite'), key: randomBytes(32) })
   const actions = new SystemActionsService(ledger, registry, randomUUID())
   t.after(async () => { ledger.close(); await rm(dir, { recursive: true, force: true }) })
-  const principal = { id: '3', role: 'admin' as const, accessJti: randomUUID(),
+  const principal = { id: actorUid, role: 'admin' as const, accessJti: randomUUID(),
     accessExpiresAt: 9_999_999_999, refreshFamilyId: randomUUID(), refreshSessionId: '301' }
   const prepare = async () => {
-    const card = await actions.prepare(owner, op, { profileId }, randomUUID())
-    const detail = await actions.detail('3', card.id, 'admin')
+    const card = await actions.prepare(actor, op, { profileId }, randomUUID())
+    const detail = await actions.detail(actorUid, card.id, 'admin')
     assert.equal(detail.preview?.riskTier, 'high')
     assert.equal(detail.preview?.price.kind, 'usage')
     assert.equal(detail.preview?.price.rates?.[0]?.value, '5.00 积分')
@@ -107,10 +109,10 @@ async function harness(t: TestContext) {
     assert.ok(guard)
     await guard(runner as unknown as PoolClient, policy, live)
   }
-  return { prepare, check, policy, state, actions, runner, registry, target, api, binding, probe }
+  return { actor, prepare, check, policy, state, actions, runner, registry, target, api, binding, probe }
 }
 
-test('personal signed V4 service + main owner only; high risk, no direct apply or policy parameters', async t => {
+test('personal signed V4 service + main admin (any valid uid); high risk, no direct apply or policy parameters', async t => {
   const { api, runner, registry, actions, state } = await harness(t)
   const deps = { runner, privacySupported: async () => true, remoteDriverV4: () => api }
   for (const isSelfhost of [undefined, false, true]) {
@@ -118,7 +120,15 @@ test('personal signed V4 service + main owner only; high risk, no direct apply o
     assert.equal(ops.some(o => o.id === op), isSelfhost === true)
   }
   assert.ok(!assembleSystemOperations({ ...deps, isSelfhost: true, flavor: 'prod' }).some(o => o.id === op))
-  for (const actor of [{ ...owner, userId: '4' }, { ...owner, agentId: 'worker' }, { ...owner, role: 'user' as const }]) {
+  // Any active personal-edition admin on main agent (not just hardcoded uid=3) is eligible.
+  const otherAdmin = { ...owner, userId: '4' }
+  assert.ok((await registry.catalog(otherAdmin)).items.some(o => o.id === op))
+  for (const actor of [
+    { ...owner, userId: '0' },
+    { ...owner, userId: 'not-a-uid' },
+    { ...owner, agentId: 'worker' },
+    { ...owner, role: 'user' as const },
+  ]) {
     assert.ok(!(await registry.catalog(actor)).items.some(o => o.id === op))
     await assert.rejects(registry.prepare(actor, op, { profileId }), { code: 'FORBIDDEN' })
   }
@@ -127,6 +137,16 @@ test('personal signed V4 service + main owner only; high risk, no direct apply o
   state.busy = true
   await assert.rejects(registry.prepare(owner, op, { profileId }), { code: 'CONFLICT' })
   assert.equal(state.started, 0)
+})
+
+test('non-uid-3 personal admin can prepare, confirm, and pass post-probe guard', async t => {
+  const { prepare, check, state } = await harness(t, '42')
+  const confirm = await prepare()
+  assert.equal((await confirm()).state, 'succeeded')
+  assert.equal(state.started, 1)
+  assert.equal(state.audits, 1)
+  await check()
+  assert.equal(state.locked, 1)
 })
 
 test('single approval starts only one job, records acceptance, and pins the post-probe grant', async t => {
@@ -166,10 +186,36 @@ test('role loss, manual disable, rotated account, generation change or budget ch
   const changed = await prepare()
   policy.maxCreditsPerRun++
   assert.equal((await changed()).state, 'failed')
-  target.auth_epoch = 'rotated'
+  // Different account_fingerprint requires fresh commissioning, not reverify.
+  target.account_fingerprint = 'different-account'
   await assert.rejects(prepare(), { code: 'CONFLICT' })
   assert.equal(state.started, 0)
   assert.equal(state.audits, 0)
+})
+
+test('auth_epoch refresh on same account allows reverify with clear preview, but mid-flight epoch drift still fails', async t => {
+  const { actor, actions, prepare, check, probe, state, target } = await harness(t)
+  target.auth_epoch = 'refreshed-epoch-2'
+  const card = await actions.prepare(actor, op, { profileId }, randomUUID())
+  const detail = await actions.detail(actor.userId, card.id, 'admin')
+  assert.match(detail.preview?.description ?? '', /登录态已刷新/)
+  assert.doesNotMatch(JSON.stringify(detail), /refreshed-epoch-2|account-private/)
+
+  // Mid-flight drift after prepare must fail confirmation.
+  const staleConfirm = await prepare()
+  target.auth_epoch = 'refreshed-epoch-3'
+  assert.equal((await staleConfirm()).state, 'failed')
+  assert.equal(state.started, 0)
+
+  // Fresh prepare on current epoch succeeds and pins the new epoch in the probe guard.
+  const confirm = await prepare()
+  assert.equal((await confirm()).state, 'succeeded')
+  assert.equal(state.started, 1)
+  await check({ ...probe, profileRow: { ...probe.profileRow, auth_epoch: 'refreshed-epoch-3' } })
+  await assert.rejects(
+    check({ ...probe, profileRow: { ...probe.profileRow, auth_epoch: 'stale-epoch' } }),
+    /TARGET_CHANGED/,
+  )
 })
 
 test('stale confirmation rolls back under the original budget lock before any policy write', async t => {

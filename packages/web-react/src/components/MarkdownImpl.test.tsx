@@ -561,20 +561,24 @@ test('OCV5-508 artifact anchors reuse signing and retain their label', async () 
   expect(container.querySelector('a a')).toBeNull();
 });
 
-test('OCV5-1577 glob shorthands and paths containing .. never enter media-sign batch or poison valid sibling images', async () => {
+test('OCV5-1577 glob shorthands and parent traversal paths never enter media-sign batch, while valid double-dot filenames are allowed', async () => {
   const { MediaSignProvider } = await import('./chat/media');
   const sign = vi.fn(async (paths: string[]) => {
-    if (paths.some((p) => p.includes('..') || p.includes('*'))) {
-      throw Object.assign(new Error('paths must not contain ..'), { status: 400, code: 'VALIDATION' });
+    if (paths.some((p) => /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(p) || p.includes('*'))) {
+      throw Object.assign(new Error('paths must not contain .. traversal'), { status: 400, code: 'VALIDATION' });
     }
     return Object.fromEntries(paths.map((p) => [p, `/api/media-signed?t=${encodeURIComponent(p)}`]));
   });
   const md = [
     '详见 `/home/agent/.openclaude/generated/pc-ui-u1..u6-*.png` 与 /home/agent/.openclaude/generated/pc-ui-u1..u6-*.png',
     '',
+    '穿越拦截：`/home/agent/.openclaude/generated/../secret.png` 与 `/home/agent/.openclaude/generated/a/../b.pdf`',
+    '',
     '/home/agent/.openclaude/generated/pc-ui-u1-atelier-palette-header.png',
     '',
-    '/home/agent/.openclaude/generated/pc-ui-u2-wide-editorial-canvas.png',
+    '/home/agent/.openclaude/generated/report..final.png',
+    '',
+    '交付：`/home/agent/.openclaude/generated/2026..2027.pdf`',
   ].join('\n');
 
   render(
@@ -586,9 +590,12 @@ test('OCV5-1577 glob shorthands and paths containing .. never enter media-sign b
   await waitFor(() => expect(sign).toHaveBeenCalledTimes(1));
   expect(sign.mock.calls[0]?.[0]).toEqual([
     '/home/agent/.openclaude/generated/pc-ui-u1-atelier-palette-header.png',
-    '/home/agent/.openclaude/generated/pc-ui-u2-wide-editorial-canvas.png',
+    '/home/agent/.openclaude/generated/report..final.png',
+    '/home/agent/.openclaude/generated/2026..2027.pdf',
   ]);
   expect(screen.getAllByText(/pc-ui-u1\.\.u6-\*\.png/).length).toBeGreaterThanOrEqual(2);
+  expect(screen.getByText('/home/agent/.openclaude/generated/../secret.png')).toBeInTheDocument();
+  expect(await screen.findByRole('link', { name: '2026..2027.pdf' })).toBeInTheDocument();
   expect(screen.queryByText('媒体加载中…')).not.toBeInTheDocument();
 });
 

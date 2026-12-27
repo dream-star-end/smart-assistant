@@ -350,7 +350,7 @@ function dispatchClientSessionItemRoute(
     })().catch(() => io.sendJson(res, 500, { error: 'patch failed' }))
     return true
   }
-  if (req.method === 'DELETE') return crudRoutes.handleDeleteClientSessionRoute(io, res, sessId, userId)
+  if (req.method === 'DELETE') return crudRoutes.handleDeleteClientSessionRoute(io, res, sessId, userId, url)
   return false
 }
 

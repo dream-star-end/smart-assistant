@@ -135,9 +135,11 @@ const CONTAINER_OPT_EXPORT_RE =
  * 检查不同 —— 那一版把 host volume 路径塞进 container-side 数据通路,语义错位 →
  * codex 合法路径全 drop。该 helper 是修正路径空间错位的根因 fix。
  */
+const PATH_TRAVERSAL_SEGMENT_RE = /(?:^|[\\/])\.\.(?:[\\/]|$)/
+
 export function isContainerPathAllowed(p: string): boolean {
   if (!(p.startsWith(CONTAINER_HOME_PREFIX) || p.startsWith(CONTAINER_TEMP_PREFIX) || CONTAINER_OPT_EXPORT_RE.test(p))) return false
-  if (p.includes('..')) return false
+  if (PATH_TRAVERSAL_SEGMENT_RE.test(p)) return false
   // 拒绝 NUL/control chars(`\x00-\x1F` + DEL `\x7F`)—— 路径若含这类字节会成为
   // log/header smuggling 与 fs API 兼容性陷阱。biome 误判正则中的控制字符为可疑,
   // 这里就是要显式匹配它们,加 ignore。
@@ -519,8 +521,8 @@ export function normalizeSignBatchInput(raw: unknown): NormalizePathsResult | No
     if (!isAbsolute) {
       return { ok: false, reason: 'bad-path', message: 'paths must be absolute' }
     }
-    if (p.includes('..')) {
-      return { ok: false, reason: 'bad-path', message: 'paths must not contain ..; ' }
+    if (PATH_TRAVERSAL_SEGMENT_RE.test(p)) {
+      return { ok: false, reason: 'bad-path', message: 'paths must not contain .. path segment' }
     }
     if (seen.has(p)) continue
     seen.add(p)

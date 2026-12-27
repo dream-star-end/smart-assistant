@@ -24,7 +24,6 @@ import { join } from 'node:path'
 import type { RemoteExecutionBackend } from '@openclaude/protocol'
 import { paths } from '@openclaude/storage'
 import type { AgentSession } from './sessionTypes.js'
-import { IDLE_TIMEOUT_DEFAULT_MS } from './engine/engineIdleTimeouts.js'
 import { log } from './sessionManagerLog.js'
 import { reconcileAntigravitySwarmDirectiveAfterCompaction } from './engine/antigravitySwarmDirective.js'
 import { isCc5ResumeId, parseCc5ResumeId } from './engine/cc5ResumeId.js'
@@ -48,9 +47,14 @@ const MAX_CONSUMED_GENERATIONS_HISTORY = 64
 
 export type SessionCompactionMode = 'manual' | 'auto'
 
+/** Tight bounded wait for background auto-compaction so follow-ups never stall for 5 min. */
+export const AUTO_COMPACT_WAIT_TIMEOUT_MS = 30_000 // limit-registered: gateway.session_checkpoint.auto_compact_wait_timeout_ms
+/** Short drain window after requesting graceful cancellation of a timed-out auto-compaction. */
+export const AUTO_COMPACT_CANCEL_GRACE_MS = 3_000
+
 const activeCompactions = new Map<
   string,
-  { mode: SessionCompactionMode; waiters: Set<() => void> }
+  { mode: SessionCompactionMode; waiters: Set<() => void>; cancel?: () => void }
 >()
 
 export function isSessionCompacting(sessionKey: string): boolean {
@@ -64,9 +68,30 @@ export function isSessionAutoCompacting(sessionKey: string): boolean {
 export function markSessionCompacting(
   sessionKey: string,
   mode: SessionCompactionMode = 'manual',
+  onCancel?: () => void,
 ): boolean {
   if (activeCompactions.has(sessionKey)) return false
-  activeCompactions.set(sessionKey, { mode, waiters: new Set() })
+  activeCompactions.set(sessionKey, {
+    mode,
+    waiters: new Set(),
+    ...(onCancel ? { cancel: onCancel } : {}),
+  })
+  return true
+}
+
+export function cancelAutoCompaction(sessionKey: string): boolean {
+  const entry = activeCompactions.get(sessionKey)
+  if (!entry || entry.mode !== 'auto' || !entry.cancel) return false
+  const cancel = entry.cancel
+  entry.cancel = undefined
+  try {
+    cancel()
+  } catch (err) {
+    log.warn('auto_compact_cancel_hook_failed', {
+      sessionKey,
+      err: err instanceof Error ? err.message : String(err),
+    })
+  }
   return true
 }
 
@@ -78,14 +103,14 @@ export function unmarkSessionCompacting(sessionKey: string): void {
 }
 
 /**
- * Wait for ownership, not for a guessed summary duration. Every generation wakes its
- * own subscribers. A successor can already own the mutex before our continuation runs.
- * The pre-execution watchdog must leave time for the pre-start stop fence (10 min);
- * it only retires this waiter, never unlocks the compactor or resubmits a message.
+ * Wait for ownership of an in-flight background auto-compaction up to `timeoutMs`
+ * (default 30s). Every generation wakes its own subscribers. A successor can already
+ * own the mutex before our continuation runs; retiring this waiter never unlocks the
+ * compactor directly.
  */
 export async function waitForAutoCompaction(
   sessionKey: string,
-  timeoutMs = IDLE_TIMEOUT_DEFAULT_MS,
+  timeoutMs = AUTO_COMPACT_WAIT_TIMEOUT_MS,
   signal?: AbortSignal,
 ): Promise<boolean> {
   const deadline = performance.now() + timeoutMs

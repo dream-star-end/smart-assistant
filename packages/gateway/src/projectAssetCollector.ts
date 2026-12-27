@@ -486,19 +486,31 @@ async function sumLargeCasBytes(casDir: string, thresholdBytes: number): Promise
   return total
 }
 
+async function isExistingCasFileCompatible(
+  finalPath: string,
+  expectedSize: number,
+): Promise<boolean> {
+  const existingSt = await lstat(finalPath).catch(() => null)
+  return Boolean(existingSt?.isFile() && existingSt.size === expectedSize)
+}
+
 async function publishCasVersionFile(
   tmp: string,
   finalPath: string,
-  digest: string,
   copied: number,
   casDir: string,
   quotaBytes: number,
 ): Promise<void> {
+  // Fast reuse: if an existing regular CAS file with the same digest name and
+  // byte size is already present, keep its inode without re-reading or rehashing.
+  if (await isExistingCasFileCompatible(finalPath, copied)) {
+    return
+  }
   if (copied > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES) {
     const usedLargeBytes = await sumLargeCasBytes(casDir, OUTPUT_VERSION_LARGE_THRESHOLD_BYTES)
     const existingSameDigest = await lstat(finalPath).catch(() => null)
     const alreadyCountedBytes =
-      existingSameDigest && existingSameDigest.isFile() && existingSameDigest.size > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES
+      existingSameDigest?.isFile() && existingSameDigest.size > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES
         ? existingSameDigest.size
         : 0
     if (usedLargeBytes - alreadyCountedBytes + copied > quotaBytes) {
@@ -509,9 +521,9 @@ async function publishCasVersionFile(
     await link(tmp, finalPath)
   } catch (err) {
     if ((err as { code?: string }).code !== 'EEXIST') throw err
-    // Same digest already stored. Anything that is not a regular file of the
-    // exact verified digest there is not those bytes: replace it.
-    if (!(await verifyExistingCasFile(finalPath, digest, copied))) {
+    // Same digest already stored concurrently, or a wrong-size/non-regular entry
+    // was planted at finalPath: reuse compatible regular file, otherwise replace.
+    if (!(await isExistingCasFileCompatible(finalPath, copied))) {
       await rename(tmp, finalPath)
     }
   }
@@ -534,32 +546,6 @@ async function hashFileHandle(
   return { digest: hash.digest('hex'), size }
 }
 
-async function verifyExistingCasFile(
-  finalPath: string,
-  expectedDigest: string,
-  expectedSize: number,
-): Promise<boolean> {
-  let existingSt: Awaited<ReturnType<typeof lstat>>
-  try {
-    existingSt = await lstat(finalPath)
-  } catch {
-    return false
-  }
-  if (!existingSt.isFile() || existingSt.size !== expectedSize) return false
-  let fh: FileHandle | null = null
-  try {
-    fh = await open(finalPath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK)
-    const st = await fh.stat()
-    if (!st.isFile() || st.size !== expectedSize) return false
-    const { digest, size } = await hashFileHandle(fh, expectedSize)
-    return size === expectedSize && digest === expectedDigest
-  } catch {
-    return false
-  } finally {
-    await fh?.close().catch(() => {})
-  }
-}
-
 async function probeExistingCasHit(
   src: FileHandle,
   name: string,
@@ -569,7 +555,7 @@ async function probeExistingCasHit(
   const { digest, size } = await hashFileHandle(src, maxCopyBytes)
   const finalName = `${digest}.${outputVersionExt(name)}`
   const finalPath = join(casDir, finalName)
-  if (await verifyExistingCasFile(finalPath, digest, size)) {
+  if (await isExistingCasFileCompatible(finalPath, size)) {
     return { size, digest, url: `/api/media/${finalName}` }
   }
   return null
@@ -622,13 +608,8 @@ async function copyIntoCas(
   casDir: string,
   maxCopyBytes: number = OUTPUT_VERSION_COPY_MAX_BYTES,
   largeQuotaCheck?: { usedBeforeCopy?: number; quotaBytes: number; lockAlreadyHeld: boolean },
-  opts?: { skipCasHitProbe?: boolean },
 ): Promise<CapturedOutputVersion> {
   await mkdir(casDir, { recursive: true })
-  if (!opts?.skipCasHitProbe) {
-    const hit = await probeExistingCasHit(src, name, casDir, maxCopyBytes)
-    if (hit) return hit
-  }
   const tmp = join(casDir, `.tmp-output-${process.pid}-${randomUUID()}`)
   const quotaBytes = largeQuotaCheck?.quotaBytes ?? OUTPUT_VERSION_LARGE_CAS_QUOTA_BYTES
   try {
@@ -681,10 +662,10 @@ async function copyIntoCas(
     const finalPath = join(casDir, finalName)
     if (copied > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES && !largeQuotaCheck?.lockAlreadyHeld) {
       await withLargeCasLock(casDir, async () => {
-        await publishCasVersionFile(tmp, finalPath, digest, copied, casDir, quotaBytes)
+        await publishCasVersionFile(tmp, finalPath, copied, casDir, quotaBytes)
       })
     } else {
-      await publishCasVersionFile(tmp, finalPath, digest, copied, casDir, quotaBytes)
+      await publishCasVersionFile(tmp, finalPath, copied, casDir, quotaBytes)
     }
     return { size: copied, digest, url: `/api/media/${finalName}` }
   } finally {
@@ -727,15 +708,17 @@ export async function captureOutputVersion(
     const quotaBytes = roots.largeVersionQuotaBytes ?? OUTPUT_VERSION_LARGE_CAS_QUOTA_BYTES
     if (st.size > OUTPUT_VERSION_LARGE_THRESHOLD_BYTES) {
       return await withLargeCasLock(roots.cas, async () => {
-        try {
-          const hit = await probeExistingCasHit(src, basename(containerPath), roots.cas, maxCopyBytes)
-          if (hit) return { ...hit, capturedAt: Math.round(st.mtimeMs) }
-        } catch (err) {
-          log.warn('output version CAS probe failed, registering the source path only', { containerPath }, err)
-          return { size: st.size }
-        }
         const usedLargeBytes = await sumLargeCasBytes(roots.cas, OUTPUT_VERSION_LARGE_THRESHOLD_BYTES)
         if (usedLargeBytes + st.size > quotaBytes) {
+          // Quota cannot fit a new large blob; only a single hash pass can reuse
+          // an already-stored CAS blob without writing temporary bytes to disk.
+          try {
+            const hit = await probeExistingCasHit(src, basename(containerPath), roots.cas, maxCopyBytes)
+            if (hit) return { ...hit, capturedAt: Math.round(st.mtimeMs) }
+          } catch (err) {
+            log.warn('output version CAS probe failed, registering the source path only', { containerPath }, err)
+            return { size: st.size }
+          }
           log.warn('large output version skipped due to CAS quota, registering source path only', {
             containerPath,
             size: st.size,
@@ -755,7 +738,6 @@ export async function captureOutputVersion(
               quotaBytes,
               lockAlreadyHeld: true,
             },
-            { skipCasHitProbe: true },
           )
           return { ...copied, capturedAt: Math.round(st.mtimeMs) }
         } catch (err) {

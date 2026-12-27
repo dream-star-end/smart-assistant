@@ -116,6 +116,15 @@ test('timeout and unavailable memory fail soft; expert by installed ID only', as
   assert.equal(state.append('',catalog),'')
 })
 
+test('slightly slower disk read (>8ms, <50ms) still completes turn recall instead of dropping memory', async () => {
+  const state = new AstraTurnRecall(MEMORY_FILE_RE)
+  await state.bind('云端审计', true, async () => {
+    await new Promise(resolve => setTimeout(resolve, 18))
+    return index()
+  })
+  assert.match(state.append('original', catalog), /\[云端审计\]\(memory\/cloud\.md\)/)
+})
+
 test('the live turn authority filters denied, expired, missing and unrelated pointers', async () => {
   const dir = join(home, 'agents/main')
   await mkdir(join(dir, 'memory'), { recursive: true })
