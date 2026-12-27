@@ -2,6 +2,7 @@
 // 具体子域存储拆分至 ./sessions/*.ts;本门面负责聚合跨层依赖(PgSessionsDeps)、装配
 // PgSessionsBackend 并保持原有全部具名导出与契约零变更。
 
+import { usesNativeFiniteContextEngine } from "@openclaude/protocol/modelHistory";
 import type { Pool, PoolClient } from "pg";
 import type {
   LosslessTurnTapeFinalizeRequest,
@@ -10,28 +11,30 @@ import type {
 import {
   scanUploadReferenceRows, hydrateUploadReferenceMessages,
   UPLOAD_REFERENCE_MAX_BYTES, UPLOAD_REFERENCE_MAX_MS, UPLOAD_REFERENCE_MAX_ROWS,
-} from "@openclaude/storage";
+  compareMessagesByOrder, deriveArchivedOrderSeqsForRead, deriveOrderSeqsForRead, MAX_SESSION_BYTES,
+  normalizeAndAssignOrderSeqs, LAST_MESSAGE_PREVIEW_TAIL_MAX, SESSION_LIST_LIMIT_MAX,
+  toLastMessagePreview, selectEngineContextSuffix, type MessageLike,
+} from "@openclaude/storage/session-read";
 import {
   ClientTimelineCursorStaleError, CHAT_PROJECT_COLOR_MAX, CHAT_PROJECT_INSTRUCTIONS_MAX,
   CHAT_PROJECT_PER_USER_LIMIT, PROJECT_ASSET_LIST_LIMIT_DEFAULT, PROJECT_ASSET_LIST_LIMIT_MAX,
   PROJECT_ASSET_SEARCH_LIMIT_DEFAULT, PROJECT_ASSET_SEARCH_LIMIT_MAX, PROJECT_ASSET_SEARCH_QUERY_MAX,
   PROJECT_ASSET_PER_PROJECT_LIMIT, PROJECT_ASSET_PINNED_INJECT_MAX, PROJECT_ASSET_VERSION_GROUP_SQL,
-  compareMessagesByOrder, deriveArchivedOrderSeqsForRead, deriveOrderSeqsForRead, MAX_SESSION_BYTES,
   hasInvisibleHistoryMutation, hasInvisibleMessageRemoval, mapClientSessionLastOutcome,
-  mergePreservingServerAuthored, normalizeAndAssignOrderSeqs, normalizeAndAssignSeqs,
+  mergePreservingServerAuthored, normalizeAndAssignSeqs,
   _warnSeqAnomaly, buildSearchSnippet, escapeLikePattern, normalizeChatProjectAssetSearch,
   parseBoardProjectId, assetsRevision, parseChatProjectName, parseChatProjectOptionalText,
   parseChatProjectSortOrder, parseChatProjectTemplate, parseDeletedManifest,
   CHAT_PROJECT_RESTORE_WINDOW_MS, parseProjectAssetCreateInput, parseProjectAssetName,
   parseProjectAssetProjectId, withVersionCount, parseSessionBatchInput, rankSessionSearchHits,
-  sanitizeProjectInstructions, LAST_MESSAGE_PREVIEW_TAIL_MAX, CLIENT_SESSION_UNREAD_OUTCOMES,
-  lastReadAtWatermarkMsSql, SESSION_BATCH_IDS_MAX, SESSION_LIST_LIMIT_MAX,
+  sanitizeProjectInstructions, CLIENT_SESSION_UNREAD_OUTCOMES,
+  lastReadAtWatermarkMsSql, SESSION_BATCH_IDS_MAX,
   SESSION_SEARCH_JSON_CANDIDATE_MAX, SESSION_SEARCH_JSON_EXPAND_MAX_BYTES,
-  SESSION_SEARCH_LIMIT_DEFAULT, SESSION_SEARCH_LIMIT_MAX, toLastMessagePreview,
+  SESSION_SEARCH_LIMIT_DEFAULT, SESSION_SEARCH_LIMIT_MAX,
   planAppendServerAuthored, planAppendServerAuthoredBatch, planReplaceServerAuthoredKeepingOrderSlots,
-  planCostPatch, planDelegateCostMerge, planSpillOverflow, selectEngineContextSuffix,
+  planCostPatch, planDelegateCostMerge, planSpillOverflow,
   _stripClientPutMessages, WechatAccountAlreadyBoundError,
-  type ChatProject, type MessageLike, type ServerAuthoredAppendResult,
+  type ChatProject, type ServerAuthoredAppendResult,
 } from "@openclaude/storage";
 import {
   canonicalPublishedAgentGroupRecordFingerprint, computeGoalTokensUsed,
@@ -111,10 +114,6 @@ import {
   createPgTapeRecordReader, listTurnTapeRecordsImpl,
 } from "./sessions/pgTapeRecordReader.js";
 import { createPgSessionReadAndArchiveStore } from "./sessions/pgSessionReadAndArchiveStore.js";
-
-function usesNativeFiniteContextEngine(engine: string | undefined): boolean {
-  return engine === "ccb" || engine === "codex" || engine === "grok";
-}
 
 function directTapeHeaderContinuation(
   header: { continuationOfTurnKey: string | null },

@@ -10,6 +10,11 @@
       "openclaude-precompiled": "./dist/index.js",
       "default": "./src/index.ts"
     },
+    "./session-read": {
+      "types": "./src/sessionRead.ts",
+      "openclaude-precompiled": "./dist/sessionRead.js",
+      "default": "./src/sessionRead.ts"
+    },
     "./launch": {
       "types": "./src/launch.ts",
       "openclaude-precompiled": "./dist/launch.js",

@@ -727,7 +727,8 @@
       "id": "gate-engine-execution-adapters",
       "title": "多推理引擎适配、常驻进程与流式解析",
       "modules": [
-        "gateway-engines"
+        "gateway-engines",
+        "gateway-box-resources"
       ],
       "journey": "调度层将轮次下发至 CCB / Antigravity / Codex / Cursor 等引擎适配器 → 启动或复用常驻子进程并挂载死锁守卫与流协议解析 → 向网关输出标准化的思考、文本、工具事件与用量回执",
       "expect": "各引擎适配器均可按统一事件协议产出流式响应，遇死锁或计划关闭时可安全回收进程而不拖垮网关",
@@ -1426,7 +1427,8 @@
         "storage-process-settings",
         "storage-provider-http",
         "storage-marketplace-http",
-        "storage-sync-binding"
+        "storage-sync-binding",
+        "storage-session-read"
       ],
       "journey": "网关与工具层读写会话时间线、FTS 中文检索、记忆归档、产物库、技能文件或权威代际状态 → storage 通过事务锁、代际编码、Outbox 与损坏探测（probeSessionsDbCorrupt）执行原子落盘 → 重启后状态可完整恢复且无并发写撕裂",
       "expect": "SQLite 会话/记忆与文件系统技能/产物库保持事务一致性，中文 FTS 检索准确，权威代际锁防并发覆盖，库损坏可被及时探测隔离",

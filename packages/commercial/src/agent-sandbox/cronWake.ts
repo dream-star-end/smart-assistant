@@ -15,19 +15,15 @@
  *
  * 时区语义(rescan 专属):容器进程 TZ=Asia/Shanghai,push 的绝对时刻天然正确;master 的
  * rescan 重算**不依赖进程时区**——nextRunAfter 用显式的上海挂钟视图(shanghaiWallView,
- * 固定 UTC+8 算术换算)喂 cronMatches,故 master 跑 UTC(现网形态)结果也与容器严格一致。
+ * 固定 UTC+8 算术换算)喂 matchesCronWallClock,故 master 跑 UTC(现网形态)结果也与容器严格一致。
  */
 
 import { promises as fsp } from "node:fs";
 import { join } from "node:path";
 
-import {
-  cronMatches,
-  isUserInitiatedCronJob,
-  validateCronSchedule,
-  type CronFile,
-  type CronJob,
-} from "@openclaude/gateway";
+import type { CronFile, CronJob } from "@openclaude/gateway";
+import { matchesCronWallClock, validateCronSchedule } from "@openclaude/gateway/cron-schedule";
+import { isUserInitiatedCronJob } from "@openclaude/gateway/cron-presentation";
 import { parse as parseYaml } from "yaml";
 
 import { isMasterEngineLocalTurnExempt } from "../configRegistry/turnRouting.js";
@@ -154,8 +150,8 @@ export function cronYamlPathForUser(
 /**
  * 上海挂钟视图。Asia/Shanghai 自 1991 年起固定 UTC+8、无夏令时,可精确算术换算:
  * 把 epoch 平移 +8h 后用 getUTC* 读取,得到的字段即上海挂钟字段,与进程时区无关。
- * cronMatches 只读 getMinutes/getHours/getDate/getMonth/getDay 五个 getter
- * (见 gateway cron.ts matchPart 调用点),故鸭子类型对象喂它是安全的。
+ * matchesCronWallClock 只读 getMinutes/getHours/getDate/getMonth/getDay 五个 getter
+ * (见 gateway contracts/cronSchedule.ts fieldMatches 调用点),故鸭子类型对象喂它是安全的。
  *
  * 这也是**不能直接 import gateway computeNextRun** 的原因:它按进程本地时区解释
  * 挂钟字段,容器(TZ=Asia/Shanghai)下正确,master(现网 UTC)上会偏 8 小时——
@@ -174,14 +170,14 @@ function shanghaiWallView(epochMs: number): Date {
 }
 
 /**
- * 复用 gateway cronMatches 求某 schedule 下一次触发(严格晚于 from,按上海挂钟解释)。
+ * 复用 gateway matchesCronWallClock 求某 schedule 下一次触发(严格晚于 from,按上海挂钟解释)。
  * 从下一整分钟边界起最多向前扫 1440 分钟找首个命中。**这不是第二套 cron 解析器**——
- * 解析权威仍是 cronMatches;这里只是它上面一层分钟迭代 glue + 显式时区视图。
+ * 解析权威仍是 matchesCronWallClock;这里只是它上面一层分钟迭代 glue + 显式时区视图。
  */
 function nextRunAfter(schedule: string, from: Date): Date | null {
   let epoch = Math.floor(from.getTime() / 60_000) * 60_000 + 60_000;
   for (let i = 0; i < 1440; i++, epoch += 60_000) {
-    if (cronMatches(schedule, shanghaiWallView(epoch))) return new Date(epoch);
+    if (matchesCronWallClock(schedule, shanghaiWallView(epoch))) return new Date(epoch);
   }
   return null;
 }
@@ -223,7 +219,7 @@ export function computeMinNextFire(cronYamlText: string, from: Date): MinNextFir
     if (!job || typeof job.schedule !== "string" || !isJobEnabled(job)) continue;
     if (!isUserInitiatedCronJob(job)) continue;
     jobsEnabled++;
-    // 非法 schedule(AI 幻觉出的 `60 25 * * *` 等)cronMatches 永不命中 → nextRunAfter 返 null,
+    // 非法 schedule(AI 幻觉出的 `60 25 * * *` 等)matchesCronWallClock 永不命中 → nextRunAfter 返 null,
     // 跳过(不拉低 min);validateCronSchedule 提前短路省 1440 次迭代。
     if (validateCronSchedule(job.schedule) !== null) continue;
     const next = nextRunAfter(job.schedule, from);

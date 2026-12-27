@@ -159,6 +159,15 @@ export function commercialRuntimeSettings(env: Env = process.env) {
   return { ...masterRequestSettings(env), OC_RUNTIME_CHANNEL: env.OC_RUNTIME_CHANNEL }
 }
 
+// Shared by transcript restore and the master sink. Do not trim or infer
+// either input; preserve the original channel's exact readiness semantics.
+export function masterChannelEndpoint(env: Env = masterRequestSettings()) {
+  const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL
+  const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
+  if (!baseUrl || !bearer) return null
+  return { baseUrl: baseUrl.replace(/\/+$/, ''), bearer }
+}
+
 export function masterSinkSettings(env: Env = process.env) {
   return { ...masterRequestSettings(env), OC_CAPSULE_RUNTIME_ENABLED: env.OC_CAPSULE_RUNTIME_ENABLED }
 }

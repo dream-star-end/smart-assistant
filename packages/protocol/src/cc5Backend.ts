@@ -1,5 +1,13 @@
+import {
+  type Cc5CanonicalModel,
+  isCc5CanonicalModel,
+  LEGACY_REMOTE_TRACKS,
+  matchesLegacyRemoteModel,
+} from './legacyRemoteTracks.js'
+export { type Cc5CanonicalModel, isCc5CanonicalModel } from './legacyRemoteTracks.js'
+
 /** Pure scope contract. Structural validation is never a substitute for an envelope signature. */
-export const CC5_INTERACTIVE_BACKEND = 'cc5-interactive-v1' as const
+export const CC5_INTERACTIVE_BACKEND = LEGACY_REMOTE_TRACKS.cc5.kind
 /** Default catalog id of the built-in remote target; a target/offer may declare another. */
 export const CC5_NATIVE_MODEL = 'box-claude-sonnet-5' as const
 
@@ -20,14 +28,6 @@ export interface Cc5BackendBindingScope {
 
 const SESSION_KEY = /^agent:[A-Za-z0-9_-]{1,64}:webchat:dm:[A-Za-z0-9_-]{8,50}(?![\s\S])/
 const OPERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![\s\S])/
-const MODEL = /^[a-z0-9][a-z0-9._-]{0,63}(?![\s\S])/
-
-/** A catalog model slug that a remote target or offer binds to. */
-export type Cc5CanonicalModel = string
-
-export function isCc5CanonicalModel(value: unknown): value is Cc5CanonicalModel {
-  return typeof value === 'string' && MODEL.test(value)
-}
 
 /** Only the one normal web-chat scope is supported; auxiliary/sessionless routes are excluded. */
 export function parseCc5ExecutionBackend(value: unknown): Cc5ExecutionBackend {
@@ -67,13 +67,13 @@ export function sameCc5ExecutionBackend(
 
 /** This checks the signed payload's semantics, but the caller must first establish its signature. */
 export function isCc5BackendAuthority(value: unknown): value is {
-  readonly engine: 'ccb'
+  readonly engine: typeof LEGACY_REMOTE_TRACKS.cc5.engine
   readonly canonicalModel: Cc5CanonicalModel
   readonly executionBackend: Cc5ExecutionBackend
 } {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const authority = value as Record<string, unknown>
-  return authority.engine === 'ccb' && isCc5CanonicalModel(authority.canonicalModel) &&
+  return matchesLegacyRemoteModel('cc5', authority) &&
     isCc5ExecutionBackend(authority.executionBackend)
 }
 
@@ -83,7 +83,7 @@ export function assertCc5BackendBinding(
   binding: Cc5BackendBindingScope,
   sessionKey: string = binding.sessionKey,
 ): asserts authority is {
-  readonly engine: 'ccb'
+  readonly engine: typeof LEGACY_REMOTE_TRACKS.cc5.engine
   readonly canonicalModel: Cc5CanonicalModel
   readonly executionBackend: Cc5ExecutionBackend
 } {

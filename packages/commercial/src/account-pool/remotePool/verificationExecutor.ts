@@ -8,10 +8,8 @@
  * 4. Container runtime identity & hash parity (`proveVerificationRuntime`)
  * 5. Lease renewal heartbeat every 30s (`renewDriverVerificationLease`)
  */
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { DriverWorkerClient, type RemotePoolRelay } from '@openclaude/gateway/remote-pool'
 import { type RemoteProbeSnapshot, validateRemoteProbeSnapshot } from '@openclaude/protocol'
 import {
   type RemoteDriverVerificationCaseLane,
@@ -25,7 +23,7 @@ import { assertVerificationRunAuthorized } from './verificationBudget.js'
 import { type VerificationSubLaneHandle, runAllVerificationCases } from './verificationCases.js'
 import { createDriverVerificationCatalog } from './verificationCatalog.js'
 import { DEFAULT_EVIDENCE_ROOT, writeArtifactSafely } from './verificationEvidence.js'
-import { createSubLaneOperations } from './verificationLaneHost.js'
+import { createSubLaneOperations, openVerificationWorkerSession } from './verificationLaneHost.js'
 import {
   proveVerificationContainer,
   proveVerificationRunLocalStopped,
@@ -38,7 +36,6 @@ import type {
   VerificationRunInput,
   VerificationWorkerController,
 } from './verificationTypes.js'
-import { createDockerWorkerController } from './verificationWorkerClient.js'
 
 export type {
   DriverVerificationExecutorDeps,
@@ -139,30 +136,13 @@ async function executeDriverVerificationRunInner(
   }, LEASE_RENEW_INTERVAL_MS)
   leaseTimer.unref()
 
-  const relays = new Map<string, RemotePoolRelay>()
   const openLanes = new Set<VerificationSubLaneHandle>()
-  const sharedWorker = new DriverWorkerClient(
-    deps.registryPath ? { registryPath: deps.registryPath } : {},
-  )
-  const journalRoot = mkdtempSync(join(tmpdir(), `oc-v4-verify-journal-${run.id.slice(0, 8)}-`))
-  const keyringEncoded: ReadonlyArray<readonly [string, string]> = [
-    ...deps.keyring().entries(),
-  ].map(([id, key]) => [id, Buffer.from(key).toString('base64')])
-
-  const workerCtrl = deps.fixtures?.spawnWorker
-    ? await deps.fixtures.spawnWorker({
-        dockerId: container.dockerId,
-        runId: run.id,
-        keyring: keyringEncoded,
-        relays,
-        localSandboxDir: deps.fixtures.localSandboxDir,
-      })
-    : await createDockerWorkerController({
-        dockerId: container.dockerId,
-        runId: run.id,
-        keyring: keyringEncoded,
-        relays,
-      })
+  const session = await openVerificationWorkerSession(deps, run.id, container.dockerId).catch((error) => {
+    leaseStopped = true
+    clearInterval(leaseTimer)
+    throw error
+  })
+  const { relays, sharedWorker, journalRoot, workerCtrl } = session
 
   const onAbort = () => {
     cancelledError = new Error('REMOTE_CUTOVER_DEADLINE_EXCEEDED')
@@ -222,6 +202,7 @@ async function executeDriverVerificationRunInner(
       snapshot: verifiedProbe,
       checkCancelled,
       openSubLane: laneOps.openSubLane,
+      beginUnobservedWriteCheck: laneOps.beginUnobservedWriteCheck,
       submitSubLaneTurn: async (lane, turnIndex, prompt, opts) => {
         const t = await laneOps.startSubLaneTurn(lane, turnIndex, prompt, opts)
         return await t.waitDone()
@@ -352,8 +333,6 @@ async function executeDriverVerificationRunInner(
         }
       }
     }
-    await workerCtrl.shutdown().catch(() => {})
-    await sharedWorker.close().catch(() => {})
-    rmSync(journalRoot, { recursive: true, force: true })
+    await session.close()
   }
 }

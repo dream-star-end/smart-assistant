@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
-import { PluginBlueprintError, compilePluginBlueprint } from '../marketplace/pluginBlueprint.js'
-import { prepareConnectorPublish } from '../marketplace/publishConnectorPipeline.js'
+import { PluginBlueprintError, compilePluginBlueprint } from '../connectors/spec/pluginBlueprint.js'
+import { prepareConnectorPublish } from '../connectors/spec/publishConnectorPipeline.js'
 
 function action(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {

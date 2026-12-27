@@ -1,131 +1,17 @@
-import type { MessageLike } from './types.js'
-
-export const isValidOrderSeq = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+import {
+  type MessageLike,
+  normalizeAndAssignOrderSeqs,
+} from '../sessionRead.js'
+export {
+  isValidOrderSeq,
+  compareMessagesByOrder,
+  normalizeAndAssignOrderSeqs,
+  deriveOrderSeqsForRead,
+  deriveArchivedOrderSeqsForRead,
+} from '../sessionRead.js'
 
 const isValidSeq = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-
-function tapeOrdinalOf(message: MessageLike): number | null {
-  if (typeof message._turnTapeId !== 'string' || message._turnTapeId.length === 0) return null
-  if (
-    typeof message._turnTapeOrdinal === 'number' &&
-    Number.isSafeInteger(message._turnTapeOrdinal) &&
-    message._turnTapeOrdinal >= 0
-  ) {
-    return message._turnTapeOrdinal
-  }
-  return null
-}
-
-/** Stable total order for persisted history. */
-export function compareMessagesByOrder(a: MessageLike, b: MessageLike): number {
-  const ao = isValidOrderSeq(a?._orderSeq) ? a._orderSeq : Number.MAX_SAFE_INTEGER
-  const bo = isValidOrderSeq(b?._orderSeq) ? b._orderSeq : Number.MAX_SAFE_INTEGER
-  if (ao !== bo) return ao - bo
-  const atape = tapeOrdinalOf(a)
-  const btape = tapeOrdinalOf(b)
-  const arank = a._turnTapeProcess === true ? 0 : atape !== null ? 1 : 2
-  const brank = b._turnTapeProcess === true ? 0 : btape !== null ? 1 : 2
-  if (arank !== brank) return arank - brank
-  if (atape !== null && btape !== null && atape !== btape) return atape - btape
-  const at = typeof a?.ts === 'number' && Number.isFinite(a.ts) ? a.ts : 0
-  const bt = typeof b?.ts === 'number' && Number.isFinite(b.ts) ? b.ts : 0
-  return at - bt
-}
-
-function normalizeOldOrderSeqs<T extends MessageLike>(
-  oldMsgs: readonly T[],
-  floor: number,
-  onWarn?: (message: string) => void,
-): { oldById: Map<string, T & { _orderSeq: number }>; nextAlloc: number } {
-  let maxExisting = floor
-  for (const message of oldMsgs) {
-    if (isValidOrderSeq(message?._orderSeq) && message._orderSeq > maxExisting) {
-      maxExisting = message._orderSeq
-    }
-  }
-  let alloc = maxExisting + 1
-  const seenOld = new Set<number>()
-  const duplicateOrderSeqs: number[] = []
-  const oldById = new Map<string, T & { _orderSeq: number }>()
-  for (const message of oldMsgs) {
-    const orderSeq = message?._orderSeq
-    let normalized: T & { _orderSeq: number }
-    if (isValidOrderSeq(orderSeq) && !seenOld.has(orderSeq)) {
-      seenOld.add(orderSeq)
-      normalized = message as T & { _orderSeq: number }
-    } else {
-      if (isValidOrderSeq(orderSeq)) duplicateOrderSeqs.push(orderSeq)
-      const assigned = alloc++
-      seenOld.add(assigned)
-      normalized = { ...message, _orderSeq: assigned } as T & { _orderSeq: number }
-    }
-    if (typeof normalized?.id === 'string' && !oldById.has(normalized.id)) {
-      oldById.set(normalized.id, normalized)
-    }
-  }
-  if (duplicateOrderSeqs.length > 0 && onWarn) {
-    const unique = [...new Set(duplicateOrderSeqs)].sort((a, b) => a - b)
-    onWarn(
-      `${duplicateOrderSeqs.length} row(s) carried duplicate _orderSeq in oldMsgs ` +
-        `(order ${unique.join(', ')}); kept first occurrence and reassigned duplicates`,
-    )
-  }
-  return { oldById, nextAlloc: alloc }
-}
-
-/** Freeze the independent history-order axis. */
-export function normalizeAndAssignOrderSeqs<T extends MessageLike>(
-  oldMsgs: readonly T[],
-  finalMsgs: readonly T[],
-  currentArchivedThroughOrderSeq = 0,
-  onWarn?: (message: string) => void,
-): { messages: T[]; maxOrderSeq: number } {
-  const floor = isValidOrderSeq(currentArchivedThroughOrderSeq)
-    ? currentArchivedThroughOrderSeq
-    : 0
-  const { oldById, nextAlloc } = normalizeOldOrderSeqs(oldMsgs, floor, onWarn)
-  let alloc = nextAlloc
-  const used = new Set<number>()
-  const stamped = finalMsgs.map((message, index) => {
-    const old = typeof message?.id === 'string' ? oldById.get(message.id) : undefined
-    let orderSeq = old?._orderSeq
-    if (!isValidOrderSeq(orderSeq) || used.has(orderSeq)) orderSeq = alloc++
-    used.add(orderSeq)
-    const value =
-      message._orderSeq === orderSeq ? message : ({ ...message, _orderSeq: orderSeq } as T)
-    return { value, index }
-  })
-  stamped.sort((a, b) => compareMessagesByOrder(a.value, b.value) || a.index - b.index)
-  let maxOrderSeq = floor
-  const messages = stamped.map(({ value }) => {
-    if (isValidOrderSeq(value._orderSeq) && value._orderSeq > maxOrderSeq) {
-      maxOrderSeq = value._orderSeq
-    }
-    return value
-  })
-  return { messages, maxOrderSeq }
-}
-
-export function deriveOrderSeqsForRead<T extends MessageLike>(
-  messages: readonly T[],
-  currentArchivedThroughOrderSeq = 0,
-): T[] {
-  return normalizeAndAssignOrderSeqs(messages, messages, currentArchivedThroughOrderSeq).messages
-}
-
-export function deriveArchivedOrderSeqsForRead<T extends MessageLike>(messages: readonly T[]): T[] {
-  return messages
-    .map((message) => {
-      if (isValidOrderSeq(message?._orderSeq)) return message
-      const legacy = message?._seq
-      return isValidOrderSeq(legacy) ? ({ ...message, _orderSeq: legacy } as T) : message
-    })
-    .map((value, index) => ({ value, index }))
-    .sort((a, b) => compareMessagesByOrder(a.value, b.value) || a.index - b.index)
-    .map(({ value }) => value)
-}
 
 const _SEQ_CONTENT_IGNORE_FIELDS = new Set(['_seq', '_orderSeq', 'status'])
 

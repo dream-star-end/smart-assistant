@@ -135,3 +135,21 @@ export function cronFrequencyError(schedule: string, max: number): string | null
   }
   return null
 }
+
+/** Match the five cron fields against the caller's wall clock, with no
+ * implicit time zone or access to the server's process environment. */
+export function matchesCronWallClock(expr: string, local: Pick<Date, 'getMinutes' | 'getHours' | 'getDate' | 'getMonth' | 'getDay'>): boolean {
+  const fields = expr.trim().split(/\s+/)
+  if (fields.length !== 5) return false
+  const vals = [
+    local.getMinutes(),
+    local.getHours(),
+    local.getDate(),
+    local.getMonth() + 1,
+    local.getDay(),
+  ]
+  for (let i = 0; i < 5; i++) {
+    if (!fieldMatches(fields[i], vals[i])) return false
+  }
+  return true
+}

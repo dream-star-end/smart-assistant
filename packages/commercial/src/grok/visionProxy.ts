@@ -47,8 +47,8 @@ import {
   makeContainerRequestVerifier,
   type ContainerIdentity,
   type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
-import { scopeFromAuthz, type UserModelAuthzLoader } from "../auth/userModelAuthz.js";
+} from "../crypto/containerVerifier.js";
+import { scopeFromAuthz, type UserModelAuthzLoader } from "../types/userModelScope.js";
 import { deriveEngineSessionId } from "../billing/codexFinalizer.js";
 import { settleDurableCodexBilling } from "../billing/durableCodexBilling.js";
 import {
@@ -67,8 +67,7 @@ import {
   type PreCheckRedis,
 } from "../billing/preCheck.js";
 import { abortInflightJournal, readJournalForTakeover, startInflightJournal } from "../billing/proxyBilling.js";
-import { query } from "../db/queries.js";
-import { classifyGrokRelayStatus } from "../http/internalGrokRelay.js";
+import { pickGrokAccountId, recordGrokAccountStatus } from "./accountFeedback.js";
 import {
   ensureRequestId,
   HttpError,
@@ -762,39 +761,6 @@ export async function listAvailableDirectorModels(
   return out;
 }
 
-async function defaultPickAccountId(): Promise<bigint | null> {
-  const result = await query<{ id: string }>(
-    `SELECT id::text AS id
-       FROM claude_accounts
-      WHERE provider = 'grok' AND status = 'active'
-      ORDER BY last_used_at ASC NULLS FIRST
-      LIMIT 1`,
-  );
-  const id = result.rows[0]?.id;
-  return id ? BigInt(id) : null;
-}
-
-async function defaultRecordStatus(accountId: bigint, statusCode: number): Promise<void> {
-  const outcome = classifyGrokRelayStatus(statusCode);
-  // 5xx is the provider, not this account. Do not bump fail_count for it.
-  if (outcome === "client_error" || outcome === "upstream") return;
-  if (outcome === "success") {
-    await query(
-      `UPDATE claude_accounts
-          SET success_count = success_count + 1, last_used_at = NOW(), last_error = NULL, updated_at = NOW()
-        WHERE id = $1 AND provider = 'grok'`,
-      [String(accountId)],
-    );
-    return;
-  }
-  await query(
-    `UPDATE claude_accounts
-        SET fail_count = fail_count + 1, last_used_at = NOW(), last_error = $2, updated_at = NOW()
-      WHERE id = $1 AND provider = 'grok'`,
-    [String(accountId), `grok_vision_http_${statusCode}`],
-  );
-}
-
 /** Result of one Grok Responses call made by master on behalf of a user (OCV5-591 A0). */
 export interface GrokRunResult {
   text: string;
@@ -1156,10 +1122,11 @@ async function executeStaticVisionFallback(input: {
 export function makeGrokRunner(
   deps: Omit<GrokVisionHandlerDeps, "identityRepo" | "newRequestId"> & DreamRunnerBinding,
 ): GrokRunner {
-  const pickAccountId = deps.pickAccountId ?? defaultPickAccountId;
+  const pickAccountId = deps.pickAccountId ?? pickGrokAccountId;
   const freshToken = deps.freshToken ?? ((id: bigint) => getFreshGrokAccessToken(id));
   const requestFn = deps.requestFn ?? ((url, init) => undiciRequest(url, init));
-  const recordStatus = deps.recordStatus ?? defaultRecordStatus;
+  const recordStatus = deps.recordStatus ??
+    ((id: bigint, status: number) => recordGrokAccountStatus("vision", id, status));
   const now = deps.now ?? Date.now;
   const runPreCheck = deps.preCheckWithCostFn ?? preCheckWithCost;
   const runStartJournal = deps.startInflightJournalFn ?? startInflightJournal;

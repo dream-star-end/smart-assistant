@@ -2,9 +2,12 @@
  * Sub-lane lifecycle operations for `remote-driver-v4` verification (`OCV5-749`, R12).
  */
 import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
-  type DriverWorkerClient,
+  DriverWorkerClient,
+  RemoteObservationGate,
   RemotePoolRelay,
   RemotePoolSshHost,
 } from '@openclaude/gateway/remote-pool'
@@ -40,6 +43,7 @@ import type {
   VerificationRunInput,
   VerificationWorkerController,
 } from './verificationTypes.js'
+import { createDockerWorkerController } from './verificationWorkerClient.js'
 
 function need(condition: unknown, code = 'REMOTE_VERIFICATION_EXECUTOR_FAILED'): asserts condition {
   if (!condition) throw new Error(code)
@@ -61,6 +65,76 @@ export function resolveVerificationTurnOutcome(
       (r.nativeStatus === 'interrupted' || r.turnReceiptV5?.status === 'interrupted'),
   )
   return interrupted ? 'interrupted' : 'executed_error'
+}
+
+/** A verification session owns its worker, per-lane relays and journal directory.
+ * Keep Docker orchestration and secret-bearing initialization out of the suite runner.
+ * Initialization can fail before any lane exists (e.g. worker startup failure). */
+export async function openVerificationWorkerSession(
+  deps: Pick<DriverVerificationExecutorDeps, 'registryPath' | 'keyring' | 'fixtures'>,
+  runId: string,
+  dockerId: string,
+) {
+  const relays = new Map<string, RemotePoolRelay>()
+  const sharedWorker = new DriverWorkerClient(
+    deps.registryPath ? { registryPath: deps.registryPath } : {},
+  )
+  let root: string | undefined
+  try {
+    const journalRoot = await mkdtemp(join(tmpdir(), `oc-v4-verify-journal-${runId.slice(0, 8)}-`))
+    root = journalRoot
+    const keyringEncoded: ReadonlyArray<readonly [string, string]> = [
+      ...deps.keyring().entries(),
+    ].map(([id, key]) => [id, Buffer.from(key).toString('base64')])
+
+    const workerCtrl = deps.fixtures?.spawnWorker
+      ? await deps.fixtures.spawnWorker({
+          dockerId,
+          runId,
+          keyring: keyringEncoded,
+          relays,
+          localSandboxDir: deps.fixtures.localSandboxDir,
+        })
+      : await createDockerWorkerController({
+          dockerId,
+          runId,
+          keyring: keyringEncoded,
+          relays,
+        })
+    return {
+      relays, sharedWorker, journalRoot, workerCtrl,
+      async close() {
+        await workerCtrl.shutdown().catch(() => {})
+        await sharedWorker.close().catch(() => {})
+        await rm(journalRoot, { recursive: true, force: true })
+      },
+    }
+  } catch (error) {
+    await sharedWorker.close().catch(() => {})
+    if (root) await rm(root, { recursive: true, force: true })
+    throw error
+  }
+}
+
+// The negative observation control must use a real gate and the lane's exact
+// scope. The suite still submits and evaluates the candidate call itself.
+function beginUnobservedWriteCheck(
+  lane: VerificationSubLaneHandle,
+): Pick<RemoteObservationGate, 'authorize'> {
+  const obsGate = new RemoteObservationGate(
+    {
+      operationId: lane.binding.operationId,
+      generation: lane.binding.generation,
+      profileId: lane.binding.profileId,
+      authEpoch: lane.binding.authEpoch,
+    },
+    new Set(['Write']),
+    () => {},
+    { authorizeTimeoutMs: 80 },
+  )
+  obsGate.bindSession('s1-unobserved-sess')
+  obsGate.beginTurn()
+  return obsGate
 }
 
 export function createSubLaneOperations(ctx: {
@@ -441,5 +515,5 @@ export function createSubLaneOperations(ctx: {
     }
   }
 
-  return { closeSubLane, openSubLane, startSubLaneTurn }
+  return { closeSubLane, openSubLane, startSubLaneTurn, beginUnobservedWriteCheck }
 }

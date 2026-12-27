@@ -64,7 +64,6 @@ import {
 } from './antigravityRouteContext.js'
 import { releaseInflight } from '../account-pool/policy/affinity.js'
 import type { AdvisorCodexAdmitRoute } from './advisorCodexAdmitRoute.js'
-import { isPlatformPresetPaused } from '../marketplace/seedPlatformAgents.js'
 
 const CODEX_PRECHECK_TOKEN_ESTIMATE = 64_000
 const REQUEST_ID_RE = /^[0-9a-f]{32}$/
@@ -79,6 +78,8 @@ export interface DelegateEngineCatalog {
 }
 
 export interface DelegateEngineBillingRuntimeDeps {
+  /** Boot-owned preset policy. Admission must check both slugs before any side effects. */
+  isPlatformPresetPaused: (slug: string) => boolean
   getPool: () => Pool
   preCheckRedis: PreCheckRedis
   /**
@@ -254,7 +255,7 @@ export function createDelegateEngineBillingRuntime(
         const engine = engineRaw as 'codex' | 'grok' | 'antigravity'
         const agentId = requireString(body, 'agentId', AGENT_ID_RE)
         const delegateAgentId = requireString(body, 'delegateAgentId', AGENT_ID_RE)
-        if (isPlatformPresetPaused(agentId) || isPlatformPresetPaused(delegateAgentId)) {
+        if (deps.isPlatformPresetPaused(agentId) || deps.isPlatformPresetPaused(delegateAgentId)) {
           throw new Error('DELEGATE_ENGINE_BILLING_AGENT_UNAVAILABLE')
         }
         const sessionKey = requireString(body, 'sessionKey', SESSION_ID_RE)

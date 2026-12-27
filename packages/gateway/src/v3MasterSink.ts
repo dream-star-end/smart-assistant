@@ -56,6 +56,7 @@
 
 import {
   commercialRuntimeSettings,
+  masterChannelEndpoint,
   masterSinkSettings,
   readFinalizeTimeoutMs,
   tapeRuntimeBatching,
@@ -125,10 +126,9 @@ export function isCommercialManagedRuntime(env: NodeJS.ProcessEnv = commercialRu
 
 /** Read env-driven config. Returns null when either env is missing. */
 export function readV3MasterSinkConfig(env: NodeJS.ProcessEnv = masterSinkSettings()): V3MasterSinkConfig | null {
-  const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL
-  const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
-  if (!baseUrl || !bearer) return null
-  return { baseUrl: baseUrl.replace(/\/+$/, ''), bearer, ...(env.OC_CAPSULE_RUNTIME_ENABLED === '0' ? { capsuleRuntimeDisabled: true } : {}) }
+  const endpoint = masterChannelEndpoint(env)
+  if (!endpoint) return null
+  return { ...endpoint, ...(env.OC_CAPSULE_RUNTIME_ENABLED === '0' ? { capsuleRuntimeDisabled: true } : {}) }
 }
 
 export interface AttemptSendDeps {

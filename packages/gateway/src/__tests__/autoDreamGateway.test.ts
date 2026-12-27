@@ -246,6 +246,38 @@ function makeClient() {
 }
 
 describe('Gateway Auto-Dream optimizer model runner', () => {
+  test('unknown and mismatched engines fail before either admission path or session creation', async () => {
+    for (const [model, engine] of [
+      ['gpt-5.6-terra', 'ccb'],
+      ['deepseek-v4-flash', 'codex'],
+      ['MiniMax-M3', 'codex'],
+      ['minimax-m3', 'ccb'],
+    ] as const) {
+      const { gateway, calls } = makeGateway(model)
+      const { client, calls: clientCalls } = makeClient()
+      Object.defineProperty(gateway, '_localExecution', {
+        value: {
+          resolveLocalExecutionIfEnforced: async () => ({ canonicalModel: model, engine }),
+        },
+      })
+      await assert.rejects(
+        gateway._runAutoDreamOptimizerModel({
+          runId: 'misroute',
+          callId: 'misroute:0',
+          agentId: 'main',
+          userId: '247',
+          model,
+          prompt: 'audit',
+          phase: 'map',
+        }, client),
+        /AUTO_DREAM_MODEL_ENGINE_MISMATCH/,
+      )
+      assert.equal(clientCalls.admit, 0)
+      assert.equal(clientCalls.retryPending, 0)
+      assert.equal(calls.getOrCreate.length, 0)
+    }
+  })
+
   test('DeepSeek and MiniMax use CCB proxy billing without Codex admission', async () => {
     for (const model of ['deepseek-v4-flash', 'MiniMax-M3']) {
       const { gateway, calls } = makeGateway(model)

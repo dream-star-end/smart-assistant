@@ -1,5 +1,5 @@
 import type { SessionSnapshot } from '@openclaude/protocol'
-import { inboundSessionKey } from '@openclaude/gateway'
+import { containerLinkSessionKey } from './containerLinkHello.js'
 import type { Queryable } from '../dispatch/turnDispatchStore.js'
 
 import { readContainerLinkDispatches } from '../dispatch/turnDispatchStore.js'
@@ -14,7 +14,7 @@ export async function recordContainerLinkGap(pool: Queryable, uid: bigint, conta
   if (typeof peer?.id !== 'string') return 0
   const rows = await readContainerLinkDispatches(pool, { uid: String(uid), containerId })
   const matched = rows
-    .filter((row) => row.sessionId === peer.id && inboundSessionKey({ agentId: row.agentId, channel: 'webchat', peer: { id: row.sessionId, kind: 'dm' } }) === frame.sessionKey)
+    .filter((row) => row.sessionId === peer.id && containerLinkSessionKey(row.agentId, row.sessionId) === frame.sessionKey)
   if (matched.length === 0) return 0
   const gap: SessionSnapshot['gap'] = Number(frame.from) > Number(frame.to)
     ? { reason: 'cursor_reset' }

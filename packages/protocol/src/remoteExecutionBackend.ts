@@ -4,7 +4,8 @@
  * (OCV5-928), but their wire parsers remain read-only compatible for historical DB rows and
  * billing journal recovery.
  */
-import { type Cc5ExecutionBackend, isCc5BackendAuthority, parseCc5ExecutionBackend } from './cc5Backend.js'
+import { LEGACY_REMOTE_TRACKS, matchesLegacyRemoteModel } from './legacyRemoteTracks.js'
+import { CC5_INTERACTIVE_BACKEND, type Cc5ExecutionBackend, isCc5BackendAuthority, parseCc5ExecutionBackend } from './cc5Backend.js'
 import {
   REMOTE_DRIVER_BACKEND,
   REMOTE_DRIVER_CHILD_SESSION_KEY_RE,
@@ -19,7 +20,7 @@ import {
 export { REMOTE_DRIVER_CHILD_SESSION_KEY_RE, isRemoteDriverChildSessionKey }
 
 /** @deprecated Retired legacy track (OCV5-928). Retained for historical read-only deserialization. */
-export const CODEX_REMOTE_BACKEND = 'codex-app-server-v1' as const
+export const CODEX_REMOTE_BACKEND = LEGACY_REMOTE_TRACKS.codex.kind
 /** @deprecated Retired legacy track (OCV5-928). Retained for historical read-only deserialization. */
 export interface CodexExecutionBackend {
   readonly kind: typeof CODEX_REMOTE_BACKEND
@@ -52,7 +53,7 @@ export function parseCodexExecutionBackend(raw: unknown): CodexExecutionBackend 
     typeof b.authEpoch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(b.authEpoch))
     throw new Error('CODEX_BACKEND_SCOPE_INVALID')
   // Reuse only the legacy grammar, never its wire discriminator or authority semantics.
-  parseCc5ExecutionBackend({ kind: 'cc5-interactive-v1', sessionKey: b.sessionKey, operationId: b.operationId })
+  parseCc5ExecutionBackend({ kind: CC5_INTERACTIVE_BACKEND, sessionKey: b.sessionKey, operationId: b.operationId })
   return Object.freeze({ ...b })
 }
 export function parseRemoteExecutionBackend(raw: unknown): RemoteExecutionBackend {
@@ -66,8 +67,7 @@ export function isRemoteBackendAuthority(raw: unknown): boolean {
   if (isRemoteDriverBackendAuthority(raw)) return true
   const a = raw as { engine?: unknown; canonicalModel?: unknown; executionBackend?: unknown }
   try {
-    return a?.engine === 'codex' && typeof a.canonicalModel === 'string' &&
-      /^[a-z0-9][a-z0-9._-]{0,56}-remote$/.test(a.canonicalModel) && !!parseCodexExecutionBackend(a.executionBackend)
+    return matchesLegacyRemoteModel('codex', a) && !!parseCodexExecutionBackend(a.executionBackend)
   } catch { return false }
 }
 export function sameRemoteExecutionBackend(a: RemoteExecutionBackend | undefined, b: RemoteExecutionBackend | undefined): boolean {

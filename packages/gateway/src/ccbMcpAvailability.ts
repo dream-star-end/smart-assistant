@@ -11,7 +11,7 @@
  * mcp-memory here: gateway tsconfig has no project ref to it, and a relative
  * `../../mcp-memory/src/` specifier would break container precompile.
  */
-import { PLATFORM_MCP_TOOL_NAMES } from './promptSlots.js'
+import { PLATFORM_MCP_TOOL_NAMES } from './contracts/platformToolNames.js'
 import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 
 export type CcbMcpAvailabilityInput = {

@@ -11,11 +11,11 @@
  * - Item 7 (`g7old` + `g7new`): Memory admission guard (64MiB cap rejects `g7new` while preserving `g7old`)
  */
 import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
-import {
+import type {
   RemoteObservationGate,
-  type RemotePoolHostPort,
-  type RemotePoolLaneSpec,
-  type RemotePoolRelay,
+  RemotePoolHostPort,
+  RemotePoolLaneSpec,
+  RemotePoolRelay,
 } from '@openclaude/gateway/remote-pool'
 import {
   type RemoteDriverUsagePolicy,
@@ -112,6 +112,9 @@ export interface VerificationCaseContext {
   readonly expectedPolicySha256: string
   readonly snapshot: RemoteProbeSnapshot
   readonly checkCancelled: () => void
+  readonly beginUnobservedWriteCheck: (
+    lane: VerificationSubLaneHandle,
+  ) => Pick<RemoteObservationGate, 'authorize'>
   readonly openSubLane: (
     caseLane: RemoteDriverVerificationCaseLane,
     opts?: {
@@ -270,19 +273,7 @@ export async function runAllVerificationCases(ctx: VerificationCaseContext): Pro
     ctx.checkCancelled()
     trackLane('s1')
     const s1 = await ctx.openSubLane('s1')
-    const obsGate = new RemoteObservationGate(
-      {
-        operationId: s1.binding.operationId,
-        generation: s1.binding.generation,
-        profileId: s1.binding.profileId,
-        authEpoch: s1.binding.authEpoch,
-      },
-      new Set(['Write']),
-      () => {},
-      { authorizeTimeoutMs: 80 },
-    )
-    obsGate.bindSession('s1-unobserved-sess')
-    obsGate.beginTurn()
+    const obsGate = ctx.beginUnobservedWriteCheck(s1)
     let rejectedUnobserved = false
     try {
       await obsGate.authorize({

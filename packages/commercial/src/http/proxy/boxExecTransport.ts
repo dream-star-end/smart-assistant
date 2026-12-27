@@ -3,7 +3,7 @@ import {
   encodeExecRequest,
   parseExecFramesStrict,
   type BoxCcExecRequest,
-} from "@openclaude/gateway";
+} from "@openclaude/gateway/box-exec-wire";
 import { rootLogger } from "../../logging/logger.js";
 
 const transportLog = rootLogger.child({ subsys: "box-exec-transport" });

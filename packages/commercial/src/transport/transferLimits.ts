@@ -5,6 +5,12 @@ import { createLimitRegistry } from '@openclaude/kernel'
 const limits = createLimitRegistry()
 limits.registerMany([
   {
+    id: 'commercial.account_usage.cursor_request_timeout_ms', value: 15_000,
+    domain: 'commercial.account_usage', owner: 'commercial-accounts',
+    unit: 'ms', tier: 'L2_budget', onHit: 'fail_loud',
+    rationale: 'Bound each Cursor usage endpoint independently while retaining other available surfaces',
+  },
+  {
     id: 'commercial.account_http.refresh_timeout_ms', value: 30_000,
     domain: 'commercial.account_http', owner: 'commercial-accounts',
     unit: 'ms', tier: 'L2_budget', onHit: 'fail_loud',
@@ -30,6 +36,7 @@ limits.registerMany([
   },
 ])
 
+export const CURSOR_USAGE_REQUEST_TIMEOUT_MS = limits.resolve('commercial.account_usage.cursor_request_timeout_ms')
 export const REFRESH_FETCH_TIMEOUT_MS = limits.resolve('commercial.account_http.refresh_timeout_ms')
 export const GROK_USAGE_REQUEST_TIMEOUT_MS = limits.resolve('commercial.account_usage.grok_request_timeout_ms')
 export const CONNECT_TIMEOUT_MS = limits.resolve('commercial.pinned_transfer.connect_timeout_ms')

@@ -3,7 +3,7 @@ import { mkdir } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { stdin, stdout } from 'node:process'
 import { createInterface } from 'node:readline/promises'
-import { generateAccessToken } from '@openclaude/gateway'
+import { generateAccessToken } from '@openclaude/gateway/credential-codec'
 import {
   type OpenClaudeConfig,
   paths,

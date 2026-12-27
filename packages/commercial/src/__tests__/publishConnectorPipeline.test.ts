@@ -2,7 +2,10 @@ import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
 import { githubDefault } from '../connectors/defaults/github.js'
-import { prepareConnectorPublish } from '../marketplace/publishConnectorPipeline.js'
+import { prepareConnectorPublish } from '../connectors/spec/publishConnectorPipeline.js'
+import { marketplaceArtifactCompatibility } from '@openclaude/protocol'
+import { pluginPreparationView } from '../marketplace/pluginBlueprint.js'
+import { connectorPublishInput } from '../marketplace/publishConnectorPipeline.js'
 
 function draft(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -58,4 +61,60 @@ describe('prepareConnectorPublish validation receipt', () => {
     if (!first.ok || !changed.ok) return
     assert.notEqual(first.validationHash, changed.validationHash)
   })
+})
+
+test('the preview exposes only confirmation fields; visibility is supplied by the route', () => {
+  const prepared = prepareConnectorPublish(draft())
+  assert.ok(prepared.ok)
+  for (const visibility of ['public', 'org'] as const) {
+    const view = pluginPreparationView(prepared, visibility)
+    assert.deepEqual(view, {
+      ok: true,
+      ...marketplaceArtifactCompatibility('connector', 'declarative-http'),
+      validationHash: prepared.validationHash,
+      plugin: {
+        slug: prepared.slug,
+        version: prepared.version,
+        name: prepared.name,
+        description: prepared.description,
+        category: prepared.humanMeta.category,
+        useCases: prepared.humanMeta.useCases,
+        outcomeExamples: prepared.humanMeta.outcomeExamples,
+        tags: prepared.tags,
+        visibility,
+      },
+      permissionSummary: prepared.permissionSummary,
+      riskFlags: prepared.riskFlags,
+    })
+  }
+})
+
+test('web and agent persist exactly the reviewed connector artifact, not the confirmation receipt', () => {
+  const prepared = prepareConnectorPublish(draft())
+  assert.ok(prepared.ok)
+  for (const orgId of [null, '77']) {
+    assert.deepEqual(connectorPublishInput(prepared, 18, orgId), {
+      slug: prepared.slug,
+      ownerUserId: 18,
+      submittedBy: 18,
+      orgId,
+      version: prepared.version,
+      name: prepared.name,
+      description: prepared.description,
+      tags: prepared.tags,
+      rawSkillMd: null,
+      rawArtifact: prepared.rawArtifact,
+      manifest: { connector: true, proposedSecurityDecision: prepared.proposedSecurityDecision },
+      kind: 'connector',
+      pluginType: 'declarative-http',
+      artifactHash: prepared.artifactHash,
+      embeddingHash: prepared.embeddingHash,
+      riskFlags: prepared.riskFlags,
+      policyVersion: prepared.policyVersion,
+      category: prepared.humanMeta.category,
+      useCases: prepared.humanMeta.useCases,
+      outcomeExamples: prepared.humanMeta.outcomeExamples,
+      humanMd: prepared.humanMeta.humanMd,
+    })
+  }
 })

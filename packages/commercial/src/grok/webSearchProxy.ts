@@ -16,8 +16,8 @@ import {
   ContainerIdentityError,
   makeContainerRequestVerifier,
   type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
-import { query } from "../db/queries.js";
+} from "../crypto/containerVerifier.js";
+import { pickGrokAccountId, recordGrokAccountStatus } from "./accountFeedback.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
 import {
   ensureRequestId,
@@ -28,7 +28,6 @@ import {
   sendJson,
   setSecurityHeaders,
 } from "../http/util.js";
-import { classifyGrokRelayStatus } from "../http/internalGrokRelay.js";
 
 export const GROK_WEB_SEARCH_PATH = "/internal/v3/grok-search";
 export { GROK_SEARCH_UPSTREAM, type OrganicHit } from "../providers/searchTransport.js";
@@ -99,45 +98,13 @@ export function __resetGrokWebSearchRateState(): void {
   rateState.clear();
 }
 
-async function defaultPickAccountId(): Promise<bigint | null> {
-  const result = await query<{ id: string }>(
-    `SELECT id::text AS id
-       FROM claude_accounts
-      WHERE provider = 'grok' AND status = 'active'
-      ORDER BY last_used_at ASC NULLS FIRST
-      LIMIT 1`,
-  );
-  const id = result.rows[0]?.id;
-  return id ? BigInt(id) : null;
-}
-
-async function defaultRecordStatus(accountId: bigint, statusCode: number): Promise<void> {
-  const outcome = classifyGrokRelayStatus(statusCode);
-  // 5xx is the provider, not this account. Do not bump fail_count for it.
-  if (outcome === "client_error" || outcome === "upstream") return;
-  if (outcome === "success") {
-    await query(
-      `UPDATE claude_accounts
-          SET success_count = success_count + 1, last_used_at = NOW(), last_error = NULL, updated_at = NOW()
-        WHERE id = $1 AND provider = 'grok'`,
-      [String(accountId)],
-    );
-    return;
-  }
-  await query(
-    `UPDATE claude_accounts
-        SET fail_count = fail_count + 1, last_used_at = NOW(), last_error = $2, updated_at = NOW()
-      WHERE id = $1 AND provider = 'grok'`,
-    [String(accountId), `grok_search_http_${statusCode}`],
-  );
-}
-
 export function makeGrokWebSearchHandler(deps: GrokWebSearchHandlerDeps): GrokWebSearchHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: "grokWebSearchProxy" });
-  const pickAccountId = deps.pickAccountId ?? defaultPickAccountId;
+  const pickAccountId = deps.pickAccountId ?? pickGrokAccountId;
   const freshToken = deps.freshToken ?? ((id: bigint) => getFreshGrokAccessToken(id));
   const requestFn = deps.requestFn ?? undefined;
-  const recordStatus = deps.recordStatus ?? defaultRecordStatus;
+  const recordStatus = deps.recordStatus ??
+    ((id: bigint, status: number) => recordGrokAccountStatus("search", id, status));
   const now = deps.now ?? Date.now;
 
   return async function handle(req, res, ctx) {

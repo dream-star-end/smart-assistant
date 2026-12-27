@@ -45,7 +45,7 @@ import {
   waiveTerminalNoBillingDurableJournals,
 } from './finalizeTerminalNoBilling.js'
 import { transitionProductFrictionEventIfPresent } from '../db/productFrictionWrites.js'
-import { safeEnqueueAlert } from '../admin/alertOutbox.js'
+import { safeEnqueueAlert } from '../db/alertEnqueue.js'
 import { EVENTS } from '../types/alertEvents.js'
 
 export {

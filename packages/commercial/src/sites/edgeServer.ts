@@ -2,7 +2,8 @@ import { edgeStartupInputs } from '../configRegistry/siteRuntime.js'
 import { createHash, randomBytes, scrypt } from 'node:crypto'
 import { hmacSha256HexUtf8, hmacSha256BufUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http'
+import type { IncomingMessage, Server, ServerResponse } from 'node:http'
+import { createSiteEdgeListener } from '../transport/siteHttp.js'
 import { join, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { recordDeploymentAndPruneReleases } from './edgeDeployments.js'
@@ -1166,7 +1167,7 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
     await handlePublicStaticRequest(req, res, url, publicCtx)
   }
 
-  const server: Server = createServer((req, res) => {
+  const edgeListener = createSiteEdgeListener((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://localhost')
       const pathname = url.pathname
@@ -1216,29 +1217,15 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
   })
 
   return {
-    server,
+    server: edgeListener.server,
     listen() {
-      const bind = opts.bind ?? '127.0.0.1'
-      const port = opts.port ?? 18980
-      return new Promise((resolve, reject) => {
-        server.once('error', reject)
-        server.listen(port, bind, () => {
-          server.removeListener('error', reject)
-          const addr = server.address()
-          resolve(!addr || typeof addr === 'string' ? { port, address: bind } : { port: addr.port, address: addr.address })
-        })
-      })
+      return edgeListener.listen(opts.bind ?? '127.0.0.1', opts.port ?? 18980)
     },
     async close() {
       clearInterval(sweepTimer)
       realtimeHub.close()
       analytics.close()
-      if (!server.listening) return
-      server.closeIdleConnections?.()
-      server.closeAllConnections?.()
-      await new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()))
-      })
+      await edgeListener.close()
     },
   }
 }
