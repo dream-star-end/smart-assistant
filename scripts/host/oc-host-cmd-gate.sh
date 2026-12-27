@@ -1753,8 +1753,8 @@ _cold_tsc_family() {
   _FAMILY_LAUNCH="$SLOTS_DIR/family.$_TEST_FAMILY.launch"
 }
 _cold_tsc_family
-# OCV5-1632: Share one host-wide reservation across heads, warm builds,
-# wrappers and npm fallback. Only the narrow literal above can raise V8.
+# OCV5-1632: Classify large work across heads, warm builds, wrappers and
+# npm fallback. Only the narrow literal above can raise V8.
 # npm typecheck itself sets 4096 even with a smaller inherited limit.
 if [[ "$_POOL" == heavy ]] && (( _TS_BUILD )); then
   if (( _TS_BUILD == 1 )) && [[ "${NODE_OPTIONS:-}" =~ ^--max[-_]old[-_]space[-_]size=([1-9][0-9]{0,3})$ ]] &&
@@ -1765,6 +1765,130 @@ if [[ "$_POOL" == heavy ]] && (( _TS_BUILD )); then
     if (( MIN_AVAIL_MB < 6144 )); then MIN_AVAIL_MB=6144; fi
   fi
 fi
+
+# Determine execution backend before pre-writing metadata (so scope_unit is recorded pre-launch)
+_systemd_run_bin=""
+if [[ "${OC_HOST_SYSTEMD_RUN_BIN+x}" == "x" ]]; then
+  if [[ "$OC_HOST_SYSTEMD_RUN_BIN" != "none" && -n "$OC_HOST_SYSTEMD_RUN_BIN" && -x "$OC_HOST_SYSTEMD_RUN_BIN" ]]; then
+    _systemd_run_bin="$OC_HOST_SYSTEMD_RUN_BIN"
+  fi
+else
+  if [[ -d /run/systemd/system ]]; then
+    _systemd_run_bin="$(command -v systemd-run 2>/dev/null || true)"
+  fi
+fi
+
+# OCV5-1660: only literal one-shot compilers in distinct managed trees can
+# share. The installed gate, not a worktree script or an SSH variable, makes
+# the decision. A stamp is a negative eligibility filter, never proof that
+# a compilation is warm. Always budget the full original Node heap.
+_PAIR_TREE="" _PAIR_DIR="" _PAIR_HEAP=0 _PAIR_FAMILY="" _PAIR_WITH=""
+_pair_profile() {
+  local dir cmd stamp head size kind=root heap="${_POOL_NODE_MAX_OLD_SPACE_MB:-}"
+  local direct='^cd (/[A-Za-z0-9_./-]+) && ([A-Za-z0-9_./: -]+)$'
+  (( _ROOT_TSC_BUDGET && !_IO_INVENTORY && !_MULTI_B64_SMUGGLE )) || return 0
+  [[ "${OC_HOST_COMPILER_PAIR:-1}" == 1 && "$OC_HOST_DETACH" == 0 &&
+     -n "$_systemd_run_bin" && -z "${NODE_OPTIONS:-}${OC_HOST_DEFAULT_NODE_MAX_OLD_SPACE_MB:-}" &&
+     "$_INNER_CMD" =~ $direct ]] || return 0
+  dir="${BASH_REMATCH[1]}" cmd="${BASH_REMATCH[2]}"
+  if [[ "$SLOTS_DIR" == /run/oc-host-cmd/slots ]]; then
+    [[ "$dir" =~ ^/var/lib/docker/volumes/oc-v5-data-u3/_data/workspace/wt-[A-Za-z0-9_.-]+$ ]] || return 0
+  fi
+  [[ ! -L "$dir" && "$(realpath -e -- "$dir" 2>/dev/null)" == "$dir" &&
+     -f "$dir/.git" && ! -L "$dir/.git" &&
+     -x "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" ]] || return 0
+  case "$cmd" in
+    'node_modules/.bin/tsc -b'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npx tsc -b'|'npx tsc --build'|'npx --no-install tsc -b'|'npx --no-install tsc --build') ;;
+    'npm run typecheck') heap=4096 ;;
+    'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react'|'npm run bundle --workspace packages/web-react') kind=web ;;
+    *) return 0 ;;
+  esac
+  [[ "$heap" =~ ^(3072|4096|4608)$ ]] || return 0
+  stamp="$dir/.v5-worktree-cache.json"
+  [[ -f "$stamp" && ! -L "$stamp" ]] || return 0
+  size=$(stat -c '%s' -- "$stamp" 2>/dev/null) || return 0
+  [[ "$size" =~ ^[0-9]{1,4}$ ]] && (( size <= 8192 )) || return 0
+  head=$(jq -er 'select(.fresh==0 and .method=="symlink")|.head' "$stamp" 2>/dev/null) || return 0
+  [[ "$head" =~ ^[a-f0-9]{40}$ ]] || return 0
+  _PAIR_TREE=$(stat -Lc '%d:%i' -- "$dir" 2>/dev/null) || return 0
+  [[ "$_PAIR_TREE" =~ ^[0-9]+:[0-9]+$ ]] || return 0
+  _PAIR_DIR=$dir _PAIR_HEAP=$heap
+  if [[ "$kind" == root && ! -e "$dir/packages/protocol/dist-types" ]] ||
+     [[ "$kind" == web && ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]]; then
+    _PAIR_FAMILY="tsc-$kind-$head"
+  fi
+}
+_pair_profile
+
+# Read only kernel values and gate-owned metadata. No git, evaluation of
+# project files, service calls or waiting in the critical section.
+_pair_psi() {
+  local key avg rest
+  while read -r key avg rest; do
+    [[ "$key" == "$2" ]] || continue
+    [[ "$avg" =~ ^avg10=([0-9]{1,3})\.[0-9]{2}$ ]] || return 1
+    (( 10#${BASH_REMATCH[1]} < $3 ))
+    return
+  done 2>/dev/null <"$1"
+  return 1
+}
+
+_pair_counter() {
+  local value
+  IFS= read -r value 2>/dev/null <"$1" || return 1
+  [[ "$value" =~ ^(0|[1-9][0-9]{0,16})$ ]] || return 1
+  printf -v "$2" '%s' "$value"
+}
+
+_pair_eligible() {
+  local meta="$1" k v peer="" heap="" family=unknown unit="" detach="" pid="" ticks="" since=""
+  local group holder procs quota period other high hard used swap active peak reserve remaining
+  local mib=1048576
+  (( _PAIR_HEAP && _budget >= 2 && !_swap_hot && _swap_pct >= 0 && _swap_pct < 75 &&
+     _swap_observed && _avail_mb >= 7680 )) || return 1
+  [[ -f "$meta" && ! -L "$meta" ]] || return 1
+  while IFS='=' read -r k v; do
+    case "$k" in
+      compiler_tree) peer=$v ;; compiler_heap_mb) heap=$v ;; compiler_family) family=$v ;;
+      scope_unit) unit=$v ;; detach) detach=$v ;; child_pid) pid=$v ;;
+      child_start_ticks) ticks=$v ;; compiler_start_ms) since=$v ;;
+    esac
+  done 2>/dev/null <"$meta" || return 1
+  [[ "$peer" =~ ^[0-9]+:[0-9]+$ && "$peer" != "$_PAIR_TREE" &&
+     "$heap" =~ ^(3072|4096|4608)$ && "$detach" == 0 &&
+     "$unit" =~ ^oc-host-cmd-heavy-[0-9]+-[0-9]+$ &&
+     "$pid" =~ ^[1-9][0-9]{0,8}$ && "$ticks" =~ ^[1-9][0-9]+$ &&
+     "$since" =~ ^[1-9][0-9]{0,14}$ &&
+     ( -z "$family" || "$family" =~ ^tsc-(root|web)-[a-f0-9]{40}$ ) &&
+     ( -z "$_PAIR_FAMILY" || "$family" != "$_PAIR_FAMILY" ) ]] || return 1
+  (( _now >= since + 2000 )) || return 1
+  [[ "$(_read_proc_start_ticks "$pid")" == "$ticks" ]] || return 1
+  procs=$(_scope_cgroup_procs_path "$unit") || return 1
+  holder=${procs%/*} group=${procs%/*/*}
+  grep -Fxq -- "$pid" "$procs" 2>/dev/null || return 1
+  _pair_counter "$group/memory.high" high && _pair_counter "$group/memory.max" hard &&
+    _pair_counter "$group/memory.current" used && _pair_counter "$group/memory.swap.current" swap &&
+    _pair_counter "$holder/memory.current" active && _pair_counter "$holder/memory.peak" peak || return 1
+  # A new heap has to fit below memory.high now. Both possible peaks,
+  # 512 MiB native headroom apiece and residual slice use must fit the
+  # hard ceiling, with at least 256 MiB spare for other accounting.
+  (( active > 0 && active <= used && peak >= active && swap < 256*mib &&
+     high <= hard && used + (_PAIR_HEAP + 512)*mib <= high )) || return 1
+  other=$((used-active))
+  (( other >= 256*mib )) || other=$((256*mib))
+  reserve=$(((heap + 512)*mib))
+  (( reserve >= peak )) || reserve=$peak
+  reserve=$((reserve + (_PAIR_HEAP + 512)*mib))
+  remaining=$((reserve-active))
+  (( reserve + other <= hard && _avail_mb*mib >= remaining + 1536*mib )) || return 1
+  read -r quota period 2>/dev/null <"$group/cpu.max" || return 1
+  [[ "$quota" =~ ^[1-9][0-9]{0,11}$ && "$period" =~ ^[1-9][0-9]{0,8}$ ]] &&
+    (( quota >= 4*period )) || return 1
+  _pair_psi "$group/cpu.pressure" some 30 && _pair_psi "$group/memory.pressure" full 1 &&
+    _pair_psi "$group/io.pressure" full 3 && _pair_psi "$_proc_root/pressure/cpu" some 30 &&
+    _pair_psi "$_proc_root/pressure/memory" full 1 && _pair_psi "$_proc_root/pressure/io" full 3 || return 1
+  [[ ! -L "$_PAIR_DIR" && "$(stat -Lc '%d:%i' -- "$_PAIR_DIR" 2>/dev/null)" == "$_PAIR_TREE" ]]
+}
 
 _JOB_ID="g-${_GATE_PID}-${RANDOM}"
 _QUEUE_FILE="" _QUEUE_FD=""
@@ -1913,6 +2037,10 @@ _write_slot_meta() {
     printf 'started_epoch=%s\n' "$_STARTED_EPOCH"
     printf 'cmd_kind=%s\n' "$_CMD_KIND"
     printf 'root_tsc_budget=%s\n' "$_ROOT_TSC_BUDGET"
+    if (( _PAIR_HEAP )); then
+      printf 'compiler_tree=%s\ncompiler_heap_mb=%s\ncompiler_family=%s\ncompiler_start_ms=%s\n' \
+        "$_PAIR_TREE" "$_PAIR_HEAP" "$_PAIR_FAMILY" "$_now"
+    fi
   } > "$meta_tmp"
   chmod 0600 "$meta_tmp" 2>/dev/null || true
   mv -f "$meta_tmp" "$_META_FILE"
@@ -2174,13 +2302,15 @@ _psi_full_pct() {
 # fast path. Use combined swap-ins + outs (net occupancy misses thrashing).
 _sample_swap() {
   local file="$SLOTS_DIR/$_POOL.swap" now prev=0 total=0 last=0 key n rest delta
-  _swap_hot=0
+  _swap_hot=0 _swap_observed=0
+  local counters=0
   [[ -r "$_proc_root/vmstat" ]] || return 0
   now="$(_now_epoch)"
   while read -r key n rest; do
     case "$key" in
       pswpin|pswpout)
         [[ "$n" =~ ^[0-9]+$ ]] || return 0
+        if [[ "$key" == pswpin ]]; then counters=1; elif (( counters == 1 )); then counters=2; fi
         (( total += n ))
         [[ "$key" == pswpout ]] && break ;;
     esac
@@ -2190,6 +2320,9 @@ _sample_swap() {
     if [[ ! "$prev:$last:$_swap_hot" =~ ^[0-9]+:[0-9]+:[01]$ ]]; then
       prev=0; last=0; _swap_hot=0
     fi
+  fi
+  if (( counters == 2 && prev > 0 && now > prev && now-prev <= 30 && total >= last )); then
+    _swap_observed=1
   fi
   (( now == prev )) && return 0
   delta=$((now - prev))
@@ -2324,10 +2457,9 @@ _compiler_turn() {
     return 1
   fi
   _COMPILER_HEAD=1
-  # Don't publish even a transient general FIFO ticket on each poll of a
-  # long compiler. Only defer on positive evidence; this probe cannot admit.
-  # _try_slot still handles races, old slots and detached scope holders.
-  if _running_compiler; then
+  # A known profile needs the full atomic joint probe to decide whether
+  # there is room beside the existing compiler. Others stay off the FIFO.
+  if (( !_PAIR_HEAP )) && _running_compiler; then
     _compiler_busy=1
     _defer_family root_tsc_budget
     return 1
@@ -2386,6 +2518,13 @@ _queue_turn() {
   fi
   _queue_head="${first:-$_QUEUE_FILE}"
   if [[ "$_queue_head" != "$_QUEUE_FILE" ]]; then
+    # A parallel probe cannot jump the ordinary queue. While the first
+    # compiler is still running keep only the compiler order and credit.
+    if (( _PAIR_HEAP )) && _running_compiler; then
+      _compiler_busy=1
+      _defer_family root_tsc_budget
+      return 1
+    fi
     _wait_reason=fifo
     _residual_turn || return 1
   fi
@@ -2519,7 +2658,13 @@ _joint_allows() {
   # non-heap headroom in the 9 GiB slice even at normal host pressure.
   if (( large )); then
     (( _joint_next += large ))
-    if (( _joint_limit > 5 )); then _joint_limit=5; fi
+    if [[ -n "$_PAIR_WITH" ]] && (( _ROOT_TSC_BUDGET && large == 2 && _joint_limit == 7 && _peer_active == 0 )); then
+      # Exactly 3+3. A third task cannot borrow this opening; the other
+      # pool still sees the default large-compiler limit of five.
+      _joint_limit=6
+    elif (( _joint_limit > 5 )); then
+      _joint_limit=5
+    fi
   fi
   if (( _joint_next > _joint_limit )); then
     _wait_reason=joint_budget
@@ -2584,6 +2729,12 @@ _older_peer() {
 _inventory_reserve() {
   local stamp="$SLOTS_DIR/docker-df.last" last file
   _wait_reason=inventory_busy
+  # FD 8 serializes creation and assignment of the zero-byte compiler tickets.
+  for file in "$SLOTS_DIR"/compiler.queue.*; do
+    [[ "$file" != "$_COMPILER_TICKET" ]] || continue
+    [[ -e "$file" || -L "$file" ]] || continue
+    [[ -f "$file" && ! -L "$file" ]] && flock -s -n 6 6<"$file" || return 1
+  done
   (( $1 == 0 && _peer_active == 0 && _joint_limit == 7 )) || return 1
   # Our own FIFO was checked under FD 8. Do not overtake a waiting medium
   # job either. Never delete its ticket or take its selector.
@@ -2661,7 +2812,8 @@ _root_tsc_holder() {
 # high-numbered live or detached holders after a budget reduction. Never revoke
 # running work. FD 8 must be released before sleeping or starting the child.
 _try_slot() {
-  local s active=0 candidate=0 meta large=0
+  local s active=0 candidate=0 meta large=0 slot_rc pair_meta=""
+  _PAIR_WITH=""
   _refresh_budget
   local pressure_limit="$_joint_limit"
   # Detect a live compiler before low-memory deferral: its memory is
@@ -2673,15 +2825,17 @@ _try_slot() {
     if (( s > _POOL_SLOTS )) && [[ ! -f "$SLOTS_DIR/$_POOL-$s.lock" ]]; then continue; fi
     meta="$SLOTS_DIR/$_POOL-$s.meta"
     exec 9>>"$SLOTS_DIR/$_POOL-$s.lock" || return 1
-    if ! flock -n 9 || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
-      # Two 4–4.5 GiB heaps leave no safe headroom in the 9 GiB slice.
-      # Count live holders (including detached scopes) under the same
-      # selector. Preserve the conservative veto for unknown holders.
-      # Yield the FIFO as for cold siblings; never wait in a compute slot.
-      if [[ "$_POOL" == heavy ]] && _root_tsc_holder "$meta"; then (( large += 1 )); fi
-      if (( _ROOT_TSC_BUDGET )) && { (( large )) || [[ ! -s "$meta" ]]; }; then
+    slot_rc=0
+    flock -n -E 75 9 || slot_rc=$?
+    if (( slot_rc != 0 && slot_rc != 75 )); then exec 9>&-; return 1; fi
+    if (( slot_rc == 75 )) || { [[ -r "$meta" ]] && _slot_task_is_alive "$meta"; }; then
+      if [[ "$_POOL" == heavy ]] && _root_tsc_holder "$meta"; then
+        (( large += 1 ))
+        # Detached, orphaned or pre-upgrade holders are never a capacity hint.
+        if (( slot_rc == 75 )); then pair_meta=$meta; fi
+      fi
+      if (( _ROOT_TSC_BUDGET )) && [[ ! -s "$meta" ]]; then
         exec 9>&-
-        if (( large )); then _compiler_busy=1; fi
         _defer_family root_tsc_budget
         return 1
       fi
@@ -2691,6 +2845,15 @@ _try_slot() {
     fi
     exec 9>&-
   done
+  if (( _ROOT_TSC_BUDGET && large )); then
+    if (( large != 1 || active != 1 || pressure_limit != 7 || candidate == 0 )) ||
+       [[ -z "$pair_meta" ]] || ! _pair_eligible "$pair_meta"; then
+      _compiler_busy=1
+      _defer_family root_tsc_budget
+      return 1
+    fi
+    _PAIR_WITH=$pair_meta
+  fi
   if (( _ROOT_TSC_BUDGET && _avail_mb < MIN_AVAIL_MB )); then
     _defer_family low_memory
     return 1
@@ -2701,6 +2864,7 @@ _try_slot() {
     return 1
   fi
   if ! _joint_allows "$active" "$large"; then
+    if [[ -n "$_PAIR_WITH" ]]; then _compiler_busy=1; fi
     if (( _ROOT_TSC_BUDGET )); then _defer_family "$_wait_reason"; fi
     return 1
   fi
@@ -2748,6 +2912,12 @@ _try_slot() {
   fi
   if (( _IO_INVENTORY )) && ! _inventory_reserve "$active"; then
     exec 9>&-
+    return 1
+  fi
+  if [[ -n "$_PAIR_WITH" ]] && ! _pair_eligible "$_PAIR_WITH"; then
+    exec 9>&-
+    _compiler_busy=1
+    _defer_family root_tsc_budget
     return 1
   fi
   # Recheck after the budget and release probes. FD 7 serializes the two
@@ -2935,18 +3105,6 @@ while true; do
   sleep "$POLL_INTERVAL_SEC"
 done
 
-# Determine execution backend before pre-writing metadata (so scope_unit is recorded pre-launch)
-_systemd_run_bin=""
-if [[ "${OC_HOST_SYSTEMD_RUN_BIN+x}" == "x" ]]; then
-  if [[ "$OC_HOST_SYSTEMD_RUN_BIN" != "none" && -n "$OC_HOST_SYSTEMD_RUN_BIN" && -x "$OC_HOST_SYSTEMD_RUN_BIN" ]]; then
-    _systemd_run_bin="$OC_HOST_SYSTEMD_RUN_BIN"
-  fi
-else
-  if [[ -d /run/systemd/system ]]; then
-    _systemd_run_bin="$(command -v systemd-run 2>/dev/null || true)"
-  fi
-fi
-
 if [[ -n "$_systemd_run_bin" ]]; then
   _SCOPE_UNIT="oc-host-cmd-${_POOL}-${_GATE_PID}-${RANDOM}"
   _USED_SYSTEMD_SCOPE=1
@@ -2960,7 +3118,9 @@ _write_slot_meta
 
 _admit_ms="$(_now_ms)"
 _wait_sec=$(( (_admit_ms - _start_ms) / 1000 ))
-_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND} release_ms=$_release_ms compiler_ms=$_compiler_ms tsc_reservation=$_ROOT_TSC_BUDGET"
+_pair_admitted=0
+if [[ -n "$_PAIR_WITH" ]]; then _pair_admitted=1; fi
+_log_syslog "action=admit class=${_POOL} job_id=${_JOB_ID} slot=${_POOL}-${_ACQUIRED_SLOT}/${_POOL_SLOTS} wait_sec=${_wait_sec} avail_mb=${_avail_mb} budget=$_budget joint=$_joint_next/$_joint_limit mem_full=$_mem_full io_full=$_io_full swap_hot=$_swap_hot session=${CALLER_SESSION} pid=${_GATE_PID} detach=${OC_HOST_DETACH} cmd_kind=${_CMD_KIND} release_ms=$_release_ms compiler_ms=$_compiler_ms tsc_reservation=$_ROOT_TSC_BUDGET compiler_pair=$_pair_admitted heap_mb=$_PAIR_HEAP"
 
 # ─── Default NODE_OPTIONS memory guardrail ────────────────────────────────────
 if [[ -n "$_POOL_NODE_MAX_OLD_SPACE_MB" && "${NODE_OPTIONS:-}" != *"--max-old-space-size"* &&

@@ -41,7 +41,11 @@ function fixture(t) {
   return { dir, repo, env, git, sha, put };
 }
 function run(f, body, extra = "") {
-  const result = spawnSync("bash", ["-euo", "pipefail", "-c", `
+  // Group-wide cancellation below must never address the test runner.
+  // Use the same explicit Linux session isolation as the grandchild fixture.
+  const result = spawnSync("setsid", ["bash", "-euo", "pipefail", "-c", `
+    read -r _ _ _ _ pgid sid _ <"/proc/$$/stat"
+    [[ "$pgid" == "$$" && "$sid" == "$$" ]]
     SCRIPT_DIR=${q(join(root, "scripts"))}; REPO_ROOT=${q(f.repo)}; T=${q(f.dir)}; SHA=${q(f.sha)}
     source "$SCRIPT_DIR/v5-selfhost-master-release-lib.sh"
     source "$SCRIPT_DIR/v5-runtime-release-lib.sh"
@@ -64,7 +68,7 @@ function run(f, body, extra = "") {
     timeout() { [[ "$1" == 20 ]]; shift; "$@"; }
     ${extra}
     ${body}
-  `], { env: f.env, encoding: "utf8", timeout: 30000, detached: true });
+  `], { env: f.env, encoding: "utf8", timeout: 30000 });
   if (result.error && result.pid) {
     try { process.kill(-result.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
   }
@@ -166,6 +170,50 @@ test("speculation checks queue and PSI again before modifying any cached artifac
   `);
   ok(result);
   assert.equal((result.stderr.match(/host-io-or-queue/g) ?? []).length, 5);
+});
+
+test("compiler tickets defer prewarm only while owned; probes never compete with creation", (t) => {
+  const f = fixture(t);
+  ok(run(f, `${db}${mode}
+    selector="$T/slots/heavy.admission"
+    ticket="$T/slots/compiler.queue.0000000000000001-g-1-2"
+    prewarm_host_idle
+    test ! -e "$selector"
+    (
+      # Simulate the first selector appearing just as we take joint.admission.
+      flock() {
+        command flock "$@" || return 1
+        if [[ "$*" == "-n 7" ]]; then touch "$selector"; fi
+      }
+      if prewarm_host_idle; then exit 1; fi
+    )
+    test -f "$selector"
+    (
+      exec 4<"$selector"; flock -xn 4
+      exec 5>"$ticket"
+      # The ticket exists, but the writer still has to take its flock.
+      if prewarm_host_idle; then exit 1; fi
+      flock -xn 5
+      exec 4<&-
+      test ! -s "$ticket"
+      if prewarm_host_idle; then exit 1; fi
+      cmd_prewarm_artifacts
+      test ! -e "$T/cache/attempt.json"; test -f "$ticket"
+    )
+    # Only the real gate may reap this abandoned name.
+    prewarm_host_idle
+    test -f "$ticket"
+    flock -xn "$selector" true
+    flock -xn "$ticket" true
+    touch "$T/slots/compiler.queue.unknown"
+    if prewarm_host_idle; then exit 1; fi
+    rm "$T/slots/compiler.queue.unknown" "$ticket"
+    ln -s "$selector" "$ticket"
+    if prewarm_host_idle; then exit 1; fi
+    rm "$ticket" "$selector"
+    ln -s "$T/absent" "$selector"
+    if prewarm_host_idle; then exit 1; fi
+  `));
 });
 
 test("speculation refuses a P4 artifact owner before changing cache state", (t) => {
