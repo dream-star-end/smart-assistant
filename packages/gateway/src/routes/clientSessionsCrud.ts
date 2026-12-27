@@ -20,7 +20,7 @@ import type {
 } from '../delegateInflightSurface.js'
 import type { DelegateJobStore } from '../delegateJobs.js'
 import type { isDelegateInflightSurfaceEffective } from '../delegateSmFlag.js'
-import type { attachPermissionSnapshotIfMissing } from '../pendingPermissionSnapshot.js'
+import type { attachPermissionSnapshotIfMissing } from '../contracts/permissionProjection.js'
 import type { cancelSessionBgCommand, listSessionBgCommands } from '../sessionBgCommands.js'
 import type { SessionRegistryPort as SessionManager } from '../contracts/sessionRegistryPort.js'
 import type { GatewayHttpIo } from './httpIo.js'

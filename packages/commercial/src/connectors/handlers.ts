@@ -53,7 +53,7 @@ import {
   setConnectorOauthCookie,
   startOauthPending,
 } from './oauthPending.js'
-import { validateWebdavBaseUrl } from './outboundPolicy.js'
+import { nativeBinding, requireStringField, type NativeFormBinding } from './nativeBindings.js'
 import { generatePkceVerifier } from './pkce.js'
 import { getPlatformOauthApp } from './platformOauthApps.js'
 import {
@@ -62,15 +62,10 @@ import {
   exchangeFeishuCode,
   fetchFeishuUserInfo,
 } from './providers/feishu.js'
-import { presetImapConfig, verifyImapCredentials } from './providers/imap.js'
-import { verifyNotionToken } from './providers/notion.js'
-import { verifyWebdavCredentials } from './providers/webdav.js'
 import {
   CONNECTOR_PROVIDERS,
   type ConnectorAuthKind,
   type ConnectorProviderDecl,
-  type DbConnectorProvider,
-  isDbProvider,
 } from './registry.js'
 import { buildWriteDetail } from './service.js'
 import { loadVerifiedContractWithMeta } from './spec/review.js'
@@ -82,7 +77,6 @@ import {
 import { ConnectorSpecError } from './spec/types.js'
 import {
   type ConnectionRow,
-  type ConnectorSecret,
   canonicalAccountIdentity,
   computeAccountKey,
   getConnectionAnyStatus,
@@ -207,14 +201,6 @@ function providerWire(decl: ConnectorProviderDecl): Record<string, unknown> {
     authKind: wireAuthKind(decl.authKind),
     formFields: decl.formFields,
   }
-}
-
-function requireStringField(obj: Record<string, unknown>, key: string, maxLen: number): string {
-  const v = obj[key]
-  if (typeof v !== 'string' || v.trim().length === 0 || v.length > maxLen) {
-    throw new HttpError(400, 'VALIDATION_FAILED', `field ${key} required`)
-  }
-  return v.trim()
 }
 
 // ─── 入口 dispatcher(router 挂 ANY_METHOD) ──────────────────────────────
@@ -362,7 +348,8 @@ async function handleBind(
   const pool = getPool()
 
   if (!isPluginAvailable(providerId)) throw new HttpError(404, 'NOT_FOUND', '插件已下架')
-  if (!isDbProvider(providerId) || providerId === 'feishu') {
+  const binding = nativeBinding(providerId)
+  if (binding?.kind !== 'form') {
     // feishu 走 oauth/start;github 走现有 OAuth
     throw new HttpError(400, 'UNSUPPORTED_PROVIDER', 'provider does not support form bind')
   }
@@ -375,7 +362,7 @@ async function handleBind(
     typeof body.displayName === 'string' ? body.displayName.slice(0, 64) : undefined
 
   try {
-    const bound = await bindFormProvider(providerId, userId, fields, displayName, pool)
+    const bound = await bindFormProvider(binding, userId, fields, displayName, pool)
     ctx.log.info('connector_bound', {
       sub: user.id,
       provider: providerId,
@@ -394,88 +381,15 @@ async function handleBind(
 }
 
 async function bindFormProvider(
-  provider: Exclude<DbConnectorProvider, 'feishu'>,
+  binding: NativeFormBinding,
   userId: number,
   fields: Record<string, unknown>,
   displayName: string | undefined,
   pool: Pool,
 ): Promise<{ id: string; rebound: boolean; row: ConnectionRow }> {
-  let payload: ConnectorSecret
-  let identity: string
-  let accountHint: string
-  const meta: Record<string, unknown> = {}
-
-  if (provider === 'webdav') {
-    const serverUrl = requireStringField(fields, 'serverUrl', 1024)
-    const username = requireStringField(fields, 'username', 256)
-    const password = requireStringField(fields, 'password', 512)
-    const base = validateWebdavBaseUrl(serverUrl) // 形状校验(https/无 userinfo/非 IP…)
-    const normalizedUrl = `${base.origin}${base.basePath}`
-    identity = canonicalAccountIdentity('webdav', { origin: base.origin, username })
-    payload = {
-      schema_version: 1,
-      account_identity: identity,
-      account_identity_version: 1,
-      serverUrl: normalizedUrl,
-      username,
-      password,
-    }
-    accountHint = `${username}@${base.hostname}`
-    await verifyWebdavCredentials(payload)
-  } else if (provider === 'imap') {
-    const email = requireStringField(fields, 'email', 254).toLowerCase()
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      throw new ConnectorError('VALIDATION_FAILED', 'email shape invalid')
-    }
-    const password = requireStringField(fields, 'password', 512)
-    const preset = presetImapConfig(email)
-    const imapHost =
-      typeof fields.imapHost === 'string' && fields.imapHost.trim()
-        ? fields.imapHost.trim()
-        : preset?.imapHost
-    const smtpHost =
-      typeof fields.smtpHost === 'string' && fields.smtpHost.trim()
-        ? fields.smtpHost.trim()
-        : preset?.smtpHost
-    const smtpPortRaw =
-      typeof fields.smtpPort === 'string' && fields.smtpPort.trim()
-        ? Number(fields.smtpPort.trim())
-        : (preset?.smtpPort ?? 465)
-    if (!imapHost || !smtpHost) {
-      throw new ConnectorError('VALIDATION_FAILED', 'imapHost/smtpHost required for this domain')
-    }
-    if (smtpPortRaw !== 465 && smtpPortRaw !== 587) {
-      throw new ConnectorError('OUTBOUND_BLOCKED', 'smtp port must be 465/587')
-    }
-    identity = canonicalAccountIdentity('imap', { email })
-    payload = {
-      schema_version: 1,
-      account_identity: identity,
-      account_identity_version: 1,
-      email,
-      password,
-      imapHost,
-      imapPort: 993,
-      smtpHost,
-      smtpPort: smtpPortRaw,
-    }
-    accountHint = email
-    await verifyImapCredentials(payload)
-  } else {
-    // notion
-    const token = requireStringField(fields, 'token', 512)
-    const who = await verifyNotionToken(token)
-    identity = canonicalAccountIdentity('notion', { botId: who.botId })
-    payload = {
-      schema_version: 1,
-      account_identity: identity,
-      account_identity_version: 1,
-      token,
-    }
-    accountHint = who.workspaceName ?? 'Notion'
-  }
-
-  meta.account_hint = accountHint
+  const { provider, verify } = binding
+  const { payload, identity, accountHint } = await verify(fields)
+  const meta = { account_hint: accountHint }
   const accountKey = computeAccountKey(identity)
   const { connection, rebound } = await upsertConnection(
     { userId, provider, displayName, accountKey, payload, meta },
@@ -498,7 +412,7 @@ async function handleOauthStart(
 ): Promise<void> {
   const userId = Number(user.id)
   if (!isPluginAvailable(providerId)) throw new HttpError(404, 'NOT_FOUND', '插件已下架')
-  if (providerId !== 'feishu') {
+  if (nativeBinding(providerId)?.kind !== 'byoa') {
     throw new HttpError(400, 'UNSUPPORTED_PROVIDER', 'only feishu supports BYOA oauth')
   }
   const body = await readJsonBody(req)
@@ -958,7 +872,7 @@ async function handleUnbind(
     sub: user.id,
     provider: existing.provider,
     connectionId: id,
-    upstreamRevoke: existing.provider === 'feishu' ? 'unsupported_no_endpoint' : 'not_applicable',
+    upstreamRevoke: nativeBinding(existing.provider)?.kind === 'byoa' ? 'unsupported_no_endpoint' : 'not_applicable',
   })
   sendJson(res, 200, { ok: true })
 }

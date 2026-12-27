@@ -58,6 +58,15 @@ export const MANAGED_SETUP_PROVIDERS = [
   'douyin',
 ] as const
 type ManagedSetupProvider = (typeof MANAGED_SETUP_PROVIDERS)[number]
+// One capability controls the allowed request shape and the manager's start
+// signature. Any new setup provider has to declare its relink behavior.
+const SETUP_SUPPORTS_RELINK: Record<ManagedSetupProvider, boolean> = {
+  'knowledge-planet': false,
+  weibo: true,
+  zhihu: true,
+  'bili-account': true,
+  douyin: true,
+}
 const SETUP_PROVIDER_ALT = MANAGED_SETUP_PROVIDERS.join('|')
 const SETUP_SESSION_RE = new RegExp(
   `^\\/api\\/plugins\\/(${SETUP_PROVIDER_ALT})\\/setup\\/([0-9a-f-]{36})(\\/qr)?$`,
@@ -375,7 +384,8 @@ export async function dispatchPluginsRoute(
       throw new HttpError(400, 'BAD_REQUEST', 'Plugin setup body is invalid')
     const body = raw as Record<string, unknown>
     const provider = setupRoot[1] as ManagedSetupProvider
-    const allowed = provider === 'knowledge-planet' ? ['acceptTerms'] : ['acceptTerms', 'accountId']
+    const relink = SETUP_SUPPORTS_RELINK[provider]
+    const allowed = relink ? ['acceptTerms', 'accountId'] : ['acceptTerms']
     if (
       !exactBodyKeys(body, allowed) ||
       (body.accountId !== undefined &&
@@ -383,32 +393,10 @@ export async function dispatchPluginsRoute(
     )
       throw new HttpError(400, 'BAD_REQUEST', 'Plugin setup body is invalid')
     try {
-      const setup =
-        provider === 'weibo'
-          ? await setupManager(deps, provider).start(
-              userId,
-              body.acceptTerms === true,
-              body.accountId as string | undefined,
-            )
-          : provider === 'zhihu'
-            ? await setupManager(deps, provider).start(
-                userId,
-                body.acceptTerms === true,
-                body.accountId as string | undefined,
-              )
-            : provider === 'bili-account'
-              ? await setupManager(deps, provider).start(
-                  userId,
-                  body.acceptTerms === true,
-                  body.accountId as string | undefined,
-                )
-              : provider === 'douyin'
-                ? await setupManager(deps, provider).start(
-                    userId,
-                    body.acceptTerms === true,
-                    body.accountId as string | undefined,
-                  )
-                : await setupManager(deps, provider).start(userId, body.acceptTerms === true)
+      const manager = setupManager(deps, provider)
+      const setup = relink
+        ? await manager.start(userId, body.acceptTerms === true, body.accountId as string | undefined)
+        : await manager.start(userId, body.acceptTerms === true)
       sendJson(res, 201, setup)
       return
     } catch (error) {

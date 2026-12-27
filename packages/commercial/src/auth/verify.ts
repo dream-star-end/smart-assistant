@@ -23,8 +23,7 @@
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
 import { tx, query } from '../db/queries.js'
-import { getBalanceBreakdown } from '../billing/spend.js'
-import { ensureFreeSubscription } from '../billing/subscription.js'
+import { prepareLoginCredits } from './login.js'
 import { hashPassword } from './passwords.js'
 import {
   newVerifyToken,
@@ -665,8 +664,7 @@ export async function issueVerifiedUserSession(
     return current
   })
 
-  await ensureFreeSubscription(validatedUser.id)
-  const totalCredits = (await getBalanceBreakdown(validatedUser.id)).total
+  const totalCredits = await prepareLoginCredits(validatedUser.id)
   const access = await signAccess(
     { sub: validatedUser.id, role: validatedUser.role },
     deps.jwtSecret,

@@ -18,7 +18,7 @@ import {
   INTERNAL_SWARM_COMMAND_PATH,
   INTERNAL_SWARM_USER_ID_HEADER,
   SWARM_COMMAND_ROUTE_RE,
-} from '@openclaude/gateway'
+} from '@openclaude/gateway/container-routes'
 import { extractSwarmSteerIdempotencyKey } from '@openclaude/protocol'
 import { verifyClientSessionOwnership } from '@openclaude/storage'
 import { MASTER_USER_PREFIX } from '../wechat/userIds.js'

@@ -9,12 +9,12 @@ import type { DurableAgentGroup, GoalStateSnapshot } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { SessionStreamEvent } from '../ccbMessageParser.js'
 import type { DelegateOwnerTurnLocator } from '../delegateLateCompletion.js'
-import type { RemoteTargetController } from '../remoteTarget.js'
+import type { RemoteTargetController } from './remoteTarget.js'
 import type { ResumeStore } from '../resumeStore.js'
 import type { SessionAuthorityRuntimePort, SessionCapsuleRuntimePort } from '../sessionAuthorityHook.js'
 import type { RepoSnapshot } from '../sessionRepoWorkspace.js'
 import type { AgentSession } from '../sessionTypes.js'
-import type { PreheatPreparation } from '../speculativePreheat.js'
+import type { PreheatPreparation } from '../engine/preheatReservations.js'
 import type {
   CronBridgeEvent,
   ExternalTurnGuard,

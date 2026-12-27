@@ -14,10 +14,8 @@ import {
 import type { Pool } from 'pg'
 
 import { type Logger, rootLogger } from '../logging/logger.js'
-import {
-  parseImRemoteCommand,
-  type ImRemoteControlHandler,
-} from '../pendingDecisions/index.js'
+import { parseImRemoteCommand } from '../chatApps/imCommands.js'
+import type { ImRemoteControlHandler } from '../pendingDecisions/imCommandBridge.js'
 import type {
   InboundDispatcher,
   InboundDispatcherDeps,

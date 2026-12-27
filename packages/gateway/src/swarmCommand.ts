@@ -14,6 +14,7 @@
  *   4. 内置 4 套科研/工程默认高阶剧本模板(并行实现+验收、多源文献深研+核验、架构深度体检、多方案评审)。
  */
 
+import { SWARM_COMMAND_ROUTE_RE } from './contracts/containerRoutes.js'
 import {
   closeSync, constants as fsConstants, fstatSync, lstatSync,
   openSync, readFileSync, readSync, realpathSync,
@@ -94,7 +95,7 @@ const BOARD_TAIL_SCAN_BYTES = 256 * 1024;
 const MAX_COMMAND_BODY_BYTES = 32 * 1024;
 const BOARD_LOCK_TIMEOUT_MS = 5_000;
 
-export const SWARM_COMMAND_ROUTE_RE = /^\/api\/sessions\/([^/]+)\/swarm\/command\/?$/;
+export { SWARM_COMMAND_ROUTE_RE }
 
 export type {
   InjectSwarmDirectiveResult,

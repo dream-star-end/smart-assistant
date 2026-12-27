@@ -4,7 +4,7 @@ import type { BoxCcExecRequest } from "@openclaude/gateway";
 import type { BoxRemoteCleanupCandidate } from "./boxDurableJournal.js";
 import type { BoxResolvedTarget } from "./boxTextFetch.js";
 import { rootLogger } from "../../logging/logger.js";
-import { boxReplayDirectory } from "../../egress/boxReplaySetup.js";
+import { boxReplayDirectory } from "../../configRegistry/boxSettings.js";
 import { BoxFailureDiagnosticStore } from "./boxFailureDiagnosticStore.js";
 import { DIAGNOSTIC_TTL_MS, diagnosticId, parseDiagnosticSnapshot, parseRemoteDiagnostic,
   type BoxFailureDiagnosticIdentity, type DiagnosticSnapshot, type DiagnosticStatus } from "./boxFailureDiagnosticSchema.js";

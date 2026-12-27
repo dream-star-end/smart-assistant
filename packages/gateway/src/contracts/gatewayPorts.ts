@@ -23,7 +23,7 @@ import type {
   isUploadMimeAllowed,
   makeUserScopedMediaPredicate,
   uploadExtForMime,
-} from '../gatewayFilePolicy.js'
+} from '../files/mediaAccess.js'
 import type {
   CommercialHook,
   GatewayDeps,

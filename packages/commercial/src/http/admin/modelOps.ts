@@ -26,7 +26,7 @@ import {
 } from "../../admin/modelOps.js";
 import { invalidateDegradedProvidersCache } from "../../admin/providerHealthGate.js";
 import { snapshotInflight, type InflightSnapshot } from "../proxy/inflightTracker.js";
-import type { Dispatcher } from "undici";
+import { fetchEgressStats } from "../../transport/egressProbes.js";
 import { directEgressDispatcher } from "../../account-pool/egressDispatcher.js";
 import {
   ocGatewayIpForChannel,
@@ -35,7 +35,7 @@ import {
 import { findRouteProviderForModel } from "@openclaude/protocol";
 import { loadConfig } from "../../config.js";
 import type { StaticProviderId } from "@openclaude/protocol";
-import { STATIC_PROVIDER_META } from "../proxy/staticProviderMeta.js";
+import { STATIC_PROVIDER_META } from "../../types/staticProviderCommercial.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { extractTailSlug, translateRangeError } from "./_shared.js";
 
@@ -83,10 +83,7 @@ export async function fetchInflightStats(): Promise<StatsResult> {
     // fetch 全部送出海代理,而 undici 的 NO_PROXY **不支持 CIDR**(env 里 172.16.0.0/12
     // 匹配不到 172.31.0.1)→ 内网拉取被代理吞掉恒 timeout,容量面静默降级 local_fallback
     // (2026-07-10 线上实锤)。与 wecomAlertSender 同款 per-request dispatcher 覆盖。
-    const res = await fetch(url, {
-      signal: AbortSignal.timeout(2000),
-      dispatcher: directEgressDispatcher(),
-    } as RequestInit & { dispatcher?: Dispatcher });
+    const res = await fetchEgressStats(url, AbortSignal.timeout(2000), directEgressDispatcher());
     if (!res.ok) return local("local_fallback");
     const j = (await res.json()) as { inflight?: InflightSnapshot };
     if (!j?.inflight?.by_model) return local("local_fallback");

@@ -1,3 +1,4 @@
+import { isBilledDelegateMasterAdmittedEngine } from './engine/engineDelegateCapabilities.js'
 import { masterRequestSettings } from './settings/containerRuntime.js'
 import { createHash } from 'node:crypto'
 import { freezeGrokExecutionDescriptor, type GrokExecutionDescriptor } from '@openclaude/protocol'
@@ -87,11 +88,7 @@ export function shouldAdmitDelegateEngineBilling(args: {
   agentModel?: string | null
 }): boolean {
   if (args.delegateEngine) {
-    return (
-      args.delegateEngine === 'codex' ||
-      args.delegateEngine === 'grok' ||
-      args.delegateEngine === 'antigravity'
-    )
+    return isBilledDelegateMasterAdmittedEngine(args.delegateEngine)
   }
   const model = args.requestedModel || args.agentModel
   if (!model) return false
@@ -119,7 +116,7 @@ function validateAdmitInput(input: DelegateEngineBillingAdmitInput): void {
   if (!input.model || typeof input.model !== 'string') {
     throw new Error('DELEGATE_ENGINE_BILLING_INVALID_MODEL')
   }
-  if (input.engine !== 'codex' && input.engine !== 'grok' && input.engine !== 'antigravity') {
+  if (!isBilledDelegateMasterAdmittedEngine(input.engine)) {
     throw new Error('DELEGATE_ENGINE_BILLING_INVALID_ENGINE')
   }
   if (!AGENT_ID_RE.test(input.agentId) || !AGENT_ID_RE.test(input.delegateAgentId)) {

@@ -7,7 +7,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import type { AgentsConfig, OpenClaudeConfig } from '@openclaude/storage'
-import type { UserMediaLocationLike } from './gatewayFilePolicy.js'
+import type { UserMediaLocationLike } from './files/mediaAccess.js'
 
 export const V3_WECHAT_OUTBOUND_ADAPTER_ID = 'v3-wechat-outbound'
 export const V3_QQBOT_OUTBOUND_ADAPTER_ID = 'v3-qqbot-outbound'

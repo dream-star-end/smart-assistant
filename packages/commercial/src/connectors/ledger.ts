@@ -25,7 +25,7 @@ import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
 import { tx } from '../db/queries.js'
-import { CANONICALIZATION_VERSION, canonicalHash, canonicalStringify } from './canonicalJson.js'
+import { CANONICALIZATION_VERSION, canonicalHash, canonicalStringify } from '../db/canonicalRecord.js'
 import { ConnectorError } from './errors.js'
 
 export const WRITE_CONFIRM_TTL_MS = 10 * 60 * 1000 // propose → 确认窗口

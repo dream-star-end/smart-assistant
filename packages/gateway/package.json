@@ -38,6 +38,21 @@
       "types": "./src/remotePool/index.ts",
       "openclaude-precompiled": "./dist/remotePool/index.js",
       "default": "./src/remotePool/index.ts"
+    },
+    "./container-routes": {
+      "types": "./src/contracts/containerRoutes.ts",
+      "openclaude-precompiled": "./dist/contracts/containerRoutes.js",
+      "default": "./src/contracts/containerRoutes.ts"
+    },
+    "./http-range": {
+      "types": "./src/contracts/httpRange.ts",
+      "openclaude-precompiled": "./dist/contracts/httpRange.js",
+      "default": "./src/contracts/httpRange.ts"
+    },
+    "./image-edit": {
+      "types": "./src/media/imageProcessing.ts",
+      "openclaude-precompiled": "./dist/media/imageProcessing.js",
+      "default": "./src/media/imageProcessing.ts"
     }
   },
   "dependencies": {

@@ -1,4 +1,5 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { hmacSha256BufUtf8, sha256HexUtf8, timingSafeBufEqual } from '../crypto/digest.js'
+import { billingLane } from '../providers/billingLanes.js'
 import type { Pool } from 'pg'
 import {
   composeMultiplier,
@@ -73,7 +74,7 @@ interface Grant {
   balanceCredits: string
   expiresAt: number
 }
-const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+const hash = (value: unknown) => sha256HexUtf8(JSON.stringify(value))
 function isSameLogicalModel(a: string, b: string): boolean {
   try {
     return resolveLogicalModelId(a).logicalModel === resolveLogicalModelId(b).logicalModel
@@ -169,20 +170,20 @@ export class ModelSwitchCostService {
   private readonly now: () => number
   constructor(private readonly deps: ModelSwitchCostDeps) {
     this.policy = deps.policy ?? readSwitchCostPolicy()
-    this.key = createHmac('sha256', deps.secret).update('openclaude:model-switch-cost:v2').digest()
+    this.key = hmacSha256BufUtf8(deps.secret, 'openclaude:model-switch-cost:v2')
     this.now = deps.now ?? Date.now
   }
   private sign(grant: Grant): string {
     const body = Buffer.from(JSON.stringify(grant)).toString('base64url')
-    return `${body}.${createHmac('sha256', this.key).update(body).digest('base64url')}`
+    return `${body}.${hmacSha256BufUtf8(this.key, body).toString('base64url')}`
   }
   private verify(raw: string | undefined, purpose: Grant['purpose']): Grant | null {
     if (!raw || raw.length > 4096) return null
     const parts = raw.split('.')
     if (parts.length !== 2) return null
-    const expected = createHmac('sha256', this.key).update(parts[0]).digest()
+    const expected = hmacSha256BufUtf8(this.key, parts[0])
     const supplied = Buffer.from(parts[1], 'base64url')
-    if (expected.length !== supplied.length || !timingSafeEqual(expected, supplied)) return null
+    if (!timingSafeBufEqual(expected, supplied)) return null
     try {
       const g = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8')) as Grant
       return g.purpose === purpose &&
@@ -211,16 +212,17 @@ export class ModelSwitchCostService {
           await getAgentCostMultiplier(this.deps.pool, agent),
         ),
       }
-    if (engine === 'codex') {
+    const lane = billingLane(engine)
+    if (lane.reported === 'codex') {
       const tierMul = codexServiceTierBillingMultiplier(p.model_id, tier)
       if (tierMul) p = { ...p, multiplier: composeMultiplier(p.multiplier, tierMul) }
     }
-    if (engine === 'ccb')
+    if (lane.proxy)
       p = applyFastServiceTierPricing(
         { model: p.model_id, service_tier: tier === 'fast' ? 'priority' : undefined },
         p,
       ).pricing
-    const surcharge = engine === 'cursor' ? cursorSettleMultiplier(p.model_id) : null
+    const surcharge = lane.external === 'cursor' ? cursorSettleMultiplier(p.model_id) : null
     if (surcharge) p = { ...p, multiplier: composeMultiplier(p.multiplier, surcharge) }
     return p
   }
@@ -288,7 +290,7 @@ export class ModelSwitchCostService {
         targetModel: canonical,
         targetAgent: input.agentId,
         isSourceModelRoutable: target.isSourceModelRoutable,
-        ...(previewStickyModel && target.engine === 'codex' &&
+        ...(previewStickyModel && billingLane(target.engine).reported === 'codex' &&
           target.isSourceModelRoutable?.(previewStickyModel) &&
           target.sourceEngine?.(previewStickyModel) === 'antigravity'
           ? { previewStickyModel } : {}),

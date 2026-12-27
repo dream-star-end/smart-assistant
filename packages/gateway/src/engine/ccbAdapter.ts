@@ -35,7 +35,7 @@ import {
   type SdkMessage,
   type TurnModelAuthority,
 } from '../subprocessRunner.js'
-import { TelemetryChannel, type OcTelemetryEvent } from '../telemetryChannel.js'
+import { TelemetryChannel, type OcTelemetryEvent } from './telemetryChannel.js'
 import type {
   EngineAdapter,
   EngineCapabilities,

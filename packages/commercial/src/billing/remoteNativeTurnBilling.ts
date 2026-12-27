@@ -412,7 +412,8 @@ export function createRemoteNativeTurnFinance(
     const lease = verifyTurnLease(input.leaseEnvelope, keys, now())
     assertLeaseMatchesAuthority(lease, a)
     const backend = (a as ModelAuthorityPayload & { executionBackend?: { kind: string; sessionKey: string; operationId: string } }).executionBackend
-    const engine = scope.backendKind === BACKEND ? 'ccb' : 'codex'
+    const codexLane = scope.backendKind !== BACKEND
+    const engine = codexLane ? 'codex' : 'ccb'
     need(a.engine === engine && a.canonicalModel === scope.canonicalModel
       && String(a.uid) === scope.uid && String(a.containerId) === scope.containerDbId
       && backend?.kind === scope.backendKind && backend.operationId === scope.operationId
@@ -434,14 +435,14 @@ export function createRemoteNativeTurnFinance(
     const releaseActive = () => {
       if (activeOperations.get(scope.operationId) === a.billingRequestId) activeOperations.delete(scope.operationId)
     }
-    const fence = () => (engine === 'codex' ? enforceRemoteNativeModelAuthority : enforceModelAuthority)({ catalog: deps.catalog,
+    const fence = () => (codexLane ? enforceRemoteNativeModelAuthority : enforceModelAuthority)({ catalog: deps.catalog,
       keyring: typeof deps.keyring === 'function' ? deps.keyring() : deps.keyring,
       headers: { [AUTHORITY_HEADER]: input.authorityEnvelope, [TURN_LEASE_HEADER]: input.leaseEnvelope },
       uid: BigInt(scope.uid), containerId: BigInt(scope.containerDbId), model: scope.canonicalModel,
       loadUserModelAuthz: deps.loadUserModelAuthz, logger: deps.log, now: now() })
     const gate = await fence()
     need(gate.authorityKind === 'bridge_signed' && gate.canonicalModel === scope.canonicalModel
-      && gate.descriptor.engine === engine && (engine === 'codex'
+      && gate.descriptor.engine === engine && (codexLane
         ? gate.descriptor.placement === 'remote_pool' : gate.verifiedSignedContextOwner === 'box-native-v1'))
     const pricing = gate.snapshot.billingPricingFor(scope.canonicalModel)
     need(pricing)
@@ -451,7 +452,7 @@ export function createRemoteNativeTurnFinance(
     try {
       await client.query('BEGIN')
       await assertLegacyTrackNotRetiredTx(client, 'billing')
-      if (engine === 'codex') {
+      if (codexLane) {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`remote-finance:${scope.uid}:${scope.operationId}`])
         const pending = await client.query(`SELECT 1 FROM request_finalize_journal
           WHERE user_id=$1 AND ctx->>'remoteNativeBillingRecovery'=$2

@@ -23,7 +23,7 @@ import {
   ContainerIdentityError,
   makeContainerRequestVerifier,
   type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js";
+} from "../crypto/containerVerifier.js";
 import {
   calculateMiniMaxImageCost,
   calculateMiniMaxLyricsCost,

@@ -22,3 +22,12 @@ export function postWecomAlert(
   }
   return injected ? injected(url, request) : fetch(url, request)
 }
+
+// Legacy sender uses Markdown, unlike the outbox's plain-text request.
+export function postLegacyTelegramAlert(url: string, chatId: string, text: string) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'Markdown', disable_web_page_preview: true }),
+  })
+}

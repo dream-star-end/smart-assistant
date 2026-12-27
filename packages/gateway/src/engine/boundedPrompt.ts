@@ -1,7 +1,7 @@
 import { contextBytePressure } from '@openclaude/protocol'
 import { writeContextReference } from './contextReference.js'
 import type { EngineContentEvent } from './engineEvents.js'
-import { fitHistoricalContextJsonPrompt } from '../historicalContextPrompt.js'
+import { fitHistoricalContextJsonPrompt } from '../contracts/historicalContextPrompt.js'
 
 /** Measure the actual launch envelope, including escaping and platform text.
  * Native conversation/token ownership stays with the engine. The file remains

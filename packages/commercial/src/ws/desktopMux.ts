@@ -6,6 +6,7 @@
  * flags.bit1 = MORE (more WS_DATA chunks follow for the current WebSocket message).
  */
 
+import { HEARTBEAT_MIN_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS } from "../desktop/tunnelHeartbeat.js";
 import { EventEmitter } from "node:events";
 import WebSocket from "ws";
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
@@ -25,8 +26,7 @@ export const MAX_STREAMS_PER_TUNNEL = reg("commercial.ws_desktop_mux.max_streams
 export const FLAG_FIN = 0x01;
 export const FLAG_MORE = 0x02;
 export const HEARTBEAT_INTERVAL_MS = 15_000;
-export const HEARTBEAT_TIMEOUT_MS = reg("commercial.ws_desktop_mux.heartbeat_timeout_ms", 45_000, "ms", "Desktop mux heartbeat silence threshold before closing tunnel");
-export const HEARTBEAT_MIN_INTERVAL_MS = 5_000;
+export { HEARTBEAT_MIN_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS };
 export const HEARTBEAT_OVERSPEED_LIMIT = reg("commercial.ws_desktop_mux.heartbeat_overspeed_limit", 8, "count", "Consecutive overspeed heartbeats tolerated before closing abusive tunnel", "L1_protocol", "backpressure");
 
 export const MuxType = {

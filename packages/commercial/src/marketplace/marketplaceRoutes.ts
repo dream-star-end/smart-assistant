@@ -4,7 +4,7 @@ import type { Pool } from 'pg'
 
 import { marketplaceArtifactCompatibility } from '@openclaude/protocol'
 import { marketplaceArtifactHash, skillContentHash } from '@openclaude/storage'
-import { ConnectorSpecError } from '../connectors/spec/types.js'
+import { ConnectorSpecError } from '../plugins/contracts/verification.js'
 
 import { writeAdminAuditBestEffort } from '../admin/audit.js'
 import { admitRequest } from '../auth/userAdmission.js'

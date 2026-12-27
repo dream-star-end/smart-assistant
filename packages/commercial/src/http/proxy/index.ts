@@ -15,7 +15,7 @@
 
 import { findRouteProviderForModel, staticProviderSupportsVision } from '@openclaude/protocol'
 import { incrAnthropicProxyReject } from '../../admin/metrics.js'
-import { AuthzDeniedError, AuthzLoadError, type ProxyIdentity } from '../../auth/proxyIdentity.js'
+import { AuthzDeniedError, AuthzLoadError, type ProxyIdentity } from '../../types/proxyAuthorization.js'
 import { IdentityError } from '../../types/proxyIdentityError.js'
 import type { SettlementUnit } from '../../billing/settlementUnit.js'
 import {

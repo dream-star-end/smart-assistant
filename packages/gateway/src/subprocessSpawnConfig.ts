@@ -32,7 +32,7 @@ import type { IdentityCompatRuntimeContext } from '@openclaude/storage'
 import { existsSync, statSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { McpServerConfig, OpenClaudeConfig } from '@openclaude/storage'
-import { resolveHostStaticProviderEnv } from './hostStaticProviders.js'
+import { resolveHostStaticProviderEnv } from './engine/hostStaticProviderEnv.js'
 import type { ServiceTier, StaticProviderKeys } from '@openclaude/protocol'
 import {
   AUTHORITY_HEADER,
@@ -43,9 +43,10 @@ import {
 } from './modelCatalogClient.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
-import { CCB_ADVISOR_PROFILE_VERSION, type AdvisorConsultExecution } from './advisorMode.js'
+import { CCB_ADVISOR_PROFILE_VERSION } from './contracts/launchNames.js'
+import type { AdvisorConsultExecution } from './advisorMode.js'
 import type { CcbExecutionDescriptor, TurnModelAuthority } from './contracts/turnAuthorityTypes.js'
-import { figcheckTurnIdEnv } from './figcheckRounds.js'
+import { figcheckTurnIdEnv } from './contracts/figcheckTurnId.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 
 // Pi intentionally inherits the host env (including the configured CLI runtime)

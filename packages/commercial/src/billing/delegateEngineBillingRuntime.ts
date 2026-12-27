@@ -1,3 +1,4 @@
+import { delegateBillingLane } from '../providers/billingLanes.js'
 import { grokExecutionUpstream, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import { hashRouteToken } from '../account-pool/groups.js'
 import { randomBytes } from 'node:crypto'
@@ -142,14 +143,6 @@ function optionalString(
     throw new Error(`DELEGATE_ENGINE_BILLING_INVALID_${key.toUpperCase()}`)
   }
   return value
-}
-
-type DelegateBillingSource = 'delegate_codex' | 'delegate_grok' | 'delegate_antigravity'
-
-function sourceForEngine(engine: 'codex' | 'grok' | 'antigravity'): DelegateBillingSource {
-  if (engine === 'grok') return 'delegate_grok'
-  if (engine === 'antigravity') return 'delegate_antigravity'
-  return 'delegate_codex'
 }
 
 /** Bounded terminal classification from the container frame (same contract as codex). */
@@ -301,7 +294,8 @@ export function createDelegateEngineBillingRuntime(
         const basePricing = snapshot.billingPricingFor(canonical)
         if (!basePricing) throw new Error('DELEGATE_ENGINE_BILLING_PRICING_UNAVAILABLE')
         let grokRouteTokenHash: string | undefined
-        if (engine === 'grok') {
+        const lane = delegateBillingLane(engine)
+        if (lane.route === 'existing-token') {
           grokRouteTokenHash = hashRouteToken(requireString(body, 'grokRouteToken', ROUTE_TOKEN_RE))
           const boundRoute = await deps.getPool().query(
             "SELECT model_id FROM grok_route_contexts WHERE token_hash=$1 AND container_id=$2 AND user_id=$3 AND model_id=$4 AND status='active' AND expires_at>NOW()",
@@ -327,7 +321,7 @@ export function createDelegateEngineBillingRuntime(
           throw err
         }
         const engineSessionId = deriveEngineSessionId(sessionKey)
-        const grokExecutionDescriptor: GrokExecutionDescriptor | undefined = engine === 'grok'
+        const grokExecutionDescriptor: GrokExecutionDescriptor | undefined = lane.route === 'existing-token'
           ? Object.freeze({
               canonicalModel: canonical,
               upstreamModelId: grokExecutionUpstream(canonical, descriptor.upstreamModelId),
@@ -349,7 +343,7 @@ export function createDelegateEngineBillingRuntime(
         // routing discovery, which the relay allowlist rejects. Advisor
         // consults use the same authority; the route stays master-signed and
         // bound to this container/user/model.
-        const codexRouteRequired = engine === 'codex'
+        const codexRouteRequired = lane.route === 'master-signed'
         let codexRoute: AdvisorCodexAdmitRoute | undefined
         if (codexRouteRequired) {
           try {
@@ -380,8 +374,8 @@ export function createDelegateEngineBillingRuntime(
               agentId,
               delegateAgentId,
               ...delegateOpenTurnCtx({ parentSessionId, parentTurnKey, stamp: openTurn }),
-              source: sourceForEngine(engine),
-              ...(engine === 'antigravity'
+              source: lane.source,
+              ...(lane.route === 'budget'
                 ? {
                     antigravityBudgetCredits: (
                       typeof precheck.balance === 'bigint' && precheck.balance > precheck.maxCost

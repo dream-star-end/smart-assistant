@@ -48,7 +48,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { resolve as resolvePath } from "node:path";
-import { parseByteRange } from "@openclaude/gateway";
+import { parseByteRange } from "@openclaude/gateway/http-range";
 import { parseAdminSessionRoute } from "./sessionRoute.js";
 export { parseAdminSessionRoute, type AdminSessionRoute } from "./sessionRoute.js";
 import { HttpError, readJsonBody, sendJson } from "../util.js";

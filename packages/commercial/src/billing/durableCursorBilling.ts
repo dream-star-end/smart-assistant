@@ -28,6 +28,7 @@
  *     terminal-without-usage.
  */
 
+import { billingLane } from "../providers/billingLanes.js";
 import type { Pool } from "pg";
 import type { DurableCodexBilling } from "@openclaude/protocol";
 
@@ -85,7 +86,7 @@ export interface DurableCursorBillingOptions {
 }
 
 export function isCursorDurableBilling(frame: DurableCodexBilling): boolean {
-  return frame.engine === "cursor";
+  return billingLane(frame.engine).external === "cursor";
 }
 
 function mapAuditStatus(frame: DurableCodexBilling): CursorEngineStatus {

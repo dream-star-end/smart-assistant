@@ -13,7 +13,7 @@ import type {
   ToolBrokerApprovalBridge,
   ToolBrokerApprovalCardContext,
 } from '../remoteSwarmLocal.js'
-import type { WechatStartOutcome } from '../wechatInboundCompensate.js'
+import type { WechatStartOutcome } from '../contracts/wechatCompensation.js'
 
 export interface OAuthProviderConfig {
   clientId: string

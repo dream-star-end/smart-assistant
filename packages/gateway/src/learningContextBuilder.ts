@@ -43,7 +43,7 @@ import {
   buildRemoteMcpBridgeEnv,
   hasRemoteMcpBridgeEndpoint,
   resolveMcpRemoteBridgeLaunch,
-} from './mcpRemoteBridgeEntry.js'
+} from './remoteMcpLaunch.js'
 import { modelHintAppliedTotal } from './metrics.js'
 import {
   type FrozenPromptBuild,

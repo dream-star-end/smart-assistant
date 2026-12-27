@@ -630,7 +630,7 @@ export async function runDesktopOfflineTick(
     [cutoff, getRuntimeChannel()],
   );
   if (r.rows.length === 0) return 0;
-  const { getDesktopTunnelRegistry } = await import("../ws/desktopTunnelRegistry.js");
+  const { getDesktopTunnelRegistry } = await import("../desktop/tunnelDirectory.js");
   const { query } = await import("../db/queries.js");
   const registry = getDesktopTunnelRegistry();
   const idleBefore = Date.now() - cutoff * 60_000;

@@ -6,7 +6,7 @@
  * `./httpPipelines.ts`, and `./httpBoardAdmin.ts`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { verifyJwt } from '../auth.js'
+import { verifyJwt } from '../security/sessionToken.js'
 import type { TaskboardDb } from './db/index.js'
 import { removeRelation } from './db/relations.js'
 import { type TaskboardSettings, type TaskboardUsage, getSettings } from './db/settings.js'

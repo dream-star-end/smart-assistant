@@ -13,6 +13,7 @@
  *  4. Reject `resume='origin-session'` combined with explicit `model`/`effort`,
  *     because origin-session inherits the conversation's active model/effort.
  */
+import { requiresNativeCodex } from './engine/providerPin.js'
 import {
   AGENT_MODEL_AUTO,
   PLATFORM_REASONING_EFFORTS,
@@ -249,7 +250,7 @@ export async function resolveCronJobExecution(args: {
   }
 
   const needsEngineExemption =
-    args.agent.provider === 'codex-native' ||
+    requiresNativeCodex(args.agent.provider) ||
     isCodexEngineModel(effectiveModel) ||
     isCursorEngineModel(effectiveModel)
 

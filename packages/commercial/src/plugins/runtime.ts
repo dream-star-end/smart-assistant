@@ -1,6 +1,6 @@
 import type { Pool } from 'pg'
 
-import { canonicalDigestHex } from './contracts/canonicalJson.js'
+import { canonicalDigestHex } from '../db/canonicalRecord.js'
 import {
   type LedgerRow,
   type LedgerStatus,
@@ -12,7 +12,7 @@ import {
   proposeWrite as proposeLedgerWrite,
 } from '../connectors/ledger.js'
 import type { DnsResolver } from '../connectors/outboundPolicy.js'
-import { buildWriteSummary } from '../connectors/service.js'
+import { buildWriteSummary } from './contracts/writeSummary.js'
 import { ConnectorSpecError } from './contracts/verification.js'
 import { getPool } from '../db/index.js'
 import { type PluginLeaseRedis, acquirePluginAccountLease } from './accountLease.js'

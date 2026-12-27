@@ -20,6 +20,7 @@
  * 并 iLink send。即便 WeChat 挂掉,outbox 会积压 + 指数退避,rule 继续工作。
  */
 
+import { postLegacyTelegramAlert } from "../transport/alertDelivery.js";
 import { telegramAlertSettings } from "../configRegistry/integrationSettings.js";
 import { snapshotForAlerts, type CollectDeps } from "./metrics.js";
 import { runRulesOnce, type RunRulesResult } from "./alertRules.js";
@@ -105,16 +106,7 @@ export function createTelegramSender(env?: NodeJS.ProcessEnv): AlertSender {
   return {
     async send(text) {
       try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            chat_id: chat,
-            text,
-            parse_mode: "Markdown",
-            disable_web_page_preview: true,
-          }),
-        });
+        const res = await postLegacyTelegramAlert(url, chat, text);
         if (!res.ok) {
           // eslint-disable-next-line no-console
           console.warn(`[admin/alerts] Telegram send failed ${res.status}: ${await res.text().catch(() => "")}`);

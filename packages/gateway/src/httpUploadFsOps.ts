@@ -5,7 +5,7 @@
  * uses it without importing `server.ts`, while `server.ts` re-exports both symbols unchanged.
  */
 import { fchmodSync, fchownSync, linkSync } from 'node:fs'
-import type { UploadFsOps } from './gatewayFilePolicy.js'
+import type { UploadFsOps } from './files/mediaAccess.js'
 
 const defaultUploadFsOps: UploadFsOps = { fchmodSync, fchownSync, linkSync }
 

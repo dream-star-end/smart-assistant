@@ -31,7 +31,7 @@ import {
 import { query } from "../db/queries.js";
 import { loadConfig } from "../config.js";
 import { CATALOG_CHANNEL } from "./modelCatalog.js";
-import { meetsMinPlan } from "./planEntitlement.js";
+import { meetsMinPlan } from "../catalog/accessPolicy.js";
 
 export type ModelVisibility = "public" | "admin" | "hidden";
 

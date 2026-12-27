@@ -6,7 +6,7 @@
  */
 import { realpathSync } from 'node:fs'
 import { extname, resolve, sep } from 'node:path'
-import { MIME_MAP, SAFE_UPLOAD_EXTENSION_RE } from './gatewayFilePolicy.js'
+import { MIME_MAP, SAFE_UPLOAD_EXTENSION_RE } from './files/mediaAccess.js'
 
 // ── Upload constants — single source of truth ──
 // 2026-05-18:从 200MB → 100MB。前端 attachments.js 同步;Cloudflare Free/Pro

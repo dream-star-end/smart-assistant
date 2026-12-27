@@ -27,6 +27,7 @@
  * 分别在切片 2/3。
  */
 
+import { billingLane, isLocalAnthropicEntry } from '../providers/billingLanes.js';
 import { cursorCredentialUids } from "../configRegistry/cursorSettings.js";
 import { modelUsageClass } from './modelCatalogUsage.js';
 import { createHash } from "node:crypto";
@@ -34,15 +35,7 @@ import { configRegistry } from "../configRegistry/index.js";
 import { isModelAvailable, isSelfhostLocalCcDisabled } from "./modelAvailability.js";
 
 function isSelfhostRetiredLocalCcEntry(entry: ModelCatalogEntry): boolean {
-  return (
-    isSelfhostLocalCcDisabled() &&
-    entry.providerId === "anthropic" &&
-    entry.placement !== "remote_pool" &&
-    !entry.modelId.startsWith("box-") &&
-    !entry.modelId.startsWith("cc5-") &&
-    !entry.modelId.endsWith("-remote") &&
-    !entry.modelId.endsWith("-go")
-  );
+  return isSelfhostLocalCcDisabled() && isLocalAnthropicEntry(entry);
 }
 import { Client } from "pg";
 import {
@@ -61,10 +54,9 @@ import {
 import { loadConfig } from "../config.js";
 import { query, type QueryRunner } from "../db/queries.js";
 import { getPool } from "../db/index.js";
-import { projectContextWindowForRole } from "./modelRolePolicy.js";
+import { projectContextWindowForRole, meetsMinPlan } from "../catalog/accessPolicy.js";
 import type { ModelPricing, ModelVisibility } from "./pricing.js";
 import { isBoxGptWebAllowedUser, isCursorCredentialMember, parseCursorCredentialUids } from "../cursor/access.js";
-import { meetsMinPlan } from "./planEntitlement.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 类型
@@ -520,7 +512,7 @@ export class ModelCatalogSnapshot {
   // ── 视图 API(纯函数) ────────────────────────────────────────────────
   /** 该 model id 是否由 codex engine 承接(以 catalog active 行为准;未知/不可路由 → false)。 */
   isCodexModel(modelId: string): boolean {
-    return this.activeByModel.get(this.aliasToCanonical(modelId))?.engine === "codex";
+    return billingLane(this.activeByModel.get(this.aliasToCanonical(modelId))?.engine).reported === "codex";
   }
 
   isEngineReportedModel(modelId: string): boolean {
@@ -538,21 +530,21 @@ export class ModelCatalogSnapshot {
   }
 
   isCursorModel(modelId: string): boolean {
-    return this.activeByModel.get(this.aliasToCanonical(modelId))?.engine === "cursor";
+    return billingLane(this.activeByModel.get(this.aliasToCanonical(modelId))?.engine).external === "cursor";
   }
 
   isZcodeModel(modelId: string): boolean {
-    return this.activeByModel.get(this.aliasToCanonical(modelId))?.engine === "zcode";
+    return billingLane(this.activeByModel.get(this.aliasToCanonical(modelId))?.engine).external === "zcode";
   }
 
   /** OCV5-415: official Antigravity CLI, relay-metered external billing. */
   isAntigravityModel(modelId: string): boolean {
-    return this.activeByModel.get(this.aliasToCanonical(modelId))?.engine === "antigravity";
+    return billingLane(this.activeByModel.get(this.aliasToCanonical(modelId))?.engine).external === "antigravity";
   }
 
   /** Official Pi Coding Agent CLI, local DPoP OAuth external engine. */
   isPiModel(modelId: string): boolean {
-    return this.activeByModel.get(this.aliasToCanonical(modelId))?.engine === "pi";
+    return billingLane(this.activeByModel.get(this.aliasToCanonical(modelId))?.engine).external === "pi";
   }
 
   /**
@@ -665,8 +657,9 @@ export class ModelCatalogSnapshot {
     const routable = entry !== undefined && schemaOk && remotePoolOk && pricing !== undefined;
     const boxGptWebOwnerOk = !isBoxGptWebModel(canonical) || isBoxGptWebAllowedUser(scope.uid);
     const cc5Ok = !isCc5TestModel(canonical); // retired task model; backend routing uses existing Sonnet
+    const membershipRequired = billingLane(entry?.engine).credentialMembership;
     const cursorOk = cc5Ok &&
-      (entry?.engine !== "cursor" || isCursorCredentialMember(scope.uid)) && boxGptWebOwnerOk;
+      (!membershipRequired || isCursorCredentialMember(scope.uid)) && boxGptWebOwnerOk;
     // `isCursorCredentialMember(0, "all")` is false (uid 0 is not a valid
     // credential uid). Anonymous is a placeholder identity: after subscribe
     // they get a real uid, and policy `all` accepts every real uid. Advertise
@@ -676,7 +669,7 @@ export class ModelCatalogSnapshot {
     const lockedCursorOk =
       cc5Ok && boxGptWebOwnerOk &&
       (cursorOk ||
-        (entry?.engine === "cursor" &&
+        (membershipRequired &&
           scope.uid === 0 &&
           parseCursorCredentialUids(cursorCredentialUids()) === "all"));
     const denied = scope.deniedModelIds?.has(canonical) === true;
@@ -901,7 +894,7 @@ export function platformAuxModels(snapshot: ModelCatalogSnapshot): string[] {
         "no active catalog row / no pricing row",
       );
     }
-    if (descriptor.engine !== "ccb") {
+    if (!billingLane(descriptor.engine).proxy) {
       throw new PlatformAuxModelUnavailableError(
         declared,
         `engine '${descriptor.engine}' is not served by the anthropic proxy`,

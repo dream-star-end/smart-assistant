@@ -27,7 +27,7 @@
 import { githubLoginSettings } from '../configRegistry/loginSettings.js'
 import { randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { appendSetCookie } from '../http/cookies.js'
+import { appendSetCookie } from './cookieHeader.js'
 
 // ─── Config ──────────────────────────────────────────────────────────
 

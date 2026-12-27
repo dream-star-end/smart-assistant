@@ -307,7 +307,7 @@ export {
   enforceMinSelectionBox, isOutpaintAspect, outpaintTargetDimensions, prepareImageOutpaint,
   compositeImageOutpaint, prepareImageEdit, compositeImageEdit, IMAGE_EDIT_PRICE_CREDITS, type ImageEditJob,
   type OutpaintAspect,
-} from './imageEdit.js'
+} from './media/imageProcessing.js'
 export {
   parseTrustedCollabParentHeaders, matchBridgeApiAllowlist, matchCommercialContainerApiProxy,
   type BridgeApiAllowRule, COLLAB_BRIDGE_SESSION_HEADER, COLLAB_BRIDGE_AGENT_HEADER, COLLAB_BRIDGE_MODEL_HEADER,
@@ -355,12 +355,12 @@ export {
   computeInternalBridgeRequestSig, verifyInternalBridgeAuth, verifyInternalBridgeAuthDetailed,
 } from './routes/internalBridgeAuth.js'
 export {
-  CONTAINER_PAGE_TOKEN_PREFIX, INTERNAL_OFFICE_PREVIEW_PAGE_PATH, INTERNAL_OFFICE_PREVIEW_PATH,
-} from './routes/officePreviewRoute.js'
-export { INTERNAL_SWARM_COMMAND_PATH, INTERNAL_SWARM_USER_ID_HEADER } from './routes/swarmCommandRoute.js'
-export { SWARM_COMMAND_ROUTE_RE } from './swarmCommand.js'
+  SWARM_COMMAND_ROUTE_RE, SESSION_BG_COMMAND_ID_RE, INTERNAL_OFFICE_PREVIEW_PATH,
+  INTERNAL_OFFICE_PREVIEW_PAGE_PATH, CONTAINER_PAGE_TOKEN_PREFIX, INTERNAL_SWARM_COMMAND_PATH,
+  INTERNAL_SWARM_USER_ID_HEADER,
+} from './contracts/containerRoutes.js'
 export {
-  SESSION_BG_COMMAND_ID_RE, cancelSessionBgCommand, listSessionBgCommands, reapSessionBgCommandsByClass,
+  cancelSessionBgCommand, listSessionBgCommands, reapSessionBgCommandsByClass,
   sweepExpiredSessionBgCommands, type CancelSessionBgCommandResult, type ReapSessionBgCommandsResult,
   type SessionBgCommandItem, type SessionBgCommandOwnerFilter, type SweepExpiredSessionBgCommandsResult,
 } from './sessionBgCommands.js'

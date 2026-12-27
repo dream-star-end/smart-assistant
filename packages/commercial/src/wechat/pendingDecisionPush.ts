@@ -10,11 +10,9 @@
  */
 
 import type { PendingDecisionItem } from '@openclaude/protocol'
-import {
-  formatPendingDecisionPush,
-  type ImRemoteControlHandler,
-  type ShortCodeRegistry,
-} from '../pendingDecisions/index.js'
+import { formatPendingDecisionPush } from '../chatApps/imCommands.js'
+import type { ImRemoteControlHandler } from '../pendingDecisions/imCommandBridge.js'
+import type { ShortCodeRegistry } from '../pendingDecisions/shortCodeRegistry.js'
 import type { GetBindingFn, SendTextFn } from './outboxWorker.js'
 import { canonicalWechatSenderId } from './proactiveReceiver.js'
 import { MASTER_USER_PREFIX } from './userIds.js'

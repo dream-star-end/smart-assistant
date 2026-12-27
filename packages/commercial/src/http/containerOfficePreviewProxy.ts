@@ -19,7 +19,7 @@ import {
   CONTAINER_PAGE_TOKEN_PREFIX,
   INTERNAL_OFFICE_PREVIEW_PAGE_PATH,
   INTERNAL_OFFICE_PREVIEW_PATH,
-} from '@openclaude/gateway'
+} from '@openclaude/gateway/container-routes'
 import { ContainerUnreadyError } from '../types/containerErrors.js'
 import { getV3ContainerStatus } from '../agent-sandbox/v3supervisor.js'
 import { getDefaultColdVolumeFileRehydrator } from '../agent-sandbox/coldVolumeFiles.js'

@@ -197,6 +197,17 @@ function nowSec(deps?: { now?: () => number }): number {
   return deps?.now ? deps.now() : Math.floor(Date.now() / 1000);
 }
 
+/**
+ * Shared finalization for password, social and verification logins. Only run
+ * after the refresh transaction commits and before issuing the access token:
+ * the first request can start without visiting /api/me. A failed grant or
+ * balance read must reject login, never return a guessed wallet balance.
+ */
+export async function prepareLoginCredits(userId: string): Promise<bigint> {
+  await ensureFreeSubscription(userId);
+  return (await getBalanceBreakdown(userId)).total;
+}
+
 export async function login(raw: unknown, deps: LoginDeps): Promise<LoginResult> {
   // 1) zod 校验
   const parsed = loginInputSchema.safeParse(raw);
@@ -362,11 +373,7 @@ export async function login(raw: unknown, deps: LoginDeps): Promise<LoginResult>
     return current;
   });
 
-  // 登录成功响应必须已经兑现“免费档每月 300 积分”。SPA 会直接使用本响应
-  // 建立聊天连接，不保证先访问 /api/me；仅在 /api/me 兜底会让首轮 preCheck 看到 0。
-  await ensureFreeSubscription(validatedUser.id);
-  // 双钱包（0096）：返回"总可用"= 持久钱包 + active 未过期订阅期内桶，与 /api/me 一致。
-  const totalCredits = (await getBalanceBreakdown(validatedUser.id)).total;
+  const totalCredits = await prepareLoginCredits(validatedUser.id);
   const access = await signAccess(
     { sub: validatedUser.id, role: validatedUser.role },
     deps.jwtSecret,

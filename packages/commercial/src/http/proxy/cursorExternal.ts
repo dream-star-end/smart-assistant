@@ -54,8 +54,8 @@ import {
   defaultCutoverInFlightTracker,
   rejectIfCutoverFencing,
 } from "../../logging/cutoverInFlight.js";
-import type { ProxyIdentity } from "../../auth/proxyIdentity.js";
-import { AuthzDeniedError, AuthzLoadError } from "../../auth/proxyIdentity.js";
+import type { ProxyIdentity } from "../../types/proxyAuthorization.js";
+import { AuthzDeniedError, AuthzLoadError } from "../../types/proxyAuthorization.js";
 import type { ModelPricing, PricingCache } from "../../billing/pricing.js";
 import { readTotalSpendableBalance } from "../../billing/preCheck.js";
 import {

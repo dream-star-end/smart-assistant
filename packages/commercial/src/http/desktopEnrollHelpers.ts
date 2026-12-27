@@ -6,7 +6,7 @@ import { query, type QueryRunner } from "../db/queries.js";
 import { getDesktopFlagSnapshot, type DesktopFlagSnapshot } from "../desktop/flags.js";
 import type { RateLimitConfig } from "../middleware/rateLimit.js";
 import { ownerHeartbeatIsFresh } from "../desktop/ownerHeartbeat.js";
-import type { DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
+import type { DesktopTunnelRegistry } from "../desktop/tunnelDirectory.js";
 import { getBearerToken } from "./authHelpers.js";
 import type { CommercialHttpDeps, RequestContext } from "./handlers.js";
 import { requireActiveAccountVerifyDb } from "./requireUser.js";

@@ -20,7 +20,7 @@
 
 import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { parseByteRange as parseHttpByteRange } from '@openclaude/gateway'
+import { parseByteRange as parseHttpByteRange } from '@openclaude/gateway/http-range'
 
 import { REQUEST_ID_HEADER, ensureRequestId, sendJson, setSecurityHeaders } from '../http/util.js'
 import { type Logger, rootLogger } from '../logging/logger.js'

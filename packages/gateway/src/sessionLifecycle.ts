@@ -18,7 +18,7 @@ import {
   hasLiveLocalProcess,
   shouldSkipPreheatDebounce,
   recordPreheatAttempt,
-} from './speculativePreheat.js'
+} from './engine/preheatReservations.js'
 /**
  * Session runner lifecycle: preheat, repo-change recycle, eviction loop, shutdown/destroy, idle drain, execution target and model switch
  *
@@ -67,10 +67,10 @@ import {
   readPendingIdle,
   writeIdleCandidate,
 } from './boxIdleCompact.js'
-import { boxIdlePreExpiryMs, cancelIdlePreExpiry } from './boxContextBudget.js'
+import { boxIdlePreExpiryMs, cancelIdlePreExpiry } from './engine/boxContextBudget.js'
 import { decideEngineCwd } from './engineCwd.js'
 import { clearFrozenPrompt } from './promptFreeze.js'
-import { type ExecutionTarget, RemoteTargetUnavailableError } from './remoteTarget.js'
+import { type ExecutionTarget, RemoteTargetUnavailableError } from './contracts/remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { log } from './sessionManagerLog.js'
 import { hasCcbLocalAgentPendingForSession } from './ccbLocalAgentCallback.js'

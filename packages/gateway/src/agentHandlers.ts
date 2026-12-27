@@ -60,7 +60,7 @@ import {
 } from './autoDreamOptimizer.js'
 import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import { AutoDreamPolicyClient, type AutoDreamOptimizerPolicy } from './autoDreamPolicy.js'
-import { normalizeAutoDreamSchedule } from './autoDreamSchedule.js'
+import { normalizeAutoDreamSchedule } from './contracts/scheduleRequest.js'
 import { resolveGatewayPort } from './gatewayTypes.js'
 import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'

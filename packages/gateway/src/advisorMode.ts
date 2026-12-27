@@ -1,5 +1,6 @@
+import { CCB_ADVISOR_PROFILE_VERSION } from './contracts/launchNames.js'
 import { advisorEngineSettings } from './settings/sessionPolicy.js'
-import { isBilledAdvisorMasterAdmittedEngine } from './engine/engineDelegateCapabilities.js'
+import { advisorNeedsProfileProof, isBilledAdvisorMasterAdmittedEngine } from './engine/engineDelegateCapabilities.js'
 import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
 
@@ -18,7 +19,7 @@ import {
 
 export { ADVISOR_NO_WRITE_CONSTRAINT, detectAdvisorNoWrite }
 import type { MessageLike } from '@openclaude/storage'
-import { isPathWithinRoot } from './pathAcl.js'
+import { isPathWithinRoot } from './files/pathAccess.js'
 
 /** Any catalog main engine may turn advisor mode on. Unknown engines stay closed. */
 export const ADVISOR_CONSULT_PARENT_ENGINES = ['ccb', 'codex', 'grok', 'cursor', 'antigravity'] as const
@@ -139,7 +140,7 @@ export function isAdvisorEngineOpen(
   env: NodeJS.ProcessEnv = advisorEngineSettings(),
   provenEngines?: Iterable<string>,
 ): boolean {
-  if (!engine || engine === 'ccb') return false
+  if (!engine || advisorNeedsProfileProof(engine)) return false
   if (openAdvisorEngines(env).has(engine)) return true
   if (!provenEngines) return false
   for (const item of provenEngines) {
@@ -148,7 +149,7 @@ export function isAdvisorEngineOpen(
   return false
 }
 
-export const CCB_ADVISOR_PROFILE_VERSION = 'ccb-advisor-v1' as const
+export { CCB_ADVISOR_PROFILE_VERSION }
 export { CCB_ADVISOR_HERMETIC_ENV } from './contracts/launchNames.js'
 
 export type ProvenCcbAdvisorModel = {
@@ -273,7 +274,7 @@ export function listProvenAdvisorModels(input: {
       continue
     }
     if (
-      row.engine === 'ccb' &&
+      advisorNeedsProfileProof(row.engine) &&
       isCcbAdvisorModelProven({
         modelId,
         providerId: row.providerId,
@@ -316,14 +317,14 @@ export function advisorExecutionFromSnapshotJson(snapshotJson: string | null | u
     const exec = parsed?.execution
     if (!exec || typeof exec !== 'object' || Array.isArray(exec)) return null
     const rec = exec as Record<string, unknown>
-    if (rec.engine !== 'ccb' && !isBilledAdvisorMasterAdmittedEngine(rec.engine)) return null
+    if (!advisorNeedsProfileProof(rec.engine) && !isBilledAdvisorMasterAdmittedEngine(rec.engine)) return null
     if (typeof rec.modelId !== 'string' || !rec.modelId.trim()) return null
     if (typeof rec.providerId !== 'string' || !rec.providerId.trim()) return null
     return {
       modelId: rec.modelId.trim(),
       engine: rec.engine,
       providerId: rec.providerId.trim(),
-      ...(rec.engine === 'ccb' && rec.profileVersion === CCB_ADVISOR_PROFILE_VERSION
+      ...(advisorNeedsProfileProof(rec.engine) && rec.profileVersion === CCB_ADVISOR_PROFILE_VERSION
         ? { profileVersion: CCB_ADVISOR_PROFILE_VERSION }
         : {}),
     }

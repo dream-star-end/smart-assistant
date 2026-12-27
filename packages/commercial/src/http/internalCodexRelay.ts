@@ -37,7 +37,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Dispatcher } from 'undici'
 import sharp from 'sharp'
-import { compositeImageEdit, compositeImageOutpaint, isOutpaintAspect, type OutpaintAspect, prepareImageEdit, prepareImageOutpaint, type ImageEditJob } from '@openclaude/gateway'
+import { compositeImageEdit, compositeImageOutpaint, isOutpaintAspect, type OutpaintAspect, prepareImageEdit, prepareImageOutpaint, type ImageEditJob } from '@openclaude/gateway/image-edit'
 import type { Pool } from 'pg'
 
 import { rootLogger, type Logger } from '../logging/logger.js'

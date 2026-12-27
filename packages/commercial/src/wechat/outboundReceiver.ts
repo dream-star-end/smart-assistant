@@ -38,7 +38,7 @@ import {
   makeContainerRequestVerifier,
   type ContainerIdentity,
   type ContainerIdentityRepo,
-} from "../auth/containerIdentity.js"
+} from "../crypto/containerVerifier.js"
 import {
   HttpError,
   REQUEST_ID_HEADER,

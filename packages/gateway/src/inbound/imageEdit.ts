@@ -14,7 +14,7 @@ import {
   orientedImageDimensions,
   outpaintTargetDimensions,
   type OutpaintAspect,
-} from '../imageEdit.js'
+} from '../media/imageProcessing.js'
 import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
 import type { ExternalTurnGuard } from '../session/types.js'
 import type { AgentSession } from '../sessionTypes.js'

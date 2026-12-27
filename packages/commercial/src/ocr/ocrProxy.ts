@@ -25,7 +25,7 @@ import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
   makeContainerRequestVerifier,
-} from '../auth/containerIdentity.js'
+} from '../crypto/containerVerifier.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from '../http/util.js'
 import { rootLogger } from '../logging/logger.js'
 import type { OcrJob, OcrJobStatus, OcrJobStore } from './ocrStore.js'

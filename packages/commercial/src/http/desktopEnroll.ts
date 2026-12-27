@@ -28,7 +28,7 @@ import {
   isSimEnrollAllowed,
 } from "../desktop/flags.js";
 import { extractDesktopTlsContext } from "../desktop/tlsContext.js";
-import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
+import { getDesktopTunnelRegistry, type DesktopTunnelRegistry } from "../desktop/tunnelDirectory.js";
 import { invalidateDesktopRowMiss } from "../desktop/desktopRowCache.js";
 import { OPENCLAUDE_CONTAINER_GATEWAY_PORT } from "@openclaude/protocol";
 import { HttpError, readJsonBody, sendJson } from "./util.js";

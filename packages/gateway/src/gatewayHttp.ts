@@ -13,7 +13,9 @@ import { AGENT_ROUTES, type AgentRoutesIo } from './routes/agents.js'
 import { WORKSPACE_API_ROUTES, type WorkspaceApiRoutesIo } from './routes/workspaceApi.js'
 import { dispatchRoutes } from './routes/routeTable.js'
 import { handleClientSessionsHttp, type ClientSessionsHttpIo } from './routes/clientSessions.js'
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
+import { equalWireBytes } from './transportIntegrity.js'
+import { createHash } from 'node:crypto'
+import { sessionSignature } from './security/sessionToken.js'
 import {
   constants as fsConstants,
   closeSync,
@@ -25,11 +27,11 @@ import {
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join, resolve, sep } from 'node:path'
 import { checkLocalBridge } from './localBridgeAuth.js'
-import { resolveOpenedPath } from './openedPath.js'
+import { resolveOpenedPath } from './files/pathAccess.js'
 import { updateConfig } from '@openclaude/storage'
 import { checkToken, verifyJwt } from './auth.js'
 import { httpRequestsTotal, httpRequestDuration } from './metrics.js'
-import { isFileAllowed, isFileBlocked } from './gatewayFilePolicy.js'
+import { isFileAllowed, isFileBlocked } from './files/mediaAccess.js'
 import { JWT_TTL_SECONDS, resolveOptionalGatewayPort } from './gatewayTypes.js'
 import { shouldLogHttpAccess, mimeFor, staticCacheControl, staticFileCandidates } from './httpUploadStatic.js'
 import { parseByteRange } from './httpRange.js'
@@ -785,11 +787,9 @@ export function verifyCommercialJwt(
   } catch {
     return null
   }
-  const expectedSig = createHmac('sha256', this.deps.commercial.jwtSecret)
-    .update(`${headerB64}.${payloadB64}`)
-    .digest()
+  const expectedSig = sessionSignature(headerB64, payloadB64, this.deps.commercial.jwtSecret)
   if (expectedSig.length !== actualSig.length) return null
-  if (!timingSafeEqual(expectedSig, actualSig)) return null
+  if (!equalWireBytes(expectedSig, actualSig)) return null
   let payload: any
   try {
     payload = JSON.parse(Buffer.from(payloadB64, 'base64url').toString())
