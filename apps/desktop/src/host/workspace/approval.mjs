@@ -10,7 +10,30 @@ import {
 
 export const APPROVAL_TIMEOUT_MS = 120_000
 
+// Prepared by the local Computer controller, not a tool's user-supplied arguments.
+// None of these may be authorized through an existing workspace/session grant.
+const COMPUTER_APPROVAL_KINDS = Object.freeze([
+  'computer-access',
+  'computer-capture',
+  'computer-critical',
+  'computer-risk',
+])
+
+export function isComputerTool(name) {
+  return typeof name === 'string' && /^(?:mcp__ocbridge__)?computer$/i.test(name.trim())
+}
+
+export function isComputerApprovalInput(input) {
+  return input !== null && typeof input === 'object' && !Array.isArray(input) &&
+    Object.keys(input).length === 2 && Object.hasOwn(input, 'computerReason') && Object.hasOwn(input, 'summary') &&
+    COMPUTER_APPROVAL_KINDS.includes(input.computerReason) &&
+    typeof input.summary === 'string' && input.summary.length <= 200 && input.summary.trim().length > 0 &&
+    !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(input.summary)
+}
+
 export const REQUIRED_APPROVAL_KINDS = Object.freeze([
+  ...COMPUTER_APPROVAL_KINDS,
+  'computer-invalid',
   'delete-directory',
   'git-reset-hard',
   'git-push-force',
@@ -850,6 +873,10 @@ export function classifyDestructiveOp({ kind, detail = {}, command, platform = p
   if (typeof kind === 'string' && REQUIRED_APPROVAL_KINDS.includes(kind)) {
     return denyResult(kind)
   }
+  // Computer is never a read-only shell command, even for malformed input.
+  if (isComputerTool(toolName) || isComputerTool(kind)) {
+    return denyResult(isComputerApprovalInput(detail) ? detail.computerReason : 'computer-invalid')
+  }
 
   const shellReason = classifyShellDestructive(lower, tokens)
   if (shellReason) return denyResult(shellReason)
@@ -1003,7 +1030,8 @@ export function createApprovalController({
       const request = pending.get(id)
       if (!request) return { ok: false, error: 'unknown-op', approved: false }
       if (now() >= request.deadlineAt) return finish(id, false, 'timeout')
-      const scope = options?.scope === 'session' ? 'session' : 'once'
+      const scope = options?.scope === 'session' && !HIGH_RISK_APPROVAL_REASONS.has(request.classified)
+        ? 'session' : 'once'
       return finish(id, true, 'approved', { scope })
     },
     deny(id) {

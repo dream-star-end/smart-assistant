@@ -62,6 +62,7 @@ export const AtelierShieldIcon = makeAtelierToolIcon("shield");
 /** 工具卡图标底色语义(对齐设计稿 aurora-conversation-cards 的 .tic.tn-* 分色)。 */
 // ── builtin claude-code 工具(tone 对齐设计稿:终端紫/编辑写入绿/读取搜索灰/网页蓝)──
 const TOOL_META: Record<string, ToolMeta> = {
+  Computer: { icon: MousePointer2, label: "操作电脑", tone: "accent" },
   Bash: { icon: AtelierTerminalIcon, label: "终端", tone: "accent" },
   Read: { icon: FileText, label: "读取文件", tone: "neutral" },
   Edit: { icon: Pencil, label: "编辑文件", tone: "success" },
@@ -406,6 +407,10 @@ export function isAwaitingBackgroundOutput(input?: Record<string, unknown> | nul
   return Array.isArray(ids) && ids.some((id) => id != null && String(id).trim() !== "");
 }
 
+export function isDesktopComputerTool(name: string): boolean {
+  return /^(?:mcp__ocbridge__)?computer$/i.test(name.trim());
+}
+
 /**
  * 为工具名解析图标 + 标签（处理 MCP 名）。
  * 优先级：builtin > MCP per-op > MCP server 兜底 > 通用扳手。
@@ -414,6 +419,7 @@ export function resolveToolMeta(
   name: string,
   input?: Record<string, unknown> | null,
 ): ToolMeta {
+  if (isDesktopComputerTool(name)) return TOOL_META.Computer;
   if ((name === "TaskOutput" || name === "get_command_or_subagent_output" || name === "get_task_output") &&
     isAwaitingBackgroundOutput(input)) {
     return { icon: Clock, label: "等待输出", tone: "accent" };

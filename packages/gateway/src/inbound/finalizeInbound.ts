@@ -269,6 +269,9 @@ export function buildLeaderSubmitOptions(opts: {
     readOnly: opts.turnReadOnly,
     systemHelpBootstrap,
     ...(buildMode ? { buildMode } : {}),
+    ...(!opts.adapter && !systemHelpBootstrap && frame._chatAppsContext &&
+      opts.host.trustedGoalFrames?.has(frame)
+      ? { personalChatContext: frame._chatAppsContext } : {}),
     historicalMessages: opts.masterHistoricalMessages,
     codexRoute: turnOpts.safeCodexRoute,
     grokRoute: turnOpts.safeGrokRoute,

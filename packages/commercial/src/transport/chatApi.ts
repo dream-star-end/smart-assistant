@@ -1,13 +1,32 @@
 export class InvalidBot extends Error {}
-export async function post(url: string, data: unknown, token?: string, form = false) {
+export function post(url: string, data: unknown, token?: string, form = false) {
+  return requestChatJson(url, data, { token, form })
+}
+
+interface ChatJsonOptions {
+  method?: 'POST' | 'PATCH' | 'PUT'
+  token?: string
+  dingTalkToken?: string
+  signal?: AbortSignal
+  form?: boolean
+}
+
+export async function requestChatJson(
+  url: string,
+  data: unknown,
+  { method = 'POST', token, dingTalkToken, signal, form = false }: ChatJsonOptions = {},
+) {
+  signal?.throwIfAborted()
+  const timeout = AbortSignal.timeout(12000)
   const res = await fetch(url, {
-    method: 'POST',
+    method,
     redirect: 'error',
-    signal: AbortSignal.timeout(12000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     headers: {
       'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json',
       Accept: 'application/json',
-      ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(dingTalkToken ? { 'x-acs-dingtalk-access-token': dingTalkToken } : {}),
     },
     body: form
       ? new URLSearchParams(data as Record<string, string>).toString()
@@ -21,7 +40,7 @@ export async function feishuBotId(auth: string) {
   const info = await fetch('https://open.feishu.cn/open-apis/bot/v3/info/', {
     signal: AbortSignal.timeout(10000),
     redirect: 'error',
-    headers: { Authorization: 'Bearer ' + auth },
+    headers: { Authorization: `Bearer ${auth}` },
   })
   const ownId = ((await info.json()) as { bot?: { open_id: string } }).bot?.open_id
   return ownId

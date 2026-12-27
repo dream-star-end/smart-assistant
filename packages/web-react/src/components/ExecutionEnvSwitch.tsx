@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef } from "react";
 import type { SessionExecution } from "../hooks/useSessionExecution";
 import { useClientEnv } from "../hooks/useClientEnv";
 import type { DesktopDeviceSummary } from "../lib/api";
-import { supportsFolderProjects, triggerDesktopShellAction } from "../lib/desktopClientEnv";
+import { supportsDesktopComputerUse, supportsFolderProjects, triggerDesktopShellAction } from "../lib/desktopClientEnv";
 import { desktopDeviceName, deviceDisambiguation } from "../lib/sessionExecution";
 import { cn } from "../lib/utils";
 import {
@@ -39,14 +39,16 @@ function deviceState(route: SessionExecution, d: DesktopDeviceSummary): DeviceSt
   const here = isHere(route, d.id);
   if (route.deviceUsable(d)) return { tone: "success", badge: "在线", detail: "部分模型仅在云端可用" };
   if (route.loadFailed) return { tone: "neutral", badge: "待确认", detail: "暂时无法获取电脑状态" };
-  if (d.local_only) {
+  if (d.local_only && !here) {
     return { tone: "neutral", badge: "仅限该电脑", detail: "仅限该电脑使用，可在该电脑的「我的电脑」中开启跨设备访问" };
   }
   const phase = here ? route.nativeLocal?.state : undefined;
   if (route.killSwitch || !route.localModeAvailable || phase === "unavailable") {
     return { tone: "neutral", badge: "暂不可用", detail: "本机执行临时维护中" };
   }
-  if (phase === "folder") return { tone: "neutral", badge: "未就绪", detail: "选择项目文件夹后即可使用" };
+  if (phase === "folder") return supportsDesktopComputerUse()
+    ? { tone: "neutral", badge: "未启用", detail: "请在「我的电脑」里启用这台电脑" }
+    : { tone: "neutral", badge: "未就绪", detail: "选择项目文件夹后即可使用" };
   if (phase === "revoked") return { tone: "warning", badge: "授权已撤销", detail: "请在「我的电脑」重新授权" };
   if (phase === "limit") return { tone: "warning", badge: "已达上限", detail: "请先移除不用的电脑" };
   if (phase === "paused" || d.routing_mode === "cloud") {
@@ -91,6 +93,7 @@ export function ExecutionChoices({ close }: { close: () => void }) {
   };
   const row = "oc-spring-press flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-2.5 text-left text-body hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60 aria-checked:bg-accent-soft/50";
   const localDevice = devices.find(d => isHere(route, d.id));
+  const needsActivation = route.nativeLocal?.state === "folder" && supportsDesktopComputerUse();
   const needsCheck = localDevice ? !route.deviceUsable(localDevice) : !devices.some(route.deviceUsable);
   const footer = (
     <div className="flex flex-wrap items-center justify-between border-t border-border/60 pt-1">
@@ -101,8 +104,8 @@ export function ExecutionChoices({ close }: { close: () => void }) {
       }}>打开项目文件夹</Button>}
       {isDesktopApp && localModeAvailable && !killSwitch && !loadFailed && needsCheck && (
         <Button type="button" variant="ghost" size="sm" data-testid="execution-env-enable-local-host"
-          onClick={() => { close(); triggerDesktopShellAction("local-host"); }}>
-          {devices.length ? "检查连接" : "启用这台电脑"}
+          onClick={() => { close(); if (needsActivation) manage(); else triggerDesktopShellAction("local-host"); }}>
+          {devices.length && !needsActivation ? "检查连接" : "启用这台电脑"}
         </Button>
       )}
     </div>
@@ -261,7 +264,9 @@ export function ExecutionStatusBar({ message, onRetry, className }: {
         <span className="min-w-0">{message}</span>
       </span>
       <span className="flex shrink-0 flex-wrap items-center gap-1.5">
-        {here && view?.state === "folder" ? (
+        {here && view?.state === "folder" && supportsDesktopComputerUse() ? (
+          <Button size="sm" shape="pill" variant="ghost" onClick={menu.manage}>去启用</Button>
+        ) : here && view?.state === "folder" ? (
           <Button size="sm" shape="pill" variant="ghost" onClick={() => triggerDesktopShellAction("open-project")}>选择文件夹</Button>
         ) : here ? (
           <Button size="sm" shape="pill" variant="ghost" onClick={() => triggerDesktopShellAction("local-host")}>查看本机</Button>

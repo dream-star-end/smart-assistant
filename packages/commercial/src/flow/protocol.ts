@@ -4,8 +4,8 @@
 //   - 1 Google Flow credit = 10 platform credits (OC_FLOW_CREDIT_MULTIPLIER, default 10).
 //   - Flow images (Nano Banana 3 / Imagen; 0 Flow credits upstream) = fixed 10 platform credits/image
 //     (OC_FLOW_PRICE_IMAGE_CREDITS, default 10).
-//   - Flow videos = actual billed/quoted Flow credits × multiplier (e.g. Omni 1.2 Flash 3 Flow credits/s
-//     = 30 platform credits/s; 5 s = 150 platform credits). Charged atomically on success only.
+//   - Flow videos = actual billed/quoted Flow credits × multiplier. The catalog estimates
+//     admission ceilings; only a successful job can settle a charge.
 
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
@@ -98,14 +98,38 @@ export interface FlowModelPricingRule {
   id: string
   kind: FlowKind
   label: string
-  /** Flow credits per second (Omni 1.2 Flash = 3 Flow credits/s = 30 platform credits/s). */
+  /** Base Flow credits per second; the second rate applies only to the excess seconds. */
   flowCreditsPerSec?: number
+  additionalFlowRate?: { afterSec: number; creditsPerSec: number }
   /** Estimated Flow credits per clip when billed per-clip (Veo 3.1 Lite = 10 Flow credits). */
   estimatedClipFlowCredits?: number
   minDurationSec?: number
   maxDurationSec?: number
   defaultDurationSec?: number
   maxSources?: number
+}
+
+// Flow's x1 editor quotes 30, 36 and 60 credits for 10s, 11s and 15s respectively.
+export const FLOW_OMNI_RULE = {
+  id: FLOW_DEFAULT_VIDEO_MODEL,
+  kind: 'video',
+  label: 'Gemini Omni 1.2 Flash (Flow)',
+  flowCreditsPerSec: 3,
+  additionalFlowRate: { afterSec: 10, creditsPerSec: 6 },
+  minDurationSec: 3,
+  maxDurationSec: 15,
+  defaultDurationSec: 5,
+  maxSources: 6,
+} as const satisfies FlowModelPricingRule
+
+/** Both rates must use the same units: Flow points for admission, platform credits for Studio. */
+export function flowDurationCredits(
+  seconds: number,
+  baseRate: number,
+  additionalRate?: FlowModelPricingRule['additionalFlowRate'],
+): number {
+  if (!additionalRate || seconds <= additionalRate.afterSec) return seconds * baseRate
+  return additionalRate.afterSec * baseRate + (seconds - additionalRate.afterSec) * additionalRate.creditsPerSec
 }
 
 export const FLOW_MODEL_CATALOG: readonly FlowModelPricingRule[] = [
@@ -121,16 +145,7 @@ export const FLOW_MODEL_CATALOG: readonly FlowModelPricingRule[] = [
   },
   { id: 'nano2', kind: 'image', label: 'Nano Banana 2.1 (Flow)' },
   { id: 'imagen4', kind: 'image', label: 'Imagen 4 (Flow)' },
-  {
-    id: 'omni-1.2-flash',
-    kind: 'video',
-    label: 'Gemini Omni 1.2 Flash (Flow)',
-    flowCreditsPerSec: 3,
-    minDurationSec: 3,
-    maxDurationSec: 15,
-    defaultDurationSec: 5,
-    maxSources: 6,
-  },
+  FLOW_OMNI_RULE,
   {
     id: 'veo-lite',
     kind: 'video',
@@ -180,9 +195,9 @@ export function estimateFlowJobQuote(
     // Standard accounts charge 10 Flow credits, Ultra charges 5; quote the upper bound (10).
     flowCredits = 10
   } else {
-    // Omni 1.2 Flash bills 3 Flow credits/second (3..15 s).
-    const sec = Math.max(3, Math.min(15, Math.ceil(input.durationSec ?? 5)))
-    flowCredits = sec * 3
+    const rule = FLOW_OMNI_RULE
+    const sec = Math.max(rule.minDurationSec, Math.min(rule.maxDurationSec, Math.ceil(input.durationSec ?? rule.defaultDurationSec)))
+    flowCredits = flowDurationCredits(sec, rule.flowCreditsPerSec, rule.additionalFlowRate)
   }
   return {
     estimatedFlowCredits: flowCredits,

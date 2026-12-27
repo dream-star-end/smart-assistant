@@ -123,6 +123,11 @@ export function coldProxyFailure(status: ColdRehydrateOutcome['status']) {
 }
 
 export interface ColdVolumeFileRehydrator {
+  /** Internal container RPC. No legacy blobs or non-generated paths. */
+  recallArchivedGenerated?(args: {
+    readonly uid: bigint | number
+    readonly containerPath: string
+  }): Promise<ColdRehydrateOutcome>
   rehydrateForProxyUrl(args: {
     readonly uid: bigint | number
     readonly reqUrl: URL
@@ -624,6 +629,7 @@ export function createColdVolumeFileRehydrator(
     uidInput: bigint | number,
     candidates: readonly string[] | null,
     log?: ColdVolumeFileLogger,
+    sealedOnly = false,
   ): Promise<ColdRehydrateOutcome> {
     if (!candidates || candidates.length === 0) return { status: 'miss' }
     const uidBig = typeof uidInput === 'bigint' ? uidInput : BigInt(uidInput)
@@ -632,9 +638,10 @@ export function createColdVolumeFileRehydrator(
     const uidStr = String(uidBig)
 
     const row = await lookupArchivedColdFile(opts.pool, uidStr, candidates)
-    if (!row) return { status: 'miss' }
+    if (!row || !candidates.includes(row.rel_path)) return { status: 'miss' }
+    if (sealedOnly && !/^ocv1:[a-f0-9]{64}$/.test(row.cold_blob_ref)) return { status: 'miss' }
 
-    const key = `${uidStr}:${row.rel_path}`
+    const key = JSON.stringify([uidStr, row.rel_path, row.cold_blob_ref])
     const existing = inflight.get(key)
     if (existing) return existing
 
@@ -646,6 +653,16 @@ export function createColdVolumeFileRehydrator(
   }
 
   return {
+    recallArchivedGenerated: async ({ uid, containerPath }) => {
+      const rel = extractColdVolumeRelPathFromContainerPath(containerPath)
+      if (
+        !rel?.startsWith('generated/') ||
+        containerPath !== `${CONTAINER_OPENCLAUDE_HOME}/${rel}` ||
+        rel.split('/').some((part) => part.startsWith('.') || part.trim() !== part) ||
+        /[\p{Cc}\p{Cf}\uFFFD]/u.test(rel)
+      ) return { status: 'security_rejected', relPath: '', reason: 'INVALID_REL_PATH' }
+      return rehydrateCandidates(uid, [rel], undefined, true)
+    },
     rehydrateForProxyUrl: ({ uid, reqUrl, log }) =>
       rehydrateCandidates(uid, resolveColdVolumeCandidatesForProxyUrl(reqUrl), log),
     rehydrateForContainerPath: ({ uid, containerPath, log }) => {

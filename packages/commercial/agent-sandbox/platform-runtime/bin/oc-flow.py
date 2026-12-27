@@ -14,7 +14,8 @@
 
 Finished files are saved under /home/agent/.openclaude/generated/ and printed one absolute path
 per line. Pricing: 1 Flow credit = 10 platform credits; images are fixed 10 credits/image;
-Omni 1.2 Flash is 30 credits/s (3 Flow credits/s); Veo 3.1 Lite is up to 100 credits/clip.
+Omni 1.2 Flash: 30 credits/s for the first 10s, then 60 per extra second (15s: 600).
+Veo 3.1 Lite is up to 100 credits/clip.
 Nothing is charged on failure. On success, stderr prints `# charged: N credits (Flow: M)`.
 While queued, stderr prints `# Flow queue: position N of M`.
 Failures print one JSON line on stderr ({"ok":false,"code":"FLOW_...",...}) and exit 1.
@@ -297,6 +298,9 @@ def cmd_status(ns: argparse.Namespace) -> int:
             extras = []
             if m.get("flowCreditsPerSec") is not None:
                 extras.append(f"{m['flowCreditsPerSec']} Flow/s")
+                rate = m.get("additionalFlowRate")
+                if isinstance(rate, dict) and "afterSec" in rate and "creditsPerSec" in rate:
+                    extras.append(f"{rate['creditsPerSec']} Flow/extra s after {rate['afterSec']}s")
             if m.get("estimatedClipFlowCredits") is not None:
                 extras.append(f"<= {m['estimatedClipFlowCredits']} Flow/clip")
             if m.get("minDurationSec") is not None and m.get("maxDurationSec") is not None:
@@ -675,7 +679,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     video_p = subparsers.add_parser(
         "video",
-        help="text/image/reference-to-video via Google Flow (Omni 1.2 Flash 30 credits/s; Veo 3.1 Lite <= 100 credits)",
+        help="text/image/reference-to-video via Google Flow (Omni 1.2 Flash 30 credits/s for first 10s then 60/extra s; Veo 3.1 Lite <= 100 credits)",
     )
     video_p.add_argument("prompt", help="what to generate (any language, <= 4000 chars)")
     video_p.add_argument("--model", choices=VIDEO_MODELS, default=None, help=f"video model (default: {DEFAULT_VIDEO_MODEL})")

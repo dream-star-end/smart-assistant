@@ -1,6 +1,6 @@
 // Ask before any upload. No monitor fallback: other windows are not in scope.
 import { createHash } from 'node:crypto'
-import { problem } from './decision-client.mjs'
+import { problem } from './problem.mjs'
 import { sameBox } from './scene.mjs'
 const noCapture = () => problem('无法唯一定位当前窗口，请检查屏幕录制权限或改用指引')
 const protectedCapture = () => problem('当前窗口包含密码或敏感输入，为保护隐私未截取画面')
@@ -17,7 +17,7 @@ function isProtectedControl(c) {
   return INPUT_ROLES.has(role) && SENSITIVE_INPUT_NAME.test(c.name || '')
 }
 
-function hasProtectedContent(obs) {
+export function hasProtectedContent(obs) {
   if (obs.protectedInput) return true
   const winText = (obs.window?.app || '') + ' ' + (obs.window?.title || '')
   if (SENSITIVE_WINDOW.test(winText)) return true

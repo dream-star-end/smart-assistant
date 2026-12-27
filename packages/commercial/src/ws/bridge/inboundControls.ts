@@ -67,7 +67,9 @@ export function stripBinaryPrivateFields(
       const sH = Object.prototype.hasOwnProperty.call(p, SYSTEM_HELP_BOOTSTRAP_FIELD);
       const sM = Object.prototype.hasOwnProperty.call(p, "_masterHistoricalMessages");
       const sC = Object.prototype.hasOwnProperty.call(p, CROSS_POOL_CHECKPOINT_FIELD);
-      if (sH || sM || sC) {
+      const hasChannels = Object.prototype.hasOwnProperty.call(p, "_chatAppsContext");
+      if (sH || sM || sC || hasChannels) {
+        if (hasChannels) Reflect.deleteProperty(p, "_chatAppsContext");
         if (sH) takeSystemHelpBootstrap(p);
         if (sM) Reflect.deleteProperty(p, "_masterHistoricalMessages");
         if (sC) Reflect.deleteProperty(p, CROSS_POOL_CHECKPOINT_FIELD);
@@ -89,10 +91,12 @@ export function stripTextPrivateFields(
 ): { dropped: true } | { dropped: false; rewritten: boolean } {
   let rewritten = false;
   if (
+    Object.prototype.hasOwnProperty.call(parsedObj, "_chatAppsContext") ||
     Object.prototype.hasOwnProperty.call(parsedObj, "_goalState") ||
     Object.prototype.hasOwnProperty.call(parsedObj, "_masterHistoricalMessages") ||
     Object.prototype.hasOwnProperty.call(parsedObj, CROSS_POOL_CHECKPOINT_FIELD)
   ) {
+    Reflect.deleteProperty(parsedObj, "_chatAppsContext");
     Reflect.deleteProperty(parsedObj, "_goalState");
     Reflect.deleteProperty(parsedObj, "_masterHistoricalMessages");
     Reflect.deleteProperty(parsedObj, CROSS_POOL_CHECKPOINT_FIELD);

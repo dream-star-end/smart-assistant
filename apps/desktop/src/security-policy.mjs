@@ -712,6 +712,7 @@ const DESKTOP_TRIGGER_SIMPLE_ACTIONS = Object.freeze({
   '/__desktop/downloads': 'open-downloads',
   '/__desktop/local-host': 'open-local-host',
   '/__desktop/pilot': 'open-pilot',
+  '/__desktop/computer-stop': 'computer-stop',
   '/__desktop/check-update': 'check-update',
 })
 const DESKTOP_OPEN_PROJECT_PATH = '/__desktop/open-project'

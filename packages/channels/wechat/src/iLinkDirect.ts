@@ -2,13 +2,14 @@
  * Direct-message-only iLink transport for hosts that own their own pairing,
  * delivery and cursor storage. No gateway binding, workspace or user state.
  */
-import { canonicalSenderId } from './canonicalSenderId.js'
+import { canonicalSenderId, toIlinkUserId } from './canonicalSenderId.js'
 import {
   ILINK_SESSION_EXPIRED,
   extractConfirmed,
   extractIlinkText,
   fetchIlinkQrcode,
   getIlinkUpdates,
+  ilinkRequest,
   pollIlinkQrcodeStatus,
   sendIlinkText,
 } from './iLink.js'
@@ -45,6 +46,7 @@ export interface IlinkDirectMessage {
   readonly text: string
   readonly contextToken: string
   reply(text: string): Promise<void>
+  typing(active: boolean): Promise<void>
 }
 
 export interface IlinkDirectSessionOptions {
@@ -106,6 +108,7 @@ export function createIlinkDirectSession(options: IlinkDirectSessionOptions): Il
             text: extractIlinkText(message),
             contextToken,
             reply: text => send(senderId, contextToken, text),
+            typing: directTyping(options, inbox.signal, senderId, contextToken),
           })
         }
         if (response.get_updates_buf && response.get_updates_buf !== options.cursor)
@@ -113,5 +116,56 @@ export function createIlinkDirectSession(options: IlinkDirectSessionOptions): Il
       }
       return 'stopped'
     },
+  }
+}
+
+// Do not request a ticket until the host accepts the DM. A ticket belongs to
+// this one inbound context, never to a possibly updated notification target.
+function directTyping(
+  options: IlinkDirectSessionOptions,
+  signal: AbortSignal,
+  senderId: string,
+  contextToken: string,
+) {
+  const common = {
+    ilink_user_id: toIlinkUserId(senderId),
+    base_info: { channel_version: 'openclaude-0.0.1' },
+  }
+  let ticket: string | undefined
+  let stopped = false
+  let pending: Promise<unknown> | undefined
+  async function post(endpoint: string, data: object) {
+    const ack = await ilinkRequest('/ilink/bot/' + endpoint, {
+      method: 'POST',
+      token: options.botToken,
+      timeoutMs: 2000,
+      body: { ...common, ...data },
+    })
+    if (!ack || ack.ret || ack.errcode) throw new Error('ilink typing rejected')
+    return ack
+  }
+
+  return async (active: boolean) => {
+    if (signal.aborted || stopped) return
+    if (!active) {
+      stopped = true
+      // Cancel a late config lookup immediately. If START is already on the
+      // wire, order STOP after it (including a lost ACK), never ahead of it.
+      if (!ticket) return
+      await pending?.catch(() => {})
+      if (!signal.aborted) await post('sendtyping', { typing_ticket: ticket, status: 2 })
+      return
+    }
+    if (!ticket) {
+      const ack = await post('getconfig', { context_token: contextToken })
+      if (stopped || signal.aborted) return
+      if (typeof ack.typing_ticket !== 'string' || !ack.typing_ticket) {
+        stopped = true
+        return
+      }
+      ticket = ack.typing_ticket
+    }
+    pending = post('sendtyping', { typing_ticket: ticket, status: 1 })
+    await pending
   }
 }

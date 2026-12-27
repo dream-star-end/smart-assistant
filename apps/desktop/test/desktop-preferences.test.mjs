@@ -4,10 +4,28 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { createDesktopPreferencesBridge, readPermissionMode, savePermissionMode } from '../src/desktop-preferences.mjs'
+import { createDesktopPreferencesBridge, hasSessionWorkspace, readPermissionMode, savePermissionMode, setSessionWorkspace } from '../src/desktop-preferences.mjs'
 import { classifyDesktopShellTrigger, PINNED_APP_ORIGIN } from '../src/security-policy.mjs'
 import { createPendingApprovalStore } from '../src/approvalWindow.mjs'
 import { showPrivateApprovals } from '../src/private-approvals.mjs'
+
+test('project-free opt-in is specific to one device, not a filesystem or approval grant', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'desktop-empty-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const one = path.join(dir, 'one')
+  const two = path.join(dir, 'two')
+  assert.equal(await hasSessionWorkspace(one), false)
+  await setSessionWorkspace(one, true)
+  assert.equal(await hasSessionWorkspace(one), true)
+  assert.equal(await hasSessionWorkspace(two), false)
+  assert.equal(await readPermissionMode(one), 'default')
+  await savePermissionMode(two, 'bypassPermissions')
+  assert.equal(await hasSessionWorkspace(two), false)
+  await setSessionWorkspace(one, false)
+  assert.equal(await hasSessionWorkspace(one), false)
+  await writeFile(path.join(one, 'session-workspace'), 'malformed')
+  assert.equal(await hasSessionWorkspace(one), false)
+})
 
 const request = randomUUID()
 const scope = randomUUID()

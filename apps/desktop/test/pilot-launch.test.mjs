@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { win32 } from 'node:path'
 import test from 'node:test'
-import { launchApp, parseLaunch } from '../src/pilot/launch.mjs'
+import { launchApp, launchName, matchesApp, parseLaunch } from '../src/pilot/launch.mjs'
 
 function starter(platform, result = () => 0) {
   const calls = []
@@ -49,6 +49,36 @@ test('Pilot launch rejects partials, compound commands, URLs, filenames, and arb
     await assert.rejects(launchApp(app, options), /PILOT_UNKNOWN_APP/)
   }
   assert.equal(calls.length, 0)
+})
+
+test('Computer names resolve process aliases without accepting paths or arbitrary launch targets', () => {
+  for (const [app, processName] of [
+    ['Excel', 'EXCEL.EXE'], ['Word', 'WINWORD'], ['PPT', 'POWERPNT'], ['资源管理器', 'explorer'],
+    ['微信', 'WeChat'], ['微信', 'Weixin'], ['Edge', 'msedge'], ['系统设置', 'SystemSettings'],
+    ['画图', 'mspaint'], ['任务管理器', 'Taskmgr'], ['记事本', 'notepad'],
+  ]) assert.equal(matchesApp(app, processName, 'win32'), true, app)
+  assert.equal(matchesApp('记事本', 'TextEdit', 'darwin'), true)
+  assert.equal(matchesApp('Custom Editor', 'custom editor', 'win32'), true)
+  assert.equal(matchesApp('Custom Editor', 'custom editor pro', 'win32'), false)
+  assert.equal(matchesApp('Custom Editor', 'CustomEditor', 'win32'), false)
+  assert.equal(matchesApp('Chrome', 'Chrome helper', 'darwin'), false)
+  assert.equal(matchesApp('Excel', 'Foo Excel', 'win32'), false)
+  assert.equal(launchName('Microsoft Edge', 'darwin'), 'Edge')
+  assert.equal(launchName('WeChat', 'win32'), '微信')
+  for (const name of ['Custom Editor', 'msedge.exe', '打开微信', 'Excel --version', 'Excel\n', 'chrome:settings', '../firefox', null]) {
+    assert.equal(launchName(name, 'win32'), null)
+  }
+})
+
+test('Windows WeChat fallback visits only fixed Program Files locations and never sends launch arguments', async () => {
+  const { options, calls } = starter('win32', n => n < 3 ? 'ENOENT' : 0)
+  await launchApp('微信', options)
+  assert.deepEqual(calls.map(c => win32.basename(c.file)), ['Weixin.exe', 'Weixin.exe', 'WeChat.exe'])
+  for (const { file, args, opts } of calls) {
+    assert.match(file, /^[A-Za-z]:\\Program Files( \(x86\))?\\Tencent\\/)
+    assert.deepEqual(args, [])
+    assert.equal(opts.shell, false)
+  }
 })
 
 test('Pilot Windows starts only fixed absolute executables, with no shell or workspace cwd', async () => {

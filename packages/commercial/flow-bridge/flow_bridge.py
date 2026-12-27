@@ -591,7 +591,7 @@ class Assignment:
                       cap=j["max_flow_credits"] if video else 0, seconds=j.get("duration_sec"),
                       deadline=deadline)
 
-        def log_preflight(result, phase):
+        def preflight_failure(result, phase):
             # The worker boundary is untrusted. Never persist a raw browser error,
             # URL, project, filename, marker, prompt or other page-derived text.
             if result.get("code") not in ("SETUP", "BUSY"):
@@ -605,17 +605,27 @@ class Assignment:
                                 "quantity", "credits", "picker", "attach", "frame_binding", "prompt", "permit"):
                 category = "runner"
             disposition = "returned" if result.get("returned") is True else "unchanged"
-            LOG.warning("%s: studio_preflight phase=%s stage=%s editor=%s", j["job_id"], step, category, disposition)
+            details = {}
+            if slot and result["code"] == "SETUP":
+                reason = result.get("reason")
+                if category == "credits" and reason in ("QUOTE_UNREADABLE", "QUOTE_OVER_CAP", "QUOTE_CHANGED"):
+                    details["upstream_error_code"] = reason
+                # Only a confirmed, untouched, pre-submit project is eligible.
+                if phase == "prepare" and not inputs and result.get("empty_seal"):
+                    details.update(flow_project_id=result["project"], empty_seal=result["empty_seal"])
+            quote_error = details.get("upstream_error_code")
+            LOG.warning("%s: studio_preflight phase=%s stage=%s editor=%s%s", j["job_id"], step, category,
+                        disposition, " reason=" + quote_error if quote_error else "")
+            if details:
+                return dict(ok=False, error_code="FLOW_STUDIO_BROWSER_SETUP", **details)
 
         sent = False
         try:
             ready = self.studio_action(params, sources, output)
             code = ready.get("code")
-            log_preflight(ready, "prepare")
-            if code == "SETUP" and slot and not inputs and ready.get("empty_seal"):
-                # Only a confirmed, untouched, pre-submit project is eligible.
-                return dict(ok=False, error_code="FLOW_STUDIO_BROWSER_SETUP",
-                            flow_project_id=ready["project"], empty_seal=ready["empty_seal"])
+            failure = preflight_failure(ready, "prepare")
+            if failure:
+                return failure
             if code == "CONSENT":
                 raise Failure("FLOW_CLI_EXIT_46")
             if code in ("BUSY", "LOGIN", "SETUP"):
@@ -634,7 +644,9 @@ class Assignment:
                                                 prompt=j["prompt"], deadline=min(deadline, now + 20000)), [], output)
             if submitted.get("code") in ("LOGIN", "BUSY", "SETUP"):
                 sent = False
-                log_preflight(submitted, "submit")
+                failure = preflight_failure(submitted, "submit")
+                if failure:
+                    return failure
                 raise Failure("FLOW_STUDIO_BROWSER_" + submitted["code"])
             if submitted.get("code") != "SENT":
                 raise ValueError()

@@ -485,6 +485,7 @@ export function AppChatComposerSection(
   const execution = !assistantMode && !demo ? chat.execution : undefined;
   const effectiveExecutionEnv: ExecutionEnv = execution?.executionEnv ?? "cloud";
   const userId = props.user?.id;
+  const authEpoch = props.auth?.snapshot().epoch;
   const buildModeOwner = accountDraftKey(
     activeId ?? props.draftSessionId ?? NEW_COMPOSER_DRAFT_KEY,
     userId,
@@ -611,6 +612,13 @@ export function AppChatComposerSection(
         </div>
       )}
       <Composer
+        computerInput={execution && userId && props.auth && props.agent.id === "main" &&
+          !props.activeExpertTeam && !props.loadingHistory && !props.modelSwitchPreparing &&
+          execution.sessionId === (activeId ?? props.draftSessionId) ? {
+            userId, auth: props.auth, route: execution, chat,
+            current: () => props.authRef.current === props.auth && props.auth?.snapshot().epoch === authEpoch,
+            inProject: Boolean(props.draftProjectId), newChat: props.handleNew,
+          } : null}
         assistantMode={assistantMode}
         auth={demo ? null : props.auth}
         activePlugins={activePlugins}

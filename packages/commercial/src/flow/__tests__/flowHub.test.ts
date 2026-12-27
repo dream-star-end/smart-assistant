@@ -197,6 +197,20 @@ function makeFakeBilling(
 }
 
 describe('Flow protocol pricing & validation (OCV5-1206)', () => {
+  it('matches Omni single-output quotes across the 10s tier, including custom multipliers', () => {
+    const pricing = resolveFlowPricingConfig({ multiplier: 7 })
+    // Observed Flow price links (not derived from the model catalog).
+    const samples = [9, 12, 15, 18, 21, 24, 27, 30, 36, 42, 48, 54, 60]
+    for (const [index, expected] of samples.entries()) {
+      const durationSec = index + 3
+      assert.deepEqual(estimateFlowJobQuote({ kind: 'video', durationSec }, pricing), {
+        estimatedFlowCredits: expected,
+        estimatedPlatformCredits: BigInt(expected * 7),
+      }, `Omni ${durationSec}s`)
+    }
+    assert.equal(estimateFlowJobQuote({ kind: 'video', durationSec: 10.1 }, pricing).estimatedFlowCredits, 36)
+  })
+
   it('computes 1 Flow credit = 10 platform credits for videos and fixed 10 credits for images', () => {
     const pricing = resolveFlowPricingConfig()
     assert.equal(FLOW_DEFAULT_MAX_VIDEO_FLOW_CREDITS, 0)
@@ -306,6 +320,27 @@ describe('FlowBridgeHub + bridgeHttp end-to-end', () => {
     const poll = (sid = session.session_id) => hub.poll(sid, 0)
     return { hub, store, billing, hello, session, poll }
   }
+
+  it('admits the 15s Omni quote only within both the wallet and site cap, and sends exactly 60', async () => {
+    const { hub, store, billing, poll } = await poolFixture(1)
+    const spec = parseFlowSubmission({
+      kind: 'video', model: 'omni-1.2-flash', mode: 't2v', duration_sec: 15, aspect: '16:9', prompt: 'pollen',
+    })
+    billing.pricing.maxVideoFlowCredits = 59
+    await assert.rejects(hub.submit('1', null, spec), { code: 'FLOW_QUOTE_EXCEEDS_CAP' })
+    billing.pricing.maxVideoFlowCredits = 60
+    billing.balances.set('1', 599n)
+    await assert.rejects(hub.submit('1', null, spec), { code: 'FLOW_INSUFFICIENT_CREDITS' })
+    assert.equal(store.jobs.size, 0)
+    billing.balances.set('1', 600n)
+    const id = await hub.submit('1', null, spec)
+    const job = await poll()
+    assert.equal(job?.job_id, id)
+    assert.equal(job?.max_flow_credits, 60)
+    assert.equal(store.jobs.get(id)?.priceCredits, 600n)
+    assert.equal(billing.settledCalls.length, 0)
+    assert.equal(hub.pricingSummary().video_examples['omni-1.2-flash_15s_credits'], 600)
+  })
 
   for (const kind of ['image', 'video'] as const) {
     it(`admits three ${kind} jobs per tenant across simultaneous polls, and queues the rest independently`, async () => {

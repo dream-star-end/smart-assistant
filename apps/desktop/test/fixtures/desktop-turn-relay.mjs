@@ -144,6 +144,7 @@ export function createTurnRelay({ sessionId, calls, replyText, verifyStaged }) {
       assert.ok(!admitted, 'a single first turn must not be admitted twice')
       const tools = body.catalog.tools.map(tool => tool.name)
       for (const name of ['Read', 'Write', 'Edit', 'Glob', 'Grep', 'Bash']) assert.ok(tools.includes(name), name)
+      assert.equal(tools.includes('Computer'), calls.some(call => call.name === 'Computer'), 'Computer tool availability')
       const { authority, lease, turnKey } = body
       admitted = { authority, lease, turnKey }
       return { ok: true, ready: true, seq: 0, nativeSessionId }

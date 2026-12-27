@@ -35,6 +35,8 @@ function visibleName(name: string): boolean {
 /** Only canonical, volume-relative paths that can also round-trip through the cold reader. */
 export function isSafeGeneratedCandidatePath(relPath: string): boolean {
   if (!relPath.startsWith('generated/') || relPath.length > 1024) return false
+  // Match oc-archive's single printable literal path contract.
+  if (/[\p{C}\p{Z}*?[\]]/u.test(relPath.replaceAll(' ', ''))) return false
   const parts = relPath.split('/')
   if (parts.length > 32 || !parts.every(visibleName)) return false
   const name = parts[parts.length - 1]

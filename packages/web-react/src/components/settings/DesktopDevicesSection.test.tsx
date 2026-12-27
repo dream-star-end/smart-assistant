@@ -681,9 +681,9 @@ describe("桌面版统一设置", () => {
     ],
   };
 
-  function setupDesktop(killSwitch = false) {
+  function setupDesktop(killSwitch = false, version = "0.6.2") {
     Object.defineProperty(navigator, "userAgent", {
-      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.6.2 (win32; x64)", configurable: true,
+      value: `Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/${version} (win32; x64)`, configurable: true,
     });
     vi.spyOn(api, "getDesktopReleaseLatest").mockResolvedValue(CONFIGURED_RELEASE);
     vi.spyOn(api, "getDesktopDevices").mockResolvedValue({
@@ -709,6 +709,22 @@ describe("桌面版统一设置", () => {
       return url.searchParams;
     };
   }
+
+  test("0.7 起未添加文件夹也可在主设置显式启用，收到本机回执后才切换状态", async () => {
+    const respond = setupDesktop(false, "0.7.0");
+    respond("refresh", { ...nativeState, phase: "folder", folders: [] });
+    await screen.findByTestId("desktop-device-dev-win-1");
+    const connect = screen.getByRole("button", { name: "启用这台电脑" });
+    expect(connect).toBeEnabled();
+    expect(screen.queryByText("等待添加文件夹")).toBeNull();
+    expect(screen.getByTestId("desktop-preferences")).toHaveTextContent("操作应用不必添加文件夹");
+    expect(screen.getByTestId("desktop-preferences")).toHaveTextContent("首次操作应用和共享窗口截图前，都会请你确认");
+    fireEvent.click(connect);
+    expect(connect).toBeDisabled();
+    respond("connect", { ...nativeState, phase: "ready", folders: [] });
+    expect(screen.getByRole("button", { name: "暂停" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "添加文件夹" })).toBeEnabled();
+  });
 
   test("主设置只保留两档审批，收到原生回执前不升级权限，取消时保持原值", async () => {
     const respond = setupDesktop();
@@ -754,6 +770,7 @@ describe("桌面版统一设置", () => {
     fireEvent.click(screen.getByRole("button", { name: "启用这台电脑" }));
     respond("connect", { ...nativeState, phase: "folder", folders: [] });
     expect(screen.getByText("等待添加文件夹")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "启用这台电脑" })).toBeNull();
     expect(screen.queryByRole("button", { name: "重试连接" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "添加文件夹" }));
     respond("add-folder");

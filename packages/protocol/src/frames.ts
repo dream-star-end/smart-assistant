@@ -12,6 +12,7 @@ import {
   TURN_ERROR_TAXONOMY,
   type TurnErrorCode,
 } from './turnErrorTaxonomy.js'
+import { PersonalChatContext } from './personalChatContext.js'
 import { ExpertTeamPayloadSchema } from './expertTeam.js'
 import { RoundtableHandoffPayloadSchema } from './roundtable.js'
 import { SwarmSnapshotWireSchema } from './swarmSnapshotSchema.js'
@@ -338,6 +339,8 @@ export const InboundMessage = Type.Object({
   /** Master-only, database-authoritative default workspace policy. Browser
    * input is always stripped before the master injects this field. */
   _workspaceMode: Type.Optional(SessionWorkspaceMode),
+  /** Master-owned snapshot for this turn; never accepted from clients. */
+  _chatAppsContext: Type.Optional(PersonalChatContext),
   /** Master-only chat project of this session, injected on frames routed to a
    * desktop device (selects the bound local project folder). Browser input is
    * always stripped first. */

@@ -3,7 +3,12 @@
 async function studioBrowser(page, j) {
   let submitted = j.step === 'collect'
   let stage = 'editor'
-  const error = code => code === 'SETUP' || code === 'BUSY' ? { code, stage } : { code }
+  let quoteFailure
+  const error = code => {
+    if (code !== 'SETUP' && code !== 'BUSY') return { code }
+    if (code === 'SETUP' && stage === 'credits' && quoteFailure) return { code, stage, reason: quoteFailure }
+    return { code, stage }
+  }
   const project = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/?(?:[?#].*)?$/.exec(page.url())?.[1]
   const chat = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/chat\/new\/?(?:[?#].*)?$/.exec(page.url())?.[1]
   // A new editor route, timeout or unavailable control is not a sign-out.
@@ -129,10 +134,16 @@ async function studioBrowser(page, j) {
   const family = button(/^(选择模型系列|Select model family|Choose model family)$/i)
   const quantity = radio(/^[x×]1$/i)
   const credits = async () => {
-    const link = page.getByRole('link', { name: /^\d+\s*(?:个点数|点数|积分|(?:AI )?credits?)$/i })
+    // Reset on each prepare recheck. No page text or price is included in a failure.
+    quoteFailure = 'QUOTE_UNREADABLE'
+    const price = /^(\d+)\s*(?:个点数|点数|积分|(?:AI )?credits?)$/i
+    const link = page.getByRole('link', { name: price })
     const text = (await link.innerText({ timeout: 2500 })).trim()
-    const n = Number(/^(\d+)\b/.exec(text)?.[1])
-    check(Number.isSafeInteger(n) && n >= 0 && n <= j.cap)
+    const n = Number(price.exec(text)?.[1])
+    check(Number.isSafeInteger(n) && n >= 0)
+    if (n > j.cap) quoteFailure = 'QUOTE_OVER_CAP'
+    check(n <= j.cap)
+    quoteFailure = undefined
     return n
   }
   const chip = box.locator('flow-direct-command-chip')
@@ -551,6 +562,7 @@ async function studioBrowser(page, j) {
     check(await sameMode())
     const quote = await configure(true)
     stage = 'credits'
+    if (quote !== j.quote) quoteFailure = 'QUOTE_CHANGED'
     check(quote === j.quote)
     stage = 'frame_binding'
     check(await sameInputs())
@@ -595,7 +607,7 @@ async function studioBrowser(page, j) {
     if (j.slot != null && j.step === 'prepare' && !j.inputs.length && project() === j.project &&
         typeof flowProjectSeal === 'function') {
       const empty = await page.evaluate(flowProjectSeal, 0).catch(() => null)
-      if (empty && project() === j.project) return { code: 'SETUP', stage, project: j.project, empty_seal: empty }
+      if (empty && project() === j.project) return { ...error('SETUP'), project: j.project, empty_seal: empty }
     }
     if (submitted) return error('UNCERTAIN')
     const result = missingEditor()

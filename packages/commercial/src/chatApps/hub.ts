@@ -8,12 +8,14 @@ import {
   type State,
   hash,
   labels,
+  platforms,
 } from './protocol.js'
 import { type Row, type ChatStore, unseal } from './store.js'
 import { begin, type Scan } from './registration.js'
 import { qq, wechat } from './personal.js'
 import { wecom, dingtalk } from './stream.js'
 import { feishu } from './feishu.js'
+import { replyTurn } from './replyTurn.js'
 import { supervise } from './protocol.js'
 
 interface Live {
@@ -42,6 +44,8 @@ export interface ChatRequest {
   text: string
   title: string
   group?: boolean
+  source?: { platform: Platform; group: boolean }
+  onPreview?: (text: string) => void
   signal: AbortSignal
   current: () => Promise<boolean>
 }
@@ -59,6 +63,8 @@ export function matchIncoming(bot: Bot, row: Row, incoming: Incoming) {
 
 export class ChatHub {
   private active = false
+  // Retain only a marker for paused bindings, not their secrets or session data.
+  private paused = new Set<string>()
   private runs = new Map<string, Live>()
   private attempts = new Map<string, Attempt>()
   private starting = new Map<string, number>()
@@ -70,6 +76,18 @@ export class ChatHub {
     private sources = adapters,
     private decode = unseal,
   ) {}
+  channelStates(uid: string): Partial<Record<Platform, State | 'paused'>> | undefined {
+    if (!this.active) return
+    const result: Partial<Record<Platform, State | 'paused'>> = {}
+    for (const platform of platforms) {
+      const id = key(uid, platform)
+      if (this.paused.has(id)) result[platform] = 'paused'
+      const run = this.runs.get(id)
+      if (run?.row.verified_at && !run.controller.signal.aborted &&
+          (!run.row.expires_at || +run.row.expires_at > Date.now())) result[platform] = run.state
+    }
+    return result
+  }
   async start() {
     if (this.active) throw new Error('chat app service already started')
     const rows = await this.store.list()
@@ -89,18 +107,24 @@ export class ChatHub {
   stop() {
     this.active = false
     clearInterval(this.timer)
+    this.paused.clear()
     this.attempts.clear()
     this.starting.clear()
     for (const id of this.runs.keys()) this.detach(id)
   }
   private detach(id: string) {
+    this.paused.delete(id)
     this.runs.get(id)?.controller.abort()
     this.runs.delete(id)
   }
   private attach(row: Row) {
     const id = key(row.uid, row.platform)
     this.detach(id)
-    if (!this.active || row.paused) return
+    if (!this.active) return
+    if (row.paused) {
+      if (row.verified_at && !row.expires_at) this.paused.add(id)
+      return
+    }
     const live: Live = { row, controller: new AbortController(), state: 'connecting', busy: false }
     const signal = live.controller.signal
     this.runs.set(id, live)
@@ -122,11 +146,7 @@ export class ChatHub {
       if (recent.size > 256) recent.delete(recent.values().next().value!)
       const reply = async (text: string) => {
         if (!text || !(await current())) return false
-        // A short, single private reply respects channel message quotas.
-        const chars = Array.from(text)
-        await m.reply(
-          chars.length > 1000 ? chars.slice(0, 970).join('') + '…（完整结果请在从简查看）' : text,
-        )
+        await m.reply(text)
         await this.store.replied(row)
         live.lastError = undefined
         return true
@@ -158,19 +178,26 @@ export class ChatHub {
           'im' +
           hash(JSON.stringify([row.uid, row.revision, row.agent, m.group ?? null])).slice(0, 28)
         const message = 'im-' + hash(row.revision + ':' + m.id).slice(0, 32)
-        const answer = await this.dispatch({
-          uid: row.uid,
-          peer,
-          message,
-          agent: row.agent,
-          model: row.model,
-          text,
-          title: labels[row.platform] + (m.group ? ' · 群聊' : ' · 私聊'),
-          group: Boolean(m.group),
-          signal,
-          current,
-        })
-        await reply(answer)
+        const delivered = await replyTurn({ platform: row.platform, signal, current }, m,
+          (onPreview) => this.dispatch({
+            onPreview,
+            uid: row.uid,
+            peer,
+            message,
+            agent: row.agent,
+            model: row.model,
+            text,
+            title: labels[row.platform] + (m.group ? ' · 群聊' : ' · 私聊'),
+            group: Boolean(m.group),
+            source: { platform: row.platform, group: Boolean(m.group) },
+            signal,
+            current,
+          }),
+        )
+        if (delivered) {
+          await this.store.replied(row)
+          live.lastError = undefined
+        }
       } finally {
         live.busy = false
       }

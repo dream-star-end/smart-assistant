@@ -3,8 +3,9 @@ import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import test from 'node:test'
-import { parseIntent } from '../src/pilot/intent.mjs'
+import { runInNewContext } from 'node:vm'
 import { pilotResponse, PILOT_ORIGIN } from '../src/pilot/assets.mjs'
+import { submitSmokeCommand } from '../src/pilot/smoke.mjs'
 
 const asset = name => readFile(new URL('../src/pilot/' + name, import.meta.url), 'utf8')
 
@@ -25,7 +26,7 @@ test('Pilot surfaces load packaged files only, with no inline code or network ac
   }
 })
 
-test('Pilot bar promotes mode toggles to the main strip and replaces debug sample words with real office tasks', async () => {
+test('Quick input is a chat handoff only, with real office examples and no secondary modes', async () => {
   const html = await asset('ui/bar.html')
   const sampleBlock = html.match(/<div class="samples">([\s\S]*?)<\/div>/)?.[1] || ''
   const examples = [...sampleBlock.matchAll(/<button type="button">([^<]+)<\/button>/g)].map(m => m[1])
@@ -35,17 +36,32 @@ test('Pilot bar promotes mode toggles to the main strip and replaces debug sampl
   }
   assert.ok(examples.some((t) => /PDF|导出|文档/.test(t)))
   assert.ok(examples.some((t) => /整理|文件夹|表单|汇总/.test(t)))
-  // Mode toggles are promoted into #strip (outside hidden #library)
-  const stripHtml = html.slice(html.indexOf('id="strip"'))
-  assert.match(stripHtml, /id="modes"/)
-  assert.match(stripHtml, /data-mode="agent"/)
-  assert.match(stripHtml, /data-mode="guide"/)
+  assert.ok(examples.some(text => text.startsWith('打开')))
+  assert.ok(examples.some(text => text.startsWith('教我')))
+  assert.doesNotMatch(html, /data-mode|id="(?:models|modes|workflows|record|save|continuous)"|Skydive|Pilot/)
+  assert.match(html, /回车发送到对话/)
+  const preload = await asset('preload.cjs')
+  assert.doesNotMatch(preload, /call\('(?:mode|model|select|forget|continuous|act|screenshot)'\)/)
+  const controller = await asset('controller.mjs')
+  assert.doesNotMatch(controller, /(?:planner|session|decision-client|windows|mac|workflows|observe-image)\.mjs/)
+  assert.match(controller, /await onSubmit\(/)
+})
+
+test('packaged smoke submits through the existing input without redeclaring renderer globals', () => {
+  const events = []
+  const field = { value: '', dispatchEvent: event => events.push(event.type) }
+  const send = { click: () => events.push(field.value) }
+  const scope = { Event, document: { querySelector: selector => ({ '#command': field, '#send': send })[selector] } }
+  runInNewContext("const command = document.querySelector('#command')", scope)
+  runInNewContext(submitSmokeCommand, scope)
+  assert.deepEqual(events, ['input', '打开计算器'])
+  assert.equal(runInNewContext('command', scope), field)
 })
 
 // Packaged Win/macOS CI installs only electron-builder and Electron, not a browser.
 // With workspace deps: PILOT_CHROMIUM=/path/to/chrome node --test apps/desktop/test/pilot-ui.test.mjs
 if (process.env.PILOT_CHROMIUM) {
-  test('Pilot Chromium: IME, interrupt, voice, workflows, chooser and real SVG overlay', async t => {
+  test('Quick input Chromium: IME, edit, stop, voice drafts, examples, errors and real SVG overlay', async t => {
     const { chromium } = createRequire(import.meta.url)('playwright-core')
     const browser = await chromium.launch({ executablePath: process.env.PILOT_CHROMIUM })
     t.after(() => browser.close())
@@ -69,7 +85,7 @@ if (process.env.PILOT_CHROMIUM) {
         onOverlay(cb) { window.paint = cb },
         onState(cb) { window.pushState = cb },
       }
-      for (const key of ['stop', 'send', 'voice', 'close', 'resize', 'drag', 'select', 'forget', 'continuous', 'mode', 'model']) {
+      for (const key of ['stop', 'send', 'voice', 'close', 'resize', 'drag', 'editing']) {
         window.pilot[key] = (...args) => window.actions.push([key, ...args])
       }
     })
@@ -83,78 +99,71 @@ if (process.env.PILOT_CHROMIUM) {
     await page.click('#voice')
     await last('voice')
     await page.setViewportSize({ width: 460, height: 420 })
-    await page.click('#more')
-    assert.equal(await page.locator('#modes button').count(), 2)
-    assert.equal(await page.locator('#models').count(), 0)
-    await page.click('button[data-mode=guide]')
-    await last('mode', 'guide')
-    await state({ agent: true, guide: true })
-    assert.equal(await page.locator('#brand').innerText(), '从简 · 只指引')
-    await page.click('#more')
-    await page.click('[data-mode=agent]')
-    await last('mode', 'agent')
-    await state({ agent: true, guide: false })
-    assert.equal(await page.locator('#brand').innerText(), '从简桌面助手')
-    await state({ phase: 'thinking', agent: true, guide: true, goal: '设置在哪里', message: '正在定位',
-      progress: { seq: 1, max: 12, count: 2, ms: 230, usage: { input: 200, output: 35, cached: 0, reasoning: 10 } } })
-    assert.equal(await page.locator('#cost').innerText(), '已完成 2 步')
-    assert.doesNotMatch(await page.locator('#cost').innerText(), /tokens|次决策|预算/)
-    assert.equal(await page.locator('#brand').innerText(), '从简 · 只指引')
-    await state({ phase: 'listening', voiceMode: 'live', transcript: '圈出搜索框', level: 0.9 })
-    assert.equal(await page.locator('#phase').innerText(), '实时听写')
+    await state({ phase: 'listening', transcript: '圈出搜索框', level: 0.9 })
+    assert.equal(await page.locator('#phase').innerText(), '在听')
     assert.ok(await page.isVisible('#meter'))
     assert.equal(await page.locator('#message').innerText(), '圈出搜索框')
+    assert.equal(await page.locator('#command').isEditable(), false)
     await page.click('#stop')
     await last('stop')
     await state({})
     await page.click('#more')
-    await page.click('#continuous')
-    await last('continuous', true)
-    await state({ phase: 'listening', continuous: true, level: 0.4 })
-    assert.equal(await page.locator('#phase').innerText(), '连听中')
-    await page.keyboard.press('Escape')
-    await last('stop')
-    await state({ voiceAvailable: false, workflows: ['分析，然后保存'] })
-    assert.equal(await page.isDisabled('#voice'), true)
-    await page.click('#more')
-    await page.click('.run')
-    await last('send', '执行流程「分析，然后保存」')
-    await page.click('#more')
-    await page.click('.forget')
-    assert.equal((await calls()).some(([op]) => op === 'forget'), false)
-    await page.click('.forget')
-    await last('forget', '分析，然后保存')
-    await page.click('#save')
-    assert.equal(await page.isVisible('#save-row'), true)
-    assert.equal(await page.inputValue('#command'), '')
-    await page.keyboard.insertText('整理数据')
-    await page.keyboard.press('Enter')
-    await last('send', '记住流程「整理数据」')
+    assert.equal(await page.locator('#modes, #models, #workflows').count(), 0)
+    const sample = page.locator('.samples button').first()
+    const expected = await sample.innerText()
+    await sample.click()
+    assert.equal(await page.inputValue('#command'), expected)
+    assert.equal((await calls()).some(([op]) => op === 'send'), false)
+    await last('editing', true)
+    assert.equal(await page.isVisible('#more'), false)
     await page.fill('#command', '输入草稿')
     await page.locator('#command').dispatchEvent('compositionstart')
     await page.keyboard.press('Enter')
     assert.equal(await page.inputValue('#command'), '输入草稿')
     await page.locator('#command').dispatchEvent('compositionend')
+    await page.keyboard.press('Shift+Enter')
+    await page.keyboard.insertText('下一行')
     await page.keyboard.press('Enter')
-    await last('send', '输入草稿')
-    await page.click('#more')
-    await page.click('.samples button:first-child')
-    await last('send', '显示编号')
-    await state({ choices: [{ id: 'abc', name: '<img src=x onerror=1>' }] })
-    assert.equal(await page.locator('#choices img').count(), 0)
-    await page.click('#choices button')
-    await last('select', 'abc')
+    await page.keyboard.press('Enter')
+    await last('send', '输入草稿\n下一行')
+    assert.equal((await calls()).filter(([op]) => op === 'send').length, 1)
+    assert.equal(await page.locator('#command').isEditable(), false)
+    await state({ phase: 'sending' })
+    await page.keyboard.press('Escape')
+    await last('stop')
+    const unsafe = '<img src=x onerror=1>'
+    await state({ phase: 'error', message: unsafe })
+    assert.equal(await page.locator('#message img').count(), 0)
+    assert.equal(await page.locator('#message').innerText(), unsafe)
+    assert.equal(await page.inputValue('#command'), '输入草稿\n下一行')
+    assert.ok(await page.locator('#command').isEditable())
+    await page.fill('#command', '')
+    await last('editing', false)
+    await state({ phase: 'transcribing', transcript: '预览' })
+    await state({ draft: '编辑语音稿' })
+    assert.equal(await page.inputValue('#command'), '编辑语音稿')
+    await page.fill('#command', '更正')
+    await state({ theme: 'dark' })
+    assert.equal(await page.inputValue('#command'), '更正')
+    await page.click('#send')
+    await last('send', '更正')
+    await state({ phase: 'error', message: '重试' })
+    await page.fill('#command', '文'.repeat(4097))
+    await page.keyboard.press('Enter')
+    assert.match(await page.locator('#message').innerText(), /4096/)
+    assert.equal((await calls()).filter(([op]) => op === 'send').length, 2)
+    await page.fill('#command', '')
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' })
     await page.setViewportSize({ width: 320, height: 420 })
-    await state({ agent: true, guide: true, phase: 'listening', continuous: true, target: '窗口'.repeat(80) })
+    await state({ phase: 'listening', transcript: '输入长句'.repeat(80), level: 0.5 })
     assert.equal(await page.locator('#strip').evaluate(el => el.scrollWidth <= el.clientWidth), true)
     assert.equal(await page.locator('.summary').evaluate(el => el.scrollWidth <= el.clientWidth), true)
-    await state({ agent: true })
+    await state({})
     await page.click('#more')
     assert.equal(await page.locator('#library').evaluate(el => el.scrollWidth <= el.clientWidth), true)
-    await page.click('[data-mode=agent]')
-    await last('mode', 'agent')
-    await state({ message: '提示'.repeat(1000), target: '窗口'.repeat(80) })
+    await page.keyboard.press('Escape')
+    assert.ok(await page.isHidden('#library'))
+    await state({ message: '提示'.repeat(1000) })
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark')
     assert.equal(await page.evaluate(() => document.querySelector('#pilot').offsetHeight <= 420), true)
     assert.equal(await page.locator('#strip').evaluate(el => el.scrollWidth <= el.clientWidth), true)

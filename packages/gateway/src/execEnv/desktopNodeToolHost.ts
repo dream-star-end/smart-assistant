@@ -30,6 +30,7 @@ import {
   walkWorkspaceFiles,
 } from './desktopNodeToolHelpers.js'
 import type { Cc5HostProfile, Cc5HostTool } from './remoteToolCatalog.js'
+import { DESKTOP_COMPUTER_TOOL, desktopComputerPort, runDesktopComputer, type DesktopComputerPort } from './desktopComputer.js'
 import {
   CC5_TOOL_RESULT_MAX_BYTES,
   type Cc5ToolResult,
@@ -56,6 +57,8 @@ const DEFAULT_MAX_BASH_TIMEOUT_MS = reg('gateway.desktop_node_tool_host.default_
 const DEFAULT_MAX_BASH_OUTPUT_BYTES = reg('gateway.desktop_node_tool_host.default_max_bash_output_bytes', 1024 * 1024, 'bytes', 'Bound captured stdout/stderr bytes from desktop shell subprocess', 'L0_physical')
 
 export interface DesktopNodeToolHostOptions {
+  /** Granted only by the desktop lane for a non-read-only main conversation. */
+  readonly computerPort?: DesktopComputerPort
   readonly maxResultBytes?: number
   readonly defaultBashTimeoutMs?: number
   readonly maxBashTimeoutMs?: number
@@ -88,6 +91,7 @@ export class DesktopNodeToolHost {
   private readonly rawCwd: string
   private readonly rawRoots: readonly string[]
   private readonly toolList: readonly Cc5HostTool[]
+  private readonly computerPort?: DesktopComputerPort
   private readonly allowedToolNames: ReadonlySet<string>
   private readonly inflight = new Map<string, InflightToolCall>()
   private readonly readyPromise: Promise<void>
@@ -134,6 +138,11 @@ export class DesktopNodeToolHost {
     const disallowed = new Set(profile.disallowedTools ?? [])
     const enabledTools = DESKTOP_TOOL_SCHEMAS.filter((tool) => !disallowed.has(tool.name))
     if (enabledTools.length === 0) throw new Error('CC5_TOOLHOST_PROFILE_INVALID')
+    if (options?.computerPort && onPermission && !disallowed.has('Computer') &&
+        !disallowed.has('mcp__ocbridge__Computer') && !disallowed.has('*')) {
+      this.computerPort = desktopComputerPort(this.env, options.computerPort)
+      if (this.computerPort) enabledTools.push(DESKTOP_COMPUTER_TOOL)
+    }
     this.toolList = enabledTools
     this.allowedToolNames = new Set(enabledTools.map((t) => t.name))
     this.readyPromise = this.initializeRoots()
@@ -589,6 +598,7 @@ export class DesktopNodeToolHost {
     if (!this.allowedToolNames.has(name)) {
       return textResult(`Tool not available in desktop execution environment: ${name}`, true)
     }
+    if (this.inflight.has(identity.toolUseId)) throw new Error('CC5_TOOLHOST_CLOSED_OR_BUSY')
     const argRecord = isRecord(args) ? args : {}
     const controller = new AbortController()
     const entry: InflightToolCall = { controller }
@@ -607,6 +617,16 @@ export class DesktopNodeToolHost {
         else if (name === 'Glob') rawResult = await this.runGlob(argRecord, controller.signal)
         else if (name === 'Grep') rawResult = await this.runGrep(argRecord, controller.signal)
         else if (name === 'Bash') rawResult = await this.runBash(argRecord, identity.toolUseId, entry)
+        else if (name === 'Computer' && this.computerPort && this.onPermission) {
+          rawResult = await runDesktopComputer(this.computerPort, argRecord, identity, controller.signal,
+            async (input, signal) => {
+              const decision = await this.requestPermission('Computer', identity.toolUseId, input, signal)
+              // The parent has frozen the operation. A reviewer can allow or
+              // deny that exact action, not edit it or attach extra arguments.
+              return decision.allowed && Object.keys(decision.input).length === 2 &&
+                decision.input.computerReason === input.computerReason && decision.input.summary === input.summary
+            })
+        }
         else rawResult = textResult(`Unsupported tool: ${name}`, true)
       } catch (err) {
         if (

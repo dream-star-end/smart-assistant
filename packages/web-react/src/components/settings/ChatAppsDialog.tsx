@@ -16,62 +16,8 @@ import { ApiError } from "../../lib/api/http";
 import { qrDataUrl } from "../../lib/qr";
 import { Button, Modal, Switch } from "../ui";
 import { ChatAppLogo } from "./ChatAppLogo";
+import { apps, sections, status } from "./chatAppPresentation";
 
-const apps = {
-  wechat: {
-    name: "微信",
-    intro: "在微信 ClawBot 里私聊从简",
-    scan: true,
-    href: "",
-    guide: "在微信「我 → 设置 → 插件」中启用微信 ClawBot。",
-  },
-  qq: {
-    name: "QQ",
-    intro: "把助手添加为 QQ 机器人",
-    scan: true,
-    href: "https://q.qq.com/",
-    guide: "在 QQ 开放平台创建机器人，启用单聊并将自己添加为体验成员。",
-  },
-  wecom: {
-    name: "企业微信",
-    intro: "接入企业微信智能机器人",
-    scan: false,
-    href: "https://work.weixin.qq.com/",
-    guide:
-      "创建智能机器人，选择「API 模式 → 长连接」，复制机器人 ID 和长连接专用密钥。请勿使用已有告警机器人。",
-  },
-  feishu: {
-    name: "飞书",
-    intro: "创建或关联飞书应用",
-    scan: true,
-    href: "https://open.feishu.cn/app",
-    guide: "在飞书开放平台开启机器人能力和长连接，订阅接收消息事件，开通收发消息权限后发布。",
-  },
-  dingtalk: {
-    name: "钉钉",
-    intro: "使用钉钉应用机器人",
-    scan: false,
-    href: "https://open-dev.dingtalk.com/",
-    guide:
-      "创建企业内部应用，添加机器人并选择 Stream 模式，发布到可用范围。没有开发权限时请联系组织管理员。",
-  },
-};
-const sections: [string, ChatPlatform[]][] = [
-  ["个人使用", ["wechat", "qq"]],
-  ["团队协作", ["wecom", "feishu", "dingtalk"]],
-];
-const status = (r: AppBinding) =>
-  r.state === "failed"
-    ? "授权异常"
-    : r.state === "paused"
-      ? "已暂停"
-      : r.state === "retrying"
-        ? "正在重连"
-        : !r.verified
-          ? "待配对"
-          : r.state === "online"
-            ? "已连接"
-            : "连接中";
 const field =
   "min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-body text-fg focus-visible:ring-2 focus-visible:ring-ring";
 const errorText = (e: unknown) =>
@@ -94,6 +40,8 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
   const [scan, setScan] = useState<Step>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [readError, setReadError] = useState("");
+  const alert = error || readError;
   const [notice, setNotice] = useState("");
   const [confirm, setConfirm] = useState(false);
   const [manual, setManual] = useState(false);
@@ -109,6 +57,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
   activeScanRef.current = scan?.id && p ? { platform: p, id: scan.id } : null;
   const row = rows?.find((r) => r.platform === p);
   const app = p ? apps[p] : undefined;
+  const revision = row?.revision;
   const current = useCallback(
     (n: number) => generation.current === n && auth.snapshot().epoch === epoch,
     [auth, epoch],
@@ -139,34 +88,61 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
   const agentName = (id: string) => agents.find((a) => a.id === id)?.name ?? id;
 
   useEffect(() => {
+    if (scan || confirm) return;
     let stop = false;
+    let loading = false;
     let timer: number | undefined;
+    let polls = 0;
     const n = generation.current;
+    const active = () => !stop && current(n) && !lock.current;
     async function refresh() {
-      if (stop || !current(n) || lock.current) return;
+      if (!active() || loading || document.visibilityState === "hidden") return;
+      loading = true;
       try {
         const list = await chatAppsApi.list(auth);
-        if (stop || !current(n) || lock.current) return;
+        if (!active()) return;
+        setReadError("");
+        if (revision && !list.items.some((r) => r.platform === p && r.revision === revision)) {
+          // Never carry unsaved switches over to a replacement bot.
+          setChoice(undefined);
+          setGroup(undefined);
+          setNotify(undefined);
+          setCopied(false);
+        }
         setRows(list.items);
         setShared(list.qqShared);
-        const item = list.items.find((r) => r.platform === p);
-        if (
-          item &&
-          (!item.verified || item.state === "connecting" || item.state === "retrying") &&
-          item.state !== "failed"
-        ) {
-          timer = window.setTimeout(refresh, 2500);
+        const pending = list.items.some(
+          (r) =>
+            (!p || r.platform === p) &&
+            r.state !== "failed" &&
+            r.state !== "paused" &&
+            (!r.verified || r.state === "connecting" || r.state === "retrying"),
+        );
+        if (pending) {
+          // Quick feedback during pairing; back off for a slow reconnect.
+          const delay = polls++ < 6 ? 2500 : 10000;
+          timer = window.setTimeout(refresh, delay);
         }
       } catch (e) {
-        if (!stop && current(n)) setError(errorText(e));
+        if (!active()) return;
+        setReadError(errorText(e));
+        if (polls) timer = window.setTimeout(refresh, 10000);
+      } finally {
+        loading = false;
       }
     }
-    if (!scan) void refresh();
+    function onVisibilityChange() {
+      window.clearTimeout(timer);
+      if (document.visibilityState === "visible") void refresh();
+    }
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    void refresh();
     return () => {
       stop = true;
       window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [auth, current, p, retry, scan]);
+  }, [auth, current, p, retry, scan, confirm, revision]);
 
   useEffect(() => {
     if (!scan || !p) return;
@@ -215,6 +191,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
       void chatAppsApi.change(auth, p, "cancel", { id: scan.id }).catch(() => {});
     setScan(undefined);
     setError("");
+    setReadError("");
     setNotice("");
     setManual(false);
     setUseShared(false);
@@ -315,18 +292,19 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
         {embedded && !p && (
           <p className="text-meta text-muted">用你常用的聊天应用，直接找从简办事。</p>
         )}
-        {error && (
+        {alert && (
           <div
             role="alert"
             className="flex items-center justify-between gap-2 rounded-xl bg-hover p-3 text-meta text-danger"
           >
-            {error}
+            {alert}
             <Button
               variant="ghost"
               size="sm"
               onClick={() => {
                 setRetry((x) => x + 1);
                 setError("");
+                setReadError("");
               }}
             >
               刷新
@@ -338,7 +316,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
             {notice}
           </p>
         )}
-        {!rows && !error && (
+        {!rows && !alert && (
           <div role="status" className="py-10 text-center text-muted">
             读取连接状态…
           </div>
@@ -359,7 +337,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                         <ChatAppLogo platform={k} />
                         <div className="min-w-0 flex-1">
                           <div className="font-medium">{a.name}</div>
-                          <div className="mt-1 text-meta text-muted">
+                          <div className="mt-1 break-words text-meta text-muted">
                             {binding ? (
                               <>
                                 <span
@@ -400,7 +378,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
             ))}
             <p className="flex gap-2 text-caption leading-relaxed text-muted">
               <ShieldCheck className="shrink-0" size={16} />
-              默认只响应已配对的本人私聊。不同平台分别保存会话，可随时暂停或断开。
+              默认只响应已配对的本人私聊。开启助理同步后，支持的渠道私聊会进入主助理对话。可随时暂停或断开。
             </p>
           </>
         )}
@@ -670,7 +648,13 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                             ))}
                         </select>
                       </label>
-                      <p className="break-words text-meta text-muted">使用模型：{row.model}</p>
+                      <div className="space-y-1 break-words text-meta leading-relaxed text-muted">
+                        <p>使用模型：{row.model}</p>
+                        <p>
+                          回复方式：{app.reply}
+                          {p !== "wechat" && "短回复或平台受限时，直接发送普通消息。"}
+                        </p>
+                      </div>
                     </div>
                     {["wecom", "feishu", "dingtalk"].includes(p) && (
                       <div className="flex items-center gap-4">

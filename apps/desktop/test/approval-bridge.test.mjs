@@ -10,6 +10,7 @@ import {
   shouldForwardGatewayFrame,
 } from '../src/host/approvalBridge.mjs'
 import { createApprovalController } from '../src/host/workspace/approval.mjs'
+import { createPendingApprovalStore } from '../src/approvalWindow.mjs'
 
 test('parses outbound.permission_request and ignores other frames', () => {
   const frame = parseGatewayWsJson(Buffer.from(JSON.stringify({
@@ -383,6 +384,103 @@ test('approvalBridge forwards needsApproval frames to chat when allowRemoteAppro
 const desktopFrame = (requestId, toolName, inputJson) => JSON.stringify({
   type: 'outbound.permission_request', channel: 'webchat', peer: { kind: 'dm', id: 'web-project' },
   requestId, toolName, inputJson,
+})
+
+test('Computer uses the active chat and safe summary, never inherits or creates workspace trust', async () => {
+  const prompts = []
+  const audit = []
+  const approval = createApprovalController({ prompt: req => prompts.push(req) })
+  const bridge = createApprovalBridge({ approval, workspaceRoots: ['/project'], audit: item => audit.push(item) })
+  const grant = bridge.inspectOutbound(desktopFrame('shell', 'Bash', { command: 'python3 build.py' }))
+  approval.approve(prompts.at(-1).id, { scope: 'session' })
+  await grant
+  const summary = '在「记事本」中输入文字'
+  const frame = desktopFrame('input', 'Mcp__OcBridge__Computer', { computerReason: 'computer-risk', summary })
+  const pending = bridge.dispatchOutbound(frame)
+  assert.equal(pending.forward, false)
+  const prompt = prompts.at(-1)
+  assert.equal(prompt.classified, 'computer-risk')
+  assert.equal(prompt.detail.canTrustSession, false)
+  const ticket = createPendingApprovalStore().add(prompt)
+  assert.match(ticket.detailText, /在「记事本」中输入文字/)
+  assert.match(ticket.detailText, /鼠标或键盘/)
+  assert.doesNotMatch(ticket.detailText, /project|OcBridge|computer-risk/)
+  assert.equal(ticket.remote, false)
+  assert.equal(audit.some(event => JSON.stringify(event).includes(summary)), false)
+  assert.equal(approval.approve(prompt.id, { scope: 'session' }).scope, 'once')
+  assert.equal((await pending.completion).response.behavior, 'allow')
+  const next = bridge.dispatchOutbound(desktopFrame('again', 'Computer', { computerReason: 'computer-risk', summary }))
+  assert.equal(approval.pendingCount(), 1)
+  approval.deny(prompts.at(-1).id)
+  assert.equal((await next.completion).response.behavior, 'deny')
+})
+
+test('Computer bypass is limited to routine input, never app access, capture or critical operations', async () => {
+  const prompts = []
+  const approval = createApprovalController({ prompt: req => prompts.push(req) })
+  const bridge = createApprovalBridge({ approval, permissionMode: 'bypassPermissions', allowRemoteApproval: true })
+  const summary = '允许本次对话读取「记事本」当前窗口的截图'
+  for (const computerReason of ['computer-access', 'computer-capture', 'computer-critical']) {
+    const frame = desktopFrame(computerReason, 'Computer', { computerReason, summary })
+    assert.equal(bridge.shouldForwardOutbound(frame, false), true)
+    const decision = bridge.dispatchOutbound(frame)
+    assert.equal(decision.forward, true)
+    const prompt = prompts.at(-1)
+    assert.equal(prompt.classified, computerReason)
+    assert.equal(prompt.detail.canTrustSession, false)
+    assert.equal(prompt.detail.remoteAllowed, true)
+    if (computerReason === 'computer-capture') assert.match(prompt.detail.riskReason, /会发送给本次对话的模型/)
+    approval.deny(prompt.id)
+    assert.equal((await decision.completion).response.behavior, 'deny')
+  }
+  const ordinary = desktopFrame('ordinary', 'computer', { computerReason: 'computer-risk', summary: '在「记事本」中输入文字' })
+  assert.equal(bridge.shouldForwardOutbound(ordinary, false), false)
+  const decision = await bridge.inspectOutbound(ordinary)
+  assert.equal(decision.forward, false)
+  assert.equal(decision.response.behavior, 'allow')
+  assert.equal(prompts.length, 3)
+})
+
+test('Computer rejects malformed approvals without forwarding, even when disguised as harmless shell commands', async () => {
+  const prompts = []
+  const approval = createApprovalController({ prompt: req => prompts.push(req) })
+  const bridge = createApprovalBridge({ approval, permissionMode: 'bypassPermissions', allowRemoteApproval: true })
+  const safe = { computerReason: 'computer-risk', summary: '测试' }
+  const invalid = [
+    null, [], {}, { command: 'ls' }, { ...safe, command: 'ls' }, { ...safe, text: 'private' },
+    { ...safe, computerReason: 'unknown' }, { ...safe, computerReason: null }, { ...safe, summary: ' ' },
+    { ...safe, summary: 'x'.repeat(201) }, { ...safe, summary: '名称\n正文' }, { ...safe, summary: 'x\u202ey' },
+  ]
+  for (const [index, input] of invalid.entries()) {
+    const frame = desktopFrame(`malformed-${index}`, 'mcp__ocbridge__Computer', input)
+    assert.equal(bridge.shouldForwardOutbound(frame, false), false)
+    const decision = await bridge.inspectOutbound(frame)
+    assert.equal(decision.forward, false)
+    assert.equal(decision.response.behavior, 'deny')
+  }
+  assert.equal(prompts.length, 0)
+})
+
+test('Computer replays cannot substitute another operation; remote opt-out retires the remote approval route', async () => {
+  const prompts = []
+  const approval = createApprovalController({ prompt: req => prompts.push(req) })
+  const bridge = createApprovalBridge({ approval, allowRemoteApproval: true })
+  const args = { computerReason: 'computer-access', summary: '允许本次对话查看已打开的应用名称' }
+  const frame = desktopFrame('listing', 'Computer', args)
+  const first = bridge.dispatchOutbound(frame)
+  assert.equal(bridge.dispatchOutbound(frame).forward, true)
+  for (const other of [{ ...args, summary: '另一个目标' }, { ...args, computerReason: 'computer-risk' }, { ...args, text: 'private' }]) {
+    const replay = desktopFrame('listing', 'Computer', other)
+    assert.equal(bridge.shouldForwardOutbound(replay, false), false)
+    assert.equal(bridge.dispatchOutbound(replay).forward, false)
+  }
+  bridge.setRemoteApprovalAllowed(false)
+  assert.equal(bridge.inspectInbound(JSON.stringify({
+    type: 'inbound.permission_response', requestId: 'listing', behavior: 'allow',
+  })), false)
+  assert.equal(prompts.length, 1)
+  approval.deny(prompts[0].id)
+  assert.equal((await first.completion).response.behavior, 'deny')
 })
 
 test('desktop automatic decisions never flash as pending cards; genuine escalations belong to their chat', async () => {

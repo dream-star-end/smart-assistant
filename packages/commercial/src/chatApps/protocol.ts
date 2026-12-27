@@ -1,15 +1,13 @@
 import { createHash } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 
-export const platforms = ['wechat', 'qq', 'wecom', 'feishu', 'dingtalk'] as const
+import {
+  PERSONAL_CHAT_PLATFORMS as platforms,
+  PERSONAL_CHAT_LABELS as labels,
+} from '@openclaude/protocol'
+
+export { platforms, labels }
 export type Platform = (typeof platforms)[number]
-export const labels: Record<Platform, string> = {
-  wechat: '微信',
-  qq: 'QQ',
-  wecom: '企业微信',
-  feishu: '飞书',
-  dingtalk: '钉钉',
-}
 export interface Bot {
   id: string
   secret: string
@@ -27,6 +25,9 @@ export interface Incoming {
   group?: string
   dmToken?: string
   reply: (text: string) => Promise<void>
+  /** Replace the visible body of THIS reply. Reject if not acknowledged. */
+  stream?: (text: string, final: boolean) => Promise<void>
+  typing?: (active: boolean) => Promise<void>
 }
 export interface Channel {
   bot: Bot

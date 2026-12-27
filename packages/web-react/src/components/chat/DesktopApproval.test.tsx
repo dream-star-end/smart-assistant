@@ -87,6 +87,44 @@ test("跨端恢复时即使没有本地发送标志也可审批，失效、只�
   expect(respond).not.toHaveBeenCalled();
 });
 
+test.each([
+  ["Computer", "computer-access", "授权仅限本次对话"],
+  ["mcp__ocbridge__Computer", "computer-capture", "窗口的画面会发送给本次对话的模型"],
+  ["computer", "computer-risk", "鼠标或键盘"],
+  ["MCP__OCBRIDGE__COMPUTER", "computer-critical", "不可撤销"],
+])("电脑操作 %s / %s 仅展示安全摘要，允许本次，历史不展开原始参数", async (toolName, computerReason, hint) => {
+  const respond = vi.fn();
+  const summary = "允许本次对话在「记事本」中查看界面和执行操作";
+  const item = request("computer", { toolName, inputJson: { computerReason, summary }, inputPreview: "不要复述的内容" });
+  const view = render(timeline([item], respond));
+  const dock = await screen.findByTestId("desktop-permission");
+  expect(dock).toHaveTextContent("操作电脑");
+  expect(dock).toHaveTextContent(summary);
+  expect(dock).toHaveTextContent(hint);
+  expect(dock).not.toHaveTextContent(/查看完整参数|不要复述的内容|computer-|ocbridge/);
+  expect(within(dock).getAllByRole("button")).toHaveLength(2);
+  fireEvent.click(within(dock).getByRole("button", { name: "允许本次" }));
+  expect(respond).toHaveBeenCalledWith({ requestId: "computer", behavior: "allow" });
+  view.rerender(timeline([{ ...item, _resolved: true, _behavior: "allow" }], respond));
+  expect(screen.getByText(summary)).toBeInTheDocument();
+  expect(document.body).not.toHaveTextContent(/查看完整参数|不要复述的内容|computer-|ocbridge/);
+});
+
+test("电脑操作的跨端审批缺少有效摘要时只能拒绝，不透传输入内容", async () => {
+  const respond = vi.fn();
+  const item = request("invalid", {
+    toolName: "Computer",
+    inputJson: { computerReason: "computer-risk", summary: "输入文字", text: "不要复述的内容" },
+  });
+  render(timeline([item], respond));
+  const dock = await screen.findByTestId("desktop-permission");
+  expect(dock).toHaveTextContent("操作详情不完整");
+  expect(document.body).not.toHaveTextContent("不要复述的内容");
+  expect(screen.queryByRole("button", { name: "允许本次" })).toBeNull();
+  fireEvent.click(within(dock).getByRole("button", { name: "拒绝" }));
+  expect(respond).toHaveBeenCalledWith({ requestId: "invalid", behavior: "deny" });
+});
+
 test("截断内容取回前不可审批，切换会话后旧结果不串入新卡", async () => {
   let resolve!: (full: Record<string, unknown>) => void;
   const fetch = vi.fn(() => new Promise<Record<string, unknown>>(r => { resolve = r; }));
