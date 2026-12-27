@@ -37,7 +37,6 @@ const DANGEROUS_WINDOWS_EXTENSIONS = new Set([
   '.bat',
   '.cdxml',
   '.chm',
-  '.cjs',
   '.cmd',
   '.com',
   '.cpl',
@@ -53,7 +52,6 @@ const DANGEROUS_WINDOWS_EXTENSIONS = new Set([
   '.isp',
   '.jar',
   '.jnlp',
-  '.js',
   '.jse',
   '.lnk',
   '.mde',
@@ -63,9 +61,7 @@ const DANGEROUS_WINDOWS_EXTENSIONS = new Set([
   '.mst',
   '.msix',
   '.msixbundle',
-  '.mjs',
   '.pif',
-  '.pl',
   '.potm',
   '.ppam',
   '.pptm',
@@ -75,18 +71,15 @@ const DANGEROUS_WINDOWS_EXTENSIONS = new Set([
   '.psd1',
   '.psm1',
   '.pssc',
-  '.py',
   '.pyc',
   '.pyo',
   '.pyw',
   '.pyz',
   '.pyzw',
   '.reg',
-  '.rb',
   '.scf',
   '.scr',
   '.sct',
-  '.sh',
   '.shb',
   '.sldm',
   '.sys',
@@ -839,13 +832,14 @@ export function classifyPermission({
   if (
     !trustedOrigin ||
     isMainWindow !== true ||
-    isMainFrame !== true ||
     !isExactAppOriginValue(requestingOrigin, trustedOrigin) ||
     !isExactAppOriginValue(embeddingOrigin, trustedOrigin)
   ) {
     return 'deny'
   }
 
+  if (permission === 'fullscreen') return 'allow'
+  if (isMainFrame !== true) return 'deny'
   if (permission === 'clipboard-sanitized-write') return 'allow'
   if (permission === 'notifications') return 'allow'
   if (

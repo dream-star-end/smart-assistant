@@ -713,12 +713,16 @@ describe('containerFileProxy & containerOfficePreviewProxy 404 auto-rehydrate E2
       assert.equal(upstreamCalls.length, 5)
 
       // 4. Rehydrator claims rehydrated but container still 404s -> must NEVER loop (>2 calls)
+      let failure: 'transient_error' | 'integrity_error' | 'reject' | undefined
       let loopRehydrateCalls = 0
+      const loopCtx = makeTestCtx()
+      const warnings: unknown[] = []
+      loopCtx.log.warn = (_, fields) => { warnings.push(fields) }
       const loopServer = createServer((req, res) => {
         void containerFileProxy(
           req,
           res,
-          makeTestCtx(),
+          loopCtx,
           {
             v3: {} as V3SupervisorDeps,
             bridgeSecret: BRIDGE_SECRET,
@@ -734,6 +738,8 @@ describe('containerFileProxy & containerOfficePreviewProxy 404 auto-rehydrate E2
             httpRequestImpl: makeLoopbackHttpRequest(containerPort),
             coldFileRehydrator: {
               rehydrateForProxyUrl: async () => {
+                if (failure === 'reject') throw Object.assign(new Error('token=private'), { code: 'EIO' })
+                if (failure) return { status: failure, relPath: 'uploads/ghost.txt' }
                 loopRehydrateCalls += 1
                 return { status: 'rehydrated', relPath: 'uploads/ghost.txt', sizeBytes: 1 }
               },
@@ -753,6 +759,23 @@ describe('containerFileProxy & containerOfficePreviewProxy 404 auto-rehydrate E2
         assert.equal(r4.status, 404)
         assert.equal(loopRehydrateCalls, 1)
         assert.equal(upstreamCalls.length - before, 2)
+        for (const [status, http] of [['transient_error', 503], ['integrity_error', 500]] as const) {
+          failure = status
+          const response = await fetch(r4.url)
+          assert.equal(response.status, http)
+          await response.text()
+        }
+        // More than the six per-user slots: no reject may leave the next download stuck or rate-limited.
+        failure = 'reject'
+        for (let i = 0; i < 7; i++) {
+          const response = await fetch(r4.url, { signal: AbortSignal.timeout(5_000) })
+          assert.equal(response.status, 503)
+          const body = await response.text()
+          assert.equal(JSON.parse(body).error.code, 'COLD_STORAGE_UNAVAILABLE')
+          assert.doesNotMatch(body, /token=private/)
+        }
+        assert.equal(warnings.length, 7)
+        assert.deepEqual(warnings.at(-1), { uid: '21', relPath: 'uploads/ghost.txt', code: 'EIO' })
       } finally {
         loopServer.closeAllConnections?.()
         await new Promise<void>((resolve) => loopServer.close(() => resolve()))
@@ -768,6 +791,7 @@ describe('containerFileProxy & containerOfficePreviewProxy 404 auto-rehydrate E2
 
   test('containerOfficePreviewProxy rehydrates on 404 and retries preview once', async () => {
     let calls = 0
+    let failure: 'transient_error' | 'integrity_error' | 'reject' | undefined
     let rehydrated = false
     const containerServer = createServer((_req, res) => {
       calls += 1
@@ -803,6 +827,8 @@ describe('containerFileProxy & containerOfficePreviewProxy 404 auto-rehydrate E2
         rehydrateForProxyUrl: async () => ({ status: 'miss' }),
         rehydrateForContainerPath: async ({ containerPath }) => {
           assert.equal(containerPath, '/home/agent/.openclaude/uploads/budget.xlsx')
+          if (failure === 'reject') throw Object.assign(new Error('token=private'), { code: 'ENOSPC' })
+          if (failure) return { status: failure, relPath: 'uploads/budget.xlsx' }
           rehydrated = true
           return { status: 'rehydrated', relPath: 'uploads/budget.xlsx', sizeBytes: 42 }
         },
@@ -830,6 +856,15 @@ describe('containerFileProxy & containerOfficePreviewProxy 404 auto-rehydrate E2
       )
       assert.equal(calls, 2)
       assert.equal(preview.kind, 'xlsx')
+      rehydrated = false
+      for (const [status, http] of [['transient_error', 503], ['integrity_error', 500]] as const) {
+        failure = status
+        await assert.rejects(routeDeps.previewImpl!('33', '/home/agent/.openclaude/uploads/budget.xlsx', {}), { status: http })
+      }
+      failure = 'reject'
+      await assert.rejects(routeDeps.previewImpl!('33', '/home/agent/.openclaude/uploads/budget.xlsx', {}), {
+        status: 503, code: 'COLD_STORAGE_UNAVAILABLE', message: '文件恢复服务暂不可用，请稍后重试。',
+      })
     } finally {
       containerServer.closeAllConnections?.()
       await new Promise<void>((resolve) => containerServer.close(() => resolve()))

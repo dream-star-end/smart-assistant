@@ -110,7 +110,7 @@ export const TURN_ERROR_TAXONOMY = {
 
   // ── 引擎/平台执行 ────────────────────────────────────────
   // CLI observer failure does not prove that model/tools did not execute.
-  antigravity_start_observation_failed: { retryable: false, cta: 'none' },
+  antigravity_start_observation_failed: { retryable: false, cta: 'retry' },
   engine_error: { retryable: true, automaticRecovery: true, cta: 'retry' },
   internal_error: { retryable: true, automaticRecovery: true, cta: 'retry' },
   auth_error: { retryable: false, cta: 'relogin' },
@@ -119,15 +119,13 @@ export const TURN_ERROR_TAXONOMY = {
    * automatic recovery would replay the same failure. */
   platform_credential_expired: { retryable: true, cta: 'retry' },
   /** gateway errorClassify: the Box proxy refused the turn with 409
-   * BOX_CAPACITY_HELD before any model call (OCV5-649). The session's slot is
-   * still held by an earlier run, so automatic recovery only waits on the same
-   * hold again; a manual retry after it is released works. */
-  box_capacity_held: { retryable: true, cta: 'retry' },
+   * BOX_CAPACITY_HELD before any model call (OCV5-649). */
+  box_capacity_held: { retryable: true, automaticRecovery: true, cta: 'retry' },
   service_restart: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true },
   // Only retry the metadata read locally, never replay a turn without fresh consent.
   prompt_privacy_unavailable: { retryable: true, cta: 'retry' },
-  // Waiting for compaction is owned by submit; a terminal rejection must not trigger another turn.
-  session_compact_in_progress: { retryable: true, cta: 'retry', expected: true },
+  // Submit already waited; durable recovery still requires an exact terminal tape.
+  session_compact_in_progress: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true },
   session_persist_unavailable: { retryable: true, cta: 'retry' },
   /** Soft-deleted conversation. Same-peer retry cannot revive it; restore from
    * the recycle bin (or start a new session) is the only recovery. */
@@ -142,10 +140,10 @@ export const TURN_ERROR_TAXONOMY = {
     allowPublicServerMessage: true,
   },
   /** gateway 在派发前读不到会话所属项目(主控超时/出错),本轮挂起未执行未计费;
-   *  只给手动重试:主控恢复前自动重试只会再挂一次。 */
-  project_context_unavailable: { retryable: true, cta: 'retry', allowPublicServerMessage: true },
-  /** bridge bindAuthorityTurnDispatch 失败(含 cron-origin 未收养成功)。手动重试走新 dispatch。 */
-  durable_dispatch_unavailable: { retryable: true, cta: 'retry' },
+   *  恢复时重新校验项目上下文。 */
+  project_context_unavailable: { retryable: true, automaticRecovery: true, cta: 'retry', allowPublicServerMessage: true },
+  /** bridge bindAuthorityTurnDispatch 失败(含 cron-origin 未收养成功)。重试走新 dispatch。 */
+  durable_dispatch_unavailable: { retryable: true, automaticRecovery: true, cta: 'retry' },
   stopped: { retryable: false, cta: 'none', expected: true, reportable: false },
   user_cancelled: { retryable: false, cta: 'none', expected: true, reportable: false },
   system_interrupt: { retryable: false, cta: 'none', expected: true, reportable: false },
@@ -154,7 +152,7 @@ export const TURN_ERROR_TAXONOMY = {
   remote_lease_revoked: { retryable: false, cta: 'switch_model' },
   remote_billing_pending: { retryable: false, cta: 'refresh', expected: true },
   remote_receipt_conflict: { retryable: false, cta: 'none' },
-  remote_disallowed_item: { retryable: false, cta: 'retry' },
+  remote_disallowed_item: { retryable: false, cta: 'none' },
   remote_catalog_drift_on_lane: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true, reportable: false },
 
   // ── 免单类(tape 大写码归一化后落这里;waive 查询仍用大写原值)──
@@ -731,8 +729,6 @@ function hasProvenPreExecutionRemoteAdmissionRejection(records: readonly unknown
   return false
 }
 
-const TOOL_USE_PAYLOAD = /["']?(?:kind|type)["']?\s*[:=]\s*["']tool_use\b/i
-
 function isSyntheticOrTerminalErrorRow(row: Record<string, unknown>): boolean {
   if (row._isError === true) return true
   if (typeof row._errorCode === 'string' || typeof row.errorCode === 'string') return true
@@ -748,18 +744,13 @@ function isSyntheticOrTerminalErrorRow(row: Record<string, unknown>): boolean {
 }
 
 /** True only when every record is noise from a refusal: no tool, delegate,
- * permission, real assistant/thinking text, or this-turn token. A string that
- * merely looks like a tool_use payload fails closed. `modelUsage` is the CLI
+ * permission, real assistant/thinking text, or this-turn token. `modelUsage` is the CLI
  * session total and is ignored, same as OCV5-571. */
 function provenNoToolNoOutput(records: readonly unknown[]): boolean {
   let executed = false
   const seen = new Set<unknown>()
   const visit = (value: unknown, underRealAssistant: boolean): void => {
     if (executed) return
-    if (typeof value === 'string') {
-      if (TOOL_USE_PAYLOAD.test(value)) executed = true
-      return
-    }
     if (!value || typeof value !== 'object' || seen.has(value)) return
     seen.add(value)
     if (Array.isArray(value)) {
@@ -930,10 +921,6 @@ function containsNonTerminalRecoveryState(
   value: unknown,
   seen: Set<unknown> = new Set(),
 ): boolean {
-  if (typeof value === 'string') {
-    return /["']?(?:kind|status|outcome)["']?\s*[:=]\s*["']?(?:in_progress|executing|incomplete|pending|queued|unknown)\b/i
-      .test(value)
-  }
   if (!value || typeof value !== 'object' || seen.has(value)) return false
   seen.add(value)
   if (Array.isArray(value)) {
@@ -1057,12 +1044,6 @@ function observedToolEffectsAreProven(records: readonly Record<string, unknown>[
   const proven = new Set<string>()
   let unboundObservation = false
   const visit = (value: unknown, seen: Set<unknown>): void => {
-    if (typeof value === 'string') {
-      if (/["']?(?:kind|type)["']?\s*[:=]\s*["']tool_use\b/i.test(value)) {
-        unboundObservation = true
-      }
-      return
-    }
     if (!value || typeof value !== 'object' || seen.has(value)) return
     seen.add(value)
     if (Array.isArray(value)) {

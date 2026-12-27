@@ -140,3 +140,17 @@ describe("FilePreview >1MB chunked text preview", () => {
     expect(screen.queryByTestId("output-preview-load-more-top")).toBeNull();
   });
 });
+
+it("HTML 产出复用暗色主题和生成文件桥，不授予同源或顶层导航权限", async () => {
+  document.documentElement.classList.add("dark");
+  try {
+    render(<FilePreview path="/workspace/a.html" name="a.html" kind="html" view="preview"
+      replayed={'<img data-oc-src="/home/agent/.openclaude/generated/a.png">'} />);
+    const frame = await screen.findByTestId("output-preview-frame");
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
+    expect(frame.getAttribute("srcdoc")).toContain("window.ocFile");
+    expect(frame.getAttribute("srcdoc")).toContain('setAttribute("data-theme","dark")');
+  } finally {
+    document.documentElement.classList.remove("dark");
+  }
+});

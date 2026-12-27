@@ -438,7 +438,7 @@ export function createRemoteBrainPoolAdapterWithDeps(
                 memberLastError =
                   v4Readiness.reason === 'reverify'
                     ? 'REMOTE_DRIVER_REVERIFY_REQUIRED（远端驱动待重验或驱动包摘要未同步）'
-                    : 'REMOTE_DRIVER_PROBE_STALE（远端探针已过期超过 10 分钟）'
+                    : `REMOTE_DRIVER_PROBE_STALE（远端探针已过期超过 ${DEFAULT_MAX_PROBE_AGE_MS / 60_000} 分钟）`
               }
             }
           }

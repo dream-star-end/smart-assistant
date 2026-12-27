@@ -2992,6 +2992,10 @@
       "source": "frames.ts",
       "schema": {
         "properties": {
+          "admissionCode": {
+            "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+            "type": "string"
+          },
           "channel": {
             "type": "string"
           },
@@ -3325,8 +3329,16 @@
             "type": "object"
           },
           "recoveryDisposition": {
-            "const": "terminal",
-            "type": "string"
+            "anyOf": [
+              {
+                "const": "terminal",
+                "type": "string"
+              },
+              {
+                "const": "retryable",
+                "type": "string"
+              }
+            ]
           },
           "sessionKey": {
             "type": "string"

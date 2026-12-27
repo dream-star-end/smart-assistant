@@ -522,14 +522,19 @@ async function guardedSearch(
   const incomplete = timedOut || telemetry.fallbackReason === 'document_embedding_failed'
     || telemetry.fallbackReason === 'vector_query_failed'
   if (!incomplete) return result
-  const reason = timedOut ? 'timeout' : 'incomplete'
-  const retry = args.deep ? 'retry later.' : 'retry with --deep (MCP: deep=true) for full results.'
-  const notice = `Semantic search ${timedOut ? 'timed out' : 'was incomplete'}; ${retry}`
   const diag = {
     ...telemetry,
-    policyReason: `${scope}_search_${reason}`,
+    policyReason: `${scope}_search_${timedOut ? 'timeout' : 'incomplete'}`,
     fallbackReason: timedOut ? 'semantic_timeout' : telemetry.fallbackReason,
   }
+  if (timedOut) {
+    // An empty lexical page is not evidence that the semantic search missed.
+    if (telemetry.outcome !== 'hit')
+      return toolOk('Semantic search timed out; no lexical hits. Results are incomplete.', { ...diag, outcome: 'skipped' })
+    return toolOk(`Semantic search timed out; showing lexical results only.\n${result.content[0]!.text}`, diag)
+  }
+  const retry = args.deep ? 'retry later.' : 'retry with --deep (MCP: deep=true) for full results.'
+  const notice = `Semantic search was incomplete; ${retry}`
   if (telemetry.outcome !== 'hit') return toolError(notice, { ...diag, outcome: 'error' })
   return toolOk(`Partial results. ${notice}\n${result.content[0]!.text}`, diag)
 }
@@ -555,7 +560,7 @@ export async function handleCoreSearch(args: CoreSearchArgs): Promise<MemoryTool
  * about to leave this process (including the telemetry key), never paths
  * supplied by a ranker. Byte equality preserves the original safety scan. */
 async function currentCorePage(
-  agentId: string, documents: CoreMemoryDocument[], exposed: Set<string>,
+  agentId: string, documents: CoreMemoryDocument[], exposed: Set<string>, today?: string,
 ): Promise<boolean> {
   const snapshots = documents.filter(doc => exposed.has(doc.path))
   if (snapshots.length !== exposed.size) return false
@@ -570,7 +575,10 @@ async function currentCorePage(
     const current = await dir.readReadonly(doc.path.slice(prefix.length))
     return current?.content === doc.content
   }))
-  return checks.every(Boolean)
+  const currentDay = today ?? memoryCalendarDate()
+  return checks.every(Boolean) && snapshots.every(doc =>
+    !isMemoryExpired(parseMemoryFrontmatter(doc.content).fm.expires, currentDay),
+  )
 }
 
 async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<MemoryToolResult> {
@@ -653,7 +661,9 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
       hits = strongLexicalHits
       if (args._forceWeakLexicalFallback) weakLexicalFallback = true
     } else {
-      const weakEligible = lexicalHits.filter((hit) =>
+      // On timeout, retain bounded, visibly weak lexical leads rather than
+      // treating partial term coverage as a definitive semantic miss.
+      const weakEligible = budget?.signal.aborted ? lexicalHits : lexicalHits.filter((hit) =>
         coverageAtLeastHalf(hit.matchedCharacters, totalTermCharacters),
       )
       if (weakEligible.length > 0) {
@@ -738,7 +748,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   const revoked = await memorySearchPolicyError('core')
   if (revoked) return revoked
   const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
-  if (!await currentCorePage(args.agentId, documents, exposed) || today !== (args.today ?? memoryCalendarDate())) {
+  if (!await currentCorePage(args.agentId, documents, exposed, args.today)) {
     return toolError('Core memory changed during search; retry for current results.', {
       outcome: 'error', policyReason: 'core_source_changed',
     })
@@ -865,23 +875,6 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
       },
     )
 
-    // Do not hold a taskboard DB handle across inference. Re-open readonly to
-    // catch a concurrent deprecation, change or replacement of a source.
-    if (verifiedDocs.length > 0) {
-      const revoked = await memorySearchPolicyError('core')
-      if (revoked) return revoked
-      const current = readLedger()
-      if (current.length !== officialRows.length || current.some((row, i) => {
-        const old = officialRows[i]!
-        return row.slug !== old.slug || row.version !== old.version || row.contentSha256 !== old.contentSha256 ||
-          row.expires !== old.expires
-      }) || today !== (args.today ?? memoryCalendarDate())) {
-        return toolError('Project memory changed during search; retry for current results.', {
-          outcome: 'error', policyReason: 'project_source_changed',
-        })
-      }
-      failureStage = 'project_search_failed'
-    }
     const hits: Array<{ score: number; path: string; label: string; size: number; snippet: string }> = []
     if (hybridResult && hybridResult.hits.length > 0) {
       const vecOnlyCandidates = hybridResult.hits.filter(
@@ -942,6 +935,27 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
         ...hybridDiag,
       })
     }
+    // Only the visible page and the telemetry key leave this process.
+    // Reverify those files against the ledger, not unrelated edits or row order.
+    const revoked = await memorySearchPolicyError('core')
+    if (revoked) return revoked
+    const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
+    const originals = officialRows.filter(row => exposed.has(dir.officialFile(row.slug)))
+    const files = await Promise.all(originals.map(row => dir.readOfficial(row.slug, row.contentSha256)))
+    const current = new Map(readLedger().map(row => [row.slug, row]))
+    const currentDay = args.today ?? memoryCalendarDate()
+    if (originals.length !== exposed.size || originals.some((old, i) => {
+      const row = current.get(old.slug)
+      const file = files[i]
+      return !row || !file || row.version !== old.version || row.contentSha256 !== old.contentSha256 ||
+        row.expires !== old.expires || isMemoryExpired(row.expires ?? undefined, currentDay) ||
+        isMemoryExpired(file.expires, currentDay)
+    })) {
+      return toolError('Project memory changed during search; retry for current results.', {
+        outcome: 'error', policyReason: 'project_source_changed',
+      })
+    }
+    failureStage = 'project_search_failed'
     if (!page.length) {
       return toolOk(
         `Found ${hits.length} safe project matches for "${query}", but offset ${offset} is past the last result.`,

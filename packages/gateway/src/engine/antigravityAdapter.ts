@@ -527,7 +527,13 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     ctx.nativeBinding = await prepareNativeTrajectoryForTurn(this.dispatchHost, ctx, bin, conversationsDir, line)
     if (this.retireIfAborted(ctx)) return
     if (ctx.requestedConversationId && ctx.nativeBinding.baseline === null) {
-      throw new Error('ANTIGRAVITY_RESUME_BASELINE_UNKNOWN: native launch boundary unavailable')
+      log.warn('antigravity resume baseline unavailable; using stdout only', {
+        sessionKey: this.opts.sessionKey,
+        reason: ctx.nativeBinding.reason,
+      })
+      // Never recover from unanchored SQLite rows. Stream attribution still
+      // requires a user_input boundary for a resumed launch.
+      ctx.nativeBinding = null
     }
     const args = buildAntigravityCliArgs(cliModel, ctx.requestedConversationId)
     ctx.workspaceCwd = cwdDecision.cwd
@@ -759,6 +765,12 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     }
     this.nativeId = valid
   }
+  needsRestartForConfigChange(changes: { modelChanged: boolean; toolsetsChanged: boolean; effortChanged: boolean }): boolean {
+    // No --effort flag. If effort selects a different --model variant,
+    // spawnTurn's effective launch fingerprint retires the old process.
+    return changes.modelChanged || changes.toolsetsChanged
+  }
+
   setModel(model: string | undefined): void {
     if (model !== this.currentModel) this.composeCache.invalidate()
     this.currentModel = model

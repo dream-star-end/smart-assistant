@@ -963,6 +963,17 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
 
   // ── setters(SubprocessRunner 直通)────────────────────────────────────
 
+  needsRestartForConfigChange(changes: {
+    modelChanged: boolean
+    toolsetsChanged: boolean
+    effortChanged: boolean
+    prevEffort?: string
+    nextEffort?: string
+  }): boolean {
+    return changes.modelChanged || changes.toolsetsChanged ||
+      (changes.effortChanged && (changes.prevEffort ?? '') !== (changes.nextEffort ?? ''))
+  }
+
   setModel(model: string | undefined): void {
     this.runner.setModel(model)
   }

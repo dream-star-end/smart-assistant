@@ -13,7 +13,7 @@ const _lim = createLimitRegistry()
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = 'L1_protocol', onHit: LimitOnHit = 'fail_loud') => { _lim.register({ id, domain: 'commercial.sites_edge_shared', tier, unit, rationale, onHit, owner: 'commercial-sites', value }); return _lim.resolve(id) }
 
 export const SANDBOX_MAX_OUTPUT_BYTES = 4 * 1024 * 1024
-export const SANDBOX_DEFAULT_API_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_default_api_timeout_ms', 8_000, 'ms', 'Default execution timeout for user-site /api/* worker invocations')
+export const SANDBOX_DEFAULT_API_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_default_api_timeout_ms', 15_000, 'ms', 'Default execution timeout for user-site /api/* worker invocations')
 export const SANDBOX_MAX_API_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_max_api_timeout_ms', 60_000, 'ms', 'Maximum configurable timeout for user-site /api/* worker invocations', 'L2_budget')
 export const SANDBOX_MIN_API_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_min_api_timeout_ms', 1_000, 'ms', 'Minimum allowed timeout floor for user-site /api/* worker invocations')
 export const SANDBOX_DEFAULT_DB_TIMEOUT_MS = reg('commercial.sites_edge_shared.sandbox_default_db_timeout_ms', 5_000, 'ms', 'Default SQL execution timeout inside user-site SQLite sandbox')
@@ -195,7 +195,14 @@ export function stripSqlCommentsAndLiterals(sql: string): string {
   return stripped
 }
 
-const ALLOWED_PRAGMAS = new Set([
+export const ALLOWED_PRAGMAS: ReadonlySet<string> = new Set([
+  'user_version',
+  'index_list',
+  'index_info',
+  'foreign_key_list',
+  'table_xinfo',
+  'synchronous',
+  'integrity_check',
   'table_info',
   'foreign_keys',
   'journal_mode',
@@ -204,8 +211,17 @@ const ALLOWED_PRAGMAS = new Set([
   'query_only',
 ])
 
-const READONLY_FORBIDDEN_KW_RE =
-  /\b(?:INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|VACUUM|REINDEX|ANALYZE|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|ATTACH|DETACH|LOAD_EXTENSION)\b/i
+// Match only inspection forms after stripping literals/comments, never setters.
+export const READONLY_PRAGMA_RE =
+  /^PRAGMA\s+(?:main\s*\.\s*)?(?:user_version|synchronous|integrity_check|(?:index_list|index_info|foreign_key_list|table_xinfo|table_info)\s*\(\s*(?:\w+\s*)?\))$/i
+
+// Always match the keyword, even if the name was quoted/stripped or the schema
+// was invalid. Missing capture means reject, not skip. Group 2 is the next delimiter.
+export const PRAGMA_TOKEN_RE =
+  /\bPRAGMA\b(?:\s+(?:main\s*\.\s*)?([A-Za-z_][A-Za-z0-9_]*)(?=\s*([=(;]|$)))?/gi
+
+export const READONLY_FORBIDDEN_KW_RE =
+  /\b(?:INSERT|UPDATE|DELETE|REPLACE\s+INTO|DROP|ALTER|CREATE|VACUUM|REINDEX|ANALYZE|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|ATTACH|DETACH|LOAD_EXTENSION)\b/i
 
 export function assertSafeSiteSql(sql: string): void {
   if (typeof sql !== 'string' || !sql.trim()) {
@@ -225,13 +241,13 @@ export function assertSafeSiteSql(sql: string): void {
       400,
     )
   }
-  const pragmaMatch = stripped.match(/\bPRAGMA\s+([A-Za-z0-9_.]+)/gi)
-  if (pragmaMatch) {
-    for (const m of pragmaMatch) {
-      const name = m.replace(/^PRAGMA\s+/i, '').split('.').pop()?.toLowerCase() ?? ''
-      if (!ALLOWED_PRAGMAS.has(name)) {
-        throw new SitesError('INVALID_INPUT', `站点 SQL 禁止执行 PRAGMA ${name}`, 400)
-      }
+  for (const [, rawName, delimiter] of stripped.matchAll(PRAGMA_TOKEN_RE)) {
+    const name = rawName?.toLowerCase()
+    if (!name || !ALLOWED_PRAGMAS.has(name)) {
+      throw new SitesError('INVALID_INPUT', '站点 SQL 禁止执行未授权的 PRAGMA', 400)
+    }
+    if ((name === 'synchronous' || name === 'user_version') && (delimiter === '=' || delimiter === '(')) {
+      throw new SitesError('INVALID_INPUT', '站点 SQL 仅允许读取 synchronous 和 user_version', 400)
     }
   }
 }
@@ -246,10 +262,11 @@ export function assertReadOnlySiteSql(sql: string): void {
   if (withoutTrailingSemi.includes(';')) {
     throw new SitesError('INVALID_INPUT', '只读查询仅允许执行单条 SQL 语句', 400)
   }
+  if (READONLY_PRAGMA_RE.test(withoutTrailingSemi)) return
   if (!/^(?:SELECT|WITH|EXPLAIN)\b/i.test(withoutTrailingSemi)) {
     throw new SitesError(
       'INVALID_INPUT',
-      '只读查询仅允许 SELECT / WITH / EXPLAIN 语句',
+      '只读查询仅允许 SELECT / WITH / EXPLAIN 或只读 PRAGMA 查询',
       400,
     )
   }

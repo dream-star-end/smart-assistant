@@ -66,7 +66,7 @@ const HOUR = 60 * MIN
 
 export const DEFAULT_POLICY: PolicyConfig = Object.freeze({
   failThreshold: 3,
-  rateLimitMinMs: 15 * 1000,
+  rateLimitMinMs: 2_000,
   rateLimitMaxMs: 15 * MIN,
   rateLimitBaseMs: 30 * 1000,
   quotaDefaultMs: HOUR,
@@ -75,7 +75,7 @@ export const DEFAULT_POLICY: PolicyConfig = Object.freeze({
   authMaxMs: 6 * HOUR,
   credentialBaseMs: 30 * MIN,
   credentialMaxMs: 24 * HOUR,
-  upstreamBaseMs: 10 * MIN,
+  upstreamBaseMs: 60_000,
   upstreamMaxMs: HOUR,
   healthOnSuccess: 10,
   healthOnFailure: 20,

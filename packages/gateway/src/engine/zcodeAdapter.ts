@@ -123,6 +123,7 @@ interface ZcodeTurnContext {
   spawnedWithResume: boolean
   staleResumeRetried: boolean
   artifacts: ZcodePlatformArtifacts | null
+  hookJournalWarned?: boolean
   hookOffset: number
   hookCarry: string
   hookTimer: NodeJS.Timeout | null
@@ -828,6 +829,12 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     const journal = ctx.artifacts?.hookJournalFile
     if (!journal || !existsSync(journal)) return
     const size = statSync(journal).size
+    if (size >= ZCODE_HOOK_MAX_JOURNAL_BYTES && !ctx.hookJournalWarned) {
+      ctx.hookJournalWarned = true
+      log.warn('zcode hook journal limit reached; further hook events may be omitted', {
+        sessionKey: this.opts.sessionKey, bytes: size,
+      })
+    }
     if (size < ctx.hookOffset || size > ZCODE_HOOK_MAX_JOURNAL_BYTES) return
     if (size === ctx.hookOffset) return
     const length = size - ctx.hookOffset

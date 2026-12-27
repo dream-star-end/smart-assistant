@@ -70,15 +70,14 @@ export const QUOTA_RESET_THRESHOLD_MS = 15 * 60 * 1000
  *   more than 15 min away (or `quotaHint`) means the window is used up → quota.
  *   Otherwise rate_limited with Retry-After.
  * - 402 → quota (billing). 401 → auth. 408/425 → network. 5xx → upstream.
- * - 403 → upstream (counted toward the 3-strike cooldown, not an instant auth
- *   cooldown): providers also send 403 for request-specific refusals.
- * - Other 4xx → client_error (request-specific; the member is not at fault).
+ * - Unknown 403 counts toward the upstream strike threshold; only a confirmed
+ *   request-level refusal is neutral. Explicit quota evidence takes precedence.
  */
 export function classifyHttpOutcome(
   status: number,
   headers: HeaderSource | null,
   now: Date,
-  opts: { quotaHint?: boolean } = {},
+  opts: { quotaHint?: boolean; clientRefusal?: boolean } = {},
 ): PoolOutcome {
   if (status >= 200 && status < 300) return { kind: 'success' }
   if (status === 429) {
@@ -95,7 +94,7 @@ export function classifyHttpOutcome(
   if (status === 402) return { kind: 'quota_exhausted', resetAt: null }
   if (opts.quotaHint === true) return { kind: 'quota_exhausted', resetAt: null }
   if (status === 401) return { kind: 'auth_invalid', detail: 'http_401' }
-  if (status === 403) return { kind: 'upstream_error', detail: 'http_403' }
+  if (status === 403 && opts.clientRefusal !== true) return { kind: 'upstream_error', detail: 'http_403' }
   if (status === 408 || status === 425) return { kind: 'network', detail: `http_${status}` }
   if (status >= 500) return { kind: 'upstream_error', detail: `http_${status}` }
   return { kind: 'client_error', detail: `http_${status}` }

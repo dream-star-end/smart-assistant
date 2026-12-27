@@ -169,6 +169,15 @@ describe('compose spec → argv (OCV5-588)', () => {
     }
   })
 
+  test('compose supports even landscape, portrait, social and ultrawide canvases up to 4K', () => {
+    for (const fps of [24, 25, 30, 50, 60] as const) {
+      for (const [width, height] of [[3840, 2160], [2160, 3840], [720, 720], [64, 64], [1080, 1350],
+        [900, 1200], [800, 600], [2520, 1080], [2560, 1080]] as const) {
+        assert.doesNotThrow(() => buildCommand({ op: 'compose', spec: base({ width, height, fps }) }))
+      }
+    }
+  })
+
   test('numeric ranges are enforced', () => {
     const bad: Partial<ComposeSpec>[] = [
       { clips: [] },
@@ -176,8 +185,13 @@ describe('compose spec → argv (OCV5-588)', () => {
       { clips: [{ file: 's.mp4', inSec: 3, outSec: 3.2 }] },
       { clips: [{ file: 's.mp4', inSec: -1, outSec: 2 }] },
       { clips: [{ file: 's.mp4', inSec: 0, outSec: Number.NaN }] },
-      { width: 1080 as never },
-      { fps: 60 as never },
+      { width: 1080 },
+      { width: 721, height: 721 },
+      { width: 4096, height: 2304 },
+      { width: 0, height: 0 },
+      { width: 2, height: 2 },
+      { width: 32, height: 18 },
+      { fps: 48 as never },
       { music: { file: 'm.mp3', gainDb: 20 } },
       { voice: [{ file: 'v.mp3', startSec: 0, gainDb: -99 }] },
       { transitions: { kind: 'fade', durSec: 5 } },

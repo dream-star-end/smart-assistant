@@ -3,7 +3,7 @@
  *
  * 此前 checkRateLimit 内 `redis.incr` 无兜底:Redis 挂 → throw → enforceRateLimit 透出 →
  * register/login/reset/refresh 全 500(鉴权整体宕机)。修复后:Redis 错误 → 降级到
- * FallbackRateLimiter(cap=ceil(max/3),"降级而非开闸"),鉴权仍可用、不再全 500。
+ * FallbackRateLimiter(降级配额不超过原上限,"降级而非开闸"),鉴权仍可用、不再全 500。
  *
  * 纯单元:mock RateLimitRedis(incr 抛错=Redis 宕机),直接调 enforceRateLimit。
  */
@@ -60,25 +60,33 @@ describe("B9 enforceRateLimit fallback", () => {
     assert.equal(await is429(() => enforceRateLimit(deps, cfg, "ip-up")), true);
   });
 
-  test("Redis 宕机:降级到兜底 cap=ceil(max/3),前 cap 次放行(鉴权可用,不 500)", async () => {
+  test('Redis 宕机时配额按 60% 向上取整，超出后返回 429', async () => {
     const deps = depsWith(new DownRedis());
-    // max=9 → fallback cap=3
+    // max=9 → fallback cap=6
     const cfg: RateLimitConfig = { scope: "b9_down_a", windowSeconds: 60, max: 9 };
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 6; i++) {
       await assert.doesNotReject(
         () => enforceRateLimit(deps, cfg, "ip-a"),
         `第 ${i + 1} 次应放行(不抛 500/429)`,
       );
     }
-    // 第 4 次命中兜底 cap → 429(收紧,不开闸)
+    // 第 7 次命中兜底 cap → 429(收紧,不开闸)
     assert.equal(await is429(() => enforceRateLimit(deps, cfg, "ip-a")), true);
   });
 
+  test('Redis 宕机时 max=1 不得被最低配额放宽', async () => {
+    const deps = depsWith(new DownRedis())
+    const cfg: RateLimitConfig = { scope: 'b9_down_single', windowSeconds: 60, max: 1 }
+    await enforceRateLimit(deps, cfg, 'ip-single')
+    assert.equal(await is429(() => enforceRateLimit(deps, cfg, 'ip-single')), true)
+  })
+
   test("Redis 宕机:不同 identifier 各自独立计数", async () => {
     const deps = depsWith(new DownRedis());
-    const cfg: RateLimitConfig = { scope: "b9_down_b", windowSeconds: 60, max: 3 }; // cap=ceil(3/3)=1
+    const cfg: RateLimitConfig = { scope: "b9_down_b", windowSeconds: 60, max: 3 }; // cap=2
     await enforceRateLimit(deps, cfg, "ip-x"); // x 第 1 次放行
-    assert.equal(await is429(() => enforceRateLimit(deps, cfg, "ip-x")), true); // x 第 2 次 429(cap=1)
+    await enforceRateLimit(deps, cfg, 'ip-x')
+    assert.equal(await is429(() => enforceRateLimit(deps, cfg, 'ip-x')), true) // x 第 3 次 429
     await assert.doesNotReject(() => enforceRateLimit(deps, cfg, "ip-y")); // y 独立,第 1 次放行
   });
 

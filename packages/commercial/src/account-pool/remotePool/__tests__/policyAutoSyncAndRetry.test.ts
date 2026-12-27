@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { type RemoteProbeSnapshot, remoteCanonicalSha256 } from '@openclaude/protocol'
 import type { Pool, PoolClient, QueryResult } from 'pg'
-import { computeProbeFingerprintTs } from '../driftCoordinator.js'
+import { DEFAULT_MAX_PROBE_AGE_MS, computeProbeFingerprintTs } from '../driftCoordinator.js'
 import { startRemoteDriverDriftScheduler } from '../driftScheduler.js'
 import type { ExecuteLiveRemoteDriverProbeResult } from '../liveProbe.js'
 import { loadRemoteDriverRegistry } from '../registry.js'
@@ -483,6 +483,8 @@ test('verificationRuntimeRetry retries REMOTE_VERIFICATION_PROFILE_NOT_AUTHORIZE
     }
     if (sql.startsWith('SELECT r.id::text AS id FROM remote_driver_verification_runs r')) {
       capturedEligibleSql = sql
+      assert.equal(params[9], DEFAULT_MAX_PROBE_AGE_MS)
+      assert.equal(params[9], 30 * 60_000)
       const boundPolicySha = String(params[7])
       const matchesPolicy = boundPolicySha === manifestPolicySha
       const hasOnlyOriginalRun = !retryInserted
@@ -557,6 +559,7 @@ test('verificationRuntimeRetry retries REMOTE_VERIFICATION_PROFILE_NOT_AUTHORIZE
   // Verify SQL includes REMOTE_VERIFICATION_PROFILE_NOT_AUTHORIZED while preserving all guards.
   assert.match(capturedEligibleSql, /'REMOTE_VERIFICATION_PROFILE_NOT_AUTHORIZED'/)
   assert.match(capturedEligibleSql, /r\.completed_at <= NOW\(\) - INTERVAL '2 minutes'/)
+  assert.match(capturedEligibleSql, /p\.last_probe_ok_at > NOW\(\) - \$10::double precision \* INTERVAL '1 millisecond'/)
   assert.match(capturedEligibleSql, /r\.attempt_count = 1/)
   assert.match(capturedEligibleSql, /r\.error_detail = r\.error_code AND r\.evidence_digest IS NULL/)
   assert.match(capturedEligibleSql, /p\.execution_manifest->>'policySha256' = \$8/)

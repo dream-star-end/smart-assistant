@@ -36,7 +36,7 @@ function fallbackLimiterFor(cfg: RateLimitConfig): FallbackRateLimiter {
   const key = `${cfg.scope}:${cfg.windowSeconds}:${cfg.max}:${cfg.keyPrefix ?? ""}`;
   let limiter = _rlFallbacks.get(key);
   if (!limiter) {
-    const cap = Math.max(1, Math.ceil(cfg.max / 3));
+    const cap = Math.max(1, Math.min(cfg.max, Math.max(2, Math.ceil(cfg.max * 0.6))))
     limiter = new FallbackRateLimiter(cfg.windowSeconds, cap);
     _rlFallbacks.set(key, limiter);
   }

@@ -47,7 +47,7 @@ function setup(t: TestContext) {
 
 test('no project lookup on a bare follow-up, denial, non-owner, missing binding or noninteractive turn', async t => {
   const a = setup(t)
-  for (const text of ['继续', '继续当前任务', '别继续上次没做完的任务', '继续上次没做完的任务，并打开别人的项目', '查查上次都做了什么']) {
+  for (const text of ['继续', '继续当前任务', '别继续上次没做完的任务', '继续上次没做完的任务，并打开别人的项目', '继续上次没做完的任务，先看别人的项目', '查查上次都做了什么']) {
     assert.equal(await a.read(text), undefined)
   }
   for (const patch of [
@@ -61,13 +61,10 @@ test('no project lookup on a bare follow-up, denial, non-owner, missing binding 
   assert.equal(a.reads(), 0)
 })
 
-test('never guesses among open tickets or resumes a stale, expired, closed, held or active item', async t => {
+test('never resumes a stale, expired, closed, held or unrelated item', async t => {
   const a = setup(t)
-  a.add('2')
-  assert.equal(await a.read(), undefined)
-  a.db.exec("DELETE FROM tb_ticket WHERE id='2'")
   for (const change of [
-    "status='done'", "status='canceled'", "status='blocked'", "status='waiting_human'", "status='running'",
+    "status='done'", "status='canceled'", "status='blocked'", "status='waiting_human'", "assignee='other'",
     "status='backlog'", "origin_session_key=NULL", "origin_session_key='agent:other:webchat:dm:origin'",
     "origin_session_key='agent:main:webchat:dm:current'", "source='manual'", 'updated_at=1',
     'closed_at=1', 'due_date=1', `start_date=${now + 10}`, `updated_at=${now + 10}`,
@@ -79,6 +76,22 @@ test('never guesses among open tickets or resumes a stale, expired, closed, held
   a.db.exec('UPDATE tb_project SET archived_at=1')
   assert.equal(await a.read(), undefined)
   assert.equal(a.reads(), 0)
+})
+
+test('specific continuation picks the latest eligible running or ready pointer, even after 50ms', async t => {
+  const a = setup(t)
+  a.add('2', 'running')
+  a.add('3', 'waiting_human')
+  a.db.prepare("UPDATE tb_ticket SET updated_at=? WHERE id='2'").run(now - 10)
+  a.resolve(async () => {
+    await new Promise(resolve => setTimeout(resolve, 75))
+    return proof
+  })
+  assert.match((await a.read('继续上次没做完的登录改造任务，先跑单测'))?.text ?? '', /ABC-2\b/)
+  a.db.prepare("UPDATE tb_ticket SET updated_at=? WHERE id='1'").run(now - 1)
+  assert.match((await a.read())?.text ?? '', /ABC-1\b/)
+  a.resolve(async () => { a.db.prepare("UPDATE tb_ticket SET updated_at=? WHERE id='2'").run(now); return proof })
+  assert.equal(await a.read(), undefined)
 })
 
 test('master must prove both project identities and owner; late changes, cancellation and teardown deny', async t => {

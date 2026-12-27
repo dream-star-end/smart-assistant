@@ -1,3 +1,4 @@
+import { externalDestination, isContactLink } from '../utils/ExternalLink';
 import { common, Want } from '@kit.AbilityKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { promptAction } from '@kit.ArkUI';
@@ -446,21 +447,26 @@ export struct ChatMessageItem {
       return;
     }
     const lower: string = trimmed.toLowerCase();
-    if (!lower.startsWith('http://') && !lower.startsWith('https://') && !lower.startsWith('mailto:')) {
+    const destination: string = externalDestination(trimmed);
+    if (destination.length === 0) {
       promptAction.showToast({ message: '不支持打开此类型链接', duration: 1600 });
       return;
     }
     const baseUrl: string = this.api.getBaseUrl().trim();
-    if (baseUrl.length > 0 && trimmed.startsWith(baseUrl)) {
+    if (baseUrl.length > 0 && (trimmed === baseUrl || trimmed.startsWith(baseUrl + '/'))) {
       const rel: string = trimmed.substring(baseUrl.length);
       this.onOpenExploreRoute(rel.length > 0 && rel.startsWith('/') ? rel : '/', '网页详情');
       return;
     }
+    if (lower.startsWith('https://')) {
+      this.openExternalUrl(trimmed);
+      return;
+    }
     const cancelBtn: promptAction.Button = { text: '取消', color: this.colors.muted };
-    const openBtn: promptAction.Button = { text: '在浏览器打开', color: this.colors.accent };
+    const openBtn: promptAction.Button = { text: '继续打开', color: this.colors.accent };
     const opts: promptAction.ShowDialogOptions = {
       title: '即将离开从简',
-      message: '将在系统浏览器中打开外部网页，是否继续？',
+      message: '即将在系统应用中打开 ' + destination + '，是否继续？',
       buttons: [cancelBtn, openBtn]
     };
     promptAction.showDialog(opts).then((res: promptAction.ShowDialogSuccessResponse) => {
@@ -473,18 +479,18 @@ export struct ChatMessageItem {
   private openExternalUrl(url: string): void {
     try {
       const want: Want = {
-        action: 'ohos.want.action.viewData',
-        entities: ['entity.system.browsable'],
+        action: url.toLowerCase().startsWith('tel:') ? 'ohos.want.action.dial' : 'ohos.want.action.viewData',
+        entities: isContactLink(url) ? [] : ['entity.system.browsable'],
         uri: url
       };
       const ctx: common.UIAbilityContext = getContext(this) as common.UIAbilityContext;
       ctx.startAbility(want).catch(() => {
-        promptAction.showToast({ message: '无法唤起系统浏览器', duration: 1600 });
+        promptAction.showToast({ message: '无法打开系统应用', duration: 1600 });
       });
     } catch (err) {
       const e: BusinessError = err as BusinessError;
       if (e.code !== undefined) {
-        promptAction.showToast({ message: '无法唤起系统浏览器', duration: 1600 });
+        promptAction.showToast({ message: '无法打开系统应用', duration: 1600 });
       }
     }
   }

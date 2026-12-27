@@ -205,9 +205,9 @@ async function harness(opts: Partial<EngineCreateOpts> = {}, deps: AntigravityDe
 async function runTurn(
   h: Harness,
   fixture: string,  // name under FIXTURES, or an absolute path
-  extra: { stderr?: string; input?: Parameters<AntigravityAdapter['submitTurn']>[0]['input'] } = {},
+  extra: { stderr?: string; input?: Parameters<AntigravityAdapter['submitTurn']>[0]['input']; skipBaseline?: boolean } = {},
 ): Promise<{ summary: TurnSummary | null; events: EngineEvent[]; sessionIds: string[] }> {
-  if (h.adapter.nativeSessionId) await seedNativeBaseline(h.dir, h.adapter.nativeSessionId)
+  if (!extra.skipBaseline && h.adapter.nativeSessionId) await seedNativeBaseline(h.dir, h.adapter.nativeSessionId)
   process.env.FAKE_AGY_FIXTURE = path.isAbsolute(fixture) ? fixture : path.join(FIXTURES, fixture)
   if (extra.stderr) {
     const file = path.join(h.dir, 'stderr.txt')
@@ -1848,21 +1848,20 @@ describe('Antigravity verified recovery lifecycle', () => {
     } finally { await h.restore() }
   })
 
-  test('missing resume DB fails before spawning instead of trusting a replay boundary', async () => {
+  test('missing resume DB uses attributed stdout without native recovery', async () => {
     const h = await harness({ resumeSessionId: id })
     try {
       h.adapter.setAntigravityRoute(ROUTE)
+      assert.equal(h.adapter.needsRestartForConfigChange({
+        effortChanged: true, modelChanged: false, toolsetsChanged: false,
+      }), false)
       await rm(await seedNativeBaseline(h.dir, id))
-      let spawns = 0
-      h.adapter.on('spawn', () => { spawns++ })
-      const run = h.adapter.submitTurn({
-        input: 'resume unavailable', onEvent: () => {},
-        sessionTotals: { totalCostUSD: 0, turns: 0 }, toolUseIdToName: new Map(),
-      })
-      await assert.rejects(run.submitted, /RESUME_BASELINE_UNKNOWN/)
-      const summary = await run.summary
-      assert.equal(summary?.isError, true)
-      assert.equal(spawns, 0)
+      const file = path.join(h.dir, 'stdout-only.ndjson')
+      await writeFile(file, (await readFile(path.join(FIXTURES, 'resume.ndjson'), 'utf8'))
+        .replaceAll('4187c78c-e96d-4840-8c1c-3de86f92ddd9', id))
+      const { summary } = await runTurn(h, file, { skipBaseline: true })
+      assert.equal(summary?.isError, false)
+      assert.match(summary?.assistantText ?? '', /hi-from-tool/)
     } finally { await h.restore() }
   })
 })

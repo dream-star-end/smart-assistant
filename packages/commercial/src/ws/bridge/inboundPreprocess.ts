@@ -26,6 +26,7 @@ import { appendScanSciPaperIntentHintToFrame } from "../paperIntentHint.js";
 import { applyTeamLeaderForwarding, isTeamCollabTurn } from "../teamModeForwarding.js";
 import { admittedTraceIdentity, recordTurnTrace, updateTurnTraceDispatch } from "../turnTraces.js";
 import { sendErrorFrame } from "../userErrorFrames.js";
+import { shouldDropRemoteCodexEffort } from './connectionAuthority.js'
 import { terminalizeEnrichmentDispatch } from "./connectionDispatch.js";
 import {
   AGENT_AUTHZ_IMPLIED_MODEL,
@@ -542,6 +543,12 @@ function classifyInboundMessage(args: {
     rejectPromptQueueDispatch,
   });
   if (authz === null) return null;
+  if (authz.isRemoteNative && authz.isCodex && remoteCodexBaseId(authz.peekedEffectiveModel) &&
+      shouldDropRemoteCodexEffort(parsed)) {
+    Reflect.deleteProperty(parsed, 'effortLevel')
+    Reflect.deleteProperty(parsed, 'persistentLimits')
+    Reflect.deleteProperty(parsed, 'serviceTier')
+  }
   if (parsed.effortLevel === "persistent" || parsed.persistentLimits !== undefined) {
     // Never let an old container interpret Persistent as an ordinary turn, or
     // bind it to a last-seen model. A remote twin also needs V4 turn attestation.

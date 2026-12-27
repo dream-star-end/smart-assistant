@@ -3,7 +3,7 @@
  * extracted from `runOneTurnWithRetry`.
  */
 import { nativeRuns } from '../engine/nativeRuns.js'
-import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, type GrokExecutionDescriptor } from '@openclaude/protocol'
+import { AUTOMATIC_TURN_RETRY_LIMIT, AUTOMATIC_TURN_RETRY_MAX, hasMeaningfulAutomaticRecoveryProgress, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import {
   getTurnDispatchByDispatchId,
   recordTurnDispatchRunning,
@@ -265,7 +265,24 @@ async function reserveLogicalTurn(args: {
   }
 }
 
+// A generic 5xx, timeout or lost stream may already have dispatched work.
+// Only retry an explicit refusal, a connection setup failure or a network
+// failure that the adapter can prove happened before admission.
+export function remoteTransientClass(
+  code: string, detail: string, preAdmissionRejected: boolean,
+): 'rate_limited' | 'network_error' | undefined {
+  if (code === 'rate_limited' && (preAdmissionRejected || /\b(?:429|RATE_LIMITED)\b/i.test(detail))) {
+    return 'rate_limited'
+  }
+  if (code !== 'network_error' && code !== 'upstream_failed') return
+  if (/\b(?:ENOTFOUND|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN)\b/i.test(detail) ||
+      (preAdmissionRejected && (code === 'network_error' || /\bECONNRESET\b/i.test(detail)))) {
+    return 'network_error'
+  }
+}
+
 interface RetryLoopState {
+  remoteProgress: boolean
   retryState: AutomaticRetryState
   phantomRetryUsed: boolean
   retryInput: TurnUserInput
@@ -277,6 +294,14 @@ interface RetryLoopState {
   retryThinkingSegments: SegmentRecord[]
   retryTools: TurnToolEntry[]
   retryStructuredBlocks: Array<Record<string, unknown>>
+}
+
+function remoteHasProgress(loop: RetryLoopState, session: AgentSession, turnKey: string): boolean {
+  return loop.remoteProgress || session.runner.pendingToolCalls > 0 ||
+    session._pendingAgentGroups?.some(entry => entry.ownerTurnKey === undefined || entry.ownerTurnKey === turnKey) === true ||
+    loop.retryTools.length > 0 || loop.retryAssistantSegments.length > 0 ||
+    loop.retryThinkingSegments.length > 0 || loop.retryStructuredBlocks.length > 0 ||
+    hasMeaningfulAutomaticRecoveryProgress(loop.retryRuntimeEvents)
 }
 
 async function tryHandleImmediateRecoveryError(args: {
@@ -296,12 +321,13 @@ async function tryHandleImmediateRecoveryError(args: {
 }): Promise<'continue' | 'return' | null> {
   const { err, msg, errorClass, loop, session, onEvent, traceId, cancelCtx, contextOverflowRetryInputs, deps } = args
   if (/PHANTOM_TURN/i.test(msg)) {
-    log.warn('phantom turn detected, restarting subprocess', {
+    log.warn('phantom turn detected', {
       sessionKey: session.sessionKey,
       phantomRetryUsed: loop.phantomRetryUsed,
       ...(traceId ? { traceId } : {}),
     })
-    await session.runner.shutdown()
+    // Full shutdown revokes a remote lane rather than warming a new process.
+    if (!session.runner.executionBackend) await session.runner.shutdown()
     await abortRetryLoopIfCancelled(cancelCtx)
     if (loop.phantomRetryUsed) return 'return'
     if (!args.canRetry()) throw err
@@ -389,7 +415,8 @@ async function handleTransientBackoffRetry(args: {
     error: msg, ...(traceId ? { traceId } : {}),
   })
   args.emitRetryStatus('TRANSIENT_RETRY', delay)
-  loop.retryInput = TRANSIENT_RETRY_INPUT
+  // Remote eligibility requires zero execution: there is nothing to continue.
+  if (!session.runner.executionBackend) loop.retryInput = TRANSIENT_RETRY_INPUT
   await waitRetryDelayOrCancel(cancelCtx, delay, args.clearRetryStatus)
   loop.attemptOrdinal += 1
   return 'continue'
@@ -414,7 +441,8 @@ async function handleRetryLoopError(args: {
   if (nativeRuns.has(session.sessionKey, cancelCtx.turnKey)) throw err
   const msg = err instanceof Error ? err.message : String(err)
   const isExplicitRemoteOverflow = deps.isExplicitRemoteOverflowError(err)
-  if (session.runner.executionBackend && !isExplicitRemoteOverflow) throw err
+  const remote = Boolean(session.runner.executionBackend)
+  if (remote && (attemptOutcome.terminalPersisted || remoteHasProgress(loop, session, cancelCtx.turnKey))) throw err
   if (isExplicitRemoteOverflow && !loop.overflowAutoCompactAttempted && loop.retryAssistantSegments.length === 0) {
     loop.overflowAutoCompactAttempted = true
     const recovered = await deps.tryUniversalOverflowAutoCompact(session, loop.retryInput, onEvent)
@@ -428,6 +456,19 @@ async function handleRetryLoopError(args: {
   }
   if (/AUTH_ERROR/i.test(msg)) throw err
   const errorClass = deps.classifyRunError(msg).code
+  if (remote) {
+    if (isExplicitRemoteOverflow || !args.canRetry() || masterOwnsM4Recovery(session)) throw err
+    if (/^PHANTOM_TURN(?:$|:)/.test(msg)) {
+      if (loop.phantomRetryUsed) throw err
+      const retry = await tryHandleImmediateRecoveryError({ ...args, msg, errorClass })
+      if (!retry) throw err
+      return retry
+    }
+    const preAdmission = err instanceof Error && 'preAdmissionRejected' in err && err.preAdmissionRejected === true
+    const transient = remoteTransientClass(errorClass, msg, preAdmission)
+    if (!transient) throw err
+    return handleTransientBackoffRetry({ ...args, msg, errorClass: transient })
+  }
   if (errorClass === 'model_config_changed_retry_turn') {
     triggerLocalCatalogRefreshOnConfigChanged('session_turn_throw')
   }
@@ -448,6 +489,7 @@ function createRetryLoopState(
       attempt: 0,
       max: AUTOMATIC_TURN_RETRY_LIMIT,
     },
+    remoteProgress: false,
     phantomRetryUsed: false,
     retryInput: userTextOrBlocks,
     contextOverflowRetryIndex: 0,
@@ -529,7 +571,20 @@ export async function executeTurnWithRetryLoop(args: {
   })
   if (!reserved) return
   const loop = createRetryLoopState(session, args.userTextOrBlocks, args.clientMessageId, args.automaticRetryState)
-  const canRetry = (): boolean => !session.runner.executionBackend && loop.retryState.attempt < Math.min(loop.retryState.max, AUTOMATIC_TURN_RETRY_LIMIT)
+  const canRetry = (): boolean =>
+    loop.retryState.attempt < Math.min(loop.retryState.max, AUTOMATIC_TURN_RETRY_LIMIT) &&
+    (!session.runner.executionBackend || !masterOwnsM4Recovery(session))
+  const forwardAttemptEvent = (event: SessionStreamEvent): void => {
+    // A refused call can still emit a zero-token usage envelope.
+    if (event.kind === 'usage') {
+      if (Object.values(event.usage).some(value => typeof value === 'number' && value !== 0)) {
+        loop.remoteProgress = true
+      }
+    } else if (event.kind !== 'turn_status' && event.kind !== 'context_pressure') {
+      loop.remoteProgress = true
+    }
+    onEvent(event)
+  }
   const emitRetryStatus = createRetryStatusEmitter(session, loop, onEvent, canRetry)
   const clearRetryStatus = (): void => onEvent({ kind: 'turn_status', status: null })
   const cancelCtx: RetryLoopCancelContext = {
@@ -551,14 +606,15 @@ export async function executeTurnWithRetryLoop(args: {
       const attemptOutcome: AttemptTerminalOutcome = { terminalPersisted: false }
       try {
         await deps.runOneTurn({
-          session, retryInput: loop.retryInput, onEvent, requestId, traceId,
+          session, retryInput: loop.retryInput, requestId, traceId,
+          onEvent: session.runner.executionBackend ? forwardAttemptEvent : onEvent,
           collabAgentPolicy: args.collabAgentPolicy, assistantMessageId: reserved.assistantMessageId,
           thinkingMessageId: reserved.thinkingMessageId, toolMessageIdFactory: reserved.toolMessageIdFactory,
           turnKey: reserved.turnKey, clientMessageId: args.clientMessageId, modelAuthority: args.modelAuthority,
           retryRuntimeEvents: loop.retryRuntimeEvents, retryAssistantSegments: loop.retryAssistantSegments,
           retryThinkingSegments: loop.retryThinkingSegments, retryTools: loop.retryTools,
           retryStructuredBlocks: loop.retryStructuredBlocks, queueTurn: args.queueLifecycle?.queueTurn === true,
-          retryPhantomErrors: !masterOwnsM4Recovery(session) && !loop.phantomRetryUsed,
+          retryPhantomErrors: !masterOwnsM4Recovery(session) && !loop.phantomRetryUsed && canRetry(),
           retryTransientErrors: canRetry(),
           attemptOrdinal: loop.attemptOrdinal, retryState: loop.retryState,
           modelSwitchTransition: args.modelSwitchTransition, grokExecutionDescriptor: args.grokExecutionDescriptor,

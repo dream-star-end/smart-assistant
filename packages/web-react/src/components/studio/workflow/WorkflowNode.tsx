@@ -1,6 +1,7 @@
 // OCV5-1378 Interactive workflow node card (ComfyUI + Flora style):
 // typed left/right ports, inline preview & parameter editing, model status dot, take switcher, and error recovery.
 
+import { useConfirm } from "../../ui/ConfirmDialog";
 import {
   AlertCircle,
   AudioLines,
@@ -562,6 +563,7 @@ function buildModelOptions(
 }
 
 export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps) {
+  const [confirm, confirmEl] = useConfirm();
   const {
     auth,
     node,
@@ -744,7 +746,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
     }
   };
 
-  const handleRunAction = (mode: "single" | "downstream") => {
+  const handleRunAction = async (mode: "single" | "downstream") => {
     if (soundSelected && !soundReady) {
       setValidationError("请刷新服务状态，或手动选择其他服务。");
       return;
@@ -754,7 +756,12 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         setValidationError("请先核对生成结果，确认后单独重试该节点。");
         return;
       }
-      if (!window.confirm("上次生成可能已经提交。请先查看作品和积分记录，确认要再次生成并可能再次扣费吗？")) return;
+      if (!(await confirm({
+        title: "确认再次生成？",
+        body: "上次生成可能已经提交。请先查看作品和积分记录，再次生成可能再次扣费。",
+        confirmText: "再次生成",
+        danger: true,
+      }))) return;
     }
     // Local pre-run check: prevent empty-prompt 202 round trips when no upstream text wire exists
     const trimmedText = textDraft.trim();
@@ -970,6 +977,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
       }}
       onPointerDown={(e) => onPointerDownNode(node.id, e)}
     >
+      {workflowResultUncertain(node.lastError) && confirmEl}
       {/* Top category accent bar */}
       <div className="absolute top-0 left-0 right-0 h-[3px] rounded-t-lg" style={{ background: accent }} aria-hidden="true" />
 

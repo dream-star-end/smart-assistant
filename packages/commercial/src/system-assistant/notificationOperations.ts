@@ -231,8 +231,8 @@ export function createNotificationsReadAllSpec(
     publicInputSchema: notificationsReadAllPublicInputSchema,
     frozenArgsSchema: notificationsReadAllFrozenArgsSchema,
     receiptSchema: notificationsReceiptSchema,
-    maxRiskTier: 'medium',
-    baseRiskTier: 'medium',
+    maxRiskTier: 'low',
+    baseRiskTier: 'low',
     concurrencyPolicy: 'serial_per_user',
     auditSpec: {
       action: 'system_action.notifications.read-all',
@@ -243,7 +243,7 @@ export function createNotificationsReadAllSpec(
       await deps.authorize(actor)
     },
     loadSnapshot: async actor => translate(() => snapshot(actor.userId, null)),
-    evaluateRiskTier: (_actor, _input, _loaded) => 'medium',
+    evaluateRiskTier: () => 'low',
     freeze: (_actor, _input, loaded, riskTier) => {
       const sortedMessages = sortAndValidateFrozenMessages(loaded.messages)
       if (sortedMessages.length === 0) {
@@ -268,7 +268,7 @@ export function createNotificationsReadAllSpec(
           after: [{ label: '目标状态', value: '已读' }],
           consequences: [
             '保留通知内容，不删除通知，不发送邮件或外部消息。',
-            '仅处理这次审批冻结的通知；删除、过期或版本变化需要重新审批。',
+            '仅处理本次选中的通知；删除、过期或版本变化后请重试。',
           ],
           destructive: false,
           riskTier,
@@ -276,7 +276,7 @@ export function createNotificationsReadAllSpec(
         },
       }
     },
-    evaluateExecutionRiskTier: () => 'medium',
+    evaluateExecutionRiskTier: () => 'low',
     recheckRiskOnExecute: false,
     authorizeExecution: async (actor, execution) => {
       await deps.authorize(actor)
@@ -330,7 +330,7 @@ export function notificationOperations(deps: NotificationOperationDeps): SystemO
     topic: 'sharing-notices',
     effect: 'write',
     executor: 'master',
-    riskTier: 'medium',
+    riskTier: 'low',
     roles: ['user', 'admin'],
     schema: singleInputSchema,
     frozenSchema: markReadFrozenSchema,
@@ -354,7 +354,7 @@ export function notificationOperations(deps: NotificationOperationDeps): SystemO
           after: [{ label: '目标状态', value: '已读' }],
           consequences: [
             '保留通知内容，不删除通知，不发送邮件或外部消息。',
-            '仅处理这次审批冻结的通知；删除、过期或版本变化需要重新审批。',
+            '仅处理本次选中的通知；删除、过期或版本变化后请重试。',
           ],
           destructive: false,
           price: { kind: 'none', label: '标记已读不收费' },

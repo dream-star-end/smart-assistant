@@ -427,10 +427,23 @@ export interface SealAuthorityFieldsArgs {
   enableCrossPoolCheckpoint?: boolean;
   prepareLocalFallbackTransport?: (p: {
     readonly localExec: ResolvedTurnExecution;
+    readonly dropNativeOptions?: boolean
     readonly billingRequestId?: string;
     readonly authorityTurnId?: string;
   }) => Promise<PreparedLocalFallbackTransport | null>;
   onLocalFallbackCommitted?: (h: LocalFallbackCommittedHandle) => void;
+}
+
+// The gateway also validates raw native fields. Downgrade before Persistent admission
+// and again at signing in case placement or the enriched frame changed.
+export function shouldDropRemoteCodexEffort(frame: Readonly<Record<string, unknown>>): boolean {
+  if (frame.effortLevel !== 'ultra' && frame.effortLevel !== 'persistent') return false
+  const content = frame.content as { imageEdit?: unknown; recovery?: { automatic?: unknown } } | undefined
+  return frame.serviceTier != null || frame.channel !== 'webchat' ||
+    (frame.peer as { kind?: unknown } | undefined)?.kind !== 'dm' || !isClientMessageId(frame.clientMessageId) ||
+    isHiddenSystemAgentId(typeof frame.agentId === 'string' ? frame.agentId : 'main') ||
+    frame.conversationMode === 'plan' || Boolean(content?.imageEdit || content?.recovery?.automatic) ||
+    (frame.collabMode !== 'solo' && frame.collabMode !== 'team' && frame.collabMode !== 'swarm')
 }
 
 /** Bind exactly the requested option to this signed V4 turn, not the saved
@@ -443,13 +456,9 @@ export function withRemoteCodexTurnOptions(
   const base = remoteCodexBaseId(exec.canonicalModel);
   if (!base || exec.placement !== "remote_pool" || !turnLanePolicy(exec.engine).remoteCodexOptions ||
       exec.upstreamModelId !== base || frame.model !== exec.canonicalModel) return null;
-  const native = frame.effortLevel === "ultra" || frame.effortLevel === "persistent" ? frame.effortLevel : null;
-  const content = frame.content as { imageEdit?: unknown; recovery?: { automatic?: unknown } } | undefined;
-  if (native && (!options[native] || frame.serviceTier != null || frame.channel !== "webchat" ||
-      (frame.peer as { kind?: unknown } | undefined)?.kind !== "dm" || !isClientMessageId(frame.clientMessageId) ||
-      isHiddenSystemAgentId(typeof frame.agentId === "string" ? frame.agentId : "main") ||
-      frame.conversationMode === "plan" || content?.imageEdit || content?.recovery?.automatic ||
-      (frame.collabMode !== "solo" && frame.collabMode !== "team" && frame.collabMode !== "swarm"))) return null;
+  if (shouldDropRemoteCodexEffort(frame)) return exec
+  const native = frame.effortLevel === 'ultra' || frame.effortLevel === 'persistent' ? frame.effortLevel : null
+  if (native && !options[native]) return exec
   const tier = resolveEffectiveTurnServiceTier({
     model: exec.canonicalModel, serviceTier: frame.serviceTier,
     agentId: typeof frame.agentId === "string" ? frame.agentId : "main",
@@ -485,10 +494,12 @@ export async function sealAuthorityFieldsOrReject(
     return null;
   };
   let exec = args.exec;
-  const frame = args.inboundFrame;
-  const advancedRemoteCodex = exec.placement === "remote_pool" && turnLanePolicy(exec.engine).remoteCodexOptions &&
-    (frame?.effortLevel === "ultra" || frame?.effortLevel === "persistent" || frame?.serviceTier != null);
-  if (advancedRemoteCodex && frame) {
+  const remoteCodex = exec.placement === 'remote_pool' && turnLanePolicy(exec.engine).remoteCodexOptions
+  const frame = args.inboundFrame
+  const requested = remoteCodex &&
+    (frame?.effortLevel === 'ultra' || frame?.effortLevel === 'persistent' || frame?.serviceTier != null)
+  let advancedRemoteCodex = false
+  if (requested && frame && !shouldDropRemoteCodexEffort(frame)) {
     if (ctx.endpoint?.desktop || !ctx.containerHasRemoteCodexOptions || !ctx.shared.deps.remoteCodexOptions) {
       return reject("CONTAINER_OUTDATED", "当前运行环境尚未支持远端 Codex 高级参数，请更新后重试。", "remote_codex_unavailable");
     }
@@ -500,8 +511,12 @@ export async function sealAuthorityFieldsOrReject(
     if (!admitted || ctx.cleaned) {
       return reject("MODEL_NOT_AVAILABLE", "当前远端模型无法执行所选参数，请刷新模型列表后重试。", "remote_codex_option_unavailable");
     }
-    exec = admitted;
+    // An unchanged execution has no native option bound: ordinary fallback is safe.
+    advancedRemoteCodex = admitted !== exec
+    exec = admitted
   }
+  const dropNative = requested && !advancedRemoteCodex
+  const clearedOptions = { effortLevel: undefined, persistentLimits: undefined, serviceTier: undefined }
   let dbEpoch: bigint;
   try {
     dbEpoch = await ctx.readEpochAtSign();
@@ -526,14 +541,16 @@ export async function sealAuthorityFieldsOrReject(
     );
   }
   const { deps } = ctx.shared;
-  const turnReqs = deriveServerTrustedTurnRequirements(args.inboundFrame, {
+  const effectiveFrame = dropNative ? { ...frame, ...clearedOptions } : frame
+  const turnReqs = deriveServerTrustedTurnRequirements(effectiveFrame, {
     forceNeedsVision: args.forceNeedsVision,
     requiredCapabilities: args.requiredCapabilities,
     systemPromptSha256: args.systemPromptSha256,
   });
   const isDesktop = Boolean(ctx.endpoint?.desktop);
   const desktopPublicKeyring = isDesktop ? ctx.authorityDeps?.signer?.publicKeyringEnv() : undefined;
-  return await resolveRemotePoolBackendAndSeal({
+  const prepareLocal = isDesktop ? undefined : args.prepareLocalFallbackTransport
+  const sealed = await resolveRemotePoolBackendAndSeal({
     uid: Number(ctx.uid),
     containerId: ctx.containerId,
     sessionKey: args.turn?.sessionKey,
@@ -554,7 +571,9 @@ export async function sealAuthorityFieldsOrReject(
     returnToRemoteGrantResolver: deps.returnToRemoteGrantResolver,
     forcedLocalMigrationResolver: isDesktop || advancedRemoteCodex ? undefined : deps.forcedLocalMigrationResolver,
     recordRemotePlacement: deps.recordRemotePlacement,
-    prepareLocalFallbackTransport: isDesktop ? undefined : args.prepareLocalFallbackTransport,
+    prepareLocalFallbackTransport: dropNative && prepareLocal
+      ? params => prepareLocal({ ...params, dropNativeOptions: true })
+      : prepareLocal,
     onLocalFallbackCommitted: isDesktop ? undefined : args.onLocalFallbackCommitted,
     resolveLocalExec: ctx.authorityDeps
       ? async (canonicalModel) => {
@@ -572,7 +591,8 @@ export async function sealAuthorityFieldsOrReject(
     signAuthorityBundle: (ex, brId, atId, eb, pm) =>
       signAuthorityBundle(ctx, ex, brId, atId, eb, pm),
     reject,
-  });
+  })
+  return sealed && dropNative ? { ...sealed, ...clearedOptions } : sealed
 }
 
 function inspectCatalogEntryForDiagnostic(

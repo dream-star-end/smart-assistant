@@ -65,7 +65,7 @@ export interface AssembleSystemOperationsDeps {
 /**
  * Assemble the 53 common operations and optional personal pool controls behind the same P0 gate:
  * - 3 native `WriteCapabilitySpec` writes (`preferences.update`, `notifications.read-all`, `mcp.remote.create`)
- * - 20 common legacy writes and owner-only pool writes wrapped via `wrapLegacyWriteOperations` (`wrappedByLegacyWriteGate: true`, riskTier >= `'medium'`).
+ * - 20 common legacy writes and owner-only pool writes wrapped via `wrapLegacyWriteOperations` (`wrappedByLegacyWriteGate: true`, explicit self-service allowlist for direct apply).
  */
 export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): SystemOperation[] {
   const authorize = makeAuthorizeSystemActor(deps.runner)

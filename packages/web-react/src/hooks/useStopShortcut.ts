@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useConfirm } from "../components/ui/ConfirmDialog";
+import { useToast } from "../components/ui/Toast";
 import { isDialogLayerOpen, resolveGlobalHotkey } from "../lib/hotkeys";
 
 function hasBlockingEscapeLayer(): boolean {
@@ -7,48 +7,49 @@ function hasBlockingEscapeLayer(): boolean {
   return typeof document !== "undefined" && Boolean(document.querySelector("[data-oc-escape-layer]"));
 }
 
-/** Esc only requests Stop. Confirmation belongs to the exact turn that opened it. */
+/** The first Esc captures the exact turn; a second Esc can only stop that turn. */
 export function useStopShortcut({ enabled, turnKey, getStopAction }: {
   enabled: boolean;
   turnKey: string;
   /** Capture an action bound to the live socket identity, not a render snapshot. */
   getStopAction: () => (() => void) | null;
 }) {
-  const [confirm, dialog] = useConfirm();
-  const pending = useRef(false);
+  const toast = useToast();
   const current = useRef({ enabled, turnKey, getStopAction });
   current.current = { enabled, turnKey, getStopAction };
 
   useEffect(() => {
-    let valid = true;
-    const onKey = async (event: KeyboardEvent) => {
-      if (pending.current || resolveGlobalHotkey(event, {
+    if (!enabled) return;
+    let armed: { stop: () => void; expires: number; hint: AbortController; timer: number } | null = null;
+    const reset = () => {
+      if (!armed) return;
+      window.clearTimeout(armed.timer);
+      armed.hint.abort();
+      armed = null;
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (!current.current.enabled || current.current.turnKey !== turnKey || resolveGlobalHotkey(event, {
         sending: enabled, dialogOpen: hasBlockingEscapeLayer(),
       }) !== "stop") return;
       event.preventDefault();
+      if (armed && performance.now() < armed.expires) {
+        const { stop } = armed;
+        reset();
+        stop();
+        return;
+      }
+      reset();
       const stop = current.current.getStopAction();
       if (!stop) return;
-      pending.current = true;
-      try {
-        const choice = await confirm({
-          title: "停止当前任务？",
-          body: "停止后会保留已生成的内容。已经消耗的用量仍会计费。",
-          confirmText: "停止任务",
-          cancelText: "继续运行",
-          danger: true,
-        });
-        if (choice === true && valid && current.current.enabled && current.current.turnKey === turnKey) {
-          stop();
-        }
-      } finally {
-        pending.current = false;
-      }
+      const hint = new AbortController();
+      armed = { stop, expires: performance.now() + 2000, hint, timer: window.setTimeout(reset, 2000) };
+      toast("再按一次 Esc 停止生成", "info", { signal: hint.signal });
     };
     window.addEventListener("keydown", onKey);
     return () => {
-      valid = false;
+      reset();
       window.removeEventListener("keydown", onKey);
     };
-  }, [enabled, turnKey, confirm]);
-  return dialog;
+  }, [enabled, turnKey, toast]);
+  return null;
 }

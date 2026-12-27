@@ -332,6 +332,8 @@ test('classifyPermission only grants exact-origin main-frame audio, notification
   assert.equal(classifyPermission({ ...base, permission: 'media', mediaTypes: ['audio'] }), 'allow')
   assert.equal(classifyPermission({ ...base, permission: 'clipboard-sanitized-write' }), 'allow')
   assert.equal(classifyPermission({ ...base, permission: 'notifications' }), 'allow')
+  assert.equal(classifyPermission({ ...base, permission: 'fullscreen' }), 'allow')
+  assert.equal(classifyPermission({ ...base, permission: 'fullscreen', isMainFrame: false }), 'allow')
 
   for (const candidate of [
     { ...base, permission: 'media', mediaTypes: [] },
@@ -341,7 +343,9 @@ test('classifyPermission only grants exact-origin main-frame audio, notification
     { ...base, permission: 'notifications', isMainFrame: false },
     { ...base, permission: 'notifications', requestingOrigin: 'https://claudeai.chat.evil.test' },
     { ...base, permission: 'notifications', embeddingOrigin: 'https://claudeai.chat.evil.test' },
-    { ...base, permission: 'fullscreen' },
+    { ...base, permission: 'fullscreen', isMainWindow: false },
+    { ...base, permission: 'fullscreen', requestingOrigin: 'https://other.example' },
+    { ...base, permission: 'fullscreen', embeddingOrigin: 'https://other.example' },
     { ...base, permission: 'media', mediaTypes: ['audio'], isMainWindow: false },
     { ...base, permission: 'media', mediaTypes: ['audio'], isMainFrame: false },
     {
@@ -476,9 +480,8 @@ test('downloadRisk catches executable and script extensions after Windows normal
     'macro.docm',
     '.exe',
     '.ps1',
-    'module.cjs',
-    'module.mjs',
-    'script.py',
+    'install.bat',
+    'script.vbs',
     'script.pyw',
     'profile.pssc',
     'types.cdxml',
@@ -495,6 +498,13 @@ test('downloadRisk catches executable and script extensions after Windows normal
     'notes.txt',
     '.txt',
     'COM10.log',
+    'module.cjs',
+    'module.mjs',
+    'script.py',
+    'script.js',
+    'script.sh',
+    'script.rb',
+    'script.pl',
   ]) {
     assert.equal(downloadRisk(filename), 'safe', filename)
   }

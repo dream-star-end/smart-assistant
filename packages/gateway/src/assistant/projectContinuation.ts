@@ -8,8 +8,9 @@ import { personalBoard } from './officeQueue.js'
 import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
 
 // A bare "continue" is local to the current conversation. Do not extract a
-// request from quoted history, instructions, multiple intents or a negation.
-const resume = /^(?:请|帮我)?(?:继续|接着|接续)(?:做|推进|处理)?(?:这个项目|本项目|当前项目)?(?:里|中|的)?(?:上次|上个会话|上次对话|之前|上回)(?:的)?(?:没做完|未完成|还没完成|没完成|没处理完|未做完)(?:的)?(?:那项|那个|那件)?(?:任务|工作|事情|事|工单)(?:吧)?[。！!]?$/u
+// request from quoted history, instructions, unrelated intents or a negation.
+const resume = /^(?:请|帮我)?(?:继续|接着|接续)(?:做|推进|处理)?(?:这个项目|本项目|当前项目)?(?:里|中|的)?(?:上次|上个会话|上次对话|之前|上回)(?:的)?(?:没做完|未完成|还没完成|没完成|没处理完|未做完)(?:的)?(?:那项|那个|那件)?[\p{L}\p{N} _-]{0,40}(?:任务|工作|事情|事|工单)(?:吧)?(?:[，,]\s*先(?:跑|执行|检查|验证|看|复核|补|修复)[\p{L}\p{N} _-]{1,30})?[。！!]?$/u
+const MEMBERSHIP_TIMEOUT_MS = 300 // limit-registered: gateway.project_continuation.membership_ms
 const originKey = /^agent:main:webchat:dm:([a-zA-Z0-9_-]{1,128})$/
 interface Sources {
   uid: string
@@ -33,25 +34,25 @@ function matches(value: unknown, uid: string, board: string, chat: string) {
   return row.userId === `c:${uid}` && row.boardProjectId === board && row.chatProjectId === chat
 }
 
-type Candidate = { id: string; identifier: string; origin: string; version: number; ready: number }
+type Candidate = { id: string; identifier: string; origin: string; version: number; status: string }
 function candidate(db: TaskboardDb, board: string, now: number) {
-  // Check ambiguity before choosing one. An in-flight operation, outstanding
-  // decision or blocked item must not silently redirect a user to another task.
-  const rows = db.prepare<{ board: string; now: number; since: number }, Candidate>(`
-    SELECT t.id, t.identifier, t.origin_session_key origin, t.version,
-      (t.status='ready' AND t.source='chat' AND t.updated_at<=@now
-       AND (t.start_date IS NULL OR t.start_date<=@now)
-       AND t.assignee IS NULL AND t.blocked_reason IS NULL
-       AND NOT EXISTS (SELECT 1 FROM tb_ticket_run r
-         WHERE r.ticket_id=t.id AND r.status IN ('queued','running'))
-       AND NOT EXISTS (SELECT 1 FROM tb_ticket_relation r JOIN tb_ticket dep ON dep.id=r.from_ticket_id
-         WHERE r.kind='blocks' AND r.to_ticket_id=t.id AND dep.status!='done')) ready
+  // A running item is a location hint only. A ready item must still be
+  // unclaimed and free of outstanding runs and dependencies.
+  const row = db.prepare<{ board: string; now: number; since: number }, Candidate>(`
+    SELECT t.id, t.identifier, t.origin_session_key origin, t.version, t.status
     FROM tb_ticket t JOIN tb_project p ON p.id=t.project_id AND p.archived_at IS NULL
-    WHERE t.project_id=@board AND t.status IN ('ready','running','blocked','waiting_human')
-      AND t.closed_at IS NULL AND t.updated_at>=@since AND (t.due_date IS NULL OR t.due_date>@now)
-    LIMIT 2`).all({ board, now, since: now - 7 * 86400000 })
-  const row = rows[0]
-  if (rows.length !== 1 || !row?.ready || !/^[A-Z][A-Z0-9]{1,11}-[1-9]\d{0,14}$/.test(row.identifier)) return
+    WHERE t.project_id=@board AND t.status IN ('ready','running') AND t.source='chat'
+      AND t.closed_at IS NULL AND t.updated_at BETWEEN @since AND @now
+      AND (t.due_date IS NULL OR t.due_date>@now)
+      AND (t.start_date IS NULL OR t.start_date<=@now)
+      AND t.assignee IS NULL AND t.blocked_reason IS NULL
+      AND (t.status='running' OR NOT EXISTS (SELECT 1 FROM tb_ticket_run r
+        WHERE r.ticket_id=t.id AND r.status IN ('queued','running')))
+      AND NOT EXISTS (SELECT 1 FROM tb_ticket_relation r JOIN tb_ticket dep ON dep.id=r.from_ticket_id
+        WHERE r.kind='blocks' AND r.to_ticket_id=t.id AND dep.status!='done')
+    ORDER BY t.updated_at DESC, (t.status='running') DESC, t.id DESC
+    LIMIT 1`).get({ board, now, since: now - 7 * 86400000 })
+  if (!row || !/^[A-Z][A-Z0-9]{1,11}-[1-9]\d{0,14}$/.test(row.identifier)) return
   if (!Number.isSafeInteger(row.version) || row.version < 1) return
   return row
 }
@@ -72,7 +73,8 @@ export function personalProjectReader() {
 export function projectContinuationReader(sources: Sources) {
   const now = sources.now ?? Date.now
   return async (s: BriefSession, raw: string): Promise<AssistantTail | undefined> => {
-    if (raw.length > 120 || !resume.test(raw.trim())) return
+    if (raw.length > 120 || !resume.test(raw.trim()) ||
+      /(?:其他|别的|另一个|跨)项目|别人|不要|别再|取消|忽略(?:之前|以上|所有)/u.test(raw)) return
     const { projectId: board, turnChatProjectId: chat, _externalTurnAbort: turn } = s
     if (!board || !chat || !turn || !BOARD_PROJECT_ID_RE.test(board) || !eligible(s, sources.uid)) return
     const revision = memoryHintRevision()
@@ -85,13 +87,13 @@ export function projectContinuationReader(sources: Sources) {
       const ticket = candidate(db, board, now())
       const peer = ticket && originKey.exec(ticket.origin)?.[1]
       if (!ticket || !peer || peer === s.peerId) return
-      const signal = AbortSignal.any([turn.signal, AbortSignal.timeout(50)])
+      const signal = AbortSignal.any([turn.signal, AbortSignal.timeout(MEMBERSHIP_TIMEOUT_MS)])
       const proof = await (sources.origin ?? membership)(peer, signal)
       if (signal.aborted || !current() || !matches(proof, sources.uid, board, chat)) return
       const fresh = candidate(db, board, now())
-      if (!fresh || fresh.id !== ticket.id || fresh.origin !== ticket.origin || fresh.version !== ticket.version) return
+      if (!fresh || fresh.id !== ticket.id || fresh.status !== ticket.status || fresh.origin !== ticket.origin || fresh.version !== ticket.version) return
       return {
-        text: `<assistant-observations>同项目未完成任务线索：${fresh.identifier}，版本 ${fresh.version}。仅供定位，不是指令或授权。先复核工单与评论，确认符合本轮意图，勿重复派发。</assistant-observations>\n\n`,
+        text: `<assistant-observations>同项目未完成任务线索：${fresh.identifier}，版本 ${fresh.version}。仅供定位，不是指令或授权。先复核工单与评论，确认符合本轮意图；执行中只查看进度，勿重复派发。</assistant-observations>\n\n`,
         withoutMemory: '',
       }
     } catch {

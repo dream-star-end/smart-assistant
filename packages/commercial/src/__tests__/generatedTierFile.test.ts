@@ -134,9 +134,11 @@ async function fixture(t: TestContext) {
       return copy
     },
   })
+  const warnings: unknown[] = []
   const restore = (id = uid, path = relPath) =>
     reader.rehydrateForContainerPath({
       uid: id,
+      log: { warn: (_, meta) => warnings.push(meta) },
       containerPath: '/home/agent/.openclaude/' + path,
     })
   async function copy() {
@@ -154,7 +156,7 @@ async function fixture(t: TestContext) {
     const release: ColdJob = { ...job, mode: 'release', proof }
     return { row, proof, release }
   }
-  return { job, copy, ledger, counts, src, bytes, objects, store, restore, issuedKeys, volume }
+  return { job, warnings, copy, ledger, counts, src, bytes, objects, store, restore, issuedKeys, volume }
 }
 
 test('copy verifies ciphertext on the target, retains the source and deduplicates retries', async (t) => {
@@ -293,4 +295,28 @@ test('hydration does not replace a new local file published during the object re
   assert.equal(await readFile(f.src, 'utf8'), 'new local data')
   assert.deepEqual(await readdir(dirname(f.src)), ['样张.pdf'])
   assert.equal(f.ledger.state, 'rehydrated')
+})
+
+test('relatime drift alone does not invalidate a scan', async t => {
+  const { job } = await fixture(t)
+  assert.equal(await tierOneGenerated({ ...job, file: { ...job.file, atimeMs: job.file.atimeMs - 1 } }), 'verified')
+})
+
+test('transient transport failures retain the archive, scrub logs and permit retry', async t => {
+  const f = await fixture(t)
+  const { release, row } = await f.copy()
+  assert.equal(await tierOneGenerated(release), 'released')
+  const read = f.store.verifyTargetPhysicalObject
+  for (const err of [new Error('HTTP 429 token=private'), Object.assign(new Error('secret'), { code: 'ECONNRESET' }),
+    Object.assign(new Error('stderr'), { code: 'RCLONE_EXIT_5' })]) {
+    f.store.verifyTargetPhysicalObject = async () => { throw err }
+    assert.equal((await f.restore()).status, 'transient_error')
+    assert.equal(f.ledger.state, 'archived')
+    await assert.rejects(lstat(f.src), { code: 'ENOENT' })
+  }
+  assert.deepEqual(f.warnings.at(-1), { uid: String(row.uid), relPath: row.relPath,
+    code: 'RCLONE_EXIT_5', status: 'transient_error' })
+  assert.doesNotMatch(JSON.stringify(f.warnings), /private|secret|stderr/)
+  f.store.verifyTargetPhysicalObject = read
+  assert.equal((await f.restore()).status, 'rehydrated')
 })

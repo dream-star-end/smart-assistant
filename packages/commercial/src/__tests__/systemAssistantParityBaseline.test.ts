@@ -1,5 +1,5 @@
 /**
- * PR-0 基线回归测试：锁定 52 项存量 `oc-system` 行为快照、13 项存量静态 low 刻意变更预告清册、
+ * PR-0 基线回归测试：锁定 52 项存量 `oc-system` 行为快照、13 项历史低风险操作分档、
  * 高危禁区与单笔余额写门禁、`operations.ts:59-64` A9 历史分支观测，以及 Org/AdminAlerts 关键动态分派基线。
  *
  * 零 mock 核心注册表、零外部网络/PG 依赖；后续 PR-1~PR-5 若出现未声明漂移立即红灯。
@@ -267,7 +267,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'medium',
+    riskTier: 'low',
     executor: 'master',
   },
   {
@@ -275,7 +275,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'medium',
+    riskTier: 'low',
     executor: 'master',
   },
   {
@@ -312,7 +312,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'medium',
+    riskTier: 'low',
     executor: 'master',
   },
   {
@@ -327,7 +327,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'medium',
+    riskTier: 'low',
     executor: 'master',
   },
   {
@@ -364,7 +364,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'medium',
+    riskTier: 'low',
     executor: 'master',
   },
   {
@@ -372,7 +372,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'medium',
+    riskTier: 'low',
     executor: 'master',
   },
   {
@@ -380,7 +380,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'medium',
+    riskTier: 'low',
     executor: 'master',
   },
   {
@@ -426,7 +426,7 @@ const EXPECTED_53_OPERATION_SNAPSHOT: readonly OperationSnapshotEntry[] = [
     version: 1,
     effect: 'write',
     roles: ['user', 'admin'],
-    riskTier: 'medium',
+    riskTier: 'low',
     executor: 'master',
   },
   {
@@ -464,33 +464,21 @@ const EXPECTED_ADMIN_ONLY_IDS: readonly string[] = [
   'admin.users.lookup',
 ]
 
-/**
- * 13 项存量静态 `low` 刻意变更预告清册（v2.1 C4 锚点）。
- * 注意：PR-5b 切换升档时同步更新本基线表（当前 PR-0 全部锁定为静态 `low`）。
- */
-const PLANNED_LOW_TIER_DISPOSITION: Readonly<Record<string, string>> = {
-  'preferences.update':
-    'v2.1: 仅 theme 为 L1 候选，其余偏好字段统一升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'notifications.mark-read':
-    'v2.1: 冻结单条对象，未证可撤销前先升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'notifications.read-all':
-    'v2.1: 冻结待标已读集合，命中 >1 条必升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'plugins.toggle': 'v2.1: 影响运行时插件执行面，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'sessions.model.update':
-    'v2.1: 影响计费与模型路由，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'admin.alerts.ack':
-    'v2.1: 平台告警确认影响值班状态，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'feedback.submit':
-    'v2.1: 产生持久化外部工单/反馈记录，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'sessions.metadata.update':
-    'v2.1: 分字段、归属与影响复审，未证前先升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'sessions.archive.update':
-    'v2.1: 会话归档状态变更，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'sessions.project.move':
-    'v2.1: 跨项目移动会话改变归属上下文，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'projects.create': 'v2.1: 新建项目资源，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'projects.update': 'v2.1: 修改项目配置/元信息，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
-  'projects.restore': 'v2.1: 从回收站恢复已删项目，整体升 L2（PR-5b 切换升档时同步更新本基线表）',
+// Baseline tiers; preferences.update escalates mixed and non-UI patches dynamically.
+const SELF_SERVICE_TIERS: Readonly<Record<string, SystemActionRiskTier>> = {
+  'notifications.mark-read': 'low',
+  'notifications.read-all': 'low',
+  'preferences.update': 'low',
+  'projects.create': 'low',
+  'projects.restore': 'low',
+  'projects.update': 'low',
+  'sessions.archive.update': 'low',
+  'sessions.project.move': 'low',
+  'plugins.toggle': 'medium',
+  'sessions.model.update': 'medium',
+  'admin.alerts.ack': 'medium',
+  'feedback.submit': 'medium',
+  'sessions.metadata.update': 'medium',
 }
 
 /** v2 旧草案中写错的 3 个幽灵别名，防止未来策略键写错。 */
@@ -586,14 +574,14 @@ test('1. 53 项 oc-system 注册表精确快照（52 存量 + org.self.permissio
   assert.equal(actualSnapshot.filter((op) => op.effect === 'read').length, 30)
   assert.equal(actualSnapshot.filter((op) => op.effect === 'write').length, 23)
 
-  // 2) 写操作静态 riskTier 分布 = 0 low + 17 medium + 6 high（PR-5b 已完成 13 项静态 low → L2 升档）
+  // 2) 写操作静态 riskTier 分布 = 8 low + 9 medium + 6 high
   const writeTierCounts: Record<SystemActionRiskTier, number> = { low: 0, medium: 0, high: 0 }
   for (const op of actualSnapshot) {
     if (op.effect === 'write') {
       writeTierCounts[op.riskTier ?? 'medium'] += 1
     }
   }
-  assert.deepStrictEqual(writeTierCounts, { low: 0, medium: 17, high: 6 })
+  assert.deepStrictEqual(writeTierCounts, { low: 8, medium: 9, high: 6 })
 
   // 3) admin-only 操作集合（精确 9 项）
   const actualAdminOnly = actualSnapshot
@@ -629,32 +617,24 @@ test('1. 53 项 oc-system 注册表精确快照（52 存量 + org.self.permissio
   )
 })
 
-test('2. 13 项存量静态 low 刻意变更预告清册（v2.1 C4 锚点：PR-5b 已全部升档为 medium，零静态 low）与 3 个幽灵别名防错', async () => {
+test('2. 锁定 13 项历史低风险操作分档及 3 个幽灵别名', async () => {
   const operations = buildBaselineOperations()
   const registry = new SystemOperationRegistry(operations)
-  const byId = new Map(operations.map((op) => [op.id, op]))
-
-  const plannedLowIds = Object.keys(PLANNED_LOW_TIER_DISPOSITION).sort()
-  assert.equal(plannedLowIds.length, 13)
-
-  // 逐项断言全部 13 个真实注册 ID 存在且 PR-5b 已全部升档为 riskTier === 'medium'
-  for (const id of plannedLowIds) {
+  const byId = new Map(operations.map(op => [op.id, op]))
+  const tiers = Object.entries(SELF_SERVICE_TIERS)
+  assert.equal(tiers.length, 13)
+  for (const [id, tier] of tiers) {
     const op = byId.get(id)
-    assert.ok(op, `expected registered upgraded operation: ${id}`)
-    assert.equal(op.effect, 'write', `${id} must be write`)
-    assert.equal(op.riskTier ?? 'medium', 'medium', `${id} must be upgraded to riskTier='medium'`)
-    assert.ok(
-      PLANNED_LOW_TIER_DISPOSITION[id]?.includes('PR-5b 切换升档时同步更新本基线表'),
-      `${id} must carry PR-5b update marker`,
-    )
+    assert.ok(op, `expected registered operation: ${id}`)
+    assert.equal(op.effect, 'write')
+    assert.equal(op.riskTier, tier, id)
   }
 
-  // 确保注册表中静态 low 写操作已彻底归零
   const actualStaticLowIds = operations
-    .filter((op) => op.effect === 'write' && (op.riskTier ?? 'medium') === 'low')
-    .map((op) => op.id)
+    .filter(op => op.effect === 'write' && op.riskTier === 'low')
+    .map(op => op.id)
     .sort()
-  assert.deepStrictEqual(actualStaticLowIds, [])
+  assert.deepStrictEqual(actualStaticLowIds, tiers.filter(([, tier]) => tier === 'low').map(([id]) => id).sort())
 
   // 断言 v2 旧草案中写错的 3 个幽灵别名在注册表与 catalog 中均不存在
   const adminCatalog = await collectFullCatalog(registry, ADMIN_ACTOR, 50)

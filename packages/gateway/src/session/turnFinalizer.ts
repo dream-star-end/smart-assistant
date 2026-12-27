@@ -3,7 +3,7 @@
  * Each stage receives explicit `state`, `params`, and `deps` with zero hidden closures.
  */
 import { nativeRuns } from '../engine/nativeRuns.js'
-import { assessTurnRecoveryTape } from '@openclaude/protocol'
+import { assessTurnRecoveryTape, hasMeaningfulAutomaticRecoveryProgress } from '@openclaude/protocol'
 import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
 import { isCcbUserCancellationDiagnostic } from '../engine/ccbAdapter.js'
 import type { TurnSummary } from '../engine/engineEvents.js'
@@ -26,6 +26,7 @@ import {
   type TurnAttemptState,
   type TurnRunnerDeps,
 } from './turnState.js'
+import { remoteTransientClass } from './turnRetryLoop.js'
 import { retainTerminalError } from './turnTerminal.js'
 
 async function handleMissingResultFallback(
@@ -284,6 +285,15 @@ function appendAttemptOutputToRetryBuffers(
   )
 }
 
+function remoteAttemptIsEmpty(state: TurnAttemptState, result: TurnSummary): boolean {
+  return !hasAnyObservedUsage(state, result) && result.usage.totalTokens === 0 &&
+    !state.terminalExternalBilling && result.phantomSignals.apiState !== 'called' &&
+    !state.turnPermissionCount && !state.turnToolCallCount && !state.turnBlockCount &&
+    !state.structuredBlocks.length && !result.tools.length && !result.assistantText && !result.thinkingText &&
+    !result.assistantSegments.length && !result.thinkingSegments.length &&
+    !hasMeaningfulAutomaticRecoveryProgress(result.runtimeEvents)
+}
+
 async function tryRetryableAttemptRejection(args: {
   state: TurnAttemptState
   params: TurnAttemptParams
@@ -333,20 +343,29 @@ async function tryRetryableAttemptRejection(args: {
     universalOverflowSafe &&
     (params.retryTransientErrors || Boolean(session.runner.executionBackend)) &&
     (await deps.hasCompactableSessionHistory(session))
-  const allowStandardRetry =
+  // Decide before suppressing terminal persistence. The remote lane cannot
+  // use the local checkpoint/continuation path after visible execution.
+  const preAdmission = 'preAdmissionRejected' in result && result.preAdmissionRejected === true
+  const remoteRetry = session.runner.executionBackend && params.retryTransientErrors &&
+    !masterOwnsM4Recovery(session) && !session._externalTurnAbort?.signal.aborted &&
+    result.errorKind !== 'auth' && result.errorKind !== 'model_authority' &&
+    result.stopReason !== 'interrupted' && result.stopReason !== 'aborted' &&
+    remoteAttemptIsEmpty(state, result) &&
+    remoteTransientClass(transientErrorClass, result.errorDetail ?? '', preAdmission)
+  const allowStandardRetry = !session.runner.executionBackend &&
     params.retryTransientErrors &&
     (contextOverflowSafe || (TRANSIENT_RETRY_ERROR_CODES.has(transientErrorClass) && !masterOwnsM4Recovery(session)))
-  if (!allowUniversalOverflowRetry && !allowStandardRetry) return false
+  if (!allowUniversalOverflowRetry && !allowStandardRetry && !remoteRetry) return false
   appendAttemptOutputToRetryBuffers(state, params, result)
   session.totalCostUSD = params.prevCostUSD
   session.turns = params.prevTurns
   session._lastCcbCumulativeCost = params.prevLastCcbCost
   state.terminalEngineBilling = undefined
-  state.rejectAttempt(
-    buildRetryRejectionError({
-      deps, session, result, transientErrorClass, universalOverflowSafe, contextOverflowSafe,
-    }),
-  )
+  const rejection = buildRetryRejectionError({
+    deps, session, result, transientErrorClass, universalOverflowSafe, contextOverflowSafe,
+  })
+  if (remoteRetry && preAdmission) Object.assign(rejection, { preAdmissionRejected: true })
+  state.rejectAttempt(rejection)
   return true
 }
 
@@ -479,6 +498,7 @@ function detectPhantomTurn(
     }
     return false
   }
+  if (session.runner.executionBackend && (!result || !remoteAttemptIsEmpty(state, result))) return false
   return isLegacyZeroUsagePhantom(state, result, isStringInput, isSlashCommand)
 }
 

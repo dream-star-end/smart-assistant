@@ -1,44 +1,49 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { useState } from "react";
 import { SessionFindBar } from "../components/chat/messageRenderer/SessionFindBar";
+import { ToastProvider } from "../components/ui/Toast";
 import { useStopShortcut } from "./useStopShortcut";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
 function Harness(props: { enabled: boolean; turnKey: string; onStop: () => void }) {
   return useStopShortcut({ ...props, getStopAction: () => props.onStop });
 }
 
-test("Esc requests confirmation; cancel keeps running and explicit confirm stops once", async () => {
+test("Esc gives a non-modal hint and a second press within two seconds stops once", () => {
+  vi.useFakeTimers();
   const onStop = vi.fn();
-  render(<Harness enabled turnKey="s1:turn1" onStop={onStop} />);
-  fireEvent.keyDown(window, { key: "Escape" });
-  expect(await screen.findByRole("dialog", { name: "停止当前任务？" })).toBeInTheDocument();
+  render(<ToastProvider><Harness enabled turnKey="s1:turn1" onStop={onStop} /></ToastProvider>);
+  const esc = () => fireEvent.keyDown(window, { key: "Escape" });
+  esc();
+  expect(screen.getByText("再按一次 Esc 停止生成")).toBeVisible();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.keyDown(window, { key: "Escape", repeat: true });
+  act(() => vi.advanceTimersByTime(2200));
+  expect(screen.queryByText("再按一次 Esc 停止生成")).toBeNull();
+  esc();
   expect(onStop).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "继续运行" })).toHaveFocus();
-  fireEvent.click(screen.getByRole("button", { name: "继续运行" }));
-  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
-  expect(onStop).not.toHaveBeenCalled();
-  fireEvent.keyDown(window, { key: "Escape" });
-  fireEvent.click(await screen.findByRole("button", { name: "停止任务" }));
-  await waitFor(() => expect(onStop).toHaveBeenCalledTimes(1));
+  act(() => vi.advanceTimersByTime(1900));
+  esc();
+  expect(onStop).toHaveBeenCalledTimes(1);
 });
 
 test.each([{ enabled: false, turnKey: "s1:turn1" }, { enabled: true, turnKey: "s1:turn2" }, { enabled: true, turnKey: "s2:turn1" }])(
-  "a stale confirmation cannot stop a completed, replacement, or other session turn: %j", async (next) => {
+  "a stale confirmation cannot stop a completed, replacement, or other session turn: %j", (next) => {
     const onStop = vi.fn();
     const { rerender } = render(<Harness enabled turnKey="s1:turn1" onStop={onStop} />);
     fireEvent.keyDown(window, { key: "Escape" });
-    await screen.findByRole("dialog");
     rerender(<Harness {...next} onStop={onStop} />);
-    fireEvent.click(screen.getByRole("button", { name: "停止任务" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.keyDown(window, { key: "Escape" });
     expect(onStop).not.toHaveBeenCalled();
   },
 );
 
-test("A5: 流式输出期间 SessionFindBar 打开时，全局按 Esc 优先关闭查找栏，二次按 Esc 才弹出停止确认", async () => {
+test("A5: 流式输出期间 SessionFindBar 打开时，全局按 Esc 优先关闭查找栏，关闭后需重新双击 Esc 才停止", async () => {
   const onStop = vi.fn();
   function CombinedHarness() {
     const [findOpen, setFindOpen] = useState(true);
@@ -79,7 +84,9 @@ test("A5: 流式输出期间 SessionFindBar 打开时，全局按 Esc 优先关�
   expect(screen.queryByRole("dialog", { name: "停止当前任务？" })).toBeNull();
   expect(onStop).not.toHaveBeenCalled();
 
-  // 第 2 次按 Esc：查找栏已关，正常弹出停止确认框
+  // 查找栏已关，重新计数
   fireEvent.keyDown(window, { key: "Escape" });
-  expect(await screen.findByRole("dialog", { name: "停止当前任务？" })).toBeInTheDocument();
+  expect(onStop).not.toHaveBeenCalled();
+  fireEvent.keyDown(window, { key: "Escape" });
+  expect(onStop).toHaveBeenCalledTimes(1);
 });

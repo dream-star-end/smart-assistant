@@ -148,7 +148,7 @@ const PROCESS_KEEPALIVE_INTERVAL_MAX_MS = 120_000
 // Liveness adds its ordinary idle window after the last heartbeat. Cap the
 // synthetic portion so that both together fit inside the silence budget.
 const PID_GRACE_MS = Math.max(0, pickTurnSilentBackstopMs('grok') - ENGINE_IDLE_TIMEOUT_MS.grok)
-const FIRST_STDOUT_DEFAULT_MS = 90_000
+const FIRST_STDOUT_DEFAULT_MS = 180_000
 const FIRST_STDOUT_MIN_MS = 20
 const FIRST_STDOUT_MAX_MS = 600_000
 

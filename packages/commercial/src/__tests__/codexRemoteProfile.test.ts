@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { modelReasoningPolicy } from '@openclaude/protocol'
 import { randomUUID } from 'node:crypto'
-import { withRemoteCodexTurnOptions } from '../ws/bridge/connectionAuthority.js'
+import { sealAuthorityFieldsOrReject, withRemoteCodexTurnOptions } from '../ws/bridge/connectionAuthority.js'
 import { toProtocolDescriptor } from '../ws/bridge/authorityCatalog.js'
 import { projectCodexRemoteCapabilities, readRemoteCodexOptions, remoteCodexOptionsForProbe } from '../account-pool/codexRemoteProfile.js'
 import { parseCapabilityProfile } from '../billing/modelCatalog.js'
@@ -98,15 +98,50 @@ test('OCV5-1620: bridge binds per-turn options without changing the canonical ro
     { ...input, descriptor } as never, { ...frame, ...patch }, allowed)
   for (const effortLevel of ['ultra', 'persistent']) {
     assert.equal(run({ effortLevel })?.descriptor.capabilityProfile.codexTurnEffort, effortLevel)
-    for (const patch of [{ model: 'gpt-6.3-astra' }, { channel: 'cron' }, { collabMode: 'advisor' },
-      { serviceTier: 'fast' }, { conversationMode: 'plan' }]) assert.equal(run({ effortLevel, ...patch }), null)
+    assert.equal(run({ effortLevel, model: 'gpt-6.3-astra' }), null)
+    for (const patch of [{ channel: 'cron' }, { peer: { kind: 'group' } }, { collabMode: 'advisor' },
+      { serviceTier: 'fast' }, { conversationMode: 'plan' }]) {
+      assert.equal(run({ effortLevel, ...patch })?.descriptor, descriptor)
+    }
   }
-  assert.equal(run({ effortLevel: 'persistent' }, { ...options, persistent: false }), null)
+  assert.equal(run({ effortLevel: 'persistent' }, { ...options, persistent: false })?.descriptor, descriptor)
+  assert.equal(run({ effortLevel: 'ultra' }, { ...options, ultra: false })?.descriptor, descriptor)
   assert.equal(run({ serviceTier: 'fast' })?.descriptor.capabilityProfile.codexServiceTier, 'fast')
   assert.equal(run({ serviceTier: 'ultrafast' }), null)
   assert.equal(descriptor.capabilityProfile.codexServiceTier, undefined)
   assert.equal(descriptor.capabilityProfile.codexTurnEffort, undefined)
   assert.deepEqual(descriptor.supportedEfforts, ['medium', 'xhigh', 'max'])
+})
+
+test('incompatible native options do not block ordinary cross-pool fallback or pin service tier', async () => {
+  const model = 'gpt-6.3-astra-remote'
+  for (const effortLevel of ['persistent', 'ultra']) {
+    const attempts: unknown[] = []
+    const drops: Array<boolean | undefined> = []
+    const ctx = {
+      uid: 42n, containerId: 1, userWs: { readyState: 3 }, readEpochAtSign: async () => 1n,
+      shared: { deps: {
+        cc5BackendSelector: async () => { throw new Error('REMOTE_LANE_UNAVAILABLE') },
+        crossPoolFallbackSelector: async (input: { requiredCapabilities?: unknown }) => {
+          attempts.push(input.requiredCapabilities)
+          return { fallbackPool: 'local_pool' }
+        },
+      } },
+    }
+    await sealAuthorityFieldsOrReject(ctx as never, {
+      exec: { engine: 'codex', placement: 'remote_pool', canonicalModel: model, securityEpoch: 1 } as never,
+      inboundFrame: { model, effortLevel, serviceTier: 'fast', conversationMode: 'plan',
+        channel: 'webchat', peer: { kind: 'dm' }, clientMessageId: randomUUID(), collabMode: 'solo' },
+      turn: { sessionKey: 'agent:main:webchat:dm:ordinary' } as never,
+      prepareLocalFallbackTransport: async params => {
+        drops.push(params.dropNativeOptions)
+        return null
+      },
+      log: null,
+    })
+    assert.deepEqual(attempts, [undefined])
+    assert.deepEqual(drops, [true])
+  }
 })
 
 test('OCV5-1659: readRemoteCodexOptions isolates bad probes and prefers healthy active current-driver pool over degraded or old-driver rows', async () => {

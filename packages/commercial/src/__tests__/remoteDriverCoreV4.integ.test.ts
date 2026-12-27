@@ -1507,7 +1507,14 @@ test('OCV5-1385: only a proved runtime recovery requeues the same generation onc
   await pool.query("UPDATE remote_driver_verification_runs SET error_code = 'VERIFICATION_LEASE_EXPIRED_UNKNOWN', error_detail = 'VERIFICATION_LEASE_EXPIRED_UNKNOWN' WHERE id = $1", [first.verificationRunId])
   assert.equal(await retry(), null)
   await pool.query('UPDATE remote_driver_verification_runs SET error_code = $2, error_detail = $2 WHERE id = $1', [first.verificationRunId, errorCode])
+  const setProbeAge = (minutes: number) => pool.query(
+    `UPDATE remote_agent_profiles SET last_probe_ok_at = NOW() - $2::int * INTERVAL '1 minute' WHERE id = $1`,
+    [profileId, minutes],
+  )
+  await setProbeAge(31)
+  assert.equal(await retry(), null, 'stale probe blocks runtime retry')
   assert.equal(proofs, 0)
+  await setProbeAge(15)
   await assert.rejects(retry(), /REMOTE_VERIFICATION_RUNTIME_REBUILD_REQUIRED/)
   assert.equal(await claimDriverVerificationRun(pool, { profileId, leaseOwner }), null)
   aligned = true

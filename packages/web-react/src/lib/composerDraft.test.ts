@@ -6,7 +6,9 @@ import {
   draftExceedsStorage,
   moveDraft,
   NEW_COMPOSER_DRAFT_KEY,
+  purgeForeignComposerDrafts,
   readDraft,
+  stageDraft,
   teardownComposerDrafts,
   writeDraft,
 } from "./composerDraft";
@@ -86,6 +88,32 @@ describe("composerDraft", () => {
     expect(accountDraftKey("s1", "user-a")).toBe("user-a:s1");
     expect(accountDraftKey("new", null)).toBe("new");
     expect(accountDraftKey("new", "  ")).toBe("new");
+  });
+
+  test("verified login filters storage and both memory layers by exact UID prefix; logout clears orphans", () => {
+    const huge = "x".repeat(DRAFT_MAX_BYTES + 1);
+    for (const id of ["alice", "alice2"]) {
+      stageDraft(accountDraftKey("new", id), "pending");
+      writeDraft(accountDraftKey("large", id), huge);
+      writeDraft(accountDraftKey("chat", id), "saved");
+    }
+    sessionStorage.setItem("other", "unrelated");
+    writeDraft("new", "anonymous");
+    writeDraft("legacy", "old");
+    purgeForeignComposerDrafts("alice");
+    for (const key of ["new", "legacy", "alice2:new", "alice2:large", "alice2:chat"]) {
+      expect(readDraft(key)).toBe("");
+    }
+    expect(readDraft("alice:new")).toBe("pending");
+    expect(readDraft("alice:large")).toBe(huge);
+    expect(readDraft("alice:chat")).toBe("saved");
+    writeDraft("orphan:chat", "orphan");
+    teardownComposerDrafts("alice");
+    expect(readDraft("alice:new")).toBe("");
+    expect(readDraft("alice:large")).toBe("");
+    expect(readDraft("alice:chat")).toBe("");
+    expect(readDraft("orphan:chat")).toBe("");
+    expect(sessionStorage.getItem("other")).toBe("unrelated");
   });
 
   test("teardown drops this account and unscoped new, never migrates leftover new", () => {

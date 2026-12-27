@@ -23,16 +23,16 @@ test('every catalog error has safe Chinese copy, known actions and a valid wire 
   }
 })
 
-test('compaction admission rejection has an exact durable code and only an explicit retry', () => {
+test('compaction admission rejection has an exact durable code and permits bounded recovery', () => {
   const code = 'session_compact_in_progress'
   const message = '正在整理长对话，本条消息尚未处理，请稍后继续。'
   assert.equal(canonicalUserFailureCode('SESSION_COMPACT_IN_PROGRESS'), SESSION_COMPACT_IN_PROGRESS)
   for (const other of [code, 'SESSION_COMPACT_IN_PROGRESS:1', ' SESSION_COMPACT_IN_PROGRESS', 'SESSION_COMPACT_FAILED']) {
     assert.equal(canonicalUserFailureCode(other), undefined)
   }
-  assert.deepEqual(turnErrorSemantics(code), { retryable: true, cta: 'retry', expected: true })
+  assert.deepEqual(turnErrorSemantics(code), { retryable: true, automaticRecovery: true, cta: 'retry', expected: true })
   for (const raw of [code, SESSION_COMPACT_IN_PROGRESS]) {
-    assert.equal(supportsAutomaticTurnRecovery(raw), false)
+    assert.equal(supportsAutomaticTurnRecovery(raw), true)
     const notice = getUserError(raw)
     assert.equal(notice.code, code)
     assert.equal(notice.message, message)
@@ -41,7 +41,7 @@ test('compaction admission rejection has an exact durable code and only an expli
   const frame = withUserError({
     type: 'outbound.error', channel: 'webchat', sessionKey: 'agent:main:webchat:dm:compact',
     peer: { id: 'compact', kind: 'dm' }, clientMessageId: 'm-compact',
-    code, message, recoveryDisposition: 'terminal', isFinal: false,
+    code, message, recoveryDisposition: 'retryable', isFinal: false,
   })
   assert.equal(Value.Check(OutboundError, frame), true)
   assert.equal(frame.userError?.message, message)

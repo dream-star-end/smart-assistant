@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomBytes, createHash } from 'node:crypto'
-import { chooseNext, parseTierPolicy } from '../../scripts/generated-cold-tier.js'
+import { chooseNext, parseTierPolicy, tierFailure } from '../../scripts/generated-cold-tier.js'
 import {
   PERSONAL_GENERATED_ROOT,
   personalGeneratedDrive,
@@ -82,4 +82,19 @@ test('personal Drive receives only the sealed stream, keyed by ciphertext digest
   await assert.rejects(store.verifyTargetPhysicalObject!('../other'))
   for (const data of objects.values()) data.fill(0)
   await assert.rejects(readSealedGenerated(store, ref, ctx, plain.length, key))
+})
+
+test('worker reports the policy reason or rclone exit without logging stderr', async () => {
+  assert.match(tierFailure(new Error('Recovery required')), /Recovery required/)
+  const store = personalGeneratedDrive(async () => {
+    throw Object.assign(new Error('token=private'), { code: 5, stderr: 'secret' })
+  })!
+  await assert.rejects(store.verifyTargetPhysicalObject!('a'.repeat(64)), err => {
+    const summary = tierFailure(err, { uid: 7, relPath: 'generated/x' })
+    assert.match(summary, /RCLONE_EXIT_5/)
+    assert.doesNotMatch(summary, /secret|token|private/)
+    assert.equal(JSON.parse(summary).uid, 7)
+    return true
+  })
+  assert.doesNotMatch(tierFailure(new Error('token=private')), /token|private/)
 })

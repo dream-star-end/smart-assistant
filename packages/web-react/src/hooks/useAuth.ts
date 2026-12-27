@@ -9,9 +9,9 @@ import { createMemoryAuthSession } from "../lib/authSession";
 import { clearAuthHint, hasAuthHint, setAuthHint, subscribeAuthHintSet } from "../lib/authHint";
 import { reportClientFriction } from "../lib/clientFriction";
 import type { AuthSession, User } from "../lib/types";
-import { teardownComposerDrafts } from "../lib/composerDraft";
+import { clearDraft, NEW_COMPOSER_DRAFT_KEY, purgeForeignComposerDrafts, teardownComposerDrafts } from "../lib/composerDraft";
 import { useLaneGate } from "./useLaneGate";
-import { clearAllBlogLocalDrafts } from "../lib/blogDraftClear";
+import { clearAllBlogLocalDrafts, purgeForeignBlogLocalDrafts } from "../lib/blogDraftClear";
 
 const AUTH_RECOVERY_BACKOFF_MS = [500, 1_000, 2_000, 5_000, 10_000] as const;
 
@@ -220,7 +220,12 @@ export function useAuth(opts: UseAuthOptions): UseAuth {
     const identity = nextIdentity && identityIsCurrent(previous, session, nextUser.id) ? previous : nextIdentity;
     if (previous !== identity) revokeResolvedIdentity(previous);
     identityRef.current = identity;
-    if (identity) lastVerifiedUid.current = nextUser.id;
+    if (identity) {
+      // 刷新页面或桌面登录跳转后，内存里可能没有上一次登录的 UID。
+      purgeForeignComposerDrafts(nextUser.id);
+      purgeForeignBlogLocalDrafts(nextUser.id);
+      lastVerifiedUid.current = nextUser.id;
+    }
     pendingAccountRef.current = null;
     setPendingAccount(null);
     userRef.current = nextUser;
@@ -231,9 +236,13 @@ export function useAuth(opts: UseAuthOptions): UseAuth {
 
   // 只改 React/chat 状态，不再 bump epoch；调用方必须先 beginIdentity，或来自 expire 的
   // 原子 bump。拆开可避免 invalid 路径重复递增。
-  const clearAuthState = useCallback(() => {
-    clearAllBlogLocalDrafts();
-    teardownComposerDrafts(lastVerifiedUid.current ?? userRef.current?.id);
+  const clearAuthState = useCallback(({ preserveAccountDrafts = false }: { preserveAccountDrafts?: boolean } = {}) => {
+    if (preserveAccountDrafts) {
+      clearDraft(NEW_COMPOSER_DRAFT_KEY);
+    } else {
+      clearAllBlogLocalDrafts();
+      teardownComposerDrafts();
+    }
     lastVerifiedUid.current = null;
     pendingAccountRef.current = null;
     setPendingAccount(null);
@@ -261,7 +270,7 @@ export function useAuth(opts: UseAuthOptions): UseAuth {
     const hadSession = authedRef.current || supersededSeenRef.current || bootHadSessionRef.current;
     supersededSeenRef.current = false;
     bootHadSessionRef.current = false;
-    clearAuthState();
+    clearAuthState({ preserveAccountDrafts: true });
     if (!hadSession) return;
     setAuthError(SESSION_EXPIRED_MESSAGE);
     cbRef.current.onSessionExpired?.();

@@ -129,7 +129,7 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
   return [
     {
       id: 'sessions.archive.update', version: 1, topic: 'sessions-goals', title: '归档或取消归档会话',
-      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
       schema: archiveInput, frozenSchema: archiveFrozen,
       input: { sessionId: 'owned session ID', archived: 'boolean (true = archive, false = unarchive)' },
       authorize: deps.authorize,
@@ -182,7 +182,7 @@ export function sessionWriteOperations(deps: SessionWriteOperationDeps): SystemO
     },
     {
       id: 'sessions.project.move', version: 1, topic: 'sessions-goals', title: '将会话移入或移出项目',
-      executor: 'master', effect: 'write', riskTier: 'medium', roles: ['user', 'admin'],
+      executor: 'master', effect: 'write', riskTier: 'low', roles: ['user', 'admin'],
       schema: moveInput, frozenSchema: moveFrozen,
       input: { sessionId: 'owned session ID', projectId: 'owned project ID or null to ungroup' },
       authorize: deps.authorize,

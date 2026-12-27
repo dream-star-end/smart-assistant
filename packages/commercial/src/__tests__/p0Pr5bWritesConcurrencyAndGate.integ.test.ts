@@ -1,6 +1,6 @@
 /**
  * Real PostgreSQL integration tests for P0 v2.1 PR-5b (§4.2, §4.3, §4.4, Exit Gates #4, #5, #7):
- *   1. `preferences.update` real PG: `applyDirect` rejected (`CONFIRMATION_REQUIRED`, 0 writes) ->
+ *   1. `preferences.update` real PG: mixed `applyDirect` rejected (`CONFIRMATION_REQUIRED`, 0 writes) ->
  *      `prepare + confirm` succeeds once with bounded <= 8 KiB UTF-8 PG receipt -> version bump
  *      invalidates stale prepared proposal with CAS `CONFLICT` (`failed`).
  *   2. `notifications.read-all` real PG: 0 unread -> `CONFLICT` (0 proposals/receipts) -> 2 unread
@@ -167,7 +167,7 @@ describe('P0 PR-5b real PostgreSQL write cards, L2 upgrades, quota concurrency &
     }
   })
 
-  test('1. preferences.update real PG: applyDirect rejected (0 writes) -> prepare+confirm <=8KiB receipt -> version change CAS CONFLICT', async t => {
+  test('1. preferences.update real PG: mixed applyDirect rejected (0 writes) -> prepare+confirm <=8KiB receipt -> version change CAS CONFLICT', async t => {
     const pool = getPool()
     const user = await createTestUser(pool, `pr5b-prefs-${randomUUID()}@pr5b.test`)
     const sessionId = `sess-${randomUUID()}`
@@ -183,9 +183,9 @@ describe('P0 PR-5b real PostgreSQL write cards, L2 upgrades, quota concurrency &
       ),
     )
 
-    // Direct apply fails closed even for single-field theme, with 0 DB writes
+    // Direct apply fails closed for mixed patches, with 0 DB writes
     await assert.rejects(
-      service.applyDirect(actor, 'preferences.update', { theme: 'dark' }, randomUUID(), {
+      service.applyDirect(actor, 'preferences.update', { theme: 'dark', notify_email: true }, randomUUID(), {
         admission,
         sourceScope: admission.source,
         tenantOrgId: null,
@@ -204,7 +204,7 @@ describe('P0 PR-5b real PostgreSQL write cards, L2 upgrades, quota concurrency &
       { admission, sourceScope: admission.source, tenantOrgId: null },
     )
     const det1 = await service.detail(user.userId, prep1.id, 'user')
-    assert.equal(det1.preview?.riskTier, 'medium')
+    assert.equal(det1.preview?.riskTier, 'low')
     const dev1 = randomUUID()
     const chal1 = await service.challenge(user.principal, prep1.id, dev1, det1.previewHash)
     const conf1 = await service.confirm(user.principal, prep1.id, {
@@ -297,16 +297,6 @@ describe('P0 PR-5b real PostgreSQL write cards, L2 upgrades, quota concurrency &
     const msg1 = await insertUnread('Unread 1')
     const msg2 = await insertUnread('Unread 2')
 
-    // applyDirect rejected at L2
-    await assert.rejects(
-      service.applyDirect(actor, 'notifications.read-all', {}, randomUUID(), {
-        admission,
-        sourceScope: admission.source,
-        tenantOrgId: null,
-      }),
-      (e: unknown) => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-    )
-
     // Prepare freezes msg1 & msg2
     const prep = await service.prepare(actor, 'notifications.read-all', {}, randomUUID(), {
       admission,
@@ -314,7 +304,7 @@ describe('P0 PR-5b real PostgreSQL write cards, L2 upgrades, quota concurrency &
       tenantOrgId: null,
     })
     const det = await service.detail(user.userId, prep.id, 'user')
-    assert.equal(det.preview?.riskTier, 'medium')
+    assert.equal(det.preview?.riskTier, 'low')
     const dev = randomUUID()
     const chal = await service.challenge(user.principal, prep.id, dev, det.previewHash)
 
@@ -340,6 +330,10 @@ describe('P0 PR-5b real PostgreSQL write cards, L2 upgrades, quota concurrency &
       [msg1, msg2].sort((a, b) => Number(a) - Number(b)),
     )
     assert.equal(readRows.rows.some(r => r.id === msg3), false)
+    const direct = await service.applyDirect(actor, 'notifications.read-all', {}, randomUUID(), {
+      admission, sourceScope: admission.source, tenantOrgId: null,
+    })
+    assert.equal(direct.state, 'succeeded')
   })
 
   test('3. mcp.remote.create real PG: enabled=false & auth_type=none enforced; concurrent HTTP & Agent at quota=50 have 0 oversubscription/deadlock', async t => {

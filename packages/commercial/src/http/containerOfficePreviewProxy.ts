@@ -22,7 +22,13 @@ import {
 } from '@openclaude/gateway/container-routes'
 import { ContainerUnreadyError } from '../types/containerErrors.js'
 import { getV3ContainerStatus } from '../agent-sandbox/v3supervisor.js'
-import { getDefaultColdVolumeFileRehydrator } from '../agent-sandbox/coldVolumeFiles.js'
+import { rootLogger } from '../logging/logger.js'
+import {
+  coldErrorCode,
+  coldProxyFailure,
+  extractColdVolumeRelPathFromContainerPath,
+  getDefaultColdVolumeFileRehydrator,
+} from '../agent-sandbox/coldVolumeFiles.js'
 import {
   authenticateActiveCommercialUser,
   authenticateCommercialUser,
@@ -201,12 +207,18 @@ export function buildContainerOfficePreviewDeps(
             const isLocal = !selfHostId || !status?.hostId || status.hostId === selfHostId
             if (isLocal) {
               const outcome = await rehydrator
-                .rehydrateForContainerPath({ uid, containerPath: filePath })
-                .catch(() => null)
-              if (
-                outcome &&
-                (outcome.status === 'rehydrated' || outcome.status === 'already_present')
-              ) {
+                .rehydrateForContainerPath({ uid, containerPath: filePath, log: rootLogger })
+                .catch((err) => {
+                  rootLogger.warn('container_office_preview_cold_rehydrate_error', {
+                    uid: String(uid),
+                    relPath: extractColdVolumeRelPathFromContainerPath(filePath),
+                    code: coldErrorCode(err),
+                  })
+                  throw new HttpError(503, 'COLD_STORAGE_UNAVAILABLE', '文件恢复服务暂不可用，请稍后重试。')
+                })
+              const failure = coldProxyFailure(outcome.status)
+              if (failure) throw new HttpError(failure.status, failure.code, failure.message)
+              if (outcome.status === 'rehydrated' || outcome.status === 'already_present') {
                 resp = await requestUserContainerInternal(clientDeps, {
                   uid,
                   method: 'GET',
