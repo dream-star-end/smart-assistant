@@ -72,6 +72,17 @@ test('sealed turn loader links only verified bytes, reuses identities and remove
     assert.equal(await load(one), first)
     await assert.rejects(load('throw new Error("reject generation")'), /reject generation/)
     assert.equal((await load("import { sep } from 'node:path'; export { sep }")).sep, sep)
+    const host = '1'.repeat(64), target = '2'.repeat(64)
+    const artifact = (abi, body) => Buffer.from(
+      '// oc-turn-execution-v1 ' + abi + ' ' + hash(abi) + '\n// oc-codex-attempt-v1 ' +
+      hash('consumer') + ' ' + hash(body) + ' ' + Buffer.from(body).toString('base64') +
+      '\nthrow new Error("incompatible graph was evaluated")')
+    const capsule = artifact(target, 'export const codexTurnProgram = {images() {return []}, complete() {return 42}}')
+    disk.set('/opt/openclaude/packages/gateway/dist/turn-core.mjs', artifact(host, 'export {}'))
+    disk.set('/run/oc/platform/turn-generations/' + hash(capsule) + '.mjs', capsule)
+    const selected = await source.attemptModule(host, target, hash(capsule))
+    assert.equal((await selected.load()).complete(), 42)
+    assert.equal(await selected.load(), await selected.load())
     assert.equal(disk.size, 0)
     await assert.rejects(import(pathToFileURL(join(dir, 'sealedTurnSlot.js')).href), { code: 'ERR_MODULE_NOT_FOUND' })
   } finally {

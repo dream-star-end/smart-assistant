@@ -18,8 +18,9 @@ import { RUNTIME_MOUNT_MODE_LABEL_KEY, RUNTIME_MOUNT_MODE_SYMLINK } from "./runt
 import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "./syntheticEvalOverlay.js";
 import { markCandidateRetiringProtectedInTx, resolveReadyDesiredRuntime } from "./v3staleRuntimeRoll.js";
 import {
-  DRAIN_FENCE_TTL_MS, runStaleRollPrepareRequest, runStaleRollRetireRequest, stopDockerThenConvergeVanished,
+  releaseAbandonedImageDrain, runStaleRollPrepareRequest, runStaleRollRetireRequest, stopDockerThenConvergeVanished,
 } from "./v3staleRuntimeRollStop.js";
+import { canHandoffLocalVolumes } from "./handoffVolumes.js";
 import { turnHostFull, turnHostServing } from "./turnHostCapacity.js";
 import { getV3ContainerStatus } from "./v3supervisor.js";
 import {
@@ -33,11 +34,15 @@ const RELEASE = /^rel-[0-9a-f]{12}$/;
 const SHA = /^[0-9a-f]{64}$/;
 type Wake = (uid: bigint) => Promise<unknown>;
 
+function validBundle(t: NonNullable<V3SupervisorDeps["runtimeTuple"]>): boolean {
+  return !!t.bundleResolvedPath && !!t.platformRoot && IMAGE.test(t.imageId ?? "") &&
+    DIGEST.test(t.bootHash ?? "") && DIGEST.test(t.bundleRev ?? "") &&
+    t.bundleRev === basename(t.bundleResolvedPath);
+}
+
 export function matchesImageReceipt(deps: V3SupervisorDeps, raw: string): boolean {
   const t = deps.runtimeTuple;
-  if (!t?.releaseResolvedPath || !t.bundleResolvedPath || !t.platformRoot ||
-      !IMAGE.test(t.imageId ?? "") || !DIGEST.test(t.bootHash ?? "") ||
-      !DIGEST.test(t.bundleRev ?? "") || t.bundleRev !== basename(t.bundleResolvedPath) ||
+  if (!t?.releaseResolvedPath || !validBundle(t) ||
       !RELEASE.test(basename(t.releaseResolvedPath)) ||
       t.releaseResolvedPath !== t.releasePath || raw.length > 1024) return false;
   try {
@@ -84,6 +89,11 @@ async function sealedBootAbi(source: string): Promise<string> {
   } catch { return ""; }
 }
 
+function hasSealedMount(s: V3ContainerStatus, source: string): boolean {
+  const mounts = s.runtimeInspection?.mounts.filter(m => m.destination === "/opt/openclaude");
+  return mounts?.length === 1 && mounts[0]!.source === source && mounts[0]!.type === "bind" && !mounts[0]!.rw;
+}
+
 type Change = "image" | "boot" | "abi" | "capacity";
 async function coldChange(
   deps: V3SupervisorDeps, s: V3ContainerStatus, raw: string, readAbi: typeof sealedBootAbi,
@@ -102,8 +112,7 @@ async function coldChange(
   // Construct the path from the supervisor's validated root. Never open a
   // path supplied by Docker. Require the inspected ID and one direct RO bind.
   const source = join(dirname(deps.runtimeTuple!.releaseResolvedPath!), release);
-  const mounts = s.runtimeInspection?.mounts.filter(m => m.destination === "/opt/openclaude");
-  if (mounts?.length !== 1 || mounts[0]!.source !== source || mounts[0]!.type !== "bind" || mounts[0]!.rw) return;
+  if (!hasSealedMount(s, source)) return;
   if (await readAbi(deps.runtimeTuple!.releaseResolvedPath!) !== target.abi) return;
   if (boot !== target.boot) return "boot";
   const abi = await readAbi(source);
@@ -132,6 +141,18 @@ async function inspectBoundary(deps: V3SupervisorDeps, s: V3ContainerStatus, rel
   return r.rows[0];
 }
 
+// Parallel read-only preflight, before any browser or gateway is parked.
+// Neither result is reused as admission by the replacement writer.
+async function checkHandoffTarget(deps: V3SupervisorDeps, status: V3ContainerStatus, image: string | undefined): Promise<boolean> {
+  if (!image) return false;
+  const [target, volumesReady] = await Promise.all([
+    deps.docker.getImage(deps.image).inspect().catch(() => null),
+    canHandoffLocalVolumes(deps, status),
+  ]);
+  return volumesReady && !!target && target.Id === image &&
+    target.Config?.Labels?.["oc.runtime.features"]?.split(/\s+/).includes("v3-sink") === true;
+}
+
 async function handoff(
   deps: V3SupervisorDeps, status: V3ContainerStatus, release: string, retry: () => Promise<void>,
   readPointer: typeof sealedPointer, readAbi: typeof sealedBootAbi,
@@ -156,10 +177,9 @@ async function handoff(
   };
   if (snapshot.busy !== false) return defer();
 
-  const target = await deps.docker.getImage(deps.image).inspect().catch(() => null);
+  const ready = await checkHandoffTarget(deps, status, desired.imageId);
   if (edge !== imageBoundaryEdge(id)) return "defer";
-  if (!target || target.Id !== desired.imageId ||
-      !target.Config?.Labels?.["oc.runtime.features"]?.split(/\s+/).includes("v3-sink")) {
+  if (!ready) {
     atImageBoundary(id);
     return "defer";
   }
@@ -167,20 +187,19 @@ async function handoff(
   if (!gate) return defer();
   const row = { id, userId: status.userId, containerInternalId: status.dockerContainerId };
   const owner = "image:" + id + ":" + randomUUID();
-  let mayHavePrepared = true;
-  let replacing = false;
-  let uncertain = false;
+  let finish: "wait" | "resume" | "replace" = "wait";
+  let cancelOwner: string | undefined;
   try {
     const started = Date.now();
     const prepared = await runStaleRollPrepareRequest(deps, status, owner);
     if (prepared.kind === "busy") {
-      mayHavePrepared = false;
+      finish = "resume";
       return defer();
     }
     if (prepared.kind !== "accepted" || !prepared.supportsRetire) return "defer";
     // Zero recent-activity grace ONLY here. Open work is still barred twice:
     // by the gateway itself and by a new PG snapshot under the admission lock.
-    uncertain = true;
+    finish = "replace"; // includes ambiguous COMMIT or a transport exception
     const mark = await markCandidateRetiringProtectedInTx(
       deps, row, desired, snapshot.version, 0, started, Date.now, supervisorLog,
       { release, stillCurrent: async () => {
@@ -188,9 +207,14 @@ async function handoff(
         return await readPointer(deps) === raw && gate.idle() && !isContainerStopFenced(id);
       } },
     );
-    uncertain = false;
-    if (mark.kind !== "marked") return defer();
-    replacing = true;
+    if (mark.kind !== "marked") {
+      finish = "wait";
+      // Only these two results confirm the exact active writer under lock
+      // and a successful ROLLBACK before any UPDATE. Other skips keep TTL.
+      const rolledBack = mark.kind === "stop_batch" || mark.reason === "skippedDrainFailed";
+      if (rolledBack && prepared.supportsCancel) cancelOwner = owner;
+      return defer();
+    }
     atImageBoundary(id);
     // The new browser binding joins this very same ensure singleflight; do not
     // await it here. Its socket receives no ACK until normal durable admission.
@@ -207,8 +231,8 @@ async function handoff(
     return "removed";
   } finally {
     // An ambiguous COMMIT must never release queued input onto the old link.
-    if (!replacing && !uncertain && mayHavePrepared) await delay(DRAIN_FENCE_TTL_MS + 100);
-    gate.finish(replacing || uncertain);
+    if (finish === "wait") await releaseAbandonedImageDrain(deps, status, cancelOwner);
+    gate.finish(finish === "replace");
   }
 }
 
@@ -216,7 +240,6 @@ export function makeImageHandoff(
   deps: V3SupervisorDeps, release: string, wake: Wake,
   readPointer = sealedPointer, readAbi = sealedBootAbi, serving = turnHostServing,
 ): NonNullable<V3SupervisorDeps["imageHandoff"]> {
-  let afterId = "";
   type Denial = { id: number; edge: symbol; raw: string };
   const checks = new Map<number, { until: number; result: Promise<boolean | Denial> }>();
   const resume = async (uid: number, expected: string) => {
@@ -309,32 +332,40 @@ export function makeImageHandoff(
         if (!retain && checks.get(uid) === check) checks.delete(uid);
       }
     },
-    async discover(limit) {
-      if (limit < 1 || !isV5Channel()) return 0;
-      const raw = await readPointer(deps);
-      if (!matchesImageReceipt(deps, raw)) return 0;
-      const target = JSON.parse(raw);
-      let reserved = 0;
-      const rows = await deps.docker.listContainers({ filters: { label: [
-        V3_MANAGED_LABEL_KEY + "=1", RUNTIME_CHANNEL_LABEL_KEY + "=v5",
-      ] } });
-      // The Docker list is only a hint. Resolve PG ownership and inspect the
-      // exact ID again; never provision a user from a label.
-      // Do not starve other users behind a full batch of long-running turns.
-      const stale = rows.filter(c => c.ImageID && (c.ImageID !== target.image ||
-        c.Labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] !== target.boot ||
-        c.Labels?.[RUNTIME_RELEASE_LABEL_KEY] !== target.release))
-        .sort((a, b) => a.Id.localeCompare(b.Id));
-      const start = Math.max(0, stale.findIndex(c => c.Id > afterId));
-      for (let i = 0; i < stale.length; i++) {
-        const c = stale[(start + i) % stale.length]!;
-        afterId = c.Id;
-        const uid = Number(c.Labels?.[V3_UID_LABEL_KEY]);
-        if (!Number.isSafeInteger(uid) || uid < 1) continue;
-        await resume(uid, c.Id);
-        if (++reserved >= limit) break;
-      }
-      return reserved;
-    },
+    discover: imageDiscovery(deps, readPointer, resume),
+  };
+}
+
+function imageDiscovery(
+  deps: V3SupervisorDeps, readPointer: typeof sealedPointer,
+  resume: (uid: number, expected: string) => Promise<void>,
+) {
+  let afterId = "";
+  return async (limit: number) => {
+    if (limit < 1 || !isV5Channel()) return 0;
+    const raw = await readPointer(deps);
+    if (!matchesImageReceipt(deps, raw)) return 0;
+    const target = JSON.parse(raw);
+    let reserved = 0;
+    const rows = await deps.docker.listContainers({ filters: { label: [
+      V3_MANAGED_LABEL_KEY + "=1", RUNTIME_CHANNEL_LABEL_KEY + "=v5",
+    ] } });
+    // The Docker list is only a hint. Resolve PG ownership and inspect the
+    // exact ID again; never provision a user from a label.
+    // Do not starve other users behind a full batch of long-running turns.
+    const stale = rows.filter(c => c.ImageID && (c.ImageID !== target.image ||
+      c.Labels?.[RUNTIME_BOOT_HASH_LABEL_KEY] !== target.boot ||
+      c.Labels?.[RUNTIME_RELEASE_LABEL_KEY] !== target.release))
+      .sort((a, b) => a.Id.localeCompare(b.Id));
+    const start = Math.max(0, stale.findIndex(c => c.Id > afterId));
+    for (let i = 0; i < stale.length; i++) {
+      const c = stale[(start + i) % stale.length]!;
+      afterId = c.Id;
+      const uid = Number(c.Labels?.[V3_UID_LABEL_KEY]);
+      if (!Number.isSafeInteger(uid) || uid < 1) continue;
+      await resume(uid, c.Id);
+      if (++reserved >= limit) break;
+    }
+    return reserved;
   };
 }

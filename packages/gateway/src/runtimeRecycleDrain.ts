@@ -5,6 +5,9 @@
  * active ingress, session turn, durable inbox turn, or running delegate job exists.
  * Responds `{ ok: true, drainTtlMs, supportsRetire: true }` when `ownerToken` is set.
  *
+ * An image handoff that rolled back before marking its writer can undo
+ * its own live prepare via `cancel`; this is never an inverse of retire.
+ *
  * Phase 2 (`retire`, `mode === 'retire'`): once Master has persisted `update_required = true`
  * for the container generation, the matching `ownerToken` latches gateway ingress,
  * `SessionManager` autonomous/direct submits (Cron, external turns), and `DelegateJobStore`
@@ -18,6 +21,7 @@ export interface RuntimeRecycleDrainDeps {
   isGatewayDrainActive: (now: number) => boolean
   releaseGatewayDrain: () => void
   retireGatewayDrain?: () => void
+  isRetired?: () => boolean
   armSessionDrain: (ttlMs: number) => { accepted: boolean; activeTurns: number }
   isSessionDrainActive: (now: number) => boolean
   releaseSessionDrain: () => void
@@ -43,7 +47,7 @@ export interface RuntimeRecycleDrainDeps {
   thawDelegateDispatch?: (holder: string) => void
 }
 
-export type RuntimeRecycleDrainMode = 'prepare' | 'retire'
+export type RuntimeRecycleDrainMode = 'prepare' | 'retire' | 'cancel'
 
 export interface RuntimeRecycleDrainAttemptOptions {
   ownerToken?: string
@@ -57,6 +61,8 @@ export type RuntimeRecycleDrainDecision =
       drainTtlMs: number
       freezeHolder?: string
       supportsRetire?: true
+      supportsCancel?: true
+      cancelled?: true
       retired?: true
       renewed?: boolean
     }
@@ -183,6 +189,22 @@ export class RuntimeRecycleDrainCoordinator {
     this.deps.releaseGatewayDrain()
     this.deps.releaseSessionDrain()
     if (this.current === entry) this.current = null
+  }
+
+  // Synchronous check + release: neither a stale request nor a retry can
+  // thaw a newer owner, a pending prepare, or a permanent retire latch.
+  private cancelImageFence(ownerToken: string | undefined, now: number): RuntimeRecycleDrainDecision {
+    const current = this.current
+    if (!current) return { ok: false, status: 503, reason: 'drain_fence_expired' }
+    if (current.state !== 'accepted' || !ownerToken?.startsWith('image:') ||
+        current.ownerToken !== ownerToken || this.deps.isRetired?.()) {
+      return { ok: false, status: 409, reason: 'drain_in_progress' }
+    }
+    if (!this.deps.isGatewayDrainActive(now) || !this.deps.isSessionDrainActive(now)) {
+      return { ok: false, status: 503, reason: 'drain_fence_expired' }
+    }
+    this.clearAcceptedEntry(current)
+    return { ok: true, status: 200, drainTtlMs: 0, cancelled: true }
   }
 
   private renewAcceptedFence(entry: CoordinatorEntry, now: number): RuntimeRecycleDrainDecision {
@@ -323,10 +345,16 @@ export class RuntimeRecycleDrainCoordinator {
 
   attempt(options?: RuntimeRecycleDrainAttemptOptions): Promise<RuntimeRecycleDrainDecision> {
     const ownerToken = normalizeOwnerToken(options?.ownerToken)
-    const mode: RuntimeRecycleDrainMode = options?.mode === 'retire' ? 'retire' : 'prepare'
     const now = this.deps.now()
 
-    if (mode === 'retire') {
+    if (options?.mode === 'cancel') {
+      try {
+        return Promise.resolve(this.cancelImageFence(ownerToken, now))
+      } catch (error) {
+        return Promise.reject(error)
+      }
+    }
+    if (options?.mode === 'retire') {
       return Promise.resolve(this.retireAcceptedFence(ownerToken, now))
     }
 
@@ -370,6 +398,7 @@ export class RuntimeRecycleDrainCoordinator {
           entry.state = 'accepted'
           entry.freezeHolder = decision.freezeHolder
           if (ownerToken !== undefined) {
+            if (ownerToken.startsWith('image:')) return { ...decision, supportsRetire: true, supportsCancel: true }
             return { ...decision, supportsRetire: true }
           }
         } else if (this.current === entry) {

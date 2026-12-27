@@ -43,8 +43,24 @@ export interface RuntimeRecycleDrainResponseMeta {
   httpStatus?: number;
   truncated?: true;
   supportsRetire?: boolean;
+  supportsCancel?: boolean;
+  cancelled?: boolean;
   retired?: boolean;
   reason?: string;
+}
+
+// Unknown modes are treated as prepare by older gateways. Never infer a
+// cancellation capability or acknowledgement from HTTP success alone.
+function imageDrainFlags(p: Record<string, unknown>): RuntimeRecycleDrainResponseMeta {
+  if (p.ok !== true || p.retired !== undefined || p.reason !== undefined || p.renewed !== undefined) return {};
+  if (p.cancelled === true && p.drainTtlMs === 0 && p.supportsRetire === undefined && p.supportsCancel === undefined) {
+    return { cancelled: true };
+  }
+  if (p.supportsCancel === true && p.supportsRetire === true && p.cancelled === undefined &&
+      typeof p.drainTtlMs === "number" && Number.isSafeInteger(p.drainTtlMs) && p.drainTtlMs > 0) {
+    return { supportsCancel: true };
+  }
+  return {};
 }
 
 export function parseDrainResponseJson(
@@ -56,12 +72,9 @@ export function parseDrainResponseJson(
   try {
     const raw: unknown = JSON.parse(trimmed);
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
-    const parsed = raw as {
-      supportsRetire?: unknown;
-      retired?: unknown;
-      reason?: unknown;
-    };
+    const parsed = raw as Record<string, unknown>;
     return {
+      ...imageDrainFlags(parsed),
       ...(httpStatus !== undefined ? { httpStatus } : {}),
       ...(parsed.supportsRetire === true ? { supportsRetire: true } : {}),
       ...(parsed.retired === true ? { retired: true } : {}),
@@ -114,13 +127,13 @@ export function buildDrainRequestHeaders(
   bridgeSecret: string,
   containerId: number,
   ownerToken?: string,
-  mode?: "prepare" | "retire",
+  mode?: "prepare" | "retire" | "cancel",
 ): Record<string, string> {
   return {
     "x-openclaude-container-id": String(containerId),
     "x-openclaude-inbound-nonce": computeInboundNonce(bridgeSecret, containerId),
     ...(ownerToken ? { "x-openclaude-drain-owner": ownerToken } : {}),
-    ...(mode === "retire" ? { "x-openclaude-drain-mode": "retire" } : {}),
+    ...(mode === "retire" || mode === "cancel" ? { "x-openclaude-drain-mode": mode } : {}),
     "content-length": "0",
   };
 }

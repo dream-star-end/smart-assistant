@@ -5,6 +5,8 @@
 import nodeModule from 'node:module'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash } from 'node:crypto'
+import type { CodexTurnProgram } from '../engine/codexTurnProgram.js'
+import { codexPortVerifier, type AttemptModule } from './turnCodexPort.js'
 import { executionLinkVerifier } from './turnExecutionLink.js'
 import { lstat, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -22,9 +24,9 @@ export interface TurnCore {
   _runOneTurn: typeof import('../sessionTurnRunner.js')._runOneTurn
 }
 
-type Generation = { release: string; core?: TurnCore }
+type Generation = { release: string; core?: TurnCore; program?: CodexTurnProgram }
 type Pin = { generation: Generation; refs: number }
-type Status = 'boot' | 'ready' | 'bridged' | 'disabled' | 'incompatible' | 'rejected' | 'capacity'
+type Status = 'boot' | 'ready' | 'bridged' | 'program' | 'disabled' | 'incompatible' | 'rejected' | 'capacity'
 const RELEASE = /^rel-[a-f0-9]{12}$/
 const SHA = /^[a-f0-9]{64}$/
 const MAX_GENERATIONS = 12 // Node cannot unload an ESM namespace. Bound imports, even failed imports.
@@ -58,6 +60,7 @@ async function readSealed(path: string, max: number): Promise<Buffer> {
 export interface TurnSource {
   pointer(): Promise<string>
   load(digest: string): Promise<unknown>
+  attemptModule?(base: string, target: string, digest: string): Promise<AttemptModule | undefined>
   canBridge?(base: string, target: string, digest: string): Promise<boolean>
 }
 
@@ -99,7 +102,15 @@ async function linkSealedCore(path: string, bytes: Buffer, loadSlot: () => Promi
 // Both ancestors are root-owned and mounted read-only by the local supervisor.
 // Nothing here accepts a URL, path or source string from a client or a turn.
 export function sealedTurnSource(): TurnSource {
+  async function link(path: string, bytes: Buffer) {
+    // Keep the single native ESM slot out of the master/egress builds.
+    const loaded = (typeof __OC_SELFHOST_DAEMON__ === 'undefined' || !__OC_SELFHOST_DAEMON__)
+      && await linkSealedCore(path, bytes, () => import('./sealedTurnSlot.js'))
+    if (!loaded) throw new Error('turn generations require the container gateway')
+    return loaded
+  }
   return {
+    attemptModule: codexPortVerifier(readSealed, link),
     canBridge: executionLinkVerifier(readSealed),
     async pointer() {
       const dir = await lstat(DIR)
@@ -111,12 +122,7 @@ export function sealedTurnSource(): TurnSource {
       const path = join(DIR, digest + '.mjs')
       const bytes = await readSealed(path, 2 * 1024 * 1024)
       if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('invalid turn core')
-      // esbuild folds the short-circuit expression, but preserves an if (false)
-      // block (including the dynamic import) in non-minified daemon bundles.
-      const core = (typeof __OC_SELFHOST_DAEMON__ === 'undefined' || !__OC_SELFHOST_DAEMON__)
-        && linkSealedCore(path, bytes, () => import('./sealedTurnSlot.js'))
-      if (!core) throw new Error('turn generations require the container gateway')
-      return core
+      return link(path, bytes)
     },
   }
 }
@@ -164,15 +170,27 @@ export class TurnGenerations {
     if (next?.version !== 1 || typeof next.release !== 'string' || !RELEASE.test(next.release)
       || typeof next.sha256 !== 'string' || !SHA.test(next.sha256)) return this.reset('rejected')
     if (!SHA.test(this.host.abi) || typeof next.abi !== 'string' || !SHA.test(next.abi)
-      || next.image !== this.host.image || next.boot !== this.host.boot) return this.reset('incompatible')
-    const bridge = next.abi !== this.host.abi
+      || next.image !== this.host.image || typeof next.boot !== 'string' || !/^[0-9a-f]{12}$/.test(next.boot)) return this.reset('incompatible')
+    const bridge = next.abi !== this.host.abi || next.boot !== this.host.boot
     if (next.release === this.host.release) return this.reset(bridge ? 'incompatible' : 'boot')
-    if (bridge) {
-      if (next.imageReady !== true || typeof next.bundle !== 'string' || !/^[0-9a-f]{12}$/.test(next.bundle)
-        || !await this.source.canBridge?.(this.host.abi, next.abi, next.sha256)) return this.reset('incompatible')
-      if (await this.source.pointer() !== raw) return this.reset('boot')
+    if (bridge) return this.bridge(raw, next)
+    return this.activate(raw, next, false)
+  }
+
+  private async bridge(raw: string, next: { release: string; abi: string; boot: string; sha256: string; imageReady?: boolean; bundle?: string }) {
+    if (next.imageReady !== true || typeof next.bundle !== 'string' || !/^[0-9a-f]{12}$/.test(next.bundle)) {
+      return this.reset('incompatible')
     }
-    if (!this.loaded.has(next.sha256) && this.loaded.size >= MAX_GENERATIONS) {
+    const full = next.boot === this.host.boot && await this.source.canBridge?.(this.host.abi, next.abi, next.sha256)
+    const program = full ? undefined : await this.source.attemptModule?.(this.host.abi, next.abi, next.sha256)
+    if (!full && !program) return this.reset('incompatible')
+    if (await this.source.pointer() !== raw) return this.reset('boot')
+    return this.activate(raw, next, true, program)
+  }
+
+  private async activate(raw: string, next: { release: string; sha256: string }, bridge: boolean, attempt?: AttemptModule) {
+    const identity = attempt ? 'codex:' + attempt.digest : next.sha256
+    if (!this.loaded.has(identity) && this.loaded.size >= MAX_GENERATIONS) {
       // A full ESM cache cannot be evicted. Keep the last verified generation
       // for new work instead of silently rolling it back to boot. The master
       // will drain this exact target through the normal single-writer path.
@@ -182,16 +200,21 @@ export class TurnGenerations {
       this.state = 'capacity'
       return
     }
-    this.loaded.add(next.sha256)
-    const core = await this.source.load(next.sha256)
-    if (!isTurnCore(core)) return this.reset('rejected')
+    this.loaded.add(identity)
+    const generation: Generation = { release: next.release }
+    if (attempt) {
+      generation.program = await attempt.load()
+    } else {
+      const core = await this.source.load(next.sha256)
+      if (!isTurnCore(core)) return this.reset('rejected')
+      generation.core = core
+    }
     // A rollback or superseding deployment may have won while import was pending.
     if (await this.source.pointer() !== raw) return this.reset('boot')
-    this.current = { release: next.release, core }
+    this.current = generation
     this.fullTarget = undefined
-    // Only the execution cohort moved. Do not satisfy serves(), stop the
-    // writer handoff, or release verification callbacks on an old host.
-    this.state = bridge ? 'bridged' : 'ready'
+    // Neither partial mode certifies a complete writer or unlocks verification.
+    this.state = attempt ? 'program' : bridge ? 'bridged' : 'ready'
     this.applied = raw
   }
 
@@ -207,6 +230,10 @@ export class TurnGenerations {
     } finally {
       if (--pin.refs === 0) this.pins.delete(key)
     }
+  }
+
+  pinnedProgram(): CodexTurnProgram | undefined {
+    return this.scope.getStore()?.program
   }
 
   pinned(): TurnCore | undefined {
@@ -229,7 +256,8 @@ export class TurnGenerations {
       if (pin.generation.release !== this.current.release) oldCalls += pin.refs
     }
     return {
-      base: this.host.release, active: this.current.release, state: this.state,
+      base: this.host.release, active: this.current.program ? this.host.release : this.current.release, state: this.state,
+      ...(this.current.program ? { codexProgram: this.current.release } : {}),
       ...(this.fullTarget ? { capacityTarget: this.fullTarget } : {}),
       oldCalls, pinnedSessions: this.pins.size, calls: this.calls, imports: this.loaded.size,
     }

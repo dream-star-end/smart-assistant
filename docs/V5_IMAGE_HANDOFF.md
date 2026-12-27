@@ -37,13 +37,24 @@
 
 1. **先验证，不碰用户卷。** 正式部署提交后，在部署锁内用目标镜像 ID、只读 runtime、无网络、无用户挂载启动探针。链接容器入口和回合代码，并实际用 better-sqlite3 做内存查询。成功才原子发布平台目录下的 turn-generations/current.json（imageReady、image、release、bundle、boot、ABI 和代码摘要）。预热失败禁用指针。探针不启动第二个用户网关。
 2. **找安全边界。** 前台 ensure 和 leader 的 60 秒扫描共用用户级 singleflight。关闭普通 idleSweep 时，调度器只做镜像发现，不重新启用常规 GC。Docker 列表只是线索，按用户重新核验 PG 当前行、主机、容器 ID 和标签。若有活跃工作，保持旧端；已连接的浏览器在流结束后还可触发一次延迟复查。扫描按游标轮转，和旧滚动路径共用上限。
-3. **收紧准入。** 比对 root 管理的收据、镜像 ID 和特性、当前 bundle、部署稳态和本 Master 的实际 release 路径。PG 未完成投递、浏览器未决任务、容器 prepare 任一繁忙都不能切。prepare 持有者进入用户生命周期锁和容器行锁，利用独立新快照再查在途，锁住部署行复核 release、版本、收据和绑定。零分钟仅去掉最近活动宽限，不撤掉任何在途屏障。
-4. **不可逆点。** 在窗口内提交 update_required=true 后，旧代不再接受新投递。只有同一令牌返回永久 retire 确认才停旧容器，确认已停或已消失后才非强制删除，旧行收敛为 vanished 后再按不可变镜像 ID 建新容器。原有镜像防护、挂载检查、HTTP 和 WS 就绪检查继续生效。提交前放弃时按需等临时栅栏过期再恢复旧端；提交结果不明、退休未确认、停机或启动失败都不向旧端回放，走持久隔离、原有恢复和重连路径。不要手动清除 update_required。
-5. **连接保持。** 只允许经认证的浏览器在原用户下重新绑定。重新检查用户状态、维护状态、权限与模型解析；必须是不同 ID 的本地容器。按新代重建订阅，清零旧 frameSeq，发送新 relay_ready。窗口内仅回应传输 ping，不提前确认消息；不复制已准入任务、工具结果或费用事件。每条连接上限 128 帧、沿用桥接字节上限、最长 45 秒。超限、权限变化或目标不符走关闭与客户端恢复，不把内存缓冲当作持久队列。
+3. **先预检，再暂停输入。** PG 初查空闲后，并行核对目标镜像 ID、`v3-sink` 特性和受保护的本机卷。检查在 Master 暂存浏览器输入和网关 `prepare` 冻结之前完成。任一项无法确认，保持旧写者，不尝试停机。
+4. **收紧准入。** 比对 root 管理的收据、当前 bundle、部署稳态和本 Master 的实际 release 路径。PG 未完成投递、浏览器未决任务、容器 prepare 任一繁忙都不能切。prepare 持有者进入用户生命周期锁和容器行锁，利用独立新快照再查在途，锁住部署行复核 release、版本、收据和绑定。零分钟仅去掉最近活动宽限，不撤掉任何在途屏障。
+5. **不可逆点。** 在窗口内提交 update_required=true 后，旧代不再接受新投递。只有同一令牌返回永久 retire 确认才停旧容器，确认已停或已消失后才非强制删除，旧行收敛为 vanished 后再按不可变镜像 ID 建新容器。原有镜像防护、挂载检查、HTTP 和 WS 就绪检查继续生效。提交前明确回滚的恢复规则见下文。提交结果不明、退休未确认、停机或启动失败都不向旧端回放，走持久隔离、原有恢复和重连路径。不要手动清除 update_required。
+6. **连接保持。** 只允许经认证的浏览器在原用户下重新绑定。重新检查用户状态、维护状态、权限与模型解析；必须是不同 ID 的本地容器。按新代重建订阅，清零旧 frameSeq，发送新 relay_ready。窗口内仅回应传输 ping，不提前确认消息；不复制已准入任务、工具结果或费用事件。每条连接上限 128 帧、沿用桥接字节上限、最长 45 秒。超限、权限变化或目标不符走关闭与客户端恢复，不把内存缓冲当作持久队列。
+
+### 冷交接预检与回退（OCV5-1645）
+
+**本机五卷。** 仅在 V5 启用 `protectLocalVolumes` 时执行，默认预算 500 毫秒（仅卷检查）。重新 inspect 本机旧容器，核对完整 ID、运行状态、镜像和用户标签。数据、项目、Codex、用户本地目录和用户配置这五个具名卷须各自唯一、读写挂载、来源互不同且与各自卷的 Mountpoint 一致；不接受 tmpfs 遮盖、非本地驱动或自定义挂载选项。逐卷核对归属、渠道和创建时间（不得晚于旧 Docker 容器创建时间）；迁机恢复过的卷还要核对原有归属凭据。缺失、超时或不一致均推迟本次交接，不补建空卷，不另挂写者。预检只读、不缓存，不证明数据完整性，也不替代新建容器时的持锁归属检查和卷复核。
+
+**提交前放弃。** `prepare` 明确返回忙就恢复原连接。已经受理时，仅两种情况允许提前解冻：代际或交接条件复核未通过（`stop_batch`），或提交预算超时（`skippedDrainFailed`）。两者都必须已在锁内核对当前写者、在 UPDATE 前完成 ROLLBACK，且未被停机栅栏隔离。
+
+- 必须先收到初次 `prepare` 的完整 HTTP 200：`ok`、`supportsRetire`、`supportsCancel` 均为 true，`drainTtlMs` 是正的安全整数，不带 `cancelled`、`renewed`、`retired` 或 `reason`。旧网关可能把未知模式当成续租，不能试发 `cancel` 探测能力。
+- 只用原 `image:<容器行 ID>:<UUID>` 令牌取消本次已受理、双闸尚未过期且未退休的冻结。网关解除对应的委派冻结和两道准入闸。Master 只凭完整 HTTP 200 和 `{"ok":true,"cancelled":true,"drainTtlMs":0}` 提前恢复旧连接；回复不能带 `supportsRetire`、`supportsCancel`、`retired`、`renewed` 或 `reason`。
+- 不支持取消、其他提交前跳过、回复截断、丢失或矛盾时，仍按原临时栅栏等待 10 秒加 100 毫秒。取消请求与该等待并行，不额外叠加超时。已提交或提交结果不明绝不走此回退，`cancel` 不能解除永久退休。
 
 ## 运行与验证
 
 - 默认随 OC_SELFHOST_TURN_ROLLOUT 启用。单独将 OC_SELFHOST_IMAGE_HANDOFF=0 随正式发布生效可退回原滚动逻辑；不会取消已提交的退休。镜像回退同样走正式发布、验证和单写者交接。
 - 运行 bash scripts/v5-selfhost-turn-rollout.test.sh 验证发布指针。跨镜像隔离演练使用 `bash scripts/v5-selfhost-image-handoff-smoke.sh <旧镜像ID> <新镜像ID> <兼容两者的只读runtime路径>`。同镜像跨 ABI 使用 `bash scripts/v5-selfhost-image-handoff-smoke.sh --runtime <镜像ID> <只读旧包> <只读新包>`，拒绝相同 ABI。只使用本地不可变镜像和临时测试库。它证明在途拒绝、旧事务落盘、停止后新端读写及完整性，不代替真实用户端到端证明。
 - 同镜像上线验收：对账收据、主槽、容器 ID、挂载和容器自身 `/healthz.turnRuntime`。处于 busy 时应保持原容器。换代时须有旧 ID 退休、新 ID 就绪、同用户仅一个 active Docker 写者，且原任务、工具和结算无重复；不把 desktop 记录当作第二个 Docker 写者。
-- 定向测试见 v3StaleRuntimeRoll、v3StaleRuntimeRollPgLock、v3IdleSweep 和 userChatBridge。真实变更验收要记录前后不同的 Docker Image 和容器 ID、同一用户只有一个 active 写者、旧回合唯一终态、双标签页连接和新消息唯一投递，并核对结算。只有指针或 Master 已上线、镜像 ID 未变时，不得报告真实换镜像已完成。
+- 定向测试见 handoffVolumes、runtimeRecycleDrain、v3StaleRuntimeRoll、v3StaleRuntimeRollPgLock、v3IdleSweep 和 userChatBridge。真实变更验收要记录前后不同的 Docker Image 和容器 ID、同一用户只有一个 active 写者、旧回合唯一终态、双标签页连接和新消息唯一投递，并核对结算。只有指针或 Master 已上线、镜像 ID 未变时，不得报告真实换镜像已完成。

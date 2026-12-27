@@ -24,6 +24,12 @@ export async function withTurnStream<T>(
   }
 }
 
+// For an independently verified protocol only, retain the resident parser
+// and all resident session code. Selection never comes from a global pointer.
+export function withPinnedProgram<T>(owner: object, program: CodexTurnProgram | undefined, run: () => Promise<T>) {
+  return program ? withTurnStream(owner, CcbMessageParser, run, program) : run()
+}
+
 type StreamOptions = ConstructorParameters<Stream>[0]
 
 export function openTurnStream(options: StreamOptions): CcbMessageParser {

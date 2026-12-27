@@ -49,6 +49,8 @@ import {
 } from "../agent-sandbox/index.js";
 import { SYNTHETIC_EVAL_MANIFEST_LABEL } from "../agent-sandbox/syntheticEvalOverlay.js";
 import { makeImageHandoff, matchesImageReceipt } from "../agent-sandbox/v3ImageHandoff.js";
+import { buildDrainRequestHeaders, parseDrainResponseJson } from "../agent-sandbox/v3retireCleanup.js";
+import { getV3ContainerStatus } from "../agent-sandbox/v3supervisor.js";
 import { makeUidSingleflight } from "../agent-sandbox/ensureContainerSingleflight.js";
 import {
   atImageBoundary, cancelImageReservation, imageBoundaryEdge, noteImageTurnEnd, registerImagePeer,
@@ -213,6 +215,8 @@ class StaleRollFakePool {
     if (/^COMMIT/i.test(trimmed)) {
       this.inTx = false;
       this.eventLog.push("COMMIT");
+      // A lost COMMIT reply cannot undo an already committed mark.
+      this.rollbackCallbacks = [];
       this.onAfterCommit?.();
       return { rowCount: 0, rows: [] };
     }
@@ -591,8 +595,6 @@ class StaleRollFakePool {
         if (/^ROLLBACK/i.test(trimmed)) {
           for (const fn of this.rollbackCallbacks.reverse()) fn();
           this.rollbackCallbacks = [];
-        } else if (/^COMMIT/i.test(trimmed)) {
-          this.rollbackCallbacks = [];
         }
         return res;
       },
@@ -805,8 +807,9 @@ interface RealContainerGatewayHarness {
   sleep: (ms: number) => Promise<void>;
   getPrepareCount: () => number;
   getRetireCount: () => number;
-  attemptCoordinator: (options?: { ownerToken?: string; mode?: "prepare" | "retire" }) => Promise<
-    | { ok: true; status: 200; drainTtlMs: number; supportsRetire?: true; retired?: true }
+  getCancelCount: () => number;
+  attemptCoordinator: (options?: { ownerToken?: string; mode?: "prepare" | "retire" | "cancel" }) => Promise<
+    | { ok: true; status: 200; drainTtlMs: number; supportsRetire?: true; retired?: true; supportsCancel?: true; cancelled?: true }
     | { ok: false; status: 409 | 503; reason: string }
   >;
 }
@@ -837,8 +840,8 @@ async function createRealContainerGatewayHarness(
       freezeDelegateDispatch?: (holder: string, expiresAt?: number) => void;
       thawDelegateDispatch?: (holder: string) => void;
     }) => {
-      attempt: (options?: { ownerToken?: string; mode?: "prepare" | "retire" }) => Promise<
-        | { ok: true; status: 200; drainTtlMs: number; supportsRetire?: true; retired?: true }
+      attempt: (options?: { ownerToken?: string; mode?: "prepare" | "retire" | "cancel" }) => Promise<
+        | { ok: true; status: 200; drainTtlMs: number; supportsRetire?: true; retired?: true; supportsCancel?: true; cancelled?: true }
         | { ok: false; status: 409 | 503; reason: string }
       >;
     };
@@ -874,6 +877,7 @@ async function createRealContainerGatewayHarness(
   let gatewayUntil = 0;
   let prepareCount = 0;
   let retireCount = 0;
+  let cancelCount = 0;
   let dropRetireTransport = false;
 
   const sm = new smMod.SessionManager({
@@ -953,6 +957,8 @@ async function createRealContainerGatewayHarness(
       if (options?.mode === "retire") {
         retireCount++;
         if (dropRetireTransport) return "failed";
+      } else if (options?.mode === "cancel") {
+        cancelCount++;
       } else {
         prepareCount++;
       }
@@ -965,6 +971,8 @@ async function createRealContainerGatewayHarness(
           httpStatus: 200,
           ...(d.supportsRetire ? { supportsRetire: true } : {}),
           ...(d.retired ? { retired: true } : {}),
+          ...(d.supportsCancel ? { supportsCancel: true } : {}),
+          ...(d.cancelled ? { cancelled: true } : {}),
         });
         return "accepted";
       }
@@ -989,6 +997,7 @@ async function createRealContainerGatewayHarness(
     },
     getPrepareCount: () => prepareCount,
     getRetireCount: () => retireCount,
+    getCancelCount: () => cancelCount,
     attemptCoordinator: (options) => coordinator.attempt(options),
   };
 }
@@ -1080,6 +1089,14 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       canPark = false;
       assert.equal((await run(91311n)).containerId, 9_000_001_311);
       canPark = true;
+      // A fresh PG idle observation alone must never authorize retirement
+      // when the five mounts of the active writer cannot be established.
+      deps.protectLocalVolumes = true;
+      assert.equal((await run(91311n)).containerId, row.id);
+      assert.deepEqual(held, []);
+      assert.equal(row.update_required, false);
+      assert.equal(rig.stopped.length, 0);
+      deps.protectLocalVolumes = false;
       gateway.setActiveTurns(1);
       assert.equal((await run(91311n)).containerId, 9_000_001_311);
       assert.deepEqual(held, ["hold", "release"]);
@@ -1091,8 +1108,10 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       assert.equal(gateway.getRetireCount(), 0);
       assert.equal(rig.stopped.length, 0);
       assert.deepEqual(held, ["hold", "release", "hold", "release"]);
+      assert.equal(gateway.getCancelCount(), 1);
+      assert.equal(gateway.isDelegateDispatchFrozen(), false);
+      // No clock advancement: the next generation can prepare immediately.
       pool.onBeforeCommit = undefined;
-      gateway.advanceClock(DRAIN_FENCE_TTL_MS + 1);
       pointer = JSON.stringify(receipt);
       await deps.imageHandoff.discover(1);
       assert.ok(joined);
@@ -1111,6 +1130,71 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       assert.equal(pool.rows.filter(r => r.state === "active").length, 1);
     } finally {
       unregister?.();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("image cancel requires explicit capability and a distinct complete ACK", () => {
+    const prepare = { ok: true, supportsRetire: true, drainTtlMs: DRAIN_FENCE_TTL_MS };
+    const ack = { ok: true, cancelled: true, drainTtlMs: 0 };
+    const parse = (p: object) => parseDrainResponseJson(JSON.stringify(p), 200);
+    assert.equal(parse(prepare)?.supportsCancel, undefined, "older gateway");
+    assert.equal(parse({ ...prepare, supportsCancel: true })?.supportsCancel, true);
+    assert.equal(parse({ ...prepare, supportsCancel: true, renewed: true })?.supportsCancel, undefined);
+    assert.equal(parse(ack)?.cancelled, true);
+    for (const invalid of [{ ok: false }, { retired: true }, { renewed: true }, { reason: "active_turn" },
+      { supportsRetire: true }, { supportsCancel: true }, { drainTtlMs: DRAIN_FENCE_TTL_MS }]) {
+      assert.equal(parse({ ...ack, ...invalid })?.cancelled, undefined);
+    }
+    assert.equal(parseDrainResponseJson('{"ok":true,"cancelled":true', 200), undefined);
+    const headers = buildDrainRequestHeaders("test-bridge", 19, "image:19:a", "cancel");
+    assert.equal(headers["x-openclaude-drain-mode"], "cancel");
+    assert.equal(headers["x-openclaude-drain-owner"], "image:19:a");
+  });
+
+  test("image handoff: ambiguous COMMIT never cancels its prepare or releases input to old writer", async () => {
+    const root = mkdtempSync(join(tmpdir(), "image-ambiguous-"));
+    const rev = "fe0022334455";
+    const bundle = join(root, "bundles", rev);
+    mkdirSync(bundle, { recursive: true });
+    symlinkSync("bundles/" + rev, join(root, "current"));
+    const id = 9_000_001_315;
+    const uid = 91315;
+    const cid = makeDockerId(id);
+    const pool = new StaleRollFakePool();
+    const row = pool.seedContainer({ id, userId: uid, hostUuid: TEST_HOST_UUID,
+      dockerId: cid, createdMinAgo: 1, lastWsMinAgo: 0 });
+    const rig = makeMultiDocker({ [cid]: {
+      imageId: "sha256:" + "2".repeat(64), labels: { "com.openclaude.v3.uid": String(uid) },
+    } }, pool.eventLog);
+    const gateway = await createRealContainerGatewayHarness();
+    const deps: V3SupervisorDeps = {
+      docker: rig.docker, pool: pool as unknown as Pool, image: TEST_IMAGE, selfHostId: TEST_HOST_UUID,
+      runtimeTuple: desiredTuple({ bundlePath: bundle, bundleResolvedPath: bundle, bundleRev: rev,
+        platformRoot: root, runtimeSymlinkMount: false }),
+      adminRuntimeRecycleDrain: gateway.drainAdapter,
+    };
+    const pointer = JSON.stringify({ version: 1, imageReady: true, image: DESIRED_IMAGE_ID, release: DESIRED_RELEASE_NAME,
+      boot: DESIRED_BOOT_HASH, bundle: rev, abi: "a".repeat(64), sha256: "b".repeat(64) });
+    const handoff = makeImageHandoff(deps, "/live", async () => {}, async () => pointer);
+    const held: string[] = [];
+    const off = registerImagePeer(id, {
+      idle: () => true, hold: () => held.push("hold"), release: () => held.push("release"),
+      replace: () => held.push("replace"),
+    });
+    try {
+      const current = await getV3ContainerStatus(deps, uid);
+      assert.ok(current);
+      pool.onAfterCommit = () => { throw new Error("COMMIT response lost"); };
+      await assert.rejects(handoff.retire(current), /COMMIT response lost/);
+      assert.equal(row.update_required, true);
+      assert.deepEqual(held, ["hold", "replace"]);
+      assert.equal(gateway.getCancelCount(), 0);
+      assert.equal(gateway.getRetireCount(), 0);
+      assert.equal(gateway.isDelegateDispatchFrozen(), true);
+      assert.equal(rig.stopped.length, 0);
+    } finally {
+      off?.();
       rmSync(root, { recursive: true, force: true });
     }
   });

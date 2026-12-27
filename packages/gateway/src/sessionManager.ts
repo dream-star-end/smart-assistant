@@ -1,3 +1,4 @@
+import { withPinnedProgram } from './engine/turnStreamOwner.js'
 import { enginePreheatDeadlineMs, workspaceSettings } from './settings/sessionPolicy.js'
 import { turnRuntimeBase } from './gatewayRuntimeSettings.js'
 import { snapshotPeekProjection, startTurnRuntime, turnRuntime, type TurnCore } from './session/turnGeneration.js'
@@ -890,7 +891,8 @@ export class SessionManager {
     modelSwitchTransition?: AgentSession['_modelSwitchTransition'],
     grokExecutionDescriptor?: GrokExecutionDescriptor, attemptOutcome?: { terminalPersisted: boolean; terminalPromise?: Promise<void> },
   ): Promise<void> {
-    return (turnRuntime()?.pinned() ?? bootCore)._runOneTurn.call(
+    const runtime = turnRuntime()
+    const invoke = () => (runtime?.pinned() ?? bootCore)._runOneTurn.call(
       this as unknown as TurnRunnerHost,
       session,
       userTextOrBlocks,
@@ -918,6 +920,7 @@ export class SessionManager {
       modelSwitchTransition,
       grokExecutionDescriptor, attemptOutcome,
     )
+    return withPinnedProgram(session, runtime?.pinnedProgram(), invoke)
   }
 
   interrupt(sessionKey: string, reason: 'user' | 'system' = 'system'): boolean {
