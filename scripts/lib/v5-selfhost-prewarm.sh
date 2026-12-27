@@ -100,6 +100,15 @@ prewarm_host_idle() (
   local slots="${OC_HOST_GATE_SLOTS_DIR:-/run/oc-host-cmd/slots}"
   local psi="${OC_V5_PREWARM_PRESSURE_DIR:-/proc/pressure}" file kind avg rest limit seen
   [[ -d "$slots" && ! -L "$slots" && -r "$slots" && -x "$slots" ]] || return 1
+  # OCV5-1660. An independent compiler ticket may be the only queue evidence.
+  # Match the gate's lock order: heavy -> joint. Never probe a new ticket
+  # between its creator's open and flock, even with a shared probe.
+  local selector="$slots/heavy.admission" selector_fd=""
+  if [[ -e "$selector" || -L "$selector" ]]; then
+    [[ -f "$selector" && ! -L "$selector" ]] || return 1
+    exec {selector_fd}<"$selector" || return 1
+    flock -s -n "$selector_fd" || return 1
+  fi
   # During the final check we own prepare.lock. A concurrent selector
   # must either finish before this probe (including a held slot without
   # .meta), or account for the artifact lock in its own budget.
@@ -107,6 +116,19 @@ prewarm_host_idle() (
   exec 7>>"$slots/joint.admission" || return 1
   flock -n 7 || return 1
   [[ "$slots/joint.admission" -ef /proc/self/fd/7 ]] || return 1
+  if [[ -n "$selector_fd" ]]; then
+    [[ ! -L "$selector" && "$selector" -ef "/proc/self/fd/$selector_fd" ]] || return 1
+  else
+    [[ ! -e "$selector" && ! -L "$selector" ]] || return 1
+  fi
+  for file in "$slots"/compiler.queue.*; do
+    [[ -e "$file" || -L "$file" ]] || continue
+    [[ -n "$selector_fd" && -f "$file" && ! -L "$file" &&
+       "${file##*/}" =~ ^compiler\.queue\.[0-9]{16}-g-[0-9]+-[0-9]+$ ]] || return 1
+    # Empty tickets are valid. Ignore abandoned names but never remove them.
+    flock -s -n 6 6<"$file" || return 1
+  done
+  if [[ -n "$selector_fd" ]]; then exec {selector_fd}<&-; fi
   for file in "$slots"/{heavy,medium}-*.lock; do
     [[ -e "$file" || -L "$file" ]] || continue
     [[ -f "$file" && ! -L "$file" ]] || return 1

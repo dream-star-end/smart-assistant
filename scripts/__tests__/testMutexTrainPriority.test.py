@@ -407,6 +407,190 @@ subprocess.Popen([*sys.argv[1:], str(os.getpid())], pass_fds=(8,))
                 "OC_HOST_WAIT_TIMEOUT_SEC": timeout, "OC_HOST_POLL_INTERVAL_SEC": "0.05",
                 "OC_HOST_OOM_SCORE_ADJ_FILE": str(self.root / "oom"), "OC_HOST_SYSTEMD_RUN_BIN": "none"}
 
+    def pair_fixture(self):
+        # Real gate, processes, locks and SQLite. Only procfs samples and
+        # systemd's per-scope files are local fixtures, never host resources.
+        self.gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
+        self.slots = self.root / "slots"
+        self.slots.mkdir()
+        self.slice = self.root / "cgroup/oc.slice/oc-host.slice/oc-host-cmd.slice"
+        self.slice.mkdir(parents=True)
+        self.mib = 1024 * 1024
+        self.sample = {}
+        for name, mb in (("memory.current", 1152), ("memory.swap.current", 0),
+                         ("memory.high", 7168), ("memory.max", 9216)):
+            self.sample[self.slice / name] = str(mb * self.mib)
+        self.sample[self.slice / "cpu.max"] = "1200000 100000"
+        self.sample[self.root / "vmstat"] = "pswpin 15\npswpout 20"
+        (self.root / "pressure").mkdir()
+        for kind in ("cpu", "io", "memory"):
+            line = ("some" if kind == "cpu" else "full") + " avg10=0.00 avg60=0.00 avg300=0.00 total=0"
+            self.sample[self.root / "pressure" / kind] = self.sample[self.slice / (kind + ".pressure")] = line
+        for f, v in self.sample.items():
+            f.write_text(v + "\n")
+        self.runner = self.root / "bin/scope"
+        self.runner.write_text("""#!/bin/bash
+set -eu
+while [[ $# -gt 0 ]]; do
+  case $1 in --unit=*) unit=${1#--unit=} ;; --) shift; break ;; esac
+  shift
+done
+scope="$FIXTURE_SLICE/$unit.scope"
+mkdir "$scope"
+echo $$ >"$scope/cgroup.procs"
+echo 1073741824 >"$scope/memory.current"
+echo 1237319680 >"$scope/memory.peak"
+trap 'echo -n >"$scope/cgroup.procs"' EXIT
+"$@"
+""")
+        self.runner.chmod(0o755)
+        self.base = self.root / "oc-v5-data-u3/_data/workspace"
+        for key in "abc":
+            t = self.base / ("wt-" + key)
+            (t / "node_modules/.bin").mkdir(parents=True)
+            (t / ".git").touch()
+            (t / ".v5-worktree-cache.json").write_text(
+                json.dumps(dict(head=key * 40, fresh=0, method="symlink")))
+            cli = t / "node_modules/.bin/tsc"
+            cli.write_text("""#!/bin/bash
+echo "$NODE_OPTIONS" >> started
+for i in {1..2400}; do
+  [[ ${HOLD:-0} == 1 && ! -f finish ]] || exit 0
+  sleep .05
+done
+exit 91
+""")
+            cli.chmod(0o755)
+        shutil.copy2(cli, self.root / "bin/npm")
+        self.env.update(PATH=str(self.runner.parent) + ":" + self.env["PATH"],
+                        FIXTURE_SLICE=str(self.slice), OC_HOST_CGROUP_ROOT=str(self.root / "cgroup"),
+                        OC_HOST_SYSTEMCTL_BIN="none", OC_HOST_WATCHDOG_INTERVAL_SEC="0.1")
+
+    def pair_job(self, key, command="./node_modules/.bin/tsc -b", hold=False, **extra):
+        env = self.gate_env(f"cd {self.base}/wt-{key} && {command}", "12" if hold else "0")
+        (self.root / "meminfo").write_text(
+            f"MemAvailable: {extra.pop('available', 11264) * 1024} kB\nSwapTotal: 4194304 kB\nSwapFree: 3145728 kB\n")
+        env.update(OC_HOST_SYSTEMD_RUN_BIN=str(self.runner), HOLD=str(int(hold)))
+        env.update(extra)
+        if not hold:
+            (self.slots / "heavy.swap").write_text(f"{int(time.time()) - 1} 35 0\n")
+            return subprocess.run(self.gate, cwd=self.root, env=env, text=True, capture_output=True, timeout=8)
+        return self.start(self.gate, self.root / (key + ".log"), env)
+
+    def pair_holder(self):
+        self.pair_fixture()
+        proc = self.pair_job("a", "node_modules/.bin/tsc -b", hold=True)
+        self.until((self.base / "wt-a/started").exists, "missing first compiler")
+        meta = self.slots / "heavy-1.meta"
+        self.assertIn("compiler_heap_mb=4608", meta.read_text())
+        self.assertIn("--max-old-space-size=4608", (self.base / "wt-a/started").read_text())
+        # Move only the fixture start back to avoid sleeping on the startup guard.
+        data = dict(row.split("=", 1) for row in meta.read_text().splitlines())
+        data["compiler_start_ms"] = str(int(data["compiler_start_ms"]) - 3000)
+        meta.write_text("".join(f"{k}={v}\n" for k, v in data.items()))
+        return proc
+
+    def release_pair(self, proc, key):
+        (self.base / f"wt-{key}/finish").touch()
+        self.assertEqual(proc.wait(timeout=6), 0, (self.root / (key + ".log")).read_text())
+
+    def test_dynamic_compiler_pair_and_contraction(self):
+        first = self.pair_holder()
+        # Healthy host; two default large heaps cannot share the 9 GiB cap.
+        for cmd in ("node_modules/.bin/tsc -b", "npm run typecheck", "npm run bundle",
+                    "./node_modules/.bin/tsc -b && true"):
+            self.assertEqual(self.pair_job("b", cmd).returncode, 75, cmd)
+        self.assertEqual(self.pair_job("a").returncode, 75)
+        (self.base / "wt-alias").symlink_to(self.base / "wt-a")
+        self.assertEqual(self.pair_job("alias").returncode, 75)
+        # Resource recovery must start the same queued process only once.
+        psi = self.root / "pressure/io"
+        psi.write_text("full avg10=4.00\n")
+        second = self.pair_job("b", hold=True)
+        self.until(lambda: list(self.slots.glob("compiler.queue.*")), "no compiler ticket")
+        self.assertFalse((self.base / "wt-b/started").exists())
+        psi.write_text(self.sample[psi] + "\n")
+        self.until((self.base / "wt-b/started").exists, "second compiler not admitted")
+        self.assertEqual(len(list(self.slots.glob("heavy-*.meta"))), 2)
+        self.assertEqual((self.base / "wt-b/started").read_text().splitlines(), ["--max-old-space-size=3072"])
+        self.assertEqual(self.pair_job("c").returncode, 75)
+        for kind in ("medium", "heavy"):
+            cmd = {**self.gate_env("true", "0"), "OC_HOST_CLASS": kind}
+            probe = subprocess.run(self.gate, env=cmd, cwd=self.root, text=True, capture_output=True)
+            self.assertEqual(probe.returncode, 75, probe.stderr)
+        psi.write_text("full avg10=12.00\n")
+        self.assertIsNone(first.poll())
+        self.assertIsNone(second.poll())
+        self.release_pair(second, "b")
+        self.assertEqual(self.pair_job("c").returncode, 75)
+        self.assertFalse((self.base / "wt-c/started").exists())
+        psi.write_text(self.sample[psi] + "\n")
+        allowed = self.pair_job("c", "npm run typecheck --workspace packages/web-react")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.release_pair(first, "a")
+        self.assertFalse(list(self.slots.glob("compiler.queue.*")))
+
+    def test_dynamic_compiler_pair_denies_unproven_capacity(self):
+        first = self.pair_holder()
+        def denied(**kwargs):
+            p = self.pair_job("b", **kwargs)
+            self.assertEqual(p.returncode, 75, (kwargs, p.stdout, p.stderr))
+            self.assertFalse((self.base / "wt-b/started").exists())
+        denied(available=7540)
+        denied(OC_HOST_COMPILER_PAIR="0")
+        denied(OC_HOST_DETACH="1")
+        denied(OC_HOST_SYSTEMD_RUN_BIN="none")
+        denied(NODE_OPTIONS="--max-old-space-size=4096")
+        stamp = self.base / "wt-b/.v5-worktree-cache.json"
+        previous = stamp.read_text()
+        stamp.write_text((self.base / "wt-a/.v5-worktree-cache.json").read_text())
+        denied()
+        stamp.write_text(previous)
+        meta = self.slots / "heavy-1.meta"
+        original = meta.read_text()
+        for key in ("compiler_heap_mb", "compiler_tree", "compiler_family", "scope_unit", "child_start_ticks", "compiler_start_ms"):
+            meta.write_text("".join(s for s in original.splitlines(True) if not s.startswith(key + "=")))
+            denied()
+        meta.write_text(original)
+        [scope] = self.slice.glob("*.scope")
+        holder_pids = scope / "cgroup.procs"
+        before = holder_pids.read_text()
+        holder_pids.write_text("1\n")
+        denied()
+        holder_pids.write_text(before)
+        with self.lock(self.slots / "medium-2.lock"):
+            denied()
+        with self.lock(self.slots / "heavy-7.lock"):
+            denied()
+        for file, value in ((self.slice / "memory.max", str(8192 * self.mib)),
+                            (self.slice / "memory.high", str(4096 * self.mib)),
+                            (self.slice / "memory.swap.current", str(256 * self.mib)),
+                            (self.slice / "memory.current", str(2024 * self.mib)),
+                            (self.slice / "cpu.max", "300000 100000"),
+                            (self.slice / "memory.pressure", "full avg10=1.00"),
+                            (self.root / "pressure/cpu", "some avg10=33.00"),
+                            (self.root / "pressure/io", "malformed"),
+                            (self.root / "vmstat", "pswpout 50000"),
+                            (self.root / "vmstat", "pswpin 50000\npswpout 0")):
+            with self.subTest(file=file, value=value):
+                file.write_text(value + "\n")
+                denied()
+                file.unlink()
+                denied()
+                file.write_text(self.sample[file] + "\n")
+        with self.lock(self.deploy):
+            denied()
+        with self.lock(self.prepare):
+            denied()
+        self.train("building")
+        denied()
+        with self.database() as db:
+            db.execute("UPDATE train SET status='committed'")
+        self.assertIsNone(first.poll())
+        allowed = self.pair_job("b")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+        self.release_pair(first, "a")
+
     def test_personal_root_ts_budget_survives_seed_and_preserves_admission(self):
         gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
         tree = self.root / "oc-v5-data-u3/_data/workspace/wt-root"
