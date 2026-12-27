@@ -1815,3 +1815,371 @@ test('focus takes a newer cross-device choice, but not over an unsaved local cli
   expect(f.result.current.collabSaveError).toBeTruthy()
   f.unmount()
 })
+
+test('OCV5-1656: draft first-send swarm fallback persists solo and prevents repeat toasts on follow-up turns', async () => {
+  localStorage.clear()
+  const DRAFT = '11111111-1111-4111-8111-111111111656'
+  vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue({
+    rev: 7,
+    defaultMode: 'swarm',
+    defaultAdvisorModel: null,
+    session: { mode: 'swarm', advisorModel: null, configVersion: 'v1:swarm:', source: 'default' },
+  })
+  const putCollab = vi.spyOn(api, 'putCollaborationConfig').mockImplementation(async (_auth, body) => ({
+    rev: (body.expectedRev ?? 7) + 1,
+    defaultMode: body.asDefault ? body.mode : 'swarm',
+    defaultAdvisorModel: null,
+    session: { mode: body.mode, advisorModel: null, configVersion: `v1:${body.mode}:`, source: 'session' },
+  }))
+  const send = vi.fn().mockResolvedValue(true)
+  const ensureServerSession = vi.fn().mockResolvedValue(true)
+  const toast = vi.fn()
+  const auth = createMemoryAuthSession(() => {}, 'fixture')
+  const authRef = { current: auth }
+  const agent = { id: 'main', name: '全能助手', description: '' }
+  const models: PublicModel[] = [
+    { id: 'gpt-6.3-astra-400k', display_name: 'GPT-6.3-Astra 400K', engine: 'codex' },
+  ]
+  const noop = () => {}
+  const sockRef = {
+    current: {
+      send,
+      ensureSession: noop,
+      setSessionModel: noop,
+      ensureServerSession,
+      getMessages: () => [],
+      getSession: () => undefined,
+    } as unknown as UseChatSocket,
+  }
+
+  const f = renderHook(() => {
+    const [activeId, setActiveId] = useState<string | undefined>(undefined)
+    const [sessions, setSessions] = useState<Session[]>([])
+    const collab = useSessionModelAndCollab({
+      activeId,
+      modelId: 'gpt-6.3-astra-400k',
+      auth,
+      agent,
+      demo: false,
+      models,
+      modelPrefs: {},
+      modelSwitchPreparing: false,
+      sessions,
+      confirmDialog: async () => true,
+      handleNew: noop,
+      queueModelPatch: noop,
+      resetSessionList: noop,
+      sessionsResetRef: { current: noop },
+      setModelId: noop,
+      setModelSwitchPreparing: noop,
+      setSessions,
+      sockRef,
+      toast,
+    })
+    const composer = useComposerSend({
+      activeId,
+      agent,
+      applyCollabDoc: collab.applyCollabDoc,
+      auth,
+      authRef,
+      boardOpen: false,
+      collabAsDefault: collab.collabAsDefault,
+      collabEpochRef: collab.collabEpochRef,
+      collabUi: collab.collabUi,
+      promoteDraftCollab: collab.promoteDraftCollab,
+      contextTier: '300k',
+      demo: false,
+      draftProjectId: null,
+      draftProjectRef: { current: null },
+      draftSessionId: DRAFT,
+      modelId: 'gpt-6.3-astra-400k',
+      models,
+      newSessionInProject: noop,
+      preferenceEffort: undefined,
+      projectHome: null,
+      publicCfg: { auth: true } as never,
+      queueModelPatch: noop,
+      selectedSessionIdRef: { current: activeId },
+      sendImplicitRatingRef: { current: null },
+      sendScrollRef: { current: null },
+      serviceTier: null,
+      sessionEffort: undefined,
+      sessions,
+      setActiveId,
+      setBoardOpen: noop,
+      setBusy: noop,
+      setChatError: noop,
+      setCollabSaveError: collab.setCollabSaveError,
+      setCollabUi: collab.setCollabUi,
+      setDraftProject: noop,
+      setImageAnnotationSource: noop,
+      setMessages: noop,
+      setSessions,
+      setStreamText: noop,
+      sockRef,
+      stopPreparing: noop,
+      stopRef: { current: false },
+      toast,
+      user: { id: 'u3', displayName: 'U', roles: ['user'] },
+    })
+    return { activeId, collab, composer }
+  })
+
+  await waitFor(() => expect(f.result.current.collab.collabMode).toBe('swarm'))
+  await act(async () => {
+    expect(await f.result.current.composer.send('微重构我看运行失败了')).toBe(true)
+  })
+  expect(toast).toHaveBeenCalledTimes(1)
+  expect(toast).toHaveBeenCalledWith('当前模型暂不支持蜂群模式，本次已按单人模式发送', 'info')
+  await waitFor(() => expect(putCollab).toHaveBeenCalled())
+  expect(putCollab).toHaveBeenLastCalledWith(
+    auth,
+    expect.objectContaining({ sessionId: DRAFT, mode: 'solo', advisorModel: null }),
+  )
+  expect(putCollab.mock.calls[0]?.[1]?.asDefault).toBeUndefined()
+  await waitFor(() => expect(f.result.current.collab.collabMode).toBe('solo'))
+
+  // Follow-up turn in the same session stays solo with zero fallback toast
+  toast.mockClear()
+  putCollab.mockClear()
+  await act(async () => {
+    expect(await f.result.current.composer.send('第二轮追问')).toBe(true)
+  })
+  expect(toast).not.toHaveBeenCalled()
+  expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ collabMode: 'solo' }))
+  f.unmount()
+  localStorage.clear()
+})
+
+test('OCV5-1656: existing non-Antigravity session with residual swarm converges to solo on send', async () => {
+  localStorage.clear()
+  const SID = 'web-legacy-gpt-swarm'
+  vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue({
+    rev: 12,
+    defaultMode: 'swarm',
+    defaultAdvisorModel: null,
+    session: { mode: 'swarm', advisorModel: null, configVersion: 'v1:swarm:', source: 'session' },
+  })
+  const putCollab = vi.spyOn(api, 'putCollaborationConfig').mockImplementation(async (_auth, body) => ({
+    rev: 13,
+    defaultMode: 'swarm',
+    defaultAdvisorModel: null,
+    session: { mode: body.mode, advisorModel: null, configVersion: `v1:${body.mode}:`, source: 'session' },
+  }))
+  const send = vi.fn().mockResolvedValue(true)
+  const toast = vi.fn()
+  const auth = createMemoryAuthSession(() => {}, 'fixture')
+  const authRef = { current: auth }
+  const agent = { id: 'main', name: '全能助手', description: '' }
+  const models: PublicModel[] = [
+    { id: 'gpt-6.3-astra-400k', display_name: 'GPT-6.3-Astra 400K', engine: 'codex' },
+  ]
+  const noop = () => {}
+  const sockRef = {
+    current: {
+      send,
+      ensureSession: noop,
+      setSessionModel: noop,
+      ensureServerSession: vi.fn().mockResolvedValue(true),
+      getMessages: () => [],
+      getSession: () => undefined,
+    } as unknown as UseChatSocket,
+  }
+
+  const f = renderHook(() => {
+    const [sessions, setSessions] = useState<Session[]>([
+      { id: SID, title: '旧会话', ownerUserId: 'u3', updatedAt: '', messageCount: 1, modelId: 'gpt-6.3-astra-400k' },
+    ])
+    const collab = useSessionModelAndCollab({
+      activeId: SID,
+      modelId: 'gpt-6.3-astra-400k',
+      auth,
+      agent,
+      demo: false,
+      models,
+      modelPrefs: {},
+      modelSwitchPreparing: false,
+      sessions,
+      confirmDialog: async () => true,
+      handleNew: noop,
+      queueModelPatch: noop,
+      resetSessionList: noop,
+      sessionsResetRef: { current: noop },
+      setModelId: noop,
+      setModelSwitchPreparing: noop,
+      setSessions,
+      sockRef,
+      toast,
+    })
+    const composer = useComposerSend({
+      activeId: SID,
+      agent,
+      applyCollabDoc: collab.applyCollabDoc,
+      auth,
+      authRef,
+      boardOpen: false,
+      collabAsDefault: collab.collabAsDefault,
+      collabEpochRef: collab.collabEpochRef,
+      collabUi: collab.collabUi,
+      promoteDraftCollab: collab.promoteDraftCollab,
+      contextTier: '300k',
+      demo: false,
+      draftProjectId: null,
+      draftProjectRef: { current: null },
+      draftSessionId: SID,
+      modelId: 'gpt-6.3-astra-400k',
+      models,
+      newSessionInProject: noop,
+      preferenceEffort: undefined,
+      projectHome: null,
+      publicCfg: { auth: true } as never,
+      queueModelPatch: noop,
+      selectedSessionIdRef: { current: SID },
+      sendImplicitRatingRef: { current: null },
+      sendScrollRef: { current: null },
+      serviceTier: null,
+      sessionEffort: undefined,
+      sessions,
+      setActiveId: noop,
+      setBoardOpen: noop,
+      setBusy: noop,
+      setChatError: noop,
+      setCollabSaveError: collab.setCollabSaveError,
+      setCollabUi: collab.setCollabUi,
+      setDraftProject: noop,
+      setImageAnnotationSource: noop,
+      setMessages: noop,
+      setSessions,
+      setStreamText: noop,
+      sockRef,
+      stopPreparing: noop,
+      stopRef: { current: false },
+      toast,
+      user: { id: 'u3', displayName: 'U', roles: ['user'] },
+    })
+    return { collab, composer }
+  })
+
+  await waitFor(() => expect(f.result.current.collab.collabMode).toBe('swarm'))
+  await act(async () => {
+    expect(await f.result.current.composer.send('继续查一下')).toBe(true)
+  })
+  expect(toast).toHaveBeenCalledWith('当前模型暂不支持蜂群模式，本次已按单人模式发送', 'info')
+  await waitFor(() => expect(putCollab).toHaveBeenCalled())
+  expect(putCollab).toHaveBeenCalledWith(
+    auth,
+    expect.objectContaining({ sessionId: SID, mode: 'solo', advisorModel: null }),
+  )
+  expect(putCollab.mock.calls[0]?.[1]?.asDefault).toBeUndefined()
+  await waitFor(() => expect(f.result.current.collab.collabMode).toBe('solo'))
+
+  toast.mockClear()
+  await act(async () => {
+    expect(await f.result.current.composer.send('再问一条')).toBe(true)
+  })
+  expect(toast).not.toHaveBeenCalled()
+  f.unmount()
+  localStorage.clear()
+})
+
+test('OCV5-1656: checking default during swarm fallback saves solo as default; switching between non-Antigravity models clears residual swarm silently', async () => {
+  vi.spyOn(api, 'getCollaborationConfig').mockResolvedValue({
+    rev: 5,
+    defaultMode: 'swarm',
+    defaultAdvisorModel: null,
+    session: { mode: 'swarm', advisorModel: null, configVersion: 'v1:swarm:', source: 'default' },
+  })
+  const putCollab = vi.spyOn(api, 'putCollaborationConfig').mockResolvedValue({
+    rev: 6,
+    defaultMode: 'solo',
+    defaultAdvisorModel: null,
+    session: { mode: 'solo', advisorModel: null, configVersion: 'v1:solo:', source: 'session' },
+  })
+  const toast = vi.fn()
+  const disableSwarm = vi.fn()
+  const auth = createMemoryAuthSession(() => {}, 'fixture')
+  const models: PublicModel[] = [
+    { id: 'gpt-6.3-astra', display_name: 'GPT-6.3-Astra', engine: 'codex' },
+    { id: 'gpt-6.3-astra-400k', display_name: 'GPT-6.3-Astra 400K', engine: 'codex' },
+  ]
+  const noop = () => {}
+  const sockRef = {
+    current: {
+      ensureServerSession: async () => true,
+      setSessionModel: noop,
+      getMessages: () => [],
+      getSession: () => undefined,
+    } as unknown as UseChatSocket,
+  }
+
+  // 1) Switching between two non-Antigravity models clears residual swarm without a misleading "auto-disabled swarm" suffix
+  const switchHook = renderHook(() =>
+    useSessionModelAndCollab({
+      activeId: undefined,
+      modelId: 'gpt-6.3-astra',
+      auth,
+      agent: { id: 'main', name: 'Main', description: '' },
+      demo: false,
+      models,
+      modelPrefs: {},
+      modelSwitchPreparing: false,
+      sessions: [],
+      confirmDialog: async () => true,
+      handleNew: noop,
+      queueModelPatch: noop,
+      resetSessionList: noop,
+      sessionsResetRef: { current: noop },
+      getSwarmState: () => ({ swarmMode: false, swarmRunning: false, disableSwarm }),
+      setModelId: noop,
+      setModelSwitchPreparing: noop,
+      setSessions: noop,
+      sockRef,
+      toast,
+    }),
+  )
+  await waitFor(() => expect(switchHook.result.current.collabMode).toBe('swarm'))
+  await act(async () => {
+    await switchHook.result.current.selectModel('gpt-6.3-astra-400k')
+  })
+  expect(disableSwarm).toHaveBeenCalledTimes(1)
+  expect(toast).toHaveBeenLastCalledWith('已切换到 GPT-6.3-Astra 400K', 'success')
+  switchHook.unmount()
+
+  // 2) Ticking "also use as default" during swarm fallback saves solo as default immediately
+  const defaultHook = renderHook(() =>
+    useSessionModelAndCollab({
+      activeId: undefined,
+      modelId: 'gpt-6.3-astra-400k',
+      auth,
+      agent: { id: 'main', name: 'Main', description: '' },
+      demo: false,
+      models,
+      modelPrefs: {},
+      modelSwitchPreparing: false,
+      sessions: [],
+      confirmDialog: async () => true,
+      handleNew: noop,
+      queueModelPatch: noop,
+      resetSessionList: noop,
+      sessionsResetRef: { current: noop },
+      setModelId: noop,
+      setModelSwitchPreparing: noop,
+      setSessions: noop,
+      sockRef,
+      toast,
+    }),
+  )
+  await waitFor(() => expect(defaultHook.result.current.collabMode).toBe('swarm'))
+  await act(async () => {
+    defaultHook.result.current.setCollabAsDefault(true)
+  })
+  await waitFor(() => expect(putCollab).toHaveBeenCalled())
+  expect(putCollab).toHaveBeenCalledWith(auth, {
+    mode: 'solo',
+    advisorModel: null,
+    expectedRev: 5,
+    asDefault: true,
+  })
+  await waitFor(() => expect(defaultHook.result.current.collabMode).toBe('solo'))
+  defaultHook.unmount()
+})

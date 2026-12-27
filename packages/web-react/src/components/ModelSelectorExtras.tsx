@@ -929,12 +929,14 @@ function CollaborationExtrasSection({
       ? advisorBlockReason
       : advisorUnavailableReason || ADVISOR_UNAVAILABLE_REASON
     const swarmDisabled = !swarmSupported
-    const segBtnClass = (active: boolean) =>
+    const segBtnClass = (active: boolean, fallback = false) =>
       cn(
         'oc-btn-tactile oc-spring-press flex min-h-12 min-w-0 flex-col items-center justify-center gap-1 rounded-lg py-1.5 text-meta leading-tight transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-45',
         active
           ? 'oc-segmented-thumb font-semibold text-accent outline outline-1 -outline-offset-1 outline-accent/25'
-          : 'font-medium text-muted outline-none enabled:hover:text-fg',
+          : fallback
+            ? 'border border-dashed border-border-strong/90 bg-bg/70 font-medium text-fg/85 outline-none enabled:hover:border-accent/50 enabled:hover:text-fg'
+            : 'font-medium text-muted outline-none enabled:hover:text-fg',
       )
     const showInlineAdvisorDisabled =
       advisorDisabled && !(mode === 'advisor' && !advisorBlocked && visibleAdvisorModels.length === 0)
@@ -950,12 +952,17 @@ function CollaborationExtrasSection({
         >
           <button
             type="button"
-            aria-pressed={mode === 'solo'}
-            title="主模型独立完成"
+            aria-pressed={mode === 'solo' && !swarmFallbackToSolo}
+            title={
+              swarmFallbackToSolo
+                ? '当前默认是蜂群，本模型暂按单人发送；点击保存为单人模式'
+                : '主模型独立完成'
+            }
             data-collab-mode="solo"
             data-swarm-mode="solo"
+            data-fallback-solo={swarmFallbackToSolo ? 'true' : undefined}
             onClick={() => onSelectCollabMode('solo')}
-            className={segBtnClass(mode === 'solo')}
+            className={segBtnClass(mode === 'solo' && !swarmFallbackToSolo, swarmFallbackToSolo)}
           >
             <UserRound size={18} strokeWidth={1.65} aria-hidden="true" />
             <span className="truncate">单人</span>
@@ -1009,13 +1016,15 @@ function CollaborationExtrasSection({
         </fieldset>
 
         {swarmFallbackToSolo && (
-          <p
-            role="status"
+          <output
             data-testid="model-picker-swarm-unsupported-hint"
-            className="px-1 text-caption leading-snug text-muted"
+            className="block rounded-xl border border-border/75 bg-bg/65 px-2.5 py-2 text-caption leading-snug text-muted"
           >
-            当前模型不支持蜂群，暂按单人发送。点「单人」可保存此选择。
-          </p>
+            <span className="block font-medium text-fg/85">当前为默认蜂群（本模型暂按单人发送）</span>
+            <span className="mt-0.5 block">
+              点上方「单人」可将当前对话保存为单人，或直接勾选下方把新对话默认改为单人。
+            </span>
+          </output>
         )}
 
         {showInlineAdvisorDisabled && (
@@ -1080,7 +1089,6 @@ function CollaborationExtrasSection({
           <div className="px-1 pt-0.5">
             <Checkbox
               checked={!!collabAsDefault}
-              disabled={swarmFallbackToSolo && !collabAsDefault}
               onChange={(e) => onCollabAsDefaultChange(e.target.checked)}
               data-product-control
               label="同时设为新对话的默认协作方式"

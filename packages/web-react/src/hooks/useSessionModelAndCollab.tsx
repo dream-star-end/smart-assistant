@@ -253,16 +253,20 @@ export function useSessionModelAndCollab({
           setServiceTierRef.current(nextTier);
         }
         const liveSwarm = getSwarmStateRef.current?.();
-        const wasSwarmMode = liveSwarm
+        const wasSwarmActive = liveSwarm
           ? liveSwarm.swarmMode
-          : latestCollabModeRef.current === "swarm" || Boolean(latestSwarmModeRef.current);
+          : Boolean(latestSwarmModeRef.current) ||
+            (latestCollabModeRef.current === "swarm" && isAntigravityModelForUi(modelId, models));
+        const hasResidualSwarmCollab = latestCollabModeRef.current === "swarm";
+        const targetSupportsSwarm = isAntigravityModelForUi(id, models);
         const wasSwarmRunning = liveSwarm ? liveSwarm.swarmRunning : Boolean(latestSwarmRunningRef.current);
         const disableSwarm = liveSwarm?.disableSwarm ?? onAutoDisableSwarmRef.current;
-        const autoDisabledSwarm = wasSwarmMode && !isAntigravityModelForUi(id, models);
-        if (autoDisabledSwarm) {
+        const autoDisabledSwarm = wasSwarmActive && !targetSupportsSwarm;
+        const shouldClearSwarmCollab = (wasSwarmActive || hasResidualSwarmCollab) && !targetSupportsSwarm;
+        if (shouldClearSwarmCollab) {
           if (disableSwarm) {
             disableSwarm();
-          } else if (latestCollabModeRef.current === "swarm" && persistCollabRef.current) {
+          } else if (hasResidualSwarmCollab && persistCollabRef.current) {
             void persistCollabRef.current("solo", { asDefault: false });
           } else if (!demo && sid) {
             writeSessionSwarmMode(sid, false);
@@ -622,12 +626,21 @@ export function useSessionModelAndCollab({
   );
   persistCollabRef.current = persistCollab;
   // Selecting first, then ticking "also use for new chats" must commit without a second click.
+  // When a non-Antigravity model is in swarm-fallback solo, ticking saves solo as the new default.
   const setCollabAsDefault = useCallback<React.Dispatch<React.SetStateAction<boolean>>>((action) => {
     const checked = typeof action === "function" ? action(collabAsDefault) : action;
     if (checked === collabAsDefault) return;
-    if (checked && collabUi.mode === "swarm" && !isAntigravityModelForUi(modelId, models)) return;
+    const isSwarmOnNonSwarmModel =
+      collabUi.mode === "swarm" && !isAntigravityModelForUi(modelId, models);
+    if (checked && isSwarmOnNonSwarmModel && !modelId) return;
     setDefaultChecked(checked);
-    if (checked) void persistCollab(collabUi.mode, { advisorModel: collabUi.advisorModel, asDefault: true });
+    if (checked) {
+      const targetMode: CollabMode = isSwarmOnNonSwarmModel ? "solo" : collabUi.mode;
+      void persistCollab(targetMode, {
+        advisorModel: targetMode === "advisor" ? collabUi.advisorModel : null,
+        asDefault: true,
+      });
+    }
   }, [collabAsDefault, collabUi, modelId, models, persistCollab]);
   const setCollabMode = useCallback(
     (mode: CollabMode) => {
