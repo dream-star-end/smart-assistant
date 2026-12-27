@@ -175,6 +175,7 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
           isSessionDrainActive: (now) => io.sessions.isRuntimeRecycleDraining(now),
           releaseSessionDrain: () => io.sessions.releaseRuntimeRecycleDrain(),
           retireSessionDrain: () => io.sessions.retireRuntimeRecycleDrain(),
+          isRetired: () => io.sessions.isRuntimeRecycleRetired(),
           // Include direct/cron submits already pinned but still awaiting
           // identity preparation, before the session active counter is set.
           activeIngress: () => Math.max(io._runtimeRecycleIngressActive, io.sessions.getTurnRuntime()?.health().pinnedSessions ?? 0),
@@ -205,7 +206,7 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
         typeof rawHeaderMode === 'string'
           ? rawHeaderMode.trim()
           : (url.searchParams.get('mode')?.trim() ?? '')
-      const mode = rawMode === 'retire' ? ('retire' as const) : undefined
+      const mode = rawMode === 'retire' || rawMode === 'cancel' ? rawMode : undefined
       void coordinator
         .attempt(
           ownerToken || mode
@@ -219,6 +220,8 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
                 ok: true,
                 drainTtlMs: decision.drainTtlMs,
                 ...(decision.supportsRetire ? { supportsRetire: true } : {}),
+                ...(decision.supportsCancel ? { supportsCancel: true } : {}),
+                ...(decision.cancelled ? { cancelled: true } : {}),
                 ...(decision.retired ? { retired: true } : {}),
                 ...(decision.renewed ? { renewed: true } : {}),
               })
@@ -229,7 +232,8 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
           (err) => {
             // Unexpected callback failure is still fail-closed: never leave a
             // half-armed drain, and NEVER clear an already-retired container latch.
-            if (!io.sessions.isRuntimeRecycleRetired()) {
+            // Cancellation owns no new fence; never clear another caller's drain.
+            if (mode !== 'cancel' && !io.sessions.isRuntimeRecycleRetired()) {
               io._runtimeRecycleDrainUntil = 0
               io.sessions.releaseRuntimeRecycleDrain()
             }

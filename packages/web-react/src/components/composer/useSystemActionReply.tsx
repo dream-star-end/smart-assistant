@@ -3,7 +3,7 @@ import { useToolCardActions } from "../../lib/chat/tool/context";
 import { isConfirmationReply, replyCard, sendSystemActionReply } from "../../lib/systemActionReply";
 import type { BuildModeMessageLike } from "../../lib/sessionBuildMode";
 import { useChatLiveContext } from "../../hooks/chatLiveContext";
-import { useToast } from "../ui";
+import { Alert, useToast } from "../ui";
 
 export function useSystemActionReply(
   session: string | undefined,
@@ -84,12 +84,12 @@ export function useSystemActionReply(
   const price = preview?.price;
   const amount = price?.kind === "fixed" && price.amountFen ? BigInt(price.amountFen) : null;
   const banner = preview && (
-    <div role="status" className="mx-3 mt-2 space-y-1 rounded-lg border border-danger/30 bg-danger-soft/50 px-3 py-2 text-caption">
+    <Alert tone={high ? "danger" : "info"} density="compact" live="polite" className="mx-3 mt-2 text-caption">
       <div className="flex items-center justify-between gap-2">
-        <strong className="min-w-0 break-words text-danger">{high ? "高风险 · " : ""}发送即确认：{preview.title}</strong>
+        <strong className={high ? "min-w-0 break-words text-danger" : "min-w-0 break-words text-fg"}>{high ? "高风险 · " : ""}发送即确认：{preview.title}</strong>
         <button type="button" disabled={pending} className="-my-1 min-h-11 shrink-0 px-1 underline" onClick={() => arm(null)}>仅发消息</button>
       </div>
-      <div className="max-h-[22dvh] space-y-1 overflow-auto break-words text-fg">
+      <div className="my-1 max-h-[22dvh] space-y-1 overflow-auto break-words text-fg">
         <p>{preview.scope}</p>
         <p>{price?.label}
           {amount !== null && ` · ${amount / 100n}.${String(amount % 100n).padStart(2, "0")} ${price?.unit === "credits" ? "积分" : "元"}`}
@@ -99,7 +99,7 @@ export function useSystemActionReply(
         <p className="text-muted">{preview.consequences.join(" ")}</p>
       </div>
       <p className="text-muted">确认后将消息发给 Agent 核对结果，按当前模型计费。</p>
-    </div>
+    </Alert>
   );
   return { onInput, send, armed: Boolean(bound), pending, banner };
 }

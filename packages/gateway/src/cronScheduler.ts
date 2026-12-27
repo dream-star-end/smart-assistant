@@ -1143,6 +1143,9 @@ export class CronScheduler {
         (e) => collector.onEvent(e),
         cronEffort,
         cronModel,
+        undefined,
+        undefined,
+        prepared.codexRoute ? { codexRoute: prepared.codexRoute } : undefined,
       )
     } catch (err) {
       submitError = err

@@ -259,6 +259,29 @@ test("OCV5-265 process disclosure: real MessageList, production CSS, red/green e
       const detail = await mobile.page.getByTestId("process-details").boundingBox();
       assert.ok(detail && detail.x >= -1 && detail.x + detail.width <= 391, `details overflow: ${JSON.stringify(detail)}`);
       await mobile.page.screenshot({ path: join(shots, "ocv5-265-manus-mobile-expanded.png") });
+      // OCV5-1658: srcdoc 里的 # 链接不能把宿主聊天页重新载入沙盒。
+      // 在真实看板中动态增加目录,同时覆盖非首屏目标与点击链接内子元素。
+      const board = mobile.page.frameLocator('iframe[title="交互内容"]');
+      await board.getByRole("heading", { name: "库存看板" }).evaluate((heading) => {
+        const link = document.createElement("a");
+        link.href = "#south";
+        link.innerHTML = "<span>南仓明细</span>";
+        heading.before(link);
+        const south = document.createElement("section");
+        south.id = "south";
+        south.style.marginTop = "1200px";
+        south.textContent = "南仓 48";
+        document.body.append(south);
+      });
+      // 动态内容会触发高度过渡;等看板真正展开再点击,避免浏览器丢弃移动中的跨域帧输入。
+      await mobile.page.waitForFunction(() => {
+        const frame = document.querySelector('iframe[title="交互内容"]');
+        return frame && frame.clientHeight === Math.round(innerHeight * 0.8);
+      }, null, { timeout: 5000 });
+      await board.getByText("南仓明细", { exact: true }).click();
+      const target = board.locator("#south:target");
+      await target.waitFor({ timeout: 3000 });
+      assert.ok(await target.evaluate((el) => scrollY > 0 && el.getBoundingClientRect().top < innerHeight));
       assert.equal(mobile.errors.length, 0, mobile.errors.join("\n"));
     } finally {
       await mobile.context.close();

@@ -75,7 +75,7 @@ export function describeDelegateTransportError(err: any): string {
 
 export function postJsonToGateway(
   url: string,
-  opts: { headers: Record<string, string>; body: string; timeoutMs: number; signal?: AbortSignal },
+  opts: { headers: Record<string, string>; body: string; timeoutMs: number; signal?: AbortSignal; freshConnection?: true },
 ): Promise<{ statusCode: number; body: string }> {
   return requestGatewayJson('POST', url, opts)
 }

@@ -535,10 +535,26 @@ describe('assistant_* MCP tools (OCV5-1228)', () => {
   it('direct_reply instructs the orchestrator to answer now, not acknowledge a job', async () => {
     nextResponse = () => ({ status: 200, body: { ok: true, status: 'direct_reply', jobId: '' } })
     const result = await handleAssistantDispatchAsync(makeSession({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' }), { goal: '总结这份文档' })
+    assert.notEqual('isError' in result && result.isError, true, result.content[0]?.text)
     const reply = parseTextJson(result)
     assert.equal(reply.jobId, '')
     assert.match(String(reply.orchestratorHint), /直接给出答案/)
     assert.doesNotMatch(String(reply.orchestratorHint), /立即用极简人话回复用户并结束/)
+  })
+
+  it('dispatches exactly once when the gateway retires an idle socket during a memory lookup', async () => {
+    const session = makeSession({ OPENCLAUDE_ASSISTANT_ORCHESTRATOR: '1' })
+    nextResponse = () => ({ status: 200, body: { ok: true, items: [] } })
+    const status = await handleAssistantWorkerStatus(session, {})
+    assert.notEqual('isError' in status && status.isError, true, status.content[0]?.text)
+    recorded.length = 0
+    // Close the server side before the agent processes the peer's FIN. No sleep.
+    server.closeIdleConnections()
+    nextResponse = () => ({ status: 200, body: { ok: true, status: 'direct_reply', jobId: '' } })
+    const result = await handleAssistantDispatchAsync(session, { goal: '总结这份文档' })
+    assert.notEqual('isError' in result && result.isError, true, result.content[0]?.text)
+    assert.equal(parseTextJson(result).status, 'direct_reply')
+    assert.deepEqual(recorded.map(r => r.method), ['POST'])
   })
 
   it('refuses model confirmation on assistant_dispatch_async and returns confirmation guidance when requiresConfirmation=true', async () => {

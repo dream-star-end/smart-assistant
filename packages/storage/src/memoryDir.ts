@@ -21,6 +21,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { readIndexEntriesInOrder } from './orderedIndexReads.js'
+import { collectMemoryReferences } from './memoryReferenceIndex.js'
 import { lstat, mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import {
@@ -30,7 +31,7 @@ import {
   stampAutoMemoryFrontmatter,
 } from './autoMemoryWrite.js'
 import { acquireKernelFileLock, type KernelFileLock } from './kernelFileLock.js'
-import { MEMORY_FILE_RE, type MemoryAceDeltaInput, type MemoryAceMeta, type MemoryAceStatus, applyAceDeltaToContent, computeMemoryAceRankDelta, extractAceMetaFields, normalizeMemoryEol, orderIndexLinesByAce, parseMemoryAceMeta, parseMemoryFrontmatter } from './memoryFrontmatter.js'
+import { MEMORY_FILE_RE, type MemoryAceDeltaInput, type MemoryAceMeta, applyAceDeltaToContent, computeMemoryAceRankDelta, extractAceMetaFields, normalizeMemoryEol, orderIndexLinesByAce, parseMemoryAceMeta, parseMemoryFrontmatter } from './memoryFrontmatter.js'
 export type { MemoryAceDeltaInput }
 import { acquireFileLock, scanMemoryContent } from './memoryShared.js'
 import {
@@ -42,77 +43,27 @@ import {
 } from './memoryPaused.js'
 import { isMemoryExpired, memoryCalendarDate } from './memoryTtl.js'
 import { paths } from './paths.js'
+import type {
+  CompactMemoryIndexOptions, CompactMemoryIndexResult, ExclusiveMemoryLockOptions, MemoryAutoAddResult,
+  MemoryBatchDelete, MemoryBatchResult, MemoryBatchUpsert, MemoryFileMeta, MemorySharedBarrierOptions,
+  MemoryWriteOptions, RemoveIfVersionResult, WriteResult,
+} from './memoryDirTypes.js'
+export type {
+  CompactMemoryIndexOptions, CompactMemoryIndexResult, ExclusiveMemoryLockOptions, MemoryAutoAddResult,
+  MemoryBatchDelete, MemoryBatchResult, MemoryBatchUpsert, MemoryFileMeta, MemorySharedBarrierOptions,
+  MemoryType, MemoryWriteOptions, RemoveIfVersionResult, WriteResult,
+} from './memoryDirTypes.js'
 
 export const MEMDIR_INDEX_MARKER = '<!-- oc-memdir-index v1 -->'
 export const MEMORY_SOFT_WARN_BYTES = 6 * 1024
 export const MEMORY_HARD_LIMIT_BYTES = 16 * 1024
 export { MEMORY_FILE_RE, parseMemoryFrontmatter } from './memoryFrontmatter.js'
 
-// 单条记忆的四类语义:user(用户画像,一般走 user.md)/ feedback(纠偏)/
-// project(项目/工作笔记)/ reference(参考资料)。type 只是提示,解析容错时兜底为 project。
-export type MemoryType = 'user' | 'feedback' | 'project' | 'reference'
-
-export interface MemoryFileMeta {
-  file: string // 文件名(含 .md),= 相对 memory/ 目录
-  name: string // frontmatter.name,缺失兜底为去后缀文件名
-  description: string // frontmatter.description,缺失兜底为正文首个非空行
-  type: string // frontmatter.type,缺失兜底为 'project'
-  expires?: string // frontmatter.expires,缺省表示永不过期
-  source?: string // frontmatter.source,auto 写入会盖 source: auto
-  helpfulCount?: number; harmfulCount?: number; lastUsedAt?: string; status?: MemoryAceStatus; supersededBy?: string
-  mtimeMs: number
-  size: number
-}
-
-export type MemoryAutoAddResult =
-  | { ok: true; created: string[] }
-  | { ok: false; error: string; reason: 'exists' | 'forbidden' | 'index_mutated' | 'invalid' }
-
-export interface MemoryWriteOptions {
-  allowOversized?: boolean
-}
-
-export type WriteResult =
-  | { ok: true; version: string; warning?: string }
-  | { ok: false; conflict: { current: string; version: string } }
-  | { ok: false; error: string; reason?: 'paused' }
-
-export type RemoveIfVersionResult =
-  | { ok: true; removed: boolean }
-  | { ok: false; conflict: { current: string; version: string } }
-  | { ok: false; error: string }
-
-export interface MemoryBatchUpsert {
-  file: string
-  content: string
-  /** null means create-only; a string requires an exact content version. */
-  expectedVersion: string | null
-}
-
-export interface MemoryBatchDelete {
-  file: string
-  expectedVersion: string
-}
-
-export type MemoryBatchResult =
-  | { ok: true }
-  | { ok: false; conflict: { file: string; current: string; version: string } }
-  | { ok: false; error: string }
-
 interface MemoryBatchJournal {
   schemaVersion: 1
   phase: 'prepared' | 'committed'
   indexOriginal: string
   entries: Array<{ file: string; original: string | null }>
-}
-
-export interface MemorySharedBarrierOptions {
-  /** Complete wait budget across every flock contention attempt. */
-  totalBudgetMs?: number
-  /** Maximum wait delegated to one flock child before retrying. */
-  perAttemptMs?: number
-  /** Small bounded pause between contention retries. */
-  retryDelayMs?: number
 }
 
 export class MemoryBarrierTimeoutError extends Error {
@@ -131,32 +82,6 @@ export class MemoryBoundaryError extends Error {
     super(message)
     this.name = 'MemoryBoundaryError'
   }
-}
-
-export interface ExclusiveMemoryLockOptions {
-  timeoutMs?: number
-  /** Extra directories under the trusted agent root (e.g. `memory-archive`) that must also be non-symlink and contained if present. */
-  checkDirs?: readonly string[]
-  /** When true, skip lazy legacy §-blob migration inside the lock (used by read-then-CAS maintenance such as index compaction). */
-  skipMigrate?: boolean
-}
-
-export interface CompactMemoryIndexOptions {
-  maxBytes?: number
-  maxLineChars?: number
-  expectedIndexSha256?: string
-  dryRun?: boolean
-}
-
-export interface CompactMemoryIndexResult {
-  needed: boolean
-  compacted: boolean
-  conflict?: boolean
-  beforeBytes: number
-  afterBytes: number
-  bytesSaved: number
-  brokenLinksRemoved: number
-  oversizedLinesCompacted: number
 }
 
 /** sha256 前 16 位十六进制:内容指纹,用于乐观并发 version。空串也可算(确定值)。 */
@@ -294,7 +219,7 @@ export class MemoryDir {
     return this.withSharedBarrier(async () => {
       await this.assertSafeMemoryBoundary([this.pausedDir()])
       const contents = new Map<string, string>()
-      const files = await this.listLocked(contents, true)
+      const files = await this.listLocked((file, raw) => contents.set(file, raw), true)
       return files.map(meta => ({ ...meta, paused: true as const, version: sha16(contents.get(meta.file)!) }))
     })
   }
@@ -712,6 +637,7 @@ export class MemoryDir {
       .filter(Boolean)
     await mkdir(this.dirPath(), { recursive: true })
     const indexLines: string[] = [MEMDIR_INDEX_MARKER]
+    const refs = collectMemoryReferences(idxPath)
     const used = new Set([...(await this.pausedFileNames())].map(file => file.slice(0, -3)))
     for (const blob of blobs) {
       const firstBlobLine = firstNonEmptyLine(blob) || blob
@@ -719,10 +645,9 @@ export class MemoryDir {
       const slug = this.uniqueSlug(title, blob, used)
       const description = firstBlobLine.slice(0, 150)
       const file = `${slug}.md`
-      await this.atomicWrite(
-        join(this.dirPath(), file),
-        this.renderFileBody(slug, description, 'project', blob),
-      )
+      const content = this.renderFileBody(slug, description, 'project', blob)
+      await this.atomicWrite(join(this.dirPath(), file), content)
+      refs.add(file, content, blob)
       indexLines.push(this.indexRow({ file, name: title || slug, description }))
     }
     // 先备份原 blob(索引路径),再写新索引到同一路径。
@@ -732,12 +657,13 @@ export class MemoryDir {
       /* 原 blob 可能已被并发处理 */
     }
     await this.writeIndexText(`${indexLines.join('\n')}\n`)
+    await refs.save('replace')
   }
 
   // ── 列表 / 读 / 写 / 删 ──────────────────────────────────────────────
 
   /** 锁内目录快照；调用方负责先完成迁移/批恢复。B11: 拒绝 symlink 目录/条目与越界 realpath。 */
-  private async listLocked(contents?: Map<string, string>, pausedView = false): Promise<MemoryFileMeta[]> {
+  private async listLocked(onRead?: (file: string, raw: string, body: string) => void, pausedView = false): Promise<MemoryFileMeta[]> {
     const rootResolved = dirname(resolve(this.indexPath()))
     const dirResolved = resolve(pausedView ? this.pausedDir() : this.dirPath())
     if (dirResolved !== rootResolved && !dirResolved.startsWith(rootResolved + sep)) {
@@ -771,7 +697,7 @@ export class MemoryDir {
       if (!hit) continue
       const { content: raw, st } = hit
       const { fm, body } = parseMemoryFrontmatter(raw)
-      contents?.set(name, raw)
+      onRead?.(name, raw, body)
       out.push({ file: name, name: fm.name || name.replace(/\.md$/i, ''), description: fm.description || firstNonEmptyLine(body), type: fm.type || 'project', ...(fm.expires ? { expires: fm.expires } : {}), ...(fm.source ? { source: fm.source } : {}), ...extractAceMetaFields(fm), mtimeMs: st.mtimeMs, size: st.size })
     }
     out.sort((a, b) => b.mtimeMs - a.mtimeMs)
@@ -800,7 +726,7 @@ export class MemoryDir {
     return this.withSharedBarrier(async () => {
       await this.ensureMigratedLocked()
       const contents = new Map<string, string>()
-      const files = await this.listLocked(contents)
+      const files = await this.listLocked((file, raw) => contents.set(file, raw))
       return files.map(meta => ({ meta, content: contents.get(meta.file)! }))
     })
   }
@@ -818,7 +744,9 @@ export class MemoryDir {
   async readReadonly(file: string): Promise<{ content: string; version: string } | null> {
     if (!MEMORY_FILE_RE.test(file) || basename(file) !== file) return null
     try {
-      if (await this.isPaused(file) || !(await lstat(this.dirPath())).isDirectory()) return null
+      // Independent metadata checks. The body stays unopened until both pass.
+      const [paused, dir] = await Promise.all([this.isPaused(file), lstat(this.dirPath())])
+      if (paused || !dir.isDirectory()) return null
       const hit = await readMemoryOriginal(join(this.dirPath(), file))
       return hit && { content: hit.content, version: sha16(hit.content) }
     } catch { return null }
@@ -1065,6 +993,21 @@ export class MemoryDir {
     }
   }
 
+  /** Derive both views from the accepted, stamped bytes without rereading unrelated files. */
+  private autoAddIndexRows(accepted: readonly { file: string; content: string }[]) {
+    const refs = collectMemoryReferences(this.indexPath())
+    const appended = accepted.map(({ file, content }) => {
+      const { fm, body } = parseMemoryFrontmatter(content)
+      refs.add(file, content, body)
+      return this.indexRow({
+        file,
+        name: fm.name || file.replace(/\.md$/i, ''),
+        description: fm.description || firstNonEmptyLine(body),
+      })
+    })
+    return { refs, appended }
+  }
+
   /**
    * ADD-only auto write: create files that do not exist and append index lines.
    * Existing files are refused. Existing index lines must survive unchanged;
@@ -1161,17 +1104,7 @@ export class MemoryDir {
           indexOriginal = `${MEMDIR_INDEX_MARKER}\n${indexOriginal.replace(/^\n+/, '')}`
         }
         const originalLines = collectIndexContentLines(indexOriginal, MEMDIR_INDEX_MARKER)
-        const appended: string[] = []
-        for (const row of accepted) {
-          const { fm, body } = parseMemoryFrontmatter(row.content)
-          appended.push(
-            this.indexRow({
-              file: row.file,
-              name: fm.name || row.file.replace(/\.md$/i, ''),
-              description: fm.description || firstNonEmptyLine(body),
-            }),
-          )
-        }
+        const { refs, appended } = this.autoAddIndexRows(accepted)
         const base = indexOriginal.endsWith('\n') ? indexOriginal : `${indexOriginal}\n`
         const nextIndex = `${base}${appended.join('\n')}\n`
         const nextLines = collectIndexContentLines(nextIndex, MEMDIR_INDEX_MARKER)
@@ -1197,6 +1130,7 @@ export class MemoryDir {
           if (!existingIndexLinesPreserved(originalLines, after)) {
             throw new Error('index_mutated')
           }
+          await refs.save('append')
           return { ok: true as const, created: written }
         } catch (err) {
           for (const file of written) {
@@ -1549,7 +1483,8 @@ export class MemoryDir {
    *  写回磁盘并返回索引全文。
    */
   private async reconcileIndexLocked(): Promise<string> {
-    const files = await this.listLocked()
+    const refs = collectMemoryReferences(this.indexPath())
+    const files = await this.listLocked(refs.add)
     const byFile = new Map(files.map((f) => [f.file, f]))
     let raw = ''
     try {
@@ -1578,6 +1513,7 @@ export class MemoryDir {
     }
     const text = `${out.join('\n')}\n`
     await this.writeIndexText(text)
+    await refs.save('replace')
     return text
   }
 

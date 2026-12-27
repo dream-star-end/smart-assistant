@@ -331,6 +331,59 @@ describe('planned runtime recycle drain', () => {
     assert.equal(hBusy.state().gatewayUntil, 0)
   })
 
+  test('image rollback releases both gates and its delegate holder only after ACK, never another owner', async () => {
+    const thawed: string[] = []
+    const h = harness({
+      freezeDelegateDispatch: () => {},
+      thawDelegateDispatch: holder => { thawed.push(holder) },
+    })
+    const coord = new RuntimeRecycleDrainCoordinator(h.deps)
+    const ownerToken = 'image:123:generation-a'
+    const cancel = { ownerToken, mode: 'cancel' } as const
+    const pending = coord.attempt({ ownerToken })
+    assert.equal((await coord.attempt(cancel)).status, 409, 'pending owner is not yet cancellable')
+    const prepared = await pending
+    assert.ok(prepared.ok && prepared.supportsCancel && prepared.freezeHolder)
+    const before = h.state()
+    h.setNow(1_500)
+    for (const other of [undefined, 'image:123:generation-b', 'stale-roll:123:generation-a']) {
+      assert.equal((await coord.attempt({ mode: 'cancel', ownerToken: other })).status, 409)
+    }
+    assert.deepEqual(h.state(), before, 'invalid cancellation neither renews nor releases')
+    assert.deepEqual(thawed, [])
+    assert.deepEqual(await coord.attempt(cancel), { ok: true, status: 200, drainTtlMs: 0, cancelled: true })
+    assert.deepEqual(h.state(), { gatewayUntil: 0, sessionUntil: 0, gatewayReleases: 1, sessionReleases: 1 })
+    assert.deepEqual(thawed, [prepared.freezeHolder])
+    assert.equal((await coord.attempt(cancel)).status, 503)
+    assert.ok((await coord.attempt({ ownerToken: 'image:123:generation-b' })).ok)
+    const newer = h.state()
+    assert.equal((await coord.attempt(cancel)).status, 409)
+    assert.deepEqual(h.state(), newer)
+    assert.deepEqual(thawed, [prepared.freezeHolder])
+  })
+
+  test('cancel cannot thaw legacy, expired, partially or permanently retired drains', async () => {
+    for (const ownerToken of [undefined, 'stale-roll:123:a']) {
+      const h = harness()
+      const coord = new RuntimeRecycleDrainCoordinator(h.deps)
+      const prep = await coord.attempt({ ownerToken })
+      assert.ok(prep.ok && !prep.supportsCancel)
+      assert.equal((await coord.attempt({ ownerToken, mode: 'cancel' })).status, 409)
+      assert.equal(h.state().gatewayReleases, 0)
+    }
+    for (const state of ['expired', 'partial', 'retired']) {
+      const h = harness({ isRetired: () => state === 'partial' })
+      const coord = new RuntimeRecycleDrainCoordinator(h.deps)
+      const ownerToken = 'image:123:retiring'
+      assert.ok((await coord.attempt({ ownerToken })).ok)
+      if (state === 'expired') h.setNow(11_001)
+      if (state === 'retired') assert.ok((await coord.attempt({ ownerToken, mode: 'retire' })).ok)
+      const before = h.state()
+      assert.equal((await coord.attempt({ ownerToken, mode: 'cancel' })).status, state === 'expired' ? 503 : 409)
+      assert.deepEqual(h.state(), before)
+    }
+  })
+
   test('200 attaches holder expiry at ACK now + ttlMs; pending freeze has none', async () => {
     const calls: Array<{ holder: string; expiresAt?: number }> = []
     const h = harness({

@@ -1,126 +1,8 @@
 import type { ProductFeatureId } from "./productCapabilities";
+import type { TutorialMediaKey } from "./tutorialMediaCatalog";
+export { TUTORIAL_MEDIA, type TutorialMediaKey } from "./tutorialMediaCatalog";
 
 export const TUTORIAL_CATALOG_SCHEMA = 2;
-
-/** 每个一等能力都有自己的真实界面录制，禁止多个章节复用同一组媒体。 */
-export type TutorialMediaKey = ProductFeatureId;
-
-const TUTORIAL_MEDIA_V3 = new Set<TutorialMediaKey>([
-  "agents",
-  "artifacts-download",
-  "chat-basics",
-  "connectors",
-  "container-web-preview",
-  "files-media",
-  "image-create-edit",
-  "marketplace-publishing",
-  "memory-auto-dream",
-  "organization",
-  "preferences",
-  "schedules-reminders",
-  "skills-training",
-  "team-mode",
-  "models-reasoning",
-  "sessions-history",
-  "advisor-mode",
-  "billing-usage",
-  "taskboard",
-]);
-const TUTORIAL_MEDIA_V4 = new Set<TutorialMediaKey>([
-  "agents",
-  "chat-basics",
-  "sessions-history",
-  "team-mode",
-]);
-const TUTORIAL_MEDIA_V5 = new Set<TutorialMediaKey>([
-  "container-web-preview",
-  "agents",
-  "chat-basics",
-]);
-const TUTORIAL_MEDIA_V6 = new Set<TutorialMediaKey>([
-  "agents",
-  "connectors",
-  "memory-auto-dream",
-  "schedules-reminders",
-  "skills-training",
-]);
-
-export const TUTORIAL_MEDIA: Record<
-  TutorialMediaKey,
-  { version: number; poster: string; video: string; videoMp4?: string; caption: string }
-> = Object.fromEntries(
-  (
-    [
-      ["chat-basics", "输入目标并发送，随后核对助手返回的完整交付。"],
-      ["session-goal", "打开输入框“+”菜单，进入设定目标并填写本会话要完成的事。"],
-      ["sessions-history", "搜索会话并切换到“客户研究”，继续已有工作。"],
-      ["taskboard", "点击侧栏“任务”，进入任务面板查看阶段与工单。"],
-      ["models-reasoning", "打开模型选择器，比较并切换后续消息使用的模型。"],
-      ["files-media", "选择“季度数据.xlsx”，等待上传完成并看到附件卡片。"],
-      ["voice-input", "开始录音、停止转写，再校对进入输入框的文字。"],
-      ["web-research", "进入真实文献库，上传并查看已解析的研究资料。"],
-      ["artifacts-download", "在消息中找到真实成果卡片并触发签名下载。"],
-      [
-        "container-web-preview",
-        "打开真实容器网页预览，选中页面元素并留下修改评论。",
-      ],
-      ["image-create-edit", "打开生成图片，进入圈选修改并查看下载操作。"],
-      ["github-repository", "关联 GitHub，选择仓库与分支并确认绑定。"],
-      [
-        "agents",
-        "进入「更多工具 → 专家」，切换专家团与分类筛选、查看详情并定制私用专家。",
-      ],
-      ["team-mode", "在智能体选择器中开启团队模式并确认队长说明。"],
-      ["advisor-mode", "在智能体选择器中选择顾问，并核对顶栏冻结的顾问型号。"],
-      [
-        "memory-auto-dream",
-        "打开「设置 → 记忆」，管理长期记忆、关于我、项目记忆与自动学习开关。",
-      ],
-      [
-        "schedules-reminders",
-        "进入「我的任务 → 定时任务」，选用场景模板预填并配置周期与送达方式。",
-      ],
-      [
-        "skills-training",
-        "进入「更多工具 → 技能」，按分类浏览技能详情、安装使用并自定义技能。",
-      ],
-      [
-        "connectors",
-        "进入「更多工具 → 插件」，筛选搜索推荐插件、查看详情并管理已启用插件。",
-      ],
-      [
-        "marketplace-discovery",
-        "在 AI 市场搜索“研究”，打开条目详情核对适用场景。",
-      ],
-      ["marketplace-publishing", "进入创作发布，填写技能定义并查看发布记录。"],
-      ["inbox", "打开站内信，筛选未读并展开一条服务通知。"],
-      ["preferences", "进入偏好设置，查看默认模型与 Auto-Dream，并切换主题。"],
-      ["billing-usage", "打开账户与用量，查看余额、趋势和模型消耗。"],
-      ["organization", "进入组织中心，查看成员、共享额度与用量报表。"],
-      ["feedback-support", "选择反馈类型，填写复现步骤并看到提交准备状态。"],
-    ] as const
-  ).map(([id, caption]) => [
-    id,
-    {
-      version: TUTORIAL_MEDIA_V6.has(id)
-        ? 6
-        : TUTORIAL_MEDIA_V5.has(id)
-          ? 5
-          : TUTORIAL_MEDIA_V4.has(id)
-            ? 4
-            : TUTORIAL_MEDIA_V3.has(id)
-              ? 3
-              : 2,
-      poster: `/tutorials/${id}.webp`,
-      video: `/tutorials/${id}.webm`,
-      ...(TUTORIAL_MEDIA_V6.has(id) ? { videoMp4: `/tutorials/${id}.mp4` } : {}),
-      caption,
-    },
-  ]),
-) as Record<
-  TutorialMediaKey,
-  { version: number; poster: string; video: string; videoMp4?: string; caption: string }
->;
 
 export type TutorialStep = { title: string; body: string; image?: string };
 
@@ -141,7 +23,7 @@ export type TutorialTopic = {
 export const TUTORIAL_TOPICS = {
   "chat-basics": {
     featureId: "chat-basics",
-    contentVersion: 22,
+    contentVersion: 23,
     intro:
       "从简不是只回答一句话的聊天框，而是能持续执行任务的工作区。顶栏常驻当前专家角色，输入框底栏左侧提供附件与「+」扩展菜单、右侧就近提供模型切换与发送控制。你可以像给同事派活一样说明目标、材料、限制和交付格式；过程中会看到思考、工具、进度与阶段结果，任务结束后还能继续追问或修改。",
     outcome: "把一个模糊想法变成可核验、可继续迭代的完整交付。",
@@ -164,8 +46,8 @@ export const TUTORIAL_TOPICS = {
         body: "任务运行时在过程时间线展开步骤即可直达工具详情；确需改方向时再点「停止」。想补一句但不打断本轮，可点「排队发送」等本轮结束后自动发出。可在侧栏活态区或设置里开启桌面通知，存在待拍板任务时浏览器标签标题也会亮起角标。",
       },
       {
-        title: "看清选择卡再点",
-        body: "助手可能投递选项卡（present_options）。那是可点击的选择题，不是普通说明文字；点一项即把选择交回当前任务。",
+        title: "选择选项或确认操作",
+        body: "选项卡（present_options）点选一项即可回答。系统操作确认卡可以点卡确认，也可以发消息确认。网页上最新回复只有一张待确认卡时，在原会话输入「确认」或「帮我确认」，核对范围、风险和费用，看到「发送确认」后发送。助手会核对结果并继续，消息按当前模型计费。只想聊天可选「仅发消息」。",
       },
       {
         title: "用反馈完成最后一公里",
@@ -743,7 +625,7 @@ export const TUTORIAL_TOPICS = {
   },
   "memory-auto-dream": {
     featureId: "memory-auto-dream",
-    contentVersion: 18,
+    contentVersion: 19,
     intro:
       "在「设置 → 个性化」打开「我的记忆」，查看从简记住了什么。个人偏好和做事习惯可以跨对话参考；只适用于某个项目的要求，放到对应的「项目约定」里。",
     outcome: "能核对记忆的来源和使用范围，按条暂停或恢复，并分别决定是否自动参考旧记忆、学习新内容。",
@@ -769,19 +651,19 @@ export const TUTORIAL_TOPICS = {
         image: "/tutorials/steps/memory-auto-dream-step-3.webp",
       },
       {
-        title: "分别控制自动参考和自动学习",
-        body: "打开「自动记忆」。关闭「自动参考个人记忆」，回答时不再主动参考，仍可请从简查找。关闭「自动学习记忆」，不再从新对话自动记下内容。两个开关互不影响。",
+        title: "决定是否参考旧记忆、记住新内容",
+        body: "点首页花朵卡片上的「记忆设置」。想让从简沿用偏好，但不再自动记下新内容，就打开「参考已有记忆」，关闭「自动记住新内容」。这不会删除旧记忆。",
         image: "/tutorials/steps/memory-auto-dream-step-4.webp",
       },
     ],
     tips: [
       "只记录长期稳定、未来会复用的偏好与规范，一次性临时任务不必写入。",
-      "从首页点「查看全部 → 查看已暂停的记忆」，点开还有效的条目，选择「恢复使用」。已收纳的内容则在「记忆回收站」恢复。",
+      "从首页点「查看全部 → 查看已暂停的记忆」，点开还有效的条目，选择「恢复使用」。已收纳的内容可在「记忆设置 → 回收站」恢复。",
       "「忘记」无法撤销，也不会删除原对话。只想暂时不用，请选「暂停使用」。",
     ],
     cautions: [
       "不要把密码、API 密钥、证件号等敏感凭据写进长期记忆。",
-      "如果看到了「增强整理」，只有在你同意后才会使用额外的 AI 服务处理相关记忆片段，并计入现有用量。",
+      "自动记住新内容按用量扣积分。「更多学习选项」里的增强整理只有在你同意后，才会使用额外的 AI 服务处理相关记忆片段并计入用量。",
     ],
     example:
       "请记住：我负责 B2B SaaS 产品，写方案时优先给结论和可量化指标，不要用空泛营销词。",

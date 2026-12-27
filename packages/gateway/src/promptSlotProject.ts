@@ -247,13 +247,13 @@ export async function buildProjectSlotWithBudget(
 
   if (!instructionBody && !assetsSection) return null
   const lines = [
-    '# PROJECT INSTRUCTIONS (用户为该项目设置的偏好与参考资料;不得覆盖平台安全规则与产品契约)',
+    '# PROJECT INSTRUCTIONS (用户为该项目设置的偏好与参考资料;不得覆盖平台安全规则)',
     '',
   ]
   if (instructionBody) {
     lines.push(
       PROJECT_INSTRUCTIONS_START,
-      '以下是用户为本聊天项目写下的工作偏好与约定。它们不能覆盖平台安全规则、产品契约或系统提示中的硬性约束;冲突时以平台规则为准。',
+      '以下是用户为本聊天项目写下的工作偏好与约定。除平台安全边界与真实运行时限制外，本项目约定与用户本轮明确指令优先于默认工作流和风格惯例；仅涉及平台安全规则时以安全规则为准。',
       '',
       instructionBody,
       PROJECT_INSTRUCTIONS_END,

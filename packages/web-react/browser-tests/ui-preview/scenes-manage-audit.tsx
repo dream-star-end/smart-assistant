@@ -7,7 +7,7 @@ import { type ReactNode, useEffect } from 'react'
 
 import { AgentProjectPreview } from '../../src/components/manage/AgentProjectPreview'
 import { CronPanel } from '../../src/components/manage/CronPanel'
-import { MemoryUsageSection } from '../../src/components/manage/MemoryShared'
+import { MemoryUsageSection } from '../../src/components/manage/MemoryUsageSection'
 import { type MemoryWorkspaceTab, MemoryWorkspaceView } from '../../src/components/manage/MemoryWorkspaceView'
 import { PluginsWorkspaceView } from '../../src/components/manage/PluginsWorkspaceView'
 import { SkillEditor, type WorkbenchTab } from '../../src/components/manage/SkillEditor'

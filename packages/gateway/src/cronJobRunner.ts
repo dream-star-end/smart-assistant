@@ -53,7 +53,9 @@ import {
 import { isCronDelegateClaimDenied } from './contracts/cronDelegateLease.js'
 import type { DelegateJobStore } from './delegateJobs.js'
 import { NOTIFY_MAX_CALLBACK_EPOCH } from './contracts/cronDelegateLease.js'
-import { isDelegateNotifierEffective } from './gatewayRuntimeSettings.js'
+import { isDelegateNotifierEffective, isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
+import type { CodexProviderConfigOverride } from './engine/routeOverrides.js'
+import { _buildSafeCodexRouteOverride } from './routeOverrides.js'
 import { classifyDelegateOutputError } from './errorClassify.js'
 import { localExecutionOverride } from './localExecution.js'
 import { createLogger } from './logger.js'
@@ -71,6 +73,7 @@ export type PreparedIsolatedRun =
       session: Awaited<ReturnType<SessionManager['getOrCreate']>>
       cronModel: string | undefined
       cronEffort: string | undefined
+      codexRoute?: CodexProviderConfigOverride
     }
 
 function extractRejectedCode(err: unknown): 'SCHEDULER_STOPPED' | 'FENCE_REJECTED' | null {
@@ -453,8 +456,27 @@ export async function prepareIsolatedCronSession(args: {
         persistSnapshot: Boolean(project.boardProjectId),
       }),
     })
+    // Isolated selfhost turns have no inbound bridge frame. Pin the official
+    // loopback relay per submit; a job cannot provide a route or upstream URL.
+    let codexRoute: CodexProviderConfigOverride | undefined
+    if (isEngineLocalTurnExempt() && session.runner?.capabilities?.resumeKind === 'codex-thread') {
+      const route = _buildSafeCodexRouteOverride({
+        agent: executionAgent,
+        model: modelResolution.model ?? session.model,
+        authority: modelResolution.execution,
+        officialRelayPort: config.gateway?.port ?? 0,
+        rawRoute: { kind: 'official_oauth' },
+      })
+      if (!route || !session.runner.setCodexRoute) {
+        logger.warn('isolated cron Codex relay unavailable before submit', { jobId: job.id })
+        await sessions.destroySession(sessionKey)
+        return { kind: 'outcome', outcome: { kind: 'retryable_failure', code: 'CRON_CODEX_ROUTE_UNAVAILABLE' } }
+      }
+      codexRoute = route
+    }
     return {
       kind: 'ready',
+      codexRoute,
       project,
       sessionKey,
       session,

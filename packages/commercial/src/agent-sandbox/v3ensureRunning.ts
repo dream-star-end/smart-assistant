@@ -130,7 +130,7 @@ export interface RuntimeRecycleDrainRequestOptions {
   /** Only foreground, local, release-only probes. Never sent by retire or the idle reconciler. */
   turnTarget?: string;
   ownerToken?: string;
-  mode?: "prepare" | "retire";
+  mode?: "prepare" | "retire" | "cancel";
   onResponseMeta?: (meta: RuntimeRecycleDrainResponseMeta) => void;
   onConflictReason?: (reason?: string) => void;
   resolveTarget?: (hostId: string) => Promise<NodeAgentTarget>;
@@ -790,10 +790,7 @@ async function handleRunningContainerHealthzUnready(args: {
   }
 }
 
-export function makeV3EnsureRunning(
-  deps: V3SupervisorDeps,
-  options: EnsureRunningOptions = {},
-): (uid: bigint) => Promise<{
+type RunningContainerEndpoint = {
   host: string;
   port: number;
   containerId: number;
@@ -804,7 +801,9 @@ export function makeV3EnsureRunning(
   /** 容器实际运行的 runtime release label (`com.openclaude.runtime.release`)。 */
   runtimeRelease?: string;
   tunnel?: { hostId: string; containerInternalId: string; nodeAgent: NodeAgentTarget };
-}> {
+};
+
+function resolveEnsurePolicy(options: EnsureRunningOptions) {
   const readinessOpts = buildReadinessOpts(options);
   const resolveBridgeTunnelTarget =
     options.resolveBridgeTunnelTarget ?? defaultResolveBridgeTunnelTarget;
@@ -814,16 +813,16 @@ export function makeV3EnsureRunning(
     : isV5Channel();
   const clock = options.now ?? Date.now;
   const healthzSelfHeal = new V3HealthzSelfHealTracker(options.healthzSelfHeal);
+  return { readinessOpts, resolveBridgeTunnelTarget, drainRuntime, applyV5StalePolicy, clock, healthzSelfHeal };
+}
 
-  return async function ensureRunning(uidBig: bigint): Promise<{
-    host: string;
-    port: number;
-    containerId: number;
-    coldStart: boolean;
-    bundleRev?: string;
-    runtimeRelease?: string;
-    tunnel?: { hostId: string; containerInternalId: string; nodeAgent: NodeAgentTarget };
-  }> {
+export function makeV3EnsureRunning(
+  deps: V3SupervisorDeps,
+  options: EnsureRunningOptions = {},
+): (uid: bigint) => Promise<RunningContainerEndpoint> {
+  const { readinessOpts, resolveBridgeTunnelTarget, drainRuntime, applyV5StalePolicy, clock, healthzSelfHeal } =
+    resolveEnsurePolicy(options);
+  return async function ensureRunning(uidBig: bigint): Promise<RunningContainerEndpoint> {
     const ensureStartedAt = Date.now();
     if (uidBig <= 0n || uidBig > BigInt(Number.MAX_SAFE_INTEGER)) {
       throw new ContainerUnreadyError(60, "invalid_uid");

@@ -3,7 +3,7 @@
  *
  * Run: npx tsx --test packages/gateway/src/__tests__/cronRunNow.test.ts
  */
-import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -16,6 +16,8 @@ process.env.OC_SEED_DEFAULT_CRON = '0'
 import { describe, it, beforeEach, after } from 'node:test'
 import * as assert from 'node:assert/strict'
 import type { CronTaskWebhookHost } from '../cronTaskWebhook.js'
+import type { SessionRegistryPort } from '../contracts/sessionRegistryPort.js'
+import type { CodexProviderConfigOverride } from '../engine/routeOverrides.js'
 
 const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
 installAssistantBoardPort()
@@ -88,6 +90,69 @@ describe('CronScheduler.runJobNow & HTTP /api/cron/:id/run(s)', () => {
     if (ORIGINAL_SEED_DEFAULT_CRON === undefined) Reflect.deleteProperty(process.env, 'OC_SEED_DEFAULT_CRON')
     else process.env.OC_SEED_DEFAULT_CRON = ORIGINAL_SEED_DEFAULT_CRON
     rmSync(TEST_HOME, { recursive: true, force: true })
+  })
+
+  it('selfhost isolated Cron carries the catalog Codex route through submit into launch arguments and archives a silent round', async (t) => {
+    const { _setModelCatalogClientForTests } = await import('../modelCatalogClient.js')
+    const { applyEngineRoutes } = await import('../engine/routeOverrides.js')
+    const { buildCodexProviderConfigArgs } = await import('../engine/codexShared.js')
+    const { getCatalogEngineCapabilities } = await import('../engine/engineAdapter.js')
+    for (const key of ['OC_MODEL_AUTHORITY', 'OC_SELFHOST_ENGINE_LOCAL_TURNS']) {
+      const saved = process.env[key]
+      process.env[key] = '1'
+      t.after(() => {
+        if (saved === undefined) delete process.env[key]
+        else process.env[key] = saved
+      })
+    }
+    // Catalog-only id: falling back to the baked model list must not work.
+    const model = 'gpt-cron-catalog-only'
+    const entry = { modelId: model, engine: 'codex', available: true, supportsVision: true }
+    _setModelCatalogClientForTests({ getRoutingView: async () => ({
+      models: [entry], canonicalize: (m: string) => m,
+      isRoutable: (m: string) => m === model, resolve: (m: string) => m === model ? entry : undefined,
+    }) } as any)
+    t.after(() => _setModelCatalogClientForTests(null))
+    const launches: string[][] = []
+    const destroyed: string[] = []
+    const runner = {
+      capabilities: getCatalogEngineCapabilities(entry.engine),
+      setCodexRoute(route: CodexProviderConfigOverride | null) {
+        launches.push(buildCodexProviderConfigArgs({}, route))
+      },
+    }
+    const sessions = {
+      getOrCreate: async ({ sessionKey, executionAuthority }: { sessionKey: string; executionAuthority: { engine: string } }) => {
+        assert.equal(executionAuthority.engine, entry.engine)
+        return { sessionKey, model, runner }
+      },
+      submit: async (...[session, , emit, effort, actualModel, , , opts]: Parameters<SessionRegistryPort['submit']>) => {
+        assert.equal(actualModel, model)
+        assert.equal(effort, 'high')
+        applyEngineRoutes(session.runner, opts)
+        if (launches.at(-1)?.includes('model_provider="oc_chatgpt_official"')) {
+          emit({ kind: 'block', block: { kind: 'text', text: '[SILENT]' } })
+        }
+      },
+      destroySession: async (key: string) => { destroyed.push(key) },
+    }
+    const config = { defaults: { model: 'glm-5.2' }, gateway: { port: 19271 } }
+    const scheduler = new CronScheduler(config as any, sessions as any, () => assert.fail('silent run delivered'))
+    const id = 'cron-codex-relay'
+    t.after(async () => { await scheduler.removeJob(id); scheduler.stop() })
+    await scheduler.addJob({ id, schedule: '0 3 * * *', prompt: 'one round', agent: 'main', model, effort: 'high', enabled: true })
+    const result = await scheduler.runJobNow(id)
+    assert.ok(result.ok)
+    assert.equal(result.run.status, 'silent', result.run.code ?? '')
+    assert.equal(readFileSync(join(paths.cronOutputsDir, result.run.outputFile!), 'utf8'), '[SILENT]')
+    assert.ok(launches[0].includes('model_providers.oc_chatgpt_official.base_url="http://127.0.0.1:19271/internal/v3/codex-relay/backend-api/codex"'))
+    assert.ok(launches[0].includes('model_providers.oc_chatgpt_official.requires_openai_auth=true'))
+    config.gateway.port = 0
+    const rejected = await scheduler.runJobNow(id)
+    assert.ok(rejected.ok)
+    assert.equal(rejected.run.code, 'CRON_CODEX_ROUTE_UNAVAILABLE')
+    assert.equal(launches.length, 1, 'must not start with the built-in provider')
+    assert.equal(new Set(destroyed).size, 2, 'both isolated sessions released')
   })
 
   it('preflights inherited and explicit background routes before saving; rejected edits leave the stored plan intact', async () => {
@@ -297,7 +362,7 @@ describe('CronScheduler.runJobNow & HTTP /api/cron/:id/run(s)', () => {
       assert.equal((await scheduler.runJobNow(id)).ok, true)
       assert.match(prompts[1], /上次非静默回报/)
       assert.match(prompts[1], /真实归档末尾可读/)
-      assert.ok(prompts[1].startsWith(prompts[0] + '\n'), 'evidence must not invalidate the duty prefix')
+      assert.ok(prompts[1].startsWith(`${prompts[0]}\n`), 'evidence must not invalidate the duty prefix')
       await office.tick()
       assert.equal(wakes.length, 1)
       assert.equal(outbound, 0)

@@ -9,7 +9,7 @@
  */
 import { Component, memo, Suspense, type ReactNode, useState } from "react";
 import { preloadUiToMarkdown } from "../lib/iuiPlainText";
-import { wrapWithCspOnly } from "./embedCsp";
+import { wrapSandboxHtml } from "./embedCsp";
 import { createRetryableLazy } from "./ui/retryableLazy";
 
 export type MarkdownProps = {
@@ -193,7 +193,7 @@ function HtmlPreviewFallback({ code, live }: { code: string; live?: boolean }) {
           className="block h-72 w-full rounded-xl border-0 bg-transparent"
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
-          srcDoc={wrapWithCspOnly(code)}
+          srcDoc={wrapSandboxHtml(code)}
         />
       )}
       <div className="oc-embed-bar text-meta text-faint">交互内容 · 沙盒运行</div>

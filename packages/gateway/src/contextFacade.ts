@@ -10,7 +10,7 @@ import { contextFacadeSettings } from './settings/sessionPolicy.js'
 import { readFile } from 'node:fs/promises'
 import {
   MEMORY_FILE_RE, isMemoryExpired, parseMemoryFrontmatter, parseMemoryAceMeta, scanMemoryContent,
-  MemoryDir,
+  MemoryDir, memoryReferenceCandidates, memoryReferenceIds,
   isIdentityAssetsError,
   memoryCalendarDate,
   readCoreContextSource,
@@ -82,7 +82,7 @@ export async function readRankedTurnContext(sessionId: string, pointer: RegExp, 
   const revision = memoryHintRevision()
   let owner: string | undefined
   const score = memoryRanker(query)
-  const refs = referenceProbe(query)
+  const refs = referenceProbe(query, memoryReferenceIds)
   const context = await readTurnContext(sessionId, {
     reader: agentId => ({
       async renderForInjectionReadonly(maxChars, maxLines, opts) {
@@ -90,14 +90,18 @@ export async function readRankedTurnContext(sessionId: string, pointer: RegExp, 
         owner = agentId
         const dir = new MemoryDir(agentId)
         refs.bind(dir.indexPath())
-        const raw = await readFile(dir.indexPath(), 'utf8').catch(() => '')
+        const [raw, cold] = await Promise.all([
+          readFile(dir.indexPath(), 'utf8').catch(() => ''),
+          memoryReferenceCandidates(dir.indexPath(), refs.wanted),
+        ])
+        if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
         const today = opts?.today ?? memoryCalendarDate()
         const candidates = raw.slice(0, maxChars).split(/\r?\n/).slice(0, maxLines)
           .flatMap(row => {
             const m = pointer.exec(row)
             if (!m || !MEMORY_FILE_RE.test(m[2]!) || !scanMemoryContent(row).ok) return []
             const rank = score(m[1]!, m[3] ?? '')
-            const possible = refs.possible(row)
+            const possible = refs.possible(row) || cold?.(m[2]!) === true
             if (rank < 6 && !possible) return []
             return [{ file: m[2]!, title: m[1]!, hook: m[3] ?? '', row, rank, possible }]
           })

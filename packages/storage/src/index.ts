@@ -20,6 +20,7 @@ export type { AutoMemoryCreate, AutoMemorySkip, AutoMemorySkipReason, StampAutoM
 export { findStrongLexicalMemory } from './memoryDedup.js'
 export type { StrongLexicalHit, StrongLexicalProbe } from './memoryDedup.js'
 export { isPersonalMemoryRecallEnabled, setPersonalMemoryRecallEnabled } from './memoryReferencePolicy.js'
+export { memoryReferenceCandidates, memoryReferenceIds } from './memoryReferenceIndex.js'
 export { MEMDIR_INDEX_MARKER, MEMORY_FILE_RE, MEMORY_HARD_LIMIT_BYTES, MEMORY_SOFT_WARN_BYTES, MemoryBarrierTimeoutError, MemoryBoundaryError, MemoryDir, createMemoryDirForAgentDir, parseMemoryFrontmatter } from './memoryDir.js'
 export type { CompactMemoryIndexOptions, CompactMemoryIndexResult, CoreMemoryPaths, ExclusiveMemoryLockOptions, MemoryAceDeltaInput, MemoryAutoAddResult, MemoryBatchDelete, MemoryBatchResult, MemoryBatchUpsert, MemoryFileMeta, MemorySharedBarrierOptions, MemoryType, MemoryWriteOptions, RemoveIfVersionResult, WriteResult } from './memoryDir.js'
 export { computeMemoryAceRankDelta, computeMemoryAceScoreMultiplier, hasNonDefaultMemoryAceMeta, parseMemoryAceMeta, upsertMemoryFrontmatterFields } from './memoryFrontmatter.js'

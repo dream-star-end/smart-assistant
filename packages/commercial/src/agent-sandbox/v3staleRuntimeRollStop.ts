@@ -7,8 +7,10 @@
  * Layer: app-container (L4). Zero `process.env`, zero file cycles.
  */
 
+import { setTimeout as delay } from "node:timers/promises";
 import {
   acquireContainerStopInFlight,
+  isContainerStopFenced,
   clearContainerStopTaint,
   markContainerStopTainted,
 } from "../dispatch/containerStopFence.js";
@@ -49,7 +51,7 @@ export type StaleRollStopOutcome =
   | { kind: "skip"; reason: "skippedBusy" | "skippedGeneration" };
 
 export type StaleRollPrepareOutcome =
-  | { kind: "accepted"; supportsRetire: boolean }
+  | { kind: "accepted"; supportsRetire: boolean; supportsCancel?: true }
   | { kind: "busy" }
   | { kind: "failed" };
 
@@ -64,7 +66,7 @@ async function invokeDrainEndpoint(
   status: V3ContainerStatus,
   options: {
     ownerToken: string;
-    mode: "prepare" | "retire";
+    mode: "prepare" | "retire" | "cancel";
     onResponseMeta: (meta: RuntimeRecycleDrainResponseMeta) => void;
     onConflictReason: (reason?: string) => void;
   },
@@ -98,7 +100,35 @@ export async function runStaleRollPrepareRequest(
   return {
     kind: "accepted",
     supportsRetire: !meta?.truncated && meta?.supportsRetire === true,
+    ...(meta?.httpStatus === 200 && !meta.truncated && meta.supportsRetire && meta.supportsCancel === true &&
+        !meta.retired && !meta.cancelled && meta.reason === undefined ? { supportsCancel: true } : {}),
   };
+}
+
+// An explicit pre-write rollback may release the browser immediately, but
+// only after a positive owner-scoped ACK. The original TTL bounds even a
+// lost reply or a hung transport. Never issue cancel to an older gateway.
+export async function releaseAbandonedImageDrain(
+  deps: V3SupervisorDeps, status: V3ContainerStatus, ownerToken?: string,
+): Promise<void> {
+  const controller = new AbortController();
+  const expiry = delay(DRAIN_FENCE_TTL_MS + 100, undefined, { signal: controller.signal });
+  if (ownerToken?.startsWith("image:") && !isContainerStopFenced(status.containerId)) {
+    let meta: RuntimeRecycleDrainResponseMeta | undefined;
+    try {
+      const res = await Promise.race([expiry, invokeDrainEndpoint(deps, status, {
+        ownerToken, mode: "cancel",
+        onResponseMeta: m => { meta = m; },
+        onConflictReason: () => {},
+      })]);
+      if (res === "accepted" && meta?.httpStatus === 200 && !meta.truncated && meta.cancelled === true &&
+          !meta.retired && !meta.supportsRetire && !meta.supportsCancel && meta.reason === undefined) {
+        controller.abort();
+        return;
+      }
+    } catch { return expiry; }
+  }
+  await expiry;
 }
 
 export async function runStaleRollRetireRequest(

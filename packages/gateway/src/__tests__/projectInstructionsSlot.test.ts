@@ -37,6 +37,8 @@ describe('buildProjectSlot', () => {
     assert.match(hit.content, /用表格回答/)
     assert.match(hit.content, new RegExp(MARKER))
     assert.match(hit.content, /不得覆盖平台安全规则/)
+    assert.match(hit.content, /用户本轮明确指令优先于默认工作流/)
+    assert.doesNotMatch(hit.content, /冲突时以平台规则为准/)
 
     assert.equal(await buildProjectSlot({ agentId: 'main' }), null)
     assert.equal(await buildProjectSlot({ agentId: 'main', projectInstructions: '   ' }), null)

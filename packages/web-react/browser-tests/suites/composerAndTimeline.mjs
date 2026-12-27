@@ -35,9 +35,13 @@ export async function runComposerAndTimelineSuite(ctx) {
     }
     const modal = page.getByTestId("memory-automation-modal");
     try {
+      if ((await pill.innerText()).trim() !== "记忆设置" || await memoryRoot.getByRole("switch").count() !== 0) {
+        throw new Error("记忆首页应显示设置入口而非开关");
+      }
       await pill.click();
       await modal.waitFor({ state: "visible", timeout: 5000 });
-      await modal.getByText("记忆回收站为空", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
+      await modal.getByRole("tab", { name: "最近变化" }).click();
+      await modal.getByText("暂无学习记录", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
       for (let i = 0; i < 40 && getAutoDreamReportRequests() === 0; i += 1) {
         await page.waitForTimeout(50);
       }
@@ -46,7 +50,8 @@ export async function runComposerAndTimelineSuite(ctx) {
       }
       // 给 React 一个微任务+渲染周期消化 auto-dream-report 响应，再断言失败回执被彻底隐藏。
       await page.waitForTimeout(100);
-      if (await modal.getByRole("region", { name: "最近自动学习回执" }).count() !== 0 ||
+      if (await modal.getByRole("region", { name: "最近一次学习" }).count() !== 0 ||
+          await modal.getByRole("region", { name: "最近自动学习回执" }).count() !== 0 ||
           await modal.getByRole("region", { name: "Auto-Dream 梦境报告" }).count() !== 0 ||
           await modal.getByText("最近一次自动学习回执", { exact: true }).count() !== 0) {
         throw new Error("全面优化模式仍展示旧版梦境/自动学习报告卡");
@@ -55,6 +60,8 @@ export async function runComposerAndTimelineSuite(ctx) {
           await memoryRoot.getByText(/本次整理未完成/).count() !== 0) {
         throw new Error("全面优化模式仍展示永远不会更新的旧版失败回执");
       }
+      await modal.getByRole("tab", { name: "回收站" }).click();
+      await modal.getByText("记忆回收站为空", { exact: true }).waitFor({ state: "visible", timeout: 5000 });
     } finally {
       if (await modal.isVisible().catch(() => false)) {
         await page.keyboard.press("Escape").catch(() => {});
