@@ -22,7 +22,7 @@ import { useChangelog } from "./hooks/useChangelog";
 import {
   useCentersOverlayState, useDetailPaneState, useProjectOverlayState,
 } from "./hooks/useCentersOverlayState";
-import { useChatProjects } from "./hooks/useChatProjects";
+import { useChatProjects, useFolderProjectHandoff } from "./hooks/useChatProjects";
 import type { UseChatSocket } from "./hooks/useChatSocket";
 import { useComposerSend } from "./hooks/useComposerSend";
 import { useDraftPreparation } from "./hooks/useDraftPreparation";
@@ -408,9 +408,10 @@ export function useWorkspaceSession({
   const switchOptionsRef = useRef<Partial<Pick<ModelSwitchCostRequest, "teamMode" | "collabMode" | "advisorModel" | "contextTier" | "serviceTier">>>({});
   const getSwitchOptions = useCallback(() => switchOptionsRef.current, []);
   const draftSessionId = useMemo(() => {
-    void activeId; void user?.id; void agent.id;
+    // Two blank drafts in different projects may be bound to different PCs.
+    void activeId; void user?.id; void agent.id; void draftProjectId;
     return genWsSessionId();
-  }, [activeId, user?.id, agent.id]);
+  }, [activeId, user?.id, agent.id, draftProjectId]);
   const pickerModel = models.find(row => row.id === catalog.modelId);
   const { sessionEffort, setSessionEffort, contextTier, setContextTier, serviceTier: storedTier, setServiceTier,
     swarmFamily, mirrorServiceTier, beginOptionsRead } = useSessionPickerOptions({
@@ -440,6 +441,17 @@ export function useWorkspaceSession({
   const desktopExecEnv = useSessionExecution(demo ? null : auth, user?.id, executionId, canChangeExecution, {
     draft: !activeId,
     projectId: activeId ? null : draftProjectId,
+  });
+  useFolderProjectHandoff({
+    auth: demo ? null : auth, userId: user?.id, refresh: desktopExecEnv.refresh,
+    reloadFolderProject: chatProjects.reloadFolderProject,
+    hasOtherDevice: desktopExecEnv.devices.some(d => d.id !== desktopExecEnv.nativeLocal?.device_id),
+    reloadProjects: chatProjects.reloadProjects,
+    onOpen: (projectId) => {
+      overlays.setMobileNavOpen(false);
+      setPendingRouteSession(null);
+      setPendingRouteProject({ projectId, tab: "overview" });
+    },
   });
   const effectiveExecutionEnv = demo ? "cloud" : desktopExecEnv.executionEnv;
   const serviceTier = sessionServiceTierFor(pickerModel, storedTier, effectiveExecutionEnv);

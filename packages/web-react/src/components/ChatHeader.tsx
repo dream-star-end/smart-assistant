@@ -1,7 +1,6 @@
 import type { CursorContextTier, ServiceTier } from "@openclaude/protocol/browser";
 import {
   ExternalLink,
-  FolderOpen,
   Loader2,
   Monitor,
   MoreHorizontal,
@@ -20,6 +19,7 @@ import type { SessionExecution } from "../hooks/useSessionExecution";
 import type { Agent } from "../lib/agents";
 import {
   buildOpenInDesktopUrl,
+  desktopPilotShortcut,
   triggerDesktopShellAction,
 } from "../lib/desktopClientEnv";
 import type { PreferenceEffort } from "../lib/modelPreferences";
@@ -369,6 +369,7 @@ export const ChatHeader = memo(function ChatHeader({
     clientEnv.capabilities.canOpenInDesktop &&
     Boolean(sessionId || hasSessionOverflowBase);
   const showDesktopNativeItems = clientEnv.isDesktopApp;
+  const pilotShortcut = desktopPilotShortcut(clientEnv);
   const hasDesktopOverflowTools = Boolean(
     hasSessionOverflowBase || showOpenInDesktopItem || showDesktopNativeItems,
   );
@@ -612,31 +613,36 @@ export const ChatHeader = memo(function ChatHeader({
               {showDesktopNativeItems && (
                 <>
                   {hasSessionOverflowBase && <DropdownMenuSeparator />}
+                  {pilotShortcut && (
+                    <DropdownMenuItem
+                      data-product-control
+                      data-testid="overflow-desktop-pilot-item"
+                      onSelect={() => { triggerDesktopShellAction("pilot"); }}
+                    >
+                      <Monitor size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
+                      <span className="flex-1">
+                        桌面助手
+                        <span className="block text-caption text-muted">看屏指引或帮你操作</span>
+                      </span>
+                      <span className="hidden text-caption text-faint sm:inline" title="默认快捷键">
+                        {pilotShortcut}
+                      </span>
+                    </DropdownMenuItem>
+                  )}
                   <DropdownMenuItem
                     data-product-control
                     data-testid="overflow-open-in-browser-item"
                     onSelect={() => {
                       const path =
-                        typeof location !== "undefined"
-                          ? `${location.pathname || "/"}${location.search || ""}`
-                          : sessionId
-                            ? `/s/${sessionId}`
-                            : "/";
+                        sessionId && /^[A-Za-z0-9_-]{1,64}$/.test(sessionId) &&
+                          (typeof location === "undefined" || location.pathname !== `/s/${sessionId}`)
+                          ? `/s/${sessionId}`
+                          : typeof location !== "undefined" ? `${location.pathname || "/"}${location.search || ""}` : "/";
                       triggerDesktopShellAction({ type: "open-in-browser", path });
                     }}
                   >
                     <ExternalLink size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
                     <span className="flex-1">在浏览器中打开</span>
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    data-product-control
-                    data-testid="overflow-local-workspace-item"
-                    onSelect={() => {
-                      triggerDesktopShellAction("local-host");
-                    }}
-                  >
-                    <FolderOpen size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
-                    <span className="flex-1">本机工作区</span>
                   </DropdownMenuItem>
                 </>
               )}

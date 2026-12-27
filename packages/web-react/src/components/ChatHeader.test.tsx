@@ -545,6 +545,7 @@ describe("ChatHeader Web ↔ Desktop 跨端协同入口", () => {
     expect(item).toHaveTextContent("在桌面端打开");
     expect(item).toHaveClass("hidden", "sm:flex");
     expect(screen.queryByTestId("overflow-open-in-browser-item")).toBeNull();
+    expect(screen.queryByTestId("overflow-desktop-pilot-item")).toBeNull();
 
     fireEvent.click(item);
     expect(openDesktopSpy).toHaveBeenCalledWith("openclaude://chat/sess_demo_1");
@@ -562,9 +563,20 @@ describe("ChatHeader Web ↔ Desktop 跨端协同入口", () => {
     expect(screen.queryByTestId("overflow-open-in-desktop-item")).toBeNull();
   });
 
-  it("桌面端内在更多菜单提供「在浏览器中打开」与「本机工作区」，触发零 preload /__desktop/* 动作", async () => {
+  it("未接入原生入口的旧客户端不展示桌面助手", async () => {
     Object.defineProperty(navigator, "userAgent", {
       value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.5.0 (win32; x64)",
+      configurable: true,
+    });
+    renderHeader({});
+    openOverflowMenu();
+    await screen.findByTestId("overflow-open-in-browser-item");
+    expect(screen.queryByTestId("overflow-desktop-pilot-item")).toBeNull();
+  });
+
+  it("桌面端更多菜单可直接唤起桌面助手或打开当前网页，不再跳转本机工作区", async () => {
+    Object.defineProperty(navigator, "userAgent", {
+      value: "Mozilla/5.0 Electron/43.0.0 ClarvyDesktop/0.6.1 (win32; x64)",
       configurable: true,
     });
     window.history.replaceState({}, "", "/s/sess_desk_9?panel=files");
@@ -583,10 +595,13 @@ describe("ChatHeader Web ↔ Desktop 跨端协同入口", () => {
     );
 
     openOverflowMenu();
-    const localItem = await screen.findByTestId("overflow-local-workspace-item");
-    expect(localItem).toHaveTextContent("本机工作区");
-    fireEvent.click(localItem);
-    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/local-host", "_blank");
+    const pilotItem = await screen.findByTestId("overflow-desktop-pilot-item");
+    expect(screen.queryByText("本机工作区")).toBeNull();
+    expect(pilotItem).toHaveTextContent("桌面助手");
+    expect(pilotItem).toHaveTextContent("指引");
+    expect(pilotItem).toHaveTextContent("Ctrl+Shift+空格");
+    fireEvent.click(pilotItem);
+    expect(openSpy).toHaveBeenLastCalledWith("/__desktop/pilot", "_blank");
   });
 });
 

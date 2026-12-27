@@ -11,7 +11,7 @@
  *  - 全部经 props.onRespond（= useChatSocket.respondPermission，已绑 sessId）。
  */
 import { AlertTriangle, Check, Clock, HelpCircle, LoaderCircle, X } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import type { ChatMessage } from "../../lib/chat/model";
 import { isRecoveryTurnClientMessageId } from "../../lib/chat/pure";
@@ -33,6 +33,7 @@ import {
 import { resolveToolMeta, toolSummary } from "../tool/meta";
 import { Alert, Button, Modal } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
+import { DesktopApprovalSession } from "./desktopApprovalSession";
 import {
   DETACHED_ASK_USER_TTL_MS,
   PENDING_PERMISSION_TTL_MS,
@@ -40,6 +41,7 @@ import {
   extractExitPlanMarkdown,
   formatPermissionRemaining,
   isAwaitingPermissionPrompt,
+  isDetachedAskUserCard,
   isExitPlanModeTool,
   permissionExpiresAt,
   permissionHasExpired,
@@ -130,10 +132,12 @@ function PermissionInputSummary({
   toolName,
   input,
   inputPreview,
+  complete = false,
 }: {
   toolName: string;
   input: Record<string, unknown> | null;
   inputPreview?: string;
+  complete?: boolean;
 }) {
   const command = asStr(input?.command);
   const filePath = asStr(input?.file_path) || asStr(input?.path) || asStr(input?.notebook_path);
@@ -144,7 +148,7 @@ function PermissionInputSummary({
   const rows: { label: string; value: string }[] = [];
   if (filePath) rows.push({ label: "文件", value: filePath });
   if (url && !command) rows.push({ label: "地址", value: url });
-  if (!command && !filePath && !url && prompt) rows.push({ label: "内容", value: prompt.slice(0, 400) });
+  if (!command && !filePath && !url && prompt) rows.push({ label: "内容", value: complete ? prompt : prompt.slice(0, 400) });
   if (rows.length === 0 && !command && metaSummary) rows.push({ label: "操作", value: metaSummary });
   const hasStructured = !!command || rows.length > 0;
   let json = "";
@@ -157,13 +161,13 @@ function PermissionInputSummary({
   } else {
     json = inputPreview ?? "";
   }
-  if (json.length > 4000) json = `${json.slice(0, 4000)}\n…`;
+  if (!complete && json.length > 4000) json = `${json.slice(0, 4000)}\n…`;
   return (
     <div className="space-y-2.5">
       {command && (
         <pre className="oc-code-shell max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-code px-3 py-2.5 font-mono text-meta text-fg">
           <span className="select-none text-success">$ </span>
-          {command.slice(0, 2000)}
+          {complete ? command : command.slice(0, 2000)}
         </pre>
       )}
       {rows.length > 0 && (
@@ -192,13 +196,35 @@ function PermissionInputSummary({
   );
 }
 
-export function PermissionCard({
-  msg,
-  onRespond,
-  readOnly = false,
-  livePrompt = true,
-  renderMode = "both",
-}: {
+function isDesktopToolRequest(msg: ChatMessage) {
+  return msg.role === "permission" && !!msg.requestId && msg.toolName !== "AskUserQuestion" &&
+    !isDetachedAskUserCard(msg) && !isExitPlanModeTool(msg.toolName);
+}
+
+function usePermissionInputLoading(msg: ChatMessage) {
+  const [fullReady, setFullReady] = useState(() => msg._inputTruncated !== true);
+  useEffect(() => {
+    const requestId = msg.requestId;
+    if (msg._inputTruncated !== true || !requestId) {
+      setFullReady(true);
+      return;
+    }
+    setFullReady(false);
+    let cancelled = false;
+    void fetchPermissionFullInput(requestId).then((full) => {
+      if (cancelled || !full || msg.requestId !== requestId) return;
+      if (msg._inputTruncated) {
+        msg.inputJson = full;
+        msg._inputTruncated = false;
+      }
+      setFullReady(true);
+    });
+    return () => { cancelled = true; };
+  }, [msg, msg.requestId, msg._inputTruncated]);
+  return msg._inputTruncated === true && !fullReady;
+}
+
+type PermissionCardProps = {
   msg: ChatMessage;
   onRespond: PermissionRespond;
   /** 管理端会话查看等只读 surface：保留历史状态，但绝不弹框或提供审批动作。 */
@@ -209,17 +235,35 @@ export function PermissionCard({
   livePrompt?: boolean;
   /** card = 时间线记录；modal = 数据驱动弹窗宿主；both = 单测默认。 */
   renderMode?: "card" | "modal" | "both";
-}) {
+};
+
+export function PermissionCard(props: PermissionCardProps) {
+  const desktopSession = useContext(DesktopApprovalSession);
+  // The host survives virtual row unmounts and alone owns the pending action.
+  // Restore the transcript row on submit/settlement, never show a second button.
+  if (desktopSession && props.renderMode === "card" && !props.readOnly &&
+    isDesktopToolRequest(props.msg) && !props.msg._resolved && !props.msg._controlPending) {
+    return (
+      <p className="text-caption text-muted">
+        电脑操作请求 · {resolveToolMeta(props.msg.toolName || "", permissionInput(props.msg)).label}
+      </p>
+    );
+  }
+  return <PermissionCardBody {...props} />;
+}
+
+function PermissionCardBody({
+  msg, onRespond, readOnly = false, livePrompt = true, renderMode = "both",
+}: PermissionCardProps) {
   const questions = useMemo(() => asAskUserQuestion(msg), [msg, msg.inputJson, msg._inputTruncated]);
   const resolved = !!msg._resolved;
   const pending = msg._controlPending === true;
   const behavior = msg._behavior;
   const [open, setOpen] = useState(false);
-  const [fullReady, setFullReady] = useState(() => msg._inputTruncated !== true);
   const isExitPlan = isExitPlanModeTool(msg.toolName);
   const input = permissionInput(msg);
   const planMarkdown = isExitPlan ? extractExitPlanMarkdown(input) : "";
-  const inputTruncated = msg._inputTruncated === true && !fullReady;
+  const inputTruncated = usePermissionInputLoading(msg);
 
   const [now, setNow] = useState(() => Date.now());
   // Read the current clock for gating; Host's exact deadline must not use a stale display tick.
@@ -234,26 +278,6 @@ export function PermissionCard({
     const id = window.setInterval(() => setNow(Date.now()), remainingUrgent ? 1000 : 15_000);
     return () => window.clearInterval(id);
   }, [resolved, remainingUrgent, msg.requestId, msg.ts, msg._askUserExpiresAt]);
-
-  useEffect(() => {
-    const requestId = msg.requestId;
-    if (msg._inputTruncated !== true || !requestId) {
-      setFullReady(true);
-      return;
-    }
-    setFullReady(false);
-    let cancelled = false;
-    void fetchPermissionFullInput(requestId).then((full) => {
-      if (cancelled || !full) return;
-      if (msg.requestId !== requestId) return;
-      msg.inputJson = full;
-      msg._inputTruncated = false;
-      setFullReady(true);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [msg, msg.requestId, msg._inputTruncated]);
 
   // 自动弹窗：仅前台活提问。后台挂载不记已弹；真正展示后才 mark。
   // 关掉只关 UI，不批准/拒绝。未加载完整输入前不打开可答表单。
@@ -651,6 +675,54 @@ function subscribeVisibility(onChange: () => void) {
   return () => document.removeEventListener("visibilitychange", onChange);
 }
 
+/** One live computer operation at a time. No native bridge or separate approval policy:
+ * decisions use the original session-bound permission response, including on Web. */
+function DesktopApprovalDock({ sessionId, msg, count, onRespond }: {
+  sessionId: string;
+  msg: ChatMessage;
+  count: number;
+  onRespond: PermissionRespond;
+}) {
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  const loading = usePermissionInputLoading(msg);
+  useLayoutEffect(() => {
+    // The composer can mount in the same commit as this lazy timeline.
+    const target = document.getElementById("pending-approval-bar-slot");
+    if (target?.dataset.sessionId === sessionId) setSlot(target);
+  }, [sessionId]);
+  const requestId = msg.requestId;
+  if (!slot || !requestId || slot.dataset.sessionId !== sessionId) return null;
+  const respond = (behavior: "allow" | "deny") => {
+    if (!slot.isConnected || slot.dataset.sessionId !== sessionId || msg.requestId !== requestId ||
+      msg._inputTruncated || !isAwaitingPermissionPrompt(msg)) return;
+    onRespond({ requestId, behavior });
+  };
+  const input = permissionInput(msg);
+  const toolName = msg.toolName || "";
+  return createPortal(
+    <section data-testid="desktop-permission" data-request-id={requestId} aria-label="电脑操作确认"
+      className="oc-surface-card overflow-hidden rounded-2xl border border-accent/40 text-body">
+      <div className="flex flex-wrap items-center gap-2 px-3.5 pt-3">
+        <AtelierIcon name="shield" size={16} className="text-accent" />
+        <h3 className="font-semibold text-fg">允许在电脑上执行此操作？</h3>
+        <span className="min-w-0 truncate text-meta text-muted">{resolveToolMeta(toolName, input).label}</span>
+        {count > 1 && <span className="ml-auto text-caption text-muted">共 {count} 项待确认</span>}
+      </div>
+      {loading ? <output className="block p-3.5 text-meta text-muted">正在加载完整操作，暂时无法确认。</output> : (
+        <>
+          <div className="mt-2 max-h-[min(24dvh,12rem)] overflow-auto overscroll-contain px-3.5">
+            <PermissionInputSummary toolName={toolName} input={input} inputPreview={msg.inputPreview} complete />
+          </div>
+          <div className="flex flex-wrap justify-end gap-2 px-3.5 py-2.5">
+            <Button size="sm" variant="secondary" shape="pill" onClick={() => respond("deny")}>拒绝</Button>
+            <Button size="sm" variant="primary" shape="pill" onClick={() => respond("allow")}>允许本次</Button>
+          </div>
+        </>
+      )}
+    </section>, slot,
+  );
+}
+
 export function PermissionPromptHost({
   messages,
   onRespond,
@@ -682,7 +754,8 @@ export function PermissionPromptHost({
     const timer = setTimeout(() => setTick((n) => n + 1), Math.min(next - now, 2_147_483_647));
     return () => clearTimeout(timer);
   }, [messages, readOnly, tick, foreground]);
-  const pending = readOnly
+  const desktopSession = useContext(DesktopApprovalSession);
+  const awaiting = readOnly
     ? []
     : messages.filter(
         (message) =>
@@ -691,6 +764,9 @@ export function PermissionPromptHost({
           typeof message.requestId === "string" &&
           message.requestId.length > 0,
       );
+  const desktop = desktopSession && desktopSession === sessionId;
+  const operations = desktop ? awaiting.filter(isDesktopToolRequest) : [];
+  const pending = desktop ? awaiting.filter(m => !isDesktopToolRequest(m)) : awaiting;
   const active = activeModalRequest();
   const activeMsg = pending.find((message) => message.requestId === active);
   const isLive = (message: ChatMessage) =>
@@ -728,6 +804,13 @@ export function PermissionPromptHost({
   const minimized = minimizedCandidate && !inlineVisible ? minimizedCandidate : undefined;
   return (
     <>
+    {desktopSession && operations.length > 0 && <DesktopApprovalDock
+      key={`desktop:${desktopSession}:${operations[0].requestId}`}
+      sessionId={desktopSession}
+      msg={operations[0]}
+      count={operations.length}
+      onRespond={onRespond}
+    />}
     {msg && <PermissionCard
       key={`${sessionId ?? ""}:${msg.requestId}`}
       msg={msg}

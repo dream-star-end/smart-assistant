@@ -448,8 +448,8 @@ export function initializeShell() {
     settingsScrim: document.getElementById('settings-scrim'),
     settingsDialog: document.getElementById('settings-dialog'),
     settingsClose: document.getElementById('settings-close'),
-    advancedServerDisclosure: document.getElementById('advanced-server-disclosure'),
-    advancedServerSummary: document.getElementById('advanced-server-summary'),
+    settingsHeading: document.getElementById('settings-heading'),
+    profilesSection: document.getElementById('profiles-section'),
     activeEnvBadge: document.getElementById('active-env-badge'),
     profilesList: document.getElementById('profiles-list'),
     addProfileForm: document.getElementById('add-profile-form'),
@@ -457,10 +457,6 @@ export function initializeShell() {
     profileNameInput: document.getElementById('profile-name-input'),
     addProfileSubmit: document.getElementById('add-profile-submit'),
     profileFeedback: document.getElementById('profile-feedback'),
-    settingAutoLaunch: document.getElementById('setting-auto-launch'),
-    settingCloseToTray: document.getElementById('setting-close-to-tray'),
-    settingRemoteAccess: document.getElementById('setting-remote-access'),
-    openLocalSettingsBtn: document.getElementById('open-local-settings-btn'),
     updateSection: document.getElementById('update-section'),
     appVersionLabel: document.getElementById('app-version-label'),
     updateVerifyBadge: document.getElementById('update-verify-badge'),
@@ -496,7 +492,7 @@ export function initializeShell() {
     appVersion: '0.5.0',
     activeProfile: { id: 'prod', name: '从简官方云端', origin: 'https://claudeai.chat', deployEnv: 'prod' },
     profiles: [],
-    settings: { autoLaunch: false, closeToTray: false, localModeEnabled: false, remoteAccess: false },
+    settingsPanel: 'servers',
     update: null,
     updateDownload: normalizeUpdateDownloadState(null),
   }
@@ -508,7 +504,6 @@ export function initializeShell() {
   let wasOffline = navigator.onLine === false
   let offlineRetryTimer = null
   let offlineRetryAttempt = 0
-  let hadCustomServers = false
 
   function send(type, details = null) {
     try {
@@ -550,16 +545,6 @@ export function initializeShell() {
                 : 'prod',
           }
         : state.activeProfile
-    const settingsObj =
-      value.settings && typeof value.settings === 'object'
-        ? {
-            autoLaunch: value.settings.autoLaunch === true,
-            closeToTray: value.settings.closeToTray === true,
-            localModeEnabled: value.settings.localModeEnabled === true,
-            localConnected: value.settings.localConnected === true,
-            remoteAccess: value.settings.remoteAccess === true,
-          }
-        : state.settings
     return {
       navigation: {
         canGoBack: navigation.canGoBack === true,
@@ -592,7 +577,7 @@ export function initializeShell() {
       appVersion: typeof value.appVersion === 'string' && value.appVersion ? value.appVersion : '0.5.0',
       activeProfile,
       profiles: Array.isArray(value.profiles) ? value.profiles : state.profiles,
-      settings: settingsObj,
+      settingsPanel: value.settingsPanel === 'update' ? 'update' : 'servers',
       checkingUpdate: value.checkingUpdate === true,
       update: Object.hasOwn(value, 'update')
         ? (value.update && typeof value.update === 'object' ? value.update : null)
@@ -638,7 +623,7 @@ export function initializeShell() {
     })
 
     if (elements.updatePill) {
-      elements.updatePill.hidden = !model.pill.visible
+      elements.updatePill.hidden = state.settingsPanel !== 'update' || !model.pill.visible
       elements.updatePill.dataset.state = model.pill.state
       elements.updatePill.dataset.severity = model.pill.severity
       if (model.pill.visible && elements.updatePillLabel) {
@@ -647,7 +632,7 @@ export function initializeShell() {
     }
 
     if (elements.appVersionLabel) {
-      elements.appVersionLabel.hidden = model.pill.visible
+      elements.appVersionLabel.hidden = state.settingsPanel !== 'update' || model.pill.visible
       elements.appVersionLabel.textContent = `v${state.appVersion}`
     }
 
@@ -736,46 +721,16 @@ export function initializeShell() {
     }
   }
 
-  function hasCustomServerProfiles() {
-    if (state.activeProfile.id !== 'prod') return true
-    return Array.isArray(state.profiles) && state.profiles.some((p) => p && p.id !== 'prod' && p.builtin !== true)
-  }
-
   let profilesKey = ''
-  function renderProfilesAndSettings() {
-    const localSummary = document.getElementById('local-summary')
-    if (localSummary) localSummary.textContent = state.settings.localConnected
-      ? '已就绪 · 管理已授权文件夹与待确认操作'
-      : state.settings.localModeEnabled ? '正在连接 · 查看我的电脑状态' : '连接这台电脑，管理已授权文件夹'
+  function renderNativePanel() {
+    const isUpdate = state.settingsPanel === 'update'
+    elements.settingsHeading.textContent = isUpdate ? '版本更新' : '切换服务器'
+    elements.updateSection.hidden = !isUpdate
+    elements.profilesSection.hidden = isUpdate
+    elements.activeEnvBadge.hidden = isUpdate || state.profiles.length < 2
+    if (isUpdate) return
+    elements.activeEnvBadge.textContent = `${state.profiles.length} 个服务`
     const active = state.activeProfile
-    const hasCustom = hasCustomServerProfiles()
-    if (elements.advancedServerDisclosure) {
-      if (hasCustom && !hadCustomServers) {
-        elements.advancedServerDisclosure.open = true
-      } else if (!hasCustom && hadCustomServers) {
-        elements.advancedServerDisclosure.open = false
-      }
-      hadCustomServers = hasCustom
-    }
-    if (elements.advancedServerSummary) {
-      elements.advancedServerSummary.textContent = hasCustom
-        ? '服务器与私有部署'
-        : '高级设置 → 连接私有/企业服务'
-    }
-    if (elements.activeEnvBadge) {
-      elements.activeEnvBadge.hidden = state.profiles.length < 2
-      elements.activeEnvBadge.textContent = state.profiles.length + ' 个服务'
-    }
-    if (elements.settingAutoLaunch) {
-      elements.settingAutoLaunch.checked = state.settings.autoLaunch === true
-    }
-    if (elements.settingCloseToTray) {
-      elements.settingCloseToTray.checked = state.settings.closeToTray === true
-    }
-    if (elements.settingRemoteAccess) {
-      elements.settingRemoteAccess.checked = state.settings.remoteAccess === true
-    }
-
     if (!elements.profilesList) return
     // Download progress and connectivity updates must not destroy keyboard focus.
     const nextKey = JSON.stringify([active, state.profiles])
@@ -1140,7 +1095,6 @@ export function initializeShell() {
 
     if (offlineOpen) {
       const isCustomActive = state.activeProfile.id !== 'prod'
-      const hasCustom = hasCustomServerProfiles()
       elements.offlineRetry.disabled = state.loading.active
       const retryLabel = document.getElementById('retry-label')
       if (retryLabel) retryLabel.textContent = state.loading.active ? '正在重新连接…' : '重新连接'
@@ -1148,9 +1102,6 @@ export function initializeShell() {
       if (offlineServer) {
         offlineServer.hidden = !isCustomActive
         offlineServer.textContent = isCustomActive ? (state.activeProfile.origin || '') : ''
-      }
-      if (elements.offlineSettings) {
-        elements.offlineSettings.hidden = !hasCustom
       }
       elements.offlineTitle.textContent =
         state.error?.kind === 'load-failed' ? '页面加载失败' : '暂时无法连接'
@@ -1210,7 +1161,7 @@ export function initializeShell() {
       document.body.dataset.platform = state.platform
     }
     renderDownloads()
-    renderProfilesAndSettings()
+    renderNativePanel()
     renderUpdateSurface()
     renderMode()
   }
@@ -1223,14 +1174,6 @@ export function initializeShell() {
     if (state.shellMode === 'settings') send('settings-close')
   }
 
-  elements.appVersionLabel?.addEventListener('click', () => {
-    elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
-    elements.updateSection?.focus?.({ preventScroll: true })
-  })
-  elements.updatePill?.addEventListener('click', () => {
-    elements.updateSection?.scrollIntoView?.({ block: 'nearest' })
-    elements.updateSection?.focus?.({ preventScroll: true })
-  })
   elements.downloadsClose.addEventListener('click', closeDownloads)
   elements.downloadsScrim.addEventListener('click', closeDownloads)
   elements.settingsClose?.addEventListener('click', closeSettings)
@@ -1276,36 +1219,6 @@ export function initializeShell() {
       setFeedback(elements.profileFeedback, '连接服务失败，请检查地址和网络后重试', 'error')
     } finally {
       if (elements.addProfileSubmit) elements.addProfileSubmit.disabled = false
-    }
-  })
-
-  function bindPreference(input, method) {
-    input?.addEventListener('change', async () => {
-      const feedback = document.getElementById('preferences-feedback')
-      const next = input.checked
-      input.disabled = true
-      try {
-        const result = await bridge?.settings?.[method]?.(next)
-        if (!result?.ok) throw new Error()
-        setFeedback(feedback, '')
-      } catch {
-        input.checked = !next
-        setFeedback(feedback, '设置未保存，请检查系统权限后重试。', 'error')
-      } finally {
-        input.disabled = false
-      }
-    })
-  }
-  bindPreference(elements.settingAutoLaunch, 'setAutoLaunch')
-  bindPreference(elements.settingCloseToTray, 'setCloseToTray')
-  bindPreference(elements.settingRemoteAccess, 'setRemoteAccess')
-
-  elements.openLocalSettingsBtn?.addEventListener('click', async () => {
-    closeSettings()
-    if (bridge?.localSettings?.open) {
-      await bridge.localSettings.open()
-    } else {
-      send('open-local-settings')
     }
   })
 

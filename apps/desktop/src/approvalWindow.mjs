@@ -135,6 +135,9 @@ export function buildApprovalPendingPayload(info = {}, { now = () => Date.now(),
   const deadlineAt = typeof info.deadlineAt === 'number' ? info.deadlineAt : now() + timeoutMs
   return {
     opId,
+    remote: info.detail?.remoteAllowed === true,
+    sessionId: info.detail?.channel === 'webchat' && typeof info.detail?.peerId === 'string'
+      ? info.detail.peerId : null,
     summary,
     deadlineAt,
     detailText: formatApprovalDetail(summary),
@@ -188,6 +191,8 @@ export function createPendingApprovalStore({
         if (item) {
           result.push({
             opId: item.opId,
+            remote: item.remote,
+            sessionId: item.sessionId,
             summary: { ...item.summary },
             deadlineAt: item.deadlineAt,
             detailText: item.detailText,

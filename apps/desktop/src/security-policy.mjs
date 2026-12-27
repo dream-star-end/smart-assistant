@@ -692,6 +692,27 @@ export function classifyTopLevelNavigation({
   return 'deny'
 }
 
+const PREFERENCE_COMMANDS = new Set([
+  'refresh', 'connect', 'pause', 'remote-on', 'remote-off', 'autostart-on', 'autostart-off',
+  'tray-on', 'tray-off', 'automatic', 'full-access', 'add-folder', 'diagnostics', 'servers',
+  'update', 'rebind', 'remove-folder', 'relocate-folder',
+])
+const PREFERENCE_TOKEN = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/
+
+function parsePreferenceAction(target) {
+  const params = target.searchParams
+  const op = params.get('op')
+  const request = params.get('request')
+  const scope = params.get('scope')
+  const folder = params.get('folder')
+  const needsFolder = op === 'remove-folder' || op === 'relocate-folder'
+  if (target.hash || !PREFERENCE_COMMANDS.has(op) || !PREFERENCE_TOKEN.test(request)) return null
+  if (op === 'refresh' ? scope !== null : !PREFERENCE_TOKEN.test(scope)) return null
+  if (needsFolder ? !PREFERENCE_TOKEN.test(folder) : folder !== null) return null
+  if (params.size !== 2 + Number(needsFolder) + Number(op !== 'refresh')) return null
+  return { action: 'preferences', op, request, scope, folder }
+}
+
 const DESKTOP_TRIGGER_SIMPLE_ACTIONS = Object.freeze({
   '/__desktop/auth/browser-login': 'browser-login',
   '/__desktop/settings': 'open-settings',
@@ -723,8 +744,14 @@ export function classifyDesktopShellTrigger({
   const target = parseUrl(targetUrl)
   if (!target || !isPinnedOrigin(target, trustedOrigin)) return null
 
+  if (target.pathname === '/__desktop/preferences') return parsePreferenceAction(target)
+
   if (Object.hasOwn(DESKTOP_TRIGGER_SIMPLE_ACTIONS, target.pathname)) {
     return { action: DESKTOP_TRIGGER_SIMPLE_ACTIONS[target.pathname] }
+  }
+
+  if (target.pathname === '/__desktop/open-folder-project') {
+    return target.search || target.hash ? null : { action: 'open-folder-project' }
   }
 
   if (target.pathname === DESKTOP_OPEN_PROJECT_PATH) {

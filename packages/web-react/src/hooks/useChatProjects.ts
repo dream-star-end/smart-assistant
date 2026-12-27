@@ -5,6 +5,7 @@ import {
   PROJECT_FOLDER_BOUND_EVENT,
   parseProjectFolderBoundDetail,
   projectFolderErrorMessage,
+  supportsFolderProjects,
   triggerDesktopShellAction,
 } from "../lib/desktopClientEnv";
 import { DEFAULT_PROJECT_ID } from "../lib/projectConstants";
@@ -15,6 +16,7 @@ import {
   setProjectArchivedFenced,
 } from "../lib/projectLifecycle";
 import type { AuthSession, ChatProject, DeletedChatProject } from "../lib/types";
+import type { UseDesktopExecutionEnvResult } from "./useDesktopExecutionEnv";
 
 /**
  * 存的是「与默认折叠态相反」的分组 id：真实项目默认收起，在集合里 = 用户展开过；未分类默认展开，
@@ -92,6 +94,7 @@ export type UseChatProjects = {
   projectsLoadFailed: boolean;
   /** 手动重拉项目列表（失败态的重试入口；成功后清失败态）。 */
   reloadProjects: () => Promise<void>;
+  reloadFolderProject: (projectId: string) => Promise<boolean>;
   toggleCollapsed: (projectId: string) => void;
   /**
    * 一步创建(名称 + 可选指令/颜色)。返回服务端记录;demo 返回本地乐观记录;失败 toast 并返回 null。
@@ -135,6 +138,7 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
   // 列表请求代数：登出 / 换号 / 卸载后迟到的响应不再写入。
   const listGenRef = useRef(0);
   const listInflightRef = useRef(false);
+  const listRequestRef = useRef(0);
   const listFailedRef = useRef(false);
   const projectsRef = useRef(projects);
   projectsRef.current = projects;
@@ -163,21 +167,23 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
   // 项目列表拉取。此前一次失败只 console.warn 且不重试：projectId 指向未知项目的会话
   // 整个会话期在侧栏消失（S-12）。现在失败 toast 告知 + 暴露失败态 + 可见时按间隔自动重试。
   const loadProjects = useCallback(
-    async (opts?: { silent?: boolean }) => {
-      if (!canList || listInflightRef.current) return;
-      const gen = listGenRef.current;
+    async (opts?: { silent?: boolean; fresh?: boolean }) => {
+      if (!canList || (listInflightRef.current && !opts?.fresh)) return;
+      const owner = captureOwner();
+      const request = ++listRequestRef.current;
       listInflightRef.current = true;
       try {
-        const list = await api.listChatProjects(cbRef.current.authSession);
-        if (gen !== listGenRef.current) return;
+        const list = await api.listChatProjects(owner.authAtStart);
+        if (request !== listRequestRef.current || !owner.isCurrent()) return;
         setProjects(
           list.slice().sort((a, b) => a.sortOrder - b.sortOrder || a.createdAt - b.createdAt),
         );
         listFailedRef.current = false;
         setProjectsLoadFailed(false);
         setProjectsLoaded(true);
+        return list;
       } catch (e) {
-        if (gen !== listGenRef.current) return;
+        if (request !== listRequestRef.current || !owner.isCurrent()) return;
         console.warn("listChatProjects failed", e);
         // 只在「首次失败」时 toast；自动重试连续失败不刷屏。
         if (!listFailedRef.current && !opts?.silent) {
@@ -186,10 +192,10 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
         listFailedRef.current = true;
         setProjectsLoadFailed(true);
       } finally {
-        if (gen === listGenRef.current) listInflightRef.current = false;
+        if (request === listRequestRef.current) listInflightRef.current = false;
       }
     },
-    [canList, toast],
+    [canList, captureOwner, toast],
   );
 
   useEffect(() => {
@@ -225,7 +231,11 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
     };
   }, [projectsLoadFailed, canList, loadProjects]);
 
-  const reloadProjects = useCallback(() => loadProjects(), [loadProjects]);
+  const reloadProjects = useCallback(async () => { await loadProjects(); }, [loadProjects]);
+  const reloadFolderProject = useCallback(async (id: string) => {
+    const rows = await loadProjects({ fresh: true, silent: true });
+    return !!rows?.some(p => p.id === id);
+  }, [loadProjects]);
 
   const toggleCollapsed = useCallback(
     (projectId: string) => {
@@ -492,7 +502,7 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
   useEffect(() => {
     const onBound = (e: Event) => {
       const detail = parseProjectFolderBoundDetail((e as CustomEvent).detail);
-      if (!detail || !projectsRef.current.some((p) => p.id === detail.projectId)) return;
+      if (!detail || detail.action === "open" || !projectsRef.current.some((p) => p.id === detail.projectId)) return;
       const pendingName = nameFromFolderRef.current.has(detail.projectId);
       if (detail.action === "bind" && (detail.ok || detail.cancelled)) nameFromFolderRef.current.delete(detail.projectId);
       if (detail.ok) {
@@ -574,6 +584,7 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
     projectsLoaded,
     projectsLoadFailed,
     reloadProjects,
+    reloadFolderProject,
     toggleCollapsed,
     createProject,
     renameProjectPrompt,
@@ -585,4 +596,75 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
     updateProject,
     reorderProjects,
   };
+}
+
+// Desktop has committed both the native grant and server binding. Before
+// routing, verify the current account owns the project and the exact device.
+// Never let an old in-flight list erase a newly opened local project.
+export function useFolderProjectHandoff({
+  auth, userId, refresh, reloadFolderProject, onOpen, hasOtherDevice, reloadProjects,
+}: {
+  auth: AuthSession | null;
+  userId?: string;
+  refresh: UseDesktopExecutionEnvResult["refresh"];
+  reloadFolderProject: UseChatProjects["reloadFolderProject"];
+  onOpen: (projectId: string) => void;
+  hasOtherDevice: boolean;
+  reloadProjects: UseChatProjects["reloadProjects"];
+}) {
+  const toast = useToast();
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
+  // A project added on another PC must be available on returning to this tab.
+  // No timer, and no extra requests for users without a paired computer.
+  useEffect(() => {
+    if (!auth || !userId || !hasOtherDevice) return;
+    let last = 0;
+    const onReturn = () => {
+      if (document.visibilityState !== "visible" || Date.now() - last < 2_000) return;
+      last = Date.now();
+      void reloadProjects();
+      void refresh({ force: true, silent: true });
+    };
+    window.addEventListener("focus", onReturn);
+    window.addEventListener("online", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      window.removeEventListener("online", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
+  }, [auth, userId, hasOtherDevice, reloadProjects, refresh]);
+  useEffect(() => {
+    if (!auth || !userId || !supportsFolderProjects()) return;
+    let request = 0;
+    const open = async (event: Event) => {
+      const detail = parseProjectFolderBoundDetail((event as CustomEvent).detail);
+      if (detail?.action !== "open" || !detail.ok || detail.cancelled || !detail.deviceId) return;
+      const epoch = auth.snapshot().epoch;
+      const here = ++request;
+      const [hasProject, first] = await Promise.all([
+        reloadFolderProject(detail.projectId),
+        refresh({ force: true, silent: true }),
+      ]);
+      if (request !== here || auth.snapshot().epoch !== epoch) return;
+      // A native readiness transition can supersede our forced request. Join
+      // the newer request instead of treating that race as a missing binding.
+      const res = first ?? await refresh({ force: false, silent: true });
+      if (request !== here || auth.snapshot().epoch !== epoch) return;
+      const native = res?.native_local;
+      const device = res?.devices.find(d => d.id === detail.deviceId);
+      if (!hasProject || native?.account !== userId || native.device_id !== detail.deviceId ||
+          !device?.project_roots.some(r => r.project_id === detail.projectId)) {
+        toast("未能确认项目和这台电脑的关联，请重新打开文件夹。", "error");
+        return;
+      }
+      onOpenRef.current(detail.projectId);
+    };
+    window.addEventListener(PROJECT_FOLDER_BOUND_EVENT, open);
+    return () => {
+      request++;
+      window.removeEventListener(PROJECT_FOLDER_BOUND_EVENT, open);
+    };
+  }, [auth, userId, refresh, reloadFolderProject, toast]);
 }

@@ -30,6 +30,7 @@ import { lastActiveLabel } from "../../lib/sessionExecution";
 import {
   DESKTOP_UPDATE_STATE_EVENT,
   desktopDeviceErrorByCode,
+  desktopVersionAtLeast,
   detectMacArchSync,
   detectVisitorMacArch,
   formatDesktopFileSize,
@@ -40,6 +41,7 @@ import {
   type DesktopShellUpdateHint,
   type ResolvedPlatformDownload,
 } from "../../lib/desktopClientEnv";
+import { DesktopPreferencesCard } from "./DesktopPreferencesCard";
 import type { AuthSession } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import {
@@ -76,7 +78,8 @@ function formatPlatformLabel(platform: string): string {
   return platform || "桌面端";
 }
 
-function DesktopCurrentClientCard({
+/** 0.6.1 及更早的桌面壳只有原生的偏好与文件夹入口。 */
+function LegacyDesktopClientCard({
   env,
   latestRelease,
   onCloseSettings,
@@ -450,7 +453,7 @@ function DesktopWebDownloadCard({
           <Button type="button" size="sm" variant="secondary" onClick={() => void refreshRelease(true)}>重新获取版本</Button>
           {release?.edition === "personal" && location.protocol === "https:" && (
             <div className="flex min-w-0 basis-full flex-wrap items-center gap-2 border-t border-border pt-3">
-              <span>已有桌面版？在桌面版设置的「添加服务器」中粘贴本站地址。</span>
+              <span>已有桌面版？在「设置 → 我的电脑 → 服务器与诊断」中管理服务器，粘贴本站地址。</span>
               <CopyChip value={location.origin} label="复制本站地址" mono={false} />
             </div>
           )}
@@ -468,6 +471,7 @@ export function DesktopDevicesSection({
   onCloseSettings?: () => void;
 }) {
   const env = useClientEnv();
+  const integrated = desktopVersionAtLeast("0.6.2", env);
   const { release, loading: releaseLoading, refresh: refreshRelease } = useDesktopRelease({
     enabled: !env.isDesktopApp || Boolean(env.desktopVersion),
   });
@@ -489,7 +493,7 @@ export function DesktopDevicesSection({
     env.isDesktopApp && nativeLocal?.device_id
       ? devices.find((d) => d.id === nativeLocal.device_id)
       : undefined;
-  const needsEnableThisMachine = env.isDesktopApp && !thisMachineDevice;
+  const needsEnableThisMachine = env.isDesktopApp && !integrated && !thisMachineDevice;
   const showGuide = adding && !killSwitch && !full && localModeAvailable;
   const available = devices.filter(d => d.online && d.routing_mode === "desktop").length;
 
@@ -569,6 +573,14 @@ export function DesktopDevicesSection({
   return (
     <section id="settings-devices" className="flex min-w-0 flex-col gap-4">
       <h3 className="sr-only">管理我的电脑和桌面版</h3>
+      {integrated && (
+        <DesktopPreferencesCard
+          key={auth?.snapshot().epoch}
+          env={env}
+          release={release}
+          activationBlocked={!loaded || loadFailed || killSwitch || !localModeAvailable || (full && !thisMachineDevice)}
+        />
+      )}
       {loadFailed ? (
         <Alert tone="warning">
           无法获取电脑状态，请检查网络。
@@ -634,7 +646,8 @@ export function DesktopDevicesSection({
               {deviceLimit && <p className="text-caption text-muted">最多绑定 {deviceLimit} 台，还可添加 {deviceLimit - devices.length} 台。</p>}
               <ol className="list-decimal space-y-1.5 pl-5 text-caption leading-relaxed text-muted">
                 <li>在目标电脑安装并打开{BRAND.name}桌面版，登录同一账号。</li>
-                <li>在「我的电脑」点击「启用这台电脑」，完成后列表将自动更新。</li>
+                <li>在目标电脑的「设置 → 我的电脑」添加文件夹，确认本机已就绪。</li>
+                <li>如需从其他设备使用它，在目标电脑开启「允许同账号跨设备访问」。</li>
               </ol>
               {!env.isDesktopApp && (
                 <a className="inline-flex text-caption font-medium text-accent hover:underline"
@@ -695,30 +708,9 @@ export function DesktopDevicesSection({
                         {!device.online && (
                           <div className="mt-1 flex flex-wrap items-center gap-2 text-caption text-muted">
                             {device.local_only ? (
-                              <>
-                                <span>
-                                  {env.isDesktopApp
-                                    ? "这台电脑目前仅本机可用。"
-                                    : "这台电脑目前仅本机可用，请在该电脑的从简桌面版「我的电脑」中开启「跨设备访问」。"}
-                                </span>
-                                {env.isDesktopApp && (
-                                  <Button
-                                    type="button"
-                                    size="sm"
-                                    variant="ghost"
-                                    data-testid={`desktop-device-allow-remote-${device.id}`}
-                                    onClick={() => {
-                                      onCloseSettings?.();
-                                      triggerDesktopShellAction("local-host");
-                                    }}
-                                    className="h-6 px-2 text-caption text-accent hover:text-accent"
-                                  >
-                                    开启跨设备访问
-                                  </Button>
-                                )}
-                              </>
+                              <span>请在「{device.public_name || "目标电脑"}」的桌面版「设置 → 我的电脑」中开启「允许同账号跨设备访问」。</span>
                             ) : isThisMachine && paused ? (
-                              <span>点击「启用」重新连接。</span>
+                              <span>{integrated ? "在上方点击「启用这台电脑」重新连接。" : "点击「启用」重新连接。"}</span>
                             ) : (
                               <span>在这台电脑上打开{BRAND.name}桌面版即可重新连接。</span>
                             )}
@@ -728,7 +720,7 @@ export function DesktopDevicesSection({
                     </div>
                     <div className="ml-auto flex flex-wrap items-center justify-end gap-1 max-sm:[&_button]:min-h-11">
                       <Button size="sm" variant="ghost" disabled={busy} onClick={() => void manage(device, "rename")}>重命名</Button>
-                      {env.isDesktopApp && (
+                      {env.isDesktopApp && !(integrated && isThisMachine) && !device.local_only && (
                         <Button
                           size="sm"
                           variant="secondary"
@@ -756,9 +748,10 @@ export function DesktopDevicesSection({
           </p>
         </div>
       )}
-      {env.isDesktopApp ? (
-        <DesktopCurrentClientCard env={env} latestRelease={release} onCloseSettings={onCloseSettings} />
-      ) : (
+      {env.isDesktopApp && !integrated && (
+        <LegacyDesktopClientCard env={env} latestRelease={release} onCloseSettings={onCloseSettings} />
+      )}
+      {!env.isDesktopApp && (
         <div id="devices-installer" className="min-w-0">
           <DesktopWebDownloadCard env={env} release={release} releaseLoading={releaseLoading} refreshRelease={refreshRelease} />
         </div>

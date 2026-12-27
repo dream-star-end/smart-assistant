@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useRef } from "react";
+import { supportsFolderProjects, triggerDesktopShellAction } from "../lib/desktopClientEnv";
 import type { PaneRequest, PaneTab } from "../lib/chat/inspectorState";
 import type { OrgSection } from "../components/org/orgShared";
 import type { PendingDecisionBrowserHandoffOpenOpts } from "../components/sidebar/PendingDecisionsDock";
@@ -277,6 +278,7 @@ function buildSidebarProjectActions(
   return {
     onToggleProjectCollapsed: chatProjects.toggleCollapsed,
     onCreateProject: () => projectOverlays.setCreateProjectFrom({}),
+    onOpenFolderProject: !demo && supportsFolderProjects() ? () => triggerDesktopShellAction("open-folder-project") : undefined,
     onRenameProject: chatProjects.renameProjectPrompt,
     onDeleteProject: chatProjects.deleteProjectConfirm,
     onNewInProject: (projectId) => {
@@ -593,6 +595,7 @@ export function useAppSidebarProps(
     () => ({
       onToggleProjectCollapsed: chatProjects.toggleCollapsed,
       onCreateProject: () => inputRef.current.projectOverlays.setCreateProjectFrom({}),
+      onOpenFolderProject: !demo && supportsFolderProjects() ? () => triggerDesktopShellAction("open-folder-project") : undefined,
       onRenameProject: chatProjects.renameProjectPrompt,
       onDeleteProject: chatProjects.deleteProjectConfirm,
       onNewInProject: (projectId) => {

@@ -3,7 +3,7 @@ import { createContext, useContext, useEffect, useRef } from "react";
 import type { SessionExecution } from "../hooks/useSessionExecution";
 import { useClientEnv } from "../hooks/useClientEnv";
 import type { DesktopDeviceSummary } from "../lib/api";
-import { triggerDesktopShellAction } from "../lib/desktopClientEnv";
+import { supportsFolderProjects, triggerDesktopShellAction } from "../lib/desktopClientEnv";
 import { desktopDeviceName, deviceDisambiguation } from "../lib/sessionExecution";
 import { cn } from "../lib/utils";
 import {
@@ -97,7 +97,7 @@ export function ExecutionChoices({ close }: { close: () => void }) {
       <Button type="button" variant="ghost" size="sm" className="gap-2 max-sm:min-h-11"
         onClick={() => { close(); manage(); }}><Settings2 size={14} aria-hidden />我的电脑</Button>
       {route.nativeLocal && <Button type="button" variant="ghost" size="sm" onClick={() => {
-        close(); triggerDesktopShellAction("open-project");
+        close(); triggerDesktopShellAction(supportsFolderProjects() ? "open-folder-project" : "open-project");
       }}>打开项目文件夹</Button>}
       {isDesktopApp && localModeAvailable && !killSwitch && !loadFailed && needsCheck && (
         <Button type="button" variant="ghost" size="sm" data-testid="execution-env-enable-local-host"

@@ -649,6 +649,7 @@ export const Sidebar = memo(function Sidebar({
             multiSelect={multiSelect}
             onEnterMultiSelect={() => setMultiSelect(true)}
             onCreateProject={projectActions?.onCreateProject}
+            onOpenFolderProject={projectActions?.onOpenFolderProject}
             onOpenProjectArchive={projectActions?.onOpenProjectArchive}
             envFilter={showEnvFilter ? envFilter : undefined}
             onEnvFilterChange={setEnvFilter}

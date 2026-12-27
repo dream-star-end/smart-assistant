@@ -163,18 +163,11 @@ function resolveMyComputerTrayLabel({ localMode, localModeEnabled, tunnelState, 
 
 export function buildTrayMenuTemplate({
   windowVisible,
-  tunnelState,
-  localModeEnabled,
-  localMode,
-  executionReady,
-  localPhase,
   recentWorkspaces,
   update,
   updateDownload,
   onShow,
   onHide,
-  onToggleLocalMode,
-  onOpenLocalSettings,
   onOpenRecentProject,
   onOpenPilot,
   onOpenSettings,
@@ -185,31 +178,13 @@ export function buildTrayMenuTemplate({
 } = {}) {
   const updateItem = resolveUpdateMenuPresentation({ update, updateDownload })
   const onUpdateClick = () => {
-    if (updateItem.mode === 'install') {
-      if (typeof onInstallUpdate === 'function') onInstallUpdate()
-      else if (typeof onOpenSettings === 'function') onOpenSettings()
-      else onCheckUpdates?.()
-      return
-    }
-    if (updateItem.mode === 'open-settings') {
-      if (typeof onOpenSettings === 'function') onOpenSettings()
-      else onCheckUpdates?.()
-      return
-    }
-    onCheckUpdates?.()
+    if (updateItem.mode === 'install' && typeof onInstallUpdate === 'function') onInstallUpdate()
+    else onCheckUpdates?.()
   }
   const items = [
     {
       label: windowVisible === true ? '隐藏从简' : '显示从简',
       click: windowVisible === true ? onHide : onShow,
-    },
-    { type: 'separator' },
-    {
-      label: resolveMyComputerTrayLabel({ localMode, localModeEnabled, tunnelState, executionReady, localPhase }),
-      click: () => {
-        if (typeof onOpenLocalSettings === 'function') onOpenLocalSettings()
-        else onToggleLocalMode?.(!(localModeEnabled === true))
-      },
     },
   ]
   if (onOpenPilot) items.push({ label: '从简桌面助手', click: onOpenPilot })
@@ -233,10 +208,11 @@ export function buildTrayMenuTemplate({
       })
     }
   }
+  if (items.length > 1) items.splice(1, 0, { type: 'separator' })
   items.push(
     { type: 'separator' },
     {
-      label: '桌面设置…',
+      label: '设置…',
       click: onOpenSettings,
     },
     updateItem.mode !== 'check'
@@ -265,12 +241,7 @@ export function createDesktopTray({
   getState,
   onShow,
   onHide,
-  onToggleCloseToTray,
-  onToggleAutoLaunch,
-  onToggleLocalMode,
-  onOpenLocalSettings,
   onOpenRecentProject,
-  onOpenDownloads,
   onOpenPilot,
   onOpenSettings,
   onCheckUpdates,
@@ -288,33 +259,12 @@ export function createDesktopTray({
       Menu.buildFromTemplate(
         buildTrayMenuTemplate({
           windowVisible: state.windowVisible === true,
-          closeToTray: state.closeToTray === true,
-          autoLaunch: state.autoLaunch === true,
-          tunnelState: state.tunnelState,
-          localModeEnabled: state.localModeEnabled === true,
-          localMode: state.localMode,
-          executionReady: state.executionReady,
-          localPhase: state.localPhase,
           recentWorkspaces: state.recentWorkspaces,
           update: state.update,
           updateDownload: state.updateDownload,
           onShow,
           onHide,
-          onToggleCloseToTray: (value) => {
-            onToggleCloseToTray?.(value)
-            rebuild()
-          },
-          onToggleAutoLaunch: (value) => {
-            onToggleAutoLaunch?.(value)
-            rebuild()
-          },
-          onToggleLocalMode: (value) => {
-            onToggleLocalMode?.(value)
-            rebuild()
-          },
-          onOpenLocalSettings,
           onOpenRecentProject,
-          onOpenDownloads,
           onOpenPilot,
           onOpenSettings,
           onCheckUpdates,

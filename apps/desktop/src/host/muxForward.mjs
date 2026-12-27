@@ -194,7 +194,8 @@ export function createMuxHttpForwarder({
           },
         })
         if (decision === false) forward = false
-      } catch { /* */ }
+        if (Buffer.isBuffer(decision)) data = decision
+      } catch { return } // Never forward an unchecked permission frame.
       if (forward) {
         try {
           session.sendData(isBinary ? 2 : 1, data)
@@ -219,7 +220,7 @@ export function createMuxHttpForwarder({
         const buf = Buffer.isBuffer(obj.raw) ? obj.raw : Buffer.from(String(obj.data || ''), 'base64')
         try {
           if (onClientFrame?.(buf, opcode === 2) === false) return
-        } catch { /* */ }
+        } catch { return }
         ws.send(opcode, buf)
       },
       onMuxClose(obj) {

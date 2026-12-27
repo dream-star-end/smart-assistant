@@ -416,8 +416,8 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
     }
   }, [activeId, toast]);
 
-  const handleOpenSettingsHotkey = useCallback(() => {
-    navActions.openSettings("preferences");
+  const handleOpenSettingsHotkey = useCallback((section?: "devices") => {
+    navActions.openSettings(section ?? "preferences");
   }, [navActions.openSettings]);
 
   useGlobalAppHotkeys({

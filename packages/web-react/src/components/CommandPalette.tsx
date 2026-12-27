@@ -11,11 +11,11 @@ import {
   House,
   MessageSquare,
   Minimize2,
+  Monitor,
   Moon,
   Plus,
   Search,
   Share2,
-  SlidersHorizontal,
 } from "lucide-react";
 import {
   type CSSProperties,
@@ -29,8 +29,9 @@ import {
 } from "react";
 import type { ProjectTab } from "../hooks/useAppRoute";
 import {
+  type ClientEnvironment,
+  desktopPilotShortcut,
   getClientEnvironment,
-  isRunningInDesktopApp,
   triggerDesktopShellAction,
 } from "../lib/desktopClientEnv";
 import type { ManageTab } from "../lib/manageTabs";
@@ -73,7 +74,7 @@ import { SolarIcon, type SolarIconName } from "./ui/SolarIcons";
 export { PALETTE_SEARCH_DEBOUNCE_MS } from "./palette/usePaletteSearch";
 const ASSET_SEARCH_LIMIT = 20;
 
-type DesktopPaletteActionId = "desktop-downloads" | "desktop-settings";
+type DesktopPaletteActionId = "desktop-downloads" | "desktop-pilot";
 type DesktopPaletteItem = {
   kind: "desktop-action";
   key: `action:${DesktopPaletteActionId}`;
@@ -85,9 +86,9 @@ type DesktopPaletteItem = {
 type ExtendedPaletteItem = PaletteItem | DesktopPaletteItem;
 type ExtendedPaletteGroup = { id: string; label: string; items: ExtendedPaletteItem[] };
 
-function desktopShellPaletteItems(queryTerm: string): DesktopPaletteItem[] {
-  if (!isRunningInDesktopApp()) return [];
-  const downloadsHint = getClientEnvironment().desktopPlatform === "darwin" ? "⌘J" : "Ctrl+J";
+function desktopShellPaletteItems(queryTerm: string, env: ClientEnvironment): DesktopPaletteItem[] {
+  if (!env.isDesktopApp) return [];
+  const downloadsHint = env.desktopPlatform === "darwin" ? "⌘J" : "Ctrl+J";
   const all: DesktopPaletteItem[] = [
     {
       kind: "desktop-action",
@@ -97,15 +98,18 @@ function desktopShellPaletteItems(queryTerm: string): DesktopPaletteItem[] {
       keywords: "downloads 下载记录 下载 文件 桌面 desktop ctrl+j",
       hint: downloadsHint,
     },
-    {
-      kind: "desktop-action",
-      key: "action:desktop-settings",
-      actionId: "desktop-settings",
-      label: "桌面版设置 / 切换服务器",
-      keywords: "desktop settings server profile update 桌面版设置 桌面设置 切换服务器 服务器 更新",
-      hint: "桌面版",
-    },
   ];
+  const pilotShortcut = desktopPilotShortcut(env);
+  if (pilotShortcut) {
+    all.push({
+      kind: "desktop-action",
+      key: "action:desktop-pilot",
+      actionId: "desktop-pilot",
+      label: "桌面助手",
+      keywords: "pilot skydive desktop assistant 从简桌面助手 看屏 指引 语音 操作电脑 悬浮条",
+      hint: pilotShortcut,
+    });
+  }
   return all.filter((item) => paletteMatches(`${item.label} ${item.keywords} ${item.hint ?? ""}`, queryTerm));
 }
 
@@ -233,6 +237,7 @@ export function CommandPalette(props: CommandPaletteProps) {
   const groups: ExtendedPaletteGroup[] = useMemo(() => {
     if (!open) return []; // Mounted after first use; don't rank every background stream update.
     if (mode === "move" && movable) return buildMoveTargets(projects, movable, query);
+    const clientEnv = getClientEnvironment();
     const baseGroups: ExtendedPaletteGroup[] = buildPaletteGroups({
       query,
       filter,
@@ -268,6 +273,7 @@ export function CommandPalette(props: CommandPaletteProps) {
         canOpenManage: !!props.onOpenManage,
         canOpenQuickAsk: !!props.onOpenQuickAsk,
         canOpenSettings: !!props.onOpenSettings,
+        isDesktopApp: clientEnv.isDesktopApp,
         canToggleTheme: !!props.onToggleTheme,
         canTogglePane: !!props.onTogglePane,
         canToggleSwarm: !!props.onToggleSwarm,
@@ -284,7 +290,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     }).map((g: PaletteGroup) => ({ id: g.id, label: g.label, items: [...g.items] }));
 
     if (parsedQuery.mode === "commands" || (parsedQuery.mode === "none" && filter === "all")) {
-      const desktopItems = desktopShellPaletteItems(q);
+      const desktopItems = desktopShellPaletteItems(q, clientEnv);
       if (desktopItems.length > 0) {
         const targetGroup =
           baseGroups.find((g) => g.id === "workspace") ?? baseGroups.find((g) => g.id === "actions");
@@ -430,7 +436,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     switch (item.kind) {
       case "desktop-action":
         close();
-        triggerDesktopShellAction(item.actionId === "desktop-downloads" ? "downloads" : "settings");
+        triggerDesktopShellAction(item.actionId === "desktop-downloads" ? "downloads" : "pilot");
         return;
       case "project":
         close();
@@ -1052,7 +1058,7 @@ function PaletteRow({
           {item.actionId === "desktop-downloads" ? (
             <Download size={14} strokeWidth={1.75} />
           ) : (
-            <SlidersHorizontal size={14} strokeWidth={1.75} />
+            <Monitor size={14} strokeWidth={1.75} />
           )}
         </span>
       );

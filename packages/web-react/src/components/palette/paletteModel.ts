@@ -861,6 +861,7 @@ export function paletteActions(opts: {
   canOpenManage?: boolean;
   canOpenQuickAsk?: boolean;
   canOpenSettings?: boolean;
+  isDesktopApp?: boolean;
   canToggleTheme?: boolean;
   canTogglePane?: boolean;
   canToggleSwarm?: boolean;
@@ -971,7 +972,15 @@ export function paletteActions(opts: {
     out.push({ id: "toggle-theme", label: "切换明暗主题", keywords: "theme dark light 主题 深色 浅色 夜间 外观", hint: "外观" });
   }
   if (opts.canOpenSettings) {
-    out.push({ id: "open-settings", label: "打开设置", keywords: "settings preferences 设置 偏好 账号 快捷键 模型", hint: "偏好设置" });
+    const desktopKeywords = opts.isDesktopApp
+      ? " desktop server profile update 桌面版设置 桌面端设置 桌面设置 切换服务器 服务器 更新 我的电脑 本机工作区"
+      : "";
+    out.push({
+      id: "open-settings",
+      label: "打开设置",
+      keywords: `settings preferences 设置 偏好 账号 快捷键 模型${desktopKeywords}`,
+      hint: "偏好设置",
+    });
   }
   out.push({
     id: "new-project",

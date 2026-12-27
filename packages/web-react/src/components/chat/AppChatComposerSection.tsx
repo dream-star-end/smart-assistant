@@ -271,7 +271,7 @@ function AppChatPinnedHud(props: AppChatViewportProps) {
           onDeleteSessionCron={bgTasks.deleteSessionCron}
         />
       )}
-      <div id="pending-approval-bar-slot" className="mx-auto mb-2 max-w-3xl px-4 empty:mb-0 empty:hidden" />
+      <div id="pending-approval-bar-slot" data-session-id={activeId} className="mx-auto mb-2 max-w-3xl px-4 empty:mb-0 empty:hidden" />
     </>
   );
 }

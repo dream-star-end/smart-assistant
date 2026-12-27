@@ -18,10 +18,11 @@ import {
 
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-test('extended desktop menu includes main settings (CmdOrCtrl+,), local settings, desktop settings, auto-launch, update, and about', () => {
+test('desktop menus only expose the main settings shortcut and keep update and about', () => {
   const calls = []
   const actions = {
     openLocalSettings: () => calls.push('local'),
+    remoteAccess: () => calls.push('remote'),
     openMainSettings: () => calls.push('main-settings'),
     openDesktopSettings: () => calls.push('desktop-settings'),
     openSettings: () => calls.push('settings'),
@@ -37,28 +38,20 @@ test('extended desktop menu includes main settings (CmdOrCtrl+,), local settings
     settings: { autoLaunch: true },
   })
   const labels = more.filter((item) => item.type !== 'separator').map((item) => item.label)
-  assert.equal(labels.includes('设置…'), true)
-  assert.equal(labels.includes('我的电脑设置…'), true)
-  assert.equal(labels.includes('桌面端设置…'), true)
-  assert.equal(labels.includes('开机自启'), true)
+  assert.equal(labels.filter(label => label === '设置…').length, 1)
+  for (const label of ['我的电脑设置…', '桌面端设置…', '开机自启', '跨设备访问…']) {
+    assert.equal(labels.includes(label), false, label)
+  }
   assert.equal(labels.includes('检查更新'), true)
   assert.equal(labels.includes('关于从简'), true)
 
   const mainSettingsItem = more.find((item) => item.id === 'open-settings')
-  const desktopSettingsItem = more.find((item) => item.id === 'open-desktop-settings')
   assert.equal(mainSettingsItem.accelerator, 'CmdOrCtrl+,')
-  assert.equal(desktopSettingsItem.accelerator, undefined)
-
-  more.find((item) => item.id === 'open-local-settings').click()
   mainSettingsItem.click()
-  desktopSettingsItem.click()
-  const autoItem = more.find((item) => item.id === 'toggle-auto-launch')
-  assert.equal(autoItem.checked, true)
-  autoItem.click({ checked: false })
   more.find((item) => item.id === 'check-updates').click()
   more.find((item) => item.id === 'show-about').click()
 
-  assert.deepEqual(calls, ['local', 'main-settings', 'desktop-settings', ['autoLaunch', false], 'update', 'about'])
+  assert.deepEqual(calls, ['main-settings', 'update', 'about'])
 
   const appMenu = buildApplicationMenuTemplate({
     platform: 'win32',
@@ -69,9 +62,9 @@ test('extended desktop menu includes main settings (CmdOrCtrl+,), local settings
   const settingsGroup = appMenu.find((group) => group.label === '设置')
   assert.ok(settingsGroup)
   assert.equal(settingsGroup.submenu.some((item) => item.id === 'open-settings'), true)
-  assert.equal(settingsGroup.submenu.some((item) => item.id === 'open-desktop-settings'), true)
+  assert.equal(settingsGroup.submenu.some((item) => item.id === 'open-desktop-settings'), false)
 
-  // macOS: app menu binds actions.showAbout + 设置… (CmdOrCtrl+,), while 设置 keeps secondary 桌面端设置….
+  // macOS: keep settings, about and update in the conventional app menu.
   const macCalls = []
   const macAppMenu = buildApplicationMenuTemplate({
     platform: 'darwin',
@@ -86,22 +79,19 @@ test('extended desktop menu includes main settings (CmdOrCtrl+,), local settings
   })
   const appGroup = macAppMenu.find((group) => group.label === '从简')
   const macSettingsGroup = macAppMenu.find((group) => group.label === '设置')
-  assert.ok(appGroup && macSettingsGroup)
+  assert.ok(appGroup)
+  assert.equal(macSettingsGroup, undefined)
   const macAbout = appGroup.submenu.find((item) => item.id === 'app-about')
   const macSettings = appGroup.submenu.find((item) => item.id === 'app-settings')
-  const macDesktopSettings = macSettingsGroup.submenu.find((item) => item.id === 'open-desktop-settings')
-  assert.ok(macAbout && macSettings && macDesktopSettings)
+  assert.ok(macAbout && macSettings)
+  assert.equal(appGroup.submenu.some((item) => item.id === 'check-updates'), true)
   assert.equal(macAbout.role, undefined)
   assert.equal(macSettings.label, '设置…')
   assert.equal(macSettings.accelerator, 'CmdOrCtrl+,')
   assert.equal(macSettings.registerAccelerator, false)
-  assert.equal(macDesktopSettings.accelerator, undefined)
   macAbout.click()
   macSettings.click()
-  macDesktopSettings.click()
-  assert.deepEqual(macCalls, ['mac-about', 'mac-main-settings', 'mac-desktop-settings'])
-  assert.equal(macSettingsGroup.submenu.some((item) => item.id === 'show-about'), false)
-  assert.equal(macSettingsGroup.submenu.some((item) => item.id === 'open-settings'), false)
+  assert.deepEqual(macCalls, ['mac-about', 'mac-main-settings'])
 })
 
 test('parseShellCommand & parseLocalHostCommand support settings modal and remove-workspace', async () => {
@@ -207,7 +197,7 @@ test('shell-preload.cjs exposes narrow Native OAuth, profiles, settings, update,
   ])
 })
 
-test('shell settings drawer folds server ops into advanced disclosure, removes stateless OAuth buttons, and uses translucent overlay', async () => {
+test('native panel contains only server recovery and update actions inside a translucent overlay', async () => {
   const [html, css, shellJs, mainSrc] = await Promise.all([
     readFile(path.join(desktopRoot, 'src/shell/index.html'), 'utf8'),
     readFile(path.join(desktopRoot, 'src/shell/shell.css'), 'utf8'),
@@ -216,8 +206,10 @@ test('shell settings drawer folds server ops into advanced disclosure, removes s
   ])
 
   assert.match(html, /<title>从简<\/title>/)
-  assert.match(html, /id="advanced-server-disclosure"/)
-  assert.match(html, /高级设置 → 连接私有\/企业服务/)
+  assert.match(html, /id="profiles-section"/)
+  assert.match(html, /id="update-section"/)
+  assert.doesNotMatch(html, /advanced-server-disclosure|open-local-settings-btn|桌面端设置|我的电脑|setting-auto-launch|setting-close-to-tray|setting-remote-access/)
+  assert.doesNotMatch(shellJs, /open-local-settings|localSettings|bindPreference/)
   assert.equal(html.includes('id="native-oauth-browser"'), false)
   assert.equal(html.includes('id="native-oauth-linuxdo"'), false)
   assert.equal(html.includes('id="native-oauth-github"'), false)
