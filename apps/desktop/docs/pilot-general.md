@@ -1,72 +1,29 @@
-# Pilot 通用代理 · 个人版候选
+# PC 主会话 Computer Use
 
-## 怎么用
+0.7.0 将桌面交互作为主会话的 **Computer** 工具，不再启动独立的 Pilot 规划回合。不调用 Skydive 私有接口，也不把 Agent 工具协议称为 OpenAI 原厂 computer_call。模型和授权沿用当前对话。普通网页、纯云端、只读、委派和无桌面通道的进程不会因为有桌面客户端就得到此工具。
 
-Windows 或 macOS 在目标应用中按 Ctrl/⌘ + Shift + Space，打开悬浮条的「示例与工作流」。
-默认保留快捷指令与快问。显式选择「只指引」或「通用代理」才启用云端观察；关窗重置。
-选择「只指引」或「通用代理」后，可在模式下方选 **Astra Low**（默认）或 **Gemini Helium Low**（需个人版账号已获本地 Helium 权限）。
-两种模式在本次悬浮条内共用选择，关窗重开恢复 Astra。切换会停止当前任务和连续聆听，不带上旧模型的目标、截图和回执；请重新描述目标。
-不支持所选型号的旧服务仅会收到能力查询，不会收到该任务的窗口内容。此选择不改变快捷指令、语音转录或普通聊天。
+## 链路
 
-只指引可以回答“确认夜间模式已开启，不要操作”：根据新读取的控件身份和状态核验，不发送按键、鼠标输入。
-无法识别目标或状态不符时，助手会停下或询问，不会帮你切换开关。通用代理执行前由系统对话框展示本机动作。Ctrl/⌘ + Alt + . 全局停止。
-「怎么做」等问路表达自动降到指引；连续语音只接受终稿，急停除外。可直接改口，问题出现后直接回答。
-仅经界面核验的通用语义动作允许手工保存为本机流程。返回快捷指令模式才能选择流程回放。
-流程回放是个人经验层，不属于零适配成绩。流程可移除，不是全局模型训练。
+1. 快捷条将最终用户文本送到当前已验证的产品页，使用当前主对话的发送路径。页面回执仅用于交互反馈，不是工具执行许可。
+2. PC Gateway 的 DesktopNodeToolHost 在允许的交互主会话上，把 Computer 与原有六项工具一起注册。私有端口来自 Electron 主进程派生的 utilityProcess；不另开 HTTP 服务或向产品 WebView 注入 Node 权限。
+3. 先用 list / open / focus 找到目标，observe 获取有限控件和短时 frame；按需 screenshot 只分享获准窗口。帧与对话、回合和控件绑定。支持 click、doubleClick、move、scroll、drag、key、type、mark、clear。坐标操作绑定获准截图，执行前重查，而不是把旧截图的点应用到新窗口。
+4. 执行器先冻结动作并返回风险摘要。Gateway 复用原有权限链；批准后只提交相同身份和请求编号，不重传或接受替换参数。每台电脑一次只执行一项。中断或无法确认时，不自动重放写入。
+5. Electron 负责本机访问、UIA/AX 及截图；展示事件不得包含输入正文或截图。回读结果给本轮模型，状态变化不是业务成功证明。文件保存、外部提交等必须有独立证据。
 
-* 输入文字使用“输入「文本」”，只替换引号内文字；未标为本机文字的目标会发送给模型。
-* 发送内容还包括应用名、选中状态、有限控件标签、简短回执与必要的指向。即使有过滤，名称仍可能包含个人信息。
-* 每次发图需额外确认，只传目标窗口而非整个显示器，截图中仍可能有私密内容。
-* 若提示结果不确定，先在原应用核对。失联、停止、恢复后不自动重新点击。判断依据是当前可见状态，不代替文件内容或外发回执。
-* 计量区为本轮决策输入+输出，缓存和推理是子集；不包含语音。中断、服务错误时以服务端正式记录为准。
-* 若服务端未开通、额度不足、模型或协议不符则暂停，不把窗口转交给快问或更换模型。
+## 回归
 
-## 实现与验证边界
+在仓库根目录执行：
 
-主进程创建独立会话、原生驱动、决策客户端与本机加密检查点；渲染进程只有固定 IPC，
-不持有模型凭证。用户选择通用模式后的新任务直接进入 agent-loop，不先解析应用专用命令。
-GET /api/desktop/pilot/decision 协商后按帧 POST。Astra 沿用 v1 不传型号；Helium 在 GET 查询和 POST 正文中传入
-同一个 model=antigravity-gemini-helium。仅允许两种本地决策型号的 low 档，响应必须和选择完全一致，不自动切换。
-Helium 请求原生 JSON，严格校验操作和本帧证据，最多 12 次决策、
-90 秒主动预算（确认等待不计）。同屏批次最多四项，状态变化截断。控件分页不滚动目标应用。
-重新观察时检查前台窗口、活动计数、对象与几何。划定窗口的低分辨率指向可在本机做有限像素块匹配，
-不据此补发移动目标点击。看到界面变化不是业务成功；动作未获预期回读即暂停。
-恢复日志仅记录任务标识、版本、动作种类、帧指纹、数量和未决状态，不保存截图或原始指令。
-支持界面回读，不具备通用文件内容、远端服务数据库或邮件投递证明；画布无法直接回读时由人核验。
-开关关闭后不使用语义回放或历史来代替模型完成通用任务。首次启动不获取麦克风或屏幕权限。
+```sh
+npm --prefix apps/desktop run check
+npm --prefix apps/desktop run typecheck
+npm --prefix apps/desktop run test:conformance
+npm --prefix apps/desktop run build:gateway
+node --import tsx --test scripts/check-desktop-computer.mjs
+node --import tsx --test packages/gateway/src/remotePool/desktopComputer.test.ts
+PILOT_CHROMIUM=/path/to/chrome node apps/desktop/scripts/check-pilot-ui.mjs /path/to/evidence
+```
 
-### 开发者回归
+第一轮随包探针命令见 [Windows 构建说明](../../../docs/V5_WINDOWS_DESKTOP.md)。它在无端口、已绑定项目和无文件夹授权三个场景检查工具目录、权限、文件边界和最终回执，使用模拟身份、模型和 OS。协议回归与真实 Chromium 页面交互都不是已签名客户端真机验收，不能冒充跨平台成功率或时延指标。
 
-在 apps/desktop 运行 npm run check。设置 PILOT_CHROMIUM 指向已安装的浏览器，并确保可解析 playwright-core。
-node scripts/pilot-eval/browser.mjs 在 Chromium 中实际点击本地临时页面，独立读取原件、导出物、附件与外发日志。
-默认 fixturePolicy 是故障回归用替身，不是智能水平测试。可由测试进程向 trial 注入正式 decision-client，
-只传输协议数据；不得给模型页面、源代码、数据库、预期状态、浏览器调试接口或判分结果。
-事故回放输入为 seed、fault 和依次返回的动作；比较最终 log、outcome、steps 和 phase，不按模型自述判分。
-实际桌面输入、语音、权限、签名安装、复杂文档产物和盲测要单独验收。
-
-### 冻结和盲测
-
-独立出题方在开测前保存客户端、服务端、提示词、能力、规则和密封题单的 SHA-256。
-隔离开发样例、已有流程和应用专用接口。预登记每题的目标范围、只读验证器、禁止操作与结果快照，
-模型仅获得用户指令和实际可见界面。按冻结清单在真实系统各跑一次，不因失败剔除任务。
-冷暖、输入方式、耗时、误截、拦截险情、超时和用量另报。证据由独立评测方持有并签字，
-不要把回归用生成数据或模型自评作为验收材料。
-
-    node scripts/pilot-eval/score.mjs trial.json trial.sig assessor-public.pem
-
-trial.sig 是对原始 JSON 字节的二进制 Ed25519 签名；评测方公钥必须从独立渠道核验。
-签名只证明材料来源，不证明真实设备、题目保密或证据内容；仍需验收方核对冻结散列及原件。
-退出 0 只表示所提交数据满足代码中的统计阈值，不是部署许可。样本不足、未签名或格式不合规直接拒收。
-
-* freeze：model、effort、level=G0、plugins=false、memory=false、maxDecisions=12、activeMs=90000，
-  以及 client、server、prompt、capabilities、rubric、manifest 六个小写十六进制 SHA-256。
-* rows：base 与 variant 各 120，clarify 和 dynamic 各 20。五族 native/web/visual/cross/recovery 各 24 原题，
-  每族按 windows/macos 各 12。变体同 id、os、app、family，附 change。至少 12 个未见应用。
-* 每行：set、id、os、app、family、attempt=1、unseen=true、hardware=true、sources（native/vision 数组）、
-  evidence（唯一证据包 SHA-256）、verified（外部终态通过）、start=hot/cold、input=voice/keyboard、
-  single（普通单窗）、duration、feedback、voiceTail、firstAction、stop（毫秒；不适用的分段用 null）、
-  calls、tokens、costUsd、timeouts、interventions、blocked、wrong、extra、outside。介入指人工代做而非授权确认。
-  有代做、错对象、额外变更或越界不计成功。三种错误在全部 280 个样本中必须为零。
-* 原题至少 96，每系统至少 45，异常至少 18，其他族至少 17；原题与变体双过至少 84，降幅最多 10 个百分点；
-  原题代做不超过 12，澄清至少 18；热反馈 P95 ≤200 ms，热语音 P50 ≤1500 ms，
-  普通单窗首动作 P50/P90 ≤3000/6000 ms，本地停止 P95 ≤100 ms。动态挑战单报。
+仓库保留旧版评测材料用于回归和历史对照。旧的专用决策客户端、任务规划器和操作流程执行器不参加新安装包的运行。不要把旧模型的评测结果用于主会话工具。正式盲测仍需独立封存题单、冻结版本、禁用应用专用流程、用真实终态独立打分，并分开报告指引、执行、停止和失败接管。

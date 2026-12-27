@@ -1,5 +1,5 @@
 // Part of the packaged --smoke-test contract. Loads the real sandboxed preload,
-// renderer, session and SVG layer. Never opens a system driver or microphone.
+// renderer, conversation handoff and SVG layer. Never opens a system driver or microphone.
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createPilotController } from './controller.mjs'
@@ -21,23 +21,19 @@ export async function runPilotSmoke(electron) {
   }
   const { x, y } = screen.getPrimaryDisplay().workArea
   const point = process.platform === 'win32' ? screen.dipToScreenPoint({ x: x + 32, y: y + 32 }) : { x: x + 32, y: y + 32 }
-  const actions = []
+  const submitted = []
+  const owner = {}
   const controller = createPilotController({
     ...electron,
     BrowserWindow: TestWindow,
     globalShortcut: { register: () => false },
     dialog: { showErrorBox: (_title, detail) => stages.push(detail.includes('界面') ? 'load-failed' : 'open-failed') },
   }, {
-    getRoot: () => electron.app.getPath('userData'), getAuth: async () => null,
-    createDriver: () => ({
-      observe: async () => ({
-        window: { id: 'offline', app: 'Pilot smoke' },
-        controls: [{ id: 'btn', name: '设置', role: 'button', ...point, width: 32, height: 20 }],
-        windows: [],
-      }),
-      async act(step) { actions.push(step); return { ok: true } },
-      dispose() {}, stop() {},
-    }),
+    getOwner: () => owner, getAuth: async () => null,
+    onSubmit(input, signal, capturedOwner) {
+      submitted.push({ ...input, aborted: signal.aborted, owner: capturedOwner === owner })
+      return { status: 'rejected', message: '草稿已保留' }
+    },
   })
   async function check(url, condition) {
     const until = Date.now() + 6500
@@ -56,12 +52,18 @@ export async function runPilotSmoke(electron) {
   try {
     controller.open()
     const bar = await check(BAR_URL, "typeof window.pilot?.send === 'function' && !!document.querySelector('#command') && !window.require")
-    await bar.executeJavaScript("window.pilot.send('圈出设置')")
+    assert.ok(await bar.executeJavaScript("!window.pilot.model && !window.pilot.mode && !window.pilot.select"))
+    await bar.executeJavaScript(`
+      const command = document.querySelector('#command')
+      command.value = '打开计算器'
+      command.dispatchEvent(new Event('input'))
+      document.querySelector('#send').click()
+    `)
+    await check(BAR_URL, "document.querySelector('#message')?.textContent === '草稿已保留'")
+    assert.equal(await bar.executeJavaScript("document.querySelector('#command').value"), '打开计算器')
+    assert.deepEqual(submitted, [{text: '打开计算器', intent: 'act', owner: true, aborted: false}])
+    controller.paint([{...point, width: 32, height: 20, label: '设置', kind: 'circle'}])
     await check(OVERLAY_URL, "!!document.querySelector('#overlay ellipse.ring') && !window.pilot.send")
-    await bar.executeJavaScript("window.pilot.send('点击设置')")
-    await check(BAR_URL, "document.querySelector('#message')?.textContent.includes('已点击')")
-    assert.equal(actions.length, 1)
-    assert.equal(actions[0].targetId, 'btn')
   } finally {
     controller.dispose()
     for (const window of opened) if (!window.isDestroyed()) window.destroy()

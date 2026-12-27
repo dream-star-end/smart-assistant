@@ -20,6 +20,7 @@ import type { Agent } from "../lib/agents";
 import {
   buildOpenInDesktopUrl,
   desktopPilotShortcut,
+  supportsDesktopComputerUse,
   triggerDesktopShellAction,
 } from "../lib/desktopClientEnv";
 import type { PreferenceEffort } from "../lib/modelPreferences";
@@ -622,7 +623,9 @@ export const ChatHeader = memo(function ChatHeader({
                       <Monitor size={15} strokeWidth={1.65} className="shrink-0 text-muted" />
                       <span className="flex-1">
                         桌面助手
-                        <span className="block text-caption text-muted">看屏指引或帮你操作</span>
+                        <span className="block text-caption text-muted">
+                          {supportsDesktopComputerUse(clientEnv) ? "用语音或文字继续本机对话" : "看屏指引或帮你操作"}
+                        </span>
                       </span>
                       <span className="hidden text-caption text-faint sm:inline" title="默认快捷键">
                         {pilotShortcut}

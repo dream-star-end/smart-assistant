@@ -10,6 +10,15 @@ directories:
 
 files:
   - src/**/*
+  # The pre-0.7 decision engine remains only as a historical regression fixture.
+  - '!src/pilot/agent-loop.mjs'
+  - '!src/pilot/decision-client.mjs'
+  - '!src/pilot/session.mjs'
+  - '!src/pilot/checkpoint.mjs'
+  - '!src/pilot/planner.mjs'
+  - '!src/pilot/plannerProtocol.mjs'
+  - '!src/pilot/workflows.mjs'
+  - '!src/pilot/excel.mjs'
   - dist/desktop-gateway/**
   - THIRD_PARTY_NOTICES.md
   - package.json

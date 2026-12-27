@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { problem } from './decision-client.mjs'
+import { problem } from './problem.mjs'
 
 const privateData = /密码|口令|身份[证證]|密钥|验证码|助记词|银行卡|password|passcode|private key|secret|\botp\b|\btoken\b|\bsk-[\w-]+|bearer\s|@|:\/\/|\d{7}/iu
 const privateRole = /secure|password|field|text|input|edit|value/i

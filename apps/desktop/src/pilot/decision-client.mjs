@@ -4,7 +4,8 @@ const path = '/api/desktop/pilot/decision'
 export const pilotModel = 'gpt-6.3-astra'
 export const pilotHelium = 'antigravity-gemini-helium'
 export const isPilotModel = model => model === pilotModel || model === pilotHelium
-export const problem = message => Object.assign(new Error('PILOT_ACTION'), { userMessage: message })
+import { problem } from './problem.mjs'
+export { problem }
 export function pilotModelLabel(model) {
   if (!isPilotModel(model)) throw problem('不支持该桌面模型')
   return model === pilotHelium ? '视觉增强' : '标准模式'

@@ -6,7 +6,9 @@
  */
 
 import { normalizeDesktopPermissionMode } from './desktopGatewayProfile.mjs'
-import { HIGH_RISK_APPROVAL_REASONS, classifyDestructiveOp } from './workspace/approval.mjs'
+import {
+  HIGH_RISK_APPROVAL_REASONS, classifyDestructiveOp, isComputerApprovalInput, isComputerTool,
+} from './workspace/approval.mjs'
 
 // limit-registered: desktop.host.recent_permission_routes
 const MAX_RECENT_PERMISSION_ROUTES = 512
@@ -14,6 +16,10 @@ const MAX_RECENT_PERMISSION_ROUTES = 512
 export const PASSTHROUGH_WEB_UI_TOOLS = Object.freeze(['AskUserQuestion'])
 
 export const APPROVAL_RISK_DESCRIPTIONS = Object.freeze({
+  'computer-access': '授权仅限本次对话。使用电脑前，请收起不想分享的内容。',
+  'computer-capture': '当前窗口的画面会发送给本次对话的模型，可能包含私人信息。',
+  'computer-critical': '此操作可能对外发送内容或造成不可撤销的更改，请先核对目标。',
+  'computer-risk': '此操作会使用电脑的鼠标或键盘，请先核对目标。',
   'workspace-escape': '目标路径位于已授权文件夹之外',
   'sensitive-credential': '涉及敏感配置、密钥或凭据文件',
   'system-disk': '涉及系统目录、磁盘根目录或用户主目录',
@@ -153,6 +159,11 @@ export function classifyPermissionFrame(request, { workspaceRoot, workspaceRoots
     }
   }
   const input = request.input || {}
+  if (isComputerTool(request.toolName)) {
+    // The dispatcher never forwards raw commands, typed text, screenshots or
+    // arbitrary arguments to the approval UI. Reject malformed frames outright.
+    return classifyDestructiveOp({ kind: request.toolName, detail: input })
+  }
   // Broker policy explicitly demanded a human. This is not an ordinary
   // DesktopNodeToolHost tool prompt, even if its payload looks read-only.
   if (input._approvalId || input._approvalReason) {
@@ -181,7 +192,10 @@ export function classifyPermissionFrame(request, { workspaceRoot, workspaceRoots
 
 function sameRequest(previous, request) {
   return previous.channel === request.channel && previous.peer.id === request.peer.id &&
-    previous.toolName === request.toolName && previous.toolUseId === request.toolUseId
+    previous.toolName === request.toolName && previous.toolUseId === request.toolUseId &&
+    (!isComputerTool(request.toolName) || (previous.agentId === request.agentId &&
+      isComputerApprovalInput(request.input) && previous.input.computerReason === request.input.computerReason &&
+      previous.input.summary === request.input.summary))
 }
 
 export function createApprovalBridge({
@@ -250,6 +264,11 @@ export function createApprovalBridge({
       ...sanitized
     } = request && typeof request === 'object' ? request : {}
     const result = classify(sanitized, roots.length > 0 ? { workspaceRoot: root, workspaceRoots: roots } : undefined)
+    if (isComputerTool(request.toolName)) {
+      return agentMode === 'bypassPermissions' && result.reason === 'computer-risk'
+        ? { ...result, needsApproval: false, reason: agentMode }
+        : result
+    }
     // Existing workspace/credential and destructive-operation guards stay above
     // agent grants. Never grant a plan, unknown tool or broker decision just
     // because some other operation in the same chat was granted.
@@ -272,7 +291,8 @@ export function createApprovalBridge({
 
   async function handleRequest(request, preclassified, delivery) {
     const classified = preclassified || classifyWithWorkspace(request)
-    const roots = effectiveWorkspaceRootsFor()
+    const computer = isComputerTool(request.toolName)
+    const roots = computer ? [] : effectiveWorkspaceRootsFor()
     const root = roots[0] || ''
     const trustKey = roots.length > 0 ? sessionTrustKey(request, roots) : ''
     const canTrustSession = canGrantAgentRequest(request, classified, roots)
@@ -287,6 +307,12 @@ export function createApprovalBridge({
       ...(root ? { workspaceRoot: root } : {}),
       ...(roots.length > 0 ? { workspaceRoots: roots } : {}),
     })
+    if (classified.reason === 'computer-invalid') {
+      return {
+        cancelled: false,
+        response: buildPermissionResponse(request, { approved: false, message: '电脑操作请求无效，请重新发起' }),
+      }
+    }
     if (classified.needsApproval === false) {
       return {
         cancelled: false,
@@ -305,7 +331,7 @@ export function createApprovalBridge({
     const targetPath = extractTargetPath(request.input || {})
     const command = typeof request.input?.command === 'string' ? request.input.command : ''
     const url = typeof request.input?.url === 'string' ? request.input.url : ''
-    const summary = summarizeApprovalAction({
+    const summary = computer ? request.input.summary.trim() : summarizeApprovalAction({
       toolName: request.toolName,
       path: targetPath,
       command,
@@ -540,5 +566,5 @@ export function shouldForwardGatewayFrame(
   if (pending) return sameRequest(pending.request, request) && pending.remoteAllowed === true && allowRemoteApproval === true
   const classified = classify(request)
   if (classified?.passthrough === true) return true
-  return classified.needsApproval === true && allowRemoteApproval === true
+  return classified.reason !== 'computer-invalid' && classified.needsApproval === true && allowRemoteApproval === true
 }

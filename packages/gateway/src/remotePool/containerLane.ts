@@ -26,7 +26,7 @@ import {
   type RemoteAdmittedIdentity,
 } from './remoteLeaseManager.js'
 import {
-  buildLanePlatformContext, cancelLaneInflightTools, extractCatalogSchemas,
+  buildLanePlatformContext, cancelLaneInflightTools, desktopComputerPortForTurn, extractCatalogSchemas,
   handleLaneHostPermission, initializeLaneToolHostAndCatalog, isDesktopExecEnvEnabled,
   propagateLaneToolCancel, resolveDesktopExecutionRoot, type ActiveLaneTurn,
   type LaneToolHost, type PlatformToolContext, type RemoteContainerLaneOptions,
@@ -347,12 +347,18 @@ export class RemoteContainerLane {
     return ctx ? `${ctx.coordinatorSessionKey}:${ctx.memberName}:${ctx.callerToken}` : ''
   }
 
+  private currentComputerPort() {
+    if (this.activeTurn && !this.activeTurn.onPermission) return
+    return desktopComputerPortForTurn(this.opts, this.laneOptions, this.activeTurn?.readOnly, process.env)
+  }
+
   private computeCurrentToolCatalogFingerprint(supportsVision?: boolean): string {
-    return computeLaneToolCatalogFingerprint({
+    const fingerprint = computeLaneToolCatalogFingerprint({
       supportsVision,
       swarmMcpKey: this.currentRemoteSwarmMcpKey(),
       agentToolsets: this.opts.agentToolsets,
     })
+    return this.currentComputerPort() ? `${fingerprint}|desktop-computer` : fingerprint
   }
 
   private clearWirePromptCache(): void {
@@ -404,6 +410,7 @@ export class RemoteContainerLane {
       const fingerprintAtBuild = this.computeCurrentToolCatalogFingerprint(supportsVision)
       try {
         const init = await initializeLaneToolHostAndCatalog({
+          computerPort: this.currentComputerPort(),
           opts: this.opts,
           laneOptions: this.laneOptions,
           executionRoot: this.executionRoot,
@@ -591,6 +598,9 @@ export class RemoteContainerLane {
       : undefined
     const policyChanged =
       frozenPolicy !== undefined && desiredFingerprint !== this.appliedPromptPolicyFingerprint
+    // A preheated interactive desktop must not leak Computer into a read-only
+    // turn that arrived while the host was still starting up.
+    if (this.toolsInitFromPreheat && this.toolsInit && !this.catalog) await this.toolsInit
     const desiredToolCatalogFp = this.computeCurrentToolCatalogFingerprint(supportsVision)
     const toolsRefreshRequired = this.needsToolReset(desiredToolCatalogFp)
 
