@@ -35,6 +35,7 @@ import { SupervisorError, type SupervisorErrorCode } from "./types.js";
 import {
   buildDrainRequestHeaders,
   convergeRetiringContainerNonForce,
+  gracefulLocalRetirement,
   parseDrainResponseJson,
   readRemoteRuntimeRecycleDrainStatus,
   type RuntimeRecycleDrainResponseMeta,
@@ -816,6 +817,14 @@ function resolveEnsurePolicy(options: EnsureRunningOptions) {
   return { readinessOpts, resolveBridgeTunnelTarget, drainRuntime, applyV5StalePolicy, clock, healthzSelfHeal };
 }
 
+function needsCrashCleanup(deps: V3SupervisorDeps, status: V3ContainerStatus) {
+  if (status.state === "provisioning" || !isContainerCrashFenced(status.containerId)) return false;
+  // A late carrier failure during an already fenced handoff is not permission
+  // to tear down a writer that might still be flushing its final state.
+  const retiring = status.retiring === true || isContainerStopTainted(status.containerId);
+  return !retiring || !gracefulLocalRetirement(deps, status.hostId);
+}
+
 export function makeV3EnsureRunning(
   deps: V3SupervisorDeps,
   options: EnsureRunningOptions = {},
@@ -846,11 +855,7 @@ export function makeV3EnsureRunning(
     if (status && isContainerStopInFlight(status.containerId)) {
       throw new ContainerUnreadyError(2, "starting");
     }
-    if (
-      status
-      && status.state !== "provisioning"
-      && isContainerCrashFenced(status.containerId)
-    ) {
+    if (status && needsCrashCleanup(deps, status)) {
       // OCV5-995: crash-fenced container (RUNNER_CRASHED / dead carrier) must be
       // torn down and replaced immediately instead of blocking on a graceful drain
       // handshake to an unresponsive gateway.
@@ -872,6 +877,7 @@ export function makeV3EnsureRunning(
       && (status.retiring === true || isContainerStopTainted(status.containerId))
     ) {
       await convergeRetiringStatusOrThrow(deps, status, options.requestRuntimeRecycleDrain);
+      clearContainerCrashFence(status.containerId);
       healthzSelfHeal.clearContainer(status.containerId);
       status = null;
     }

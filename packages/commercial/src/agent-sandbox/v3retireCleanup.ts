@@ -11,6 +11,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { createLimitRegistry } from "@openclaude/kernel";
 import type { PoolClient } from "pg";
 import { computeInboundNonce } from "../bridgeSecret.js";
 import { removeCodexContainerAuthDir } from "../codex-auth/codexAuthFile.js";
@@ -302,6 +303,43 @@ export async function inspectContainerStopState(
   }
 }
 
+const retireLimits = createLimitRegistry();
+const observeStop = "commercial.runtime_handoff.local_stop_observe_ms";
+retireLimits.register({
+  id: observeStop, domain: "commercial.runtime_handoff", tier: "L2_budget",
+  owner: "commercial-supervisor", unit: "ms", value: 12_000, onHit: "backpressure",
+  rationale: "Bound the local stop RPC, not the writer's time to persist. Leave room for rebind within the peer hold.",
+});
+
+// Retiring rows outlive the supervisor that issued the original handshake.
+// Use the same policy on foreground recovery and background sweeps, including
+// after a restart with hot loading disabled. Never change the remote protocol.
+export function gracefulLocalRetirement(deps: V3SupervisorDeps, host: string | null): boolean {
+  return getRuntimeChannel() === "v5" && !!deps.selfHostId && host === deps.selfHostId &&
+    (!!deps.imageHandoff || deps.protectLocalVolumes === true);
+}
+
+async function observeLocalShutdown(deps: V3SupervisorDeps, cid: string) {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("local retirement still pending"));
+        controller.abort();
+      }, retireLimits.resolve(observeStop));
+    });
+    // A finite t lets dockerd send SIGKILL *even after* the caller timed out.
+    // Bound only our observation. The existing post-stop inspect and durable
+    // update_required fence remain authoritative on every error, including abort.
+    await Promise.race([deadline, deps.docker.getContainer(cid).stop({
+      t: -1, signal: "SIGTERM", abortSignal: controller.signal,
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function stopContainerNonForce(
   deps: V3SupervisorDeps,
   containerId: number,
@@ -314,6 +352,8 @@ export async function stopContainerNonForce(
   try {
     if (isRemote) {
       await deps.containerService!.stop(hostUuid!, cid, { timeoutSec });
+    } else if (gracefulLocalRetirement(deps, hostUuid)) {
+      await observeLocalShutdown(deps, cid);
     } else {
       await deps.docker.getContainer(cid).stop({ t: timeoutSec });
     }

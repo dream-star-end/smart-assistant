@@ -58,3 +58,11 @@
 - 运行 bash scripts/v5-selfhost-turn-rollout.test.sh 验证发布指针。跨镜像隔离演练使用 `bash scripts/v5-selfhost-image-handoff-smoke.sh <旧镜像ID> <新镜像ID> <兼容两者的只读runtime路径>`。同镜像跨 ABI 使用 `bash scripts/v5-selfhost-image-handoff-smoke.sh --runtime <镜像ID> <只读旧包> <只读新包>`，拒绝相同 ABI。只使用本地不可变镜像和临时测试库。它证明在途拒绝、旧事务落盘、停止后新端读写及完整性，不代替真实用户端到端证明。
 - 同镜像上线验收：对账收据、主槽、容器 ID、挂载和容器自身 `/healthz.turnRuntime`。处于 busy 时应保持原容器。换代时须有旧 ID 退休、新 ID 就绪、同用户仅一个 active Docker 写者，且原任务、工具和结算无重复；不把 desktop 记录当作第二个 Docker 写者。
 - 定向测试见 handoffVolumes、runtimeRecycleDrain、v3StaleRuntimeRoll、v3StaleRuntimeRollPgLock、v3IdleSweep 和 userChatBridge。真实变更验收要记录前后不同的 Docker Image 和容器 ID、同一用户只有一个 active 写者、旧回合唯一终态、双标签页连接和新消息唯一投递，并核对结算。只有指针或 Master 已上线、镜像 ID 未变时，不得报告真实换镜像已完成。
+
+### OCV5-1645：退休等待不等于允许强杀
+
+本机个人版的已退休写者只接收温和退出信号。Docker 的有限 `stop(t)` 会在超时后自行发送 SIGKILL，后续 `remove(force:false)` 并不能阻止它。改用显式 `SIGTERM` 和 `t=-1`：12 秒只限制 Master 本次等待响应，不限制旧写者落盘。超时、断线或检查结果不明都不能作为已停机的证据。
+
+- 正常交接、跨进程恢复和后台收敛共用同一路径；退休标记未消除时，迟到的连接崩溃通知不能把本机写者转入强制清理。普通崩溃恢复和远端协议不变。
+- 只有确认停止或消失并完成单写收敛才允许重建。旧进程一直不退出时保持隔离，不解除栅栏、不再向旧端派发；前端可能需要重连，不能承诺无限期保活。
+- 验收要对照同一 Docker ID 的事件、网关关闭记录与终态账本。不能只看新端可用或旧行 vanished 就认定旧进程正常退出。

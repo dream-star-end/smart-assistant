@@ -63,6 +63,8 @@ import {
   _resetContainerStopFenceForTest,
   isContainerStopFenced,
   isContainerStopInFlight,
+  isContainerCrashFenced,
+  markContainerCrashFenced,
   isContainerStopTainted,
 } from "../dispatch/containerStopFence.js";
 import { resolveDispatchEndpoint } from "../dispatch/resolveDispatchEndpoint.js";
@@ -610,7 +612,7 @@ interface ContainerDockerSpec {
   skillsMountSource?: string;
   stopThrows?: boolean;
   keepRunningAfterStop?: boolean;
-  onStop?: (opts?: { t?: number }) => Promise<void> | void;
+  onStop?: (opts?: Docker.ContainerStopOptions) => Promise<void> | void;
   onRemove?: () => Promise<void> | void;
   removeThrows?: boolean;
   createdSecAgo?: number;
@@ -729,7 +731,7 @@ function makeMultiDocker(
         };
       },
       logs: async () => Buffer.alloc(0),
-      stop: async (opts?: { t?: number }) => {
+      stop: async (opts?: Docker.ContainerStopOptions) => {
         eventLog?.push(`docker-stop:${id}`);
         await specs[id]?.onStop?.(opts);
         if (specs[id]?.stopThrows) {
@@ -1042,12 +1044,14 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     mkdirSync(bundle, { recursive: true });
     symlinkSync("bundles/" + rev, join(root, "current"));
     const cid = makeDockerId(9_000_001_311);
+    const observed: Docker.ContainerStopOptions[] = [];
     const pool = new StaleRollFakePool();
     const row = pool.seedContainer({ id: 9_000_001_311, userId: 91311, hostUuid: TEST_HOST_UUID,
       dockerId: cid, createdMinAgo: 1, lastWsMinAgo: 0 });
     const rig = makeMultiDocker({ [cid]: {
       imageId: "sha256:" + "2".repeat(64),
       labels: { "com.openclaude.v3.uid": "91311" },
+      onStop: opts => { observed.push({ ...opts }); },
     } }, pool.eventLog);
     const gateway = await createRealContainerGatewayHarness();
     const deps: V3SupervisorDeps = {
@@ -1117,6 +1121,10 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       assert.ok(joined);
       const fresh = await joined;
       assert.notEqual(fresh.containerId, 9_000_001_311);
+      assert.equal(observed.length, 1);
+      assert.equal(observed[0]?.t, -1, "a finite docker stop deadline escalates to SIGKILL");
+      assert.equal(observed[0]?.signal, "SIGTERM");
+      assert.ok(observed[0]?.abortSignal);
       assert.deepEqual(held, ["hold", "release", "hold", "release", "hold", "replace"]);
       assert.equal(pool.sawDeployStateForShare, true);
       assert.deepEqual(rig.removeForceFlags, [{ id: cid, force: false }]);
@@ -2090,6 +2098,14 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
       runtimeKind: "docker",
     });
 
+    // Recovery may be running on another master after the original container
+    // was marked. The new process cannot infer a safe SIGKILL from elapsed time.
+    deps.imageHandoff = makeImageHandoff(deps, "/live", async () => {});
+    const observed: number[] = [];
+    for (const spec of Object.values(specs)) {
+      spec.onStop = opts => { observed.push(opts?.t ?? 0); };
+    }
+
     // 即使在启动 hydration 完成前,SQL 直读防线也必须阻断 resolveDispatchEndpoint 与 resolveContainerLinkEndpoint!
     assert.equal(
       await resolveDispatchEndpoint(makeDispatchId(92)),
@@ -2133,6 +2149,21 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.equal(pool.rows[0]!.state, "active");
     assert.equal(pool.rows[0]!.update_required, true);
 
+    assert.deepEqual(observed, [-1]);
+    // A late carrier fault must not bypass the durable retiring fence.
+    markContainerCrashFenced(92);
+    await assert.rejects(ensureRunning(920n), (e: unknown) => (e as { reason?: string }).reason === "starting");
+    assert.equal(dockerRig.removed.length, 0);
+    assert.equal(dockerRig.provisionedIds.length, 0);
+    assert.deepEqual(observed, [-1, -1]);
+    const retry = await runStaleRuntimeRollPass(deps, {
+      quietMin: 5, remainingBudget: 5, cursor: { afterId: 0 }, now: h92.getClock,
+    });
+    assert.equal(retry.swept, 0);
+    assert.ok(observed.length > 2);
+    assert.ok(observed.every(t => t === -1), "sweep recovery must not reintroduce a finite daemon timeout");
+    assert.equal(dockerRig.removeForceFlags.length, 0);
+
     // 迟到的 docker stop 终于完成(容器变为 stopped):
     specs[cidRestart]!.stopThrows = false;
     specs[cidRestart]!.keepRunningAfterStop = false;
@@ -2147,6 +2178,7 @@ describe("OCV5-944 stale-runtime idle rolling upgrade", () => {
     assert.notEqual(epNew.containerId, 92);
     assert.equal(pool.rows.find((x) => x.id === 92)!.state, "vanished");
     assert.equal(isContainerStopFenced(92), false);
+    assert.equal(isContainerCrashFenced(92), false);
     assert.equal(
       dockerRig.removeForceFlags.find((x) => x.id === cidRestart)?.force,
       false,
