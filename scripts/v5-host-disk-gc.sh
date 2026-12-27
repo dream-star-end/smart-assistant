@@ -466,7 +466,7 @@ for sub in artifact-cache box-replay-messages host-log-policy-evidence; do
     (( delete_var_count += 1 ))
   done < <(find -P "$dir" -mindepth 1 -maxdepth 1 -mtime +"$CACHE_MAX_AGE_DAYS" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
   if (( sub_count > 0 )); then
-    sub_kb="$(xargs -0 -r du -sk -- < "$sub_list" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+    sub_kb="$( (xargs -0 -r du -sk -- < "$sub_list" 2>/dev/null || true) | awk '{s+=$1} END {print s+0}')"
     sub_b="$(( sub_kb * 1024 ))"
     (( reclaim_bytes += sub_b ))
     printf '[CANDIDATE] var_dir=%s count=%d size=%s (>%sd)\n' "$dir" "$sub_count" "$(format_bytes "$sub_b")" "$CACHE_MAX_AGE_DAYS"
@@ -508,7 +508,7 @@ if [[ -d "$OPT_DIR/tmp" ]]; then
     (( tmp_count += 1 ))
   done < <(find -P "$OPT_DIR/tmp" -mindepth 1 -maxdepth 1 -mtime +"$ORPHAN_MAX_AGE_DAYS" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
   if (( tmp_count > 0 )); then
-    tmp_kb="$(xargs -0 -r du -sk -- < "$tmp_list" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+    tmp_kb="$( (xargs -0 -r du -sk -- < "$tmp_list" 2>/dev/null || true) | awk '{s+=$1} END {print s+0}')"
     tmp_b="$(( tmp_kb * 1024 ))"
     (( reclaim_bytes += tmp_b ))
     printf '[CANDIDATE] tmp_dir=%s/tmp count=%d size=%s (>%sd)\n' "$OPT_DIR" "$tmp_count" "$(format_bytes "$tmp_b")" "$ORPHAN_MAX_AGE_DAYS"
@@ -671,7 +671,7 @@ if [[ -n "$ARTIFACT_CAS_OBJECTS_DIR" && -d "$ARTIFACT_CAS_OBJECTS_DIR" && ! -L "
     (( delete_artifact_cas_count += 1 ))
   done < <(find -P "$ARTIFACT_CAS_OBJECTS_DIR" -mindepth 1 -maxdepth 2 -type f -mmin +"$cas_min_age_mins" -printf '%D:%i:%T@:%C@:%s\0%p\0' 2>/dev/null || true)
   if (( delete_artifact_cas_count > 0 )); then
-    cas_kb="$(xargs -0 -r du -sk -- < "$artifact_cas_delete_list" 2>/dev/null | awk '{s+=$1} END {print s+0}')"
+    cas_kb="$( (xargs -0 -r du -sk -- < "$artifact_cas_delete_list" 2>/dev/null || true) | awk '{s+=$1} END {print s+0}')"
     cas_b="$(( cas_kb * 1024 ))"
     (( reclaim_bytes += cas_b ))
     printf '[CANDIDATE] artifact_cas_dir=%s count=%d size=%s (>%sd)\n' "$ARTIFACT_CAS_OBJECTS_DIR" "$delete_artifact_cas_count" "$(format_bytes "$cas_b")" "$ARTIFACT_CAS_MAX_AGE_DAYS"
@@ -804,17 +804,27 @@ commit_gc() {
   snapshot "$tmp_gc_dir/current.nul"
   cmp -s "$tmp_gc_dir/initial.nul" "$tmp_gc_dir/current.nul" || die_safe "protection set changed"
   guard validate
+  declare -A skipped_candidates=()
+  if [[ -f "$tmp_gc_dir/skipped-candidates.nul" ]]; then
+    while IFS= read -r -d '' sp; do
+      [[ -n "$sp" ]] && skipped_candidates["$sp"]=1
+    done < "$tmp_gc_dir/skipped-candidates.nul"
+  fi
   printf '[disk-gc] commit started\n'
   # Never report a partial commit as systemd's successful SAFE_SKIP.
   trap 'if [[ $? == 75 ]]; then exit 1; fi' EXIT
   if (( delete_var_count > 0 )); then
-    xargs -0 -r rm -rf -- < "$var_delete_list"
+    while IFS= read -r -d '' p; do
+      [[ -n "$p" && -z "${skipped_candidates[$p]:-}" ]] || continue
+      rm -rf -- "$p"
+    done < "$var_delete_list"
   fi
   for p in "${delete_orphan_paths[@]}"; do
+    [[ -z "${skipped_candidates[$p]:-}" ]] || continue
     rm -rf -- "$p"
   done
   for p in "${delete_sys_tmp_paths[@]}"; do
-    [[ -n "$p" && "$p" != "/" && ! -L "$p" ]] || continue
+    [[ -n "$p" && "$p" != "/" && ! -L "$p" && -z "${skipped_candidates[$p]:-}" ]] || continue
     rm -rf -- "$p"
   done
   for db_name in "${delete_octest_dbs[@]}"; do
@@ -825,17 +835,20 @@ commit_gc() {
     fi
   done
   for p in "${delete_session_brain_paths[@]}"; do
-    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
+    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" && -z "${skipped_candidates[$p]:-}" ]] || continue
     rm -rf -- "$p"
   done
   if (( delete_artifact_cas_count > 0 )); then
-    xargs -0 -r rm -f -- < "$artifact_cas_delete_list"
+    while IFS= read -r -d '' p; do
+      [[ -n "$p" && -z "${skipped_candidates[$p]:-}" ]] || continue
+      rm -f -- "$p"
+    done < "$artifact_cas_delete_list"
   fi
   tsx_totals="$(tsx_sweep apply)"
   read -r tsx_count tsx_bytes <<<"$tsx_totals"
   printf '[disk-gc] tsx_deleted=%s allocated_bytes=%s\n' "$tsx_count" "$tsx_bytes"
   for p in "${delete_runtime_release_paths[@]}"; do
-    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" ]] || continue
+    [[ -n "$p" && "$p" != "/" && -d "$p" && ! -L "$p" && -z "${skipped_candidates[$p]:-}" ]] || continue
     rm -rf -- "$p"
   done
   auto_gc

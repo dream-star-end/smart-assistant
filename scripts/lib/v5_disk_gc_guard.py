@@ -100,9 +100,12 @@ def idle(database, state):
         require(not active, 'release active or granted')
 
 
-def verify_candidates(plan, protected):
+def verify_candidates(plan, protected, skipped_out=None):
     # GNU find emits the identity *at selection*, before du or any later
-    # stage. Never follow a replacement or accept a new file at an old name.
+    # stage. Skip individual candidates that disappeared, changed metadata, or
+    # became a symlink/unsafe type between selection and commit so one refreshed
+    # log/cache file does not cancel the whole sweep. Structural errors or
+    # protected paths still fail closed with Skip.
     records = plan.read_bytes().split(b'\0')
     require(records.pop() == b'' and len(records) % 2 == 0, 'malformed candidate list')
     roots = {os.path.realpath(p) for p in protected.read_bytes().split(b'\0') if p}
@@ -111,24 +114,47 @@ def verify_candidates(plan, protected):
         while p != b'/':
             p = os.path.dirname(p)
             protected_parents.add(p)
+
+    def ns(value):
+        seconds, fraction = value.split(b'.')
+        return int(seconds) * 10**9 + int(fraction[:9].ljust(9, b'0'))
+
+    skipped = []
     for stamp, path in zip(records[::2], records[1::2]):
-        require(path.startswith(b'/') and path not in protected_parents and
-                os.path.realpath(path) == path, 'unsafe candidate or protected child')
-        st = os.lstat(path)
-        require(stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode), 'unsafe candidate type')
+        require(path.startswith(b'/') and path not in protected_parents,
+                'unsafe candidate or protected child')
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            skipped.append((path, 'disappeared'))
+            continue
+        if not (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)):
+            skipped.append((path, 'unsafe candidate type'))
+            continue
+        if os.path.realpath(path) != path:
+            skipped.append((path, 'symlink or redirected path'))
+            continue
         dev, ino, mtime, ctime, size = stamp.split(b':')
-        def ns(value):
-            seconds, fraction = value.split(b'.')
-            return int(seconds) * 10**9 + int(fraction[:9].ljust(9, b'0'))
-        require((st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size) ==
-                (int(dev), int(ino), ns(mtime), ns(ctime), int(size)), 'candidate changed')
+        if (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size) != (
+                int(dev), int(ino), ns(mtime), ns(ctime), int(size)):
+            skipped.append((path, 'candidate changed'))
+            continue
+    if skipped_out is not None:
+        skipped_out.write_bytes(b''.join(path + b'\0' for path, _ in skipped))
+    for path, reason in skipped:
+        print(f'[disk-gc] skipped candidate ({reason}): {os.fsdecode(path)}', file=sys.stderr)
+    return [path for path, _ in skipped]
 
 
 def guard(mode, deploy, database, state, private):
     snapshot = private / 'release.json'
     locks = [deploy, deploy.with_name('prepare.lock'), deploy.with_name('deploy.lock.prewarm')]
     if mode == 'validate':
-        verify_candidates(private / 'candidates.nul', private / 'protected.nul')
+        verify_candidates(
+            private / 'candidates.nul',
+            private / 'protected.nul',
+            private / 'skipped-candidates.nul',
+        )
         idle(database, state)
         require(evidence(locks, database, state) == json.loads(snapshot.read_text()), 'plan drift')
         return
