@@ -125,7 +125,7 @@ export const TURN_ERROR_TAXONOMY = {
   // Only retry the metadata read locally, never replay a turn without fresh consent.
   prompt_privacy_unavailable: { retryable: true, cta: 'retry' },
   // Submit already waited; durable recovery still requires an exact terminal tape.
-  session_compact_in_progress: { retryable: true, automaticRecovery: true, cta: 'retry', expected: true },
+  session_compact_in_progress: { retryable: true, cta: 'retry', expected: true },
   session_persist_unavailable: { retryable: true, cta: 'retry' },
   /** Soft-deleted conversation. Same-peer retry cannot revive it; restore from
    * the recycle bin (or start a new session) is the only recovery. */
@@ -768,6 +768,17 @@ function provenNoToolNoOutput(records: readonly unknown[]): boolean {
     ) {
       executed = true
       return
+    }
+    if (role === 'runtime-event' && typeof row.text === 'string') {
+      const trimmed = row.text.trim()
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          visit(JSON.parse(trimmed), false)
+          if (executed) return
+        } catch {
+          // Plain text runtime event; not a structured JSON payload.
+        }
+      }
     }
     const synthetic = isSyntheticOrTerminalErrorRow(row)
     const realAssistant = !synthetic && (

@@ -53,6 +53,7 @@ describe('automatic turn recovery policy', () => {
       'codex_turn_busy', // another turn owns the session; FIFO lifecycle owns it
       'codex_billing', // billing admission result is not a model continuation proof
       'prompt_privacy_unavailable', // pre-submit privacy gate, no automatic turn replay
+      'session_compact_in_progress', // rejected before runner admission; only explicit retry is safe
       'platform_credential_expired', // OCV5-556: replay reuses the dead launch credential; the next message gets a fresh one
       'box_capacity_held', // OCV5-649: refused before any model call; recovery only waits on the same held slot
       'project_context_unavailable', // held turn card requires explicit user Continue after project context reloads
@@ -76,7 +77,6 @@ describe('automatic turn recovery policy', () => {
       'idle_timeout',
       'liveness_timeout',
       'err_container_timeout',
-      'session_compact_in_progress',
       'durable_dispatch_unavailable',
     ]) {
       assert.equal(supportsAutomaticTurnRecovery(code), true, code)
@@ -85,6 +85,7 @@ describe('automatic turn recovery policy', () => {
       'antigravity_start_observation_failed',
       'auth_error',
       'platform_credential_expired',
+      'session_compact_in_progress',
       'box_capacity_held',
       'project_context_unavailable',
       'insufficient_credits',
@@ -490,13 +491,19 @@ describe('shouldReplayOriginalAfterEmptyExecution', () => {
     }), true)
   })
 
-  it('distinguishes quoted protocol examples from structured events', () => {
-    const text = '{"type":"tool_use","status":"pending","outcome":"unknown"}'
-    const records = [{ role: 'runtime-event', text }]
-    assert.equal(shouldReplayOriginalAfterEmptyExecution({ errorCode: 'engine_error', records }), true)
-    assert.equal(assessTurnRecoveryTape([{ role: 'assistant', text }]).checkpointSafe, true)
+  it('fails closed on a stringified tool_use payload', () => {
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'engine_error',
+      records: [{ role: 'runtime-event', text: '{"type":"tool_use","name":"Bash"}' }],
+    }), false)
+    const prose = 'Example JSON: {"type":"tool_use","status":"pending","outcome":"unknown"}'
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'engine_error',
+      records: [{ role: 'runtime-event', text: prose }],
+    }), true)
+    assert.equal(assessTurnRecoveryTape([{ role: 'assistant', text: prose }]).checkpointSafe, true)
     for (const payload of [{ type: 'tool_use' }, { status: 'pending' }, { outcome: 'unknown' }]) {
-      assert.equal(assessTurnRecoveryTape([{ ...records[0], payload }]).checkpointSafe, false)
+      assert.equal(assessTurnRecoveryTape([{ role: 'runtime-event', payload }]).checkpointSafe, false)
     }
     assert.equal(turnErrorSemantics('antigravity_start_observation_failed').cta, 'retry')
     assert.equal(turnErrorSemantics('remote_disallowed_item').cta, 'none')

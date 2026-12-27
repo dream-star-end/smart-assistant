@@ -23,16 +23,16 @@ test('every catalog error has safe Chinese copy, known actions and a valid wire 
   }
 })
 
-test('compaction admission rejection has an exact durable code and permits bounded recovery', () => {
+test('compaction admission rejection has an exact durable code and only an explicit retry', () => {
   const code = 'session_compact_in_progress'
   const message = '正在整理长对话，本条消息尚未处理，请稍后继续。'
   assert.equal(canonicalUserFailureCode('SESSION_COMPACT_IN_PROGRESS'), SESSION_COMPACT_IN_PROGRESS)
   for (const other of [code, 'SESSION_COMPACT_IN_PROGRESS:1', ' SESSION_COMPACT_IN_PROGRESS', 'SESSION_COMPACT_FAILED']) {
     assert.equal(canonicalUserFailureCode(other), undefined)
   }
-  assert.deepEqual(turnErrorSemantics(code), { retryable: true, automaticRecovery: true, cta: 'retry', expected: true })
+  assert.deepEqual(turnErrorSemantics(code), { retryable: true, cta: 'retry', expected: true })
   for (const raw of [code, SESSION_COMPACT_IN_PROGRESS]) {
-    assert.equal(supportsAutomaticTurnRecovery(raw), true)
+    assert.equal(supportsAutomaticTurnRecovery(raw), false)
     const notice = getUserError(raw)
     assert.equal(notice.code, code)
     assert.equal(notice.message, message)
