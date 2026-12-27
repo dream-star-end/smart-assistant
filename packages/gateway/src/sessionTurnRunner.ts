@@ -4,7 +4,7 @@
  */
 import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import { readTurnWait } from './session/turnWait.js'
-import { normalizeAssistantOutputUiFences } from './uiFenceNormalize.js'
+import { bindAttemptObservations } from './executionObservations.js'
 import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import { withinMcpCallerScope } from './callerIdentity.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
@@ -44,14 +44,13 @@ import { beginMemoryTurnTracking } from './memoryTurnObserver.js'
 import {
   createTurnUsageRecorder,
   mapTurnTerminalStatus,
-  type TurnTerminalStatus,
 } from './telemetry/turnUsage.js'
 import {
   emptyCompletedTurnAssistantText,
   shouldFailClosedEmptyModelTurn,
 } from './contracts/completionOutput.js'
-import { applyPlatformCostIfMissing } from './usageCost.js'
-import { failClosedOnRunningCasMiss, notifyDispatchRunningReceipt } from './turnDispatchInbox.js'
+import { failClosedOnRunningCasMiss } from './session/dispatchAdmission.js'
+import { notifyDispatchRunningReceipt } from './contracts/routeDispatchFrames.js'
 import {
   resolveEffectiveModelHistoryContextWindow,
   type ContextBreakdown,
@@ -65,7 +64,6 @@ import { classifyRunError } from './execEnv/errorClassify.js'
 import { runnerFailure } from './session/runnerFailure.js'
 import type { GatewayEngineErrorEvent } from './ccbMessageParser.js'
 import type { TurnModelAuthority } from './subprocessRunner.js'
-import { applyEfficiencyToolObservation } from './agentEfficiencyGuard.js'
 import {
   advanceTransientBreaker,
   formatTransientCircuitOpenError,
@@ -291,8 +289,6 @@ function buildTurnRunnerDeps(
   state: TurnAttemptState,
   params: TurnAttemptParams,
 ): TurnRunnerDeps {
-  const turnUsage = createTurnUsageRecorder()
-  const { session, prevTurns, turnStartTime, requestId } = params
   return {
     terminalRequestGraceMs: () => host._terminalRequestGraceMs,
     trackPersistence: (p) => host._trackPersistence(p),
@@ -315,38 +311,15 @@ function buildTurnRunnerDeps(
     classifyRunError,
     isNativeEngineTransientContinuationSafe,
     isTransientContinuationSafe,
-    normalizeAssistantOutputUiFences,
+    ...bindAttemptObservations(state, params),
     emptyCompletedTurnAssistantText,
     shouldFailClosedEmptyModelTurn,
-    applyPlatformCostIfMissing,
-    // Efficiency guard hook for `tool_use_detected` events
-    applyEfficiencyToolObservation,
     enrichContextPressure,
     recordTurnContextWatermarkForAutoCompact,
     isSafeUniversalOverflowSummary,
     hasCompactableSessionHistory,
     createSafeUniversalOverflowRetryError: (msg, explicit) =>
       new SafeUniversalOverflowRetryError(msg, explicit),
-    mapTurnTerminalStatus: (args) => mapTurnTerminalStatus(args),
-    recordTurnUsage: (terminalStatus, usage, turnIndex = Math.max(session.turns, prevTurns + 1)) =>
-      turnUsage.record({
-        agentId: session.agentId,
-        sessionKey: session.sessionKey,
-        turnIndex,
-        usage: {
-          inputTokens: usage?.inputTokens ?? 0,
-          outputTokens: usage?.outputTokens ?? 0,
-          cacheReadTokens: usage?.cacheReadTokens ?? 0,
-          cacheCreationTokens: usage?.cacheCreationTokens ?? 0,
-          costUsd: usage?.costUsd ?? 0,
-          model: usage?.model ?? session.model,
-        },
-        toolCalls: state.turnToolCallCount,
-        durationMs: Date.now() - turnStartTime,
-        terminalStatus: terminalStatus as TurnTerminalStatus,
-        ...(requestId ? { requestId } : {}),
-        ...(session._currentTurnTraceId ? { traceId: session._currentTurnTraceId } : {}),
-      }),
   }
 }
 

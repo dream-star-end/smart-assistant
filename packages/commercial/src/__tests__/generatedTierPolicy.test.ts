@@ -1,12 +1,12 @@
-import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { randomBytes, createHash } from 'node:crypto'
-import { chooseNext, parseTierPolicy } from '../../scripts/generated-cold-tier.js'
+import { createHash, randomBytes } from 'node:crypto'
+import { test } from 'node:test'
+import { chooseNext, parseTierPolicy, tierFailure } from '../../scripts/generated-cold-tier.js'
+import { putSealedGenerated, readSealedGenerated } from '../agent-sandbox/coldGeneratedStore.js'
 import {
   PERSONAL_GENERATED_ROOT,
   personalGeneratedDrive,
 } from '../agent-sandbox/selfhostGeneratedDrive.js'
-import { putSealedGenerated, readSealedGenerated } from '../agent-sandbox/coldGeneratedStore.js'
 
 const example = {
   profile: 'selfhost' as const,
@@ -48,6 +48,42 @@ test('policy binds site, host, private sink, DB, users, mode and expiry', () => 
   assert.throws(() => check({ ...prod, endpoint: 'http://example.invalid' }))
   assert.throws(() => check({ ...prod, hostname: 'v3-dev-sg' }))
   assert.throws(() => parseTierPolicy(prod, 'other', 'another-db', 100))
+  const ref = `ocv1:${'a'.repeat(64)}`
+  const sha256 = 'b'.repeat(64)
+  const proof = {
+    access: 'proxy-only' as const,
+    uid: 7,
+    relPath: 'generated/result.pdf',
+    restoredRef: ref,
+    sha256,
+    expiresMs: 101,
+  }
+  const release = { ...prod, mode: 'release' as const, restoreDrill: true }
+  const drill = { via: 'oc-archive-v1' as const, ref, sha256, checkedMs: 99 }
+  assert.throws(() => check({ ...release, proofs: [proof] }), /agent recall/)
+  for (const bad of [
+    { ...drill, ref: `ocv1:${'c'.repeat(64)}` },
+    { ...drill, sha256: 'd'.repeat(64) },
+    { ...drill, checkedMs: 101 },
+    { ...drill, checkedMs: 0 },
+  ])
+    assert.throws(
+      () => check({ ...release, proofs: [{ ...proof, agentRecall: bad }] }),
+      /agent recall/,
+    )
+  assert.equal(check({ ...release, proofs: [{ ...proof, agentRecall: drill }] }).mode, 'release')
+  assert.throws(
+    () =>
+      check({
+        ...release,
+        proofs: [{ ...proof, expiresMs: 86_400_100, agentRecall: drill }],
+      }),
+    /agent recall/,
+  )
+  assert.equal(
+    check({ ...example, mode: 'release', restoreDrill: true, proofs: [proof] }).profile,
+    'selfhost',
+  )
 })
 test('per-user rotation includes idle-skipped turns and deleted cursor owners', () => {
   assert.deepEqual(chooseNext(example.users, 7), { uid: 7, next: 9 })
@@ -82,4 +118,19 @@ test('personal Drive receives only the sealed stream, keyed by ciphertext digest
   await assert.rejects(store.verifyTargetPhysicalObject!('../other'))
   for (const data of objects.values()) data.fill(0)
   await assert.rejects(readSealedGenerated(store, ref, ctx, plain.length, key))
+})
+
+test('worker reports the policy reason or rclone exit without logging stderr', async () => {
+  assert.match(tierFailure(new Error('Recovery required')), /Recovery required/)
+  const store = personalGeneratedDrive(async () => {
+    throw Object.assign(new Error('token=private'), { code: 5, stderr: 'secret' })
+  })!
+  await assert.rejects(store.verifyTargetPhysicalObject!('a'.repeat(64)), err => {
+    const summary = tierFailure(err, { uid: 7, relPath: 'generated/x' })
+    assert.match(summary, /RCLONE_EXIT_5/)
+    assert.doesNotMatch(summary, /secret|token|private/)
+    assert.equal(JSON.parse(summary).uid, 7)
+    return true
+  })
+  assert.doesNotMatch(tierFailure(new Error('token=private')), /token|private/)
 })

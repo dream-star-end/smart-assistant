@@ -5,7 +5,7 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/zcodeAdapter.test.ts
  */
 import assert from 'node:assert/strict'
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readFile, rm, truncate, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -74,6 +74,24 @@ async function closeServer(server: ReturnType<typeof createServer>): Promise<voi
 }
 
 describe('ZcodeAdapter', () => {
+  test('oversized hook journals latch one warning without reading the payload', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'zcode-journal-'))
+    try {
+      const hookJournalFile = path.join(dir, 'hooks.jsonl')
+      await writeFile(hookJournalFile, '')
+      await truncate(hookJournalFile, 16 * 1024 * 1024 + 1)
+      const ctx = { artifacts: { hookJournalFile }, hookOffset: 0, hookJournalWarned: false }
+      const adapter = new ZcodeAdapter(createOpts(dir)) as unknown as { drainHookJournal(turn: typeof ctx): void }
+      adapter.drainHookJournal(ctx)
+      assert.equal(ctx.hookJournalWarned, true)
+      Object.freeze(ctx)
+      adapter.drainHookJournal(ctx)
+      assert.equal(ctx.hookOffset, 0)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   test('resolves the hot-config wrapper before the image fallback', () => {
     assert.equal(
       _internals.resolveZcodeBin(undefined, undefined, true),

@@ -16,7 +16,7 @@
 import { computeBridgeNonce } from '../bridgeSecret.js'
 import { openContainerBridge, type BridgeRequest } from '../transport/containerHttp.js'
 import type { TLSSocket } from 'node:tls'
-import { buildSignedInternalBridgeHeaders } from '@openclaude/gateway'
+import { buildSignedInternalBridgeHeaders } from '@openclaude/gateway/bridge-headers'
 import {
   V3_CONTAINER_PORT,
   getV3ContainerStatus,

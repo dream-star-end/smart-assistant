@@ -39,6 +39,9 @@ lines.on('line', line => {
       send({ type: 'response', command: 'parse', success: false, error: 'bad command' })
       reply(id, 'done')
       break
+    case 'noisy':
+      process.stderr.write(Buffer.alloc(3 * 1024 * 1024, 65), () => reply(id, 'logged'))
+      break
     case 'crash':
       process.stderr.write('lane disconnected\n')
       process.exitCode = 17
@@ -107,6 +110,16 @@ function harness(t: TestContext) {
 }
 
 describe('PiRpcProcess — child JSONL lifecycle', () => {
+  it('retains a responsive process after more than 4 MiB of cumulative stderr', async (t) => {
+    const { rpc, args } = harness(t)
+    await rpc.start(args)
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await rpc.sendCommand({ type: 'noisy' }, 5000)).data, 'logged')
+    }
+    assert.equal((await rpc.sendCommand({ type: 'ping' }, 5000)).data, 'ping')
+    assert.equal(rpc.isAlive, true)
+  })
+
   it('launches in fork mode, initializes the session and matches reversed replies by id', async (t) => {
     const { rpc, args, events } = harness(t)
     assert.deepEqual(await rpc.start(args), { sessionId: 'session-42' })

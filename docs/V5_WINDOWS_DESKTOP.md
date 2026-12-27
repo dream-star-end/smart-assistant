@@ -27,7 +27,7 @@ Clarvy.exe（Electron main / BaseWindow）
 
 - `apps/desktop/scripts/build-desktop-gateway.mjs` 将共享网关及依赖打为独立 ESM。安装时 Host、隧道和网关等由 `electron-builder.yml` 解包，Windows 网关入口为 `resources/app.asar.unpacked/dist/desktop-gateway/index.mjs`。安装包不使用开发入口覆盖，也不依赖本机源码、tsx 或测试中继。
 - 开发与打包共用 `scripts/start-desktop-gateway.mjs`。Host 过滤继承的运行配置，再注入本次设备与账号的配置。网关先初始化 profile，再加载依赖路径的模块。不应拿服务端容器环境变量或安装目录当工作区。
-- 启用本机前先授权至少一个有效设备目录；**项目绑定是另一层选择**。项目绑定目录与未绑定 `isolated_v1` 的 `<设备 profile>/gateway/workspace/sessions/<会话 ID>` 分别作为当轮工作目录，优先于设备默认目录。审批和目录边界检查仍生效。
+- 0.7.0 起用户可以在设置明确启用本机而不添加项目文件夹，未授权项目时使用隔离对话工作区。项目绑定目录与未绑定 `isolated_v1` 的 `<设备 profile>/gateway/workspace/sessions/<会话 ID>` 分别作为当轮工作目录，优先于设备默认目录。审批和目录边界检查仍生效。
 - 仅桌面原生工具上下文允许在无 MCP 服务时生成显式空清单；仍须有可读的 MCP 配置及 settings。原生工具不是通过安装容器版 MCP 服务获得的。
 
 ### 2.2 就绪与失败诊断
@@ -55,6 +55,8 @@ Clarvy.exe（Electron main / BaseWindow）
 切本机时请求携带 `route_contract`；Master 代理另送 `x-openclaude-desktop-route-version`。服务端允许旧客户端省略版本；
 当前客户端仅把旧服务端**缺省**的路由版本当作 v1，不接受显式冲突、空值或其他设备的确认。切回云端不要求本机版本协商。
 该兼容规则不适用于本机健康回执：缺失或过期的回执不能就绪。
+
+- [Computer](../apps/desktop/docs/pilot-general.md) 只在具备私有父端口的桌面 Gateway 主会话提供。权限卡与设备范围由本机 Host 校验，工具动作由 Electron 主进程在匹配的已授权窗口执行。不要在云端创建等价的系统输入端点。
 
 ## 3. Electron 安全模型
 

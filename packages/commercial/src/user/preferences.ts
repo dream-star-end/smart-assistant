@@ -1,4 +1,4 @@
-import { isPluginAvailable } from '../plugins/catalogPolicy.js'
+import { isPluginAvailable } from '../configRegistry/pluginAvailability.js'
 /**
  * V3 Phase 2 Task 2G — 用户偏好(`user_preferences` 表)读写。
  *

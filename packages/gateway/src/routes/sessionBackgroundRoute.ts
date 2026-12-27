@@ -15,19 +15,16 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { isCanonicalSessionId, parseUltraConsentRequest } from '@openclaude/protocol'
 import { decideUltraConsent } from './codexUltraConsent.js'
-import type { CronJob } from '../cron.js'
-import { cancelSingleDelegateJob, type DelegateCancelHost } from '../delegateCancel.js'
 import {
-  INFLIGHT_GET_DEFAULT_LIMIT,
-  sessionIdFromParentKey,
-  type DelegateInflightSurfaceStore,
-} from '../delegateInflightSurface.js'
-import type { DelegateJobStore } from '../delegateJobs.js'
-import {
-  cancelSessionBgCommand,
-  listSessionBgCommands,
-  type SessionBgCommandsOps,
-} from '../sessionBgCommands.js'
+  cancelVerifiedCommand,
+  cancelVerifiedDelegate,
+  listSessionOriginCrons,
+  readVerifiedSessionWork,
+  type CronJobsWithMetaReader,
+  type VerifiedSessionWorkDeps,
+} from '../delegateSessionWork.js'
+export { listSessionOriginCrons, type CronJobsWithMetaReader }
+export type { SessionOriginCronItem } from '../delegateSessionWork.js'
 import {
   verifyInternalBridgeAuthDetailed,
   verifyInternalBridgeHeaderPrecheck,
@@ -36,81 +33,6 @@ import {
 } from './internalBridgeAuth.js'
 import type { PreAuthRoutesIo } from './preAuth.js'
 import { type HttpRoute, predicateRoute } from './routeTable.js'
-
-export interface SessionOriginCronItem {
-  id: string
-  name: string
-  enabled: boolean
-  schedule: string
-  message?: string
-  nextRunAt: number | null
-  lastRunAt?: number | null
-  oneshot?: boolean
-  resume: 'origin-session'
-  sourceSessionKey: string
-}
-
-export type CronJobsWithMetaReader = () => Promise<
-  Array<CronJob & { nextRunAt?: string | number; lastRunAt?: string | number }>
->
-
-function parseCronMetaTs(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw
-  if (typeof raw === 'string' && raw.trim()) {
-    const parsed = Date.parse(raw.trim())
-    if (Number.isFinite(parsed) && parsed > 0) return parsed
-  }
-  return null
-}
-
-export async function listSessionOriginCrons(
-  sessionId: string,
-  listJobsWithMeta?: CronJobsWithMetaReader,
-): Promise<SessionOriginCronItem[]> {
-  const sid = sessionId.trim()
-  if (!sid || !listJobsWithMeta) return []
-  let jobs: Array<CronJob & { nextRunAt?: string | number; lastRunAt?: string | number }>
-  try {
-    jobs = await listJobsWithMeta()
-  } catch {
-    return []
-  }
-  const items: SessionOriginCronItem[] = []
-  for (const job of jobs) {
-    if (job.resume !== 'origin-session') continue
-    if (typeof job.sourceSessionKey !== 'string' || !job.sourceSessionKey.trim()) continue
-    if (sessionIdFromParentKey(job.sourceSessionKey) !== sid) continue
-    const enabled = job.enabled !== false
-    const nextRunAt = parseCronMetaTs(job.nextRunAt)
-    const lastRunAt = parseCronMetaTs(job.lastRunAt)
-    // 已触发完成的一次性续跑会先标为 enabled=false，等下一轮 60s tick 才从 cron.yaml 移除；
-    // 窗口期内直接过滤，避免前端残留「已暂停」卡片。手动暂停且未执行过的一次性任务仍保留。
-    if (job.oneshot && !enabled && nextRunAt === null && lastRunAt !== null) continue
-    const rawPrompt = typeof job.prompt === 'string' ? job.prompt.replace(/\s+/g, ' ').trim() : ''
-    const name = (typeof job.label === 'string' ? job.label.trim() : '') || rawPrompt.slice(0, 80) || job.id
-    const message = rawPrompt ? rawPrompt.slice(0, 240) : undefined
-    items.push({
-      id: job.id,
-      name,
-      enabled,
-      schedule: job.schedule,
-      ...(message ? { message } : {}),
-      nextRunAt,
-      ...(lastRunAt !== null ? { lastRunAt } : {}),
-      ...(job.oneshot ? { oneshot: true } : {}),
-      resume: 'origin-session',
-      sourceSessionKey: job.sourceSessionKey,
-    })
-  }
-  items.sort((a, b) => {
-    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1
-    if (a.nextRunAt !== null && b.nextRunAt !== null) return a.nextRunAt - b.nextRunAt
-    if (a.nextRunAt !== null) return -1
-    if (b.nextRunAt !== null) return 1
-    return a.id.localeCompare(b.id)
-  })
-  return items
-}
 
 export const INTERNAL_SESSION_BG_STATE_RE =
   /^\/internal\/sessions\/([^/]+)\/background-state$/
@@ -121,7 +43,7 @@ export const INTERNAL_SESSION_BG_CMD_CANCEL_RE =
 
 const MAX_INTERNAL_CONTROL_BODY_BYTES = 8 * 1024
 
-export interface InternalSessionBackgroundDeps {
+export interface InternalSessionBackgroundDeps extends VerifiedSessionWorkDeps {
   verifyAuth?: (
     req: IncomingMessage,
     body?: Buffer,
@@ -129,12 +51,6 @@ export interface InternalSessionBackgroundDeps {
   env?: NodeJS.ProcessEnv
   replayCache?: InternalBridgeReplayCache
   now?: () => number
-  delegateJobs?: () => DelegateJobStore | undefined
-  ensureDelegateInflightSurface?: () => DelegateInflightSurfaceStore
-  delegateCancelHost?: () => DelegateCancelHost
-  listCronJobsWithMeta?: CronJobsWithMetaReader
-  bgCommandsRegistryDir?: string
-  bgCommandsOps?: SessionBgCommandsOps
 }
 
 function sendJson(res: ServerResponse, status: number, payload: unknown): void {
@@ -260,46 +176,8 @@ export async function handleInternalSessionBackgroundState(
     return
   }
 
-  let delegates: unknown[] = []
-  let nextCursor: string | null = null
-  let truncated = false
-  try {
-    const surface = deps.ensureDelegateInflightSurface?.()
-    const jobs = deps.delegateJobs?.()
-    if (surface) {
-      if (jobs) {
-        try {
-          const nonTerminal = jobs.listNonTerminal()
-          const rebuildOpts = { resolveJob: (id: string) => jobs.snapshotOf(id) }
-          if (typeof surface.syncFromJobsIfNeeded === 'function') {
-            surface.syncFromJobsIfNeeded(nonTerminal, rebuildOpts)
-          } else {
-            surface.rebuildFromJobs(nonTerminal, rebuildOpts)
-          }
-        } catch {
-          /* fail-open overlay */
-        }
-      }
-      const rawLimit = Number(url.searchParams.get('limit') ?? '')
-      const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? rawLimit : INFLIGHT_GET_DEFAULT_LIMIT
-      const cursor = url.searchParams.get('cursor') || undefined
-      // Single-tenant container: master already verified PG ownership of `sessionId`.
-      // Omit userId filter so container-local 'default' vs 'master:<uid>' rows both match.
-      // Read-only poll path: zero SQLite writes to prevent SQLITE_BUSY contention & card flicker.
-      const page = surface.listForSessionId(sessionId, { limit, cursor, readOnly: true })
-      delegates = page.items
-      nextCursor = page.nextCursor
-      truncated = page.truncated
-    }
-  } catch {
-    delegates = []
-  }
-
-  const bgCommands = listSessionBgCommands(
-    sessionId,
-    deps.bgCommandsRegistryDir,
-    deps.bgCommandsOps,
-  )
+  const { delegates, nextCursor, truncated, bgCommands } =
+    readVerifiedSessionWork(deps, sessionId, url.searchParams)
   const sessionCrons = await listSessionOriginCrons(sessionId, deps.listCronJobsWithMeta)
 
   sendJson(res, 200, {
@@ -334,12 +212,7 @@ export async function handleInternalSessionDelegateCancel(
     sendJson(res, 400, { ok: false, code: 'INVALID_JOB_ID', error: 'valid jobId required' })
     return
   }
-  const host = deps.delegateCancelHost?.()
-  if (!host) {
-    sendJson(res, 503, { ok: false, code: 'UNAVAILABLE', error: 'delegate cancel unavailable' })
-    return
-  }
-  const result = cancelSingleDelegateJob(host, sessionId, jobId)
+  const result = cancelVerifiedDelegate(deps, sessionId, jobId)
   if (!result.ok) {
     sendJson(res, result.status, { ok: false, code: result.code, error: result.error })
     return
@@ -370,12 +243,7 @@ export async function handleInternalSessionBgCmdCancel(
     sendJson(res, 400, { ok: false, code: 'INVALID_JOB_ID', error: 'valid jobId required' })
     return
   }
-  const result = await cancelSessionBgCommand(
-    sessionId,
-    jobId,
-    deps.bgCommandsRegistryDir,
-    deps.bgCommandsOps,
-  )
+  const result = await cancelVerifiedCommand(deps, sessionId, jobId)
   if (!result.ok) {
     sendJson(res, result.status, { ok: false, code: result.code, error: result.error })
     return

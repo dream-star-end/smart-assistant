@@ -24,6 +24,7 @@ import { listAgentCostOverrides } from "../../billing/agentMultiplier.js";
 import { checkUserQuotaAnomaly } from "../../billing/quotaAnomaly.js";
 import { applyTurnWaiver } from "../../billing/refund.js";
 import { makeContainerRequestVerifier } from "../../auth/containerIdentity.js";
+import { getDefaultColdVolumeFileRehydrator } from "../../agent-sandbox/coldVolumeFiles.js";
 import {
   CONNECTORS_RPC_PREFIX,
   PLUGINS_RPC_PREFIX,
@@ -298,6 +299,9 @@ export function assembleAuxAndInboxHandlers(
   const artifactBlobsHandler = makeInternalArtifactBlobsHandler({
     verify: containerRequestVerifier,
     getStore: () => deps.getArtifactBlobStore?.(),
+    ...(deps.runtimeChannel === "v5" && deps.selfHostUuid
+      ? { generatedRecall: { hostUuid: deps.selfHostUuid, getReader: getDefaultColdVolumeFileRehydrator } }
+      : {}),
   });
   const assistantSessionsHandler = makeInternalAssistantSessionsHandler({
     coordinationDb: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost"

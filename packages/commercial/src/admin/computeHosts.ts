@@ -22,14 +22,11 @@ import {
   type BaselineVersionPerHost,
   type HostEnrollment,
 } from "../compute-pool/hostOperations.js";
-import { decryptSshPassword } from "../compute-pool/crypto.js";
 import {
   distributePreheatToAllHosts,
-  streamImageToHost,
-  ImageDistributeError,
+  distributeHostImage,
   type DistributeHostResult,
 } from "../compute-pool/imageDistribute.js";
-import type { SshTarget } from "../compute-pool/sshExec.js";
 import { rootLogger } from "../logging/logger.js";
 
 const log = rootLogger.child({ subsys: "admin.computeHosts" });
@@ -572,59 +569,11 @@ export async function adminDistributeImageToHost(
     adminId: String(ctx.adminId), hostId, hostName: row.name, image,
   });
 
-  let password: Buffer | null = null;
-  let result: DistributeHostResult;
-  try {
-    try {
-      password = decryptSshPassword(row.id, row.ssh_password_nonce, row.ssh_password_ct);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+  const result = await distributeHostImage(row, image, undefined, log, {
+    decryptFailed(msg) {
       throw new HttpError(500, "DECRYPT_FAILED", `decrypt ssh password: ${msg}`);
-    }
-    // 同 _distributeOne / nodeBootstrap.ts:141-146 —— 当前 fingerprint 是远端
-    // ssh-keyscan 127.0.0.1 写入,host marker 与外连目标不匹配,strict 必失败。
-    // 等 0031 严格化时与 nodeBootstrap 一起切。
-    const target: SshTarget = {
-      host: row.host,
-      port: row.ssh_port,
-      username: row.ssh_user,
-      password,
-      knownHostsContent: null,
-    };
-    try {
-      const r = await streamImageToHost(target, image, { hostId: row.id, logger: log });
-      result = {
-        hostId: row.id,
-        hostName: row.name,
-        outcome: r.outcome,
-        durationMs: r.durationMs,
-        bytes: r.bytes,
-      };
-    } catch (e) {
-      if (e instanceof ImageDistributeError) {
-        result = {
-          hostId: row.id,
-          hostName: row.name,
-          outcome: "error",
-          durationMs: e.durationMs,
-          bytes: e.bytesTransferred,
-          error: e.message,
-          errorSource: e.source,
-        };
-      } else {
-        const msg = e instanceof Error ? e.message : String(e);
-        result = {
-          hostId: row.id,
-          hostName: row.name,
-          outcome: "error",
-          durationMs: 0,
-          error: msg,
-        };
-      }
-    }
-  } finally {
-    if (password) password.fill(0);
-  }
+    },
+  });
 
   await bestEffortAudit(
     ctx,

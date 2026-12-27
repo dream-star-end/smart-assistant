@@ -12,6 +12,10 @@ const gatewaySrc = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const BASE_SESSION_MANAGER_FILES: readonly string[] = [
   'sessionManager.ts',
   'sessionTurnRunner.ts',
+  'executionObservations.ts',
+  'executionInputs.ts',
+  'boxIdleRecovery.ts',
+  'promptPrivacyRuntime.ts',
   'sessionSubmit.ts',
   'sessionTail.ts',
   'sessionAgentGroups.ts',

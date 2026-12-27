@@ -5,6 +5,7 @@ import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Paperclip, X } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useComposerDraft } from "../hooks/useComposerDraft";
+import { type DesktopComputerOwner, useDesktopComputerInput } from "../hooks/useDesktopComputerInput";
 import { useOptionalAuth } from "../hooks/useProjectScope";
 import type { VoiceState } from "../hooks/useVoiceInput";
 import type { Agent } from "../lib/agents";
@@ -115,6 +116,7 @@ const toggleByKey = <T,>(prev: T[], item: T, keyOf: (x: T) => string): T[] => {
 };
 
 export type ComposerProps = {
+  computerInput?: DesktopComputerOwner | null;
   assistantMode?: boolean;
   /** 发送：当前正文 + 可选已上传媒体 + 可选精确引用快照 + 可选物化目标会话。 */
   onSend: (
@@ -515,6 +517,19 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       !swarmMode && !goalDraftActive && !editingInfo && !roundtableHandoff && !hasMountedContext &&
       !replyTo && !attachments.length && !build.app && !build.website,
   );
+
+  useDesktopComputerInput({
+    owner: props.computerInput,
+    disabled: Boolean(disabled || stopping || submitting || actionReply.pending || voiceState !== "idle" || composing),
+    occupied: Boolean(value || attachments.length || replyTo || hasMountedContext ||
+      goalDraftActive || editingInfo || roundtableHandoff || build.app || build.website),
+    busy: Boolean(busy),
+    send: onSend,
+    stage: (text) => {
+      setValue((old) => old || text);
+      ref.current?.focus();
+    },
+  });
 
   // Handle the explicit browser gesture locally, never via queued or reconstructed chat.
   const submitFromUser = (trusted: boolean, prediction = false) => {

@@ -48,10 +48,6 @@ export function handleMove(
     sendError(res, 403, 'forbidden', { code: 'forbidden' })
     return
   }
-  if (!getActiveLease(db, ticket.id) && hasPendingTaskboardExecution(db, ticket.id)) {
-    sendError(res, 409, '上一轮执行仍在收尾，请稍后重试', { code: 'active_execution' })
-    return
-  }
   const expectedVersion = requireExpectedVersion(body)
   if (expectedVersion !== ticket.version) {
     throw new TaskboardVersionConflict(ticket.id, expectedVersion, ticket.version)
@@ -114,6 +110,10 @@ export function handleMove(
   }
 
   const activeRun = getActiveLease(db, ticket.id)
+  if (!activeRun && hasPendingTaskboardExecution(db, ticket.id)) {
+    sendError(res, 409, '上一轮执行仍在收尾，请稍后刷新工单再移动', { code: 'active_execution', retryAfterMs: 2_000 })
+    return
+  }
   if (activeRun && !cancelRunningRun) {
     throw new TaskboardMoveDenied(
       409,
@@ -175,12 +175,11 @@ export function handleMove(
       throw new TaskboardMoveDenied(409, stopped.code, stopped.message)
     }
     if (stopped.kind !== 'terminal') {
-      throw new TaskboardMoveDenied(
-        409,
-        'stop_pending',
-        '已请求停止本次执行，收尾完成后请再次移动任务。',
-        { ticket: stopped.ticket, runId: activeRun.id },
-      )
+      sendError(res, 409, '已请求停止本次执行，收尾完成后请再次移动任务。', {
+        code: 'stop_pending', retryAfterMs: 2_000,
+        detail: { ticket: stopped.ticket, runId: activeRun.id },
+      })
+      return
     }
   }
   const actorId = actorIdOf(actor)

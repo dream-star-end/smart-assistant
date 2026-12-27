@@ -578,6 +578,9 @@ public final class WorkbenchScreen extends FrameLayout {
                     return true;
                 }
                 Uri uri = request.getUrl();
+                if (isEmbeddedDocument(uri.toString())) {
+                    return false;
+                }
                 String scheme = uri.getScheme();
                 if (scheme == null || scheme.trim().isEmpty()) {
                     return true;
@@ -605,7 +608,7 @@ public final class WorkbenchScreen extends FrameLayout {
                     return;
                 }
                 pageLoaded = false;
-                if (url != null && !url.isEmpty() && !"about:blank".equals(url)) {
+                if (url != null && !url.isEmpty() && !isEmbeddedDocument(url)) {
                     currentLoadedUrl = url;
                 }
                 errorOverlay.setVisibility(View.GONE);
@@ -617,7 +620,7 @@ public final class WorkbenchScreen extends FrameLayout {
                 if (destroyed) {
                     return;
                 }
-                if (url != null && !url.isEmpty() && !"about:blank".equals(url)) {
+                if (url != null && !url.isEmpty() && !isEmbeddedDocument(url)) {
                     currentLoadedUrl = url;
                     pageLoaded = true;
                     if (pendingClearHistory && webView != null) {
@@ -1242,6 +1245,10 @@ public final class WorkbenchScreen extends FrameLayout {
         req.setDescription("正在下载文件");
         req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
         return req;
+    }
+
+    private static boolean isEmbeddedDocument(String url) {
+        return "about:blank".equals(url) || "about:srcdoc".equals(url) || url.startsWith("about:srcdoc#");
     }
 
     private boolean isHttpOrHttpsUri(Uri uri) {

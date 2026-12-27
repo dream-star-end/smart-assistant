@@ -7,15 +7,16 @@ import { pathToFileURL } from 'node:url'
 import { verifyLocalLease } from '../../../ops/ocv5-308/model-release-operator.js'
 import { readGeneratedColdKey } from '../src/agent-sandbox/coldGeneratedStore.js'
 import {
+  DEFAULT_VOLUME_BASE_DIR,
+  coldErrorCode,
+  createColdVolumeFileBlobStoreFromEnv,
+  defaultVolumeDataDirForUid,
+  resolveColdVolumeFileR2ConfigFromEnv,
+} from '../src/agent-sandbox/coldVolumeFiles.js'
+import {
   PERSONAL_GENERATED_ROOT,
   personalGeneratedDrive,
 } from '../src/agent-sandbox/selfhostGeneratedDrive.js'
-import {
-  createColdVolumeFileBlobStoreFromEnv,
-  defaultVolumeDataDirForUid,
-  DEFAULT_VOLUME_BASE_DIR,
-  resolveColdVolumeFileR2ConfigFromEnv,
-} from '../src/agent-sandbox/coldVolumeFiles.js'
 import { closePool, getPool } from '../src/db/index.js'
 import { getRuntimeChannel } from '../src/runtimeChannel.js'
 import { scanGeneratedCandidates } from './lib/generatedColdCandidates.js'
@@ -96,6 +97,26 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
   }
   if (host === 'v3-dev-sg' || db === 'openclaude_v5_selfhost')
     throw new Error('Wrong commercial storage')
+  // An HTTP preview is not proof that the sandbox can open the original path.
+  // Require the additional operator receipt *before* any commercial retirement.
+  if (p.mode === 'release') {
+    for (const proof of p.proofs ?? []) {
+      const drill = proof?.agentRecall
+      if (
+        !drill ||
+        drill.via !== 'oc-archive-v1' ||
+        !/^ocv1:[a-f0-9]{64}$/.test(drill.ref) ||
+        drill.ref !== proof.restoredRef ||
+        !/^[a-f0-9]{64}$/.test(drill.sha256) ||
+        drill.sha256 !== proof.sha256 ||
+        !Number.isSafeInteger(drill.checkedMs) ||
+        drill.checkedMs <= 0 ||
+        drill.checkedMs > now ||
+        proof.expiresMs > drill.checkedMs + 86_400_000
+      )
+        throw new Error('Missing or invalid agent recall drill')
+    }
+  }
   const endpoint = new URL(p.endpoint)
   if (
     endpoint.username ||
@@ -119,7 +140,26 @@ export function chooseNext(users: number[], next?: number) {
   return { uid: users[index], next: users[(index + 1) % users.length] }
 }
 
-async function run(mode: string) {
+// Only operator-owned literals may be printed; third-party messages can contain credentials.
+const safeReasons = new Set([
+  'Invalid operator file', 'Invalid or expired enrollment', 'Wrong personal storage',
+  'Wrong commercial storage', 'Untrusted cold transport', 'Wrong runtime',
+  'Maintenance unavailable', 'Untrusted state directory', 'Recovery required',
+  'Cold target mismatch', 'Ambiguous personal file store', 'Missing remote file store',
+  'Cold key is not a private root-owned 32-byte file', 'Cold key length changed',
+  'File or permissions changed', 'File changed during move', 'Recovery original changed',
+  'Untrusted recovery directory', 'Cold readback mismatch', 'Cold plaintext mismatch',
+  'Cold write mismatch', 'Cold object authentication failed',
+])
+
+type TierContext = { uid?: number; relPath?: string }
+export function tierFailure(err: unknown, context: TierContext = {}) {
+  const reason = err instanceof Error && safeReasons.has(err.message) ? err.message : undefined
+  return JSON.stringify({ event: 'generated-cold: paused', uid: context.uid, relPath: context.relPath,
+    code: coldErrorCode(err), reason })
+}
+
+async function run(mode: string, context: TierContext) {
   const gate = () => generatedTierGate(DEFAULT_VOLUME_BASE_DIR)
   const first = await gate()
   if (mode === '--probe' || !first.eligible) return { mode, ...first }
@@ -156,6 +196,7 @@ async function run(mode: string) {
     return { cursors: {} } as Position
   })
   const { uid, next } = chooseNext(p.users, pos.next)
+  context.uid = uid
   const volumeDataDir = defaultVolumeDataDirForUid(uid)
   const counters = {
     mode,
@@ -209,6 +250,7 @@ async function run(mode: string) {
   try {
     const allowed = async () => (await check()) && (await authorized())
     for (const file of page.candidates) {
+      context.relPath = file.relPath
       if (!(await allowed()) || !(await volumeIdle(pool, uid, p.hostUuid)))
         return { ...counters, stopped: true }
       const known = await loadBackup(pool, uid, file.relPath)
@@ -234,6 +276,7 @@ async function run(mode: string) {
       counters[result]++
       if (result === 'released') counters.releasedBytes += file.size
     }
+    context.relPath = undefined
     if (page.nextCursor) pos.cursors[uid] = page.nextCursor
     else delete pos.cursors[uid]
     await saveCursor()
@@ -247,12 +290,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const mode = process.argv[2] ?? '--probe'
   if (!['--probe', '--plan', '--scheduled'].includes(mode) || process.argv.length > 3)
     throw new Error('Expected --probe, --plan or --scheduled')
-  run(mode)
+  const context: TierContext = {}
+  run(mode, context)
     .then((x) => console.log(JSON.stringify(x)))
-    .catch(() => {
-      console.error(
-        'generated-cold: paused; verify policy, storage, recovery journal and service readiness',
-      )
+    .catch(err => {
+      console.error(tierFailure(err, context))
       process.exitCode = 1
     })
     .finally(async () => {

@@ -30,7 +30,7 @@ import {
   yieldActiveModal,
   fetchPermissionFullInput,
 } from "../../lib/chat/permissionPopupCoordinator";
-import { resolveToolMeta, toolSummary } from "../tool/meta";
+import { isDesktopComputerTool, resolveToolMeta, toolSummary } from "../tool/meta";
 import { Alert, Button, Modal } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
 import { DesktopApprovalSession } from "./desktopApprovalSession";
@@ -77,6 +77,25 @@ function rememberDismissedPermissionRequest(requestId: string | undefined): void
   if (requestId) dismissPermissionUi(requestId);
 }
 
+// Only display the host-prepared summary. Never fall back to an input preview,
+// typed text or an expandable JSON payload for a desktop action.
+function computerApproval(tool: string, input: Record<string, unknown> | null, desktop = false) {
+  if (!isDesktopComputerTool(tool) || (!desktop && !input?.computerReason)) return null;
+  let hint = "";
+  switch (input?.computerReason) {
+    case "computer-access": hint = "授权仅限本次对话。请先收起不想分享的内容。"; break;
+    case "computer-capture": hint = "当前窗口的画面会发送给本次对话的模型，可能包含私人信息。"; break;
+    case "computer-critical": hint = "此操作可能对外发送内容或造成不可撤销的更改，请先核对目标。"; break;
+    case "computer-risk": hint = "此操作会使用电脑的鼠标或键盘，请先核对目标。"; break;
+  }
+  const summary = input?.summary;
+  if (!input || !hint || Object.keys(input).length !== 2 || typeof summary !== "string" ||
+    !summary.trim() || summary.length > 200 || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(summary)) {
+    return { valid: false, summary: "操作详情不完整，请拒绝后重新发起。", hint: "" };
+  }
+  return { valid: true, summary: summary.trim(), hint };
+}
+
 /**
  * 待决卡的一行摘要(审计 PC-02):不开审批框也能看到智能体到底要做什么。
  * 与 PermissionInputSummary 同一套字段优先级(命令 > 文件 > 地址 > 内容 > meta 摘要),只取一条。
@@ -85,6 +104,8 @@ function compactRequestSummary(
   toolName: string,
   input: Record<string, unknown> | null,
 ): { kind: "command"; value: string } | { kind: "row"; label: string; value: string } | null {
+  const computer = computerApproval(toolName, input);
+  if (computer) return { kind: "row", label: "操作", value: computer.summary };
   const command = asStr(input?.command);
   if (command) return { kind: "command", value: command };
   const filePath = asStr(input?.file_path) || asStr(input?.path) || asStr(input?.notebook_path);
@@ -139,6 +160,13 @@ function PermissionInputSummary({
   inputPreview?: string;
   complete?: boolean;
 }) {
+  const computer = computerApproval(toolName, input, complete);
+  if (computer) return (
+    <div className="space-y-1 break-words">
+      <p className="text-body text-fg">{computer.summary}</p>
+      {computer.hint && <p className="text-meta text-muted">{computer.hint}</p>}
+    </div>
+  );
   const command = asStr(input?.command);
   const filePath = asStr(input?.file_path) || asStr(input?.path) || asStr(input?.notebook_path);
   const url = asStr(input?.url);
@@ -692,13 +720,14 @@ function DesktopApprovalDock({ sessionId, msg, count, onRespond }: {
   }, [sessionId]);
   const requestId = msg.requestId;
   if (!slot || !requestId || slot.dataset.sessionId !== sessionId) return null;
-  const respond = (behavior: "allow" | "deny") => {
-    if (!slot.isConnected || slot.dataset.sessionId !== sessionId || msg.requestId !== requestId ||
-      msg._inputTruncated || !isAwaitingPermissionPrompt(msg)) return;
-    onRespond({ requestId, behavior });
-  };
   const input = permissionInput(msg);
   const toolName = msg.toolName || "";
+  const invalid = computerApproval(toolName, input, true)?.valid === false;
+  const respond = (behavior: "allow" | "deny") => {
+    if (!slot.isConnected || slot.dataset.sessionId !== sessionId || msg.requestId !== requestId ||
+      msg._inputTruncated || !isAwaitingPermissionPrompt(msg) || (invalid && behavior === "allow")) return;
+    onRespond({ requestId, behavior });
+  };
   return createPortal(
     <section data-testid="desktop-permission" data-request-id={requestId} aria-label="电脑操作确认"
       className="oc-surface-card overflow-hidden rounded-2xl border border-accent/40 text-body">
@@ -715,7 +744,7 @@ function DesktopApprovalDock({ sessionId, msg, count, onRespond }: {
           </div>
           <div className="flex flex-wrap justify-end gap-2 px-3.5 py-2.5">
             <Button size="sm" variant="secondary" shape="pill" onClick={() => respond("deny")}>拒绝</Button>
-            <Button size="sm" variant="primary" shape="pill" onClick={() => respond("allow")}>允许本次</Button>
+            {!invalid && <Button size="sm" variant="primary" shape="pill" onClick={() => respond("allow")}>允许本次</Button>}
           </div>
         </>
       )}

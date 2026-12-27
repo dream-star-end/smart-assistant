@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { hmacSha256BufUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -29,6 +29,10 @@ const RESULT_TICKET_TTL_SECONDS = 15 * 60
 
 type ResultTicketPayload = { userId: string; jobId: string; expiresAt: number }
 
+function mediaTicketSignature(secret: string | Uint8Array, payload: string): string {
+  return hmacSha256BufUtf8(secret, `openclaude-media-result:${payload}`).toString('base64url')
+}
+
 export function createMediaResultTicket(
   secret: string | Uint8Array,
   userId: string,
@@ -38,9 +42,7 @@ export function createMediaResultTicket(
   const payload = Buffer.from(
     JSON.stringify({ userId, jobId, expiresAt: nowSeconds + RESULT_TICKET_TTL_SECONDS }),
   ).toString('base64url')
-  const signature = createHmac('sha256', secret)
-    .update(`openclaude-media-result:${payload}`)
-    .digest('base64url')
+  const signature = mediaTicketSignature(secret, payload)
   return `${payload}.${signature}`
 }
 
@@ -55,12 +57,10 @@ export function verifyMediaResultTicket(
   const [payload, signature, extra] = token.split('.')
   if (!payload || !signature || extra)
     throw new HttpError(401, 'INVALID_RESULT_TICKET', 'invalid result ticket')
-  const expected = createHmac('sha256', secret)
-    .update(`openclaude-media-result:${payload}`)
-    .digest('base64url')
+  const expected = mediaTicketSignature(secret, payload)
   const supplied = Buffer.from(signature, 'utf8')
   const canonical = Buffer.from(expected, 'utf8')
-  if (supplied.length !== canonical.length || !timingSafeEqual(supplied, canonical))
+  if (!timingSafeBufEqual(supplied, canonical))
     throw new HttpError(401, 'INVALID_RESULT_TICKET', 'invalid result ticket')
   let value: ResultTicketPayload
   try {

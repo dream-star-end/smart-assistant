@@ -24,7 +24,7 @@ import {
   isZcodeEngineModel,
 } from '@openclaude/protocol'
 import type { AgentDef } from '@openclaude/storage'
-import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
+import { ALLOWED_INBOUND_MODELS } from './contracts/inboundModels.js'
 import {
   resolveExecutionModel,
   resolveLocalExecutionIfEnforced,

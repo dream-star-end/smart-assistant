@@ -28,7 +28,7 @@ function isIgnorableIpcError(err) {
   return code === 'EPIPE' || code === 'ERR_IPC_CHANNEL_CLOSED' || code === 'EBADF' || code === 'ECONNRESET'
 }
 
-export function createUtilityProcessGatewayBroker(utilityProcess) {
+export function createUtilityProcessGatewayBroker(utilityProcess, attachComputer) {
   if (!utilityProcess || typeof utilityProcess.fork !== 'function') return null
   return {
     spawn({ entryPath, env = {}, cwd } = {}) {
@@ -38,6 +38,13 @@ export function createUtilityProcessGatewayBroker(utilityProcess) {
         throw err
       }
       const childEnv = { ...env }
+      // Only a bundled Gateway with a live, private parent port may offer
+      // Computer. Never inherit this capability from a shell or project.
+      for (const name of Object.keys(childEnv)) {
+        if (name.toUpperCase() === 'OC_DESKTOP_COMPUTER_USE') Reflect.deleteProperty(childEnv, name)
+      }
+      const computer = typeof attachComputer === 'function' && childEnv.OPENCLAUDE_DESKTOP_EXEC_ENV === '1'
+      if (computer) childEnv.OC_DESKTOP_COMPUTER_USE = '1'
       Reflect.deleteProperty(childEnv, 'ELECTRON_RUN_AS_NODE')
       Reflect.deleteProperty(childEnv, 'OPENCLAUDE_TRUST_BRIDGE_IP')
       Reflect.deleteProperty(childEnv, 'OC_BRIDGE_NONCE')
@@ -47,6 +54,21 @@ export function createUtilityProcessGatewayBroker(utilityProcess) {
         serviceName: 'clarvy-gateway',
         stdio: 'pipe',
       })
+      let detachComputer
+      if (computer) {
+        try {
+          detachComputer = attachComputer(proc)
+        } catch (error) {
+          proc.kill()
+          throw error
+        }
+      }
+      const disconnect = () => {
+        const fn = detachComputer
+        detachComputer = undefined
+        fn?.()
+      }
+      proc.once('exit', disconnect)
       proc.stdout?.on?.('data', () => {})
       proc.stderr?.on?.('data', () => {})
       return {
@@ -54,6 +76,7 @@ export function createUtilityProcessGatewayBroker(utilityProcess) {
           return proc.pid ?? null
         },
         kill() {
+          disconnect()
           try { proc.kill() } catch { /* */ }
         },
         onExit(cb) {
@@ -88,6 +111,7 @@ export function createHostSupervisor({
   onFallback,
   onApprovalRequest,
   onApprovalResolved,
+  attachComputer,
   now = () => Date.now(),
   restartWindowMs = RESTART_WINDOW_MS,
   maxRestarts = MAX_RESTARTS,
@@ -109,7 +133,7 @@ export function createHostSupervisor({
   const effectiveWorkspacesPath = typeof workspacesPath === 'string' && workspacesPath
     ? workspacesPath
     : (typeof config?.workspacesPath === 'string' && config.workspacesPath ? config.workspacesPath : undefined)
-  const effectiveGatewayBroker = gatewayBroker || createUtilityProcessGatewayBroker(utilityProcess)
+  const effectiveGatewayBroker = gatewayBroker || createUtilityProcessGatewayBroker(utilityProcess, attachComputer)
   let activeGateway = null
   const restartTimes = []
   let restartTimer = null

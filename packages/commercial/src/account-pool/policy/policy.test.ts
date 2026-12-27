@@ -42,11 +42,13 @@ describe("classifyHttpOutcome", () => {
     assert.equal(o.kind === "quota_exhausted" && o.resetAt?.getTime(), reset * 1000);
   });
 
-  it("402 and an explicit quota hint are quota; 401 auth; 403 a strike; 5xx upstream; 408 network", () => {
+  it("402 and an explicit quota hint are quota; 401 auth; unknown 403 a strike; 5xx upstream; 408 network", () => {
     assert.equal(classifyHttpOutcome(402, null, NOW).kind, "quota_exhausted");
     assert.equal(classifyHttpOutcome(403, null, NOW, { quotaHint: true }).kind, "quota_exhausted");
     assert.equal(classifyHttpOutcome(401, null, NOW).kind, "auth_invalid");
-    assert.equal(classifyHttpOutcome(403, null, NOW).kind, "upstream_error");
+    assert.equal(classifyHttpOutcome(403, null, NOW).kind, 'upstream_error')
+    assert.equal(classifyHttpOutcome(403, null, NOW, { clientRefusal: true }).kind, 'client_error')
+    assert.equal(classifyHttpOutcome(403, null, NOW, { clientRefusal: true, quotaHint: true }).kind, 'quota_exhausted')
     assert.equal(classifyHttpOutcome(529, null, NOW).kind, "upstream_error");
     assert.equal(classifyHttpOutcome(408, null, NOW).kind, "network");
   });
@@ -81,13 +83,14 @@ describe("decide (shared cooldown state machine)", () => {
     assert.equal(decide({ status: "cooldown", healthScore: 50, backoffLevel: 1 }, { kind: "success" }, NOW).status, "cooldown");
   });
 
-  it("rate_limited cools immediately for Retry-After clamped to [15s, 15min]", () => {
+  it("rate_limited cools immediately for Retry-After clamped to [2s, 15min]", () => {
     const t = decide(active, { kind: "rate_limited", retryAfterMs: 42_000 }, NOW);
     assert.equal(t.status, "cooldown");
     assert.equal(t.cooldownReason, "rate_limited");
     assert.equal(t.cooldownUntil?.getTime(), NOW.getTime() + 42_000);
     assert.equal(t.needsProbe, false);
-    assert.equal(decide(active, { kind: "rate_limited", retryAfterMs: 1 }, NOW).cooldownUntil?.getTime(), NOW.getTime() + 15_000);
+    assert.equal(decide(active, { kind: "rate_limited", retryAfterMs: 1 }, NOW).cooldownUntil?.getTime(), NOW.getTime() + 2_000)
+    assert.equal(decide(active, { kind: 'rate_limited', retryAfterMs: 3_000 }, NOW).cooldownUntil?.getTime(), NOW.getTime() + 3_000)
     assert.equal(decide(active, { kind: "rate_limited", retryAfterMs: 3_600_000 }, NOW).cooldownUntil?.getTime(), NOW.getTime() + 15 * MIN);
   });
 
@@ -130,6 +133,24 @@ describe("decide (shared cooldown state machine)", () => {
     assert.equal(t.cooldownUntil?.getTime(), NOW.getTime() + 30 * MIN);
   });
 
+  it('unknown 403 counts as a strike and cools only after three failures', () => {
+    const denial = classifyHttpOutcome(403, null, NOW)
+    const first = decide({ ...active, consecutiveFailures: 1 }, denial, NOW)
+    assert.equal(first.failDelta, 1)
+    assert.equal(first.cooldownUntil, null)
+    const third = decide({ ...active, consecutiveFailures: 3 }, denial, NOW)
+    assert.equal(third.cooldownReason, 'upstream')
+    assert.equal(third.cooldownUntil?.getTime(), NOW.getTime() + MIN)
+  })
+
+  it('a request-specific 403 does not trip the account even after prior failures', () => {
+    const denial = classifyHttpOutcome(403, null, NOW, { clientRefusal: true })
+    const t = decide({ ...active, consecutiveFailures: 3 }, denial, NOW)
+    assert.equal(t.cooldownUntil, null)
+    assert.equal(t.failDelta, 0)
+    assert.equal(t.healthScore, active.healthScore)
+  })
+
   it("upstream_error is a strike: cooldown only at the threshold and only from active", () => {
     const one = decide({ ...active, consecutiveFailures: 1 }, { kind: "upstream_error" }, NOW);
     assert.equal(one.status, "active");
@@ -138,7 +159,7 @@ describe("decide (shared cooldown state machine)", () => {
     const three = decide({ ...active, consecutiveFailures: 3 }, { kind: "upstream_error" }, NOW);
     assert.equal(three.status, "cooldown");
     assert.equal(three.cooldownReason, "upstream");
-    assert.equal(three.cooldownUntil?.getTime(), NOW.getTime() + 10 * MIN);
+    assert.equal(three.cooldownUntil?.getTime(), NOW.getTime() + MIN)
     const cooling = decide({ status: "cooldown", healthScore: 40, backoffLevel: 1, consecutiveFailures: 5 }, { kind: "upstream_error" }, NOW);
     assert.equal(cooling.changed, false);
   });

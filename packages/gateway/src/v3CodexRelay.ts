@@ -55,11 +55,8 @@ export function readV3CodexRelayConfig(
   }
 }
 
-export function isLoopbackRemoteAddress(remoteAddress: string | undefined | null): boolean {
-  return remoteAddress === '127.0.0.1'
-    || remoteAddress === '::1'
-    || remoteAddress === '::ffff:127.0.0.1'
-}
+import { isLoopbackRemoteAddress } from './contracts/skillLocalRelay.js'
+export { isLoopbackRemoteAddress } from './contracts/skillLocalRelay.js'
 
 function appendHeader(headers: Headers, key: string, value: string | string[] | undefined): void {
   if (value === undefined) return

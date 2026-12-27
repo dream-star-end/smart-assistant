@@ -7,9 +7,12 @@ import { createHash, randomBytes } from 'node:crypto'
 import { chmodSync, existsSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { projectedMcpServersFingerprint, resolveProjectedMcpServers } from '../mcpProjectionHelper.js'
-import { hasActiveAntigravityBrokerHookProvider } from '../antigravityBrokerHook.js'
+import { hasActiveAntigravityBrokerHookProvider, readAntigravityLocalToolPolicy } from '../antigravityBrokerHook.js'
+import { lookupActiveLocalSwarmPlaybookPolicy } from '../antigravitySwarmPlaybookGuard.js'
+import { isRegisteredAssistantOrchestrator } from '../assistantOrchestratorHook.js'
 import {
   antigravityProjectionEnvironment,
+  antigravitySessionBrainDir,
   prepareAntigravityDelegateTurn,
   cleanupAntigravityLaunch,
   isAntigravityLaunchLeaseActive,
@@ -223,25 +226,42 @@ function atomicWritePrivateSync(targetPath: string, content: string): void {
   }
 }
 
+type ProjectionInput = Omit<AntigravityPlatformInput, 'credential' | 'traceId'>
+
+function hasBrokerForTurn(input: ProjectionInput): boolean {
+  return input.brokerHook !== undefined ? Boolean(input.brokerHook) : hasActiveAntigravityBrokerHookProvider()
+}
+
+function localToolPolicyForTurn(input: ProjectionInput, sessionBrainDir: string) {
+  const mode = input.brokerHook?.mode ?? 'normal'
+  const swarmPlaybookPolicy = input.swarmPlaybookPolicy ?? lookupActiveLocalSwarmPlaybookPolicy(sessionBrainDir)
+  const policy = readAntigravityLocalToolPolicy(input.sessionKey, {
+    mode, swarmPlaybookPolicy,
+    assistantOrchestrator: input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey),
+  })
+  return { mode, swarmPlaybookPolicy, ...policy }
+}
+
 /**
  * Fingerprint of all launch-time projection invariants that require rebuilding a
  * persistent launchHome + CLI + MCP process when changed.
  */
 export function buildAntigravityProjectionFingerprint(
-  input: Omit<AntigravityPlatformInput, 'credential' | 'traceId'>,
+  input: ProjectionInput,
   env?: NodeJS.ProcessEnv,
 ): string {
   const { openClaudeHome, baselineSkillsDir, rawLocalSwarmCap, remoteBridgeEnv } = antigravityProjectionEnvironment(env)
   const hermeticNoTools = input.hermeticNoTools === true
   const readOnly = input.readOnly === true || hermeticNoTools
-  const assistantOrchestrator = input.assistantOrchestrator === true
+  const assistantOrchestrator = input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)
   const remoteMcpEnabled = remoteBridgeEnv({ readOnly, assistantOrchestrator, skillEvalMode: Boolean(input.skillEvalMode) }) !== null
   const gatewayTokenHash = input.gatewayToken
     ? createHash('sha256').update(input.gatewayToken, 'utf8').digest('hex').slice(0, 16)
     : ''
-  const hasBrokerHook = input.brokerHook !== undefined
-    ? Boolean(input.brokerHook)
-    : hasActiveAntigravityBrokerHookProvider()
+  const hasBrokerHook = hasBrokerForTurn(input)
+  const localToolPolicy = hasBrokerHook && !readOnly
+    ? localToolPolicyForTurn(input, antigravitySessionBrainDir(join(openClaudeHome, 'antigravity-cli'), input.sessionKey))
+    : null
   const configuredMcpFp = projectedMcpServersFingerprint(
     resolveProjectedMcpServers({
       config: input.config,
@@ -287,6 +307,7 @@ export function buildAntigravityProjectionFingerprint(
         rawLocalSwarmCap ?? null,
         remoteMcpEnabled,
         hasBrokerHook,
+        localToolPolicy,
         ...(configuredMcpFp ? [`mcp:${configuredMcpFp}`] : []),
         ...(assistantOrchestrator ? ['assistant_orchestrator'] : []),
       ]),
@@ -297,6 +318,7 @@ export function buildAntigravityProjectionFingerprint(
 
 type RefreshFailure =
   | 'lease_inactive'
+  | 'local_tools_policy_changed'
   | 'launch_home_missing'
   | 'oauth_update_failed'
   | 'delegate_update_failed'
@@ -331,8 +353,14 @@ export function updateAntigravityProjectionForTurn(
   if (!isAntigravityLaunchLeaseActive(projection)) return fail('lease_inactive')
   const cliDir = join(projection.launchHome, '.gemini', 'antigravity-cli')
   if (!existsSync(cliDir)) return fail('launch_home_missing')
-  let failure: RefreshFailure = 'oauth_update_failed'
+  let failure: RefreshFailure = 'local_tools_policy_changed'
   try {
+    // Policy can tighten after fingerprint comparison. Never renew a stale fast-path guard.
+    if (projection.localToolsAllowed && (input.readOnly || input.hermeticNoTools || !hasBrokerForTurn(input) ||
+        !localToolPolicyForTurn(input, projection.sessionBrainDir).localToolsAllowed)) {
+      return fail('local_tools_policy_changed')
+    }
+    failure = 'oauth_update_failed'
     const cliTokenFileExpiry = antigravityCliTokenFileExpiry(input.credential.accessTokenExpiresAt)
     atomicWritePrivateSync(
       join(cliDir, 'antigravity-oauth-token'),

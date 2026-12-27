@@ -1,6 +1,7 @@
-import { feishuBotId } from '../transport/chatApi.js'
 import protobuf from 'protobufjs'
-import { InvalidBot, post, type Channel } from './protocol.js'
+import { feishuBotId } from '../transport/chatApi.js'
+import { feishuSender } from './feishuReply.js'
+import { type Channel, InvalidBot, post } from './protocol.js'
 import { stream } from './stream.js'
 
 // Feishu PBBP2 long connection: echo the original 64-bit sequence and log IDs,
@@ -22,15 +23,10 @@ export const Frame = new protobuf.Type('Frame')
 
 const root = 'https://open.feishu.cn'
 export async function feishu(c: Channel, connect = stream) {
-  const credentials = { app_id: c.bot.id, app_secret: c.bot.secret }
-  async function token() {
-    const auth = await post(root + '/open-apis/auth/v3/tenant_access_token/internal', credentials)
-    if (auth.code !== 0 || !auth.tenant_access_token) throw new InvalidBot()
-    return String(auth.tenant_access_token)
-  }
-  const auth = await token()
+  const sender = feishuSender(c)
+  const auth = await sender.token()
   const ownId = await feishuBotId(auth)
-  const result = await post(root + '/callback/ws/endpoint', {
+  const result = await post(`${root}/callback/ws/endpoint`, {
     AppID: c.bot.id,
     AppSecret: c.bot.secret,
   })
@@ -40,15 +36,7 @@ export async function feishu(c: Channel, connect = stream) {
   const fragments = new Map<string, Map<number, Buffer>>()
   await connect(c, url, 'feishu.cn', (online) => ({
     open: () => {
-      c.notify(async (text) => {
-        if (!c.bot.sender) throw new Error('missing DM')
-        const r = await post(
-          root + '/open-apis/im/v1/messages?receive_id_type=open_id',
-          { receive_id: c.bot.sender, msg_type: 'text', content: JSON.stringify({ text }) },
-          await token(),
-        )
-        if (r.code !== 0) throw new Error('send failed')
-      })
+      c.notify(sender.notify)
       online()
     },
     beat: (ws) =>
@@ -68,8 +56,8 @@ export async function feishu(c: Channel, connect = stream) {
       )
       if (frame.method !== 1 || h.type !== 'event' || !frame.payload) return
       let body = Buffer.from(frame.payload)
-      const total = Number(h.sum ?? 1),
-        part = Number(h.seq ?? 0)
+      const total = Number(h.sum ?? 1)
+      const part = Number(h.seq ?? 0)
       if (total > 1) {
         if (
           !h.message_id ||
@@ -112,14 +100,7 @@ export async function feishu(c: Channel, connect = stream) {
         sender: s.sender_id.open_id,
         text,
         group: group ? m.chat_id : undefined,
-        reply: async (message) => {
-          const r = await post(
-            root + '/open-apis/im/v1/messages/' + encodeURIComponent(m.message_id) + '/reply',
-            { msg_type: 'text', content: JSON.stringify({ text: message }) },
-            await token(),
-          )
-          if (r.code !== 0) throw new Error('send failed')
-        },
+        ...sender.replyTo(m.message_id),
       })
     },
   }))

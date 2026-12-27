@@ -29,6 +29,7 @@ interface OAuthProviderConfig {
   tokenUrl: string;
   redirect: string;
   scopes: string;
+  includeStateOnExchange: boolean;
   extraParams?: Record<string, string>;
 }
 
@@ -37,6 +38,7 @@ const OAUTH_PROVIDERS: Record<OAuthProvider, OAuthProviderConfig> = {
   // 的策略下,跳板域被掐 → ERR_CONNECTION_CLOSED)。
   // tokenUrl 由后端调用,走服务器出网,域名维持 platform.claude.com 即可。
   claude: {
+    includeStateOnExchange: true,
     clientId: "9d1c250a-e61b-44d9-88ed-5944d1962f5e",
     authUrl: "https://claude.ai/oauth/authorize",
     tokenUrl: "https://platform.claude.com/v1/oauth/token",
@@ -44,6 +46,7 @@ const OAUTH_PROVIDERS: Record<OAuthProvider, OAuthProviderConfig> = {
     scopes: "user:profile user:inference user:sessions:claude_code user:mcp_servers",
   },
   codex: {
+    includeStateOnExchange: false,
     clientId: "app_EMoamEEZ73f0CkXaXp7hrann",
     authUrl: "https://auth.openai.com/oauth/authorize",
     tokenUrl: "https://auth.openai.com/oauth/token",
@@ -151,7 +154,7 @@ export async function exchangeAccountOAuth(
     redirect_uri: prov.redirect,
   };
   // claude token endpoint 期望带 state 字段;codex (auth.openai.com) 不带
-  if (p.provider === "claude") tokenBody.state = state;
+  if (prov.includeStateOnExchange) tokenBody.state = state;
 
   const tokenRes = await postOAuthExchange(prov.tokenUrl, tokenBody);
 

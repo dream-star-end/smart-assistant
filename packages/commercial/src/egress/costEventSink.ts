@@ -19,7 +19,7 @@ import {
   unlink,
 } from "node:fs/promises";
 import { join } from "node:path";
-import { request as undiciRequest } from "undici";
+import { postMasterCostEvent, type CostEventRequest } from "../transport/relayHttp.js";
 
 import { atomicWriteJson } from "@openclaude/kernel";
 import { paths } from "@openclaude/storage";
@@ -55,7 +55,7 @@ export interface CostEventSinkOpts {
   controlBaseUrl: string;
   secret: string;
   logger?: Logger;
-  fetcher?: typeof undiciRequest;
+  fetcher?: CostEventRequest;
   now?: () => number;
   /** Override only for tests. */
   dir?: string;
@@ -78,7 +78,7 @@ export interface CostSinkHealthCounters {
 export class CostEventSink {
   private readonly queue: QueuedEvent[] = [];
   private readonly log: Logger;
-  private readonly fetcher: typeof undiciRequest;
+  private readonly fetcher: CostEventRequest | undefined;
   private readonly now: () => number;
   private readonly dir: string;
   private sending = false;
@@ -92,7 +92,7 @@ export class CostEventSink {
 
   constructor(private readonly opts: CostEventSinkOpts) {
     this.log = (opts.logger ?? rootLogger).child({ subsys: "costEventSink" });
-    this.fetcher = opts.fetcher ?? undiciRequest;
+    this.fetcher = opts.fetcher;
     this.now = opts.now ?? Date.now;
     this.dir = opts.dir ?? join(paths.home, "v5-egress-cost-retry.d");
   }
@@ -219,18 +219,10 @@ export class CostEventSink {
         // broadcast is never replayed merely because a later persist failed.
         const item = this.queue[0]!;
         try {
-          const r = await this.fetcher(`${this.opts.controlBaseUrl}${COST_EVENT_PATH}`, {
-            method: "POST",
-            headers: {
-              "content-type": "application/json",
-              [EGRESS_SECRET_HEADER]: this.opts.secret,
-            },
-            body: JSON.stringify({ events: [item.ev] }),
-            headersTimeout: ATTEMPT_TIMEOUT_MS,
-            bodyTimeout: ATTEMPT_TIMEOUT_MS,
-          });
-          await r.body.text().catch(() => "");
-          if (r.statusCode !== 200) throw new Error(`HTTP ${r.statusCode}`);
+          await postMasterCostEvent(
+            `${this.opts.controlBaseUrl}${COST_EVENT_PATH}`, EGRESS_SECRET_HEADER,
+            this.opts.secret, item.ev, ATTEMPT_TIMEOUT_MS, this.fetcher,
+          );
           if (item.receipt) {
             await this.unlinkIgnoreEnoent(join(this.dir, item.receipt));
             await this.fsyncDir();

@@ -18,7 +18,8 @@
  * 更新 secret(重生成 aad_seed、revision+1、generation+1)。
  */
 
-import { createHmac, hkdfSync, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { computeAccountKey, connectionAad } from '../crypto/connectionIdentity.js'
 import { type Static, Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
 import type { Pool } from 'pg'
@@ -96,30 +97,7 @@ const SECRET_SCHEMAS: Record<DbConnectorProvider, ReturnType<typeof Type.Object>
 
 // ─── AAD / account key ───────────────────────────────────────────────────
 
-/** AAD 公式一:`conn:{aad_seed}:{user_id}:{provider}`(设计 §2)。 */
-export function connectionAad(aadSeed: string, userId: number, provider: string): Buffer {
-  return Buffer.from(`conn:${aadSeed}:${userId}:${provider}`, 'utf8')
-}
-
-const ACCOUNT_INDEX_INFO = 'connector-account-index-v1'
-
-/**
- * account_key = HMAC-SHA256(identity, key=HKDF(KMS,'connector-account-index-v1'))
- * → 64 hex 字符(表 CHECK 16..128 ✓)。确定性索引:同账号重绑撞唯一索引 → rebind。
- */
-export function computeAccountKey(identity: string, env?: NodeJS.ProcessEnv): string {
-  const kms = loadKmsKey(env)
-  try {
-    const derived = Buffer.from(hkdfSync('sha256', kms, Buffer.alloc(0), ACCOUNT_INDEX_INFO, 32))
-    try {
-      return createHmac('sha256', derived).update(identity, 'utf8').digest('hex')
-    } finally {
-      zeroBuffer(derived)
-    }
-  } finally {
-    zeroBuffer(kms)
-  }
-}
+export { computeAccountKey, connectionAad }
 
 /**
  * 每 provider 的规范化账号身份(绑定/索引/KMS 轮换三处共用的**唯一**函数)。

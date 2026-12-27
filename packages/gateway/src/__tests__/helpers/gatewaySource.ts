@@ -13,6 +13,7 @@ const gatewaySrc = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const BASE_GATEWAY_SOURCE_FILES: readonly string[] = [
   'server.ts',
   'gatewayRuntimeState.ts',
+  'turnSessionRuntime.ts',
   'routes/preAuth.ts',
   'v3LocalRelayBindings.ts',
   'routes/platform.ts',
@@ -48,6 +49,7 @@ const BASE_GATEWAY_SOURCE_FILES: readonly string[] = [
   'turnGatewayLifecycle.ts',
   'cronGatewayDelivery.ts',
   'delegateGatewayLifecycle.ts',
+  'delegateSessionWork.ts',
   'gatewayHttp.ts',
   'sessionRepoBinding.ts',
   'turnDispatch.ts',
@@ -61,6 +63,7 @@ const BASE_GATEWAY_SOURCE_FILES: readonly string[] = [
   'wechatInboundCompensate.ts',
   'autoDreamSchedule.ts',
   'autoDreamGatewayServices.ts',
+  'autoDreamRunner.ts',
   'skillGatewayJobs.ts',
   'httpUploadStatic.ts',
 ]

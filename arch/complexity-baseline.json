@@ -6,9 +6,9 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1749,
-    "overLines": 1111,
-    "overCcDirect": 1168,
+    "exceedingFunctions": 1736,
+    "overLines": 1107,
+    "overCcDirect": 1157,
     "overMaxNesting": 44
   },
   "functions": {
@@ -191,11 +191,6 @@
       "lines": 99,
       "ccDirect": 27,
       "maxNesting": 3
-    },
-    "packages/commercial/src/account-pool/remotePool/drainGate.ts::startRemoteReleaseDrainSocketServer": {
-      "lines": 113,
-      "ccDirect": 5,
-      "maxNesting": 2
     },
     "packages/commercial/src/account-pool/remotePool/driftCoordinator.ts::completeDriverVerificationRun": {
       "lines": 303,
@@ -407,11 +402,6 @@
       "ccDirect": 25,
       "maxNesting": 1
     },
-    "packages/commercial/src/admin/alertOutbox.ts::enqueueAlert": {
-      "lines": 120,
-      "ccDirect": 16,
-      "maxNesting": 3
-    },
     "packages/commercial/src/admin/alertRules.ts::collectRuleSnapshot": {
       "lines": 130,
       "ccDirect": 22,
@@ -461,11 +451,6 @@
       "lines": 60,
       "ccDirect": 32,
       "maxNesting": 2
-    },
-    "packages/commercial/src/admin/modelCatalogOps.ts::validateVersionSemantics": {
-      "lines": 54,
-      "ccDirect": 26,
-      "maxNesting": 3
     },
     "packages/commercial/src/admin/modelOps.ts::listProvidersOverview": {
       "lines": 80,
@@ -666,11 +651,6 @@
       "lines": 134,
       "ccDirect": 1,
       "maxNesting": 0
-    },
-    "packages/commercial/src/auth/desktopIdentity.ts::verifyDesktopIdentity": {
-      "lines": 66,
-      "ccDirect": 22,
-      "maxNesting": 2
     },
     "packages/commercial/src/auth/github.ts::exchangeGithubOAuth": {
       "lines": 121,
@@ -1186,11 +1166,6 @@
       "lines": 105,
       "ccDirect": 23,
       "maxNesting": 5
-    },
-    "packages/commercial/src/connectors/engine/params.ts::validateNode": {
-      "lines": 60,
-      "ccDirect": 40,
-      "maxNesting": 3
     },
     "packages/commercial/src/connectors/engine/tokenExchange.ts::engineTokenExchange": {
       "lines": 97,
@@ -2236,11 +2211,6 @@
       "lines": 35,
       "ccDirect": 27,
       "maxNesting": 1
-    },
-    "packages/commercial/src/http/proxy/boxStoredToolHandoff.ts::parseBoxStoredToolHandoff": {
-      "lines": 74,
-      "ccDirect": 66,
-      "maxNesting": 3
     },
     "packages/commercial/src/http/proxy/boxSwitchCompaction.ts::prepareBoxSwitch": {
       "lines": 108,
@@ -3922,20 +3892,10 @@
       "ccDirect": 63,
       "maxNesting": 3
     },
-    "packages/gateway/src/agentHandlers.ts::_hydrateAutoDreamOptimizerProposals": {
-      "lines": 101,
-      "ccDirect": 35,
-      "maxNesting": 4
-    },
     "packages/gateway/src/agentHandlers.ts::_loadAutoDreamAuditDataset": {
       "lines": 120,
       "ccDirect": 7,
       "maxNesting": 1
-    },
-    "packages/gateway/src/agentHandlers.ts::_runAutoDreamOptimizerModel": {
-      "lines": 115,
-      "ccDirect": 26,
-      "maxNesting": 2
     },
     "packages/gateway/src/agentHandlers.ts::handleMemory": {
       "lines": 139,
@@ -4161,11 +4121,6 @@
       "lines": 28,
       "ccDirect": 21,
       "maxNesting": 2
-    },
-    "packages/gateway/src/contextHealthApi.ts::handleAgentContextHygieneRun": {
-      "lines": 64,
-      "ccDirect": 21,
-      "maxNesting": 1
     },
     "packages/gateway/src/cronDeliver.ts::deliverCronOutput": {
       "lines": 121,
@@ -4506,11 +4461,6 @@
       "lines": 441,
       "ccDirect": 71,
       "maxNesting": 7
-    },
-    "packages/gateway/src/engine/cursorBoxCcExec.ts::parseExecFramesStrict": {
-      "lines": 66,
-      "ccDirect": 38,
-      "maxNesting": 3
     },
     "packages/gateway/src/engine/cursorSandBox.ts::CursorSandBoxResolver.control": {
       "lines": 48,
@@ -4912,11 +4862,6 @@
       "ccDirect": 21,
       "maxNesting": 3
     },
-    "packages/gateway/src/modelCatalogClient.ts::parseCatalogResponse.models": {
-      "lines": 38,
-      "ccDirect": 24,
-      "maxNesting": 1
-    },
     "packages/gateway/src/ocCiteCli.ts::main": {
       "lines": 66,
       "ccDirect": 23,
@@ -5316,11 +5261,6 @@
       "lines": 249,
       "ccDirect": 25,
       "maxNesting": 4
-    },
-    "packages/gateway/src/routes/sessionBackgroundRoute.ts::listSessionOriginCrons": {
-      "lines": 48,
-      "ccDirect": 21,
-      "maxNesting": 2
     },
     "packages/gateway/src/routes/swarmCommandRoute.ts::handleInternalSwarmCommand": {
       "lines": 151,
@@ -6246,11 +6186,6 @@
       "lines": 54,
       "ccDirect": 26,
       "maxNesting": 5
-    },
-    "packages/storage/src/sessionUploadReferences.ts::hydrateUploadReferenceMessages": {
-      "lines": 37,
-      "ccDirect": 24,
-      "maxNesting": 2
     },
     "packages/storage/src/sessionsDbProjects.ts::_sqliteUpdateChatProject": {
       "lines": 117,

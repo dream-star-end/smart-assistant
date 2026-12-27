@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import type { DesktopDeviceSummary, DesktopRoutingModeResponse } from "../lib/api";
 import type { ExecutionEnv } from "../lib/modelExecutionEnv";
-import { isRunningInDesktopApp } from "../lib/desktopClientEnv";
+import { isRunningInDesktopApp, supportsDesktopComputerUse } from "../lib/desktopClientEnv";
 import type { AuthSession } from "../lib/types";
 import {
   clearExecutionHandoff,
@@ -120,7 +120,9 @@ export function useSessionExecution(
       : !deviceId || pairedUsable ? undefined
       : unavailable ? "本机执行临时维护中，消息不会自动发往云端。"
       : here && view?.state !== "ready" ? (
-        view?.state === "folder" ? "选择项目文件夹后，即可在这台电脑上工作。"
+        view?.state === "folder" ? (supportsDesktopComputerUse()
+          ? "请先在「设置 → 我的电脑」启用这台电脑。"
+          : "选择项目文件夹后，即可在这台电脑上工作。")
         : view?.state === "revoked" ? "这台电脑的授权已撤销，请在桌面端重新确认。"
         : view?.state === "limit" ? "电脑数量已达上限，请先在「我的电脑」中移除不用的设备。"
         : view?.state === "paused" ? "本机服务已暂停。"

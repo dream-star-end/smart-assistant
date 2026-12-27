@@ -22,7 +22,7 @@ import { type McpCallerScope, hashConsultTurnToken, verifyDelegateContextToken }
 
 const failureLog = createLogger({ module: 'systemHelpRelay' })
 
-export const SYSTEM_HELP_LOCAL_PATH = '/api/internal/system-help'
+export { SYSTEM_HELP_LOCAL_PATH } from './contracts/systemHelpBinding.js'
 export {
   SYSTEM_HELP_CAPABILITY,
   SYSTEM_HELP_CAPABILITY_V2,

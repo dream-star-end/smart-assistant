@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import {
@@ -221,4 +222,13 @@ test('resolveUniqueDownloadPath avoids collisions in Downloads without prompting
     resolveUniqueDownloadPath('/downloads', 'README', { existsSync }).replace(/\\/g, '/'),
     '/downloads/README (1)',
   )
+})
+
+test('will-download reports both preventive cancellations to the pinned product view', () => {
+  const source = readFileSync(new URL('../src/main.mjs', import.meta.url), 'utf8')
+  const policy = source.slice(source.indexOf('function notifyDownloadBlocked'), source.indexOf('function updateTaskbarProgress'))
+  assert.match(policy, /!isPinnedOrigin\(page\.getURL\(\), appOrigin\)/)
+  assert.match(policy, /CustomEvent\('clarvy:download-blocked'/)
+  assert.match(policy, /event\.preventDefault\(\)\s+notifyDownloadBlocked\(appOrigin, 'untrusted'\)/)
+  assert.match(policy, /event\.preventDefault\(\)\s+notifyDownloadBlocked\(appOrigin, 'cancelled'\)/)
 })

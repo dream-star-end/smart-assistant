@@ -76,7 +76,7 @@ const WHITELIST = new Set<string>([
   "packages/commercial/src/db/sessionSnapshot.ts",
   // #1200: 快照积分只读投影在同一事务内合并已落 tape 与 pending 的实际扣费，
   // 按 request_id 去重；不写六表，另开事务会让两种归属之间的迁移被漏计/重计。
-  "packages/commercial/src/billing/dispatchSettledCredits.ts",
+  "packages/commercial/src/db/settledCredits.ts",
   // OCV5-607: PG sessions backend 拆分；在同一只读事务内验证归属与完整原生存档，
   // 仍由 pgSessionsBackend 委托并注入原 batch validators，不新增业务 SQL 入口。
   "packages/commercial/src/db/pgCcbTranscriptRestore.ts",

@@ -132,22 +132,18 @@ export class PiRpcProcess {
     })
     child.stderr.on('data', (chunk: Buffer) => {
       if (this.proc !== child) return
-      const text = chunk.toString('utf8')
+      const before = this.stderrTotalBytes
       this.stderrTotalBytes += chunk.byteLength
-      if (this.stderrBuf.length < PI_STDERR_BUFFER_MAX_BYTES) {
-        this.stderrBuf += text.slice(0, PI_STDERR_BUFFER_MAX_BYTES - this.stderrBuf.length)
+      if (before < PI_STDERR_BUFFER_MAX_BYTES) {
+        this.stderrBuf += chunk.subarray(0, PI_STDERR_BUFFER_MAX_BYTES - before).toString('utf8')
       }
-      if (this.stderrTotalBytes > PI_STDERR_OVERFLOW_MAX_BYTES) {
-        log.warn('pi stderr overflow — killing process group', {
+      // A warm RPC process can legitimately log across many turns. Only
+      // signal the first crossing; overflow events imply fatal corruption.
+      if (before <= PI_STDERR_OVERFLOW_MAX_BYTES && this.stderrTotalBytes > PI_STDERR_OVERFLOW_MAX_BYTES) {
+        log.warn('pi stderr truncated; RPC process retained', {
           sessionKey: this.cb.sessionKey,
           stderrTotalBytes: this.stderrTotalBytes,
         })
-        this.cb.onOverflow({
-          engine: 'pi',
-          bytes: this.stderrTotalBytes,
-          sample: this.stderrBuf.slice(-512),
-        })
-        killProcessGroup(child, 'SIGKILL')
       }
     })
     child.on('error', (err) => {

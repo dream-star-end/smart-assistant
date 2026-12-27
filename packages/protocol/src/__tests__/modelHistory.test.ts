@@ -11,11 +11,20 @@ import {
   modelHistorySemanticText,
   resolveModelHistoryContextWindow,
   sanitizePersistedModelHistoryText,
+  usesNativeFiniteContextEngine,
 } from '../modelHistory.js'
 import {
   formatMessageReplyPrompt,
   normalizeMessageReplyQuote,
 } from '../messageReply.js'
+
+test('only native finite readers opt in to the expanded history byte allowance', () => {
+  for (const engine of ['ccb', 'codex', 'grok']) assert.equal(usesNativeFiniteContextEngine(engine), true)
+  for (const engine of [
+    'cursor', 'antigravity', 'zcode', 'pi', 'Codex', 'ccb ', 'unknown', 'constructor', '__proto__', '', undefined,
+    ['codex'] as never,
+  ]) assert.equal(usesNativeFiniteContextEngine(engine), false)
+})
 
 test('history budgets distinguish runner-owned null from missing or malformed values', () => {
   for (const [engine, window, reserved] of [

@@ -9,7 +9,8 @@
  * effect is available in this slice.
  */
 
-import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { timingSafeBufEqual } from '../crypto/digest.js'
 import { Resolver } from 'node:dns/promises'
 import { chmod, chown, lstat, mkdir, realpath, rm } from 'node:fs/promises'
 import { type Server, type Socket, createServer } from 'node:net'
@@ -341,7 +342,7 @@ function tokenMatches(expected: Buffer, raw: unknown): boolean {
   } catch {
     return false
   }
-  return got.length === expected.length && timingSafeEqual(got, expected)
+  return got.length === expected.length && timingSafeBufEqual(got, expected)
 }
 
 function containsUrlControlOrBackslash(value: string): boolean {

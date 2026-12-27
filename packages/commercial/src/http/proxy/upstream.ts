@@ -42,10 +42,8 @@ import {
   AccountPoolUnavailableError,
   SessionPinUnboundError,
   SessionPinTemporarilyUnavailableError,
-  type AccountScheduler,
-  type PickResult,
-  type SessionPinMode,
-} from "../../account-pool/scheduler.js";
+} from "../../types/poolAdmissionErrors.js";
+import type { AccountScheduler, PickResult, SessionPinMode } from "../../account-pool/scheduler.js";
 import {
   shouldRefresh,
   refreshAccountToken,
@@ -58,7 +56,7 @@ import {
   resolveAccountEgressDispatcher,
   directEgressDispatcher,
 } from "../../account-pool/egressDispatcher.js";
-import { STATIC_PROVIDER_META } from "./staticProviderMeta.js";
+import { STATIC_PROVIDER_META } from "../../types/staticProviderCommercial.js";
 import { getHealthDegradedProviders } from "../../admin/providerHealthGate.js";
 import type { SelectedApiKey } from "../../account-pool/apiKeyPool.js";
 import {
@@ -91,7 +89,7 @@ import {
 } from "./shared.js";
 import { isSelfhostLocalCcDisabled } from "../../billing/modelAvailability.js";
 import { HttpError } from "../util.js";
-import { ClaudeIdentityGuardError } from "./claudeIdentityGuard.js";
+import { ClaudeIdentityGuardError } from "../../types/claudeIdentityFailure.js";
 
 // ─── 路由决策 + 早拒绝 ────────────────────────────────────────────────────────
 

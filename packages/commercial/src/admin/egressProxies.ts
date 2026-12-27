@@ -19,7 +19,7 @@ import { query } from "../db/queries.js";
 import { encrypt, decrypt } from "../crypto/aead.js";
 import { loadKmsKey, zeroBuffer } from "../crypto/keys.js";
 import { writeAdminAuditBestEffort as audit } from "./audit.js";
-import { SUPPORTED_PROXY_REGIONS, isSupportedProxyRegion } from "../account-pool/persona.js";
+import { SUPPORTED_PROXY_REGIONS, isSupportedProxyRegion } from "../types/proxyRegions.js";
 
 /**
  * 给 audit/UI 使用的代理 URL 脱敏:`http://user:****@host:port`。

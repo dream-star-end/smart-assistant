@@ -274,3 +274,11 @@ describe('Toast 追踪号(UI-SPEC §1.1 C6:跟踪号不进正文)', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
+
+it("桌面端拦截下载或用户取消时有可见提示", () => {
+  render(<ToastProvider><span /></ToastProvider>);
+  act(() => { window.dispatchEvent(new CustomEvent("clarvy:download-blocked")); });
+  expect(screen.getByText("下载来源不受信任，已拦截下载")).toBeVisible();
+  act(() => { window.dispatchEvent(new CustomEvent("clarvy:download-blocked", { detail: "cancelled" })); });
+  expect(screen.getByText("已取消下载")).toBeVisible();
+});

@@ -16,9 +16,9 @@ import { assertFlavorIdentity } from '../flavor/assertFlavor.js'
 
 import { skillContentHash } from '@openclaude/storage'
 import type { Pool } from 'pg'
-import { ensureConnectorSeedPrincipals } from '../connectors/declarativeSeed.js'
+import { ensureConnectorSeedPrincipals } from '../plugins/catalogPrincipals.js'
 import { type EngineHttpDeps, engineHttpRequest } from '../connectors/engine/driver.js'
-import { validateDeclarativeParams } from '../connectors/engine/params.js'
+import { validateDeclarativeParams } from '../plugins/contracts/declarativeParams.js'
 import {
   OFFICIAL_MARKET_CONNECTORS,
   type OfficialMarketConnector,

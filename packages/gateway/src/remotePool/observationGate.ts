@@ -136,6 +136,17 @@ export class RemoteObservationGate {
     this.onFence(reason, this.fencedDetail)
   }
 
+  private rejectObservation(err: unknown): never {
+    const code = err instanceof Error ? err.message : 'REMOTE_OBSERVATION_REJECTED'
+    // The call is still denied and its claim stays burned. Only these
+    // call-local failures are recoverable; unknown protocol faults fence.
+    if (code !== 'REMOTE_TOOL_ALIAS_NOT_ALLOWED' && code !== 'CC5_NATIVE_TOOL_INPUT_INVALID' &&
+        code !== 'REMOTE_TOOL_NOT_OBSERVED') {
+      this.revoke(code)
+    }
+    throw err
+  }
+
   ingestSecurityEvent(rawEvent: unknown): RemoteSecurityEvent {
     try {
       remotePoolNeed(!this.fencedReason, this.fencedReason ?? 'REMOTE_OBSERVATION_FENCED')
@@ -212,9 +223,7 @@ export class RemoteObservationGate {
 
       return ev
     } catch (err) {
-      const code = err instanceof Error ? err.message : 'REMOTE_OBSERVATION_REJECTED'
-      this.revoke(code)
-      throw err
+      this.rejectObservation(err)
     }
   }
 
@@ -229,17 +238,6 @@ export class RemoteObservationGate {
   ): Promise<ObservedRemoteToolCall> {
     remotePoolNeed(!this.fencedReason, this.fencedReason ?? 'REMOTE_OBSERVATION_FENCED')
     remotePoolNeed(this.activeTurn, 'REMOTE_TOOL_REQUEST_OUTSIDE_TURN')
-    const req = validatePendingToolRequest({
-      rpcId: rawRequest.rpcId,
-      callId: rawRequest.callId,
-      nativeSessionId: rawRequest.nativeSessionId,
-      ...(rawRequest.nativeTurnId ? { nativeTurnId: rawRequest.nativeTurnId } : {}),
-      server: rawRequest.server,
-      name: rawRequest.name,
-      arguments: rawRequest.arguments,
-      argsHash: rawRequest.argsHash,
-    })
-
     if (rawRequest.operationId !== undefined) {
       remotePoolNeed(rawRequest.operationId === this.scope.operationId, 'REMOTE_TOOL_SCOPE_MISMATCH')
     }
@@ -253,17 +251,27 @@ export class RemoteObservationGate {
       remotePoolNeed(rawRequest.authEpoch === this.scope.authEpoch, 'REMOTE_TOOL_SCOPE_MISMATCH')
     }
 
-    // Atomic claim burn BEFORE awaiting: two concurrent requests for the same `callId` can NEVER both pass!
-    if (
-      this.claimedCallIds.has(req.callId) &&
-      !(this.options.testFaultAllowDuplicateClaim && this.options.allowTestBypassInTmp)
-    ) {
-      this.revoke('REMOTE_TOOL_CONCURRENT_OR_REPLAYED_CLAIM')
-      throw new Error('REMOTE_TOOL_CONCURRENT_OR_REPLAYED_CLAIM')
-    }
-    this.claimedCallIds.add(req.callId)
-
     try {
+      const req = validatePendingToolRequest({
+        rpcId: rawRequest.rpcId,
+        callId: rawRequest.callId,
+        nativeSessionId: rawRequest.nativeSessionId,
+        ...(rawRequest.nativeTurnId ? { nativeTurnId: rawRequest.nativeTurnId } : {}),
+        server: rawRequest.server,
+        name: rawRequest.name,
+        arguments: rawRequest.arguments,
+        argsHash: rawRequest.argsHash,
+      })
+
+      // Atomic claim burn BEFORE awaiting: two concurrent requests for the same `callId` can NEVER both pass!
+      if (
+        this.claimedCallIds.has(req.callId) &&
+        !(this.options.testFaultAllowDuplicateClaim && this.options.allowTestBypassInTmp)
+      ) {
+        throw new Error('REMOTE_TOOL_CONCURRENT_OR_REPLAYED_CLAIM')
+      }
+      this.claimedCallIds.add(req.callId)
+
       remotePoolNeed(this.allowedToolAliases.has(req.name), 'REMOTE_TOOL_ALIAS_NOT_ALLOWED')
       validateCc5NativeToolInput(`mcp__ocbridge__${req.name}`, req.arguments, REMOTE_V4_TOOL_INPUT_MAX_BYTES)
       const actualHash = remoteCanonicalSha256(req.arguments)
@@ -319,8 +327,7 @@ export class RemoteObservationGate {
         check()
       })
     } catch (err) {
-      this.revoke(err instanceof Error ? err.message : 'REMOTE_OBSERVATION_REJECTED')
-      throw err
+      this.rejectObservation(err)
     }
   }
 }

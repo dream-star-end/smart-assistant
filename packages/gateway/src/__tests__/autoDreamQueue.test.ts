@@ -9,6 +9,8 @@ process.env.OPENCLAUDE_HOME = await mkdtemp(join(tmpdir(), 'oc-dream-queue-'))
 const { AutoDreamService } = await import('../autoDream.js')
 const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
 GatewayRuntimeState.installFeaturePorts()
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
 const { installMemoryControlsPort } = await import('../memoryTurnObserver.js')
 installMemoryControlsPort()
 const {

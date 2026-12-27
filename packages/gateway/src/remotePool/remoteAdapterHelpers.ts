@@ -20,6 +20,7 @@ export {
   type ParsedOrthogonalResumeToken,
 } from '@openclaude/protocol/collaboration'
 import { CREDIT_EXHAUSTED_DETAIL, type CreditBudgetGuard } from '../execEnv/creditBudget.js'
+import { computerActionPreview } from '../execEnv/desktopComputer.js'
 import { buildCodexBillingEvent } from '../engine/codexAdapter.js'
 import type { EngineCapabilities, TurnParams } from '../engine/engineAdapter.js'
 import type {
@@ -340,7 +341,12 @@ export function completeAdapterToolResult(input: {
   readonly nextOrdinal: () => number
   readonly onEvent: TurnParams['onEvent']
 }): void {
-  const { state, callId, toolName, content, isError, meta } = input
+  const { state, callId, toolName, isError, meta } = input
+  // The model receives the original result on the lane, not through this
+  // presentation channel. Never persist window labels or JPEGs in chat history.
+  const content = toolName === 'Computer'
+    ? [{ type: 'text', text: isError ? '桌面操作未完成' : '桌面操作已返回结果' }]
+    : input.content
   if (state.emittedToolResultIds.has(callId)) return
   state.emittedToolResultIds.add(callId)
   ensureStreamDeduper(state).onBarrier()
@@ -512,7 +518,8 @@ export function applyToolCallObservedStarted(input: {
   readonly nextOrdinal: () => number
 }): void {
   const { callId, toolName, state, params } = input
-  const inputPreview = formatInputPreview(input.arguments)
+  const visibleArgs = toolName === 'Computer' ? computerActionPreview(input.arguments) : input.arguments
+  const inputPreview = formatInputPreview(visibleArgs)
   const nowMs = Date.now()
   params.toolUseIdToName.set(callId, toolName)
   state.pendingPresentationThinkingDeltas.length = 0
@@ -526,7 +533,7 @@ export function applyToolCallObservedStarted(input: {
     toolUseId: callId,
     blockId: callId,
     toolName,
-    inputJson: structuredClone(input.arguments),
+    inputJson: structuredClone(visibleArgs),
     inputPreview,
     output: '',
     completed: false,
@@ -542,7 +549,7 @@ export function applyToolCallObservedStarted(input: {
     tool: {
       id: callId,
       name: toolName,
-      input: structuredClone(input.arguments),
+      input: structuredClone(visibleArgs),
     },
   })
   const messageId = params.toolMessageIdFactory ? params.toolMessageIdFactory(callId) : undefined
@@ -551,7 +558,7 @@ export function applyToolCallObservedStarted(input: {
     blockId: callId,
     toolName,
     inputPreview,
-    inputJson: structuredClone(input.arguments),
+    inputJson: structuredClone(visibleArgs),
     partial: false,
     ...(messageId !== undefined ? { messageId } : {}),
   }

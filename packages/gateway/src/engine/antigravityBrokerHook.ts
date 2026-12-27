@@ -75,6 +75,7 @@ export type AntigravityBrokerHookProvider = (
 ) => AntigravityBrokerHookBinding | null
 
 export interface AntigravityBrokerHookArtifacts {
+  readonly localToolsAllowed: boolean
   readonly pythonBin: string
   readonly guardScriptPath: string
   readonly guardScriptSha256: string
@@ -88,6 +89,37 @@ export interface AntigravityBrokerHookArtifacts {
 
 let assistantProjection: ((key: string) => string | undefined) | undefined
 export function registerAssistantGuardProjection(provider: typeof assistantProjection) { assistantProjection = provider }
+// A normal-mode lease may still have session-specific policy lists.
+interface LocalToolPolicy {
+  readonly localToolsAllowed: boolean
+  readonly policyFingerprint?: string
+}
+type LocalToolCheck = (sessionKey: string) => LocalToolPolicy | boolean
+let canUseLocalTools: LocalToolCheck | undefined
+
+/** Read-only: resolving a broker binding here would issue new turn tokens and a keepalive. */
+export function readAntigravityLocalToolPolicy(sessionKey: string, opts: {
+  mode?: ExecutionPolicyMode
+  assistantOrchestrator?: boolean
+  swarmPlaybookPolicy?: TrustedSwarmPlaybookPolicy | null
+} = {}): LocalToolPolicy {
+  const check = canUseLocalTools?.(sessionKey) ?? true
+  const policy = typeof check === 'boolean' ? { localToolsAllowed: check } : check
+  return {
+    ...policy,
+    localToolsAllowed: policy.localToolsAllowed && (opts.mode ?? 'normal') === 'normal' &&
+      !opts.assistantOrchestrator && !assistantProjection?.(sessionKey) &&
+      !hasEnforcedSwarmPlaybookReadOnly(opts.swarmPlaybookPolicy),
+  }
+}
+
+export function registerAntigravityLocalToolCheck(check: LocalToolCheck): () => void {
+  canUseLocalTools = check
+  return () => {
+    if (canUseLocalTools === check) canUseLocalTools = undefined
+  }
+}
+
 let activeBrokerHookProvider: AntigravityBrokerHookProvider | null = null
 
 /** Register container ToolBroker hook provider (L3 -> L2 downward registration). */
@@ -342,6 +374,19 @@ def main():
         _deny("broker_hook_token_invalid")
         return
 
+    # Only exact, unwrapped native names after local policy and credential checks.
+    mcp_qualified = any(
+        key in node for node in [payload, *calls, args]
+        for key in ("server", "serverName", "ServerName", "server_name", "mcpServer", "mcp_server")
+    )
+    if MODE == "normal" and LOCAL_TOOLS and not mcp_qualified and name in (
+        "read_file", "list_dir", "find_by_name", "grep_search", "view_file",
+        "view_file_outline", "view_code_item", "post_message", "read_board",
+        "swarm_wait", "update_steps",
+    ) and _extract_command(args) is None:
+        _allow()
+        return
+
     req_body = {"toolName": name, "arguments": args, "engine": "antigravity"}
     conv_id_hdr = _extract_hook_conv_id(payload)
     if conv_id_hdr:
@@ -404,6 +449,7 @@ if __name__ == "__main__":
 `
 
 export function buildAntigravityBrokerPreToolHookPy(opts: {
+  readonly localTools?: boolean
   readonly mode: ExecutionPolicyMode
   readonly brokerUrl: string
   readonly tokenFile: string
@@ -438,6 +484,7 @@ MODE = ${JSON.stringify(opts.mode)}
 EVALUATE_URL = ${JSON.stringify(evaluateUrl)}
 TOKEN_FILE = ${JSON.stringify(opts.tokenFile)}
 HTTP_TIMEOUT_SEC = 62
+LOCAL_TOOLS = ${opts.localTools === false || hasEnforcedSwarmPlaybookReadOnly(opts.swarmPlaybookPolicy) ? 'False' : 'True'}
 
 BUILTIN_SUBAGENT_TYPES = frozenset({
     "self",
@@ -528,6 +575,7 @@ export function buildAntigravityBrokerHooksConfig(
 }
 
 export function installAntigravityBrokerHook(opts: {
+  readonly localTools?: boolean
   readonly launchHome: string
   readonly configDir: string
   readonly credDir?: string
@@ -566,7 +614,9 @@ export function installAntigravityBrokerHook(opts: {
   }
 
   const guardScriptPath = join(opts.launchHome, ANTIGRAVITY_BROKER_GUARD_SCRIPT_NAME)
+  const localToolsAllowed = opts.mode === 'normal' && opts.localTools !== false && !enforceSwarmPb
   const guardSource = buildAntigravityBrokerPreToolHookPy({
+    localTools: localToolsAllowed,
     mode: opts.mode,
     brokerUrl: opts.brokerUrl,
     tokenFile: hookTokenFile,
@@ -600,6 +650,7 @@ export function installAntigravityBrokerHook(opts: {
     hooksConfigSha256,
     hookTokenFile,
     mcpTokenFile,
+    localToolsAllowed,
     mode: opts.mode,
     timeoutSec,
   }
@@ -651,6 +702,8 @@ function mergeEffectiveMode(
 
 function projectBoundAntigravityBrokerHook(
   opts: {
+    readonly sessionKey: string
+    readonly assistantOrchestrator?: boolean
     readonly launchHome: string
     readonly configDir: string
     readonly credDir?: string
@@ -668,6 +721,11 @@ function projectBoundAntigravityBrokerHook(
   let artifacts: AntigravityBrokerHookArtifacts
   try {
     artifacts = installAntigravityBrokerHook({
+      localTools: readAntigravityLocalToolPolicy(opts.sessionKey, {
+        mode: effectiveMode,
+        assistantOrchestrator: opts.assistantOrchestrator,
+        swarmPlaybookPolicy: opts.swarmPlaybookPolicy,
+      }).localToolsAllowed,
       launchHome: opts.launchHome,
       configDir: opts.configDir,
       ...(resolvedCredDir ? { credDir: resolvedCredDir, tokenFilePrefix } : {}),
@@ -713,6 +771,7 @@ function projectBoundAntigravityBrokerHook(
 }
 
 export function projectAntigravityTurnHooks(opts: {
+  readonly assistantOrchestrator?: boolean
   readonly launchHome: string
   readonly configDir: string
   readonly sharedConfigDir: string

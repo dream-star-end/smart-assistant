@@ -109,6 +109,7 @@ test('agent stop cannot impersonate a human; human status writes cannot reopen a
         const result = await post(base, `/api/board/tickets/${f.ticket.id}/${action}`, { expectedVersion: blocked.version })
         assert.equal(result.status, 409, action)
         assert.equal(result.body.code, 'active_execution', action)
+        assert.ok(result.body.retryAfterMs > 0)
         assert.equal(getTicket(f.db, f.ticket.id)!.version, blocked.version)
         assert.equal(getActiveLease(f.db, f.ticket.id)!.id, f.run.id)
       }
@@ -142,16 +143,30 @@ test('retry waits for old cleanup even after lease expiry and a persisted termin
     const blocked = updateTicket(f.db, f.ticket.id, f.ticket.version, { status: 'blocked', blockedReason: '正在停止' })
     updateRun(f.db, f.run.id, { leaseExpiresAt: Date.now() - 1 })
     await serverFor({ db: f.db, actor: 'human' }, async (base) => {
+      const path = `/api/board/tickets/${f.ticket.id}`
+      const noop = await post(base, `${path}/move`, { expectedVersion: blocked.version, toStageId: f.stage.id })
+      assert.equal(noop.body.move.action, 'noop')
       for (const action of ['ready', 'patrol', 'move']) {
-        const result = await post(base, `/api/board/tickets/${f.ticket.id}/${action}`, { expectedVersion: blocked.version, toStageId: f.stage.id })
+        const result = await post(base, `${path}/${action}`, { expectedVersion: blocked.version, toStageId: null })
+        assert.ok(result.body.retryAfterMs > 0, action)
         assert.equal(result.status, 409, `${action} must wait for the old promise tree`)
         assert.equal(result.body.code, 'active_execution')
       }
       updateRun(f.db, f.run.id, { status: 'timeout', leaseOwner: null, leaseExpiresAt: null, outputMd: '旧执行完整输出' })
-      const whileCleaning = await post(base, `/api/board/tickets/${f.ticket.id}/ready`, { expectedVersion: blocked.version })
+      assert.equal((await post(base, `${path}/comment`, { body: '收尾中补充' })).status, 200)
+      const fields = { title: '新标题', body: '新描述', priority: 'P1', labels: ['review'] }
+      const patched = await fetch(`${base}${path}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expectedVersion: blocked.version, ...fields }),
+      })
+      assert.equal(patched.status, 200)
+      const updated = getTicket(f.db, f.ticket.id)!
+      assert.equal(updated.status, 'blocked')
+      assert.deepEqual({ title: updated.title, body: updated.body, priority: updated.priority, labels: updated.labels }, fields)
+      const whileCleaning = await post(base, `${path}/ready`, { expectedVersion: updated.version })
       assert.equal(whileCleaning.status, 409, 'a reaper terminal row does not complete the local finally')
       f.leave(); taskboardRunControls.finish(f.control)
-      const ready = await post(base, `/api/board/tickets/${f.ticket.id}/ready`, { expectedVersion: blocked.version })
+      const ready = await post(base, `${path}/ready`, { expectedVersion: updated.version })
       assert.equal(ready.status, 200)
       const retried = await post(base, `/api/board/tickets/${f.ticket.id}/patrol`, { expectedVersion: ready.body.ticket.version })
       assert.equal(retried.status, 202)

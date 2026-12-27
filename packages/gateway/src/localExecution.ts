@@ -8,13 +8,6 @@ import { requiresNativeCodex } from './engine/providerPin.js'
 import { syntheticTurnModel } from './settings/sessionPolicy.js'
 import { join, resolve } from 'node:path'
 import {
-  ANTIGRAVITY_ENGINE_MODEL_IDS,
-  CODEX_ENGINE_MODEL_IDS,
-  CURSOR_ENGINE_MODEL_IDS,
-  GROK_ENGINE_MODEL_IDS,
-  PI_ENGINE_MODEL_IDS,
-  STATIC_KEY_INBOUND_MODEL_IDS,
-  ZCODE_ENGINE_MODEL_IDS,
   isAllowedDelegateModel,
   isCodexEngineModel,
   isGrokEngineModel,
@@ -32,7 +25,8 @@ import {
   type LocalCatalogModel,
   type LocalCatalogView,
 } from './modelCatalogClient.js'
-import { suggestDelegateModels } from './delegateModelCatalogPrompt.js'
+import { ALLOWED_INBOUND_MODELS } from './contracts/inboundModels.js'
+import { suggestDelegateModels } from './promptDelegateModelCatalog.js'
 import {
   isBilledAdvisorMasterAdmittedEngine,
   isBilledDelegateMasterAdmittedEngine,
@@ -45,17 +39,8 @@ import {
   type AntigravityFailoverController,
   type FailoverSelectionResult,
 } from './antigravityFailoverRuntime.js'
-import type { LiveRunnerSessionView } from './gatewayTypes.js'
 
-export const ALLOWED_INBOUND_MODELS = new Set<string>([
-  ...CODEX_ENGINE_MODEL_IDS,
-  ...GROK_ENGINE_MODEL_IDS,
-  ...CURSOR_ENGINE_MODEL_IDS,
-  ...ZCODE_ENGINE_MODEL_IDS,
-  ...ANTIGRAVITY_ENGINE_MODEL_IDS,
-  ...PI_ENGINE_MODEL_IDS,
-  ...STATIC_KEY_INBOUND_MODEL_IDS,
-])
+export { ALLOWED_INBOUND_MODELS }
 
 export function assertKnownExplicitDelegateModel(model: string | undefined | null): void {
   if (typeof model !== 'string' || model === '') return
@@ -735,27 +720,9 @@ export function downgradeSyntheticCodex(
   )
 }
 
-/**
- * 从内存中的存活 runner 读当前实际在跑的 model。
- * 优先 runner.model(进程正在用的),其次 session.model。
- * **不读** client_sessions.model_id(那只是 UI 恢复提示,不是执行权威)。
- * 命中正在替换/关闭 → undefined(等价冷启动,走原阶梯)。
- */
-export function readLiveRunnerModel(
-  session: LiveRunnerSessionView | undefined | null,
-): string | undefined {
-  if (!session) return undefined
-  if (liveSessionReuseSkipReason(session) !== undefined) return undefined
-  return peekLiveRunnerModel(session)
-}
-
-export function peekLiveRunnerModel(session: LiveRunnerSessionView): string | undefined {
-  const runnerModel = session.runner?.model
-  if (typeof runnerModel === 'string' && runnerModel !== '') return runnerModel
-  const sessionModel = session.model
-  if (typeof sessionModel === 'string' && sessionModel !== '') return sessionModel
-  return undefined
-}
+export {
+  readLiveRunnerModel, peekLiveRunnerModel, liveSessionReuseSkipReason, TICKETLESS_LIVE_SESSION_REPLACING_REASON,
+} from './contracts/liveRunnerModel.js'
 
 /** 存活 runner 的 model 为何不能沿用。undefined = catalog 认为可路由。 */
 export function liveSessionModelUnusableReason(
@@ -771,20 +738,9 @@ export function liveSessionModelUnusableReason(
   return undefined
 }
 
-/** session 正在替换/关闭 → 不得沿用其 model。 */
-export function liveSessionReuseSkipReason(
-  session: LiveRunnerSessionView | undefined | null,
-): string | undefined {
-  if (session?._replacing === true) return TICKETLESS_LIVE_SESSION_REPLACING_REASON
-  return undefined
-}
-
 export const EXECUTION_MODEL_FALLBACK = EXECUTION_MODEL_FALLBACK_ROUTE[0]
 
 export const SYNTHETIC_TURN_NON_CODEX_MODEL_DEFAULT = 'deepseek-v4-flash'
 
 /** 无票 inbound 沿用会话模型失败时的可检索 warn 文案(字段:liveModel/reason/fallbackModel)。 */
 export const TICKETLESS_INBOUND_LIVE_SESSION_FALLBACK_WARN = '无票 inbound 沿用会话模型失败'
-
-/** 无票 inbound 沿用会话模型失败:session 正在 getOrCreate 替换/关闭。 */
-export const TICKETLESS_LIVE_SESSION_REPLACING_REASON = 'session_replacing'

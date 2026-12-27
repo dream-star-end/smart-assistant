@@ -61,11 +61,11 @@ describe("Markdown tree pruning (OCV5-1684)", () => {
   test("rich-only and mixed blocks retain the preview versus read-only distinction", () => {
     const html = "```html\n<b>正文</b>\n```";
     const { container, rerender } = render(<MarkdownImpl>{html}</MarkdownImpl>);
-    expect(container.querySelector("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+    expect(container.querySelector("iframe")).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
     expect(highlight.visit).not.toHaveBeenCalled();
     rerender(<MarkdownImpl>{html + "\n\n```js\nconst x = 1;\n```"}</MarkdownImpl>);
     expect(highlight.visit).toHaveBeenCalledTimes(1);
-    expect(container.querySelector("iframe")).toHaveAttribute("sandbox", "allow-scripts");
+    expect(container.querySelector("iframe")).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
     expect(container.querySelector("pre .hljs-keyword")).toHaveTextContent("const");
     rerender(<MarkdownImpl readOnly>{html}</MarkdownImpl>);
     expect(container.querySelector("iframe")).toBeNull();

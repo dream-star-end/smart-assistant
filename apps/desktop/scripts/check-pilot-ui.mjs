@@ -1,19 +1,18 @@
 /**
  * Real Chromium interaction check. Run with workspace dependencies installed:
  *   PILOT_CHROMIUM=/path/to/chrome node apps/desktop/scripts/check-pilot-ui.mjs [output-folder]
- * Production session, intent parser, recipe rules, Pilot bar and SVG marks. The
- * test substitutes a local browser document for native UIA/AX, iframe messaging
- * for Electron IPC, an in-memory recipe map for encrypted disk and no audio/LLM.
- * It does not validate Excel, system input hooks, OS permissions or voice.
+ * Production quick-input UI, Computer tool execution and SVG overlay. An
+ * in-memory chat receiver stands in for the main Agent and issues scripted
+ * actions. Browser controls stand in for native UIA/AX. No system APIs, paid
+ * model, microphone, real approvals or user's desktop are exercised.
  */
 import assert from 'node:assert/strict'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { setTimeout as delay } from 'node:timers/promises'
+import { randomUUID } from 'node:crypto'
 import { pilotResponse, PILOT_ORIGIN } from '../src/pilot/assets.mjs'
-import { createPilotSession } from '../src/pilot/session.mjs'
-import { recipe, validName } from '../src/pilot/workflows.mjs'
+import { createComputerController } from '../src/pilot/computer.mjs'
 
 const { chromium } = createRequire(import.meta.url)('playwright-core')
 const output = process.argv[2]
@@ -137,21 +136,21 @@ async function exercise(browser) {
   await page.addInitScript(() => {
     if (window.name === 'bar') {
       window.pilot = {
-        onState(cb) { window.render = cb },
-        resize(height) { window.frameElement.style.height = height + 'px' },
+        onState(cb) { window.render = cb }, editing() {},
+        resize(height) { window.frameElement.style.height = `${height}px` },
       }
-      for (const op of ['send', 'stop', 'select', 'forget']) {
+      for (const op of ['send', 'stop']) {
         window.pilot[op] = value => window.dispatchPilot(op, value)
       }
     } else if (window.name === 'overlay') window.pilot = { onOverlay(cb) { window.draw = cb } }
   })
-  await page.goto(origin + '/ui/check.html')
+  await page.goto(`${origin}/ui/check.html`)
   // srcdoc gives the transparent renderers one composite Chromium screenshot.
   // The original HTML (including its CSP meta tag), CSS and JS are unmodified.
   for (const name of ['overlay', 'bar']) {
-    const response = await pilotResponse({ url: PILOT_ORIGIN + '/ui/' + name + '.html', method: 'GET' })
+    const response = await pilotResponse({ url: `${PILOT_ORIGIN}/ui/${name}.html`, method: 'GET' })
     assert.equal(response.status, 200)
-    await page.locator('#' + name).evaluate((el, html) => { el.srcdoc = html }, await response.text())
+    await page.locator(`#${name}`).evaluate((el, html) => { el.srcdoc = html }, await response.text())
   }
   const target = page.frame({ name: 'target' })
   const bar = page.frame({ name: 'bar' })
@@ -161,18 +160,31 @@ async function exercise(browser) {
     target.waitForSelector('#sort'),
   ])
 
+  let focused = false
+  const panel = { id: 'sheet', title: '区域销售进度', app: 'Chromium', bounds: { x: 0, y: 0, ...viewport } }
   const driver = {
+    async listWindows() { return [panel] },
+    async focusWindow(id) {
+      assert.equal(id, panel.id)
+      focused = true
+      return { ok: true }
+    },
     async observe({ signal }) {
+      if (!focused) throw Error('PILOT_NO_TARGET')
       signal.throwIfAborted()
-      return target.evaluate(() => {
+      return target.evaluate(windowInfo => {
         const root = document.querySelector('dialog[open]') || document
         const controls = Array.from(root.querySelectorAll('input,button'), element => {
           const { x, y, width, height } = element.getBoundingClientRect()
           const { id, ariaLabel, innerText, tagName } = element
-          return { id, name: ariaLabel || innerText, role: tagName === 'INPUT' ? '输入框' : '按钮', x, y, width, height }
+          return {
+            id, name: ariaLabel || innerText, role: tagName === 'INPUT' ? 'searchbox' : 'button',
+            focused: document.activeElement === element, x, y, width, height,
+            ...(element.hasAttribute('aria-pressed') ? { checked: element.getAttribute('aria-pressed') === 'true' } : {}),
+          }
         }).filter(c => c.width && c.height)
-        return { window: { id: 'sheet', title: document.title, app: 'Chromium · 示例表格' }, windows: [], controls }
-      })
+        return { window: windowInfo, windows: [], controls }
+      }, panel)
     },
     async act(action, { signal }) {
       signal.throwIfAborted()
@@ -180,66 +192,56 @@ async function exercise(browser) {
         const { x, y } = action
         assert.equal(await target.evaluate(p => document.elementFromPoint(p.x, p.y)?.id, { x, y }), action.targetId)
         await page.mouse.click(x, y)
+        const seen = await target.evaluate(() => presses.at(-1))
+        if (seen !== action.targetId) throw Error(`unexpected control ${seen}`)
       } else if (action.type === 'type') {
         await page.keyboard.insertText(action.text)
-      } else throw Error('Unexpected desktop action: ' + action.type)
+        return { ok: true, inputVerified: await target.inputValue('#search') === action.text }
+      } else throw Error(`Unexpected desktop action: ${action.type}`)
       return { ok: true }
     },
     stop() {},
     dispose() {},
   }
-  const flows = new Map()
-  const state = { phase: 'idle', message: '', voiceAvailable: false }
   let renders = Promise.resolve()
-  let hold = false
-  const session = createPilotSession({
-    driver,
-    wait: (ms, signal) => delay(hold ? 10000 : ms, undefined, { signal }),
-    store: {
-      async save(name, steps) {
-        assert.ok(validName(name) && recipe(steps))
-        flows.set(name, recipe(steps))
-        return [...flows.keys()]
-      },
-      async get(name) { return flows.get(name) },
-    },
-    update(patch) {
-      const next = { ...Object.assign(state, patch) }
-      renders = renders.then(() => bar.evaluate(v => window.render(v), next))
-    },
+  const computer = createComputerController({
+    driver, platform: 'win32',
     paint(marks) {
-      renders = renders.then(() => overlay.evaluate(v => window.draw({ marks: v }), marks))
+      renders = renders.then(() => overlay.evaluate(items => window.draw({ marks: items }), marks))
     },
-    launch() { throw Error('No OS launch in browser checks') },
   })
-
-  let notify
+  const send = async (args, approval = null, cancel = false) => {
+    const identity = {
+      type: 'clarvy:computer', id: randomUUID(), toolUseId: randomUUID(),
+      sessionId: 'ui-test', turnKey: 'test-turn',
+    }
+    const prepared = await computer.prepare({ ...identity, phase: 'prepare', args })
+    assert.ok(prepared.ok, prepared.message)
+    assert.equal(prepared.approval?.reason ?? null, approval)
+    if (cancel) computer.cancel(identity.id)
+    const reply = await computer.execute({ ...identity, phase: 'execute' })
+    await renders
+    if (cancel) return assert.equal(reply.ok, false)
+    if (!reply.ok) {
+      const state = await target.evaluate(() => ({ clicks: presses, focused: document.activeElement.id }))
+      assert.fail(JSON.stringify({ message: reply.message, args, state }))
+    }
+    assert.equal(reply.result.isError, false)
+    return JSON.parse(reply.result.content[0].text)
+  }
+  const messages = []
   await page.exposeBinding('dispatchPilot', ({ frame }, op, value) => {
     assert.equal(frame, bar)
-    const task = { send: () => session.run(value), stop: () => session.stop(), select: () => session.select(value) }[op]
-    assert.ok(task && notify, 'unexpected bridge call: ' + op)
-    const resolve = notify
-    notify = undefined
-    resolve({ result: task() })
+    assert.equal(op, 'send')
+    messages.push(value)
   })
-  async function trigger(action, { holdOpen = false } = {}) {
-    const received = new Promise(resolve => { notify = resolve })
-    const deadline = setTimeout(() => notify?.({ error: 'Missing Pilot bridge call' }), 6000)
-    try {
-      await action()
-      const event = await received
-      assert.ok(!event.error, event.error)
-      if (holdOpen) return event
-      await event.result
-      await renders
-      assert.notEqual(state.phase, 'error', state.message)
-    } finally { clearTimeout(deadline) }
+  const control = (scene, name, nth = 0) => {
+    const hit = scene.controls.filter(c => c.name === name)[nth]
+    assert.ok(hit, `missing control ${name}`)
+    return { frame: scene.frame, ref: hit.ref }
   }
-  const say = (text, options) => trigger(async () => {
-    await bar.fill('#command', text)
-    await bar.press('#command', 'Enter')
-  }, options)
-  const rows = (selector = 'tbody tr') => target.locator(selector + ' td:first-child').allTextContents()
+  const click = (scene, name, nth) => send({ action: 'click', ...control(scene, name, nth) })
+  const rows = (selector = 'tbody tr') => target.locator(`${selector} td:first-child`).allTextContents()
   const marks = () => overlay.locator('#overlay .badge').count()
   async function capture(name) {
     if (!output) return
@@ -251,66 +253,52 @@ async function exercise(browser) {
   }
 
   try {
-    await session.refresh()
-    await renders
-    await say('显示编号')
-    assert.equal(await marks(), 10)
-    await say('点击 2')
-    assert.equal(await marks(), 0)
-    assert.equal((await rows())[0], '华北')
-    await say('点击高亮低于 80%，不对，改成重置视图')
-    assert.deepEqual(await target.evaluate(() => presses), ['sort', 'reset'])
+    await bar.evaluate(() => window.render({ phase: 'idle', hotkey: 'Ctrl+Shift+Space' }))
+    const task = '帮我把完成率从高到低排序，标出低于 80% 的区域。'
+    await bar.fill('#command', task)
+    await capture('01-chat-input')
+    await bar.press('#command', 'Enter')
+    await bar.press('#command', 'Enter')
+    assert.deepEqual(messages, [task])
+    assert.equal(focused, false)
+    await page.locator('#bar').evaluate(el => { el.hidden = true })
 
-    await say('点击搜索框，然后输入「华」')
-    assert.equal(await target.inputValue('#search'), '华')
-    assert.deepEqual(await rows(), ['华东', '华南', '华北', '华中'])
-    await say('点击详情')
-    assert.equal(await marks(), 4)
-    assert.equal(await bar.locator('#choices button').count(), 4)
-    assert.equal(await target.locator('dialog').isVisible(), false)
-    await capture('01-selection')
-    await trigger(() => bar.locator('#choices button').nth(1).click())
-    assert.equal(await target.locator('dialog').isVisible(), true)
-    assert.equal(await target.locator('dialog h2').innerText(), '华南 · 销售明细')
-    await say('圈出返回列表')
-    assert.equal(await overlay.locator('ellipse.ring').count(), 1)
+    // Start without a target window; obtain the desktop scene through the
+    // same two-phase API used by the main Agent, not a separate local parser.
+    const list = await send({ action: 'list' }, 'computer-access')
+    assert.deepEqual(list.windows, [{ app: 'Chromium', ref: 'w1' }])
+    const first = await send({ action: 'focus', frame: list.frame, ref: 'w1' }, 'computer-access')
+    const marked = await send({ action: 'mark', ...control(first, '完成率排序') })
+    assert.equal(await marks(), 1)
     await capture('02-guide')
-    await say('点击返回列表')
-    assert.equal(await target.locator('dialog').isVisible(), false)
-
-    // Stretch only the gap between native steps so the stop click is deterministic.
-    hold = true
-    const interrupted = await say('点击重置视图，然后点击完成率排序', { holdOpen: true })
-    await target.waitForFunction(() => presses.at(-1) === 'reset')
-    await trigger(() => bar.click('#stop'))
-    await interrupted.result
-    hold = false
-    assert.equal(state.phase, 'paused')
-    assert.equal((await rows())[0], '华东')
-    await say('继续')
-    assert.equal((await rows())[0], '华北')
-
-    const run = '点击重置视图，然后点击完成率排序，然后点击高亮低于 80%，然后用箭头指向完成率排序'
-    await say(run)
-    assert.deepEqual(await rows('tbody tr.low'), ['华南', '西南'])
-    await bar.click('#more')
-    await bar.click('#save')
-    await page.keyboard.insertText('区域销售复盘')
-    await trigger(() => bar.press('#command', 'Enter'))
-    assert.equal(flows.get('区域销售复盘')?.length, 4)
-    await target.click('#reset')
-    assert.deepEqual(await rows('tbody tr.low'), [])
-    await bar.click('#more')
-    await trigger(() => bar.click('.run'))
+    const sorted = await click(marked, '完成率排序')
+    assert.equal(await marks(), 0)
     assert.deepEqual(await rows(), ['华北', '华中', '华东', '西北', '华南', '西南'])
+    const highlighted = await click(sorted, '高亮低于 80%')
     assert.deepEqual(await rows('tbody tr.low'), ['华南', '西南'])
-    assert.equal(await overlay.locator('path.ring').count(), 1)
     assert.equal(await target.locator('#sum').textContent(), '520')
     assert.equal(await target.locator('#overall').textContent(), '86.7%')
-    await page.mouse.move(2, 2)
-    await capture('03-workflow')
-    await say('清除标注')
+    await capture('03-after')
+    // Cancel an authorized preparation before executing it. A stale execute
+    // must not change the sheet or perform a second control activation.
+    await send({ action: 'click', ...control(highlighted, '重置视图') }, 'computer-critical', true)
+    assert.deepEqual(await target.evaluate(() => presses), ['sort', 'highlight'])
+
+    const observed = await send({ action: 'observe' })
+    const reset = await send({ action: 'click', ...control(observed, '重置视图') }, 'computer-critical')
+    const current = await click(reset, '搜索框')
+    const searched = await send({ action: 'type', frame: current.frame, text: '华' }, 'computer-risk')
+    assert.equal(await target.inputValue('#search'), '华')
+    assert.deepEqual(await rows(), ['华东', '华南', '华北', '华中'])
+    const opened = await click(searched, '详情', 1)
+    assert.equal(await target.locator('dialog h2').innerText(), '华南 · 销售明细')
+    const guide = await send({ action: 'mark', ...control(opened, '返回列表') })
+    assert.equal(await overlay.locator('ellipse.ring').count(), 1)
+    await click(guide, '返回列表')
+    assert.equal(await target.locator('dialog').isVisible(), false)
+    await send({ action: 'clear' })
     assert.equal(await marks(), 0)
+
     // Tiny controls at the corners and both edges of a 320-DIP display.
     await page.setViewportSize({ width: 320, height: 480 })
     await target.evaluate(() => {
@@ -319,15 +307,16 @@ async function exercise(browser) {
         for (const y of [0, 464]) {
           const button = document.createElement('button')
           button.textContent = '+'
-          button.id = 'small-' + x + '-' + y
+          button.id = `small-${x}-${y}`
           Object.assign(button.style, {
-            position: 'fixed', left: x + 'px', top: y + 'px', width: '16px', height: '16px', padding: 0,
+            position: 'fixed', left: `${x}px`, top: `${y}px`, width: '16px', height: '16px', padding: 0,
           })
           document.body.append(button)
         }
       }
     })
-    await say('显示编号')
+    await overlay.evaluate(() => window.draw({ marks: [0, 76, 152, 228, 304].flatMap((x, col) =>
+      [0, 464].map((y, row) => ({ x, y, width: 16, height: 16, kind: 'number', label: String(1 + 2 * col + row) }))) }))
     const bounds = el => {
       const { left, top, right, bottom } = el.getBoundingClientRect()
       return { left, top, right, bottom }
@@ -347,14 +336,14 @@ async function exercise(browser) {
     if (output) {
       await mkdir(output, { recursive: true })
       for (const { name, bytes } of frames) {
-        const path = join(output, 'OCV5-1370-Pilot-' + name + '.png')
+        const path = join(output, `OCV5-1679-Computer-${name}.png`)
         await writeFile(path, bytes)
         console.log(path)
       }
     }
-    console.log('Pilot Chromium passed: numbering, correction, input, disambiguation, dialog, marks, stop/resume and replay.')
+    console.log('Computer Chromium passed: quick input, no-foreground start, focus, actions, cancel, marks, text, dialog and readback.')
   } finally {
-    session.dispose()
+    computer.dispose()
     await renders
   }
 }

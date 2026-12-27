@@ -1328,10 +1328,13 @@ describe("StudioTimelineEditor", () => {
     const draft = renderCut("draft", cut);
     expect(screen.getByText(/总时长 0:08/)).toBeInTheDocument();
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     fireEvent.click(screen.getByText("合成导出成片"));
-    expect(confirm).toHaveBeenCalledOnce();
+    expect(screen.getByRole("dialog", { name: "替换项目时间轴？" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
     expect(draft.onExportCompose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("合成导出成片"));
+    fireEvent.click(screen.getByRole("button", { name: "替换时间轴" }));
+    await waitFor(() => expect(draft.onExportCompose).toHaveBeenCalledTimes(1));
   });
 
   test("supports clip reordering, in/out trimming, transition change, audio gain/ducking, and save/export", async () => {
@@ -1526,4 +1529,19 @@ describe("StudioTimelineEditor", () => {
       }),
     );
   });
+});
+
+test("结果不确定时，单节点重试须确认可能重复扣费", async () => {
+  const onRunNodes = vi.fn();
+  const node = makeNode("uncertain", "source_prompt", {
+    status: "failed", lastError: "SOUND_UNCERTAIN: timeout", config: { text: "测试" },
+  });
+  render(<WorkflowCanvas auth={makeAuth()} view={makeView()} providers={SAMPLE_PROVIDERS}
+    nodes={[node]} edges={[]} selectedNodeIds={[]} onSelectNodes={vi.fn()}
+    onPatchGraph={vi.fn()} onRunNodes={onRunNodes} />);
+  fireEvent.click(screen.getByRole("button", { name: "重试" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent("再次扣费");
+  expect(onRunNodes).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "再次生成" }));
+  await waitFor(() => expect(onRunNodes).toHaveBeenCalledWith("single", ["uncertain"]));
 });

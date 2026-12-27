@@ -8,6 +8,7 @@
  * `boxToolResumeClaim`, `boxToolRollover`).
  */
 import type { PoolClient } from "pg";
+import type { BoxUsageEvidence } from "../../billing/boxJournalEvidence.js";
 import type { BoxCallFingerprint } from "./boxCallFingerprint.js";
 import type { BoxNativePointer } from "./boxNativePointer.js";
 import type { BoxReplayMessagePointer } from "./boxReplayMessageFile.js";
@@ -22,12 +23,7 @@ export class BoxDurableJournalError extends Error {
   }
 }
 
-export interface BoxUsageEvidence {
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheWriteTokens: number;
-}
+export type { BoxUsageEvidence } from "../../billing/boxJournalEvidence.js";
 
 export function validUsageEvidence(value: unknown): value is BoxUsageEvidence {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;

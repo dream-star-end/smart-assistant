@@ -20,7 +20,7 @@ describe('MarkdownImpl readOnly', () => {
 
   test('普通聊天仍保留既有 HTML 沙盒预览', () => {
     const { container } = render(<MarkdownImpl>{html}</MarkdownImpl>)
-    expect(container.querySelector('iframe')).toHaveAttribute('sandbox', 'allow-scripts')
+    expect(container.querySelector('iframe')).toHaveAttribute('sandbox', 'allow-scripts allow-downloads')
   })
 
   test('只读站内信不解析容器文件路径，避免打开消息时启动用户容器', () => {

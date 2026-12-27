@@ -672,16 +672,24 @@ export function estimateModelHistoryUtf8Bytes(text: string): number {
 
 // Keep the native transport window and envelope reservation paired. The map
 // accepts untrusted historical engine values without coercing them into keys.
-type HistoryBudget = { window: number; reserved: number }
+type HistoryBudget = { window: number; reserved: number; nativeFiniteContext: boolean }
 const historyBudgets: ReadonlyMap<unknown, HistoryBudget> = new Map(Object.entries({
-  ccb: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256 },
-  codex: { window: CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256 },
-  grok: { window: CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256 },
-  cursor: { window: CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256 },
-  antigravity: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256 },
-  zcode: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256 },
-  pi: { window: PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256 },
+  ccb: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256, nativeFiniteContext: true },
+  codex: { window: CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256, nativeFiniteContext: true },
+  grok: { window: CODEX_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 33_256, nativeFiniteContext: true },
+  cursor: { window: CURSOR_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256, nativeFiniteContext: false },
+  antigravity: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256, nativeFiniteContext: false },
+  zcode: { window: ANTIGRAVITY_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256, nativeFiniteContext: false },
+  pi: { window: PI_NATIVE_HISTORY_CONTEXT_WINDOW_TOKENS, reserved: 16_256, nativeFiniteContext: false },
 } satisfies Record<ModelAuthorityEngine, HistoryBudget>))
+
+/**
+ * Only engines with native finite-context reads use the wider byte allowance
+ * for archived history. Unknown engines keep the conservative one-byte bound.
+ */
+export function usesNativeFiniteContextEngine(engine?: string): boolean {
+  return historyBudgets.get(engine)?.nativeFiniteContext === true
+}
 
 /** Resolve the executable context window used for model-history transport. */
 export function resolveModelHistoryContextWindow(

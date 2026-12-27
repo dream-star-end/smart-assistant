@@ -54,11 +54,12 @@ import type {
 import { type EngineCreateOpts, registerEngine } from './registry.js'
 import { notifyClaimFenceOf } from '../engineNotifier.js'
 import { createLogger } from '../logger.js'
-import { RenewTurnLeaseError, refreshTurnModelAuthorityLease } from '../masterTurnLease.js'
+import { RenewTurnLeaseError } from '../contracts/turnLeaseRenewal.js'
 import { notifyBoxUserStop } from './boxUserStopClient.js'
 import {
   FENCED_TURN_LEASE_CODES,
   FENCED_TURN_SHUTDOWN_GRACE_MS,
+  refreshCcbTurnLease,
   startCcbTurnLeaseRenewal,
 } from './ccbLeaseRenewal.js'
 
@@ -748,7 +749,7 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     ctx: CcbTurnContext,
     turnKey: string,
     authority: TurnModelAuthority,
-    refresh = refreshTurnModelAuthorityLease,
+    refresh = refreshCcbTurnLease,
     fencedShutdownGraceMs = FENCED_TURN_SHUTDOWN_GRACE_MS,
   ): () => void {
     return startCcbTurnLeaseRenewal({
@@ -961,6 +962,17 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
   }
 
   // ── setters(SubprocessRunner 直通)────────────────────────────────────
+
+  needsRestartForConfigChange(changes: {
+    modelChanged: boolean
+    toolsetsChanged: boolean
+    effortChanged: boolean
+    prevEffort?: string
+    nextEffort?: string
+  }): boolean {
+    return changes.modelChanged || changes.toolsetsChanged ||
+      (changes.effortChanged && (changes.prevEffort ?? '') !== (changes.nextEffort ?? ''))
+  }
 
   setModel(model: string | undefined): void {
     this.runner.setModel(model)

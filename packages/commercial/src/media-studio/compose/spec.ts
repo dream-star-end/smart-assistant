@@ -8,6 +8,8 @@
  * without a shell.
  */
 
+import { isVideoCanvas, isVideoFps, type VideoFps } from '../videoFormat.js'
+
 export const SANDBOX_IN = '/work/in'
 export const SANDBOX_OUT = '/work/out'
 export const BASENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/
@@ -60,10 +62,9 @@ export type ComposeOp =
   | { op: 'compose'; spec: ComposeSpec }
 
 export interface ComposeSpec {
-  /** 16:9, 9:16 or 1:1 at 720 / 1080 (OCV5-591 A2-1c: studio projects and the 竖屏 export). */
-  width: 720 | 1080 | 1280 | 1920
-  height: 720 | 1080 | 1280 | 1920
-  fps: 24 | 25 | 30
+  width: number
+  height: number
+  fps: VideoFps
   clips: Array<{
     file: string
     inSec: number
@@ -508,23 +509,11 @@ function buildUnbounded(op: ComposeOp): BuiltCommand {
   }
 }
 
-/** 16:9, 9:16 and 1:1 canvases at 720 / 1080 (OCV5-591 A2-1c). */
-const CANVASES: ReadonlyArray<readonly [number, number]> = [
-  [1280, 720],
-  [1920, 1080],
-  [720, 1280],
-  [1080, 1920],
-  [720, 720],
-  [1080, 1080],
-]
-
 function validateSpec(spec: ComposeSpec): void {
-  if (!CANVASES.some(([w, h]) => spec.width === w && spec.height === h)) {
-    throw new ComposeSpecError(
-      `resolution must be one of ${CANVASES.map(([w, h]) => `${w}x${h}`).join(', ')}`,
-    )
+  if (!isVideoCanvas(spec.width, spec.height)) {
+    throw new ComposeSpecError('unsupported resolution: use an even-pixel standard canvas up to 4K')
   }
-  if (![24, 25, 30].includes(spec.fps)) throw new ComposeSpecError('fps must be 24, 25 or 30')
+  if (!isVideoFps(spec.fps)) throw new ComposeSpecError('fps must be 24, 25, 30, 50 or 60')
   if (!Array.isArray(spec.clips) || spec.clips.length < 1 || spec.clips.length > LIMITS.maxClips) {
     throw new ComposeSpecError(`clips must have 1..${LIMITS.maxClips} entries`)
   }

@@ -43,7 +43,10 @@ import type { RequestContext } from "./routes/routeContext.js";
 import type { V3ContainerStatus, V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";
 import { getV3ContainerStatus } from "../agent-sandbox/v3supervisor.js";
 import {
+  coldErrorCode,
+  coldProxyFailure,
   getDefaultColdVolumeFileRehydrator,
+  resolveColdVolumeCandidatesForProxyUrl,
   type ColdVolumeFileRehydrator,
 } from "../agent-sandbox/coldVolumeFiles.js";
 import { isPlatformContainerIp } from "../containerNet.js";
@@ -540,14 +543,30 @@ function dispatchViaLocalHttp(
               dispatchViaLocalHttp(req, res, ctx, deps, status, uidStr, hooks, true);
               return;
             }
+            const failure = coldProxyFailure(outcome.status)
+            if (failure) {
+              sendJsonError(res, failure.status, failure.code, failure.message, ctx.requestId)
+              hooks.release()
+              return
+            }
             sendPassthrough404();
           })
           .catch((err) => {
-            ctx.log.warn("container_file_proxy_cold_rehydrate_error", {
-              uid: uidStr,
-              error: (err as Error)?.message ?? String(err),
-            });
-            sendPassthrough404();
+            if (hooks.clientClosedRef()) return
+            try {
+              ctx.log.warn('container_file_proxy_cold_rehydrate_error', {
+                uid: uidStr,
+                relPath: resolveColdVolumeCandidatesForProxyUrl(reqUrl)?.[0],
+                code: coldErrorCode(err),
+              })
+              if (!res.headersSent) {
+                sendJsonError(res, 503, 'COLD_STORAGE_UNAVAILABLE', '文件恢复服务暂不可用，请稍后重试。', ctx.requestId)
+              } else if (!res.writableEnded) {
+                res.destroy()
+              }
+            } finally {
+              hooks.release()
+            }
           });
       });
       return;

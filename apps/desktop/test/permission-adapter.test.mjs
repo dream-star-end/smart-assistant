@@ -115,3 +115,17 @@ test('permission adapter maps Electron check and request details into the strict
     'deny',
   )
 })
+
+test('fullscreen accepts the product and same-origin subframes only', () => {
+  const main = webContents()
+  const check = (details, checkOrigin) => permissionDecision({
+    webContents: main, mainWebContents: main, permission: 'fullscreen', appOrigin, details, checkOrigin,
+  })
+  assert.equal(check({ isMainFrame: true }, appOrigin), 'allow')
+  assert.equal(check({ isMainFrame: false, securityOrigin: appOrigin }), 'allow')
+  assert.equal(check({ isMainFrame: false, requestingUrl: `${appOrigin}/video` }), 'allow')
+  assert.equal(check({ isMainFrame: false }), 'deny')
+  assert.equal(check({ securityOrigin: 'https://other.example' }, appOrigin), 'deny')
+  assert.equal(check({ isMainFrame: false, embeddingOrigin: 'https://other.example' }, appOrigin), 'deny')
+  assert.equal(check({ requestingUrl: 'about:srcdoc' }), 'deny')
+})

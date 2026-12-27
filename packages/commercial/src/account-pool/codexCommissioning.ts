@@ -14,12 +14,11 @@ import type { AuthoritySigner } from '../ws/authoritySigner.js'
 import type { RemoteNativeTurnFinanceDeps } from '../billing/remoteNativeTurnBilling.js'
 import { createRemoteNativeTurnFinance } from '../billing/remoteNativeTurnBilling.js'
 import { bindAuthorityTurnDispatch } from '../billing/verificationSponsorship.js'
-import { casToTerminal, heartbeatLease } from '../dispatch/turnDispatchStore.js'
 import { recordRemoteLaneState, recordRemoteStartAttempt, recordRemoteNativeThread } from './remoteBrainPool.js'
 import { CommissionEvidence,evidenceHash } from './codexCommissioningEvidence.js'
 import type { CommissionContainerSource } from './codexCommissioningContainer.js'
 import { commissionCatalog } from './codexCommissioningCatalog.js'
-import { admitCommission,assertCommissionRun,applyCommission,revokeCommission,commissionBillingProof,commissionManifest,
+import { startCommissionFence,admitCommission,assertCommissionRun,applyCommission,revokeCommission,commissionBillingProof,commissionManifest,
   requireCommission,COMMISSION_MODEL,type CommissionRun } from './codexCommissioningStore.js'
 const exec=promisify(execFile)
 const CODE_ROOT=fileURLToPath(new URL('../../../../',import.meta.url))
@@ -106,7 +105,7 @@ export class CodexCommissioning {
     await revokeCommission(this.deps.pool,run,sha,confirm,this.deps.containerSource);this.evidence.write(id,'run.json',run,true);return {ready:false}
   }
   private async execute(run:CommissionRun){
-    let relay:CodexRemoteRelay|undefined,child:ReturnType<typeof spawn>|undefined,heartbeat:ReturnType<typeof setInterval>|undefined
+    let relay:CodexRemoteRelay|undefined,child:ReturnType<typeof spawn>|undefined,fence:ReturnType<typeof startCommissionFence>|undefined
     let fail:(e:Error)=>void=()=>{}
     try {
       const runtime=await proveRuntime(run)
@@ -146,8 +145,7 @@ export class CodexCommissioning {
         proc.once('error',fail);proc.once('close',code=>{if(code===0&&done&&!failed)resolve(done);else fail(new Error('CODEX_COMMISSION_WORKER_EXIT_UNKNOWN'))})
       })
       const timer=setTimeout(()=>fail(new Error('CODEX_COMMISSION_TIMEOUT')),10*60_000)
-      heartbeat=setInterval(()=>{void heartbeatLease(this.deps.pool,{dispatchId:run.dispatchId,ownerId:run.ownerId,leaseEpoch:run.leaseEpoch})
-        .then(ok=>{if(!ok)fail(new Error('CODEX_COMMISSION_DISPATCH_FENCED'))},fail)},25000)
+      fence=startCommissionFence(this.deps.pool,run,fail)
       const turnKey=randomBytes(32).toString('hex')
       proc.stdin.write(JSON.stringify({kind:'init',binding:run.binding,requestId:run.requestId,turnKey,sentinel:run.sentinel,content:run.content,
         authority:signed.bundle.authority,lease:signed.bundle.lease,contextWindow:d.contextWindow,
@@ -162,8 +160,7 @@ export class CodexCommissioning {
         runtime,rawFrames,frames:this.evidence.frames(run.id),billing,nodeProof:host.verifiedStopEvidence,localProof:local,worker:{exitCode:0,calls:result.calls}}
       this.evidence.write(run.id,'artifact.json',artifact)
       await recordRemoteLaneState(run.binding.operationId,'released',this.deps.pool,'1')
-      const terminal=await casToTerminal(this.deps.pool,{dispatchId:run.dispatchId,expectedEpoch:run.leaseEpoch,outcome:'completed'})
-      requireCommission(terminal,'DISPATCH_TERMINAL_FAILED');run.state='verified'
+      await fence.complete();run.state='verified'
       this.evidence.write(run.id,'run.json',run,true)
     }catch(e){
       run.revoked=true;run.state='unknown'
@@ -173,7 +170,7 @@ export class CodexCommissioning {
       // No terminal/slot release without both proofs. Recovery requires the existing formal reconciler.
       throw e
     }finally{
-      clearInterval(heartbeat);child?.stdin?.destroy();child?.kill('SIGTERM')
+      fence?.stop();child?.stdin?.destroy();child?.kill('SIGTERM')
       await relay?.stop().catch(()=>{});relay?.controlServer.close();relay?.toolServer.close()
     }
   }

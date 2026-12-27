@@ -90,8 +90,8 @@ function application(pid) {
 }
 function windowInfo(app, win) {
   const title = text(win, 'AXTitle')
-  const identity = hash([text(win, 'AXIdentifier'), title, geometry(win)])
   const box = geometry(win)
+  const identity = hash([text(win, 'AXIdentifier'), title, box])
   return { id: app.pid + ':' + identity, title: title.slice(0, 160), app: app.name,
     bounds: box ? { x: box[0], y: box[1], width: box[2], height: box[3] } : null }
 }
@@ -196,20 +196,40 @@ function tree(ctx) {
   }
   return { controls: controls, protectedInput: protectedInput, partial: partial }
 }
-function observe(req) {
-  const ctx = current(req)
-  const scan = tree(ctx), controls = scan.controls
-  const windows = [ctx.info]
+// Keep the original AX object, not just the hash of a window name and bounds.
+// Two tabs or a reopened document can have identical identifiers and geometry.
+let discovered = new Map()
+function enumerate(req, currentInfo) {
+  const windows = currentInfo ? [currentInfo] : []
+  if (!currentInfo) discovered = new Map()
   const until = Date.now() + 550
   for (const item of $.NSWorkspace.sharedWorkspace.runningApplications.js) {
     if (windows.length >= 64 || Date.now() >= until) break
-    if (item.activationPolicy !== 0 || item.processIdentifier === req.excludePid) continue
+    if (item.activationPolicy !== 0 || !item.processIdentifier || item.processIdentifier === req.excludePid) continue
     const app = application(item.processIdentifier)
+    if (!currentInfo && (!app.name || active(app.root, 'AXHidden'))) continue
     for (const win of list(app.root, 'AXWindows', 16)) {
+      if (windows.length >= 64) break
       const info = windowInfo(app, win)
-      if (info.id !== ctx.info.id) windows.push(info)
+      if (currentInfo) {
+        if (info.id !== currentInfo.id) windows.push(info)
+      } else {
+        if (!info.bounds || active(win, 'AXHidden') || isSecretElement(win)) continue
+        if (discovered.has(info.id)) {
+          discovered.set(info.id, null)
+          continue
+        }
+        discovered.set(info.id, win)
+        windows.push(info)
+      }
     }
   }
+  return currentInfo ? windows : windows.filter(info => discovered.get(info.id))
+}
+function observe(req) {
+  const ctx = current(req)
+  const scan = tree(ctx), controls = scan.controls
+  const windows = enumerate(req, ctx.info)
   checkWindow(ctx)
   let activity
   try {
@@ -234,8 +254,14 @@ function findTarget(ctx, id) {
 }
 function focus(req) {
   const restoring = req.type === 'restore'
+  const listing = req.type === 'focusWindow'
+  const original = listing && discovered.get(req.id)
+  if (listing) {
+    discovered.clear()
+    if (!original) fail('PILOT_INVALID_WINDOW')
+  }
   if (restoring && frontPid() !== req.excludePid) return { ok: false }
-  const ctx = restoring ? null : current(req)
+  const ctx = restoring || listing ? null : current(req)
   const pid = Number(req.id.split(':')[0])
   if (!pid || pid === req.excludePid) fail('PILOT_INVALID_WINDOW')
   const app = application(pid)
@@ -243,8 +269,10 @@ function focus(req) {
   if (matches.length !== 1) fail('PILOT_WINDOW_CHANGED')
   const win = matches[0]
   const target = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid)
+  if (listing && (!target || !$.CFEqual(original, win) || active(app.root, 'AXHidden') ||
+      active(win, 'AXHidden') || isSecretElement(win))) fail('PILOT_INVALID_WINDOW')
   if (ctx) checkWindow(ctx)
-  else if (frontPid() !== req.excludePid) return { ok: false }
+  else if (restoring && frontPid() !== req.excludePid) return { ok: false }
   checkpoint(req.seq)
   if (active(win, 'AXMinimized')) $.AXUIElementSetAttributeValue(win, 'AXMinimized', $(false))
   if (!target.activateWithOptions(2)) fail('PILOT_WINDOW_CHANGED')
@@ -254,7 +282,7 @@ function focus(req) {
     if (frontPid() === pid && focused && $.CFEqual(focused, win)) return { ok: true }
     $.NSThread.sleepForTimeInterval(0.02)
   }
-  fail('PILOT_WINDOW_CHANGED')
+  fail(listing ? 'PILOT_FOCUS_FAILED' : 'PILOT_WINDOW_CHANGED')
 }
 
 function keyPair(code, flags, text) {
@@ -268,12 +296,34 @@ function keyPair(code, flags, text) {
   $.CGEventPost(0, pair[0])
   $.CGEventPost(0, pair[1])
 }
+// Compare only ordinary, focused editor contents locally. No editable value
+// or derivative of it is serialized to the desktop client or to the model.
+function inputValue(el) {
+  const role = text(el, 'AXRole')
+  if ((role !== 'AXTextField' && role !== 'AXTextArea') || isSecretElement(el)) return null
+  const size = attr(el, 'AXNumberOfCharacters')
+  if (size && Number(size.js) > 16384) return null
+  const raw = attr(el, 'AXValue')
+  const value = raw && raw.js
+  return typeof value === 'string' && value.length <= 16384 ? value : null
+}
+function inserted(before, after, value) {
+  if (after === null || before === after || after.length < value.length) return false
+  const rest = after.length - value.length
+  if (rest > before.length) return false
+  let left = 0, right = 0
+  while (left < rest && before[left] === after[left]) left++
+  while (right < rest && before[before.length - 1 - right] === after[after.length - 1 - right]) right++
+  if (left + right < rest) return false
+  const at = after.indexOf(value, rest - right)
+  return at >= 0 && at <= left
+}
 function keyboard(req, ctx) {
   const initial = attr(ctx.app.root, 'AXFocusedUIElement')
-  if (!initial || secret(initial)) fail('PILOT_NO_TARGET')
+  if (!initial || isSecretElement(initial)) fail('PILOT_NO_TARGET')
   function beforePair() {
     const focused = attr(ctx.app.root, 'AXFocusedUIElement')
-    if (!focused || !$.CFEqual(focused, initial) || secret(focused)) fail('PILOT_TARGET_CHANGED')
+    if (!focused || !$.CFEqual(focused, initial) || isSecretElement(focused)) fail('PILOT_TARGET_CHANGED')
     checkWindow(ctx)
     checkpoint(req.seq)
   }
@@ -284,6 +334,7 @@ function keyboard(req, ctx) {
   }
   // Unicode payload uses UTF-16 code units, not UTF-8 bytes; never split a
   // surrogate pair. Small events work in editors that cap injected strings.
+  const before = req.verifyInput === true ? inputValue(initial) : null
   let chunk = ''
   for (const c of req.text) {
     if (chunk.length + c.length > 16) {
@@ -294,6 +345,20 @@ function keyboard(req, ctx) {
     chunk += c
   }
   if (chunk) { beforePair(); keyPair(0, 0, chunk) }
+  if (before !== null) {
+    for (let i = 0; i < 3; i++) {
+      $.NSThread.sleepForTimeInterval(0.03)
+      checkWindow(ctx)
+      const focused = attr(ctx.app.root, 'AXFocusedUIElement')
+      if (!focused || !$.CFEqual(focused, initial)) break
+      const after = inputValue(focused)
+      if (after === null) break
+      if (inserted(before, after, req.text)) {
+        checkWindow(ctx)
+        return true
+      }
+    }
+  }
 }
 function mouse(kind, x, y, count) {
   const event = $.CGEventCreateMouseEvent(null, kind, $.CGPointMake(x, y), 0)
@@ -302,7 +367,7 @@ function mouse(kind, x, y, count) {
 }
 function checkPoint(ctx, x, y, expected) {
   const hit = Ref()
-  if ($.AXUIElementCopyElementAtPosition(desktop, x, y, hit) !== 0 || secret(hit[0])) fail('PILOT_NO_TARGET')
+  if ($.AXUIElementCopyElementAtPosition(desktop, x, y, hit) !== 0 || isSecretElement(hit[0])) fail('PILOT_NO_TARGET')
   const win = attr(hit[0], 'AXWindow') || hit[0]
   if (!$.CFEqual(win, ctx.win)) fail('PILOT_WINDOW_CHANGED')
   if (!expected) return
@@ -368,10 +433,13 @@ function pointer(req, ctx) {
 }
 function dispatch(req) {
   if (!$.AXIsProcessTrusted()) fail('PILOT_MAC_ACCESSIBILITY')
+  if (req.type === 'listWindows') return { windows: enumerate(req, null) }
   if (req.type === 'observe') return observe(req)
-  if (req.type === 'focus' || req.type === 'restore') return focus(req)
+  if (req.type === 'focusWindow' || req.type === 'focus' || req.type === 'restore') return focus(req)
   const ctx = current(req)
-  if (req.type === 'type' || req.type === 'key') keyboard(req, ctx)
+  if (req.type === 'type' || req.type === 'key') {
+    if (keyboard(req, ctx)) return { ok: true, inputVerified: true }
+  }
   else pointer(req, ctx)
   return { ok: true }
 }

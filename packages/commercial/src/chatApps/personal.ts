@@ -1,6 +1,7 @@
 import { QQBot } from '@tencent-connect/qqbot-nodejs'
 import { createIlinkDirectSession } from '@openclaude/channel-wechat'
 import { InvalidBot, type Adapter, type Channel } from './protocol.js'
+import { qqReply } from './qqReply.js'
 
 export const wechat: Adapter = async (c) => {
   // The hub alone verifies the pairing and owns the current notification target.
@@ -23,6 +24,7 @@ export const wechat: Adapter = async (c) => {
       text: message.text,
       dmToken: message.contextToken,
       reply: message.reply,
+      typing: message.typing,
     }),
     saveCursor: (value) => c.cursor(value),
   })
@@ -60,13 +62,12 @@ export async function qq(
   })
   bot.on('message', async (_ctx, m) => {
     if (!ready || c.signal.aborted || m.kind !== 'c2c' || m.replyTarget.scope !== 'c2c') return
+    if (m.replyTarget.targetId !== m.senderId) return
     await c.deliver({
       id: m.messageId,
       sender: m.senderId,
       text: m.content,
-      reply: async (text) => {
-        await bot.sendText(m.replyTarget, text)
-      },
+      ...qqReply(bot, m.replyTarget, c.signal),
     })
   })
   const deadline = setTimeout(() => {

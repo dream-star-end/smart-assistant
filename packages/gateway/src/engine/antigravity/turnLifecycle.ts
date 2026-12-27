@@ -86,6 +86,8 @@ export function ensureThinkingWatcher(
   conversationId: string,
   host: AntigravityLifecycleHost,
 ): void {
+  // A resumed turn without a verified launch boundary must not replay old SQLite thinking.
+  if (ctx.requestedConversationId && !ctx.nativeBinding) return
   if (ctx.thinkingWatcher || ctx.terminal || ctx.abandoned || !ctx.projection) return
   if (!CONVERSATION_ID_RE.test(conversationId)) return
   const conversationsDir = join(ctx.projection.root, 'home', '.gemini', 'antigravity-cli', 'conversations')

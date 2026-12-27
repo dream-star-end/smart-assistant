@@ -12,6 +12,7 @@ import {
   TURN_ERROR_TAXONOMY,
   type TurnErrorCode,
 } from './turnErrorTaxonomy.js'
+import { PersonalChatContext } from './personalChatContext.js'
 import { ExpertTeamPayloadSchema } from './expertTeam.js'
 import { RoundtableHandoffPayloadSchema } from './roundtable.js'
 import { SwarmSnapshotWireSchema } from './swarmSnapshotSchema.js'
@@ -338,6 +339,8 @@ export const InboundMessage = Type.Object({
   /** Master-only, database-authoritative default workspace policy. Browser
    * input is always stripped before the master injects this field. */
   _workspaceMode: Type.Optional(SessionWorkspaceMode),
+  /** Master-owned snapshot for this turn; never accepted from clients. */
+  _chatAppsContext: Type.Optional(PersonalChatContext),
   /** Master-only chat project of this session, injected on frames routed to a
    * desktop device (selects the bound local project folder). Browser input is
    * always stripped first. */
@@ -1117,9 +1120,10 @@ export const OutboundError = Type.Object({
       (Object.keys(TURN_ERROR_TAXONOMY) as TurnErrorCode[]).map((c) => Type.Literal(c)),
     ),
   ),
-  /** Explicit server decision for a rejection that never entered a runner
-   * and cannot schedule automatic recovery. Manual retry semantics are unchanged. */
-  recoveryDisposition: Type.Optional(Type.Literal('terminal')),
+  /** Admission reason before normalization to a cross-client turn code. */
+  admissionCode: Type.Optional(Type.String({ pattern: '^[A-Z][A-Z0-9_]{0,63}$' })),
+  /** Retry eligibility does not itself authorize replay. */
+  recoveryDisposition: Type.Optional(Type.Union([Type.Literal('terminal'), Type.Literal('retryable')])),
   /** 简短人类文案,前端直接渲染。 */
   message: Type.String(),
   /** 折叠区「查看详情」内容。**不下发上游原始错误串**:原文只进服务端日志;

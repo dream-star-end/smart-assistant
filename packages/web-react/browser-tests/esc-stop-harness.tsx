@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { ToastProvider } from "../src/components/ui/Toast";
 import { Composer } from "../src/components/Composer";
 import { SessionStatusDot } from "../src/components/SessionStatusDot";
 import { useStopShortcut } from "../src/hooks/useStopShortcut";
@@ -26,4 +27,4 @@ function Harness() {
     {dialog}
   </>;
 }
-createRoot(document.getElementById("root")!).render(<Harness />);
+createRoot(document.getElementById("root")!).render(<ToastProvider><Harness /></ToastProvider>);

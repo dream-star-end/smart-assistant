@@ -12,7 +12,6 @@ import {
   MemoryDir,
   type MemoryType,
   ProjectMemoryDir,
-  ProjectMemoryLedger,
   acquireKernelFileLock,
   findStrongLexicalMemory,
   isForbiddenAutoMemoryTarget,
@@ -41,6 +40,7 @@ import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.j
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
 import { consolidation, memoryControls } from './contracts/featurePorts.js'
+import { projectBoard } from './contracts/projectBoardPort.js'
 import { bindLearningEvidence, compactProposal, type EvidenceAnchors } from './autoDreamEvidence.js'
 import { withEnhancedConsolidation } from './autoDreamEnhanced.js'
 import {
@@ -788,8 +788,7 @@ export class AutoDreamService {
   ): Promise<ProposalUpsert[]> {
     const projectId = trigger.projectId
     if (!projectId) return []
-    const { getTaskboardDb } = await import('./taskboard/db/index.js')
-    const ledger = new ProjectMemoryLedger(getTaskboardDb())
+    const ledger = await projectBoard().openProjectMemory()
     const applied: ProposalUpsert[] = []
     for (const row of planned) {
       const created = await ledger.createCandidate({
@@ -915,8 +914,7 @@ export class AutoDreamService {
     today: string,
   ): Promise<{ hit: boolean; path?: string }> {
     try {
-      const { getTaskboardDb } = await import('./taskboard/db/index.js')
-      const ledger = new ProjectMemoryLedger(getTaskboardDb())
+      const ledger = await projectBoard().openProjectMemory()
       const dir = new ProjectMemoryDir(projectId)
       for (const row of ledger.listOfficial(projectId)) {
         const read = await dir.readOfficial(row.slug, row.contentSha256)
@@ -1347,8 +1345,7 @@ async function addProjectSnapshot(
 ) {
   const { rendered, index } = snapshot
   try {
-    const { getTaskboardDb } = await import('./taskboard/db/index.js')
-    const ledger = new ProjectMemoryLedger(getTaskboardDb())
+    const ledger = await projectBoard().openProjectMemory()
     const dir = new ProjectMemoryDir(projectId)
     const official = ledger.listOfficial(projectId)
     for (const row of official) {

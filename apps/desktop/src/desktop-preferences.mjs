@@ -28,6 +28,26 @@ export async function savePermissionMode(deviceRoot, value) {
   }
 }
 
+// Remember an explicit request to connect without a project. This is not
+// permission to observe the desktop, capture a window or use other folders.
+export async function hasSessionWorkspace(deviceRoot) {
+  try { return await readFile(path.join(deviceRoot, 'session-workspace'), 'utf8') === 'enabled-v1' }
+  catch { return false }
+}
+
+export async function setSessionWorkspace(deviceRoot, enabled) {
+  const file = path.join(deviceRoot, 'session-workspace')
+  if (!enabled) return rm(file, { force: true })
+  await mkdir(deviceRoot, { recursive: true })
+  const pending = `${file}.${randomUUID()}`
+  try {
+    await writeFile(pending, 'enabled-v1', { mode: 0o600, flag: 'wx' })
+    await rename(pending, file)
+  } finally {
+    await rm(pending, { force: true }).catch(() => {})
+  }
+}
+
 // Only a short-lived opaque id crosses into the product document. A stale
 // folder click cannot remove a different entry after the list changes.
 export function createDesktopPreferencesBridge({ owner, snapshot, perform, reply }) {

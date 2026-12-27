@@ -54,11 +54,18 @@ test('deadline cancels relay transport, never reports timed-out search as no mat
     },
   }
   const timed = await handleCoreSearch(args)
-  assert.equal(timed.isError, true)
+  assert.ok(!timed.isError)
+  assert.equal(timed.telemetry?.outcome, 'skipped')
   assert.ok(aborted)
   assert.equal(timed.telemetry?.policyReason, 'core_search_timeout')
   assert.doesNotMatch(timed.content[0]!.text, /No safe/)
-  assert.match(timed.content[0]!.text, /--deep/)
+  assert.match(timed.content[0]!.text, /timed out/)
+  const partial = await handleCoreSearch({ ...args, query: 'travel preferred seating position' })
+  assert.ok(!partial.isError)
+  assert.equal(partial.telemetry?.outcome, 'hit')
+  assert.equal(partial.telemetry?.fallbackReason, 'semantic_timeout')
+  assert.match(partial.content[0]!.text, /lexical results only/)
+  assert.match(partial.content[0]!.text, /靠窗/)
   const deep = await handleCoreSearch({ ...args, deep: true })
   assert.match(deep.content[0]!.text, /靠窗/)
 })
@@ -82,14 +89,14 @@ test('offline index construction cannot spend the query clock or escape cancella
   t.mock.method(performance, 'now', () => now)
   const foreground = new SearchBudget()
   assert.equal(foreground.indexing, foreground)
-  await foreground.indexing.run(async () => { now += 1_600 })
+  await foreground.indexing.run(async () => { now += 4_600 })
   await assert.rejects(foreground.run(async () => { now += 500 }), { name: 'AbortError' })
   const offline = SearchBudget.offline()
   assert.notEqual(offline.indexing, offline)
   assert.equal(offline.indexing.signal, offline.signal)
   await offline.indexing.run(async () => { now += 5_000 })
   assert.equal(await offline.run(async () => 2), 2)
-  await assert.rejects(offline.run(async () => { now += 2_100 }), { name: 'AbortError' })
+  await assert.rejects(offline.run(async () => { now += 5_100 }), { name: 'AbortError' })
   assert.ok(offline.indexing.signal.aborted)
   const stalled = SearchBudget.offline()
   await stalled.indexing.run(async () => { now += 35_000 })
@@ -105,7 +112,7 @@ test('cold interactive calls cannot claim a miss, save late rows or start a quer
   const pending = new Promise<void>(resolve => { release = resolve })
   const started: string[] = []
   const args = {
-    agentId, query: 'preferred seat', interactive: true as const,
+    agentId, query: 'preferred seat', interactive: true as const, searchBudgetMs: 150,
     hybridIndexOptions: {
       dbPath: join(home, 'cold-interactive.db'),
       embedder: {
@@ -120,7 +127,8 @@ test('cold interactive calls cannot claim a miss, save late rows or start a quer
   }
   const first = await handleCoreSearch(args)
   release()
-  assert.equal(first.isError, true)
+  assert.ok(!first.isError)
+  assert.equal(first.telemetry?.outcome, 'skipped')
   assert.equal(first.telemetry?.policyReason, 'core_search_timeout')
   assert.doesNotMatch(first.content[0]!.text, /No safe/)
   assert.deepEqual(started, ['document'])
@@ -171,7 +179,8 @@ test('slow vector backfill preserves lexical project hits with a partial notice 
   const result = await handleProjectSearch(args)
   assert.equal(result.telemetry?.outcome, 'hit')
   assert.equal(result.telemetry?.policyReason, 'project_search_timeout')
-  assert.match(result.content[0]!.text, /--deep/)
+  assert.match(result.content[0]!.text, /lexical results only/)
+  assert.ok(!result.isError)
   assert.match(result.content[0]!.text, /靠窗/)
   assert.deepEqual(counts, ['document'])
   const next = await handleProjectSearch({ ...args, deep: true })
@@ -191,6 +200,34 @@ test('a concurrent index writer cannot leak results from outside the verified sn
     const changed = await index.search('test', 'another', { sourceSnapshot: [source] })
     assert.equal(changed.hits.length, 0)
   } finally { index.close() }
+})
+
+test('unrelated ledger changes do not discard verified project hits', async () => {
+  const db = new Database(join(home, 'taskboard.db'))
+  let changed = 0
+  try {
+    const result = await handleProjectSearch({
+      projectId, query: '靠窗', today: '2026-01-02',
+      hybridIndexOptions: {
+        dbPath: join(home, 'unrelated.db'),
+        embedder: {
+          modelId: 'mock:unrelated', dimensions: 384,
+          async embed(texts: string[], kind: 'document' | 'query') {
+            if (kind === 'query') changed = db.prepare(
+              'UPDATE tb_project_memory_official SET deprecated = 1 WHERE project_id = ? AND slug = ?',
+            ).run(projectId, 'expired.md').changes
+            return texts.map(() => Float32Array.of(1, ...new Array(383).fill(0)))
+          },
+        },
+      },
+    })
+    assert.equal(changed, 1)
+    assert.equal(result.telemetry?.outcome, 'hit')
+    assert.match(result.content[0]!.text, /靠窗/)
+  } finally {
+    db.prepare('UPDATE tb_project_memory_official SET deprecated = 0 WHERE project_id = ?').run(projectId)
+    db.close()
+  }
 })
 
 test('project deprecation during vector ranking discards the now stale excerpt', async () => {

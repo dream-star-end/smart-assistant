@@ -9,7 +9,7 @@
  *      以及(仅当模型代码用到时)生成目录文件桥:`data-oc-src` / `ocFile()` / `data-oc-download`。
  *
  *   4. 页内锚点处理:与注入位置、CSP 一起由 ./embedCsp 提供(首屏兜底也用)。
- * iframe 仍只有 `sandbox="allow-scripts"`(不同源:拿不到父页 cookie / storage / DOM)。
+ * iframe 仍只有 `sandbox="allow-scripts allow-downloads"`(不同源:拿不到父页 cookie / storage / DOM)。
  * 文件桥只给 `.openclaude/generated/` 下的文件,字节经 postMessage 交给 iframe,iframe 拿不到签名 URL。
  */
 

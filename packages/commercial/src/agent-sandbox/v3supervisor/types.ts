@@ -28,8 +28,7 @@ export const V3_INTERNAL_PROXY_URL = "http://172.30.0.1:18791";
 /** 容器内 OpenClaude gateway 监听端口(默认 18789) */
 export const V3_CONTAINER_PORT = OPENCLAUDE_CONTAINER_GATEWAY_PORT;
 
-/** active + container_internal_id IS NULL 的 grace 窗口(ms)—— young/old 二分唯一权威 */
-export const PROVISION_INFLIGHT_GRACE_MS = 15_000;
+export { PROVISION_INFLIGHT_GRACE_MS } from "../../types/containerProvision.js";
 
 /** CLAUDE_CONFIG_DIR tmpfs 挂载点(防 settings.json 残留) */
 export const V3_CONFIG_TMPFS_PATH = "/run/oc/claude-config";

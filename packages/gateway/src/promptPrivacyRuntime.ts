@@ -1,5 +1,7 @@
 /** A frozen policy belongs to one logical operation, while applied describes the actual warm process. */
 import { DEFAULT_PROMPT_PRIVACY, type PromptPrivacyPolicy, type TurnPromptProof } from '@openclaude/protocol'
+import { cancelIdlePreExpiry } from './engine/boxContextBudget.js'
+import { clearFrozenPrompt } from './promptFreeze.js'
 import { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
 import { getDesiredPromptPrivacy, promptPrivacyNeedsRestart } from './promptPrivacyDesired.js'
 export interface PromptPrivacyLifecycle {
@@ -74,4 +76,15 @@ export async function refreshRunnerPromptPrivacy(runner: PromptPrivacyRunner, se
 export async function withFreshPromptPrivacy<T>(runner: PromptPrivacyRunner, sessionId: string | undefined, operation: () => Promise<T>, lifecycle?: PromptPrivacyLifecycle): Promise<T> {
   await refreshRunnerPromptPrivacy(runner, sessionId, lifecycle)
   try { lifecycle?.assertCurrent(); return await operation() } finally { clearRunnerPromptPrivacy(runner) }
+}
+
+/** A destroyed conversation or reset native session must neither inherit a
+ * cached prompt nor run an expiry callback against its replacement. */
+export function retireRunnerPrompt(
+  home: string,
+  sessionKey: string,
+  session?: Parameters<typeof cancelIdlePreExpiry>[0],
+): void {
+  clearFrozenPrompt(home, sessionKey)
+  if (session) cancelIdlePreExpiry(session)
 }

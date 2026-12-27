@@ -630,7 +630,9 @@
       "title": "网关 HTTP/WS 接入、鉴权与分段文件传输",
       "modules": [
         "gateway-interface",
-        "gateway-file-access"
+        "gateway-file-access",
+        "gateway-file-projections",
+        "gateway-context-operations"
       ],
       "journey": "Web/桌面客户端经 HTTP 与 WebSocket 接入网关 → auth 校验 JWT 令牌并分发至 routes/*（会话 CRUD/搜索/归档、项目路由、分段上传与 Range/CAS 媒体回源）→ 客户端收到合法响应帧、分页会话列表或可断点续传的媒体流",
       "expect": "合法凭据可稳定完成会话/项目读写、大文件分片上传与 Range 媒体拉取，非法或过期令牌被明确拒绝且不泄露租户数据",
@@ -727,7 +729,8 @@
       "id": "gate-engine-execution-adapters",
       "title": "多推理引擎适配、常驻进程与流式解析",
       "modules": [
-        "gateway-engines"
+        "gateway-engines",
+        "gateway-box-resources"
       ],
       "journey": "调度层将轮次下发至 CCB / Antigravity / Codex / Cursor 等引擎适配器 → 启动或复用常驻子进程并挂载死锁守卫与流协议解析 → 向网关输出标准化的思考、文本、工具事件与用量回执",
       "expect": "各引擎适配器均可按统一事件协议产出流式响应，遇死锁或计划关闭时可安全回收进程而不拖垮网关",
@@ -814,7 +817,8 @@
       "title": "多 Agent 子任务委派、并发配额与回调回收",
       "modules": [
         "gateway-delegation",
-        "caller-identity"
+        "caller-identity",
+        "gateway-cutover-operations"
       ],
       "journey": "主 Agent 发起单任务委派或并发扇出 → 校验递归深度与并发容量配额，路由至目标引擎（Antigravity/Grok/CCB 等）并维护托管作业与取消信号 → 子任务完成后通过回调归属校验将结果与成本精确汇回父会话",
       "expect": "同步/异步委派与续跑按预期返回子任务结论，超配额或取消指令即时生效且无僵尸子作业残留",
@@ -1355,7 +1359,8 @@
         "gateway-settings",
         "gateway-transport-integrity",
         "gateway-listener-wire",
-        "gateway-session-credentials"
+        "gateway-session-credentials",
+        "gateway-bridge-request"
       ],
       "journey": "网关进程启动或收到停机信号 → gatewayBind 与 gatewayLifecycle 组装 server、gatewayPorts、eventBus、logger、metrics 与 runLog → 绑定安全监听地址暴露健康探针，停机时按序排空活跃子进程组与迟到委派",
       "expect": "监听地址绑定符合安全约束、核心事件总线与结构化日志协同工作、进程退出时彻底回收子进程组不留僵尸进程",
@@ -1426,7 +1431,8 @@
         "storage-process-settings",
         "storage-provider-http",
         "storage-marketplace-http",
-        "storage-sync-binding"
+        "storage-sync-binding",
+        "storage-session-read"
       ],
       "journey": "网关与工具层读写会话时间线、FTS 中文检索、记忆归档、产物库、技能文件或权威代际状态 → storage 通过事务锁、代际编码、Outbox 与损坏探测（probeSessionsDbCorrupt）执行原子落盘 → 重启后状态可完整恢复且无并发写撕裂",
       "expect": "SQLite 会话/记忆与文件系统技能/产物库保持事务一致性，中文 FTS 检索准确，权威代际锁防并发覆盖，库损坏可被及时探测隔离",
@@ -1619,7 +1625,8 @@
       "title": "大模型代理转发与上游账号池调度",
       "modules": [
         "llm-proxy",
-        "accounts"
+        "accounts",
+        "account-pool-inventory"
       ],
       "journey": "容器回合或外接 API 发起推理请求 → 模型路由解析、上游账号池槽位分配与容量排队 → 流式返回模型首字与完整响应，并记录上下文/缓存与用量指纹",
       "expect": "请求按策略命中健康且匹配的账号池，首字延迟与流式透传稳定，单账号限流或失活时自动回收槽位并切换候选账号",

@@ -1,13 +1,13 @@
 /**
  * P0 v2.1 PR-5b unit proofs (§4.1, §4.2, §4.3, §4.4, Exit Gates #4, #5, #7):
- *   1. Full 23-write registry inventory: 0 `riskTier: 'low'`, 3 native `WriteCapabilitySpec`
+ *   1. Full 23-write registry inventory: 8 `riskTier: 'low'`, 3 native `WriteCapabilitySpec`
  *      (`preferences.update`, `notifications.read-all`, `mcp.remote.create`) + 20 legacy writes
  *      wrapped by `legacyWriteAdapter` (`wrappedByLegacyWriteGate: true`).
  *   2. 3 migrated `WriteCapabilitySpec` cards:
  *      - `preferences.update`: separated schemas, execute never re-runs `resolvePreferencesPatch`,
- *        single-field `theme` & multi-field both L2, CAS conflict -> `failed` (`CONFLICT`).
- *      - `notifications.read-all` (+ `notifications.mark-read` L2): `count === 0` -> `CONFLICT`
- *        (0 empty receipts), `count === 1` and `count > 1` both L2, execute only marks frozen `messageIds[]`.
+ *        UI-only L1, mixed patches L2, CAS conflict -> `failed` (`CONFLICT`).
+ *      - `notifications.read-all` (+ `notifications.mark-read` L1): `count === 0` -> `CONFLICT`
+ *        (0 empty receipts), `count === 1` and `count > 1` both L1, execute only marks frozen `messageIds[]`.
  *      - `mcp.remote.create`: derived `serverId`, enforces `enabled: false` & `auth_type: 'none'`,
  *        0 external HTTP probe calls, rejects private/ambiguous/userinfo URLs, preview & receipt
  *        never echo untrusted raw path/query/userinfo.
@@ -132,7 +132,7 @@ async function prepareChallengeConfirm(
   return { prepared, detail, proof, confirmed }
 }
 
-test('1. all 23 writes have 0 low-tier ops and all enter the public policy gate (3 native WriteCapabilitySpec + 20 legacyWriteAdapter)', () => {
+test('1. all 23 writes have 8 low-tier ops and all enter the public policy gate (3 native WriteCapabilitySpec + 20 legacyWriteAdapter)', () => {
   const runner: QueryRunner = {
     query: async () => ({ rows: [], rowCount: 0, command: '', oid: 0, fields: [] }),
   }
@@ -150,13 +150,11 @@ test('1. all 23 writes have 0 low-tier ops and all enter the public policy gate 
   assert.equal(reads.length, 30)
   assert.equal(writes.length, 23)
 
-  // Zero static `low` across all 23 writes
-  const lowWrites = writes.filter(op => (op.riskTier ?? 'medium') === 'low')
-  assert.deepEqual(
-    lowWrites.map(op => op.id),
-    [],
-    'no write operation may retain static riskTier=low in PR-5b',
-  )
+  const lowIds = writes.filter(op => op.riskTier === 'low').map(op => op.id).sort()
+  assert.deepEqual(lowIds, [
+    'notifications.mark-read', 'notifications.read-all', 'preferences.update',
+    'projects.create', 'projects.restore', 'projects.update', 'sessions.archive.update', 'sessions.project.move',
+  ])
 
   // Exact 3 native WriteCapabilitySpec cards
   const nativeIds = writes
@@ -181,7 +179,7 @@ test('1. all 23 writes have 0 low-tier ops and all enter the public policy gate 
     assert.equal(isProtectedWriteOperation(w), true, `${w.id} must be protected`)
     const meta = registry.getOperationSecurityMeta(w.id)
     assert.ok(meta, `missing security meta for ${w.id}`)
-    assert.notEqual(meta.riskTier, 'low', `${w.id} meta riskTier must not be low`)
+    assert.equal(meta.riskTier, w.riskTier)
     assert.ok(meta.policyId && meta.policyId.length > 0, `${w.id} must carry policyId`)
   }
 
@@ -220,10 +218,14 @@ test('1. all 23 writes have 0 low-tier ops and all enter the public policy gate 
   assert.equal(wrappedLow?.riskTier, 'medium')
   assert.equal(wrappedLow?.wrappedByLegacyWriteGate, true)
   assert.equal(wrappedLow?.resolveRiskTier?.(USER_ACTOR, {}), 'medium')
+  const [high] = wrapLegacyWriteOperations([{
+    ...syntheticLow, id: 'sessions.delete', riskTier: 'high', resolveRiskTier: () => 'low',
+  }])
+  assert.equal(high?.resolveRiskTier?.(USER_ACTOR, {}), 'high')
 })
 
-test('2. Card #1 preferences.update: separated schemas, no re-normalization on execute, single-field theme & multi-field L2, CAS conflict', async t => {
-  assert.equal(resolvePreferencesRiskTier({ theme: 'dark' }), 'medium')
+test('2. Card #1 preferences.update: separated schemas, no re-normalization on execute, theme L1 & mixed patch L2, CAS conflict', async t => {
+  assert.equal(resolvePreferencesRiskTier({ theme: 'dark' }), 'low')
   assert.equal(resolvePreferencesRiskTier({ theme: 'dark', notify_email: false }), 'medium')
 
   // Public schema rejects frozen envelope; frozen schema rejects raw un-normalized input
@@ -269,8 +271,8 @@ test('2. Card #1 preferences.update: separated schemas, no re-normalization on e
 
   const { service } = makeTempService(t, ops)
 
-  // Single-field theme and multi-field both reject applyDirect with 0 writes
-  for (const args of [{ theme: 'dark' }, { theme: 'dark', notify_email: false }]) {
+  // External settings still require confirmation, even alongside UI fields.
+  for (const args of [{ notify_email: true }, { theme: 'dark', notify_email: false }]) {
     await assert.rejects(
       service.applyDirect(USER_ACTOR, 'preferences.update', args, randomUUID()),
       (e: unknown) => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
@@ -326,7 +328,7 @@ test('2. Card #1 preferences.update: separated schemas, no re-normalization on e
   assert.equal(writes, 1)
 })
 
-test('3. Card #2 notifications.read-all & notifications.mark-read: 0->CONFLICT, 1 & >1 both L2, only marks frozen messageIds[]', async t => {
+test('3. Card #2 notifications.read-all & notifications.mark-read: 0->CONFLICT, 1 & >1 both L1, only marks frozen messageIds[]', async t => {
   let unread = [{ id: '19', version: '1' }, { id: '20', version: '1' }]
   let snapshotCalls = 0
   const markedBatches: Array<Array<{ id: string; version: string }>> = []
@@ -363,43 +365,20 @@ test('3. Card #2 notifications.read-all & notifications.mark-read: 0->CONFLICT, 
   )
   assert.equal(markedBatches.length, 0)
 
-  // count === 1 is L2 (applyDirect rejected)
   unread = [savedUnread[0]!]
-  await assert.rejects(
-    service.applyDirect(USER_ACTOR, 'notifications.read-all', {}, randomUUID()),
-    (e: unknown) => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  assert.equal(markedBatches.length, 0)
-
-  // notifications.mark-read is also L2 (applyDirect rejected, prepare+confirm succeeds)
-  await assert.rejects(
-    service.applyDirect(USER_ACTOR, 'notifications.mark-read', { messageId: '19' }, randomUUID()),
-    (e: unknown) => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
-  const singleMarkFlow = await prepareChallengeConfirm(
-    service,
-    USER_ACTOR,
-    USER_PRINCIPAL,
-    'notifications.mark-read',
-    { messageId: '19' },
-  )
-  assert.equal(singleMarkFlow.detail.preview?.riskTier, 'medium')
-  assert.equal('state' in singleMarkFlow.confirmed && singleMarkFlow.confirmed.state, 'succeeded')
+  const single = await service.applyDirect(USER_ACTOR, 'notifications.mark-read', { messageId: '19' }, randomUUID())
+  assert.equal(single.state, 'succeeded')
   assert.deepEqual(markedBatches[0], [{ id: '19', version: '1' }])
 
-  // count > 1 is L2; prepare freezes ['19', '20']; new notification '21' added before confirm must NOT be marked
+  // Optional prepare still freezes only the messages present at preparation time.
   unread = [...savedUnread]
-  await assert.rejects(
-    service.applyDirect(USER_ACTOR, 'notifications.read-all', {}, randomUUID()),
-    (e: unknown) => e instanceof SystemOperationRejected && e.code === 'CONFIRMATION_REQUIRED',
-  )
   const snapshotsBefore = snapshotCalls
   const prepAll = await service.prepare(USER_ACTOR, 'notifications.read-all', {}, randomUUID())
   const snapshotsAfterPrepare = snapshotCalls
   assert.ok(snapshotsAfterPrepare > snapshotsBefore)
   unread.push({ id: '21', version: '1' }) // arrives after prepare!
   const detAll = await service.detail(USER_ACTOR.userId, prepAll.id)
-  assert.equal(detAll.preview?.riskTier, 'medium')
+  assert.equal(detAll.preview?.riskTier, 'low')
   const devAll = randomUUID()
   const chalAll = await service.challenge(USER_PRINCIPAL, prepAll.id, devAll, detAll.previewHash)
   const confAll = await service.confirm(USER_PRINCIPAL, prepAll.id, {
@@ -413,6 +392,12 @@ test('3. Card #2 notifications.read-all & notifications.mark-read: 0->CONFLICT, 
     { id: '19', version: '1' },
     { id: '20', version: '1' },
   ])
+  for (const messages of [savedUnread.slice(0, 1), savedUnread]) {
+    unread = messages
+    const all = await service.applyDirect(USER_ACTOR, 'notifications.read-all', {}, randomUUID())
+    assert.equal(all.state, 'succeeded')
+    assert.deepEqual(markedBatches.at(-1), messages)
+  }
 })
 
 test('4. Card #3 mcp.remote.create: derived serverId, enabled=false & auth_type=none, 0 probe fetch, SSRF/userinfo rejection, sanitized preview/receipt', async t => {

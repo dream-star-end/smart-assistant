@@ -62,9 +62,28 @@ import {
 /** OAuth(Anthropic 官方账号池)虚拟 provider —— 与 0143 fn_model_catalog_provider 的 'anthropic' 同源。 */
 export const OAUTH_PROVIDER_ID = "anthropic";
 
+// Every virtual CCB provider declares its model-pair restriction alongside
+// its registration. A plain OAuth provider imposes no additional pair rule.
+const virtualCcbProviders = new Map<string, {
+  pairError?: (model: string, upstream: string | null | undefined) => string | null;
+}>([
+  [OAUTH_PROVIDER_ID, {}],
+  ["box_cli", {
+    pairError: (model: string, upstream: string | null | undefined) => isBoxApiModelPair(model, upstream)
+      ? null
+      : `box_cli 仅接线 ${BOX_API_MODELS.map((m) => `${m.id} → ${m.upstreamModel}`).join("、")}`,
+  }],
+]);
+
+function catalogPairError(v: CatalogVersionInput): string | null {
+  if (v.provider_id === null) return null;
+  const provider = virtualCcbProviders.get(v.provider_id);
+  return provider?.pairError?.(v.model_id, v.upstream_model_id) ?? null;
+}
+
 /** engine='ccb' 合法 provider_id 集:静态 key、OAuth 与受内部旗门保护的 Box CLI。 */
 export function ccbProviderIds(): string[] {
-  return [...STATIC_KEY_PROVIDERS.map((p) => p.id), OAUTH_PROVIDER_ID, "box_cli"];
+  return [...STATIC_KEY_PROVIDERS.map((p) => p.id), ...virtualCcbProviders.keys()];
 }
 
 /** engine='codex' 合法 provider_id 集:codex 虚拟条目(ChatGPT OAuth 池 + 容器 loopback relay)。 */
@@ -265,9 +284,8 @@ export function validateVersionSemantics(
       `provider_id='${providerId ?? "null"}' ∉ engine='${engine}' 的服务端机制集 [${allowed.join(",")}]`,
     );
   }
-  if (providerId === "box_cli" && !isBoxApiModelPair(modelId, v.upstream_model_id)) {
-    out.push(`box_cli 仅接线 ${BOX_API_MODELS.map((m) => `${m.id} → ${m.upstreamModel}`).join("、")}`);
-  }
+  const pairError = catalogPairError(v);
+  if (pairError) out.push(pairError);
 
   // ② capability ⊆ provider 机制上限(codex engine 不走 anthropic proxy 机制,跳过)
   if (mechanism?.kind === "proxy" && providerId !== null && allowed.includes(providerId)) {

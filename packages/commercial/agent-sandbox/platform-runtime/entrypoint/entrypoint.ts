@@ -573,6 +573,7 @@ const PLATFORM_BIN_DIR = "/run/oc/platform/current/bin";
 const USER_PLATFORM_BIN_DIR = "/home/agent/.local/bin";
 const SYSTEM_PLATFORM_BIN_DIR = "/usr/local/bin";
 const PLATFORM_LINKED_CLIS = [
+  "oc-archive",
   "oc-plugin",
   "oc-ocr",
   "oc-h3",

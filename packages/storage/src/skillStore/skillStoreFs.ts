@@ -27,22 +27,22 @@ import {
 import { SkillStoreReader } from './skillStoreReader.js'
 
 export class SkillStore extends SkillStoreReader {
-  private async anyAgentSeedHas(name: string): Promise<boolean> {
-    if (!validateSkillName(name).ok) return false
+  private async agentSeedOwner(name: string): Promise<string | undefined> {
+    if (!validateSkillName(name).ok) return undefined
     const agentsDir = this.storagePaths.agentsDir
-    if (!existsSync(agentsDir)) return false
+    if (!existsSync(agentsDir)) return undefined
     let entries: Dirent[]
     try {
       entries = await readdir(agentsDir, { withFileTypes: true })
     } catch {
-      return false
+      return undefined
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue
       if (!VALID_AGENT_ID_RE.test(entry.name)) continue
-      if (await this.rootHas(this.storagePaths.agentSeedSkillsDir(entry.name), name)) return true
+      if (await this.rootHas(this.storagePaths.agentSeedSkillsDir(entry.name), name)) return entry.name
     }
-    return false
+    return undefined
   }
 
   private async ensureWriteRoot(): Promise<{ ok: boolean; error?: string }> {
@@ -147,10 +147,11 @@ export class SkillStore extends SkillStoreReader {
         error: `name '${meta.name}' reserved for platform agent-seed skill — choose a different name`,
       }
     }
-    if (this.writesToShared && (await this.anyAgentSeedHas(meta.name))) {
+    const seedOwner = this.writesToShared ? await this.agentSeedOwner(meta.name) : undefined
+    if (seedOwner) {
       return {
         ok: false,
-        error: `name '${meta.name}' reserved for a platform agent-seed skill — choose a different name`,
+        error: `name '${meta.name}' reserved for a platform agent-seed skill (agent: ${seedOwner}) — choose a different name`,
       }
     }
     if (!meta.description || meta.description.length > MAX_SKILL_DESCRIPTION_LENGTH) {

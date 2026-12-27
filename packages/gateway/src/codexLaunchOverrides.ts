@@ -3,7 +3,6 @@ import { mcpEndpointProbeSettings, memoryMcpLaunchSettings, baselineSkillsEnv, c
 import { configuredDelegateMcpBudgetEnvironment } from './contracts/engineMcpBudget.js'
 import { systemHelpEnvironment } from './contracts/engineSystemHelp.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
-import { paths } from '@openclaude/storage/paths'
 import {
   identityCompatEnvironment,
   isProjectSearchEnabled,
@@ -48,16 +47,14 @@ import { resolve } from 'node:path'
 import { createLogger } from './logger.js'
 import { issueDelegateContextToken } from './callerIdentity.js'
 import { modelHintAppliedTotal } from './metrics.js'
-import { persistRunContextSnapshot } from './runContextPersist.js'
-import { buildPromptContext, type IntelligentUiApplied, PLATFORM_MCP_TOOL_NAMES, resolvePromptUserRole } from './promptSlots.js'
+import { PLATFORM_MCP_TOOL_NAMES } from './contracts/platformToolNames.js'
+import { bindLaunchPrompt, buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { ADVISOR_READ_ONLY_MCP_TOOLS, ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 import { buildAdvisorReadOnlyArgs } from './engine/codexAdvisorReadOnly.js'
-import { applyPromptFreeze, recordPromptFreezeEvalEvent, resolvePromptFreezeMode } from './promptFreeze.js'
 import type { RecallCatalog } from './engine/astraTurnRecall.js'
 import { isPersonalAstra } from './engine/codexShared.js'
 import { resolveProjectedMcpServers, toCodexMcpServerKey } from './engine/mcpProjectionHelper.js'
-import { getPlatformPrompt } from './platformPrompts.js'
 import { resolveMcpMemoryLaunch } from './engine/memoryMcpLaunch.js'
 import {
   OPENCLAUDE_REMOTE_MCP_CODEX_ID,
@@ -437,45 +434,14 @@ export async function buildCodexLaunchOverrides(
     projectId: ctx.projectId,
     frozenProjectContext: ctx.frozenProjectContext,
   })
-  const preamble = assistantOrchestrator ? '' : getPlatformPrompt('codex-preamble', CODEX_PREAMBLE)
-  let platformResult = fresh
-  if (progressive && ctx.sessionKey) {
-    try {
-      const home = ctx.openclaudeHome || paths.home
-      const mode = resolvePromptFreezeMode(home)
-      if (mode !== 'off') {
-        // Explicit intent invalidates immediately. Never key on spawn paths,
-        // volatile environment probes, directory contents or usage rankings.
-        const inputs = {
-          profile: 'codex-static-first-v1', agentId: ctx.agentId, model: ctx.model,
-          provider: ctx.provider ?? 'codex-native', effortLevel: ctx.effortLevel,
-          cacheLayout, progressive, readOnly: !!ctx.readOnly, assistantOrchestrator, availableMcpTools,
-          promptPolicyFingerprint: fresh.promptPolicyFingerprint,
-          intelligentUiApplied: fresh.intelligentUi ?? false,
-          projectId: fresh.boundProjectId ?? ctx.projectId,
-          frozen: fresh.frozenProjectContext, repo: ctx.repoSnapshot, cwd: ctx.cwd,
-          identity: ctx.identityCompat?.fingerprint, persona: ctx.persona, sessionId: ctx.sessionId,
-          role: resolvePromptUserRole(), preamble,
-        }
-        const outcome = applyPromptFreeze({
-          home, sessionKey: ctx.sessionKey, mode,
-          inputsKey: createHash('sha256').update(JSON.stringify(inputs)).digest('hex'),
-          fresh: { content: fresh.content, contentSha256: fresh.contentSha256,
-            applied: fresh.applied, frozenProjectContext: fresh.frozenProjectContext },
-        })
-        platformResult = { ...fresh, ...outcome.chosen }
-        recordPromptFreezeEvalEvent({ sessionKey: ctx.sessionKey, agentId: ctx.agentId, inputs, outcome })
-      }
-    } catch {
-      overridesLog.warn('codex prompt freeze unavailable; using fresh prompt')
-    }
-  }
+  const { platform: platformResult, preamble, persistRunContextSnapshot } = bindLaunchPrompt(fresh, {
+    ctx, cacheLayout, progressive, assistantOrchestrator, availableMcpTools,
+    fallbackPreamble: CODEX_PREAMBLE,
+    onFreezeError: () => overridesLog.warn('codex prompt freeze unavailable; using fresh prompt'),
+  })
   const instructionsContent = preamble + platformResult.content
   await persistRunContextSnapshot({
     descriptor: ctx.runContext,
-    applied: platformResult.applied,
-    promptContentSha256: platformResult.contentSha256,
-    frozen: platformResult.frozenProjectContext,
     cwd: ctx.cwd ?? ctx.repoSnapshot?.workspaceDir ?? null,
     cwdSource: ctx.repoSnapshot?.status === 'ready' && ctx.repoSnapshot.workspaceDir
       ? 'session_repo'

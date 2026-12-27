@@ -23,6 +23,7 @@ import {
   handleMarketplaceUnlist,
   handleMarketplaceWithdrawPublish,
 } from '../../../marketplace/marketplaceRoutes.js'
+import { prepareConnectorPublish } from '../../../connectors/spec/publishConnectorPipeline.js'
 import { prepareSearchEmbedding } from '../../../openai/platformSkillEmbedding.js'
 import { handleMarketplaceSearch } from '../../../marketplace/marketplaceSearch.js'
 import type { CommercialHttpDeps, Route } from '../shared.js'
@@ -57,7 +58,7 @@ export function buildMarketplaceRoutes(deps: CommercialHttpDeps): Route[] {
     {
       method: 'POST',
       path: '/api/marketplace/connector/publish',
-      handler: (req, res) => handleMarketplaceConnectorPublish(req, res, deps),
+      handler: (req, res) => handleMarketplaceConnectorPublish(req, res, deps, prepareConnectorPublish),
     },
     {
       method: 'GET',

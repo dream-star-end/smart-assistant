@@ -2,17 +2,26 @@ import { isAllowedDelegateModel, isCodexManagedProbeModel } from '@openclaude/pr
 import { isTopLevelCollabAgent, isTopLevelInteractiveSessionKey } from '../contracts/engineCollaboration.js'
 import { resolveMemberDelegationsPerTurn } from '../gatewayRuntimeSettings.js'
 import type { DelegateRuntimeHost } from '../delegate/runtimeTypes.js'
+import { createLogger } from '../logger.js'
 import { nativeRuns } from './nativeRuns.js'
 import { observeNativeDelegation } from './nativeDelegation.js'
 import { spawnCall } from './codexManagedWire.js'
 
 type Fields = Record<string, unknown>
 export const CODEX_CONTROL_CLI = '0.180.0'
-/** Verified Codex CLI versions for managed spawn hooks (keeps 0.177.3 for un-recycled containers). */
-export const CODEX_CONTROL_CLI_ALLOWLIST: ReadonlySet<string> = new Set([
-  '0.177.3',
-  CODEX_CONTROL_CLI,
-])
+const log = createLogger({ module: 'codexManagedAdmission' })
+
+// Stable releases >= 0.177.3. Build metadata does not affect precedence.
+function supportsManagedHooks(version: string): boolean {
+  const match = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version)
+  if (!match) return false
+  const major = Number(match[1])
+  const minor = Number(match[2])
+  const patch = Number(match[3])
+  return [major, minor, patch].every(Number.isSafeInteger) &&
+    (major > 0 || minor > 177 || (minor === 177 && patch >= 3))
+}
+
 const systemPath = '/etc/codex/requirements.toml'
 
 // Only delegation can start or wake another worker. Execution permissions,
@@ -24,21 +33,33 @@ const delegationMatcher = '^collaboration(spawn_agent|followup_task|send_message
  * without onFailure:block will let the native tool run. */
 export function managedSpawnVerified(version: string, command: string, cwd: string,
                                      requirements: unknown, listing: unknown): boolean {
-  if (!CODEX_CONTROL_CLI_ALLOWLIST.has(version) || !command || !cwd) return false
+  const reject = (reason: string): false => {
+    log.warn('codex managed hook verification failed', { reason })
+    return false
+  }
+  if (!supportsManagedHooks(version)) return reject('requires stable CLI >= 0.177.3')
+  if (!command || !cwd) return reject('missing command or working directory')
   const raw = (requirements as { hooks?: { PreToolUse?: unknown } })?.hooks?.PreToolUse
-  if (!Array.isArray(raw) || raw.length !== 1 || raw[0]?.matcher !== delegationMatcher ||
-      !Array.isArray(raw[0].hooks) || raw[0].hooks.length !== 1) return false
-  const rule = raw[0].hooks[0]
-  if (rule?.type !== 'command' || rule.command !== command || rule.async !== false ||
-      rule.onFailure !== 'block' || rule.timeoutSec !== 3) return false
+  if (!Array.isArray(raw)) return reject('missing PreToolUse requirements')
+  const rules = raw.flatMap(group =>
+    group?.matcher === delegationMatcher && Array.isArray(group.hooks)
+      ? group.hooks.filter((rule: Fields) => rule?.command === command) : [])
+  if (rules.length !== 1) return reject('missing or duplicate delegation rule')
+  const rule = rules[0]
+  if (rule.type !== 'command' || rule.async !== false || rule.onFailure !== 'block' || rule.timeoutSec !== 3) {
+    return reject('delegation rule must be synchronous and fail closed with a 3s timeout')
+  }
   const data = (listing as { data?: unknown })?.data
-  if (!Array.isArray(data) || data.length !== 1 || data[0]?.cwd !== cwd || !Array.isArray(data[0].hooks)) return false
-  const loaded = data[0].hooks.filter((h: Fields) => h?.eventName === 'preToolUse' &&
-    h.matcher === delegationMatcher && h.command === command)
+  if (!Array.isArray(data)) return reject('missing loaded hooks')
+  const loaded = data.flatMap(entry => entry?.cwd === cwd && Array.isArray(entry.hooks)
+    ? entry.hooks.filter((h: Fields) => h?.eventName === 'preToolUse' &&
+      h.matcher === delegationMatcher && h.command === command) : [])
+  if (loaded.length !== 1) return reject('missing or duplicate loaded delegation hook for cwd')
   const h = loaded[0]
-  return loaded.length === 1 && h.enabled === true && h.isManaged === true && h.source === 'system' &&
-    h.trustStatus === 'managed' && h.sourcePath === systemPath && h.async === false &&
-    h.timeoutSec === 3 && h.handlerType === 'command' && h.command === command
+  if (h.enabled !== true || h.isManaged !== true || h.source !== 'system' ||
+      h.trustStatus !== 'managed' || h.sourcePath !== systemPath || h.async !== false ||
+      h.timeoutSec !== 3 || h.handlerType !== 'command') return reject('untrusted or inactive delegation hook')
+  return true
 }
 
 export type CodexManagedScope = {

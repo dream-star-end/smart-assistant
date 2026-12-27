@@ -14,7 +14,7 @@ export const BOX_MCP_SERVER = "ocbridge";
  * `tN` form, or the client tool's own name (OCV5-300). With the
  * `mcp__ocbridge__` prefix the full name stays within 64 characters. */
 export const BOX_MCP_ALIAS = /^(?:t[0-9]{1,3}|[A-Za-z0-9_-]{1,48})$/;
-export const BOX_MCP_TOOL_NAME = /^mcp__ocbridge__(?:t[0-9]{1,3}|[A-Za-z0-9_-]{1,48})$/;
+export { BOX_MCP_TOOL_NAME } from "../../billing/boxJournalEvidence.js";
 const NATURAL_ALIAS = /^[A-Za-z0-9_-]{1,48}$/;
 const OPAQUE_ALIAS = /^t[0-9]{1,3}$/;
 

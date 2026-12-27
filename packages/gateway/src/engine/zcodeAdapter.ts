@@ -39,9 +39,8 @@ import { classifyRunError } from '../execEnv/errorClassify.js'
 import { createLogger } from '../logger.js'
 import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWithin } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
-import { persistRunContextSnapshot } from '../runContextPersist.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
+import { bindLaunchPrompt, buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import {
   buildResumedEnvelopeInputsKey,
@@ -123,6 +122,7 @@ interface ZcodeTurnContext {
   spawnedWithResume: boolean
   staleResumeRetried: boolean
   artifacts: ZcodePlatformArtifacts | null
+  hookJournalWarned?: boolean
   hookOffset: number
   hookCarry: string
   hookTimer: NodeJS.Timeout | null
@@ -605,7 +605,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     cwdDecision?: { source: 'project_workspace' | 'session_repo' | 'default'; sessionRepoOverlay: boolean },
   ): Promise<{ prefix: string; inputsKey: string | null; platformBytes: number }> {
     try {
-      const platform = await buildPromptContext({
+      const { platform, persistRunContextSnapshot } = bindLaunchPrompt(await buildPromptContext({
         agentId: this.opts.agentId,
         sessionKey: this.opts.sessionKey,
         persona: this.opts.persona,
@@ -617,12 +617,9 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
         skillEvalDraft: this.opts.skillEvalDraft,
         sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
         projectId: this.opts.projectId,
-      })
+      }))
       await persistRunContextSnapshot({
         descriptor: this.opts.runContext,
-        applied: platform.applied,
-        promptContentSha256: platform.contentSha256,
-        frozen: platform.frozenProjectContext,
         cwd,
         cwdSource: cwdDecision?.source ?? (this.opts.projectId ? 'project_workspace' : 'default'),
         sessionRepoOverlay: cwdDecision?.sessionRepoOverlay ?? false,
@@ -828,6 +825,12 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     const journal = ctx.artifacts?.hookJournalFile
     if (!journal || !existsSync(journal)) return
     const size = statSync(journal).size
+    if (size >= ZCODE_HOOK_MAX_JOURNAL_BYTES && !ctx.hookJournalWarned) {
+      ctx.hookJournalWarned = true
+      log.warn('zcode hook journal limit reached; further hook events may be omitted', {
+        sessionKey: this.opts.sessionKey, bytes: size,
+      })
+    }
     if (size < ctx.hookOffset || size > ZCODE_HOOK_MAX_JOURNAL_BYTES) return
     if (size === ctx.hookOffset) return
     const length = size - ctx.hookOffset

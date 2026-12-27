@@ -27,7 +27,7 @@
 import { requestAccountProfile } from '../transport/accountHttp.js'
 import type { Dispatcher } from "undici";
 
-import { isUuidLike } from "../http/proxy/shared.js";
+import { isUuidLike } from "../types/anthropicAccountId.js";
 
 export { PROFILE_ENDPOINT } from '../transport/accountHttp.js'
 

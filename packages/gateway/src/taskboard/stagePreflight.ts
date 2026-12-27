@@ -9,10 +9,11 @@ import {
   resolveRuntimeExecutionAgent,
 } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from '@openclaude/protocol'
-import { DELEGATE_DEFAULT_PREFERRED_MODELS } from '../delegatePolicy.js'
-import { resolveLocalExecutionIfEnforced } from '../localExecution.js'
-import { isEngineLocalTurnExempt } from '../modelAuthority.js'
-import { ModelCatalogUnavailableError } from '../modelCatalogClient.js'
+import { DELEGATE_DEFAULT_PREFERRED_MODELS } from '../contracts/inboundModels.js'
+import type { LocalExecutionPort } from '../contracts/gatewayPorts.js'
+import { resolveGatewayPort } from '../gatewayTypes.js'
+import { isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
+import { ModelCatalogUnavailableError } from '../contracts/executionRejection.js'
 import type { PipelineStage } from './domain.js'
 
 export type TaskboardExecutionSpec = Pick<PipelineStage, 'kind' | 'agentId' | 'model'>
@@ -51,7 +52,7 @@ export function createTaskboardPreflight(deps: {
   defaultModel?: string | null
   getIdentityProjection?: typeof fetchIdentityCompatProjection
   resolveIdentityAgent?: typeof resolveRuntimeExecutionAgent
-  resolveExecution?: typeof resolveLocalExecutionIfEnforced
+  resolveExecution?: LocalExecutionPort['resolveLocalExecutionIfEnforced']
   env?: NodeJS.ProcessEnv
 }): TaskboardPreflight {
   return async (stages) => {
@@ -105,7 +106,9 @@ export function createTaskboardPreflight(deps: {
       const explicitStageModel = stage.model || undefined
       const hasAgentDefault = Boolean(agent.model && agent.model !== AGENT_MODEL_AUTO)
       try {
-        await (deps.resolveExecution ?? resolveLocalExecutionIfEnforced)({
+        const resolveExecution = deps.resolveExecution ??
+          resolveGatewayPort<LocalExecutionPort>('localExecution').resolveLocalExecutionIfEnforced
+        await resolveExecution({
           agent: explicitStageModel ? { ...agent, model: explicitStageModel } : agent,
           kind: 'billed_delegate',
           model: explicitStageModel,

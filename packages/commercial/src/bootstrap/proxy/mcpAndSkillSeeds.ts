@@ -3,6 +3,7 @@
  * routes, and background default-connectors seeding.
  */
 import { seedDefaultConnectors } from "../../connectors/declarativeSeed.js";
+import { approveMarketplaceConnectorVersionWithRunner } from "../../marketplace/connectorReview.js";
 import { getPool } from "../../db/index.js";
 import {
   isAutoDreamOptimizerInternalPath,
@@ -222,7 +223,7 @@ export function assembleMcpAndSkillHandlers(
 export function seedDefaultConnectorsInBackground(): void {
   void (async () => {
     try {
-      const seeded = await seedDefaultConnectors(getPool());
+      const seeded = await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner);
       // eslint-disable-next-line no-console
       console.log("[commercial] default connectors seed:", JSON.stringify(seeded));
     } catch (err) {

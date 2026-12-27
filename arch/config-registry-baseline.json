@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 100,
-    "totalCount": 300,
+    "totalEntries": 98,
+    "totalCount": 292,
     "byRule": {
-      "CFG-NEW-HARDCODED-MODEL": 300
+      "CFG-NEW-HARDCODED-MODEL": 292
     },
     "directProcessEnvNonEntrypoint": 377
   },
@@ -26,7 +26,6 @@
     "packages/commercial/src/admin/zcodeCanonicalSwitch.ts|CFG-NEW-HARDCODED-MODEL": 4,
     "packages/commercial/src/agent-sandbox/v3supervisor.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/auth/userModelAuthz.ts|CFG-NEW-HARDCODED-MODEL": 1,
-    "packages/commercial/src/billing/autoDreamModels.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/commercial/src/billing/imageModels.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/billing/modelAvailability.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/commercial/src/billing/pricing.ts|CFG-NEW-HARDCODED-MODEL": 9,
@@ -62,7 +61,6 @@
     "packages/commercial/src/ws/bridge/laneZcode.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/ws/bridge/outboundExternalBilling.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/commercial/src/ws/voiceTranscribe.ts|CFG-NEW-HARDCODED-MODEL": 2,
-    "packages/gateway/src/agentHandlers.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/gateway/src/cc5SshHost.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/gateway/src/ccbContextObservation.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/gateway/src/engine/codexShared.ts|CFG-NEW-HARDCODED-MODEL": 1,
@@ -80,7 +78,7 @@
     "packages/gateway/src/roundtable/rosterBuilder.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/gateway/src/skillTrain.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/gateway/src/subprocessRunner.ts|CFG-NEW-HARDCODED-MODEL": 2,
-    "packages/gateway/src/subprocessSpawnConfig.ts|CFG-NEW-HARDCODED-MODEL": 3,
+    "packages/gateway/src/subprocessSpawnConfig.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/gateway/src/teamMode.ts|CFG-NEW-HARDCODED-MODEL": 4,
     "packages/protocol/src/antigravityFailover.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/protocol/src/boxApiModels.ts|CFG-NEW-HARDCODED-MODEL": 7,

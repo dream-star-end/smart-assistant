@@ -9,6 +9,7 @@ import { ToastProvider } from './components/ui'
 import { byteCacheKey, imageByteCache } from './lib/chat/imageBytes'
 import { createMemoryImageDiskBackend, imageDiskCache } from './lib/chat/imageDiskCache'
 import { setAuthHint } from './lib/authHint'
+import { teardownComposerDrafts } from './lib/composerDraft'
 import { prefetchMarkdownImpl } from './components/Markdown'
 import { loadBeforeAll } from './test/moduleLoad'
 import { preloadToolBody } from './components/tool/lazyToolBody'
@@ -297,6 +298,10 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  // Unmount flushes the last editor into sessionStorage. Give each app
+  // fixture an independent login, including the in-memory draft queue.
+  teardownComposerDrafts('u1')
+  teardownComposerDrafts('u2')
   imageDiskCache.setBackendForTest(null)
   imageByteCache.clear({ clearPersistent: true })
   vi.unstubAllGlobals()
@@ -2296,6 +2301,42 @@ describe('Aurora v5 — desktop enroll 特判', () => {
     expect(screen.queryByRole('heading', { name: '授权这台电脑' })).not.toBeInTheDocument()
   })
 })
+
+test('桌面助手只把本机的文字交给主输入框，未连通时保留草稿且不覆盖', async () => {
+  vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('ClarvyDesktop/0.7.0 (win32; x64) ClarvyLocal/1')
+  const fallback = routedFetch() as unknown as typeof fetch
+  fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
+    if (String(url).includes('/api/auth/refresh')) return REFRESH_OK
+    if (String(url).includes('/api/desktop/devices')) return okJson({
+      local_mode_available: true, active_routing_mode: 'desktop', kill_switch: false,
+      native_local: { version: 1, account: 'u1', device_id: 'pc', state: 'ready' },
+      devices: [{ id: 'pc', public_name: '我的电脑', online: true, routing_mode: 'desktop', project_roots: [] }],
+    })
+    return fallback(url, init)
+  }) as unknown as FetchMock
+  vi.stubGlobal('fetch', fetchMock as unknown as typeof fetch)
+  setAuthHint()
+  const receipts: string[] = []
+  const onReceipt = (event: Event) => receipts.push((event as CustomEvent).detail.status)
+  window.addEventListener('clarvy:computer-receipt', onReceipt)
+  const request = (id: string, text: string) => window.dispatchEvent(new CustomEvent('clarvy:computer-input', {
+    detail: { account: 'u1', deviceId: 'pc', requestId: id, intent: 'act', text },
+  }))
+  try {
+    render(<App />)
+    const textarea = await screen.findByPlaceholderText('和「全能助手」对话…')
+    await waitFor(() => expect(textarea).not.toBeDisabled())
+    await screen.findByTestId('chat-header-execution')
+    expect(textarea).toHaveValue('')
+    await act(async () => { request('pc-first', '打开记事本') })
+    expect(textarea).toHaveValue('打开记事本')
+    await act(async () => { request('pc-second', '打开计算器') })
+    expect(textarea).toHaveValue('打开记事本')
+    expect(receipts).toEqual(['staged', 'rejected'])
+  } finally {
+    window.removeEventListener('clarvy:computer-receipt', onReceipt)
+  }
+}, 20000)
 
 describe('Aurora v5 — 项目主页(P1 review)', () => {
   test('桌面版项目按钮先选文件夹，不建占位项；原生绑定和服务端读回后再打开项目输入框', async () => {

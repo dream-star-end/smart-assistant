@@ -3,6 +3,7 @@
 // Center DAG WorkflowCanvas or editable StudioTimelineEditor +
 // Right collapsible Live Director Copilot with 6 bidirectional Studio Intelligent UI cards.
 
+import { useConfirm } from "../ui/ConfirmDialog";
 import {
   Activity,
   Clapperboard,
@@ -349,6 +350,7 @@ function ProjectTitleRenameRow({
 }
 
 export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
+  const [confirm, confirmEl] = useConfirm();
   const {
     auth,
     projectId,
@@ -468,24 +470,23 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   }, [moreMenuOpen]);
 
   const switchMode = useCallback(
-    (nextMode: "workflow" | "timeline") => {
-      if (nextMode === mode) return;
-      if (
-        mode === "timeline" &&
-        timelineDirty &&
-        typeof window !== "undefined" &&
-        !window.confirm("时间轴有未保存的剪辑修改，确定返回工作流画布吗？")
-      ) {
-        return;
-      }
+    async (nextMode: "workflow" | "timeline", leaveConfirmed = false) => {
+      if (nextMode === mode) return true;
+      if (mode === "timeline" && timelineDirty && !leaveConfirmed && !(await confirm({
+        title: "放弃未保存的剪辑？",
+        body: "返回工作流画布会丢失本次未保存的时间轴修改。",
+        confirmText: "放弃并返回",
+        danger: true,
+      }))) return false;
       setMode(nextMode);
       if (nextMode === "workflow") setTimelineDirty(false);
       navigate(
         { kind: "project", id: projectId, page: nextMode === "timeline" ? "timeline" : "board" },
         true,
       );
+      return true;
     },
-    [mode, timelineDirty, navigate, projectId],
+    [mode, timelineDirty, navigate, projectId, confirm],
   );
 
   const toggleOverlay = useCallback(
@@ -542,9 +543,11 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
     : queuedCount ? `等待中 (${queuedCount})` : `运行中 (${runningCount})`;
   const runPending = async () => {
     if (startingBatch || activeCount || !dirtyCount || directing) return;
-    if (copies.size && !window.confirm(
-      "已有成片不会重做，重复草稿也会跳过。要运行其他 " + dirtyCount + " 个待更新节点吗？生成可能消耗积分。",
-    )) return;
+    if (copies.size && !(await confirm({
+      title: `运行其他 ${dirtyCount} 个待更新节点？`,
+      body: "已有成片不会重做，重复草稿也会跳过。生成可能消耗积分。",
+      confirmText: "运行",
+    }))) return;
     setStartingBatch(true);
     try {
       // Never pass an empty scope; it means the whole project on the server.
@@ -557,20 +560,15 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
   };
 
   const focusNodes = useCallback(
-    (nodeIds: string[], reveal = true) => {
+    async (nodeIds: string[], reveal = true) => {
       if (!nodeIds.length) return;
-      if (mode !== "workflow") {
-        if (timelineDirty && !window.confirm("时间轴有未保存的剪辑，确定返回工作流画布吗？")) return;
-        setTimelineDirty(false);
-        setMode("workflow");
-        navigate({ kind: "project", id: projectId, page: "board" }, true);
-      }
+      if (mode !== "workflow" && !(await switchMode("workflow"))) return;
       if (nodeIds.some(id => copies.has(id))) setShowDraftCopies(true);
       setSelectedNodeIds(nodeIds);
       setFocusReq(prev => ({ nodeIds, seq: (prev?.seq ?? 0) + 1 }));
       if (compact && reveal) setDirectorOpen(false);
     },
-    [mode, navigate, projectId, compact, timelineDirty, copies],
+    [mode, switchMode, compact, copies],
   );
   const focusNode = useCallback((id: string) => focusNodes([id]), [focusNodes]);
 
@@ -788,6 +786,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
       data-mode={mode}
       style={{ "--sws-director-w": `${directorWidth}px` } as CSSProperties}
     >
+      {confirmEl}
       <header className="min-h-12 pt-[env(safe-area-inset-top,0px)] px-3 max-[900px]:px-2 border-b border-border bg-surface flex items-center justify-between gap-2 max-[900px]:gap-1.5 shrink-0 z-20 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 shrink">
           <a
@@ -1121,7 +1120,7 @@ export function StudioWorkflowShell(props: StudioWorkflowShellProps) {
                   }
                 }}
                 onFocusNode={focusNode}
-                onBackToCanvas={() => switchMode("workflow")}
+                onBackToCanvas={() => switchMode("workflow", true)}
                 onError={handleActionError}
                 onDirtyChange={setTimelineDirty}
               />

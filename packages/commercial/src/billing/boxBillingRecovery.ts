@@ -7,9 +7,9 @@ import { claimInflightJournalForSettlement, finalizeInflightJournal,
   settleUsageAndLedger } from "./proxyBilling.js";
 import { parseBoxBillingContext } from "./boxBillingContext.js";
 import { parseBoxTerminalProof } from "./boxTerminalProof.js";
-import { parseBoxStoredToolHandoff } from "../http/proxy/boxStoredToolHandoff.js";
-import { parseBoxReplayMessagePointer,
-  type BoxReplayMessagePointer } from "../http/proxy/boxReplayMessageFile.js";
+import {
+  parseBoxStoredToolHandoff, parseBoxReplayMessagePointer, type BoxReplayMessagePointer,
+} from "./boxJournalEvidence.js";
 import { isDeepStrictEqual } from "node:util";
 import { releasePreCheck, type PreCheckRedis } from "./preCheck.js";
 

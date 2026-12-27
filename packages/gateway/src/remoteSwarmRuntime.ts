@@ -63,20 +63,8 @@ import {
   shutdownSessionOp,
 } from './remoteSwarm/operatorControl.js'
 
-import { activeMcpContexts, activeRuntimeBySession, lookupRemoteSwarmMcpContext } from './remotePool/swarmMcpContext.js'
-import {
-  hasProjectedDelegatesForParent, mergeProjectedDelegatesIntoSwarmSnapshot, subscribeProjectedDelegatesForParent,
-} from './delegate/swarmProjection.js'
-
-/** Shared read side for the engine's remote MCP and hybrid board projections. */
-export const engineSwarmReads = Object.freeze({
-  lookupMcpContext: lookupRemoteSwarmMcpContext,
-  delegates: Object.freeze({
-    has: hasProjectedDelegatesForParent,
-    merge: mergeProjectedDelegatesIntoSwarmSnapshot,
-    subscribe: subscribeProjectedDelegatesForParent,
-  }),
-})
+import { activeMcpContexts, activeRuntimeBySession } from './remotePool/swarmMcpContext.js'
+export { engineSwarmReads } from './engine/swarmMcpView.js'
 export {
   lookupRemoteSwarmMcpContext,
   lookupRemoteSwarmRuntimeForSession,

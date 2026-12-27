@@ -12,7 +12,7 @@
   box-shadow: 0 3px 10px color-mix(in oklch, black 13%, transparent), inset 0 1px 0 var(--specular);
 }
 :root[data-theme=dark] .surface { background: var(--surface-subtle); }
-#strip, .summary, .heading, .samples, .flow {
+#strip, .summary, .heading, .samples {
   display: flex;
   align-items: center;
 }
@@ -31,15 +31,15 @@
   white-space: nowrap;
 }
 .summary strong { font-size: 12px; font-weight: 600; color: var(--text); }
-#phase, #target, #hotkey, #selected-model, .flow button, #shortcut {
+#phase, #hotkey {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 #phase { flex: none; color: var(--accent); }
-#phase:empty, #target:empty { display: none; }
+#phase:empty { display: none; }
 [data-phase=error] #phase { color: var(--danger); }
-[data-phase=done] #phase { color: var(--success); }
+
 #meter { flex: none; fill: var(--accent); }
 #meter rect { width: 2px; rx: 1px; }
 #hotkey {
@@ -59,7 +59,13 @@
   font: inherit;
   font-size: 13.5px;
   line-height: 1.45;
-  height: 23px;
+  display: block;
+  field-sizing: content;
+  resize: none;
+  min-height: 23px;
+  max-height: 104px;
+  overflow-y: auto;
+  scrollbar-width: thin;
   outline: none;
   caret-color: var(--accent);
 }
@@ -106,80 +112,19 @@
 #strip :is(#voice, #send):not(:disabled):hover { background: var(--accent-hover); color: var(--accent-fg); }
 #pilot button:not(:disabled, #grip):active { transform: scale(.96); }
 #pilot section {
-  max-height: 332px;
+  max-height: 228px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
   border-bottom: 1px solid var(--border);
   padding: 14px 16px 12px;
 }
-#models { display: none; }
-#selected-model { display: none; }
-#modes {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  background: var(--surface-subtle);
-  border: 1px solid var(--border);
-  padding: 1px;
-  border-radius: 7px;
-  gap: 2px;
-}
-#modes button {
-  width: auto;
-  height: 18px;
-  padding: 0 6px;
-  font-size: 11px;
-  line-height: 1;
-  border-radius: 5px;
-  white-space: nowrap;
-}
-#modes button[aria-pressed=true] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-.save-row { display:flex; align-items:center; gap:6px; margin:8px 0 4px; }
-#save-name {
-  flex:1; min-width:0; height:30px; padding:0 9px;
-  border:1px solid var(--border-strong); border-radius:8px;
-  background:var(--canvas); color:var(--text); font:inherit; font-size:12.5px; outline:none;
-}
-#save-name:focus { border-color:var(--accent); }
-#save-confirm { height:30px; padding:0 10px; background:var(--accent); color:var(--accent-fg); border-radius:8px; }
-#save-cancel { height:30px; padding:0 8px; }
-#mission { margin-bottom:6px; }
-#goal { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:600; margin:0; }
 #message { user-select: text; word-break: break-word; white-space: pre-wrap; line-height: 1.55; margin: 0; }
-#message:empty { display: none; }
-#feedback { animation: arrive 150ms ease-out; }
-#feedback #choices {
-  display: grid;
-  gap: 2px;
-  margin-top: 5px;
-}
-#choices button, #library button.run {
-  padding: 6px;
-  text-align: left;
-  justify-content: flex-start;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-#choices button span {
-  flex: none;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  border-radius: 5px;
-  line-height: 20px;
-  min-width: 20px;
-  text-align: center;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
+#feedback, #library { animation: arrive 150ms ease-out; }
 #library h2 { font-size: 13px; font-weight: 600; margin: 0; }
 .heading { justify-content: space-between; gap: 8px; }
-#shortcut, .flow-hint { color: var(--text-muted); font-size: 12px; }
-.samples { gap: 5px; flex-wrap: wrap; margin: 8px 0 14px; }
+.heading span { color: var(--text-muted); font-size: 12px; }
+.samples { gap: 6px; flex-wrap: wrap; margin-top: 10px; }
 #library .samples button {
   background: var(--canvas);
   border: 1px solid var(--border-strong);
@@ -187,36 +132,10 @@
   padding: 5px 10px;
 }
 #library .samples button:hover { border-color: var(--accent); }
-#workflows { margin-top: 5px; }
-.flow-hint { margin: 2px 0; }
-#quota { margin: 4px 0 10px; }
-#library #continuous {
-  width: 38px;
-  height: 23px;
-  border-radius: 14px;
-  justify-content: flex-start;
-  padding: 2px;
-  border-color: var(--border-strong);
-  background: var(--surface-pressed);
-  color: var(--text-muted);
+@media (max-width: 360px) {
+  #hotkey { display: none; }
+  #command { font-size: 12.5px; }
 }
-#library #continuous[aria-checked=true] { background: var(--accent); color: var(--accent-fg); }
-#continuous:disabled { opacity: .6; }
-#continuous::after {
-  content: "";
-  width: 17px;
-  height: 17px;
-  background: currentColor;
-  border-radius: 50%;
-  transition: transform 140ms ease;
-}
-#continuous[aria-checked=true]::after { transform: translateX(15px); }
-.flow button.run { flex: 1; min-width: 0; }
-.flow .flow-name { overflow: hidden; text-overflow: ellipsis; }
-#library button.run::before { content: ""; border: 5px solid transparent; border-left: 7px solid var(--accent); }
-#library #save { color: var(--accent); min-height: 26px; padding: 0 6px; }
-#library .forget { padding: 6px; }
-#library .forget[data-armed=true] { color: var(--danger); }
 
 /* The native window ignores mouse events; the document must do the same. */
 #overlay { display: block; pointer-events: none; }
@@ -229,7 +148,7 @@
   from { opacity: 0; transform: translateY(2px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  #pilot *, #feedback, #continuous::after { animation: none; transition: none; }
+  #pilot *, #feedback, #library { animation: none; transition: none; }
 }
 @media (forced-colors: active) {
   .surface, #pilot button { border-color: ButtonText; box-shadow: none; }
@@ -237,6 +156,3 @@
   #command:focus-visible { outline: 1px solid Highlight; }
   #pilot button:focus-visible { outline-color: Highlight; }
 }
-
-#record{border:0;border-radius:6px;color:inherit;background:transparent;padding:4px;cursor:pointer;font:inherit}
-#record:hover{text-decoration:underline}

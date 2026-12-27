@@ -23,10 +23,8 @@
 
 import { rolloverExpiredSubscriptions } from "./subscription.js";
 import { installOrgLedgerPort } from "./orgLedger.js";
-import { rolloverExpiredOrgSubscriptions } from "../org/orgSubscriptions.js";
 
 installOrgLedgerPort();
-import { sweepOrgLowBalance } from "../org/orgLowBalance.js";
 import {
   BILLING_RECONCILIATION_INTERVAL_MS,
   runBillingReconciliation,
@@ -50,10 +48,9 @@ export interface SubscriptionRolloverOptions {
   onError?: (err: unknown) => void;
   /** 测试用注入：覆盖默认 rolloverExpiredSubscriptions（便于无 DB 单测）。 */
   rolloverFn?: (limit: number) => Promise<bigint[]>;
-  /** 测试用注入：覆盖默认 rolloverExpiredOrgSubscriptions（org 轮转,便于无 DB 单测）。 */
-  orgRolloverFn?: (limit: number) => Promise<bigint[]>;
-  /** 测试用注入：覆盖默认 sweepOrgLowBalance（org 低水位预警,便于无 DB / 注入 mailer 单测）。 */
-  lowBalanceFn?: () => Promise<number>;
+  /** The master composition owns org subscriptions and notification delivery. */
+  orgRolloverFn: (limit: number) => Promise<bigint[]>;
+  lowBalanceFn: () => Promise<number>;
   /** 测试用注入：覆盖每日只读计费对账。 */
   reconcileFn?: () => Promise<number>;
   /** 默认 24h；仍复用本 sweeper 的 5min tick，不创建第二个 timer。 */
@@ -69,14 +66,13 @@ function defaultOnError(err: unknown): void {
 
 /** 启动订阅轮转 sweeper。返回 handle 可调 stop()。 */
 export function startSubscriptionRolloverSweeper(
-  opts: SubscriptionRolloverOptions = {},
+  opts: SubscriptionRolloverOptions,
 ): SubscriptionRolloverHandle {
   const interval = Math.max(MIN_INTERVAL_MS, opts.intervalMs ?? DEFAULT_INTERVAL_MS);
   const batch = opts.batchLimit ?? DEFAULT_BATCH;
   const onError = opts.onError ?? defaultOnError;
   const rolloverFn = opts.rolloverFn ?? rolloverExpiredSubscriptions;
-  const orgRolloverFn = opts.orgRolloverFn ?? rolloverExpiredOrgSubscriptions;
-  const lowBalanceFn = opts.lowBalanceFn ?? (() => sweepOrgLowBalance());
+  const { orgRolloverFn, lowBalanceFn } = opts;
   const reconcileFn = opts.reconcileFn ?? (() => runBillingReconciliation());
   const reconcileEveryMs = Math.max(
     MIN_INTERVAL_MS,

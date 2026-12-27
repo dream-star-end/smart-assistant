@@ -1,4 +1,5 @@
 import type { Pool } from 'pg'
+import { DEFAULT_MAX_PROBE_AGE_MS } from './driftCoordinator.js'
 import type { RemoteDriverVerificationPolicy } from './verificationBudget.js'
 import { proveVerificationRuntime } from './verificationRuntimeProof.js'
 import type { DriverVerificationExecutorDeps } from './verificationTypes.js'
@@ -31,7 +32,7 @@ const eligibleRun = `
      AND p.disabled_by IS NULL AND n.disabled_by IS NULL
      AND p.probe_snapshot->>'authPresent' = 'true' AND p.probe_snapshot->>'accountObserved' = 'true'
      AND jsonb_array_length(p.probe_snapshot->'models') > 0
-     AND p.last_probe_ok_at > NOW() - INTERVAL '10 minutes'
+     AND p.last_probe_ok_at > NOW() - $10::double precision * INTERVAL '1 millisecond'
      AND r.state = 'failed' AND r.auto_eligible AND r.attempt_count = 1
      AND r.lease_owner LIKE 'drift-scheduler-%'
      AND r.completed_at <= NOW() - INTERVAL '2 minutes'
@@ -64,6 +65,7 @@ export async function queueRecoveredRuntimeVerification(
   const args = [
     target.profileId, target.fingerprint, target.readyGeneration, suiteDigest,
     bound.authEpoch, bound.driverId, bound.accountFingerprint, bound.policySha256, policy.maxRunsPerDay,
+    DEFAULT_MAX_PROBE_AGE_MS,
   ]
   const candidate = (await pool.query<{ id: string }>(eligibleRun, args)).rows[0]
   if (!candidate) return null

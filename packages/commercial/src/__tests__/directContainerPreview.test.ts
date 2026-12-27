@@ -8,7 +8,10 @@ import {
 } from 'node:http'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, it } from 'node:test'
-import { OPENCLAUDE_CONTAINER_GATEWAY_PORT } from '@openclaude/protocol'
+import {
+  CONTAINER_PREVIEW_DIRECT_COOKIE,
+  OPENCLAUDE_CONTAINER_GATEWAY_PORT,
+} from '@openclaude/protocol'
 import { hasGenerationClients, holdImagePeers, pinLocalPreview } from '../dispatch/imageHandoffGate.js'
 
 import {
@@ -18,6 +21,8 @@ import {
   createDirectContainerPreviewService,
 } from '../ws/directContainerPreview.js'
 
+import { previewRequestHeaders } from '../ws/directContainerPreviewLimits.js'
+
 const services: DirectContainerPreviewService[] = []
 
 afterEach(async () => {
@@ -25,6 +30,20 @@ afterEach(async () => {
 })
 
 describe('native direct container preview authorization', () => {
+  it('passes app authorization but strips platform credentials on HTTP and WS', () => {
+    for (const websocket of [false, true]) {
+      const headers = previewRequestHeaders({
+        host: 'preview.example', authorization: 'Bearer app-token', 'proxy-authorization': 'reserved',
+        'X-OpenClaude-User': 'reserved', 'x-oc-secret': 'reserved',
+        cookie: `app=ok; ${CONTAINER_PREVIEW_DIRECT_COOKIE}=reserved`,
+      }, websocket)
+      assert.equal(headers.authorization, 'Bearer app-token')
+      assert.equal(headers.cookie, 'app=ok')
+      assert.equal(headers.host, undefined)
+      assert.doesNotMatch(JSON.stringify(headers), /reserved/)
+    }
+  })
+
   it('re-resolves only on a new request after a handoff and releases the cached generation on revoke', async () => {
     const tunnel = fakeTunnel('generation-preview.trycloudflare.com')
     let resolutions = 0

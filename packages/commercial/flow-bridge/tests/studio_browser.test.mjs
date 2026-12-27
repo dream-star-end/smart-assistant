@@ -108,7 +108,7 @@ test('Omni duration uses the visible seconds, not the range index, and never rep
         document.querySelector('input').oninput = e => {
           const seconds = Number(e.target.value) + 3
           document.querySelector('span').innerText = seconds + ' 秒'
-          document.querySelector('a').innerText = (seconds * 3) + ' 个点数'
+          document.querySelector('a').innerText = (seconds === 15 ? 60 : seconds * 3) + ' 个点数'
         }
       </script>`)
   await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body: video }))
@@ -133,10 +133,24 @@ test('Omni duration uses the visible seconds, not the range index, and never rep
   assert.equal((await run(page, submit)).code, 'SENT')
   assert.equal(await page.evaluate(() => clicks), 1)
   await page.reload()
-  const long = await run(page, { ...job, seconds: 15, cap: 45, marker: 'omni-long' })
+  const params = { ...job, seconds: 15, cap: 60, marker: 'omni-long' }
+  const old = await run(page, { ...params, cap: 45 })
+  assert.equal(old.code, 'SETUP')
+  assert.equal(old.stage, 'credits')
+  assert.equal(old.reason, 'QUOTE_OVER_CAP')
+  const long = await run(page, params)
   assert.equal(long.code, 'READY')
-  assert.equal(long.quote, 45)
+  assert.equal(long.quote, 60)
   assert.equal(await slider.inputValue(), '12')
+  const send = { ...params, ...long, step: 'submit', prompt: 'not sent' }
+  const link = page.getByRole('link')
+  await link.evaluate(el => { el.innerText = '54 credits' })
+  assert.equal((await run(page, send)).reason, 'QUOTE_CHANGED')
+  await link.evaluate(el => { el.innerText = '61 credits' })
+  assert.equal((await run(page, send)).reason, 'QUOTE_OVER_CAP')
+  await link.evaluate(el => { el.after(el.cloneNode(true)) })
+  assert.equal((await run(page, send)).reason, 'QUOTE_UNREADABLE')
+  assert.equal(await page.getByRole('textbox').innerText(), '')
   assert.equal(await page.evaluate(() => clicks), 0)
 })
 

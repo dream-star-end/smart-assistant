@@ -36,6 +36,7 @@ import { cc5ResumeId } from '../../engine/cc5ResumeId.js'
 import type { EngineEvent } from '../../engine/engineEvents.js'
 import { _setPlatformPricingLookupForTests } from '../../usageCost.js'
 import { RemoteContainerLane, type LaneToolHost } from '../containerLane.js'
+import { REMOTE_V4_TOOL_INPUT_MAX_BYTES } from '../toolCatalog.js'
 import { RemoteObservationGate } from '../observationGate.js'
 import { RemotePoolRelay } from '../relay.js'
 import { RemoteEngineAdapter } from '../remoteEngineAdapter.js'
@@ -440,6 +441,41 @@ test('resumeId preserves v4 contract and supports extractPortableNativeSessionId
 // ---------------------------------------------------------------------------
 // 3. observationGate.ts R11 / OCV5-800 schema-filtered alignment
 // ---------------------------------------------------------------------------
+
+test('RemoteObservationGate denies a bad call without revoking unrelated claims', async () => {
+  const binding = makeBinding()
+  const gate = new RemoteObservationGate(binding, new Set(['run_command']), () => {})
+  const request = {
+    rpcId: 1, callId: 'call_1', nativeSessionId: 'sess_1', server: 'ocbridge' as const,
+    name: 'run_command', arguments: {}, argsHash: remoteCanonicalSha256({}),
+  }
+  gate.beginTurn()
+  await assert.rejects(gate.authorize({ ...request, name: 'unknown' }), /REMOTE_TOOL_ALIAS_NOT_ALLOWED/)
+  const large = { data: 'x'.repeat(REMOTE_V4_TOOL_INPUT_MAX_BYTES) }
+  await assert.rejects(gate.authorize({
+    ...request, callId: 'too_large', arguments: large, argsHash: remoteCanonicalSha256(large),
+  }), /CC5_NATIVE_TOOL_INPUT_INVALID/)
+  const timer = setTimeout(() => {}, 1000)
+  try {
+    await assert.rejects(gate.authorize({ ...request, callId: 'late' }, 5), /REMOTE_TOOL_NOT_OBSERVED/)
+  } finally {
+    clearTimeout(timer)
+  }
+  assert.equal(gate.isFenced, false)
+  gate.ingestSecurityEvent(makeToolObservedEvent(binding, {
+    seq: 1, authorityTurnId: 'at_1', nativeSessionId: 'sess_1',
+    callId: 'call_ok', name: 'run_command', arguments: {},
+  }))
+  assert.equal((await gate.authorize({ ...request, callId: 'call_ok' })).callId, 'call_ok')
+  await assert.rejects(gate.authorize(request), /REPLAYED_CLAIM/)
+  assert.equal(gate.isFenced, true)
+  const other = new RemoteObservationGate(binding, new Set(['run_command']), () => {})
+  other.beginTurn()
+  await assert.rejects(other.authorize({ ...request, authEpoch: 'wrong' }), /REMOTE_TOOL_SCOPE_MISMATCH/)
+  assert.equal(other.isFenced, false)
+  await assert.rejects(other.authorize({ ...request, argsHash: HEX64_A }), /ARGS_HASH_MISMATCH/)
+  assert.equal(other.isFenced, true)
+})
 
 test('RemoteObservationGate aligns schema-filtered args (strips CLI toolSummary) and fails closed on 1-byte tamper', async () => {
   const binding = makeBinding()

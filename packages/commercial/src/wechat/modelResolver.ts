@@ -1,4 +1,4 @@
-import { ALLOWED_INBOUND_MODELS } from "@openclaude/gateway"
+import { ALLOWED_INBOUND_MODELS } from "@openclaude/gateway/inbound-models"
 
 export interface WechatVisibleModel {
   id: string

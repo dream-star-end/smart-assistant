@@ -1,3 +1,4 @@
+import { isPlatformPresetPaused } from '../marketplace/seedPlatformAgents.js'
 import { hashRouteToken } from '../account-pool/groups.js'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -249,6 +250,7 @@ function makeRuntime(opts?: {
   let assertFreshCalls = 0
   let snapshot = opts?.snapshot ?? defaultSnapshot()
   const runtime = createDelegateEngineBillingRuntime({
+    isPlatformPresetPaused,
     getPool: () =>
       ({
         async query(sql: string, params?: unknown[]) {
@@ -423,7 +425,7 @@ it('paused preset delegate identity rejects nongrok overrides before side effect
       import { tmpdir } from 'node:os';
       import { join } from 'node:path';
       import { configureModelAvailability } from ${JSON.stringify(new URL('../billing/modelAvailability.ts', import.meta.url).href)};
-      import { _setPresetModelOverridesForTest } from ${JSON.stringify(new URL('../marketplace/seedPlatformAgents.ts', import.meta.url).href)};
+      import { _setPresetModelOverridesForTest, isPlatformPresetPaused } from ${JSON.stringify(new URL('../marketplace/seedPlatformAgents.ts', import.meta.url).href)};
       import { createDelegateEngineBillingRuntime } from ${JSON.stringify(new URL('../billing/delegateEngineBillingRuntime.ts', import.meta.url).href)};
       import { DELEGATE_ENGINE_BILLING_ADMIT_PATH, DELEGATE_ENGINE_BILLING_SETTLE_PATH, DELEGATE_ENGINE_BILLING_ABANDON_PATH } from ${JSON.stringify(new URL('../http/internalDelegateEngineBilling.ts', import.meta.url).href)};
 
@@ -441,6 +443,7 @@ it('paused preset delegate identity rejects nongrok overrides before side effect
         const calls = [];
         const forbidden = (name) => () => { calls.push(name); throw new Error('UNEXPECTED_SIDE_EFFECT_' + name); };
         const runtime = createDelegateEngineBillingRuntime({
+          isPlatformPresetPaused,
           getPool: forbidden('pool'), preCheckRedis: {}, pricing: { get: forbidden('pricing') },
           catalog: { assertFresh: forbidden('catalog') }, loadUserModelAuthz: forbidden('authz'),
           newRequestId: forbidden('request-id'), getAgentCostMultiplierFn: forbidden('multiplier'),
@@ -476,6 +479,7 @@ it('paused preset delegate identity rejects nongrok overrides before side effect
         const cleanupCalls = [];
         const pool = { query: async () => ({ rows: [{ user_id: '42', container_id: '7', ctx: { source: 'delegate_grok', agentId: 'office-assistant', delegateAgentId: 'office-assistant', engineSessionId: 'existing-office-engine' } }] }) };
         const cleanup = createDelegateEngineBillingRuntime({
+          isPlatformPresetPaused,
           getPool: () => pool, preCheckRedis: {}, pricing: {},
           catalog: { assertFresh: () => { throw new Error('cleanup must not read catalog'); } },
           loadUserModelAuthz: () => { throw new Error('cleanup must not load fresh authz'); },
@@ -2136,6 +2140,7 @@ describe('OCV5-895 B1: admit returns positive precheck creditBudgetFen for mid-t
 
   it('omits creditBudgetFen when precheck balance is non-positive', async () => {
     const zeroBalance = createDelegateEngineBillingRuntime({
+      isPlatformPresetPaused,
       getPool: () => ({ query: async () => ({ rows: [] }) }) as never,
       preCheckRedis: {} as never,
       pricing: { get: () => undefined } as never,

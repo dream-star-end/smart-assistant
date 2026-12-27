@@ -19,7 +19,7 @@
  *     a finite numeric `confidence >= minConfidence` for `verdict: 'allow'`.
  */
 
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import {
@@ -145,6 +145,11 @@ function sortRules(rules: readonly ActionPolicyRule[]): ActionPolicyRule[] {
     .map((entry) => entry.rule)
 }
 
+// One active policy per gateway. Never retain an unbounded set of tenant
+// paths, or let a caller mutate the next evaluation's validated snapshot.
+type PolicyStamp = { mtimeMs: number; size: number; ctimeMs: number; ino: number }
+let lastPolicy: (PolicyStamp & { path: string; loaded: LoadedActionPolicy }) | undefined
+
 export function loadActionPolicy(opts?: {
   policyPath?: string
   env?: NodeJS.ProcessEnv
@@ -153,7 +158,14 @@ export function loadActionPolicy(opts?: {
   const path = resolveActionPolicyPath(opts?.policyPath, opts?.env)
 
   let rawText: string
+  let stamp: PolicyStamp
   try {
+    const { mtimeMs, size, ctimeMs, ino } = statSync(path)
+    if (lastPolicy?.path === path && lastPolicy.mtimeMs === mtimeMs && lastPolicy.size === size &&
+        lastPolicy.ctimeMs === ctimeMs && lastPolicy.ino === ino) {
+      return structuredClone(lastPolicy.loaded)
+    }
+    stamp = { mtimeMs, size, ctimeMs, ino }
     rawText = readFileSync(path, 'utf8')
   } catch (err) {
     // Distinguish genuine ENOENT ("never configured") from EACCES/EISDIR/other read failures.
@@ -238,13 +250,15 @@ export function loadActionPolicy(opts?: {
     }
   }
 
-  return {
+  const loaded: LoadedActionPolicy = {
     ok: true,
     source: 'file',
     path,
     policy: mergePolicyWithDefaults(validated.policy),
     warnings: [],
   }
+  lastPolicy = { path, ...stamp, loaded: structuredClone(loaded) }
+  return loaded
 }
 
 function globToRegex(pattern: string): RegExp {

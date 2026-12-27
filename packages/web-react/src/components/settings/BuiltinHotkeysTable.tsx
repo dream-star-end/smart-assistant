@@ -177,7 +177,7 @@ export function BuiltinHotkeysTable({
   const sendKeys =
     composerPrefs.sendKey === 'mod-enter' ? `${mod}+Enter / Enter` : 'Enter / Shift+Enter'
   const fixedRows: Array<{ keys: string; action: string }> = [
-    { keys: 'Esc', action: '停止生成（需确认）' },
+    { keys: "Esc", action: "停止生成（2 秒内按两次）" },
     { keys: sendKeys, action: '发送 / 换行（桌面端）' },
     { keys: `${mod}+V`, action: '粘贴图片为附件' },
     { keys: '↑（空输入框）', action: '编辑上一条' },

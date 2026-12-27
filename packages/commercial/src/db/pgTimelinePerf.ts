@@ -2,7 +2,7 @@ import {
   deriveOrderSeqsForRead,
   LAST_MESSAGE_PREVIEW_TAIL_MAX,
   type MessageLike,
-} from "@openclaude/storage";
+} from "@openclaude/storage/session-read";
 
 /**
  * SQL expression for tape record visible/raw payload byte size without
