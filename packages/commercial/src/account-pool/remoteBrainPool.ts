@@ -22,7 +22,7 @@ import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import { formatRemoteModelDisplayName } from '../catalog/remoteDisplay.js'
 import { getPool } from '../db/index.js'
 import type { QueryRunner } from '../db/queries.js'
-import { REMOTE_POOL_PROVIDER_ID } from '../http/proxy/boxNativeContextOwner.js'
+import { REMOTE_POOL_PROVIDER_ID } from '../types/remotePoolProvider.js'
 import { type PoolAdapter, registerPoolAdapter } from './policy/registry.js'
 import {
   computeAggregatedRemoteCatalogState,

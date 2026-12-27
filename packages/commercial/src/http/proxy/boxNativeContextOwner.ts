@@ -1,3 +1,5 @@
+import { REMOTE_POOL_PROVIDER_ID } from "../../types/remotePoolProvider.js";
+
 /** Same token as protocol BOX_NATIVE_CONTEXT_OWNER. Kept local so this package does not require a new protocol export at test resolution time. */
 export const BOX_NATIVE_CONTEXT_OWNER = "box-native-v1" as const;
 export type BoxNativeContextOwner = typeof BOX_NATIVE_CONTEXT_OWNER;
@@ -50,7 +52,7 @@ export interface SignedCcbCapability {
 }
 
 /** Catalog provider of remote-pool rows: the chat runs on a pool node, which owns its context. */
-export const REMOTE_POOL_PROVIDER_ID = "remote_pool" as const;
+export { REMOTE_POOL_PROVIDER_ID };
 
 /** A remote runner owns its own context but cannot use the local Box CLI
  * for compaction or receive a local-catalog context hint. Unknown providers
