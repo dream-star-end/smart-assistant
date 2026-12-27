@@ -6,7 +6,7 @@ import type { QueryRunner } from '../db/queries.js'
 import { admitRequest } from '../middleware/requestAdmission.js'
 import { HttpError, sendJson } from '../http/util.js'
 import {
-  authenticateNativeConfirmationCaller, requireBrowserConfirmationPrincipal, requireNativeConfirmationPrincipal,
+  authenticateNativeConfirmationCaller, normalizeConfirmationOrigin, requireBrowserConfirmationPrincipal, requireNativeConfirmationPrincipal,
   type BrowserConfirmationPrincipal,
 } from '../auth/browserConfirmation.js'
 import { isNativeClientMode } from '../auth/nativeAuth.js'
@@ -60,7 +60,24 @@ export interface SystemActionsBrowserHttpDeps {
   service: SystemActionsService
   jwtSecret: string | Uint8Array
   firstPartyOrigin: string | null
+  /** Provided exclusively by the personal master. Has no request input. */
+  personalConfirmationOrigin?: () => Promise<string | null>
   runner: QueryRunner
+}
+
+async function browserPrincipal(req: IncomingMessage, deps: SystemActionsBrowserHttpDeps) {
+  const origin = deps.firstPartyOrigin
+  if (!origin || !deps.personalConfirmationOrigin || !req.headers.origin || req.headers.origin === origin ||
+      normalizeConfirmationOrigin(origin) !== origin) {
+    return requireBrowserConfirmationPrincipal(req, deps)
+  }
+  // Same browser proof and operation policy for both exact configured sites.
+  // Recheck the local service identity for each POST, including the final one.
+  const pin = await deps.personalConfirmationOrigin()
+  if (!pin || req.headers.origin !== pin) {
+    throw new HttpError(403, 'BROWSER_CONFIRMATION_REQUIRED', '请在本人登录的第一方页面重新打开确认。')
+  }
+  return requireBrowserConfirmationPrincipal(req, { ...deps, firstPartyOrigin: pin })
 }
 export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDeps): (req: IncomingMessage, res: ServerResponse, signal?: AbortSignal) => Promise<void> {
   return async (req, res, signal) => {
@@ -143,8 +160,7 @@ export function makeSystemActionsBrowserHandler(deps: SystemActionsBrowserHttpDe
           ...(typeof bodyNonce === 'string' ? { serverChallenge: bodyNonce } : {}),
         }, deps)
       } else {
-        // Web (unchanged): Origin / Fetch Metadata / independent HttpOnly refresh proof on every POST.
-        principal = await requireBrowserConfirmationPrincipal(req, deps)
+        principal = await browserPrincipal(req, deps)
         body = await readSystemActionBody(req, 16 * 1024, signal)
       }
       if (action === 'reconcile') {

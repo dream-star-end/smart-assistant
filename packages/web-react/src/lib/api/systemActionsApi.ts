@@ -154,6 +154,9 @@ function detail(value: unknown, id: string): SystemActionDetail {
   summary(value, id);
   if (!object(value) || typeof value.previewHash !== "string" || !HASH.test(value.previewHash))
     invalidResponse();
+  for (const field of [value.replySessionId, value.replyAgentId]) {
+    if (field !== undefined && (typeof field !== "string" || !field || field.length > 512)) invalidResponse();
+  }
   const p = value.preview;
   if (
     p !== null &&

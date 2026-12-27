@@ -1,5 +1,6 @@
 import type { MessageReplyQuote, RoundtableHandoffPayload } from "@openclaude/protocol/browser";
 import { usePersistentTurn } from "./composer/persistentTurn";
+import { useSystemActionReply } from "./composer/useSystemActionReply";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { Paperclip, X } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -123,6 +124,7 @@ export type ComposerProps = {
     target?: { sessionId: string; projectId?: string | null },
     roundtableHandoff?: RoundtableHandoffPayload,
     persistentTurn?: boolean,
+    receiptProposalId?: string,
   ) => unknown;
   persistentAvailable?: boolean;
   busy?: boolean;
@@ -167,6 +169,7 @@ export type ComposerProps = {
   auth?: ComposerAuthInput;
   buildModeKey?: string;
   sessionMessages?: readonly BuildModeMessageLike[] | null;
+  systemActionSessionId?: string;
   websiteMode?: boolean;
   onToggleWebsiteMode?: () => void;
   activeExpert?: ComposerActiveExpert | null;
@@ -502,6 +505,33 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   );
   const latestSubmitRef = useRef<SubmitSnapshot>([value, attachments, draftKey, replyTo, submitOwnerKey, revision]);
   latestSubmitRef.current = [value, attachments, draftKey, replyTo, submitOwnerKey, revision];
+  const actionReply = useSystemActionReply(
+    props.systemActionSessionId, currentAgentId, props.sessionMessages, value,
+    !disabled && !assistantMode && !busy && !stopping && !submitting &&
+      !swarmMode && !goalDraftActive && !editingInfo && !roundtableHandoff && !hasMountedContext &&
+      !replyTo && !attachments.length && !build.app && !build.website,
+  );
+
+  // Handle the explicit browser gesture locally, never via queued or reconstructed chat.
+  const submitFromUser = (trusted: boolean, prediction = false) => {
+    if (actionReply.pending) return;
+    if (!actionReply.armed) return submit(prediction);
+    if (!trusted || composing || !canSend) return;
+    const snapshot = latestSubmitRef.current;
+    void actionReply.send(trusted, (id, sessionId) =>
+      onSend(value, undefined, undefined, { sessionId }, undefined, undefined, id),
+    ).then((accepted) => {
+      if (!accepted) {
+        toast("请核对确认卡状态，勿重复提交。", "info");
+        return;
+      }
+      clearAfterAcceptedSubmit(
+        draftKey, onCancelReply, attachments, setAttachments, revokePreview, clearMountedContext,
+        predSendable, setPredDismissed, setValue, snapshot, latestSubmitRef.current,
+        ownerRevisionsRef.current, true, false,
+      );
+    });
+  };
 
   const submit = (sendPrediction = false, onAccepted?: () => void, goalOnly = false) => {
     if (disabled || !canSend || submittingKeysRef.current.has(submitOwnerKey)) return;
@@ -713,6 +743,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
   const dockBody = (
     <>
+      {actionReply.banner}
       {environmentPreparing && <EnvironmentPrepBar />}
       {limitMsg && (
         <output
@@ -778,6 +809,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               paste.confirm(e);
               const wasEmpty = value.trim().length === 0;
               const nextValue = e.target.value;
+              actionReply.onInput(e.nativeEvent as InputEvent, nextValue);
               if (wasEmpty && nextValue.trim().length > 0) onInputFirstChar?.();
               setValue(nextValue);
               setSlashIndex(0);
@@ -803,7 +835,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               }
               handleComposerKeyDown(
                 e, props, slash, pred, goalDraftActive, setGoalDraftArmed, value, setValue, ref,
-                coarsePointer, hasRunningDraft, submitRunningQueue, submit,
+                coarsePointer, hasRunningDraft, submitRunningQueue, () => submitFromUser(e.isTrusted),
               );
             }}
             enterKeyHint={coarsePointer ? "enter" : "send"}
@@ -843,8 +875,8 @@ export const Composer = memo(function Composer(props: ComposerProps) {
         {paste.tableAction}
         {renderComposerBottomToolbar(
           disabled, busy, stopping, swarmMode, persistent.wrap(modelSlot), att, pred, voiceState,
-          voiceUnavailableReason, handleVoiceClick, plusSlot, attachSlot, submitting, canSend,
-          showRunningSend, showPrimaryStop, handleStopTurn, () => {
+          voiceUnavailableReason, handleVoiceClick, plusSlot, attachSlot, submitting || actionReply.pending, canSend,
+          showRunningSend, showPrimaryStop, handleStopTurn, (event) => {
             if (showPrimaryStop) {
               handleStopTurn();
               return;
@@ -854,8 +886,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
               return;
             }
             if (busy) return;
-            submit(true);
+            submitFromUser(event.isTrusted, true);
           },
+          actionReply.armed,
         )}
       </div>
     </>

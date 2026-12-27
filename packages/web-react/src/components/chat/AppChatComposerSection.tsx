@@ -654,6 +654,7 @@ export function AppChatComposerSection(
         prediction={props.inputPrediction}
         buildModeKey={buildModeOwner}
         sessionMessages={demo || assistantMode || !activeId ? undefined : props.wsMessages}
+        systemActionSessionId={demo || assistantMode || gated ? undefined : activeId}
         draftKey={accountDraftKey(
           assistantMode
             ? (props.assistant.primarySessionId ?? "assistant-primary")

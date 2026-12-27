@@ -113,7 +113,7 @@ function renderPrimaryButton(
   disabled: boolean | undefined, busy: boolean | undefined, stopping: boolean | undefined,
   swarmMode: boolean, att: ComposerAttachmentsState, pred: ComposerPredictionState,
   submitting: boolean, canSend: boolean, showRunningSend: boolean, showPrimaryStop: boolean,
-  onPrimaryAction: () => void,
+  onPrimaryAction: (event: { isTrusted: boolean }) => void, actionReply = false,
 ) {
   const hintId = pred[0];
   const sendable = pred[9];
@@ -131,22 +131,25 @@ function renderPrimaryButton(
     <button
       type="button"
       data-product-control
-      aria-label={stopping ? "正在停止" : showPrimaryStop ? "停止" : "发送"}
+      aria-label={stopping ? "正在停止" : showPrimaryStop ? "停止" : actionReply ? "发送确认" : "发送"}
       aria-busy={stopping || submitting || undefined}
       aria-describedby={!busy && sendable ? hintId : undefined}
-      title={resolvePrimaryButtonTitle(att[15], att[17], att[18], att[16], showRunningSend, showPrimaryStop, sendable)}
+      title={actionReply ? "确认这项操作并通知 Agent" : resolvePrimaryButtonTitle(att[15], att[17], att[18], att[16], showRunningSend, showPrimaryStop, sendable)}
       onClick={onPrimaryAction}
       disabled={stopping || submitting || (!canSend && !showPrimaryStop) || disabled}
       className={cn(
-        "oc-btn-tactile oc-spring-press oc-icon-nudge flex size-8 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
-        COMPOSER_ACTION_CLASS,
-        toneClass,
+        "oc-btn-tactile oc-spring-press oc-icon-nudge flex shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface",
+        actionReply
+          ? "relative inline-flex h-9 min-w-[5.5rem] whitespace-nowrap bg-danger px-3 text-caption font-semibold text-white [@media(hover:none)]:h-11"
+          : cn("size-8", COMPOSER_ACTION_CLASS, toneClass),
       )}
     >
       {stopping || submitting ? (
         <Loader2 size={15} strokeWidth={2} className="animate-spin" />
       ) : showPrimaryStop ? (
         <Square size={11} strokeWidth={2} className="fill-current" />
+      ) : actionReply ? (
+        "发送确认"
       ) : (
         <ArrowUp size={16} strokeWidth={2.2} />
       )}
@@ -160,7 +163,7 @@ export function renderComposerBottomToolbar(
   pred: ComposerPredictionState, voiceState: VoiceState, voiceUnavailableReason: string | null,
   onVoiceClick: () => void, plusSlot: ReactNode, attachSlot: ReactNode, submitting: boolean,
   canSend: boolean, showRunningSend: boolean, showPrimaryStop: boolean,
-  onStopTurn: () => void, onPrimaryAction: () => void,
+  onStopTurn: () => void, onPrimaryAction: (event: { isTrusted: boolean }) => void, actionReply = false,
 ) {
   const [, , , , , , onFiles, fileRef, fileInputId] = att;
   const hasModelSlot = Boolean(modelSlot);
@@ -215,7 +218,7 @@ export function renderComposerBottomToolbar(
         )}
         {renderPrimaryButton(
           disabled, busy, stopping, swarmMode, att, pred, submitting, canSend,
-          showRunningSend, showPrimaryStop, onPrimaryAction,
+          showRunningSend, showPrimaryStop, onPrimaryAction, actionReply,
         )}
       </div>
     </div>

@@ -539,12 +539,16 @@ export class SystemActionsService {
   async detail(userId: string, id: string, role: SystemActor['role'] = 'user'): Promise<SystemActionDetail> {
     const resolved = await this.resolveProposalMeta(userId, id)
     this.assertActionRole(role, resolved.meta.operationId)
-    if (resolved.source === 'pg') {
-      const pgDetail = await this.pgStore!.detail(userId, id)
-      if (!pgDetail) throw new SystemOperationRejected('NOT_FOUND')
-      return pgDetail
+    const detail = resolved.source === 'pg'
+      ? await this.pgStore!.detail(userId, id)
+      : this.ledger.detail(userId, id)
+    if (!detail) throw new SystemOperationRejected('NOT_FOUND')
+    // All signed-in owners share the same reply contract. Expose routing only
+    // on a confirmable detail, never on the model-readable result or reference.
+    if (detail.state === 'prepared' && detail.executor === 'master' && detail.preview) {
+      return { ...detail, replySessionId: resolved.meta.sessionId, replyAgentId: resolved.meta.agentId }
     }
-    return this.ledger.detail(userId, id)
+    return detail
   }
   /** Channel 2: minimal safe status summary; never decrypts sealed args/preview and enforces optional session isolation. */
   async result(

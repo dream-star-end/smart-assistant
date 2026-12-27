@@ -8,6 +8,7 @@ import { ToolCardActionsContext } from '../tool/context'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import { __resetIntelligentUiForTests } from '../../lib/intelligentUi'
 import { useSystemActionCardActions } from '../../hooks/useSystemActionCardActions'
+import { useSystemActionReply } from '../composer/useSystemActionReply'
 import { uiFencesToMarkdown } from './toMarkdown'
 // Warm the actual lazy renderer and client, not the approval or its network calls.
 loadBeforeAll(() => Promise.all([import('./IuiBlock'), import('../../lib/api/systemActionsApi')]))
@@ -20,19 +21,57 @@ const prepared = () => ({ id, operationId: 'preferences.update', title: '更改�
   preview: { title: '更改通知', description: '后续通知', scope: '当前账号', before: [], after: [], consequences: [], price: { kind: 'none', label: '无费用' }, destructive: false } })
 const succeeded = () => ({ ...prepared(), state: 'succeeded', preview: null, result: { summary: '已更新', completion: 'done' } })
 const reply = (value: unknown) => new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
-function view(source: string, options: { readOnly?: boolean; live?: boolean; provider?: boolean } = {}) {
+function view(source: string, options: { readOnly?: boolean; live?: boolean; provider?: boolean; children?: React.ReactNode } = {}) {
   const auth = createMemoryAuthSession(() => {}, 'fixture-access')
   const input = { authRef: { current: auth }, userId: '765', identity: resolveIdentity(captureIdentityAttempt(auth, auth.snapshot().token), '765'), demo: false, applyPreferences: vi.fn(), setTheme: vi.fn(), onSyncError: vi.fn() }
   function Harness() {
     const { systemActions } = useSystemActionCardActions(input)
     return <ToolCardActionsContext.Provider value={{ systemActions: options.provider === false ? undefined : systemActions }}>
       <Markdown readOnly={options.readOnly} live={options.live}>{source}</Markdown>
+      {options.children}
     </ToolCardActionsContext.Provider>
   }
   return render(<Harness />)
 }
 beforeEach(() => { __resetIntelligentUiForTests({ pref: false }) })
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); __resetIntelligentUiForTests() })
+it('a normal user message uses the real card client once, then hands only the receipt ID to the original chat', async () => {
+  const source = fence(ref)
+  const detail = { ...prepared(), replySessionId: 'web-test', replyAgentId: 'editor' }
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn<typeof fetch>(async url => {
+    const path = String(url)
+    if (path === '/api/me/preferences') return reply({ prefs: { intelligent_ui: false, theme: 'auto' } })
+    if (path === '/api/me/system-actions/' + id) return reply(detail)
+    if (path.endsWith('/challenge')) { calls.push('challenge'); return reply({ detail, nonce: 'B'.repeat(43) }) }
+    if (path.endsWith('/confirm')) { calls.push('confirm'); return reply(succeeded()) }
+    throw new Error('Unexpected fixture request')
+  }))
+  let hook!: ReturnType<typeof useSystemActionReply>
+  function TestInput() {
+    hook = useSystemActionReply('web-test', 'editor', [{ role: 'assistant', text: source }], '帮我确认', true)
+    return hook.banner ?? null
+  }
+  const notify = vi.fn(() => { calls.push('message'); return true })
+  view(source, { children: <TestInput /> })
+  await screen.findByRole('button', { name: '查看并确认' })
+  expect(hook.armed).toBe(false)
+  const input = (isTrusted: boolean, inputType: string) =>
+    act(() => hook.onInput({ isTrusted, inputType } as InputEvent, '帮我确认'))
+  input(false, 'insertText')
+  expect(hook.armed).toBe(false)
+  input(true, 'insertFromPaste')
+  expect(hook.armed).toBe(false)
+  input(true, 'insertCompositionText')
+  expect(hook.armed).toBe(true)
+  expect(await hook.send(false, notify)).toBe(false)
+  expect(calls).toEqual([])
+  await act(async () => { expect(await hook.send(true, notify)).toBe(true) })
+  expect(calls).toEqual(['challenge', 'confirm', 'message'])
+  expect(notify).toHaveBeenCalledExactlyOnceWith(id, 'web-test')
+  expect(await screen.findByText('已更新')).toBeVisible()
+  expect(hook.armed).toBe(false)
+})
 it('UI-off real Markdown keeps native approval and sheet, downgrades ordinary UI and confirms exactly once', async () => {
   let committed = false
   const fetcher = vi.fn<typeof fetch>(async (url, options) => {
