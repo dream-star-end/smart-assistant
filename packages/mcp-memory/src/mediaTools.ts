@@ -9,11 +9,15 @@ import { realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, posix, resolve as resolvePath } from 'node:path'
 import {
   type EmbeddingProvider,
+  type SearchMediaOptions,
   configFromEnv,
   createEmbeddingProvider,
   getEmbeddingProvider,
   isEmbeddingAvailable,
+  isManagedAgentRuntime,
+  readMemoryTurnPolicy,
 } from '@openclaude/storage'
+import { policySessionKey, skillIdentitySettings } from './memoryRuntimeSettings.js'
 import {
   type ContainerHostPathOptions,
   resolveContainerHostRepoPath,
@@ -73,7 +77,7 @@ export type MediaIndexFn = (
 
 export type MediaSearchFn = (
   query: string,
-  opts?: { topK?: number; mimePrefix?: string; provider?: EmbeddingProvider | null },
+  opts?: SearchMediaOptions,
 ) => Promise<MediaSearchResult>
 
 export interface MediaToolsDeps {
@@ -298,7 +302,9 @@ export function formatMediaSearchResult(query: string, res: MediaSearchResult): 
   const lines = [`status=ok hits=${sorted.length}`]
   sorted.forEach((hit, idx) => {
     const pages = formatPageRange(hit.pageStart, hit.pageEnd)
-    const meta = [hit.mimeType, pages].filter(Boolean).join(', ')
+    // Audio/video embeddings currently represent the entire file, not a timed excerpt.
+    const location = /^(audio|video)\//.test(hit.mimeType) ? '00:00 起 · 整段' : pages
+    const meta = [hit.mimeType, location].filter(Boolean).join(', ')
     const sha = hit.sha256 ? ` sha256=${hit.sha256.slice(0, 12)}` : ''
     lines.push(`${idx + 1}. ${hit.filePath} (${meta}) score=${hit.score.toFixed(3)}${sha}`)
   })
@@ -342,6 +348,27 @@ export async function handleMediaIndex(
   }
 }
 
+// A long-lived MCP process may serve different sessions; bind to the connection,
+// not the daemon's process-wide session. Use the same deep-search turn policy.
+function mediaSearchGuard(env?: Readonly<NodeJS.ProcessEnv>) {
+  const managed = isManagedAgentRuntime(undefined, env)
+  const key = policySessionKey(env)
+  const identity = JSON.stringify(skillIdentitySettings(env))
+  return async (): Promise<boolean> => {
+    if (managed) {
+      if (!key) return false
+      const policy = await readMemoryTurnPolicy(key)
+      if (!policy.allowed || policy.reason === 'on_demand_core' || policy.reason === 'inherited_parent_core') return false
+    }
+    return policySessionKey(env) === key && isManagedAgentRuntime(undefined, env) === managed &&
+      JSON.stringify(skillIdentitySettings(env)) === identity
+  }
+}
+
+function allowMediaPath(path: string): boolean {
+  return isAbsolute(path) && !/[\r\n\0]/.test(path) && !isForbiddenTargetPath(path)
+}
+
 export async function handleMediaSearch(
   args: unknown,
   deps?: MediaToolsDeps,
@@ -353,7 +380,7 @@ export async function handleMediaSearch(
   }
 
   let topK = MEDIA_SEARCH_DEFAULT_TOP_K
-  if (input.topK !== undefined && input.topK !== null) {
+  if (input.topK != null) {
     if (
       typeof input.topK !== 'number' ||
       !Number.isFinite(input.topK) ||
@@ -365,11 +392,7 @@ export async function handleMediaSearch(
     topK = Math.min(MEDIA_SEARCH_MAX_TOP_K, input.topK)
   }
 
-  if (
-    input.mimePrefix !== undefined &&
-    input.mimePrefix !== null &&
-    typeof input.mimePrefix !== 'string'
-  ) {
+  if (input.mimePrefix != null && typeof input.mimePrefix !== 'string') {
     return toolError('media_search: mimePrefix 必须是字符串')
   }
   const mimePrefix =
@@ -379,14 +402,23 @@ export async function handleMediaSearch(
 
   const logErr = deps?.writeErr ?? defaultWriteErr
   try {
+    const stillAllowed = mediaSearchGuard(deps?.env)
+    const denied = () => toolError('media_search: 当前会话不允许检索历史媒体')
+    if (!(await stillAllowed())) return denied()
     const searchFn = deps?.searchFn ?? (await loadStorageMediaApi()).searchMediaByQuery
     const provider = resolveOptionalEmbeddingProvider(deps)
     const result = await searchFn(query, {
       topK,
-      ...(mimePrefix ? { mimePrefix } : {}),
-      ...(provider !== undefined ? { provider } : {}),
+      existingIndexOnly: true,
+      allowPath: allowMediaPath,
+      stillAllowed,
+      mimePrefix,
+      provider,
     })
-    return toolOk(formatMediaSearchResult(query, result))
+    if (!(await stillAllowed())) return denied()
+    return toolOk(formatMediaSearchResult(query, {
+      ...result, hits: result.hits.filter(hit => allowMediaPath(hit.filePath)),
+    }))
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     logErr(`[mcp-memory] media_search failed: ${msg}`)

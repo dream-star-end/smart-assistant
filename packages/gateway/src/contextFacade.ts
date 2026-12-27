@@ -21,6 +21,7 @@ import {
   type IdentityCompatAssets,
   type MemoryTurnPolicyDecision,
 } from '@openclaude/storage'
+import { findTurnFile } from './turnSemantic.js'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import { referenceProbe } from './engine/astraReferenceHints.js'
 import { mayProjectPersonalHints, memoryHintRevision } from './engine/memoryPromptPolicy.js'
@@ -78,7 +79,11 @@ export async function readTurnContext(
  * strongest matches need expiry checks; readTurnContext still owns the
  * authority, identity, scanning and post-read revocation checks.
  */
-export async function readRankedTurnContext(sessionId: string, pointer: RegExp, query: string) {
+export async function readRankedTurnContext(
+  sessionId: string, pointer: RegExp, query: string,
+  semantic?: { file?: string }, find = findTurnFile,
+) {
+  let selected: string | undefined
   const revision = memoryHintRevision()
   let owner: string | undefined
   const score = memoryRanker(query)
@@ -96,15 +101,21 @@ export async function readRankedTurnContext(sessionId: string, pointer: RegExp, 
         ])
         if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
         const today = opts?.today ?? memoryCalendarDate()
-        const candidates = raw.slice(0, maxChars).split(/\r?\n/).slice(0, maxLines)
+        const entries = raw.slice(0, maxChars).split(/\r?\n/).slice(0, maxLines)
           .flatMap(row => {
             const m = pointer.exec(row)
             if (!m || !MEMORY_FILE_RE.test(m[2]!) || !scanMemoryContent(row).ok) return []
             const rank = score(m[1]!, m[3] ?? '')
             const possible = refs.possible(row) || cold?.(m[2]!) === true
-            if (rank < 6 && !possible) return []
             return [{ file: m[2]!, title: m[1]!, hook: m[3] ?? '', row, rank, possible }]
           })
+        // Do not slow down or override a lexical/identifier match. Semantic
+        // ranking only breaks a miss, never opens the archive or a new scope.
+        if (semantic && !refs.wanted.size && !entries.some(r => r.rank >= 6 || r.possible)) {
+          selected = await find(`${agentId}:${revision}`, query, entries).catch(() => undefined)
+          if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
+        }
+        const candidates = entries.filter(r => r.rank >= 6 || r.possible || r.file === selected)
           .sort((a, b) => Number(b.possible) - Number(a.possible) || b.rank - a.rank).slice(0, 6)
         const rows = await Promise.all(candidates.map(async ({ file, title, hook, row, rank }) => {
           const note = await dir.readReadonly(file)
@@ -113,7 +124,7 @@ export async function readRankedTurnContext(sessionId: string, pointer: RegExp, 
           if (isMemoryExpired(fm.expires, today) || parseMemoryAceMeta(fm).status === 'superseded') return null
           const ref = refs.verify(row, body)
           if (ref) return `- [${title}](memory/${file}) — ${ref} · ${hook}`
-          return rank >= 6 ? row : null
+          return rank >= 6 || file === selected ? row : null
         }))
         return rows.filter(Boolean).join('\n') || null
       },
@@ -121,6 +132,7 @@ export async function readRankedTurnContext(sessionId: string, pointer: RegExp, 
   })
   if (context?.status !== 'ready' || !owner || !mayProjectPersonalHints(owner, sessionId, revision))
     return null
+  if (semantic && selected) semantic.file = selected
   refs.publish()
   return context
 }

@@ -435,9 +435,30 @@ export async function handleQmdEmbedLocal(
     texts.push(item)
   }
 
+  return embedLocal(kind, texts, body.modelDir as string | undefined, deps)
+}
+
+/** Internal-only hot path: same validated local model and warm cache. It
+ * cannot select a remote provider or accept an untrusted model location. */
+export async function embedLocalForRecall(kind: 'query' | 'document', texts: string[]) {
+  if (!texts.length || texts.length > QMD_EMBED_MAX_BATCH_SIZE || texts.some(t => t.length > QMD_EMBED_MAX_TEXT_CHARS)) return
+  // A foreground submit must not load native libraries, start cold ONNX or
+  // queue behind another search. Explicit search owns the warm lifetime.
+  if (!defaultWarmCache.size) return
+  const check = resolveValidatedModelDir(undefined, qmdPathSettings())
+  if (!check.ok) return
+  const entry = defaultWarmCache.get(safeRealpath(check.modelDir))
+  if (!entry || entry.disposed || entry.inFlight || !entry.idleTimer) return
+  const result = await embedLocal(kind, texts, check.modelDir, {})
+  if (result.status === 200) return result.body as { modelId: string; vectors: number[][] }
+}
+
+async function embedLocal(
+  kind: 'query' | 'document', texts: string[], requestedModel: string | undefined, deps: QmdEmbedLocalDeps,
+): Promise<QmdEmbedLocalResult> {
   const env = deps.env ?? qmdPathSettings()
   const modelCheck = resolveValidatedModelDir(
-    body.modelDir as string | undefined,
+    requestedModel,
     env,
     deps.allowedModelDirs,
   )

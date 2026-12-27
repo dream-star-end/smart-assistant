@@ -862,9 +862,10 @@ export async function submit(
       authority.expiresAt > Date.now() && !!promptScope?.current()
     let provided = 0
     if (bindHints) {
+      const semantic = {}
       turnRecall = session.runner.bindTurnRecall?.(
-        turnUserText, memoryTurnPolicy.allowed && current(), () => readTurnRecallIndex(session.sessionKey, turnUserText),
-        { current, onProvided: count => { provided = count }, narrow },
+        turnUserText, memoryTurnPolicy.allowed && current(), () => readTurnRecallIndex(session.sessionKey, turnUserText, semantic),
+        { current, onProvided: count => { provided = count }, narrow, semantic },
       )
       // Prevent premature unhandledRejection while prepareSubmitRunnerPayload awaits before `await turnRecall`.
       turnRecall?.catch(() => undefined)

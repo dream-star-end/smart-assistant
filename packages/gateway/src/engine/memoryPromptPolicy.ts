@@ -88,6 +88,8 @@ export function mayProjectPersonalHints(agentId: string, sessionKey: string, rev
 }
 
 export interface HintDelivery {
+  /** Internal, single-turn side channel. Never accept ranking marks in Markdown. */
+  semantic?: { file?: string }
   current(): boolean
   onProvided(count: number): void
   narrow: boolean

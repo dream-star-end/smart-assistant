@@ -135,3 +135,40 @@ export function literalFtsQuery(query: string): string {
   }
   return literalTokenQuery(query)
 }
+
+// Only used after a session-scoped literal miss. Archive and explicit keyword
+// searches must not silently change from AND to OR.
+const SESSION_FILLER = new Set(`
+  a an the and or but if then so because as at by for from in into of on out to up with
+  about after before during over since through until when where why how what which whose who whom
+  am are been being be is was were do did does doing had has have having can could may might
+  should would will shall must not don didn doesn isn weren wasn
+  i me my mine we us our ours you your yours he him his she her hers it its they them their
+  that this these those there here such some any all each every both other more most much many
+  also just now once again please tell show find help recall remind remember mentioned mention
+  said say told asked ask talk talked discussed discuss know knew earlier previously last time
+  something anything everything nothing else information details much few several only there
+  之前 那个 这个 我们 什么 帮我 请问 关于 会话 能否 一下
+`.trim().split(/\s+/))
+
+// Compound names, version strings, hashes and uppercase operators are literal
+// constraints. Don't split them into unrelated alternatives on a failed query.
+const SESSION_LITERAL = /\b(?:OR|AND|NOT|NEAR)\b|["_#]|\p{L}[./:-][\p{L}\p{N}]|\d[.-]\d|\p{L}\d|\d\p{L}|\d{4,}\b(?!\/)/u
+
+export function sessionFallbackFtsQuery(query: string): string {
+  if (query.length > 2048 || SESSION_LITERAL.test(query)) return ''
+  const raw = query.toLowerCase().match(WORD_TOKEN_RE) ?? []
+  if (raw.length < 4) return ''
+  const fillerCount = raw.filter(word => SESSION_FILLER.has(word)).length
+  if (fillerCount < (/[?？]/.test(query) ? 1 : 2)) return ''
+  const keywords = new Set<string>()
+  collect: for (const token of raw) {
+    for (const word of expandFtsQueryToken(token, query)) {
+      if (SESSION_FILLER.has(word) || !/\p{L}/u.test(word)) continue
+      if (word.length < (hasCjkChar(word) ? 2 : 3) || word.length > 64) continue
+      keywords.add(word)
+      if (keywords.size === 12) break collect
+    }
+  }
+  return [...keywords].map(quoteFtsToken).join(' OR ')
+}
