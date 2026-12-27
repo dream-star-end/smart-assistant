@@ -8,6 +8,7 @@ import type {
   GoalStateSnapshot,
   GrokExecutionDescriptor,
   OutboundContentBlock,
+  PersonalChatContext,
   RemoteExecutionBackend,
   ServiceTier,
   SessionWorkspaceMode,
@@ -196,6 +197,7 @@ export interface GetOrCreateOpts {
 
 export interface SubmitOpts extends EngineRouteOverrides {
   buildMode?: BuildMode
+  personalChatContext?: PersonalChatContext
   historicalMessages?: unknown[]
   grokExecutionDescriptor?: GrokExecutionDescriptor
   resetNativeSession?: boolean

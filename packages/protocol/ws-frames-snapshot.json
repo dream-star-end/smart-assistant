@@ -361,6 +361,212 @@
       "source": "frames.ts",
       "schema": {
         "properties": {
+          "_chatAppsContext": {
+            "anyOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "group": {
+                    "const": true,
+                    "type": "boolean"
+                  },
+                  "platform": {
+                    "anyOf": [
+                      {
+                        "const": "wechat",
+                        "type": "string"
+                      },
+                      {
+                        "const": "qq",
+                        "type": "string"
+                      },
+                      {
+                        "const": "wecom",
+                        "type": "string"
+                      },
+                      {
+                        "const": "feishu",
+                        "type": "string"
+                      },
+                      {
+                        "const": "dingtalk",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "group",
+                  "platform"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "group": {
+                    "const": false,
+                    "type": "boolean"
+                  },
+                  "platform": {
+                    "anyOf": [
+                      {
+                        "const": "wechat",
+                        "type": "string"
+                      },
+                      {
+                        "const": "qq",
+                        "type": "string"
+                      },
+                      {
+                        "const": "wecom",
+                        "type": "string"
+                      },
+                      {
+                        "const": "feishu",
+                        "type": "string"
+                      },
+                      {
+                        "const": "dingtalk",
+                        "type": "string"
+                      }
+                    ]
+                  },
+                  "states": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "dingtalk": {
+                        "anyOf": [
+                          {
+                            "const": "online",
+                            "type": "string"
+                          },
+                          {
+                            "const": "connecting",
+                            "type": "string"
+                          },
+                          {
+                            "const": "retrying",
+                            "type": "string"
+                          },
+                          {
+                            "const": "paused",
+                            "type": "string"
+                          },
+                          {
+                            "const": "failed",
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "feishu": {
+                        "anyOf": [
+                          {
+                            "const": "online",
+                            "type": "string"
+                          },
+                          {
+                            "const": "connecting",
+                            "type": "string"
+                          },
+                          {
+                            "const": "retrying",
+                            "type": "string"
+                          },
+                          {
+                            "const": "paused",
+                            "type": "string"
+                          },
+                          {
+                            "const": "failed",
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "qq": {
+                        "anyOf": [
+                          {
+                            "const": "online",
+                            "type": "string"
+                          },
+                          {
+                            "const": "connecting",
+                            "type": "string"
+                          },
+                          {
+                            "const": "retrying",
+                            "type": "string"
+                          },
+                          {
+                            "const": "paused",
+                            "type": "string"
+                          },
+                          {
+                            "const": "failed",
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "wechat": {
+                        "anyOf": [
+                          {
+                            "const": "online",
+                            "type": "string"
+                          },
+                          {
+                            "const": "connecting",
+                            "type": "string"
+                          },
+                          {
+                            "const": "retrying",
+                            "type": "string"
+                          },
+                          {
+                            "const": "paused",
+                            "type": "string"
+                          },
+                          {
+                            "const": "failed",
+                            "type": "string"
+                          }
+                        ]
+                      },
+                      "wecom": {
+                        "anyOf": [
+                          {
+                            "const": "online",
+                            "type": "string"
+                          },
+                          {
+                            "const": "connecting",
+                            "type": "string"
+                          },
+                          {
+                            "const": "retrying",
+                            "type": "string"
+                          },
+                          {
+                            "const": "paused",
+                            "type": "string"
+                          },
+                          {
+                            "const": "failed",
+                            "type": "string"
+                          }
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "group",
+                  "states"
+                ],
+                "type": "object"
+              }
+            ]
+          },
           "_chatProjectId": {
             "maxLength": 128,
             "minLength": 1,

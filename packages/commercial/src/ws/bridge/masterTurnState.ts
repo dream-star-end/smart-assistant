@@ -29,6 +29,7 @@ import {
   terminalizeEnrichmentDispatch,
   trackEnrichmentDispatch,
 } from "./connectionDispatch.js";
+import { personalChatContext } from "./personalChatContext.js";
 import { CLOSE_BRIDGE } from "./constants.js";
 import {
   admitOrPersistUserMessage,
@@ -315,6 +316,8 @@ async function enrichWorkspaceHistoryAndGoal(args: {
       return null;
     }
     let enriched: Record<string, unknown> = { ...frameObj, _workspaceMode: wsMode };
+    const snapshot = personalChatContext(ctx.uid, ctx.userWs, frameObj, peerId, ctx.shared.deps.channelStates);
+    if (snapshot) enriched._chatAppsContext = snapshot;
     const chatProjectId = await loadDesktopChatProjectId(ctx, peerId, turnLog);
     if (chatProjectId) enriched._chatProjectId = chatProjectId;
     Reflect.deleteProperty(enriched, "_masterHistoricalMessages");

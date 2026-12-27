@@ -79,3 +79,77 @@ test('direct inbox does not acknowledge failed delivery', async (t) => {
     saveCursor: async () => assert.fail('cursor must not advance'),
   }), /not delivered/)
 })
+
+test('a missing ticket or late getconfig must not start typing after the reply', async t => {
+  const session = createIlinkDirectSession({ botToken: 'test-only', notificationTarget: null })
+  const abort = new AbortController()
+  const requests: string[] = []
+  let config = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(new URL(url).pathname)
+    if (url.endsWith('/getupdates')) return Response.json({
+      msgs: [dm, { ...dm, message_id: 43 }],
+      get_updates_buf: 'next',
+    })
+    if (url.endsWith('/getconfig')) return Response.json(++config === 1 ? {} : { typing_ticket: 'late' })
+    return Response.json({ ret: 0 })
+  })
+  await session.run({
+    signal: abort.signal,
+    online: () => {},
+    receive: async message => {
+      const started = message.typing(true)
+      if (message.id === '42') {
+        await started
+        await message.typing(true)
+      }
+      await message.typing(false)
+      await started
+      await message.reply('done')
+    },
+    saveCursor: async () => abort.abort(),
+  })
+  assert.deepEqual(requests, [
+    '/ilink/bot/getupdates',
+    '/ilink/bot/getconfig', '/ilink/bot/sendmessage',
+    '/ilink/bot/getconfig', '/ilink/bot/sendmessage',
+  ])
+})
+
+test('typing cancellation waits for a START already on the wire even when its ACK fails', async t => {
+  const session = createIlinkDirectSession({ botToken: 'test-only', notificationTarget: null })
+  const abort = new AbortController()
+  const statuses: number[] = []
+  let sent!: () => void
+  let resume!: () => void
+  const inFlight = new Promise<void>(resolve => { sent = resolve })
+  const gate = new Promise<void>(resolve => { resume = resolve })
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (url.endsWith('/getupdates')) return Response.json({ msgs: [dm], get_updates_buf: 'next' })
+    if (url.endsWith('/getconfig')) return Response.json({ typing_ticket: 'incoming-only' })
+    const { status } = JSON.parse(String(init.body))
+    statuses.push(status)
+    if (status === 1) {
+      sent()
+      await gate
+      return Response.json({ ret: 1 })
+    }
+    return Response.json({ ret: 0 })
+  })
+  await session.run({
+    signal: abort.signal,
+    online: () => {},
+    receive: async message => {
+      const start = assert.rejects(message.typing(true), /typing rejected/)
+      await inFlight
+      const stop = message.typing(false)
+      await Promise.resolve()
+      assert.deepEqual(statuses, [1])
+      resume()
+      await Promise.all([start, stop])
+      await message.typing(true)
+    },
+    saveCursor: async () => abort.abort(),
+  })
+  assert.deepEqual(statuses, [1, 2])
+})
