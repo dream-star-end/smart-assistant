@@ -99,6 +99,16 @@ afterEach(() => {
 });
 
 describe("SiteDbHostsPage", () => {
+  test("说明迁移的维护窗口和原库保留策略，不承诺自动回滚", async () => {
+    renderPage();
+    await screen.findByText("hk-db-01");
+    adminGet.mockResolvedValueOnce({ databases: [] });
+    fireEvent.click(screen.getAllByRole("button", { name: /站点库 .*迁移/ })[0]);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/切换后原库保留为只读/)).toBeTruthy();
+    expect(within(dialog).queryByText(/自动清理旧库|自动回滚/)).toBeNull();
+  });
+
   test("渲染 KPI、Atelier 节点卡与轻量 FilterBar 搜索筛选", async () => {
     renderPage();
     expect(await screen.findByText("hk-db-01")).toBeTruthy();

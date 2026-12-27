@@ -69,12 +69,11 @@ export function spawnSiteDump(pg: SitePgTarget, dbName: string) {
   )
 }
 
-export function spawnSiteRestore(pg: SitePgTarget, dbName: string) {
+export function spawnSiteRestore(pg: SitePgTarget, dbName: string, fresh = false) {
   return spawn(
     'pg_restore',
     [
-      '--clean',
-      '--if-exists',
+      ...(fresh ? ['--no-tablespaces'] : ['--clean', '--if-exists']),
       '--no-owner',
       '--no-privileges',
       '--exit-on-error',

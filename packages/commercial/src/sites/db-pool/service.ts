@@ -4,6 +4,7 @@ import {
   type SiteDbAgentEndpoint,
   createSiteDbAgentClient,
 } from './agentClient.js'
+import { migratePreservingSource } from './migrate.js'
 import type { SitePgQuotaEntitlement } from './quotaPolicy.js'
 import type { OwnerQuotaScope, SiteDbPoolRepo } from './repo.js'
 import {
@@ -488,6 +489,9 @@ export class SiteDbPoolService {
         409,
       )
     }
+    // A drained node can still be the sole recovery copy of a migrated site.
+    if ((await this.client.listDbs(this.toEndpoint(host))).length > 0)
+      throw new SiteDbPoolError('HOST_NOT_EMPTY', '节点仍保留物理站点库，请先核实恢复副本', 409)
     const removed = await this.repo.deleteHost(hostId)
     this.routeCache.clear()
     this.ownerUsageCache.clear()
@@ -655,6 +659,8 @@ export class SiteDbPoolService {
     const desiredMaxBytes = entitlement?.maxBytes ?? opts?.maxBytes
 
     if (existing) {
+      if (existing.status === 'migrating')
+        throw new SiteDbPoolError('SITE_DB_MIGRATING', '迁移期间不能变更站点库', 409)
       if (desiredMaxBytes !== undefined && desiredMaxBytes > existing.maxBytes) {
         const found = await repo.getSiteDatabaseWithHost(siteId)
         if (!found) {
@@ -740,6 +746,8 @@ export class SiteDbPoolService {
   private async destroyLocked(repo: SiteDbPoolRepo, siteId: string) {
     const found = await repo.getSiteDatabaseWithHost(siteId)
     if (!found) return { deleted: false }
+    if (found.db.status === 'migrating')
+      throw new SiteDbPoolError('SITE_DB_MIGRATING', '迁移期间不能删除站点库', 409)
     await this.client.deleteDb(this.toEndpoint(found.host), found.db.siteKey)
     await repo.deleteSiteDatabase(siteId)
     this.invalidateRoute(siteId)
@@ -755,72 +763,15 @@ export class SiteDbPoolService {
     sizeBytes: number
     sourceCleaned: boolean
   }> {
-    const found = await this.repo.getSiteDatabaseWithHost(siteId)
-    if (!found) throw new SiteDbPoolError('NOT_FOUND', '该站点尚未开通云端 PostgreSQL', 404)
-    if (found.host.id === targetHostId) {
-      throw new SiteDbPoolError('INVALID_INPUT', '目标节点与当前所在节点相同', 400)
-    }
-    const targetHost = await this.repo.getHostById(targetHostId)
-    if (!targetHost) throw new SiteDbPoolError('NOT_FOUND', '目标数据库节点不存在', 404)
-    if (targetHost.status !== 'ready') {
-      throw new SiteDbPoolError(
-        'CONFLICT',
-        `目标节点 ${targetHost.name} 当前状态为 ${targetHost.status}，无法迁入`,
-        409,
-      )
-    }
-    if (targetHost.activeDatabases >= targetHost.maxDatabases) {
-      throw new SiteDbPoolError('CONFLICT', `目标节点 ${targetHost.name} 库数量已达上限`, 409)
-    }
-
-    const srcEp = this.toEndpoint(found.host)
-    const dstEp = this.toEndpoint(targetHost)
-    const siteKey = found.db.siteKey
-
-    // 1. Mark migrating & freeze source read-only (blocks writes immediately)
-    await this.repo.updateSiteDatabaseStatus(siteId, 'migrating')
-    this.invalidateRoute(siteId)
-
-    let transferRes: { tableCount: number; sizeBytes: number }
-    try {
-      await this.client.setFreeze(srcEp, siteKey, true)
-      await this.client.createDb(dstEp, { siteId: siteKey, maxBytes: found.db.maxBytes })
-      transferRes = await this.client.transferDump(srcEp, dstEp, siteKey)
-      await this.client.setFreeze(dstEp, siteKey, false)
-    } catch (err) {
-      // Roll back: unfreeze source & restore active routing so traffic resumes without data loss
-      await this.client.setFreeze(srcEp, siteKey, false).catch(() => {})
-      await this.client.deleteDb(dstEp, siteKey).catch(() => {})
-      await this.repo.updateSiteDatabaseStatus(siteId, 'active').catch(() => {})
-      this.invalidateRoute(siteId)
-      throw err
-    }
-
-    // 2. Atomically flip authoritative routing pointer to target host
-    const updated = await this.repo.updateSiteDatabaseHostAndSize(
+    const { row, ...receipt } = await migratePreservingSource(
+      this.repo,
+      this.client,
       siteId,
-      targetHost.id,
-      transferRes.sizeBytes,
-      'active',
+      targetHostId,
+      (host) => this.toEndpoint(host),
+      () => this.invalidateRoute(siteId),
     )
-    this.invalidateRoute(siteId)
-
-    // 3. Best-effort cleanup of old database on source host
-    let sourceCleaned = false
-    try {
-      await this.client.deleteDb(srcEp, siteKey)
-      sourceCleaned = true
-    } catch {
-      sourceCleaned = false
-    }
-
-    if (!updated) throw new SiteDbPoolError('INTERNAL', '迁移后回读站点路由失败', 500)
-    return {
-      database: toSiteDatabaseDto(updated),
-      tableCount: transferRes.tableCount,
-      sizeBytes: transferRes.sizeBytes,
-      sourceCleaned,
-    }
+    return { database: toSiteDatabaseDto(row), ...receipt }
   }
 
   // ─── Edge Runtime Proxy (ctx.pg) ─────────────────────────────────

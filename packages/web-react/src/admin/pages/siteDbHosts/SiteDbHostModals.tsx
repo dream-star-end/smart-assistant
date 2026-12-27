@@ -261,19 +261,21 @@ export function HostDatabasesModal({
     }
     setMigratingId(db.siteId);
     try {
-      const res = await adminSend<{ database: SiteDatabaseRow; tableCount: number }>(
-        "POST",
-        "/v3/site-db-hosts/migrate-site",
-        { siteId: db.siteId, targetHostId },
-      );
+      const res = await adminSend<{
+        database: SiteDatabaseRow;
+        tableCount: number;
+        sourceCleaned: boolean;
+      }>("POST", "/v3/site-db-hosts/migrate-site", { siteId: db.siteId, targetHostId });
       toast(
-        `已迁移 ${db.siteSlug ?? db.dbName} → ${res.database.hostName}（${res.tableCount} 张表）`,
+        `已迁移 ${db.siteSlug ?? db.dbName} → ${res.database.hostName}（${res.tableCount} 张表）${res.sourceCleaned === false ? "，原库已保留" : ""}`,
         "success",
       );
       await load();
       onMigrated();
     } catch (error) {
-      toast(apiErrorMessage(error, "跨机迁库失败（已自动回滚原库读写）"), "error");
+      toast(apiErrorMessage(error, "未确认迁移结果，请核对路由和两端读写状态后再操作"), "error");
+      await load();
+      onMigrated();
     } finally {
       setMigratingId(null);
     }
@@ -291,8 +293,8 @@ export function HostDatabasesModal({
       <div className="space-y-4">
         <div className="flex items-center justify-between gap-2">
           <p className="text-caption text-muted">
-            单站热迁移流程：源库停写 → 流式 pg_dump 拷至目标节点 → 原子切路由表 →
-            自动清理旧库；任意一步失败自动回滚解冻源库。
+            迁移期间站点数据库会短暂停用。仅迁入全新库，切换后原库保留为只读。
+            结果不明时请先核对路由，不要重复迁移。
           </p>
           <Button
             type="button"

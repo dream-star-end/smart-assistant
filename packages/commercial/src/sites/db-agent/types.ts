@@ -160,6 +160,8 @@ export interface NodeBackupStatus {
 
 export interface NodeHealthReport {
   ok: boolean
+  supportsFreshRestore?: boolean
+  pgDisk?: NodeDiskStats | null
   version: string
   nodeName: string
   region: string
@@ -199,6 +201,18 @@ export interface SiteDbManager {
     stream: NodeJS.ReadableStream,
     maxBytes: number,
   ): Promise<{ siteId: string; dbName: string; tableCount: number; sizeBytes: number }>
+  restoreNewDump?(
+    siteId: string,
+    stream: NodeJS.ReadableStream,
+    maxBytes: number,
+  ): Promise<{ siteId: string; dbName: string; tableCount: number; sizeBytes: number }>
   triggerBackup(): Promise<NodeBackupStatus>
   close(): Promise<void>
+}
+
+export function requireFreshQuota(maxBytes: number): number {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 16 * 1024 * 1024) {
+    throw new SiteDbAgentError('INVALID_INPUT', '站点配额必须是至少 16 MiB 的安全整数', 400)
+  }
+  return maxBytes
 }
