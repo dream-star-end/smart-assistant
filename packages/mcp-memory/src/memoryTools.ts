@@ -1073,7 +1073,7 @@ export async function handleSessionSearch(
     const denied = await memorySearchPolicyError('deep', ctx.sessionEnv)
     if (denied) return denied
   }
-  if (result.valid && !result.valid()) return toolError('Session history changed during search; retry for current results.')
+  if (result.valid && !await result.valid(args.summarize)) return toolError('Session history changed during search; retry for current results.')
   return toolOk(lines.join('\n'), {
     outcome: 'hit', retrievalMode, ...diagnostics,
     resultCount: hits.length,

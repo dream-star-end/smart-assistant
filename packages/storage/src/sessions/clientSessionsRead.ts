@@ -446,16 +446,16 @@ export async function _sqliteScanRecentClientSessionMessages(
 
 // Loader for the local SQLite sessions backend. The match and ownership
 // constraint must hold in the same SELECT, including after asynchronous work.
-export type RecallOwner = { user_id: string; agent_id: string; project_id: string | null; board: string | null; deleted_at: number | null }
+export type RecallOwner = { user_id: string; agent_id: string; project_id: string | null; board: string | null; deleted_at: number | null; archived_at: number | null }
 type RecallSource = {
   id: number; session: string; peer: string; turn: number; title: string | null; lastAt: number
   content: string; history_revision: number; timeline_generation: number
 }
 
 export function sqliteRecallReader(db: Database.Database) {
-  const ownerOf = db.prepare(`SELECT c.user_id,c.agent_id,c.project_id,c.deleted_at,p.board_project_id AS board
+  const ownerOf = db.prepare(`SELECT c.user_id,c.agent_id,c.project_id,c.deleted_at,c.archived_at,p.board_project_id AS board
     FROM client_sessions c LEFT JOIN chat_projects p ON p.id=c.project_id
-    AND p.user_id=c.user_id AND p.deleted_at IS NULL WHERE c.id=?`)
+    AND p.user_id=c.user_id AND p.deleted_at IS NULL AND p.archived_at IS NULL WHERE c.id=?`)
   const owner = (peer: string) => ownerOf.get(peer) as RecallOwner | undefined
   const read = db.prepare(`SELECT f.rowid id, f.session_id session, f.turn_idx turn, f.content,
         m.peer_id peer,m.title,m.last_at lastAt,c.history_revision,c.timeline_generation
@@ -463,7 +463,7 @@ export function sqliteRecallReader(db: Database.Database) {
         JOIN client_sessions c ON c.id=m.peer_id AND c.agent_id=m.agent_id
         WHERE f.rowid=? AND f.role='user' AND length(CAST(f.content AS BLOB)) BETWEEN 1 AND 8192
           AND m.channel='webchat' AND m.agent_id=?
-          AND m.id=(? || m.peer_id) AND m.id<>? AND c.user_id=? AND c.deleted_at IS NULL AND c.project_id IS ?`)
+          AND m.id=(? || m.peer_id) AND m.id<>? AND c.user_id=? AND c.deleted_at IS NULL AND c.archived_at IS NULL AND c.project_id IS ?`)
   return {
     owner,
     read(id: number, agentId: string, key: string, userId: string, projectId: string | null) {

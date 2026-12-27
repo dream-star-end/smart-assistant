@@ -258,6 +258,7 @@ export const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] =
   l0AnchorSpec('OPENCLAUDE_ENGINES', 'Container/Sandbox/RemotePool', 'gateway-engines', 'Comma-separated enabled engine adapter IDs (unset = all registered engines)', 'T1'),
   l0AnchorSpec('OC_V3_CCB_BASELINE_DIR', 'Container/Sandbox/RemotePool', 'app-container', 'Host slot ccb-baseline mount directory injected by systemd unit', 'T2'),
   l0AnchorSpec('OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC', 'Container/Sandbox/RemotePool', 'app-container', 'Enable local semantic core memory in container', 'T0'),
+  l0AnchorSpec('OPENCLAUDE_QMD_WARM_EMBED', 'Container/Sandbox/RemotePool', 'app-container', 'Set 0 to disable offline QMD warm embedding for recall and the memory CLI', 'T1'),
   l0AnchorSpec('OPENCLAUDE_QMD_MODEL_DIR', 'Container/Sandbox/RemotePool', 'app-container', 'Override local read-only ONNX model directory for oc-memory qmd-lite hybrid index', 'T1'),
   l0AnchorSpec('OPENCLAUDE_CORE_MEMORY_MODEL_DIR', 'Container/Sandbox/RemotePool', 'app-container', 'Override local read-only ONNX model directory for core memory semantic ranking', 'T1'),
   l0AnchorSpec('OPENCLAUDE_DEFAULT_WORKSPACE', 'Container/Sandbox/RemotePool', 'app-container', 'Container default workspace path', 'T1'),

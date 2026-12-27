@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { after, beforeEach, test } from 'node:test'
+import { after, beforeEach, test, type TestContext } from 'node:test'
+import { sha256Hex } from '@openclaude/kernel'
+import { ASSISTANT_SESSIONS_INTERNAL_PATH } from '@openclaude/protocol'
 import type { MarkdownHybridEmbedder } from '../markdownHybridIndex.js'
 import type { MemoryToolsContext } from '../memoryTools.js'
 
@@ -37,9 +40,11 @@ async function seed(peer: string, content: string, owner = 'c:921', project: str
 
 beforeEach(async () => {
   Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
+  Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN_FILE')
+  Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
   Reflect.deleteProperty(process.env, 'OPENCLAUDE_PROJECT_ID')
   db.exec('DELETE FROM sessions_meta; DELETE FROM sessions_fts; DELETE FROM client_sessions; DELETE FROM chat_projects')
-  if (dbHasVectors()) db.exec('DELETE FROM session_vector_pages')
+  if (dbHasVectors()) db.exec('DELETE FROM session_vector_pages; DELETE FROM session_local_vectors')
   insert('here')
   await grant()
 })
@@ -209,4 +214,169 @@ test('MCP connection policy wins over the allowed daemon session', async () => {
   await writeMemoryTurnPolicy(other, { allowed: false, reason: 'explicit_ignore' })
   assert.equal((await run('aisle')).isError, true)
   assert.deepEqual(seen, [])
+})
+
+type Request = { peers: string[] }
+const grantFor = (sessionId: string, content: string) => ({
+  sessionId, revision: 'v1', userHashes: [sha256Hex(content)],
+})
+function proof(grants: ReturnType<typeof grantFor>[]) {
+  return { ok: true, owner: 'c:921', projectId: 'chat-room', originRevision: 'origin-v1', grants }
+}
+async function master(t: TestContext, answer: (body: Request, index: number) => unknown) {
+  const requests: Request[] = []
+  const server = createServer(async (req, res) => {
+    if (req.url !== ASSISTANT_SESSIONS_INTERNAL_PATH || req.method !== 'POST' ||
+        req.headers.authorization !== 'Bearer test-only') {
+      res.writeHead(403).end()
+      return
+    }
+    let raw = ''
+    for await (const chunk of req) raw += chunk
+    const body = JSON.parse(raw) as Request
+    requests.push(body)
+    res.end(JSON.stringify(answer(body, requests.length)))
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => { server.close(); server.closeAllConnections() })
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  process.env.OPENCLAUDE_V3_MASTER_BASE_URL = `http://127.0.0.1:${address.port}`
+  process.env.OPENCLAUDE_V3_CONTAINER_TOKEN = 'test-only'
+  return requests
+}
+
+test('Master authorizes vector-only discovery and reuse with two bounded locator-only proofs', async t => {
+  process.env.OPENCLAUDE_PROJECT_ID = 'board'
+  db.exec('DELETE FROM client_sessions')
+  const text = `aisle seat please ${'x'.repeat(790)}`
+  await seed('trip', text, '')
+  await seed('denied', 'aisle secret', '')
+  await seed('tampered', 'aisle stale', '')
+  await seed('private', 'ignore history: aisle', '')
+  await seed('outside', 'aisle', '', null, 'other-agent')
+  const requests = await master(t, () => proof([
+    grantFor('trip', text), grantFor('tampered', 'aisle original'), grantFor('private', 'ignore history: aisle'),
+  ]))
+  const { run, seen } = context()
+  const first = await run()
+  assert.equal(first.telemetry?.retrievalMode, 'semantic')
+  assert.match(first.content[0]!.text, /aisle seat please/)
+  assert.deepEqual(seen, [text.slice(0, 640)])
+  assert.equal(count(), 1)
+  assert.equal(requests.length, 2)
+  for (const req of requests) assert.deepEqual(req, {
+    action: 'memory_proof', agentId: 'main', originId: 'here', project: 'board',
+    peers: ['private', 'tampered', 'denied', 'trip'],
+  })
+  const warm = context()
+  assert.equal((await warm.run()).telemetry?.retrievalMode, 'semantic')
+  assert.deepEqual(warm.seen, [])
+  assert.equal(requests.length, 4)
+})
+
+test('Master rejects moved origins, missing grants, edits beyond a snippet and changed peer generations in flight', async t => {
+  const text = `aisle ${'a'.repeat(690)}`
+  await seed('trip', text, '')
+  const row = grantFor('trip', text)
+  const good = proof([row])
+  const invalid = [
+    { ...good, projectId: 'moved' }, { ...good, originRevision: 'origin-v2' }, proof([]),
+    proof([grantFor('trip', `${text} changed`)]), proof([{ ...row, revision: 'v2' }]),
+  ]
+  const requests = await master(t, (_, n) => n % 2 ? good : invalid[n / 2 - 1])
+  for (const _ of invalid) {
+    const { run, seen } = context()
+    assert.equal((await run()).telemetry?.outcome, 'no_match')
+    assert.equal(seen.length, 1)
+    assert.equal(count(), 0)
+  }
+  assert.equal(requests.length, 2 * invalid.length)
+})
+
+test('invalid Master proofs and missing connection settings cannot promote a local row to authority', async t => {
+  await seed('trip', 'aisle')
+  const row = grantFor('trip', 'aisle')
+  const invalid = [
+    { ...proof([row]), owner: 'c:922' }, proof([row, row]), proof([row, grantFor('unknown', 'aisle')]),
+    proof([{ ...row, userHashes: [...row.userHashes, 'invalid'] }]), { ok: false },
+  ]
+  const requests = await master(t, (_, n) => invalid[n - 1] ?? { ok: false })
+  const { ctx, run, seen } = context()
+  for (const _ of invalid) assert.equal((await run()).telemetry?.outcome, 'no_match')
+  assert.deepEqual(seen, [])
+  assert.equal(requests.length, invalid.length)
+  assert.equal((await run('aisle')).telemetry?.retrievalMode, 'hybrid')
+  ctx.sessionEnv = { ...process.env, OPENCLAUDE_V3_MASTER_BASE_URL: undefined }
+  assert.equal((await run()).telemetry?.outcome, 'no_match')
+  assert.equal(count(), 0)
+  assert.equal(requests.length, invalid.length + 1)
+})
+
+test('verified empty Master pages advance past unrelated sessions; revoked cache never returns', async t => {
+  await seed('trip', 'aisle', '')
+  for (let i = 0; i < 8; i++) await seed(`other${i}`, 'hello', '', null, 'another')
+  let allow = true
+  const requests = await master(t, body => proof(allow && body.peers.includes('trip') ? [grantFor('trip', 'aisle')] : []))
+  const { run } = context()
+  assert.equal((await run()).telemetry?.outcome, 'no_match')
+  assert.deepEqual(requests[0]?.peers, [])
+  assert.equal((await run()).telemetry?.retrievalMode, 'semantic')
+  assert.equal(count(), 1)
+  allow = false
+  assert.equal((await run()).telemetry?.outcome, 'no_match')
+  assert.equal(count(), 0)
+})
+
+test('new turns precede a warm set in the Master byte budget; renewal prunes revoked cached vectors', async t => {
+  const old = grantFor('old', 'aisle old')
+  const fresh = grantFor('fresh', 'aisle new')
+  const requests = await master(t, (_, n) => proof(n < 3 ? [old] : n === 3 ? [fresh, old] : [fresh]))
+  await seed('old', 'aisle old', '')
+  const { run } = context()
+  assert.equal((await run()).telemetry?.retrievalMode, 'semantic')
+  await seed('fresh', 'aisle new', '')
+  const result = await run()
+  assert.deepEqual(requests[2]?.peers, ['fresh', 'old'])
+  assert.doesNotMatch(result.content[0]!.text, /aisle old/)
+  assert.match(result.content[0]!.text, /aisle new/)
+  assert.deepEqual(db.prepare('SELECT peer FROM session_local_vectors').pluck().all(), ['fresh'])
+})
+
+test('after summary I/O the final Master grant must still be valid', async t => {
+  await seed('trip', 'aisle', '')
+  const requests = await master(t, (_, n) => proof(n <= 2 ? [grantFor('trip', 'aisle')] : []))
+  const result = await handleSessionSearch(context().ctx, { query: 'corridor', summarize: true })
+  assert.equal(result.isError, true)
+  assert.doesNotMatch(result.content[0]!.text, /aisle/)
+  assert.equal(requests.length, 3)
+})
+
+test('archiving a local chat prunes its cached vectors and excludes both lexical and semantic matches', async () => {
+  await seed('travel', 'always choose the aisle')
+  const { run } = context()
+  assert.equal((await run()).telemetry?.retrievalMode, 'semantic')
+  assert.equal(count(), 1)
+  db.prepare("UPDATE client_sessions SET archived_at=1000 WHERE id='travel'").run()
+  assert.equal(count(), 0)
+  const fresh = context()
+  for (const query of ['corridor', 'aisle']) assert.equal((await fresh.run(query)).telemetry?.outcome, 'no_match')
+  assert.deepEqual(fresh.seen, [])
+})
+
+test('a partial history window may fill open slots, not displace a full lexical page', async () => {
+  for (let i = 0; i < 4; i++) await seed(`present${i}`, 'corridor')
+  await seed('recent', 'aisle')
+  const { ctx } = context({
+    async embed(texts, kind) {
+      return texts.map(t => new Float32Array(kind === 'query' || t.includes('aisle') ? [1, 0] : [0, 1]))
+    },
+  })
+  const full = await handleSessionSearch(ctx, { query: 'corridor', limit: 3 })
+  assert.equal(full.telemetry?.resultCount, 3)
+  assert.doesNotMatch(full.content[0]!.text, /• recent /)
+  assert.equal(full.telemetry?.sessionVectors?.contributed, 0)
+  const spare = await handleSessionSearch(ctx, { query: 'corridor', limit: 5 })
+  assert.match(spare.content[0]!.text, /• recent /)
+  assert.equal(spare.telemetry?.sessionVectors?.contributed, 1)
 })

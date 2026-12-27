@@ -372,6 +372,9 @@ export function ensureSessionVectorCache(db: Database.Database) {
     CREATE TRIGGER IF NOT EXISTS invalidate_local_session_update AFTER UPDATE OF
       deleted_at,user_id,agent_id,project_id,timeline_generation,history_revision ON client_sessions
       BEGIN DELETE FROM session_local_vectors WHERE peer=OLD.id; END;
+    CREATE TRIGGER IF NOT EXISTS invalidate_local_session_archive AFTER UPDATE OF archived_at ON client_sessions
+      WHEN NEW.archived_at IS NOT NULL
+      BEGIN DELETE FROM session_local_vectors WHERE peer=OLD.id; END;
     CREATE TRIGGER IF NOT EXISTS invalidate_local_session_delete AFTER DELETE ON client_sessions
       BEGIN DELETE FROM session_local_vectors WHERE peer=OLD.id; END;`)
 }

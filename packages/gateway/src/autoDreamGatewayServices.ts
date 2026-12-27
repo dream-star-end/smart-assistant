@@ -3,10 +3,9 @@
  * resolve the gateway's inflight store lazily: it may not exist until boot.
  */
 import { runRuntimeHygieneGc, type RuntimeHygieneGcOptions } from '@openclaude/storage'
-import { AutoDreamService, formatAutoDreamReceipt, type AutoDreamDeps } from './autoDream.js'
+import { AutoDreamService, type AutoDreamDeps } from './autoDream.js'
 import { AutoDreamOptimizerService, type AutoDreamOptimizerDeps } from './autoDreamOptimizer.js'
 import { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
-import { postInboxMessage } from './v3InboxPost.js'
 
 export function createDreamService(ports: {
   runModel: AutoDreamDeps['runModel']
@@ -15,12 +14,8 @@ export function createDreamService(ports: {
 }): AutoDreamService {
   return new AutoDreamService({
     runModel: ports.runModel,
-    notifyResult: (report) =>
-      postInboxMessage({
-        ...formatAutoDreamReceipt(report),
-        category: 'automation',
-        threadKey: 'auto-dream',
-      }),
+    // The durable lastReport is available in memory settings. Background
+    // learning must not create an inbox item or an unread notification.
     runRuntimeGc: (nowMs) =>
       runRuntimeHygieneGc({ nowMs, inflightSurface: ports.inflightSurface(), log: ports.log }),
     log: ports.log,

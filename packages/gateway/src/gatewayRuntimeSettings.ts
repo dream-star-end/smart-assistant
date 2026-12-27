@@ -237,6 +237,7 @@ export function buildProbeSettings(env: Env = process.env) {
 export function qmdPathSettings(env: Env = process.env) {
   return {
     OPENCLAUDE_HOME: env.OPENCLAUDE_HOME,
+    OPENCLAUDE_QMD_WARM_EMBED: env.OPENCLAUDE_QMD_WARM_EMBED,
     OPENCLAUDE_QMD_MODEL_DIR: env.OPENCLAUDE_QMD_MODEL_DIR,
     OPENCLAUDE_CORE_MEMORY_MODEL_DIR: env.OPENCLAUDE_CORE_MEMORY_MODEL_DIR,
   }

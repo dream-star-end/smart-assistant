@@ -14,6 +14,7 @@
  *     sessions are filtered from `list` and blocked from `archive`.
  */
 
+import type { ReadSessionProof } from "../db/sessions/pgMemoryProof.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { createLimitRegistry } from "@openclaude/kernel";
 import {
@@ -141,6 +142,13 @@ const ResolvePendingDecisionActionSchema = z
 
 const RequestBodySchema = z.discriminatedUnion("action", [
   ListActionSchema,
+  z.object({
+    action: z.literal("memory_proof"),
+    originId: z.string().refine(isCanonicalSessionId),
+    peers: z.array(z.string().refine(isCanonicalSessionId)).max(96),
+    project: z.string().max(128),
+    agentId: z.string().regex(/^[a-zA-Z0-9_-]{1,96}$/),
+  }).strict(),
   OwnerActionSchema,
   PeekActionSchema,
   z.object({
@@ -223,6 +231,7 @@ async function coordinationPeek(
 }
 
 export interface InternalAssistantSessionsDeps {
+  readonly readMemoryProof?: ReadSessionProof;
   readonly coordinationDb?: CoordinationReceiptDb;
   readonly identityRepo?: ContainerIdentityRepo;
   readonly verify?: ContainerVerifyFn;
@@ -342,12 +351,19 @@ async function dispatchAssistantSessionsAction(
     | "onSyncPrefs"
     | "sendAssistantPush"
     | "coordinationDb"
+    | "readMemoryProof"
     | "getPendingDecisionsService"
     | "checkQuotaAnomaly"
   >,
   res: ServerResponse,
   requestId: string,
 ): Promise<void> {
+  if (body.action === "memory_proof") {
+    const proof = await deps.readMemoryProof?.(userId, body);
+    if (!proof) return sendError(res, 404, "NOT_FOUND", "memory proof unavailable", requestId);
+    sendJson(res, 200, { ok: true, ...proof });
+    return;
+  }
   if (body.action === "visible_surface") {
     const canonicalUid = normalizeAssistantCanonicalUid(userId);
     const service = deps.getPendingDecisionsService?.();

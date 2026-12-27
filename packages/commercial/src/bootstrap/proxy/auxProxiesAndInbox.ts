@@ -32,6 +32,7 @@ import {
   type ConnectorsRpcHandler,
 } from "../../connectors/rpc.js";
 import { makeCcbTranscriptRestoreReader } from "../../db/ccbTranscriptRestoreReader.js";
+import { makeSessionProofReader } from "../../db/sessions/pgMemoryProof.js";
 import { getPool } from "../../db/index.js";
 import { PgSessionAuthorityStateStore } from "../../db/threeLayerStateStore.js";
 import { defaultCutoverInFlightTracker } from "../../deploy/cutoverReadiness.js";
@@ -303,9 +304,11 @@ export function assembleAuxAndInboxHandlers(
       ? { generatedRecall: { hostUuid: deps.selfHostUuid, getReader: getDefaultColdVolumeFileRehydrator } }
       : {}),
   });
+  const personalDb = deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" &&
+    deps.flavorIdentity.flavor === "selfhost" ? getPool() : undefined;
   const assistantSessionsHandler = makeInternalAssistantSessionsHandler({
-    coordinationDb: deps.runtimeChannel === "v5" && deps.flavorIdentity.status === "ok" && deps.flavorIdentity.flavor === "selfhost"
-      ? getPool() : undefined,
+    coordinationDb: personalDb,
+    readMemoryProof: personalDb ? makeSessionProofReader(personalDb) : undefined,
     verify: containerRequestVerifier,
     getPendingDecisionsService: deps.getPendingDecisionsService,
     checkQuotaAnomaly: (uid) => checkUserQuotaAnomaly(getPool(), uid),
