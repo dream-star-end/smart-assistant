@@ -183,6 +183,36 @@ describe('context façade', () => {
   })
 })
 
+describe('submission-scoped authority', () => {
+  it('retiring a previous submit never yields the replacement turn or stops it', async () => {
+    const { bindSubmitContext } = await import('../executionInputs.js')
+    const session = { sessionKey: 'bound-submit', agentId: 'main', turnChatProjectId: undefined }
+    const first = bindSubmitContext(session)
+    const second = bindSubmitContext(session)
+    assert.equal(first.mintTurn(), undefined)
+    const active = first.beginTurn(turnInput())
+    const proof = first.mintTurn()
+    assert.ok(proof)
+    assert.equal(proof.turnId, active.turnId)
+    assert.equal(second.mintTurn(), undefined)
+    const replacement = second.beginTurn(turnInput())
+    try {
+      assert.equal(proof.revoked, true)
+      assert.equal(first.mintTurn(), undefined)
+      active.end()
+      const next = second.mintTurn()
+      assert.ok(next)
+      assert.equal(next.turnId, replacement.turnId)
+      replacement.rotate()
+      assert.equal(next.revoked, true)
+    } finally {
+      active.end()
+      replacement.end()
+    }
+    assert.equal(second.mintTurn(), undefined)
+  })
+})
+
 describe('sessionSubmit wiring', () => {
   const src = readFileSync(join(here, '..', 'sessionSubmit.ts'), 'utf8')
   const at = (s: string) => {
@@ -191,7 +221,7 @@ describe('sessionSubmit wiring', () => {
     return i
   }
   it('turn authority starts after the policy lease is written and ends before it stops', () => {
-    assert.ok(at('contextTurn = contextAuthorities.beginTurn(') > at('memoryTurnPolicyLease = await startMemoryTurnPolicyLease('))
+    assert.ok(at('contextTurn = contextAuthorities.beginTurn(') > at('memoryTurnPolicyLease = await acquireMemoryTurnLease(memoryTurnPolicyRecords, {'))
     assert.ok(at("logicalTurnAbort.signal.addEventListener('abort', () => contextTurn?.rotate()") > at('contextTurn = contextAuthorities.beginTurn('))
     assert.ok(at('contextTurn?.end()') < at('await memoryTurnPolicyLease?.stop()'))
     assert.ok(at('contextTurn?.end()') > at('logicalTurnAbort.signal.addEventListener'))

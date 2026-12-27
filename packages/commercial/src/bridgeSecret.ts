@@ -26,7 +26,7 @@
 
 import { createHmac, randomBytes } from "node:crypto";
 import { hmacSha256HexUtf8 } from "./crypto/requestDigest.js";
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
 export const DEFAULT_BRIDGE_SECRET_PATH = "/var/lib/openclaude/.v3-bridge-secret";
@@ -60,6 +60,19 @@ export function computeBridgeNonce(secret: string, containerId: number | string)
 }
 
 /**
+ * Snapshot the host-state directory itself, never a symlink target.
+ * Consumers decide which owner/mode mismatches are fatal; no creation here.
+ */
+export function inspectHostStateDirectory(dir: string) {
+  const st = lstatSync(dir);
+  return {
+    kind: st.isSymbolicLink() ? "symlink" : st.isDirectory() ? "directory" : "other",
+    owner: st.uid,
+    permissions: st.mode & 0o777,
+  } as const;
+}
+
+/**
  * Codex R1/R2 SHOULD-4:启动时 self-check `/var/lib/openclaude` 的 owner/mode/symlink。
  *
  * systemd StateDirectory 生效时一定是 root:root 0700 实目录。
@@ -69,27 +82,48 @@ export function computeBridgeNonce(secret: string, containerId: number | string)
  *   运维看 journalctl 自行调整,不值得拖垮整个 HOST 启动。
  */
 export function checkDirIntegrity(dir: string, log: (msg: string) => void): void {
-  let st;
+  let st: ReturnType<typeof inspectHostStateDirectory>;
   try {
-    st = lstatSync(dir);
+    st = inspectHostStateDirectory(dir);
   } catch (e) {
     // Mostly ENOENT — 目录还没建,下面 mkdir 会兜底。
     log(`bridge_secret_dir_stat_failed path=${dir} err=${(e as Error)?.message ?? String(e)}`);
     return;
   }
-  if (st.isSymbolicLink()) {
+  if (st.kind === "symlink") {
     throw new Error(`bridge secret dir is a symlink (refusing): ${dir}`);
   }
-  if (!st.isDirectory()) {
+  if (st.kind !== "directory") {
     throw new Error(`bridge secret dir is not a directory (refusing): ${dir}`);
   }
-  const mode = st.mode & 0o777;
+  const mode = st.permissions;
   if (mode !== 0o700) {
     log(`bridge_secret_dir_mode_unexpected path=${dir} mode=0o${mode.toString(8)} expected=0o700`);
   }
-  if (st.uid !== 0) {
-    log(`bridge_secret_dir_owner_unexpected path=${dir} uid=${st.uid} expected=0`);
+  if (st.owner !== 0) {
+    log(`bridge_secret_dir_owner_unexpected path=${dir} uid=${st.owner} expected=0`);
   }
+}
+
+/**
+ * Host state is replaced by rename, not mutated through this read path.
+ * Do not cache file contents here: each owner validates before updating its own stamp.
+ * A disappearance *after* stat must propagate rather than authorize initialization.
+ */
+export function readHostStateUpdate(path: string, cachedStamp: string | null):
+  | { kind: "missing" }
+  | { kind: "unchanged" }
+  | { kind: "changed"; stamp: string; text: string } {
+  let st: import("node:fs").Stats;
+  try {
+    st = statSync(path);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { kind: "missing" };
+    throw err;
+  }
+  const stamp = `${st.ino}:${st.mtimeMs}:${st.size}`;
+  if (stamp === cachedStamp) return { kind: "unchanged" };
+  return { kind: "changed", stamp, text: readFileSync(path, "utf8") };
 }
 
 /**
@@ -106,8 +140,9 @@ export function loadOrCreateBridgeSecret(
 ): string {
   const dir = dirname(path);
   checkDirIntegrity(dir, log);
-  if (existsSync(path)) {
-    const s = readFileSync(path, "utf8").trim();
+  const update = readHostStateUpdate(path, null);
+  if (update.kind === "changed") {
+    const s = update.text.trim();
     if (/^[0-9a-f]{64}$/.test(s)) return s;
     // 文件存在但内容被篡改 / 残缺 → 下方重新生成覆写
   }

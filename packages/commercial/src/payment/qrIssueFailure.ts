@@ -1,6 +1,6 @@
 import type { OrderRow } from "./orders.js";
 import { markOrderCanceled } from "./orders.js";
-import { recordProductFrictionEvent } from "../productFriction/events.js";
+import { recordProductFrictionEvent } from "../db/productFrictionWrites.js";
 
 /** A provider error before a QR reaches the user is not an abandoned checkout.
  * Terminalize the otherwise-orphaned pending order immediately and record only

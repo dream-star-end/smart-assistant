@@ -25,7 +25,7 @@ import {
   sendIlinkText,
   extractIlinkText,
   ILINK_SESSION_EXPIRED,
-} from '@openclaude/channel-wechat'
+} from '@openclaude/channel-wechat/ilink'
 import {
   listDispatchableChannels,
   loadChannelSecrets,
@@ -437,4 +437,4 @@ export {
   fetchIlinkQrcode,
   pollIlinkQrcodeStatus,
   extractConfirmed,
-} from '@openclaude/channel-wechat'
+} from '@openclaude/channel-wechat/ilink'

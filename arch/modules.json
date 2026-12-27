@@ -279,7 +279,10 @@
     "packages/commercial/src/providers/remoteLane.ts",
     "packages/commercial/src/providers/cursorSessionUsage.ts",
     "packages/commercial/src/providers/grokAccountUsage.ts",
-    "packages/commercial/src/providers/usageSnapshotCache.ts"
+    "packages/commercial/src/providers/usageSnapshotCache.ts",
+    "packages/commercial/src/providers/literatureReaderPolicy.ts",
+    "packages/commercial/src/providers/routingHealth.ts",
+    "packages/commercial/src/providers/providerAvailability.ts"
    ],
    "scope": [
     "master",
@@ -992,7 +995,8 @@
    "layer": "L4",
    "match": [
     "packages/commercial/src/autoDream/**",
-    "packages/commercial/src/r7-backup/**"
+    "packages/commercial/src/r7-backup/**",
+    "packages/commercial/src/grok/application.ts"
    ],
    "scope": [
     "master"
@@ -1671,7 +1675,7 @@
     "master",
     "egress"
    ],
-   "note": "platform-envelope builder the proxy calls in egress; imports only node:crypto, still reads process.env (baselined R3-env) (P3 pilot S1)"
+   "note": "Platform envelope builder used in egress. Digest operations and process settings come from dedicated adapters."
   },
   "provider-ops": {
    "layer": "L3",
@@ -1799,7 +1803,8 @@
     "packages/commercial/src/transport/accountProxy.ts",
     "packages/commercial/src/transport/computeNodeWire.ts",
     "packages/commercial/src/transport/projectAssets.ts",
-    "packages/commercial/src/transport/repairCallback.ts"
+    "packages/commercial/src/transport/repairCallback.ts",
+    "packages/commercial/src/transport/pluginSockets.ts"
    ],
    "scope": [
     "master"
@@ -1843,7 +1848,8 @@
     "packages/gateway/src/transport/masterFetch.ts",
     "packages/gateway/src/transport/localPreview.ts",
     "packages/gateway/src/transport/contentReview.ts",
-    "packages/gateway/src/transport/sandRelay.ts"
+    "packages/gateway/src/transport/sandRelay.ts",
+    "packages/gateway/src/transport/pinnedWeb.ts"
    ],
    "scope": [
     "container"
@@ -2149,7 +2155,8 @@
     "packages/commercial/src/transport/providerGrant.ts",
     "packages/commercial/src/transport/directEgress.ts",
     "packages/commercial/src/transport/cursorUsage.ts",
-    "packages/commercial/src/transport/remoteDrainSocket.ts"
+    "packages/commercial/src/transport/remoteDrainSocket.ts",
+    "packages/commercial/src/transport/computeClientAddresses.ts"
    ],
    "scope": [
     "master",
@@ -2292,7 +2299,8 @@
    "layer": "L2",
    "match": [
     "packages/gateway/src/files/pathAccess.ts",
-    "packages/gateway/src/files/mediaAccess.ts"
+    "packages/gateway/src/files/mediaAccess.ts",
+    "packages/gateway/src/files/uploadReservations.ts"
    ],
    "scope": [
     "master",
@@ -2493,6 +2501,252 @@
     "container"
    ],
    "note": "Canonical request wire format for the internal bridge client and verifier. No routing, configuration, replay state or permission decisions."
+  },
+  "gateway-box-bundle": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/engine/boxBridgeBundle.ts"
+   ],
+   "scope": [
+    "master",
+    "egress",
+    "container"
+   ],
+   "note": "Read the versioned Box bridge bundle and validate interactive launch evidence. No engine startup, environment lookup, transport or registration."
+  },
+  "native-turn-wire-records": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/nativeWire/toolRecord.ts",
+    "packages/gateway/src/nativeWire/codexReceipt.ts"
+   ],
+   "scope": [
+    "master",
+    "egress",
+    "container"
+   ],
+   "note": "Canonical tool records, native token validation and v3 receipt construction for runtime and settlement. No runtime registration, IO or billing mutations."
+  },
+  "provider-model-access": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/providers/modelAccess.ts",
+    "packages/commercial/src/providers/modelCapability.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Pure subscription floor for model access, shared by HTTP admission and catalog filtering. No account, configuration or database state."
+  },
+  "platform-envelope-signals": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/configRegistry/envelopeSignals.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Two envelope inputs only: CLI version and user time zone. Neither caller receives the environment.",
+   "authorities": [
+    "env"
+   ]
+  },
+  "storage-private-records": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/actionEnvelope.ts",
+    "packages/storage/src/memoryUsageDigest.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Versioned action envelopes and memory usage fingerprints only; no DB, keys at rest, access control or process state.",
+   "authorities": [
+    "crypto"
+   ]
+  },
+  "feishu-message-codec": {
+   "layer": "L1",
+   "match": [
+    "packages/channels/feishu/src/messageCodec.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Feishu wire signatures and encrypted event codec, separate from channel state and verification policy.",
+   "authorities": [
+    "crypto"
+   ]
+  },
+  "wechat-message-adapters": {
+   "layer": "L1",
+   "match": [
+    "packages/channels/wechat/src/iLinkSend.ts",
+    "packages/channels/wechat/src/iLinkContent.ts",
+    "packages/channels/wechat/src/iLinkIdentity.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Narrow iLink message and attachment adapters shared by Master delivery and the local worker. No store, QR or worker initialization.",
+   "allow": [
+    "wechat-ilink-transport",
+    "wechat-ilink-media",
+    "kernel"
+   ]
+  },
+  "attached-desktop-transport": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/desktop/tunnelAccess.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Read only the live in-process tunnel attachment or forward a request to it. The owning Master publishes the directory; no WS registration, database or owner selection here."
+  },
+  "audit-write": {
+   "layer": "L2",
+   "match": [
+    "packages/commercial/src/admin/auditWrite.ts",
+    "packages/commercial/src/admin/auditPayload.ts",
+    "packages/commercial/src/admin/auditWritePolicy.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Transaction-bound writer and redaction policy under the audit*.ts protected surface. No read-side admin actions, metrics scraper or HTTP bootstrap.",
+   "allow": [
+    "platform-pg"
+   ]
+  },
+  "app-account-administration": {
+   "layer": "L4",
+   "match": [
+    "packages/commercial/src/admin/application/accountGroups.ts",
+    "packages/commercial/src/admin/application/antigravityAccountAuth.ts",
+    "packages/commercial/src/admin/application/accounts.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Account group operations and onboarding assembly. Redaction, transient consent policy, audit persistence and provider access remain separate."
+  },
+  "node-log-timing": {
+   "layer": "L1",
+   "match": [
+    "packages/protocol/src/node/logTiming.ts"
+   ],
+   "scope": [
+    "master",
+    "egress",
+    "container"
+   ],
+   "note": "Node performance histogram, interval and process refcount. Shared reporter consumes a structural timing snapshot only."
+  },
+  "app-compute-administration": {
+   "layer": "L4",
+   "match": [
+    "packages/commercial/src/admin/application/computeHosts.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Host command orchestration, enrollment, deployment and dashboard inventory. Input policy, redacted host views and aggregate math live in admin-ops."
+  },
+  "app-muse-jobs": {
+   "layer": "L4",
+   "match": [
+    "packages/commercial/src/muse/settleBinding.ts",
+    "packages/commercial/src/muse/boxExecBinding.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Select the existing wallet and pinned Box resolver for Muse. Pricing, atomic settlement and per-job transport lifetime stay in their owning services."
+  },
+  "app-ops-alerts": {
+   "layer": "L4",
+   "match": [
+    "packages/commercial/src/admin/application/alerts.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "note": "Wire the disk monitor and the existing Box incident probe to the operations scheduler; rule evaluation does not depend on either service."
+  },
+  "gateway-terminal-process": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/transport/terminalProcess.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Local and Docker child process primitives for the host and container, with the same gateway logging sink. No engine registry, provider or session access.",
+   "allow": [
+    "gateway-core"
+   ]
+  },
+  "provider-model-admission": {
+   "layer": "L2",
+   "match": [
+    "packages/commercial/src/providers/modelRequestAuthority.ts",
+    "packages/commercial/src/providers/modelAuthorityEnvelope.ts",
+    "packages/commercial/src/providers/modelCatalogRecovery.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Checks an injected catalog snapshot, user projection and signed receipts against the provider wire route. No catalog construction, transport, settlement or signing authority.",
+   "allow": [
+    "adapters-providers"
+   ]
+  },
+  "provider-request-projection": {
+   "layer": "L1",
+   "match": [
+    "packages/commercial/src/providers/requestMetadata.ts",
+    "packages/commercial/src/providers/anthropicPayload.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Pure, deterministic shaping of an upstream payload and its attribution metadata. No I/O, pool, identity lookup, accounting or HTTP frameworks."
+  },
+  "remote-controller-process": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/transport/codexLaneControl.ts",
+    "packages/gateway/src/transport/remoteControllerFrames.ts"
+   ],
+   "scope": [
+    "master",
+    "egress",
+    "container"
+   ],
+   "note": "Read framed responses from child processes and supervise an existing Codex lane. No session state, engine registration, catalog, pricing or SSH connection pool."
+  },
+  "managed-wechat-channel": {
+   "layer": "L3",
+   "match": [
+    "packages/channels/wechat/src/channel.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Compose the iLink channel with active storage operations at package entry. Direct sessions and admin alerts have no session-store dependency."
   }
  }
 }

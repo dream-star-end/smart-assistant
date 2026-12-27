@@ -6,6 +6,7 @@
  * - Enforces `process.getuid?.() === 1000` (unprivileged container agent user only).
  * - Delegates `Write`-only `Cc5ToolHost`, relay proxy, and `stopped.json` validation to `verificationWorkerHost.ts`.
  */
+import { localToolHostInheritance } from '../settings/toolProcesses.js'
 import { once } from 'node:events'
 import { mkdirSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
@@ -179,7 +180,7 @@ export async function runVerificationWorkerMain(): Promise<void> {
           hostFactory,
           toolContextFactory: async () => ({
             profile: { cwd: laneCwd, mcpConfigPath: null, settingsPath: null, disallowedTools: [] },
-            env: process.env,
+            env: localToolHostInheritance(),
             platformPrompt: '',
             promptCwd: laneCwd,
             cleanup: () => {},

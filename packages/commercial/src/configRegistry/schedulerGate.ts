@@ -12,10 +12,11 @@ import { readExplicitConfig } from './legacyCompat.js'
 
 export function shouldStartConfiguredScheduler(
   scheduler: MultiTenantCommercialScheduler,
-  args: Omit<Parameters<typeof shouldStartCommercialScheduler>[1], 'explicit'>,
+  args: Omit<Parameters<typeof shouldStartCommercialScheduler>[1], 'explicit' | 'env'> & { env?: NodeJS.ProcessEnv },
 ): boolean {
   return shouldStartCommercialScheduler(scheduler, {
     ...args,
+    env: args.env ?? process.env,
     explicit: args.env === undefined || args.env === process.env
       ? readExplicitConfig<boolean>(SCHEDULER_CONFIG_KEYS[scheduler])
       : undefined,

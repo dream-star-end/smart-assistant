@@ -20,6 +20,7 @@ import {
   type HttpMiscHandlersHost,
 } from '../../../gateway/src/httpMiscHandlers.js'
 import { handleChunkedUpload } from '../../../gateway/src/httpUploadChunks.js'
+import { Gateway } from '../../../gateway/src/server.js'
 import { openFileHardened, readBody, type GatewayHttpHost } from '../../../gateway/src/gatewayHttp.js'
 import type { CommercialHook } from '../../../gateway/src/gatewayTypes.js'
 import {
@@ -52,6 +53,8 @@ function buildGatewayHost(
   const noop = () => undefined
   const log = { info: noop, warn: noop, error: noop, debug: noop } as unknown as HttpMiscHandlersHost['log']
   const host: Partial<HttpMiscHandlersHost> = {
+    _filePolicy: Gateway.prototype._filePolicy,
+    uploadFiles: Gateway.prototype.uploadFiles,
     deps: {
       config: {} as HttpMiscHandlersHost['deps']['config'],
       agentsConfig: {

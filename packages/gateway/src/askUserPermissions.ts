@@ -34,7 +34,7 @@ import {
 } from './askUserWaiter.js'
 import { fetchAskUserPermissionCard, getV3MasterSinkOrNull, readV3MasterSinkConfig } from './v3MasterSink.js'
 import { makePeerKey } from './gatewayTypes.js'
-import { sanitizeAskUserQuestionUpdatedInput, sanitizeEngineAskUserQuestions } from './askUserSanitize.js'
+import { sanitizeAskUserQuestionUpdatedInput, sanitizeEngineAskUserQuestions } from './contracts/askUserQuestions.js'
 import {
   _patchDetachedAskUserResolved,
   _persistDetachedAskUserCard,

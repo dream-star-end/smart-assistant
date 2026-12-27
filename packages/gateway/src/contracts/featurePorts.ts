@@ -25,7 +25,7 @@ export const projectAssetIo = () => resolveGatewayPort<ProjectAssetIo>('projectA
 export const consolidation = () => resolveGatewayPort<ConsolidationPort>('memoryConsolidation')
 
 export type ProjectInspectionPort = Readonly<{
-  previewProjectContext: typeof import('../projectContextPreview.js').previewProjectContext
+  previewProjectContext: ReturnType<typeof import('../projectContextPreview.js').createProjectPreview>
   summarizeProjectContext: typeof import('../projectContextPreview.js').summarizeProjectContext
   runtime(): Promise<Pick<typeof import('../projectContextRuntime.js'), 'resolveTurnProjectContext'>>
 }>

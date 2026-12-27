@@ -18,7 +18,7 @@ import { recordPoolEvent } from '../../account-pool/policy/events.js'
 import {
   completeAntigravityAccountAuth,
   startAntigravityAccountAuth,
-} from '../../admin/antigravityAccountAuth.js'
+} from '../../admin/application/antigravityAccountAuth.js'
 import { writeAdminAuditBestEffort } from '../../admin/audit.js'
 import { admitRequest } from '../../middleware/requestAdmission.js'
 import { getPool } from '../../db/index.js'

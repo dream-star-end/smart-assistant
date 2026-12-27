@@ -30,6 +30,11 @@ import {
 } from './types.js'
 
 function unblockSessionWaiters(state: SwarmSessionState, reason: string): number {
+  // A wait can be inside readRoster/mutateRoster and not yet in the waiter set.
+  if (state.waitGeneration) {
+    state.waitGeneration.reason = reason
+    state.waitGeneration = undefined
+  }
   let count = 0
   for (const waiter of [...state.waiters]) {
     state.waiters.delete(waiter)

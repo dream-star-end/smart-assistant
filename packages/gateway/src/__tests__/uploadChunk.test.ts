@@ -11,6 +11,7 @@ import {
   UPLOAD_RETENTION_MS,
 } from '../../../protocol/src/uploadLimits.js'
 import {
+  MAX_UPLOAD_CHUNK_COUNT,
   confirmedReceived,
   freshUploadIds,
   isOrphanRemotePart,
@@ -21,6 +22,11 @@ import {
   type UploadSessionMeta,
 } from '../uploadChunkStore.js'
 import { planAgedDeletes, readReachedSize, scanJsonlTree, scanRefsForUploads, sweepStalePartsInDir } from '../uploadRetention.js'
+
+it('keeps the absolute chunk cap independent of current file sizing', () => {
+  assert.equal(MAX_UPLOAD_CHUNK_COUNT, 128)
+  assert.ok(Math.ceil(MAX_UPLOAD_FILE_BYTES / UPLOAD_CHUNK_BYTES) <= MAX_UPLOAD_CHUNK_COUNT)
+})
 
 function meta(dir: string, over: Partial<UploadSessionMeta> = {}): UploadSessionMeta {
   const value: UploadSessionMeta = {

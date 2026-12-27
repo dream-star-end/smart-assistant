@@ -20,12 +20,13 @@ import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from '@openclaud
 import { CODEX_NATIVE_BRIDGE_HEADER } from '../contracts/nativeBridge.js'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
-import { officeFor } from '../assistant/officeControl.js'
-import { handleTaskboardApi, resolveTaskboardActor, type TaskboardHttpContext } from '../taskboard/http.js'
+import type { TaskboardHttpContext } from '../taskboard/http.js'
+import type { bindWorkspaceBoard } from '../taskboard/hostBindings.js'
 import { type WebhookRouter, redactWebhookSecret } from '../webhooks.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface WorkspaceApiRoutesIo {
+  readonly board: ReturnType<typeof bindWorkspaceBoard>
   preflightStages: NonNullable<TaskboardHttpContext['preflightStages']>
   getRunSnapshots: NonNullable<TaskboardHttpContext['getRunSnapshots']>
   _getAgentsConfigUserView(): Promise<AgentsConfig>
@@ -253,12 +254,12 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
       url.pathname.match(/^\/api\/board\/templates\/([^/]+)$/) ||
       url.pathname.match(/^\/api\/board\/templates\/([^/]+)\/apply$/),
     (io, req, res, url) => {
-      handleTaskboardApi(req, res, {
+      io.board.handleTaskboardApi(req, res, {
         preflightStages: io.preflightStages,
         getRunSnapshots: (runs) => io.getRunSnapshots(runs),
-        onTicketDecisionChanged: () => officeFor(io)?.notifyDecisionChange?.(),
+        onTicketDecisionChanged: io.board.onTicketDecisionChanged,
         resolveActor: (r) =>
-          resolveTaskboardActor(r, {
+          io.board.resolveTaskboardActor(r, {
             jwtSecret: io.deps.config.gateway.accessToken,
             isCommercialJwt: (t) => io.verifyCommercialJwt(t) !== null,
             // 必须传真实校验结果:taskboard 层不得自行嗅 X-OpenClaude-Bridge-Nonce,

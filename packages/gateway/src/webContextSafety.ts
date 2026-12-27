@@ -1,18 +1,19 @@
 import { equalWireBytes } from './transportIntegrity.js'
 import { randomBytes } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import type { ClientRequest, IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
+import type * as net from 'node:net'
 import {
-  Agent as HttpAgent,
-  type ClientRequest,
-  createServer as createHttpServer,
-  type IncomingHttpHeaders,
-  type IncomingMessage,
-  type Server as HttpServer,
-  type ServerResponse,
-  request as httpRequest,
-} from 'node:http'
-import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
-import * as net from 'node:net'
+  _buildPinnedLookup,
+  connectPinnedSocket,
+  createWebProxy,
+  ipFamily,
+  listenWebProxy,
+  normalizeHostname,
+  pinnedHttpHop,
+  pinnedWebHop,
+} from './transport/pinnedWeb.js'
+export { _buildPinnedLookup } from './transport/pinnedWeb.js'
 import { extname } from 'node:path'
 import { type Duplex, Readable } from 'node:stream'
 import { createBrotliDecompress, createGunzip, createInflate } from 'node:zlib'
@@ -116,12 +117,6 @@ export function parseBoundedInt(
   return Math.min(i, hardMax)
 }
 
-function normalizeHostname(hostname: string): string {
-  const trimmed = hostname.trim().replace(/\.$/, '')
-  if (!trimmed) throw new Error('URL host is empty')
-  return trimmed.toLowerCase()
-}
-
 export function normalizeHttpUrl(raw: string): URL {
   if (typeof raw !== 'string' || raw.trim() === '') throw new Error('url is required')
   let url: URL
@@ -160,7 +155,7 @@ function ipv6ToBytes(ip: string): number[] | null {
   let raw = ip.trim().replace(/^\[/, '').replace(/\]$/, '').toLowerCase()
   const zoneIdx = raw.indexOf('%')
   if (zoneIdx >= 0) raw = raw.slice(0, zoneIdx)
-  if (!raw || net.isIP(raw) !== 6) return null
+  if (!raw || ipFamily(raw) !== 6) return null
 
   if (raw.includes('.')) {
     const idx = raw.lastIndexOf(':')
@@ -229,7 +224,7 @@ function normalizeIp(ip: string): string {
 
 export function isPublicIpAddress(rawIp: string): boolean {
   const ip = normalizeIp(rawIp)
-  const family = net.isIP(ip)
+  const family = ipFamily(ip)
   if (family === 4) {
     const p = ipv4Parts(ip)
     if (!p) return false
@@ -273,16 +268,16 @@ export async function resolvePublicIp(
 ): Promise<{ address: string; family: 4 | 6 }> {
   const host = normalizeHostname(hostname)
   const bareHost = host.replace(/^\[/, '').replace(/\]$/, '')
-  if (net.isIP(bareHost)) {
+  if (ipFamily(bareHost)) {
     const address = normalizeIp(bareHost)
     if (!isPublicIpAddress(address)) throw new Error('URL resolves to a non-public IP address')
-    return { address, family: net.isIP(address) as 4 | 6 }
+    return { address, family: ipFamily(address) as 4 | 6 }
   }
   const records = await lookup(host, { all: true, verbatim: false })
   for (const rec of records) {
     const address = normalizeIp(rec.address)
     if (isPublicIpAddress(address)) {
-      return { address, family: (net.isIP(address) as 4 | 6) || (rec.family as 4 | 6) }
+      return { address, family: (ipFamily(address) as 4 | 6) || (rec.family as 4 | 6) }
     }
   }
   throw new Error('URL host does not resolve to a public IP address')
@@ -436,43 +431,6 @@ async function decodeBody(
   return await collectWithCap(decoder as unknown as Readable, maxDecodedBytes)
 }
 
-/** Node dns.lookup-compatible callback (the subset we drive). */
-type PinnedLookupCb = (
-  err: NodeJS.ErrnoException | null,
-  address: string | Array<{ address: string; family: number }>,
-  family?: number,
-) => void
-
-/**
- * Build a DNS `lookup` hook for HttpAgent that always resolves `expectedHost` to
- * a pre-vetted public IP — the SSRF guard, so the socket can't connect to an IP
- * we never checked. Honours BOTH callback contracts: the legacy
- * `(address, family)` triplet and Node ≥18.13's autoSelectFamily `{ all: true }`
- * array form. Returning the triplet under `{ all: true }` made Node index
- * `addresses[0]` off a bare string → `ERR_INVALID_IP_ADDRESS: Invalid IP address:
- * undefined`, which broke every oc-web extract on Node 20.
- */
-export function _buildPinnedLookup(
-  pinned: { address: string; family: 4 | 6 },
-  expectedHost: string,
-) {
-  return (hostname: string, options: { all?: boolean } | undefined, cb: PinnedLookupCb) => {
-    try {
-      if (normalizeHostname(hostname) !== expectedHost) {
-        cb(new Error('unexpected hostname lookup') as NodeJS.ErrnoException, '', 0)
-        return
-      }
-      if (options?.all) {
-        cb(null, [{ address: pinned.address, family: pinned.family }])
-      } else {
-        cb(null, pinned.address, pinned.family)
-      }
-    } catch (err) {
-      cb(err as NodeJS.ErrnoException, '', 0)
-    }
-  }
-}
-
 async function withTimeoutDeadline<T>(
   promise: Promise<T>,
   deadlineMs: number,
@@ -514,16 +472,7 @@ async function requestOnce(
     'request timed out',
   )
   const expectedHost = normalizeHostname(url.hostname)
-  const agentLookup = _buildPinnedLookup(pinned, expectedHost)
-  const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80
-  const agent: HttpAgent | HttpsAgent =
-    url.protocol === 'https:'
-      ? new HttpsAgent({ lookup: agentLookup as any })
-      : new HttpAgent({ lookup: agentLookup as any })
-  if (opts.connectSocket && url.protocol === 'http:' && agent instanceof HttpAgent) {
-    const customConnect = opts.connectSocket
-    agent.createConnection = () => customConnect({ host: pinned.address, port })
-  }
+  const { agent, request } = pinnedWebHop(url, pinned, expectedHost, opts.connectSocket)
 
   return await new Promise<{
     status: number
@@ -537,7 +486,7 @@ async function requestOnce(
       return
     }
     const perHopTimeout = Math.max(1, Math.min(opts.timeoutMs, wallRemaining))
-    const req = (url.protocol === 'https:' ? httpsRequest : httpRequest)(
+    const req = request(
       url,
       {
         agent,
@@ -816,12 +765,7 @@ export async function startWebContextSsrfProxy(
     1_000,
     120_000,
   )
-  const connectSocket =
-    options.connectSocket ??
-    (({ host, port }) => {
-      const family = net.isIP(host)
-      return net.connect({ host, port, ...(family ? { family } : {}) })
-    })
+  const connectSocket = options.connectSocket ?? connectPinnedSocket
 
   const username = 'ocweb'
   const password = randomBytes(24).toString('hex')
@@ -852,7 +796,7 @@ export async function startWebContextSsrfProxy(
     lastBlockedReason = reason
   }
 
-  const server: HttpServer = createHttpServer(async (req: IncomingMessage, res: ServerResponse) => {
+  const server = createWebProxy(async (req: IncomingMessage, res: ServerResponse) => {
     if (closed) {
       res.destroy()
       return
@@ -891,7 +835,7 @@ export async function startWebContextSsrfProxy(
     allowedCount += 1
 
     const expectedHost = normalizeHostname(targetUrl.hostname)
-    const agent = new HttpAgent({ lookup: _buildPinnedLookup(pinned, expectedHost) as any })
+    const { agent, request } = pinnedHttpHop(pinned, expectedHost)
     if (options.connectSocket) {
       agent.createConnection = () => {
         const sock = connectSocket({ host: pinned.address, port })
@@ -904,7 +848,7 @@ export async function startWebContextSsrfProxy(
       agent.destroy()
     }
 
-    const upstreamReq = httpRequest(
+    const upstreamReq = request(
       targetUrl,
       {
         method: req.method ?? 'GET',
@@ -1066,19 +1010,7 @@ export async function startWebContextSsrfProxy(
     })
   })
 
-  await new Promise<void>((resolve, reject) => {
-    const onError = (err: Error) => {
-      server.off('listening', onListening)
-      reject(err)
-    }
-    const onListening = () => {
-      server.off('error', onError)
-      resolve()
-    }
-    server.once('error', onError)
-    server.once('listening', onListening)
-    server.listen(0, '127.0.0.1')
-  })
+  await listenWebProxy(server)
 
   const addr = server.address()
   if (!addr || typeof addr === 'string') {

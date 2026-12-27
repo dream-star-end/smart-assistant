@@ -77,9 +77,9 @@
       "default": "./src/containerPreviewAuth.ts"
     },
     "./nodeLogTiming": {
-      "types": "./src/nodeLogTiming.ts",
-      "openclaude-precompiled": "./dist/nodeLogTiming.js",
-      "default": "./src/nodeLogTiming.ts"
+      "types": "./src/node/logTiming.ts",
+      "openclaude-precompiled": "./dist/node/logTiming.js",
+      "default": "./src/node/logTiming.ts"
     },
     "./agentRemote": {
       "types": "./src/agentRemote.ts",
@@ -290,6 +290,11 @@
       "types": "./src/toolErrorEnvelope.ts",
       "openclaude-precompiled": "./dist/toolErrorEnvelope.js",
       "default": "./src/toolErrorEnvelope.ts"
+    },
+    "./logTimingWindow": {
+      "types": "./src/nodeLogTiming.ts",
+      "openclaude-precompiled": "./dist/nodeLogTiming.js",
+      "default": "./src/nodeLogTiming.ts"
     }
   },
   "dependencies": {

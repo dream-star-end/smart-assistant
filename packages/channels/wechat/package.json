@@ -2,15 +2,31 @@
   "name": "@openclaude/channel-wechat",
   "version": "0.1.0",
   "type": "module",
-  "main": "./src/index.ts",
+  "main": "./src/channel.ts",
   "exports": {
     ".": {
+      "types": "./src/channel.ts",
+      "openclaude-precompiled": "./dist/channel.js",
+      "default": "./src/channel.ts"
+    },
+    "./send": {
+      "types": "./src/iLinkSend.ts",
+      "openclaude-precompiled": "./dist/iLinkSend.js",
+      "default": "./src/iLinkSend.ts"
+    },
+    "./content": {
+      "types": "./src/iLinkContent.ts",
+      "openclaude-precompiled": "./dist/iLinkContent.js",
+      "default": "./src/iLinkContent.ts"
+    },
+    "./ilink": {
       "types": "./src/index.ts",
       "openclaude-precompiled": "./dist/index.js",
       "default": "./src/index.ts"
     }
   },
   "dependencies": {
+    "@openclaude/kernel": "*",
     "@openclaude/plugin-sdk": "*",
     "@openclaude/protocol": "*",
     "@openclaude/storage": "*"

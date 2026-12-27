@@ -11,7 +11,7 @@ import {
 export { readLatestCodexNativeHandoff } from './codexLifecycle.js'
 import { CodexNativeContext } from './codexNativeContext.js'
 import { getCodexNativeGeneration } from './codexNativeGeneration.js'
-import { withFreshPromptPrivacy } from '../promptPrivacyRuntime.js'
+import { withFreshPromptPrivacy } from './runnerPromptConsent.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import { MEMORY_FILE_RE, identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage/launch'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'

@@ -14,7 +14,7 @@ import {
   DELEGATE_MODEL_SECTION_UNAVAILABLE,
   renderDelegateModelSection,
 } from './promptDelegateModelCatalog.js'
-import { isMinimaxPromptProvider } from './engine/engineAdapter.js'
+import { isMinimaxPromptProvider } from './contracts/engineProfiles.js'
 import { getModelCatalogClient } from './modelCatalogClient.js'
 import { getPlatformPrompt } from './promptPlatformBundle.js'
 import { type EnvFacts, probeEnvFacts } from './promptEnvProbe.js'

@@ -61,35 +61,22 @@ import { normalizeDispatchUserId } from './contracts/routeDispatchFrames.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import type { RunDelegateInput } from './delegatePolicy.js'
 
-export interface DelegateCallbacksHost {
+export interface DelegateCallbacksHost extends Pick<Gateway,
+  | '_acquireSyntheticTurnBarrier' | '_armNotifyRetryScheduler' | '_delegateJobs'
+  | '_delegateReconcileReady' | '_deliverInterruptedSendToAgentIntent' | '_dispatchDelegateNotify'
+  | '_ensureDurableSendToAgentCallback' | '_ensureEngineNotifier' | '_isIdempotencyDuplicate'
+  | '_notifyDispatchHooks' | '_resolveDelegateParentEngine' | '_runtimeRecycleDrainUntil'
+  | '_sendToAgentCallbackTurnAlreadyQueued' | '_shuttingDown' | 'dispatchInbound'
+  | 'injectCcbLocalAgentCallback' | 'injectSendToAgentCallback' | 'log'
+  | 'queueCcbLocalAgentInject' | 'sessions' | 'tryCcbLocalAgentCallbackDispatch'
+  | 'trySendToAgentCallbackDispatch'
+> {
   assistantRoutesIo?: {
     delivery?: AssistantCallbackDelivery
     inbox?: AssistantCallbackInbox
     onDelegateTerminal?: (job: DelegateJobSnapshot) => void
   }
-  _acquireSyntheticTurnBarrier: Gateway['_acquireSyntheticTurnBarrier']
   _activeSendToAgentCallbacks: Gateway['_activeSendToAgentCallbacks']
-  _armNotifyRetryScheduler: Gateway['_armNotifyRetryScheduler']
-  _delegateJobs: Gateway['_delegateJobs']
-  _delegateReconcileReady: Gateway['_delegateReconcileReady']
-  _deliverInterruptedSendToAgentIntent: Gateway['_deliverInterruptedSendToAgentIntent']
-  _dispatchDelegateNotify: Gateway['_dispatchDelegateNotify']
-  _ensureDurableSendToAgentCallback: Gateway['_ensureDurableSendToAgentCallback']
-  _ensureEngineNotifier: Gateway['_ensureEngineNotifier']
-  _isIdempotencyDuplicate: Gateway['_isIdempotencyDuplicate']
-  _notifyDispatchHooks: Gateway['_notifyDispatchHooks']
-  _resolveDelegateParentEngine: Gateway['_resolveDelegateParentEngine']
-  _runtimeRecycleDrainUntil: Gateway['_runtimeRecycleDrainUntil']
-  _sendToAgentCallbackTurnAlreadyQueued: Gateway['_sendToAgentCallbackTurnAlreadyQueued']
-  _shuttingDown: Gateway['_shuttingDown']
-  dispatchInbound: Gateway['dispatchInbound']
-  injectCcbLocalAgentCallback: Gateway['injectCcbLocalAgentCallback']
-  injectSendToAgentCallback: Gateway['injectSendToAgentCallback']
-  log: Gateway['log']
-  queueCcbLocalAgentInject: Gateway['queueCcbLocalAgentInject']
-  sessions: Gateway['sessions']
-  tryCcbLocalAgentCallbackDispatch: Gateway['tryCcbLocalAgentCallbackDispatch']
-  trySendToAgentCallbackDispatch: Gateway['trySendToAgentCallbackDispatch']
 }
 
 export async function _dispatchDelegateNotify(
@@ -168,6 +155,19 @@ export function _adoptOrphanedStdoutWaitDelegates(
     // Already terminal: commit() does not re-fire onTerminal, dispatch now.
     void this._dispatchDelegateNotify(job)
   }
+}
+
+/**
+ * The notifier-off path must leave all non-cron pending rows for their own consumers.
+ * Do not give the scheduled delivery domain access to general callback selection.
+ */
+export function retryCronOriginNotifies(
+  store: NonNullable<Gateway['_delegateJobs']>,
+  notifier: NonNullable<Gateway['_engineNotifier']>,
+  hooks: ReturnType<Gateway['_notifyDispatchHooks']>,
+  opts: { dueOnly?: boolean },
+) {
+  return retryPendingNotifies(store, notifier, hooks, { ...opts, callbacks: ['cron-origin-inject'] })
 }
 
 export async function _retryDelegateNotifies(

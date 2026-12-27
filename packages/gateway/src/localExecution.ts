@@ -26,7 +26,8 @@ import {
   type LocalCatalogView,
 } from './modelCatalogClient.js'
 import { ALLOWED_INBOUND_MODELS } from './contracts/inboundModels.js'
-import { suggestDelegateModels } from './promptDelegateModelCatalog.js'
+import { assertKnownExplicitDelegateModel, suggestDelegateModels } from './contracts/delegateModelChoice.js'
+export { assertKnownExplicitDelegateModel }
 import {
   isBilledAdvisorMasterAdmittedEngine,
   isBilledDelegateMasterAdmittedEngine,
@@ -41,11 +42,6 @@ import {
 } from './antigravityFailoverRuntime.js'
 
 export { ALLOWED_INBOUND_MODELS }
-
-export function assertKnownExplicitDelegateModel(model: string | undefined | null): void {
-  if (typeof model !== 'string' || model === '') return
-  resolveExecutionModel(model, undefined, undefined, { explicit: true })
-}
 
 function delegateSuggestionPool(
   models: readonly Pick<LocalCatalogModel, 'modelId' | 'engine' | 'available'>[],
@@ -572,25 +568,7 @@ export function resolveExecutionModel(
   opts?: { explicit?: boolean },
 ): string {
   if (authority !== undefined) return authority.canonicalModel
-  if (
-    opts?.explicit &&
-    typeof preferred === 'string' &&
-    preferred !== '' &&
-    !ALLOWED_INBOUND_MODELS.has(preferred)
-  ) {
-    const suggestions = suggestDelegateModels(
-      preferred,
-      [...ALLOWED_INBOUND_MODELS].map((modelId) => ({ modelId, available: true })),
-    )
-    const hint =
-      suggestions.length > 0
-        ? ` 你是不是想填: ${suggestions.map((s) => `'${s}'`).join(' / ')}?`
-        : ' 系统提示「委派可用型号」段列出了可填的精确 slug。'
-    throw new LocalExecutionRejected(
-      'DELEGATE_MODEL_UNKNOWN',
-      `unknown explicit delegate model '${preferred}' (not inherited).${hint} model 只能填精确 catalog slug,不要猜或截短。`,
-    )
-  }
+  if (opts?.explicit) assertKnownExplicitDelegateModel(preferred)
   for (const m of [preferred, fallback, ...EXECUTION_MODEL_FALLBACK_ROUTE]) {
     if (typeof m === 'string' && ALLOWED_INBOUND_MODELS.has(m)) return m
   }

@@ -12,8 +12,8 @@ import * as ca from '../../compute-pool/certAuthority.js'
 import * as oldCrypto from '../../compute-pool/crypto.js'
 import * as proof from '../../crypto/computeHostProof.js'
 import { resetPool, setPoolOverride } from '../../db/index.js'
-import { getBaselineVersions } from '../computeHosts.js'
-import { adminPatchAccount } from '../accounts.js'
+import { getBaselineVersions, getHostsUtilization, listComputeHostsForAdmin } from '../application/computeHosts.js'
+import { adminPatchAccount } from '../application/accounts.js'
 
 test('create and update preserve session-only constraints, quota validation order and active egress', async () => {
   const session = { provider: 'cursor', cursor_credential_kind: 'session' } as AccountRow
@@ -63,6 +63,38 @@ test('baseline inventory excludes revoked and self hosts; activity counters are 
     assert.ok(queries.every((sql) => !/\b(UPDATE|INSERT|DELETE)\b/i.test(sql)))
   } finally {
     _resetForTests()
+    await resetPool()
+  }
+})
+
+test('host list and dashboard use the same read-only projection without exposing secret columns', async () => {
+  const queries: string[] = []
+  const row = { created_at: new Date(0), updated_at: new Date(0), status: 'ready', ssh_password_enc: 'never-return' }
+  const pool = {
+    async query(sql: string) {
+      queries.push(sql)
+      return { rows: [
+        { ...row, id: 'a', name: 'alpha', max_containers: 7, active_containers: '2' },
+        { ...row, id: 'b', name: 'beta', max_containers: 4, active_containers: '3' },
+      ] }
+    },
+    async end() {},
+  } as unknown as Pool
+  setPoolOverride(pool)
+  try {
+    const list = await listComputeHostsForAdmin()
+    assert.equal(list.length, 2)
+    assert.doesNotMatch(JSON.stringify(list), /ssh_password_enc|never-return/)
+    assert.deepEqual(await getHostsUtilization(), {
+      used: 5, capacity: 11,
+      per_host: list.map(h => ({
+        uuid: h.id, name: h.name, active: h.active_containers, max: h.max_containers, status: h.status,
+      })),
+    })
+    assert.equal(queries.length, 2)
+    assert.equal(queries[0], queries[1])
+    assert.doesNotMatch(queries[0], /\b(UPDATE|INSERT|DELETE)\b/i)
+  } finally {
     await resetPool()
   }
 })

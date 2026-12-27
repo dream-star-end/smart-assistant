@@ -15,10 +15,11 @@
 import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { createPool, closePool, setPoolOverride, resetPool } from "../db/index.js";
 import { query } from "../db/queries.js";
 import { runMigrations } from "../db/migrate.js";
+import { openContentReviewStore, setContentReviewStoreForTests } from "@openclaude/gateway/review-store";
 import { signAccess } from "../auth/jwt.js";
 import { createCommercialHandler } from "../http/router.js";
 import type { Mailer, MailMessage } from "../auth/mail.js";
@@ -331,6 +332,68 @@ describe("admin audit helpers", () => {
 // ============================================================
 // HTTP 端到端
 // ============================================================
+
+describe("review notices and audited account status", () => {
+  for (const mode of ["review", "independent"] as const) {
+    test(`only the review domain's own ban may be reversed: ${mode}`, async (t) => {
+      if (skipIfNoHttp(t)) return;
+      const store = openContentReviewStore(":memory:");
+      setContentReviewStoreForTests(store);
+      t.after(() => {
+        setContentReviewStoreForTests(null);
+        store.close();
+      });
+      const admin = await createUser("reviews-admin@example.com", "admin");
+      const uid = await createUser("reviews-member@example.com");
+      const userToken = await tokenFor(uid, "user");
+      const adminToken = await tokenFor(admin, "admin");
+      async function post(path: string, token: string, body: Record<string, unknown> = {}, status = 200) {
+        const response = await fetch(baseUrl + path, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        assert.equal(response.status, status, path);
+        return await response.json() as Record<string, unknown>;
+      }
+      const notice = (ordinal: number) => {
+        const record = store.insert({
+          userId: String(uid), sessionKey: `synthetic-review-${ordinal}`,
+          textHash: String(ordinal).repeat(64), excerpt: "synthetic review",
+          choice: "policy_violation", confidence: 1, thresholdMet: true,
+        });
+        return `/api/admin/content-reviews/${record.id}/notify`;
+      };
+      const first = notice(1);
+      await post(first, userToken, {}, 403);
+      const one = await post(first, adminToken);
+      assert.equal(one.activeCount, 1);
+      assert.equal((await post(first, adminToken)).alreadySent, true);
+      const appeal = await post("/api/me/content-appeals", userToken, {
+        strikeId: one.strikeId, statement: "Please reconsider this notice.",
+      });
+      const decision = `/api/admin/content-appeals/${String(appeal.appealId)}/approve`;
+      await post(decision, userToken, {}, 403);
+      if (mode === "review") {
+        assert.equal((await post(notice(2), adminToken)).accountBanned, false);
+        assert.equal((await post(notice(3), adminToken)).accountBanned, true);
+      } else {
+        await patchUser(uid, { status: "banned" }, { adminId: admin });
+      }
+      assert.equal((await getUser(uid))?.status, "banned");
+      const decided = await post(decision, adminToken);
+      assert.equal(decided.accountActive, mode === "review");
+      assert.equal((await getUser(uid))?.status, mode === "review" ? "active" : "banned");
+      await post(decision, adminToken, {}, 404);
+      const changes = (await listAdminAudit({ action: "user.patch" })).rows;
+      assert.equal(changes.length, mode === "review" ? 2 : 1);
+      for (const row of changes) {
+        assert.equal(row.admin_id, String(admin));
+        assert.equal(row.target, `user:${uid}`);
+      }
+    });
+  }
+});
 
 describe("admin HTTP: /api/admin/users", () => {
   test("403 for non-admin on all user routes", async (t) => {

@@ -9,7 +9,7 @@
 
 import { query, tx, type QueryRunner } from "./db/queries.js";
 import { decodeTapePayloadAsync } from "./db/tapePayloadCodec.js";
-import { incrImplicitRatingOverridden } from "./admin/metrics.js";
+import { incrImplicitRatingOverridden } from "./observability/counter.js";
 import type { SignalTrafficClass } from "./analytics/signalTraffic.js";
 
 // ─── 用户侧:upsert 一条评分 ──────────────────────────────────────────

@@ -27,15 +27,8 @@ import {
   updateWechatBindingStatus,
   WechatAccountAlreadyBoundError,
 } from '@openclaude/storage'
-import {
-  buildTurnDispatchStateResponse,
-  getTurnDispatchState,
-  getTurnDispatchStateByDispatch,
-  isInboundBypassMethodAllowed,
-  normalizeDispatchUserId,
-  rejectTurnDispatchIfAbsent,
-  cancelQueuedTurnDispatchExact,
-} from './turnDispatchInbox.js'
+import { isInboundBypassMethodAllowed, normalizeDispatchUserId } from './contracts/routeDispatchFrames.js'
+import type { channelDispatch } from './turnDispatchInbox.js'
 import {
   V3_QQBOT_OUTBOUND_ADAPTER_ID,
   V3_WECHAT_OUTBOUND_ADAPTER_ID,
@@ -48,6 +41,7 @@ import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import type { WechatStartOutcome } from './contracts/wechatCompensation.js'
 
 export interface ChannelHandlersHost {
+  readonly channelDispatch: typeof channelDispatch
   _preheatPort: SessionPreheatPort
   _getIdempotencyEntry: Gateway['_getIdempotencyEntry']
   _markIdempotencyKey: Gateway['_markIdempotencyKey']
@@ -218,7 +212,7 @@ export async function handleTurnCancelIfQueued(
     })
     return
   }
-  const result = await cancelQueuedTurnDispatchExact({
+  const result = await this.channelDispatch.cancelQueuedTurnDispatchExact({
     userId,
     sessionId,
     clientMessageId,
@@ -284,7 +278,7 @@ export async function handleTurnRejectIfAbsent(
   }
   // B1:inbox 逻辑键 user_id 统一裸 uid(与 descriptor.uid / OC_USER_ID 同源)。master 若
   // 漏传 c:<uid> 前缀 → 归一,避免同用户在 inbox 裂成两把键(去重/negative proof 失效)。
-  const result = await rejectTurnDispatchIfAbsent({
+  const result = await this.channelDispatch.rejectTurnDispatchIfAbsent({
     userId: normalizeDispatchUserId(userId),
     sessionId,
     clientMessageId,
@@ -330,14 +324,14 @@ export async function handleTurnDispatchState(
   const q = url.searchParams
   const dispatchId = q.get('dispatchId')
   const attemptNoRaw = q.get('attemptNo')
-  let row = null as Awaited<ReturnType<typeof getTurnDispatchState>>
+  let row = null as Awaited<ReturnType<typeof channelDispatch.getTurnDispatchState>>
   if (dispatchId && attemptNoRaw) {
     const attemptNo = Number(attemptNoRaw)
     if (!Number.isInteger(attemptNo) || attemptNo < 1) {
       this.sendJson(res, 400, { error: 'attemptNo must be a positive integer' })
       return
     }
-    row = await getTurnDispatchStateByDispatch(dispatchId, attemptNo)
+    row = await this.channelDispatch.getTurnDispatchStateByDispatch(dispatchId, attemptNo)
   } else {
     const userId = q.get('userId')
     const sessionId = q.get('sessionId')
@@ -349,7 +343,7 @@ export async function handleTurnDispatchState(
       return
     }
     // B1:同 reject-if-absent —— user_id 归一裸 uid,查询键与准入键同源。
-    row = await getTurnDispatchState({
+    row = await this.channelDispatch.getTurnDispatchState({
       userId: normalizeDispatchUserId(userId),
       sessionId,
       clientMessageId,
@@ -357,7 +351,7 @@ export async function handleTurnDispatchState(
   }
   // B4(R3):行缺失 → state:'absent'(非 null),master client 据此对 accepted 行走 manual_reconcile。
   // 响应形状收敛到 buildTurnDispatchStateResponse 单一权威(可断言,两侧契约同源)。
-  this.sendJson(res, 200, buildTurnDispatchStateResponse(row))
+  this.sendJson(res, 200, this.channelDispatch.buildTurnDispatchStateResponse(row))
 }
 
 export async function handleWechatInbound(

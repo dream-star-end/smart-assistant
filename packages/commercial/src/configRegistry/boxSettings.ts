@@ -4,6 +4,10 @@ import { dirname, isAbsolute, join, normalize } from "node:path";
 
 export const BOX_INTERACTIVE_MASTER_ENV = "OC_BOX_INTERACTIVE_MASTER";
 
+export function boxInteractiveMasterSettings(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { [BOX_INTERACTIVE_MASTER_ENV]: env[BOX_INTERACTIVE_MASTER_ENV] };
+}
+
 /** The interactive-route endpoints are served only where OC_BOX_INTERACTIVE_MASTER is exactly "1". */
 export function boxInteractiveMasterEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env[BOX_INTERACTIVE_MASTER_ENV] === "1";

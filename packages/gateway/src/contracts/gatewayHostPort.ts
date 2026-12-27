@@ -173,27 +173,26 @@ import type {
 import type { LocalExecutionPort } from './gatewayPorts.js'
 import type { SessionRegistryPort } from './sessionRegistryPort.js'
 
-export interface GatewayPendingPermissionEntry {
+interface GatewayPermissionTarget {
   sessionKey: string
+  userId: string
+  channel: string
+  peer: { id: string; kind: 'dm' | 'group' }
+}
+
+export interface GatewayPendingPermissionEntry extends GatewayPermissionTarget {
   toolName: string
   input: Record<string, unknown>
   toolUseId?: string
   clientMessageId?: string
   peerKey: string
-  userId: string
-  channel: string
-  peer: { id: string; kind: 'dm' | 'group' }
   expiresAt: number
   detachedAskUser?: boolean
   blockingUserInput?: boolean
 }
 
-export interface GatewayRecentSettlementEntry {
+export interface GatewayRecentSettlementEntry extends GatewayPermissionTarget {
   behavior: 'allow' | 'deny'
-  channel: string
-  peer: { id: string; kind: 'dm' | 'group' }
-  sessionKey: string
-  userId: string
   answers?: Record<string, string>
   ts: number
 }
@@ -219,6 +218,7 @@ export interface GatewayNotifyDispatchHooks {
  * (`routes/gatewayRouteIoHandlers.ts`, `routes/skillEvalHandlers.ts`).
  */
 export interface GatewayRouteBuilderHost {
+  readonly clientBackgroundWork: ReturnType<typeof import('../delegateSessionWork.js').bindClientBackgroundWork>
   readonly _localExecution: LocalExecutionPort
   readonly deps: GatewayDeps
   sessions: SessionRegistryPort

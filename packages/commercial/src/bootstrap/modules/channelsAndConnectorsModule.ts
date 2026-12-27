@@ -18,6 +18,7 @@ import type { CodexBindingHandle } from "../../ws/userChatBridge.js";
 import {
   createAutoDreamOptimizerRuntime,
   createCommercialCodexAndWechatTurns,
+  sharedQqPushEnabled,
 } from "../channelsAndAutoDreamBootstrap.js";
 import {
   createCodexBindingHandle,
@@ -32,6 +33,22 @@ import type { CommercialBootstrapModule } from "../moduleRegistry.js";
 import { createOptionalContainerPreviewBridge } from "../runtimeSupervisorBootstrap.js";
 import { createOptionalSelfhostGovernance } from "../selfhostGovernanceBootstrap.js";
 import type { CommercialBootstrapContext, CommercialCodexRouteFn } from "./context.js";
+
+function bindPersonalQqReminders(
+  ctx: CommercialBootstrapContext,
+  chatApps: Pick<NonNullable<ReturnType<typeof personalChatApps>>, "sendQqReminder">,
+) {
+  return makeQqProactiveReceiver({
+    sharedPushEnabled: sharedQqPushEnabled,
+    pool: getPool(),
+    identityRepo: createPgIdentityRepo(),
+    personal: {
+      sharedEnabled: !!ctx.qqBotServiceRef.current,
+      send: chatApps.sendQqReminder.bind(chatApps),
+    },
+    onQueued: () => ctx.qqBotServiceRef.current?.kickOutbox(),
+  });
+}
 
 export function createChannelsAndConnectorsModule(args: {
   createCommercialCodexRoute: CommercialCodexRouteFn;
@@ -177,7 +194,7 @@ export function createChannelsAndConnectorsModule(args: {
       const enhanced = runtimeChannel === "v5" && flavorIdentity.status === "ok" &&
         flavorIdentity.flavor === "selfhost" && ctx.loadUserModelAuthz
         ? makeEnhancedConsolidation({
-            policy: async uid => (await import("../../user/autoDream.js")).getAutoDreamPolicy(uid),
+            policy: async uid => (await import("../../autoDream/entitlementRuntime.js")).getAutoDreamPolicy(uid),
             idFor: (uid, id) => args.hmacSha256Hex(jwtSecret, "memory:v3:" + uid + ":" + id).slice(0, 32),
             reserve: dreamAdmission(redis),
             run: async input => {
@@ -228,15 +245,7 @@ export function createChannelsAndConnectorsModule(args: {
       });
       ctx.wechatBroker = wechatBroker;
       if (chatApps) {
-        ctx.qqProactiveRef.current = makeQqProactiveReceiver({
-          pool: getPool(),
-          identityRepo: createPgIdentityRepo(),
-          personal: {
-            sharedEnabled: !!ctx.qqBotServiceRef.current,
-            send: chatApps.sendQqReminder.bind(chatApps),
-          },
-          onQueued: () => ctx.qqBotServiceRef.current?.kickOutbox(),
-        });
+        ctx.qqProactiveRef.current = bindPersonalQqReminders(ctx, chatApps);
       }
 
       const codexBinding: CodexBindingHandle | undefined = createCodexBindingHandle({

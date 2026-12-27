@@ -1,3 +1,4 @@
+import { makeGrokWebSearchHandler } from '../grok/application.js'
 import assert from "node:assert/strict";
 import { Readable } from "node:stream";
 import { beforeEach, describe, it } from "node:test";
@@ -6,7 +7,6 @@ import { hashSecret, type ContainerIdentityRepo } from "../auth/containerIdentit
 import {
   GROK_SEARCH_UPSTREAM,
   __resetGrokWebSearchRateState,
-  makeGrokWebSearchHandler,
   organicFromGrokResponse,
 } from "../grok/webSearchProxy.js";
 

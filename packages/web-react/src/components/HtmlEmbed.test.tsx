@@ -4,12 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const resolve = vi.fn(async (p: string) => `/api/media/signed?p=${encodeURIComponent(p)}`);
 const invalidate = vi.fn();
-vi.mock("./chat/media", () => ({
+vi.mock("../hooks/useSignedMedia", () => ({
   useMediaSigner: () => ({ resolve, invalidate }),
+}));
+vi.mock("./chat/media", () => ({
   useSignedSrc: (src: string | null) => ({ url: src ? `/api/media/signed?p=${encodeURIComponent(src)}` : null, onError: () => {} }),
   SignedFileCard: ({ filename }: { filename?: string }) => <span data-testid="filecard">{filename}</span>,
 }));
 
+import { HtmlPreview as SharedPreview } from "../hooks/assets/HtmlPreview";
 import { HtmlFileEmbed, HtmlPreview, isSelfContainedHtml } from "./HtmlEmbed";
 import { embedCsp, injectHead, wrapSandboxHtml } from "./embedCsp";
 import { embedFileName, isBridgeablePath, isHeavyEmbed, usesFileBridge, wrapEmbedHtml } from "./embedDoc";
@@ -175,6 +178,10 @@ describe("embedDoc 注入", () => {
     expect(isSelfContainedHtml('<link href="./style.css" rel="stylesheet">')).toBe(false);
     expect(isSelfContainedHtml('<a href="other.html">x</a>')).toBe(true);
   });
+});
+
+it("聊天和工作台使用同一个沙箱，不另起预览实现", () => {
+  expect(HtmlPreview).toBe(SharedPreview);
 });
 
 describe("HtmlPreview 无缝嵌入", () => {

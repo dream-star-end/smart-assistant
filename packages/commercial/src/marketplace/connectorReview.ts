@@ -1,14 +1,14 @@
 /** 原子连接器审核：安全编译/签名、功能验证方式留痕、市场上架在同一事务提交。 */
 import type { Pool, PoolClient } from 'pg'
 import { isDefaultConnectorArtifact } from '../plugins/contracts/defaults/index.js'
-import { compileSpec } from '../connectors/spec/compiler.js'
+import { compileSpec } from '../plugins/contracts/connectorCompiler.js'
 import {
   listVerifiedContractsWithMeta,
   loadVerifiedContractWithMeta,
   markDeclarativeVerifiedWithRunner,
   markFunctionalVerifiedWithRunner,
   securityApproveWithRunner,
-} from '../connectors/spec/review.js'
+} from '../plugins/declarativeReview.js'
 import { ConnectorSpecError } from '../plugins/contracts/verification.js'
 import { getPool } from '../db/index.js'
 import { type QueryRunner, tx } from '../db/queries.js'

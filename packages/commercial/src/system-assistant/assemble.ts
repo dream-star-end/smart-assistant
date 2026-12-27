@@ -1,4 +1,5 @@
 /** Host-only composition. Enabled solely by the verified personal deployment. */
+import { getAutoDreamFeature } from '../autoDream/entitlementRuntime.js'
 import type { Pool } from 'pg'
 import type { FlowBridgeHub } from '../flow/hub.js'
 import type { ContainerIdentityRepo } from '../auth/containerIdentity.js'
@@ -28,6 +29,7 @@ import type { ProposalKeyring } from './proposalKeyring.js'
 import { isPoolLike } from './readOnlyTx.js'
 import { systemReadOperations } from './readOperations.js'
 import { remoteMcpOperations } from './remoteMcpOperations.js'
+import { makeSystemActionsBrowserHandler } from './browserHttp.js'
 import { openSystemActionsRuntime } from './runtime.js'
 import { sessionMetadataOperations } from './sessionMetadataOperations.js'
 import { sessionWriteOperations } from './sessionWriteOperations.js'
@@ -80,7 +82,10 @@ export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): Sy
   const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env)
 
   const rawOperations: SystemOperation[] = [
-    ...preferenceOperations({ authorize, runner: deps.runner, privacySupported: deps.privacySupported }),
+    ...preferenceOperations({
+      authorize, runner: deps.runner, privacySupported: deps.privacySupported,
+      checkAutoDreamFeature: (id, mode) => getAutoDreamFeature(id, mode.legacyEnabled, mode.optimizerEnabled),
+    }),
     ...systemReadOperations({ authorize, runner: deps.runner }),
     ...notificationOperations({ authorize }),
     ...sessionMetadataOperations({ authorize, pgSessionsReady }),
@@ -148,6 +153,7 @@ export function assembleSystemActions(deps: {
   const registry = new SystemOperationRegistry(operations)
   const runtime = openSystemActionsRuntime({
     ...deps,
+    makeBrowserHandler: makeSystemActionsBrowserHandler,
     registry,
     writeControls,
     ...(effectivePool ? { pool: effectivePool } : {}),

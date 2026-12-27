@@ -13,6 +13,9 @@ import { after, beforeEach, describe, it } from 'node:test'
 
 process.env.OPENCLAUDE_HOME = await mkdtemp(join(tmpdir(), 'oc-projctx-perm-'))
 
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 const { _resetProjectContextCacheForTest, resolveTurnProjectContext } = await import('../projectContextRuntime.js')
 const { resolveChatRunWorkspace } = await import('../projectWorkspace.js')
 const { paths, writeProjectInstructions } = await import('@openclaude/storage')

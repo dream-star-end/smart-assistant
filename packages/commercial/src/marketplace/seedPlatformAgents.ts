@@ -25,7 +25,7 @@
  */
 import { AGENT_MODEL_AUTO, DEFAULT_CODEX_ENGINE_MODEL } from '@openclaude/protocol'
 
-import { isModelAvailable } from '../billing/modelAvailability.js'
+import { isModelAvailable } from '../configRegistry/modelAvailability.js'
 
 /** 平台官方 agent 的定义(slug + 原始 manifest body)。manifest body 走与发布路由
  *  完全相同的 validateAgentManifest 校验,确保字段白名单/模型/工具集都合法。

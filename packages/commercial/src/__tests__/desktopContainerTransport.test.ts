@@ -43,3 +43,18 @@ describe("selectContainerTransport (W-R04)", () => {
     assert.equal(typeof t.request, "function");
   });
 });
+
+test("transport observes registry replacement and never reuses the detached directory", async () => {
+  const { hasAttachedDesktop } = await import("../desktop/tunnelAccess.js");
+  const { resetDesktopTunnelRegistryForTest } = await import("../desktop/tunnelDirectory.js");
+  const registry = resetDesktopTunnelRegistryForTest();
+  assert.equal(hasAttachedDesktop(42), false);
+  const attached = registry.get;
+  let reads = 0;
+  registry.get = (id) => { reads++; return attached.call(registry, id); };
+  assert.equal(hasAttachedDesktop(42), false);
+  assert.equal(reads, 1);
+  resetDesktopTunnelRegistryForTest();
+  assert.equal(hasAttachedDesktop(42), false);
+  assert.equal(reads, 1);
+});

@@ -6,7 +6,7 @@
  */
 import { defaultRemoteCcTarget } from "@openclaude/gateway/cc5-container-runtime";
 import { CodexCommissioning } from "../../account-pool/codexCommissioning.js";
-import { makeAdminCommissionContainerSource } from "../../account-pool/codexCommissioningContainer.js";
+import { makeAdminCommissionContainerSource } from "../../agent-sandbox/commissionContainer.js";
 import { configureRemoteCcGatewayPort } from "../../account-pool/remoteBrainPool.js";
 import { RemoteDriverV4CommissioningService } from "../../account-pool/remotePool/index.js";
 import { getDegradedProviders } from "../../admin/providerHealthGate.js";
@@ -18,7 +18,7 @@ import {
   preheatV3Image,
   type V3SupervisorDeps,
 } from "../../agent-sandbox/index.js";
-import { getV3ContainerStatus } from "../../agent-sandbox/v3supervisor.js";
+import { getV3ContainerStatus, resolveCcbBaselineMounts } from "../../agent-sandbox/v3supervisor.js";
 import { createPgIdentityRepo } from "../../auth/containerIdentity.js";
 import { peekModelCatalogCache } from "../../billing/modelCatalogRuntime.js";
 import { makeModelSwitchCostService } from "../../billing/modelSwitchCostTarget.js";
@@ -54,6 +54,7 @@ export async function startV3BaselineServer(
     const baselineDir = env.OC_V3_CCB_BASELINE_DIR?.trim() || DEFAULT_V3_CCB_BASELINE_DIR;
     const baselineSrv = getBaselineServer({
       baselineDir,
+      resolveCcbBaselineMounts,
       bind: "0.0.0.0",
       port: 18792,
     });

@@ -277,6 +277,7 @@ describe('internalDelegateAntigravityRoute', () => {
       strictCapacity: true,
     })
     assert.equal(admitCalls[0].o.clientSecret, 'client-secret')
+    assert.equal(admitCalls[0].o.mintRoute, mintAntigravityRelayRoute)
     assert.deepEqual(recordCalls, [
       {
         requestId: REQUEST_ID,

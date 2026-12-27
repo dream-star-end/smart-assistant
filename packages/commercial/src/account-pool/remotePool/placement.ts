@@ -691,7 +691,7 @@ export async function placeRemoteDriverLane(
           ...(input.driverContext ?? {}),
         }
       } else {
-        const defaultNodeCtx = buildDefaultDriverContextForNode({
+        const defaultNodeCtx = await buildDefaultDriverContextForNode({
           driverId: reg.driverId,
           sshUser: String(selectedRow.ssh_user),
           profileName,

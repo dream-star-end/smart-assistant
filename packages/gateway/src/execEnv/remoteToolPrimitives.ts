@@ -2,7 +2,8 @@
  * Shared low-level remote tool wire primitives and async private-directory helpers.
  * Lives in `rt-exec-env` (rank 0) with zero `syncIo`, zero `R3-*`, and zero subdomain crossings.
  */
-import { createHash } from 'node:crypto'
+import { canonicalToolJson, requireInput } from '../nativeWire/toolRecord.js'
+export { cc5ToolInputSha256 } from '../nativeWire/toolRecord.js'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open } from 'node:fs/promises'
 import { createLimitRegistry } from '@openclaude/kernel'
@@ -44,10 +45,6 @@ export interface Cc5ToolResult {
 
 const LONE_SURROGATE = /\p{Surrogate}/u
 
-function requireInput(value: unknown): asserts value {
-  if (!value) throw new Error('CC5_NATIVE_TOOL_INPUT_INVALID')
-}
-
 function requireToolDir(ok: unknown): asserts ok {
   if (!ok) throw new Error('CC5_FIXED_TOOL_REJECTED')
 }
@@ -66,24 +63,6 @@ function wellFormed(value: unknown): boolean {
   )
 }
 
-/**
- * Wire canonical JSON shared with remote Python MCP helpers: object keys sorted in UTF-8 byte
- * order, numbers in ECMAScript Number::toString form, compact, raw UTF-8 strings.
- */
-function canonicalToolJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalToolJson(item === undefined ? null : item)).join(',')}]`
-  }
-  if (value && typeof value === 'object') {
-    const record = value as Record<string, unknown>
-    const keys = Object.keys(record)
-      .filter((key) => record[key] !== undefined)
-      .sort((left, right) => Buffer.compare(Buffer.from(left, 'utf8'), Buffer.from(right, 'utf8')))
-    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalToolJson(record[key])}`).join(',')}}`
-  }
-  return JSON.stringify(value) ?? 'null'
-}
-
 export function validateCc5NativeToolInput(
   name: string,
   args: unknown,
@@ -96,11 +75,6 @@ export function validateCc5NativeToolInput(
       wellFormed(args) &&
       Buffer.byteLength(canonicalToolJson(args)) <= maxBytes,
   )
-}
-
-export function cc5ToolInputSha256(args: unknown): string {
-  requireInput(args && typeof args === 'object' && !Array.isArray(args))
-  return createHash('sha256').update(canonicalToolJson(args)).digest('hex')
 }
 
 export function cc5ToolResultBytes(value: unknown): number {

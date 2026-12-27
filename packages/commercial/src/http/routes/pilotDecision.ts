@@ -1,5 +1,6 @@
 // No new unauthenticated surface. Enabled for both commercial and personal editions (opt-out via deps.pilotEnabled === false).
 // Reuse the catalog/precheck/journal/settlement path, never a free proxy lane.
+import { makeGrokRunner } from '../../grok/application.js'
 import { createHash } from 'node:crypto'
 import { loadConfig } from '../../config.js'
 import { createAntigravityDirectorAdapter } from '../proxy/antigravityDirectorAdapter.js'
@@ -8,7 +9,7 @@ import { scopeFromAuthz } from '../../auth/userModelAuthz.js'
 import { selectOpenAiPlatformKey, OPENAI_PLATFORM_POOL_SERVICE } from '../../openai/openAiPlatformKey.js'
 import { PILOT_DECISION_MODEL as model } from '../../platformDefaults.js'
 import {
-  GrokRunError, STUDIO_CODEX_DIRECTOR, makeGrokRunner, usageFromGrokVisionResponse,
+  GrokRunError, STUDIO_CODEX_DIRECTOR, usageFromGrokVisionResponse,
   type AntigravityDirectorInput, type GrokRunner,
 } from '../../grok/visionProxy.js'
 import { authenticateActiveCommercialUser } from '../activeUserAuth.js'

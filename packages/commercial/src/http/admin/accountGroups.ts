@@ -19,7 +19,7 @@ import {
   type AdminCreateRelayCredentialInput,
   type AdminPatchAccountGroupInput,
   type AdminPatchRelayCredentialInput,
-} from "../../admin/accountGroups.js";
+} from "../../admin/application/accountGroups.js";
 import type { AccountGroupRow, RelayCredentialRow } from "../../account-pool/groups.js";
 
 const GROUP_PREFIX = "/api/admin/account-groups/";

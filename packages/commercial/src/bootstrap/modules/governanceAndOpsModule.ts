@@ -3,6 +3,7 @@
  * core ops leader members, v5-owned leader schedulers, leadership finalization,
  * content review hooks, log timing reporter, and RegisterCommercialResult assembly.
  */
+import { classifyClientSessions } from "@openclaude/storage";
 import { EVENTS as ALERT_EVENTS } from "../../admin/alertEvents.js";
 import { safeEnqueueAlert } from "../../admin/alertOutbox.js";
 import { registerAuditWriteFailureAlerter } from "../../admin/audit.js";
@@ -23,10 +24,13 @@ import { rootLogger } from "../../logging/logger.js";
 import { startLogTimingReporter } from "../../logging/logTimingReporter.js";
 import { omniHardHit } from "../../openai/omniModeration.js";
 import { selectOpenAiPlatformKey } from "../../openai/openAiPlatformKey.js";
+import { computeCost } from "../../billing/calculator.js";
+import { estimateMaxCost, preCheckWithCost, releasePreCheck } from "../../billing/preCheck.js";
+import { settleUsageAndLedger } from "../../billing/proxyBilling.js";
 import { startKnowledgePlanetAutomationScheduler } from "../../plugins/knowledgePlanetAutomationScheduler.js";
 import { startSiteCronScheduler } from "../../sites/assemble.js";
 import { startTutorialModerationScheduler } from "../../tutorials/tutorialModeration.js";
-import { getAutoDreamFeature } from "../../user/autoDream.js";
+import { getAutoDreamFeature } from "../../autoDream/entitlementRuntime.js";
 import { registerAutoDreamFeatureResolver } from "../../user/autoDreamPreferenceCodec.js";
 import { containerLinkEnabled } from "../../ws/containerLinkPolicy.js";
 import { ContainerUnreadyError } from "../../ws/userChatBridge.js";
@@ -73,6 +77,7 @@ export function startKnowledgePlanetAutomationMember(
     "knowledgePlanetAutomation",
     "v5-owned",
     startKnowledgePlanetAutomationScheduler({
+      replyBilling: { estimateMaxCost, preCheckWithCost, releasePreCheck, computeCost, settleUsageAndLedger },
       runtime: ctx.pluginsRuntime!.pluginFacade,
       preCheckRedis: ctx.preCheckRedis!,
       pricing: ctx.pricing!,
@@ -94,7 +99,7 @@ export function startGithubWorkspaceSweepMember(
   const h = ctx.trackScheduler(
     "githubWorkspaceSweeper",
     "v5-owned",
-    startGithubWorkspaceSweeper(getPool()),
+    startGithubWorkspaceSweeper(getPool(), classifyClientSessions),
   );
   return { stop: () => h.stop() };
 }

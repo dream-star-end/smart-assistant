@@ -1,5 +1,5 @@
 import { QQBot } from '@tencent-connect/qqbot-nodejs'
-import { createIlinkDirectSession } from '@openclaude/channel-wechat'
+import { createIlinkDirectSession } from '@openclaude/channel-wechat/ilink'
 import { InvalidBot, type Adapter, type Channel } from './protocol.js'
 import { qqReply } from './qqReply.js'
 

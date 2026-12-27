@@ -22,7 +22,7 @@
 import type { PoolClient } from "pg";
 import { query, tx, type QueryRunner } from "../db/queries.js";
 import { getPool } from "../db/index.js";
-import { writeAdminAudit } from "../admin/audit.js";
+import { writeAdminAudit } from "../admin/auditWrite.js";
 import { OrgError } from "./types.js";
 
 // ─── 抬头 profile ───────────────────────────────────────────────────

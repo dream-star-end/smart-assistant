@@ -10,11 +10,8 @@ import { appendCostCredits } from "@openclaude/storage";
 import Docker from "dockerode";
 import { AccountHealthTracker, wrapIoredisForHealth } from "../../account-pool/health.js";
 import { AccountScheduler } from "../../account-pool/scheduler.js";
-import {
-  startLifecycleScheduler,
-  type LifecycleLogger,
-  type LifecycleScheduler,
-} from "../../agent/index.js";
+import type { LifecycleLogger, LifecycleScheduler } from "../../agent/index.js";
+import { startLifecycleScheduler } from "../agentLifecycle.js";
 import { makeLoadUserModelAuthz } from "../../auth/userModelAuthz.js";
 import {
   isAntigravityDurableBilling,

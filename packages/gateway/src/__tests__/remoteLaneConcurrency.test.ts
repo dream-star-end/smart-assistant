@@ -1,3 +1,9 @@
+import { once } from 'node:events'
+import { createServer } from 'node:http'
+import {
+  acquireDelegateRemoteLane as acquireWorker,
+  releaseDelegateRemoteLaneSession as releaseWorkerSession,
+} from '../remotePool/workerLaneLease.js'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { describe, it, type TestContext } from 'node:test'
@@ -178,6 +184,52 @@ function assertReleased(host: DelegateRuntimeHost) {
 }
 
 describe('Delegate remote lane — capacity and lease ownership', () => {
+  it('both callers share the lane client; a 200 without a valid receipt cannot confirm release', async () => {
+    assert.equal(acquireDelegateRemoteLane, acquireWorker)
+    const replies = ['not json', '{"released":false,"state":"pending"}', '{"released":true,"state":"released"}']
+    const input = {
+      sessionKey: 'agent:main:webchat:dm:worker',
+      operationId: '11111111-1111-4111-8111-111111111111',
+      generation: '9',
+    }
+    const requests: Array<{ path: string | undefined; method: string | undefined; body: string }> = []
+    const server = createServer((req, res) => {
+      let body = ''
+      req.setEncoding('utf8')
+      req.on('data', (part: string) => { body += part })
+      req.on('end', () => {
+        requests.push({ path: req.url, method: req.method, body })
+        res.end(replies.shift())
+      })
+    })
+    server.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    try {
+      const address = server.address()
+      assert.ok(address && typeof address !== 'string')
+      const env = {
+        OPENCLAUDE_V3_MASTER_BASE_URL: `http://127.0.0.1:${address.port}`,
+        OPENCLAUDE_V3_CONTAINER_TOKEN: 'fixture',
+      }
+      for (const expected of [
+        { released: false, state: 'http_200' },
+        { released: false, state: 'pending' },
+        { released: true, state: 'released' },
+      ]) {
+        const reply = await releaseWorkerSession({ ...input, env })
+        assert.deepEqual(reply, expected)
+        const request = requests.shift()
+        assert.ok(request)
+        assert.equal(request.path, DELEGATE_REMOTE_LANE_RELEASE_PATH)
+        assert.equal(request.method, 'POST')
+        assert.deepEqual(JSON.parse(request.body), { ...input, releaseLane: true })
+        assert.equal(requests.length, 0)
+      }
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
+  })
+
   it('enforces parent and global caps without consuming the reserved review slot', (t) => {
     const host = capacity(t)
     const other = { parentBucketKey: 'second' }

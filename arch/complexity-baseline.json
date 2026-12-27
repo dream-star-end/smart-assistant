@@ -6,9 +6,9 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1736,
-    "overLines": 1107,
-    "overCcDirect": 1157,
+    "exceedingFunctions": 1713,
+    "overLines": 1089,
+    "overCcDirect": 1142,
     "overMaxNesting": 44
   },
   "functions": {
@@ -47,15 +47,10 @@
       "ccDirect": 14,
       "maxNesting": 3
     },
-    "packages/channels/wechat/src/manager.ts::wechatChannelFactory": {
-      "lines": 178,
-      "ccDirect": 1,
-      "maxNesting": 0
-    },
     "packages/channels/wechat/src/worker.ts::WechatWorker.loop": {
       "lines": 116,
-      "ccDirect": 35,
-      "maxNesting": 4
+      "ccDirect": 32,
+      "maxNesting": 3
     },
     "packages/cli/src/commands/doctor.ts::doctor": {
       "lines": 105,
@@ -74,7 +69,7 @@
     },
     "packages/commercial/src/account-pool/antigravityAdmission.ts::admitAntigravityTurn": {
       "lines": 116,
-      "ccDirect": 32,
+      "ccDirect": 31,
       "maxNesting": 3
     },
     "packages/commercial/src/account-pool/antigravityPool.ts::pickAntigravityAccount": {
@@ -223,7 +218,7 @@
       "maxNesting": 1
     },
     "packages/commercial/src/account-pool/remotePool/liveProbe.ts::executeLiveRemoteDriverProbe": {
-      "lines": 191,
+      "lines": 178,
       "ccDirect": 29,
       "maxNesting": 1
     },
@@ -387,23 +382,13 @@
       "ccDirect": 44,
       "maxNesting": 4
     },
-    "packages/commercial/src/admin/accounts.ts::adminCreateAccount": {
-      "lines": 194,
-      "ccDirect": 74,
-      "maxNesting": 3
-    },
-    "packages/commercial/src/admin/accounts.ts::adminPatchAccount": {
-      "lines": 283,
-      "ccDirect": 118,
-      "maxNesting": 3
-    },
     "packages/commercial/src/admin/agentAudit.ts::getAgentAuditStats": {
       "lines": 200,
       "ccDirect": 25,
       "maxNesting": 1
     },
     "packages/commercial/src/admin/alertRules.ts::collectRuleSnapshot": {
-      "lines": 130,
+      "lines": 115,
       "ccDirect": 22,
       "maxNesting": 4
     },
@@ -852,11 +837,6 @@
       "ccDirect": 24,
       "maxNesting": 0
     },
-    "packages/commercial/src/billing/modelCatalog.ts::parseCapabilityProfile": {
-      "lines": 68,
-      "ccDirect": 34,
-      "maxNesting": 2
-    },
     "packages/commercial/src/billing/modelSwitchCost.ts::ModelSwitchCostService.calculate": {
       "lines": 162,
       "ccDirect": 43,
@@ -977,23 +957,13 @@
       "ccDirect": 39,
       "maxNesting": 2
     },
-    "packages/commercial/src/billing/verificationSponsorship.ts::bindAuthorityTurnDispatch": {
-      "lines": 188,
-      "ccDirect": 65,
-      "maxNesting": 3
-    },
     "packages/commercial/src/billing/verificationSponsorship.ts::resolveAuthorityTurnDispatchSponsorship": {
       "lines": 128,
       "ccDirect": 23,
       "maxNesting": 2
     },
-    "packages/commercial/src/bootstrap/channelsAndAutoDreamBootstrap.ts::buildQqBotServiceAndReceivers": {
-      "lines": 114,
-      "ccDirect": 4,
-      "maxNesting": 0
-    },
     "packages/commercial/src/bootstrap/channelsAndAutoDreamBootstrap.ts::buildWechatBrokerDeps": {
-      "lines": 159,
+      "lines": 134,
       "ccDirect": 3,
       "maxNesting": 0
     },
@@ -1192,16 +1162,6 @@
       "ccDirect": 22,
       "maxNesting": 2
     },
-    "packages/commercial/src/connectors/ledger.ts::beginExecute": {
-      "lines": 128,
-      "ccDirect": 2,
-      "maxNesting": 1
-    },
-    "packages/commercial/src/connectors/ledger.ts::proposeWrite": {
-      "lines": 105,
-      "ccDirect": 9,
-      "maxNesting": 2
-    },
     "packages/commercial/src/connectors/providers/feishu.ts::ensureFreshFeishuConnection": {
       "lines": 128,
       "ccDirect": 28,
@@ -1235,31 +1195,6 @@
     "packages/commercial/src/connectors/service.ts::buildWriteSummary": {
       "lines": 212,
       "ccDirect": 112,
-      "maxNesting": 1
-    },
-    "packages/commercial/src/connectors/spec/compiler.ts::assertSafeSchemaDeep": {
-      "lines": 56,
-      "ccDirect": 36,
-      "maxNesting": 3
-    },
-    "packages/commercial/src/connectors/spec/compiler.ts::compileSpec": {
-      "lines": 230,
-      "ccDirect": 42,
-      "maxNesting": 3
-    },
-    "packages/commercial/src/connectors/spec/compiler.ts::validatePath": {
-      "lines": 42,
-      "ccDirect": 21,
-      "maxNesting": 2
-    },
-    "packages/commercial/src/connectors/spec/review.ts::securityApproveWithRunner": {
-      "lines": 129,
-      "ccDirect": 17,
-      "maxNesting": 1
-    },
-    "packages/commercial/src/connectors/spec/review.ts::verifyStoredContractRow": {
-      "lines": 114,
-      "ccDirect": 28,
       "maxNesting": 1
     },
     "packages/commercial/src/db/liveFrameClassification.ts::classifyRetiredLiveJournals": {
@@ -1478,13 +1413,13 @@
       "maxNesting": 2
     },
     "packages/commercial/src/grok/visionProxy.ts::makeGrokRunner": {
-      "lines": 348,
-      "ccDirect": 13,
+      "lines": 331,
+      "ccDirect": 1,
       "maxNesting": 0
     },
     "packages/commercial/src/grok/webSearchProxy.ts::makeGrokWebSearchHandler": {
       "lines": 128,
-      "ccDirect": 7,
+      "ccDirect": 6,
       "maxNesting": 0
     },
     "packages/commercial/src/http/admin/accountGroups.ts::parseCredentialCreate": {
@@ -2342,16 +2277,6 @@
       "ccDirect": 12,
       "maxNesting": 0
     },
-    "packages/commercial/src/http/proxy/modelAuthorityGate.ts::enforceForChannel": {
-      "lines": 132,
-      "ccDirect": 30,
-      "maxNesting": 2
-    },
-    "packages/commercial/src/http/proxy/modelAuthorityGate.ts::verifyBridgeAuthority": {
-      "lines": 103,
-      "ccDirect": 20,
-      "maxNesting": 2
-    },
     "packages/commercial/src/http/proxy/openAiChatGoBridge.ts::anthropicToOpenAIChat": {
       "lines": 172,
       "ccDirect": 66,
@@ -2807,11 +2732,6 @@
       "ccDirect": 23,
       "maxNesting": 1
     },
-    "packages/commercial/src/muse/billing.ts::createMuseBilling": {
-      "lines": 119,
-      "ccDirect": 2,
-      "maxNesting": 0
-    },
     "packages/commercial/src/muse/boxExecVideo.ts::runBoxExecVideoJob": {
       "lines": 105,
       "ccDirect": 28,
@@ -3017,11 +2937,6 @@
       "ccDirect": 29,
       "maxNesting": 5
     },
-    "packages/commercial/src/plugins/knowledgePlanetAutomationScheduler.ts::generateRun": {
-      "lines": 112,
-      "ccDirect": 12,
-      "maxNesting": 2
-    },
     "packages/commercial/src/plugins/knowledgePlanetAutomationScheduler.ts::scanRule": {
       "lines": 158,
       "ccDirect": 24,
@@ -3104,7 +3019,7 @@
     },
     "packages/commercial/src/plugins/literatureDb/officialCaptchaReader.ts::createOfficialCaptchaReader.recognize": {
       "lines": 194,
-      "ccDirect": 44,
+      "ccDirect": 43,
       "maxNesting": 5
     },
     "packages/commercial/src/plugins/literatureDb/setupService.ts::LiteratureSetupService.start": {
@@ -3118,7 +3033,7 @@
       "maxNesting": 2
     },
     "packages/commercial/src/plugins/localBroker.ts::createLocalPluginBroker": {
-      "lines": 262,
+      "lines": 254,
       "ccDirect": 14,
       "maxNesting": 2
     },
@@ -3927,16 +3842,6 @@
       "ccDirect": 40,
       "maxNesting": 2
     },
-    "packages/gateway/src/askUserSanitize.ts::sanitizeAskUserQuestionUpdatedInput": {
-      "lines": 86,
-      "ccDirect": 40,
-      "maxNesting": 4
-    },
-    "packages/gateway/src/askUserSanitize.ts::sanitizeEngineAskUserQuestions": {
-      "lines": 39,
-      "ccDirect": 27,
-      "maxNesting": 3
-    },
     "packages/gateway/src/autoDream.ts::AutoDreamService.maybeRun": {
       "lines": 261,
       "ccDirect": 31,
@@ -4271,11 +4176,6 @@
       "lines": 76,
       "ccDirect": 31,
       "maxNesting": 3
-    },
-    "packages/gateway/src/delegateRemoteLane.ts::acquireDelegateRemoteLane": {
-      "lines": 206,
-      "ccDirect": 32,
-      "maxNesting": 1
     },
     "packages/gateway/src/delegateResume.ts::DelegateResumeRegistry.preflight": {
       "lines": 125,
@@ -4654,7 +4554,7 @@
     },
     "packages/gateway/src/gatewayLifecycle.ts::start": {
       "lines": 792,
-      "ccDirect": 24,
+      "ccDirect": 20,
       "maxNesting": 3
     },
     "packages/gateway/src/httpMiscHandlers.ts::handleApiFile": {
@@ -4663,9 +4563,9 @@
       "maxNesting": 2
     },
     "packages/gateway/src/httpMiscHandlers.ts::handleCollaborationConfig": {
-      "lines": 173,
-      "ccDirect": 41,
-      "maxNesting": 4
+      "lines": 100,
+      "ccDirect": 34,
+      "maxNesting": 3
     },
     "packages/gateway/src/httpMiscHandlers.ts::handleMediaGet": {
       "lines": 113,
@@ -5702,18 +5602,13 @@
       "ccDirect": 48,
       "maxNesting": 2
     },
-    "packages/gateway/src/webContextSafety.ts::requestOnce": {
-      "lines": 104,
-      "ccDirect": 7,
-      "maxNesting": 1
-    },
     "packages/gateway/src/webContextSafety.ts::sniffWebContextContent": {
       "lines": 47,
       "ccDirect": 31,
       "maxNesting": 3
     },
     "packages/gateway/src/webContextSafety.ts::startWebContextSsrfProxy": {
-      "lines": 312,
+      "lines": 295,
       "ccDirect": 9,
       "maxNesting": 1
     },
@@ -5723,8 +5618,8 @@
       "maxNesting": 2
     },
     "packages/gateway/src/wsConnection.ts::handleControlSessionCompactFrame": {
-      "lines": 215,
-      "ccDirect": 46,
+      "lines": 211,
+      "ccDirect": 45,
       "maxNesting": 3
     },
     "packages/gateway/src/wsConnection.ts::handleWsConnection": {
@@ -6731,16 +6626,6 @@
       "lines": 114,
       "ccDirect": 7,
       "maxNesting": 0
-    },
-    "packages/web-react/src/components/HtmlEmbed.tsx::HtmlPreview": {
-      "lines": 248,
-      "ccDirect": 22,
-      "maxNesting": 0
-    },
-    "packages/web-react/src/components/HtmlEmbed.tsx::HtmlPreview.onMessage": {
-      "lines": 41,
-      "ccDirect": 35,
-      "maxNesting": 3
     },
     "packages/web-react/src/components/ImageAnnotationEditor.tsx::ImageAnnotationEditor": {
       "lines": 821,

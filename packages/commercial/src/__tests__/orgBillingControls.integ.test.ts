@@ -35,6 +35,7 @@ import {
 import "../billing/orgLedger.js";
 import { spendTwoBucket } from "../billing/spend.js";
 import { settleUsageAndLedger } from "../billing/proxyBilling.js";
+import { createInboxMessage } from "../inbox/inbox.js";
 import { sweepOrgLowBalance } from "../org/orgLowBalance.js";
 import { adjustOrgCredits } from "../admin/orgs.js";
 import { handleListSubscriptionPlans } from "../http/subscription.js";
@@ -610,7 +611,7 @@ describe("§17.2 低水位预警 sweeper", () => {
     const boundary = await makeOrg(10_000n);
     const cap = captureMailer();
 
-    const n = await sweepOrgLowBalance({ mailer: cap.mailer });
+    const n = await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage });
     assert.equal(n, 1, "只有 9999 的 org 被预警");
     assert.notEqual(await markedAt(low.orgId), null);
     assert.equal(await markedAt(boundary.orgId), null);
@@ -624,7 +625,7 @@ describe("§17.2 低水位预警 sweeper", () => {
     await query("UPDATE orgs SET low_balance_threshold = 0 WHERE id = $1::bigint", [disabled.orgId]);
     const cap = captureMailer();
 
-    const n = await sweepOrgLowBalance({ mailer: cap.mailer });
+    const n = await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage });
     assert.equal(n, 0, "阈值为 0 时不触发预警");
     assert.equal(await markedAt(disabled.orgId), null);
     assert.equal(await ownerInboxCount(disabled.orgId), 0);
@@ -643,7 +644,7 @@ describe("§17.2 低水位预警 sweeper", () => {
     await query("UPDATE orgs SET low_balance_threshold = 50000 WHERE id = $1::bigint", [above.orgId]);
 
     const cap = captureMailer();
-    const n = await sweepOrgLowBalance({ mailer: cap.mailer });
+    const n = await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage });
     assert.equal(n, 1);
     assert.notEqual(await markedAt(below.orgId), null);
     assert.equal(await markedAt(above.orgId), null);
@@ -653,8 +654,8 @@ describe("§17.2 低水位预警 sweeper", () => {
     if (skipIfNoPg(t)) return;
     const low = await makeOrg(1000n);
     const cap = captureMailer();
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 0, "第二次去重");
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 1);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 0, "第二次去重");
     assert.equal(cap.sent.length, 1);
     assert.equal(await ownerInboxCount(low.orgId), 1);
   });
@@ -663,7 +664,7 @@ describe("§17.2 低水位预警 sweeper", () => {
     if (skipIfNoPg(t)) return;
     const low = await makeOrg(1000n);
     const cap = captureMailer();
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 1);
     // 正向调额 +10000(11000 >= 10000 默认阈值)→ 清戳 + 抬高余额;此时不再低于阈值
     const owner = (await query<{ user_id: string }>(
       `SELECT user_id::text AS user_id FROM org_memberships WHERE org_id=$1::bigint AND org_role='owner'`,
@@ -671,11 +672,11 @@ describe("§17.2 低水位预警 sweeper", () => {
     )).rows[0].user_id;
     await adjustOrgCredits({ orgId: low.orgId, delta: 10_000n, memo: "top up", adminId: owner });
     assert.equal(await markedAt(low.orgId), null, "正向调额清戳");
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 0, "余额已高于阈值,不预警");
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 0, "余额已高于阈值,不预警");
 
     // 再把余额扣回低位(负调),标记为 null → 再次触发
     await adjustOrgCredits({ orgId: low.orgId, delta: -5500n, memo: "spend down", adminId: owner });
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1, "跌破后再次预警");
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 1, "跌破后再次预警");
     assert.equal(cap.sent.length, 2);
   });
 
@@ -689,34 +690,34 @@ describe("§17.2 低水位预警 sweeper", () => {
     const cap = captureMailer();
 
     // 1) 默认阈值 10000 下余额 5000 首次预警
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 1);
     assert.notEqual(await markedAt(org.orgId), null);
 
     // 2) 调低至 8000 但余额 5000 仍低于新阈值:保留已通知戳,避免重复打扰
     await updateOrgSettings(org.orgId, { low_balance_threshold: 8000n }, { userId: owner, role: "owner" });
     assert.notEqual(await markedAt(org.orgId), null);
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 0);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 0);
 
     // 3) 调高至 20000:重置去重戳并重新评估预警
     await updateOrgSettings(org.orgId, { low_balance_threshold: 20_000n }, { userId: owner, role: "owner" });
     assert.equal(await markedAt(org.orgId), null);
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 1);
     assert.notEqual(await markedAt(org.orgId), null);
 
     // 4) 设为 0 关闭预警(清戳),再重新开启为 10000 → 重新评估触发
     await updateOrgSettings(org.orgId, { low_balance_threshold: 0n }, { userId: owner, role: "owner" });
     assert.equal(await markedAt(org.orgId), null);
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 0);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 0);
 
     await updateOrgSettings(org.orgId, { low_balance_threshold: 10_000n }, { userId: owner, role: "owner" });
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 1);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 1);
   });
 
   test("suspended org 不预警(只扫 active)", async (t) => {
     if (skipIfNoPg(t)) return;
     const susp = await makeOrg(100n, { status: "suspended" });
     const cap = captureMailer();
-    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer }), 0);
+    assert.equal(await sweepOrgLowBalance({ mailer: cap.mailer, sendInbox: createInboxMessage }), 0);
     assert.equal(await markedAt(susp.orgId), null);
   });
 });

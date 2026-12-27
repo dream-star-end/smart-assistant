@@ -7,7 +7,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { containerSubnetPrefixForChannel } from "../../containerNet.js";
-import { getRuntimeChannel, type RuntimeChannel } from "../../runtimeChannel.js";
+import { getRuntimeChannel } from "../../runtimeChannel.js";
 import { SupervisorError } from "../types.js";
 import {
   DEFAULT_V3_CPUS,
@@ -19,7 +19,6 @@ import {
   V3_ADMIN_PIDS_LIMIT,
   V3_IP_OCTET_MAX,
   V3_IP_OCTET_MIN,
-  type V3VolumeRole,
 } from "./types.js";
 
 function ocSubnetPrefixForChannel(): string {
@@ -199,16 +198,7 @@ export function v3UserConfigVolumeNameFor(uid: number): string {
   return `oc-${getRuntimeChannel()}-userconfig-u${uid}`;
 }
 
-export function volumeNameForChannel(
-  channel: RuntimeChannel,
-  role: V3VolumeRole,
-  uid: number,
-): string {
-  if (!Number.isInteger(uid) || uid <= 0) {
-    throw new SupervisorError("InvalidArgument", `invalid uid: ${uid}`);
-  }
-  return `oc-${channel}-${role}-u${uid}`;
-}
+export { volumeNameForChannel } from "../../types/agentVolumeNames.js";
 
 export function defaultPickRandomIp(): string {
   const third = Math.floor(Math.random() * 256);

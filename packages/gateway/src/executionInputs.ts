@@ -3,6 +3,7 @@
  * closures; a retry may reuse the prepared note but never a different user's
  * recall. The hot generation supplies build-mode functions on each call.
  */
+import { contextAuthorities, type ContextTurnInput, type ContextTurnHandle } from './contextAuthority.js'
 import type { SessionSubmitHost } from './sessionSubmit.js'
 import type { AgentSession } from './sessionTypes.js'
 import type { SubmitContextPrepDeps } from './session/submitContextPrep.js'
@@ -13,7 +14,7 @@ import { finalizeEfficiencyTurn, prepareEfficiencyTurnNote } from './agentEffici
 import { isRemoteV4ResumeId, parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { decideEngineCwd } from './engineCwd.js'
 import { getDesiredIntelligentUi, intelligentUiNeedsRestart, isIntelligentUiApplied } from './intelligentUiDesired.js'
-import { clearRunnerPromptPrivacy, prepareRunnerPromptPrivacy } from './promptPrivacyRuntime.js'
+import { assertRunnerPromptPrivacyStopped, clearRunnerPromptPrivacy, prepareRunnerPromptPrivacy } from './engine/runnerPromptConsent.js'
 
 // Query UI only for runners with a recorded fingerprint. A provided proof
 // supersedes live reads for this turn. Start the privacy check first.
@@ -27,6 +28,7 @@ export function readRunnerPromptRevision(session: AgentSession, assertCurrent: (
   ])
   return {
     pending,
+    assertPrivacyStopped: () => assertRunnerPromptPrivacyStopped(session.runner),
     needsUiRestart: (desired: Awaited<typeof pending>[1]) => check && intelligentUiNeedsRestart(applied, desired),
   }
 }
@@ -65,6 +67,31 @@ function buildContextPrepDeps(
 // The logical turn cleanup path runs even if input preparation fails.
 export const submitInputCleanup = Object.freeze({ clearRunnerPromptPrivacy, finalizeEfficiencyTurn })
 
+/**
+ * A submit may ask only for its own turn, not any session id or the management
+ * panel. Stale callbacks must not pick up the next submit on the same session.
+ */
+export function bindSubmitContext(
+  session: Pick<AgentSession, 'sessionKey' | 'agentId' | 'turnChatProjectId'>,
+) {
+  let handle: ContextTurnHandle | undefined
+  const sessionId = session.sessionKey
+  return {
+    beginTurn(input: Pick<ContextTurnInput, 'memoryPolicy' | 'promptPrivacyFingerprint' | 'identity'>) {
+      handle = contextAuthorities.beginTurn({
+        sessionId, agentId: session.agentId, chatProjectId: session.turnChatProjectId ?? null,
+        memoryPolicy: input.memoryPolicy, promptPrivacyFingerprint: input.promptPrivacyFingerprint, identity: input.identity,
+      })
+      return handle
+    },
+    mintTurn() {
+      if (!handle) return undefined
+      const authority = contextAuthorities.mintTurn(sessionId)?.authority
+      return authority?.turnId === handle.turnId ? authority : undefined
+    },
+  }
+}
+
 export function beginSubmitInputs(
   host: SessionSubmitHost,
   session: AgentSession,
@@ -78,6 +105,7 @@ export function beginSubmitInputs(
     return null
   })
   return {
+    contextAuthorities: bindSubmitContext(session),
     context: (generation: Pick<SubmitContextPrepDeps, 'buildModeTitle' | 'withBuildModeWorkflow'>) =>
       buildContextPrepDeps(host, generation, note),
     readRecall: (semantic: { file?: string }) => readTurnRecallIndex(session.sessionKey, query, semantic),

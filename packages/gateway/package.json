@@ -25,9 +25,9 @@
       "default": "./src/remoteFinance.ts"
     },
     "./codex-commissioning": {
-      "types": "./src/codexCommissioning.ts",
-      "openclaude-precompiled": "./dist/codexCommissioning.js",
-      "default": "./src/codexCommissioning.ts"
+      "types": "./src/transport/codexLaneControl.ts",
+      "openclaude-precompiled": "./dist/transport/codexLaneControl.js",
+      "default": "./src/transport/codexLaneControl.ts"
     },
     "./cc5-finance": {
       "types": "./src/cc5Finance.ts",
@@ -113,6 +113,16 @@
       "types": "./src/contracts/platformPrompt.ts",
       "openclaude-precompiled": "./dist/contracts/platformPrompt.js",
       "default": "./src/contracts/platformPrompt.ts"
+    },
+    "./box-bridge": {
+      "types": "./src/engine/boxBridgeBundle.ts",
+      "openclaude-precompiled": "./dist/engine/boxBridgeBundle.js",
+      "default": "./src/engine/boxBridgeBundle.ts"
+    },
+    "./native-receipt": {
+      "types": "./src/nativeWire/codexReceipt.ts",
+      "openclaude-precompiled": "./dist/nativeWire/codexReceipt.js",
+      "default": "./src/nativeWire/codexReceipt.ts"
     }
   },
   "dependencies": {

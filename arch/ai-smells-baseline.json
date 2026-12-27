@@ -9,11 +9,11 @@
     "lintSuppress"
   ],
   "totals": {
-    "emptyCatch": 1343,
-    "typeEscape": 761,
-    "syncIo": 1950,
-    "lintSuppress": 165,
-    "all": 4219
+    "emptyCatch": 1331,
+    "typeEscape": 646,
+    "syncIo": 1944,
+    "lintSuppress": 163,
+    "all": 4084
   },
   "files": {
     "packages/channels/feishu/src/client.ts": {
@@ -43,12 +43,6 @@
     "packages/channels/wechat/src/manager.ts": {
       "emptyCatch": 1,
       "typeEscape": 3,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/channels/wechat/src/worker.ts": {
-      "emptyCatch": 3,
-      "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -790,12 +784,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/commercial/src/connectors/spec/compiler.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 2,
-      "syncIo": 0,
-      "lintSuppress": 1
-    },
     "packages/commercial/src/db/boundedReadOnly.ts": {
       "emptyCatch": 1,
       "typeEscape": 0,
@@ -898,12 +886,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/commercial/src/dispatch/turnControlStore.ts": {
-      "emptyCatch": 4,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/commercial/src/dispatch/turnDispatchReconciler.ts": {
       "emptyCatch": 6,
       "typeEscape": 0,
@@ -913,7 +895,7 @@
     "packages/commercial/src/egress/boxReplaySetup.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 3,
+      "syncIo": 1,
       "lintSuppress": 0
     },
     "packages/commercial/src/egress/forwarder.ts": {
@@ -1313,7 +1295,7 @@
       "lintSuppress": 0
     },
     "packages/commercial/src/http/proxy/shared.ts": {
-      "emptyCatch": 4,
+      "emptyCatch": 3,
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
@@ -1909,7 +1891,7 @@
     "packages/commercial/src/ws/authoritySigner.ts": {
       "emptyCatch": 2,
       "typeEscape": 0,
-      "syncIo": 16,
+      "syncIo": 12,
       "lintSuppress": 0
     },
     "packages/commercial/src/ws/connections.ts": {
@@ -2086,12 +2068,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/gateway/src/askUserSanitize.ts": {
-      "emptyCatch": 0,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 1
-    },
     "packages/gateway/src/autoDream.ts": {
       "emptyCatch": 2,
       "typeEscape": 1,
@@ -2257,12 +2233,6 @@
     "packages/gateway/src/delegateProgress.ts": {
       "emptyCatch": 0,
       "typeEscape": 2,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/delegateRemoteLane.ts": {
-      "emptyCatch": 2,
-      "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -2656,12 +2626,6 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/gateway/src/memoryTurnPolicyLease.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/modelCatalogClient.ts": {
       "emptyCatch": 3,
       "typeEscape": 0,
@@ -2808,12 +2772,6 @@
     },
     "packages/gateway/src/projectAssetCollector.ts": {
       "emptyCatch": 3,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
-    "packages/gateway/src/projectContextPreview.ts": {
-      "emptyCatch": 1,
       "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
@@ -2976,7 +2934,7 @@
     },
     "packages/gateway/src/server.ts": {
       "emptyCatch": 0,
-      "typeEscape": 229,
+      "typeEscape": 138,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -3006,7 +2964,7 @@
     },
     "packages/gateway/src/sessionManager.ts": {
       "emptyCatch": 1,
-      "typeEscape": 45,
+      "typeEscape": 32,
       "syncIo": 2,
       "lintSuppress": 0
     },
@@ -3018,7 +2976,7 @@
     },
     "packages/gateway/src/sessionSubmit.ts": {
       "emptyCatch": 0,
-      "typeEscape": 7,
+      "typeEscape": 2,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -3270,7 +3228,7 @@
     },
     "packages/gateway/src/webContextSafety.ts": {
       "emptyCatch": 1,
-      "typeEscape": 4,
+      "typeEscape": 1,
       "syncIo": 0,
       "lintSuppress": 0
     },
@@ -3294,7 +3252,7 @@
     },
     "packages/gateway/src/wsConnection.ts": {
       "emptyCatch": 5,
-      "typeEscape": 1,
+      "typeEscape": 0,
       "syncIo": 0,
       "lintSuppress": 0
     },

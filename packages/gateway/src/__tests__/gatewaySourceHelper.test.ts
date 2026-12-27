@@ -14,6 +14,7 @@ describe('OCV5-928 gatewaySource aggregator', () => {
       'GATEWAY_SOURCE_FILES must not contain duplicate paths',
     )
     assert.ok(GATEWAY_SOURCE_FILES.includes('server.ts'))
+    assert.ok(GATEWAY_SOURCE_FILES.includes('delegateGatewayWork.ts'))
     assert.ok(GATEWAY_SOURCE_FILES.includes('routes/clientSessions.ts'))
     assert.ok(GATEWAY_SOURCE_FILES.includes('routes/chatProjects.ts'))
     assert.ok(GATEWAY_SOURCE_FILES.includes('routes/projectAssets.ts'))

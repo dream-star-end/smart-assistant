@@ -137,6 +137,13 @@ export interface WorkerRuntimeState {
   lastKnownConvId?: string
 }
 
+// Held only by the session and waits started before the next interruption.
+// An old wait must not observe a later turn's cancellation reason.
+export interface SwarmWaitGeneration {
+  readonly generation: number
+  reason?: string
+}
+
 export interface SwarmSessionState {
   readonly sessionKey: string
   readonly location: RemoteSwarmLocation
@@ -152,6 +159,7 @@ export interface SwarmSessionState {
   readonly recentWakeReceipts: Map<number, readonly string[]>
   shuttingDown: boolean
   interruptGeneration: number
+  waitGeneration?: SwarmWaitGeneration
   boardSeqKnown: number
   coordinatorStepCounter: number
 }

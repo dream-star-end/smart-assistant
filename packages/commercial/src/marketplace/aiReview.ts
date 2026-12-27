@@ -31,7 +31,7 @@ import { marketplaceCategoryLabel } from '@openclaude/protocol'
 import type { Dispatcher } from 'undici'
 import { directEgressDispatcher } from '../transport/directEgress.js'
 import { DEFAULT_CONNECTOR_SLUGS } from '../plugins/contracts/defaults/index.js'
-import { fetchPlatformFlash } from '../http/proxy/shared.js'
+import { fetchPlatformFlash } from '../http/proxy/upstreamPlatformFlash.js'
 import {
   approveMarketplaceConnectorVersion,
   ensureAiConnectorReviewer,

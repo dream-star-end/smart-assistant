@@ -76,6 +76,22 @@ afterEach(() => {
 })
 
 describe('OCV5-1166 U5 ConfigRegistry keys', () => {
+  test('scheduler compatibility switches are restart-only and never projected or DB-writable', () => {
+    const reg = createDefaultConfigRegistry({ envProvider: () => ({}) })
+    for (const key of [
+      'OC_SELFHOST_RUN_COMMERCIAL_SCHEDULERS',
+      'COMMERCIAL_PENDING_ORDERS_EXPIRER_DISABLED',
+      'OC_MARKETPLACE_AI_REVIEW_DISABLED',
+    ]) {
+      const spec = reg.getSpec(key)
+      assert.ok(spec && KNOWN_ENV_KEYS.has(key))
+      assert.equal(spec.envKey, key)
+      assert.equal(spec.tier, 'L0')
+      assert.equal(spec.settingKey, undefined)
+      assert.equal(spec.containerProjection, undefined)
+      assert.equal(spec.defaultValue, undefined)
+    }
+  })
   test('all U5 keys are registered with expected tier / risk tier and valid defaults', () => {
     const reg = createDefaultConfigRegistry({ envProvider: () => ({}) })
     for (const id of U5_KEYS) {

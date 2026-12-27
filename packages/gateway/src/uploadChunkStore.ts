@@ -21,47 +21,20 @@ import {
   writeSync,
 } from 'node:fs'
 import type { Stats } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { UPLOAD_CHUNK_BYTES, isStaleUploadPartName, uploadChunkLength } from '@openclaude/protocol'
 import { resolveOpenedPath } from './files/pathAccess.js'
 
-export const UPLOAD_ID_RE = /^[a-f0-9]{32}$/
-export const MAX_UPLOAD_CHUNK_COUNT = 128
+import {
+  UPLOAD_ID_RE, metaFileName, partFileName,
+  type UploadRemoteTarget, type UploadSessionFiles, type UploadSessionMeta,
+} from './files/uploadReservations.js'
 
-export interface UploadRemoteTarget {
-  hostUuid: string
-  remoteUploadsDir: string
-}
-
-export interface UploadSessionMeta {
-  uploadId: string
-  userId: string
-  filename: string
-  size: number
-  mimeType: string
-  ext: string
-  chunkBytes: number
-  chunkCount: number
-  createdAt: number
-  received: number[]
-  remote: UploadRemoteTarget | null
-}
-
-export function localSessionDir(uploadsDir: string): string {
-  return join(dirname(uploadsDir), '.upload-sessions')
-}
-
-export function remoteSessionDir(personalUploadsDir: string): string {
-  return join(dirname(personalUploadsDir), '.upload-sessions-remote')
-}
-
-export function metaFileName(uploadId: string): string {
-  return `.upload-${uploadId}.json`
-}
-
-export function partFileName(uploadId: string, index: number): string {
-  return `.part-${uploadId}-${index}`
-}
+export {
+  MAX_UPLOAD_CHUNK_COUNT, UPLOAD_ID_RE, type UploadRemoteTarget, type UploadSessionMeta,
+  localSessionDir, remoteSessionDir, metaFileName, partFileName, confirmedReceived,
+  remotePartUploadId, isOrphanRemotePart,
+} from './files/uploadReservations.js'
 
 function safeStat(path: string): Stats | null {
   try {
@@ -128,27 +101,6 @@ export function listReceived(dir: string, meta: UploadSessionMeta): number[] {
     out.push(index)
   }
   return out
-}
-
-export function confirmedReceived(meta: UploadSessionMeta, present: (index: number) => boolean): number[] {
-  const out: number[] = []
-  for (let index = 0; index < meta.chunkCount; index++) {
-    if (!meta.received.includes(index)) continue
-    if (!present(index)) continue
-    out.push(index)
-  }
-  return out
-}
-
-export function remotePartUploadId(name: string): string | null {
-  const match = /^\.part-([a-f0-9]{32})-\d+$/.exec(name)
-  return match ? match[1] : null
-}
-
-export function isOrphanRemotePart(name: string, liveIds: ReadonlySet<string>): boolean {
-  const id = remotePartUploadId(name)
-  if (!id) return false
-  return !liveIds.has(id)
 }
 
 /** Ids whose meta file is still inside the 24h resume window. Null if the directory cannot be read. */
@@ -289,3 +241,9 @@ export function writeLocalPart(dir: string, meta: UploadSessionMeta, index: numb
 export function newUploadId(): string {
   return randomBytes(16).toString('hex')
 }
+
+/** One stateless adapter for both ordinary and resumable upload routes. */
+export const uploadSessionFiles: Readonly<UploadSessionFiles> = Object.freeze({
+  freshUploadIds, sumUploadReservationBytes, remoteReservationRemainder,
+  newUploadId, readMeta, writeMeta, listReceived, markChunkReceived, writeLocalPart, deleteSessionFiles,
+})

@@ -12,6 +12,7 @@ import type { WorkspaceApiRoutesIo } from './workspaceApi.js'
 
 export function buildClientSessionsIo(gw: Gateway): ClientSessionsHttpIo {
   return {
+    get clientBackgroundWork() { return gw.clientBackgroundWork },
     sendJson: (res, code, body) => gw.sendJson(res, code, body),
     readBody: (req, maxBytes) => gw.readBody(req, maxBytes),
     getUserId: (req) => gw.getUserId(req),
@@ -32,7 +33,7 @@ export function buildPreAuthRoutesIo(
   gw: Gateway,
   localHandlers: Pick<
     PreAuthRoutesIo,
-    'handleSystemHelp' | 'handleRemoteSwarmLocal' | 'handleToolBrokerLocal' | 'ultraOwner'
+    'dispatchLocalRelay' | 'searchProject' | 'embedQuery' | 'handleSystemHelp' | 'handleRemoteSwarmLocal' | 'handleToolBrokerLocal' | 'ultraOwner'
   >,
   jwtTtlSeconds: number,
 ): PreAuthRoutesIo {
@@ -167,7 +168,7 @@ export function buildAppConfigRoutesIo(gw: Gateway): AppConfigRoutesIo {
 
 export function buildWorkspaceApiRoutesIo(
   gw: Gateway,
-  handlers: Pick<WorkspaceApiRoutesIo, 'preflightStages' | 'getRunSnapshots' | 'handleCodexNative'>,
+  handlers: Pick<WorkspaceApiRoutesIo, 'board' | 'preflightStages' | 'getRunSnapshots' | 'handleCodexNative'>,
 ): WorkspaceApiRoutesIo {
   return {
     ...handlers,

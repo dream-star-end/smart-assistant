@@ -1,3 +1,4 @@
+import { makeGrokRunner, resettleGrokRun } from '../grok/application.js'
 import assert from 'node:assert/strict'
 import { beforeEach, describe, it } from 'node:test'
 
@@ -15,9 +16,7 @@ import {
   GROK_VISION_HTTP_MAX_PROMPT_CHARS,
   GrokRunError,
   __resetGrokVisionRateState,
-  makeGrokRunner,
   masterMaxPromptCharsForContextWindow,
-  resettleGrokRun,
 } from '../grok/visionProxy.js'
 import {
   GROK_TOKEN_BYTES,

@@ -99,11 +99,13 @@ export {
   supportsLocalNativeEffortTarget, resolvePromptSlotProfile, matchesPromptEngineBlock, resolveNativeCompactMode,
   supportsLiteratureSkillSlot, resolveAdvisorConsultKind, isMinimaxPromptProvider, isPersistentTurn,
   isUltraTurn, type PromptSlotProfile, type NativeCompactMode, type AdvisorConsultRouteKind,
-  type EnginePermissionMode, type PermissionModeDegradationNotice, type NativeModelHandoffArtifact,
-  type EngineCapabilities, type EngineSessionTotals, type PersistentTurn, type CollabAgentPolicy,
-  type AutomaticRetryState, type TurnParams, type EngineTurnRun, type EngineAdapter,
+  type EnginePermissionMode, type PermissionModeDegradationNotice,
+  type EngineCapabilities, type PersistentTurn, type CollabAgentPolicy,
+} from './contracts/engineProfiles.js'
+export type {
+  NativeModelHandoffArtifact, EngineSessionTotals, AutomaticRetryState, TurnParams, EngineTurnRun, EngineAdapter,
 } from './engine/engineAdapter.js'
-export { ENGINE_SESSION_ID_PREFIX, engineSessionId } from './engine/engineSessionId.js'
+export { ENGINE_SESSION_ID_PREFIX, engineSessionId } from './contracts/engineSession.js'
 export {
   registerRemoteDriverAdapter, registerUnifiedPoolAdapterWrapper, getUnifiedPoolAdapterWrapper,
   registerEnginePoolConfigResolver, getEnginePoolConfigResolver, registerEngineRemoteContext,
@@ -144,7 +146,7 @@ export { handleOpenAIRequest, type OpenAICompatDeps } from './openaiCompat.js'
 export {
   localBackendSpawnOptions, createBackend, type TerminalBackendConfig, type SpawnOpts, type TerminalBackend,
   LocalBackend, DockerBackend,
-} from './terminalBackend.js'
+} from './transport/terminalProcess.js'
 export {
   summarizeWebhookPayload, resolveTemplate, WebhookValidationError, maskWebhookSecret, redactWebhookSecret,
   type WebhookDeliverTarget, type WebhookDef, type WebhookWithEndpoint, type WebhookPublicItem,
@@ -168,7 +170,7 @@ export {
 export {
   type FrameClass, type StoreFrameOptions, type RingConfig, DEFAULT_RING_CONFIG, FENCED_TURN_CAP,
   type ReplayMissReason, type EvictionStats, type ReplayResult, OutboundRingBuffer,
-} from './outboundRing.js'
+} from './contracts/outboundReplay.js'
 // SDK routes are wire constants. Client construction and its value API live
 // together in server.ts, the coordinator owner already exported above.
 export {
@@ -231,7 +233,7 @@ export { ZcodeAdapter, ZCODE_MAX_PROMPT_ARG_BYTES, type ZcodeRouteOverride } fro
 // The public Pi adapter, platform and prompt API are assembled by sessionManager above.
 export {
   BINARY_BLOCK_OMITTED_NOTICE, countBinaryInputBlocks, isBinaryInputBlock,
-} from './engine/promptInput.js'
+} from './contracts/binaryInput.js'
 // Bounded paid Box-model transport reuses the existing Connect Exec wire codec.
 export {
   encodeExecRequest, parseExecFramesStrict, type BoxCcExecRequest, type ExecFrame,
@@ -337,7 +339,7 @@ export { setLiteratureSkillProvider, type LiteratureSkillProvider } from './cont
 // host 静态 provider 平台直连 key seam — commercial 启动时 setHostStaticProviderKeys(...)
 // 注入平台静态 key 表(供 host 平台 agent 合成首帧解析到静态模型后 CCB 子进程直连上游)。
 // Personal 不调即恒 null = 整块 no-op(settings.json 继续掌权,零行为变化)。见 hostStaticProviders。
-export { setHostStaticProviderKeys } from './hostStaticProviders.js'
+export { setHostStaticProviderKeys } from './contracts/hostProviderBinding.js'
 
 export {
   type ContentReviewAlert, inboundSessionKey, isContentReviewSessionBanned, observeUserContentReview,

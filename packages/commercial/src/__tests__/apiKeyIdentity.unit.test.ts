@@ -6,7 +6,7 @@
  * 覆盖 plan §4 invariants:
  *   #2 撤销立即生效  — repo.findByPrefix 返 null(active-only)→ strategy 抛 API_KEY_INVALID
  *   #4 timing-safe   — 行为负例(secret 1 字节差异 → API_KEY_INVALID)+
- *                       源码含 `timingSafeEqual(` 调用(轻 grep,非 lint;Codex Phase 2 NIT 采纳)
+ *                       实际校验链使用 `timingSafeEqual(`(轻 grep,非 lint;Codex Phase 2 NIT 采纳)
  *   #6 不调 recordHostRequest — Phase 2 strategy 根本不持该 dep,无需测;Phase 3 wiring 锁
  *   #7(first half)invalid/revoked → IdentityError;副作用 spy 在 Phase 3 integ 锁
  *
@@ -382,11 +382,14 @@ describe("apiKeyIdentity.resolve — invariant #2 撤销立即生效 + #7 first 
 });
 
 describe("apiKeyIdentity.resolve — invariant #4 源码使用 timingSafeEqual", () => {
-  test("源码必须显式调用 crypto.timingSafeEqual", () => {
+  test("策略通过平台 helper 对真实候选值和存储值做等长、恒时比较", () => {
     // 行为负例已锁(1 字节差异 → API_KEY_INVALID),此处补一颗轻 grep 钉子
     // 防"未来手滑改成 Buffer.compare/== 而行为暂时仍对"的回归窗口。
     const src = readFileSync(STRATEGY_FILE, "utf8");
-    assert.match(src, /timingSafeEqual\(/, "apiKeyIdentity.ts 必须显式调用 timingSafeEqual");
+    assert.match(src, /import \{ timingSafeBufEqual \} from "\.\.\/crypto\/digest\.js"/);
+    assert.match(src, /if \(!timingSafeBufEqual\(candidate, row\.keyHash\)\)/);
+    const digest = readFileSync(new URL("../crypto/digest.ts", import.meta.url), "utf8");
+    assert.match(digest, /export function timingSafeBufEqual\([^)]*\): boolean \{\s*return a\.length === b\.length && timingSafeEqual\(a, b\);/);
   });
 });
 

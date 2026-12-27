@@ -8,13 +8,9 @@ import {
   classifySlot,
   isProjectContextEnabled,
   loadProjectContext,
-  ProjectMemoryLedger,
   REDACTED_SLOT_NAMES,
 } from '@openclaude/storage'
-import { buildPromptContext } from './promptSlots.js'
-import { getProject, getTaskboardDb } from './taskboard/db/index.js'
-
-const PREVIEW_CHARS = 400
+import { projectBoard } from './contracts/projectBoardPort.js'
 
 export const PREVIEW_DISCLAIMER =
   '仅审计：slot 元数据与安全截断预览。不可逐字重放，动态事实须 live 核验。'
@@ -28,7 +24,15 @@ export interface ProjectContextPreviewSlot {
   preview: string | null
 }
 
-export async function previewProjectContext(opts: {
+/** An inspector never needs the rendered prompt, slot content, or generation options. */
+type ReadSlotMetadata = (input: { agentId: string; projectId: string }) =>
+  Promise<readonly Pick<ProjectContextPreviewSlot, 'name' | 'bytes' | 'sha256'>[]>
+
+export function createProjectPreview(readSlots: ReadSlotMetadata) {
+  return (opts: { boardProjectId: string; agentId?: string }) => previewProjectContext(readSlots, opts)
+}
+
+async function previewProjectContext(readSlots: ReadSlotMetadata, opts: {
   boardProjectId: string
   agentId?: string
 }): Promise<{
@@ -39,27 +43,20 @@ export async function previewProjectContext(opts: {
 } | { enabled: false }> {
   if (!isProjectContextEnabled()) return { enabled: false }
   const ctx = await loadProjectContext(opts.boardProjectId)
-  const result = await buildPromptContext({
+  const applied = await readSlots({
     agentId: opts.agentId ?? 'main',
     projectId: opts.boardProjectId,
   })
-  const slots: ProjectContextPreviewSlot[] = result.applied.map((s) => {
+  const slots: ProjectContextPreviewSlot[] = applied.map((s) => {
     const { volatile, redacted } = classifySlot(s.name)
     const hide = redacted || REDACTED_SLOT_NAMES.has(s.name)
-    let preview: string | null = null
-    if (!hide) {
-      const full = result.content
-      // Do not return the concatenated prompt; only a bounded label.
-      preview = `${s.name} (${s.bytes} bytes)`
-    }
-    void PREVIEW_CHARS
     return {
       name: s.name,
       bytes: s.bytes,
       sha256: s.sha256,
       volatile,
       redacted: hide,
-      preview: hide ? null : preview,
+      preview: hide ? null : `${s.name} (${s.bytes} bytes)`,
     }
   })
   return {
@@ -77,29 +74,20 @@ export async function summarizeProjectContext(
   const snap = await loadProjectContext(boardProjectId)
   let official = 0
   let candidates = 0
-  const handle = db ?? (() => {
-    try {
-      return getTaskboardDb()
-    } catch {
-      return null
-    }
-  })()
-  if (handle) {
-    try {
-      const ledger = new ProjectMemoryLedger(handle)
-      official = ledger.listOfficial(boardProjectId).length
-      candidates = ledger.listCandidates(boardProjectId, ['pending', 'conflict']).length
-    } catch {
-      /* */
-    }
+  try {
+    const ledger = await projectBoard().openProjectMemory(db)
+    official = ledger.listOfficial(boardProjectId).length
+    candidates = ledger.listCandidates(boardProjectId, ['pending', 'conflict']).length
+  } catch {
+    // No ledger is a valid read-only preview. Keep file-backed context.
+    official = 0
+    candidates = 0
   }
   let project = null
-  if (handle) {
-    try {
-      project = getProject(handle, boardProjectId)
-    } catch {
-      project = null
-    }
+  try {
+    project = projectBoard().readProject(boardProjectId, db)
+  } catch {
+    project = null
   }
   return {
     project: project
@@ -116,9 +104,9 @@ export async function summarizeProjectContext(
   }
 }
 
-export function installProjectInspection(): void {
+export function installProjectInspection(readSlots: ReadSlotMetadata): void {
   registerGatewayPort<ProjectInspectionPort>('projectInspection', Object.freeze({
-    previewProjectContext,
+    previewProjectContext: createProjectPreview(readSlots),
     summarizeProjectContext,
     runtime: () => import('./projectContextRuntime.js'),
   }))

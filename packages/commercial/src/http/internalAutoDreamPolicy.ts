@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
 import { admitContainerRequest } from '../middleware/requestAdmission.js'
-import { getAutoDreamPolicy } from '../user/autoDream.js'
+import { getAutoDreamPolicy } from '../autoDream/entitlementRuntime.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 
 export { AUTO_DREAM_POLICY_PATH } from '@openclaude/protocol'

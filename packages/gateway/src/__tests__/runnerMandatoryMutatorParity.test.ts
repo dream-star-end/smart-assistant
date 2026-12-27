@@ -26,7 +26,7 @@
  *
  * ── 门的三个权威源(都不是手抄清单)──────────────────────────────────────
  *   A. 调用点清单:从 sessionManager.ts 源码提取 `session.runner.setX(` 与
- *      `(session.runner as any).setX` 两种形态(硬调 / duck-typed 分开)。
+ *      类型断言或局部 runner 别名提取的 setX（硬调 / duck-typed 分开）。
  *   B. 实现清单:engine registry 的**运行时**注册表(registeredEngines()),
  *      新增 engine 自动纳入,不登记探针即红。
  *   C. 探针表:每个 mutator 的benign 入参 + 可观测 getter(有 getter 的必须读回,
@@ -70,14 +70,13 @@ const HARD_CALLED_MUTATORS = [
 /** duck-typed 面:缺方法 = 静默跳过 = 用户拿到错模型/错工具集的回答。 */
 const ROUTE_MUTATORS = [...readFileSync(new URL('../engine/routeOverrides.ts', import.meta.url), 'utf8')
   .matchAll(/runner\.(set[A-Za-z]+Route)\?\.\(/g)].map(m => m[1]!)
-const DUCK_TYPED_MUTATORS = [
-  ...ROUTE_MUTATORS,
-  ...new Set(
-    [...sessionManagerSource.matchAll(/\(session\.runner as any\)\.(set[A-Za-z0-9]*)/g)].map(
-      (m) => m[1]!,
-    ),
-  ),
-].sort()
+// Match both direct casts (including legacy "as any") and extracted method
+// references. Match the property access, not a type declaration alone.
+const OPTIONAL_RUNNER_MUTATORS = [
+  ...sessionManagerSource.matchAll(/\(\s*session\.runner as (?:any|\{[^{}]*\})\s*\)\.(set[A-Za-z0-9]+)/g),
+  ...sessionManagerSource.matchAll(/\bconst \w+ = runner\.(set[A-Za-z0-9]+)\b/g),
+].map((m) => m[1]!)
+const DUCK_TYPED_MUTATORS = [...new Set([...ROUTE_MUTATORS, ...OPTIONAL_RUNNER_MUTATORS])].sort()
 
 interface MutatorProbe {
   /** benign 入参(不触发重启/远端能力,只验证可调用 + 落值)。 */
@@ -114,6 +113,11 @@ const MUTATOR_PROBES: Record<string, MutatorProbe> = {
   // 用 local 探针才是两个引擎共同的契约面。
   setExecutionTarget: { arg: { kind: 'local' }, getter: 'executionTarget' },
   // duck-typed 面
+  setServiceTier: {
+    arg: null,
+    getter: 'serviceTier',
+    requiredOnEngines: ['ccb', 'codex'],
+  },
   setToolsets: {
     arg: ['core'],
     getter: 'toolsets',
@@ -178,10 +182,9 @@ describe('runner mandatory-mutator parity — 权威源有效性', () => {
       )
     }
     assert.deepEqual(ROUTE_MUTATORS, ['setCodexRoute', 'setGrokRoute', 'setZcodeRoute', 'setAntigravityRoute'])
-    assert.ok(
-      DUCK_TYPED_MUTATORS.length > ROUTE_MUTATORS.length,
-      'duck-typed(as any)mutator 提取结果为空 —— 锚点已失效',
-    )
+    for (const name of ['setToolsets', 'setServiceTier']) {
+      assert.ok(OPTIONAL_RUNNER_MUTATORS.includes(name), `missing optional runner mutator: ${name}`)
+    }
   })
 
   it('每个调用点都在探针表里登记(新增 mutator 不登记即红)', () => {

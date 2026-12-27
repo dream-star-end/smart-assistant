@@ -1,4 +1,5 @@
-import { createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { memoryUsageDigest } from './memoryUsageDigest.js'
 
 import { getSessionsDb } from './sessionsDb.js'
 
@@ -155,9 +156,7 @@ async function privacyKey(): Promise<string> {
 async function privateHash(value: string | null | undefined): Promise<string | null> {
   const normalized = value?.normalize('NFKC').trim()
   if (!normalized) return null
-  return createHmac('sha256', await privacyKey())
-    .update(normalized)
-    .digest('hex')
+  return memoryUsageDigest(await privacyKey(), normalized)
 }
 
 export async function currentReservedTurnIndex(

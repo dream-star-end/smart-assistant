@@ -13,7 +13,7 @@ import {
 } from '@openclaude/gateway/remote-pool'
 import { type RemoteReceiptV4, remoteCanonicalSha256 } from '@openclaude/protocol'
 import { createRemoteDriverTurnFinance } from '../../billing/remoteDriverTurnBilling.js'
-import { bindAuthorityTurnDispatch } from '../../billing/verificationSponsorship.js'
+import { bindAuthorityTurnDispatch } from '../../db/bindAuthorityDispatch.js'
 import { admitDispatchTx, casToTerminal, heartbeatLease } from '../../dispatch/turnDispatchStore.js'
 import {
   type RemoteDriverVerificationCaseLane,

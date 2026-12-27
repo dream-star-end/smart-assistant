@@ -6,6 +6,8 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { describe, test } from "node:test";
 
+import { canUseModel } from "../billing/authzModels.js";
+import { canUseModel as upstreamCanUseModel } from "../http/proxy/upstreamModelAccess.js";
 import { boxGptWebContainerEnv, isBoxGptWebAllowedUser } from "../cursor/access.js";
 import { readUserChatBridgeSource } from "./helpers/userChatBridgeSource.js";
 
@@ -35,7 +37,10 @@ describe("OCV5-575 box-gpt-6-astra-pro allowlist", () => {
   });
 
   test("master gates (catalog, pricing, authz, grants, chat bridge) use the allowlist, not uid 3", async () => {
-    for (const file of ["../billing/modelCatalog.ts", "../billing/pricing.ts", "../billing/authzModels.ts",
+    assert.equal(canUseModel, upstreamCanUseModel, "billing must use the same admission function as the proxy");
+    const compat = await readFile(new URL("../billing/authzModels.ts", import.meta.url), "utf8");
+    assert.doesNotMatch(compat, /isBoxGptWebOwnerUid/);
+    for (const file of ["../billing/modelCatalog.ts", "../billing/pricing.ts", "../http/proxy/upstreamModelAccess.ts",
       "../admin/modelGrants.ts", "../ws/userChatBridge.ts"]) {
       const source = file === "../ws/userChatBridge.ts"
         ? readUserChatBridgeSource()

@@ -1,4 +1,11 @@
 /** Official image APIs; activation/route approval and durable platform metering belong to control plane. */
+import {
+  type CloudReader as Provider,
+  isCatalogReader,
+  supportsCatalogRoute,
+  readerDialect,
+  validReaderModel,
+} from '../../providers/literatureReaderPolicy.js'
 import { randomUUID } from 'node:crypto'
 import {
   type SelectedApiKey,
@@ -16,7 +23,6 @@ import {
 } from './captcha.js'
 import { LiteratureError, abortable } from './errors.js'
 
-type Provider = 'anthropic' | 'google'
 export interface OfficialCaptchaBinding {
   provider: Provider
   model: string
@@ -76,15 +82,14 @@ export function createCatalogCaptchaResolver(
   const binding = Object.freeze({ ...input })
   return async (signal) => {
     if (signal.aborted) throw new LiteratureError('CANCELLED')
-    if (binding.provider !== 'anthropic' || !binding.usageApproved) return null
+    if (!isCatalogReader(binding.provider) || !binding.usageApproved) return null
     const descriptor = await abortable(
       Promise.resolve().then(() => readDescriptor(binding.model)),
       signal,
     )
     if (
       !descriptor ||
-      descriptor.engine !== 'ccb' ||
-      descriptor.providerId !== 'anthropic' ||
+      !supportsCatalogRoute(descriptor) ||
       descriptor.canonicalModel !== binding.model ||
       descriptor.upstreamModelId !== binding.upstreamModel ||
       descriptor.capabilityProfile.supportsVision !== true ||
@@ -98,11 +103,6 @@ export function createCatalogCaptchaResolver(
   }
 }
 const MAX_RESPONSE_BYTES = 64 * 1024
-function modelValid(provider: Provider, model: string, upstream: boolean): boolean {
-  const prefix = provider === 'anthropic' ? 'claude-' : 'gemini-'
-  const value = !upstream ? model.replace(/^(?:anthropic|google)\//, '') : model
-  return value.length <= 128 && value.startsWith(prefix) && /^[a-z0-9.-]+$/.test(value)
-}
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new LiteratureError('RESPONSE_INVALID')
@@ -115,7 +115,7 @@ function count(value: unknown, optional = false): number {
   return value
 }
 function usageOf(provider: Provider, data: Record<string, unknown>): CaptchaTokenUsage {
-  if (provider === 'anthropic') {
+  if (readerDialect(provider) === 'claude') {
     const u = record(data.usage)
     const inputTokens = count(u.input_tokens)
     const outputTokens = count(u.output_tokens)
@@ -161,7 +161,7 @@ const GEMINI_REFUSALS = new Set([
   'PUP_LIMITED_DISABLED',
 ])
 function refused(provider: Provider, data: Record<string, unknown>): boolean {
-  if (provider === 'anthropic')
+  if (readerDialect(provider) === 'claude')
     return (
       data.stop_reason === 'refusal' ||
       (data.stop_details !== null &&
@@ -183,7 +183,7 @@ function refused(provider: Provider, data: Record<string, unknown>): boolean {
 }
 function answerOf(provider: Provider, data: Record<string, unknown>): string {
   let parts: unknown[]
-  if (provider === 'anthropic') {
+  if (readerDialect(provider) === 'claude') {
     if (data.stop_reason !== 'end_turn' || !Array.isArray(data.content))
       throw new LiteratureError('RESPONSE_INVALID')
     parts = data.content.map((part: unknown) => {
@@ -266,8 +266,8 @@ export function createOfficialCaptchaReader(
   if (
     !['anthropic', 'google'].includes(binding.provider) ||
     !binding.usageApproved ||
-    !modelValid(binding.provider, binding.model, false) ||
-    !modelValid(binding.provider, binding.upstreamModel, true) ||
+    !validReaderModel(binding.provider, binding.model, false) ||
+    !validReaderModel(binding.provider, binding.upstreamModel, true) ||
     !/^[A-Za-z0-9_-]{1,128}$/.test(operationKey) ||
     typeof deps.resolveRoute !== 'function' ||
     typeof deps.beginPlatformUsage !== 'function' ||
@@ -321,7 +321,7 @@ export function createOfficialCaptchaReader(
         )
           throw new LiteratureError('MODEL_UNAVAILABLE')
         const image = await stage(() => normalizeCaptchaImage(request.image))
-        const service = binding.provider === 'anthropic' ? 'claude' : 'gemini'
+        const service = readerDialect(binding.provider)
         selected = await stage(() => (deps.selectKey ?? selectApiKey)(service, operationKey))
         if (
           !selected ||
@@ -334,7 +334,7 @@ export function createOfficialCaptchaReader(
         )
           throw new LiteratureError('MODEL_UNAVAILABLE')
         const base64 = image.data.toString('base64')
-        const claude = binding.provider === 'anthropic'
+        const claude = service === 'claude'
         const url = claude
           ? 'https://api.anthropic.com/v1/messages'
           : `https://generativelanguage.googleapis.com/v1beta/models/${binding.upstreamModel}:generateContent`

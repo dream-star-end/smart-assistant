@@ -16,14 +16,17 @@ import { after, before, beforeEach, describe, it } from 'node:test'
 process.env.OPENCLAUDE_HOME = await mkdtemp(join(tmpdir(), 'oc-projctx-prompt-'))
 process.env.OC_PROJECT_CONTEXT = '1'
 delete process.env.OPENCLAUDE_PLATFORM_PROMPTS_DIR
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 const { installProjectInspection } = await import('../projectContextPreview.js')
-installProjectInspection()
 
 const { PROJECT_CONTEXT_PATH } = await import('@openclaude/protocol')
 const { loadFrozenProjectContext, paths, writeProjectInstructions } = await import('@openclaude/storage')
 const { _resetProjectContextCacheForTest, resolveTurnProjectContext } = await import('../projectContextRuntime.js')
 const { resolveChatRunWorkspace } = await import('../projectWorkspace.js')
-const { buildPromptContext } = await import('../promptSlots.js')
+const { readProjectPromptSlots, buildPromptContext } = await import('../promptSlots.js')
+installProjectInspection(readProjectPromptSlots)
 const { freezeStageProjectContext } = await import('../taskboard/patrol.js')
 
 let master: Record<string, unknown> = {}

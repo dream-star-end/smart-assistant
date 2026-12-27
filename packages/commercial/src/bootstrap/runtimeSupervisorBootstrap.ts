@@ -52,15 +52,14 @@ import { peekModelCatalogCache } from "../billing/modelCatalogRuntime.js";
 import type { PreCheckRedis } from "../billing/preCheck.js";
 import { createRemoteNativeTurnFinance } from "../billing/remoteNativeTurnBilling.js";
 import {
-  deleteRemoteCodexContainerAuth,
-  putRemoteCodexContainerAuth,
-} from "../codex-auth/remoteCodexAuth.js";
+  deleteRemoteCodexAuthViaServiceableHost,
+  putRemoteCodexAuthViaServiceableHost,
+} from "../compute-pool/codexContainerFiles.js";
 import { createContainerService } from "../compute-pool/containerService.js";
 import {
   deleteFile as nodeAgentDeleteFile,
   hostRowToTarget,
   putFile as nodeAgentPutFile,
-  resolveServiceableHostTarget,
   startSshControlMaster,
   stopSshControlMaster,
 } from "../compute-pool/nodeAgentClient.js";
@@ -429,27 +428,8 @@ export function assembleV3SupervisorCore(deps: {
             resolveContainerServiceBrokerOpts(isSelfhostV5, deps.brokerFrameLinkOpener),
           ),
           selfHostId: deps.selfHostUuid,
-          putRemoteCodexAuth: async (
-            hostUuid: string,
-            containerId: string,
-            accessToken: string,
-            lastRefreshIso: string,
-          ) => {
-            const target = await resolveServiceableHostTarget(hostUuid);
-            try {
-              await putRemoteCodexContainerAuth(target, containerId, accessToken, lastRefreshIso);
-            } finally {
-              target.psk?.fill(0);
-            }
-          },
-          deleteRemoteCodexAuth: async (hostUuid: string, containerId: string) => {
-            const target = await resolveServiceableHostTarget(hostUuid);
-            try {
-              await deleteRemoteCodexContainerAuth(target, containerId);
-            } finally {
-              target.psk?.fill(0);
-            }
-          },
+          putRemoteCodexAuth: putRemoteCodexAuthViaServiceableHost,
+          deleteRemoteCodexAuth: deleteRemoteCodexAuthViaServiceableHost,
         }
       : {}),
   };

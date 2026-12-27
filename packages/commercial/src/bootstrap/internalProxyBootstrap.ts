@@ -5,6 +5,7 @@
  * Orchestrates domain sub-assemblers in `./proxy/*` while preserving Grok startup
  * wiring and exact route/listener initialization ordering.
  */
+import { grokRunMaxCost, makeGrokRunner, makeGrokVisionHandler, resettleGrokRun, makeGrokWebSearchHandler } from '../grok/application.js'
 import type { Server as HttpServer } from "node:http";
 import {
   apiKeyPoolConfiguredServices,
@@ -34,16 +35,11 @@ import { getPool } from "../db/index.js";
 import type { ControlListener } from "../deploy/controlListener.js";
 import {
   GROK_VISION_PATH,
-  grokRunMaxCost,
   listAvailableDirectorModels,
-  makeGrokRunner,
-  makeGrokVisionHandler,
-  resettleGrokRun,
   type GrokVisionHandler,
 } from "../grok/visionProxy.js";
 import {
   GROK_WEB_SEARCH_PATH,
-  makeGrokWebSearchHandler,
   type GrokWebSearchHandler,
 } from "../grok/webSearchProxy.js";
 import {

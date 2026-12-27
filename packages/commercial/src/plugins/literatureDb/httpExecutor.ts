@@ -1,6 +1,7 @@
 import { literatureDownstreamProxy, hasLiteratureKmsKey } from '../../configRegistry/pluginSettings.js'
-import crypto from 'node:crypto'
-import http from 'node:http'
+import { hkdfSha256Key, hmacSha256HexUtf8, sha256HexUtf8, timingSafeBufEqual } from '../../crypto/digest.js'
+import type http from 'node:http'
+import { literatureProxyConnect } from '../../transport/literatureHop.js'
 import { type DnsResolver, resolvePinnedAddress } from '../../transport/validatedOrigin.js'
 import { loadKmsKey, zeroBuffer } from '../../crypto/keys.js'
 import { type JieyouAccountState, parseJieyouAccountState } from './accountState.js'
@@ -93,7 +94,7 @@ export function deriveLiteratureDocumentIdSecret(env?: NodeJS.ProcessEnv): Buffe
   let kms: Buffer | undefined
   try {
     kms = loadKmsKey(env)
-    return Buffer.from(crypto.hkdfSync('sha256', kms, Buffer.alloc(0), DOCUMENT_ID_HKDF_INFO, 32))
+    return hkdfSha256Key(kms, DOCUMENT_ID_HKDF_INFO, 32)
   } catch {
     throw new LiteratureError('SECRET_INVALID')
   } finally {
@@ -375,7 +376,7 @@ export function mintScopedDocumentId(
   const canonicalPaperId = normalizeSpringerPaperId(input.paperId)
   const pidHex = Buffer.from(canonicalPaperId, 'utf8').toString('hex')
   const macInput = `v1\0${String(input.ownerUserId ?? 1)}\0${input.accountInstanceId}\0${expB36}\0${pidHex}`
-  const macHex = crypto.createHmac('sha256', secret).update(macInput).digest('hex').slice(0, 32)
+  const macHex = hmacSha256HexUtf8(secret, macInput).slice(0, 32)
   return `wfp1-${expB36}-${pidHex}-${macHex}`
 }
 
@@ -388,15 +389,9 @@ function verifyDocumentIdHmac(
   providedBuf: Buffer,
 ): boolean {
   const macInput = `v1\0${ownerUserId}\0${accountInstanceId}\0${expB36}\0${candidatePidHex}`
-  const expectedMacHex = crypto
-    .createHmac('sha256', secret)
-    .update(macInput)
-    .digest('hex')
-    .slice(0, 32)
+  const expectedMacHex = hmacSha256HexUtf8(secret, macInput).slice(0, 32)
   const expectedBuf = Buffer.from(expectedMacHex, 'hex')
-  return (
-    providedBuf.length === expectedBuf.length && crypto.timingSafeEqual(providedBuf, expectedBuf)
-  )
+  return timingSafeBufEqual(providedBuf, expectedBuf)
 }
 
 export function verifyScopedDocumentId(
@@ -519,7 +514,7 @@ export function createPinnedDownstreamRequester(
   resolver?: DnsResolver,
   hopTimeoutMs = DOWNSTREAM_HOP_TIMEOUT_MS,
   maxTotalTimeoutMs = DOWNSTREAM_MAX_TOTAL_TIMEOUT_MS,
-  requestImpl: typeof http.request = http.request,
+  requestImpl: typeof http.request = literatureProxyConnect(),
   proxyUrl = literatureDownstreamProxy(),
   proxyHeaderTimeoutMs = Math.min(hopTimeoutMs, DOWNSTREAM_PROXY_HEADER_TIMEOUT_MS),
 ): DownstreamHttpRequester {
@@ -771,10 +766,7 @@ export class WanfangLiteratureHttpExecutor implements LiteratureHttpReadExecutor
     return trace ? (hop: LiteratureEgressHop) => trace.recordHop(hop) : undefined
   }
   private reuseKey(input: LiteratureHttpReadExecutionInput, paperId: string): string {
-    return crypto
-      .createHash('sha256')
-      .update(`${String(input.ownerUserId ?? 1)}\0${input.accountInstanceId}\0${paperId}`)
-      .digest('hex')
+    return sha256HexUtf8(`${String(input.ownerUserId ?? 1)}\0${input.accountInstanceId}\0${paperId}`)
   }
   private numericUserId(input: LiteratureHttpReadExecutionInput): number {
     return typeof input.userId === 'number' &&

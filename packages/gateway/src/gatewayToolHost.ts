@@ -1,3 +1,5 @@
+import { dispatchLocalRelay } from './v3LocalRelayBindings.js'
+import { handleQmdEmbedLocal, QMD_EMBED_LOCAL_MAX_BODY_BYTES, type QmdEmbedLocalRequest } from './qmdEmbedLocal.js'
 import { stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
@@ -35,6 +37,10 @@ export function bindGatewayTools(
 ) {
   installSystemHelpRelay(sessions())
   return {
+    dispatchLocalRelay,
+    embedQuery(input: Pick<QmdEmbedLocalRequest, 'method' | 'authorized' | 'remoteAddress'>, read: (limit: number) => Promise<string>) {
+      return handleQmdEmbedLocal({ ...input, readBody: () => read(QMD_EMBED_LOCAL_MAX_BODY_BYTES) })
+    },
     // Only load the container tool adapter after this request passes both bridge checks.
     handleCodexNative: (req: IncomingMessage, res: ServerResponse) =>
       import('./codexNativeHandler.js').then(({ handleCodexNative }) => handleCodexNative(req, res)),

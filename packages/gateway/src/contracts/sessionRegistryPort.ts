@@ -130,6 +130,9 @@ export interface SessionRegistryPort {
     switchId: string,
   ): Promise<{ sourceModel: string; targetModel: string }>
   cancelModelSwitch(session: AgentSession, switchId: string): boolean
+  compactManualSession(
+    session: AgentSession, request: { instructions?: string; requestId?: string },
+  ): Promise<import('../sessionLifecycle.js').SessionCompactOutcome>
   preheatRunner(session: AgentSession, preparation?: PreheatPreparation): Promise<PreheatOutcome>
   submit(
     session: AgentSession,

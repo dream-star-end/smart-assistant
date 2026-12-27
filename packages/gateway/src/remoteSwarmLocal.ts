@@ -22,7 +22,7 @@ import { normalizeSwarmToolName } from './engine/antigravitySwarmWatcher.js'
 import { resolveTurnPlaybookPolicy } from './engine/swarmPlaybookExpand.js'
 import { checkToken } from './security/sessionToken.js'
 import { probeEnvFacts } from './envProbe.js'
-import { acquireDelegateRemoteLane, releaseDelegateRemoteLaneSession } from './delegateRemoteLane.js'
+import { acquireDelegateRemoteLane, releaseDelegateRemoteLaneSession } from './remotePool/workerLaneLease.js'
 import { getDefaultRoundtableManager } from './roundtable/roundtableManager.js'
 import type { RemoteSwarmWarmSessionProof } from './remoteSwarm/types.js'
 import {

@@ -75,9 +75,7 @@ export const DELEGATE_KNOB_CONTAINER_ENV_KEYS = [
 export const V3_SSH_RUN_ROOT_HOST = "/run/ccb-ssh";
 export const V3_SSH_RUN_CONTAINER_MOUNT = "/run/ccb-ssh";
 
-/** CCB 平台基线目录的默认宿主路径 */
-export const DEFAULT_V3_CCB_BASELINE_DIR =
-  "/opt/openclaude/openclaude/packages/commercial/agent-sandbox/ccb-baseline";
+export { DEFAULT_V3_CCB_BASELINE_DIR } from "../../platformDefaults.js";
 
 /** baseline 内部结构 —— 用 POSIX 绝对路径拼 docker Bind */
 export const V3_CCB_BASELINE_AGENTS_MD_REL = "AGENTS.md";
@@ -86,9 +84,7 @@ export const V3_CCB_BASELINE_AGENTS_ADMIN_MD_REL = "AGENTS.admin.md";
 export const V3_CCB_BASELINE_CLAUDE_ADMIN_MD_REL = "CLAUDE.admin.md";
 export const V3_CCB_BASELINE_SKILLS_DIR_REL = "skills";
 
-/** managed label,GC / orphan reconcile 用 */
-export const V3_MANAGED_LABEL_KEY = "com.openclaude.v3.managed";
-export const V3_UID_LABEL_KEY = "com.openclaude.v3.uid";
+export { V3_MANAGED_LABEL_KEY, V3_UID_LABEL_KEY } from "../../types/agentVolumeNames.js";
 
 /** IP 池范围与重试上限 */
 export const V3_IP_OCTET_MIN = 10;
@@ -109,15 +105,7 @@ export const HOST_CAP_LOCK_NS = 0x0c_b3_ca_70;
 export const HOST_UUID_CANONICAL_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
-/** 全部 5 个 per-user 卷的 role 键(= 卷名中缀);顺序即 ensureV3Volumes 建卷顺序。 */
-export const V3_VOLUME_ROLES = [
-  "data",
-  "proj",
-  "codex",
-  "userlocal",
-  "userconfig",
-] as const;
-export type V3VolumeRole = (typeof V3_VOLUME_ROLES)[number];
+export { V3_VOLUME_ROLES, type V3VolumeRole } from "../../types/agentVolumeNames.js";
 
 export interface V5LocalCcbTransportEnvInput {
   runtimeChannel: RuntimeChannel;

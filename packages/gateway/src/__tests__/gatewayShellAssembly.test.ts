@@ -1,3 +1,4 @@
+import * as oldQuestions from '../askUserSanitize.js'
 import './fixtures/isolatedGatewayHome.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -65,4 +66,31 @@ test('system help uses the current gateway session owner, not a cached or global
   assert.equal(tools.hasSystemHelpRelay(), false)
   current = first
   assert.equal(tools.hasSystemHelpRelay(), true)
+})
+
+test('background work and trace cancellation belong to one gateway and follow replaced stores', () => {
+  const first: sdk.Gateway = Object.create(sdk.Gateway.prototype)
+  const second: sdk.Gateway = Object.create(sdk.Gateway.prototype)
+  const a = first._delegateCancelHost()
+  const b = second._delegateCancelHost()
+  assert.equal(a.traceHost, first)
+  assert.equal(b.traceHost, second)
+  assert.equal(first.clientBackgroundWork, first.clientBackgroundWork)
+  const disabled = first.clientBackgroundWork.clientSources({
+    delegateJobs: a.delegateJobs,
+    ensureDelegateInflightSurface: () => assert.fail('disabled view cannot start the inflight store'),
+  }, false)
+  assert.equal(disabled.store, null)
+  const current = Object.assign(Object.create(null), { listNonTerminal: () => [{ jobId: 'first' }] })
+  first._delegateJobs = current
+  assert.deepEqual(disabled.overlayJobs(), [{ jobId: 'first' }])
+  assert.equal(b.delegateJobs(), undefined)
+  first._delegateJobs = undefined
+  assert.deepEqual(disabled.overlayJobs(), [])
+})
+
+test('ask_user pending and engine contracts keep the original SDK references', () => {
+  assert.equal(sdk.sanitizeAskUserQuestionUpdatedInput, oldQuestions.sanitizeAskUserQuestionUpdatedInput)
+  assert.equal(sdk.sanitizeEngineAskUserQuestions, oldQuestions.sanitizeEngineAskUserQuestions)
+  assert.equal(sdk.ASK_USER_QUESTION_STRING_MAX_LEN, oldQuestions.ASK_USER_QUESTION_STRING_MAX_LEN)
 })

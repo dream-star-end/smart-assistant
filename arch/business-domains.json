@@ -165,7 +165,9 @@
         "packages/web-react/src/hooks/useChatCardActionsEditResend.test.tsx",
         "packages/web-react/src/hooks/useStudioWorkflow.test.ts",
         "packages/web-react/src/hooks/useSwarmUi.test.tsx",
-        "packages/web-react/src/hooks/useWorkbenchBridge.test.ts"
+        "packages/web-react/src/hooks/useWorkbenchBridge.test.ts",
+        "packages/web-react/src/components/HtmlEmbed.test.tsx",
+        "packages/web-react/src/components/chat/OutputPreview.test.tsx"
       ],
       "targets": [
         "web"
@@ -234,7 +236,8 @@
         "e2e/session-display/tests/01-login-relogin-display.spec.ts",
         "e2e/session-display/tests/03-reconnect-inflight.spec.ts",
         "e2e/session-display/tests/07-resend-dedup.spec.ts",
-        "e2e/session-display/tests/10-stop-turn.spec.ts"
+        "e2e/session-display/tests/10-stop-turn.spec.ts",
+        "packages/web-react/src/components/HtmlEmbed.test.tsx"
       ],
       "targets": [
         "web",
@@ -298,7 +301,8 @@
         "packages/web-react/src/components/ContainerWebPreview.test.tsx",
         "packages/web-react/src/components/chat/LiveBrowserStage.test.tsx",
         "packages/web-react/src/components/chat/DeliverableRichPreview.test.tsx",
-        "packages/web-react/src/components/ImageAnnotationEditor.test.tsx"
+        "packages/web-react/src/components/ImageAnnotationEditor.test.tsx",
+        "packages/web-react/src/components/chat/OutputPreview.test.tsx"
       ],
       "targets": [
         "web"
@@ -506,7 +510,9 @@
         "packages/web-react/src/admin/pages/users/__tests__/users.test.tsx",
         "packages/web-react/src/admin/pages/remotePools/__tests__/remotePools.test.tsx",
         "packages/web-react/src/admin/pages/governance/GovernancePage.test.tsx",
-        "packages/web-react/src/admin/pages/accounts/__tests__/accounts.test.tsx"
+        "packages/web-react/src/admin/pages/accounts/__tests__/accounts.test.tsx",
+        "packages/web-react/browser-tests/claude-egress-precheck-backend.ts",
+        "packages/web-react/browser-tests/claude-egress-precheck.node-test.mjs"
       ],
       "targets": [
         "web",
@@ -642,7 +648,13 @@
         "packages/gateway/src/__tests__/httpRouteTables.test.ts",
         "packages/gateway/src/__tests__/httpRange.test.ts",
         "packages/gateway/src/__tests__/clientSessionsPatchValidation.test.ts",
-        "packages/gateway/src/__tests__/chatProjectRoutes.test.ts"
+        "packages/gateway/src/__tests__/chatProjectRoutes.test.ts",
+        "packages/gateway/src/__tests__/uploadChunk.test.ts",
+        "packages/gateway/src/__tests__/uploadFsOpsSeam.test.ts",
+        "packages/gateway/src/__tests__/showcaseFrameHeaders.test.ts",
+        "packages/gateway/src/__tests__/staticAssetsPool.test.ts",
+        "packages/gateway/src/__tests__/webRootOverlay.test.ts",
+        "packages/commercial/src/__tests__/w2MediaCasR2Closure.test.ts"
       ],
       "targets": [
         "Gateway HTTP/WS 服务",
@@ -673,7 +685,8 @@
         "packages/gateway/src/__tests__/emptyCompletedTurn.test.ts",
         "packages/gateway/src/__tests__/boxIdleRecovery.test.ts",
         "packages/gateway/src/__tests__/boxIdleCompact.test.ts",
-        "packages/gateway/src/__tests__/transientRetryCircuitBreaker.test.ts"
+        "packages/gateway/src/__tests__/transientRetryCircuitBreaker.test.ts",
+        "packages/gateway/src/__tests__/preStartStopAbortRace.test.ts"
       ],
       "targets": [
         "Gateway 轮次调度器",
@@ -709,7 +722,8 @@
         "packages/gateway/src/__tests__/frozenProjectContext.test.ts",
         "packages/gateway/src/__tests__/projectAssetOutputVersions.test.ts",
         "packages/gateway/src/__tests__/projectAssetOutputsMaster.test.ts",
-        "packages/gateway/src/__tests__/runContextPersist.test.ts"
+        "packages/gateway/src/__tests__/runContextPersist.test.ts",
+        "packages/gateway/src/__tests__/projectContextPreview.test.ts"
       ],
       "targets": [
         "Gateway 会话管理器",
@@ -730,7 +744,11 @@
       "title": "多推理引擎适配、常驻进程与流式解析",
       "modules": [
         "gateway-engines",
-        "gateway-box-resources"
+        "gateway-box-resources",
+        "gateway-box-bundle",
+        "native-turn-wire-records",
+        "gateway-terminal-process",
+        "remote-controller-process"
       ],
       "journey": "调度层将轮次下发至 CCB / Antigravity / Codex / Cursor 等引擎适配器 → 启动或复用常驻子进程并挂载死锁守卫与流协议解析 → 向网关输出标准化的思考、文本、工具事件与用量回执",
       "expect": "各引擎适配器均可按统一事件协议产出流式响应，遇死锁或计划关闭时可安全回收进程而不拖垮网关",
@@ -757,7 +775,13 @@
         "packages/gateway/src/__tests__/piAdapter.test.ts",
         "packages/gateway/src/engine/__tests__/engineRuntimeProjection.test.ts",
         "packages/gateway/src/engine/__tests__/mcpProjectionHelper.test.ts",
-        "packages/gateway/src/engine/__tests__/piHashEditExtension.test.ts"
+        "packages/gateway/src/engine/__tests__/piHashEditExtension.test.ts",
+        "packages/gateway/src/__tests__/terminalBackendCwd.test.ts",
+        "packages/gateway/src/__tests__/terminalBackendWin32.test.ts",
+        "packages/gateway/src/__tests__/swarmWaitGeneration.test.ts",
+        "packages/gateway/src/__tests__/controllerFraming.test.ts",
+        "packages/gateway/src/__tests__/internalOfficeAndSwarmRoutes.test.ts",
+        "packages/gateway/src/remotePool/desktopComputer.test.ts"
       ],
       "targets": [
         "Gateway 引擎适配层",
@@ -796,7 +820,9 @@
         "packages/gateway/src/__tests__/promptGovernance.test.ts",
         "packages/gateway/src/__tests__/cursorSandRelay.test.ts",
         "packages/gateway/src/__tests__/modelAuthorityConsume.test.ts",
-        "packages/gateway/src/__tests__/runnerMandatoryMutatorParity.test.ts"
+        "packages/gateway/src/__tests__/runnerMandatoryMutatorParity.test.ts",
+        "packages/gateway/src/__tests__/releaseJobStore.test.ts",
+        "packages/gateway/src/__tests__/contextFacade.test.ts"
       ],
       "targets": [
         "Gateway 核心运行时与执行沙箱",
@@ -828,7 +854,8 @@
         "packages/gateway/src/__tests__/delegateAsyncJobs.test.ts",
         "packages/gateway/src/__tests__/delegateResume.test.ts",
         "packages/gateway/src/__tests__/delegateAntigravityRoute.test.ts",
-        "packages/gateway/src/__tests__/collaboratorAgents.test.ts"
+        "packages/gateway/src/__tests__/collaboratorAgents.test.ts",
+        "packages/gateway/src/__tests__/remoteLaneConcurrency.test.ts"
       ],
       "targets": [
         "Gateway 委派调度器",
@@ -945,7 +972,9 @@
         "packages/gateway/src/taskboard/__tests__/moveHttp.test.ts",
         "packages/gateway/src/taskboard/__tests__/guardrails.test.ts",
         "packages/gateway/src/taskboard/__tests__/patrol.test.ts",
-        "packages/gateway/src/taskboard/__tests__/projectMemoryHttp.test.ts"
+        "packages/gateway/src/taskboard/__tests__/projectMemoryHttp.test.ts",
+        "packages/gateway/src/__tests__/workspaceBoardOwner.test.ts",
+        "packages/gateway/src/taskboard/__tests__/patrolBinding.test.ts"
       ],
       "targets": [
         "Gateway Taskboard HTTP/DB 服务",
@@ -1123,7 +1152,9 @@
       "modules": [
         "channel-wechat",
         "wechat-ilink-transport",
-        "wechat-ilink-media"
+        "wechat-ilink-media",
+        "wechat-message-adapters",
+        "managed-wechat-channel"
       ],
       "journey": "微信用户发送文字、图片或文件 → channel-wechat 的 iLink worker 归一化 canonicalSenderId、解密下载入站媒体并派发网关 → 回复经 iLinkSend/iLinkMedia 加密上传并送达微信，遇会话过期执行退避重连",
       "expect": "微信图文与附件双向收发准确送达且发送者标识唯一规范，iLink 会话失效时自动指数退避不空转打爆接口",
@@ -1134,7 +1165,8 @@
         "packages/channels/wechat/src/__tests__/iLinkMedia.test.ts",
         "packages/channels/wechat/src/__tests__/iLinkMediaSend.test.ts",
         "packages/channels/wechat/src/__tests__/processIlinkMessageForWorker.test.ts",
-        "packages/channels/wechat/src/__tests__/workerSessionExpiredBackoff.test.ts"
+        "packages/channels/wechat/src/__tests__/workerSessionExpiredBackoff.test.ts",
+        "packages/channels/wechat/src/__tests__/bindingPorts.test.ts"
       ],
       "targets": [
         "packages/channels/wechat 渠道适配器",
@@ -1156,7 +1188,8 @@
         "channel-feishu",
         "channel-telegram",
         "channel-webchat",
-        "telegram-approval-codec"
+        "telegram-approval-codec",
+        "feishu-message-codec"
       ],
       "journey": "飞书/Telegram Webhook 事件或 WebChat 帧进入渠道适配器 → 完成签名解密（飞书 crypto）、审批回调解析（Telegram approvalCallback）或 WebChat 帧映射 → 统一转为 InboundFrame 进网关并将 OutboundMessage 渲染为卡片/Bot 消息/WebChat 推送",
       "expect": "三类渠道均可稳定双向通信，飞书加密签名与卡片交互正常，Telegram 群聊 @ 规则与审批回调准确路由",
@@ -1196,7 +1229,8 @@
         "packages/commercial/src/__tests__/qqBotService.test.ts",
         "packages/commercial/src/__tests__/qqBotOutbox.test.ts",
         "packages/commercial/src/__tests__/personalChatApps.test.ts",
-        "packages/commercial/src/__tests__/personalWechatDirect.test.ts"
+        "packages/commercial/src/__tests__/personalWechatDirect.test.ts",
+        "packages/commercial/src/__tests__/outboundReceiverWireParity.test.ts"
       ],
       "targets": [
         "商业版 IM Broker 与 ChatApps 服务",
@@ -1215,7 +1249,8 @@
       "id": "gate-adapter-ai-providers",
       "title": "商业版模型与媒体供应商代理（Grok、MiniMax、Codex Auth 与 Cursor）",
       "modules": [
-        "adapters-providers"
+        "adapters-providers",
+        "provider-request-projection"
       ],
       "journey": "容器或商业版能力调用上游 AI 供应商 → 经 grok（视觉/搜索/流式响应）、minimax（媒体代理/音色/计费）、codex-auth（远程认证文件提取）、cursor（访问控制）与 http/proxy/upstream 转发 → 返回上游流式结果或媒体产物并完成准确计费与访问鉴权",
       "expect": "各供应商代理凭据仅驻留控制面、流式与媒体下载主机受白名单校验、MiniMax/Grok 调用按单价准确计费",
@@ -1226,7 +1261,8 @@
         "packages/commercial/src/__tests__/minimaxMediaProxyDownloadHost.test.ts",
         "packages/commercial/src/__tests__/minimaxMediaPricing.test.ts",
         "packages/commercial/src/__tests__/codexAuthFile.test.ts",
-        "packages/commercial/src/__tests__/cursorAccess.test.ts"
+        "packages/commercial/src/__tests__/cursorAccess.test.ts",
+        "packages/commercial/src/__tests__/remoteCodexAuth.test.ts"
       ],
       "targets": [
         "商业版上游 AI 供应商代理层",
@@ -1372,7 +1408,8 @@
         "packages/gateway/src/__tests__/lateDelegateShutdown.test.ts",
         "packages/gateway/src/__tests__/loggerKernel.test.ts",
         "packages/gateway/src/__tests__/gatewayRuntimeSettings.test.ts",
-        "packages/gateway/src/__tests__/gatewayShellAssembly.test.ts"
+        "packages/gateway/src/__tests__/gatewayShellAssembly.test.ts",
+        "packages/gateway/src/__tests__/gatewaySourceHelper.test.ts"
       ],
       "targets": [
         "Gateway 进程宿主与端口监听",
@@ -1432,7 +1469,8 @@
         "storage-provider-http",
         "storage-marketplace-http",
         "storage-sync-binding",
-        "storage-session-read"
+        "storage-session-read",
+        "storage-private-records"
       ],
       "journey": "网关与工具层读写会话时间线、FTS 中文检索、记忆归档、产物库、技能文件或权威代际状态 → storage 通过事务锁、代际编码、Outbox 与损坏探测（probeSessionsDbCorrupt）执行原子落盘 → 重启后状态可完整恢复且无并发写撕裂",
       "expect": "SQLite 会话/记忆与文件系统技能/产物库保持事务一致性，中文 FTS 检索准确，权威代际锁防并发覆盖，库损坏可被及时探测隔离",
@@ -1466,7 +1504,8 @@
       "modules": [
         "kernel",
         "protocol",
-        "plugin-sdk"
+        "plugin-sdk",
+        "node-log-timing"
       ],
       "journey": "Gateway、商业版服务端、客户端与第三方渠道插件共同依赖 kernel（错误/脱敏/追踪/限额注册表）、protocol（帧 Schema、HTTP/OCP/exec-env/remotePool/storage-seam 契约）与 plugin-sdk（Channel/Provider/Automation/Capability 接口）→ 跨端消息编解码、敏感信息脱敏与插件契约保持单一权威口径",
       "expect": "协议帧与契约 Schema 保持向后兼容，敏感字段统一脱敏不外泄，插件 SDK 稳定支撑渠道与能力扩展而无协议漂移",
@@ -1501,7 +1540,8 @@
       "modules": [
         "identity",
         "commercial-request-admission",
-        "container-request-verifier"
+        "container-request-verifier",
+        "attached-desktop-transport"
       ],
       "journey": "用户登录/注册、OAuth 回调、API Key 鉴权或桌面设备登记 → 身份凭据校验、组织成员角色判定与会话令牌签发 → 返回合法身份上下文并严格隔离跨租户资源访问",
       "expect": "合法用户与已绑定设备可稳定完成登录与令牌续期，组织成员仅能按角色访问所属租户数据，API Key 与容器身份校验一致",
@@ -1511,7 +1551,10 @@
         "packages/commercial/src/__tests__/orgRoleAndTenantIsolation.integ.test.ts",
         "packages/commercial/src/__tests__/desktopIdentity.test.ts",
         "packages/commercial/src/__tests__/apiKeyIdentity.unit.test.ts",
-        "packages/commercial/src/__tests__/httpAdmissionOrder.test.ts"
+        "packages/commercial/src/__tests__/httpAdmissionOrder.test.ts",
+        "packages/commercial/src/__tests__/orgBillingControls.integ.test.ts",
+        "packages/commercial/src/__tests__/orgBillingAuditAndLowBalance.unit.test.ts",
+        "packages/commercial/src/__tests__/autoDreamEntitlement.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1576,7 +1619,8 @@
         "packages/commercial/src/__tests__/intelligentUi.test.ts",
         "packages/commercial/src/__tests__/responseRatings.integ.test.ts",
         "packages/commercial/src/__tests__/enginePreheatPreparation.test.ts",
-        "packages/commercial/src/__tests__/sessionRecoveryEvidence.test.ts"
+        "packages/commercial/src/__tests__/sessionRecoveryEvidence.test.ts",
+        "packages/gateway/src/__tests__/preheatSessionOnOpen.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1605,7 +1649,8 @@
         "packages/commercial/src/__tests__/goalState.integ.test.ts",
         "packages/commercial/src/goal/goalStateService.test.ts",
         "packages/commercial/src/__tests__/pendingDecisions.test.ts",
-        "packages/commercial/src/__tests__/imRemoteControl.test.ts"
+        "packages/commercial/src/__tests__/imRemoteControl.test.ts",
+        "packages/commercial/src/__tests__/connectorWritePolicyParity.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1626,7 +1671,8 @@
       "modules": [
         "llm-proxy",
         "accounts",
-        "account-pool-inventory"
+        "account-pool-inventory",
+        "provider-model-admission"
       ],
       "journey": "容器回合或外接 API 发起推理请求 → 模型路由解析、上游账号池槽位分配与容量排队 → 流式返回模型首字与完整响应，并记录上下文/缓存与用量指纹",
       "expect": "请求按策略命中健康且匹配的账号池，首字延迟与流式透传稳定，单账号限流或失活时自动回收槽位并切换候选账号",
@@ -1638,7 +1684,15 @@
         "packages/commercial/src/__tests__/proxyFirstTextTiming.test.ts",
         "packages/commercial/src/http/proxy/boxProxyPool.test.ts",
         "packages/commercial/src/__tests__/externalModels.unit.test.ts",
-        "packages/commercial/src/account-pool/__tests__/remoteBrainPool.test.ts"
+        "packages/commercial/src/account-pool/__tests__/remoteBrainPool.test.ts",
+        "packages/commercial/src/account-pool/remotePool/__tests__/nodeContext.test.ts",
+        "packages/commercial/src/__tests__/remoteDriverR12Commissioning.integ.test.ts",
+        "packages/commercial/src/__tests__/remotePoolAntigravity.unit.test.ts",
+        "packages/commercial/src/http/proxy/boxNativeContextOwner.test.ts",
+        "packages/commercial/src/__tests__/modelAdmissionBoundary.test.ts",
+        "packages/commercial/src/__tests__/internalDelegateAntigravityRoute.test.ts",
+        "packages/commercial/src/__tests__/antigravityModelCooldown.test.ts",
+        "packages/commercial/src/__tests__/antigravityOAuthRetryAndLogging.test.ts"
       ],
       "targets": [
         "Commercial Egress/Proxy",
@@ -1657,7 +1711,8 @@
       "title": "模型目录定价与四池钱包计费结算",
       "modules": [
         "billing",
-        "catalog"
+        "catalog",
+        "provider-model-access"
       ],
       "journey": "前端拉取可用模型目录与执行推理/增值能力 → 权威模型目录定价解析与组织四池钱包扣减/退款/对账 → 余额变动、流水账本与模型价格口径完全守恒",
       "expect": "模型可见性与实时单价以服务端目录为准，正常消费按四池顺序扣费，失败回合准确退款且账本总额守恒",
@@ -1668,7 +1723,12 @@
         "packages/commercial/src/__tests__/modelCatalogDb.integ.test.ts",
         "packages/commercial/src/__tests__/billingReconciliation.test.ts",
         "packages/commercial/src/__tests__/modelCatalogAdmin.test.ts",
-        "packages/commercial/src/__tests__/ledger.test.ts"
+        "packages/commercial/src/__tests__/ledger.test.ts",
+        "packages/commercial/src/__tests__/modelCatalogAdmin.integ.test.ts",
+        "packages/commercial/src/__tests__/modelCatalogPublication.test.ts",
+        "packages/commercial/src/__tests__/modelCatalog.test.ts",
+        "packages/commercial/src/__tests__/modelAuthorityDbGuards.integ.test.ts",
+        "packages/commercial/src/__tests__/boxGptWebCommercial.test.ts"
       ],
       "targets": [
         "Web 模型选择器与账单页",
@@ -1723,7 +1783,8 @@
         "packages/commercial/src/__tests__/inbox.integ.test.ts",
         "packages/commercial/src/__tests__/inboxSignalQuality.test.ts",
         "packages/commercial/src/__tests__/channelMigration.integ.test.ts",
-        "packages/commercial/src/inbox/__tests__/emailRichFallback.test.ts"
+        "packages/commercial/src/inbox/__tests__/emailRichFallback.test.ts",
+        "packages/commercial/src/__tests__/adminUsers.integ.test.ts"
       ],
       "targets": [
         "Web 收件箱",
@@ -1751,7 +1812,12 @@
         "packages/commercial/src/__tests__/systemAssistantParityBaseline.test.ts",
         "packages/commercial/src/__tests__/p0Pr2aProposalKeyring.test.ts",
         "packages/commercial/src/__tests__/p0Pr2bAdmissionAndGrant.test.ts",
-        "packages/commercial/src/__tests__/systemActionPrivateState.test.ts"
+        "packages/commercial/src/__tests__/systemActionPrivateState.test.ts",
+        "packages/commercial/src/__tests__/p0Pr3RescueAndLookup.integ.test.ts",
+        "packages/commercial/src/__tests__/p0Pr4PgAuthorityConcurrency.integ.test.ts",
+        "packages/commercial/src/__tests__/p0Pr4WriteControlsAndReceipts.test.ts",
+        "packages/commercial/src/__tests__/systemActionHttpLifetime.test.ts",
+        "packages/commercial/src/__tests__/systemActionsRuntime.test.ts"
       ],
       "targets": [
         "Web 对话与系统确认卡",
@@ -1784,7 +1850,11 @@
         "packages/commercial/src/__tests__/localPluginSandbox.test.ts",
         "packages/commercial/src/__tests__/marketplaceDb.integ.test.ts",
         "packages/commercial/src/marketplace/__tests__/myPublishDraft.test.ts",
-        "packages/commercial/src/plugins/workers/workerBundler.test.ts"
+        "packages/commercial/src/plugins/workers/workerBundler.test.ts",
+        "packages/commercial/src/plugins/knowledgePlanetAutomation.test.ts",
+        "packages/commercial/src/__tests__/connectorWritePolicyParity.test.ts",
+        "packages/commercial/src/__tests__/connectorCompileCompatibility.test.ts",
+        "packages/commercial/src/__tests__/connectorsStore.integ.test.ts"
       ],
       "targets": [
         "Web 能力市场与连接器设置",
@@ -1805,7 +1875,8 @@
       "modules": [
         "media",
         "media-studio",
-        "muse"
+        "muse",
+        "app-muse-jobs"
       ],
       "journey": "用户发起图像/视频/音频生成、媒体工坊 DAG 多轨合成或 Muse 桥接任务 → 媒体 worker 执行、工坊编排合成与 Muse Hub 调度计费 → 成品资产持久回传至会话与工坊可播放下载",
       "expect": "生图/视频/音频与工坊合成按节点依赖产出合格媒体文件，Muse 任务异步回调准确入账并送达原会话",
@@ -1815,7 +1886,9 @@
         "packages/commercial/src/__tests__/mediaStudio.integ.test.ts",
         "packages/commercial/src/__tests__/studioCompose.test.ts",
         "packages/commercial/src/__tests__/museBilling.integ.test.ts",
-        "packages/commercial/src/__tests__/museBoxExecHub.test.ts"
+        "packages/commercial/src/__tests__/museBoxExecHub.test.ts",
+        "packages/commercial/src/muse/boxExecVideo.test.ts",
+        "packages/commercial/src/__tests__/museCommercial.test.ts"
       ],
       "targets": [
         "Web 媒体工坊与对话",
@@ -1922,7 +1995,8 @@
       "modules": [
         "app-container",
         "compute-pool",
-        "commercial-handshake-metrics"
+        "commercial-handshake-metrics",
+        "app-compute-administration"
       ],
       "journey": "会话唤醒或管理端操作容器 → 单飞建容、冷卷文件回填、算力宿主机证书鉴权与磁盘/容器健康巡检 → 用户容器按预期运行态与产物挂载就绪，异常宿主机可安全吊销隔离",
       "expect": "并发唤醒同一用户仅创建单个容器实例，产物 CAS 与冷卷正确挂载，宿主机磁盘告警与吊销流程可控收敛",
@@ -1931,7 +2005,12 @@
         "packages/commercial/src/__tests__/ensureContainerSingleflight.test.ts",
         "packages/commercial/src/__tests__/agentSupervisor.integ.test.ts",
         "packages/commercial/src/__tests__/computePoolState.test.ts",
-        "packages/commercial/src/__tests__/computeHostRevoke.integ.test.ts"
+        "packages/commercial/src/__tests__/computeHostRevoke.integ.test.ts",
+        "packages/commercial/src/__tests__/adminContainersDispatch.integ.test.ts",
+        "packages/commercial/src/__tests__/agentLifecyclePorts.test.ts",
+        "packages/commercial/src/__tests__/v3Supervisor.test.ts",
+        "packages/commercial/src/__tests__/remoteCodexAuth.test.ts",
+        "packages/commercial/src/__tests__/egressDispatcher.test.ts"
       ],
       "targets": [
         "Docker 与远端算力宿主机",
@@ -1959,7 +2038,8 @@
       "tests": [
         "packages/commercial/src/__tests__/remoteRelayRpc.test.ts",
         "packages/commercial/src/__tests__/remoteRelayHandover.test.ts",
-        "packages/commercial/src/__tests__/w2R2ResidualClosure.test.ts"
+        "packages/commercial/src/__tests__/w2R2ResidualClosure.test.ts",
+        "packages/commercial/src/__tests__/w2StewardClosure.test.ts"
       ],
       "targets": [
         "Commercial Master",
@@ -2007,7 +2087,10 @@
       "title": "管理后台运维治理、审计告警与配置同步（基础设施）",
       "modules": [
         "admin-ops",
-        "config-sync"
+        "config-sync",
+        "audit-write",
+        "app-account-administration",
+        "app-ops-alerts"
       ],
       "journey": "运维管理员执行账号/定价/容器管理、部署自愈与告警规则配置 → 管理域落库审计并通过 PG LISTEN/NOTIFY 配置总线推送至 Master 与 Egress → 变更跨进程实时生效并支持回滚预览",
       "expect": "管理端诊断统计、告警投递与配置热同步一致可靠，每次高风险运维写操作均产生可检索审计记录",
@@ -2017,7 +2100,8 @@
         "packages/commercial/src/__tests__/adminPricing.integ.test.ts",
         "packages/commercial/src/__tests__/opsMonitorConditionContract.test.ts",
         "packages/commercial/src/admin/__tests__/configSyncBus.unit.test.ts",
-        "packages/commercial/src/admin/__tests__/systemSettingsRollbackPreview.unit.test.ts"
+        "packages/commercial/src/admin/__tests__/systemSettingsRollbackPreview.unit.test.ts",
+        "packages/commercial/src/__tests__/alertRules.test.ts"
       ],
       "targets": [
         "Web 管理后台",
@@ -2042,7 +2126,8 @@
       "counterexample": "越界对象路径、过期签名或缺失配置时备份代理拒绝签发，不会暴露全局桶写权限",
       "tests": [
         "packages/commercial/src/__tests__/gcsBackupBroker.test.ts",
-        "packages/commercial/src/__tests__/migration0190.integ.test.ts"
+        "packages/commercial/src/__tests__/migration0190.integ.test.ts",
+        "packages/commercial/src/__tests__/autoDreamEntitlement.test.ts"
       ],
       "targets": [
         "Commercial Master 后台作业调度器",
@@ -2076,7 +2161,10 @@
         "packages/commercial/src/__tests__/crypto.test.ts",
         "packages/commercial/src/__tests__/jwt.test.ts",
         "packages/commercial/src/__tests__/rateLimit.integ.test.ts",
-        "packages/commercial/src/__tests__/projectLayerHostPorts.test.ts"
+        "packages/commercial/src/__tests__/projectLayerHostPorts.test.ts",
+        "packages/commercial/src/__tests__/authorityAndEvidenceReaders.unit.test.ts",
+        "packages/commercial/src/__tests__/authoritySigner.test.ts",
+        "packages/commercial/src/__tests__/egressDispatcher.test.ts"
       ],
       "targets": [
         "Commercial Master",
@@ -2109,7 +2197,8 @@
         "packages/commercial/src/flavor/commercialSchedulerPolicy.test.ts",
         "packages/commercial/src/configRegistry/__tests__/configRegistry.unit.test.ts",
         "packages/commercial/src/__tests__/config.test.ts",
-        "packages/commercial/src/configRegistry/__tests__/commercialBoundaries.unit.test.ts"
+        "packages/commercial/src/configRegistry/__tests__/commercialBoundaries.unit.test.ts",
+        "packages/commercial/src/configRegistry/__tests__/unifyU5Keys.unit.test.ts"
       ],
       "targets": [
         "Commercial Master 启动器",
@@ -2133,7 +2222,8 @@
         "commercial-wire-adapters",
         "commercial-upstream-wire",
         "commercial-pinned-sockets",
-        "service-transfer-limits"
+        "service-transfer-limits",
+        "platform-envelope-signals"
       ],
       "journey": "跨进程 HTTP 请求与后台任务运行 → 注入请求 ID/安全头/出口追踪头、构建平台提示信封、输出结构化日志与运行态遥测事件并共享基础类型声明 → 全链路可观测、可脱敏且信封语义一致",
       "expect": "出口追踪头与安全响应头统一注入，日志遵循 kernel 级别与数据安全脱敏规范，平台信封按环境与能力准确组装",

@@ -9,7 +9,10 @@ import type { TurnParams } from '../engine/engineAdapter.js'
 import type { PermissionRequest } from '../engine/engineEvents.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { DESKTOP_COMPUTER_TOOL } from '../execEnv/desktopComputer.js'
-import { desktopComputerTurnSettings } from '../gatewayRuntimeSettings.js'
+import {
+  desktopComputerTurnSettings, desktopToolHostEnvironment, laneStandbySelection,
+  standbyToolHostInheritance,
+} from '../gatewayRuntimeSettings.js'
 import { desktopShellEnvironment } from '../execEnv/desktopNodeToolHelpers.js'
 import { DesktopNodeToolHost } from '../execEnv/desktopNodeToolHost.js'
 import { compileCc5ToolCatalog } from '../execEnv/remoteToolCatalog.js'
@@ -56,6 +59,29 @@ async function workspace(t: TestContext) {
   return { cwd, mcpConfigPath: null, settingsPath: null, disallowedTools: [] as string[] }
 }
 const allow = async () => ({ behavior: 'allow' })
+
+it('separates host selection, desktop launch, shell and standby inputs with no ambient fallback on {}', () => {
+  const base = {
+    ...env, PATH: 'base-path', HOME: 'base-home', OC_CC5_TOOLHOST_STANDBY: '0',
+    OPENCLAUDE_ENGINE_CWD: '/workspace', OPENCLAUDE_PROJECT_ROOTS_FILE: '/roots',
+    OPENCLAUDE_DEFAULT_WORKSPACE: '/home', OPENCLAUDE_ADD_DIRS: '/data', OPENCLAUDE_GIT_BASH: 'bash',
+    OC_TOOL_BROKER_TOKEN: 'private', NODE_OPTIONS: 'host-only', CLARVY_PRIVATE: 'local-only',
+    oc_desktop_computer_use: '0', ANTHROPIC_AUTH_TOKEN: 'not-for-tools',
+  }
+  const overlay = { PATH: 'turn-path', OPENCLAUDE_ENGINE_CWD: '/workspace/turn', ELECTRON_RUN_AS_NODE: '1' }
+  assert.deepEqual(laneStandbySelection(base), { OC_CC5_TOOLHOST_STANDBY: '0', OPENCLAUDE_DESKTOP_EXEC_ENV: '1' })
+  const projected = desktopToolHostEnvironment(overlay, base)
+  assert.deepEqual(projected, {
+    ...env, PATH: 'turn-path', HOME: 'base-home',
+    OPENCLAUDE_ENGINE_CWD: '/workspace/turn', OPENCLAUDE_PROJECT_ROOTS_FILE: '/roots',
+    OPENCLAUDE_DEFAULT_WORKSPACE: '/home', OPENCLAUDE_ADD_DIRS: '/data', OPENCLAUDE_GIT_BASH: 'bash',
+  })
+  assert.deepEqual(desktopShellEnvironment(projected), desktopShellEnvironment({ ...base, ...overlay }))
+  assert.deepEqual(desktopToolHostEnvironment({}, {}), {})
+  assert.equal(standbyToolHostInheritance(base).OC_TOOL_BROKER_TOKEN, undefined)
+  assert.equal(standbyToolHostInheritance(base).ANTHROPIC_AUTH_TOKEN, undefined)
+  assert.equal(standbyToolHostInheritance(base).PATH, 'base-path')
+})
 
 it('projects only the two live desktop switches and never widens turn eligibility', () => {
   const port = new Parent()

@@ -1,3 +1,4 @@
+import { makeGrokRunner } from '../grok/application.js'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -14,7 +15,6 @@ import { PricingCache } from '../billing/pricing.js'
 import {
   GROK_RUNNER_MAX_PROMPT_CHARS,
   STUDIO_CODEX_DIRECTOR,
-  makeGrokRunner,
   masterMaxPromptCharsForContextWindow,
   type GrokRunInput,
   type GrokRunner,

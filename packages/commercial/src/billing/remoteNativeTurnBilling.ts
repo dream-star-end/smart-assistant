@@ -10,18 +10,18 @@ import {
   type AuthorityKeyring, type ModelAuthorityPayload,
   assertLeaseMatchesAuthority, verifyAuthority, verifyTurnLease,
 } from '@openclaude/protocol'
-import { type RemoteBridgeBinding, type CodexRemoteBinding, type RemoteNativeTerminalReceipt, type CodexNativeTerminalReceipt, type CodexNativeTokens, type RemoteFinancePort, type RemoteFinanceTurn, buildCodexReceipt, nativeTokens, nativeId, zeroNativeTokens } from '@openclaude/gateway/remote-finance'
+import { type RemoteBridgeBinding, type CodexRemoteBinding, type RemoteNativeTerminalReceipt, type CodexNativeTerminalReceipt, type CodexNativeTokens, buildCodexReceipt, nativeTokens, nativeId, zeroNativeTokens } from '@openclaude/gateway/native-receipt'
+import type { RemoteFinancePort, RemoteFinanceTurn } from '@openclaude/gateway/remote-finance'
 import type {
   Cc5FinancePort, Cc5FinanceTurn, Cc5FinanceTerminalOutcome, Cc5NativeTerminalReceipt,
 } from '@openclaude/gateway/cc5-finance'
 import type { UserModelAuthzLoader } from '../auth/userModelAuthz.js'
 import { loadSettledUsageAttribution } from '../db/pgSessionsBackend.js'
 import {
-  AUTHORITY_HEADER, TURN_LEASE_HEADER, enforceModelAuthority, enforceRemoteNativeModelAuthority,
-} from '../http/proxy/modelAuthorityGate.js'
+  AUTHORITY_HEADER, TURN_LEASE_HEADER, type CatalogSource, enforceModelAuthority, enforceRemoteNativeModelAuthority,
+} from '../providers/modelRequestAuthority.js'
 import type { Logger } from '../logging/logger.js'
 import { computeCost, type TokenUsage } from './calculator.js'
-import type { CatalogSource } from '../http/proxy/modelAuthorityGate.js'
 import { parseBillingPricing, serializeBillingPricing, type PersistedBillingPricingV1 } from './persistedBillingPricing.js'
 import { CODEX_REMOTE_BILLING_RECOVERY_VERSION, REMOTE_DRIVER_V4_BILLING_RECOVERY_VERSION, REMOTE_NATIVE_BILLING_RECOVERY_VERSION } from './remoteNativeBillingIdentity.js'
 import { createRemoteDriverTurnFinance, recoverRemoteDriverTurnBilling } from './remoteDriverTurnBilling.js'

@@ -33,7 +33,7 @@ import {
   AUTHORITY_HEADER,
   TURN_LEASE_HEADER,
   enforceRemoteNativeModelAuthority,
-} from '../http/proxy/modelAuthorityGate.js'
+} from '../providers/modelRequestAuthority.js'
 import type { Logger } from '../logging/logger.js'
 import { emitRuntimeProcessTransition } from '../observability/runtimeEventBus.js'
 import { readConcurrentReceipt, withinForegroundAck } from './remoteExecutionReceipt.js'

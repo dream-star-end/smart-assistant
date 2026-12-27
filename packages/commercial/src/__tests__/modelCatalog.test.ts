@@ -1,3 +1,4 @@
+import { parseCapabilityProfile as parseAdminCapability } from '../providers/modelCapability.js'
 import { canUseModel } from "../billing/authzModels.js";
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
@@ -635,6 +636,31 @@ describe("per-uid 投影", () => {
 // ─── capability_profile 解析 fail-closed ─────────────────────────────────
 
 describe("parseCapabilityProfile", () => {
+  test("admin input and cached rows use one parser; the remote proof is a defensive copy", () => {
+    assert.equal(parseCapabilityProfile, parseAdminCapability);
+    const remote = {
+      source: "codex-app-server:model/list",
+      observed_service_tiers: ["priority"],
+      observed_vision: true,
+      service_tiers: [],
+      supports_fast: false,
+    };
+    const row = {
+      supports_vision: false,
+      reasoning: { supported: [], codex_model_default: null },
+      ccb: { capability_zero: false, supports_thinking: true },
+      remote,
+    };
+    const parsed = parseAdminCapability("m", row);
+    remote.observed_service_tiers.push("unexpected");
+    assert.deepEqual(parsed.remote?.observed_service_tiers, ["priority"]);
+    assert.throws(() => parseAdminCapability("m", {
+      ...row, remote: { ...remote, supports_fast: true },
+    }), /remote capability proof invalid/);
+    assert.throws(() => parseAdminCapability("m", {
+      ...row, ccb: { ...row.ccb, context_owner: "other" },
+    }), /box-native-v1/);
+  });
   test("合法 v1 形状", () => {
     const p = parseCapabilityProfile("m", {
       supports_vision: true,

@@ -20,6 +20,7 @@
  * 运行中可改。输出:默认 stdout(measureLogWrite 计时),测试 / 重定向场景注入 out。
  */
 
+import { initialCommercialLogLevel } from "../configRegistry/instanceDirectories.js";
 import {
   type LevelRef,
   createLevelRef,
@@ -97,7 +98,7 @@ export function parseLevel(raw: string | undefined): LogLevel {
 }
 
 function resolveInitialCommercialLogLevel(): LogLevel {
-  return parseLevel(process.env.LOG_LEVEL);
+  return parseLevel(initialCommercialLogLevel());
 }
 
 /** 进程级共享级别:按需读 LOG_LEVEL 启动初值，运行态由 ConfigRegistry + ConfigSyncBus 驱动热改。 */

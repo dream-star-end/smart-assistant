@@ -21,6 +21,11 @@
  *   - HOST_UUID_RE / ContainerAction / parseContainerActionUrl:私有
  */
 
+import {
+  adminRestartContainer,
+  adminStopContainer,
+  adminRemoveContainer,
+} from "../../agent-sandbox/adminContainerOperations.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type Docker from "dockerode";
 import { HttpError, sendJson } from "../util.js";
@@ -28,9 +33,6 @@ import { admitRequest } from "../../middleware/requestAdmission.js";
 import { writeAdminAuditBestEffort } from "../../admin/audit.js";
 import {
   listContainers,
-  adminRestartContainer,
-  adminStopContainer,
-  adminRemoveContainer,
   adminContainerLogs,
   LOGS_MAX_LINES,
   ContainerNotFoundError,

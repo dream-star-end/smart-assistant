@@ -192,7 +192,8 @@ export const CURSOR_SKILLS_COMPACT =
   '# Skills\n\n技能不在本信封展开。相关任务先 `skill_search` 再 `skill_view`。不要假设未 view 的技能不存在。'
 
 /** Intelligent UI(OCV5-361)组件协议 slot 名;master 按总开关 + 用户偏好决定是否下发。 */
-export const INTELLIGENT_UI_SLOT = 'INTELLIGENT_UI'
+import { INTELLIGENT_UI_SLOT } from './contracts/platformPrompt.js'
+export { INTELLIGENT_UI_SLOT }
 
 export const SEPARATOR = '\n\n---\n\n'
 

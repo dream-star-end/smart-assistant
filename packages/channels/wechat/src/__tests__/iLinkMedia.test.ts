@@ -5,6 +5,7 @@ import { describe, it } from 'node:test'
 import {
   decryptIlinkMediaBuffer,
   extractIlinkMediaAttachments,
+  sanitizeWechatFilename,
 } from '../iLinkMedia.js'
 
 const AES_KEY = '00112233445566778899aabbccddeeff'
@@ -72,3 +73,12 @@ function encryptEcb(plain: Buffer): Buffer {
   const cipher = createCipheriv('aes-128-ecb', Buffer.from(AES_KEY, 'hex'), null)
   return Buffer.concat([cipher.update(plain), cipher.final()])
 }
+
+it('normalizes C0 controls without changing non-ASCII filename code points', () => {
+  for (let value = 0; value < 32; value++) {
+    assert.equal(sanitizeWechatFilename(`测${String.fromCharCode(value)}试.pdf`), '测_试.pdf')
+  }
+  assert.equal(sanitizeWechatFilename('dir/....x<y>:.pdf'), 'x_y__.pdf')
+  assert.equal(sanitizeWechatFilename('dir/报告 🗂.pdf'), '报告 🗂.pdf')
+  assert.equal(sanitizeWechatFilename('a\u007fb\u0085c.pdf'), 'a\u007fb\u0085c.pdf')
+})

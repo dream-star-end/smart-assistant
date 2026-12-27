@@ -6,13 +6,14 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { SystemActionStore } from '../../../storage/src/systemActions.js'
 import type { QueryRunner } from '../db/queries.js'
+import { makeSystemActionsBrowserHandler } from '../system-assistant/browserHttp.js'
 import { openSystemActionsRuntime } from '../system-assistant/runtime.js'
 import { SystemOperationRegistry } from '../system-assistant/operations.js'
 import { loadOrCreateSystemActionKey } from '../system-assistant/privateState.js'
 import { currentSystemActionExecutor, persistSystemActionExecutor } from '../system-assistant/executorIdentity.js'
 const origin = 'https://synthetic-runtime.example'
 const runner: QueryRunner = { async query() { throw new Error('this isolated runtime proof must not access PG') } }
-function deps(stateParent: string) { return { stateParent, registry: new SystemOperationRegistry([]), jwtSecret: 'synthetic-runtime-proof-only', firstPartyOrigin: origin, runner } }
+function deps(stateParent: string) { return { makeBrowserHandler: makeSystemActionsBrowserHandler, stateParent, registry: new SystemOperationRegistry([]), jwtSecret: 'synthetic-runtime-proof-only', firstPartyOrigin: origin, runner } }
 function parent() { return mkdtempSync(join(tmpdir(), 'oc-system-runtime-proof-')) }
 test('an unsafe or missing first-party origin fails before private state is initialized', () => {
   const root = parent()

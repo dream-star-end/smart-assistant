@@ -10,6 +10,7 @@
  * cannot wipe a newer UPSERT (W05-IMPL-01).
  */
 
+import { publishAttachedTunnels } from "./tunnelAccess.js";
 import type { DesktopBridgedSocket, DesktopMuxSession, MuxHttpResponse } from "../ws/desktopMux.js";
 import { HEARTBEAT_MIN_INTERVAL_MS, HEARTBEAT_TIMEOUT_MS } from "./tunnelHeartbeat.js";
 import { isDesktopOwnerSqlEnabled, readDesktopInstanceAddr, readDesktopInstanceId } from "../configRegistry/desktopNetwork.js";
@@ -423,6 +424,7 @@ export function getDesktopTunnelRegistry(): DesktopTunnelRegistry {
     instanceAddr: readDesktopInstanceAddr(),
     owners: defaultOwners(),
   });
+  publishAttachedTunnels(singleton);
   return singleton;
 }
 
@@ -435,6 +437,7 @@ export function resetDesktopTunnelRegistryForTest(
     instanceAddr: opts.instanceAddr ?? "127.0.0.1:18445",
     owners: opts.owners ?? null,
   });
+  publishAttachedTunnels(singleton);
   return singleton;
 }
 

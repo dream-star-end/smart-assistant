@@ -27,6 +27,7 @@ import type { GatewayHttpIo } from './httpIo.js'
 import { listSessionOriginCrons, type CronJobsWithMetaReader } from './sessionBackgroundRoute.js'
 
 export interface ClientSessionsHttpIo extends GatewayHttpIo {
+  readonly clientBackgroundWork: ReturnType<typeof import('../delegateSessionWork.js').bindClientBackgroundWork>
   sendSessionReadFailure(
     res: ServerResponse,
     error: unknown,

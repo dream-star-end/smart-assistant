@@ -14,7 +14,7 @@ import type { JobTerminal } from '@openclaude/protocol'
 import { resolveChatRunWorkspace } from './projectWorkspace.js'
 import { appendServerAuthoredMessage } from '@openclaude/storage'
 import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from './agentVisibility.js'
-import { deriveDefaultCronLabel, type CronDeliveryContext, type CronJob } from './cron.js'
+import { backfillCronOccurrenceDelegateJobs, deriveDefaultCronLabel, type CronDeliveryContext, type CronJob } from './cron.js'
 import {
   checkCronOriginModelConflict,
   CronRouteError,
@@ -44,7 +44,7 @@ import { postCronOriginInject, readV3CronOriginInjectConfig } from './v3CronOrig
 import { getTaskboardDb } from './taskboard/db/index.js'
 import { isDelegateDurableEffective, isDelegateNotifierEffective } from './gatewayRuntimeSettings.js'
 import { DefaultEngineNotifier } from './engineNotifier.js'
-import { retryPendingNotifies } from './delegateNotifyDispatch.js'
+import type { DelegateJobStore } from './delegateJobs.js'
 import { formatJobTerminalMarkdown } from './terminalMarkdown.js'
 import { isJobTerminalFailure } from './contracts/callbackPolicy.js'
 import {
@@ -55,28 +55,18 @@ import {
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import { WebhookValidationError, redactWebhookSecret } from './contracts/webhookProjection.js'
 
-export interface CronTaskWebhookHost {
-  _delegateJobs: Gateway['_delegateJobs']
-  _getAgentsConfig: Gateway['_getAgentsConfig']
-  _invalidateTaskCache: Gateway['_invalidateTaskCache']
-  _notifyDispatchHooks: Gateway['_notifyDispatchHooks']
-  _runLog: Gateway['_runLog']
-  _taskStore: Gateway['_taskStore']
-  _triggerTask: Gateway['_triggerTask']
-  channels: Gateway['channels']
-  cron: Gateway['cron']
-  cronProjectPorts: Gateway['cronProjectPorts']
+export interface CronTaskWebhookHost extends Pick<Gateway,
+  | '_delegateJobs' | '_getAgentsConfig' | '_invalidateTaskCache' | '_notifyDispatchHooks'
+  | '_runLog' | '_taskStore' | '_triggerTask' | 'channels' | 'cron' | 'cronProjectPorts'
+  | 'dispatchInbound' | 'injectCronOriginFromTerminal' | 'injectCronOriginSession' | 'log'
+  | 'readBody' | 'sendError' | 'sendJson' | 'sessions' | 'stampCronProject' | 'webhookRouter'
+> {
   deps: Gateway['deps']
-  dispatchInbound: Gateway['dispatchInbound']
-  injectCronOriginFromTerminal: Gateway['injectCronOriginFromTerminal']
-  injectCronOriginSession: Gateway['injectCronOriginSession']
-  log: Gateway['log']
-  readBody: Gateway['readBody']
-  sendError: Gateway['sendError']
-  sendJson: Gateway['sendJson']
-  sessions: Gateway['sessions']
-  stampCronProject: Gateway['stampCronProject']
-  webhookRouter: Gateway['webhookRouter']
+}
+
+export function restoreCronOccurrenceLinks(store: DelegateJobStore, log: CronTaskWebhookHost['log']): void {
+  const filled = backfillCronOccurrenceDelegateJobs(store)
+  if (filled > 0) log.info('cron occurrence delegateJobId backfill', { filled })
 }
 
 /**
@@ -86,6 +76,10 @@ export interface CronTaskWebhookHost {
  */
 export async function _drainFlagOffCronOriginNotifies(
   this: CronTaskWebhookHost,
+  drain: (
+    store: DelegateJobStore, notifier: DefaultEngineNotifier,
+    hooks: ReturnType<CronTaskWebhookHost['_notifyDispatchHooks']>, opts: { dueOnly?: boolean },
+  ) => Promise<{ scanned: number; delivered: number; failed: number; skipped: number }>,
   opts: { dueOnly?: boolean } = {},
 ): Promise<void> {
   const store = this._delegateJobs
@@ -112,10 +106,7 @@ export async function _drainFlagOffCronOriginNotifies(
     },
   })
   try {
-    const summary = await retryPendingNotifies(store, notifier, this._notifyDispatchHooks(), {
-      ...opts,
-      callbacks: ['cron-origin-inject'],
-    })
+    const summary = await drain(store, notifier, this._notifyDispatchHooks(), opts)
     if (summary.scanned > 0) this.log.info('flag-off cron-origin drain', summary)
   } catch (err) {
     this.log.warn('flag-off cron-origin drain threw', undefined, err as Error)

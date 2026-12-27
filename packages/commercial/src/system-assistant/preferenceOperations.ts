@@ -5,8 +5,7 @@ import { z } from 'zod'
 import type { SystemActionResult } from '@openclaude/protocol'
 import type { QueryRunner } from '../db/queries.js'
 import { isPluginAvailable } from '../plugins/catalogPolicy.js'
-import { getAutoDreamFeature } from '../user/autoDream.js'
-import { normalizeAutoDreamPreferencePatch } from '../user/autoDreamPreferenceCodec.js'
+import { normalizeAutoDreamPreferencePatch, resolveAutoDreamFeature } from '../user/autoDreamPreferenceCodec.js'
 import {
   getVersionedPreferences,
   patchPreferences,
@@ -255,7 +254,7 @@ export function createPreferencesUpdateSpec(
   const checkAutoDreamFeature =
     deps.checkAutoDreamFeature ??
     ((userId: string, mode: { legacyEnabled: boolean; optimizerEnabled: boolean }) =>
-      getAutoDreamFeature(userId, mode.legacyEnabled, mode.optimizerEnabled))
+      resolveAutoDreamFeature(userId, mode.legacyEnabled, mode.optimizerEnabled))
   const resolve =
     deps.resolve ??
     ((uid: string, raw: unknown) =>

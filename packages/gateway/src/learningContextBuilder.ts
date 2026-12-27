@@ -55,7 +55,7 @@ import {
 } from './promptFreeze.js'
 import { type buildPromptContext, isRegisteredAssistantOrchestrator } from './promptSlots.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
-import { buildCcbSessionSettings } from './subprocess/spawnEnvBuilder.js'
+import { buildCcbSessionSettings } from './engine/runner/spawnEnvBuilder.js'
 import {
   CCB_PLATFORM_DISALLOWED_TOOLS,
   type SubprocessRunnerOpts,
@@ -63,7 +63,7 @@ import {
   resolveClaudeCodeLaunch,
   usesStaticFirstPromptLayout,
 } from './subprocessSpawnConfig.js'
-export { buildRemoteToolLaneEnv } from './subprocess/remoteToolContext.js'
+export { buildRemoteToolLaneEnv } from './engine/runner/remoteToolContext.js'
 
 export interface LearningContextLogger {
   info(msg: string, meta?: Record<string, unknown>): void
