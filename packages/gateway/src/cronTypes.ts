@@ -237,6 +237,8 @@ export function humanizeCronErrorCode(
       return '系统内部助手不可执行此任务'
     case 'EMPTY_OUTPUT':
       return '智能体未返回任何内容'
+    case 'CRON_CODEX_ROUTE_UNAVAILABLE':
+      return 'Codex 中转路由不可用，任务未启动'
     case 'INSUFFICIENT_CREDITS':
       return '积分余额不足，执行中止'
     case 'FIXED_PROJECT_ARCHIVED':
