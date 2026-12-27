@@ -107,6 +107,32 @@ class ClientTest(unittest.TestCase):
                 with self.assertRaisesRegex(client.SoundError, reason):
                     client.generate(JOB, SESSION, 1, Path(root), invoke)
 
+    @patch.object(client, "inspect_wav", return_value={"seconds": 2})
+    @patch.object(subprocess, "run")
+    def test_flock_wait_and_busy_cleans_up_for_retry(self, invoke, _inspect):
+        self.assertIn("/usr/bin/flock -w 15 -E 75", client.COMMAND)
+        self.assertNotIn("flock -n", client.COMMAND)
+        invoke.return_value = subprocess.CompletedProcess([], 75, b"")
+        with self.assertRaisesRegex(client.SoundError, "^BUSY$"):
+            client.host_call(JOB)
+
+        attempts = []
+
+        def flaky(job):
+            attempts.append(job)
+            if len(attempts) == 1:
+                raise client.SoundError("BUSY")
+            return {"audio": base64.b64encode(b"fixture"), "sidecar": base64.b64encode(b"private")}
+
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            with self.assertRaisesRegex(client.SoundError, "^BUSY$"):
+                client.generate(JOB, SESSION, 1, folder, flaky)
+            self.assertFalse(list((folder / "sound").iterdir()))
+            ok = client.generate(JOB, SESSION, 1, folder, flaky)
+            self.assertFalse(ok["reused"])
+            self.assertEqual(len(attempts), 2)
+
     def test_invalid_audio_never_published(self):
         with tempfile.TemporaryDirectory() as root:
             def bad(_job):

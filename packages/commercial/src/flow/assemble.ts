@@ -64,9 +64,9 @@ export async function createFlowFromConfig(
     // Only managed slots can run in parallel on a single browser worker.
     // An explicitly configured site/queue cap always wins.
     concurrency: cfg.OC_FLOW_CONCURRENCY ?? (servicePool ? SLOTS.length : 1),
-    queueMax: cfg.OC_FLOW_QUEUE_MAX ?? 20,
+    queueMax: cfg.OC_FLOW_QUEUE_MAX ?? 60,
     queueWaitMs: (cfg.OC_FLOW_QUEUE_WAIT_SEC ?? 600) * 1000,
-    userInflightMax: cfg.OC_FLOW_USER_INFLIGHT_MAX ?? (servicePool ? 10 : 5),
+    userInflightMax: cfg.OC_FLOW_USER_INFLIGHT_MAX ?? (servicePool ? 24 : 12),
     quotas: {
       imagePerHour: cfg.OC_FLOW_IMAGE_PER_HOUR ?? 0,
       imagePerDay: cfg.OC_FLOW_IMAGE_PER_DAY ?? 0,

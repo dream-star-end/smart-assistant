@@ -5,7 +5,10 @@ import {
   type RemoteCodexOptions,
 } from '@openclaude/protocol'
 import type { Pool } from 'pg'
+import { rootLogger } from '../logging/logger.js'
 import { loadRemoteDriverRegistry } from './remotePool/registry.js'
+
+const log = rootLogger.child({ subsys: 'codex-remote-profile' })
 
 export interface CodexExecutionSnapshot {
   version: 1
@@ -85,8 +88,21 @@ export function remoteCodexOptionsForProbe(id: string, raw: unknown): RemoteCode
 
 let codexDriverDigest: string | undefined
 
-/** One read for all visible twins. Only advertise the intersection: a sticky
- * session may be bound to any eligible profile. Never disclose node details. */
+function intersectRemoteCodexOptions(
+  prev: RemoteCodexOptions | undefined,
+  next: RemoteCodexOptions,
+): RemoteCodexOptions {
+  if (!prev) return next
+  return {
+    ultra: prev.ultra && next.ultra,
+    persistent: prev.persistent && next.persistent,
+    service_tiers: prev.service_tiers.filter(t => next.service_tiers.includes(t)),
+  }
+}
+
+/** One read for all visible twins. Prefer the intersection of healthy active
+ * current-driver profiles so a single degraded, rolling-upgrade, or malformed
+ * probe row cannot wipe out the healthy pool's advertised capabilities. */
 export async function readRemoteCodexOptions(pool: Pool, ids: readonly string[]) {
   const options = new Map<string, RemoteCodexOptions>()
   const twins = ids.filter(id => remoteCodexBaseId(id))
@@ -94,9 +110,11 @@ export async function readRemoteCodexOptions(pool: Pool, ids: readonly string[])
   codexDriverDigest ??= loadRemoteDriverRegistry().get('codex')?.driverDigest
   if (!codexDriverDigest) return options
   const { rows } = await pool.query<{
-    id: string; upstream: string; current_driver: boolean; probe: unknown
+    id: string; upstream: string; current_driver: boolean; healthy_active: boolean; probe: unknown
   }>(`SELECT o.canonical_model_id AS id, o.upstream_model_id AS upstream,
-            p.execution_manifest->>'driverDigest' = $2 AS current_driver, p.probe_snapshot AS probe
+            p.execution_manifest->>'driverDigest' = $2 AS current_driver,
+            (p.status = 'active' AND n.status = 'active') AS healthy_active,
+            p.probe_snapshot AS probe
        FROM remote_model_offers o
        JOIN remote_agent_profiles p ON p.id=o.profile_id
        JOIN remote_agent_nodes n ON n.id=p.node_id
@@ -105,21 +123,28 @@ export async function readRemoteCodexOptions(pool: Pool, ids: readonly string[])
         AND p.execution_manifest->>'backendKind'='remote-driver-v4' AND p.verified_fingerprint IS NOT NULL
         AND p.status IN ('active','degraded') AND p.disabled_by IS DISTINCT FROM 'admin'
         AND n.status IN ('active','degraded') AND n.disabled_by IS DISTINCT FROM 'admin'`, [twins, codexDriverDigest])
-  const unavailable = new Set<string>()
+  const healthyOptions = new Map<string, RemoteCodexOptions>()
+  const degradedOptions = new Map<string, RemoteCodexOptions>()
   for (const row of rows) {
-    const next = row.current_driver && row.upstream === remoteCodexBaseId(row.id)
-      ? remoteCodexOptionsForProbe(row.id, row.probe) : undefined
-    if (!next) {
-      unavailable.add(row.id)
+    if (!row.current_driver || row.upstream !== remoteCodexBaseId(row.id)) continue
+    let next: RemoteCodexOptions | undefined
+    try {
+      next = remoteCodexOptionsForProbe(row.id, row.probe)
+    } catch (err) {
+      log.warn('codex_remote_probe_snapshot_invalid', {
+        canonicalModelId: row.id,
+        healthyActive: Boolean(row.healthy_active),
+        err: err instanceof Error ? err.message : String(err),
+      })
       continue
     }
-    const prev = options.get(row.id)
-    options.set(row.id, prev ? {
-      ultra: prev.ultra && next.ultra,
-      persistent: prev.persistent && next.persistent,
-      service_tiers: prev.service_tiers.filter(t => next.service_tiers.includes(t)),
-    } : next)
+    if (!next) continue
+    const bucket = row.healthy_active ? healthyOptions : degradedOptions
+    bucket.set(row.id, intersectRemoteCodexOptions(bucket.get(row.id), next))
   }
-  for (const id of unavailable) options.delete(id)
+  for (const id of new Set(twins)) {
+    const resolved = healthyOptions.get(id) ?? degradedOptions.get(id)
+    if (resolved) options.set(id, resolved)
+  }
   return options
 }

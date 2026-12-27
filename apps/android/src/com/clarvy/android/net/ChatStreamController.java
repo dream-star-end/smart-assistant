@@ -2087,7 +2087,7 @@ public final class ChatStreamController {
             friendlyMsg = "服务刚刚完成更新，已有进度已保留，可点按下方继续完成剩余内容。";
             title = "服务刚刚完成更新";
         } else if (isCompactInProgress) {
-            friendlyMsg = "正在整理长对话上下文，几秒后即可继续发送";
+            friendlyMsg = "正在整理长对话上下文，本次消息未送达，请几秒后点按消息重试";
             title = "正在整理上下文";
         } else {
             friendlyMsg = HumanCopy.friendlyError(0, code, rawMessage);
@@ -2104,8 +2104,8 @@ public final class ChatStreamController {
                 cancelAckTimer(targetCmId);
             }
             synchronized (st) {
-                if (!isServiceRestart && !isCompactInProgress) {
-                    // P1-5: Mark unfinished user message as error so user can retry
+                if (!isServiceRestart) {
+                    // Mark unfinished user message as error (including SESSION_COMPACT_IN_PROGRESS) so user can tap retry
                     for (int i = st.messages.size() - 1; i >= 0; i--) {
                         Models.ChatMessage um = st.messages.get(i);
                         if (!"user".equals(um.role)) {
@@ -2115,11 +2115,19 @@ public final class ChatStreamController {
                             if (targetCmId.equals(um.clientMessageId)) {
                                 if (!"replied".equals(um.status)) {
                                     um.status = "error";
+                                    if (isCompactInProgress) {
+                                        um.errorCode = code;
+                                        um.errorMessage = friendlyMsg;
+                                    }
                                 }
                                 break;
                             }
                         } else if ("sending".equals(um.status) || "queued".equals(um.status) || "sent".equals(um.status)) {
                             um.status = "error";
+                            if (isCompactInProgress) {
+                                um.errorCode = code;
+                                um.errorMessage = friendlyMsg;
+                            }
                             break;
                         }
                     }
@@ -2129,8 +2137,8 @@ public final class ChatStreamController {
                 assistant.errorTitle = title;
                 assistant.errorMessage = friendlyMsg;
             }
-            if (legacyFrame) {
-                // Legacy bridge error may not be followed by outbound.message isFinal:true
+            if (legacyFrame || isCompactInProgress) {
+                // Legacy bridge error or compact rejection may not be followed by outbound.message isFinal:true
                 finalizeTurn(sessionId, st, targetCmId);
             } else {
                 // Standard outbound.error has isFinal:false and will be followed by outbound.message isFinal:true

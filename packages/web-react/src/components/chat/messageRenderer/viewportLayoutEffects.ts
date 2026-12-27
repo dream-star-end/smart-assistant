@@ -118,6 +118,7 @@ export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams):
         return;
       }
       if (isStickyAutoFollow()) {
+        lastViewportAnchorRef.current = null;
         // Streaming resize ticks while following bottom: skip O(N) checkVisibility/offsetHeight
         // scans when paint virtualization isn't active, and throttle full re-measure when active,
         // then pin scrollTop directly without a write->read anchor recapture reflow.
@@ -157,7 +158,11 @@ export function useListResizeFollowLayoutEffect(params: ListResizeFollowParams):
     };
     const observer = new ResizeObserver(follow);
     observer.observe(root);
-    if (!lastViewportAnchorRef.current && !isStickyAutoFollow()) recapture();
+    if (isStickyAutoFollow()) {
+      lastViewportAnchorRef.current = null;
+    } else if (!lastViewportAnchorRef.current) {
+      recapture();
+    }
     return () => observer.disconnect();
   }, [
     scrollParent, followBottomRef, windowVersion, hasMessages,
@@ -303,7 +308,9 @@ export function useRowMeasureAndSpanAnchorLayoutEffect(params: RowMeasureAndSpan
         else correctToVisibleVirtualRowAnchor(el, lastViewportAnchorRef.current, follow.correctTo);
       }
     }
-    if (!(follow?.current === true && follow.isInteracting?.() !== true)) {
+    if (follow?.current === true && follow.isInteracting?.() !== true) {
+      lastViewportAnchorRef.current = null;
+    } else {
       lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
     }
     return () => {

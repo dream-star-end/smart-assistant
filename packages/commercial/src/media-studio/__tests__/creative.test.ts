@@ -9,6 +9,7 @@ import { buildComposeJob } from '../orchestrator/composeJob.js'
 import { creativeJob, creativeRequest, googleJob, providerFor, parseTranscript } from '../orchestrator/creativeContract.js'
 import { creativeInputs, creativeJobCreditPrice } from '../orchestrator/creativeStudio.js'
 import { soundRequest, withOfficialSound } from '../orchestrator/officialSound.js'
+import { MediaProviderError } from '../providers/types.js'
 import { soundNodeJob } from '../workflow/audioNodes.js'
 import {
   GCLI_DRIVER,
@@ -113,6 +114,31 @@ test('Sound: ambiguous provider result is private and cannot be resubmitted acro
         e.code === 'SOUND_UNCERTAIN' && !e.message.includes('private.example'))
     }
     assert.equal(generated, 1)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('Sound (P0-5): SOUND_BUSY is retryable and clears its receipt so retry succeeds without SOUND_UNCERTAIN', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'test-sound-busy-'))
+  let attempts = 0
+  try {
+    const wav = localSound(rain)
+    const runner = withOfficialSound(privateRunner, true, root, async req => {
+      if (req.op === 'status') return { ok: true, voice: true }
+      attempts++
+      if (attempts === 1) {
+        throw new MediaProviderError('SOUND_BUSY', true, 'Sound 正在处理其他创作。')
+      }
+      return { ok: true, audio: wav.toString('base64'), sidecar: Buffer.from('receipt').toString('base64') }
+    })
+    const source = { soundRequestId: randomUUID() }
+    const signal = new AbortController().signal
+    await assert.rejects(runner.run('3', soundFx, source, signal), (e: Error & { code?: string; retryable?: boolean }) =>
+      e.code === 'SOUND_BUSY' && e.retryable === true)
+    const out = await runner.run('3', soundFx, source, signal)
+    assert.equal(out.mime, 'audio/wav')
+    assert.equal(attempts, 2)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -694,7 +720,11 @@ test('OCV5-1601: reserveAudio removes 24h 10/60 quota caps while preserving coun
   await reserveAudio(client, '42', 3)
   assert.deepEqual(inserted, [{ uid: '42', count: 3 }])
 
-  state = { mine: 120, total: 500, pending: 6 }
+  state = { mine: 120, total: 500, pending: 23 }
+  await reserveAudio(client, '42', 1)
+  assert.equal(inserted.length, 2)
+
+  state = { mine: 120, total: 500, pending: 24 }
   await assert.rejects(reserveAudio(client, '42', 1), { status: 429, code: 'STUDIO_AUDIO_BUSY' })
-  assert.equal(inserted.length, 1)
+  assert.equal(inserted.length, 2)
 })

@@ -43,7 +43,7 @@ export function useNativeRead<V extends keyof NativeViews>(
 
 type Review = {
   action: CodexNativeAction;
-  options: Parameters<ReturnType<typeof useConfirm>[0]>[0];
+  options?: Parameters<ReturnType<typeof useConfirm>[0]>[0];
 };
 
 export function useNativeChanges(auth: AuthSession | null) {
@@ -90,8 +90,10 @@ export function useNativeChanges(auth: AuthSession | null) {
         reconcile = true;
         return;
       }
-      setPromptOwner(owner);
-      if ((await confirm(decision.options)) !== true || !current()) return;
+      if (decision.options) {
+        setPromptOwner(owner);
+        if ((await confirm(decision.options)) !== true || !current()) return;
+      }
       reconcile = true;
       const result = await codexNativeApi.apply(auth, controller.signal, decision.action);
       if (result.ok !== true) throw new Error("unconfirmed");
@@ -114,7 +116,7 @@ export function useNativeChanges(auth: AuthSession | null) {
       }
     }
   };
-  const change = (action: CodexNativeAction, options: Review["options"]) =>
+  const change = (action: CodexNativeAction, options?: Review["options"]) =>
     review(action.action === "skill" ? action.id : action.name, async () => ({ action, options }));
   return {
     change, review, busy: busyKey !== null, busyKey,

@@ -432,16 +432,23 @@ export async function readPatchSessionPayload(
   }
 }
 
+function shouldRetireMemoriesOnDelete(url?: URL): boolean {
+  const raw = url?.searchParams.get('retireMemories')?.trim().toLowerCase()
+  return raw === '1' || raw === 'true'
+}
+
 export function handleDeleteClientSessionRoute(
   io: ClientSessionsHttpIo,
   res: ServerResponse,
   sessId: string,
   userId: string,
+  url?: URL,
 ): boolean {
+  const retireMemories = shouldRetireMemoriesOnDelete(url)
   deleteClientSession(sessId, userId)
     .then(async (deleted) => {
       let pending = false
-      if (deleted) {
+      if (deleted && retireMemories) {
         try {
           await memoryControls().retireMemorySource(userId, sessId)
         } catch {

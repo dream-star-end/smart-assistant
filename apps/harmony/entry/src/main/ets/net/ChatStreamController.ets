@@ -808,6 +808,23 @@ export class ChatStreamController {
     this.setState('DISCONNECTED', '已断开');
   }
 
+  resetAll(): void {
+    this.disconnect();
+    this.activeSessionId = '';
+    this.sessionMessages.clear();
+    this.streamingSessions.clear();
+    this.inFlightClientMsgIds.clear();
+    this.sessionAgentIds.clear();
+    this.sessionLastFrameSeq.clear();
+    this.sessionFrameClientMsgId.clear();
+    this.lastReconcileKeys.clear();
+    this.rawAssistantTextMap.clear();
+    this.thinkingStartMap.clear();
+    this.toolStartMap.clear();
+    this.lastStreamCheckpointAt.clear();
+    this.pendingParseMsgIds.clear();
+  }
+
   private destroySocketQuietly(): void {
     this.clearHandshakeTimer();
     this.clearFgProbeTimer();
@@ -2198,6 +2215,7 @@ export class ChatStreamController {
     const isServiceRestart: boolean = isServiceRestartCode(code);
     const isCompactInProgress: boolean = isCompactInProgressCode(code);
     if (isCompactInProgress) {
+      const compactHint: string = '正在整理长对话上下文，本次消息未送达，请几秒后点击重发';
       if (sessionId.length > 0) {
         const rawCmId: string = safeStr(frame.clientMessageId);
         const inFlightCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
@@ -2205,11 +2223,40 @@ export class ChatStreamController {
         if (cmId.length > 0) {
           this.clearAckTimer(cmId);
         }
+        const list: ChatMessage[] = this.getSessionList(sessionId);
+        let updatedUserMsgId: string = '';
+        for (let i: number = list.length - 1; i >= 0; i--) {
+          if (list[i].role !== 'user') {
+            continue;
+          }
+          if (cmId.length > 0) {
+            if (list[i].clientMessageId === cmId) {
+              if (list[i].status !== 'replied') {
+                list[i].status = 'error';
+                list[i].errorCode = code;
+                list[i].errorMessage = compactHint;
+                list[i].revision += 1;
+                list[i] = list[i].clone();
+                updatedUserMsgId = list[i].id;
+              }
+              break;
+            }
+          } else if (list[i].status === 'sending' || list[i].status === 'queued' || list[i].status === 'sent') {
+            list[i].status = 'error';
+            list[i].errorCode = code;
+            list[i].errorMessage = compactHint;
+            list[i].revision += 1;
+            list[i] = list[i].clone();
+            updatedUserMsgId = list[i].id;
+            break;
+          }
+        }
         this.streamingSessions.set(sessionId, false);
         this.inFlightClientMsgIds.delete(sessionId);
+        this.emitImmediately(sessionId, updatedUserMsgId);
       }
       if (this.listener !== null) {
-        this.listener.onTurnStatusChanged(sessionId, 'compacting', '正在整理长对话上下文，几秒后即可继续发送');
+        this.listener.onTurnStatusChanged(sessionId, 'compacting', compactHint);
       }
       return;
     }

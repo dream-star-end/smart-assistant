@@ -45,7 +45,7 @@ function sectionFor(category: string): PluginStoreSectionId {
 }
 
 export function installablePlugin(p: CodexNativePlugin): boolean {
-  return p.blocked === null && p.hasSkills === true && p.hasApps === false && p.hasMcp === false
+  return p.blocked === null && p.hasSkills === true && p.hasMcp === false
     && typeof p.version === "string" && !!p.version.trim();
 }
 

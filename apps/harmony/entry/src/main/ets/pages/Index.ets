@@ -1069,9 +1069,45 @@ struct Index {
   }
 
   private handleServerChange(newBaseUrl: string): void {
+    this.loadSessionSeq += 1;
+    this.searchSeq += 1;
+    if (this.searchTimerId !== -1) {
+      clearTimeout(this.searchTimerId);
+      this.searchTimerId = -1;
+    }
+    this.clearDisconnectBannerTimer();
+    this.showDisconnectBanner = false;
     this.api.abortAllRequests();
-    this.store.setBaseUrl(newBaseUrl);
-    this.stream.disconnect();
+    this.stream.resetAll();
+    clearAssistantParseCache();
+    this.prevStreamingBySession.clear();
+    this.sessions = [];
+    this.projects = [];
+    this.models = [];
+    this.hasMoreSessions = false;
+    this.loadingMoreSessions = false;
+    this.sessionsNextCursor = 0;
+    this.remoteSearchSessions = [];
+    this.isRemoteSearchActive = false;
+    this.messages = [];
+    this.activeSessionId = '';
+    this.changedMsgId = '';
+    this.messageTick += 1;
+    this.streaming = false;
+    this.turnStatus = '';
+    this.turnDetail = '';
+    this.pendingApprovalCount = 0;
+    this.applyServerChangeAsync(newBaseUrl);
+  }
+
+  private async applyServerChangeAsync(newBaseUrl: string): Promise<void> {
+    try {
+      await this.store.clearCaches();
+      await this.store.setActiveSessionId('');
+      await this.store.setBaseUrl(newBaseUrl);
+    } catch (_err) {
+      // Proceed with reconnect even if local cache cleanup had a partial failure
+    }
     this.workbenchReloadTick += 1;
     this.tasksRefreshTick += 1;
     this.syncWorkspaceData();

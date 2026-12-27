@@ -522,6 +522,15 @@ function dtoToMessage(dto: ChatMessageDto): ChatMessage {
   return m;
 }
 
+function originCacheTag(baseUrl: string): string {
+  const normalized: string = normalizeUrl(baseUrl).toLowerCase();
+  let hash: number = 2166136261;
+  for (let i: number = 0; i < normalized.length; i++) {
+    hash = ((hash ^ normalized.charCodeAt(i)) * 16777619) >>> 0;
+  }
+  return hash.toString(16);
+}
+
 export class ClarvyStore {
   private prefs: preferences.Preferences | null = null;
   private filesDir: string = '';
@@ -552,7 +561,8 @@ export class ClarvyStore {
     if (dir.length === 0 || sessionId.length === 0) {
       return '';
     }
-    return dir + '/msg_' + safeCacheFileId(sessionId) + '.json';
+    const originTag: string = originCacheTag(this.baseUrl);
+    return dir + '/msg_' + originTag + '_' + safeCacheFileId(sessionId) + '.json';
   }
 
   private async ensureMsgCacheDir(): Promise<boolean> {
@@ -894,7 +904,17 @@ export class ClarvyStore {
   }
 
   async setBaseUrl(url: string): Promise<void> {
-    this.baseUrl = normalizeUrl(url);
+    const nextUrl: string = normalizeUrl(url);
+    if (nextUrl !== this.baseUrl) {
+      if (this.pendingSaveTimerId !== -1) {
+        clearTimeout(this.pendingSaveTimerId);
+        this.pendingSaveTimerId = -1;
+      }
+      this.pendingSavePayloads.clear();
+      this.cachedMessagesMap.clear();
+      this.cachedSessions = [];
+    }
+    this.baseUrl = nextUrl;
     await this.putAndFlushString(KEY_BASE_URL, this.baseUrl);
   }
 

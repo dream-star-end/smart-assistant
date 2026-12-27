@@ -16,6 +16,7 @@ import time
 KEY = re.compile(r'[0-9]+-[a-f0-9]{40}')
 DIRECTORY = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
 GONE = (FileNotFoundError, ProcessLookupError)
+SKIP_HANDLE = (FileNotFoundError, ProcessLookupError, PermissionError)
 
 
 def require(condition):
@@ -63,7 +64,11 @@ def references(root, fd, device, protected):
 
     dev = f'{os.major(device):02x}:{os.minor(device):02x}'.encode()
     me = str(os.getpid())
-    pids = [name for name in os.listdir('/proc') if name.isdigit()]
+    try:
+        pids = [name for name in os.listdir('/proc') if name.isdigit()]
+    except PermissionError:
+        print('TSX retained: cannot read /proc', file=sys.stderr)
+        return None
     require(me in pids)
     for pid in pids:
         proc = '/proc/' + pid
@@ -90,7 +95,7 @@ def references(root, fd, device, protected):
                             inodes.add(st.st_ino)
                         if path == root or path.startswith(root + '/'):
                             paths.add(path)
-                except GONE:
+                except SKIP_HANDLE:
                     continue
             with open(proc + '/maps', 'rb') as maps:
                 for line in maps:
@@ -100,9 +105,10 @@ def references(root, fd, device, protected):
         except GONE:
             continue
         except PermissionError:
-            if os.path.exists(proc):
-                print('TSX retained: incomplete process visibility', file=sys.stderr)
+            if pid == me:
+                print('TSX retained: incomplete self process visibility', file=sys.stderr)
                 return None
+            continue
     if root in paths or os.fstat(fd).st_ino in inodes:
         return None
     return paths, inodes

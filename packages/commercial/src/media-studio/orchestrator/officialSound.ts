@@ -2,7 +2,7 @@
 // or director input may select a binary, workspace, remote tool or resource.
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { MediaProviderError } from '../providers/types.js'
 import { creativeJob, isSoundJob, type SoundJob } from './creativeContract.js'
@@ -28,7 +28,7 @@ const invoke: Call = (request, signal) => new Promise((resolve, reject) => {
   }, (err, stdout) => {
     // A provider response can contain signed download links. Never include
     // raw errors, stdout or stderr in task logs or browser messages.
-    if (err?.code === 75) return reject(new MediaProviderError('SOUND_BUSY', false, 'Sound 正在处理其他创作。'))
+    if (err?.code === 75) return reject(new MediaProviderError('SOUND_BUSY', true, 'Sound 正在处理其他创作。'))
     if (err) return reject(uncertain())
     try {
       const reply = JSON.parse(stdout) as Reply
@@ -100,8 +100,13 @@ export function withOfficialSound(
       await mkdir(dir, { recursive: true, mode: 0o700 })
       signal.throwIfAborted()
       const path = join(dir, key + '.dat')
+      let created = false
+      let callStarted = false
       try {
         await writeFile(path, '', { flag: 'wx', mode: 0o600 })
+        created = true
+        signal.throwIfAborted()
+        callStarted = true
         const response = await call(soundRequest(job), signal)
         signal.throwIfAborted()
         if (!response.ok || !response.audio || !response.sidecar) throw uncertain()
@@ -113,6 +118,10 @@ export function withOfficialSound(
         await writeFile(path, dat, { mode: 0o600 })
         return output
       } catch (err) {
+        const isBusy = err instanceof MediaProviderError && err.code === 'SOUND_BUSY'
+        if (created && (isBusy || !callStarted)) {
+          await unlink(path).catch(() => {})
+        }
         signal.throwIfAborted()
         if (err instanceof MediaProviderError) throw err
         throw uncertain()

@@ -408,7 +408,9 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
       return follow?.current === true && follow.isInteracting?.() !== true;
     };
     const onScroll = () => {
-      if (!isStickyAutoFollow()) {
+      if (isStickyAutoFollow()) {
+        lastViewportAnchorRef.current = null;
+      } else {
         lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
       }
       if (
@@ -419,7 +421,9 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
       }
     };
     el.addEventListener("scroll", onScroll, { passive: true });
-    if (!isStickyAutoFollow()) {
+    if (isStickyAutoFollow()) {
+      lastViewportAnchorRef.current = null;
+    } else {
       lastViewportAnchorRef.current = captureVisibleVirtualRowAnchor(el);
     }
     update(false);

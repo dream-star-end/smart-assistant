@@ -1271,8 +1271,8 @@ describe('Media Studio live director SSE stream & tool loop', () => {
       await add('gen_image', { mode: 'edit' }),
       await add('gen_image', { provider: 'gpt-image', model: 'nano3' }),
       await add('gen_video', { mode: 'r2v' }),
-      await add('gen_video', { model: 'veo-lite', durationSec: 5 }),
-      await add('gen_video', { model: 'omni-1.2-flash', durationSec: 16 }),
+      await add('gen_video', { model: 'veo-lite', durationSec: 11 }),
+      await add('gen_video', { model: 'omni-1.2-flash', durationSec: 20 }),
       await add('gen_video', { model: 'omni-1.2-flash', aspect: '1:1' }),
     ]) assert.equal(bad.ok, false, bad.summary)
     assert.equal(db.nodes.size, 0)
@@ -1296,7 +1296,7 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     }, ctx)
     for (const invalid of [
       await videoWithSource('i2v', ['image_end'], 8),
-      await videoWithSource('i2v', ['image', 'image_end'], 15),
+      await videoWithSource('i2v', ['image', 'image_end'], 20),
       await videoWithSource('t2v', ['image'], 6),
     ]) assert.equal(invalid.ok, false, invalid.summary)
     assert.equal(db.nodes.size, 1)
@@ -1368,7 +1368,7 @@ describe('Media Studio live director SSE stream & tool loop', () => {
       ({ sourceRef, sourcePort: 'image', targetRef, targetPort })
     const sources = [asset('A', a), asset('B', b)]
     for (const [port, seconds, error] of [
-      ['image_end', 15, /带尾帧/], ['image_ref', 6, /不能混接/], ['image', 6, /一个首帧/],
+      ['image_end', 20, /带尾帧/], ['image_ref', 6, /不能混接/], ['image', 6, /一个首帧/],
     ] as const) {
       const bad = await executeDirectorTool({ tool: 'apply_workflow_patch', args: {
         nodes: [...sources, shot('video', seconds)], edges: [wire('A', 'video', 'image'), wire('B', 'video', port)],
@@ -1739,6 +1739,87 @@ describe('Media Studio live director SSE stream & tool loop', () => {
     assert.equal(db.project.spent_credits, 0n)
   })
 
+  it('OCV5-1659 (P0-4): confirm mode allows deleting edges and draft/failed nodes without succeeded takes, while still blocking replace and succeeded-take node deletion', async () => {
+    const failedWithTakeId = 'aaaaaaaa-0010-4000-8000-000000000010'
+    const draftNodeId = 'aaaaaaaa-0011-4000-8000-000000000011'
+    const failedCleanId = 'aaaaaaaa-0012-4000-8000-000000000012'
+    const refEdgeId = 'cccccccc-0001-4000-8000-000000000001'
+    const db = createMemoryWorkflowDb({
+      nodes: [
+        makeNodeRow(P1_ID, 'source_asset', '参考图', { assetId: 'a1', mediaKind: 'image' }, 'succeeded'),
+        makeNodeRow(VID1_ID, 'gen_video', '视频草稿', { prompt: '推进' }, 'idle'),
+        makeNodeRow(draftNodeId, 'gen_image', '多余草稿', { prompt: '草稿' }, 'idle'),
+        makeNodeRow(failedCleanId, 'gen_image', '失败草稿', { prompt: '重试' }, 'failed'),
+        makeNodeRow(failedWithTakeId, 'gen_image', '曾成功节点', { prompt: '已出图' }, 'failed'),
+      ],
+      edges: [makeEdgeRow(refEdgeId, P1_ID, 'image', VID1_ID, 'image_ref')],
+    })
+    db.takes.set('bbbbbbbb-0001-4000-8000-000000000001', {
+      id: 'bbbbbbbb-0001-4000-8000-000000000001',
+      project_id: PROJECT_ID,
+      owner_kind: 'bible',
+      owner_id: failedWithTakeId,
+      version: 1,
+      provider: 'flow-image',
+      model: 'nano3',
+      op: 'image.generate',
+      status: 'succeeded',
+      blob_sha: 'a'.repeat(64),
+      cost_credits: '10',
+      provider_ref: null,
+      qa: null,
+      meta: {},
+      error_code: null,
+      created_at: new Date(),
+    })
+    const store = new StudioWorkflowStore(db.pool)
+    const ctx = { pool: db.pool, store, userId: USER_ID, projectId: PROJECT_ID, confirmBeforeRun: true }
+
+    // Swapping image_ref edge -> image edge via deleteEdgeIds + edges must succeed in confirm mode
+    const swapEdge = await executeDirectorTool(
+      {
+        tool: 'apply_workflow_patch',
+        args: {
+          deleteEdgeIds: [refEdgeId],
+          edges: [{ sourceNodeId: P1_ID, sourcePort: 'image', targetNodeId: VID1_ID, targetPort: 'image' }],
+        },
+      },
+      ctx,
+    )
+    assert.equal(swapEdge.ok, true, swapEdge.summary)
+    assert.equal(db.edges.has(refEdgeId), false)
+    assert.ok([...db.edges.values()].some((e) => e.target_node_id === VID1_ID && e.target_port === 'image'))
+
+    // Deleting idle (draft) and failed nodes without succeeded takes must succeed
+    const delDrafts = await executeDirectorTool(
+      { tool: 'apply_workflow_patch', args: { deleteNodeIds: [draftNodeId, failedCleanId] } },
+      ctx,
+    )
+    assert.equal(delDrafts.ok, true, delDrafts.summary)
+    assert.equal(db.nodes.has(draftNodeId), false)
+    assert.equal(db.nodes.has(failedCleanId), false)
+
+    // Deleting a node with succeeded status OR a historical succeeded take must still be blocked
+    const delSucceeded = await executeDirectorTool(
+      { tool: 'apply_workflow_patch', args: { deleteNodeIds: [P1_ID] } },
+      ctx,
+    )
+    assert.equal(delSucceeded.ok, false)
+    assert.equal(db.nodes.has(P1_ID), true)
+
+    const delWithTake = await executeDirectorTool(
+      { tool: 'apply_workflow_patch', args: { deleteNodeIds: [failedWithTakeId] } },
+      ctx,
+    )
+    assert.equal(delWithTake.ok, false)
+    assert.equal(db.nodes.has(failedWithTakeId), true)
+
+    // Full replace and paid execution remain blocked
+    assert.equal((await executeDirectorTool({ tool: 'apply_workflow_patch', args: { replace: true } }, ctx)).ok, false)
+    assert.equal((await executeDirectorTool({ tool: 'run_workflow_nodes', args: { nodeId: VID1_ID } }, ctx)).ok, false)
+    assert.equal(db.tasks.size, 0)
+  })
+
   it('OCV5-1572: partial no-op config changes and stale dirty-run replays never schedule an extra take', async () => {
     const db = createMemoryWorkflowDb({
       nodes: [
@@ -2067,8 +2148,22 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     assert.equal(db.project.spent_credits, 10n)
     assert.equal(db.project.reserved_credits, 0n)
 
-    // 1b. Concurrent pending >= 6 queue protection still rejects with STUDIO_AUDIO_BUSY (retryable)
-    db.audioUsage.pending = 6
+    // 1b. Concurrent pending >= 24 queue protection rejects with STUDIO_AUDIO_BUSY (retryable), while < 24 (e.g. 8-shot batch) passes
+    db.audioUsage.pending = 23
+    const ttsAllowedRun = await enqueueWorkflowRun({
+      pool: db.pool,
+      store,
+      providers: emptyProviders,
+      userId: USER_ID,
+      projectId: PROJECT_ID,
+      mode: 'single',
+      nodeId: ttsId,
+    })
+    await executeWorkflowNodeTask(deps, db.leaseTask(ttsAllowedRun.taskIds[0]!), new AbortController().signal)
+    assert.equal(db.audioUsage.mine, 12)
+    assert.equal(db.audioUsage.total, 62)
+
+    db.audioUsage.pending = 24
     const ttsBusyRun = await enqueueWorkflowRun({
       pool: db.pool,
       store,
@@ -2096,7 +2191,7 @@ describe('OCV5-1520 Media Studio workflow safety, billing, validation & lockless
     })
     const qaTask = db.leaseTask(qaRun.taskIds[0]!)
     await executeWorkflowNodeTask(deps, qaTask, new AbortController().signal)
-    assert.equal(db.project.spent_credits, 28n, 'qa_inspect must book actual Grok charge on top of prior 10n')
+    assert.equal(db.project.spent_credits, 38n, 'qa_inspect must book actual Grok charge on top of prior 20n')
     assert.equal(db.project.reserved_credits, 0n, 'qa_inspect must release its reservation')
     assert.equal(db.nodes.get(qaId)?.output_data?.costCredits, '18')
   })
@@ -4446,7 +4541,7 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
       const sha2 = 'd'.repeat(64)
       const sha3 = 'e'.repeat(64)
 
-      const runCase = async (keepVideoAudio: boolean) => {
+      const runCase = async (keepVideoAudio: boolean, clipAudioGainDb?: number) => {
         const db = createMemoryWorkflowDb()
         const store = new StudioWorkflowStore(db.pool)
         const v1 = '88888888-0001-4000-8000-000000000001'
@@ -4470,7 +4565,7 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
                 subtitles: 'none',
                 transition: 'cut',
                 keepVideoAudio,
-                clipAudioGainDb: -16,
+                ...(clipAudioGainDb !== undefined ? { clipAudioGainDb } : {}),
               },
             },
           ],
@@ -4577,7 +4672,7 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
         return { spec: captured.spec, probedFiles }
       }
 
-      const enabled = await runCase(true)
+      const enabled = await runCase(true, -16)
       assert.deepEqual(
         enabled.probedFiles,
         ['v1.mp4', 'v2.mp4', 'final.mp4'],
@@ -4610,10 +4705,18 @@ describe('OCV5-1604 Media Studio compose_cut engine upgrades', () => {
       )
       assert.match(graph, /aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo\[aout\]/)
 
-      const disabled = await runCase(false)
+      const disabled = await runCase(false, -16)
       assert.deepEqual(disabled.probedFiles, ['final.mp4'], 'disabled keepVideoAudio must not probe clips')
       assert.equal(disabled.spec.clipAudioGainDb, undefined)
       assert.equal(disabled.spec.clips.some((c) => c.hasAudio), false)
+
+      // OCV5-1659 (P1-3): keepVideoAudio allows clipAudioGainDb up to 0 dB, clamps >0 to 0, and defaults omitted to -18
+      const zeroDb = await runCase(true, 0)
+      assert.equal(zeroDb.spec.clipAudioGainDb, 0)
+      const clampedZero = await runCase(true, 6)
+      assert.equal(clampedZero.spec.clipAudioGainDb, 0)
+      const defaultDb = await runCase(true)
+      assert.equal(defaultDb.spec.clipAudioGainDb, -18)
     } finally {
       await rm(tmp, { recursive: true, force: true })
     }

@@ -17,13 +17,26 @@ export function pickVisual(
   config: Record<string, unknown>,
 ) {
   const kind = kindOf(op)
-  const pinned = id(config.provider) || id(config.model)
+  const candidates = providers.candidates(kind, op, user, { includeOffline: true })
+  const pinned = Boolean(id(config.provider) || id(config.model))
   const providerId = pinned ? id(config.provider) : id(settings[kind + 'Provider'])
   const model = pinned ? id(config.model) : id(settings[kind + 'Model'])
-  const provider = providers.candidates(kind, op, user, { includeOffline: true })
-    .find(p => (!providerId || p.id === providerId) && supportsOp(p, op, model || undefined))
-  if (!provider) return null
-  return { provider, model: model || defaultModelFor(provider, op)?.id }
+  const exact = candidates.find(
+    (p) => (!providerId || p.id === providerId) && supportsOp(p, op, model || undefined),
+  )
+  if (exact) return { provider: exact, model: model || defaultModelFor(exact, op)?.id }
+  if (pinned) return null
+  // Unpinned node: if the project default only lacks support for this sub-op
+  // (e.g. image.edit / video.extend), fall back to a compatible provider/model.
+  const sameProvider = providerId
+    ? candidates.find((p) => p.id === providerId && supportsOp(p, op))
+    : undefined
+  if (sameProvider) return { provider: sameProvider, model: defaultModelFor(sameProvider, op)?.id }
+  const configured = providerId ? providers.get(providerId) : undefined
+  if (configured && supportsOp(configured, op, model || undefined)) return null
+  const fallback = candidates[0]
+  if (!fallback) return null
+  return { provider: fallback, model: defaultModelFor(fallback, op)?.id }
 }
 
 export function videoLimits(model?: ModelInfo, endFrame = false) {
@@ -36,16 +49,27 @@ export function videoLimits(model?: ModelInfo, endFrame = false) {
 
 export function clipDuration(value: unknown, model?: ModelInfo, endFrame = false) {
   const { min, max, step } = videoLimits(model, endFrame)
-  const duration = value === undefined || value === null || value === ''
-    ? Math.max(min, Math.min(max, step === 2 ? 6 : 5)) : Number(value)
-  if (!Number.isInteger(duration) || duration < min || duration > max || (duration - min) % step) {
+  if (value === undefined || value === null || value === '') {
+    const def = Math.max(min, Math.min(max, step === 2 ? 6 : 5))
+    const aligned = def <= min ? min : min + Math.ceil((def - min) / step) * step
+    const maxAligned = min + Math.floor((max - min) / step) * step
+    return Math.min(maxAligned, Math.max(min, aligned))
+  }
+  const duration = typeof value === 'boolean' ? Number.NaN : Number(value)
+  const rule = model?.pricing
+  const rawMax = rule && 'maxSec' in rule ? rule.maxSec ?? 15 : 15
+  const hardMax = Math.max(max, rawMax) + step
+  if (!Number.isFinite(duration) || duration <= 0 || duration > hardMax) {
     const range = step === 1 ? min + '–' + max : Array.from(
       { length: Math.floor((max - min) / step) + 1 }, (_, i) => min + i * step,
     ).join('、')
     throw new HttpError(400, 'INVALID_INPUT', '视频时长 ' + String(value) + 's 不可用，' +
       (endFrame ? '带尾帧时' : '') + '请选择 ' + range + ' 秒')
   }
-  return duration
+  const whole = Math.ceil(duration)
+  const aligned = whole <= min ? min : min + Math.ceil((whole - min) / step) * step
+  const maxAligned = min + Math.floor((max - min) / step) * step
+  return Math.min(maxAligned, Math.max(min, aligned))
 }
 
 export function validateVisual(
@@ -92,8 +116,7 @@ export function validateVisual(
   const model = picked?.provider.models().find(m => m.id === picked.model)
   if (last && model?.id === 'muse-video') error('Muse 不支持指定尾帧，请改选支持首尾帧的模型')
   if (!image) clipDuration(config.durationSec, model, last)
-  if (providers && !picked && (id(config.model) || id(config.provider) ||
-      id(settings[kindOf(op) + 'Model']) || id(settings[kindOf(op) + 'Provider']))) {
+  if (providers && !picked && (id(config.model) || id(config.provider))) {
     error('指定模型不可用或不支持 ' + op + '，请重新选择模型')
   }
   if (director && picked?.provider.status(user).state === 'offline') {
@@ -106,8 +129,19 @@ export function validateVisual(
       flowVideoControls(config.model))) {
     error('Flow 的首尾帧与 image_ref 不能混接。要固定起点，请先用参考图制作首帧，只接 image；仅锁定身份请用 r2v。')
   }
-  if (config.aspect && !['16:9', '9:16', ...(flowVideo ? [] : ['1:1'])].includes(String(config.aspect))) {
-    error(flowVideo ? 'Flow 视频仅支持 16:9 或 9:16' : '画幅仅支持 16:9、9:16 或 1:1')
+  const allowedAspects = image
+    ? ['16:9', '9:16', '1:1', '4:3', '3:4']
+    : flowVideo
+      ? ['16:9', '9:16']
+      : ['16:9', '9:16', '1:1']
+  if (config.aspect && !allowedAspects.includes(String(config.aspect))) {
+    error(
+      image
+        ? '图片画幅仅支持 16:9、9:16、1:1、4:3 或 3:4'
+        : flowVideo
+          ? 'Flow 视频仅支持 16:9 或 9:16'
+          : '画幅仅支持 16:9、9:16 或 1:1',
+    )
   }
   if (model?.maxSources && sources > model.maxSources && (director || image || flowVideoControls(model.id))) {
     error('当前模型最多可接入 ' + model.maxSources + ' 张图片，请减少参考图')

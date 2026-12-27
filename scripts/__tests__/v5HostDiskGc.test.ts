@@ -313,13 +313,45 @@ from unittest.mock import patch
 main = runpy.run_path(sys.argv[1])['main']
 root, plan, protected, busy = sys.argv[2:]
 open(protected, 'wb').close()
-real = os.listdir
-with open(busy, 'rb'), patch('os.listdir', lambda p: [str(os.getpid())] if p == '/proc' else real(p)):
+real_listdir = os.listdir
+real_readlink = os.readlink
+def listdir_with_foreign(p):
+    if p == '/proc':
+        return ['999999', str(os.getpid())]
+    if p == '/proc/999999/fd':
+        raise PermissionError(13, 'Permission denied', p)
+    return real_listdir(p)
+def readlink_with_foreign(p):
+    if p.startswith('/proc/999999/'):
+        raise PermissionError(13, 'Permission denied', p)
+    return real_readlink(p)
+with open(busy, 'rb'), patch('os.listdir', listdir_with_foreign), patch('os.readlink', readlink_with_foreign):
     main('plan', root, '360', plan, protected)
     main('apply', root, '360', plan, protected)
 `, path.join(root, 'scripts/lib/v5_disk_gc_tsx.py'), dir, path.join(sb.base, 'plan'), path.join(sb.base, 'protected'), busy])
-    assert.equal(existsSync(leaf), false)
-    assert.ok(existsSync(busy))
+    assert.equal(existsSync(leaf), false, 'unreadable foreign PID must be skipped instead of aborting the batch')
+    assert.ok(existsSync(busy), 'busy file held by readable PID must still be protected')
+
+    // If /proc root itself cannot be listed, bail out safely and retain candidates.
+    const leaf2 = cache(101)
+    writeFileSync(leaf2, 'retain-on-unreadable-proc-root')
+    utimesSync(leaf2, old, old)
+    execFileSync('python3', ['-IB', '-c', `
+import os, runpy, sys
+from unittest.mock import patch
+main = runpy.run_path(sys.argv[1])['main']
+root, plan, protected = sys.argv[2:]
+open(protected, 'wb').close()
+real_listdir = os.listdir
+def deny_proc_root(p):
+    if p == '/proc':
+        raise PermissionError(13, 'Permission denied', p)
+    return real_listdir(p)
+with patch('os.listdir', deny_proc_root):
+    main('plan', root, '360', plan, protected)
+    main('apply', root, '360', plan, protected)
+`, path.join(root, 'scripts/lib/v5_disk_gc_tsx.py'), dir, path.join(sb.base, 'plan-proc-denied'), path.join(sb.base, 'protected')])
+    assert.ok(existsSync(leaf2), 'unreadable /proc root must retain all TSX files')
   })
 
   test('exits 75 (SAFE_SKIP) with zero deletions when cutover-survivor.state is not committed', () => {

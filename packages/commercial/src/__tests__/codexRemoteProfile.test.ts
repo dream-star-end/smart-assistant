@@ -5,7 +5,7 @@ import { modelReasoningPolicy } from '@openclaude/protocol'
 import { randomUUID } from 'node:crypto'
 import { withRemoteCodexTurnOptions } from '../ws/bridge/connectionAuthority.js'
 import { toProtocolDescriptor } from '../ws/bridge/authorityCatalog.js'
-import { projectCodexRemoteCapabilities, remoteCodexOptionsForProbe } from '../account-pool/codexRemoteProfile.js'
+import { projectCodexRemoteCapabilities, readRemoteCodexOptions, remoteCodexOptionsForProbe } from '../account-pool/codexRemoteProfile.js'
 import { parseCapabilityProfile } from '../billing/modelCatalog.js'
 
 // Actual node model/list records from the OCV5-746 rollout, not platform seed models.
@@ -107,4 +107,67 @@ test('OCV5-1620: bridge binds per-turn options without changing the canonical ro
   assert.equal(descriptor.capabilityProfile.codexServiceTier, undefined)
   assert.equal(descriptor.capabilityProfile.codexTurnEffort, undefined)
   assert.deepEqual(descriptor.supportedEfforts, ['medium', 'xhigh', 'max'])
+})
+
+test('OCV5-1659: readRemoteCodexOptions isolates bad probes and prefers healthy active current-driver pool over degraded or old-driver rows', async () => {
+  const makeProbe = (cliVersion = '0.180.0', extra: Record<string, unknown> = {}) => ({
+    schemaVersion: 4, driverId: 'codex', engineId: 'codex', driverVersion: '1.0.0', cliVersion,
+    source: 'codex-app-server:model/list', freshness: 'cli-observed', authPresent: true, accountObserved: true,
+    observedAt: new Date().toISOString(), planType: 'pro', cliSha256: 'b'.repeat(64), rawResponseSha256: 'c'.repeat(64),
+    models: ['gpt-6.3-astra', 'gpt-6.2-sol'].map(upstreamModelId => ({
+      upstreamModelId, displayName: upstreamModelId, defaultEffort: 'medium', supportsAdaptiveThinking: false,
+      supportsVision: true, supportedEfforts: ['low', 'medium', 'high', 'xhigh', 'max', 'persistent', 'ultra'],
+    })),
+    ...extra,
+  })
+  const id = 'gpt-6.3-astra-remote'
+  const fullOptions = { ultra: true, persistent: true, service_tiers: ['fast'] }
+  const mockPool = (rows: Array<Record<string, unknown>>) => ({
+    query: async (sql: string) => {
+      assert.match(sql, /p\.status = 'active' AND n\.status = 'active'\) AS healthy_active/)
+      return { rows }
+    },
+  }) as never
+
+  // 1. Degraded node (older CLI / missing model) must not strip healthy active pool options.
+  const withDegraded = await readRemoteCodexOptions(mockPool([
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: true, probe: makeProbe('0.180.0') },
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: false, probe: makeProbe('0.177.2') },
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: false, probe: makeProbe('0.180.0', { authPresent: false }) },
+  ]), [id])
+  assert.deepEqual(withDegraded.get(id), fullOptions)
+
+  // 2. Rolling-upgrade old-driver node must not clear healthy active pool options.
+  const withOldDriver = await readRemoteCodexOptions(mockPool([
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: true, probe: makeProbe('0.180.0') },
+    { id, upstream: 'gpt-6.3-astra', current_driver: false, healthy_active: true, probe: makeProbe('0.177.2') },
+  ]), [id])
+  assert.deepEqual(withOldDriver.get(id), fullOptions)
+
+  // 3. Corrupt/malformed probe_snapshot row must be isolated with try/catch instead of throwing or clearing options.
+  const withBadProbe = await readRemoteCodexOptions(mockPool([
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: true, probe: { invalid: 'snapshot' } },
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: true, probe: null },
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: true, probe: makeProbe('0.180.0') },
+  ]), [id])
+  assert.deepEqual(withBadProbe.get(id), fullOptions)
+
+  // 4. Intersection still applies across multiple healthy active current-driver nodes.
+  const healthyIntersection = await readRemoteCodexOptions(mockPool([
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: true, probe: makeProbe('0.180.0') },
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: true, probe: makeProbe('0.177.2') },
+  ]), [id])
+  assert.deepEqual(healthyIntersection.get(id), { ultra: false, persistent: false, service_tiers: ['fast'] })
+
+  // 5. Fallback to degraded pool only when zero healthy active candidates exist; empty when all unusable.
+  const degradedOnly = await readRemoteCodexOptions(mockPool([
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: false, probe: makeProbe('0.177.2') },
+  ]), [id])
+  assert.deepEqual(degradedOnly.get(id), { ultra: false, persistent: false, service_tiers: ['fast'] })
+
+  const noneUsable = await readRemoteCodexOptions(mockPool([
+    { id, upstream: 'gpt-6.3-astra', current_driver: false, healthy_active: true, probe: makeProbe('0.180.0') },
+    { id, upstream: 'gpt-6.3-astra', current_driver: true, healthy_active: true, probe: 'corrupt' },
+  ]), [id])
+  assert.equal(noneUsable.has(id), false)
 })

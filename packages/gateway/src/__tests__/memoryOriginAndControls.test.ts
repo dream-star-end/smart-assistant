@@ -13,6 +13,7 @@ import { parseAutoDreamPolicy } from '../autoDreamPolicy.js'
 import { matchMemorySource, retireMemorySource, verifiedMemoryOrigin } from '../memoryProvenance.js'
 import { GatewayRuntimeState } from '../gatewayRuntimeState.js'
 import { installMemoryControlsPort } from '../memoryTurnObserver.js'
+import { handleClientSessionsHttp, type ClientSessionsHttpIo } from '../routes/clientSessions.js'
 GatewayRuntimeState.installFeaturePorts()
 installMemoryControlsPort()
 
@@ -106,4 +107,70 @@ it('a revoked and re-enabled learning grant cannot consume a previous queued sou
   assert.equal((await loadAutoDreamQueue({ ...key, learningEpoch: next, limit: 5 })).sources.length, 0)
   assert.equal((await loadAutoDreamQueue({ ...key, limit: 5 })).sources.length, 0)
   assert.deepEqual(parseAutoDreamPolicy({ ...model, learningEpoch: 'bad' }), { enabled: false })
+})
+
+it('DELETE /api/sessions/:id preserves long-term memory by default and retires only when retireMemories=1/true', async () => {
+  const db = await getSessionsDb()
+  const seedDerivedMemory = async (agentId: string, peerId: string, file: string, snippet: string) => {
+    const mem = new MemoryDir(agentId)
+    const sessionKey = `local-${peerId}`
+    db.prepare('INSERT INTO client_sessions(id,user_id,agent_id,created_at,last_at,updated_at) VALUES(?,?,?,1,1,1)')
+      .run(peerId, owner, agentId)
+    await indexTurn(sessionKey, 1, snippet, 'ok')
+    const markerSeq = await recordAutoDreamSuccessfulSession({
+      agentId, sessionId: sessionKey, channel: 'webchat', completedAt: Date.now(),
+      source: { userId: owner, projectId: null, turnIdx: 1, userHash: sha256Hex(snippet), peerId },
+    })
+    const svc = new AutoDreamService({
+      policyClient: { get: async () => model } as never,
+      runModel: async () => JSON.stringify({
+        upserts: [{ file, type: 'user', name: file, description: snippet, body: snippet, evidence: snippet }],
+        deletes: [],
+        summary: '',
+      }),
+    })
+    await svc.maybeSchedule({
+      agentId, userId: owner, channel: 'webchat', sessionKey, markerSeq, userText: snippet, assistantText: 'ok',
+    })
+    assert.ok(await mem.read(file), `expected ${file} to be written`)
+    return mem
+  }
+
+  const deleteViaHttp = (peerId: string, query = '') => new Promise<{ status: number; body: unknown }>(resolve => {
+    const io = {
+      getUserId: () => owner,
+      advisorConfigStore: () => ({ deleteSession: async () => {} }),
+      sendJson: (_res: ServerResponse, status: number, body: unknown) => resolve({ status, body }),
+    } as unknown as ClientSessionsHttpIo
+    const handled = handleClientSessionsHttp(
+      io,
+      { method: 'DELETE' } as IncomingMessage,
+      {} as ServerResponse,
+      new URL(`http://localhost/api/sessions/${peerId}${query}`),
+    )
+    assert.equal(handled, true)
+  })
+
+  const mem1 = await seedDerivedMemory('del-keep-1', 'sess-keep-mem-1', 'keep-on-delete.md', '默认删聊天保留长期记忆_独特片段A')
+  const resDefault = await deleteViaHttp('sess-keep-mem-1')
+  assert.deepEqual(resDefault, { status: 200, body: { ok: true } })
+  assert.ok(await mem1.read('keep-on-delete.md'), 'default session delete must preserve active long-term memory')
+  assert.equal(await mem1.readPaused('keep-on-delete.md'), null)
+
+  const mem2 = await seedDerivedMemory('del-keep-2', 'sess-keep-mem-2', 'keep-on-false.md', '显式关闭retireMemories保留长期记忆_独特片段B')
+  const resFalse = await deleteViaHttp('sess-keep-mem-2', '?retireMemories=false')
+  assert.deepEqual(resFalse, { status: 200, body: { ok: true } })
+  assert.ok(await mem2.read('keep-on-false.md'))
+
+  const mem3 = await seedDerivedMemory('del-retire-1', 'sess-retire-mem-1', 'retire-on-1.md', '显式传参retireMemories=1暂停记忆_独特片段C')
+  const resOne = await deleteViaHttp('sess-retire-mem-1', '?retireMemories=1')
+  assert.deepEqual(resOne, { status: 200, body: { ok: true } })
+  assert.equal(await mem3.read('retire-on-1.md'), null)
+  assert.ok(await mem3.readPaused('retire-on-1.md'))
+
+  const mem4 = await seedDerivedMemory('del-retire-2', 'sess-retire-mem-2', 'retire-on-true.md', '显式传参retireMemories=true暂停记忆_独特片段D')
+  const resTrue = await deleteViaHttp('sess-retire-mem-2', '?retireMemories=true')
+  assert.deepEqual(resTrue, { status: 200, body: { ok: true } })
+  assert.equal(await mem4.read('retire-on-true.md'), null)
+  assert.ok(await mem4.readPaused('retire-on-true.md'))
 })

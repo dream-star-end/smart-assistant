@@ -844,8 +844,8 @@ public final class ClarvyStore {
         }
     }
 
-    public void shutdown() {
-        recentMessagesCache.evictAll();
+    public void flushPendingSavesSync() {
+        List<String> keysToFlush;
         synchronized (saveLock) {
             for (ScheduledFuture<?> f : pendingMessageFutures.values()) {
                 if (f != null) {
@@ -853,9 +853,25 @@ public final class ClarvyStore {
                 }
             }
             pendingMessageFutures.clear();
-            pendingMessageSaves.clear();
+            if (pendingMessageSaves.isEmpty()) {
+                return;
+            }
+            keysToFlush = new ArrayList<String>(pendingMessageSaves.keySet());
         }
+        for (int i = 0; i < keysToFlush.size(); i++) {
+            flushPendingMessageSave(keysToFlush.get(i));
+        }
+    }
+
+    public void shutdown() {
+        flushPendingSavesSync();
+        recentMessagesCache.evictAll();
         ioExecutor.shutdown();
+        try {
+            ioExecutor.awaitTermination(500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // --- File I/O Helpers (Java 8 & API 24 compatible) ---

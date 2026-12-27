@@ -1207,10 +1207,30 @@ export async function executeDirectorTool(
       const current = await store.getGraph(userId, projectId)
       const aliasToId = ctx.aliasToId ?? buildNodeAliasMap(current.nodes).aliasToId
       const existingIds = new Set(current.nodes.map((n) => n.id))
-      if (ctx.confirmBeforeRun && existingIds.size && (replace ||
-        (Array.isArray(args.deleteNodeIds) && args.deleteNodeIds.length) ||
-        (Array.isArray(args.deleteEdgeIds) && args.deleteEdgeIds.length))) {
-        return { ok: false, summary: '本项目需要确认，不能直接替换或删除已有画布。请改用原节点 id 更新参数，或提供替换预览卡。' }
+      const explicitDeleteNodeIds = Array.isArray(args.deleteNodeIds)
+        ? args.deleteNodeIds
+            .map((x) => resolveAliasOrUuid(x, aliasToId))
+            .filter((x): x is string => Boolean(x))
+        : []
+      if (ctx.confirmBeforeRun && existingIds.size) {
+        if (replace) {
+          return { ok: false, summary: '本项目需要确认，不能直接替换已有画布。请改用原节点 id 更新参数，或提供替换预览卡。' }
+        }
+        const currentById = new Map(current.nodes.map((n) => [n.id, n]))
+        const deletingExisting = explicitDeleteNodeIds.filter((id) => currentById.has(id))
+        if (deletingExisting.length > 0) {
+          let hasSucceededOutput = deletingExisting.some((id) => {
+            const node = currentById.get(id)!
+            return node.status === 'succeeded' || Boolean(node.activeTakeId)
+          })
+          if (!hasSucceededOutput) {
+            const deletingTakes = await loadTakesForOwners(pool, projectId, deletingExisting)
+            hasSucceededOutput = deletingTakes.some((t) => t.status === 'succeeded')
+          }
+          if (hasSucceededOutput) {
+            return { ok: false, summary: '本项目需要确认，不能直接删除已产生成功产物的节点。请改用原节点 id 更新参数，或提供替换预览卡。' }
+          }
+        }
       }
       const idByRef = new Map<string, string>()
 
@@ -1281,11 +1301,6 @@ export async function executeDirectorTool(
         }
         proposedEdges.push({ sourceNodeId, sourcePort, targetNodeId, targetPort })
       }
-      const explicitDeleteNodeIds = Array.isArray(args.deleteNodeIds)
-        ? args.deleteNodeIds
-            .map((x) => resolveAliasOrUuid(x, aliasToId))
-            .filter((x): x is string => Boolean(x))
-        : []
       const deleteNodeIds = [
         ...(replace ? current.nodes.map((n) => n.id) : []),
         ...explicitDeleteNodeIds,

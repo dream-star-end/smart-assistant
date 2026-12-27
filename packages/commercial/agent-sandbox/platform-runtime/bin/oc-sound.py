@@ -19,7 +19,7 @@ HOST = "/home/agent/.local/bin/host"
 LIVE = "/opt/openclaude/openclaude-v5-selfhost-live/scripts/host/oc-sound.mjs"
 # The operator's existing host transport is the authority. No daemon, generic
 # host API or shell command construction from user input. stdin is data only.
-COMMAND = f"test -f {LIVE} && /usr/bin/flock -n -E 75 {LIVE} /usr/bin/node {LIVE}"
+COMMAND = f"test -f {LIVE} && /usr/bin/flock -w 15 -E 75 {LIVE} /usr/bin/node {LIVE}"
 PRECALL = {"OWNER_ONLY", "NOT_LIVE", "SOUND_UNAVAILABLE", "SKILL_UNAVAILABLE",
            "TOOL_UNAVAILABLE", "SOUND_DISABLED", "BAD_REQUEST", "BUSY", "NO_THREAD"}
 
@@ -89,7 +89,10 @@ def generate(job, session, take, root=HOME, invoke=host_call):
         response = invoke(job)
     except SoundError as exc:
         if str(exc) in PRECALL:
-            folder.rmdir()
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
         raise
     audio = base64.b64decode(response["audio"], validate=True)
     sidecar = base64.b64decode(response["sidecar"], validate=True)

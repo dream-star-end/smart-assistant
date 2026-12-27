@@ -8,7 +8,10 @@ import {
   extractOutlineAnchors,
   hasEnoughRoomForOutlineRail,
   OUTLINE_RAIL_MIN_SCROLLER_WIDTH,
+  QuietOutlineRail,
   summarizeOutlineSentence,
+  useStableOutlineAnchors,
+  type OutlineAnchor,
 } from "./QuietOutlineRail";
 import type { RenderItem } from "./types";
 
@@ -198,6 +201,78 @@ describe("U5: MessageList 右缘静默目录导览与单 Writer 跳转", () => {
 
       expect(screen.queryByTestId("quiet-outline-rail")).toBeNull();
     } finally {
+      scroller.remove();
+    }
+  });
+
+  it("流式追加正文（无新标题/新回合）时稳定 anchors 引用、不反复拆装 scroll 监听，且首次同步经 rAF 合并避免强制回流", () => {
+    const queued: FrameRequestCallback[] = [];
+    const origRaf = globalThis.requestAnimationFrame;
+    const origCancel = globalThis.cancelAnimationFrame;
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+      queued.push(cb);
+      return queued.length;
+    }) as typeof requestAnimationFrame;
+    globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+
+    const scroller = document.createElement("div");
+    mockScrollerWidth(scroller, 1080);
+    document.body.appendChild(scroller);
+
+    const addSpy = vi.spyOn(scroller, "addEventListener");
+    const removeSpy = vi.spyOn(scroller, "removeEventListener");
+    const rectSpy = vi.spyOn(scroller, "getBoundingClientRect");
+
+    const seenAnchors: Array<readonly OutlineAnchor[]> = [];
+    function AnchorProbe({ renderItems }: { renderItems: readonly RenderItem[] }) {
+      const anchors = useStableOutlineAnchors(renderItems);
+      seenAnchors.push(anchors);
+      return (
+        <QuietOutlineRail
+          renderItems={renderItems}
+          scrollParent={scroller}
+          onJumpToAnchor={() => {}}
+        />
+      );
+    }
+
+    const buildItems = (assistantText: string): RenderItem[] => [
+      makeSingleItem(makeMsg("u1", "user", "输出完整架构报告"), 0),
+      makeSingleItem(makeMsg("a1", "assistant", assistantText), 1),
+    ];
+
+    try {
+      const baseText = "## 背景\n第一段\n## 方案\n第二段\n## 验证\n第三段";
+      const { rerender } = render(<AnchorProbe renderItems={buildItems(baseText)} />);
+
+      // 首次挂载仅注册一次 scroll 监听，且不在 useEffect 内同步读 getBoundingClientRect
+      const scrollAdds = () => addSpy.mock.calls.filter(([evt]) => evt === "scroll").length;
+      const scrollRemoves = () => removeSpy.mock.calls.filter(([evt]) => evt === "scroll").length;
+      expect(scrollAdds()).toBe(1);
+      expect(scrollRemoves()).toBe(0);
+      expect(rectSpy).not.toHaveBeenCalled();
+
+      // 连续流式追加正文（无新标题）：anchors 引用保持完全一致，不拆装 scroll 监听
+      rerender(<AnchorProbe renderItems={buildItems(`${baseText}\n继续流式输出正文 token 1`)} />);
+      rerender(<AnchorProbe renderItems={buildItems(`${baseText}\n继续流式输出正文 token 1 token 2`)} />);
+      expect(seenAnchors).toHaveLength(3);
+      expect(seenAnchors[1]).toBe(seenAnchors[0]);
+      expect(seenAnchors[2]).toBe(seenAnchors[0]);
+      expect(scrollAdds()).toBe(1);
+      expect(scrollRemoves()).toBe(0);
+
+      // 当真正出现新标题时，anchors 引用才更新
+      rerender(<AnchorProbe renderItems={buildItems(`${baseText}\n## 新章节\n补充说明`)} />);
+      expect(seenAnchors[3]).not.toBe(seenAnchors[0]);
+      expect(seenAnchors[3]).toHaveLength(5);
+
+      // rAF 触发后才执行布局读取
+      expect(queued.length).toBeGreaterThan(0);
+      queued.shift()?.(16);
+      expect(rectSpy).toHaveBeenCalled();
+    } finally {
+      globalThis.requestAnimationFrame = origRaf;
+      globalThis.cancelAnimationFrame = origCancel;
       scroller.remove();
     }
   });

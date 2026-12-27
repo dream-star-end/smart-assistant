@@ -2377,7 +2377,7 @@ export struct ChatMessageItem {
           .fontColor(this.colors.faint)
           .padding({ right: 4 })
       } else if (this.itemMsg.status === 'error') {
-        Text('发送失败 · 点击重发')
+        Text(this.isCompactInProgressError() ? '上下文整理中未送达 · 点击重发' : '发送失败 · 点击重发')
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.colors.danger)

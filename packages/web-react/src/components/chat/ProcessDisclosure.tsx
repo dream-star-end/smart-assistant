@@ -227,8 +227,12 @@ export function ProcessDisclosure<T>({
   let sealedPrefixSig = `${sealedCount}`;
   for (let i = 0; i < sealedCount; i += 1) {
     const sec = sections[i]!;
-    const lastMsg = sec.messages[sec.messages.length - 1];
-    sealedPrefixSig += `|${sec.key}:${sec.messages.length}:${lastMsg?.id ?? ""}:${lastMsg?._completed ? 1 : 0}:${lastMsg?.error || lastMsg?._isError || lastMsg?._errorCode ? 1 : 0}`;
+    sealedPrefixSig += `|${sec.key}:${sec.messages.length}:${sec.items.length}`;
+    for (let j = 0; j < sec.messages.length; j += 1) {
+      const msg = sec.messages[j]!;
+      const err = msg.error || msg._isError || msg._errorCode ? 1 : 0;
+      sealedPrefixSig += `;${msg.id}:${msg._completed ? 1 : 0}:${err}:${msg.cancelled ? 1 : 0}:${msg.output?.length ?? 0}:${msg.partialJson?.length ?? 0}:${msg._inputRevision ?? 0}:${msg.completedAt ?? ""}:${msg.durationMs ?? ""}`;
+    }
   }
   const sealedCacheRef = useRef<{
     sig: string;
@@ -255,7 +259,7 @@ export function ProcessDisclosure<T>({
           if (row.role === "tool") {
             sealedToolRows.push(row);
             toolSigParts.push(
-              `${row.id}:${row._completed ? 1 : 0}:${row.error || row._isError || row._errorCode ? 1 : 0}:${row.output?.length ?? 0}:${row.partialJson?.length ?? 0}`,
+              `${row.id}:${row._completed ? 1 : 0}:${row.error || row._isError || row._errorCode ? 1 : 0}:${row.output?.length ?? 0}:${row.partialJson?.length ?? 0}:${row._inputRevision ?? 0}`,
             );
           }
         }
@@ -317,7 +321,7 @@ export function ProcessDisclosure<T>({
           if (row.role === "tool") {
             tailToolRows.push(row);
             tailToolSigParts.push(
-              `${row.id}:${row._completed ? 1 : 0}:${row.error || row._isError || row._errorCode ? 1 : 0}:${row.output?.length ?? 0}:${row.partialJson?.length ?? 0}`,
+              `${row.id}:${row._completed ? 1 : 0}:${row.error || row._isError || row._errorCode ? 1 : 0}:${row.output?.length ?? 0}:${row.partialJson?.length ?? 0}:${row._inputRevision ?? 0}`,
             );
           }
         }

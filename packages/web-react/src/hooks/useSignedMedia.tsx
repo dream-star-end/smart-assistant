@@ -38,7 +38,7 @@ function isSignableMediaPath(path: string): boolean {
   if (!path || path.length > MEDIA_SIGN_MAX_PATH_LEN) return false;
   const isAbsolute = path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
   if (!isAbsolute) return false;
-  if (path.includes("..")) return false;
+  if (/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(path)) return false;
   // biome-ignore lint/suspicious/noControlCharactersInRegex: intentional control-char screen matching backend mediaSign
   if (/[\x00-\x1F\x7F]/.test(path)) return false;
   return true;

@@ -12,6 +12,7 @@ import {
 import {
   V3_CODEX_HOME_MOUNT, V3_MANAGED_LABEL_KEY, V3_PROJECTS_MOUNT, V3_UID_LABEL_KEY,
   V3_USER_CONFIG_MOUNT, V3_USER_LOCAL_MOUNT, V3_VOLUME_MOUNT,
+  supervisorLog,
   type V3ContainerStatus, type V3SupervisorDeps, type V3VolumeBundle,
 } from "./v3supervisor/types.js"
 
@@ -78,10 +79,25 @@ export async function canHandoffLocalVolumes(deps: V3SupervisorDeps, status: V3C
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     const deadline = new Promise<false>(resolve => {
-      timer = setTimeout(() => { controller.abort(); resolve(false) }, limits.resolve(budget))
+      timer = setTimeout(() => {
+        supervisorLog.warn("local volume handoff preflight timed out", {
+          uid: status.userId,
+          containerId: status.containerId,
+          hostId: status.hostId,
+          budgetMs: limits.resolve(budget),
+        })
+        controller.abort()
+        resolve(false)
+      }, limits.resolve(budget))
     })
     return await Promise.race([deadline, check(deps, status, controller.signal)])
-  } catch {
+  } catch (err) {
+    supervisorLog.warn("local volume handoff preflight failed", {
+      uid: status.userId,
+      containerId: status.containerId,
+      hostId: status.hostId,
+      err: err instanceof Error ? err.message : String(err),
+    })
     return false
   } finally {
     clearTimeout(timer)

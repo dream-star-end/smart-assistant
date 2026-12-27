@@ -135,10 +135,10 @@ function classifyEmbed(raw: string): { tag: EmbedTag; src: string } | null {
   if (isContainerPath) {
     if (s.endsWith("/")) return null;
     const withoutQuery = s.split("?")[0] ?? s;
-    // 对齐后端 /api/media-sign 路径校验：拒绝路径穿越段、任何 `..` 子串及通配简写（如 pc-ui-u1..u6-*.png），
-    // 避免把文档/回复中的范围通配符误当真实图片送入批签导致整批 400。
+    // 对齐后端 /api/media-sign 路径校验：拒绝路径段级 `..` / `.` 穿越及通配符（如 pc-ui-u1..u6-*.png），
+    // 同时放行文件名内合法双点（如 report..final.png、2026..2027.pdf）。
     if (
-      withoutQuery.includes("..") ||
+      /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(withoutQuery) ||
       /[*?]/.test(withoutQuery) ||
       withoutQuery.split("/").some((seg) => seg === "." || seg === "..")
     ) {

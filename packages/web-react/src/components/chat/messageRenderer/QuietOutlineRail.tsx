@@ -118,24 +118,37 @@ function extractMarkdownHeadings(text: string): string[] {
  */
 export function extractOutlineAnchors(renderItems: readonly RenderItem[]): OutlineAnchor[] {
   const turns: Omit<OutlineAnchor, "ordinal">[] = [];
-  const combined: Omit<OutlineAnchor, "ordinal">[] = [];
 
+  for (let renderIndex = 0; renderIndex < renderItems.length; renderIndex += 1) {
+    const item = renderItems[renderIndex];
+    if (!item || item.kind !== "single") continue;
+    const m = item.m;
+    if (m.role !== "user" || m.status === "queued") continue;
+    const key = renderItemKey(item);
+    const label = summarizeOutlineSentence(m.text) || `第 ${turns.length + 1} 轮`;
+    turns.push({
+      id: key,
+      renderIndex,
+      renderKey: key,
+      kind: "turn",
+      label,
+    });
+  }
+
+  if (turns.length >= OUTLINE_MIN_ANCHORS) {
+    return turns.map((item, idx) => ({ ...item, ordinal: idx + 1 }));
+  }
+
+  const combined: Omit<OutlineAnchor, "ordinal">[] = [];
+  let turnOrdinal = 0;
   for (let renderIndex = 0; renderIndex < renderItems.length; renderIndex += 1) {
     const item = renderItems[renderIndex];
     if (!item || item.kind !== "single") continue;
     const m = item.m;
     const key = renderItemKey(item);
     if (m.role === "user" && m.status !== "queued") {
-      const label = summarizeOutlineSentence(m.text) || `第 ${turns.length + 1} 轮`;
-      const anchor: Omit<OutlineAnchor, "ordinal"> = {
-        id: key,
-        renderIndex,
-        renderKey: key,
-        kind: "turn",
-        label,
-      };
-      turns.push(anchor);
-      combined.push(anchor);
+      const anchor = turns[turnOrdinal++];
+      if (anchor) combined.push(anchor);
     } else if (m.role === "assistant" && typeof m.text === "string" && m.text.includes("#")) {
       const headings = extractMarkdownHeadings(m.text);
       for (let hIdx = 0; hIdx < headings.length; hIdx += 1) {
@@ -151,13 +164,32 @@ export function extractOutlineAnchors(renderItems: readonly RenderItem[]): Outli
     }
   }
 
-  const chosen =
-    turns.length >= OUTLINE_MIN_ANCHORS
-      ? turns
-      : combined.length >= OUTLINE_MIN_ANCHORS
-        ? combined
-        : [];
+  const chosen = combined.length >= OUTLINE_MIN_ANCHORS ? combined : [];
   return chosen.map((item, idx) => ({ ...item, ordinal: idx + 1 }));
+}
+
+function outlineAnchorsSignature(anchors: readonly OutlineAnchor[]): string {
+  if (anchors.length === 0) return "";
+  let sig = `${anchors.length}`;
+  for (let i = 0; i < anchors.length; i += 1) {
+    const a = anchors[i]!;
+    sig += `\u001f${a.id}|${a.label}|${a.kind}|${a.renderKey}|${a.renderIndex}|${a.headingIndex ?? ""}`;
+  }
+  return sig;
+}
+
+/** 用轻量签名稳定锚点数组引用：流式正文追加未产生新回合/标题变化时复用上次引用。 */
+export function useStableOutlineAnchors(renderItems: readonly RenderItem[]): readonly OutlineAnchor[] {
+  const cacheRef = useRef<{ sig: string; anchors: OutlineAnchor[] } | null>(null);
+  return useMemo(() => {
+    const next = extractOutlineAnchors(renderItems);
+    const sig = outlineAnchorsSignature(next);
+    if (cacheRef.current && cacheRef.current.sig === sig) {
+      return cacheRef.current.anchors;
+    }
+    cacheRef.current = { sig, anchors: next };
+    return next;
+  }, [renderItems]);
 }
 
 function resolveAnchorElement(
@@ -372,7 +404,7 @@ function useActiveOutlineAnchorId(
     const schedule = () => {
       if (!raf) raf = requestAnimationFrame(sync);
     };
-    sync();
+    schedule();
     scrollParent.addEventListener("scroll", schedule, { passive: true });
     return () => {
       scrollParent.removeEventListener("scroll", schedule);
@@ -408,7 +440,7 @@ export const QuietOutlineRail = memo(function QuietOutlineRail({
   scrollParent: HTMLElement | null | undefined;
   onJumpToAnchor: (anchor: OutlineAnchor) => void;
 }) {
-  const anchors = useMemo(() => extractOutlineAnchors(renderItems), [renderItems]);
+  const anchors = useStableOutlineAnchors(renderItems);
   const hasRoom = useScrollerHasOutlineRoom(scrollParent);
   const visible = hasRoom && anchors.length >= OUTLINE_MIN_ANCHORS;
   const [activeId, setActiveId] = useActiveOutlineAnchorId(scrollParent, anchors, visible);

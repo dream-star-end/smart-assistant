@@ -110,8 +110,8 @@ test('inline-only scoped hints decline restricted modes and over-limit launches'
 test('idle prewarmed processes are retired on policy transitions, not every turn', async () => {
   const runner = { isRunning: false, hasWarmProcess: true }
   let stops = 0
-  const run = async (allowed: boolean, stop = true) => {
-    const scope = beginMemoryPromptScope(ctx.sessionKey, ctx.agentId, allowed, false)
+  const run = async (allowed: boolean, stop = true, narrow = false) => {
+    const scope = beginMemoryPromptScope(ctx.sessionKey, ctx.agentId, allowed, narrow)
     try {
       await scope.prepareRunner(runner as EngineAdapter, async () => {
         stops++
@@ -128,4 +128,50 @@ test('idle prewarmed processes are retired on policy transitions, not every turn
   assert.equal(stops, 3)
   await run(true)
   assert.equal(stops, 3)
+})
+
+test('full <-> narrow switches keep warm runner alive, while none / project-only / revision changes still restart', async t => {
+  t.after(async () => { await setPersonalMemoryRecallEnabled(true) })
+  const runner = { isRunning: false, hasWarmProcess: true }
+  let stops = 0
+  const run = async (allowed: boolean, narrow: boolean) => {
+    const scope = beginMemoryPromptScope(ctx.sessionKey, ctx.agentId, allowed, narrow)
+    try {
+      await scope.prepareRunner(runner as EngineAdapter, async () => {
+        stops++
+        runner.hasWarmProcess = false
+      })
+      runner.hasWarmProcess = true
+    } finally { scope.end() }
+  }
+  // Sync warm runner to current revision first (earlier tests may have bumped revision).
+  await run(true, false)
+  const baseStops = stops
+
+  // Switching full <-> narrow within the same authorization class must not kill the warm process.
+  await run(true, true)
+  await run(true, false)
+  await run(true, true)
+  assert.equal(stops, baseStops)
+
+  // Disabling personal recall transitions to project-only and must restart.
+  await setPersonalMemoryRecallEnabled(false)
+  await run(true, true)
+  assert.equal(stops, baseStops + 1)
+
+  // Re-enabling transitions back to personal and restarts once.
+  await setPersonalMemoryRecallEnabled(true)
+  await run(true, false)
+  assert.equal(stops, baseStops + 2)
+  await run(true, true)
+  assert.equal(stops, baseStops + 2)
+
+  // Revision bump invalidates the warm process envelope and must restart.
+  invalidateMemoryHints(ctx.agentId)
+  await run(true, true)
+  assert.equal(stops, baseStops + 3)
+
+  // Explicit none still restarts.
+  await run(false, false)
+  assert.equal(stops, baseStops + 4)
 })

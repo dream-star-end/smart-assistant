@@ -145,7 +145,23 @@ public class MainActivity extends Activity {
     private LinearLayout offlineBanner;
     private View offlineBannerDot;
     private TextView offlineBannerText;
-    private boolean connectionDisconnected = false;
+    private static final long OFFLINE_BANNER_DEBOUNCE_MS = 2000L;
+    private boolean showOfflineBanner = false;
+    private boolean offlineBannerTimerPending = false;
+    private final Runnable showOfflineBannerRunnable = new Runnable() {
+        @Override
+        public void run() {
+            offlineBannerTimerPending = false;
+            ChatStreamController.ConnectionState live = stream != null
+                    ? stream.getState()
+                    : ChatStreamController.ConnectionState.DISCONNECTED;
+            if (live == ChatStreamController.ConnectionState.DISCONNECTED
+                    || live == ChatStreamController.ConnectionState.RECONNECTING) {
+                showOfflineBanner = true;
+                updateOfflineBannerVisibility();
+            }
+        }
+    };
 
     // Content Screens (PAGE_CHAT + 3 Fullscreen Secondary Pages)
     private FrameLayout contentContainer;
@@ -959,6 +975,9 @@ public class MainActivity extends Activity {
             public void onServerChanged(String newBaseUrl) {
                 sessionLoadSeq++;
                 sessionSearchSeq++;
+                cancelOfflineBannerDebounce();
+                showOfflineBanner = false;
+                updateOfflineBannerVisibility();
                 stream.resetAll();
                 store.clearCaches();
                 api.clearSignedMediaCache();
@@ -1439,13 +1458,27 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void cancelOfflineBannerDebounce() {
+        if (offlineBannerTimerPending) {
+            mainHandler.removeCallbacks(showOfflineBannerRunnable);
+            offlineBannerTimerPending = false;
+        }
+    }
+
     private void updateOfflineBannerVisibility() {
         if (offlineBanner == null) {
             return;
         }
-        if (activePage == PAGE_CHAT && connectionDisconnected) {
+        if (activePage == PAGE_CHAT && showOfflineBanner) {
             if (offlineBannerText != null) {
-                offlineBannerText.setText("连接已断开 · 点击立即重连");
+                ChatStreamController.ConnectionState live = stream != null
+                        ? stream.getState()
+                        : ChatStreamController.ConnectionState.DISCONNECTED;
+                if (live == ChatStreamController.ConnectionState.RECONNECTING) {
+                    offlineBannerText.setText("正在重连… · 点击立即重试");
+                } else {
+                    offlineBannerText.setText("连接已断开 · 点击立即重连");
+                }
             }
             offlineBanner.setVisibility(View.VISIBLE);
         } else {
@@ -1510,8 +1543,19 @@ public class MainActivity extends Activity {
         stream.setListener(new ChatStreamController.Listener() {
             @Override
             public void onConnectionStateChanged(ChatStreamController.ConnectionState state, String detail) {
-                connectionDisconnected = (state == ChatStreamController.ConnectionState.DISCONNECTED);
-                updateOfflineBannerVisibility();
+                if (state == ChatStreamController.ConnectionState.READY) {
+                    cancelOfflineBannerDebounce();
+                    showOfflineBanner = false;
+                    updateOfflineBannerVisibility();
+                } else if (state == ChatStreamController.ConnectionState.DISCONNECTED
+                        || state == ChatStreamController.ConnectionState.RECONNECTING) {
+                    if (showOfflineBanner) {
+                        updateOfflineBannerVisibility();
+                    } else if (!offlineBannerTimerPending) {
+                        offlineBannerTimerPending = true;
+                        mainHandler.postDelayed(showOfflineBannerRunnable, OFFLINE_BANNER_DEBOUNCE_MS);
+                    }
+                }
                 if (chatScreen != null) {
                     if (state == ChatStreamController.ConnectionState.COLD_START) {
                         chatScreen.setStageStatus("cold_start", HumanCopy.stageStatus("cold_start", detail));
@@ -1969,25 +2013,75 @@ public class MainActivity extends Activity {
         if (a == null || b == null || a.size() != b.size()) {
             return false;
         }
-        if (a.isEmpty()) {
+        for (int i = 0; i < a.size(); i++) {
+            Models.ChatMessage ma = a.get(i);
+            Models.ChatMessage mb = b.get(i);
+            if (ma == mb) {
+                continue;
+            }
+            if (ma == null || mb == null) {
+                return false;
+            }
+            if (!safeEq(ma.id, mb.id)
+                    || !safeEq(ma.role, mb.role)
+                    || !safeEq(ma.status, mb.status)
+                    || !safeEq(ma.errorCode, mb.errorCode)
+                    || ma.streaming != mb.streaming
+                    || safeLen(ma.text) != safeLen(mb.text)
+                    || safeLen(ma.thinkingText) != safeLen(mb.thinkingText)
+                    || !safeEq(ma.text, mb.text)
+                    || !safeEq(ma.thinkingText, mb.thinkingText)) {
+                return false;
+            }
+            int mediaSizeA = ma.media != null ? ma.media.size() : 0;
+            int mediaSizeB = mb.media != null ? mb.media.size() : 0;
+            if (mediaSizeA != mediaSizeB) {
+                return false;
+            }
+            int toolsSizeA = ma.tools != null ? ma.tools.size() : 0;
+            int toolsSizeB = mb.tools != null ? mb.tools.size() : 0;
+            if (toolsSizeA != toolsSizeB) {
+                return false;
+            }
+            for (int t = 0; t < toolsSizeA; t++) {
+                Models.ToolItem ta = ma.tools.get(t);
+                Models.ToolItem tb = mb.tools.get(t);
+                if (ta == tb) {
+                    continue;
+                }
+                if (ta == null || tb == null) {
+                    return false;
+                }
+                if (!safeEq(ta.blockId, tb.blockId)
+                        || !safeEq(ta.toolName, tb.toolName)
+                        || ta.running != tb.running
+                        || ta.isError != tb.isError
+                        || safeLen(ta.output) != safeLen(tb.output)
+                        || safeLen(ta.preview) != safeLen(tb.preview)) {
+                    return false;
+                }
+            }
+            if (!isPermissionEquivalent(ma.permission, mb.permission)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean isPermissionEquivalent(Models.PermissionRequestItem a, Models.PermissionRequestItem b) {
+        if (a == b) {
             return true;
         }
-        Models.ChatMessage aFirst = a.get(0);
-        Models.ChatMessage bFirst = b.get(0);
-        Models.ChatMessage aLast = a.get(a.size() - 1);
-        Models.ChatMessage bLast = b.get(b.size() - 1);
-        if (aFirst == null || bFirst == null || aLast == null || bLast == null) {
+        if (a == null || b == null) {
             return false;
         }
-        return safeEq(aFirst.id, bFirst.id)
-                && safeEq(aLast.id, bLast.id)
-                && safeEq(aLast.status, bLast.status)
-                && safeEq(aLast.errorCode, bLast.errorCode)
-                && safeLen(aLast.text) == safeLen(bLast.text)
-                && safeLen(aLast.thinkingText) == safeLen(bLast.thinkingText)
-                && aLast.tools.size() == bLast.tools.size()
-                && aLast.media.size() == bLast.media.size()
-                && (aLast.permission == null) == (bLast.permission == null);
+        int ansSizeA = a.selectedAnswers != null ? a.selectedAnswers.size() : 0;
+        int ansSizeB = b.selectedAnswers != null ? b.selectedAnswers.size() : 0;
+        return safeEq(a.requestId, b.requestId)
+                && a.settled == b.settled
+                && safeEq(a.behavior, b.behavior)
+                && safeEq(a.settledReason, b.settledReason)
+                && ansSizeA == ansSizeB;
     }
 
     private static boolean safeEq(String x, String y) {
@@ -2690,6 +2784,9 @@ public class MainActivity extends Activity {
     private void handleLoggedOut() {
         sessionLoadSeq++;
         sessionSearchSeq++;
+        cancelOfflineBannerDebounce();
+        showOfflineBanner = false;
+        updateOfflineBannerVisibility();
         cancelPendingWebFileChooser();
         stream.resetAll();
         store.clearAuth();

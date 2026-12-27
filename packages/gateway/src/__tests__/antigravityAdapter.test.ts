@@ -25,6 +25,9 @@ import {
   _internals,
   validateAntigravityRoute,
 } from '../engine/antigravityAdapter.js'
+import { isEngineWaitProtected } from '../engine/engineIdleTimeouts.js'
+import { bindDelegateWait, noteDelegatePoll, readTurnWait } from '../engine/turnWait.js'
+import type { AgentSession } from '../sessionTypes.js'
 import {
   ANTIGRAVITY_COMPACTION_STEP_TYPE,
   buildAntigravityPromptInputsKey,
@@ -292,18 +295,19 @@ describe('INC-20261029-GEMINI-FILE-TIMEOUT native file watchdog', () => {
       const live = await controlledTurn(h, 'clock')
       now += 30 * 60_000
       await waitForCliState(() => h.adapter.lastActivityAt === now, 'heartbeat after clock advance')
-      assert.equal(h.adapter.idleWatchdogActivityAt, now, 'long high thinking still uses process liveness')
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined, 'long high thinking leaves file deadline unarmed')
+      assert.equal(h.adapter.idleWatchdogActivityAt ?? h.adapter.lastActivityAt, now, 'long high thinking still uses process liveness')
       now += 463_029
       await waitForCliState(() => h.adapter.lastActivityAt === now, 'heartbeat after clock advance')
-      assert.equal(h.adapter.idleWatchdogActivityAt, now, 'pre-tool high thinking has no file deadline')
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined, 'pre-tool high thinking has no file deadline')
       await live.push(fileStep(1, 'ACTIVE'), fileStep(11, 'DONE'), fileStep(12, 'ACTIVE', 'run_command'))
-      assert.equal(h.adapter.idleWatchdogActivityAt, now, 'replayed history, DONE-only and non-file work do not arm the clock')
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined, 'replayed history, DONE-only and non-file work do not arm the clock')
       await live.push(fileStep(13, 'ACTIVE'))
       now += 1_548
       await live.push(fileStep(13, 'DONE'))
-      assert.equal(h.adapter.idleWatchdogActivityAt, now, 'the incident file finishes in 1548ms')
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined, 'the incident file finishes in 1548ms')
       await live.push(fileStep(13, 'ACTIVE'))
-      assert.equal(h.adapter.idleWatchdogActivityAt, now, 'a late duplicate cannot revive a completed tool')
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined, 'a late duplicate cannot revive a completed tool')
 
       const older = now
       await live.push(fileStep(14, 'ACTIVE', 'view_file'))
@@ -315,11 +319,11 @@ describe('INC-20261029-GEMINI-FILE-TIMEOUT native file watchdog', () => {
       await waitForCliState(() => h.adapter.lastActivityAt === now, 'heartbeat after clock advance')
       assert.equal(h.adapter.lastActivityAt, now, 'the process heartbeat remains alive')
       assert.equal(h.adapter.idleWatchdogActivityAt, older, 'heartbeats and repeated ACTIVE cannot renew started work')
-      assert.ok(now - h.adapter.idleWatchdogActivityAt > 15 * 60_000)
+      assert.ok(now - h.adapter.idleWatchdogActivityAt! > 15 * 60_000)
       await live.push(fileStep(14, 'DONE', 'view_file'))
       assert.equal(h.adapter.idleWatchdogActivityAt, younger, 'one completion cannot clear another file deadline')
       await live.push(fileStep(15, 'ERROR', 'replace_file_content'))
-      assert.equal(h.adapter.idleWatchdogActivityAt, now)
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined)
       for (const [index, toolName] of ['multi_replace_file_content', 'sed_file'].entries()) {
         await live.push(fileStep(20 + index, 'ACTIVE', toolName))
         const started = now
@@ -327,7 +331,7 @@ describe('INC-20261029-GEMINI-FILE-TIMEOUT native file watchdog', () => {
         await live.push(fileStep(20 + index, 'ACTIVE', toolName))
         assert.equal(h.adapter.idleWatchdogActivityAt, started)
         await live.push(fileStep(20 + index, 'DONE', toolName))
-        assert.equal(h.adapter.idleWatchdogActivityAt, now)
+        assert.equal(h.adapter.idleWatchdogActivityAt, undefined)
       }
       await h.adapter.shutdown()
       await live.run.summary
@@ -364,9 +368,73 @@ describe('INC-20261029-GEMINI-FILE-TIMEOUT native file watchdog', () => {
       assert.equal(h.adapter.lastActivityAt, now)
       assert.equal(h.adapter.idleWatchdogActivityAt, started)
       await current.push(fileStep(11, 'DONE'))
-      assert.equal(h.adapter.idleWatchdogActivityAt, now)
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined)
       await h.adapter.shutdown()
       await current.run.summary
+    } finally {
+      await h.adapter.shutdown()
+      await h.restore()
+      _internals.setTimingTestHooks(null)
+      Date.now = realNow
+    }
+  })
+
+  test('OCV5-1659: Antigravity parent inherits child delegate protected wait unless a bounded file tool is active', async () => {
+    const realNow = Date.now
+    let now = 3_000_000
+    Date.now = () => now
+    _internals.setTimingTestHooks({ keepaliveMs: 20 })
+    const h = await harness()
+    try {
+      h.adapter.setAntigravityRoute(ROUTE)
+      const live = await controlledTurn(h, 'delegate-parent')
+      // Non-file pending tool (e.g. delegate/run_command): pendingToolCalls > 0, no bounded file tool active
+      await live.push(fileStep(11, 'ACTIVE', 'run_command'))
+      assert.equal(h.adapter.pendingToolCalls, 1)
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined)
+
+      const parentTraceId = 'a'.repeat(32)
+      const childTraceId = 'b'.repeat(32)
+      const parent = {
+        sessionKey: 'parent-agy',
+        providerTag: 'antigravity',
+        _currentTurnTraceId: parentTraceId,
+        _persistActiveTurn: async () => {},
+        runner: h.adapter,
+      } as unknown as AgentSession
+      const child = {
+        sessionKey: 'child-delegate',
+        providerTag: 'ccb',
+        _currentTurnTraceId: childTraceId,
+        _persistActiveTurn: async () => {},
+        runner: { pendingToolCalls: 1, lastActivityAt: now, restingUntil: now + 3_600_000 },
+      } as unknown as AgentSession
+
+      const unbind = bindDelegateWait(parent, child, {
+        parentTraceId,
+        traceId: childTraceId,
+        backgroundJobId: 'job-agy-1',
+      })
+      noteDelegatePoll(parent, parentTraceId, 'job-agy-1', 30_000)
+
+      // Without an active bounded file tool, AGY parent inherits child's protected wait.
+      assert.equal(isEngineWaitProtected(readTurnWait(parent, now), now), true)
+
+      // While a bounded file tool is active, AGY's file stall clock remains authoritative.
+      const fileStarted = now
+      await live.push(fileStep(12, 'ACTIVE', 'view_file'))
+      assert.equal(h.adapter.idleWatchdogActivityAt, fileStarted)
+      assert.equal(isEngineWaitProtected(readTurnWait(parent, now), now), false)
+
+      // Once the bounded file tool finishes, child protected wait inheritance resumes.
+      now += 1_000
+      await live.push(fileStep(12, 'DONE', 'view_file'))
+      assert.equal(h.adapter.idleWatchdogActivityAt, undefined)
+      assert.equal(isEngineWaitProtected(readTurnWait(parent, now), now), true)
+
+      unbind?.()
+      await h.adapter.shutdown()
+      await live.run.summary
     } finally {
       await h.adapter.shutdown()
       await h.restore()
