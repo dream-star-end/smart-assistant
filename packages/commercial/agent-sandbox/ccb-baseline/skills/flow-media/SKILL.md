@@ -15,7 +15,7 @@ Always call the platform CLI `oc-flow`. Container identity, credits billing, que
 - **换算规则**：**1 Google Flow credit = 10 平台积分**。
 - **生图（Nano Banana 3 / Pro / Nano 2 / Imagen 4）**：固定 **10 积分/张**（上游消耗 0 Flow credit）。
 - **生视频**：按上游 quoted_credits × 10 结算，若缺失则按准入估算结算，**仅成功扣费，失败/取消不扣费**：
-  - **Omni 1.2 Flash（`omni-1.2-flash`，默认）**：3 Flow credits/秒 = **30 积分/秒**（3–15 秒，默认 5 秒 = 150 积分；10 秒 = 300 积分；15 秒 = 450 积分）。
+  - **Omni 1.2 Flash（`omni-1.2-flash`，默认）**：前 10 秒每秒 3 Flow 点，超出部分每秒 6 Flow 点。默认倍率下，5 秒预估 150 积分，10 秒 300，11 秒 360，15 秒 600。
   - **Veo 3.1 Lite（`veo-lite`）**：按条计费，标准上限 10 Flow credits = **100 积分/条**（若上游报价为 5 Flow credits 则为 50 积分/条；4–8 秒，默认 6 秒）。
 - 单条视频默认安全上限 60 Flow credits（600 积分）。提交前先评估积分成本，不要批量连发。
 
@@ -28,7 +28,7 @@ Always call the platform CLI `oc-flow`. Container identity, credits billing, que
 | High-detail image / image editing (`i2i`) | `oc-flow image "<edit instructions>" --model nano-pro --image source.png` |
 | Decompose an image into RGBA transparent layers (Nano Banana 3, 10 credits) | `oc-flow layers source.png [--prompt "Split into background, subject"] [--out-dir DIR]` |
 | Generate / export structured layered SVG + companion RGBA PNGs (Nano Banana 3, 10 credits) | `oc-flow svg "<prompt>" [--image base.png] [--ref ref.png] [--aspect 3:4] [--embed\|--no-embed]` |
-| Text-to-video, controllable duration 3–15 s (`omni-1.2-flash`, 30 credits/s) | `oc-flow video "<shot>" --duration 5 --aspect 16:9` |
+| Text-to-video, controllable duration 3–15 s (`omni-1.2-flash`, tiered after 10 s) | `oc-flow video "<shot>" --duration 5 --aspect 16:9` |
 | First-frame image-to-video (`i2v`) | `oc-flow video "<motion>" --image start.png --duration 5` |
 | First + last frame interpolation (`i2v`) | `oc-flow video "<transition>" --image start.png --end-frame end.png --duration 5` |
 | Character / style / object reference video (`r2v`) | `oc-flow video "<new scene>" --ref hero.png --ref style.png --duration 5` |
@@ -40,7 +40,7 @@ Always call the platform CLI `oc-flow`. Container identity, credits billing, que
 | Kind | `--model` | Duration (`--duration`) | Aspect (`--aspect`) | Max source images | Pricing |
 |---|---|---|---|---|---|
 | `image` | `nano3` (default), `nano-pro`, `nano2`, `imagen4` | N/A | `16:9` (default), `9:16`, `1:1`, `4:3`, `3:4` | 7 (`--image` / `--ref`) | 10 积分/张 |
-| `video` | `omni-1.2-flash` (default) | 3–15 s (default 5 s) | `16:9` (default), `9:16` | 7 (`--image`, `--end-frame`, `--ref`) | 30 积分/秒 (3 Flow/s) |
+| `video` | `omni-1.2-flash` (default) | 3–15 s (default 5 s) | `16:9` (default), `9:16` | 7 (`--image`, `--end-frame`, `--ref`) | 前 10 秒 30 积分/秒，其后每多 1 秒加 60 积分 |
 | `video` | `veo-lite` | 4–8 s (default 6 s) | `16:9` (default), `9:16` | 3 (`--image`, `--end-frame`, `--ref`) | <= 100 积分/条 |
 
 Source image constraints:
@@ -90,7 +90,7 @@ Failures print one JSON line on stderr (`{"ok":false,"code":"FLOW_...","message"
 |---|---|
 | `FLOW_NOT_ENABLED` | Google Flow is not enabled for this account. Inform the user honestly; do not retry. |
 | `FLOW_BRIDGE_OFFLINE` | No Flow bridge worker is online right now. Inform the user; suggest retrying later or using another enabled media tool after telling them. |
-| `FLOW_INSUFFICIENT_CREDITS` | Insufficient platform credits. Tell the user the estimated cost (10/image, 30/s Omni, <=100 Veo Lite) and do not switch providers silently. |
+| `FLOW_INSUFFICIENT_CREDITS` | Insufficient platform credits. Tell the user the current estimate from `oc-flow status --json` (apply the Omni tier only to seconds beyond its threshold) and do not switch providers silently. |
 | `FLOW_BUSY` / `FLOW_QUOTA_HOURLY` / `FLOW_QUOTA_DAILY` | Queue full or per-user rate/quota limit reached. Do not spray retries; inform the user. |
 | `FLOW_QUOTE_EXCEEDS_CAP` | Requested video exceeds the single-job Flow credit cap. Report the cap; if a job was accepted, check it before proposing a new paid request. |
 | `FLOW_TIMEOUT` / `FLOW_PENDING` | The job may still finish on the server. Use `oc-flow fetch <job_id>` (or `--wait`) instead of submitting a duplicate job. |

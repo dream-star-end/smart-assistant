@@ -195,8 +195,12 @@ def prepare_with_uploads(program, job, root):
     """Split prepare around Playwright CLI's fileChooser modal boundary."""
     def failed(result, phase):
         code = result.get("code")
-        return {"code": code if code in ("BUSY", "LOGIN", "CONSENT") else "SETUP",
-                "phase": phase, "stage": result.get("stage"), "returned": result.get("returned") is True}
+        reply = {"code": code if code in ("BUSY", "LOGIN", "CONSENT") else "SETUP",
+                 "phase": phase, "stage": result.get("stage"), "returned": result.get("returned") is True}
+        if (job.get("slot") and code == "SETUP" and reply["stage"] == "credits" and
+                result.get("reason") in ("QUOTE_UNREADABLE", "QUOTE_OVER_CAP", "QUOTE_CHANGED")):
+            reply["reason"] = result["reason"]
+        return reply
 
     begin = browser(program, {**job, "step": "prepare_begin"}, root)
     if begin.get("code") != "PREFLIGHT":

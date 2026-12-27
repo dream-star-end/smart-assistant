@@ -321,6 +321,34 @@ describe('StudioFlowComposer', () => {
     expect(props.onSubmitted).toHaveBeenCalledWith('asset-1')
   })
 
+  test('uses the advertised marginal rate only for seconds after the breakpoint, including the submit cap', async () => {
+    const gen = stubGenerateFlow()
+    const providers = makeProviders()
+    const omni = providers.kinds.find((kind) => kind.kind === 'video')!.providers[0].models[0]
+    omni.pricing = {
+      mode: 'per_second', creditsPerSec: 30, minSec: 3, maxSec: 15,
+      additionalRate: { afterSec: 10, creditsPerSec: 60 },
+    }
+    render(<StudioFlowComposer {...makeFixture({ providers })} />)
+    fireEvent.click(modeBtn('文生视频'))
+    fireEvent.change(promptBox(), { target: { value: '花粉的宇宙' } })
+    expect(screen.getByText('前 10 秒 30 积分/秒，之后 60 积分/秒')).toBeVisible()
+    const slider = screen.getByRole('slider', { name: '视频时长（秒）' })
+    for (const [value, formula, total] of [
+      ['5', '5 秒 × 30', 150],
+      ['10', '10 秒 × 30', 300],
+      ['11', '10 秒 × 30 + 1 秒 × 60', 360],
+      ['15', '10 秒 × 30 + 5 秒 × 60', 600],
+    ] as const) {
+      fireEvent.change(slider, { target: { value } })
+      expect(screen.getByText(`${formula} = ${total} 积分`)).toBeVisible()
+      expect(screen.getByText(`${total} 积分`)).toBeVisible()
+    }
+    fireEvent.click(submitBtn())
+    await waitFor(() => expect(gen).toHaveBeenCalledOnce())
+    expect(gen.mock.calls[0][2]).toMatchObject({ durationSec: 15, maxCredits: 600 })
+  })
+
   test('enforces Omni 3-15s per-second, Veo Lite 4-8s quote ceiling, and allows submission even when estimate exceeds legacy budgetCredits', async () => {
     const gen = stubGenerateFlow()
     const props = makeFixture({
@@ -341,6 +369,7 @@ describe('StudioFlowComposer', () => {
       fireEvent.change(slider, { target: { value } })
       expect(screen.getAllByText(value + ' 秒')).toHaveLength(1)
     }
+    expect(screen.getByText('15 秒 × 30 = 450 积分')).toBeVisible()
 
     // Raise Omni to 8s -> 240 > legacy budgetCredits (100) -> remains enabled without budget alert
     fireEvent.change(slider, { target: { value: '8' } })

@@ -174,7 +174,13 @@ export type ProviderState = 'ready' | 'unconfigured' | 'disabled' | 'offline'
 
 export type ProviderModelPricing =
   | { mode: 'fixed'; credits: number }
-  | { mode: 'per_second'; creditsPerSec: number; minSec?: number; maxSec?: number }
+  | {
+      mode: 'per_second'
+      creditsPerSec: number
+      additionalRate?: { afterSec: number; creditsPerSec: number }
+      minSec?: number
+      maxSec?: number
+    }
   | { mode: 'quote'; maxCredits: number; minSec?: number; maxSec?: number; note?: string }
 
 export interface ProviderModel {

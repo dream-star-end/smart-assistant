@@ -20,6 +20,8 @@ import {
   type FlowJobStatus,
   type FlowKind,
   FLOW_LIMITS,
+  FLOW_OMNI_RULE,
+  flowDurationCredits,
   type FlowMode,
   type FlowSourceRole,
   type FlowSubmission,
@@ -210,6 +212,16 @@ interface LiveJob {
   /** Staged chunks: fileIdx -> Map<chunkIdx, Buffer> */
   chunks: Map<number, Map<number, Buffer>>
   waiters: Set<() => void>
+}
+
+// Only these exact pre-submit hints may cross the pooled worker boundary.
+function poolPreflightCode(hint: unknown): string {
+  switch (hint) {
+    case 'QUOTE_UNREADABLE': return 'FLOW_POOL_QUOTE_UNREADABLE'
+    case 'QUOTE_OVER_CAP': return 'FLOW_POOL_QUOTE_OVER_CAP'
+    case 'QUOTE_CHANGED': return 'FLOW_POOL_QUOTE_CHANGED'
+    default: return 'FLOW_POOL_PREFLIGHT'
+  }
 }
 
 export function deterministicFlowJobId(executionKey: string): string {
@@ -553,13 +565,18 @@ export class FlowBridgeHub {
   }
 
   pricingSummary() {
+    const { flowCreditsPerSec, additionalFlowRate } = FLOW_OMNI_RULE
+    const omni = (seconds: number) =>
+      flowDurationCredits(seconds, flowCreditsPerSec, additionalFlowRate) * this.billing.pricing.multiplier
     return {
       credit_multiplier: this.billing.pricing.multiplier,
       image_price_credits: this.billing.pricing.imagePriceCredits,
       max_video_flow_credits: this.billing.pricing.maxVideoFlowCredits,
       video_examples: {
-        'omni-1.2-flash_per_sec_credits': 3 * this.billing.pricing.multiplier,
-        'omni-1.2-flash_5s_credits': 15 * this.billing.pricing.multiplier,
+        'omni-1.2-flash_per_sec_credits': omni(1),
+        'omni-1.2-flash_5s_credits': omni(5),
+        'omni-1.2-flash_10s_credits': omni(10),
+        'omni-1.2-flash_15s_credits': omni(15),
         'veo-lite_clip_max_credits': 10 * this.billing.pricing.multiplier,
       },
     }
@@ -914,6 +931,7 @@ export class FlowBridgeHub {
     const empty = body.ok===false && body.error_code==='FLOW_STUDIO_BROWSER_SETUP' ? body.empty_seal : undefined
     let restore: (() => Promise<void>) | undefined
     if (job.slot) {
+      const setupHint = body.upstream_error_code
       // Never expose service project identifiers or upstream diagnostics to a tenant.
       body = { ...body, flow_project_id: null, flow_media_ids: [], upstream_error_code: undefined }
       if (!body.ok) {
@@ -947,7 +965,7 @@ export class FlowBridgeHub {
         // Only sanitized categories can reach the canvas. SETUP is a failed
         // pre-submit check, not evidence of an expired service account.
         switch (issue) {
-          case 'FLOW_STUDIO_BROWSER_SETUP': body.error_code = 'FLOW_POOL_PREFLIGHT'; break
+          case 'FLOW_STUDIO_BROWSER_SETUP': body.error_code = poolPreflightCode(setupHint); break
           case 'FLOW_STUDIO_BROWSER_LOGIN': body.error_code = 'FLOW_POOL_LOGIN'; break
           case 'FLOW_STUDIO_BROWSER_BUSY': body.error_code = 'FLOW_POOL_BUSY'; break
           case 'FLOW_CLI_EXIT_46': body.error_code = 'FLOW_POOL_CONSENT'; break

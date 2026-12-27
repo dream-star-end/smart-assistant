@@ -42,7 +42,13 @@ export const MEDIA_SELECTION_KEYS = ['imageProvider', 'imageModel', 'videoProvid
 
 export type ModelPricing =
   | { mode: 'fixed'; credits: number }
-  | { mode: 'per_second'; creditsPerSec: number; minSec?: number; maxSec?: number }
+  | {
+      mode: 'per_second'
+      creditsPerSec: number
+      additionalRate?: { afterSec: number; creditsPerSec: number }
+      minSec?: number
+      maxSec?: number
+    }
   | { mode: 'quote'; maxCredits: number; minSec?: number; maxSec?: number; note?: string }
 
 export interface ModelInfo {

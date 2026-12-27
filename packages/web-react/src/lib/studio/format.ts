@@ -18,8 +18,13 @@ export function formatModelPricing(
   switch (pricing.mode) {
     case 'fixed':
       return `${formatCredits(pricing.credits)} 积分/${kind === 'video' ? '条' : '张'}`
-    case 'per_second':
-      return `${formatCredits(pricing.creditsPerSec)} 积分/秒`
+    case 'per_second': {
+      const base = `${formatCredits(pricing.creditsPerSec)} 积分/秒`
+      const extra = pricing.additionalRate
+      return extra
+        ? `前 ${extra.afterSec} 秒 ${base}，之后 ${formatCredits(extra.creditsPerSec)} 积分/秒`
+        : base
+    }
     case 'quote':
       return `约 ≤${formatCredits(pricing.maxCredits)} 积分/条`
   }
@@ -76,6 +81,12 @@ export function workflowFailureText(error?: string | null): string {
     return '生成结果待核实，请先查看作品和积分记录，不要重复提交。'
   }
   switch (error.split(':', 1)[0]) {
+    case 'FLOW_POOL_QUOTE_UNREADABLE':
+      return '未能读取 Flow 本次生成所需的点数，未提交生成。请稍后重试。'
+    case 'FLOW_POOL_QUOTE_OVER_CAP':
+      return 'Flow 报价超过本次点数上限，未提交生成。请联系管理员核对报价。'
+    case 'FLOW_POOL_QUOTE_CHANGED':
+      return 'Flow 报价在提交前发生变化，未提交生成。请核对点数后再试。'
     case 'FLOW_POOL_PREFLIGHT':
       return 'Flow 提交前检查未通过，未提交生成。请核对模型、时长、画幅和点数；如有素材，也请检查上传和首尾帧绑定。'
     case 'FLOW_POOL_BUSY':
