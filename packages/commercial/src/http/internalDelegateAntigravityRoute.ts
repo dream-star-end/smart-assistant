@@ -58,11 +58,8 @@ import {
   parseBillingPricing,
   serializeBillingPricing,
 } from '../billing/persistedBillingPricing.js'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import {
   DISPATCH_ROUTE_RENEW_LEASE_TTL_MS,
   type TouchDispatchLeaseByBillingRequestIdInput,
@@ -157,9 +154,9 @@ export function makeDelegateAntigravityRouteHandler(
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         log.warn('delegate_antigravity_route_identity_failed', {

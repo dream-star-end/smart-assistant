@@ -4305,8 +4305,15 @@ describe("Cursor external authority regression tripwire", () => {
     );
     assert.match(
       branch,
-      /(?:authorityExec\.engine\s*!==\s*['"]antigravity['"]|switch\s*\(\s*authorityExec\.engine\s*\)[\s\S]{0,200}case\s+['"]antigravity['"]|['"]antigravity['"][^;\n]{0,40}authorityExec\.engine|authorityExec\.engine[^;\n]{0,40}['"]antigravity['"]|\b[a-zA-Z0-9_]*Engine[a-zA-Z0-9_]*\(\s*authorityExec(?:\.engine)?\s*,\s*['"]antigravity['"])/,
+      /(?:authorityExec\.engine\s*!==\s*['"]antigravity['"]|switch\s*\(\s*authorityExec\.engine\s*\)[\s\S]{0,200}case\s+['"]antigravity['"]|['"]antigravity['"][^;\n]{0,40}authorityExec\.engine|authorityExec\.engine[^;\n]{0,40}['"]antigravity['"]|\b[a-zA-Z0-9_]*Engine[a-zA-Z0-9_]*\(\s*authorityExec(?:\.engine)?\s*,\s*['"]antigravity['"]|!\s*authorityLanePolicy\(\s*authorityExec\s*\)\.antigravityLane)/,
     );
+    if (branch.includes("authorityLanePolicy(authorityExec).antigravityLane")) {
+      const enginePolicySource = await readFile(new URL("../ws/bridge/enginePolicy.ts", import.meta.url), "utf8");
+      assert.match(
+        enginePolicySource,
+        /antigravityLane:\s*matchesAuthorityEngine\(\s*exec\.engine\s*,\s*["']antigravity["']\s*\)/,
+      );
+    }
     assert.match(branch, /isAntigravityEngineModel\(modelCapture\)/);
     assert.match(branch, /if \(spendable <= 0n\)/);
     assert.ok(

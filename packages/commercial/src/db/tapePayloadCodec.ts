@@ -5,6 +5,8 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { gunzipSync, gzipSync } from "node:zlib";
 
+import { isTapeCompressWriteEnabled, resolveTapeColdCasDir } from "../configRegistry/pgRuntime.js";
+
 export type TapePayloadEncoding = "raw" | "gzip" | "cold_cas";
 
 export const DEFAULT_TAPE_COMPRESS_MIN_BYTES = 2048;
@@ -50,17 +52,7 @@ function sha256Hex(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
-/**
- * Check whether tape write-side gzip compression is enabled.
- * Enabled by default; set COMMERCIAL_TAPE_COMPRESS_WRITE=0 (or false) to fall back to raw writes.
- */
-export function isTapeCompressWriteEnabled(
-  envValue: string | undefined = process.env.COMMERCIAL_TAPE_COMPRESS_WRITE,
-): boolean {
-  if (envValue === undefined) return true;
-  const trimmed = envValue.trim().toLowerCase();
-  return trimmed !== "0" && trimmed !== "false";
-}
+export { isTapeCompressWriteEnabled };
 
 export function normalizeTapePayloadEncoding(raw: unknown): TapePayloadEncoding {
   if (raw === "gzip" || raw === "cold_cas") return raw;
@@ -291,7 +283,7 @@ export function registerDefaultTapeColdBlobStore(store: TapeColdBlobStore | null
 
 export function getDefaultTapeColdBlobStore(): TapeColdBlobStore | null {
   if (registeredColdBlobStore) return registeredColdBlobStore;
-  const envDir = process.env.COMMERCIAL_TAPE_COLD_CAS_DIR?.trim();
+  const envDir = resolveTapeColdCasDir();
   if (!envDir) return null;
   if (cachedEnvColdDir !== envDir || !cachedEnvColdStore) {
     cachedEnvColdDir = envDir;

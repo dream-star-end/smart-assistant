@@ -83,6 +83,27 @@ describe('oc-memory world-* and fact-* CLI handlers', () => {
     assert.equal(listJson.entries[0].key, 'falsified:h0')
   })
 
+  test('future business time uses current knowledge unless an explicit recording cutoff is supplied', () => {
+    const opts = { dbPath: join(home, 'future-projection.db'), env: {} }
+    const later = Date.now() + 86_400_000
+    for (const scope of [{ agentId: 'main' }, { projectId: 'example-project' }]) {
+      const key = { ...scope, entity: 'reports', predicate: 'format' }
+      const known = handleFactAssert({ ...key, value: 'list', validFrom: 10, recordedAt: 20 }, opts)
+      const correction = handleFactAssert({ ...key, value: 'table', validFrom: 15, recordedAt: later }, opts)
+      assert.ok(!known.isError && !correction.isError)
+      const at = { ...key, validAt: later + 1 }
+      const current = JSON.parse(handleFactQuery(at, opts).content[0]!.text)
+      assert.ok(current.recordedAt < later)
+      assert.equal(current.count, 1)
+      assert.equal(current.facts[0].value, 'list')
+      assert.equal(current.facts[0].supersededBy, null)
+      assert.equal(current.facts[0].validTo, null)
+      const revised = JSON.parse(handleFactQuery({ ...at, recordedAt: later }, opts).content[0]!.text)
+      assert.equal(revised.count, 1)
+      assert.equal(revised.facts[0].value, 'table')
+    }
+  })
+
   test('fact-assert atomically supersedes prior active fact and preserves history', () => {
     const dbPath = join(home, 'facts-cli-test.db')
     const projectId = 'proj-research-2'

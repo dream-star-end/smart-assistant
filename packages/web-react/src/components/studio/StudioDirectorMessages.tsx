@@ -8,7 +8,9 @@ import { StudioIuiContext, useStudioIui } from "../../lib/studio/iuiContext";
 import { directorNodeIds } from "../../lib/studio/workflowProposal";
 import type { DirectorReference, DirectorTurnRecord } from "../../lib/studio/workflowTypes";
 import { DirectorFileLabel } from "./StudioDirectorAttachments";
-import { StudioProposalControls } from "../iui/StudioProposalControls";
+import { domainViews, viewSlot } from "../../hooks/domainViews";
+
+const StudioProposalControls = viewSlot(async () => (await domainViews().studioCards()).StudioProposalControls);
 
 type ReuseFile = (file: DirectorReference, sha?: string) => void;
 const Attachments = createContext<(ReturnType<typeof projectDirectorTurns> & { onReuseFile?: ReuseFile }) | null>(null);

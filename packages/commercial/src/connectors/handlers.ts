@@ -28,7 +28,7 @@ import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import { AeadError } from '../crypto/aead.js'
 import { getPool } from '../db/index.js'
 import { revokeGithubLinkAndClearSessions } from '../github/tokenStore.js'
-import { requireAuth } from '../http/auth.js'
+import { requireAuth, type AuthedUser } from '../http/auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../http/handlers.js'
 import { HttpError, sendJson } from '../http/util.js'
 import { dispatchDeclarativeConnectors } from './declarativeHandlers.js'
@@ -231,23 +231,9 @@ export async function dispatchConnectorsRoute(
   const rest = path === '/api/connectors' ? '' : path.slice('/api/connectors/'.length)
   const segs = rest === '' ? [] : rest.split('/')
 
-  // GET /api/connectors — 目录
-  if (segs.length === 0) {
-    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET only')
-    await handleCatalog(req, res, deps)
-    return
-  }
-
   // 声明式连接器子路由(/api/connectors/declarative/*):catalog/bind/connections/unbind。
   if (segs[0] === 'declarative') {
     await dispatchDeclarativeConnectors(req, res, deps, segs.slice(1), method)
-    return
-  }
-
-  // POST /api/connectors/openapi/preview — OpenAPI 3.x / Swagger -> plugin-blueprint-v1 预览
-  if (segs[0] === 'openapi' && segs[1] === 'preview' && segs.length === 2) {
-    if (method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
-    await handleOpenApiPreview(req, res, deps)
     return
   }
 
@@ -258,19 +244,45 @@ export async function dispatchConnectorsRoute(
     return
   }
 
+  const run = matchProtectedAction(req, res, ctx, deps, segs, method)
+  const user = await requireAuth(req, deps.jwtSecret)
+  await run(user)
+}
+
+// The OAuth callback and the declarative dispatcher have their own admission rules.
+// Match routing errors before resolving the principal; never read a body here.
+function matchProtectedAction(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: RequestContext,
+  deps: CommercialHttpDeps,
+  segs: string[],
+  method: string,
+): (user: AuthedUser) => Promise<void> {
+  // GET /api/connectors — 目录
+  if (segs.length === 0) {
+    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET only')
+    return user => handleCatalog(user, res)
+  }
+
+  // POST /api/connectors/openapi/preview — OpenAPI 3.x / Swagger -> plugin-blueprint-v1 预览
+  if (segs[0] === 'openapi' && segs[1] === 'preview' && segs.length === 2) {
+    if (method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
+    return () => handleOpenApiPreview(req, res)
+  }
+
   // confirmations/:id[/approve|deny]
   if (segs[0] === 'confirmations' && segs.length >= 2) {
     const id = segs[1]!
     if (!/^[0-9a-fA-F-]{36}$/.test(id)) throw new HttpError(404, 'NOT_FOUND', 'bad id')
     if (segs.length === 2) {
       if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'GET only')
-      await handleConfirmationDetail(req, res, deps, id)
-      return
+      return user => handleConfirmationDetail(user, res, id)
     }
     if (segs.length === 3 && (segs[2] === 'approve' || segs[2] === 'deny')) {
       if (method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
-      await handleConfirmationDecision(req, res, deps, id, segs[2])
-      return
+      const decision = segs[2]
+      return user => handleConfirmationDecision(user, res, id, decision)
     }
     throw new HttpError(404, 'NOT_FOUND', 'unknown confirmations route')
   }
@@ -278,8 +290,7 @@ export async function dispatchConnectorsRoute(
   // :provider/oauth/start
   if (segs.length === 3 && segs[1] === 'oauth' && segs[2] === 'start') {
     if (method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
-    await handleOauthStart(req, res, deps, segs[0]!)
-    return
+    return user => handleOauthStart(user, req, res, deps, segs[0]!)
   }
 
   if (segs.length === 1) {
@@ -287,19 +298,16 @@ export async function dispatchConnectorsRoute(
     // 数字 id → PATCH/DELETE 连接;'github' → 虚拟连接管理
     if (/^\d{1,19}$/.test(first) || first === 'github') {
       if (method === 'PATCH') {
-        await handleRename(req, res, deps, first)
-        return
+        return user => handleRename(user, req, res, first)
       }
       if (method === 'DELETE') {
-        await handleUnbind(req, res, ctx, deps, first)
-        return
+        return user => handleUnbind(user, res, ctx, deps, first)
       }
       throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'PATCH/DELETE only')
     }
     // :provider → POST 表单绑定
     if (method === 'POST') {
-      await handleBind(req, res, ctx, deps, first)
-      return
+      return user => handleBind(user, req, res, ctx, first)
     }
     throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'POST only')
   }
@@ -310,11 +318,9 @@ export async function dispatchConnectorsRoute(
 // ─── GET /api/connectors ─────────────────────────────────────────────────
 
 async function handleCatalog(
-  req: IncomingMessage,
+  user: AuthedUser,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
   const userId = Number(user.id)
   const pool = getPool()
 
@@ -346,13 +352,12 @@ async function handleCatalog(
 // ─── POST /api/connectors/:provider(表单绑定) ────────────────────────────
 
 async function handleBind(
+  user: AuthedUser,
   req: IncomingMessage,
   res: ServerResponse,
   ctx: RequestContext,
-  deps: CommercialHttpDeps,
   providerId: string,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
   const userId = Number(user.id)
   const pool = getPool()
 
@@ -485,12 +490,12 @@ async function bindFormProvider(
 // redirect_uri 的读取权威已上移 oauthPending.readConnectorsOauthRedirectUri(两条起点 + 唯一回调共用)。
 
 async function handleOauthStart(
+  user: AuthedUser,
   req: IncomingMessage,
   res: ServerResponse,
   deps: CommercialHttpDeps,
   providerId: string,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
   const userId = Number(user.id)
   if (!isPluginAvailable(providerId)) throw new HttpError(404, 'NOT_FOUND', '插件已下架')
   if (providerId !== 'feishu') {
@@ -831,12 +836,10 @@ async function completeDeclarativeOauth(
 // ─── confirmations ───────────────────────────────────────────────────────
 
 async function handleConfirmationDetail(
-  req: IncomingMessage,
+  user: AuthedUser,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
   id: string,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
   const userId = Number(user.id)
   const pool = getPool()
   const row = await getLedgerRow(id, userId, pool)
@@ -864,13 +867,11 @@ async function handleConfirmationDetail(
 }
 
 async function handleConfirmationDecision(
-  req: IncomingMessage,
+  user: AuthedUser,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
   id: string,
   decision: 'approve' | 'deny',
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
   const userId = Number(user.id)
   const pool = getPool()
   try {
@@ -887,12 +888,11 @@ async function handleConfirmationDecision(
 // ─── PATCH / DELETE /api/connectors/:id ──────────────────────────────────
 
 async function handleRename(
+  user: AuthedUser,
   req: IncomingMessage,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
   id: string,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
   const userId = Number(user.id)
   if (id === 'github') {
     throw new HttpError(400, 'BAD_REQUEST', 'github connection is managed via GitHub binding')
@@ -913,13 +913,12 @@ export function revokeMutexKey(connectionId: string): string {
 }
 
 async function handleUnbind(
-  req: IncomingMessage,
+  user: AuthedUser,
   res: ServerResponse,
   ctx: RequestContext,
   deps: CommercialHttpDeps,
   id: string,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
   const userId = Number(user.id)
   const pool = getPool()
 
@@ -969,9 +968,7 @@ async function handleUnbind(
 async function handleOpenApiPreview(
   req: IncomingMessage,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAuth(req, deps.jwtSecret)
   const body = await readJsonBody(req, MAX_OPENAPI_PREVIEW_BODY_BYTES)
 
   let specText = typeof body.specText === 'string' ? body.specText : undefined

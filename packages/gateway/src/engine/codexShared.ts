@@ -10,6 +10,7 @@
  *   - buildCodexEnv(env scrub —— 防 OpenClaude/Anthropic 凭证泄给 codex 进程)
  * 闭包只依赖 node 内建 + logger,与旧文件逐行为一致;exec 路径其余代码不进树。
  */
+import { codexHomeSettings, codexRouteSettings } from '../settings/toolProcesses.js'
 import type { CodexProviderConfigOverride } from './routeOverrides.js'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -24,7 +25,7 @@ import {
   type PlatformReasoningEffort,
 } from '@openclaude/protocol'
 import { createLogger } from '../logger.js'
-import { isEngineLocalTurnExempt } from '../modelAuthority.js'
+import { codexFeatureSettings, isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 
 const log = createLogger({ module: 'codexShared' })
 
@@ -211,7 +212,7 @@ function envFlagExplicitOn(value: string | undefined): boolean {
  * 不依赖 collaborationMode / multi_agent_v2,关闭本 feature 不影响其可用性。
  */
 export function buildCodexMultiAgentDisableArgs(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = codexFeatureSettings(),
 ): string[] {
   if (envFlagExplicitOn(env.OC_CODEX_NATIVE_MULTI_AGENT)) return []
   return ['-c', 'features.multi_agent_v2=false']
@@ -235,7 +236,7 @@ export function buildCodexMultiAgentDisableArgs(
  */
 export function buildCodexReasoningSummaryArgs(
   provider: string | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = codexFeatureSettings(),
 ): string[] {
   if (provider !== 'codex-native') return []
   if (!envFlagDefaultTrue(env.OC_CODEX_REASONING_SUMMARY)) return []
@@ -265,7 +266,7 @@ function envFlagDefaultTrue(value: string | undefined): boolean {
 export type { CodexProviderConfigOverride } from './routeOverrides.js'
 
 export function buildCodexProviderConfigArgs(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = codexRouteSettings(),
   override: CodexProviderConfigOverride | null = null,
 ): string[] {
   const hasOverride = override !== null
@@ -458,7 +459,7 @@ export function buildCodexEnv(): NodeJS.ProcessEnv {
  * Security invariant: callers must never log or expose the file contents or tokens — only
  * compare the returned SHA-256 hex digest.
  */
-export function readCodexAuthFingerprint(env: NodeJS.ProcessEnv = process.env): string | null {
+export function readCodexAuthFingerprint(env: NodeJS.ProcessEnv = codexHomeSettings()): string | null {
   const codexHome = env.CODEX_HOME?.trim() || join(homedir(), '.codex')
   try {
     const raw = readFileSync(join(codexHome, 'auth.json'))

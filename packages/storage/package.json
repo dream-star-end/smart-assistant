@@ -9,6 +9,11 @@
       "types": "./src/index.ts",
       "openclaude-precompiled": "./dist/index.js",
       "default": "./src/index.ts"
+    },
+    "./paths": {
+      "types": "./src/paths.ts",
+      "openclaude-precompiled": "./dist/paths.js",
+      "default": "./src/paths.ts"
     }
   },
   "dependencies": {

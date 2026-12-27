@@ -16,15 +16,14 @@
  *   `out_trade_no` & `transaction_id`.
  */
 
+import { signPaymentMessage, verifyPaymentMessage, openPaymentResource } from "../../crypto/paymentWire.js";
+import { paymentRuntime } from "../../configRegistry/paymentRuntime.js";
 import {
-  createDecipheriv,
-  createSign,
-  createVerify,
   randomBytes,
 } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Dispatcher } from "undici";
-import { directEgressDispatcher } from "../../account-pool/egressDispatcher.js";
+import { directEgressDispatcher } from "../../http/proxy/upstreamDirectEgress.js";
 import { loadPemMaterial, normalizePemText } from "../../config.js";
 import type { CreateQrInput, CreateQrResult } from "../hupijiao/client.js";
 
@@ -154,9 +153,7 @@ export function buildWeChatPayV3Authorization(params: {
   privateKeyPem: string;
 }): string {
   const message = `${params.method.toUpperCase()}\n${params.pathWithQuery}\n${params.timestamp}\n${params.nonceStr}\n${params.body}\n`;
-  const signature = createSign("RSA-SHA256")
-    .update(message, "utf8")
-    .sign(params.privateKeyPem, "base64");
+  const signature = signPaymentMessage(message, params.privateKeyPem);
   return (
     `WECHATPAY2-SHA256-RSA2048 ` +
     `mchid="${params.mchId}",` +
@@ -191,9 +188,7 @@ export function verifyWeChatPayV3Signature(params: {
       rawBodyBuf,
       Buffer.from("\n", "utf8"),
     ]);
-    return createVerify("RSA-SHA256")
-      .update(messageBuf)
-      .verify(params.publicKeyPem, params.signatureBase64, "base64");
+    return verifyPaymentMessage(messageBuf, params.publicKeyPem, params.signatureBase64);
   } catch {
     /* invalid key or signature encoding -> fail closed */
     return false;
@@ -216,16 +211,7 @@ export function decryptWeChatPayV3Resource(params: {
   }
   const authTag = cipherBuf.subarray(cipherBuf.length - 16);
   const encrypted = cipherBuf.subarray(0, cipherBuf.length - 16);
-  const decipher = createDecipheriv(
-    "aes-256-gcm",
-    key,
-    Buffer.from(params.nonce, "utf8"),
-  );
-  decipher.setAuthTag(authTag);
-  if (params.associatedData) {
-    decipher.setAAD(Buffer.from(params.associatedData, "utf8"));
-  }
-  const plain = Buffer.concat([decipher.update(encrypted), decipher.final()]);
+  const plain = openPaymentResource(key, params.nonce, authTag, encrypted, params.associatedData);
   return plain.toString("utf8");
 }
 
@@ -498,7 +484,7 @@ export function createHttpWechatPayV3Client(cfg: WeChatPayV3Config): WechatPayV3
   const notifyUrl = cfg.notifyUrl.trim();
   const apiV3Key = cfg.apiV3Key.trim();
   const publicKeyId = cfg.publicKeyId?.trim() || null;
-  const isProd = (cfg.nodeEnv ?? process.env.NODE_ENV ?? "").trim().toLowerCase() === "production";
+  const isProd = paymentRuntime(cfg.nodeEnv).isProduction;
 
   if (!mchId || !appId || !serialNo || !notifyUrl) {
     throw new Error("WeChat Pay V3 config missing required mchId/appId/serialNo/notifyUrl");

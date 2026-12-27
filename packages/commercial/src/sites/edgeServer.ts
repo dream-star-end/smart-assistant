@@ -1,4 +1,6 @@
-import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from 'node:crypto'
+import { edgeListenerSettings } from '../configRegistry/siteRuntime.js'
+import { createHash, randomBytes, scrypt } from 'node:crypto'
+import { hmacSha256HexUtf8, hmacSha256BufUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http'
 import { join, sep } from 'node:path'
@@ -84,7 +86,7 @@ export async function verifySitePasswordAsync(
     })
   })
   const expected = Buffer.from(expectedHash, 'hex')
-  return actual.length === expected.length && timingSafeEqual(actual, expected)
+  return actual.length === expected.length && timingSafeBufEqual(actual, expected)
 }
 
 function readJsonSyncIfExists<T>(filePath: string): T | null {
@@ -113,7 +115,7 @@ function resolveEdgeServerConfig(opts: SitesEdgeServerOptions) {
     maxSiteBytes: opts.maxSiteBytes ?? DEFAULT_SITE_MAX_TOTAL_BYTES,
     trustLoopback: opts.trustLoopbackOnlyForTlsAsk ?? true,
     cookieTtlSec: opts.unlockCookieTtlSec ?? DEFAULT_UNLOCK_COOKIE_TTL_SEC,
-    cookieSecret: createHmac('sha256', opts.secret).update('oc-site-auth-cookie-v1').digest(),
+    cookieSecret: hmacSha256BufUtf8(opts.secret, 'oc-site-auth-cookie-v1'),
   }
 }
 
@@ -235,9 +237,7 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
 
   function signSiteCookie(slug: string, passwordHash: string, expSec: number): string {
     const expHex = expSec.toString(16)
-    const sig = createHmac('sha256', cookieSecret)
-      .update(`${slug}:${passwordHash}:${expHex}`)
-      .digest('hex')
+    const sig = hmacSha256HexUtf8(cookieSecret, `${slug}:${passwordHash}:${expHex}`)
     return `${expHex}.${sig}`
   }
 
@@ -249,12 +249,10 @@ export function createSitesEdgeServer(opts: SitesEdgeServerOptions): {
     if (!/^[a-f0-9]{1,12}$/.test(expHex) || !/^[a-f0-9]{64}$/.test(sig)) return false
     const expSec = Number.parseInt(expHex, 16)
     if (!Number.isSafeInteger(expSec) || expSec <= Math.floor(Date.now() / 1000)) return false
-    const expected = createHmac('sha256', cookieSecret)
-      .update(`${slug}:${passwordHash}:${expHex}`)
-      .digest('hex')
+    const expected = hmacSha256HexUtf8(cookieSecret, `${slug}:${passwordHash}:${expHex}`)
     const a = Buffer.from(sig, 'hex')
     const b = Buffer.from(expected, 'hex')
-    return a.length === b.length && timingSafeEqual(a, b)
+    return a.length === b.length && timingSafeBufEqual(a, b)
   }
 
   function siteDirOf(slug: string): string {
@@ -1261,12 +1259,8 @@ async function runEdgeServerFromEnv(): Promise<void> {
     console.error('[sites-edge] OC_SITES_EDGE_SECRET must be at least 32 characters')
     process.exit(1)
   }
-  const bind = process.env.OC_SITES_EDGE_BIND?.trim() || '127.0.0.1'
-  const port = Number.parseInt(process.env.OC_SITES_EDGE_PORT?.trim() || '18980', 10)
-  const dataRoot = process.env.OC_SITES_EDGE_DATA_ROOT?.trim() || '/var/lib/openclaude-sites'
-  const baseDomain = process.env.OC_SITES_BASE_DOMAIN?.trim() || 'congjianai.com'
-  const maxSiteBytes = Number.parseInt(process.env.OC_SITES_MAX_SITE_BYTES?.trim() || String(DEFAULT_SITE_MAX_TOTAL_BYTES), 10)
-  const controlPlaneOrigin = edgeEnv.OC_SITES_CONTROL_ORIGIN?.trim() || undefined
+  const { bind, port, dataRoot, baseDomain, maxSiteBytes, controlPlaneOrigin } =
+    edgeListenerSettings(DEFAULT_SITE_MAX_TOTAL_BYTES, edgeEnv)
   const edge = createSitesEdgeServer({ bind, port, dataRoot, baseDomain, secret, maxSiteBytes, controlPlaneOrigin })
   const addr = await edge.listen()
   console.log(`[sites-edge] listening on http://${addr.address}:${addr.port} baseDomain=${baseDomain} dataRoot=${dataRoot}`)

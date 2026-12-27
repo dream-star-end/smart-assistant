@@ -1,10 +1,12 @@
+import { antigravityCliBin } from '../settings/toolProcesses.js'
 import { denyNativeAtDepth } from './nativeAdmission.js'
 import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.js'
-import { lookupRemoteSwarmMcpContext } from '../remoteSwarmRuntime.js'
+import { engineSwarmReads } from '../remoteSwarmRuntime.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
-import { identityCompatEnvironment } from '@openclaude/storage'
+import { identityCompatEnvironment, paths } from '@openclaude/storage'
+import { probeEnvFacts } from '../envProbe.js'
 /**
  * Official Google Antigravity CLI adapter (OCV5-415, experimental, hidden).
  *
@@ -29,10 +31,11 @@ import { createLogger } from '../logger.js'
 import { TURN_REAP_TAG_ENV } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
+import { LocalTurnHints } from './localTurnHints.js'
 import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import { bindRouteTrace } from '../relayTrace.js'
 import {
   ANTIGRAVITY_PREAMBLE, antigravityRoot, antigravitySessionBrainDir,
@@ -131,6 +134,11 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     advisorConsultKind: 'antigravity_lease',
   }
 
+  readonly supportsScopedMemoryHints = true
+  private readonly turnHints = new LocalTurnHints()
+  bindTurnRecall(...args: Parameters<NonNullable<EngineAdapter['bindTurnRecall']>>) {
+    return this.turnHints.bind(this.opts, ...args)
+  }
   private readonly opts: EngineCreateOpts
   private route: AntigravityRouteOverride | null = null
   private active: TurnContext | null = null
@@ -166,6 +174,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       opts: this.opts,
       deliveryDeps: this.deliveryDeps,
       lifecycleHost: this.lifecycleHost,
+      resolveHostBin: () => probeEnvFacts().hostBin,
       getTimingHooks: () => timingTestHooks,
       getRoute: () => this.route,
       getNativeId: () => this.nativeId,
@@ -191,13 +200,14 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
 
   private buildLifecycleHost(): AntigravityLifecycleHost {
     return {
+      delegates: engineSwarmReads.delegates,
       sessionKey: this.opts.sessionKey,
       deliveryDeps: this.deliveryDeps,
       getTimingHooks: () => timingTestHooks,
       ensureSwarmWatcher: (ctx, id) => ensureSwarmWatcher(ctx, id, this.lifecycleHost),
       ensureThinkingWatcher: (ctx, id) => ensureThinkingWatcher(ctx, id, this.lifecycleHost),
       stopKeepalive: (ctx) => stopAntigravityKeepalive(ctx),
-      commitTerminalSwarmBoard: (ctx, phase, opts) => commitTerminalSwarmBoard(ctx, phase, opts),
+      commitTerminalSwarmBoard: (ctx, phase, opts) => commitTerminalSwarmBoard(ctx, phase, opts, this.lifecycleHost.delegates),
       reapTurnProcessGroupBounded: (ctx, opts) => reapAntigravityTurnProcessGroupBounded(ctx, timingTestHooks, opts),
       commitNativeId: (conversationId) => {
         this.nativeId = conversationId
@@ -357,9 +367,8 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
   }
 
   private cliBin(): string {
-    const override = process.env.OC_ANTIGRAVITY_CLI_BIN?.trim()
-    if (override) return override
-    return existsSync('/usr/local/bin/antigravity') ? '/usr/local/bin/antigravity' : 'antigravity'
+    return antigravityCliBin() ??
+      (existsSync('/usr/local/bin/antigravity') ? '/usr/local/bin/antigravity' : 'antigravity')
   }
 
   private retireIfAborted(ctx: TurnContext): boolean {
@@ -441,7 +450,9 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       promptText(ctx.params.input), ctx.elidedPlatformContext, elideDecision.reason, ctx.params.antigravitySwarmCompaction,
     )
     return prepareBoundedPrompt({
-      input, serialize: stdinLine, maxBytes: ANTIGRAVITY_MAX_PROMPT_BYTES,
+      input: this.turnHints.append(input, ctx.params, suffix =>
+        Buffer.byteLength(stdinLine(input + suffix)) <= ANTIGRAVITY_MAX_PROMPT_BYTES),
+      serialize: stdinLine, maxBytes: ANTIGRAVITY_MAX_PROMPT_BYTES,
       cwd, engine: this.engineId, sessionKey: this.opts.sessionKey,
       onEvent: (event) => {
         if (event.kind === 'context_compacted') {
@@ -609,9 +620,10 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
     const effort = overrides?.effort ?? this.currentEffort
     const hermeticNoTools = this.opts.hermeticNoTools === true
     const assistantOrchestrator = isRegisteredAssistantOrchestrator(this.opts.sessionKey)
-    const memFp = memoryInstructionsFingerprint(this.opts.agentId)
+    const memFp = memoryInstructionsFingerprint(this.opts.agentId, this.opts.sessionKey)
     const openClaudeHome = dirname(antigravityRoot())
     const cacheFingerprint = buildComposePlatformFingerprint({
+      assetPaths: paths,
       openClaudeHome,
       agentId: this.opts.agentId,
       sessionKey: this.opts.sessionKey,
@@ -815,7 +827,7 @@ registerEngineRemoteContext('antigravity', async ({ opts, supportsVision, prompt
   const { learning, profile, env, cleanup, refreshMcpCaller, refreshBrokerHook, revokeBrokerHook } =
     await runner.prepareRemoteToolContext({ supportsVision, promptOnly })
   const mergedEnv = await applyRemoteSwarmMcpEnvToProfile({
-    swarmCtx: lookupRemoteSwarmMcpContext(opts.sessionKey),
+    swarmCtx: engineSwarmReads.lookupMcpContext(opts.sessionKey),
     env,
     mcpConfigPath: profile.mcpConfigPath ?? undefined,
     promptOnly,

@@ -2,9 +2,10 @@
  * Taskboard HTTP body parsing, field validators, audit trail helpers, stage progression helpers,
  * and structured error mapping extracted from `taskboard/http.ts` (OCV5-1185 P2-1C).
  */
+import { currentAgentId } from '../gatewayRuntimeSettings.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ModelCatalogUnavailableError } from '../modelCatalogClient.js'
-import { sendGatewayStructuredError } from '../http/errorEnvelope.js'
+import { sendGatewayStructuredError } from '../contracts/httpErrorEnvelope.js'
 import { createActivity } from './db/activity.js'
 import { createComment } from './db/comments.js'
 import {
@@ -60,7 +61,7 @@ export function actorIdOf(
   }
   const bound = stageAgentId?.trim()
   if (bound) return bound.startsWith('agent:') ? bound : `agent:${bound}`
-  const envId = (process.env.OPENCLAUDE_AGENT_ID ?? process.env.OC_AGENT_ID ?? '').trim()
+  const envId = currentAgentId()
   if (envId) return envId.startsWith('agent:') ? envId : `agent:${envId}`
   return 'agent:unidentified'
 }

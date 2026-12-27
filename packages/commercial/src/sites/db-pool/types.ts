@@ -1,4 +1,5 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { openAes256Gcm12, sealAes256Gcm12 } from '../../crypto/digest.js'
 import type { SitePgQuotaEntitlement } from './quotaPolicy.js'
 
 export type SiteDbHostStatus = 'bootstrapping' | 'ready' | 'draining' | 'offline'
@@ -91,10 +92,7 @@ function deriveHostSecretKey(masterSecret: string): Buffer {
 }
 
 export function encryptHostSecret(masterSecret: string, plainSecret: string): string {
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', deriveHostSecretKey(masterSecret), iv)
-  const enc = Buffer.concat([cipher.update(plainSecret, 'utf8'), cipher.final()])
-  const tag = cipher.getAuthTag()
+  const { iv, ciphertext: enc, tag } = sealAes256Gcm12(deriveHostSecretKey(masterSecret), Buffer.from(plainSecret, 'utf8'))
   return Buffer.concat([Buffer.from('OCSH1', 'ascii'), iv, tag, enc]).toString('base64')
 }
 
@@ -106,9 +104,7 @@ export function decryptHostSecret(masterSecret: string, encB64: string): string 
   const iv = raw.subarray(5, 17)
   const tag = raw.subarray(17, 33)
   const enc = raw.subarray(33)
-  const decipher = createDecipheriv('aes-256-gcm', deriveHostSecretKey(masterSecret), iv)
-  decipher.setAuthTag(tag)
-  return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8')
+  return openAes256Gcm12(deriveHostSecretKey(masterSecret), iv, enc, tag).toString('utf8')
 }
 
 export interface StoredSiteDbHostRow {

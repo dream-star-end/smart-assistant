@@ -10,7 +10,7 @@ import {
   advanceTransientBreaker,
   formatTransientCircuitOpenError,
   resolveTransientBreakerThreshold,
-} from '../transientRetryCircuit.js'
+} from '../session/transientRetryCircuit.js'
 
 function freshState(): AutomaticRetryState {
   return { rootClientMessageId: 'm1', attempt: 0, max: 10 }

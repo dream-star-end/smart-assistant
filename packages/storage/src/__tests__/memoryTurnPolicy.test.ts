@@ -225,3 +225,13 @@ test('OC_MEMORY_POLICY_HOME 让读写不依赖模块加载时的 paths.home', as
     delete process.env.OC_MEMORY_POLICY_HOME
   }
 })
+
+test('当轮明确不用以往偏好优先于续问和定时任务', () => {
+  for (const text of ['继续推进，但别用之前的偏好', '本次不用以往的约定', '不参考以前的对话',
+    '这次别用记忆', 'do not use past preferences', 'Don’t use previous chats.']) {
+    for (const channel of ['webchat', 'cron']) {
+      assert.deepEqual(classifyMemoryTurnPolicy(text, channel), { allowed: false, reason: 'explicit_ignore' }, text)
+    }
+  }
+  assert.equal(classifyMemoryTurnPolicy('不用改之前的代码，继续推进').allowed, true)
+})

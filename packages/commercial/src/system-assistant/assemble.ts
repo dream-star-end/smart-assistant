@@ -6,7 +6,7 @@ import type { QueryRunner } from '../db/queries.js'
 import { readSessionMetadata } from '../db/sessionMetadataApproval.js'
 import type { PluginRuntimeFacade } from '../plugins/runtime.js'
 import { accountAndDevApiOperations } from './accountAndDevApiOperations.js'
-import { adminOperations } from './adminOperations.js'
+import { type AdminOperationDeps, adminOperations } from './adminOperations.js'
 import { feedbackOperations } from './feedbackOperations.js'
 import { makeInternalSystemActionsHandler } from './internalHttp.js'
 import { wrapLegacyWriteOperations } from './legacyWriteAdapter.js'
@@ -47,6 +47,7 @@ export function makeAuthorizeSystemActor(runner: QueryRunner): (actor: SystemAct
 
 export interface AssembleSystemOperationsDeps {
   flowHub?: FlowBridgeHub
+  remoteDriverV4?: AdminOperationDeps['remoteDriverV4']
   runner: QueryRunner
   modelReads?: SystemModelReadSources
   stateReads?: SystemStateReadSources
@@ -62,9 +63,9 @@ export interface AssembleSystemOperationsDeps {
 }
 
 /**
- * Assemble the 53 common operations and optional personal Flow controls behind the same P0 gate:
+ * Assemble the 53 common operations and optional personal pool controls behind the same P0 gate:
  * - 3 native `WriteCapabilitySpec` writes (`preferences.update`, `notifications.read-all`, `mcp.remote.create`)
- * - 20 common legacy writes and any owner-only Flow write wrapped via `wrapLegacyWriteOperations` (`wrappedByLegacyWriteGate: true`, riskTier >= `'medium'`).
+ * - 20 common legacy writes and owner-only pool writes wrapped via `wrapLegacyWriteOperations` (`wrappedByLegacyWriteGate: true`, riskTier >= `'medium'`).
  */
 export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): SystemOperation[] {
   const authorize = makeAuthorizeSystemActor(deps.runner)
@@ -76,7 +77,7 @@ export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): Sy
   const effectivePool = deps.pool ?? defaultPool
   const effectiveFlavor: SystemActionFlavor =
     deps.flavor ?? (deps.isSelfhost === false ? 'prod' : 'dogfood')
-  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env ?? process.env)
+  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env)
 
   const rawOperations: SystemOperation[] = [
     ...preferenceOperations({ authorize, runner: deps.runner, privacySupported: deps.privacySupported }),
@@ -94,6 +95,8 @@ export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): Sy
       authorize, runner: deps.runner,
       ...(deps.isSelfhost === true && effectiveFlavor === 'dogfood' && deps.flowHub?.poolView()
         ? { flow: () => deps.flowHub } : {}),
+      ...(deps.isSelfhost === true && effectiveFlavor === 'dogfood' && deps.remoteDriverV4
+        ? { remoteDriverV4: deps.remoteDriverV4 } : {}),
     }),
     ...marketplaceReadOperations({ authorize, runner: deps.runner }),
     ...modelReadOperations({ authorize, sources: deps.modelReads }),
@@ -108,6 +111,7 @@ export function assembleSystemOperations(deps: AssembleSystemOperationsDeps): Sy
 
 export function assembleSystemActions(deps: {
   flowHub?: FlowBridgeHub
+  remoteDriverV4?: AdminOperationDeps['remoteDriverV4']
   stateParent: string
   jwtSecret: string | Uint8Array
   firstPartyOrigin: string
@@ -134,7 +138,7 @@ export function assembleSystemActions(deps: {
   const effectivePool = deps.pool ?? defaultPool
   const effectiveFlavor: SystemActionFlavor | undefined =
     deps.flavor ?? (deps.isSelfhost === undefined ? undefined : deps.isSelfhost ? 'dogfood' : 'prod')
-  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env ?? process.env)
+  const writeControls = deps.writeControls ?? resolveSystemActionWriteControls(deps.env)
   const operations = assembleSystemOperations({
     ...deps,
     ...(effectivePool ? { pool: effectivePool } : {}),

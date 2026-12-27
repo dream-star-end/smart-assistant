@@ -18,6 +18,7 @@
  * - Pre-output crash / EOF / stdin write failure on a reused warm process triggers a zero-regression
  *   transparent fallback to reliable single-turn spawn.
  */
+import { persistentProcessSettings } from '../../gatewayRuntimeSettings.js'
 import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type { Readable, Writable } from 'node:stream'
@@ -79,21 +80,19 @@ const MIN_PERSISTENT_IDLE_MS = 50
 const MAX_PERSISTENT_IDLE_MS = 4 * 60 * 60_000
 
 export function resolveAntigravityPersistentMode(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): AntigravityPersistentMode {
-  const raw = env.OC_ANTIGRAVITY_PERSISTENT_PROCESS?.trim().toLowerCase()
-  if (raw === 'off' || raw === '0' || raw === 'false') return 'off'
-  return 'on'
+  return persistentProcessSettings(env).enabled ? 'on' : 'off'
 }
 
 export function resolveAntigravityPersistentIdleMs(
   overrideMs?: number,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): number {
   if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs >= MIN_PERSISTENT_IDLE_MS) {
     return Math.min(Math.floor(overrideMs), MAX_PERSISTENT_IDLE_MS)
   }
-  const raw = env.OC_ANTIGRAVITY_PERSISTENT_IDLE_MS?.trim()
+  const raw = persistentProcessSettings(env).idleMs
   if (raw) {
     const parsed = Number(raw)
     if (Number.isFinite(parsed) && parsed >= MIN_PERSISTENT_IDLE_MS) {

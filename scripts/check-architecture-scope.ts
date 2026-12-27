@@ -173,6 +173,7 @@ export function architectureScope(root: string) {
     }
     const responsibility =
       special?.[2] ??
+      (file.endsWith('.py') ? `${surface} Python entry + caller contract` : null) ??
       (/\.(?:java|ets|kt|cs|swift)$/.test(file) ? `${surface} native build + frame replay` : null)
     if (responsibility) {
       inc('specialistPending')

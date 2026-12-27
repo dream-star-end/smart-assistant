@@ -1,3 +1,9 @@
+import { getSharedStandbyToolHostPool } from './execEnv/remoteToolHostPool.js'
+import { registerGatewayPort } from './gatewayTypes.js'
+import type { ConsolidationPort, ProjectAssetIo } from './contracts/featurePorts.js'
+import { parseDocument } from './documentParser.js'
+import { deduplicateColdGeneratedCasFiles } from './generatedCasDedup.js'
+import { observeMemoryTurnForConsolidation, runOcp07IdleConsolidationCycle } from './ocp07MemoryBridge.js'
 import type { GatewayPortAuthority } from './systemHelpRelay.js'
 import type { GatewayToolBrokerRuntime, RemoteSwarmRuntime } from './remoteSwarmLocal.js'
 import type { createServer } from 'node:http'
@@ -30,6 +36,18 @@ import type { PerTurnDelegationGuard } from './delegatePolicy.js'
  * Keep registries and listener ownership on the gateway instance (not module singletons).
  */
 export abstract class GatewayRuntimeState {
+  /** Bind stateless adapters once at process bootstrap. Both sides of memory
+   * consolidation must share the same bounded queue even across gateway instances. */
+  static installFeaturePorts(): void {
+    registerGatewayPort('standbyToolHostPool', getSharedStandbyToolHostPool)
+    registerGatewayPort<ConsolidationPort>('memoryConsolidation', Object.freeze({
+      observeMemoryTurnForConsolidation, runOcp07IdleConsolidationCycle,
+    }))
+    registerGatewayPort<ProjectAssetIo>('projectAssetIo', Object.freeze({
+      parseDocument, deduplicateColdGeneratedCasFiles,
+    }))
+  }
+
   protected constructor(ringCfg: Partial<RingConfig>) {
     this._outboundRing = new OutboundRingBuffer({
       maxEntries: ringCfg.maxEntries ?? DEFAULT_RING_CONFIG.maxEntries,

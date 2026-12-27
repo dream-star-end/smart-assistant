@@ -1,4 +1,4 @@
-import { canonicalSha256Hex } from '../../connectors/spec/canonical.js'
+import { canonicalSha256Hex } from '../contracts/artifactDigest.js'
 import { type ManagedBrowserPluginContractV1, compileRuntimePluginArtifact } from '../contracts.js'
 import { LITERATURE_PLUGIN_ARTIFACT, LITERATURE_PLUGIN_ARTIFACT_HASH, LITERATURE_PLUGIN_SLUG } from './builtinArtifact.js'
 

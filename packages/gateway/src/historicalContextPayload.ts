@@ -1,3 +1,4 @@
+import { attachHistoricalRemoteImagesToPayload } from './remotePool/remoteInboundMultimodal.js'
 import { renderHistoricalContextJsonPrompt } from './historicalContextPrompt.js'
 import { buildHistoricalContextPromptWithRenderer } from './session/historyContext.js'
 
@@ -38,4 +39,29 @@ export function buildHistoricalContextPayload(
   if (remaining !== undefined && remaining <= 0) return null
   const history = buildHistoricalContextPrompt(messages, currentText, undefined, remaining, false)
   return history ? [{ type: 'text', text: history }, ...input] : null
+}
+
+/** Preserve the original query for media selection, even when the payload
+ * already contains a handoff, checkpoint or replay prefix. */
+export function attachHistoricalContextImages(args: {
+  historyMessages: readonly unknown[]
+  currentUserInput: HistoricalTurnInput
+  payload: HistoricalTurnInput
+  executionBackend?: import('@openclaude/protocol').RemoteExecutionBackend | null
+  supportsVision?: boolean
+  runnerMultimodalInput?: 'native' | 'text-only'
+}): HistoricalTurnInput {
+  const input = args.currentUserInput
+  const currentUserText = typeof input === 'string' ? input : input
+    .filter((block) => block.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text as string)
+    .join('\n')
+  return attachHistoricalRemoteImagesToPayload({
+    payload: args.payload,
+    historyMessages: args.historyMessages,
+    currentUserText,
+    executionBackend: args.executionBackend,
+    supportsVision: args.supportsVision,
+    runnerMultimodalInput: args.runnerMultimodalInput,
+  })
 }

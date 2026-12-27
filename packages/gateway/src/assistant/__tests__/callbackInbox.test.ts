@@ -1,3 +1,5 @@
+import { assistantDelegation } from '../../delegateAssistantBridge.js'
+import { snapshotPeekProjection } from './bootPeekProjection.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -29,6 +31,9 @@ const key = 'agent:main:webchat:dm:web-parent'
 const op = { operationId: 'op', userId: 'u', requestHash: 'sha', jobId: 'j', agentId: 'agent', status: 'running' } as const
 const callback = { userId: 'u', originSessionKey: key, jobId: 'j', terminalVersion: 1,
   notifyPolicy: 'immediate', payload: { output: 'result' } } as const
+
+const { installAssistantBoardPort } = await import('../../taskboard/hostBindings.js')
+installAssistantBoardPort()
 
 test('SQLite restart preserves exact receipt, primary session, rejects same-key cross-user/parameter reuse and duplicate terminals', () => {
   const home = mkdtempSync(join(tmpdir(), 'assistant-inbox-'))
@@ -335,6 +340,7 @@ test('P0-3: orphan reconciliation skips as-* send-async jobs after 2+ minutes, a
     sessions: { getByKey: () => undefined, sessions: new Map() },
   } as unknown as GatewayRouteBuilderHost
   const io = buildAssistantRoutesIo(gw, {
+    delegation: assistantDelegation, snapshotPeekProjection,
     dbPath: ':memory:',
     router: Promise.resolve(new DecisionRouter({ enabled: false })),
     port: () => undefined,

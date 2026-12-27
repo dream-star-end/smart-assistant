@@ -1,5 +1,4 @@
 import { boxClaudeRunner, type SessionWorkspaceMode } from '@openclaude/protocol'
-import { getChatProjectBindBySessionId } from '@openclaude/storage'
 import type { DraftPreparationHint } from '../agent-sandbox/draftPreparation.js'
 import type { EnginePreheatPreparation, EnginePreheatRequest } from './enginePreheatClient.js'
 
@@ -7,7 +6,8 @@ export function makeEnginePreheatPreparation(deps: {
   resolveAllowedModel: (uid: bigint, model: string) => Promise<{ canonicalModel: string; engine: string } | null>
   listGroups: (model: string) => Promise<Array<{ id: bigint; kind: string }>>
   hasOfficial: (groupId: bigint) => Promise<boolean>
-  loadProjectBinding?: (sessionId: string) => Promise<{ userId: string; boardProjectId: string | null } | null>
+  /** Master composition supplies its own project store; never infer unbound on missing storage. */
+  loadProjectBinding: (sessionId: string) => Promise<{ userId: string; boardProjectId: string | null } | null>
   preheatRemotePool?: (input: {
     uid: string
     sessionKey: string
@@ -44,7 +44,7 @@ export function makeEnginePreheatPreparation(deps: {
           // A cold preheat has no project cwd or turn snapshot. Admission must
           // replace it for a bound board, wasting a spawn and blocking on teardown.
           // Skip speculation only; never forward a guessed project or relax admission.
-          const bind = await (deps.loadProjectBinding ?? getChatProjectBindBySessionId)(args.sessionId)
+          const bind = await deps.loadProjectBinding(args.sessionId)
           if (bind && (bind.userId !== 'c:' + uid.toString() || bind.boardProjectId)) return null
           return { modelId: model.canonicalModel, codexRouteHint: { kind: 'official_oauth' } }
         }

@@ -14,7 +14,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import {
   getLiteratureConfig,
   patchLiteratureConfig,
@@ -58,7 +58,7 @@ export async function handleAdminGetLiterature(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const view = await getLiteratureConfig(true);
   const utcDay = utcDayKey().slice("deepxiv:daily:".length);
   let used: number | null = null;
@@ -105,7 +105,7 @@ export async function handleAdminPatchLiterature(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = (await readJsonBody(req)) ?? {};
   if (typeof body !== "object" || Array.isArray(body)) {
     throw new HttpError(400, "VALIDATION", "request body must be JSON object");
@@ -166,7 +166,7 @@ export async function handleAdminTestLiterature(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const wait = checkTestCooldown(admin.id);
   if (wait > 0) {
     res.setHeader("Retry-After", String(wait));

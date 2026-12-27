@@ -37,6 +37,9 @@ async function casFiles(): Promise<string[]> {
   return (await readdir(roots.cas).catch(() => [] as string[])).sort()
 }
 
+const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
+GatewayRuntimeState.installFeaturePorts()
+
 describe('output version capture', () => {
   beforeEach(async () => {
     _resetOutputAssetSpoolThrottleForTest()

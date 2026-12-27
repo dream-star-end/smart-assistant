@@ -25,6 +25,41 @@ test('registered checks and artifact targets exist; no unresolved consumers or d
   assert.throws(() => validate({ ...map, flows: [...map.flows, map.flows[0]] }))
   assert.throws(() => validate({ ...map, flows: map.flows.slice(1) }))
 })
+test('moved runtime leaves still select their business regressions, not every journey', () => {
+  const cases = [
+    ['packages/protocol/src/serviceTiers.ts', ['J03', 'J04', 'J07']],
+    ['packages/gateway/src/contracts/routeHelloReplay.ts', ['J01', 'J02']],
+    ['packages/gateway/src/contracts/cronDelegateLease.ts', ['J09', 'J10']],
+    ['packages/gateway/src/contracts/remoteAdmission.ts', ['J04']],
+    ['packages/commercial/src/db/revocationEpochStore.ts', ['J08']],
+    ['packages/gateway/src/contracts/sessionChannels.ts', ['J14']],
+    ['packages/web-react/src/lib/api/browserTransport.ts', ['J23']],
+  ]
+  for (const [file, ids] of cases) {
+    const direct = map.flows.filter((x) => x.paths.includes(file)).map((x) => x.id)
+    for (const id of ids) {
+      assert.ok(direct.includes(id), file + ' -> ' + id)
+      assert.ok(plan(file).flows.some((x) => x.id === id), id)
+    }
+    assert.ok(!direct.includes('J22'), file)
+  }
+})
+test('memory controls and governance regressions select the owner without claiming a production write', () => {
+  for (const [prefix, names, id, key] of [
+    ['packages/gateway/src/__tests__/', ['memoryOriginAndControls', 'memoryPausedRoutes', 'memoryPromptPolicy', 'memoryRoutes', 'promptGovernance'], 'J11', 'memory.ledger'],
+    ['scripts/__tests__/', ['ciSyncPerfGates', 'v5SelfhostGovernanceFastGates'], 'J16', 'impact.index'],
+  ]) {
+    for (const name of names) {
+      const file = prefix + name + '.test.ts'
+      const p = plan(file)
+      assert.deepEqual(p.flows.map((f) => f.id), [id], file)
+      assert.deepEqual(p.reads, [key], file)
+      assert.deepEqual(p.writes, [], file)
+    }
+    const unrelated = prefix + 'unregisteredSibling.test.ts'
+    assert.deepEqual(plan(unrelated).unknown, [unrelated])
+  }
+})
 test('business recall from user intent without requiring code vocabulary', () => {
   assert.deepEqual(
     analyze(map, [], { intent: '确认容器重建后继续' }).flows.map((x) => x.id),
@@ -208,4 +243,147 @@ test('actual CI-only browser responsibility is surfaced by path, not silently sk
   assert.ok(!assignment.deferred.includes('gateway'))
   assert.deepEqual(assignment.paths[1].deferred, [])
   assert.ok(!allocate([http], ['test:browser']).deferred.includes('browser'))
+})
+
+test('test fixtures choose a real suite without becoming an executable check or a proof', async () => {
+  const { loadIndex, route, makeIndex } = await import('../impact/domains.mjs')
+  const index = loadIndex()
+  for (const owner of index.contracts.values()) {
+    for (const fixture of owner.fixtures ?? []) {
+      assert.ok(existsSync(fixture), fixture)
+      const selected = route(index, plan(fixture))
+      assert.ok(selected.routes.some((x) => x.id === owner.id), fixture)
+      assert.ok(!selected.routes.flatMap((x) => x.tests).includes(fixture))
+      assert.equal(project(plan(fixture), null).overall, 'unverified')
+    }
+  }
+  const fixture = 'packages/web-react/browser-tests/studio-step-follow-harness.tsx'
+  const unknown = 'packages/web-react/browser-tests/brand-new-harness.tsx'
+  const selected = route(index, plan(fixture, unknown))
+  assert.deepEqual(selected.unmatched, [unknown])
+  assert.ok(selected.routes.some((x) => x.id === 'client-web-media-studio'))
+  const catalog = read('arch/business-domains.json')
+  for (const invalid of ['packages/web-react/src/App.tsx', fixture, [fixture, fixture], [fixture.replace('studio-', '../studio-')]]) {
+    catalog.domains[0].fixtures = Array.isArray(invalid) ? invalid : invalid === fixture ? invalid : [invalid]
+    assert.throws(() => makeIndex(read('arch/modules.json'), catalog), /invalid domain fixtures/)
+  }
+})
+
+test('module routing is total over the registered map without turning advice into a pass', async () => {
+  const { loadIndex, route, makeIndex, coverage } = await import('../impact/domains.mjs')
+  const index = loadIndex()
+  assert.deepEqual(index.unowned, [])
+  assert.deepEqual(index.retired, [])
+  for (const f of index.contracts.values()) for (const p of f.tests) assert.ok(existsSync(p), p)
+  const sample = 'packages/web-react/src/App.tsx'
+  const unknown = 'packages/new-language/src/unseen.rs'
+  const p = plan(sample, unknown)
+  const r = route(index, p)
+  assert.deepEqual(r.unmatched, [unknown])
+  assert.equal(r.hints[0].module, 'web-app')
+  assert.ok(p.unknown.includes(sample))
+  assert.equal(project(p, null).overall, 'unverified')
+  assert.equal(
+    index.locate('packages/commercial/node-agent/internal/files/files.go').module,
+    'go.node-agent',
+  )
+  assert.equal(index.locate('scripts/agent-remote/drivers/my-driver.py').module, 'python.drivers')
+  assert.equal(index.locate('packages/web-react/src/NewLanguage.rs'), null)
+  assert.equal(index.locate('apps/desktop/src/vendor/legacy.mjs'), null)
+  const def = read('arch/modules.json')
+  const cat = read('arch/business-domains.json')
+  const missing = structuredClone(def)
+  missing.modules.unclaimed = { match: ['packages/unclaimed/src/**'] }
+  assert.deepEqual(makeIndex(missing, cat).unowned, ['unclaimed'])
+  const dup = structuredClone(cat)
+  dup.domains[1].modules.push(dup.domains[0].modules[0])
+  assert.throws(() => makeIndex(def, dup), /duplicate module owner/)
+  const ambiguous = structuredClone(def)
+  ambiguous.modules['web-state'].match.push(sample)
+  ambiguous.modules['web-app'].match.push(sample)
+  assert.equal(makeIndex(ambiguous, cat).locate(sample), null)
+  const old = structuredClone(cat)
+  old.domains.find((d) => d.modules.includes('web-app')).targets.push('retired-device')
+  assert.ok(
+    route(index, p, { previous: makeIndex(def, old) }).retired.some((x) =>
+      x.endsWith(':retired-device'),
+    ),
+  )
+  const c = coverage(
+    index,
+    map,
+    [
+      { file: sample, moduleId: 'wrong-owner' },
+      { file: unknown },
+      { file: 'skip', level: 'excluded', reason: 'vendor' },
+    ],
+    analyze,
+  )
+  assert.deepEqual(c.missing, [unknown])
+  assert.deepEqual(c.drift, [sample])
+  assert.equal(c.excluded, 1)
+})
+test('specific duties take precedence over generic runtime suggestions, including the shared parser', async () => {
+  const { loadIndex, route } = await import('../impact/domains.mjs')
+  const p = plan('packages/gateway/src/contracts/originWebchatSession.ts')
+  assert.ok(p.flows.some((f) => f.id === 'J10'))
+  assert.ok(p.flows.some((f) => f.id === 'J17'))
+  assert.equal(route(loadIndex(), p).routes.length, 0)
+})
+test('brief and per-path classification agree without starting any extra test suites', async () => {
+  const { allocate } = await import('../impact/ci.mjs')
+  const { brief } = await import('../impact/brief.mjs')
+  for (const files of [
+    ['docs/hints.md'],
+    [shared, 'docs/hints.md'],
+    ['packages/commercial/node-agent/main.go', 'packages/cli/src/index.ts'],
+    ['packages/commercial/src/http/widget.ts', 'packages/web-react/src/App.tsx'],
+    ['apps/new/src/odd path\ncontinued.kt', 'docs/a.md'],
+  ]) {
+    const a = allocate(files, ['test:gateway'])
+    const b = allocate(files, ['test:gateway'], { aggregate: true })
+    assert.deepEqual(b.areas, a.areas)
+    assert.deepEqual(b.deferred, a.deferred)
+  }
+  const text = brief('.', ['packages/web-react/src/App.tsx', 'unmapped.xyz'], [])
+  assert.match(text, /1 项领域提示/)
+  assert.match(text, /1 条未知/)
+  assert.match(text, /业务未验/)
+})
+
+test('debt deltas retain the table and count, reject dirty versions and expose checker changes', async () => {
+  const { delta } = await import('../impact/debt.mjs')
+  const keys = [
+    'arch/violations-baseline.json',
+    'arch/subdomain-violations-baseline.json',
+    'arch/modules.json',
+    'scripts/check-architecture.ts',
+    'scripts/lib/archMapUpgrades.ts',
+    'scripts/lib/archGlob.mjs',
+  ]
+  const prior = {
+    schema: 1,
+    mode: 'inventory-only',
+    tree: 'b'.repeat(40),
+    definitions: Object.fromEntries(keys.map((k) => [k, 'rev1'])),
+    files: 3,
+    routing: { missing: [], drift: [] },
+    pending: [
+      { key: 'R|a|x', source: keys[0], baseline: 0, now: 1 },
+      { key: 'R|a|x', source: keys[1], baseline: 0, now: 2 },
+    ],
+  }
+  const now = structuredClone(prior)
+  now.tree = 'c'.repeat(40)
+  now.pending.shift()
+  now.pending[0].now++
+  const result = delta(prior, now)
+  assert.equal(result.changes.absent.length, 1)
+  assert.equal(result.changes.increased.length, 1)
+  assert.equal(result.queue[0].excess, 3)
+  now.files--
+  now.definitions[keys[2]] = 'rev2'
+  assert.deepEqual(delta(prior, now).checkChanges, [keys[2], 'smaller-scope'])
+  assert.throws(() => delta(prior, { ...now, tree: null }))
+  assert.throws(() => delta(prior, { ...now, pending: [...now.pending, ...now.pending] }))
 })

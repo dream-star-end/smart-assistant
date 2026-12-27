@@ -2,7 +2,7 @@
  * Per-turn engine event routing, startup/thinking progress phases,
  * tool detection hooks, context pressure enrichment, and parse error capture.
  */
-import { nativeRuns } from '../nativeRuns.js'
+import { nativeRuns } from '../engine/nativeRuns.js'
 import { resolve as resolvePath } from 'node:path'
 import { AUTOMATIC_TURN_RETRY_MAX, isAssistantPrimarySessionId, type CallTokenUsageSnapshot, type OutboundContentBlock } from '@openclaude/protocol'
 import { paths, recordMemoryUsageEvent } from '@openclaude/storage'

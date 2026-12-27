@@ -147,3 +147,21 @@ describe('memory usage observability', () => {
     assert.equal(dashboard.totals.freshnessGaps, 1)
   })
 })
+
+test('provided pointers, writes and misses do not imply access; a successful read does', async () => {
+  const db = await getSessionsDb()
+  const scope = { sessionKey: 'agent:main:webchat:dm:provide-only', turnIndex: 3, agentId: 'main' }
+  await memory.beginMemoryTurnObservation({ ...scope, userText: '当前运行版本是什么' })
+  const accessed = () => db.prepare(
+    'SELECT memory_used FROM memory_turn_context WHERE session_key=? AND turn_index=?',
+  ).pluck().get(scope.sessionKey, scope.turnIndex)
+  for (const [operation, outcome] of [
+    ['index_injected', 'success'], ['core_update', 'success'], ['core_search', 'no_match'],
+    ['session_search', 'denied'], ['core_read', 'error'],
+  ] as const) {
+    await memory.recordMemoryUsageEvent({ ...scope, operation, outcome, memoryType: 'system' })
+    assert.equal(accessed(), 0, operation)
+  }
+  await memory.recordMemoryUsageEvent({ ...scope, operation: 'core_read', outcome: 'success', memoryType: 'core' })
+  assert.equal(accessed(), 1)
+})

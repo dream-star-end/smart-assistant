@@ -1,5 +1,5 @@
 import { query, tx } from '../db/queries.js'
-import { getRuntimeChannel } from '../runtimeChannel.js'
+import { getRuntimeChannel } from '../configRegistry/runtimeChannel.js'
 import { hashRouteToken, type ResolvedGrokRouteContext } from './groups.js'
 import type { AccountScheduler } from './scheduler.js'
 

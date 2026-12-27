@@ -80,6 +80,12 @@ async function main() {
   const authUrl = pathToFileURL(path.join(repoRoot, 'packages/gateway/src/localBridgeAuth.ts')).href
   const bindUrl = pathToFileURL(path.join(repoRoot, 'packages/gateway/src/gatewayBind.ts')).href
   const wssUrl = pathToFileURL(path.join(windowsRoot, 'src/tunnel/wss.mjs')).href
+  // The standalone desktop package has no workspace tsx. Node strips
+  // types but does not resolve the gateway's emitted .js name to source.
+  if (process.execArgv.includes('--experimental-strip-types')) {
+    const { register } = await import('node:module')
+    register(new URL('./bridge-source-loader.mjs', import.meta.url), { data: [authUrl, bindUrl] })
+  }
   const { checkLocalBridge, isHealthzFileProxyReady } = await import(authUrl)
   const { resolveGatewayListen } = await import(bindUrl)
   const { attachWssUpgrade } = await import(wssUrl)

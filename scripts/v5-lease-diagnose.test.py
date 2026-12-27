@@ -66,6 +66,10 @@ class DiagnoseTest(unittest.TestCase):
                    'pending','in_flight',datetime('now','-2 hours')),
                   ('hold','hold','done-SECRET','satisfied','session','SECRET','SECRET',
                    'pending','runtime_handoff',datetime('now','-9 minutes')),
+                  ('burst','burst','done-SECRET','satisfied','session','SECRET','SECRET',
+                   'pending','verify_capacity',datetime('now','-3 minutes')),
+                  ('transition','transition','done-SECRET','satisfied','session','SECRET','SECRET',
+                   'pending','verify_transition:42',datetime('now','-2 minutes')),
                   ('down','down','done-SECRET','satisfied','session','SECRET','SECRET',
                    'pending','no_transport',datetime('now','-7 minutes')),
                   ('three','id3','done-SECRET','satisfied','ticket','SECRET','SECRET',
@@ -80,13 +84,17 @@ class DiagnoseTest(unittest.TestCase):
         self.assertEqual(data["latestTrain"]["status"], "building")
         self.assertIn(data["lastMasterCommitAgoSec"], range(3600, 3615))
         self.assertEqual(data["turnPointer"], "disabled")
-        self.assertEqual(data["successCallbacks"]["pending"], 3)
+        self.assertEqual(data["successCallbacks"]["pending"], 5)
+        self.assertEqual(data["successCallbacks"]["verifyCapacity"], 1)
+        self.assertEqual(data["successCallbacks"]["verifyTransition"], 1)
         self.assertEqual(data["successCallbacks"]["runtimeHandoff"], 1)
         self.assertEqual(data["successCallbacks"]["noTransport"], 1)
         self.assertEqual(data["successCallbacks"]["inFlight"], 1)
         self.assertIn(data["successCallbacks"]["oldestSec"], range(600, 615))
         summary = self.run_cli()
         self.assertIn("disabled", summary)
+        self.assertIn("等待验收名额 1", summary)
+        self.assertIn("等待下一班 1", summary)
         self.assertIn("至少 5 分钟", summary)
         self.assertEqual(self.db.execute("PRAGMA data_version").fetchone(), version)
         self.db.executescript("""

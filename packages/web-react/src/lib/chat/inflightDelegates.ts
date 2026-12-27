@@ -7,6 +7,7 @@
  */
 import { DELEGATE_JOB_STATES, isDelegateTerminalState, type DelegateJobState, type InflightDelegateSurface } from "@openclaude/protocol/delegation";
 import { bearerHeaders, callWithRefresh } from "../api";
+import { fetchWithExecutionGuard } from "../api/browserTransport";
 import type { AuthSession } from "../types";
 import { agentGroupRunId, type ChatMessage } from "./model";
 
@@ -131,7 +132,7 @@ export async function fetchInflightDelegatesResult(
   if (signal?.aborted) return { ok: false, notFound: false, aborted: true };
   try {
     const res = await callWithRefresh(auth, (t) =>
-      fetch(`/api/sessions/${encodeURIComponent(sessionId)}/inflight-delegates?limit=20`, {
+      fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(sessionId)}/inflight-delegates?limit=20`, {
         credentials: "include",
         headers: bearerHeaders(t),
         ...(signal ? { signal } : {}),

@@ -15,7 +15,7 @@ import {
 import { cleanupAntigravityLaunch, projectAntigravityPlatform } from '../engine/antigravityPlatform.js'
 import { writeCodexDelegateContext } from '../engine/codexDelegateContext.js'
 import { projectGrokPlatform } from '../engine/grokPlatform.js'
-import { projectPiPlatform } from '../engine/piPlatform.js'
+import { projectPiPlatform } from '../session/piPlatform.js'
 import { cleanupZcodePlatformArtifacts, createZcodePlatformArtifacts } from '../engine/zcodePlatform.js'
 import { writeDelegateContextTokenFile } from '../learningContextBuilder.js'
 import { handleSystemHelpLocal } from '../systemHelpHttp.js'

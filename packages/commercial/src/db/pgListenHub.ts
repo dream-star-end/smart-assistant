@@ -57,15 +57,7 @@ interface SubscriptionRecord {
   readonly onError?: (err: unknown) => void;
 }
 
-/**
- * Emergency fallback switch: set COMMERCIAL_PG_LISTEN_HUB_DISABLED=1 to revert
- * pricing/modelCatalog to dedicated per-cache LISTEN clients.
- */
-export function isSharedPgListenHubDisabled(
-  envValue: string | undefined = process.env.COMMERCIAL_PG_LISTEN_HUB_DISABLED,
-): boolean {
-  return envValue === "1";
-}
+export { isSharedPgListenHubDisabled } from "../configRegistry/pgRuntime.js";
 
 function assertValidChannel(channel: string): void {
   if (!SAFE_PG_CHANNEL_RE.test(channel)) {

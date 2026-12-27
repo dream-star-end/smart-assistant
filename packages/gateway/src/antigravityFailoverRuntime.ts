@@ -5,6 +5,7 @@
  * via `OC_ANTIGRAVITY_FAILOVER=off`. Keeps commercial deployments unaffected unless
  * opted in via `OC_ANTIGRAVITY_FAILOVER=on`.
  */
+import { failoverSetting } from './gatewayRuntimeSettings.js'
 import {
   AntigravityFailoverController,
   formatAntigravityFailoverNotice,
@@ -24,11 +25,8 @@ export {
   type FailoverSelectionResult,
 }
 
-export function isAntigravityFailoverEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = (env.OC_ANTIGRAVITY_FAILOVER ?? '').trim().toLowerCase()
-  if (raw === '0' || raw === 'off' || raw === 'false') return false
-  if (raw === '1' || raw === 'on' || raw === 'true') return true
-  return isEngineLocalTurnExempt(env)
+export function isAntigravityFailoverEnabled(env?: NodeJS.ProcessEnv): boolean {
+  return failoverSetting(env) ?? isEngineLocalTurnExempt(env)
 }
 
 let defaultController = new AntigravityFailoverController()

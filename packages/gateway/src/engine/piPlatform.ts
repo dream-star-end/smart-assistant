@@ -13,6 +13,9 @@
  *       - `system-prompt.md` -> `PI_PREAMBLE` + concise platform context
  *       - `gateway-token`, `delegate-context` -> mode 0600 auth files for MCP
  */
+import {
+  disabledMemoryMcpTools, memoryMcpLaunchSettings, piProgramSettings,
+} from '../gatewayRuntimeSettings.js'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -32,31 +35,29 @@ import {
 import { join, resolve } from 'node:path'
 import { ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, PI_ENGINE_MODELS } from '@openclaude/protocol'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
-import {
-  type IdentityCompatRuntimeContext,
-  type McpServerConfig,
-  type OpenClaudeConfig,
-  identityCompatEnvironment,
-  paths,
-} from '@openclaude/storage'
+import type { IdentityCompatRuntimeContext, McpServerConfig, OpenClaudeConfig } from '@openclaude/storage'
 import { resolveProjectedMcpServers, toPiMcpServerEntry } from './mcpProjectionHelper.js'
-import { issueParentCallerToken } from '../delegateContext.js'
-import { delegateMcpBudgetEnvironment } from '../delegateMcpBudget.js'
-import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
-import {
-  OPENCLAUDE_REMOTE_MCP_SERVER_ID,
-  OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
-  buildRemoteMcpBridgeEnv,
-  hasRemoteMcpBridgeEndpoint,
-  resolveMcpRemoteBridgeLaunch,
-} from '../mcpRemoteBridgeEntry.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { issueParentCallerToken } from '../callerIdentity.js'
+import { configuredDelegateMcpBudgetEnvironment } from '../contracts/engineMcpBudget.js'
+import { resolveMcpMemoryLaunch } from './memoryMcpLaunch.js'
+import { OPENCLAUDE_REMOTE_MCP_SERVER_ID } from '../contracts/engineMcpNames.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { renderPiHashEditExtensionSource } from './piHashEditExtension.js'
 import { PLATFORM_MEMORY_MCP_TOOLS } from './platformMemoryMcpTools.js'
 
 export const PI_MCP_SERVER = 'openclaude-memory'
 /** Pi `mcp.json` uses per-request `timeout` in seconds (default 60 without this). */
 export const PI_MCP_TOOL_TIMEOUT_SEC = 3600
+
+// Pi's createMcpToolName uses the sanitized wire name (including its 64-char limit),
+// not the unqualified name advertised in our prompt.
+function piMcpToolName(server: string, tool: string): string {
+  const name = `mcp__${server}__${tool}`.replace(/[^A-Za-z0-9_]/g, '_')
+  if (name.length <= 64) return name
+  const hash = createHash('sha256').update(`${server}\0${tool}`).digest('hex').slice(0, 8)
+  return `${name.slice(0, 55)}_${hash}`
+}
+
 export const PI_GOOGLE_ULTRA_PROVIDER = 'google-ai-ultra'
 export const PI_HOTCFG_WRAPPER_BIN = '/run/oc/platform/current/bin/oc-pi'
 export const PI_SYSTEM_BIN = '/usr/local/bin/pi'
@@ -148,6 +149,8 @@ export interface PiPlatformProjection {
   hasAuth: boolean
   /** Platform memory MCP tool names advertised when `openclaude-memory` is configured. */
   advertisedMcpTools: string[]
+  /** Only tools with a known wait budget in this particular CLI launch. */
+  toolWaitBudgetMs(name: string, args: Record<string, unknown> | null): number | undefined
   /** True when projected for an assistant orchestrator turn. */
   assistantOrchestrator?: boolean
   refreshMcpCaller?: (traceId?: string) => void
@@ -174,13 +177,6 @@ function writePrivate(filePath: string, value: string): void {
   }
 }
 
-export function resolveOpenClaudeHome(
-  openClaudeHome?: string,
-  env: NodeJS.ProcessEnv = process.env,
-): string {
-  return openClaudeHome?.trim() || env.OPENCLAUDE_HOME?.trim() || paths.home
-}
-
 /**
  * Resolve the Pi CLI binary path in strict priority order:
  *   1. `process.env.OC_PI_CLI_BIN`
@@ -189,22 +185,21 @@ export function resolveOpenClaudeHome(
  *   4. `/usr/local/bin/pi`
  *   5. `'pi'` (PATH fallback)
  */
-export function resolvePiCliBin(
-  env: NodeJS.ProcessEnv = process.env,
-  openClaudeHome?: string,
+export function resolvePiCliBinForHome(
+  home: string,
+  env: NodeJS.ProcessEnv = piProgramSettings(),
 ): string {
   const override = env.OC_PI_CLI_BIN?.trim()
   if (override) return override
   if (existsSync(PI_HOTCFG_WRAPPER_BIN)) return PI_HOTCFG_WRAPPER_BIN
-  const home = resolveOpenClaudeHome(openClaudeHome, env)
   const runtimeBin = join(home, 'pi-runtime', 'node_modules', '.bin', 'pi')
   if (existsSync(runtimeBin)) return runtimeBin
   if (existsSync(PI_SYSTEM_BIN)) return PI_SYSTEM_BIN
   return 'pi'
 }
 
-export function piRoot(openClaudeHome?: string, env: NodeJS.ProcessEnv = process.env): string {
-  return privateDir(join(resolveOpenClaudeHome(openClaudeHome, env), 'pi-agent'))
+export function ensurePiRoot(home: string): string {
+  return privateDir(join(home, 'pi-agent'))
 }
 
 export function piSessionHash(sessionKey: string): string {
@@ -212,7 +207,7 @@ export function piSessionHash(sessionKey: string): string {
   return createHash('sha256').update(normalized, 'utf8').digest('hex').slice(0, 16)
 }
 
-export function piAuthJsonPath(root: string = piRoot()): string {
+export function piAuthJsonPath(root: string): string {
   return join(root, 'auth.json')
 }
 
@@ -332,7 +327,7 @@ function isNonEmptyAuthEntry(entry: unknown): boolean {
  * Returns `false` when the file is missing, unreadable, malformed JSON, or lacks the provider entry.
  */
 export function hasPiGoogleUltraAuth(
-  root: string = piRoot(),
+  root: string,
   providerId: string = PI_GOOGLE_ULTRA_PROVIDER,
 ): boolean {
   const authPath = piAuthJsonPath(root)
@@ -358,9 +353,15 @@ function linkAuthJson(targetPath: string, linkPath: string): void {
   symlinkSync(targetPath, linkPath)
 }
 
-export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection {
-  const openClaudeHome = resolveOpenClaudeHome(input.openClaudeHome)
-  const root = piRoot(openClaudeHome)
+export function projectPiLaunch(
+  input: PiPlatformInput,
+  openClaudeHome: string,
+  services: {
+    identityEnvironment: (identity?: IdentityCompatRuntimeContext) => Record<string, string>
+    remoteServer: (cliPath: string | undefined, home: string) => object | undefined
+  },
+): PiPlatformProjection {
+  const root = ensurePiRoot(openClaudeHome)
   const authJsonPath = piAuthJsonPath(root)
   const hash = piSessionHash(input.sessionKey)
   const sessionDir = privateDir(join(root, 'sessions', `s-${hash}`))
@@ -382,8 +383,18 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
     input.assistantOrchestrator ?? isRegisteredAssistantOrchestrator(input.sessionKey)
   let refreshMcpCaller: PiPlatformProjection['refreshMcpCaller']
   const advertisedMcpTools: string[] = []
+  const mcpWaitBudgetsMs = new Map<string, number>()
+  const seenNames = new Set<string>()
+  function bindTool(server: string, tool: string, budgetMs?: number): void {
+    const name = piMcpToolName(server, tool)
+    // Ambiguous sanitized aliases depend on discovery order. Never guess the owner.
+    if (seenNames.has(name)) mcpWaitBudgetsMs.delete(name)
+    else if (budgetMs !== undefined) mcpWaitBudgetsMs.set(name, budgetMs)
+    seenNames.add(name)
+  }
   const servers: Record<string, unknown> = {}
-  const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+  const launchEnv = memoryMcpLaunchSettings()
+  const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx', env: launchEnv })
   if (mcpLaunch && input.gatewayToken) {
     const tokenFile = join(launchAgentDir, 'gateway-token')
     const delegateContextFile = join(launchAgentDir, 'delegate-context')
@@ -396,22 +407,22 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
     writePrivate(tokenFile, input.gatewayToken)
     writePrivate(delegateContextFile, `${issueCaller(input.traceId)}\n`)
     refreshMcpCaller = traceId => {
-      const tmp = delegateContextFile + '.' + randomUUID()
+      const tmp = `${delegateContextFile}.${randomUUID()}`
       writeFileSync(tmp, `${issueCaller(traceId)}\n`, { mode: 0o600, flag: 'wx' })
       try { renameSync(tmp, delegateContextFile) }
       finally { rmSync(tmp, { force: true }) }
     }
 
-    const baselineSkillsDir = process.env.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
+    const baselineSkillsDir = launchEnv.OPENCLAUDE_BASELINE_SKILLS_DIR?.trim() || undefined
     servers[PI_MCP_SERVER] = {
       command: mcpLaunch.command,
       args: [...mcpLaunch.args],
       timeout: PI_MCP_TOOL_TIMEOUT_SEC,
       env: {
-        ...delegateMcpBudgetEnvironment(PI_MCP_TOOL_TIMEOUT_SEC * 1000),
+        ...configuredDelegateMcpBudgetEnvironment(PI_MCP_TOOL_TIMEOUT_SEC * 1000),
         OPENCLAUDE_AGENT_ID: input.agentId,
         OC_AGENT_ID: input.agentId,
-        ...identityCompatEnvironment(input.identityCompat),
+        ...services.identityEnvironment(input.identityCompat),
         ...(input.projectId ? { OPENCLAUDE_PROJECT_ID: input.projectId } : {}),
         OPENCLAUDE_HOME: openClaudeHome,
         OPENCLAUDE_SESSION_KEY: input.sessionKey,
@@ -441,20 +452,21 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
     )
 
     if (!assistantOrchestrator && !input.skillEvalMode) {
-      const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openClaudeHome }
-      if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
-        const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, {
-          fallback: 'node-tsx',
-        })
-        if (remoteLaunch) {
-          servers[OPENCLAUDE_REMOTE_MCP_SERVER_ID] = {
-            command: remoteLaunch.command,
-            args: [...remoteLaunch.args],
-            timeout: OPENCLAUDE_REMOTE_MCP_TOOL_TIMEOUT_SEC,
-            env: buildRemoteMcpBridgeEnv({ openclaudeHome: openClaudeHome, env: probeEnv }),
-          }
+      const disabled = disabledMemoryMcpTools()
+      for (const tool of PI_MEMORY_MCP_TOOLS) {
+        if (disabled.has(tool)) continue
+        if (
+          tool === 'delegate_task' || tool === 'delegate_tasks' ||
+          (tool === 'request_review' && input.delegationDepth === 0)
+        ) {
+          bindTool(PI_MCP_SERVER, tool, PI_MCP_TOOL_TIMEOUT_SEC * 1000)
+        } else if (tool === 'consult_advisor' && input.delegationDepth === 0) {
+          // mcp-memory's CONSULT_ADVISOR_OVERALL_MS is shorter than tools/call.
+          bindTool(PI_MCP_SERVER, tool, Math.min(PI_MCP_TOOL_TIMEOUT_SEC * 1000, 10 * 60_000))
         }
       }
+      const remote = services.remoteServer(input.claudeCodePath, openClaudeHome)
+      if (remote) servers[OPENCLAUDE_REMOTE_MCP_SERVER_ID] = remote
     }
   }
 
@@ -476,6 +488,7 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
     servers[srv.id] = toPiMcpServerEntry(srv, PI_MCP_TOOL_TIMEOUT_SEC)
     if (srv.tools) {
       for (const toolName of srv.tools) {
+        bindTool(srv.id, toolName, srv.type === 'stdio' ? PI_MCP_TOOL_TIMEOUT_SEC * 1000 : undefined)
         if (!advertisedMcpTools.includes(toolName)) advertisedMcpTools.push(toolName)
       }
     }
@@ -546,6 +559,15 @@ export function projectPiPlatform(input: PiPlatformInput): PiPlatformProjection 
     authJsonPath,
     hasAuth,
     advertisedMcpTools,
+    toolWaitBudgetMs(name, args) {
+      if (name !== 'bash') return mcpWaitBudgetsMs.get(name)
+      // Pi's native bash uses seconds and has no default timeout. Do not infer a
+      // budget from shell text or let an overflowing Node timer buy extra time.
+      if (assistantOrchestrator || typeof args?.command !== 'string' || !args.command.trim()) return
+      const sec = args.timeout
+      if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0 || sec * 1000 > 2_147_483_647) return
+      return Math.floor(Math.min(sec, PI_MCP_TOOL_TIMEOUT_SEC) * 1000)
+    },
     refreshMcpCaller,
     ...(assistantOrchestrator ? { assistantOrchestrator: true } : {}),
     cleanup,

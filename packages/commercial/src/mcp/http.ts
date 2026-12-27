@@ -22,9 +22,9 @@ import { isRecord, readBoundedJson } from '@openclaude/kernel'
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
 } from '../auth/containerIdentity.js'
-import { requireAuth } from '../middleware/auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from '../http/handlers.js'
 import {
   HttpError,
@@ -158,7 +158,7 @@ export function createRemoteMcpRouteDispatcher(
       throw new HttpError(404, 'NOT_FOUND', 'unknown mcp route')
     }
 
-    const user = await requireAuth(req, deps.jwtSecret)
+    const user = await admitRequest('signed-in', req, deps)
     const userId = Number(user.id)
 
     const rest = pathname === '/api/mcp/servers' ? '' : pathname.slice('/api/mcp/servers/'.length)
@@ -310,6 +310,7 @@ export function makeRemoteMcpInternalHandler(
 ): RemoteMcpInternalHandler {
   const service = deps.service ?? defaultRemoteMcpService
   const log = (deps.logger ?? rootLogger).child({ subsys: 'remoteMcpInternal' })
+  const verifyRequest = makeContainerRequestVerifier(deps.identityRepo)
 
   return async function handle(req, res, ctx) {
     setSecurityHeaders(res)
@@ -323,11 +324,7 @@ export function makeRemoteMcpInternalHandler(
     try {
       let userId: number
       try {
-        const identity = await verifyContainerIdentity(
-          deps.identityRepo,
-          ctx,
-          req.headers.authorization,
-        )
+        const identity = await verifyRequest(req, ctx)
         userId = identity.userId
       } catch (err) {
         if (err instanceof ContainerIdentityError) {

@@ -1258,6 +1258,22 @@ export async function handleAdminMarketplaceReviewBatch(
   })
 }
 
+// Drafts have an author-or-admin visibility rule. Only listing mutations
+// share this fresh administrator check and action-specific slug extraction.
+async function resolveListingMutation(
+  req: IncomingMessage,
+  deps: { jwtSecret: string | Uint8Array },
+  action: 'revoke' | 'featured',
+) {
+  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const pattern = action === 'revoke'
+    ? /\/api\/admin\/marketplace\/([a-z0-9][a-z0-9-]{1,63})\/revoke/
+    : /\/api\/admin\/marketplace\/([a-z0-9][a-z0-9-]{1,63})\/featured/
+  const slug = (req.url ?? '').match(pattern)?.[1]
+  if (!slug) throw new HttpError(400, 'BAD_SLUG', 'invalid slug')
+  return { admin, slug }
+}
+
 // ── POST /api/admin/marketplace/:slug/revoke ──────────────────────────────
 // Kill-switch. Returns the affected installed user_ids (P2.3 notifies them).
 export async function handleAdminMarketplaceRevoke(
@@ -1265,10 +1281,7 @@ export async function handleAdminMarketplaceRevoke(
   res: ServerResponse,
   deps: { jwtSecret: string | Uint8Array },
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
-  const m = (req.url ?? '').match(/\/api\/admin\/marketplace\/([a-z0-9][a-z0-9-]{1,63})\/revoke/)
-  const slug = m?.[1]
-  if (!slug) throw new HttpError(400, 'BAD_SLUG', 'invalid slug')
+  const { admin, slug } = await resolveListingMutation(req, deps, 'revoke')
   const body = (await readJsonBody(req).catch(() => ({}))) as Record<string, unknown>
   const reason = typeof body.reason === 'string' ? body.reason.slice(0, 500) : 'revoked by admin'
   const affectedUserIds = await revokeListing(slug, reason)
@@ -1290,10 +1303,7 @@ export async function handleAdminMarketplaceFeatured(
   res: ServerResponse,
   deps: { jwtSecret: string | Uint8Array },
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
-  const m = (req.url ?? '').match(/\/api\/admin\/marketplace\/([a-z0-9][a-z0-9-]{1,63})\/featured/)
-  const slug = m?.[1]
-  if (!slug) throw new HttpError(400, 'BAD_SLUG', 'invalid slug')
+  const { admin, slug } = await resolveListingMutation(req, deps, 'featured')
   const body = (await readJsonBody(req)) as Record<string, unknown>
   const raw = body.featuredRank
   // null=取消精选;否则须为 [MIN,MAX] 的整数。校验失败给干净 400(DB 层另有兜底不变量)。

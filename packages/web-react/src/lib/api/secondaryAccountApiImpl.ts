@@ -844,7 +844,7 @@ export const secondaryAccountApiImpl = {
 
   getChangelog: (signal?: AbortSignal): Promise<ChangelogResponse> =>
     jsonOrThrow<ChangelogResponse>(
-      fetch("/api/public/changelog", {
+      fetchWithExecutionGuard("/api/public/changelog", {
         headers: { Accept: "application/json" },
         cache: "no-cache",
         signal,

@@ -10,12 +10,12 @@
  *    and `-wal` stat stamps, and advances incrementally via PK-indexed `idx >= ?`
  *    when the conversation DB grows between turns.
  */
+import { antigravityCacheTtlSetting, antigravityComposeSettings } from '../../gatewayRuntimeSettings.js'
 import { createHash } from 'node:crypto'
 import { lstatSync, readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { paths } from '@openclaude/storage'
-import { promptPrivacyFingerprint } from '../../promptSlots.js'
+import { promptPrivacyFingerprint } from '../../contracts/enginePromptPrivacy.js'
 import type { AntigravityNativeBinding } from '../antigravityNativeTrajectory.js'
 import { CONVERSATION_ID_RE } from './types.js'
 
@@ -28,6 +28,10 @@ export interface ComposedPlatformContent {
 }
 
 export interface ComposeFingerprintInput {
+  /** Only the path lookups used by the cache. No storage client or runtime import. */
+  readonly assetPaths: Pick<typeof import('@openclaude/storage').paths,
+    'agentDir' | 'agentMemoryDir' | 'agentMemoryMd' | 'agentSkillsDir' | 'projectSkillsDir' |
+    'agentClaudeMd' | 'sharedUserMd' | 'agentsDir'>
   readonly openClaudeHome: string
   readonly agentId: string
   readonly sessionKey: string
@@ -93,8 +97,8 @@ function statSkillsDirSignature(dirPath: string | null | undefined): string {
   }
 }
 
-export function resolveAntigravityPromptCacheTtlMs(env: NodeJS.ProcessEnv = process.env): number {
-  const raw = env.OC_ANTIGRAVITY_PROMPT_CACHE_TTL_MS?.trim()
+export function resolveAntigravityPromptCacheTtlMs(env?: NodeJS.ProcessEnv): number {
+  const raw = antigravityCacheTtlSetting(env)?.trim()
   if (!raw) return DEFAULT_PROMPT_CACHE_TTL_MS
   const parsed = Number(raw)
   if (!Number.isFinite(parsed) || parsed < 0) return DEFAULT_PROMPT_CACHE_TTL_MS
@@ -102,7 +106,8 @@ export function resolveAntigravityPromptCacheTtlMs(env: NodeJS.ProcessEnv = proc
 }
 
 export function buildComposePlatformFingerprint(input: ComposeFingerprintInput): string {
-  const env = input.env ?? process.env
+  const env = antigravityComposeSettings(input.env)
+  const paths = input.assetPaths
   const agentDir = paths.agentDir(input.agentId)
   const memoryDir = paths.agentMemoryDir(input.agentId)
   const memoryMd = paths.agentMemoryMd(input.agentId)
@@ -174,7 +179,7 @@ export class AntigravityComposeCache {
   private hitsCount = 0
   private missesCount = 0
 
-  get(fingerprint: string, now = Date.now(), env: NodeJS.ProcessEnv = process.env): ComposedPlatformContent | null {
+  get(fingerprint: string, now = Date.now(), env?: NodeJS.ProcessEnv): ComposedPlatformContent | null {
     const ttlMs = resolveAntigravityPromptCacheTtlMs(env)
     if (ttlMs <= 0 || !this.entry) {
       this.missesCount += 1

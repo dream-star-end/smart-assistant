@@ -32,6 +32,7 @@ export type AccountSubTab = "billing" | "usage";
 export type AboutSubTab = "about" | "feedback";
 
 export interface SettingsCenterProps {
+  memorySession?: import("../manage/MemoryShared").MemorySessionNavigation;
   activeSessionId?: string;
   agentId?: string;
   agents?: { id: string; name: string }[];
@@ -72,6 +73,7 @@ export interface SettingsCenterProps {
 }
 
 export function useSettingsCenter({
+  memorySession,
   activeSessionId,
   agentId = "main",
   agents = [],
@@ -546,6 +548,7 @@ export function useSettingsCenter({
   const isMobileHome = !desktop && mobileView === "home";
 
   const panelProps = {
+    memorySession,
     activeSessionId, agentId, agents, modelId, section, desktop, auth, user, theme,
     accountSubTab, onSelectAccountSubTab: setAccountSubTab,
     aboutSubTab, onSelectAboutSubTab: setAboutSubTab,

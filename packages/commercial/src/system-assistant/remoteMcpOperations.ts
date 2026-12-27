@@ -334,7 +334,7 @@ interface RemoteMcpCreateSnapshot {
 export function createRemoteMcpCreateSpec(
   deps: RemoteMcpOperationDeps,
 ): WriteCapabilitySpec<McpRemoteCreatePublicInput, RemoteMcpCreateSnapshot, McpRemoteCreateFrozenArgs> {
-  const env = deps.env ?? process.env
+  const env = deps.env
   const countServers = deps.countServers ?? (uid => defaultCountServers(uid, deps.runner))
   const effectPool: Pick<Pool, 'connect'> | undefined =
     deps.runner && typeof (deps.runner as Partial<Pool>).connect === 'function'
@@ -488,7 +488,7 @@ export function createRemoteMcpCreateSpec(
 }
 
 export function remoteMcpOperations(deps: RemoteMcpOperationDeps): SystemOperation[] {
-  const env = deps.env ?? process.env
+  const env = deps.env
   const listServers = deps.listServers ?? (uid => new RemoteMcpService({ pool: deps.runner, env }).listServers(uid))
   const readServer = deps.readServer ?? ((uid, id) => defaultReadServer(uid, id, deps.runner))
   const effectPool: Pick<Pool, 'connect'> | undefined =

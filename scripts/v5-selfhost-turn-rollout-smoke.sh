@@ -46,7 +46,7 @@ for (const [module, from, to] of [
   writeFileSync(join(root, dist, file), body.replace(from, to))
 }
 await buildTurnGeneration({ root, esbuild, walk })
-assert.equal(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'), 'workflow or projection leaked into host ABI')
+assert.equal(read(root, 'turn-core.abi'), read('.', 'turn-core.abi'), 'host ABI changed: check workflow/projection edits and use a clean precompiled worktree, not a finalized release with extra CLI artifacts')
 assert.notEqual(read(root, 'turn-core.mjs'), read('.', 'turn-core.mjs'))
 if (process.argv[3] === '--bridge') {
   const unrelated = join(root, dist, 'routes/workspaceApi.js')
@@ -79,7 +79,7 @@ timeout -k 3s 60s docker run --rm --pull=never --network none --read-only -i \
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { SessionManager } from './packages/gateway/dist/sessionManager.js'
-import { turnRuntime, isTurnCore, snapshotPeekProjection } from './packages/gateway/dist/session/turnGeneration.js'
+import { turnRuntime, isTurnCore } from './packages/gateway/dist/session/turnGeneration.js'
 import { EventEmitter } from 'node:events'
 import { CcbAdapter } from './packages/gateway/dist/engine/ccbAdapter.js'
 import { promptPrivacyFingerprint } from './packages/gateway/dist/promptPrivacyPolicy.js'
@@ -111,7 +111,7 @@ class Runner extends EventEmitter {
   interrupt() { throw new Error('unexpected turn interruption') }
   async submit(input) {
     const key = this.key
-    const projection = snapshotPeekProjection()
+    const projection = sm.snapshotPeekProjection()
     const sample = [{role:'assistant', text:'x'.repeat(250)}]
     assert.equal(projection.project(sample, 1, false)[0].text.length, key === 'A' ? 240 : 239)
     assert.ok(JSON.stringify(input).includes(key === 'A' ? 'current-turn' : 'smoke-turn'))
@@ -146,6 +146,7 @@ await until('A')
 const bridge = process.env.SMOKE_MODE === '--bridge'
 for (let i=0; i<200 && turnRuntime()?.health().active !== pointer.release; i++) await delay(50)
 const lane = turnRuntime()
+assert.equal(sm.getTurnRuntime(), lane)
 assert.equal(lane?.health().active, pointer.release, JSON.stringify(lane?.health()))
 assert.equal(lane.health().state, bridge ? 'bridged' : 'ready')
 assert.equal(lane.serves(pointer.release), !bridge)
@@ -154,6 +155,7 @@ assert.equal(lane.health().oldCalls, 1)
 if (!bridge) {
   const route = PLATFORM_ROUTES.find(r => r.id === 'POST /internal/v3/runtime-recycle-drain')
   const answer = await new Promise(resolve => route.handle({
+    sessions: sm,
     checkInboundBypass: () => true,
     sendJson: (_, code, data) => resolve([code,data.reason]),
   }, {headers:{'x-openclaude-turn-target':pointer.release}}, {}, new URL('http://localhost/'), true))

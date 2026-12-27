@@ -235,7 +235,7 @@ export async function buildProjectSlotWithBudget(
     assets = await lookupSessionProjectAssets(ctx.sessionId!)
   }
   const instructionBody = raw ? sanitizeProjectInstructionText(raw).trim() : ''
-  const projectSearch = ctx.projectSearch ?? isProjectSearchEnabled(process.env)
+  const projectSearch = ctx.projectSearch ?? isProjectSearchEnabled()
   const assetsSection =
     assets && assets.length > 0
       ? buildProjectAssetsSectionWithBudget(

@@ -1,15 +1,17 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
 import {
+  assertRemotePoolBinding,
   normalizeUsageWithPolicy,
+  turnLanePolicy,
   validateUsagePolicy,
   type AuthorityKeyring,
   type ModelAuthorityPayload,
   type RemoteDriverUsagePolicy,
+  type RemotePoolBinding,
   type RemoteReceiptV4,
   type TurnReceiptV5,
 } from '@openclaude/protocol'
-import { assertRemotePoolBinding, type RemotePoolBinding } from '@openclaude/gateway/remote-pool'
 import type { UserModelAuthzLoader } from '../auth/userModelAuthz.js'
 import type { CatalogSource } from '../http/proxy/modelAuthorityGate.js'
 import type { Logger } from '../logging/logger.js'
@@ -109,7 +111,7 @@ export function freezeRemoteDriverPricing(
   base: ModelPricing,
   authority: ModelAuthorityPayload,
 ): Pick<RemoteDriverJournalContextV4, 'pricing' | 'serviceTier'> {
-  if (authority.engine !== 'codex') return { pricing: serializeBillingPricing(base) }
+  if (!turnLanePolicy(authority.engine).priceByCodexTier) return { pricing: serializeBillingPricing(base) }
   const tier = authority.executionDescriptor.capabilityProfile.codexServiceTier
   if (tier === undefined) return { pricing: serializeBillingPricing(base), serviceTier: 'standard' }
   const admitted = composeCodexTurnPricing(base, '1.000', authority.canonicalModel, tier)

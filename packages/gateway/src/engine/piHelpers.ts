@@ -2,9 +2,9 @@
  * Pure types and helper functions shared across Pi adapter modules (`gateway-engines`, L2).
  */
 import type { GoalStateSnapshot, TurnTokenUsageSnapshot } from '@openclaude/protocol'
-import type { PassiveStageTiming } from '../passiveStageTiming.js'
+import type { PassiveStageTiming } from '../contracts/engineStageTiming.js'
 import type { ClassifiedErrorCode } from '../errorClassify.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import type { TurnParams } from './engineAdapter.js'
 import type {
   EngineExternalBillingEvent,
@@ -15,6 +15,7 @@ import type {
   TurnToolEntry,
 } from './engineEvents.js'
 import type { ModelProgressEmitter } from './modelProgressEmitter.js'
+import type { PiPlatformProjection } from './piPlatform.js'
 import {
   classifyEngineError,
   type EngineTerminalErrorClass,
@@ -71,7 +72,14 @@ export interface PiTurnContext {
   currentMessageUsage: PiUsageTotals
   lastEmittedTurnUsageKey: string
   lastEmittedCallUsageKey: string
-  tools: Map<string, { entry: TurnToolEntry; startedAt: number; detectedEmitted: boolean }>
+  tools: Map<string, {
+    entry: TurnToolEntry
+    startedAt: number
+    detectedEmitted: boolean
+    /** Undefined before execution; null for a real execution with no trusted budget. */
+    waitUntil?: number | null
+  }>
+  toolWaitBudgetMs?: PiPlatformProjection['toolWaitBudgetMs']
   pendingToolIds: Set<string>
   executingToolIds: Set<string>
   currentMessageToolIds: Set<string>
@@ -98,6 +106,7 @@ export interface PiTurnContext {
 }
 
 export interface PiTurnSettlementHost {
+  classifyError(detail: string): ClassifiedErrorCode
   clearActiveIf(ctx: PiTurnContext): void
   emitExternalBilling(event: EngineExternalBillingEvent): void
   syncStreamWatchdog?(ctx: PiTurnContext): void
@@ -460,12 +469,7 @@ export function clearPiStreamStallTimer(ctx: PiTurnContext): void {
   }
 }
 
-export function envMs(name: string, fallback: number): number {
-  const raw = process.env[name]?.trim()
-  if (!raw) return fallback
-  const n = Number(raw)
-  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback
-}
+
 
 const UNEXECUTED_TOOL_DISCARDED_NOTICE = '流式输出中断，未执行该工具调用'
 
@@ -489,9 +493,11 @@ export function discardUnexecutedCurrentMessageTools(
   reason = UNEXECUTED_TOOL_DISCARDED_NOTICE,
 ): void {
   for (const id of ctx.currentMessageToolIds) {
-    if (ctx.executingToolIds.has(id)) continue
-    ctx.pendingToolIds.delete(id)
     const rec = ctx.tools.get(id)
+    // agent_end can retire an execution before auto_retry_start. A tool that
+    // actually ran must never be relabelled as a discarded model proposal.
+    if (ctx.executingToolIds.has(id) || rec?.waitUntil !== undefined) continue
+    ctx.pendingToolIds.delete(id)
     if (rec && !rec.entry.completed) {
       ctx.tools.delete(id)
       ctx.params.onEvent({

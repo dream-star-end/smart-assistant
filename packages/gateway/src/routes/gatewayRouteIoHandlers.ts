@@ -167,10 +167,10 @@ export function buildAppConfigRoutesIo(gw: Gateway): AppConfigRoutesIo {
 
 export function buildWorkspaceApiRoutesIo(
   gw: Gateway,
-  taskboardHandlers: Pick<WorkspaceApiRoutesIo, 'preflightStages' | 'getRunSnapshots'>,
+  handlers: Pick<WorkspaceApiRoutesIo, 'preflightStages' | 'getRunSnapshots' | 'handleCodexNative'>,
 ): WorkspaceApiRoutesIo {
   return {
-    ...taskboardHandlers,
+    ...handlers,
     _getAgentsConfigUserView: (...args) => gw._getAgentsConfigUserView(...args),
     _handleTaskItem: (...args) => gw._handleTaskItem(...args),
     _handleTasksApi: (...args) => gw._handleTasksApi(...args),

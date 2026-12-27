@@ -2,7 +2,7 @@
  * Turn finalization pipeline (extracted from `finalizeTurn`).
  * Each stage receives explicit `state`, `params`, and `deps` with zero hidden closures.
  */
-import { nativeRuns } from '../nativeRuns.js'
+import { nativeRuns } from '../engine/nativeRuns.js'
 import { assessTurnRecoveryTape } from '@openclaude/protocol'
 import type { GatewayTerminalErrorCode } from '../ccbMessageParser.js'
 import { isCcbUserCancellationDiagnostic } from '../engine/ccbAdapter.js'

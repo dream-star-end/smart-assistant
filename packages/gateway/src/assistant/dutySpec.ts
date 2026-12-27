@@ -1,4 +1,5 @@
-import { ASSISTANT_DUTY_PREFIX, REPORT_PREFIX, type CronJob } from '../cronTypes.js'
+import type { CronJob } from '../cronTypes.js'
+import { ASSISTANT_DUTY_PREFIX, REPORT_PREFIX } from '../contracts/assistantDuty.js'
 import { ROUTINE_MODEL } from './officeControl.js'
 
 const CHANGE_PREFIX = ASSISTANT_DUTY_PREFIX + 'changes-'

@@ -476,6 +476,7 @@ function ChannelsPanel({
 }
 
 function SettingsPanel({
+  memorySession,
   activeSessionId,
   agentId,
   agents,
@@ -510,6 +511,7 @@ function SettingsPanel({
   onOpenProjectSettings,
   onCloseSettings,
 }: {
+  memorySession?: SettingsCenterProps["memorySession"];
   activeSessionId?: string;
   agentId: string;
   agents: { id: string; name: string }[];
@@ -616,6 +618,7 @@ function SettingsPanel({
       >
         <EmbeddedMemoryWorkspace
           embedded
+          memorySession={memorySession}
           auth={auth}
           agentId={agentId}
           agents={agents}

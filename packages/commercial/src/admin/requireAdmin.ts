@@ -24,7 +24,7 @@
  */
 
 import type { IncomingMessage } from "node:http";
-import { requireAuth, type AuthedUser } from "../http/auth.js";
+import { requireAuth, type AuthedUser } from "../auth/requestIdentity.js";
 import { HttpError } from "../http/util.js";
 import { query } from "../db/queries.js";
 

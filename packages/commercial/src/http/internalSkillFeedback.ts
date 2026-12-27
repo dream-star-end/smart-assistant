@@ -19,11 +19,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { rootLogger, type Logger } from '../logging/logger.js'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 import type { QueryRunner, SkillUsageLayer } from './internalSkillUsage.js'
 // 隐式弱差评的 tag 权威源(单一权威,勿在此重复字面量)。
@@ -166,9 +163,9 @@ export function makeSkillFeedbackHandler(deps: SkillFeedbackDeps): SkillFeedback
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         send(res, 401, { error: { code: 'UNAUTHORIZED', message: 'identity verification failed' } }, requestId)

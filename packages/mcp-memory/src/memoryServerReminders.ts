@@ -2,6 +2,7 @@
  * Reminder (gateway /api/cron) tool handlers (OCV5-1153 P1-5b split of memoryServer.ts for the file-size ratchet).
  * Handlers take the per-connection `McpMemorySession`; they never read `process.env`.
  */
+import { listJobsResponse, writeJob } from './transport/reminderHttp.js'
 import { readGatewayToken } from './gatewayClient.js'
 import { type ReminderJobView, formatReminderList } from './reminderFormat.js'
 import { rejectClientAssignedResumeIds, resolveReminderResume } from './reminderResume.js'
@@ -25,7 +26,7 @@ function broadcastPrompt(message: string): string {
 }
 
 async function readReminderJobs(base: string, headers: Record<string, string>): Promise<ReminderJobView[]> {
-  const res = await fetch(base, { headers })
+  const res = await listJobsResponse(base, headers)
   if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`)
   const data = (await res.json()) as { ok?: boolean; jobs?: ReminderJobView[] }
   if (data?.ok === false || !Array.isArray(data?.jobs)) throw new Error('定时任务列表暂不可用')
@@ -58,10 +59,7 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
   const isTask = args.kind === 'task'
   const explicitLabel = typeof args.label === 'string' ? args.label.trim() : ''
   try {
-    const res = await fetch(base, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
+    const res = await writeJob(base, headers, { method: 'POST', body: {
         schedule: args.schedule,
         ...(args.model !== undefined ? { model: args.model } : {}),
         // reminder = 到点原样播报;task = message 即任务指令,到点真执行。
@@ -74,8 +72,7 @@ export async function handleCreateReminder(s: McpMemorySession, args: {
         ...(resume.resume === 'origin-session'
           ? { resume: 'origin-session', originSessionKey: resume.originSessionKey }
           : {}),
-      }),
-    })
+      } })
     if (!res.ok) {
       const err = await res.text()
       return toolError(`创建${isTask ? '任务' : '提醒'}失败: ${err}`)
@@ -143,11 +140,7 @@ export async function handleUpdateReminder(s: McpMemorySession, args: {
       patch.prompt = broadcast ? broadcastPrompt(args.message) : args.message
     }
     if (Object.keys(patch).length === 0) return toolError('没有要修改的字段')
-    const res = await fetch(`${base}/${encodeURIComponent(args.id)}`, {
-      method: 'PUT',
-      headers,
-      body: JSON.stringify(patch),
-    })
+    const res = await writeJob(base, headers, { method: 'PUT', id: args.id, body: patch })
     if (res.status === 404) return toolError(`任务不存在: ${args.id}(用 list_reminders 查 ID)`)
     if (!res.ok) return toolError(`修改失败: ${await res.text()}`)
     return toolOk(`✅ 已修改任务 \`${args.id}\`: ${Object.keys(patch).join(', ')}`)
@@ -159,10 +152,7 @@ export async function handleUpdateReminder(s: McpMemorySession, args: {
 export async function handleDeleteReminder(s: McpMemorySession, args: { id: string }) {
   const { base, headers } = gatewayCronBase(s)
   try {
-    const res = await fetch(`${base}/${encodeURIComponent(args.id)}`, {
-      method: 'DELETE',
-      headers,
-    })
+    const res = await writeJob(base, headers, { method: 'DELETE', id: args.id })
     if (res.status === 404) return toolError(`任务不存在: ${args.id}(用 list_reminders 查 ID)`)
     if (!res.ok) return toolError(`删除失败: ${await res.text()}`)
     return toolOk(`✅ 已删除任务 \`${args.id}\``)

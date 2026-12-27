@@ -27,7 +27,7 @@ import {
 } from "./connectionCodexState.js";
 import { failDispatchPreForward, lookupAdmittedDispatch } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
-import { isGrokEngineKind } from "./enginePolicy.js";
+import { authorityLanePolicy, isGrokEngineKind } from "./enginePolicy.js";
 import { executeAntigravityTurnLane } from "./laneAntigravity.js";
 import {
   createCodexTurnSnapshot,
@@ -44,7 +44,7 @@ import {
   isMasterEngineLocalTurnExempt,
   masterCodexFailover,
   masterFailoverKey,
-} from "./masterCodexFailover.js";
+} from "../../dispatch/masterCodexFailover.js";
 import { attachMasterTurnState } from "./masterTurnState.js";
 import type {
   ActiveCodexTurnState,
@@ -55,7 +55,7 @@ import type {
 } from "./types.js";
 import { codexPeerKey } from "./wireHelpers.js";
 
-export { isMasterEngineLocalTurnExempt } from "./masterCodexFailover.js";
+export { isMasterEngineLocalTurnExempt } from "../../dispatch/masterCodexFailover.js";
 export type { CodexLaneArgs };
 
 export function reserveCodexTurnSlotOrReject(args: {
@@ -315,7 +315,7 @@ async function resolveMasterCatalogRoutableSet(
 
 export async function resolveMasterFailoverRoutable(
   ctx: Pick<BridgeConnectionCtx, "authorityDeps">,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Promise<(candidate: string) => boolean> {
   const rejectRemoteModels = !isMasterEngineLocalTurnExempt(env);
   const catalogRoutable = await resolveMasterCatalogRoutableSet(ctx, rejectRemoteModels);
@@ -412,7 +412,7 @@ async function resolveCodexAuthorityOrReject(args: {
   }
   if (
     persistent && authorityExec &&
-    (authorityExec.engine !== "codex" || authorityExec.placement !== "local" || authorityExec.canonicalModel !== lane.inboundParsedCapture?.model)
+    (!authorityLanePolicy(authorityExec).permitsPersistentPlacement || authorityExec.canonicalModel !== lane.inboundParsedCapture?.model)
   ) {
     sendTurnErrorFrame("MODEL_NOT_AVAILABLE", "持续模式仅支持选定的本地 GPT-6.3 Astra，未切换到其他模型。");
     return { ok: false };

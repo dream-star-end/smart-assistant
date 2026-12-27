@@ -12,6 +12,8 @@
  * the daemon and the legacy single-session entry alike.
  */
 
+import { dirname } from 'node:path'
+
 export interface McpSessionContext {
   /** Frozen copy of the connecting client's environment (never the daemon's own). */
   readonly env: Readonly<NodeJS.ProcessEnv>
@@ -70,6 +72,66 @@ export const DAEMON_INHERIT_ENV_KEYS: readonly string[] = [
   'SHELL',
 ]
 
+function isEphemeralLaunchHome(home: string, openClaudeHome: string): boolean {
+  const normHome = home.replace(/\/+$/, '')
+  const normOcHome = openClaudeHome.replace(/\/+$/, '')
+  return (
+    normHome.startsWith(`${normOcHome}/antigravity-cli/launch/`) ||
+    normHome.startsWith('/tmp/openclaude-')
+  )
+}
+
+/**
+ * Sanitised env for a freshly spawned daemon: process-global keys + runtime basics +
+ * daemon tunables ONLY. Session identity (agent id, session key, token files,
+ * train-run id …) must never become the daemon's ambient environment.
+ */
+export function buildDaemonEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const daemonEnv: NodeJS.ProcessEnv = {}
+  for (const key of DAEMON_INHERIT_ENV_KEYS) {
+    if (env[key] !== undefined) daemonEnv[key] = env[key]
+  }
+  const ocHome = env.OPENCLAUDE_HOME?.trim()
+  if (ocHome && daemonEnv.HOME && isEphemeralLaunchHome(daemonEnv.HOME, ocHome)) {
+    daemonEnv.HOME = dirname(ocHome)
+  }
+  for (const key of Object.keys(env)) {
+    if (key.startsWith('OC_MCP_MEMORY_DAEMON')) daemonEnv[key] = env[key]
+  }
+  return daemonEnv
+}
+
+/**
+ * Project one immutable client snapshot into the three distinct launch contracts.
+ * The shared daemon must never inherit a client's identity. Only the trusted v1
+ * hello and the isolated legacy child need that connection's full environment.
+ */
+export interface StdioLaunchSession {
+  readonly daemonEnv: Readonly<NodeJS.ProcessEnv>
+  helloFields(): { cwd: string; env: Record<string, string> }
+  legacyChildOptions(): { cwd: string; env: NodeJS.ProcessEnv }
+}
+
+export function createStdioLaunchSession(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+): StdioLaunchSession {
+  const snapshot = Object.freeze({ ...env })
+  return Object.freeze({
+    daemonEnv: Object.freeze(buildDaemonEnv(snapshot)),
+    helloFields: () => ({
+      cwd,
+      env: Object.fromEntries(
+        Object.entries(snapshot).filter((e): e is [string, string] => typeof e[1] === 'string'),
+      ),
+    }),
+    legacyChildOptions: () => ({
+      cwd,
+      env: { ...snapshot, OC_MCP_MEMORY_DAEMON: '0' },
+    }),
+  })
+}
+
 export function createMcpSessionContext(
   env: NodeJS.ProcessEnv,
   cwd: string = process.cwd(),
@@ -80,7 +142,10 @@ export function createMcpSessionContext(
     cwd,
     agentId: frozen.OPENCLAUDE_AGENT_ID ?? 'main',
     sessionKey: frozen.OPENCLAUDE_SESSION_KEY || '',
-    delegationDepth: Math.max(0, Number.parseInt(frozen.OPENCLAUDE_DELEGATION_DEPTH || '0', 10) || 0),
+    delegationDepth: Math.max(
+      0,
+      Number.parseInt(frozen.OPENCLAUDE_DELEGATION_DEPTH || '0', 10) || 0,
+    ),
     engineId: (frozen.OPENCLAUDE_ENGINE || '').trim().toLowerCase(),
     advisorReadOnly: frozen.OPENCLAUDE_ADVISOR_READ_ONLY === '1',
     skillEvalMode: (frozen.OPENCLAUDE_SKILL_EVAL_MODE ?? '').trim() === '1',

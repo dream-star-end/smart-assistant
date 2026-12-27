@@ -1,4 +1,4 @@
-import { digest } from '../assistant/contextPolicy.js'
+import { digest } from '../contracts/engineRecallTopic.js'
 
 // No broad text cache. Only machine-like references already observed during
 // authorized candidate verification can suggest a file for a *new* live read.

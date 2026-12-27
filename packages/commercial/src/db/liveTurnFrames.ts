@@ -16,7 +16,7 @@ import type { Pool, PoolClient } from "pg";
 import {
   DISPATCH_LEASE_TTL_MS,
   touchDispatchLeaseOnLiveFrame,
-} from "../dispatch/turnDispatchStore.js";
+} from "./liveDispatchLease.js";
 import {
   LIVE_UNIT_CHECKPOINT_STATEMENT_TIMEOUT_MS,
   deleteLiveUnitCheckpoints,

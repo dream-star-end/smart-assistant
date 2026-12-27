@@ -435,7 +435,7 @@ export async function dispatchInbound(
           turnTraceId, text, mediaLength: media.length, savedMedia: mediaPrep.savedMedia, rawImageEdit,
           safeModel: turnOpts.safeModel, effectiveAgent: turnOpts.effectiveAgent, chatProjectId: chatWorkspace.chatProjectId,
           out, externalTurnGuard, promptQueueLifecycle, queueState, frameBuilders, rejectFrame,
-          readRelayConfig: () => readV3CodexRelayConfig(process.env),
+          readRelayConfig: () => readV3CodexRelayConfig(),
           relayFetch: (url, init) => fetch(url, init),
         })
         if (!editOk) return
@@ -506,7 +506,7 @@ export async function dispatchInbound(
           ? await preambleStage.applyTeamModePreambleIfActive({
               host: this, adapter, agent, sessionKey, safeModelForRouting, teamMode: swarmCtx.teamMode,
               expertTeam: turnOpts.safeExpertTeam, isAntigravitySwarmActive: swarmCtx.isAntigravitySwarmActive,
-              finalText: advisorRes.finalText, requireLocalEngines: !isEngineLocalTurnExempt(process.env),
+              finalText: advisorRes.finalText, requireLocalEngines: !isEngineLocalTurnExempt(),
               listCollaboratorAgents,
             })
           : advisorRes.finalText
@@ -605,7 +605,7 @@ export async function dispatchInbound(
               !persistent && !runtimeFailoverAttempted &&
               zeroOut &&
               Boolean(activeSubmitModel) &&
-              isAntigravityFailoverEnabled(process.env) &&
+              isAntigravityFailoverEnabled() &&
               isRecoverableFailoverError(unhandledErr).recoverable
             )
           },
@@ -640,7 +640,7 @@ export async function dispatchInbound(
             try { if (typeof extFrame._onSyntheticQueued === 'function') extFrame._onSyntheticQueued() } catch (err) { void err }
             await submitPromise
             stream.deliverPendingApiErrorTerminal()
-            if (isAntigravityFailoverEnabled(process.env) && activeSubmitModel) {
+            if (isAntigravityFailoverEnabled() && activeSubmitModel) {
               getGatewayAntigravityFailover().recordSuccess(activeSubmitModel)
             }
             break
@@ -656,7 +656,7 @@ export async function dispatchInbound(
               zeroOutput &&
               cls.recoverable &&
               activeSubmitModel &&
-              isAntigravityFailoverEnabled(process.env)
+              isAntigravityFailoverEnabled()
             ) {
               runtimeFailoverAttempted = true
               let backupModel: string | null = null

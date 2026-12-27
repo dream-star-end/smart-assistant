@@ -20,7 +20,7 @@ import {
   INTERNAL_OFFICE_PREVIEW_PAGE_PATH,
   INTERNAL_OFFICE_PREVIEW_PATH,
 } from '@openclaude/gateway'
-import { ContainerUnreadyError } from '../ws/userChatBridge.js'
+import { ContainerUnreadyError } from '../types/containerErrors.js'
 import { getV3ContainerStatus } from '../agent-sandbox/v3supervisor.js'
 import { getDefaultColdVolumeFileRehydrator } from '../agent-sandbox/coldVolumeFiles.js'
 import {

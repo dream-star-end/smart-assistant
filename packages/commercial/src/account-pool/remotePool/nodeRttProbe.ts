@@ -11,8 +11,7 @@
  * 3. `remote_agent_profiles.hot_slots` / `active_slots` were never incremented on lane placement or
  *    activation (only decremented on revoke), leaving all active profiles permanently at `hot_slots = 0`.
  */
-import { createConnection } from 'node:net'
-import { performance } from 'node:perf_hooks'
+import { measureTcpHandshakeOnce, DEFAULT_SAMPLE_TIMEOUT_MS } from '../../transport/handshakeTiming.js'
 
 export interface NodeTransportRttMeasurement {
   readonly rttMsP50: number
@@ -34,7 +33,6 @@ export type NodeRttProbeFn = (
 ) => Promise<NodeTransportRttMeasurement | null>
 
 const DEFAULT_SAMPLE_COUNT = 3
-const DEFAULT_SAMPLE_TIMEOUT_MS = 2_000
 const MAX_PLAUSIBLE_TRANSPORT_RTT_MS = 5_000
 
 /** Nearest-rank percentile over positive RTT samples (clamped to >= 1 ms). */
@@ -49,39 +47,7 @@ export function computePercentileMs(samples: readonly number[], percentile: numb
   return Math.max(1, Math.round(clean[idx]!))
 }
 
-/**
- * Single non-destructive TCP handshake RTT probe to `sshHost:sshPort` (1 network RTT).
- * Avoids cold SSH auth, forced-command `guard.py` restrictions, Python boot, and CLI startup.
- */
-export function measureTcpHandshakeOnce(
-  host: string,
-  port: number,
-  timeoutMs = DEFAULT_SAMPLE_TIMEOUT_MS,
-): Promise<number | null> {
-  if (!host || !Number.isSafeInteger(port) || port <= 0 || port > 65535) {
-    return Promise.resolve(null)
-  }
-  return new Promise<number | null>((resolve) => {
-    let settled = false
-    const started = performance.now()
-    const socket = createConnection({ host, port })
-    const finish = (value: number | null): void => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      socket.removeAllListeners()
-      socket.destroy()
-      resolve(value)
-    }
-    const timer = setTimeout(() => finish(null), Math.max(100, timeoutMs))
-    timer.unref()
-    socket.once('connect', () => {
-      const elapsed = Math.max(1, Math.round(performance.now() - started))
-      finish(elapsed)
-    })
-    socket.once('error', () => finish(null))
-  })
-}
+export { measureTcpHandshakeOnce }
 
 /**
  * Measures pure network transport RTT (p50 & p95) to a remote node's SSH endpoint across

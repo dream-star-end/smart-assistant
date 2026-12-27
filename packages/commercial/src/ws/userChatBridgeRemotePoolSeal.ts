@@ -10,6 +10,7 @@ import type {
   ContinuityAppliedVerifier,
   PrepareRollingCheckpointCallback,
 } from "../account-pool/remotePool/selfhostCrossPoolSelector.js";
+import { isPgOnlyMigrationInstallEnabled } from "../configRegistry/turnRouting.js";
 import type { Logger } from "../logging/logger.js";
 
 export const CROSS_POOL_CHECKPOINT_FIELD = "_crossPoolCheckpoint" as const;
@@ -24,14 +25,7 @@ const LEGACY_COLD_NEGATIVE_CACHE_MAX_ENTRIES = 2_048;
 const legacyColdInstallNegativeCache = new Map<string, number>();
 const legacyColdInstallInFlight = new Set<string>();
 
-/**
- * OCV5-1146 (P0-2b): Feature flag controlling PG-only migration install convergence.
- * Defaults to enabled; set `OC_V5_PG_ONLY_MIGRATION_INSTALL=0` for immediate rollback
- * to the legacy in-memory `pendingMigrationInstalls` Map gate.
- */
-export function isPgOnlyMigrationInstallEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_V5_PG_ONLY_MIGRATION_INSTALL !== "0";
-}
+export { isPgOnlyMigrationInstallEnabled };
 
 function legacyColdCacheKey(uid: number | bigint, scope: string): string {
   return `${Number(uid)}:${scope}`;

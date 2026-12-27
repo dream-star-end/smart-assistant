@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 595,
+    "totalEntries": 596,
     "bySurface": {
       "http_commercial": 389,
       "http_org": 40,
-      "system_operation": 55,
+      "system_operation": 56,
       "gateway_bridge": 111
     },
     "byCoverageStatus": {
-      "full": 88,
+      "full": 89,
       "partial": 84,
       "manual_l3": 76,
       "exempt_internal": 12,
@@ -18,13 +18,13 @@
     "byBusinessCapability": {
       "readable": 87,
       "direct_writable": 15,
-      "confirm_required": 37,
+      "confirm_required": 38,
       "manual_only": 109,
       "exempt": 12,
       "unverified": 335
     },
-    "criticalDomainCount": 130,
-    "linkedOperationCount": 90
+    "criticalDomainCount": 131,
+    "linkedOperationCount": 91
   },
   "entries": [
     {
@@ -8319,6 +8319,23 @@
       "authoritativePolicyId": "policy.admin.op.admin.ops.overview",
       "coverageStatus": "full",
       "businessCapability": "readable",
+      "criticalDomain": true,
+      "owner": "admin-ops",
+      "targetMilestone": "P0"
+    },
+    {
+      "actionKey": "system_operation:admin.pools.antigravity-reverify",
+      "sourceSurface": "system_operation",
+      "method": null,
+      "canonicalPath": null,
+      "operationIds": [
+        "admin.pools.antigravity-reverify"
+      ],
+      "subAction": null,
+      "businessHandler": "oc-system:v1:master:admin-ops:write:high:admin",
+      "authoritativePolicyId": "policy.admin.op.admin.pools.antigravity-reverify",
+      "coverageStatus": "full",
+      "businessCapability": "confirm_required",
       "criticalDomain": true,
       "owner": "admin-ops",
       "targetMilestone": "P0"

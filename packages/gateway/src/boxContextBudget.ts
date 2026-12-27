@@ -10,6 +10,7 @@
  *
  * Each knob: env wins, then `<home>/runtime-flags/<name>`; `off` disables.
  */
+import { boxBudgetSettings } from './settings/sessionPolicy.js'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isBoxApiModel } from '@openclaude/protocol'
@@ -41,7 +42,7 @@ function intKnob(raw: string | undefined, fallback: number, min: number, max: nu
 export function boxAutoCompactWindowEnv(
   model: string | undefined,
   home: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = boxBudgetSettings(),
 ): string {
   if (!isBoxApiModel(model)) return ''
   const window = intKnob(
@@ -54,7 +55,7 @@ export function boxAutoCompactWindowEnv(
 }
 
 /** Idle delay before a pre-expiry compaction; 0 = old behavior (compact right after the turn). */
-export function boxIdlePreExpiryMs(home: string, env: NodeJS.ProcessEnv = process.env): number {
+export function boxIdlePreExpiryMs(home: string, env: NodeJS.ProcessEnv = boxBudgetSettings()): number {
   return intKnob(
     knob(home, 'box-idle-pre-expiry', env.OC_BOX_IDLE_PRE_EXPIRY_MS),
     BOX_IDLE_PRE_EXPIRY_MS_DEFAULT,

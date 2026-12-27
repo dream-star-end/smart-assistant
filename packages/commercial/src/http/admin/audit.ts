@@ -12,7 +12,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { classifyClientSessions } from "@openclaude/storage";
 import { sendJson } from "../util.js";
 import { HttpError } from "../util.js";
-import { requireAdmin } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import {
   listAdminAudit,
   ADMIN_AUDIT_MAX_LIMIT,
@@ -59,7 +59,7 @@ export async function handleAdminListAudit(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const p = sp(req);
   const limit = parsePositiveInt(p.get("limit"), "limit", ADMIN_AUDIT_MAX_LIMIT);
 
@@ -88,7 +88,7 @@ export async function handleAdminListSecurityEvents(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const p = sp(req);
   const limit = parsePositiveInt(p.get("limit"), "limit", SECURITY_EVENTS_MAX_LIMIT);
   try {
@@ -123,7 +123,7 @@ export async function handleAdminListHostAudit(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const p = sp(req);
   const limit = parsePositiveInt(p.get("limit"), "limit", 200);
   const hostId = optional(p.get("host_id"));
@@ -152,7 +152,7 @@ export async function handleAdminTraceLookup(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   let traceId: string;
   try {
@@ -318,7 +318,7 @@ export async function handleAdminProductFriction(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const [events, models, modelFailures, images, imageAttempts, orders, github, ratings, eventSummary, problemCards] = await Promise.all([
     query<{
       surface: string; stage: string; code: string; journeys_1d: string; journeys_7d: string;

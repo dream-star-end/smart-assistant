@@ -127,6 +127,8 @@ export type AutoDreamPolicy =
       modelId: string
       modelName: string
       enhanced?: true
+      authorizationEpoch?: string
+      learningEpoch?: string
       minIntervalHours: number
       minNewSessions: number
       auditContext?: {
@@ -136,8 +138,8 @@ export type AutoDreamPolicy =
     }
 
 export async function getAutoDreamPolicy(userId: bigint | number | string): Promise<AutoDreamPolicy> {
-  const { getPreferences } = await import('./preferences.js')
-  const snap = await getPreferences(String(userId))
+  const { getAutoDreamPreferences } = await import('./preferences.js')
+  const snap = await getAutoDreamPreferences(String(userId))
   const optimizerEnabled = snap.prefs.auto_optimizer_enabled === true
   const legacyEnabled = snap.prefs.auto_dream_enabled === true
   if (!optimizerEnabled && !legacyEnabled) return { enabled: false }
@@ -173,8 +175,9 @@ export async function getAutoDreamPolicy(userId: bigint | number | string): Prom
     mode: optimizerEnabled ? 'optimizer_v2' : 'legacy_memory_v1',
     modelId: entitlement.modelId,
     modelName: entitlement.model.label,
-    ...(!optimizerEnabled && legacyEnabled && snap.prefs.auto_dream_enhanced === true
-      ? { enhanced: true as const } : {}),
+    ...(snap.learningEpoch ? { learningEpoch: snap.learningEpoch } : {}),
+    ...(!optimizerEnabled && legacyEnabled && snap.prefs.auto_dream_enhanced === true && snap.authorizationEpoch
+      ? { enhanced: true as const, authorizationEpoch: snap.authorizationEpoch } : {}),
     minIntervalHours: optimizerEnabled
       ? AUTO_DREAM_OPTIMIZER_MIN_INTERVAL_HOURS
       : AUTO_DREAM_LEGACY_MIN_INTERVAL_HOURS,

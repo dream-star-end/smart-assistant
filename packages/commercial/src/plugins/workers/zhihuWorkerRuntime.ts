@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import type {
-  BrokerProxyHandle,
   WorkerBrowser,
   WorkerBrowserContext,
   WorkerChromium,
@@ -25,11 +24,11 @@ import type {
 import {
   MAX_STATE_JSON,
   isWorkerTerminal,
-  openBrokerProxy,
   readFrame,
   writeFrame,
   writeTerminalAndExit,
 } from './sharedIpc.js'
+import { type BrokerProxyHandle, openBrokerProxy } from './workerBrokerProxy.js'
 
 declare const document: WorkerDomDocument
 declare const window: WorkerDomWindow

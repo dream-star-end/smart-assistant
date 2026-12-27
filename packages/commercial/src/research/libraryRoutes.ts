@@ -18,7 +18,8 @@
 import { readFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { NormalizedDocument } from "@openclaude/protocol/research";
-import { requireAuth, type AuthedUser } from "../http/auth.js";
+import type { AuthedUser } from "../auth/requestIdentity.js";
+import { admitRequest } from "../middleware/requestAdmission.js";
 import { HttpError, readJsonBody, sendJson } from "../http/util.js";
 import {
   type BatchImportDeps,
@@ -57,7 +58,7 @@ export interface ResearchPdfRouteDeps {
 
 export interface ResearchLibraryRouteDeps {
   jwtSecret: string | Uint8Array;
-  /** Optional authenticator (e.g. cookie+Bearer + active DB verification); defaults to `requireAuth`. */
+  /** Optional authenticator (e.g. cookie+Bearer + active DB verification); defaults to signed-in JWT admission. */
   authenticate?: (req: IncomingMessage) => Promise<AuthedUser>;
   importDeps?: BatchImportDeps;
   spanDeps?: SpanLocatorDeps;
@@ -65,6 +66,19 @@ export interface ResearchLibraryRouteDeps {
   verifyClaimDeps?: VerifySingleClaimDeps;
   limiter?: UserImportLimiter;
   verifyLimiter?: UserImportLimiter;
+}
+
+// Direct handler calls and router dispatch must agree on method precedence and auth source.
+// The injected authenticator may enforce an active account: never retry it as a JWT-only request.
+function admitLibraryRequest(
+  req: IncomingMessage,
+  deps: ResearchLibraryRouteDeps,
+  method: "GET" | "POST",
+): Promise<AuthedUser> {
+  if (req.method && req.method !== method) {
+    throw new HttpError(405, "METHOD_NOT_ALLOWED", method + " required");
+  }
+  return deps.authenticate ? deps.authenticate(req) : admitRequest("signed-in", req, deps);
 }
 
 const defaultImportLimiter = makeUserImportLimiter();
@@ -94,10 +108,7 @@ export async function handleImportResearchIds(
   _ctx: unknown,
   deps: ResearchLibraryRouteDeps,
 ): Promise<void> {
-  if (req.method && req.method !== "POST") {
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "POST required");
-  }
-  const user = await (deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret));
+  const user = await admitLibraryRequest(req, deps, "POST");
   const raw = await readJsonBody(req, MAX_IMPORT_BODY_BYTES);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new HttpError(400, "INVALID_IMPORT_INPUT", "JSON object body required");
@@ -204,10 +215,7 @@ export async function handleGetResearchSpan(
   _ctx: unknown,
   deps: ResearchLibraryRouteDeps,
 ): Promise<void> {
-  if (req.method && req.method !== "GET") {
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "GET required");
-  }
-  const user = await (deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret));
+  const user = await admitLibraryRequest(req, deps, "GET");
   const { docId, spanId, contextWindow, maxContextChars } = parseSpanParams(req.url);
 
   if (!docId || !isValidDocId(docId)) {
@@ -245,10 +253,7 @@ export async function handleGetResearchDocumentPdf(
   _ctx: unknown,
   deps: ResearchLibraryRouteDeps,
 ): Promise<void> {
-  if (req.method && req.method !== "GET") {
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "GET required");
-  }
-  const user = await (deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret));
+  const user = await admitLibraryRequest(req, deps, "GET");
   const pathname = new URL(req.url ?? "/", "http://x").pathname;
   const m = RESEARCH_PDF_PATH_RE.exec(pathname);
   let docId = "";
@@ -306,10 +311,7 @@ export async function handleVerifyResearchClaim(
   _ctx: unknown,
   deps: ResearchLibraryRouteDeps,
 ): Promise<void> {
-  if (req.method && req.method !== "POST") {
-    throw new HttpError(405, "METHOD_NOT_ALLOWED", "POST required");
-  }
-  const user = await (deps.authenticate ? deps.authenticate(req) : requireAuth(req, deps.jwtSecret));
+  const user = await admitLibraryRequest(req, deps, "POST");
   const raw = await readJsonBody(req, MAX_VERIFY_CLAIM_BODY_BYTES);
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new HttpError(400, "INVALID_CLAIM_INPUT", "JSON object body required");

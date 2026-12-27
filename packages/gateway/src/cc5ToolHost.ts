@@ -1,4 +1,5 @@
 /** Compatibility wrapper preserving ambient `process.env` default for legacy callers. */
+import { standbyToolHostSettings } from './gatewayRuntimeSettings.js'
 import { fileURLToPath } from 'node:url'
 import type { Cc5HostProfile } from './execEnv/remoteToolCatalog.js'
 import {
@@ -25,13 +26,13 @@ export function cc5ToolHostChildEnv(source: NodeJS.ProcessEnv = process.env): No
   return buildToolHostChildEnv(source)
 }
 
-export function isStandbyCc5ToolHostEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isStandbyCc5ToolHostEnabled(env: NodeJS.ProcessEnv = standbyToolHostSettings()): boolean {
   return standbyEnabled(env)
 }
 
 export function prewarmStandbyCc5ToolHost(
   executionRoot: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   options?: StandbyPrewarmOptions,
 ): Promise<boolean> {
   return prewarmStandby(executionRoot, env, { supervisorPath: DEFAULT_SUPERVISOR_PATH, ...options })

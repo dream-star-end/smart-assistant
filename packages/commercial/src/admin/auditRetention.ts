@@ -37,6 +37,7 @@
  * 格式 `table=days,table=days`(只允许注册表内的表,防 env 注入任意表名)。
  */
 
+import { retentionOverrides } from "../configRegistry/telemetrySettings.js";
 import { query } from "../db/queries.js";
 
 export interface RetentionPolicy {
@@ -273,7 +274,7 @@ function defaultOnError(table: string, err: unknown): void {
 /** 解析 env 覆盖串;未注册的表名忽略并 warn(不给 env 开任意表删除的口子)。 */
 export function resolveRetentionPolicies(overrides?: string): RetentionPolicy[] {
   const map = new Map(AUDIT_RETENTION_POLICIES.map((p) => [p.table, { ...p }]));
-  const raw = overrides ?? process.env.COMMERCIAL_AUDIT_RETENTION_OVERRIDES ?? "";
+  const raw = overrides ?? retentionOverrides();
   for (const pair of raw.split(",")) {
     const [table, daysStr] = pair.split("=").map((s) => s?.trim());
     if (!table) continue;

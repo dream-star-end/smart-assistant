@@ -5,13 +5,8 @@ import {
 } from '@openclaude/protocol'
 import type { DelegateDurableDb, DurableJobRecord } from './delegateDurable.js'
 
-/**
- * Max callback_epoch (inclusive) allowed when master rejects a callback
- * clientMessageId as terminal `previously_failed` (OCV5-73). Epoch starts at 1,
- * so cap=5 allows up to 4 epoch bumps (epochs 1..5) with exponential backoff
- * before abandoning permanent failures.
- */
-export const NOTIFY_MAX_CALLBACK_EPOCH = 5
+import { NOTIFY_MAX_CALLBACK_EPOCH } from './contracts/cronDelegateLease.js'
+export { NOTIFY_MAX_CALLBACK_EPOCH }
 
 export interface DelegateNotifyJobMut {
   id: string

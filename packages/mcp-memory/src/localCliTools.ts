@@ -27,7 +27,8 @@ import {
   type ContainerHostPathOptions,
   type ContainerHostPathResolution,
 } from './containerPathGuard.js'
-import { executeViaMcpToolBroker, scrubToolBrokerEnv } from './toolBrokerClient.js'
+import { executeViaMcpToolBroker } from './toolBrokerClient.js'
+import { localCliChildEnv, localSearchPath, readLocalBrokerEnv } from './memoryRuntimeSettings.js'
 
 export {
   CONTAINER_REPO_ROOT,
@@ -142,10 +143,6 @@ function asText(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
-function currentProcessEnv(override?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return override ?? process.env
-}
-
 async function dispatchViaBroker(
   toolName: string,
   args: Record<string, unknown>,
@@ -155,7 +152,7 @@ async function dispatchViaBroker(
   return await executeViaMcpToolBroker({
     toolName,
     args,
-    env: currentProcessEnv(deps?.env),
+    env: readLocalBrokerEnv(deps?.env),
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     ...(deps?.callId ? { callId: deps.callId } : {}),
     ...(deps?.turnId ? { turnId: deps.turnId } : {}),
@@ -172,11 +169,11 @@ async function isExecutable(path: string): Promise<boolean> {
   }
 }
 
-export async function resolveRgBin(env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
+export async function resolveRgBin(env?: NodeJS.ProcessEnv): Promise<string | null> {
   for (const candidate of RG_CANDIDATES) {
     if (await isExecutable(candidate)) return candidate
   }
-  const pathValue = env.PATH ?? ''
+  const pathValue = localSearchPath(env)
   for (const dir of pathValue.split(delimiter)) {
     if (!dir.startsWith('/')) continue
     const candidate = `${dir.replace(/\/+$/, '')}/rg`
@@ -272,7 +269,7 @@ export function runCaptured(spec: RunCapturedSpec): Promise<RunCapturedResult> {
         cwd: spec.cwd,
         detached: true,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: scrubToolBrokerEnv(currentProcessEnv(spec.env)),
+        env: localCliChildEnv(spec.env),
       })
       if (child.pid && child.pid > 0) trackProcessGroup(child.pid)
     } catch (err) {
@@ -591,7 +588,7 @@ async function runLocalRgTool(opts: {
     const brokered = await dispatchViaBroker(opts.toolName, opts.input, opts.deps, OC_BASH_DEFAULT_TIMEOUT_MS)
     if (brokered) return brokered
   }
-  const rg = opts.deps && 'rgBin' in opts.deps ? opts.deps.rgBin ?? null : await resolveRgBin(opts.deps?.env ?? process.env)
+  const rg = opts.deps && 'rgBin' in opts.deps ? opts.deps.rgBin ?? null : await resolveRgBin(opts.deps?.env)
   if (!rg) return textResult('找不到 rg', true)
   const argv = opts.buildArgv(rg)
   const outcome = await runCaptured({

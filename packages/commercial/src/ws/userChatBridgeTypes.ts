@@ -11,6 +11,7 @@ import {
   sanitizeExpertTeamPayload,
   type CollaborationMode,
 } from "@openclaude/protocol";
+import { isRoundtableRuntimeEnabled } from "../configRegistry/turnRouting.js";
 import { isPlainRecord } from "./bridgeInputGuards.js";
 import type { ModelCatalogCache } from "../billing/modelCatalog.js";
 import type { NodeAgentTarget } from "../compute-pool/nodeAgentClient.js";
@@ -274,8 +275,7 @@ export function isRoundtableInterceptedAntigravityTurn(args: {
   recoveryJob?: { readonly recoveryMode?: string | undefined } | null;
   env?: NodeJS.ProcessEnv;
 }): boolean {
-  const env = args.env ?? process.env;
-  if (env.OPENCLAUDE_ROUNDTABLE_RUNTIME === "0") return false;
+  if (!isRoundtableRuntimeEnabled(args.env)) return false;
   const { parsedFrame } = args;
   if (typeof parsedFrame.channel === "string" && parsedFrame.channel !== "webchat") return false;
   const content = isPlainRecord(parsedFrame.content) ? parsedFrame.content : null;

@@ -10,7 +10,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { LimitRegistry } from '@openclaude/kernel'
 import { controlPlaneIdentity } from '../../admin/observabilityIdentity.js'
-import { requireAdmin } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import { getPool } from '../../db/index.js'
 import {
   type RsiHarborRunSummary,
@@ -301,7 +301,7 @@ export async function handleAdminRsiCockpitOverview(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const windowDays = parseWindowDays(req)
   sendJson(res, 200, await buildRsiCockpitOverview(getPool(), { windowDays }))
 }

@@ -13,13 +13,13 @@
  */
 import { createHash } from 'node:crypto'
 import type { McpServerConfig, OpenClaudeConfig, ToolsetDefs } from '@openclaude/storage'
-import { OPENCLAUDE_REMOTE_MCP_SERVER_ID } from '../mcpRemoteBridgeEntry.js'
+import { OPENCLAUDE_REMOTE_MCP_CODEX_ID, OPENCLAUDE_REMOTE_MCP_SERVER_ID } from '../contracts/engineMcpNames.js'
 
 const RESERVED_PLATFORM_MCP_IDS = new Set([
   'openclaude-memory',
   'openclaude_memory',
   OPENCLAUDE_REMOTE_MCP_SERVER_ID,
-  'openclaude_remote_mcp',
+  OPENCLAUDE_REMOTE_MCP_CODEX_ID,
 ])
 
 const SAFE_MCP_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/

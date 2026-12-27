@@ -1,6 +1,6 @@
 import { sendJson as kernelSendJson } from '@openclaude/kernel'
 import { withUserError } from '@openclaude/protocol'
-import { sendGatewayStructuredError } from '../http/errorEnvelope.js'
+import { sendGatewayStructuredError } from '../contracts/httpErrorEnvelope.js'
 /**
  * Taskboard HTTP shared helpers: request context type, JSON/error responses, body field coercion, unique-constraint detection, project resolution.
  *

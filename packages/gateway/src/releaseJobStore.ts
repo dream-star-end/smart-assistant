@@ -1,3 +1,4 @@
+import { releaseJobDirectory } from './settings/sessionPolicy.js'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -116,7 +117,7 @@ export function isTerminalPhase(phase: ReleaseJobPhase): boolean {
 }
 
 export function defaultReleaseJobDir(): string {
-  return process.env.OC_V5_RELEASE_JOB_DIR || '/var/lib/openclaude-v5/release-jobs'
+  return releaseJobDirectory() || '/var/lib/openclaude-v5/release-jobs'
 }
 
 function asString(value: unknown): string | null {

@@ -98,8 +98,14 @@ export function formatPresentOptionsFence(raw: unknown): string | null {
   return '```options\n' + JSON.stringify(json) + '\n```'
 }
 
+// Both question tools use the same engine bridge. Discovery, delegation
+// depth and ask_user's explicit escape flag remain separate checks.
+export function usesCursorQuestionBridge(engineId: string): boolean {
+  return engineId === 'cursor'
+}
+
 export function shouldListPresentOptions(engineId: string, delegationDepth: number): boolean {
-  return engineId === 'cursor' && delegationDepth <= 0
+  return usesCursorQuestionBridge(engineId) && delegationDepth <= 0
 }
 
 export function createPresentOptionsCallBudget(limit = 4): () => boolean {
@@ -126,7 +132,7 @@ export function handlePresentOptions(
       }),
     }
   }
-  if (ctx.engineId !== 'cursor') {
+  if (!usesCursorQuestionBridge(ctx.engineId)) {
     return {
       ok: false,
       message: 'present_options is only available on the Cursor engine; use the engine-native question tool',

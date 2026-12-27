@@ -10,6 +10,9 @@
  * No authentication required for read-only operations (search/download).
  */
 
+import { downloadClawhubArchive, requestClawhubJson } from './clawhubHttp.js'
+import { clawhubRegistrySetting } from './storageRuntimeSettings.js'
+
 export const DEFAULT_CLAWHUB_REGISTRY = 'https://clawhub.ai'
 
 let registryResolver: (() => string) | null = null
@@ -21,7 +24,7 @@ export function setClawhubRegistryResolver(fn: (() => string) | null): void {
 
 /** Dynamic ClawHub registry base URL resolver (unfrozen from module top-level env). */
 export function getClawhubRegistry(): string {
-  const resolved = registryResolver ? registryResolver() : process.env.CLAWHUB_REGISTRY
+  const resolved = registryResolver ? registryResolver() : clawhubRegistrySetting()
   const trimmed = resolved?.trim()
   return trimmed && trimmed.length > 0 ? trimmed : DEFAULT_CLAWHUB_REGISTRY
 }
@@ -56,23 +59,8 @@ export interface HubResolveResult {
   files: Array<{ path: string; size: number; sha256?: string }>
 }
 
-async function hubFetch<T>(path: string, timeout = 15_000): Promise<T> {
-  const url = `${getClawhubRegistry()}${path}`
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeout)
-  try {
-    const res = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    })
-    if (!res.ok) {
-      const body = await res.text().catch(() => '')
-      throw new Error(`ClawHub API ${res.status}: ${body.slice(0, 200)}`)
-    }
-    return (await res.json()) as T
-  } finally {
-    clearTimeout(timer)
-  }
+async function hubFetch<T>(path: string): Promise<T> {
+  return requestClawhubJson<T>(getClawhubRegistry(), path)
 }
 
 /**
@@ -123,18 +111,5 @@ export async function hubDownload(
 ): Promise<Buffer> {
   const params = new URLSearchParams({ slug })
   if (version) params.set('version', version)
-  const url = `${getClawhubRegistry()}/api/v1/download?${params}`
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 60_000) // 60s for downloads
-  try {
-    const res = await fetch(url, { signal: controller.signal })
-    if (!res.ok) {
-      const body = await res.text().catch(() => '')
-      throw new Error(`ClawHub download ${res.status}: ${body.slice(0, 200)}`)
-    }
-    const arrayBuf = await res.arrayBuffer()
-    return Buffer.from(arrayBuf)
-  } finally {
-    clearTimeout(timer)
-  }
+  return downloadClawhubArchive(getClawhubRegistry(), params)
 }

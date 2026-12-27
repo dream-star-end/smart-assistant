@@ -5,6 +5,8 @@
  * + master base(OPENCLAUDE_V3_MASTER_BASE_URL),POST master 的 /v3/research/*。
  * 平台 token/key 全留 master,容器只带自己的身份 bearer。
  */
+import { cliTokenSettings } from "./settings/containerRuntime.js";
+import { researchCliSettings } from "./settings/toolProcesses.js";
 import { readFileSync } from "node:fs";
 import {
   CONNECTOR_NO_CONTAINER_TOKEN,
@@ -40,14 +42,14 @@ export function fail(tool: string, msg: string, exitCode = 1): never {
 export const RESEARCH_WORKSPACE_FLAG = "OC_RESEARCH_WORKSPACE";
 export const RESEARCH_PROJECT_ENV = "OC_RESEARCH_PROJECT";
 
-export function isResearchWorkspaceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isResearchWorkspaceEnabled(env: NodeJS.ProcessEnv = researchCliSettings()): boolean {
   const v = (env[RESEARCH_WORKSPACE_FLAG] ?? "").trim().toLowerCase();
   return v === "1" || v === "true" || v === "yes" || v === "on";
 }
 
 export function resolveCliResearchProjectId(
   flags: Record<string, string>,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = researchCliSettings(),
 ): string | undefined {
   const fromFlag = flags.project?.trim();
   if (fromFlag) return fromFlag;
@@ -83,9 +85,10 @@ export function exitWithCliHelp(usage: string): never {
 }
 
 export function readContainerToken(tool: string): string {
-  const tok = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim();
+  const env = cliTokenSettings();
+  const tok = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim();
   if (tok) return tok;
-  const file = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE?.trim();
+  const file = env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE?.trim();
   if (file) {
     try {
       return readFileSync(file, "utf8").trim();

@@ -23,7 +23,7 @@ import {
 import { resolveForcedUnattendedPermissionDegradation } from '../engine/engineAdapter.js'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
 import { log } from '../sessionManagerLog.js'
-import { isWebchatSessionKey, isWebRenderedIuiSessionKey } from '../promptSlots.js'
+import { isWebchatSessionKey, isWebRenderedIuiSessionKey } from '../contracts/sessionChannels.js'
 import type { AgentSession } from '../sessionTypes.js'
 import { getV3MasterSinkOrNull } from '../v3MasterSink.js'
 import { assertPromptQueueExecutionAdmission } from './sessionUtils.js'

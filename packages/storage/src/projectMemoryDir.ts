@@ -340,16 +340,43 @@ export class ProjectMemoryDir {
     candidateFile: string,
     officialSlug: string,
     expectedSha256: string,
-  ): Promise<{ ok: true; sha256: string } | { ok: false; error: 'hash_mismatch' | 'missing' }> {
+    commitIfAbsent?: (publish: () => void) => void,
+  ): Promise<{ ok: true; sha256: string } | { ok: false; error: 'hash_mismatch' | 'missing' | 'already_official' }> {
     const src = await this.readCandidate(candidateFile, expectedSha256)
     if (!src) {
       const raw = await this.readCandidate(candidateFile)
       return { ok: false, error: raw ? 'hash_mismatch' : 'missing' }
     }
     const dest = this.officialFile(officialSlug)
-    await this.withLock(async () => {
-      await this.atomicWrite(dest, src.content.endsWith('\n') ? src.content : `${src.content}\n`)
+    const stored = src.content.endsWith('\n') ? src.content : `${src.content}\n`
+    const copied = await this.withLock(async () => {
+      if (!commitIfAbsent) {
+        await this.atomicWrite(dest, stored)
+        return true
+      }
+      // Background writes may only create. Even a foreground file whose
+      // ledger transaction is not yet visible must never be overwritten.
+      if (existsSync(dest)) return false
+      await mkdir(dirname(dest), { recursive: true, mode: 0o700 })
+      const tmp = `${dest}.tmp-${randomUUID()}`
+      let published = false
+      try {
+        await writeFile(tmp, stored, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+        commitIfAbsent(() => {
+          renameSync(tmp, dest)
+          published = true
+        })
+        return published
+      } catch (err) {
+        // SQLite COMMIT can still fail after the rename. This lock protects
+        // the newly created carrier until rollback has removed it.
+        if (published) await rm(dest, { force: true })
+        throw err
+      } finally {
+        if (!published) await rm(tmp, { force: true }).catch(() => {})
+      }
     })
+    if (!copied) return { ok: false, error: 'already_official' }
     return { ok: true, sha256: src.sha256 }
   }
 

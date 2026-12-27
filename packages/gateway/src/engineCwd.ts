@@ -17,6 +17,7 @@
  * agentBaseDir; spawn-time checks use that turn's read. A bound folder as
  * agentBaseDir wins over the device-wide OPENCLAUDE_ENGINE_CWD.
  */
+import { desktopWorkspaceSettings } from './gatewayRuntimeSettings.js'
 import { readFile } from 'node:fs/promises'
 import { isAbsolute, posix, win32 } from 'node:path'
 
@@ -52,7 +53,7 @@ function parseDesktopProjectRoots(text: string): Record<string, string> {
 }
 
 /** Bound desktop project folders keyed by chat project id; {} when unset or unreadable. */
-export async function loadDesktopProjectRoots(env: NodeJS.ProcessEnv = process.env): Promise<Record<string, string>> {
+export async function loadDesktopProjectRoots(env: NodeJS.ProcessEnv = desktopWorkspaceSettings()): Promise<Record<string, string>> {
   const file = env.OPENCLAUDE_PROJECT_ROOTS_FILE?.trim() || ''
   let roots: Record<string, string> = {}
   if (file) {
@@ -69,7 +70,7 @@ export async function loadDesktopProjectRoots(env: NodeJS.ProcessEnv = process.e
 /** Folder bound to the first of `projectIds` that has one; '' when none. Re-reads the file. */
 export async function resolveDesktopProjectRoot(
   projectIds: ReadonlyArray<string | null | undefined>,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = desktopWorkspaceSettings(),
 ): Promise<string> {
   if (!env.OPENCLAUDE_PROJECT_ROOTS_FILE?.trim()) return ''
   const roots = await loadDesktopProjectRoots(env)
@@ -80,7 +81,7 @@ export async function resolveDesktopProjectRoot(
 }
 
 /** Whether `dir` is a bound project folder in the latest read of the roots file. */
-export function isDesktopProjectRoot(dir: string | null | undefined, env: NodeJS.ProcessEnv = process.env): boolean {
+export function isDesktopProjectRoot(dir: string | null | undefined, env: NodeJS.ProcessEnv = desktopWorkspaceSettings()): boolean {
   const target = dir?.trim()
   const file = env.OPENCLAUDE_PROJECT_ROOTS_FILE?.trim()
   if (!target || !file || lastProjectRoots.file !== file) return false
@@ -91,7 +92,7 @@ export function isDesktopProjectRoot(dir: string | null | undefined, env: NodeJS
  * exact isolated_v1 layout produced by resolveDefaultWorkspaceCwd. */
 export function isDesktopTurnWorkspace(
   dir: string | null | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = desktopWorkspaceSettings(),
   platform: NodeJS.Platform = process.platform,
 ): boolean {
   if (isDesktopProjectRoot(dir, env)) return true
@@ -105,7 +106,7 @@ export function isDesktopTurnWorkspace(
 
 /** A turn-specific root takes precedence over the device-wide default. */
 export function resolveDesktopWorkspaceDir(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = desktopWorkspaceSettings(),
   platform: NodeJS.Platform = process.platform,
   agentBaseDir?: string,
 ): string {

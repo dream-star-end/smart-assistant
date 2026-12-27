@@ -22,11 +22,9 @@ import { EventEmitter } from 'node:events'
 import type { GoalStateSnapshot, JobTerminal, ServiceTier } from '@openclaude/protocol'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { IntelligentUiApplied } from '../promptSlots.js'
-import {
-  CcbMessageParser,
-  isSyntheticTaskNotificationEmptyResult,
-  type TurnResult,
-} from '../ccbMessageParser.js'
+import type { CcbMessageParser } from '../ccbMessageParser.js'
+import { isSyntheticTaskNotificationEmptyResult, type TurnResult } from '../ccbParserTypes.js'
+import { openTurnStream } from './turnStreamOwner.js'
 import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
 import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
@@ -550,7 +548,7 @@ export class CcbAdapter extends EventEmitter implements EngineAdapter {
     const summary = new Promise<TurnSummary | null>((res) => {
       resolveSummary = res
     })
-    const parser = new CcbMessageParser({
+    const parser = openTurnStream({
       toolUseIdToName: params.toolUseIdToName,
       // parser 只会产出内容事件(codex_billing 变体无生产者),向 EngineEvent 收窄安全。
       onEvent: (e: SessionStreamEvent) => {

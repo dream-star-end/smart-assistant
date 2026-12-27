@@ -1,3 +1,4 @@
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import { DELEGATE_TRACE_PATH } from '@openclaude/protocol'
 import { request } from 'undici'
 
@@ -14,7 +15,7 @@ export async function mintDelegateTrace(
   input: DelegateTraceInput,
   deps: { env?: NodeJS.ProcessEnv; fetcher?: typeof request } = {},
 ): Promise<{ traceId: string; parentTraceId?: string } | null> {
-  const env = deps.env ?? process.env
+  const env = deps.env ?? masterRequestSettings()
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
   if (!base || !bearer) return null

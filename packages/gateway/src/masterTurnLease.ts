@@ -1,4 +1,5 @@
 /** Container gateway → commercial master rolling turn-lease client. */
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import { TURN_LEASE_RENEW_PATH as RENEW_PATH } from '@openclaude/protocol'
 import { request as undiciRequest } from 'undici'
 const ATTEMPT_TIMEOUT_MS = 10_000
@@ -46,7 +47,7 @@ export async function renewTurnLease(
   lease: string,
   opts: RenewTurnLeaseOpts = {},
 ): Promise<RenewedTurnLease> {
-  const env = opts.env ?? process.env
+  const env = opts.env ?? masterRequestSettings()
   const baseUrl = env.OPENCLAUDE_V3_MASTER_BASE_URL?.replace(/\/+$/, '')
   const bearer = env.OPENCLAUDE_V3_CONTAINER_TOKEN
   if (!baseUrl || !bearer) throw new RenewTurnLeaseError(400, 'RENEWAL_NOT_CONFIGURED')

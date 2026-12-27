@@ -2,6 +2,7 @@
  * Inbound precheck stage: duplicate idempotency handling, agent/model routing,
  * defensive turn-option sanitization, and workspace availability gating (OCV5-928).
  */
+import { isRemoteCodexEffortBackend, supportsLocalNativeEffortTarget, supportsNativeEffortEngine } from '../engine/engineAdapter.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   PLATFORM_REASONING_EFFORTS,
@@ -149,11 +150,11 @@ function allowsNativeRequest(frame: ExtendedInboundMessage, model: string | unde
     authority: TurnExecutionDescriptor | undefined, agentId: string, sessionKey: string): boolean {
   if (remoteCodexBaseId(model)) {
     const backend = authority?.executionBackend
-    if (!authority || authority.canonicalModel !== model || authority.engine !== 'codex' ||
-        backend?.kind !== 'remote-driver-v4' || backend.driverId !== 'codex' ||
+    if (!authority || authority.canonicalModel !== model || !supportsNativeEffortEngine(authority.engine) ||
+        !isRemoteCodexEffortBackend(backend) ||
         backend.sessionKey !== sessionKey || authority.capabilityProfile?.codexTurnEffort !== frame.effortLevel ||
         authority.capabilityProfile.codexServiceTier != null || frame.conversationMode === 'plan') return false
-  } else if (authority && (authority.engine !== 'codex' || authority.executionBackend)) {
+  } else if (authority && !supportsLocalNativeEffortTarget(authority.engine, authority.executionBackend)) {
     return false
   }
   return frame.model === model &&
@@ -200,7 +201,7 @@ export async function resolveAgentAndModelRoute(
     return null
   }
   if (frame.effortLevel === 'ultra' && !allowsUltraTurn(frame, safeModelForRouting, turnAuthority, agent.id, sessionKey)) {
-    const message = unavailableNativeEffort('ultra') ?? 'Ultra 仅支持标准速度的本地 Codex。'
+    const message = unavailableNativeEffort('ultra') ?? 'Ultra 仅支持标准速度的已就绪 Codex 主会话。'
     deps.deliverEarlyReject({ sessionKey, userId: readFrameUserId(frame), code: 'upstream_failed',
       message, legacyErrorText: '[error] ' + message })
     return null

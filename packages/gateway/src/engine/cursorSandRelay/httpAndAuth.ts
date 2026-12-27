@@ -1,14 +1,14 @@
 import { spawnSync } from 'node:child_process'
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { equalWireBytes } from '../../transportIntegrity.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import {
   CURSOR_SESSION_TOKEN_PATTERN,
   TRACE_ID_HEADER,
   cursorSessionTokenExpiryMs,
 } from '@openclaude/protocol'
-import { classifyRunError } from '../../errorClassify.js'
+import { requestFailureCode } from '../../contracts/engineRequestFailure.js'
 import { createLogger } from '../../logger.js'
-import { triggerLocalCatalogRefreshOnConfigChanged } from '../../modelCatalogClient.js'
 import { isCursorSandBoxError } from '../cursorSandBox.js'
 import {
   CURSOR_SAND_NON_RETRYABLE_SUFFIX,
@@ -168,7 +168,7 @@ export function routeMatchesToken(pathname: string, routeToken: string): boolean
   const got = pathname.slice('/route/'.length).split('/')[0] ?? ''
   const a = Buffer.from(got)
   const b = Buffer.from(routeToken)
-  const tokenMatches = a.length === b.length && timingSafeEqual(a, b)
+  const tokenMatches = a.length === b.length && equalWireBytes(a, b)
   return (
     tokenMatches &&
     (pathname === `${prefix}/v1/messages` || pathname === `${prefix}/v1/messages/count_tokens`)
@@ -226,6 +226,7 @@ export async function handleRelayTopLevelError(
  * proxy verbatim (streaming or not).
  */
 export async function passthroughAnthropicMessages(args: {
+  onConfigChanged: () => void
   body: AnthropicMessagesBody
   raw: Buffer
   incoming: IncomingMessage['headers']
@@ -309,8 +310,8 @@ export async function passthroughAnthropicMessages(args: {
     }
     if (inspect409 && bodyChunks.length > 0) {
       const snippet = Buffer.concat(bodyChunks).toString('utf8')
-      if (classifyRunError(snippet).code === 'model_config_changed_retry_turn') {
-        triggerLocalCatalogRefreshOnConfigChanged('cursor_relay_passthrough_409')
+      if (requestFailureCode(snippet) === 'model_config_changed_retry_turn') {
+        args.onConfigChanged()
       }
     }
   } finally {
@@ -320,6 +321,7 @@ export async function passthroughAnthropicMessages(args: {
 }
 
 export async function dispatchRelayHttpRequest(args: {
+  onConfigChanged: () => void
   req: IncomingMessage
   res: ServerResponse
   routeToken: string
@@ -374,6 +376,7 @@ export async function dispatchRelayHttpRequest(args: {
     if (!isSandRoutableModel(body.model)) {
       args.onPassthroughAttempt()
       await passthroughAnthropicMessages({
+        onConfigChanged: args.onConfigChanged,
         body,
         raw,
         incoming: req.headers,

@@ -6,6 +6,7 @@
  * `./engine/antigravitySwarmConcurrency.js` (L2) and are re-exported here so L3
  * runtime callers continue importing from `cgroupMemoryGuard.js`.
  */
+import { residentMemorySettings } from './settings/sessionPolicy.js'
 import {
   DEFAULT_CGROUP_V1_CURRENT_PATH,
   DEFAULT_CGROUP_V1_MAX_PATH,
@@ -67,7 +68,7 @@ export {
  * `OC_MAX_RESIDENT_RUNNERS=0` disables the count guardrail; invalid values fall
  * back to `DEFAULT_MAX_RESIDENT_RUNNERS`.
  */
-export function resolveMaxResidentRunners(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveMaxResidentRunners(env: NodeJS.ProcessEnv = residentMemorySettings()): number {
   const raw = env.OC_MAX_RESIDENT_RUNNERS?.trim()
   if (raw === undefined || raw === '') return DEFAULT_MAX_RESIDENT_RUNNERS
   if (!/^\d+$/.test(raw)) return DEFAULT_MAX_RESIDENT_RUNNERS
@@ -79,7 +80,7 @@ export function resolveMaxResidentRunners(env: NodeJS.ProcessEnv = process.env):
  * Cgroup memory watermark ratio above which LRU idle runners are retired via
  * `retireKeepResume`. Defaults to 0.75 (75%).
  */
-export function resolveMemoryPressureThreshold(env: NodeJS.ProcessEnv = process.env): number {
+export function resolveMemoryPressureThreshold(env: NodeJS.ProcessEnv = residentMemorySettings()): number {
   const raw = env.OC_MEMORY_PRESSURE_RATIO?.trim()
   if (!raw) return DEFAULT_MEMORY_PRESSURE_RATIO
   const parsed = Number(raw)

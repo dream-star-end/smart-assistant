@@ -12,6 +12,7 @@
  * SQLite strictly read-only without holding locks, extracts incremental thinking suffixes via a
  * zero-throw wire-level protobuf scanner, and deduplicates against any direct stream-json thinking.
  */
+import { thinkingWatcherSettings } from '../../gatewayRuntimeSettings.js'
 import { lstatSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
@@ -212,20 +213,18 @@ export function extractPlannerThinkingFromStepPayload(payload: Uint8Array | Buff
   return extracted
 }
 
-export function resolveAntigravityThinkingWatcherEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  const raw = env.OC_ANTIGRAVITY_THINKING_WATCHER?.trim().toLowerCase()
-  if (raw === 'off' || raw === '0' || raw === 'false') return false
-  return true
+export function resolveAntigravityThinkingWatcherEnabled(env?: NodeJS.ProcessEnv): boolean {
+  return thinkingWatcherSettings(env).enabled
 }
 
 export function resolveAntigravityThinkingPollMs(
   overrideMs?: number,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): number {
   if (typeof overrideMs === 'number' && Number.isFinite(overrideMs) && overrideMs >= 10) {
     return Math.floor(overrideMs)
   }
-  const raw = env.OC_ANTIGRAVITY_THINKING_POLL_MS?.trim()
+  const raw = thinkingWatcherSettings(env).pollMs
   if (raw) {
     const parsed = Number(raw)
     if (Number.isFinite(parsed) && parsed >= 10 && parsed <= 5_000) return Math.floor(parsed)

@@ -1,6 +1,6 @@
 import { isCodexLocalUltraModel, isCodexLocalPersistentModel } from '@openclaude/protocol'
-import { canDelegateAtDepth } from '../delegate/depth.js'
-import { isEngineLocalTurnExempt } from '../modelAuthority.js'
+import { canDelegateAtDepth } from '../contracts/delegateDepth.js'
+import { isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 
 /** Never derive permission from a model's tool args or CLI feature toggle.
  * Only remove capabilities at the depth boundary; this is NOT a spawn grant. */

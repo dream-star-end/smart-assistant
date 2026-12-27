@@ -17,7 +17,20 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { NormalizedBbox } from "@openclaude/protocol/research";
 
-export type PdfLayoutEngine = "pdfplumber" | "pypdfium2" | "pdfjs" | "docling";
+// The subprocess scripts and their receipt decoder share the wire identifiers.
+// pdfjs is produced in-process only; historical, unlabeled Python output is pdfplumber.
+const PYTHON_LAYOUT_ENGINES = {
+  primary: "pdfplumber",
+  fallback: "pypdfium2",
+  isolated: "docling",
+} as const;
+type PythonLayoutEngine = (typeof PYTHON_LAYOUT_ENGINES)[keyof typeof PYTHON_LAYOUT_ENGINES];
+export type PdfLayoutEngine = PythonLayoutEngine | "pdfjs";
+
+function pythonLayoutEngine(value: unknown): PythonLayoutEngine {
+  return Object.values(PYTHON_LAYOUT_ENGINES).find((name) => name === value)
+    ?? PYTHON_LAYOUT_ENGINES.primary;
+}
 
 export interface PdfLayoutBlock {
   text: string;
@@ -303,7 +316,7 @@ def extract_with_pdfplumber(path):
                 if bb:
                     item["bbox"] = bb
                 blocks.append(item)
-        return {"ok": True, "engine": "pdfplumber", "title": title, "pageCount": page_count, "blocks": blocks}
+        return {"ok": True, "engine": "${PYTHON_LAYOUT_ENGINES.primary}", "title": title, "pageCount": page_count, "blocks": blocks}
 
 def extract_with_pypdfium2(path):
     import pypdfium2 as pdfium
@@ -343,7 +356,7 @@ def extract_with_pypdfium2(path):
                     tp.close()
             finally:
                 page.close()
-        return {"ok": True, "engine": "pypdfium2", "pageCount": page_count, "blocks": blocks}
+        return {"ok": True, "engine": "${PYTHON_LAYOUT_ENGINES.fallback}", "pageCount": page_count, "blocks": blocks}
     finally:
         doc.close()
 
@@ -426,7 +439,7 @@ try:
         blocks.append(entry)
     print(json.dumps({
         "ok": True,
-        "engine": "docling",
+        "engine": "${PYTHON_LAYOUT_ENGINES.isolated}",
         "pageCount": max(len(pages), max((b["page"] for b in blocks), default=0)),
         "blocks": blocks,
     }, ensure_ascii=False))
@@ -555,7 +568,7 @@ async function runPythonLayoutHelper(
     if (res.code !== 0 || !res.stdout.trim()) return null;
     const parsed = JSON.parse(res.stdout) as {
       ok?: boolean;
-      engine?: PdfLayoutEngine;
+      engine?: unknown;
       title?: string;
       pageCount?: number;
       blocks?: Array<{
@@ -569,15 +582,9 @@ async function runPythonLayoutHelper(
     if (!parsed.ok || !Array.isArray(parsed.blocks) || parsed.blocks.length === 0) {
       return null;
     }
-    const engine: PdfLayoutEngine =
-      parsed.engine === "pdfplumber" ||
-      parsed.engine === "pypdfium2" ||
-      parsed.engine === "docling"
-        ? parsed.engine
-        : "pdfplumber";
     return finalizeLayoutBlocks(
       parsed.blocks,
-      engine,
+      pythonLayoutEngine(parsed.engine),
       typeof parsed.pageCount === "number" ? parsed.pageCount : 1,
       parsed.title,
     );

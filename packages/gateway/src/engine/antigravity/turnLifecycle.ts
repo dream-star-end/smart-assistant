@@ -6,7 +6,7 @@ import { spawn, type ChildProcessByStdio } from 'node:child_process'
 import { join } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { mergeSwarmSnapshots, type SwarmPhase, type SwarmSnapshot } from '@openclaude/protocol'
-import {
+import type {
   hasProjectedDelegatesForParent, mergeProjectedDelegatesIntoSwarmSnapshot, subscribeProjectedDelegatesForParent,
 } from '../../delegate/swarmProjection.js'
 import { createLogger } from '../../logger.js'
@@ -40,7 +40,15 @@ import { AntigravityThinkingWatcher } from './thinkingWatcher.js'
 
 const log = createLogger({ module: 'antigravityAdapter' })
 
+/** Read side only: the lifecycle never mutates delegate or resume state. */
+export interface DelegateProjectionPort {
+  readonly has: typeof hasProjectedDelegatesForParent
+  readonly merge: typeof mergeProjectedDelegatesIntoSwarmSnapshot
+  readonly subscribe: typeof subscribeProjectedDelegatesForParent
+}
+
 export interface AntigravityLifecycleHost extends AntigravityStreamHost {
+  readonly delegates: DelegateProjectionPort
   getActive(): TurnContext | null
   clearActiveIf(ctx: TurnContext): void
   getDrain(): Promise<void>
@@ -152,10 +160,10 @@ export function emitSwarmSnapshot(
 ): void {
   if (ctx.terminal || ctx.abandoned) return
   ctx.projectedSessionKey = host.sessionKey
-  if (hasProjectedDelegatesForParent(host.sessionKey)) {
+  if (host.delegates.has(host.sessionKey)) {
     const rawNativeBase =
       snapshot.postsMode === 'delta' ? (ctx.swarmWatcher?.latestSnapshot() ?? snapshot) : snapshot
-    const merged = mergeProjectedDelegatesIntoSwarmSnapshot(host.sessionKey, rawNativeBase, {
+    const merged = host.delegates.merge(host.sessionKey, rawNativeBase, {
       fallbackSwarmId: ctx.conversationId ?? ctx.requestedConversationId ?? snapshot.swarmId,
       coordinatorModel: coordinatorModelOf(ctx),
       now: Date.now(),
@@ -180,13 +188,13 @@ export function ensureSwarmWatcher(
   if (!CONVERSATION_ID_RE.test(conversationId)) return
   ctx.projectedSessionKey = host.sessionKey
   clearProjectedDelegatesSubscription(ctx)
-  ctx.unregisterProjectedDelegates = subscribeProjectedDelegatesForParent(host.sessionKey, () => {
+  ctx.unregisterProjectedDelegates = host.delegates.subscribe(host.sessionKey, () => {
     if (ctx.terminal || ctx.abandoned || ctx.swarmCommitted) return
     const rawNativeBase =
       ctx.swarmWatcher && ctx.swarmWatcher.hasTurnActivity?.() !== false
         ? ctx.swarmWatcher.latestSnapshot()
         : null
-    const merged = mergeProjectedDelegatesIntoSwarmSnapshot(host.sessionKey, rawNativeBase, {
+    const merged = host.delegates.merge(host.sessionKey, rawNativeBase, {
       fallbackSwarmId: conversationId,
       coordinatorModel: coordinatorModelOf(ctx),
       now: Date.now(),
@@ -252,12 +260,13 @@ export function ensureSwarmWatcher(
 }
 
 function mergeTerminalProjectedSwarm(
+  delegates: DelegateProjectionPort,
   ctx: TurnContext,
   sessionKey: string | undefined,
   rawNativeBase: SwarmSnapshot | null,
   phase: SwarmPhase,
 ): SwarmSnapshot | null {
-  const merged = mergeProjectedDelegatesIntoSwarmSnapshot(sessionKey, rawNativeBase, {
+  const merged = delegates.merge(sessionKey, rawNativeBase, {
     fallbackSwarmId:
       ctx.conversationId ?? ctx.requestedConversationId ?? ctx.lastEmittedSwarmSnapshot?.swarmId,
     ...(ctx.lastEmittedSwarmSnapshot?.title ? { fallbackTitle: ctx.lastEmittedSwarmSnapshot.title } : {}),
@@ -269,24 +278,25 @@ function mergeTerminalProjectedSwarm(
 }
 
 function resolveTerminalFinalSwarm(
+  delegates: DelegateProjectionPort,
   ctx: TurnContext,
   watcher: AntigravitySwarmWatcher | null,
   phase: SwarmPhase,
   readDisk: boolean,
 ): SwarmSnapshot | null {
   const sessionKey = ctx.projectedSessionKey ?? undefined
-  const hasProjected = hasProjectedDelegatesForParent(sessionKey)
+  const hasProjected = delegates.has(sessionKey)
   if (readDisk && watcher) {
     const snap = watcher.stopAndReadFinal(phase)
     ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
-    return hasProjected ? mergeTerminalProjectedSwarm(ctx, sessionKey, snap, phase) : snap
+    return hasProjected ? mergeTerminalProjectedSwarm(delegates, ctx, sessionKey, snap, phase) : snap
   }
   if (watcher) ctx.workerUsageDelta = watcher.turnWorkerUsageDelta()
   watcher?.stop()
   if (hasProjected) {
     const rawNativeBase =
       watcher && watcher.hasTurnActivity?.() !== false ? watcher.latestSnapshot() : null
-    return mergeTerminalProjectedSwarm(ctx, sessionKey, rawNativeBase, phase)
+    return mergeTerminalProjectedSwarm(delegates, ctx, sessionKey, rawNativeBase, phase)
   }
   const hadActivity = (watcher?.hasTurnActivity() ?? false) || ctx.lastEmittedSwarmSnapshot !== null
   const base = ctx.lastEmittedSwarmSnapshot ?? (hadActivity ? watcher?.latestSnapshot() ?? null : null)
@@ -308,6 +318,7 @@ export function commitTerminalSwarmBoard(
   ctx: TurnContext,
   phase: SwarmPhase,
   opts: { emitEvent: boolean; readDisk: boolean },
+  delegates: DelegateProjectionPort,
 ): void {
   if (ctx.swarmCommitted) {
     stopSwarmWatcher(ctx)
@@ -317,7 +328,7 @@ export function commitTerminalSwarmBoard(
   clearProjectedDelegatesSubscription(ctx)
   const watcher = ctx.swarmWatcher
   ctx.swarmWatcher = null
-  let finalSwarm = resolveTerminalFinalSwarm(ctx, watcher, phase, opts.readDisk)
+  let finalSwarm = resolveTerminalFinalSwarm(delegates, ctx, watcher, phase, opts.readDisk)
   if (!finalSwarm) return
   const prev = ctx.lastEmittedSwarmSnapshot
   if (prev && prev.swarmId === finalSwarm.swarmId && finalSwarm.revision <= prev.revision) {
@@ -669,7 +680,7 @@ export async function terminateDeadlockedAntigravitySwarm(
   ctx.pendingResult = null
   ctx.deliveredSuccess = false
   ctx.errorDetail = ANTIGRAVITY_SWARM_DEADLOCKED_DETAIL
-  commitTerminalSwarmBoard(ctx, 'error', { emitEvent: true, readDisk: true })
+  commitTerminalSwarmBoard(ctx, 'error', { emitEvent: true, readDisk: true }, host.delegates)
   let resolveReap!: () => void
   ctx.deadlockReapDone = new Promise<void>((r) => { resolveReap = r })
   try {
@@ -687,7 +698,7 @@ export async function terminateDeadlockedAntigravitySwarm(
 export function forceEndAntigravityTurn(ctx: TurnContext, host: AntigravityLifecycleHost): void {
   stopAntigravityKeepalive(ctx)
   stopThinkingWatcher(ctx)
-  commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: false, readDisk: false })
+  commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: false, readDisk: false }, host.delegates)
   const hooks = host.getTimingHooks()
   if (ctx.terminal) {
     if (ctx.releaseSwarmSlot) {
@@ -795,7 +806,7 @@ export function abandonAntigravityTurn(
   }
   ctx.deliveredSuccess = false
   ctx.abandoned = true
-  commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: !ctx.terminal, readDisk: false })
+  commitTerminalSwarmBoard(ctx, ctx.interrupted ? 'interrupted' : 'error', { emitEvent: !ctx.terminal, readDisk: false }, host.delegates)
   void cleanupAntigravityTurnLaunch(ctx, host.sessionKey, { timingHooks: host.getTimingHooks() })
   if (proc) detachChildStdio(proc)
   if (!ctx.terminal) finishAntigravityError(ctx, detail, host)

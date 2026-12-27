@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
-import { requireAuth } from '../middleware/auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { RequestContext } from '../http/handlers.js'
 import {
   authenticateSitesWriteUser,
@@ -140,7 +140,7 @@ export async function dispatchSitesBrowserRoute(
   const isWriteMethod = method !== 'GET' && method !== 'HEAD'
   const user = isWriteMethod
     ? await authenticateSitesWriteUser(req, deps)
-    : await requireAuth(req, deps.jwtSecret)
+    : await admitRequest('signed-in', req, deps)
   const userId = parsePositiveUserId(user.id)
 
   if (!deps.sites) {

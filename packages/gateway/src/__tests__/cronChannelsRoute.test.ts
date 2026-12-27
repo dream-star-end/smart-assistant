@@ -34,6 +34,7 @@ describe('GET /api/cron/channels 网关接线', () => {
     gateway.channels = new Map([['sample-adapter', {}]])
     gateway.log = { info() {}, warn() {}, error() {} }
     gateway.workspaceApiRoutesIo = buildWorkspaceApiRoutesIo(gateway, {
+      handleCodexNative: () => assert.fail('unexpected native dispatch'),
       preflightStages: () => assert.fail('unexpected taskboard preflight'),
       getRunSnapshots: () => assert.fail('unexpected taskboard snapshot'),
     })

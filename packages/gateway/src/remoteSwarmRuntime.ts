@@ -4,6 +4,7 @@
  * Thin facade over `packages/gateway/src/remoteSwarm/{types,boardWaiters,workerScheduler,operatorControl}.ts`,
  * preserving 100% of named exports, HMAC caller-token authority, and on-disk lock/roster semantics.
  */
+import { swarmWorkerLimit } from './settings/sessionPolicy.js'
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
@@ -60,7 +61,20 @@ import {
   shutdownSessionOp,
 } from './remoteSwarm/operatorControl.js'
 
-import { activeMcpContexts, activeRuntimeBySession } from './remotePool/swarmMcpContext.js'
+import { activeMcpContexts, activeRuntimeBySession, lookupRemoteSwarmMcpContext } from './remotePool/swarmMcpContext.js'
+import {
+  hasProjectedDelegatesForParent, mergeProjectedDelegatesIntoSwarmSnapshot, subscribeProjectedDelegatesForParent,
+} from './delegate/swarmProjection.js'
+
+/** Shared read side for the engine's remote MCP and hybrid board projections. */
+export const engineSwarmReads = Object.freeze({
+  lookupMcpContext: lookupRemoteSwarmMcpContext,
+  delegates: Object.freeze({
+    has: hasProjectedDelegatesForParent,
+    merge: mergeProjectedDelegatesIntoSwarmSnapshot,
+    subscribe: subscribeProjectedDelegatesForParent,
+  }),
+})
 export {
   lookupRemoteSwarmMcpContext,
   lookupRemoteSwarmRuntimeForSession,
@@ -95,17 +109,10 @@ export {
   resolveRemoteSwarmMemberModel,
 }
 
-let defaultRuntimeFactory: (() => RemoteSwarmRuntime) | null = null
-
-export function setDefaultRemoteSwarmRuntimeFactory(
-  factory: (() => RemoteSwarmRuntime) | null,
-): void {
-  defaultRuntimeFactory = factory
-}
-
-export function resolveDefaultRemoteSwarmRuntime(): RemoteSwarmRuntime | null {
-  return defaultRuntimeFactory ? defaultRuntimeFactory() : null
-}
+export {
+  setDefaultRemoteSwarmRuntimeFactory,
+  resolveDefaultRemoteSwarmRuntime,
+} from './contracts/remoteSwarmBinding.js'
 
 /**
  * Revoke the coordinator's MCP swarm context when the user turns OFF the Swarm
@@ -201,7 +208,7 @@ export class RemoteSwarmRuntime {
     log?: { warn?: (msg: string, fields?: Record<string, unknown>) => void }
   }) {
     this.rootBase = opts?.rootBase ?? antigravityRoot()
-    const envRaw = (process.env.OC_REMOTE_SWARM_MAX_WORKERS ?? '').trim().toLowerCase()
+    const envRaw = (swarmWorkerLimit() ?? '').trim().toLowerCase()
     const envCap =
       !envRaw || envRaw === '0' || envRaw === 'unlimited' || envRaw === 'inf' || envRaw === 'infinity'
         ? 0

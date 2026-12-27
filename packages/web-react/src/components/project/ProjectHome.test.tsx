@@ -12,6 +12,7 @@ import { loadBeforeAll } from "../../test/moduleLoad";
 import { prefetchMarkdownImpl } from "../Markdown";
 import { ToastProvider, TooltipProvider } from "../ui";
 import { ProjectHome, type ProjectHomeProps } from "./ProjectHome";
+import { ModelSelector } from "../ModelSelector";
 import {
   PROJECT_RECIPES,
   filterSessionsByTitle,
@@ -113,6 +114,7 @@ function renderHome(over: Overrides = {}) {
     const [tab, setTab] = useState<ProjectTab>(rest.tab ?? "overview");
     return (
       <ProjectHome
+        ModelSelector={ModelSelector}
         project={project}
         sessions={SESSIONS}
         demo={false}

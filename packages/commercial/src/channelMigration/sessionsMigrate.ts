@@ -3,13 +3,14 @@
 // P3 — L2 会话历史迁移的 commercial 侧编排包装:解析 v3 master HOME、调 storage 的行级
 // 迁移原语、写审计。真正的跨库 upsert 在 @openclaude/storage:migrateUserClientSessionsFromV3。
 
+import { legacyMasterHome } from "../configRegistry/sessionStorageSettings.js";
 import { migrateUserClientSessionsFromV3 } from "@openclaude/storage";
 import { join } from "node:path";
 import { withAudit } from "./audit.js";
 import { normUid } from "./channelState.js";
 
 // v3 master 网关 HOME(其 sessions.db 落点)。默认现网 /root/.openclaude;可 env 覆盖(dev/迁站)。
-export const V3_MASTER_HOME = process.env.OC_V3_MASTER_HOME ?? "/root/.openclaude";
+export const V3_MASTER_HOME = legacyMasterHome();
 
 export interface SessionsMigrationOutcome {
   clientSessions: number;

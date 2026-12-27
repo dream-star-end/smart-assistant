@@ -22,11 +22,8 @@ import {
   type RedactedReason,
 } from '@openclaude/protocol'
 
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 
@@ -599,9 +596,9 @@ export function makeToolFailureAuditHandler(deps: ToolFailureAuditDeps): ToolFai
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         send(
@@ -671,9 +668,9 @@ export function makeToolCallRollupHandler(deps: ToolFailureAuditDeps): ToolCallR
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         send(

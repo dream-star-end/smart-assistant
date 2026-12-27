@@ -2,6 +2,11 @@ import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import {
+  CORE_MEMORY_MODEL_DIR_ENV,
+  QMD_MODEL_DIR_ENV,
+  resolveLocalQmdModelDir,
+} from '../markdownHybridIndex.js'
+import {
   DEFAULT_LOCAL_TIMEOUT_MS,
   LLM_RERANK_ENV,
   LOCAL_SEMANTIC_ENV,
@@ -211,8 +216,8 @@ test('selectLocalSemanticFiles uses cosine-scale floors, not the q8 0.82 gate', 
 test('provider path dispatches Gemini asymmetrically (query vs document)', async () => {
   const keys = [
     LOCAL_SEMANTIC_ENV,
-    'OPENCLAUDE_QMD_MODEL_DIR',
-    'OPENCLAUDE_CORE_MEMORY_MODEL_DIR',
+    QMD_MODEL_DIR_ENV,
+    CORE_MEMORY_MODEL_DIR_ENV,
     'EMBEDDING_PROVIDER',
     'EMBEDDING_MODEL',
     'EMBEDDING_DIMENSIONS',
@@ -252,9 +257,10 @@ test('provider path dispatches Gemini asymmetrically (query vs document)', async
   }) as typeof fetch
 
   process.env[LOCAL_SEMANTIC_ENV] = '1'
-  // A host-installed ONNX model otherwise intercepts the provider test.
-  process.env.OPENCLAUDE_QMD_MODEL_DIR = ''
-  process.env.OPENCLAUDE_CORE_MEMORY_MODEL_DIR = ''
+  // The provider fixture must exercise the remote adapter even on machines
+  // provisioned with ONNX. Empty overrides suppress default path discovery.
+  process.env[QMD_MODEL_DIR_ENV] = ''
+  process.env[CORE_MEMORY_MODEL_DIR_ENV] = ''
   process.env.EMBEDDING_PROVIDER = 'gemini'
   process.env.EMBEDDING_MODEL = 'gemini-embedding-2'
   process.env.EMBEDDING_DIMENSIONS = '2'
@@ -263,6 +269,7 @@ test('provider path dispatches Gemini asymmetrically (query vs document)', async
   process.env.EMBEDDING_BATCH_SIZE = '100'
 
   try {
+    assert.equal(resolveLocalQmdModelDir(), null)
     const result = await rankCoreMemoryLocally('记忆功能', docs())
     assert.equal(result?.length, 1)
     assert.equal(result?.[0]?.path, '/memory/semantic.md')

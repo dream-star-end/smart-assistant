@@ -26,6 +26,7 @@
  *     CLAUDE_CONFIG_DIR),不发明第三套 —— 单一权威收口在本文件 isV3ContainerRuntime。
  *   - key 缺失 → **throw fail-closed**(明确报错,不静默 spawn 一个必 401 的 CCB)。
  */
+import { hostIdentitySettings, hostRoutingSettings } from './settings/containerRuntime.js'
 import { hasContainerIdentity } from './execEnv/containerIdentity.js'
 import { findRouteProviderForModel, type StaticProviderKeys } from '@openclaude/protocol'
 
@@ -36,7 +37,7 @@ import { findRouteProviderForModel, type StaticProviderKeys } from '@openclaude/
  *    即使 bridgeSecret 缺失(降级模式,容器无 OC_CONTAINER_ID)依然能识别为容器。
  * 个人版 master / dev 都不会出现这两条之一,信号空间不重叠。
  */
-export function isV3ContainerRuntime(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isV3ContainerRuntime(env: NodeJS.ProcessEnv = hostIdentitySettings()): boolean {
   return hasContainerIdentity(env)
 }
 
@@ -81,7 +82,7 @@ export function resolveHostStaticProviderEnv(
   model: string | undefined,
   opts: { keys?: StaticProviderKeys | null; env?: NodeJS.ProcessEnv } = {},
 ): HostStaticProviderEnv | null {
-  const env = opts.env ?? process.env
+  const env = opts.env ?? hostRoutingSettings()
   if (isV3ContainerRuntime(env)) return null
   const keys = opts.keys !== undefined ? opts.keys : _hostStaticProviderKeys
   if (!keys) return null
@@ -142,7 +143,7 @@ export function resolveHostStaticProviderEnv(
  */
 export function isHostRoutableStaticModel(
   model: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = hostIdentitySettings(),
 ): boolean {
   if (isV3ContainerRuntime(env)) return true
   const keys = _hostStaticProviderKeys

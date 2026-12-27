@@ -132,20 +132,54 @@ export function isRemoteBrainEngine(v: unknown): v is RemoteBrainEngine {
   return typeof v === 'string' && (REMOTE_BRAIN_ENGINES as readonly string[]).includes(v)
 }
 
+// Legacy profile protocol (v4 drivers have their own registry). Keep discovery,
+// offer projection and lane binding tied to the same runner and snapshot contract.
+export const REMOTE_PROFILE_POLICIES = {
+  cc: {
+    id: 'cc', catalog: 'ccb', runner: 'interactive', probe: 'tmux', defaultWindow: 200000,
+    publication: 'catalog',
+    backend: 'cc5-interactive-v1', startAttemptedAtBind: true, fencePendingFinalization: false,
+  },
+  codex: {
+    id: 'codex', catalog: 'codex', runner: 'app-server', probe: 'snapshot', defaultWindow: 200000,
+    schemaVersion: 2, source: 'codex-app-server:model/list', publication: 'observed-codex',
+    backend: 'codex-app-server-v1', startAttemptedAtBind: false, fencePendingFinalization: true,
+  },
+  antigravity: {
+    id: 'antigravity', catalog: 'antigravity', runner: 'interactive', probe: 'login', defaultWindow: 1048576,
+    publication: 'catalog',
+  },
+  [REMOTE_BRAIN_ENGINE_GROK_BUILD]: {
+    id: REMOTE_BRAIN_ENGINE_GROK_BUILD, catalog: 'grok', runner: 'interactive', probe: 'login', defaultWindow: 200000,
+    publication: 'catalog',
+  },
+} as const satisfies {
+  [K in RemoteBrainEngine]: {
+    id: K
+    catalog: 'ccb' | 'codex' | 'antigravity' | 'grok'
+    defaultWindow: number
+    runner: 'interactive' | 'app-server'
+    probe: 'tmux' | 'login' | 'snapshot'
+    publication: 'catalog' | 'observed-codex'
+    schemaVersion?: number
+    source?: string
+    backend?: string
+    startAttemptedAtBind?: boolean
+    fencePendingFinalization?: boolean
+  }
+}
+
+export function remoteProfilePolicy(value: unknown) {
+  return isRemoteBrainEngine(value) ? REMOTE_PROFILE_POLICIES[value] : undefined
+}
+
 /** Map remote CLI engine to `model_catalog.engine`. */
 export function catalogEngineForRemoteEngine(
   engine: RemoteBrainEngine,
-): 'ccb' | 'codex' | 'antigravity' | 'grok' {
-  switch (engine) {
-    case 'cc':
-      return 'ccb'
-    case 'codex':
-      return 'codex'
-    case 'antigravity':
-      return 'antigravity'
-    case REMOTE_BRAIN_ENGINE_GROK_BUILD:
-      return 'grok'
-  }
+): 'ccb' | 'codex' | 'antigravity' | 'grok'
+export function catalogEngineForRemoteEngine(engine: unknown) {
+  // Preserve strict wire matching even when an untyped row contains a non-string.
+  return remoteProfilePolicy(engine)?.catalog
 }
 
 /** Canonical remote pool model slug (`<base>-remote`). */

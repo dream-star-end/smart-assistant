@@ -7,6 +7,7 @@ import {
   getExactDeferredPayload,
   throwApi,
 } from "../../lib/api";
+import { fetchWithExecutionGuard } from "../../lib/api/browserTransport";
 import { adminSession } from "../auth";
 
 /**
@@ -49,7 +50,7 @@ export function adminGet<T>(path: string, params?: AdminParams): Promise<T> {
   const url = buildUrl(path, params);
   return jsonOrThrow<T>(
     callWithRefresh(adminSession, (t) =>
-      fetch(url, { credentials: "include", headers: bearerHeaders(t) }),
+      fetchWithExecutionGuard(url, { credentials: "include", headers: bearerHeaders(t) }),
     ),
   );
 }
@@ -76,7 +77,7 @@ export async function adminSend<T>(
   const url = buildUrl(path);
   const hasBody = body !== undefined;
   const res = await callWithRefresh(adminSession, (t) =>
-    fetch(url, {
+    fetchWithExecutionGuard(url, {
       method,
       credentials: "include",
       headers: bearerHeaders(t, hasBody),
@@ -103,7 +104,7 @@ export async function adminSend<T>(
 export async function adminText(path: string, params?: AdminParams): Promise<string> {
   const url = buildUrl(path, params);
   const res = await callWithRefresh(adminSession, (t) =>
-    fetch(url, {
+    fetchWithExecutionGuard(url, {
       credentials: "include",
       headers: { Accept: "text/csv, text/plain, */*", Authorization: `Bearer ${t}` },
     }),

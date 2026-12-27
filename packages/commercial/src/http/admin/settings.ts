@@ -1,14 +1,13 @@
 /**
  * /api/admin/settings — system_settings(超管运行时开关)。
  *
- * S3 拆分自 http/admin.ts。handler 函数体逐字节等价,只允许 import
- * 路径变化(plan §1.2 + §4.5 git diff 人工 review)。
+ * 设置写入、回滚与预览均须重新验证管理员，再解析 URL 与请求体。
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { ConfigRollbackMode } from "@openclaude/protocol";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import {
   listSystemSettings,
   getSystemSetting,
@@ -118,7 +117,7 @@ export async function handleAdminListSettings(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const rows = await listSystemSettings();
   const options = await safeAutoDreamOptions();
   sendJson(res, 200, { rows: rows.map((row) => serializeSetting(row, options)) });
@@ -132,7 +131,7 @@ export async function handleAdminGetSetting(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const key = extractTailKey(url, "/api/admin/settings/");
   try {
@@ -149,6 +148,37 @@ export async function handleAdminGetSetting(
   }
 }
 
+// The dispatcher can supply an encoded key. Direct handler calls instead parse the original path.
+async function readSettingCommand(
+  req: IncomingMessage,
+  deps: CommercialHttpDeps,
+  action: "put" | "rollback" | "preview",
+  explicitKey?: string,
+) {
+  const admin = await admitRequest("admin-live", req, deps);
+  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
+  const prefix = "/api/admin/settings/";
+  let key: string;
+  if (action === "put") {
+    key = extractTailKey(url, prefix);
+  } else if (explicitKey !== undefined) {
+    key = decodeAndValidateKey(explicitKey);
+  } else {
+    const suffix = "/" + action;
+    if (!url.pathname.startsWith(prefix) || !url.pathname.endsWith(suffix)) {
+      throw new HttpError(404, "NOT_FOUND", "unknown settings " + action + " path");
+    }
+    key = decodeAndValidateKey(
+      url.pathname.slice(prefix.length, url.pathname.length - suffix.length),
+    );
+  }
+  const body = (await readJsonBody(req)) ?? {};
+  if (typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "VALIDATION", "request body must be JSON object");
+  }
+  return { admin, key, body: body as Record<string, unknown> };
+}
+
 // ─── PUT /api/admin/settings/:key ─────────────────────────────────
 //
 // body: { value: <type-by-key>, description?: string | null }
@@ -158,15 +188,7 @@ export async function handleAdminPutSetting(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
-  const key = extractTailKey(url, "/api/admin/settings/");
-
-  const body = (await readJsonBody(req)) ?? {};
-  if (typeof body !== "object" || Array.isArray(body)) {
-    throw new HttpError(400, "VALIDATION", "request body must be JSON object");
-  }
-  const b = body as Record<string, unknown>;
+  const { admin, key, body: b } = await readSettingCommand(req, deps, "put");
   if (!("value" in b)) {
     throw new HttpError(400, "VALIDATION", "value is required", {
       issues: [{ path: "value", message: "missing" }],
@@ -208,27 +230,7 @@ export async function handleAdminRollbackSetting(
   deps: CommercialHttpDeps,
   explicitKey?: string,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
-  const key =
-    explicitKey !== undefined
-      ? decodeAndValidateKey(explicitKey)
-      : (() => {
-          const suffix = "/rollback";
-          const prefix = "/api/admin/settings/";
-          if (!url.pathname.startsWith(prefix) || !url.pathname.endsWith(suffix)) {
-            throw new HttpError(404, "NOT_FOUND", "unknown settings rollback path");
-          }
-          return decodeAndValidateKey(
-            url.pathname.slice(prefix.length, url.pathname.length - suffix.length),
-          );
-        })();
-
-  const body = (await readJsonBody(req)) ?? {};
-  if (typeof body !== "object" || Array.isArray(body)) {
-    throw new HttpError(400, "VALIDATION", "request body must be JSON object");
-  }
-  const b = body as Record<string, unknown>;
+  const { admin, key, body: b } = await readSettingCommand(req, deps, "rollback", explicitKey);
   const mode = b.mode;
   if (mode !== "previous" && mode !== "default") {
     throw new HttpError(400, "VALIDATION", "mode must be 'previous' or 'default'", {
@@ -286,27 +288,7 @@ export async function handleAdminPreviewSetting(
   deps: CommercialHttpDeps,
   explicitKey?: string,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
-  const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
-  const key =
-    explicitKey !== undefined
-      ? decodeAndValidateKey(explicitKey)
-      : (() => {
-          const suffix = "/preview";
-          const prefix = "/api/admin/settings/";
-          if (!url.pathname.startsWith(prefix) || !url.pathname.endsWith(suffix)) {
-            throw new HttpError(404, "NOT_FOUND", "unknown settings preview path");
-          }
-          return decodeAndValidateKey(
-            url.pathname.slice(prefix.length, url.pathname.length - suffix.length),
-          );
-        })();
-
-  const body = (await readJsonBody(req)) ?? {};
-  if (typeof body !== "object" || Array.isArray(body)) {
-    throw new HttpError(400, "VALIDATION", "request body must be JSON object");
-  }
-  const b = body as Record<string, unknown>;
+  const { key, body: b } = await readSettingCommand(req, deps, "preview", explicitKey);
   if (!("value" in b)) {
     throw new HttpError(400, "VALIDATION", "value is required", {
       issues: [{ path: "value", message: "missing" }],

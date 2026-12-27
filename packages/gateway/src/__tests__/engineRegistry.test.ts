@@ -29,7 +29,6 @@ import "../engine/grokAdapter.js";
 import { SessionManager } from "../sessionManager.js";
 import { CURSOR_ENGINE_MODEL_IDS, PI_ENGINE_MODEL_IDS, ZCODE_ENGINE_MODEL_IDS } from "@openclaude/protocol";
 import "../engine/zcodeAdapter.js";
-import "../engine/piAdapter.js";
 import type { OpenClaudeConfig, AgentDef } from "@openclaude/storage";
 
 function makeConfigStub(): OpenClaudeConfig {

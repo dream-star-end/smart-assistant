@@ -1,6 +1,6 @@
 import * as assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { TurnGenerations, isTurnCore, type TurnCore } from '../session/turnGeneration.js'
+import { TurnGenerations, isTurnCore, snapshotPeekProjection, type TurnCore } from '../session/turnGeneration.js'
 import { peekProjection } from '../assistant/peekProjection.js'
 
 const host = { release: 'rel-111111111111', abi: 'a'.repeat(64), boot: '3'.repeat(12), image: 'sha256:' + '4'.repeat(64) }
@@ -18,7 +18,7 @@ function fixture() {
   const lane = new TurnGenerations(host, {
     pointer: async () => raw,
     load: async () => { imports++; return core },
-  })
+  }, peekProjection)
   return { lane, set: (value: unknown) => { raw = JSON.stringify(value) }, imports: () => imports }
 }
 
@@ -70,6 +70,7 @@ test('old turn, same-session overlap and retries are pinned; unrelated work swit
 test('peek reads keep a single projection across refresh, boot overlap and rollback', async () => {
   const { lane, set } = fixture()
   const before = lane.peekProjection()
+  assert.equal(snapshotPeekProjection(peekProjection), before)
   const first = latch()
   const a = lane.run('long', async () => {
     await first.hold
@@ -112,7 +113,7 @@ test('a rollback racing a cold import cannot resurrect the candidate', async () 
   const lane = new TurnGenerations(host, {
     pointer: async () => raw,
     async load() { loading.open(); await finish.hold; return core },
-  })
+  }, peekProjection)
   const pending = lane.refresh()
   await loading.hold
   await lane.run('a', async m => { assert.equal(m, undefined) })
@@ -124,7 +125,7 @@ test('a rollback racing a cold import cannot resurrect the candidate', async () 
 
 test('broken artifacts never get called, thrown turns are not replayed and pins are released', async () => {
   for (const load of [async () => ({}), async () => { throw new Error('import failed') }]) {
-    const lane = new TurnGenerations(host, { pointer: async () => JSON.stringify(green), load })
+    const lane = new TurnGenerations(host, { pointer: async () => JSON.stringify(green), load }, peekProjection)
     await lane.refresh()
     assert.equal(lane.health().state, 'rejected')
     assert.equal(lane.serves(green.release), false)

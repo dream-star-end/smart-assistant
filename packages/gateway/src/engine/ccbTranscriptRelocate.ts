@@ -1,3 +1,4 @@
+import { claudeTranscriptSettings } from '../settings/toolProcesses.js'
 import { lstat as fsLstat, readdir as fsReaddir, mkdir as fsMkdir, link as fsLink } from 'node:fs/promises'
 import { withSessionFile, SessionFileIntegrityError } from '@openclaude/storage'
 /**
@@ -122,7 +123,7 @@ export function relocateCcbJsonlToCwd(opts: {
   env?: NodeJS.ProcessEnv
 }): CcbJsonlRelocation | undefined {
   try {
-    const env = opts.env ?? process.env
+    const env = opts.env ?? claudeTranscriptSettings()
     const claudeConfigDir = opts.claudeConfigDir ?? env.CLAUDE_CONFIG_DIR?.trim() ?? ''
     if (!UUID_RE.test(opts.innerId) || !claudeConfigDir) return undefined
     const targetDir = ccbProjectDirForCwd(opts.cwd, claudeConfigDir)
@@ -166,7 +167,7 @@ export function relocateCcbJsonlToCwd(opts: {
 export async function relocateCcbJsonlToCwdManaged(opts: {
   innerId: string; cwd: string; claudeConfigDir?: string; env?: NodeJS.ProcessEnv
 }): Promise<CcbJsonlRelocation | undefined> {
-  const env = opts.env ?? process.env
+  const env = opts.env ?? claudeTranscriptSettings()
   const config = opts.claudeConfigDir ?? env.CLAUDE_CONFIG_DIR?.trim() ?? ''
   if (!UUID_RE.test(opts.innerId) || !config) return undefined
   const targetDir = ccbProjectDirForCwd(opts.cwd, config)

@@ -1,3 +1,4 @@
+import { feishuBotId } from '../transport/chatApi.js'
 import protobuf from 'protobufjs'
 import { InvalidBot, post, type Channel } from './protocol.js'
 import { stream } from './stream.js'
@@ -28,12 +29,7 @@ export async function feishu(c: Channel, connect = stream) {
     return String(auth.tenant_access_token)
   }
   const auth = await token()
-  const info = await fetch(root + '/open-apis/bot/v3/info/', {
-    signal: AbortSignal.timeout(10000),
-    redirect: 'error',
-    headers: { Authorization: 'Bearer ' + auth },
-  })
-  const ownId = ((await info.json()) as { bot?: { open_id: string } }).bot?.open_id
+  const ownId = await feishuBotId(auth)
   const result = await post(root + '/callback/ws/endpoint', {
     AppID: c.bot.id,
     AppSecret: c.bot.secret,

@@ -1,4 +1,5 @@
 /** Loopback-only container hop for hosted ZCode Anthropic traffic. */
+import { masterRequestSettings } from "./settings/containerRuntime.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Readable } from "node:stream";
 import { sendJson } from "@openclaude/kernel";
@@ -25,7 +26,7 @@ const HOP = new Set([
   "upgrade",
 ]);
 
-export function readV5ZcodeRelayConfig(env: NodeJS.ProcessEnv = process.env): V5ZcodeRelayConfig | null {
+export function readV5ZcodeRelayConfig(env: NodeJS.ProcessEnv = masterRequestSettings()): V5ZcodeRelayConfig | null {
   const base = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim();
   const token = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim();
   return base && token ? { masterBaseUrl: base.replace(/\/+$/, ""), containerToken: token } : null;

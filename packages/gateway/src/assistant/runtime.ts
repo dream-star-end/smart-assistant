@@ -1,3 +1,5 @@
+import { postLocalDelegate } from '../transport/localDelegate.js'
+import { isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 import { createLogger } from '../logger.js'
 import { sendJobId } from './receiptLedger.js'
 import { attachOffice, markOfficeHeartbeat } from './officeControl.js'
@@ -15,16 +17,17 @@ import {
   type AssistantRouteDecision,
 } from '@openclaude/protocol'
 import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHostPort.js'
-import { stripSwarmCommandPrefix, type AssistantRoutesIo } from '../routes/assistant.js'
-import { parseOriginWebchatSessionKey, type CronOriginFireResult } from '../cronOriginSession.js'
+import type { AssistantRoutesIo } from '../routes/assistant.js'
+import { stripSwarmCommandPrefix } from '../contracts/assistantDispatch.js'
+import type { CronOriginFireResult } from '../cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import type { CronDeliveryContext, CronJob } from '../cronTypes.js'
 import { postCronOriginInject, readV3CronOriginInjectConfig } from '../v3CronOriginInject.js'
 import type { V3WechatOutboundConfig } from '../v3WechatOutbound.js'
-import { cancelSingleDelegateJob } from '../delegateCancel.js'
-import { DELEGATE_CONTEXT_HEADER, issueDelegateContextToken, readDelegateContextHeader } from '../delegateContext.js'
+import { executeAssistantAction } from './actions.js'
 import type { DelegateCallbacksHost } from '../delegateCallbacks.js'
 import type { DelegateJobSnapshot } from '../delegateJobs.js'
-import { callbackPayloadFromDurableJob } from '../sendToAgentCallback.js'
+import { callbackPayloadFromDurableJob } from '../contracts/delegateCallbackPayload.js'
 import { type ArtifactDirs, extractAssistantArtifacts } from './artifacts.js'
 import { PERSONAL_MODELS, ROUTINE_MODEL } from './routerLoader.js'
 import { installAssistantContext } from './contextBrief.js'
@@ -436,6 +439,8 @@ async function collectWorkerSnapshots(
 }
 
 interface RuntimePorts {
+  delegation: typeof import('../delegateAssistantBridge.js').assistantDelegation
+  snapshotPeekProjection: AssistantRoutesIo['snapshotPeekProjection']
   router: Promise<DecisionRouter>
   port(): number | undefined
   uid?: string
@@ -516,22 +521,14 @@ function createAssistantDelegateFn(
       const hydrated = await hydrateColdAssistantParent(gw, req, origin, ports.uid)
       if (!hydrated) throw new AssistantError(409, 'PARENT_NOT_LIVE')
     }
-    const context =
-      readDelegateContextHeader(req.headers) ??
-      issueDelegateContextToken({ agentId: origin.agentId, sessionKey: origin.sessionKey, depth: 0 })
+    const context = ports.delegation.contextHeader(req.headers, origin)
     const { targetAgentId, modelExplicit, ...payload } = input
-    const postDelegate = async (body: Record<string, unknown>) =>
-      fetch(`http://127.0.0.1:${port}/api/agents/${encodeURIComponent(targetAgentId)}/delegate`, {
-        method: 'POST',
-        redirect: 'error',
-        signal: AbortSignal.timeout(8000),
-        headers: { 'content-type': 'application/json', [DELEGATE_CONTEXT_HEADER]: context },
-        body: JSON.stringify({ ...body, allowSelf: targetAgentId === origin.agentId }),
-      })
+    const postDelegate = (body: Record<string, unknown>) =>
+      postLocalDelegate(port, targetAgentId, context, body, origin.agentId)
     let result = await postDelegate(payload)
     // A rejected or ambiguous personal dispatch must not be retried without
     // its model: the worker default may be weaker or already running.
-    if (process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS !== '1' && !result.ok && payload.model && !modelExplicit && [400, 403, 422, 503].includes(result.status)) {
+    if (!isEngineLocalTurnExempt() && !result.ok && payload.model && !modelExplicit && [400, 403, 422, 503].includes(result.status)) {
       result = await postDelegate(buildModelFallbackDelegatePayload(payload))
     }
     const receipt = (await result.json()) as Partial<Awaited<ReturnType<AssistantRoutesIo['delegate']>>>
@@ -546,6 +543,7 @@ function createAssistantDelegateFn(
 function createAssistantCancelFn(
   gw: Gateway,
   owner: AssistantRoutesIo['owner'],
+  cancelSingleDelegateJob: RuntimePorts['delegation']['cancelSingleDelegateJob'],
   containerUid?: string,
 ): AssistantRoutesIo['cancel'] {
   return async (userId, jobId, parentKey) => {
@@ -602,14 +600,14 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   }
   const strictBridge = { ...masterBridge, masterOnly: true }
   const coordination: AssistantRoutesIo['coordination'] =
-    process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' && ports.uid && /^\d+$/.test(ports.uid)
+    isEngineLocalTurnExempt() && ports.uid && /^\d+$/.test(ports.uid)
       ? {
           uid: ports.uid,
           lookup: key => gw.sessions.getByKey(key),
           audit: event => gw.log.info('personal session coordination', event),
           owner: (uid, id) => ownerWithMasterBridge(strictBridge, gw, inbox, uid, id),
           list: (uid, archived, limit) => listSessionsWithMasterBridge(strictBridge, uid, archived, limit),
-          peek: (uid, id, limit, projection) => peekWithMasterBridge(strictBridge, uid, id, limit, projection),
+          peek: (uid, id, limit, projection) => peekWithMasterBridge(strictBridge, uid, id, limit, projection ?? ports.snapshotPeekProjection()),
           send: createAssistantSendFn(strictBridge, ports),
         }
       : undefined
@@ -729,6 +727,9 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
   void ports.router.then(r => { resolvedRouter = r }).catch(warn)
 
   return {
+    executeAction: executeAssistantAction,
+    readCaller: ports.delegation.readCaller,
+    snapshotPeekProjection: ports.snapshotPeekProjection,
     inbox,
     delivery,
     owner,
@@ -776,7 +777,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     sendJson: (res, status, result) => gw.sendJson(res, status, result),
     getUserId: req => normalizeUserId(gw.getUserId(req)),
     list: (userId, includeArchived, limit) => listSessionsWithMasterBridge(masterBridge, userId, includeArchived, limit),
-    peek: (userId, id, limit, projection) => peekWithMasterBridge(masterBridge, userId, id, limit, projection),
+    peek: (userId, id, limit, projection) => peekWithMasterBridge(masterBridge, userId, id, limit, projection ?? ports.snapshotPeekProjection()),
     archive: (userId, id, archived) => archiveWithMasterBridge(masterBridge, userId, id, archived),
     async create(userId, id, title, agentId) {
       const now = Date.now()
@@ -789,7 +790,7 @@ export function buildAssistantRoutesIo(gw: Gateway, ports: RuntimePorts): Assist
     send: createAssistantSendFn(masterBridge, ports),
     delegate: createAssistantDelegateFn(gw, ports),
     workers: userId => collectWorkerSnapshots(gw, inbox, delivery, userId, ports.uid),
-    cancel: createAssistantCancelFn(gw, owner, ports.uid),
+    cancel: createAssistantCancelFn(gw, owner, ports.delegation.cancelSingleDelegateJob, ports.uid),
     inspectWorker: createAssistantInspectWorkerFn(gw, inbox, owner, ports.uid),
     tryNativeSteer: createAssistantNativeSteerFn(gw),
   }

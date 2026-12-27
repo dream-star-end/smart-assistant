@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import type { Dispatcher } from 'undici'
 
-import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
+import { directEgressDispatcher } from '../http/proxy/upstreamDirectEgress.js'
 import { HttpError } from '../http/util.js'
 import { settleMiniMaxMediaSuccess } from './mediaBilling.js'
 import {

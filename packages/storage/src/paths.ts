@@ -168,3 +168,5 @@ export const paths = {
   sessionLog: (agentId: string, sessionKey: string) =>
     join(HOME, 'agents', agentId, 'sessions', `${sessionKey.replace(/[:/]/g, '_')}.jsonl`),
 }
+
+export const PERSONAL_MEMORY_RECALL_DISABLED_FILENAME = '.personal-memory-recall-disabled'

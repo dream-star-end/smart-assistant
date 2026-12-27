@@ -612,7 +612,7 @@ export function AutoDreamToggleRow({
             <p className="mt-1 max-w-[68ch] text-body tabular-nums text-muted">
               {feature ? (
                 <>
-                  关闭后仍可使用已有记忆。开启时每 {feature.min_interval_hours} 小时最多一次，累计{" "}
+                  关闭后不再自动学习新记忆，不影响已有记忆。开启时每 {feature.min_interval_hours} 小时最多一次，累计{" "}
                   {feature.min_new_sessions} 个新会话后从近期对话提炼长期信息（只新增，不改、不删已有记忆，保留{" "}
                   {AUTO_MEMORY_TTL_DAYS} 天，按实际用量扣积分）。
                 </>

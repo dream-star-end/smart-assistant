@@ -1,4 +1,5 @@
-import { nativeRuns } from './nativeRuns.js'
+import { delegatePressureLimit } from './settings/sessionPolicy.js'
+import { nativeRuns } from './engine/nativeRuns.js'
 import { cancelDelegateTraceWait } from './delegateTrace.js'
 /**
  * Gateway delegate guard: resource/concurrency gates, active-delegation registry and parent interrupts, collaboration engine/capability and consult liveness
@@ -42,7 +43,7 @@ export interface DelegateGuardHost {
 const DELEGATE_MEMORY_PRESSURE_DEFAULT_RATIO = 0.85
 
 function parseDelegateMemoryPressureRatio(): number {
-  const raw = Number(process.env.OPENCLAUDE_DELEGATE_MEMORY_PRESSURE_RATIO)
+  const raw = Number(delegatePressureLimit())
   return Number.isFinite(raw) && raw > 0 && raw < 1
     ? raw
     : DELEGATE_MEMORY_PRESSURE_DEFAULT_RATIO

@@ -16,7 +16,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { sendJson, readJsonBody, HttpError } from "../util.js";
-import { requireAdmin } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import type { CommercialHttpDeps, RequestContext } from "../handlers.js";
 import { parsePositiveInt, translateRangeError } from "./_shared.js";
 import {
@@ -108,7 +108,7 @@ export async function handleAdminResolveIncident(
     throw new HttpError(404, "NOT_FOUND", "endpoint not found");
   }
   // 全局 gate 已过 requireAdminVerifyDb;此处 requireAdmin 只为取 admin 身份(JWT,无额外 DB)。
-  const admin = await requireAdmin(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-read", req, deps);
   try {
     const r = await adminResolveIncident(m[1], {
       adminId: admin.id,
@@ -154,7 +154,7 @@ export async function handleAdminUnsuppressCondition(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdmin(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-read", req, deps);
   const raw = (await readJsonBody(req)) as { conditionKey?: unknown };
   const conditionKey = typeof raw?.conditionKey === "string" ? raw.conditionKey.trim() : "";
   if (conditionKey.length === 0 || conditionKey.length > 512) {
@@ -191,7 +191,7 @@ export async function handleAdminReleaseRepair(
     // /api/admin/selfheal/repairs/ 下其他 POST 形态 → 404,不向非法路径泄露语义。
     throw new HttpError(404, "NOT_FOUND", "endpoint not found");
   }
-  const admin = await requireAdmin(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-read", req, deps);
   try {
     const raw = (await readJsonBody(req)) as { expectedPendingReleaseEventId?: unknown };
     if (typeof raw?.expectedPendingReleaseEventId !== "string") {
@@ -274,7 +274,7 @@ export async function handleAdminClearReleaseFuse(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdmin(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-read", req, deps);
   const raw = (await readJsonBody(req).catch(() => ({}))) as {
     reason?: unknown;
     expectedReleaseRequestId?: unknown;

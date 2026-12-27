@@ -30,6 +30,7 @@
  * （原方案用 JEV evaluate；实测平台 Vercel 账号是免费档，typesafe-ai/jev 一律 403。）
  */
 
+import { tutorialVisionEnabled, tutorialVisionReader } from '../configRegistry/experienceSettings.js'
 import { randomUUID } from 'node:crypto'
 import sharp from 'sharp'
 import { request as undiciRequest, type Dispatcher } from 'undici'
@@ -76,10 +77,7 @@ const TEXT_CHUNK_CHARS = 10_000
 const VISION_UPSTREAM_MODEL = 'grok-4.7'
 const VISION_EDGE = 1024
 
-/** 视觉审核开关：设为 off 时带图稿件一律转人工。 */
-export function tutorialVisionEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_TUTORIAL_MODERATION_VISION?.trim().toLowerCase() !== 'off'
-}
+export { tutorialVisionEnabled }
 
 export const MODERATION_DIMENSIONS = ['violation', 'ad', 'leak', 'low_quality'] as const
 export type ModerationDimension = (typeof MODERATION_DIMENSIONS)[number]
@@ -703,15 +701,15 @@ export async function runTutorialModerationJob(
   job: ClaimedJob,
   owner: string,
   transport: ModerationTransport = platformModerationTransport(),
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Promise<'pass' | 'reject' | 'uncertain' | 'error' | 'skipped' | 'retry' | 'lost'> {
-  const row = (
-    await query<PostRow>(
-      `SELECT status, kind, title, summary, body_markdown, author_user_id::text AS author_user_id, content_version
+  const readVisionSetting = tutorialVisionReader(env)
+  const posts = await query<PostRow>(
+    `SELECT status, kind, title, summary, body_markdown, author_user_id::text AS author_user_id, content_version
          FROM community_tutorials WHERE id = $1::bigint`,
-      [job.publicationId],
-    )
-  ).rows[0]
+    [job.publicationId],
+  )
+  const row = posts.rows[0]
   const revision = row?.status === 'approved' && row.kind === 'markdown' ? await getPendingRevision(job.publicationId) : null
   if (!row || row.kind !== 'markdown' || (row.status !== 'pending' && !revision)) {
     await finishJob(job, owner, 'done')
@@ -778,7 +776,7 @@ export async function runTutorialModerationJob(
     text = evaluated.verdict
     usage.inputTokens += evaluated.inputTokens
     usage.outputTokens += evaluated.outputTokens
-    if (blobs.length > 0 && !tutorialVisionEnabled(env)) imagesUnreviewed = true
+    if (blobs.length > 0 && !readVisionSetting()) imagesUnreviewed = true
     else {
       for (const blob of blobs) {
         const body = Buffer.isBuffer(blob.body) ? blob.body : Buffer.from(blob.body)

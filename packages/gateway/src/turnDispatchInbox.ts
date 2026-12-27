@@ -1,3 +1,4 @@
+import { dispatchVerifierSettings } from './settings/containerRuntime.js'
 import {
   extractTurnFailureCode,
   readStagedDispatchFailureCode,
@@ -7,6 +8,16 @@ import {
  * turnDispatchInbox(容器侧)—— durable turn dispatch 准入、状态机与恢复权威(RFC §3/§4/§7)。
  */
 
+import { wasPrivacyRejected } from './contracts/routeDispatchFrames.js'
+export {
+  attachDispatchContext,
+  attachDispatchReceiptSender,
+  durableTurnDispatchCapabilities,
+  forwardDispatchReceiptSender,
+  getDispatchContext,
+  notifyDispatchRunningReceipt,
+  selectBridgeReceiptSocket,
+} from './contracts/routeDispatchFrames.js'
 import { createLimitRegistry } from '@openclaude/kernel'
 import {
   type AuthorityKeyring,
@@ -108,82 +119,7 @@ export interface DispatchTurnContext {
 // descriptor 的 turn 级挂载(WeakMap,同 modelAuthority.authorityByFrame:wire 无法伪造 key)
 // ---------------------------------------------------------------------------
 
-const dispatchByFrame = new WeakMap<object, DispatchTurnContext>()
-// Replay-safe delivery consumes the exception before admission's catch. Retain
-// the reason on the verified local identity only, never on a wire field.
-const privacyRejected = new WeakSet<DispatchTurnContext>()
-export function notePrivacyRejection(frame: object): void {
-  const ctx = getDispatchContext(frame)
-  if (ctx) privacyRejected.add(ctx)
-}
-const dispatchReceiptSender = new WeakMap<object, (row: TurnDispatchInboxRow) => void>()
-
-export function attachDispatchContext(frame: object, ctx: DispatchTurnContext): void {
-  dispatchByFrame.set(frame, ctx)
-}
-
-/** 该 frame 的 dispatch 准入身份(无 = 非 durable-dispatch turn → 调用方走 legacy)。 */
-export function getDispatchContext(
-  frame: object | null | undefined,
-): DispatchTurnContext | undefined {
-  if (!frame || typeof frame !== 'object') return undefined
-  return dispatchByFrame.get(frame)
-}
-
-/** Attach a control-plane receipt callback keyed on an opaque turn/dispatch object (WeakMap, never serialized). */
-export function attachDispatchReceiptSender(
-  target: object,
-  send: (row: TurnDispatchInboxRow) => void,
-): void {
-  dispatchReceiptSender.set(target, send)
-}
-
-/** Copy the receipt sender from a verified DispatchTurnContext onto the session's dispatchContext object. */
-export function forwardDispatchReceiptSender(source: object, target: object): void {
-  const send = dispatchReceiptSender.get(source)
-  if (send) dispatchReceiptSender.set(target, send)
-}
-
-/**
- * Select the bridge WebSocket to deliver a follow-up `running` dispatch receipt.
- * Prefers the originating socket when still open; otherwise falls back strictly
- * to an open bridge socket bound to the exact same `peerKey` and `userId`.
- * Returns `null` (skip cleanly) when no matching bridge socket exists.
- */
-export function selectBridgeReceiptSocket<S extends { readyState: number }>(
-  primaryWs: S,
-  peerSockets: Iterable<S> | undefined,
-  isBridge: (ws: S) => boolean,
-  expectedUserId: string,
-  getUserId: (ws: S) => string,
-  openState = 1,
-): S | null {
-  if (primaryWs.readyState === openState) return primaryWs
-  if (!peerSockets) return null
-  for (const candidate of peerSockets) {
-    if (
-      candidate.readyState === openState &&
-      isBridge(candidate) &&
-      getUserId(candidate) === expectedUserId
-    ) {
-      return candidate
-    }
-  }
-  return null
-}
-
-/** Emit the `running` receipt (with `turnKey`) once inbox running CAS commits. Fail-soft, never throws. */
-export function notifyDispatchRunningReceipt(
-  target: object | null | undefined,
-  row: TurnDispatchInboxRow,
-): void {
-  if (!target || typeof target !== 'object') return
-  const send = dispatchReceiptSender.get(target)
-  if (!send) return
-  try {
-    send(row)
-  } catch { /* transport loss must not affect turn execution */ }
-}
+export { notePrivacyRejection } from './contracts/routeDispatchFrames.js'
 
 // ---------------------------------------------------------------------------
 // 验签消费器
@@ -215,20 +151,16 @@ export class DispatchAuthorityConsumer {
     this.clock = opts.clock ?? (() => Date.now())
   }
 
-  static fromEnv(env: NodeJS.ProcessEnv = process.env): DispatchAuthorityConsumer {
+  static fromEnv(env: NodeJS.ProcessEnv = dispatchVerifierSettings()): DispatchAuthorityConsumer {
     let keyring: AuthorityKeyring = new Map()
     try {
       keyring = parseAuthorityKeyring(env[MODEL_AUTHORITY_KEYRING_ENV])
     } catch {
       keyring = new Map()
     }
-    const uidRaw = (env[USER_ID_ENV] ?? '').trim()
-    const cidRaw = (env[CONTAINER_ID_ENV] ?? '').trim()
-    return new DispatchAuthorityConsumer({
-      keyring,
-      uid: uidRaw !== '' ? uidRaw : undefined,
-      containerId: cidRaw !== '' ? cidRaw : undefined,
-    })
+    const uid = env[USER_ID_ENV]?.trim() || undefined
+    const containerId = env[CONTAINER_ID_ENV]?.trim() || undefined
+    return new DispatchAuthorityConsumer({ keyring, uid, containerId })
   }
 
   /** 本容器是否真的能验签 dispatch 票据(有公钥 + 有身份)。 */
@@ -345,17 +277,6 @@ export class DispatchAuthorityConsumer {
       billingRequestId: payload.billingRequestId,
     }
   }
-}
-
-/**
- * durable-turn-dispatch-v1 capability 广播判据(B5:attest + healthz 单一权威)。
- *
- * fail-closed:capability = 能验签(enabled)**且** 整条 durable 链路就绪(ready)。ready
- * 由 server 在 sink hooks 装配 ∧ 端点注册 ∧ boot recovery 首跑成功 后置真;任一不满足 →
- * 不申报 → master 便不建 dispatch(legacy 语义),不会出现"申报了却没法收敛"的孤儿。
- */
-export function durableTurnDispatchCapabilities(enabled: boolean, ready: boolean): string[] {
-  return enabled && ready ? [DURABLE_TURN_DISPATCH_CAPABILITY] : []
 }
 
 /**
@@ -697,7 +618,7 @@ export async function queryMasterTapeState(
   attemptNo: number,
   deps?: { fetcher?: typeof undiciRequest; env?: NodeJS.ProcessEnv; timeoutMs?: number },
 ): Promise<MasterTapeStateResult> {
-  const cfg = readV3MasterSinkConfig(deps?.env ?? process.env)
+  const cfg = readV3MasterSinkConfig(deps?.env ?? undefined)
   if (!cfg) return { state: 'unreachable' }
   const fetcher = deps?.fetcher ?? undiciRequest
   const controller = new AbortController()
@@ -924,7 +845,7 @@ export async function runDurableDispatchAdmission(input: {
           clientMessageId: ctx.clientMessageId,
         },
         undefined,
-        privacyRejected.has(ctx) ? PROMPT_PRIVACY_UNAVAILABLE : dispatchFailureCode ?? input.userFailureCode?.(),
+        wasPrivacyRejected(ctx) ? PROMPT_PRIVACY_UNAVAILABLE : dispatchFailureCode ?? input.userFailureCode?.(),
       )
     } catch (err) {
       input.onOrphanRejectError?.(err)

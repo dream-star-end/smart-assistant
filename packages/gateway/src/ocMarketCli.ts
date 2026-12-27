@@ -35,6 +35,7 @@
  *   --visibility org      publish org-private (requires the user to be an active
  *                         org member; default public)
  */
+import { cliHomeSettings, connectorSettings } from './settings/containerRuntime.js'
 import { readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -56,7 +57,7 @@ function fail(msg: string): never {
 type FileReader = (path: string, encoding: BufferEncoding) => string
 
 function readContainerTokenIfAvailable(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv,
   readFile: FileReader = readFileSync,
 ): string | null {
   const tok = env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
@@ -78,7 +79,7 @@ export interface MarketplaceEndpoint {
 }
 
 export function resolveLocalGatewayBase(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = cliHomeSettings(),
   readFile: FileReader = readFileSync,
 ): string | null {
   const home = env.OPENCLAUDE_HOME?.trim() || join(env.HOME?.trim() || homedir(), '.openclaude')
@@ -96,7 +97,7 @@ export function resolveLocalGatewayBase(
 }
 
 export function resolveMarketplaceEndpoint(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = connectorSettings(),
   readFile: FileReader = readFileSync,
 ): MarketplaceEndpoint {
   const masterBase = env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim()

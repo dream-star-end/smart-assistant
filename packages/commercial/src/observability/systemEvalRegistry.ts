@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { LimitHitEvent } from '@openclaude/kernel'
-import { getLegacyDispatchSunsetStatus } from '../dispatch/ocpProcessLifecycleHook.js'
+import { getLegacyDispatchSunsetStatus } from './dispatchSunset.js'
 import { emitRuntimeLimitHit, getRuntimeEventBus } from './runtimeEventBus.js'
 
 const categories = [

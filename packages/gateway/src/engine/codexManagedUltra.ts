@@ -1,3 +1,4 @@
+import { isCurrentIsolatedWorkerHome } from '../gatewayRuntimeSettings.js'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { networkInterfaces } from 'node:os'
@@ -5,15 +6,7 @@ import { isCodexManagedProbeModel } from '@openclaude/protocol'
 import { asRecord } from './codexAppServerProtocol.js'
 import type { CodexRpcTransportHost } from './codexRpcTransport.js'
 
-/** No inherited provider environment, auth directory or journal override.
- * The launcher uses env -i; a new variable must be reviewed before use. */
-export function isolatedWorkerHome(env: NodeJS.ProcessEnv, cwd: string | undefined) {
-  const allowed = new Set(['HOME', 'OPENCLAUDE_HOME', 'CODEX_HOME', 'PATH', 'OC_SELFHOST_ENGINE_LOCAL_TURNS'])
-  return Object.keys(env).every(k => allowed.has(k)) &&
-    env.PATH === '/usr/local/bin:/usr/bin:/bin' && env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1' &&
-    env.HOME === '/tmp' && env.OPENCLAUDE_HOME === '/tmp/probe' &&
-    /^\/tmp\/oc-real-[\w-]+$/.test(env.CODEX_HOME ?? '') && env.CODEX_HOME === cwd
-}
+export { isolatedWorkerHome } from '../gatewayRuntimeSettings.js'
 
 /** NOT a deployment switch. The qualification worker has no external network,
  * credentials, user volume or long-lived app-server. In particular this must
@@ -22,7 +15,7 @@ export function isolatedUltraRoute(r: CodexRpcTransportHost): string | undefined
   try {
     const route = r.codexRouteConfig
     if (process.platform !== 'linux' || process.pid !== 1 || process.getuid?.() !== 1000 ||
-        !isolatedWorkerHome(process.env, r.opts.cwd) || route?.modelProvider !== 'probe' ||
+        !isCurrentIsolatedWorkerHome(r.opts.cwd) || route?.modelProvider !== 'probe' ||
         Object.keys(route).some(k => k !== 'baseUrl' && k !== 'modelProvider') ||
         typeof route.baseUrl !== 'string') return
     const url = new URL(route.baseUrl)

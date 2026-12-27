@@ -7,7 +7,7 @@
 
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HttpError, sendJson, readJsonBody } from "../util.js";
-import { requireAdmin, requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import {
   listFeedback,
   ackFeedback,
@@ -74,7 +74,7 @@ export async function handleAdminListFeedback(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret);
+  await admitRequest("admin-read", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const status = parseFeedbackStatus(url.searchParams.get("status"));
   const userId = parseUserId(url.searchParams.get("user_id"));
@@ -110,7 +110,7 @@ export async function handleAdminAckFeedback(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   // 写操作 + 改 status + 写 audit:用 DB double-check
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   // /api/admin/feedback/:id/ack → 抠 :id
   const m = url.pathname.match(/^\/api\/admin\/feedback\/([^/]+)\/ack$/);
@@ -150,7 +150,7 @@ export async function handleAdminFeedbackWorkflow(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const match = WORKFLOW_RE.exec(url.pathname);
   if (!match) throw new HttpError(404, "NOT_FOUND", "endpoint not found");

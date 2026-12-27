@@ -5,6 +5,7 @@
  * fail-closed Exam Tamper Guard & LimitRegistry knob check -> 3D Pareto frontier ->
  * double-redacted ArtifactStore persistence -> LimitRegistry-bounded run history.
  */
+import { resolveDefaultHarborArtifactDir } from '../configRegistry/instanceDirectories.js'
 import {
   lstatSync,
   mkdirSync,
@@ -24,7 +25,7 @@ import {
   sha256Hex,
 } from '@openclaude/kernel'
 import { ArtifactDigest } from '@openclaude/protocol/ocp'
-import { type ArtifactStore, createArtifactStore } from '@openclaude/storage'
+import { createFileArtifactStore, type FileArtifactStore } from '@openclaude/kernel/node'
 import {
   RSI_HARBOR_LIMIT_IDS,
   RSI_HARBOR_LIMITS,
@@ -99,7 +100,7 @@ export interface RsiHarborRunSummary {
 
 export interface RsiHarborRunnerDeps {
   readonly incidentProvider?: () => Promise<readonly RsiIncidentInput[]> | readonly RsiIncidentInput[]
-  readonly artifactStore?: ArtifactStore
+  readonly artifactStore?: FileArtifactStore<ArtifactDigest>
   readonly artifactDir?: string
   readonly limitRegistry?: LimitRegistry
   readonly onLimitHit?: LimitHitHandler
@@ -128,12 +129,7 @@ export interface RsiHarborTickResult {
 const HARBOR_RUNS_INDEX_FILENAME = 'harbor-runs-index.json'
 const historyRing: RsiHarborRunSummary[] = []
 
-/** Lazily resolve default Harbor artifact & index directory from env or fallback. */
-export function resolveDefaultHarborArtifactDir(
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): string {
-  return env.OC_RSI_HARBOR_ARTIFACT_DIR?.trim() || '/opt/openclaude/var/rsi-harbor'
-}
+export { resolveDefaultHarborArtifactDir }
 
 function isValidHarborRunSummary(raw: unknown): raw is RsiHarborRunSummary {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
@@ -559,7 +555,10 @@ async function persistReportArtifact(
   }
   const store =
     deps.artifactStore ??
-    createArtifactStore({ rootDir: deps.artifactDir!, limits: { maxArtifactBytes: Math.floor(bytesDecision.cap) } })
+    createFileArtifactStore(
+      { rootDir: deps.artifactDir!, limits: { maxArtifactBytes: Math.floor(bytesDecision.cap) } },
+      ArtifactDigest,
+    )
   const putRes = await store.put(serialized, {
     kind: 'rsi_harbor_replay_report',
     schemaVersion: 1,

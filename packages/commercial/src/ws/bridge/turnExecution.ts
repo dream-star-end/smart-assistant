@@ -29,6 +29,7 @@ import {
 } from "./connectionDispatch.js";
 import { CLOSE_BRIDGE } from "./constants.js";
 import { resolveAuthorityExecOrReject } from "./connectionAuthority.js";
+import { authorityLanePolicy } from "./enginePolicy.js";
 import {
   preprocessInboundFrame,
   type ExecutionAuthorityResult,
@@ -421,14 +422,15 @@ async function routeCoordinatedTurn(
     onReject: callbacks.rejectPromptQueueDispatch,
   });
   if (ctx.cleaned || !isEnriching(state)) return;
-  if (!exec || exec.engine !== "antigravity") {
+  const policy = exec && authorityLanePolicy(exec);
+  if (!exec || !policy?.antigravityLane) {
     callbacks.rejectPromptQueueDispatch("MODEL_CONFIG_CHANGED_RETRY_TURN");
     return;
   }
   if (abortTurnIfContainerStopFenced(ctx, "cron_origin", state, callbacks)) return;
   dispatchClassifiedInboundTurn({
     ctx,
-    cls: { ...cls, effectiveModel: exec.canonicalModel, isRemoteNative: exec.placement === "remote_pool" },
+    cls: { ...cls, effectiveModel: exec.canonicalModel, isRemoteNative: policy.remoteNative },
     ingress: "cron_origin", pretrackedEnrichment: state, callbacks, dispatchRequest: undefined, recoveryJob: undefined,
   });
 }

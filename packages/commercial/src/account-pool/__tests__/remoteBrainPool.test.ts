@@ -30,6 +30,9 @@ import {
   type RemoteCandidateMember,
 } from '../remoteBrainPool.js'
 
+import { REMOTE_PROFILE_POLICIES, remoteProfilePolicy } from '../remoteBrainPoolModels.js'
+import { ACCOUNT_GROUP_PROVIDERS, assertSupportedGroupCombo, isCodexRelayGroup } from '../groups.js'
+
 configureRemoteCcGatewayPort({
   assertRemoteCcInteractiveRunner,
   loadBoxBridgeMod,
@@ -37,6 +40,32 @@ configureRemoteCcGatewayPort({
 })
 
 describe('OCV5-721 P1: Remote Brain Pool, CC Interactive Guard & Model Suffix Projection', () => {
+  it('pins protocol, catalog, context defaults and native finalization to each legacy lane', () => {
+    const { cc, codex } = REMOTE_PROFILE_POLICIES
+    assert.deepEqual([cc.runner, cc.backend, cc.startAttemptedAtBind, cc.fencePendingFinalization],
+      ['interactive', 'cc5-interactive-v1', true, false])
+    assert.deepEqual([codex.runner, codex.backend, codex.startAttemptedAtBind, codex.fencePendingFinalization],
+      ['app-server', 'codex-app-server-v1', false, true])
+    assert.deepEqual(Object.values(REMOTE_PROFILE_POLICIES).map(p => [p.id, p.catalog, p.probe, p.publication, p.defaultWindow]), [
+      ['cc', 'ccb', 'tmux', 'catalog', 200000],
+      ['codex', 'codex', 'snapshot', 'observed-codex', 200000],
+      ['antigravity', 'antigravity', 'login', 'catalog', 1048576],
+      ['grok-build', 'grok', 'login', 'catalog', 200000],
+    ])
+    for (const value of ['constructor', 'unknown', ['codex'], null]) assert.equal(remoteProfilePolicy(value), undefined)
+  })
+
+  it('does not grant a relay to an OAuth group or an unrelated provider', () => {
+    for (const provider of ACCOUNT_GROUP_PROVIDERS) {
+      assertSupportedGroupCombo('official_oauth', provider)
+      assert.equal(isCodexRelayGroup({ provider, kind: 'official_oauth' }), false)
+      const relay = isCodexRelayGroup({ provider, kind: 'api_relay' })
+      assert.equal(relay, provider === 'codex')
+      if (relay) assertSupportedGroupCombo('api_relay', provider)
+      else assert.throws(() => assertSupportedGroupCombo('api_relay', provider), /unsupported_group_kind_provider/)
+    }
+  })
+
   it('probe timeout covers a cold discovery pass but stays bounded', () => {
     // Live node: first cold probe >15s (REMOTE_SSH_PROBE_TIMEOUT), warm ~8s.
     assert.equal(REMOTE_SSH_PROBE_TIMEOUT_MS, 45_000)
@@ -506,6 +535,17 @@ describe('OCV5-721 P1: Remote Brain Pool, CC Interactive Guard & Model Suffix Pr
 
   it('applyRemoteNodeProbeResult enforces runner_mode=interactive, logged_in, tmux_version and mod_digest (B6 & B8)', async () => {
     const mod = loadBoxBridgeMod()
+    // App-server discovery can report a degraded account with no models, but must
+    // never cross the schema boundary (and malformed data must not reach a DB write).
+    for (const change of [{ runner_mode: 'interactive' }, { probe_schema_version: 1 }, { source: 'other' }]) {
+      await assert.rejects(() => applyRemoteNodeProbeResult('00000000-0000-0000-0000-000000000001', {
+        profiles: [{
+          engine: 'codex', profile_name: 'default', account_fingerprint: 'fixture',
+          runner_mode: 'app-server', source: 'codex-app-server:model/list', probe_schema_version: 2,
+          logged_in: false, discovered_models: [], ...change,
+        }],
+      }), /CODEX_PROBE_SCHEMA_INVALID/)
+    }
     // Missing runner_mode is rejected (no default fallback to interactive)
     await assert.rejects(
       () =>

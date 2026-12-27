@@ -14,6 +14,7 @@ import {
   resolveFlowPricingConfig,
 } from '../../../flow/protocol.js'
 import { ledgerDebited } from '../charges.js'
+import { STUDIO_FLOW_CHANNELS, flowVideoControls } from '../flowCapabilities.js'
 import type { AdapterFactory } from '../registry.js'
 import { MediaProviderError, type ModelPricing } from '../types.js'
 import type { BuiltinAdapterDeps } from './deps.js'
@@ -59,7 +60,7 @@ function pending(status: FlowJobStatus) {
 
 function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
   return {
-    adapter: `flow-${kind}`,
+    adapter: STUDIO_FLOW_CHANNELS[kind].id,
     kind,
     label: 'Google Flow',
     includeByDefault: (deps) => !!deps.flowHub,
@@ -70,8 +71,7 @@ function flowFactory(kind: FlowKind): AdapterFactory<BuiltinAdapterDeps> {
         isDefault: i === 0,
         pricing: pricing(r, deps),
         maxSources: r.maxSources ?? FLOW_LIMITS.standard_max_source_images,
-        ...(r.id === 'veo-lite' ? { durationStep: 2 } : {}),
-        ...(r.id === 'omni-1.2-flash' ? { maxEndFrameSec: 10 } : {}),
+        ...flowVideoControls(r.id),
         ops:
           kind === 'image'
             ? ['image.generate', 'image.edit']

@@ -12,6 +12,7 @@ import {
 import {
   createRemoteLaneCapacityExhaustedError,
   rankRemotePoolCandidates,
+  REMOTE_PROFILE_POLICIES,
   type RemoteAgentNodeView,
   type RemoteAgentProfileView,
   type RemoteLanePlacementResult,
@@ -41,7 +42,8 @@ export function remoteCcTargetFromPoolWithDeps(
     (offer.node_id !== undefined && offer.node_id !== node.id)
   )
     throw new Error('REMOTE_POOL_TARGET_MISMATCH')
-  if (profile.engine !== 'cc' || profile.runner_mode !== 'interactive')
+  const cc = REMOTE_PROFILE_POLICIES.cc
+  if (profile.engine !== cc.id || profile.runner_mode !== cc.runner)
     throw new Error('REMOTE_POOL_TARGET_ENGINE_UNSUPPORTED')
   const target = getRemoteCcGatewayPort().defaultRemoteCcTarget({
     user: node.ssh_user,
@@ -105,7 +107,10 @@ export async function placeRemoteLaneWithDeps(
   if (!configRegistry.get<boolean>('remote_pool_execution_enabled')) {
     throw new Error('REMOTE_POOL_EXECUTION_DISABLED')
   }
-  const engine = input.engine === 'codex' ? 'codex' : 'cc'
+  // The lane API accepts catalog IDs. As before, missing/legacy input selects CC.
+  const policy = input.engine === REMOTE_PROFILE_POLICIES.codex.catalog
+    ? REMOTE_PROFILE_POLICIES.codex : REMOTE_PROFILE_POLICIES.cc
+  const engine = policy.id
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -131,7 +136,7 @@ export async function placeRemoteLaneWithDeps(
           AND (p.disabled_by IS NULL OR p.disabled_by<>'admin')
           AND n.status IN ('active','degraded') AND (n.disabled_by IS NULL OR n.disabled_by<>'admin')
         ORDER BY n.id,p.id FOR UPDATE OF p`,
-        [input.canonicalModel, engine, engine === 'cc' ? 'interactive' : 'app-server'],
+        [input.canonicalModel, engine, policy.runner],
       )
     ).rows
     const sticky = (
@@ -143,7 +148,7 @@ export async function placeRemoteLaneWithDeps(
     ).rows[0]
     const eligible: typeof candidates = []
     const full = new Set<string>()
-    const ready = candidates.filter((row) => engine !== 'codex' || codexExecutionReady(row))
+    const ready = candidates.filter((row) => policy.probe !== 'snapshot' || codexExecutionReady(row))
     const usage = await readRemoteProfileUsage(
       client,
       ready.map((row) => String(row.profile_id)),
@@ -200,7 +205,7 @@ export async function placeRemoteLaneWithDeps(
     }
     const operationId = sticky?.operation_id ?? randomUUID()
     const runId = sticky?.run_id ?? randomUUID()
-    if (engine === 'codex' && sticky) {
+    if (policy.fencePendingFinalization && sticky) {
       const pending = await client.query(
         `SELECT 1 FROM request_finalize_journal
           WHERE user_id=$1 AND ctx->>'remoteNativeBillingRecovery'='remote-native-v2'
@@ -217,7 +222,7 @@ export async function placeRemoteLaneWithDeps(
     let taskRoot: string
     let provisionPacket: Buffer
     let codex: CodexLaneSpec | undefined
-    if (engine === 'cc') {
+    if (policy.probe === 'tmux') {
       target = remoteCcTargetFromPoolWithDeps(
         deps,
         {
@@ -232,9 +237,9 @@ export async function placeRemoteLaneWithDeps(
         {
           id: String(row.profile_id),
           node_id: String(row.node_id),
-          engine: 'cc',
+          engine: policy.id,
           profile_name: row.profile_name,
-          runner_mode: 'interactive',
+          runner_mode: policy.runner,
         } as RemoteAgentProfileView,
         {
           id: String(row.offer_id),
@@ -317,7 +322,7 @@ export async function placeRemoteLaneWithDeps(
         String(row.profile_id),
         input.canonicalModel,
         engine,
-        engine === 'cc' ? 'cc5-interactive-v1' : 'codex-app-server-v1',
+        policy.backend,
         generation,
         codex?.manifest.authEpoch ?? null,
         codex ? codexManifestHash(codex.manifest) : null,
@@ -331,7 +336,7 @@ export async function placeRemoteLaneWithDeps(
           controllerPath: options.controllerPath ?? CC5_CONTROLLER_PATH,
           ...(codex ? { codex } : {}),
         }),
-        engine !== 'codex',
+        policy.startAttemptedAtBind,
       ],
     )
     await client.query('COMMIT')

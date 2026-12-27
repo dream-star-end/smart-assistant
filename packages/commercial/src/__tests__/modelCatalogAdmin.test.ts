@@ -83,6 +83,9 @@ describe("model catalog admin — 形状门(normalizeVersionInput)", () => {
   test("非法 model_id / engine / provider 形态 → RangeError", () => {
     assert.throws(() => normalizeVersionInput(glm52({ model_id: "bad id!" })), RangeError);
     assert.throws(() => normalizeVersionInput(glm52({ engine: "vllm" })), RangeError);
+    for (const engine of ["__proto__", "constructor", ["ccb"], { toString: () => "codex" }]) {
+      assert.throws(() => normalizeVersionInput(glm52({ engine })), /invalid_engine/);
+    }
     assert.throws(() => normalizeVersionInput(glm52({ provider_id: "Ark Cloud" })), RangeError);
   });
 

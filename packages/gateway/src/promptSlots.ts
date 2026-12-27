@@ -8,6 +8,7 @@ import {
 import {
   type FrozenProjectContext,
   type ProjectAsset,
+  ProjectMemoryLedger,
   frozenProjectDigests,
   isProjectContextEnabled,
   loadFrozenProjectContext,
@@ -36,7 +37,7 @@ import {
   _platformPromptFallbacks,
   buildMemorySlot,
   buildMemorySlotParts,
-  buildProjectMemorySlot,
+  buildProjectMemorySlotWithLedger,
   buildSoulSlot,
   buildUserSlot,
   memoryInstructionsFingerprint,
@@ -189,7 +190,6 @@ export {
   CURSOR_SKILLS_COMPACT,
   memoryInstructionsFingerprint,
   buildMemorySlot,
-  buildProjectMemorySlot,
   renderProjectWorldStateProjection,
   _memoryInternals,
   PLATFORM_PROMPT_SLOTS_PATH,
@@ -246,6 +246,19 @@ export function buildProjectAssetsSection(
   opts: ProjectAssetsSectionOpts = {},
 ): string | null {
   return buildProjectAssetsSectionWithBudget(assets, opts, PROJECT_ASSETS_INJECT_EXCERPT_MAX)
+}
+
+// Keep the board connection lazy: a frozen prompt must never read a newer
+// ledger. Only this composition layer knows how to open the board database.
+async function projectPromptDb() {
+  const { getTaskboardDb } = await import('./taskboard/db/index.js')
+  return getTaskboardDb()
+}
+
+export function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
+  return buildProjectMemorySlotWithLedger(ctx, async boardId =>
+    new ProjectMemoryLedger(await projectPromptDb()).listOfficial(boardId),
+  )
 }
 
 export async function buildProjectSlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
@@ -536,8 +549,7 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
   if (frozenProjectContext === undefined && resolved?.bound && resolved.boardProjectId) {
     let db = null
     try {
-      const { getTaskboardDb } = await import('./taskboard/db/index.js')
-      db = getTaskboardDb()
+      db = await projectPromptDb()
     } catch {
       db = null
     }

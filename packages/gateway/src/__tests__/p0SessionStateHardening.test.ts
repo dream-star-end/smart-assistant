@@ -223,6 +223,29 @@ describe('P0-1: sessionSubmit lock deadlock immunity and credit budget isolation
     assert.equal(session._activeTurnCount, 0)
   })
 
+  it('a child cannot widen a parent denial or override its own explicit opt-out', async () => {
+    const { writeMemoryTurnPolicy, readMemoryTurnPolicy, clearMemoryTurnPolicy } = await import('@openclaude/storage')
+    const { memoryPromptMode } = await import('../engine/memoryPromptPolicy.js')
+    const parentSessionKey = 'agent:main:webchat:dm:parent-memory'
+    const session = makeFakeSession({ parentSessionKey })
+    Object.assign(session.runner, { isRunning: false, hasWarmProcess: false })
+    const seen: string[] = []
+    const host = makeSubmitHost(session, async current => {
+      const policy = await readMemoryTurnPolicy(current.sessionKey)
+      assert.equal(policy.allowed, false)
+      assert.equal(memoryPromptMode(current.agentId, current.sessionKey), 'none')
+      seen.push(policy.reason)
+    })
+    try {
+      await writeMemoryTurnPolicy(parentSessionKey, { allowed: true, reason: 'on_demand_session' })
+      await submit.call(host, session, '别用之前的偏好', () => {})
+      await writeMemoryTurnPolicy(parentSessionKey, { allowed: false, reason: 'explicit_ignore' })
+      await submit.call(host, session, '继续上次的任务', () => {})
+      assert.deepEqual(seen, ['explicit_ignore', 'inherited_parent_deny'])
+      assert.equal(memoryPromptMode(session.agentId, session.sessionKey), 'full')
+    } finally { await clearMemoryTurnPolicy(parentSessionKey) }
+  })
+
   it('always releases session.lock even when turnRecall rejects during finally cleanup', async () => {
     const session = makeFakeSession()
     let recallCalls = 0

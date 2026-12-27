@@ -667,7 +667,8 @@ function classifyParamLists(
       if (
         genericOpen >= 0 &&
         (!prevTok ||
-          prevTok.kind !== 'ident' || prevTok.raw === 'async' ||
+          prevTok.kind !== 'ident' ||
+          prevTok.raw === 'async' ||
           prevTok.raw === 'return')
       ) {
         strippedGenericAngles.set(genericOpen, genericClose)
@@ -683,7 +684,8 @@ function classifyParamLists(
           if (
             genericOpen >= 0 &&
             (!prevTok ||
-              prevTok.kind !== 'ident' || prevTok.raw === 'async' ||
+              prevTok.kind !== 'ident' ||
+              prevTok.raw === 'async' ||
               prevTok.raw === 'return')
           ) {
             strippedGenericAngles.set(genericOpen, genericClose)
@@ -753,6 +755,17 @@ function skipStatementToSemicolon(
   while (idx < tokens.length) {
     const tok = tokens[idx]
     if (!tok) break
+    // Source workers omit semicolons. Never swallow the following declaration
+    // when erasing a type import, ambient declaration or type alias.
+    if (tok.kind === 'nl' && angleDepth === 0) {
+      const next = tokens[nextSigIndex(tokens, idx + 1)]
+      if (
+        next?.kind === 'ident' &&
+        /^(import|export|declare|interface|type|const|let|var|function|async|class)$/.test(next.raw)
+      ) {
+        return idx + 1
+      }
+    }
     if (tok.kind === 'punct') {
       if (tok.raw === '(' || tok.raw === '{' || tok.raw === '[') {
         const closed = bracketMatches.get(idx)
@@ -788,7 +801,12 @@ interface ScopeFrame {
   varAwaitingColon: boolean
 }
 
-export function stripWorkerTypeScript(source: string): string {
+interface WorkerLeafSources {
+  readonly broker?: string
+  readonly browserApi?: string
+}
+
+export function stripWorkerTypeScript(source: string, leaves: WorkerLeafSources = {}): string {
   const tokens = tokenizeWorkerTypeScript(source)
   const bracketMatches = buildBracketMatches(tokens)
   const { paramParens, strippedGenericAngles } = classifyParamLists(tokens, bracketMatches)
@@ -852,6 +870,17 @@ export function stripWorkerTypeScript(source: string): string {
           break
         }
         scan += 1
+      }
+      if (
+        stmtEnd > 0 &&
+        (specString === './workerBrokerProxy.js' || specString === './weiboBrowserApi.js')
+      ) {
+        const leaf = specString === './workerBrokerProxy.js' ? leaves.broker : leaves.browserApi
+        if (!leaf) throw new Error(`Missing standalone worker source: ${specString}`)
+        trimTrailingHorizontalWs(out)
+        out.push(stripWorkerTypeScript(leaf), '\n')
+        idx = stmtEnd
+        continue
       }
       if (stmtEnd > 0 && specString.startsWith('./sharedIpc')) {
         trimTrailingHorizontalWs(out)
@@ -1182,9 +1211,10 @@ function extractNodeBuiltinImports(jsSource: string): {
 export function bundleWorkerRuntimeSource(
   sharedIpcTypeScriptSource: string,
   workerRuntimeTypeScriptSource: string,
+  leaves: WorkerLeafSources = {},
 ): string {
   const strippedShared = stripWorkerTypeScript(sharedIpcTypeScriptSource)
-  const strippedRuntime = stripWorkerTypeScript(workerRuntimeTypeScriptSource)
+  const strippedRuntime = stripWorkerTypeScript(workerRuntimeTypeScriptSource, leaves)
   const sharedParts = extractNodeBuiltinImports(strippedShared)
   const runtimeParts = extractNodeBuiltinImports(strippedRuntime)
   const uniqueImports: string[] = []
@@ -1226,13 +1256,15 @@ export async function loadBundledWorkerRuntimeSources(): Promise<{
   readonly weiboSha256: string
   readonly zhihuSha256: string
 }> {
-  const [sharedSrc, weiboSrc, zhihuSrc] = await Promise.all([
+  const [sharedSrc, weiboSrc, zhihuSrc, broker, browserApi] = await Promise.all([
     loadWorkerTypeScriptFile('sharedIpc.ts'),
     loadWorkerTypeScriptFile('weiboWorkerRuntime.ts'),
     loadWorkerTypeScriptFile('zhihuWorkerRuntime.ts'),
+    loadWorkerTypeScriptFile('workerBrokerProxy.ts'),
+    loadWorkerTypeScriptFile('weiboBrowserApi.ts'),
   ])
-  const weiboSource = bundleWorkerRuntimeSource(sharedSrc, weiboSrc)
-  const zhihuSource = bundleWorkerRuntimeSource(sharedSrc, zhihuSrc)
+  const weiboSource = bundleWorkerRuntimeSource(sharedSrc, weiboSrc, { broker, browserApi })
+  const zhihuSource = bundleWorkerRuntimeSource(sharedSrc, zhihuSrc, { broker })
   return {
     weiboSource,
     zhihuSource,

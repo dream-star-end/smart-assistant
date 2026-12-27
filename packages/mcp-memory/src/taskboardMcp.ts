@@ -8,6 +8,13 @@
  * ticket.originSessionKey,让「对话里一句话建单」能点回原对话。
  * 不在 tool args 里收 userId / originSessionKey / identifier。
  */
+import {
+  gatewayTokenFile,
+  gatewayFallbackToken,
+  gatewayPortSetting,
+  taskSessionKey,
+  taskAgentId,
+} from './memoryRuntimeSettings.js'
 import { readFileSync } from 'node:fs'
 import {
   TASKBOARD_TICKET_PRIORITIES,
@@ -41,8 +48,8 @@ function toolStructuredError(input: BuildMcpToolErrorInput): TaskToolResult {
   return formatMcpToolErrorResult(input)
 }
 
-function readGatewayToken(env: NodeJS.ProcessEnv = process.env): string {
-  const file = env.OPENCLAUDE_GATEWAY_TOKEN_FILE
+function readGatewayToken(env?: NodeJS.ProcessEnv): string {
+  const file = gatewayTokenFile(env)
   if (file) {
     try {
       return readFileSync(file, 'utf8').trim()
@@ -50,14 +57,14 @@ function readGatewayToken(env: NodeJS.ProcessEnv = process.env): string {
       // 与 index.ts readGatewayToken 一致:文件读失败回落 env,不崩。
     }
   }
-  return env.OPENCLAUDE_GATEWAY_TOKEN || ''
+  return gatewayFallbackToken(env)
 }
 
-export function gatewayBoardBase(env: NodeJS.ProcessEnv = process.env): {
+export function gatewayBoardBase(env?: NodeJS.ProcessEnv): {
   base: string
   headers: Record<string, string>
 } {
-  const gatewayPort = env.OPENCLAUDE_GATEWAY_PORT || '18789'
+  const gatewayPort = gatewayPortSetting(env)
   return {
     base: `http://127.0.0.1:${gatewayPort}/api/board`,
     headers: {
@@ -67,12 +74,12 @@ export function gatewayBoardBase(env: NodeJS.ProcessEnv = process.env): {
   }
 }
 
-export function currentSessionKey(env: NodeJS.ProcessEnv = process.env): string {
-  return (env.OPENCLAUDE_SESSION_KEY ?? '').trim()
+export function currentSessionKey(env?: NodeJS.ProcessEnv): string {
+  return taskSessionKey(env)
 }
 
-export function currentAgentRef(env: NodeJS.ProcessEnv = process.env): string {
-  const id = (env.OPENCLAUDE_AGENT_ID ?? env.OC_AGENT_ID ?? '').trim()
+export function currentAgentRef(env?: NodeJS.ProcessEnv): string {
+  const id = taskAgentId(env)
   if (id) return id.startsWith('agent:') ? id : `agent:${id}`
   return 'agent:unidentified'
 }
@@ -109,7 +116,7 @@ function rejectClientAssignedTicketIds(args: object): TaskToolResult | null {
  */
 export function buildCreateTicketBody(
   args: TaskCreateArgs,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): Record<string, unknown> {
   const originSessionKey = currentSessionKey(env) || null
   return {
@@ -230,7 +237,7 @@ function normalizeTaskCreateArgs(args: TaskCreateArgs):
 
 export async function handleTaskCreate(
   args: TaskCreateArgs,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
   const validated = normalizeTaskCreateArgs(args)
@@ -379,7 +386,7 @@ function buildTaskUpdatePatch(args: TaskUpdateArgs):
 
 export async function handleTaskUpdate(
   args: TaskUpdateArgs,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
   const built = buildTaskUpdatePatch(args)
@@ -427,7 +434,7 @@ export interface TaskCommentArgs {
 
 export async function handleTaskComment(
   args: TaskCommentArgs,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
   const safeArgs = (args ?? {}) as Partial<TaskCommentArgs>
@@ -491,7 +498,7 @@ export interface TaskListArgs {
 
 export async function handleTaskList(
   args: TaskListArgs = {},
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
   let normalizedStatus: string | undefined
@@ -586,7 +593,7 @@ export interface TaskGetArgs {
 
 export async function handleTaskGet(
   args: TaskGetArgs,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
   const safeArgs = (args ?? {}) as Partial<TaskGetArgs>
@@ -663,7 +670,7 @@ export interface TaskApproveArgs {
 
 export async function handleTaskApprove(
   args: TaskApproveArgs,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   fetchImpl: typeof fetch = fetch,
 ): Promise<TaskToolResult> {
   const safeArgs = (args ?? {}) as Partial<TaskApproveArgs>

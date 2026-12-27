@@ -2,7 +2,7 @@
  * Run: npx tsx --test packages/gateway/src/__tests__/runContextPersist.test.ts
  */
 import * as assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -143,6 +143,49 @@ describe('persistRunContextSnapshot', () => {
     const snap = await readProjectRunContextFile(project.id, run.id)
     assert.equal(snap?.contextVersion, frozen.contextVersion)
     assert.equal(snap?.hashes.projectMdSha256, frozen.projectMdSha256)
+  })
+
+  it('CCB sends the exact frozen receipt once, before writing the extra prompt', async () => {
+    const { finalizeExtraPromptArtifact } = await import('../learningContextBuilder.js')
+    const boardProjectId = '33333333-3333-4333-8333-333333333333'
+    const sessionDir = mkdtempSync(join(home, 'prompt-'))
+    const runContext = createRunContextDescriptor({
+      runId: 'before-prompt', boardProjectId, channel: 'webchat',
+      agentId: 'main', sessionKey: 'receipt-test', persistSnapshot: true,
+    })
+    const frozen = {
+      contextVersion: 7, assetsRevision: 11, projectMdSha256: 'project-sha',
+      skillManifestSha256: null, officialMemoryManifestSha256: 'mem-sha',
+    }
+    const calls: Parameters<typeof persistRunContextSnapshot>[0][] = []
+    const result = await finalizeExtraPromptArtifact({
+      sessionDir, effectiveProvider: 'ccb', harness: 'ccb', projectedMcpTools: [],
+      repoSnapshot: null, platformGoal: null, log: { info() {}, warn() {} },
+      opts: {
+        config: {} as never, agentId: 'main', sessionKey: 'receipt-test',
+        agentBaseDir: home, projectId: boardProjectId, runContext,
+        persistRunContextSnapshot: async input => {
+          calls.push(input)
+          const receipt = await persistRunContextSnapshot(input)
+          assert.equal(receipt.wrote, true)
+          assert.equal(existsSync(join(sessionDir, 'extra-prompt.md')), false)
+          return receipt
+        },
+      },
+      promptResult: {
+        content: 'prompt', contentSha256: 'prompt-sha',
+        applied: [{ name: 'PROJECT', bytes: 6, sha256: 'slot-sha' }],
+        frozenProjectContext: frozen,
+      },
+    })
+    assert.deepEqual(calls, [{
+      descriptor: runContext, applied: result.freeze.chosen.applied,
+      promptContentSha256: result.freeze.chosen.contentSha256,
+      cwd: result.workingDir, cwdSource: 'project_workspace', sessionRepoOverlay: false, frozen,
+    }])
+    assert.equal(readFileSync(join(sessionDir, 'extra-prompt.md'), 'utf8'), result.freeze.chosen.content)
+    const snapshot = await readProjectRunContextFile(boardProjectId, runContext.runId)
+    assert.equal(snapshot?.hashes.officialMemoryManifestSha256, frozen.officialMemoryManifestSha256)
   })
 
   it('writer fail-soft returns wrote=false instead of throwing', async () => {

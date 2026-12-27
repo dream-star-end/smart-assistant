@@ -26,7 +26,7 @@ import { getBaselineServer, type BaselineServer } from "../../compute-pool/basel
 import { getImagePromoteScheduler } from "../../compute-pool/imagePromote.js";
 import { initComputePool } from "../../compute-pool/poolInit.js";
 import { createRemoteHostChunkHooks } from "../../compute-pool/remoteHostChunkHooks.js";
-import { configRegistry } from "../../configRegistry/index.js";
+import { isSystemActionsEnabled } from "../../configRegistry/workerRuntime.js";
 import { getPool } from "../../db/index.js";
 import { readPgChatProject } from "../../db/pgSessionsBackend.js";
 import { type FlavorIdentity, isDogfoodEnv, isProdEnv } from "../../flavor/assertFlavor.js";
@@ -270,10 +270,7 @@ export function createSandboxAndRemotePoolModule(args: {
         ctx.loadUserModelAuthz!,
       );
 
-      const systemActionsEnabled =
-        env !== process.env
-          ? env.OC_SYSTEM_ACTIONS_ENABLED === "1"
-          : configRegistry.get<boolean>("system_actions_enabled");
+      const systemActionsEnabled = isSystemActionsEnabled(env);
       if (systemActionsEnabled) {
         const stateParent = resolveSystemActionsStateParent({
           runtimeChannel,
@@ -283,6 +280,8 @@ export function createSandboxAndRemotePoolModule(args: {
         });
         ctx.systemActions = assembleSystemActions({
           flowHub: ctx.mediaAndGoal?.flowHub,
+          // The signed V4 commissioner is assembled just below, before serving requests.
+          remoteDriverV4: () => ctx.remoteDriverV4,
           stateParent,
           jwtSecret: ctx.jwtSecret!,
           firstPartyOrigin: env.COMMERCIAL_BASE_URL ?? "",

@@ -20,8 +20,8 @@ import {
   type ContainerIdentity,
   ContainerIdentityError,
   type ContainerIdentityRepo,
-  verifyContainerIdentity,
 } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { loadMarketplaceRuntimeSnapshot } from '../marketplace/marketplaceDb.js'
 import { marketplaceArtifactHash } from '@openclaude/storage'
@@ -90,11 +90,11 @@ export function makeMarketplaceSyncHandler(deps: MarketplaceSyncDeps): Marketpla
     const requestId = ensureRequestId(req)
     res.setHeader(REQUEST_ID_HEADER, requestId)
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
       identity = await (deps.verify
         ? deps.verify(req, ctx)
-        : verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization))
+        : admitContainerRequest(req, ctx, deps.identityRepo))
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         log.child({ requestId }).warn('identity_failed', { errcode: err.code })

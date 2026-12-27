@@ -21,6 +21,7 @@
  */
 
 import { execFileSync, spawn } from "node:child_process";
+import * as cliFs from "node:fs";
 import { randomBytes } from "node:crypto";
 import {
   chownSync,
@@ -59,6 +60,7 @@ import { CODEX_ENGINE_MODELS } from "/opt/openclaude/packages/protocol/src/engin
 // 该模块**不进 commercial tsc 编译图**(与 entrypoint.ts 同,靠 entrypointPlatform.test.ts 守护)。
 import {
   createContainerBootTiming,
+  watchPlatformCliLinks,
   assertVolumeAncestryNoSymlink,
   buildSeedAgent,
   decidePersonaWrite,
@@ -690,6 +692,23 @@ for (const cliName of USER_BUNDLE_OVERRIDE_CLIS) {
       `[entrypoint] WARN: ${cliName} user PATH link setup failed (non-fatal): ${(userLinkErr as Error).message}`,
     );
   }
+}
+
+// Preserve the legacy image/override rules above. A later bundle may add an
+// oc-* command without changing this boot file. Login shells reset PATH;
+// expose only new names in the already-managed user bin, never via sudo.
+const cliBootRev = cleanEnv.OC_PLATFORM_BUNDLE_REV;
+if (process.getuid?.() === 1000 && cliBootRev && /^[0-9a-f]{12}$/.test(cliBootRev) &&
+    SELF_ENTRY_DIR === `/run/oc/platform/bundles/${cliBootRev}/entrypoint`) {
+  watchPlatformCliLinks({
+    fs: cliFs, root: "/run/oc/platform", userBin: USER_PLATFORM_BIN_DIR, uid: 1000,
+    reserved: new Set([...PLATFORM_LINKED_CLIS, ...USER_BUNDLE_OVERRIDE_CLIS]),
+    otherBins: new Set([
+      SYSTEM_PLATFORM_BIN_DIR, "/usr/local/sbin", "/usr/sbin", "/usr/bin", "/sbin", "/bin",
+      "/usr/local/games", "/usr/games", ...(cleanEnv.PATH ?? "").split(":"),
+    ].filter(p => p.startsWith("/") && p !== PLATFORM_BIN_DIR && p !== USER_PLATFORM_BIN_DIR)),
+    warn: () => console.error("[entrypoint] WARN: hot CLI aliases unavailable; use the absolute platform command path"),
+  });
 }
 
 const CODEX_HOME_DIR = "/home/agent/.codex";

@@ -1,3 +1,4 @@
+import { spawnPinnedHostBootstrap } from '../../configRegistry/hostToolLaunch.js'
 import { execFile, spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -193,34 +194,7 @@ export async function bootstrapRemoteNodeWithPassword(input: {
     ].join('\n')
 
     await new Promise<void>((resolveOk, rejectErr) => {
-      const child = spawn(
-        'sshpass',
-        [
-          '-e',
-          '/usr/bin/ssh',
-          '-F',
-          'none',
-          '-T',
-          '-p',
-          String(input.sshPort),
-          '-o',
-          'StrictHostKeyChecking=yes',
-          '-o',
-          `UserKnownHostsFile=${pinned.knownHostsPath}`,
-          '-o',
-          'PreferredAuthentications=password,keyboard-interactive',
-          '-o',
-          'PubkeyAuthentication=no',
-          '-o',
-          'ConnectTimeout=8',
-          `${input.sshUser}@${input.sshHost}`,
-          'sh -eu',
-        ],
-        {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          env: { ...process.env, SSHPASS: input.sshPassword },
-        },
-      )
+      const child = spawnPinnedHostBootstrap(input, pinned.knownHostsPath)
       let stderr = ''
       const timer = setTimeout(() => {
         try {

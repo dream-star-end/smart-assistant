@@ -373,7 +373,7 @@ export async function writeInlinePushForSession(
   session: InlinePushSession | undefined,
   event: JobTerminal,
   body: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   runtime: InlinePushRuntime = {},
 ): Promise<InlinePushWriteResult> {
   if (!isDelegateInlinePushEnabled(event.parentEngine, env)) {

@@ -47,8 +47,9 @@ import { providerIssue } from '../orchestrator/providerFailure.js'
 import { CLIP_POINTS, contactSheet } from '../orchestrator/qa.js'
 import { speechParts } from '../orchestrator/speech.js'
 import { gptImageAdapter } from '../providers/adapters/gptImage.js'
-import { grokCharged } from '../providers/charges.js'
-import type { ProviderRegistry } from '../providers/registry.js'
+import { workflowQaCharge, workflowQaChargeFor } from '../providers/charges.js'
+import { studioFlowChannel } from '../providers/flowCapabilities.js'
+import { type ProviderRegistry, STUDIO_MUSIC_SOURCES, studioMusicSource } from '../providers/registry.js'
 import {
   type MediaInput,
   type MediaOp,
@@ -471,14 +472,14 @@ async function resolveImmediatePayload(
     }
   }
   if (node.kind === 'source_music') {
-    const providerId = str(node.config.providerId) || 'music-catalog'
+    const providerId = str(node.config.providerId) || STUDIO_MUSIC_SOURCES.catalog.id
     const trackId = str(node.config.trackId)
     let title = str(node.config.title) || node.label
     let blobSha = str(node.config.blobSha)
     let mime: string | null = null
     let durationMs: number | null = null
     if (!blobSha && UUID_RE.test(trackId)) {
-      if (providerId === 'music-mine') {
+      if (studioMusicSource(providerId)?.scope === 'owner') {
         const r = await db.query<{
           blob_sha: string
           title: string
@@ -923,7 +924,7 @@ export async function collectUpstreamInputs(
             ? out.hasAudio
             : undefined
     const flowJob =
-      (take?.provider === 'flow-video' || take?.provider === 'flow-image') &&
+      take && studioFlowChannel(take.provider) &&
       take.provider_ref?.table === 'flow_media_jobs'
         ? str(take.provider_ref.id) || undefined
         : undefined
@@ -1529,11 +1530,11 @@ async function runQaInspectNode(
       }
       await c.query('UPDATE studio_tasks SET payload = payload || $2::jsonb WHERE id = $1', [
         task.id,
-        JSON.stringify({ providerId: 'grok', qaReserved: true }),
+        JSON.stringify({ providerId: workflowQaCharge.providerId, qaReserved: true }),
       ])
       return r.est
     })
-    task.payload = { ...task.payload, providerId: 'grok', qaReserved: true }
+    task.payload = { ...task.payload, providerId: workflowQaCharge.providerId, qaReserved: true }
     if (reserved > 0n) task.reservedCredits = reserved
   }
 
@@ -1624,7 +1625,7 @@ async function runQaInspectNode(
     billTo: 'user',
     signal,
   })
-  const charged = await grokCharged(deps.pool, input.userId, task.execRequestId).catch(() => 0n)
+  const charged = await workflowQaCharge.read(deps.pool, input.userId, task.execRequestId).catch(() => 0n)
   const parsed = parseQaInspectJson(res.text)
   return {
     activeTakeId: media.takeId,
@@ -3045,7 +3046,7 @@ async function dispatchWorkflowNode(
         { id: uid },
         'music.fetch',
         projectSettings,
-        { provider: str(node.config.providerId) || 'music-catalog' },
+        { provider: str(node.config.providerId) || STUDIO_MUSIC_SOURCES.catalog.id },
       )
       if (picked) {
         return runProviderMediaNode(deps, task, signal, {
@@ -3536,10 +3537,11 @@ export async function failWorkflowNodeTask(
 
   let charged = BigInt(String(pl.booked ?? '0'))
   if (typeof pl.providerId === 'string' && pl.providerId) {
-    if (pl.providerId === 'grok') {
+    const qaCharge = workflowQaChargeFor(pl.providerId)
+    if (qaCharge) {
       const p = await projectOf(deps.pool, task.projectId)
       if (p) {
-        const read = await grokCharged(deps.pool, BigInt(p.user_id), task.execRequestId).catch(
+        const read = await qaCharge.read(deps.pool, BigInt(p.user_id), task.execRequestId).catch(
           () => null,
         )
         if (read !== null) charged = read

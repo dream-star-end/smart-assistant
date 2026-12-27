@@ -26,6 +26,7 @@
  * if-not-exists,docker network create 前 inspect 等)。
  */
 
+import { readNodeBootstrapSettings, runtimeImageTag } from "../configRegistry/computeSettings.js";
 import { randomUUID } from "node:crypto";
 import { promises as fsPromises } from "node:fs";
 
@@ -60,10 +61,13 @@ const REMOTE_BIN_PATH = "/usr/local/bin/node-agent";
 /** 配置目录。 */
 const REMOTE_CFG_DIR = "/etc/openclaude";
 
-/** 本地 node-agent 二进制(build 产物)。bootstrap 前 caller 确保存在。 */
-const LOCAL_BIN_PATH =
-  process.env.OPENCLAUDE_NODE_AGENT_BIN ??
-  "/opt/openclaude/openclaude-v3/packages/commercial/node-agent/node-agent";
+/** Startup captures the bootstrap binary & callbacks once. Image tags remain live. */
+const {
+  localBin: LOCAL_BIN_PATH,
+  baselineUrl: MASTER_BASELINE_BASE_URL,
+  mtlsUrl: MASTER_MTLS_URL,
+  internalMtlsUrl: MASTER_MTLS_URL_INTERNAL,
+} = readNodeBootstrapSettings();
 
 /**
  * bootstrap 总超时。45 分钟覆盖 image_pull 阶段最坏情况:
@@ -72,31 +76,6 @@ const LOCAL_BIN_PATH =
  * 比硬塞 15 分钟更稳。
  */
 const BOOTSTRAP_TOTAL_MS = 45 * 60_000;
-
-/**
- * 远端 node-agent 回连 master baselineServer 用的 base URL(HTTPS,含端口)。
- * 空 → baseline 同步禁用(自 host 或纯开发场景)。
- * 实际部署时由运维把 master 的 18792 经 Caddy 反代到此 URL。
- */
-const MASTER_BASELINE_BASE_URL = process.env.OPENCLAUDE_MASTER_BASELINE_BASE_URL ?? "";
-
-/**
- * 远端 node-agent L7 anthropic 反代回连 master 的 mTLS URL。
- * 配齐才会启用 D.1c 反代(同时写 internal_proxy_bind:<gw>:18791 + master_mtls_url
- * 到 yaml,node-agent 启动后在 18791 监听 plain HTTP,反代 mTLS 到这里)。
- * 空 → 不写这两行,node-agent 不启 internalproxy 模块(self-only / dev 兼容)。
- * 实际部署时形如 "https://34.146.172.239:18443"。
- */
-const MASTER_MTLS_URL = process.env.OPENCLAUDE_MASTER_MTLS_URL ?? "";
-
-/**
- * 同 VPC 内 worker 回连 master 的 mTLS URL(私网 IP 形式)。
- * 配齐才启用智能选择;空 → 所有 host 都走 MASTER_MTLS_URL(向后兼容)。
- * GCE / AWS / Azure 等云不允许同 VPC 实例通过外网 IP 互通,VPC 内 worker
- * 必须走 master 的内网 IP。判断依据 = compute_hosts.host 是否 RFC1918 私网。
- * 实际部署形如 "https://10.146.0.2:18443"。
- */
-const MASTER_MTLS_URL_INTERNAL = process.env.OPENCLAUDE_MASTER_MTLS_URL_INTERNAL ?? "";
 
 /**
  * node-agent internalproxy 监听端口。容器 ANTHROPIC_BASE_URL 指向 <gw>:18791
@@ -254,7 +233,7 @@ export async function bootstrapHost(params: BootstrapParams): Promise<BootstrapR
       // 0042 — image_pull 是 hard gate:OC_RUNTIME_IMAGE 必须配齐 + master 本地 image
       // 必须存在 + 远端 docker save/load 必须成功。任何一项失败 → bootstrap fail。
       // 容器 ready 时 image 100% 就位,排除 test3 那类"ready 但没 image"窒息。
-      const image = process.env.OC_RUNTIME_IMAGE?.trim() ?? "";
+      const image = runtimeImageTag();
       if (!image) {
         throw new Error("OC_RUNTIME_IMAGE not configured on master");
       }
@@ -446,7 +425,7 @@ async function deployNodeAgent(
     `master_egress_bind: "0.0.0.0:${EGRESS_FORWARD_PROXY_PORT}"`,
     // 0042:agent self-probe 用,docker image inspect 这个 tag 报回 loaded_image_id。
     // 必填(image_pull step 已 enforce OC_RUNTIME_IMAGE 非空);空字符串则 self-probe 跳过 loaded image 报告。
-    `runtime_image_tag: "${(process.env.OC_RUNTIME_IMAGE?.trim() ?? "").replace(/"/g, "")}"`,
+    `runtime_image_tag: "${runtimeImageTag().replace(/"/g, "")}"`,
     "",
   ].join("\n");
   await sshUpload(target, `${REMOTE_CFG_DIR}/node-agent.yml`, cfgYaml, 0o644);

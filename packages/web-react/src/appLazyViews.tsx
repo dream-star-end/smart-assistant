@@ -27,6 +27,9 @@ const featureViews = {
   deliverable: () => import("./components/chat/DeliverableRichPreview"),
   liveBrowser: () => import("./components/chat/LiveBrowserStage"),
   iui: () => import("./components/iui/IuiBlock"),
+  studioCards: () => import("./components/iui/StudioWorkflowBlocks"),
+  studioMedia: () => import("./components/studio/MediaThumb"),
+  containerPreview: () => import("./components/ContainerWebPreview"),
   openui: () => import("./components/iui/openui/OpenUiBlock"),
   swarm: () => import("./components/chat/SwarmViews"),
   agentGroup: () => import("./components/chat/AgentGroupCard"),
@@ -110,7 +113,7 @@ export const TutorialCenter = createRetryableLazy(() =>
   import("./components/TutorialCenter").then((m) => ({ default: m.TutorialCenter })),
 );
 export const ContainerWebPreview = createRetryableLazy(() =>
-  import("./components/ContainerWebPreview").then((m) => ({ default: m.ContainerWebPreview })),
+  featureViews.containerPreview().then((m) => ({ default: m.ContainerWebPreview })),
 );
 // OCV5-593 媒体工作台:/studio 整页独立界面,只有进入时才下载。
 export const StudioApp = createRetryableLazy(() => import("./components/studio/StudioApp").then((m) => ({ default: m.StudioApp })));

@@ -70,7 +70,7 @@ export function SimplePresetConnectModal({
       setQueryParamName(editingServer.queryParamKeys?.[0] ?? preset.queryParamName ?? "key");
       setMcpCode(preset.mcpCodeTemplate?.defaultCode ?? "");
     } else {
-      setName(meta.displayName);
+      setName(meta.serviceName ?? meta.displayName);
       setTransport(preset.transport);
       setQueryParamName(preset.queryParamName ?? "key");
       if (preset.mcpCodeTemplate) {

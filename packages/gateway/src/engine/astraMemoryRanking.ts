@@ -65,7 +65,14 @@ export function memoryRanker(query: string) {
     .replace(filler, ' ')
     .replace(/(?:功能)?(?:优化|改进|调整|更新|说明|设置)[。？！]?$/u, '')
     .trim()
-  const terms = keys(topic)
+  // Ticket/slug identifiers are one piece of evidence. Tokenizing DOC-418
+  // as "doc" and "418" admits any DOC-* sibling on the prefix alone.
+  // Keep separate query words eligible (e.g. "DOC-418 and weekly report").
+  const identifiers = new Set<string>()
+  const terms = keys(topic.replace(/(?<![a-z0-9_-])[a-z][a-z0-9]*(?:[-_][a-z][a-z0-9]*)*[-_]\d+(?![a-z0-9._-])/g, id => {
+    identifiers.add(id)
+    return ' '
+  }))
   const version = /\b[v]?\d+(?:\.\d+)+\b/g
   const requested = topic.match(version)?.map((n) => n.replace(/^v/, ''))
   const translations = [...aliases].flatMap(([en, zh]) => {
@@ -73,7 +80,7 @@ export function memoryRanker(query: string) {
     return [terms.has(en) ? { from: en, to: zh } : { from: zh, to: en }]
   })
   return (title: string, hook: string) => {
-    if (!terms.size) return 0
+    if (!terms.size && !identifiers.size) return 0
     const direct = normalize(title)
     const indirect = normalize(hook)
     // An explicit conflicting version is not a match, even if the product
@@ -83,6 +90,14 @@ export function memoryRanker(query: string) {
       if (offered && !offered.some((n) => requested.includes(n.replace(/^v/, '')))) return 0
     }
     let score = 0
+    if (identifiers.size) {
+      for (const token of (direct + ' ' + indirect).match(/[a-z0-9]+(?:[-_.][a-z0-9]+)*/g) ?? []) {
+        if (identifiers.has(token)) {
+          score = 24
+          break
+        }
+      }
+    }
     for (const term of terms) {
       const titleHit = hasToken(direct, term)
       if (titleHit || hasToken(indirect, term)) {

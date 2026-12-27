@@ -10,7 +10,7 @@ import {
   sleep,
   throwApi,
 } from "./http";
-import { canReportUploadProgress, sendWithUploadProgress } from "./uploadTransport";
+import { sendUploadBody } from "./uploadTransport";
 
 type UploadResult = { url: string; digest?: string; size?: number; mimeType?: string };
 type UploadOpts = { maxRetries?: number; signal?: AbortSignal; onProgress?: (sent: number, total: number) => void };
@@ -63,19 +63,11 @@ export async function uploadFile(
         "x-filename": encodeURIComponent(file.name || "file"),
       };
       const onProgress = opts?.onProgress;
-      if (onProgress && canReportUploadProgress()) {
-        return sendWithUploadProgress(
-          "/api/uploads",
-          { method: "POST", headers, body: file, signal: opts?.signal },
-          (sent) => onProgress(sent, file.size),
-        );
-      }
-      return fetch("/api/uploads", {
-        method: "POST",
-        credentials: "include",
-        headers,
-        body: file,
-      });
+      return sendUploadBody(
+        "/api/uploads",
+        { method: "POST", headers, body: file, ...(opts?.signal ? { signal: opts.signal } : {}) },
+        onProgress ? (sent) => onProgress(sent, file.size) : undefined,
+      );
     });
     // 换号栅栏必须逐次检查:重试循环会跨越切账号边界,旧 epoch 的响应不能继续重放,
     // 否则退避期间换了号,文件会落进上一个账号的容器卷。

@@ -15,6 +15,7 @@ import {
   type ModelSwitchCostQuote,
   type ModelSwitchUnitPrice,
 } from '@openclaude/protocol'
+import { modelUsageClass } from './modelCatalogUsage.js'
 import type { ModelPricing, PricingCache } from './pricing.js'
 import { getAgentCostMultiplier } from './agentMultiplier.js'
 import { readTotalSpendableBalance } from './preCheck.js'
@@ -144,7 +145,6 @@ export function switchPriceDominated(
   toEngine?: string | null,
   fromEngine?: string | null,
 ): boolean {
-  const native = (engine: string | null | undefined) => engine === 'codex' || engine === 'grok'
   const tm = multiplierToScaled(to.multiplier)
   const fm = multiplierToScaled(from.multiplier)
   // Compare each pricing dimension against the same dimension on the source model.
@@ -153,8 +153,8 @@ export function switchPriceDominated(
   const fromInput = from.input_per_mtok * fm
   const toCacheRead = to.cache_read_per_mtok * tm
   const fromCacheRead = from.cache_read_per_mtok * fm
-  const toCacheWrite = (native(toEngine) ? to.input_per_mtok : to.cache_write_per_mtok) * tm
-  const fromCacheWrite = (native(fromEngine) ? from.input_per_mtok : from.cache_write_per_mtok) * fm
+  const toCacheWrite = (modelUsageClass(toEngine).coldMode === 'input' ? to.input_per_mtok : to.cache_write_per_mtok) * tm
+  const fromCacheWrite = (modelUsageClass(fromEngine).coldMode === 'input' ? from.input_per_mtok : from.cache_write_per_mtok) * fm
   return (
     toInput <= fromInput &&
     toCacheRead <= fromCacheRead &&
@@ -203,7 +203,7 @@ export class ModelSwitchCostService {
   ): Promise<ModelPricing> {
     let p = { ...raw }
     // Match existing settlement branches; CCB/Cursor do not charge agent overrides.
-    if (engine === 'codex' || engine === 'grok')
+    if (modelUsageClass(engine).agentMultiplier)
       p = {
         ...p,
         multiplier: composeMultiplier(
@@ -374,7 +374,7 @@ export class ModelSwitchCostService {
         calls: ctx.calls,
       }
       const coldMode = (engine: string | null | undefined): 'input' | 'max' =>
-        engine === 'codex' || engine === 'grok' ? 'input' : 'max'
+        modelUsageClass(engine).coldMode
       const targetCost = switchCostRange({
         ...common,
         price: to,

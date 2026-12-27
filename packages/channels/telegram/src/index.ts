@@ -23,9 +23,40 @@ import {
   type TelegramWebhookHttpResult,
 } from './webhook.js'
 
-export * from './botApi.js'
-export * from './approvalCallback.js'
-export * from './webhook.js'
+export {
+  type TelegramInlineKeyboardButton,
+  type TelegramInlineKeyboardMarkup,
+  type TelegramUser,
+  type TelegramChat,
+  type TelegramMessage,
+  type TelegramCallbackQuery,
+  type TelegramUpdate,
+  TelegramApiError,
+  type TelegramBotApiOptions,
+  TelegramBotApi,
+} from './botApi.js'
+export {
+  decisionIdDigest8,
+  timingSafeEqualAscii,
+  buildSignedCallbackData,
+  buildTelegramApprovalCard,
+  verifyTelegramApprovalCallback,
+  type TelegramApprovalAction,
+  type BuildTelegramApprovalCardParams,
+  type VerifyTelegramCallbackResult,
+} from './approvalCallback.js'
+export {
+  verifyTelegramWebhookSecret,
+  processTelegramUpdate,
+  handleTelegramWebhookPayload,
+  createTelegramWebhookHandler,
+  TELEGRAM_SECRET_HEADER,
+  type TelegramApprovalDecisionEvent,
+  type TelegramApprovalDecisionResult,
+  type TelegramUpdateProcessorDeps,
+  type TelegramWebhookDeps,
+  type TelegramWebhookHttpResult,
+} from './webhook.js'
 
 export interface TelegramConfig {
   botToken: string

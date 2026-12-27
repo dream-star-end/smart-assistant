@@ -406,7 +406,7 @@ export class AutoDreamOptimizerService {
         try {
           const auditBatches = packAutoDreamAuditPages(dataset.pages, this.mapBatchChars)
           const fresh = await this.policyClient.get({ fresh: true })
-          if (!isV2Policy(fresh) || fresh.modelId !== policy.modelId ||
+          if (!isV2Policy(fresh) || fresh.modelId !== policy.modelId || fresh.learningEpoch !== policy.learningEpoch ||
               (!manual && dataset.sessionsReviewed < fresh.minNewSessions))
             throw new Error('AUTO_DREAM_OPTIMIZER_POLICY_CHANGED')
           // The run lock is exclusive across processes. Persist the paid cadence
@@ -644,7 +644,8 @@ export class AutoDreamOptimizerService {
             )
           } else {
             const commitPolicy = await this.policyClient.get({ fresh: true })
-            if (!isV2Policy(commitPolicy) || commitPolicy.modelId !== policy.modelId)
+            if (!isV2Policy(commitPolicy) || commitPolicy.modelId !== policy.modelId ||
+                commitPolicy.learningEpoch !== policy.learningEpoch)
               throw new Error('AUTO_DREAM_OPTIMIZER_POLICY_CHANGED')
             completedSuccessfully =
               (await this.finishSuccess(agentId, runId, dataset, hydratedProposals, summary)) ===

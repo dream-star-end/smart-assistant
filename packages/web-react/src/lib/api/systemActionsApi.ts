@@ -3,6 +3,7 @@ import type { Theme } from "../../hooks/useTheme";
 import { applyIntelligentUiSnapshot } from "../intelligentUi";
 import { extractPrefs, type PrefsView } from "../modelPreferences";
 import type { AuthSession, Preferences } from "../types";
+import { fetchWithExecutionGuard } from "./browserTransport";
 import { ApiError, AuthEpochStaleError, bearerHeaders, jsonOrThrow } from "./http";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -219,7 +220,7 @@ export function createSystemActionsApi(options: {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 30_000);
     try {
-      const response = await fetch(path, {
+      const response = await fetchWithExecutionGuard(path, {
         method: body === undefined ? "GET" : "POST",
         credentials: "include",
         cache: "no-store",

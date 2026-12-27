@@ -46,9 +46,9 @@ import { runMemoryDaemonFromArgv } from './daemon.js'
 import { createMcpMemoryServer, startMarketplaceHubSync } from './memoryServer.js'
 import { createMcpSessionContext } from './sessionContext.js'
 
-function runLegacyStdioServer(): void {
+function runLegacyStdioServer(env: NodeJS.ProcessEnv): void {
   startMarketplaceHubSync()
-  const ctx = createMcpSessionContext(process.env, process.cwd())
+  const ctx = createMcpSessionContext(env, process.cwd())
   const { server, dispose } = createMcpMemoryServer(ctx)
   const transport = new StdioServerTransport()
   registerMcpStdioShutdownHook(dispose)
@@ -81,8 +81,12 @@ function runLegacyStdioServer(): void {
     })
 }
 
-if (process.argv.includes('--daemon')) {
-  runMemoryDaemonFromArgv(process.argv.slice(2))
-} else {
-  runLegacyStdioServer()
+function runMemoryMain(env: NodeJS.ProcessEnv): void {
+  if (process.argv.includes('--daemon')) {
+    runMemoryDaemonFromArgv(process.argv.slice(2), env)
+  } else {
+    runLegacyStdioServer(env)
+  }
 }
+
+runMemoryMain(process.env)

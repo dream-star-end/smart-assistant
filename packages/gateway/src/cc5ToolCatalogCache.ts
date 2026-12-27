@@ -8,6 +8,7 @@
  * before the first tool roundtrip and the relay replaces the remote when it disagrees. The key
  * therefore has to cover everything a *correct* entry depends on, and stay stable across starts.
  */
+import { toolCatalogSettings } from './settings/toolProcesses.js'
 import { createHash } from 'node:crypto'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
 import { closeSync, constants, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync,
@@ -140,6 +141,7 @@ export function cc5ToolCatalogCacheKey(profile: Cc5HostProfile): string | undefi
   if (!mcpDigest) return undefined
   const cwd = cwdToolSources(profile.cwd)
   if (cwd === undefined) return undefined
+  const env = toolCatalogSettings()
   return sha256(JSON.stringify({
     version: CC5_TOOL_CATALOG_CACHE_VERSION,
     ccb,
@@ -147,7 +149,7 @@ export function cc5ToolCatalogCacheKey(profile: Cc5HostProfile): string | undefi
     disallowedTools: [...profile.disallowedTools].sort(),
     settings: settings ? sha256(settings) : 'none',
     mcp: sha256(mcpDigest),
-    env: ENV_KEY.map((key) => [key, process.env[key] ?? null]),
+    env: ENV_KEY.map((key) => [key, env[key] ?? null]),
   }))
 }
 

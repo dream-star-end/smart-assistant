@@ -1,5 +1,8 @@
+import { platformHome } from '../gatewayRuntimeSettings.js'
+import { directContainerToken } from '../settings/containerRuntime.js'
+import { processHome, zcodeChildHome, zcodeCliBin, zcodePaths } from '../settings/toolProcesses.js'
 import type { ZcodeRouteOverride } from './routeOverrides.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { identityCompatEnvironment, paths, type IdentityCompatRuntimeContext } from '@openclaude/storage'
 /**
  * Experimental community ZCode CLI adapter (zcode.cjs 0.18.4; behaviour notes below were measured on 0.16.3).
@@ -35,6 +38,7 @@ import { createLogger } from '../logger.js'
 import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWithin } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { persistRunContextSnapshot } from '../runContextPersist.js'
+import { LocalTurnHints } from './localTurnHints.js'
 import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import {
@@ -44,7 +48,7 @@ import {
   resumedEnvelopePreamble,
   writeResumedEnvelopeState,
 } from './resumedEnvelopeDedup.js'
-import { renderCcbGoalPrompt } from '../goalPrompt.js'
+import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
 import { bindRouteTrace } from '../relayTrace.js'
 import { ModelProgressEmitter } from './modelProgressEmitter.js'
 import {
@@ -69,12 +73,6 @@ const ZCODE_HOOK_MAX_JOURNAL_BYTES = 16 * 1024 * 1024
 const ZCODE_THINKING_MAX_CHARS = 256 * 1024
 const ZCODE_ASSISTANT_MAX_CHARS = 4 * 1024 * 1024
 const EMPTY_SIGNALS: PhantomSignals = { apiState: 'unknown', skipReason: null }
-const ZCODE_HOTCFG_WRAPPER_BIN = '/run/oc/platform/current/bin/oc-zcode'
-const ZCODE_IMAGE_WRAPPER_BIN = '/usr/local/bin/oc-zcode'
-const ZCODE_IMAGE_BIN = '/opt/zcode-cli/versions/0.18.4/zcode.cjs'
-/** Previous image's CLI: a container keeps its image until recycled while this code arrives first. */
-const ZCODE_PREVIOUS_IMAGE_BIN = '/opt/zcode-cli/versions/0.18.3/zcode.cjs'
-
 export type { ZcodeRouteOverride } from './routeOverrides.js'
 
 export const ZCODE_MAX_PROMPT_ARG_BYTES = 96 * 1024
@@ -204,18 +202,15 @@ function snapshotOf(ctx: ZcodeTurnContext | null): PartialSnapshot {
 }
 
 function resolveZcodeBin(
-  wrapperOverride = process.env.OC_ZCODE_WRAPPER_BIN,
-  cliOverride = process.env.OC_ZCODE_CLI_BIN,
-  hotConfigAvailable = existsSync(ZCODE_HOTCFG_WRAPPER_BIN),
+  wrapperOverride?: string,
+  cliOverride?: string,
+  hotConfigAvailable = existsSync(zcodePaths.hotWrapper),
 ): string {
-  const wrapper = wrapperOverride?.trim()
-  if (wrapper) return wrapper
-  const cli = cliOverride?.trim()
-  if (cli) return cli
-  if (hotConfigAvailable) return ZCODE_HOTCFG_WRAPPER_BIN
-  if (existsSync(ZCODE_IMAGE_WRAPPER_BIN)) return ZCODE_IMAGE_WRAPPER_BIN
-  if (existsSync(ZCODE_IMAGE_BIN)) return ZCODE_IMAGE_BIN
-  if (existsSync(ZCODE_PREVIOUS_IMAGE_BIN)) return ZCODE_PREVIOUS_IMAGE_BIN
+  const override = zcodePaths.override(wrapperOverride, cliOverride)
+  if (override) return override
+  if (hotConfigAvailable) return zcodePaths.hotWrapper
+  const installed = zcodePaths.candidates.find(candidate => existsSync(candidate))
+  if (installed) return installed
   throw new Error('ZCODE_BIN_UNAVAILABLE: experimental community CLI is not installed')
 }
 
@@ -448,6 +443,11 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     supportsLiteratureSlot: true,
   }
 
+  readonly supportsScopedMemoryHints = true
+  private readonly turnHints = new LocalTurnHints()
+  bindTurnRecall(...args: Parameters<NonNullable<EngineAdapter['bindTurnRecall']>>) {
+    return this.turnHints.bind(this.opts, ...args)
+  }
   private readonly opts: EngineCreateOpts
   private active: ZcodeTurnContext | null = null
   private nativeId: string | null
@@ -476,7 +476,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
   get nativeSessionId(): string | null { return this.nativeId }
   clearSessionId(): void {
     this.nativeId = null
-    clearResumedEnvelopeState(process.env.OPENCLAUDE_HOME?.trim() || paths.home, 'zcode', this.opts.sessionKey)
+    clearResumedEnvelopeState(platformHome()?.trim() || paths.home, 'zcode', this.opts.sessionKey)
   }
   setResumeSessionId(sessionId: string): void { this.nativeId = sessionId }
 
@@ -645,7 +645,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
         promptPolicyFingerprint: platform.promptPolicyFingerprint,
         frozenProjectContext: platform.frozenProjectContext,
         applied: platform.applied,
-        memoryInstructionsFingerprint: memoryInstructionsFingerprint(this.opts.agentId),
+        memoryInstructionsFingerprint: memoryInstructionsFingerprint(this.opts.agentId, this.opts.sessionKey),
       })
       log.info('prompt_context_built', {
         sessionKey: this.opts.sessionKey,
@@ -707,16 +707,30 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     ctx.contentTimer.unref()
   }
 
+  /** Only progress on the current turn can refresh both silence clocks. */
+  private markActivity(ctx: ZcodeTurnContext): void {
+    if (this.active !== ctx || ctx.terminal || ctx.abandoned || ctx.interrupted) return
+    this.lastActivityAt = Date.now()
+    this.emit('activity')
+  }
+
   private acceptRelayDelta(
     ctx: ZcodeTurnContext,
     event: { seq: number; kind: 'thinking' | 'text'; text: string },
   ): void {
+    if (event.seq <= ctx.relayAfter) return
+    ctx.relayAfter = event.seq
+    if (!event.text) return
     const partKind: ZcodeContentPart['kind'] = event.kind === 'thinking' ? 'reasoning' : 'text'
     const segments = partKind === 'reasoning' ? ctx.thinkingSegments : ctx.assistantSegments
     const maxChars = partKind === 'reasoning' ? ZCODE_THINKING_MAX_CHARS : ZCODE_ASSISTANT_MAX_CHARS
     const used = segments.reduce((sum, segment) => sum + segment.text.length, 0)
     const text = event.text.slice(0, Math.max(0, maxChars - used))
-    if (!text) return
+    // The rendering cap is not a stall: a new non-empty relay frame arrived.
+    if (!text) {
+      this.markActivity(ctx)
+      return
+    }
     let segment = ctx.relayLastKind === partKind ? segments.at(-1) : undefined
     if (!segment) {
       segment = {
@@ -742,7 +756,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
 
   private async pollRelayEvents(ctx: ZcodeTurnContext): Promise<void> {
     if (ctx.relayPolling || ctx.terminal || !ctx.relayBaseUrl) return
-    const containerToken = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
+    const containerToken = directContainerToken()?.trim()
     if (!containerToken || !/^oc-v3\.\d+\.[0-9a-f]{64}$/.test(containerToken)) return
     ctx.relayPolling = true
     const controller = new AbortController()
@@ -784,7 +798,6 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
           if (
             typeof event.seq !== 'number' ||
             !Number.isSafeInteger(event.seq) ||
-            event.seq <= ctx.relayAfter ||
             (event.kind !== 'thinking' && event.kind !== 'text') ||
             typeof event.text !== 'string'
           ) continue
@@ -793,7 +806,6 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
             kind: event.kind,
             text: event.text,
           })
-          ctx.relayAfter = event.seq
         }
       }
       if (
@@ -853,8 +865,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     segmentIndex: number,
   ): void {
     if (!delta) return
-    this.lastActivityAt = Date.now()
-    this.emit('activity')
+    this.markActivity(ctx)
     if (part.kind === 'reasoning') {
       ctx.modelProgress.markThinkingStart()
     } else {
@@ -974,6 +985,8 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
 
   private ensureToolStart(ctx: ZcodeTurnContext, record: ZcodeHookRecord): void {
     if (ctx.tools.has(record.toolCallId)) return
+    // A synthetic start paired with a post-only hook is not a second signal.
+    if (record.hookEventName === 'PreToolUse') this.markActivity(ctx)
     ctx.modelProgress.markContentOrTool()
     ctx.relayLastKind = null
     const input = inputObject(record.toolInput)
@@ -1016,6 +1029,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     this.ensureToolStart(ctx, record)
     const state = ctx.tools.get(record.toolCallId)
     if (!state || state.entry.completed === true) return
+    this.markActivity(ctx)
     const isError = record.hookEventName === 'PostToolUseFailure'
     const outputJson = isError ? record.error : record.toolResponse
     const output = isError
@@ -1142,7 +1156,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       ctx.artifacts?.advertisedMcpTools ?? [],
       cwdDecision,
     )
-    const ocHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+    const ocHome = platformHome()?.trim() || paths.home
     ctx.promptInputsKey = composed.inputsKey
     const elideDecision = decideResumedEnvelopeElision({
       openClaudeHome: ocHome,
@@ -1162,19 +1176,21 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       savedBytes: ctx.elidedPlatformContext ? composed.platformBytes : 0,
     })
     const input = promptText(ctx.params.input)
+    const serialize = (turnInput: string) =>
+      assembleZcodePrompt(composed.prefix, turnInput, this.platformGoal, {
+        elidePlatformContext: ctx.elidedPlatformContext,
+      })
     const prompt = await prepareBoundedPrompt({
-      input,
-      serialize: (turnInput) =>
-        assembleZcodePrompt(composed.prefix, turnInput, this.platformGoal, {
-          elidePlatformContext: ctx.elidedPlatformContext,
-        }),
+      input: this.turnHints.append(input, ctx.params, suffix =>
+        Buffer.byteLength(serialize(input + suffix)) <= ZCODE_MAX_PROMPT_ARG_BYTES),
+      serialize,
       maxBytes: ZCODE_MAX_PROMPT_ARG_BYTES,
       cwd,
       engine: this.engineId,
       sessionKey: this.opts.sessionKey,
       onEvent: (event) => { if (!ctx.terminal) ctx.params.onEvent(event) },
     })
-    const usingWrapper = !process.env.OC_ZCODE_CLI_BIN
+    const usingWrapper = !zcodeCliBin()
     if (usingWrapper && !this.route) {
       throw new Error('ZCODE_RELAY_MISSING: hosted zcode turns require an opaque relay route')
     }
@@ -1196,7 +1212,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       OPENCLAUDE_AGENT_ID: this.opts.agentId,
       OC_SESSION_KEY: this.opts.sessionKey,
       PATH: '/run/oc/platform/current/bin:/usr/local/bin:/usr/bin:/bin',
-      HOME: process.env.HOME,
+      HOME: processHome(),
       TERM: 'dumb',
       OC_ZCODE_UPSTREAM_MODEL: upstream,
       ...(this.route ? {
@@ -1206,7 +1222,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       ...(ctx.artifacts?.platformConfigFile
         ? { OC_ZCODE_PLATFORM_CONFIG_FILE: ctx.artifacts.platformConfigFile }
         : {}),
-      ...(process.env.OPENCLAUDE_HOME ? { OPENCLAUDE_HOME: process.env.OPENCLAUDE_HOME } : {}),
+      ...zcodeChildHome(),
     }
     const proc = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true })
     ctx.proc = proc
@@ -1224,14 +1240,12 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     this.emit('spawn', { resumed: this.nativeId !== null })
     proc.stdout.setEncoding('utf8')
     proc.stdout.on('data', (chunk: string) => {
-      this.lastActivityAt = Date.now()
-      this.emit('activity')
+      this.markActivity(ctx)
       ctx.stdout += chunk
     })
     proc.stderr.setEncoding('utf8')
     proc.stderr.on('data', (chunk: string) => {
-      this.lastActivityAt = Date.now()
-      this.emit('activity')
+      this.markActivity(ctx)
       ctx.stderr += chunk
     })
     proc.once('error', (err) => {
@@ -1385,7 +1399,7 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
       this.nativeId &&
       ctx.promptInputsKey
     ) {
-      writeResumedEnvelopeState(process.env.OPENCLAUDE_HOME?.trim() || paths.home, {
+      writeResumedEnvelopeState(platformHome()?.trim() || paths.home, {
         v: 1,
         engine: 'zcode',
         sessionKey: this.opts.sessionKey,
@@ -1596,6 +1610,6 @@ export const _internals = {
   validateZcodeJsonResult,
   parseHookRecord,
   suffixPrefixOverlap,
-  ZCODE_HOTCFG_WRAPPER_BIN,
-  ZCODE_IMAGE_WRAPPER_BIN,
+  ZCODE_HOTCFG_WRAPPER_BIN: zcodePaths.hotWrapper,
+  ZCODE_IMAGE_WRAPPER_BIN: zcodePaths.imageWrapper,
 }

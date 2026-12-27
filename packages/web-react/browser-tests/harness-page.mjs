@@ -14,16 +14,26 @@ const { build } = require("esbuild");
 const here = dirname(fileURLToPath(import.meta.url));
 
 export async function buildHarnessPage({ harness, assetDir, plugins = [] }) {
+  // The full App preview is served as a native module by startPreviewServer.
+  // Preserve real lazy boundaries: one giant IIFE eagerly parses even unopened
+  // workspaces and competes with the first chat render. Component-only fixtures
+  // use a classic script server and must remain single-file.
+  const fullApp = harness === "goal-start-harness.tsx";
   await build({
-    entryPoints: [join(here, harness)], bundle: true, format: "iife",
-    outfile: join(assetDir, "app.js"), jsx: "automatic",
+    entryPoints: [join(here, harness)], bundle: true, jsx: "automatic",
+    ...(fullApp
+      ? { format: "esm", splitting: true, outdir: assetDir, entryNames: "app", chunkNames: "chunks/[name]-[hash]" }
+      : { format: "iife", outfile: join(assetDir, "app.js") }),
     loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl", ".jpg": "dataurl", ".webp": "dataurl" },
     alias: { "node:crypto": join(here, "stubs/node-crypto.js") },
     define: { "process.env.NODE_ENV": '"production"', "import.meta.env": '{"MODE":"production","PROD":true,"DEV":false}' },
     plugins, logLevel: "warning",
   });
   const entry = join(assetDir, "entry.css");
-  writeFileSync(entry, `@import ${JSON.stringify(resolve(here, "../src/styles.css"))};\n@source ${JSON.stringify(join(assetDir, "app.js"))};\n`);
+  // Tailwind must also see classes that exist only in an async chunk.
+  const sources = fullApp ? ["app.js", "chunks/**/*.js"] : ["app.js"];
+  const cssInputs = sources.map(file => '@source ' + JSON.stringify(join(assetDir, file)) + ';').join('\n');
+  writeFileSync(entry, '@import ' + JSON.stringify(resolve(here, "../src/styles.css")) + ';\n' + cssInputs + '\n');
   const entryJs = join(assetDir, "entry.ts");
   writeFileSync(entryJs, `import ${JSON.stringify(entry)};\n`);
   const cssDir = join(assetDir, "css-build"); mkdirSync(cssDir);

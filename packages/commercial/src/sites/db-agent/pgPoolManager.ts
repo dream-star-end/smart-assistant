@@ -1,5 +1,8 @@
-import { execFile, spawn } from 'node:child_process'
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
+import { spawnSiteDump, spawnSiteRestore } from '../../configRegistry/hostToolLaunch.js'
+import { execFile } from 'node:child_process'
+import { siteDbPoolLimitSetting } from '../../configRegistry/siteDbRuntime.js'
+import { createHash, randomBytes } from 'node:crypto'
+import { openAes256Gcm12, sealAes256Gcm12 } from '../../crypto/digest.js'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { freemem, hostname, totalmem } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -41,7 +44,7 @@ export const MAX_CACHED_SITE_POOLS = 128
 export const DEFAULT_SITE_POOL_MAX = 16
 
 export function resolveSitePoolMax(
-  envValue: string | undefined = process.env.OC_SITE_DB_AGENT_SITE_POOL_MAX,
+  envValue: string | undefined = siteDbPoolLimitSetting(),
 ): number {
   if (typeof envValue === 'string' && envValue.trim() !== '') {
     const parsed = Number.parseInt(envValue.trim(), 10)
@@ -84,12 +87,7 @@ function deriveVaultKey(secret: string): Buffer {
 }
 
 function encryptVault(secret: string, obj: Record<string, StoredSiteRecord>): Buffer {
-  const key = deriveVaultKey(secret)
-  const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', key, iv)
-  const plain = Buffer.from(JSON.stringify(obj), 'utf8')
-  const enc = Buffer.concat([cipher.update(plain), cipher.final()])
-  const tag = cipher.getAuthTag()
+  const { iv, ciphertext: enc, tag } = sealAes256Gcm12(deriveVaultKey(secret), Buffer.from(JSON.stringify(obj), 'utf8'))
   return Buffer.concat([Buffer.from('OCDB1', 'ascii'), iv, tag, enc])
 }
 
@@ -100,9 +98,7 @@ function decryptVault(secret: string, raw: Buffer): Record<string, StoredSiteRec
   const iv = raw.subarray(5, 17)
   const tag = raw.subarray(17, 33)
   const enc = raw.subarray(33)
-  const decipher = createDecipheriv('aes-256-gcm', deriveVaultKey(secret), iv)
-  decipher.setAuthTag(tag)
-  const plain = Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8')
+  const plain = openAes256Gcm12(deriveVaultKey(secret), iv, enc, tag).toString('utf8')
   const parsed = JSON.parse(plain) as unknown
   return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
     ? (parsed as Record<string, StoredSiteRecord>)
@@ -749,26 +745,7 @@ export class PgSiteDbManager implements SiteDbManager {
       throw new SiteDbAgentError('NOT_FOUND', `站点数据库 ${siteKey} 不存在`, 404)
     }
 
-    const child = spawn(
-      'pg_dump',
-      [
-        '--format=custom',
-        '--compress=6',
-        '--no-owner',
-        '--no-privileges',
-        '-h',
-        this.cfg.adminPgHost,
-        '-p',
-        String(this.cfg.adminPgPort),
-        '-U',
-        this.cfg.adminPgUser,
-        dbName,
-      ],
-      {
-        env: { ...process.env, PGPASSWORD: this.cfg.adminPgPassword },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      },
-    )
+    const child = spawnSiteDump(this.cfg, dbName)
 
     let stderrText = ''
     child.stderr?.on('data', (c: Buffer) => {
@@ -808,28 +785,7 @@ export class PgSiteDbManager implements SiteDbManager {
     const dbName = dbNameOf(siteKey)
     const roleName = roleNameOf(siteKey)
 
-    const child = spawn(
-      'pg_restore',
-      [
-        '--clean',
-        '--if-exists',
-        '--no-owner',
-        '--no-privileges',
-        '--exit-on-error',
-        '-h',
-        this.cfg.adminPgHost,
-        '-p',
-        String(this.cfg.adminPgPort),
-        '-U',
-        this.cfg.adminPgUser,
-        '-d',
-        dbName,
-      ],
-      {
-        env: { ...process.env, PGPASSWORD: this.cfg.adminPgPassword },
-        stdio: ['pipe', 'ignore', 'pipe'],
-      },
-    )
+    const child = spawnSiteRestore(this.cfg, dbName)
 
     let stderrText = ''
     child.stdin.on('error', () => {

@@ -13,9 +13,9 @@
  */
 
 import { createHash } from 'node:crypto'
-import { sendPoolRequest } from '../../../keyHandoff.js'
+import { sendPoolRequest } from '../../poolHandoff.js'
 import { inspectExternalQuota } from './quotaHandoff.js'
-import { request } from 'undici'
+import { providerTransport, type ProviderRequest } from '../../upstreamTransport.js'
 import {
   apiKeyPoolShouldQuery,
   reportApiKeyOutcome,
@@ -31,13 +31,13 @@ import {
   refreshCodexAccountToken,
 } from '../../../../account-pool/refresh.js'
 import { query } from '../../../../db/queries.js'
-import { getCodexAccountRuntimeChannel } from '../../../../runtimeChannel.js'
+import { getCodexAccountRuntimeChannel } from '../../../../configRegistry/runtimeChannel.js'
 import { pickCodexAccountForBinding } from '../../../../account-pool/scheduler.js'
 import { getCodexTokenSnapshot } from '../../../../account-pool/store.js'
 import { extractChatGptAccountId } from '../../../../codex-auth/extractAccountId.js'
 import { zeroBuffer } from '../../../../crypto/keys.js'
-import { codexBindingAffinityKey } from '../../../../runtimeChannel.js'
-import { buildExternalCodexHeaders } from '../../../codexUpstreamHeaders.js'
+import { codexBindingAffinityKey } from '../../../../configRegistry/runtimeChannel.js'
+import { buildExternalCodexHeaders } from '../../upstreamCodexHeaders.js'
 import {
   type CanonicalStreamEvent,
   encodeToOpenAiChatRequest,
@@ -56,7 +56,7 @@ const UPSTREAM_BODY_TIMEOUT_MS = 300_000
 
 export interface CodexDriverDeps {
   healthTracker?: Pick<AccountHealthTracker, 'onSuccess' | 'applyOutcome'>
-  requestFn?: typeof request
+  requestFn?: ProviderRequest
   pickAccount?: (userId: bigint) => Promise<bigint | null>
   pickAlternative?: (ctx: DriverExecutionContext, prior: bigint) => Promise<bigint | null>
   getTokenSnapshot?: typeof getCodexTokenSnapshot
@@ -160,7 +160,7 @@ async function pickSameGroup(ctx: DriverExecutionContext, prior: bigint): Promis
 }
 
 export function makeCodexDriver(deps: CodexDriverDeps = {}) {
-  const requestFn = deps.requestFn ?? request
+  const requestFn = providerTransport(deps.requestFn)
   const pickAccount =
     deps.pickAccount ??
     (async (userId: bigint) =>

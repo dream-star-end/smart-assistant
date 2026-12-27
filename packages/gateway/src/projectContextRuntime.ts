@@ -16,6 +16,12 @@
  * again, falling back to it (`reuseLastOnFailure`) instead of building a
  * prompt without the project.
  */
+import { usesLiveSettings } from './settings/sessionPolicy.js'
+import {
+  containerOwnerSetting,
+  directMasterSettings,
+  hasDirectMaster,
+} from './gatewayRuntimeSettings.js'
 import {
   getChatProjectBindByBoardProjectId,
   getChatProjectBindBySessionId,
@@ -38,8 +44,6 @@ import { runtimeConfigClient } from './runtimeConfigClient.js'
 
 import { PROJECT_CONTEXT_PATH } from '@openclaude/protocol'
 export { PROJECT_CONTEXT_PATH }
-const ENV_MASTER_URL = 'OPENCLAUDE_V3_MASTER_BASE_URL'
-const ENV_CONTAINER_TOKEN = 'OPENCLAUDE_V3_CONTAINER_TOKEN'
 const FETCH_TIMEOUT_MS = 5_000
 const FETCH_ATTEMPTS = 2
 /**
@@ -163,9 +167,7 @@ async function fetchMasterOnce(url: string, bearer: string, opts: ResolveTurnPro
 }
 
 async function fetchMaster(query: string, opts: ResolveTurnProjectContextOpts): Promise<MasterRead | null> {
-  const env = opts.env ?? process.env
-  const baseUrl = env[ENV_MASTER_URL]
-  const bearer = env[ENV_CONTAINER_TOKEN]
+  const { baseUrl, bearer } = directMasterSettings(opts.env)
   if (!baseUrl || !bearer) return null
   const url = `${baseUrl.replace(/\/+$/, '')}${PROJECT_CONTEXT_PATH}?${query}`
   let last: MasterRead = { ok: false, reason: 'network' }
@@ -263,11 +265,11 @@ async function hydrateBound(
 }
 
 export function isProjectContextRuntimeEnabled(env?: NodeJS.ProcessEnv): boolean {
-  if (env === undefined || env === process.env) {
+  if (usesLiveSettings(env)) {
     const hot = runtimeConfigClient.getRuntimeValue('OC_PROJECT_CONTEXT')
     if (typeof hot === 'boolean') return hot
   }
-  return isProjectContextEnabled(env ?? process.env)
+  return isProjectContextEnabled(env)
 }
 
 export async function resolveTurnProjectContext(
@@ -279,8 +281,7 @@ export async function resolveTurnProjectContext(
   const boardId =
     'present' in boardParsed && boardParsed.present && boardParsed.value ? boardParsed.value : null
 
-  const env = opts.env ?? process.env
-  const hasMaster = Boolean(env[ENV_MASTER_URL] && env[ENV_CONTAINER_TOKEN])
+  const hasMaster = hasDirectMaster(opts.env)
 
   // Trusted override (cron fixed / explicit board) wins over session bind.
   // The board id and PROJECT.md are local here, so a failed master read only
@@ -293,7 +294,7 @@ export async function resolveTurnProjectContext(
       if (remote?.chatProjectId) await ensureBoardForProject(boardId, remote)
       return hydrateBound(boardId, remote)
     }
-    const userId = process.env.OC_USER_ID?.trim() || 'default'
+    const userId = containerOwnerSetting()?.trim() || 'default'
     const bind =
       (await getChatProjectBindByBoardProjectId(userId, boardId)) ??
       (userId !== 'default' ? await getChatProjectBindByBoardProjectId('default', boardId) : null)

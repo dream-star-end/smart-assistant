@@ -17,10 +17,7 @@ import {
 } from "@openclaude/protocol";
 import type { MessageLike } from "@openclaude/storage";
 import type { AdmissionRestartStorageDeps } from "../../dispatch/admissionRestartRecoveryTypes.js";
-import {
-  fenceCrashedDockerContainerForTurn,
-  type RecoveryJobTerminalRow,
-} from "../../dispatch/turnRecoveryStore.js";
+import type { RecoveryJobTerminalRow } from "../../dispatch/turnRecoveryStore.js";
 import type { LosslessTurnPayload } from "../../http/losslessTurnTape.js";
 import {
   isLeftoverRecoveryRecordsTruncated,
@@ -685,7 +682,7 @@ export async function scheduleAutomaticRecoveryForFinalizedTurn(
   }
   const errorCode =
     terminalRecordErrorCode || input.turn.payload.errorCode || input.turn.payload.waiveReason || "";
-  await fenceCrashedDockerContainerForTurn(client, {
+  await deps.dispatch.fenceCrashedDockerContainerForTurn(client, {
     uid: input.uid,
     sessionId: input.sessionId,
     clientMessageId,

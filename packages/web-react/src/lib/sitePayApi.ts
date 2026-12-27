@@ -1,3 +1,4 @@
+import { fetchWithExecutionGuard } from './api/browserTransport'
 import { bearerHeaders, callWithRefresh, jsonOrThrow } from "./api";
 import type { AuthSession } from "./types";
 
@@ -40,6 +41,21 @@ export type SitePayRefundStatus = "refund_pending" | "refunded" | "failed";
 export type SitePayRefundDispatchState = "unsent" | "dispatched" | "confirmed";
 
 export type SitePayProvider = "wechat_v3" | "hupijiao" | "dev_mock";
+
+// Display policy only: the server still authorizes refunds and creates payment URLs.
+// Every new channel must declare both surfaces. Undeclared wire values get neither.
+type SitePayChannel = { readonly h5Domains: readonly string[] | null; readonly manualRefund: boolean };
+const SITE_PAY_CHANNELS: Record<SitePayProvider, SitePayChannel> = {
+  wechat_v3: { h5Domains: ["tenpay.com", "weixin.qq.com"], manualRefund: false },
+  hupijiao: { h5Domains: ["xunhupay.com", "dpweixin.com", "tenpay.com", "weixin.qq.com"], manualRefund: true },
+  dev_mock: { h5Domains: null, manualRefund: false },
+};
+
+export function sitePayChannel(provider: string | null | undefined): SitePayChannel | undefined {
+  return typeof provider === "string" && Object.hasOwn(SITE_PAY_CHANNELS, provider)
+    ? SITE_PAY_CHANNELS[provider as SitePayProvider]
+    : undefined;
+}
 
 export type PayoutRequestStatus =
   | "ai_reviewing"
@@ -442,7 +458,7 @@ export const sitePayApi = {
   getSitePayOverview(auth: AuthSession, slug: string): Promise<SitePayOverviewResponse> {
     return jsonOrThrow<SitePayOverviewResponse>(
       callWithRefresh(auth, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/pay`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/pay`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -457,7 +473,7 @@ export const sitePayApi = {
   ): Promise<{ application: SitePayApplicationDto }> {
     return jsonOrThrow<{ application: SitePayApplicationDto }>(
       callWithRefresh(auth, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/pay/apply`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/pay/apply`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -475,7 +491,7 @@ export const sitePayApi = {
     const qs = buildQuery(opts);
     return jsonOrThrow<{ items: SitePayOrderDto[]; total: number }>(
       callWithRefresh(auth, (t) =>
-        fetch(`/api/sites/${encodeURIComponent(slug)}/pay/orders${qs}`, {
+        fetchWithExecutionGuard(`/api/sites/${encodeURIComponent(slug)}/pay/orders${qs}`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -491,7 +507,7 @@ export const sitePayApi = {
   ): Promise<{ order: SitePayOrderDto; refund?: SitePayRefundDto }> {
     return jsonOrThrow<{ order: SitePayOrderDto; refund?: SitePayRefundDto }>(
       callWithRefresh(auth, (t) =>
-        fetch(
+        fetchWithExecutionGuard(
           `/api/sites/${encodeURIComponent(slug)}/pay/orders/${encodeURIComponent(orderNo)}/refund`,
           {
             method: "POST",
@@ -511,7 +527,7 @@ export const sitePayApi = {
   }> {
     return jsonOrThrow(
       callWithRefresh(auth, (t) =>
-        fetch("/api/creator/earnings", {
+        fetchWithExecutionGuard("/api/creator/earnings", {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -525,7 +541,7 @@ export const sitePayApi = {
   ): Promise<TransferToCreditsResponse> {
     return jsonOrThrow<TransferToCreditsResponse>(
       callWithRefresh(auth, (t) =>
-        fetch("/api/creator/earnings/transfer-credits", {
+        fetchWithExecutionGuard("/api/creator/earnings/transfer-credits", {
           method: "POST",
           credentials: "include",
           headers: {
@@ -548,7 +564,7 @@ export const sitePayApi = {
   ): Promise<{ payout: CreatorPayoutRequestDto }> {
     return jsonOrThrow<{ payout: CreatorPayoutRequestDto }>(
       callWithRefresh(auth, (t) =>
-        fetch("/api/creator/earnings/withdraw", {
+        fetchWithExecutionGuard("/api/creator/earnings/withdraw", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -562,7 +578,7 @@ export const sitePayApi = {
 
   getPublicCheckout(orderNo: string): Promise<{ checkout: PublicCheckoutDto }> {
     return jsonOrThrow<{ checkout: PublicCheckoutDto }>(
-      fetch(`/api/site-pay/checkout/${encodeURIComponent(orderNo)}`, {
+      fetchWithExecutionGuard(`/api/site-pay/checkout/${encodeURIComponent(orderNo)}`, {
         method: "GET",
       }),
     );
@@ -570,7 +586,7 @@ export const sitePayApi = {
 
   mockPayOrder(orderNo: string): Promise<{ order: SitePayOrderDto }> {
     return jsonOrThrow<{ order: SitePayOrderDto }>(
-      fetch(`/api/site-pay/checkout/${encodeURIComponent(orderNo)}/mock-pay`, {
+      fetchWithExecutionGuard(`/api/site-pay/checkout/${encodeURIComponent(orderNo)}/mock-pay`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({}),

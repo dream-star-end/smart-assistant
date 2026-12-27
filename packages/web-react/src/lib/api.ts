@@ -116,7 +116,7 @@ function authCookieFetch(input: RequestInfo | URL, init: RequestInit): Promise<R
     () => controller.abort(new DOMException("auth cookie request timeout", "TimeoutError")),
     AUTH_COOKIE_REQUEST_TIMEOUT_MS,
   );
-  return fetch(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timeout));
+  return fetchWithExecutionGuard(input, { ...init, signal: controller.signal }).finally(() => clearTimeout(timeout));
 }
 
 /** 中止当前 session 的旧身份 refresh；返回值可用于需要等待其真正 settle 的调用点。 */
@@ -754,7 +754,7 @@ export const api = {
           attempt = captureIdentityAttempt(a, t);
           onAttempt?.(attempt);
         }
-        return fetch("/api/me", {
+        return fetchWithExecutionGuard("/api/me", {
           credentials: "include",
           headers: bearerHeaders(t),
           cache: "no-store",
@@ -774,7 +774,7 @@ export const api = {
   getPreferences: (a: AuthSession) =>
     jsonOrThrow<Preferences>(
       callWithRefresh(a, (t) =>
-        fetch("/api/me/preferences", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/me/preferences", { credentials: "include", headers: bearerHeaders(t) }),
       ),
     ),
 
@@ -810,7 +810,7 @@ export const api = {
       parentEngine?: string;
     }>(
       callWithRefresh(a, (t) =>
-        fetch(
+        fetchWithExecutionGuard(
           `/api/collaboration-config${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ""}`,
           { credentials: "include", headers: bearerHeaders(t), signal: opts?.signal },
         ),
@@ -825,7 +825,7 @@ export const api = {
           assertResolvedIdentity(identity, a);
           if (a.snapshot().token !== t) throw new AuthEpochStaleError();
         }
-        return fetch("/api/me/preferences", {
+        return fetchWithExecutionGuard("/api/me/preferences", {
           method: "PATCH",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -857,7 +857,7 @@ export const api = {
       feature_chat_apps?: boolean;
       feature_codex_ultra_once?: boolean;
       feature_codex_persistent?: boolean;
-    }>(fetch("/api/public/config", { headers: { Accept: "application/json" } })).then((b) => {
+    }>(fetchWithExecutionGuard("/api/public/config", { headers: { Accept: "application/json" } })).then((b) => {
       const cfg: PublicConfig = {
         turnstileSiteKey: b.turnstile_site_key,
         turnstileBypass: b.turnstile_bypass,
@@ -892,7 +892,7 @@ export const api = {
     teamLeaderModelId?: string;
   }> {
     const run = (t?: string) =>
-      fetch("/api/public/models", {
+      fetchWithExecutionGuard("/api/public/models", {
         headers: t ? bearerHeaders(t) : { Accept: "application/json" },
       });
     const res = a ? await callWithRefresh(a, (t) => run(t)) : await run();
@@ -922,7 +922,7 @@ export const api = {
   ): Promise<{ accepted: boolean }> =>
     jsonOrThrow<{ accepted: boolean }>(
       callWithRefresh(a, (t) =>
-        fetch("/api/agent/prepare", {
+        fetchWithExecutionGuard("/api/agent/prepare", {
           method: "POST",
           headers: {
             Authorization: `Bearer ${t}`,
@@ -941,7 +941,7 @@ export const api = {
     signal?: AbortSignal,
   ): Promise<{ ok?: boolean; preheated?: boolean }> =>
     callWithRefresh(a, (t) =>
-      fetch("/api/sessions/preheat", {
+      fetchWithExecutionGuard("/api/sessions/preheat", {
         method: "POST",
         credentials: "include",
         headers: bearerHeaders(t, true),
@@ -975,7 +975,7 @@ export const api = {
     const qs = params.toString();
     return jsonOrThrow<{ sessions: SessionMeta[]; nextCursor?: number }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sessions/list${qs ? `?${qs}` : ""}`, {
+        fetchWithExecutionGuard(`/api/sessions/list${qs ? `?${qs}` : ""}`, {
           credentials: "include",
           headers: bearerHeaders(t),
         }),
@@ -989,7 +989,7 @@ export const api = {
   markSessionRead: (a: AuthSession, id: string): Promise<{ ok: true; updated: number }> =>
     jsonOrThrow<{ ok: true; updated: number }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sessions/${encodeURIComponent(id)}/read`, {
+        fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}/read`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -1044,7 +1044,7 @@ export const api = {
       );
       const run = jsonOrThrow<SessionDetail>(
         callWithRefresh(a, (t) =>
-          fetch(`/api/sessions/${encodeURIComponent(id)}${requestSuffix}`, {
+          fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}${requestSuffix}`, {
             credentials: "include",
             headers: bearerHeaders(t),
             signal: controller.signal,
@@ -1155,7 +1155,7 @@ export const api = {
     parent?.addEventListener("abort", onParentAbort);
     return jsonOrThrow<DurableLiveFramePage>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sessions/${encodeURIComponent(id)}/live-frames?${params.toString()}`, {
+        fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}/live-frames?${params.toString()}`, {
           credentials: "include",
           headers: bearerHeaders(t),
           signal: controller.signal,
@@ -1195,7 +1195,7 @@ export const api = {
     parent?.addEventListener("abort", onParentAbort);
     return jsonOrThrow<unknown>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sessions/${encodeURIComponent(id)}/live-frames?${params.toString()}`, {
+        fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}/live-frames?${params.toString()}`, {
           credentials: "include",
           headers: bearerHeaders(t),
           signal: controller.signal,
@@ -1215,7 +1215,7 @@ export const api = {
   putSession: (a: AuthSession, id: string, input: PutSessionInput): Promise<PutSessionResult> =>
     jsonOrThrow<PutSessionResult>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+        fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}`, {
           method: "PUT",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -1235,7 +1235,7 @@ export const api = {
   ): Promise<{ ok: true; updatedAt: number }> =>
     jsonOrThrow<{ ok: true; updatedAt: number }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+        fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}`, {
           method: "PATCH",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -1281,7 +1281,7 @@ export const api = {
   ): Promise<void> =>
     jsonOrThrow<{ ok: true }>(
       callWithRefresh(a, (t) =>
-        fetch(`/api/sessions/${encodeURIComponent(id)}/user-message`, {
+        fetchWithExecutionGuard(`/api/sessions/${encodeURIComponent(id)}/user-message`, {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),

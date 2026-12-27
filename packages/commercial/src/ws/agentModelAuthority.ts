@@ -35,6 +35,7 @@
  * 阶段 A 已保证「bundle 声明值 == master 常量」(runtimeEntrypointPolicy 一致性锚测试),
  * 故开 flag 前后判定集合等值 → 切换零行为变化;flag 关掉即回旧路径(可回滚)。
  */
+import { SEED_AUTHORITY_BY_REV_ENV, seedByRevisionOverride } from "../configRegistry/experienceSettings.js";
 import {
   AGENT_MODEL_AUTO, DEFAULT_CODEX_ENGINE_MODEL,
   assertIdentityCompatReady, IdentityCompatError, resolveIdentityCompat,
@@ -54,7 +55,7 @@ import { projectIdentityCompat, registeredIdentityCompatProfiles } from "../iden
 import { SeedDeclarationError, seedAgentModels, type SeedAgentExecution } from "./seedDeclarationLoader.js";
 
 /** selfhost 默认按 rev;商业仍需显式 1。0 是两者的显式回滚。 */
-export const SEED_AUTHORITY_BY_REV_ENV = "OC_SEED_AUTHORITY_BY_REV";
+export { SEED_AUTHORITY_BY_REV_ENV };
 
 const LEGACY_SEED_AGENT_MODELS = new Map<string, string>([
   ["main", PLATFORM_DEFAULT_MODEL],
@@ -63,11 +64,11 @@ const LEGACY_SEED_AGENT_MODELS = new Map<string, string>([
 ]);
 
 export function seedAuthorityByRevEnabled(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
   flavor?: Flavor,
 ): boolean {
-  if (env[SEED_AUTHORITY_BY_REV_ENV] === "0") return false;
-  if (env[SEED_AUTHORITY_BY_REV_ENV] === "1") return true;
+  const override = seedByRevisionOverride(env);
+  if (override !== undefined) return override;
   // Only the boot-verified deployment flavor opts into the selfhost default.
   // Runtime channel=v5 is shared by commercial and selfhost, not identity proof.
   return flavor === "selfhost";

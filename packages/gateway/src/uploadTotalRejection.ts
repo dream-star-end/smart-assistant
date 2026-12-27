@@ -1,7 +1,6 @@
 import {
   attachmentTotalExceededFailureCode,
   attachmentTotalLimitMessage,
-  parseAttachmentTotalExceeded,
 } from '@openclaude/protocol'
 
 
@@ -28,9 +27,4 @@ export function noteAttachmentTotalRejection(frame: object, totalBytes: number):
   return message
 }
 
-/** Only the attachment-total code is forwarded. Other reject reasons stay generic. */
-export function readUploadUserFailureCode(frame: object): string | undefined {
-  const code = (frame as { __oc_upload_user_failure_code?: unknown }).__oc_upload_user_failure_code
-  const parsed = parseAttachmentTotalExceeded(code)
-  return parsed ? attachmentTotalExceededFailureCode(parsed.totalBytes) : undefined
-}
+export { readUploadUserFailureCode } from './contracts/routeDispatchFrames.js'

@@ -1,3 +1,5 @@
+import { assistantRouterEndpointSettings, isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
+import { getCatalogEngineCapabilities } from '../engine/engineAdapter.js'
 import { createLogger } from '../logger.js'
 import { readFile } from 'node:fs/promises'
 import { paths } from '@openclaude/storage'
@@ -9,6 +11,7 @@ import {
   getLocalCatalogToken,
   getModelCatalogClient,
   type LocalCatalogView,
+  type LocalCatalogModel,
 } from '../modelCatalogClient.js'
 import { resolveConnectorEndpoint } from '../ocConnectorsClient.js'
 import { DecisionRouter, type PlatformLlmRouterConfig } from './decisionRouter.js'
@@ -45,7 +48,7 @@ export interface LoadDecisionRouterOptions {
 function resolvePairedPlatformEndpoint(
   opts: LoadDecisionRouterOptions,
 ): { baseUrl: string; bearer: string } | null {
-  const env = opts.env ?? process.env
+  const env = assistantRouterEndpointSettings(opts.env)
   const homeDir = opts.homeDir ?? env.OPENCLAUDE_HOME?.trim() ?? paths.home
   const endpointEnv: NodeJS.ProcessEnv = {
     ...env,
@@ -64,6 +67,12 @@ function resolvePairedPlatformEndpoint(
   } catch {
     return null
   }
+}
+
+// The classifier uses the platform proxy, never an engine-reported or
+// external route. Older snapshots may omit available (true by default).
+function canRouteClassifier(model: LocalCatalogModel | null): boolean {
+  return !!model && getCatalogEngineCapabilities(model.engine)?.billingMode === 'proxy' && model.available !== false
 }
 
 function createCcbModelResolver(
@@ -90,15 +99,15 @@ function createCcbModelResolver(
     const canonical = view.canonicalize(preferredModel)
     if (view.isRoutable(canonical)) {
       const resolved = view.resolve(canonical)
-      if (resolved?.engine === 'ccb' && resolved.available !== false) {
+      if (canRouteClassifier(resolved)) {
         return canonical
       }
     }
     const fallback =
       view.models.find(
-        m => m.engine === 'ccb' && m.available !== false && !m.capabilityZero && view!.isRoutable(m.modelId),
+        m => canRouteClassifier(m) && !m.capabilityZero && view!.isRoutable(m.modelId),
       ) ??
-      view.models.find(m => m.engine === 'ccb' && m.available !== false && view!.isRoutable(m.modelId))
+      view.models.find(m => canRouteClassifier(m) && view!.isRoutable(m.modelId))
     return fallback ? fallback.modelId : null
   }
 }
@@ -122,7 +131,7 @@ export async function loadDecisionRouter(
   baseModelMap: Partial<Record<AssistantComplexityTier, string>> = ASSISTANT_DEFAULT_MODEL_MAP,
   opts: LoadDecisionRouterOptions = {},
 ): Promise<DecisionRouter> {
-  const personal = (opts.env ?? process.env).OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
+  const personal = isEngineLocalTurnExempt(opts.env)
   const defaultMap: Partial<Record<AssistantComplexityTier, string>> = {
     ...(personal ? PERSONAL_MODELS : ASSISTANT_DEFAULT_MODEL_MAP),
     ...(baseModelMap === ASSISTANT_DEFAULT_MODEL_MAP ? {} : baseModelMap),

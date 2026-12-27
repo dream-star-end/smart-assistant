@@ -5,6 +5,7 @@ import {
   ChevronRight,
   CircleHelp,
   MoreHorizontal,
+  PauseCircle,
   Plus,
   Sparkles,
 } from "lucide-react";
@@ -30,9 +31,11 @@ import { MemoryAboutMeTab } from "./MemoryAboutMeTab";
 import { MemoryAutomationModal } from "./MemoryAutomationModal";
 import { useAutoDreamRunning } from "./MemoryContextHealthCard";
 import { MemoryListTab } from "./MemoryListTab";
+import { MemoryPausedPanel } from "./MemoryPausedPanel";
 import { MemoryProjectTab } from "./MemoryProjectTab";
 import {
   type MemoryFileMetaExt,
+  type MemorySessionNavigation,
   UNIFIED_MEMORY_AGENT_ID,
 } from "./MemoryShared";
 
@@ -40,6 +43,7 @@ export type MemoryWorkspaceTab = "long-term" | "about-me" | "projects";
 
 export interface MemoryWorkspaceViewProps {
   auth: AuthSession | null;
+  memorySession?: MemorySessionNavigation;
   /** 保留向后兼容签名；长期记忆已取消专家区分，统一读写 `UNIFIED_MEMORY_AGENT_ID`。 */
   agentId?: string;
   /** 保留向后兼容签名；不再渲染切换器。 */
@@ -123,6 +127,7 @@ export function MemoryWorkspaceView(props: MemoryWorkspaceViewProps) {
 
 function AuthenticatedMemoryWorkspace({
   auth,
+  memorySession,
   embedded = false,
   initialTab,
   onOpenMobileNav,
@@ -138,12 +143,19 @@ function AuthenticatedMemoryWorkspace({
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [openFileSignal, setOpenFileSignal] = useState<{ file: string; seq: number } | null>(null);
   const [loadedFiles, setLoadedFiles] = useState<MemoryFileMetaExt[] | null>(null);
+  const [pausedSupported, setPausedSupported] = useState(false);
+  const [personalRecall, setPersonalRecall] = useState<boolean>();
+  const receiveIndex = useCallback((files: MemoryFileMetaExt[], paused: boolean, recall?: boolean) => {
+    setLoadedFiles(files);
+    setPausedSupported(paused);
+    setPersonalRecall(recall);
+  }, []);
   const autoDreamRunning = useAutoDreamRunning(auth);
   const home = view === "home";
   const activeTab = view === "projects" || view === "about-me" ? view : "long-term";
   const counts = useMemo(() => {
     if (!loadedFiles) return null;
-    const available = loadedFiles.filter((file) => !file.expired);
+    const available = loadedFiles.filter((file) => !file.expired && !file.paused);
     const personal = available.filter((file) => file.type === "user").length;
     return { personal, habits: available.length - personal, all: available.length };
   }, [loadedFiles]);
@@ -175,9 +187,9 @@ function AuthenticatedMemoryWorkspace({
         data-testid="memory-automation-pill"
         onClick={() => setAutomationOpen(true)}
         className="garden-automation oc-btn-tactile"
-        title="管理自动学习与记忆回收站"
+        title="管理记忆设置与回收站"
       >
-        <span>自动记忆</span>
+        <span>{personalRecall == null ? "自动记忆" : "自动学习"}</span>
         <span className="sr-only">自动学习{status}</span>
         {autoDreamRunning == null ? (
           <span className="text-caption text-muted">{status}</span>
@@ -196,6 +208,12 @@ function AuthenticatedMemoryWorkspace({
           </IconButton>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="min-w-[13rem]">
+          {pausedSupported && (
+            <DropdownMenuItem onSelect={() => setView("paused")}>
+              <PauseCircle size={14} aria-hidden="true" />
+              已暂停的记忆
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             data-testid="memory-more-automation-item"
             onSelect={() => setAutomationOpen(true)}
@@ -203,7 +221,7 @@ function AuthenticatedMemoryWorkspace({
           >
             <span className="inline-flex items-center gap-2.5">
               <Sparkles size={14} strokeWidth={1.75} aria-hidden="true" />
-              <span>自动学习与记忆回收站</span>
+              <span>{personalRecall == null ? "自动学习与记忆回收站" : "记忆设置与回收站"}</span>
             </span>
             <span data-testid="memory-more-automation-status" className="ml-3 text-caption text-muted sm:hidden">
               {status}
@@ -254,7 +272,7 @@ function AuthenticatedMemoryWorkspace({
           </IconButton>
         )}
         <h2 className="text-title font-semibold tracking-tight text-fg">
-          {home ? "我的记忆" : view === "habits" ? "做事习惯" : view === "personal" ? "个人偏好"
+          {home ? "我的记忆" : view === "paused" ? "已暂停" : view === "habits" ? "做事习惯" : view === "personal" ? "个人偏好"
             : view === "projects" ? "项目约定" : view === "about-me" ? "关于我" : "全部记忆"}
         </h2>
         {headerControls}
@@ -267,7 +285,7 @@ function AuthenticatedMemoryWorkspace({
               {!counts ? "从简的记忆花园" : counts.all === 0 ? "让从简更了解你"
                 : <>已记住 <strong>{counts.all}</strong> 条个人记忆</>}
             </h3>
-            <p className="text-body text-muted">你可以随时查看、修改或忘记它们。</p>
+            <p className="text-body text-muted">{personalRecall === false ? "已关闭自动参考，仍可主动查找。" : "你可以随时查看、修改或忘记它们。"}</p>
             <button type="button" className="garden-link" onClick={() => setAutomationOpen(true)}>
               查看最近变化 <ChevronRight size={15} />
             </button>
@@ -298,16 +316,23 @@ function AuthenticatedMemoryWorkspace({
           </>
         )}
         {view === "projects" && <MemoryProjectTab auth={auth} />}
+        {view === "paused" && (
+          <MemoryPausedPanel auth={auth} agentId={UNIFIED_MEMORY_AGENT_ID}
+            memorySession={memorySession} onChanged={handleAutomationChanged} />
+        )}
         <MemoryListTab
           auth={auth} agentId={UNIFIED_MEMORY_AGENT_ID}
+          memorySession={memorySession} personalRecall={personalRecall}
+          onShowPaused={pausedSupported ? () => setView("paused") : undefined}
           view={view} onShowAll={() => setView("long-term")} searchSignal={searchSignal}
           createSignal={createSignal} openFileSignal={openFileSignal}
-          refreshSignal={refreshSignal} onFilesLoaded={setLoadedFiles}
+          refreshSignal={refreshSignal} onFilesLoaded={receiveIndex}
         />
       </div>
       <MemoryAutomationModal
         open={automationOpen} onOpenChange={setAutomationOpen} auth={auth}
         agentId={UNIFIED_MEMORY_AGENT_ID} files={loadedFiles ?? []}
+        personalRecall={personalRecall} onRecallChanged={setPersonalRecall}
         onChanged={handleAutomationChanged} onOpenMemory={handleOpenMemoryFromReport}
       />
     </div>
@@ -336,7 +361,7 @@ function AuthenticatedMemoryWorkspace({
   );
 }
 
-export type MemoryGardenView = MemoryWorkspaceTab | "home" | "personal" | "habits";
+export type MemoryGardenView = MemoryWorkspaceTab | "home" | "personal" | "habits" | "paused";
 
 function Collection({ name, picture, count }: {
   name: string; picture: "heart" | "notes" | "folder"; count?: number;

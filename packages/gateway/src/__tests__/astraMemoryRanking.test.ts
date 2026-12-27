@@ -7,8 +7,9 @@ import { after, test } from 'node:test'
 const home = await mkdtemp(join(tmpdir(), 'oc-astra-ranking-'))
 process.env.OPENCLAUDE_HOME = home
 after(() => rm(home, { recursive: true, force: true }))
-const { MemoryDir } = await import('@openclaude/storage')
-const { AstraTurnRecall, readTurnRecallIndex } = await import('../engine/astraTurnRecall.js')
+const { MemoryDir, MEMORY_FILE_RE } = await import('@openclaude/storage')
+const { AstraTurnRecall } = await import('../engine/astraTurnRecall.js')
+const { readTurnRecallIndex } = await import('../assistant/contextPort.js')
 const { contextAuthorities } = await import('../contextAuthority.js')
 const empty = { skills: [], directory: '' }
 
@@ -29,7 +30,7 @@ async function read(query: string, allowed = true, agentId = 'demo') {
 }
 
 async function pointers(query: string, index: string) {
-  const recall = new AstraTurnRecall()
+  const recall = new AstraTurnRecall(MEMORY_FILE_RE)
   const close = await recall.bind(query, true, async () => index)
   try {
     return [...recall.append('', empty).matchAll(/\(memory\/([\w-]+\.md)\)/g)].map((m) => m[1]!)
@@ -55,6 +56,21 @@ test('mixed-language titles, aliases and versions select the right pointer, not 
   assert.deepEqual(await pointers('写一份经营周报', index), ['report.md'])
   assert.deepEqual(await pointers('我的任务进度如何', index), [])
   assert.deepEqual(await pointers('clientele', index), [])
+})
+
+test('numbered references do not leak unrelated siblings through a shared prefix', async () => {
+  const index = [
+    '- [roadmap-search-3](memory/search.md) — 线上检索流程',
+    '- [roadmap-report-2](memory/report.md) — 经营周报',
+    '- [roadmap-report-20](memory/old.md) — 旧方案',
+    '- [发布记录](memory/ship.md) — OCV5-1641',
+    '- [OCV5-1642](memory/other.md) — 其他安排',
+  ].join('\n')
+  assert.deepEqual(await pointers('请按 roadmap-report-2 写经营周报', index), ['report.md'])
+  assert.deepEqual(await pointers('roadmap-report-1', index), [])
+  assert.deepEqual(await pointers('ＯＣＶ５-１６４１', index), ['ship.md'])
+  assert.deepEqual(await pointers('OCV5-1641 和线上检索流程', index), ['ship.md', 'search.md'])
+  assert.deepEqual(await pointers('OCV5-1642 与 roadmap-report-2', index), ['other.md', 'report.md'])
 })
 
 test('cold Core pointers: measure top-three recall separately from leaving unrelated queries blank', async (t) => {

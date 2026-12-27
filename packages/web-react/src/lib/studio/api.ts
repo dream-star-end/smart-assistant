@@ -2,6 +2,7 @@
 // through callWithRefresh, and a response from a previous identity is never handed to the UI.
 
 import { assertAuthResponseCurrent, bearerHeaders, callWithRefresh } from '../api'
+import { fetchWithExecutionGuard } from '../api/browserTransport'
 import type { AuthSession } from '../types'
 import type { AnnotationBody } from './annotations'
 import type { FlowGenerate } from './flow'
@@ -35,7 +36,7 @@ export class StudioApiError extends Error {
 
 async function call<T>(auth: AuthSession, path: string, init?: RequestInit): Promise<T> {
   const response = await callWithRefresh(auth, (token) =>
-    fetch(`${STUDIO_API}${path}`, {
+    fetchWithExecutionGuard(`${STUDIO_API}${path}`, {
       ...init,
       credentials: 'include',
       headers: { ...bearerHeaders(token, init?.body !== undefined), ...init?.headers },

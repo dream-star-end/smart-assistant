@@ -18,7 +18,7 @@ import {
 } from '../engine/engineAdapter.js'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
 import { GrokAdapter } from '../engine/grokAdapter.js'
-import { PiAdapter } from '../engine/piAdapter.js'
+import { PiAdapter } from '../sessionManager.js'
 import { ZcodeAdapter } from '../engine/zcodeAdapter.js'
 import { attachSessionRunnerListeners } from '../session/sessionCreate.js'
 import { applySubmitTurnFlags } from '../session/submitAdmission.js'

@@ -1,5 +1,6 @@
 import { useMemo, type ReactNode } from "react";
 import { Plug } from "lucide-react";
+import { ModelSelector } from "../ModelSelector";
 import { resolveSiteEditTarget } from "../../hooks/useAppWorkspaceState";
 import { useChatLiveActiveMessages, useChatLiveContext, useChatLiveVersion } from "../../hooks/chatLiveContext";
 import { findSwarmCardByIdentity, latestSwarmCard } from "../../lib/chat/swarmDetect";
@@ -125,6 +126,7 @@ function AppProjectHomeBranch(
   return (
     <LazyBoundary fallback={<views.SplashFallback />}>
       <views.ProjectHome
+        ModelSelector={ModelSelector}
         project={homeProject}
         tab={projectHome.tab}
         onTabChange={(tab) => props.setProjectHome({ projectId: homeProject.id, tab })}
@@ -539,6 +541,10 @@ export function AppNonChatWorkspaceBranch(props: AppWorkspaceMainBranchProps) {
       <LazyBoundary fallback={<views.SplashFallback />}>
         <views.MemoryWorkspaceView
           auth={auth}
+          memorySession={{
+            canOpen: (id) => Boolean(id) && !id.includes(":"),
+            open: (id) => void openSecondarySessionWithFallback(props, id),
+          }}
           agentId={props.agentId ?? "main"}
           agents={props.agents ?? []}
           onOpenMobileNav={() => props.setMobileNavOpen(true)}

@@ -26,6 +26,7 @@ import type { PromptQueueExternalTurnReservation } from '../session/types.js'
 import type { AgentSession } from '../sessionTypes.js'
 
 export interface InboundDispatchHost {
+  _failClosedOnRunningCasMiss: typeof import('../turnDispatchInbox.js').failClosedOnRunningCasMiss
   _adoptOrphanedStdoutWaitDelegates: Gateway['_adoptOrphanedStdoutWaitDelegates']
   _ensureRemoteSwarmRuntime: Gateway['_ensureRemoteSwarmRuntime']
   _freezeAdvisorTurn: Gateway['_freezeAdvisorTurn']

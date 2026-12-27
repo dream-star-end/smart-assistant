@@ -24,7 +24,7 @@ import {
   renderPiHashEditExtensionSource,
   resolveLockFilePath,
 } from '../piHashEditExtension.js'
-import { projectPiPlatform } from '../piPlatform.js'
+import { projectPiPlatform } from '../../session/piPlatform.js'
 
 const PI_SYSTEM_LOADER_PATH =
   '/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/loader.js'

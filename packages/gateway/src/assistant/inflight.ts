@@ -5,7 +5,7 @@ import type {
   InflightDelegateSurface,
 } from '@openclaude/protocol'
 import type { AssistantRoutesIo } from '../routes/assistant.js'
-import { parseOriginWebchatSessionKey } from '../cronOriginSession.js'
+import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import { normalizeStoredArtifacts } from './artifacts.js'
 import type { CallbackItem, ConfirmationRecord } from './callbackInbox.js'
 

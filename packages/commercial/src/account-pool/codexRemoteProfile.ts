@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import {
   PLATFORM_REASONING_EFFORTS, isCodexLocalPersistentModel, isCodexLocalUltraModel,
-  remoteCodexBaseId, remoteCodexNativeAvailable, remoteCodexServiceTiers, validateRemoteProbeSnapshot,
+  remoteCodexBaseId, remoteCodexNativeAvailable, turnLanePolicy, remoteCodexServiceTiers, validateRemoteProbeSnapshot,
   type RemoteCodexOptions,
 } from '@openclaude/protocol'
 import type { Pool } from 'pg'
@@ -72,7 +72,7 @@ export function remoteCodexOptionsForProbe(id: string, raw: unknown): RemoteCode
   const base = remoteCodexBaseId(id)
   if (!base) return
   const probe = validateRemoteProbeSnapshot(raw)
-  if (probe.driverId !== 'codex' || probe.engineId !== 'codex' || !probe.authPresent || !probe.accountObserved) return
+  if (probe.driverId !== 'codex' || !turnLanePolicy(probe.engineId).remoteCodexOptions || !probe.authPresent || !probe.accountObserved) return
   const model = probe.models.find(m => m.upstreamModelId === base)
   if (!model) return
   const native = remoteCodexNativeAvailable(probe.cliVersion)

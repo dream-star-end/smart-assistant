@@ -1,14 +1,15 @@
+import { memoryMcpLaunchSettings } from './gatewayRuntimeSettings.js'
 import { denyNativeAtDepth } from './engine/nativeAdmission.js'
 import { sameRemoteExecutionBackend } from '@openclaude/protocol'
-import { promptPrivacyFingerprint } from './promptPrivacyPolicy.js'
+import { promptPrivacyFingerprint } from './contracts/enginePromptPrivacy.js'
 import { createCcbTranscriptRestoreSocket, type CcbTranscriptRestoreSocket } from './ccbTranscriptRestore.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
-import { PassiveStageTiming } from './passiveStageTiming.js'
+import { PassiveStageTiming } from './contracts/engineStageTiming.js'
 import { fastServiceTierRoute } from '@openclaude/protocol'
 import { identityCompatEnvironment, isProjectSearchEnabled, paths as storagePaths } from '@openclaude/storage'
 import { CCB_ADVISOR_HERMETIC_ENV } from './advisorMode.js'
 import { boxAutoCompactWindowEnv } from './boxContextBudget.js'
-import { systemHelpEnvironment } from './systemHelpEnvironment.js'
+import { systemHelpEnvironment } from './contracts/engineSystemHelp.js'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -19,7 +20,7 @@ import { createLogger } from './logger.js'
 import { ccbStdinUserContent } from './ccbNativeCompaction.js'
 import { isV3ContainerRuntime } from './hostStaticProviders.js'
 import type { GoalStateSnapshot, ServiceTier } from '@openclaude/protocol'
-import { renderCcbGoalPrompt } from './goalPrompt.js'
+import { renderCcbGoalPrompt } from './contracts/engineGoalPrompt.js'
 import {
   killProcessGroup as killRunnerProcessGroup,
   shutdownTimeoutMs as runnerShutdownTimeoutMs,
@@ -31,7 +32,7 @@ import { buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { PROMPT_FREEZE_TOUCH_MS, recordContextEvalEvent, touchFrozenPrompt } from './promptFreeze.js'
 export { recordContextEvalEvent }
-import { resolveMcpMemoryLaunch } from './mcpMemoryEntry.js'
+import { resolveMcpMemoryLaunch } from './engine/memoryMcpLaunch.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalBackend.js'
@@ -1076,7 +1077,7 @@ export class SubprocessRunner extends EventEmitter {
     const runtime = await resolveTurnRuntime(
       authority,
       this.opts.model,
-      process.env,
+      undefined,
       this.opts.authorityEngine ?? 'ccb',
     )
     turnTiming.once('runtime_resolved')
@@ -1334,7 +1335,7 @@ export class SubprocessRunner extends EventEmitter {
     try {
       if (!isDesktopNativeToolContext(toolOnly)) {
         mcpLaunch = resolveMcpMemoryLaunch(this.opts.config.auth.claudeCodePath, {
-          fallback: toolOnly ? 'node-tsx' : 'npx-tsx',
+          fallback: toolOnly ? 'node-tsx' : 'npx-tsx', env: memoryMcpLaunchSettings(),
         })
       }
     } catch (err) {
@@ -1351,7 +1352,7 @@ export class SubprocessRunner extends EventEmitter {
       mcpLaunch,
       skillEvalMode: this.opts.skillEvalMode,
       skillTrainRunId: this.opts.skillTrainRunId,
-      projectSearchEnabled: isProjectSearchEnabled(process.env),
+      projectSearchEnabled: isProjectSearchEnabled(),
     })
 
     const privacyEpoch = this._startEpoch

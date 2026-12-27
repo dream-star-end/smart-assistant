@@ -29,6 +29,20 @@ export const LEGACY_L0_ANCHOR_SPECS: readonly ConfigKeySpec<string | undefined>[
   // Sensitive-pattern numeric cap (must remain L0 per SENSITIVE_KEY_RE invariant)
   l0AnchorSpec('SUMMARY_MAX_TOKENS', 'Container/Sandbox/RemotePool', 'storage', 'Maximum token cap for multimodal summary generation', 'T1'),
 
+  // Read-only boot and per-process inputs. No setting key, UI or outbound projection.
+  l0AnchorSpec('OC_CLAUDE_EGRESS_PINNED_IP', 'Infra/Boot', 'egress', 'Expected outbound address for the Claude identity guard', 'T2'),
+  l0AnchorSpec('OC_CLAUDE_EGRESS_PINNED_COUNTRY', 'Infra/Boot', 'egress', 'Expected outbound country for the Claude identity guard', 'T2'),
+  l0AnchorSpec('OPENCLAUDE_PUBLIC_BASE_URL', 'Infra/Boot', 'commercial-bootstrap', 'Public origin used when constructing broker URLs', 'T1'),
+  l0AnchorSpec('OPENCLAUDE_WEB_BASE_URL', 'Infra/Boot', 'commercial-bootstrap', 'Fallback web origin when no public origin is configured', 'T1'),
+  l0AnchorSpec('OPENCLAUDE_DELEGATE_INTERRUPT_DRAIN_MS', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Delegate interrupt drain time in milliseconds', 'T1'),
+  l0AnchorSpec('OPENCLAUDE_DELEGATE_SHUTDOWN_WAIT_MS', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Delegate shutdown wait time in milliseconds', 'T1'),
+  l0AnchorSpec('OPENCLAUDE_DELEGATE_OUTPUT_DRAIN_WAIT_MS', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Delegate output drain time in milliseconds', 'T1'),
+  l0AnchorSpec('OPENCLAUDE_DELEGATE_SUBMIT_SETTLE_MS', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Delegate submit settle window in milliseconds', 'T1'),
+  l0AnchorSpec('OC_JEV_CONTENT_REVIEW', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Process-local content review switch', 'T2'),
+  l0AnchorSpec('OC_ANTIGRAVITY_EXTRA_CLI_SHA256', 'Container/Sandbox/RemotePool', 'gateway-engines', 'Additional accepted CLI build digests for native trajectory support', 'T2'),
+  l0AnchorSpec('OC_RESEARCH_PROJECT', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Default project for the research CLI', 'T1'),
+  l0AnchorSpec('OC_FIGCHECK_TURN_ID', 'Container/Sandbox/RemotePool', 'gateway-runtime', 'Turn association for the figure checker process', 'T1'),
+
   // Standard OS, proxy, systemd & test runner variables
   l0AnchorSpec('HTTP_PROXY', 'Infra/Boot', 'gateway-shell', 'Standard outbound HTTP proxy URL', 'T1'),
   l0AnchorSpec('HTTPS_PROXY', 'Infra/Boot', 'gateway-shell', 'Standard outbound HTTPS proxy URL', 'T1'),

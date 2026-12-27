@@ -13,6 +13,7 @@ import {
   placements,
   tools,
 } from '../../lib/studio/creative'
+import { flowProviderKind } from '../../lib/studio/flow'
 import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
 import { newRequestId } from './StudioFlowComposer'
@@ -301,7 +302,7 @@ export function StudioCreative(
         .filter(
           (t) =>
             t.status === 'succeeded' &&
-            t.provider === 'flow-video' &&
+            flowProviderKind(t.provider) === 'video' &&
             t.blobSha &&
             t.ownerKind !== 'final',
         )

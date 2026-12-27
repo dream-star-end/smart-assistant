@@ -31,6 +31,7 @@
  *   - 不发 audit 行 / 不做 inbound rate-limit(P1 占位;P3 加在本文件)
  */
 
+import { wechatSessionBase } from "../configRegistry/publicOrigins.js";
 import type { IncomingMessage, ServerResponse } from "node:http"
 import type { Pool } from "pg"
 import type { PendingDecisionItem } from "@openclaude/protocol"
@@ -133,16 +134,12 @@ interface WechatRealtimeSessionLinkOptions {
 
 export function buildWechatRealtimeSessionLink(
   sessionId: WechatSessionId,
-  envOrOptions: NodeJS.ProcessEnv | WechatRealtimeSessionLinkOptions = process.env,
+  envOrOptions?: NodeJS.ProcessEnv | WechatRealtimeSessionLinkOptions,
 ): string {
-  const opts: WechatRealtimeSessionLinkOptions = isRealtimeLinkOptions(envOrOptions)
+  const opts: WechatRealtimeSessionLinkOptions = envOrOptions && isRealtimeLinkOptions(envOrOptions)
     ? envOrOptions
     : { env: envOrOptions }
-  const env = opts.env ?? process.env
-  const base =
-    env.OPENCLAUDE_PUBLIC_BASE_URL?.trim() ||
-    env.OPENCLAUDE_WEB_BASE_URL?.trim() ||
-    DEFAULT_PUBLIC_BASE_URL
+  const base = wechatSessionBase(DEFAULT_PUBLIC_BASE_URL, opts.env ?? undefined)
   let url: URL
   try {
     url = new URL(base)
@@ -177,7 +174,7 @@ export function buildWechatRealtimeStartReply(
 ): string {
   return [
     "已开始执行。",
-    `实时过程：${buildWechatRealtimeSessionLink(sessionId, linkOptions ?? process.env)}`,
+    `实时过程：${buildWechatRealtimeSessionLink(sessionId, linkOptions ?? undefined)}`,
     "中断任务：直接回复 /stop 或“停止”。",
     "完成后我会把最终结果发到微信。",
   ].join("\n")
@@ -764,7 +761,7 @@ export function makeWechatBroker(deps: BrokerDeps): WechatBroker {
     outcome: Extract<DispatchOutcome, { kind: "dispatched" }>,
     linkOptions?: Parameters<typeof buildWechatRealtimeSessionLink>[1],
   ): string {
-    const link = buildWechatRealtimeSessionLink(outcome.sessionId, linkOptions ?? process.env)
+    const link = buildWechatRealtimeSessionLink(outcome.sessionId, linkOptions ?? undefined)
     if (outcome.completed === true) {
       return [
         "这条任务已经处理完成。",

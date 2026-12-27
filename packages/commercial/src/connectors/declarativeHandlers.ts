@@ -10,7 +10,7 @@ import { isPluginAvailable } from '../plugins/catalogPolicy.js'
  * (handlers.ts)—— state→provider→cookie→四因子消费这段加固逻辑是单一权威,绝不开第二条回调路由。
  * 本模块只负责起点:落 pending(draft 里带 connectorVersionId 作声明式标记)+ 组 authorize URL。
  *
- * 每个子 handler 复刻仓内 http 约定:requireAuth(拿 userId)→ readJsonBody → 调引擎 → sendJson;
+ * 分发器匹配路径和方法后统一认证；子 handler 只接收已验证的 userId，再读正文、调引擎。
  * ConnectorError → HttpError(稳定 code + httpStatus,不泄内部 message)。
  */
 
@@ -76,26 +76,22 @@ function requireVersionId(body: Record<string, unknown>): number {
 
 /** GET declarative/catalog —— 已审可绑连接器目录(含 authMode / 需填 source / 动作)。 */
 async function handleCatalog(
-  req: IncomingMessage,
+  userId: number,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
   pool: Pool,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
   // 目录查询/投影单一权威(与 agent RPC catalog 共用 listDeclarativeCatalog)。
-  const catalog = await listDeclarativeCatalog(pool, Number(user.id))
+  const catalog = await listDeclarativeCatalog(pool, userId)
   sendJson(res, 200, { connectors: catalog })
 }
 
 /** GET declarative/management —— 管理中心统一连接器+绑定读模型。 */
 async function handleManagement(
-  req: IncomingMessage,
+  userId: number,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
   pool: Pool,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
-  sendJson(res, 200, await listDeclarativeManagement(pool, Number(user.id)))
+  sendJson(res, 200, await listDeclarativeManagement(pool, userId))
 }
 
 /**
@@ -103,13 +99,12 @@ async function handleManagement(
  * oauth2-auth-code 契约在引擎层被硬拒(必须走 oauth/start),这里不需要重复判断。
  */
 async function handleBind(
+  userId: number,
   req: IncomingMessage,
   res: ServerResponse,
   deps: CommercialHttpDeps,
   pool: Pool,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
-  const userId = Number(user.id)
   const body = asRecord(await readJsonBody(req))
   const versionId = requireVersionId(body)
   const secretsRaw = asRecord(body.secrets)
@@ -156,13 +151,12 @@ async function handleBind(
  * 回调时四因子(state_hash + cookie_nonce + 未消费 + 未过期)全中才解出 draft。
  */
 async function handleOauthStart(
+  userId: number,
   req: IncomingMessage,
   res: ServerResponse,
   deps: CommercialHttpDeps,
   pool: Pool,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
-  const userId = Number(user.id)
   const body = asRecord(await readJsonBody(req))
   const versionId = requireVersionId(body)
   const displayName =
@@ -229,13 +223,11 @@ async function handleOauthStart(
 
 /** GET declarative/connections —— 已绑声明式连接列表（含真实健康态与 Token 过期态）。 */
 async function handleList(
-  req: IncomingMessage,
+  userId: number,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
   pool: Pool,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
-  const rows = await listDeclarativeConnections(Number(user.id), pool)
+  const rows = await listDeclarativeConnections(userId, pool)
   sendJson(res, 200, {
     connections: rows.filter((r) => isPluginAvailable(r.slug)).map((r) => ({
       id: r.id,
@@ -255,14 +247,12 @@ async function handleList(
 
 /** PATCH declarative/connections/:id —— 自定义改名（displayName: 0..64 字符，空串清空回退默认提示）。 */
 async function handleRename(
+  userId: number,
   req: IncomingMessage,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
   pool: Pool,
   id: string,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
-  const userId = Number(user.id)
   if (!/^\d+$/.test(id)) throw new HttpError(404, 'CONNECTION_NOT_FOUND', 'CONNECTION_NOT_FOUND')
   const body = asRecord(await readJsonBody(req))
   if (typeof body.displayName !== 'string') {
@@ -279,14 +269,12 @@ async function handleRename(
 
 /** POST declarative/connections/:id/probe —— 真实探活与凭据健康检测（含 OAuth 自动续期尝试）。 */
 async function handleProbe(
-  req: IncomingMessage,
+  userId: number,
   res: ServerResponse,
   deps: CommercialHttpDeps,
   pool: Pool,
   id: string,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
-  const userId = Number(user.id)
   if (!/^\d+$/.test(id)) throw new HttpError(404, 'CONNECTION_NOT_FOUND', 'CONNECTION_NOT_FOUND')
   const result = await probeDeclarativeConnection(
     {
@@ -301,14 +289,11 @@ async function handleProbe(
 
 /** DELETE declarative/connections/:id —— 解绑(撤销连接 + 清 token 缓存)。 */
 async function handleUnbind(
-  req: IncomingMessage,
+  userId: number,
   res: ServerResponse,
-  deps: CommercialHttpDeps,
   pool: Pool,
   id: string,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
-  const userId = Number(user.id)
   if (!/^\d+$/.test(id)) throw new HttpError(404, 'CONNECTION_NOT_FOUND', 'CONNECTION_NOT_FOUND')
   // 确认归属(存在且属于本人,含 error 态连接也可正常解绑)。
   const row = await getDeclarativeConnectionAnyStatus(id, userId, pool)
@@ -331,50 +316,59 @@ export async function dispatchDeclarativeConnectors(
 ): Promise<void> {
   const pool = getPool()
   try {
-    if (subSegs.length === 1 && subSegs[0] === 'catalog' && method === 'GET') {
-      await handleCatalog(req, res, deps, pool)
-      return
-    }
-    if (subSegs.length === 1 && subSegs[0] === 'management' && method === 'GET') {
-      await handleManagement(req, res, deps, pool)
-      return
-    }
-    if (subSegs.length === 1 && subSegs[0] === 'bind' && method === 'POST') {
-      await handleBind(req, res, deps, pool)
-      return
-    }
-    if (
-      subSegs.length === 2 &&
-      subSegs[0] === 'oauth' &&
-      subSegs[1] === 'start' &&
-      method === 'POST'
-    ) {
-      await handleOauthStart(req, res, deps, pool)
-      return
-    }
-    if (subSegs.length === 1 && subSegs[0] === 'connections' && method === 'GET') {
-      await handleList(req, res, deps, pool)
-      return
-    }
-    if (subSegs.length === 2 && subSegs[0] === 'connections' && method === 'PATCH') {
-      await handleRename(req, res, deps, pool, subSegs[1]!)
-      return
-    }
-    if (subSegs.length === 2 && subSegs[0] === 'connections' && method === 'DELETE') {
-      await handleUnbind(req, res, deps, pool, subSegs[1]!)
-      return
-    }
-    if (
-      subSegs.length === 3 &&
-      subSegs[0] === 'connections' &&
-      subSegs[2] === 'probe' &&
-      method === 'POST'
-    ) {
-      await handleProbe(req, res, deps, pool, subSegs[1]!)
-      return
-    }
-    throw new HttpError(404, 'NOT_FOUND', 'unknown declarative connector route')
+    const run = matchDeclarativeAction(req, res, deps, pool, subSegs, method)
+    const user = await requireAuth(req, deps.jwtSecret)
+    await run(Number(user.id))
   } catch (err) {
     throw toHttp(err)
   }
+}
+
+// Only route shape is checked here. Connection ownership and input checks run after authentication.
+function matchDeclarativeAction(
+  req: IncomingMessage,
+  res: ServerResponse,
+  deps: CommercialHttpDeps,
+  pool: Pool,
+  subSegs: string[],
+  method: string,
+): (userId: number) => Promise<void> {
+  if (subSegs.length === 1 && subSegs[0] === 'catalog' && method === 'GET') {
+    return userId => handleCatalog(userId, res, pool)
+  }
+  if (subSegs.length === 1 && subSegs[0] === 'management' && method === 'GET') {
+    return userId => handleManagement(userId, res, pool)
+  }
+  if (subSegs.length === 1 && subSegs[0] === 'bind' && method === 'POST') {
+    return userId => handleBind(userId, req, res, deps, pool)
+  }
+  if (
+    subSegs.length === 2 &&
+    subSegs[0] === 'oauth' &&
+    subSegs[1] === 'start' &&
+    method === 'POST'
+  ) {
+    return userId => handleOauthStart(userId, req, res, deps, pool)
+  }
+  if (subSegs.length === 1 && subSegs[0] === 'connections' && method === 'GET') {
+    return userId => handleList(userId, res, pool)
+  }
+  if (subSegs.length === 2 && subSegs[0] === 'connections' && method === 'PATCH') {
+    const id = subSegs[1]!
+    return userId => handleRename(userId, req, res, pool, id)
+  }
+  if (subSegs.length === 2 && subSegs[0] === 'connections' && method === 'DELETE') {
+    const id = subSegs[1]!
+    return userId => handleUnbind(userId, res, pool, id)
+  }
+  if (
+    subSegs.length === 3 &&
+    subSegs[0] === 'connections' &&
+    subSegs[2] === 'probe' &&
+    method === 'POST'
+  ) {
+    const id = subSegs[1]!
+    return userId => handleProbe(userId, res, deps, pool, id)
+  }
+  throw new HttpError(404, 'NOT_FOUND', 'unknown declarative connector route')
 }

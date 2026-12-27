@@ -1,29 +1,29 @@
 import type { PublicModel } from "./types";
 
-/**
- * Engines driven in forced-unattended mode (`EngineCapabilities.permissionModel === 'forced-unattended'`).
- * Interactive single-step tool permission prompts do not reach these runtimes; platform safety rails remain active.
- */
-export const FORCED_UNATTENDED_ENGINES: ReadonlySet<string> = new Set([
-  "antigravity",
-  "grok",
-  "zcode",
-  "pi",
-]);
+type Engine = NonNullable<PublicModel["engine"]>;
+type EngineHints = {
+  forcedUnattended?: true;
+  textOnly?: true;
+  swarm?: true;
+};
 
-/**
- * Engines whose prompt pipeline is strictly text-only (`EngineCapabilities.multimodalInput === 'text-only'`),
- * replacing binary image blocks with text placeholders before execution without native image-file vision.
- *
- * Antigravity is intentionally excluded: web uploads are passed as saved local image paths read natively by
- * Antigravity's multimodal `read_file` tool (and remote Antigravity supports native multimodal blocks when
- * `supports_vision: true`), so Antigravity models rely on their catalog `supports_vision` flag (e.g. `true`
- * for Gemini 4 / Claude 5.5 / Orchestrator, `false` for `antigravity-gpt-oss-120b`).
- */
-export const TEXT_ONLY_MULTIMODAL_ENGINES: ReadonlySet<string> = new Set([
-  "grok",
-  "zcode",
-]);
+// Browser-side presentation only. A new catalog engine must explicitly choose
+// its hints; none of these grant execution or override the model's vision flag.
+const ENGINE_HINTS: Record<Engine, EngineHints> = {
+  ccb: {},
+  codex: {},
+  cursor: {},
+  // Both local read_file and remote multimodal input follow supports_vision.
+  antigravity: { forcedUnattended: true, swarm: true },
+  grok: { forcedUnattended: true, textOnly: true },
+  zcode: { forcedUnattended: true, textOnly: true },
+  pi: { forcedUnattended: true },
+};
+
+export function engineUiHints(engine?: string): Readonly<EngineHints> | undefined {
+  return typeof engine === "string" && Object.hasOwn(ENGINE_HINTS, engine)
+    ? ENGINE_HINTS[engine as Engine] : undefined;
+}
 
 export const IMAGE_CAPABILITY_NOTICE_TEXT =
   "当前模型不支持原生图片输入，发送后图片将被文字占位，建议切换支持视觉的模型";
@@ -49,7 +49,7 @@ export function isForcedUnattendedModel(
   fallbackModelId?: string | null,
 ): boolean {
   const engine = model?.engine ?? inferEngineFromModelId(model?.id ?? fallbackModelId);
-  return Boolean(engine && FORCED_UNATTENDED_ENGINES.has(engine));
+  return engineUiHints(engine)?.forcedUnattended === true;
 }
 
 export function modelLacksNativeImageInput(
@@ -58,6 +58,5 @@ export function modelLacksNativeImageInput(
 ): boolean {
   if (model?.supports_vision === false) return true;
   const engine = model?.engine ?? inferEngineFromModelId(model?.id ?? fallbackModelId);
-  if (engine && TEXT_ONLY_MULTIMODAL_ENGINES.has(engine)) return true;
-  return false;
+  return engineUiHints(engine)?.textOnly === true;
 }

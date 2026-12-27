@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { paths } from './paths.js'
+import { managedRuntimeFlag, storagePolicyHomes } from './storageRuntimeSettings.js'
 
 export const MEMORY_TURN_POLICY_TTL_MS = 120_000
 export const MEMORY_TURN_POLICY_REFRESH_MS = 60_000
@@ -52,6 +53,10 @@ export const DEFAULT_MEMORY_SEARCH_POLICY: MemoryTurnPolicyDecision = {
 
 const IGNORE_MEMORY_RE =
   /(?:忽略|不要|不用|无需|禁止|不需要|不再).{0,16}(?:历史|记忆|过去|旧(?:会话|信息))|(?:从头|重新|全新)开始|新开会话不要加载记忆|ignore.{0,16}(?:history|memory)|forget.{0,16}(?:history|memory)|start (?:over|fresh)/iu
+// Do not match standalone negated tasks ('不用改之前的代码'). A denial
+// takes precedence even when another clause asks to continue earlier work.
+const SKIP_PREVIOUS_RE =
+  /(?:忽略|不(?:要|用|需|必|参考|调用|沿用|采用|依赖|使用)|别(?:再)?(?:用|参考|沿用|调用|采用|看|读|查|加载)|禁止).{0,10}(?:记忆|历史|(?:之前|上次|以前|过往|以往|既有|保存|原来|之前保存|我的|长期|旧)(?:的)?(?:偏好|习惯|要求|约定|对话|聊天|会话|记录|资料|上下文))|\b(?:ignore|without|do not|don['’]t|never|skip).{0,24}\b(?:history|memor(?:y|ies)|(?:my|past|last|previous|prior|saved|earlier|old) (?:preferences?|habits?|context|conversations?|chats?|records?|instructions?))\b/iu
 const CONTINUITY_RES = [
   // Explicit references to prior work or stored user facts.
   /(?:之前|上次)(?:的)?(?:会话|讨论|决定|任务|结果|建议|方案)|过去(?:的)?(?:会话|讨论|决定)|(?:你)?还记得|回忆(?:一下)?(?:我们|我之前|上次)/u,
@@ -79,8 +84,9 @@ export function classifyMemoryTurnPolicy(
   userText: string,
   channel?: string,
 ): MemoryTurnPolicyDecision {
+  if (IGNORE_MEMORY_RE.test(userText) || SKIP_PREVIOUS_RE.test(userText))
+    return { allowed: false, reason: 'explicit_ignore' }
   if (channel === 'cron') return { allowed: true, reason: 'trusted_cron' }
-  if (IGNORE_MEMORY_RE.test(userText)) return { allowed: false, reason: 'explicit_ignore' }
   if (CONTINUITY_RES.some((pattern) => pattern.test(userText)))
     return { allowed: true, reason: 'explicit_continuity' }
   return { ...DEFAULT_MEMORY_SEARCH_POLICY }
@@ -97,7 +103,7 @@ export function inheritMemoryTurnPolicy(
 }
 
 export function resolveMemoryTurnPolicyRoot(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = storagePolicyHomes(),
   loadedHome: string = paths.home,
   markerExists: (path: string) => boolean = existsSync,
   durableFallback: string = MANAGED_AGENT_OPENCLAUDE_HOME,
@@ -190,7 +196,7 @@ export async function clearMemoryTurnPolicy(sessionKey: string): Promise<void> {
 
 export function isManagedAgentRuntime(
   markerExists: (path: string) => boolean = existsSync,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): boolean {
-  return env.OC_MANAGED_AGENT_RUNTIME === '1' || markerExists('/run/oc/claude-config')
+  return managedRuntimeFlag(env) || markerExists('/run/oc/claude-config')
 }

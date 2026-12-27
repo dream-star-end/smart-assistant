@@ -1912,3 +1912,137 @@ describe("OCV5-798 — Codex speed tiers & credit budget", () => {
     }
   });
 });
+
+test("OCV5-1645: pinned Codex execution survives a delayed native ACK; rollback reuses the same runner", async () => {
+  const { withTurnStream } = await import("../engine/turnStreamOwner.js");
+  const { codexTurnProgram } = await import("../engine/codexTurnProgram.js");
+  const { CcbMessageParser } = await import("../ccbMessageParser.js");
+  const h = makeHarness({}, (p, req) => {
+    if (req.method === "initialize") p.respondTo(req.id, {});
+    if (req.method === "thread/start") p.respondTo(req.id, { thread: { id: "thr-new-1" } });
+  });
+  const calls: string[] = [];
+  const owner = makeTotals();
+  const hot = await withTurnStream(owner, CcbMessageParser, async () => beginTurn(h, {
+    requestId: "new", sessionTotals: owner, input: [
+      { type: "text", text: "here" },
+      { type: "image", source: { type: "base64", media_type: "image/png", data: "AQ==" } },
+    ],
+  }), {
+    images: urls => { calls.push("images"); return codexTurnProgram.images(urls); },
+    complete: attempt => { calls.push("ack"); return codexTurnProgram.complete(attempt); },
+  });
+  const start = await waitForRequest(h, "turn/start");
+  assert.deepEqual(calls, ["images"]);
+  assert.ok(JSON.stringify(start.params).includes("data:image/png;base64,AQ=="));
+  h.proc().respondTo(start.id, { turn: { id: "t-new" } });
+  await waitFor(() => calls.length === 2);
+  h.proc().notify("turn/completed", { turn: { id: "t-new", status: "completed" } });
+  assert.equal((await hot.summary)?.isError, false);
+  const boot = beginTurn(h, { requestId: "boot", sessionTotals: owner });
+  const starts = () => h.proc().written.filter(r => r.method === "turn/start");
+  await waitFor(() => starts().length === 2);
+  h.proc().respondTo(starts()[1]!.id, { turn: { id: "t-boot" } });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  h.proc().notify("turn/completed", { turn: { id: "t-boot", status: "completed" } });
+  assert.equal((await boot.summary)?.isError, false);
+  assert.deepEqual(calls, ["images", "ack"]);
+  assert.equal(starts().length, 2);
+  assert.equal(h.spawnCalls.length, 1);
+  assert.deepEqual(h.billing.map(b => b.requestId), ["new", "boot"]);
+  assert.equal(owner.turns, 2);
+});
+
+test("OCV5-1645: Stop before a hot ACK interrupts that native id exactly once, without a second turn/start", async () => {
+  const { withTurnStream } = await import("../engine/turnStreamOwner.js");
+  const { codexTurnProgram } = await import("../engine/codexTurnProgram.js");
+  const { CcbMessageParser } = await import("../ccbMessageParser.js");
+  const h = makeHarness({}, (p, req) => {
+    if (req.method === "initialize" || req.method === "turn/interrupt") p.respondTo(req.id, {});
+    if (req.method === "thread/start") p.respondTo(req.id, { thread: { id: "thr-new-1" } });
+  });
+  const owner = makeTotals();
+  const turn = await withTurnStream(owner, CcbMessageParser, async () =>
+    beginTurn(h, { requestId: "hot-stop", sessionTotals: owner }), codexTurnProgram);
+  const start = await waitForRequest(h, "turn/start");
+  const p = h.proc();
+  closeOnSignal(p);
+  assert.equal(h.adapter.interrupt(), true);
+  p.respondTo(start.id, { turn: { id: "late-ack" } });
+  const stop = await waitForRequest(h, "turn/interrupt");
+  assert.deepEqual(stop.params, { threadId: "thr-new-1", turnId: "late-ack" });
+  p.notify("turn/completed", { turn: { id: "late-ack", status: "interrupted" } });
+  assert.equal((await turn.summary)?.stopReason, "interrupted");
+  assert.equal(p.written.filter(r => r.method === "turn/start").length, 1);
+  assert.equal(p.written.filter(r => r.method === "turn/interrupt").length, 1);
+  assert.deepEqual(h.billing.map(b => b.requestId), ["hot-stop"]);
+  assert.equal(h.billing[0]?.terminalCode, "USER_CANCELLED");
+});
+
+test("OCV5-1645: a hot attempt drains tool handlers before releasing its owner and rejects malformed ACKs", async () => {
+  const { codexTurnProgram } = await import("../engine/codexTurnProgram.js");
+  let release!: () => void;
+  const tool = new Promise<void>(resolve => { release = resolve; });
+  const order: string[] = [];
+  const attempt = {
+    reply: { turn: { id: "one" } },
+    completed: Promise.resolve({ status: "completed" }),
+    handlers: new Set([tool]),
+    accepted: (id: string) => { order.push(id); },
+    drained: () => { order.push("drained"); },
+  };
+  await assert.rejects(codexTurnProgram.complete({ ...attempt, reply: {} }), /did not return turn.id/);
+  const end = codexTurnProgram.complete(attempt);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.deepEqual(order, ["one"]);
+  release();
+  assert.equal((await end).turnId, "one");
+  assert.deepEqual(order, ["one", "drained"]);
+});
+
+test("OCV5-1645: a pinned turn keeps ownership of a second tool completion arriving during drain", async () => {
+  const { withTurnStream } = await import("../engine/turnStreamOwner.js");
+  const { codexTurnProgram } = await import("../engine/codexTurnProgram.js");
+  const { CcbMessageParser } = await import("../ccbMessageParser.js");
+  const h = makeHarness();
+  const totals = makeTotals();
+  const runner = h.adapter["kernel"];
+  const handle = runner["handleItemCompleted"].bind(runner);
+  const release: Array<() => void> = [];
+  // Hold just the async I/O boundary. Real notifications still register and
+  // remove the handlers, and the real parser builds both tool results.
+  runner["handleItemCompleted"] = async item => {
+    await new Promise<void>(resolve => release.push(resolve));
+    await handle(item);
+  };
+  const turn = await withTurnStream(totals, CcbMessageParser, async () =>
+    beginTurn(h, { requestId: "draining", sessionTotals: totals }), codexTurnProgram);
+  await waitForRequest(h, "turn/start");
+  const p = h.proc();
+  const tid = { threadId: "thr-new-1", turnId: "turn-1" };
+  const finish = (id: string) => p.notify("item/completed", {
+    ...tid, item: { id, type: "commandExecution", aggregatedOutput: id, exitCode: 0 },
+  });
+  try {
+    for (const id of ["first", "late"]) {
+      p.notify("item/started", { ...tid, item: { id, type: "commandExecution", command: "echo " + id } });
+    }
+    finish("first");
+    p.notify("turn/completed", { threadId: tid.threadId, turn: { id: tid.turnId, status: "completed" } });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    finish("late");
+    assert.equal(release.length, 2);
+    release[0]!();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.equal(h.billing.length, 0, "must not settle while the late tool is still running");
+    assert.equal(turn.finalized, false);
+    release[1]!();
+    const summary = await turn.summary;
+    assert.deepEqual(summary?.tools.map(t => t.output), ["first", "late"]);
+    assert.equal(h.events.filter(e => e.kind === "tool_result_detected").length, 2);
+    assert.deepEqual(h.billing.map(b => b.requestId), ["draining"]);
+    assert.equal(totals.turns, 1);
+  } finally {
+    for (const done of release) done();
+  }
+});

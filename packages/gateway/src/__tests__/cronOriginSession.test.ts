@@ -14,6 +14,18 @@ import {
   resolveCronOriginStampRequest,
 } from '../cronOriginSession.js'
 
+import * as origin from '../contracts/originWebchatSession.js'
+import * as duties from '../contracts/assistantDuty.js'
+import { ASSISTANT_DUTY_PREFIX, REPORT_PREFIX } from '../cronTypes.js'
+
+it('keeps old scheduler APIs bound to the same origin parser and duty namespaces', () => {
+  assert.equal(parseOriginWebchatSessionKey, origin.parseOriginWebchatSessionKey)
+  assert.equal(isCronIsolatedSessionKey, origin.isCronIsolatedSessionKey)
+  assert.equal(ASSISTANT_DUTY_PREFIX, duties.ASSISTANT_DUTY_PREFIX)
+  assert.equal(REPORT_PREFIX, duties.REPORT_PREFIX)
+  assert.equal(REPORT_PREFIX, 'oc-assistant-duty-report-')
+})
+
 describe('parseOriginWebchatSessionKey', () => {
   it('accepts webchat dm keys and keeps peerId', () => {
     const key = 'agent:main:webchat:dm:webmt3uvt2lh1ex2t'

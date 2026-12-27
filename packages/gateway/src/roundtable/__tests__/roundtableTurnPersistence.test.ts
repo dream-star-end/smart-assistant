@@ -1,3 +1,5 @@
+import { persistServerAuthoredTurnOutcome } from '../../sessionTurnOutcome.js'
+import { failClosedOnRunningCasMiss } from '../../turnDispatchInbox.js'
 import assert from 'node:assert/strict'
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -104,6 +106,7 @@ function makeHarness(opts: {
   }
 
   const sessions = {
+    persistServerAuthoredTurnOutcome,
     beginExternalTurn: (
       s: AgentSession,
       turnOpts?: { queueTurn?: boolean; clientMessageId?: string },
@@ -124,6 +127,7 @@ function makeHarness(opts: {
   }
 
   const inboundHost = {
+    _failClosedOnRunningCasMiss: failClosedOnRunningCasMiss,
     sessions,
     log,
     _runLog: {

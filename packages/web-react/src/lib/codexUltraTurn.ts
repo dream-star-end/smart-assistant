@@ -1,5 +1,5 @@
-import { isCodexManagedProbeModel } from '@openclaude/protocol/browser'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { supportsTurnEffort } from './turnEffortCapabilities'
 
 /** Display-only handle to one server offer. Not a grant or a PreferenceEffort.
  * Until the online worker is certified no public session supplies an offer. */
@@ -8,7 +8,7 @@ export type UltraOffer = Readonly<{ id: string; session: string; model: string; 
 export type UltraPicker = { model: string; active: boolean; select: (value: boolean) => void }
 
 export function supportsUltraContext(context: Context) {
-  return isCodexManagedProbeModel(context.model) && context.engine === 'codex' &&
+  return supportsTurnEffort({ id: context.model, engine: context.engine }, 'managedProbe') &&
     context.standardSpeed && (context.mode === 'team' || context.mode === 'swarm')
 }
 

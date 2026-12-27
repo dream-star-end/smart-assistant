@@ -13,13 +13,14 @@
  * Non-integers (including 2.9) fall back; they are not floored.
  */
 
+import { delegateCapacitySettings, delegatePerParentLimit } from './settings/sessionPolicy.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
 
 export const DELEGATE_MAX_CONCURRENT_DELEGATIONS = 6
 export const DELEGATE_REVIEW_RESERVED_SLOTS = 1
 export const DELEGATE_MAX_PER_PARENT_DEFAULT = 4
 
-function parseDelegateEnvInt(name: string, min: number, fallback: number): number {
+function parseDelegateEnvInt(name: keyof ReturnType<typeof delegateCapacitySettings>, min: number, fallback: number): number {
   const hot = runtimeConfigClient.getRuntimeValue(name)
   if (typeof hot === 'number') {
     return Number.isInteger(hot) && hot >= min ? hot : fallback
@@ -31,7 +32,7 @@ function parseDelegateEnvInt(name: string, min: number, fallback: number): numbe
       return Number.isInteger(parsedHot) && parsedHot >= min ? parsedHot : fallback
     }
   }
-  const trimmed = process.env[name]?.trim()
+  const trimmed = delegateCapacitySettings()[name]?.trim()
   if (!trimmed) return fallback
   const raw = Number(trimmed)
   if (!Number.isInteger(raw)) return fallback
@@ -74,7 +75,7 @@ export function getDelegateMaxPerParent(): number {
       ? Math.floor(parsedHot)
       : DELEGATE_MAX_PER_PARENT_DEFAULT
   }
-  const raw = Number(process.env.OPENCLAUDE_DELEGATE_MAX_PER_PARENT)
+  const raw = Number(delegatePerParentLimit())
   return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : DELEGATE_MAX_PER_PARENT_DEFAULT
 }
 

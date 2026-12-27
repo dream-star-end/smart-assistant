@@ -6,20 +6,13 @@
  * Architecture guardrail: L1 shared protocol module (`scope: ["master", "remote-relay"]`,
  * `authorities: ["crypto"]`). Must NOT value-import internal workspace packages.
  */
+import { instanceRunDir, instanceStateDir } from '../configRegistry/instanceDirectories.js'
 import { timingSafeEqual } from 'node:crypto'
 import type { InferenceServiceTier, PlatformReasoningEffort } from '@openclaude/protocol'
 
-/**
- * OCV5-1166: instance roots default to the legacy selfhost layout and can be relocated with the
- * registered L0 env keys `OC_RUN_DIR` / `OC_STATE_DIR` (same semantics as `configRegistry/instancePaths.ts`;
- * inlined because this L6 `remote-relay` module must not depend on `platform-config`).
- */
-function instanceRoot(raw: string | undefined, fallback: string): string {
-  const v = raw?.trim()
-  return v?.startsWith('/') && v.length > 1 ? v.replace(/\/+$/, '') : fallback
-}
-const RELAY_RUN_DIR = instanceRoot(process.env.OC_RUN_DIR, '/run/openclaude-v5-selfhost')
-const RELAY_STATE_DIR = instanceRoot(process.env.OC_STATE_DIR, '/var/lib/openclaude-v5-selfhost')
+// Keep module-load path constants. Only the pure L1 roots are shared with Master.
+const RELAY_RUN_DIR = instanceRunDir()
+const RELAY_STATE_DIR = instanceStateDir()
 
 export const DEFAULT_REMOTE_RELAY_ACTIVE_SOCKET =
   `${RELAY_RUN_DIR}/remote-relay-active.sock`

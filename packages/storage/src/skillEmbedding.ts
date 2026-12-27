@@ -18,17 +18,11 @@ import { createHash } from 'node:crypto'
 import {
   type EmbeddingProvider,
   type EmbeddingProviderConfig,
-  GEMINI_EMBEDDING_2_DIMENSIONS,
-  GEMINI_EMBEDDING_2_MODEL,
-  GEMINI_EMBEDDING_BASE_URL,
-  OPENAI_EMBEDDING_BASE_URL,
-  OPENAI_LARGE_EMBEDDING_DIMENSIONS,
-  OPENAI_LARGE_EMBEDDING_MODEL,
   createEmbeddingProvider,
-  defaultEmbeddingBatchSize,
 } from './embedding.js'
+import { DASHSCOPE_COMPAT_BASE, skillEmbeddingConfigFromEnv } from './embeddingSettings.js'
 
-const DASHSCOPE_COMPAT_BASE = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+export { skillEmbeddingConfigFromEnv }
 
 export interface SkillEmbedMeta {
   name: string
@@ -49,78 +43,6 @@ export interface RankedSkill {
 }
 
 // ── Provider (dedicated singleton) ───────────────
-
-function parseDim(value: string | undefined, fallback: number): number {
-  if (value === undefined) return fallback
-  if (!/^\d+$/.test(value.trim())) return fallback
-  const n = Number(value.trim())
-  return Number.isInteger(n) && n > 0 ? n : fallback
-}
-
-function cleanApiKey(value: string | null | undefined): string {
-  const key = (value ?? '').trim()
-  if (!key || /[\r\n\0]/.test(key)) return ''
-  return key
-}
-
-/**
- * Skill embedding config.
- *
- * When unpinned (no SKILL_EMBEDDING_MODEL / SKILL_EMBEDDING_BASE_URL), priority is:
- *   1. Gemini (`gemini-embedding-2`, 1536d on generativelanguage.googleapis.com)
- *   2. OpenAI (`text-embedding-3-large`, 1024d on api.openai.com)
- *   3. DashScope (`text-embedding-v4`, 1024d on dashscope.aliyuncs.com)
- *
- * When `opts` includes `geminiApiKey` or `openAiApiKey`, that value is the only
- * authority for that provider: explicit null or blank (e.g. pool has members but
- * none are usable) does not fall back to env. The env key is read only when the
- * override property is omitted.
- */
-export function skillEmbeddingConfigFromEnv(
-  env: NodeJS.ProcessEnv = process.env,
-  opts: { geminiApiKey?: string | null; openAiApiKey?: string | null } = {},
-): EmbeddingProviderConfig {
-  const geminiKey = Object.prototype.hasOwnProperty.call(opts, 'geminiApiKey')
-    ? cleanApiKey(opts.geminiApiKey)
-    : cleanApiKey(env.GEMINI_API_KEY)
-  const openAiKey = Object.prototype.hasOwnProperty.call(opts, 'openAiApiKey')
-    ? cleanApiKey(opts.openAiApiKey)
-    : cleanApiKey(env.OPENAI_API_KEY)
-  const pinned = env.SKILL_EMBEDDING_MODEL !== undefined || env.SKILL_EMBEDDING_BASE_URL !== undefined
-  const rawDimensions = env.SKILL_EMBEDDING_DIMENSIONS
-  if (geminiKey && !pinned) {
-    return {
-      provider: 'gemini',
-      model: GEMINI_EMBEDDING_2_MODEL,
-      dimensions: parseDim(rawDimensions, GEMINI_EMBEDDING_2_DIMENSIONS),
-      apiKey: geminiKey,
-      baseUrl: GEMINI_EMBEDDING_BASE_URL,
-      batchSize: defaultEmbeddingBatchSize(GEMINI_EMBEDDING_BASE_URL),
-      timeoutMs: 3000,
-    }
-  }
-  if (openAiKey && !pinned) {
-    return {
-      provider: 'openai',
-      model: OPENAI_LARGE_EMBEDDING_MODEL,
-      dimensions: parseDim(rawDimensions, OPENAI_LARGE_EMBEDDING_DIMENSIONS),
-      apiKey: openAiKey,
-      baseUrl: OPENAI_EMBEDDING_BASE_URL,
-      batchSize: defaultEmbeddingBatchSize(OPENAI_EMBEDDING_BASE_URL),
-      timeoutMs: 3000,
-    }
-  }
-  const baseUrl = env.SKILL_EMBEDDING_BASE_URL ?? DASHSCOPE_COMPAT_BASE
-  return {
-    provider: 'openai', // OpenAI-compatible wire format; real backend tracked via skillEmbeddingBackendId()
-    model: env.SKILL_EMBEDDING_MODEL ?? 'text-embedding-v4',
-    dimensions: parseDim(rawDimensions, 1024),
-    apiKey: env.SKILL_EMBEDDING_API_KEY ?? env.DASHSCOPE_API_KEY ?? '',
-    baseUrl,
-    batchSize: defaultEmbeddingBatchSize(baseUrl),
-    timeoutMs: 3000, // interactive path — fail fast to keyword fallback
-  }
-}
 
 /**
  * Stable identity of the embedding backend, for cache namespacing.

@@ -1,4 +1,5 @@
 import type { SwarmSnapshot } from "@openclaude/protocol/browser";
+import { engineUiHints } from "../engineCapabilityHints";
 import type { ChatMessage } from "./model";
 import { extractSwarmSnapshotFromMessage } from "./swarmBoardEvidence";
 export { extractSwarmSnapshotFromMessage, isSwarmActive } from "./swarmBoardEvidence";
@@ -32,7 +33,7 @@ export function isAntigravityModelForUi(
 ): boolean {
   if (!modelId) return false;
   const hit = models?.find((m) => m.id === modelId);
-  if (hit?.engine) return hit.engine === "antigravity";
+  if (hit?.engine) return engineUiHints(hit.engine)?.swarm === true;
   return /^antigravity-/i.test(modelId);
 }
 

@@ -52,6 +52,9 @@ function spool() {
 }
 const noSleep = async () => {}
 
+const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
+GatewayRuntimeState.installFeaturePorts()
+
 describe('container output assets → master', () => {
   beforeEach(() => _resetOutputAssetSpoolThrottleForTest())
 

@@ -1,7 +1,7 @@
 /** Selfhost-only, before migrations/schedulers. Empty installations have no broker dependency. */
 import { createHash, randomBytes } from "node:crypto"
 import { lstat, readFile, realpath } from "node:fs/promises"
-import { createConnection } from "node:net"
+import { readStartupDecision } from "../../transport/startupDecision.js"
 import type { Pool } from "pg"
 import {
   BOOT_DOMAIN, SINGLE_SELF, requireProof, validateBindings, verifyDecision,
@@ -46,27 +46,7 @@ async function broker(request: BootRequest): Promise<{ body: string; signature: 
   const st = await lstat(BROKER)
   requireProof(st.isSocket() && st.uid === 0 && !(st.mode & 0o077) &&
     await realpath(BROKER) === BROKER, "untrusted local broker")
-  return new Promise((resolve, reject) => {
-    const socket = createConnection({ path: BROKER })
-    const timer = setTimeout(() => socket.destroy(new Error("move authority unavailable")), 45_000)
-    const chunks: Buffer[] = []
-    let total = 0
-    socket.on("connect", () => socket.write(JSON.stringify(request) + "\n"))
-    socket.on("data", (chunk: Buffer) => {
-      total += chunk.length
-      if (total > 8192) socket.destroy(new Error("oversize startup decision"))
-      else chunks.push(chunk)
-    })
-    socket.on("error", reject)
-    socket.on("end", () => {
-      try { resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))) }
-      catch { reject(new Error("invalid startup response")) }
-    })
-    socket.on("close", () => {
-      clearTimeout(timer)
-      reject(new Error("move authority disconnected"))
-    })
-  })
+  return readStartupDecision(BROKER, request)
 }
 
 const HEADER = `SELECT b.receipt_sha256 AS receipt,b.approval,b.user_count AS count,

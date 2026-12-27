@@ -1,3 +1,4 @@
+import { boxTurnSettings } from './settings/sessionPolicy.js'
 import type { EngineAdapter, EngineTurnRun, TurnParams } from './engine/engineAdapter.js'
 import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import type { TurnSummary } from './engine/engineEvents.js'
@@ -32,7 +33,7 @@ export function withinIdleBudget<T>(promise: Promise<T>, ms: number): Promise<T 
   ]).finally(() => clearTimeout(timer))
 }
 
-export function boxIdleTurnTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+export function boxIdleTurnTimeoutMs(env: NodeJS.ProcessEnv = boxTurnSettings()): number {
   const raw = Number(env.OC_BOX_IDLE_TURN_TIMEOUT_MS)
   return Number.isSafeInteger(raw) && raw >= 10_000 && raw <= 900_000 ? raw : BOX_IDLE_TURN_TIMEOUT_MS
 }

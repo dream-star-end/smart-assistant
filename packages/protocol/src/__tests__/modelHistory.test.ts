@@ -17,6 +17,20 @@ import {
   normalizeMessageReplyQuote,
 } from '../messageReply.js'
 
+test('history budgets distinguish runner-owned null from missing or malformed values', () => {
+  for (const [engine, window, reserved] of [
+    ['ccb', 200000, 33256], ['codex', 258400, 33256], ['grok', 258400, 33256],
+    ['cursor', 200000, 16256], ['antigravity', 200000, 16256],
+    ['zcode', 200000, 16256], ['pi', 500000, 16256],
+    ['constructor', null, 256], [['codex'] as never, null, 256],
+  ] as const) {
+    assert.equal(resolveModelHistoryContextWindow(null, engine), window)
+    assert.equal(resolveModelHistoryContextWindow(undefined, engine), null)
+    assert.equal(resolveModelHistoryContextWindow(123, engine), 123)
+    assert.equal(modelHistoryReservedTokens(engine), reserved)
+  }
+})
+
 test('CCB and Codex rebuilt history reserve proactive-compaction headroom', () => {
   assert.equal(modelHistoryReservedTokens('ccb'), 33_256)
   assert.equal(modelHistoryReservedTokens('codex'), 33_256)

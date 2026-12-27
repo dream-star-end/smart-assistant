@@ -1,5 +1,7 @@
+import { allowZcodeTestHook, zcodeHookCollector, zcodeHookNode } from '../settings/toolProcesses.js'
+import { mcpEndpointProbeSettings, memoryMcpLaunchSettings, baselineSkillsEnv, platformHome } from '../gatewayRuntimeSettings.js'
 import { delegateMcpBudgetEnvironment } from '../delegateMcpBudget.js'
-import { systemHelpEnvironment } from '../systemHelpEnvironment.js'
+import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { chmodSync, existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -8,7 +10,7 @@ import { type IdentityCompatRuntimeContext, identityCompatEnvironment } from '@o
 
 import { paths } from '@openclaude/storage'
 import { issueMcpCallerToken } from '../delegateContext.js'
-import { resolveMcpMemoryLaunch } from '../mcpMemoryEntry.js'
+import { resolveMcpMemoryLaunch } from './memoryMcpLaunch.js'
 import {
   OPENCLAUDE_REMOTE_MCP_CODEX_ID,
   buildRemoteMcpBridgeEnv,
@@ -65,9 +67,9 @@ function trustedRootOwnedFile(path: string): boolean {
 }
 
 function resolveHookCollector(): string | null {
-  const override = process.env.OC_ZCODE_HOOK_COLLECTOR_BIN?.trim()
+  const override = zcodeHookCollector()?.trim()
   if (override) {
-    if (process.env.OC_ZCODE_TEST_ALLOW_UNTRUSTED_HOOK === '1' && existsSync(override))
+    if (allowZcodeTestHook() && existsSync(override))
       return override
     return trustedRootOwnedFile(override) ? override : null
   }
@@ -84,12 +86,13 @@ export function createZcodePlatformArtifacts(
   const contextDir = mkdtempSync(CONTEXT_PREFIX)
   chmodSync(contextDir, 0o700)
   try {
-    const openclaudeHome = process.env.OPENCLAUDE_HOME?.trim() || paths.home
+    const openclaudeHome = platformHome()?.trim() || paths.home
     const databaseFile = durableDatabasePath(openclaudeHome)
     const config: Record<string, unknown> = {}
     const advertisedMcpTools: string[] = []
 
-    const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
+    const launchEnv = memoryMcpLaunchSettings()
+    const mcpLaunch = resolveMcpMemoryLaunch(input.claudeCodePath, { fallback: 'node-tsx', env: launchEnv })
     if (mcpLaunch && input.gatewayToken) {
       const tokenFile = join(contextDir, 'gateway-token')
       const delegateContextFile = join(contextDir, 'delegate-context')
@@ -117,9 +120,7 @@ export function createZcodePlatformArtifacts(
         OPENCLAUDE_DELEGATE_CONTEXT_FILE: delegateContextFile,
         OPENCLAUDE_DELEGATION_DEPTH: String(input.delegationDepth),
         OPENCLAUDE_ENGINE: 'zcode',
-        ...(process.env.OPENCLAUDE_BASELINE_SKILLS_DIR
-          ? { OPENCLAUDE_BASELINE_SKILLS_DIR: process.env.OPENCLAUDE_BASELINE_SKILLS_DIR }
-          : {}),
+        ...baselineSkillsEnv(),
         ...(input.skillEvalMode ? { OPENCLAUDE_SKILL_EVAL_MODE: '1' } : {}),
         ...(input.skillEvalExclude
           ? { OPENCLAUDE_SKILL_EVAL_EXCLUDE: input.skillEvalExclude }
@@ -141,7 +142,7 @@ export function createZcodePlatformArtifacts(
         },
       }
       if (!input.skillEvalMode) {
-        const probeEnv: NodeJS.ProcessEnv = { ...process.env, OPENCLAUDE_HOME: openclaudeHome }
+        const probeEnv: NodeJS.ProcessEnv = { ...mcpEndpointProbeSettings(), OPENCLAUDE_HOME: openclaudeHome }
         if (hasRemoteMcpBridgeEndpoint(probeEnv)) {
           const remoteLaunch = resolveMcpRemoteBridgeLaunch(input.claudeCodePath, { fallback: 'node-tsx' })
           if (remoteLaunch) {
@@ -149,7 +150,7 @@ export function createZcodePlatformArtifacts(
               type: 'stdio',
               command: remoteLaunch.command,
               args: remoteLaunch.args,
-              env: buildRemoteMcpBridgeEnv({ openclaudeHome, env: probeEnv }),
+              env: buildRemoteMcpBridgeEnv({ openclaudeHome }),
             }
           }
         }
@@ -162,11 +163,7 @@ export function createZcodePlatformArtifacts(
     const hookCollector = resolveHookCollector()
     let hookJournalFile: string | null = null
     if (hookCollector) {
-      const hookNode =
-        process.env.OC_ZCODE_TEST_ALLOW_UNTRUSTED_HOOK === '1' &&
-        process.env.OC_ZCODE_TEST_NODE_BIN?.trim()
-          ? process.env.OC_ZCODE_TEST_NODE_BIN.trim()
-          : '/usr/local/bin/node'
+      const hookNode = zcodeHookNode()
       hookJournalFile = join(contextDir, 'tool-events.jsonl')
       writePrivate(hookJournalFile, '')
       const hook = {

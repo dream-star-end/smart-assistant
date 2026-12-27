@@ -4,7 +4,7 @@
  *   - §4.2 Edge runtime proxy (`x-oc-site-edge-secret` timingSafeEqual + `x-oc-site-slug`)
  *   - §4.3 Public visitor checkout & payment callbacks (unauthenticated, rate-limited & verified)
  */
-import { timingSafeEqual } from 'node:crypto'
+import { timingSafeBufEqual } from '../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { RateLimitConfig } from '../middleware/rateLimit.js'
 import type { SitePayService } from '../site-pay/service.js'
@@ -14,7 +14,7 @@ import {
   parsePositiveCents,
 } from '../site-pay/types.js'
 import { authenticateActiveCommercialUser } from './activeUserAuth.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import { getBearerToken } from './authHelpers.js'
 import {
   type CommercialHttpDeps,
@@ -187,7 +187,7 @@ function timingSafeStringEqual(expected: string, provided: string): boolean {
   const a = Buffer.from(expected, 'utf8')
   const b = Buffer.from(provided, 'utf8')
   if (a.length !== b.length) return false
-  return timingSafeEqual(a, b)
+  return timingSafeBufEqual(a, b)
 }
 
 function verifyEdgeRuntimeAuth(
@@ -453,7 +453,7 @@ export async function tryDispatchSitePaySlugRoute(
     const isWriteMethod = method !== 'GET' && method !== 'HEAD'
     const user = isWriteMethod
       ? await authenticateSitePayWriteUser(req, deps)
-      : await requireAuth(req, deps.jwtSecret)
+      : await admitRequest('signed-in', req, deps)
     const userId = parsePositiveUserId(user.id)
     const service = requireSitePayService(deps)
 
@@ -542,7 +542,7 @@ export async function handleGetCreatorEarnings(
   deps: CommercialHttpDeps,
 ): Promise<void> {
   try {
-    const user = await requireAuth(req, deps.jwtSecret)
+    const user = await admitRequest('signed-in', req, deps)
     const userId = parsePositiveUserId(user.id)
     const service = requireSitePayService(deps)
     const result = await service.getCreatorEarnings(userId)

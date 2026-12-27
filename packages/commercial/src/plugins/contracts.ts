@@ -1,6 +1,6 @@
 import { extname } from 'node:path'
 import { normalizeHttpsOrigin } from '../connectors/outboundPolicy.js'
-import { canonicalSha256Hex } from '../connectors/spec/canonical.js'
+import { canonicalSha256Hex } from './contracts/artifactDigest.js'
 import {
   LITERATURE_HTTP_ORIGINS,
   LITERATURE_HTTP_STATE_FORMAT,

@@ -1,5 +1,5 @@
 /** 管理员查账：来源只解释流水，不参与结算。筛选选项与导出同源。 */
-import { LEDGER_REASONS, type LedgerReason } from '../billing/ledger.js'
+import { LEDGER_REASONS, type LedgerReason } from '../types/ledgerReasons.js'
 
 // 新增写侧原因时必须明确它是不是消费。退款冲销、旧周期结清、人工扣减不等于使用服务。
 const REASONS = {

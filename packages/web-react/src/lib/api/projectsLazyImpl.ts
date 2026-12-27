@@ -72,7 +72,7 @@ export const projectsLazyImpl = {
   listChatProjects: (a: AuthSession): Promise<ChatProject[]> =>
     jsonOrThrow<ListChatProjectsResponseContract>(
       callWithRefresh(a, (t) =>
-        fetch("/api/chat-projects", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/chat-projects", { credentials: "include", headers: bearerHeaders(t) }),
       ),
     ).then((b) => (b.projects || []) as ChatProject[]),
 
@@ -90,7 +90,7 @@ export const projectsLazyImpl = {
   mediaSign: (a: AuthSession, paths: string[]): Promise<MediaSignResult> =>
     jsonOrThrow<MediaSignResult>(
       callWithRefresh(a, (t) =>
-        fetch("/api/media-sign", {
+        fetchWithExecutionGuard("/api/media-sign", {
           method: "POST",
           credentials: "include",
           headers: bearerHeaders(t, true),
@@ -102,7 +102,7 @@ export const projectsLazyImpl = {
   getMySubscription: (a: AuthSession): Promise<MySubscription> =>
     jsonOrThrow<BillingSubscriptionMeResponseContract>(
       callWithRefresh(a, (t) =>
-        fetch("/api/subscription/me", { credentials: "include", headers: bearerHeaders(t) }),
+        fetchWithExecutionGuard("/api/subscription/me", { credentials: "include", headers: bearerHeaders(t) }),
       ),
     ).then((b) => ({
       planCode: b.data.subscription.plan_code,

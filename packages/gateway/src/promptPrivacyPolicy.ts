@@ -1,6 +1,6 @@
 /** Pure policy hashing: importing it never initializes storage paths or databases. */
 import { PROMPT_PRIVACY_MESSAGE, PROMPT_PRIVACY_UNAVAILABLE } from '@openclaude/protocol'
-export { promptPrivacyFingerprint } from './execEnv/promptPrivacyFingerprint.js'
+export { promptPrivacyFingerprint } from './contracts/enginePromptPrivacy.js'
 
 /** Only minted by the pre-submit policy read, never inferred from provider text. */
 export class PromptPrivacyUnavailableError extends Error {

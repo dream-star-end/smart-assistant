@@ -6,6 +6,7 @@
  * `this.x` reads/writes are unchanged. SkillHandlersHost lists exactly the Gateway members this code
  * touches (typed from the class itself).
  */
+import { skillRegressionSchedule } from './settings/sessionPolicy.js'
 import { resolveRuntimeExecutionAgent } from '@openclaude/storage'
 import { saveUserSkill } from './userSkillWrite.js'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
@@ -926,8 +927,7 @@ export async function _runSkillEval(
 
 export function _startSkillAutoRegression(this: SkillHandlersHost): void {
   // 检查间隔 1h(可 env 缩短供 e2e),真正执行按「距上次 ≥22h」判定 —— 每技能每日至多一轮。
-  const checkMs = Number(process.env.OC_SKILL_REGRESSION_CHECK_MS) || 60 * 60 * 1000
-  const minGapMs = Number(process.env.OC_SKILL_REGRESSION_MIN_GAP_MS) || 22 * 60 * 60 * 1000
+  const { checkMs, minGapMs } = skillRegressionSchedule()
   this._skillRegressionTimer = setInterval(() => {
     void this._skillAutoRegressionTick(minGapMs).catch((err) =>
       this.log.warn('skill auto-regression tick failed', {}, err),

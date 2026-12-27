@@ -21,7 +21,7 @@ import type {
   VerifyClaimResponse,
 } from "@openclaude/protocol/research";
 import { resolveEvidenceGrade } from "@openclaude/protocol/research";
-import { getResearchConfigPublic, type ResearchConfigPublic } from "../admin/researchConfig.js";
+import { getResearchConfigPublic, type ResearchConfigPublic } from "../db/researchConfigRead.js";
 import {
   CLAIM_MAX_CHARS,
   type EntailDetailedFn,

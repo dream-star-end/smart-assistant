@@ -3,6 +3,7 @@
  * use the same bounded foreground wait loop as `delegate-wait`. Identity/depth come from the
  * signed context file (gateway-issued), never from Shell env or CLI flags.
  */
+import { delegateContextFile } from './memoryRuntimeSettings.js'
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import {
@@ -47,9 +48,9 @@ export type DelegateCliArgs = {
 }
 
 export function readDelegateContextToken(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): { ok: true; token: string } | { ok: false; error: string } {
-  const file = env[DELEGATE_CONTEXT_FILE_ENV]?.trim()
+  const file = delegateContextFile(env)?.trim()
   if (!file) {
     return {
       ok: false,

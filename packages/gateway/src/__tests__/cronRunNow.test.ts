@@ -17,6 +17,8 @@ import { describe, it, beforeEach, after } from 'node:test'
 import * as assert from 'node:assert/strict'
 import type { CronTaskWebhookHost } from '../cronTaskWebhook.js'
 
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
 const { CronScheduler } = await import('../cron.js')
 const { handleCronApi, handleCronItem, handleCronRun, handleCronRuns } = await import('../cronTaskWebhook.js')
 const { paths } = await import('@openclaude/storage')

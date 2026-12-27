@@ -3,7 +3,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:os'
 import { isKnownTurnErrorCode, REMOTE_DRIVER_BACKEND } from '@openclaude/protocol'
-import { classifyRunError } from '../errorClassify.js'
+import { classifyRunError } from '../execEnv/errorClassify.js'
 import type { EngineAdapter, TurnParams } from './engineAdapter.js'
 import { engineFailureJournal, type FailureJournal } from './failureJournal.js'
 

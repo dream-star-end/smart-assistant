@@ -12,6 +12,8 @@ import { afterEach, describe, it } from 'node:test'
 const testHome = mkdtempSync(join(tmpdir(), 'oc-pmem-http-'))
 process.env.OPENCLAUDE_HOME = testHome
 
+const { installProjectInspection } = await import('../../projectContextPreview.js')
+installProjectInspection()
 const { handleTaskboardApi } = await import('../http.js')
 const { openTaskboardDb } = await import('../db/index.js')
 const { ProjectMemoryDir } = await import('@openclaude/storage')

@@ -1,3 +1,4 @@
+import type { CodexNativeSkill } from "@openclaude/protocol";
 import {
   getSkillFeaturedWeight,
   marketplaceCardToMetaInput,
@@ -24,6 +25,7 @@ export interface StoreSkillItem {
   version?: string;
   metaInput: SkillMetaInput;
   localSkill: SkillSummary | null;
+  personalSkill?: CodexNativeSkill;
   marketplaceCard: MarketplaceCard | null;
   installedRecord: MarketplaceInstalled | null;
   installed: boolean;
@@ -48,6 +50,7 @@ export function buildUnifiedCatalog(
   installedList: readonly MarketplaceInstalled[],
   optimisticInstalled: Readonly<Record<string, boolean>>,
   optimisticEnabled: Readonly<Record<string, boolean>>,
+  personalSkills: readonly CodexNativeSkill[] = [],
 ): StoreSkillItem[] {
   const installedMap = new Map<string, MarketplaceInstalled>();
   for (const inst of installedList) {
@@ -128,6 +131,36 @@ export function buildUnifiedCatalog(
         installCount: card?.installCount,
         official: card?.official,
       }),
+    });
+  }
+
+  // 已有的本地/市场安装保留原管理方式；独立技能不再生成同名安装入口。
+  // 插件附带技能随包管理，不能在这里作为独立技能再装一次。
+  for (const skill of personalSkills) {
+    const key = skill.name.toLowerCase();
+    if (skill.scope === "plugin" || merged.has(key) || installedMap.has(key)) continue;
+    const metaInput = { slug: skill.name, name: skill.name, description: skill.description };
+    const meta = resolveSkillCatalogMeta(metaInput);
+    merged.set(key, {
+      ...resolveMarketplaceSkillLifecycle(),
+      id: `personal:${skill.id}`,
+      slug: skill.name,
+      displayName: meta.displayName,
+      summary: skill.description || meta.summary,
+      category: meta.category,
+      tags: [],
+      metaInput,
+      personalSkill: skill,
+      localSkill: null,
+      marketplaceCard: null,
+      installedRecord: null,
+      installed: true,
+      enabled: skill.enabled,
+      writable: false,
+      isHub: false,
+      isCommunity: false,
+      isMine: true,
+      featuredScore: meta.featuredWeight,
     });
   }
 

@@ -414,6 +414,21 @@ describe('modelAuthority — 验签 + gateway 断言全集', () => {
     expectReject(() => consumer.consume(frame2, conn), 'model_mismatch')
   })
 
+  test('all non-CCB descriptors require signed request binding before engine-specific checks', () => {
+    const key = makeKey('mak1_bindings')
+    const consumer = makeConsumer(key)
+    const conn = consumer.newConnection()
+    for (const engine of ['codex', 'grok', 'cursor', 'zcode', 'antigravity', 'pi'] as const) {
+      const frame = mintFrame(key, {
+        connectionChallenge: conn.challenge,
+        engine,
+        billingRequestId: '0123456789abcdef0123456789abcdef',
+      })
+      frame.requestId = 'fedcba9876543210fedcba9876543210'
+      expectReject(() => consumer.consume(frame, conn), 'billing_request_mismatch')
+    }
+  })
+
   test('codex billingRequestId 必须与 server-owned frame.requestId 精确绑定', () => {
     const key = makeKey('mak1_a')
     const consumer = makeConsumer(key)

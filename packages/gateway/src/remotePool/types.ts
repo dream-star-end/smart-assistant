@@ -3,127 +3,26 @@
  * container lane, and `RemoteEngineAdapter`.
  */
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import {
-  REMOTE_DRIVER_BACKEND,
-  REMOTE_DRIVER_PROTOCOL_VERSION,
-  parseRemoteDriverExecutionBackend,
-  type RemoteControlReply,
-  type RemoteDriverAuthorityEngine,
-  type RemoteDriverExecutionBackend,
-  type RemoteDriverUsagePolicy,
-  type RemotePendingToolRequest,
-  type RemotePresentationItem,
-  type RemoteProbeSnapshot,
-  type RemoteReceiptV4,
-  type RemoteSecurityEvent,
+import type {
+  RemoteControlReply,
+  RemotePoolBinding,
+  RemoteDriverUsagePolicy,
+  RemotePendingToolRequest,
+  RemotePresentationItem,
+  RemoteProbeSnapshot,
+  RemoteReceiptV4,
+  RemoteSecurityEvent,
 } from '@openclaude/protocol'
 import type { Cc5FinanceTerminalOutcome } from '../cc5Finance.js'
 import type { RemoteNodeAdmissionReason, RemoteResourceCode } from '../remoteNodeMemory.js'
 
-const HEX64 = /^[a-f0-9]{64}$/
-const UUID_RE = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
+// Existing gateway imports and protocol consumers must see one implementation.
+export { assertRemotePoolBinding, remotePoolBackendOf, type RemotePoolBinding } from '@openclaude/protocol'
 
 export function remotePoolNeed(condition: unknown, code = 'REMOTE_POOL_CONTRACT_INVALID'): asserts condition {
   if (!condition) {
     throw new Error(code)
   }
-}
-
-export interface RemotePoolBinding {
-  readonly version: 4
-  readonly backendKind: typeof REMOTE_DRIVER_BACKEND
-  readonly operationId: string
-  readonly runId: string
-  readonly uid: string
-  readonly containerDbId: string
-  readonly dockerId: string
-  readonly sessionKey: string
-  readonly canonicalModel: string
-  readonly upstreamModel: string
-  readonly driverId: string
-  readonly engineId: string
-  readonly authorityEngine: RemoteDriverAuthorityEngine
-  readonly driverVersion: string
-  readonly driverDigest: string
-  readonly coreDigest: string
-  readonly probeFingerprint: string
-  readonly manifestSha256: string
-  readonly generation: string
-  readonly profileId: string
-  readonly authEpoch: string
-  readonly capability: string
-  readonly expiresAt: number
-}
-
-export function assertRemotePoolBinding(value: unknown): asserts value is RemotePoolBinding {
-  remotePoolNeed(value && typeof value === 'object' && !Array.isArray(value), 'REMOTE_POOL_BINDING_INVALID')
-  const v = value as Record<string, unknown>
-  remotePoolNeed(
-    v.version === REMOTE_DRIVER_PROTOCOL_VERSION &&
-      v.backendKind === REMOTE_DRIVER_BACKEND &&
-      typeof v.operationId === 'string' &&
-      UUID_RE.test(v.operationId) &&
-      typeof v.runId === 'string' &&
-      v.runId.length > 0 &&
-      typeof v.uid === 'string' &&
-      v.uid.length > 0 &&
-      typeof v.containerDbId === 'string' &&
-      v.containerDbId.length > 0 &&
-      typeof v.dockerId === 'string' &&
-      v.dockerId.length > 0 &&
-      typeof v.sessionKey === 'string' &&
-      v.sessionKey.length > 0 &&
-      typeof v.canonicalModel === 'string' &&
-      v.canonicalModel.length > 0 &&
-      typeof v.upstreamModel === 'string' &&
-      v.upstreamModel.length > 0 &&
-      typeof v.driverVersion === 'string' &&
-      v.driverVersion.length > 0 &&
-      typeof v.driverDigest === 'string' &&
-      HEX64.test(v.driverDigest) &&
-      typeof v.coreDigest === 'string' &&
-      HEX64.test(v.coreDigest) &&
-      typeof v.probeFingerprint === 'string' &&
-      HEX64.test(v.probeFingerprint) &&
-      typeof v.manifestSha256 === 'string' &&
-      HEX64.test(v.manifestSha256) &&
-      typeof v.capability === 'string' &&
-      HEX64.test(v.capability) &&
-      typeof v.expiresAt === 'number' &&
-      Number.isSafeInteger(v.expiresAt) &&
-      v.expiresAt > 0,
-    'REMOTE_POOL_BINDING_INVALID',
-  )
-  // Validate the embedded execution-backend identity fields via `@openclaude/protocol`.
-  parseRemoteDriverExecutionBackend({
-    kind: REMOTE_DRIVER_BACKEND,
-    version: REMOTE_DRIVER_PROTOCOL_VERSION,
-    engineId: v.engineId,
-    driverId: v.driverId,
-    driverVersion: v.driverVersion,
-    authorityEngine: v.authorityEngine,
-    operationId: v.operationId,
-    sessionKey: v.sessionKey,
-    generation: v.generation,
-    profileId: v.profileId,
-    authEpoch: v.authEpoch,
-  })
-}
-
-export function remotePoolBackendOf(binding: Readonly<RemotePoolBinding>): RemoteDriverExecutionBackend {
-  return parseRemoteDriverExecutionBackend({
-    kind: REMOTE_DRIVER_BACKEND,
-    version: REMOTE_DRIVER_PROTOCOL_VERSION,
-    engineId: binding.engineId,
-    driverId: binding.driverId,
-    driverVersion: binding.driverVersion,
-    authorityEngine: binding.authorityEngine,
-    operationId: binding.operationId,
-    sessionKey: binding.sessionKey,
-    generation: binding.generation,
-    profileId: binding.profileId,
-    authEpoch: binding.authEpoch,
-  })
 }
 
 export interface RemotePoolNodeManifest {

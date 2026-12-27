@@ -50,7 +50,7 @@ import type {
 } from "../../lib/types";
 import type { MediaRef } from "../../lib/chat/frames";
 import { cn } from "../../lib/utils";
-import { ModelSelector, type LockedSelectInfo } from "../ModelSelector";
+import type { LockedSelectInfo, ModelSelector as ChatModelSelector } from "../ModelSelector";
 import { ProjectAssetsPanel } from "../ProjectAssetsPanel";
 import { useSignedDownload } from "../../hooks/useSignedMedia";
 import {
@@ -111,6 +111,7 @@ export type ProjectHomeProps = {
   authSession: AuthSession;
   /** 在本项目开新会话并把 text（及可选附件）作为第一条消息发送。返回 false 时保留输入框草稿。 */
   onStart: (text: string, media?: MediaRef[]) => unknown;
+  ModelSelector: typeof ChatModelSelector;
   models?: PublicModel[];
   lockedModels?: LockedPublicModel[];
   selectedModelId?: string;
@@ -493,6 +494,7 @@ export function ProjectHome(props: ProjectHomeProps) {
             </div>
 
             <StartBox
+              ModelSelector={props.ModelSelector}
               projectName={project.name}
               value={startText}
               onChange={setStartText}
@@ -850,6 +852,7 @@ type PendingStartAttachment = {
 
 /** 「在「项目」里开始…」：支持粘图、附件上传（<label htmlFor>）与模型选择；Enter 发送（Shift+Enter 换行，输入法组字中不发）。 */
 function StartBox({
+  ModelSelector,
   projectName,
   value,
   onChange,
@@ -868,6 +871,7 @@ function StartBox({
   onChange: (next: string) => void;
   onSubmit: (text: string, media?: MediaRef[]) => unknown;
   demo?: boolean;
+  ModelSelector: typeof ChatModelSelector;
   models?: PublicModel[];
   lockedModels?: LockedPublicModel[];
   selectedModelId?: string;

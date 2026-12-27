@@ -5,7 +5,21 @@
 import { describe, test } from "node:test";
 import assert from "node:assert/strict";
 import { generateOrderNo } from "../payment/orders.js";
+import { paymentChannelPolicy } from "../payment/providerPolicy.js";
 import { extractOrderNoFromUrl } from "../http/payment.js";
+
+test("payment channels keep compensation, manual refund and simulation privileges separate", () => {
+  for (const [name, mock, wechatReceipt, expiredOrderCompensation, manualSiteRefund] of [
+    ["dev_mock", true, false, false, false],
+    ["wechat_v3", false, true, true, false],
+    ["hupijiao", false, false, false, true],
+  ] as const) {
+    assert.deepEqual(paymentChannelPolicy(name), { mock, wechatReceipt, expiredOrderCompensation, manualSiteRefund });
+  }
+  for (const bad of [null, undefined, ["dev_mock"], "__proto__", "constructor", "unknown", { toString: () => "hupijiao" }]) {
+    assert.equal(paymentChannelPolicy(bad), undefined);
+  }
+});
 
 describe("generateOrderNo", () => {
   test("格式 YYYYMMDD-<8hex>,日期跟注入时钟", () => {

@@ -32,11 +32,14 @@
  * 故意与 bridge authority 分不同 header / 不同 kind,不允许互相伪装(R3-M6)。
  */
 
+import { directMasterSettings, hasDirectMaster } from './gatewayRuntimeSettings.js'
+import { connectorSettings } from './settings/containerRuntime.js'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH, MODEL_CATALOG_PROJECTION_FORMAT, BOX_NATIVE_CONTEXT_OWNER, isBoxApiModel } from '@openclaude/protocol'
+import { Value } from '@sinclair/typebox/value'
+import { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH, MODEL_CATALOG_PROJECTION_FORMAT, BOX_NATIVE_CONTEXT_OWNER, PublicModelEngineSchema, isBoxApiModel } from '@openclaude/protocol'
 import { request as undiciRequest } from 'undici'
 import { createLogger } from './logger.js'
 import { resolveConnectorEndpoint } from './ocConnectorsClient.js'
@@ -45,21 +48,10 @@ const catalogLog = createLogger({ module: 'modelCatalog' })
 
 export { MODEL_CATALOG_PATH, MODEL_CATALOG_EPOCH_PATH }
 
-/**
- * 上游 `/v1/messages` 的凭据 header。
- *
- * **parity 契约**:验签/fence 端的同名常量在 commercial `http/proxy/modelAuthorityGate.ts`。
- * 两侧各持一份是有意的(gateway 不允许 import commercial —— 容器不该看见计费/DB 代码);
- * 漂移由 commercial 侧 `__tests__/modelAuthorityGate.test.ts` 的跨包断言守护。
- */
-export const AUTHORITY_HEADER = 'x-oc-model-authority'
-export const TURN_LEASE_HEADER = 'x-oc-turn-lease'
-export const LOCAL_CATALOG_HEADER = 'x-oc-local-catalog'
+export { AUTHORITY_HEADER, TURN_LEASE_HEADER, LOCAL_CATALOG_HEADER } from './contracts/engineCatalogHeaders.js'
 export const LOCAL_CATALOG_KIND = 'local_catalog'
 
 /** v3 supervisor 注入的容器出站 env(与 v3MasterSink / promptSlots 同一条通道)。 */
-const ENV_MASTER_URL = 'OPENCLAUDE_V3_MASTER_BASE_URL'
-const ENV_CONTAINER_TOKEN = 'OPENCLAUDE_V3_CONTAINER_TOKEN'
 
 /** 成功拉取后的免检窗口。安全变更靠 epoch 验证兜底,不靠这个窗口短。 */
 const CATALOG_TTL_MS = 30_000
@@ -262,7 +254,7 @@ export class ModelCatalogClient {
     }
   }
 
-  private readonly env: NodeJS.ProcessEnv
+  private readonly env?: NodeJS.ProcessEnv
   private readonly fetcher: typeof undiciRequest
   private readonly now: () => number
   private readonly lkgPath: string
@@ -272,14 +264,14 @@ export class ModelCatalogClient {
   private readonly log: (event: string, fields: Record<string, unknown>) => void
 
   constructor(deps: ModelCatalogClientDeps = {}) {
-    const sourceEnv = deps.env ?? process.env
-    let resolvedEnv = sourceEnv
+    const sourceEnv = deps.env ?? connectorSettings()
+    // A resolved credential pair is pinned. On a miss only, retain the live source.
+    let resolvedEnv = deps.env
     try {
       const endpoint = resolveConnectorEndpoint(sourceEnv)
       resolvedEnv = {
-        ...sourceEnv,
-        [ENV_MASTER_URL]: endpoint.masterBaseUrl,
-        [ENV_CONTAINER_TOKEN]: endpoint.containerToken,
+        OPENCLAUDE_V3_MASTER_BASE_URL: endpoint.masterBaseUrl,
+        OPENCLAUDE_V3_CONTAINER_TOKEN: endpoint.containerToken,
       }
     } catch {
       // Personal/non-container paths intentionally remain unconfigured. The caller
@@ -288,7 +280,7 @@ export class ModelCatalogClient {
     this.env = resolvedEnv
     this.fetcher = deps.fetcher ?? undiciRequest
     this.now = deps.now ?? Date.now
-    this.lkgPath = deps.lkgPath ?? defaultLkgPath(this.env)
+    this.lkgPath = deps.lkgPath ?? defaultLkgPath(sourceEnv)
     this.ttlMs = deps.ttlMs ?? CATALOG_TTL_MS
     this.timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS
     this.configChangedCooldownMs = Math.max(
@@ -300,7 +292,7 @@ export class ModelCatalogClient {
 
   /** 装配就绪?(env 不齐 = 个人版 / 非托管容器 → 调用方走本地既有判定,不经本客户端。) */
   get configured(): boolean {
-    return Boolean(this.env[ENV_MASTER_URL] && this.env[ENV_CONTAINER_TOKEN])
+    return hasDirectMaster(this.env)
   }
 
   /**
@@ -636,8 +628,8 @@ export class ModelCatalogClient {
   }
 
   private async getJson(path: string): Promise<unknown> {
-    const base = (this.env[ENV_MASTER_URL] ?? '').replace(/\/+$/, '')
-    const bearer = this.env[ENV_CONTAINER_TOKEN] ?? ''
+    const { baseUrl, bearer = '' } = directMasterSettings(this.env)
+    const base = (baseUrl ?? '').replace(/\/+$/, '')
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
     try {
@@ -852,12 +844,7 @@ export function parseCatalogResponse(raw: unknown): LocalCatalogView {
     if (
       !r ||
       typeof r.model_id !== 'string' ||
-      (r.engine !== 'ccb' &&
-        r.engine !== 'codex' &&
-        r.engine !== 'grok' &&
-        r.engine !== 'cursor' &&
-        r.engine !== 'zcode' &&
-        r.engine !== 'antigravity' && r.engine !== 'pi') ||
+      !Value.Check(PublicModelEngineSchema, r.engine) ||
       typeof r.supports_vision !== 'boolean' ||
       typeof r.capability_zero !== 'boolean' ||
       typeof r.supports_thinking !== 'boolean' ||

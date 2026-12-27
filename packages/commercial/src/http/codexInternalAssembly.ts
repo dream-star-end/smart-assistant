@@ -19,6 +19,7 @@
  * 否则 egress 进程继续跑旧代码。
  */
 
+import { readV3CodexContainerDir } from "../configRegistry/v3SupervisorEnv.js";
 import { tx } from "../db/queries.js";
 import { getPool } from "../db/index.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
@@ -48,7 +49,7 @@ import {
 
 /** per-container codex auth 根目录(env 覆盖 → default),master/egress 同权威。 */
 export function readCodexContainerDir(): string {
-  return process.env.OC_V3_CODEX_CONTAINER_DIR?.trim() || DEFAULT_V3_CODEX_CONTAINER_DIR;
+  return readV3CodexContainerDir(DEFAULT_V3_CODEX_CONTAINER_DIR);
 }
 
 /**

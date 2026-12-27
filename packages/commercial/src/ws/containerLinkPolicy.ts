@@ -1,9 +1,10 @@
+import { containerLinkOverride } from "../configRegistry/experienceSettings.js";
 import { flavorToDeployEnv, isFlavor, type DeployEnv, type Flavor } from "../flavor/assertFlavor.js";
 
 /** Only the boot-verified flavor supplies the default; runtime channel is shared. */
-export function containerLinkEnabled(flavorOrEnv?: Flavor | DeployEnv, env = process.env): boolean {
-  if (env.OC_CONTAINER_LINK === "0") return false;
-  if (env.OC_CONTAINER_LINK === "1") return true;
+export function containerLinkEnabled(flavorOrEnv?: Flavor | DeployEnv, env?: NodeJS.ProcessEnv): boolean {
+  const override = containerLinkOverride(env);
+  if (override !== undefined) return override;
   // Default-on only for a proven dogfood env (legacy flavor=selfhost maps to dogfood).
   const deployEnv = isFlavor(flavorOrEnv) ? flavorToDeployEnv(flavorOrEnv) : flavorOrEnv;
   return deployEnv === "dogfood";

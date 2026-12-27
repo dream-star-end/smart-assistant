@@ -435,7 +435,7 @@ function encryptEnvelope(
   userId: number,
   slug: string,
   aadSeed: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): { ciphertext: Buffer; nonce: Buffer } {
   const key = loadKmsKey(env)
   const plaintext = Buffer.from(JSON.stringify(envelope), 'utf8')
@@ -450,7 +450,7 @@ function encryptEnvelope(
 function decryptStoredPluginAccountEnvelope(
   row: PluginAccountRow,
   contract: ManagedBrowserPluginContractV1,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): StoredPluginAccountEnvelope {
   if (row.secret_enc === null || row.secret_nonce === null)
     throw new PluginAccountError('ACCOUNT_REVOKED', 'Plugin account has no secret')
@@ -477,7 +477,7 @@ function decryptStoredPluginAccountEnvelope(
 export function decryptPluginAccountEnvelope(
   row: PluginAccountRow,
   contract: ManagedBrowserPluginContractV1,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): PluginAccountEnvelopeV1 {
   if (contract.runtime.transport !== undefined)
     throw new PluginAccountError('SECRET_INVALID', 'HTTP state requires its dedicated decryptor')
@@ -487,7 +487,7 @@ export function decryptPluginAccountEnvelope(
 function decryptStoredLiteratureHttpAccountEnvelope(
   row: PluginAccountRow,
   contract: ManagedBrowserPluginContractV1,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): LiteratureHttpAccountEnvelopeV1 {
   if (!isLiteratureHttpContract(contract))
     throw new PluginAccountError('SECRET_INVALID', 'HTTP account contract pin mismatch')
@@ -502,7 +502,7 @@ function decryptStoredLiteratureHttpAccountEnvelope(
 export function decryptLiteratureHttpAccountEnvelope(
   row: PluginAccountRow,
   contract: ManagedBrowserPluginContractV1,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): LiteratureHttpAccountEnvelopeV1 {
   const envelope = decryptStoredLiteratureHttpAccountEnvelope(row, contract, env)
   assertLiveLiteratureSession(envelope)
@@ -513,7 +513,7 @@ export function decryptLiteratureHttpAccountEnvelope(
 export function decryptLiteratureHttpAccountInstanceId(
   row: PluginAccountRow,
   contract: ManagedBrowserPluginContractV1,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): string {
   return decryptStoredLiteratureHttpAccountEnvelope(row, contract, env).accountInstanceId
 }
@@ -522,7 +522,7 @@ export function decryptLiteratureHttpAccountInstanceId(
 export function decryptLiteratureHttpAccountCredentials(
   row: PluginAccountRow,
   contract: ManagedBrowserPluginContractV1,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): LiteratureCredentials | undefined {
   const envelope = decryptStoredLiteratureHttpAccountEnvelope(row, contract, env)
   if (!envelope.credentialSeal) return undefined
@@ -935,7 +935,7 @@ export async function bindManagedBrowserPluginAccount(
               (input.displayName ?? '').slice(0, 64),
               computeAccountKey(
                 `plugin-account-v1:${verified.slug}:single`,
-                input.env ?? process.env,
+                input.env ?? undefined,
               ),
               aadSeed,
               encrypted.ciphertext,
@@ -997,7 +997,7 @@ export async function bindManagedBrowserPluginAccount(
             (input.displayName ?? '').slice(0, 64),
             computeAccountKey(
               `plugin-account-v1:${verified.slug}:single`,
-              input.env ?? process.env,
+              input.env ?? undefined,
             ),
             aadSeed,
             encrypted.ciphertext,
@@ -1027,7 +1027,7 @@ export async function bindManagedBrowserPluginAccount(
       const accountInstanceId = randomUUID()
       const accountKey = computeAccountKey(
         `plugin-account-v1:${verified.slug}:single`,
-        input.env ?? process.env,
+        input.env ?? undefined,
       )
       const aadSeed = randomUUID()
       const envelope: StoredPluginAccountEnvelope = {

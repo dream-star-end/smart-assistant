@@ -14,6 +14,7 @@
  * shadow comparison. Explicit inputs changing, or a gap longer than the cache
  * window, always take the fresh prompt.
  */
+import { freezeSettings } from './settings/sessionPolicy.js'
 import { createHash, randomBytes } from 'node:crypto'
 import {
   mkdirSync,
@@ -26,6 +27,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { memoryPromptCacheSalt } from './engine/memoryPromptPolicy.js'
 import type { PromptSlotApplied } from './promptSlots.js'
 import type { FrozenProjectContextDigests } from './runContextPersist.js'
 import { enqueueContextEvalEvent, type ContextEvalEventInput } from './v3ToolFailureReporter.js'
@@ -98,7 +100,7 @@ export function resetPromptFreezeFlagCache(): void {
 /** `OC_PROMPT_FREEZE` wins; else `<home>/runtime-flags/prompt-freeze` (5s TTL cache); default enforce (OCV5-840). */
 export function resolvePromptFreezeMode(
   home: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = freezeSettings(),
   nowMs: number = Date.now(),
 ): PromptFreezeMode {
   let raw = env.OC_PROMPT_FREEZE
@@ -418,11 +420,15 @@ export function applyPromptFreeze(input: {
       ccbContextFile: '',
     }
   }
+  // Management edits and explicit denials are changes of intent, unlike
+  // ordinary index drift. Never revive a pre-pause prompt on respawn.
+  const salt = memoryPromptCacheSalt(input.sessionKey.split(':')[1] ?? '', input.sessionKey)
+  const inputsKey = salt ? sha256(input.inputsKey + salt) : input.inputsKey
   const stored = readFrozenPrompt(input.home, input.sessionKey)
   const decision = decidePromptFreeze({
     record: stored?.record,
     lastUsedAt: stored?.lastUsedAt ?? 0,
-    inputsKey: input.inputsKey,
+    inputsKey,
     now,
     mode: input.mode,
   })
@@ -449,7 +455,7 @@ export function applyPromptFreeze(input: {
       {
         v: 1,
         sessionKey: input.sessionKey,
-        inputsKey: input.inputsKey,
+        inputsKey,
         builtAt: now,
         slotHashes: freshSlotHashes,
         mode: input.mode,

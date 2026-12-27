@@ -1,3 +1,4 @@
+import { codexTransportSettings } from '../settings/toolProcesses.js'
 import { supportsLocalUltra } from './nativeAdmission.js'
 import {
   readLatestCodexNativeHandoff,
@@ -12,7 +13,7 @@ import { CodexNativeContext } from './codexNativeContext.js'
 import { getCodexNativeGeneration } from './codexNativeGeneration.js'
 import { withFreshPromptPrivacy } from '../promptPrivacyRuntime.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
-import { identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage'
+import { MEMORY_FILE_RE, identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 // Test-only override of the spawn used to launch `codex app-server`. See
 // codexRunner.ts `__setCodexSpawnForTests` for rationale; same pattern here.
@@ -90,6 +91,7 @@ import {
   sendRequest as sendRequestImpl,
   buildCompactResumeParams,
 } from './codexRpcTransport.js'
+import type { CodexTurnProgram } from './codexTurnProgram.js'
 import {
   type CodexTurnExecutionHost,
   emitForcedShutdownResult as emitForcedShutdownResultImpl,
@@ -291,6 +293,8 @@ function inlineImageUrls(input: string | Array<{ type: string; source?: unknown 
 }
 
 interface QueuedTurn {
+  /** Local code pin, not part of the request or a mutable runner setting. */
+  program?: CodexTurnProgram
   prompt: string
   imageUrls: readonly string[]
   resolve: () => void
@@ -714,10 +718,10 @@ export class CodexAppServerRunner extends EventEmitter {
       !this.advisorReadOnly && this.isLocalToolLane()
   }
 
-  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>) {
+  bindTurnRecall(query: string, allowed: boolean, readIndex: () => Promise<string | null>, delivery?: import('./memoryPromptPolicy.js').HintDelivery) {
     if (!isPersonalAstra(this.model) || !this.hasLocalTools()) return
-    this.recall ??= new AstraTurnRecall()
-    return this.recall.bind(query, allowed, readIndex)
+    this.recall ??= new AstraTurnRecall(MEMORY_FILE_RE)
+    return this.recall.bind(query, allowed, readIndex, delivery)
   }
 
   needsRestartForConfigChange(changes: CodexConfigChangeSet): boolean {
@@ -1088,6 +1092,7 @@ export class CodexAppServerRunner extends EventEmitter {
     traceId?: string | null,
     readOnly = false,
     serviceTier: ServiceTier | null = null,
+    program?: CodexTurnProgram,
   ): Promise<void> {
     const turnTraceId = traceId === null ? undefined : traceId ?? this.opts.traceId
     this.lastActivityAt = Date.now()
@@ -1103,6 +1108,7 @@ export class CodexAppServerRunner extends EventEmitter {
       : readOnly ? null : normalizeServiceTierForModel(this.opts.model, serviceTier)
     return new Promise((resolve, reject) => {
       this.queue.push({
+        program,
         prompt,
         imageUrls: inlineImageUrls(textOrBlocks),
         resolve,
@@ -1145,6 +1151,7 @@ export class CodexAppServerRunner extends EventEmitter {
         turn.readOnly === true,
         turn.serviceTier ?? null,
         turn.imageUrls,
+        turn.program,
       )
       turn.resolve()
     } catch (err) {
@@ -1222,7 +1229,7 @@ export class CodexAppServerRunner extends EventEmitter {
   private readCurrentAuthFingerprint(): string | null {
     if (this.opts.remote) return null
     if (this.opts.readAuthFingerprint) return this.opts.readAuthFingerprint()
-    return readCodexAuthFingerprint(this.getHostProcessEnv())
+    return readCodexAuthFingerprint()
   }
 
   private getAuthRotationPollIntervalMs(): number {
@@ -1320,9 +1327,7 @@ export class CodexAppServerRunner extends EventEmitter {
     return _spawnFn
   }
 
-  private getHostProcessEnv(): NodeJS.ProcessEnv {
-    return process.env
-  }
+  private readonly getHostProcessEnv = () => codexTransportSettings()
 
   private buildCodexSpawnEnv(): NodeJS.ProcessEnv {
     return {
@@ -1699,6 +1704,7 @@ export class CodexAppServerRunner extends EventEmitter {
     readOnly = false,
     turnServiceTier: ServiceTier | null = this._serviceTier,
     imageUrls: readonly string[] = [],
+    program?: CodexTurnProgram,
   ): Promise<void> {
     return runTurnImpl.call(
       this as unknown as CodexTurnExecutionHost,
@@ -1710,6 +1716,7 @@ export class CodexAppServerRunner extends EventEmitter {
       readOnly,
       turnServiceTier,
       imageUrls,
+      program,
     )
   }
 

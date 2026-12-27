@@ -26,6 +26,7 @@
  * 由 OPENCLAUDE_HOME 决定(容器内 = /home/agent/.openclaude;未设时 paths.ts 回落
  * homedir()/.openclaude,容器内两者同路径)。
  */
+import { telemetrySessionKey } from './memoryRuntimeSettings.js'
 import {
   paths,
   recordMemoryUsageEvent,
@@ -187,7 +188,7 @@ async function observeMemoryResult(input: {
   try {
     await recordMemoryUsageEvent({
       agentId: input.agentId,
-      sessionKey: process.env.OPENCLAUDE_SESSION_KEY || process.env.OC_SESSION_KEY || null,
+      sessionKey: telemetrySessionKey(),
       operation: input.operation,
       memoryType: input.memoryType,
       outcome: telemetry.outcome,
@@ -225,13 +226,13 @@ async function observeAndEmit(input: {
   return await emit(input.result)
 }
 
-function maybeRunWorldFactCommand(
+async function maybeRunWorldFactCommand(
   cmd: string,
   positional: readonly string[],
   flags: Record<string, string>,
   agentId: string,
   cliEnv: NodeJS.ProcessEnv,
-): MemoryToolResult | null {
+): Promise<MemoryToolResult | null> {
   switch (cmd) {
     case 'world-set':
     case 'world-get':
@@ -293,7 +294,7 @@ async function main(): Promise<void> {
     const question = flags.question || positional[0]
     if (!question) fail('consult-advisor requires --question "<text>"')
     const concern = flags.concern || ''
-    const invocation = resolveConsultInvocationId({ env: process.env })
+    const invocation = resolveConsultInvocationId({ env: cliEnv })
     const headers = gatewayDelegateHeaders()
     headers[DELEGATE_CONTEXT_HEADER] = ctxTok.token
     if (invocation.ok) headers[CONSULT_INVOCATION_HEADER] = invocation.invocationId
@@ -454,7 +455,7 @@ async function main(): Promise<void> {
     )
     await emit(result)
   }
-  const worldFactRes = maybeRunWorldFactCommand(cmd, positional, flags, agentId, cliEnv)
+  const worldFactRes = await maybeRunWorldFactCommand(cmd, positional, flags, agentId, cliEnv)
   if (worldFactRes) await emit(worldFactRes)
   if (cmd === 'media-index') {
     const targetPath = positional[0] || (flags.path && flags.path !== 'true' ? flags.path : '')

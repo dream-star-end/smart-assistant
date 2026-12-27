@@ -1,3 +1,4 @@
+import { bindVerifiedRuntimeRelease, candidateRuntimeSettings } from "../configRegistry/releaseRuntime.js";
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { z } from "zod";
@@ -110,8 +111,9 @@ export function selectCandidateRuntime(
 }
 
 export async function bindCandidateRuntime(identity: FlavorIdentity): Promise<void> {
-  if (identity.status !== "ok" || identity.flavor !== "commercial" || !isProdEnv(identity) ||
-      process.env.OC_RUNTIME_CHANNEL !== "v5" || !slot.safeParse(process.env.OC_SLOT).success) return;
+  if (identity.status !== "ok" || identity.flavor !== "commercial" || !isProdEnv(identity)) return;
+  const boot = candidateRuntimeSettings();
+  if (boot.OC_RUNTIME_CHANNEL !== "v5" || !slot.safeParse(boot.OC_SLOT).success) return;
   const cwd = realpathSync(process.cwd());
   if (dirname(cwd) !== releases || !master.test(basename(cwd))) return;
   let doc: Record<string, unknown> | undefined;
@@ -123,9 +125,9 @@ export async function bindCandidateRuntime(identity: FlavorIdentity): Promise<vo
     // A corrupt file must not select a new release or prevent the active slot
     // from continuing to use its existing env. Consult the independent DB row.
   }
-  if (doc && doc.oldSlot === process.env.OC_SLOT && doc.previousRelease === cwd &&
-      doc.runtimeRelease === process.env.OC_RUNTIME_RELEASE) return;
+  if (doc && doc.oldSlot === boot.OC_SLOT && doc.previousRelease === cwd &&
+      doc.runtimeRelease === boot.OC_RUNTIME_RELEASE) return;
   const state = await readDeployState(getPool());
-  const selected = selectCandidateRuntime(doc, state, cwd, identity.manifest.sourceCommit, process.env, trustedDocument);
-  if (selected) process.env.OC_RUNTIME_RELEASE = selected;
+  const selected = selectCandidateRuntime(doc, state, cwd, identity.manifest.sourceCommit, candidateRuntimeSettings(), trustedDocument);
+  if (selected) bindVerifiedRuntimeRelease(selected);
 }

@@ -53,8 +53,9 @@ import {
   buildCodexTurnPolicyParams,
 } from '../codexAdvisorReadOnly.js'
 import { buildDelegateTaskPrompt } from '../../delegate/turnExecutor.js'
-import { PiAdapter } from '../piAdapter.js'
-import { PI_MEMORY_MCP_TOOLS, projectPiPlatform } from '../piPlatform.js'
+import { PiAdapter } from '../../sessionManager.js'
+import { PI_MEMORY_MCP_TOOLS } from '../piPlatform.js'
+import { projectPiPlatform } from '../../session/piPlatform.js'
 import type { EngineCreateOpts } from '../registry.js'
 
 const ORCH_KEY = 'agent:main:webchat:dm:web-assistant-iso-orch'
@@ -329,6 +330,7 @@ describe('OCV5-1233 multi-engine isolation & prompt projection', () => {
 
       // Fingerprints change when assistantOrchestrator flips
       const composeBase = {
+        assetPaths: paths,
         openClaudeHome: join(dir, 'home'),
         agentId: 'main',
         sessionKey: ORCH_KEY,

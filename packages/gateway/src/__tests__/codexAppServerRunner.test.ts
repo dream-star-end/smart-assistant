@@ -4798,3 +4798,31 @@ it('compactForHandoff lazily spawns and resumes an established detached thread i
     assert.equal(artifact.summaryText, 'resumed-and-compacted')
   } finally { await h.cleanup() }
 })
+
+it('OCV5-1645 pins the native program on each queued item rather than the draining async context', async () => {
+  const { codexTurnProgram } = await import('../engine/codexTurnProgram.js')
+  const h = await makeHarness()
+  const hot = { ...codexTurnProgram }
+  const seen: unknown[] = []
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  try {
+    ;(h.runner as any).runTurn = async (...args: unknown[]) => {
+      seen.push(args[8])
+      if (seen.length === 1) await gate
+    }
+    const a = h.runner.submit('A')
+    const b = h.runner.submit('B', 'b', undefined, false, undefined, null, false, null, hot)
+    const c = h.runner.submit('C')
+    assert.equal(seen.length, 1)
+    release()
+    await Promise.all([a, b, c])
+    assert.equal(seen.length, 3)
+    assert.equal(seen[0], undefined)
+    assert.equal(seen[1], hot)
+    assert.equal(seen[2], undefined)
+  } finally {
+    release()
+    await h.cleanup()
+  }
+})

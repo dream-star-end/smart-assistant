@@ -110,9 +110,7 @@ export function readSandLifecycleState(authDir: string): SandLifecycleState {
   return parseSandLifecycleState(JSON.parse(readFileSync(file, "utf8")));
 }
 
-export function cursorSandLifecycleEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OC_CURSOR_SAND_LIFECYCLE === "1" && Boolean(env.OC_V5_CURSOR_AUTH_DIR?.startsWith("/"));
-}
+export { cursorSandLifecycleEnabled } from "../configRegistry/boxSettings.js";
 
 export function readySandBinding(state: SandLifecycleState, accountId: string, credential: string, machine: string | null, now = Date.now()): SandReadyBinding | null {
   const a = state.accounts[accountId];

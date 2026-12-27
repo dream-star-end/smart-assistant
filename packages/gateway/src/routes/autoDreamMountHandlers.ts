@@ -8,7 +8,6 @@
 import type { AgentDef, OpenClaudeConfig } from '@openclaude/storage'
 import type { WebSocket } from 'ws'
 import type { Logger } from '../logger.js'
-import type { LocalExecutionRejectCode } from '../modelCatalogClient.js'
 import type { PromptQueueCoordinator } from '../promptQueueCoordinator.js'
 import type {
   ToolBrokerApprovalBridge,
@@ -103,26 +102,7 @@ export function collectAvailableMcpToolNames(
   return [...tools]
 }
 
-export function mapLocalExecutionRejectCodeToHttp(
-  code: LocalExecutionRejectCode | undefined,
-  err: unknown,
-  log: Logger,
-): { code: LocalExecutionRejectCode; httpStatus: number; message: string } | undefined {
-  if (!code) return undefined
-  const detail = err instanceof Error ? err.message : String(err)
-  log.warn('local_execution_rejected', { code, detail })
-  switch (code) {
-    case 'DELEGATE_CODEX_UNSUPPORTED':
-      return { code, httpStatus: 409, message: `DELEGATE_CODEX_UNSUPPORTED: ${detail}` }
-    case 'MODEL_NOT_AVAILABLE':
-      return { code, httpStatus: 403, message: `MODEL_NOT_AVAILABLE: ${detail}` }
-    case 'MODEL_CATALOG_UNAVAILABLE':
-      return { code, httpStatus: 503, message: `MODEL_CATALOG_UNAVAILABLE: ${detail}` }
-    case 'DELEGATE_MODEL_UNKNOWN':
-    case 'DELEGATE_MODEL_FAMILY_NOT_ALLOWED':
-      return { code, httpStatus: 400, message: `${code}: ${detail}` }
-  }
-}
+export { mapLocalExecutionRejectCodeToHttp } from '../contracts/requestIo.js'
 
 export interface ToolBrokerApprovalBridgeHost {
   getSessionByKey(sessionKey: string): { agentId?: string; channel?: string; peerId?: string; userId?: string } | undefined

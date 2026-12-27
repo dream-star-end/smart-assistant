@@ -7,12 +7,32 @@
  */
 import { isBoxApiModel, type ModelAuthorityEngine } from '@openclaude/protocol'
 import type { GatewayTurnPhase } from '../ccbMessageParser.js'
+import type { EngineAdapter } from './engineAdapter.js'
 import { isBoxGptWebCatalogModel } from './cursorBoxCcExec.js'
 
 export const IDLE_TIMEOUT_TOOL_MS = 15 * 60_000
 export const IDLE_TIMEOUT_DEFAULT_MS = 5 * 60_000
+export const IDLE_CHECK_INTERVAL_MS = 15_000
 export const BOX_ACTIVE_TURN_IDLE_MS = 4 * 60 * 60_000 + 5 * 60_000
 export const BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS = 6 * 60 * 60_000 + 15 * 60_000
+
+export type EngineWait = Pick<EngineAdapter, 'waitingForUserInput' | 'restingUntil' | 'toolWaitUntil'>
+
+export function validWaitDeadline(at?: number): number | undefined {
+  return at !== undefined && Number.isSafeInteger(at) && at > 0 ? at : undefined
+}
+
+/** A native wake is followed by the normal inference window. A tool already
+ * has its own timeout: allow only one tick to receive its final result.
+ * The submit watchdog, silent backstop and delegate all use the same facts.
+ * No heartbeat, timer reset or write to lastActivityAt on behalf of a wait. */
+export function isEngineWaitProtected(wait: EngineWait, now = Date.now()): boolean {
+  const restingUntil = validWaitDeadline(wait.restingUntil)
+  const toolWaitUntil = validWaitDeadline(wait.toolWaitUntil)
+  return wait.waitingForUserInput === true ||
+    (restingUntil !== undefined && now - restingUntil < IDLE_TIMEOUT_TOOL_MS) ||
+    (toolWaitUntil !== undefined && now - toolWaitUntil < IDLE_CHECK_INTERVAL_MS)
+}
 
 /** Exhaustive per-engine idle timeout map covering every canonical engine id. */
 export const ENGINE_IDLE_TIMEOUT_MS: Readonly<Record<ModelAuthorityEngine, number>> = {

@@ -37,10 +37,15 @@ import {
   TimeAgo,
 } from "../ui";
 
-/** 扩展的内存文件元数据：兼容后端透出的可选 source / sourceSessionId 溯源字段。 */
+/** Only a verified detail response can supply a session link, never the editable index. */
 export type MemoryFileMetaExt = MemoryFileMeta & {
   source?: string;
-  sourceSessionId?: string | null;
+  paused?: boolean;
+};
+
+export type MemorySessionNavigation = {
+  canOpen: (id: string) => boolean;
+  open: (id: string) => void;
 };
 
 /** frontmatter type → 徽标语义（未知 type 原样展示，中性色）。 */
@@ -205,7 +210,7 @@ export function formatMemorySource(source?: string | null): string {
   if (!s) return "专家记录";
   if (s === "manual" || s === "ui" || s === "user") return "手动创建";
   if (s === "auto_dream" || s === "auto-dream" || s === "autodream" || s === "auto") return "自动学习记忆";
-  if (s === "chat" || s === "session" || s === "conversation") return "对话保存";
+  // A marker in the index may originate in editable frontmatter, not from a verified conversation.
   return "已保存的记忆";
 }
 

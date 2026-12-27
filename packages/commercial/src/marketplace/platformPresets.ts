@@ -12,7 +12,7 @@
  * slug 权威 = seedPlatformAgents 的定义(同源导出),不在此重复列举。
  */
 import { getResearchConfigPublic } from '../admin/researchConfig.js'
-import { isDefaultConnectorArtifact } from '../connectors/defaults/index.js'
+import { isDefaultConnectorArtifact } from '../plugins/contracts/defaults/index.js'
 import {
   type ApprovedSearchRow,
   type ArtifactKind,

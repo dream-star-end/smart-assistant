@@ -15,7 +15,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiErrorMessage } from "../../lib/api";
 import { qrDataUrl } from "../../lib/qr";
-import { type PublicCheckoutDto, sitePayApi } from "../../lib/sitePayApi";
+import { type PublicCheckoutDto, sitePayApi, sitePayChannel } from "../../lib/sitePayApi";
 import { formatCentsYuan } from "../../lib/utils";
 import { Alert, Badge, Button, Card, Skeleton, Spinner, TimeAgo, buttonVariants, useToast } from "../ui";
 
@@ -65,14 +65,6 @@ export function safeHttpsAbsoluteUrl(raw: string | null | undefined): string | n
   }
 }
 
-const WECHAT_V3_H5_ALLOWED_DOMAINS = ["tenpay.com", "weixin.qq.com"] as const;
-const HUPIJIAO_H5_ALLOWED_DOMAINS = [
-  "xunhupay.com",
-  "dpweixin.com",
-  "tenpay.com",
-  "weixin.qq.com",
-] as const;
-
 function isAllowedH5Hostname(hostname: string, allowedDomains: readonly string[]): boolean {
   const normalized = hostname.toLowerCase().replace(/\.$/, "");
   if (!normalized) return false;
@@ -91,12 +83,7 @@ export function safeProviderH5Url(
   raw: string | null | undefined,
   provider: string | null | undefined,
 ): string | null {
-  const allowedDomains =
-    provider === "wechat_v3"
-      ? WECHAT_V3_H5_ALLOWED_DOMAINS
-      : provider === "hupijiao"
-        ? HUPIJIAO_H5_ALLOWED_DOMAINS
-        : null;
+  const allowedDomains = sitePayChannel(provider)?.h5Domains;
   if (!allowedDomains || !raw) return null;
   const trimmed = raw.trim();
   if (!trimmed || trimmed.startsWith("/") || !/^https:\/\//i.test(trimmed)) return null;

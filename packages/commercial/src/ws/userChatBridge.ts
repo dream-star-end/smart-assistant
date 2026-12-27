@@ -1,3 +1,8 @@
+import {
+  codexSessionDurationMs,
+  billingDrainDurationMs,
+  dispatchDrainDurationMs,
+} from '../configRegistry/sessionBudgets.js'
 import type { Pool } from "pg";
 import type { DurableCodexBilling } from "@openclaude/protocol";
 import { inboundSessionKey, observeUserContentReview } from '@openclaude/gateway';
@@ -133,27 +138,15 @@ export type {
 };
 
 function readCodexSessionMaxMs(): number {
-  const raw = process.env.CODEX_SESSION_MAX_MS;
-  if (!raw) return DEFAULT_CODEX_SESSION_MAX_MS;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 1000 ? n : DEFAULT_CODEX_SESSION_MAX_MS;
+  return codexSessionDurationMs(DEFAULT_CODEX_SESSION_MAX_MS);
 }
 
 function readDrainBillingMs(): number {
-  const raw = process.env.DRAIN_BILLING_MS;
-  if (!raw) return DEFAULT_DRAIN_BILLING_MS;
-  const n = Number(raw);
-  return Number.isFinite(n) && n >= 50 ? n : DEFAULT_DRAIN_BILLING_MS;
+  return billingDrainDurationMs(DEFAULT_DRAIN_BILLING_MS);
 }
 
 function readDispatchDrainMs(): number {
-  const raw = process.env.OC_DISPATCH_DRAIN_MS;
-  let n = DEFAULT_DISPATCH_DRAIN_MS;
-  if (raw) {
-    const parsed = Number(raw);
-    if (Number.isFinite(parsed) && parsed >= 50) n = parsed;
-  }
-  return Math.min(n, MAX_DISPATCH_DRAIN_MS);
+  return dispatchDrainDurationMs(DEFAULT_DISPATCH_DRAIN_MS, MAX_DISPATCH_DRAIN_MS);
 }
 
 function resolveTeamLeaderModel(

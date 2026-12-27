@@ -1,6 +1,7 @@
 import { generateKeyPairSync, sign } from 'node:crypto'
 import { once } from 'node:events'
-import { createServer, type Socket } from 'node:net'
+import type { Socket } from 'node:net'
+import { createAdmissionListener } from '../transport/managedSocket.js'
 import { endpoint, maxFrame, spawnCall } from './codexManagedWire.js'
 
 /** One Linux abstract socket, one process, one turn. No files, HTTP routes,
@@ -12,7 +13,7 @@ export async function openManagedBroker(allow: (call: Record<string, unknown>) =
   const key = publicKey.export({ type: 'spki', format: 'der' }).toString('base64url')
   let closed = false
   const sockets = new Set<Socket>()
-  const server = createServer({ allowHalfOpen: true }, socket => {
+  const server = createAdmissionListener(socket => {
     if (closed) return socket.destroy()
     sockets.add(socket)
     const timer = setTimeout(() => socket.destroy(), 1500)
@@ -42,7 +43,6 @@ export async function openManagedBroker(allow: (call: Record<string, unknown>) =
     server.close()
     for (const s of sockets) s.destroy()
   }
-  server.maxConnections = 8
   server.listen(endpoint(key))
   await once(server, 'listening')
   server.on('error', close)

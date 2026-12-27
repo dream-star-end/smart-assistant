@@ -3,6 +3,7 @@
  * Intercepts eligible `team` / `expertTeam.executionMode === 'council'` turns
  * after `resolveSwarmTurnContext` and before `this.sessions.submit`.
  */
+import { roundtableEnabled as isRoundtableRuntimeEnabled } from '../gatewayRuntimeSettings.js'
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   isHiddenSystemAgentId,
@@ -50,9 +51,7 @@ function pickNonEmptyUsageTotals(usage?: RoundtableUsageTotals): RoundtableUsage
   return undefined
 }
 
-export function isRoundtableRuntimeEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
-  return env.OPENCLAUDE_ROUNDTABLE_RUNTIME !== '0'
-}
+export { roundtableEnabled as isRoundtableRuntimeEnabled } from '../gatewayRuntimeSettings.js'
 
 export function shouldInterceptRoundtableTurn(opts: {
   swarmCtx: SwarmTurnContext
@@ -302,7 +301,7 @@ export async function executeRoundtableInboundTurn(
       const agentsConfig = await host._getAgentsConfig()
       const workspaceDir = session.workspaceCwd || agent.cwd || process.cwd()
       const leaderModel = persistModel
-      const requireLocalEngines = !isEngineLocalTurnExempt(process.env)
+      const requireLocalEngines = !isEngineLocalTurnExempt()
       const fallbackMembers = await buildRoundtableRoster({
         expertTeam: turnOpts.safeExpertTeam,
         agentsConfig,

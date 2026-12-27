@@ -298,6 +298,7 @@ describe('Wave 2 commercial perf & reliability regressions', () => {
         makeReq({ method: 'GET', url: '/api/marketplace/search?q=test', headers }),
         makeRes().res,
         { jwtSecret: JWT_SECRET, verifyActiveAccount: deny },
+        async () => { throw new Error('embedding must not run before auth or for an empty query') },
       ),
       (err: unknown) => err instanceof HttpError && err.status === 403 && err.code === 'FORBIDDEN',
     )

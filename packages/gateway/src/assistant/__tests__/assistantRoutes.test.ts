@@ -1,3 +1,6 @@
+import { assistantDelegation } from '../../delegateAssistantBridge.js'
+import { snapshotPeekProjection } from './bootPeekProjection.js'
+import { executeAssistantAction } from '../actions.js'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage } from 'node:http'
@@ -32,6 +35,9 @@ async function fixture(t: TestContext) {
   let routes = 0
   let creates = 0
   const io: AssistantRoutesIo = {
+    executeAction: executeAssistantAction,
+    readCaller: assistantDelegation.readCaller,
+    snapshotPeekProjection,
     getUserId: () => 'u', inbox, operations: new AssistantOperations(inbox),
     warn() {},
     async readBody(req) {
@@ -96,6 +102,9 @@ async function fixture(t: TestContext) {
   }
   return { io, call, delegates, archived, sends: () => sends, routes: () => routes, creates: () => creates }
 }
+
+const { installAssistantBoardPort } = await import('../../taskboard/hostBindings.js')
+installAssistantBoardPort()
 
 test('HTTP concurrent dispatch coalesces before routing; changed request conflicts, durable receipt replays', async t => {
   const f = await fixture(t)
@@ -421,6 +430,7 @@ test('P1-2: swarm_parallel model fallback strips /swarm prefix while preserving 
   } as unknown as GatewayRouteBuilderHost
   gwBox.current = gw
   const io = buildAssistantRoutesIo(gw, {
+    delegation: assistantDelegation, snapshotPeekProjection,
     dbPath: ':memory:',
     router: Promise.resolve(new DecisionRouter({ enabled: false })),
     port: () => delegatePort,

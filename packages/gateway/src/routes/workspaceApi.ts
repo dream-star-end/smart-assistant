@@ -16,8 +16,8 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { join } from 'node:path'
 import { type AgentsConfig, type TaskStore, paths } from '@openclaude/storage'
-import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from '../agentVisibility.js'
-import { CODEX_NATIVE_BRIDGE_HEADER } from '../bridgeApiAllowlist.js'
+import { filterUserVisibleByAgentField, isHiddenSystemAgentId } from '@openclaude/protocol'
+import { CODEX_NATIVE_BRIDGE_HEADER } from '../contracts/nativeBridge.js'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import { officeFor } from '../assistant/officeControl.js'
@@ -37,6 +37,7 @@ export interface WorkspaceApiRoutesIo {
   _handleWechat(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void>
   checkBridgeBypass(req: IncomingMessage, url: URL): boolean
   getUserId(req: IncomingMessage): string
+  handleCodexNative(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleApiFile(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void>
   handleCronApi(req: IncomingMessage, res: ServerResponse): Promise<void>
   handleCronChannels(req: IncomingMessage, res: ServerResponse): Promise<void>
@@ -70,9 +71,7 @@ export const WORKSPACE_API_ROUTES: readonly HttpRoute<WorkspaceApiRoutesIo>[] = 
         io.sendJson(res, 403, { error: 'forbidden' })
         return true
       }
-      void import('../codexNativeHandler.js')
-        .then(({ handleCodexNative }) => handleCodexNative(req, res))
-        .catch((err) => io.sendInternalError(res, err))
+      void io.handleCodexNative(req, res).catch((err) => io.sendInternalError(res, err))
       return true
     },
   ),

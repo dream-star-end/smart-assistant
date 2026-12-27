@@ -20,6 +20,9 @@ const { startMemoryTurnObserver } = await import('../memoryTurnObserver.js')
 const { AutoDreamService } = await import('../autoDream.js')
 const { closeSessionsDb } = await import('@openclaude/storage')
 
+const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
+GatewayRuntimeState.installFeaturePorts()
+
 describe('OCP-07 gateway memory bridge & hot-path/idle cutover', () => {
   let db: Database.Database
 

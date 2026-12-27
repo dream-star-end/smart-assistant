@@ -34,6 +34,7 @@ import { isPluginAvailable } from '../plugins/catalogPolicy.js'
  *   - 不做合并冲突保护(冲突几率 ≈ 同一用户两个 tab 同时改;最坏后果 = 后写覆盖前写)
  */
 
+import { randomUUID } from "node:crypto";
 import { scanMemoryContent } from "@openclaude/storage";
 import { PLATFORM_REASONING_EFFORTS, hasPromptPrivacyControlCharacters } from "@openclaude/protocol";
 import { z } from "zod";
@@ -149,6 +150,15 @@ function visiblePreferences(prefs: Preferences): Preferences {
  * 不会 INSERT 默认行(避免每次 GET 写一次 DB),只在 PATCH 时 upsert。
  */
 export async function getPreferences(userId: bigint | string): Promise<PreferencesSnapshot> {
+  const { prefs, updated_at } = await getAutoDreamPreferences(userId);
+  return { prefs, updated_at };
+}
+
+// Private policy projection, from the same snapshot as the consent bits.
+// Neither the public PATCH schema nor the assistant can submit generation IDs.
+export async function getAutoDreamPreferences(userId: bigint | string): Promise<
+  PreferencesSnapshot & { authorizationEpoch?: string; learningEpoch?: string }
+> {
   const r = await query<{ prefs: unknown; updated_at: Date }>(
     `SELECT prefs, updated_at FROM user_preferences WHERE user_id = $1`,
     [String(userId)],
@@ -159,9 +169,19 @@ export async function getPreferences(userId: bigint | string): Promise<Preferenc
   const row = r.rows[0];
   // DB 里存的可能被外部直接 UPDATE 过 → 仍跑一次 schema 兜底,过滤掉非法字段。
   const parsed = PreferencesSchema.safeParse(row.prefs);
+  const stored = (row.prefs ?? {}) as Record<string, unknown>;
+  const epoch = (key: string) => {
+    const value = stored[key];
+    return typeof value === "string" && /^[a-f0-9]{32}$/.test(value) ? value : undefined;
+  };
   return {
     prefs: visiblePreferences(parsed.success ? parsed.data : {}),
     updated_at: row.updated_at.toISOString(),
+    // A genuine legacy opt-in predates generation IDs. Preserve it without
+    // turning malformed metadata into a new grant. The first change rotates it.
+    authorizationEpoch: stored.dream_consent_generation === undefined && stored.auto_dream_enhanced === true
+      ? "0".repeat(32) : epoch("dream_consent_generation"),
+    learningEpoch: epoch("dream_learning_generation"),
   };
 }
 
@@ -205,6 +225,15 @@ export async function patchPreferences(
 
   // 拆 set / unset
   const setPart: Record<string, unknown> = {};
+  // Clearing a grant invalidates outstanding work even if the user re-enables
+  // it before the worker's next check. Ordinary preference edits do not.
+  if (patch.auto_dream_enhanced !== undefined) {
+    setPart.dream_consent_generation = randomUUID().replaceAll("-", "");
+  }
+  if (patch.auto_dream_enabled === false || patch.auto_dream_enabled === null ||
+      patch.auto_optimizer_enabled === true) {
+    setPart.dream_learning_generation = randomUUID().replaceAll("-", "");
+  }
   const unsetKeys: string[] = [];
   for (const [k, v] of Object.entries(patch)) {
     if (v === null) unsetKeys.push(k);

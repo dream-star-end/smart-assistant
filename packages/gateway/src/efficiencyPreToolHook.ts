@@ -13,6 +13,7 @@
  *     payloads, or timeouts NEVER fail-open to allow; CCB emits `ask` and
  *     Cursor emits fail-closed `deny` (`requiresHumanApproval: true`), exit 0.
  */
+import { efficiencyHookSettings, efficiencyModelSetting } from './settings/sessionPolicy.js'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { ActionPolicyEvaluation } from '@openclaude/protocol'
@@ -35,7 +36,7 @@ export type HookProtocol = 'ccb' | 'cursor'
 
 const INNER_TIMEOUT_MS = 1200
 
-function resolveInnerTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+function resolveInnerTimeoutMs(env: NodeJS.ProcessEnv = efficiencyHookSettings()): number {
   const raw = Number(env.OPENCLAUDE_EFFICIENCY_HOOK_TIMEOUT_MS)
   if (!Number.isFinite(raw) || raw < 200) return INNER_TIMEOUT_MS
   return Math.min(4800, Math.max(INNER_TIMEOUT_MS, Math.trunc(raw) - 200))
@@ -367,7 +368,7 @@ async function evaluateHookActionPolicySafe(
         args: toolInputObj,
         mainModel:
           options.mainModel ??
-          (typeof input.model === 'string' ? input.model : process.env.OPENCLAUDE_MAIN_MODEL),
+          (typeof input.model === 'string' ? input.model : efficiencyModelSetting()),
         sessionKey: typeof input.session_key === 'string' ? input.session_key : undefined,
       },
       {

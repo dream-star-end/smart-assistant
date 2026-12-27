@@ -6,9 +6,10 @@
  * Schema version is PRAGMA user_version (gateway-local SQLite, not a
  * commercial PG migration). Flag OC_DELEGATE_DURABLE defaults off.
  */
+import { configuredLedgerRetentionMs } from './settings/sessionPolicy.js'
 import { mkdirSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname } from 'node:path'
+import { resolveDelegateJobsDbPath } from './gatewayRuntimeSettings.js'
 import Database from 'better-sqlite3'
 import type {
   DelegateCallback,
@@ -49,14 +50,11 @@ export const MAX_DELEGATE_LEDGER_RETENTION_MS = 90 * 24 * 60 * 60_000
 export const DELEGATE_LEDGER_MIN_RETAINED_ROWS = 5_000
 
 export function resolveDelegateLedgerRetentionMs(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): number {
-  const days = Number.parseFloat(String(env.OC_DELEGATE_LEDGER_RETENTION_DAYS ?? ''))
-  if (!Number.isFinite(days) || days <= 0) return DELEGATE_LEDGER_RETENTION_MS
-  return Math.min(
-    MAX_DELEGATE_LEDGER_RETENTION_MS,
-    Math.max(MIN_DELEGATE_LEDGER_RETENTION_MS, Math.round(days * 24 * 60 * 60_000)),
-  )
+  const ms = configuredLedgerRetentionMs(env)
+  if (ms === undefined) return DELEGATE_LEDGER_RETENTION_MS
+  return Math.min(MAX_DELEGATE_LEDGER_RETENTION_MS, Math.max(MIN_DELEGATE_LEDGER_RETENTION_MS, ms))
 }
 
 export type DurableJobRecord = {
@@ -177,12 +175,7 @@ CREATE INDEX IF NOT EXISTS idx_delegate_jobs_expires_at
   ON delegate_jobs(expires_at);
 `
 
-export function resolveDelegateJobsDbPath(env: NodeJS.ProcessEnv = process.env): string {
-  const override = env.OPENCLAUDE_DELEGATE_JOBS_DB?.trim()
-  if (override) return override
-  const home = env.OPENCLAUDE_HOME?.trim() || join(homedir(), '.openclaude')
-  return join(home, 'delegate-jobs.db')
-}
+export { resolveDelegateJobsDbPath }
 
 type SqliteDb = InstanceType<typeof Database>
 
@@ -895,7 +888,7 @@ export class DelegateDurableDb {
 
 export function openDelegateDurableDb(
   dbPath?: string,
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): DelegateDurableDb {
   return new DelegateDurableDb(dbPath ?? resolveDelegateJobsDbPath(env))
 }

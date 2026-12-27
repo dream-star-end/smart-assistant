@@ -1,4 +1,5 @@
 // Compare the actual fast selector and the actual CI classifier. Never invoke the gates here.
+import { loadIndex } from './domains.mjs'
 import { classify } from './ci.mjs'
 import { selectGates } from '../select-gates.ts'
 import { git, nul, read } from './graph.mjs'
@@ -7,6 +8,7 @@ import { analyze, validate } from './plan.mjs'
 const files = nul(git('ls-files', '-z', '--cached', '--others', '--exclude-standard'))
 const flags = classify(files)
 const map = validate(read('arch/business-flows.json'))
+const index = loadIndex()
 const groups = [
   [
     'shared',
@@ -38,14 +40,19 @@ const groups = [
 const misses = []
 const distribution = new Map()
 let unknown = 0
+let domainOnly = 0
 let deferredBrowser = 0
 for (const [n, file] of files.entries()) {
   const gates = selectGates([file]).selected
   const ci = flags[n]
   const p = analyze(map, [file])
-  if (p.unknown.length) unknown++
+  const route = index.locate(file)
+  if (p.unknown.length) {
+    unknown++
+    if (route) domainOnly++
+  }
   if (ci.includes('browser') && !gates.includes('test:browser')) deferredBrowser++
-  const bucket = JSON.stringify([gates, ci, p.flows.map((f) => f.id)])
+  const bucket = JSON.stringify([gates, ci, p.flows.map((f) => f.id), route?.entry.id ?? null])
   if (!distribution.has(bucket)) distribution.set(bucket, [])
   distribution.get(bucket).push(file)
   if (
@@ -67,6 +74,9 @@ const empty = groups.filter((x) => !x.count).map((x) => x.id)
 const result = {
   pathCount: files.length,
   unknown,
+  domainOnly,
+  unowned: index.unowned,
+  retired: index.retired,
   deferredBrowser,
   groups,
   empty,

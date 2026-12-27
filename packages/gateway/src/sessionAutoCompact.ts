@@ -13,6 +13,7 @@
  *     resolved error TurnSummaries from Cursor/Antigravity, B4) using the
  *     original raw user input and exact checkpoint generation ACK (B5).
  */
+import { autoCompactRatioSetting, autoCompactSetting } from './settings/sessionPolicy.js'
 import {
   BOX_NATIVE_CONTEXT_OWNER,
   isBoxApiModel,
@@ -170,14 +171,12 @@ export class SafeUniversalOverflowRetryError extends Error {
 
 /** Enabled by default; `OC_AUTO_COMPACT=off|0|false` acts as emergency bypass. */
 export function isAutoCompactEnabled(): boolean {
-  const raw = process.env.OC_AUTO_COMPACT?.trim().toLowerCase()
-  if (raw === 'off' || raw === '0' || raw === 'false') return false
-  return true
+  return autoCompactSetting()
 }
 
 /** Auto-compact trigger ratio (default 0.78, clamped to [0.5, 0.95]). */
 function readAutoCompactPolicy() {
-  const configured = process.env.OC_AUTO_COMPACT_RATIO
+  const configured = autoCompactRatioSetting()
   const raw = Number(configured)
   const isExplicitThreshold = configured !== undefined && Number.isFinite(raw)
   return {

@@ -48,11 +48,8 @@ import {
 import { createAntigravitySpill, inspectAntigravityRefusal, type AntigravitySpill } from '../middleware/antigravityHandoff.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import { renewInflight } from '../account-pool/policy/affinity.js'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import {
   ANTIGRAVITY_RELAY_PREFIX,
   type AntigravityRelayRoute,
@@ -542,9 +539,9 @@ export function makeAntigravityRelayHandler(deps: AntigravityRelayDeps): Antigra
       error(res, 400, 'QUERY_NOT_ALLOWED', requestId)
       return
     }
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         error(res, 401, 'UNAUTHORIZED', requestId)

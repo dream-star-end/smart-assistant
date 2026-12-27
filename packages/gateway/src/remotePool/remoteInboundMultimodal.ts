@@ -18,7 +18,7 @@ import {
 import {
   latestEngineAssistantIndex,
   trimTrailingCurrentUserMessages,
-} from '../session/historyContext.js'
+} from '../contracts/historyWindow.js'
 import {
   REMOTE_DRIVER_CONTRACT,
   isVisionTransportSupportedForDriver,

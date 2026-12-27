@@ -32,7 +32,7 @@ const ATTEMPT_TIMEOUT_MS = 10_000
 
 /** 复用 outbound 的 env 配置(同 master baseUrl + 容器 bearer)。缺 env → null。 */
 export function readV3CronIndexConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): V3WechatOutboundConfig | null {
   return readV3WechatOutboundConfig(env)
 }

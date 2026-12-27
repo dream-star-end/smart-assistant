@@ -7,14 +7,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { getContentReviewStore } from '@openclaude/gateway'
 
-import { requireAdmin, requireAdminVerifyDb } from '../../admin/requireAdmin.js'
+import { admitRequest } from '../../middleware/requestAdmission.js'
 import {
   decideContentAppeal,
   fileContentAppeal,
   listPendingContentAppeals,
   sendContentViolationNotice,
 } from '../../inbox/contentReviewStrikes.js'
-import { requireAuth } from '../../middleware/auth.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, sendJson } from '../util.js'
 
@@ -24,7 +23,7 @@ export async function handleAdminListContentReviews(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   const limit = Number(new URL(req.url ?? '/', 'http://x').searchParams.get('limit') ?? '50')
   sendJson(res, 200, { items: getContentReviewStore().list(Number.isFinite(limit) ? limit : 50) })
 }
@@ -35,7 +34,7 @@ export async function handleAdminNotifyContentReview(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const match = new URL(req.url ?? '/', 'http://x').pathname.match(/\/api\/admin\/content-reviews\/(\d+)\/notify$/)
   if (!match) throw new HttpError(404, 'NOT_FOUND', 'not found')
   const review = getContentReviewStore().get(Number(match[1]))
@@ -68,7 +67,7 @@ export async function handleAdminListContentAppeals(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdmin(req, deps.jwtSecret)
+  await admitRequest('admin-read', req, deps)
   sendJson(res, 200, { items: await listPendingContentAppeals() })
 }
 
@@ -78,7 +77,7 @@ export async function handleAdminDecideContentAppeal(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret)
+  const admin = await admitRequest('admin-live', req, deps)
   const match = new URL(req.url ?? '/', 'http://x').pathname.match(
     /\/api\/admin\/content-appeals\/(\d+)\/(approve|reject)$/,
   )
@@ -104,7 +103,7 @@ export async function handleFileContentAppeal(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const chunks: Buffer[] = []
   for await (const chunk of req) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
   let body: { strikeId?: unknown; statement?: unknown } = {}

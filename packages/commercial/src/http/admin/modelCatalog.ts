@@ -22,7 +22,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import { HttpError, readJsonBody, sendJson } from "../util.js";
-import { requireAdminVerifyDb } from "../../admin/requireAdmin.js";
+import { admitRequest } from "../../middleware/requestAdmission.js";
 import {
   CatalogConflictError,
   CatalogCutoverRequiredError,
@@ -103,7 +103,7 @@ export async function handleAdminListModelCatalog(
   _ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  await requireAdminVerifyDb(req, deps.jwtSecret);
+  await admitRequest("admin-live", req, deps);
   sendJson(res, 200, await listCatalog());
 }
 
@@ -115,7 +115,7 @@ export async function handleAdminCreateModelCatalogEntry(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const body = bodyObject(await readJsonBody(req));
   try {
     const out = await createStaged(body, {
@@ -139,7 +139,7 @@ export async function handleAdminModelCatalogAction(
   ctx: RequestContext,
   deps: CommercialHttpDeps,
 ): Promise<void> {
-  const admin = await requireAdminVerifyDb(req, deps.jwtSecret);
+  const admin = await admitRequest("admin-live", req, deps);
   const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "x.invalid"}`);
   const tail = url.pathname.slice(PREFIX.length);
   const body = bodyObject(await readJsonBody(req));

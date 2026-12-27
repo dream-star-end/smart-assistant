@@ -7,6 +7,7 @@
  * - `managed_job` / `daemon_service`: survive brain switches & graceful MCP disconnect via
  *   MCP-independent file-backed stdio sinks and verified `/proc` process-group identity.
  */
+import { jobRegistrySettings, jobSessionSettings } from './memoryRuntimeSettings.js'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -90,7 +91,7 @@ export function readProcStartTimeTicks(pid: number): number | null {
   return readLocalLinuxProcStat(pid)?.startTimeTicks ?? null
 }
 
-export function resolveOcBashRegistryDir(env: NodeJS.ProcessEnv = process.env): string {
+export function resolveOcBashRegistryDir(env: NodeJS.ProcessEnv = jobRegistrySettings()): string {
   const explicit = env.OC_BASH_REGISTRY_DIR?.trim()
   if (explicit) return explicit
   const base = env.OPENCLAUDE_STATE_DIR?.trim() || env.OPENCLAUDE_RUNTIME_DIR?.trim() || '/home/agent/.openclaude'
@@ -98,7 +99,7 @@ export function resolveOcBashRegistryDir(env: NodeJS.ProcessEnv = process.env): 
 }
 
 export function resolveOcBashSessionIdentity(
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = jobSessionSettings(),
   overrideSessionKey?: string,
 ): { sessionKey: string; sessionId: string } {
   const sessionKey = (overrideSessionKey ?? env.OC_SESSION_KEY ?? env.OPENCLAUDE_SESSION_KEY ?? '').trim()

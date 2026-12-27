@@ -103,6 +103,29 @@ function codexCliAtLeast(version: string | null | undefined, minMinor: number, m
     (Number(match[2]) === minMinor && Number(match[3]) >= minPatch))
 }
 
+// Static family routing only. None of these policies grants a turn. A caller must
+// still verify placement, exact sibling, signed options, and live probe evidence.
+// Pricing and probe identity deliberately have separate fields: a new native
+// capability must not silently select another family's settlement strategy.
+const standardLane = Object.freeze({
+  remoteCodexOptions: false, priceByCodexTier: false, requiresAntigravityOAuth: false,
+})
+const codexLane = Object.freeze({
+  remoteCodexOptions: true, priceByCodexTier: true, requiresAntigravityOAuth: false,
+})
+const antigravityLane = Object.freeze({
+  remoteCodexOptions: false, priceByCodexTier: false, requiresAntigravityOAuth: true,
+})
+
+const turnLanes = new Map<unknown, typeof standardLane | typeof codexLane | typeof antigravityLane>([
+  ['codex', codexLane],
+  ['antigravity', antigravityLane],
+])
+
+export function turnLanePolicy(kind: unknown) {
+  return turnLanes.get(kind) ?? standardLane
+}
+
 export function remoteCodexNativeAvailable(version?: string | null) {
   return codexCliAtLeast(version, 177, 3)
 }

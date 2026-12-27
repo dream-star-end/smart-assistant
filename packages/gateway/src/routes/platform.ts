@@ -30,7 +30,6 @@ import type { SessionRegistryPort } from '../contracts/sessionRegistryPort.js'
 import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import type { RunLog } from '../runLog.js'
-import { turnRuntime } from '../session/turnGeneration.js'
 import { RuntimeRecycleDrainCoordinator } from '../runtimeRecycleDrain.js'
 import { OFFICE_PREVIEW_INTERNAL_ROUTES } from './officePreviewRoute.js'
 import { SWARM_COMMAND_INTERNAL_ROUTES } from './swarmCommandRoute.js'
@@ -150,7 +149,7 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
       const target = req.headers['x-openclaude-turn-target']
       if (typeof target === 'string' && !req.headers['x-openclaude-drain-owner']
         && !req.headers['x-openclaude-drain-mode'] && !url.searchParams.has('owner')
-        && !url.searchParams.has('mode') && turnRuntime()?.serves(target)) {
+        && !url.searchParams.has('mode') && io.sessions.getTurnRuntime()?.serves(target)) {
         io.sendJson(res, 409, { ok: false, reason: 'turn_runtime_ready' })
         return true
       }
@@ -178,7 +177,7 @@ export const PLATFORM_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
           retireSessionDrain: () => io.sessions.retireRuntimeRecycleDrain(),
           // Include direct/cron submits already pinned but still awaiting
           // identity preparation, before the session active counter is set.
-          activeIngress: () => Math.max(io._runtimeRecycleIngressActive, turnRuntime()?.health().pinnedSessions ?? 0),
+          activeIngress: () => Math.max(io._runtimeRecycleIngressActive, io.sessions.getTurnRuntime()?.health().pinnedSessions ?? 0),
           countDurableRunning: () => countRuntimeRecycleUnsafeTurnDispatches(),
           ...(isDelegateCutoverEffective()
             ? {

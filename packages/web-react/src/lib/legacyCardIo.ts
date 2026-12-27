@@ -1,5 +1,6 @@
 import { api } from './api'
 import type { RequestExecutionGuard } from './api/http'
+import { fetchResource } from './api/resourceFetch'
 import type { AuthSession } from './types'
 import type { CommunityBlogDraftPayload } from '../components/tool/context'
 
@@ -28,7 +29,7 @@ export function createLegacyCardIo(auth: AuthSession, guard: RequestExecutionGua
       const url = (await api.mediaSign(auth, [path])).urls[path]
       guard.assertCurrent()
       if (!url) throw new Error('图片签名失败')
-      const res = await fetch(url, { signal: guard.signal })
+      const res = await fetchResource(url, { signal: guard.signal })
       guard.assertCurrent()
       if (!res.ok) throw new Error(`读取图片失败（${res.status}）`)
       const image = await res.blob()

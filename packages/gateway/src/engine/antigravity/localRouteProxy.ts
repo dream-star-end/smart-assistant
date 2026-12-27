@@ -5,8 +5,11 @@
  * `/v1internal:*` calls to the active turn's validated loopback relay URL. Between turns (idle),
  * the target is cleared and stray calls fail closed with HTTP 503.
  */
-import { randomBytes, timingSafeEqual } from 'node:crypto'
-import http, { type IncomingMessage, type ServerResponse } from 'node:http'
+import { randomBytes } from 'node:crypto'
+import { equalWireBytes } from '../../transportIntegrity.js'
+import type http from 'node:http'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { bindLocalRoute, postLocalRoute } from '../../transport/localRoute.js'
 import type { Socket } from 'node:net'
 
 const HOP_HEADERS = new Set([
@@ -48,20 +51,8 @@ export class AntigravityLocalRouteProxy {
   static async start(initialTargetBaseUrl: string | null): Promise<AntigravityLocalRouteProxy> {
     const secret = randomBytes(16).toString('hex')
     let proxy!: AntigravityLocalRouteProxy
-    const server = http.createServer((req, res) => {
+    const { server, port } = await bindLocalRoute((req, res) => {
       proxy.handleRequest(req, res)
-    })
-    const port = await new Promise<number>((resolve, reject) => {
-      server.once('error', reject)
-      server.listen(0, '127.0.0.1', () => {
-        server.off('error', reject)
-        const addr = server.address()
-        if (!addr || typeof addr === 'string') {
-          reject(new Error('ANTIGRAVITY_ROUTE_PROXY_BIND_FAILED'))
-          return
-        }
-        resolve(addr.port)
-      })
     })
     proxy = new AntigravityLocalRouteProxy(server, port, secret)
     proxy.setTarget(initialTargetBaseUrl)
@@ -86,7 +77,7 @@ export class AntigravityLocalRouteProxy {
     if (pathname.length < this.secretPrefix.length) return false
     const head = Buffer.from(pathname.slice(0, this.secretPrefix.length), 'utf8')
     if (head.length !== this.secretPrefixBuf.length) return false
-    if (!timingSafeEqual(head, this.secretPrefixBuf)) return false
+    if (!equalWireBytes(head, this.secretPrefixBuf)) return false
     const nextChar = pathname[this.secretPrefix.length]
     return nextChar === undefined || nextChar === '/'
   }
@@ -126,15 +117,7 @@ export class AntigravityLocalRouteProxy {
     }
     forwardHeaders.connection = 'close'
 
-    const upstream = http.request(
-      {
-        protocol: targetUrl.protocol,
-        hostname: targetUrl.hostname,
-        port: targetUrl.port,
-        path: `${targetUrl.pathname}${targetUrl.search}`,
-        method: req.method ?? 'POST',
-        headers: forwardHeaders,
-      },
+    const upstream = postLocalRoute(targetUrl, req.method, forwardHeaders,
       (upRes) => {
         const resHeaders: Record<string, string | string[]> = { connection: 'close' }
         for (const [k, v] of Object.entries(upRes.headers)) {

@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
-import { Socket } from "node:net";
+import { isLocalChatSocket } from "../../transport/localEndpoints.js";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { verifyAccess } from "../../auth/jwt.js";
@@ -33,8 +33,7 @@ export async function transferChatSocket(
   const protocols = req.headers["sec-websocket-protocol"]?.split(",").map(x => x.trim());
   const renewal = req.url === CHAT_RENEW_PATH;
   if ((!renewal && req.url !== "/ws/user-chat-bridge?ingress=1") || req.method !== "GET" ||
-      !(socket instanceof Socket) || socket.remoteAddress !== "127.0.0.1" ||
-      socket.localAddress !== "127.0.0.1" || head.length || req.headers.upgrade?.toLowerCase() !== "websocket" ||
+      !isLocalChatSocket(socket) || head.length || req.headers.upgrade?.toLowerCase() !== "websocket" ||
       req.headers["sec-websocket-version"] !== "13" || typeof key !== "string" || !/^[\w+/]{22}==$/.test(key) ||
       protocols?.[0] !== "bearer") return false;
   const extension = protocols.length === 3 ? protocols[1] : undefined;

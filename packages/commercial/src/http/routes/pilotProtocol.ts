@@ -30,6 +30,18 @@ const state = z.object({
 }).strict()
 export const pilotModel = z.enum([PILOT_DECISION_MODEL, PILOT_HELIUM_MODEL])
 export type PilotModel = z.infer<typeof pilotModel>
+
+// The engine binding and permitted envelope are properties of the same model.
+// Unknown input is rejected by pilotModel before dispatch; an omitted model
+// retains the strict JSON default.
+const pilotRoutes = {
+  [PILOT_DECISION_MODEL]: { engine: 'codex', transport: 'responses', jsonFence: false },
+  [PILOT_HELIUM_MODEL]: { engine: 'antigravity', transport: 'local-director', jsonFence: true },
+} as const satisfies Record<PilotModel, { engine: string; transport: string; jsonFence: boolean }>
+export function pilotModelPolicy(selected?: PilotModel) {
+  return selected === PILOT_HELIUM_MODEL ? pilotRoutes[PILOT_HELIUM_MODEL] : pilotRoutes[PILOT_DECISION_MODEL]
+}
+
 export const decision = z.object({
   model: pilotModel.optional(),
   v: z.literal(1), task: z.string().uuid(), rev: z.number().int().positive().max(1000000),
@@ -64,7 +76,7 @@ export function parseProposal(text: string, input: Decision) {
   let raw: unknown
   // Helium requests native JSON. Tolerate a single complete Markdown wrapper only;
   // never search for embedded commands, repair JSON, or relax the proposal schema.
-  const wrapper = input.model === PILOT_HELIUM_MODEL
+  const wrapper = pilotModelPolicy(input.model).jsonFence
     ? /^\x60{3}(?:json)?[ \t]*\r?\n(\{[\s\S]*\})\r?\n\x60{3}$/i.exec(text.trim())
     : null
   try { raw=JSON.parse(wrapper?.[1] ?? text) } catch {return fail()}

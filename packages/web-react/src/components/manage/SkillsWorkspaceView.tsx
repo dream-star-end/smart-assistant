@@ -205,7 +205,7 @@ export function SkillsWorkspaceView({
   }, [data.featuredItems.length, ws.subView, data.loading, updateFeaturedScrollState]);
 
   const selectedItem = useMemo(
-    () => (selectedItemId ? (data.allItems.find((i) => i.id === selectedItemId) ?? null) : null),
+    () => (selectedItemId ? (data.allItems.find((i) => !i.personalSkill && i.id === selectedItemId) ?? null) : null),
     [data.allItems, selectedItemId],
   );
 
@@ -354,6 +354,16 @@ export function SkillsWorkspaceView({
         }
       >
         {data.confirmDialogEl}
+        {data.personalChanges.confirmation}
+        {data.personalIssue && (
+          <Alert
+            tone="warning"
+            density="compact"
+            action={<Button size="sm" disabled={data.personalChanges.busy} onClick={data.personalChanges.refresh}>刷新</Button>}
+          >
+            {data.personalIssue}
+          </Alert>
+        )}
 
         {ws.mobileSearchOpen && (
           <WorkspaceSearchBox
@@ -378,6 +388,7 @@ export function SkillsWorkspaceView({
           searchQuery={ws.search}
           mineFilter={ws.mineFilter}
           busySlugs={data.busySlugs}
+          personalChanges={data.personalChanges}
           publishes={publishes}
           onMineFilterChange={ws.setMineFilter}
           onClearSearch={ws.clearSearch}

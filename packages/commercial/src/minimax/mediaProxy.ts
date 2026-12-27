@@ -9,7 +9,7 @@ import {
   type CutoverInFlightTracker,
   defaultCutoverInFlightTracker,
 } from "../logging/cutoverInFlight.js";
-import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
+import { directEgressDispatcher } from "../http/proxy/upstreamDirectEgress.js";
 import {
   REQUEST_ID_HEADER,
   ensureRequestId,

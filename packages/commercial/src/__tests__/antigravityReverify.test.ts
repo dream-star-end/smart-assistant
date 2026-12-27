@@ -1,0 +1,194 @@
+import assert from 'node:assert/strict'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { type TestContext, test } from 'node:test'
+import type { Pool, PoolClient } from 'pg'
+import { SystemActionStore } from '../../../storage/src/systemActions.js'
+import type { ExecuteLiveRemoteDriverProbeResult } from '../account-pool/remotePool/liveProbe.js'
+import {
+  DEFAULT_VERIFICATION_POLICY, authorizeProfileInVerificationPolicy,
+} from '../account-pool/remotePool/verificationBudget.js'
+import type { QueryRunner } from '../db/queries.js'
+import { adminOperations } from '../system-assistant/adminOperations.js'
+import type { ReverifyService } from '../system-assistant/antigravityReverify.js'
+import { assembleSystemOperations, makeAuthorizeSystemActor } from '../system-assistant/assemble.js'
+import { wrapLegacyWriteOperations } from '../system-assistant/legacyWriteAdapter.js'
+import { type SystemActor, SystemOperationRegistry } from '../system-assistant/operations.js'
+import { SystemActionsService } from '../system-assistant/service.js'
+
+const op = 'admin.pools.antigravity-reverify'
+const owner: SystemActor = { userId: '3', role: 'admin', sessionId: 'owner-chat', agentId: 'main' }
+const profileId = randomUUID()
+const model = 'antigravity-gemini-4-carbon-remote'
+
+async function harness(t: TestContext) {
+  const target = {
+    node_id: randomUUID(), label: 'test-node', generation: '53', auth_epoch: 'test-epoch',
+    account_fingerprint: 'account-private', policy_sha: 'a'.repeat(64),
+    fingerprint: 'b'.repeat(64), offers: [model],
+  }
+  const binding = {
+    profileId, driverId: 'antigravity', accountFingerprint: target.account_fingerprint,
+    authEpoch: target.auth_epoch, policySha256: 'c'.repeat(64), authorizedByUid: 3,
+    authorizedAt: new Date().toISOString(),
+  }
+  const policy = { ...DEFAULT_VERIFICATION_POLICY, allowedCanonicalModels: { antigravity: model },
+    authorizedProfiles: { [profileId]: binding } }
+  const state = { admin: true, eligible: true, busy: false, started: 0, audits: 0, locked: 0 }
+  const query = async (sql: string, params: unknown[]) => {
+    if (sql.includes('FROM remote_agent_profiles')) {
+      assert.deepEqual(params, [profileId, '3'])
+      assert.match(sql, /p.driver_id = 'antigravity'/)
+      assert.match(sql, /p.disabled_by IS NULL AND p.execution_ready = FALSE/)
+      assert.match(sql, /n.disabled_by IS NULL/)
+      assert.match(sql, /state IN \('pending', 'running'\)/)
+      if (sql.includes('FOR SHARE')) state.locked++
+      return { rows: state.eligible && state.admin ? [target] : [] }
+    }
+    assert.deepEqual(params, ['3'])
+    assert.match(sql, /FROM users WHERE .*status='active' AND deleted_at IS NULL/)
+    return { rows: state.admin ? [{ role: 'admin', ok: 1 }] : [] }
+  }
+  const runner = { query } as unknown as QueryRunner
+  const probe = {
+    profileId, nodeId: target.node_id, driverId: 'antigravity', probeFingerprint: target.fingerprint,
+    policySha256: target.policy_sha, profileRow: { ...target, driver_id: 'antigravity' },
+  } as unknown as ExecuteLiveRemoteDriverProbeResult
+  const job = { jobId: randomUUID(), profileId, action: 'reverify' as const,
+    status: 'running' as const, startedAt: new Date().toISOString() }
+  type Guard = NonNullable<Parameters<ReverifyService['startReverify']>[2]>
+  let guard: Guard | undefined
+  const api: ReverifyService = {
+    getPolicy: async () => policy,
+    getJobStatus: () => state.busy ? job : null,
+    startReverify: async (input, uid, check) => {
+      assert.deepEqual(input, { profileId })
+      assert.equal(uid, 3)
+      assert.ok(check)
+      guard = check
+      state.started++
+      return job
+    },
+  }
+  const registry = new SystemOperationRegistry(wrapLegacyWriteOperations(adminOperations({
+    runner, authorize: makeAuthorizeSystemActor(runner), remoteDriverV4: () => api,
+    reverifyAudit: async (ctx, action, id, _before, after) => {
+      assert.equal(ctx.adminId, '3')
+      assert.equal(action, 'remote_pool.driver_v4_commissioning')
+      assert.equal(id, profileId)
+      assert.equal((after as { job_id: string }).job_id, job.jobId)
+      state.audits++
+    },
+  })))
+  const dir = await mkdtemp(join(tmpdir(), 'owner-reverify-'))
+  const ledger = new SystemActionStore({ dbPath: join(dir, 'ledger.sqlite'), key: randomBytes(32) })
+  const actions = new SystemActionsService(ledger, registry, randomUUID())
+  t.after(async () => { ledger.close(); await rm(dir, { recursive: true, force: true }) })
+  const principal = { id: '3', role: 'admin' as const, accessJti: randomUUID(),
+    accessExpiresAt: 9_999_999_999, refreshFamilyId: randomUUID(), refreshSessionId: '301' }
+  const prepare = async () => {
+    const card = await actions.prepare(owner, op, { profileId }, randomUUID())
+    const detail = await actions.detail('3', card.id, 'admin')
+    assert.equal(detail.preview?.riskTier, 'high')
+    assert.equal(detail.preview?.price.kind, 'usage')
+    assert.equal(detail.preview?.price.rates?.[0]?.value, '5.00 积分')
+    assert.doesNotMatch(JSON.stringify(detail), /account-private|test-epoch/)
+    const deviceId = randomUUID()
+    const { nonce } = await actions.challenge(principal, card.id, deviceId, detail.previewHash)
+    return async () => {
+      const result = await actions.confirm(principal, card.id, { deviceId, nonce, previewHash: detail.previewHash })
+      assert.ok('state' in result)
+      return result
+    }
+  }
+  const check = async (live = probe) => {
+    assert.ok(guard)
+    await guard(runner as unknown as PoolClient, policy, live)
+  }
+  return { prepare, check, policy, state, actions, runner, registry, target, api, binding, probe }
+}
+
+test('personal signed V4 service + main owner only; high risk, no direct apply or policy parameters', async t => {
+  const { api, runner, registry, actions, state } = await harness(t)
+  const deps = { runner, privacySupported: async () => true, remoteDriverV4: () => api }
+  for (const isSelfhost of [undefined, false, true]) {
+    const ops = assembleSystemOperations({ ...deps, isSelfhost })
+    assert.equal(ops.some(o => o.id === op), isSelfhost === true)
+  }
+  assert.ok(!assembleSystemOperations({ ...deps, isSelfhost: true, flavor: 'prod' }).some(o => o.id === op))
+  for (const actor of [{ ...owner, userId: '4' }, { ...owner, agentId: 'worker' }, { ...owner, role: 'user' as const }]) {
+    assert.ok(!(await registry.catalog(actor)).items.some(o => o.id === op))
+    await assert.rejects(registry.prepare(actor, op, { profileId }), { code: 'FORBIDDEN' })
+  }
+  await assert.rejects(actions.applyDirect(owner, op, { profileId }, randomUUID()), { code: 'CONFIRMATION_REQUIRED' })
+  await assert.rejects(registry.prepare(owner, op, { profileId, maxCreditsPerRun: 1 }), { code: 'INVALID_INPUT' })
+  state.busy = true
+  await assert.rejects(registry.prepare(owner, op, { profileId }), { code: 'CONFLICT' })
+  assert.equal(state.started, 0)
+})
+
+test('single approval starts only one job, records acceptance, and pins the post-probe grant', async t => {
+  const { prepare, state, check, probe, binding, policy } = await harness(t)
+  const confirm = await prepare()
+  assert.equal(state.started, 0)
+  assert.equal((await confirm()).state, 'succeeded')
+  assert.equal((await confirm()).result?.completion, 'accepted')
+  assert.equal(state.started, 1)
+  assert.equal(state.audits, 1)
+  await check()
+  assert.equal(state.locked, 1)
+  await assert.rejects(check({ ...probe, policySha256: 'd'.repeat(64) }), /TARGET_CHANGED/)
+  await assert.rejects(check({ ...probe, probeFingerprint: 'e'.repeat(64) }), /TARGET_CHANGED/)
+  await assert.rejects(check({ ...probe, profileRow: { ...probe.profileRow, driver_id: null } }), /TARGET_CHANGED/)
+  const prior = binding.authorizedAt
+  binding.authorizedAt = 'changed-by-another-commissioner'
+  await assert.rejects(check(), /TARGET_CHANGED/)
+  binding.authorizedAt = prior
+  policy.maxPaidTurnsPerRun++
+  await assert.rejects(check(), /TARGET_CHANGED/)
+})
+
+test('role loss, manual disable, rotated account, generation change or budget change before confirmation are rejected', async t => {
+  const { prepare, state, policy, target } = await harness(t)
+  const revoked = await prepare()
+  state.admin = false
+  assert.equal((await revoked()).state, 'failed')
+  state.admin = true
+  const disabled = await prepare()
+  state.eligible = false
+  assert.equal((await disabled()).state, 'failed')
+  state.eligible = true
+  const generation = await prepare()
+  target.generation = '54'
+  assert.equal((await generation()).state, 'failed')
+  const changed = await prepare()
+  policy.maxCreditsPerRun++
+  assert.equal((await changed()).state, 'failed')
+  target.auth_epoch = 'rotated'
+  await assert.rejects(prepare(), { code: 'CONFLICT' })
+  assert.equal(state.started, 0)
+  assert.equal(state.audits, 0)
+})
+
+test('stale confirmation rolls back under the original budget lock before any policy write', async t => {
+  const { policy, binding } = await harness(t)
+  const log: string[] = []
+  const client = {
+    query: async (sql: string) => {
+      log.push(sql)
+      return { rows: sql.includes('FOR UPDATE') ? [{ value: policy }] : [] }
+    },
+    release: () => {},
+  }
+  const pool = { connect: async () => client } as unknown as Pool
+  await assert.rejects(authorizeProfileInVerificationPolicy(pool, binding, async (tx, locked) => {
+    assert.equal(tx, client)
+    assert.equal(locked.maxCreditsPerRun, policy.maxCreditsPerRun)
+    throw new Error('STALE')
+  }), /STALE/)
+  assert.match(log[1]!, /pg_advisory_xact_lock/)
+  assert.match(log[2]!, /FOR UPDATE/)
+  assert.deepEqual(log.slice(3), ['ROLLBACK'])
+})

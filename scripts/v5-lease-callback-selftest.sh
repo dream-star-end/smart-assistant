@@ -30,6 +30,8 @@ fi
 case "$mode" in
  scoped) printf '{"kind":"validated","deliveryVersion":1,"projectId":"demo"}\n200' ;;
  handoff) printf '{"kind":"in_flight","reason":"runtime_handoff"}\n200' ;;
+ nexttrain) printf '{"kind":"in_flight","reason":"verify_transition:42"}\n200' ;;
+ capacity) printf '{"kind":"in_flight","reason":"verify_capacity"}\n200' ;;
  busy) printf '{"kind":"in_flight"}\n200' ;;
  gone) printf '{"kind":"gone"}\n200' ;;
  404) printf '{"error":"not found"}\n404' ;;
@@ -242,6 +244,16 @@ eq "$(q "SELECT count(*) FROM release_notice_v1 WHERE phase='busy'")" 1 "busy is
 original="$(q "SELECT transport_id||':'||deadline FROM outbox WHERE status='pending'")"
 echo handoff >"$T/mode"; due; deliver_outbox
 eq "$(q "SELECT last_error FROM outbox WHERE status='pending'")" runtime_handoff "writer barrier is not original session contention"
+echo capacity >"$T/mode"
+due; deliver_outbox; due; deliver_outbox
+eq "$(q "SELECT count(*) FROM outbox WHERE status='pending' AND attempts=0 AND last_error='verify_capacity'")" 1 "backpressure never acknowledges or penalizes a delivery"
+eq "$(q "SELECT count(*) FROM event WHERE subject_id='$lid' AND event='callback-wait' AND detail='verify_capacity'")" 1 "capacity has its own transition"
+eq "$(q "SELECT transport_id||':'||deadline FROM outbox WHERE status='pending'")" "$original" "capacity preserves original receipt"
+echo nexttrain >"$T/mode"
+due; deliver_outbox; due; deliver_outbox
+eq "$(q "SELECT count(*) FROM outbox WHERE status='pending' AND attempts=0 AND last_error='verify_transition:42'")" 1 "next train keeps a durable unadmitted receipt"
+eq "$(q "SELECT transport_id||':'||deadline FROM outbox WHERE status='pending'")" "$original" "train wait preserves original receipt"
+eq "$(q "SELECT count(*) FROM event WHERE subject_id='$lid' AND event='callback-wait' AND detail='verify_transition:42'")" 1 "one transition per train"
 echo unavailable >"$T/mode"
 for attempt in 1 2 3 4 5 6; do
   due; deliver_outbox

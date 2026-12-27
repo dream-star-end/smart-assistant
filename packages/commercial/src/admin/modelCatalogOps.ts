@@ -80,6 +80,23 @@ export function zcodeProviderIds(): string[] { return ['zcode']; }
 export function antigravityProviderIds(): string[] { return ['antigravity']; }
 export function piProviderIds(): string[] { return ['pi']; }
 
+// Shape checks and staged/active semantics must select the same provider
+// mechanism. Resolve the provider list at validation time, not module loading.
+type CatalogMechanism = { providerIds: () => string[]; kind: "proxy" | "native" };
+const catalogMechanisms = {
+  ccb: { providerIds: ccbProviderIds, kind: "proxy" },
+  codex: { providerIds: codexProviderIds, kind: "native" },
+  grok: { providerIds: grokProviderIds, kind: "native" },
+  cursor: { providerIds: cursorProviderIds, kind: "native" },
+  zcode: { providerIds: zcodeProviderIds, kind: "native" },
+  antigravity: { providerIds: antigravityProviderIds, kind: "native" },
+  pi: { providerIds: piProviderIds, kind: "native" },
+} as const satisfies Record<ModelEngine, CatalogMechanism>;
+
+function isCatalogEngine(value: unknown): value is ModelEngine {
+  return typeof value === "string" && Object.hasOwn(catalogMechanisms, value);
+}
+
 // ─── 视图类型 ────────────────────────────────────────────────────────────────
 
 export interface CatalogEntryView {
@@ -175,14 +192,14 @@ export function normalizeVersionInput(raw: unknown): CatalogVersionInput & {
     throw new RangeError("invalid_model_id");
   }
   const engine = b.engine;
-  if (engine !== "ccb" && engine !== "codex" && engine !== "grok" && engine !== "cursor" && engine !== "zcode" && engine !== "antigravity" && engine !== "pi") throw new RangeError("invalid_engine");
+  if (!isCatalogEngine(engine)) throw new RangeError("invalid_engine");
   const providerRaw = b.provider_id;
   const providerId =
     providerRaw === undefined || providerRaw === null ? null : String(providerRaw);
   if (providerId !== null && !/^[a-z0-9_-]{1,32}$/.test(providerId)) {
     throw new RangeError("invalid_provider_id");
   }
-  if (engine === "ccb" && providerId === null) throw new RangeError("invalid_provider_id");
+  if (catalogMechanisms[engine].kind === "proxy" && providerId === null) throw new RangeError("invalid_provider_id");
   const upstreamRaw = b.upstream_model_id;
   const upstream =
     upstreamRaw === undefined || upstreamRaw === null ? null : String(upstreamRaw);
@@ -241,7 +258,8 @@ export function validateVersionSemantics(
 
   // ① provider_id ∈ 机制集。model_id/engine 的合法性由签名 descriptor 驱动，
   // 不再拿 baked CODEX_ENGINE_MODEL_IDS 做第二次审判。
-  const allowed = engine === "codex" ? codexProviderIds() : engine === "grok" ? grokProviderIds() : engine === "cursor" ? cursorProviderIds() : engine === "zcode" ? zcodeProviderIds() : engine === "antigravity" ? antigravityProviderIds() : engine === "pi" ? piProviderIds() : ccbProviderIds();
+  const mechanism = isCatalogEngine(engine) ? catalogMechanisms[engine] : undefined;
+  const allowed = (mechanism?.providerIds ?? ccbProviderIds)();
   if (providerId === null || !allowed.includes(providerId)) {
     out.push(
       `provider_id='${providerId ?? "null"}' ∉ engine='${engine}' 的服务端机制集 [${allowed.join(",")}]`,
@@ -252,7 +270,7 @@ export function validateVersionSemantics(
   }
 
   // ② capability ⊆ provider 机制上限(codex engine 不走 anthropic proxy 机制,跳过)
-  if (engine === "ccb" && providerId !== null && allowed.includes(providerId)) {
+  if (mechanism?.kind === "proxy" && providerId !== null && allowed.includes(providerId)) {
     try {
       const route = selectUpstreamRoute(modelId, {
         providerId,
@@ -273,7 +291,7 @@ export function validateVersionSemantics(
       out.push("engine='ccb' 不得声明 codex_model_default(该字段只对 codex 型号有意义)");
     }
   }
-  if (engine === "codex" || engine === "grok" || engine === "cursor" || engine === "zcode" || engine === "antigravity" || engine === "pi") {
+  if (mechanism?.kind === "native") {
     const def = capability.reasoning.codexModelDefault;
     if (def !== null && !capability.reasoning.supported.includes(def)) {
       out.push(`codex_model_default='${def}' ∉ reasoning.supported`);

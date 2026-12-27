@@ -214,14 +214,14 @@ export const desktopApi = {
 
   getDesktopReleaseLatest: (): Promise<DesktopReleaseLatest> =>
     jsonOrThrow<DesktopReleaseLatest>(
-      fetch("/api/desktop/releases/latest", {
+      fetchWithExecutionGuard("/api/desktop/releases/latest", {
         headers: { Accept: "application/json" },
       }),
     ),
 
   getClientBootstrap: (): Promise<ClientBootstrapResponse> =>
     jsonOrThrow<ClientBootstrapResponse>(
-      fetch("/api/client/bootstrap", {
+      fetchWithExecutionGuard("/api/client/bootstrap", {
         headers: { Accept: "application/json" },
       }),
     ),

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildHistoricalContextPayload, buildHistoricalContextPrompt } from '../historicalContextPayload.js'
+import { buildModeTitle, withBuildModeWorkflow } from '../inbound/appDevelopmentMode.js'
+import { attachHistoricalContextImages, buildHistoricalContextPayload, buildHistoricalContextPrompt } from '../historicalContextPayload.js'
 import { buildLeaderSubmitOptions } from '../inbound/finalizeInbound.js'
 import type { ExtendedInboundMessage } from '../inbound/types.js'
 import { prepareSubmitRunnerPayload, type SubmitContextPrepDeps } from '../session/submitContextPrep.js'
@@ -31,6 +32,7 @@ function admission(f: ExtendedInboundMessage, fromSocket = true, key = sessionKe
 }
 
 const deps: SubmitContextPrepDeps = {
+  buildModeTitle, withBuildModeWorkflow, attachHistoricalContextImages,
   isRemoteV4ResumeId: () => false, parseRemoteV4ResumeId: () => null,
   buildHistoricalContextPrompt, buildHistoricalContextPayload,
   prepareEfficiencyTurnNote: async () => null,

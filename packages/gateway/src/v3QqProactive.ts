@@ -9,7 +9,7 @@ const ATTEMPT_TIMEOUT_MS = 10_000
 const MAX_RESP_BYTES = 16 * 1024
 
 export function readV3QqProactiveConfig(
-  env: NodeJS.ProcessEnv = process.env,
+  env?: NodeJS.ProcessEnv,
 ): V3WechatOutboundConfig | null {
   return readV3WechatOutboundConfig(env)
 }

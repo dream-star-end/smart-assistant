@@ -164,6 +164,7 @@ export interface DelegateRuntimeDeps {
   estimateTranscriptBytes: typeof import('../delegateProgress.js').estimateTranscriptBytes
   toNestedDelegateProgressLine: typeof import('../delegateProgress.js').toNestedDelegateProgressLine
   formatDelegateParentWorkingDetail: typeof import('../delegateProgress.js').formatDelegateParentWorkingDetail
+  listSessionBgCommands: (sessionId: string) => readonly { updatedAt: number }[]
   getDelegateTimeoutReason: typeof import('../delegateTimeout.js').getDelegateTimeoutReason
   resolveDelegateWaitMs: typeof import('../delegateJobs.js').resolveDelegateWaitMs
   createDelegateResumeRegistry: () => DelegateResumeRegistry

@@ -25,6 +25,7 @@ import {
   createSitePayAiReviewer,
   type SitePayAiReviewer,
 } from './aiReviewer.js'
+import { paymentChannelPolicy } from '../payment/providerPolicy.js'
 import type { SitePaymentProvider } from './providers.js'
 import {
   createPgSitePayRepo,
@@ -1205,7 +1206,7 @@ export class SitePayService {
       expiresAt: order.expiresAt.toISOString(),
       paidAt: order.paidAt ? order.paidAt.toISOString() : null,
       devMockAvailable: Boolean(
-        this.devMockEnabled && order.provider === 'dev_mock' && order.status === 'pending',
+        this.devMockEnabled && paymentChannelPolicy(order.provider)?.mock === true && order.status === 'pending',
       ),
     }
   }
@@ -1281,7 +1282,7 @@ export class SitePayService {
     req: IncomingMessage,
     rawBody: Buffer,
   ): Promise<{ ok: boolean; statusCode: number; responseBody: string; contentType: string }> {
-    const isWechat = providerName === 'wechat_v3'
+    const isWechat = paymentChannelPolicy(providerName)?.wechatReceipt === true
     const failResp = (statusCode: number, code: string, message: string) => ({
       ok: false,
       statusCode,
@@ -1380,7 +1381,7 @@ export class SitePayService {
     if (!existing) {
       throw new SitePayError(404, 'SITE_PAY_ORDER_NOT_FOUND', '订单不存在')
     }
-    if (existing.provider !== 'dev_mock') {
+    if (paymentChannelPolicy(existing.provider)?.mock !== true) {
       throw new SitePayError(403, 'SITE_PAY_NOT_MOCK_ORDER', '仅 dev_mock 订单允许模拟支付')
     }
     const now = this.nowFn()
@@ -1708,7 +1709,7 @@ export class SitePayService {
             let bindingFailureReason: string | null = null
             if (!receiptBindingOk) {
               bindingFailureReason = 'amount_or_provider_order_invalid'
-            } else if (ord.provider === 'wechat_v3') {
+            } else if (paymentChannelPolicy(ord.provider)?.wechatReceipt === true) {
               if (q.signatureVerified !== true) {
                 receiptBindingOk = false
                 bindingFailureReason = 'signature_not_verified'
@@ -2170,7 +2171,7 @@ export class SitePayService {
       throw new SitePayError(404, 'SITE_PAY_REFUND_NOT_FOUND', '退款单不存在')
     }
     const evidence = (input.reconciliationEvidence ?? '').trim()
-    if (existing.provider !== 'hupijiao') {
+    if (paymentChannelPolicy(existing.provider)?.manualSiteRefund !== true) {
       if (!input.forceReconcile || evidence.length < 10) {
         throw new SitePayError(
           409,

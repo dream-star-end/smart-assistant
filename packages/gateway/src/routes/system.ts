@@ -11,10 +11,10 @@
  * Dependencies are the narrow SystemRoutesIo below instead of the whole Gateway (read-only Gateway fields are
  * exposed as getters). Equivalence with the original chain: __tests__/httpRouteTables.test.ts.
  */
+import { containerRuntimeSettings, gatewayContainerId } from '../settings/containerRuntime.js'
 import { readFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { resolve } from 'node:path'
-import { turnRuntime } from '../session/turnGeneration.js'
 import { isHealthzFileProxyReady } from '../localBridgeAuth.js'
 import {
   getUsageSummary,
@@ -28,10 +28,8 @@ import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import type { RunLog } from '../runLog.js'
 import type { WebhookRouter } from '../webhooks.js'
-import {
-  durableTurnDispatchCapabilities,
-  type DispatchAuthorityConsumer,
-} from '../turnDispatchInbox.js'
+import { durableTurnDispatchCapabilities } from '../contracts/routeDispatchFrames.js'
+import type { DispatchAuthorityConsumer } from '../turnDispatchInbox.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface SystemRoutesIo {
@@ -99,10 +97,10 @@ export const SYSTEM_ROUTES: readonly HttpRoute<SystemRoutesIo>[] = [
       // (supervisor 写错 / 部署降级 / 容器复用)→ not ready → HOST 返 CONTAINER_OUTDATED,
       // 避免 HOST 按 bypass 发头结果容器内 checkBridgeBypass 失败 401 的 dead lock。
       // (Codex R1 SHOULD-3:校验形态,不只校验非空)
-      const OC_CONTAINER_ID = process.env.OC_CONTAINER_ID || ''
+      const OC_CONTAINER_ID = gatewayContainerId() || ''
       // file-proxy-v1 仍只看 TRUST_BRIDGE 三件套形态(isHealthzFileProxyReady)。
       // local-bridge token 不是三件套的一部分,W4:不得因此广播 file-proxy-v1。
-      const bridgeReady = isHealthzFileProxyReady(process.env)
+      const bridgeReady = isHealthzFileProxyReady()
       const body: Record<string, unknown> = c
         ? {
             ok: true,
@@ -121,7 +119,7 @@ export const SYSTEM_ROUTES: readonly HttpRoute<SystemRoutesIo>[] = [
         const { version, routes, bootId, workspace, nativeTools, authority } = io.deps.desktopExecution
         body.desktopExecution = { version, routes, bootId, workspace, nativeTools, authority }
       }
-      const lane = turnRuntime()
+      const lane = io.sessions.getTurnRuntime()
       if (lane) body.turnRuntime = lane.health()
       // RFC-v5-durable-turn-dispatch §3/§B5 — durable-turn-dispatch-v1 runtime capability
       // 在 healthz 与 attest 两处一致广播,且**绑定完整 readiness**(验签能力 ∧ sink 装配 ∧
@@ -141,11 +139,12 @@ export const SYSTEM_ROUTES: readonly HttpRoute<SystemRoutesIo>[] = [
         : { version: 1, epoch: '0' }
       // v5 灰度可观测 — channel 标签 + commercial 运行时状态(控制面静默 / 运行时隔离 /
       // 灰度归属的只读断言面)。无标签默认 "v3";commercial 未注入 runtimeStatus 时省略。
-      body.channel = process.env.OC_RUNTIME_CHANNEL?.trim() || 'v3'
+      const runtime = containerRuntimeSettings()
+      body.channel = runtime.OC_RUNTIME_CHANNEL?.trim() || 'v3'
       // P3(RFC D3/D5):v5 双 master 下 healthz 顶层暴露 slot 身份(与 commercial ocSlot 同权威源
       // OC_SLOT,A 默认)。Caddy verifier 经此断言"经分流命中的响应确实来自目标 slot"(去 || true 后严格)。
-      if (body.channel === 'v5') body.slot = process.env.OC_SLOT?.trim() || 'A'
-      const instanceId = process.env.OC_INSTANCE_ID?.trim()
+      if (body.channel === 'v5') body.slot = runtime.OC_SLOT?.trim() || 'A'
+      const instanceId = runtime.OC_INSTANCE_ID?.trim()
       if (instanceId) body.instance = instanceId
       if (c?.runtimeStatus) body.runtime = c.runtimeStatus
       if (c) {

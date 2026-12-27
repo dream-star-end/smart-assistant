@@ -3,13 +3,9 @@ import {
   type MarketplaceReviewSource,
   marketplaceReviewSource,
 } from '@openclaude/protocol'
-import { isDefaultConnectorArtifact } from '../../connectors/defaults/index.js'
-import { projectSignedConnectorContract } from '../../connectors/spec/projection.js'
-import {
-  listVerifiedContractsWithMeta,
-  loadVerifiedContractWithMeta,
-} from '../../connectors/spec/review.js'
-import { ConnectorSpecError } from '../../connectors/spec/types.js'
+import { isDefaultConnectorArtifact } from '../../plugins/contracts/defaults/index.js'
+import { verifiedConnectorCatalog } from '../connectorReview.js'
+import { ConnectorSpecError } from '../../plugins/contracts/verification.js'
 import { getPool } from '../../db/index.js'
 import { query } from '../../db/queries.js'
 import { isOfficialBiliAccountPluginIdentity } from '../../plugins/biliAccountContract.js'
@@ -138,7 +134,7 @@ export async function listApprovedForSearch(
     )
     .map((row) => Number(row.id))
   const [verifiedDeclarative, verifiedRuntimeContracts] = await Promise.all([
-    listVerifiedContractsWithMeta(declarativeVersionIds, pool),
+    verifiedConnectorCatalog.verifiedIds(declarativeVersionIds, pool),
     listVerifiedRuntimePluginContracts(runtimeVersionIds, pool),
   ])
   for (const x of r.rows) {
@@ -341,8 +337,7 @@ export async function getListingDetail(
   if (x.kind === 'connector') {
     try {
       if (x.plugin_type === 'declarative-http') {
-        const verified = await loadVerifiedContractWithMeta(Number(x.vid), getPool())
-        connectorContract = projectSignedConnectorContract(verified.contract)
+        connectorContract = await verifiedConnectorCatalog.publicDetail(Number(x.vid), getPool())
       } else if (x.plugin_type === 'sandboxed-local' || x.plugin_type === 'managed-browser') {
         const verified = await loadVerifiedRuntimePluginContract(Number(x.vid), getPool())
         verifiedRuntimeExecContractHash = verified.execContractHash

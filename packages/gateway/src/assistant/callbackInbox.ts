@@ -1,3 +1,4 @@
+import { OperationConflict } from '../contracts/assistantErrors.js'
 import { AutonomyStore } from './autonomy.js'
 import { randomUUID } from 'node:crypto'
 import type {
@@ -97,9 +98,7 @@ export interface ConfirmationRecord {
   updatedAt: number
 }
 
-export class OperationConflict extends Error {
-  constructor() { super('ASSISTANT_OPERATION_CONFLICT') }
-}
+export { OperationConflict }
 
 const columns = `id, user_id AS userId, origin_session_key AS originSessionKey,
   job_id AS jobId, terminal_version AS terminalVersion, notify_policy AS notifyPolicy,

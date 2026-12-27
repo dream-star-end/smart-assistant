@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import {
   DISPATCH_LEASE_TTL_MS,
   touchDispatchLeaseOnLiveFrame,
-} from "../dispatch/turnDispatchStore.js";
+} from "./liveDispatchLease.js";
 import {
   LiveFramePermanentConflictError,
   type PersistGatewayLiveFrameInput,

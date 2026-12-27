@@ -26,7 +26,8 @@ export const MAX_DELEGATE_WAIT_MS = reg('gateway.delegate_jobs.max_wait_ms', 55_
 export const DEFAULT_MAX_DELEGATE_JOBS = reg('gateway.delegate_jobs.default_max_jobs', 256, 'jobs', 'Bound concurrent/retained delegate jobs in memory', 'L0_physical', 'backpressure')
 
 /** B1 lease heartbeat. 480 * 15s = 2h idle beat cap; 2880 * 15s = 12h absolute cap (TURN_MAX_MS). */
-export const DELEGATE_LEASE_HEARTBEAT_MS = 15_000
+import { DELEGATE_LEASE_HEARTBEAT_MS } from '../contracts/cronDelegateLease.js'
+export { DELEGATE_LEASE_HEARTBEAT_MS }
 export const DELEGATE_LEASE_HEARTBEAT_MAX_BEATS = 480
 export const DELEGATE_LEASE_HEARTBEAT_ABSOLUTE_MAX_BEATS = 2880
 

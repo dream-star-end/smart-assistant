@@ -29,7 +29,7 @@ import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaud
 import { marketplaceCategoryLabel } from '@openclaude/protocol'
 import type { Dispatcher } from 'undici'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
-import { DEFAULT_CONNECTOR_SLUGS } from '../connectors/defaults/index.js'
+import { DEFAULT_CONNECTOR_SLUGS } from '../plugins/contracts/defaults/index.js'
 import { fetchPlatformFlash } from '../http/proxy/shared.js'
 import {
   approveMarketplaceConnectorVersion,

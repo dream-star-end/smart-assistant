@@ -69,6 +69,11 @@ function makeEmptyJanitorRecord(agentId: string, overrides?: Record<string, unkn
   }
 }
 
+const { GatewayRuntimeState } = await import('../gatewayRuntimeState.js')
+GatewayRuntimeState.installFeaturePorts()
+const { installMemoryControlsPort } = await import('../memoryTurnObserver.js')
+installMemoryControlsPort()
+
 describe('OCV5-883 L1 Hygiene Decoupling (AutoDreamService)', () => {
   it('runs L1 janitor (with compactMemoryIndex: true) and main runtime GC even when Auto-Dream policy is disabled, optimizer_v2, or throws — with zero LLM calls', async () => {
     for (const mode of ['disabled', 'optimizer_v2', 'throws'] as const) {

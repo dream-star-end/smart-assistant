@@ -1,4 +1,5 @@
-import { type EmbeddingProviderConfig, skillEmbeddingConfigFromEnv } from "@openclaude/storage";
+import { directEgressDispatcher } from "../http/proxy/upstreamDirectEgress.js";
+import { getSkillEmbeddingProvider, skillEmbeddingBackendId, type EmbeddingProviderConfig, skillEmbeddingConfigFromEnv } from "@openclaude/storage";
 
 import { selectGeminiPlatformKey } from "../gemini/geminiPlatformKey.js";
 import { selectOpenAiPlatformKey } from "./openAiPlatformKey.js";
@@ -19,5 +20,24 @@ export async function resolvePlatformSkillEmbeddingConfig(): Promise<EmbeddingPr
     selectGeminiPlatformKey(sticky),
     selectOpenAiPlatformKey(sticky),
   ]);
-  return skillEmbeddingConfigFromEnv(process.env, { geminiApiKey, openAiApiKey });
+  return skillEmbeddingConfigFromEnv(undefined, { geminiApiKey, openAiApiKey });
 }
+
+/**
+ * Least-authority port for semantic search: no config or pool accessor.
+ * Keep provider construction lazy: marketplace handles construction errors
+ * with its keyword fallback, while missing configuration is a distinct result.
+ */
+export async function prepareSearchEmbedding() {
+  const config = await resolvePlatformSkillEmbeddingConfig();
+  if (!(config.apiKey ?? "").trim()) return null;
+  return () => {
+    const provider = getSkillEmbeddingProvider({ ...config, dispatcher: directEgressDispatcher() });
+    return {
+      provider,
+      backendId: skillEmbeddingBackendId(config.baseUrl) + "/" + provider.modelId,
+    };
+  };
+}
+
+export type PrepareSearchEmbedding = typeof prepareSearchEmbedding;

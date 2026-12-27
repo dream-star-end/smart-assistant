@@ -173,6 +173,9 @@ function ensureQueue(db: Db): void {
       agent_id TEXT NOT NULL, consumer TEXT NOT NULL, through_seq INTEGER NOT NULL,
       PRIMARY KEY (agent_id, consumer)
     );
+    CREATE TABLE IF NOT EXISTS auto_dream_source_grants (
+      seq INTEGER PRIMARY KEY, epoch TEXT NOT NULL
+    );
   `)
   initialized.add(db)
 }
@@ -185,6 +188,7 @@ type SourceRow = AutoDreamSuccessDbRow & {
 }
 
 interface QueueScope {
+  learningEpoch?: string
   agentId: string
   afterSeq: number
   userId?: string
@@ -204,8 +208,9 @@ function readQueue(db: Db, opts: QueueScope) {
       ${where}`).get(...params) as {
     pendingSessions: number; unknownSources: number; oldestAt: number | null; firstPending: number | null
   }
-  const scoped = where + ' AND s.done=0 AND s.user_id=? AND s.project_id IS ?'
-  const args = [...params, opts.userId ?? null, opts.projectId ?? null]
+  const scoped = where + ' AND s.done=0 AND s.user_id=? AND s.project_id IS ?' +
+    ' AND (SELECT epoch FROM auto_dream_source_grants WHERE seq=e.seq) IS ?'
+  const args = [...params, opts.userId ?? null, opts.projectId ?? null, opts.learningEpoch ?? null]
   const scopeStats = opts.userId
     ? db.prepare(`SELECT COUNT(DISTINCT e.session_id) AS n, MAX(e.seq) AS high ${scoped}`)
         .get(...args) as { n: number; high: number | null }
@@ -228,6 +233,7 @@ function readQueue(db: Db, opts: QueueScope) {
     nextProbe: hasNext && tail ? { afterSeq: tail.seq, throughSeq: high } : undefined,
     sources: rows.map((row) => ({
       ...mapAutoDreamSuccessRow(row),
+      turnIdx: row.turn_idx,
       peerId: row.peer_id,
       userHash: row.user_hash,
       offset: row.reviewed_offset,
@@ -260,10 +266,14 @@ export async function settleAutoDreamQueue(opts: QueueScope & {
   ensureQueue(db)
   return db.transaction(() => {
     if (opts.decision) {
-      db.prepare(`UPDATE auto_dream_sources SET done=? WHERE seq=? AND done=-1 AND user_id=?
+      const bound = db.prepare(`UPDATE auto_dream_sources SET done=? WHERE seq=? AND done=-1 AND user_id=?
         AND project_id IS ? AND EXISTS (SELECT 1 FROM auto_dream_success_events WHERE seq=? AND agent_id=?)`)
         .run(opts.decision.allowed ? 0 : 2, opts.decision.seq, opts.userId, opts.projectId ?? null,
           opts.decision.seq, opts.agentId)
+      if (bound.changes && opts.decision.allowed && opts.learningEpoch) {
+        db.prepare('INSERT INTO auto_dream_source_grants(seq,epoch) VALUES(?,?)')
+          .run(opts.decision.seq, opts.learningEpoch)
+      }
       return { pendingSessions: null, throughSeq: opts.afterSeq }
     }
     const ack = db.prepare(`UPDATE auto_dream_sources SET reviewed_offset=?, done=?
@@ -300,6 +310,8 @@ export async function pruneAutoDreamSuccessEvents(
     const checkpoint = db.prepare(`SELECT MIN(through_seq) AS seq FROM auto_dream_consumers
       WHERE agent_id=? HAVING COUNT(*)=2`).get(agentId) as {seq: number} | undefined
     if (!checkpoint?.seq) return
+    db.prepare(`DELETE FROM auto_dream_source_grants WHERE seq IN
+      (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, checkpoint.seq)
     db.prepare(`DELETE FROM auto_dream_sources WHERE seq IN
       (SELECT seq FROM auto_dream_success_events WHERE agent_id=? AND seq<=?)`).run(agentId, checkpoint.seq)
     db.prepare('DELETE FROM auto_dream_success_events WHERE agent_id=? AND seq<=?').run(agentId, checkpoint.seq)

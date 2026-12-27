@@ -196,6 +196,16 @@ describe("remoteMcpPresets", () => {
 });
 
 describe("pluginStoreCatalog", () => {
+  it("商店标题和说明用中文表达用途，不改变服务名或对话提及", () => {
+    for (const entry of Object.values(PLUGIN_STORE_CATALOG)) {
+      expect(entry.displayName, entry.slug).toMatch(/[一-龥]/);
+      expect(entry.description, entry.slug).toMatch(/[一-龥]/);
+      if (entry.serviceName) {
+        expect(entry.samplePrompts[0].mention, entry.slug).toBe(entry.serviceName);
+      }
+    }
+  });
+
   it("provides curated consumer metadata for all built-in plugins and 11 store presets with zero jargon", () => {
     expect(CONSUMER_STORE_PRESET_SLUGS).toEqual([...INSTANT_INSTALL_SLUGS, "amap-maps"]);
 
@@ -340,8 +350,8 @@ describe("pluginStoreCatalog", () => {
   });
 
   it("getPluginStoreMeta handles known slugs, community categories, useCases, and jargon-free fallbacks", () => {
-    expect(getPluginStoreMeta("GitHub").displayName).toBe("GitHub");
-    expect(getPluginStoreMeta("Context7").displayName).toBe("Context7");
+    expect(getPluginStoreMeta("GitHub")).toMatchObject({ displayName: "GitHub 仓库检索", serviceName: "GitHub" });
+    expect(getPluginStoreMeta("Context7")).toMatchObject({ displayName: "Context7 技术文档", serviceName: "Context7" });
 
     const custom = getPluginStoreMeta("my-bookmarks-mcp", {
       label: "个人书签 官方 MCP",

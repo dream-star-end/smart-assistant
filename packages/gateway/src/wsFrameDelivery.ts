@@ -19,27 +19,31 @@ import {
   type SysContextCompacted,
   type SysContextRebuilt,
   isClientMessageId,
+  isHiddenSystemAgentId,
   withUserError,
 } from '@openclaude/protocol'
 import type { WebSocket } from 'ws'
-import { isHiddenSystemAgentId } from './agentVisibility.js'
 import {
   AuthorityRejected,
   MODEL_AUTHORITY_FIELD,
   attachTurnAuthority,
-} from './modelAuthority.js'
+} from './contracts/routeModelAuthority.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 import {
   PRE_ADMISSION_STOP_TTL_MS,
   preStartStopKey,
   stopControlSendAttempt,
-} from './session/sessionUtils.js'
+} from './contracts/routeTurnControl.js'
 import type { SessionRepoStatusOut } from './sessionRepoWorkspace.js'
-import { rebindOutboundClientMessageId } from './terminalStreamFence.js'
-import { _stripPrivateRoutingFields } from './turnFrames.js'
+import {
+  _stripPrivateRoutingFields,
+  rebindOutboundClientMessageId,
+} from './contracts/routeWireFrames.js'
 import { handlePreStartStop } from './wsStopHandlers.js'
 
 export interface WsConnectionHost {
+  _hasSystemHelpRelay(): boolean
+  _runDurableDispatchAdmission: typeof import('./turnDispatchInbox.js').runDurableDispatchAdmission
   _activeTurnReplaysServed: Gateway['_activeTurnReplaysServed']
   _admittedClientTurns: Gateway['_admittedClientTurns']
   _admittedClientTurnMeta?: Gateway['_admittedClientTurnMeta']
@@ -60,6 +64,7 @@ export interface WsConnectionHost {
   _handleToolBrokerBridgeFrame?: Gateway['_handleToolBrokerBridgeFrame']
   _detachToolBrokerBridgeSocket?: Gateway['_detachToolBrokerBridgeSocket']
   _cancelToolBrokerSession?: Gateway['_cancelToolBrokerSession']
+  _localExecution?: Gateway['_localExecution']
   _modelAuthority: Gateway['_modelAuthority']
   _outboundRing: Gateway['_outboundRing']
   _pendingPermissions: Gateway['_pendingPermissions']

@@ -5,13 +5,14 @@ import {
   normalizeContainerPreviewUrl,
   normalizeContainerPreviewViewport,
 } from '@openclaude/protocol'
+import { PreviewTicketPending } from '../types/containerErrors.js'
 
 const TICKET_BYTES = 24
 export const CONTAINER_PREVIEW_TICKET_CHARS = 32
 export const CONTAINER_PREVIEW_TICKET_TTL_MS = 30_000
 const MAX_PENDING_TICKETS = 512
 
-export class PreviewTicketPending extends Error {}
+export { PreviewTicketPending }
 
 export interface ContainerPreviewTicketRecord {
   readonly uid: bigint

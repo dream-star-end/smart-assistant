@@ -1,6 +1,7 @@
 /**
  * Desktop TLS background listener and P3 internal control/proxy HTTP listener setup.
  */
+import { publishVerifiedPlatformBundle } from "../../configRegistry/releaseRuntime.js";
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from "node:http";
 import { listEnabledGroupsForModel } from "../../account-pool/groups.js";
 import { getPhase6AccountUuidEnforce, getSessionPinMode } from "../../admin/runtimeFlags.js";
@@ -309,10 +310,7 @@ export function createPlatformBundleControlHooks(args: {
       tuple.bundleResolvedPath = resolved.resolvedPath;
       tuple.bundleRev = resolved.bundleRev;
       tuple.bootHash = resolved.bootHash;
-      process.env.OC_PLATFORM_BUNDLE = bundlePath;
-      if (args.env && args.env !== process.env) {
-        args.env.OC_PLATFORM_BUNDLE = bundlePath;
-      }
+      publishVerifiedPlatformBundle(bundlePath, args.env);
       // eslint-disable-next-line no-console
       console.log("[commercial] v5 platform bundle hot-refreshed", {
         bundlePath,

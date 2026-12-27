@@ -37,7 +37,7 @@ import {
   touchTokenChecked,
 } from '../github/tokenStore.js'
 import { getPool } from '../db/index.js'
-import { requireAuth } from './auth.js'
+import { admitRequest } from '../middleware/requestAdmission.js'
 import type { CommercialHttpDeps, RequestContext } from './handlers.js'
 import { COMMERCIAL_SESSION_ID_RE, HttpError, readJsonBody, sendJson } from './util.js'
 
@@ -174,7 +174,7 @@ export async function handleGetMyGithub(
   deps: CommercialHttpDeps,
   overrides?: GithubApiHandlerOverrides,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const { pool } = resolveDeps(overrides)
   const info = await getGithubLinkPublic(pool, Number(user.id))
   sendJson(res, 200, info)
@@ -188,7 +188,7 @@ export async function handleDeleteMyGithub(
   deps: CommercialHttpDeps,
   overrides?: GithubApiHandlerOverrides,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const { pool } = resolveDeps(overrides)
   const { sessionsCleared } = await revokeGithubLinkAndClearSessions(
     pool,
@@ -224,7 +224,7 @@ export async function handleListMyGithubRepos(
   deps: CommercialHttpDeps,
   overrides?: GithubApiHandlerOverrides,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const { pool, apiDeps } = resolveDeps(overrides)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const page = parsePositiveInt(url.searchParams.get('page'), 1, 100)
@@ -276,7 +276,7 @@ export async function handleListMyGithubBranches(
   deps: CommercialHttpDeps,
   overrides?: GithubApiHandlerOverrides,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const { pool, apiDeps } = resolveDeps(overrides)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   // Path: /api/me/github/repos/:owner/:repo/branches
@@ -320,7 +320,7 @@ export async function handleGetSessionGithubSelection(
   deps: CommercialHttpDeps,
   overrides?: GithubApiHandlerOverrides,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const parsed = parseSessionSelectionPath(url.pathname)
   if (!parsed) throw new HttpError(404, 'NOT_FOUND', 'endpoint not found')
@@ -362,7 +362,7 @@ export async function handlePutSessionGithubSelection(
   deps: CommercialHttpDeps,
   overrides?: GithubApiHandlerOverrides,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const parsed = parseSessionSelectionPath(url.pathname)
   if (!parsed) throw new HttpError(404, 'NOT_FOUND', 'endpoint not found')
@@ -455,7 +455,7 @@ export async function handleDeleteSessionGithubSelection(
   deps: CommercialHttpDeps,
   overrides?: GithubApiHandlerOverrides,
 ): Promise<void> {
-  const user = await requireAuth(req, deps.jwtSecret)
+  const user = await admitRequest('signed-in', req, deps)
   const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'x.invalid'}`)
   const parsed = parseSessionSelectionPath(url.pathname)
   if (!parsed) throw new HttpError(404, 'NOT_FOUND', 'endpoint not found')

@@ -1,3 +1,4 @@
+import { masterRequestSettings } from './settings/containerRuntime.js'
 import { readFile } from 'node:fs/promises'
 
 import { atomicWriteJson } from '@openclaude/kernel'
@@ -52,17 +53,18 @@ export class AutoDreamOptimizerClient {
   private readonly findingRetryTimers = new Map<string, NodeJS.Timeout>()
 
   constructor(
-    private readonly env: NodeJS.ProcessEnv = process.env,
+    private readonly env?: NodeJS.ProcessEnv,
     private readonly fetcher: typeof undiciRequest = undiciRequest,
   ) {}
 
   async consolidate(
-    input: { attemptId: string; phase: 'organize' | 'synthesize' | 'resolve'; evidence: unknown },
+    input: { attemptId: string; phase: 'organize' | 'synthesize' | 'resolve'; evidence: unknown; authorizationEpoch?: string },
     signal?: AbortSignal,
   ): Promise<{ deferred: true } | { proposal: unknown }> {
     const result = await this.post(ADMIT_PATH, {
       operation: 'memory.consolidate.v3',
       attemptId: input.attemptId, phase: input.phase, evidence: input.evidence,
+      ...(input.authorizationEpoch ? { authorizationEpoch: input.authorizationEpoch } : {}),
     }, signal)
     if (result.attemptId !== input.attemptId) throw new Error('AUTO_DREAM_ENHANCED_ID_MISMATCH')
     if (result.deferred === true && !('proposal' in result)) return { deferred: true }
@@ -379,8 +381,9 @@ export class AutoDreamOptimizerClient {
   }
 
   private async post(path: string, body: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const base = this.env.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
-    const token = this.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
+    const endpoint = this.env ?? masterRequestSettings()
+    const base = endpoint.OPENCLAUDE_V3_MASTER_BASE_URL?.trim().replace(/\/+$/, '')
+    const token = endpoint.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim()
     if (!base || !token) throw new Error('AUTO_DREAM_MASTER_NOT_CONFIGURED')
     const response = await this.fetcher(`${base}${path}`, {
       method: 'POST',

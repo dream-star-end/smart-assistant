@@ -4,7 +4,7 @@
  * Container → Master strictly allowlisted L2 non-secret runtime configuration endpoint.
  *
  * Security invariants:
- *  1. Container dual-factor auth via `verifyContainerIdentity` (Bearer + bound_ip).
+ *  1. Container dual-factor request verification (Bearer + bound_ip).
  *     `uid` and `role` are derived exclusively from the verified container identity;
  *     query params (`?uid=`, `?role=`) and untrusted headers are strictly ignored.
  *  2. Double-whitelist egress gate:
@@ -28,7 +28,7 @@ import {
 } from "@openclaude/protocol";
 import {
   ContainerIdentityError,
-  verifyContainerIdentity,
+  makeContainerRequestVerifier,
   type ContainerIdentity,
   type ContainerIdentityRepo,
 } from "../auth/containerIdentity.js";
@@ -152,6 +152,7 @@ export function makeInternalRuntimeConfigHandler(
   const log = (deps.logger ?? rootLogger).child({ subsys: "internalRuntimeConfig" });
   const registry = deps.registry ?? configRegistry;
   const now = deps.now ?? (() => new Date());
+  const verifyFromRepo = deps.identityRepo ? makeContainerRequestVerifier(deps.identityRepo) : undefined;
 
   const resolveRole = async (uid: bigint): Promise<"user" | "admin"> => {
     if (deps.loadUserRole) {
@@ -180,12 +181,8 @@ export function makeInternalRuntimeConfigHandler(
     try {
       if (deps.verify) {
         identity = await deps.verify(req, ctx);
-      } else if (deps.identityRepo) {
-        identity = await verifyContainerIdentity(
-          deps.identityRepo,
-          ctx,
-          req.headers.authorization,
-        );
+      } else if (verifyFromRepo) {
+        identity = await verifyFromRepo(req, ctx);
       } else {
         throw new ContainerIdentityError("BAD_TOKEN_FORMAT", "identity repo unavailable");
       }

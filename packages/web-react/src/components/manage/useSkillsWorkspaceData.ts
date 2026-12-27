@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { usePersonalCatalog } from "../../hooks/useCodexNative";
 import { api, apiErrorMessage } from "../../lib/api";
 import { MARKETPLACE_PAGE_SIZE, fetchAllMarketplaceCatalog } from "../../lib/marketplace";
 import { SKILL_STORE_CATEGORIES, type SkillStoreCategory } from "../../lib/skillCatalogMeta";
@@ -59,6 +60,9 @@ export function useSkillsWorkspaceData({
 }: UseSkillsWorkspaceDataParams) {
   const toast = useToast();
   const [confirmDialog, confirmDialogEl] = useConfirm();
+  const { catalog, changes: personalChanges, error: catalogError } = usePersonalCatalog(auth);
+  const personalIssue = personalChanges.issue ?? catalogError ??
+    (catalog?.skillErrors ? `有 ${catalog.skillErrors} 个技能暂时无法读取，列表可能不完整。` : null);
 
   const [localSkills, setLocalSkills] = useState<SkillSummary[]>([]);
   const [marketplaceCards, setMarketplaceCards] = useState<MarketplaceCard[]>([]);
@@ -234,8 +238,9 @@ export function useSkillsWorkspaceData({
         installedList,
         optimisticInstalled,
         optimisticEnabled,
+        catalog?.skills,
       ),
-    [localSkills, effectiveMarketplaceCards, installedList, optimisticInstalled, optimisticEnabled],
+    [localSkills, effectiveMarketplaceCards, installedList, optimisticInstalled, optimisticEnabled, catalog?.skills],
   );
 
   // 「我的技能」列表：所有本地技能 + 用户已安装的社区技能（自建优先、近期使用靠前）
@@ -635,6 +640,8 @@ export function useSkillsWorkspaceData({
 
   return {
     confirmDialogEl,
+    personalChanges,
+    personalIssue,
     localSkills,
     searchingMarket,
     agents,

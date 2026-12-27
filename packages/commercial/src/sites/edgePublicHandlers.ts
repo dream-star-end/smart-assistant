@@ -1,5 +1,5 @@
-import { type IncomingMessage, type ServerResponse, request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { siteRequestOver } from '../transport/siteHttp.js'
 import { extname } from 'node:path'
 import type { EdgeAnalyticsStore } from './edgeAnalytics.js'
 import { runSiteApiWorker } from './edgeApiRunner.js'
@@ -217,7 +217,7 @@ function proxyControlPlaneSitePayGet(args: {
   noIndex: boolean
 }): Promise<number> {
   const target = new URL(args.targetUrl)
-  const doReq = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const doReq = siteRequestOver(target.protocol === 'https:')
   const headers: Record<string, string> = {
     'x-oc-site-edge-secret': args.edgeSecret,
     'x-oc-site-slug': args.slug,

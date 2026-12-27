@@ -34,5 +34,6 @@ function project(rows: readonly unknown[], limit: number, personal: boolean) {
   })
 }
 
-export const peekProjection = Object.freeze({ select, project })
+// No side effects: the resident-only runner bundle need not retain hot code.
+export const peekProjection = /* @__PURE__ */ Object.freeze({ select, project })
 export type PeekProjection = typeof peekProjection

@@ -21,6 +21,8 @@ import {
   clearProjectedDelegatesForParent,
   finishProjectedDelegateMember,
   hasProjectedDelegatesForParent,
+  mergeProjectedDelegatesIntoSwarmSnapshot,
+  subscribeProjectedDelegatesForParent,
   isParentSessionSwarmActive,
   markParentSessionSwarmActive,
   startProjectedDelegateMember,
@@ -94,13 +96,18 @@ function makeTestLifecycleFixture(opts: {
   } as unknown as TurnContext
 
   const host = {
+    delegates: {
+      has: hasProjectedDelegatesForParent,
+      merge: mergeProjectedDelegatesIntoSwarmSnapshot,
+      subscribe: subscribeProjectedDelegatesForParent,
+    },
     sessionKey: opts.sessionKey,
     deliveryDeps: {},
     getTimingHooks: () => ({ swarmWatcher: { pollMs: 60_000 } }),
     ensureSwarmWatcher: (c: TurnContext, id: string) => ensureSwarmWatcher(c, id, host),
     stopKeepalive: () => {},
     commitTerminalSwarmBoard: (c: TurnContext, phase: any, o: any) =>
-      commitTerminalSwarmBoard(c, phase, o),
+      commitTerminalSwarmBoard(c, phase, o, host.delegates),
     reapTurnProcessGroupBounded: async () => true,
     commitNativeId: () => {},
     emitAdapterEvent: () => {},
@@ -283,7 +290,7 @@ test('OCV5-1209: pure cross-family delegate swarm streams live swarm_snapshot fr
 
     // 4. Commit terminal SwarmBoard even though native swarmWatcher had zero native disk activity
     assert.equal(ctx.swarmWatcher?.hasTurnActivity(), false)
-    commitTerminalSwarmBoard(ctx, 'completed', { emitEvent: true, readDisk: true })
+    commitTerminalSwarmBoard(ctx, 'completed', { emitEvent: true, readDisk: true }, host.delegates)
     assert.equal(ctx.unregisterProjectedDelegates, null)
     assert.equal(ctx.swarmCommitted, true)
     assert.equal(snapshots.length, 4)
@@ -461,7 +468,7 @@ test('OCV5-1209: hybrid native + cross-family delegate swarm merges native delta
     })
 
     // 5. Commit terminal SwarmBoard and verify strictly monotonic revisions & zero duplicate posts
-    commitTerminalSwarmBoard(ctx, 'completed', { emitEvent: true, readDisk: true })
+    commitTerminalSwarmBoard(ctx, 'completed', { emitEvent: true, readDisk: true }, host.delegates)
     stopSwarmWatcher(ctx)
     assert.equal(ctx.unregisterProjectedDelegates, null)
 

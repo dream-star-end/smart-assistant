@@ -13,11 +13,8 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { readBoundedJson, sendJson as kernelSendJson } from '@openclaude/kernel'
 import { rootLogger, type Logger } from '../logging/logger.js'
-import {
-  ContainerIdentityError,
-  type ContainerIdentityRepo,
-  verifyContainerIdentity,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
 
 export { SKILL_USAGE_PATH } from '@openclaude/protocol'
@@ -197,9 +194,9 @@ export function makeSkillUsageHandler(deps: SkillUsageDeps): SkillUsageHandler {
       return
     }
 
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) {
         send(res, 401, { error: { code: 'UNAUTHORIZED', message: 'identity verification failed' } }, requestId)

@@ -1,5 +1,10 @@
-import { readFileSync } from 'node:fs'
-import { request as httpRequest } from 'node:http'
+import {
+  localSemanticEnabled,
+  localRerankEnabled,
+  semanticMasterBase,
+  readContainerToken,
+} from './memoryRuntimeSettings.js'
+import { postSemanticBatch } from './transport/memoryHttp.js'
 import {
   type CoreMemoryChunk,
   type CoreMemoryDocument,
@@ -63,55 +68,8 @@ export function chunkCoreMemoryDocuments(documents: CoreMemoryDocument[]): CoreM
   return chunks
 }
 
-function readContainerToken(): string {
-  const file = process.env.OPENCLAUDE_V3_CONTAINER_TOKEN_FILE?.trim()
-  if (file) {
-    try {
-      return readFileSync(file, 'utf8').trim()
-    } catch {
-      // Match other in-container clients: an unreadable file falls back to the
-      // direct execve env rather than disabling a valid authenticated route.
-    }
-  }
-  return process.env.OPENCLAUDE_V3_CONTAINER_TOKEN?.trim() ?? ''
-}
-
-function postJson(
-  url: string,
-  token: string,
-  body: string,
-  signal?: AbortSignal,
-): Promise<{ statusCode: number; body: string }> {
-  return new Promise((resolve, reject) => {
-    const req = httpRequest(
-      url,
-      {
-        method: 'POST',
-        signal,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-          'Content-Length': Buffer.byteLength(body),
-        },
-      },
-      (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (chunk) => chunks.push(chunk as Buffer))
-        res.on('end', () =>
-          resolve({
-            statusCode: res.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString('utf8'),
-          }),
-        )
-        res.on('error', reject)
-      },
-    )
-    req.on('error', reject)
-    req.setTimeout(REQUEST_TIMEOUT_MS, () => {
-      req.destroy(new Error('core memory semantic rank timeout'))
-    })
-    req.end(body)
-  })
+function postJson(url: string, token: string, body: string, signal?: AbortSignal) {
+  return postSemanticBatch(url, token, body, REQUEST_TIMEOUT_MS, signal)
 }
 
 async function rankViaMasterRelay(
@@ -168,16 +126,11 @@ async function rankViaMasterRelay(
   }
 }
 
-function envFlagEnabled(name: string): boolean {
-  const value = process.env[name]?.trim().toLowerCase()
-  return value === '1' || value === 'true' || value === 'yes' || value === 'on'
-}
-
 function localSemanticRequested(options: CoreMemorySemanticOptions): boolean {
   if (options.localEmbed || options.localLlmRerank) return true
   return (
-    envFlagEnabled('OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC') ||
-    envFlagEnabled('OPENCLAUDE_CORE_MEMORY_LLM_RERANK')
+    localSemanticEnabled() ||
+    localRerankEnabled()
   )
 }
 
@@ -194,7 +147,7 @@ export async function rankCoreMemorySemantically(
   documents: CoreMemoryDocument[],
   options: CoreMemorySemanticOptions = {},
 ): Promise<CoreMemorySemanticFile[] | null> {
-  const base = (options.baseUrl ?? process.env.OPENCLAUDE_V3_MASTER_BASE_URL)?.trim()
+  const base = (options.baseUrl ?? semanticMasterBase())?.trim()
   const token = options.token ?? readContainerToken()
   if (base && token) {
     return rankViaMasterRelay(query, documents, base, token, options.postImpl ?? postJson, options.signal)

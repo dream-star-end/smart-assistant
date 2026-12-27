@@ -15,6 +15,7 @@
  *   deny — same hits, action='deny' (wording upgrades; CCB still executes —
  *          gateway cannot preempt an in-flight builtin Bash)
  */
+import { verificationGuardSettings } from './settings/sessionPolicy.js'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -104,12 +105,12 @@ const T2_RE = /跨包|协议变更|迁移|migration|protocol change|完整列车
 const T0_RE = /catalog|配置文件|模型目录|yaml 配置|json 配置|--with-dist/
 const T1_RE = /单包|这个包|packages\/[\w-]+|修一个|bugfix/
 
-export function verificationBudgetMs(env: NodeJS.ProcessEnv = process.env): number {
+export function verificationBudgetMs(env: NodeJS.ProcessEnv = verificationGuardSettings()): number {
   const raw = Number(env.OPENCLAUDE_VERIFICATION_BUDGET_MS)
   return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_VERIFICATION_BUDGET_MS
 }
 
-export function isSelfhostDogfoodEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function isSelfhostDogfoodEnabled(env: NodeJS.ProcessEnv = verificationGuardSettings()): boolean {
   return env.OC_SELFHOST_DOGFOOD === '1'
 }
 
@@ -278,7 +279,7 @@ export function endTurnBudget(budget: VerificationBudget, now = Date.now()): Ver
 export function shouldAskVerificationUpgrade(
   budget: VerificationBudget,
   limitMs = DEFAULT_VERIFICATION_BUDGET_MS,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = verificationGuardSettings(),
 ): boolean {
   if (!isSelfhostDogfoodEnabled(env)) return false
   if (budget.waived || budget.upgradeConfirmed) return false

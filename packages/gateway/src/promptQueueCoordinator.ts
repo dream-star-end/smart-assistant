@@ -11,11 +11,19 @@ const GRANT_TIMEOUT_MS = 25_000
 const RECOVERY_RETRY_MS = 2_000
 const LEASE_RENEW_MARGIN_MS = 10_000
 
-export const PROMPT_QUEUE_DISPATCH_REQUEST_TYPE = 'outbound.prompt_queue.dispatch_request'
-export const PROMPT_QUEUE_DISPATCH_RESULT_TYPE = 'outbound.prompt_queue.dispatch_result'
-export const PROMPT_QUEUE_DISPATCH_CANCEL_TYPE = 'outbound.prompt_queue.dispatch_cancel'
-export const PROMPT_QUEUE_DISPATCH_ACTIVATED_TYPE = 'outbound.prompt_queue.dispatch_activated'
-export const PROMPT_QUEUE_GRANT_FIELD = '__oc_prompt_queue_grant'
+import {
+  PROMPT_QUEUE_DISPATCH_REQUEST_TYPE,
+  PROMPT_QUEUE_DISPATCH_RESULT_TYPE,
+  PROMPT_QUEUE_DISPATCH_CANCEL_TYPE,
+  PROMPT_QUEUE_DISPATCH_ACTIVATED_TYPE,
+} from './contracts/routeDispatchFrames.js'
+export {
+  PROMPT_QUEUE_DISPATCH_REQUEST_TYPE,
+  PROMPT_QUEUE_DISPATCH_RESULT_TYPE,
+  PROMPT_QUEUE_DISPATCH_CANCEL_TYPE,
+  PROMPT_QUEUE_DISPATCH_ACTIVATED_TYPE,
+  PROMPT_QUEUE_GRANT_FIELD,
+} from './contracts/routeDispatchFrames.js'
 
 export interface PromptQueueSessionContext {
   owner: PromptQueueWireOwner

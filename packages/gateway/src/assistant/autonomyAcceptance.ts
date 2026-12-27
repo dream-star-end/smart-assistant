@@ -5,10 +5,7 @@ import { join } from 'node:path'
 import { paths } from '@openclaude/storage'
 import type { AssistantAutonomyState } from '@openclaude/protocol'
 import type { TaskboardDb } from '../taskboard/db/schema.js'
-import { getSettings } from '../taskboard/db/settings.js'
-import { getTicket, updateTicket } from '../taskboard/db/tickets.js'
-import { assertTransition } from '../taskboard/stateMachine.js'
-import { recordActivity, recordAudit } from '../taskboard/httpValidators.js'
+import { assistantBoard } from '../contracts/featurePorts.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { primaryKey, personalRisk } from './autonomyDispatch.js'
 
@@ -125,7 +122,7 @@ export function verificationStatus(
   try {
     const db = board()
     if (!db || !state.projects.some(p => p.id === state.projectId)) return 'unavailable'
-    if (getSettings(db).patrolPaused) return 'watch_paused'
+    if (assistantBoard().getSettings(db).patrolPaused) return 'watch_paused'
     if (!db.prepare('SELECT 1 FROM tb_ticket WHERE project_id=? AND origin_session_key=? AND created_at>=? LIMIT 1')
       .get(state.projectId, parent, state.startsAt)) return 'no_origin'
     return candidates(db, state.projectId, parent, state.startsAt).length ? 'pending_proof' : 'no_candidate'
@@ -142,6 +139,7 @@ export async function acceptDeliveries(
   now = Date.now,
   root = paths.generatedDir,
 ) {
+  const { getSettings, getTicket, updateTicket, assertTransition, recordActivity, recordAudit } = assistantBoard()
   const parent = primaryKey(inbox, uid)
   const grant = inbox.autonomy.active(uid, parent, now())
   const project = grant?.projectId

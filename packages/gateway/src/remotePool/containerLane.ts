@@ -4,7 +4,8 @@
  * `remotePoolTransport`, ToolHost/context lifecycle to `remoteToolHostLifecycle`, and
  * single-turn execution to `remoteTurnExecutor`.
  */
-import { refreshScopedMcpCaller } from '../delegateContext.js'
+import { desktopNativeProbeSettings, remoteRelayHttpSettings } from '../gatewayRuntimeSettings.js'
+import { refreshScopedMcpCaller } from '../callerIdentity.js'
 import { randomUUID } from 'node:crypto'
 import {
   parseRemoteDriverExecutionBackend, remoteCanonicalSha256,
@@ -15,7 +16,7 @@ import type { OpenClaudeConfig } from '@openclaude/storage'
 import type { TurnParams } from '../engine/engineAdapter.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { createLogger } from '../logger.js'
-import { promptPrivacyFingerprint } from '../execEnv/promptPrivacyFingerprint.js'
+import { promptPrivacyFingerprint } from '../contracts/enginePromptPrivacy.js'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import { lookupRemoteSwarmMcpContext } from './swarmMcpContext.js'
 import type { RemoteLaneToolBroker, SelfhostRemoteLaneBrokerBinding } from './containerLaneBroker.js'
@@ -110,10 +111,11 @@ export class RemoteContainerLane {
     this.opts = opts
     this.laneOptions = laneOptions
     this.backend = scope
+    const desktop = desktopNativeProbeSettings()
     this.executionRoot =
       laneOptions.executionRoot ??
-      (isDesktopExecEnvEnabled(process.env) ? resolveDesktopExecutionRoot(process.env) : DEFAULT_EXECUTION_ROOT)
-    this.connection = new RemoteLaneConnection(opts, scope, laneOptions, process.env)
+      (isDesktopExecEnvEnabled(desktop) ? resolveDesktopExecutionRoot(desktop) : DEFAULT_EXECUTION_ROOT)
+    this.connection = new RemoteLaneConnection(opts, scope, laneOptions, remoteRelayHttpSettings())
     if (laneOptions.observationOptions?.toolInputSchemas) {
       for (const [alias, schema] of laneOptions.observationOptions.toolInputSchemas) {
         this.toolInputSchemas.set(alias, schema)

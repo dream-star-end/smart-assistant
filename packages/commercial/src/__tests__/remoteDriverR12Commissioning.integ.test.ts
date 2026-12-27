@@ -1336,3 +1336,59 @@ test('OCV5-1364: registry rollover gates placement, preserves the signed epoch a
     await pool.query('UPDATE remote_agent_profiles SET disabled_by=NULL WHERE id=ANY($1::uuid[])', [paused])
   }
 })
+
+test('OCV5-1618: a mismatched policy fails the claimed run before any verification lane starts', async () => {
+  const { nodeId } = await seedUserNode('stale-policy')
+  const reg = loadRemoteDriverRegistry().get('cc')!
+  const snapshot = makeCcProbe(writeFakeCcCli(makeTmp('/tmp/oc-drvtest-policy-')), [{
+    upstreamModelId: 'haiku', displayName: 'Haiku', supportedEfforts: ['low'],
+    defaultEffort: 'low', supportsAdaptiveThinking: true, supportsVision: false,
+  }])
+  const profileId = (await pool.query<{ id: string }>(
+    `INSERT INTO remote_agent_profiles
+       (node_id, engine, driver_id, engine_id, profile_name, account_fingerprint, status, auth_epoch)
+     VALUES ($1, 'cc', 'cc', $2, 'policy-change', 'account', 'active', 'ae-1') RETURNING id`,
+    [nodeId, reg.engineId],
+  )).rows[0]!.id
+  await upsertVerificationPolicy(pool, { autoVerifyEnabled: true, authorizedProfiles: {
+    [profileId]: {
+      profileId, driverId: 'cc', accountFingerprint: 'account', authEpoch: 'ae-1',
+      policySha256: 'a'.repeat(64), authorizedByUid: 3, authorizedAt: new Date().toISOString(),
+    },
+  } })
+  const paused = (await pool.query(
+    "UPDATE remote_agent_profiles SET disabled_by='admin' WHERE id<>$1 AND disabled_by IS NULL RETURNING id",
+    [profileId],
+  )).rows.map(row => row.id)
+  const identity = { driverDigest: reg.driverDigest, coreDigest: reg.coreDigest, policySha256: 'b'.repeat(64) }
+  const fingerprint = computeProbeFingerprintTs(snapshot, identity)
+  let starts = 0
+  const scheduler = startRemoteDriverDriftScheduler({
+    pool, initialDelayMs: 600_000, skipCatalogSync: true,
+    executorDeps: { pool, containerSource: async () => { starts++; return null } } as never,
+    probeExecutor: async () => ({
+      profileRow: (await pool.query('SELECT * FROM remote_agent_profiles WHERE id=$1', [profileId])).rows[0],
+      profileId, nodeId, driverId: reg.driverId, engineId: reg.engineId, ...identity,
+      probeFingerprint: fingerprint, snapshot, matchedVerifiedFingerprint: false, nonBlobDriverContext: {},
+    }),
+  })
+  try {
+    for (let tick = 0; tick < 2; tick++) {
+      await scheduler.runOnce()
+      const result = await pool.query(
+        `SELECT r.state, r.error_code, r.attempt_count, r.completed_at IS NOT NULL AS finished,
+                p.execution_ready, r.alert_emitted
+           FROM remote_driver_verification_runs r JOIN remote_agent_profiles p ON p.id=r.profile_id
+          WHERE p.id=$1`, [profileId],
+      )
+      assert.equal(starts, 0)
+      assert.deepEqual(result.rows, [{
+        state: 'failed', error_code: 'REMOTE_VERIFICATION_PROFILE_NOT_AUTHORIZED',
+        attempt_count: 1, finished: true, execution_ready: false, alert_emitted: true,
+      }])
+    }
+  } finally {
+    await scheduler.stop()
+    await pool.query('UPDATE remote_agent_profiles SET disabled_by=NULL WHERE id=ANY($1::uuid[])', [paused])
+  }
+})

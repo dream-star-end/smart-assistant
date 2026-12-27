@@ -3,7 +3,7 @@
  * extracted from `taskboard/http.ts` (OCV5-1185 P2-1C).
  */
 import type { ServerResponse } from 'node:http'
-import { isEngineLocalTurnExempt } from '../modelAuthority.js'
+import { isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 import { createComment } from './db/comments.js'
 import {
   type TaskboardDb,

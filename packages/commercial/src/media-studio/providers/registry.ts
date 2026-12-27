@@ -4,6 +4,7 @@
 
 import { readFileSync } from 'node:fs'
 import { z } from 'zod'
+import { STUDIO_FLOW_CHANNELS } from './flowCapabilities.js'
 
 import {
   MEDIA_KINDS,
@@ -56,7 +57,19 @@ export type ProviderEntry = z.infer<typeof EntrySchema>
 // The default instance IDs and the curated view share adapter identifiers. A configured
 // instance can have a different ID; selection must still follow its adapter.
 const GPT_IMAGE_ADAPTER = 'gpt-image'
-const FLOW_IMAGE_ADAPTER = 'flow-image'
+const FLOW_IMAGE_ADAPTER = STUDIO_FLOW_CHANNELS.image.id
+const FLOW_VIDEO_ADAPTER = STUDIO_FLOW_CHANNELS.video.id
+
+// Persisted music sources identify a catalog or an owner-scoped user library.
+// Never grant a custom provider private-library scope based on its display name.
+export const STUDIO_MUSIC_SOURCES = {
+  catalog: { id: 'music-catalog', adapter: 'curated-catalog', scope: 'catalog' },
+  personal: { id: 'music-mine', adapter: 'user-library', scope: 'owner' },
+} as const
+
+export function studioMusicSource(providerId: string) {
+  return Object.values(STUDIO_MUSIC_SOURCES).find((source) => source.id === providerId)
+}
 
 /** Without OC_STUDIO_PROVIDERS: today's switches decide (OC_IMAGE2_ENABLED, Muse bridge, MiniMax key). */
 export const DEFAULT_PROVIDER_ENTRIES: readonly ProviderEntry[] = [
@@ -64,12 +77,12 @@ export const DEFAULT_PROVIDER_ENTRIES: readonly ProviderEntry[] = [
   { id: 'muse-image', adapter: 'muse-image', enabled: true, priority: 20 },
   { id: 'muse-video', adapter: 'muse-video', enabled: true, priority: 10 },
   { id: FLOW_IMAGE_ADAPTER, adapter: FLOW_IMAGE_ADAPTER, enabled: true, priority: 30 },
-  { id: 'flow-video', adapter: 'flow-video', enabled: true, priority: 20 },
+  { id: FLOW_VIDEO_ADAPTER, adapter: FLOW_VIDEO_ADAPTER, enabled: true, priority: 20 },
   { id: 'minimax-speech', adapter: 'minimax-speech', enabled: true, priority: 10 },
   // Music: no default *generation* provider (user decision 2026-10-23 09:44). The curated catalog and
   // the user's own tracks are sources, not paid services (MUSIC-PLAN, approved 14:11).
-  { id: 'music-catalog', adapter: 'curated-catalog', enabled: true, priority: 10 },
-  { id: 'music-mine', adapter: 'user-library', enabled: true, priority: 20 },
+  { id: STUDIO_MUSIC_SOURCES.catalog.id, adapter: STUDIO_MUSIC_SOURCES.catalog.adapter, enabled: true, priority: 10 },
+  { id: STUDIO_MUSIC_SOURCES.personal.id, adapter: STUDIO_MUSIC_SOURCES.personal.adapter, enabled: true, priority: 20 },
 ]
 
 export type KeyResolution = { key: string } | { missing: 'MISSING_KEY' | 'KEY_UNREADABLE' }

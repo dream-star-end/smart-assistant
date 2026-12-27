@@ -1,8 +1,6 @@
 import type { AssistantFocus, AssistantOfficeReport } from '@openclaude/protocol'
-import { getTaskboardDb } from '../taskboard/db/index.js'
+import { assistantBoard } from '../contracts/featurePorts.js'
 import type { TaskboardDb } from '../taskboard/db/schema.js'
-import { getSettings } from '../taskboard/db/settings.js'
-import { isTaskboardEnabled } from '../taskboard/feature.js'
 
 import { dependencies, planStep } from './workPlan.js'
 
@@ -20,7 +18,7 @@ interface Row {
 }
 
 export function personalBoard(): TaskboardDb | null {
-  return isTaskboardEnabled() ? getTaskboardDb() : null
+  return assistantBoard().open()
 }
 
 export type OfficeQueue = Pick<AssistantOfficeReport, 'board' | 'projects' | 'counts' | 'focus'>
@@ -56,7 +54,7 @@ export function inspectQueue(db: TaskboardDb, now: number): OfficeQueue {
   result.projects = db.prepare<[], { id: string; name: string }>(
     'SELECT id, name FROM tb_project WHERE archived_at IS NULL ORDER BY name',
   ).all()
-  const paused = getSettings(db).patrolPaused
+  const paused = assistantBoard().getSettings(db).patrolPaused
   result.board = paused ? 'paused' : 'available'
   const tickets = db.prepare<[], Row>(`
     SELECT t.identifier, t.title, t.status, t.priority, t.due_date dueAt,

@@ -86,26 +86,7 @@ export function extractMemoryObservationText(
     .join('\n')
 }
 
-export function isMatchingRejectedDispatch(
-  current: {
-    state?: string
-    userId?: string
-    sessionId?: string
-    clientMessageId?: string
-    dispatchId?: string
-    attemptNo?: number
-  } | null | undefined,
-  expected: NonNullable<AgentSession['_currentDispatch']>,
-): boolean {
-  return (
-    current?.state === 'rejected' &&
-    current.userId === expected.userId &&
-    current.sessionId === expected.sessionId &&
-    current.clientMessageId === expected.clientMessageId &&
-    current.dispatchId === expected.dispatchId &&
-    current.attemptNo === expected.attemptNo
-  )
-}
+export { isMatchingRejectedDispatch } from './contracts/routeTurnControl.js'
 
 export function canRetryAttemptErrorSummary(
   result: TurnSummary | null,

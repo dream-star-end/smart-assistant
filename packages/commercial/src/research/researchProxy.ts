@@ -32,12 +32,7 @@ import type {
   NormalizedDocument,
 } from "@openclaude/protocol/research";
 import { resolveEvidenceGrade } from "@openclaude/protocol/research";
-import {
-  getSkillEmbeddingProvider,
-  skillEmbeddingBackendId,
-} from "@openclaude/storage";
-import { resolvePlatformSkillEmbeddingConfig } from "../openai/platformSkillEmbedding.js";
-import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
+import type { PrepareSearchEmbedding } from "../openai/platformSkillEmbedding.js";
 import { getLiteratureConfig } from "../admin/literatureConfig.js";
 import {
   type ResearchConfigPublic,
@@ -184,6 +179,8 @@ export interface ResearchStoreDeps {
 }
 
 export interface ResearchProxyDeps {
+  /** Master injects the search capability; isolated non-HTTP consumers need no provider. */
+  prepareEmbedding?: PrepareSearchEmbedding;
   scienceEnabled?: boolean;
   identityRepo: ContainerIdentityRepo;
   redis?: ResearchRedis | null;
@@ -860,17 +857,12 @@ async function handleIngest(
  * (hash 的是 skill 规范 JSON)天然不冲突(sha256 不同前像)。研究 ops 不按 token 计费,
  * embedding 走平台 key + 缓存摊薄 → 不增用户成本(铁律②)。
  */
-async function buildLitragSemanticDeps(cfg: ResearchConfigPublic): Promise<SemanticQueryDeps | undefined> {
+async function buildLitragSemanticDeps(cfg: ResearchConfigPublic, prepare: PrepareSearchEmbedding | undefined): Promise<SemanticQueryDeps | undefined> {
   if (cfg.config.litrag.embedBackend !== "http") return undefined;
-  const embedCfg = await resolvePlatformSkillEmbeddingConfig();
-  if (!(embedCfg.apiKey ?? "").trim()) return undefined;
-  // 复用共享 singleton provider(与 marketplaceSearch/internalSkillEmbed 同一权威),
-  // dispatcher 首次初始化时锁定直连(DashScope 国内端点须绕过全局海外代理)。
-  const provider = getSkillEmbeddingProvider({
-    ...embedCfg,
-    dispatcher: directEgressDispatcher(),
-  });
-  const backendId = `${skillEmbeddingBackendId(embedCfg.baseUrl)}/${provider.modelId}`;
+  if (!prepare) throw new Error("missing research embedding provider");
+  const openEmbedding = await prepare();
+  if (!openEmbedding) return undefined;
+  const { provider, backendId } = openEmbedding();
   const dim = provider.dimensions;
   const cache = makePgSkillEmbedCache();
   return {
@@ -966,7 +958,7 @@ async function handleLitragQuery(
     {
       getDocument: store.getDocument,
       putDocument: (uid, doc) => store.putDocument({ userId: uid, doc }),
-      semantic: await buildLitragSemanticDeps(cfg),
+      semantic: await buildLitragSemanticDeps(cfg, deps.prepareEmbedding),
       tree: buildLitragTreeDeps(deps, log),
     },
   );

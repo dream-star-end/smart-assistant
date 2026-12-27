@@ -1,11 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 import { DELEGATE_TRACE_PATH, newTraceId } from '@openclaude/protocol'
-import {
-  ContainerIdentityError,
-  verifyContainerIdentity,
-  type ContainerIdentityRepo,
-} from '../auth/containerIdentity.js'
+import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
+import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { insertTurnTrace } from '../ws/turnTraces.js'
 import type { Logger } from '../logging/logger.js'
 import { rootLogger } from '../logging/logger.js'
@@ -34,9 +31,9 @@ export function makeDelegateTraceHandler(deps: {
       res.end(JSON.stringify(body))
     }
     if (req.method !== 'POST') return send(405, { error: 'METHOD_NOT_ALLOWED' })
-    let identity: Awaited<ReturnType<typeof verifyContainerIdentity>>
+    let identity: Awaited<ReturnType<typeof admitContainerRequest>>
     try {
-      identity = await verifyContainerIdentity(deps.identityRepo, ctx, req.headers.authorization)
+      identity = await admitContainerRequest(req, ctx, deps.identityRepo)
     } catch (err) {
       if (err instanceof ContainerIdentityError) return send(401, { error: 'UNAUTHORIZED' })
       throw err

@@ -1,3 +1,5 @@
+import type { ProjectInspectionPort } from './contracts/featurePorts.js'
+import { registerGatewayPort } from './gatewayTypes.js'
 /**
  * Dry-run project context preview. Uses the same prompt builder and budgets
  * as a live run, but never returns SOUL/USER/secrets or the full prompt.
@@ -112,4 +114,12 @@ export async function summarizeProjectContext(
     replay: 'audit_only_not_bit_identical',
     disclaimer: PREVIEW_DISCLAIMER,
   }
+}
+
+export function installProjectInspection(): void {
+  registerGatewayPort<ProjectInspectionPort>('projectInspection', Object.freeze({
+    previewProjectContext,
+    summarizeProjectContext,
+    runtime: () => import('./projectContextRuntime.js'),
+  }))
 }

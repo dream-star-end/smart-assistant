@@ -7,6 +7,7 @@ import type { ReactNode } from "react";
 import { MediaSignProvider } from "../../src/components/chat/media";
 import { OutputViewer } from "../../src/components/project/OutputViewer";
 import { ProjectHome } from "../../src/components/project/ProjectHome";
+import { ModelSelector } from "../../src/components/ModelSelector";
 import { createMemoryAuthSession } from "../../src/lib/authSession";
 import type { ChatProject, ProjectAsset, Session } from "../../src/lib/types";
 import type { Scene } from "./types";
@@ -141,6 +142,7 @@ function Home({ tab }: { tab: "overview" | "outputs" }) {
     <Media>
       <div className="h-screen">
         <ProjectHome
+          ModelSelector={ModelSelector}
           project={project}
           tab={tab}
           onTabChange={noop}
