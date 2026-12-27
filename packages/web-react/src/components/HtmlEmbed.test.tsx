@@ -11,7 +11,7 @@ vi.mock("./chat/media", () => ({
 }));
 
 import { HtmlFileEmbed, HtmlPreview, isSelfContainedHtml } from "./HtmlEmbed";
-import { embedCsp, injectHead, wrapWithCspOnly } from "./embedCsp";
+import { embedCsp, injectHead, wrapSandboxHtml } from "./embedCsp";
 import { embedFileName, isBridgeablePath, isHeavyEmbed, usesFileBridge, wrapEmbedHtml } from "./embedDoc";
 
 const PAGE = "<!DOCTYPE html><html><head><title>户型</title></head><body><div id=a>hi</div></body></html>";
@@ -77,8 +77,43 @@ describe("embedDoc 注入", () => {
 
   it("兜底预览同样把 CSP 放在最前", () => {
     expect(injectHead("<div>x</div>", "<meta x>")).toBe("<!DOCTYPE html><meta x><div>x</div>");
-    expect(wrapWithCspOnly("<!--><script>x()</script>").startsWith('<!DOCTYPE html><meta http-equiv="Content-Security-Policy"')).toBe(true);
-    expect(wrapWithCspOnly("<p>x</p>")).toContain("form-action 'none'");
+    expect(wrapSandboxHtml("<!--><script>x()</script>").startsWith('<!DOCTYPE html><meta http-equiv="Content-Security-Policy"')).toBe(true);
+    expect(wrapSandboxHtml("<p>x</p>")).toContain("form-action 'none'");
+  });
+
+  it("只处理当前预览的原始片段,不接管其它链接、下载或页面已有的交互", () => {
+    const doc = new DOMParser().parseFromString(wrapSandboxHtml("<p>preview</p>"), "text/html");
+    const root = document.createElement("div");
+    const assign = vi.fn();
+    new Function("addEventListener", "location", doc.scripts[0]!.textContent!)(
+      root.addEventListener.bind(root), { assign },
+    );
+    // 记录预览的决定后再取消默认动作,避免负例真的让 jsdom 加载另一文档。
+    let intercepted = false;
+    root.addEventListener("click", (event) => {
+      intercepted = event.defaultPrevented;
+      event.preventDefault();
+    });
+    const click = (attrs: string, options: MouseEventInit = {}, handled = false) => {
+      root.innerHTML = `<a ${attrs}><span>详情</span></a>`;
+      const event = new MouseEvent("click", { ...options, bubbles: true, cancelable: true });
+      if (handled) event.preventDefault();
+      root.querySelector("span")!.dispatchEvent(event);
+      return intercepted;
+    };
+
+    expect(click('href=" #详情 "')).toBe(true);
+    expect(assign).toHaveBeenCalledWith("about:srcdoc#详情");
+    expect(click('href="#" target="_self"')).toBe(true);
+    expect(assign).toHaveBeenLastCalledWith("about:srcdoc#");
+
+    for (const attrs of [
+      'href="other.html#details"', 'href="https://example.org/#details"', 'href="#details" target="_blank"',
+      'href="#details" download', 'href="#details" data-oc-download="file"',
+    ]) expect(click(attrs)).toBe(false);
+    expect(click('href="#details"', { ctrlKey: true })).toBe(false);
+    click('href="#details"', {}, true);
+    expect(assign).toHaveBeenCalledTimes(2);
   });
 
   it("CSP:脚本 / 网络只认固定 CDN,禁止提交表单和改 base", () => {
