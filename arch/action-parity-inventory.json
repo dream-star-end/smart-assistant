@@ -17,8 +17,8 @@
     },
     "byBusinessCapability": {
       "readable": 87,
-      "direct_writable": 15,
-      "confirm_required": 38,
+      "direct_writable": 16,
+      "confirm_required": 37,
       "manual_only": 109,
       "exempt": 12,
       "unverified": 335
@@ -8332,10 +8332,10 @@
         "admin.pools.antigravity-reverify"
       ],
       "subAction": null,
-      "businessHandler": "oc-system:v1:master:admin-ops:write:high:admin",
+      "businessHandler": "oc-system:v1:master:admin-ops:write:low:admin",
       "authoritativePolicyId": "policy.admin.op.admin.pools.antigravity-reverify",
       "coverageStatus": "full",
-      "businessCapability": "confirm_required",
+      "businessCapability": "direct_writable",
       "criticalDomain": true,
       "owner": "admin-ops",
       "targetMilestone": "P0"

@@ -889,6 +889,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             submitFromUser(event.isTrusted, true);
           },
           actionReply.armed,
+          actionReply.high,
         )}
       </div>
     </>

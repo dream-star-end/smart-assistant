@@ -93,7 +93,13 @@ async function harness(t: TestContext, actorUid = '3') {
   const prepare = async () => {
     const card = await actions.prepare(actor, op, { profileId }, randomUUID())
     const detail = await actions.detail(actorUid, card.id, 'admin')
-    assert.equal(detail.preview?.riskTier, 'high')
+    assert.equal(detail.preview?.riskTier, 'low')
+    assert.equal(detail.preview?.scope, `${target.label}（第 ${target.generation} 代）`)
+    assert.equal(detail.preview?.scope.includes(profileId), false)
+    assert.deepEqual(detail.preview?.after, [
+      { label: '验证模型', value: model },
+      { label: '策略状态', value: '同步当前驱动策略' },
+    ])
     assert.equal(detail.preview?.price.kind, 'usage')
     assert.equal(detail.preview?.price.rates?.[0]?.value, '5.00 积分')
     assert.doesNotMatch(JSON.stringify(detail), /account-private|test-epoch/)
@@ -112,17 +118,21 @@ async function harness(t: TestContext, actorUid = '3') {
   return { actor, prepare, check, policy, state, actions, runner, registry, target, api, binding, probe }
 }
 
-test('personal signed V4 service + main admin (any valid uid); high risk, no direct apply or policy parameters', async t => {
-  const { api, runner, registry, actions, state } = await harness(t)
+test('personal signed V4 service + main admin (any valid uid); low risk direct apply with strict guardrails', async t => {
+  const { api, runner, registry, actions, state, check, probe, target, binding, policy } = await harness(t)
   const deps = { runner, privacySupported: async () => true, remoteDriverV4: () => api }
   for (const isSelfhost of [undefined, false, true]) {
     const ops = assembleSystemOperations({ ...deps, isSelfhost })
-    assert.equal(ops.some(o => o.id === op), isSelfhost === true)
+    const found = ops.find(o => o.id === op)
+    assert.equal(Boolean(found), isSelfhost === true)
+    if (found) assert.equal(found.riskTier, 'low')
   }
   assert.ok(!assembleSystemOperations({ ...deps, isSelfhost: true, flavor: 'prod' }).some(o => o.id === op))
   // Any active personal-edition admin on main agent (not just hardcoded uid=3) is eligible.
   const otherAdmin = { ...owner, userId: '4' }
-  assert.ok((await registry.catalog(otherAdmin)).items.some(o => o.id === op))
+  const catalogItem = (await registry.catalog(otherAdmin)).items.find(o => o.id === op)
+  assert.ok(catalogItem)
+  assert.equal(catalogItem.riskTier, 'low')
   for (const actor of [
     { ...owner, userId: '0' },
     { ...owner, userId: 'not-a-uid' },
@@ -131,22 +141,64 @@ test('personal signed V4 service + main admin (any valid uid); high risk, no dir
   ]) {
     assert.ok(!(await registry.catalog(actor)).items.some(o => o.id === op))
     await assert.rejects(registry.prepare(actor, op, { profileId }), { code: 'FORBIDDEN' })
+    await assert.rejects(actions.applyDirect(actor, op, { profileId }, randomUUID()), { code: 'FORBIDDEN' })
   }
-  await assert.rejects(actions.applyDirect(owner, op, { profileId }, randomUUID()), { code: 'CONFIRMATION_REQUIRED' })
   await assert.rejects(registry.prepare(owner, op, { profileId, maxCreditsPerRun: 1 }), { code: 'INVALID_INPUT' })
+  await assert.rejects(actions.applyDirect(owner, op, { profileId, maxCreditsPerRun: 1 }, randomUUID()), { code: 'INVALID_INPUT' })
   state.busy = true
   await assert.rejects(registry.prepare(owner, op, { profileId }), { code: 'CONFLICT' })
+  await assert.rejects(actions.applyDirect(owner, op, { profileId }, randomUUID()), { code: 'CONFLICT' })
+  state.busy = false
+  // Rotated account must be rejected even on applyDirect.
+  const origAccount = target.account_fingerprint
+  target.account_fingerprint = 'rotated-account'
+  await assert.rejects(actions.applyDirect(owner, op, { profileId }, randomUUID()), { code: 'CONFLICT' })
+  target.account_fingerprint = origAccount
   assert.equal(state.started, 0)
+  assert.equal(state.audits, 0)
+
+  // Low-risk direct apply succeeds without browser confirmation, starts 1 job, writes audit, and pins probe guard.
+  const idempotencyKey = randomUUID()
+  const applied = await actions.applyDirect(owner, op, { profileId }, idempotencyKey)
+  assert.equal(applied.state, 'succeeded')
+  assert.equal(applied.result?.completion, 'accepted')
+  assert.equal(state.started, 1)
+  assert.equal(state.audits, 1)
+  // Idempotent replay with same key does not start a second job.
+  const replayed = await actions.applyDirect(owner, op, { profileId }, idempotencyKey)
+  assert.equal(replayed.id, applied.id)
+  assert.equal(state.started, 1)
+  assert.equal(state.audits, 1)
+  // Post-probe locked guard still enforces exact target/policy/budget match.
+  await check()
+  assert.equal(state.locked, 1)
+  await assert.rejects(check({ ...probe, policySha256: 'd'.repeat(64) }), /TARGET_CHANGED/)
+  await assert.rejects(check({ ...probe, probeFingerprint: 'e'.repeat(64) }), /TARGET_CHANGED/)
+  const prevCredits = policy.maxCreditsPerRun
+  policy.maxCreditsPerRun++
+  await assert.rejects(check(), /TARGET_CHANGED/)
+  policy.maxCreditsPerRun = prevCredits
+  const prevAuth = binding.authorizedAt
+  binding.authorizedAt = 'other-write'
+  await assert.rejects(check(), /TARGET_CHANGED/)
+  binding.authorizedAt = prevAuth
 })
 
-test('non-uid-3 personal admin can prepare, confirm, and pass post-probe guard', async t => {
-  const { prepare, check, state } = await harness(t, '42')
-  const confirm = await prepare()
-  assert.equal((await confirm()).state, 'succeeded')
+test('non-uid-3 personal admin can applyDirect, prepare/confirm, and pass post-probe guard', async t => {
+  const { actor, actions, prepare, check, state } = await harness(t, '42')
+  const direct = await actions.applyDirect(actor, op, { profileId }, randomUUID())
+  assert.equal(direct.state, 'succeeded')
   assert.equal(state.started, 1)
   assert.equal(state.audits, 1)
   await check()
   assert.equal(state.locked, 1)
+
+  const confirm = await prepare()
+  assert.equal((await confirm()).state, 'succeeded')
+  assert.equal(state.started, 2)
+  assert.equal(state.audits, 2)
+  await check()
+  assert.equal(state.locked, 2)
 })
 
 test('single approval starts only one job, records acceptance, and pins the post-probe grant', async t => {

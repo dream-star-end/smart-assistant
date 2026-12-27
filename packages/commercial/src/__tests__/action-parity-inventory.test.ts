@@ -42,7 +42,7 @@ describe('action-parity-inventory (PR-0 mechanical gate)', () => {
     const ownerOps = currentInventory.entries.filter(e => e.actionKey.startsWith('system_operation:admin.pools.flow-') ||
       e.actionKey === 'system_operation:admin.pools.antigravity-reverify')
     assert.deepEqual(ownerOps.map(e => [e.actionKey, e.businessCapability, e.businessHandler]).sort(), [
-      ['system_operation:admin.pools.antigravity-reverify', 'confirm_required', 'oc-system:v1:master:admin-ops:write:high:admin'],
+      ['system_operation:admin.pools.antigravity-reverify', 'direct_writable', 'oc-system:v1:master:admin-ops:write:low:admin'],
       ['system_operation:admin.pools.flow-enable', 'confirm_required', 'oc-system:v1:master:admin-ops:write:high:admin'],
       ['system_operation:admin.pools.flow-status', 'readable', 'oc-system:v1:master:admin-ops:read:read:admin'],
     ])

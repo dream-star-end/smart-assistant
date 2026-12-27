@@ -11,14 +11,14 @@ oc-system catalog --limit 50
 # 2) 只读查询
 oc-system read <operationId> --args '{"...":"..."}'
 
-# 3) 中/高风险提议（冻结快照，绝不直接执行；当前 P0 策略下全部写操作均走此路径）
+# 3) 中/高风险提议（冻结快照，绝不直接执行；全环境 23 项写操作及个人版 Flow 均走此路径）
 oc-system prepare <operationId> --args '{"...":"..."}' --request-id <唯一ID>
 # 返回 {"proposal": {...}, "reference": {"type": "system_action", "proposalId": "<uuid>"}}
 # 回复中贴出 ```ui {"type":"system_action","proposalId":"<uuid>"} ``` 请用户点确认。
 
-# 4) 低风险直通执行（仅当未来某操作经服务端动态准入评估为 riskTier === 'low' 时放行）
+# 4) 低风险直通执行（服务端标注 riskTier === 'low' 时放行，如个人版 admin.pools.antigravity-reverify）
 oc-system apply <operationId> --args '{"...":"..."}' --request-id <唯一ID>
-# 注意：当前 P0 策略下无开放的 low 直通写操作，调用 apply 会被服务端 fail-closed 拒绝（CONFIRMATION_REQUIRED），请一律改用 prepare。
+# 注意：对 medium / high 写操作调用 apply 会被服务端 fail-closed 拒绝（CONFIRMATION_REQUIRED），请改用 prepare。
 
 # 5) 查询本人提议/操作结果
 oc-system result <proposalId>
@@ -72,10 +72,14 @@ oc-system result --request-id <原request-id>
 
 ---
 
-## 3. 低风险直通写操作（`riskTier: "low"`）
+## 3. 低风险直通写操作（`riskTier: "low"`，可直接 `oc-system apply`）
 
-- **当前 P0 策略下无开放的 `low` 直通写操作**：后端安全闸门（`legacyWriteAdapter` + `preferenceOperations`）将全部 23 项全环境写操作及 2 项个人版专属写操作统一约束为不低于 `medium`，对任一写操作调用 `oc-system apply` 均会被服务端拒绝并返回 `CONFIRMATION_REQUIRED`。
-- 所有写操作现阶段一律使用 `oc-system prepare` 生成确认卡交由本人在浏览器确认。未来仅当服务端对特定可逆操作动态放开 L1 准入时，才按 `catalog` 返回的实时 `riskTier` 使用 `apply`。
+- 全环境 23 项通用写操作仍由后端安全闸门约束为不低于 `medium`，对其调用 `oc-system apply` 会被服务端拒绝并返回 `CONFIRMATION_REQUIRED`。
+- 个人版专属低风险直通操作（共 1 项）：
+
+| `operationId` | 参数结构 | 说明 |
+|---|---|---|
+| `admin.pools.antigravity-reverify` *(个人版远端反重力专属)* | `{"profileId":"<UUID>"}` | 个人版自托管低风险操作，限实例所有者在 `main` 会话使用 `oc-system apply` 直接发起，无需打扰用户点确认卡。严格保留既有同账号、原预算与实时探针守卫；仅对已登记、活跃但未就绪的远端反重力配置生效，受理后仍须回查就绪状态，不能直接宣称已恢复。 |
 
 ---
 
@@ -121,14 +125,13 @@ oc-system result --request-id <原request-id>
 | `mcp.remote.delete` | `{"serverId":"..."}` | 永久移除远程 MCP 服务器配置 |
 | `devapi.keys.revoke` | `{"keyId":"..."}` | 立即吊销该开发者 API Key，使用该 Key 的外部调用将立刻失效 |
 
-### 5.2 平台管理员专属高风险（仅实时 `admin` 角色，共 2 项全环境 + 2 项个人版专属）
+### 5.2 平台管理员专属高风险（仅实时 `admin` 角色，共 2 项全环境 + 1 项个人版 Flow 专属）
 
 | `operationId` | 参数结构 | 风险提示要点 |
 |---|---|---|
 | `admin.users.adjust-credits` | `{"userId":"...","deltaCents":1000,"memo":"..."}` | 调整用户积分余额（单次不超过 ±¥100,000，不可扣成负数，详见 `oc-system skill admin-ops`） |
 | `admin.settings.update` | `{"key":"...","value":...,"reason":"..."}` | 修改白名单非密钥标量系统设置，须明确全站影响范围 |
 | `admin.pools.flow-enable` *(个人版 Flow 专属)* | `{"slot":1,"music":true,"recoverOnce":false}` | 验证并恢复已登记的 Google Flow 服务专窗（限实例所有者 `main` 会话） |
-| `admin.pools.antigravity-reverify` *(个人版远端反重力专属)* | `{"profileId":"<UUID>"}` | 限实例所有者在 `main` 会话本人确认。仅对已登记、活跃但未就绪的远端反重力配置授权当前驱动策略并复验。按原预算实际消耗额度；受理后须回查就绪状态，不能直接宣称已恢复。 |
 
 ## 6. 安全刻意不代办项（仅指引浏览器亲自操作）
 

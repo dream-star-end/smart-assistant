@@ -10,8 +10,8 @@ export interface RuntimeRetryTarget {
   readonly observedAuthEpoch: string | null
 }
 
-// Only the two executor preflight failures before worker creation qualify. Do not retry
-// lease expiry, bad manifests, parity violations, aborted runs or paid verification cases.
+// Only preflight failures before worker creation qualify. Do not retry lease expiry,
+// bad manifests, parity violations, aborted runs or paid verification cases.
 // An additional row in this generation consumes the one retry, even if it also fails.
 const eligibleRun = `
   SELECT r.id::text AS id
@@ -36,7 +36,8 @@ const eligibleRun = `
      AND r.lease_owner LIKE 'drift-scheduler-%'
      AND r.completed_at <= NOW() - INTERVAL '2 minutes'
      AND r.error_code IN ('REMOTE_VERIFICATION_RUNTIME_REBUILD_REQUIRED',
-                          'REMOTE_VERIFICATION_CONTAINER_NOT_RUNNING')
+                          'REMOTE_VERIFICATION_CONTAINER_NOT_RUNNING',
+                          'REMOTE_VERIFICATION_PROFILE_NOT_AUTHORIZED')
      AND r.error_detail = r.error_code AND r.evidence_digest IS NULL
      AND NOT EXISTS (SELECT 1 FROM remote_driver_verification_runs other
                       WHERE other.profile_id = r.profile_id AND other.id <> r.id

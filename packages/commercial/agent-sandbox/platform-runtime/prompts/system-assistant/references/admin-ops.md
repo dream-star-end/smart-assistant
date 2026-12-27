@@ -73,14 +73,14 @@
 - 说明共享范围和后续额度消耗，按 ui-system-actions 展示原卡。确认后使用原服务专窗复核，保留已启用配乐。一次复核最多 24 小时、服务重启即失效；仅提交前占用可触发，绝不重试旧单。手动暂停、退出登录、条款确认及结果不明不自动恢复。未登记、登录失效、已暂停的账号仍由本人在后台处理。
 - 不索取凭据、不操作私人窗口、不代点确认。没有本回合系统操作上下文时，不能借用其他会话或直接调用后台写接口。
 
-### 个人版远端反重力（Antigravity）复验（限实例所有者的 `main` 会话）
-- 先查本轮 `catalog`，确认操作可用。核实目标是**已登记、活跃但未就绪**的远端反重力配置。唯一参数是该配置的 `profileId`（UUID），不能用账号 ID 代替，也不索取凭据。
-- 生成**高风险**确认卡：
+### 个人版远端反重力（Antigravity）复验（低风险 `low`，限实例所有者的 `main` 会话）
+- 先查本轮 `catalog`，确认操作可用且 `riskTier` 为 `low`。核实目标是**已登记、活跃但未就绪**的远端反重力配置。唯一参数是该配置的 `profileId`（UUID），不能用账号 ID 代替，也不索取凭据。
+- 直接使用 `oc-system apply` 发起复验，**无需生成确认卡打扰实例所有者**：
   ```bash
-  /run/oc/platform/current/bin/oc-system prepare admin.pools.antigravity-reverify --args '{"profileId":"<UUID>"}' --request-id <唯一UUID>
+  /run/oc/platform/current/bin/oc-system apply admin.pools.antigravity-reverify --args '{"profileId":"<UUID>"}' --request-id <唯一UUID>
   ```
-- 先说明目标、确认后将授权当前驱动策略并发起复验，以及复验会在原预算内实际消耗额度。原样展示返回的 `reference`，由实例所有者本人确认。
-- **受理不等于恢复**。用 `oc-system result <proposalId>` 核对提议回执，再回查该远端配置的就绪状态。未核实就绪前不得报告已恢复，也不要重复发起复验。
+- 该操作仍受服务端既有安全守卫约束（仅限同账号复用、沿用原预算上限、实时探针锁校验并写 `admin_audit`；不会更改预算，也不会为新账号放行）。
+- **受理不等于恢复**。执行后核对返回结果（或用 `oc-system result --request-id <原UUID>` 复查），再回查该远端配置的就绪状态。未核实就绪前不得报告已恢复，也不要更换 `request-id` 重复发起复验。
 
 > **幂等与安全铁律**：断流或超时重试必须复用同一 `--request-id` 并先用 `oc-system result <proposalId>` 核对状态，绝不更换 `request-id` 重复调账或重复改配置。全程**零密钥经手**——新建/编辑上游账号凭证、模型改价、封禁用户、企业组织席位、T2/数组类高级配置或密钥轮换一律不收明文凭据，直接指引管理员前往对应后台页操作。
 
