@@ -27,7 +27,7 @@ import { configRegistry } from "../configRegistry/index.js";
 import { query } from "../db/queries.js";
 import { EVENTS } from "./alertEvents.js";
 import { enqueueAlert, listRuleStates, transitionRuleState } from "./alertOutbox.js";
-import { listPoolAdapters } from "../account-pool/policy/registry.js";
+import { readPoolAvailability } from "../providers/poolInventory.js";
 import { BOX_HOLD_STUCK_SQL, boxHoldStuckRows, type BoxHoldStuckRow } from "../http/proxy/boxHoldStuck.js";
 
 export interface RuleSnapshot {
@@ -154,21 +154,7 @@ export async function collectRuleSnapshot(deps: SnapshotDeps = {}): Promise<Rule
   // Undefined (unknown) when any adapter fails: a partial list must never read as "recovered".
   let servicePools: RuleSnapshot["servicePools"] = [];
   try {
-    const byService = new Map<string, { eligible: number; active: number; reasons: Set<string> }>();
-    for (const adapter of listPoolAdapters()) {
-      if (!adapter.listMembers) continue;
-      for (const m of await adapter.listMembers()) {
-        if ((m.status === "disabled" && m.disabledBy === "admin") || m.status === "banned") continue;
-        const e = byService.get(m.service) ?? { eligible: 0, active: 0, reasons: new Set<string>() };
-        e.eligible += 1;
-        if (m.status === "active") e.active += 1;
-        else e.reasons.add(m.cooldownReason ?? m.status);
-        byService.set(m.service, e);
-      }
-    }
-    for (const [service, e] of [...byService].sort(([a], [b]) => a.localeCompare(b))) {
-      servicePools.push({ service, eligible: e.eligible, active: e.active, reasons: [...e.reasons].sort() });
-    }
+    servicePools = await readPoolAvailability();
   } catch (err) {
     servicePools = undefined;
     // eslint-disable-next-line no-console

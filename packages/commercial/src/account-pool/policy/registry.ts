@@ -11,83 +11,14 @@
  * Pools never run their own recovery timers.
  */
 
-import type { CooldownReason } from './outcome.js'
-import type { PoolMemberKind } from './events.js'
-
-export interface DueProbe {
-  id: string
-  /** Service pool the member belongs to (e.g. 'claude', 'codex', 'deepseek'). */
-  service: string
-  reason: CooldownReason
-}
-
-export type ProbeResult =
-  | { ok: true }
-  /** The credential is still bad: escalate the backoff. */
-  | { ok: false; detail: string }
-  /** Could not tell (egress down, provider 5xx): re-check soon, do not escalate. */
-  | { ok: false; transient: true; detail: string }
-
-/** Row shown on the admin 服务池 page (no credential material, ever). */
-export interface PoolMemberView {
-  service: string
-  memberKind: PoolMemberKind
-  id: string
-  /** 'subscription' (OAuth / session login) or 'api_key'. */
-  credentialType: 'subscription' | 'api_key'
-  label: string
-  status: string
-  disabledBy: string | null
-  healthScore: number | null
-  cooldownReason: CooldownReason | null
-  cooldownUntil: string | null
-  nextProbeAt: string | null
-  lastError: string | null
-  lastUsedAt: string | null
-  /** Short, non-secret hints: plan, quota %, key fingerprint, egress label. */
-  hints: Record<string, string | number | null>
-  /**
-   * Usage quota windows (subscription members whose upstream reports one), or a
-   * note saying why there is none. Absent: the page derives it from the account row.
-   */
-  quota?: {
-    windows: Array<{ label: string; usedPct: number | null; resetsAt: string | null }>
-    updatedAt: string | null
-    note: string | null
-  }
-}
-
-export interface PoolAdapter {
-  /** Stable adapter name for logs (one adapter may serve several services). */
-  name: string
-  memberKind: PoolMemberKind
-  /** Reactivate expired plain cooldowns; returns how many were reactivated. */
-  halfOpenDue(): Promise<number>
-  listDueProbes(limit: number): Promise<DueProbe[]>
-  probe(member: DueProbe): Promise<ProbeResult>
-  applyProbeResult(member: DueProbe, result: ProbeResult): Promise<void>
-  /** Members for the admin page. */
-  listMembers?(): Promise<PoolMemberView[]>
-}
-
-const adapters = new Map<string, PoolAdapter>()
-
-export function registerPoolAdapter(a: PoolAdapter): void {
-  adapters.set(a.name, a)
-}
-
-export function unregisterPoolAdapter(name: string): void {
-  adapters.delete(name)
-}
-
-export function listPoolAdapters(): PoolAdapter[] {
-  return [...adapters.values()]
-}
-
-/** Tests only. */
-export function _resetPoolRegistryForTest(): void {
-  adapters.clear()
-}
+import { listPoolAdapters, type PoolAdapter, type DueProbe, type ProbeResult } from '../../providers/poolInventory.js'
+export { listPoolAdapters, type PoolAdapter, type DueProbe, type ProbeResult }
+export {
+  type PoolMemberView,
+  registerPoolAdapter,
+  unregisterPoolAdapter,
+  _resetPoolRegistryForTest,
+} from '../../providers/poolInventory.js'
 
 export interface PoolRecoveryActorDeps {
   intervalMs?: number

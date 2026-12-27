@@ -275,22 +275,11 @@ export function buildRepoSlot(ctx: PromptSlotContext): PromptSlot | null {
 //   `oc_model_hint_applied_total` 的 label,基数严格受 model_pricing 表行数
 //   约束;如果直接用 spawn 入参的 raw model 当 label,外部可控字符串能把
 //   Prom counter cardinality 打爆,等同观测面 DoS。
-export interface ModelHintResult {
-  id: string
-  text: string
-}
-export type ModelHintProvider = (modelId: string) => ModelHintResult | null | undefined
-
-let _modelHintProvider: ModelHintProvider | null = null
-
-/**
- * 注入/清除 model hint provider。
- * - commercial 启动时调一次注入;shutdown 时调 setModelHintProvider(null) 清理。
- * - 测试中务必在 afterEach 里 setModelHintProvider(null),避免 cross-test 污染。
- */
-export function setModelHintProvider(p: ModelHintProvider | null): void {
-  _modelHintProvider = p
-}
+import { modelHintProvider, literatureSkillProvider, type ModelHintResult } from './contracts/platformPrompt.js'
+export {
+  setModelHintProvider, type ModelHintProvider, type ModelHintResult,
+  setLiteratureSkillProvider, type LiteratureSkillProvider,
+} from './contracts/platformPrompt.js'
 
 /**
  * 内部用 — buildModelHintSlot 的返回带额外 `canonicalId`,供 buildPromptContext
@@ -302,10 +291,11 @@ export interface ModelHintSlot extends PromptSlot {
 }
 
 export function buildModelHintSlot(ctx: PromptSlotContext): ModelHintSlot | null {
-  if (!ctx.model || !_modelHintProvider) return null
+  const provider = modelHintProvider()
+  if (!ctx.model || !provider) return null
   let raw: ModelHintResult | null | undefined
   try {
-    raw = _modelHintProvider(ctx.model)
+    raw = provider(ctx.model)
   } catch (err) {
     // 不让 hint provider 异常拖死整个 prompt 构建
     slotsLog.warn('modelHintProvider threw, treating as null', undefined, err)
@@ -348,24 +338,12 @@ export function buildModelHintSlot(ctx: PromptSlotContext): ModelHintSlot | null
 //   不引入 LISTEN/NOTIFY 避免继承 PricingCache 已知 listener-no-reconnect 技术债。
 // - 注入位置:在 SKILLS slot 之后 / MEMORY slot 之前 —— 与"agent 可用技能"在
 //   认知上同层,但属于平台供给(不是 agent 自学的),分段更清晰。
-export type LiteratureSkillProvider = () => Promise<PromptSlot | null>
-
-let _literatureSkillProvider: LiteratureSkillProvider | null = null
-
-/**
- * 注入/清除 literature skill provider。
- * - commercial 启动时调一次;shutdown 时调 setLiteratureSkillProvider(null)。
- * - 测试 afterEach 务必 setLiteratureSkillProvider(null) 避免 cross-test 污染。
- */
-export function setLiteratureSkillProvider(p: LiteratureSkillProvider | null): void {
-  _literatureSkillProvider = p
-}
-
 export async function buildLiteratureSkillSlot(): Promise<PromptSlot | null> {
-  if (!_literatureSkillProvider) return null
+  const provider = literatureSkillProvider()
+  if (!provider) return null
   let raw: PromptSlot | null
   try {
-    raw = (await _literatureSkillProvider()) ?? null
+    raw = (await provider()) ?? null
   } catch (err) {
     // 不让 provider 异常拖死整个 prompt 构建
     slotsLog.warn('literatureSkillProvider threw, treating as null', undefined, err)

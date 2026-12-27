@@ -93,6 +93,26 @@
       "types": "./src/contentReviewStore.ts",
       "openclaude-precompiled": "./dist/contentReviewStore.js",
       "default": "./src/contentReviewStore.ts"
+    },
+    "./review-notice": {
+      "types": "./src/contracts/contentStrike.ts",
+      "openclaude-precompiled": "./dist/contracts/contentStrike.js",
+      "default": "./src/contracts/contentStrike.ts"
+    },
+    "./content-review": {
+      "types": "./src/jevContentReview.ts",
+      "openclaude-precompiled": "./dist/jevContentReview.js",
+      "default": "./src/jevContentReview.ts"
+    },
+    "./bridge-headers": {
+      "types": "./src/transport/internalBridgeRequest.ts",
+      "openclaude-precompiled": "./dist/transport/internalBridgeRequest.js",
+      "default": "./src/transport/internalBridgeRequest.ts"
+    },
+    "./platform-prompt": {
+      "types": "./src/contracts/platformPrompt.ts",
+      "openclaude-precompiled": "./dist/contracts/platformPrompt.js",
+      "default": "./src/contracts/platformPrompt.ts"
     }
   },
   "dependencies": {

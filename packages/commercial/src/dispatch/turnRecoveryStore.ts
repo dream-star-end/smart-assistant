@@ -17,7 +17,10 @@ import {
 } from './ocpProcessLifecycleHook.js'
 import { noteImageTurnEnd } from './imageHandoffGate.js'
 import { durableRetryDelayMs } from './turnControlStore.js'
-import type { Queryable } from './turnDispatchStore.js'
+import type { Queryable } from '../db/queries.js'
+import { lockRecoveryRoot } from '../db/recoveryRootLock.js'
+
+export { lockRecoveryRoot } from '../db/recoveryRootLock.js'
 
 /** Fast retry cap when waiting for a crash-fenced container replacement to come online. */
 export const CRASH_FENCE_RECOVERY_WAIT_MAX_MS = 5_000
@@ -251,23 +254,6 @@ export interface ClaimedRecoveryJob {
   leaseEpoch: number
 }
 
-export async function lockRecoveryRoot(
-  q: Queryable,
-  input: { userId: bigint; sessionId: string; rootClientMessageId: string },
-): Promise<void> {
-  await q.query(
-    `SELECT pg_advisory_xact_lock(hashtextextended(
-       'oc_recovery_session:' || $1::text || ':' || $2, 0
-     ))`,
-    [input.userId.toString(), input.sessionId],
-  )
-  await q.query(
-    `SELECT pg_advisory_xact_lock(hashtextextended(
-       'oc_recovery:' || $1::text || ':' || $2 || ':' || $3, 0
-     ))`,
-    [input.userId.toString(), input.sessionId, input.rootClientMessageId],
-  )
-}
 
 /** Called from the lossless-tape finalize transaction. The immutable terminal
  * tape and its next recovery job therefore become visible atomically. */

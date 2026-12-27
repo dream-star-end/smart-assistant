@@ -1,4 +1,6 @@
-import { createHash, randomBytes, scryptSync } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { sitePasswordDigest, verifySitePassword } from '../crypto/siteMaterial.js'
+export { verifySitePassword }
 import { hmacSha256BufUtf8, hmacSha256HexUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import { gunzipSync, gzipSync } from 'node:zlib'
 
@@ -411,15 +413,8 @@ export function validateSitePasswordInput(password: unknown): string {
 export function hashSitePassword(password: string): { salt: string; hash: string } {
   const valid = validateSitePasswordInput(password)
   const salt = randomBytes(16).toString('hex')
-  const hash = scryptSync(valid, salt, 64).toString('hex')
+  const hash = sitePasswordDigest(valid, salt).toString('hex')
   return { salt, hash }
-}
-
-export function verifySitePassword(password: string, salt: string, expectedHash: string): boolean {
-  if (!password || !salt || !/^[a-f0-9]{128}$/.test(expectedHash)) return false
-  const actual = scryptSync(password, salt, 64)
-  const expected = Buffer.from(expectedHash, 'hex')
-  return timingSafeBufEqual(actual, expected)
 }
 
 export function normalizeSiteTitle(raw: unknown, fallbackSlug: string): string {

@@ -48,14 +48,12 @@ import {
   type UpdateAccountPatch,
 } from "../account-pool/store.js";
 import {
-  normalizeGroupIdForAccount, patchAccountCredential, prepareAccountCredential,
+  applyEgressChange, normalizeGroupIdForAccount, patchAccountCredential, prepareAccountCredential,
+  validateEgressChange,
   resolveNewAccountUuid, scheduleAccountSync, validateAccountPatch,
 } from "../account-pool/accountEnrollment.js";
 import type { CursorQuotaClass } from "../account-pool/cursorQuota.js";
 import { writeAdminAuditBestEffort as bestEffortAudit } from "./audit.js";
-import {
-  reassignEgressHost,
-} from "../account-pool/egressAssignment.js";
 import type { AccountHealthTracker } from "../account-pool/health.js";
 import {
   getEgressProxyRegion,
@@ -463,39 +461,7 @@ export async function adminPatchAccount(
     normalizedEgressProxyId = s;
   }
   if (patch.egress_host_uuid !== undefined && patch.egress_host_uuid !== null) {
-    if (typeof patch.egress_host_uuid !== "string" || patch.egress_host_uuid.length === 0) {
-      throw new RangeError("invalid_egress_host_uuid");
-    }
-    // "auto" 不验,reassignEgressHost 处理;UUID 形态走宽松正则
-    if (
-      patch.egress_host_uuid !== "auto" &&
-      !/^[0-9a-fA-F-]{36}$/.test(patch.egress_host_uuid)
-    ) {
-      throw new RangeError("invalid_egress_host_uuid");
-    }
-    // 显式 UUID 必须 eligible(ready + endpoint + cert + psk)。预校验避免 storeUpdate
-    // 跑完后再因 reassignEgressHost throw 导致半写(label/token 已落库 + egress 没改)。
-    // 'auto' 不预校验:pickAndAssign 不抛,只可能返 null(无合格 host)。
-    // null 不预校验:仅清空,不查 host 表。
-    if (
-      patch.egress_host_uuid !== "auto" &&
-      patch.egress_host_uuid !== null
-    ) {
-      const r = await getPool().query<{ id: string }>(
-        `SELECT id FROM compute_hosts
-          WHERE id = $1
-            AND status = 'ready'
-            AND egress_proxy_endpoint IS NOT NULL
-            AND agent_cert_fingerprint_sha256 IS NOT NULL
-            AND octet_length(agent_psk_nonce) > 0
-            AND octet_length(agent_psk_ct)    > 0
-          LIMIT 1`,
-        [patch.egress_host_uuid],
-      );
-      if (r.rowCount === 0) {
-        throw new RangeError("egress_host_not_eligible");
-      }
-    }
+    await validateEgressChange(patch.egress_host_uuid);
   }
   let expiresAt: Date | null | undefined = undefined;
   if (patch.oauth_expires_at !== undefined) {
@@ -607,13 +573,9 @@ export async function adminPatchAccount(
   let egressHostBefore: string | null | undefined;
   let egressHostAfter: string | null | undefined;
   if (patch.egress_host_uuid !== undefined) {
-    // 用 raw SQL 取 before(store 不暴露此列;不为它加方法,见 KISS)
-    const beforeRow = await getPool().query<{ egress_host_uuid: string | null }>(
-      `SELECT egress_host_uuid FROM claude_accounts WHERE id = $1`,
-      [String(id)],
-    );
-    egressHostBefore = beforeRow.rowCount === 0 ? null : beforeRow.rows[0]!.egress_host_uuid;
-    egressHostAfter = await reassignEgressHost(id, patch.egress_host_uuid);
+    const change = await applyEgressChange(id, patch.egress_host_uuid);
+    egressHostBefore = change.before;
+    egressHostAfter = change.after;
   }
 
   // audit: 只记 admin 显式改的字段,密文字段只记 "*_changed" 布尔

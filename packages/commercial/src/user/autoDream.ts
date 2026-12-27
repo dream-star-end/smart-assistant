@@ -1,4 +1,4 @@
-import { getSystemSetting } from '../admin/systemSettings.js'
+import { readFeatureSetting } from '../db/featureSettingRead.js'
 import {
   LEGACY_AUTO_DREAM_MODEL,
   resolveAutoDreamModel,
@@ -26,7 +26,7 @@ export {
 export type { AutoDreamFeature, AutoDreamMode }
 
 async function resolveConfiguredAutoDreamModel() {
-  const setting = await getSystemSetting('auto_dream_model')
+  const setting = await readFeatureSetting('auto_dream_model')
   let model: Awaited<ReturnType<typeof resolveAutoDreamModel>> = null
   try {
     model = await resolveAutoDreamModel(setting.value)

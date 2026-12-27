@@ -5,7 +5,7 @@ import {
 } from '../configRegistry/sessionBudgets.js'
 import type { Pool } from "pg";
 import type { DurableCodexBilling } from "@openclaude/protocol";
-import { inboundSessionKey, observeUserContentReview } from '@openclaude/gateway';
+import { inboundSessionKey, observeUserContentReview } from '@openclaude/gateway/content-review';
 import { OutboundRingBuffer, DEFAULT_RING_CONFIG } from "@openclaude/gateway/outbound-ring";
 import {
   applyLearnedCursorQuota,

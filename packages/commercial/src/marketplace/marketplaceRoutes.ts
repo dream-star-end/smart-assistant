@@ -13,7 +13,7 @@ import { query } from '../db/queries.js'
 import {
   authenticateActiveCommercialUser,
   authenticateCommercialUser,
-} from '../http/activeUserAuth.js'
+} from '../auth/activeCommercialUser.js'
 import { HttpError, clientIpOf, readJsonBody, sendJson, userAgentOf } from '../http/util.js'
 import {
   VETTED_AGENT_TOOLSETS,

@@ -17,7 +17,7 @@ import {
 
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
-import { computeAccountKey, connectionAad } from '../connectors/store.js'
+import { computeAccountKey, connectionAad } from '../crypto/connectionIdentity.js'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'

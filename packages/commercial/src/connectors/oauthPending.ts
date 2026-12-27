@@ -17,7 +17,8 @@
  */
 
 import { connectorsRedirectUri } from '../configRegistry/integrationSettings.js'
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { timingSafeBufEqual } from '../crypto/digest.js'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Pool } from 'pg'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
@@ -275,7 +276,7 @@ export async function consumeOauthPending(
     }
     if (
       row.cookie_nonce_hash.length !== cookieNonceHash.length ||
-      !timingSafeEqual(row.cookie_nonce_hash, cookieNonceHash)
+      !timingSafeBufEqual(row.cookie_nonce_hash, cookieNonceHash)
     ) {
       throw new ConnectorError('OAUTH_STATE_MISMATCH', 'cookie nonce mismatch')
     }

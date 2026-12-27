@@ -16,6 +16,7 @@
  * again, falling back to it (`reuseLastOnFailure`) instead of building a
  * prompt without the project.
  */
+import { persistRunContextSnapshot, type PersistRunContextInput } from './runContextPersist.js'
 import { usesLiveSettings } from './settings/sessionPolicy.js'
 import {
   containerOwnerSetting,
@@ -386,4 +387,24 @@ export async function resolveTurnProjectContext(
     }
   }
   return null
+}
+
+export type LaunchRunTarget = Pick<PersistRunContextInput, 'descriptor' | 'cwd' | 'cwdSource' | 'sessionRepoOverlay'>
+
+/** Persist the actual selected slot set, not a fresh projection reconstructed
+ * from the project's current state. The descriptor may be adopted between turns. */
+export function recordProjectRunContext(target: LaunchRunTarget, prompt: {
+  applied: PersistRunContextInput['applied']
+  contentSha256: string
+  frozenProjectContext?: PersistRunContextInput['frozen']
+}) {
+  return persistRunContextSnapshot({
+    descriptor: target.descriptor,
+    applied: prompt.applied,
+    promptContentSha256: prompt.contentSha256,
+    frozen: prompt.frozenProjectContext,
+    cwd: target.cwd,
+    cwdSource: target.cwdSource,
+    sessionRepoOverlay: target.sessionRepoOverlay,
+  })
 }

@@ -17,7 +17,7 @@ export function sha256HexUtf8(payload: string): string {
 
 export { hmacSha256HexUtf8, hmacSha256BufUtf8 } from "./requestDigest.js";
 
-export function hkdfSha256Key(ikm: Buffer, info: Buffer, length = 32): Buffer {
+export function hkdfSha256Key(ikm: Buffer, info: Buffer | string, length = 32): Buffer {
   return Buffer.from(hkdfSync("sha256", ikm, Buffer.alloc(0), info, length));
 }
 

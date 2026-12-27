@@ -3,6 +3,7 @@
  * The session hooks below use live cutover and broker references: neither
  * can be captured once at construction time.
  */
+import { runtimeConfigClient, type RuntimeConfigClient } from './runtimeConfigClient.js'
 import { GatewayRuntimeState } from './gatewayRuntimeState.js'
 import { createLogger } from './logger.js'
 import { outboundRingSizeBytes } from './metrics.js'
@@ -11,9 +12,10 @@ import { DispatchAuthorityConsumer, failClosedOnRunningCasMiss, runDurableDispat
 import { clearCcbLocalAgentPendingForSession } from './ccbLocalAgentCallback.js'
 import { cancelDisconnectedAskUserForSession } from './askUserDisconnectedDetach.js'
 import { SessionRepoWorkspaceManager } from './sessionRepoWorkspace.js'
-import { type SessionManager, persistInterruptedPromptQueueTurn } from './sessionManager.js'
+import { SessionManager, persistInterruptedPromptQueueTurn } from './sessionManager.js'
 import { PromptQueueCoordinator } from './promptQueueCoordinator.js'
-import { HttpPromptQueueClient, readPromptQueueClientConfig } from './promptQueueClient.js'
+import { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig } from './promptQueueClient.js'
+export { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig }
 import type { buildPromptQueueCoordinatorCallbacks } from './routes/autoDreamMountHandlers.js'
 
 type QueueAdapter = typeof buildPromptQueueCoordinatorCallbacks
@@ -21,7 +23,14 @@ type QueueDelivery = Pick<Parameters<QueueAdapter>[0],
   'broadcast' | 'direct' | 'sendDispatch' | 'interruptRemoteSwarm'>
 
 export abstract class TurnSessionRuntime extends GatewayRuntimeState {
-  abstract sessions: SessionManager
+  /** @internal */ _runtimeConfigClient: RuntimeConfigClient = runtimeConfigClient
+
+  /** @internal */ getRuntimeServerFeatures() { return this._runtimeConfigClient.getServerFeatures() }
+  /** @internal */ getRuntimeConfigMeta() { return { epoch: this._runtimeConfigClient.getEpoch(), etag: this._runtimeConfigClient.getEtag() } }
+  /** @internal */ refreshRuntimeConfig() { return this._runtimeConfigClient.refreshNow() }
+  /** @internal */ getRuntimeConfigHealthz() { return { version: 1, epoch: this._runtimeConfigClient.getEpoch() } }
+
+  /** @internal */ sessions!: SessionManager
   /** @internal */ log = createLogger({ module: 'gateway' })
   protected _modelAuthority = ModelAuthorityConsumer.fromEnv(undefined, (event, fields) =>
     this.log.error(event, fields),
@@ -35,6 +44,18 @@ export abstract class TurnSessionRuntime extends GatewayRuntimeState {
     error: (msg, fields) =>
       this.log.error(msg, undefined, fields ? new Error(JSON.stringify(fields)) : undefined),
   })
+
+  protected initializeSessions(config: ConstructorParameters<typeof SessionManager>[0]): void {
+    this.sessions = new SessionManager(config)
+  }
+
+  protected attachCcbNotifications(
+    received: NonNullable<SessionManager['onCcbTaskNotification']>,
+    delivered: NonNullable<SessionManager['onCcbTaskNotificationDelivered']>,
+  ): void {
+    this.sessions.onCcbTaskNotification = received
+    this.sessions.onCcbTaskNotificationDelivered = delivered
+  }
 
   protected mountTurnQueue(adapt: QueueAdapter, delivery: QueueDelivery): void {
     const promptQueueConfig = readPromptQueueClientConfig()

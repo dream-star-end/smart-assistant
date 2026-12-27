@@ -9,6 +9,7 @@ import type { TurnParams } from '../engine/engineAdapter.js'
 import type { PermissionRequest } from '../engine/engineEvents.js'
 import type { EngineCreateOpts } from '../engine/registry.js'
 import { DESKTOP_COMPUTER_TOOL } from '../execEnv/desktopComputer.js'
+import { desktopComputerTurnSettings } from '../gatewayRuntimeSettings.js'
 import { desktopShellEnvironment } from '../execEnv/desktopNodeToolHelpers.js'
 import { DesktopNodeToolHost } from '../execEnv/desktopNodeToolHost.js'
 import { compileCc5ToolCatalog } from '../execEnv/remoteToolCatalog.js'
@@ -55,6 +56,21 @@ async function workspace(t: TestContext) {
   return { cwd, mcpConfigPath: null, settingsPath: null, disallowedTools: [] as string[] }
 }
 const allow = async () => ({ behavior: 'allow' })
+
+it('projects only the two live desktop switches and never widens turn eligibility', () => {
+  const port = new Parent()
+  const source = { ...env, HOME: 'unrelated', PATH: 'ignored' }
+  const read = () => desktopComputerTurnSettings(source)
+  assert.deepEqual(read(), env)
+  assert.equal(desktopComputerPortForTurn(main, {}, false, read(), port), port)
+  assert.equal(desktopComputerPortForTurn(main, {}, true, read(), port), undefined)
+  source.OC_DESKTOP_COMPUTER_USE = '0'
+  assert.equal(desktopComputerPortForTurn(main, {}, false, read(), port), undefined)
+  source.OC_DESKTOP_COMPUTER_USE = '1'
+  source.OPENCLAUDE_DESKTOP_EXEC_ENV = '0'
+  assert.equal(desktopComputerPortForTurn(main, {}, false, read(), port), undefined)
+  assert.equal(desktopComputerPortForTurn(main, {}, false, desktopComputerTurnSettings({}), port), undefined)
+})
 
 it('publishes Computer only in a live interactive desktop main lane, never as a shell capability', async t => {
   const profile = await workspace(t)

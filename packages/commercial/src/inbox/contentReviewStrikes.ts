@@ -4,7 +4,7 @@ import { createInboxMessage } from './inbox.js'
 import {
   shouldBanForStrikes,
   violationInbox,
-} from '@openclaude/gateway'
+} from '@openclaude/gateway/review-notice'
 
 export interface StrikeNoticeInput {
   adminId: string

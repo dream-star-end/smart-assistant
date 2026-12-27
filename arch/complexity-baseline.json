@@ -6,9 +6,9 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1738,
+    "exceedingFunctions": 1736,
     "overLines": 1107,
-    "overCcDirect": 1159,
+    "overCcDirect": 1157,
     "overMaxNesting": 44
   },
   "functions": {
@@ -1166,11 +1166,6 @@
       "lines": 105,
       "ccDirect": 23,
       "maxNesting": 5
-    },
-    "packages/commercial/src/connectors/engine/params.ts::validateNode": {
-      "lines": 60,
-      "ccDirect": 40,
-      "maxNesting": 3
     },
     "packages/commercial/src/connectors/engine/tokenExchange.ts::engineTokenExchange": {
       "lines": 97,
@@ -4126,11 +4121,6 @@
       "lines": 28,
       "ccDirect": 21,
       "maxNesting": 2
-    },
-    "packages/gateway/src/contextHealthApi.ts::handleAgentContextHygieneRun": {
-      "lines": 64,
-      "ccDirect": 21,
-      "maxNesting": 1
     },
     "packages/gateway/src/cronDeliver.ts::deliverCronOutput": {
       "lines": 121,

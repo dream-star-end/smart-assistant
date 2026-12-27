@@ -1,7 +1,7 @@
 import { antigravityCliBin } from '../settings/toolProcesses.js'
 import { denyNativeAtDepth } from './nativeAdmission.js'
-import { renewAntigravityRouteLeaseDetailed } from '../delegateAntigravityRoute.js'
-import { engineSwarmReads } from '../remoteSwarmRuntime.js'
+import { renewAntigravityRouteLeaseDetailed } from './antigravityRouteRenewal.js'
+import { engineSwarmReads } from './swarmMcpView.js'
 import { injectSwarmDirective } from '../swarmCommand.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { markFirstDisplayable, startTurnTiming } from './turnTiming.js'
@@ -31,9 +31,8 @@ import { buildCodexEnv } from './codexShared.js'
 import { createLogger } from '../logger.js'
 import { TURN_REAP_TAG_ENV } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
-import { persistRunContextSnapshot } from '../runContextPersist.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
+import { bindLaunchPrompt, buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './assistantOrchestratorHook.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import { renderCcbGoalPrompt } from '../contracts/engineGoalPrompt.js'
@@ -659,14 +658,14 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       return cached
     }
     try {
-      const platform = await buildPromptContext({
+      const { platform, persistRunContextSnapshot } = bindLaunchPrompt(await buildPromptContext({
         agentId: this.opts.agentId, sessionKey: this.opts.sessionKey, persona: this.opts.persona,
         identityCompat: this.opts.identityCompat?.assets, provider: 'antigravity', model,
         repoSnapshot: repoSnapshot ?? undefined, availableMcpTools,
         skillEvalExclude: this.opts.skillEvalExclude, skillEvalDraft: this.opts.skillEvalDraft,
         sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
         projectId: this.opts.projectId,
-      })
+      }))
       const runContextKey = createHash('sha256')
         .update(
           JSON.stringify([
@@ -681,8 +680,7 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
         .digest('hex')
       if (this.composeCache.shouldPersistRunContext(runContextKey)) {
         await persistRunContextSnapshot({
-          descriptor: this.opts.runContext, applied: platform.applied, promptContentSha256: platform.contentSha256,
-          frozen: platform.frozenProjectContext, cwd: cwdDecision.cwd, cwdSource: cwdDecision.source,
+          descriptor: this.opts.runContext, cwd: cwdDecision.cwd, cwdSource: cwdDecision.source,
           sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
         })
         this.composeCache.markRunContextPersisted(runContextKey)

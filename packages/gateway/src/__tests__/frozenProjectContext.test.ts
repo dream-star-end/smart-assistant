@@ -12,6 +12,8 @@ import { describe, it } from 'node:test'
 const home = mkdtempSync(join(tmpdir(), 'oc-frozen-pc-'))
 process.env.OPENCLAUDE_HOME = home
 process.env.OC_PROJECT_CONTEXT = '1'
+const { installProjectInspection } = await import('../projectContextPreview.js')
+installProjectInspection()
 
 const {
   commitProjectSkillOverlay,
@@ -23,6 +25,8 @@ const { buildPromptContext, buildProjectSlot, buildProjectMemorySlot, buildSkill
   await import('../promptSlots.js')
 const { persistRunContextSnapshot, createRunContextDescriptor } = await import('../runContextPersist.js')
 const { getTaskboardDb } = await import('../taskboard/db/index.js')
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
 const { createProject } = await import('../taskboard/db/projects.js')
 const { ProjectMemoryLedger } = await import('@openclaude/storage')
 

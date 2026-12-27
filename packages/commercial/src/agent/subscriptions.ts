@@ -33,7 +33,7 @@ import {
   debitUserForAgentSubscriptionInTx,
   lockUserForLegacyAgentSubscriptionInTx,
 } from "../billing/orgLedger.js";
-import { volumeNamesFor } from "../agent-sandbox/volumes.js";
+import { volumeNamesFor } from "../types/agentVolumeNames.js";
 import { getRuntimeChannel, isV5Channel } from "../runtimeChannel.js";
 
 /** agent_subscriptions.status */

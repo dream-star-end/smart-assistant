@@ -24,7 +24,8 @@ import {
   removeContainer,
 } from "../agent-sandbox/supervisor.js";
 import { removeUserVolumes } from "../agent-sandbox/volumes.js";
-import { SupervisorError, type ProvisionOptions } from "../agent-sandbox/types.js";
+import type { ProvisionOptions } from "../agent-sandbox/types.js";
+import { SupervisorError } from "../types/containerErrors.js";
 import {
   markContainerRunning,
   markContainerError,
