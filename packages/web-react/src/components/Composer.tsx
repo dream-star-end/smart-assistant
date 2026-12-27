@@ -809,9 +809,10 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             onFocus={() => onInputFocus?.()}
             onChange={(e) => {
               paste.confirm(e);
+              const wasEmpty = value.trim().length === 0;
               const nextValue = e.target.value;
               actionReply.onInput(e.nativeEvent as InputEvent, nextValue);
-              if (!hasText && nextValue.trim().length > 0) onInputFirstChar?.();
+              if (wasEmpty && nextValue.trim().length > 0) onInputFirstChar?.();
               setValue(nextValue);
               setSlashIndex(0);
               setSlashDismissedFor(null);

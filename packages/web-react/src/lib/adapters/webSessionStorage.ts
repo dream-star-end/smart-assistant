@@ -721,7 +721,18 @@ class IdbKV {
   delete(storeName: string, key: string): Promise<unknown> {
     return this.run("delete", storeName, "readwrite", (s) => s.delete(key));
   }
-  deleteDurably(storeName: string, key: string): Promise<void> {
+  // Only v2 session DBs have this optional journal. A streamed answer can
+  // confirm the same dispatch many times: don't throw NotFoundError on every
+  // frame. Check the current connection, never cache across version changes.
+  async readLegacyPending(): Promise<StoredPendingDispatchRecord[]> {
+    const db = await this.openDb();
+    if (!db?.objectStoreNames.contains(PENDING_DISPATCH_STORE)) return [];
+    return this.getAll<StoredPendingDispatchRecord>(PENDING_DISPATCH_STORE);
+  }
+  async deleteLegacyPending(key: string): Promise<void> {
+    const storeName = PENDING_DISPATCH_STORE;
+    const db = await this.openDb();
+    if (!db?.objectStoreNames.contains(storeName)) return;
     return this.executeDurableTransaction("deleteDurably", storeName, (tx) => tx.objectStore(storeName).delete(key));
   }
   /** A delayed enqueue must never replace a chat/steer claim or resurrect an edited/deleted prompt. */
@@ -1092,7 +1103,7 @@ export class SessionStore implements SessionStorageAdapter {
     const key = pendingDispatchKey(sessId, msgId);
     const deletedPending = await this.dispatchKv.settleDispatchDurably(key, Date.now(), opts);
     if (!deletedPending) return;
-    await this.sessionsKv.deleteDurably(PENDING_DISPATCH_STORE, key).catch((err) => {
+    await this.sessionsKv.deleteLegacyPending(key).catch((err) => {
       void err;
     });
     const session = await this.sessionsKv.get<StoredSession>(SESSION_STORE, sessId);
@@ -1182,7 +1193,7 @@ export class SessionStore implements SessionStorageAdapter {
     const sessionRows = sessions ?? (await this.sessionsKv.getAll<StoredSession>(SESSION_STORE));
     const [pending, legacyV2, records] = await Promise.all([
       this.dispatchKv.getAll<StoredPendingDispatchRecord>(PENDING_DISPATCH_STORE),
-      this.sessionsKv.getAll<StoredPendingDispatchRecord>(PENDING_DISPATCH_STORE),
+      this.sessionsKv.readLegacyPending(),
       settledRecords ? Promise.resolve(settledRecords) : this.readAndPruneSettledRecords(),
     ]);
     const unresolved = new Map<string, StoredPendingDispatchRecord>();
@@ -1247,7 +1258,7 @@ export class SessionStore implements SessionStorageAdapter {
 
     const [dispatchEntries, legacyV2, settledRecords] = await Promise.all([
       this.dispatchKv.getAll<unknown>(PENDING_DISPATCH_STORE),
-      this.sessionsKv.getAll<StoredPendingDispatchRecord>(PENDING_DISPATCH_STORE),
+      this.sessionsKv.readLegacyPending(),
       this.readAndPruneSettledRecords(),
     ]);
 

@@ -118,7 +118,10 @@ function fakeIDBFactory(commitGate?: Promise<void>): InspectableIDBFactory {
           entry.stores.set(n, new Map());
           return makeStore(entry.stores.get(n)!);
         },
-        transaction: () => {
+        transaction: (names: string | string[] = []) => {
+          for (const store of typeof names === "string" ? [names] : names) {
+            if (!entry.stores.has(store)) throw new DOMException(store, "NotFoundError");
+          }
           // biome-ignore lint/suspicious/noExplicitAny: 测试桩
           const tx: any = { oncomplete: null, onabort: null, onerror: null, error: null };
           let finished = false;
@@ -1775,6 +1778,25 @@ describe("persist — SessionStore（注入内存 IDB round-trip）", () => {
     expect(f.versionOf(dispatchDbNameForUser("migrate"))).toBe(1);
   });
 
+  test("repeated stream confirmations never open a missing legacy store, but still settle the journal", async () => {
+    const f = fakeIDBFactory();
+    const diagnostics: string[] = [];
+    const store = new SessionStore("stream-acks", f, {
+      onTransactionDiagnostic: (d) => diagnostics.push(d.stage),
+    });
+    await store.putSession(stored("s1"));
+    await store.putPendingDispatch("s1", pending("s1", "m1"));
+    expect(await store.getPendingDispatches()).toHaveLength(1);
+    for (let i = 0; i < 8; i++) await store.deletePendingDispatch("s1", "m1");
+    expect(await store.getPendingDispatches()).toEqual([]);
+    expect(f.values(dispatchDbNameForUser("stream-acks"), "settled_dispatches")).toHaveLength(1);
+    // This store also holds recent-session metadata; only the dispatch must disappear.
+    expect(f.values(dispatchDbNameForUser("stream-acks"), "pending_dispatches")).toEqual([
+      expect.objectContaining({ kind: "recent_sessions_index", ids: ["s1"] }),
+    ]);
+    expect(diagnostics).toEqual([]);
+  });
+
   test("an existing v2 session DB opens versionlessly and its legacy journal hydrates", async () => {
     const f = fakeIDBFactory();
     f.seedV2(
@@ -1816,6 +1838,7 @@ describe("persist — SessionStore（注入内存 IDB round-trip）", () => {
     );
     const store = new SessionStore(userId, f);
     await store.deletePendingDispatch("s1", "m-settled");
+    expect(f.values(dbNameForUser(userId), "pending_dispatches")).toEqual([]);
 
     f.rawPut(
       dbNameForUser(userId),

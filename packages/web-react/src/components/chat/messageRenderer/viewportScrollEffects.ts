@@ -294,6 +294,14 @@ export type ScrollPaintRangeParams = {
   setPaintRange: Dispatch<SetStateAction<{ start: number; end: number }>>;
 };
 
+/** A single viewport snapshot for both range selection and hysteresis.
+ * Short lists never need to force layout to decide whether to virtualize. */
+export function paintViewportHeight(scroller: HTMLElement | null | undefined, count: number): number {
+  if (!scroller || count < PAINT_ENABLE_ITEMS) return 0;
+  const clientHeight = scroller.clientHeight;
+  return paintWindowEnabled({ clientHeight }, count) ? clientHeight : 0;
+}
+
 export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void {
   const {
     scrollParent, windowVersion, sessionId, messagesLength, listRootRef, paintGeometry,
@@ -316,14 +324,14 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
         else paintGeometry.clear();
       }
       const count = visibleCountRef.current;
-      const paintEnabled = paintWindowEnabled(el, count);
-      if (!force && !paintEnabled) return;
+      const clientHeight = paintViewportHeight(el, count);
+      if (!force && !clientHeight) return;
       const root = listRootRef.current;
       if (count <= 0) {
         forcedPaintRangeRef.current = null;
         return;
       }
-      if (!paintEnabled) {
+      if (!clientHeight) {
         syncMountedRowHeights(root, rowHeightCacheRef.current);
         forcedPaintRangeRef.current = null;
         setPaintRange(() => ({ start: 0, end: count }));
@@ -336,10 +344,11 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
         syncMountedRowHeights(root, rowHeightCacheRef.current);
       }
       const estimatePx = paintGeometry.estimatePx;
-      const scrollTop = paintGeometry.logicalTop(el);
+      // The follow path walks backward from the tail, not from scrollTop.
+      const scrollTop = followBottom ? 0 : paintGeometry.logicalTop(el);
       const keyAt = (index: number) => keys[index] ?? "";
       const next = computePaintRange({
-        count, scrollTop, clientHeight: el.clientHeight,
+        count, scrollTop, clientHeight,
         followBottom, keyAt, heights: rowHeightCacheRef.current,
         pinStart: pinStartRef.current, estimatePx, gapPx: ROW_GAP_PX,
       });
@@ -375,7 +384,7 @@ export function useScrollPaintRangeEffect(params: ScrollPaintRangeParams): void 
           forcedPaintRangeRef.current = null;
           chosen = selectPaintRange({
             prev, next, followBottom, count,
-            scrollTop, clientHeight: el.clientHeight,
+            scrollTop, clientHeight,
             keyAt, heights: rowHeightCacheRef.current,
             pinStart: pinStartRef.current, estimatePx, gapPx: ROW_GAP_PX,
           });
