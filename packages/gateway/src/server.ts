@@ -6,8 +6,7 @@ import {
 } from './gatewayRuntimeSettings.js'
 import { attachGatewayAssistant } from './gatewayAssistantHost.js'
 import { bindGatewayTools } from './gatewayToolHost.js'
-import { GatewayRuntimeState } from './gatewayRuntimeState.js'
-import { resolveGatewayListen } from './gatewayBind.js'
+import { TurnSessionRuntime } from './turnSessionRuntime.js'
 import { createGatewayRemoteSwarmRuntime, handleGatewayRemoteSwarmHttp, interruptGatewayRemoteSwarmSession, isGatewayToolBrokerSelfhostEnabled, reconcileGatewayRemoteSwarmOnBoot, setDefaultRemoteSwarmRuntimeFactory, type GatewayToolBrokerRuntime, type RemoteSwarmRuntime, type ToolBrokerApprovalBridge } from './remoteSwarmLocal.js'
 import { handleToolBrokerLocalHttp } from './routes/toolBrokerLocalRoute.js'
 import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
@@ -45,7 +44,7 @@ import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import { type InboundFrame, type OutboundMessage, shouldServeInline, type JobTerminal } from '@openclaude/protocol'
 import { getDelegateMaxConcurrent, getDelegateReviewReservedSlots } from './delegateCapacity.js'
 import { ContainerPreviewHandler } from './containerPreview.js'
-import { PromptQueueCoordinator, type PromptQueueDispatchRequest, type PromptQueueSessionContext } from './promptQueueCoordinator.js'
+import type { PromptQueueDispatchRequest, PromptQueueSessionContext } from './promptQueueCoordinator.js'
 import type { AgentSession } from './sessionManager.js'
 import { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig } from './promptQueueClient.js'
 // The SDK and _initPromptQueueCoordinator must expose/use the same client and error constructor.
@@ -67,7 +66,7 @@ import type { WebSocket, WebSocketServer } from 'ws'
 import type { CronScheduler, CronDeliveryContext, CronJob } from './cron.js'
 import type { CronProjectPorts } from './cronProject.js'
 import type { CronOriginFireResult } from './cronOriginSession.js'
-import { clearCcbLocalAgentPendingForSession, type CcbLocalAgentNotification } from './ccbLocalAgentCallback.js'
+import type { CcbLocalAgentNotification } from './ccbLocalAgentCallback.js'
 import type { SendToAgentIntent } from './sendToAgentIntentStore.js'
 import type { DelegateProgressRouting } from './delegateProgress.js'
 import type { DelegateJobStore, DelegateJobHttpResult, DelegateJobSnapshot } from './delegateJobs.js'
@@ -76,18 +75,16 @@ import type { DefaultEngineNotifier } from './engineNotifier.js'
 import type { parseParentEngine } from './contracts/callbackPolicy.js'
 import type { defaultDelegateEngineBilling } from './delegateEngineBilling.js'
 import type { AdvisorAdmitRouteOk } from './advisorCodexRoute.js'
-import { createLogger } from './logger.js'
 import { mapLocalExecutionErrorToHttp, readGatewayJsonBody, sendGatewayError, sendGatewayInternalError, sendGatewayJson } from './gatewayHttpResponses.js'
 import { outboundRingEvictedTotal, outboundRingSizeBytes } from './metrics.js'
 import { RateLimiter } from './rateLimit.js'
 import type { EvictionStats } from './outboundRing.js'
 import { Router } from './router.js'
 import { RunLog } from './runLog.js'
-import { SessionRepoWorkspaceManager, type SessionRepoBindFrame, type SessionRepoStatusOut } from './sessionRepoWorkspace.js'
-import { SessionManager, persistInterruptedPromptQueueTurn } from './sessionManager.js'
+import type { SessionRepoBindFrame, SessionRepoStatusOut } from './sessionRepoWorkspace.js'
+import { SessionManager } from './sessionManager.js'
 import type { WebhookRouter } from './webhooks.js'
-import { ModelAuthorityConsumer, isEngineLocalTurnExempt } from './modelAuthority.js'
-import { DispatchAuthorityConsumer, failClosedOnRunningCasMiss, runDurableDispatchAdmission, type DispatchTurnContext, type admitTurnDispatch } from './turnDispatchInbox.js'
+import type { DispatchTurnContext, admitTurnDispatch } from './turnDispatchInbox.js'
 import type { LocalExecutionRejectCode } from './modelCatalogClient.js'
 import { runtimeConfigClient, type RuntimeConfigClient } from './runtimeConfigClient.js'
 import { createDreamService, createDreamOptimizer } from './autoDreamGatewayServices.js'
@@ -101,7 +98,7 @@ import { type DelegateCallbacksHost, _dispatchDelegateNotify as _dispatchDelegat
 import { type DelegateSupervisionHost, _ensureDelegateInflightSurface as _ensureDelegateInflightSurfaceImpl, _projectDelegateInflightFromJob as _projectDelegateInflightFromJobImpl, _forgetDelegateInflight as _forgetDelegateInflightImpl, _dropDelegateInflightSurface as _dropDelegateInflightSurfaceImpl, _touchDelegateInflightSurface as _touchDelegateInflightSurfaceImpl, _armDelegateReconcileFollowup as _armDelegateReconcileFollowupImpl, _armDelegateReaper as _armDelegateReaperImpl, _delegateRunnerIdle as _delegateRunnerIdleImpl, _delegateChildAlive as _delegateChildAliveImpl, _forgetEvictedDelegateResumes as _forgetEvictedDelegateResumesImpl, _completeDelegateResumeClaim as _completeDelegateResumeClaimImpl, _persistAndCloseDelegateJobs as _persistAndCloseDelegateJobsImpl } from './delegateSupervision.js'
 import { assistantDelegation, type DelegateRuntimeHost, type DelegateTaskResult, _isDelegateHttpPath as _isDelegateHttpPathImpl, _hasValidDelegateContext as _hasValidDelegateContextImpl, _ensureDelegateJobStore as _ensureDelegateJobStoreImpl, _resolveDelegateParentEngine as _resolveDelegateParentEngineImpl, _resolveDelegateProgressTarget as _resolveDelegateProgressTargetImpl, _resolveDelegateParent as _resolveDelegateParentImpl, _markDelegateAncestorActivity as _markDelegateAncestorActivityImpl, handleDelegateTask as handleDelegateTaskImpl, _delegateResultToHttp as _delegateResultToHttpImpl, handleDelegateWait as handleDelegateWaitImpl, _runDelegateTask as _runDelegateTaskImpl, _runDelegateTaskCore as _runDelegateTaskCoreImpl, _runTaskboardDelegate as _runTaskboardDelegateImpl, _readDelegateMemoryPressure as _readDelegateMemoryPressureImpl, _tryReserveDelegateSlot as _tryReserveDelegateSlotImpl, _releaseDelegateSlot as _releaseDelegateSlotImpl, _waitForDelegateCapacity as _waitForDelegateCapacityImpl, _releasePreadmittedDelegateCapacity as _releasePreadmittedDelegateCapacityImpl, _admitDelegateCreate as _admitDelegateCreateImpl, _applyDelegateCapacityReject as _applyDelegateCapacityRejectImpl } from './delegateRuntime.js'
 import { type AdvisorHandlersHost, advisorConsultStore as advisorConsultStoreImpl, _ensureConsultBillingProjection as _ensureConsultBillingProjectionImpl, advisorConfigStore as advisorConfigStoreImpl, _projectAdvisorConsultSettled as _projectAdvisorConsultSettledImpl, _adviceFromConsult as _adviceFromConsultImpl, _advisorSessionKey as _advisorSessionKeyImpl, _closeStaleConsult as _closeStaleConsultImpl, _presentConsultBody as _presentConsultBodyImpl, _presentExistingConsult as _presentExistingConsultImpl, _freezeAdvisorTurn as _freezeAdvisorTurnImpl, _invocationFromLiveConsultTool as _invocationFromLiveConsultToolImpl, handleConsultAdvisor as handleConsultAdvisorImpl, _loadConsultHistoryTape as _loadConsultHistoryTapeImpl, _resolveAdvisorConsultExecution as _resolveAdvisorConsultExecutionImpl, _spawnCcbAdvisorConsult as _spawnCcbAdvisorConsultImpl, _advisorConsultRouteOverride as _advisorConsultRouteOverrideImpl, _spawnAdvisorConsult as _spawnAdvisorConsultImpl } from './advisorHandlers.js'
-import { type AskUserPermissionsHost, DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests, cancelDisconnectedAskUserForSession, handlePermissionResponse as handlePermissionResponseImpl, _broadcastPermissionSettled as _broadcastPermissionSettledImpl, handleEngineAskUser as handleEngineAskUserImpl, _finishInWindowAskUserWait as _finishInWindowAskUserWaitImpl, _compensateInWindowAskUserAnswer as _compensateInWindowAskUserAnswerImpl, _persistDetachedAskUserCard as _persistDetachedAskUserCardImpl, _patchDetachedAskUserResolved as _patchDetachedAskUserResolvedImpl, _loadDetachedAskUserCard as _loadDetachedAskUserCardImpl, _hydrateDetachedAskUserPending as _hydrateDetachedAskUserPendingImpl, _submitDetachedAskUserAnswer as _submitDetachedAskUserAnswerImpl, _forceDenyPendingPermission as _forceDenyPendingPermissionImpl, _reapCrashedSessionPendingPermissions as _reapCrashedSessionPendingPermissionsImpl, _settlePendingPermissionsForStop as _settlePendingPermissionsForStopImpl, _autoDenyPendingPermissions as _autoDenyPendingPermissionsImpl, _handlePeerBrowserPresence as _handlePeerBrowserPresenceImpl, _sweepStalePendingPermissions as _sweepStalePendingPermissionsImpl } from './askUserPermissions.js'
+import { type AskUserPermissionsHost, DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests, handlePermissionResponse as handlePermissionResponseImpl, _broadcastPermissionSettled as _broadcastPermissionSettledImpl, handleEngineAskUser as handleEngineAskUserImpl, _finishInWindowAskUserWait as _finishInWindowAskUserWaitImpl, _compensateInWindowAskUserAnswer as _compensateInWindowAskUserAnswerImpl, _persistDetachedAskUserCard as _persistDetachedAskUserCardImpl, _patchDetachedAskUserResolved as _patchDetachedAskUserResolvedImpl, _loadDetachedAskUserCard as _loadDetachedAskUserCardImpl, _hydrateDetachedAskUserPending as _hydrateDetachedAskUserPendingImpl, _submitDetachedAskUserAnswer as _submitDetachedAskUserAnswerImpl, _forceDenyPendingPermission as _forceDenyPendingPermissionImpl, _reapCrashedSessionPendingPermissions as _reapCrashedSessionPendingPermissionsImpl, _settlePendingPermissionsForStop as _settlePendingPermissionsForStopImpl, _autoDenyPendingPermissions as _autoDenyPendingPermissionsImpl, _handlePeerBrowserPresence as _handlePeerBrowserPresenceImpl, _sweepStalePendingPermissions as _sweepStalePendingPermissionsImpl } from './askUserPermissions.js'
 export { DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests }
 import { type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhooksApi as _handleWebhooksApiImpl, _handleWebhook as _handleWebhookImpl, _handleWebhookTest as _handleWebhookTestImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl, handleCronRun as handleCronRunImpl, handleCronRuns as handleCronRunsImpl } from './cronTaskWebhook.js'
 import { type HttpMiscHandlersHost, _resolveMediaDirs as _resolveMediaDirsImpl, _sendMediaResolveError as _sendMediaResolveErrorImpl, handleApiFile as handleApiFileImpl, handleMediaGet as handleMediaGetImpl, handleUpload as handleUploadImpl, handleCollaborationConfig as handleCollaborationConfigImpl, handleSearch as handleSearchImpl, handleOAuthStart as handleOAuthStartImpl, handleOAuthCallback as handleOAuthCallbackImpl, refreshClaudeOAuthIfNeeded as refreshClaudeOAuthIfNeededImpl } from './httpMiscHandlers.js'
@@ -228,7 +225,7 @@ const DEFAULT_GATEWAY_FILE_POLICY_PORT: GatewayFilePolicyPort = {
 
 registerGatewayPort('localExecution', DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT)
 installAssistantBoardPort()
-GatewayRuntimeState.installFeaturePorts()
+TurnSessionRuntime.installFeaturePorts()
 registerGatewayPort('preheat', DEFAULT_GATEWAY_PREHEAT_PORT)
 registerGatewayPort('preheatCodexRoute', _buildSafeCodexRouteOverride)
 registerGatewayPort('filePolicy', DEFAULT_GATEWAY_FILE_POLICY_PORT)
@@ -236,7 +233,7 @@ registerGatewayPort('claudeOauthUserAgent', CLAUDE_OAUTH_USER_AGENT)
 registerGatewayPort('hasContainerCatalogEnv', hasContainerCatalogEnv)
 registerGatewayPort('buildTurnStatusFrame', _buildTurnStatusFrame)
 
-export class Gateway extends GatewayRuntimeState {
+export class Gateway extends TurnSessionRuntime {
   /** @internal */ get _localExecution(): LocalExecutionPort { return DEFAULT_GATEWAY_LOCAL_EXECUTION_PORT }
   /** @internal */ get _preheatPort(): SessionPreheatPort { return DEFAULT_GATEWAY_PREHEAT_PORT }
   /** @internal */ get _filePolicy(): GatewayFilePolicyPort { return DEFAULT_GATEWAY_FILE_POLICY_PORT }
@@ -263,7 +260,6 @@ export class Gateway extends GatewayRuntimeState {
   private skillEvalGenJobs = gatewaySkillJobs.generation()
   private skillDrafts = new SkillDraftStore()
   private channels = new Map<string, ChannelAdapter>()
-  /** @internal */ log = createLogger({ module: 'gateway' })
   private _containerPreview: ContainerPreviewHandler
   private readonly liveBrowser = new LiveBrowserController()
   /** @internal */ rateLimiter = new RateLimiter()
@@ -340,22 +336,9 @@ export class Gateway extends GatewayRuntimeState {
   private static readonly PENDING_PERMISSION_TTL_MS = GATEWAY_PENDING_PERMISSION_TTL_MS
   private static readonly DETACHED_ASK_USER_TTL_MS = DETACHED_ASK_USER_TTL_MS
   private static readonly PENDING_PERMISSION_SWEEP_MS = PENDING_PERMISSION_SWEEP_MS
-  private _modelAuthority = ModelAuthorityConsumer.fromEnv(undefined, (event, fields) =>
-    this.log.error(event, fields),
-  )
-  /** @internal */ readonly _failClosedOnRunningCasMiss = failClosedOnRunningCasMiss
-  /** @internal */ readonly _runDurableDispatchAdmission = runDurableDispatchAdmission
   /** @internal */ _hasSystemHelpRelay(): boolean { return this.localTools.hasSystemHelpRelay() }
-  /** @internal */ _dispatchAuthority = DispatchAuthorityConsumer.fromEnv()
   private static readonly REPO_BIND_HELLO_GRACE_MS = REPO_BIND_HELLO_GRACE_MS
   private static readonly REPO_BIND_PENDING_TIMEOUT_MS = REPO_BIND_PENDING_TIMEOUT_MS
-  private _repoWorkspace = new SessionRepoWorkspaceManager({
-    info: (msg, fields) => this.log.info(msg, fields),
-    warn: (msg, fields) => this.log.warn(msg, fields),
-    error: (msg, fields) =>
-      this.log.error(msg, undefined, fields ? new Error(JSON.stringify(fields)) : undefined),
-  })
-
 
   constructor(/** @internal */ readonly deps: GatewayDeps) {
     super(deps.config.gateway.outboundRing ?? {})
@@ -393,23 +376,10 @@ export class Gateway extends GatewayRuntimeState {
     })
     gatewaySkillJobs.restore(this.skillTrainJobs, this.skillEvalJobs, this.skillEvalGenJobs)
     this._startSkillAutoRegression()
-    this.sessions.onAuthError = () => this.refreshClaudeOAuthIfNeeded(true)
-    this.sessions.setRepoSnapshotProvider(this._repoWorkspace.getRepoSnapshot.bind(this._repoWorkspace))
-    this._initPromptQueueCoordinator()
-    this.sessions.onSessionDestroyed = (sessionKey) => {
-      cancelDisconnectedAskUserForSession(this, sessionKey)
-      try {
-        this._outboundRing.clear(sessionKey)
-        outboundRingSizeBytes.value = this._outboundRing.totalBytes()
-      } catch (err) {
-        this.log.warn('outbound_ring_clear_failed', { errorType: err instanceof Error ? err.name : typeof err })
-      }
-      clearCcbLocalAgentPendingForSession(sessionKey)
-      void this._remoteSwarmRuntime?.shutdownSession(sessionKey).catch((err) => {
-        this.log.warn('remote_swarm_session_shutdown_failed', { errorType: err instanceof Error ? err.name : typeof err })
-      })
-      this._toolBrokerRuntime?.cancelSessionCalls(sessionKey, 'session_destroyed')
-    }
+    this.attachTurnLifecycle(
+      () => this.refreshClaudeOAuthIfNeeded(true),
+      () => this._initPromptQueueCoordinator(),
+    )
     setDefaultRemoteSwarmRuntimeFactory(() => this._ensureRemoteSwarmRuntime())
   }
 
@@ -433,23 +403,13 @@ export class Gateway extends GatewayRuntimeState {
   }
 
   private _initPromptQueueCoordinator(): void {
-    const promptQueueConfig = readPromptQueueClientConfig()
-    if (!promptQueueConfig) return
-    this._promptQueueCoordinator = new PromptQueueCoordinator(
-      new HttpPromptQueueClient(promptQueueConfig),
-      buildPromptQueueCoordinatorCallbacks({
-        broadcast: (context, snapshot) => this._broadcastPromptQueueSnapshot(context, snapshot),
-        direct: (context, requester, snapshot) =>
-          this._sendPromptQueueSnapshotToClient(context, requester, snapshot),
-        sendDispatch: (context, frame) => this._sendPromptQueueDispatch(context, frame),
-        interruptExactSession: (sessionKey, turnId) => this.sessions.interruptExact(sessionKey, turnId),
-        interruptRemoteSwarm: (sessionKey, reason) => this._interruptRemoteSwarmForSession(sessionKey, reason),
-        persistInterruptedTurn: persistInterruptedPromptQueueTurn,
-        kickPersistence: () => this._kickV3RetryDrainer?.(),
-        log: this.log,
-      }),
-    )
-    this.log.info('prompt queue coordinator enabled', { baseUrl: promptQueueConfig.baseUrl })
+    this.mountTurnQueue(buildPromptQueueCoordinatorCallbacks, {
+      broadcast: (context, snapshot) => this._broadcastPromptQueueSnapshot(context, snapshot),
+      direct: (context, requester, snapshot) =>
+        this._sendPromptQueueSnapshotToClient(context, requester, snapshot),
+      sendDispatch: (context, frame) => this._sendPromptQueueDispatch(context, frame),
+      interruptRemoteSwarm: (sessionKey, reason) => this._interruptRemoteSwarmForSession(sessionKey, reason),
+    })
   }
 
   private _ensureRemoteSwarmRuntime(): RemoteSwarmRuntime {

@@ -14,6 +14,7 @@ import { fetch as undiciFetch } from 'undici'
 process.env.OPENCLAUDE_KMS_KEY = randomBytes(32).toString('base64')
 
 import { seedDefaultConnectors } from '../connectors/declarativeSeed.js'
+import { approveMarketplaceConnectorVersionWithRunner } from '../marketplace/connectorReview.js'
 import { bindDeclarativeConnector } from '../connectors/engine/bind.js'
 import type { EngineHttpDeps } from '../connectors/engine/driver.js'
 import { executeDeclarativeAction } from '../connectors/engine/execute.js'
@@ -159,9 +160,9 @@ describe('默认连接器 seed', () => {
     const server = await startServer()
     try {
       // ── seed ──────────────────────────────────────────────────────────────
-      const first = await seedDefaultConnectors(getPool())
+      const first = await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner)
       assert.ok(first.seeded.includes('notion'), 'notion seeded')
-      const second = await seedDefaultConnectors(getPool()) // 幂等
+      const second = await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner) // 幂等
       assert.ok(second.skipped.includes('notion'), 'notion skipped on 2nd seed')
       assert.equal(second.seeded.length, 0)
 
@@ -220,7 +221,7 @@ describe('默认连接器 seed', () => {
     if (skip(t)) return
     const server = await startServer()
     try {
-      await seedDefaultConnectors(getPool()) // 幂等
+      await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner) // 幂等
       const v = await query<{ id: string }>(
         `SELECT id::text AS id FROM marketplace_skill_versions
           WHERE slug='feishu' AND security_review_state='security_approved'`,
@@ -272,7 +273,7 @@ describe('默认连接器 seed', () => {
     if (skip(t)) return
     const server = await startServer()
     try {
-      await seedDefaultConnectors(getPool()) // 幂等
+      await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner) // 幂等
       const v = await query<{ id: string }>(
         `SELECT id::text AS id FROM marketplace_skill_versions
           WHERE slug='notion' AND security_review_state='security_approved'`,
@@ -356,7 +357,7 @@ describe('默认连接器 seed', () => {
         WHERE id = $1`,
       [versionId],
     )
-    const resumed = await seedDefaultConnectors(getPool())
+    const resumed = await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner)
     assert.ok(resumed.seeded.includes('notion'))
     const after = await query<{ n: string; state: string }>(
       `SELECT count(*)::text AS n, max(functional_verify_state) AS state
@@ -381,7 +382,7 @@ describe('默认连接器 seed', () => {
         WHERE email = $1`,
       [email],
     )
-    await assert.rejects(seedDefaultConnectors(getPool()), /service principal collision/)
+    await assert.rejects(seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner), /service principal collision/)
     const held = await query<{
       password_hash: string
       role: string

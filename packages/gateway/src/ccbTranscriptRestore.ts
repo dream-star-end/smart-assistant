@@ -5,13 +5,13 @@ import { join } from 'node:path'
 import { readMasterStream } from './transport/masterRpc.js'
 import { pipeline } from 'node:stream/promises'
 import { CCB_TRANSCRIPT_RESTORE_PATH, type CcbTranscriptRestoreBinding } from '@openclaude/protocol'
-import { readV3MasterSinkConfig } from './v3MasterSink.js'
+import { masterChannelEndpoint } from './settings/containerRuntime.js'
 
 export interface CcbTranscriptRestoreSocket { socketPath: string; close(): Promise<void> }
 /** One native SID per runner generation. This transport adds no credential
  * to the CLI environment, only a private, fixed-binding socket pathname. */
 export async function createCcbTranscriptRestoreSocket(binding: CcbTranscriptRestoreBinding): Promise<CcbTranscriptRestoreSocket> {
-  const cfg = readV3MasterSinkConfig()
+  const cfg = masterChannelEndpoint()
   if (!cfg) throw new Error('CCB_TRANSCRIPT_RESTORE_CONFIG_UNAVAILABLE')
   const dir = await mkdtemp(join(tmpdir(), 'oc-ccb-restore-'))
   await chmod(dir, 0o700)

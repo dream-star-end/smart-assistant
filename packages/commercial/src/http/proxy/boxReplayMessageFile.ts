@@ -6,44 +6,16 @@ import { createHash, randomBytes } from "node:crypto";
 import { constants } from "node:fs";
 import { link, lstat, open, readdir, unlink } from "node:fs/promises";
 import path from "node:path";
-import { BOX_TOOL_MAX_ROUNDS, BOX_TOOL_MESSAGE_STREAM_MAX_BYTES } from "./boxToolCapacity.js";
+import { BOX_TOOL_MESSAGE_STREAM_MAX_BYTES as MAX_MESSAGE_BYTES } from "../../billing/boxToolLimits.js";
+import {
+  parseBoxReplayMessagePointer, validBoxReplayIdentity, type BoxReplayIdentity as Identity, type BoxReplayMessagePointer,
+} from "../../billing/boxJournalEvidence.js";
 
-/** OCV5-368: whatever the decoder accepted as one message must persist (was 2 MiB). */
-const MAX_MESSAGE_BYTES = BOX_TOOL_MESSAGE_STREAM_MAX_BYTES;
-const ID = /^[A-Za-z0-9_-]{1,64}$/;
-const HEX24 = /^[a-f0-9]{24}$/;
-const HEX32 = /^[a-f0-9]{32}$/;
-const SHA = /^[a-f0-9]{64}$/;
+export { parseBoxReplayMessagePointer, type BoxReplayMessagePointer } from "../../billing/boxJournalEvidence.js";
 
 export class BoxReplayMessageFileError extends Error {
   constructor(readonly code: string) { super(code); this.name = "BoxReplayMessageFileError"; }
 }
-export interface BoxReplayMessagePointer {
-  readonly version: 1;
-  readonly uid: string;
-  readonly requestId: string;
-  readonly runNonce: string;
-  readonly leaseEpoch: string;
-  readonly roundNo: number;
-  readonly bytes: number;
-  readonly sha256: string;
-}
-export function parseBoxReplayMessagePointer(raw: unknown): BoxReplayMessagePointer | null {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const x = raw as Record<string, unknown>;
-  if (Object.keys(x).sort().join(",")
-    !== "bytes,leaseEpoch,requestId,roundNo,runNonce,sha256,uid,version"
-    || x.version !== 1 || typeof x.uid !== "string"
-    || typeof x.requestId !== "string" || typeof x.runNonce !== "string"
-    || typeof x.leaseEpoch !== "string" || typeof x.roundNo !== "number"
-    || !validIdentity(x as unknown as Identity)
-    || !Number.isSafeInteger(x.bytes) || Number(x.bytes) < 1
-    || Number(x.bytes) > MAX_MESSAGE_BYTES
-    || typeof x.sha256 !== "string" || !SHA.test(x.sha256)) return null;
-  return x as unknown as BoxReplayMessagePointer;
-}
-type Identity = Pick<BoxReplayMessagePointer,
-  "uid" | "requestId" | "runNonce" | "leaseEpoch" | "roundNo">;
 export type BoxReplayMessageWriter = (identity: Identity,
   message: unknown) => Promise<BoxReplayMessagePointer>;
 function ownerUid(): number {
@@ -53,12 +25,6 @@ function ownerUid(): number {
   return process.getuid();
 }
 
-function validIdentity(x: Identity): boolean {
-  return /^[1-9][0-9]{0,19}$/.test(x.uid) && ID.test(x.requestId)
-    && HEX24.test(x.runNonce) && HEX32.test(x.leaseEpoch)
-    && Number.isSafeInteger(x.roundNo) && x.roundNo >= 1
-    && x.roundNo <= BOX_TOOL_MAX_ROUNDS;
-}
 function filename(x: Identity): string {
   return `${x.uid}.${x.requestId}.${x.runNonce}.${x.leaseEpoch}.${x.roundNo}.json`;
 }
@@ -119,7 +85,7 @@ async function dropOwnTempLinks(directory: string, name: string,
 }
 export async function writeBoxReplayMessage(directory: string, identity: Identity,
   message: unknown): Promise<BoxReplayMessagePointer> {
-  if (!validIdentity(identity) || !validMessage(message)) {
+  if (!validBoxReplayIdentity(identity) || !validMessage(message)) {
     throw new BoxReplayMessageFileError("BOX_REPLAY_MESSAGE_INVALID");
   }
   const data = Buffer.from(JSON.stringify(message), "utf8");

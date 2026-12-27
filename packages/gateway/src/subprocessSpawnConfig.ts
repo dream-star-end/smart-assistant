@@ -19,6 +19,8 @@ import { spawn } from 'node:child_process'
 import { ccbProcessSettings, isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
 import {
   BOX_API_MODELS,
+  DEFAULT_SECONDARY_UTILITY_MODEL,
+  DEFAULT_CCB_SUBAGENT_MODEL,
   type Cc5ExecutionBackend,
   type RemoteExecutionBackend,
   isCc5ExecutionBackend,
@@ -245,7 +247,7 @@ export function _buildCcbUsageAttributionEnv(
  * (where deepseek-v4-flash is not a valid model and Haiku must stay the default).
  * Ops can override the pinned model via OPENCLAUDE_SECONDARY_MODEL.
  */
-export const DEFAULT_SECONDARY_UTILITY_MODEL = 'deepseek-v4-flash'
+export { DEFAULT_SECONDARY_UTILITY_MODEL }
 
 /** Fallback when the parent CCB model is not a catalog-routable CCB slug
  *  (grok-build / cursor-* / claude-haiku / official Claude aliases). Selfhost
@@ -265,7 +267,7 @@ export const DEFAULT_SECONDARY_UTILITY_MODEL = 'deepseek-v4-flash'
  *  Anthropic-compatible grok backend), so they pin the fallback directly. */
 // 2026-10-20: the Z.AI route is unavailable; sub-agents pin the platform default instead
 // (it is also the secondary utility model, so the aux set dedupes to one id).
-export const DEFAULT_CCB_SUBAGENT_MODEL = 'deepseek-v4-flash'
+export { DEFAULT_CCB_SUBAGENT_MODEL }
 
 export function isCcbRoutableSubagentModel(model: string | undefined): boolean {
   if (typeof model !== 'string') return false

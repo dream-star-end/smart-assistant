@@ -19,6 +19,7 @@ process.env.OPENCLAUDE_KMS_KEY = randomBytes(32).toString('base64')
 import type { ContainerIdentityRepo } from '../auth/containerIdentity.js'
 import { hashSecret } from '../auth/containerIdentity.js'
 import { seedDefaultConnectors } from '../connectors/declarativeSeed.js'
+import { approveMarketplaceConnectorVersionWithRunner } from '../marketplace/connectorReview.js'
 import { bindDeclarativeConnector } from '../connectors/engine/bind.js'
 import type { EngineHttpDeps } from '../connectors/engine/driver.js'
 import { approveConfirmation } from '../connectors/ledger.js'
@@ -220,7 +221,7 @@ describe('声明式连接器 · 容器 RPC', () => {
     const server = await startServer()
     try {
       const deps: EngineHttpDeps = { resolver: okResolver(), fetchImpl: localFetch(server.port) }
-      await seedDefaultConnectors(getPool())
+      await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner)
       const versions = await query<{ id: string; slug: string }>(
         `SELECT id::text AS id, slug FROM marketplace_skill_versions
           WHERE slug IN ('notion','feishu')
@@ -320,7 +321,7 @@ describe('声明式连接器 · 容器 RPC', () => {
     const server = await startServer()
     try {
       const deps: EngineHttpDeps = { resolver: okResolver(), fetchImpl: localFetch(server.port) }
-      await seedDefaultConnectors(getPool())
+      await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner)
       const v = await query<{ id: string }>(
         `SELECT id::text AS id FROM marketplace_skill_versions
           WHERE slug='notion' AND security_review_state='security_approved'`,
@@ -481,7 +482,7 @@ describe('声明式连接器 · 容器 RPC', () => {
 
   test('CATALOG:agent 发现可绑连接器(seed 默认)+ query 子串搜索;不含凭据/versionId', async (t) => {
     if (skip(t)) return
-    await seedDefaultConnectors(getPool())
+    await seedDefaultConnectors(getPool(), approveMarketplaceConnectorVersionWithRunner)
     const userId = await mkUser()
     const containerId = 4343
     const secret = randomBytes(32).toString('hex')

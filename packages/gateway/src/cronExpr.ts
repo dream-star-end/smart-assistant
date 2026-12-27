@@ -6,7 +6,7 @@
  * Shared parsing and quota logic is pure. The cron runtime supplies the clock and configured limits.
  */
 
-import { fieldMatches, cronFrequencyError } from './contracts/cronSchedule.js'
+import { matchesCronWallClock, cronFrequencyError } from './contracts/cronSchedule.js'
 export { countMinuteHitsPerHour, validateCronSchedule } from './contracts/cronSchedule.js'
 import { localClockZone, getMaxPerHour } from './gatewayRuntimeSettings.js'
 import {
@@ -30,20 +30,7 @@ export function getLocalDate(): Date {
 }
 
 export function cronMatches(expr: string, d?: Date): boolean {
-  const local = d ?? getLocalDate()
-  const fields = expr.trim().split(/\s+/)
-  if (fields.length !== 5) return false
-  const vals = [
-    local.getMinutes(),
-    local.getHours(),
-    local.getDate(),
-    local.getMonth() + 1,
-    local.getDay(),
-  ]
-  for (let i = 0; i < 5; i++) {
-    if (!fieldMatches(fields[i], vals[i])) return false
-  }
-  return true
+  return matchesCronWallClock(expr, d ?? getLocalDate())
 }
 
 // ── Bounded catch-up ────────────────────────────────────────────────────────

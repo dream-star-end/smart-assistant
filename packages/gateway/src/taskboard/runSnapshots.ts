@@ -1,5 +1,5 @@
 import { loadSessionUsageModels } from '@openclaude/storage'
-import { readLiveRunnerModel } from '../localExecution.js'
+import { readLiveRunnerModel } from '../contracts/liveRunnerModel.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { TicketRun } from './domain.js'
 import { taskboardRunControls } from './runControl.js'

@@ -1,3 +1,6 @@
+import { masterChannelEndpoint } from '../settings/containerRuntime.js'
+import { postTurnLease } from '../transport/masterRpc.js'
+import { advanceTurnLease, requestTurnLease } from '../contracts/turnLeaseRenewal.js'
 import { TURN_LEASE_RENEW_AFTER_MS } from '@openclaude/protocol'
 import type { TurnModelAuthority } from '../subprocessRunner.js'
 
@@ -31,6 +34,15 @@ export type TurnLeaseRefreshFn = (
   authority: TurnModelAuthority,
   opts?: TurnLeaseRefreshOptions,
 ) => Promise<{ lease: string; expiresAt: number }>
+
+// Local CCB never accepts a caller-supplied endpoint, transport or remote
+// proof override. Re-read the live master channel on each retry.
+export const refreshCcbTurnLease: TurnLeaseRefreshFn = (turnKey, authority, opts = {}) =>
+  advanceTurnLease(
+    turnKey, authority,
+    (key, lease) => requestTurnLease(masterChannelEndpoint(), postTurnLease, key, lease, { signal: opts.signal }),
+    opts,
+  )
 
 export interface StartCcbTurnLeaseRenewalDeps<TTurn extends LeaseRenewalTurnRef> {
   ctx: TTurn

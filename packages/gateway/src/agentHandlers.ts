@@ -7,12 +7,13 @@
  * touches (typed from the class itself).
  */
 import { fetchIdentityCompatProjection } from '@openclaude/storage'
-import { createHash, createHmac, randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { memoryUsageLookupTag } from './transportIntegrity.js'
 import { memoryControls } from './contracts/featurePorts.js'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { basename, dirname, resolve } from 'node:path'
-import { AGENT_MODEL_AUTO, type DurableCodexBilling, isHiddenSystemAgentId } from '@openclaude/protocol'
+import { AGENT_MODEL_AUTO, isHiddenSystemAgentId } from '@openclaude/protocol'
 import {
   type AgentDef,
   isPersonalMemoryRecallEnabled,
@@ -42,26 +43,20 @@ import {
   updateAgentsConfig,
   isMarketplacePersonaTarget,
 } from '@openclaude/storage'
-import { ALLOWED_INBOUND_MODELS } from './localExecution.js'
+import { ALLOWED_INBOUND_MODELS } from './contracts/inboundModels.js'
 import type { CronJob } from './cron.js'
 import { USER_PROFILE_INJECT_MAX_CHARS } from './promptSlots.js'
 import { buildMemoryContextView } from './contextFacade.js'
-import type { SessionRegistryPort as SessionManager } from './contracts/sessionRegistryPort.js'
-import {
-  AUTO_DREAM_PROPOSAL_JSON_SCHEMA,
-  AutoDreamStructuredOutputCollector,
-  type AutoDreamModelRun,
-} from './autoDream.js'
-import {
-  AUTO_DREAM_OPTIMIZER_JSON_SCHEMA,
-  type AutoDreamAuditDataset,
-  type AutoDreamOptimizerModelRun,
-  type AutoDreamOptimizerProposal,
-} from './autoDreamOptimizer.js'
+export {
+  _runAutoDreamModel,
+  _runAutoDreamOptimizerModel,
+  _hydrateAutoDreamOptimizerProposals,
+  type HydrateAutoDreamOptimizerProposalsInput,
+} from './autoDreamRunner.js'
+import type { AutoDreamAuditDataset, AutoDreamOptimizerProposal } from './autoDreamOptimizer.js'
 import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
-import { AutoDreamPolicyClient, type AutoDreamOptimizerPolicy } from './autoDreamPolicy.js'
+import type { AutoDreamOptimizerPolicy } from './autoDreamPolicy.js'
 import { normalizeAutoDreamSchedule } from './contracts/scheduleRequest.js'
-import { resolveGatewayPort } from './gatewayTypes.js'
 import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
@@ -699,8 +694,8 @@ export async function handleMemory(
         let hitCount30d = 0
         let eventProv: { source?: string } | undefined
         if (hmacKey) {
-          const h1 = createHmac('sha256', hmacKey).update(f.file.normalize('NFKC').trim()).digest('hex')
-          const h2 = createHmac('sha256', hmacKey).update(`memory/${f.file}`.normalize('NFKC').trim()).digest('hex')
+          const h1 = memoryUsageLookupTag(hmacKey, f.file)
+          const h2 = memoryUsageLookupTag(hmacKey, `memory/${f.file}`)
           hitCount30d = (hitByHash.get(h1) ?? 0) + (hitByHash.get(h2) ?? 0)
           eventProv = provenanceByHash.get(h1) ?? provenanceByHash.get(h2)
         }
@@ -1079,230 +1074,6 @@ export async function _loadAutoDreamAuditDataset(
   }
 }
 
-export async function _runAutoDreamOptimizerModel(
-  this: AgentHandlersHost,
-  input: AutoDreamOptimizerModelRun,
-  client: AutoDreamOptimizerClient,
-): Promise<string> {
-  const cfg = await this._getAgentsConfig()
-  const sourceAgent =
-    cfg.agents.find((row) => row.id === input.agentId) ??
-    cfg.agents.find((row) => row.id === cfg.default)
-  if (!sourceAgent) throw new Error('AUTO_DREAM_AGENT_NOT_FOUND')
-  const agent: AgentDef = {
-    ...sourceAgent,
-    model: input.model,
-    provider: undefined,
-    runnerKind: undefined,
-    persona: undefined,
-    cwd: undefined,
-    mcpServers: [],
-    toolsets: [],
-  }
-  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
-  const execution = await localExec.resolveLocalExecutionIfEnforced({
-    agent,
-    kind: 'auto_dream',
-    model: input.model,
-    defaultModel: this.deps.config.defaults.model,
-  })
-  const model = execution?.canonicalModel ?? input.model
-  const expectedEngine =
-    model === 'gpt-5.6-terra'
-      ? 'codex'
-      : model === 'deepseek-v4-flash' || model === 'MiniMax-M3'
-        ? 'ccb'
-        : null
-  const engine = execution?.engine ?? expectedEngine
-  if (!expectedEngine || engine !== expectedEngine) {
-    throw new Error('AUTO_DREAM_MODEL_ENGINE_MISMATCH')
-  }
-  const admission =
-    engine === 'codex'
-      ? await client.admit(input)
-      : await client.retryPending(input.agentId).then(() => null)
-  const sessionKey =
-    input.phase === 'map'
-      ? `auto-dream-optimizer:${input.callId}`
-      : `auto-dream-optimizer:${input.runId}:reduce`
-  let session: Awaited<ReturnType<SessionManager['getOrCreate']>>
-  try {
-    session = await this.sessions.getOrCreate({
-      sessionKey,
-      agent,
-      ...localExec.localExecutionOverride(execution),
-      channel: 'auto-dream',
-      peerId: sessionKey,
-      ...(engine === 'ccb' ? { userId: input.userId } : {}),
-      effortLevel: 'max',
-      workload: 'auto-dream',
-      hermeticNoTools: true,
-      structuredOutputSchema: AUTO_DREAM_OPTIMIZER_JSON_SCHEMA,
-    })
-  } catch (err) {
-    if (admission) await client.abandon(admission.requestId).catch(() => {})
-    throw err
-  }
-  const structuredOutput = new AutoDreamStructuredOutputCollector()
-  let invalidEvent: string | null = null
-  let billing: import('@openclaude/protocol').DurableCodexBilling | null = null
-  let stagedBilling = false
-  let completed = false
-  try {
-    await this.sessions.submit(
-      session,
-      input.prompt,
-      (event) => {
-        if (event.kind === 'codex_billing') {
-          if (!admission) {
-            invalidEvent ??= 'unexpected_billing'
-            return
-          }
-          if (billing) {
-            invalidEvent ??= 'multiple_billing'
-          } else {
-            billing = { ...event }
-            // biome-ignore lint/performance/noDelete: moved verbatim from server.ts (OCV5-471); pre-existing there
-            delete (billing as { kind?: string }).kind
-          }
-          return
-        }
-        structuredOutput.accept(event)
-      },
-      'max',
-      model,
-      admission?.requestId,
-      undefined,
-      admission ? { codexRoute: admission.routeFrame } : undefined,
-    )
-    if (admission && billing) {
-      const stage = await client.stageBilling(input.agentId, billing)
-      stagedBilling = true
-      await client.settleStaged(input.agentId, billing, stage)
-    }
-    if (admission && !billing) throw new Error('AUTO_DREAM_MISSING_BILLING')
-    if (invalidEvent) throw new Error(`AUTO_DREAM_INVALID_EVENT_${invalidEvent}`)
-    const output = structuredOutput.finish()
-    completed = true
-    return output
-  } finally {
-    if (admission && !billing && !stagedBilling) {
-      await client.abandon(admission.requestId).catch(() => {})
-    }
-    if (input.phase === 'map' || !completed) {
-      await this.sessions.destroySession(sessionKey).catch(() => {})
-    }
-  }
-}
-
-export type HydrateAutoDreamOptimizerProposalsInput = {
-    runId: string
-    agentId: string
-    proposals: AutoDreamOptimizerProposal[]
-  }
-
-export async function _hydrateAutoDreamOptimizerProposals(
-  this: AgentHandlersHost,
-  input: HydrateAutoDreamOptimizerProposalsInput,
-): Promise<AutoDreamOptimizerProposal[]> {
-  const policy = await new AutoDreamPolicyClient().get({ fresh: true })
-  if (!policy.enabled || policy.mode !== 'optimizer_v2') {
-    throw new Error('AUTO_DREAM_OPTIMIZER_NOT_ENABLED')
-  }
-  const [profile, persona, jobs] = await Promise.all([
-    readUserProfile(),
-    readFile(paths.agentClaudeMd(input.agentId), 'utf8').catch(() => ''),
-    this.cron ? this.cron.listJobs() : Promise.resolve([]),
-  ])
-  const skillStore = buildAgentSkillStore(input.agentId)
-  const userSkills = new Map(
-    (await skillStore.list({ includePlatform: false })).map((skill) => [skill.name, skill]),
-  )
-  const preferenceSnapshot = policy.auditContext?.preferences ?? {}
-  const hydrated: AutoDreamOptimizerProposal[] = []
-
-  for (const proposal of input.proposals) {
-    let targetId = proposal.targetId
-    let before = ''
-    let after = proposal.after
-    if (proposal.action === 'profile.replace') {
-      before = profile.text
-    } else if (proposal.action === 'memory.upsert' || proposal.action === 'memory.delete') {
-      const file = proposal.targetId.replace(/^memory\//, '')
-      const current = await new MemoryDir(input.agentId).read(file)
-      if (proposal.action === 'memory.delete') {
-        if (!current) continue
-        after = ''
-      }
-      before = current?.content ?? ''
-    } else if (proposal.action === 'skill.upsert' || proposal.action === 'skill.delete') {
-      const name = proposal.targetId.replace(/^skill\//, '')
-      const metadata = userSkills.get(name)
-      if (metadata && !metadata.writable) continue
-      const current = await skillStore.view(name, undefined, { includePlatform: false })
-      if (proposal.action === 'skill.delete') {
-        if (!current || typeof current === 'string') continue
-        after = ''
-      }
-      before = current && typeof current !== 'string' ? current.rawContent : ''
-    } else if (proposal.action === 'rule.replace' || proposal.action === 'agent.persona.replace') {
-      before = persona
-    } else if (proposal.action === 'preference.patch') {
-      const key = proposal.targetId.slice('preferences.'.length)
-      const current = Object.prototype.hasOwnProperty.call(preferenceSnapshot, key)
-        ? preferenceSnapshot[key]
-        : null
-      before = JSON.stringify(current)
-    } else if (proposal.action === 'schedule.upsert' || proposal.action === 'schedule.delete') {
-      const requestedId = proposal.targetId.replace(/^schedule\//, '')
-      const jobId =
-        requestedId === 'new'
-          ? `auto-dream-${createHash('sha256')
-              .update(`${input.runId}\0${proposal.after}`)
-              .digest('hex')
-              .slice(0, 24)}`
-          : requestedId
-      if (jobs.some((job) => job.id === jobId && job.agent !== input.agentId)) continue
-      const current = jobs.find((job) => job.id === jobId && job.agent === input.agentId)
-      if (proposal.action === 'schedule.delete') {
-        if (!current) continue
-        after = ''
-      } else {
-        try {
-          after = JSON.stringify(normalizeAutoDreamSchedule(after, input.agentId, jobId))
-        } catch {
-          continue
-        }
-      }
-      before = current ? JSON.stringify(current) : ''
-      targetId = `schedule/${jobId}`
-    } else if (proposal.action === 'plugin.install') {
-      before = ''
-    } else if (proposal.action === 'manual.review') {
-      before = proposal.before
-    } else {
-      continue
-    }
-
-    const fingerprint = createHash('sha256')
-      .update(`${proposal.action}\0${targetId}\0${before}\0${after}`)
-      .digest('hex')
-    hydrated.push({
-      ...proposal,
-      id: createHash('sha256')
-        .update(`${input.runId}\0${hydrated.length}\0${fingerprint}`)
-        .digest('hex')
-        .slice(0, 32),
-      fingerprint,
-      targetId,
-      before,
-      after,
-      beforeFingerprint: createHash('sha256').update(before).digest('hex'),
-    })
-  }
-  return hydrated
-}
-
 export async function _applyAutoDreamOptimizerProposal(
   this: AgentHandlersHost,
   input: { agentId: string; proposal: AutoDreamOptimizerProposal },
@@ -1446,76 +1217,4 @@ export async function _applyAutoDreamOptimizerProposal(
     return { ok: true, result: 'schedule applied' }
   }
   throw new Error('AUTO_DREAM_ACTION_UNSUPPORTED')
-}
-
-/**
- * Auto-Dream paid turn: exact local catalog authority path, but a hermetic
- * CCB process (`--bare --tools "" --strict-mcp-config`) with no ambient
- * persona/repo/memory/skills/MCP/resume context.
- */
-export async function _runAutoDreamModel(
-  this: AgentHandlersHost,
-  input: AutoDreamModelRun,
-): Promise<string> {
-  const cfg = await this._getAgentsConfig()
-  const sourceAgent =
-    cfg.agents.find((row) => row.id === input.agentId) ??
-    cfg.agents.find((row) => row.id === cfg.default)
-  if (!sourceAgent) throw new Error('AUTO_DREAM_AGENT_NOT_FOUND')
-  const agent: AgentDef = {
-    ...sourceAgent,
-    model: input.model,
-    provider: undefined,
-    runnerKind: undefined,
-    persona: undefined,
-    mcpServers: [],
-    toolsets: [],
-  }
-  const localExec = this._localExecution ?? resolveGatewayPort<LocalExecutionPort>('localExecution')
-  const execution = await localExec.resolveLocalExecutionIfEnforced({
-    agent,
-    kind: 'turn',
-    model: input.model,
-    defaultModel: this.deps.config.defaults.model,
-  })
-  if (execution && execution.engine !== 'ccb') throw new Error('AUTO_DREAM_MODEL_NOT_CCB')
-  if (input.signal?.aborted) throw new Error('AUTO_DREAM_ABORTED')
-  const model = execution?.canonicalModel ?? input.model
-  const sessionKey = `auto-dream:${input.attemptId}`
-  const session = await this.sessions.getOrCreate({
-    sessionKey,
-    agent,
-    ...localExec.localExecutionOverride(execution),
-    channel: 'auto-dream',
-    peerId: sessionKey,
-    userId: input.userId,
-    effortLevel: 'medium',
-    workload: 'auto-dream',
-    hermeticNoTools: true,
-    // B6: Respect caller-specified L2 JSON schema while preserving v1 default.
-    structuredOutputSchema: input.outputSchema ?? AUTO_DREAM_PROPOSAL_JSON_SCHEMA,
-  })
-  const collector = new AutoDreamStructuredOutputCollector()
-  const onAbort = () => {
-    try {
-      this.sessions.interrupt(sessionKey)
-    } catch {}
-    void this.sessions.destroySession(sessionKey).catch(() => {})
-  }
-  input.signal?.addEventListener('abort', onAbort, { once: true })
-  try {
-    if (input.signal?.aborted) throw new Error('AUTO_DREAM_ABORTED')
-    await this.sessions.submit(
-      session,
-      input.prompt,
-      (event) => collector.accept(event),
-      'medium',
-      model,
-    )
-    if (input.signal?.aborted) throw new Error('AUTO_DREAM_ABORTED')
-    return collector.finish()
-  } finally {
-    input.signal?.removeEventListener('abort', onAbort)
-    await this.sessions.destroySession(sessionKey).catch(() => {})
-  }
 }

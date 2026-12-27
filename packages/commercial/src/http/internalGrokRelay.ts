@@ -21,6 +21,7 @@ import { getFreshGrokAccessToken } from '../account-pool/grokOAuth.js'
 import type { AccountHealthTracker } from '../account-pool/health.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import { query } from '../db/queries.js'
+import { grokAccountSignal } from '../grok/accountFeedback.js'
 import { ensureRequestId, REQUEST_ID_HEADER, setSecurityHeaders } from './util.js'
 
 import { GROK_RELAY_PREFIX } from '@openclaude/protocol'
@@ -75,8 +76,8 @@ export type GrokRelayHandler = (req: IncomingMessage, res: ServerResponse, ctx: 
 export type GrokRelayOutcome = 'success' | 'failure' | 'upstream' | 'client_error'
 
 export function classifyGrokRelayStatus(status: number): GrokRelayOutcome {
-  if (status < 400) return 'success'
-  if (status === 401 || status === 402 || status === 403 || status === 429) return 'failure'
+  const signal = grokAccountSignal(status)
+  if (signal) return signal
   if (status >= 500) return 'upstream'
   return 'client_error'
 }

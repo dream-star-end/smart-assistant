@@ -17,7 +17,7 @@
 import type { Pool } from 'pg'
 
 import { EVENTS } from '../types/alertEvents.js'
-import { safeEnqueueAlert } from '../admin/alertOutbox.js'
+import { safeEnqueueAlert } from '../db/alertEnqueue.js'
 import { recordRevokedActionScope } from '../db/revocationEpochStore.js'
 import { isPermanentCodexWaiver } from '../types/dispatchWaiver.js'
 import {

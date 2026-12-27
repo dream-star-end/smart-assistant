@@ -13,7 +13,7 @@ import { CodexNativeContext } from './codexNativeContext.js'
 import { getCodexNativeGeneration } from './codexNativeGeneration.js'
 import { withFreshPromptPrivacy } from '../promptPrivacyRuntime.js'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
-import { MEMORY_FILE_RE, identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage'
+import { MEMORY_FILE_RE, identityCompatEnvironment, type IdentityCompatRuntimeContext } from '@openclaude/storage/launch'
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 // Test-only override of the spawn used to launch `codex app-server`. See
 // codexRunner.ts `__setCodexSpawnForTests` for rationale; same pattern here.

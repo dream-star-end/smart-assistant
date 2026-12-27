@@ -17,6 +17,26 @@ test('Codex backend is distinct, closed and engine qualified', () => {
   for (const change of [{ version: 2 }, { generation: '0' }, { extra: true }, { kind: 'cc5-interactive-v1' }])
     assert.throws(() => parseRemoteExecutionBackend({ ...backend, ...change }))
 })
+test('legacy tracks retain separate wire kinds, engine bindings and model grammars', () => {
+  const cc5 = { kind: 'cc5-interactive-v1', operationId: backend.operationId, sessionKey: backend.sessionKey }
+  const model = 'a'.repeat(57)
+  const remote = `${model}-remote`
+  for (const [engine, executionBackend, canonicalModel, expected] of [
+    ['ccb', cc5, model, true],
+    ['ccb', cc5, remote, true],
+    ['codex', backend, remote, true],
+    ['codex', backend, model, false],
+    ['codex', cc5, remote, false],
+    ['ccb', backend, remote, false],
+    ['codex', backend, `x${remote}`, false],
+    ['ccb', cc5, `x${remote}`, false],
+    ['codex', backend, ['gpt-remote'], false],
+    [['codex'], backend, remote, false],
+    ['__proto__', cc5, model, false],
+  ] as const) {
+    assert.equal(isRemoteBackendAuthority({ engine, executionBackend, canonicalModel }), expected)
+  }
+})
 test('signed Codex backend round trips; signing cannot bless engine confusion', () => {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
   const keyId = 'mak1_testkey00000001', now = 1760000000000

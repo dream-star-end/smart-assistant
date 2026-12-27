@@ -1,3 +1,4 @@
+import { TURN_LEASE_RENEW_PATH } from '@openclaude/protocol'
 import { request } from 'undici'
 
 export type MasterRequest = typeof request
@@ -34,4 +35,22 @@ export function postMasterJson(url: string, input: MasterPost, injected?: Master
 export function readMasterStream(url: string, bearer: string, signal: AbortSignal, injected?: MasterRequest) {
   const send = injected ?? request
   return send(url, { method: 'GET', headers: { authorization: `Bearer ${bearer}` }, signal })
+}
+
+/** One bound renewal attempt. Only remote-driver owners request the stronger
+ * journal/epoch proof. Interpret the reply and decide whether to retry outside I/O. */
+export function postTurnLease(
+  endpoint: { baseUrl: string; bearer: string },
+  request: { turnKey: string; lease: string; remote?: boolean; signal?: AbortSignal },
+  inactivityMs: number,
+  injected?: MasterRequest,
+) {
+  const { turnKey, lease, remote, signal } = request
+  return postMasterJson(endpoint.baseUrl + TURN_LEASE_RENEW_PATH, {
+    bearer: endpoint.bearer,
+    utf8: true,
+    body: JSON.stringify({ turnKey, lease, ...(remote ? { remote: true } : {}) }),
+    signal,
+    inactivityMs,
+  }, injected)
 }

@@ -1961,3 +1961,28 @@ export const ASSISTANT_PRIMARY_MODEL_PREFERENCE = [
 
 export const ASSISTANT_PRIMARY_DEFAULT_MODEL = 'gpt-6.3-astra' as const
 export const ASSISTANT_PRIMARY_DEFAULT_EFFORT = 'medium' as const
+
+/** Shared by the CCB child launcher and the master's auxiliary-model set.
+ * Keep the two choices independent even when they point at the same model. */
+export const DEFAULT_SECONDARY_UTILITY_MODEL = 'deepseek-v4-flash'
+export const DEFAULT_CCB_SUBAGENT_MODEL = 'deepseek-v4-flash'
+
+/** Rollback-compatible Auto-Dream engine bindings. This is an exact lookup,
+ * not permission to use a model: the catalog and runtime admission still apply. */
+export const TERRA_AUTO_DREAM_MODEL = 'gpt-5.6-terra'
+export const DEEPSEEK_AUTO_DREAM_MODEL = 'deepseek-v4-flash'
+export const MINIMAX_AUTO_DREAM_MODEL = 'MiniMax-M3'
+// The organizer is always session-owned. Optimizer requests choose exactly
+// one admission path; a master-admitted run must not inherit a session user.
+export const AUTO_DREAM_ORGANIZER_RUNTIME = Object.freeze({ engine: 'ccb', admission: 'session' } as const)
+const MASTER_ADMITTED_DREAM = Object.freeze({ engine: 'codex', admission: 'master' } as const)
+type AutoDreamRuntime = typeof AUTO_DREAM_ORGANIZER_RUNTIME | typeof MASTER_ADMITTED_DREAM
+const AUTO_DREAM_OPTIMIZER_RUNTIMES = new Map<string, AutoDreamRuntime>([
+  [TERRA_AUTO_DREAM_MODEL, MASTER_ADMITTED_DREAM],
+  [DEEPSEEK_AUTO_DREAM_MODEL, AUTO_DREAM_ORGANIZER_RUNTIME],
+  [MINIMAX_AUTO_DREAM_MODEL, AUTO_DREAM_ORGANIZER_RUNTIME],
+])
+
+export function autoDreamOptimizerRuntime(modelId: string): AutoDreamRuntime | undefined {
+  return AUTO_DREAM_OPTIMIZER_RUNTIMES.get(modelId)
+}

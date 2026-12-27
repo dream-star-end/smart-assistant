@@ -1,3 +1,4 @@
+import { PLATFORM_MCP_TOOL_NAMES } from './contracts/platformToolNames.js'
 import { resolvePromptSlotProfile } from './engine/engineAdapter.js'
 import { resolveEngineToolsPromptDialect } from './engine/promptDialect.js'
 import { createLogger } from './logger.js'
@@ -5,31 +6,7 @@ import type { PromptSlot, PromptSlotContext } from './promptSlots.js'
 
 const slotsLog = createLogger({ module: 'promptSlots' })
 
-export const PLATFORM_MCP_TOOL_NAMES = [
-  'skill_search',
-  'skill_list',
-  'skill_view',
-  'skill_save',
-  'skill_delete',
-  'create_reminder',
-  'list_reminders',
-  'update_reminder',
-  'delete_reminder',
-  'send_to_agent',
-  'delegate_task',
-  'delegate_tasks',
-  'request_review',
-  'consult_advisor',
-  'task_create',
-  'task_update',
-  'task_comment',
-  'task_list',
-  'task_get',
-  'task_approve',
-  'present_task_approval',
-  'system_proposal',
-  'project_search',
-] as const
+export { PLATFORM_MCP_TOOL_NAMES }
 
 export function hasMcpTool(ctx: Pick<PromptSlotContext, 'availableMcpTools'>, name: string): boolean {
   // undefined is the legacy/test caller contract: availability is unknown, so

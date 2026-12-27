@@ -45,8 +45,9 @@ import {
   type PgListenHub,
   type PgListenSubscriptionHandle,
 } from "../db/pgListenHub.js";
-import { DEFAULT_CCB_SUBAGENT_MODEL, DEFAULT_SECONDARY_UTILITY_MODEL } from "@openclaude/gateway";
 import {
+  DEFAULT_CCB_SUBAGENT_MODEL,
+  DEFAULT_SECONDARY_UTILITY_MODEL,
   isCc5TestModel,
   isBoxGptWebModel,
   PLATFORM_REASONING_EFFORTS,
