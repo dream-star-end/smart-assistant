@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# OpenClaude Site DB Pool — Idempotent node bootstrap script.
-# Turns any fresh Ubuntu 22.04/24.04 or Debian 12 server into a standardized
+# OpenClaude Site DB Pool — one-time bootstrap for an empty, dedicated node.
+# Requires /usr/bin/python3 before installation. Completed reruns are read-only
+# no-ops; never use bootstrap to identify, repair or upgrade an existing server.
+# Turns a fresh Ubuntu 22.04/24.04 or Debian 12 server into a standardized
 # Site DB Pool member running:
 #   - PostgreSQL 16 (loopback 127.0.0.1:5432, auto-tuned for host RAM)
 #   - PgBouncer (loopback 127.0.0.1:6432, transaction pooling + dynamic auth_query)
@@ -15,10 +17,87 @@
 
 set -euo pipefail
 
-if [ "$(id -u)" -ne 0 ]; then
+if (( EUID != 0 )); then
   echo "ERROR: must run as root" >&2
   exit 1
 fi
+
+# Before creating directories, generating secrets or installing anything.
+# Fixed root, isolated interpreter, no bytecode writes and no force override.
+if ! BOOTSTRAP_STATE=$(/usr/bin/python3 -I -S -B -c '
+from pathlib import Path
+import stat
+
+def present(path):
+    try:
+        path.lstat()
+        return True
+    except FileNotFoundError:
+        return False
+
+def bootstrap_state(root):
+    marker = root / "etc/openclaude-site-db/.bootstrap-complete-v1"
+    if present(marker):
+        for p in (marker, marker.parent / "agent.env",
+                  root / "etc/systemd/system/openclaude-site-db-agent.service",
+                  root / "etc/postgresql/16/main/conf.d/99-openclaude-site-db.conf",
+                  root / "etc/pgbouncer/pgbouncer.ini"):
+            if not stat.S_ISREG(p.lstat().st_mode):
+                return "partial"
+        return "initialized"
+    if (root / "proc/1/comm").read_text().strip() != "systemd":
+        return "not a dedicated system"
+    # Include stopped services, partial installs and dangling links.
+    for name in (
+        "etc/postgresql", "etc/postgresql-common", "var/lib/postgresql", "usr/lib/postgresql",
+        "etc/pgbouncer", "var/lib/pgsql", "run/postgresql", "etc/apt/sources.list.d/pgdg.list",
+        "etc/ufw", "etc/default/ufw", "etc/iptables", "etc/nftables.conf", "etc/nftables.d",
+        "etc/firewalld", "etc/netfilter-persistent", "etc/shorewall",
+        "var/lib/docker", "var/lib/kubelet", "var/lib/mysql", "var/lib/redis", "etc/nginx",
+        ".dockerenv", "run/.containerenv",
+    ):
+        if present(root / name):
+            return "existing service or firewall"
+    for directory in ("etc", "var/lib", "etc/systemd/system", "usr/lib/systemd/system"):
+        if any(p.name.startswith(("openclaude", "oc-v5-", "postgresql", "pgbouncer"))
+               for p in (root / directory).iterdir()):
+            return "existing control plane or database"
+    # A pre-staged bundle is allowed, a shared application tree is not.
+    app = root / "opt/openclaude"
+    for directory, only in ((app, "site-db-agent"), (app / "site-db-agent", "site-db-agent.mjs")):
+        if present(directory) and (directory.is_symlink() or
+                any(p.name != only or p.is_symlink() for p in directory.iterdir())):
+            return "existing application tree"
+    bundle = app / "site-db-agent/site-db-agent.mjs"
+    if present(bundle) and not stat.S_ISREG(bundle.lstat().st_mode):
+        return "unexpected agent bundle"
+    # Kernel firewall state can exist even without persistent config.
+    if not (root / "sys/module").is_dir() or present(root / "sys/module/nf_tables"):
+        return "cannot prove empty nftables"
+    for name in ("ip_tables_names", "ip6_tables_names"):
+        file = root / "proc/net" / name
+        if present(file) and file.read_text().strip():
+            return "existing iptables tables"
+    for name in ("tcp", "tcp6"):
+        lines = (root / "proc/net" / name).read_text().splitlines()
+        if "local_address" not in lines[0]:
+            return "unknown TCP state"
+        for line in lines[1:]:
+            fields = line.split()
+            if fields[3] == "0A" and int(fields[1].split(":")[1], 16) not in (22, 53):
+                return "existing service listener"
+    return "fresh"
+
+print(bootstrap_state(Path("/")))
+'); then
+  echo "ERROR: cannot establish fresh node state; no changes made" >&2
+  exit 1
+fi
+case "$BOOTSTRAP_STATE" in
+  fresh) ;;
+  initialized) echo "Already bootstrapped; no changes made (not a health check)."; exit 0 ;;
+  *) echo "ERROR: fresh dedicated node required ($BOOTSTRAP_STATE); no changes made" >&2; exit 1 ;;
+esac
 
 NODE_NAME="${NODE_NAME:-$(hostname)}"
 REGION="${REGION:-default}"
@@ -34,14 +113,10 @@ INSTALL_DIR="/opt/openclaude/site-db-agent"
 DATA_DIR="/var/lib/openclaude-site-db"
 ENV_FILE="${CONFIG_DIR}/agent.env"
 
-mkdir -p "$CONFIG_DIR" "$INSTALL_DIR" "$DATA_DIR"
-chmod 700 "$CONFIG_DIR" "$DATA_DIR"
-
-# Preserve existing secrets on idempotent re-run
-if [ -f "$ENV_FILE" ]; then
-  # shellcheck disable=SC1090
-  source "$ENV_FILE"
-fi
+# Atomic first-write fence: a competing bootstrap cannot reuse this directory.
+mkdir -m 700 "$CONFIG_DIR"
+mkdir -m 700 "$DATA_DIR"
+mkdir -p "$INSTALL_DIR"
 AGENT_SECRET="${AGENT_SECRET:-${OC_SITEDB_AGENT_SECRET:-$(openssl rand -hex 32)}}"
 PG_ADMIN_PASSWORD="${OC_SITEDB_PG_ADMIN_PASSWORD:-$(openssl rand -hex 24)}"
 PGBOUNCER_AUTH_PASSWORD="${OC_SITEDB_PGBOUNCER_AUTH_PASSWORD:-$(openssl rand -hex 24)}"
@@ -278,6 +353,7 @@ ufw --force enable
 ufw status verbose
 
 TLS_FINGERPRINT=$(openssl x509 -in "$TLS_CERT" -noout -fingerprint -sha256 | cut -d= -f2)
+: > "$CONFIG_DIR/.bootstrap-complete-v1"
 echo "=== BOOTSTRAP COMPLETE ==="
 echo "NODE_NAME=${NODE_NAME}"
 echo "REGION=${REGION}"

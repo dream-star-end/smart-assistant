@@ -17,6 +17,7 @@ export interface OwnerQuotaScope {
 
 export interface SiteDbPoolRepo {
   withOwnerLock?<T>(siteId: string, run: (scope: OwnerQuotaScope) => Promise<T>): Promise<T>
+  lockMigrationHosts?(sourceId: string, targetId: string): Promise<void>
   listHosts(): Promise<StoredSiteDbHostRow[]>
   getHostById(id: string): Promise<StoredSiteDbHostRow | null>
   createHost(input: {
@@ -73,6 +74,7 @@ export interface SiteDbPoolRepo {
     hostId: string,
     sizeBytes: number,
     status: SiteDatabaseStatus,
+    expected: StoredSiteDatabaseRow,
   ): Promise<StoredSiteDatabaseRow | null>
   deleteSiteDatabase(siteId: string): Promise<boolean>
 }
@@ -237,6 +239,14 @@ export function createPgSiteDbPoolRepo(
 
   return {
     withOwnerLock,
+    async lockMigrationHosts(sourceId, targetId) {
+      // Only called on the owner transaction's client. Stable ordering also
+      // serializes competing final slot checks for different site owners.
+      await pool.query(
+        'SELECT id FROM site_db_hosts WHERE id = ANY($1::uuid[]) ORDER BY id FOR UPDATE',
+        [[sourceId, targetId]],
+      )
+    },
     async listHosts() {
       const { rows } = await pool.query<RawHostRow>(`${HOST_SELECT_SQL} ORDER BY h.created_at ASC`)
       return rows.map(mapHostRow)
@@ -482,13 +492,23 @@ export function createPgSiteDbPoolRepo(
       return this.getSiteDatabase(siteId)
     },
 
-    async updateSiteDatabaseHostAndSize(siteId, hostId, sizeBytes, status) {
-      await pool.query(
+    async updateSiteDatabaseHostAndSize(siteId, hostId, sizeBytes, status, expected) {
+      const { rowCount } = await pool.query(
         `UPDATE site_databases
          SET host_id = $2, size_bytes = $3, status = $4, updated_at = NOW()
-         WHERE site_id = $1`,
-        [siteId, hostId, sizeBytes, status],
+         WHERE site_id = $1 AND host_id = $5 AND status = $6 AND site_key = $7 AND max_bytes = $8`,
+        [
+          siteId,
+          hostId,
+          sizeBytes,
+          status,
+          expected.hostId,
+          expected.status,
+          expected.siteKey,
+          expected.maxBytes,
+        ],
       )
+      if (rowCount !== 1) return null
       return this.getSiteDatabase(siteId)
     },
 

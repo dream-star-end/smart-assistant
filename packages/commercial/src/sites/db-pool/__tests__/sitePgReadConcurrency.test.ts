@@ -634,23 +634,58 @@ describe('SiteDbPoolService pure read concurrency bypass & write quota cache', (
     let planCode = 'lite' // 500 MiB
     let listDbsCalls = 0
 
+    const placement = new Map<string, string>()
+    const quotas = new Map<string, number>()
     const agentClient: SiteDbAgentClient = {
-      async getHealth() {
-        throw new Error('unused')
+      async getHealth(ep) {
+        const disk = { totalBytes: 100e9, usedBytes: 1e9, availBytes: 99e9, usedPercent: 1 }
+        const now = new Date().toISOString()
+        return {
+          ok: true,
+          version: '1.0',
+          nodeName: ep.agentUrl,
+          region: 'hk',
+          pgOk: true,
+          pgVersion: '16',
+          pgbouncerOk: true,
+          supportsFreshRestore: true,
+          disk,
+          pgDisk: disk,
+          databaseCount: 1,
+          totalSiteDbBytes: 0,
+          memoryTotalBytes: 16e9,
+          memoryFreeBytes: 8e9,
+          uptimeSec: 100,
+          checkedAt: now,
+          backup: {
+            lastRunAt: now,
+            ok: true,
+            remoteConfigured: true,
+            remoteTarget: null,
+            databaseCount: 2,
+            totalDumpBytes: 4096,
+            durationMs: 10,
+            error: null,
+          },
+        }
       },
-      async listDbs() {
+      async listDbs(ep) {
         listDbsCalls += 1
-        return [...liveSizes.entries()].map(([siteKey, sizeBytes]) => ({
-          siteId: siteKey,
-          dbName: `site_${siteKey}`,
-          roleName: `site_u_${siteKey}`,
-          sizeBytes,
-          maxBytes: SITE_PG_QUOTA_BYTES.lite,
-          readOnly: false,
-          activeConnections: 0,
-        }))
+        return [...liveSizes.entries()]
+          .filter(([key]) => placement.get(key) === ep.agentUrl)
+          .map(([siteKey, sizeBytes]) => ({
+            siteId: siteKey,
+            dbName: `site_${siteKey}`,
+            roleName: `site_u_${siteKey}`,
+            sizeBytes,
+            maxBytes: quotas.get(siteKey) ?? SITE_PG_QUOTA_BYTES.lite,
+            readOnly: false,
+            activeConnections: 0,
+          }))
       },
-      async createDb(_ep, input) {
+      async createDb(ep, input) {
+        placement.set(input.siteId, ep.agentUrl)
+        quotas.set(input.siteId, input.maxBytes ?? SITE_PG_QUOTA_BYTES.lite)
         return {
           siteId: input.siteId,
           dbName: `site_${input.siteId}`,
@@ -662,13 +697,22 @@ describe('SiteDbPoolService pure read concurrency bypass & write quota cache', (
         }
       },
       async deleteDb(_ep, siteKey) {
+        placement.delete(siteKey)
         return { deleted: true, dbName: `site_${siteKey}` }
       },
       async setFreeze(_ep, siteKey, readOnly) {
         return { siteId: siteKey, dbName: `site_${siteKey}`, readOnly }
       },
-      async query() {
-        throw new Error('unused')
+      async query(_ep, input) {
+        assert.equal(input.readOnly, true)
+        return {
+          columns: ['n'],
+          rows: [{ n: 1 }],
+          command: 'SELECT',
+          rowCount: 1,
+          truncated: false,
+          durationMs: 1,
+        }
       },
       async tx(_ep, input) {
         return {
@@ -686,7 +730,9 @@ describe('SiteDbPoolService pure read concurrency bypass & write quota cache', (
       async triggerBackup() {
         throw new Error('unused')
       },
-      async transferDump() {
+      async transferDump(_src, dst, key, maxBytes) {
+        placement.set(key, dst.agentUrl)
+        quotas.set(key, maxBytes)
         return { tableCount: 1, sizeBytes: liveSizes.get(keyA) ?? 10 * 1024 * 1024 }
       },
     }

@@ -1,10 +1,12 @@
-import { siteDbAgentSecret, siteDbAgentSettings, siteDbDisplayLabels, siteDbTlsSettings } from '../../configRegistry/siteDbRuntime.js'
-import {
-  type IncomingMessage,
-  type ServerResponse,
-} from 'node:http'
-import { createSiteAgentListener } from '../../transport/siteHttp.js'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { pathToFileURL } from 'node:url'
+import {
+  siteDbAgentSecret,
+  siteDbAgentSettings,
+  siteDbDisplayLabels,
+  siteDbTlsSettings,
+} from '../../configRegistry/siteDbRuntime.js'
+import { createSiteAgentListener } from '../../transport/siteHttp.js'
 import { NonceReplayCache, sha256Hex, verifySiteDbRequest } from './auth.js'
 import { PgSiteDbManager } from './pgPoolManager.js'
 import {
@@ -13,6 +15,8 @@ import {
   SITE_DB_MAX_RESTORE_BYTES,
   SiteDbAgentError,
   type SiteDbManager,
+  normalizeSiteKey,
+  requireFreshQuota,
 } from './types.js'
 
 export interface SiteDbAgentServerOptions {
@@ -75,7 +79,7 @@ export function createSiteDbAgentServer(opts: SiteDbAgentServerOptions) {
     // Restore streams a large binary dump directly; verify signature with header-declared body hash
     // Note: restore authenticates using empty-body signature or streaming-declared SHA-256;
     // to keep streaming O(1) memory, we sign with literal "STREAM" sentinel as bodySha256.
-    const restoreMatch = /^\/admin\/dbs\/([^/]+)\/restore$/.exec(pathname)
+    const restoreMatch = /^\/admin\/dbs\/([^/]+)\/restore(?:-new\/([^/]+))?$/.exec(pathname)
     if (method === 'POST' && restoreMatch) {
       verifySiteDbRequest({
         secret: opts.secret,
@@ -86,6 +90,18 @@ export function createSiteDbAgentServer(opts: SiteDbAgentServerOptions) {
         replayCache,
       })
       const siteId = decodeURIComponent(restoreMatch[1]!)
+      const quota = restoreMatch[2]
+      if (quota !== undefined) {
+        const maxBytes = requireFreshQuota(
+          /^[1-9]\d{0,15}$/.test(quota) ? Number(quota) : Number.NaN,
+        )
+        if (!opts.manager.restoreNewDump) {
+          throw new SiteDbAgentError('INTERNAL', '此节点不支持全新库恢复', 501)
+        }
+        const result = await opts.manager.restoreNewDump(normalizeSiteKey(siteId), req, maxBytes)
+        sendJson(res, 200, { ok: true, ...result })
+        return
+      }
       const result = await opts.manager.restoreDump(siteId, req, SITE_DB_MAX_RESTORE_BYTES)
       sendJson(res, 200, { ok: true, ...result })
       return

@@ -174,6 +174,7 @@ export interface SiteDbAgentClient {
     sourceEp: SiteDbAgentEndpoint,
     targetEp: SiteDbAgentEndpoint,
     siteKey: string,
+    maxBytes: number,
   ): Promise<{ tableCount: number; sizeBytes: number }>
 }
 
@@ -218,9 +219,10 @@ export function createSiteDbAgentClient(): SiteDbAgentClient {
       ),
     triggerBackup: (ep) =>
       sendAgentJson<NodeBackupStatus>(ep, 'POST', '/admin/backup/run', {}, BACKUP_TIMEOUT_MS),
-    transferDump(sourceEp, targetEp, siteKey) {
+    transferDump(sourceEp, targetEp, siteKey, maxBytes) {
       const dumpPath = `/admin/dbs/${encodeURIComponent(siteKey)}/dump`
-      const restorePath = `/admin/dbs/${encodeURIComponent(siteKey)}/restore`
+      // Never fall back to the legacy in-place restore, including with older agents.
+      const restorePath = `/admin/dbs/${encodeURIComponent(siteKey)}/restore-new/${maxBytes}`
       const srcUrl = new URL(dumpPath, sourceEp.agentUrl)
       const dstUrl = new URL(restorePath, targetEp.agentUrl)
 
@@ -238,7 +240,7 @@ export function createSiteDbAgentClient(): SiteDbAgentClient {
 
         const srcIsHttps = srcUrl.protocol === 'https:'
         const dstIsHttps = dstUrl.protocol === 'https:'
-        const srcReq = (siteRequestOver(srcIsHttps))(
+        const srcReq = siteRequestOver(srcIsHttps)(
           {
             protocol: srcUrl.protocol,
             hostname: srcUrl.hostname,
@@ -264,7 +266,7 @@ export function createSiteDbAgentClient(): SiteDbAgentClient {
               return
             }
 
-            const dstReq = (siteRequestOver(dstIsHttps))(
+            const dstReq = siteRequestOver(dstIsHttps)(
               {
                 protocol: dstUrl.protocol,
                 hostname: dstUrl.hostname,
@@ -296,11 +298,18 @@ export function createSiteDbAgentClient(): SiteDbAgentClient {
                   if (settled) return
                   settled = true
                   try {
-                    const parsed = JSON.parse(text) as { tableCount?: number; sizeBytes?: number }
-                    resolve({
-                      tableCount: Number(parsed.tableCount || 0),
-                      sizeBytes: Number(parsed.sizeBytes || 0),
-                    })
+                    const parsed = JSON.parse(text)
+                    if (
+                      parsed.ok !== true ||
+                      parsed.siteId !== siteKey ||
+                      parsed.dbName !== `site_${siteKey}` ||
+                      !Number.isSafeInteger(parsed.tableCount) ||
+                      parsed.tableCount < 0 ||
+                      !Number.isSafeInteger(parsed.sizeBytes) ||
+                      parsed.sizeBytes <= 0
+                    )
+                      throw new Error('invalid restore receipt')
+                    resolve({ tableCount: parsed.tableCount, sizeBytes: parsed.sizeBytes })
                   } catch {
                     reject(
                       new SiteDbPoolError('HOST_UNREACHABLE', '目标节点导入返回非法 JSON', 502),

@@ -1,13 +1,13 @@
-import { spawnSiteDump, spawnSiteRestore } from '../../configRegistry/hostToolLaunch.js'
 import { execFile } from 'node:child_process'
-import { siteDbPoolLimitSetting } from '../../configRegistry/siteDbRuntime.js'
 import { createHash, randomBytes } from 'node:crypto'
-import { openAes256Gcm12, sealAes256Gcm12 } from '../../crypto/digest.js'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { freemem, hostname, totalmem } from 'node:os'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import { Pool, type PoolClient, type PoolConfig, type QueryResult } from 'pg'
+import { spawnSiteDump, spawnSiteRestore } from '../../configRegistry/hostToolLaunch.js'
+import { siteDbPoolLimitSetting } from '../../configRegistry/siteDbRuntime.js'
+import { openAes256Gcm12, sealAes256Gcm12 } from '../../crypto/digest.js'
 import {
   type CreateSiteDbInput,
   type CreateSiteDbResult,
@@ -21,6 +21,7 @@ import {
   SITE_DB_DEFAULT_STATEMENT_TIMEOUT_MS,
   SITE_DB_HARD_MAX_ROWS,
   SITE_DB_MAX_RESPONSE_BYTES,
+  SITE_DB_MAX_RESTORE_BYTES,
   SITE_DB_MAX_SQL_BYTES,
   SITE_DB_MAX_STATEMENT_TIMEOUT_MS,
   SITE_DB_MAX_TX_STATEMENTS,
@@ -36,6 +37,7 @@ import {
   normalizeSiteKey,
   quotePgIdent,
   quotePgLiteral,
+  requireFreshQuota,
   roleNameOf,
 } from './types.js'
 
@@ -87,7 +89,11 @@ function deriveVaultKey(secret: string): Buffer {
 }
 
 function encryptVault(secret: string, obj: Record<string, StoredSiteRecord>): Buffer {
-  const { iv, ciphertext: enc, tag } = sealAes256Gcm12(deriveVaultKey(secret), Buffer.from(JSON.stringify(obj), 'utf8'))
+  const {
+    iv,
+    ciphertext: enc,
+    tag,
+  } = sealAes256Gcm12(deriveVaultKey(secret), Buffer.from(JSON.stringify(obj), 'utf8'))
   return Buffer.concat([Buffer.from('OCDB1', 'ascii'), iv, tag, enc])
 }
 
@@ -228,6 +234,43 @@ async function readDiskStats(targetDir: string): Promise<NodeDiskStats | null> {
   }
 }
 
+// The agent's state directory can be on a completely different device. Never
+// publish its capacity as PG headroom. pg_default lives under PGDATA/base.
+export async function readLocalPgDisk(host: string, admin: Pool): Promise<NodeDiskStats | null> {
+  const socket = host.startsWith('/')
+  if (!socket && !['localhost', '127.0.0.1', '::1'].includes(host)) return null
+  try {
+    const { rows } = await admin.query<{ data_directory: string }>(
+      `
+      SELECT current_setting('data_directory') AS data_directory
+      WHERE current_setting('default_tablespace') IN ('', 'pg_default')
+        AND CASE WHEN $1::boolean THEN inet_server_addr() IS NULL
+                 ELSE inet_server_addr() <<= '127.0.0.0/8'::inet OR inet_server_addr() = '::1'::inet END
+        AND (SELECT count(*) FROM pg_database d
+             JOIN pg_tablespace t ON t.oid = d.dattablespace
+             WHERE d.datname IN (current_database(), 'template0') AND t.spcname = 'pg_default') = 2
+    `,
+      [socket],
+    )
+    const dir = rows[0]?.data_directory
+    if (!dir?.startsWith('/')) return null
+    const disk = await readDiskStats(join(dir, 'base'))
+    if (
+      !disk ||
+      !Object.values(disk).every((v) => Number.isSafeInteger(v) && v >= 0) ||
+      disk.usedBytes + disk.availBytes > disk.totalBytes
+    )
+      return null
+    return disk
+  } catch {
+    return null
+  }
+}
+
+function targetConflict(): SiteDbAgentError {
+  return new SiteDbAgentError('ALREADY_EXISTS', '站点库、角色或登记已存在，或站点正在变更', 409)
+}
+
 function readBackupStatus(statusPath: string): NodeBackupStatus | null {
   try {
     if (!existsSync(statusPath)) return null
@@ -263,9 +306,7 @@ export class PgSiteDbManager implements SiteDbManager {
     this.vaultPath = join(cfg.dataDir, 'roles.vault.enc')
     this.backupStatusPath = cfg.backupStatusPath ?? join(cfg.dataDir, 'backup-status.json')
     this.backupScriptPath = cfg.backupScriptPath ?? '/usr/local/bin/oc-site-db-backup.sh'
-    this.vault = existsSync(this.vaultPath)
-      ? decryptVault(cfg.secret, readFileSync(this.vaultPath))
-      : {}
+    this.vault = this.readVault()
 
     this.adminPool =
       cfg.adminPool ??
@@ -295,16 +336,20 @@ export class PgSiteDbManager implements SiteDbManager {
     await existing.end().catch(() => {})
   }
 
-  private async reconnectPgBouncerDb(dbName: string): Promise<void> {
-    const pbAdmin = new Pool({
-      host: this.cfg.pgbouncerHost,
-      port: this.cfg.pgbouncerPort,
+  private adminDatabase(database: string, viaBouncer = false): Pool {
+    return new Pool({
+      host: viaBouncer ? this.cfg.pgbouncerHost : this.cfg.adminPgHost,
+      port: viaBouncer ? this.cfg.pgbouncerPort : this.cfg.adminPgPort,
       user: this.cfg.adminPgUser,
       password: this.cfg.adminPgPassword,
-      database: 'pgbouncer',
+      database,
       max: 1,
-      connectionTimeoutMillis: 3_000,
+      connectionTimeoutMillis: viaBouncer ? 3_000 : 5_000,
     })
+  }
+
+  private async reconnectPgBouncerDb(dbName: string): Promise<void> {
+    const pbAdmin = this.adminDatabase('pgbouncer', true)
     try {
       await pbAdmin.query(`RECONNECT ${quotePgIdent(dbName)}`)
     } catch {
@@ -385,15 +430,7 @@ export class PgSiteDbManager implements SiteDbManager {
     }
 
     try {
-      const pbPool = new Pool({
-        host: this.cfg.pgbouncerHost,
-        port: this.cfg.pgbouncerPort,
-        user: this.cfg.adminPgUser,
-        password: this.cfg.adminPgPassword,
-        database: 'postgres',
-        max: 1,
-        connectionTimeoutMillis: 3_000,
-      })
+      const pbPool = this.adminDatabase('postgres', true)
       try {
         await pbPool.query('SELECT 1')
         pgbouncerOk = true
@@ -408,6 +445,8 @@ export class PgSiteDbManager implements SiteDbManager {
     const backup = readBackupStatus(this.backupStatusPath)
     return {
       ok: pgOk && pgbouncerOk,
+      supportsFreshRestore: true,
+      pgDisk: pgOk ? await readLocalPgDisk(this.cfg.adminPgHost, this.adminPool) : null,
       version: SITE_DB_AGENT_VERSION,
       nodeName: this.cfg.nodeName || hostname(),
       region: this.cfg.region || 'default',
@@ -459,7 +498,49 @@ export class PgSiteDbManager implements SiteDbManager {
     })
   }
 
-  async createDb(input: CreateSiteDbInput): Promise<CreateSiteDbResult> {
+  // CREATE DATABASE cannot run inside a transaction. Pin a single admin
+  // session throughout each site lifecycle operation, including pg_restore.
+  // An uncertain unlock destroys the session rather than leaking a lock.
+  private async withSiteChange<T>(
+    siteKey: string,
+    change: (admin: PoolClient) => Promise<T>,
+  ): Promise<T> {
+    const admin = await this.adminPool.connect()
+    let discard = true
+    try {
+      const lock = await admin.query<{ acquired: boolean }>(
+        'SELECT pg_try_advisory_lock(1673, hashtext($1)) AS acquired',
+        [siteKey],
+      )
+      if (lock.rows[0]?.acquired !== true) {
+        discard = lock.rows[0]?.acquired !== false
+        throw targetConflict()
+      }
+      try {
+        return await change(admin)
+      } finally {
+        const unlock = await admin.query<{ released: boolean }>(
+          'SELECT pg_advisory_unlock(1673, hashtext($1)) AS released',
+          [siteKey],
+        )
+        discard = unlock.rows[0]?.released !== true
+      }
+    } finally {
+      admin.release(discard)
+    }
+  }
+
+  private readVault(): Record<string, StoredSiteRecord> {
+    return existsSync(this.vaultPath)
+      ? decryptVault(this.cfg.secret, readFileSync(this.vaultPath))
+      : {}
+  }
+
+  private async provisionDb(
+    admin: PoolClient,
+    input: CreateSiteDbInput,
+    fresh: boolean,
+  ): Promise<{ record: StoredSiteRecord; created: boolean }> {
     const siteKey = normalizeSiteKey(input.siteId)
     const dbName = dbNameOf(siteKey)
     const roleName = roleNameOf(siteKey)
@@ -475,51 +556,77 @@ export class PgSiteDbManager implements SiteDbManager {
         : SITE_DB_DEFAULT_MAX_CONNECTIONS
     const stmtTimeoutMs = clampTimeout(input.statementTimeoutMs)
 
-    const existing = this.vault[siteKey]
-    const password = existing?.password ?? generateRolePassword()
-    let created = false
-
-    const roleExists = await this.adminPool.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [
-      roleName,
-    ])
-    if (roleExists.rowCount === 0) {
-      await this.adminPool.query(
-        `CREATE ROLE ${quotePgIdent(roleName)} WITH LOGIN PASSWORD ${quotePgLiteral(password)} NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT ${maxConnections}`,
-      )
-    } else {
-      await this.adminPool.query(
-        `ALTER ROLE ${quotePgIdent(roleName)} WITH PASSWORD ${quotePgLiteral(password)} CONNECTION LIMIT ${maxConnections}`,
-      )
-    }
-
-    const dbExists = await this.adminPool.query('SELECT 1 FROM pg_database WHERE datname = $1', [
-      dbName,
-    ])
-    if (dbExists.rowCount === 0) {
-      await this.adminPool.query(
-        `CREATE DATABASE ${quotePgIdent(dbName)} OWNER ${quotePgIdent(roleName)} ENCODING 'UTF8' TEMPLATE template0`,
-      )
-      created = true
-    }
-
-    await this.adminPool.query(`REVOKE ALL ON DATABASE ${quotePgIdent(dbName)} FROM PUBLIC`)
-    await this.adminPool.query(
-      `GRANT ALL ON DATABASE ${quotePgIdent(dbName)} TO ${quotePgIdent(roleName)}`,
+    // Check every namespace before the first DDL. Never fall through to
+    // ALTER ROLE or reuse a database when a competing creator wins a race.
+    const disk = this.readVault()
+    const known = Object.hasOwn(this.vault, siteKey) ? this.vault[siteKey] : undefined
+    const existing = Object.hasOwn(disk, siteKey) ? disk[siteKey] : known
+    if (
+      known?.readOnly ||
+      existing?.readOnly ||
+      (fresh &&
+        (Object.hasOwn(this.vault, siteKey) ||
+          Object.hasOwn(disk, siteKey) ||
+          this.sitePools.has(siteKey)))
     )
-    await this.adminPool.query(
+      throw targetConflict()
+
+    const db = await admin.query<{ frozen: boolean }>(
+      `
+      SELECT EXISTS (SELECT 1 FROM pg_db_role_setting s WHERE s.setdatabase = d.oid
+        AND s.setrole = 0 AND 'default_transaction_read_only=on' = ANY(s.setconfig)) AS frozen
+      FROM pg_database d WHERE d.datname = $1
+    `,
+      [dbName],
+    )
+    if (db.rows[0]?.frozen || (fresh && db.rowCount !== 0)) throw targetConflict()
+    const role = await admin.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [roleName])
+    if (fresh && role.rowCount !== 0) throw targetConflict()
+
+    const password = existing?.password ?? generateRolePassword()
+    const created = db.rowCount === 0
+    try {
+      if (role.rowCount === 0) {
+        await admin.query(
+          `CREATE ROLE ${quotePgIdent(roleName)} WITH LOGIN PASSWORD ${quotePgLiteral(password)} NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION CONNECTION LIMIT ${maxConnections}`,
+        )
+      } else {
+        await admin.query(
+          `ALTER ROLE ${quotePgIdent(roleName)} WITH PASSWORD ${quotePgLiteral(password)} CONNECTION LIMIT ${maxConnections}`,
+        )
+      }
+      if (created) {
+        await admin.query(
+          `CREATE DATABASE ${quotePgIdent(dbName)} OWNER ${quotePgIdent(roleName)} ENCODING 'UTF8' TEMPLATE template0${fresh ? ' TABLESPACE pg_default' : ''}`,
+        )
+      }
+    } catch (err) {
+      if (fresh && ['42710', '42P04', '23505'].includes((err as { code?: string }).code ?? '')) {
+        throw targetConflict()
+      }
+      throw err
+    }
+
+    await admin.query(`REVOKE ALL ON DATABASE ${quotePgIdent(dbName)} FROM PUBLIC`)
+    await admin.query(`GRANT ALL ON DATABASE ${quotePgIdent(dbName)} TO ${quotePgIdent(roleName)}`)
+    await admin.query(
       `ALTER DATABASE ${quotePgIdent(dbName)} SET statement_timeout = ${quotePgLiteral(`${stmtTimeoutMs}ms`)}`,
     )
+    return {
+      created,
+      record: {
+        siteKey,
+        password,
+        maxBytes,
+        maxConnections,
+        createdAt: existing?.createdAt ?? new Date().toISOString(),
+      },
+    }
+  }
 
+  private async initSchema(dbName: string, roleName: string): Promise<void> {
     // Pre-install safe extensions & tighten public schema ownership inside target DB
-    const dbInitPool = new Pool({
-      host: this.cfg.adminPgHost,
-      port: this.cfg.adminPgPort,
-      user: this.cfg.adminPgUser,
-      password: this.cfg.adminPgPassword,
-      database: dbName,
-      max: 1,
-      connectionTimeoutMillis: 5_000,
-    })
+    const dbInitPool = this.adminDatabase(dbName)
     try {
       await dbInitPool.query(`ALTER SCHEMA public OWNER TO ${quotePgIdent(roleName)}`)
       await dbInitPool.query('REVOKE ALL ON SCHEMA public FROM PUBLIC')
@@ -529,18 +636,43 @@ export class PgSiteDbManager implements SiteDbManager {
     } finally {
       await dbInitPool.end()
     }
+  }
 
-    this.vault[siteKey] = {
-      siteKey,
-      password,
-      maxBytes,
-      maxConnections,
-      createdAt: existing?.createdAt ?? new Date().toISOString(),
+  private async publishRecord(record: StoredSiteRecord, fresh: boolean): Promise<void> {
+    const { siteKey } = record
+    const disk = this.readVault()
+    if (fresh && (Object.hasOwn(this.vault, siteKey) || Object.hasOwn(disk, siteKey))) {
+      throw targetConflict()
     }
-    this.saveVault()
+    const previous = this.vault
+    this.vault = { ...disk, [siteKey]: record }
+    try {
+      this.saveVault()
+    } catch (err) {
+      this.vault = previous
+      throw err
+    }
     await this.evictSitePoolAsync(siteKey)
+  }
 
-    const sizeRes = await this.adminPool.query<{ size_bytes: string }>(
+  async createDb(input: CreateSiteDbInput): Promise<CreateSiteDbResult> {
+    const siteKey = normalizeSiteKey(input.siteId)
+    return this.withSiteChange(siteKey, (admin) =>
+      this.createDbLocked(admin, { ...input, siteId: siteKey }),
+    )
+  }
+
+  private async createDbLocked(
+    admin: PoolClient,
+    input: CreateSiteDbInput,
+  ): Promise<CreateSiteDbResult> {
+    const { record, created } = await this.provisionDb(admin, input, false)
+    const { siteKey } = record
+    const dbName = dbNameOf(siteKey)
+    const roleName = roleNameOf(siteKey)
+    await this.initSchema(dbName, roleName)
+    await this.publishRecord(record, false)
+    const sizeRes = await admin.query<{ size_bytes: string }>(
       'SELECT pg_database_size($1)::text AS size_bytes',
       [dbName],
     )
@@ -550,32 +682,32 @@ export class PgSiteDbManager implements SiteDbManager {
       roleName,
       created,
       sizeBytes: Number(sizeRes.rows[0]?.size_bytes || 0),
-      maxBytes,
+      maxBytes: record.maxBytes,
       readOnly: false,
     }
   }
 
   async deleteDb(rawSiteId: string): Promise<{ deleted: boolean; dbName: string }> {
     const siteKey = normalizeSiteKey(rawSiteId)
+    return this.withSiteChange(siteKey, (admin) => this.deleteDbLocked(admin, siteKey))
+  }
+
+  private async deleteDbLocked(admin: PoolClient, siteKey: string) {
     const dbName = dbNameOf(siteKey)
     const roleName = roleNameOf(siteKey)
     await this.evictSitePoolAsync(siteKey)
 
-    await this.adminPool.query(
+    await admin.query(
       'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
       [dbName],
     )
-    const dbExists = await this.adminPool.query('SELECT 1 FROM pg_database WHERE datname = $1', [
-      dbName,
-    ])
+    const dbExists = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName])
     if (dbExists.rowCount && dbExists.rowCount > 0) {
-      await this.adminPool.query(`DROP DATABASE ${quotePgIdent(dbName)}`)
+      await admin.query(`DROP DATABASE ${quotePgIdent(dbName)}`)
     }
-    const roleExists = await this.adminPool.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [
-      roleName,
-    ])
+    const roleExists = await admin.query('SELECT 1 FROM pg_roles WHERE rolname = $1', [roleName])
     if (roleExists.rowCount && roleExists.rowCount > 0) {
-      await this.adminPool.query(`DROP ROLE ${quotePgIdent(roleName)}`)
+      await admin.query(`DROP ROLE ${quotePgIdent(roleName)}`)
     }
 
     const existed = Boolean(this.vault[siteKey] || (dbExists.rowCount && dbExists.rowCount > 0))
@@ -589,14 +721,16 @@ export class PgSiteDbManager implements SiteDbManager {
     readOnly: boolean,
   ): Promise<{ siteId: string; dbName: string; readOnly: boolean }> {
     const siteKey = normalizeSiteKey(rawSiteId)
+    return this.withSiteChange(siteKey, (admin) => this.setFreezeLocked(admin, siteKey, readOnly))
+  }
+
+  private async setFreezeLocked(admin: PoolClient, siteKey: string, readOnly: boolean) {
     const dbName = dbNameOf(siteKey)
-    const dbExists = await this.adminPool.query('SELECT 1 FROM pg_database WHERE datname = $1', [
-      dbName,
-    ])
+    const dbExists = await admin.query('SELECT 1 FROM pg_database WHERE datname = $1', [dbName])
     if (!dbExists.rowCount) {
       throw new SiteDbAgentError('NOT_FOUND', `站点数据库 ${siteKey} 不存在`, 404)
     }
-    await this.adminPool.query(
+    await admin.query(
       `ALTER DATABASE ${quotePgIdent(dbName)} SET default_transaction_read_only = ${readOnly ? 'on' : 'off'}`,
     )
     if (this.vault[siteKey]) {
@@ -605,7 +739,7 @@ export class PgSiteDbManager implements SiteDbManager {
     }
     await this.evictSitePoolAsync(siteKey)
     if (readOnly) {
-      await this.adminPool.query(
+      await admin.query(
         'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
         [dbName],
       )
@@ -618,11 +752,15 @@ export class PgSiteDbManager implements SiteDbManager {
     rawSiteId: string,
   ): Promise<{ siteId: string; roleName: string; rotatedAt: string }> {
     const siteKey = normalizeSiteKey(rawSiteId)
+    return this.withSiteChange(siteKey, (admin) => this.rotateRolePasswordLocked(admin, siteKey))
+  }
+
+  private async rotateRolePasswordLocked(admin: PoolClient, siteKey: string) {
     const rec = this.vault[siteKey]
     if (!rec) throw new SiteDbAgentError('NOT_FOUND', `站点数据库 ${siteKey} 不存在`, 404)
     const roleName = roleNameOf(siteKey)
     const nextPassword = generateRolePassword()
-    await this.adminPool.query(
+    await admin.query(
       `ALTER ROLE ${quotePgIdent(roleName)} WITH PASSWORD ${quotePgLiteral(nextPassword)}`,
     )
     this.vault[siteKey] = { ...rec, password: nextPassword }
@@ -781,11 +919,44 @@ export class PgSiteDbManager implements SiteDbManager {
     maxBytes: number,
   ): Promise<{ siteId: string; dbName: string; tableCount: number; sizeBytes: number }> {
     const siteKey = normalizeSiteKey(rawSiteId)
-    await this.createDb({ siteId: siteKey })
+    return this.withSiteChange(siteKey, async (admin) => {
+      await this.createDbLocked(admin, { siteId: siteKey })
+      return this.restoreInto(admin, siteKey, stream, maxBytes, false)
+    })
+  }
+
+  async restoreNewDump(rawSiteId: string, stream: NodeJS.ReadableStream, maxBytes: number) {
+    const siteKey = normalizeSiteKey(rawSiteId)
+    const quota = requireFreshQuota(maxBytes)
+    return this.withSiteChange(siteKey, async (admin) => {
+      const { created, record } = await this.provisionDb(
+        admin,
+        { siteId: siteKey, maxBytes: quota },
+        true,
+      )
+      if (!created) throw targetConflict()
+      // A failed import stays intact for investigation. Never auto-drop it
+      // or expose the new site's credentials to traffic before success.
+      const result = await this.restoreInto(admin, siteKey, stream, SITE_DB_MAX_RESTORE_BYTES, true)
+      await this.publishRecord(record, true)
+      return result
+    })
+  }
+
+  private launchRestore(dbName: string, fresh: boolean) {
+    return spawnSiteRestore(this.cfg, dbName, fresh)
+  }
+
+  private async restoreInto(
+    admin: PoolClient,
+    siteKey: string,
+    stream: NodeJS.ReadableStream,
+    maxBytes: number,
+    fresh: boolean,
+  ) {
     const dbName = dbNameOf(siteKey)
     const roleName = roleNameOf(siteKey)
-
-    const child = spawnSiteRestore(this.cfg, dbName)
+    const child = this.launchRestore(dbName, fresh)
 
     let stderrText = ''
     child.stdin.on('error', () => {
@@ -829,16 +1000,11 @@ export class PgSiteDbManager implements SiteDbManager {
         : new SiteDbAgentError('INTERNAL', `pg_restore 异常: ${(err as Error)?.message}`, 500)
     }
 
+    // The dump can include both extensions and schema metadata. For a
+    // fresh target restore first, then install only missing safe extensions.
+    if (fresh) await this.initSchema(dbName, roleName)
     // Reassign restored objects to the isolated site role
-    const ownPool = new Pool({
-      host: this.cfg.adminPgHost,
-      port: this.cfg.adminPgPort,
-      user: this.cfg.adminPgUser,
-      password: this.cfg.adminPgPassword,
-      database: dbName,
-      max: 1,
-      connectionTimeoutMillis: 5_000,
-    })
+    const ownPool = this.adminDatabase(dbName)
     let tableCount = 0
     try {
       const ownClient = await ownPool.connect()
@@ -861,7 +1027,7 @@ export class PgSiteDbManager implements SiteDbManager {
       await ownPool.end()
     }
 
-    const sizeRes = await this.adminPool.query<{ size_bytes: string }>(
+    const sizeRes = await admin.query<{ size_bytes: string }>(
       'SELECT pg_database_size($1)::text AS size_bytes',
       [dbName],
     )

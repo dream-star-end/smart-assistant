@@ -10,6 +10,7 @@ import { makeSitesInternalHandler } from '../../internalHttp.js'
 import type { SitesService } from '../../service.js'
 import { SitesError } from '../../types.js'
 import type { SiteDbAgentClient, SiteDbAgentEndpoint } from '../agentClient.js'
+import { fitsMigration } from '../migrate.js'
 import {
   SITE_PG_QUOTA_BYTES,
   createPgSitePgQuotaResolver,
@@ -200,9 +201,9 @@ function createInMemoryRepo(): SiteDbPoolRepo {
       d.updatedAt = new Date()
       return this.getSiteDatabase(siteId)
     },
-    async updateSiteDatabaseHostAndSize(siteId, hostId, sizeBytes, status) {
+    async updateSiteDatabaseHostAndSize(siteId, hostId, sizeBytes, status, expected) {
       const d = dbs.get(siteId)
-      if (!d) return null
+      if (!d || d.status !== expected.status || d.hostId !== expected.hostId) return null
       d.hostId = hostId
       d.sizeBytes = sizeBytes
       d.status = status
@@ -226,6 +227,10 @@ describe('SiteDbPoolService: host lifecycle, provisioning, runtime routing & cro
     const frozenCalls: Array<{ url: string; siteKey: string; readOnly: boolean }> = []
     const deletedCalls: Array<{ url: string; siteKey: string }> = []
     let failTransfer = false
+    let restored = false
+    let sourceKey = ''
+    let quota = 0
+    const srcUrl = 'https://10.0.0.1:18990'
 
     const fakeClient: SiteDbAgentClient = {
       async getHealth(ep: SiteDbAgentEndpoint) {
@@ -237,20 +242,35 @@ describe('SiteDbPoolService: host lifecycle, provisioning, runtime routing & cro
           pgOk: true,
           pgVersion: '16.16',
           pgbouncerOk: true,
-          databaseCount: 0,
+          databaseCount: 1,
+          supportsFreshRestore: true,
+          pgDisk: { totalBytes: 100e9, usedBytes: 5e9, availBytes: 95e9, usedPercent: 5 },
           totalSiteDbBytes: 0,
           disk: { totalBytes: 100e9, usedBytes: 5e9, availBytes: 95e9, usedPercent: 5 },
           memoryTotalBytes: 16e9,
           memoryFreeBytes: 12e9,
           uptimeSec: 100,
-          backup: null,
+          backup: await this.triggerBackup(ep),
           checkedAt: new Date().toISOString(),
         }
       },
-      async listDbs() {
-        return []
+      async listDbs(ep) {
+        if (!sourceKey || (ep.agentUrl !== srcUrl && !restored)) return []
+        return [
+          {
+            siteId: sourceKey,
+            dbName: `site_${sourceKey}`,
+            roleName: `site_u_${sourceKey}`,
+            sizeBytes: 12_000_000,
+            readOnly: false,
+            maxBytes: quota,
+            activeConnections: 0,
+          },
+        ]
       },
       async createDb(_ep, input) {
+        sourceKey = input.siteId
+        quota = input.maxBytes ?? 0
         return {
           siteId: input.siteId,
           dbName: `site_${input.siteId}`,
@@ -272,7 +292,7 @@ describe('SiteDbPoolService: host lifecycle, provisioning, runtime routing & cro
       async query(ep, input) {
         return {
           columns: ['host', 'sql'],
-          rows: [{ host: ep.agentUrl, sql: input.sql }],
+          rows: [{ host: ep.agentUrl, sql: input.sql, n: 3 }],
           rowCount: 1,
           command: 'SELECT',
           truncated: false,
@@ -294,9 +314,12 @@ describe('SiteDbPoolService: host lifecycle, provisioning, runtime routing & cro
           error: null,
         }
       },
-      async transferDump() {
+      async transferDump(_src, _dst, siteKey, maxBytes) {
+        assert.equal(siteKey, sourceKey)
+        assert.equal(maxBytes, quota)
         if (failTransfer)
           throw new SiteDbPoolError('HOST_UNREACHABLE', 'simulated network drop', 502)
+        restored = true
         return { tableCount: 3, sizeBytes: 12_000_000 }
       },
     }
@@ -346,21 +369,200 @@ describe('SiteDbPoolService: host lifecycle, provisioning, runtime routing & cro
     assert.equal(afterFail.database?.hostId, h1.id)
     assert.equal(afterFail.database?.status, 'active')
 
-    // Successful migration flips route to h2 & cleans source h1
+    // Successful migration flips the route but retains a frozen original.
     failTransfer = false
     const mig = await svc.migrateSiteDb(siteId, h2.id)
     assert.equal(mig.database.hostId, h2.id)
     assert.equal(mig.tableCount, 3)
-    assert.equal(mig.sourceCleaned, true)
-    assert.ok(deletedCalls.some((d) => d.url === 'https://10.0.0.1:18990'))
+    assert.equal(mig.sourceCleaned, false)
+    assert.deepEqual(deletedCalls, [])
+    assert.deepEqual(
+      frozenCalls.map((f) => [f.url, f.readOnly]),
+      [
+        [srcUrl, true],
+        [srcUrl, false],
+        [srcUrl, true],
+      ],
+    )
 
     // Runtime query now immediately routes to h2!
     const q2 = await svc.executeRuntimeQuery(siteId, { sql: 'SELECT 2' })
     assert.equal(q2.rows[0]?.host, 'https://10.0.0.2:18990')
 
-    // Now drained h1 is empty and can be safely removed
-    const rem = await svc.removeHost(h1.id)
-    assert.equal(rem.removed, true)
+    await assert.rejects(() => svc.removeHost(h1.id), /保留|物理/)
+  })
+})
+
+describe('migration safety and capacity', () => {
+  const disk = { totalBytes: 1100, usedBytes: 700, availBytes: 300, usedPercent: 70 }
+  test('uses effective disk capacity and full quota, never reserved blocks or missing samples', () => {
+    assert.equal(fitsMigration(disk, 100), true)
+    assert.equal(fitsMigration(disk, 101), false)
+    assert.equal(fitsMigration(null, 1), false)
+    assert.equal(fitsMigration({ ...disk, availBytes: Number.NaN }, 1), false)
+    assert.equal(fitsMigration({ ...disk, availBytes: -1 }, 0), false)
+    assert.equal(fitsMigration({ ...disk, totalBytes: 900 }, 10), false)
+    assert.equal(fitsMigration(disk, -1), false)
+  })
+
+  async function setup() {
+    const repo = createInMemoryRepo()
+    const events: string[] = []
+    const client = makeFakeAgentClient({ onDeleteDb: () => events.push('delete') })
+    const service = createSiteDbPoolService({
+      repo,
+      agentClient: client,
+      masterSecret: MASTER_SECRET,
+    })
+    const src = await service.addHost({
+      name: 'source',
+      region: 'hk',
+      agentUrl: 'https://source.test',
+      agentSecret: NODE_SECRET,
+    })
+    const dst = await service.addHost({
+      name: 'target',
+      region: 'sg',
+      agentUrl: 'https://target.test',
+      agentSecret: NODE_SECRET,
+    })
+    const siteId = randomUUID()
+    const db = await service.provisionSiteDb(siteId, { preferredRegion: 'hk' })
+    assert.equal(db.hostId, src.id)
+    const current = (await repo.getSiteDatabase(siteId))!
+    const sample = {
+      siteId: current.siteKey,
+      dbName: current.dbName,
+      roleName: current.roleName,
+      maxBytes: current.maxBytes,
+      sizeBytes: current.sizeBytes,
+      readOnly: false,
+      activeConnections: 0,
+    }
+    const getHealth = client.getHealth
+    client.getHealth = async (ep) => {
+      const status = await getHealth(ep)
+      return {
+        ...status,
+        pgDisk: status.disk,
+        supportsFreshRestore: true,
+        backup: {
+          ...(await client.triggerBackup(ep)),
+          remoteConfigured: true,
+          totalDumpBytes: 2048,
+          databaseCount: 1,
+        },
+      }
+    }
+    let copied = false
+    client.listDbs = async (ep) => (ep.agentUrl.includes('source.test') || copied ? [sample] : [])
+    client.setFreeze = async (_ep, key, readOnly) => {
+      events.push(readOnly ? 'freeze' : 'thaw')
+      return { siteId: key, dbName: current.dbName, readOnly }
+    }
+    client.query = async () => ({
+      rows: [{ n: 1 }],
+      columns: ['n'],
+      rowCount: 1,
+      command: 'SELECT',
+      durationMs: 1,
+      truncated: false,
+    })
+    client.transferDump = async () => {
+      events.push('restore')
+      copied = true
+      return { sizeBytes: sample.sizeBytes, tableCount: 1 }
+    }
+    const run = () => service.migrateSiteDb(siteId, dst.id)
+    return { repo, service, src, dst, siteId, client, events, sample, run }
+  }
+
+  for (const mode of [
+    'stale',
+    'no-backup',
+    'old-agent',
+    'missing-disk',
+    'full',
+    'occupied',
+    'read-only',
+  ]) {
+    test(`preflight fails before freeze: ${mode}`, async () => {
+      const { client, events, sample, run } = await setup()
+      const probe = client.getHealth
+      client.getHealth = async (ep) => {
+        const s = await probe(ep)
+        if (mode === 'stale') s.checkedAt = new Date(0).toISOString()
+        if (mode === 'no-backup') s.backup = null
+        if (mode === 'old-agent') s.supportsFreshRestore = false
+        if (mode === 'missing-disk') s.pgDisk = null
+        if (mode === 'full') s.pgDisk = { ...disk, usedBytes: 790, availBytes: 210 }
+        return s
+      }
+      if (mode === 'occupied') client.listDbs = async () => [sample]
+      if (mode === 'read-only') sample.readOnly = true
+      await assert.rejects(
+        run,
+        (err: unknown) => err instanceof SiteDbPoolError && err.status === 409,
+      )
+      assert.deepEqual(events, [])
+    })
+  }
+
+  test('migration fence blocks competing migration, destruction and reprovision during transfer', async () => {
+    const { run, client, service, siteId, events } = await setup()
+    const transfer = client.transferDump
+    client.transferDump = async (...args) => {
+      await assert.rejects(run, /正常读写/)
+      await assert.rejects(() => service.destroySiteDb(siteId), /迁移/)
+      await assert.rejects(() => service.provisionSiteDb(siteId), /迁移/)
+      return transfer(...args)
+    }
+    await run()
+    assert.deepEqual(events, ['freeze', 'restore'])
+  })
+  test('post-restore validation failure reopens only the confirmed source, never drops either db', async () => {
+    const { run, client, repo, siteId, src, events } = await setup()
+    const transfer = client.transferDump
+    client.transferDump = async (...args) => ({ ...(await transfer(...args)), tableCount: 2 })
+    await assert.rejects(run, /导入回执/)
+    assert.deepEqual(events, ['freeze', 'restore', 'thaw'])
+    assert.equal((await repo.getSiteDatabase(siteId))?.hostId, src.id)
+    assert.equal((await repo.getSiteDatabase(siteId))?.status, 'active')
+  })
+  test('failed thaw must not advertise writable source', async () => {
+    const { run, client, repo, siteId, events } = await setup()
+    const freeze = client.setFreeze
+    client.setFreeze = async (...args) => {
+      if (!args[2]) throw Error('offline')
+      return freeze(...args)
+    }
+    client.transferDump = async () => {
+      throw Error('interrupted')
+    }
+    await assert.rejects(run, /未能确认源库恢复/)
+    assert.deepEqual(events, ['freeze'])
+    assert.equal((await repo.getSiteDatabase(siteId))?.status, 'migrating')
+  })
+  test('lost commit acknowledgement never thaws or deletes either copy', async () => {
+    const { run, repo, siteId, dst, events } = await setup()
+    const write = repo.updateSiteDatabaseHostAndSize.bind(repo)
+    repo.updateSiteDatabaseHostAndSize = async (...args) => {
+      const out = await write(...args)
+      if (args[1] === dst.id) throw Error('reply lost')
+      return out
+    }
+    await assert.rejects(run, /结果未确认/)
+    assert.deepEqual(events, ['freeze', 'restore'])
+    assert.equal((await repo.getSiteDatabase(siteId))?.hostId, dst.id)
+  })
+  test('null route confirmation cannot be treated as a cutover', async () => {
+    const { run, repo, siteId, dst, events } = await setup()
+    const write = repo.updateSiteDatabaseHostAndSize.bind(repo)
+    repo.updateSiteDatabaseHostAndSize = async (...args) =>
+      args[1] === dst.id ? null : write(...args)
+    await assert.rejects(run, /结果未确认/)
+    assert.deepEqual(events, ['freeze', 'restore'])
+    assert.equal((await repo.getSiteDatabase(siteId))?.status, 'migrating')
   })
 })
 
