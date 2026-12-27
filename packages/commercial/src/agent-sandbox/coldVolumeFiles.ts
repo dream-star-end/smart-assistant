@@ -20,7 +20,7 @@
 
 import { createHash, randomUUID } from 'node:crypto'
 import { constants as fsConstants, type Stats } from 'node:fs'
-import { chown, lstat, mkdir, open, realpath, rename, unlink } from 'node:fs/promises'
+import { chown, link, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
 import * as path from 'node:path'
 import type { QueryResult } from 'pg'
 import {
@@ -34,6 +34,7 @@ import {
   readLocalCasObjectBySha256,
 } from '../db/tapePayloadCodec.js'
 import { v3VolumeNameFor } from './v3supervisor.js'
+import { readGeneratedColdKey, readSealedGenerated, SEALED_GENERATED_PREFIX } from './coldGeneratedStore.js'
 
 export const CONTAINER_OPENCLAUDE_HOME = '/home/agent/.openclaude'
 export const DEFAULT_VOLUME_BASE_DIR = '/var/lib/docker/volumes'
@@ -100,6 +101,7 @@ export interface ColdVolumeFileRehydrator {
 }
 
 export interface CreateColdVolumeFileRehydratorOptions {
+  readonly readSealKey?: () => Promise<Buffer>
   readonly pool: ColdVolumeFilePool
   readonly store: ColdVolumeFileBlobStore
   readonly volumeDataDirForUid?: (uid: number) => string
@@ -378,6 +380,7 @@ async function markColdFileRehydratedBestEffort(
   pool: ColdVolumeFilePool,
   uidStr: string,
   relPath: string,
+  ref: string,
   log?: ColdVolumeFileLogger,
 ): Promise<void> {
   try {
@@ -387,8 +390,9 @@ async function markColdFileRehydratedBestEffort(
               rehydrated_at = now()
         WHERE user_id = $1::bigint
           AND rel_path = $2
-          AND state = 'archived'`,
-      [uidStr, relPath],
+          AND state = 'archived'
+          AND cold_blob_ref = $3`,
+      [uidStr, relPath, ref],
     )
   } catch (err) {
     log?.warn?.('cold_volume_file_mark_rehydrated_failed', {
@@ -459,11 +463,28 @@ export function createColdVolumeFileRehydrator(
         log?.warn?.('cold_volume_file_rehydrate_target_symlink_rejected', { uid: uidStr, relPath })
         return { status: 'security_rejected', relPath, reason: 'COLD_REHYDRATE_SYMLINK_FORBIDDEN' }
       }
-      await markColdFileRehydratedBestEffort(opts.pool, uidStr, relPath, log)
+      await markColdFileRehydratedBestEffort(opts.pool, uidStr, relPath, row.cold_blob_ref, log)
       return { status: 'already_present', relPath }
     }
 
-    const blobBytes = await opts.store.readPhysicalObject(row.sha256)
+    const sealed = row.cold_blob_ref.startsWith(SEALED_GENERATED_PREFIX)
+    let blobBytes: Buffer | null
+    if (sealed) {
+      try {
+        const key = await (opts.readSealKey ?? readGeneratedColdKey)()
+        try {
+          blobBytes = await readSealedGenerated(opts.store, row.cold_blob_ref,
+            { uid: uidStr, relPath, sha256: row.sha256 }, expectedSize, key)
+        } finally {
+          key.fill(0)
+        }
+      } catch {
+        log?.warn?.('cold_generated_verification_failed')
+        return { status: 'integrity_error', relPath }
+      }
+    } else {
+      blobBytes = await opts.store.readPhysicalObject(row.sha256)
+    }
     if (blobBytes === null) {
       log?.warn?.('cold_volume_file_rehydrate_blob_missing', {
         uid: uidStr,
@@ -485,38 +506,51 @@ export function createColdVolumeFileRehydrator(
       return { status: 'integrity_error', relPath }
     }
 
-    const tmpPath = path.join(parentCheck.parentDir, `.cold-rehydrate-${randomUUID()}.tmp`)
-    let renamed = false
+    // Pin the Linux parent again after the (potentially slow) object read.
+    // Refuse to publish into a replacement or across a mount boundary.
+    const parent = await open(parentCheck.parentDir,
+      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW)
+    const pinnedParent = process.platform === 'linux' ? `/proc/self/fd/${parent.fd}` : parentCheck.parentDir
+    const tmpPath = path.join(pinnedParent, `.cold-rehydrate-${randomUUID()}.tmp`)
+    const destination = path.join(pinnedParent, fileName)
+    let created = false
     try {
+      if (await realpath(pinnedParent) !== parentCheck.parentDir ||
+          (await parent.stat()).dev !== (await lstat(parentCheck.realVolumeDataDir)).dev) {
+        return { status: 'security_rejected', relPath, reason: 'COLD_REHYDRATE_SYMLINK_FORBIDDEN' }
+      }
       const fh = await open(
         tmpPath,
         fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY | fsConstants.O_NOFOLLOW,
-        0o644,
+        0o600,
       )
+      created = true
       try {
         await fh.writeFile(blobBytes)
-        await fh.chmod(0o644)
+        await fh.chmod(sealed ? 0o600 : 0o644)
         try {
           await fh.chown(targetUid, targetGid)
         } catch (err) {
-          if (!isErrno(err, 'EPERM') && !isErrno(err, 'EINVAL') && !isErrno(err, 'ENOSYS')) {
+          if (sealed || (!isErrno(err, 'EPERM') && !isErrno(err, 'EINVAL') && !isErrno(err, 'ENOSYS'))) {
             throw err
           }
         }
+        await fh.sync()
       } finally {
         await fh.close()
       }
 
-      // Final containment & target-symlink check right before atomic rename.
-      const realParentAfter = await realpath(parentCheck.parentDir)
-      if (
-        realParentAfter !== parentCheck.realVolumeDataDir &&
-        !realParentAfter.startsWith(`${parentCheck.realVolumeDataDir}/`)
-      ) {
+      // Publishing with link instead of rename cannot overwrite a concurrent new file.
+      const realParentAfter = await realpath(pinnedParent)
+      if (realParentAfter !== parentCheck.parentDir) {
         return { status: 'security_rejected', relPath, reason: 'COLD_REHYDRATE_SYMLINK_FORBIDDEN' }
       }
       try {
-        const preRenameTarget = await lstat(targetPath)
+        await link(tmpPath, destination)
+        if (process.platform === 'linux') await parent.sync()
+      } catch (err) {
+        if (!isErrno(err, 'EEXIST')) throw err
+        const preRenameTarget = await lstat(destination)
         if (preRenameTarget.isSymbolicLink() || !preRenameTarget.isFile()) {
           return {
             status: 'security_rejected',
@@ -524,21 +558,17 @@ export function createColdVolumeFileRehydrator(
             reason: 'COLD_REHYDRATE_SYMLINK_FORBIDDEN',
           }
         }
-        await markColdFileRehydratedBestEffort(opts.pool, uidStr, relPath, log)
+        await markColdFileRehydratedBestEffort(opts.pool, uidStr, relPath, row.cold_blob_ref, log)
         return { status: 'already_present', relPath }
-      } catch (err) {
-        if (!isErrno(err, 'ENOENT')) throw err
       }
-
-      await rename(tmpPath, targetPath)
-      renamed = true
     } finally {
-      if (!renamed) {
+      if (created) {
         await unlink(tmpPath).catch(() => {})
       }
+      await parent.close()
     }
 
-    await markColdFileRehydratedBestEffort(opts.pool, uidStr, relPath, log)
+    await markColdFileRehydratedBestEffort(opts.pool, uidStr, relPath, row.cold_blob_ref, log)
     log?.info?.('cold_volume_file_rehydrated', {
       uid: uidStr,
       relPath,

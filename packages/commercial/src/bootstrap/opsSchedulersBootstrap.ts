@@ -15,6 +15,7 @@ import {
   registerDefaultColdVolumeFileRehydrator,
 } from '../agent-sandbox/coldVolumeFiles.js'
 import { startCronWakeScheduler } from '../agent-sandbox/cronWake.js'
+import { personalGeneratedDrive } from '../agent-sandbox/selfhostGeneratedDrive.js'
 import type { Mailer } from '../auth/mail.js'
 import { reconcileBoxBillingBatch } from '../billing/boxBillingRecovery.js'
 import {
@@ -660,7 +661,7 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
       })
     }
   }
-  const coldFileBlobStore = createColdVolumeFileBlobStoreFromEnv(env)
+  const coldFileBlobStore = createColdVolumeFileBlobStoreFromEnv(env) ?? personalGeneratedDrive()
   if (coldFileBlobStore) {
     registerDefaultColdVolumeFileRehydrator(
       createColdVolumeFileRehydrator({
