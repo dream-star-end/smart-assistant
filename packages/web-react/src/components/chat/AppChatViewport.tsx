@@ -93,7 +93,9 @@ const NewSessionStartersLazy = createRetryableLazy(() =>
 );
 
 export function preloadChatLiveTimeline(): void {
-  void import("./AppChatLiveTimeline").catch(() => {});
+  // Prime the actual lazy wrapper, not just the module cache: a warm first
+  // render can then resolve synchronously rather than suspending a second time.
+  void AppChatLiveTimelineLazy.preload().catch(() => {});
 }
 
 export type DemoMessageStreamProps = {

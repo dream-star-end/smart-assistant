@@ -14,8 +14,10 @@ import "../styles/prose.css";
 import {
   Children,
   cloneElement,
+  createContext,
   isValidElement,
   useCallback,
+  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -303,7 +305,7 @@ function extractRowCellTexts(tr: ReactElementWithChildren): string[] {
 
 function inspectMarkdownTable(children: ReactNode): {
   headers: string[];
-  allRows: string[][];
+  getRows: () => string[][];
   totalBodyRows: number;
   colCount: number;
   collapseChildren: () => ReactNode;
@@ -333,8 +335,8 @@ function inspectMarkdownTable(children: ReactNode): {
     }
   }
 
-  const allRows = bodyRowEls.map(extractRowCellTexts);
-  const colCount = headers.length || allRows[0]?.length || 0;
+  // Copy and dock need every cell's text; painting a streamed row only needs the dimensions.
+  const colCount = headers.length || (bodyRowEls[0] ? extractRowCellTexts(bodyRowEls[0]).length : 0);
 
   const collapseChildren = () => {
     if (tbodyIndex < 0 || !tbodyElement || bodyRowEls.length <= TABLE_COLLAPSE_VISIBLE_ROWS) {
@@ -346,7 +348,7 @@ function inspectMarkdownTable(children: ReactNode): {
 
   return {
     headers,
-    allRows,
+    getRows: () => bodyRowEls.map(extractRowCellTexts),
     totalBodyRows: bodyRowEls.length,
     colCount,
     collapseChildren,
@@ -400,7 +402,7 @@ function MarkdownTable({
   const showHint = overflowing && !dismissed;
 
   const handleCopyTable = async () => {
-    const tsv = formatTableAsTsv(tableInfo.headers, tableInfo.allRows);
+    const tsv = formatTableAsTsv(tableInfo.headers, tableInfo.getRows());
     try {
       await navigator.clipboard.writeText(tsv);
       setCopied(true);
@@ -415,11 +417,12 @@ function MarkdownTable({
   };
 
   const handleDockTable = () => {
-    const tsv = formatTableAsTsv(tableInfo.headers, tableInfo.allRows);
+    const rows = tableInfo.getRows();
+    const tsv = formatTableAsTsv(tableInfo.headers, rows);
     dispatchWorkbenchProjection({
       kind: "table",
       headers: tableInfo.headers,
-      rows: tableInfo.allRows,
+      rows,
       copyText: tsv,
     });
   };
@@ -705,6 +708,37 @@ function prepareMarkdownRenderSource(
   return { rendered: prepared.markdown, token: prepared.token, heldMath };
 }
 
+// Reuse a real parse only once its committed <code> has confirmed a plain, open
+// column-zero fence. No placeholders or independent Markdown parser. An append
+// inside that fence changes only the text node; all markup still goes through
+// the normal parser on closure, edits, labelled fences or language detection.
+type OpenCode = { source: string; start: number };
+type CodeStream = {
+  parsed: string;
+  confirmed: { current: OpenCode | null };
+  append: { start: number; text: string } | null;
+};
+const CodeStreamContext = createContext<CodeStream | null>(null);
+
+function plainCodeText(source: string, start: number): string | null {
+  if (start > 0 && source[start - 1] !== "\n") return null;
+  if (!source.startsWith("```\n", start)) return null;
+  const body = source.slice(start + 4);
+  if (!body || body.includes("\r") || body.includes("\0") || body.includes("```")) return null;
+  return body.endsWith("\n") ? body : body + "\n";
+}
+
+function useStreamedCode(children: ReactNode, start: number | undefined): ReactNode {
+  const stream = useContext(CodeStreamContext);
+  useEffect(() => {
+    if (!stream || stream.append || start === undefined || typeof children !== "string") return;
+    if (plainCodeText(stream.parsed, start) === children) {
+      stream.confirmed.current = { source: stream.parsed, start };
+    }
+  }, [children, start, stream]);
+  return stream?.append && stream.append.start === start ? stream.append.text : children;
+}
+
 function createCodeComponent({
   tutorialImage,
   readOnly,
@@ -713,8 +747,9 @@ function createCodeComponent({
   answerOffset = 0,
   iuiEnabled,
 }: Pick<MarkdownProps, "tutorialImage" | "readOnly" | "answerId" | "answerOffset"> & { iuiEnabled: boolean; getLive: () => boolean | undefined }): Components["code"] {
-  return function MarkdownCode({ className, children, node: _node, ...props }) {
+  return function MarkdownCode({ className, children: parsed, node: _node, ...props }) {
     const label = /language-(\S+)/.exec(className || "")?.[1];
+    const children = useStreamedCode(parsed, label ? undefined : _node?.position?.start.offset);
     const lang = label?.toLowerCase();
     const isBlock = className?.includes("language-") || String(children).includes("\n");
     const liveNow = getLive();
@@ -752,7 +787,7 @@ function createCodeComponent({
       if (lang === "options") return <OptionsBlock code={raw} readOnly={readOnly} />;
       if (!readOnly && (lang === "html" || lang === "htmlpreview")) return <HtmlPreview code={raw} live={liveNow} />;
       return (
-        <CodeBlock language={label} live={liveNow} lineCount={countLines(children)} dockable={!readOnly}>
+        <CodeBlock language={label} live={liveNow} lineCount={countRawLines(raw)} dockable={!readOnly}>
           <span className={className} {...props}>{children}</span>
         </CodeBlock>
       );
@@ -817,7 +852,7 @@ export default function MarkdownImpl({
   const getLive = useCallback(() => liveRef.current, []);
   const detailsTokenRef = useRef<string | null>(null);
   const getDetailsToken = useCallback(() => detailsTokenRef.current, []);
-  const [, setDetectedCount] = useState(0);
+  const [detectedCount, setDetectedCount] = useState(0);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -894,16 +929,35 @@ export default function MarkdownImpl({
     ] as ComponentProps<typeof ReactMarkdown>["rehypePlugins"],
     [autoDetectCode, getDetailsToken, onPendingDetect, knownLanguage, live, prefetchDetect, skipRichHighlight, useMath, activeMathPlugins, signMedia, readOnly, caret],
   );
-  const body = (
-    <>
+  const confirmed = useRef<OpenCode | null>(null);
+  const streaming = live && !autoDetectCode && !prepared.token && !needsMath && typeof children === "string";
+  const previous = streaming ? confirmed.current : null;
+  const nextCode = previous && prepared.rendered.startsWith(previous.source)
+    ? plainCodeText(prepared.rendered, previous.start) : null;
+  const append = previous && nextCode ? { start: previous.start, text: nextCode } : null;
+  const parsed = append && previous ? previous.source : prepared.rendered;
+  useEffect(() => {
+    if (!streaming || confirmed.current?.source !== parsed) confirmed.current = null;
+  }, [streaming, parsed]);
+  const stream = streaming ? { parsed, confirmed, append } : null;
+  const input = typeof children === "string" ? parsed : children;
+  // A completed asynchronous language detection must still force a fresh parse.
+  const markdown = useMemo(
+    () => (
       <ReactMarkdown
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         components={components}
         urlTransform={tutorialImage ? tutorialUrlTransform : undefined}
       >
-        {typeof children === "string" ? prepared.rendered : children}
+        {input}
       </ReactMarkdown>
+    ),
+    [input, components, remarkPlugins, rehypePlugins, tutorialImage, detectedCount],
+  );
+  const body = (
+    <>
+      <CodeStreamContext.Provider value={stream}>{markdown}</CodeStreamContext.Provider>
       {prepared.heldMath >= 0 && (
         <p className="text-meta text-faint" data-math-pending="true">
           公式生成中…
@@ -1083,7 +1137,10 @@ function unlabelledCodeBlocks(tree: HastNode): HastNode[] {
 
 /** 代码块行数(highlight 之后 children 是 span 树,取原文数换行)。 */
 function countLines(children: ReactNode): number {
-  const text = nodeText(children).replace(/\n$/, "");
+  return countRawLines(nodeText(children).replace(/\n$/, ""));
+}
+
+function countRawLines(text: string): number {
   let n = 1;
   for (let i = text.indexOf("\n"); i >= 0; i = text.indexOf("\n", i + 1)) n++;
   return n;

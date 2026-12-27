@@ -269,6 +269,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, []);
 
   const [value, setValue] = useComposerDraft(draftKey);
+  const appendAppDraft = useCallback((brief: string) => {
+    setValue((old) => old.trim() ? `${old}\n\n${brief}` : brief);
+  }, [setValue]);
   const [coarsePointer] = useState(
     () =>
       typeof window !== "undefined" &&
@@ -482,18 +485,19 @@ export const Composer = memo(function Composer(props: ComposerProps) {
   }, [assistantMode, prefill, mergeTasks]);
 
   const draftBusyRef = useRef(false);
-  draftBusyRef.current = value.trim().length > 0 || attachments.length > 0 || !!replyTo;
+  const hasText = value.trim().length > 0;
+  draftBusyRef.current = hasText || attachments.length > 0 || !!replyTo;
   useEffect(() => appUpdate.registerBusyProbe(() => draftBusyRef.current), []);
 
-  const hasRunningDraft = Boolean(value.trim() || attachments.length > 0 || hasMountedContext);
+  const hasRunningDraft = hasText || attachments.length > 0 || hasMountedContext;
   const showRunningSend = Boolean(busy && !stopping && hasRunningDraft);
   const showPrimaryStop = Boolean(busy && !stopping && !hasRunningDraft);
   const canSend =
-    (value.trim().length > 0 || doneMedia.length > 0 || !!predSendable || hasMountedContext) &&
+    (hasText || doneMedia.length > 0 || !!predSendable || hasMountedContext) &&
     !uploading &&
     !attachFailed &&
     !overTotal;
-  const draftVolatile = !!draftKey && draftExceedsStorage(value);
+  const draftVolatile = useMemo(() => !!draftKey && draftExceedsStorage(value), [draftKey, value]);
 
   const submitOwnerKey = draftKey ?? "__default__";
   const submittingKeysRef = useRef<Set<string>>(new Set());
@@ -535,7 +539,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
 
   const submit = (sendPrediction = false, onAccepted?: () => void, goalOnly = false) => {
     if (disabled || !canSend || submittingKeysRef.current.has(submitOwnerKey)) return;
-    const typed = value.trim().length > 0 || doneMedia.length > 0 || hasMountedContext;
+    const typed = hasText || doneMedia.length > 0 || hasMountedContext;
     if (!typed && !sendPrediction) return;
     const rawText = typed ? value.trim() : (predSendable ?? "").trim();
     // An obsolete shortcut must not turn into an unintended, billable chat send.
@@ -703,9 +707,7 @@ export const Composer = memo(function Composer(props: ComposerProps) {
       appMode={build.app}
       onToggleAppMode={build.toggleApp}
       appDraftKey={props.buildModeKey ?? draftKey}
-      onAppDraft={(brief) => {
-        setValue((old) => old.trim() ? `${old}\n\n${brief}` : brief);
-      }}
+      onAppDraft={appendAppDraft}
       activePlugins={activePlugins}
       knownAgents={knownAgents}
       currentAgentId={currentAgentId ?? activeExpert?.slug}
@@ -807,10 +809,9 @@ export const Composer = memo(function Composer(props: ComposerProps) {
             onFocus={() => onInputFocus?.()}
             onChange={(e) => {
               paste.confirm(e);
-              const wasEmpty = value.trim().length === 0;
               const nextValue = e.target.value;
               actionReply.onInput(e.nativeEvent as InputEvent, nextValue);
-              if (wasEmpty && nextValue.trim().length > 0) onInputFirstChar?.();
+              if (!hasText && nextValue.trim().length > 0) onInputFirstChar?.();
               setValue(nextValue);
               setSlashIndex(0);
               setSlashDismissedFor(null);

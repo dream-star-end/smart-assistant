@@ -63,6 +63,7 @@ import type { ChatProject, Message, ToolCard } from "./lib/types";
 /** Account, route and session state shared by the live controllers and the view. */
 export function useWorkspaceSession({
   authState,
+  initialSessionList,
   themeState,
   view,
   setView,
@@ -248,6 +249,7 @@ export function useWorkspaceSession({
   }, []);
 
   const sessionList = useSessionList({
+    initialSessionList,
     demo, auth, authSession: authRef.current, user, agentId: agent.id, sockRef, confirmDialog, promptText,
     clearChatError: () => setChatError(null),
     onDemoSelect: (id) => {

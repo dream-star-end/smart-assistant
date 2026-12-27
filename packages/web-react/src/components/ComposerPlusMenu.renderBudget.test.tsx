@@ -2,7 +2,9 @@ import "@testing-library/jest-dom/vitest";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { ComposerPlusMenu, type ComposerPlusMenuProps } from "./ComposerPlusMenu";
+import { loadBeforeAll } from "../test/moduleLoad";
+import { Composer } from "./Composer";
+import { ComposerPlusMenu, type ComposerPlusMenuProps, preloadComposerPlusMenuContent } from "./ComposerPlusMenu";
 
 const budget = vi.hoisted(() => ({ roots: 0 }));
 vi.mock("./ui", async (original) => {
@@ -16,7 +18,24 @@ vi.mock("./ui", async (original) => {
   };
 });
 
+loadBeforeAll(() => preloadComposerPlusMenuContent());
 afterEach(cleanup);
+
+test("typing after closing the menu skips its mounted subtree, but reopening shows updated options", async () => {
+  const { rerender } = render(<Composer onSend={vi.fn()} />);
+  const trigger = screen.getByRole("button", { name: "更多选项" });
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  fireEvent.keyDown(await screen.findByTestId("composer-plus-menu-content"), { key: "Escape" });
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  const input = screen.getByLabelText("消息输入框");
+  budget.roots = 0;
+  for (let i = 1; i <= 12; i++) fireEvent.change(input, { target: { value: "字".repeat(i) } });
+  expect(budget.roots).toBe(0);
+  rerender(<Composer onSend={vi.fn()} onSetGoal={vi.fn()} onGoalAction={vi.fn()} />);
+  fireEvent.keyDown(trigger, { key: "ArrowDown" });
+  expect(await screen.findByTestId("composer-menu-goal")).toBeVisible();
+  expect(input).toHaveValue("字".repeat(12));
+});
 
 test("typing and background frames skip the unused menu, but its next open uses current actions", () => {
   const initial: ComposerPlusMenuProps = {

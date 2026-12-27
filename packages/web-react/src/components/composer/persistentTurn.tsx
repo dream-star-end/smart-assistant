@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { ToastFn } from "../ui/Toast";
 
 const COMMAND = /^\/persistent(?:\s+|$)/i;
@@ -21,8 +21,13 @@ export function usePersistentTurn(owner: string, model: string, available: boole
   useEffect(() => { set(prev => prev?.owner === owner ? prev : undefined); }, [owner]);
   const active = selected?.active === true;
   const stale = active && (!available || selected?.model !== model);
-  const select = (next: boolean) => set({ owner, model, active: next });
-  const control = available || active ? { active, stale, select } : null;
+  // Draft edits must not notify every model selector. Changing owners or
+  // models still replaces the action even if the visible label is unchanged.
+  const select = useCallback((next: boolean) => set({ owner, model, active: next }), [owner, model]);
+  const control = useMemo(
+    () => available || active ? { active, stale, select } : null,
+    [available, active, stale, select],
+  );
 
   function prepare(text: string, goal: boolean, hasMedia: boolean, clear: () => void) {
     const slash = COMMAND.test(text);

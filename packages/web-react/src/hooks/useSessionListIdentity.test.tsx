@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { api } from "../lib/api";
 import { createMemoryAuthSession } from "../lib/authSession";
 import type { AuthSession, SessionMeta, User } from "../lib/types";
+import { captureIdentityAttempt, resolveIdentity } from "../lib/resolvedIdentity";
+import { createSessionListHandoff } from "../lib/sessionListHandoff";
 import { useAuth } from "./useAuth";
 import { useSessionList } from "./useSessionList";
 
@@ -26,6 +28,26 @@ function renderList() {
   const initialProps: { auth: AuthSession | null; user: User } = { auth, user: alice };
   return renderHook((props: typeof initialProps) => useSessionList({ ...callbacks, ...props, authSession: auth }), { initialProps });
 }
+
+it.each(["same", "refresh", "reset"])("initial workspace read respects %s while waiting", async mode => {
+  const auth = createMemoryAuthSession(() => {}, "alice-a");
+  const handoff = createSessionListHandoff(auth, resolveIdentity(captureIdentityAttempt(auth, "alice-a"), "alice"));
+  const first = deferred<SessionMeta[]>();
+  const list = vi.spyOn(api, "listSessions").mockResolvedValue([meta("new")]).mockReturnValueOnce(first.promise);
+  handoff.start();
+  const view = renderHook(() => useSessionList({
+    ...callbacks, auth, authSession: auth, user: alice, initialSessionList: handoff,
+  }));
+  expect(list).toHaveBeenCalledTimes(1);
+  if (mode === "refresh") auth.commitToken(0, "alice-b");
+  if (mode === "reset") act(() => view.result.current.reset());
+  await act(async () => { first.resolve([meta("initial")]); await first.promise; });
+  expect(list).toHaveBeenCalledTimes(mode === "refresh" ? 2 : 1);
+  expect(view.result.current.sessions.map(s => s.id)).toEqual(
+    mode === "reset" ? [] : [mode === "refresh" ? "new" : "initial"],
+  );
+  expect(view.result.current.serverListSettled).toBe(mode !== "reset");
+});
 
 it.each(["focus", "visibility", "poll"])("OD-P1 reset retires %s reads without unlocking a newer request", async trigger => {
   if (trigger === "poll") vi.useFakeTimers({ shouldAdvanceTime: true });

@@ -528,11 +528,12 @@ function MessageListTranscript({
     sending, scrollParent, followBottomRef,
     revealRenderIndex,
   );
+  const { jumpToOutlineAnchor } = outlineJump;
   const handleOutlineJump = useCallback(
     (anchor: OutlineAnchor) => {
-      outlineJump.jumpToOutlineAnchor(anchor, paintWindow.windowStart, revealRenderIndex);
+      jumpToOutlineAnchor(anchor, paintWindow.windowStart, revealRenderIndex);
     },
-    [outlineJump, paintWindow.windowStart, revealRenderIndex],
+    [jumpToOutlineAnchor, paintWindow.windowStart, revealRenderIndex],
   );
   const renderItem = createTimelineItemRenderer({
     renderItems: pipeline.renderItems, turnStart: pipeline.turnStart,
