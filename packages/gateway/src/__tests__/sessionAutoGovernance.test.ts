@@ -137,6 +137,47 @@ function makeFakeLifecycleHost(overrides?: Partial<SessionLifecycleHost>): Sessi
 }
 
 describe('OCV5-841 Wave 2: Universal Seamless Auto-Compact & Anti-Loop Guards', () => {
+  it('leaves durable M4 remote recovery to the master even on explicit rate limits', async () => {
+    const session = makeFakeSession({ providerTag: 'ccb', model: 'MiniMax-M4', _activeTurnCount: 1 })
+    Object.assign(session, { _currentDispatch: { dispatchId: 'handled-by-master' } })
+    Object.assign(session.runner, { executionBackend: { kind: 'remote-driver-v4', operationId: 'm4' } })
+    let calls = 0
+    const host = {
+      ...makeFakeLifecycleHost(),
+      _transientRetryDelayMs: () => 1,
+      _runOneTurn: async () => {
+        calls++
+        throw new Error('HTTP 429')
+      },
+    } as unknown as TurnRunnerHost
+    await assert.rejects(runOneTurnWithRetry.call(host, session, 'original', () => {}), /429/)
+    assert.equal(calls, 1)
+  })
+
+  it('retries a zero-output remote phantom once without shutting down the lane', async () => {
+    for (const progress of [false, true]) {
+      const session = makeFakeSession({ providerTag: 'cursor', _activeTurnCount: 1 })
+      Object.assign(session.runner, {
+        executionBackend: { kind: 'remote-driver-v4', operationId: 'op-phantom' },
+        shutdown: async () => assert.fail('remote lane revoked'),
+      })
+      let calls = 0
+      const host = {
+        ...makeFakeLifecycleHost(),
+        _runOneTurn: async (_s: AgentSession, input: unknown, emit: (event: unknown) => void) => {
+          calls++
+          assert.equal(input, 'original')
+          if (progress) emit({ kind: 'block', block: { kind: 'text', text: 'partial' } })
+          if (calls === 1) throw new Error('PHANTOM_TURN: empty')
+        },
+      } as unknown as TurnRunnerHost
+      const run = runOneTurnWithRetry.call(host, session, 'original', () => {})
+      if (progress) await assert.rejects(run, /PHANTOM_TURN/)
+      else await run
+      assert.equal(calls, progress ? 1 : 2)
+    }
+  })
+
   it('multi-hop context watermark preserves a short follow-up but still resets an actually full window', async () => {
     for (const lastCallContextTokens of [120_000, 180_000]) {
       const session = makeFakeSession({
@@ -1275,6 +1316,7 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
         errorDetail?: string
         assistantText?: string
         preAdmissionRejected?: boolean
+        apiCalled?: boolean
       }>,
     ) => {
       let submitTurnCalls = 0
@@ -1337,7 +1379,7 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
             isError: spec.isError,
             errorDetail: spec.errorDetail,
             staleResumeId: false,
-            phantomSignals: { apiState: 'unknown' as const, skipReason: null },
+            phantomSignals: { apiState: spec.apiCalled ? 'called' : 'unknown', skipReason: null },
             ...(spec.preAdmissionRejected ? { preAdmissionRejected: true } : {}),
           }
           return {
@@ -1407,6 +1449,29 @@ describe('OCV5-841 Wave 2 T2 Blocker Counter-Examples (B2/B3/B4/B5/B6/B7/B8/B10/
         1,
         'recovered remote turn must produce strictly ONE unique terminal event across both attempts',
       )
+
+      for (const failure of [
+        { errorDetail: 'HTTP 429 Too Many Requests' },
+        { errorDetail: 'getaddrinfo ENOTFOUND model.invalid' },
+        { errorDetail: 'socket hang up', preAdmissionRejected: true },
+      ]) {
+        const retry = makeRemoteHarness([
+          { isError: true, ...failure },
+          { isError: false, assistantText: 'success' },
+        ])
+        await runOneTurnWithRetry.call(retry.host, retry.session, 'original question', () => {})
+        assert.deepEqual(retry.receivedInputs, ['original question', 'original question'])
+      }
+      for (const failure of [
+        { errorDetail: 'HTTP 429 Too Many Requests', assistantText: 'already started' },
+        { errorDetail: 'HTTP 429 Too Many Requests', apiCalled: true },
+        { errorDetail: 'socket hang up' },
+        { errorDetail: 'upstream timeout' },
+      ]) {
+        const blocked = makeRemoteHarness([{ isError: true, ...failure }])
+        await runOneTurnWithRetry.call(blocked.host, blocked.session, 'do not replay', () => {})
+        assert.equal(blocked.getCalls(), 1)
+      }
 
       // Case 2: Remote unknown / 503 / stream-dropped error -> real _runOneTurn MUST NOT retry!
       const unknownCase = makeRemoteHarness([

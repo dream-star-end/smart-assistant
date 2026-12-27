@@ -48,6 +48,10 @@ function createOpts(cwd: string): EngineCreateOpts {
 }
 
 describe('GrokAdapter', () => {
+  test('allows three minutes for cold first stdout before a resume fallback', () => {
+    assert.equal(_internals.FIRST_STDOUT_DEFAULT_MS, 180_000)
+  })
+
   test('runs official grok-build headless stream through an opaque route and reports exact cumulative usage', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'oc-grok-adapter-'))
     const fake = path.join(dir, 'fake-grok.cjs')

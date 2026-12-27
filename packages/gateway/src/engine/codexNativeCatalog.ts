@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
-import { open, readdir, realpath } from 'node:fs/promises'
+import { lstat, open, readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import type { CodexNativeCatalog, CodexNativeDetail, CodexNativePlugin, CodexNativeSkill } from '@openclaude/protocol'
 import type { CodexNativeRpc } from './codexNativeRpc.js'
@@ -39,7 +39,8 @@ async function readFileBounded(path: string, max: number): Promise<Buffer> {
   } finally { await fd.close() }
 }
 
-/** Fingerprint the reviewed local artifact, not just the display version. Never follow links. */
+/** Change detector for the reviewed local tree. Include inode and ctime for
+ * replacements and same-size edits with restored mtime. Never follow links. */
 async function fingerprint(root: string) {
   const hash = createHash('sha256')
   let count = 0
@@ -51,11 +52,14 @@ async function fingerprint(root: string) {
     for (const f of entries.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)) {
       if (++count > 5000) throw invalid()
       const path = join(dir, f.name)
+      if (f.isSymbolicLink()) continue
       if (f.isDirectory()) await walk(path, depth + 1)
       else if (f.isFile()) {
-        const data = await readFileBounded(path, remaining)
-        remaining -= data.length
-        hash.update(JSON.stringify([relative(root, path), data.length])).update(data)
+        const st = await lstat(path)
+        if (st.isSymbolicLink()) continue
+        if (!st.isFile() || st.size > remaining) throw invalid()
+        remaining -= st.size
+        hash.update(JSON.stringify([relative(root, path), st.size, st.mtimeMs, st.ctimeMs, st.dev, st.ino]))
       } else throw invalid()
     }
   }

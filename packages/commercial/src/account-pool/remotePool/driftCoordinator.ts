@@ -58,7 +58,7 @@ export {
   isRemoteProbeDigestMismatchError,
 } from './driftVerification.js'
 
-export const DEFAULT_MAX_PROBE_AGE_MS = 10 * 60_000
+export const DEFAULT_MAX_PROBE_AGE_MS = 30 * 60_000
 /**
  * Shared fail-closed v4 readiness verification used by both lane placement and offer gating.
  */

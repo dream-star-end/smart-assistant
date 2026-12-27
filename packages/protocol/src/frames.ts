@@ -1120,9 +1120,10 @@ export const OutboundError = Type.Object({
       (Object.keys(TURN_ERROR_TAXONOMY) as TurnErrorCode[]).map((c) => Type.Literal(c)),
     ),
   ),
-  /** Explicit server decision for a rejection that never entered a runner
-   * and cannot schedule automatic recovery. Manual retry semantics are unchanged. */
-  recoveryDisposition: Type.Optional(Type.Literal('terminal')),
+  /** Admission reason before normalization to a cross-client turn code. */
+  admissionCode: Type.Optional(Type.String({ pattern: '^[A-Z][A-Z0-9_]{0,63}$' })),
+  /** Retry eligibility does not itself authorize replay. */
+  recoveryDisposition: Type.Optional(Type.Union([Type.Literal('terminal'), Type.Literal('retryable')])),
   /** 简短人类文案,前端直接渲染。 */
   message: Type.String(),
   /** 折叠区「查看详情」内容。**不下发上游原始错误串**:原文只进服务端日志;

@@ -1,5 +1,6 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { accountDraftKey, readDraft, stageDraft, teardownComposerDrafts, writeDraft } from "../lib/composerDraft";
 import { SESSION_EXPIRED_MESSAGE, SESSION_SUPERSEDED_MESSAGE, useAuth } from './useAuth'
 
 // OCV5-636: the refresh cookie is shared by every tab, so a tab left on the signed-out landing
@@ -17,7 +18,15 @@ function signedInFetch() {
     : String(url) === '/api/me' ? reply({ user: { id: 'alice', role: 'user' } }) : reply({ ok: true }))
 }
 beforeEach(() => { localStorage.clear() })
-afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); localStorage.clear() })
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  teardownComposerDrafts();
+  localStorage.clear();
+  window.history.replaceState({}, "", "/");
+});
 
 it('a signed-out tab silently re-boots when another tab signs in', async () => {
   const fetcher = signedInFetch()
@@ -198,3 +207,95 @@ it('does not show session-expired error when boot refresh reports missing cookie
     getItemSpy.mockRestore()
   }
 })
+
+it.each(["alice", "bob"])("expiry keeps scoped drafts only for the returning owner: %s", async (id) => {
+  const fetcher = signedInFetch();
+  vi.stubGlobal("fetch", fetcher);
+  localStorage.setItem("oc_auth_hint", "1");
+  const view = renderHook(() => useAuth({ demo: false, initialUser: null, onClearAuth: vi.fn() }));
+  await waitFor(() => expect(view.result.current.authed).toBe(true));
+  const key = accountDraftKey("chat", "alice");
+  const staged = accountDraftKey("new", "alice");
+  writeDraft(key, "saved");
+  stageDraft(staged, "typing");
+  writeDraft("new", "anonymous");
+  localStorage.setItem("oc:blog-draft:alice", "blog");
+  const session = view.result.current.authRef.current;
+  act(() => { session.expire(session.snapshot().epoch); });
+  expect(view.result.current.auth).toBeNull();
+  expect(readDraft("new")).toBe("");
+  expect(readDraft(key)).toBe("saved");
+  expect(readDraft(staged)).toBe("typing");
+  expect(localStorage.getItem("oc:blog-draft:alice")).toBe("blog");
+  fetcher.mockImplementation(async url => String(url) === "/api/auth/refresh" ? refreshOk()
+    : reply({ user: { id, role: "user" } }));
+  hintSet();
+  await waitFor(() => expect(view.result.current.user?.id).toBe(id));
+  expect(readDraft(key)).toBe(id === "alice" ? "saved" : "");
+  expect(readDraft(staged)).toBe(id === "alice" ? "typing" : "");
+  expect(localStorage.getItem("oc:blog-draft:alice")).toBe(id === "alice" ? "blog" : null);
+  act(() => { view.result.current.logout(); });
+  expect(readDraft(key)).toBe("");
+  expect(readDraft(staged)).toBe("");
+  expect(localStorage.getItem("oc:blog-draft:alice")).toBeNull();
+});
+
+it("启动 401 后换号登录，清理无归属编辑稿与其他账号草稿，不误删新账号草稿", async () => {
+  localStorage.setItem("oc_auth_hint", "1");
+  localStorage.setItem("oc:blog-edit:42", "legacy edit");
+  localStorage.setItem("oc:blog-draft", "legacy");
+  localStorage.setItem("oc:blog-draft:alice", "alice blog");
+  localStorage.setItem("oc:blog-draft:bob", "bob blog");
+  writeDraft("alice:chat", "alice chat");
+  writeDraft("bob:new", "bob chat");
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>(async url => String(url) === "/api/auth/refresh" ? invalid()
+    : reply({ access_token: "bob-b", user: { id: "bob", role: "user" } })));
+  const view = renderHook(() => useAuth({ demo: false, initialUser: null, onClearAuth: vi.fn() }));
+  await waitFor(() => expect(view.result.current.authError).toBe(SESSION_EXPIRED_MESSAGE));
+  expect(readDraft("alice:chat")).toBe("alice chat");
+  await act(async () => { await view.result.current.login("fixture", "fixture", "fixture"); });
+  expect(view.result.current.user?.id).toBe("bob");
+  expect(readDraft("alice:chat")).toBe("");
+  expect(readDraft("bob:new")).toBe("bob chat");
+  for (const key of ["oc:blog-edit:42", "oc:blog-draft", "oc:blog-draft:alice"]) {
+    expect(localStorage.getItem(key)).toBeNull();
+  }
+  expect(localStorage.getItem("oc:blog-draft:bob")).toBe("bob blog");
+  expect(localStorage.getItem("oc:draft-owner")).toBe("bob");
+});
+
+it.each(["bob", "alice"])("过期后重挂载，经桌面 PKCE 接力登录 %s 时按持久化归属清理草稿", async (id) => {
+  const fetcher = signedInFetch();
+  vi.stubGlobal("fetch", fetcher);
+  localStorage.setItem("oc_auth_hint", "1");
+  const mount = () => renderHook(() => useAuth({ demo: false, initialUser: null, onClearAuth: vi.fn() }));
+  const first = mount();
+  await waitFor(() => expect(first.result.current.authed).toBe(true));
+  expect(localStorage.getItem("oc:draft-owner")).toBe("alice");
+  writeDraft("alice:chat", "chat");
+  localStorage.setItem("oc:blog-draft:alice", "blog");
+  localStorage.setItem("oc:blog-edit:42", "edit");
+  const session = first.result.current.authRef.current;
+  act(() => { session.expire(session.snapshot().epoch); });
+  first.unmount();
+  expect(localStorage.getItem("oc:draft-owner")).toBe("alice");
+  expect(localStorage.getItem("oc_auth_hint")).toBeNull();
+
+  window.history.replaceState({}, "", "/?native_login=1");
+  fetcher.mockImplementation(async url => String(url) === "/api/auth/refresh"
+    ? reply({ access_token: `${id}-new`, access_exp: 9999999999, remember: true })
+    : reply({ user: { id, role: "user" } }));
+  const second = mount();
+  await waitFor(() => expect(second.result.current.user?.id).toBe(id));
+  expect(window.location.search).toBe("");
+  expect(localStorage.getItem("oc:draft-owner")).toBe(id);
+  expect(readDraft("alice:chat")).toBe(id === "alice" ? "chat" : "");
+  expect(localStorage.getItem("oc:blog-draft:alice")).toBe(id === "alice" ? "blog" : null);
+  expect(localStorage.getItem("oc:blog-edit:42")).toBe(id === "alice" ? "edit" : null);
+
+  writeDraft("orphan:chat", "old");
+  act(() => { second.result.current.logout(); });
+  expect(readDraft("orphan:chat")).toBe("");
+  expect(localStorage.getItem("oc:draft-owner")).toBeNull();
+  expect(localStorage.getItem("oc:blog-edit:42")).toBeNull();
+});

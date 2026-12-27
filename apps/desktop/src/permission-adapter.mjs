@@ -27,8 +27,11 @@ export function permissionDecision({
   const securityOrigin = originOf(details.securityOrigin || '')
   if (securityOrigin && securityOrigin !== appOrigin) return 'deny'
 
+  // A fullscreen subframe must prove its own origin, not inherit the top URL.
+  if (permission === 'fullscreen' && mainFrameOrigin !== appOrigin) return 'deny'
   const requestingOrigin =
-    checkOrigin || details.requestingOrigin || originOf(details.requestingUrl || '')
+    checkOrigin || details.requestingOrigin || originOf(details.requestingUrl || '') ||
+    (permission === 'fullscreen' ? securityOrigin : '')
   const embeddingOrigin = details.embeddingOrigin || mainFrameOrigin
   const mediaTypes = details.mediaTypes || (details.mediaType ? [details.mediaType] : [])
   return classifyPermission({

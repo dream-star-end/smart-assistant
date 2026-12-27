@@ -117,12 +117,28 @@ describe('container preview upgrade authorization', () => {
   })
 })
 
+const appAuthHeaders = {
+  Authorization: 'Bearer app-token',
+  'Proxy-Authorization': 'Basic proxy-secret',
+  'X-Oc-V5-Secret': 'bridge-secret',
+  'X-OpenClaude-Internal': 'reserved',
+  'X-Oc-Internal': 'reserved',
+}
+
+function assertAppAuthHeaders(headers: IncomingHttpHeaders) {
+  assert.equal(headers.authorization, appAuthHeaders.Authorization)
+  for (const name of [
+    'proxy-authorization', 'x-oc-v5-secret', 'x-openclaude-internal', 'x-oc-internal',
+    CONTAINER_PREVIEW_ASSERTION_HEADER, CONTAINER_PREVIEW_TARGET_HEADER, CONTAINER_PREVIEW_VIEWPORT_HEADER,
+  ]) assert.equal(headers[name], undefined, name)
+}
+
 test('signed direct HTTP proxy injects the platform bridge and consumes assertions once', async () => {
   let seenHost = ''
-  let seenCookie = ''
+  let seenHeaders: IncomingHttpHeaders = {}
   const app = createServer((req, res) => {
     seenHost = req.headers.host ?? ''
-    seenCookie = req.headers.cookie ?? ''
+    seenHeaders = req.headers
     const html = '<!doctype html><html><head><title>native</title></head><body>ok</body></html>'
     res.writeHead(200, {
       'Content-Type': 'text/html; charset=utf-8',
@@ -154,9 +170,14 @@ test('signed direct HTTP proxy injects the platform bridge and consumes assertio
     [CONTAINER_PREVIEW_ASSERTION_HEADER]: assertion,
     [CONTAINER_PREVIEW_TARGET_HEADER]: targetUrl,
     [CONTAINER_PREVIEW_VIEWPORT_HEADER]: JSON.stringify(viewport),
+    ...appAuthHeaders,
     Cookie: '__Host-oc_preview=platform-secret; app_cookie=kept',
   }
   try {
+    const unsigned = await httpCall(gatewayAddress.port, CONTAINER_PREVIEW_DIRECT_PROXY_PATH, {
+      ...headers, [CONTAINER_PREVIEW_ASSERTION_HEADER]: '',
+    })
+    assert.equal(unsigned.status, 401)
     const response = await httpCall(
       gatewayAddress.port,
       CONTAINER_PREVIEW_DIRECT_PROXY_PATH,
@@ -170,7 +191,8 @@ test('signed direct HTTP proxy injects the platform bridge and consumes assertio
     assert.equal(response.headers.etag, undefined)
     assert.equal(Number(response.headers['content-length']), Buffer.byteLength(response.body))
     assert.equal(seenHost, `127.0.0.1:${appAddress.port}`)
-    assert.equal(seenCookie, 'app_cookie=kept')
+    assertAppAuthHeaders(seenHeaders)
+    assert.equal(seenHeaders.cookie, 'app_cookie=kept')
 
     const replay = await httpCall(gatewayAddress.port, CONTAINER_PREVIEW_DIRECT_PROXY_PATH, headers)
     assert.equal(replay.status, 401)
@@ -259,12 +281,12 @@ test('signed direct HTTP proxy tears down a streaming target when its downstream
 
 test('signed direct WebSocket proxy preserves HMR-style upgrades without leaking platform state', async () => {
   let seenOrigin = ''
-  let seenCookie = ''
+  let seenHeaders: IncomingHttpHeaders = {}
   const app = createServer()
   const appWss = new WebSocketServer({ server: app })
   appWss.on('connection', (socket, req) => {
     seenOrigin = req.headers.origin ?? ''
-    seenCookie = req.headers.cookie ?? ''
+    seenHeaders = req.headers
     socket.on('message', (data) => socket.send(`echo:${data.toString()}`))
   })
   await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve))
@@ -291,6 +313,7 @@ test('signed direct WebSocket proxy preserves HMR-style upgrades without leaking
         [CONTAINER_PREVIEW_ASSERTION_HEADER]: assertion,
         [CONTAINER_PREVIEW_TARGET_HEADER]: targetUrl,
         [CONTAINER_PREVIEW_VIEWPORT_HEADER]: JSON.stringify(viewport),
+        ...appAuthHeaders,
         Cookie: '__Host-oc_preview=platform-secret; hmr_cookie=kept',
         Origin: 'https://alpha-preview.trycloudflare.com',
       },
@@ -308,7 +331,8 @@ test('signed direct WebSocket proxy preserves HMR-style upgrades without leaking
     })
     assert.equal(echoed, 'echo:hot-update')
     assert.equal(seenOrigin, `http://127.0.0.1:${appAddress.port}`)
-    assert.equal(seenCookie, 'hmr_cookie=kept')
+    assertAppAuthHeaders(seenHeaders)
+    assert.equal(seenHeaders.cookie, 'hmr_cookie=kept')
   } finally {
     client.terminate()
     await handler.shutdown()

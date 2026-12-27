@@ -146,6 +146,8 @@ export interface AntigravityPlatformProjection {
   readOnlyGuard?: AntigravityReadOnlyGuardArtifacts | null
   /** Installed live ToolBroker PreToolUse hook metadata (when broker is active). */
   brokerHook?: AntigravityBrokerHookArtifacts | null
+  /** Exact LOCAL_TOOLS value baked into the installed Python guard. */
+  readonly localToolsAllowed?: boolean
   /** Synchronously revokes turn-scoped broker hook/MCP tokens and unlinks private cred files (B02). */
   revokeTurnTokens?: (() => void) | null
   /** Periodically renews turn-scoped broker tokens, CLI oauth expiry, and delegate-context HMAC token. */
@@ -748,6 +750,7 @@ function installAntigravityTurnHooks(
   dirs: { openClaudeHome: string; root: string; launchHome: string; configDir: string },
   readOnly: boolean,
   hermeticNoTools: boolean,
+  assistantOrchestrator: boolean,
 ) {
   const mode = hermeticNoTools ? 'hermetic_no_tools' : readOnly ? 'read_only' : 'normal'
   const binding = input.brokerHook !== undefined
@@ -763,7 +766,7 @@ function installAntigravityTurnHooks(
     sharedConfigDir: join(dirs.root, 'home', '.gemini', 'config'),
     credDir: join(dirs.openClaudeHome, 'tool-broker-runtime', 'turn-creds'),
     ensurePrivateDir: privateDir, sessionKey: input.sessionKey, gatewayPort: input.gatewayPort,
-    readOnly, hermeticNoTools, ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
+    readOnly, hermeticNoTools, assistantOrchestrator, ...(input.workspaceCwd ? { workspaceCwd: input.workspaceCwd } : {}),
     swarmPlaybookPolicy, sessionBrainDir, knownRootConvId: input.requestedConversationId ?? undefined,
     explicitBrokerHook: binding,
   })
@@ -831,7 +834,9 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
     const configDir = privateDir(join(launchHome, '.gemini', 'config'))
     scrubAntigravityCustomAgentDirs(launchHome, root)
     projectDisabledAuxiliarySwarmSkills(configDir)
-    const turnHooks = installAntigravityTurnHooks(input, { openClaudeHome, root, launchHome, configDir }, readOnly, hermeticNoTools)
+    const turnHooks = installAntigravityTurnHooks(
+      input, { openClaudeHome, root, launchHome, configDir }, readOnly, hermeticNoTools, assistantOrchestrator,
+    )
     revokeTurnTokens = turnHooks.revokeTurnTokens
     linkShared(join(stable, 'conversations'), join(cliDir, 'conversations'))
     linkShared(join(stable, 'bin'), join(cliDir, 'bin'))
@@ -914,7 +919,9 @@ export function projectAntigravityPlatform(input: AntigravityPlatformInput): Ant
       ...(hermeticNoTools ? { hermeticNoTools } : {}),
       ...(assistantOrchestrator ? { assistantOrchestrator: true } : {}),
       readOnlyGuard: turnHooks.readOnlyGuard,
-      ...(turnHooks.brokerHook ? { brokerHook: turnHooks.brokerHook } : {}),
+      ...(turnHooks.brokerHook ? {
+        brokerHook: turnHooks.brokerHook, localToolsAllowed: turnHooks.brokerHook.localToolsAllowed,
+      } : {}),
       ...(turnHooks.revokeTurnTokens ? { revokeTurnTokens: turnHooks.revokeTurnTokens } : {}),
       ...(turnHooks.renewBrokerTokens ? { renewBrokerTokens: turnHooks.renewBrokerTokens } : {}),
     }

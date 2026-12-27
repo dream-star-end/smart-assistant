@@ -182,6 +182,7 @@ function makeCcbLocalFallbackOption(
   return {
     prepareLocalFallbackTransport: (p: {
       readonly localExec: ResolvedTurnExecution;
+      readonly dropNativeOptions?: boolean
       readonly billingRequestId?: string;
       readonly authorityTurnId?: string;
     }) =>

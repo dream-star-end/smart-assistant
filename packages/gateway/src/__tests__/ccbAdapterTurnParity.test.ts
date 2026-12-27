@@ -95,6 +95,15 @@ function makeAdapter(): { adapter: CcbAdapter; runner: FakeCcbRunner } {
   return { adapter, runner };
 }
 
+test('CCB compares the effective launch effort env, but restarts for model and MCP changes', () => {
+  const { adapter } = makeAdapter()
+  const changes = { modelChanged: false, effortChanged: true, toolsetsChanged: false, nextEffort: '' }
+  assert.equal(adapter.needsRestartForConfigChange(changes), false)
+  assert.equal(adapter.needsRestartForConfigChange({ ...changes, nextEffort: 'high' }), true)
+  assert.equal(adapter.needsRestartForConfigChange({ ...changes, modelChanged: true }), true)
+  assert.equal(adapter.needsRestartForConfigChange({ ...changes, toolsetsChanged: true }), true)
+})
+
 function makeTotals(seed = 0) {
   return { totalCostUSD: seed, turns: 0, _lastCcbCumulativeCost: seed };
 }

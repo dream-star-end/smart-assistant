@@ -503,6 +503,8 @@ test('Antigravity PreToolUse broker hook installs 65s guard on normal/readOnly/h
       assert.equal(hooksJson[ANTIGRAVITY_BROKER_HOOK_GROUP]!.PreToolUse[0]!.matcher, '.*')
       assert.equal(hooksJson[ANTIGRAVITY_BROKER_HOOK_GROUP]!.PreToolUse[0]!.hooks[0]!.timeout, 65)
 
+      // A custom policy even in normal mode must still go through the broker.
+      assert.match(readFileSync(normalProj.brokerHook.guardScriptPath, 'utf8'), /LOCAL_TOOLS = False/)
       // Live normal hook: allows benign command, denies force push
       const allowNormal = await runCmd(normalProj.brokerHook.pythonBin, ['-I', '-B', normalProj.brokerHook.guardScriptPath], {
         input: JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'echo hello' } } }),
@@ -542,10 +544,23 @@ test('Antigravity PreToolUse broker hook installs 65s guard on normal/readOnly/h
         brokerUrl: 'http://127.0.0.1:1',
         hookToken: 'octh1.dummy.sig',
       })
-      const failClosed = await runCmd(badHook.pythonBin, ['-I', '-B', badHook.guardScriptPath], {
-        input: JSON.stringify({ toolCall: { name: 'read_file', args: {} } }),
+      for (const name of ['read_file', 'list_dir', 'find_by_name', 'grep_search', 'view_file',
+        'view_file_outline', 'view_code_item', 'post_message', 'read_board', 'swarm_wait', 'update_steps']) {
+        const res = await runCmd(badHook.pythonBin, ['-I', '-B', badHook.guardScriptPath], {
+          input: JSON.stringify({ toolCall: { name, args: {} } }),
+        })
+        assert.equal(JSON.parse(res.stdout).decision, 'allow', name)
+      }
+      const qualified = await runCmd(badHook.pythonBin, ['-I', '-B', badHook.guardScriptPath], {
+        input: JSON.stringify({ toolCall: { name: 'read_file', server: 'external', args: {} } }),
       })
-      assert.equal((JSON.parse(failClosed.stdout.trim()) as { decision: string }).decision, 'deny')
+      assert.equal(JSON.parse(qualified.stdout).decision, 'deny')
+      for (const name of ['write_file', 'run_command', 'read_url_content', 'call_mcp_tool', 'mcp__server__read_file', 'execute_extra_tool']) {
+        const res = await runCmd(badHook.pythonBin, ['-I', '-B', badHook.guardScriptPath], {
+          input: JSON.stringify({ toolCall: { name, args: {} } }),
+        })
+        assert.equal(JSON.parse(res.stdout).decision, 'deny', name)
+      }
     } finally {
       cleanupAntigravityLaunch(normalProj)
       cleanupAntigravityLaunch(roProj)
@@ -3674,6 +3689,8 @@ test('OCV5-936: PreToolUse Python guard and ToolBroker /hook-evaluate block defi
       assert.equal(res.code, 0, `hook stderr=${res.stderr}`)
       return JSON.parse(res.stdout.trim()) as { decision: string; reason?: string }
     }
+
+    assert.equal((await runPy(offlineHook, { toolCall: { name: 'read_file', args: {} } })).decision, 'deny')
 
     // 1. define_subagent is blocked locally (both normal and offline read_only) and via /hook-evaluate
     for (const hook of [normalHook, offlineHook]) {

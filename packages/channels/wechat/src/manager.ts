@@ -521,13 +521,29 @@ function sanitizeForWechat(s: string): string {
   return out
 }
 
-function splitText(text: string, max: number): string[] {
+export function splitText(text: string, max: number): string[] {
+  if (!Number.isSafeInteger(max) || max < 1) throw new RangeError('invalid text chunk size')
   const out: string[] = []
-  let buf = text
-  while (buf.length > max) {
-    out.push(buf.slice(0, max))
-    buf = buf.slice(max)
+  let start = 0
+  while (text.length - start > max) {
+    let end = start + max
+    // Prefer a natural boundary in the latter half, avoiding tiny sends.
+    let space = -1
+    for (let i = end - 1; i >= start + Math.floor(max / 2); i--) {
+      if (text[i] === '\n') {
+        end = i + 1
+        space = -1
+        break
+      }
+      if (space < 0 && /\s/.test(text[i]!)) space = i + 1
+    }
+    if (space > 0) end = space
+    if (/[\uD800-\uDBFF]/.test(text[end - 1]!) && /[\uDC00-\uDFFF]/.test(text[end]!)) {
+      end += end - start === 1 ? 1 : -1
+    }
+    out.push(text.slice(start, end))
+    start = end
   }
-  if (buf) out.push(buf)
+  if (start < text.length) out.push(text.slice(start))
   return out
 }

@@ -308,7 +308,7 @@ export function setPublicSiteSecurityHeaders(res: ServerResponse, noIndex = fals
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none')
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
   if (noIndex) res.setHeader('X-Robots-Tag', 'noindex, nofollow')
 }
 

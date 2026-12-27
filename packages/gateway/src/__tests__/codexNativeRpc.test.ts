@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import childProcess, { type SpawnOptions } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { PassThrough } from 'node:stream'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { handleCodexNative } from '../codexNativeHandler.js'
+import { PassThrough, Readable } from 'node:stream'
 import { test, type TestContext } from 'node:test'
 import { withCodexNativeRpc, type CodexNativeRpc } from '../engine/codexNativeRpc.js'
 
@@ -112,4 +114,30 @@ test('rejects an unresponsive peer at the deadline', async t => {
   const { child } = peer(t, () => { t.mock.timers.tick(20_001) })
   await assert.rejects(withCodexNativeRpc(cwd, rpc => rpc('skills/list', {})), /TIMEOUT/)
   assert.equal(child.stdin.writableEnded, true)
+})
+
+test('a pending POST excludes only another POST, not a connections GET', async t => {
+  let entered!: () => void
+  const started = new Promise<void>(resolve => { entered = resolve })
+  const writer = peer(t, () => entered())
+  async function request(method: 'POST' | 'GET') {
+    const body = { confirmed: true, action: 'skill', id: 'a'.repeat(64), enabled: false }
+    const req = Object.assign(Readable.from([JSON.stringify(body)]), {
+      method, headers: { 'content-type': 'application/json' },
+      url: method === 'POST' ? '/api/codex-native' : '/api/codex-native?view=connections',
+    })
+    const res = { end() {} } as unknown as ServerResponse
+    await handleCodexNative(req as unknown as IncomingMessage, res)
+    return res.statusCode
+  }
+  const pending = request('POST')
+  try {
+    await started
+    assert.equal(await request('POST'), 409)
+    peer(t, ({ id }, output) => output.write(`${JSON.stringify({ id, result: { data: [] } })}\n`))
+    assert.equal(await request('GET'), 200)
+  } finally {
+    writer.child.emit('close')
+    await pending
+  }
 })

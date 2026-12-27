@@ -22,7 +22,7 @@ import {
   type ModelCatalogEntry,
   type ModelCatalogPricing,
 } from "../../billing/modelCatalog.js";
-import type { PreCheckRedis } from "../../billing/preCheck.js";
+import { estimateMaxCost, type PreCheckRedis } from '../../billing/preCheck.js'
 import type { PricingCache } from "../../billing/pricing.js";
 import {
   PgLogicalModelBindingStore,
@@ -973,8 +973,10 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
     };
 
     const sqlLog: string[] = [];
+    const journal: Array<{ serviceTier?: string; billingPricing: { multiplier: string } }> = []
+    const prechecks: bigint[] = []
     const mockPgPool = {
-      query: async (sql: string) => {
+      query: async (sql: string, params: unknown[] = []) => {
         const norm = sql.replace(/\s+/g, " ").trim();
         sqlLog.push(norm);
         if (norm.includes("FROM agent_cost_overrides")) {
@@ -984,6 +986,7 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
           return { rows: [], rowCount: 0 };
         }
         if (norm.startsWith("INSERT INTO request_finalize_journal")) {
+          journal.push(JSON.parse(String(params[3])))
           return { rows: [{ request_id: "codex-req" }], rowCount: 1 };
         }
         if (norm.startsWith("UPDATE request_finalize_journal")) {
@@ -1022,7 +1025,7 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
     const expiredCodexTokens: string[] = [];
     const expiredAgyTokens: string[] = [];
 
-    const codexPrepared = await prepareBridgeLocalFallbackTransport({
+    const codexContext: Parameters<typeof prepareBridgeLocalFallbackTransport>[0] = {
       localExec: codexExec,
       billingRequestId: "abcdef0123456789abcdef0123456789",
       authorityTurnId: "turn-codex-fb-1",
@@ -1043,6 +1046,7 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
       pgPool: mockPgPool,
       preCheckRedis: mockPreCheckRedis,
       preCheckWithCostFn: async (redis, input) => {
+        prechecks.push(input.maxCost)
         const res = await redis.atomicReserve({
           userId: input.userId,
           requestId: input.requestId,
@@ -1087,8 +1091,8 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
       catalogSnapshot: snapshot,
       isCleaned: () => false,
       log: null,
-    });
-
+    }
+    const codexPrepared = await prepareBridgeLocalFallbackTransport(codexContext)
     assert.ok(codexPrepared !== null);
     assert.equal(codexPrepared.billingRequestId, "abcdef0123456789abcdef0123456789");
     assert.equal(codexPrepared.extraFrameFields.requestId, "abcdef0123456789abcdef0123456789");
@@ -1105,6 +1109,25 @@ describe("userChatBridgeRemotePoolSeal — Codex & Antigravity local fallback + 
     assert.deepEqual(expiredCodexTokens, ["codex-tok-1"]);
     assert.ok(redisReleases >= 1);
     assert.ok(sqlLog.some((s) => s.startsWith("UPDATE request_finalize_journal")));
+
+    // Same captured fast request: only a non-downgraded turn may reserve and journal 2×.
+    for (const dropNativeOptions of [true, false]) {
+      const prepared = await prepareBridgeLocalFallbackTransport({
+        ...codexContext,
+        billingRequestId: dropNativeOptions ? '1'.repeat(32) : '2'.repeat(32),
+        containerHasCodexSpeedTiers: true,
+        enrichedParsed: { ...codexContext.enrichedParsed, serviceTier: 'fast' },
+        dropNativeOptions,
+      })
+      assert.ok(prepared)
+      const tier = dropNativeOptions ? undefined : 'fast'
+      const multiplier = dropNativeOptions ? '1.000' : '2.000'
+      assert.equal(prepared.extraFrameFields.serviceTier, tier)
+      assert.equal(journal.at(-1)?.serviceTier, tier)
+      assert.equal(journal.at(-1)?.billingPricing.multiplier, multiplier)
+      assert.equal(prechecks.at(-1), estimateMaxCost(64_000, { ...codexExec.pricing, multiplier }))
+      await prepared.compensate('commit_failed')
+    }
 
     // Antigravity: zero balance fails closed
     const agyExec = {

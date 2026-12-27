@@ -48,16 +48,15 @@ describe('automatic turn recovery policy', () => {
   it('classifies every frontend-visible retryable code into automatic recovery or an explicit unsafe transport/admission exclusion', () => {
     const explicitUnsafe = new Set([
       'session_persist_unavailable', // no durable user-row/tape authority
-      'durable_dispatch_unavailable', // bind fence failed; retry mints a new dispatch
       'conn_kicked', // connection lifecycle owns reconnect, not turn replay
       'bad_sequence', // requires exact sync before any new dispatch
       'codex_turn_busy', // another turn owns the session; FIFO lifecycle owns it
       'codex_billing', // billing admission result is not a model continuation proof
       'prompt_privacy_unavailable', // pre-submit privacy gate, no automatic turn replay
       'session_compact_in_progress', // rejected before runner admission; only explicit retry is safe
-      'project_context_unavailable', // held before dispatch until the master answers; user retries
       'platform_credential_expired', // OCV5-556: replay reuses the dead launch credential; the next message gets a fresh one
       'box_capacity_held', // OCV5-649: refused before any model call; recovery only waits on the same held slot
+      'project_context_unavailable', // held turn card requires explicit user Continue after project context reloads
     ])
     const actual = Object.entries(TURN_ERROR_TAXONOMY)
       .filter(([, semantics]) =>
@@ -78,6 +77,7 @@ describe('automatic turn recovery policy', () => {
       'idle_timeout',
       'liveness_timeout',
       'err_container_timeout',
+      'durable_dispatch_unavailable',
     ]) {
       assert.equal(supportsAutomaticTurnRecovery(code), true, code)
     }
@@ -85,7 +85,9 @@ describe('automatic turn recovery policy', () => {
       'antigravity_start_observation_failed',
       'auth_error',
       'platform_credential_expired',
+      'session_compact_in_progress',
       'box_capacity_held',
+      'project_context_unavailable',
       'insufficient_credits',
       'context_too_long',
       'bad_request',
@@ -94,7 +96,6 @@ describe('automatic turn recovery policy', () => {
       'session_persist_unavailable',
       'session_deleted',
       'new_session_required',
-      'durable_dispatch_unavailable',
       'model_not_available',
       'model_config_changed_retry_turn',
       'codex_billing',
@@ -495,6 +496,17 @@ describe('shouldReplayOriginalAfterEmptyExecution', () => {
       errorCode: 'engine_error',
       records: [{ role: 'runtime-event', text: '{"type":"tool_use","name":"Bash"}' }],
     }), false)
+    const prose = 'Example JSON: {"type":"tool_use","status":"pending","outcome":"unknown"}'
+    assert.equal(shouldReplayOriginalAfterEmptyExecution({
+      errorCode: 'engine_error',
+      records: [{ role: 'runtime-event', text: prose }],
+    }), true)
+    assert.equal(assessTurnRecoveryTape([{ role: 'assistant', text: prose }]).checkpointSafe, true)
+    for (const payload of [{ type: 'tool_use' }, { status: 'pending' }, { outcome: 'unknown' }]) {
+      assert.equal(assessTurnRecoveryTape([{ role: 'runtime-event', payload }]).checkpointSafe, false)
+    }
+    assert.equal(turnErrorSemantics('antigravity_start_observation_failed').cta, 'retry')
+    assert.equal(turnErrorSemantics('remote_disallowed_item').cta, 'none')
   })
 
   it('does not replay runner-loss, a recovery child, or a turn that already billed output', () => {

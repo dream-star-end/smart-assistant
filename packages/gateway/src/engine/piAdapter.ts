@@ -893,6 +893,21 @@ export class PiEngineAdapter extends EventEmitter implements EngineAdapter {
     this.rpc.fingerprint = null
   }
 
+  needsRestartForConfigChange(changes: {
+    modelChanged: boolean
+    toolsetsChanged: boolean
+    effortChanged: boolean
+    prevEffort?: string
+    nextEffort?: string
+    prevModel?: string
+    nextModel?: string
+  }): boolean {
+    const previous = changes.prevModel?.trim() || DEFAULT_PI_ENGINE_MODEL
+    const next = changes.nextModel?.trim() || DEFAULT_PI_ENGINE_MODEL
+    return changes.toolsetsChanged || (changes.modelChanged && previous !== next) ||
+      (changes.effortChanged && normalizePiEffort(changes.prevEffort) !== normalizePiEffort(changes.nextEffort))
+  }
+
   setModel(model: string | undefined): void {
     if (model !== this.currentModel) this.preheatGeneration += 1
     this.currentModel = model

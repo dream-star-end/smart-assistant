@@ -281,7 +281,8 @@ function matchesSensitiveWritePattern(candidatePath) {
     if (hasSegmentSequence(segments, seq)) return true
   }
   const base = segments[segments.length - 1]
-  if (base === '.env' || base.startsWith('.env.')) return true
+  // matchesSensitiveCredentialPattern already rejects .env and non-template suffixes.
+  if (base === '.env.') return true
   if (SENSITIVE_WRITE_KEY_EXTS.some((ext) => base.endsWith(ext) && base.length > ext.length)) {
     return true
   }
@@ -331,7 +332,7 @@ function isSensitiveOutsideWorkspace(candidatePath, workspaceRoots, { platform =
   return isSensitiveCredentialPath(candidatePath, { platform })
 }
 
-function extractShellArgs(command) {
+function extractShellArgs(command, { platform = process.platform } = {}) {
   const raw = String(command || '').trim()
   if (!raw) return []
   const args = []
@@ -342,7 +343,7 @@ function extractShellArgs(command) {
     if (quote) {
       if (ch === quote) {
         quote = ''
-      } else if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
+      } else if (ch === '\\' && quote === '"' && ['"', '\\', '$', '`'].includes(raw[i + 1])) {
         i += 1
         cur += raw[i]
       } else {
@@ -350,9 +351,9 @@ function extractShellArgs(command) {
       }
     } else if (ch === '\'' || ch === '"') {
       quote = ch
-    } else if (ch === '\\' && i + 1 < raw.length && raw[i + 1] === ' ') {
+    } else if (ch === '\\' && i + 1 < raw.length && (platform !== 'win32' || raw[i + 1] === ' ')) {
       i += 1
-      cur += ' '
+      cur += raw[i]
     } else if (/\s/.test(ch)) {
       if (cur.length > 0) {
         args.push(cur)
@@ -363,13 +364,15 @@ function extractShellArgs(command) {
     }
   }
   if (cur.length > 0) args.push(cur)
+  // An ambiguous option cannot be matched reliably against the flag denylist.
+  if (args.some((arg) => arg.startsWith('-') && arg.includes('\\'))) return []
   return args
 }
 
 function readonlyBashTargetsSensitiveCredential(command, workspaceRoots, { platform = process.platform } = {}) {
-  const segments = splitSafeAndChain(command) || [String(command || '')]
+  const segments = splitSafeAndChain(command, true)?.flatMap((segment) => segment.split('|')) || [String(command || '')]
   for (const segment of segments) {
-    const args = extractShellArgs(segment)
+    const args = extractShellArgs(segment, { platform })
     if (args.length <= 1) continue
     for (let i = 1; i < args.length; i += 1) {
       const arg = args[i]
@@ -491,16 +494,18 @@ function hasForbiddenShellMeta(command) {
 /**
  * Split a command on top-level `&&` only when free of all forbidden shell
  * metacharacters (`|`, `;`, `` ` ``, `$`, `<`, `>`, `(`, `)`, `\n`, `\r`) and
- * free of lone `&` background operators. Returns `null` on any unsafe syntax.
+ * free of lone `&` background operators. Only the readonly classifier opts in
+ * to retaining pipelines for separate, strict validation of every filter.
  */
-export function splitSafeAndChain(command) {
+export function splitSafeAndChain(command, allowReadPipes = false) {
   const raw = String(command || '')
-  if (!raw.trim() || hasForbiddenShellMeta(raw)) return null
+  if (!raw.trim() || hasForbiddenShellMeta(allowReadPipes ? raw.replaceAll('|', ' ') : raw)) return null
   const segments = []
   let current = ''
   let quote = ''
   for (let i = 0; i < raw.length; i += 1) {
     const ch = raw[i]
+    if (ch === '|' && (quote || raw[i - 1] === '\\')) return null
     if (quote) {
       if (ch === '\\' && quote === '"' && i + 1 < raw.length) {
         current += ch + raw[i + 1]
@@ -509,6 +514,14 @@ export function splitSafeAndChain(command) {
         if (ch === quote) quote = ''
         current += ch
       }
+      continue
+    }
+    if (ch === '#' && (i === 0 || /\s/.test(raw[i - 1]))) return null
+    if (ch === '\\') {
+      // Never let an escaped quote change where a command boundary is seen.
+      if (i + 1 >= raw.length || /["'|&;#`$<>()]/.test(raw[i + 1])) return null
+      current += ch + raw[i + 1]
+      i += 1
       continue
     }
     if (ch === '\'' || ch === '"') {
@@ -624,14 +637,25 @@ function isReadonlyGitRemote(tokens) {
   return sub === '-v' || sub === '--verbose' || sub === 'show' || sub === 'get-url'
 }
 
-function isSingleReadonlyBash(segment) {
-  const trimmed = String(segment || '').replace(/\s+/g, ' ').trim()
-  if (!trimmed) return false
-  const tokens = tokenize(trimmed)
+function isSingleReadonlyBash(segment, workspaceRoots, platform) {
+  const tokens = extractShellArgs(segment, { platform })
   if (!tokens.length) return false
   const cmd = tokens[0].toLowerCase().replace(/\.exe$/i, '')
   if (cmd === 'git') {
     if (hasGitOutputRedirect(tokens)) return false
+    let index = 1
+    let changedDir = false
+    while (tokens[index] === '--no-pager' || tokens[index] === '-C') {
+      if (tokens[index++] === '--no-pager') continue
+      const dir = tokens[index++]
+      // Do not resolve multiple relative -C options against the wrong base.
+      if (changedDir || !dir || !workspaceRoots.length || /["']{2}/.test(segment)) return false
+      if (/^[-~]|[*?%{}\[\]]/.test(dir) || (platform !== 'win32' && dir.includes('\\'))) return false
+      if (!isPathWithinWorkspace(workspaceRoots[0], dir, { platform })) return false
+      if (!resolveCandidateInsideWorkspace(dir, workspaceRoots, { platform })) return false
+      changedDir = true
+    }
+    tokens.splice(1, index - 1)
     const sub = (tokens[1] || '').toLowerCase()
     if (sub === 'branch') return isReadonlyGitBranch(tokens)
     if (sub === 'tag') return isReadonlyGitTag(tokens)
@@ -649,10 +673,42 @@ function isSingleReadonlyBash(segment) {
   return READONLY_BASH_COMMANDS.includes(cmd)
 }
 
-export function isReadonlyBash(command) {
-  const segments = splitSafeAndChain(command)
+// Only stdin filters: no file operands (uniq can write its second operand),
+// output flags, temporary directory overrides or external helper programs.
+function isReadonlyFilter(stage, platform) {
+  const [cmd, ...args] = extractShellArgs(stage, { platform })
+  switch (cmd) {
+    case 'head':
+    case 'tail':
+      return args.length === 0 || (args.length === 1 && /^-(?:[nc])?\d+$/.test(args[0])) ||
+        (args.length === 2 && /^-[nc]$/.test(args[0]) && /^\d+$/.test(args[1]))
+    case 'wc':
+      return args.every((arg) => /^-[clLmw]+$/.test(arg))
+    case 'sort':
+      return args.every((arg) => /^-[bdfghinrstuV]+$/.test(arg))
+    case 'uniq':
+      return args.every((arg) => /^-[cdiu]+$/.test(arg))
+    case 'cut':
+      for (let i = 0; i < args.length; i++) {
+        const flag = args[i].slice(0, 2)
+        const value = args[i].slice(2) || args[++i]
+        if (!value || (flag === '-d' ? value.length !== 1 : !/^-[bcf]$/.test(flag) || !/^[\d,-]+$/.test(value))) {
+          return false
+        }
+      }
+      return true
+    default:
+      return false
+  }
+}
+
+export function isReadonlyBash(command, workspaceRoots = [], { platform = process.platform } = {}) {
+  const segments = splitSafeAndChain(command, true)
   if (!segments) return false
-  return segments.every((segment) => isSingleReadonlyBash(segment))
+  return segments.every((segment) => {
+    const [source, ...filters] = segment.split('|')
+    return isSingleReadonlyBash(source, workspaceRoots, platform) && filters.every((stage) => isReadonlyFilter(stage, platform))
+  })
 }
 
 function resolveCandidateInsideWorkspace(rawArg, workspaceRoots, { platform = process.platform } = {}) {
@@ -690,7 +746,7 @@ function isSafeWorkspaceMkdir(args, workspaceRoots, { platform = process.platfor
 }
 
 function isSafeWorkspaceDevCommand(segment, workspaceRoots, { platform = process.platform } = {}) {
-  const args = extractShellArgs(segment)
+  const args = extractShellArgs(segment, { platform })
   if (!args.length) return false
   const cmd = args[0].toLowerCase().replace(/\.exe$/i, '')
 
@@ -787,7 +843,7 @@ export function isSafeWorkspaceBash(command, workspaceRoots, { platform = proces
     const tokens = tokenize(seg)
     if (classifyShellDestructive(seg.toLowerCase(), tokens)) return false
     if (readonlyBashTargetsSensitiveCredential(seg, workspaceRoots, { platform })) return false
-    if (!isSingleReadonlyBash(seg) && !isSafeWorkspaceDevCommand(seg, workspaceRoots, { platform })) {
+    if (!isSingleReadonlyBash(seg, workspaceRoots, platform) && !isSafeWorkspaceDevCommand(seg, workspaceRoots, { platform })) {
       return false
     }
   }
@@ -839,7 +895,10 @@ export function classifyDestructiveOp({ kind, detail = {}, command, platform = p
     const expandedTarget = expandHomeShorthand(targetPath, { platform })
     const inside = isPathWithinAnyWorkspace(workspaceRoots, expandedTarget, { platform })
     if (!inside) return denyResult('workspace-escape')
-    if (isSensitiveWritePath(expandedTarget, { platform })) {
+    // Resolve relative targets under the authorized workspace, not the app's cwd.
+    const pathApi = platform === 'win32' ? path.win32 : path.posix
+    const absoluteTarget = pathApi.resolve(workspaceRoots[0], expandedTarget)
+    if (isSensitiveWritePath(expandedTarget, { platform }) || isSensitiveWritePath(absoluteTarget, { platform })) {
       return denyResult('sensitive-credential')
     }
     return allowResult('workspace-write', { readOnly: false })
@@ -862,7 +921,7 @@ export function classifyDestructiveOp({ kind, detail = {}, command, platform = p
 
   const looksLikeShell = writeKind === 'bash' || writeKind === 'shell' || Boolean(command || detail.command)
   const effectiveCommand = command || detail.command || ''
-  if (looksLikeShell && isReadonlyBash(effectiveCommand)) {
+  if (looksLikeShell && isReadonlyBash(effectiveCommand, workspaceRoots, { platform })) {
     if (readonlyBashTargetsSensitiveCredential(effectiveCommand, workspaceRoots, { platform })) {
       return denyResult('sensitive-credential')
     }

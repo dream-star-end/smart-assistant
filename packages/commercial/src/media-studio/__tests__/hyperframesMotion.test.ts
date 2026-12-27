@@ -98,6 +98,16 @@ describe('Apache-2.0 HyperFrames motion graphics module (OCV5-1606)', () => {
     assert.match(built.html, /&lt;\/script&gt;&lt;img src=x onerror=&quot;alert\(&#39;xss&#39;\)&quot;&gt;/)
   })
 
+  test('motion templates and renderer accept the same 50/60 fps canvases as compose', () => {
+    for (const fps of [50, 60] as const) {
+      for (const [width, height] of [[2160, 3840], [1080, 1350], [900, 1200], [800, 600], [2520, 1080]] as const) {
+        const valid = validateMotionOverlaySpec({ template: 'title_card', title: 'Test', durationSec: 4, width, height, fps })
+        assert.equal(valid.fps, fps)
+      }
+      assert.ok(buildHyperframesCliArgs('render', { fps }).includes(String(fps)))
+    }
+  })
+
   test('validateMotionOverlaySpec rejects out-of-range duration, fps, resolution, safeAreaPct, and empty titles', () => {
     const base = {
       template: 'title_card' as const,
@@ -114,8 +124,12 @@ describe('Apache-2.0 HyperFrames motion graphics module (OCV5-1606)', () => {
     assert.throws(() => validateMotionOverlaySpec({ ...base, title: '   ' }), MotionSpecError)
     assert.throws(() => validateMotionOverlaySpec({ ...base, durationSec: 0.2 }), MotionSpecError)
     assert.throws(() => validateMotionOverlaySpec({ ...base, durationSec: 35 }), MotionSpecError)
-    assert.throws(() => validateMotionOverlaySpec({ ...base, fps: 60 }), MotionSpecError)
-    assert.throws(() => validateMotionOverlaySpec({ ...base, width: 800, height: 600 }), MotionSpecError)
+    assert.throws(() => validateMotionOverlaySpec({ ...base, fps: 48 }), MotionSpecError)
+    assert.doesNotThrow(() => validateMotionOverlaySpec({ ...base, width: 64, height: 64 }))
+    for (const [width, height] of [[2, 2], [32, 18]] as const) {
+      assert.throws(() => validateMotionOverlaySpec({ ...base, width, height }), MotionSpecError)
+    }
+    assert.throws(() => validateMotionOverlaySpec({ ...base, width: 801, height: 600 }), MotionSpecError)
     assert.throws(() => validateMotionOverlaySpec({ ...base, safeAreaPct: 30 }), MotionSpecError)
     assert.throws(
       () => validateMotionOverlaySpec({ ...base, template: 'unknown' as 'title_card' }),

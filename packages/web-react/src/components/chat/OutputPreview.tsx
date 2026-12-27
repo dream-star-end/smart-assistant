@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../lib/chat/download";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Markdown } from "../../hooks/sharedRenderers";
-import { wrapSandboxHtml } from "../embedCsp";
+import { HtmlPreview } from "../HtmlEmbed";
 import {
   CODE_HIGHLIGHT_MAX_CHARS,
   TEXT_PREVIEW_CHUNK_BYTES,
@@ -297,8 +297,6 @@ function Notice({
   );
 }
 
-const FRAME_CLASS = "block h-[min(68vh,640px)] w-full border-0 bg-white";
-
 function ChunkBanner({
   meta,
   onLoadMore,
@@ -408,16 +406,7 @@ function TextBody({
     );
   }
   if (view === "preview" && kind === "html") {
-    // sandbox 不含 allow-same-origin:取不到父页 cookie / storage;CSP 放在第 0 个字节,模型的代码改不掉。
-    return (
-      <iframe
-        sandbox="allow-scripts"
-        srcDoc={wrapSandboxHtml(text)}
-        title={`${name} 预览`}
-        className={FRAME_CLASS}
-        data-testid="output-preview-frame"
-      />
-    );
+    return <HtmlPreview key={path} code={text} fileSrc={path} outputName={name} />;
   }
   const meta = classifyDeliverable(path, text);
   if (

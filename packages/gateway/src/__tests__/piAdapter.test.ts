@@ -1900,3 +1900,13 @@ describe('PiAdapter & piPlatform', () => {
     }
   })
 })
+
+it('Pi normalizes effort aliases before deciding whether to restart RPC', () => {
+  const changes = { modelChanged: false, effortChanged: true, toolsetsChanged: false, prevEffort: 'med', nextEffort: 'medium' }
+  assert.equal(PiAdapter.prototype.needsRestartForConfigChange(changes), false)
+  assert.equal(PiAdapter.prototype.needsRestartForConfigChange({
+    ...changes, modelChanged: true, prevModel: ' pi-gemini-4-neon ', nextModel: 'pi-gemini-4-neon',
+  }), false)
+  assert.equal(PiAdapter.prototype.needsRestartForConfigChange({ ...changes, nextEffort: 'high' }), true)
+  assert.equal(PiAdapter.prototype.needsRestartForConfigChange({ ...changes, toolsetsChanged: true }), true)
+})

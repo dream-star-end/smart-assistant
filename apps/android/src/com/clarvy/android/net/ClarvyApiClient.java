@@ -366,6 +366,11 @@ public final class ClarvyApiClient {
         return refreshTokenBlockingInternal(failedAccessToken);
     }
 
+    private static boolean isTerminalRefreshError(String code) {
+        return "INVALID_REFRESH".equals(code) || "TOKEN_REVOKED".equals(code)
+                || "ACCOUNT_DISABLED".equals(code) || "VALIDATION".equals(code);
+    }
+
     private boolean refreshTokenBlockingInternal(String failedAccessToken) {
         synchronized (refreshLock) {
             String currentAccess = store.getAccessToken();
@@ -405,7 +410,7 @@ public final class ClarvyApiClient {
                     return false;
                 }
 
-                if (resp.statusCode == 401) {
+                if (resp.statusCode >= 400 && resp.statusCode < 500) {
                     ParsedError err = parseError(resp);
                     if ("REFRESH_RACE".equalsIgnoreCase(err.code)) {
                         // Do NOT clear auth on REFRESH_RACE (45s grace period)
@@ -418,9 +423,10 @@ public final class ClarvyApiClient {
                                 && afterAccess.length() > 0
                                 && !afterAccess.equals(failedAccessToken);
                     }
-                    if ("INVALID_REFRESH".equalsIgnoreCase(err.code) || err.code.length() == 0 || resp.statusCode == 401) {
+                    // Non-JSON errors have a synthetic HTTP_* code. Never evict a newer login.
+                    if (isTerminalRefreshError(err.code) && refreshToken.equals(store.getRefreshToken())) {
                         store.clearAuth();
-                        notifyAuthExpired(err.message.length() > 0 ? err.message : HumanCopy.friendlyError(401, "INVALID_REFRESH", ""));
+                        notifyAuthExpired(err.message.length() > 0 ? err.message : HumanCopy.friendlyError(resp.statusCode, err.code, ""));
                     }
                     return false;
                 }

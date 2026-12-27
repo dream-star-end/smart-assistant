@@ -2,7 +2,7 @@
  * htmlpreview 无缝嵌入(OCV5-361 G361f)。模型写的单文件 HTML 直接长在回答里:没有标题栏、
  * 高度随内容、跟随明暗主题;操作(源码 / 下载 / 全屏)收在下方一行,桌面悬停时出现,触屏常显。
  *
- * 安全边界不变:iframe 只有 `sandbox="allow-scripts"`(不同源)。注入内容见 ./embedDoc.ts。
+ * 安全边界不变:iframe 只有 `sandbox="allow-scripts allow-downloads"`(不同源)。注入内容见 ./embedDoc.ts。
  * 父页只接受来自本 iframe、且带本次挂载 token 的消息;iframe 被导航到别的页面时停止运行。
  */
 import * as Dialog from "@radix-ui/react-dialog";
@@ -26,7 +26,7 @@ const DEFAULT_H = 360;
 /** 流式中片段停止变化多久后当作写完(没有 </html> 收尾的片段)。 */
 const SETTLE_MS = 1500;
 /** 第一次 load 后多久还没收到本页引导脚本的 ready,就当作已被导航到别处。 */
-const READY_GRACE_MS = 1500;
+const READY_GRACE_MS = 4000; // limit-registered: web.html-embed-ready-grace
 /** 生成目录里的 .html 文件:超过这个大小只给下载卡。 */
 export const HTML_FILE_MAX_BYTES = 2 * 1024 * 1024;
 
@@ -94,7 +94,12 @@ function triggerDownload(href: string, name: string) {
 const actionBtn =
   "inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-faint outline-none hover:bg-hover hover:text-fg focus-visible:ring-2 focus-visible:ring-ring [@media(hover:none)]:min-h-11 [@media(hover:none)]:min-w-11 [@media(hover:none)]:justify-center";
 
-export function HtmlPreview({ code, live, fileSrc }: { code: string; live?: boolean; fileSrc?: string }) {
+export function HtmlPreview({ code, live, fileSrc, outputName }: {
+  code: string;
+  live?: boolean;
+  fileSrc?: string;
+  outputName?: string;
+}) {
   const [view, setView] = useState<"preview" | "source">("preview");
   const [full, setFull] = useState(false);
   const [committed, setCommitted] = useState<string | null>(() => (!live || looksComplete(code) ? code : null));
@@ -265,10 +270,11 @@ export function HtmlPreview({ code, live, fileSrc }: { code: string; live?: bool
             <iframe
               key={frameKey}
               ref={setFrame}
-              sandbox="allow-scripts"
+              sandbox="allow-scripts allow-downloads"
               referrerPolicy="no-referrer"
               srcDoc={srcDoc}
-              title="交互内容"
+              title={outputName ? `${outputName} 预览` : "交互内容"}
+              data-testid={outputName ? "output-preview-frame" : undefined}
               onLoad={onFrameLoad}
               className="block h-full w-full border-0 bg-transparent"
             />
@@ -320,7 +326,7 @@ export function HtmlPreview({ code, live, fileSrc }: { code: string; live?: bool
             <iframe
               key={frameKey}
               ref={setFullFrame}
-              sandbox="allow-scripts"
+              sandbox="allow-scripts allow-downloads"
               referrerPolicy="no-referrer"
               srcDoc={srcDoc}
               title="交互内容(全屏)"
@@ -345,9 +351,28 @@ export function HtmlPreview({ code, live, fileSrc }: { code: string; live?: bool
 
 /** 页面里引用了相对路径资源(./app.js、img/a.png)的 HTML 文件,单独嵌进来会缺东西 —— 只给下载卡。 */
 export function isSelfContainedHtml(text: string): boolean {
-  return !/\s(?:src|href)\s*=\s*["'](?!https?:|data:|blob:|#|mailto:|tel:|javascript:)[^"']+["']/i.test(
-    text.replace(/<a\s[^>]*>/gi, ""),
-  );
+  const relative = (value: string) => !!value && !/^(?:https?:|data:|blob:|#|mailto:|tel:|javascript:)/i.test(value);
+  const icon = /^(?:shortcut\s+)?icon$/i;
+  if (typeof DOMParser !== "undefined") {
+    // Parse into inert template content, not the host document or a live resource loader.
+    const template = new DOMParser().parseFromString("<template></template>", "text/html").querySelector("template")!;
+    template.innerHTML = text;
+    const resources = "script[src], img[src], audio[src], video[src], source[src], iframe[src], embed[src], track[src], input[src], link[href], image[href], use[href]";
+    for (const el of Array.from(template.content.querySelectorAll(resources))) {
+      if (el.localName === "link" && icon.test(el.getAttribute("rel")?.trim() ?? "")) continue;
+      if (relative((el.getAttribute("src") ?? el.getAttribute("href") ?? "").trim())) return false;
+    }
+    return true;
+  }
+  // 非浏览器环境保留 script 开标签，跳过注释和原始文本内容。
+  const markup = text.replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/(<(script|style)\b[^>]*>)[\s\S]*?<\/\2\s*>/gi, "$1");
+  for (const [tag] of markup.matchAll(/<(?:script|img|audio|video|source|iframe|embed|track|input|link|image|use)\b[^>]*>/gi)) {
+    if (/^<link\b/i.test(tag) && /\srel\s*=\s*(?:["']\s*(?:shortcut\s+)?icon\s*["']|icon(?=\s|>))/i.test(tag)) continue;
+    const attr = /\s(?:src|href)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
+    if (attr && relative((attr[1] ?? attr[2] ?? attr[3] ?? "").trim())) return false;
+  }
+  return true;
 }
 
 /** 回答里写出的生成目录 .html 文件:自包含的直接嵌入,下面保留下载卡。 */

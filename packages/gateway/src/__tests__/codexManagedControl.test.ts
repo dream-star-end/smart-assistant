@@ -47,7 +47,16 @@ test('effective managed config, no ignored snake_case, missing, async, mismatche
     assert.equal(managedSpawnVerified(version, command, cwd, requirements,
       { data: [{ cwd, hooks: [{ ...hook, ...delta }] }] }), false)
   }
-  assert.equal(managedSpawnVerified(version + '-untested', command, cwd, requirements, listing), false)
+  for (const v of ['0.177.2', '0.176.99', '0.180.0-untested', '0.180', '00.178.1']) {
+    assert.equal(managedSpawnVerified(v, command, cwd, requirements, listing), false)
+  }
+  const extra = { matcher: 'another_tool', hooks: [rule] }
+  const mixed = { hooks: { PreToolUse: [extra, ...requirements.hooks.PreToolUse] } }
+  for (const v of ['0.177.4', '0.178.0', '0.181.0+build.1', '1.0.0']) {
+    assert.ok(managedSpawnVerified(v, command, cwd, mixed, { data: [{ cwd: '/other', hooks: [hook] }, ...listing.data] }))
+  }
+  assert.equal(managedSpawnVerified(version, command, cwd,
+    { hooks: { PreToolUse: [{ matcher, hooks: [rule, rule] }] } }, listing), false)
   assert.equal(managedSpawnVerified(version, command, cwd, requirements, { data: [{ cwd, hooks: [
     hook, { ...hook, matcher: 'another_tool', source: 'user' },
   ] }] }), true)

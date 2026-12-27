@@ -7,7 +7,6 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ChatMessage } from "../lib/chat/model";
 import { InspectorPanel, InspectorPanelContent, computeDynamicPaneMaxWidth } from "./InspectorPanel";
-import { wrapSandboxHtml } from "./embedCsp";
 import { prefetchMarkdownImpl } from "./Markdown";
 import { preloadToolBody } from "./tool/lazyToolBody";
 import { loadBeforeAll } from "../test/moduleLoad";
@@ -95,8 +94,8 @@ describe("产出页", () => {
     await outputsReady();
     expect(screen.getByTestId("outputs-hero-name")).toHaveTextContent("index.html");
     const frame = await screen.findByTestId("output-preview-frame");
-    expect(frame).toHaveAttribute("sandbox", "allow-scripts");
-    expect(frame.getAttribute("srcdoc")).toBe(wrapSandboxHtml("<h1>Hello world</h1>\n"));
+    expect(frame).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
+    expect(frame.getAttribute("srcdoc")).toContain("<h1>Hello world</h1>\n");
     // 与聊天里的 HTML 嵌入同一份 CSP,且排在模型代码之前
     expect(frame.getAttribute("srcdoc")).toMatch(/^<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src 'none'/);
     expect(screen.getByTestId("outputs-hero-origin")).toHaveTextContent("内容来自会话记录");

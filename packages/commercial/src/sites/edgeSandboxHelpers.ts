@@ -9,8 +9,8 @@ import { validateApiResponseMeta, validateApiResultFrame } from './edgeSseStream
 import { SitesError } from './types.js'
 
 const SANDBOX_MAX_IPC_EXTRA_BYTES = 128 * 1024
-const SANDBOX_MAX_FETCHES_PER_INVOCATION = 8
-const SANDBOX_MAX_PG_CALLS_PER_INVOCATION = 32
+const SANDBOX_MAX_FETCHES_PER_INVOCATION = 16
+const SANDBOX_MAX_PG_CALLS_PER_INVOCATION = 64
 const SANDBOX_MAX_STDIO_LOG_BYTES = 16 * 1024
 const VALID_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
 export const SAFE_SITE_PAY_ORDER_NO_RE = /^[A-Za-z0-9_-]{1,64}$/
@@ -274,7 +274,7 @@ function dispatchFetchRequestFrame(
     cfg.sendToChild({
       type: 'fetch_res',
       id: reqId,
-      error: 'FETCH_QUOTA_EXCEEDED: max 8 outbound requests per API call',
+      error: `FETCH_QUOTA_EXCEEDED: max ${SANDBOX_MAX_FETCHES_PER_INVOCATION} outbound requests per API call`,
     })
     return true
   }
@@ -445,7 +445,7 @@ export function dispatchPgRequestFrame(
     cfg.sendToChild({
       type: 'pg_res',
       id: reqId,
-      error: 'PG_QUOTA_EXCEEDED: max 32 queries per API call',
+      error: `PG_QUOTA_EXCEEDED: max ${SANDBOX_MAX_PG_CALLS_PER_INVOCATION} queries per API call`,
     })
     return true
   }

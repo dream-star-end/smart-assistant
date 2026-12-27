@@ -2211,6 +2211,16 @@ function publicDownloads() {
   }))
 }
 
+function notifyDownloadBlocked(appOrigin, reason) {
+  const page = productWebContents
+  if (!page || page.isDestroyed() || !isPinnedOrigin(page.getURL(), appOrigin)) return
+  void page.executeJavaScript(
+    `window.dispatchEvent(new CustomEvent('clarvy:download-blocked', { detail: ${JSON.stringify(reason)} }))`,
+  ).catch(() => {
+    // The product view may be navigating away.
+  })
+}
+
 function installDownloadPolicy(desktopSession, appOrigin) {
   desktopSession.on('will-download', (event, item, webContents) => {
     const urlChain = item.getURLChain?.() ?? []
@@ -2221,6 +2231,7 @@ function installDownloadPolicy(desktopSession, appOrigin) {
       candidateUrls.every((targetUrl) => classifyDownload(targetUrl, appOrigin) === 'allow')
     if (!allowed) {
       event.preventDefault()
+      notifyDownloadBlocked(appOrigin, 'untrusted')
       return
     }
 
@@ -2241,6 +2252,7 @@ function installDownloadPolicy(desktopSession, appOrigin) {
       }) !== 1
     ) {
       event.preventDefault()
+      notifyDownloadBlocked(appOrigin, 'cancelled')
       return
     }
 

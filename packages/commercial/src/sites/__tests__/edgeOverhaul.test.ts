@@ -13,7 +13,7 @@ import {
   proxyControlPlaneStreamingPost,
   type SitesEdgeClient,
 } from '../edgeClient.js'
-import { resetEdgeHealthCacheForTest } from '../edgeHealthAndDbBackup.js'
+import { resetEdgeHealthCacheForTest, setPublicSiteSecurityHeaders } from '../edgeHealthAndDbBackup.js'
 import { EdgeLogsRing, redactLogMessage } from '../edgeLogsRing.js'
 import { EdgeRealtimeHub, REALTIME_MAX_WRITE_BUFFER_BYTES } from '../edgeRealtimeHub.js'
 import {
@@ -27,20 +27,108 @@ import {
   resolveBetterSqliteModulePath,
   resolveBwrapBinary,
 } from '../edgeSandbox.js'
-import { buildSandboxSpawnSpec } from '../edgeSandboxHelpers.js'
+import { buildSandboxSpawnSpec, createSandboxIpcSession } from '../edgeSandboxHelpers.js'
 import { createSitesEdgeServer } from '../edgeServer.js'
 import {
   SITE_DB_MAX_BACKUP_BYTES,
   SITE_DB_MAX_DATA_BYTES,
   SITE_DB_MAX_PAGE_COUNT,
   assertReadOnlySiteSql,
+  assertSafeSiteSql,
   isInternalCronApiPath,
   resolveRouteDefaultTimeoutMs,
   sanitizeSiteSetCookies,
   stripPlatformCookies,
 } from '../edgeSharedTypes.js'
-import { SANDBOX_CHILD_SCRIPT, formatSseFrame as formatEdgeSseFrame } from '../edgeSseStream.js'
-import { SitesError, encodeSiteBundle, hashSitePassword } from '../types.js'
+import { SANDBOX_CHILD_SCRIPT, applySiteApiResponseHeaders, formatSseFrame as formatEdgeSseFrame } from '../edgeSseStream.js'
+import { SitesError, encodeSiteBundle, hashSitePassword, normalizeRelativeAssetPath, validateEnvVarKey } from '../types.js'
+
+test('site env templates and app database URLs are allowed, real secrets and runtime keys are not', () => {
+  assert.equal(validateEnvVarKey('DATABASE_URL'), 'DATABASE_URL')
+  for (const key of ['NODE_OPTIONS', 'OC_SITES_EDGE_SECRET']) assert.throws(() => validateEnvVarKey(key), SitesError)
+  for (const path of ['.env.example', 'web/.env.sample', '.env.template']) {
+    assert.equal(normalizeRelativeAssetPath(path), path)
+  }
+  for (const path of ['.env', 'web/.env.local', '.env.production', '.env.sample.bak']) {
+    assert.throws(() => normalizeRelativeAssetPath(path), SitesError)
+  }
+})
+
+test('public pages, API and SSE preserve opener for OAuth popups', () => {
+  const headers = new Map<string, string>()
+  const res = {
+    setHeader: (k: string, v: string) => headers.set(k, v),
+    hasHeader: (k: string) => headers.has(k),
+  } as unknown as ServerResponse
+  setPublicSiteSecurityHeaders(res)
+  assert.equal(headers.get('Cross-Origin-Opener-Policy'), 'same-origin-allow-popups')
+  for (const isSse of [false, true]) {
+    headers.clear()
+    applySiteApiResponseHeaders(res, { status: 200, headers: {}, setCookies: [] },
+      { isProtected: false, isHttps: true, noIndex: false, isSse })
+    assert.equal(headers.get('Cross-Origin-Opener-Policy'), 'same-origin-allow-popups')
+  }
+})
+
+test('sandbox admits 16 fetches and 64 PG queries, then rejects each independently', () => {
+  const errors: unknown[] = []
+  let fetches = 0
+  let queries = 0
+  const session = createSandboxIpcSession({
+    slug: 'quota-test', mode: 'api', startedAt: Date.now(), initialDeadlineMs: Date.now() + 15_000,
+    maxFrameBytes: 1024, maxResponseBytes: 1024, allowPrivateFetch: false,
+    edgeSecret: 'test', siteId: '1', controlPlaneOrigin: 'https://example.org',
+    fetchAbortSignal: new AbortController().signal, isSettled: () => false,
+    scheduleTimeout: () => {}, finishResolve: () => {}, finishReject: err => { throw err },
+    sendToChild: frame => { if (frame.error) errors.push(frame.error) },
+    executeAiChat: () => {},
+    executeFetch: async ({ url }) => {
+      fetches += 1
+      return { ok: true, status: 200, statusText: 'OK', url, redirected: false, headers: {}, bodyBase64: '' }
+    },
+    executeSitePg: () => { queries += 1 },
+  })
+  for (const [type, count] of [['fetch_req', 17], ['pg_req', 65]] as const) {
+    for (let id = 1; id <= count; id++) {
+      const raw = Buffer.from(JSON.stringify({ type, id, op: 'query', sql: 'SELECT 1', url: 'https://example.org' }))
+      const size = Buffer.alloc(4)
+      size.writeUInt32BE(raw.length)
+      session.onData(Buffer.concat([size, raw]))
+    }
+  }
+  assert.equal(fetches, 16)
+  assert.equal(queries, 64)
+  assert.deepEqual(errors, ['FETCH_QUOTA_EXCEEDED: max 16 outbound requests per API call',
+    'PG_QUOTA_EXCEEDED: max 64 queries per API call'])
+})
+
+const invalidPragmas = [
+  'PRAGMA "main".synchronous = OFF',
+  'PRAGMA "synchronous" = OFF',
+  'PRAGMA [synchronous] = OFF',
+  'PRAGMA [user_version] = 999',
+  'PRAGMA `user_version` = 999',
+  'PRAGMA temp.user_version',
+  'PRAGMA main . synchronous /* comment */ (OFF)',
+  'PRAGMA main.user_version; PRAGMA [user_version] = 999',
+]
+
+test('SQL allows REPLACE() and safe metadata inspection, not writes or unsafe PRAGMAs', () => {
+  for (const sql of ["SELECT REPLACE('abc', 'a', 'x')", 'PRAGMA user_version', 'PRAGMA index_list(items)',
+    'PRAGMA index_info(idx)', 'PRAGMA foreign_key_list(items)', 'PRAGMA table_xinfo(items)',
+    'PRAGMA synchronous', 'PRAGMA integrity_check', 'PRAGMA MAIN . user_version;',
+    'PRAGMA /* comment */ main.table_xinfo("items")']) {
+    assert.doesNotThrow(() => assertReadOnlySiteSql(sql))
+  }
+  for (const sql of [...invalidPragmas, 'PRAGMA writable_schema', 'PRAGMA trusted_schema', 'PRAGMA synchronous=OFF', 'PRAGMA user_version(1)', 'VACUUM INTO "x.db"',
+    'ATTACH DATABASE "a.db" AS aux', 'SELECT load_extension("evil")']) {
+    assert.throws(() => assertSafeSiteSql(sql), SitesError)
+  }
+  for (const sql of ['WITH c AS (SELECT 1) REPLACE /* comment */ INTO t SELECT * FROM c',
+    'PRAGMA user_version=2', 'PRAGMA synchronous(OFF)', 'PRAGMA query_only=0']) {
+    assert.throws(() => assertReadOnlySiteSql(sql), SitesError)
+  }
+})
 
 const EDGE_SECRET = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
 
@@ -294,7 +382,7 @@ describe('edge overhaul: sandbox, SEO/SPA, cookies, SSE, logs, DB readonly+backu
       rel()
     }
 
-    assert.equal(resolveRouteDefaultTimeoutMs('/api/notes'), 8_000)
+    assert.equal(resolveRouteDefaultTimeoutMs('/api/notes'), 15_000)
     assert.equal(resolveRouteDefaultTimeoutMs('/api/ai/chat'), 60_000)
     assert.equal(resolveRouteDefaultTimeoutMs('/api/__cron/refresh'), 60_000)
     assert.equal(resolveRouteDefaultTimeoutMs('/api/notes', 120_000), 60_000)
@@ -864,6 +952,13 @@ export default async function handler(ctx) {
       body: { ok: true },
     };
   }
+  if (ctx.req.pathname === '/api/pragma-check') {
+    const blocked = ${JSON.stringify(invalidPragmas)}.map(sql => {
+      try { ctx.db.exec(sql); return false; }
+      catch (err) { return err.message.startsWith('SQL_FORBIDDEN:'); }
+    });
+    return ctx.json({ blocked, version: ctx.db.get('PRAGMA main.user_version').user_version });
+  }
   if (ctx.req.pathname === '/api/__cron/refresh') {
     ctx.db.exec('CREATE TABLE IF NOT EXISTS cron_runs (id INTEGER PRIMARY KEY AUTOINCREMENT, job TEXT)');
     ctx.db.run('INSERT INTO cron_runs (job) VALUES (?)', [ctx.req.headers['x-oc-site-cron-job-id'] || 'none']);
@@ -908,6 +1003,10 @@ export default async function handler(ctx) {
     const cronRes = await edgeClient.invokeSiteCron!({ slug: 'fs-overhaul', path: '/api/__cron/refresh', jobId: 'job-42' })
     assert.equal(cronRes.status, 200)
     assert.match(cronRes.bodyPreview, /"cronHeader":"1"/)
+
+    const check = await edgeReq({ port: edgePort, path: '/api/pragma-check', host: 'fs-overhaul.congjianai.com' })
+    assert.equal(check.status, 200)
+    assert.deepEqual(JSON.parse(check.text), { blocked: invalidPragmas.map(() => true), version: 0 })
 
     const roQuery = await edgeClient.executeDbSql({ slug: 'fs-overhaul', sql: 'SELECT job FROM cron_runs', readOnly: true })
     assert.equal(roQuery.rowCount, 1)

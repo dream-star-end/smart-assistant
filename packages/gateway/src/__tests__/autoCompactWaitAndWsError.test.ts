@@ -484,7 +484,7 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
 
   it('(d) wsConnection emits structured outbound.error with peer + clientMessageId on unhandled inbound.message throw, and preserves legacy error frame otherwise', async () => {
     const fenced = new Set<string>()
-    let busy = true
+    let rejection: Error = Object.assign(new Error(), { code: 'SESSION_COMPACT_IN_PROGRESS' })
     const host = {
       _shuttingDown: false,
       _bridgeConnections: new WeakSet<WebSocket>(),
@@ -503,10 +503,7 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
       _consumeFrameAuthority: () => true,
       _consumeDispatchAuthority: () => true,
       _dispatchAdmittedClientTurn: async () => {
-        if (!busy) throw new Error('unexpected fault')
-        throw Object.assign(new Error('SESSION_COMPACT_IN_PROGRESS'), {
-          code: 'SESSION_COMPACT_IN_PROGRESS',
-        })
+        throw rejection
       },
       log: {
         info: () => {},
@@ -564,7 +561,7 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
       assert.equal(errFrame.code, 'session_compact_in_progress')
       assert.match(String(errFrame.message), /正在整理长对话/)
       assert.equal((errFrame.userError as { retryable: boolean }).retryable, true)
-      assert.equal(errFrame.recoveryDisposition, 'terminal')
+      assert.equal(errFrame.recoveryDisposition, 'retryable')
       assert.equal(errFrame.isFinal, false)
       assert.equal(typeof errFrame.message, 'string')
       assert.equal(
@@ -573,7 +570,33 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
         'outbound.error emitted by wsConnection catch must satisfy protocol OutboundError schema',
       )
 
-      busy = false
+      for (const [reason, code, disposition] of [
+        ['SYSTEM_INTERRUPT', 'system_interrupt', 'terminal'],
+        ['DURABLE_DISPATCH_UNAVAILABLE', 'durable_dispatch_unavailable', 'retryable'],
+        ['RUNTIME_RECYCLE_DRAINING', 'admission_restart_unexecuted', 'retryable'],
+        ['MODEL_SWITCH_IN_PROGRESS', 'model_config_changed_retry_turn', 'retryable'],
+        ['MODEL_SWITCH_EXPIRED', 'model_not_available', 'terminal'],
+        ['COMPAT_CONFIG_CONFLICT', 'model_config_changed_retry_turn', 'terminal'],
+        ['CODEX_PERSISTENT_UNAVAILABLE', 'model_not_available', 'terminal'],
+        ['CC5_BACKEND_SCOPE_CHANGED', 'new_session_required', 'terminal'],
+      ] as const) {
+        rejection = reason === 'RUNTIME_RECYCLE_DRAINING'
+          ? Object.assign(new Error('PRIVATE'), { code: reason })
+          : new Error(`${reason}: PRIVATE`)
+        const response = nextFrame()
+        client.send(JSON.stringify({
+          type: 'inbound.message', channel: 'webchat', peer: { id: 'peer-codex-1', kind: 'dm' },
+          clientMessageId: `msg-${reason}`, content: { text: 'hello' },
+        }))
+        const frame = await response
+        assert.equal(Value.Check(OutboundError, frame), true)
+        assert.equal(frame.code, code)
+        assert.equal(frame.admissionCode, reason)
+        assert.equal(frame.recoveryDisposition, disposition)
+        assert.equal((frame.userError as { retryable: boolean }).retryable, disposition === 'retryable')
+        assert.doesNotMatch(JSON.stringify(frame), /PRIVATE/)
+      }
+      rejection = new Error('unexpected fault')
       const unexpected = nextFrame()
       client.send(JSON.stringify({
         type: 'inbound.message', channel: 'webchat', peer: { id: 'peer-codex-1', kind: 'dm' },

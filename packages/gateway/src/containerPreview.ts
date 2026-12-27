@@ -491,7 +491,7 @@ const DIRECT_INTERNAL_HEADERS = new Set([
   CONTAINER_PREVIEW_ASSERTION_HEADER,
   CONTAINER_PREVIEW_TARGET_HEADER,
   CONTAINER_PREVIEW_VIEWPORT_HEADER,
-  'authorization',
+  // Authorization belongs to the app; the bridge authenticates with its signed assertion.
   'proxy-authorization',
   'x-oc-v5-secret',
 ])

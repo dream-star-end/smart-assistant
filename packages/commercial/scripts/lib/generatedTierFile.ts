@@ -86,7 +86,6 @@ function matches(s: Stats, f: GeneratedCandidate, moved = false) {
     s.ino === f.ino &&
     s.size === f.size &&
     s.mtimeMs === f.mtimeMs &&
-    s.atimeMs === f.atimeMs &&
     (moved || s.ctimeMs === f.ctimeMs)
   )
 }

@@ -6,7 +6,7 @@
  * authoritative `evaluateSystemPolicy` gate:
  *   1. §4.1 prohibited agent effects fail closed (`FORBIDDEN`, 0 business/external side effects);
  *   2. Real-time ACL + 10-field `admissionSnapshot` narrowing + `writeControls` domain/op circuit breakers;
- *   3. Risk-tier floor >= `'medium'` (P0 forbids static `'low'` direct-apply escape);
+ *   3. Only explicitly allowlisted reversible self-service operations may use direct apply;
  *   4. Marks `wrappedByLegacyWriteGate: true` for mechanical inventory/test verification.
  */
 import type { SystemActionRiskTier } from '@openclaude/protocol'
@@ -45,7 +45,7 @@ export interface LegacyWriteGateOptions {
   readonly resolveOperationMeta?: (
     op: SystemOperation,
     args: unknown,
-    effectiveTier: 'medium' | 'high',
+    effectiveTier: SystemActionRiskTier,
   ) => Partial<PolicyOperationMeta>
   readonly evaluatePolicy?: typeof evaluateSystemPolicy
 }
@@ -53,13 +53,23 @@ export interface LegacyWriteGateOptions {
 export interface LegacyWriteGatedOperation extends SystemOperation {
   readonly wrappedByLegacyWriteGate: true
   readonly policyId: string
-  readonly riskTier: 'medium' | 'high'
+  readonly riskTier: SystemActionRiskTier
 }
 
-/** Floor any legacy write risk tier to at least `'medium'` (never `'low'`). */
+const DIRECT_LEGACY_WRITES = new Set([
+  'notifications.mark-read',
+  'sessions.archive.update',
+  'sessions.project.move',
+  'projects.create',
+  'projects.update',
+  'projects.restore',
+])
+
 export function enforceMinimumLegacyRiskTier(
   tier: SystemActionRiskTier | undefined,
-): 'medium' | 'high' {
+  operationId?: string,
+): SystemActionRiskTier {
+  if (tier === 'low' && operationId && DIRECT_LEGACY_WRITES.has(operationId)) return 'low'
   return tier === 'high' ? 'high' : 'medium'
 }
 
@@ -124,14 +134,16 @@ export function wrapLegacyWriteOperation(
     return op
   }
 
-  const baseRiskTier = enforceMinimumLegacyRiskTier(op.riskTier)
+  const baseRiskTier = enforceMinimumLegacyRiskTier(op.riskTier, op.id)
+  const floorTier = (tier: SystemActionRiskTier): SystemActionRiskTier =>
+    baseRiskTier === 'high' ? 'high' : enforceMinimumLegacyRiskTier(tier, baseRiskTier === 'low' ? op.id : undefined)
   const evaluate = opts?.evaluatePolicy ?? evaluateSystemPolicy
   const policyId =
     typeof op.policyId === 'string' && op.policyId.trim().length > 0 ? op.policyId : op.id
 
-  const evaluateEffectiveTier = (actor: SystemActor, args: unknown): 'medium' | 'high' => {
+  const evaluateEffectiveTier = (actor: SystemActor, args: unknown): SystemActionRiskTier => {
     const rawTier = op.resolveRiskTier ? op.resolveRiskTier(actor, args) : baseRiskTier
-    return enforceMinimumLegacyRiskTier(rawTier)
+    return floorTier(rawTier)
   }
 
   const assertPolicy = async (
@@ -203,14 +215,14 @@ export function wrapLegacyWriteOperation(
     policyId,
     riskTier: baseRiskTier,
     ...(op.maxRiskTier !== undefined
-      ? { maxRiskTier: enforceMinimumLegacyRiskTier(op.maxRiskTier) }
+      ? { maxRiskTier: floorTier(op.maxRiskTier) }
       : {}),
     wrappedByLegacyWriteGate: true as const,
     resolveRiskTier: (actor, args) => evaluateEffectiveTier(actor, args),
     ...(op.resolveRiskTierAsync
       ? {
           resolveRiskTierAsync: async (actor, args) =>
-            enforceMinimumLegacyRiskTier(await op.resolveRiskTierAsync!(actor, args)),
+            floorTier(await op.resolveRiskTierAsync!(actor, args)),
         }
       : {}),
     authorize: async (actor, args) => {
@@ -224,7 +236,7 @@ export function wrapLegacyWriteOperation(
       if (prepared.preview.riskTier !== undefined) {
         const flooredTier = prepared.preview.destructive
           ? 'high'
-          : enforceMinimumLegacyRiskTier(prepared.preview.riskTier)
+          : floorTier(prepared.preview.riskTier)
         return {
           ...prepared,
           preview: {

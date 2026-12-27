@@ -436,6 +436,14 @@ describe("StudioWorkflowShell + StudioDirectorLive (OCV5-1378)", () => {
     fireEvent.click(screen.getByRole("button", { name: /时间轴精剪/ }));
     expect(screen.getByText("保存剪辑")).toBeInTheDocument();
     expect(screen.getByText("合成导出成片")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "720p" }));
+    fireEvent.click(screen.getByRole("button", { name: /工作流画布/ }));
+    expect(screen.getByRole("dialog", { name: "放弃未保存的剪辑？" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "取消" }));
+    expect(screen.getByTestId("studio-workspace")).toHaveAttribute("data-mode", "timeline");
+    fireEvent.click(screen.getByRole("button", { name: /工作流画布/ }));
+    fireEvent.click(screen.getByRole("button", { name: "放弃并返回" }));
+    await waitFor(() => expect(screen.getByTestId("studio-workspace")).toHaveAttribute("data-mode", "workflow"));
   });
 
   test("OCV5-1590: batch action stays disabled while distinguishing waiting nodes from running ones", () => {

@@ -1,5 +1,9 @@
 import type { ServerResponse } from 'node:http'
 import {
+  ALLOWED_PRAGMAS,
+  PRAGMA_TOKEN_RE,
+  READONLY_FORBIDDEN_KW_RE,
+  READONLY_PRAGMA_RE,
   type EdgeSseStartInfo,
   SITE_DB_MAX_BACKUP_BYTES,
   SITE_DB_MAX_DATA_BYTES,
@@ -96,7 +100,7 @@ export function applySiteApiResponseHeaders(
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
   res.setHeader('X-Permitted-Cross-Domain-Policies', 'none')
-  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin')
+  res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups')
   if (opts.noIndex) res.setHeader('X-Robots-Tag', 'noindex, nofollow')
   if (opts.isProtected) res.setHeader('Vary', 'Cookie')
   if (opts.isSse) {
@@ -209,6 +213,7 @@ function stripSqlChild(sql) {
   return stripped;
 }
 
+const allowedPragmas = new Set(${JSON.stringify([...ALLOWED_PRAGMAS])});
 function assertSafeSqlChild(sql) {
   if (typeof sql !== 'string' || !sql.trim()) throw new Error('SQL cannot be empty');
   if (sql.length > 64 * 1024) throw new Error('SQL exceeds 64 KiB');
@@ -216,12 +221,11 @@ function assertSafeSqlChild(sql) {
   if (/\\b(?:ATTACH|DETACH|LOAD_EXTENSION)\\b/i.test(stripped) || /\\bVACUUM\\b[\\s\\S]*\\bINTO\\b/i.test(stripped)) {
     throw new Error('SQL_FORBIDDEN: ATTACH/DETACH/LOAD_EXTENSION/VACUUM INTO is not allowed');
   }
-  const pragmaMatch = stripped.match(/\\bPRAGMA\\s+([A-Za-z0-9_.]+)/gi);
-  if (pragmaMatch) {
-    const allowed = new Set(['table_info', 'foreign_keys', 'journal_mode', 'busy_timeout', 'page_count', 'query_only']);
-    for (const m of pragmaMatch) {
-      const name = m.replace(/^PRAGMA\\s+/i, '').split('.').pop().toLowerCase();
-      if (!allowed.has(name)) throw new Error('SQL_FORBIDDEN: PRAGMA ' + name);
+  for (const [, rawName, delimiter] of stripped.matchAll(${PRAGMA_TOKEN_RE})) {
+    const name = rawName?.toLowerCase();
+    if (!name || !allowedPragmas.has(name)) throw new Error('SQL_FORBIDDEN: invalid PRAGMA');
+    if ((name === 'synchronous' || name === 'user_version') && (delimiter === '=' || delimiter === '(')) {
+      throw new Error('SQL_FORBIDDEN: read-only PRAGMA');
     }
   }
 }
@@ -231,8 +235,9 @@ function assertReadOnlySqlChild(sql) {
   const cleaned = stripSqlChild(sql).trim().replace(/;\\s*$/, '').trim();
   if (!cleaned) throw new Error('SQL cannot be empty');
   if (cleaned.includes(';')) throw new Error('SQL_READONLY_VIOLATION: multi-statement SQL is not allowed');
+  if (${READONLY_PRAGMA_RE}.test(cleaned)) return;
   if (!/^(?:SELECT|WITH|EXPLAIN)\\b/i.test(cleaned)) throw new Error('SQL_READONLY_VIOLATION: only SELECT / WITH / EXPLAIN queries are allowed');
-  if (/\\b(?:INSERT|UPDATE|DELETE|REPLACE|DROP|ALTER|CREATE|VACUUM|REINDEX|ANALYZE|PRAGMA|BEGIN|COMMIT|ROLLBACK|SAVEPOINT|RELEASE|ATTACH|DETACH|LOAD_EXTENSION)\\b/i.test(cleaned)) {
+  if (${READONLY_FORBIDDEN_KW_RE}.test(cleaned)) {
     throw new Error('SQL_READONLY_VIOLATION: write or PRAGMA statements are forbidden');
   }
 }

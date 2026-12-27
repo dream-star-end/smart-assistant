@@ -212,7 +212,7 @@ export function previewRequestHeaders(
   for (const [name, value] of Object.entries(incoming)) {
     if (value === undefined) continue
     const lower = name.toLowerCase()
-    if (lower === 'host' || lower === 'authorization' || lower === 'proxy-authorization') continue
+    if (lower === 'host' || lower === 'proxy-authorization') continue
     if (lower.startsWith('cf-') || lower.startsWith('x-forwarded-')) continue
     if (lower.startsWith('x-openclaude-') || lower.startsWith('x-oc-')) continue
     if (hop.has(lower) && !websocket) continue

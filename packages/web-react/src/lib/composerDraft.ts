@@ -29,28 +29,28 @@ export function isNewComposerDraftKey(key: string | undefined | null): boolean {
   return key === NEW_COMPOSER_DRAFT_KEY || !!key?.endsWith(`:${NEW_COMPOSER_DRAFT_KEY}`);
 }
 
-/**
- * Identity teardown: drop in-memory drafts and this account's persisted keys.
- * Unscoped `new` is deleted, never migrated to the next account. Token refresh
- * must not call this.
- */
-export function teardownComposerDrafts(accountId?: string | null): void {
-  volatileDrafts.clear();
-  pendingDrafts.clear();
-  try {
-    const id = accountId?.trim() ?? "";
-    const toRemove: string[] = [];
-    for (let i = 0; i < sessionStorage.length; i++) {
-      const k = sessionStorage.key(i);
-      if (!k || !k.startsWith(PREFIX)) continue;
-      const rest = k.slice(PREFIX.length);
-      if (rest === NEW_COMPOSER_DRAFT_KEY) toRemove.push(k);
-      if (id && (rest === id || rest.startsWith(`${id}:`))) toRemove.push(k);
+/** Keep only drafts scoped to the verified owner, including pending/oversized text. */
+export function purgeForeignComposerDrafts(accountId: string): void {
+  const id = accountId.trim();
+  const keep = (key: string) => !!id && key.startsWith(`${id}:`);
+  for (const drafts of [pendingDrafts, volatileDrafts]) {
+    for (const key of drafts.keys()) {
+      if (!keep(key)) drafts.delete(key);
     }
-    for (const k of toRemove) sessionStorage.removeItem(k);
-  } catch {
-    /* storage unavailable: volatile map already cleared */
   }
+  try {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const key = sessionStorage.key(i);
+      if (key?.startsWith(PREFIX) && !keep(key.slice(PREFIX.length))) sessionStorage.removeItem(key);
+    }
+  } catch {
+    /* storage unavailable: memory already filtered */
+  }
+}
+
+/** Explicit logout clears this tab, even when no prior UID is known. */
+export function teardownComposerDrafts(_accountId?: string | null): void {
+  purgeForeignComposerDrafts("");
 }
 
 export function stageDraft(key: string, text: string): void {

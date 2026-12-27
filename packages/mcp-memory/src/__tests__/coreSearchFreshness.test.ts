@@ -98,3 +98,32 @@ test('Core also checks the shared profile after ranking', async () => {
     await writeUserProfile('')
   }
 })
+
+test('crossing UTC midnight rechecks only actual expiry, not the calendar snapshot', async () => {
+  for (const expires of ['2027-01-01', '2026-12-31']) {
+    const agentId = `midnight-${expires}`
+    const dir = new MemoryDir(agentId)
+    mkdirSync(dir.dirPath(), { recursive: true })
+    const content = old.replace('type: user', `type: user\nexpires: ${expires}`)
+    assert.ok((await dir.write(file, content, null)).ok)
+    let day = '2026-12-31'
+    const result = await handleCoreSearch({
+      agentId, query: '如何排版', deep: true, get today() { return day },
+      hybridIndexOptions: { disableLocalModel: true },
+      semanticOptions: {
+        baseUrl: 'http://localhost', token: 'fixture',
+        async postImpl(_url, _token, body) {
+          day = '2027-01-01'
+          const ranked = JSON.parse(body).documents.map((d: { id: string }) => ({ id: d.id, score: 0.96 }))
+          return { statusCode: 200, body: JSON.stringify({ ok: true, ranked }) }
+        },
+      },
+    })
+    assert.equal(day, '2027-01-01')
+    if (day === expires) assert.match(result.content[0]!.text, /先举例子/)
+    else {
+      assert.equal(result.telemetry?.policyReason, 'core_source_changed')
+      assert.doesNotMatch(result.content[0]!.text, /先举例子/)
+    }
+  }
+})

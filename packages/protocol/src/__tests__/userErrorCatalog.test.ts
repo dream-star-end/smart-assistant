@@ -41,7 +41,7 @@ test('compaction admission rejection has an exact durable code and only an expli
   const frame = withUserError({
     type: 'outbound.error', channel: 'webchat', sessionKey: 'agent:main:webchat:dm:compact',
     peer: { id: 'compact', kind: 'dm' }, clientMessageId: 'm-compact',
-    code, message, recoveryDisposition: 'terminal', isFinal: false,
+    code, message, recoveryDisposition: 'retryable', isFinal: false,
   })
   assert.equal(Value.Check(OutboundError, frame), true)
   assert.equal(frame.userError?.message, message)

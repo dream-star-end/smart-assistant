@@ -84,8 +84,43 @@ export type ColdRehydrateOutcome =
   | { readonly status: 'miss' }
   | { readonly status: 'volume_missing'; readonly relPath: string }
   | { readonly status: 'blob_missing'; readonly relPath: string }
+  | { readonly status: 'transient_error'; readonly relPath: string }
   | { readonly status: 'integrity_error'; readonly relPath: string }
   | { readonly status: 'security_rejected'; readonly relPath: string; readonly reason: string }
+
+const transferCode = /^(?:RCLONE_(?:EXIT_\d{1,3}|TIMEOUT|IO)|UND_ERR_(?:CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET)|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ECONNABORTED|EPIPE|EAI_AGAIN|ENOTFOUND|EHOSTUNREACH|ENETUNREACH|EIO|TIMEOUT|NETWORK|RATE_LIMIT)$/
+
+// Never pass through raw transport errors (URLs, stderr, SQL and key paths).
+export function coldErrorCode(error: unknown): string {
+  const e = error as {
+    code?: unknown; name?: string; message?: string; status?: number; statusCode?: number
+    cause?: { code?: unknown }
+  }
+  const code = e?.code ?? e?.cause?.code
+  if (typeof code === 'string' && (transferCode.test(code) ||
+    /^(?:ENOENT|EACCES|ENOSPC|EEXIST|EPERM|ERR_INVALID_URL|\d{5})$/.test(code))) return code
+  const message = typeof e?.message === 'string' ? e.message : ''
+  const http = e?.status ?? e?.statusCode ?? /\bHTTP (\d{3})\b/i.exec(message)?.[1] ?? code
+  if ((typeof http === 'number' || typeof http === 'string') && /^[45]\d{2}$/.test(String(http)))
+    return `HTTP_${http}`
+  if (/authentication failed/i.test(message)) return 'AUTHENTICATION_FAILED'
+  if (/mismatch|integrity failure/i.test(message)) return 'DIGEST_MISMATCH'
+  if (/^Invalid (?:sealed file reference|cold object )/.test(message)) return 'INVALID_ENVELOPE'
+  if (/^Cold key /.test(message)) return 'INVALID_KEY_FILE'
+  if (e?.name === 'AbortError' || e?.name === 'TimeoutError' || /timeout|timed out/i.test(message)) return 'TIMEOUT'
+  if (/rate limit|too many requests|throttl/i.test(message)) return 'RATE_LIMIT'
+  if (/rclone|Drive (?:transfer|stream)/i.test(message)) return 'RCLONE_IO'
+  if (/network|fetch failed|socket hang up|temporarily unavailable|connection reset/i.test(message)) return 'NETWORK'
+  if (error instanceof SyntaxError) return 'INVALID_JSON'
+  return 'COLD_STORAGE_ERROR'
+}
+
+export function coldProxyFailure(status: ColdRehydrateOutcome['status']) {
+  if (status === 'transient_error')
+    return { status: 503, code: 'COLD_STORAGE_UNAVAILABLE', message: '文件恢复服务暂不可用，请稍后重试。' }
+  if (status === 'integrity_error')
+    return { status: 500, code: 'COLD_INTEGRITY_ERROR', message: '文件恢复校验失败，请联系管理员。' }
+}
 
 export interface ColdVolumeFileRehydrator {
   /** Internal container RPC. No legacy blobs or non-generated paths. */
@@ -403,7 +438,7 @@ async function markColdFileRehydratedBestEffort(
     log?.warn?.('cold_volume_file_mark_rehydrated_failed', {
       uid: uidStr,
       relPath,
-      error: (err as Error)?.message ?? String(err),
+      code: coldErrorCode(err),
     })
   }
 }
@@ -427,10 +462,12 @@ export function createColdVolumeFileRehydrator(
       return { status: 'security_rejected', relPath: row.rel_path, reason: 'INVALID_REL_PATH' }
     }
     if (!SHA256_HEX_RE.test(row.sha256)) {
+      log?.warn?.('cold_volume_file_invalid_metadata', { uid: uidStr, relPath, code: 'INVALID_SHA256' })
       return { status: 'integrity_error', relPath }
     }
     const expectedSize = Number(row.size_bytes)
     if (!Number.isSafeInteger(expectedSize) || expectedSize < 0) {
+      log?.warn?.('cold_volume_file_invalid_metadata', { uid: uidStr, relPath, code: 'INVALID_SIZE' })
       return { status: 'integrity_error', relPath }
     }
 
@@ -449,10 +486,10 @@ export function createColdVolumeFileRehydrator(
     })
     if (!parentCheck.ok) {
       if (parentCheck.code === 'volume_missing') {
-        log?.warn?.('cold_volume_file_rehydrate_volume_missing', { uid: uidStr, relPath })
+        log?.warn?.('cold_volume_file_rehydrate_volume_missing', { uid: uidStr, relPath, code: 'VOLUME_MISSING' })
         return { status: 'volume_missing', relPath }
       }
-      log?.warn?.('cold_volume_file_rehydrate_symlink_rejected', { uid: uidStr, relPath })
+      log?.warn?.('cold_volume_file_rehydrate_symlink_rejected', { uid: uidStr, relPath, code: 'SYMLINK_FORBIDDEN' })
       return { status: 'security_rejected', relPath, reason: 'COLD_REHYDRATE_SYMLINK_FORBIDDEN' }
     }
 
@@ -465,7 +502,7 @@ export function createColdVolumeFileRehydrator(
     }
     if (existingStat) {
       if (existingStat.isSymbolicLink() || !existingStat.isFile()) {
-        log?.warn?.('cold_volume_file_rehydrate_target_symlink_rejected', { uid: uidStr, relPath })
+        log?.warn?.('cold_volume_file_rehydrate_target_symlink_rejected', { uid: uidStr, relPath, code: 'SYMLINK_FORBIDDEN' })
         return { status: 'security_rejected', relPath, reason: 'COLD_REHYDRATE_SYMLINK_FORBIDDEN' }
       }
       await markColdFileRehydratedBestEffort(opts.pool, uidStr, relPath, row.cold_blob_ref, log)
@@ -474,8 +511,8 @@ export function createColdVolumeFileRehydrator(
 
     const sealed = row.cold_blob_ref.startsWith(SEALED_GENERATED_PREFIX)
     let blobBytes: Buffer | null
-    if (sealed) {
-      try {
+    try {
+      if (sealed) {
         const key = await (opts.readSealKey ?? readGeneratedColdKey)()
         try {
           blobBytes = await readSealedGenerated(opts.store, row.cold_blob_ref,
@@ -483,17 +520,21 @@ export function createColdVolumeFileRehydrator(
         } finally {
           key.fill(0)
         }
-      } catch {
-        log?.warn?.('cold_generated_verification_failed')
-        return { status: 'integrity_error', relPath }
+      } else {
+        blobBytes = await opts.store.readPhysicalObject(row.sha256)
       }
-    } else {
-      blobBytes = await opts.store.readPhysicalObject(row.sha256)
+    } catch (err) {
+      const code = coldErrorCode(err)
+      const transient = transferCode.test(code) || /^HTTP_(?:408|429|5\d\d)$/.test(code)
+      const status = transient ? 'transient_error' : 'integrity_error'
+      log?.warn?.('cold_volume_file_read_failed', { uid: uidStr, relPath, status, code })
+      return { status, relPath }
     }
     if (blobBytes === null) {
       log?.warn?.('cold_volume_file_rehydrate_blob_missing', {
         uid: uidStr,
         relPath,
+        code: 'BLOB_MISSING',
         sha256: row.sha256,
       })
       return { status: 'blob_missing', relPath }
@@ -503,6 +544,7 @@ export function createColdVolumeFileRehydrator(
       log?.warn?.('cold_volume_file_rehydrate_integrity_mismatch', {
         uid: uidStr,
         relPath,
+        code: 'DIGEST_OR_SIZE_MISMATCH',
         expectedSha256: row.sha256,
         actualSha256: actualSha,
         expectedSize,
