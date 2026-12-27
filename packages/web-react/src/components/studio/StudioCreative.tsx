@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef, useState } from 'react'
 import { useBlobUrl } from '../../hooks/useBlobUrl'
 import { UPLOAD_AUDIO_TYPES, studioApi, studioErrorText } from '../../lib/studio/api'
 import {
@@ -251,25 +251,27 @@ export function StudioCreative(
   const [lyrics, setLyrics] = useState('')
   const [instrumental, setInst] = useState(true)
   const [bpm, setBpm] = useState('')
-  const [shot, setShot] = useState('')
+  const selectedId = selected.length === 1 ? selected[0]! : ''
+  const [lastSelection, setLastSelection] = useState(selectedId)
+  const [shot, setShot] = useState(selectedId)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [recent, setRecent] = useState('')
   const [history, setHistory] = useState(false)
   const retry = useRef<{ key: string; id: string } | null>(null)
-  const selectedId = selected.length === 1 ? selected[0]! : ''
-  useEffect(() => {
-    setShot(selectedId)
-  }, [selectedId])
   const hasPrompt = kind !== 'upscale' && kind !== 'captions' && kind !== 'ambient'
   const voiceLimit = useSound ? 600 : cap.sharedAudio ? 3200 : 2000
   const maxLength = toolLimit(kind, voiceLimit)
   const directorPrompt = seed?.history ? '' : (seed?.prompt.trim() ?? '')
-  const lastSeed = useRef<number | null>(null)
-  useEffect(() => {
-    // A director action targets only the tool open at that moment, not every tab visited later.
-    if (!seed || lastSeed.current === seed.seq) return
-    lastSeed.current = seed.seq
+  // This editor stays mounted while hidden. Reconcile new inputs before committing
+  // the form, without resetting a user's draft or manual shot on unrelated renders.
+  const [lastSeed, setLastSeed] = useState<number | null>(null)
+  if (lastSelection !== selectedId) {
+    setLastSelection(selectedId)
+    setShot(selectedId)
+  }
+  if (seed && lastSeed !== seed.seq) {
+    setLastSeed(seed.seq)
     setHistory(!!seed.history)
     setSoundTool(null)
     setPaidMusic(false)
@@ -281,15 +283,14 @@ export function StudioCreative(
       setShot(selectedId)
     }
     if (
-      ['upscale', 'captions', 'ambient'].includes(target) ||
-      !directorPrompt ||
-      directorPrompt.length > toolLimit(target, voiceLimit)
-    )
-      return
-    setDrafts((prev) =>
-      prev[target]?.text ? prev : { ...prev, [target]: { ...prev[target], text: directorPrompt } },
-    )
-  }, [seed, kind, selectedId, directorPrompt, voiceLimit])
+      !['upscale', 'captions', 'ambient'].includes(target) &&
+      directorPrompt &&
+      directorPrompt.length <= toolLimit(target, voiceLimit) &&
+      !drafts[target]?.text
+    ) {
+      setDrafts({ ...drafts, [target]: { ...drafts[target], text: directorPrompt } })
+    }
+  }
   const quoted = text ? `${text}\n${directorPrompt}` : directorPrompt
   const results = view.assets.filter(isCreative).reverse()
   const first = seed?.assetId
