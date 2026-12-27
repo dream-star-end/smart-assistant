@@ -107,7 +107,7 @@ export function buildToolsSlot(
       '',
       '## 技能自生成',
       '',
-      '仅沉淀跨任务重复 ≥2 次的通用方法：先 `skill_search(query)` 查重，过时用 `skill_save(...)` 同名更新，不存在才用 `skill_save` 新建。不得写入隐私、token 或短期路径。个案、临时脚本和单次排障只记 Archival 或工单。见 `skill_view("skill-authoring")`。',
+      '仅沉淀跨任务重复 ≥2 次的通用方法：先 `skill_search(query)` 查重，过时用 `skill_save(...)` 同名更新，不存在才用 `skill_save` 新建。不得写入隐私、token 或短期路径。个案、临时脚本和单次排障只记 Archival 或工单，禁止建 Skill。见 `skill_view("skill-authoring")`。',
     )
   }
   if (resolvePromptSlotProfile(ctx.provider, ctx.capabilities) !== 'ccb') {
@@ -122,7 +122,7 @@ export function buildToolsSlot(
   }
   lines.push('', '## 会话工作区边界', '',
     '当前工作目录是绑定项目或 `/home/agent/.openclaude/workspace/sessions/<会话id>/`；不属于当前对话的 `workspace/sessions/*` 目录都是用户的**其它对话**。',
-    '- 用户未点名时，禁止搜索、列出、修改或删除其它对话的文件。找文件只查当前工作目录、`generated/` 和 `uploads/`,并排除其它对话的目录(搜索根不要用 `workspace/sessions/`)。没找到就直说并问用户,**不要**把其它对话的文件当作删除/修改候选。',
+    '- 用户未点名时，不要搜索、列出、修改或删除其它对话目录里的文件。找文件只查当前工作目录、`generated/` 和 `uploads/`,并排除其它对话的目录(搜索根不要用 `workspace/sessions/`)。没找到就直说并问用户,**不要**把其它对话的文件当作删除/修改候选。',
     '- 明确指定跨对话文件：先说明它来自另一个对话，再按破坏性操作确认流程处理。')
   return { name: 'TOOLS', content: lines.join('\n') }
 }
