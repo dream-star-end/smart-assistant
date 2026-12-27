@@ -20,7 +20,6 @@
   "R2-same-layer|packages/commercial/src/account-pool/codexCommissioning.ts|gateway-runtime": 2,
   "R2-same-layer|packages/commercial/src/account-pool/codexCommissioningStore.ts|dispatch": 1,
   "R2-same-layer|packages/commercial/src/account-pool/egressDispatcher.ts|compute-pool": 1,
-  "R2-same-layer|packages/commercial/src/account-pool/remoteBrainPool.ts|llm-proxy": 1,
   "R2-same-layer|packages/commercial/src/account-pool/remoteLaneRecovery.ts|gateway-runtime": 2,
   "R2-same-layer|packages/commercial/src/account-pool/remotePool/liveProbe.ts|gateway-runtime": 1,
   "R2-same-layer|packages/commercial/src/account-pool/remotePool/verificationLaneHost.ts|billing": 2,
