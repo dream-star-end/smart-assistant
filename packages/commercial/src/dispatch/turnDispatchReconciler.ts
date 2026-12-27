@@ -19,7 +19,7 @@ import type { Pool } from 'pg'
 import { EVENTS } from '../types/alertEvents.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
 import { recordRevokedActionScope } from '../db/revocationEpochStore.js'
-import { isPermanentCodexWaiver } from '../billing/billingContracts.js'
+import { isPermanentCodexWaiver } from '../types/dispatchWaiver.js'
 import {
   GATEWAY_EXITED_AT_CTX_KEY,
   abortNeverExecutedJournalForDispatchInTx,
@@ -30,7 +30,7 @@ import {
 import { registerProducerFence } from '../db/liveTurnFrames.js'
 import { advanceClientTimelineIdentityInTransaction } from '../db/sessions/sqlHelpers.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
-import { type ProductFrictionEvent, recordProductFrictionEvent } from '../productFriction/events.js'
+import { type ProductFrictionEvent, recordProductFrictionEvent } from '../db/productFrictionWrites.js'
 import type { AbortedJournalRef } from './admissionRestartRecoveryTypes.js'
 import { rejectedDispatchFailureCode } from './attachmentTotalFailure.js'
 import type { ContainerCallResult, DispatchIdentity } from './containerDispatchClient.js'

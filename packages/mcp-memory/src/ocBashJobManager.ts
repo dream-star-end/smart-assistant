@@ -7,7 +7,7 @@
  * - `managed_job` / `daemon_service`: survive brain switches & graceful MCP disconnect via
  *   MCP-independent file-backed stdio sinks and verified `/proc` process-group identity.
  */
-import { jobRegistrySettings, jobSessionSettings } from './memoryRuntimeSettings.js'
+import { bindBashJobSettings } from './memoryRuntimeSettings.js'
 import { randomBytes } from 'node:crypto'
 import { mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -35,7 +35,7 @@ import {
   OC_BASH_IDLE_JOB_TTL_MS, OC_BASH_MAX_ACTIVE_JOBS, OC_BASH_MAX_JOB_LIFETIME_MS,
   OC_BASH_MAX_OUTPUT_BYTES, OC_BASH_SNAPSHOT_PREVIEW_MAX_CHARS, OC_BASH_TAIL_BYTES,
   OC_BASH_TOMBSTONE_MAX, isJobLifecycleClass, killChildProcessGroup, makeCommandPreview,
-  sanitizeEnvRecord, sanitizeOcBashCommandPreview,
+  sanitizeOcBashCommandPreview,
   type JobTerminationReason, type JobTombstone, type JobTombstoneReason, type OcBashAction,
   type OcBashCallOutcome, type OcBashJobManagerOptions, type OcBashJobSnapshot,
 } from './ocBashTypes.js'
@@ -91,22 +91,7 @@ export function readProcStartTimeTicks(pid: number): number | null {
   return readLocalLinuxProcStat(pid)?.startTimeTicks ?? null
 }
 
-export function resolveOcBashRegistryDir(env: NodeJS.ProcessEnv = jobRegistrySettings()): string {
-  const explicit = env.OC_BASH_REGISTRY_DIR?.trim()
-  if (explicit) return explicit
-  const base = env.OPENCLAUDE_STATE_DIR?.trim() || env.OPENCLAUDE_RUNTIME_DIR?.trim() || '/home/agent/.openclaude'
-  return join(base, 'run', 'oc-bash-jobs')
-}
-
-export function resolveOcBashSessionIdentity(
-  env: NodeJS.ProcessEnv = jobSessionSettings(),
-  overrideSessionKey?: string,
-): { sessionKey: string; sessionId: string } {
-  const sessionKey = (overrideSessionKey ?? env.OC_SESSION_KEY ?? env.OPENCLAUDE_SESSION_KEY ?? '').trim()
-  if (!sessionKey) return { sessionKey: '', sessionId: '' }
-  const lastColon = sessionKey.lastIndexOf(':')
-  return { sessionKey, sessionId: lastColon >= 0 ? sessionKey.slice(lastColon + 1) : sessionKey }
-}
+export { resolveOcBashRegistryDir, resolveOcBashSessionIdentity } from './memoryRuntimeSettings.js'
 
 /** Returns true if any live non-zombie process belongs to verified pgrp with starttime >= minStartTicks. */
 export function hasAliveVerifiedGroupMembers(pgid: number, minStartTicks: number | null): boolean {
@@ -215,7 +200,7 @@ export class OcBashJobManager {
   private readonly untrackProcessGroup?: (pid: number | undefined) => void
   private readonly registryDir: string | null
   private readonly sessionKeyOverride?: string
-  private readonly env: NodeJS.ProcessEnv
+  private readonly settings: ReturnType<typeof bindBashJobSettings>
   readonly leaseId: string
   private readonly defaultLifecycleClass: JobLifecycleClass
   readonly registry: ExecEnvJobRegistry
@@ -233,13 +218,13 @@ export class OcBashJobManager {
     this.maxActiveJobs = opts.maxActiveJobs ?? OC_BASH_MAX_ACTIVE_JOBS
     this.trackProcessGroup = opts.trackProcessGroup
     this.untrackProcessGroup = opts.untrackProcessGroup
-    this.env = opts.env ?? process.env
+    this.settings = bindBashJobSettings(opts.env ?? undefined)
     this.sessionKeyOverride = opts.sessionKey
     this.leaseId = opts.leaseId?.trim() || `oc_bash_lease_${process.pid}`
     this.defaultLifecycleClass = opts.defaultLifecycleClass ?? 'ephemeral_turn'
     this.registryDir =
       opts.registryDir === undefined
-        ? resolveOcBashRegistryDir(this.env)
+        ? this.settings.registryDir()
         : opts.registryDir?.trim() || null
 
     this.registry = new ExecEnvJobRegistry({
@@ -248,7 +233,7 @@ export class OcBashJobManager {
       closeDrainSafetyMs: opts.closeDrainSafetyMs ?? CLOSE_DRAIN_SAFETY_MS,
       maxJobLifetimeMs: this.maxJobLifetimeMs,
       maxTombstones: OC_BASH_TOMBSTONE_MAX,
-      defaultEnv: sanitizeEnvRecord(this.env),
+      defaultEnv: this.settings.childEnvironment(),
       envId: opts.envId ?? `oc-bash-${process.pid}`,
       survivableStdioDir: this.registryDir ? join(this.registryDir, 'logs') : null,
       verifyProcessGroupOps: LOCAL_PROC_OPS,
@@ -318,7 +303,7 @@ export class OcBashJobManager {
   private writeJobSnapshot(meta: ManagedBashJobMeta): void {
     if (!this.registryDir || meta.closed || this.isShutdown || !meta.pid || meta.pid <= 1) return
     meta.startTimeTicks ??= readProcStartTimeTicks(meta.pid)
-    const { sessionKey, sessionId } = resolveOcBashSessionIdentity(this.env, this.sessionKeyOverride)
+    const { sessionKey, sessionId } = this.settings.sessionIdentity(this.sessionKeyOverride)
     const id = `${process.pid}-${meta.id}`
     const snapshot: OcBashJobSnapshot = {
       id,
@@ -535,7 +520,7 @@ export class OcBashJobManager {
     const jobId = `ocb_${++this.seq}`
     const lifecycleClass: JobLifecycleClass = spec.lifecycleClass ?? this.defaultLifecycleClass
     const startedAt = Date.now()
-    const { sessionKey } = resolveOcBashSessionIdentity(this.env, this.sessionKeyOverride)
+    const { sessionKey } = this.settings.sessionIdentity(this.sessionKeyOverride)
     const meta: ManagedBashJobMeta = {
       id: jobId,
       lifecycleClass,
@@ -561,7 +546,7 @@ export class OcBashJobManager {
     }
     this.jobs.set(jobId, meta)
 
-    const baseEnv: Record<string, string> = { ...sanitizeEnvRecord(this.env), OC_BASH_TIMEOUT_MS: String(spec.timeoutMs) }
+    const baseEnv: Record<string, string> = { ...this.settings.childEnvironment(), OC_BASH_TIMEOUT_MS: String(spec.timeoutMs) }
     const initPath = baseEnv.PATH?.trim()
     const command = initPath
       ? [

@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 import type { MessageLike } from "@openclaude/storage";
 import { assessTurnRecoveryTape, normalizeTurnErrorCode } from "@openclaude/protocol";
-import { filterMonotonicLiveFramePayloads } from "../dispatch/leftoverFrameFence.js";
+import { filterMonotonicLiveFramePayloads } from "./liveFrameSequence.js";
 
 export const LEFTOVER_RECOVERY_FRAME_LIMIT = 4000;
 

@@ -78,10 +78,7 @@ export function isLocalCliToolName(name: string): name is LocalCliToolName {
   return LOCAL_CLI_TOOL_NAME_SET.has(name)
 }
 
-/** True only for the already-normalized engine id `antigravity`. */
-export function isLocalCliToolEnabled(engineId: string): boolean {
-  return engineId === 'antigravity'
-}
+export { isLocalCliToolEnabled } from './toolEnginePolicy.js'
 
 export interface ToolTextResult {
   content: Array<{ type: 'text'; text: string }>

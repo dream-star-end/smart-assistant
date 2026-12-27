@@ -28,6 +28,7 @@
  */
 
 import { billingLane, isLocalAnthropicEntry } from '../providers/billingLanes.js';
+import type { UserModelScope } from "../types/userModelScope.js";
 import { cursorCredentialUids } from "../configRegistry/cursorSettings.js";
 import { modelUsageClass } from './modelCatalogUsage.js';
 import { createHash } from "node:crypto";
@@ -183,14 +184,7 @@ export interface LockedModelProjectionRow {
   placement?: ModelPlacement;
 }
 
-export interface UserModelScope {
-  uid: number | string | bigint;
-  role: "user" | "admin";
-  grantedModelIds: ReadonlySet<string>;
-  deniedModelIds?: ReadonlySet<string>;
-  userPlanTier?: number | null;
-  orgPlanCode?: string | null;
-}
+export type { UserModelScope } from "../types/userModelScope.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 错误

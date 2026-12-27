@@ -39,6 +39,7 @@
  *                                            日志字段区分是 epoch 还是 revision 触发)
  */
 
+import { engineWireRoute } from "../../providers/engineRouting.js";
 import type { IncomingHttpHeaders } from "node:http";
 
 import {
@@ -550,7 +551,7 @@ function rewriteUnroutableOfficialCcModel(args: {
   } catch {
     return null;
   }
-  if (!descriptor || descriptor.engine !== "ccb") return null;
+  if (!descriptor || engineWireRoute(descriptor.engine).protocol !== "messages") return null;
   const log = args.logger ?? rootLogger.child({ module: "modelAuthorityGate" });
   log.warn("rewrote unroutable official-cc model to turn canonical", {
     requested: args.requested,
@@ -575,10 +576,8 @@ async function enforceForChannel(args: EnforceArgs, channel: 'anthropic' | 'remo
     const raw = readHeader(args.headers, AUTHORITY_HEADER);
     if (!raw || !args.keyring) throw new ModelGateReject('authority_invalid', 'remote native requires signed authority');
     const a = verifyAuthority(raw, args.keyring, now, { allowExpired: true });
-    const backend = a.executionBackend;
-    const legacyNativeOk =
-      (a.engine === 'ccb' && backend?.kind === 'cc5-interactive-v1') ||
-      (a.engine === 'codex' && backend?.kind === 'codex-app-server-v1');
+    const legacyBackend = engineWireRoute(a.engine).legacyNative;
+    const legacyNativeOk = legacyBackend !== null && a.executionBackend?.kind === legacyBackend;
     const v4NativeOk = isRemoteDriverBackendAuthority(a);
     if (a.canonicalModel !== args.model || !(legacyNativeOk || v4NativeOk))
       throw new ModelGateReject('authority_invalid', 'remote native backend mismatch');
@@ -632,9 +631,9 @@ async function enforceForChannel(args: EnforceArgs, channel: 'anthropic' | 'remo
   }
   if (
     channel === 'anthropic'
-      ? descriptor.engine !== "ccb"
+      ? engineWireRoute(descriptor.engine).protocol !== "messages"
       : descriptor.placement !== 'remote_pool' ||
-        (remoteV4Authority ? descriptor.engine !== remoteV4Authority.engine : !['ccb', 'codex'].includes(descriptor.engine))
+        (remoteV4Authority ? descriptor.engine !== remoteV4Authority.engine : engineWireRoute(descriptor.engine).legacyNative === null)
   ) {
     // codex 走 /internal/v3/codex-relay,不该出现在 anthropic proxy。
     throw new ModelGateReject(

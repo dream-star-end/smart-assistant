@@ -7,19 +7,16 @@
  * and replaced with a compact head+tail preview + file path handle for
  * on-demand `Read`/`Grep`.
  */
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { lstatSync, mkdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { lstat, rm } from 'node:fs/promises'
 import { join, sep } from 'node:path'
-import { cleanupContextReferences } from './engine/contextReference.js'
 import { contextPayloadOffloadsTotal } from './metrics.js'
 
-export const SESSION_ARTIFACTS_DIR_NAME = '.openclaude-artifacts'
-
-/** Deterministic, collision-safe directory scope for a full server sessionKey (B4). */
-export function sessionArtifactScopeId(sessionKey: string): string {
-  return `s-${createHash('sha256').update(sessionKey).digest('hex').slice(0, 24)}`
-}
+import { safeSliceHead, safeSliceTail } from './contracts/previewSlice.js'
+import { SESSION_ARTIFACTS_DIR_NAME, sessionArtifactScopeId } from './engine/sessionArtifacts.js'
+export { SESSION_ARTIFACTS_DIR_NAME, sessionArtifactScopeId, safeSliceHead, safeSliceTail }
+export { truncateUtf8Safe } from './contracts/previewSlice.js'
+export { cleanupSessionArtifacts } from './engine/sessionArtifacts.js'
 
 export interface OffloadPayloadOptions {
   workspaceDir: string
@@ -46,48 +43,6 @@ export interface OffloadPayloadResult {
 function sanitizeSlug(raw: string, fallback: string): string {
   const cleaned = raw.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
   return cleaned.slice(0, 32) || fallback
-}
-
-/** UTF-16 surrogate-safe head slice (never splits a surrogate pair). */
-export function safeSliceHead(text: string, maxChars: number): string {
-  if (maxChars <= 0) return ''
-  if (text.length <= maxChars) return text
-  let end = maxChars
-  const code = text.charCodeAt(end - 1)
-  if (code >= 0xd800 && code <= 0xdbff && end > 1) end -= 1
-  return text.slice(0, end)
-}
-
-/** UTF-16 surrogate-safe tail slice (never splits a surrogate pair). */
-export function safeSliceTail(text: string, maxChars: number): string {
-  if (maxChars <= 0) return ''
-  if (text.length <= maxChars) return text
-  let start = text.length - maxChars
-  const code = text.charCodeAt(start)
-  if (code >= 0xdc00 && code <= 0xdfff && start + 1 < text.length) start += 1
-  return text.slice(start)
-}
-
-/** UTF-8 byte-budget truncation that never splits a multi-byte character. */
-export function truncateUtf8Safe(text: string, maxBytes: number): { text: string; truncated: boolean } {
-  if (maxBytes <= 0) return { text: '', truncated: text.length > 0 }
-  const buf = Buffer.from(text, 'utf8')
-  if (buf.byteLength <= maxBytes) return { text, truncated: false }
-  let end = maxBytes
-  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1
-  // Verify we didn't leave an incomplete multi-byte leader at buf[end-1]
-  if (end > 0) {
-    let lead = end - 1
-    while (lead > 0 && (buf[lead]! & 0xc0) === 0x80) lead -= 1
-    const first = buf[lead]!
-    const seqLen =
-      (first & 0x80) === 0 ? 1 :
-      (first & 0xe0) === 0xc0 ? 2 :
-      (first & 0xf0) === 0xe0 ? 3 :
-      (first & 0xf8) === 0xf0 ? 4 : 1
-    if (lead + seqLen > end) end = lead
-  }
-  return { text: buf.subarray(0, end).toString('utf8'), truncated: true }
 }
 
 export function offloadPayloadIfOversized(opts: OffloadPayloadOptions): OffloadPayloadResult {
@@ -186,32 +141,4 @@ export function offloadPayloadIfOversized(opts: OffloadPayloadOptions): OffloadP
     originalBytes,
     inlineChars: text.length,
   }
-}
-
-/**
- * Remove session-owned offloaded artifacts and context reference directories (B4).
- * When `sessionKey` is provided, ONLY removes `<workspaceDir>/.openclaude-artifacts/s-<hash>`
- * and `.openclaude-context-s-<hash>-*`, preserving sibling agents sharing the same peer/workspace.
- */
-export async function cleanupSessionArtifacts(
-  workspaceDir: string | undefined,
-  sessionKey?: string,
-): Promise<{ removedDirs: number }> {
-  if (!workspaceDir) return { removedDirs: 0 }
-  let removedDirs = 0
-  try {
-    const artifactsRoot = join(workspaceDir, SESSION_ARTIFACTS_DIR_NAME)
-    const target = sessionKey
-      ? join(artifactsRoot, sessionArtifactScopeId(sessionKey))
-      : artifactsRoot
-    const st = await lstat(target).catch(() => null)
-    if (st && st.isDirectory() && !st.isSymbolicLink()) {
-      await rm(target, { recursive: true, force: true })
-      removedDirs += 1
-    }
-  } catch {
-    // fail-open
-  }
-  removedDirs += await cleanupContextReferences(workspaceDir, sessionKey)
-  return { removedDirs }
 }

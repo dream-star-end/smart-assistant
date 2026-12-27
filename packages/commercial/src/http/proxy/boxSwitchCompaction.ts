@@ -11,6 +11,7 @@
  * retry, a tool continuation and native resume all see one consistent body. The record lives in
  * this process: after a restart the chat simply continues with full context, as before. */
 import { createHash } from "node:crypto";
+import { boxContextLocation } from "./boxNativeContextOwner.js";
 import type { ServerResponse } from "node:http";
 import { Writable } from "node:stream";
 
@@ -307,7 +308,7 @@ export async function prepareBoxSwitch(deps: BoxSwitchDeps, input: BoxSwitchInpu
   const usable = (id: string) => {
     const descriptor = input.snapshot.resolve(id);
     const pricing = input.snapshot.billingPricingFor(id);
-    return descriptor && descriptor.providerId === "box_cli" && pricing && !input.deniedModelIds.has(id)
+    return descriptor && boxContextLocation(descriptor.providerId) === "local" && pricing && !input.deniedModelIds.has(id)
       ? { model: id, descriptor, pricing } : null;
   };
   const pick = BOX_SWITCH_COMPACT_MODELS.map(usable).find((m) => m !== null);

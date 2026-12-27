@@ -3,8 +3,8 @@
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
   "generatedFrom": "28dace703",
   "summary": {
-    "totalEntries": 1142,
-    "totalFiles": 683
+    "totalEntries": 1141,
+    "totalFiles": 682
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -727,7 +727,6 @@
     "packages/gateway/src/delegateInflightSurface.ts|INFLIGHT_GET_MAX_LIMIT": 1,
     "packages/gateway/src/delegateInflightSurface.ts|INFLIGHT_SURFACE_BUSY_TIMEOUT_MS": 1,
     "packages/gateway/src/delegateJobs.ts|DELEGATE_HEARTBEAT_TIMEOUT_MS": 1,
-    "packages/gateway/src/delegateMcpBudget.ts|UNKNOWN_MCP_TOOL_TIMEOUT_MS": 1,
     "packages/gateway/src/delegatePolicy.ts|MAX_HIDDEN_DELEGATIONS_PER_TURN": 1,
     "packages/gateway/src/delegateRemoteLane.ts|ENSURE_TIMEOUT_MS": 1,
     "packages/gateway/src/delegateRemoteLane.ts|MAX_RESPONSE_BYTES": 1,

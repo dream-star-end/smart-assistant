@@ -155,3 +155,35 @@ export function createMcpSessionContext(
     disabledToolsRaw: frozen.OPENCLAUDE_MCP_MEMORY_DISABLE,
   })
 }
+
+/** Remove every per-session identity key (any `OPENCLAUDE_` / `OC_` prefixed var that is not process-global). */
+export function scrubSessionEnv(env: NodeJS.ProcessEnv): string[] {
+  const keep = new Set(DAEMON_GLOBAL_ENV_KEYS)
+  const removed: string[] = []
+  for (const key of Object.keys(env)) {
+    if ((key.startsWith('OPENCLAUDE_') || key.startsWith('OC_')) && !keep.has(key)) {
+      // Daemon tunables are not session identity.
+      if (key.startsWith('OC_MCP_MEMORY_DAEMON')) continue
+      delete env[key]
+      removed.push(key)
+    }
+  }
+  return removed
+}
+
+/**
+ * Bind the process entry only. The legacy child gets a frozen session, whereas
+ * daemon startup must scrub the actual ambient environment, never a copy.
+ * Socket overrides and idle timeout are not part of a client's fingerprint.
+ */
+export function bindMemoryStartup(env: NodeJS.ProcessEnv = process.env) {
+  return {
+    legacyContext: () => createMcpSessionContext(env, process.cwd()),
+    socketOverrides: () => ({
+      OC_MCP_MEMORY_DAEMON_DIR: env.OC_MCP_MEMORY_DAEMON_DIR,
+      OC_MCP_MEMORY_DAEMON_SOCKET: env.OC_MCP_MEMORY_DAEMON_SOCKET,
+    }),
+    scrubSession: () => scrubSessionEnv(env),
+    idleExitMs: () => Number.parseInt(env.OC_MCP_MEMORY_DAEMON_IDLE_MS ?? '', 10),
+  }
+}

@@ -8,7 +8,7 @@ import { ConnectorSpecError } from '../plugins/contracts/verification.js'
 
 import { writeAdminAuditBestEffort } from '../admin/audit.js'
 import { admitRequest } from '../auth/userAdmission.js'
-import { isSignalTrafficFilter, signalTrafficFilterValue } from '../analytics/signalTraffic.js'
+import { isSignalTrafficFilter, signalTrafficFilterValue } from '../types/signalTraffic.js'
 import { query } from '../db/queries.js'
 import {
   authenticateActiveCommercialUser,

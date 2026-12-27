@@ -69,7 +69,7 @@ import {
   incrAnthropicProxyReject,
 } from "../../admin/metrics.js";
 import { recordProviderHealthSample } from "./providerHealthSink.js";
-import { recordUpstreamPerformance } from "../../ws/turnPerformance.js";
+import { recordUpstreamPerformance } from "../../admin/turnObservations.js";
 import { findRouteProviderForModel, isBoxApiModel, usesM4StreamRecovery } from "@openclaude/protocol";
 import { observeDurableHistogram } from "../../admin/durableMetricRollups.js";
 import { BoxDurableJournalError } from "./boxDurableJournal.js";

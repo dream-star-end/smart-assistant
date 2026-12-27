@@ -1,3 +1,4 @@
+import { isIPv4 } from 'node:net'
 import { createServer as createHttpServer, type RequestListener } from 'node:http'
 import { createServer as createHttpsServer } from 'node:https'
 
@@ -40,3 +41,7 @@ export function createControlServer(handler: RequestListener, report: (err: unkn
     }
   })
 }
+
+/** Socket primitives supplied together to the HTTP ingress and external mTLS
+ * bootstrap. Authentication and certificate policy stay with each listener. */
+export const internalProxyListeners = Object.freeze({ createHttpServer, createHttpsServer, isIPv4 })

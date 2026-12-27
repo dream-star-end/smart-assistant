@@ -66,3 +66,9 @@ export const delegateUsagePolicy = {
   resolveFinalGoalUsageEngine: (engineId?: string): 'codex' | 'ccb' => engineId === 'codex' ? 'codex' : 'ccb',
   resolveBillingGoalUsageEngine: (engine?: string): 'cursor' | 'codex' => engine === 'cursor' ? 'cursor' : 'codex',
 } as const
+
+/** The CCB subprocess is the only engine available to synthetic jobs
+ * without a dedicated master-admitted native provider route. */
+export function supportsSyntheticSubprocess(engine: unknown): engine is 'ccb' {
+  return engine === 'ccb'
+}

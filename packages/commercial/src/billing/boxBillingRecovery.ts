@@ -5,8 +5,8 @@ import { parseBillingPricing } from "./persistedBillingPricing.js";
 import { computeCost, type TokenUsage } from "./calculator.js";
 import { claimInflightJournalForSettlement, finalizeInflightJournal,
   settleUsageAndLedger } from "./proxyBilling.js";
-import { parseBoxBillingContext } from "../http/proxy/boxBillingContext.js";
-import { parseBoxTerminalProof } from "../http/proxy/boxTerminalProof.js";
+import { parseBoxBillingContext } from "./boxBillingContext.js";
+import { parseBoxTerminalProof } from "./boxTerminalProof.js";
 import { parseBoxStoredToolHandoff } from "../http/proxy/boxStoredToolHandoff.js";
 import { parseBoxReplayMessagePointer,
   type BoxReplayMessagePointer } from "../http/proxy/boxReplayMessageFile.js";

@@ -3,7 +3,7 @@
  *
  * 与企业版 org/orgReports.ts **同范式**:summary + 按模型 + 趋势,generate_series 补零、
  * day 桶按 Asia/Shanghai、hour 桶 date_trunc('hour', NOW())、大数一律 ::text。
- * 窗口/桶语义直接复用 orgReports 的 WINDOW_SPEC / trendBuckets(单一权威,**不发明第二套**)。
+ * 窗口/桶语义直接复用 db/usageTrend 的 WINDOW_SPEC / trendBuckets(单一权威,**不发明第二套**)。
  *
  * 与 org 版的差异只在「scope 从 org_id 换成 user_id」+「多一段 credit_ledger 流水趋势」:
  *   - 用量三段(summary / trend / models)基础谓词 = `user_id = $1 AND status = 'success'`
@@ -21,10 +21,10 @@ import {
   WINDOW_SPEC,
   trendBuckets,
   type UsageWindow,
-} from "../org/orgReports.js";
+} from "../db/usageTrend.js";
 
 // 窗口白名单谓词/判定沿用 org 版单一权威,向 HTTP 层再导出一层(个人端不必反向依赖 org 模块)。
-export { isUsageWindow, type UsageWindow } from "../org/orgReports.js";
+export { isUsageWindow, type UsageWindow } from "../db/usageTrend.js";
 
 /** summary:四项 token + 请求数 + 名义扣费(cost_credits),全部字符串大数。 */
 export interface UserUsageSummary {

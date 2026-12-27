@@ -500,13 +500,6 @@ const ROWS: Record<string, Row> = {
     message: '二维码尚未就绪',
     nextAction: '请稍后重试获取二维码',
   },
-  CONNECTION_ERROR: {
-    retrySafe: 'yes',
-    requiresReauth: false,
-    message: '插件运行时不可用',
-    nextAction:
-      '请稍后重试；若该插件已授权仍反复失败，不要当成单纯网络故障，引导用户到 管理中心 → 插件 重新绑定或刷新授权',
-  },
   CONNECTION_NOT_FOUND: {
     retrySafe: 'no',
     requiresReauth: false,
@@ -654,6 +647,7 @@ type ProviderWording = {
   write: string
   /** 授权失效时引导用户的动作。 */
   relink: string
+  connectionNextAction?: string
 }
 
 const PROVIDER_WORDING: Record<string, ProviderWording> = {
@@ -661,6 +655,7 @@ const PROVIDER_WORDING: Record<string, ProviderWording> = {
     name: '微博',
     plugin: '微博插件',
     write: '微博写入',
+    connectionNextAction: '请稍后重试。若微博已授权仍反复失败，不要当成单纯网络故障，引导用户重新扫码授权',
     relink: '引导用户重新扫码授权微博',
   },
   zhihu: {
@@ -707,6 +702,14 @@ function providerWording(provider: string | null | undefined): ProviderWording {
 }
 
 const PROVIDER_ROWS: Record<string, (w: ProviderWording) => Row> = {
+  CONNECTION_ERROR: (w) => ({
+    retrySafe: 'yes',
+    requiresReauth: false,
+    message: '插件运行时不可用',
+    nextAction:
+      w.connectionNextAction ??
+      '请稍后重试；若该插件已授权仍反复失败，不要当成单纯网络故障，引导用户到 管理中心 → 插件 重新绑定或刷新授权',
+  }),
   LOGIN_EXPIRED: (w) => ({
     retrySafe: 'after_reauth',
     requiresReauth: true,
@@ -809,15 +812,11 @@ const DEFAULT_ROW: Row = {
 export function resolvePluginErrorGuidance(input: PluginErrorGuidanceInput): PluginErrorGuidance {
   const code = input.code
   const row = rowFor(code, input.provider)
-  const nextAction =
-    code === 'CONNECTION_ERROR' && input.provider === 'weibo'
-      ? '请稍后重试。若微博已授权仍反复失败，不要当成单纯网络故障，引导用户重新扫码授权'
-      : row.nextAction
   const base: PluginErrorGuidance = {
     retrySafe: row.retrySafe,
     requiresReauth: row.requiresReauth,
     sideEffect: writeSideEffect(code, input),
-    nextAction,
+    nextAction: row.nextAction,
     message: row.message,
   }
   if (isUnknownWrite(input.status)) return applyUnknownWriteOverride(code, base)

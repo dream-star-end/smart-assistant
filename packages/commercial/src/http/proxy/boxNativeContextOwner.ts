@@ -52,6 +52,15 @@ export interface SignedCcbCapability {
 /** Catalog provider of remote-pool rows: the chat runs on a pool node, which owns its context. */
 export const REMOTE_POOL_PROVIDER_ID = "remote_pool" as const;
 
+/** A remote runner owns its own context but cannot use the local Box CLI
+ * for compaction or receive a local-catalog context hint. Unknown providers
+ * never inherit either capability from the model name. */
+export function boxContextLocation(providerId: string | null | undefined): "remote" | "local" | null {
+  if (providerId === REMOTE_POOL_PROVIDER_ID) return "remote";
+  if (providerId === "box_cli") return "local";
+  return null;
+}
+
 /**
  * Put the token on the signed descriptor only when the server route is ready,
  * the catalog itself declared the same token, and either the provider is the
@@ -67,8 +76,9 @@ export function issueBoxNativeContextOwner(input: {
 }): BoxNativeContextOwner | undefined {
   if (input.routeReady !== true) return undefined;
   if (input.declared !== BOX_NATIVE_CONTEXT_OWNER) return undefined;
-  if (input.providerId === REMOTE_POOL_PROVIDER_ID) return BOX_NATIVE_CONTEXT_OWNER;
-  if (input.providerId !== "box_cli") return undefined;
+  const location = boxContextLocation(input.providerId);
+  if (location === "remote") return BOX_NATIVE_CONTEXT_OWNER;
+  if (location !== "local") return undefined;
   if (!BOX_NATIVE_CONTEXT_MODELS.includes(input.canonicalModel)) return undefined;
   return BOX_NATIVE_CONTEXT_OWNER;
 }
@@ -85,7 +95,7 @@ export function issueLocalCatalogBoxContextOwner(input: {
   declared: string | undefined;
   routeReady: boolean;
 }): BoxNativeContextOwner | undefined {
-  if (input.providerId !== "box_cli") return undefined;
+  if (boxContextLocation(input.providerId) !== "local") return undefined;
   return issueBoxNativeContextOwner(input);
 }
 

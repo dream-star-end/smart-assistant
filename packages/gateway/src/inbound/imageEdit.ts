@@ -15,7 +15,7 @@ import {
   outpaintTargetDimensions,
   type OutpaintAspect,
 } from '../media/imageProcessing.js'
-import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
+import { postAnnotatedImageEdit, type ImageEditRelayFetch } from '../transport/masterFetch.js'
 import type { ExternalTurnGuard } from '../session/types.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { PromptQueueTurnLifecycle } from '../promptQueueCoordinator.js'
@@ -184,22 +184,14 @@ async function callImageEditRelayWithRetry(opts: {
   outputPath: string
   expectedDims: { width: number; height: number }
   signal?: AbortSignal
-  relayFetch: (url: string, init: RequestInit) => Promise<Response>
+  relayFetch?: ImageEditRelayFetch
 }): Promise<string> {
-  const relayUrl = `${opts.relayRequest.masterBaseUrl}${V3_CODEX_RELAY_PREFIX}/backend-api/codex/images/annotated-edits`
   let lastDeliveryError: unknown = null
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const generated = await opts.relayFetch(relayUrl, {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${opts.relayRequest.containerToken}`,
-          'content-type': 'application/json',
-          'x-openclaude-image-job': opts.imageEditJobId,
-        },
-        body: opts.relayRequest.body,
-        signal: opts.signal,
-      })
+      const generated = await postAnnotatedImageEdit(
+        opts.relayRequest, opts.imageEditJobId, opts.signal, opts.relayFetch,
+      )
       const generatedBody = (await generated.json()) as {
         data?: Array<{ b64_json?: string }>
         error?: { code?: string; message?: string }
@@ -335,7 +327,7 @@ export async function runInboundImageEdit(opts: {
   frameBuilders: Pick<OutboundFrameBuilders, 'buildImageErrorFrame'>
   rejectFrame: RejectInboundFn
   readRelayConfig: () => { masterBaseUrl: string; containerToken: string } | null
-  relayFetch: (url: string, init: RequestInit) => Promise<Response>
+  relayFetch?: ImageEditRelayFetch
 }): Promise<boolean> {
   const { host, frame, rawImageEdit, queueState } = opts
   const rejectEdit = (reason: string) => opts.rejectFrame(`图片标注无效: ${reason}`)

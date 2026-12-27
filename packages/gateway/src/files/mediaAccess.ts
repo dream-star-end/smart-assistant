@@ -182,6 +182,10 @@ export const MIME_MAP: Record<string, string> = {
   '.zip': 'application/zip',
 }
 
+export function mimeFor(p: string): string {
+  return MIME_MAP[extname(p).toLowerCase()] ?? 'application/octet-stream'
+}
+
 /**
  * Resolve claimed MIME + optional original filename to a safe storage suffix.
  * Canonical MIME mappings win. Unknown formats retain a bounded final filename

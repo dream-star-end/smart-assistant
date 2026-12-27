@@ -1,8 +1,8 @@
 import { DEFAULT_CODEX_ENGINE_MODEL } from '@openclaude/protocol'
 import { peekModelCatalogCache } from './modelCatalogRuntime.js'
-import { scopeFromAuthz, type UserModelAuthzLoader } from '../auth/userModelAuthz.js'
+import { scopeFromAuthz, type UserModelAuthzLoader } from '../types/userModelScope.js'
 import { ModelSwitchCostError, ModelSwitchCostService, type ModelSwitchCostDeps } from './modelSwitchCost.js'
-import { LEGACY_TEAM_LEADER_FALLBACK_MODEL } from '../ws/teamModeForwarding.js'
+import { LEGACY_TEAM_LEADER_FALLBACK_MODEL } from '../platformDefaults.js'
 /** Authorization and both prices share the same fenced catalog snapshot. */
 export function makeModelSwitchCostTargetResolver(
   loadUserModelAuthz: UserModelAuthzLoader,

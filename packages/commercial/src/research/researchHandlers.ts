@@ -38,7 +38,7 @@ import {
   isNeedsOcr,
   mintDocument,
 } from "./ingest.js";
-import { isPdfLike } from "./externalExtract.js";
+import { type ExternalPdfExtractor, preferredPdfAdapter } from "./externalExtract.js";
 import {
   type QueryOpts,
   type SemanticQueryDeps,
@@ -75,19 +75,14 @@ export interface IngestDeps {
   /** 本地抽取注入(测试用 pdfImpl)。 */
   extract?: ExtractDeps;
   /** 外部引擎(mineru/mistral)抽取;config engine != local 时调用。返回 ExtractResult。 */
-  externalExtract?: (
-    bytes: Buffer,
-    mime: string,
-    engine: "mineru" | "mistral",
-    filename?: string,
-  ) => Promise<ExtractResult>;
+  externalExtract?: ExternalPdfExtractor;
 }
 
 export interface IngestInput {
   userId: number;
   blobId: string;
   filename?: string;
-  engine: "auto" | "local" | "mineru" | "mistral";
+  engine: IngestEngine;
 }
 
 export type IngestOutcome =
@@ -103,13 +98,11 @@ export async function ingestBlob(input: IngestInput, deps: IngestDeps): Promise<
   const mime = blob.mime ?? "";
 
   let extracted: ExtractResult;
-  const shouldTryExternal =
-    Boolean(deps.externalExtract) &&
-    input.engine !== "local" &&
-    isPdfLike(bytes, mime, input.filename);
+  const extEngine = deps.externalExtract
+    ? preferredPdfAdapter(input.engine, bytes, mime, input.filename)
+    : undefined;
 
-  if (shouldTryExternal && deps.externalExtract) {
-    const extEngine: "mineru" | "mistral" = input.engine === "mistral" ? "mistral" : "mineru";
+  if (extEngine && deps.externalExtract) {
     let externalFailure: string | undefined;
     try {
       const extResult = await deps.externalExtract(bytes, mime, extEngine, input.filename);

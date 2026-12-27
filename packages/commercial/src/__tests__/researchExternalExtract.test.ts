@@ -21,6 +21,25 @@ import {
   makeResearchProxyHandler,
 } from "../research/researchProxy.js";
 
+import { preferredPdfAdapter } from "../research/externalExtract.js";
+
+it("shares the configured PDF engine order without selecting an adapter for local-only or text input", () => {
+  const pdf = Buffer.from("%PDF-1.4\n%%EOF");
+  for (const [mode, expected] of [
+    ["auto", "mineru"],
+    ["local", undefined],
+    ["mineru", "mineru"],
+    ["mistral", "mistral"],
+  ] as const) {
+    assert.equal(preferredPdfAdapter(mode, pdf, "application/pdf", "a.pdf"), expected);
+    assert.equal(preferredPdfAdapter(mode, pdf, "text/plain", "a.pdf"), undefined);
+    assert.equal(preferredPdfAdapter(mode, pdf, "application/octet-stream", "a.txt"), undefined);
+    // The established classifier honors an explicit PDF MIME and matching PDF bytes over an extension.
+    assert.equal(preferredPdfAdapter(mode, pdf, "application/pdf", "a.txt"), expected);
+    assert.equal(preferredPdfAdapter(mode, Buffer.from("plain text"), "application/pdf", "a.pdf"), undefined);
+  }
+});
+
 const SECRET = "c3".repeat(32);
 const AUTH = `Bearer oc-v3.9.${SECRET}`;
 const CTX: ResearchProxyHandlerCtx = { hostUuid: "h-ext", boundIp: "10.0.0.9" };

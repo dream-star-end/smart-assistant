@@ -21,12 +21,12 @@
  *     AgentAuthError(HTTP 401/403)、AgentAppError(其他 HTTP >=400)
  */
 
-import { connect as tlsConnect, type TLSSocket } from "node:tls";
-import { request as httpsRequest } from "node:https";
+import type { TLSSocket } from "node:tls";
+import { openNodeTls, requestNodeAgent } from "../transport/computeNodeWire.js";
 import type { OutgoingHttpHeaders } from "node:http";
 import type { Socket } from "node:net";
 import { createReadStream } from "node:fs";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 
 import { rootLogger } from "../logging/logger.js";
 import {
@@ -49,7 +49,7 @@ import {
   type AgentRunContainerResponse,
   type ComputeHostRow,
 } from "./types.js";
-import { decryptAgentPsk, isSelfPlaceholder } from "./crypto.js";
+import { decryptAgentPsk, isSelfPlaceholder, matchesComputeProof } from "../crypto/computeHostProof.js";
 import { bindStreamClientCancelCleanup, buildNodeAgentGetPathAndHeaders, pipeNodeAgentGetResponse } from "./nodeAgentRangeStream.js";
 import { getHostById } from "./queries.js";
 import { promises as fs } from "node:fs";
@@ -209,7 +209,7 @@ async function verifyServerCert(
     // timing-safe compare hex 字符串
     const a = Buffer.from(fpNode, "hex");
     const b = Buffer.from(expectedFingerprint.toLowerCase(), "hex");
-    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+    if (!matchesComputeProof(a, b)) {
       throw new CertVerifyError(
         `server cert fingerprint mismatch: expected ${expectedFingerprint}, got ${fpNode}`,
       );
@@ -417,28 +417,13 @@ async function rpcCall<T>(target: NodeAgentTarget, opts: RpcOptions): Promise<T>
       else resolve(val as T);
     };
 
-    const req = httpsRequest(
+    const req = requestNodeAgent(
+      target, master,
       {
-        host: target.host,
-        port: target.agentPort,
         method: opts.method ?? (bodyBuf ? "POST" : "GET"),
         path: opts.path,
         headers,
-        ca: master.ca,
-        cert: master.cert,
-        key: master.key,
-        rejectUnauthorized: true,
-        // CA 链仍由 Node 验;身份(SPIFFE URI + fingerprint pin)交给 verifyServerCert。
-        // cert 没 DNS/IP SAN,默认 checkServerIdentity 必定失败,需要 bypass。
-        checkServerIdentity: () => undefined,
-        servername: "node-agent", // SNI(server 侧按需校验)
         timeout: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
-        // TLS 握手本身也要快,否则 settle timeout
-        // Node 20 的 https.globalAgent 默认 keepAlive:true;本 RPC 文件头 L16 约定
-        // "每请求新建 TLS connection(不池化)"。若走 globalAgent,pooled TLSSocket
-        // 在并发轮询下会让 getPeerCertificate() 返回空 cert,cert pinning 误触发
-        // "server presented no certificate"。`agent: false` 把实现拉回设计意图。
-        agent: false,
       },
       (res) => {
         // 握手刚完成时 res.socket 必定指向当前 TLSSocket;闭包抓住,避免 end 事件
@@ -577,21 +562,13 @@ async function rpcCallBinary(target: NodeAgentTarget, opts: RpcOptions): Promise
       else resolve(val as Buffer);
     };
 
-    const req = httpsRequest(
+    const req = requestNodeAgent(
+      target, master,
       {
-        host: target.host,
-        port: target.agentPort,
         method: opts.method ?? (bodyBuf ? "POST" : "GET"),
         path: opts.path,
         headers,
-        ca: master.ca,
-        cert: master.cert,
-        key: master.key,
-        rejectUnauthorized: true,
-        checkServerIdentity: () => undefined,
-        servername: "node-agent",
         timeout: opts.timeoutMs ?? REQUEST_TIMEOUT_MS,
-        agent: false,
       },
       (res) => {
         const sock = res.socket as TLSSocket | null;
@@ -1083,21 +1060,13 @@ export async function streamFileTo(
       if (err) reject(err);
       else resolve(value ?? "ok");
     };
-    const req = httpsRequest(
+    const req = requestNodeAgent(
+      target, master,
       {
-        host: target.host,
-        port: target.agentPort,
         method: "GET",
         path,
         headers,
-        ca: master.ca,
-        cert: master.cert,
-        key: master.key,
-        rejectUnauthorized: true,
-        checkServerIdentity: () => undefined,
-        servername: "node-agent",
         timeout: 120_000,
-        agent: false,
       },
       (res) => {
         const sock = res.socket as TLSSocket | null;
@@ -1318,17 +1287,7 @@ export async function dialNodeAgentVerifiedTls(
   const master = await getMasterTls();
 
   const socket: TLSSocket = await new Promise((resolve, reject) => {
-    const s = tlsConnect({
-      host: target.host,
-      port: target.agentPort,
-      ca: master.ca,
-      cert: master.cert,
-      key: master.key,
-      rejectUnauthorized: true,
-      // 同 request 入口:CA 链验证保留,hostname 匹配交给 verifyServerCert 做 SPIFFE URI + pin
-      checkServerIdentity: () => undefined,
-      servername: "node-agent",
-    });
+    const s = openNodeTls(target.host, target.agentPort, master);
     let settled = false;
     const cleanup = (): void => {
       s.removeListener("secureConnect", onConnect);

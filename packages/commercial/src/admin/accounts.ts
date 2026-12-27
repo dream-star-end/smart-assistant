@@ -25,14 +25,13 @@
  * token / refresh 的明文 **永远不进 audit**;只记 `"token": "<redacted>"` 之类占位。
  */
 
-import { accountCapabilities, hasCursorSession } from "../providers/accountCapabilities.js";
+import { accountCapabilities } from "../providers/accountCapabilities.js";
 import { getPool } from "../db/index.js";
 import { query } from "../db/queries.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import {
   ACCOUNT_PLANS,
   ACCOUNT_PROVIDERS,
-  ACCOUNT_STATUSES,
   AccountNotFoundError,
   createAccount as storeCreate,
   deleteAccount as storeDelete,
@@ -45,38 +44,24 @@ import {
   type AccountStatus,
   type CreateAccountInput,
   type CursorCredentialKind,
-  isCursorCredentialKind,
   type ListAccountsOptions,
   type UpdateAccountPatch,
 } from "../account-pool/store.js";
 import {
-  CURSOR_MACHINE_ID_PATTERN,
-  CURSOR_SESSION_TOKEN_PATTERN,
-  cursorSessionTokenExpiryMs,
-} from "@openclaude/protocol";
-import { normalizeCursorApiKey, scheduleCursorAuthSync } from "../account-pool/cursorMaterializer.js";
-import { scheduleCursorSandPreparation } from "../account-pool/cursorSandActor.js";
-import { isCursorQuotaClass, type CursorQuotaClass } from "../account-pool/cursorQuota.js";
+  normalizeGroupIdForAccount, patchAccountCredential, prepareAccountCredential,
+  resolveNewAccountUuid, scheduleAccountSync, validateAccountPatch,
+} from "../account-pool/accountEnrollment.js";
+import type { CursorQuotaClass } from "../account-pool/cursorQuota.js";
 import { writeAdminAuditBestEffort as bestEffortAudit } from "./audit.js";
 import {
   reassignEgressHost,
 } from "../account-pool/egressAssignment.js";
 import type { AccountHealthTracker } from "../account-pool/health.js";
 import {
-  fetchAnthropicAccountUuid,
-} from "../account-pool/anthropicProfile.js";
-import { getDispatcherForAccount } from "../account-pool/egressDispatcher.js";
-import {
   getEgressProxyRegion,
   getEgressProxyUrlPlaintext,
   maskEgressProxy,
 } from "./egressProxies.js";
-import {
-  getAccountGroup,
-  listAccountGroups,
-  type AccountGroupRow,
-} from "../account-pool/groups.js";
-
 // getPool 已在文件顶部 import,不重复
 
 export interface AdminAuditCtx {
@@ -124,47 +109,6 @@ function snapshotForAudit(r: AccountRow): Record<string, unknown> {
 
 
 /** Keep sync and preparation paired after each successful admin mutation. */
-function scheduleAccountSync(row: AccountRow, reason: string): void {
-  if (!accountCapabilities(row.provider).usesSand) return;
-  scheduleCursorAuthSync(reason);
-  scheduleCursorSandPreparation(reason);
-}
-
-function isPositiveBigintId(id: unknown): id is string | number | bigint {
-  if (typeof id === "bigint") return id > 0n;
-  if (typeof id === "number") return Number.isInteger(id) && id > 0;
-  if (typeof id === "string") return /^[1-9][0-9]{0,19}$/.test(id);
-  return false;
-}
-
-function assertAccountGroupCompatible(group: AccountGroupRow, provider: AccountProvider): void {
-  if (group.kind === "official_oauth" && group.provider === provider) return;
-  throw new RangeError("unsupported_account_group_for_provider");
-}
-
-async function resolveDefaultOfficialOAuthGroupId(provider: AccountProvider): Promise<string | null> {
-  const groups = await listAccountGroups();
-  const g = groups.find((row) => row.kind === "official_oauth" && row.provider === provider);
-  return g ? g.id.toString() : null;
-}
-
-async function normalizeGroupIdForAccount(
-  provider: AccountProvider,
-  raw: bigint | string | number | null | undefined,
-  opts: { defaultOfficialOAuthGroup?: boolean } = {},
-): Promise<string | null | undefined> {
-  if (raw === undefined) {
-    if (opts.defaultOfficialOAuthGroup === true) return resolveDefaultOfficialOAuthGroupId(provider);
-    return undefined;
-  }
-  if (raw === null || raw === "") return null;
-  if (!isPositiveBigintId(raw)) throw new RangeError("invalid_group_id");
-  const group = await getAccountGroup(String(raw));
-  if (!group) throw new RangeError("group_not_found");
-  assertAccountGroupCompatible(group, provider);
-  return String(raw);
-}
-
 // ─── 查询 ──────────────────────────────────────────────────────────
 
 export async function adminListAccounts(opts: ListAccountsOptions = {}): Promise<AccountRow[]> {
@@ -249,28 +193,7 @@ async function fetchAccountUuidForCreate(
   // status='active' 才返 URL,disabled/不存在 → null;这里 ensureEgressProxyExistsOrThrow
   // 已确认存在,null 只可能是 disabled。
   const proxyUrl = await getEgressProxyUrlPlaintext(egressProxyId);
-  if (proxyUrl === null) {
-    throw new RangeError("egress_proxy_not_active");
-  }
-  const dispatcher = await getDispatcherForAccount(
-    `admin-create:${egressProxyId}`,
-    proxyUrl,
-    null,
-  );
-  if (dispatcher === undefined) {
-    // egressDispatcher 已 log warn(URL 解析挂);admin 路径不能 fall back 到默认
-    // 出口(会造成 profile/chat IP 分叉),直接 400。
-    throw new RangeError("egress_proxy_invalid");
-  }
-  const r = await fetchAnthropicAccountUuid(oauthToken, dispatcher, {
-    retryOnTransient: true,
-  });
-  if (r.kind !== "ok") {
-    // detail 已脱敏但不外露(避免泄露内部 kind 细节给 admin UI 之外的层);
-    // 仅 kind 上 UI:token_invalid / http_4xx / http_5xx / network / bad_shape。
-    throw new RangeError(`uuid_fetch_failed:${r.kind}`);
-  }
-  return r.uuid;
+  return resolveNewAccountUuid(oauthToken, egressProxyId, proxyUrl);
 }
 
 /**
@@ -330,47 +253,9 @@ export async function adminCreateAccount(
   if (typeof input.oauth_token !== "string" || input.oauth_token.length === 0) {
     throw new RangeError("invalid_oauth_token");
   }
-  // 0257 — Cursor 凭据类型:api_key(默认)走 crsr_ 归一化;session 是账号
-  // session JWT,不能过 normalizeCursorApiKey(会拒),改为校验 JWT 形状 + exp。
-  const capabilities = accountCapabilities(provider);
-  const cursorCredentialKind: CursorCredentialKind = input.cursor_credential_kind ?? "api_key";
-  if (!isCursorCredentialKind(cursorCredentialKind)) throw new RangeError("invalid_cursor_credential_kind");
-  if (cursorCredentialKind === "session" && !capabilities.usesSand) {
-    throw new RangeError("cursor_credential_kind_requires_cursor_provider");
-  }
-  if (!capabilities.usesSand && (input.cursor_machine_id || input.cursor_auth_id)) {
-    throw new RangeError("cursor_credential_kind_requires_cursor_provider");
-  }
-  let cursorMachineId: string | null = null;
-  let cursorAuthId: string | null = null;
-  let cursorSessionExpiresAt: Date | null = null;
-  if (cursorCredentialKind === "session") {
-    const accessToken = input.oauth_token.trim();
-    if (!CURSOR_SESSION_TOKEN_PATTERN.test(accessToken)) throw new RangeError("invalid_cursor_session_token");
-    const expMs = cursorSessionTokenExpiryMs(accessToken);
-    if (expMs === null) throw new RangeError("invalid_cursor_session_token");
-    if (expMs <= Date.now() + 60_000) throw new RangeError("cursor_session_token_expired");
-    cursorSessionExpiresAt = new Date(expMs);
-    if (typeof input.oauth_refresh_token !== "string" || !CURSOR_SESSION_TOKEN_PATTERN.test(input.oauth_refresh_token.trim())) {
-      throw new RangeError("invalid_cursor_session_refresh_token");
-    }
-    if (typeof input.cursor_machine_id !== "string" || !CURSOR_MACHINE_ID_PATTERN.test(input.cursor_machine_id)) {
-      throw new RangeError("invalid_cursor_machine_id");
-    }
-    cursorMachineId = input.cursor_machine_id;
-    if (input.cursor_auth_id !== undefined && input.cursor_auth_id !== null) {
-      if (typeof input.cursor_auth_id !== "string" || input.cursor_auth_id.length === 0 || input.cursor_auth_id.length > 256) {
-        throw new RangeError("invalid_cursor_auth_id");
-      }
-      cursorAuthId = input.cursor_auth_id;
-    }
-    if (input.cursor_sand_enabled === false) throw new RangeError("cursor_session_requires_sand");
-  } else if (input.cursor_machine_id || input.cursor_auth_id) {
-    throw new RangeError("cursor_machine_id_requires_session_kind");
-  }
-  const oauthToken = capabilities.usesSand
-    ? (cursorCredentialKind === "session" ? input.oauth_token.trim() : normalizeCursorApiKey(input.oauth_token))
-    : input.oauth_token;
+  const {
+    capabilities, oauthToken, cursorCredentialKind, cursorMachineId, cursorAuthId, cursorSessionExpiresAt,
+  } = prepareAccountCredential(provider, input);
   let expiresAt: Date | null = cursorSessionExpiresAt;
   if (input.oauth_expires_at !== undefined && input.oauth_expires_at !== null) {
     const d = typeof input.oauth_expires_at === "string"
@@ -561,35 +446,7 @@ export async function adminPatchAccount(
   ctx: AdminAuditCtx,
 ): Promise<AccountRow> {
   // 前置校验
-  if (patch.cursor_quota_class !== undefined && !isCursorQuotaClass(patch.cursor_quota_class)) {
-    throw new RangeError("invalid_cursor_quota_class");
-  }
-  if (patch.plan !== undefined && !ACCOUNT_PLANS.includes(patch.plan)) {
-    throw new RangeError("invalid_plan");
-  }
-  if (patch.status !== undefined && !ACCOUNT_STATUSES.includes(patch.status)) {
-    throw new RangeError("invalid_status");
-  }
-  if (patch.health_score !== undefined) {
-    if (!Number.isInteger(patch.health_score) || patch.health_score < 0 || patch.health_score > 100) {
-      throw new RangeError("invalid_health_score");
-    }
-  }
-  if (patch.label !== undefined) {
-    if (typeof patch.label !== "string" || patch.label.trim().length === 0 || patch.label.length > 120) {
-      throw new RangeError("invalid_label");
-    }
-  }
-  if (patch.oauth_token !== undefined) {
-    if (typeof patch.oauth_token !== "string" || patch.oauth_token.length === 0) {
-      throw new RangeError("invalid_oauth_token");
-    }
-  }
-  if (patch.oauth_refresh_token !== undefined && patch.oauth_refresh_token !== null) {
-    if (typeof patch.oauth_refresh_token !== "string" || patch.oauth_refresh_token.length === 0) {
-      throw new RangeError("invalid_oauth_refresh_token");
-    }
-  }
+  validateAccountPatch(patch);
   let normalizedEgressProxyId: string | undefined = undefined;
   if (patch.egress_proxy_id !== undefined) {
     // 0055:NULL 不再接受(CHECK constraint + 生命周期强约束)。
@@ -695,35 +552,7 @@ export async function adminPatchAccount(
   if (patch.plan !== undefined) storePatch.plan = patch.plan;
   if (patch.status !== undefined) storePatch.status = patch.status;
   if (patch.health_score !== undefined) storePatch.health_score = patch.health_score;
-  // 0257 — session 凭据行:token 是 Cursor session JWT,不能过 crsr_ 归一化;
-  // 只能换成另一条合法 session JWT(同 machine id 下的重新登录),且不可关 Sand。
-  const isCursorSession = hasCursorSession(before);
-  if (isCursorSession && patch.cursor_sand_enabled === false) {
-    throw new RangeError("cursor_session_requires_sand");
-  }
-  if (patch.oauth_token !== undefined) {
-    if (isCursorSession) {
-      const token = patch.oauth_token.trim();
-      if (!CURSOR_SESSION_TOKEN_PATTERN.test(token)) throw new RangeError("invalid_cursor_session_token");
-      const expMs = cursorSessionTokenExpiryMs(token);
-      if (expMs === null) throw new RangeError("invalid_cursor_session_token");
-      if (expMs <= Date.now() + 60_000) throw new RangeError("cursor_session_token_expired");
-      storePatch.token = token;
-      if (expiresAt === undefined) storePatch.oauth_expires_at = new Date(expMs);
-    } else {
-      storePatch.token = accountCapabilities(before.provider).usesSand ? normalizeCursorApiKey(patch.oauth_token) : patch.oauth_token;
-    }
-  }
-  if (patch.oauth_refresh_token !== undefined) {
-    if (isCursorSession) {
-      if (typeof patch.oauth_refresh_token !== "string" || !CURSOR_SESSION_TOKEN_PATTERN.test(patch.oauth_refresh_token.trim())) {
-        throw new RangeError("invalid_cursor_session_refresh_token");
-      }
-      storePatch.refresh = patch.oauth_refresh_token.trim();
-    } else {
-      storePatch.refresh = patch.oauth_refresh_token;
-    }
-  }
+  patchAccountCredential(before, patch, expiresAt, storePatch);
   if (normalizedEgressProxyId !== undefined) storePatch.egress_proxy_id = normalizedEgressProxyId;
   if (normalizedPatchGroupId !== undefined) storePatch.group_id = normalizedPatchGroupId;
   if (expiresAt !== undefined) storePatch.oauth_expires_at = expiresAt;

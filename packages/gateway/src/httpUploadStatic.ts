@@ -5,8 +5,8 @@
  * these names, so importers are unchanged.
  */
 import { realpathSync } from 'node:fs'
-import { extname, resolve, sep } from 'node:path'
-import { MIME_MAP, SAFE_UPLOAD_EXTENSION_RE } from './files/mediaAccess.js'
+import { resolve, sep } from 'node:path'
+export { mimeFor, SAFE_UPLOAD_EXTENSION_RE } from './files/mediaAccess.js'
 
 // ── Upload constants — single source of truth ──
 // 2026-05-18:从 200MB → 100MB。前端 attachments.js 同步;Cloudflare Free/Pro
@@ -19,12 +19,6 @@ export {
   MAX_UPLOAD_TOTAL_BYTES as MAX_UPLOAD_TOTAL,
   MAX_UPLOAD_FILE_BYTES as MAX_UPLOAD_FILE,
 } from '@openclaude/protocol'
-
-export { SAFE_UPLOAD_EXTENSION_RE }
-
-export function mimeFor(p: string): string {
-  return MIME_MAP[extname(p).toLowerCase()] ?? 'application/octet-stream'
-}
 
 /**
  * 静态 web UI 资产的 Cache-Control —— 缓存规则的单一权威(见 GatewayDeps.staticMode)。

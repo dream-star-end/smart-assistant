@@ -5,6 +5,7 @@ import type { Pool, PoolClient } from 'pg'
 import type { Dispatcher } from 'undici'
 
 import { directEgressDispatcher } from '../transport/directEgress.js'
+import { requestTextReview } from '../transport/reviewCalls.js'
 import { type TokenUsage, computeCost } from '../billing/calculator.js'
 import {
   type PreCheckRedis,
@@ -785,7 +786,7 @@ async function callReplyModel(input: {
   userId: number
   pool: Pool
   preCheckRedis: PreCheckRedis
-  fetchImpl: FetchLike
+  fetchImpl?: FetchLike
   dispatcher?: Dispatcher
 }): Promise<ReplyDecision> {
   const reservation = await preCheckWithCost(input.preCheckRedis, {
@@ -798,7 +799,8 @@ async function callReplyModel(input: {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), MODEL_TIMEOUT_MS)
     try {
-      const response = await fetchPlatformFlash(input.fetchImpl, {
+      const response = await requestTextReview(fetchPlatformFlash, {
+        fetchImpl: input.fetchImpl,
         goKey: input.apiKey,
         body: {
           model: KNOWLEDGE_PLANET_AUTOMATION_MODEL,
@@ -820,10 +822,8 @@ async function callReplyModel(input: {
             },
           ],
         },
-        init: {
-          signal: controller.signal,
-          ...(input.dispatcher ? { dispatcher: input.dispatcher } : {}),
-        } as RequestInit & { dispatcher?: Dispatcher },
+        signal: controller.signal,
+        dispatcher: input.dispatcher,
       })
       if (!response.ok) throw new Error(`Knowledge Planet automation model HTTP ${response.status}`)
       responseJson = await response.json()
@@ -892,7 +892,7 @@ async function generateRun(
     pool: Pool
     apiKey?: string
     env: NodeJS.ProcessEnv
-    fetchImpl: FetchLike
+    fetchImpl?: FetchLike
     dispatcher?: Dispatcher
   },
   run: RunClaim,
@@ -1404,7 +1404,7 @@ export function startKnowledgePlanetAutomationScheduler(
 ): KnowledgePlanetAutomationSchedulerHandle {
   const pool = options.pool ?? getPool()
   const intervalMs = Math.max(60_000, options.intervalMs ?? KNOWLEDGE_PLANET_AUTOMATION_INTERVAL_MS)
-  const fetchImpl: FetchLike = options.fetchImpl ?? ((input, init) => fetch(input, init))
+  const fetchImpl = options.fetchImpl
   const dispatcher = (options.makeDispatcher ?? directEgressDispatcher)()
   const env = options.env ?? pluginSigningInputs()
   let stopped = false

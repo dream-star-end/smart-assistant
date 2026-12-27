@@ -10,7 +10,7 @@
  */
 
 import type { ResearchConfigPublic, ResearchSecrets } from "../admin/researchConfig.js";
-import type { ExtractResult } from "./ingest.js";
+import type { ExtractResult, IngestEngine } from "./ingest.js";
 import type { FetchLike } from "./sources.js";
 
 export const DEFAULT_EXTERNAL_EXTRACT_TIMEOUT_MS = 30_000;
@@ -117,6 +117,18 @@ const INGEST_ADAPTER_PREFERENCE: Readonly<
   mistral: ["mistral"],
   auto: ["mineru", "mistral"],
 };
+
+/** Use the same adapter ordering for the initial request and endpoint fallback.
+ * A local-only policy or a non-PDF never selects an external extractor. */
+export function preferredPdfAdapter(
+  engine: IngestEngine,
+  bytes: Buffer,
+  mime: string,
+  filename?: string,
+): ExternalEngineName | undefined {
+  const preferred = INGEST_ADAPTER_PREFERENCE[engine]?.[0];
+  return preferred && isPdfLike(bytes, mime, filename) ? preferred : undefined;
+}
 
 function resolveConfiguredTarget(
   ingest: ResearchConfigPublic["config"]["ingest"],

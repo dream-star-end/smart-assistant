@@ -8,6 +8,18 @@ import {
   normalizePresentOptions,
   shouldListPresentOptions,
 } from '../presentOptions.js'
+import { isLocalCliToolEnabled, shouldListAskUser } from '../toolEnginePolicy.js'
+
+it('keeps the native question bridge separate from shell and delegated visibility', () => {
+  for (const id of ['cursor', 'antigravity', 'codex', 'Cursor', ' cursor ', '']) {
+    assert.equal(isLocalCliToolEnabled(id), id === 'antigravity')
+    assert.equal(shouldListPresentOptions(id, 0), id === 'cursor')
+    assert.equal(shouldListAskUser(id, 0, true), id === 'cursor')
+    assert.equal(shouldListAskUser(id, 0, false), false)
+    assert.equal(shouldListAskUser(id, 1, true), false)
+    assert.equal(shouldListPresentOptions(id, 1), false)
+  }
+})
 
 describe('normalizePresentOptions', () => {
   it('接受 OptionsBlock 契约并丢掉空白 question', () => {

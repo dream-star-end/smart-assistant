@@ -47,7 +47,7 @@ import {
   type ContainerIdentityRepo,
   makeContainerRequestVerifier,
 } from "./auth/containerIdentity.js";
-import { getLiteratureConfig, type LiteratureDeepxivConfigRow } from "./admin/literatureConfig.js";
+import { getLiteratureConfig, type LiteratureDeepxivConfigRow } from "./providers/literatureConfigRead.js";
 
 const _lim = createLimitRegistry();
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => { _lim.register({ id, domain: "commercial.literature_proxy", tier, unit, rationale, onHit, owner: "commercial-literature", value }); return _lim.resolve(id) };

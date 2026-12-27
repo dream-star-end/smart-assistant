@@ -1,10 +1,31 @@
-import { PROJECT_CONTEXT_PATH } from '@openclaude/protocol'
+import { CODEX_RELAY_PREFIX, PROJECT_CONTEXT_PATH } from '@openclaude/protocol'
 /** Web Fetch wire formats. Resolve the endpoint at each call site, keep
  * cancellation alive through consumption, and do not buffer the response. */
 import { createReadStream } from 'node:fs'
 import { basename } from 'node:path'
 
 type MasterEndpoint = { masterBaseUrl: string; containerToken: string }
+
+export type ImageEditRelayFetch = (url: string, init: RequestInit) => Promise<Response>
+
+/** One delivery attempt. The caller owns job idempotency, cancellation and retries. */
+export function postAnnotatedImageEdit(
+  ep: MasterEndpoint & { body: string },
+  imageEditJobId: string,
+  signal?: AbortSignal,
+  request: ImageEditRelayFetch = fetch,
+): Promise<Response> {
+  return request(`${ep.masterBaseUrl}${CODEX_RELAY_PREFIX}/backend-api/codex/images/annotated-edits`, {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${ep.containerToken}`,
+      'content-type': 'application/json',
+      'x-openclaude-image-job': imageEditJobId,
+    },
+    body: ep.body,
+    signal,
+  })
+}
 
 export function submitOcrStream(
   ep: MasterEndpoint, file: string, size: number, mime: string,

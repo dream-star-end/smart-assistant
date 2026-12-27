@@ -169,13 +169,7 @@ export function makeCommandPreview(command: string): string {
   return singleLine.length > 80 ? `${singleLine.slice(0, 77)}...` : singleLine
 }
 
-export function sanitizeEnvRecord(env: NodeJS.ProcessEnv): Record<string, string> {
-  const out: Record<string, string> = {}
-  for (const [k, v] of Object.entries(env)) {
-    if (typeof v === 'string') out[k] = v
-  }
-  return out
-}
+export { sanitizeEnvRecord } from './memoryRuntimeSettings.js'
 
 export class DeltaStreamBuffer {
   private readonly inner: BoundedDeltaStreamBuffer

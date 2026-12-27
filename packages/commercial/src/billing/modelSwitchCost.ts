@@ -20,7 +20,7 @@ import { modelUsageClass } from './modelCatalogUsage.js'
 import type { ModelPricing, PricingCache } from './pricing.js'
 import { getAgentCostMultiplier } from './agentMultiplier.js'
 import { readTotalSpendableBalance } from './preCheck.js'
-import { applyFastServiceTierPricing } from '../http/proxy/fastServiceTier.js'
+import { quoteFastServiceTierPricing } from './fastServiceTierPricing.js'
 import { cursorSettleMultiplier } from './cursorExternalSettle.js'
 import { readSwitchContext, ModelSwitchCostError } from './modelSwitchCostContext.js'
 import {
@@ -218,7 +218,7 @@ export class ModelSwitchCostService {
       if (tierMul) p = { ...p, multiplier: composeMultiplier(p.multiplier, tierMul) }
     }
     if (lane.proxy)
-      p = applyFastServiceTierPricing(
+      p = quoteFastServiceTierPricing(
         { model: p.model_id, service_tier: tier === 'fast' ? 'priority' : undefined },
         p,
       ).pricing

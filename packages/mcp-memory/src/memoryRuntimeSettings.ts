@@ -4,6 +4,7 @@
  * replaces (never overlays) the process defaults, even when it is empty.
  */
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { scrubToolBrokerEnv } from '@openclaude/protocol/exec-env'
 
 type MemoryEnv = Readonly<NodeJS.ProcessEnv>
@@ -93,9 +94,20 @@ export function localCliChildEnv(env: MemoryEnv = process.env): Record<string, s
   return scrubToolBrokerEnv(env)
 }
 
+// The one-shot CLI and its batch subcommand share the trimmed, nonempty
+// fallback. The daemon's legacy session has a different (nullish) contract.
+function cliAgentId(env: MemoryEnv): string {
+  return env.OPENCLAUDE_AGENT_ID?.trim() || env.OC_AGENT_ID?.trim() || 'main'
+}
+
+export function captureMemoryCliLaunch(env: MemoryEnv = process.env) {
+  const snapshot = Object.freeze({ ...env })
+  return { agentId: cliAgentId(snapshot), env: snapshot }
+}
+
 export function readBatchDiscovery(env: MemoryEnv = process.env) {
   return {
-    agentId: env.OPENCLAUDE_AGENT_ID?.trim() || env.OC_AGENT_ID?.trim() || 'main',
+    agentId: cliAgentId(env),
     mcpConfig: env.OPENCLAUDE_MCP_CONFIG?.trim(),
     cursorConfig: env.OPENCLAUDE_CURSOR_MCP_CONFIG?.trim(),
     home: env.OPENCLAUDE_HOME?.trim(),
@@ -275,5 +287,43 @@ export function delegateDeadlineSettings(env: MemoryEnv = process.env) {
     OPENCLAUDE_ENGINE: env.OPENCLAUDE_ENGINE,
     OC_CC5_TOOL_CALL_TIMEOUT_MS: env.OC_CC5_TOOL_CALL_TIMEOUT_MS,
     BASH_DEFAULT_TIMEOUT_MS: env.BASH_DEFAULT_TIMEOUT_MS,
+  }
+}
+
+export function resolveOcBashRegistryDir(env: NodeJS.ProcessEnv = jobRegistrySettings()): string {
+  const explicit = env.OC_BASH_REGISTRY_DIR?.trim()
+  if (explicit) return explicit
+  const base = env.OPENCLAUDE_STATE_DIR?.trim() || env.OPENCLAUDE_RUNTIME_DIR?.trim() || '/home/agent/.openclaude'
+  return join(base, 'run', 'oc-bash-jobs')
+}
+
+export function resolveOcBashSessionIdentity(
+  env: NodeJS.ProcessEnv = jobSessionSettings(),
+  overrideSessionKey?: string,
+): { sessionKey: string; sessionId: string } {
+  const sessionKey = (overrideSessionKey ?? env.OC_SESSION_KEY ?? env.OPENCLAUDE_SESSION_KEY ?? '').trim()
+  if (!sessionKey) return { sessionKey: '', sessionId: '' }
+  const lastColon = sessionKey.lastIndexOf(':')
+  return { sessionKey, sessionId: lastColon >= 0 ? sessionKey.slice(lastColon + 1) : sessionKey }
+}
+
+export function sanitizeEnvRecord(env: NodeJS.ProcessEnv): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(env)) {
+    if (typeof v === 'string') out[k] = v
+  }
+  return out
+}
+
+/**
+ * Bind one manager to its launch environment, not to whichever process happens
+ * to be current later. Preserve late reads for session identity and child jobs.
+ * No caller receives the ambient mutable object: each child gets its own copy.
+ */
+export function bindBashJobSettings(env: NodeJS.ProcessEnv = process.env) {
+  return {
+    registryDir: () => resolveOcBashRegistryDir(env),
+    sessionIdentity: (override?: string) => resolveOcBashSessionIdentity(env, override),
+    childEnvironment: () => sanitizeEnvRecord(env),
   }
 }

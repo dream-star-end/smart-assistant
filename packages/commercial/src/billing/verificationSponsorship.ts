@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import { DISPATCH_LEASE_TTL_MS } from "../dispatch/turnDispatchStore.js";
+import { DISPATCH_LEASE_TTL_MS } from "../db/liveDispatchLease.js";
 
 /** Placeholder owner written by cron-origin-inject before a real bridge conn exists. */
 export const CRON_ORIGIN_OWNER_PREFIX = "cron-origin:";

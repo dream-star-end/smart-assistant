@@ -10,7 +10,7 @@
  * and recovery assessment read the same bytes the browser will.
  */
 import type { Pool, PoolClient } from "pg";
-import { filterMonotonicLiveFramePayloads, liveFrameSeq } from "../dispatch/leftoverFrameFence.js";
+import { filterMonotonicLiveFramePayloads, liveFrameSeq } from "./liveFrameSequence.js";
 
 /** Above this the fold is skipped and the tape keeps its synthetic row. */
 export const SERVICE_RESTART_FOLD_MAX_FRAME_BYTES = 32 * 1024 * 1024;

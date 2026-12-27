@@ -11,7 +11,8 @@ import { rootLogger } from "../logging/logger.js";
 import type { Pool, PoolClient } from "pg";
 import { pkceChallengeS256 } from "../connectors/pkce.js";
 import { compareHash, hashSecret, parseContainerToken } from "../auth/containerIdentity.js";
-import { verifyDesktopIdentity, type DesktopIdentityRepo, type DesktopIdentityTlsCtx } from "../auth/desktopIdentity.js";
+import { verifyDesktopIdentity, type DesktopIdentityTlsCtx } from "../auth/desktopIdentity.js";
+import { auditDesktopDevice, createPgDesktopIdentityRepo } from "../desktop/identityRepo.js";
 import { bumpAuthzEpoch, recordRevokedActionScope } from "../auth/revocationEpochs.js";
 import { query, tx } from "../db/queries.js";
 import { getPool } from "../db/index.js";
@@ -38,7 +39,6 @@ import {
   DESKTOP_RATE_LIMITS,
   type DesktopEnrollHandlerOverrides,
   type DesktopPlatform,
-  buildPgDesktopIdentityRepo,
   desktopDeviceLimit,
   handleDesktopDevicesListImpl,
   isAllZero,
@@ -109,41 +109,7 @@ function randomSecretHex(): string {
   return randomBytes(32).toString("hex");
 }
 
-async function audit(
-  client: PoolClient | typeof query,
-  args: {
-    event: string;
-    userId: number;
-    deviceId?: string | null;
-    enrollmentId?: string | null;
-    containerId?: number | null;
-    ip?: string | null;
-    userAgent?: string | null;
-    extra?: Record<string, unknown>;
-  },
-): Promise<void> {
-  const sql = `INSERT INTO desktop_device_audit(device_id, enrollment_id, user_id, event, container_id, ip, user_agent, extra)
-               VALUES ($1,$2,$3,$4,$5,$6::inet,$7,$8::jsonb)`;
-  const params = [
-    args.deviceId ?? null,
-    args.enrollmentId ?? null,
-    String(args.userId),
-    args.event,
-    args.containerId ?? null,
-    args.ip ?? null,
-    args.userAgent ?? null,
-    JSON.stringify(args.extra ?? {}),
-  ];
-  if (typeof client === "function") {
-    await query(sql, params);
-  } else {
-    await client.query(sql, params);
-  }
-}
-
-export function createPgDesktopIdentityRepo(): DesktopIdentityRepo {
-  return buildPgDesktopIdentityRepo((args) => audit(query, args));
-}
+export { createPgDesktopIdentityRepo } from "../desktop/identityRepo.js";
 
 function publicOrigin(deps: CommercialHttpDeps): string {
   const base = deps.verifyEmailUrlBase ?? configuredPublicOrigin();
@@ -247,7 +213,7 @@ export async function handleDesktopEnrollConfirm(
     [enrollment_id, user.uid, codeHash],
   );
   if (upd.rowCount === 0) throw new HttpError(409, "ENROLL_INVALID", "enrollment not pending");
-  await audit(query, {
+  await auditDesktopDevice(query, {
     event: "enroll_confirm",
     userId: user.uid,
     enrollmentId: enrollment_id,
@@ -382,7 +348,7 @@ export async function handleDesktopEnrollFinish(
       [enrollment_id, containerId, deviceId],
     );
     if ((cas.rowCount ?? 0) === 0) throw new HttpError(409, "ENROLL_CONSUMED", "enrollment already consumed");
-    await audit(client, {
+    await auditDesktopDevice(client, {
       event: "enroll_finish",
       userId: uid,
       deviceId,
@@ -455,7 +421,7 @@ async function loadLiveDeviceByCredential(
   if (row.user_status !== "active" || (row.user_role !== "admin" && row.user_role !== "user")) {
     registry.drop(containerId, "user_disabled");
     try {
-      await audit(query, {
+      await auditDesktopDevice(query, {
         event: "token_user_disabled",
         userId,
         deviceId: row.id,
@@ -516,7 +482,7 @@ export async function handleDesktopTokenMint(
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenDevice, `d:${device.deviceId}`);
   const tls = requireTls(req, deps, device.tlsClientFp);
   if (!tls.deviceSpiffe.endsWith(device.deviceId)) {
-    await audit(query, {
+    await auditDesktopDevice(query, {
       event: "token_device_mismatch",
       userId: device.userId,
       deviceId: device.deviceId,
@@ -557,7 +523,7 @@ export async function handleDesktopTokenRefresh(
   await enforceRateLimit(deps, DESKTOP_RATE_LIMITS.tokenDevice, `d:${device.deviceId}`);
   const tls = requireTls(req, deps, device.tlsClientFp);
   if (!tls.deviceSpiffe.endsWith(device.deviceId)) {
-    await audit(query, {
+    await auditDesktopDevice(query, {
       event: "token_device_mismatch",
       userId: device.userId,
       deviceId: device.deviceId,
@@ -617,7 +583,7 @@ export async function handleDesktopCertRenew(
     if ((upd.rowCount ?? 0) === 0) {
       throw new HttpError(401, "UNAUTHORIZED", "invalid device credential");
     }
-    await audit(client, {
+    await auditDesktopDevice(client, {
       event: "device_cert_renewed",
       userId: device.userId,
       deviceId: device.deviceId,
@@ -725,7 +691,7 @@ async function rotateContainerSecret(
           WHERE id = $1 AND revoked_at IS NULL`,
         [deviceId, renewedCert.tlsClientFp, renewedCert.serial, renewedCert.certExpiresAt],
       );
-      await audit(client, {
+      await auditDesktopDevice(client, {
         event: "device_cert_renewed",
         userId,
         deviceId,
@@ -737,7 +703,7 @@ async function rotateContainerSecret(
     } else {
       await client.query(`UPDATE desktop_devices SET last_token_at = NOW(), updated_at = NOW() WHERE id = $1`, [deviceId]);
     }
-    await audit(client, {
+    await auditDesktopDevice(client, {
       event: kind,
       userId,
       deviceId,
@@ -828,7 +794,7 @@ export async function handleDesktopRevoke(
       reason: "desktop_user_revoke",
       actorId: String(user.uid),
     });
-    await audit(client, {
+    await auditDesktopDevice(client, {
       event: "device_revoke",
       userId: Number(d.user_id),
       deviceId: d.id,
@@ -956,7 +922,7 @@ export async function sweepExpiredEnrollments(pool: Pool = getPool()): Promise<n
   for (const row of expired.rows) {
     if (row.user_id) {
       try {
-        await audit(query, { event: "enroll_expire", userId: Number(row.user_id), enrollmentId: row.id });
+        await auditDesktopDevice(query, { event: "enroll_expire", userId: Number(row.user_id), enrollmentId: row.id });
       } catch { /* best-effort */ }
     }
   }

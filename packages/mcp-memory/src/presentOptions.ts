@@ -7,6 +7,10 @@
  * 语义对齐 —— 两份实现分属不同包,不共享依赖,修改时必须同步。
  */
 
+import { usesCursorQuestionBridge } from './toolEnginePolicy.js'
+
+export { shouldListPresentOptions, usesCursorQuestionBridge } from './toolEnginePolicy.js'
+
 export type PresentOption = { label: string; desc?: string }
 export type PresentOptionsPayload = {
   question?: string
@@ -96,16 +100,6 @@ export function formatPresentOptionsFence(raw: unknown): string | null {
   if (payload.multi) json.multi = true
   json.options = payload.options
   return '```options\n' + JSON.stringify(json) + '\n```'
-}
-
-// Both question tools use the same engine bridge. Discovery, delegation
-// depth and ask_user's explicit escape flag remain separate checks.
-export function usesCursorQuestionBridge(engineId: string): boolean {
-  return engineId === 'cursor'
-}
-
-export function shouldListPresentOptions(engineId: string, delegationDepth: number): boolean {
-  return usesCursorQuestionBridge(engineId) && delegationDepth <= 0
 }
 
 export function createPresentOptionsCallBudget(limit = 4): () => boolean {

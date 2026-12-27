@@ -1,7 +1,7 @@
 import { preheatRequiresRoute } from './contracts/enginePreheat.js'
-import { containerOwnerSetting, gatewayBridgeIp, dispatchSweepPeriod } from './gatewayRuntimeSettings.js'
+import { gatewayBridgeIp, dispatchSweepPeriod } from './gatewayRuntimeSettings.js'
 import { assistantOfficeScheduling } from './gatewayAssistantHost.js'
-import { createTaskboardPreflight } from './taskboard/stagePreflight.js'
+import { createGatewayCron, bindScheduledTaskBridge, patrolDelivery, patrolExecution } from './cronGatewayDelivery.js'
 import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
 /**
  * Gateway lifecycle: start-up, shutdown, boot auto-resume, turn-dispatch inbox recovery, notifier and scheduler ticks
@@ -18,73 +18,31 @@ import { join, resolve } from 'node:path'
 import type { ChannelContext } from '@openclaude/plugin-sdk'
 import type { OutboundMessage } from '@openclaude/protocol'
 import { resolveGatewayListen } from './gatewayBind.js'
-import { type AgentDef, paths, getClientSession, healConfigModelPointers, readAgentsConfig, readConfig, turnDispatchInboxStats } from '@openclaude/storage'
-import { readV3MasterSinkConfig } from './v3MasterSink.js'
+import { type AgentDef, paths, healConfigModelPointers, readAgentsConfig, readConfig, turnDispatchInboxStats } from '@openclaude/storage'
 import { isHiddenSystemAgentId } from '@openclaude/protocol'
 import { WebSocketServer } from 'ws'
-import { CronScheduler, deriveDefaultCronLabel } from './cron.js'
-import { deliverCronOutput, type CronDeliverDeps } from './cronDeliver.js'
-import { recoverInterruptedSendToAgentIntents } from './sendToAgentIntentStore.js'
+import { connectTurnJournal, releaseTurnJournal, startTurnObservers, _recoverTurnDispatchInbox } from './turnGatewayLifecycle.js'
+import { reconcileDelegateBootState, recoverInterruptedDelegates, ensureEngineNotifier, _armNotifyRetryScheduler } from './delegateGatewayLifecycle.js'
+export { reconcileDelegateBootState, _recoverTurnDispatchInbox, _armNotifyRetryScheduler }
 import { setPatrolExecutionHandler } from './taskboard/http.js'
-import { getTaskboardDb } from './taskboard/db/index.js'
 import { isTaskboardEnabled } from './taskboard/feature.js'
 import { PatrolEngine } from './taskboard/patrol.js'
 import { TaskboardNotifier } from './taskboard/notify.js'
-import { sendV3WechatProactive, readV3WechatProactiveConfig } from './v3WechatProactive.js'
-import { sendV3QqProactive, readV3QqProactiveConfig } from './v3QqProactive.js'
-import { postInboxMessageDurable } from './v3InboxPost.js'
-import { postInboxAlertDurable } from './v3InboxAlert.js'
-import {
-  isDelegateDurableEffective,
-  isDelegateInflightSurfaceEffective,
-  isDelegateNotifierEffective,
-  isDelegateSmEnabled,
-  resolveDelegateCallbackOwner,
-} from './gatewayRuntimeSettings.js'
-import {
-  DefaultEngineNotifier,
-  writeInlinePushForSession,
-  type InlinePushSession,
-} from './engineNotifier.js'
-import { isAssistantOrchestratorSession } from './assistant/orchestratorGuard.js'
-import { resolveParentTapeIngestState, type ParentTapeIngestState } from './delegateNotifyTape.js'
-import { delayUntilNextNotifyRetry } from './delegateNotifyDispatch.js'
+import { isDelegateSmEnabled } from './gatewayRuntimeSettings.js'
+import type { DefaultEngineNotifier } from './engineNotifier.js'
 import { formatJobTerminalMarkdown, injectPayloadFromJobTerminal } from './jobTerminal.js'
-const ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE = 'ORIGIN_MESSAGE_PREVIOUSLY_FAILED'
-import { delegateCallbackMessageId, restoreDelegateJobSnapshots } from './delegateCompleter.js'
 import { eventBus } from './eventBus.js'
 import { buildSessionCrashNotice } from './contracts/sessionCrashNotice.js'
-import { startEventPersistence } from './eventPersist.js'
-import { installMemoryControlsPort, startMemoryTurnObserver } from './memoryTurnObserver.js'
-import { startMemoryUsageReporter } from './memoryUsageReporter.js'
-import {
-  startMetricsCollection,
-  outboundRingSizeBytes,
-  delegateNotifyTotal,
-  delegateNotifyLatencyMs,
-} from './metrics.js'
+import { outboundRingSizeBytes } from './metrics.js'
 import { WebhookRouter } from './webhooks.js'
-import { startToolFailureReporter } from './v3ToolFailureReporter.js'
-import { startSkillUsageReporter } from './skillUsageReporter.js'
-import { startSkillShadowReporter } from './skillShadowReporter.js'
-import {
-  buildSyntheticCrashedTapePayload,
-  inboxSinkStageFailedByDispatch,
-  inboxSinkStagedByDispatch,
-  isTurnDispatchLive,
-  queryMasterTapeState,
-  recoverTurnDispatchInboxOnBoot,
-  resolveInboxTerminalAck,
-} from './turnDispatchInbox.js'
 import { getModelCatalogClient, localExecutionRejectCode, type LocalCatalogView } from './modelCatalogClient.js'
 import {
   resolveLocalExecutionIfEnforced,
   localExecutionOverride,
   resolveSyntheticTurnModel,
 } from './localExecution.js'
-import { makePeerKey, PENDING_PERMISSION_SWEEP_MS } from './gatewayTypes.js'
+import { PENDING_PERMISSION_SWEEP_MS } from './gatewayTypes.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
-import { handedOffDelegateRetryDelay, retryHandedOffDelegateNotifies } from './delegateWaitHandoff.js'
 
 export interface GatewayLifecycleHost {
   _activeSendToAgentCallbacks: Gateway['_activeSendToAgentCallbacks']
@@ -174,31 +132,6 @@ export type GatewayConfigHealTarget = Pick<
 >
 
 /**
- * Reconcile persisted delegate state on gateway boot.
- *
- * When `OC_DELEGATE_SM=1`, `_ensureDelegateJobStore()` reconciles both the job store
- * and the inflight surface (`dropMissingLive: true`). When `OC_DELEGATE_SM=0` but
- * `OC_DELEGATE_INFLIGHT_SURFACE=1` (e.g. commercial containers), no job store is
- * hydrated on boot, so we must still drop non-terminal rows left behind in
- * `delegate-inflight-surface.db` by a prior process while preserving terminal rows.
- */
-export async function reconcileDelegateBootState(
-  host: Pick<GatewayLifecycleHost, '_ensureDelegateJobStore' | '_ensureDelegateInflightSurface'>,
-  env?: NodeJS.ProcessEnv,
-): Promise<void> {
-  if (isDelegateSmEnabled(env)) {
-    const store = host._ensureDelegateJobStore()
-    if (!isDelegateDurableEffective(env)) {
-      await restoreDelegateJobSnapshots(store, env)
-    }
-    return
-  }
-  if (isDelegateInflightSurfaceEffective(env)) {
-    host._ensureDelegateInflightSurface().rebuildFromJobs([], { dropMissingLive: true })
-  }
-}
-
-/**
  * Run `healConfigModelPointers` and immediately publish any healed `openclaude.json`
  * and `agents.yaml` into the live Gateway, Router, SessionManager, and Cron config ref
  * so subsequent turns route using the healed default model without requiring a restart.
@@ -272,15 +205,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
 
   try {
     await reconcileDelegateBootState(this)
-    const summary = await recoverInterruptedSendToAgentIntents(
-      (intent) => this._deliverInterruptedSendToAgentIntent(intent),
-      undefined,
-      {
-        callbackOwner: resolveDelegateCallbackOwner(),
-        resolveJob: (jobId) => this._delegateJobs?.snapshotOf(jobId),
-        ensureCallback: (job, intent) => this._ensureDurableSendToAgentCallback(job, intent),
-      },
-    )
+    const summary = await recoverInterruptedDelegates.call(this)
     if (summary.recovered > 0 || summary.retained > 0 || summary.malformed > 0) {
       this.log.info('send_to_agent intent recovery', summary)
     }
@@ -303,162 +228,8 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
       this.log.warn('runtime config client start failed', undefined, err)
     }
   }
-
-  // V3 commercial: container → master sink for server-authored messages.
-  // Wire only if env is configured (set by v3supervisor when spawning
-  // commercial containers). Personal version + dev sandbox don't set
-  // these envs and the sink stays null — sessionManager falls back to
-  // the legacy local-SQLite durable path. This block is no-op for
-  // non-commercial deployments.
-  //
-  // Order matters:
-  //   1. read config (env-driven; null → skip).
-  //   2. create retry queue WITHOUT a sink reference (queue calls a
-  //      function we'll close over).
-  //   3. create sink with queue injected.
-  //   4. wire the queue's attemptSend to call sink.attemptOnce.
-  //   5. set the global getter so sessionManager picks it up before
-  //      any turn-end callback fires.
-  //   6. kick a drain pass + start periodic timer so any entries
-  //      from a prior gateway crash get retried.
-  try {
-    const { makeV3MasterSink, readV3MasterSinkConfig, setV3MasterSinkSingleton } = await import(
-      './v3MasterSink.js'
-    )
-    const { makeV3MasterRetryQueue } = await import('./v3MasterRetryQueue.js')
-    const sinkCfg = readV3MasterSinkConfig()
-    if (sinkCfg) {
-      // Two-phase wire to break the cycle: queue.attemptSend wants the
-      // sink's single-attempt path, sink.persistOrQueue wants the queue
-      // for fallback. Box `sinkRef` so the queue can call it via late-
-      // binding when sink is constructed below.
-      let sinkAttemptOnce:
-        | ((p: import('./v3MasterSink.js').V3MasterSinkWirePayload) => Promise<void>)
-        | null = null
-      const queue = makeV3MasterRetryQueue({
-        attemptSend: async (p) => {
-          if (!sinkAttemptOnce) {
-            throw new Error('v3MasterRetryQueue: drainer fired before sink wired (impossible)')
-          }
-          return sinkAttemptOnce(p)
-        },
-        // RFC-v5-durable-turn-dispatch §3/§B6 + M-R1-1 ①(R3)— 延迟送达 ACK 驱动 inbox terminal。
-        // 返回终态是否确认:resolveInboxTerminalAck 内 CAS 成功 / 已幂等终态(同 outcome)→ true,drainer
-        // 删文件;CAS 落空且行非目标终态(缺失 / 仍非终态 / 异 outcome)→ false,**保留文件**退避重试,
-        // 绝不"文件已删、行永停 sink_staged"。写失败(抛)→ false(同样保留)。
-        onDispatchAck: async (dispatchId, attemptNo, status): Promise<boolean> => {
-          try {
-            const ok = await resolveInboxTerminalAck(dispatchId, attemptNo, status)
-            if (!ok) {
-              this.log.warn(
-                'inbox terminal (deferred ack) CAS did not apply and row not target-terminal; retaining entry',
-                { dispatchId, attemptNo, status },
-              )
-            }
-            return ok
-          } catch (err) {
-            this.log.error(
-              'inbox terminal (deferred ack) write failed; retaining entry for retry',
-              { dispatchId },
-              err as Error,
-            )
-            return false
-          }
-        },
-      })
-      const sink = makeV3MasterSink({
-        config: sinkCfg,
-        retryQueue: queue,
-        // RFC-v5-durable-turn-dispatch §3/§B6 — sink 生命周期钩子驱动 inbox 状态机。
-        // **await durable 迁移(去 best-effort)**:钩子返回 = 状态迁移已尝试落库并确认;
-        // 迁移失败一律 error log + 依赖周期 recovery 兜底,绝不静默停在旧态。
-        inboxHooks: {
-          onStaged: async (dispatchId, attemptNo) => {
-            try {
-              await inboxSinkStagedByDispatch(dispatchId, attemptNo)
-            } catch (err) {
-              // running→sink_staged 写失败:tape 已 fsync 进 retry queue,boot ①路径
-              // (retryQueueHasDispatch→sink_staged)会收敛。仅 error log。
-              this.log.error('inbox sink_staged write failed', { dispatchId }, err as Error)
-            }
-          },
-          // M-R1-1 ①(R3)— 同步 ACK 后**先**确认 terminal CAS 再删 entry。返回终态是否确认:
-          // resolveInboxTerminalAck 成功 / 已幂等终态 → true(persistOrQueue 随后 ackDurable 删 entry);
-          // CAS 落空且行非目标终态 / 写失败 → false(保留 entry + kick drainer 重试,幂等)。
-          onAck: async (dispatchId, attemptNo, status): Promise<boolean> => {
-            try {
-              const ok = await resolveInboxTerminalAck(dispatchId, attemptNo, status)
-              if (!ok) {
-                this.log.warn(
-                  'inbox terminal (sync ack) CAS did not apply and row not target-terminal; retaining entry',
-                  { dispatchId, attemptNo, status },
-                )
-              }
-              return ok
-            } catch (err) {
-              this.log.error(
-                'inbox terminal (sync ack) write failed; retaining entry for retry',
-                { dispatchId },
-                err as Error,
-              )
-              return false
-            }
-          },
-          onStageFailed: async (dispatchId, attemptNo) => {
-            this.log.error('turn dispatch tape stage failed', { dispatchId, attemptNo })
-            // B6:stageDurable 失败 → 行仍 running(从未 stage)。sink_stage_failed 写入
-            // **必须同步确认**;写入也失败 → error log,行留 running 由周期 recovery
-            // (running→recovery 协议)兜底重试,不许静默停在 running。
-            try {
-              const row = await inboxSinkStageFailedByDispatch(dispatchId, attemptNo)
-              if (!row) {
-                this.log.error(
-                  'inbox sink_stage_failed CAS did not apply; leaving to periodic recovery',
-                  { dispatchId, attemptNo },
-                )
-              }
-            } catch (err) {
-              this.log.error('inbox sink_stage_failed write failed', { dispatchId }, err as Error)
-            }
-          },
-        },
-      })
-      sinkAttemptOnce = (p) => sink.attemptOnce(p)
-      setV3MasterSinkSingleton(sink)
-      // Boot drain — best-effort, never blocks listen().
-      queue.kick()
-      queue.startPeriodic()
-      this._stopV3RetryDrainer = () => queue.stopPeriodic()
-      this._kickV3RetryDrainer = () => queue.kick()
-      // RFC-v5-durable-turn-dispatch §3/§B4/§B5 — durable inbox boot recovery。**在开放新
-      // ingress 前单飞跑完**:queued→rejected;running→三态收敛。阻塞于 sink 就绪之后
-      // (需 retry queue 查同 dispatch + 合成 tape 走同一 queue)。
-      this._turnDispatchQueue = queue
-      // _runTurnDispatchRecoverySweep 成功一轮 → 自置 _durableTurnDispatchReady(B5);
-      // 首跑失败仅 log(不置 ready → capability 不申报 → legacy),周期 recovery 会自愈。
-      try {
-        await this._runTurnDispatchRecoverySweep(queue)
-      } catch (err) {
-        this.log.error('turn dispatch boot recovery failed', undefined, err as Error)
-      }
-      // B4:启动首跑之后挂周期 single-flight 重试(收敛 recovery_pending / 不可达行)。
-      this._startTurnDispatchRecoveryLoop(queue)
-      this.log.info('v3 master sink wired', {
-        baseUrl: sinkCfg.baseUrl,
-        durableTurnDispatchReady: this._durableTurnDispatchReady,
-      })
-    }
-  } catch (err) {
-    // Non-fatal — fall back to legacy local durable path. Ops will see
-    // turn texts going to local SQLite (which is permanently empty in
-    // v3 commercial) so the symptom is "client_sessions empty" — same
-    // as pre-fix; loud enough to detect via dashboards.
-    this.log.error(
-      'v3 master sink wire failed (falling back to legacy path)',
-      undefined,
-      err as Error,
-    )
-  }
+  // Gate new ingress on the initial durable-inbox recovery, not observer startup.
+  await connectTurnJournal.call(this)
 
   // OCV5-825: Non-blocking background `.tmp-*` orphan cleanup using fs/promises
   // so directory walks never block `httpServer.listen()` or event-loop readiness.
@@ -606,28 +377,7 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   })
 
   // Start cron scheduler for reflection jobs (L3)
-  // Smart delivery: push to last active channel, fallback to all webchat clients
-  const wechatProactiveCfg = readV3WechatProactiveConfig()
-  const qqProactiveCfg = readV3QqProactiveConfig()
-  this.cron = new CronScheduler(
-    config,
-    this.sessions,
-    async (text, job, delivery) => {
-      await deliverCronOutput(text, job, delivery, {
-        lastActiveChannel: this.lastActiveChannel,
-        clientsByPeer: this.clientsByPeer as CronDeliverDeps['clientsByPeer'],
-        channels: this.channels as CronDeliverDeps['channels'],
-        deliver: (msg) => this.deliver(msg as OutboundMessage),
-        makePeerKey: (userId, channel, peerId) => makePeerKey(userId, channel, peerId),
-        qqProactiveCfg,
-        wechatProactiveCfg,
-        sendQqProactive: sendV3QqProactive,
-        sendWechatProactive: sendV3WechatProactive,
-        postInboxDurable: postInboxMessageDurable,
-      })
-    },
-    (job, delivery) => this.injectCronOriginSession(job, delivery),
-  )
+  this.cron = createGatewayCron.call(this, config)
   this.cron.setProjectPorts(this.cronProjectPorts())
   this.cron.lastActiveChannel = this.lastActiveChannel
   this.cron.getRegisteredDeliverChannels = () => this.channels.keys()
@@ -638,78 +388,12 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
     this.cron.delegateJobs = this._ensureDelegateJobStore()
   }
 
-  // Start event persistence (writes all events to SQLite event_log)
-  startEventPersistence()
-
-  // Exact memory usage + current-fact freshness shadow. Fail-open observers
-  // never alter turn execution or user-visible memory results.
-  installMemoryControlsPort()
-  startMemoryTurnObserver()
-  startMemoryUsageReporter()
-
-  // Start metrics collection (eventBus → prometheus counters)
-  startMetricsCollection()
-
-  // Commercial container telemetry: privacy-safe call rollups + failure rows.
-  this._toolFailureReporter = startToolFailureReporter()
-
-  // Commercial container product signal: hub skill_view → master marketplace usage.
-  // 默认开(OC_MARKET_SKILL_USAGE!='0');resolveTraceId 从活跃 session 读本 turn 的
-  // canonical traceId 作评分归因键(engine 中立、只透传不铸造)。
-  startSkillUsageReporter({
-    resolveTraceId: (sessionKey) => this.sessions.getByKey(sessionKey)?._currentTurnTraceId ?? null,
-  })
-
-  // Retrieval quality shadow: strict opt-in via OC_SKILL_SHADOW_SAMPLE_RATE.
-  // The observer never mutates prompt/tool state and never blocks dispatchInbound;
-  // it only reads the same agent-visible metadata used by the SKILLS slot.
-  this._skillShadowReporter = startSkillShadowReporter({
-    resolveTraceId: (sessionKey) => this.sessions.getByKey(sessionKey)?._currentTurnTraceId ?? null,
-  })
+  startTurnObservers.call(this)
 
   // Start rate limiter cleanup
   this.rateLimiter.startCleanup()
 
-  // EventBus: bridge CCB CronCreate/CronDelete to gateway CronScheduler
-  eventBus.on('task.created', (ev) => {
-    if (!this.cron || ev.source !== 'cron-bridge') return
-    if (isHiddenSystemAgentId(ev.agentId)) {
-      this.log.warn('eventBus task.created hidden system agent rejected', {
-        taskId: ev.taskId,
-        agentId: ev.agentId,
-      })
-      return
-    }
-    // Use taskId directly — sessionManager already generates unique ccb-xxx IDs
-    this.cron
-      .addJob({
-        id: ev.taskId,
-        schedule: ev.schedule || '* * * * *',
-        agent: ev.agentId,
-        prompt: ev.prompt,
-        deliver: 'webchat',
-        enabled: true,
-        oneshot: ev.oneshot ?? true,
-        label: deriveDefaultCronLabel(ev.prompt),
-        // Same creation stamp as the /api/cron path — every user-facing cron
-        // entry point must set createdAt so catch-up can't backfire pre-creation.
-        createdAt: Date.now(),
-      })
-      .then(() => this.log.info('eventBus task.created → gateway job', { taskId: ev.taskId }))
-      .catch((err) => this.log.warn('eventBus task.created failed', { taskId: ev.taskId }, err))
-  })
-  eventBus.on('task.deleted', (ev) => {
-    if (!this.cron) return
-    this.cron
-      .removeJob(ev.taskId)
-      .then((ok) =>
-        this.log.info('eventBus task.deleted', {
-          taskId: ev.taskId,
-          result: ok ? 'removed' : 'not found',
-        }),
-      )
-      .catch((err) => this.log.warn('eventBus task.deleted failed', { taskId: ev.taskId }, err))
-  })
+  bindScheduledTaskBridge.call(this)
 
   // Start webhook router
   this.webhookRouter = new WebhookRouter()
@@ -838,45 +522,10 @@ export async function start(this: GatewayLifecycleHost): Promise<void> {
   if (isTaskboardEnabled()) {
     // Taskboard 统一巡检 tick:一个 60s 定时器扫全部 stage,不按 stage 建 cron job。
     // 通知复用 onDeliver 瀑布(微信接管则不再推站内信);熔断 warning 走 createInboxMessage。
-    const taskboardNotify = new TaskboardNotifier({
-      getDb: () => getTaskboardDb(),
-      log: (msg, extra) => this.log.warn(msg, extra),
-      transport: {
-        sendWechat: async ({ text, outboundId }) => {
-          const cfg = readV3WechatProactiveConfig()
-          if (!cfg) return { kind: 'fallback' as const, marked: false }
-          return sendV3WechatProactive({ config: cfg, text, outboundId })
-        },
-        postInbox: async ({ title, bodyMd, deliveryKey }) => {
-          try {
-            return await postInboxMessageDurable({ title, bodyMd, deliveryKey })
-          } catch (err) {
-            this.log.warn('taskboard inbox durable failed', {
-              deliveryKey,
-              err: String(err),
-            })
-            return false
-          }
-        },
-        createInboxMessage: async (args) => {
-          try {
-            return await postInboxAlertDurable(args)
-          } catch (err) {
-            this.log.warn('taskboard inbox-alert durable failed', {
-              deliveryKey: args.deliveryKey,
-              err: String(err),
-            })
-            return false
-          }
-        },
-      },
-    })
+    const taskboardNotify = new TaskboardNotifier(patrolDelivery.call(this))
     this._taskboardPatrol = new PatrolEngine({
       rankReady,
-      preflightStages: (stages) => createTaskboardPreflight({ getAgentsConfig: () => this._getAgentsConfig(), defaultModel: this.deps.config.defaults.model })(stages),
-      getDb: () => getTaskboardDb(),
-      delegate: (input) => this._runTaskboardDelegate(input),
-      log: (msg, extra) => this.log.info(msg, extra),
+      ...patrolExecution.call(this),
       notify: taskboardNotify,
       onAlert: (alert) => {
         this.log.warn('taskboard guardrail', {
@@ -1206,13 +855,7 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   // retry-on-next-boot. Now safe to disable the write path.
   // Codex R2 BLOCK-2 — kept the kill-switch out of stage 2 and put it
   // here after sessions are fully drained.
-  try {
-    const { setV3MasterSinkSingleton } = await import('./v3MasterSink.js')
-    setV3MasterSinkSingleton(null)
-    this._kickV3RetryDrainer = null
-  } catch (err) {
-    this.log.warn('v3 master sink singleton clear error', undefined, err)
-  }
+  await releaseTurnJournal.call(this)
 
   // ── Stage 5: force-close remaining sockets ──
   // WS: terminate remaining clients so `wss.close()` callback fires promptly.
@@ -1339,44 +982,6 @@ export async function bootAutoResume(this: GatewayLifecycleHost): Promise<void> 
   }
 }
 
-/**
- * RFC-v5-durable-turn-dispatch §3 — durable inbox boot recovery 编排。
- *
- * 注入三个 dep 到协议实现(recoverTurnDispatchInboxOnBoot):本地 retry queue 查同
- * dispatch、master 三态查询、synthetic crashed tape staging(走同一 retry queue,
- * 确定性 payload 来自 inbox 持久化字段)。
- */
-export async function _recoverTurnDispatchInbox(
-  this: GatewayLifecycleHost,
-  queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue,
-): Promise<void> {
-  await recoverTurnDispatchInboxOnBoot({
-    retryQueueHasDispatch: (dispatchId, attemptNo) =>
-      queue.hasEntryForDispatch(dispatchId, attemptNo),
-    queryMasterTapeState: (dispatchId, attemptNo) => queryMasterTapeState(dispatchId, attemptNo),
-    // 活执行行一律跳过(§B4 周期 sweep 防误杀在飞 turn);boot 首跑注册表恒空,语义不变。
-    isDispatchLive: (dispatchId, attemptNo) => isTurnDispatchLive(dispatchId, attemptNo),
-    stageSyntheticCrashedTape: async (row) => {
-      const payload = buildSyntheticCrashedTapePayload(row)
-      // stageDurable 只需 wire payload;tape 分片在 drain 时由 attemptSend 现算。
-      // createdAt 用 inbox 持久化值 → 确定性(多次恢复同 tapeId/hash)。
-      await queue.stageDurable({
-        schemaVersion: 1,
-        payload: { ...payload },
-        firstSeenAt: row.createdAt,
-        attempts: 0,
-      })
-      // stage 成功后立即 kick,让 crashed tape 尽快送达 master。
-      queue.kick()
-    },
-    onManualReconcile: (row, reason) => {
-      this.log.error('turn dispatch boot recovery: manual reconcile required', {
-        dispatchId: row.dispatchId,
-        reason,
-      })
-    },
-  })
-}
 
 /**
  * RFC-v5-durable-turn-dispatch §B4 — 周期 single-flight recovery 重试。
@@ -1432,112 +1037,7 @@ export async function _runTurnDispatchRecoverySweep(
 export function _ensureEngineNotifier(
   this: GatewayLifecycleHost,
 ): DefaultEngineNotifier | undefined {
-  if (!isDelegateNotifierEffective()) return undefined
-  if (this._engineNotifier) return this._engineNotifier
-  this._engineNotifier = new DefaultEngineNotifier({
-    inlinePush: {
-      write: async (event) => {
-        if (isAssistantOrchestratorSession(event.parentSessionKey)) {
-          return { ok: false, processAlive: false }
-        }
-        const session = this.sessions?.getByKey?.(event.parentSessionKey) as
-          | InlinePushSession
-          | undefined
-        return writeInlinePushForSession(
-          session,
-          event,
-          formatJobTerminalMarkdown(event),
-          undefined,
-          {
-            isCutoverWindowActive: () => this._delegateJobs?.hasActiveCutoverWindow() === true,
-          },
-        )
-      },
-    },
-    parentTapeIngestState: async (notifyId, event): Promise<ParentTapeIngestState> =>
-      resolveParentTapeIngestState({
-        notifyId,
-        parentSessionKey: event.parentSessionKey,
-        clientMessageId: delegateCallbackMessageId(event.jobId, event.callbackEpoch),
-        callbackOriginUserId: event.callbackOriginUserId,
-        liveSessionUserId: this.sessions?.getByKey?.(event.parentSessionKey)?.userId,
-        envUserId: containerOwnerSetting(),
-        loadSession: (peerId, userId) => getClientSession(peerId, userId),
-      }),
-    resumeInject: {
-      inject: async (event) => {
-        const result =
-          event.callback === 'cron-origin-inject'
-            ? await this.injectCronOriginFromTerminal(event)
-            : await this.injectSendToAgentCallback({
-                parentSessionKey: event.parentSessionKey,
-                jobId: event.jobId,
-                agentId: event.agentId || 'unknown',
-                goal: event.goal || '',
-                ...injectPayloadFromJobTerminal(event),
-                userId: event.callbackOriginUserId,
-                clientMessageId: delegateCallbackMessageId(event.jobId, event.callbackEpoch),
-                once: true,
-              })
-        if (result.kind === 'injected') return { ok: true }
-        if (
-          result.kind === 'retryable_failure' &&
-          result.code === ORIGIN_MESSAGE_PREVIOUSLY_FAILED_CODE
-        ) {
-          return { ok: false, failureClass: 'transport' as const, previouslyFailed: true }
-        }
-        if (result.kind === 'retryable_failure' && result.code === 'ORIGIN_SESSION_BUSY') {
-          return { ok: false, failureClass: 'internal' as const, busy: true }
-        }
-        if (result.kind === 'fallback') {
-          return { ok: false, failureClass: 'transport' as const, gone: true }
-        }
-        return { ok: false, failureClass: 'transport' as const }
-      },
-    },
-    onSample: (sample) => {
-      delegateNotifyTotal.inc({
-        lane: sample.lane,
-        ok: sample.ok ? '1' : '0',
-        degraded: sample.degraded ? '1' : '0',
-      })
-      delegateNotifyLatencyMs.observe(sample.latencyMs, { lane: sample.lane })
-    },
-  })
-  return this._engineNotifier
-}
-
-export function _armNotifyRetryScheduler(this: GatewayLifecycleHost): void {
-  if (this._notifyRetryTimer) {
-    clearTimeout(this._notifyRetryTimer)
-    this._notifyRetryTimer = undefined
-  }
-  if (this._shuttingDown || !this._delegateJobs) return
-  const notifierOn = isDelegateNotifierEffective()
-  const handoffDelay = notifierOn ? undefined : handedOffDelegateRetryDelay(this._delegateJobs)
-  const cronDelay = !notifierOn && isDelegateDurableEffective()
-    ? delayUntilNextNotifyRetry(this._delegateJobs, Date.now(), {
-        callbacks: ['cron-origin-inject'],
-        skipLegacyCron: true,
-      })
-    : undefined
-  const delay = notifierOn
-    ? delayUntilNextNotifyRetry(this._delegateJobs)
-    : [handoffDelay, cronDelay].filter((value): value is number => value !== undefined).sort((a, b) => a - b)[0]
-  if (delay == null) return
-  this._notifyRetryTimer = setTimeout(() => {
-    this._notifyRetryTimer = undefined
-    const work = notifierOn
-      ? this._retryDelegateNotifies({ dueOnly: true })
-      : Promise.all([
-          this._drainFlagOffCronOriginNotifies({ dueOnly: true }),
-          retryHandedOffDelegateNotifies(this),
-        ])
-    void work.finally(() => {
-      if (!this._shuttingDown) this._armNotifyRetryScheduler()
-    })
-  }, delay)
-  this._notifyRetryTimer.unref()
+  return ensureEngineNotifier.call(this, { formatJobTerminalMarkdown, injectPayloadFromJobTerminal })
 }
 
 /** Check schedule-triggered tasks and fire if cron matches */

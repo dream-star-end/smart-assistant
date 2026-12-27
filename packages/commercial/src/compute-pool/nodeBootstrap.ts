@@ -799,7 +799,7 @@ async function verifyNodeAgentDeep(hostId: string): Promise<AgentHealthResponse>
  * 复用 nodeAgentClient.getMasterTlsForEgress 同一份 master leaf,跟 anthropicProxy 一致。
  */
 async function probeEgressEndpoint(host: string, psk: Buffer): Promise<boolean> {
-  const { connect: tlsConnect } = await import("node:tls");
+  const { openNodeTls } = await import("../transport/computeNodeWire.js");
   const { getMasterTlsForEgress } = await import("./nodeAgentClient.js");
   const m = await getMasterTlsForEgress();
   return new Promise<boolean>((resolve) => {
@@ -809,18 +809,7 @@ async function probeEgressEndpoint(host: string, psk: Buffer): Promise<boolean> 
       settled = true;
       resolve(ok);
     };
-    const sock = tlsConnect({
-      host,
-      port: EGRESS_FORWARD_PROXY_PORT,
-      ca: m.ca,
-      cert: m.cert,
-      key: m.key,
-      rejectUnauthorized: true,
-      // node-agent leaf 没 DNS/IP SAN(只 SPIFFE URI),跳过默认 hostname check;
-      // 链验证由 ca + rejectUnauthorized 兜底,身份在 listener 端用 master SAN URI 校验。
-      checkServerIdentity: () => undefined,
-      servername: "node-agent",
-    });
+    const sock = openNodeTls(host, EGRESS_FORWARD_PROXY_PORT, m);
     const timer = setTimeout(() => {
       sock.destroy();
       settle(false);

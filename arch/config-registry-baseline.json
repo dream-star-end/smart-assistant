@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 101,
-    "totalCount": 301,
+    "totalEntries": 100,
+    "totalCount": 300,
     "byRule": {
-      "CFG-NEW-HARDCODED-MODEL": 301
+      "CFG-NEW-HARDCODED-MODEL": 300
     },
     "directProcessEnvNonEntrypoint": 377
   },
@@ -61,7 +61,6 @@
     "packages/commercial/src/tutorials/tutorialModeration.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/commercial/src/ws/bridge/laneZcode.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/ws/bridge/outboundExternalBilling.ts|CFG-NEW-HARDCODED-MODEL": 3,
-    "packages/commercial/src/ws/teamModeForwarding.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/ws/voiceTranscribe.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/gateway/src/agentHandlers.ts|CFG-NEW-HARDCODED-MODEL": 3,
     "packages/gateway/src/cc5SshHost.ts|CFG-NEW-HARDCODED-MODEL": 1,

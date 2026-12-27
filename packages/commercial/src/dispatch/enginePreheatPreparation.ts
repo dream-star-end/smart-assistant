@@ -1,3 +1,4 @@
+import { engineWireRoute } from '../providers/engineRouting.js'
 import { boxClaudeRunner, type SessionWorkspaceMode } from '@openclaude/protocol'
 import type { DraftPreparationHint } from '../agent-sandbox/draftPreparation.js'
 import type { EnginePreheatPreparation, EnginePreheatRequest } from './enginePreheatClient.js'
@@ -34,7 +35,7 @@ export function makeEnginePreheatPreparation(deps: {
         }
         return { modelId: model.canonicalModel }
       }
-      if (model.engine !== 'codex') {
+      if (engineWireRoute(model.engine).protocol !== 'codex-relay') {
         return args.codexOnly ? null : { modelId: model.canonicalModel }
       }
       for (const group of await deps.listGroups(model.canonicalModel)) {

@@ -10,7 +10,7 @@ import { getSystemSetting } from "../admin/systemSettings.js";
 import { isDeveloperApiPublic } from "../auth/developerApiPolicy.js";
 import { communityBlogEnabled } from "../tutorials/tutorialImages.js";
 import { tutorialModerationMode } from "../tutorials/tutorialModerationQueue.js";
-import { resolveAuthorizedTeamLeaderModel } from "../ws/teamModeForwarding.js";
+import { resolveAuthorizedTeamLeaderModel } from "../billing/modelCatalogTeamLeader.js";
 import { ContainerUnreadyError } from "../types/containerErrors.js";
 import { admitRequest } from "../middleware/requestAdmission.js";
 import { BufferingResponseSink, type CapturedResponse } from "./bufferingResponseSink.js";

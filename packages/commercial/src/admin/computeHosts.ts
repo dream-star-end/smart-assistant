@@ -9,22 +9,19 @@
  */
 
 import { runtimeImageTag } from "../configRegistry/computeSettings.js";
-import { randomUUID, randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { HttpError } from "../http/util.js";
 import { writeAdminAuditBestEffort as bestEffortAudit } from "./audit.js";
 import type { AdminAuditCtx } from "./accounts.js";
 import * as queries from "../compute-pool/queries.js";
 import type { ComputeHostRow, ComputeHostStatus } from "../compute-pool/types.js";
 import {
-  encryptSshPassword,
-  encryptAgentPsk,
-} from "../compute-pool/crypto.js";
-import { bootstrapHost } from "../compute-pool/nodeBootstrap.js";
-import {
-  getBaselineVersion as rpcGetBaselineVersion,
-  hostRowToTarget,
-} from "../compute-pool/nodeAgentClient.js";
-import { getBaselineServer } from "../compute-pool/baselineServer.js";
+  enrollComputeHost,
+  probeHostBaselines,
+  readHostActivity,
+  type BaselineVersionPerHost,
+  type HostEnrollment,
+} from "../compute-pool/hostOperations.js";
 import { decryptSshPassword } from "../compute-pool/crypto.js";
 import {
   distributePreheatToAllHosts,
@@ -145,12 +142,9 @@ function mapRowToView(
 // ─── list ────────────────────────────────────────────────────────
 
 export async function listComputeHostsForAdmin(): Promise<ComputeHostView[]> {
-  const hosts = await queries.listAllHostsForAdmin();
-  // 0045:in-memory 5min 滑动窗口计数器(/v1/messages 上行请求,见 hostReqCounter.ts)。
-  // 仅在 admin response 时合并,不入库。
-  const { getHostReqCount5m } = await import("../compute-pool/hostReqCounter.js");
-  return hosts.map(({ row, activeContainers, desiredImageId, placementGateOpen }) =>
-    mapRowToView(row, activeContainers, desiredImageId, placementGateOpen, getHostReqCount5m(row.id)),
+  const hosts = await readHostActivity();
+  return hosts.map(({ row, activeContainers, desiredImageId, placementGateOpen, requestCount5m }) =>
+    mapRowToView(row, activeContainers, desiredImageId, placementGateOpen, requestCount5m),
   );
 }
 
@@ -213,10 +207,7 @@ export interface CreateComputeHostInput {
   expires_at?: string | null;
 }
 
-function validateCreateInput(input: unknown): Required<Omit<CreateComputeHostInput, "password" | "expires_at">> & {
-  password: string;
-  expires_at: Date | null;
-} {
+function validateCreateInput(input: unknown): HostEnrollment {
   if (!input || typeof input !== "object") {
     throw new HttpError(400, "VALIDATION", "body must be object");
   }
@@ -293,63 +284,7 @@ export async function createComputeHost(
     throw new HttpError(409, "DUPLICATE_NAME", `host name '${input.name}' already exists`);
   }
 
-  // 预生成 UUID → 加密用它绑 AAD → INSERT 用同一个
-  const hostId = randomUUID();
-  const sshEnc = encryptSshPassword(hostId, input.password);
-  const pskPlain = randomBytes(32);
-  let pskEnc;
-  try {
-    pskEnc = encryptAgentPsk(hostId, pskPlain);
-  } finally {
-    pskPlain.fill(0);
-  }
-
-  // `getHostByName` 预检只缓解 race 的一小部分——两个并发 create 仍可能都通过预检
-  // 走到 INSERT,此时 DB 的 unique(name) 约束会抛 23505。兜底一次映射成 409,
-  // 避免把业务语义退化成 500。
-  let row;
-  try {
-    row = await queries.createHost({
-      id: hostId,
-      name: input.name,
-      host: input.host,
-      sshPort: input.ssh_port,
-      sshUser: input.ssh_user,
-      agentPort: input.agent_port,
-      sshPasswordNonce: sshEnc.nonce,
-      sshPasswordCt: sshEnc.ciphertext,
-      agentPskNonce: pskEnc.nonce,
-      agentPskCt: pskEnc.ciphertext,
-      maxContainers: input.max_containers,
-      bridgeCidr: input.bridge_cidr,
-      expiresAt: input.expires_at,
-    });
-  } catch (err) {
-    if (err && typeof err === "object" && (err as { code?: string }).code === "23505") {
-      throw new HttpError(409, "DUPLICATE_NAME", `host name '${input.name}' already exists`);
-    }
-    throw err;
-  }
-
-  // 异步 kick off bootstrap —— admin UI 立即看到 bootstrapping,轮询 bootstrap-log
-  // 观察 step。bootstrap 内部自己 markBootstrapResult(成功 ready / 失败 broken)。
-  // 用 setImmediate 避开同一 tick 的 unhandledRejection,更容易观测。
-  setImmediate(() => {
-    bootstrapHost({
-      hostId: row.id,
-      bridgeCIDR: input.bridge_cidr,
-      agentPort: input.agent_port,
-    })
-      .then((result) => {
-        log.info("bootstrap finished", { hostId: row.id, kind: result.kind });
-      })
-      .catch((err) => {
-        log.error("bootstrap threw unexpectedly", {
-          hostId: row.id,
-          err: err instanceof Error ? err.message : String(err),
-        });
-      });
-  });
+  const row = await enrollComputeHost(input, log);
 
   // audit 只写安全字段,不写密文
   await bestEffortAudit(ctx, "compute_host.create", `compute_host:${row.id}`, null, {
@@ -547,12 +482,7 @@ export async function updateComputeHostExpiresAt(
 
 // ─── baseline version ────────────────────────────────────────────
 
-export interface BaselineVersionPerHost {
-  host_id: string;
-  name: string;
-  remote_version: string | null;
-  err: string | null;
-}
+export type { BaselineVersionPerHost };
 
 export interface BaselineVersionView {
   master_version: string | null;
@@ -562,37 +492,7 @@ export interface BaselineVersionView {
 
 /** admin 聚合查询:master 当前 baseline 版本 + 每个 remote host 已同步版本。 */
 export async function getBaselineVersions(): Promise<BaselineVersionView> {
-  // master 侧:baselineServer 可能未初始化(启动序列相关)→ 降级返 null + err,不 500
-  let masterVersion: string | null = null;
-  let masterErr: string | null = null;
-  try {
-    masterVersion = getBaselineServer().getVersion() || null;
-  } catch (e) {
-    masterErr = e instanceof Error ? e.message : String(e);
-  }
-
-  const hosts = await queries.listAllHosts();
-  const perHostResults = await Promise.allSettled(
-    hosts
-      .filter((h) => h.name !== "self" && h.status !== "revoked") // self 不跑 node-agent;A3:跳过 revoked
-      .map(async (row): Promise<BaselineVersionPerHost> => {
-        try {
-          // A3/B8 — 已在上面 filter 掉 revoked;这里再 requireFingerprint 保证缺 pin 的 host
-          // 也 fail-closed(与 service 路径对齐:任何 outbound node-agent 接触都要求 pinned fp)。
-          const target = hostRowToTarget(row);
-          target.requireFingerprint = true;
-          const v = await rpcGetBaselineVersion(target, { timeoutMs: 5000 });
-          return { host_id: row.id, name: row.name, remote_version: v || null, err: null };
-        } catch (e) {
-          return {
-            host_id: row.id,
-            name: row.name,
-            remote_version: null,
-            err: e instanceof Error ? e.message : String(e),
-          };
-        }
-      }),
-  );
+  const { masterVersion, masterErr, perHostResults } = await probeHostBaselines();
   const perHost = perHostResults.map((r) => {
     if (r.status === "fulfilled") return r.value;
     // 理论上不可达(await 内已 try/catch),但兜底

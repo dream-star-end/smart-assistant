@@ -3,6 +3,9 @@
  * unknown; callers must never restart an ambiguous paid invocation. */
 import type { BoxCcExecRequest } from "@openclaude/gateway";
 import type { BoxExecTransport } from "./boxExecTransport.js";
+import { parseBoxTerminalProof, type BoxTerminalProof } from "../../billing/boxTerminalProof.js";
+
+export { parseBoxTerminalProof, type BoxTerminalProof } from "../../billing/boxTerminalProof.js";
 
 const READ_PROOF = String.raw`import os,re,stat,sys
 path=sys.argv[1]
@@ -21,54 +24,12 @@ try:
  finally:os.close(fd)
 finally:os.close(directory)`;
 
-interface BoxTerminalIdentity {
-  runNonce: string;
-  leaseEpoch: string;
-  keeperPid: number;
-  cliPid: number;
-}
-export type BoxTerminalProof = BoxTerminalIdentity & (
-  { reason: "worker_complete" | "keeper_stopped"; revision: 1 }
-  | { reason: "worker_failed"; revision: 2; workerExitCode: number }
-);
-
 export function makeBoxTerminalRead(proofDir: string): BoxCcExecRequest {
   if (!/^\/tmp\/ocv5-289-proof-[0-9a-f]{24}$/.test(proofDir)) {
     throw new Error("BOX_TERMINAL_PATH_INVALID");
   }
   return { command: "/usr/bin/python3", args: ["-I", "-c", READ_PROOF, proofDir],
     cwd: "/tmp", environment: { PATH: "/usr/bin:/bin", LANG: "C.UTF-8" } };
-}
-
-export function parseBoxTerminalProof(raw: string, expected: {
-  runNonce: string; leaseEpoch: string;
-}): BoxTerminalProof {
-  if (Buffer.byteLength(raw, "utf8") > 512 || !raw.endsWith("\n")) {
-    throw new Error("BOX_TERMINAL_PROOF_INVALID");
-  }
-  let data: unknown;
-  try { data = JSON.parse(raw); } catch { throw new Error("BOX_TERMINAL_PROOF_INVALID"); }
-  if (typeof data !== "object" || data === null || Array.isArray(data)) {
-    throw new Error("BOX_TERMINAL_PROOF_INVALID");
-  }
-  const proof = data as Record<string, unknown>;
-  const keys = Object.keys(proof).sort().join(",");
-  const successShape = keys === "cliPid,keeperPid,leaseEpoch,reason,revision,runNonce"
-    && (proof.reason === "worker_complete" || proof.reason === "keeper_stopped")
-    && proof.revision === 1;
-  const failureShape = keys === "cliPid,keeperPid,leaseEpoch,reason,revision,runNonce,workerExitCode"
-    && proof.reason === "worker_failed" && proof.revision === 2
-    && Number.isSafeInteger(proof.workerExitCode)
-    && Number(proof.workerExitCode) !== 0
-    && Number(proof.workerExitCode) >= -255 && Number(proof.workerExitCode) <= 255;
-  if ((!successShape && !failureShape)
-    || proof.runNonce !== expected.runNonce || proof.leaseEpoch !== expected.leaseEpoch
-    || !Number.isSafeInteger(proof.keeperPid) || (proof.keeperPid as number) < 1
-    || !Number.isSafeInteger(proof.cliPid) || (proof.cliPid as number) < 1
-  ) {
-    throw new Error("BOX_TERMINAL_PROOF_INVALID");
-  }
-  return proof as unknown as BoxTerminalProof;
 }
 
 /** May be called in a later HTTP request after resolving the pinned account.

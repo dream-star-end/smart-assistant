@@ -50,7 +50,7 @@ import {
   readCodexAuthFingerprint,
   type CodexProviderConfigOverride,
 } from './codexShared.js'
-import { V3_CODEX_RELAY_PREFIX } from '../v3CodexRelay.js'
+import { CODEX_RELAY_PREFIX } from '@openclaude/protocol'
 import { CodexRelayPathDeniedTracker } from './codexRelayPathGuard.js'
 import { writeCodexDelegateContext } from './codexDelegateContext.js'
 import { type ClassifiedErrorCode, classifyCodexTurnError, classifyRunError } from '../execEnv/errorClassify.js'
@@ -1345,7 +1345,7 @@ export class CodexAppServerRunner extends EventEmitter {
   private resolveChatgptRelayBaseUrl(): string | undefined {
     const relayPort = this.opts.config?.gateway?.port
     return typeof relayPort === 'number' && relayPort > 0
-      ? `http://127.0.0.1:${relayPort}${V3_CODEX_RELAY_PREFIX}/backend-api/codex`
+      ? `http://127.0.0.1:${relayPort}${CODEX_RELAY_PREFIX}/backend-api/codex`
       : undefined
   }
 

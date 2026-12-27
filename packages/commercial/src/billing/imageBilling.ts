@@ -1,6 +1,6 @@
 import type { Pool } from 'pg'
 import { DEFAULT_IMAGE_MODEL } from './imageModels.js'
-import { resolveOrgBillingContext } from '../org/orgBilling.js'
+import { resolveOrgBillingContext } from '../db/orgBillingReads.js'
 import { spendTwoBucket } from './spend.js'
 import { InsufficientCreditsError } from './ledger.js'
 

@@ -23,7 +23,7 @@ import { BOX_IDLE_PRE_EXPIRY_MIN_TOKENS, boxIdlePreExpiryMs, cancelIdlePreExpiry
 import { cc5SessionBackend, assertFreshCc5Session } from './engine/remoteSessionScope.js'
 import { buildModeTitle, withBuildModeWorkflow } from './inbound/appDevelopmentMode.js'
 import { attachHistoricalContextImages, buildHistoricalContextPayload, buildHistoricalContextPrompt } from './historicalContextPayload.js'
-import { getSystemHelpRelay, isSystemHelpBrokerEngineSupported } from './systemHelpRelay.js'
+import { getSystemHelpRelay, isSystemHelpBrokerEngineSupported } from './contracts/systemHelpBinding.js'
 import {
   prepareRunnerPromptPrivacy,
   refreshRunnerPromptPrivacy,
@@ -92,6 +92,7 @@ import {
   isEngineEnabled,
   resolveEngine,
 } from './engine/registry.js'
+import { acceptsIdentityPermission } from './engine/turnAdmission.js'
 import { isEngineLocalTurnExempt, isModelAuthorityRequired } from './gatewayRuntimeSettings.js'
 import { normalizeEngineTag } from './resumeStore.js'
 import { adoptRunContext, persistRunContextSnapshot } from './runContextPersist.js'
@@ -1407,12 +1408,7 @@ export async function _getOrCreateExclusive(
   const engineId = resolveEngine(executionModel, opts.agent, opts.executionAuthority, {
     requireAuthority: isModelAuthorityRequired(),
   })
-  if (
-    identity.context.assets &&
-    engineId !== 'ccb' &&
-    identity.context.assets.effectivePermissionMode !== undefined &&
-    identity.context.assets.effectivePermissionMode !== 'bypassPermissions'
-  ) {
+  if (identity.context.assets && !acceptsIdentityPermission(engineId, identity.context.assets.effectivePermissionMode)) {
     throw new IdentityAssetsError(
       'COMPAT_PERMISSION_CONFLICT',
       'COMPAT_PERMISSION_CONFLICT: selected engine cannot enforce the registered permission mode',

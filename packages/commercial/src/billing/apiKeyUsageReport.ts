@@ -16,10 +16,10 @@
  */
 
 import { query } from "../db/queries.js";
-import { WINDOW_SPEC, trendBuckets, type UsageWindow } from "../org/orgReports.js";
+import { WINDOW_SPEC, trendBuckets, type UsageWindow } from "../db/usageTrend.js";
 import type { UserModelUsage, UserUsageSummary, UserUsageTrendPoint } from "./usageReport.js";
 
-export { isUsageWindow, type UsageWindow } from "../org/orgReports.js";
+export { isUsageWindow, type UsageWindow } from "../db/usageTrend.js";
 
 export interface ApiKeyUsageByKeyRow {
   /** user_api_keys.id(字符串大数)。 */

@@ -33,19 +33,15 @@ import type {
 } from "@openclaude/protocol/research";
 import { resolveEvidenceGrade } from "@openclaude/protocol/research";
 import type { PrepareSearchEmbedding } from "../openai/platformSkillEmbedding.js";
-import { getLiteratureConfig } from "../admin/literatureConfig.js";
-import {
-  type ResearchConfigPublic,
-  type ResearchSecrets,
-  getResearchConfigPublic,
-  getResearchSecrets,
-} from "../admin/researchConfig.js";
+import { getLiteratureConfig } from "../providers/literatureConfigRead.js";
+import { type ResearchSecrets, getResearchSecrets } from "../admin/researchConfig.js";
+import { type ResearchConfigPublic, getResearchConfigPublic } from "../db/researchConfigRead.js";
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
   makeContainerRequestVerifier,
 } from "../auth/containerIdentity.js";
-import { makePgSkillEmbedCache } from "../http/skillEmbedCachePg.js";
+import { makePgSkillEmbedCache } from "../db/skillEmbedCachePg.js";
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from "../http/util.js";
 import { formatRecord, verifyIdentifier, verifyIdentifiers } from "./cite.js";
 import { buildExternalPdfExtractor } from "./externalExtract.js";

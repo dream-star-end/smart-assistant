@@ -7,7 +7,7 @@
  * commercial sqlite user id (`c:<digits>`), then time-limited by `exp`.
  */
 
-import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto'
+import { timingSafeBufEqual, hkdfSha256Key, hmacSha256BufUtf8 } from '../crypto/digest.js'
 
 import { type WechatSessionId, isWechatSessionId } from './types.js'
 
@@ -44,8 +44,7 @@ export function deriveWechatLiveLinkKey(bridgeSecret: string): Buffer {
     throw new Error('deriveWechatLiveLinkKey: bridgeSecret must be 64-char lowercase hex')
   }
   const ikm = Buffer.from(bridgeSecret, 'hex')
-  const ab = hkdfSync('sha256', ikm, Buffer.alloc(0), HKDF_INFO, 32)
-  return Buffer.from(ab)
+  return hkdfSha256Key(ikm, HKDF_INFO)
 }
 
 export function buildWechatLiveToken(
@@ -92,7 +91,7 @@ export function verifyWechatLiveToken(
   } catch {
     return { kind: 'bad-request', reason: 'bad-signature-encoding' }
   }
-  if (got.length !== SIG_LEN_BYTES || !timingSafeEqual(got, expected)) {
+  if (got.length !== SIG_LEN_BYTES || !timingSafeBufEqual(got, expected)) {
     return { kind: 'forbidden', reason: 'bad-signature' }
   }
 
@@ -123,7 +122,7 @@ export function verifyWechatLiveToken(
 }
 
 function signPayload(key: Buffer, payloadB64: string): Buffer {
-  return createHmac('sha256', key).update(payloadB64).digest()
+  return hmacSha256BufUtf8(key, payloadB64)
 }
 
 function isPayload(v: unknown): v is WechatLivePayload {

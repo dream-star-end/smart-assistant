@@ -1,6 +1,5 @@
-import { createDecipheriv } from 'node:crypto'
-
-import { ILINK_BASE_URL } from './iLink.js'
+import { decodeIlinkKey, decryptIlinkPayload, normalizeAesKeyHex } from './iLinkMediaCodec.js'
+import { ILINK_BASE_URL } from './iLinkWire.js'
 
 export const WECHAT_IMAGE_MAX_ATTACHMENTS = 5
 export const WECHAT_IMAGE_MAX_BYTES = 20 * 1024 * 1024
@@ -23,7 +22,6 @@ export interface DecryptedWechatImage {
   mimeType: string
 }
 
-const HEX_AES_KEY_RE = /^[0-9a-fA-F]{32}$/
 
 export function extractIlinkImageAttachments(raw: unknown): WechatImageAttachment[] {
   const items = Array.isArray((raw as any)?.item_list) ? (raw as any).item_list : []
@@ -35,7 +33,7 @@ export function extractIlinkImageAttachments(raw: unknown): WechatImageAttachmen
     if (!image || typeof image !== 'object') continue
     const media = image.media && typeof image.media === 'object' ? image.media : {}
     const fullUrl = extractIlinkImageUrl(media)
-    const aesKeyHex = extractIlinkImageAesKeyHex(image, media)
+    const aesKeyHex = normalizeAesKeyHex(optionalString(image.aeskey)) ?? decodeIlinkKey(optionalString(media.aes_key))
     if (!fullUrl || !aesKeyHex) continue
     out.push({
       fullUrl,
@@ -58,29 +56,6 @@ function extractIlinkImageUrl(media: any): string | null {
   return `${ILINK_BASE_URL}/c2c/download?encrypted_query_param=${encodeURIComponent(encryptedQuery)}`
 }
 
-function extractIlinkImageAesKeyHex(image: any, media: any): string | null {
-  const direct = normalizeAesKeyHex(optionalString(image.aeskey))
-  if (direct) return direct
-
-  const encoded = optionalString(media.aes_key)
-  if (!encoded) return null
-  try {
-    const decoded = Buffer.from(encoded, 'base64')
-    const asText = decoded.toString('utf8').trim()
-    const textHex = normalizeAesKeyHex(asText)
-    if (textHex) return textHex
-    if (decoded.length === 16) return decoded.toString('hex')
-  } catch {
-    return null
-  }
-  return null
-}
-
-function normalizeAesKeyHex(input: string | undefined | null): string | null {
-  if (!input || !HEX_AES_KEY_RE.test(input)) return null
-  return input.toLowerCase()
-}
-
 function optionalString(v: unknown): string | undefined {
   return typeof v === 'string' && v.trim() ? v.trim() : undefined
 }
@@ -101,8 +76,7 @@ export function decryptIlinkImageBuffer(
     throw new Error('encrypted WeChat image exceeds size limit')
   }
 
-  const decipher = createDecipheriv('aes-128-ecb', Buffer.from(normalizedKey, 'hex'), null)
-  const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()])
+  const decrypted = decryptIlinkPayload(encrypted, normalizedKey)
   if (decrypted.length <= 0) throw new Error('empty decrypted WeChat image')
   if (decrypted.length > WECHAT_IMAGE_MAX_BYTES) {
     throw new Error('decrypted WeChat image exceeds size limit')

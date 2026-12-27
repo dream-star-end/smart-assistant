@@ -22,7 +22,8 @@
  */
 
 import { selfhealMasterSecret } from "../configRegistry/selfhealRuntime.js";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { timingSafeBufEqual, hmacSha256HexUtf8 } from "../crypto/digest.js";
 
 /** capability 有效期:90min(RFC 定值)。 */
 export const CAPABILITY_TTL_MS = 90 * 60 * 1000;
@@ -61,9 +62,7 @@ function masterSecret(): string {
 
 /** 计算逐 repair 回调签名(内部)。载荷绑 repairId+attempt+exp+jti,任一变则 sig 变。 */
 function signCallback(repairId: string, attempt: number, exp: number, jti: string): string {
-  return createHmac("sha256", masterSecret())
-    .update(`repair-callback.${repairId}.${attempt}.${exp}.${jti}`)
-    .digest("hex");
+  return hmacSha256HexUtf8(masterSecret(), `repair-callback.${repairId}.${attempt}.${exp}.${jti}`);
 }
 
 /**
@@ -111,7 +110,7 @@ export function verifyCapability(
   // 两侧都是 32 字节 sha256,长度恒等 → timingSafeEqual 安全。
   const a = Buffer.from(sigHex, "hex");
   const b = Buffer.from(expectedHex, "hex");
-  if (a.length !== b.length || !timingSafeEqual(a, b)) {
+  if (a.length !== b.length || !timingSafeBufEqual(a, b)) {
     return { ok: false, reason: "bad_sig" };
   }
   return { ok: true, attempt, jti };

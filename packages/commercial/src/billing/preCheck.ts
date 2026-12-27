@@ -30,7 +30,7 @@
 import type Redis from "ioredis";
 import type { PricingCache, ModelPricing } from "./pricing.js";
 import { getSpendableBalance } from "./spend.js";
-import { getOrgSpendableForUser } from "../org/orgBilling.js";
+import { getOrgSpendableForUser } from "../db/orgBillingReads.js";
 import {
   InMemoryCodexInflightBudgetStore,
   wrapIoredisForCodexInflightBudget,

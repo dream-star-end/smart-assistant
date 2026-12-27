@@ -33,7 +33,8 @@ import { getEngineContextMessages, paths } from '@openclaude/storage'
 import {
   estimateModelHistoryTokens,
 } from '@openclaude/protocol'
-import { cleanupSessionArtifacts, safeSliceHead } from './payloadOffloadGate.js'
+import { cleanupSessionArtifacts } from './engine/sessionArtifacts.js'
+import { safeSliceHead } from './contracts/previewSlice.js'
 import {
   buildLegacyRollingCheckpointSummary,
   buildRollingCheckpointSummary,
@@ -74,12 +75,14 @@ import { type ExecutionTarget, RemoteTargetUnavailableError } from './contracts/
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { log } from './sessionManagerLog.js'
 import { hasCcbLocalAgentPendingForSession } from './ccbLocalAgentCallback.js'
+import { readCgroupMemoryUsage } from './engine/antigravitySwarmConcurrency.js'
+import type { CgroupMemoryReading } from './engine/cgroupMemoryWatermarks.js'
 import {
-  readCgroupMemoryUsage,
+  memoryConstrained,
+  overResidentCap,
   resolveMaxResidentRunners,
   resolveMemoryPressureThreshold,
-  type CgroupMemoryReading,
-} from './cgroupMemoryGuard.js'
+} from './engine/residentRunnerPolicy.js'
 import type { SessionHostPort as SessionManager } from './contracts/sessionHostPort.js'
 import type { AgentSession } from './sessionTypes.js'
 import type { PreheatOutcome, PromptQueueExecutionFence } from './session/types.js'
@@ -231,7 +234,7 @@ export async function preheatRunner(
     if (this._preheatActive >= maxConcurrent) return 'skipped_cap'
     if (shouldSkipPreheatDebounce(this, session.sessionKey, debounceModelKey)) return 'already_running'
     const threshold = this._memoryPressureThreshold ?? resolveMemoryPressureThreshold()
-    if (reading && Number.isFinite(reading.ratio) && reading.ratio >= threshold) {
+    if (memoryConstrained(reading, threshold, 'preheat')) {
       memoryPressure = true
     }
   }
@@ -665,8 +668,8 @@ export async function runEvictionPass(this: SessionLifecycleHost): Promise<Evict
     }
   }
 
-  let overCap = maxRunners > 0 && residentCount > maxRunners
-  let overMem = mem !== null && mem.ratio > memThreshold
+  let overCap = overResidentCap(residentCount, maxRunners)
+  let overMem = memoryConstrained(mem, memThreshold, 'retire')
   let pressureRetired = 0
   const retiredKeys: string[] = []
 
@@ -701,14 +704,14 @@ export async function runEvictionPass(this: SessionLifecycleHost): Promise<Evict
       maxRunners,
       ...(mem ? { memRatio: Number(mem.ratio.toFixed(3)), memVersion: mem.version } : {}),
     })
-    overCap = maxRunners > 0 && residentCount > maxRunners
+    overCap = overResidentCap(residentCount, maxRunners)
     if (overMem && evictable.length > 0) {
       try {
         mem = await readMem()
       } catch {
         mem = null
       }
-      overMem = mem !== null && mem.ratio > memThreshold
+      overMem = memoryConstrained(mem, memThreshold, 'retire')
     }
   }
 

@@ -1,4 +1,5 @@
-import { createHash, createHmac } from 'node:crypto'
+import { createHash } from 'node:crypto'
+import { hmacSha256HexUtf8 } from '../crypto/requestDigest.js'
 
 import type { Pool, PoolClient } from 'pg'
 
@@ -602,10 +603,7 @@ function containsSensitive(value: string): boolean {
 function capabilityAlias(capabilityId: string, key: Uint8Array): string {
   const derived = DERIVED_CAPABILITY.exec(capabilityId)
   if (!derived && !containsSensitive(capabilityId)) return capabilityId
-  const digest = createHmac('sha256', key)
-    .update('auto-dream-capability-v1\0')
-    .update(capabilityId)
-    .digest('hex')
+  const digest = hmacSha256HexUtf8(key, `auto-dream-capability-v1\0${capabilityId}`)
   const safe = digest
     .slice(0, 32)
     .split('')

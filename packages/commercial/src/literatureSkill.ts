@@ -42,7 +42,7 @@
  * 而且这段文本对 prompt 是 source-of-truth,不应被任何外部产物污染。
  */
 
-import { type LiteratureSkillConfig, getLiteratureSkillConfig } from "./admin/literatureConfig.js";
+import { type LiteratureSkillConfig, getLiteratureSkillConfig } from "./providers/literatureConfigRead.js";
 
 /**
  * 容器内 POST /v3/literature/search 的协议契约(写到 system prompt 让 LLM 看)。

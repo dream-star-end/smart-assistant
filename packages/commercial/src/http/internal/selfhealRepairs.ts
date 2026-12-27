@@ -27,7 +27,8 @@
  */
 
 import { rawSelfhealWebhook } from "../../configRegistry/selfhealRuntime.js";
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
+import { hmacSha256HexUtf8, timingSafeBufEqual } from "../../crypto/digest.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PoolClient } from "pg";
 import { z } from "zod";
@@ -106,12 +107,10 @@ async function verifyWebhookSig(
   const method = (req.method ?? "").toUpperCase();
   const bodySha = createHash("sha256").update(rawBody).digest("hex");
   // 跨仓契约签名串(与 repairDispatcher.signWebhook / 个人版 receiver+jobWorker 同源)。
-  const expected = createHmac("sha256", secret)
-    .update(`${method}.${path}.${ts}.${nonce}.${repairId}.${bodySha}`)
-    .digest("hex");
+  const expected = hmacSha256HexUtf8(secret, `${method}.${path}.${ts}.${nonce}.${repairId}.${bodySha}`);
   const a = Buffer.from(sig, "hex");
   const b = Buffer.from(expected, "hex");
-  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+  if (!timingSafeBufEqual(a, b)) return false;
   // sig 验过才写 nonce(RFC M-HMAC-route);插不进 = 重放。DB 异常按拒绝处理(fail-closed)。
   try {
     const ins = await query(

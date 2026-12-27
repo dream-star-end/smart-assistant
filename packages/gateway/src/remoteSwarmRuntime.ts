@@ -6,7 +6,8 @@
  */
 import { swarmWorkerLimit } from './settings/sessionPolicy.js'
 import { equalWireBytes } from './transportIntegrity.js'
-import { createHmac, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { signedWireTag } from './transportIntegrity.js'
 import { appendFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SwarmMemoryGateOptions } from './cgroupMemoryGuard.js'
@@ -290,7 +291,7 @@ export class RemoteSwarmRuntime {
     const cleanMember = memberName.trim().toLowerCase()
     const exp = Date.now() + Math.max(1_000, Math.floor(ttlMs))
     const payload = Buffer.from(`${cleanSession}\n${cleanMember}\n${exp}`, 'utf8').toString('base64url')
-    const sig = createHmac('sha256', this.hmacSecret).update(payload, 'utf8').digest('base64url')
+    const sig = signedWireTag(this.hmacSecret, payload)
     return `rsw1.${payload}.${sig}`
   }
 
@@ -304,9 +305,7 @@ export class RemoteSwarmRuntime {
     if (typeof token !== 'string' || !token.startsWith('rsw1.')) return false
     const parts = token.split('.')
     if (parts.length !== 3 || !parts[1] || !parts[2]) return false
-    const expectedSig = createHmac('sha256', this.hmacSecret)
-      .update(parts[1], 'utf8')
-      .digest('base64url')
+    const expectedSig = signedWireTag(this.hmacSecret, parts[1])
     const sigBuf = Buffer.from(parts[2], 'utf8')
     const expBuf = Buffer.from(expectedSig, 'utf8')
     if (sigBuf.length !== expBuf.length || !equalWireBytes(sigBuf, expBuf)) return false

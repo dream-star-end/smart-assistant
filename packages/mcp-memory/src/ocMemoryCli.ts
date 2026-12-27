@@ -26,7 +26,7 @@
  * 由 OPENCLAUDE_HOME 决定(容器内 = /home/agent/.openclaude;未设时 paths.ts 回落
  * homedir()/.openclaude,容器内两者同路径)。
  */
-import { telemetrySessionKey } from './memoryRuntimeSettings.js'
+import { captureMemoryCliLaunch, telemetrySessionKey } from './memoryRuntimeSettings.js'
 import {
   paths,
   recordMemoryUsageEvent,
@@ -254,9 +254,7 @@ async function main(): Promise<void> {
   }
 
   // CCB: OPENCLAUDE_AGENT_ID(ambient);codex: 该 env 被 scrub → OC_AGENT_ID(spawn 注入)。
-  const cliEnv = process.env
-  const agentId =
-    cliEnv.OPENCLAUDE_AGENT_ID?.trim() || cliEnv.OC_AGENT_ID?.trim() || 'main'
+  const { agentId, env: cliEnv } = captureMemoryCliLaunch()
 
   // memdir:Core 记忆改为引擎原生直接编辑文件,`memory` 子命令退役。在建 context(触发
   // sessions.db / embedding 初始化)之前就短路,迁移提示不依赖任何后端。exit 2(非 0),

@@ -42,8 +42,10 @@
  * fetch 全部 redirect:'manual',3xx 一律按失败(okStatus 只认 2xx),重定向逃逸封死。
  */
 
+import { postRepairCallback } from "../transport/repairCallback.js";
 import { rawSelfhealWebhook, selfhealDispatchUrl } from "../configRegistry/selfhealRuntime.js";
-import { createHash, createHmac, randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
+import { hmacSha256HexUtf8 } from "../crypto/digest.js";
 import type { PoolClient } from "pg";
 import { query as _query, tx as _tx } from "../db/queries.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
@@ -170,24 +172,7 @@ function signWebhook(
   repairId: string,
   bodySha: string,
 ): string {
-  return createHmac("sha256", secret)
-    .update(`${method.toUpperCase()}.${path}.${ts}.${nonce}.${repairId}.${bodySha}`)
-    .digest("hex");
-}
-
-async function defaultFetch(
-  url: string,
-  init: { method: string; headers: Record<string, string>; body: string; signal?: AbortSignal },
-): Promise<{ status: number; text: () => Promise<string> }> {
-  // M5:redirect 'manual' —— 3xx 不跟随(okStatus 只认 2xx → 3xx 按失败),封死重定向出网逃逸。
-  const res = await fetch(url, {
-    method: init.method,
-    headers: init.headers,
-    body: init.body,
-    redirect: "manual",
-    signal: init.signal,
-  });
-  return { status: res.status, text: () => res.text() };
+  return hmacSha256HexUtf8(secret, `${method.toUpperCase()}.${path}.${ts}.${nonce}.${repairId}.${bodySha}`);
 }
 
 // ─── 派单 POST(webhook body 只含 id)──────────────────────────────────
@@ -273,7 +258,7 @@ function resolveDeps(deps: DispatcherDeps) {
   return {
     query: deps.query ?? _query,
     tx: deps.tx ?? _tx,
-    fetch: deps.fetch ?? defaultFetch,
+    fetch: deps.fetch ?? postRepairCallback,
     requestTimeoutMs:
       Number.isFinite(deps.requestTimeoutMs) && Number(deps.requestTimeoutMs) > 0
         ? Math.floor(Number(deps.requestTimeoutMs))

@@ -15,12 +15,12 @@ import {
   DELEGATE_ENGINE_BILLING_ADMIT_PATH,
   DELEGATE_ENGINE_BILLING_SETTLE_PATH,
   type DelegateEngineBillingRuntime,
-} from '../http/internalDelegateEngineBilling.js'
+} from '../types/delegateEngineBilling.js'
 import {
   UserModelAuthzEpochMismatchError,
   scopeFromAuthz,
   type UserModelAuthzLoader,
-} from '../auth/userModelAuthz.js'
+} from '../types/userModelScope.js'
 import { composeMultiplier, getAgentCostMultiplier } from './agentMultiplier.js'
 import {
   DURABLE_CODEX_RECOVERY_VERSION,
