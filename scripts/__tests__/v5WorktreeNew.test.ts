@@ -32,6 +32,13 @@ test('isolated worktree prechecks: admission, coalescing, guest and preemption',
   }
 })
 
+test('isolated root-ts: cross-project diagnostics and physical seed replay', t => {
+  if (process.platform !== 'linux') return t.skip('Linux guest filesystem')
+  execFileSync('python3', ['-I', '-B', path.join(root, 'scripts/lib/v5_pool_seed_checks.py')], {
+    cwd: root, timeout: 240000,
+  })
+})
+
 function sh(args: string[], env: NodeJS.ProcessEnv = {}, cwd?: string) {
   return spawnSync('bash', [runner, ...args], {
     cwd: cwd ?? root,
@@ -89,7 +96,9 @@ function fakeDonor(): { dir: string; cleanup: () => void } {
 }
 
 test('personal disk budget, verified Web scopes and read-only inventory guards', () => {
-  for (const suite of ['web_scopes_cache', 'v5_space_budget', 'selfhost_image_space', 'v5_tape_storage_report']) {
+  for (const suite of [
+    'web_scopes_cache', 'v5_space_budget', 'selfhost_image_space', 'v5_tape_storage_report', 'v5_disk_gc_admission',
+  ]) {
     execFileSync('python3', ['-I', '-B', path.join(root, 'scripts/__tests__/test_' + suite + '.py')], {
       cwd: root, timeout: 30000,
     })

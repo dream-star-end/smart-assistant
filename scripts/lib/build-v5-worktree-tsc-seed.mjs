@@ -47,6 +47,22 @@ function replay(ts, probes, delta) {
     // distinguishes an absent exclude list from null (which has no .length).
     const actual = ts.sys[method](...absoluteNames(args).map(v => v === null ? undefined : v))
     if (stamp(method, actual) === expected) continue
+    if (method === 'readDirectory' && delta?.added) {
+      // Guest-only: removing verified new source modules must reproduce the
+      // ENTIRE prior listing, in order. No exemptions for resolution probes.
+      const old = actual.filter(p => delta.sources.has(relativeNames(p)))
+      check(stamp(method, old) === expected, 'not an additive source listing')
+      for (const p of actual) {
+        const name = relativeNames(p)
+        if (delta.sources.has(name)) continue
+        check(delta.pattern.test(name) && !name.endsWith('.d.ts') && !name.includes('/node_modules/') &&
+          fs.realpathSync(p) === p && fs.statSync(p).isFile(), 'not a regular source module')
+        delta.added.add(p)
+        delta.changed.add(name)
+        check(delta.changed.size <= 32, 'too many changed sources')
+      }
+      continue
+    }
     // Only an already present regular solution source may differ. Declarations,
     // directory listings, resolution (including negative lookups), lockfiles
     // and compiler config must still match. Never use this for direct restore.
@@ -89,9 +105,10 @@ function deltaCandidate(ts, web, data) {
 // project sees no prior declaration until the producer has completed its
 // diagnostics and emit. Reuse only the outputs the compiler chose NOT to
 // re-emit, by exact project output name (the operator shares an outDir).
-function incrementalRoot(ts, host, baseline, files, record) {
+function incrementalRoot(ts, host, baseline, files, record, added) {
   const oldFiles = new Map(baseline.files)
   const outputs = new Set()
+  const pending = new Set(added)
   // An unchanged project normally touches its build info, and a map-only
   // change preserves a declaration's mtime. There are no real timestamps in
   // this virtual tree. Only allow these hints for known solution artifacts.
@@ -114,19 +131,31 @@ function incrementalRoot(ts, host, baseline, files, record) {
   host.afterProgramEmitAndDiagnostics = program => {
     const options = program.getCompilerOptions()
     const config = { options, fileNames: program.getProgram().getRootFileNames() }
+    const emitted = new Set()
+    for (const input of pending) {
+      if (!config.fileNames.includes(input)) continue
+      const names = ts.getOutputFileNames(config, input, false).map(rel)
+      check(names.some(name => name.endsWith('.d.ts')), 'missing new declaration')
+      for (const name of names) {
+        check(!oldFiles.has(name) && !emitted.has(name) && files.has(name), 'missing or overlapping new output')
+        emitted.add(name)
+      }
+      pending.delete(input)
+    }
     for (const name of ts.getAllProjectOutputs(config, false)) {
       const key = rel(name)
-      check(oldFiles.has(key) && !outputs.has(key), 'project output changed: ' + key)
+      check((oldFiles.has(key) || emitted.has(key)) && !outputs.has(key), 'project output changed: ' + key)
       outputs.add(key)
       if (!files.has(key)) record(name, oldFiles.get(key), false)
     }
   }
-  return () => check(outputs.size === oldFiles.size && files.size === outputs.size, 'incomplete root delta')
+  return () => check(!pending.size && files.size === outputs.size &&
+    [...oldFiles.keys()].every(k => outputs.has(k)), 'incomplete root delta')
 }
 
 // Compile into a virtual output tree. This also masks old or half-written
 // declarations in the publisher's checkout. No write is delegated to ts.sys.
-function build(ts, web, baseline) {
+function build(ts, web, baseline, added) {
   const output = key => web ? key === webInfo : dist.test(key)
   const files = new Map(), dirs = new Set(), probes = new Map()
   const sys = { ...ts.sys }
@@ -170,7 +199,7 @@ function build(ts, web, baseline) {
   // initializes its internal timestamp records even for unchanged projects;
   // force:true skips that bookkeeping. finish rejects any skipped project.
   const host = ts.createSolutionBuilderHost(sys)
-  const finish = baseline && !web ? incrementalRoot(ts, host, baseline, files, sys.writeFile) : undefined
+  const finish = baseline && !web ? incrementalRoot(ts, host, baseline, files, sys.writeFile, added) : undefined
   if (baseline && web) {
     const create = host.createProgram
     host.createProgram = (names, options, compilerHost, old, diagnostics, refs) => {
@@ -478,7 +507,10 @@ function warmWeb() {
 
 try {
   const mode = process.argv[2]
-  if (mode === 'warm-root') {
+  if (mode === 'pool-publish' || mode === 'pool-restore') {
+    const { poolSeed } = await import('./v5_pool_seed.mjs')
+    poolSeed(mode, process.argv[3], { build, check, deltaCandidate, digest, hash, install, local, replay, rootOutputsAbsent, validate })
+  } else if (mode === 'warm-root') {
     warmRoot()
   } else if (mode === 'warm-web') {
     warmWeb()

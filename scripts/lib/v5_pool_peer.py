@@ -15,6 +15,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 PROFILES = {
     'root-ts': ['node_modules/.bin/tsc', '-b'],
@@ -28,6 +29,8 @@ PROFILES = {
 }
 SOURCE = Path('/work/source')
 SCRIPT = Path('/usr/local/libexec/v5_pool_peer.py')
+SEED = SCRIPT.with_name('pool-root-seed.gz')
+HELPER = SCRIPT.with_name('build-v5-worktree-tsc-seed.mjs')
 STATE = Path('/run/oc-v5-pool')
 PATH = '/usr/local/bin:/usr/bin:/bin'
 NULL = subprocess.DEVNULL
@@ -147,10 +150,24 @@ def execute(argv, home):
            'NODE_OPTIONS': '--max-old-space-size=4096',
            'GIT_TERMINAL_PROMPT': '0', 'GIT_NO_LAZY_FETCH': '1',
            'npm_config_offline': 'true', 'npm_config_yes': 'false', 'npm_config_audit': 'false'}
+    deadline = time.monotonic() + TTL
+    if argv == PROFILES['root-ts'] and os.path.lexists(SEED):
+        # Admin-provisioned, never from the submitted git tree or guest HOME.
+        for resource in (SEED, HELPER, SCRIPT.with_name('v5_pool_seed.mjs')):
+            owned(resource)
+        status = run_child(['/usr/bin/node', str(HELPER), 'pool-restore', str(SEED)], env, deadline)
+        if status not in (0, 75):  # neither installed nor clean cold miss
+            return status
+    return run_child(argv, env, deadline)
+
+
+def run_child(argv, env, deadline):
+    if time.monotonic() >= deadline:
+        return 124
     p = subprocess.Popen(argv, cwd=SOURCE, stdin=NULL, stdout=NULL, stderr=NULL,
                          env=env, start_new_session=True, umask=0o077)
     try:
-        rc = p.wait(timeout=TTL)
+        rc = p.wait(timeout=max(0, deadline - time.monotonic()))
         return rc if rc >= 0 else 128 - rc
     except subprocess.TimeoutExpired:
         return 124

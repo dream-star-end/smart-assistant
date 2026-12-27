@@ -148,6 +148,37 @@ class Guest(unittest.TestCase):
             with patch.object(peer, 'TTL', 0.1):
                 self.assertEqual(peer.execute(cmd + ['import time; time.sleep(10)'], str(root)), 124)
 
+    def test_optional_seed_never_replaces_cli_or_renews_budget(self):
+        with project() as root, patch.object(peer, 'SEED', root / 'seed'), \
+                patch.object(peer, 'owned') as owned:
+            cli = peer.PROFILES['root-ts']
+            with patch.object(peer, 'run_child', return_value=7) as child:
+                self.assertEqual(peer.execute(cli, str(root)), 7)
+                child.assert_called_once()
+                self.assertEqual(child.call_args.args[0], cli)
+                owned.assert_not_called()
+            peer.SEED.touch()
+            with patch.object(peer, 'run_child', return_value=0) as child:
+                peer.execute(peer.PROFILES['web-ts'], str(root))
+                child.assert_called_once()
+                owned.assert_not_called()
+            for code in (0, 75):
+                with patch.object(peer, 'run_child', side_effect=[code, 2]) as child:
+                    self.assertEqual(peer.execute(cli, str(root)), 2)
+                    restore, run = child.call_args_list
+                    self.assertEqual(restore.args[0], ['/usr/bin/node', str(peer.HELPER),
+                                                       'pool-restore', str(peer.SEED)])
+                    self.assertEqual(run.args[0], cli)
+                    self.assertEqual(run.args[2], restore.args[2])
+            self.assertEqual(owned.call_count, 6)
+            for code in (1, 124, 137):
+                with patch.object(peer, 'run_child', return_value=code) as child:
+                    self.assertEqual(peer.execute(cli, str(root)), code)
+                    child.assert_called_once()
+            with patch.object(subprocess, 'Popen') as start:
+                self.assertEqual(peer.run_child(cli, {}, 0), 124)
+                start.assert_not_called()
+
     def test_response_is_not_a_transport_exit(self):
         for outcome in [0, 75, 124, 255, OSError('not running')]:
             wire = io.TextIOWrapper(io.BytesIO(json.dumps(REQ).encode() + b'\n'))

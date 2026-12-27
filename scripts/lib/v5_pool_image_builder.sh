@@ -19,6 +19,7 @@ fi
 OUT_DIR="${OC_POOL_IMAGES_OUT_DIR:-/var/lib/oc-v5-pool/images}"
 REPO_DIR="${OC_POOL_REPO_DIR:-/opt/openclaude/openclaude-v5-selfhost}"
 PEER_SCRIPT=""
+ROOT_SEED=""
 DEPS_SOURCE=""
 KERNEL_RELEASE="$(uname -r)"
 ZSTD_LEVEL="3"
@@ -34,6 +35,7 @@ Options:
   --out <dir>              Output directory (default: $OUT_DIR)
   --repo <dir>             Source repo containing package-lock.json (default: $REPO_DIR)
   --peer <file>            Path to v5_pool_peer.py (default: auto from repo/live)
+  --root-seed <file>       Optional operator-built root-ts seed (rootfs/all only)
   --deps-source <dir>      Optional preinstalled node_modules tree matching package-lock.json
   --kernel-release <krel>  Kernel version under /boot & /lib/modules (default: $KERNEL_RELEASE)
   --zstd-level <1-19>      SquashFS zstd compression level (default: $ZSTD_LEVEL)
@@ -46,6 +48,7 @@ while [[ $# -gt 0 ]]; do
     --out) OUT_DIR="$2"; shift 2 ;;
     --repo) REPO_DIR="$2"; shift 2 ;;
     --peer) PEER_SCRIPT="$2"; shift 2 ;;
+    --root-seed) ROOT_SEED="$2"; shift 2 ;;
     --deps-source) DEPS_SOURCE="$2"; shift 2 ;;
     --kernel-release) KERNEL_RELEASE="$2"; shift 2 ;;
     --zstd-level) ZSTD_LEVEL="$2"; shift 2 ;;
@@ -438,6 +441,16 @@ EOF
 
   # 8. Trusted peer script (0755 root:root)
   install -o 0 -g 0 -m 0755 "$PEER_SCRIPT" "$stage/usr/local/libexec/v5_pool_peer.py"
+  if [[ -n "$ROOT_SEED" ]]; then
+    # Never auto-discover seeds in the submitted tree, dependency cache or VM.
+    [[ "$ROOT_SEED" = /* && -f "$ROOT_SEED" && ! -L "$ROOT_SEED" &&
+       "$(stat -c %u:%h:%a "$ROOT_SEED")" = 0:1:400 ]] || die "untrusted root seed"
+    local helper
+    for helper in build-v5-worktree-tsc-seed.mjs v5_pool_seed.mjs; do
+      install -o 0 -g 0 -m 0444 "$(dirname "$PEER_SCRIPT")/$helper" "$stage/usr/local/libexec/$helper"
+    done
+    install -o 0 -g 0 -m 0444 "$ROOT_SEED" "$stage/usr/local/libexec/pool-root-seed.gz"
+  fi
 
   # 9. Guest PID 1 orchestrator (/usr/local/libexec/oc-pool-guest-init)
   cat <<'PY' > "$stage/usr/local/libexec/oc-pool-guest-init"
