@@ -1,0 +1,13 @@
+[Unit]
+Description=Inspect one enrolled generated-file tier each tick (personal V5 only)
+ConditionHost=v3-dev-sg
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=15min
+RandomizedDelaySec=2min
+AccuracySec=30s
+Unit=oc-v5-generated-cold.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,34 @@
+[Unit]
+Description=Tier enrolled inactive generated files (personal V5 only)
+After=network-online.target postgresql.service
+ConditionHost=v3-dev-sg
+ConditionPathExists=/etc/openclaude/generated-cold.json
+ConditionPathExists=/etc/openclaude/generated-cold.v1.key
+ConditionPathExists=!/etc/openclaude/generated-cold.disabled
+ConditionPathExists=/opt/openclaude/openclaude-v5-selfhost-live/packages/commercial/scripts/generated-cold-tier.ts
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/openclaude/commercial-v5-selfhost.env
+Environment=TSX_DISABLE_CACHE=1
+WorkingDirectory=/opt/openclaude/openclaude-v5-selfhost-live
+StateDirectory=openclaude-generated-cold
+StateDirectoryMode=0700
+UMask=0077
+ExecCondition=/usr/bin/flock --shared --nonblock /run/openclaude-v5-selfhost/deploy.lock /usr/bin/true
+ExecStart=/usr/bin/flock --nonblock -E 75 /var/lib/openclaude-generated-cold/run.lock /usr/bin/node --import tsx packages/commercial/scripts/generated-cold-tier.ts --scheduled
+Nice=15
+IOWeight=10
+CPUWeight=10
+CPUQuota=100%
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=64
+TimeoutStartSec=5min
+KillMode=control-group
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=full
+ReadWritePaths=/etc/openclaude/selfhost-drive
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
