@@ -149,7 +149,7 @@ export function StudioFlow({
       else el.removeAttribute('open')
     }
   }, [compact, showing])
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!request.seq) return
     if (request.tools) {
       setToolSeed({ seq: request.seq, ...request.tools })

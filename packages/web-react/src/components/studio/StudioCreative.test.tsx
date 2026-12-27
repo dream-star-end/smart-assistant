@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom/vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import type { ComponentProps } from 'react'
+import { type ComponentProps, useLayoutEffect } from 'react'
 import { afterEach, expect, test, vi } from 'vitest'
 import { createMemoryAuthSession } from '../../lib/authSession'
 import { StudioCreative } from './StudioCreative'
@@ -174,6 +174,36 @@ test('each text, speech and sound tool retains its own inputs', () => {
   expect(prompt()).toHaveValue('独白')
   expect(screen.getByLabelText(/语气/)).toHaveValue('低声')
   expect(screen.getByLabelText('音色')).toHaveValue('Puck')
+})
+
+test('a mounted tool commits the director draft and shot together before passive effects', () => {
+  const props = fixture()
+  const commits: string[][] = []
+  const view = {
+    ...props.view,
+    shots: [
+      { id: 'shot-a', ordinal: 0, spec: { title: '晨雾' }, status: 'planned' as const, activeTakeId: null },
+    ],
+  }
+  function Probe({ opened }: { opened: boolean }) {
+    useLayoutEffect(() => {
+      if (!opened) return
+      const text = screen.getByLabelText<HTMLTextAreaElement>('朗读文本')
+      const shot = screen.getByLabelText<HTMLSelectElement>('关联镜头')
+      commits.push([text.value, shot.value])
+    }, [opened])
+    return (
+      <StudioCreative
+        {...props}
+        view={view}
+        selected={opened ? ['shot-a'] : []}
+        seed={opened ? { seq: 1, prompt: '  清晨，林子里下起小雨。  ' } : undefined}
+      />
+    )
+  }
+  const { rerender } = render(<Probe opened={false} />)
+  rerender(<Probe opened />)
+  expect(commits).toEqual([['清晨，林子里下起小雨。', 'shot-a']])
 })
 
 test('a director seed fills the active blank draft once, never overwrites edits or replays on tool switch', () => {
