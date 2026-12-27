@@ -1,5 +1,6 @@
 /** Dedicated help authentication: bootstrap can only refresh; short grants carry explicit command caps and immutable admission snapshots. */
-import { createHmac, hkdfSync, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { timingSafeBufEqual, hkdfSha256Key, hmacSha256BufUtf8 } from '../crypto/digest.js'
 
 export const SYSTEM_HELP_GRANT_TTL_MS = 60_000
 export const SYSTEM_HELP_BOOTSTRAP_TTL_MS = 13 * 60 * 60 * 1000
@@ -460,9 +461,9 @@ export class SystemHelpGrantSigner {
   #closed = false
   constructor(masterLedgerKey: Buffer, private readonly now: () => number = Date.now) {
     if (!Buffer.isBuffer(masterLedgerKey) || masterLedgerKey.length !== 32) throw new SystemHelpGrantError('INVALID_CONTEXT')
-    this.#key = Buffer.from(hkdfSync('sha256', masterLedgerKey, Buffer.alloc(0), Buffer.from(DOMAIN), 32))
+    this.#key = hkdfSha256Key(masterLedgerKey, Buffer.from(DOMAIN))
   }
-  private mac(body: string): Buffer { return createHmac('sha256', this.#key).update(DOMAIN).update(body).digest() }
+  private mac(body: string): Buffer { return hmacSha256BufUtf8(this.#key, DOMAIN + body) }
   private stamp<V extends 1 | 2>(version: V, ttl: number): V extends 1 ? HelpStampV1 : HelpStampV2 {
     if (this.#closed) throw new SystemHelpGrantError('UNAVAILABLE')
     const issuedAt = this.now()
@@ -549,7 +550,7 @@ export class SystemHelpGrantSigner {
       throw new SystemHelpGrantError('INVALID_CONTEXT')
     }
     const actual = Buffer.from(signature, 'base64url')
-    if (actual.length !== 32 || actual.toString('base64url') !== signature || !timingSafeEqual(this.mac(body), actual)) {
+    if (actual.length !== 32 || actual.toString('base64url') !== signature || !timingSafeBufEqual(this.mac(body), actual)) {
       throw new SystemHelpGrantError('INVALID_CONTEXT')
     }
     let raw: unknown

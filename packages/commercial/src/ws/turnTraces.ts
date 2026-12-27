@@ -4,28 +4,11 @@
 // fire-and-forget 落一行;运维拿用户报的请求ID一条 SQL 定位 user/session/时间:
 //   select * from turn_traces where trace_id = '<id>';
 // 失败绝不影响 turn 主链路:观测面挂了不能拖垮对话面,只 warn 一条。
-import { resolveRuntimeRelease } from "../configRegistry/runtimeLabels.js";
 import type { Pool } from "pg";
-import { controlPlaneIdentity } from "../admin/observabilityIdentity.js";
+import { insertTurnTrace, type TurnTraceRow } from "../admin/turnObservations.js";
 
+export { insertTurnTrace, type TurnTraceRow } from "../admin/turnObservations.js";
 export { normalizeRuntimeRelease, resolveRuntimeRelease } from "../configRegistry/runtimeLabels.js";
-
-export interface TurnTraceRow {
-  traceId: string;
-  userId: bigint;
-  sessionKey: string;
-  agentId?: string | null;
-  model?: string | null;
-  // durable turn dispatch(RFC §2):纯展示,记 dispatch 身份/请求 id 供运维定位,不参与任何判定。
-  dispatchId?: string | null;
-  requestId?: string | null;
-  /** Actual container runtime release label (or OC_RUNTIME_RELEASE fallback). */
-  runtimeRelease?: string | null;
-  /** Actual container platform bundle label returned by ensureRunning. */
-  bundleRev?: string | null;
-  /** Browser DOM oc-build reported in inbound.hello; absent/invalid stays NULL. */
-  clientBuild?: string | null;
-}
 
 /**
  * OCV5-57 audit r3: INSERT and dispatch-id backfill share the same bounded
@@ -63,34 +46,6 @@ function retryPoolWrite(opts: {
     timer.unref?.();
   };
   attempt(0);
-}
-
-/** Awaitable persistence seam; existing bridge callers retain fire-and-forget retries. */
-export function insertTurnTrace(pool: Pool, row: TurnTraceRow, timeoutMs?: number) {
-  const version = controlPlaneIdentity();
-  const runtimeRelease = resolveRuntimeRelease(row.runtimeRelease);
-  const text =
-      `INSERT INTO turn_traces
-         (trace_id,user_id,session_key,agent_id,model,dispatch_id,request_id,
-          control_plane_release,control_plane_commit,runtime_release,bundle_rev,client_build)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-       ON CONFLICT (trace_id) DO NOTHING`;
-  const values = [
-        row.traceId,
-        row.userId.toString(),
-        row.sessionKey,
-        row.agentId ?? null,
-        row.model ?? null,
-        row.dispatchId ?? null,
-        row.requestId ?? null,
-        version.release,
-        version.commit,
-        runtimeRelease,
-        row.bundleRev ?? null,
-        row.clientBuild ?? null,
-      ];
-  const query = { text, values, query_timeout: timeoutMs };
-  return timeoutMs === undefined ? pool.query(text, values) : pool.query(query);
 }
 
 export function recordTurnTrace(

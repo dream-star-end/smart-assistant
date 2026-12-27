@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { isDaemonModeEnabled, resolveDaemonSocketPath } from '../daemonProtocol.js'
-import { createStdioLaunchSession } from '../sessionContext.js'
+import { daemonFingerprintSettings } from '../memoryRuntimeSettings.js'
+import { DAEMON_GLOBAL_ENV_KEYS, bindMemoryStartup, createStdioLaunchSession } from '../sessionContext.js'
 import { resolveServerCmd } from '../stdioProxy.js'
 
 test('proxy snapshots one client and keeps daemon, v1 hello and legacy projections distinct', () => {
@@ -46,4 +47,21 @@ test('an explicitly empty client does not inherit ambient process settings', () 
     cwd: '/session',
     env: { OC_MCP_MEMORY_DAEMON: '0' },
   })
+})
+
+test('legacy startup snapshots the caller; daemon startup resolves before scrubbing the actual source', () => {
+  const input: NodeJS.ProcessEnv = {
+    OPENCLAUDE_HOME: '/state', OPENCLAUDE_AGENT_ID: 'caller', OC_SESSION_KEY: 'dm:test',
+    OC_MCP_MEMORY_DAEMON_DIR: '/socket-root', OC_MCP_MEMORY_DAEMON_IDLE_MS: '0',
+  }
+  const startup = bindMemoryStartup(input)
+  const legacy = startup.legacyContext()
+  const socketEnv = { ...daemonFingerprintSettings(DAEMON_GLOBAL_ENV_KEYS, input), ...startup.socketOverrides() }
+  assert.equal(resolveDaemonSocketPath(socketEnv, 13), resolveDaemonSocketPath(input, 13))
+  assert.equal('OPENCLAUDE_AGENT_ID' in socketEnv, false)
+  assert.deepEqual(startup.scrubSession().sort(), ['OC_SESSION_KEY', 'OPENCLAUDE_AGENT_ID'])
+  assert.equal(input.OPENCLAUDE_AGENT_ID, undefined)
+  assert.equal(input.OPENCLAUDE_HOME, '/state')
+  assert.equal(legacy.agentId, 'caller')
+  assert.equal(startup.idleExitMs(), 0)
 })

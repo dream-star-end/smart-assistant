@@ -23,7 +23,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeBufEqual } from "../crypto/digest.js";
 import { readBoundedJson, sendJson } from "@openclaude/kernel";
 
 import { rootLogger, type Logger } from "../logging/logger.js";
@@ -201,8 +201,7 @@ function parseEvent(raw: unknown): CostEvent | null {
 function safeEqual(a: string, b: string): boolean {
   const ab = Buffer.from(a, "utf-8");
   const bb = Buffer.from(b, "utf-8");
-  if (ab.length !== bb.length) return false;
-  return timingSafeEqual(ab, bb);
+  return timingSafeBufEqual(ab, bb);
 }
 
 

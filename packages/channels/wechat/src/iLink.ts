@@ -1,4 +1,4 @@
-// iLink (ilinkai.weixin.qq.com) low-level HTTP client.
+// iLink (ilinkai.weixin.qq.com) message and media operations.
 //
 // Ported from the standalone POC at /opt/openclaude/wechat-ilink-poc/poc.ts.
 // Protocol reference: DeepScientist connector/weixin_support.py.
@@ -13,19 +13,25 @@
 // The server validates Authorization: Bearer <bot_token> only. No client-side
 // identity. One bot_token == one long-poll worker.
 
-import { createCipheriv, createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { prepareIlinkUpload } from './iLinkMediaCodec.js'
+import { requestIlinkJson, uploadIlinkEncryptedToCdn, type RequestOpts } from './iLinkWire.js'
+
+export { ILINK_BASE_URL, ILINK_CDN_BASE_URL } from './iLinkWire.js'
 
 import { toIlinkUserId } from './canonicalSenderId.js'
 
-export const ILINK_BASE_URL = 'https://ilinkai.weixin.qq.com'
-export const ILINK_CDN_BASE_URL = 'https://novac2c.cdn.weixin.qq.com/c2c'
 export const ILINK_BOT_TYPE = '3'
-export const ILINK_LONG_POLL_TIMEOUT_MS = 35_000
 export const ILINK_API_TIMEOUT_MS = 15_000
-export const ILINK_SESSION_EXPIRED = -14
 export const ILINK_CDN_UPLOAD_TIMEOUT_MS = 30_000
+export const ILINK_LONG_POLL_TIMEOUT_MS = 35_000
+export const ILINK_SESSION_EXPIRED = -14
 export const ILINK_CDN_UPLOAD_MAX_BYTES = 100 * 1024 * 1024
-const ILINK_CDN_UPLOAD_URL = `${ILINK_CDN_BASE_URL}/upload`
+
+/** Bot and CDN deadlines are channel policy; long polls override the JSON default. */
+export function ilinkRequest(endpoint: string, opts: RequestOpts): Promise<any> {
+  return requestIlinkJson(endpoint, opts, ILINK_API_TIMEOUT_MS)
+}
 
 export type IlinkMediaKind = 'image' | 'video' | 'file' | 'voice'
 
@@ -67,57 +73,6 @@ export interface IlinkConfirmed {
   login_user_id: string // mapped from ilink_user_id
   /** Optional token needed to proactively send the first bound-user message. */
   context_token?: string
-}
-
-interface RequestOpts {
-  method: 'GET' | 'POST'
-  body?: unknown
-  token?: string
-  timeoutMs?: number
-  query?: Record<string, string>
-}
-
-function randomWechatUin(): string {
-  const n = randomBytes(4).readUInt32BE(0)
-  return Buffer.from(String(n), 'utf8').toString('base64')
-}
-
-export async function ilinkRequest(endpoint: string, opts: RequestOpts): Promise<any> {
-  const url = new URL(`${ILINK_BASE_URL}${endpoint}`)
-  if (opts.query) for (const [k, v] of Object.entries(opts.query)) url.searchParams.set(k, v)
-
-  const headers: Record<string, string> = {
-    'iLink-App-ClientVersion': '1',
-  }
-  const rawBody = opts.body !== undefined ? JSON.stringify(opts.body) : undefined
-  if (rawBody !== undefined) {
-    headers['Content-Type'] = 'application/json'
-    headers['AuthorizationType'] = 'ilink_bot_token'
-    headers['X-WECHAT-UIN'] = randomWechatUin()
-  }
-  if (opts.token) headers['Authorization'] = `Bearer ${opts.token}`
-
-  const ctrl = new AbortController()
-  const timeoutMs = opts.timeoutMs ?? ILINK_API_TIMEOUT_MS
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs)
-  try {
-    const resp = await fetch(url.toString(), {
-      method: opts.method,
-      headers,
-      body: rawBody,
-      signal: ctrl.signal,
-    })
-    const text = await resp.text()
-    if (!resp.ok) throw new Error(`iLink HTTP ${resp.status}: ${text.slice(0, 400)}`)
-    if (!text.trim()) return {}
-    try {
-      return JSON.parse(text)
-    } catch {
-      throw new Error(`iLink returned non-JSON: ${text.slice(0, 400)}`)
-    }
-  } finally {
-    clearTimeout(timer)
-  }
 }
 
 export async function fetchIlinkQrcode(): Promise<IlinkQrcode> {
@@ -310,11 +265,7 @@ async function uploadIlinkMedia(
   if (plaintext.length > ILINK_CDN_UPLOAD_MAX_BYTES) {
     throw new Error('iLink media upload exceeds size limit')
   }
-  const aesKey = randomBytes(16)
-  const aesKeyHex = aesKey.toString('hex')
-  const encrypted = encryptAes128Ecb(plaintext, aesKey)
-  const filekey = randomBytes(16).toString('hex')
-  const md5 = createHash('md5').update(plaintext).digest('hex')
+  const { aesKeyHex, encrypted, filekey, md5 } = prepareIlinkUpload(plaintext)
   const upload = await ilinkRequest('/ilink/bot/getuploadurl', {
     method: 'POST',
     token,
@@ -330,8 +281,7 @@ async function uploadIlinkMedia(
       base_info: { channel_version: 'openclaude-0.0.1' },
     },
   })
-  const uploadUrl = extractIlinkUploadUrl(upload, filekey)
-  const downloadEncryptedQueryParam = await uploadIlinkEncryptedToCdn(uploadUrl, encrypted)
+  const downloadEncryptedQueryParam = await uploadIlinkEncryptedToCdn(upload, filekey, encrypted, ILINK_CDN_UPLOAD_TIMEOUT_MS)
   return {
     downloadEncryptedQueryParam,
     aesKeyHex,
@@ -339,89 +289,6 @@ async function uploadIlinkMedia(
     encryptedBytes: encrypted.length,
     md5,
   }
-}
-
-function extractIlinkUploadUrl(upload: any, filekey: string): string {
-  const uploadFullUrl =
-    typeof upload?.upload_full_url === 'string' ? upload.upload_full_url.trim() : ''
-  if (uploadFullUrl) {
-    return validateIlinkUploadUrl(uploadFullUrl)
-  }
-
-  const uploadParam = typeof upload?.upload_param === 'string' ? upload.upload_param.trim() : ''
-  if (uploadParam) {
-    const cdnUrl = new URL(ILINK_CDN_UPLOAD_URL)
-    cdnUrl.searchParams.set('encrypted_query_param', uploadParam)
-    cdnUrl.searchParams.set('filekey', filekey)
-    return cdnUrl.toString()
-  }
-
-  throw new Error(
-    `iLink getuploadurl returned no upload target (keys: ${summarizeIlinkResponseKeys(upload)})`,
-  )
-}
-
-function validateIlinkUploadUrl(rawUrl: string): string {
-  let url: URL
-  try {
-    url = new URL(rawUrl)
-  } catch {
-    throw new Error('iLink getuploadurl returned invalid upload_full_url')
-  }
-
-  const expected = new URL(ILINK_CDN_UPLOAD_URL)
-  if (url.protocol !== 'https:') throw new Error('iLink CDN upload URL must use https')
-  if (url.host !== expected.host || url.pathname !== expected.pathname) {
-    throw new Error('iLink getuploadurl returned unexpected upload_full_url host/path')
-  }
-  if (!url.searchParams.get('encrypted_query_param') || !url.searchParams.get('filekey')) {
-    throw new Error('iLink getuploadurl returned incomplete upload_full_url')
-  }
-  return rawUrl
-}
-
-function summarizeIlinkResponseKeys(resp: unknown): string {
-  if (!resp || typeof resp !== 'object' || Array.isArray(resp)) return typeof resp
-  const keys = Object.keys(resp)
-  return keys.length ? keys.slice(0, 12).join(', ') : 'none'
-}
-
-async function uploadIlinkEncryptedToCdn(uploadUrl: string, encrypted: Buffer): Promise<string> {
-  const cdnUrl = new URL(validateIlinkUploadUrl(uploadUrl))
-
-  const ctrl = new AbortController()
-  const timer = setTimeout(() => ctrl.abort(), ILINK_CDN_UPLOAD_TIMEOUT_MS)
-  try {
-    const res = await fetch(cdnUrl.toString(), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream' },
-      body: new Uint8Array(encrypted),
-      redirect: 'manual',
-      signal: ctrl.signal,
-    })
-    if (res.status >= 300 && res.status < 400) {
-      throw new Error(`iLink CDN upload redirected unexpectedly: HTTP ${res.status}`)
-    }
-    if (!res.ok) {
-      const text = await res.text().catch(() => '')
-      throw new Error(`iLink CDN upload failed: HTTP ${res.status}: ${text.slice(0, 200)}`)
-    }
-    const downloadParam = res.headers.get('x-encrypted-param')?.trim()
-    if (!downloadParam) throw new Error('iLink CDN upload missing x-encrypted-param')
-    return downloadParam
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('iLink CDN upload timed out')
-    }
-    throw err
-  } finally {
-    clearTimeout(timer)
-  }
-}
-
-function encryptAes128Ecb(plaintext: Buffer, key: Buffer): Buffer {
-  const cipher = createCipheriv('aes-128-ecb', key, null)
-  return Buffer.concat([cipher.update(plaintext), cipher.final()])
 }
 
 function uploadMediaType(kind: IlinkMediaKind): number {

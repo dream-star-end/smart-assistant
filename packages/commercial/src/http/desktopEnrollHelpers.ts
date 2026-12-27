@@ -1,5 +1,4 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { DesktopIdentityRepo } from "../auth/desktopIdentity.js";
 import { verifyCommercialJwtSync } from "../auth/jwtSync.js";
 import { getPool } from "../db/index.js";
 import { query, type QueryRunner } from "../db/queries.js";
@@ -99,86 +98,7 @@ function toIsoOrNull(val: Date | string | null | undefined): string | null {
   return Number.isNaN(parsed.getTime()) ? String(val) : parsed.toISOString();
 }
 
-export function buildPgDesktopIdentityRepo(
-  recordAudit: (args: {
-    event: string;
-    userId: number;
-    deviceId?: string | null;
-    containerId?: number | null;
-    extra?: Record<string, unknown>;
-  }) => Promise<void>,
-): DesktopIdentityRepo {
-  return {
-    async findActiveDesktopById(id, channel) {
-      const r = await query<{
-        id: string;
-        user_id: string;
-        secret_hash: Buffer | null;
-        session_secret_expires_at: Date | null;
-        session_secret_generation: number;
-        issued_by_host_uuid: string | null;
-        update_required: boolean;
-        runtime_kind: string;
-        state: string;
-      }>(
-        `SELECT id::text AS id, user_id::text AS user_id, secret_hash, session_secret_expires_at,
-                COALESCE(session_secret_generation, 0)::int AS session_secret_generation,
-                issued_by_host_uuid::text AS issued_by_host_uuid, update_required, runtime_kind, state
-           FROM agent_containers
-          WHERE id = $1 AND state = 'active' AND runtime_kind = 'desktop' AND runtime_channel = $2
-          LIMIT 1`,
-        [id, channel],
-      );
-      const row = r.rows[0];
-      if (!row) return null;
-      return {
-        id: Number(row.id),
-        user_id: Number(row.user_id),
-        secret_hash: row.secret_hash,
-        session_secret_expires_at: row.session_secret_expires_at,
-        session_secret_generation: Number(row.session_secret_generation ?? 0),
-        issued_by_host_uuid: row.issued_by_host_uuid,
-        update_required: row.update_required,
-        runtime_kind: row.runtime_kind,
-        state: row.state,
-      };
-    },
-    async findLiveDeviceByContainerId(containerId) {
-      const r = await query<{
-        id: string;
-        user_id: string;
-        container_id: string;
-        tls_client_fp: Buffer;
-        revoked_at: Date | null;
-      }>(
-        `SELECT id::text AS id, user_id::text AS user_id, container_id::text AS container_id,
-                tls_client_fp, revoked_at
-           FROM desktop_devices
-          WHERE container_id = $1 AND revoked_at IS NULL
-          LIMIT 1`,
-        [containerId],
-      );
-      const row = r.rows[0];
-      if (!row) return null;
-      return {
-        id: row.id,
-        user_id: Number(row.user_id),
-        container_id: Number(row.container_id),
-        tls_client_fp: row.tls_client_fp,
-        revoked_at: row.revoked_at,
-      };
-    },
-    async recordDeviceAudit(event, args) {
-      await recordAudit({
-        event,
-        userId: args.userId,
-        deviceId: args.deviceId,
-        containerId: args.containerId,
-        extra: args.extra,
-      });
-    },
-  };
-}
+export { buildPgDesktopIdentityRepo } from "../desktop/identityRepo.js";
 
 // Confirm, locked finish and the authenticated list must agree, including during
 // either concurrent DROP and on application rollback. Never cache across requests.

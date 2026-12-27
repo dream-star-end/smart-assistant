@@ -1,4 +1,5 @@
-import { createHmac, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
+import { hmacSha256BufUtf8 } from '../crypto/requestDigest.js'
 import type { Pool, PoolClient } from 'pg'
 
 const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
@@ -29,10 +30,7 @@ export type ConsumeBindCodeResult =
   | { kind: 'rate_limited'; retryAfterMs: number }
 
 function mac(secret: string, domain: 'code' | 'openid', value: string): Buffer {
-  return createHmac('sha256', secret)
-    .update(`v5-qq-${domain}\0`, 'utf8')
-    .update(value, 'utf8')
-    .digest()
+  return hmacSha256BufUtf8(secret, `v5-qq-${domain}\0${value}`)
 }
 
 export function normalizeBindCode(input: string): string {

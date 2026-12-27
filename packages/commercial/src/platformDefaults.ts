@@ -23,6 +23,9 @@ export const PLATFORM_DEFAULT_PROVIDER = "opencodego";
 export const PLATFORM_HIDDEN_REVIEWER_MODEL = "deepseek-v4-flash";
 export const PLATFORM_HIDDEN_REVIEWER_PROVIDER = "opencodego";
 
+/** Team leader rollout compatibility only. Authorization must still approve this model. */
+export const LEGACY_TEAM_LEADER_FALLBACK_MODEL = "gpt-6-astra";
+
 // Desktop Pilot only: default and opt-in decisions; never override chat or Media Studio.
 export const PILOT_DECISION_MODEL = "gpt-6.3-astra";
 export const PILOT_HELIUM_MODEL = "antigravity-gemini-helium";

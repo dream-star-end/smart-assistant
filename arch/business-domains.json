@@ -1024,7 +1024,8 @@
         "memory-settings",
         "memory-wire-io",
         "memory-session-context",
-        "memory-daemon-protocol"
+        "memory-daemon-protocol",
+        "mcp-tool-engine-policy"
       ],
       "journey": "推理引擎经 MCP 协议调用 openclaude-memory 服务端 → daemon 路由至 coreMemorySemantic、oc_bash/oc_grep/oc_glob、delegate、askUser、consultAdvisor、skills 与 taskboard 工具实现并经 containerPathGuard 校验边界 → 返回结构化工具结果、后台作业句柄或只读顾问结论",
       "expect": "所有平台 MCP 工具契约稳定、路径受容器边界保护、长命令保活可续管、记忆语义检索与委派等待可靠返回",
@@ -1116,7 +1117,9 @@
       "id": "gate-channel-wechat-ilink",
       "title": "微信 iLink 渠道收发、媒体加解密与会话退避",
       "modules": [
-        "channel-wechat"
+        "channel-wechat",
+        "wechat-ilink-transport",
+        "wechat-ilink-media"
       ],
       "journey": "微信用户发送文字、图片或文件 → channel-wechat 的 iLink worker 归一化 canonicalSenderId、解密下载入站媒体并派发网关 → 回复经 iLinkSend/iLinkMedia 加密上传并送达微信，遇会话过期执行退避重连",
       "expect": "微信图文与附件双向收发准确送达且发送者标识唯一规范，iLink 会话失效时自动指数退避不空转打爆接口",
@@ -1148,7 +1151,8 @@
       "modules": [
         "channel-feishu",
         "channel-telegram",
-        "channel-webchat"
+        "channel-webchat",
+        "telegram-approval-codec"
       ],
       "journey": "飞书/Telegram Webhook 事件或 WebChat 帧进入渠道适配器 → 完成签名解密（飞书 crypto）、审批回调解析（Telegram approvalCallback）或 WebChat 帧映射 → 统一转为 InboundFrame 进网关并将 OutboundMessage 渲染为卡片/Bot 消息/WebChat 推送",
       "expect": "三类渠道均可稳定双向通信，飞书加密签名与卡片交互正常，Telegram 群聊 @ 规则与审批回调准确路由",

@@ -30,6 +30,7 @@ import {
   skillEmbeddingBackendId,
   skillEmbeddingConfigFromEnv,
 } from '@openclaude/storage'
+import type { SkillEmbedCache } from '../types/skillEmbedCache.js'
 import { directEgressDispatcher } from '../account-pool/egressDispatcher.js'
 import { resolvePlatformSkillEmbeddingConfig } from '../openai/platformSkillEmbedding.js'
 import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
@@ -64,23 +65,7 @@ export interface SkillEmbedRequest {
   skills: SkillEmbedItem[]
 }
 
-/**
- * Cross-tenant skill-vector cache (master-side). Keyed by (contentHash, backendId, dimensions).
- * Pluggable so the handler is unit-testable without Postgres; the PG-backed impl is wired
- * at server construction. Baseline skills (shared by all tenants) are embedded once.
- */
-export interface SkillEmbedCache {
-  getMany(
-    hashes: string[],
-    backendId: string,
-    dimensions: number,
-  ): Promise<Map<string, Float32Array>>
-  putMany(
-    entries: Array<{ contentHash: string; vec: Float32Array }>,
-    backendId: string,
-    dimensions: number,
-  ): Promise<void>
-}
+export type { SkillEmbedCache } from '../types/skillEmbedCache.js'
 
 /** Central feedback row (see migration 0086). */
 export interface SkillSearchLogRow {

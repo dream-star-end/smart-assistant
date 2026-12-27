@@ -1,5 +1,6 @@
 /** Host-only state. Importing this module creates no directories or keys. */
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { timingSafeBufEqual } from '../crypto/digest.js'
 import {
   closeSync, constants, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync,
   openSync, readFileSync, realpathSync, unlinkSync, writeFileSync,
@@ -33,7 +34,7 @@ function readKey(path: string): Buffer {
     record = readFileSync(fd)
     if (record.length !== KEY_RECORD_BYTES || !record.subarray(0, 8).equals(KEY_MAGIC)) throw new Error('Unsupported system action key format')
     const expected = createHash('sha256').update(record.subarray(0, 40)).digest()
-    if (!timingSafeEqual(expected, record.subarray(40))) throw new Error('Corrupt system action key file')
+    if (!timingSafeBufEqual(expected, record.subarray(40))) throw new Error('Corrupt system action key file')
     return Buffer.from(record.subarray(8, 40))
   } finally { record?.fill(0); closeSync(fd) }
 }

@@ -57,7 +57,7 @@ import { resolveExecutionModel } from './localExecution.js'
 import {
   lateDelegateGroupIdentity,
   type DelegateOwnerTurnLocator,
-} from './delegateLateCompletion.js'
+} from './contracts/lateDelegateIdentity.js'
 import { classifyRunError } from './execEnv/errorClassify.js'
 import type { RemoteTargetController } from './contracts/remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
@@ -138,7 +138,7 @@ registerEngine('pi', (opts) => new PiAdapter(opts))
 
 export type { AgentSession } from './sessionTypes.js'
 export { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
-export { buildHistoricalContextPrompt } from './historicalContextPayload.js'
+export { buildHistoricalContextPrompt } from './contracts/replayHistory.js'
 export {
   BOX_ACTIVE_TURN_IDLE_MS,
   BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS,

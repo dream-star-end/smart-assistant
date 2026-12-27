@@ -37,7 +37,7 @@ import {
   image429RetryDelayMs,
   readBoundedResponseBody,
   waitForImageRetry,
-} from '../http/internalCodexRelay.js'
+} from '../http/proxy/upstreamCodexImage.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
 import { codexBindingAffinityKey } from '../configRegistry/runtimeChannel.js'
 import {

@@ -54,3 +54,13 @@ export function remoteModelBase(
     .replace(/5-5$/, '5.5')
   return base.startsWith('antigravity-') ? base : `antigravity-${base}`
 }
+
+/**
+ * Transport compatibility, not model availability. Native v4 drivers carry
+ * their own engine binding; only these legacy backends can be inferred.
+ */
+export function engineWireRoute(engine: unknown) {
+  if (engine === 'ccb') return { protocol: 'messages', legacyNative: 'cc5-interactive-v1' } as const
+  if (engine === 'codex') return { protocol: 'codex-relay', legacyNative: 'codex-app-server-v1' } as const
+  return { protocol: null, legacyNative: null } as const
+}

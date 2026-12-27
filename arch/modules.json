@@ -274,7 +274,9 @@
     "packages/commercial/src/providers/engineRouting.ts",
     "packages/commercial/src/providers/billingLanes.ts",
     "packages/commercial/src/providers/accountConnections.ts",
-    "packages/commercial/src/providers/searchTransport.ts"
+    "packages/commercial/src/providers/searchTransport.ts",
+    "packages/commercial/src/providers/literatureConfigRead.ts",
+    "packages/commercial/src/providers/remoteLane.ts"
    ],
    "scope": [
     "master",
@@ -1679,7 +1681,8 @@
     "packages/commercial/src/admin/observabilityIdentity.ts",
     "packages/commercial/src/admin/auditRedact.ts",
     "packages/commercial/src/selfheal/userImpact.ts",
-    "packages/commercial/src/selfheal/redact.ts"
+    "packages/commercial/src/selfheal/redact.ts",
+    "packages/commercial/src/admin/turnObservations.ts"
    ],
    "scope": [
     "master",
@@ -1790,7 +1793,10 @@
     "packages/commercial/src/transport/mediaFetch.ts",
     "packages/commercial/src/transport/containerHttp.ts",
     "packages/commercial/src/transport/literatureHop.ts",
-    "packages/commercial/src/transport/accountProxy.ts"
+    "packages/commercial/src/transport/accountProxy.ts",
+    "packages/commercial/src/transport/computeNodeWire.ts",
+    "packages/commercial/src/transport/projectAssets.ts",
+    "packages/commercial/src/transport/repairCallback.ts"
    ],
    "scope": [
     "master"
@@ -2342,6 +2348,61 @@
    "authorities": [
     "crypto"
    ]
+  },
+  "wechat-ilink-transport": {
+   "layer": "L1",
+   "match": [
+    "packages/channels/wechat/src/iLinkWire.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "authorities": [
+    "net"
+   ],
+   "note": "iLink endpoint requests and response framing only. No account selection or session state."
+  },
+  "wechat-ilink-media": {
+   "layer": "L1",
+   "match": [
+    "packages/channels/wechat/src/iLinkMediaCodec.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "authorities": [
+    "crypto"
+   ],
+   "note": "Shared media format, integrity and upload preparation for the iLink wire protocol."
+  },
+  "telegram-approval-codec": {
+   "layer": "L1",
+   "match": [
+    "packages/channels/telegram/src/approvalIntegrity.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "authorities": [
+    "crypto"
+   ],
+   "note": "Telegram callback serialization and exact signature verification, separate from webhook dispatch."
+  },
+  "mcp-tool-engine-policy": {
+   "layer": "L1",
+   "match": [
+    "packages/mcp-memory/src/toolEnginePolicy.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "authorities": [
+    "special-case"
+   ],
+   "note": "Shared tool exposure and question routing decisions. No IO or tool execution."
   }
  }
 }

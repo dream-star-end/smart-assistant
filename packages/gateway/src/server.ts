@@ -50,16 +50,17 @@ import type { AgentSession } from './sessionManager.js'
 import { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig } from './promptQueueClient.js'
 // The SDK and _initPromptQueueCoordinator must expose/use the same client and error constructor.
 export { HttpPromptQueueClient, PromptQueueClientError, readPromptQueueClientConfig }
-import { type AgentDef, type AgentsConfig, type OpenClaudeConfig, SkillDraftStore, TaskStore, paths, readAgentsConfig, readConfig, runRuntimeHygieneGc } from '@openclaude/storage'
+import { type AgentDef, type AgentsConfig, type OpenClaudeConfig, SkillDraftStore, TaskStore, paths, readAgentsConfig, readConfig } from '@openclaude/storage'
 import { DETACHED_ASK_USER_TTL_MS, buildDetachedAskUserAnswerMessageId, type pendingFromDetachedAskUserMessage } from './detachedAskUser.js'
 import type { AskUserWaiterAnswer } from './askUserWaiter.js'
 import { filterUserVisibleAgentsForManagement, filterUserVisibleRoutesForManagement, userVisibleDefaultAgentId } from '@openclaude/protocol'
 import type { AdvisorConsultStore } from './advisorConsultStore.js'
 import type { AdvisorConfigStore } from './advisorConfigStore.js'
 import type { SessionStreamEvent } from './ccbMessageParser.js'
-import { type SkillTrainRun, SkillTrainJobStore } from './skillTrainJobs.js'
-import { type SkillEvalRun, SkillEvalJobStore } from './skillEvalJobs.js'
-import { SkillEvalGenJobStore, type SkillEvalGenRun } from './skillEvalGenJobs.js'
+import { gatewaySkillJobs } from './skillGatewayJobs.js'
+import type { SkillTrainRun } from './skillTrainJobs.js'
+import type { SkillEvalRun } from './skillEvalJobs.js'
+import type { SkillEvalGenRun } from './skillEvalGenJobs.js'
 import type { GenSessionExcerpt } from './skillEvalGen.js'
 import type { FeedbackScenario } from './skillTrain.js'
 import type { WebSocket, WebSocketServer } from 'ws'
@@ -68,7 +69,6 @@ import type { CronProjectPorts } from './cronProject.js'
 import type { CronOriginFireResult } from './cronOriginSession.js'
 import { clearCcbLocalAgentPendingForSession, type CcbLocalAgentNotification } from './ccbLocalAgentCallback.js'
 import type { SendToAgentIntent } from './sendToAgentIntentStore.js'
-import { postInboxMessage } from './v3InboxPost.js'
 import type { DelegateProgressRouting } from './delegateProgress.js'
 import type { DelegateJobStore, DelegateJobHttpResult, DelegateJobSnapshot } from './delegateJobs.js'
 import type { DelegateInflightSurfaceStore } from './delegateInflightSurface.js'
@@ -90,9 +90,10 @@ import { ModelAuthorityConsumer, isEngineLocalTurnExempt } from './modelAuthorit
 import { DispatchAuthorityConsumer, failClosedOnRunningCasMiss, runDurableDispatchAdmission, type DispatchTurnContext, type admitTurnDispatch } from './turnDispatchInbox.js'
 import type { LocalExecutionRejectCode } from './modelCatalogClient.js'
 import { runtimeConfigClient, type RuntimeConfigClient } from './runtimeConfigClient.js'
-import { AutoDreamService, formatAutoDreamReceipt, type AutoDreamModelRun } from './autoDream.js'
-import { AutoDreamOptimizerService, type AutoDreamAuditDataset, type AutoDreamOptimizerModelRun, type AutoDreamOptimizerProposal } from './autoDreamOptimizer.js'
-import { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
+import { createDreamService, createDreamOptimizer } from './autoDreamGatewayServices.js'
+import type { AutoDreamService, AutoDreamModelRun } from './autoDream.js'
+import type { AutoDreamOptimizerService, AutoDreamAuditDataset, AutoDreamOptimizerModelRun, AutoDreamOptimizerProposal } from './autoDreamOptimizer.js'
+import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import { GATEWAY_PENDING_PERMISSION_TTL_MS } from './contracts/permissionPrompt.js'
 import { type AgentHandlersHost, handleAgentsCollection as handleAgentsCollectionImpl, handleAgentItem as handleAgentItemImpl, handlePersona as handlePersonaImpl, handleMemory as handleMemoryImpl, handleMemoryUsage as handleMemoryUsageImpl, handleMemoryContext as handleMemoryContextImpl, handleAutoDreamReport as handleAutoDreamReportImpl, handleAutoDreamOptimizer as handleAutoDreamOptimizerImpl, handleAutoDreamOptimizerCancel as handleAutoDreamOptimizerCancelImpl, handleAutoDreamOptimizerProposal as handleAutoDreamOptimizerProposalImpl, handleMemoryFile as handleMemoryFileImpl, _loadAutoDreamAuditDataset as _loadAutoDreamAuditDatasetImpl, _runAutoDreamOptimizerModel as _runAutoDreamOptimizerModelImpl, _hydrateAutoDreamOptimizerProposals as _hydrateAutoDreamOptimizerProposalsImpl, _applyAutoDreamOptimizerProposal as _applyAutoDreamOptimizerProposalImpl, _runAutoDreamModel as _runAutoDreamModelImpl } from './agentHandlers.js'
 import { type SkillHandlersHost, handleSkillsList as handleSkillsListImpl, handleSkillItem as handleSkillItemImpl, handleUserSkillsList as handleUserSkillsListImpl, _handleUserSkillFiles as _handleUserSkillFilesImpl, _handleUserSkillHistory as _handleUserSkillHistoryImpl, _handleUserSkillRestore as _handleUserSkillRestoreImpl, validateSkillAgentScopeInput as validateSkillAgentScopeInputImpl, handleUserSkillItem as handleUserSkillItemImpl, _handleSkillEvalsFile as _handleSkillEvalsFileImpl, _handleSkillEvalStart as _handleSkillEvalStartImpl, _handleSkillEvalRunStatus as _handleSkillEvalRunStatusImpl, _handleSkillEvalGenStart as _handleSkillEvalGenStartImpl, _handleSkillEvalGenStatus as _handleSkillEvalGenStatusImpl, _handleReleaseJobStatus as _handleReleaseJobStatusImpl, _runSkillEvalGen as _runSkillEvalGenImpl, _skillEvalTurn as _skillEvalTurnImpl, _runSkillEval as _runSkillEvalImpl, _startSkillAutoRegression as _startSkillAutoRegressionImpl, _skillAutoRegressionTick as _skillAutoRegressionTickImpl, _collectSkillFeedbackScenarios as _collectSkillFeedbackScenariosImpl, _handleSkillTrainStart as _handleSkillTrainStartImpl, _handleSkillTrainList as _handleSkillTrainListImpl, _handleSkillTrainRun as _handleSkillTrainRunImpl, _handleSkillTrainDrafts as _handleSkillTrainDraftsImpl, _handleSkillTrainDraftItem as _handleSkillTrainDraftItemImpl, _handleSkillTrainComment as _handleSkillTrainCommentImpl, _handleSkillTrainMerge as _handleSkillTrainMergeImpl } from './skillHandlers.js'
@@ -257,9 +258,9 @@ export class Gateway extends GatewayRuntimeState {
   /** @internal */ webhookRouter: WebhookRouter | null = null
   /** @internal */ _taskStore = new TaskStore()
   /** @internal */ _runLog = new RunLog()
-  private skillTrainJobs = new SkillTrainJobStore({ maxConcurrent: 2 })
-  private skillEvalJobs = new SkillEvalJobStore({ maxConcurrent: 1 })
-  private skillEvalGenJobs = new SkillEvalGenJobStore({ maxConcurrent: 1 })
+  private skillTrainJobs = gatewaySkillJobs.training()
+  private skillEvalJobs = gatewaySkillJobs.evaluation()
+  private skillEvalGenJobs = gatewaySkillJobs.generation()
   private skillDrafts = new SkillDraftStore()
   private channels = new Map<string, ChannelAdapter>()
   /** @internal */ log = createLogger({ module: 'gateway' })
@@ -390,9 +391,7 @@ export class Gateway extends GatewayRuntimeState {
         error: (m, f, err) => this.log.error(m, f, err),
       },
     })
-    void this.skillTrainJobs.loadAll(Date.now())
-    void this.skillEvalJobs.loadAll(Date.now())
-    void this.skillEvalGenJobs.loadAll(Date.now())
+    gatewaySkillJobs.restore(this.skillTrainJobs, this.skillEvalJobs, this.skillEvalGenJobs)
     this._startSkillAutoRegression()
     this.sessions.onAuthError = () => this.refreshClaudeOAuthIfNeeded(true)
     this.sessions.setRepoSnapshotProvider(this._repoWorkspace.getRepoSnapshot.bind(this._repoWorkspace))
@@ -415,34 +414,20 @@ export class Gateway extends GatewayRuntimeState {
   }
 
   private _createAutoDreamService(): AutoDreamService {
-    return new AutoDreamService({
+    return createDreamService({
       runModel: (input) => this._runAutoDreamModel(input),
-      notifyResult: (report) =>
-        postInboxMessage({
-          ...formatAutoDreamReceipt(report),
-          category: 'automation',
-          threadKey: 'auto-dream',
-        }),
-      runRuntimeGc: (nowMs) =>
-        runRuntimeHygieneGc({
-          nowMs,
-          inflightSurface: this._delegateInflightSurface,
-          log: (e, f) => this.log.info(e, f),
-        }),
+      inflightSurface: () => this._delegateInflightSurface,
       log: (event, fields) => this.log.info(event, fields),
     })
   }
 
   private _createAutoDreamOptimizerService(): AutoDreamOptimizerService {
-    const optimizerClient = new AutoDreamOptimizerClient()
-    return new AutoDreamOptimizerService({
+    return createDreamOptimizer({
       loadAuditDataset: (input) => this._loadAutoDreamAuditDataset(input),
-      runModel: (input) => this._runAutoDreamOptimizerModel(input, optimizerClient),
-      finishModelRun: (input) =>
-        this.sessions.destroySession(`auto-dream-optimizer:${input.runId}:reduce`).then(() => undefined),
+      runModel: (input, client) => this._runAutoDreamOptimizerModel(input, client),
+      destroySession: (sessionKey) => this.sessions.destroySession(sessionKey),
       hydrateProposals: (input) => this._hydrateAutoDreamOptimizerProposals(input),
-      reportPlatformFindings: (input) => optimizerClient.reportFindings(input),
-      applyProposal: (input) => this._applyAutoDreamOptimizerProposal(input, optimizerClient),
+      applyProposal: (input, client) => this._applyAutoDreamOptimizerProposal(input, client),
       log: (event, fields) => this.log.info(event, fields),
     })
   }

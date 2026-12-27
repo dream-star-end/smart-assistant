@@ -3,6 +3,7 @@
  * (JWT or 18445 device mTLS). Design v2 §4.3 / §6.2 / §6.3.
  */
 
+import { engineWireRoute } from '../providers/engineRouting.js'
 import { configuredPublicOrigin } from '../configRegistry/publicOrigins.js'
 import { promises as fs } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -213,7 +214,7 @@ export function parseDesktopRuntimeManifestJson(
   if (obj.v !== 1) {
     throw new HttpError(503, 'RUNTIME_MANIFEST_INVALID', 'runtime manifest schema invalid')
   }
-  if (obj.engine !== 'ccb') {
+  if (engineWireRoute(obj.engine).protocol !== 'messages') {
     throw new HttpError(503, 'RUNTIME_MANIFEST_INVALID', 'runtime manifest engine must be ccb')
   }
   if (typeof obj.min_version !== 'string' || obj.min_version.trim().length === 0) {

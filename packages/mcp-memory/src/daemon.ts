@@ -35,7 +35,7 @@ import {
   resolveDaemonSocketPath,
 } from './daemonProtocol.js'
 import { type McpMemoryServerHandle, createMcpMemoryServer, startMarketplaceHubSync } from './memoryServer.js'
-import { DAEMON_GLOBAL_ENV_KEYS, createMcpSessionContext } from './sessionContext.js'
+import { DAEMON_GLOBAL_ENV_KEYS, bindMemoryStartup, createMcpSessionContext } from './sessionContext.js'
 import { daemonFingerprintSettings } from './memoryRuntimeSettings.js'
 
 const log = (line: string): void => {
@@ -64,20 +64,7 @@ export interface MemoryDaemonHandle {
   stop(): Promise<void>
 }
 
-/** Remove every per-session identity key (any `OPENCLAUDE_` / `OC_` prefixed var that is not process-global). */
-export function scrubSessionEnv(env: NodeJS.ProcessEnv): string[] {
-  const keep = new Set(DAEMON_GLOBAL_ENV_KEYS)
-  const removed: string[] = []
-  for (const key of Object.keys(env)) {
-    if ((key.startsWith('OPENCLAUDE_') || key.startsWith('OC_')) && !keep.has(key)) {
-      // Daemon tunables are not session identity.
-      if (key.startsWith('OC_MCP_MEMORY_DAEMON')) continue
-      delete env[key]
-      removed.push(key)
-    }
-  }
-  return removed
-}
+export { scrubSessionEnv } from './sessionContext.js'
 
 function ensurePrivateDir(dir: string): void {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -265,14 +252,17 @@ function argValue(argv: readonly string[], flag: string): string | undefined {
 }
 
 /** Process entry for `oc-memory-mcp.cjs --daemon [--socket <path>]`. */
-export function runMemoryDaemonFromArgv(argv: readonly string[], env: NodeJS.ProcessEnv): void {
+export function runMemoryDaemonFromArgv(argv: readonly string[], env?: NodeJS.ProcessEnv): void {
+  const launch = bindMemoryStartup(env)
   // Resolve the socket path BEFORE scrubbing: it may depend on env that stays anyway,
   // but the explicit override key is a daemon tunable and survives the scrub.
   const uid = typeof process.getuid === 'function' ? process.getuid() : 0
-  const socketPath = argValue(argv, '--socket') ?? resolveDaemonSocketPath(env, uid)
-  const removed = scrubSessionEnv(env)
+  const socketPath = argValue(argv, '--socket') ?? resolveDaemonSocketPath({
+    ...daemonFingerprintSettings(DAEMON_GLOBAL_ENV_KEYS, env), ...launch.socketOverrides(),
+  }, uid)
+  const removed = launch.scrubSession()
   if (removed.length > 0) log(`scrubbed ${removed.length} per-session env keys from daemon process.env`)
-  const idleRaw = Number.parseInt(env.OC_MCP_MEMORY_DAEMON_IDLE_MS ?? '', 10)
+  const idleRaw = launch.idleExitMs()
   startMemoryDaemon({
     socketPath,
     globalEnv: daemonFingerprintSettings(DAEMON_GLOBAL_ENV_KEYS, env),

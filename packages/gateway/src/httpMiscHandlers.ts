@@ -37,14 +37,12 @@ import { resolveOpenedPath } from './files/pathAccess.js'
 import { localSessionDir, remoteReservationRemainder, remoteSessionDir, sumUploadReservationBytes } from './uploadChunkStore.js'
 import { paths, readConfig, searchSessions, updateConfig } from '@openclaude/storage'
 import {
-  ADVISOR_CONSULT_PARENT_REASON,
-  advisorConsultParentGate,
-  advisorCanonicalModelId,
-  assertAdvisorModelAllowed,
-  listProvenAdvisorModels,
-  openAdvisorEngines,
-} from './advisorMode.js'
-import { CollaborationConfigError, resolveSessionCollab, resolveSessionEngineOptions } from './advisorConfigStore.js'
+  advisorParentConflict,
+  advisorSettings,
+  isAdvisorConfigError,
+  listAdvisorChoices,
+  resolveAdvisorChoice,
+} from './advisorSettings.js'
 import {
   handleMediaGetFailLocation,
   mediaCacheControlForFilename,
@@ -52,8 +50,6 @@ import {
   tryServeRemoteHostApiFile,
 } from './httpMediaCasFallback.js'
 import { serveFileFdWithRange } from './httpRange.js'
-import { isEngineLocalTurnExempt } from './modelAuthority.js'
-import { getLocalCatalogView } from './modelCatalogClient.js'
 import { resolveGatewayPort, resolveOptionalGatewayPort } from './gatewayTypes.js'
 import { _uploadFsOps } from './httpUploadFsOps.js'
 import { MAX_UPLOAD_SINGLE, mimeFor } from './httpUploadStatic.js'
@@ -1160,29 +1156,6 @@ export async function handleCollaborationConfig(
   // uid-volume config; do not remap it onto another uid or treat it as anonymous.
   if (!userId) return this.sendError(res, 401, 'unauthorized')
   const store = this.advisorConfigStore()
-  const provenNow = () => {
-    const doc = store.read()
-    return {
-      provenEngines: [...openAdvisorEngines(), ...doc.provenEngines],
-      provenCcbModels: doc.provenCcbModels,
-    }
-  }
-  const catalogOptions = async () => {
-    try {
-      const view = await getLocalCatalogView()
-      const proven = provenNow()
-      return listProvenAdvisorModels({
-        catalog: view.models,
-        provenEngines: proven.provenEngines,
-        provenCcbModels: proven.provenCcbModels,
-      })
-    } catch (err) {
-      return {
-        advisorModels: [] as Array<{ id: string; label: string; engine: string }>,
-        advisorUnavailableReason: `catalog unavailable: ${String((err as Error)?.message ?? err)}`,
-      }
-    }
-  }
   if (req.method === 'GET') {
     try {
       const doc = store.read()
@@ -1199,21 +1172,10 @@ export async function handleCollaborationConfig(
           )
         parentEngine = parent.engine
       }
-      const resolved = resolveSessionCollab(doc, sessionId)
-      const listed = await catalogOptions()
+      const settings = advisorSettings(doc, sessionId, true)
+      const listed = await listAdvisorChoices(store)
       return this.sendJson(res, 200, {
-        rev: doc.rev,
-        ...(sessionId ? { engineOptions: resolveSessionEngineOptions(doc, sessionId) } : {}),
-        defaultMode: doc.defaultMode,
-        defaultAdvisorModel: doc.defaultAdvisorModel
-          ? advisorCanonicalModelId(doc.defaultAdvisorModel)
-          : doc.defaultAdvisorModel,
-        session: {
-          ...resolved,
-          advisorModel: resolved.advisorModel
-            ? advisorCanonicalModelId(resolved.advisorModel)
-            : resolved.advisorModel,
-        },
+        ...settings,
         advisorModels: listed.advisorModels,
         ...this._collaborationCapabilityFields({ sessionId, engine: parentEngine }),
         ...(listed.advisorUnavailableReason
@@ -1221,7 +1183,7 @@ export async function handleCollaborationConfig(
           : {}),
       })
     } catch (err) {
-      if (err instanceof CollaborationConfigError && err.code === 'CORRUPT') {
+      if (isAdvisorConfigError(err) && err.code === 'CORRUPT') {
         return this.sendError(
           res,
           500,
@@ -1267,22 +1229,15 @@ export async function handleCollaborationConfig(
       )
     parentEngine = parent.engine
     if (parsed.mode === 'advisor') {
-      const gate = advisorConsultParentGate(parentEngine)
-      if (!gate.allowed) {
-        return this.sendError(res, 409, gate.reason || ADVISOR_CONSULT_PARENT_REASON)
-      }
+      const conflict = advisorParentConflict(parentEngine)
+      if (conflict !== undefined) return this.sendError(res, 409, conflict)
     }
   }
   if (parsed.mode === 'advisor') {
-    const listed = await catalogOptions()
-    const allowed = assertAdvisorModelAllowed({
-      requested: advisorModel ?? '',
-      advisorModels: listed.advisorModels,
-      unavailableReason: listed.advisorUnavailableReason,
-    })
+    const listed = await listAdvisorChoices(store)
+    const allowed = resolveAdvisorChoice(advisorModel ?? '', listed)
     if (!allowed.ok) {
-      const status = listed.advisorUnavailableReason?.startsWith('catalog unavailable') ? 503 : 400
-      return this.sendError(res, status, allowed.error)
+      return this.sendError(res, allowed.catalogUnavailable ? 503 : 400, allowed.error)
     }
     advisorModel = allowed.model
   }
@@ -1305,20 +1260,9 @@ export async function handleCollaborationConfig(
       advisorModel,
       expectedRev,
     })
-    const listed = await catalogOptions()
-    const resolved = resolveSessionCollab(next, sessionId)
+    const listed = await listAdvisorChoices(store)
     return this.sendJson(res, 200, {
-      rev: next.rev,
-      defaultMode: next.defaultMode,
-      defaultAdvisorModel: next.defaultAdvisorModel
-        ? advisorCanonicalModelId(next.defaultAdvisorModel)
-        : next.defaultAdvisorModel,
-      session: {
-        ...resolved,
-        advisorModel: resolved.advisorModel
-          ? advisorCanonicalModelId(resolved.advisorModel)
-          : resolved.advisorModel,
-      },
+      ...advisorSettings(next, sessionId, false),
       ...this._collaborationCapabilityFields({ sessionId, engine: parentEngine }),
       advisorModels: listed.advisorModels,
       ...(listed.advisorUnavailableReason
@@ -1326,7 +1270,7 @@ export async function handleCollaborationConfig(
         : {}),
     })
   } catch (err) {
-    if (err instanceof CollaborationConfigError) {
+    if (isAdvisorConfigError(err)) {
       const status = err.code === 'CAS' ? 409 : err.code === 'VALIDATION' ? 400 : 500
       return this.sendError(res, status, err.message)
     }

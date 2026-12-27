@@ -3,7 +3,9 @@
  * The route must still supply a durable invocation journal before activation.
  */
 import { boxUnboundEgressSetting, preferDefaultBoxLogin } from "../../configRegistry/boxSettings.js";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { accountCapabilities, hasCursorSession } from "../../providers/accountCapabilities.js";
+import { createHash } from "node:crypto";
+import { timingSafeBufEqual } from "../../crypto/digest.js";
 import { constants, closeSync, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ProxyAgent, Dispatcher } from "undici";
@@ -116,8 +118,7 @@ export interface BoxAccountResolverDeps {
 }
 
 function eligible(row: AccountRow, now: number): boolean {
-  return row.provider === "cursor" && row.status === "active"
-    && row.cursor_sand_enabled && row.cursor_credential_kind === "session"
+  return hasCursorSession(row) && row.status === "active" && row.cursor_sand_enabled
     && row.cursor_sand_access_state === "SAND_ACCESS_STATE_GRANTED"
     && (!row.cooldown_until || row.cooldown_until.getTime() <= now)
     && !!row.oauth_expires_at && row.oauth_expires_at.getTime() > now + MIN_REMAINING_MS;
@@ -139,10 +140,6 @@ function bindingDigest(token: AccountToken): Buffer {
     token.egress_proxy, target?.hostUuid, target?.host,
     target ? String(target.port) : null, target?.fingerprint,
     target?.pskNonce, target?.pskCt]);
-}
-
-function same(a: Buffer, b: Buffer): boolean {
-  return a.length === b.length && timingSafeEqual(a, b);
 }
 
 class OwnedProxy {
@@ -523,7 +520,7 @@ export class BoxAccountResolver {
       try {
         if (initial.id !== accountId || !initial.expires_at
           || initial.expires_at.getTime() <= now() + MIN_REMAINING_MS
-          || !same(tokenHash, digest([initial.token]))) {
+          || !timingSafeBufEqual(tokenHash, digest([initial.token]))) {
           throw new BoxAccountResolverError("BOX_ACCOUNT_CHANGED");
         }
         basis = bindingDigest(initial);
@@ -556,7 +553,7 @@ export class BoxAccountResolver {
             catch { /* An uncertain snapshot keeps the original retry path. */ }
             if (recoveryScope?.complete === true && recoveryScope.accounts
               .filter((row) => (args.requiredAccountId === undefined || row.id === args.requiredAccountId)
-                && row.provider === "cursor" && (row.status === "active" || row.status === "cooldown"))
+                && accountCapabilities(row.provider).usesSand && (row.status === "active" || row.status === "cooldown"))
               .every((row) => row.status === "active"
                 && row.egress_proxy === null && row.egress_proxy_id === null
                 && row.egress_host_uuid === null)) {
@@ -582,7 +579,7 @@ export class BoxAccountResolver {
         try {
           if (current.credential_kind !== "session" || current.machine_id !== machine
             || !current.expires_at || current.expires_at.getTime() <= now() + MIN_REMAINING_MS
-            || !same(tokenHash, digest([current.token]))) {
+            || !timingSafeBufEqual(tokenHash, digest([current.token]))) {
             throw new BoxAccountResolverError("BOX_ACCOUNT_CHANGED");
           }
         } finally { current.token.fill(0); current.refresh?.fill(0); }
@@ -591,7 +588,7 @@ export class BoxAccountResolver {
         try {
           if (latest.id !== accountId || !latest.expires_at
             || latest.expires_at.getTime() <= now() + MIN_REMAINING_MS
-            || !same(tokenHash, digest([latest.token])) || !same(basis, bindingDigest(latest))) {
+            || !timingSafeBufEqual(tokenHash, digest([latest.token])) || !timingSafeBufEqual(basis, bindingDigest(latest))) {
             throw new BoxAccountResolverError("BOX_ACCOUNT_CHANGED");
           }
           const latestRoute = await this.deps.egress(accountId, latest);
@@ -602,7 +599,7 @@ export class BoxAccountResolver {
         } finally { latest.token.fill(0); latest.refresh?.fill(0); }
         if (route.kind === "unbound") {
           const proxy = this.deps.uidProxy(args.uid);
-          if (proxy === null ? proxyHash !== null : proxyHash === null || !same(proxyHash, digest([proxy]))) {
+          if (proxy === null ? proxyHash !== null : proxyHash === null || !timingSafeBufEqual(proxyHash, digest([proxy]))) {
             throw new BoxAccountResolverError("BOX_EGRESS_CHANGED");
           }
         }
@@ -627,7 +624,7 @@ export class BoxAccountResolver {
         try {
           if (fresh.credential_kind !== "session" || fresh.machine_id !== machine
             || !fresh.expires_at || fresh.expires_at.getTime() <= now() + MIN_REMAINING_MS
-            || !same(tokenHash, digest([fresh.token]))) {
+            || !timingSafeBufEqual(tokenHash, digest([fresh.token]))) {
             throw new BoxAccountResolverError("BOX_ACCOUNT_CHANGED");
           }
           token = fresh.token.toString("utf8");

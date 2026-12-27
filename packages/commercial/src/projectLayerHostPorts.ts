@@ -4,13 +4,14 @@
  * Official default host path is the deployed canonical copy; worktree/test
  * must pass an explicit override. hostApply never re-resolves.
  */
+import { postProjectAsset, removeProjectAsset } from './transport/projectAssets.js'
 import {
   projectLayerApiToken,
+  projectLayerApiBase,
   hostBin,
   applyArmed,
   allowLiveReadOverride,
   liveReadScriptOverride,
-  projectLayerApiBase,
   projectManifestRoot,
 } from './configRegistry/projectLayerSettings.js'
 import { spawn } from 'node:child_process'
@@ -302,6 +303,10 @@ async function sha256HostFile(containerPath: string): Promise<string> {
   }
 }
 
+function projectAssetsUrl(): string {
+  return `${projectLayerApiBase()}/api/project-assets`
+}
+
 export function makeApplyPorts(opts: {
   boardProjectId: string
   snapshot: LiveSnapshot
@@ -487,40 +492,11 @@ export function makeApplyPorts(opts: {
       if (input.digest && input.digest.toLowerCase() !== digest) {
         throw new Error('digest_mismatch')
       }
-      const base = projectLayerApiBase()
-      const res = await fetch(`${base}/api/project-assets`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json',
-          authorization: `Bearer ${projectLayerApiToken()}`,
-        },
-        body: JSON.stringify({
-          projectId: input.projectId,
-          source: input.source,
-          sessionId: input.sessionId,
-          name: input.name,
-          containerPath: input.containerPath,
-          digest,
-        }),
-      })
-      if (!res.ok) throw new Error(`asset_api_${res.status}`)
-      const body = (await res.json()) as {
-        asset?: { id?: string }
-        created?: boolean
-        reused?: boolean
-      }
-      if (!body.asset?.id) throw new Error('asset_api_no_id')
-      const created = body.created === true || (body.reused !== true && body.created !== false)
-      return { id: body.asset.id, created, reused: !created }
+      return postProjectAsset(projectAssetsUrl(), projectLayerApiToken(), input, digest)
     },
     async deleteAsset(id) {
       if (!applyArmed()) throw new Error('apply_disabled')
-      const base = projectLayerApiBase()
-      const res = await fetch(`${base}/api/project-assets/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-        headers: { authorization: `Bearer ${projectLayerApiToken()}` },
-      })
-      if (!res.ok && res.status !== 404) throw new Error(`asset_delete_${res.status}`)
+      return removeProjectAsset(projectAssetsUrl(), projectLayerApiToken(), id)
     },
     async repairOwnership(boardProjectId, uid, gid) {
       if (!applyArmed()) throw new Error('apply_disabled')

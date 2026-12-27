@@ -28,11 +28,11 @@ import { createMutualTlsListener } from "../transport/serviceListeners.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { TLSSocket } from "node:tls";
 import { readFile } from "node:fs/promises";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { rootLogger } from "../logging/logger.js";
 import * as queries from "./queries.js";
-import { decryptAgentPsk, isSelfPlaceholder } from "./crypto.js";
+import { decryptAgentPsk, isSelfPlaceholder, matchesComputeProof } from "../crypto/computeHostProof.js";
 import {
   ensureCa,
   ensureMasterLeaf,
@@ -223,10 +223,7 @@ export class BaselineServer {
     const expected = Buffer.from(expectedRaw.toString("hex"), "utf8");
     expectedRaw.fill(0);
     try {
-      if (
-        presented.length !== expected.length ||
-        !timingSafeEqual(presented, expected)
-      ) {
+      if (!matchesComputeProof(presented, expected)) {
         return { ok: false, reason: "psk_mismatch" };
       }
     } finally {

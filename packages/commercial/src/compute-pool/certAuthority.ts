@@ -29,30 +29,14 @@ import { randomBytes, createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { parseIpLiteral } from '../transport/ipLiteral.js'
 
-export { caDir, leafDays };
+import { SPIFFE_NS, MASTER_SPIFFE_URI, hostSpiffeUri, extractHostUuidFromSpiffe } from "../crypto/computeHostProof.js";
+
+export { caDir, leafDays, MASTER_SPIFFE_URI, hostSpiffeUri, extractHostUuidFromSpiffe };
 
 const CA_KEY_FILE = "ca.key";
 const CA_CRT_FILE = "ca.crt";
 const MASTER_KEY_FILE = "master.key";
 const MASTER_CRT_FILE = "master.crt";
-
-const SPIFFE_NS = "spiffe://openclaude";
-export const MASTER_SPIFFE_URI = `${SPIFFE_NS}/master`;
-export function hostSpiffeUri(hostUuid: string): string {
-  return `${SPIFFE_NS}/host/${hostUuid}`;
-}
-
-/** 从 SAN URI 解出 host uuid;master 或格式不符返 null。 */
-export function extractHostUuidFromSpiffe(uri: string): string | null {
-  const prefix = `${SPIFFE_NS}/host/`;
-  if (!uri.startsWith(prefix)) return null;
-  const id = uri.slice(prefix.length);
-  // UUID v4 宽松匹配(8-4-4-4-12,hex)
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
-    return null;
-  }
-  return id.toLowerCase();
-}
 
 // ─── 错误类型 ───────────────────────────────────────────────────────────
 

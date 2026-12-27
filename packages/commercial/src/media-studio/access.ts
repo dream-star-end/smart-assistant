@@ -8,7 +8,7 @@
  * an HMAC over {userId, sha, expiresAt} with its own domain tag, so a media-generation result
  * ticket can never be replayed here and vice versa.
  */
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { timingSafeBufEqual, hmacSha256BufUtf8 } from '../crypto/digest.js'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -54,7 +54,7 @@ const SHA_RE = /^[0-9a-f]{64}$/
 type TicketPayload = { u: string; s: string; e: number }
 
 function sign(secret: string | Uint8Array, payload: string): string {
-  return createHmac('sha256', secret).update(`${TICKET_DOMAIN}:${payload}`).digest('base64url')
+  return hmacSha256BufUtf8(secret, `${TICKET_DOMAIN}:${payload}`).toString('base64url')
 }
 
 export function createBlobTicket(
@@ -83,7 +83,7 @@ export function verifyBlobTicket(
   if (!payload || !signature || extra !== undefined) throw invalid()
   const supplied = Buffer.from(signature, 'utf8')
   const expected = Buffer.from(sign(secret, payload), 'utf8')
-  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw invalid()
+  if (supplied.length !== expected.length || !timingSafeBufEqual(supplied, expected)) throw invalid()
   let value: TicketPayload
   try {
     value = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as TicketPayload

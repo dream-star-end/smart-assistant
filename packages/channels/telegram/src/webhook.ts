@@ -17,7 +17,7 @@ import {
   timingSafeEqualAscii,
   verifyTelegramApprovalCallback,
   type TelegramApprovalAction,
-} from './approvalCallback.js'
+} from './approvalIntegrity.js'
 import type { TelegramBotApi, TelegramUpdate } from './botApi.js'
 
 export const TELEGRAM_SECRET_HEADER = 'x-telegram-bot-api-secret-token'

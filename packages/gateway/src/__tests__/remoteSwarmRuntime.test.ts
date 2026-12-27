@@ -347,6 +347,11 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
     const ws = makeTempDir('oc-remote-swarm-sem-ws-')
     let inFlight = 0
     let maxInFlight = 0
+    let completed = 0
+    // Do not guess how long a new worker takes to acquire its workspace.
+    // Hold the first wave until the actual semaphore capacity is reached.
+    let open!: () => void
+    const firstWave = new Promise<void>((resolve) => { open = resolve })
 
     const runtime = new RemoteSwarmRuntime({
       rootBase: agyRoot,
@@ -355,8 +360,11 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
         async runWorkerTurn() {
           inFlight += 1
           maxInFlight = Math.max(maxInFlight, inFlight)
-          await new Promise((r) => setTimeout(r, 45))
+          await firstWave
+          // Let other admitted workers enter before releasing these slots.
+          await new Promise((resolve) => setTimeout(resolve, 45))
           inFlight -= 1
+          completed += 1
           return { text: 'ok' }
         },
         async releaseWorkerSession() {},
@@ -386,6 +394,7 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
 
       const deadline = Date.now() + 4_000
       while (Date.now() < deadline) {
+        if (inFlight >= 3) open()
         const [r1, r2] = await Promise.all([
           runtime.handleToolCall({ sessionKey: s1, callerMember: 'coordinator', tool: 'swarm', args: { action: 'status' } }),
           runtime.handleToolCall({ sessionKey: s2, callerMember: 'coordinator', tool: 'swarm', args: { action: 'status' } }),
@@ -398,7 +407,9 @@ describe('RemoteSwarmRuntime & Admission (OCV5-835)', () => {
 
       assert.ok(maxInFlight <= 3, `expected global semaphore <= 3 across 2 sessions, saw ${maxInFlight}`)
       assert.equal(maxInFlight, 3)
+      assert.equal(completed, 6)
     } finally {
+      open()
       await runtime.shutdownAll()
     }
   })

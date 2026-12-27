@@ -9,7 +9,8 @@
 
 import { previewTunnelEnvironment } from '../configRegistry/hostProcessSettings.js'
 import { type ChildProcessByStdio, spawn } from 'node:child_process'
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { hmacSha256BufUtf8, timingSafeBufEqual } from '../crypto/digest.js'
 import {
   accessSync,
   constants as fsConstants,
@@ -1106,9 +1107,7 @@ function clearEndpointSecret(endpoint: ResolvedEndpoint): void {
 }
 
 function deriveCookie(key: Buffer, sessionId: string, bootstrap: string): string {
-  return createHmac('sha256', key)
-    .update(`oc-direct-preview-cookie-v1\n${sessionId}\n${bootstrap}`, 'utf8')
-    .digest('base64url')
+  return hmacSha256BufUtf8(key, `oc-direct-preview-cookie-v1\n${sessionId}\n${bootstrap}`).toString('base64url')
 }
 
 function tokenHash(value: string): string {
@@ -1118,7 +1117,7 @@ function tokenHash(value: string): string {
 function equalHash(raw: string, expectedHex: string): boolean {
   const actual = Buffer.from(tokenHash(raw), 'hex')
   const expected = Buffer.from(expectedHex, 'hex')
-  return actual.length === expected.length && timingSafeEqual(actual, expected)
+  return timingSafeBufEqual(actual, expected)
 }
 
 function authenticatePreviewCookie(raw: string | undefined, expectedHash: string): boolean {

@@ -45,9 +45,9 @@ import { rootLogger } from "../logging/logger.js";
 import {
   decryptAgentPsk,
   isSelfPlaceholder,
-} from "../compute-pool/crypto.js";
+  hostSpiffeUri,
+} from "../crypto/computeHostProof.js";
 import { getMasterTlsForEgress } from "../compute-pool/nodeAgentClient.js";
-import { hostSpiffeUri } from "../compute-pool/certAuthority.js";
 
 /** LRU 上限。一个商用部署的活跃账号一般 < 20 个,64 留余量。 */
 export const EGRESS_DISPATCHER_CACHE_MAX = 64;

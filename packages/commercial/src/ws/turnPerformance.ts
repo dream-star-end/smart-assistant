@@ -1,6 +1,8 @@
 import type { Pool } from "pg";
 
-import { controlPlaneIdentity } from "../admin/observabilityIdentity.js";
+import {
+  observationDispatchId, recordUpstreamPerformance, type UpstreamPerformanceOutcome,
+} from "../admin/turnObservations.js";
 import type { QueryRunner } from "../db/queries.js";
 import { recordProductFrictionEvent } from "../productFriction/events.js";
 
@@ -1054,100 +1056,9 @@ export function recordTurnFirstVisible(
   attempt(0);
 }
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const TRACE_ID_RE = /^[0-9a-f]{32}$/;
 
-export type UpstreamPerformanceOutcome = "success" | "error" | "aborted";
-
-export function recordUpstreamPerformance(
-  pool: Pool | undefined,
-  warn: ((message: string, fields?: Record<string, unknown>) => void) | undefined,
-  input: {
-    requestId: string;
-    userId: bigint;
-    dispatchId?: string | null;
-    model: string;
-    ttftMs: number | null;
-    streamMs: number | null;
-    outcome: UpstreamPerformanceOutcome;
-  },
-): void {
-  if (!pool) return;
-  const requestId = typeof input.requestId === "string" ? input.requestId.trim().slice(0, 128) : "";
-  const model = typeof input.model === "string" ? input.model.trim().slice(0, 128) : "";
-  if (requestId.length === 0 || model.length === 0) return;
-  const dispatchId =
-    typeof input.dispatchId === "string" && UUID_RE.test(input.dispatchId)
-      ? input.dispatchId
-      : null;
-  const version = controlPlaneIdentity();
-  const ttftMs =
-    input.ttftMs === null || !Number.isFinite(input.ttftMs)
-      ? null
-      : Math.max(0, Math.trunc(input.ttftMs));
-  const streamMs =
-    input.streamMs === null || !Number.isFinite(input.streamMs)
-      ? null
-      : Math.max(0, Math.trunc(input.streamMs));
-  const sql = dispatchId !== null
-    ? `INSERT INTO turn_upstream_performance
-         (request_id,user_id,dispatch_id,model,ttft_ms,stream_ms,outcome,
-          control_plane_release,control_plane_commit,observed_at)
-       VALUES ($1,$2,$3::uuid,$4,$5,$6,$7,$8,$9,NOW())
-       ON CONFLICT (request_id) DO UPDATE SET
-         dispatch_id=COALESCE(turn_upstream_performance.dispatch_id,EXCLUDED.dispatch_id),
-         model=EXCLUDED.model,
-         ttft_ms=COALESCE(EXCLUDED.ttft_ms,turn_upstream_performance.ttft_ms),
-         stream_ms=COALESCE(EXCLUDED.stream_ms,turn_upstream_performance.stream_ms),
-         outcome=EXCLUDED.outcome,
-         control_plane_release=EXCLUDED.control_plane_release,
-         control_plane_commit=EXCLUDED.control_plane_commit,
-         observed_at=EXCLUDED.observed_at`
-    : `INSERT INTO turn_upstream_performance
-         (request_id,user_id,dispatch_id,model,ttft_ms,stream_ms,outcome,
-          control_plane_release,control_plane_commit,observed_at)
-       SELECT $1,$2,j.dispatch_id,$3,$4,$5,$6,$7,$8,NOW()
-         FROM request_finalize_journal j
-        WHERE j.request_id=$1 AND j.user_id=$2
-       ON CONFLICT (request_id) DO UPDATE SET
-         dispatch_id=COALESCE(turn_upstream_performance.dispatch_id,EXCLUDED.dispatch_id),
-         model=EXCLUDED.model,
-         ttft_ms=COALESCE(EXCLUDED.ttft_ms,turn_upstream_performance.ttft_ms),
-         stream_ms=COALESCE(EXCLUDED.stream_ms,turn_upstream_performance.stream_ms),
-         outcome=EXCLUDED.outcome,
-         control_plane_release=EXCLUDED.control_plane_release,
-         control_plane_commit=EXCLUDED.control_plane_commit,
-         observed_at=EXCLUDED.observed_at`;
-  const params = dispatchId !== null
-    ? [
-        requestId,
-        input.userId.toString(),
-        dispatchId,
-        model,
-        ttftMs,
-        streamMs,
-        input.outcome,
-        version.release,
-        version.commit,
-      ]
-    : [
-        requestId,
-        input.userId.toString(),
-        model,
-        ttftMs,
-        streamMs,
-        input.outcome,
-        version.release,
-        version.commit,
-      ];
-  try {
-    void Promise.resolve(pool.query(sql, params)).catch((err) =>
-      warn?.("turn upstream performance record failed", { err: String(err) }),
-    );
-  } catch (err) {
-    warn?.("turn upstream performance record failed", { err: String(err) });
-  }
-}
+export { recordUpstreamPerformance, type UpstreamPerformanceOutcome } from "../admin/turnObservations.js";
 
 type RemoteUpstreamTurnEntry = {
   traceId: string;
@@ -1252,10 +1163,7 @@ export class RemoteUpstreamPerformanceTracker {
       typeof input.sessionId === "string" && input.sessionId.length > 0
         ? input.sessionId
         : null;
-    const dispatchId =
-      typeof input.dispatchId === "string" && UUID_RE.test(input.dispatchId)
-        ? input.dispatchId
-        : null;
+    const dispatchId = observationDispatchId(input.dispatchId);
     this.entries.set(input.traceId, {
       traceId: input.traceId,
       clientMessageId,

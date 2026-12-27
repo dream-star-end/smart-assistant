@@ -11,7 +11,7 @@ import { V5_ZCODE_RELAY_PREFIX } from './v5ZcodeRelay.js'
 import { V5_ANTIGRAVITY_RELAY_PREFIX } from './v5AntigravityRelay.js'
 import type { AntigravityRouteOverride } from './engine/antigravityAdapter.js'
 import type { AdvisorAdmitRouteOk } from './advisorCodexRoute.js'
-import { resolveEngine } from './engine/registry.js'
+import { acceptsEngineRoute } from './engine/registry.js'
 import type { CodexProviderConfigOverride } from './engine/codexShared.js'
 
 /**
@@ -40,13 +40,7 @@ export function _buildSafeCodexRouteOverride(args: {
   // 单点收口:与 sessionManager.getOrCreate 的 engine 判定同构。resolveEngine
   // 对非法 runnerKind fail-closed 抛错 —— 那种配置在 getOrCreate 会同样炸,这里
   // 只需不带 override。
-  let engineId: string
-  try {
-    engineId = resolveEngine(args.model, args.agent as never, args.authority)
-  } catch {
-    return null
-  }
-  if (engineId !== 'codex') return null
+  if (!acceptsEngineRoute(args, 'codex')) return null
 
   const r = args.rawRoute as Record<string, unknown>
   if (r.kind === 'official_oauth') {
@@ -125,13 +119,7 @@ export function _buildSafeAntigravityRouteOverride(args: {
 }): AntigravityRouteOverride | null {
   if (!args.rawRoute || typeof args.rawRoute !== 'object' || Array.isArray(args.rawRoute))
     return null
-  let engineId: string
-  try {
-    engineId = resolveEngine(args.model, args.agent as never, args.authority)
-  } catch {
-    return null
-  }
-  if (engineId !== 'antigravity') return null
+  if (!acceptsEngineRoute(args, 'antigravity')) return null
   const route = args.rawRoute as Record<string, unknown>
   const keys = Object.keys(route).sort().join(',')
   if (
@@ -201,13 +189,7 @@ export function _buildSafeZcodeRouteOverride(args: {
 }): { baseUrl: string; routeToken: string } | null {
   if (!args.rawRoute || typeof args.rawRoute !== 'object' || Array.isArray(args.rawRoute))
     return null
-  let engineId: string
-  try {
-    engineId = resolveEngine(args.model, args.agent as never, args.authority)
-  } catch {
-    return null
-  }
-  if (engineId !== 'zcode') return null
+  if (!acceptsEngineRoute(args, 'zcode')) return null
   const route = args.rawRoute as Record<string, unknown>
   if (Object.keys(route).sort().join(',') !== 'baseUrl,routeToken') return null
   if (typeof route.routeToken !== 'string' || !/^[0-9a-f]{64}$/.test(route.routeToken)) return null
@@ -249,13 +231,7 @@ export function _buildSafeGrokRouteOverride(args: {
 }): { baseUrl: string; routeToken: string } | null {
   if (!args.rawRoute || typeof args.rawRoute !== 'object' || Array.isArray(args.rawRoute))
     return null
-  let engineId: string
-  try {
-    engineId = resolveEngine(args.model, args.agent as never, args.authority)
-  } catch {
-    return null
-  }
-  if (engineId !== 'grok') return null
+  if (!acceptsEngineRoute(args, 'grok')) return null
   const route = args.rawRoute as Record<string, unknown>
   if (Object.keys(route).sort().join(',') !== 'baseUrl,routeToken') return null
   if (typeof route.routeToken !== 'string' || !/^[0-9a-f]{64}$/.test(route.routeToken)) return null

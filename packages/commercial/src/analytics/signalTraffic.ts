@@ -1,23 +1,14 @@
 import type { QueryRunner } from '../db/queries.js'
 import { query } from '../db/queries.js'
+import type { SignalTrafficClass } from '../types/signalTraffic.js'
 
-export const SIGNAL_TRAFFIC_CLASSES = [
-  'production_user',
-  'internal_admin',
-  'synthetic_canary',
-  'e2e',
-] as const
-
-export type SignalTrafficClass = (typeof SIGNAL_TRAFFIC_CLASSES)[number]
-export type SignalTrafficFilter = SignalTrafficClass | 'all'
-
-export function isSignalTrafficFilter(value: string): value is SignalTrafficFilter {
-  return value === 'all' || (SIGNAL_TRAFFIC_CLASSES as readonly string[]).includes(value)
-}
-
-export function signalTrafficFilterValue(value: SignalTrafficFilter): SignalTrafficClass | null {
-  return value === 'all' ? null : value
-}
+export {
+  SIGNAL_TRAFFIC_CLASSES,
+  type SignalTrafficClass,
+  type SignalTrafficFilter,
+  isSignalTrafficFilter,
+  signalTrafficFilterValue,
+} from '../types/signalTraffic.js'
 
 export async function getUserSignalTrafficClass(
   userId: string | number | bigint,

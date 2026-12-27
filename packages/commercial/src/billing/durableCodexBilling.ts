@@ -35,7 +35,7 @@ import {
 } from "./preCheck.js";
 import { clearOrDeductCodexInflightOnSettle } from "./codexInflightBudget.js";
 import { abortInflightJournal } from "./proxyBilling.js";
-import { transitionProductFrictionEventIfPresent } from "../productFriction/events.js";
+import { transitionProductFrictionEventIfPresent } from "../db/productFrictionWrites.js";
 
 export interface DurableCodexBillingDeps {
   pgPool: Pool;

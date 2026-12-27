@@ -670,7 +670,8 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     let lastTranscript = "";
     let receivedAudio = false;
     let noAudioTimedOut = false;
-    let engine: "none" | "openai" | "deepgram" = "none";
+    // A buffered stream provides its own finalizer; streaming sessions forward frames directly.
+    let finishBufferedRecording: (() => void) | null = null;
     let pilotRequested = false;
     let pilotContinuous = false;
     let standbyStartedAt = 0;
@@ -871,7 +872,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     };
 
     const beginOpenAi = (key: string): void => {
-      engine = "openai";
+      finishBufferedRecording = failOpenAiStop;
       openAiKey = key;
       armNoAudioTimeout();
       sendJson(ws, {
@@ -884,7 +885,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     };
 
     const openDeepgram = (): void => {
-      engine = "deepgram";
+      finishBufferedRecording = null;
       const url = buildDeepgramListenUrl({
         model: deps.asrModel || DEFAULT_ASR_MODEL,
         language: deps.asrLanguage || DEFAULT_ASR_LANGUAGE,
@@ -1094,8 +1095,8 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       }
       if (msg.type === "stop") {
         if (pilot) return stopPilot();
-        if (engine === "openai") {
-          failOpenAiStop();
+        if (finishBufferedRecording) {
+          finishBufferedRecording();
           return;
         }
         if (resolvingOpenAi) {
@@ -1128,7 +1129,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     const handleMessage = (data: RawData, isBinary: boolean): void => {
       if (isBinary) {
         if (!started || stopping || released || finalized || ws.readyState !== WebSocket.OPEN) return;
-        if (engine === "openai" || pilot) {
+        if (finishBufferedRecording || pilot) {
           const buf = rawDataToBuffer(data);
           if (limits.enforce(LIM.frameMaxBytes, buf.length).exceeded) {
             sendErrorFrame(ws, "VOICE_FRAME_TOO_BIG", "audio frame too large");

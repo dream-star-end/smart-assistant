@@ -2,7 +2,7 @@
  * Host lease-worker callback. Only the loopback control listener mounts this;
  * no container bearer or browser route can authorize it.
  */
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeBufEqual } from "../crypto/digest.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 import type { CronOriginInjectInput, CronOriginInjectResult } from "../ws/userChatBridge.js";
@@ -46,7 +46,7 @@ export function makeLeaseCallbackHandler(deps: LeaseCallbackDeps) {
     const supplied = req.headers["x-oc-lease-secret"];
     const want = Buffer.from(deps.secret);
     const got = Buffer.from(typeof supplied === "string" ? supplied : "");
-    if (!got.length || got.length !== want.length || !timingSafeEqual(got, want)) {
+    if (!got.length || !timingSafeBufEqual(got, want)) {
       sendError(res, 401, "UNAUTHORIZED", "bad lease secret", rid); return;
     }
     try {

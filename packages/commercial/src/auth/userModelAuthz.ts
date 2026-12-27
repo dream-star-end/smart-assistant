@@ -9,34 +9,13 @@
  * 不 bump model_security_epoch，必须每次实查，否则 Max 闸门会沿用过期资格。
  */
 
-import type { UserModelScope } from "../billing/modelCatalog.js";
+import {
+  UserModelAuthzEpochMismatchError, type UserModelAuthz, type UserModelAuthzLoader,
+} from "../types/userModelScope.js";
 
-export type UserModelAuthz = {
-  uid?: string | number | bigint | null;
-  role: "user" | "admin";
-  grantedModelIds: ReadonlySet<string>;
-  /** Account-scoped hard denials override visibility and explicit grants. */
-  deniedModelIds?: ReadonlySet<string>;
-  /** Personal subscription_plans.tier, or null if none/expired. */
-  userPlanTier?: number | null;
-  /** Highest-tier active org plan code, if the user is an org member. */
-  orgPlanCode?: string | null;
-};
-
-export type UserModelAuthzLoader = (
-  uid: bigint,
-  requiredEpoch?: bigint,
-) => Promise<UserModelAuthz>;
-
-export class UserModelAuthzEpochMismatchError extends Error {
-  constructor(
-    readonly requiredEpoch: bigint,
-    readonly loadedEpoch: bigint,
-  ) {
-    super(`user model authz epoch mismatch: required=${requiredEpoch} loaded=${loadedEpoch}`);
-    this.name = "UserModelAuthzEpochMismatchError";
-  }
-}
+export {
+  UserModelAuthzEpochMismatchError, scopeFromAuthz, type UserModelAuthz, type UserModelAuthzLoader,
+} from "../types/userModelScope.js";
 
 const AUTHZ_TTL_MS = 60_000;
 export const TEST_ACCOUNT_DENIED_MODEL_ID = "deepseek-v4-pro";
@@ -161,20 +140,5 @@ export function makeLoadUserModelAuthz(): UserModelAuthzLoader {
     }
     const plan = await loadPlanEntitlement(uid);
     return { uid: userKey, ...loaded!.value, ...plan };
-  };
-}
-
-/** Catalog/list/canUse scope from the fenced authz loader. */
-export function scopeFromAuthz(
-  uid: number | string | bigint,
-  authz: UserModelAuthz,
-): UserModelScope {
-  return {
-    uid,
-    role: authz.role,
-    grantedModelIds: authz.grantedModelIds,
-    deniedModelIds: authz.deniedModelIds,
-    userPlanTier: authz.userPlanTier ?? null,
-    orgPlanCode: authz.orgPlanCode ?? null,
   };
 }

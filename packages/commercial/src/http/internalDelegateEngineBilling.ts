@@ -3,10 +3,20 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { ContainerIdentityError, type ContainerIdentityRepo } from '../auth/containerIdentity.js'
 import { admitContainerRequest } from '../middleware/requestAdmission.js'
 import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from './util.js'
+import {
+  DELEGATE_ENGINE_BILLING_ADMIT_PATH,
+  DELEGATE_ENGINE_BILLING_SETTLE_PATH,
+  DELEGATE_ENGINE_BILLING_ABANDON_PATH,
+  type DelegateEngineBillingRuntime,
+} from '../types/delegateEngineBilling.js'
 
-export const DELEGATE_ENGINE_BILLING_ADMIT_PATH = '/internal/v3/delegate/engine-billing/admit'
-export const DELEGATE_ENGINE_BILLING_SETTLE_PATH = '/internal/v3/delegate/engine-billing/settle'
-export const DELEGATE_ENGINE_BILLING_ABANDON_PATH = '/internal/v3/delegate/engine-billing/abandon'
+export {
+  DELEGATE_ENGINE_BILLING_ADMIT_PATH,
+  DELEGATE_ENGINE_BILLING_SETTLE_PATH,
+  DELEGATE_ENGINE_BILLING_ABANDON_PATH,
+  type DelegateEngineBillingIdentity,
+  type DelegateEngineBillingRuntime,
+} from '../types/delegateEngineBilling.js'
 
 const PATHS = new Set([
   DELEGATE_ENGINE_BILLING_ADMIT_PATH,
@@ -14,19 +24,6 @@ const PATHS = new Set([
   DELEGATE_ENGINE_BILLING_ABANDON_PATH,
 ])
 const MAX_BODY_BYTES = 128 * 1024
-
-export interface DelegateEngineBillingIdentity {
-  userId: number
-  containerId: number
-}
-
-export interface DelegateEngineBillingRuntime {
-  handle(input: {
-    path: string
-    identity: DelegateEngineBillingIdentity
-    body: Record<string, unknown>
-  }): Promise<Record<string, unknown>>
-}
 
 export type DelegateEngineBillingHandler = (
   req: IncomingMessage,

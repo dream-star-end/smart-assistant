@@ -29,6 +29,7 @@ import {
 import type { AgentDef } from '@openclaude/storage'
 import type { IntelligentUiApplied } from '../promptSlots.js'
 import type { SubprocessRunnerOpts } from '../subprocessRunner.js'
+import { enginePoolSettings } from '../gatewayRuntimeSettings.js'
 import { createFailureRecorder } from './failureEvidence.js'
 import type { EngineAdapter } from './engineAdapter.js'
 
@@ -152,10 +153,6 @@ export class EngineNotEnabledError extends Error {
   }
 }
 
-function readDefaultProcessEnv(): NodeJS.ProcessEnv {
-  return process.env
-}
-
 function parseStructuredBool(raw: string | undefined): boolean | undefined {
   if (raw === undefined) return undefined
   const trimmed = raw.trim().toLowerCase()
@@ -175,7 +172,7 @@ function parseRemoteDelegatePolicy(
 }
 
 export function parseEnabledEngines(
-  raw: string | undefined = readDefaultProcessEnv().OPENCLAUDE_ENGINES,
+  raw: string | undefined = enginePoolSettings().OPENCLAUDE_ENGINES,
 ): Set<string> | null {
   const value = raw?.trim()
   if (!value) return null
@@ -184,7 +181,7 @@ export function parseEnabledEngines(
 
 export function isEngineEnabled(
   engineId: string,
-  env: NodeJS.ProcessEnv = readDefaultProcessEnv(),
+  env: NodeJS.ProcessEnv = enginePoolSettings(),
 ): boolean {
   const structuredEngines = enginePoolConfigResolver?.(env)?.enabledEngines
   if (structuredEngines !== undefined) {
@@ -204,7 +201,7 @@ export function isEngineEnabled(
  * projected `OC_UNIFIED_POOL_SELFHOST_ENABLED` -> legacy `OC_SELFHOST_ENGINE_LOCAL_TURNS=1`.
  */
 export function isUnifiedPoolSelfhostEnabled(
-  env: NodeJS.ProcessEnv = readDefaultProcessEnv(),
+  env: NodeJS.ProcessEnv = enginePoolSettings(),
   structured?: StructuredEnginePoolConfig,
 ): boolean {
   if (structured?.unifiedPoolEnabled !== undefined) {
@@ -227,7 +224,7 @@ export function isUnifiedPoolSelfhostEnabled(
  * projected `OC_REMOTE_DELEGATE_LANE_SELFHOST_POLICY` -> unified-pool selfhost fallback.
  */
 export function resolveRemoteDelegateLaneSelfhostPolicy(
-  env: NodeJS.ProcessEnv = readDefaultProcessEnv(),
+  env: NodeJS.ProcessEnv = enginePoolSettings(),
   structured?: StructuredEnginePoolConfig,
 ): RemoteDelegateLaneSelfhostPolicy {
   if (structured?.remoteDelegateLanePolicy !== undefined) {
@@ -409,7 +406,7 @@ function constructEngine(
   opts: EngineCreateOpts,
   runtimeOpts?: CreateEngineRuntimeOpts,
 ): EngineAdapter {
-  const runtimeEnv = runtimeOpts?.env ?? readDefaultProcessEnv()
+  const runtimeEnv = runtimeOpts?.env ?? enginePoolSettings()
   if (!isEngineEnabled(engineId, runtimeEnv)) {
     throw new EngineNotEnabledError(engineId)
   }
@@ -449,4 +446,21 @@ function constructEngine(
   return wrapSelfhost
     ? unifiedPoolAdapterWrapper!(baseLocal, { engineId, poolKind: 'local_pool', opts })
     : baseLocal
+}
+
+/** Route overrides are optional, unlike execution admission. If the model
+ * or runner cannot be resolved, never attach a relay to an unproven lane. */
+export function acceptsEngineRoute(
+  args: {
+    model?: string
+    agent: { id: string; provider?: string; runnerKind?: string }
+    authority?: EngineAuthorityOverride
+  },
+  lane: 'codex' | 'antigravity' | 'grok' | 'zcode',
+): boolean {
+  try {
+    return resolveEngine(args.model, args.agent as Parameters<typeof resolveEngine>[1], args.authority) === lane
+  } catch {
+    return false
+  }
 }

@@ -1,6 +1,5 @@
-import { createDecipheriv } from 'node:crypto'
-
-import { ILINK_BASE_URL, ILINK_CDN_BASE_URL } from './iLink.js'
+import { decodeIlinkKey, decryptIlinkPayload, normalizeAesKeyHex } from './iLinkMediaCodec.js'
+import { ILINK_BASE_URL, ILINK_CDN_BASE_URL } from './iLinkWire.js'
 import {
   WECHAT_IMAGE_MAX_ATTACHMENTS,
   WECHAT_IMAGE_MAX_BYTES,
@@ -36,7 +35,6 @@ export interface DecryptedWechatMedia {
   filename: string
 }
 
-const HEX_AES_KEY_RE = /^[0-9a-fA-F]{32}$/
 
 export function extractIlinkMediaAttachments(raw: unknown): WechatMediaAttachment[] {
   const items = Array.isArray((raw as any)?.item_list) ? (raw as any).item_list : []
@@ -155,25 +153,7 @@ function extractMediaUrl(media: Record<string, unknown>): string | null {
 }
 
 function extractAesKeyHex(directHex: unknown, encoded: unknown): string | null {
-  const direct = normalizeAesKeyHex(optionalString(directHex))
-  if (direct) return direct
-  const encodedText = optionalString(encoded)
-  if (!encodedText) return null
-  try {
-    const decoded = Buffer.from(encodedText, 'base64')
-    if (decoded.length === 16) return decoded.toString('hex')
-    const asText = decoded.toString('utf8').trim()
-    const textHex = normalizeAesKeyHex(asText)
-    if (textHex) return textHex
-  } catch {
-    return null
-  }
-  return null
-}
-
-function normalizeAesKeyHex(input: string | undefined | null): string | null {
-  if (!input || !HEX_AES_KEY_RE.test(input)) return null
-  return input.toLowerCase()
+  return normalizeAesKeyHex(optionalString(directHex)) ?? decodeIlinkKey(optionalString(encoded))
 }
 
 function optionalString(v: unknown): string | undefined {
@@ -206,8 +186,7 @@ export function decryptIlinkMediaBuffer(
   if (encrypted.length > WECHAT_MEDIA_MAX_BYTES) {
     throw new Error('encrypted WeChat media exceeds size limit')
   }
-  const decipher = createDecipheriv('aes-128-ecb', Buffer.from(normalizedKey, 'hex'), null)
-  const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()])
+  const decrypted = decryptIlinkPayload(encrypted, normalizedKey)
   if (decrypted.length <= 0) throw new Error('empty decrypted WeChat media')
   if (decrypted.length > WECHAT_MEDIA_MAX_BYTES) {
     throw new Error('decrypted WeChat media exceeds size limit')

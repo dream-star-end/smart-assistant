@@ -3,6 +3,17 @@
 // No reader here returns process.env or propagates credentials to children.
 type Env = NodeJS.ProcessEnv
 
+// Registry defaults are read at resolution time. Explicit deployment/test maps
+// are passed to resolver hooks as supplied; never merge the host into those maps.
+export function enginePoolSettings(env: Env = process.env): Env {
+  return {
+    OPENCLAUDE_ENGINES: env.OPENCLAUDE_ENGINES,
+    OC_UNIFIED_POOL_SELFHOST_ENABLED: env.OC_UNIFIED_POOL_SELFHOST_ENABLED,
+    OC_SELFHOST_ENGINE_LOCAL_TURNS: env.OC_SELFHOST_ENGINE_LOCAL_TURNS,
+    OC_REMOTE_DELEGATE_LANE_SELFHOST_POLICY: env.OC_REMOTE_DELEGATE_LANE_SELFHOST_POLICY,
+  }
+}
+
 export function localClockZone(env: Env = process.env): string {
   return env.TZ || 'Asia/Shanghai'
 }

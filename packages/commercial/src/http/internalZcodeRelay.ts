@@ -3,7 +3,8 @@
  * Opaque route token + container identity; Coding Plan key is injected here only.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
+import { timingSafeBufEqual } from "../crypto/digest.js";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
@@ -393,8 +394,7 @@ export function makeZcodeRelayHandler(deps: {
         const candidate = hashAuthorization(req.headers.authorization);
         if (
           journal.boundIp !== ctx.boundIp ||
-          candidate.length !== journal.authorizationHash.length ||
-          !timingSafeEqual(candidate, journal.authorizationHash)
+          !timingSafeBufEqual(candidate, journal.authorizationHash)
         ) {
           error(res, 401, "UNAUTHORIZED", requestId);
           return;

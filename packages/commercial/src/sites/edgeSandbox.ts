@@ -23,12 +23,12 @@ import {
   unlinkSync,
 } from 'node:fs'
 import { mkdir, realpath, rmdir, stat, writeFile } from 'node:fs/promises'
-import { type ClientRequest, type IncomingMessage, request as httpRequest } from 'node:http'
-import { request as httpsRequest } from 'node:https'
+import type { ClientRequest, IncomingMessage } from 'node:http'
 import { createRequire } from 'node:module'
-import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { parseIpLiteral } from '../transport/ipLiteral.js'
+import { siteRequestOver } from '../transport/siteHttp.js'
 import {
   siteEdgeSecret,
   resolveSiteAdmissionLimits,
@@ -696,8 +696,9 @@ function isPrivateOrReservedIp(ip: string): boolean {
       .toLowerCase()
       .split('%')[0] ?? ''
   if (!clean) return true
-  if (net.isIPv4(clean)) return isPrivateOrReservedIpv4(clean)
-  if (net.isIPv6(clean)) {
+  const family = parseIpLiteral(clean)?.family
+  if (family === 4) return isPrivateOrReservedIpv4(clean)
+  if (family === 6) {
     if (clean === '::' || clean === '::1') return true
     if (clean.startsWith('::ffff:')) return isPrivateOrReservedIpv4(clean.slice(7))
     if (clean.startsWith('fc') || clean.startsWith('fd')) return true
@@ -720,11 +721,12 @@ async function resolveAndValidateHost(
   allowPrivate: boolean,
 ): Promise<Array<{ address: string; family: 4 | 6 }>> {
   const bare = hostname.replace(/^\[|\]$/g, '')
-  if (net.isIP(bare)) {
+  const literal = parseIpLiteral(bare)
+  if (literal) {
     if (!allowPrivate && isPrivateOrReservedIp(bare)) {
       throw new Error('SSRF_BLOCKED: destination IP is not allowed')
     }
-    return [{ address: bare, family: net.isIPv6(bare) ? 6 : 4 }]
+    return [{ address: bare, family: literal.family }]
   }
   const addrs = await dns.promises.lookup(bare, { all: true, verbatim: true })
   if (!addrs || addrs.length === 0) throw new Error('FETCH_DNS_EMPTY')
@@ -784,7 +786,7 @@ async function executeTrustedOutboundFetch(
         throw new Error('SSRF_BLOCKED: only http/https allowed')
       }
       const pinned = await resolveAndValidateHost(currentUrl.hostname, opts.allowPrivate)
-      const mod = currentUrl.protocol === 'https:' ? httpsRequest : httpRequest
+      const mod = siteRequestOver(currentUrl.protocol === 'https:')
       const hopTimeoutMs = Math.min(6_000, remainingMs)
 
       const out = await new Promise<{
@@ -1064,7 +1066,7 @@ function executeControlPlaneAiChat(args: ControlPlaneAiChatArgs): void {
     return
   }
   const remainingMs = Math.max(200, args.deadlineMs - Date.now())
-  const mod = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const mod = siteRequestOver(target.protocol === 'https:')
   let finished = false
   let upResRef: IncomingMessage | null = null
   const finish = () => {
@@ -1170,7 +1172,7 @@ export function executeControlPlaneSitePay(args: ControlPlaneSitePayArgs): void 
   }
   const { method, target, bodyBuf } = spec
   const remainingMs = Math.max(200, Math.min(15_000, args.deadlineMs - Date.now()))
-  const mod = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const mod = siteRequestOver(target.protocol === 'https:')
   let finished = false
   let upResRef: IncomingMessage | null = null
   const finish = () => {
@@ -1267,7 +1269,7 @@ export function executeControlPlaneSitePg(args: ControlPlaneSitePgArgs): void {
     return
   }
   const remainingMs = Math.max(200, Math.min(35_000, args.deadlineMs - Date.now()))
-  const mod = target.protocol === 'https:' ? httpsRequest : httpRequest
+  const mod = siteRequestOver(target.protocol === 'https:')
   let finished = false
   let upResRef: IncomingMessage | null = null
   const finish = () => {

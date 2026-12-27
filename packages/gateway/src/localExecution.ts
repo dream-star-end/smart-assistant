@@ -36,6 +36,7 @@ import { suggestDelegateModels } from './delegateModelCatalogPrompt.js'
 import {
   isBilledAdvisorMasterAdmittedEngine,
   isBilledDelegateMasterAdmittedEngine,
+  supportsSyntheticSubprocess,
   isCommercialBilledDelegateEngine,
 } from './engine/engineDelegateCapabilities.js'
 import {
@@ -305,7 +306,7 @@ export function decideLocalExecution(args: {
     const engine = descriptor?.engine
     if (engine === undefined || descriptor == null) continue
     const agentMark = fromAgent ? { selectedFromAgent: true as const } : {}
-    if (engine === 'ccb')
+    if (supportsSyntheticSubprocess(engine))
       return decorate({ canonicalModel, engine, supportsVision: descriptor.supportsVision, ...agentMark })
 
     // codex 意图(engine 取自投影,不看 baked)。
@@ -720,7 +721,7 @@ export function downgradeSyntheticCodex(
     if (!view.isRoutable(canonicalModel)) continue
     const descriptor = view.resolve(canonicalModel)
     const engine = descriptor?.engine
-    if (engine !== 'ccb' || descriptor == null) continue // 兜底自身是 codex → 忽略
+    if (!supportsSyntheticSubprocess(engine) || descriptor == null) continue // 兜底自身是 codex → 忽略
     return {
       canonicalModel,
       engine,

@@ -1,4 +1,5 @@
 /** Master wiring of the remote-pool lane runtime. OFF performs no configuration I/O. */
+import { remotePoolLane } from '../providers/remoteLane.js'
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -84,10 +85,7 @@ async function ensureDesktopCc5ContainerActivated(
     }
   }
 }
-const NON_DEFAULT_LANE_ENGINES: ReadonlyMap<string, 'codex' | 'antigravity'> = new Map([
-  ['codex', 'codex'],
-  ['antigravity', 'antigravity'],
-])
+
 
 export const DEFAULT_REMOTE_RELAY_STATE_FILE =
   '/var/lib/openclaude-v5-selfhost/remote-relay-state.json'
@@ -379,23 +377,21 @@ export async function selectMasterCc5Backend(
     throw new Error('REMOTE_SESSION_KEY_RESERVED')
   }
   if (input.placement !== 'remote_pool') return undefined
-  const isSupportedRemoteEngine =
-    input.engine === 'ccb' || input.engine === 'codex' || input.engine === 'antigravity'
+  const lane = remotePoolLane(input.engine)
   if (
     !selfhost ||
     !runtime ||
-    !isSupportedRemoteEngine ||
+    !lane ||
     !canUseRemotePoolV4(String(input.uid), env)
   ) {
     throw new Error('REMOTE_LANE_UNAVAILABLE')
   }
-  const laneEngine = NON_DEFAULT_LANE_ENGINES.get(input.engine)
   const laneRequest = {
     uid: input.uid,
     containerDbId: String(input.containerId),
     sessionKey: input.sessionKey,
     canonicalModel: input.canonicalModel,
-    ...(laneEngine ? { engine: laneEngine } : {}),
+    ...lane,
     ...(input.allowStickyFailover === true ? { allowStickyFailover: true } : {}),
     ...(input.requiredCapabilities !== undefined
       ? { requiredCapabilities: input.requiredCapabilities }

@@ -2,14 +2,10 @@
  * Pure historical context gap detection, replay prompt rendering,
  * native model handoff payload, and rolling checkpoint payload builders.
  */
-import {
-  modelHistoryRoleLabel,
-  projectModelHistoryForReplay,
-  type ModelHistorySemanticRole,
-} from '@openclaude/protocol'
+export { buildHistoricalContextPromptWithRenderer, type HistoricalJsonPromptRenderer } from '../contracts/replayHistory.js'
 import type { AgentSession } from '../sessionTypes.js'
 import type { ChatHistoryMessage, TurnUserInput } from './types.js'
-import { latestEngineAssistantIndex, trimTrailingCurrentUserMessages } from '../contracts/historyWindow.js'
+import { latestEngineAssistantIndex } from '../contracts/historyWindow.js'
 export { latestEngineAssistantIndex, normForCompare, trimTrailingCurrentUserMessages } from '../contracts/historyWindow.js'
 
 function latestAssistantMessageId(messages: unknown[]): string | null {
@@ -75,87 +71,6 @@ export function historicalContextInjectionKey(opts: {
     return `master:${latestAssistantId}`
   }
   return opts.hasProviderResumeId ? null : `master:${latestAssistantId ?? 'no-assistant'}`
-}
-
-export type HistoricalJsonPromptRenderer = (
-  messages: Array<{ role: string; text: string }>,
-  currentUserText: string,
-) => string
-
-function fitRowsToPromptByteBudget(
-  rows: Array<{ role: ModelHistorySemanticRole; text: string }>,
-  maxPromptBytes: number,
-  promptUserText: string,
-  renderJsonPrompt: HistoricalJsonPromptRenderer,
-): string | null {
-  const render = (selectedRows: Array<{ role: ModelHistorySemanticRole; text: string }>): string =>
-    renderJsonPrompt(
-      selectedRows.map((message) => ({
-        role: modelHistoryRoleLabel(message.role),
-        text: message.text,
-      })),
-      promptUserText,
-    )
-  let selected: Array<{ role: ModelHistorySemanticRole; text: string }> = []
-  for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const candidate = [rows[index]!, ...selected]
-    if (Buffer.byteLength(render(candidate), 'utf8') > maxPromptBytes) break
-    selected = candidate
-  }
-  return selected.length > 0 ? render(selected) : null
-}
-
-function truncateHistoryBody(body: string, maxHistoryChars: number | undefined): string {
-  if (
-    typeof maxHistoryChars !== 'number' ||
-    !Number.isSafeInteger(maxHistoryChars) ||
-    maxHistoryChars <= 0 ||
-    body.length <= maxHistoryChars
-  ) {
-    return body
-  }
-  let start = body.length - maxHistoryChars
-  const first = body.charCodeAt(start)
-  if (first >= 0xdc00 && first <= 0xdfff && start > 0) start -= 1
-  return `[Earlier history remains stored and can be retrieved when needed.]\n${body.slice(start)}`
-}
-
-export function buildHistoricalContextPromptWithRenderer(
-  messages: unknown[],
-  currentUserText: string,
-  renderJsonPrompt: HistoricalJsonPromptRenderer,
-  maxHistoryChars?: number,
-  maxPromptBytes?: number,
-  includeCurrentUserText = true,
-): string | null {
-  const promptUserText = includeCurrentUserText ? currentUserText : ''
-  const trimmed = trimTrailingCurrentUserMessages(messages, currentUserText)
-  const rows = projectModelHistoryForReplay(trimmed, { recentFullTurns: 2 }).map((item) => ({
-    role: item.role,
-    text: item.text,
-  }))
-  if (rows.length === 0) return null
-  if (
-    typeof maxPromptBytes === 'number' &&
-    Number.isSafeInteger(maxPromptBytes) &&
-    maxPromptBytes > 0
-  ) {
-    return fitRowsToPromptByteBudget(rows, maxPromptBytes, promptUserText, renderJsonPrompt)
-  }
-  const rawBody = rows
-    .map((message) => `${modelHistoryRoleLabel(message.role)}: ${message.text}`)
-    .join('\n\n')
-  const body = truncateHistoryBody(rawBody, maxHistoryChars)
-  return [
-    '<openclaude_previous_context>',
-    'The current OpenClaude session was previously served by a different runner/provider or cannot be natively resumed. Use this transcript as prior conversation context. Do not restate it unless needed.',
-    body,
-    '</openclaude_previous_context>',
-    '',
-    '<current_user_message>',
-    promptUserText,
-    '</current_user_message>',
-  ].join('\n')
 }
 
 function buildNativeModelHandoffContext(summaryText: string, mediaPathHints = ''): string {

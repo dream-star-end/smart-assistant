@@ -12,11 +12,11 @@
  *   5. channelsAndConnectors — HTTP router、预览桥、Codex/WeChat/QQ、UserChatBridge、语音
  *   6. governanceAndOps — 池适配器、后台调度器、leader 收口、内容审核与运行时状态
  */
+import { isProcessControlPlaneLeader } from "./configRegistry/controlPlane.js";
 import { autoMigrateSetting, baselineServerSettings, commercialBootChannel, followerGuardSettings } from "./configRegistry/bootSettings.js";
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { createServer as createHttpServer } from "node:http";
-import { createServer as createHttpsServer } from "node:https";
-import { isIPv4 } from "node:net";
+import { randomBytes } from "node:crypto";
+import { timingSafeBufEqual, hmacSha256HexUtf8 } from "./crypto/digest.js";
+import { internalProxyListeners } from "./transport/serviceListeners.js";
 import {
   ALLOWED_INBOUND_MODELS,
   assertRemoteCcInteractiveRunner,
@@ -78,29 +78,7 @@ import { assertModelAuthorityCutoverFloor } from "./runtimeCapabilities.js";
 export type { CommercialRuntimeStatus } from "./runtimeStatus.js";
 export type { RegisterCommercialResult } from "./commercialRegistrationTypes.js";
 
-/**
- * 控制面 leader 判定(单一权威,可测)。返回 true = 本实例是控制面 leader
- * (controlPlaneEnabled),运行 shared 域后台 mutator。
- *
- * 判定优先级:
- *   - OC_CONTROL_PLANE_LEADER="1" → leader(true)
- *   - OC_CONTROL_PLANE_LEADER="0" → follower(false,应急 kill-switch)
- *   - 未设 → 回落旧 channel 派生:runtimeChannel==="v5" → follower;其它 channel(v3)→ 默认 leader,
- *     除非 COMMERCIAL_CONTROL_PLANE_DISABLED=1。
- */
-export function resolveControlPlaneLeader(
-  env: Record<string, string | undefined>,
-  runtimeChannel: string,
-): boolean {
-  const explicit = env.OC_CONTROL_PLANE_LEADER?.trim();
-  if (explicit === "1") return true;
-  if (explicit === "0") return false;
-  if (runtimeChannel === "v5") return false;
-  if (env !== process.env) {
-    return env.COMMERCIAL_CONTROL_PLANE_DISABLED !== "1";
-  }
-  return !configRegistry.get<boolean>("commercial_control_plane_disabled");
-}
+export { resolveControlPlaneLeader } from "./configRegistry/controlPlane.js";
 
 /**
  * T-02: 是否在 registerCommercial 时自动执行 migrations。
@@ -152,7 +130,7 @@ export async function registerCommercial(
   await bindCandidateRuntime(flavorIdentity);
   const cfg = loadConfig();
   const runtimeChannel = commercialBootChannel();
-  const controlPlaneEnabled = resolveControlPlaneLeader(process.env, runtimeChannel);
+  const controlPlaneEnabled = isProcessControlPlaneLeader(runtimeChannel);
 
   validateV5FollowerGuards(runtimeChannel, followerGuardSettings());
 
@@ -244,10 +222,8 @@ export async function registerCommercial(
     createStorageAndBillingModule(),
     createSitesAndMediaModule(),
     createInternalProxyModule({
-      createHttpServer,
-      createHttpsServer,
-      constantTimeEqual: timingSafeEqual,
-      isIPv4,
+      ...internalProxyListeners,
+      constantTimeEqual: timingSafeBufEqual,
       createGrokRelayHandler: (bootCtx, identityRepo) => {
         const healthTracker = bootCtx.healthTracker!;
         const scheduler = bootCtx.scheduler!;
@@ -275,7 +251,7 @@ export async function registerCommercial(
     createChannelsAndConnectorsModule({
       createCommercialCodexRoute,
       randomBytesHex: (size) => randomBytes(size).toString("hex"),
-      hmacSha256Hex: (secret, input) => createHmac("sha256", secret).update(input).digest("hex"),
+      hmacSha256Hex: hmacSha256HexUtf8,
     }),
     createGovernanceAndOpsModule({
       writeRecoveryMessage: createBoxReplayRecoveryWriter(process.env.OC_PLATFORM_ROOT),

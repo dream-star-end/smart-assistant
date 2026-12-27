@@ -44,7 +44,7 @@ import {
   DEFAULT_TERMINAL_NO_BILLING_GRACE_MS,
   waiveTerminalNoBillingDurableJournals,
 } from './finalizeTerminalNoBilling.js'
-import { transitionProductFrictionEventIfPresent } from '../productFriction/events.js'
+import { transitionProductFrictionEventIfPresent } from '../db/productFrictionWrites.js'
 import { safeEnqueueAlert } from '../admin/alertOutbox.js'
 import { EVENTS } from '../types/alertEvents.js'
 

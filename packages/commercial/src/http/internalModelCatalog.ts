@@ -28,6 +28,7 @@
  * platform-prompt-slots 同款。**uid 只从身份推导,绝不从 query/body 取**。
  */
 
+import { engineWireRoute } from "../providers/engineRouting.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { errMsg } from "@openclaude/kernel";
 
@@ -274,7 +275,7 @@ export function makeModelCatalogHandler(deps: ModelCatalogHandlerDeps): ModelCat
       models: snapshot.listForUser(scope).map((r) => {
         const p = snapshot.billingPricingFor(r.modelId);
         const declared = snapshot.resolve(r.modelId)?.capabilityProfile.ccb.contextOwner;
-        const contextOwner = r.engine === "ccb" ? issueLocalCatalogBoxContextOwner({
+        const contextOwner = engineWireRoute(r.engine).protocol === "messages" ? issueLocalCatalogBoxContextOwner({
           canonicalModel: r.modelId, providerId: r.providerId, declared,
           routeReady: BOX_NATIVE_CONTEXT_ROUTE_READY,
         }) : undefined;

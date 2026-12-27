@@ -1,4 +1,5 @@
 import { encodeUpstreamRetryHint } from "@openclaude/protocol";
+import { boxContextLocation } from "./boxNativeContextOwner.js";
 import { parseRetryAfterMs } from "../../account-pool/policy/outcome.js";
 /**
  * V3 Phase 4(2026-05-18 anthropicProxy.ts 三层拆分 §4.5):shared leaf 模块。
@@ -365,7 +366,7 @@ export function selectVerifiedBoxByteBudget(input: VerifiedBoxEnvelopeInput): Pr
   if (input.routeReady !== true) return PROXY_BYTE_BUDGET_LEGACY;
   if (input.authorityKind !== "bridge_signed") return PROXY_BYTE_BUDGET_LEGACY;
   if (input.routeKind !== "box") return PROXY_BYTE_BUDGET_LEGACY;
-  if (input.providerId !== "box_cli") return PROXY_BYTE_BUDGET_LEGACY;
+  if (boxContextLocation(input.providerId) !== "local") return PROXY_BYTE_BUDGET_LEGACY;
   if (!isBoxApiModel(input.canonicalModel)) return PROXY_BYTE_BUDGET_LEGACY;
   if (input.declaredContextOwner !== BOX_NATIVE_CONTEXT_OWNER) return PROXY_BYTE_BUDGET_LEGACY;
   if (input.verifiedSignedContextOwner !== BOX_NATIVE_CONTEXT_OWNER) return PROXY_BYTE_BUDGET_LEGACY;

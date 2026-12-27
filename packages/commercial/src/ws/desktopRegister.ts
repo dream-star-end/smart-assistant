@@ -24,7 +24,7 @@ import {
 import { invalidateDesktopRowMiss } from "../desktop/desktopRowCache.js";
 import { extractDesktopTlsContext, type PeerCertReader } from "../desktop/tlsContext.js";
 import { getDesktopFlagSnapshot } from "../desktop/flags.js";
-import { createPgDesktopIdentityRepo } from "../http/desktopEnroll.js";
+import { createPgDesktopIdentityRepo } from "../desktop/identityRepo.js";
 import {
   DesktopMuxSession,
   FRAME_HEADER_SIZE,

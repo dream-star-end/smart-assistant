@@ -1,7 +1,8 @@
-import { createHmac, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from '@openclaude/kernel'
+import { hmacSha256HexUtf8 } from '../crypto/requestDigest.js'
 import type {
   EdgeAnalyticsEventStat,
   EdgeAnalyticsTopPath,
@@ -123,7 +124,7 @@ export class EdgeAnalyticsStore {
     private readonly sitesDir: string,
     secret: string,
   ) {
-    this.salt = createHmac('sha256', secret).update('oc-site-analytics-v1').digest('hex')
+    this.salt = hmacSha256HexUtf8(secret, 'oc-site-analytics-v1')
     this.flushTimer = setInterval(() => {
       this.flushDirty()
     }, FLUSH_INTERVAL_MS)
@@ -229,10 +230,7 @@ export class EdgeAnalyticsStore {
         bucket.pageViews += 1
       }
       if (bucket.visitors.size < MAX_VISITOR_HASHES_PER_DAY) {
-        const hash = createHmac('sha256', this.salt)
-          .update(`${args.clientIp}:${args.userAgent.slice(0, 120)}`)
-          .digest('hex')
-          .slice(0, 16)
+        const hash = hmacSha256HexUtf8(this.salt, `${args.clientIp}:${args.userAgent.slice(0, 120)}`).slice(0, 16)
         bucket.visitors.add(hash)
       }
       if (args.isPageView || args.isApi) {

@@ -1,6 +1,6 @@
 import { allowZcodeTestHook, zcodeHookCollector, zcodeHookNode } from '../settings/toolProcesses.js'
 import { mcpEndpointProbeSettings, memoryMcpLaunchSettings, baselineSkillsEnv, platformHome } from '../gatewayRuntimeSettings.js'
-import { delegateMcpBudgetEnvironment } from '../delegateMcpBudget.js'
+import { delegateMcpBudgetEnvironment } from '../contracts/engineMcpBudget.js'
 import { systemHelpEnvironment } from '../contracts/engineSystemHelp.js'
 import { chmodSync, existsSync, lstatSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'

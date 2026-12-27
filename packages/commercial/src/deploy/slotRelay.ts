@@ -5,7 +5,7 @@
 // 因而 leader 交接期间仍可同时查询/投递两个槽。客户端硬超时、响应上限和批量上限保证
 // approval 的 DB fence 事务与 LeaderBundle drain 都有界。
 
-import { timingSafeEqual } from "node:crypto";
+import { timingSafeBufEqual } from "../crypto/digest.js";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { postSlotJson } from '../transport/relayHttp.js';
 import { readBoundedJson } from "@openclaude/kernel";
@@ -41,7 +41,7 @@ function secretMatches(presented: string | undefined, expected: string): boolean
   if (!presented || !expected) return false;
   const a = Buffer.from(presented);
   const b = Buffer.from(expected);
-  return a.length === b.length && a.length > 0 && timingSafeEqual(a, b);
+  return a.length === b.length && a.length > 0 && timingSafeBufEqual(a, b);
 }
 
 function reply(res: ServerResponse, status: number, body: Record<string, unknown>): void {

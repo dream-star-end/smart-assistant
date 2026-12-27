@@ -6,7 +6,10 @@
 import type { ChannelAdapter } from '@openclaude/plugin-sdk'
 import {
   formatMessageReplyPrompt,
-  freezeGrokExecutionDescriptor,
+  MAX_INLINE_TEXT_BYTES,
+  MAX_UPLOAD_FILE_BYTES,
+  MAX_UPLOAD_SINGLE_BYTES,
+  MAX_UPLOAD_TOTAL_BYTES,
   normalizeMessageReplyQuote,
   stripDispatchAuthorityField,
   takeSystemHelpBootstrap,
@@ -31,8 +34,8 @@ import {
 } from './askUserDisconnectedDetach.js'
 import { isAutoDreamSuccessfulTurn } from './autoDream.js'
 import { noteForegroundBashToolResult } from './ccbLocalAgentCallback.js'
-import { listCollaboratorAgents } from './collaboratorAgents.js'
-import { ALLOWED_INBOUND_MODELS } from './delegatePolicy.js'
+import { listCollaboratorAgents } from './contracts/visibleCollaborators.js'
+import { ALLOWED_INBOUND_MODELS } from './localExecution.js'
 import {
   formatAntigravityFailoverNotice,
   getGatewayAntigravityFailover,
@@ -41,13 +44,8 @@ import {
 } from './antigravityFailoverRuntime.js'
 import { getLocalCatalogView } from './modelCatalogClient.js'
 import { EMPTY_COMPLETED_TURN_NOTICE, hasPlatedAssistantOutput } from './contracts/completionOutput.js'
-import {
-  MAX_INLINE_TEXT_BYTES,
-  MAX_UPLOAD_FILE,
-  MAX_UPLOAD_SINGLE,
-  MAX_UPLOAD_TOTAL,
-  mimeFor,
-} from './httpUploadStatic.js'
+import { mimeFor } from './files/mediaAccess.js'
+import { freezeInboundGrokDescriptor, admitsNativeSwarm } from './engine/turnAdmission.js'
 import * as finalizeStage from './inbound/finalizeInbound.js'
 import { runInboundImageEdit } from './inbound/imageEdit.js'
 import { createLeaderStreamController, createLiveWechatChannel } from './inbound/leaderStream.js'
@@ -122,9 +120,9 @@ const ROUTE_OVERRIDE_BUILDERS = {
 
 const MEDIA_PREPARE_LIMITS = {
   maxInlineTextBytes: MAX_INLINE_TEXT_BYTES,
-  maxUploadSingle: MAX_UPLOAD_SINGLE,
-  maxUploadFile: MAX_UPLOAD_FILE,
-  maxUploadTotal: MAX_UPLOAD_TOTAL,
+  maxUploadSingle: MAX_UPLOAD_SINGLE_BYTES,
+  maxUploadFile: MAX_UPLOAD_FILE_BYTES,
+  maxUploadTotal: MAX_UPLOAD_TOTAL_BYTES,
   isUploadMimeAllowed: (...args: Parameters<typeof isUploadMimeAllowed>) => isUploadMimeAllowed(...args),
   uploadExtForMime: (...args: Parameters<typeof uploadExtForMime>) => uploadExtForMime(...args),
   mimeFor,
@@ -436,7 +434,6 @@ export async function dispatchInbound(
           safeModel: turnOpts.safeModel, effectiveAgent: turnOpts.effectiveAgent, chatProjectId: chatWorkspace.chatProjectId,
           out, externalTurnGuard, promptQueueLifecycle, queueState, frameBuilders, rejectFrame,
           readRelayConfig: () => readV3CodexRelayConfig(),
-          relayFetch: (url, init) => fetch(url, init),
         })
         if (!editOk) return
       }
@@ -455,7 +452,7 @@ export async function dispatchInbound(
           : await formatSavedMediaPrompt({ text, savedMedia: mediaPrep.savedMedia, sessionKey, peerId: frame.peer.id, assistantMedia })
       const swarmCtx = preambleStage.resolveSwarmTurnContext({
         host: this, frame: extFrame, agent, session, sessionKey, safeModelForRouting, turnAuthority,
-        isAntigravityAuthority: turnAuthority?.engine === 'antigravity',
+        isAntigravityAuthority: admitsNativeSwarm(turnAuthority),
         inboundCollabMode: turnOpts.inboundCollabMode, swarmMode: turnOpts.swarmMode, rawUserText,
       })
       if (
@@ -562,18 +559,7 @@ export async function dispatchInbound(
             return ctx
           })()
         : undefined
-      const grokExecutionDescriptor =
-        turnAuthority?.engine === 'grok'
-          ? freezeGrokExecutionDescriptor(
-              {
-                canonicalModel: turnAuthority.canonicalModel,
-                upstreamModelId: (turnAuthority.capabilityProfile.grok as { upstreamModelId: string }).upstreamModelId,
-                billingRequestId: turnAuthority.billingRequestId ?? '',
-                executionRevision: turnAuthority.executionRevision, authorityTurnId: turnAuthority.authorityTurnId,
-              },
-              { canonicalModel: turnAuthority.canonicalModel, billingRequestId: turnAuthority.billingRequestId ?? '' },
-            )
-          : undefined
+      const grokExecutionDescriptor = freezeInboundGrokDescriptor(turnAuthority)
       let activeSubmitModel = turnExecutionModel
       let activeSession = session
       let runtimeFailoverAttempted = false

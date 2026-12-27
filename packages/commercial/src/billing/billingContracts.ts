@@ -309,16 +309,9 @@ export class SettlementCommitOutcomeUnknownError extends Error {
 /** Durable Codex billing recovery version persisted in request_finalize_journal.ctx. */
 export const DURABLE_CODEX_RECOVERY_VERSION = "lossless_turn_tape_v2";
 
-/** Prefix marking a permanently waived Codex journal that can never be reopened. */
-export const PERMANENT_CODEX_WAIVER_PREFIX = "permanent_codex_waiver:";
-
-export function permanentCodexWaiverReason(reason: string): string {
-  return `${PERMANENT_CODEX_WAIVER_PREFIX}${reason}`.slice(0, 500);
-}
-
-export function isPermanentCodexWaiver(reason: unknown): reason is string {
-  return typeof reason === "string" && reason.startsWith(PERMANENT_CODEX_WAIVER_PREFIX);
-}
+export {
+  PERMANENT_CODEX_WAIVER_PREFIX, permanentCodexWaiverReason, isPermanentCodexWaiver,
+} from "../types/dispatchWaiver.js";
 
 /** Antigravity route authority decision (OCV5-761). */
 export type AntigravityRouteAuthority = "active" | "legacy" | "denied";
