@@ -1,16 +1,39 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { open } from 'node:fs/promises'
-import type { ColdVolumeFileBlobStore } from './coldVolumeFiles.js'
 import {
   COLD_SEAL_OVERHEAD,
   type ColdContext,
   openColdObject,
   sealColdObject,
 } from '../crypto/coldVolumeEnvelope.js'
+import type { ColdVolumeFileBlobStore } from './coldVolumeFiles.js'
 
 export const SEALED_GENERATED_PREFIX = 'ocv1:'
 export const SEALED_MAX_BYTES = 64 * 1024 * 1024
+export const GCS_REF_PREFIX = 'ocv1:gcs:'
+export const COMMERCIAL_GCS_BUCKET = /^oc-commercial-[a-z0-9][a-z0-9-]{0,47}[a-z0-9]$/
+export type GcsVersion = { bucket: string; generation: string; sha: string }
+
+// A decimal generation is a string throughout. Never round it through a JS number.
+export function parseGcsVersion(ref: string): GcsVersion | null {
+  if (!ref.startsWith(GCS_REF_PREFIX) || ref.length > 160) return null
+  const parts = ref.slice(GCS_REF_PREFIX.length).split(':')
+  const [bucket, generation, sha] = parts
+  if (
+    parts.length !== 3 ||
+    !COMMERCIAL_GCS_BUCKET.test(bucket) ||
+    !/^[1-9][0-9]{0,19}$/.test(generation) ||
+    !/^[a-f0-9]{64}$/.test(sha)
+  )
+    return null
+  return { bucket, generation, sha }
+}
+
+export function isGeneratedRef(ref: string): boolean {
+  return /^ocv1:[a-f0-9]{64}$/.test(ref) || parseGcsVersion(ref) !== null
+}
+
 const KEY_FILE = '/etc/openclaude/generated-cold.v1.key'
 
 // Provisioned independently on each host; no generated default, env secret or
@@ -39,17 +62,19 @@ export async function readSealedGenerated(
   key: Buffer,
 ): Promise<Buffer> {
   if (
-    !/^ocv1:[a-f0-9]{64}$/.test(ref) ||
+    !isGeneratedRef(ref) ||
     !ctx.relPath.startsWith('generated/') ||
     !Number.isSafeInteger(size) ||
     size < 1 ||
-    size > SEALED_MAX_BYTES ||
-    !store.verifyTargetPhysicalObject
+    size > SEALED_MAX_BYTES
   )
     throw new Error('Invalid sealed file reference')
-  const sha = ref.slice(SEALED_GENERATED_PREFIX.length)
+  const version = parseGcsVersion(ref)
+  const sha = version?.sha ?? ref.slice(SEALED_GENERATED_PREFIX.length)
   // A local fallback copy must never count as proof that the remote still exists.
-  const payload = await store.verifyTargetPhysicalObject(sha)
+  const payload = version
+    ? await store.readGcsGeneration?.(version, size + COLD_SEAL_OVERHEAD)
+    : await store.verifyTargetPhysicalObject?.(sha)
   if (!payload || payload.length !== size + COLD_SEAL_OVERHEAD || digest(payload) !== sha)
     throw new Error('Cold readback mismatch')
   const plain = openColdObject(payload, ctx, key)
@@ -65,7 +90,7 @@ export async function putSealedGenerated(
   key: Buffer,
 ): Promise<string> {
   if (
-    !store.verifyTargetPhysicalObject ||
+    (!store.verifyTargetPhysicalObject && !store.readGcsGeneration) ||
     !ctx.relPath.startsWith('generated/') ||
     !bytes.length ||
     bytes.length > SEALED_MAX_BYTES
@@ -76,7 +101,9 @@ export async function putSealedGenerated(
   const receipt = await store.storePhysicalObject(payload)
   if (receipt.sha256 !== sha || receipt.sizeBytes !== payload.length)
     throw new Error('Cold write mismatch')
-  const ref = SEALED_GENERATED_PREFIX + sha
+  const ref = store.readGcsGeneration ? receipt.storageUri : SEALED_GENERATED_PREFIX + sha
+  if (store.readGcsGeneration && parseGcsVersion(ref)?.sha !== sha)
+    throw new Error('Invalid GCS receipt')
   await readSealedGenerated(store, ref, ctx, bytes.length, key)
   return ref
 }

@@ -16,6 +16,7 @@ import {
 } from '../agent-sandbox/coldVolumeFiles.js'
 import { startCronWakeScheduler } from '../agent-sandbox/cronWake.js'
 import { personalGeneratedDrive } from '../agent-sandbox/selfhostGeneratedDrive.js'
+import { commercialGeneratedGcs } from '../agent-sandbox/commercialGeneratedGcs.js'
 import type { Mailer } from '../auth/mail.js'
 import { reconcileBoxBillingBatch } from '../billing/boxBillingRecovery.js'
 import {
@@ -661,12 +662,16 @@ function registerTapeDispatchAndEngineReconcilers(deps: CoreOpsLeaderMembersDeps
       })
     }
   }
-  const coldFileBlobStore = createColdVolumeFileBlobStoreFromEnv(env) ?? personalGeneratedDrive()
+  const gcsStore = commercialGeneratedGcs(env.COMMERCIAL_FILE_COLD_GCS_BUCKET, 'read')
+  if (env.COMMERCIAL_FILE_COLD_GCS_BUCKET && !gcsStore)
+    rootLogger.warn('[coldVolumeFiles] commercial GCS reader not enabled: invalid target')
+  const coldFileBlobStore = createColdVolumeFileBlobStoreFromEnv(env) ?? personalGeneratedDrive() ?? gcsStore
   if (coldFileBlobStore) {
     registerDefaultColdVolumeFileRehydrator(
       createColdVolumeFileRehydrator({
         pool: getPool(),
         store: coldFileBlobStore,
+        gcsStore,
       }),
     )
     rootLogger.info('[coldVolumeFiles] on-demand 404 rehydrator registered')

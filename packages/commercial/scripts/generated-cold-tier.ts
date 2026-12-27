@@ -1,21 +1,31 @@
 #!/usr/bin/env tsx
-/** Host-only worker. Default probe never enumerates volumes, opens a DB or touches Drive. */
+/** Host-only worker. Default probe never enumerates volumes, opens a DB or touches cloud storage. */
+import { createHash, randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, readdir, realpath, rename, writeFile } from 'node:fs/promises'
 import { hostname } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { verifyLocalLease } from '../../../ops/ocv5-308/model-release-operator.js'
-import { readGeneratedColdKey } from '../src/agent-sandbox/coldGeneratedStore.js'
+import {
+  COMMERCIAL_GCS_BUCKET,
+  putSealedGenerated,
+  readGeneratedColdKey,
+} from '../src/agent-sandbox/coldGeneratedStore.js'
+import {
+  DEFAULT_VOLUME_BASE_DIR,
+  createColdVolumeFileBlobStoreFromEnv,
+  defaultVolumeDataDirForUid,
+  resolveColdVolumeFileR2ConfigFromEnv,
+} from '../src/agent-sandbox/coldVolumeFiles.js'
+import {
+  GCS_ENDPOINT,
+  GCS_PREFIX,
+  commercialGeneratedGcs,
+} from '../src/agent-sandbox/commercialGeneratedGcs.js'
 import {
   PERSONAL_GENERATED_ROOT,
   personalGeneratedDrive,
 } from '../src/agent-sandbox/selfhostGeneratedDrive.js'
-import {
-  createColdVolumeFileBlobStoreFromEnv,
-  defaultVolumeDataDirForUid,
-  DEFAULT_VOLUME_BASE_DIR,
-  resolveColdVolumeFileR2ConfigFromEnv,
-} from '../src/agent-sandbox/coldVolumeFiles.js'
 import { closePool, getPool } from '../src/db/index.js'
 import { getRuntimeChannel } from '../src/runtimeChannel.js'
 import { scanGeneratedCandidates } from './lib/generatedColdCandidates.js'
@@ -26,6 +36,7 @@ import { loadBackup, promoteBackup, saveBackup, volumeIdle } from './lib/generat
 const stateDir = '/var/lib/openclaude-generated-cold'
 const policyPath = '/etc/openclaude/generated-cold.json'
 type Policy = {
+  gcsStage?: 'canary' | 'copy'
   profile: 'selfhost' | 'commercial'
   hostUuid: string
   database: string
@@ -70,7 +81,7 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
     p.database !== db ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(p.hostUuid) ||
     !Array.isArray(p.users) ||
-    !p.users.length ||
+    (!p.users.length && p.gcsStage !== 'canary') ||
     p.users.length > 1000 ||
     !p.users.every((u) => Number.isSafeInteger(u) && u > 0) ||
     new Set(p.users).size !== p.users.length ||
@@ -83,6 +94,25 @@ export function parseTierPolicy(p: Policy, host: string, db: string, now: number
       (p.restoreDrill !== true || !Array.isArray(p.proofs) || !p.proofs.length))
   )
     throw new Error('Invalid or expired enrollment')
+  if (p.gcsStage !== undefined || p.endpoint === GCS_ENDPOINT) {
+    if (
+      p.profile !== 'commercial' ||
+      host === 'v3-dev-sg' ||
+      db === 'openclaude_v5_selfhost' ||
+      p.mode !== 'copy' ||
+      p.restoreDrill !== false ||
+      p.proofs !== undefined ||
+      p.endpoint !== GCS_ENDPOINT ||
+      typeof p.bucket !== 'string' ||
+      !COMMERCIAL_GCS_BUCKET.test(p.bucket) ||
+      p.prefix !== GCS_PREFIX ||
+      (p.gcsStage !== 'canary' && p.gcsStage !== 'copy') ||
+      (p.gcsStage === 'canary' ? p.users.length !== 0 : p.users.length !== 1) ||
+      p.expiresMs - now > 3600000
+    )
+      throw new Error('Invalid commercial GCS enrollment')
+    return p
+  }
   if (p.profile === 'selfhost') {
     if (
       p.endpoint !== 'drive:personal' ||
@@ -139,7 +169,9 @@ async function run(mode: string) {
     }
     return true
   }
-  if (mode === '--scheduled' && !(await authorized())) throw new Error('Maintenance unavailable')
+  if ((p.gcsStage === 'canary') !== (mode === '--gcs-canary'))
+    throw new Error('Wrong GCS authorization stage')
+  if (mode !== '--plan' && !(await authorized())) throw new Error('Maintenance unavailable')
   const d = await lstat(stateDir)
   if (
     (await realpath(stateDir)) !== stateDir ||
@@ -150,7 +182,36 @@ async function run(mode: string) {
     throw new Error('Untrusted state directory')
   if ((await readdir(stateDir)).some((n) => n.startsWith('pending-')))
     throw new Error('Recovery required')
-  const positionFile = stateDir + '/cursor.json'
+  const gcs =
+    p.gcsStage && p.bucket === process.env.COMMERCIAL_FILE_COLD_GCS_BUCKET
+      ? commercialGeneratedGcs(p.bucket, 'copy')
+      : null
+  if (p.gcsStage && !gcs) throw new Error('GCS target mismatch')
+  if (mode === '--gcs-canary') {
+    // Never enumerate a user volume, modify a cursor or issue a release receipt here.
+    if (!gcs || !(await gate()).eligible || !(await authorized()))
+      throw new Error('Canary unavailable')
+    const key = await readGeneratedColdKey()
+    try {
+      const bytes = randomBytes(65536)
+      const sha256 = createHash('sha256').update(bytes).digest('hex')
+      const ref = await putSealedGenerated(
+        gcs,
+        bytes,
+        {
+          uid: 'synthetic',
+          relPath: 'generated/gcs-canary.pdf',
+          sha256,
+        },
+        key,
+      )
+      // Operator-only evidence for later reconciliation. This is a synthetic object.
+      return { mode, synthetic: true, verifiedBytes: bytes.length, ref, releasedBytes: 0 }
+    } finally {
+      key.fill(0)
+    }
+  }
+  const positionFile = stateDir + (gcs ? '/cursor-gcs.json' : '/cursor.json')
   const pos = await privateJson<Position>(positionFile).catch((e: NodeJS.ErrnoException) => {
     if (e.code !== 'ENOENT') throw e
     return { cursors: {} } as Position
@@ -170,7 +231,7 @@ async function run(mode: string) {
   const saveCursor = async () => {
     if (mode !== '--scheduled') return
     pos.next = next
-    const tmp = positionFile + '.' + process.pid
+    const tmp = `${positionFile}.${process.pid}`
     await writeFile(tmp, JSON.stringify(pos), { mode: 0o600, flag: 'wx' })
     await rename(tmp, positionFile)
   }
@@ -192,8 +253,9 @@ async function run(mode: string) {
   counters.candidates = page.candidates.length
   counters.candidateBytes = page.candidates.reduce((a, f) => a + f.size, 0)
   if (mode === '--plan' || page.stopped) return { ...counters, stopped: page.stopped }
-  const remote = resolveColdVolumeFileR2ConfigFromEnv(process.env)
+  const remote = gcs ? null : resolveColdVolumeFileR2ConfigFromEnv(process.env)
   if (
+    !gcs &&
     p.profile === 'commercial' &&
     (!remote ||
       remote.bucket !== p.bucket ||
@@ -201,7 +263,7 @@ async function run(mode: string) {
       (remote.prefix ?? '') !== p.prefix)
   )
     throw new Error('Cold target mismatch')
-  const configured = createColdVolumeFileBlobStoreFromEnv(process.env)
+  const configured = gcs ?? createColdVolumeFileBlobStoreFromEnv(process.env)
   if (p.profile === 'selfhost' && configured) throw new Error('Ambiguous personal file store')
   const store = p.profile === 'selfhost' ? personalGeneratedDrive() : configured
   if (!store) throw new Error('Missing remote file store')
@@ -211,7 +273,7 @@ async function run(mode: string) {
     for (const file of page.candidates) {
       if (!(await allowed()) || !(await volumeIdle(pool, uid, p.hostUuid)))
         return { ...counters, stopped: true }
-      const known = await loadBackup(pool, uid, file.relPath)
+      const known = await loadBackup(pool, uid, file.relPath, !!gcs)
       if (known === 'pinned') {
         counters.skipped++
         continue
@@ -245,8 +307,11 @@ async function run(mode: string) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const mode = process.argv[2] ?? '--probe'
-  if (!['--probe', '--plan', '--scheduled'].includes(mode) || process.argv.length > 3)
-    throw new Error('Expected --probe, --plan or --scheduled')
+  if (
+    !['--probe', '--plan', '--scheduled', '--gcs-canary'].includes(mode) ||
+    process.argv.length > 3
+  )
+    throw new Error('Expected --probe, --plan, --scheduled or --gcs-canary')
   run(mode)
     .then((x) => console.log(JSON.stringify(x)))
     .catch(() => {

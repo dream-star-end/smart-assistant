@@ -34,7 +34,13 @@ import {
   readLocalCasObjectBySha256,
 } from '../db/tapePayloadCodec.js'
 import { v3VolumeNameFor } from './v3supervisor.js'
-import { readGeneratedColdKey, readSealedGenerated, SEALED_GENERATED_PREFIX } from './coldGeneratedStore.js'
+import {
+  GCS_REF_PREFIX,
+  type GcsVersion,
+  readGeneratedColdKey,
+  readSealedGenerated,
+  SEALED_GENERATED_PREFIX,
+} from './coldGeneratedStore.js'
 
 export const CONTAINER_OPENCLAUDE_HOME = '/home/agent/.openclaude'
 export const DEFAULT_VOLUME_BASE_DIR = '/var/lib/docker/volumes'
@@ -51,6 +57,7 @@ const MAX_REL_PATH_SEGMENTS = 32 // limit-registered: commercial.cold_volume_fil
 const DEFAULT_R2_REGION = 'auto'
 
 export interface ColdVolumeFileBlobStore extends TapeColdBlobStore {
+  readGcsGeneration?(version: GcsVersion, expectedBytes: number): Promise<Buffer>
   verifyTargetPhysicalObject?(sha256: string): Promise<Buffer | null>
 }
 
@@ -101,6 +108,7 @@ export interface ColdVolumeFileRehydrator {
 }
 
 export interface CreateColdVolumeFileRehydratorOptions {
+  readonly gcsStore?: ColdVolumeFileBlobStore | null
   readonly readSealKey?: () => Promise<Buffer>
   readonly pool: ColdVolumeFilePool
   readonly store: ColdVolumeFileBlobStore
@@ -473,7 +481,9 @@ export function createColdVolumeFileRehydrator(
       try {
         const key = await (opts.readSealKey ?? readGeneratedColdKey)()
         try {
-          blobBytes = await readSealedGenerated(opts.store, row.cold_blob_ref,
+          const target = row.cold_blob_ref.startsWith(GCS_REF_PREFIX) ? opts.gcsStore : opts.store
+          if (!target) throw new Error('Missing cold target')
+          blobBytes = await readSealedGenerated(target, row.cold_blob_ref,
             { uid: uidStr, relPath, sha256: row.sha256 }, expectedSize, key)
         } finally {
           key.fill(0)
@@ -796,7 +806,7 @@ export async function archiveSingleVolumeFile(
     })
   }
 
-  await args.pool.query(
+  const recorded = await args.pool.query(
     `INSERT INTO cold_volume_files (
        user_id, rel_path, sha256, size_bytes, orig_mtime_ms, cold_blob_ref, state, archived_at, rehydrated_at
      ) VALUES ($1::bigint, $2, $3, $4::bigint, $5::bigint, $6, $7, now(), NULL)
@@ -807,10 +817,13 @@ export async function archiveSingleVolumeFile(
        cold_blob_ref = EXCLUDED.cold_blob_ref,
        state = EXCLUDED.state,
        archived_at = now(),
-       rehydrated_at = CASE WHEN EXCLUDED.state = 'archived' THEN NULL ELSE cold_volume_files.rehydrated_at END`,
+       rehydrated_at = CASE WHEN EXCLUDED.state = 'archived' THEN NULL ELSE cold_volume_files.rehydrated_at END
+     WHERE cold_volume_files.cold_blob_ref NOT LIKE 'ocv1:%'`,
     [uidStr, relPath, stored.sha256, String(stored.sizeBytes), String(origMtimeMs), stored.storageUri, targetState],
   )
 
+  if (recorded.rowCount !== 1)
+    return { status: 'skipped', relPath, reason: 'PROTECTED_SEALED_RECEIPT' }
   if (args.unlinkHot) {
     const preUnlinkStat = await lstat(absPath).catch(() => null)
     if (!preUnlinkStat || !matchesSnapshot(preUnlinkStat)) {

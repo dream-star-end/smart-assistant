@@ -25,6 +25,7 @@ export async function loadBackup(
   db: Pool,
   uid: number,
   rel: string,
+  onlyNew = false,
 ): Promise<ColdReceipt | 'pinned' | null> {
   const r = await db.query<{
     state: string
@@ -41,6 +42,9 @@ export async function loadBackup(
   )
   const row = r.rows[0]
   if (!row) return null
+  // The initial GCS pilot never supersedes any existing ledger entry, even a
+  // rehydrated legacy file past cooldown. Avoid uploading an orphan on conflict.
+  if (onlyNew) return 'pinned'
   if (row.cooling || row.state === 'archived' || !/^ocv1:[0-9a-f]{64}$/.test(row.cold_blob_ref))
     return 'pinned'
   return row.state === 'backed_up'
@@ -99,6 +103,8 @@ export async function saveBackup(pool: Pool, host: string, record: ColdReceipt) 
          state='backed_up', archived_at=now()
        WHERE cold_volume_files.state IN ('backed_up','rehydrated')
          AND cold_volume_files.cold_blob_ref LIKE 'ocv1:%'
+          AND cold_volume_files.cold_blob_ref NOT LIKE 'ocv1:gcs:%'
+          AND EXCLUDED.cold_blob_ref NOT LIKE 'ocv1:gcs:%'
          AND (cold_volume_files.rehydrated_at IS NULL OR
               cold_volume_files.rehydrated_at <= now()-interval '30 days')`,
       [String(record.uid), record.relPath, record.sha256, record.size, record.mtimeMs, record.ref],
@@ -113,6 +119,8 @@ export async function promoteBackup(
   r: ColdReceipt,
   detach: () => Promise<void>,
 ) {
+  // The GCS pilot is copy-only, including callers outside the policy CLI.
+  if (r.ref.startsWith('ocv1:gcs:')) return false
   return transaction(pool, r.uid, host, async (tx) => {
     const result = await tx.query(
       `UPDATE cold_volume_files SET state='archived',archived_at=now(),rehydrated_at=NULL
