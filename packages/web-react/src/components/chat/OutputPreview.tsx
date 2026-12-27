@@ -13,7 +13,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../lib/chat/download";
 import { LazyBoundary } from "../ChunkErrorBoundary";
 import { Markdown } from "../../hooks/sharedRenderers";
-import { wrapWithCspOnly } from "../embedCsp";
+import { wrapSandboxHtml } from "../embedCsp";
 import {
   CODE_HIGHLIGHT_MAX_CHARS,
   TEXT_PREVIEW_CHUNK_BYTES,
@@ -412,7 +412,7 @@ function TextBody({
     return (
       <iframe
         sandbox="allow-scripts"
-        srcDoc={wrapWithCspOnly(text)}
+        srcDoc={wrapSandboxHtml(text)}
         title={`${name} 预览`}
         className={FRAME_CLASS}
         data-testid="output-preview-frame"

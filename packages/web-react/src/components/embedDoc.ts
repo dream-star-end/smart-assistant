@@ -1,19 +1,19 @@
 /**
  * htmlpreview 无缝嵌入(OCV5-361 G361f):把模型写的单文件 HTML 包成能直接放进回答里的 srcdoc。
  *
- * 往文档最前面注入三样东西(都在模型代码之前,模型改不掉 CSP,只能叠加更严的):
+ * 往文档最前面注入以下内容(都在模型代码之前,模型改不掉 CSP,只能叠加更严的):
  *   1. CSP:脚本 / 样式 / 网络请求只认三个固定 CDN;禁止提交表单。图片放开 https(界面稿常用图床)。
  *   2. 主题与样式套件:--oc-* 颜色变量(跟随站点明暗主题,父页实时推送)+ 少量类
  *      (.oc-pills 视角切换按钮组、.oc-stage 舞台、.oc-caption 说明行、.oc-links 下载行……)。
  *   3. 引导脚本:上报内容高度(父页据此自适应,不再固定 288px)、接收主题、把密码输入框停用,
  *      以及(仅当模型代码用到时)生成目录文件桥:`data-oc-src` / `ocFile()` / `data-oc-download`。
  *
- * 注入位置和 CSP 在 ./embedCsp(首屏兜底也用)。
+ *   4. 页内锚点处理:与注入位置、CSP 一起由 ./embedCsp 提供(首屏兜底也用)。
  * iframe 仍只有 `sandbox="allow-scripts"`(不同源:拿不到父页 cookie / storage / DOM)。
  * 文件桥只给 `.openclaude/generated/` 下的文件,字节经 postMessage 交给 iframe,iframe 拿不到签名 URL。
  */
 
-import { embedCsp, injectHead } from "./embedCsp";
+import { wrapSandboxHtml } from "./embedCsp";
 
 /** 父页推给 iframe 的主题变量:站点 token → --oc-*。 */
 export const EMBED_THEME_TOKENS: Record<string, string> = {
@@ -123,11 +123,10 @@ export function wrapEmbedHtml(code: string, opts: { token: string; dark: boolean
     .map(([k, v]) => `${k}:${v.replace(/[;{}<>]/g, "")}`)
     .join(";");
   const inject =
-    `<meta http-equiv="Content-Security-Policy" content="${embedCsp()}">` +
     `<meta name="color-scheme" content="${opts.dark ? "dark" : "light"}">` +
     `<style id="oc-kit">${EMBED_KIT_CSS}${vars ? `\n:root{${vars}}` : ""}</style>` +
     `<script>${bootstrap(opts.token, bridge, opts.dark)}</script>`;
-  return injectHead(code, inject);
+  return wrapSandboxHtml(code, inject);
 }
 
 /** 从 <title> 取下载文件名。 */

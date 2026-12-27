@@ -33,7 +33,25 @@ export function injectHead(code: string, inject: string): string {
   return `<!DOCTYPE html>${inject}${code}`;
 }
 
-/** 只加 CSP(懒加载 chunk 未到 / 加载失败时的兜底预览用,不带样式套件和引导脚本)。 */
-export function wrapWithCspOnly(code: string): string {
-  return injectHead(code, `<meta http-equiv="Content-Security-Policy" content="${embedCsp()}">`);
+/**
+ * srcdoc 的相对 URL 默认以宿主页为基准。只把原始 # 片段交给当前文档的原生锚点导航,
+ * 保留 :target、重复定位和 hashchange;不放开 base-uri,也不干预下载、脚本接管或跨页链接。
+ * 在 window 冒泡阶段处理,让文档自己的点击处理和文件桥先行。
+ */
+const FRAGMENT_NAV = `<script>
+addEventListener("click",function(e){
+  if(e.defaultPrevented||e.button!==0||e.metaKey||e.ctrlKey||e.shiftKey||e.altKey)return;
+  const a=e.target?.closest?.("a[href],area[href]");
+  if(!a||a.hasAttribute("download")||a.hasAttribute("data-oc-download"))return;
+  const href=a.getAttribute("href").trim();
+  if(!href.startsWith("#")||(a.getAttribute("target")||"_self").toLowerCase()!=="_self")return;
+  e.preventDefault();
+  location.assign("about:srcdoc"+href);
+});
+</script>`;
+
+/** 交互预览、首屏兜底和产出面板共用;仅交互预览额外注入主题与文件桥。 */
+export function wrapSandboxHtml(code: string, extraHead = ""): string {
+  const csp = `<meta http-equiv="Content-Security-Policy" content="${embedCsp()}">`;
+  return injectHead(code, csp + extraHead + FRAGMENT_NAV);
 }
