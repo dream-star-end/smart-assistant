@@ -179,10 +179,12 @@ export interface V3SupervisorDeps {
     status: V3ContainerStatus,
     options?: {
       ownerToken?: string;
-      mode?: "prepare" | "retire";
+      mode?: "prepare" | "retire" | "cancel";
       onResponseMeta?: (meta: {
         httpStatus?: number;
         supportsRetire?: boolean;
+        supportsCancel?: boolean;
+        cancelled?: boolean;
         retired?: boolean;
         reason?: string;
       }) => void;

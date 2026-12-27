@@ -43,6 +43,15 @@ CCB 和 Codex 的输出解析器是按次创建的执行单元，不是常驻的
 
 可替换的部分包括已校验图片的原生格式、启动回执解码、等待完成和工具处理收尾。常驻运行器仍负责准入、原生进程和线程、唯一的 RPC 发送、停止目标、重试条件、用量与结算。回执解码在启动重试边界之外；接单后失败不会重新发起请求。运行时撤回不改变已入队任务的程序。核心端口的首次安装，以及真正涉及存储、模型权限、引擎宿主或启动契约的变更，仍必须安全交接。
 
+### OCV5-1645：整包不兼容时的独立程序端口
+
+先走完整匹配，再尝试同启动哈希的执行图匹配。两者均不可用时，**仅在同一镜像内**，即使启动哈希或存储实现已经变化，也可以只更新 Codex 原生回合程序。首次取得该端口仍须启动新宿主。启动配置、存储和整个引擎不在此通道升级。
+
+- 构建只收录真实执行图内、无依赖且不超过 16 KiB 的 `codexTurnProgram.js`，端口指纹绑定编译后的 `codexTurnExecution.js` 与 `turnStreamOwner.js`。第二行收据随核心一起密封。只接受受信发布代码；语法约束不是运行不受信脚本的沙箱。
+- 要求镜像预热及包版本收据、两端各自的 ABI、候选制品摘要、相同端口指纹和不同且校验通过的程序摘要。独立 ESM 槽只使用已核验的程序字节，不导入不兼容核心。导入前后复核指针，和整包共用 12 个导入名额。
+- `state=program` 时，`active` 仍是启动代，`codexProgram` 才是新程序的来源。它只随新独立提交进入对应会话的队列项；原会话的在途工作和重叠提交不改代。宿主保留解析器、原生进程、RPC、权限、Stop、工具与结算。其他引擎不使用新程序。
+- 不满足整包就绪判据，不放行整包验证回调，也不取消单写交接。镜像不同、缺少收据、端口不匹配均不可借此通道执行。验收须证明新旧回执分别由对应程序处理，撤回后在途程序仍能收尾。
+
 ## 发布及回退
 
 1. 构建将白名单文件打成单一 ESM，依赖指向容器只读 `/opt/openclaude` 的预编译模块。对宿主代码、核心包、锁文件和 CCB 产物做内容指纹。新建本地 selfhost 容器带上引导版本、镜像 ID 及启动哈希。
@@ -53,7 +62,7 @@ CCB 和 Codex 的输出解析器是按次创建的执行单元，不是常驻的
 
 ## 验收
 
-- 用户容器自身 `/healthz.turnRuntime`：`base` 为引导版本，`active` 为**回合代码**版本，`state` 为 boot/ready/bridged/disabled/incompatible/rejected/capacity；`oldCalls`、`pinnedSessions`、`calls`、`imports` 不含会话内容。无此字段表示未装载，不得只看平台指针宣称生效。
+- 用户容器自身 `/healthz.turnRuntime`：`base` 为引导版本，`active` 为**回合代码**版本，`state` 为 boot/ready/bridged/program/disabled/incompatible/rejected/capacity；`oldCalls`、`pinnedSessions`、`calls`、`imports` 不含会话内容。无此字段表示未装载，不得只看平台指针宣称生效。
 - 构建：`node packages/cli/scripts/build-container-gateway.mjs`。发布器隔离测试：`bash scripts/v5-selfhost-turn-rollout.test.sh`。隔离容器入口验证：`bash scripts/v5-selfhost-turn-rollout-smoke.sh <本地镜像ID> <npm依赖目录>`。使用独立临时目录、只读制品和无网络环境，不复用用户卷或投递真实模型请求。
 - 在原有隔离演练命令末尾加 `--bridge`：在改动回合代码的同时改动独立管理路由，断言完整 ABI 不同、A/B 执行结果各一次、不能冒充整包就绪。
 - 线上还需跨两次兼容发布验证：A 保持执行，B 在另一个会话启动，观察 ready 和 oldCalls，两个输出各一次且无中断，A 完成后 oldCalls 归零。再验证切回时已开始的 B 不重投。未取得此证据前不可视为线上端到端验收。

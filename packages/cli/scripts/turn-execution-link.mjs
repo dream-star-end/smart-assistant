@@ -1,6 +1,7 @@
 // A second, strictly execution-only compatibility domain. This cannot declare
 // the boot host current. The original full ABI and cold retirement stay intact.
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 
 // Only disjoint surfaces can differ. In particular authority, ingress, sockets,
@@ -16,6 +17,28 @@ function runtimePackage(bytes) {
     if (/^(?:test|lint|check)(?:$|:)/.test(key)) delete pkg.scripts[key]
   }
   return createHash('sha256').update(JSON.stringify(pkg)).digest()
+}
+
+// Independent of the whole-turn link, but never an unversioned override.
+// The *consumer* defines the port: hash its emitted code, not a candidate's
+// declaration of compatibility. No dependency or boot reference may travel
+// with the attempt. This is a build constraint on trusted release code, not
+// an interpreter for user input.
+function attemptHeader(root, inputs) {
+  const dist = join(root, 'packages/gateway/dist/engine')
+  const source = join(dist, 'codexTurnProgram.js')
+  const entry = Object.entries(inputs).find(([path]) => resolve(root, path) === source)?.[1]
+  if (!entry || entry.imports.length || entry.bytes > 16 * 1024) return ''
+  const bytes = readFileSync(source)
+  if (bytes.length !== entry.bytes || /\b(?:import|require|process|globalThis|global|eval|Function|fetch|module|Buffer|__dirname|__filename)\b/.test(bytes.toString())) return ''
+  const port = createHash('sha256').update('oc-codex-attempt-v1\0')
+  for (const name of ['codexTurnExecution.js', 'turnStreamOwner.js']) {
+    const path = join(dist, name)
+    if (!Object.keys(inputs).some(input => resolve(root, input) === path)) return ''
+    port.update(name).update('\0').update(createHash('sha256').update(readFileSync(path)).digest())
+  }
+  const digest = createHash('sha256').update(bytes).digest('hex')
+  return '// oc-codex-attempt-v1 ' + port.digest('hex') + ' ' + digest + ' ' + bytes.toString('base64') + '\n'
 }
 
 export async function executionLink({ root, esbuild, allowed, residentHash }) {
@@ -43,7 +66,7 @@ export async function executionLink({ root, esbuild, allowed, residentHash }) {
       // Missing/unaccounted input: do not offer a bridge. Exact ABI loading
       // remains possible, as on a legacy or rolled-back artifact.
       if (inputs.size) return ''
-      return '// oc-turn-execution-v1 ' + abi + ' ' + link.digest('hex') + '\n'
+      return '// oc-turn-execution-v1 ' + abi + ' ' + link.digest('hex') + '\n' + attemptHeader(root, metafile.inputs)
     },
   }
 }

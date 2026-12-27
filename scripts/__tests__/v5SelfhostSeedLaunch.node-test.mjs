@@ -53,7 +53,7 @@ test('hot edits change the artifact; session creation, admission and error ident
     export function _runOneTurn(owner) { return withTurnStream(owner, CcbMessageParser, run, codexTurnProgram) }
   `)
   put('sessionManager', 'export { submit } from "./sessionSubmit.js"')
-  put('turnDispatch', 'export const dispatch = 1')
+  put('turnDispatch', 'import "./engine/codexTurnExecution.js"; export const dispatch = 1')
   put('routes/workspaceApi', 'export const list = () => 1')
   const port = result => {
     const match = /^\/\/ oc-turn-execution-v1 ([a-f0-9]{64}) ([a-f0-9]{64})\n/.exec(result.code)
@@ -86,6 +86,11 @@ test('hot edits change the artifact; session creation, admission and error ident
   }
   let old = await compile()
   assert.deepEqual(await compile(), old)
+  const attempt = result => result.code.split('\n')[1].match(/^\/\/ oc-codex-attempt-v1 ([a-f0-9]{64}) ([a-f0-9]{64}) /)
+  assert.ok(attempt(old))
+  put('engine/codexTurnProgram', "import 'node:fs'; export const codexTurnProgram = { complete: () => 1 }")
+  assert.equal(attempt(await compile()), null, 'a port with dependencies cannot travel alone')
+  put('engine/codexTurnProgram', 'export const codexTurnProgram = { complete: () => 1 }')
   for (const [name, body] of [
     ['inbound/buildModeSkills', 'export const skill = () => "website"'],
     ['assistant/peekProjection', 'export const peekProjection = { select: () => 2, project: () => 1 }'],
@@ -98,6 +103,8 @@ test('hot edits change the artifact; session creation, admission and error ident
     assert.equal(next.abi, old.abi, name)
     assert.equal(port(next), port(old), name)
     assert.notEqual(next.code, old.code, name)
+    assert.equal(attempt(next)[1], attempt(old)[1])
+    assert.equal(attempt(next)[2] !== attempt(old)[2], name === 'engine/codexTurnProgram')
     old = next
   }
   put('routes/workspaceApi', 'export const list = () => 2')
@@ -108,7 +115,7 @@ test('hot edits change the artifact; session creation, admission and error ident
   // An ordinarily independent module cannot escape the proof once the
   // session host reaches it, including through a dynamic literal import.
   for (const [name, body] of [
-    ['turnDispatch', 'export const dispatch = () => import("./routes/workspaceApi.js")'],
+    ['turnDispatch', 'import "./engine/codexTurnExecution.js"; export const dispatch = () => import("./routes/workspaceApi.js")'],
     ['routes/workspaceApi', 'export const list = () => 3'],
     ['sessionSubmit', resident(2)],
     ['engine/turnStreamOwner', 'export const withTurnStream = () => 2'],
@@ -121,6 +128,8 @@ test('hot edits change the artifact; session creation, admission and error ident
     const next = await compile()
     assert.notEqual(next.abi, old.abi, name)
     assert.notEqual(port(next), port(old), name)
+    assert.equal(attempt(next)[1] !== attempt(old)[1],
+      ['engine/codexTurnExecution', 'engine/turnStreamOwner'].includes(name))
     old = next
   }
 })

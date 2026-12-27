@@ -3,7 +3,8 @@ import { EventEmitter } from 'node:events'
 import test from 'node:test'
 import { CcbMessageParser } from '../ccbMessageParser.js'
 import { CodexAdapter } from '../engine/codexAdapter.js'
-import { openTurnStream, withTurnStream } from '../engine/turnStreamOwner.js'
+import { codexTurnProgram } from '../engine/codexTurnProgram.js'
+import { openTurnExecution, openTurnStream, withPinnedProgram, withTurnStream } from '../engine/turnStreamOwner.js'
 import { bindTurnAccounting } from '../turnStreamAccounting.js'
 import { bindTurnAccounting as engineAccounting } from '../engine/turnStreamAccounting.js'
 
@@ -22,6 +23,22 @@ const totals = () => ({ totalCostUSD: 0, turns: 0, _lastCcbCumulativeCost: 0 })
 function options(owner = totals()) {
   return { sessionTotals: owner, toolUseIdToName: new Map<string, string>(), onEvent() {}, onFinish() {} }
 }
+
+test('an independent program keeps the boot parser and can only bind once to its exact owner', async () => {
+  const a = options(), b = options()
+  await withPinnedProgram(a.sessionTotals, codexTurnProgram, async () => {
+    await Promise.resolve()
+    assert.equal(openTurnExecution(b).codex, undefined)
+    const selected = openTurnExecution(a)
+    assert.equal(selected.parser.constructor, CcbMessageParser)
+    assert.equal(selected.codex, codexTurnProgram)
+    assert.equal(openTurnExecution(a).codex, undefined)
+  })
+  await withTurnStream(a.sessionTotals, NewStream, async () =>
+    withPinnedProgram(a.sessionTotals, undefined, async () => {
+      assert.equal(openTurnStream(a).constructor, NewStream)
+    }))
+})
 
 test('the selected stream belongs only to the exact attempt, even across a renewal', async () => {
   const a = options(), b = options()
