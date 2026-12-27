@@ -1,3 +1,4 @@
+import { REMOTE_POOL_PROVIDER_ID as catalogProvider } from "../../types/remotePoolProvider.js";
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { parseCapabilityProfile } from "../../billing/modelCatalog.js";
@@ -17,6 +18,11 @@ const base = {
 };
 
 describe("box native context owner", () => {
+  it("keeps the standalone provider id aligned with the offer catalog", () => {
+    const mirror: typeof catalogProvider = REMOTE_POOL_PROVIDER_ID;
+    assert.equal(mirror, catalogProvider);
+  });
+
   it("explicit route on issues box-native-v1 and explicit route off does not", () => {
     assert.equal(BOX_NATIVE_CONTEXT_ROUTE_READY, true);
     const declared = parseCapabilityProfile("box-api-claude-opus-5-5", {

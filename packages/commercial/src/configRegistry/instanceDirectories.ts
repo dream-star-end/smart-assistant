@@ -35,3 +35,8 @@ export function resolveDefaultHarborArtifactDir(
 ): string {
   return env.OC_RSI_HARBOR_ARTIFACT_DIR?.trim() || '/opt/openclaude/var/rsi-harbor'
 }
+
+/** Read once by the commercial logger before the registry is ready. */
+export function initialCommercialLogLevel(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.LOG_LEVEL
+}

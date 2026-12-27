@@ -41,7 +41,7 @@ import { omniCategoryLabels, omniHardHit } from '../openai/omniModeration.js'
 import { selectOpenAiPlatformKey } from '../openai/openAiPlatformKey.js'
 import { getFreshGrokAccessToken } from '../account-pool/grokOAuth.js'
 import { query, tx, type QueryRunner } from '../db/queries.js'
-import { fetchPlatformFlash } from '../http/proxy/shared.js'
+import { fetchPlatformFlash } from '../http/proxy/upstreamPlatformFlash.js'
 import {
   GROK_VISION_MODEL,
   GROK_VISION_UPSTREAM,

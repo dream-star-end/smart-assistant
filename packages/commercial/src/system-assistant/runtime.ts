@@ -7,7 +7,6 @@ import { SystemActionStore } from '@openclaude/storage'
 import { normalizeConfirmationOrigin } from '../auth/browserConfirmation.js'
 import type { QueryRunner } from '../db/queries.js'
 import { HttpError } from '../http/util.js'
-import { makeSystemActionsBrowserHandler } from './browserHttp.js'
 import { readPersonalConfirmationOrigin } from './personalConfirmationOrigin.js'
 import { currentSystemActionExecutor, persistSystemActionExecutor, recoverStoppedSystemActionExecutors } from './executorIdentity.js'
 import { SystemHelpGrantSigner, type SystemHelpIdentityScope } from './helpGrant.js'
@@ -19,7 +18,19 @@ import { loadProposalKeyringFromEnv, type ProposalKeyring } from './proposalKeyr
 import { SystemActionsService } from './service.js'
 import { resolveSystemActionWriteControls, type SystemActionWriteControls } from './writeControls.js'
 
+export interface SystemActionBrowserBinding {
+  service: SystemActionsService
+  jwtSecret: string | Uint8Array
+  firstPartyOrigin: string | null
+  /** Provided exclusively by the personal master. Has no request input. */
+  personalConfirmationOrigin?: () => Promise<string | null>
+  runner: QueryRunner
+}
+
 export interface OpenSystemActionsRuntimeDeps {
+  makeBrowserHandler(binding: SystemActionBrowserBinding): (
+    req: IncomingMessage, res: ServerResponse, signal?: AbortSignal,
+  ) => Promise<void>
   /** Explicit trusted host StateDirectory; never a user container volume or user request field. */
   stateParent: string
   registry: SystemOperationRegistry
@@ -147,7 +158,7 @@ export function openSystemActionsRuntime(deps: OpenSystemActionsRuntimeDeps): Sy
     } finally {
       catalogCursorSecret.fill(0)
     }
-    const browser = makeSystemActionsBrowserHandler({
+    const browser = deps.makeBrowserHandler({
       service, runner: deps.runner, jwtSecret: deps.jwtSecret, firstPartyOrigin: origin,
       ...(deps.isSelfhost === true && deps.flavor === 'dogfood'
         ? { personalConfirmationOrigin: readPersonalConfirmationOrigin } : {}),

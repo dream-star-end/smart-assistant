@@ -21,12 +21,12 @@ import { lchown, lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type Docker from "dockerode";
 import {
+  RUNTIME_CHANNEL_LABEL_KEY,
   V3_MANAGED_LABEL_KEY,
   V3_UID_LABEL_KEY,
   type V3VolumeRole,
   volumeNameForChannel,
-} from "../agent-sandbox/v3supervisor.js";
-import { RUNTIME_CHANNEL_LABEL_KEY } from "../compute-pool/containerService.js";
+} from "../types/agentVolumeNames.js";
 import { query } from "../db/queries.js";
 import { withAudit } from "./audit.js";
 import { normUid } from "./channelState.js";

@@ -6,24 +6,26 @@
 //   3. deleteRemoteCodexContainerAuth: 非数字 containerId → silent noop (与本地 remove 一致)
 //   4. deleteRemoteCodexContainerAuth: 数字 containerId → deleteFile 被以正确 path 调用
 //
-// **测试策略**:不 mock nodeAgentClient(node:test 不带 module mock loader);
-// 改成"传入 fake target,断言 client putFile 因测试探针抛出 / 拦截 RPC"。
-// 实测做法:暴露内部纯函数 resolveRemotePath 是更简洁的方式 —— 但为了不破坏
-// 模块封装,这里通过传入特殊 target 触发后续 rpcCall 路径错误,然后断言
-// 错误类型(说明 path validation 已通过)即可。
-//
-// 实际上此模块功能简单,**最有价值**的单测是 containerId regex guard,纯逻辑、
-// 抛错路径,不依赖 net。其余覆盖在 codexAccountActor.test.ts 端到端 + Go
-// node-agent files_test.go 的 PUT chown 路径。
+// 显式将 node-agent 文件端口注入下层，保留 guard 与真实 RPC 拒绝测试。
+// 另外验证上层绑定只使用本次取得的 host，成功/失败均清理临时材料。
 
 import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  putRemoteCodexContainerAuth,
-  deleteRemoteCodexContainerAuth,
+  putRemoteCodexContainerAuth as putAuth,
+  deleteRemoteCodexContainerAuth as removeAuth,
 } from "../codex-auth/remoteCodexAuth.js";
-import type { NodeAgentTarget } from "../compute-pool/nodeAgentClient.js";
+import { type NodeAgentTarget, putFile, deleteFile } from "../compute-pool/nodeAgentClient.js";
+import { bindCodexContainerFiles } from "../compute-pool/codexContainerFiles.js";
+import { DEFAULT_V3_CODEX_CONTAINER_DIR } from "../codex-auth/constants.js";
+
+function putRemoteCodexContainerAuth(target: NodeAgentTarget, id: string, token: string, at: string) {
+  return putAuth(target, id, token, at, putFile);
+}
+function deleteRemoteCodexContainerAuth(target: NodeAgentTarget, id: string) {
+  return removeAuth(target, id, deleteFile);
+}
 
 // 一个明显无效的 target;只要 path validation 不通过就根本走不到 rpcCall。
 const fakeTarget = {
@@ -94,4 +96,50 @@ describe("remoteCodexAuth — containerId 输入校验 (client 第一道防线)"
       },
     );
   });
+});
+
+describe("remote container file ownership", () => {
+  for (const rejectWrite of [false, true]) {
+    it(`binds a fresh serviceable host and clears temporary buffers: failure=${rejectWrite}`, async () => {
+      const targets: NodeAgentTarget[] = [];
+      const writes: Buffer[] = [];
+      const failure = new Error("simulated file service unavailable");
+      const path = `${DEFAULT_V3_CODEX_CONTAINER_DIR}/7/auth.json`;
+      const io = bindCodexContainerFiles({
+        async resolve(id) {
+          if (id !== "selected") throw new Error("unserviceable");
+          const target = { ...fakeTarget, psk: Buffer.alloc(32, 7) };
+          targets.push(target);
+          return target;
+        },
+        async put(target, name, body, mode, uid, gid) {
+          assert.equal(target, targets[0]);
+          assert.equal(name, path);
+          assert.deepEqual([mode, uid, gid], [0o400, 1000, 1000]);
+          assert.ok(body.length > 0 && body.some(byte => byte !== 0));
+          writes.push(body);
+          if (rejectWrite) throw failure;
+        },
+        async remove(target, name) {
+          assert.equal(target, targets[1]);
+          assert.equal(name, path);
+          throw failure;
+        },
+      });
+      const write = io.putRemoteCodexAuthViaServiceableHost("selected", "7", "fixture", "2026-01-01T00:00:00Z");
+      if (rejectWrite) await assert.rejects(write, err => err === failure);
+      else await write;
+      assert.equal(writes.length, 1);
+      assert.ok(writes[0].every(byte => byte === 0));
+      assert.deepEqual(targets[0].psk, Buffer.alloc(32));
+      await assert.rejects(io.deleteRemoteCodexAuthViaServiceableHost("selected", "7"), err => err === failure);
+      assert.deepEqual(targets[1].psk, Buffer.alloc(32));
+      await assert.rejects(io.deleteRemoteCodexAuthViaServiceableHost("denied", "7"), /unserviceable/);
+      assert.equal(targets.length, 2);
+      assert.notEqual(targets[0], targets[1]);
+      await assert.rejects(io.putRemoteCodexAuthViaServiceableHost("selected", "../bad", "fixture", ""), /invalid containerId/);
+      assert.deepEqual(targets[2].psk, Buffer.alloc(32));
+      assert.equal(writes.length, 1);
+    });
+  }
 });

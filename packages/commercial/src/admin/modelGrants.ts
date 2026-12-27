@@ -44,7 +44,7 @@ import type { PoolClient } from 'pg'
 import { query, tx } from '../db/queries.js'
 import { writeAdminAudit } from './audit.js'
 import { isCc5TestModel, isBoxGptWebModel } from '@openclaude/protocol'
-import { isBoxGptWebAllowedUser, isCursorCredentialMember } from '../cursor/access.js'
+import { cursorGrantAllowed, isBoxGptWebAllowedUser } from '../cursor/access.js'
 
 /**
  * grant 写提交后收敛本进程 catalog 快照(epoch 已被 0144 的 trigger bump)。
@@ -59,7 +59,7 @@ import { isBoxGptWebAllowedUser, isCursorCredentialMember } from '../cursor/acce
  */
 async function convergeCatalogSnapshotAfterGrantWrite(): Promise<void> {
   try {
-    const { peekModelCatalogCache } = await import('../billing/modelCatalogRuntime.js')
+    const { peekModelCatalogCache } = await import('../configRegistry/catalogPublication.js')
     const cache = peekModelCatalogCache()
     if (!cache) return
     await cache.rebuild()
@@ -188,7 +188,7 @@ export async function addGrant(
     if (isBoxGptWebModel(mid) && !isBoxGptWebAllowedUser(uid)) {
       throw new GrantInvalidInputError('box_gpt_web_owner_only')
     }
-    if (modelR.rows[0]?.engine === 'cursor' && !isCursorCredentialMember(uid)) {
+    if (!cursorGrantAllowed(modelR.rows[0]?.engine, uid)) {
       throw new GrantInvalidInputError('cursor_credential_not_enabled')
     }
 

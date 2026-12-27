@@ -5,7 +5,7 @@
 
 import { getPool } from "../db/index.js";
 import { getRuntimeChannel } from "../configRegistry/runtimeChannel.js";
-import { getDesktopTunnelRegistry } from "../ws/desktopTunnelRegistry.js";
+import { hasAttachedDesktop } from "../desktop/tunnelAccess.js";
 import type { DispatchIdentity, RunningContainerEndpoint } from "./containerDispatchClient.js";
 import { isContainerStopFenced } from "./containerStopFence.js";
 
@@ -51,7 +51,7 @@ async function resolveBoundContainerEndpoint(
   if (!row) return { kind: "resolved", endpoint: null };
   const containerId = Number(row.id);
   if (row.runtime_kind === "desktop") {
-    if (row.state !== "active" || !getDesktopTunnelRegistry().get(containerId)) {
+    if (row.state !== "active" || !hasAttachedDesktop(containerId)) {
       return { kind: "resolved", endpoint: null };
     }
     return {

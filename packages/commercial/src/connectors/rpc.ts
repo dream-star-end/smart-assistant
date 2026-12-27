@@ -51,7 +51,7 @@ import { ConnectorError, toConnectorError } from './errors.js'
 import {
   evaluateConnectorWritePolicy,
   type ConnectorActionPolicyEvaluator,
-} from '../pendingDecisions/connectorActionPolicy.js'
+} from './writePolicy.js'
 import {
   beginExecute,
   finalizeExecute,

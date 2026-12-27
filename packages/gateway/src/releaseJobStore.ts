@@ -254,3 +254,10 @@ export function parseReleaseJobOutput(text: string): ReleaseJob | null {
     return null
   }
 }
+
+export function readPublicReleaseJob(id: string, dir = defaultReleaseJobDir()): PublicReleaseJob | null {
+  const job = readReleaseJob(dir, id)
+  return job ? publicReleaseJob(job) : null
+}
+
+export const releaseStatusReader = Object.freeze({ isReleaseJobId, readPublicReleaseJob })

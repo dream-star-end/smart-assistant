@@ -84,6 +84,25 @@ export function setPatrolExecutionHandler(handler: PatrolExecutionHandler | null
   _patrolHandler = handler
 }
 
+/**
+ * The HTTP entry is process-wide but each listener owns only its own binding.
+ * A draining listener must not clear the replacement listener's handler.
+ */
+export function bindPatrolExecution() {
+  let owned: PatrolExecutionHandler | null = null
+  return {
+    setPatrolExecutionHandler(handler: PatrolExecutionHandler) {
+      // Give each generation a distinct identity even when a callback is reused.
+      owned = (job) => handler(job)
+      setPatrolExecutionHandler(owned)
+    },
+    stop() {
+      if (owned && _patrolHandler === owned) setPatrolExecutionHandler(null)
+      owned = null
+    },
+  }
+}
+
 export function enqueuePatrolExecution(job: PatrolExecutionJob): void {
   const handler = _patrolHandler
   if (!handler) return

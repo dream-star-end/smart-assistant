@@ -34,8 +34,8 @@ import type {
 import { resolveEvidenceGrade } from "@openclaude/protocol/research";
 import type { PrepareSearchEmbedding } from "../openai/platformSkillEmbedding.js";
 import { getLiteratureConfig } from "../providers/literatureConfigRead.js";
-import { type ResearchSecrets, getResearchSecrets } from "../admin/researchConfig.js";
-import { type ResearchConfigPublic, getResearchConfigPublic } from "../db/researchConfigRead.js";
+import { type ResearchSecrets, readResearchSecrets } from "../crypto/researchSecrets.js";
+import { type ResearchConfigPublic, getResearchConfigPublic, readResearchConfigRow } from "../db/researchConfigRead.js";
 import {
   ContainerIdentityError,
   type ContainerIdentityRepo,
@@ -293,7 +293,7 @@ function sendErr(
 export function makeResearchProxyHandler(deps: ResearchProxyDeps): ResearchProxyHandler {
   const limiter = deps.limiter ?? makePerContainerLimiter();
   const readConfig = deps.readConfig ?? getResearchConfigPublic;
-  const readSecrets = deps.readSecrets ?? getResearchSecrets;
+  const readSecrets = deps.readSecrets ?? (() => readResearchSecrets(readResearchConfigRow));
   const now = deps.now ?? Date.now;
   const log = deps.log ?? (() => {});
   const store = resolveStore(deps.store);

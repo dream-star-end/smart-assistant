@@ -50,7 +50,7 @@ export function shouldStartCommercialScheduler(
     flavorIdentity: FlavorIdentity;
     runtimeChannel: string;
     paymentEnabled?: boolean;
-    env?: NodeJS.ProcessEnv;
+    env: NodeJS.ProcessEnv;
     /**
      * Explicit ConfigRegistry value for `SCHEDULER_CONFIG_KEYS[scheduler]` (DB override or env),
      * `undefined` while unset. When omitted, the matching `OC_SCHEDULER_*_ENABLED` env key is parsed.
@@ -58,7 +58,7 @@ export function shouldStartCommercialScheduler(
     explicit?: boolean;
   },
 ): boolean {
-  const env = args.env ?? process.env;
+  const { env } = args;
   // OCV5-1166: an explicit per-scheduler config is authoritative; while unset the legacy
   // flavor-derived value applies (selfhost skips unless OC_SELFHOST_RUN_COMMERCIAL_SCHEDULERS=1).
   const selfhostSkips = isSelfhostFlavor(args.flavorIdentity) && env.OC_SELFHOST_RUN_COMMERCIAL_SCHEDULERS !== "1";

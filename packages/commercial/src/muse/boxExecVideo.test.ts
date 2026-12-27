@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, it } from 'node:test'
 
+import { createMuseBoxExecRunner } from './boxExecBinding.js'
 import type { BoxCcExecRequest } from '@openclaude/gateway'
 
 import {
@@ -16,7 +17,6 @@ import {
   applyChunk,
   boxExecDeadlineMs,
   canRouteToBoxExec,
-  createMuseBoxExecRunner,
   downloadRelayFile,
   isStaleBoxExecTransport,
   isTransientBoxExecReadError,

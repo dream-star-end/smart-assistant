@@ -46,13 +46,8 @@ import {
 import { ALLOWED_INBOUND_MODELS } from './contracts/inboundModels.js'
 import type { CronJob } from './cron.js'
 import { USER_PROFILE_INJECT_MAX_CHARS } from './contracts/platformPrompt.js'
-import { buildMemoryContextView } from './contextFacade.js'
-export {
-  _runAutoDreamModel,
-  _runAutoDreamOptimizerModel,
-  _hydrateAutoDreamOptimizerProposals,
-  type HydrateAutoDreamOptimizerProposalsInput,
-} from './autoDreamRunner.js'
+import type { buildMemoryContextView } from './contextFacade.js'
+export type { HydrateAutoDreamOptimizerProposalsInput } from './autoDreamRunner.js'
 import type { AutoDreamAuditDataset, AutoDreamOptimizerProposal } from './autoDreamOptimizer.js'
 import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import type { AutoDreamOptimizerPolicy } from './autoDreamPolicy.js'
@@ -61,6 +56,7 @@ import type { LocalExecutionPort } from './contracts/gatewayPorts.js'
 import type { GatewayHostPort as Gateway } from './contracts/gatewayHostPort.js'
 
 export interface AgentHandlersHost {
+  readonly readMemoryContext: typeof buildMemoryContextView
   _localExecution: LocalExecutionPort
   _getAgentsConfig: Gateway['_getAgentsConfig']
   _getAgentsConfigUserView: Gateway['_getAgentsConfigUserView']
@@ -763,7 +759,7 @@ export async function handleMemoryContext(
 ): Promise<void> {
   if (isHiddenSystemAgentId(agentId)) return this.sendError(res, 404, 'agent not found')
   if (req.method !== 'GET') return this.sendError(res, 405, 'method not allowed')
-  this.sendJson(res, 200, await buildMemoryContextView(agentId))
+  this.sendJson(res, 200, await this.readMemoryContext(agentId))
 }
 
 // GET /api/agents/:id/auto-dream-report → sanitized latest result/progress.

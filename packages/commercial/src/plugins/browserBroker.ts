@@ -10,7 +10,9 @@
 import { randomBytes } from 'node:crypto'
 import { timingSafeBufEqual } from '../crypto/digest.js'
 import { chmod, chown, lstat, mkdir, realpath, rm } from 'node:fs/promises'
-import { type Server, type Socket, createConnection, createServer, isIP } from 'node:net'
+import type { Socket } from 'node:net'
+import { parseIpLiteral } from '../transport/ipLiteral.js'
+import { closeServer, connectPinnedIpv4, createBrokerSocket, listen } from '../transport/pluginSockets.js'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import type { ManagedBrowserPinnedOrigin } from './browserRuntime.js'
@@ -148,21 +150,6 @@ function parseAuthFrame(frame: Buffer): { token: string; host: string; port: num
   return { token: object.token, host: object.host, port: Number(object.port) }
 }
 
-function listen(server: Server, socketPath: string): Promise<void> {
-  return new Promise((resolveListen, reject) => {
-    const onError = (error: Error) => reject(error)
-    server.once('error', onError)
-    server.listen(socketPath, () => {
-      server.off('error', onError)
-      resolveListen()
-    })
-  })
-}
-
-function closeServer(server: Server): Promise<void> {
-  return new Promise((resolveClose) => server.close(() => resolveClose()))
-}
-
 export async function createManagedBrowserTlsBroker(args: {
   root: string
   invocationId: string
@@ -184,7 +171,7 @@ export async function createManagedBrowserTlsBroker(args: {
     if (
       pins.has(key) ||
       pin.family !== 4 ||
-      isIP(pin.ip) !== 4 ||
+      parseIpLiteral(pin.ip)?.family !== 4 ||
       pin.hostname !== pin.hostname.toLowerCase() ||
       pin.port < 1 ||
       pin.port > 65_535
@@ -208,7 +195,7 @@ export async function createManagedBrowserTlsBroker(args: {
   let closed = false
   const sockets = new Set<Socket>()
 
-  const server = createServer((client) => {
+  const server = createBrokerSocket((client) => {
     acceptedConnections++
     if (
       closing ||
@@ -259,7 +246,7 @@ export async function createManagedBrowserTlsBroker(args: {
       if (!pin) return finish()
       const remainder = auth.subarray(expectedLength + 4)
       auth = Buffer.alloc(0)
-      const target = createConnection({ host: pin.ip, port: pin.port, family: 4 })
+      const target = connectPinnedIpv4(pin.ip, pin.port)
       upstream = target
       sockets.add(target)
       target.setTimeout(limits.idleTimeoutMs, finish)

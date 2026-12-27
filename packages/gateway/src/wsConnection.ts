@@ -13,7 +13,7 @@ import { getUserError, isClientMessageId, SESSION_COMPACT_IN_PROGRESS, takeSyste
 import { isReservedToolBrokerFrame, isToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import { WebSocket } from 'ws'
 import { outboundRingSizeBytes } from './metrics.js'
-import { type SessionLifecycleHost, compactSession } from './sessionLifecycle.js'
+import type { SessionRegistryPort } from './contracts/sessionRegistryPort.js'
 import type { AgentSession } from './sessionTypes.js'
 import { type AutoResumeFromHelloPeers, autoResumeFromHello } from './wsAutoResume.js'
 import {
@@ -93,6 +93,20 @@ export {
 }
 
 const MODEL_SWITCH_MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:\/-]{0,127}$/
+
+function compactFromSocket(host: WsConnectionHost, ws: WebSocket, frame: Record<string, unknown>) {
+  const sessions = host.sessions
+  return handleControlSessionCompactFrame({
+    ws,
+    userId: host.getWsUserId(ws),
+    frame,
+    sessions,
+    compactImpl: (session, request) => sessions.compactManualSession(session, request),
+    clientsByPeer: host.clientsByPeer,
+    sendStampedSessionFrame: (sk, pk, f) => host._sendStampedSessionFrame(sk, pk, f),
+    log: host.log,
+  })
+}
 
 // ───────── WS ─────────
 export function handleWsConnection(
@@ -310,15 +324,7 @@ export function handleWsConnection(
           reply({ ...failure, status: 'failed' })
         }
       } else if (isControlSessionCompactFrame(rawFrame)) {
-        await handleControlSessionCompactFrame({
-          ws,
-          userId: this.getWsUserId(ws),
-          frame: rawFrame,
-          sessions: this.sessions,
-          clientsByPeer: this.clientsByPeer,
-          sendStampedSessionFrame: (sk, pk, f) => this._sendStampedSessionFrame(sk, pk, f),
-          log: this.log,
-        })
+        await compactFromSocket(this, ws, rawFrame)
       }
     } catch (err: unknown) {
       // Only structured, known pre-start rejections are safe to publish.
@@ -394,7 +400,7 @@ export async function handleControlSessionCompactFrame(deps: {
     info(msg: string, meta?: Record<string, unknown>): void
     error(msg: string, meta?: Record<string, unknown>, err?: unknown): void
   }
-  compactImpl?: typeof compactSession
+  compactImpl: SessionRegistryPort['compactManualSession']
 }): Promise<void> {
   const { ws, userId, frame, sessions, clientsByPeer, sendStampedSessionFrame, log } = deps
   const rawSessionKey = typeof frame.sessionKey === 'string' ? frame.sessionKey.trim() : ''
@@ -548,13 +554,8 @@ export async function handleControlSessionCompactFrame(deps: {
   }
 
   log.info('compact session', { sessionKey, engine: session.providerTag, requestId: rawRequestId })
-  const runCompact = deps.compactImpl ?? compactSession
   try {
-    const outcome = await runCompact.call(
-      sessions as unknown as SessionLifecycleHost,
-      session,
-      { instructions: rawInstructions, requestId: rawRequestId },
-    )
+    const outcome = await deps.compactImpl(session, { instructions: rawInstructions, requestId: rawRequestId })
     if (outcome.ok && outcome.strategy) {
       const compactedFrame = {
         type: 'sys.context_compacted' as const,

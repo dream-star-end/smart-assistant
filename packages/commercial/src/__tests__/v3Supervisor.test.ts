@@ -18,11 +18,12 @@
  *   - 容器内 entrypoint scrub 行为(3A 测试已覆盖)
  */
 
-import { describe, test, beforeEach, before, after } from "node:test";
+import { BaselineServer } from "../compute-pool/baselineServer.js";
+import { describe, test, beforeEach, before, after, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { chmodSync, chownSync, existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, readFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join as pathJoin } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -36,6 +37,7 @@ import {
 } from "../agent-sandbox/v3supervisor/cc5ReleaseCleanup.js";
 import {
   V5_QMD_MODEL_CONTAINER_MOUNT,
+  resolveOptionalQmdModelHostDir,
   assembleProvisionContainerBinds,
 } from "../agent-sandbox/v3supervisor/mountsAndVolumes.js";
 import {
@@ -794,6 +796,20 @@ describe("resolveV5CursorAuthMount", () => {
 //  provisionV3Container — happy path 全契约
 // ───────────────────────────────────────────────────────────────────────
 
+// The optional host model may already be installed on a developer machine.
+// Set a real, canonical directory so exact bind assertions never depend on it.
+function pinQmdModel(t: TestContext): string {
+  const previous = process.env.OPENCLAUDE_QMD_MODEL_DIR;
+  const dir = mkdtempSync(pathJoin(realpathSync(tmpdir()), "v3-qmd-fixture-"));
+  t.after(() => {
+    if (previous === undefined) Reflect.deleteProperty(process.env, "OPENCLAUDE_QMD_MODEL_DIR");
+    else process.env.OPENCLAUDE_QMD_MODEL_DIR = previous;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.OPENCLAUDE_QMD_MODEL_DIR = dir;
+  return dir;
+}
+
 describe("provisionV3Container", () => {
   let pool: FakePool;
   // 基线 fail-closed 默认启用;这些 happy-path 测试不关心基线内容,设 OPTIONAL 降级
@@ -818,7 +834,8 @@ describe("provisionV3Container", () => {
     pool = new FakePool();
   });
 
-  test("docker createContainer 参数符合 §9.3 全部硬约束", async () => {
+  test("docker createContainer 参数符合 §9.3 全部硬约束", async (t) => {
+    const qmdDir = pinQmdModel(t);
     const { docker, captured } = makeDocker();
     const SECRET = "a".repeat(64);
     const IP = "172.30.5.42";
@@ -951,6 +968,10 @@ describe("provisionV3Container", () => {
       "/var/lib/openclaude-v3/codex-container-auth:/run/oc/codex-auth:ro",
       // V3_SSH_RUN_ROOT_HOST/u<uid> + V3_SSH_RUN_CONTAINER_MOUNT(常量未 export,literal)
       "/run/ccb-ssh/u777:/run/ccb-ssh:ro",
+      `${qmdDir}:/run/oc/qmd-e5:ro`,
+    ]);
+    assert.deepEqual((opts.Env ?? []).filter((x) => x.startsWith("OPENCLAUDE_QMD_MODEL_DIR=")), [
+      "OPENCLAUDE_QMD_MODEL_DIR=/run/oc/qmd-e5",
     ]);
 
     // restart no
@@ -3491,6 +3512,29 @@ describe("lookupContainerUserRole", () => {
   });
 });
 
+describe("compute baseline must revalidate before every publication", () => {
+  test("invalid path never publishes an initial version", async () => {
+    const server = new BaselineServer({ baselineDir: "not-absolute", resolveCcbBaselineMounts });
+    await assert.rejects(server.rebuildNow(), /failed security validation/);
+    assert.equal(server.getVersion(), "");
+  });
+
+  test("a missing manifest skill keeps the last verified version", async (t) => {
+    const baseline = makeFakeBaseline();
+    if (!baseline) return t.skip("baseline leaves must be root owned");
+    try {
+      const server = new BaselineServer({ baselineDir: baseline.dir, resolveCcbBaselineMounts });
+      const first = await server.rebuildNow();
+      assert.match(first, /^sha256:[a-f0-9]{64}$/);
+      rmSync(pathJoin(baseline.dir, "skills", V3_CCB_BASELINE_SKILL_NAMES[0]!, "SKILL.md"));
+      await assert.rejects(server.rebuildNow(), /failed security validation/);
+      assert.equal(server.getVersion(), first);
+    } finally {
+      baseline.cleanup();
+    }
+  });
+});
+
 describe("resolveCcbBaselineMounts", () => {
   // R3 codex HIGH#2 防回归:PR3 加基线 skill 时,新目录必须真的存在于仓库里
   // (不是只 manifest 数组加了名字,但 ccb-baseline/skills/<name>/ 目录漏 git-track)。
@@ -3897,7 +3941,8 @@ describe("provisionV3Container — CCB baseline 挂载分支", () => {
     assert.equal(captured.containersCreated.length, 0);
   });
 
-  test("baseline 缺失 + OC_V3_CCB_BASELINE_OPTIONAL=1 → warn 并继续(7 条 Binds:5 volume + codex-auth + ssh,无 baseline ro)", async () => {
+  test("baseline 缺失 + OC_V3_CCB_BASELINE_OPTIONAL=1 → warn 并继续(8 条 Binds:5 volume + codex-auth + ssh + QMD,无 baseline ro)", async (t) => {
+    const qmdDir = pinQmdModel(t);
     process.env.OC_V3_CCB_BASELINE_OPTIONAL = "1";
     const { docker, captured } = makeDocker();
     await provisionV3Container(
@@ -3922,10 +3967,15 @@ describe("provisionV3Container — CCB baseline 挂载分支", () => {
       `oc-v3-userconfig-u124:${V3_USER_CONFIG_MOUNT}:rw`,
       "/var/lib/openclaude-v3/codex-container-auth:/run/oc/codex-auth:ro",
       "/run/ccb-ssh/u124:/run/ccb-ssh:ro",
+      `${qmdDir}:/run/oc/qmd-e5:ro`,
+    ]);
+    assert.deepEqual((opts.Env ?? []).filter((x) => x.startsWith("OPENCLAUDE_QMD_MODEL_DIR=")), [
+      "OPENCLAUDE_QMD_MODEL_DIR=/run/oc/qmd-e5",
     ]);
   });
 
-  test("(root only) baseline 齐全 → 10 条 Binds(5 volume + codex-auth + ssh + AGENTS.md + CLAUDE.md + skills 父目录)", async () => {
+  test("(root only) baseline 齐全 → 11 条 Binds(5 volume + codex-auth + ssh + AGENTS.md + CLAUDE.md + skills 父目录 + QMD)", async (t) => {
+    const qmdDir = pinQmdModel(t);
     const b = makeFakeBaseline();
     if (!b) return; // 非 root 跳过
     try {
@@ -3956,6 +4006,10 @@ describe("provisionV3Container — CCB baseline 挂载分支", () => {
         // 挂 skills/ 整目录;父目录 ro 一次性覆盖所有基线 skill,
         // 新增基线 skill 不改这里,只加一条 V3_CCB_BASELINE_SKILL_NAMES 即可。
         `${pathJoin(b.dir, "skills")}:${V3_CONFIG_TMPFS_PATH}/skills:ro`,
+        `${qmdDir}:/run/oc/qmd-e5:ro`,
+      ]);
+      assert.deepEqual((opts.Env ?? []).filter((x) => x.startsWith("OPENCLAUDE_QMD_MODEL_DIR=")), [
+        "OPENCLAUDE_QMD_MODEL_DIR=/run/oc/qmd-e5",
       ]);
     } finally {
       b.cleanup();
@@ -5085,6 +5139,17 @@ describe("cc5 fresh container supervisor boundary", () => {
 });
 
 describe("OCV5-1529: qmd-e5 container mount avoids read-only /opt/openclaude parent", () => {
+  test("no QMD mount when neither the configured nor default host directory exists", () => {
+    const checked: string[] = [];
+    assert.equal(resolveOptionalQmdModelHostDir({
+      lstat(path) { checked.push(path); throw new Error("absent"); },
+      realpath: () => assert.fail("absent directory"),
+      readdir: () => assert.fail("absent directory"),
+      readUtf8: () => assert.fail("absent directory"),
+    }, "/missing/qmd"), null);
+    assert.deepEqual(checked, ["/missing/qmd", "/opt/openclaude/models/qmd-e5"]);
+  });
+
   test("V5_QMD_MODEL_CONTAINER_MOUNT sits under writable /run/oc, never under ro /opt/openclaude or /run/oc/platform", () => {
     assert.equal(V5_QMD_MODEL_CONTAINER_MOUNT, "/run/oc/qmd-e5");
     assert.ok(!V5_QMD_MODEL_CONTAINER_MOUNT.startsWith("/opt/openclaude/"));

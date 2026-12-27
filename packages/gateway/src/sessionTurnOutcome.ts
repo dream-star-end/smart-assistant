@@ -335,3 +335,32 @@ export function persistServerAuthoredTurnOutcome(args: {
       return 'dropped'
     })
 }
+
+/** Close a PG-active queue turn after a gateway/container restart without ever re-running it. */
+export async function persistInterruptedPromptQueueTurn(args: {
+  sessionKey: string
+  peerId: string
+  agentId: string
+  userId: string
+  turnIndex: number
+  turnKey: string
+  clientMessageId: string
+}): Promise<void> {
+  const outcome = await persistServerAuthoredTurnOutcome({
+    sessionKey: args.sessionKey,
+    peerId: args.peerId,
+    agentId: args.agentId,
+    userId: args.userId,
+    turnIndex: args.turnIndex,
+    turnKey: args.turnKey,
+    clientMessageId: args.clientMessageId,
+    text: '运行环境重启，本轮已安全中断并自动免单，请重新发送。',
+    status: 'interrupted',
+    errorCode: 'SERVICE_RESTART',
+    errorDetail: 'prompt queue active turn recovered after gateway restart',
+    waiveReason: 'no_response',
+  })
+  if (outcome === 'dropped' || outcome === 'skipped') {
+    throw new Error(`prompt queue restart tape was not retained (${outcome})`)
+  }
+}

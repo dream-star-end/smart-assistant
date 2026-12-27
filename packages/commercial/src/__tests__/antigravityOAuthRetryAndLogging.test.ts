@@ -278,6 +278,7 @@ describe('AntigravityAdmissionError preserves underlying cause and diagnostic su
     try {
       await admitAntigravityTurn(args, {
         clientSecret: 'GOCSPX-test',
+        mintRoute: async () => assert.fail('a failed grant must never reach the route store'),
         pick: fakePick([1n]),
         modelCoolingUntil: async () => null,
         mintLimited: (async () => {
@@ -309,6 +310,7 @@ describe('AntigravityAdmissionError preserves underlying cause and diagnostic su
     try {
       await admitAntigravityTurn(args, {
         clientSecret: 'GOCSPX-test',
+        mintRoute: async () => assert.fail('a failed grant must never reach the route store'),
         pick: fakePick([1n, 2n]),
         modelCoolingUntil: async () => null,
         mintLimited: (async () => {

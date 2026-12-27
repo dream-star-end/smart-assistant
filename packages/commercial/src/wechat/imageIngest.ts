@@ -15,7 +15,7 @@ import {
   type DecryptedWechatMedia,
   type WechatImageAttachment,
   type WechatMediaAttachment,
-} from "@openclaude/channel-wechat";
+} from "@openclaude/channel-wechat/content";
 import type { UserMediaLocation } from "../agent-sandbox/userMedia.js";
 
 const CONTAINER_UPLOADS_DIR = "/home/agent/.openclaude/uploads";

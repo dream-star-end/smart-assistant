@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { createBoxReplayRecoveryWriter as sharedRecoveryWriter } from "../http/proxy/boxReplayStorage.js";
 import { createBoxReplayReader, createBoxReplayRecoveryWriter,
   createBoxReplayWriter } from "./boxReplaySetup.js";
 
@@ -102,4 +103,26 @@ test("an OC_BOX_REPLAY_DIR that is not a clean absolute path is no directory", a
     assert.ok(createBoxReplayWriter(true, path.join(state, "platform"), { OC_BOX_REPLAY_DIR: "" }));
     assert.deepEqual(await readdir(state), ["box-replay-messages"]);
   } finally { await rm(state, { recursive: true, force: true }); }
+});
+
+test("master and egress recover only into a pre-existing private store, never a dangling link", async () => {
+  assert.equal(createBoxReplayRecoveryWriter, sharedRecoveryWriter);
+  const state = await mkdtemp(path.join(tmpdir(), "box-disabled-"));
+  const directory = path.join(state, "capsules");
+  const env = { OC_BOX_REPLAY_DIR: directory };
+  try {
+    assert.equal(sharedRecoveryWriter(undefined, env), undefined);
+    assert.deepEqual(await readdir(state), []);
+    await symlink(path.join(state, "missing"), directory);
+    assert.throws(() => sharedRecoveryWriter(undefined, env), /BOX_REPLAY_STATE_DIR_INVALID/);
+    assert.deepEqual(await readdir(state), ["capsules"]);
+    await unlink(directory);
+    await mkdir(directory, { mode: 0o700 });
+    assert.equal(typeof sharedRecoveryWriter(undefined, env), "function");
+    await rm(directory, { recursive: true });
+    assert.equal(createBoxReplayRecoveryWriter(undefined, env), undefined);
+    assert.deepEqual(await readdir(state), []);
+  } finally {
+    await rm(state, { recursive: true, force: true });
+  }
 });

@@ -1,6 +1,7 @@
 /** Real master authorization, private runner, OAuth admission, Gemini encoder,
  * stream parser and slot accounting. PG, upstream transport and ledger I/O are
  * synthetic; no live subscription or user data. */
+import { makeGrokRunner } from '../grok/application.js'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
 import { afterEach, test } from 'node:test'
@@ -18,7 +19,7 @@ import { CAPABILITY_SCHEMA_VERSION, ModelCatalogSnapshot } from '../billing/mode
 import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
 import { PricingCache } from '../billing/pricing.js'
 import { resetPool, setPoolOverride } from '../db/index.js'
-import { makeGrokRunner } from '../grok/visionProxy.js'
+
 import { PUBLIC_VISION_AUTHZ } from './helpers/grokVisionFixtures.js'
 
 const helium = 'antigravity-gemini-helium'

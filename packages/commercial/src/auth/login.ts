@@ -30,7 +30,7 @@
 import { rotationGraceSeconds } from "../configRegistry/loginSettings.js";
 import { z } from "zod";
 import { query, tx } from "../db/queries.js";
-import { getBalanceBreakdown } from "../billing/spend.js";
+import { getBalanceBreakdown } from "../db/balanceBreakdown.js";
 import { ensureFreeSubscription } from "../billing/subscription.js";
 import { hashPassword, verifyPassword } from "./passwords.js";
 import { signAccess, issueRefresh, refreshTokenHash, REFRESH_TOKEN_TTL_SECONDS } from "./jwt.js";

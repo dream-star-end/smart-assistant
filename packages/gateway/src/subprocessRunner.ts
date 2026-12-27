@@ -27,7 +27,7 @@ import {
   shutdownTimeoutMs as runnerShutdownTimeoutMs,
 } from './processGroupShutdown.js'
 import { relocateCcbJsonlToCwd, relocateCcbJsonlToCwdManaged } from './engine/ccbTranscriptRelocate.js'
-import { prepareLaneToolContext, type RemoteToolContext } from './subprocess/remoteToolContext.js'
+import { prepareLaneToolContext, type RemoteToolContext } from './engine/runner/remoteToolContext.js'
 import { projectCcbMcpAvailability } from './ccbMcpAvailability.js'
 import { buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
@@ -91,7 +91,7 @@ import {
   buildRunnerHarnessCliArgs,
   isCcbAdvisorHermeticProfile,
   resolveFinalizedProviderEnv,
-} from './subprocess/spawnEnvBuilder.js'
+} from './engine/runner/spawnEnvBuilder.js'
 import {
   _isOfficialClaudeAbortResult,
   extractNewlineDelimitedLines,
@@ -100,7 +100,7 @@ import {
   writeControlPermissionResponse,
   writeInlineDelegateUserMessage,
   writeTurnStdinLineOrDestroy,
-} from './subprocess/stdioLineFraming.js'
+} from './engine/runner/stdioLineFraming.js'
 import {
   RUNNER_BACKOFF_BASE_MS,
   RUNNER_BACKOFF_MAX_MS,
@@ -115,7 +115,7 @@ import {
   drainProcessGroupWithBoundedSigkill,
   evaluateStderrDataChunk,
   type RunnerExitInfo,
-} from './subprocess/processGroupSupervisor.js'
+} from './engine/runner/processGroupSupervisor.js'
 export {
   _officialCcProxyLane,
   _buildCcbServiceTierEnv,

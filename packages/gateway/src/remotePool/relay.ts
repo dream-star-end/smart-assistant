@@ -4,7 +4,7 @@
  * maintains per-turn `rawEvidenceDigest`, normalizes usage into `RemoteReceiptV4`, and exposes `idle`.
  */
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { equalWireBytes, wireBytesSha256 } from '../transportIntegrity.js'
 import { EventEmitter } from 'node:events'
 import { closeSync, constants, fsyncSync, mkdirSync, openSync, writeFileSync } from 'node:fs'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -461,7 +461,7 @@ export class RemotePoolRelay {
     remotePoolNeed(
       typeof v.capability === 'string' &&
         /^[a-f0-9]{64}$/.test(v.capability) &&
-        timingSafeEqual(Buffer.from(v.capability), Buffer.from(b.capability)) &&
+        equalWireBytes(Buffer.from(v.capability), Buffer.from(b.capability)) &&
         v.operationId === b.operationId &&
         v.sessionKey === b.sessionKey &&
         v.uid === b.uid &&
@@ -758,7 +758,7 @@ export class RemotePoolRelay {
           const rawBytes = Buffer.from(row.rawB64, 'base64')
           remotePoolNeed(
             rawBytes.toString('base64') === row.rawB64 &&
-              createHash('sha256').update(rawBytes).digest('hex') === row.frameSha256,
+              wireBytesSha256(rawBytes) === row.frameSha256,
             'REMOTE_APP_STDOUT_HASH_MISMATCH',
           )
           void this.enqueueStateOp(() => this.processNativeStdout(row.frameSeq as number, rawBytes)).catch(

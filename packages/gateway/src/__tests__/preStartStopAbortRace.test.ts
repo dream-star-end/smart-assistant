@@ -40,7 +40,7 @@ const { isSessionAutoCompacting, markSessionCompacting, unmarkSessionCompacting 
 const { CcbAdapter } = await import('../engine/ccbAdapter.js')
 const { setV3MasterSinkSingleton } = await import('../v3MasterSink.js')
 const { handleTurnCancelIfQueued } = await import('../channelHandlers.js')
-const { resolveInboxTerminalAck, runDurableDispatchAdmission, isTurnDispatchLive } = await import('../turnDispatchInbox.js')
+const { channelDispatch, resolveInboxTerminalAck, runDurableDispatchAdmission, isTurnDispatchLive } = await import('../turnDispatchInbox.js')
 const { SafeUniversalOverflowRetryError } = await import('../sessionAutoCompact.js')
 import type { AgentSession } from '../sessionManager.js'
 import type { SessionStreamEvent } from '../engine/engineEvents.js'
@@ -289,6 +289,7 @@ describe('OCV5-934: pre-start & retry-backoff Stop durable convergence', () => {
       const cancel = async (attemptNo: number) => {
         let status = 0
         await handleTurnCancelIfQueued.call({
+          channelDispatch,
           readBody: async () => JSON.stringify({ ...dispatch, attemptNo }),
           sendJson: (_res: unknown, code: number) => { status = code },
         } as never, {} as never, {} as never)

@@ -1,3 +1,5 @@
+import { kmsKeySource } from "../configRegistry/bootSettings.js";
+
 /**
  * T-04 — KMS key 加载 / 清零 / 长度校验。
  *
@@ -30,8 +32,8 @@ export const KMS_KEY_BYTES = 32;
  *
  * 不会把 key 值回显进错误消息 —— 防止 secret 被 log 意外暴露。
  */
-export function loadKmsKey(env: NodeJS.ProcessEnv = process.env): Buffer {
-  const raw = env.OPENCLAUDE_KMS_KEY;
+export function loadKmsKey(env: NodeJS.ProcessEnv | undefined = undefined): Buffer {
+  const raw = kmsKeySource(env);
   if (!raw || raw.length === 0) {
     throw new KmsKeyError("OPENCLAUDE_KMS_KEY is not set");
   }

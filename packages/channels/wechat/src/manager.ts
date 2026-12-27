@@ -11,13 +11,12 @@
 // OC users binding two different WeChat accounts can never collide on
 // session keys (which would otherwise mix their conversations).
 //
-// Exposed via wechatChannelFactory() which returns a single ChannelAdapter
+// Wired by the package factory, which returns a single ChannelAdapter
 // that fronts the whole fanout.
 
 import type { ChannelAdapter, ChannelContext } from '@openclaude/plugin-sdk'
 import type { OutboundMessage } from '@openclaude/protocol'
 import type { WechatBinding } from '@openclaude/storage'
-import { listActiveWechatBindings } from '@openclaude/storage'
 import type { WechatImageAttachment } from './iLinkImage.js'
 import type { WechatMediaAttachment } from './iLinkMedia.js'
 import { WechatWorker, type InboundEvent } from './worker.js'
@@ -76,14 +75,18 @@ export interface WechatChannelConfig {
   onInboundOverride?: (evt: WechatInboundOverrideEvent) => Promise<unknown> | unknown
 }
 
+export interface WechatBindingStore {
+  readonly listActive: typeof import('@openclaude/storage').listActiveWechatBindings
+  readonly cursor: typeof import('@openclaude/storage').updateWechatBindingCursor
+  readonly status: typeof import('@openclaude/storage').updateWechatBindingStatus
+}
+
 const DEFAULT_RECONCILE_MS = 30_000
 
-export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdapter {
-  let ctx: ChannelContext | null = null
-  const workers = new Map<string, WechatWorker>() // key = userId (OC user)
-  let reconcileTimer: ReturnType<typeof setInterval> | null = null
-  let shuttingDown = false
-
+function createWechatSender(
+  context: () => ChannelContext | null,
+  workers: ReadonlyMap<string, WechatWorker>,
+) {
   // Dedup set for tool_use announcements. A streaming assistant turn may emit
   // the same tool_use block several times (partial=true then partial=false,
   // or a re-delivered OutboundMessage). Keys are
@@ -101,13 +104,83 @@ export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdap
     }
   }
 
+  return async function send(out: OutboundMessage) {
+    const ctx = context()
+    if (!ctx) return
+    // peer.id = "${ocUserId}:${wxSenderId}". Split on FIRST colon only —
+    // WeChat sender ids can (in principle) contain ':', so naive split(':')
+    // would truncate the senderId and break outbound routing.
+    const raw = String(out.peer?.id || '')
+    const colon = raw.indexOf(':')
+    const userId = colon > 0 ? raw.slice(0, colon) : ''
+    const senderId = colon > 0 ? raw.slice(colon + 1) : ''
+    if (!userId || !senderId) {
+      ctx.log.error(`[wechat] send: invalid peer.id=${out.peer?.id}`)
+      return
+    }
+    const w = workers.get(userId)
+    if (!w) {
+      ctx.log.error(`[wechat] send: no worker for user=${userId}`)
+      return
+    }
+
+    // Stream-friendly flattening: walk blocks in order, pushing *live*
+    // notifications so the user feels the bot working instead of waiting
+    // in silence for the final answer. Strategy:
+    //   - text  → accumulate into a buffer
+    //   - tool_use (finalized, partial=false) → flush accumulated text
+    //     first (preserving narrative order), then emit a one-line
+    //     friendly tool notice. We do NOT echo the tool input JSON or
+    //     the raw result; those are noise for WeChat users.
+    //   - tool_result / thinking → dropped (next turn's text carries the
+    //     conclusion).
+    // Deduped per (binding.userId + sender + blockId) so a streaming
+    // partial→final re-emit of the same tool_use doesn't announce twice.
+    const flushText = async (buf: string[]): Promise<void> => {
+      const clean = sanitizeForWechat(buf.join('')).trim()
+      buf.length = 0
+      if (!clean) return
+      for (const c of splitText(clean, 1800)) await w.sendText(senderId, c)
+    }
+    const textBuf: string[] = []
+    for (const b of out.blocks || []) {
+      if (b.kind === 'text' && b.text) {
+        textBuf.push(b.text)
+      } else if (b.kind === 'tool_use' && !b.partial) {
+        const dedupeKey = `${userId}:${senderId}:${b.blockId ?? `${b.toolName}:${textBuf.length}`}`
+        if (announcedTools.has(dedupeKey)) continue
+        announcedTools.add(dedupeKey)
+        announcedToolsGc()
+        await flushText(textBuf)
+        await w.sendText(senderId, `🔧 ${friendlyToolName(b.toolName)}`)
+      }
+    }
+    await flushText(textBuf)
+  }
+}
+
+// 扩展局部类型:ChannelAdapter 公共契约 + 仅 wechat 暴露的 isWorkerRunning
+// 内省方法(网关侧 duck-type 读取)。
+// Duck-typed introspection for the gateway's /api/wechat/binding GET.
+// DB 里 status=active 但 manager 没有 worker(比如 enabled=false 跳过了 init)
+// 时,让前端能显示"通道未启用,消息收不到"而不是假绿灯。
+// 不进 ChannelAdapter 公共契约 —— 网关侧用本地 type guard 读取。
+//
+// 2026-04-25 Codex IMPORTANT#3: 仅 workers.has() 不够 —— WechatWorker loop
+// 因 auth expire / getupdates 不可恢复 break 或 loop 内未捕获异常而退出时,
+// map entry 仍然在(只有 unbind/shutdown 才 delete),UI 会假绿灯。改成让
+// worker 自己汇报 running 状态,任一阶段停摆都会如实反映到 UI 红字提示。
+type WechatAdapter = ChannelAdapter & { isWorkerRunning(userId: string): boolean }
+
+export function createWechatChannel(progress: WechatBindingStore, cfg: WechatChannelConfig = {}): ChannelAdapter {
+  let ctx: ChannelContext | null = null
+  const workers = new Map<string, WechatWorker>() // key = userId (OC user)
+  let reconcileTimer: ReturnType<typeof setInterval> | null = null
+  let shuttingDown = false
+
   async function startWorkerFor(binding: WechatBinding): Promise<void> {
     if (!ctx) return
-    const w = new WechatWorker({
-      binding,
-      ctx,
-      onInbound: (evt) => handleInbound(evt),
-    })
+    const w = new WechatWorker({ binding, ctx, progress, onInbound: handleInbound })
     workers.set(binding.userId, w)
     w.start()
   }
@@ -130,11 +203,12 @@ export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdap
     if (!ctx || shuttingDown) return
     let active: WechatBinding[] = []
     try {
-      active = await listActiveWechatBindings()
+      active = await progress.listActive()
     } catch (err: any) {
       ctx.log.error(`[wechat] reconcile: list bindings failed: ${err?.message || err}`)
       return
     }
+    if (shuttingDown) return
     const activeIds = new Set(active.map((b) => b.userId))
 
     // Start newly added bindings
@@ -142,6 +216,7 @@ export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdap
       if (!workers.has(b.userId)) {
         ctx.log.info(`[wechat] starting worker for user=${b.userId} account=${b.accountId}`)
         await startWorkerFor(b)
+        if (shuttingDown) return
       } else {
         // Refresh in-memory snapshot (status / context_token catch-up)
         workers.get(b.userId)!.updateBinding(b)
@@ -158,9 +233,6 @@ export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdap
     }
   }
 
-  // 扩展局部类型:ChannelAdapter 公共契约 + 仅 wechat 暴露的 isWorkerRunning
-  // 内省方法(网关侧 duck-type 读取)。
-  type WechatAdapter = ChannelAdapter & { isWorkerRunning(userId: string): boolean }
   const adapter: WechatAdapter = {
     id: 'wechat',
     name: 'wechat',
@@ -169,6 +241,7 @@ export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdap
     async init(c) {
       ctx = c
       await reconcile()
+      if (shuttingDown) return
       const interval = cfg.reconcileIntervalMs ?? DEFAULT_RECONCILE_MS
       reconcileTimer = setInterval(() => {
         reconcile().catch((err) => c.log.error(`[wechat] reconcile err: ${err?.message || err}`))
@@ -177,58 +250,7 @@ export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdap
       c.log.info(`[wechat] manager initialized (${workers.size} active bindings)`)
     },
 
-    async send(out: OutboundMessage) {
-      if (!ctx) return
-      // peer.id = "${ocUserId}:${wxSenderId}". Split on FIRST colon only —
-      // WeChat sender ids can (in principle) contain ':', so naive split(':')
-      // would truncate the senderId and break outbound routing.
-      const raw = String(out.peer?.id || '')
-      const colon = raw.indexOf(':')
-      const userId = colon > 0 ? raw.slice(0, colon) : ''
-      const senderId = colon > 0 ? raw.slice(colon + 1) : ''
-      if (!userId || !senderId) {
-        ctx.log.error(`[wechat] send: invalid peer.id=${out.peer?.id}`)
-        return
-      }
-      const w = workers.get(userId)
-      if (!w) {
-        ctx.log.error(`[wechat] send: no worker for user=${userId}`)
-        return
-      }
-
-      // Stream-friendly flattening: walk blocks in order, pushing *live*
-      // notifications so the user feels the bot working instead of waiting
-      // in silence for the final answer. Strategy:
-      //   - text  → accumulate into a buffer
-      //   - tool_use (finalized, partial=false) → flush accumulated text
-      //     first (preserving narrative order), then emit a one-line
-      //     friendly tool notice. We do NOT echo the tool input JSON or
-      //     the raw result; those are noise for WeChat users.
-      //   - tool_result / thinking → dropped (next turn's text carries the
-      //     conclusion).
-      // Deduped per (binding.userId + sender + blockId) so a streaming
-      // partial→final re-emit of the same tool_use doesn't announce twice.
-      const flushText = async (buf: string[]): Promise<void> => {
-        const clean = sanitizeForWechat(buf.join('')).trim()
-        buf.length = 0
-        if (!clean) return
-        for (const c of splitText(clean, 1800)) await w.sendText(senderId, c)
-      }
-      const textBuf: string[] = []
-      for (const b of out.blocks || []) {
-        if (b.kind === 'text' && b.text) {
-          textBuf.push(b.text)
-        } else if (b.kind === 'tool_use' && !b.partial) {
-          const dedupeKey = `${userId}:${senderId}:${b.blockId ?? `${b.toolName}:${textBuf.length}`}`
-          if (announcedTools.has(dedupeKey)) continue
-          announcedTools.add(dedupeKey)
-          announcedToolsGc()
-          await flushText(textBuf)
-          await w.sendText(senderId, `🔧 ${friendlyToolName(b.toolName)}`)
-        }
-      }
-      await flushText(textBuf)
-    },
+    send: createWechatSender(() => ctx, workers),
 
     async shutdown() {
       shuttingDown = true
@@ -237,15 +259,6 @@ export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdap
       workers.clear()
     },
 
-    // Duck-typed introspection for the gateway's /api/wechat/binding GET.
-    // DB 里 status=active 但 manager 没有 worker(比如 enabled=false 跳过了 init)
-    // 时,让前端能显示"通道未启用,消息收不到"而不是假绿灯。
-    // 不进 ChannelAdapter 公共契约 —— 网关侧用本地 type guard 读取。
-    //
-    // 2026-04-25 Codex IMPORTANT#3: 仅 workers.has() 不够 —— WechatWorker loop
-    // 因 auth expire / getupdates 不可恢复 break 或 loop 内未捕获异常而退出时,
-    // map entry 仍然在(只有 unbind/shutdown 才 delete),UI 会假绿灯。改成让
-    // worker 自己汇报 running 状态,任一阶段停摆都会如实反映到 UI 红字提示。
     isWorkerRunning(userId: string): boolean {
       const w = workers.get(userId)
       return w !== undefined && w.isRunning()
@@ -258,7 +271,7 @@ export function wechatChannelFactory(cfg: WechatChannelConfig = {}): ChannelAdap
 }
 
 /**
- * Pure inbound router(P1.7 slice 7c)。Extracted from `wechatChannelFactory.handleInbound`
+ * Pure inbound router(P1.7 slice 7c)。Extracted from `createWechatChannel.handleInbound`
  * so the override-vs-dispatch routing logic can be unit-tested without standing
  * up a real `WechatWorker` long-poll loop.
  *

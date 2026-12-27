@@ -1,3 +1,4 @@
+import { grokRunMaxCost, makeGrokRunner, makeGrokVisionHandler } from '../grok/application.js'
 import assert from "node:assert/strict";
 import { beforeEach, describe, it } from "node:test";
 
@@ -18,10 +19,7 @@ import {
   GROK_VISION_MAX_IMAGE_BYTES,
   GROK_VISION_UPSTREAM,
   __resetGrokVisionRateState,
-  grokRunMaxCost,
   listAvailableDirectorModels,
-  makeGrokRunner,
-  makeGrokVisionHandler,
   textFromGrokVisionResponse,
   usageFromGrokVisionResponse,
 } from "../grok/visionProxy.js";

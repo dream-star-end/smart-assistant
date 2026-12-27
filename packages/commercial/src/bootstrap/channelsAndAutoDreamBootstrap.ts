@@ -485,7 +485,7 @@ export function createAutoDreamOptimizerRuntime(deps: {
         const callId = requireAutoDreamString(body, "callId", /^[0-9a-f-]{36}:\d{1,8}$/);
         const agentId = requireAutoDreamString(body, "agentId", /^[A-Za-z0-9_-]{1,64}$/);
         const model = requireAutoDreamString(body, "model", /^gpt-5\.6-terra$/);
-        const { getAutoDreamPolicy } = await import("../user/autoDream.js");
+        const { getAutoDreamPolicy } = await import("../autoDream/entitlementRuntime.js");
         const policy = await getAutoDreamPolicy(userId);
         if (!policy.enabled || policy.mode !== "optimizer_v2" || policy.modelId !== model) {
           throw new Error("AUTO_DREAM_INVALID_POLICY");
@@ -579,7 +579,7 @@ export function createAutoDreamOptimizerRuntime(deps: {
       if (path === AUTO_DREAM_OPTIMIZER_FINDINGS_PATH) {
         const runId = requireAutoDreamString(body, "runId", /^[0-9a-f-]{36}$/);
         const agentId = requireAutoDreamString(body, "agentId", /^[A-Za-z0-9_-]{1,64}$/);
-        const { getAutoDreamPolicy } = await import("../user/autoDream.js");
+        const { getAutoDreamPolicy } = await import("../autoDream/entitlementRuntime.js");
         const policy = await getAutoDreamPolicy(userId);
         if (!policy.enabled || policy.mode !== "optimizer_v2") {
           throw new Error("AUTO_DREAM_INVALID_POLICY");
@@ -707,8 +707,7 @@ export function createAutoDreamOptimizerRuntime(deps: {
   };
 }
 
-export function buildQqBotServiceAndReceivers(deps: {
-  qqConfig: QqBotConfig;
+interface InboundChannelDeps {
   bridgeSecret: string;
   dockerEnsureRunning: ResolveContainerEndpoint;
   pricing: PricingCache;
@@ -728,14 +727,20 @@ export function buildQqBotServiceAndReceivers(deps: {
     identity: { userId: number; containerId: number },
   ) => Promise<void>;
   userMediaResolver: ((userId: string) => Promise<UserMediaLocation>) | undefined;
-  ensureContainerEndpointReady: ((uid: bigint) => Promise<void>) | undefined;
   pushRemoteHostUpload: (args: {
     hostUuid: string;
     remotePath: string;
     content: Buffer;
   }) => Promise<void>;
   remoteControl?: ImRemoteControlHandler;
-}): {
+}
+
+interface QqServiceDeps extends InboundChannelDeps {
+  qqConfig: QqBotConfig;
+  ensureContainerEndpointReady: ((uid: bigint) => Promise<void>) | undefined;
+}
+
+export function buildQqBotServiceAndReceivers(deps: QqServiceDeps): {
   qqBotService: QqBotService;
   qqOutbound: ReturnType<typeof makeQqOutboundReceiver>;
   qqProactive: ReturnType<typeof makeQqProactiveReceiver>;
@@ -815,6 +820,7 @@ export function buildQqBotServiceAndReceivers(deps: {
     onQueued: () => qqBotService.kickOutbox(),
   });
   const qqProactive = makeQqProactiveReceiver({
+    sharedPushEnabled: sharedQqPushEnabled,
     pool: getPool(),
     identityRepo: qqIdentityRepo,
     onQueued: () => qqBotService.kickOutbox(),
@@ -822,34 +828,9 @@ export function buildQqBotServiceAndReceivers(deps: {
   return { qqBotService, qqOutbound, qqProactive };
 }
 
-export function buildWechatBrokerDeps(deps: {
-  bridgeSecret: string;
+export function buildWechatBrokerDeps(deps: InboundChannelDeps & {
   redis: IORedis;
-  dockerEnsureRunning: ResolveContainerEndpoint;
-  pricing: PricingCache;
-  loadUserModelAuthz: ReturnType<typeof makeLoadUserModelAuthz>;
-  allowedInboundModels: ReadonlySet<string>;
-  prepareWechatCodexTurn: (args: {
-    containerId: number;
-    bindingUserId: string;
-    userId: bigint;
-    modelId: string;
-    agentId: string;
-    traceId: string;
-  }) => Promise<PrepareWechatCodexTurnResult>;
-  failWechatCodexTurn: (requestId: string, reason: string) => Promise<void>;
-  handleWechatCodexBilling: (
-    body: WechatCodexBillingBody,
-    identity: { userId: number; containerId: number },
-  ) => Promise<void>;
-  userMediaResolver: ((userId: string) => Promise<UserMediaLocation>) | undefined;
-  pushRemoteHostUpload: (args: {
-    hostUuid: string;
-    remotePath: string;
-    content: Buffer;
-  }) => Promise<void>;
   wechatLiveLinkKey: Buffer | undefined;
-  remoteControl?: ImRemoteControlHandler;
 }): {
   wechatProactive: ProactiveReceiverHandler;
   brokerConfig: Parameters<typeof makeWechatBroker>[0];
@@ -980,4 +961,9 @@ export function buildWechatBrokerDeps(deps: {
   };
 
   return { wechatProactive, brokerConfig };
+}
+
+export async function sharedQqPushEnabled(uid: string): Promise<boolean> {
+  const snapshot = await getPreferences(uid);
+  return snapshot.prefs.qq_proactive_push !== false;
 }

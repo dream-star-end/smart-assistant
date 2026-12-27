@@ -38,7 +38,7 @@ import {
   getBaselineVersions,
   adminDistributeImageToAllHosts,
   adminDistributeImageToHost,
-} from "../admin/computeHosts.js";
+} from "../admin/application/computeHosts.js";
 import { listContainers } from "../admin/containers.js";
 import { serializeContainer } from "./admin/containers.js";
 import * as queries from "../compute-pool/queries.js";

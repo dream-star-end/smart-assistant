@@ -10,7 +10,7 @@ import {
   finalizeExecute,
   getLedgerRow,
   proposeWrite as proposeLedgerWrite,
-} from '../connectors/ledger.js'
+} from './writeLedger.js'
 import type { DnsResolver } from '../connectors/outboundPolicy.js'
 import { buildWriteSummary } from './contracts/writeSummary.js'
 import { ConnectorSpecError } from './contracts/verification.js'

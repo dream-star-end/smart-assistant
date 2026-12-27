@@ -122,8 +122,8 @@ test('defaultRemoteCanonicalModelId normalizes antigravity remote slugs consiste
   )
 })
 
-test('buildDefaultDriverContextForNode builds antigravity box paths with QEMU binary', () => {
-  const ctx = buildDefaultDriverContextForNode({
+test('buildDefaultDriverContextForNode builds antigravity box paths with QEMU binary', async () => {
+  const ctx = await buildDefaultDriverContextForNode({
     driverId: 'antigravity',
     sshUser: 'box',
     profileName: 'default',

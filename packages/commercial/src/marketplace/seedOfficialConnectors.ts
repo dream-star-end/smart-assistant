@@ -24,7 +24,7 @@ import {
   type OfficialMarketConnector,
 } from '../plugins/contracts/official/index.js'
 import { canonicalBytes } from '../plugins/contracts/artifactDigest.js'
-import { compileSpec } from '../connectors/spec/compiler.js'
+import { compileSpec } from '../plugins/contracts/connectorCompiler.js'
 import type { ExecContractT } from '../plugins/contracts/connectorSchema.js'
 import { getPool } from '../db/index.js'
 import { tx } from '../db/queries.js'

@@ -6,20 +6,15 @@ import type { Dispatcher } from 'undici'
 
 import { directEgressDispatcher } from '../transport/directEgress.js'
 import { requestTextReview } from '../transport/reviewCalls.js'
-import { type TokenUsage, computeCost } from '../billing/calculator.js'
-import {
-  type PreCheckRedis,
-  estimateMaxCost,
-  preCheckWithCost,
-  releasePreCheck,
-} from '../billing/preCheck.js'
+import { extractText, parseReplyDecision, responseUsage, type ReplyDecision } from './knowledgePlanetAutomationReply.js'
+export { parseReplyDecision as parseKnowledgePlanetAutomationDecisionForTest }
+import type { PreCheckRedis } from '../billing/preCheck.js'
 import type { ModelPricing, PricingCache } from '../billing/pricing.js'
-import { settleUsageAndLedger } from '../billing/proxyBilling.js'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
 import { loadKmsKey, zeroBuffer } from '../crypto/keys.js'
 import { getPool } from '../db/index.js'
 import { tx } from '../db/queries.js'
-import { fetchPlatformFlash } from '../http/proxy/shared.js'
+import { fetchPlatformFlash } from '../http/proxy/upstreamPlatformFlash.js'
 import { disabledPluginSet } from './enablement.js'
 import { KNOWLEDGE_PLANET_AUTOMATION_DISCLAIMER_VERSION } from './knowledgePlanetAutomation.js'
 import { KNOWLEDGE_PLANET_PLUGIN_SLUG } from './knowledgePlanetContract.js'
@@ -122,10 +117,21 @@ class KnowledgePlanetAutomationDispatchBusyError extends Error {
   }
 }
 
+// The scheduler owns reservation lifetime, never the choice of wallet or ledger.
+// All operations are required so a missing provider cannot imply free automation.
+type ReplyBilling = Readonly<{
+  estimateMaxCost: typeof import('../billing/preCheck.js').estimateMaxCost
+  preCheckWithCost: typeof import('../billing/preCheck.js').preCheckWithCost
+  releasePreCheck: typeof import('../billing/preCheck.js').releasePreCheck
+  computeCost: typeof import('../billing/calculator.js').computeCost
+  settleUsageAndLedger: typeof import('../billing/proxyBilling.js').settleUsageAndLedger
+}>
+
 export interface KnowledgePlanetAutomationSchedulerOptions {
   pool?: Pool
   runtime: PluginRuntimeFacade
   preCheckRedis: PreCheckRedis
+  replyBilling: ReplyBilling
   pricing: PricingCache
   apiKey?: string
   env?: NodeJS.ProcessEnv
@@ -706,64 +712,6 @@ async function claimNextRun(pool: Pool): Promise<RunClaim | null> {
   }, pool)
 }
 
-function extractText(raw: unknown): string {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return ''
-  const content = (raw as Record<string, unknown>).content
-  if (!Array.isArray(content)) return ''
-  return content
-    .map((part) =>
-      part && typeof part === 'object' && typeof (part as Record<string, unknown>).text === 'string'
-        ? String((part as Record<string, unknown>).text)
-        : '',
-    )
-    .join('\n')
-    .trim()
-}
-
-function tokenCount(value: unknown): number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
-}
-
-function responseUsage(raw: unknown): TokenUsage | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const usage = (raw as Record<string, unknown>).usage
-  if (!usage || typeof usage !== 'object' || Array.isArray(usage)) return null
-  const row = usage as Record<string, unknown>
-  const normalized = {
-    input_tokens: tokenCount(row.input_tokens),
-    output_tokens: tokenCount(row.output_tokens),
-    cache_read_tokens: tokenCount(row.cache_read_input_tokens),
-    cache_write_tokens: tokenCount(row.cache_creation_input_tokens),
-  }
-  if (normalized.input_tokens + normalized.output_tokens === 0) return null
-  return normalized
-}
-
-type ReplyDecision = { decision: 'skip' } | { decision: 'reply'; text: string }
-
-export function parseKnowledgePlanetAutomationDecisionForTest(value: string): ReplyDecision | null {
-  const start = value.indexOf('{')
-  const end = value.lastIndexOf('}')
-  if (start < 0 || end <= start) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(value.slice(start, end + 1))
-  } catch {
-    return null
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
-  const row = parsed as Record<string, unknown>
-  if (row.decision === 'skip' && Object.keys(row).sort().join('\0') === 'decision')
-    return { decision: 'skip' }
-  if (
-    row.decision === 'reply' &&
-    typeof row.text === 'string' &&
-    Object.keys(row).sort().join('\0') === ['decision', 'text'].join('\0')
-  )
-    return { decision: 'reply', text: row.text }
-  return null
-}
-
 export function composeKnowledgePlanetAutomationReplyForTest(
   text: string,
   maxReplyChars: number,
@@ -786,9 +734,11 @@ async function callReplyModel(input: {
   userId: number
   pool: Pool
   preCheckRedis: PreCheckRedis
+  replyBilling: ReplyBilling
   fetchImpl?: FetchLike
   dispatcher?: Dispatcher
 }): Promise<ReplyDecision> {
+  const { estimateMaxCost, preCheckWithCost, releasePreCheck, computeCost, settleUsageAndLedger } = input.replyBilling
   const reservation = await preCheckWithCost(input.preCheckRedis, {
     userId: input.userId,
     requestId: input.requestId,
@@ -845,7 +795,7 @@ async function callReplyModel(input: {
       sessionId: null,
       mode: 'chat',
     })
-    const decision = parseKnowledgePlanetAutomationDecisionForTest(extractText(responseJson))
+    const decision = parseReplyDecision(extractText(responseJson))
     if (!decision) throw new Error('Knowledge Planet automation model response invalid')
     return decision
   } finally {
@@ -885,16 +835,28 @@ async function skipRun(pool: Pool, run: RunClaim, reason: string): Promise<void>
   )
 }
 
-async function generateRun(
-  opts: Required<
-    Pick<KnowledgePlanetAutomationSchedulerOptions, 'runtime' | 'preCheckRedis' | 'pricing'>
+type GenerationOptions = Required<
+    Pick<KnowledgePlanetAutomationSchedulerOptions, 'runtime' | 'preCheckRedis' | 'pricing' | 'replyBilling'>
   > & {
     pool: Pool
     apiKey?: string
     env: NodeJS.ProcessEnv
     fetchImpl?: FetchLike
     dispatcher?: Dispatcher
-  },
+  }
+
+async function readRunTopic(runtime: PluginRuntimeFacade, run: RunClaim) {
+  const current = (await runtime.call({
+    userId: run.userId,
+    targetId: run.connectionId,
+    actionId: 'get_topic',
+    params: { topicId: run.sourceTopicId },
+  })) as { topic?: unknown }
+  return validTopic(current.topic)
+}
+
+async function generateRun(
+  opts: GenerationOptions,
   run: RunClaim,
 ): Promise<'ready' | 'skipped' | 'failed'> {
   if (await knowledgePlanetDisabled(run.userId)) {
@@ -911,13 +873,7 @@ async function generateRun(
     return 'failed'
   }
   try {
-    const current = (await opts.runtime.call({
-      userId: run.userId,
-      targetId: run.connectionId,
-      actionId: 'get_topic',
-      params: { topicId: run.sourceTopicId },
-    })) as { topic?: unknown }
-    const topic = validTopic(current.topic)
+    const topic = await readRunTopic(opts.runtime, run)
     if (!topic) {
       await skipRun(opts.pool, run, 'SOURCE_UNAVAILABLE')
       return 'skipped'
@@ -932,6 +888,7 @@ async function generateRun(
       userId: run.userId,
       pool: opts.pool,
       preCheckRedis: opts.preCheckRedis,
+      replyBilling: opts.replyBilling,
       fetchImpl: opts.fetchImpl,
       dispatcher: opts.dispatcher,
     })
@@ -1455,6 +1412,7 @@ export function startKnowledgePlanetAutomationScheduler(
             pool,
             runtime: options.runtime,
             preCheckRedis: options.preCheckRedis,
+            replyBilling: options.replyBilling,
             pricing: options.pricing,
             apiKey: options.apiKey,
             env,

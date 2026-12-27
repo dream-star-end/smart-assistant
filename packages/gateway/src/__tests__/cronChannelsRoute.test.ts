@@ -2,6 +2,7 @@
  * GET /api/cron/channels must not be treated as a job named "channels".
  * Exercise real route dispatch, channel discovery, request metrics and bridge matching.
  */
+import { bindWorkspaceBoard } from '../taskboard/hostBindings.js'
 import assert from 'node:assert/strict'
 import { createServer, type IncomingMessage } from 'node:http'
 import { describe, it } from 'node:test'
@@ -34,6 +35,7 @@ describe('GET /api/cron/channels 网关接线', () => {
     gateway.channels = new Map([['sample-adapter', {}]])
     gateway.log = { info() {}, warn() {}, error() {} }
     gateway.workspaceApiRoutesIo = buildWorkspaceApiRoutesIo(gateway, {
+      board: bindWorkspaceBoard(() => assert.fail('unexpected board decision')),
       handleCodexNative: () => assert.fail('unexpected native dispatch'),
       preflightStages: () => assert.fail('unexpected taskboard preflight'),
       getRunSnapshots: () => assert.fail('unexpected taskboard snapshot'),

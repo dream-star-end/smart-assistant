@@ -72,6 +72,7 @@ import {
 import { preferenceOperations } from '../system-assistant/preferenceOperations.js'
 import { ProposalKeyring } from '../system-assistant/proposalKeyring.js'
 import { remoteMcpOperations } from '../system-assistant/remoteMcpOperations.js'
+import { makeSystemActionsBrowserHandler } from '../system-assistant/browserHttp.js'
 import { openSystemActionsRuntime } from '../system-assistant/runtime.js'
 import { SystemActionsService } from '../system-assistant/service.js'
 import { resolveSystemActionWriteControls } from '../system-assistant/writeControls.js'
@@ -255,6 +256,7 @@ describe('P0 PR-4 real PostgreSQL single-authority, concurrency, revocation & cr
     ])
 
     const runtime1 = openSystemActionsRuntime({
+      makeBrowserHandler: makeSystemActionsBrowserHandler,
       stateParent,
       registry,
       jwtSecret: JWT_SECRET,
@@ -290,6 +292,7 @@ describe('P0 PR-4 real PostgreSQL single-authority, concurrency, revocation & cr
 
     // 2. Rotate keyring to k2 active, keep k1 readable -> complete detail/challenge/confirm
     const runtime2 = openSystemActionsRuntime({
+      makeBrowserHandler: makeSystemActionsBrowserHandler,
       stateParent,
       registry,
       jwtSecret: JWT_SECRET,
@@ -1454,7 +1457,6 @@ describe('P0 PR-4 real PostgreSQL single-authority, concurrency, revocation & cr
     )
 
     // Verify browser HTTP returns 503 on confirm/challenge and 200 on result/deny/reconcile
-    const { makeSystemActionsBrowserHandler } = await import('../system-assistant/browserHttp.js')
     const browserHandler = makeSystemActionsBrowserHandler({
       service: blockedSvc,
       runner: pool,

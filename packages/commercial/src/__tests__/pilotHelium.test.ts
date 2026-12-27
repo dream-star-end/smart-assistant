@@ -1,3 +1,4 @@
+import { makeGrokRunner } from '../grok/application.js'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
@@ -12,7 +13,7 @@ import { CAPABILITY_SCHEMA_VERSION, ModelCatalogSnapshot } from '../billing/mode
 import { PricingCache } from '../billing/pricing.js'
 import { InMemoryPreCheckRedis } from '../billing/preCheck.js'
 import { PUBLIC_VISION_AUTHZ } from './helpers/grokVisionFixtures.js'
-import { listAvailableDirectorModels, makeGrokRunner } from '../grok/visionProxy.js'
+import { listAvailableDirectorModels } from '../grok/visionProxy.js'
 import { createAntigravityDirectorAdapter } from '../http/proxy/antigravityDirectorAdapter.js'
 import { encodeToGeminiRequest, type CanonicalStreamEvent } from '../http/proxy/canonicalIr/index.js'
 import { decision, parseProposal, buildPilotPrompt, pilotBounds, type Decision } from '../http/routes/pilotProtocol.js'

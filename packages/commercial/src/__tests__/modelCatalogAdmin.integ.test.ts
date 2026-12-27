@@ -45,7 +45,7 @@ const { runMigrations } = await import("../db/migrate.js");
 const { signAccess } = await import("../auth/jwt.js");
 const { createCommercialHandler } = await import("../http/router.js");
 const { wrapIoredis } = await import("../middleware/rateLimit.js");
-const { _resetModelCatalogRuntimeForTests, peekModelCatalogCache } = await import(
+const { _resetModelCatalogRuntimeForTests, getModelCatalogCache, peekModelCatalogCache } = await import(
   "../billing/modelCatalogRuntime.js"
 );
 const { listAdminAudit } = await import("../admin/audit.js");
@@ -269,6 +269,31 @@ describe("admin model-catalog — 状态机全路径", () => {
     assert.equal(drift.rows[0]!.n, "0");
   });
 
+  test("0315 后通过管理端停用已退役的 Z.AI 行；停用前不得发布无效快照", async (t) => {
+    if (skipIfNoHttp(t)) return;
+    // Fresh migrations stop at the pre-operations state. 0315 explicitly
+    // leaves this disable to the post-release admin operation, not SQL.
+    const model = "glm-5.3-zai";
+    const active = await entryOf(model, "active");
+    assert.ok(active);
+    await assert.rejects(getModelCatalogCache(), /glm-5\.3-zai: .*unknown provider mechanism 'zai'/);
+    assert.equal(peekModelCatalogCache(), null);
+
+    const before = await epoch();
+    const off = await api("POST", `/api/admin/model-catalog/${active.id}/disable`, {
+      token: adminToken,
+      body: { lock_version: active.lock },
+    });
+    assert.equal(off.status, 200, JSON.stringify(off.json));
+    assert.equal((await entryOf(model, "disabled"))?.id, active.id);
+    assert.ok((await epoch()) > before);
+    const mirror = await query<{ enabled: boolean }>("SELECT enabled FROM model_pricing WHERE model_id=$1", [model]);
+    assert.equal(mirror.rows[0]?.enabled, false);
+    const snapshot = peekModelCatalogCache()?.peek();
+    assert.ok(snapshot);
+    assert.equal(snapshot.resolve(model), null);
+  });
+
   test("建 staged:能力超上限 / matchesRoute 不符 → 422", async (t) => {
     if (skipIfNoHttp(t)) return;
     // ark(glm)机制上限 efforts=['high','max'] —— 声明 low 超限
@@ -460,7 +485,13 @@ describe("admin model-catalog — 状态机全路径", () => {
   test("admin_audit:stage/activate/disable/switch 全部留痕", async (t) => {
     if (skipIfNoHttp(t)) return;
     const audit = await listAdminAudit({ limit: 100 });
-    const actions = new Set(audit.rows.map((r) => r.action));
+    // A disable in the post-0315 setup must not stand in for NEW_MODEL's own audit record.
+    const versions = await query<{ id: string }>(
+      "SELECT entry_id::text AS id FROM model_catalog WHERE model_id=$1",
+      [NEW_MODEL],
+    );
+    const targets = new Set(versions.rows.map(({ id }) => `model_catalog:${id}`));
+    const actions = new Set(audit.rows.filter((r) => r.target && targets.has(r.target)).map((r) => r.action));
     for (const a of [
       "model_catalog.stage",
       "model_catalog.activate",

@@ -13,7 +13,8 @@
  * Non-integers (including 2.9) fall back; they are not floored.
  */
 
-import { delegateCapacitySettings, delegatePerParentLimit } from './settings/sessionPolicy.js'
+import { MAX_HIDDEN_DELEGATIONS_PER_TURN } from './contracts/delegationQuota.js'
+import { delegateCapacitySettings, delegatePerParentLimit, hiddenDelegationLimit } from './settings/sessionPolicy.js'
 import { runtimeConfigClient } from './runtimeConfigClient.js'
 
 export const DELEGATE_MAX_CONCURRENT_DELEGATIONS = 6
@@ -108,4 +109,15 @@ export function formatDelegateConcurrencyReject(args: {
     msg += `; 已等待 ${args.waitedS}s 资源仍紧张,请稍后重试`
   }
   return msg
+}
+
+export function resolveHiddenDelegationsPerTurn(): number {
+  const hot = runtimeConfigClient.getRuntimeValue('OPENCLAUDE_HIDDEN_DELEGATIONS_PER_TURN')
+  if (typeof hot === 'number' && Number.isFinite(hot) && hot >= 1) return Math.floor(hot)
+  if (typeof hot === 'string' && hot.trim() !== '') {
+    const parsedHot = Number(hot.trim())
+    if (Number.isFinite(parsedHot) && parsedHot >= 1) return Math.floor(parsedHot)
+  }
+  const raw = Number(hiddenDelegationLimit())
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : MAX_HIDDEN_DELEGATIONS_PER_TURN
 }

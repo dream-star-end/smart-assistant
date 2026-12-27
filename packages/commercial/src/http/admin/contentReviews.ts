@@ -7,6 +7,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 
 import { getContentReviewStore } from '@openclaude/gateway/review-store'
 
+import { patchUser } from '../../admin/users.js'
 import { admitRequest } from '../../middleware/requestAdmission.js'
 import {
   decideContentAppeal,
@@ -16,6 +17,12 @@ import {
 } from '../../inbox/contentReviewStrikes.js'
 import type { CommercialHttpDeps, RequestContext } from '../handlers.js'
 import { HttpError, sendJson } from '../util.js'
+
+function reviewedStatusFor(adminId: string) {
+  return async (userId: string, status: 'banned' | 'active'): Promise<void> => {
+    await patchUser(userId, { status }, { adminId })
+  }
+}
 
 export async function handleAdminListContentReviews(
   req: IncomingMessage,
@@ -49,7 +56,7 @@ export async function handleAdminNotifyContentReview(
       reviewId: review.id,
       sessionKey: review.sessionKey,
       excerpt: review.excerpt,
-    })
+    }, reviewedStatusFor(String(admin.id)))
     getContentReviewStore().markNotified(review.id)
     sendJson(res, 200, { ok: true, ...result })
   } catch (err) {
@@ -87,7 +94,7 @@ export async function handleAdminDecideContentAppeal(
       adminId: String(admin.id),
       appealId: match[1]!,
       approve: match[2] === 'approve',
-    })
+    }, reviewedStatusFor(String(admin.id)))
     sendJson(res, 200, { ok: true, ...result })
   } catch (err) {
     if (err instanceof Error && err.message === 'CONTENT_APPEAL_NOT_FOUND') {

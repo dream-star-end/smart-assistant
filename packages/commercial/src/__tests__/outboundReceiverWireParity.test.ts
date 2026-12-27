@@ -334,6 +334,7 @@ describe('出站 adapter × receiver schema 对称契约(#199)', () => {
 test('QQ reminders: authenticate before personal delivery; an inactive shared bot never queues or accepts a client-supplied uid', async () => {
   const sent: string[][] = []
   const receiver = makeQqProactiveReceiver({
+    sharedPushEnabled: async () => { throw Error('personal reminder must not consult shared preferences') },
     pool: { query: () => { throw Error('no legacy access expected') } } as unknown as Pool,
     identityRepo: makeIdentityRepo(),
     personal: {
@@ -358,4 +359,25 @@ test('QQ reminders: authenticate before personal delivery; an inactive shared bo
   const off=makeRes()
   await receiver(makeReq({...data,text:'disabled'}),off.res,CTX)
   assert.equal(JSON.parse(off.rec.body).outcome,'no_binding')
+})
+
+test('QQ shared reminders read the verified owner preference before queueing', async () => {
+  const trace: string[] = []
+  const receiver = makeQqProactiveReceiver({
+    identityRepo: makeIdentityRepo(),
+    pool: {
+      query: async (sql: string, params: string[]) => {
+        assert.match(sql, /FROM qq_bot_bindings/)
+        trace.push(`binding:${params[0]}`)
+        return { rows: [{ user_id: '42', bot_openid: 'fixture', binding_version: '1' }] }
+      },
+    } as unknown as Pool,
+    sharedPushEnabled: async uid => { trace.push(`preference:${uid}`); return false },
+    onQueued: () => assert.fail('disabled reminder was enqueued'),
+  })
+  const out = makeRes()
+  await receiver(makeReq({ outboundId: 'reminder-disabled', text: 'reminder' }), out.res, CTX)
+  assert.equal(out.res.statusCode, 200)
+  assert.equal(JSON.parse(out.rec.body).outcome, 'pref_off')
+  assert.deepEqual(trace, ['binding:42', 'preference:42'])
 })

@@ -2,11 +2,19 @@
  * Auto-Dream's gateway composition. Pin one optimizer client per service, but
  * resolve the gateway's inflight store lazily: it may not exist until boot.
  */
+import { _runAutoDreamModel, _runAutoDreamOptimizerModel, _hydrateAutoDreamOptimizerProposals } from './autoDreamRunner.js'
 import { runRuntimeHygieneGc, type RuntimeHygieneGcOptions } from '@openclaude/storage'
 import { AutoDreamService, formatAutoDreamReceipt, type AutoDreamDeps } from './autoDream.js'
 import { AutoDreamOptimizerService, type AutoDreamOptimizerDeps } from './autoDreamOptimizer.js'
 import { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import { postInboxMessage } from './v3InboxPost.js'
+
+/** Only the auto-dream composition owns model runners. Agent HTTP handlers cannot dispatch them. */
+export const dreamOperations = Object.freeze({
+  run: _runAutoDreamModel,
+  optimize: _runAutoDreamOptimizerModel,
+  hydrate: _hydrateAutoDreamOptimizerProposals,
+})
 
 export function createDreamService(ports: {
   runModel: AutoDreamDeps['runModel']

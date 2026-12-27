@@ -1,27 +1,11 @@
-import { decodeIlinkKey, decryptIlinkPayload, normalizeAesKeyHex } from './iLinkMediaCodec.js'
+import { decodeIlinkKey, normalizeAesKeyHex } from './iLinkMediaCodec.js'
 import { ILINK_BASE_URL } from './iLinkWire.js'
 
-export const WECHAT_IMAGE_MAX_ATTACHMENTS = 5
-export const WECHAT_IMAGE_MAX_BYTES = 20 * 1024 * 1024
-
-export type RasterImageExtension = 'png' | 'jpg' | 'gif' | 'webp'
-
-export interface WechatImageAttachment {
-  fullUrl: string
-  aesKeyHex: string
-  msgId?: string
-  midSize?: number
-  thumbSize?: number
-  thumbWidth?: number
-  thumbHeight?: number
-}
-
-export interface DecryptedWechatImage {
-  buffer: Buffer
-  ext: RasterImageExtension
-  mimeType: string
-}
-
+import { WECHAT_IMAGE_MAX_ATTACHMENTS, type WechatImageAttachment } from './iLinkContent.js'
+export {
+  WECHAT_IMAGE_MAX_ATTACHMENTS, WECHAT_IMAGE_MAX_BYTES, decryptIlinkImageBuffer, detectRasterImage,
+  type RasterImageExtension, type WechatImageAttachment, type DecryptedWechatImage,
+} from './iLinkContent.js'
 
 export function extractIlinkImageAttachments(raw: unknown): WechatImageAttachment[] {
   const items = Array.isArray((raw as any)?.item_list) ? (raw as any).item_list : []
@@ -63,51 +47,4 @@ function optionalString(v: unknown): string | undefined {
 function optionalPositiveNumber(v: unknown): number | undefined {
   const n = Number(v)
   return Number.isFinite(n) && n > 0 ? n : undefined
-}
-
-export function decryptIlinkImageBuffer(
-  encrypted: Buffer,
-  aesKeyHex: string,
-): DecryptedWechatImage {
-  const normalizedKey = normalizeAesKeyHex(aesKeyHex)
-  if (!normalizedKey) throw new Error('invalid WeChat image aes key')
-  if (encrypted.length <= 0) throw new Error('empty encrypted WeChat image')
-  if (encrypted.length > WECHAT_IMAGE_MAX_BYTES) {
-    throw new Error('encrypted WeChat image exceeds size limit')
-  }
-
-  const decrypted = decryptIlinkPayload(encrypted, normalizedKey)
-  if (decrypted.length <= 0) throw new Error('empty decrypted WeChat image')
-  if (decrypted.length > WECHAT_IMAGE_MAX_BYTES) {
-    throw new Error('decrypted WeChat image exceeds size limit')
-  }
-  const detected = detectRasterImage(decrypted)
-  if (!detected) throw new Error('decrypted WeChat image is not a supported raster image')
-  return { buffer: decrypted, ext: detected.ext, mimeType: detected.mimeType }
-}
-
-export function detectRasterImage(
-  buf: Buffer,
-): { ext: RasterImageExtension; mimeType: string } | null {
-  if (
-    buf.length >= 8 &&
-    buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-  ) {
-    return { ext: 'png', mimeType: 'image/png' }
-  }
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
-    return { ext: 'jpg', mimeType: 'image/jpeg' }
-  }
-  if (buf.length >= 6) {
-    const sig = buf.subarray(0, 6).toString('ascii')
-    if (sig === 'GIF87a' || sig === 'GIF89a') return { ext: 'gif', mimeType: 'image/gif' }
-  }
-  if (
-    buf.length >= 12 &&
-    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
-    buf.subarray(8, 12).toString('ascii') === 'WEBP'
-  ) {
-    return { ext: 'webp', mimeType: 'image/webp' }
-  }
-  return null
 }

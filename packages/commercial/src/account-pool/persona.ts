@@ -273,25 +273,7 @@ export function assertPersona(p: unknown): asserts p is Persona {
   }
 }
 
-/**
- * 把 Persona 转成 HTTP header 名/值 pairs(kebab-case),供 buildSafeUpstreamHeaders 注入。
- *
- * 返回数组而非 Record 是因为 headers Map 通常 case-insensitive,顺序也无关;
- * 调用方用 .set() / Headers.append() 写入即可。
- */
-export function personaToHeaderPairs(p: Persona): ReadonlyArray<[string, string]> {
-  return [
-    ['user-agent', p.user_agent],
-    ['x-stainless-arch', p.x_stainless_arch],
-    ['x-stainless-lang', p.x_stainless_lang],
-    ['x-stainless-os', p.x_stainless_os],
-    ['x-stainless-package-version', p.x_stainless_package_version],
-    ['x-stainless-runtime', p.x_stainless_runtime],
-    ['x-stainless-runtime-version', p.x_stainless_runtime_version],
-    ['x-stainless-retry-count', p.x_stainless_retry_count],
-    ['accept-language', p.accept_language],
-  ]
-}
+export { personaToHeaderPairs } from '../providers/anthropicPayload.js'
 
 // ─── OCV5-1117: Extended proxy-region ↔ locale/timezone alignment helpers ──
 

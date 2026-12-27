@@ -10,6 +10,7 @@
  * 以及失败路径一分不扣:journal aborted、无 usage 行、无流水、预扣已释放。
  */
 
+import { makeGrokVisionHandler } from '../grok/application.js'
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { after, before, beforeEach, describe, test } from "node:test";
@@ -24,7 +25,6 @@ import { query } from "../db/queries.js";
 import {
   GROK_VISION_JOURNAL_SOURCE,
   __resetGrokVisionRateState,
-  makeGrokVisionHandler,
 } from "../grok/visionProxy.js";
 import { resetTestSchemaForTest } from "./helpers/db.js";
 import {

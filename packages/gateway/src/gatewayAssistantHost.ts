@@ -56,3 +56,13 @@ export function assistantOfficeScheduling(owner: object): {
     rankReady: (db, items, now) => office?.watching() ? rankReady(db, items, now) : undefined,
   }
 }
+
+/** Resolve at notification time, not construction time: the office may attach late or be replaced.
+ * The ticket transaction has already committed. A failed observer must not turn it into a failed HTTP write. */
+export function notifyAssistantDecision(owner: object, warn: (error: unknown) => void): void {
+  try {
+    officeFor(owner)?.notifyDecisionChange?.()
+  } catch (error) {
+    warn(error)
+  }
+}

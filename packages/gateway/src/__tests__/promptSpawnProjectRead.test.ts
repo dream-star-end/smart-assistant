@@ -17,6 +17,9 @@ process.env.OPENCLAUDE_HOME = home
 process.env.OC_PROJECT_CONTEXT = '1'
 delete process.env.OPENCLAUDE_PLATFORM_PROMPTS_DIR
 
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 const { PLATFORM_PROMPT_SLOTS_PATH, PROJECT_CONTEXT_PATH } = await import('@openclaude/protocol')
 
 const projectReads: string[] = []

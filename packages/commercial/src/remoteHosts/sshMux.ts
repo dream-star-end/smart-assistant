@@ -37,7 +37,7 @@ import type { Writable } from "node:stream";
 
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
 import { rootLogger } from "../logging/logger.js";
-import { V3_AGENT_GID } from "../agent-sandbox/constants.js";
+import { V3_AGENT_GID } from "../types/agentProcess.js";
 import { loadDecryptedCredential, RemoteHostError, type RemoteHostTester, type RemoteHostTestResult } from "./service.js";
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L1_protocol", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "commercial.remote_hosts_ssh", tier, unit, rationale, onHit, owner: "commercial-remote-hosts", value }), _lim.resolve(id));
 import type { DecryptedCredential } from "./types.js";

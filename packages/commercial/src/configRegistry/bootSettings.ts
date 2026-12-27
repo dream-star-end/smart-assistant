@@ -62,3 +62,9 @@ export function followerGuardSettings(env: NodeJS.ProcessEnv = process.env) {
     get OC_EGRESS_SECRET() { return env.OC_EGRESS_SECRET },
   }
 }
+
+/** Decoding/length checks and buffer disposal stay with the key loader.
+ * An explicit environment is a complete replacement, never an overlay. */
+export function kmsKeySource(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env.OPENCLAUDE_KMS_KEY
+}

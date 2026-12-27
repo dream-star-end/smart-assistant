@@ -10,6 +10,9 @@ import { beforeEach, describe, it } from 'node:test'
 
 process.env.OPENCLAUDE_HOME = await mkdtemp(join(tmpdir(), 'oc-projctx-rt-'))
 
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 const { _resetProjectContextCacheForTest, resolveTurnProjectContext } = await import(
   '../projectContextRuntime.js'
 )

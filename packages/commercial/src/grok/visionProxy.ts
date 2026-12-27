@@ -21,7 +21,6 @@
 // itself, so usage is metered by the master from the upstream's own numbers.
 
 import { randomBytes } from "node:crypto";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import { createLimitRegistry } from "@openclaude/kernel";
 import {
   ANTIGRAVITY_DEFAULT_STRONG_MODEL,
@@ -32,41 +31,27 @@ import {
   grokExecutionUpstream,
   type StaticKeyProviderSpec,
   type StaticProviderId,
-  type StaticProviderKeys,
 } from "@openclaude/protocol";
-import type { Pool } from "pg";
-import type { Dispatcher } from "undici";
 import { request as undiciRequest } from "undici";
 import { z } from "zod";
 
 import { AUTO_DREAM_GEMINI_TARGETS, PILOT_DECISION_MODEL, PILOT_HELIUM_MODEL } from "../platformDefaults.js";
 import { directEgressDispatcher } from "../transport/directEgress.js";
-import { getFreshGrokAccessToken } from "../account-pool/grokOAuth.js";
 import {
   ContainerIdentityError,
   makeContainerRequestVerifier,
   type ContainerIdentity,
-  type ContainerIdentityRepo,
 } from "../crypto/containerVerifier.js";
-import { scopeFromAuthz, type UserModelAuthzLoader } from "../types/userModelScope.js";
-import { deriveEngineSessionId } from "../billing/codexFinalizer.js";
-import { settleDurableCodexBilling } from "../billing/durableCodexBilling.js";
-import {
-  attributeOpenTurn,
-  openTurnDispatchColumns,
-  visionOpenTurnCtx,
-} from "../billing/openTurnAttribution.js";
+import { scopeFromAuthz } from "../types/userModelScope.js";
 import type { ModelCatalogSnapshot } from "../billing/modelCatalog.js";
-import { serializeBillingPricing } from "../billing/persistedBillingPricing.js";
-import type { PricingCache } from "../billing/pricing.js";
 import {
-  InsufficientCreditsError,
-  estimateMaxCost,
-  preCheckWithCost,
-  releasePreCheck,
-  type PreCheckRedis,
-} from "../billing/preCheck.js";
-import { abortInflightJournal, readJournalForTakeover, startInflightJournal } from "../billing/proxyBilling.js";
+  MEDIA_TYPES, type VisionMediaType, type GrokVisionUsage, type GrokVisionCatalog,
+  type GrokVisionHandlerDeps, type VisionRunServices, type GrokVisionHandler,
+} from "./visionPorts.js";
+export type {
+  GrokVisionUsage, GrokVisionCatalog, GrokVisionHandlerDeps, VisionRunServices,
+  GrokVisionHandler, AntigravityDirectorInput, AntigravityDirectorResult,
+} from "./visionPorts.js";
 import { pickGrokAccountId, recordGrokAccountStatus } from "./accountFeedback.js";
 import {
   ensureRequestId,
@@ -78,7 +63,7 @@ import {
   setSecurityHeaders,
 } from "../http/util.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
-import { readDirectorMessages, readResponses, ResponsesDeltaError, ResponsesStreamError, type ResponsesSource } from "./responsesStream.js";
+import { readDirectorMessages, readResponses, ResponsesDeltaError, ResponsesStreamError } from "./responsesStream.js";
 
 export { GROK_VISION_PATH };
 export const GROK_VISION_UPSTREAM = "https://cli-chat-proxy.grok.com/v1/responses";
@@ -172,9 +157,6 @@ const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_PER_CONTAINER = 30;
 const rateState = new Map<string, { count: number; windowStart: number }>();
 
-const MEDIA_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
-type VisionMediaType = (typeof MEDIA_TYPES)[number];
-
 const VisionRequestSchema = z
   .object({
     image: z
@@ -186,93 +168,6 @@ const VisionRequestSchema = z
     prompt: z.string().min(1).max(GROK_VISION_HTTP_MAX_PROMPT_CHARS),
   })
   .strict();
-
-type HandlerCtx = { hostUuid: string; boundIp: string };
-
-type UpstreamResponse = ResponsesSource & {
-  statusCode: number;
-};
-
-export interface GrokVisionCatalog {
-  assertFresh(): Promise<ModelCatalogSnapshot>;
-}
-
-export interface GrokVisionHandlerDeps {
-  identityRepo: ContainerIdentityRepo;
-  getPool: () => Pool;
-  preCheckRedis: PreCheckRedis;
-  /** Settle compatibility only; the charged price is the one frozen at admit. */
-  pricing: PricingCache;
-  catalog: GrokVisionCatalog;
-  loadUserModelAuthz: UserModelAuthzLoader;
-  logger?: Logger;
-  pickAccountId?: () => Promise<bigint | null>;
-  freshToken?: (accountId: bigint) => Promise<Buffer>;
-  requestFn?: (
-    url: string,
-    init: {
-      method: "POST";
-      headers: Record<string, string>;
-      body: string;
-      dispatcher?: Dispatcher;
-      headersTimeout: number;
-      bodyTimeout: number;
-      signal?: AbortSignal;
-    },
-  ) => Promise<UpstreamResponse>;
-  recordStatus?: (accountId: bigint, statusCode: number) => Promise<void>;
-  newRequestId?: () => string;
-  now?: () => number;
-  preCheckWithCostFn?: typeof preCheckWithCost;
-  startInflightJournalFn?: typeof startInflightJournal;
-  settleDurableCodexBillingFn?: typeof settleDurableCodexBilling;
-  abortInflightJournalFn?: typeof abortInflightJournal;
-  releasePreCheckFn?: typeof releasePreCheck;
-  readJournalForTakeoverFn?: typeof readJournalForTakeover;
-  /** Frozen at admit. A failed lookup returns null and must not be stamped. */
-  attributeOpenTurnFn?: typeof attributeOpenTurn;
-  /** Live outbound.cost_charged. Absent on replay so a replay cannot push twice. */
-  broadcastToUser?: (userId: bigint, payload: Record<string, unknown>) => void;
-  /** Configured static-key provider credentials for flagship vision failover (e.g. moonshot). */
-  staticProviderKeys?: StaticProviderKeys;
-  /** Optional pool-backed key resolver for static vision providers (e.g. pool_api_keys). */
-  resolveStaticApiKey?: (providerId: StaticProviderId, userId: bigint) => Promise<string | null>;
-  /** Reports whether the provider's API-key pool has any members (disabled/cooling included). */
-  apiKeyPoolHasMembers?: (providerId: StaticProviderId) => boolean;
-  /** Private master runner only. Never wired into the generic vision HTTP endpoint. */
-  desktopPilot?: boolean;
-  runCodexDirector?: (input: AntigravityDirectorInput) => Promise<AntigravityDirectorResult>;
-  hasCodexDirectorAccount?: (userId: bigint) => Promise<boolean>;
-  /** Optional Antigravity director/vision executor (e.g. antigravity-gemini-4-neon). */
-  runAntigravityDirector?: (input: AntigravityDirectorInput) => Promise<AntigravityDirectorResult>;
-  /** Reports whether at least one selectable Antigravity account/key can serve this model. */
-  hasAntigravityDirectorAccount?: (canonicalModel: string) => Promise<boolean>;
-}
-
-export interface AntigravityDirectorInput {
-  userId: bigint;
-  requestId: string;
-  canonicalModel: string;
-  upstreamModel: string;
-  prompt: string;
-  system?: string;
-  image?: { mediaType: VisionMediaType; data: string };
-  onDelta?: (delta: string) => Promise<void>;
-  onThinking?: (delta: string) => Promise<void>;
-  signal?: AbortSignal;
-  logger?: Logger;
-}
-
-export interface AntigravityDirectorResult {
-  text: string;
-  usage: GrokVisionUsage;
-}
-
-export type GrokVisionHandler = (
-  req: IncomingMessage,
-  res: ServerResponse,
-  ctx: HandlerCtx,
-) => Promise<void>;
 
 function allowVision(containerKey: string, now: number): boolean {
   if (rateState.size > 4096) {
@@ -379,14 +274,6 @@ export function textFromGrokVisionResponse(json: unknown): string {
     }
   }
   return text.trim();
-}
-
-export interface GrokVisionUsage {
-  input_tokens: number;
-  output_tokens: number;
-  reasoning_output_tokens: number;
-  cache_read_input_tokens: number;
-  cache_creation_input_tokens: number;
 }
 
 /**
@@ -837,6 +724,7 @@ export type GrokRunner = (input: GrokRunInput) => Promise<GrokRunResult>;
  * reserves), for the media studio's project budget. null when the catalog cannot price it.
  */
 export async function grokRunMaxCost(
+  estimateMaxCost: VisionRunServices["estimateMaxCost"],
   catalog: GrokVisionCatalog,
   model: string = GROK_VISION_MODEL,
 ): Promise<bigint | null> {
@@ -1115,13 +1003,16 @@ async function executeStaticVisionFallback(input: {
   return { text: answer, usage: metered };
 }
 
-/**
- * Core of the vision proxy, callable without a container (OCV5-591 A0). Behaviour for the HTTP
- * route is unchanged: same admit → upstream → settle order, same error codes.
- */
-export function makeGrokRunner(
+function runnerServices(
+  services: VisionRunServices,
   deps: Omit<GrokVisionHandlerDeps, "identityRepo" | "newRequestId"> & DreamRunnerBinding,
-): GrokRunner {
+) {
+  const {
+    getFreshGrokAccessToken, deriveEngineSessionId, settleDurableCodexBilling,
+    attributeOpenTurn, openTurnDispatchColumns, visionOpenTurnCtx, serializeBillingPricing,
+    InsufficientCreditsError, estimateMaxCost, preCheckWithCost, releasePreCheck,
+    abortInflightJournal, readJournalForTakeover, startInflightJournal,
+  } = services;
   const pickAccountId = deps.pickAccountId ?? pickGrokAccountId;
   const freshToken = deps.freshToken ?? ((id: bigint) => getFreshGrokAccessToken(id));
   const requestFn = deps.requestFn ?? ((url, init) => undiciRequest(url, init));
@@ -1135,6 +1026,28 @@ export function makeGrokRunner(
   const runAbort = deps.abortInflightJournalFn ?? abortInflightJournal;
   const runReleasePreCheck = deps.releasePreCheckFn ?? releasePreCheck;
   const baseLog = (deps.logger ?? rootLogger).child({ subsys: deps.autoDream ? "autoDream" : "grokVisionProxy" });
+  return {
+    pickAccountId, freshToken, requestFn, recordStatus, now, baseLog,
+    runPreCheck, runStartJournal, runReadJournal, runSettle, runAbort, runReleasePreCheck,
+    deriveEngineSessionId, attributeOpenTurn, openTurnDispatchColumns, visionOpenTurnCtx,
+    serializeBillingPricing, InsufficientCreditsError, estimateMaxCost,
+  };
+}
+
+/**
+ * Core of the vision proxy, callable without a container (OCV5-591 A0). Behaviour for the HTTP
+ * route is unchanged: same admit → upstream → settle order, same error codes.
+ */
+export function makeGrokRunner(
+  services: VisionRunServices,
+  deps: Omit<GrokVisionHandlerDeps, "identityRepo" | "newRequestId"> & DreamRunnerBinding,
+): GrokRunner {
+  const {
+    pickAccountId, freshToken, requestFn, recordStatus, now, baseLog,
+    runPreCheck, runStartJournal, runReadJournal, runSettle, runAbort, runReleasePreCheck,
+    deriveEngineSessionId, attributeOpenTurn, openTurnDispatchColumns, visionOpenTurnCtx,
+    serializeBillingPricing, InsufficientCreditsError, estimateMaxCost,
+  } = runnerServices(services, deps);
 
   return async function run(input: GrokRunInput): Promise<GrokRunResult> {
     input.signal?.throwIfAborted();
@@ -1243,7 +1156,7 @@ export function makeGrokRunner(
       if (!pricing) {
         throw new GrokRunError(503, "GROK_VISION_PRICING_UNAVAILABLE", "vision model pricing unavailable");
       }
-      let precheck: Awaited<ReturnType<typeof preCheckWithCost>>;
+      let precheck: Awaited<ReturnType<VisionRunServices["preCheckWithCost"]>>;
       try {
         precheck = await runPreCheck(deps.preCheckRedis, {
           userId,
@@ -1459,7 +1372,7 @@ export function makeGrokRunner(
 
 async function settleGrokRun(
   deps: Pick<GrokVisionHandlerDeps, "getPool" | "preCheckRedis" | "pricing" | "broadcastToUser">,
-  runSettle: typeof settleDurableCodexBilling,
+  runSettle: VisionRunServices["settleDurableCodexBilling"],
   reqLog: Logger,
   userId: bigint,
   frame: { requestId: string; engineSessionId: string; durationMs: number; usage: GrokVisionUsage },
@@ -1485,6 +1398,7 @@ async function settleGrokRun(
  * onResult and settle). Idempotent on usage_records (user, request_id).
  */
 export async function resettleGrokRun(
+  { deriveEngineSessionId, settleDurableCodexBilling }: Pick<VisionRunServices, "deriveEngineSessionId" | "settleDurableCodexBilling">,
   deps: Pick<GrokVisionHandlerDeps, "getPool" | "preCheckRedis" | "pricing" | "logger" | "settleDurableCodexBillingFn">,
   input: { userId: bigint; containerId: bigint | null; requestId: string; usage: GrokVisionUsage; durationMs: number },
 ): Promise<void> {
@@ -1519,10 +1433,10 @@ export function grokTextBody(input: {
   });
 }
 
-export function makeGrokVisionHandler(deps: GrokVisionHandlerDeps): GrokVisionHandler {
+export function makeGrokVisionHandler(services: VisionRunServices, deps: GrokVisionHandlerDeps): GrokVisionHandler {
   const log = (deps.logger ?? rootLogger).child({ subsys: "grokVisionProxy" });
   const newRequestId = deps.newRequestId ?? (() => randomBytes(16).toString("hex"));
-  const run = makeGrokRunner(deps);
+  const run = makeGrokRunner(services, deps);
 
   return async function handle(req, res, ctx) {
     setSecurityHeaders(res);

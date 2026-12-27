@@ -1,10 +1,11 @@
-import { patchUser } from '../admin/users.js'
 import { query, tx } from '../db/queries.js'
 import { createInboxMessage } from './inbox.js'
 import {
   shouldBanForStrikes,
   violationInbox,
 } from '@openclaude/gateway/review-notice'
+
+type ApplyReviewedStatus = (userId: string, status: 'banned' | 'active') => Promise<void>
 
 export interface StrikeNoticeInput {
   adminId: string
@@ -21,7 +22,7 @@ export interface StrikeNoticeResult {
   alreadySent: boolean
 }
 
-export async function sendContentViolationNotice(input: StrikeNoticeInput): Promise<StrikeNoticeResult> {
+export async function sendContentViolationNotice(input: StrikeNoticeInput, applyStatus: ApplyReviewedStatus): Promise<StrikeNoticeResult> {
   if (!/^[1-9][0-9]{0,18}$/.test(input.userId)) {
     throw new Error('CONTENT_REVIEW_USER_INVALID')
   }
@@ -70,7 +71,7 @@ export async function sendContentViolationNotice(input: StrikeNoticeInput): Prom
       [input.userId],
     )
     if (status.rows[0]?.status === 'active') {
-      await patchUser(input.userId, { status: 'banned' }, { adminId: input.adminId })
+      await applyStatus(input.userId, 'banned')
       await query(
         `INSERT INTO content_review_account_bans (user_id, strike_count)
          VALUES ($1::bigint, $2)
@@ -159,7 +160,7 @@ export async function decideContentAppeal(input: {
   adminId: string
   appealId: string
   approve: boolean
-}): Promise<{ activeCount: number; accountActive: boolean }> {
+}, applyStatus: ApplyReviewedStatus): Promise<{ activeCount: number; accountActive: boolean }> {
   const decided = await tx(async (client) => {
     const appeal = await client.query<{ strike_id: string; user_id: string; status: string }>(
       `SELECT strike_id::text AS strike_id, user_id::text AS user_id, status
@@ -199,7 +200,7 @@ export async function decideContentAppeal(input: {
     if ((marker.rowCount ?? 0) > 0) {
       const status = await query<{ status: string }>(`SELECT status FROM users WHERE id = $1::bigint`, [decided])
       if (status.rows[0]?.status === 'banned') {
-        await patchUser(decided, { status: 'active' }, { adminId: input.adminId })
+        await applyStatus(decided, 'active')
       }
     }
   }

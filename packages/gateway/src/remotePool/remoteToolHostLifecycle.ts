@@ -3,6 +3,9 @@
  * content extraction/materialization, permission prompt bridging, and broker attachment
  * for `RemoteContainerLane`.
  */
+import {
+  desktopNativeProbeSettings, desktopToolHostEnvironment, laneStandbySelection, standbyToolHostInheritance,
+} from '../gatewayRuntimeSettings.js'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -410,7 +413,7 @@ export async function spawnOrClaimLaneToolHost(input: {
   readonly standbyPool?: StandbyRemoteToolHostPool
   readonly profile: Cc5HostProfile
   readonly env: NodeJS.ProcessEnv
-  readonly baseEnv: NodeJS.ProcessEnv
+  readonly baseEnv?: NodeJS.ProcessEnv
   readonly onPermission: (raw: Record<string, unknown>) => Promise<Record<string, unknown>>
 }): Promise<{ root: string; host: LaneToolHost }> {
   if (input.laneOptions.hostFactory) {
@@ -428,11 +431,11 @@ export async function spawnOrClaimLaneToolHost(input: {
     )
     return { root, host }
   }
-  if (isDesktopExecEnvEnabled(input.baseEnv) || isDesktopExecEnvEnabled(input.env)) {
+  if (isDesktopExecEnvEnabled(input.baseEnv ?? desktopNativeProbeSettings()) || isDesktopExecEnvEnabled(input.env)) {
     const lifecycleId = randomUUID()
     const root = join(input.executionRoot, `remotev4-${input.driverId}-${lifecycleId}`)
     await mkdir(root, { recursive: true })
-    const desktopEnv: NodeJS.ProcessEnv = { ...input.baseEnv, ...input.env }
+    const desktopEnv = desktopToolHostEnvironment(input.env, input.baseEnv)
     // Never redirect an isolated session's relative writes to the first
     // authorized folder just because the device also has a legacy default.
     const turnCwd = isDesktopTurnWorkspace(input.profile.cwd, desktopEnv) ? input.profile.cwd : undefined
@@ -454,7 +457,7 @@ export async function spawnOrClaimLaneToolHost(input: {
         maxInputBytes: REMOTE_V4_TOOL_INPUT_MAX_BYTES,
         maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
       },
-      baseEnvForReplenish: input.baseEnv,
+      baseEnvForReplenish: standbyToolHostInheritance(input.baseEnv),
     })
     return { root: claimed.root, host: claimed.host }
   }
@@ -679,7 +682,7 @@ export async function initializeLaneToolHostAndCatalog(input: {
   readonly laneOptions: RemoteContainerLaneOptions
   readonly executionRoot: string
   readonly binding: Readonly<RemotePoolBinding>
-  readonly baseEnv: NodeJS.ProcessEnv
+  readonly baseEnv?: NodeJS.ProcessEnv
   readonly supportsVision?: boolean
   readonly frozenPolicy?: PromptPrivacyPolicy
   readonly existingSelfhostBinding?: SelfhostRemoteLaneBrokerBinding
@@ -693,11 +696,11 @@ export async function initializeLaneToolHostAndCatalog(input: {
     | undefined
   readonly onPermission: (raw: Record<string, unknown>) => Promise<Record<string, unknown>>
 }): Promise<InitializedLaneToolsResult> {
-  const standbyPool = resolveLaneStandbyPool(input.laneOptions, input.baseEnv)
+  const standbyPool = resolveLaneStandbyPool(input.laneOptions, laneStandbySelection(input.baseEnv))
   // Overlap standby prewarm with buildLanePlatformContext so we never wait serially.
   if (standbyPool) {
     void standbyPool
-      .prewarm(input.executionRoot, input.baseEnv, {
+      .prewarm(input.executionRoot, standbyToolHostInheritance(input.baseEnv), {
         maxInputBytes: REMOTE_V4_TOOL_INPUT_MAX_BYTES,
         maxResultBytes: REMOTE_V4_TOOL_RESULT_MAX_BYTES,
       })

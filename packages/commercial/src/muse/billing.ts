@@ -10,9 +10,6 @@
 import type { Pool } from 'pg'
 import type { MuseFence } from './durable.js'
 
-import { readTotalSpendableBalance } from '../billing/preCheck.js'
-import { spendTwoBucket } from '../billing/spend.js'
-import { resolveOrgBillingContext } from '../org/orgBilling.js'
 import { MuseError, type MuseKind } from './protocol.js'
 
 export interface MuseSettleInput {
@@ -47,12 +44,17 @@ export interface MuseBilling {
 export const MUSE_PRICE_SOURCE =
   'OCV5-574 user decision 2026-10-22: video 50, image 10 credits per job'
 
-export function createMuseBilling(
+interface MuseSettlementPort {
+  spendable(userId: string): Promise<bigint>
+  spendTwoBucket: typeof import('../billing/spend.js').spendTwoBucket
+  resolveOrgBillingContext: typeof import('../org/orgBilling.js').resolveOrgBillingContext
+}
+
+export function createMuseJobLedger(
   pool: Pool,
   prices: Readonly<Record<MuseKind, number>>,
-  deps: { spendable?: (userId: string) => Promise<bigint> } = {},
+  { spendable, spendTwoBucket, resolveOrgBillingContext }: MuseSettlementPort,
 ): MuseBilling {
-  const spendable = deps.spendable ?? readTotalSpendableBalance
   return {
     price(kind) {
       return BigInt(prices[kind] ?? 0)
@@ -135,36 +137,38 @@ export function createMuseBilling(
       }
     },
 
-    async outcome(jobId) {
-      // Lock the row: a settle transaction that is still finishing (its COMMIT reply lost) holds
-      // it until it commits or rolls back, so what this reads afterwards is final. A plain read
-      // could see `running` and the commit land a moment later.
-      const client = await pool.connect()
-      try {
-        await client.query('BEGIN')
-        await client.query("SET LOCAL lock_timeout = '30s'")
-        const r = await client.query<{
-          status: string
-          cost: string | null
-          debited: string | null
-        }>(
-          `SELECT status, cost_credits::text AS cost, debited_credits::text AS debited
-             FROM muse_media_jobs WHERE id = $1 FOR UPDATE`,
-          [jobId],
-        )
-        await client.query('COMMIT')
-        const row = r.rows[0]
-        const charged = row?.status === 'succeeded' && row.cost !== null
-        return {
-          charged,
-          debitedCredits: charged && row!.debited !== null ? BigInt(row!.debited) : null,
-        }
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {})
-        throw err
-      } finally {
-        client.release()
-      }
-    },
+    outcome: jobId => readSettlementOutcome(pool, jobId),
+  }
+}
+
+async function readSettlementOutcome(pool: Pool, jobId: string): ReturnType<MuseBilling['outcome']> {
+  // Lock the row: a settle transaction that is still finishing (its COMMIT reply lost) holds
+  // it until it commits or rolls back, so what this reads afterwards is final. A plain read
+  // could see `running` and the commit land a moment later.
+  const client = await pool.connect()
+  try {
+    await client.query('BEGIN')
+    await client.query("SET LOCAL lock_timeout = '30s'")
+    const r = await client.query<{
+      status: string
+      cost: string | null
+      debited: string | null
+    }>(
+      `SELECT status, cost_credits::text AS cost, debited_credits::text AS debited
+         FROM muse_media_jobs WHERE id = $1 FOR UPDATE`,
+      [jobId],
+    )
+    await client.query('COMMIT')
+    const row = r.rows[0]
+    const charged = row?.status === 'succeeded' && row.cost !== null
+    return {
+      charged,
+      debitedCredits: charged && row!.debited !== null ? BigInt(row!.debited) : null,
+    }
+  } catch (err) {
+    await client.query('ROLLBACK').catch(() => {})
+    throw err
+  } finally {
+    client.release()
   }
 }

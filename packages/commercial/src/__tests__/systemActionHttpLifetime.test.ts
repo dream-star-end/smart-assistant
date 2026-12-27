@@ -4,11 +4,12 @@ import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { makeSystemActionsBrowserHandler } from '../system-assistant/browserHttp.js'
 import { openSystemActionsRuntime } from '../system-assistant/runtime.js'
 import { SystemOperationRegistry } from '../system-assistant/operations.js'
 import { readSystemActionBody } from '../system-assistant/httpLifetime.js'
 async function slowBody(t: import('node:test').TestContext, deadlineMs: number) {
-  const runtime = openSystemActionsRuntime({ stateParent: mkdtempSync(join(tmpdir(), 'oc-system-slow-body-')), registry: new SystemOperationRegistry([]),
+  const runtime = openSystemActionsRuntime({ makeBrowserHandler: makeSystemActionsBrowserHandler, stateParent: mkdtempSync(join(tmpdir(), 'oc-system-slow-body-')), registry: new SystemOperationRegistry([]),
     jwtSecret: 'synthetic-only', firstPartyOrigin: 'https://synthetic.example', runner: { async query() { throw new Error('no database in body proof') } } })
   let entered!: () => void
   const reading = new Promise<void>(resolve => { entered = resolve })

@@ -6,7 +6,7 @@ import { startGrokUsageSweeper } from '../account-pool/grokUsageSweeper.js'
 import { startPoolRecoveryActor } from '../account-pool/policy/registry.js'
 import { startRefreshEventsSweeper } from '../account-pool/refreshEventsSweeper.js'
 import { startRemoteDriverDriftScheduler } from '../account-pool/remotePool/index.js'
-import { startAlertScheduler } from '../admin/alerts.js'
+import { startAlertScheduler } from '../admin/application/alerts.js'
 import { startAuditRetentionSweeper } from '../admin/auditRetention.js'
 import { LocalCasArtifactBlobStore } from '../agent-sandbox/artifactBlobStore.js'
 import {

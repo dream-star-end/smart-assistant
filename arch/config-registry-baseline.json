@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "summary": {
-    "totalEntries": 98,
-    "totalCount": 292,
+    "totalEntries": 95,
+    "totalCount": 280,
     "byRule": {
-      "CFG-NEW-HARDCODED-MODEL": 292
+      "CFG-NEW-HARDCODED-MODEL": 280
     },
-    "directProcessEnvNonEntrypoint": 377
+    "directProcessEnvNonEntrypoint": 373
   },
   "entries": {
     "packages/cli/src/commands/onboard.ts|CFG-NEW-HARDCODED-MODEL": 2,
@@ -24,11 +24,8 @@
     "packages/commercial/src/admin/openCodeGoCatalog.ts|CFG-NEW-HARDCODED-MODEL": 9,
     "packages/commercial/src/admin/selfhostGovernanceService.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/admin/zcodeCanonicalSwitch.ts|CFG-NEW-HARDCODED-MODEL": 4,
-    "packages/commercial/src/agent-sandbox/v3supervisor.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/auth/userModelAuthz.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/billing/imageModels.ts|CFG-NEW-HARDCODED-MODEL": 1,
-    "packages/commercial/src/billing/modelAvailability.ts|CFG-NEW-HARDCODED-MODEL": 2,
-    "packages/commercial/src/billing/pricing.ts|CFG-NEW-HARDCODED-MODEL": 9,
     "packages/commercial/src/billing/remoteNativeTurnBilling.ts|CFG-NEW-HARDCODED-MODEL": 1,
     "packages/commercial/src/billing/verificationSponsorship.ts|CFG-NEW-HARDCODED-MODEL": 2,
     "packages/commercial/src/billing/zcodeCatalogSettle.ts|CFG-NEW-HARDCODED-MODEL": 1,

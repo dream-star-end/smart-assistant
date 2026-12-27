@@ -22,8 +22,7 @@
 
 import { join as pathJoin } from 'node:path'
 
-import { V3_AGENT_GID, V3_AGENT_UID } from '../agent-sandbox/constants.js'
-import { type NodeAgentTarget, deleteFile, putFile } from '../compute-pool/nodeAgentClient.js'
+import { V3_AGENT_GID, V3_AGENT_UID } from '../types/agentProcess.js'
 import { buildPerContainerAuthJson } from './codexAuthFile.js'
 import { DEFAULT_V3_CODEX_CONTAINER_DIR } from './constants.js'
 
@@ -47,11 +46,14 @@ function resolveRemotePath(containerId: string): string {
  * mode=0o400 — 与本地 `writeCodexContainerAuthFile` 输出文件属性完全一致,
  * 容器内 codex CLI(uid 1000)能读、host 上其他 uid 无权读。
  */
-export async function putRemoteCodexContainerAuth(
-  target: NodeAgentTarget,
+export async function putRemoteCodexContainerAuth<Target>(
+  target: Target,
   containerId: string,
   accessToken: string,
   lastRefreshIso: string,
+  putFile: (
+    target: Target, path: string, body: Buffer, mode: number, uid: number, gid: number,
+  ) => Promise<void>,
 ): Promise<void> {
   const remotePath = resolveRemotePath(containerId)
   const body = Buffer.from(buildPerContainerAuthJson({ accessToken, lastRefreshIso }), 'utf8')
@@ -81,9 +83,10 @@ export async function putRemoteCodexContainerAuth(
  * 容器 id 非法时 silently noop(与 `codexAuthFile.removeCodexContainerAuthDir`
  * 同行为)。
  */
-export async function deleteRemoteCodexContainerAuth(
-  target: NodeAgentTarget,
+export async function deleteRemoteCodexContainerAuth<Target>(
+  target: Target,
   containerId: string,
+  deleteFile: (target: Target, path: string) => Promise<void>,
 ): Promise<void> {
   if (!/^\d+$/.test(containerId)) return
   const remotePath = resolveRemotePath(containerId)

@@ -30,6 +30,8 @@ import type Docker from "dockerode";
 import { rootLogger } from "../logging/logger.js";
 import { getRuntimeChannel } from "../runtimeChannel.js";
 import * as queries from "./queries.js";
+import { V3_MANAGED_LABEL_KEY, RUNTIME_CHANNEL_LABEL_KEY } from "../types/agentVolumeNames.js";
+export { RUNTIME_CHANNEL_LABEL_KEY } from "../types/agentVolumeNames.js";
 import { SupervisorError } from "../types/containerErrors.js";
 import { buildContainerExtraHosts } from "./extraHosts.js";
 import {
@@ -82,12 +84,6 @@ export const V3_CONFIG_TMPFS_PATH = "/run/oc/claude-config";
 
 /** 容器内 agent 用户 uid:gid,与 Dockerfile USER 一致。 */
 const V3_AGENT_USER = "1000:1000";
-
-/** managed label(docker 层识别 v3 容器)与 v3supervisor 共享同一 key 名。 */
-const V3_MANAGED_LABEL_KEY = "com.openclaude.v3.managed";
-
-/** P1a:runtime channel label —— docker 层区分 v3/v5 容器,供 orphan reconcile 等按 channel 过滤。 */
-export const RUNTIME_CHANNEL_LABEL_KEY = "com.openclaude.runtime_channel";
 
 /**
  * P1a:当前实例的容器网络名 —— v3=openclaude-v3-net(不变),v5=openclaude-v5-net(物理隔离)。

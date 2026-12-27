@@ -12,6 +12,7 @@
  * 相关测试必须同步更新,防止静默回归。
  */
 
+import { readStalledHolds } from "../admin/application/alerts.js";
 import { afterEach, describe, test } from "node:test";
 import assert from "node:assert/strict";
 import type { Pool } from "pg";
@@ -59,6 +60,11 @@ function baseSnapshot(overrides: Partial<RuleSnapshot> = {}): RuleSnapshot {
 test("collectRuleSnapshot 只统计 v5 账号池", async () => {
   const pool = {
     async query(sql: string) {
+      if (sql.includes("FROM request_finalize_journal")) {
+        return { rows: [
+          { request_id: "test-12", account_id: null, box_state: "starting", age_min: 52, absent: true },
+        ] };
+      }
       if (sql.includes("FROM claude_accounts")) {
         assert.match(sql, /WHERE runtime_channel = 'v5'/);
         return {
@@ -72,7 +78,13 @@ test("collectRuleSnapshot 只统计 v5 账号池", async () => {
   } as unknown as Pool;
   setPoolOverride(pool);
 
-  const snapshot = await collectRuleSnapshot();
+  const snapshot = await collectRuleSnapshot(readStalledHolds);
+  assert.deepEqual(snapshot.boxHoldStuck, [
+    { requestId: "test-12", accountId: "?", boxState: "starting", ageMin: 52, absent: true },
+  ]);
+  const unavailable = await collectRuleSnapshot(async () => { throw new Error("fixture read failed"); });
+  assert.equal(unavailable.boxHoldStuck, undefined);
+  assert.throws(() => ruleBoxHoldStuck.evaluate(unavailable), /box hold snapshot unavailable/);
 
   assert.deepEqual(snapshot.accountHealth, [
     { account_id: "57", health_score: 100, status: "active" },

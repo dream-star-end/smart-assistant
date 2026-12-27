@@ -6,6 +6,7 @@
   },
   "include": ["src"],
   "references": [
+    { "path": "../../kernel" },
     { "path": "../../protocol" },
     { "path": "../../plugin-sdk" },
     { "path": "../../storage" }

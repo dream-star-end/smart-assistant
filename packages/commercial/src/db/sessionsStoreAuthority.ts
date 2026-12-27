@@ -13,11 +13,10 @@
 //   · decideSessionsStorePgUnreachable —— PG **不可达**(连接错误)时的兜底裁决。
 // resolveSessionsStoreAuthority 是读 env+PG+manifest+nonce 的 async 装配壳。
 
-import { sessionManifestPathOverride, sessionStoreIntent } from "../configRegistry/sessionStorageSettings.js";
+import { sessionAuthorityFiles, sessionManifestPathOverride, sessionStoreIntent } from "../configRegistry/sessionStorageSettings.js";
 import { readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Pool } from "pg";
-import { paths } from "@openclaude/storage";
 import { getPool } from "./index.js";
 
 /** 权威 store 决策结果。 */
@@ -223,12 +222,12 @@ export function decideSessionsStorePgUnreachable(
 export function defaultManifestPath(env?: NodeJS.ProcessEnv): string {
   const override = sessionManifestPathOverride(env);
   if (override) return override;
-  return join(paths.home, "sessions-store-authority.json");
+  return sessionAuthorityFiles().manifest;
 }
 
 /** 本地灾难 nonce 默认路径($OPENCLAUDE_HOME/sessions-disaster-nonce.json;与 manifest 同目录)。 */
 export function defaultNoncePath(): string {
-  return join(paths.home, "sessions-disaster-nonce.json");
+  return sessionAuthorityFiles().nonce;
 }
 
 /** 读 PG 状态行;表不存在(0134 未 apply,基建先行期)视为无行。其它错误透传(fail-closed)。 */

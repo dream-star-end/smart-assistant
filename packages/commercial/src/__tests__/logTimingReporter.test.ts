@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { measureLogWrite, takeLogWriteTimingSnapshot } from '@openclaude/protocol'
+import { startLogTimingReporter as startGatewayLogTiming } from '@openclaude/protocol/nodeLogTiming'
 import { reportLogTiming, startLogTimingReporter } from '../logging/logTimingReporter.js'
 test('reporting is one numeric summary without recursive writes; its write is counted next window', () => {
   takeLogWriteTimingSnapshot()
@@ -24,6 +25,7 @@ test('duplicate installation shares one reporter and stop is idempotent', (t) =>
   const log = { info: (message: string) => { messages.push(message) } }
   const stop1 = startLogTimingReporter(log)
   const stop2 = startLogTimingReporter(log)
+  const stopGateway = startGatewayLogTiming(log)
   try {
     t.mock.timers.tick(30_000)
     assert.deepEqual(messages, ['log_io_timing'])
@@ -32,9 +34,13 @@ test('duplicate installation shares one reporter and stop is idempotent', (t) =>
     assert.deepEqual(messages, ['log_io_timing', 'log_io_timing'])
     stop2(); stop2()
     t.mock.timers.tick(30_000)
-    assert.equal(messages.length, 2, 'last lease must stop the reporter')
+    assert.equal(messages.length, 3, 'the gateway still owns the shared window')
+    stopGateway(); stopGateway()
+    t.mock.timers.tick(30_000)
+    assert.equal(messages.length, 3, 'last lease must stop the reporter')
   } finally {
     stop1()
     stop2()
+    stopGateway()
   }
 })

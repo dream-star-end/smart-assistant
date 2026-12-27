@@ -27,13 +27,17 @@
  * 分别在切片 2/3。
  */
 
+import { CatalogUnknownError, UnknownCapabilitySchemaError } from '../providers/modelCapability.js'
+import { CAPABILITY_SCHEMA_VERSION, parseCapabilityProfile, type ModelCapabilityProfile } from '../providers/modelCapability.js'
+export { CAPABILITY_SCHEMA_VERSION, parseCapabilityProfile, type ModelCapabilityProfile }
+
 import { billingLane, isLocalAnthropicEntry } from '../providers/billingLanes.js';
 import type { UserModelScope } from "../types/userModelScope.js";
 import { cursorCredentialUids } from "../configRegistry/cursorSettings.js";
 import { modelUsageClass } from './modelCatalogUsage.js';
 import { createHash } from "node:crypto";
 import { configRegistry } from "../configRegistry/index.js";
-import { isModelAvailable, isSelfhostLocalCcDisabled } from "./modelAvailability.js";
+import { isModelAvailable, isSelfhostLocalCcDisabled } from "../configRegistry/modelAvailability.js";
 
 function isSelfhostRetiredLocalCcEntry(entry: ModelCatalogEntry): boolean {
   return isSelfhostLocalCcDisabled() && isLocalAnthropicEntry(entry);
@@ -50,8 +54,6 @@ import {
   DEFAULT_SECONDARY_UTILITY_MODEL,
   isCc5TestModel,
   isBoxGptWebModel,
-  PLATFORM_REASONING_EFFORTS,
-  type PlatformReasoningEffort,
 } from "@openclaude/protocol";
 import { loadConfig } from "../config.js";
 import { query, type QueryRunner } from "../db/queries.js";
@@ -67,36 +69,6 @@ import { isBoxGptWebAllowedUser, isCursorCredentialMember, parseCursorCredential
 export type ModelEngine = "ccb" | "codex" | "grok" | "cursor" | "zcode" | "antigravity" | "pi";
 export type ModelCatalogState = "staged" | "active" | "disabled" | "retired";
 export type ModelPlacement = "local" | "remote_pool";
-
-/**
- * 本进程能理解的 capability_profile schema 版本上限。
- * DB 行的 capability_schema_version > 本值 = 未来版本 → 消费侧 **fail-closed**
- * (R2-m15):该行不可路由、resolve() 抛错。**新增 profile 字段必须 bump 本常量**,
- * 并同步 gateway/容器侧的消费上限(切片 2)。
- */
-export const CAPABILITY_SCHEMA_VERSION = 1;
-
-/** capability_profile(JSONB)的 v1 形状 —— 与 0143 fn_model_catalog_capability 同源。 */
-export interface ModelCapabilityProfile {
-  /** 代理是否剥图:true = 保留图片发给上游;false = master proxy strip 图。不是模型能力的推断。 */
-  supportsVision: boolean;
-  reasoning: {
-    /** 该模型可接受/展示的思考档位;空数组 = 不支持思考深度。 */
-    supported: readonly PlatformReasoningEffort[];
-    /** 仅 codex 型号有值;用户未覆盖时 runner 必须沿用它。 */
-    codexModelDefault: PlatformReasoningEffort | null;
-  };
-  /** Observed node capabilities and the separately proven transport intersection. */
-  remote?: { source: 'codex-app-server:model/list'; observed_service_tiers: string[]; observed_vision: boolean;
-    service_tiers: string[]; supports_fast: boolean };
-  /** CCB 本地曾经 baked 的执行开关；权威化后随 descriptor 每 turn 下发。 */
-  ccb: {
-    capabilityZero: boolean;
-    supportsThinking: boolean;
-    /** Catalog may declare the token. Issuance still requires the ready route. */
-    contextOwner?: "box-native-v1";
-  };
-}
 
 /** catalog 一行(含历史版本)。 */
 export interface ModelCatalogEntry {
@@ -202,26 +174,7 @@ export class EpochStaleError extends Error {
   }
 }
 
-/** 快照处于 unknown(收到 epoch NOTIFY 但尚未重建成功)→ 拒新请求(fail-closed)。 */
-export class CatalogUnknownError extends Error {
-  constructor(readonly cause?: unknown) {
-    super("model catalog snapshot is unknown (rebuild pending or failed)");
-    this.name = "CatalogUnknownError";
-  }
-}
-
-/** capability_schema_version 超出本进程理解范围 → 该模型不可执行(fail-closed)。 */
-export class UnknownCapabilitySchemaError extends Error {
-  constructor(
-    readonly modelId: string,
-    readonly version: number,
-  ) {
-    super(
-      `model ${modelId} declares capability_schema_version=${version} > supported ${CAPABILITY_SCHEMA_VERSION}`,
-    );
-    this.name = "UnknownCapabilitySchemaError";
-  }
-}
+export { CatalogUnknownError, UnknownCapabilitySchemaError }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // 规范化 JSON + sha256(revision 的确定性基础)
@@ -295,81 +248,6 @@ type PricingRow = {
   min_plan_name: string | null;
   promo_label: string | null;
 };
-
-const EFFORT_SET: ReadonlySet<string> = new Set(PLATFORM_REASONING_EFFORTS);
-
-/**
- * capability_profile 解析。DB 有 CHECK(jsonb object) 但没有 schema 校验 —— 形状校验在这里
- * fail-closed:任何缺字段/类型不符 → 抛错(载入期发现,而不是把畸形 descriptor 签进 envelope)。
- */
-export function parseCapabilityProfile(modelId: string, raw: unknown): ModelCapabilityProfile {
-  const obj = raw as Record<string, unknown> | null;
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
-    throw new TypeError(`model ${modelId}: capability_profile must be an object`);
-  }
-  const vision = obj.supports_vision;
-  const reasoning = obj.reasoning as Record<string, unknown> | undefined;
-  if (typeof vision !== "boolean") {
-    throw new TypeError(`model ${modelId}: capability_profile.supports_vision must be boolean`);
-  }
-  if (!reasoning || typeof reasoning !== "object" || Array.isArray(reasoning)) {
-    throw new TypeError(`model ${modelId}: capability_profile.reasoning must be an object`);
-  }
-  const supportedRaw = reasoning.supported;
-  if (!Array.isArray(supportedRaw)) {
-    throw new TypeError(`model ${modelId}: capability_profile.reasoning.supported must be an array`);
-  }
-  const supported: PlatformReasoningEffort[] = [];
-  for (const e of supportedRaw) {
-    if (typeof e !== "string" || !EFFORT_SET.has(e)) {
-      throw new TypeError(`model ${modelId}: unknown reasoning effort ${String(e)}`);
-    }
-    supported.push(e as PlatformReasoningEffort);
-  }
-  const def = reasoning.codex_model_default;
-  if (def !== null && (typeof def !== "string" || !EFFORT_SET.has(def))) {
-    throw new TypeError(`model ${modelId}: invalid codex_model_default ${String(def)}`);
-  }
-  const ccb = obj.ccb as Record<string, unknown> | undefined;
-  if (
-    !ccb ||
-    typeof ccb !== "object" ||
-    Array.isArray(ccb) ||
-    typeof ccb.capability_zero !== "boolean" ||
-    typeof ccb.supports_thinking !== "boolean"
-  ) {
-    throw new TypeError(`model ${modelId}: capability_profile.ccb must declare capability_zero/supports_thinking`);
-  }
-  let contextOwner: "box-native-v1" | undefined;
-  if (ccb.context_owner !== undefined) {
-    if (ccb.context_owner !== "box-native-v1") {
-      throw new TypeError(`model ${modelId}: capability_profile.ccb.context_owner must be box-native-v1`);
-    }
-    contextOwner = "box-native-v1";
-  }
-  let remote: ModelCapabilityProfile['remote'];
-  if (obj.remote !== undefined) {
-    const r = obj.remote as NonNullable<ModelCapabilityProfile['remote']>;
-    if (!r || r.source !== 'codex-app-server:model/list' || typeof r.observed_vision !== 'boolean'
-        || r.supports_fast !== false || !Array.isArray(r.service_tiers) || r.service_tiers.length !== 0
-        || !Array.isArray(r.observed_service_tiers) || !r.observed_service_tiers.every(t => typeof t === 'string'))
-      throw new TypeError(`model ${modelId}: remote capability proof invalid`);
-    remote = structuredClone(r);
-  }
-  return {
-    ...(remote ? { remote } : {}),
-    supportsVision: vision,
-    reasoning: {
-      supported,
-      codexModelDefault: (def as PlatformReasoningEffort | null) ?? null,
-    },
-    ccb: {
-      capabilityZero: ccb.capability_zero,
-      supportsThinking: ccb.supports_thinking,
-      ...(contextOwner === undefined ? {} : { contextOwner }),
-    },
-  };
-}
 
 function rowToEntry(r: CatalogRow): ModelCatalogEntry {
   return {
@@ -1019,6 +897,9 @@ export class ModelCatalogCache {
    * 覆盖回去，所以只允许最后启动的一次提交结果（失败同理，旧失败不能打掉新快照）。
    */
   private rebuildGeneration = 0;
+  private publishedGeneration = 0;
+  /** The newest read, including foreground writers (not just the LISTEN worker). */
+  private loading: Promise<ModelCatalogSnapshot> | null = null;
 
   onError: (err: unknown) => void = (e) => {
     // eslint-disable-next-line no-console
@@ -1041,9 +922,12 @@ export class ModelCatalogCache {
   async rebuild(): Promise<ModelCatalogSnapshot> {
     const generation = ++this.rebuildGeneration;
     try {
-      const next = await loadCatalogSnapshot();
+      const read = loadCatalogSnapshot();
+      this.loading = read;
+      const next = await read;
       if (generation === this.rebuildGeneration) {
         this.snapshot = next;
+        this.publishedGeneration = generation;
         this.lastError = null;
         this.onRebuild(next);
       }
@@ -1054,7 +938,29 @@ export class ModelCatalogCache {
         this.lastError = err;
       }
       throw err;
+    } finally {
+      if (generation === this.rebuildGeneration) this.loading = null;
     }
+  }
+
+  /**
+   * A write cannot join a read started before its commit. A concurrent NOTIFY
+   * can, however, supersede our own read before it publishes. Wait for the
+   * winning publication instead of reporting success on a discarded result.
+   * Neither a previous snapshot (even at the same epoch) nor a failed refresh
+   * can satisfy this barrier. No extra query or single-flight on ordinary reads.
+   */
+  async rebuildAfterWrite(): Promise<ModelCatalogSnapshot> {
+    const required = this.rebuildGeneration + 1;
+    await this.rebuild();
+    while (this.snapshot === null || this.publishedGeneration < required) {
+      const read = this.loading;
+      if (!read) throw new CatalogUnknownError(this.lastError);
+      // The owner registered its continuation before this waiter. A superseded
+      // owner never publishes, so follow its successor if there was another.
+      await read;
+    }
+    return this.snapshot;
   }
 
   /** 合并并发重建;失败只记不抛(NOTIFY 驱动的后台路径)。 */

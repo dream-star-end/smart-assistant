@@ -39,6 +39,7 @@ import { SystemOperationRegistry, SystemOperationRejected, type SystemActor } fr
 import { getPgActionReceipt, withPgActionReceipt } from '../system-assistant/pgReceipts.js'
 import { preferenceOperations } from '../system-assistant/preferenceOperations.js'
 import { systemReadOperations } from '../system-assistant/readOperations.js'
+import { makeSystemActionsBrowserHandler } from '../system-assistant/browserHttp.js'
 import { openSystemActionsRuntime } from '../system-assistant/runtime.js'
 import { SystemActionsService } from '../system-assistant/service.js'
 import { getVersionedPreferences, patchPreferences } from '../user/preferences.js'
@@ -340,6 +341,7 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
     ])
 
     const runtime = openSystemActionsRuntime({
+      makeBrowserHandler: makeSystemActionsBrowserHandler,
       stateParent: stateDir,
       registry,
       jwtSecret: JWT_SECRET,
@@ -703,6 +705,7 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
     ])
 
     const runtime = openSystemActionsRuntime({
+      makeBrowserHandler: makeSystemActionsBrowserHandler,
       stateParent: stateDir,
       registry,
       jwtSecret: JWT_SECRET,
@@ -1051,6 +1054,7 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
 
     let runtime1Drained = false
     const runtime1 = openSystemActionsRuntime({
+      makeBrowserHandler: makeSystemActionsBrowserHandler,
       stateParent: stateDir,
       registry: registryV1,
       jwtSecret: JWT_SECRET,
@@ -1202,6 +1206,7 @@ describe('P0 PR-3 real PostgreSQL rescue & lookup integration tests', () => {
     assert.equal(registryV2.isOperationRegistered('preferences.update'), false)
 
     const runtime2 = openSystemActionsRuntime({
+      makeBrowserHandler: makeSystemActionsBrowserHandler,
       stateParent: stateDir,
       registry: registryV2,
       jwtSecret: JWT_SECRET,

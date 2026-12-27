@@ -1,12 +1,39 @@
+import { paths } from '@openclaude/storage/paths'
+import type { SessionRegistryPort } from './contracts/sessionRegistryPort.js'
+import type { DelegateRuntimeHost } from './delegate/runtimeTypes.js'
+import { baselineSkillsDirSetting } from './gatewayRuntimeSettings.js'
+import type { ToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
+import { bindGatewayTools } from './gatewayToolHost.js'
+import { personalBrowserSettings } from './settings/containerRuntime.js'
+import { gatewayUploadMaintenance } from './gatewayUploadLifecycle.js'
+import { type AgentsConfig, readAgentsConfig } from '@openclaude/storage'
+import { stat } from 'node:fs/promises'
+import { filterUserVisibleAgentsForManagement, filterUserVisibleRoutesForManagement, userVisibleDefaultAgentId } from '@openclaude/protocol'
+import type { Logger } from './logger.js'
+import { LiveBrowserController, handleLiveBrowserActionHttp, handleLiveBrowserLiveHttp, isPersonalStudioBrowser } from './liveBrowserController.js'
+import { ContainerPreviewHandler } from './containerPreview.js'
+import { buildMemoryContextView } from './contextFacade.js'
+import { uploadSessionFiles } from './uploadChunkStore.js'
+import { releaseStatusReader } from './releaseJobStore.js'
 import { getSharedStandbyToolHostPool } from './execEnv/remoteToolHostPool.js'
-import { registerGatewayPort } from './gatewayTypes.js'
+import { registerGatewayPort, type GatewayDeps } from './gatewayTypes.js'
 import type { ConsolidationPort, ProjectAssetIo } from './contracts/featurePorts.js'
 import { parseDocument } from './documentParser.js'
 import { deduplicateColdGeneratedCasFiles } from './generatedCasDedup.js'
 import { observeMemoryTurnForConsolidation, runOcp07IdleConsolidationCycle } from './ocp07MemoryBridge.js'
 import type { GatewayPortAuthority } from './systemHelpRelay.js'
-import type { GatewayToolBrokerRuntime, RemoteSwarmRuntime } from './remoteSwarmLocal.js'
-import type { createServer } from 'node:http'
+import {
+  createGatewayRemoteSwarmRuntime,
+  handleGatewayRemoteSwarmHttp,
+  interruptGatewayRemoteSwarmSession,
+  isGatewayToolBrokerSelfhostEnabled,
+  reconcileGatewayRemoteSwarmOnBoot,
+  setDefaultRemoteSwarmRuntimeFactory,
+  type GatewayToolBrokerRuntime,
+  type RemoteSwarmRuntime,
+  type ToolBrokerApprovalBridge,
+} from './remoteSwarmLocal.js'
+import type { createServer, IncomingMessage, ServerResponse } from 'node:http'
 import type { PromptQueueCoordinator, PromptQueueTurnLifecycle } from './promptQueueCoordinator.js'
 import type { PromptQueueExecutionFence } from './sessionManager.js'
 import type { AskUserWaiter } from './askUserWaiter.js'
@@ -23,7 +50,7 @@ import type { acquireDelegateGrokRoute } from './delegateGrokRoute.js'
 import type { acquireDelegateAntigravityRoute } from './delegateAntigravityRoute.js'
 import type { DelegateEngineBillingClient } from './delegateEngineBilling.js'
 import type { DelegateOwnerTurnLocator } from './delegateLateCompletion.js'
-import { DEFAULT_RING_CONFIG, OutboundRingBuffer, type RingConfig } from './outboundRing.js'
+import { DEFAULT_RING_CONFIG, OutboundRingBuffer, type RingConfig } from './contracts/outboundReplay.js'
 import type { SessionRepoBindFrame } from './sessionRepoWorkspace.js'
 import type { ToolFailureReporter } from './v3ToolFailureReporter.js'
 import type { SkillShadowReporter } from './skillShadowReporter.js'
@@ -36,6 +63,51 @@ import type { PerTurnDelegationGuard } from './delegatePolicy.js'
  * Keep registries and listener ownership on the gateway instance (not module singletons).
  */
 export abstract class GatewayRuntimeState {
+  abstract readonly deps: Pick<GatewayDeps, 'config' | 'agentsConfig' | 'toolBrokerSelfhostEnabled'>
+  abstract readonly sessions: SessionRegistryPort
+  abstract readonly log: Logger
+  abstract extractToken(req: IncomingMessage): string
+  abstract readBody(req: IncomingMessage, maxBytes?: number): Promise<string>
+  protected abstract _toolBrokerApprovalBridge(): ToolBrokerApprovalBridge
+  abstract sendJson(res: ServerResponse, code: number, body: unknown): void
+  abstract sendError(res: ServerResponse, code: number, message: string): void
+
+  protected _containerPreview!: ContainerPreviewHandler
+  protected readonly liveBrowser = new LiveBrowserController()
+
+  protected initContainerPreview(logger: () => Pick<Logger, 'info' | 'warn' | 'error'>): void {
+    this._containerPreview = new ContainerPreviewHandler({
+      log: {
+        info: (m, f) => logger().info(m, f),
+        warn: (m, f) => logger().warn(m, f),
+        error: (m, f, err) => logger().error(m, f, err),
+      },
+    })
+  }
+
+  /** @internal */ handleLiveBrowserLive(req: IncomingMessage, res: ServerResponse, agentId: string, url: URL): Promise<void> {
+    return handleLiveBrowserLiveHttp(this.liveBrowserHttpHost(), req, res, agentId, url)
+  }
+  /** @internal */ handleLiveBrowserAction(req: IncomingMessage, res: ServerResponse, agentId: string): Promise<void> {
+    return handleLiveBrowserActionHttp(this.liveBrowserHttpHost(), req, res, agentId)
+  }
+  private liveBrowserHttpHost() {
+    return {
+      controller: this.liveBrowser,
+      hasAgent: async (id: string) =>
+        isPersonalStudioBrowser(id, personalBrowserSettings()) ||
+        (await this._getAgentsConfig()).agents.some((a) => a.id === id),
+      sendJson: (r: ServerResponse, c: number, b: unknown) => this.sendJson(r, c, b),
+      sendError: (r: ServerResponse, c: number, m: string) => this.sendError(r, c, m),
+    }
+  }
+
+  /** Stateless, per-process implementations; HTTP handlers see only their ports. */
+  get uploadMaintenance() { return gatewayUploadMaintenance }
+  get uploadFiles() { return uploadSessionFiles }
+  get releaseStatus() { return releaseStatusReader }
+  get readMemoryContext() { return buildMemoryContextView }
+
   /** Bind stateless adapters once at process bootstrap. Both sides of memory
    * consolidation must share the same bounded queue even across gateway instances. */
   static installFeaturePorts(): void {
@@ -46,6 +118,42 @@ export abstract class GatewayRuntimeState {
     registerGatewayPort<ProjectAssetIo>('projectAssetIo', Object.freeze({
       parseDocument, deduplicateColdGeneratedCasFiles,
     }))
+  }
+
+  private _agentsConfigCache: AgentsConfig | null = null
+  private _agentsConfigMtime = 0
+  protected async _getAgentsConfig(): Promise<AgentsConfig> {
+    try {
+      const st = await stat(paths.agentsYaml)
+      if (this._agentsConfigCache && st.mtimeMs === this._agentsConfigMtime) {
+        return this._agentsConfigCache
+      }
+      this._agentsConfigCache = await readAgentsConfig()
+      this._agentsConfigMtime = st.mtimeMs
+      return this._agentsConfigCache
+    } catch {
+      this._agentsConfigCache = await readAgentsConfig()
+      this._agentsConfigMtime = 0
+      return this._agentsConfigCache
+    }
+  }
+
+  private _agentsConfigUserViewSource: AgentsConfig | null = null
+  private _agentsConfigUserViewCache: AgentsConfig | null = null
+  /** @internal */ async _getAgentsConfigUserView(): Promise<AgentsConfig> {
+    const cfg = await this._getAgentsConfig()
+    if (this._agentsConfigUserViewCache && this._agentsConfigUserViewSource === cfg) {
+      return this._agentsConfigUserViewCache
+    }
+    const view: AgentsConfig = {
+      ...cfg,
+      agents: filterUserVisibleAgentsForManagement(cfg.agents),
+      routes: filterUserVisibleRoutesForManagement(cfg.routes),
+      default: userVisibleDefaultAgentId(cfg.default),
+    }
+    this._agentsConfigUserViewSource = cfg
+    this._agentsConfigUserViewCache = view
+    return view
   }
 
   protected constructor(ringCfg: Partial<RingConfig>) {
@@ -173,6 +281,86 @@ export abstract class GatewayRuntimeState {
   protected _admittedClientTurnMeta: Map<string, AdmittedClientTurnMeta> | undefined
   protected _delegateResume: DelegateResumeRegistry | undefined
   protected _markingDelegateAncestorActivity = false
+
+  protected localTools!: ReturnType<typeof bindGatewayTools>
+
+  protected attachLocalTools(owner: DelegateRuntimeHost): void {
+    this.localTools = bindGatewayTools(owner, () => this.sessions, () => this.log)
+  }
+  /** @internal */ _hasSystemHelpRelay(): boolean { return this.localTools.hasSystemHelpRelay() }
+
+  protected enableSwarmRuntime(): void {
+    setDefaultRemoteSwarmRuntimeFactory(() => this._ensureRemoteSwarmRuntime())
+  }
+  protected prepareLocalTools(): Promise<void> {
+    if (this._isToolBrokerEnabled()) this._ensureToolBrokerRuntime()
+    return reconcileGatewayRemoteSwarmOnBoot({ agentsConfig: this.deps.agentsConfig, log: this.log })
+  }
+  protected onLocalToolsListening(): void {
+    this._resolveToolBrokerGatewayPortAuthority()
+    this.localTools.prewarmStandbyIfContainer(paths.home)
+  }
+  protected disposeLocalTools(): Promise<void> {
+    this._toolBrokerRuntime?.dispose()
+    return this.localTools.disposeStandby()
+  }
+  protected serveRemoteSwarm(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    return handleGatewayRemoteSwarmHttp({
+      req, res, url,
+      extractToken: (r) => this.extractToken(r),
+      accessToken: this.deps.config.gateway.accessToken,
+      readBody: (r, m) => this.readBody(r, m),
+      sendJson: (r, c, b) => this.sendJson(r, c, b),
+      runtime: this._ensureRemoteSwarmRuntime(),
+      sessions: this.sessions,
+    })
+  }
+
+  protected _ensureRemoteSwarmRuntime(): RemoteSwarmRuntime {
+    return (this._remoteSwarmRuntime ??= createGatewayRemoteSwarmRuntime({
+      sessions: this.sessions,
+      getAgentsConfig: () => this._getAgentsConfig(),
+      defaultModel: this.deps.config.defaults.model,
+      log: this.log,
+    }))
+  }
+
+  protected _isToolBrokerEnabled(): boolean {
+    return isGatewayToolBrokerSelfhostEnabled(this.deps.toolBrokerSelfhostEnabled)
+  }
+  protected _ensureToolBrokerRuntime(): GatewayToolBrokerRuntime {
+    const baselineSkillsDir = baselineSkillsDirSetting()
+    return (this._toolBrokerRuntime ??= this.localTools.createBroker({
+      homeDir: paths.home,
+      defaultMainModel: this.deps.config.defaults.model,
+      approvalBridge: this._toolBrokerApprovalBridge(),
+      resolveGatewayPort: () => this._resolveToolBrokerGatewayPort(),
+      resolveGatewayPortAuthority: () => this._resolveToolBrokerGatewayPortAuthority(),
+      ...(baselineSkillsDir ? { baselineSkillsDir } : {}),
+      log: this.log,
+    }))
+  }
+  protected _ensureToolBrokerRuntimeOrNull(): GatewayToolBrokerRuntime | null {
+    return this._isToolBrokerEnabled() ? this._ensureToolBrokerRuntime() : null
+  }
+  protected _handleToolBrokerBridgeFrame(ws: WebSocket, frame: ToolBrokerWireFrame): void {
+    this._ensureToolBrokerRuntimeOrNull()?.handleBridgeWireFrame(ws, frame, (raw) => {
+      if (ws.readyState === ws.OPEN) ws.send(raw)
+    })
+  }
+  protected _detachToolBrokerBridgeSocket(ws: WebSocket): void {
+    this._toolBrokerRuntime?.detachBridgeSocket(ws)
+  }
+  protected _cancelToolBrokerSession(sessionKey: string, reason = 'user_stop'): void {
+    if (reason === 'user_stop') {
+      this._toolBrokerRuntime?.cancelActiveTurnCalls(sessionKey, reason)
+      return
+    }
+    this._toolBrokerRuntime?.cancelSessionCalls(sessionKey, reason)
+  }
+  protected _interruptRemoteSwarmForSession(sessionKey: string, reason = 'user_stop'): Promise<boolean> {
+    return interruptGatewayRemoteSwarmSession(this._remoteSwarmRuntime, sessionKey, reason)
+  }
 
   // HTTP bind generations fence tool credentials across server rebinds.
   protected httpServer!: ReturnType<typeof createServer>

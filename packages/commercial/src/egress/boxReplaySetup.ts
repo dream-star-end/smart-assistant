@@ -3,9 +3,10 @@
  * their environment. OC_BOX_REPLAY_DIR names the directory itself there; when
  * it is set, it alone decides, and a value that is not a clean absolute path
  * counts as no directory. */
-import { existsSync, lstatSync, mkdirSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { boxReplayDirectory } from "../configRegistry/boxSettings.js";
-import { readBoxReplayMessage, writeBoxReplayMessage,
+import { checkedBoxReplayWriter } from "../http/proxy/boxReplayStorage.js";
+import { readBoxReplayMessage,
   type BoxReplayMessagePointer,
   type BoxReplayMessageWriter } from "../http/proxy/boxReplayMessageFile.js";
 
@@ -29,19 +30,7 @@ export function createBoxReplayWriter(enabled: boolean, platformRoot: string | u
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   }
-  const info = lstatSync(directory);
-  if (!info.isDirectory() || typeof process.getuid !== "function"
-    || info.uid !== process.getuid() || (info.mode & 0o777) !== 0o700) {
-    throw new Error("BOX_REPLAY_STATE_DIR_INVALID");
-  }
-  return (identity, message) => writeBoxReplayMessage(directory, identity, message);
+  return checkedBoxReplayWriter(directory);
 }
 
-/** A flag-off recovery worker may finish a previously admitted call, but
- * must not create Box storage on an instance that never enabled the route. */
-export function createBoxReplayRecoveryWriter(platformRoot: string | undefined,
-  env?: NodeJS.ProcessEnv): BoxReplayMessageWriter | undefined {
-  const directory = boxReplayDirectory(platformRoot, env);
-  return directory && existsSync(directory)
-    ? createBoxReplayWriter(true, platformRoot, env) : undefined;
-}
+export { createBoxReplayRecoveryWriter } from "../http/proxy/boxReplayStorage.js";

@@ -111,3 +111,47 @@ export const ANTIGRAVITY_ORCHESTRATOR_SUBCALL_UPSTREAM_MODELS: readonly string[]
   ANTIGRAVITY_ORCHESTRATOR_CLAUDE_LEGACY_ALIAS,
   ...ANTIGRAVITY_ORCHESTRATOR_AUX_UPSTREAM_MODELS,
 ];
+
+/**
+ * 已知的 canonical model_id 列表(DB `model_pricing.model_id` 取值集合的全集 +
+ * 未来可能开放的同系模型)。顺序很重要:更具体版本必须在更通用前缀前面,
+ * 否则 `claude-opus-4-7` 会被 `claude-opus-4` 抢先匹配。
+ *
+ * 这里只覆盖"Anthropic firstParty 带日期 alias → canonical 短名"的归一化,
+ * 不是通用模型别名系统;未来如需更复杂的别名映射,请专门设计而不是塞进这里。
+ */
+export const ANTHROPIC_PRICING_MODEL_IDS = [
+  "claude-opus-4-7",
+  "claude-opus-4-6",
+  "claude-opus-4-5",
+  "claude-opus-4-1",
+  "claude-opus-4",
+  "claude-sonnet-4-6",
+  "claude-sonnet-4-5",
+  "claude-sonnet-4",
+  "claude-haiku-4-5",
+] as const;
+
+// Shared platform baseline — additions require a matching shipped skill and baseline verification.
+/** CCB 平台基线目录的默认宿主路径 */
+export const DEFAULT_V3_CCB_BASELINE_DIR =
+  "/opt/openclaude/openclaude/packages/commercial/agent-sandbox/ccb-baseline";
+
+/** Keep in lock-step with EXPECTED_SKILLS in scripts/v5-baseline-security.sh. */
+export const V3_CCB_BASELINE_SKILL_NAMES = [
+  "system-info", "memory-management", "platform-capabilities",
+  "scheduled-tasks", "wechat-notify", "skill-management",
+  "skill-search", "scansci-pdf", "web-context",
+  "browser", "document-writing", "minimax-media",
+  "muse-media", "flow-media", "media-studio", "media-studio-editing", "market", "oc-lit",
+  "oc-cite", "oc-ingest", "oc-litrag",
+  "research-report", "scientific-writing", "scientific-figures",
+  "research-slides", "research-tournament", "multi-model-review",
+  "research-experiment-loop", "research-writing-style", "office-spreadsheet",
+  "office-pdf", "office-suite", "coding-suite",
+  "cursor-cli", "code-review", "debugging",
+  "testing", "skill-authoring", "app-connectors",
+  "connector-authoring", "manage-taskboard", "ssh",
+  "ths", "blog-writer", "site-publishing", "site-design-craft", "scientific-deep-audit",
+  "platform-guide", "intelligent-ui", "openui",
+] as const;

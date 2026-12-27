@@ -22,8 +22,7 @@ import type { Pool } from 'pg'
 import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'
 import { computeProbeFingerprintTs } from './driftCoordinator.js'
 import {
-  buildBridgeFilesForDriver,
-  buildDefaultDriverContextForNode,
+  prepareNodeContext,
 } from './modelResolution.js'
 import { resolveRemoteDriverV4ExecKeyPath } from './placement.js'
 import { loadRemoteDriverRegistry } from './registry.js'
@@ -159,14 +158,14 @@ export async function executeLiveRemoteDriverProbe(
       ? (execManifest.driverContext as Record<string, unknown>)
       : {}
   const profileName = String(row.profile_name)
-  const defaultDriverProbeCtx = buildDefaultDriverContextForNode({
+  const buildContext = await prepareNodeContext({
     driverId: reg.driverId,
     sshUser,
     profileName,
     controllerSha256: reg.controllerSha256,
-    includeBridgeFiles: false,
+    includeBridgeFiles: true,
   })
-  const bridgeFiles = buildBridgeFilesForDriver(reg.driverId)
+  const { bridgeFiles, ...defaultDriverProbeCtx } = buildContext()
   const mergedWithoutBridgeFiles: Record<string, unknown> = {
     ...defaultDriverProbeCtx,
     ...manifestDriverCtx,
@@ -183,14 +182,7 @@ export async function executeLiveRemoteDriverProbe(
   need(probed.coreDigest === reg.coreDigest, 'REMOTE_PROBE_CORE_DIGEST_MISMATCH')
   need(probed.snapshot.models.length > 0, 'REMOTE_PROBE_NO_MODELS_OBSERVED')
 
-  const defaultCtxAfterProbe = buildDefaultDriverContextForNode({
-    driverId: reg.driverId,
-    sshUser,
-    profileName,
-    controllerSha256: reg.controllerSha256,
-    cliVersion: probed.snapshot.cliVersion,
-    includeBridgeFiles: false,
-  })
+  const defaultCtxAfterProbe = buildContext(probed.snapshot.cliVersion)
   const { bridgeFiles: _stripped2, ...nonBlobDriverContext } = {
     ...defaultCtxAfterProbe,
     ...manifestDriverCtx,

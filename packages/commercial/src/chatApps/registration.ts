@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { openAes256Gcm12 } from '../crypto/digest.js'
-import { startIlinkDirectScan } from '@openclaude/channel-wechat'
+import { startIlinkDirectScan } from '@openclaude/channel-wechat/ilink'
 import { type Platform, type Bot, post } from './protocol.js'
 
 // Client only sees an expiring scan URL. Keep QQ's AES key, Feishu device code

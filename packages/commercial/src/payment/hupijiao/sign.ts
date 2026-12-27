@@ -20,7 +20,8 @@
  * 本文件只做纯函数签名计算,不接触网络 / 数据库;完全可以单元测试。
  */
 
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
+import { timingSafeBufEqual } from "../../crypto/digest.js";
 
 /** 签名算法接受的参数值类型。number 会被 `String(...)` 化;undefined/null/"" 被跳过。 */
 export type SignParam = string | number | bigint | boolean | null | undefined;
@@ -99,6 +100,5 @@ export function verifyHupijiao(params: SignParams, appSecret: string): boolean {
   }
   const a = Buffer.from(expected.toLowerCase(), "utf8");
   const b = Buffer.from(given.toLowerCase(), "utf8");
-  if (a.length !== b.length) return false;
-  return timingSafeEqual(a, b);
+  return timingSafeBufEqual(a, b);
 }

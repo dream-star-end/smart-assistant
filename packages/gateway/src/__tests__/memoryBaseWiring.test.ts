@@ -10,6 +10,9 @@ process.env.OPENCLAUDE_HOME = TEST_HOME
 process.env.OC_PROJECT_CONTEXT = '1'
 Reflect.deleteProperty(process.env, 'OPENCLAUDE_PLATFORM_PROMPTS_DIR')
 
+const { installAssistantBoardPort } = await import('../taskboard/hostBindings.js')
+installAssistantBoardPort()
+
 const {
   PROJECT_SESSION_CORE_MEMORY_MAX_BYTES,
   PROJECT_WORLD_STATE_MAX_BYTES,

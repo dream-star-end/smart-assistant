@@ -1,5 +1,5 @@
 import { accountCapabilities } from "../providers/accountCapabilities.js";
-import { boxModelApiEnabled, boxToolBridgeEnabled } from "../configRegistry/boxSettings.js";
+import { boxInteractiveMasterSettings, boxModelApiEnabled, boxToolBridgeEnabled } from "../configRegistry/boxSettings.js";
 import { egressDrainMs, egressListenSettings, hasHttpProxy, markEgressProcess, platformRoot, systemdInvocationId } from "../configRegistry/bootSettings.js";
 import { createBoxFailureDiagnostics } from "../http/proxy/boxFailureDiagnostic.js";
 import { FileBoxContextTransport } from "../http/proxy/boxContextTransport.js";
@@ -81,7 +81,7 @@ import {
 } from "../account-pool/apiKeyPool.js";
 import { BoxTextFetch } from "../http/proxy/boxTextFetch.js";
 import { boxInteractiveRunnerEnabled, type BoxInteractiveHostAsset } from "../http/proxy/boxTextPlan.js";
-import { loadBoxBridgeMod } from "@openclaude/gateway";
+import { readBoxBridgeMod } from "@openclaude/gateway/box-bridge";
 import { BoxToolFetch } from "../http/proxy/boxToolFetch.js";
 import { BoxInvocationRegistry } from "../http/proxy/boxInvocationRegistry.js";
 import { resolveBoxCapacityPolicy } from "../http/proxy/boxCapacityPolicy.js";
@@ -122,8 +122,7 @@ import { GROK_RELAY_PREFIX, makeGrokRelayHandler, makeGrokRelayHealthRecorder } 
 import { ZCODE_RELAY_PREFIX, makeZcodeRelayHandler } from "../http/internalZcodeRelay.js";
 import { configureZcodeRelayKv, createIoredisZcodeRelayKv } from "../billing/zcodeRouteContext.js";
 import { ANTIGRAVITY_RELAY_PREFIX, makeAntigravityRelayHandler } from "../http/internalAntigravityRelay.js";
-import { antigravityRelayConcurrencyFromConfig } from "../http/antigravityRouteRuntime.js";
-import { configureAntigravityRouteStores } from "../http/antigravityRouteRuntime.js";
+import { antigravityRelayConcurrencyFromConfig, configureAntigravityRouteStores } from "../http/antigravityRouteRuntime.js";
 import {
   buildCodexRelayHandler,
   buildCodexTokenRefreshHandler,
@@ -408,7 +407,7 @@ export async function startEgress(): Promise<void> {
   if (boxResolver && !boxInteractiveRunnerEnabled()) log.info("box_interactive_runner_off");
   if (boxResolver && boxInteractiveRunnerEnabled()) {
     try {
-      const mod = loadBoxBridgeMod(join(process.cwd(), "packages/gateway/box-bridge-mod"));
+      const mod = await readBoxBridgeMod(join(process.cwd(), "packages/gateway/box-bridge-mod"));
       boxInteractiveHost = { host: Buffer.from(mod.hostPy, "utf8"),
         modFiles: JSON.stringify(mod.files), modSha256: mod.sha256 };
     } catch {
@@ -561,7 +560,7 @@ export async function startEgress(): Promise<void> {
   // reported: the admin's selection plus the login health this process shares with the Box
   // model route. Independent of OC_BOX_MODEL_API: interactive sessions exist without that route.
   // OCV5-380: built only where OC_BOX_INTERACTIVE_MASTER=1 (selfhost); elsewhere all three paths 404.
-  const boxLoginHandler = boxInteractiveMasterRoute(process.env, () => makeBoxLoginHandler({ identity: identityStrategy,
+  const boxLoginHandler = boxInteractiveMasterRoute(boxInteractiveMasterSettings(), () => makeBoxLoginHandler({ identity: identityStrategy,
     logins: new BoxInteractiveLogins({
       accountActive: async (id) => {
         const row = await getAccount(id);

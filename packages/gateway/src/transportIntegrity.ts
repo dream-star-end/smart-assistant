@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 
 /** Compare the exact received bytes. Decoding and input validity are protocol-specific. */
 export function equalWireBytes(left: Buffer, right: Buffer): boolean {
@@ -26,4 +26,9 @@ export function internalBridgeV2Signature(sharedContainerSecretHex: string, payl
 /** Memory events use a text key, not a decoded hex key, and a normalized ID. */
 export function memoryUsageLookupTag(key: string, value: string): string {
   return createHmac('sha256', key).update(value.normalize('NFKC').trim()).digest('hex')
+}
+
+/** Remote stdout frames carry a digest of the decoded bytes (not their base64 representation). */
+export function wireBytesSha256(bytes: Uint8Array): string {
+  return createHash('sha256').update(bytes).digest('hex')
 }

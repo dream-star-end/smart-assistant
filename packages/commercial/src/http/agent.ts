@@ -1,3 +1,4 @@
+import { subscriptionRuntime } from "../agent-sandbox/subscriptionRuntime.js";
 import { parseDraftPreparation } from '../agent-sandbox/draftPreparation.js';
 /**
  * T-53 — Agent 订阅 HTTP 路由。
@@ -108,7 +109,7 @@ export async function handleAgentOpen(
 
   // 异步 docker provision —— 不 await,不 rethrow,错误落 agent_containers.last_error
   const uid = uidFromUser(user);
-  void provisionContainer(agent.docker, uid, {
+  void provisionContainer(subscriptionRuntime(agent.docker), uid, {
     proxyUrl: agent.proxyUrl,
     seccompProfileJson: agent.seccompProfileJson,
     rpcSocketHostDir: agent.rpcSocketHostDir,

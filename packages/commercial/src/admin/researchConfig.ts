@@ -29,7 +29,10 @@ import { ResearchConfigJson, coerceConfigJson } from "../configRegistry/research
 import { tx } from "../db/queries.js";
 import { type ConfigDbRow, READ_RESEARCH, readResearchConfigRow as readRow } from "../db/researchConfigRead.js";
 import { writeAdminAudit } from "./audit.js";
-import { encrypt, decryptToBuffer } from "../crypto/aead.js";
+import { encrypt } from "../crypto/aead.js";
+import {
+  decryptSecrets, isSecretName, readResearchSecrets, type ResearchSecretName, type ResearchSecrets,
+} from "../crypto/researchSecrets.js";
 import { loadKmsKey, zeroBuffer } from "../crypto/keys.js";
 
 export { DEFAULT_RESEARCH_CONFIG, ResearchConfigJson } from "../configRegistry/researchSettings.js";
@@ -37,23 +40,7 @@ export { getResearchConfigPublic, type ResearchConfigPublic } from "../db/resear
 
 // ─── secrets ─────────────────────────────────────────────────────────
 
-/** 允许的 secret 名(白名单;拒任意名防注入垃圾键)。 */
-export const RESEARCH_SECRET_NAMES = [
-  "s2ApiKey",
-  "mineruApiKey",
-  "mistralApiKey",
-  "embedApiKey",
-  "qdrantApiKey",
-  /** ADS API token(R5 Phase B:oc-cite ads:<bibcode> 回查/导出;用户级=Phase C)。 */
-  "adsApiToken",
-] as const;
-export type ResearchSecretName = (typeof RESEARCH_SECRET_NAMES)[number]
-
-export type ResearchSecrets = Partial<Record<ResearchSecretName, string>>
-
-function isSecretName(n: string): n is ResearchSecretName {
-  return (RESEARCH_SECRET_NAMES as readonly string[]).includes(n);
-}
+export { RESEARCH_SECRET_NAMES, type ResearchSecretName, type ResearchSecrets } from "../crypto/researchSecrets.js";
 
 const LOCK_RESEARCH = `${READ_RESEARCH} FOR UPDATE`;
 const UPDATE_RESEARCH = {
@@ -65,30 +52,9 @@ const UPDATE_RESEARCH = {
 
 // ─── secret 读(解密;仅 proxy 调用) ──────────────────────────────────
 
-function decryptSecrets(ct: Buffer | null, nonce: Buffer | null): ResearchSecrets {
-  if (ct === null || nonce === null) return {};
-  const key = loadKmsKey();
-  try {
-    const pt = decryptToBuffer(ct, nonce, key);
-    try {
-      const obj = JSON.parse(pt.toString("utf8")) as Record<string, unknown>;
-      const out: ResearchSecrets = {};
-      for (const [k, v] of Object.entries(obj)) {
-        if (isSecretName(k) && typeof v === "string" && v.length > 0) out[k] = v;
-      }
-      return out;
-    } finally {
-      zeroBuffer(pt);
-    }
-  } finally {
-    zeroBuffer(key);
-  }
-}
-
 /** 解密 secrets。**仅** proxy 真要调上游时调用;明文不应离开调用点。 */
 export async function getResearchSecrets(): Promise<ResearchSecrets> {
-  const row = await readRow();
-  return decryptSecrets(row.secret_ct, row.secret_nonce);
+  return readResearchSecrets(readRow);
 }
 
 // ─── admin 视图 ──────────────────────────────────────────────────────

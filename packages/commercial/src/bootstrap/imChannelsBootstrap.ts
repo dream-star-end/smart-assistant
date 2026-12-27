@@ -30,6 +30,7 @@ import {
   type SubscriptionRolloverHandle,
 } from "../billing/subscriptionRolloverSweeper.js";
 import { rolloverExpiredOrgSubscriptions } from "../org/orgSubscriptions.js";
+import { createInboxMessage } from "../inbox/inbox.js";
 import { sweepOrgLowBalance } from "../org/orgLowBalance.js";
 import type { CommercialConfig } from "../config.js";
 import {
@@ -430,7 +431,7 @@ function startAccountMaintenance(args: {
       startSubscriptionRolloverSweeper({
         intervalMs,
         orgRolloverFn: rolloverExpiredOrgSubscriptions,
-        lowBalanceFn: () => sweepOrgLowBalance(),
+        lowBalanceFn: () => sweepOrgLowBalance({ sendInbox: createInboxMessage }),
       }),
     );
   }

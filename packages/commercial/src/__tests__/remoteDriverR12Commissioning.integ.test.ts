@@ -267,13 +267,13 @@ test('Group 1: resolveProbedUpstreamModel maps codex direct & cc aliases, filter
   assert.equal(resolveProbedUpstreamModel('cc', 'claude-opus-5-5', ccProbe), 'opus')
   assert.equal(resolveProbedUpstreamModel('codex', 'nonexistent-model', codexProbe), null)
   assert.equal(
-    buildDefaultDriverContextForNode({
+    (await buildDefaultDriverContextForNode({
       driverId: 'cc',
       sshUser: 'agent',
       profileName: 'p1',
       controllerSha256: 'e'.repeat(64),
       cliVersion: '2.1.0',
-    }).cliPath,
+    })).cliPath,
     '/home/agent/.oc-remote-cc/claude-2.1.0',
   )
 

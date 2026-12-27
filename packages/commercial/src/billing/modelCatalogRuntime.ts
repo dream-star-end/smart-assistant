@@ -17,17 +17,17 @@
  * 还不如启动就响亮失败)。
  */
 
+import { publishedCatalog as cache, publishCatalog } from "../configRegistry/catalogPublication.js";
 import { isModelAuthorityEnforced } from "../configRegistry/v3SupervisorEnv.js";
 import type { AuthorityKeyring } from "@openclaude/protocol";
 
 import { ModelCatalogCache } from "./modelCatalog.js";
 import { checkSnapshotCapabilities } from "../http/proxy/upstream.js";
-import { AuthorityKeyringReader } from "../ws/authoritySigner.js";
+import { AuthorityKeyringReader } from "../crypto/authorityKeyring.js";
 import { rootLogger } from "../logging/logger.js";
 
 const log = rootLogger.child({ subsys: "modelCatalogRuntime" });
 
-let cache: ModelCatalogCache | null = null;
 let starting: Promise<ModelCatalogCache> | null = null;
 /** 单调代际号：shutdown/reset 时递增，防止在飞 startup 完成后把旧代际 listener 塞回单例。 */
 let runtimeGeneration = 0;
@@ -78,7 +78,7 @@ export async function getModelCatalogCache(): Promise<ModelCatalogCache> {
         await c.shutdown();
         return c;
       }
-      cache = c;
+      publishCatalog(c);
       log.info("catalog_cache_ready", {
         securityEpoch: c.current().securityEpoch.toString(),
         executionRevision: c.current().executionRevision.slice(0, 12),
@@ -99,9 +99,7 @@ export async function getModelCatalogCache(): Promise<ModelCatalogCache> {
 }
 
 /** 已初始化的 cache(未初始化 → null)。诊断/装配判定用,不做懒初始化。 */
-export function peekModelCatalogCache(): ModelCatalogCache | null {
-  return cache;
-}
+export { peekModelCatalogCache } from "../configRegistry/catalogPublication.js";
 
 /**
  * 关闭进程级 catalog cache 的 PostgreSQL LISTEN 连接并清空单例。
@@ -111,7 +109,7 @@ export async function shutdownModelCatalogRuntime(): Promise<void> {
   runtimeGeneration += 1;
   const active = cache;
   const inflight = starting;
-  cache = null;
+  publishCatalog(null);
   starting = null;
   keyringReader = null;
   if (active) {
@@ -139,7 +137,7 @@ export async function shutdownModelCatalogRuntime(): Promise<void> {
  *   - 每次取 ring 先 `stat`(ino+mtime+size),文件换了就重读 → **热重载**,轮换期间
  *     egress 不必重启也认得新公钥。
  *
- * egress 与 master 同机、同 root、读同一份 keyring 文件(/var/lib/openclaude/.v5-model-authority-keys)。
+ * egress 与 master 同机、同 root、只读同一份公钥投影(/var/lib/openclaude/.v5-model-authority-keys.public)。
  */
 export function authorityKeyringProvider(): () => AuthorityKeyring {
   return () => {
@@ -151,7 +149,7 @@ export function authorityKeyringProvider(): () => AuthorityKeyring {
 /** 测试用:清空进程级单例。 */
 export function _resetModelCatalogRuntimeForTests(): void {
   runtimeGeneration += 1;
-  cache = null;
+  publishCatalog(null);
   starting = null;
   keyringReader = null;
 }

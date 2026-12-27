@@ -225,3 +225,14 @@ test('native tools read the exact injected home without falling back to a login 
   assert.equal(nativeCodexHome({ HOME: '/home/agent' }), undefined)
   assert.equal(nativeCodexHome({ CODEX_HOME: ' /home/agent/.codex ' }), ' /home/agent/.codex ')
 })
+
+test('local tool host inheritance preserves explicit overrides and strips Node preloads', async () => {
+  const { localToolHostInheritance } = await import('../settings/toolProcesses.js')
+  const { buildToolHostChildEnv } = await import('../execEnv/remoteToolHost.js')
+  const source = { PATH: '/fixture/bin', NODE_OPTIONS: '--inspect', LANG: '', BASH_DEFAULT_TIMEOUT_MS: '5000' }
+  const projected = localToolHostInheritance(source)
+  assert.equal('NODE_OPTIONS' in projected, false)
+  assert.equal(source.NODE_OPTIONS, '--inspect')
+  assert.deepEqual(buildToolHostChildEnv(projected), buildToolHostChildEnv(source))
+  assert.deepEqual(localToolHostInheritance({}), {})
+})

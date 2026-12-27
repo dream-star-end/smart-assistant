@@ -7,17 +7,11 @@ import { AUTOMATIC_TURN_RETRY_DELAY_MS, type GrokExecutionDescriptor } from '@op
 import { mkdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { type OpenClaudeConfig, paths, reserveTurnIndex } from '@openclaude/storage'
-import './engine/ccbFactory.js'
-import './engine/codexAdapter.js'
-import './engine/grokAdapter.js'
-import './engine/zcodeAdapter.js'
-import './engine/antigravityAdapter.js'
+import { assembleSessionRunners } from './runnerAssembly.js'
 import { PiEngineAdapter } from './engine/piAdapter.js'
 import { registerEngine, type EngineCreateOpts } from './engine/registry.js'
 import { projectPiPlatform } from './session/piPlatform.js'
-import { buildPromptContext } from './promptSlots.js'
 import { persistRunContextSnapshot } from './runContextPersist.js'
-import './remotePool/registerRemoteDriver.js'
 import { isRemoteBoundResumeId } from './engine/remoteSessionScope.js'
 import {
   BOX_ACTIVE_TURN_IDLE_MS,
@@ -53,7 +47,6 @@ import {
 } from '@openclaude/protocol'
 import { registerGatewayPort } from './gatewayTypes.js'
 import { installProjectInspection } from './projectContextPreview.js'
-import { resolveExecutionModel } from './localExecution.js'
 import {
   lateDelegateGroupIdentity,
   type DelegateOwnerTurnLocator,
@@ -70,7 +63,7 @@ export { isNativeEngineTransientContinuationSafe } from './sessionTurnRunner.js'
 import { type SessionSubmitHost, submit as submitImpl, _getOrCreateExclusive as _getOrCreateExclusiveImpl, getOrCreate as getOrCreateImpl, finishIdleUnderLock as finishIdleUnderLockImpl, recordExternalTurn as recordExternalTurnImpl, beginExternalTurn as beginExternalTurnImpl, _resumeIdFor as _resumeIdForImpl, _resolveDurableResumeId as _resolveDurableResumeIdImpl } from './sessionSubmit.js'
 import { type SessionTailHost, _persistTailBatch as _persistTailBatchImpl, _dispatchPostTerminalRuntimeEvent as _dispatchPostTerminalRuntimeEventImpl, _foldPostTerminalTail as _foldPostTerminalTailImpl, _drainTailFolding as _drainTailFoldingImpl, _drainTailPersistQueue as _drainTailPersistQueueImpl, _buildTailCapMarker as _buildTailCapMarkerImpl, _scheduleTailPersistWorker as _scheduleTailPersistWorkerImpl, _chainTailPersist as _chainTailPersistImpl, _trackPersistence as _trackPersistenceImpl, _warnMissingPostTerminalOwner as _warnMissingPostTerminalOwnerImpl } from './sessionTail.js'
 import { type SessionAgentGroupsHost, deliverLateDelegateAgentGroup as deliverLateDelegateAgentGroupImpl, bufferPendingAgentGroup as bufferPendingAgentGroupImpl, drainPendingAgentGroups as drainPendingAgentGroupsImpl, _settleDrainedOwnerGroups as _settleDrainedOwnerGroupsImpl, _claimDrainedOwnerGroups as _claimDrainedOwnerGroupsImpl, _sealOwnerTurn as _sealOwnerTurnImpl, _runOnOwnerChain as _runOnOwnerChainImpl, _admitExactOwnerRun as _admitExactOwnerRunImpl, _matchLiveSessionsOwnerRun as _matchLiveSessionsOwnerRunImpl, _matchLiveOwnerRun as _matchLiveOwnerRunImpl, _trimExactOwnerRuns as _trimExactOwnerRunsImpl } from './sessionAgentGroups.js'
-import { type SessionLifecycleHost, type EvictionPassResult, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl } from './sessionLifecycle.js'
+import { type SessionLifecycleHost, type EvictionPassResult, compactSession as compactSessionImpl, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl } from './sessionLifecycle.js'
 import type { AgentSession } from './sessionTypes.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import {
@@ -125,19 +118,18 @@ export {
 } from './engine/piPlatform.js'
 export { hasPiGoogleUltraAuth, piAuthJsonPath, piRoot, projectPiPlatform, resolvePiCliBin } from './session/piPlatform.js'
 
+const runners = assembleSessionRunners({ persistRunContextSnapshot, projectPiPlatform })
+
 /** Assemble the adapter at the session boundary, never through per-process mutable hooks. */
 export class PiAdapter extends PiEngineAdapter {
   constructor(opts: EngineCreateOpts, deps: { skipAuthPrecheck?: boolean } = {}) {
-    super(opts, {
-      buildPromptContext, persistRunContextSnapshot, projectPiPlatform,
-      classifyError: detail => classifyRunError(detail).code,
-    }, deps)
+    super(opts, runners.pi, deps)
   }
 }
 registerEngine('pi', (opts) => new PiAdapter(opts))
 
 export type { AgentSession } from './sessionTypes.js'
-export { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
+export { persistInterruptedPromptQueueTurn, persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 export { buildHistoricalContextPrompt } from './contracts/replayHistory.js'
 export {
   BOX_ACTIVE_TURN_IDLE_MS,
@@ -248,44 +240,21 @@ export function resolveEnginePreheatDeadlineMs(env?: NodeJS.ProcessEnv): number 
   return enginePreheatDeadlineMs(ENGINE_PREHEAT_DEADLINE_DEFAULT_MS, env)
 }
 
-/** Close a PG-active queue turn after a gateway/container restart without ever re-running it. */
-export async function persistInterruptedPromptQueueTurn(args: {
-  sessionKey: string
-  peerId: string
-  agentId: string
-  userId: string
-  turnIndex: number
-  turnKey: string
-  clientMessageId: string
-}): Promise<void> {
-  const outcome = await persistServerAuthoredTurnOutcome({
-    sessionKey: args.sessionKey,
-    peerId: args.peerId,
-    agentId: args.agentId,
-    userId: args.userId,
-    turnIndex: args.turnIndex,
-    turnKey: args.turnKey,
-    clientMessageId: args.clientMessageId,
-    text: '运行环境重启，本轮已安全中断并自动免单，请重新发送。',
-    status: 'interrupted',
-    errorCode: 'SERVICE_RESTART',
-    errorDetail: 'prompt queue active turn recovered after gateway restart',
-    waiveReason: 'no_response',
-  })
-  if (outcome === 'dropped' || outcome === 'skipped') {
-    throw new Error(`prompt queue restart tape was not retained (${outcome})`)
-  }
-}
-
-installProjectInspection()
+installProjectInspection(runners.readProjectPromptSlots)
 const bootCore = createBootTurnCore(submitImpl)
 
 registerGatewayPort('resolveDefaultWorkspaceCwd', resolveDefaultWorkspaceCwd)
-registerGatewayPort('resolveExecutionModel', resolveExecutionModel)
+registerGatewayPort('resolveExecutionModel', runners.resolveExecutionModel)
 registerGatewayPort('isTempSessionKey', isTempSessionKey)
 registerGatewayPort('resolveEnginePreheatDeadlineMs', resolveEnginePreheatDeadlineMs)
 
 export class SessionManager {
+  /** The WS surface must not supply internal auto-compact or lock overrides. */
+  compactManualSession(session: AgentSession, request: { instructions?: string; requestId?: string }) {
+    const { instructions, requestId } = request
+    return compactSessionImpl.call(asLifecycleHost(this), session, { instructions, requestId })
+  }
+
   readonly persistServerAuthoredTurnOutcome = persistServerAuthoredTurnOutcome
   /** Resolve on every request; do not retain a generation across switches. */
   getTurnRuntime() { return turnRuntime() }
@@ -342,7 +311,7 @@ export class SessionManager {
   private readonly _preheatInFlight = new Map<string, Promise<PreheatOutcome>>()
   private _preheatActive = 0
   private get _resolveDefaultWorkspaceCwd() { return resolveDefaultWorkspaceCwd }
-  private get _resolveExecutionModel() { return resolveExecutionModel }
+  private get _resolveExecutionModel() { return runners.resolveExecutionModel }
   private get _isTempSessionKey() { return isTempSessionKey }
   private get _resolveEnginePreheatDeadlineMs() { return resolveEnginePreheatDeadlineMs }
 
@@ -385,11 +354,11 @@ export class SessionManager {
   }
 
   recyclePeerForRepoChange(sessionId: string, newSnapshot: RepoSnapshot | null): Promise<void> {
-    return recyclePeerForRepoChangeImpl.call(this as unknown as SessionLifecycleHost, sessionId, newSnapshot)
+    return recyclePeerForRepoChangeImpl.call(asLifecycleHost(this), sessionId, newSnapshot)
   }
 
   recyclePeerForRepoUnbind(sessionId: string): Promise<void> {
-    return recyclePeerForRepoUnbindImpl.call(this as unknown as SessionLifecycleHost, sessionId)
+    return recyclePeerForRepoUnbindImpl.call(asLifecycleHost(this), sessionId)
   }
 
   isRuntimeRecycleRetired(): boolean {
@@ -638,7 +607,7 @@ export class SessionManager {
   }
 
   private _cursorWorkspacePath(agentBaseDir: string, repoSessionId?: string, projectBound?: boolean): string {
-    return _cursorWorkspacePathImpl.call(this as unknown as SessionLifecycleHost, agentBaseDir, repoSessionId, projectBound)
+    return _cursorWorkspacePathImpl.call(asLifecycleHost(this), agentBaseDir, repoSessionId, projectBound)
   }
 
   private _cursorWorkspacePathForSession(session: AgentSession): string | undefined {
@@ -651,7 +620,7 @@ export class SessionManager {
   }
 
   private _ccbJsonlExists(resumeId: string): boolean {
-    return _ccbJsonlExistsImpl.call(this as unknown as SessionLifecycleHost, resumeId)
+    return _ccbJsonlExistsImpl.call(asLifecycleHost(this), resumeId)
   }
 
   private _lastCostFor(sessionKey: string, wantProvider: string): number | undefined {
@@ -746,7 +715,7 @@ export class SessionManager {
     switchId: string,
   ): Promise<{ sourceModel: string; targetModel: string }> {
     return prepareModelSwitchImpl.call(
-      this as unknown as SessionLifecycleHost,
+      asLifecycleHost(this),
       session,
       expectedSourceModel,
       targetModel,
@@ -764,11 +733,11 @@ export class SessionManager {
   }
 
   private scheduleIdleDrain(session: AgentSession, attempt = 0): void {
-    scheduleIdleDrainImpl.call(this as unknown as SessionLifecycleHost, session, attempt)
+    scheduleIdleDrainImpl.call(asLifecycleHost(this), session, attempt)
   }
 
   private applyIdleResetIfRequested(session: AgentSession): Promise<void> {
-    return applyIdleResetIfRequestedImpl.call(this as unknown as SessionLifecycleHost, session)
+    return applyIdleResetIfRequestedImpl.call(asLifecycleHost(this), session)
   }
 
   cancelModelSwitch(session: AgentSession, switchId: string): boolean {
@@ -787,7 +756,7 @@ export class SessionManager {
   }
 
   preheatRunner(session: AgentSession, preparation?: PreheatPreparation): Promise<PreheatOutcome> {
-    return preheatRunnerImpl.call(this as unknown as SessionLifecycleHost, session, preparation)
+    return preheatRunnerImpl.call(asLifecycleHost(this), session, preparation)
   }
 
   submit(
@@ -1118,18 +1087,18 @@ export class SessionManager {
     sessionKey: string,
     target: { kind: 'local' } | { kind: 'remote'; hostId: string },
   ): Promise<void> {
-    return setExecutionTargetImpl.call(this as unknown as SessionLifecycleHost, sessionKey, target)
+    return setExecutionTargetImpl.call(asLifecycleHost(this), sessionKey, target)
   }
 
   destroySession(sessionKey: string): Promise<void> {
-    return destroySessionImpl.call(this as unknown as SessionLifecycleHost, sessionKey)
+    return destroySessionImpl.call(asLifecycleHost(this), sessionKey)
   }
 
   retireKeepResume(
     sessionKey: string,
     opts?: { expectedSession?: AgentSession; onlyIfIdle?: boolean },
   ): Promise<void> {
-    return retireKeepResumeImpl.call(this as unknown as SessionLifecycleHost, sessionKey, opts)
+    return retireKeepResumeImpl.call(asLifecycleHost(this), sessionKey, opts)
   }
 
   hasLiveSession(sessionKey: string): boolean {
@@ -1162,7 +1131,7 @@ export class SessionManager {
   }
 
   shutdownAll(): Promise<void> {
-    return shutdownAllImpl.call(this as unknown as SessionLifecycleHost)
+    return shutdownAllImpl.call(asLifecycleHost(this))
   }
 
   list(): {
@@ -1184,11 +1153,11 @@ export class SessionManager {
   }
 
   runEvictionPass(): Promise<EvictionPassResult> {
-    return runEvictionPassImpl.call(this as unknown as SessionLifecycleHost)
+    return runEvictionPassImpl.call(asLifecycleHost(this))
   }
 
   startEvictionLoop(intervalMs = 60_000): () => void {
-    return startEvictionLoopImpl.call(this as unknown as SessionLifecycleHost, intervalMs)
+    return startEvictionLoopImpl.call(asLifecycleHost(this), intervalMs)
   }
 
   private _pruneResumeMap(): void {
@@ -1201,4 +1170,9 @@ export class SessionManager {
     }
     if (pruned.length > 0) this._saveResumeMap()
   }
+}
+
+/** One internal bridge for the manager's private lifecycle state. */
+function asLifecycleHost(manager: SessionManager): SessionLifecycleHost {
+  return manager as unknown as SessionLifecycleHost
 }

@@ -30,17 +30,8 @@ import { hostRoutingSettings } from '../settings/containerRuntime.js'
 import { isV3ContainerRuntime } from './containerIdentity.js'
 import { findRouteProviderForModel, type StaticProviderKeys } from '@openclaude/protocol'
 
-// ── 平台静态 key seam(commercial 启动注入;个人版恒 null)────────────────────
-let _hostStaticProviderKeys: StaticProviderKeys | null = null
-
-/** commercial 启动时注入平台静态 provider key 表;shutdown 时传 null 清理。 */
-export function setHostStaticProviderKeys(keys: StaticProviderKeys | null): void {
-  _hostStaticProviderKeys = keys
-}
-
-export function getHostStaticProviderKeys(): StaticProviderKeys | null {
-  return _hostStaticProviderKeys
-}
+import { getHostStaticProviderKeys } from '../contracts/hostProviderBinding.js'
+export { getHostStaticProviderKeys, setHostStaticProviderKeys } from '../contracts/hostProviderBinding.js'
 
 export interface HostStaticProviderEnv {
   providerId: string
@@ -73,7 +64,7 @@ export function resolveHostStaticProviderEnv(
 ): HostStaticProviderEnv | null {
   const env = opts.env ?? hostRoutingSettings()
   if (isV3ContainerRuntime(env)) return null
-  const keys = opts.keys !== undefined ? opts.keys : _hostStaticProviderKeys
+  const keys = opts.keys !== undefined ? opts.keys : getHostStaticProviderKeys()
   if (!keys) return null
   if (!model) return null
   const spec = findRouteProviderForModel(model)

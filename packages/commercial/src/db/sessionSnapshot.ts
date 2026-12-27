@@ -7,7 +7,7 @@ import {
   pendingPermissionPromptToFrame,
   readPendingPermissionPrompts,
   readPendingPermissionPromptsForSessions,
-} from '../dispatch/turnControlStore.js'
+} from './permissionPromptRead.js'
 import { readOpenDispatchEngineReady } from './liveTurnFrames.js'
 import { openDispatchTurnStatusSnapshotFrame, terminalDispatchReconcile } from './sessionSnapshotStatus.js'
 

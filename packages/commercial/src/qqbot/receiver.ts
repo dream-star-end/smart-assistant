@@ -17,7 +17,6 @@ import {
   sendJson,
   setSecurityHeaders,
 } from '../http/util.js'
-import { getPreferences } from '../user/preferences.js'
 import type { WechatCodexBillingBody } from '../wechat/outboundReceiver.js'
 import { expandTextWithQqMediaParts } from './outboundMedia.js'
 import { enqueueQqDelivery } from './outbox.js'
@@ -177,6 +176,8 @@ export function makeQqOutboundReceiver(args: {
 }
 
 export function makeQqProactiveReceiver(args: {
+  /** Only for an authenticated user with a shared binding; personal delivery owns its own preference. */
+  sharedPushEnabled: (uid: string) => Promise<boolean>
   personal?: {
     sharedEnabled: boolean
     send: (uid: string, outboundId: string, text: string) => Promise<boolean>
@@ -225,8 +226,7 @@ export function makeQqProactiveReceiver(args: {
       )
       return
     }
-    const prefs = await getPreferences(uid)
-    if (prefs.prefs.qq_proactive_push === false) {
+    if (!(await args.sharedPushEnabled(uid))) {
       sendJson(
         res,
         200,

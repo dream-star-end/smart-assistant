@@ -5,6 +5,7 @@ export interface PromptSlot {
   content: string
 }
 
+export const INTELLIGENT_UI_SLOT = 'INTELLIGENT_UI'
 export const USER_PROFILE_INJECT_MAX_CHARS = 0
 
 export interface ModelHintResult {

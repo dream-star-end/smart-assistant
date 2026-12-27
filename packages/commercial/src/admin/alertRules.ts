@@ -28,7 +28,9 @@ import { query } from "../db/queries.js";
 import { EVENTS } from "./alertEvents.js";
 import { enqueueAlert, listRuleStates, transitionRuleState } from "./alertOutbox.js";
 import { readPoolAvailability } from "../providers/poolInventory.js";
-import { BOX_HOLD_STUCK_SQL, boxHoldStuckRows, type BoxHoldStuckRow } from "../http/proxy/boxHoldStuck.js";
+import type { BoxHoldStuckRow } from "../http/proxy/boxHoldStuck.js";
+
+type ReadStalledHolds = () => Promise<BoxHoldStuckRow[]>;
 
 export interface RuleSnapshot {
   accountHealth: Array<{ account_id: string; health_score: number; status: string }>;
@@ -68,7 +70,7 @@ export interface SnapshotDeps {
  * 收集所有规则所需的 DB snapshot。每条规则只读 snapshot 不再查 DB,
  * 便于测试 + 一次 tick DB 压力可控。
  */
-export async function collectRuleSnapshot(deps: SnapshotDeps = {}): Promise<RuleSnapshot> {
+export async function collectRuleSnapshot(readStalledHolds: ReadStalledHolds, deps: SnapshotDeps = {}): Promise<RuleSnapshot> {
   const signupWindowMin = readSettingNumber("alerts_signup_window_min", 10);
   const rateLimitWindowMin = readSettingNumber("alerts_rate_limit_window_min", 10);
   const loginFailureWindowMin = readSettingNumber("alerts_login_failure_window_min", 10);
@@ -163,8 +165,7 @@ export async function collectRuleSnapshot(deps: SnapshotDeps = {}): Promise<Rule
 
   let boxHoldStuck: RuleSnapshot["boxHoldStuck"];
   try {
-    boxHoldStuck = boxHoldStuckRows((await query<{ request_id: string; account_id: string | null;
-      box_state: string; age_min: number; absent: boolean }>(BOX_HOLD_STUCK_SQL)).rows);
+    boxHoldStuck = await readStalledHolds();
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn("[admin/alertRules] box hold snapshot failed:", err);
@@ -555,7 +556,7 @@ export interface RunRulesResult {
  * 一次 tick:采 snapshot → 逐条 evaluate → 翻转时 enqueue。
  * 绝不抛;吃掉异常只在结果里回报。
  */
-export async function runRulesOnce(deps: RunRulesDeps = {}): Promise<RunRulesResult> {
+export async function runRulesOnce(readStalledHolds: ReadStalledHolds, deps: RunRulesDeps = {}): Promise<RunRulesResult> {
   const result: RunRulesResult = { evaluated: [], firings: [], resolutions: [], errors: [] };
 
   // 总开关
@@ -564,7 +565,7 @@ export async function runRulesOnce(deps: RunRulesDeps = {}): Promise<RunRulesRes
 
   let snap: RuleSnapshot;
   try {
-    snap = await collectRuleSnapshot(deps.snapshotDeps ?? {});
+    snap = await collectRuleSnapshot(readStalledHolds, deps.snapshotDeps ?? {});
   } catch (err) {
     result.errors.push({ rule_id: "__snapshot__", err: (err as Error)?.message ?? String(err) });
     return result;

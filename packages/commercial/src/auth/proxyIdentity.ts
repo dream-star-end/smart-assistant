@@ -31,9 +31,10 @@ import {
   makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from "./containerIdentity.js";
-import { canUseModel } from "../billing/authzModels.js";
+import { canUseModel } from "../http/proxy/upstreamModelAccess.js";
 import type { ModelPricing, PricingCache } from "../billing/pricing.js";
-import { recordHostRequest as defaultRecordHostRequest } from "../compute-pool/hostReqCounter.js";
+import { shouldStartHostCounterGc } from "../configRegistry/computeSettings.js";
+import { recordHostRequest as defaultRecordHostRequest, startHostCounterGc } from "../observability/hostRequests.js";
 import type { UserModelAuthzLoader } from "./userModelAuthz.js";
 
 export { AuthzDeniedError, AuthzLoadError, type ProxyIdentity };
@@ -154,7 +155,7 @@ export interface ContainerIdentityStrategyDeps {
    * Post-auth 流量计数 hook —— **test seam,production 不传**。
    *
    * Production wiring 必须**不**注入该字段,strategy 走默认实现
-   * `../compute-pool/hostReqCounter.recordHostRequest`(模块级全局 map),
+   * `../observability/hostRequests.recordHostRequest`(模块级全局 map),
    * 该 map 直接驱动 admin "5min req" dashboard(0045)。
    *
    * 显式注入只在 integ test 场景:用 no-op 或计数 spy 替代默认实现,避免
@@ -163,6 +164,8 @@ export interface ContainerIdentityStrategyDeps {
    */
   recordHostRequest?: (hostUuid: string) => void;
 }
+
+if (shouldStartHostCounterGc()) startHostCounterGc();
 
 /**
  * 默认 strategy —— V3 self-host(plaintext 18791)与 remote-host(mTLS 18443)共用。

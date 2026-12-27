@@ -30,10 +30,9 @@ import { parseRetryAfterMs } from "../../account-pool/policy/outcome.js";
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
-import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
-import { getStaticProvider, isBoxApiModel, staticRouteFallback } from "@openclaude/protocol";
+import { getStaticProvider, isBoxApiModel } from "@openclaude/protocol";
 
 import type { Logger } from "../../logging/logger.js";
 import {
@@ -45,7 +44,6 @@ import {
 } from "../util.js";
 import type { ModelPricing } from "../../billing/pricing.js";
 import type { TokenUsage } from "../../billing/calculator.js";
-import { personaToHeaderPairs } from "../../account-pool/persona.js";
 import type { RateLimitConfig } from "../../middleware/rateLimit.js";
 
 // 上面 import 仅类型 / 值的占位重导出:errMessageShort / errSummary 留这里仅为给
@@ -55,8 +53,7 @@ export type { Logger };
 
 // ─── 常量 ──────────────────────────────────────────────────────────────────
 
-/** 上游 endpoint。可被 deps 覆盖(测试)。 */
-export const DEFAULT_UPSTREAM_ENDPOINT = "https://api.anthropic.com/v1/messages";
+export { DEFAULT_UPSTREAM_ENDPOINT } from "../../providers/anthropicPayload.js";
 
 // ─── 静态 key provider 常量/匹配器:thin re-export ────────────────────────────
 //
@@ -77,86 +74,9 @@ export function isDeepseekModel(modelId: string): boolean {
   return getStaticProvider("deepseek").matchesRoute(modelId);
 }
 
-/**
- * OpenCode Go(Zen 网关 Go 档) anthropic 兼容端点。
- * 平台直连的 `deepseek-v4-flash` 任务(市场审核 / 语音润色 / 知识星球自动回复)经 fetchPlatformFlash
- * 先走这里，与用户聊天同一条主上游。
- */
-export const OPENCODE_GO_UPSTREAM_ENDPOINT = getStaticProvider("opencodego").upstreamEndpoint;
-
-/**
- * OpenCode Go `/messages` 鉴权头。该端点只认 `x-api-key`,Authorization Bearer 会 401。
- */
-export function openCodeGoAuthHeaders(
-  apiKey: string,
-  accept = "application/json",
-): Record<string, string> {
-  const headers: Record<string, string> = {
-    "x-api-key": apiKey,
-    "Content-Type": "application/json",
-    Accept: accept,
-  };
-  // OpenCode Go 自 2026-09-07 起缺稳定会话 id 头即 400 MissingSessionID,且 400 不触发 DeepSeek
-  // 回落 —— 平台直连调用(市场 AI 审批、经验分享审核)因此恒失败。头名取 protocol spec
-  // (与 upstream.ts 真实流量同源);平台调用每次独立,随机 UUID 即可。
-  const sessionHeader = getStaticProvider("opencodego").sessionIdHeader;
-  if (sessionHeader) headers[sessionHeader] = randomUUID();
-  return headers;
-}
-
-let platformFlashFallbackKey: string | undefined;
-
-/** OCV5-482:平台直连 flash 的回落 key(DEEPSEEK_API_KEY),master 启动时注入一次。 */
-export function setPlatformFlashFallbackKey(key: string | undefined): void {
-  platformFlashFallbackKey = key?.trim() ? key.trim() : undefined;
-}
-
-/**
- * OCV5-482:平台直连 `deepseek-v4-flash`。OpenCode Go 优先;Go 无 key、网络失败或回 401/402/403/429/5xx
- * (如周额度用尽)且有回落 key 时，同一请求改发 DeepSeek 官方(protocol staticRouteFallback)。
- */
-export async function fetchPlatformFlash(
-  fetchImpl: (input: string, init: RequestInit) => Promise<Response>,
-  input: {
-    goKey?: string;
-    body: Record<string, unknown>;
-    accept?: string;
-    init: Omit<RequestInit, "method" | "headers" | "body">;
-  },
-): Promise<Response> {
-  const fallback = staticRouteFallback("opencodego", String(input.body.model ?? ""));
-  const fallbackKey = fallback ? platformFlashFallbackKey : undefined;
-  if (input.goKey) {
-    // 调用方传的是 catalog id;Go 只认自己的上游名(旧名已下线 → 400 且不回落)。
-    const model = String(input.body.model ?? "");
-    const goModel = getStaticProvider("opencodego").upstreamModelForRequest?.(model) ?? model;
-    try {
-      const res = await fetchImpl(OPENCODE_GO_UPSTREAM_ENDPOINT, {
-        ...input.init,
-        method: "POST",
-        headers: openCodeGoAuthHeaders(input.goKey, input.accept),
-        body: JSON.stringify({ ...input.body, model: goModel }),
-      });
-      const unusable = res.status === 401 || res.status === 402 || res.status === 403
-        || res.status === 429 || res.status >= 500;
-      if (!fallbackKey || !unusable) return res;
-      await res.body?.cancel().catch(() => {});
-    } catch (err) {
-      if (!fallbackKey || input.init.signal?.aborted) throw err;
-    }
-  }
-  if (!fallback || !fallbackKey) throw new Error("platform flash: no usable upstream key");
-  return fetchImpl(getStaticProvider(fallback.providerId).upstreamEndpoint, {
-    ...input.init,
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${fallbackKey}`,
-      "Content-Type": "application/json",
-      Accept: input.accept ?? "application/json",
-    },
-    body: JSON.stringify({ ...input.body, model: fallback.upstreamModel }),
-  });
-}
+export {
+  OPENCODE_GO_UPSTREAM_ENDPOINT, openCodeGoAuthHeaders, setPlatformFlashFallbackKey, fetchPlatformFlash,
+} from "./upstreamPlatformFlash.js";
 
 /** MiniMax Token Plan 的 Anthropic 兼容端点(完整 /v1/messages)。 */
 export const MINIMAX_UPSTREAM_ENDPOINT = getStaticProvider("minimax").upstreamEndpoint;
@@ -562,138 +482,11 @@ export function enforceVerifiedProxyBudget(
   enforceFieldByteBudgets(body, budget);
 }
 
-/**
- * 从请求 metadata 提取 session_id,写入 usage_records.session_id 用于「按会话消耗」聚合。
- *
- * Anthropic API 标准 metadata schema 只有 `user_id: string` 一个字段。Claude Code CLI
- * 把多字段编码成 JSON 塞进 `user_id`(`device_id` / `account_uuid` / `session_id`),
- * 见 claude-code-best/src/services/api/claude.ts:485-510。如果只看顶层
- * `metadata.session_id`,所有 Claude Code 客户端都会落 NULL → 「按会话消耗」表永远空。
- *
- * 提取顺序:
- *   1. 显式顶层 `metadata.session_id`(优先,任何客户端可主动传)
- *   2. 解析 `metadata.user_id` 为 JSON,若是 plain object 且 `session_id` 是 string,提取
- *
- * 任何路径异常都返回 null:
- *   - JSON 不是 object / 是 array / parse 失败 / session_id 类型不对 / trim 后为空
- * trim 是因为 zod schema 已经允许 ≤256 字符,但中间空白不应阻断 fallback;truncate 到 256
- * 是兜底防御(zod schema 上限若被改大或绕过,DB 列也是 VARCHAR(256))。
- *
- * 安全:此函数只产出"分组键",最终 SQL 在 handlers.ts 始终先 `WHERE user_id = $1` 隔离,
- * 任何客户端伪造 session_id 也只影响自己的聚合视图。
- */
-export function extractSessionId(
-  metadata: { user_id?: string; session_id?: string } | undefined,
-): string | null {
-  return extractUsageAttribution(metadata).sessionId;
-}
-
-/** delegate 计费归因在 `metadata.user_id` JSON 里占用的键(gateway 经 CCB
- *  `CLAUDE_CODE_EXTRA_METADATA` env 注入;`oc_` 前缀 = OpenClaude 内部键命名空间,
- *  CCB 自有键 device_id/account_uuid/session_id 永不冲突)。 */
-export const OC_ATTR_MODE_KEY = "oc_mode";
-export const OC_ATTR_PARENT_SESSION_KEY = "oc_parent_session_id";
-export const OC_ATTR_DELEGATE_AGENT_KEY = "oc_delegate_agent_id";
-export const OC_ATTR_TURN_KEY = "oc_turn_key";
-export const OC_ATTR_PARENT_TURN_KEY = "oc_parent_turn_key";
-
-/**
- * 计费归因(usage_records 落库维度)。
- *
- * - `sessionId`:既有语义不变 —— 引擎原生会话 id(CCB UUID),
- *   用于会话聚合与 pending cost 折叠，**禁止**改成客户端会话 id。
- *   逻辑 turn 免单独立按 turnKey / parentTurnKey 归因。
- * - `mode`:'delegate' 当且仅当 user_id JSON 带 `oc_mode:"delegate"`(gateway 只对
- *   delegate 子会话注入);其余(普通 chat/cron/webhook/未打标旧容器)一律 'chat',
- *   与既有行为逐字节一致。
- * - `parentSessionId`:delegate 所属的父**客户端**会话 id(web-*;父会话不在内存时
- *   退化为容器内部 parentSessionKey,映射链见 gateway server.ts delegate 注入点)。
- * - `delegateAgentId`:委派目标 agent id(hidden-reviewer 同样打标)。
- *
- * 非 delegate 模式下 parent/delegateAgent 强制 null —— 防止客户端只伪造零散键
- * 造成"chat 行挂 delegate 归因"的脏组合。伪造整套 delegate 键的影响面与
- * extractSessionId 相同:只污染伪造者自己的聚合视图(settle SQL 恒 WHERE user_id)。
- */
-export interface UsageAttribution {
-  sessionId: string | null;
-  mode: "chat" | "delegate" | "auto_dream";
-  parentSessionId: string | null;
-  delegateAgentId: string | null;
-  turnKey: string | null;
-  parentTurnKey: string | null;
-}
-
-/**
- * OCV5-392: a chat-attributed request carrying CCB's `cc_workload=auto-dream` tag
- * (extractCcWorkload) is background memory consolidation. Settlement still writes
- * mode / reason 'chat' and tags both rows workload='auto_dream' (0304). Delegate attribution wins:
- * it already names a parent session and agent. Only the label changes; the amount
- * and admission are the same as a chat call.
- */
-export function applyWorkloadMode(attribution: UsageAttribution, workload: string | null): UsageAttribution {
-  return attribution.mode === "chat" && workload === "auto-dream"
-    ? { ...attribution, mode: "auto_dream" }
-    : attribution;
-}
-
-const CHAT_ATTRIBUTION: Omit<UsageAttribution, "sessionId"> = {
-  mode: "chat",
-  parentSessionId: null,
-  delegateAgentId: null,
-  turnKey: null,
-  parentTurnKey: null,
-};
-
-function cleanAttrString(v: unknown): string | null {
-  if (typeof v !== "string") return null;
-  const trimmed = v.trim();
-  return trimmed ? trimmed.slice(0, 256) : null;
-}
-
-function cleanTurnKey(v: unknown): string | null {
-  return typeof v === "string" && /^[0-9a-f]{64}$/.test(v) ? v : null;
-}
-
-export function extractUsageAttribution(
-  metadata: { user_id?: string; session_id?: string } | undefined,
-): UsageAttribution {
-  // user_id JSON 只 parse 一次,session_id 与归因键同源提取。
-  let parsed: Record<string, unknown> | null = null;
-  const uid = metadata?.user_id;
-  if (typeof uid === "string" && uid.length > 0) {
-    try {
-      const p: unknown = JSON.parse(uid);
-      if (p && typeof p === "object" && !Array.isArray(p)) {
-        parsed = p as Record<string, unknown>;
-      }
-    } catch {
-      /* user_id 不是 JSON(普通字符串),正常情况,静默 */
-    }
-  }
-
-  // session_id:1) 显式顶层优先 2) fallback 从 user_id JSON 提取(语义与旧
-  // extractSessionId 逐字节一致)。
-  const explicit = metadata?.session_id?.trim();
-  const sessionId = explicit
-    ? explicit.slice(0, 256)
-    : cleanAttrString(parsed?.session_id);
-
-  if (parsed?.[OC_ATTR_MODE_KEY] !== "delegate") {
-    return {
-      sessionId,
-      ...CHAT_ATTRIBUTION,
-      turnKey: cleanTurnKey(parsed?.[OC_ATTR_TURN_KEY]),
-    };
-  }
-  return {
-    sessionId,
-    mode: "delegate",
-    parentSessionId: cleanAttrString(parsed[OC_ATTR_PARENT_SESSION_KEY]),
-    delegateAgentId: cleanAttrString(parsed[OC_ATTR_DELEGATE_AGENT_KEY]),
-    turnKey: cleanTurnKey(parsed[OC_ATTR_TURN_KEY]),
-    parentTurnKey: cleanTurnKey(parsed[OC_ATTR_PARENT_TURN_KEY]),
-  };
-}
+export {
+  extractSessionId, type UsageAttribution, applyWorkloadMode, extractUsageAttribution,
+  OC_ATTR_MODE_KEY, OC_ATTR_PARENT_SESSION_KEY, OC_ATTR_DELEGATE_AGENT_KEY,
+  OC_ATTR_TURN_KEY, OC_ATTR_PARENT_TURN_KEY,
+} from "../../providers/requestMetadata.js";
 
 /**
  * 把 `metadata.user_id` JSON 里的 `oc_` 前缀内部归因键剥掉后重新序列化。
@@ -724,110 +517,7 @@ export function stripUsageAttributionKeys(
   }
 }
 
-/**
- * 把 `metadata.user_id` 这个 SDK 标准字段(CCB 那侧 jsonStringify 的 JSON 串)里的
- * `device_id` 改写为选号账号的 `pinned_user_id`。
- *
- * 反风控背景:CCB 在 `claude-code-best/src/services/api/claude.ts:501` 构造
- * `metadata.user_id = JSON.stringify({device_id, account_uuid, session_id, ...})`,
- * 其中 `device_id` 来自容器内 `~/.claude.json` userID(每个新容器随机生成 64 hex)。
- * 这条字符串随 POST body 直达 Anthropic 网关日志(`metadata` 是 Anthropic SDK 一级
- * 字段)。容器按需短命 → 同一 OAuth account_uuid 关联大量短命 device_id → 典型
- * 号商指纹。
- *
- * 修复策略:在 master 反代层把 device_id 锚定到账号身份(`pinned_user_id`, 0067
- * migration 注入 schema DEFAULT + NOT NULL + CHECK + UNIQUE),让 Anthropic 看到
- * "account_uuid ↔ device_id" 1:1 永久绑定。
- *
- * 行为(fail-open 全部场景保留可用性,不抹掉账号已有的 account_uuid/session_id):
- *   - `userIdStr` 为 undefined/空串 → 返回 `{"device_id": pinnedUserId}` 的最小 JSON
- *   - 合法 JSON plain object → 注入/覆盖 device_id,保留其他字段(account_uuid/session_id/extras)
- *   - 合法 JSON 但非 plain object(数组/primitive)→ 保持原值不动(对齐
- *     `extractSessionId` 既有口径,见本文件 line 311-334)
- *   - 非法 JSON → 保持原值不动(避免把诡异输入推到 Anthropic 网关引发新风控)
- */
-export function rewriteMetadataDeviceId(
-  userIdStr: string | undefined,
-  pinnedUserId: string,
-): string {
-  if (!userIdStr) {
-    return JSON.stringify({ device_id: pinnedUserId });
-  }
-  try {
-    const parsed: unknown = JSON.parse(userIdStr);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return JSON.stringify({
-        ...(parsed as Record<string, unknown>),
-        device_id: pinnedUserId,
-      });
-    }
-    // 不是 plain object(含数组、primitive):保持原值不改
-    return userIdStr;
-  } catch {
-    // 非 JSON:保持原值
-    return userIdStr;
-  }
-}
-
-/**
- * Phase 6 配套:把 `metadata.user_id` 里的 `account_uuid` 重写为该请求选中
- * OAuth account 在 Anthropic 端的真 UUID(0070 migration `claude_accounts.account_uuid`)。
- *
- * 背景:Phase 5 builder 在 pickUpstream 之前跑(input token 估算锁),不知道
- * 哪个 OAuth account 会被选中 → account_uuid 用 HMAC 占位。容器路径里 CCB
- * 写本地 `~/.claude.json` 的 account_uuid 也可能跟 master 后续 pick 选的号
- * 不同号。本 hook 在 master applyUpstreamAuth 选号后统一对齐到真 UUID。
- *
- * **strict 双态(Codex round 1 BLOCKER 1)**:
- *   - `strict=false`(fail_open / off):malformed / 非 object 输入 → 保持原值,
- *     避免把诡异输入推到 Anthropic 网关引发新风控(fail-open 全场景可用性)。
- *     与 `rewriteMetadataDeviceId` 同型。
- *   - `strict=true`(fail_closed):H6 invariant **强保证**,无论客户端发什么
- *     形态都 normalize 到含 account_uuid 的最小 JSON object;malformed / 非
- *     object → 用 `{"account_uuid": pinnedAccountUuid}` 整个替换。这是 fail_closed
- *     语义的关键 — "我们承诺上游永远看到对齐的 account_uuid",字符串层不再
- *     fail-open。容器路径下客户端可能发任意形态 metadata.user_id,
- *     不能因为客户端 misbehavior 就让 H6 漏出。
- *
- * 分支表:
- *
- *   userIdStr      | strict=false (fail_open)              | strict=true (fail_closed)
- *   ---------------+---------------------------------------+---------------------------
- *   undefined/""   | {"account_uuid": pinnedAccountUuid}   | 同 fail_open
- *   JSON object    | spread + 覆盖 account_uuid            | 同 fail_open
- *   JSON array     | 保持原值                              | {"account_uuid": pinnedAccountUuid}
- *   JSON primitive | 保持原值                              | {"account_uuid": pinnedAccountUuid}
- *   非法 JSON      | 保持原值                              | {"account_uuid": pinnedAccountUuid}
- */
-export function rewriteMetadataAccountUuid(
-  userIdStr: string | undefined,
-  pinnedAccountUuid: string,
-  strict = false,
-): string {
-  if (!userIdStr) {
-    return JSON.stringify({ account_uuid: pinnedAccountUuid });
-  }
-  try {
-    const parsed: unknown = JSON.parse(userIdStr);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-      return JSON.stringify({
-        ...(parsed as Record<string, unknown>),
-        account_uuid: pinnedAccountUuid,
-      });
-    }
-    // 非 object JSON(数组 / primitive)— strict 下强 normalize,否则保持原值
-    if (strict) {
-      return JSON.stringify({ account_uuid: pinnedAccountUuid });
-    }
-    return userIdStr;
-  } catch {
-    // 非法 JSON — strict 下强 normalize,否则保持原值
-    if (strict) {
-      return JSON.stringify({ account_uuid: pinnedAccountUuid });
-    }
-    return userIdStr;
-  }
-}
+export { rewriteMetadataAccountUuid, rewriteMetadataDeviceId } from "../../providers/requestMetadata.js";
 
 export { isUuidLike } from "../../types/anthropicAccountId.js";
 
@@ -901,29 +591,7 @@ export function estimateMaxCostBothSides(
 
 // ─── header allowlist ─────────────────────────────────────────────────────
 
-/**
- * v3 反关联根治 — 把账号绑定的 persona 注入 safeHeaders。
- *
- * 调用方:applyUpstreamAuth(upstream.ts)— 持有 PickResult.persona,
- * 在写完 Authorization / anthropic-beta 后调一次,把 stainless 系列头按账号差异化。
- *
- * 行为:
- *   - persona == null:noop(0073 后 0074 NOT NULL 前的窗口 / 测试 mock 场景)
- *   - persona 合法:in-place 写入 9 个键值对(user-agent / x-stainless-* / accept-language)
- *
- * 注意:**不**校验 persona 形状 — 调用方 PickResult.persona 已经走过 0074 CHECK + store
- * 层 schema(0074 后)/runtime assertPersona(必要时)校验。本函数仅做无副作用的 spread。
- */
-export function injectPersonaHeaders(
-  safeHeaders: Record<string, string>,
-  persona: import("../../account-pool/persona.js").Persona | null,
-): void {
-  if (persona === null) return;
-  // 直接 spread —— PersonaToHeaderPairs 已转 kebab-case,这里只 mutate 入参 map
-  for (const [k, v] of personaToHeaderPairs(persona)) {
-    safeHeaders[k] = v;
-  }
-}
+export { injectPersonaHeaders } from "../../providers/anthropicPayload.js";
 
 /**
  * 构造发给上游的 header。
@@ -1382,112 +1050,7 @@ export function isClientAbort(err: unknown): boolean {
   return false;
 }
 
-/**
- * thinking / redacted_thinking block 的 opaque 字段最小启发式长度。
- *
- * **这不是 signature 校验** —— 网关无 HMAC 密钥,无法验证 Anthropic signature
- * 的真实性。本阈值仅用于挡住"明显损坏"的形态(空字符串、缺失、明显截断的伪
- * 值),典型来源:CCB(claude-code-best)`services/api/claude.ts` 在 stream
- * 起步时把 signature 初始化为空串(`signature: ''`),如果上游(例如 DeepSeek
- * anthropic-兼容端点)不发 `signature_delta` 事件,CCB 就把空串持久化进 history。
- *
- * 长但伪造的 signature(例如 DeepSeek 主动塞了 64 字节假签名)本规则**挡不住**,
- * 那种情况 Anthropic 上游会自行拒绝。这是网关层的固有局限,不打算在此模拟
- * 签名学验证。
- */
-const MIN_THINKING_OPAQUE_LEN = 16;
-
-/**
- * 在转发到 Anthropic 上游前,从 messages history 里剔除"明显损坏"的 thinking /
- * redacted_thinking block。
- *
- * 触发场景(已观测,日志全量 89 次):用户在同一会话先用 DeepSeek 模型,然后切
- * 回 Claude。CCB 把 DeepSeek 兼容端点回的 assistant message 整条存进 history,
- * 其中 thinking block 的 `signature` 字段是 CCB 默认初始化的空串(DeepSeek 不
- * 可能签 Anthropic HMAC)。CCB 重发整段 history 给 Anthropic,Anthropic 校验
- * 第一条 assistant message 的 thinking signature → 400 invalid_request_error
- * "Invalid signature in thinking block"。
- *
- * 规则(只动 `role === "assistant"` 的 message):
- *   - thinking          : 要求 `signature` 是非空字符串且长度 >= MIN_THINKING_OPAQUE_LEN
- *   - redacted_thinking : 要求 `data` 是非空字符串且长度 >= MIN_THINKING_OPAQUE_LEN
- *   - 其它 type 原样保留
- *   - 一条 assistant message 的 content 在 sanitize 后变空 → 替换为
- *     `[{ type: "text", text: "[thinking block removed]" }]`(Anthropic 拒空
- *     content 数组,且 messages 必须 user/assistant 交替,直接整条删除会触发
- *     另一类 400)
- *
- * **不做的事**:
- *   - 不对 user message 做处理(只清 assistant 历史)
- *   - 不验 signature 真实性(网关无 HMAC 密钥;长伪造由 Anthropic 自拒)
- *   - 不递归进 tool_result / image / 其它 block 内部
- *
- * 性能:大多数 message 走 fast-path 直返原引用;仅在某条 message 实际被改时
- * 才克隆该 message 与外层数组。原 messages 数组与原 message 对象不被 mutate
- * (调用方在 sanitize 后还会读 body / estimateInputTokens 等)。
- */
-export function stripMalformedThinkingBlocks(messages: unknown[]): {
-  messages: unknown[];
-  thinkingStripped: number;
-  redactedThinkingStripped: number;
-} {
-  let thinkingStripped = 0;
-  let redactedThinkingStripped = 0;
-  let outer: unknown[] | null = null;
-
-  const isRecord = (v: unknown): v is Record<string, unknown> =>
-    typeof v === "object" && v !== null && !Array.isArray(v);
-
-  for (let i = 0; i < messages.length; i++) {
-    const msg = messages[i];
-    if (!isRecord(msg)) continue;
-    if (msg.role !== "assistant") continue;
-    const content = msg.content;
-    if (!Array.isArray(content)) continue;
-
-    let kept: unknown[] | null = null;
-    for (let j = 0; j < content.length; j++) {
-      const block = content[j];
-      let drop = false;
-      if (isRecord(block)) {
-        if (block.type === "thinking") {
-          const sig = block.signature;
-          if (typeof sig !== "string" || sig.length < MIN_THINKING_OPAQUE_LEN) {
-            drop = true;
-            thinkingStripped++;
-          }
-        } else if (block.type === "redacted_thinking") {
-          const data = block.data;
-          if (typeof data !== "string" || data.length < MIN_THINKING_OPAQUE_LEN) {
-            drop = true;
-            redactedThinkingStripped++;
-          }
-        }
-      }
-      if (drop) {
-        if (kept === null) kept = content.slice(0, j);
-      } else if (kept !== null) {
-        kept.push(block);
-      }
-    }
-
-    if (kept === null) continue; // 此 message 未改
-
-    // content 全被剔除 → 占位非空 text(空字符串 Anthropic 也可能拒)
-    if (kept.length === 0) {
-      kept = [{ type: "text", text: "[thinking block removed]" }];
-    }
-    const newMsg = { ...msg, content: kept };
-    if (outer === null) outer = messages.slice();
-    outer[i] = newMsg;
-  }
-
-  return {
-    messages: outer ?? messages,
-    thinkingStripped,
-    redactedThinkingStripped,
-  };
-}
+export { stripMalformedThinkingBlocks } from "../../providers/anthropicPayload.js";
 
 /**
  * Provider-bound history sanitizer used only for a bounded recovery retry.

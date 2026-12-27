@@ -133,7 +133,7 @@ export async function serveGetMyPreferences(
   const [{ getPreferences }, { getAutoDreamFeature }, { inputPredictionFeatureView, intelligentUiFeatureView }] =
     await Promise.all([
       import("../../user/preferences.js"),
-      import("../../user/autoDream.js"),
+      import("../../autoDream/entitlementRuntime.js"),
       import("../../intelligentUi/index.js"),
     ]);
   const snap = await getPreferences(user.id);
@@ -199,7 +199,7 @@ export async function servePatchMyPreferences(
     { inputPredictionFeatureView, intelligentUiFeatureView },
   ] = await Promise.all([
     import("../../user/preferences.js"),
-    import("../../user/autoDream.js"),
+    import("../../autoDream/entitlementRuntime.js"),
     import("../../intelligentUi/index.js"),
   ]);
   try {

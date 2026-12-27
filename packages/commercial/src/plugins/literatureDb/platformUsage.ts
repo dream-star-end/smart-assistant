@@ -1,4 +1,5 @@
 /** Platform expense only. Admission survives cancellation/restart; it never refunds or charges a wallet. */
+import { readerModelPrefix } from '../../providers/literatureReaderPolicy.js'
 import type { Pool } from 'pg'
 import { getPool } from '../../db/index.js'
 import { tx } from '../../db/queries.js'
@@ -43,7 +44,7 @@ function validateBegin(value: Readonly<PlatformCaptchaBegin>): void {
     !['anthropic', 'google'].includes(value.provider)
   )
     invalid()
-  const prefix = value.provider === 'anthropic' ? 'claude-' : 'gemini-'
+  const prefix = readerModelPrefix(value.provider)
   const model =
     typeof value.model === 'string' ? value.model.replace(/^(?:anthropic|google)\//, '') : ''
   if (

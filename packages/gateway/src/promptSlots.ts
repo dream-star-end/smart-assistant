@@ -51,7 +51,8 @@ import {
   buildProjectAssetsSectionWithBudget,
   buildProjectSlotWithBudget,
 } from './promptSlotProject.js'
-import { fetchPlatformSlotsFromMasterDetailedWithTimeout } from './promptSlotRemotePlatform.js'
+import { fetchPlatformSlotsFromMasterDetailed } from './engine/platformPromptRead.js'
+export { fetchPlatformSlotsFromMasterDetailed }
 import {
   type AssistantPromptProjection,
   type AssistantPromptProjector,
@@ -77,7 +78,6 @@ import {
   PROJECT_WORLD_STATE_MAX_BYTES,
   PROMPT_SESSION_CONTEXT_MARKER,
   PROMPT_TOTAL_MAX_BYTES,
-  type PlatformSlotsDetailedResult,
   type ProjectAssetsSectionOpts,
   type PromptContextResult,
   type PromptEngine,
@@ -237,7 +237,6 @@ export const SKILLS_PROJECT_BUCKET_MAX = 4
 export const SKILLS_USER_BUCKET_MAX = 6
 export const PROJECT_ASSETS_INJECT_EXCERPT_MAX = 200
 const COLLAB_CAPABILITY_CACHE_MAX = 256
-const PLATFORM_SLOTS_TIMEOUT_MS = 5_000
 
 const SKILLS_BUCKET_LIMITS = {
   platform: SKILLS_PLATFORM_BUCKET_MAX,
@@ -286,17 +285,6 @@ export async function fetchPlatformSlotsFromMaster(
 ): Promise<RemotePlatformSlot[] | null> {
   const r = await fetchPlatformSlotsFromMasterDetailed(ctx, deps)
   return r === null ? null : r.slots
-}
-
-/**
- * 同 {@link fetchPlatformSlotsFromMaster},但区分「master 正常返回(可能为空)」与「拉取失败」:
- * Intelligent UI 开关比对(intelligentUiDesired.ts)要知道失败,失败时不能当成「已关闭」。
- */
-export async function fetchPlatformSlotsFromMasterDetailed(
-  ctx: PromptSlotContext,
-  deps: FetchPlatformSlotsDeps = {},
-): Promise<PlatformSlotsDetailedResult | null> {
-  return fetchPlatformSlotsFromMasterDetailedWithTimeout(ctx, deps, PLATFORM_SLOTS_TIMEOUT_MS)
 }
 
 let activeAssistantPromptProjector: AssistantPromptProjector | null = null
@@ -696,4 +684,10 @@ export function bindLaunchPrompt(fresh: PromptContextResult, selection?: LaunchS
     preamble,
     persistRunContextSnapshot: (target: LaunchRunTarget) => recordProjectRunContext(target, platform),
   }
+}
+
+/** The preview port receives only metadata, even if the builder gains more diagnostics later. */
+export async function readProjectPromptSlots(input: { agentId: string; projectId: string }) {
+  const { applied } = await buildPromptContext(input)
+  return applied.map(({ name, bytes, sha256 }) => ({ name, bytes, sha256 }))
 }
