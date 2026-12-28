@@ -378,6 +378,7 @@ const OC_SURFACES: Record<string, Record<string, Probe>> = {
     sfx: scriptProbe('oc-studio.py', ['sfx', '--help'], { code: 0, stdout: /--seconds/ }),
     ambient: scriptProbe('oc-studio.py', ['ambient', '--help'], { code: 0, stdout: /rain,wind,sea,chime,impact/ }),
     'voice-create': scriptProbe('oc-studio.py', ['voice-create', '--help'], { code: 0, stdout: /--consent/ }),
+    voices: scriptProbe('oc-studio.py', ['voices', '--help'], { code: 0, stdout: /--query/ }),
     stt: scriptProbe('oc-studio.py', ['stt', '--help'], { code: 0, stdout: /--source-id/ }),
     upscale: scriptProbe('oc-studio.py', ['upscale', '--help'], { code: 0, stdout: /--scale/ }),
     'extract-frame': scriptProbe('oc-studio.py', ['extract-frame', '--help'], { code: 0, stdout: /--position/ }),

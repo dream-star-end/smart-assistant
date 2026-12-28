@@ -172,6 +172,7 @@ const expectedSuffix = [
         '20261222063000_tape_cold_archive_indexes',
         '20261222100000_cold_volume_files',
         '20261225014828_image_usage_three_inflight',
+        '20261228091500_skill_usage_platform_layer',
       ]),
 ].sort()
 const url = process.env.TEST_DATABASE_URL
