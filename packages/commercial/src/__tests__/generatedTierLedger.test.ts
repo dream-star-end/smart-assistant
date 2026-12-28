@@ -130,6 +130,17 @@ function fixture(
   return { pool, events, detach }
 }
 
+test('commercial GCS pilot never supersedes a ledger version or detaches a hot file', async () => {
+  const { pool, events, detach } = fixture()
+  const ref = `ocv1:gcs:oc-commercial-test:123:${file.sha256}`
+  assert.equal(await promoteBackup(pool, host, { ...file, ref }, detach), false)
+  assert.deepEqual(events, [])
+  for (const state of ['backed_up', 'rehydrated']) {
+    const db = fixture({ row: { ...backup, state } })
+    assert.equal(await loadBackup(db.pool, file.uid, file.relPath, true), 'pinned')
+  }
+})
+
 test('cold ledger: lifecycle lock contention skips admission and mutations', async () => {
   const { pool, events, detach } = fixture({ locked: false })
   assert.equal(await promoteBackup(pool, host, file, detach), false)

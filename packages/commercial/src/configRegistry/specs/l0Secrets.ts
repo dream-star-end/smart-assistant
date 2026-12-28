@@ -383,6 +383,7 @@ export const L0_NON_SECRET_SPECS: readonly ConfigKeySpec<string | undefined>[] =
   l0AnchorSpec('COMMERCIAL_FILE_COLD_CAS_DIR', 'Infra/Boot', 'app-container', 'Local CAS directory for cold user volume file storage', 'T2'),
   l0AnchorSpec('COMMERCIAL_FILE_COLD_R2_ENDPOINT', 'Infra/Boot', 'app-container', 'S3/R2 endpoint URL for cold user volume file CAS storage and 404 rehydration', 'T2'),
   l0AnchorSpec('COMMERCIAL_FILE_COLD_R2_BUCKET', 'Infra/Boot', 'app-container', 'S3/R2 bucket name for cold user volume file CAS storage', 'T2'),
+  l0AnchorSpec('COMMERCIAL_FILE_COLD_GCS_BUCKET', 'Infra/Boot', 'app-container', 'Dedicated commercial GCS bucket for encrypted generated files only', 'T2'),
   l0AnchorSpec('COMMERCIAL_FILE_COLD_R2_REGION', 'Infra/Boot', 'app-container', 'S3/R2 SigV4 region for cold user volume file CAS storage (default auto)', 'T1'),
   l0AnchorSpec('COMMERCIAL_FILE_COLD_R2_PREFIX', 'Infra/Boot', 'app-container', 'Optional S3/R2 object key prefix for cold user volume file CAS objects', 'T1'),
   l0AnchorSpec('COMMERCIAL_LIVE_FRAME_INTERVAL_MS', 'Infra/Boot', 'platform-pg', 'Legacy alias for COMMERCIAL_LIVE_FRAME_MAINTENANCE_INTERVAL_MS', 'T1'),
