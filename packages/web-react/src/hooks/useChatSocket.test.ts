@@ -61,7 +61,7 @@ test("OCV5-1573: terminal compaction refusal reports a manual retry, not an anon
     });
     expect(reports.map((r) => r.stage).sort()).toEqual(["problem_card", "turn_error"]);
     expect(reports.find((r) => r.stage === "problem_card")).toMatchObject({
-      presentation: "yellow", path: "immediate", correlation: `${id}:${cmid}`,
+      presentation: "soft", path: "immediate", correlation: `${id}:${cmid}`,
     });
     expect(JSON.stringify(reports)).not.toContain("PRIVATE_");
     for (const report of reports) {

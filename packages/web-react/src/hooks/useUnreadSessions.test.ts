@@ -257,7 +257,13 @@ describe("useUnreadSessions", () => {
     expect(events.slice(3)).toEqual(["A已完成", "A已完成", "B已完成"]);
   });
 
-  test("主动停止通知显示已停止，不显示出错", () => {
+  test.each([
+    ["interrupted", "USER_CANCELLED", "已停止"],
+    ["interrupted", null, "已中断"],
+    ["interrupted", "SYSTEM_INTERRUPT", "已中断"],
+    ["executed_error", "SERVICE_RESTART", "已中断"],
+    ["crashed", "RUNNER_CRASHED", "出错"],
+  ])("终态 %s / %s 的桌面通知显示 %s", (lastOutcome, lastErrorCode, expected) => {
     const bodies: Array<string | undefined> = [];
     class FakeNotification {
       static permission: NotificationPermission = "granted";
@@ -265,9 +271,32 @@ describe("useUnreadSessions", () => {
     }
     vi.stubGlobal("Notification", FakeNotification);
     localStorage.setItem(unreadNotifyStorageKey("u1"), "1");
-    const { rerender } = hook({ sessions: [{ id: "s1", title: "停止通知", runState: "running" }], activeId: "other", userId: "u1" });
-    rerender({ sessions: [{ id: "s1", title: "停止通知", runState: "idle", lastOutcome: "interrupted", lastErrorCode: "USER_CANCELLED" }], activeId: "other", userId: "u1" });
-    expect(bodies).toEqual(["已停止"]);
+    const { rerender } = hook({ sessions: [{ id: "s1", title: "终态通知", runState: "running" }], activeId: "other", userId: "u1" });
+    rerender({ sessions: [{ id: "s1", title: "终态通知", runState: "idle", lastOutcome, lastErrorCode }], activeId: "other", userId: "u1" });
+    expect(bodies).toEqual([expected]);
+  });
+
+  test("本轮已结束时不借用旧列表错误码；中断保留未读但不通知成功", () => {
+    const bodies: Array<string | undefined> = [];
+    class FakeNotification {
+      static permission: NotificationPermission = "granted";
+      constructor(_title: string, options?: NotificationOptions) { bodies.push(options?.body); }
+    }
+    vi.stubGlobal("Notification", FakeNotification);
+    localStorage.setItem(unreadNotifyStorageKey("u1"), "1");
+    const sessions = [
+      { id: "a", title: "已恢复", runState: "running", lastOutcome: "crashed", lastErrorCode: "RUNNER_CRASHED" },
+      { id: "b", title: "未执行", runState: "running", lastOutcome: "interrupted", lastErrorCode: "USER_CANCELLED" },
+    ];
+    const { result, rerender } = renderHook((finished: boolean) => useUnreadSessions({
+      sessions, activeId: "other", userId: "u1", metaVersion: finished ? 2 : 1,
+      liveTerminal: (id) => finished ? {
+        lastOutcome: id === "a" ? "completed" : "interrupted", lastErrorCode: null,
+      } : undefined,
+    }), { initialProps: false });
+    rerender(true);
+    expect(bodies).toEqual(["已完成", "已中断"]);
+    expect(result.current.unreadIds).toEqual(new Set(["a", "b"]));
   });
 
   // UUS-01：系统通知 onclick 此前只 close()，点了没有落点。

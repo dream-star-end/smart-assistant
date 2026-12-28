@@ -9,7 +9,7 @@
  * `_consumeFrameAuthority`, `handleControlSessionCompactFrame`).
  */
 import type { IncomingMessage } from 'node:http'
-import { getUserError, isClientMessageId, SESSION_COMPACT_IN_PROGRESS, takeSystemHelpBootstrap, type TurnErrorCode, withUserError } from '@openclaude/protocol'
+import { getUserError, idleRecoveryPendingMessage, isClientMessageId, parseIdleRecoveryPending, SESSION_COMPACT_IN_PROGRESS, takeSystemHelpBootstrap, type TurnErrorCode, withUserError } from '@openclaude/protocol'
 import { isReservedToolBrokerFrame, isToolBrokerWireFrame } from '@openclaude/protocol/exec-env'
 import { WebSocket } from 'ws'
 import { outboundRingSizeBytes } from './metrics.js'
@@ -74,6 +74,16 @@ function admissionRefusal(err: unknown) {
   const reason = isRecord(err) && err.code !== undefined ? err.code
     : err instanceof Error ? err.message.split(':', 1)[0] : undefined
   if (typeof reason !== 'string') return
+  // The durable rejection already carries this validated delay. Do not show
+  // an INTERNAL_ERROR on the live socket or suggest retrying before it is safe.
+  if (reason === 'IDLE_RECOVERY_PENDING' && err instanceof Error) {
+    const minutes = parseIdleRecoveryPending(err.message)
+    if (!minutes) return
+    const code = 'session_compact_in_progress' as const
+    const message = idleRecoveryPendingMessage(minutes)
+    return { code, message, admissionCode: reason, idleRecoveryMinutes: minutes,
+      userError: { ...getUserError(code), message, retryable: false, actions: ['wait'] as const } }
+  }
   const code = admissionErrors.get(reason)
   if (!code) return
   const notice = reason === 'MODEL_SWITCH_IN_PROGRESS' || reason === 'MODEL_SWITCH_EXPIRED'
@@ -357,6 +367,7 @@ export function handleWsConnection(
                 clientMessageId,
                 code: refusal?.code ?? 'internal_error',
                 ...(refusal ? { admissionCode: refusal.admissionCode } : {}),
+                ...(refusal?.idleRecoveryMinutes ? { idleRecoveryMinutes: refusal.idleRecoveryMinutes } : {}),
                 userError: refusal?.userError ?? getUserError('internal_error'),
                 recoveryDisposition: refusal?.userError.retryable ? 'retryable' : 'terminal',
                 message,

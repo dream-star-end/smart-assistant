@@ -2,6 +2,7 @@ export { PERSONAL_CHAT_PLATFORMS, PERSONAL_CHAT_LABELS, PersonalChatContext } fr
 export {
   PROMPT_PRIVACY_MESSAGE, PROMPT_PRIVACY_UNAVAILABLE, SESSION_COMPACT_IN_PROGRESS, SESSION_COMPACT_MESSAGE,
   canonicalUserFailureCode, idleRecoveryPendingMessage, parseIdleRecoveryPending,
+  isSystemCallbackClientMessageId, isUnstartedSystemCallback,
 } from './idleRecoveryError.js'
 export {
   CLIENT_MESSAGE_ID_PATTERN, CLIENT_MESSAGE_ID_RE, CONTROL_ID_PATTERN, CONTROL_ID_RE,

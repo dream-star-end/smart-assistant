@@ -345,12 +345,13 @@ export const Sidebar = memo(function Sidebar({
       if (runningIds.has(s.id)) continue;
       const unread = unreadIds !== undefined ? unreadIds.has(s.id) : Boolean(s.unread);
       if (!unread) continue;
-      const live = liveTerminal?.(s.id);
+      const terminal = liveTerminal?.(s.id) ?? s;
+      if (terminal.lastOutcome === "interrupted") continue;
       const dot = resolveSidebarDot(
         {
           running: false,
-          lastOutcome: live?.lastOutcome ?? s.lastOutcome,
-          lastErrorCode: live?.lastErrorCode ?? s.lastErrorCode,
+          lastOutcome: terminal.lastOutcome,
+          lastErrorCode: terminal.lastErrorCode,
           needsYou: sessionNeedsYou?.(s.id) ?? null,
         },
         true,

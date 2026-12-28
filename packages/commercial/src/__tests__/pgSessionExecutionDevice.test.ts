@@ -44,6 +44,27 @@ function listedRow(id: string, executionDeviceId: string | null) {
   }
 }
 
+test('listClientSessions neutralizes only owner-proven, unstarted system callback refusals', async () => {
+  const base = {
+    ...listedRow('session', null), unread: true, last_outcome: 'not_accepted',
+    last_error_code: 'SESSION_COMPACT_IN_PROGRESS', callback_id: 'lsc-test',
+  }
+  const pool = {
+    query: async (sql: string) => {
+      assert.match(sql, /owner_id = 'cron-origin:' \|\| client_message_id/)
+      return { rows: [base, { ...base, callback_id: null }, { ...base, last_error_code: 'ENGINE_ERROR' },
+        { ...base, last_outcome: 'executed_error' }] }
+    },
+  } as unknown as Pool
+  const store = createPgSessionSearchAndBatchStore({ pool, deps: { storage } } as unknown as PgSessionsCtx)
+  const { sessions } = await store.listClientSessions('c:42')
+  assert.deepEqual(sessions.map(s => [s.lastOutcome, s.lastErrorCode, s.unread]), [
+    ['interrupted', null, true], ['not_accepted', 'SESSION_COMPACT_IN_PROGRESS', true],
+    ['not_accepted', 'ENGINE_ERROR', true], ['executed_error', 'SESSION_COMPACT_IN_PROGRESS', true],
+  ])
+  assert.equal('callback_id' in sessions[0]!, false)
+})
+
 describe('PG listClientSessions executionDeviceId', () => {
   test('列有值回带 executionDeviceId,NULL 省略字段', async () => {
     const queries: RecordedQuery[] = []

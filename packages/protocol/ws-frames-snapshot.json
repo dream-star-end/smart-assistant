@@ -3500,6 +3500,11 @@
           "detail": {
             "type": "string"
           },
+          "idleRecoveryMinutes": {
+            "maximum": 15,
+            "minimum": 1,
+            "type": "integer"
+          },
           "isFinal": {
             "const": false,
             "type": "boolean"

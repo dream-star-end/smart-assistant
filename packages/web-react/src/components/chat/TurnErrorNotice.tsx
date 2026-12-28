@@ -23,6 +23,7 @@ import type { NoticeTone } from "../../lib/ui/statusTone";
 import { ErrorTechDetails } from "../ErrorTechDetails";
 import { Notice } from "../ui/Notice";
 import { errorNoticeActions, type ErrorNoticeActionsInput, noticeActions } from "./errorNoticeActions";
+import { renderDeferredTurnStatus } from "./deferredTurnStatus";
 
 export { ErrorTechDetails };
 
@@ -232,6 +233,8 @@ export function TurnStatusCard({
       : source && cb.onContinueInterrupted
         ? { label: "继续", onClick: () => cb.onContinueInterrupted?.(msg) }
         : undefined;
+  const deferred = renderDeferredTurnStatus(msg, resolved, currentTurn, retry?.onClick);
+  if (deferred) return deferred;
   const details = {
     code: msg._errorCode,
     requestId: msg.usage?.traceId,

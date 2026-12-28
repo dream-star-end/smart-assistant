@@ -194,7 +194,7 @@ function renderSessionItem(
 ): ReactNode {
   const s = item.session;
   const { liveStatus, sessionActions, rowActions } = ctx;
-  const live = liveStatus?.liveTerminal?.(s.id);
+  const terminal = liveStatus?.liveTerminal?.(s.id) ?? s;
   const running = isSidebarSessionRunning(s, {
     isSending: liveStatus?.isSending,
     liveTerminal: liveStatus?.liveTerminal,
@@ -209,8 +209,8 @@ function renderSessionItem(
       projects={ctx.orderedProjects}
       indent={item.indent}
       running={running}
-      lastOutcome={live?.lastOutcome ?? s.lastOutcome}
-      lastErrorCode={live?.lastErrorCode ?? s.lastErrorCode}
+      lastOutcome={terminal.lastOutcome}
+      lastErrorCode={terminal.lastErrorCode}
       needsYou={liveStatus?.sessionNeedsYou?.(s.id) ?? null}
       now={running ? ctx.now : 0}
       onSelect={rowActions.select}

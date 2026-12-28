@@ -1122,6 +1122,8 @@ export const OutboundError = Type.Object({
   ),
   /** Admission reason before normalization to a cross-client turn code. */
   admissionCode: Type.Optional(Type.String({ pattern: '^[A-Z][A-Z0-9_]{0,63}$' })),
+  /** Bounded wait estimate for a pre-start idle recovery, not permission to replay. */
+  idleRecoveryMinutes: Type.Optional(Type.Integer({ minimum: 1, maximum: 15 })),
   /** Retry eligibility does not itself authorize replay. */
   recoveryDisposition: Type.Optional(Type.Union([Type.Literal('terminal'), Type.Literal('retryable')])),
   /** 简短人类文案,前端直接渲染。 */

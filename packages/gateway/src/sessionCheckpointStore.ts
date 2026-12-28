@@ -47,10 +47,13 @@ const MAX_CONSUMED_GENERATIONS_HISTORY = 64
 
 export type SessionCompactionMode = 'manual' | 'auto'
 
-/** Tight bounded wait for background auto-compaction so follow-ups never stall for 5 min. */
+/** Short budget before we request a graceful cancel, not a queued dispatch expiry. */
 export const AUTO_COMPACT_WAIT_TIMEOUT_MS = 30_000 // limit-registered: gateway.session_checkpoint.auto_compact_wait_timeout_ms
 /** Short drain window after requesting graceful cancellation of a timed-out auto-compaction. */
 export const AUTO_COMPACT_CANCEL_GRACE_MS = 3_000
+/** After the short wait, allow the native RPC to finish within its own 15 min
+ * watchdog. The original queued dispatch remains stoppable throughout. */
+export const DURABLE_AUTO_COMPACT_DRAIN_MS = 15 * 60_000
 
 const activeCompactions = new Map<
   string,

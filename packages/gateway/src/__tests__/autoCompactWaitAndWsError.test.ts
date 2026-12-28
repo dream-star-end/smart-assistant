@@ -596,6 +596,27 @@ describe('OCV5-1536: auto-compaction wait in submit() and structured WS unhandle
         assert.equal((frame.userError as { retryable: boolean }).retryable, disposition === 'retryable')
         assert.doesNotMatch(JSON.stringify(frame), /PRIVATE/)
       }
+      for (const minutes of [7, 16]) {
+        rejection = Object.assign(new Error(`IDLE_RECOVERY_PENDING:${minutes}`), { code: 'IDLE_RECOVERY_PENDING' })
+        const response = nextFrame()
+        client.send(JSON.stringify({
+          type: 'inbound.message', channel: 'webchat', peer: { id: 'peer-codex-1', kind: 'dm' },
+          clientMessageId: 'cmid-idle-wait', content: { text: 'idle wait' },
+        }))
+        const idleFrame = await response
+        assert.equal(Value.Check(OutboundError, idleFrame), true)
+        if (minutes === 7) {
+          assert.equal(idleFrame.code, 'session_compact_in_progress')
+          assert.equal(idleFrame.admissionCode, 'IDLE_RECOVERY_PENDING')
+          assert.equal(idleFrame.idleRecoveryMinutes, minutes)
+          assert.equal(idleFrame.recoveryDisposition, 'terminal')
+          assert.match(String(idleFrame.message), /约 7 分钟后可继续/)
+          assert.deepEqual((idleFrame.userError as { actions: string[] }).actions, ['wait'])
+        } else {
+          assert.equal(idleFrame.code, 'internal_error')
+          assert.equal(idleFrame.idleRecoveryMinutes, undefined)
+        }
+      }
       rejection = new Error('unexpected fault')
       const unexpected = nextFrame()
       client.send(JSON.stringify({

@@ -17,7 +17,7 @@ import { REVIEW_VERDICT_NEEDS_FIX, REVIEW_VERDICT_PASS } from "@openclaude/proto
 import { isServerAuthoredRow } from "./model";
 import { nativeGroup, nativeOutcome } from "./nativeDelegation";
 import type { BashTail, ChatMessage, ChildBlock } from "./model";
-import { BRIDGE_ERROR_FALLBACK, friendlyBridgeErrorMessage, insufficientCreditsCopy, isSilentTurnErrorCode, problemCardPresentation } from "./pure";
+import { BRIDGE_ERROR_FALLBACK, friendlyBridgeErrorMessage, insufficientCreditsCopy, isSilentTurnErrorCode, isUnstartedSystemCallback, problemCardPresentation } from "./pure";
 import { isRemoteCapacityExhaustedCode, REMOTE_CAPACITY_EXHAUSTED_TITLE } from "./remoteCapacityErrors";
 import { isModelSwitchConfirmationReason, modelSwitchConfirmationErrorPresentation } from "./recoveryNotices";
 import { readUserError } from "../userErrorView";
@@ -388,7 +388,8 @@ export function messageSignature(
   const collapse = m._turnTapeProcess
     ? `|tc:${m._turnTapeProcessExpanded ? 1 : 0}:${m._turnTapeProcessCursor ?? "n"}:${m._turnTapeTotalBytes ?? 0}:${m._dispatchOutcome ?? ""}`
     : "";
-  const head = `${m.role}|${m.id}|${ctx.isLast ? 1 : 0}|${ctx.sending ? 1 : 0}|${m.completedAt ?? 0}|${ctx.turnFinalAssistant ? 1 : 0}${collapse}`;
+  const background = m._errorCode && isUnstartedSystemCallback(m) ? "|background" : "";
+  const head = `${m.role}|${m.id}|${ctx.isLast ? 1 : 0}|${ctx.sending ? 1 : 0}|${m.completedAt ?? 0}|${ctx.turnFinalAssistant ? 1 : 0}${collapse}${background}`;
   switch (m.role) {
     case "assistant":
       return [

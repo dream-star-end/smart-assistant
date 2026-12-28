@@ -189,12 +189,14 @@ export function collectLiveActivity(input: CollectLiveActivityInput): LiveActivi
       if (Number.isFinite(doneAt) && now - doneAt > input.maxUnreadAgeMs) continue;
     }
 
-    const live = input.liveTerminal?.(s.id);
+    const terminal = input.liveTerminal?.(s.id) ?? s;
+    // 中断仍保留会话未读标记，但不列为「刚完成」。
+    if (terminal.lastOutcome === "interrupted") continue;
     const dot = resolveSidebarDot(
       {
         running: false,
-        lastOutcome: live?.lastOutcome ?? s.lastOutcome,
-        lastErrorCode: live?.lastErrorCode ?? s.lastErrorCode,
+        lastOutcome: terminal.lastOutcome,
+        lastErrorCode: terminal.lastErrorCode,
         needsYou: null,
       },
       true,

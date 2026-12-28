@@ -1,4 +1,5 @@
 import type { Pool, PoolClient } from "pg";
+import { isUnstartedSystemCallback } from "@openclaude/protocol";
 import type {
   BatchClientSessionsInput,
   BatchClientSessionsResult,
@@ -79,6 +80,7 @@ type ListedSessionRow = {
   run_state: string;
   last_outcome: string | null;
   last_error_code: string | null;
+  callback_id: string | null;
   unread: boolean;
   execution_device_id: string | null;
 };
@@ -154,6 +156,7 @@ function buildListClientSessionsSql(
           CASE WHEN open_d.session_id IS NOT NULL THEN 'running' ELSE 'idle' END AS run_state,
           last_d.outcome AS last_outcome,
           last_d.failure_code AS last_error_code,
+          last_d.callback_id,
           COALESCE(
             last_d.outcome IN (${unreadOutcomeSql})
               AND ${LAST_D_TERMINAL_MS_SQL} > ${lastReadAtMsSql},
@@ -167,7 +170,9 @@ function buildListClientSessionsSql(
         GROUP BY session_id
      ) open_d ON open_d.session_id = cs.id
      LEFT JOIN LATERAL (
-       SELECT outcome, failure_code, terminal_at
+       SELECT outcome, failure_code, terminal_at,
+              CASE WHEN outcome = 'not_accepted' AND owner_id = 'cron-origin:' || client_message_id
+                   THEN client_message_id END AS callback_id
          FROM turn_dispatches
         WHERE user_id = $2
           AND session_id = cs.id
@@ -181,6 +186,12 @@ function buildListClientSessionsSql(
 
 function mapListedSessionRow(r: ListedSessionRow, deps: PgSessionsDeps): ClientSessionMeta {
   const preview = deps.storage.toLastMessagePreview(r.last_preview_raw);
+  // Only the read model changes. Keep the dispatch and unread evidence intact.
+  const backgroundInterrupted = r.last_outcome === "not_accepted" && isUnstartedSystemCallback({
+    _clientMessageId: r.callback_id ?? undefined,
+    _dispatchOutcome: r.last_outcome,
+    _errorCode: r.last_error_code ?? undefined,
+  });
   return {
     id: r.id,
     agentId: r.agent_id,
@@ -192,8 +203,8 @@ function mapListedSessionRow(r: ListedSessionRow, deps: PgSessionsDeps): ClientS
     updatedAt: bigIntNum(r.updated_at, "updated_at"),
     projectId: r.project_id ?? null,
     runState: r.run_state === "running" ? "running" : "idle",
-    lastOutcome: deps.storage.mapClientSessionLastOutcome(r.last_outcome),
-    lastErrorCode: r.last_error_code ?? null,
+    lastOutcome: backgroundInterrupted ? "interrupted" : deps.storage.mapClientSessionLastOutcome(r.last_outcome),
+    lastErrorCode: backgroundInterrupted ? null : r.last_error_code ?? null,
     unread: r.unread === true,
     archived: r.archived_at != null,
     ...(preview ? { lastMessagePreview: preview } : {}),

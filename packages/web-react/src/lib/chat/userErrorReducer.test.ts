@@ -42,6 +42,18 @@ function errorFrame(extra: Record<string, unknown> = {}) {
 }
 
 describe("错误帧的 userError 落到错误卡", () => {
+  test("idle recovery live refusal has the same bounded delay as hydrated history", () => {
+    const s = sess();
+    const reportProblemCard = vi.fn();
+    applyOutboundError(s, errorFrame({ code: "session_compact_in_progress", admissionCode: "IDLE_RECOVERY_PENDING",
+      idleRecoveryMinutes: 7, recoveryDisposition: "terminal" }), { reportProblemCard });
+    const row = s.messages.find((m) => m._errorCode);
+    expect(row?._errorCode).toBe("IDLE_RECOVERY_PENDING:7");
+    expect(row?.text).toContain("约 7 分钟后可继续");
+    expect(row?.text).not.toContain("upstream");
+    expect(reportProblemCard).toHaveBeenCalledWith("s1", expect.objectContaining({ presentation: "soft" }));
+  });
+
   test("outbound.error 带 userError:落到错误行,并随快照冻结", () => {
     const s = sess();
     applyOutboundError(s, errorFrame({ userError: serverUserError }));
