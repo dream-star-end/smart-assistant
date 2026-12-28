@@ -182,6 +182,63 @@ function createLifecycleIdbFactory(opts: {
   return { factory, txHandles, stores };
 }
 
+describe("dispatch acknowledgement request budget", () => {
+  it("queues both reads up front, preserves newer attempts and skips only absent deletes", async () => {
+    const batches: string[][] = [];
+    const { factory, stores, txHandles } = createLifecycleIdbFactory({
+      onTxCreated: (tx) => queueMicrotask(() => {
+        const { requests } = tx;
+        if (requests[0]?.storeName === "settled_dispatches") {
+          batches.push(requests.map(({ storeName, op }) => `${storeName}.${op}`));
+        }
+        for (const { req } of requests) req.onsuccess?.();
+        tx.fireComplete();
+      }),
+    });
+    const store = new SessionStore("ack-budget", factory);
+    const key = "s1\0m1";
+    const newer = makePending("s1", "m1");
+    newer.payload.idempotencyKey = "web:m1:2";
+    stores.set("pending_dispatches", new Map([[key, { ...newer, sessId: "s1" }]]));
+    await store.deletePendingDispatch("s1", "m1", { attempt: 1 });
+    expect(stores.get("pending_dispatches")?.has(key)).toBe(true);
+    await store.deletePendingDispatch("s1", "m1", { attempt: 2 });
+    expect(stores.get("pending_dispatches")?.has(key)).toBe(false);
+    await store.deletePendingDispatch("s1", "m1", { terminal: true });
+    const reads = ["settled_dispatches.get", "pending_dispatches.get"];
+    expect(batches).toEqual([reads, reads, reads]);
+    const settlements = txHandles.filter((tx) => tx.requests[0]?.storeName === "settled_dispatches");
+    expect(settlements.map((tx) => tx.requests.map(({ op }) => op))).toEqual([
+      ["get", "get", "put"], ["get", "get", "put", "delete"], ["get", "get", "put"],
+    ]);
+    expect(stores.get("settled_dispatches")?.get(key)).toMatchObject({ settledAttempt: 2, terminal: true });
+    store.close();
+  });
+
+  it("does not settle if a queued read fails or a result arrives after abort", async () => {
+    for (const failed of [0, 1]) {
+      const { factory, txHandles } = createLifecycleIdbFactory({
+        onTxCreated: (tx) => queueMicrotask(() => {
+          const req = tx.requests[failed]?.req;
+          if (req) {
+            req.error = new DOMException("read failed", "UnknownError");
+            req.onerror?.();
+          }
+          tx.fireAbort();
+          tx.requests[1 - failed]?.req.onsuccess?.();
+        }),
+      });
+      const store = new SessionStore("ack-errors", factory);
+      await expect(store.deletePendingDispatch("s1", "m1")).rejects.toMatchObject({
+        diagnostics: { stage: failed === 0 ? "settleDispatchDurably:read_settled" : "settleDispatchDurably:read_pending" },
+      });
+      expect(txHandles[0]?.requests.map(({ op }) => op)).toEqual(["get", "get"]);
+      expect(txHandles[0]?.postInactiveOps).toEqual([]);
+      store.close();
+    }
+  });
+});
+
 describe("OCV5-1365: webSessionStorage IndexedDB transaction lifecycle hardening", () => {
   it("short-circuits late onsuccess after tx timeout without throwing uncaught TransactionInactiveError (putSessionGuarded, settleDispatchDurably, claimDispatchExclusively, run)", async () => {
     const diagnostics: IdbTransactionDiagnostics[] = [];
