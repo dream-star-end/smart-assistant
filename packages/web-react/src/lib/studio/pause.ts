@@ -1,6 +1,7 @@
 // Why a studio project is waiting, and which continue action matches the brief page.
 // approve() acknowledges provider failures; resume() continues a user or budget pause.
 
+import { userFacingError } from '../userErrorView'
 import type { StudioEvent, StudioProject } from './types'
 
 export interface StudioPause {
@@ -27,10 +28,10 @@ export function studioPause(project: StudioProject, events: StudioEvent[]): Stud
     .map(messageOf)
     .find(Boolean)
   if (providerWait) {
-    return { action: 'approve', reason: text || '制作已暂停，已有结果会保留。' }
+    return { action: 'approve', reason: userFacingError(text, '制作已暂停，已有结果会保留。') }
   }
   return {
     action: 'resume',
-    reason: text || '已暂停。点继续后从刚才的步骤接着做。',
+    reason: userFacingError(text, '已暂停。点继续后从刚才的步骤接着做。'),
   }
 }

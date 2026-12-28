@@ -235,7 +235,7 @@ export function SiteSettingsTab({
       }, 2500);
     } catch (e) {
       if (guard.isSameSite(gen)) {
-        toast(apiErrorMessage(e, "保存名称失败"), "error");
+        toast(apiErrorMessage(e, "保存名称失败", "toast"), "error");
       }
       if (!guard.isCurrent(gen)) return;
       setTitleDraft(site.title);
@@ -313,7 +313,7 @@ export function SiteSettingsTab({
       toast(`独立域名 ${res.site.customDomain} 验证通过并已启用`, "success");
     } catch (err) {
       if (!guard.isCurrent(gen)) return;
-      toast(apiErrorMessage(err, "DNS 验证尚未生效，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "DNS 验证尚未生效，请稍后重试", "toast"), "error");
     } finally {
       if (guard.isCurrent(gen)) setDomain((d) => ({ ...d, verifying: false }));
     }
@@ -355,7 +355,7 @@ export function SiteSettingsTab({
     } catch (err) {
       if (!guard.isCurrent(gen)) return;
       setSelectedVisibility(site.visibility);
-      toast(apiErrorMessage(err, "更新访问权限失败"), "error");
+      toast(apiErrorMessage(err, "更新访问权限失败", "toast"), "error");
     } finally {
       if (guard.isCurrent(gen)) setSavingVisibility(false);
     }

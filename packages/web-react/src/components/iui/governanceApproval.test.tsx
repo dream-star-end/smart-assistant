@@ -695,10 +695,12 @@ describe("GovernanceApprovalBlock", () => {
     });
 
     render(<GovernanceApprovalBlock spec={validSpec} />);
-    expect(await screen.findByText("独立审计 Agent 调用异常，已按 fail-closed 自动拦截")).toBeInTheDocument();
+    expect(await screen.findByText("独立审计未能完成，此操作已被拦截")).toBeInTheDocument();
     expect(screen.queryByText(/已由你驳回/)).not.toBeInTheDocument();
     expect(screen.getByText("gpt-6.2-astra")).toBeInTheDocument();
-    expect(screen.getByText("独立审计进程返回非法输出，按 fail-closed 拦截")).toBeInTheDocument();
+    expect(screen.queryByText(/fail-closed|invalid JSON from codex exec/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /查看技术详情/ }));
+    expect(screen.getByText(/独立审计进程返回非法输出，按 fail-closed 拦截/)).toBeInTheDocument();
     expect(screen.getByText(/invalid JSON from codex exec/)).toBeInTheDocument();
   });
 

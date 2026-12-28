@@ -5,6 +5,7 @@ import { promptAction } from '@kit.ArkUI';
 import {
   ChatMessage,
   InlineSpan,
+  isCallbackRow,
   isCompactInProgressCode,
   isServiceRestartCode,
   MarkdownBlock,
@@ -2382,8 +2383,23 @@ export struct ChatMessageItem {
           .fontSize(11)
           .fontColor(this.colors.faint)
           .padding({ right: 4 })
+      } else if (this.isCompactInProgressError()) {
+        Text(this.getFriendlyErrorBody())
+          .fontSize(12)
+          .fontColor(this.colors.muted)
+          .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+        if (this.itemMsg.status === 'error' && !this.chatStreaming) {
+          Text('重新发送')
+            .fontSize(12)
+            .fontColor(this.colors.muted)
+            .padding({ left: 9, right: 9, top: 4, bottom: 4 })
+            .onClick(() => {
+              triggerConfirmTap();
+              this.onRetryUserMessage(this.itemMsg);
+            })
+        }
       } else if (this.itemMsg.status === 'error') {
-        Text(this.isCompactInProgressError() ? '上下文整理中未送达 · 点击重发' : '发送失败 · 点击重发')
+        Text('发送失败 · 点击重发')
           .fontSize(11.5)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.colors.danger)
@@ -3293,11 +3309,7 @@ export struct ChatMessageItem {
       if (this.itemMsg.errorCode.length > 0 || this.itemMsg.errorMessage.length > 0) {
         if (this.isCompactInProgressError()) {
           Row({ space: 8 }) {
-            LoadingProgress()
-              .width(13)
-              .height(13)
-              .color(this.colors.warning)
-            Text('正在整理长对话上下文，几秒后即可继续发送')
+            Text(this.getFriendlyErrorBody())
               .fontSize(12.5)
               .fontColor(this.colors.warning)
               .lineHeight(18)
@@ -3312,7 +3324,7 @@ export struct ChatMessageItem {
         } else if (this.isServiceRestartError()) {
           Column({ space: 8 }) {
             Column({ space: 4 }) {
-              Text(this.itemMsg.errorTitle.length > 0 ? this.itemMsg.errorTitle : '服务刚刚完成更新')
+              Text('服务刚刚完成更新')
                 .fontSize(13.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.colors.warning)
@@ -3353,7 +3365,7 @@ export struct ChatMessageItem {
         } else {
           Column({ space: 8 }) {
             Column({ space: 4 }) {
-              Text(this.itemMsg.errorTitle.length > 0 ? this.itemMsg.errorTitle : '本次回复未能完成')
+              Text('本次回复未能完成')
                 .fontSize(13.5)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.colors.danger)
@@ -3367,7 +3379,7 @@ export struct ChatMessageItem {
             .width('100%')
             .alignItems(HorizontalAlign.Start)
 
-            if (!this.chatStreaming) {
+            if (!this.chatStreaming && !isCallbackRow(this.itemMsg)) {
               Row() {
                 Text('重试')
                   .fontSize(12.5)
@@ -3431,7 +3443,7 @@ export struct ChatMessageItem {
             })
           }
 
-          if (this.isLastAssistantMessage() && !this.chatStreaming) {
+          if (this.isLastAssistantMessage() && !this.chatStreaming && !this.isCompactInProgressError() && !isCallbackRow(this.itemMsg)) {
             Row({ space: 4 }) {
               Image($r('app.media.ic_nav_refresh'))
                 .width(13)
@@ -3473,7 +3485,9 @@ export struct ChatMessageItem {
 
   build() {
     Column() {
-      if (this.itemMsg.role === 'user') {
+      if (this.itemMsg.role === 'user' && isCallbackRow(this.itemMsg)) {
+        Text('后台任务跟进').fontSize(12).fontColor(this.colors.muted)
+      } else if (this.itemMsg.role === 'user') {
         this.UserMessageBuilder()
       } else if (this.itemMsg.role === 'system') {
         Row() {

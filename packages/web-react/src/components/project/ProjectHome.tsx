@@ -35,7 +35,7 @@ import {
 } from "react";
 import type { ProjectTab } from "../../hooks/useAppRoute";
 import { useProjectAssets } from "../../hooks/useProjectAssets";
-import { api } from "../../lib/api";
+import { api, apiErrorMessage } from "../../lib/api";
 import { formatBytes } from "../../lib/chat/download";
 import { triggerDesktopShellAction } from "../../lib/desktopClientEnv";
 import { PROJECT_COLORS } from "../../lib/projectColors";
@@ -1296,7 +1296,7 @@ function OutputVersionsDialog({
     api
       .listProjectAssetVersions(authSession, asset.id)
       .then((list) => alive && setVersions(list))
-      .catch((e: unknown) => alive && setError(e instanceof Error ? e.message : String(e)));
+      .catch((e: unknown) => alive && setError(apiErrorMessage(e, "暂时无法加载版本记录，请稍后重试。")));
     return () => {
       alive = false;
     };
@@ -1310,7 +1310,7 @@ function OutputVersionsDialog({
       setNonce((n) => n + 1);
       onRestored();
     } catch (e) {
-      toast(`恢复失败：${e instanceof Error ? e.message : String(e)}`, "error");
+      toast(apiErrorMessage(e, "恢复版本失败，请刷新后查看当前版本。", "toast"), "error");
     } finally {
       setRestoring(null);
     }
@@ -1326,7 +1326,7 @@ function OutputVersionsDialog({
     >
       <div data-testid="output-versions" className="flex flex-col">
         {error ? (
-          <Alert tone="danger">版本加载失败：{error}</Alert>
+          <Alert tone="danger">{error}</Alert>
         ) : versions === null ? (
           <div className="flex items-center justify-center gap-2 py-8 text-meta text-muted">
             <Spinner size={14} />

@@ -25,6 +25,7 @@ import {
   roundtableStageMeta,
 } from "./roundtableUtils";
 import {
+  memberFailureText,
   humanizeSwarmModel,
   isSwarmActive,
   memberInitial,
@@ -242,8 +243,7 @@ export function RoundtableInlineCard({
                     !isWorking &&
                     rtMeta?.stage === "concluded" &&
                     (member.stepCount ?? 0) === 0;
-                  const errorText =
-                    member.lastError?.trim() || (isTimedOut ? "本轮思考或检索超时" : "本轮执行异常");
+                  const errorText = memberFailureText(member);
 
                   return (
                     <button

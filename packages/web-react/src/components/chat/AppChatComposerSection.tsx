@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import { canRunPersistent } from "../../lib/persistentTurn";
 import { AlertCircle } from "lucide-react";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -153,7 +154,7 @@ function AppChatSecondaryBanners(props: {
                     const restored = claim.release({
                       definitelyNotDelivered: isDefiniteSteerRejectionError(err),
                     });
-                    const base = err instanceof Error && err.message ? err.message : "投递至蜂群失败";
+                    const base = userFacingError(err, restored ? "未能发给协作团队" : "暂时无法确认协作团队是否收到消息");
                     toast(restored ? `${base}（已保留在待发送队列）` : base, "error");
                   }
                 }

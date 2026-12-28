@@ -14,7 +14,7 @@ import type { AuthSession } from '../../lib/types'
 import { cn } from '../../lib/utils'
 import { Button } from '../ui/Button'
 import { StatusPill } from '../ui/StatusPill'
-import { cleanDetailText, formatElapsed, isRunningTask, isTerminalTask, preview, taskProgress, taskTitle } from './assistantTaskPresentation'
+import { cleanDetailText, formatElapsed, isRunningTask, isTerminalTask, preview, taskProgress, taskResultText, taskTitle } from './assistantTaskPresentation'
 import { FullReport } from './AssistantHistory'
 import { AssistantWorkerSteerBox } from './AssistantWorkerSteerBox'
 
@@ -230,11 +230,13 @@ export function AssistantTaskRow({
     : formatElapsed(item.startedAt, item.completedAt ?? item.updatedAt)
 
   const progress = taskProgress(item)
-  const summary = preview(item.resultSummary) || preview(item.liveHint)
+  const result = taskResultText(item, item.resultSummary)
+  const hint = taskResultText(item, item.liveHint)
+  const summary = preview(result) || preview(hint)
   const reason = cleanDetailText(item.needsUserReason) || progress || '需要你确认后继续'
   const route = preview(item.routeSummary)
   const detail = needsUser ? reason : terminal
-    ? cleanDetailText(item.resultSummary) || cleanDetailText(item.liveHint) || cleanDetailText(item.phase) || status
+    ? cleanDetailText(result) || cleanDetailText(hint) || cleanDetailText(taskResultText(item, item.phase)) || status
     : [cleanDetailText(item.phase), cleanDetailText(item.liveHint)]
         .filter((text, i, all) => text && all.indexOf(text) === i).join('\n') || status
   const caption = terminal ? summary : progress === title ? preview(item.phase) : progress

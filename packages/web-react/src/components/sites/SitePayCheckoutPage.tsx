@@ -219,7 +219,7 @@ export function SitePayCheckoutPage({ orderNo }: SitePayCheckoutPageProps) {
       toast("模拟支付成功，正在同步订单状态", "success");
       await fetchCheckout(false);
     } catch (e) {
-      toast(apiErrorMessage(e, "模拟支付失败"), "error");
+      toast(apiErrorMessage(e, "模拟支付失败", "toast"), "error");
     } finally {
       setMockBusy(false);
     }

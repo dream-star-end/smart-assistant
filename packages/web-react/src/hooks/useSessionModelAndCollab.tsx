@@ -1,3 +1,4 @@
+import { userFacingError } from "../lib/userErrorView";
 import { cursorModelSupportsContextTier } from "@openclaude/protocol/engineModels";
 import type { ServiceTier } from "@openclaude/protocol/serviceTiers";
 import {SWITCH_COST_WARNING,type AuthorizeSwitch} from './useModelSwitchCost';
@@ -367,7 +368,7 @@ export function useSessionModelAndCollab({
         if (!switchId) throw new Error("模型切换准备失败");
         commit(switchId);
       } catch (error) {
-        const message = error instanceof Error ? error.message : "上下文压缩失败，仍保留原模型";
+        const message = userFacingError(error, "未能完成切换，仍保留原模型");
         toast(message, message === MODEL_SWITCH_CANCELLED_MESSAGE ? "info" : "error");
       } finally {
         modelSwitchSessionRef.current = undefined;

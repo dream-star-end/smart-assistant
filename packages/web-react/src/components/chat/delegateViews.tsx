@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import type { TurnTokenUsageSnapshot } from "@openclaude/protocol/frames";
 import { memo, useState } from "react";
 import type { ChildBlock } from "../../lib/chat/model";
@@ -119,7 +120,7 @@ export const ChildBlockView = memo(
       if (!msgText) return null;
       return (
         <div className="oc-callout oc-callout-danger rounded-lg px-3 py-2 text-meta text-danger">
-          {msgText}
+          {userFacingError(msgText, "子任务执行未完成。")}
         </div>
       );
     }
@@ -132,3 +133,10 @@ export const ChildBlockView = memo(
   },
   (a, b) => a.sig === b.sig,
 );
+
+/** 仅净化失败态的执行诊断。成功结果（包括代码和外文）与原始任务记录保持原样。 */
+export function delegateResultText(raw: string | undefined, tone: "success" | "danger" | "warning" | "neutral"): string | undefined {
+  if (!raw || tone === "success") return raw;
+  const fallback = tone === "warning" ? "子任务执行超时。" : tone === "neutral" ? "子任务已取消。" : "子任务执行未完成。";
+  return userFacingError(raw, fallback);
+}

@@ -96,7 +96,7 @@ export function SiteDeploymentsSection({
       );
     } catch (e) {
       if (slugRef.current !== reqSlug) return;
-      toast(apiErrorMessage(e, `恢复到版本 v${item.revision} 失败`), "error");
+      toast(apiErrorMessage(e, `恢复到版本 v${item.revision} 失败`, "toast"), "error");
       void loadDeployments();
     } finally {
       if (slugRef.current === reqSlug) setRollingBackRev(null);

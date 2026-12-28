@@ -5,6 +5,7 @@ import { getPublicSessionShare, type PublicSessionShare } from "../lib/api/sessi
 import { BRAND } from "../lib/brand";
 import { saveBlob } from "../lib/chat/download";
 import { buildExportHtmlDocument, printHtmlDocument, sessionHtmlFilename } from "../lib/chat/exportHtml";
+import { userFacingError } from "../lib/userErrorView";
 import { Markdown } from "./Markdown";
 import { Button } from "./ui/Button";
 import { Spinner } from "./ui/Spinner";
@@ -50,7 +51,7 @@ export function SharedSessionPage({ token }: { token: string }) {
       }
       setState({
         phase: "error",
-        message: err instanceof Error ? err.message : "加载分享内容失败，请稍后重试。",
+        message: userFacingError(err, "暂时无法加载分享内容，请稍后重试。"),
       });
     }
   }, [token]);

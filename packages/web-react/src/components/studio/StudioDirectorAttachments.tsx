@@ -5,6 +5,7 @@ import { StudioApiError, studioErrorText } from "../../lib/studio/api";
 import { DIRECTOR_DOCUMENT_LIMIT, DIRECTOR_FILE_LIMIT, DIRECTOR_IMAGE_LIMIT, prepareDirectorFile } from "../../lib/studio/directorFiles";
 import type { DirectorReference } from "../../lib/studio/workflowTypes";
 import type { AuthSession } from "../../lib/types";
+import { userFacingError } from "../../lib/userErrorView";
 
 interface Attachment {
   key: string;
@@ -72,7 +73,7 @@ export function useDirectorFiles(auth: AuthSession, projectId: string, refresh: 
       }).catch(err => {
         if (!active()) return;
         row.error = err instanceof StudioApiError ? studioErrorText(err) :
-          err instanceof Error && /[\u4e00-\u9fff]/.test(err.message) ? err.message : "无法读取，请检查文件格式或网络";
+          userFacingError(err, "无法读取，请检查文件格式或网络");
         invalidate();
       });
     }

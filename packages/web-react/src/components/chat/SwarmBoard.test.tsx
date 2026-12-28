@@ -1017,13 +1017,12 @@ describe("Antigravity native swarm reducer & UI (OCV5-809)", () => {
     expect(drawer.querySelector('[data-swarm-post-seq="2"]')?.getAttribute("data-swarm-post-kind")).toBe("stall");
     expect(drawer.querySelector('[data-swarm-post-seq="3"]')?.getAttribute("data-swarm-post-kind")).toBe("control_kill");
 
-    // Alert banner -> one-click focus opens Member Profile Bar with full error & branch & cache
+    // Alert banner -> one-click focus opens Member Profile Bar with a user-facing reason & branch & cache
     expect(within(drawer).getByTestId("swarm-alert-banner")).toBeTruthy();
     fireEvent.click(within(drawer).getByTestId("swarm-alert-focus-btn"));
     const profileBar = within(drawer).getByTestId("swarm-member-profile-bar");
-    expect(within(profileBar).getByTestId("swarm-member-profile-error").textContent).toContain(
-      "full untruncated diagnostic message for worker-err failure",
-    );
+    expect(within(profileBar).getByTestId("swarm-member-profile-error")).toHaveTextContent("该成员未能完成本轮任务。");
+    expect(document.body.innerHTML).not.toContain("AssertionError");
     expect(within(profileBar).getByTestId("swarm-member-profile-workspace").textContent).toContain(
       "swarm/worker-err",
     );

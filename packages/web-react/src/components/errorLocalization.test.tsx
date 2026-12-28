@@ -17,7 +17,7 @@ afterEach(() => {
 
 /**
  * 各业务面板 catch 分支历史上直接把后端英文/技术 message 怼给用户（`(e as Error).message`）。
- * 收口后统一走 apiErrorMessage：英文/技术串 → 该操作语义化中文 fallback（+ 追踪号），
+ * 收口后统一走 apiErrorMessage：英文/技术串 → 该操作语义化中文 fallback（内联不附追踪号），
  * 后端中文文案 → 直显。此处对 settings / manage / marketplace 各抽一个面板做端到端断言。
  * 模拟后端错误信封：message 已由 throwApi→withReqId 烙入「（追踪号 …）」后缀（生产实况）。
  */
@@ -37,9 +37,9 @@ describe("展示层错误收口：后端英文 message 不外露，渲染中文 
       .mockResolvedValueOnce([]);
     render(<CronPanel auth={auth} />);
     expect(
-      await screen.findByText("加载定时任务失败（追踪号 req-behav）"),
+      await screen.findByText("加载定时任务失败"),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/sync failed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/sync failed|req-behav/)).not.toBeInTheDocument();
     expect(screen.queryByText("还没有定时任务")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(await screen.findByText("还没有定时任务")).toBeInTheDocument();
@@ -50,18 +50,18 @@ describe("展示层错误收口：后端英文 message 不外露，渲染中文 
     vi.spyOn(api, "getUsage").mockRejectedValue(englishApiError());
     render(<UsageTab auth={auth} />);
     expect(
-      await screen.findByText("加载用量统计失败（追踪号 req-behav）"),
+      await screen.findByText("加载用量统计失败"),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/sync failed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/sync failed|req-behav/)).not.toBeInTheDocument();
   });
 
   test("marketplace/ReviewPanel · 渲染「加载待审失败」而非英文原文", async () => {
     vi.spyOn(api, "adminMarketplacePending").mockRejectedValue(englishApiError());
     render(<ReviewPanel auth={auth} />);
     expect(
-      await screen.findByText("加载待审失败（追踪号 req-behav）"),
+      await screen.findByText("加载待审失败"),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/sync failed/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/sync failed|req-behav/)).not.toBeInTheDocument();
   });
 
   test("后端中文 message 直显（不被 fallback 覆盖、剥掉追踪号后缀）", async () => {

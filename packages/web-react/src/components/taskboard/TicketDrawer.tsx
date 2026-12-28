@@ -25,6 +25,7 @@ import type { AuthSession } from '../../lib/types'
 import { Badge, Button, Field, Input, ListSkeleton, Select, Sheet, useToast } from "../ui";
 import { LOCAL_COMMENT_ID_PREFIX, TicketTimeline } from './TicketTimeline'
 import { type FourColumnId, humanizePriority, humanizeTicketStatus, isHighPriority } from './fourColumnModel'
+import { blockedReasonText } from './runNotices'
 import { useTimelineHistory } from './timelineHistory'
 
 // Share reads from background, initial and post-write reconciliation. A slow
@@ -911,7 +912,7 @@ export function TicketDrawer({
 
           {current.status === "blocked" && current.blockedReason && (
             <p className="oc-callout oc-callout-warning rounded-xl px-3.5 py-2.5 text-body text-warning">
-              暂缓原因：{current.blockedReason}
+              暂缓原因：{blockedReasonText(current.blockedReason)}
             </p>
           )}
 

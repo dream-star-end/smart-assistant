@@ -33,7 +33,8 @@ describe("RepoStatusBanner", () => {
     const banner = screen.getByTestId("repo-status-banner");
     expect(banner).toHaveAttribute("aria-live", "assertive");
     expect(banner).toHaveTextContent("acme/app @ main");
-    expect(screen.getByText("clone timeout")).toHaveAttribute("title", "clone timeout");
+    expect(screen.getByText("仓库连接超时，请稍后重试")).toHaveAttribute("title", "仓库连接超时，请稍后重试");
+    expect(banner).not.toHaveTextContent("clone timeout");
     fireEvent.click(screen.getByRole("button", { name: "关闭" }));
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });

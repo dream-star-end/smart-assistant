@@ -3,7 +3,7 @@ import { advanceResolvedIdentityEpoch, attemptCurrent, captureIdentityAttempt, r
 import { useAuthAccessGeneration } from './useAuthAccessGeneration';
 import { useWorkspacePreparation } from './useWorkspacePreparation';
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, cancelAuthRefresh, isAuthRecoveryTransient } from "../lib/api";
+import { api, authErrorMessage, cancelAuthRefresh, isAuthRecoveryTransient } from "../lib/api";
 import { publishAuthLogout, subscribeAuthLogout } from "../lib/authBroadcast";
 import { createMemoryAuthSession } from "../lib/authSession";
 import { clearAuthHint, hasAuthHint, setAuthHint, subscribeAuthHintSet } from "../lib/authHint";
@@ -338,7 +338,7 @@ export function useAuth(opts: UseAuthOptions): UseAuth {
         cbRef.current.onLoginSuccess?.();
       } catch (e) {
         if (session.snapshot().epoch === loginEpoch) {
-          setAuthError((e as Error).message || "登录失败");
+          setAuthError(authErrorMessage(e, "登录失败，请稍后重试。"));
         }
       } finally {
         if (session.snapshot().epoch === loginEpoch) setAuthLoading(false);

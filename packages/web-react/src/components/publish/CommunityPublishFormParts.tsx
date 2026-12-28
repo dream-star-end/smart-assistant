@@ -190,9 +190,8 @@ export function parseJsonObject(raw: string, fieldLabel: string): JsonParseState
       return { empty: false, value: null, error: `${fieldLabel} 必须是 JSON 对象` };
     }
     return { empty: false, value: parsed as Record<string, unknown>, error: null };
-  } catch (err) {
-    const detail = err instanceof Error ? err.message : "格式错误";
-    return { empty: false, value: null, error: `${fieldLabel} JSON 解析失败：${detail}` };
+  } catch {
+    return { empty: false, value: null, error: `${fieldLabel} JSON 格式有误，请检查引号、逗号和括号` };
   }
 }
 

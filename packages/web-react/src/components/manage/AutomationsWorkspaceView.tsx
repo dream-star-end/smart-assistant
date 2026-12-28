@@ -561,7 +561,7 @@ export function AutomationsWorkspaceView({
         void reconcile();
       } catch (e) {
         patchJob(job.id, { enabled: job.enabled, nextRunAt: job.nextRunAt });
-        toast(apiErrorMessage(e, "操作失败"), "error");
+        toast(apiErrorMessage(e, "操作失败", "toast"), "error");
       } finally {
         if (mounted.current) markPending(job.id, false);
       }
@@ -587,7 +587,7 @@ export function AutomationsWorkspaceView({
         setModalState((cur) => (cur.job?.id === job.id ? { open: false, nonce: cur.nonce } : cur));
         toast(`已删除「${name}」`, "success");
       } catch (e) {
-        toast(apiErrorMessage(e, "删除失败"), "error");
+        toast(apiErrorMessage(e, "删除失败", "toast"), "error");
       } finally {
         if (mounted.current) markPending(job.id, false);
       }

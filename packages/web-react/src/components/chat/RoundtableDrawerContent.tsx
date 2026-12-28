@@ -122,7 +122,7 @@ export function RoundtableDrawerContent({
       onCancelConfirmAbort();
       toast("已暂停圆桌讨论", "info");
     } catch (err: unknown) {
-      toast(apiErrorMessage(err, "暂停圆桌讨论失败，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "暂停圆桌讨论失败，请稍后重试", "toast"), "error");
     } finally {
       setPausing(false);
     }

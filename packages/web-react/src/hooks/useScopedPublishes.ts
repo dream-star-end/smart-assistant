@@ -102,7 +102,7 @@ export function useScopedPublishes(
         await refresh();
         return true;
       } catch (err) {
-        toast(apiErrorMessage(err, "撤回发布失败，请稍后重试"), "error");
+        toast(apiErrorMessage(err, "撤回发布失败，请稍后重试", "toast"), "error");
         return false;
       } finally {
         if (mountedRef.current) setBusyVersionId(null);
@@ -121,7 +121,7 @@ export function useScopedPublishes(
         await refresh();
         return true;
       } catch (err) {
-        toast(apiErrorMessage(err, "下架失败，请稍后重试"), "error");
+        toast(apiErrorMessage(err, "下架失败，请稍后重试", "toast"), "error");
         return false;
       } finally {
         if (mountedRef.current) setBusySlug(null);

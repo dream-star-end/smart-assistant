@@ -5,6 +5,7 @@
  * 下面是操作记录,每步一行(动作、页面、缩略图),点一行换上面的截图,「详情」进步骤页看完整输入输出。
  * 数据全部来自 browserSteps.collectBrowserSteps;不新增请求,截图走现有的签名媒体通道。
  */
+import { userFacingError } from "../../lib/userErrorView";
 import { ArrowDownToLine, ChevronRight, Globe, ImageOff } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { AuthSession } from "../../lib/types";
@@ -115,7 +116,7 @@ function Window({ item, steps, index }: { item: BrowserTurnStep; steps: readonly
       )}
       <div className="border-t border-border/70 bg-surface px-4 py-2.5">
         <ActionTrail step={step} />
-        {step.error && <p className="mt-1.5 break-words text-meta text-danger">{step.error.slice(0, 240)}</p>}
+        {step.error && <p className="mt-1.5 break-words text-meta text-danger">{userFacingError(step.error, "浏览器未能完成这一步。").slice(0, 240)}</p>}
       </div>
     </div>
   );

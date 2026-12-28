@@ -67,6 +67,7 @@ import android.widget.VideoView;
 import com.clarvy.android.R;
 import com.clarvy.android.model.HumanCopy;
 import com.clarvy.android.model.Models;
+import com.clarvy.android.model.TurnPresentation;
 import com.clarvy.android.net.AuthImageLoader;
 import com.clarvy.android.net.ChatStreamController;
 import com.clarvy.android.net.MarkdownParser;
@@ -588,6 +589,7 @@ public final class ChatScreen extends FrameLayout {
             copy.thinkingText = src.thinkingText;
             copy.status = src.status;
             copy.errorCode = src.errorCode;
+            copy.dispatchOutcome = src.dispatchOutcome;
             copy.errorTitle = src.errorTitle;
             copy.errorMessage = src.errorMessage;
             copy.nextSuggestion = src.nextSuggestion;
@@ -1610,7 +1612,7 @@ public final class ChatScreen extends FrameLayout {
         sb.append(m.role).append('|');
         sb.append(m.streaming ? '1' : '0').append('|');
         sb.append(m.status == null ? "" : m.status).append('|');
-        sb.append(m.errorTitle == null ? "" : m.errorTitle).append(':');
+        sb.append(m.errorCode).append(':').append(m.dispatchOutcome).append(':');
         sb.append(m.errorMessage == null ? "" : m.errorMessage).append('|');
         if (m.media != null) {
             sb.append('M').append(m.media.size());
@@ -1665,7 +1667,15 @@ public final class ChatScreen extends FrameLayout {
         holder.clearStreamingRefs();
         holder.container.removeAllViews();
         if ("user".equals(msg.role)) {
-            renderUserMessage(holder.container, msg);
+            if (TurnPresentation.callback(msg)) {
+                if (!TurnPresentation.unstarted(msg)) {
+                    Models.ChatMessage note = new Models.ChatMessage();
+                    note.text = "后台任务跟进";
+                    renderSystemMessage(holder.container, note);
+                }
+            } else {
+                renderUserMessage(holder.container, msg);
+            }
         } else if ("system".equals(msg.role)) {
             renderSystemMessage(holder.container, msg);
         } else if (msg.streaming) {
@@ -1858,7 +1868,7 @@ public final class ChatScreen extends FrameLayout {
 
         // 5. Error Banner (if any)
         if (msg.errorMessage != null && !msg.errorMessage.trim().isEmpty()) {
-            holder.container.addView(buildErrorBannerCard(msg, msg.errorTitle, msg.errorMessage));
+            holder.container.addView(buildErrorBannerCard(msg));
         }
 
         applyStreamingTextInPlace(holder, msg, msg.thinkingText, msg.text);
@@ -2396,7 +2406,9 @@ public final class ChatScreen extends FrameLayout {
             sendingTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             sendingTv.setTextColor(palette.faint);
             sendingWrap.addView(sendingTv);
-        } else if ("error".equals(st) || "failed".equals(st)) {
+        } else if (("error".equals(st) || "failed".equals(st)) && !TurnPresentation.unstarted(msg)) {
+            boolean waiting = TurnPresentation.waiting(msg);
+            int tone = waiting ? palette.warning : palette.danger;
             LinearLayout retryWrap = new LinearLayout(ctx);
             retryWrap.setOrientation(LinearLayout.HORIZONTAL);
             retryWrap.setGravity(Gravity.CENTER_VERTICAL);
@@ -2404,7 +2416,7 @@ public final class ChatScreen extends FrameLayout {
             retryWrap.setPadding(ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 4),
                     ThemePalette.dp(ctx, 6), ThemePalette.dp(ctx, 4));
             retryWrap.setBackground(ThemePalette.rippleRounded(
-                    0x00000000, 0, 0, ThemePalette.dp(ctx, 8), palette.dangerSoft));
+                    0x00000000, 0, 0, ThemePalette.dp(ctx, 8), waiting ? palette.warningSoft : palette.dangerSoft));
             retryWrap.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -2421,22 +2433,21 @@ public final class ChatScreen extends FrameLayout {
             row.addView(retryWrap, rwLp);
 
             TextView excl = new TextView(ctx);
-            excl.setText("!");
+            excl.setText(waiting ? "…" : "!");
             excl.setGravity(Gravity.CENTER);
             excl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             excl.setTypeface(Typeface.DEFAULT_BOLD);
             excl.setTextColor(0xFFFFFFFF);
-            excl.setBackground(ThemePalette.circle(palette.danger, 0, 0));
+            excl.setBackground(ThemePalette.circle(tone, 0, 0));
             LinearLayout.LayoutParams exLp = new LinearLayout.LayoutParams(
                     ThemePalette.dp(ctx, 18), ThemePalette.dp(ctx, 18));
             exLp.rightMargin = ThemePalette.dp(ctx, 4);
             retryWrap.addView(excl, exLp);
 
             TextView retryLbl = new TextView(ctx);
-            boolean isCompactErr = ChatStreamController.isCompactInProgressCode(msg.errorCode);
-            retryLbl.setText(isCompactErr ? "整理中未送达 · 点按重发" : "点按重发");
+            retryLbl.setText(waiting ? "稍后重发" : "点按重发");
             retryLbl.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-            retryLbl.setTextColor(palette.danger);
+            retryLbl.setTextColor(tone);
             retryWrap.addView(retryLbl);
         }
 
@@ -2558,12 +2569,12 @@ public final class ChatScreen extends FrameLayout {
 
         // 6. Fatal Turn / Auth Error Notice with Retry button
         if (msg.errorMessage != null && !msg.errorMessage.trim().isEmpty()) {
-            holder.container.addView(buildErrorBannerCard(msg, msg.errorTitle, msg.errorMessage));
+            holder.container.addView(buildErrorBannerCard(msg));
         }
 
         // 7. Minimalist Bottom Action Bar (Copy Full + Regenerate on last assistant message)
         boolean hasCopyableText = msg.text != null && !msg.text.trim().isEmpty();
-        boolean showRegen = isLastAssistant && !isStreaming && host != null;
+        boolean showRegen = isLastAssistant && !isStreaming && host != null && TurnPresentation.canRegenerate(msg);
         final String fullCopyText = (parsed != null && parsed.cleanedMarkdown != null && !parsed.cleanedMarkdown.trim().isEmpty())
                 ? parsed.cleanedMarkdown.trim()
                 : (msg.text == null ? "" : msg.text.trim());
@@ -2681,8 +2692,8 @@ public final class ChatScreen extends FrameLayout {
                     }
                 }));
             }
-            if (!isStreaming && host != null) {
-                sheet.addView(buildMsgSheetItem(ctx, "立即重发", palette.accent, rMd, new OnClickListener() {
+            if (!isStreaming && host != null && !TurnPresentation.unstarted(msg)) {
+                sheet.addView(buildMsgSheetItem(ctx, TurnPresentation.waiting(msg) ? "稍后重发" : "立即重发", palette.accent, rMd, new OnClickListener() {
                     @Override
                     public void onClick(View v) {
                         ThemePalette.hapticConfirm(v);
@@ -2692,7 +2703,7 @@ public final class ChatScreen extends FrameLayout {
                     }
                 }));
             }
-        } else if (!isStreaming && host != null) {
+        } else if (!isStreaming && host != null && TurnPresentation.canRegenerate(msg)) {
             sheet.addView(buildMsgSheetItem(ctx, "重新生成回复", palette.accent, rMd, new OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -7186,11 +7197,17 @@ public final class ChatScreen extends FrameLayout {
         return sb.toString();
     }
 
-    private View buildErrorBannerCard(final Models.ChatMessage msg, String title, String message) {
+    private View buildErrorBannerCard(final Models.ChatMessage msg) {
         Context ctx = getContext();
         int stroke1 = Math.max(1, ThemePalette.dp(ctx, 1));
-        final boolean isCompact = msg != null && ChatStreamController.isCompactInProgressCode(msg.errorCode);
-        if (isCompact) {
+        if (TurnPresentation.unstarted(msg)) {
+            TextView note = new TextView(ctx);
+            note.setText("后台跟进未完成");
+            note.setTextColor(palette.faint);
+            note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+            return note;
+        }
+        if (TurnPresentation.waiting(msg)) {
             // .oc-status-banner-warning: soft warm amber micro-gradient thin-border banner (never red error card)
             LinearLayout banner = new LinearLayout(ctx);
             banner.setOrientation(LinearLayout.HORIZONTAL);
@@ -7218,10 +7235,9 @@ public final class ChatScreen extends FrameLayout {
             banner.addView(icon, icLp);
 
             TextView tv = new TextView(ctx);
-            String compactMsg = (message != null && !message.trim().isEmpty())
-                    ? message.trim()
-                    : "正在整理长对话上下文，本次消息未送达，请几秒后点按消息重试";
-            tv.setText(compactMsg);
+            boolean pastWait = TurnPresentation.idleMinutes(msg.errorCode) > 0
+                    && !TurnPresentation.waitWindowOpen(msg, System.currentTimeMillis());
+            tv.setText(pastWait ? "当时对话正在整理，这条消息未处理。" : TurnPresentation.waitCopy(msg.errorCode));
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
             tv.setTypeface(ThemePalette.FONT_SANS_MEDIUM);
             tv.setTextColor(palette.warning);
@@ -7245,22 +7261,15 @@ public final class ChatScreen extends FrameLayout {
         lp.topMargin = ThemePalette.dp(ctx, 6);
         card.setLayoutParams(lp);
 
-        String displayTitle = isRestart
-                ? ((title != null && !title.trim().isEmpty()) ? title.trim() : "服务刚刚完成更新")
-                : (title != null ? title.trim() : "");
-        if (!displayTitle.isEmpty()) {
-            TextView t = new TextView(ctx);
-            t.setText(displayTitle);
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
-            t.setTypeface(ThemePalette.FONT_SANS_BOLD);
-            t.setTextColor(accentColor);
-            card.addView(t);
-        }
+        TextView t = new TextView(ctx);
+        t.setText(isRestart ? "服务刚刚完成更新" : "本次回复未能完成");
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        t.setTypeface(ThemePalette.FONT_SANS_BOLD);
+        t.setTextColor(accentColor);
+        card.addView(t);
         TextView m = new TextView(ctx);
-        String errCode = msg != null ? msg.errorCode : "";
-        m.setText(isRestart
-                ? ((message != null && !message.trim().isEmpty()) ? message.trim() : "已有进度已保留，可点按下方继续完成剩余内容。")
-                : HumanCopy.friendlyError(0, errCode, message));
+        m.setText(TurnPresentation.waiting(msg.errorCode) ? "这次操作未完成，请检查执行情况。"
+                : HumanCopy.friendlyError(0, msg.errorCode, msg.errorMessage));
         m.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         m.setTextColor(palette.fg);
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(

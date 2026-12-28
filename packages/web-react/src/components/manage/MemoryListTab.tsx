@@ -331,7 +331,7 @@ export function MemoryListTab({
         );
         reload();
       } catch (e) {
-        toast(apiErrorMessage(e, "收纳失败"), "error");
+        toast(apiErrorMessage(e, "收纳失败", "toast"), "error");
         return false;
       }
     },
@@ -348,7 +348,7 @@ export function MemoryListTab({
       exitBatchMode();
       reload();
     } catch (e) {
-      toast(apiErrorMessage(e, "批量收纳失败"), "error");
+      toast(apiErrorMessage(e, "批量收纳失败", "toast"), "error");
     } finally {
       setBatchBusy(null);
     }
@@ -380,7 +380,7 @@ export function MemoryListTab({
       exitBatchMode();
       reload();
     } catch (e) {
-      toast(apiErrorMessage(e, "批量删除失败"), "error");
+      toast(apiErrorMessage(e, "批量删除失败", "toast"), "error");
     } finally {
       setBatchBusy(null);
     }

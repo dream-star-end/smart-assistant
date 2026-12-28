@@ -3,8 +3,9 @@
  *
  * 像一扇缩小的浏览器窗口:地址栏(主机 + 路径)、页面标题、这一步做了什么(打开 → 调整窗口 → 截图),
  * 截图按页面原样框起来;点截图在详情面板的「浏览器」里看大图和整轮的操作记录。
- * 失败给首个 Error 行和完整输出;取过页面结构的给「查看页面快照」。数据全部来自 browserSteps.ts。
+ * 失败给简短提示，主动展开可查完整输出;取过页面结构的给「查看页面快照」。数据全部来自 browserSteps.ts。
  */
+import { userFacingError } from "../../lib/userErrorView";
 import { isContainerPreviewUrl } from "@openclaude/protocol/containerPreview";
 import { ChevronRight, Globe, Lock, PanelRight } from "lucide-react";
 import { Fragment, useState } from "react";
@@ -153,7 +154,7 @@ export function BrowserStepCard({ step, tool }: { step: BrowserStep; tool: ToolL
         <ActionTrail step={step} className="px-1" />
         {step.error && (
           <p className="oc-callout oc-callout-danger break-words rounded-md px-2.5 py-1.5 text-meta text-danger" data-testid="browser-error">
-            {step.error.slice(0, 240)}
+            {userFacingError(step.error, "此步骤未完成，可展开查看详情。")}
           </p>
         )}
         {step.running && <p className="oc-live-status-shine px-1 text-meta text-faint">正在操作浏览器…</p>}

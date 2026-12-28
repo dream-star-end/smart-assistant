@@ -41,3 +41,19 @@ describe('useAgentGate direct /api/agent/status probe', () => {
     expect((init?.headers as Record<string, string>)?.Authorization).toBe('Bearer tok-test')
   })
 })
+
+test.each([false, true])('启动失败不展示底层运维诊断（轮询：%s）', async (poll) => {
+  const response = (status: string) => new Response(JSON.stringify({
+    runtime_ready: true, subscription: { id: 's', status: 'active' },
+    container: { status, last_error: '创建失败：宿主资源分配失败 (node-012)' },
+  }), { status: 200, headers: { 'content-type': 'application/json' } })
+  const fetch = vi.spyOn(globalThis, 'fetch')
+  if (poll) fetch.mockResolvedValueOnce(response('provisioning'))
+  fetch.mockResolvedValueOnce(response('error'))
+  const { result } = renderHook(() => useAgentGate(mockAuth, true))
+  await waitFor(() => expect(result.current.phase).toMatchObject({
+    kind: 'error', message: '工作空间未能启动，请稍后重试或联系支持。',
+  }))
+  expect(result.current.access).toBe(false)
+  expect(fetch).toHaveBeenCalledTimes(poll ? 2 : 1)
+})

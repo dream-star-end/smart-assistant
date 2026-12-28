@@ -3,6 +3,7 @@ import { promptAction, window } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
   ChatMessage,
+  isCallbackRow,
   ChatProject,
   LiveUnitsResult,
   MediaAttachment,
@@ -101,7 +102,6 @@ struct Index {
   private workbenchCanGoBack: boolean = false;
   private lastBackPressMs: number = 0;
   private edgeSwipeActive: boolean = false;
-  private prevStreamingBySession: Map<string, boolean> = new Map<string, boolean>();
 
   aboutToAppear(): void {
     const preloadedMode: string | undefined = AppStorage.get<string>('clarvy_theme_mode');
@@ -303,8 +303,6 @@ struct Index {
         // Handled with precision changedMsgId via onMessageRevisionUpdated
       },
       onMessageRevisionUpdated: (sessionId: string, changedId: string, msgs: ChatMessage[], isStreaming: boolean) => {
-        const wasStreaming: boolean = this.prevStreamingBySession.get(sessionId) === true;
-        this.prevStreamingBySession.set(sessionId, isStreaming);
         if (sessionId === this.activeSessionId) {
           this.messages = msgs.slice();
           this.streaming = isStreaming;
@@ -318,14 +316,15 @@ struct Index {
         this.updateSessionRunStateLocal(sessionId, isStreaming ? 'running' : 'idle');
         if (!isStreaming) {
           this.store.scheduleSaveMessages(sessionId, msgs);
-          if (wasStreaming && this.inBackground) {
-            const meta: SessionMeta | null = this.findSessionById(sessionId);
-            const titleText: string = meta !== null && meta.title.trim().length > 0
-              ? '「' + meta.title.trim() + '」已生成新回复'
-              : '你的对话已生成新回复，点击查看';
-            publishBackgroundNotice('从简回复已完成', titleText, sessionId, 'reply');
-          }
         }
+      },
+      onReplyCompleted: (sessionId: string) => {
+        if (!this.inBackground) return;
+        const meta: SessionMeta | null = this.findSessionById(sessionId);
+        const titleText: string = meta !== null && meta.title.trim().length > 0
+          ? '「' + meta.title.trim() + '」已生成新回复'
+          : '你的对话已生成新回复，点击查看';
+        publishBackgroundNotice('从简回复已完成', titleText, sessionId, 'reply');
       },
       onPermissionRequest: (sessionId: string, request: PermissionRequestItem) => {
         const noticeTitle: string = request.isAskUserQuestion ? '从简需要你的补充回答' : '收到新的操作确认请求';
@@ -705,6 +704,7 @@ struct Index {
   }
 
   private handleRetryUserMessage(failedMsg: ChatMessage): void {
+    if (isCallbackRow(failedMsg)) return;
     if (this.activeSessionId.length === 0 || this.streaming) {
       return;
     }
@@ -719,6 +719,7 @@ struct Index {
   }
 
   private handleRegenerateMessage(assistantMsg: ChatMessage): void {
+    if (isCallbackRow(assistantMsg)) return;
     if (this.activeSessionId.length === 0 || this.streaming) {
       return;
     }
@@ -745,6 +746,7 @@ struct Index {
       promptAction.showToast({ message: '未找到可重新生成的提问', duration: 1600 });
       return;
     }
+    if (isCallbackRow(prevUser)) return;
     if (prevUser.status === 'error') {
       this.handleRetryUserMessage(prevUser);
       return;
@@ -1080,7 +1082,6 @@ struct Index {
     this.api.abortAllRequests();
     this.stream.resetAll();
     clearAssistantParseCache();
-    this.prevStreamingBySession.clear();
     this.sessions = [];
     this.projects = [];
     this.models = [];

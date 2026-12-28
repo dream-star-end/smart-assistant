@@ -27,6 +27,7 @@ import {
 } from '../../lib/ticketTimeline'
 import { Markdown } from '../../hooks/sharedRenderers'
 import { Badge, Button, ListSkeleton } from '../ui'
+import { isErrorCopy, runNotice, wasStopped } from './runNotices'
 import { humanizeActivityText } from './fourColumnModel'
 
 const TicketMarkdown = memo(function TicketMarkdown({
@@ -85,6 +86,7 @@ function dotClass(node: TicketTimelineNode): string {
   if (node.kind === 'status') return 'oc-icon-badge oc-icon-badge-warning'
   if (node.kind === 'run_start') return 'oc-icon-badge oc-icon-badge-info'
   if (node.kind === 'run_end') {
+    if (wasStopped(node.run?.error)) return 'oc-icon-badge'
     const status = node.run?.status
     if (status === 'failed' || status === 'timeout')
       return 'oc-icon-badge oc-icon-badge-danger'
@@ -278,7 +280,8 @@ function SystemRun({
   stageName: string | null | undefined
   compact: boolean
 }) {
-  const cancelled = run.error?.startsWith('USER_CANCELLED:') === true
+  const cancelled = wasStopped(run.error)
+  const output = run.outputMd?.trim() || (isErrorCopy(run, run.summary) ? null : run.summary)
   const duration = formatDurationMs(run.durationMs)
   const costText = formatRunReferenceCost(run)
   const skip = skipReasonLabel(run.skipReason)
@@ -338,15 +341,10 @@ function SystemRun({
         </div>
       )}
       {skip && <p className="text-body text-warning">跳过：{skip}</p>}
-      {(run.outputMd?.trim() || run.summary) && (
-        <CollapsibleMarkdown
-          testId="ticket-run-md"
-          body={run.outputMd?.trim() || run.summary || ''}
-        />
-      )}
+      {output && <CollapsibleMarkdown testId="ticket-run-md" body={output} />}
       {run.error && (
-        <p className="break-words whitespace-pre-wrap text-body text-danger">
-          {cancelled ? '本次执行已停止，已保留生成内容和已发生用量。' : run.error}
+        <p className={cancelled ? 'text-body text-muted' : 'break-words whitespace-pre-wrap text-body text-danger'}>
+          {runNotice(run)}
         </p>
       )}
       <details
@@ -612,7 +610,12 @@ export function TicketTimeline({
   const seenLocal = useRef(new Set<string>())
   const model = useMemo(() => {
     const sources = timelineSourcesFromItems(items)
-    return buildTicketTimeline(sources.comments, sources.runs, sources.events, { filter })
+    const byId = new Map(sources.runs.map((run) => [run.id, run]))
+    const comments = sources.comments.map((comment) => {
+      const run = comment.authorKind === 'agent' && comment.runId ? byId.get(comment.runId) : null
+      return run && isErrorCopy(run, comment.body) ? { ...comment, body: runNotice(run) } : comment
+    })
+    return buildTicketTimeline(comments, sources.runs, sources.events, { filter })
   }, [filter, items])
 
   useEffect(() => {

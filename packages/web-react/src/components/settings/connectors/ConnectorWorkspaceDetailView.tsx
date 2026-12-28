@@ -15,7 +15,7 @@ import type { MarketplaceCard } from "../../../lib/types";
 import { Alert, Button, StatusDot } from "../../ui";
 import { DisabledNote, LocalPluginDetail, type PluginRowModel } from "../plugins/PluginList";
 import { PluginStoreDetail } from "../plugins/PluginStoreDetail";
-import type { CardNotice } from "../plugins/shared";
+import { type CardNotice, probeErrorText } from "../plugins/shared";
 import {
   type CatalogCard,
   type PresetConnectTarget,
@@ -312,7 +312,7 @@ export function ConnectorWorkspaceDetailView({
                 </div>
                 {matchedServer.lastProbeError && (
                   <Alert tone="warning" density="compact">
-                    {matchedServer.lastProbeError}
+                    {probeErrorText(matchedServer.lastProbeError)}
                   </Alert>
                 )}
                 <div className="flex flex-wrap items-center gap-2">
@@ -423,7 +423,7 @@ export function ConnectorWorkspaceDetailView({
               </div>
               {selectedCustomServer.lastProbeError && (
                 <Alert tone="warning" density="compact">
-                  {selectedCustomServer.lastProbeError}
+                  {probeErrorText(selectedCustomServer.lastProbeError)}
                 </Alert>
               )}
               <div className="flex flex-wrap items-center gap-2">

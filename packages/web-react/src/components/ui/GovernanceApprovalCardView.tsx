@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import type {
   GovernanceAgentAuditResult,
   GovernanceApprovalDecision,
@@ -232,7 +233,7 @@ function resolveApprovedHeadline(resumeStatus: GovernanceResumeStatus | undefine
 function resolveRejectedHeadline(isAgentAuditor: boolean, agentAudit?: GovernanceAgentAuditResult): string {
   if (!isAgentAuditor) return "已由你驳回，线上版本保持不变";
   if (agentAudit?.verdict === "error" || (agentAudit?.error && agentAudit.verdict !== "reject")) {
-    return "独立审计 Agent 调用异常，已按 fail-closed 自动拦截";
+    return "独立审计未能完成，此操作已被拦截";
   }
   return "已由独立审计 Agent 自动驳回，线上版本保持不变";
 }
@@ -488,10 +489,12 @@ function ResolvedDecisionBanner({
     ? resolveApprovedHeadline(decision?.resumeStatus, isAgentAuditor)
     : resolveRejectedHeadline(isAgentAuditor, agentAudit);
 
-  const summaryText = agentAudit?.summary?.trim();
-  const reasonText = agentAudit?.reason?.trim();
-  const errorText = agentAudit?.error?.trim();
-  const noteText = decision?.note?.trim();
+  // 仅出错的自动审批可能把同一条异常复制到结论、依据或备注；人工决定不改写。
+  const display = (value?: string | null) => isAgentError ? userFacingError(value, "") : value?.trim();
+  const summaryText = display(agentAudit?.summary);
+  const reasonText = display(agentAudit?.reason);
+  const errorText = userFacingError(agentAudit?.error, "");
+  const noteText = display(decision?.note);
   const showDecisionNote = Boolean(
     noteText && noteText !== summaryText && noteText !== reasonText && noteText !== errorText,
   );

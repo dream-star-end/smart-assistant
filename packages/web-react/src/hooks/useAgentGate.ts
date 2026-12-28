@@ -68,7 +68,7 @@ function derivePhase(s: AgentStatus): AgentGatePhase {
     case "provisioning":
       return { kind: "provisioning" };
     case "error":
-      return { kind: "error", message: c.lastError || "容器开机失败，请稍后重试或联系支持。" };
+      return { kind: "error", message: "工作空间未能启动，请稍后重试或联系支持。" };
     default:
       // stopped / removed / 未知：容器休眠，P4 连接时按需唤醒。
       return { kind: "dormant", status: s };
@@ -76,9 +76,10 @@ function derivePhase(s: AgentStatus): AgentGatePhase {
 }
 
 function toErrorPhase(e: unknown, fallback: string): AgentGatePhase {
-  // 不外露 "Failed to fetch" 这类英文/技术原文(OCV5-421)。
-  // 追踪号由 AgentGate 单独一行展示,这里去掉 apiErrorMessage 附加的同一后缀。
-  const message = apiErrorMessage(e, fallback).replace(/（追踪号 [^）]*）$/, "");
+  // 启动器 lastError 是运维诊断，不是给用户看的文案（包括中文诊断）。
+  const message = e instanceof ApiError && e.code === "CONTAINER_ERROR"
+    ? "工作空间未能启动，请稍后重试或联系支持。"
+    : apiErrorMessage(e, fallback);
   return { kind: "error", message, requestId: e instanceof ApiError ? e.requestId : undefined };
 }
 
@@ -109,7 +110,7 @@ export function useAgentGate(auth: AuthSession | null, enabled: boolean): AgentG
     } catch (e) {
       if (runId !== runIdRef.current) return;
       if (e instanceof DOMException && e.name === "AbortError") return;
-      setPhase(toErrorPhase(e, "容器开机失败，请稍后重试。"));
+      setPhase(toErrorPhase(e, "工作空间未能启动，请稍后重试。"));
     }
   }, []);
 

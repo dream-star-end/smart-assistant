@@ -1,3 +1,4 @@
+import { userFacingError } from "./userErrorView";
 import type { GoalStateSnapshot } from "@openclaude/protocol/goalState";
 
 type GoalStartDeps = {
@@ -32,7 +33,7 @@ export function createGoalStarter() {
             throw new Error("费用确认已取消或发送未完成");
           }
         } catch (error) {
-          const reason = error instanceof Error ? error.message : "发送失败";
+          const reason = userFacingError(error, "发送失败");
           throw new Error(`目标已保存，但未能启动：${reason}。可再次点击保存重试。`);
         }
         return goal;

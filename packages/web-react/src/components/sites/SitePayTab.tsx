@@ -170,7 +170,7 @@ export function SitePayTab({ auth, site, baseDomain, readOnly = false, onAskAgen
         setOrders(res.items);
         setOrdersTotal(res.total);
       } catch (e) {
-        toast(apiErrorMessage(e, "加载订单列表失败"), "error");
+        toast(apiErrorMessage(e, "加载订单列表失败", "toast"), "error");
       } finally {
         setOrdersLoading(false);
       }

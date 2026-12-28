@@ -436,6 +436,15 @@ describe("EventTasksTab", () => {
     );
   });
 
+  test("执行异常的正文和悬浮提示都不显示后台原文", async () => {
+    vi.spyOn(api, "listWebhooks").mockResolvedValue([{ ...PAUSED_ERROR_WEBHOOK, lastError: "EPIPE /srv/worker" }]);
+    vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
+    renderTab();
+    const grid = await screen.findByTestId("webhook-list-grid");
+    expect(within(grid).getByTitle("上次执行失败")).toHaveTextContent("上次执行失败");
+    expect(grid.innerHTML).not.toContain("EPIPE");
+  });
+
   test("P1-5: 卡片内「触发日志」展示最近调用明细并支持跳转原会话，底部区域明确标注为外部事件生成的看板任务", async () => {
     vi.spyOn(api, "listWebhooks").mockResolvedValue([ACTIVE_WEBHOOK]);
     vi.spyOn(api, "getPluginManagement").mockResolvedValue({ catalog: [], accounts: [] });
@@ -474,7 +483,8 @@ describe("EventTasksTab", () => {
     const logsPanel = await screen.findByTestId("webhook-logs-panel-github-push");
     expect(within(logsPanel).getByText('{"ref":"refs/heads/main"}')).toBeInTheDocument();
     expect(within(logsPanel).getByText(/320ms/)).toBeInTheDocument();
-    expect(within(logsPanel).getByText(/invalid signature/)).toBeInTheDocument();
+    expect(within(logsPanel).getByText(/签名验证失败/)).toBeInTheDocument();
+    expect(logsPanel).not.toHaveTextContent(/invalid signature/);
 
     // 一键跳转关联会话
     fireEvent.click(within(logsPanel).getByTestId("webhook-log-session-whlog_1"));

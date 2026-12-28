@@ -1,3 +1,4 @@
+import { userFacingError } from "./userErrorView";
 import { uploadFailureCanContinue } from "@openclaude/protocol/uploadLimits";
 import type { MediaRef } from "@openclaude/protocol/frames";
 
@@ -74,7 +75,7 @@ export function summarizeAttachmentStatus(
   const attachFailed = failedCount > 0;
   const attachFailTitle =
     attachFailed && hardFailedCount === failedCount
-      ? firstHardError || "有附件上传失败，请移除后再发送"
+      ? userFacingError(firstHardError, "有附件上传失败，请移除后再发送")
       : "有附件上传失败，请重试或移除后再发送";
   return [uploading, attachFailed, attachFailTitle, doneMedia] as const;
 }

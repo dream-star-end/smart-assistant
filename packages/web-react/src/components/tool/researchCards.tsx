@@ -7,6 +7,7 @@
  *
  * 扩展:新工具只需在 RESEARCH_CARD_REGISTRY 里加一条 {match, render}。
  */
+import { userFacingError } from "../../lib/userErrorView";
 import { fetchResourceJson } from "../../lib/api/resourceFetch";
 import { ThsToolCard, thsUiBlocks } from "./thsCard";
 import {
@@ -1703,7 +1704,7 @@ function LiteraturePluginDownloadCard({
       }
     } catch (e) {
       if ((e as { status?: unknown })?.status === 404) setExpiry({ kind: "expired" });
-      setErr(e instanceof Error && e.message ? e.message : "PDF 下载失败或文件已过期");
+      setErr(userFacingError(e, "PDF 下载失败或文件已过期"));
     } finally {
       setBusy(false);
     }

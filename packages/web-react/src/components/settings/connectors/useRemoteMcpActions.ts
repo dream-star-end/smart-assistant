@@ -5,7 +5,7 @@ import { type RemoteMcpServerView, remoteMcpApi } from "../../../lib/remoteMcpAp
 import type { RemoteMcpPreset } from "../../../lib/remoteMcpPresets";
 import type { AuthSession } from "../../../lib/types";
 import type { ConfirmChoice } from "../../ui";
-import { errText } from "../plugins/shared";
+import { errText, probeErrorText } from "../plugins/shared";
 import { CUSTOM_REMOTE_KEY_PREFIX } from "./types";
 
 type ConfirmFn = (opts: {
@@ -86,7 +86,7 @@ export function useRemoteMcpActions({
         notifyActivePluginsChanged();
         if (saved.lastProbeError) {
           toast(
-            `已添加「${meta.displayName}」，但连接检测异常：${saved.lastProbeError}（可在详情页重测或移除）`,
+            `已添加「${meta.displayName}」，但连接检测异常：${probeErrorText(saved.lastProbeError)}（可在详情页重测或移除）`,
             "error",
           );
         } else {

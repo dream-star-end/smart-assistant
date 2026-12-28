@@ -13,6 +13,7 @@ import {
   assigneeLabel,
   latestRunHint,
 } from "../../lib/taskboard";
+import { blockedReasonText } from "./runNotices";
 import { cn } from "../../lib/utils";
 import { Badge, Card, StatusDot, StatusPill, TimeAgo } from "../ui";
 import { AtelierIcon } from "../ui/AtelierIcons";
@@ -98,6 +99,7 @@ export function TicketCard({
 }) {
   const waiting = isWaitingConfirmation(ticket);
   const paused = isPausedInQueue(ticket);
+  const reason = ticket.blockedReason && blockedReasonText(ticket.blockedReason);
   const runHint = latestRunHint(ticket.status, latestRunStatus);
   const summary = stripMarkdownPreview(ticket.body, 110);
   const showPriority = compact ? isHighPriority(ticket.priority) : true;
@@ -203,12 +205,12 @@ export function TicketCard({
           {paused && (
             <div
               data-testid="ticket-paused-hint"
-              title={ticket.blockedReason || "任务当前暂缓执行"}
+              title={reason || "任务当前暂缓执行"}
               className="oc-callout oc-callout-warning flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-caption text-warning"
             >
               <PauseCircle size={13} strokeWidth={1.75} className="shrink-0" aria-hidden="true" />
               <span className="min-w-0 truncate">
-                {ticket.blockedReason ? `暂缓中 · ${ticket.blockedReason}` : "暂缓中"}
+                {reason ? `暂缓中 · ${reason}` : "暂缓中"}
               </span>
             </div>
           )}
@@ -244,7 +246,7 @@ export function TicketCard({
       : null;
   const showStatus = !hideStatus || ticket.status === "blocked";
   const blockedTitle =
-    ticket.status === "blocked" ? ticket.blockedReason || TICKET_STATUS_LABEL.blocked : undefined;
+    ticket.status === "blocked" ? reason || TICKET_STATUS_LABEL.blocked : undefined;
 
   const people =
     agent || approver ? (

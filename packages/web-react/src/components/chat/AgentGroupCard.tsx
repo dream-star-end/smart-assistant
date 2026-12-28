@@ -13,7 +13,7 @@ import { agentTerminalStatus, reviewVerdictBadge } from "../../lib/chat/render";
 import { cn, groupDigits } from "../../lib/utils";
 import { Badge, Spinner } from "../ui";
 import { DelegateProcessList } from "./delegateProcessList";
-import { ChildBlockView, ProgressivePlainText } from "./delegateViews";
+import { ChildBlockView, delegateResultText, ProgressivePlainText } from "./delegateViews";
 import { delegateTokenUsage, TokenUsageBadge } from "../ui/tokenUsage";
 import { NativeMembers, nativeTaskTitle } from "../../lib/chat/NativeMembers";
 import { agentDisplayName } from "../../lib/chat/agentNames";
@@ -37,6 +37,7 @@ export function AgentGroupCard({ msg, delegateCost }: { msg: ChatMessage; delega
   const isServerRow = isServerAuthoredRow(msg);
   const running = !msg._completed && !isServerRow;
   const status = agentTerminalStatus(msg);
+  const resultText = delegateResultText(msg._resultPreview, status.tone);
   const native = nativeTaskTitle(msg);
   // 审查裁决徽记:仅隐藏审查员行返回非 null(PASS/未通过),与执行态徽记并列。
   const verdict = reviewVerdictBadge(msg);
@@ -98,11 +99,11 @@ export function AgentGroupCard({ msg, delegateCost }: { msg: ChatMessage; delega
             </div>
           )}
           {/* 任何无 childBlocks 的终态卡展开态展示真实结果摘要。 */}
-          {terminalNoChildren && (typeof msg._resultPreview === "string" || isServerRow) && (
+          {terminalNoChildren && (typeof resultText === "string" || isServerRow) && (
             <div className="space-y-1.5 px-3.5 py-2.5">
-              {typeof msg._resultPreview === "string" && msg._resultPreview && (
+              {typeof resultText === "string" && resultText && (
                 <ProgressivePlainText
-                  text={msg._resultPreview}
+                  text={resultText}
                   className="text-meta leading-relaxed text-muted"
                 />
               )}
@@ -114,7 +115,7 @@ export function AgentGroupCard({ msg, delegateCost }: { msg: ChatMessage; delega
 
       {/* 折叠态下展示结果摘要(完成后)。图标跟终态 tone 走:成功 ✓ / 失败 ✕ / 超时 ⏱,
           不再对着「失败 · 61s」徽记画一个绿勾。 */}
-      {collapsed && !running && typeof msg._resultPreview === "string" && msg._resultPreview && (
+      {collapsed && !running && typeof resultText === "string" && resultText && (
         <div className="flex items-start gap-1.5 border-t border-border/70 bg-bg/35 px-3.5 py-2 text-meta text-muted">
           <span
             className={cn(
@@ -127,7 +128,7 @@ export function AgentGroupCard({ msg, delegateCost }: { msg: ChatMessage; delega
             {status.tone === "success" ? <Check size={13} strokeWidth={2} /> : <TerminalIcon tone={status.tone} size={13} />}
           </span>
           <span className="line-clamp-2">
-            {msg._resultPreview.slice(0, 500)}{msg._resultPreview.length > 500 ? "…" : ""}
+            {resultText.slice(0, 500)}{resultText.length > 500 ? "…" : ""}
           </span>
         </div>
       )}

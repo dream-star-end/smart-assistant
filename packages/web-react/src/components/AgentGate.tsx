@@ -1,3 +1,4 @@
+import { userFacingError } from "../lib/userErrorView";
 import { AlertTriangle, RotateCcw, Sparkles, Wallet } from "lucide-react";
 import type { ReactNode } from "react";
 import type { AgentGatePhase } from "../hooks/useAgentGate";
@@ -129,7 +130,7 @@ export function AgentGate({
 
     case "error":
       return (
-        <Panel icon={<AlertTriangle size={28} className="text-danger" />} title="出错了" desc={phase.message}>
+        <Panel icon={<AlertTriangle size={28} className="text-danger" />} title="出错了" desc={userFacingError(phase.message, "暂时无法打开工作空间，请稍后重试。")}>
           <Button variant="secondary" size="md" shape="pill" onClick={onRetry}>
             <RotateCcw size={15} /> 重试
           </Button>

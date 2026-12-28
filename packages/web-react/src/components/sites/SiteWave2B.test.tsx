@@ -435,9 +435,9 @@ describe("Sites Wave 2B (P1-4 / P1-6 / P1-7 / P1-8 / P1-9)", () => {
         path: "/api/__cron/clean",
         enabled: true,
         lastRunAt: "2026-12-05T10:00:00.000Z",
-        lastStatus: 200,
+        lastStatus: 500,
         lastDurationMs: 42,
-        lastError: null,
+        lastError: "EPIPE /srv/worker",
         createdAt: "2026-11-20T00:00:00.000Z",
         updatedAt: "2026-12-05T10:00:00.000Z",
       },
@@ -516,6 +516,8 @@ describe("Sites Wave 2B (P1-4 / P1-6 / P1-7 / P1-8 / P1-9)", () => {
     );
 
     expect(await screen.findByText("每小时清理")).toBeInTheDocument();
+    expect(screen.getByText("上次执行异常，请检查运行日志。")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("EPIPE");
     expect(screen.getByText("42 ms")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "编辑定时任务 每小时清理" }));

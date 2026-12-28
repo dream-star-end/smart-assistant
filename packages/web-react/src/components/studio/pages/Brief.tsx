@@ -27,6 +27,7 @@ import {
   studioErrorText,
 } from '../../../lib/studio/api'
 import { formatCredits } from '../../../lib/studio/format'
+import { eventText } from '../../../lib/studio/model'
 import type {
   DirectorModelOption,
   MediaKind,
@@ -311,7 +312,7 @@ export function BriefPage(props: {
   ])
   const planStop =
     lastPlanEvent && lastPlanEvent.type !== 'project.started'
-      ? str(lastPlanEvent.payload?.message) || '分镜方案没写好，可以改一下需求再开拍。'
+      ? eventText(lastPlanEvent)
       : null
 
   const remove = async () => {

@@ -9,6 +9,7 @@ import {
   type SiteItem, type SiteRuntimeLogEntry, sitesApi,
 } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
+import { userFacingError } from "../../lib/userErrorView";
 import { cn } from "../../lib/utils";
 import { Button, Skeleton, StatusPill, Switch, TimeAgo, useToast } from "../ui";
 import { SiteDbRestoreControl } from "./SiteDbRestoreControl";
@@ -81,6 +82,10 @@ function isCronStatusSuccess(status: number | string | null): boolean {
   return norm === "ok" || norm === "success" || norm === "200" || norm === "204";
 }
 
+function cronFailureSummary(job: SiteCronJobItem): string {
+  return userFacingError(job.lastError, "请检查该任务的运行日志");
+}
+
 function isCronJobFailed(job: SiteCronJobItem): boolean {
   return (
     Boolean(job.lastError) ||
@@ -145,7 +150,7 @@ function buildErrorSummary(
   }
   if (lines.length < 3) {
     for (const job of failedJobs.slice(0, 3 - lines.length)) {
-      const reason = job.lastError || `状态异常（${String(job.lastStatus ?? "未知")}）`;
+      const reason = cronFailureSummary(job);
       lines.push(`- 自动任务「${job.name}」：${reason}`);
     }
   }
@@ -297,7 +302,7 @@ export function SiteOverviewTab({
       } catch (e) {
         if (slugRef.current !== reqSlug || tableReqGenRef.current !== reqGen) return;
         setSelectedTable(prevTable);
-        toast(apiErrorMessage(e, "加载数据表失败"), "error");
+        toast(apiErrorMessage(e, "加载数据表失败", "toast"), "error");
       } finally {
         if (slugRef.current === reqSlug && tableReqGenRef.current === reqGen) {
           setTableLoading(false);
@@ -366,7 +371,7 @@ export function SiteOverviewTab({
       toast("数据备份已开始下载", "success");
     } catch (e) {
       if (slugRef.current !== reqSlug) return;
-      toast(apiErrorMessage(e, "下载数据备份失败"), "error");
+      toast(apiErrorMessage(e, "下载数据备份失败", "toast"), "error");
     } finally {
       if (slugRef.current === reqSlug) setDownloadingBackup(false);
     }
@@ -389,7 +394,7 @@ export function SiteOverviewTab({
       toast(enabled ? `已开启「${job.name}」` : `已暂停「${job.name}」`, "success");
     } catch (e) {
       if (slugRef.current !== reqSlug) return;
-      toast(apiErrorMessage(e, "更新自动任务状态失败"), "error");
+      toast(apiErrorMessage(e, "更新自动任务状态失败", "toast"), "error");
     } finally {
       if (slugRef.current === reqSlug) setTogglingJobId(null);
     }
@@ -410,7 +415,7 @@ export function SiteOverviewTab({
       }
     } catch (e) {
       if (slugRef.current !== reqSlug) return;
-      toast(apiErrorMessage(e, "立即运行失败"), "error");
+      toast(apiErrorMessage(e, "立即运行失败", "toast"), "error");
     } finally {
       if (slugRef.current === reqSlug) setRunningJobId(null);
     }
@@ -927,7 +932,7 @@ export function SiteOverviewTab({
                         onClick={() =>
                           onAskAgent(
                             buildSiteAgentPrompt(site, "fix_errors", {
-                              errorSummary: `自动任务「${job.name}」上次运行异常：${job.lastError || `返回状态 ${String(job.lastStatus ?? "异常")}`}`,
+                              errorSummary: `自动任务「${job.name}」上次运行异常：${cronFailureSummary(job)}`,
                               baseDomain,
                             }),
                           )

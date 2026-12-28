@@ -184,7 +184,7 @@ export async function runGoalSubmitFlow(
       expectedStateRevision: goal?.stateRevision ?? 0,
     });
   } catch (err) {
-    toast(apiErrorMessage(err, "保存会话目标失败"), "error");
+    toast(apiErrorMessage(err, "保存会话目标失败", "toast"), "error");
     resetSubmit();
     return;
   }

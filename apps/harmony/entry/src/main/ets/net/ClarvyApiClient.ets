@@ -12,6 +12,9 @@ import {
   CronJob,
   HealthResult,
   isServiceRestartCode,
+  isCompactInProgressCode,
+  isUnstartedCallback,
+  isCallbackId,
   LiveUnitsResult,
   MediaAttachment,
   ModelInfo,
@@ -184,6 +187,7 @@ interface RawHistoryMsgJson {
   status?: string;
   _media?: MediaRefJson[];
   media?: MediaRefJson[];
+  _dispatchOutcome?: string;
   _errorCode?: string;
   _errorDetail?: string;
   _userError?: UserErrorJson;
@@ -813,17 +817,56 @@ function parseMediaRefs(mediaArr: MediaRefJson[] | undefined): MediaAttachment[]
   return out;
 }
 
+function historyErrorCode(raw: RawHistoryMsgJson): string {
+  const code: string = strVal(raw._errorCode);
+  const friendly: string = raw._userError !== undefined ? strVal(raw._userError.code) : '';
+  if (isCompactInProgressCode(code) && strVal(raw._dispatchOutcome).length > 0 &&
+      raw._dispatchOutcome !== 'not_accepted') {
+    return friendly.length > 0 && !isCompactInProgressCode(friendly) ? friendly : 'unexpected_error';
+  }
+  return isCompactInProgressCode(code) || isServiceRestartCode(code) || friendly.length === 0 ||
+    friendly === 'unexpected_error' ? code : friendly;
+}
+
 function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
   const result: ChatMessage[] = [];
   let pendingThinking: string = '';
   let pendingTools: ToolItem[] = [];
 
+  // A pre-start callback can have both an injected user row and a refusal row.
+  // Neither is a user request to resend. A later execution outcome takes priority.
+  const unstarted: Set<string> = new Set<string>();
+  const executed: Set<string> = new Set<string>();
+  const displayed: Set<string> = new Set<string>();
+  for (let i: number = 0; i < rawList.length; i++) {
+    const row: RawHistoryMsgJson = rawList[i];
+    const cm: string = strVal(row._clientMessageId) || strVal(row.clientMessageId) || (row.role === 'user' ? strVal(row.id) : '');
+    const outcome: string = strVal(row._dispatchOutcome);
+    if ((outcome.length > 0 && outcome !== 'not_accepted') ||
+        (row.role === 'assistant' && historyErrorCode(row).length === 0 && strVal(row.text).trim().length > 0)) {
+      executed.add(cm);
+    }
+    if (isUnstartedCallback(cm, strVal(row._errorCode) || historyErrorCode(row), outcome)) unstarted.add(cm);
+  }
   for (let i: number = 0; i < rawList.length; i++) {
     const raw: RawHistoryMsgJson = rawList[i];
     const role: string = strVal(raw.role);
     const id: string = strVal(raw.id).length > 0 ? strVal(raw.id) : ('hist_' + i.toString());
     const ts: number = numVal(raw.ts);
 
+    const cm: string = strVal(raw._clientMessageId) || strVal(raw.clientMessageId) || (role === 'user' && isCallbackId(id) ? id : '');
+    if (unstarted.has(cm) && !executed.has(cm) && (role === 'user' || role === 'assistant')) {
+      if (!displayed.has(cm)) {
+        const notice: ChatMessage = new ChatMessage();
+        notice.id = id;
+        notice.role = 'system';
+        notice.text = '后台任务未能开始。';
+        notice.ts = ts;
+        result.push(notice);
+        displayed.add(cm);
+      }
+      continue;
+    }
     if (role === 'thinking') {
       const t: string = strVal(raw.text);
       if (t.length > 0) {
@@ -876,6 +919,13 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
       msg.role = 'user';
       msg.text = strVal(raw.text);
       msg.status = strVal(raw.status);
+      const code: string = historyErrorCode(raw);
+      if (isCompactInProgressCode(code) && msg.status !== 'replied' &&
+          (strVal(raw._dispatchOutcome).length === 0 || raw._dispatchOutcome === 'not_accepted')) {
+        msg.status = 'waiting';
+        msg.errorCode = code;
+        msg.errorMessage = humanizeError(0, code, '');
+      }
       msg.ts = ts;
       const mediaArr: MediaRefJson[] | undefined = raw._media !== undefined ? raw._media : raw.media;
       msg.media = parseMediaRefs(mediaArr);
@@ -933,7 +983,8 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
       pendingThinking = '';
       pendingTools = [];
 
-      const rawText: string = strVal(raw.text);
+      const text: string = strVal(raw.text);
+      const rawText: string = historyErrorCode(raw).length > 0 && text.startsWith('[error]') ? '' : text;
       const parsed: ParsedAssistant = parseAssistantMarkdown(rawText);
       const hasStructuredExtract: boolean =
         parsed.cleanedMarkdown.length > 0 ||
@@ -950,19 +1001,11 @@ function parseHistoryMessages(rawList: RawHistoryMsgJson[]): ChatMessage[] {
       const assistMediaArr: MediaRefJson[] | undefined = raw._media !== undefined ? raw._media : raw.media;
       msg.media = parseMediaRefs(assistMediaArr);
 
-      if (raw._userError !== undefined) {
-        msg.errorCode = strVal(raw._userError.code);
-        const isServiceRestart: boolean = isServiceRestartCode(msg.errorCode);
-        const rawTitle: string = strVal(raw._userError.title);
-        msg.errorTitle = isServiceRestart
-          ? '服务刚刚完成更新'
-          : (rawTitle.length > 0 ? rawTitle : '本次回复未能完成');
-        msg.errorMessage = humanizeError(0, msg.errorCode, strVal(raw._userError.message));
-      } else if (raw._errorCode !== undefined && raw._errorCode.length > 0) {
-        msg.errorCode = raw._errorCode;
-        const isServiceRestart: boolean = isServiceRestartCode(msg.errorCode);
-        msg.errorTitle = isServiceRestart ? '服务刚刚完成更新' : '本次回复未能完成';
-        msg.errorMessage = humanizeError(0, raw._errorCode, strVal(raw._errorDetail));
+      if (raw._userError !== undefined || strVal(raw._errorCode).length > 0) {
+        msg.errorCode = historyErrorCode(raw);
+        msg.errorTitle = isServiceRestartCode(msg.errorCode) ? '服务刚刚完成更新' : '本次回复未能完成';
+        msg.errorMessage = humanizeError(0, msg.errorCode,
+          raw._userError !== undefined ? strVal(raw._userError.message) : strVal(raw._errorDetail));
       }
       result.push(msg);
       continue;

@@ -188,7 +188,7 @@ export function SiteShareTab({
       toast(`已添加协作者 ${res.collaborator.email}`, "success");
     } catch (e) {
       if (!mountedRef.current || gen !== genRef.current) return;
-      toast(apiErrorMessage(e, "添加协作者失败"), "error");
+      toast(apiErrorMessage(e, "添加协作者失败", "toast"), "error");
     } finally {
       if (mountedRef.current && gen === genRef.current) {
         setAddingEmail(false);
@@ -207,7 +207,7 @@ export function SiteShareTab({
       toast(`已更新角色为「${roleLabel(role)}」`, "success");
     } catch (e) {
       if (!mountedRef.current || gen !== genRef.current) return;
-      toast(apiErrorMessage(e, "更新协作者角色失败"), "error");
+      toast(apiErrorMessage(e, "更新协作者角色失败", "toast"), "error");
     } finally {
       if (mountedRef.current && gen === genRef.current) {
         setBusyId(null);
@@ -234,7 +234,7 @@ export function SiteShareTab({
       toast(`已移除 ${item.email}`, "info");
     } catch (e) {
       if (!mountedRef.current || gen !== genRef.current) return;
-      toast(apiErrorMessage(e, "移除协作者失败"), "error");
+      toast(apiErrorMessage(e, "移除协作者失败", "toast"), "error");
     } finally {
       if (mountedRef.current && gen === genRef.current) {
         setBusyId(null);
@@ -260,7 +260,7 @@ export function SiteShareTab({
       onLeftSite?.(site.slug);
     } catch (e) {
       if (!mountedRef.current || gen !== genRef.current) return;
-      toast(apiErrorMessage(e, "退出协作失败"), "error");
+      toast(apiErrorMessage(e, "退出协作失败", "toast"), "error");
     } finally {
       if (mountedRef.current && gen === genRef.current) {
         setLeaving(false);
@@ -290,7 +290,7 @@ export function SiteShareTab({
       toast("邀请链接已生成，请复制发给协作者", "success");
     } catch (e) {
       if (!mountedRef.current || gen !== genRef.current) return;
-      toast(apiErrorMessage(e, "生成邀请链接失败"), "error");
+      toast(apiErrorMessage(e, "生成邀请链接失败", "toast"), "error");
     } finally {
       if (mountedRef.current && gen === genRef.current) {
         setCreatingInvite(false);
@@ -309,7 +309,7 @@ export function SiteShareTab({
       toast("已撤销该邀请链接", "info");
     } catch (e) {
       if (!mountedRef.current || gen !== genRef.current) return;
-      toast(apiErrorMessage(e, "撤销邀请链接失败"), "error");
+      toast(apiErrorMessage(e, "撤销邀请链接失败", "toast"), "error");
     } finally {
       if (mountedRef.current && gen === genRef.current) {
         setBusyId(null);

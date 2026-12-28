@@ -61,7 +61,7 @@ import {
   openAppDevicePreview,
   stripDeviceReceiptLines,
 } from "../composer/appDeviceRequests";
-import { readUserError } from "../../lib/userErrorView";
+import { readUserError, userFacingError } from "../../lib/userErrorView";
 // 从 lib 取(不是 settings/SubscriptionDialog):红卡在首屏同步渲染,静态引订阅弹窗会把弹窗 +
 // 支付入口一并钉进入口闭包(2026-09-17 first-screen-budget 超限修复)。
 import { lastKnownSubscriptionPaid } from "../../lib/subscribeIntent";
@@ -878,7 +878,7 @@ export function UserCard({
   // 用户自己停止的待发消息保留中性说明，通过当前来源门继续。
   const cancelledByUser = status === "error" && msg._sendCancelled === true;
   const statusLabel = cancelledByUser
-    ? (msg._errorDetail || "发送已取消")
+    ? userFacingError(msg._errorDetail, "发送已取消")
     : status && (status !== "sent" || awaitingReply)
       ? status === "sent" && msg._deliveryState === "accepted" ? "已送达" : USER_STATUS_LABEL[status]
       : undefined;
@@ -1402,7 +1402,7 @@ export function AssistantCard({
                 ) : undefined
               ) : resolvedError.card.recoverySkippedNote ? (
                 <p data-testid="recovery-skipped-notice" className="mt-1.5">
-                  {resolvedError.card.recoverySkippedNote}
+                  {userFacingError(resolvedError.card.recoverySkippedNote, "未能自动继续。")}
                 </p>
               ) : undefined
             }

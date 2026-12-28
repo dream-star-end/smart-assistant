@@ -623,7 +623,7 @@ function useMemoryCleanup({ auth, agentId, scope, recentHygieneRuns, onChanged }
       toast(`整理完成：${detail}`, "success");
       onChanged();
     } catch (e) {
-      toast(apiErrorMessage(e, "整理失败，请稍后重试"), "error");
+      toast(apiErrorMessage(e, "整理失败，请稍后重试", "toast"), "error");
     } finally {
       setRunningHygiene(false);
     }

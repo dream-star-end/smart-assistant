@@ -270,7 +270,7 @@ export function useAppDeepLinks({
         await refreshMe();
         toast("已加入组织", "success");
       } catch (e) {
-        toast(apiErrorMessage(e, "接受组织邀请失败"), "error");
+        toast(apiErrorMessage(e, "接受组织邀请失败", "toast"), "error");
       }
     })();
   }, [demo, inWorkspace, auth, user, confirmDialog, refreshMe, toast, openOrgWorkspace]);

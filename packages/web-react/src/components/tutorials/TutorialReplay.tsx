@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import { ChevronDown, Loader2, RotateCcw } from "lucide-react";
 import { Component, type ReactNode, useEffect, useRef, useState } from "react";
 import { fetchResource } from "../../lib/api/resourceFetch";
@@ -300,7 +301,7 @@ export function TutorialReplay({
       setLoadState({
         status: "error",
         sourcePath,
-        message: error instanceof Error ? error.message : "读取失败",
+        message: userFacingError(error, "暂时无法加载，请稍后重试。"),
       });
     }
   };
@@ -341,7 +342,7 @@ export function TutorialReplay({
       setLoadState({
         status: "error",
         sourcePath,
-        message: error instanceof Error ? error.message : "读取失败",
+        message: userFacingError(error, "暂时无法加载，请稍后重试。"),
       });
     }
   };

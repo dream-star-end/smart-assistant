@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { eventText, rulerTicks, shotCard, takeMediaKind, timeline } from './model'
+import { eventText, eventTone, rulerTicks, shotCard, takeMediaKind, timeline } from './model'
 import type { StudioProjectView, StudioShot, StudioTake } from './types'
 
 const shot = (i: number, over: Partial<StudioShot> = {}): StudioShot => ({
@@ -259,13 +259,21 @@ describe('timeline (OCV5-593)', () => {
 })
 
 describe('eventText', () => {
-  test('payload message first, then known types, then the raw type', () => {
+  test('keeps human guidance without exposing internal event types or provider errors', () => {
     expect(
       eventText({ id: '1', ts: '', type: 'shot.ready', payload: { message: '#2 通过' } }),
     ).toBe('#2 通过')
     expect(eventText({ id: '1', ts: '', type: 'project.created', payload: null })).toBe(
       '项目已创建',
     )
-    expect(eventText({ id: '1', ts: '', type: 'x.y', payload: null })).toBe('x.y')
+    expect(eventText({ id: '1', ts: '', type: 'x.y', payload: null })).toBe('项目进度更新')
+    const failure = { id: '1', ts: '', type: 'take.failed', payload: { message: '生成失败：HTTP 503' } }
+    expect(eventText(failure)).toBe('生成失败')
+    const recovering = { ...failure, payload: { message: '模型失败（FLOW_BUSY），会自动换下一个可用的服务。' } }
+    expect(eventText(recovering)).toBe('这次生成未完成，会自动换下一个可用的服务。')
+    expect(eventTone(recovering)).toBe('retry')
+    expect(eventTone(failure)).toBe('bad')
+    expect(eventTone({ ...failure, type: 'project.canceled' })).toBe('info')
+    expect(eventText({ ...failure, type: 'director.message' })).toBe('生成失败：HTTP 503')
   })
 })

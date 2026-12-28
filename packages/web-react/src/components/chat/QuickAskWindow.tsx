@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -21,6 +22,8 @@ import type { AuthorizeSwitch } from "../../hooks/useModelSwitchCost";
 import type { Agent } from "../../lib/agents";
 import { api } from "../../lib/api";
 import { mintMsgId, type ChatMessage } from "../../lib/chat/model";
+import { resolveTurnErrorCard } from "@openclaude/client-core/chat/turnErrorCardResolver";
+import { isSystemCallbackUserTurn, isUnstartedSystemCallback } from "../../lib/chat/pure";
 import { CONTINUE_PROMPT } from "../../lib/chat/render";
 import { preciseRetryEligible } from "../../lib/chat/socket";
 import {
@@ -96,15 +99,6 @@ function isDefaultSessionTitle(title: string | undefined): boolean {
   return !t || t === "新对话" || t === "新会话";
 }
 
-function extractErrorSummary(m: ChatMessage): string | null {
-  if (m._errorCardSnapshot?.disposition === "card") {
-    return m._errorCardSnapshot.message || m._errorCardSnapshot.title || null;
-  }
-  if (m._userError?.message) return m._userError.message;
-  if (m._errorCode) return m._errorCode;
-  return null;
-}
-
 export function buildMainlineContextPrefix(p: {
   title?: string;
   goalObjective?: string;
@@ -121,20 +115,22 @@ export function buildMainlineContextPrefix(p: {
   let lastToolSummary = "";
   for (let i = p.messages.length - 1; i >= 0; i -= 1) {
     const m = p.messages[i];
-    if (!m) continue;
+    if (!m || isSystemCallbackUserTurn(m) || isUnstartedSystemCallback(m)) continue;
     if (!lastUserText && m.role === "user" && !m._recoveryOfClientMessageId) {
       const txt = clipText(m.text, 450);
       if (txt) lastUserText = txt;
     }
     if (!lastAssistantSummary && m.role === "assistant") {
-      const err = extractErrorSummary(m);
-      const txt = clipText(m.text, 450);
-      if (err && txt) lastAssistantSummary = `${txt}（报错：${clipText(err, 160)}）`;
-      else if (err) lastAssistantSummary = `报错：${clipText(err, 450)}`;
-      else if (txt) lastAssistantSummary = txt;
+      // 摘要同时供用户预览与快问引用；错误轮只沿用主线认可的部分回答。
+      const state = m._errorCode || m._errorCardSnapshot || m._userError ? resolveTurnErrorCard(m) : null;
+      const reason = state?.kind === "stopped" ? "本轮已停止"
+        : state?.card ? userFacingError(state.card.message, state.presented?.title ?? "这一轮没有完成") : "";
+      const txt = clipText(state ? state.bodyText : m.text, 450);
+      if (reason && txt) lastAssistantSummary = `${txt}（${clipText(reason, 160)}）`;
+      else lastAssistantSummary = txt || clipText(reason, 450);
     }
     if (!lastToolSummary && m.role === "tool") {
-      const t = clipText(m.toolName || m.text, 120);
+      const t = clipText(m.toolName || (m.error || m._isError || m._errorCode ? "工具未完成" : m.text), 120);
       if (t) lastToolSummary = t;
     }
     if (lastUserText && lastAssistantSummary) break;

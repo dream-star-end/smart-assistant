@@ -13,6 +13,7 @@ import type {
   UsageReportModel,
   UsageReportWindow,
 } from "../../lib/types";
+import { userFacingError } from "../../lib/userErrorView";
 import { formatCompactCount, formatCredits, groupDigits } from "../../lib/utils";
 import { ChartCard, chartNum, lineConfig, useChart } from "../charts";
 import { Alert, Badge, Button, SegmentedControl, Select, Skeleton, Switch, Tabs } from "../ui";
@@ -23,7 +24,7 @@ import {
   type PlaygroundPreset,
 } from "./developer/DeveloperPlaygroundPanel";
 import { formatKeyPrefix, protocolMeta } from "./developer/protocolUtils";
-import { apiRequestStatusLabel, formatReportBucket, REPORT_WINDOW_NOUN, shortTime } from "./labels";
+import { API_REQUEST_STATUS_LABEL, formatReportBucket, REPORT_WINDOW_NOUN, shortTime } from "./labels";
 import { StatTile } from "./StatTile";
 import { TablePager, useTablePage } from "./TablePager";
 
@@ -702,9 +703,7 @@ export function ApiKeyUsagePanel({
                         {formatCredits(row.cost_credits)}
                       </td>
                       <td className="px-3 py-2">
-                        <StatusChip ok={row.status === "success"} title={row.status}>
-                          {apiRequestStatusLabel(row.status)}
-                        </StatusChip>
+                        <StatusChip status={row.status} />
                       </td>
                     </tr>
                   ))}
@@ -977,7 +976,7 @@ function AuditRow({ entry, keys }: { entry: ApiKeyMessageAuditEntry; keys: ApiKe
   const msg = entry.last_user_message ?? "";
   const long = msg.length > AUDIT_MESSAGE_PREVIEW_CHARS;
   const label = keys.find((k) => k.id === entry.api_key_id)?.label ?? "(已撤销)";
-  const ok = entry.status === "success";
+  const status = requestStatus(entry.status, entry.terminal_code);
   return (
     <tr className="border-t border-border align-top">
       <td className="whitespace-nowrap px-3 py-2 tabular-nums text-muted">
@@ -992,9 +991,7 @@ function AuditRow({ entry, keys }: { entry: ApiKeyMessageAuditEntry; keys: ApiKe
         {effortLabel(entry.effort, entry.effort_source)}
       </td>
       <td className="px-3 py-2">
-        <StatusChip ok={ok} title={entry.terminal_code ?? entry.status}>
-          {ok ? "成功" : apiRequestStatusLabel(entry.terminal_code ?? entry.status)}
-        </StatusChip>
+        <StatusChip status={entry.status} code={entry.terminal_code} />
       </td>
       <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums text-muted">
         <div>{durationLabel(entry.duration_ms)}</div>
@@ -1027,9 +1024,9 @@ function AuditRow({ entry, keys }: { entry: ApiKeyMessageAuditEntry; keys: ApiKe
         {entry.last_user_message_truncated && (
           <span className="ml-1 text-caption text-faint">(服务端已截断)</span>
         )}
-        {entry.error_message && (
+        {status.tone === "danger" && entry.error_message && (
           <p className="mt-1 text-caption text-danger" data-testid="audit-error">
-            {entry.error_message}
+            {userFacingError(entry.error_message, "请求未完成，请检查请求参数和访问权限。")}
           </p>
         )}
       </td>
@@ -1047,25 +1044,21 @@ function ProtocolBadge({ protocol }: { protocol?: string | null }) {
   );
 }
 
-function StatusChip({
-  ok,
-  title,
-  children,
-}: {
-  ok: boolean;
-  title?: string | null;
-  children: React.ReactNode;
-}) {
-  return (
-    <Badge
-      tone={ok ? "success" : "danger"}
-      size="sm"
-      title={title ?? undefined}
-      className="whitespace-nowrap"
-    >
-      {children}
-    </Badge>
-  );
+function requestStatus(status: string, code?: string | null) {
+  const base = (status || "").toLowerCase();
+  if (base === "success" || base === "ok") return { tone: "success", label: "成功" } as const;
+  const value = code?.toLowerCase() || base;
+  if ([base, value].some((item) => ["cancelled", "canceled", "user_cancelled"].includes(item))) {
+    return { tone: "neutral", label: "已取消" } as const;
+  }
+  const reason = value !== "success" && value !== "ok" && Object.hasOwn(API_REQUEST_STATUS_LABEL, value) ? value : base;
+  const label = Object.hasOwn(API_REQUEST_STATUS_LABEL, reason) ? API_REQUEST_STATUS_LABEL[reason] : "未完成";
+  return { tone: "danger", label } as const;
+}
+
+function StatusChip({ status, code }: { status: string; code?: string | null }) {
+  const { tone, label } = requestStatus(status, code);
+  return <Badge tone={tone} size="sm" className="whitespace-nowrap">{label}</Badge>;
 }
 
 function KeyStatus({ revoked, disabled }: { revoked: boolean; disabled: boolean }) {

@@ -1,6 +1,6 @@
 import type { AssistantInflightItem } from '@openclaude/protocol/browser'
 import { describe, expect, it } from 'vitest'
-import { cleanDetailText, preview, taskProgress, taskTitle } from './assistantTaskPresentation'
+import { cleanDetailText, preview, taskProgress, taskResultText, taskTitle } from './assistantTaskPresentation'
 
 const job: AssistantInflightItem = {
   id: 'abc', kind: 'worker', agentId: 'main', startedAt: 1, updatedAt: 2, state: 'running',
@@ -28,6 +28,15 @@ describe('助理任务标题只使用真实字段', () => {
     ] })).toBe('周报.md')
     expect(taskTitle({ ...job, liveHint: 'set -eu' })).toBe('后台任务')
     expect(taskTitle({ ...job, state: 'failed', phase: '执行失败', liveHint: '' })).toBe('后台任务')
+  })
+
+  it('不把失败诊断提成任务标题或历史回报，保留成功报告和确认理由', () => {
+    const raw = '操作失败：ECONNRESET /home/agent/log'
+    const failed = { ...job, state: 'failed' as const, resultSummary: raw, liveHint: raw, phase: '执行失败' }
+    expect(taskTitle(failed)).toBe('后台任务')
+    expect(taskResultText(failed, raw)).toBe('')
+    expect(taskResultText({ ...job, state: 'completed' }, raw)).toBe(raw)
+    expect(taskResultText({ ...job, state: 'needs_user' }, raw)).toBe(raw)
   })
 
   it('展开保留核对目标和风险信息，不显示环境命令', () => {

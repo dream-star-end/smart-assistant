@@ -5,6 +5,7 @@
  * 当无 StudioIuiContext 或 readOnly=true 时优雅降级为纯预览与 Markdown 复制。
  */
 
+import { userFacingError } from "../../lib/userErrorView";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -144,11 +145,6 @@ function fmtClock(sec: number): string {
   const m = Math.floor(total / 60);
   const s = total % 60;
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
-}
-
-function fmtError(err: unknown, fallback: string): string {
-  if (err instanceof Error && err.message.trim()) return err.message.trim();
-  return fallback;
 }
 
 function syntheticTake(
@@ -452,7 +448,7 @@ export function StudioNodeInspectorBlock({
       await studioIui.updateNodeParams(spec.nodeId, buildPatch(), runAfter);
       setSavedMode(mode);
     } catch (err) {
-      setError(fmtError(err, "更新节点参数失败"));
+      setError(userFacingError(err, "更新节点参数失败"));
     } finally {
       setSaving(null);
     }
@@ -929,7 +925,7 @@ export function StudioTakeCompareBlock({
       await studioIui.selectTake(spec.nodeId, takeId);
       setAdoptedId(takeId);
     } catch (err) {
-      setError(fmtError(err, "采纳候选版本失败"));
+      setError(userFacingError(err, "采纳候选版本失败"));
     } finally {
       setSelectingId(null);
     }
@@ -1291,7 +1287,7 @@ export function StudioRunConsoleBlock({
     try {
       await studioIui.runNodes("single", [nodeId]);
     } catch (err) {
-      setError(fmtError(err, "重试节点失败"));
+      setError(userFacingError(err, "重试节点失败"));
     } finally {
       setRetryingId(null);
     }
@@ -1519,7 +1515,7 @@ export function StudioAssetPickerBlock({
       });
       setBoundIds((prev) => new Set(prev).add(item.id));
     } catch (err) {
-      setError(fmtError(err, "绑定媒体资产失败"));
+      setError(userFacingError(err, "绑定媒体资产失败"));
     } finally {
       setBindingId(null);
     }

@@ -16,7 +16,7 @@ import {
 import type { AuthSession } from "../../../lib/types";
 import { Alert, Button, Field, Input, Modal, SegmentedControl } from "../../ui";
 import { PluginBrandIcon } from "./PluginBrandIcon";
-import { errText } from "./shared";
+import { errText, probeErrorText } from "./shared";
 
 export interface SimplePresetConnectModalProps {
   auth: AuthSession;
@@ -128,7 +128,7 @@ export function SimplePresetConnectModal({
     if (server.lastProbeError) {
       onServerChange?.(server);
       setActiveServer(server);
-      setProbeWarning(server.lastProbeError);
+      setProbeWarning(probeErrorText(server.lastProbeError));
       return;
     }
     setProbeWarning(null);
@@ -311,7 +311,7 @@ export function SimplePresetConnectModal({
 
         {probeWarning && (
           <Alert tone="warning" density="compact" data-testid="simple-preset-probe-error">
-            连接验证失败：{probeWarning}。请核对密钥或服务地址后重试，或点击「仍先保留」稍后再测。
+            连接验证失败：{probeWarning}。修改配置后可重新验证，也可点击「仍先保留」稍后再测。
           </Alert>
         )}
 

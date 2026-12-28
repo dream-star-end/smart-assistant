@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import type { UseClientEnvResult } from "../../hooks/useClientEnv";
 import type { DesktopReleaseLatest } from "../../lib/api";
 import { resolveDesktopUpdateCapability, supportsDesktopComputerUse } from "../../lib/desktopClientEnv";
+import { userFacingError } from "../../lib/userErrorView";
 import { useDesktopPreferences } from "../../lib/desktopPreferences";
 import { Alert, Badge, Button, SegmentedControl, Spinner, Switch } from "../ui";
 
@@ -54,7 +55,7 @@ export function DesktopPreferencesCard({
   if (!state) {
     return error ? (
       <Alert tone="warning" action={<Button size="sm" disabled={busy} onClick={() => run("refresh")}>重试</Button>}>
-        {error}
+        {userFacingError(error, "暂时无法更新本机设置，请刷新后确认。")}
       </Alert>
     ) : (
       <div className="flex items-center gap-2 text-meta text-muted"><Spinner size={14} />正在读取本机设置…</div>
@@ -104,7 +105,7 @@ export function DesktopPreferencesCard({
         {state.message && <p className="break-words text-meta text-muted">{state.message}</p>}
         {error && (
           <Alert tone="warning" action={<Button size="sm" disabled={busy} onClick={() => run("refresh")}>刷新</Button>}>
-            {error}
+            {userFacingError(error, "暂时无法更新本机设置，请刷新后确认。")}
           </Alert>
         )}
       </div>

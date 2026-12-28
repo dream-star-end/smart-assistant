@@ -5,6 +5,7 @@ import android.os.Looper;
 
 import com.clarvy.android.model.HumanCopy;
 import com.clarvy.android.model.Models;
+import com.clarvy.android.model.TurnPresentation;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -38,7 +39,7 @@ public final class ChatStreamController {
     public interface Listener {
         void onConnectionStateChanged(ConnectionState state, String detail);
         void onTurnStatusChanged(String sessionId, String status, String detail);
-        void onMessagesUpdated(String sessionId, List<Models.ChatMessage> messages, boolean streaming);
+        void onMessagesUpdated(String sessionId, List<Models.ChatMessage> messages, boolean streaming, String completedPreview);
         void onPermissionRequest(String sessionId, Models.PermissionRequestItem request);
         void onPermissionSettled(String sessionId, String requestId, String behavior);
         void onErrorNotice(String sessionId, String title, String message);
@@ -151,7 +152,7 @@ public final class ChatStreamController {
         if (code == null || code.trim().isEmpty()) {
             return false;
         }
-        return "SESSION_COMPACT_IN_PROGRESS".equals(code.trim().toUpperCase(Locale.US));
+        return TurnPresentation.waiting(code);
     }
 
     public void connect() {
@@ -1599,6 +1600,9 @@ public final class ChatStreamController {
                             }
                         } else if ("text".equals(kind)) {
                             String delta = optStr(b, "text");
+                            // Gateway emits one legacy terminator after an already handled structured error.
+                            if (isFinal && blocks.length() == 1 && !hasTopMedia
+                                    && TurnPresentation.compatibilityError(assistant, clientMessageId, delta)) continue;
                             if (delta.length() > 0) {
                                 if (assistant.thinkingExpanded && st.thinkingStartAtMs > 0L) {
                                     assistant.thinkingExpanded = false;
@@ -1636,7 +1640,7 @@ public final class ChatStreamController {
         }
 
         if (isFinal) {
-            finalizeTurn(sessionId, st, clientMessageId);
+            finalizeTurn(sessionId, st, clientMessageId, meta);
         } else if (structuralChange) {
             synchronized (st) {
                 syncAssistantRawBuffers(st);
@@ -2061,51 +2065,43 @@ public final class ChatStreamController {
     }
 
     private void handleOutboundError(String sessionId, JSONObject obj, boolean legacyFrame) {
-        String code = optStr(obj, "code");
-        String rawMessage = optStr(obj, "message");
-        String title = "操作未能完成";
-
         JSONObject userError = obj.optJSONObject("userError");
-        if (userError != null) {
-            String uc = optStr(userError, "code");
-            String ut = optStr(userError, "title");
-            String um = optStr(userError, "message");
-            if (uc.length() > 0) {
-                code = uc;
-            }
-            if (ut.length() > 0) {
-                title = ut;
-            }
-            if (um.length() > 0) {
-                rawMessage = um;
-            }
-        }
+        String code = TurnPresentation.liveCode(optStr(obj, "code"), optStr(obj, "admissionCode"),
+                obj.opt("idleRecoveryMinutes"), optStr(userError, "code"));
+        String rawMessage = optStr(userError, "message");
+        if (rawMessage.isEmpty()) rawMessage = optStr(obj, "message");
+        String title = "操作未能完成";
+        String cmId = optStr(obj, "clientMessageId");
+        boolean unstarted = TurnPresentation.unstarted(cmId, code, "");
         final boolean isServiceRestart = isServiceRestartCode(code);
         final boolean isCompactInProgress = isCompactInProgressCode(code);
         String friendlyMsg;
-        if (isServiceRestart) {
+        if (unstarted) {
+            friendlyMsg = "后台跟进未完成";
+        } else if (isServiceRestart) {
             friendlyMsg = "服务刚刚完成更新，已有进度已保留，可点按下方继续完成剩余内容。";
             title = "服务刚刚完成更新";
         } else if (isCompactInProgress) {
-            friendlyMsg = "正在整理长对话上下文，本次消息未送达，请几秒后点按消息重试";
+            friendlyMsg = TurnPresentation.waitCopy(code);
             title = "正在整理上下文";
         } else {
             friendlyMsg = HumanCopy.friendlyError(0, code, rawMessage);
-            if (title.length() == 0 || "请求异常".equals(title)) {
-                title = "操作未能完成";
-            }
         }
 
         if (sessionId.length() > 0) {
             SessionStreamState st = getOrCreateSessionState(sessionId);
-            String cmId = optStr(obj, "clientMessageId");
+            if ((isCompactInProgress || unstarted) && !cmId.isEmpty() && !st.inFlightClientMessageId.isEmpty()
+                    && !cmId.equals(st.inFlightClientMessageId)) {
+                // A delayed background refusal must not change the active user turn.
+                return;
+            }
             String targetCmId = cmId.length() > 0 ? cmId : st.inFlightClientMessageId;
             if (targetCmId.length() > 0) {
                 cancelAckTimer(targetCmId);
             }
             synchronized (st) {
                 if (!isServiceRestart) {
-                    // Mark unfinished user message as error (including SESSION_COMPACT_IN_PROGRESS) so user can tap retry
+                    // Retain the unsent user row; presentation distinguishes waiting from actionable failure.
                     for (int i = st.messages.size() - 1; i >= 0; i--) {
                         Models.ChatMessage um = st.messages.get(i);
                         if (!"user".equals(um.role)) {
@@ -2115,7 +2111,7 @@ public final class ChatStreamController {
                             if (targetCmId.equals(um.clientMessageId)) {
                                 if (!"replied".equals(um.status)) {
                                     um.status = "error";
-                                    if (isCompactInProgress) {
+                                    if (isCompactInProgress || unstarted) {
                                         um.errorCode = code;
                                         um.errorMessage = friendlyMsg;
                                     }
@@ -2139,7 +2135,7 @@ public final class ChatStreamController {
             }
             if (legacyFrame || isCompactInProgress) {
                 // Legacy bridge error or compact rejection may not be followed by outbound.message isFinal:true
-                finalizeTurn(sessionId, st, targetCmId);
+                finalizeTurn(sessionId, st, targetCmId, null);
             } else {
                 // Standard outbound.error has isFinal:false and will be followed by outbound.message isFinal:true
                 synchronized (st) {
@@ -2149,6 +2145,7 @@ public final class ChatStreamController {
                 notifyMessagesUpdated(sessionId, st);
             }
         }
+        if (unstarted) return;
         if (isCompactInProgress) {
             notifyTurnStatusChanged(sessionId, "compacting", friendlyMsg);
         } else if (!isServiceRestart) {
@@ -2156,7 +2153,8 @@ public final class ChatStreamController {
         }
     }
 
-    private void finalizeTurn(String sessionId, SessionStreamState st, String clientMessageId) {
+    private void finalizeTurn(String sessionId, SessionStreamState st, String clientMessageId, JSONObject meta) {
+        String completedPreview = null;
         cancelPendingDeltaFlush();
         String targetCmId;
         List<Models.ChatMessage> cacheSnapshot;
@@ -2178,6 +2176,11 @@ public final class ChatStreamController {
                     st.currentAssistant.optionGroups = parsed.optionGroups;
                     st.currentAssistant.nextSuggestion = parsed.nextSuggestion;
                 }
+                if (meta != null && (st.inFlightClientMessageId.isEmpty() || targetCmId.equals(st.inFlightClientMessageId))) {
+                    completedPreview = TurnPresentation.completedPreview(st.currentAssistant, targetCmId,
+                            optStr(meta, "stopReason"), optStr(meta, "interrupted"),
+                            optStr(meta, "reconcile"), optStr(meta, "errorCode"));
+                }
                 boolean isSoftNotice = isServiceRestartCode(st.currentAssistant.errorCode)
                         || isCompactInProgressCode(st.currentAssistant.errorCode);
                 hadError = !isSoftNotice && ((st.currentAssistant.errorCode != null && st.currentAssistant.errorCode.length() > 0)
@@ -2197,6 +2200,7 @@ public final class ChatStreamController {
                     Models.ChatMessage m = st.messages.get(i);
                     if (targetCmId.equals(m.clientMessageId) && "user".equals(m.role)) {
                         if (hadError || "error".equals(m.status)) {
+                            completedPreview = null;
                             m.status = "error";
                         } else {
                             m.status = "replied";
@@ -2214,7 +2218,7 @@ public final class ChatStreamController {
 
         apiClient.getStore().saveCachedMessagesAsync(sessionId, cacheSnapshot, true);
         notifyTurnStatusChanged(sessionId, "", "");
-        notifyMessagesUpdated(sessionId, st);
+        notifyMessagesUpdated(sessionId, st, completedPreview);
     }
 
     private Models.ChatMessage ensureCurrentAssistant(SessionStreamState st, long ts, String clientMessageId) {
@@ -2425,6 +2429,10 @@ public final class ChatStreamController {
     }
 
     private void notifyMessagesUpdated(final String sessionId, SessionStreamState st) {
+        notifyMessagesUpdated(sessionId, st, null);
+    }
+
+    private void notifyMessagesUpdated(final String sessionId, SessionStreamState st, final String completedPreview) {
         final Listener l = this.listener;
         if (l == null) {
             return;
@@ -2438,7 +2446,7 @@ public final class ChatStreamController {
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
-                l.onMessagesUpdated(sessionId, snapshot, streamingNow);
+                l.onMessagesUpdated(sessionId, snapshot, streamingNow, completedPreview);
             }
         });
     }
@@ -2542,6 +2550,7 @@ public final class ChatStreamController {
             c.thinkingText = s.thinkingText;
             c.status = s.status;
             c.errorCode = s.errorCode;
+            c.dispatchOutcome = s.dispatchOutcome;
             c.errorTitle = s.errorTitle;
             c.errorMessage = s.errorMessage;
             c.nextSuggestion = s.nextSuggestion;

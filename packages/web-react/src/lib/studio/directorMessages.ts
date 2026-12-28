@@ -1,6 +1,7 @@
 // Adapt the director's persisted/SSE rows, not its presentation. Grouping, actions,
 // process timing, Markdown and Intelligent UI all belong to the normal timeline.
 import type { ChatMessage } from "../chat/model";
+import { userFacingError } from "../userErrorView";
 import type { DirectorStep, DirectorTurnRecord } from "./workflowTypes";
 
 // The server stores intermediate rounds. An old interrupted turn must not
@@ -21,7 +22,13 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 function visibleText(text: string): string {
-  return text.replace(/<studio_tool>[\s\S]*?(?:<\/studio_tool>|$)/g, "").trimStart();
+  const visible = text.replace(/<studio_tool>[\s\S]*?(?:<\/studio_tool>|$)/g, "").trimStart();
+  // directorStream can emit this synthesized text_delta before the failure frame,
+  // then persist the same line. Do not filter the user's text or partial replies.
+  const failure = /^导演(?:处理请求时遇到异常|响应失败)[:：]/.exec(visible);
+  return failure
+    ? userFacingError(visible.slice(failure[0].length), "导演响应中断，请核对画布后再试。")
+    : visible;
 }
 
 function stepMessage(step: DirectorStep, turn: DirectorTurnRecord): ChatMessage {
@@ -44,7 +51,9 @@ function stepMessage(step: DirectorStep, turn: DirectorTurnRecord): ChatMessage 
     blockId: step.id,
     toolName: TOOL_LABELS[step.tool ?? ""] ?? "导演工具",
     inputJson: { toolSummary: step.title },
-    output: [step.summary, failed ? step.detail : null].filter(Boolean).join("\n"),
+    output: failed
+      ? [userFacingError(step.summary, "该步骤未完成。"), userFacingError(step.detail, "")].filter(Boolean).join("\n")
+      : step.summary ?? "",
     error: failed,
     cancelled: abandoned,
   };

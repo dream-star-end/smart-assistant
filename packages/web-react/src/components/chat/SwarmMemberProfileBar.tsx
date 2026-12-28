@@ -23,6 +23,7 @@ import "../ui/swarmInlineStudio.css";
 import { CrewAvatar, deskPalette } from "../ui/ClarvyCrew";
 import { crewNames, resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
 import {
+  memberFailureText,
   formatCompactTokenCount,
   formatTelemetryDuration,
   formatTelemetryTokens,
@@ -118,7 +119,7 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
 
       {!collapsed && (
         <div className="mt-2 space-y-2 text-caption">
-          {/* Full untruncated error or activity */}
+          {/* Member failure summary or activity */}
           {!killed && member.lastError && (
             <div
               data-testid="swarm-member-profile-error"
@@ -127,12 +128,12 @@ export const SwarmMemberProfileBar = memo(function SwarmMemberProfileBar({
             >
               <AlertTriangle size={13} className="mt-0.5 shrink-0" aria-hidden />
               <span className="min-w-0 flex-1 whitespace-pre-wrap break-words leading-relaxed">
-                {member.lastError}
+                {memberFailureText(member)}
               </span>
             </div>
           )}
 
-          {member.activity && (
+          {member.activity && member.activity !== member.lastError && (
             <p
               data-testid="swarm-member-profile-activity"
               className="whitespace-pre-wrap break-words leading-relaxed text-fg/90"

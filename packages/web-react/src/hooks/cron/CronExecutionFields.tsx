@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import { RefreshCw } from "lucide-react";
 import { useMemo } from "react";
 import {
@@ -271,8 +272,8 @@ export function CronRunHistoryPanel({
                     <TimeAgo value={run.finishedAt} /> · {formatRunClock(run.finishedAt)}
                   </span>
                 </div>
-                {run.status === "failed" && run.error ? (
-                  <p className="line-clamp-2 break-words text-danger">{run.error}</p>
+                {run.status === "failed" && (run.error || run.summary) ? (
+                  <p className="line-clamp-2 break-words text-danger">{userFacingError(run.error || run.summary, "本次任务未完成，请检查任务设置或稍后再试。")}</p>
                 ) : run.summary ? (
                   <p className="line-clamp-2 break-words text-muted">{run.summary}</p>
                 ) : null}

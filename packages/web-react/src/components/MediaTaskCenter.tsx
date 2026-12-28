@@ -18,6 +18,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { assertAuthResponseCurrent, fetchAuthenticated } from '../lib/api'
 import type { AuthSession } from '../lib/types'
+import { userFacingError } from '../lib/userErrorView'
 import { cn } from '../lib/utils'
 import { Alert, Badge, Button, IconButton, Progress as ProgressBar, Sheet, useConfirm } from './ui'
 import { claimInlineVideoSlot, releaseInlineVideoSlot, teardownVideoElement } from '../lib/chat/inlineVideoSlot'
@@ -43,7 +44,7 @@ const STATUS: Record<MediaGenerationJob['status'], string> = {
 /**
  * 算力节点上报的 phase 是自由字符串(protocol 里就是 Type.String()),此前原样拼在状态后面,
  * 用户看到的是 `denoise_step` / `wait_gpu` / `worker_state_unknown` 这种开发者术语(审计 M-05)。
- * 这里把已知值翻成人话;**未知值不显示**(只留 status),原文保留在 title 里方便排障。
+ * 这里只显示已知阶段，未知值只留 status，不通过悬浮提示暴露原文。
  * 与 status 同义的(queued/completed/failed/canceled)也不重复显示。
  */
 const PHASE_LABEL: Record<string, string> = {
@@ -79,13 +80,13 @@ export function phaseLabel(job: Pick<MediaGenerationJob, 'status' | 'phase'>): s
   const phase = (job.phase ?? '').trim()
   if (!phase || PHASE_SAME_AS_STATUS.has(phase)) return null
   const label = PHASE_LABEL[phase]
-  if (!label) return null
+  if (typeof label !== 'string') return null
   // 与 status 文案完全相同的不重复。
   return label === STATUS[job.status] ? null : label
 }
 
 /**
- * 失败原因:errorCode 翻成可行动的人话,服务端原文(常含 CUDA / worker 主机名)收进「技术详情」。
+ * 失败原因:errorCode 翻成可行动的人话。诊断原文保留在任务记录，界面只提供任务编号。
  * 未知 code 走通用兜底 —— 宁可少说,不把内部术语直接塞给用户。
  */
 const ERROR_LABEL: Record<string, string> = {
@@ -104,28 +105,27 @@ const ERROR_LABEL: Record<string, string> = {
   canceled: '任务已取消。',
 }
 
-export function failureSummary(job: Pick<MediaGenerationJob, 'errorCode' | 'errorMessage'>): {
-  summary: string
-  detail: string | null
-} | null {
+export function failureSummary(job: Pick<MediaGenerationJob, 'errorCode' | 'errorMessage'>): string | null {
   const code = (job.errorCode ?? '').trim()
   const message = (job.errorMessage ?? '').trim()
   if (!code && !message) return null
   const known = code ? ERROR_LABEL[code.toLowerCase()] : undefined
-  const summary = known ?? '生成失败，请稍后重试或换个描述再试。'
-  const detail = [code, message].filter(Boolean).join(' · ') || null
-  return { summary, detail }
+  return typeof known === 'string' ? known : '生成失败，请稍后重试或换个描述再试。'
 }
 
-/** HTTP 状态 → 用户能理解的一句话;服务端给了 message 就优先用它。 */
-function httpFailureMessage(status: number, detail?: { message?: string; code?: string }): string {
-  if (detail?.message) return detail.message
+class MediaRequestError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+  }
+}
+
+function httpFailureMessage(status: number): string {
   if (status === 401 || status === 403) return '没有权限执行这个操作，请重新登录后再试。'
   if (status === 404) return '任务不存在或已被清理，请刷新列表。'
   if (status === 409) return '任务状态刚刚变化，请刷新后再操作。'
   if (status === 429) return '操作太频繁，请稍后再试。'
-  if (status >= 500) return `服务暂时不可用，请稍后重试（${status}）。`
-  return detail?.code ? `操作失败（${detail.code}）。` : `操作失败（HTTP ${status}）。`
+  if (status >= 500) return '服务暂时不可用，请稍后再查看任务状态。'
+  return '操作未完成，请刷新列表查看任务状态。'
 }
 
 const PROJECT_STATUS: Record<VideoProject['status'], string> = {
@@ -201,8 +201,8 @@ async function apiCall<T>(auth: AuthSession, path: string, init?: RequestInit): 
   const value = (await response.json().catch(() => ({}))) as Record<string, unknown>
   assertAuthResponseCurrent(response)
   if (!response.ok) {
-    const detail = value.error as { message?: string; code?: string } | undefined
-    throw new Error(httpFailureMessage(response.status, detail))
+    const message = userFacingError(value?.error, userFacingError(value, httpFailureMessage(response.status)))
+    throw new MediaRequestError(response.status, message)
   }
   return value as T
 }
@@ -232,8 +232,7 @@ function Progress({ job }: { job: MediaGenerationJob }) {
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2 text-meta text-muted">
-        {/* 原始 phase 留在 title 里给排障,不进正文(审计 M-05)。 */}
-        <Badge tone={JOB_STATUS_TONE[job.status]} size="sm" title={job.phase || undefined}>
+        <Badge tone={JOB_STATUS_TONE[job.status]} size="sm">
           {statusText}
         </Badge>
         <span className="text-caption font-medium tabular-nums text-muted">
@@ -273,15 +272,15 @@ function FailureNote({ job }: { job: MediaGenerationJob }) {
           <AlertCircle size={12} strokeWidth={2} />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="font-medium leading-relaxed">{failure.summary}</p>
-          {failure.detail && (
+          <p className="font-medium leading-relaxed">{failure}</p>
+          {job.id && (
             <details className="mt-1.5 text-caption text-muted">
               {/* 触屏 44px 命中(a11y-B media#2):summary 原本只有 16px 行高。 */}
               <summary className="cursor-pointer select-none font-medium text-muted hover:text-fg [@media(hover:none)]:py-3.5">
                 技术详情
               </summary>
               <p className="oc-surface-recessed mt-1.5 break-all rounded-lg px-2.5 py-2 font-mono text-micro text-muted">
-                {failure.detail}
+                任务编号：{job.id}
               </p>
             </details>
           )}
@@ -383,7 +382,7 @@ function JobResult({ job, auth }: { job: MediaGenerationJob; auth: AuthSession |
       setResultUrl(value.url)
     } catch (cause) {
       if (!mountedRef.current || requestEpochRef.current !== myEpoch) return
-      setError(cause instanceof Error ? cause.message : '视频地址获取失败')
+      setError(userFacingError(cause, '暂时无法获取视频，请稍后再试。'))
     } finally {
       if (mountedRef.current) setLoading(false)
     }
@@ -458,6 +457,7 @@ export function MediaTaskCenter({
   const [capability, setCapability] = useState<Capability | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [refreshDelayed, setRefreshDelayed] = useState(false)
   // 正在飞的那条写操作的 path:对应按钮转圈,其余写按钮禁用(审计 M-06/M-16)。
   const [pendingPath, setPendingPath] = useState<string | null>(null)
   const [filter, setFilter] = useState<TaskFilter>('all')
@@ -470,13 +470,16 @@ export function MediaTaskCenter({
       if (!auth) return
       // silent = 后台轮询 / 写操作后的回读:不碰 loading,「刷新」「加载更早」不再每 5 秒抖一下(审计 M-16)。
       const silent = options?.silent === true
-      if (!silent) setLoading(true)
-      setError(null)
+      if (!silent) {
+        setLoading(true)
+        setError(null)
+      }
       try {
         const caps =
           capability ?? (await apiCall<Capability>(auth, '/api/media-generation/capabilities'))
         setCapability(caps)
         if (caps.available !== true) {
+          setRefreshDelayed(false)
           setJobs([])
           setProjects([])
           setNextCursor(null)
@@ -493,17 +496,22 @@ export function MediaTaskCenter({
           apiCall<JobsPage>(auth, `/api/media-generation/jobs${jobCursor}`),
           apiCall<ProjectsPage>(auth, `/api/media-generation/projects${projectCursor}`),
         ])
+        setRefreshDelayed(false)
         setJobs((current) => mergeJobs(current, page.jobs))
         setProjects((current) => mergeProjects(current, projectResponse.projects))
         if (mode !== 'projects') setNextCursor(page.nextCursor)
         if (mode !== 'jobs') setNextProjectCursor(projectResponse.nextCursor)
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : '加载视频任务失败')
+        // 后台同步并非任务失败，不能弹红卡或覆盖用户操作的失败原因。
+        if (auth.snapshot().epoch !== identityEpoch) return
+        const denied = cause instanceof MediaRequestError && (cause.status === 401 || cause.status === 403)
+        if (silent && !denied) setRefreshDelayed(true)
+        else setError(userFacingError(cause, '视频任务加载失败，请稍后刷新。'))
       } finally {
         if (!silent) setLoading(false)
       }
     },
-    [auth, capability, nextCursor, nextProjectCursor],
+    [auth, capability, identityEpoch, nextCursor, nextProjectCursor],
   )
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: identity epoch is the intentional reset signal even though the reset body is constant
@@ -514,6 +522,7 @@ export function MediaTaskCenter({
     setNextProjectCursor(null)
     setCapability(null)
     setError(null)
+    setRefreshDelayed(false)
     setFilter('all')
   }, [identityEpoch])
 
@@ -560,7 +569,7 @@ export function MediaTaskCenter({
       if (value.job) setJobs((current) => mergeJobs(current, [value.job!]))
       await refresh('first', { silent: true })
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '操作失败')
+      setError(userFacingError(cause, '暂时无法确认操作结果，请先刷新列表查看任务状态。'))
     } finally {
       pendingRef.current = false
       setPendingPath(null)
@@ -701,6 +710,9 @@ export function MediaTaskCenter({
           >
             {error}
           </Alert>
+        )}
+        {refreshDelayed && !error && (
+          <output className="mt-4 block text-meta text-muted">任务状态更新有延迟，请稍后刷新。</output>
         )}
         {capability?.available === false && (
           <div className="oc-callout mt-6 flex items-start gap-3 rounded-2xl p-5 text-sm text-muted">

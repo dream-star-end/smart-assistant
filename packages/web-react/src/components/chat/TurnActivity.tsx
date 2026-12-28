@@ -10,6 +10,7 @@
  * 两个渲染点复用同一组件（MessageList 末尾的独立指示 + AssistantCard 流式空正文分支），
  * 语义一致、不再各写一份三个点。
  */
+import { userFacingError } from "../../lib/userErrorView";
 import { useEffect, useRef, useState } from "react";
 import type { TodoItem } from "./PinnedTaskTracker";
 import {
@@ -192,7 +193,7 @@ export function formatRetryActivityDisplay(
   const progress = hasAttempt && hasMax ? { attempt: status.attempt!, maxAttempts: status.maxAttempts! } : null;
   const attemptLabel = hasAttempt && !hasMax ? `第 ${status.attempt} 次` : null;
 
-  const rawMessage = typeof status.message === "string" ? status.message.trim() : "";
+  const rawMessage = userFacingError(status.message, "");
   const isStandard = !rawMessage || STANDARD_RETRY_MESSAGE_RE.test(rawMessage);
   const primary = isStandard
     ? scheduled

@@ -17,7 +17,7 @@ import type { AuthSession } from "../../../lib/types";
 import { Alert, Badge, Button, StatusDot, Switch, useConfirm, useToast } from "../../ui";
 import { OpenApiImportModal } from "./OpenApiImportModal";
 import { RemoteMcpModal } from "./RemoteMcpModal";
-import { errText } from "./shared";
+import { errText, probeErrorText } from "./shared";
 
 export interface RemoteMcpSectionProps {
   auth: AuthSession;
@@ -339,7 +339,7 @@ export function RemoteMcpSection({
 
                 {srv.lastProbeError && (
                   <Alert tone="warning" density="compact">
-                    最近探测异常：{srv.lastProbeError}
+                    最近探测异常：{probeErrorText(srv.lastProbeError)}
                   </Alert>
                 )}
 

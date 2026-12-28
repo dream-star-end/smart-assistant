@@ -4,6 +4,7 @@
 import { assertAuthResponseCurrent, bearerHeaders, callWithRefresh } from '../api'
 import { fetchWithExecutionGuard } from '../api/browserTransport'
 import type { AuthSession } from '../types'
+import { userFacingError } from '../userErrorView'
 import type { AnnotationBody } from './annotations'
 import type { FlowGenerate } from './flow'
 import type { MusicEdit, MusicQuery, MusicSearchResult } from './music'
@@ -405,7 +406,7 @@ export function studioErrorText(err: unknown): string {
       default:
         if (err.status === 404) return '项目不存在或已删除'
         if (err.status >= 500) return '服务暂时不可用，请稍后再试'
-        return err.message
+        return userFacingError(err, '操作未完成，请先检查项目状态。')
     }
   }
   return '网络异常，请稍后再试'
@@ -425,6 +426,6 @@ export function voiceFailureText(code: string | null): string {
     case 'BAD_BODY':
       return '样本格式或时长不符合要求（MP3 / WAV，10 秒到 5 分钟）'
     default:
-      return code ? `没有成功（${code}）` : '没有成功'
+      return '声音生成未完成，请检查声音样本后再试。'
   }
 }

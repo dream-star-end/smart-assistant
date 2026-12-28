@@ -814,6 +814,23 @@ describe("ApiKeyAuditPanel · 请求审计", () => {
     expect(url.searchParams.get("protocol")).toBe("gemini");
   });
 
+  test("失败消息过滤内部异常；保留用户原文，不给成功记录重复报错", async () => {
+    const raw = "EPIPE /srv/worker";
+    fetchRoutes.messages = [
+      { entries: [
+        auditRow("501", { last_user_message: "帮我看一下 EPIPE", status: "failed", terminal_code: "INTERNAL_WORKER_FAILURE", error_message: raw }),
+        auditRow("502", { error_message: raw }),
+        auditRow("503", { status: "failed", terminal_code: "USER_CANCELLED", error_message: raw }),
+      ], next_before: null },
+    ];
+    render(<ApiKeyAuditPanel auth={auth} keys={KEYS} />);
+    expect(await screen.findByTestId("audit-error")).toHaveTextContent("请求未完成");
+    expect(screen.getByText("帮我看一下 EPIPE")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(raw);
+    expect(document.body).toHaveTextContent("已取消");
+    expect(document.body.innerHTML).not.toMatch(/INTERNAL_WORKER_FAILURE|USER_CANCELLED/);
+  });
+
   test("用户消息含 <script> 时只作为文本渲染，长消息可展开收起", async () => {
     const evil = `<script>alert("xss")</script><img src=x onerror=alert(1)>`;
     const long = `${evil}${"很".repeat(200)}`;

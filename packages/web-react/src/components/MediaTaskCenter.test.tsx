@@ -254,7 +254,7 @@ describe('MediaTaskCenter', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  test('phase / error copy is translated for users and raw values stay in tooling slots', async () => {
+  test('unknown phases and worker diagnostics stay off screen, including hover and details', async () => {
     const unknownPhase = job('u', {
       status: 'running',
       phase: 'worker_state_flux',
@@ -277,14 +277,13 @@ describe('MediaTaskCenter', () => {
     })
     render(<MediaTaskCenter open auth={auth} liveJob={null} onOpenChange={() => {}} />)
     await screen.findByText('一只在雪地里奔跑的柴犬')
-    // 未知 phase 不进正文,只留在 title 里。
-    expect(screen.getByTitle('worker_state_flux')).toHaveTextContent(/^生成中$/)
-    // 失败原因先给人话,服务端原文收进「技术详情」。
+    expect(screen.getByText(/^生成中$/)).toBeInTheDocument()
+    expect(screen.queryByTitle('worker_state_flux')).toBeNull()
     expect(screen.getByText('显存不足：请缩短视频时长或降低分辨率后重试。')).toBeInTheDocument()
     expect(screen.getByText('技术详情')).toBeInTheDocument()
-    expect(
-      screen.getByText('H3_OOM · CUDA out of memory while allocating 2.1 GiB (worker gpu-h3-02)'),
-    ).toBeInTheDocument()
+    fireEvent.click(screen.getByText('技术详情'))
+    expect(screen.getByText('任务编号：f')).toBeVisible()
+    expect(document.body).not.toHaveTextContent(/worker_state_flux|H3_OOM|CUDA|gpu-h3-02/)
     expect(screen.getByRole('button', { name: /复制提示词/ })).toBeInTheDocument()
     // 项目行不再展示 rev,只留 title。
     expect(screen.queryByText(/rev 2/)).not.toBeInTheDocument()
@@ -437,15 +436,36 @@ describe('MediaTaskCenter', () => {
     expect(phaseLabel({ status: 'reconnecting', phase: 'reconnecting' })).toBeNull()
   })
 
+  test('silent polling failures are not task failures and clear on recovery', async () => {
+    const timer = vi.spyOn(window, 'setInterval')
+    try {
+      render(<MediaTaskCenter open auth={auth} liveJob={null} onOpenChange={() => {}} />)
+      await screen.findByText('任务 2')
+      const tick = timer.mock.calls.find(([, ms]) => ms === 5_000)?.[0] as () => void
+      vi.mocked(fetch).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      act(() => tick())
+      expect(await screen.findByText('任务状态更新有延迟，请稍后刷新。')).toBeVisible()
+      expect(screen.queryByRole('alert')).toBeNull()
+      expect(screen.getByText('任务 2')).toBeVisible()
+      act(() => tick())
+      await waitFor(() => expect(screen.queryByText(/状态更新有延迟/)).toBeNull())
+    } finally {
+      timer.mockRestore()
+    }
+  })
+
+  test('foreground failures keep recovery guidance, not raw HTTP details', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(response({ error: { message: 'HTTP 409 STALE_STATE' } }, 409))
+    render(<MediaTaskCenter open auth={auth} liveJob={null} onOpenChange={() => {}} />)
+    expect(await screen.findByText('任务状态刚刚变化，请刷新后再操作。')).toBeVisible()
+    expect(document.body).not.toHaveTextContent(/HTTP|STALE_STATE/)
+  })
+
   test('failureSummary maps known codes case-insensitively and falls back to a generic line', () => {
-    expect(failureSummary({ errorCode: 'H3_OOM', errorMessage: 'CUDA OOM' })).toEqual({
-      summary: '显存不足：请缩短视频时长或降低分辨率后重试。',
-      detail: 'H3_OOM · CUDA OOM',
-    })
-    expect(failureSummary({ errorCode: 'weird_code', errorMessage: null })).toEqual({
-      summary: '生成失败，请稍后重试或换个描述再试。',
-      detail: 'weird_code',
-    })
+    expect(failureSummary({ errorCode: 'H3_OOM', errorMessage: 'CUDA OOM' }))
+      .toBe('显存不足：请缩短视频时长或降低分辨率后重试。')
+    expect(failureSummary({ errorCode: 'weird_code', errorMessage: '生成失败：CUDA out of memory on worker gpu-h3-02' }))
+      .toBe('生成失败，请稍后重试或换个描述再试。')
     expect(failureSummary({ errorCode: null, errorMessage: null })).toBeNull()
   })
 

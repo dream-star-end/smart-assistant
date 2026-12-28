@@ -24,6 +24,7 @@ import {
   taskboardApi,
   taskboardErrorMessage,
 } from "../../lib/taskboard";
+import { blockedReasonText, runNotice, wasStopped } from "./runNotices";
 import type { AuthSession } from "../../lib/types";
 import {
   Badge,
@@ -120,6 +121,7 @@ export function WeeklyReportView({
   // 「下一周」在当前周期已经覆盖到今天时禁用:未来一周没有数据可看(审计 T-21 ②)。
   const nextDisabled = !report || report.period.toYmd >= today;
   const activeTimeZone = report?.period.timeZone || timeZone;
+  const hasStops = report?.failedRuns.some((run) => wasStopped(run.error));
   const isDefaultCurrentWeek = !range.from && !range.to;
 
   return (
@@ -337,7 +339,7 @@ export function WeeklyReportView({
                         <span>{item.title}</span>
                       </p>
                       {item.blockedReason && (
-                        <p className="text-caption text-muted">{item.blockedReason}</p>
+                        <p className="text-caption text-muted">{blockedReasonText(item.blockedReason)}</p>
                       )}
                     </div>
                   ))}
@@ -347,9 +349,9 @@ export function WeeklyReportView({
             <Card padding="md" className="flex flex-col gap-2.5" data-testid="weekly-failed-runs">
               <div className="flex items-center gap-2">
                 <AlertTriangle size={15} strokeWidth={1.75} className="shrink-0 text-faint" aria-hidden />
-                <h3 className="text-section font-semibold tracking-tight text-fg">失败的执行</h3>
+                <h3 className="text-section font-semibold tracking-tight text-fg">{hasStops ? "未完成的执行" : "失败的执行"}</h3>
                 {report.failedRuns.length > 0 && (
-                  <Badge tone="danger" size="sm" className="ml-auto tabular-nums">
+                  <Badge tone={hasStops ? "neutral" : "danger"} size="sm" className="ml-auto tabular-nums">
                     {report.failedRuns.length}
                   </Badge>
                 )}
@@ -361,21 +363,23 @@ export function WeeklyReportView({
                   {report.failedRuns.map((run) => (
                     <div
                       key={run.runId}
-                      className="oc-callout oc-callout-danger flex flex-col gap-1 rounded-xl px-3.5 py-2.5"
+                      className={wasStopped(run.error)
+                        ? "oc-surface-recessed flex flex-col gap-1 rounded-xl px-3.5 py-2.5"
+                        : "oc-callout oc-callout-danger flex flex-col gap-1 rounded-xl px-3.5 py-2.5"}
                     >
                       <div className="flex flex-wrap items-center gap-1.5 text-body font-medium text-fg">
                         <span className="inline-flex items-center rounded-md bg-hover px-1.5 py-0.5 font-mono text-caption text-muted tabular-nums">
                           {run.identifier}
                         </span>
                         {run.stageName ? <span className="text-body text-fg">· {run.stageName}</span> : null}
-                        <Badge tone="danger" size="sm">
-                          {run.status === "timeout" ? "超时" : run.status === "failed" ? "失败" : run.status}
+                        <Badge tone={wasStopped(run.error) ? "neutral" : "danger"} size="sm">
+                          {wasStopped(run.error) ? "已停止" : run.status === "timeout" ? "超时" : "失败"}
                         </Badge>
                         <span className="ml-auto text-caption tabular-nums text-faint">
                           <TimeAgo value={run.createdAt} />
                         </span>
                       </div>
-                      {run.error && <p className="text-caption break-words text-danger">{run.error}</p>}
+                      {run.error && !wasStopped(run.error) && <p className="text-caption break-words text-danger">{runNotice(run)}</p>}
                     </div>
                   ))}
                 </div>

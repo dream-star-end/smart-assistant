@@ -1259,9 +1259,9 @@ describe("OCV5-307 从断点继续后已提交的失败卡收起", () => {
   );
 
   test("手动继续进行中：原失败卡与重新尝试一并收起", () => {
-    renderList([failedUser, committed("a-committed", "COMMITTED_SOURCE_CARD"), child({}),
+    renderList([failedUser, committed("a-committed", "首次提交的失败提示"), child({}),
       mk("assistant", { id: "a-resumed", text: "RESUMED_PROGRESS", _clientMessageId: "u-continue-child" })]);
-    expect(screen.queryByText("COMMITTED_SOURCE_CARD")).toBeNull();
+    expect(screen.queryByText("首次提交的失败提示")).toBeNull();
     expect(screen.getByText("SOURCE_PARTIAL_ANSWER")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: /重新尝试|从断点继续/ })).toBeNull();
@@ -1269,23 +1269,23 @@ describe("OCV5-307 从断点继续后已提交的失败卡收起", () => {
   });
 
   test("继续轮自己失败：只显示继续轮的真实失败卡", () => {
-    renderList([failedUser, committed("a-committed", "COMMITTED_SOURCE_CARD"), child({ status: "error" }),
+    renderList([failedUser, committed("a-committed", "首次提交的失败提示"), child({ status: "error" }),
       mk("assistant", { id: "a-child-error", text: "CHILD_REAL_FAILURE", _clientMessageId: "u-continue-child",
         _errorCode: "codex_route_unavailable" })]);
-    expect(screen.queryByText("COMMITTED_SOURCE_CARD")).toBeNull();
+    expect(screen.queryByText("首次提交的失败提示")).toBeNull();
     expect(screen.getByText("SOURCE_PARTIAL_ANSWER")).toBeInTheDocument();
     expect(screen.getByText("CHILD_REAL_FAILURE")).toBeInTheDocument();
     expect(screen.getByRole("alert")).toBeInTheDocument();
   });
 
   test("继续请求没发出去（无自身错误卡）或自动恢复：已见的失败卡保持可见", () => {
-    const { unmount } = renderList([failedUser, committed("a-committed", "COMMITTED_SOURCE_CARD"),
+    const { unmount } = renderList([failedUser, committed("a-committed", "首次提交的失败提示"),
       child({ status: "error" })]);
-    expect(screen.getAllByText("COMMITTED_SOURCE_CARD").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("首次提交的失败提示").length).toBeGreaterThan(0);
     unmount();
-    renderList([failedUser, committed("a-committed", "COMMITTED_SOURCE_CARD"),
+    renderList([failedUser, committed("a-committed", "首次提交的失败提示"),
       child({ _automaticRecovery: true })]);
-    expect(screen.getAllByText("COMMITTED_SOURCE_CARD").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("首次提交的失败提示").length).toBeGreaterThan(0);
   });
 });
 

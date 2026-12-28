@@ -73,9 +73,11 @@ describe("BrowserStepCard", () => {
     });
   });
 
-  test("失败:首个 Error 行 + 错误详情折叠;没有面板入口时不渲染按钮", () => {
+  test("失败:简短提示 + 错误详情折叠;没有面板入口时不渲染按钮", () => {
     renderCard(tool("oc-browser open 'file:///tmp/x.html'", "### Error\nError: Access blocked.\nexit 1", { error: true }));
-    expect(screen.getByTestId("browser-error")).toHaveTextContent("Error: Access blocked.");
+    expect(screen.getByTestId("browser-error")).toHaveTextContent("此步骤未完成");
+    expect(screen.getByTestId("browser-error")).not.toHaveTextContent("Error: Access blocked.");
+    expect(screen.getByText(/Access blocked/).closest("details")).not.toHaveAttribute("open");
     expect(screen.getByText("错误详情")).toBeInTheDocument();
     expect(screen.queryByTestId("browser-open-pane")).toBeNull();
   });

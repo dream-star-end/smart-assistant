@@ -38,6 +38,7 @@ import { crewPostAuthor, resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity"
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import { SwarmPostQuoteAction } from "./SwarmPostQuoteAction";
 import {
+  memberFailureText,
   classifySwarmPost,
   collectSwarmCodeRanges,
   detectSwarmBriefPost,
@@ -305,6 +306,7 @@ export const RosterMemberRow = memo(function RosterMemberRow({
   const killed = isArchivedSwarmMember(member);
   const effectivePhase: SwarmPhase = phase ?? (activeSwarm ? "running" : "completed");
   const visual = swarmMemberVisualState(member, effectivePhase, stopRequested);
+  const failure = !killed && (member.failed || member.lastError) ? memberFailureText(member) : undefined;
   const modelText = humanizeSwarmModel(member.model);
   const wsBadge = swarmWorkspaceBadge(member.workspace);
   const hasElapsedSource =
@@ -377,9 +379,9 @@ export const RosterMemberRow = memo(function RosterMemberRow({
         </div>
         <div
           className={cn("mt-0.5 truncate text-caption", rosterActivityColorClass(member.failed, effectivePhase, killed, working))}
-          title={!killed && member.lastError ? member.lastError : visual.activityText}
+          title={failure ?? visual.activityText}
         >
-          {visual.activityText}
+          {member.failed && failure ? failure : visual.activityText}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-micro text-faint">
           <span className="max-w-full truncate rounded-full bg-hover px-1.5 py-0 text-micro text-muted">

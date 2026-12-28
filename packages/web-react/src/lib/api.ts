@@ -69,7 +69,7 @@ import {
 } from "./api/http";
 import { createLazyApiDomain } from "./api/lazyDomain";
 import { projectsApi } from "./api/projectsApi";
-import { knownUserError } from "./userErrorView";
+import { userFacingError } from "./userErrorView";
 import { DESKTOP_REQUIRES_REMOTE_POOL_MODEL_CODE, DESKTOP_REQUIRES_REMOTE_POOL_MODEL_MESSAGE } from "./modelExecutionEnv";
 import { memorySkillsApi } from "./api/memorySkillsApi";
 import { integrationsApi } from "./api/integrationsApi";
@@ -230,7 +230,7 @@ export const AUTH_ERROR_MESSAGES: Record<string, string> = {
  */
 function localizeAuthError(err: unknown): unknown {
   if (err instanceof ApiError && err.code) {
-    const friendly = AUTH_ERROR_MESSAGES[err.code];
+    const friendly = Object.hasOwn(AUTH_ERROR_MESSAGES, err.code) && AUTH_ERROR_MESSAGES[err.code];
     if (friendly) {
       return new ApiError({
         status: err.status,
@@ -246,33 +246,12 @@ function localizeAuthError(err: unknown): unknown {
   return err;
 }
 
-/**
- * auth 表单展示用：把任意错误解析成一句面向用户的 message。已知 auth code → 友好中文；
- * 未知 code / 其他 Error → 原 message（含追踪号，服务排障）。AuthGate 各表单（注册/验证/找回/
- * 重置）的错误展示统一走此入口；登录路径的 code 在 useAuth.login 里被拍平成 message，故在
- * api.login 边界先行 localize（见 login()）—— 二者共用同一张 AUTH_ERROR_MESSAGES，不搞第二套。
- */
-export function authErrorMessage(err: unknown): string {
+/** 登录和注册共用鉴权映射。未知 code 的原文仅留在异常对象，不作为表单提示。 */
+export function authErrorMessage(err: unknown, fallback = "操作未完成，请稍后再试。"): string {
   const mapped = localizeAuthError(err);
-  if (mapped instanceof Error && mapped.message) return mapped.message;
-  if (typeof err === "string" && err) return err;
-  return "操作失败，请稍后再试。";
+  if (mapped instanceof TypeError || isTimeoutError(mapped)) return apiErrorMessage(mapped, fallback);
+  return userFacingError(mapped, fallback);
 }
-
-// ─── 业务/管理面板展示层错误文案（apiErrorMessage）─────────────────────────
-//
-// authErrorMessage 只管 auth 端点（按 code 走 AUTH_ERROR_MESSAGES）。全站其余面板的
-// catch 分支历史上直接 `(e as Error).message` / `ApiError.message` 怼给用户，凡后端返
-// 英文/技术 message（"invalid credentials" / "sync failed" / "not found"）的路径都会把
-// 内部实现细节裸露给终端用户。apiErrorMessage 是这一类问题的**单一收口**：把任意错误
-// 解析成一句面向用户的中文，与 authErrorMessage 并列、职责互补，不搞第二套散落映射。
-//
-// 判据来自后端 packages/commercial 的真实 message 分布——**混用**两种 message：
-//   · 面向用户的中文文案（校验/内容安全/业务语义，如 "未上架或不存在"、"智能体配置不合法,
-//     请按提示修正"、"商品页文案被静态安全扫描拦截,请修正后重试"）——这些是后端有意写给用户看的。
-//   · 面向开发者/日志的英文技术串（"invalid credentials"、"sync failed"、"POST required"…）。
-// 故以「message 是否含中文」区分：含中文=后端面向用户文案→直接用；英文/技术=不外露→用
-// 调用方语义化中文 fallback（+ 追踪号排障）。
 
 /**
  * 跨域**通用**机器码 → 标准中文。只放各业务域同义的 code：RATE_LIMITED（任何域都=太频繁）。
@@ -288,17 +267,6 @@ const CROSS_DOMAIN_ERROR_MESSAGES: Record<string, string> = {
 const ADMIN_ISSUE_MESSAGES: Record<string, string> = {
   egress_proxy_already_bound_to_claude: "该出口已绑定其他启用中的 Claude 账号（已停用的号不占坑）",
 };
-
-/** throwApi→withReqId 烙进 message 尾部的「（追踪号 …）」后缀（withReqId 的确定格式）。 */
-const REQ_ID_SUFFIX_RE = /（追踪号\s+[^）]+）\s*$/;
-
-/** throwApi 在后端无 message 时写入的通用兜底「请求失败 (NNN)」——视作“无有效后端文案”。 */
-const GENERIC_HTTP_MESSAGE_RE = /^请求失败 \(\d+\)$/;
-
-/** 含常见中日韩汉字（判断某条 message 是否为后端面向用户的中文文案）。 */
-function hasCjk(s: string): boolean {
-  return /[一-鿿]/.test(s);
-}
 
 /**
  * fetch 网络层失败（断网/DNS/CORS/被拦截）：浏览器/undici 抛 TypeError
@@ -360,45 +328,24 @@ export function isAuthRecoveryTransient(err: unknown): boolean {
 }
 
 /**
- * 展示层错误文案的**单一权威**（面向所有业务/管理面板的 catch）。判据（见上方注释）：
- *   1. 网络失败（TypeError: Failed to fetch 等）        → 标准中文「网络不可用」，绝不外露英文。
- *   2. ApiError 且命中跨域通用 code（RATE_LIMITED）      → 标准中文（各域同义）。
- *   3. ApiError 且 message 含中文（先剥掉「（追踪号 …）」后缀再判，避免被后缀里的“追踪号”
- *      三字误判）且非通用兜底「请求失败 (NNN)」        → 后端已写好面向用户文案，**直接用**。
- *   4. 回包带 userError（#1206，错误目录的人话，W3）→ 用它。未知码只得到通用文案，
- *      不如调用方 fallback 贴近操作，落到 5。目录本身不进首屏，这里只读回包。
- *   5. 其余 ApiError（英文/技术 message，或仅通用兜底） → **不外露**，用调用方中文 fallback；
- *      有 requestId 时尾部补「（追踪号 …）」（Toast 把它收进「复制追踪号」，正文不显示）。
- *   6. 非 ApiError 的其它 Error：message 恰为中文 → 直接用；否则（英文/技术）→ fallback。
- *   7. 其它（字符串 / undefined / 未知）              → fallback。
- *
- * @param fallback 贴合该操作语义的中文（如「加载订阅信息失败」「创建定时任务失败」），
- *                 不要千篇一律「操作失败」。
+ * API 错误默认按内联文案处理，不把排障编号拼进正文。只有 Toast 会解析编号并提供复制按钮。
+ * 不改原始 ApiError，状态机、反馈和诊断仍能按状态码、requestId 和原始响应处理。
  */
-export function apiErrorMessage(err: unknown, fallback: string): string {
+export function apiErrorMessage(err: unknown, fallback: string, surface?: "toast"): string {
   if (isNetworkError(err)) return "网络连接不可用，请检查网络后重试";
   if (isTimeoutError(err)) return "请求超时，请检查网络后重试";
-
   if (err instanceof ApiError) {
-    const normalizedCode = err.code ? err.code.trim().toUpperCase() : "";
-    if (normalizedCode && CROSS_DOMAIN_ERROR_MESSAGES[normalizedCode]) {
-      return CROSS_DOMAIN_ERROR_MESSAGES[normalizedCode];
-    }
-    if (err.issues) {
-      for (const issue of err.issues) {
-        const zh = ADMIN_ISSUE_MESSAGES[issue.path] ?? ADMIN_ISSUE_MESSAGES[issue.message];
-        if (zh) return zh;
+    const code = err.code?.trim().toUpperCase();
+    if (code && Object.hasOwn(CROSS_DOMAIN_ERROR_MESSAGES, code)) return CROSS_DOMAIN_ERROR_MESSAGES[code]!;
+    for (const issue of err.issues ?? []) {
+      for (const key of [issue?.path, issue?.message]) {
+        if (key && Object.hasOwn(ADMIN_ISSUE_MESSAGES, key)) return ADMIN_ISSUE_MESSAGES[key]!;
       }
     }
-    const base = err.message.replace(REQ_ID_SUFFIX_RE, "").trim();
-    if (base && hasCjk(base) && !GENERIC_HTTP_MESSAGE_RE.test(base)) return base;
-    const userError = knownUserError((err.body as { userError?: unknown } | undefined)?.userError);
-    const text = userError?.message ?? fallback;
-    return err.requestId ? `${text}（追踪号 ${err.requestId}）` : text;
+    const text = userFacingError(err, fallback);
+    return surface === "toast" && err.requestId ? `${text}（追踪号 ${err.requestId}）` : text;
   }
-
-  if (err instanceof Error && hasCjk(err.message)) return err.message;
-  return fallback;
+  return userFacingError(err, fallback);
 }
 
 // ─── v5 后端 wire 形态 → 前端类型适配 ────────────────────────────────

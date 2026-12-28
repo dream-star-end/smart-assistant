@@ -287,7 +287,7 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
         if (!owner.isCurrent()) return null;
         setProjects((c) => c.filter((p) => p.id !== tempId));
         console.warn("createChatProject failed", e);
-        toast(apiErrorMessage(e, "新建项目失败"), "error");
+        toast(apiErrorMessage(e, "新建项目失败", "toast"), "error");
         return null;
       }
     },
@@ -378,7 +378,7 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
       } catch (e) {
         if (!owner.isCurrent()) return false;
         console.warn("restoreChatProject failed", e);
-        toast(apiErrorMessage(e, "恢复项目失败"), "error");
+        toast(apiErrorMessage(e, "恢复项目失败", "toast"), "error");
         return false;
       }
     },
@@ -411,7 +411,7 @@ export function useChatProjects(opts: UseChatProjectsOptions): UseChatProjects {
         setProjects(snapshot);
         cbRef.current.onRestoreProjectSessions?.(p.id, movedIds);
         console.warn("deleteChatProject failed", e);
-        toast(apiErrorMessage(e, "删除项目失败，已恢复"), "error");
+        toast(apiErrorMessage(e, "删除项目失败，已恢复", "toast"), "error");
       }
     },
     [demo, captureOwner, toast, makeLifecycleDeps, restoreProject],

@@ -15,7 +15,7 @@ import {
   MODEL_SWITCH_CONFIRMATION_CTA_LABEL,
 } from "../../lib/chat/recoveryNotices";
 import { resolveTurnErrorCard } from "@openclaude/client-core/chat/turnErrorCardResolver";
-import type { ErrorNoticeAction, UserError } from "../../lib/userErrorView";
+import { type ErrorNoticeAction, type UserError, userFacingError } from "../../lib/userErrorView";
 import type { CardCallbacks } from "./cards";
 import { errorTechnicalDetails, standaloneErrorTitle } from "../../lib/chat/userErrorNotice";
 import { resolveUserError } from "../../lib/chat/userErrorLookup";
@@ -168,14 +168,20 @@ export function TurnErrorNotice(p: TurnErrorNoticeProps) {
       </div>
     ) : null;
 
-  const bodyText = sanitizeTurnErrorCopy(p.fixedBody ?? userError.message, isBoxCapacityHeld);
+  // 历史快照与旧服务的 userError 也可能带原始异常。仅在呈现边界兜底；
+  // 不改快照、动作、错误性质或技术详情，按对应目录保留认证/额度等具体原因。
+  const bodyText = userFacingError(
+    sanitizeTurnErrorCopy(p.fixedBody ?? userError.message, isBoxCapacityHeld),
+    resolveUserError(undefined, userError.code === "unexpected_error" ? p.code : userError.code).message,
+  );
+  const fallbackTitle = standaloneErrorTitle(userError);
 
   return (
     <Notice
       role={isBoxCapacityHeld ? "status" : p.role}
       tone={isBoxCapacityHeld ? "progress" : p.tone}
       className={p.className}
-      title={p.title ?? standaloneErrorTitle(userError)}
+      title={typeof p.title === "string" ? userFacingError(p.title, fallbackTitle) : p.title ?? fallbackTitle}
       actions={noticeActions(effectiveActions)}
       details={details ? <ErrorTechDetails text={details} /> : undefined}
     >
@@ -267,7 +273,7 @@ export function TurnStatusCard({
       note={
         card.recoverySkippedNote ? (
           <p data-testid="recovery-skipped-notice" className="mt-1.5">
-            {card.recoverySkippedNote}
+            {userFacingError(card.recoverySkippedNote, "未能自动继续。")}
           </p>
         ) : undefined
       }

@@ -6,6 +6,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import '../../apps/harmony/tests/user-notices.test.mjs'
 import { test } from 'node:test'
 
 const source = (file) => readFileSync(new URL(`../../apps/${file}`, import.meta.url), 'utf8')
@@ -207,4 +209,12 @@ test('Android: same frames before frameSeq/ACK mutation (JDK 11+ source launcher
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('Android: rendering, admission delays, callback ownership and completion previews', (t) => {
+  const jdk = spawnSync('javac', ['-version'], { encoding: 'utf8' })
+  if (jdk.error?.code === 'ENOENT' && !process.env.CI)
+    return t.skip('JDK unavailable; Android presentation not verified')
+  assert.equal(jdk.status, 0, 'Install a JDK to run the Android presentation tests')
+  run('python3', ['-B', fileURLToPath(new URL('../../apps/android/tests/test_turn_presentation.py', import.meta.url))])
 })

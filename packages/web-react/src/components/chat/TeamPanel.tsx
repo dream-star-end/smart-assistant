@@ -22,7 +22,7 @@ import { cn, groupDigits } from "../../lib/utils";
 import { Badge, Spinner } from "../ui";
 import { CrewAvatar, CrewStack, deskPalette } from "../ui/ClarvyCrew";
 import { resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
-import { ProgressivePlainText } from "./delegateViews";
+import { delegateResultText, ProgressivePlainText } from "./delegateViews";
 import { DelegateProcessList } from "./delegateProcessList";
 import { NativeMembers, nativeTaskTitle } from "../../lib/chat/NativeMembers";
 import { agentDisplayName } from "../../lib/chat/agentNames";
@@ -50,6 +50,7 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
   const isServerRow = isServerAuthoredRow(msg);
   const running = memberRunning(msg);
   const status = agentTerminalStatus(msg);
+  const resultText = delegateResultText(msg._resultPreview, status.tone);
   const native = nativeTaskTitle(msg);
   // 审查裁决徽记:仅隐藏审查员行返回非 null(PASS/未通过),与执行态徽记并列展示。
   const verdict = reviewVerdictBadge(msg);
@@ -127,11 +128,11 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
             </div>
           )}
           {/* 无 childBlocks 的终态行仍展示其结果摘要。 */}
-          {terminalNoChildren && (typeof msg._resultPreview === "string" || isServerRow) && (
+          {terminalNoChildren && (typeof resultText === "string" || isServerRow) && (
             <div className="space-y-1.5 px-3 py-2.5">
-              {typeof msg._resultPreview === "string" && msg._resultPreview && (
+              {typeof resultText === "string" && resultText && (
                 <ProgressivePlainText
-                  text={msg._resultPreview}
+                  text={resultText}
                   className="text-meta leading-relaxed text-muted"
                 />
               )}
@@ -141,14 +142,14 @@ function TeamMemberRow({ msg, idx, cost }: { msg: ChatMessage; idx: number; cost
         </div>
       )}
 
-      {!open && !running && typeof msg._resultPreview === "string" && msg._resultPreview && (
+      {!open && !running && typeof resultText === "string" && resultText && (
         <div className="flex items-start gap-1.5 border-t border-border/70 bg-bg/35 px-3 py-1.5 text-meta text-muted">
           {status.tone === "danger" ? <X size={12} className="mt-0.5 shrink-0 text-danger" />
             : status.tone === "neutral" ? <Clock size={12} className="mt-0.5 shrink-0 text-muted" />
             : status.tone === "warning" ? <Clock size={12} className="mt-0.5 shrink-0 text-warning" />
             : <Check size={12} className="mt-0.5 shrink-0 text-success" />}
           <span className="line-clamp-1">
-            {msg._resultPreview.slice(0, 500)}{msg._resultPreview.length > 500 ? "…" : ""}
+            {resultText.slice(0, 500)}{resultText.length > 500 ? "…" : ""}
           </span>
         </div>
       )}

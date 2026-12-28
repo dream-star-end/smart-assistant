@@ -4,6 +4,8 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AuthEpochStaleError } from "../lib/api";
+import { StudioApiError, studioErrorText } from "../lib/studio/api";
+import { userFacingError } from "../lib/userErrorView";
 import { onStudioPush } from "../lib/studio/push";
 import { studioWorkflowApi } from "../lib/studio/workflowApi";
 import type { StudioProjectView } from "../lib/studio/types";
@@ -210,7 +212,7 @@ export function useStudioWorkflow(
       setLoading(false);
     } catch (err) {
       if (mine !== seq.current || err instanceof AuthEpochStaleError) return;
-      setError(err instanceof Error ? err.message : "加载工作流失败");
+      setError(err instanceof StudioApiError ? studioErrorText(err) : userFacingError(err, "加载工作流失败，请稍后刷新。"));
       setLoading(false);
     } finally {
       inFlight.current -= 1;
@@ -604,7 +606,7 @@ export function useStudioWorkflow(
           updateAssistant((cur) => ({
             ...cur,
             status: ev.status,
-            text: ev.text || cur.text || ev.error || "",
+            text: ev.text || cur.text || (ev.status === "failed" ? userFacingError(ev.error, "") : ""),
             steps: ev.steps.length > 0 ? ev.steps : cur.steps,
             costCredits: ev.costCredits ?? cur.costCredits,
             updatedAt: new Date().toISOString(),
@@ -634,7 +636,7 @@ export function useStudioWorkflow(
       } catch (err) {
         if (receivedTurnDone || abortRef.current !== ac || auth.snapshot().epoch !== epoch) return;
         if (!ac.signal.aborted) {
-          const msg = err instanceof Error ? err.message : "导演连接中断";
+          const msg = err instanceof StudioApiError ? studioErrorText(err) : userFacingError(err, "导演连接中断，请核对画布后再试。");
           setStreamError(msg);
           updateAssistant((cur) => ({
             ...cur,

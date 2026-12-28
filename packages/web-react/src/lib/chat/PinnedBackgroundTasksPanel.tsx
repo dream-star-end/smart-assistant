@@ -1,3 +1,4 @@
+import { userFacingError } from "../userErrorView";
 import type { MediaGenerationJob } from "@openclaude/protocol/mediaGeneration";
 import {
   Check,
@@ -90,7 +91,7 @@ export function humanizeMediaError(
     const looksTechnical =
       /\b(cuda|oom|econn|etimedout|err_|http\s*\d{3}|stack|exception|traceback|errno)\b/i.test(line) ||
       /^[A-Z0-9_:-]{3,}$/.test(line);
-    if (hasCjk && !looksTechnical) return line;
+    if (hasCjk && !looksTechnical) return userFacingError(line, "生成失败，请稍后重试");
   }
   return "生成失败，请稍后重试";
 }

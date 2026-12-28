@@ -64,7 +64,9 @@ function isCleanUserChinese(text: string): boolean {
   if (!containsCjk(trimmed)) {
     return false;
   }
-  if (containsIpPattern(trimmed)) {
+  if (containsIpPattern(trimmed) ||
+      /\b(?:[a-z][a-z0-9]*_[a-z0-9_]+|ECONN\w+|ETIMEDOUT|ENOENT|ENOSPC|EACCES|EPIPE|ENOTFOUND|CUDA|SQLSTATE|requestId|traceId|failed to fetch|bad gateway|too many requests)\b/i.test(trimmed) ||
+      /[跟追]踪号|(?:返回|状态码|HTTP)\s*[:：]?\s*[45]\d\d\b|\/(?:api|opt|var|etc|tmp|root|usr|run|workspace)\/|[a-z]:\\|[a-z]+:\/\/\S|\{\s*"|<html|<!doctype|(?:password|secret|cookie|api[ -]?key)\s*[:=]|sk-[a-z0-9_-]{8,}/i.test(trimmed)) {
     return false;
   }
   const lower: string = trimmed.toLowerCase();
@@ -700,6 +702,11 @@ export function humanizeStageStatus(status: string, detail: string): string {
   return '正在处理你的请求...';
 }
 
+// Match the gateway's validated delay, not a number embedded in a diagnostic.
+export function isIdleRecoveryCode(code: string): boolean {
+  return /^IDLE_RECOVERY_PENDING:([1-9]|1[0-5])$/i.test(code);
+}
+
 export function humanizeError(statusCode: number, code: string, rawMessage: string): string {
   const upperCode: string = code.trim().toUpperCase();
   const raw: string = rawMessage.trim();
@@ -709,7 +716,17 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
     return '服务刚刚完成更新，回复已暂停在断点，点击下方按钮可从断点继续。';
   }
   if (upperCode === 'SESSION_COMPACT_IN_PROGRESS') {
-    return '当前对话正在整理上下文，请稍候片刻再发送';
+    return '正在整理长对话，本条消息尚未处理，请稍后继续。';
+  }
+  if (isIdleRecoveryCode(upperCode)) {
+    const minutes: string = upperCode.slice('IDLE_RECOVERY_PENDING:'.length);
+    return '正在整理长对话，约 ' + minutes + ' 分钟后可继续。本条消息尚未处理，未计费。';
+  }
+  if (upperCode === 'AUTH_ERROR') {
+    return '模型服务认证未通过，请检查配置或联系管理员。';
+  }
+  if (upperCode === 'MODEL_POOL_BUSY' || upperCode === 'MODEL_CAPACITY') {
+    return '当前模型访问量较大，请稍后再试或切换模型。';
   }
   if (
     upperCode === 'TURNSTILE_FAILED' ||
@@ -864,7 +881,7 @@ export function humanizeError(statusCode: number, code: string, rawMessage: stri
     if (isCleanUserChinese(raw)) {
       return raw;
     }
-    return '无法连接到服务，请检查网络后重试';
+    return upperCode.length > 0 ? '操作未完成，请稍后再试。' : '无法连接到服务，请检查网络后重试';
   }
   if (isCleanUserChinese(raw)) {
     return raw;
