@@ -1,0 +1,182 @@
+// Local video editor, including the portal menus used by Flow. No upstream access.
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { chromium } from 'playwright-core'
+import { resolveBrowserExecutable } from '../../../../scripts/lib/resolve-browser.mjs'
+
+const run = runInNewContext(readFileSync(new URL('../studio_browser.js', import.meta.url), 'utf8') + '\nstudioBrowser')
+const project = 'test_project_1698'
+const url = 'https://flow.google.com/project/' + project
+function job(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'flow-collect-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  return { project, step: 'collect', marker: 'current', before: 0, slot: 2, inputs: [],
+    kind: 'video', mode: 't2v', seconds: 15, deadline: Date.now() + 90000, dest: join(dir, 'original') }
+}
+const editor = `<!doctype html><meta charset="utf-8">
+<button id="make">Generate</button>
+<flow-grid-tile-container style="display:block" aria-label="translated title">
+  <flow-video-tile>media</flow-video-tile>
+  <button id="more">More options</button>
+</flow-grid-tile-container>
+<div id="options" role="menu" hidden>
+  <button id="down" role="menuitem">download<br>Download</button>
+</div>
+<div id="formats" role="menu" hidden>
+  <button role="menuitem">270p Animated GIF</button>
+  <a id="original" role="menuitem" download="original.mp4" href="data:text/plain,original">720p<br>Original size</a>
+  <button role="menuitem">1080p Upscaled · 5 credits</button>
+  <button role="menuitem">4K Upscaled · 75 credits</button>
+</div>
+<script>
+ const doc = document.documentElement
+ doc.dataset.studioJob = doc.dataset.studioSent = 'current'
+ const el = id => document.getElementById(id)
+ window.actions = []
+ function openMenu(trigger, menu) {
+   el(trigger).setAttribute('aria-controls', menu)
+   el(trigger).setAttribute('aria-expanded', 'true')
+   el(menu).hidden = false
+ }
+ function hideMenu(trigger, menu) {
+   el(trigger).removeAttribute('aria-controls')
+   el(trigger).setAttribute('aria-expanded', 'false')
+   el(menu).hidden = true
+ }
+ document.onkeydown = e => {
+   if (e.key !== 'Escape') return
+   if (!el('formats').hidden) hideMenu('down','formats')
+   else hideMenu('more','options')
+ }
+ el('more').onclick = () => setTimeout(() => openMenu('more', 'options'), 60)
+ el('down').onmouseenter = () => setTimeout(() => openMenu('down', 'formats'), 75)
+ document.onclick = e => {
+   if (e.target.id === 'more') return
+   actions.push(e.target.id || 'other')
+   hideMenu('down', 'formats')
+   hideMenu('more', 'options')
+ }
+</script>`
+
+async function fixture(t) {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: editor }))
+  await page.goto(url)
+  return page
+}
+
+test('waits for controls; retries only the original after an interrupted transfer', async t => {
+  const page = await fixture(t)
+  const j = job(t)
+  const saved = []
+  const wait = page.waitForEvent.bind(page)
+  let attempt = 0
+  page.waitForEvent = async (...args) => {
+    const file = await wait(...args)
+    const path = await file.path()
+    return {
+      failure: async () => ++attempt === 1 ? 'canceled: private' : null,
+      saveAs: async () => saved.push(readFileSync(path, 'utf8')),
+    }
+  }
+  await page.evaluate(() => { document.querySelector('#more').disabled = true })
+  assert.equal((await run(page, j)).code, 'WAIT')
+  await page.evaluate(() => {
+    const more = document.querySelector('#more')
+    more.disabled = false
+    more.hidden = true
+    setTimeout(() => { more.hidden = false }, 300)
+  })
+  const interrupted = await run(page, j)
+  assert.equal(interrupted.code, 'RETRY')
+  assert.equal(interrupted.stage, 'transfer')
+  assert.deepEqual(saved, [])
+  assert.equal((await run(page, j)).code, 'OK')
+  assert.deepEqual(saved, ['original'])
+  assert.deepEqual(await page.evaluate(() => actions), ['original', 'original'])
+})
+
+test('a delayed submenu can be retried; a foreign menu is not touched', async t => {
+  const page = await fixture(t)
+  const j = job(t)
+  await page.evaluate(() => { document.querySelector('#down').onmouseenter = null })
+  const res = await run(page, j)
+  assert.equal(res.code, 'RETRY')
+  assert.equal(res.stage, 'original')
+  assert.equal(await page.getByRole('menu').count(), 0)
+  await page.evaluate(() => { document.querySelector('#options').hidden = false })
+  assert.equal((await run(page, j)).code, 'UNCERTAIN')
+  assert.equal(await page.getByRole('menu').count(), 1)
+  assert.deepEqual(await page.evaluate(() => actions), [])
+})
+
+test('never downloads a replacement tile, multiple tiles, another document, a dialog or an unsent job', async t => {
+  const page = await fixture(t)
+  const j = job(t)
+  const wait = page.waitForEvent.bind(page)
+  page.waitForEvent = async (...args) => {
+    const file = await wait(...args)
+    await file.path()
+    return { failure: async () => null, saveAs: async () => { throw Error('private') } }
+  }
+  const res = await run(page, j)
+  assert.equal(res.code, 'RETRY')
+  assert.equal(res.stage, 'save')
+  await page.evaluate(() => {
+    const tile = document.querySelector('flow-grid-tile-container')
+    tile.replaceWith(tile.cloneNode(true))
+  })
+  assert.equal((await run(page, j)).code, 'UNCERTAIN')
+  for (const change of [
+    () => { delete document.documentElement.dataset.studioSent },
+    () => { document.documentElement.dataset.studioJob = 'other' },
+    () => { document.body.insertAdjacentHTML('beforeend', '<div role=dialog>verification</div>') },
+    () => { const tile = document.querySelector('flow-grid-tile-container'); tile.after(tile.cloneNode(true)) },
+    () => { history.replaceState(null, '', '/project/unrelated') },
+  ]) {
+    await page.goto(url)
+    await page.evaluate(change)
+    assert.equal((await run(page, j)).code, 'UNCERTAIN')
+    assert.deepEqual(await page.evaluate(() => actions), [])
+  }
+})
+
+test('refuses paid or ambiguous originals, including aria-only cost and a changed route during hover', async t => {
+  const page = await fixture(t)
+  for (const mutation of [
+    () => { document.querySelector('#original').textContent = '720p Original size · 5 credits' },
+    () => { document.querySelector('#original').setAttribute('aria-label', '720p Original size 5 点数') },
+    () => { document.querySelector('#original').textContent = '1080p Original size' },
+    () => { const a = document.querySelector('#original'); a.after(a.cloneNode(true)) },
+    () => { document.querySelector('#down').addEventListener('mouseenter', () => { history.replaceState(null, '', '/project/unrelated') }) },
+  ]) {
+    await page.goto(url)
+    await page.evaluate(mutation)
+    assert.equal((await run(page, job(t))).code, 'UNCERTAIN')
+    assert.deepEqual(await page.evaluate(() => actions), [])
+  }
+})
+
+test('a pending video or disabled download is not charged to the retry budget; releases only owned menus', async t => {
+  const page = await fixture(t)
+  const j = job(t)
+  await page.locator('flow-video-tile').evaluate(el => el.setAttribute('aria-busy', 'true'))
+  assert.equal((await run(page, j)).code, 'WAIT')
+  await page.locator('flow-video-tile').evaluate(el => el.removeAttribute('aria-busy'))
+  await page.evaluate(() => { document.querySelector('#down').disabled = true })
+  assert.equal((await run(page, j)).code, 'WAIT')
+  assert.equal(await page.getByRole('menu').count(), 0)
+  await page.evaluate(() => {
+    document.querySelector('#down').disabled = false
+    document.querySelector('#original').textContent = '720p 原始大小'
+  })
+  assert.equal((await run(page, j)).code, 'OK')
+  assert.equal(readFileSync(j.dest, 'utf8'), 'original')
+  assert.deepEqual(await page.evaluate(() => actions), ['original'])
+})

@@ -176,6 +176,62 @@ print(json.dumps(dict(code='READY', digest=hashlib.sha256(data).hexdigest())))
         launch.assert_called_once()
         self.assertEqual(result['digest'], bridge.hashlib.sha256(src.read_bytes()).hexdigest())
 
+    def test_collect_only_recovers_same_assignment_after_driver_and_download_failures(self):
+        self.job.update(pool_slot=2)
+        calls = []
+        replies = iter([self.ready, dict(code="SENT", before=0), dict(code="WAIT", stage="tile"),
+                        dict(code="RETRY", stage="driver"), dict(code="WAIT", stage="controls"),
+                        dict(code="RETRY", stage="transfer"), dict(code="OK")])
+
+        def action(params, sources, output):
+            calls.append(params.copy())
+            reply = next(replies)
+            if reply["code"] == "OK":
+                output.write_bytes(b"1234ftypvideo")
+            return reply
+
+        self.a.studio_action = action
+        with self.assertLogs(bridge.LOG, "INFO") as logs:
+            result = self.run_job()
+        self.assertEqual(result["files"][0]["mime"], "video/mp4")
+        self.assertEqual(result["flow_credits"], 10)
+        self.assertEqual([c["step"] for c in calls], ["prepare", "submit"] + ["collect"]*5)
+        self.assertEqual(len({c["marker"] for c in calls}), 1)
+        for c in calls[2:]:
+            self.assertEqual((c["slot"], c["project"], c["before"]), (2, "project_x", 0))
+            self.assertNotIn("prompt", c)
+            self.assertEqual(c["deadline"], calls[0]["deadline"])
+        log = "\n".join(logs.output)
+        self.assertIn("stage=driver", log)
+        self.assertIn("stage=transfer", log)
+        self.assertNotIn("project_x", log)
+        self.assertNotIn(calls[0]["marker"], log)
+
+    def test_collect_budget_does_not_reset_on_wait_or_accept_untrusted_stages(self):
+        retry = dict(code="RETRY", stage="download")
+        for tail in ([retry, dict(code="WAIT"), retry, retry], [dict(code="RETRY", stage="download\nprivate")],
+                     [dict(code="RETRY", stage=["private"])], [dict(code="UNCERTAIN", stage="download")],
+                     [dict(code="BUSY")], [dict(code="LOGIN")], [dict(code="SETUP")]):
+            with self.subTest(tail=tail):
+                self.a.studio_action = Mock(side_effect=[self.ready, dict(code="SENT", before=0), *tail])
+                with self.assertLogs(bridge.LOG, "WARNING") as logs:
+                    with self.assertRaisesRegex(bridge.Failure, "UNCERTAIN"):
+                        self.run_job()
+                self.assertEqual(self.a.studio_action.call_count, 2 + len(tail))
+                self.assertNotIn("private", "\n".join(logs.output))
+
+    def test_no_collect_recovery_on_ambiguous_submit_or_cancel(self):
+        self.a.studio_action = Mock(side_effect=[self.ready, dict(code="RETRY", stage="driver")])
+        with self.assertRaisesRegex(bridge.Failure, "UNCERTAIN"):
+            self.run_job()
+        self.assertEqual(self.a.studio_action.call_count, 2)
+        self.a.studio_action = Mock(side_effect=[self.ready, dict(code="SENT", before=0),
+                                                 dict(code="RETRY", stage="driver")])
+        self.a.cancel.wait.side_effect = [False, bridge.Cancelled()]
+        with self.assertRaises(bridge.Cancelled):
+            self.run_job()
+        self.assertEqual(self.a.studio_action.call_count, 3)
+
     def test_framing_single_submit_and_chunk_delivery(self):
         # Exercise the real parent wire and bounded media receiver with an isolated
         # fake child instead of docker. This includes one read-only collect retry.
@@ -447,6 +503,28 @@ class ResumeTest(unittest.TestCase):
         with patch.object(subprocess, "run", fail_modal):
             self.assertEqual(runner.browser("code", {"step": "resume", "slot": 1, "deadline": self.deadline}, self.root)["code"], "MODAL")
             self.assertEqual(runner.browser("code", {"step": "submit", "slot": 1, "deadline": self.deadline}, self.root)["code"], "UNCERTAIN")
+
+    def test_download_driver_failure_retries_only_collection_and_never_trusts_a_partial_file(self):
+        spec = importlib.util.spec_from_file_location("studio_runner", BASE / "studio_runner.py")
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        for step, message, expected in [
+            ("collect", b"### Error\ndownload.saveAs: canceled\nprivate", "RETRY"),
+            ("submit", b"### Error\ndownload.saveAs: canceled", "UNCERTAIN"),
+            ("prepare", b"error", "SETUP"),
+            ("collect", b"under human takeover", "BUSY"),
+            ("collect", b"does not handle the modal state", "UNCERTAIN"),
+            ("collect", b"Browser is not open", "LOGIN"),
+        ]:
+            def rejected(*args, **kwargs):
+                kwargs["stdout"].write(b'{"code":"OK"}')
+                kwargs["stderr"].write(message)
+                (self.root / "media").write_bytes(b"partial")
+                return Mock(returncode=1)
+
+            with self.subTest(step=step, message=message), patch.object(subprocess, "run", rejected):
+                result = runner.browser("code", dict(step=step, slot=2, deadline=self.deadline), self.root)
+                self.assertEqual(result, {"code": expected, **({"stage": "driver"} if expected == "RETRY" else {})})
 
     def test_open_picker_matches_flow_add_ingredients_to_the_prompt_box_label(self):
         import re

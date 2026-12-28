@@ -160,6 +160,12 @@ def browser(program, job, root, allow_empty=False):
                 return {"code": "LOGIN"}
             if b"does not handle the modal state" in message:
                 return {"code": "MODAL" if pre_submit else "UNCERTAIN"}
+            # Playwright CLI also auto-saves downloads. A failed download can
+            # reject run-code itself, even if studioBrowser caught the error.
+            # Discard this command's entire temp directory, never salvage bytes
+            # or parse page text as a success. Only the parent can retry collect.
+            if job["step"] == "collect":
+                return {"code": "RETRY", "stage": "driver"}
             return {"code": "SETUP" if pre_submit else "UNCERTAIN"}
         raw = out.read(4096).strip()
         if allow_empty and not raw:

@@ -24,7 +24,9 @@ document.querySelector('#submit').onclick = () => {
   clicks++
   document.querySelector('[role=textbox]').innerText = ''
   document.body.insertAdjacentHTML('beforeend',
-   '<flow-grid-tile-container aria-label="相同标题"><flow-image-tile>new</flow-image-tile><button>更多选项</button></flow-grid-tile-container><div role="menuitem">下载</div><a role="menuitem" download="result.png" href="data:text/plain,new">原始尺寸</a>')
+   '<flow-grid-tile-container aria-label="相同标题"><flow-image-tile>new</flow-image-tile><button aria-controls="options">更多选项</button></flow-grid-tile-container><div id="options" role="menu" hidden><div role="menuitem" aria-controls="formats">下载</div></div><div id="formats" role="menu" hidden><a role="menuitem" download="result.png" href="data:text/plain,new">原始尺寸</a></div>')
+  document.querySelector('[aria-controls=options]').onclick = () => { document.querySelector('#options').hidden = false }
+  document.querySelector('[aria-controls=formats]').onmouseenter = () => { document.querySelector('#formats').hidden = false }
 }
 </script>`
 test('uses the handed-back tab once; no submission on draft, price, login or document mismatch', async t => {
@@ -61,7 +63,7 @@ test('uses the handed-back tab once; no submission on draft, price, login or doc
   page.waitForEvent = async (...args) => {
     const download = await wait(...args)
     assert.equal(readFileSync(await download.path(), 'utf8'), 'new')
-    return { saveAs: dest }
+    return { failure: () => download.failure(), saveAs: dest }
   }
   assert.equal((await run(page, collect)).code, 'OK')
   assert.equal(dest.mock.callCount(), 1)
