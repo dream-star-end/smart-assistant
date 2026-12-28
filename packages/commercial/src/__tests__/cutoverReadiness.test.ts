@@ -23,6 +23,7 @@ import { SupervisorError } from "../agent-sandbox/types.js";
 import type { DesiredSnapshot } from "../deploy/deployState.js";
 import { ContainerLinkControls } from "../ws/containerLinkControls.js";
 import { hashSecret } from "../auth/containerIdentity.js";
+import { installMiniMaxWallet } from "../billing/miniMaxWallet.js";
 import { makeFlowInternalHandler } from "../flow/internalHttp.js";
 import { makeMediaGenerationInternalHandler } from "../media-generation/http.js";
 import { createBlobTicket } from "../media-studio/access.js";
@@ -959,6 +960,7 @@ test("flow/media/studio/minimax HTTP handlers track in-flight work and never lea
 });
 
 test("C7: MiniMax keeps activeMedia=1 after early client disconnect until paid upstream and billing settle finish", async () => {
+  installMiniMaxWallet();
   const tracker = createCutoverInFlightTracker();
   const containerSecret = "c".repeat(64);
   const containerAuth = `Bearer oc-v3.7.${containerSecret}`;
@@ -1020,6 +1022,12 @@ test("C7: MiniMax keeps activeMedia=1 after early client disconnect until paid u
   let handlerDoneResolve!: () => void;
   const handlerDone = new Promise<void>((r) => { handlerDoneResolve = r; });
 
+  // A failed handler can return before reaching a gate. Don't wait forever for a query it won't issue.
+  async function waitForStage(started: Promise<void>, stage: string): Promise<void> {
+    const reached = await Promise.race([started.then(() => true), handlerDone.then(() => false)]);
+    assert.ok(reached, `C7: MiniMax handler finished before ${stage}`);
+  }
+
   const miniMaxHandler = makeMiniMaxMediaHandler({
     identityRepo: fakeIdentityRepo as never,
     pgPool: fakePgPool as never,
@@ -1066,7 +1074,7 @@ test("C7: MiniMax keeps activeMedia=1 after early client disconnect until paid u
     clientReq.write(payload);
     clientReq.end();
 
-    await upstreamStarted;
+    await waitForStage(upstreamStarted, "upstream request");
     assert.equal(tracker.snapshot().activeMedia, 1);
 
     // Client disconnects early while paid upstream request is still in-flight
@@ -1079,7 +1087,7 @@ test("C7: MiniMax keeps activeMedia=1 after early client disconnect until paid u
 
     // Finish upstream HTTP call; must still remain 1 while local billing settlement runs
     releaseUpstream();
-    await settleStarted;
+    await waitForStage(settleStarted, "billing settlement");
     assert.equal(tracker.snapshot().activeMedia, 1);
     assert.equal(tracker.snapshot().nonSurvivableInFlight, 1);
 
