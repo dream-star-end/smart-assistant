@@ -1700,8 +1700,15 @@ fi
 # grants a slot or validates a snapshot. Restrict to literal, single
 # invocations; the original pressure/ledger/FIFO checks remain authoritative.
 _ROOT_TSC_BUDGET=0
+_TSC_PROJECT=""
+_tsc_needs_cold_lock() {
+  [[ ! -e "$1/packages/protocol/dist-types" ||
+     ( -n "$_TSC_PROJECT" && "$_TSC_PROJECT" != root &&
+       ! -f "$1/packages/$_TSC_PROJECT/dist-types/.tsbuildinfo" ) ]]
+}
+
 _cold_tsc_family() {
-  local dir kind head="" command personal_root=0
+  local dir kind head="" command project="" config
   local direct='^[[:space:]]*cd[[:space:]]+(/[a-zA-Z0-9_./-]+)[[:space:]]*(&&|;)[[:space:]]*([^;&|]+)$'
   [[ "$_POOL" == heavy && "$_INNER_CMD" =~ $direct ]] || return 0
   dir="${BASH_REMATCH[1]}"; command="${BASH_REMATCH[3]}"
@@ -1710,24 +1717,29 @@ _cold_tsc_family() {
     [[ "$dir" =~ ^/var/lib/docker/volumes/oc-v5-data-u[0-9]+/_data/workspace/[a-zA-Z0-9_.-]+$ ||
        "$dir" =~ ^/opt/openclaude/openclaude-v5-[a-zA-Z0-9_.-]+$ ]] || return 0
   fi
-  case "$command" in
-    'node_modules/.bin/tsc -b'|'node_modules/.bin/tsc -b --verbose'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npm run typecheck')
-      kind=root
-      [[ -f "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" ]] || return 0
-      # v5-worktree-tsc.cjs runs the same warm-root and CLI for the pool
-      # literal with one trailing --verbose. Never strip flags from other jobs.
-      if [[ ( "$_INNER_CMD" == "cd $dir && node_modules/.bin/tsc -b" ||
-              "$_INNER_CMD" == "cd $dir && node_modules/.bin/tsc -b --verbose" ) &&
-            "$dir" == */oc-v5-data-u3/_data/workspace/* && ! -L "$dir" &&
-            -z "${CI:-}${GITHUB_ACTIONS:-}" ]]; then
-        personal_root=1
-      fi
-      [[ "$personal_root" == 1 || ! -e "$dir/packages/protocol/dist-types" ]] || return 0 ;;
-    'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react')
-      kind=web
-      [[ ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]] || return 0 ;;
-    *) return 0 ;;
-  esac
+  # Literal root or one project from the root solution. No flag stripping,
+  # arbitrary filenames, config evaluation, or second parser for pairing.
+  local projects='protocol|client-core|kernel|storage|plugin-sdk|mcp-memory|gateway|channels/wechat|commercial|cli'
+  local build='^(\./)?node_modules/\.bin/tsc (-b|--build)( (\./)?packages/('"$projects"')(/tsconfig\.json|/)?)?( --verbose)?$'
+  if [[ "$command" =~ $build ]]; then
+    project=${BASH_REMATCH[5]:-root}
+    kind=root
+    if [[ "$project" != root ]]; then
+      config="$dir/packages/$project/tsconfig.json"
+      [[ -f "$config" && "$(realpath -e -- "$config" 2>/dev/null)" == "$config" ]] || return 0
+    fi
+  else
+    case "$command" in
+      'npm run typecheck') kind=root ;;
+      'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react')
+        kind=web
+        [[ ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]] || return 0 ;;
+      *) return 0 ;;
+    esac
+  fi
+  if [[ "$kind" == root ]]; then
+    [[ -f "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" ]] || return 0
+  fi
   local stamp="$dir/.v5-worktree-cache.json"
   [[ -f "$stamp" && ! -L "$stamp" && -f "$dir/.git" && ! -L "$dir/.git" ]] || return 0
   # Stale hints can only defer a cold peer. No shell evaluation, VCS
@@ -1737,10 +1749,14 @@ _cold_tsc_family() {
   [[ "$size" =~ ^[0-9]{1,4}$ ]] && (( size <= 8192 )) || return 0
   head="$(jq -er 'select(.fresh==0 and .method=="symlink")|.head' "$stamp" 2>/dev/null)" || return 0
   [[ "$head" =~ ^[a-f0-9]{40}$ ]] || return 0
-  # Only the gate can distinguish a default from an explicit 3072 MiB.
-  # Apply the documented root compiler budget to both seed and CLI; even
-  # a warm tree may have to rebuild. Never rewrite caller or host limits.
-  if (( personal_root )); then
+  if [[ -n "$project" && "$_INNER_CMD" == "cd $dir && $command" &&
+        "$dir" == */oc-v5-data-u3/_data/workspace/* && ! -L "$dir" &&
+        -z "${CI:-}${GITHUB_ACTIONS:-}" ]]; then
+    _TSC_PROJECT=$project
+  fi
+  # The CLI project references commercial. These three build graphs can
+  # all reach the same peak, even from a warm tree. Preserve explicit caps.
+  if [[ "$_TSC_PROJECT" == root || "$_TSC_PROJECT" == commercial || "$_TSC_PROJECT" == cli ]]; then
     if [[ "${NODE_OPTIONS:-}" =~ --max[-_](old[-_]space|heap)[-_]size ]]; then
       _POOL_NODE_MAX_OLD_SPACE_MB=""
     elif [[ -z "${OC_HOST_DEFAULT_NODE_MAX_OLD_SPACE_MB:-}" ]]; then
@@ -1748,15 +1764,15 @@ _cold_tsc_family() {
       _POOL_NODE_MAX_OLD_SPACE_MB=4608
       if (( MIN_AVAIL_MB < 6144 )); then MIN_AVAIL_MB=6144; fi
     fi
-    [[ ! -e "$dir/packages/protocol/dist-types" ]] || return 0
   fi
+  if [[ "$kind" == root ]]; then _tsc_needs_cold_lock "$dir" || return 0; fi
   _TEST_FAMILY="tsc-$kind-$head"
   _TEST_LOCK=""
   _FAMILY_LAUNCH="$SLOTS_DIR/family.$_TEST_FAMILY.launch"
 }
 _cold_tsc_family
 # OCV5-1632: Classify large work across heads, warm builds, wrappers and
-# npm fallback. Only the narrow literal above can raise V8.
+# npm fallback. Only the managed solution profiles above can raise V8.
 # npm typecheck itself sets 4096 even with a smaller inherited limit.
 if [[ "$_POOL" == heavy ]] && (( _TS_BUILD )); then
   if (( _TS_BUILD == 1 )) && [[ "${NODE_OPTIONS:-}" =~ ^--max[-_]old[-_]space[-_]size=([1-9][0-9]{0,3})$ ]] &&
@@ -1800,8 +1816,8 @@ _pair_profile() {
      -f "$dir/.git" && ! -L "$dir/.git" &&
      -x "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" ]] || return 0
   case "$cmd" in
-    'node_modules/.bin/tsc -b --verbose') [[ "$heap" == 4608 ]] || return 0 ;;
-    'node_modules/.bin/tsc -b'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npx tsc -b'|'npx tsc --build'|'npx --no-install tsc -b'|'npx --no-install tsc --build') ;;
+    'node_modules/.bin/tsc '*|'./node_modules/.bin/tsc '*) [[ -n "$_TSC_PROJECT" ]] || return 0 ;;
+    'npx tsc -b'|'npx tsc --build'|'npx --no-install tsc -b'|'npx --no-install tsc --build') ;;
     'npm run typecheck') heap=4096 ;;
     'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react'|\
     'npm run bundle --workspace packages/web-react'|'npm run bundle:web-react'|'npm run-script bundle:web-react') kind=web ;;
@@ -1817,7 +1833,7 @@ _pair_profile() {
   _PAIR_TREE=$(stat -Lc '%d:%i' -- "$dir" 2>/dev/null) || return 0
   [[ "$_PAIR_TREE" =~ ^[0-9]+:[0-9]+$ ]] || return 0
   _PAIR_DIR=$dir _PAIR_HEAP=$heap
-  if [[ "$kind" == root && ! -e "$dir/packages/protocol/dist-types" ]] ||
+  if { [[ "$kind" == root ]] && _tsc_needs_cold_lock "$dir"; } ||
      [[ "$kind" == web && ! -e "$dir/packages/web-react/tsconfig.tsbuildinfo" ]]; then
     _PAIR_FAMILY="tsc-$kind-$head"
   fi

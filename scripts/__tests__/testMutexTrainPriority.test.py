@@ -448,6 +448,10 @@ trap 'echo -n >"$scope/cgroup.procs"' EXIT
         for key in "abc":
             t = self.base / ("wt-" + key)
             (t / "node_modules/.bin").mkdir(parents=True)
+            for package in ("commercial", "cli", "protocol"):
+                cfg = t / "packages" / package / "tsconfig.json"
+                cfg.parent.mkdir(parents=True)
+                cfg.write_text("{}")
             (t / ".git").touch()
             (t / ".v5-worktree-cache.json").write_text(
                 json.dumps(dict(head=key * 40, fresh=0, method="symlink")))
@@ -466,7 +470,7 @@ exit 91
                         FIXTURE_SLICE=str(self.slice), OC_HOST_CGROUP_ROOT=str(self.root / "cgroup"),
                         OC_HOST_SYSTEMCTL_BIN="none", OC_HOST_WATCHDOG_INTERVAL_SEC="0.1")
 
-    def pair_job(self, key, command="./node_modules/.bin/tsc -b", hold=False, **extra):
+    def pair_job(self, key, command="./node_modules/.bin/tsc -b packages/protocol", hold=False, **extra):
         env = self.gate_env(f"cd {self.base}/wt-{key} && {command}", "12" if hold else "0")
         (self.root / "meminfo").write_text(
             f"MemAvailable: {extra.pop('available', 11264) * 1024} kB\nSwapTotal: 4194304 kB\nSwapFree: 3145728 kB\n")
@@ -497,7 +501,8 @@ exit 91
     def test_dynamic_compiler_pair_and_contraction(self):
         first = self.pair_holder()
         # Healthy host; two default large heaps cannot share the 9 GiB cap.
-        for cmd in ("node_modules/.bin/tsc -b", "npm run typecheck", "npm run bundle",
+        for cmd in ("node_modules/.bin/tsc -b", "./node_modules/.bin/tsc -b",
+                    "node_modules/.bin/tsc --build", "npm run typecheck", "npm run bundle",
                     "./node_modules/.bin/tsc -b && true"):
             self.assertEqual(self.pair_job("b", cmd).returncode, 75, cmd)
         self.assertEqual(self.pair_job("a").returncode, 75)
@@ -557,6 +562,22 @@ exit 91
         for cmd in ("node_modules/.bin/tsc -b", verbose, verbose + " && true"):
             self.assertEqual(self.pair_job("b", cmd).returncode, 75, cmd)
         self.assertEqual(self.pair_job("b", "npm run bundle:web-react").returncode, 0)
+        self.release_pair(first, "a")
+
+    def test_managed_solution_project_profiles(self):
+        large = "node_modules/.bin/tsc -b packages/commercial"
+        first = self.pair_holder(large)
+        self.assertIn("compiler_family=tsc-root-" + "a" * 40,
+                      (self.slots / "heavy-1.meta").read_text())
+        for cmd in (large, "./node_modules/.bin/tsc --build ./packages/cli/tsconfig.json --verbose",
+                    "node_modules/.bin/tsc -b packages/unknown", large + " packages/protocol",
+                    large + " --watch", large + " && true"):
+            self.assertEqual(self.pair_job("b", cmd).returncode, 75, cmd)
+        small = self.pair_job("b", hold=True)
+        self.until((self.base / "wt-b/started").exists, "bounded project never paired")
+        self.assertIn("compiler_heap_mb=3072", (self.slots / "heavy-2.meta").read_text())
+        self.assertEqual(self.pair_job("c").returncode, 75)
+        self.release_pair(small, "b")
         self.release_pair(first, "a")
 
     def test_dynamic_compiler_pair_denies_unproven_capacity(self):
@@ -643,16 +664,31 @@ exit 91
             env = {**self.gate_env(command, "0"), **extra}
             return subprocess.run(gate, cwd=self.root, env=env, text=True, capture_output=True, timeout=10)
 
-        def check(mib, command=cmd, **extra):
+        def check(mib, command=cmd, *, cli_only=False, **extra):
             p = run(command, **extra)
             self.assertEqual(p.returncode, 0, p.stderr)
             limits = [int(v) // 2**20 for v in p.stdout.splitlines()]
-            self.assertEqual(len(limits), 1 if "CI" in extra else 2)
+            self.assertEqual(len(limits), 1 if cli_only or "CI" in extra else 2)
             self.assertTrue(all(mib <= v <= mib + 128 for v in limits), limits)
 
         check(4608)
         verbose = cmd + " --verbose"
         check(4608, command=verbose)
+        check(4608, command=f"cd {tree} && ./node_modules/.bin/tsc --build --verbose")
+        for package in ("commercial", "cli", "protocol", "unknown"):
+            cfg = tree / "packages" / package / "tsconfig.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text("{}")
+        commercial = cmd + " packages/commercial"
+        check(4608, commercial, cli_only=True)
+        check(4608, cmd + " ./packages/cli/tsconfig.json --verbose", cli_only=True)
+        check(3072, cmd + " packages/protocol", cli_only=True)
+        for other in (" packages/unknown", " packages/commercial --force",
+                      " packages/commercial packages/cli", " packages/../packages/commercial"):
+            check(3072, cmd + other, cli_only=True)
+        check(3072, "true && " + commercial, cli_only=True)
+        check(3072, commercial, cli_only=True, CI="1")
+        check(2048, commercial, cli_only=True, NODE_OPTIONS="--max-old-space-size=2048")
         family = self.root / f"slots/family.tsc-root-{head}.launch"
         with self.lock(family):
             blocked = run()
@@ -660,6 +696,11 @@ exit 91
             self.assertIn("reason=test_family", blocked.stderr)
             self.assertEqual(run(verbose).returncode, 75)
             (tree / "packages/protocol/dist-types").mkdir(parents=True)
+            self.assertEqual(run(commercial).returncode, 75)
+            marker = tree / "packages/commercial/dist-types/.tsbuildinfo"
+            marker.parent.mkdir(parents=True)
+            marker.touch()
+            check(4608, commercial, cli_only=True)
             check(4608)  # warm builds need a budget but no cold-peer lock
             check(4608, command=verbose)
         check(2048, OC_HOST_DEFAULT_NODE_MAX_OLD_SPACE_MB="2048")
@@ -677,6 +718,7 @@ exit 91
         self.assertIn("reason=low_memory", blocked.stderr)
         self.assertIn("threshold: 6144 MiB", blocked.stderr)
         self.assertEqual(run(verbose, OC_HOST_MEMINFO_FILE=str(low)).returncode, 75)
+        self.assertEqual(run(commercial, OC_HOST_MEMINFO_FILE=str(low)).returncode, 75)
         check(2048, NODE_OPTIONS="--max-old-space-size=2048", OC_HOST_MEMINFO_FILE=str(low))
 
         # Hold a real, different-head compiler between admission and exit.
@@ -715,6 +757,10 @@ const timer = setInterval(() => {
             (sibling / "finish").touch()
         self.assertEqual(p.wait(timeout=5), 0, log.read_text())
         check(4608)
+        cfg = tree / "packages/commercial/tsconfig.json"
+        cfg.unlink()
+        cfg.symlink_to("../protocol/tsconfig.json")
+        check(3072, commercial, cli_only=True)
         stamp.unlink()
         check(3072)
         check(3072, command=verbose)
