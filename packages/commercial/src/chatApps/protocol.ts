@@ -27,6 +27,7 @@ export interface InboundMedia {
   size?: number
   voiceText?: string
   quoted?: boolean
+  textOffset?: number
   download: (signal: AbortSignal, maxBytes: number) => Promise<Buffer>
 }
 export interface OutboundMedia {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, type ComponentProps } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import { confirmationFollowup } from "./lib/systemActionReply";
 import {
   AccountSwitchNotice, AgentGate, AppDialogs, AuthGate, AutomationsWorkspaceView,
@@ -36,11 +36,26 @@ import { useAppSidebarProps } from "./hooks/useAppSidebarProps";
 import type { AuthenticatedWorkspaceProps } from "./AppShellGate";
 import { ProjectScopeProvider } from "./hooks/useProjectScope";
 import { SwarmFamilyContext } from "./hooks/useSwarmUi";
-import type { Message, ToolCard } from "./lib/types";
+import type { AuthSession, Message, ToolCard } from "./lib/types";
 import type { WorkspaceSession } from "./AuthenticatedWorkspaceSession";
 import type { WorkspaceInteractions } from "./AuthenticatedWorkspace";
 
 const ChatDeliveryDialog = createRetryableLazy(() => import("./components/chat/ChatDeliveryDialog"));
+
+// Preview clears the deep link; keep the mounted transfer owner until explicit
+// dismissal or identity change, even if opening the workbench rewrites the URL.
+function ChatDeliveryHost({ auth, id, previewSheet }: { auth: AuthSession; id: string | null; previewSheet?: boolean }) {
+  const [retained, retain] = useState<string | null>(null);
+  const current = id || retained;
+  if (!current) return null;
+  return (
+    <LazyBoundary fallback={null}>
+      <ChatDeliveryDialog key={current} auth={auth} id={current} previewSheet={previewSheet}
+        onMinimize={() => retain(current)} onDismiss={() => retain(null)} />
+    </LazyBoundary>
+  );
+}
+
 const ChatAppsDialog = createRetryableLazy(() => import("./components/settings/ChatAppsDialog"));
 const DemoMessageStream = createRetryableLazy(() =>
   import("./components/Message").then(({ AssistantMessage, UserMessage }) => ({
@@ -428,10 +443,10 @@ export function renderAuthenticatedWorkspace(
     <ImageEditActionsContext.Provider value={composerSend.imageEditActions}>
     <ProjectScopeProvider auth={!demo && auth ? auth : null} chatProjects={projects} userId={user?.id}>
     <div className="flex h-full min-h-0 overflow-hidden bg-bg text-fg safe-px">
-      {!demo && auth && user && delivery && /^[0-9a-f]{32}$/.test(delivery) && (
-        <LazyBoundary fallback={null}>
-          <ChatDeliveryDialog key={user.id + ":" + auth.snapshot().epoch + ":" + delivery} auth={auth} id={delivery} />
-        </LazyBoundary>
+      {!demo && auth && user && (
+        <ChatDeliveryHost key={user.id + ":" + auth.snapshot().epoch} auth={auth}
+          previewSheet={isWideViewport ? undefined : paneSync.paneAvailable && (assistantMode ? assistantPaneOpen : pane.paneSheetOpen)}
+          id={delivery && /^[0-9a-f]{32}$/.test(delivery) ? delivery : null} />
       )}
       {!demo && auth && user && chatAppsOwner === String(user.id) && effectivePublicCfg?.featureChatApps && (
         <LazyBoundary fallback={null}>

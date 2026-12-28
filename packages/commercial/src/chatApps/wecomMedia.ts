@@ -1,3 +1,4 @@
+import { trimPost } from './mediaLayout.js'
 import { isRecord } from '@openclaude/kernel'
 import { downloadWecomMedia } from './mediaDownload.js'
 import { type InboundMedia, MediaTooLarge, type OutboundMedia } from './protocol.js'
@@ -9,24 +10,28 @@ type Entry = Record<string, unknown>
 export function wecomInbound(message: Entry, binding: AbortSignal, download = downloadWecomMedia) {
   const media: InboundMedia[] = []
   const seen = new Set<string>()
-  function parse(body: Entry) {
+  function parse(body: Entry, quoted = false) {
+    const start = media.length
     const parts =
       body.msgtype === 'mixed' && isRecord(body.mixed) && Array.isArray(body.mixed.msg_item)
         ? body.mixed.msg_item
         : [body]
-    const text: string[] = []
+    let text = ''
+    function add(line: string) {
+      text += text ? `\n${line}` : line
+    }
     for (const item of parts) {
       if (!isRecord(item)) continue
       const kind = item.msgtype ?? 'text'
       if (kind === 'text' && isRecord(item.text) && typeof item.text.content === 'string') {
-        text.push(item.text.content)
+        add(item.text.content)
       } else if (
         kind === 'voice' &&
         isRecord(item.voice) &&
         typeof item.voice.content === 'string'
       ) {
         // Only the transcript is delivered, not an audio download.
-        if (item.voice.content.trim()) text.push(`[语音转写] ${item.voice.content.trim()}`)
+        if (item.voice.content.trim()) add(`[语音转写] ${item.voice.content.trim()}`)
       } else if (kind === 'image' || kind === 'video' || kind === 'file') {
         // Keep an overflow marker (sixth asset) for the common five-file limit.
         if (media.length >= 6) continue
@@ -39,6 +44,8 @@ export function wecomInbound(message: Entry, binding: AbortSignal, download = do
         }
         const attachment: InboundMedia = {
           kind,
+          textOffset: text.length,
+          ...(quoted ? { quoted: true } : {}),
           filename: typeof filename === 'string' ? filename : undefined,
           async download(stop, maxBytes) {
             const signal = AbortSignal.any([binding, stop, AbortSignal.timeout(30_000)])
@@ -57,10 +64,10 @@ export function wecomInbound(message: Entry, binding: AbortSignal, download = do
         media.push(attachment)
       }
     }
-    return text.join('\n').trim()
+    return trimPost(text, media.slice(start))
   }
   const text = parse(message)
-  const quote = isRecord(message.quote) ? parse(message.quote) : ''
+  const quote = isRecord(message.quote) ? parse(message.quote, true) : ''
   return { text, ...(quote ? { quote } : {}), ...(media.length ? { media } : {}) }
 }
 

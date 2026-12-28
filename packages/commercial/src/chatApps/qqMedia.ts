@@ -26,7 +26,13 @@ function inbound(
   fetchMedia: typeof downloadQqMedia,
 ): InboundMedia {
   const source = normalizeAttachment(a)
-  const { kind, originalName, extension, mimeType, voiceText } = source
+  const { originalName, extension, mimeType, voiceText } = source
+  // The SDK classifies ordinary audio/* file uploads as voice too.
+  // Do not send them to speech recognition solely on the strength of a MIME.
+  const kind =
+    source.kind === 'voice' && a.content_type !== 'voice' && !a.voice_wav_url && !voiceText
+      ? 'file'
+      : source.kind
   const ext = extname(originalName)
   const filename =
     ext.toLowerCase() === `.${extension}`

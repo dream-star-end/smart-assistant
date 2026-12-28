@@ -36,7 +36,7 @@ import { isPluginAvailable } from '../configRegistry/pluginAvailability.js'
 
 import { randomUUID } from "node:crypto";
 import { scanMemoryContent } from "@openclaude/storage";
-import { PLATFORM_REASONING_EFFORTS, hasPromptPrivacyControlCharacters } from "@openclaude/protocol";
+import { PERSONAL_CHAT_PLATFORMS, PLATFORM_REASONING_EFFORTS, hasPromptPrivacyControlCharacters } from "@openclaude/protocol";
 import { z } from "zod";
 import { query, type QueryRunner } from "../db/queries.js";
 import {
@@ -46,6 +46,16 @@ import {
 
 // ─── zod schema ───────────────────────────────────────────────────────────
 
+const notificationChannel = z.enum(PERSONAL_CHAT_PLATFORMS);
+const chatDeliverySchema = z.object({
+  primary: notificationChannel.optional(),
+  backup: notificationChannel.optional(),
+  quiet: z.object({
+    start: z.string().length(5),
+    end: z.string().length(5),
+    zone: z.string().max(64),
+  }).strict().optional(),
+}).strict();
 const themeSchema = z.enum(["light", "dark", "auto"]);
 const effortSchema = z.enum(PLATFORM_REASONING_EFFORTS);
 const runningSendBehaviorSchema = z.enum(["steer", "queue", "interrupt"]);
@@ -129,6 +139,8 @@ export const PreferencesPatchSchema = z
   .strict();
 export type PreferencesPatch = z.infer<typeof PreferencesPatchSchema>;
 const storagePatchSchema = PreferencesPatchSchema.extend({
+  // Only owner-scoped chat settings may select destinations; never expose via generic agent patches.
+  chat_delivery: chatDeliverySchema.optional(),
   auto_dream_enhanced: z.boolean().optional(),
 });
 
@@ -340,6 +352,18 @@ export class PreferencesError extends Error {
   }
 }
 
+
+// Private projection: do not publish routing preferences in generic preference
+// snapshots. An unreadable value is not a request to broadcast everywhere.
+export async function chatDeliverySnapshot(userId: string, runner?: QueryRunner) {
+  const { rows } = await query<{ routing: unknown; version: string }>(
+    `SELECT COALESCE(prefs->'chat_delivery','{}'::jsonb) AS routing, xmin::text AS version
+       FROM user_preferences WHERE user_id=$1`,
+    [userId],
+    runner,
+  );
+  return rows[0] ?? { routing: {}, version: "missing" };
+}
 
 /** Pure read, with a database tuple version for the short-lived confirmed-action CAS. */
 export async function getVersionedPreferences(

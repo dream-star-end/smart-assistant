@@ -1,30 +1,23 @@
+import { previewPage, replyPage } from './chatPages.js'
 import type { Incoming, Platform } from './protocol.js'
-
-// One message even for very long answers. QQ requires every snapshot to retain
-// the entire previously displayed prefix, including at the truncation boundary.
-// Budget for 4-byte code points under WeCom's 20 KiB limit and escaped JSON
-// under Feishu's 30 KB card limit. Retain the conservative DM budget elsewhere.
-const limits: Record<Platform, number> = {
-  wecom: 5000,
-  feishu: 4000,
-  dingtalk: 1000,
-  qq: 1000,
-  wechat: 1000,
-}
-function fit(text: string, final: boolean, platform: Platform, reserved = 0) {
-  const limit = Math.max(50, limits[platform] - reserved)
-  if (text.length <= limit - 30) return text
-  const chars = Array.from(text)
-  if (!final) return chars.slice(0, limit - 30).join('')
-  return chars.length > limit
-    ? `${chars.slice(0, limit - 30).join('')}…（完整结果请在从简查看）`
-    : text
-}
 
 interface ReplyOptions {
   platform: Platform
   signal: AbortSignal
   current: () => Promise<boolean>
+  /** Commit a cursor only after the platform acknowledges the final reply. */
+  onRemaining?: (rest: string) => void
+  onStream?: (ok: boolean) => void
+}
+
+// A diagnostic/cache observer must never turn a successful platform ACK
+// into a second message or a retry of the model turn.
+function observe<T>(observer: ((value: T) => void) | undefined, value: T) {
+  try {
+    observer?.(value)
+  } catch {
+    /* Delivery is already authoritative. */
+  }
 }
 
 function typingIndicator({ platform, signal, current }: ReplyOptions, typing: Incoming['typing']) {
@@ -103,15 +96,27 @@ export async function replyTurn(
     )
   }
 
+  async function edit(text: string, final: boolean) {
+    if (!stream) return
+    try {
+      await stream(text, final)
+    } catch (error) {
+      observe(opts.onStream, false)
+      throw error
+    }
+    observe(opts.onStream, true)
+  }
+
   async function flush() {
     if (!stream || signal.aborted || !(await current()) || closed) {
       latest = ''
       return
     }
-    const text = fit(latest, false, platform)
+    const text = previewPage(latest, platform)
     latest = ''
     if (!text || text === displayed) return
-    await stream(text, false)
+    if (platform === 'qq' && displayed.startsWith(text)) return
+    await edit(text, false)
     displayed = text
     stopTyping()
   }
@@ -156,17 +161,18 @@ export async function replyTurn(
   if ((!answer && !notice) || signal.aborted) return false
   await flight
   if (!(await current())) return false
-  const suffix = notice ? (answer ? '\n\n' : '') + notice : ''
-  const final = fit(answer, true, platform, Array.from(suffix).length) + suffix
+  const page = replyPage(answer, notice, platform, displayed, Boolean(opts.onRemaining))
+  let sent = false
   if (stream && displayed) {
     try {
       // Even after a rejected intermediate edit, try to finish the same card.
-      await stream(final, true)
-      return true
+      await edit(page.text, true)
+      sent = true
     } catch {
       if (!(await current())) return false
     }
   }
-  await message.reply(final)
+  if (!sent) await message.reply(page.text)
+  if (!signal.aborted) observe(opts.onRemaining, page.rest)
   return true
 }

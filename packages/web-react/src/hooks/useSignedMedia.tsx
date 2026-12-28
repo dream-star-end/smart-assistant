@@ -318,7 +318,7 @@ export function useMediaAuthKey() {
 }
 
 /** 下载态机（SignedFileCard 用）：idle=可点；downloading=流式进度；error=失败(留重试+直接下载)。*/
-type DownloadState =
+export type DownloadState =
   | { phase: "idle" }
   | { phase: "downloading"; loaded: number; total: number | null }
   | { phase: "error" };
@@ -355,23 +355,43 @@ function concatChunks(chunks: Uint8Array[], total: number): Uint8Array {
   return merged;
 }
 
-export function useSignedDownload(src: string | null, name: string) {
+/** A delivery list may outlive its modal. Its owner, not a transient card,
+ * manages the in-flight controller and progress. Ordinary cards remain local. */
+export interface SignedDownloadSlot {
+  state: DownloadState;
+  begin(): { controller: AbortController; update: (state: DownloadState) => void } | null;
+  cancel(): void;
+}
+
+export function useSignedDownload(src: string | null, name: string, slot?: SignedDownloadSlot) {
   const { get } = useFreshSignedUrl(src);
-  const [state, setState] = useState<DownloadState>({ phase: "idle" });
+  const [state, setLocalState] = useState<DownloadState>({ phase: "idle" });
   const abortRef = useRef<AbortController | null>(null);
   const cancelledRef = useRef(false);
   // 卸载即中止在途下载，防 setState-after-unmount。
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const start = useCallback(async () => {
+  const run = useCallback(async (direct: boolean) => {
     if (!src) return;
+    const task = slot?.begin();
+    if (slot && !task) return;
     cancelledRef.current = false;
-    const controller = new AbortController();
-    abortRef.current = controller;
+    const controller = task?.controller ?? new AbortController();
+    const setState = task?.update ?? setLocalState;
+    if (!slot) abortRef.current = controller;
     setState({ phase: "downloading", loaded: 0, total: null });
     const sniff = fileCardSniffEnabled();
     try {
+      if (direct && !sniff) {
+        const url = await get();
+        controller.signal.throwIfAborted();
+        if (!url) throw new Error("sign failed");
+        nativeDownload(url, name);
+        setState({ phase: "idle" });
+        return;
+      }
       const fetched = await fetchSignedResource(get, { signal: controller.signal });
+      controller.signal.throwIfAborted();
       if (!fetched) throw new Error("sign failed");
       const { response: res, resigned: didResign, url } = fetched;
       if (sniff && didResign && res.ok) artifactDownloadFriction("RESIGN", "recovered", name);
@@ -398,6 +418,7 @@ export function useSignedDownload(src: string | null, name: string) {
       if (pickDownloadStrategy(total) === "native" || !res.body) {
         if (sniff && (total == null || total < DOWNLOAD_STREAM_MAX_BYTES) && res.arrayBuffer) {
           const bytes = new Uint8Array(await res.arrayBuffer());
+          controller.signal.throwIfAborted();
           finishBytes(bytes, type);
           return;
         }
@@ -411,6 +432,7 @@ export function useSignedDownload(src: string | null, name: string) {
       let loaded = 0;
       for (;;) {
         const { done, value } = await reader.read();
+        controller.signal.throwIfAborted();
         if (done) break;
         if (value) {
           chunks.push(value);
@@ -428,25 +450,18 @@ export function useSignedDownload(src: string | null, name: string) {
       // 用户取消 → 回 idle；真失败(网络/中断/blob 异常)→ error（重试 + 直接下载兜底）。
       setState(cancelledRef.current ? { phase: "idle" } : { phase: "error" });
     } finally {
-      abortRef.current = null;
+      if (abortRef.current === controller) abortRef.current = null;
     }
-  }, [src, get, name]);
+  }, [src, get, name, slot]);
 
   const cancel = useCallback(() => {
     cancelledRef.current = true;
     abortRef.current?.abort();
   }, []);
 
-  /** 「直接下载」逃生门(iOS blob 异常等不可检测场景):同样点击时签名后交原生下载。 */
-  const direct = useCallback(async () => {
-    // sniff 开时不能绕过魔数走原生 GET，否则 410 JSON 仍会存成 .docx。
-    if (fileCardSniffEnabled()) {
-      await start();
-      return;
-    }
-    const url = await get();
-    if (url) nativeDownload(url, name);
-  }, [get, name, start]);
+  const start = useCallback(() => run(false), [run]);
+  // Direct download still uses a fresh signature and can't bypass magic sniffing.
+  const direct = useCallback(() => run(true), [run]);
 
-  return { state, start, cancel, direct };
+  return { state: slot?.state ?? state, start, cancel: slot?.cancel ?? cancel, direct };
 }

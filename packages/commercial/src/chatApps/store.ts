@@ -64,7 +64,7 @@ export class ChatStore {
       secret: bot.secret,
       challenge: randomBytes(6).toString('hex'),
     })
-    const identity = hash(p + ':' + bot.id)
+    const identity = hash(`${p}:${bot.id}`)
     const client = await this.db.connect()
     try {
       await client.query('BEGIN')
@@ -96,7 +96,8 @@ export class ChatStore {
     agent: string,
     allow: boolean,
     model: string,
-    notify: boolean,
+    notify?: boolean,
+    expected?: { agent: string; model: string; group: boolean },
   ) {
     if (action === 'remove')
       return (
@@ -115,13 +116,35 @@ export class ChatStore {
        agent=CASE WHEN $4='settings' THEN $5 ELSE agent END,
        allow_group=CASE WHEN $4='settings' THEN $6 ELSE allow_group END,
        model=CASE WHEN $4='settings' THEN $7 ELSE model END,
-       notify=CASE WHEN $4='settings' THEN $8 ELSE notify END,
+       notify=CASE WHEN $4='settings' THEN COALESCE($8,notify) ELSE notify END,
        notified_through=CASE WHEN ($4='settings' AND $8 AND NOT notify) OR $4='resume' THEN now() ELSE notified_through END
-       WHERE user_id=$1 AND platform=$2 AND revision=$3 AND verified_at IS NOT NULL`,
-          [uid, p, rev, action, agent, allow, model, notify],
+       WHERE user_id=$1 AND platform=$2 AND revision=$3 AND verified_at IS NOT NULL
+       AND ($9::text IS NULL OR (agent=$9 AND model=$10 AND allow_group=$11))`,
+          [
+            uid,
+            p,
+            rev,
+            action,
+            agent,
+            allow,
+            model,
+            notify,
+            expected?.agent,
+            expected?.model,
+            expected?.group,
+          ],
         )
       ).rowCount === 1
     )
+  }
+  async setNotify(uid: string, p: Platform, revision: string, enabled: boolean) {
+    const result = await this.db.query(
+      `UPDATE personal_chat_apps SET notify=$4,
+        notified_through=CASE WHEN $4 AND NOT notify THEN now() ELSE notified_through END
+        WHERE user_id=$1 AND platform=$2 AND revision=$3 AND verified_at IS NOT NULL`,
+      [uid, p, revision, enabled],
+    )
+    return result.rowCount === 1
   }
   async current(r: Row) {
     return (

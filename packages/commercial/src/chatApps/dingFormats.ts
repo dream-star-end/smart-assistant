@@ -2,6 +2,8 @@ import { extname } from 'node:path'
 import type { dingClient } from '../transport/dingMedia.js'
 import { MediaTooLarge, type OutboundMedia } from './protocol.js'
 
+export class UnsupportedDingFormat extends Error {}
+
 // Read metadata only; do not spawn decoders on the service host. Failed or
 // unsupported metadata takes the same fallback path as an unsupported format.
 function amrMilliseconds(data: Buffer) {
@@ -95,5 +97,5 @@ export async function dingTemplate(
       }
     }
   }
-  throw new Error('unsupported DingTalk media format')
+  throw new UnsupportedDingFormat('unsupported DingTalk media format')
 }

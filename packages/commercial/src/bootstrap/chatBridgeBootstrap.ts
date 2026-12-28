@@ -499,6 +499,7 @@ export function bindDesktopSeedBundle(
 
 export function createCommercialUserChatBridge(deps: {
   channelStates?: UserChatBridgeDeps["channelStates"];
+  channelHealth?: UserChatBridgeDeps["channelHealth"];
   onTaskFinal?: UserChatBridgeDeps["onTaskFinal"];
   env: NodeJS.ProcessEnv;
   cfg: CommercialConfig;
@@ -715,6 +716,7 @@ export function createCommercialUserChatBridge(deps: {
     healthTracker: deps.healthTracker,
     triggerCodexDisableFanout: deps.triggerCodexDisableFanout,
     channelStates: deps.channelStates,
+    channelHealth: deps.channelHealth,
     onTaskFinal: deps.onTaskFinal,
     redis: deps.redis,
     preCheckRedis: deps.preCheckRedis,

@@ -261,6 +261,7 @@ export function createChannelsAndConnectorsModule(args: {
       );
       const { userChatBridge, recoveryDecisionBroadcast } = createCommercialUserChatBridge({
         channelStates: chatApps?.channelStates.bind(chatApps),
+        channelHealth: chatApps?.channelHealth.bind(chatApps),
         onTaskFinal: chatApps?.onTaskFinal.bind(chatApps),
         env,
         cfg,

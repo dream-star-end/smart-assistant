@@ -13,7 +13,7 @@ type Cache = {
   get(key: string): Promise<string | null>
 }
 
-function origin(env: NodeJS.ProcessEnv) {
+export function chatPublicOrigin(env: NodeJS.ProcessEnv) {
   for (const raw of [
     configuredPublicOrigin(env),
     wechatSessionBase('', env),
@@ -29,7 +29,7 @@ function origin(env: NodeJS.ProcessEnv) {
   }
 }
 
-function validPeer(peer: unknown): peer is string {
+export function validChatPeer(peer: unknown): peer is string {
   return (
     typeof peer === 'string' &&
     (/^im[0-9a-f]{28}$/.test(peer) ||
@@ -84,14 +84,14 @@ export function createChatDeliveryLink(
   ctx: { env: NodeJS.ProcessEnv; redis?: Cache },
   verify: typeof verifyClientSessionOwnership = verifyClientSessionOwnership,
 ) {
-  const base = origin(ctx.env)
+  const base = chatPublicOrigin(ctx.env)
   return async (input: { uid: string; peer: string; files: readonly FileRef[] }): Promise<
     string | undefined
   > => {
     const uid = normalizeAssistantCanonicalUid(input.uid)
     const { peer } = input
     const files = cleanFiles(input.files)
-    if (!base || !UID_RE.test(uid) || !validPeer(peer) || !files) return
+    if (!base || !UID_RE.test(uid) || !validChatPeer(peer) || !files) return
     if ((await bounded(verify(peer, MASTER_USER_PREFIX + uid)).catch(() => null)) !== 'owner')
       return
     const session = isAssistantPrimarySessionId(peer) ? undefined : `${base}/s/${peer}`
@@ -121,7 +121,7 @@ export async function readChatDelivery(
   if (!raw) return
   const { peer, files: refs, expiresAt } = JSON.parse(raw) ?? {}
   const files = cleanFiles(refs)
-  if (!validPeer(peer) || !files || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())
+  if (!validChatPeer(peer) || !files || !Number.isSafeInteger(expiresAt) || expiresAt <= Date.now())
     return
   if ((await bounded(verify(peer, MASTER_USER_PREFIX + uid))) !== 'owner') return
   const expiresInMs = expiresAt - Date.now()

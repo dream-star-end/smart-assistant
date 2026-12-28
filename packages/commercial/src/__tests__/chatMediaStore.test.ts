@@ -64,6 +64,23 @@ async function fixture(t: TestContext) {
   return { root, loc, remote, store: createMediaStore({ resolve }) }
 }
 
+test('delayed downloads require the original task completion window even for link-only files', async (t) => {
+  const { loc, store } = await fixture(t)
+  await mkdir(loc.generated)
+  const path = join(loc.generated, report)
+  await writeFile(path, pdf)
+  const st = await lstat(path)
+  const done = Math.ceil(Math.max(st.mtimeMs, st.ctimeMs))
+  assert.deepEqual((await store.open('42', generated(), since, false, done)).content, pdf)
+  await utimes(path, new Date(done + 60000), new Date(done + 60000))
+  for (const linkOnly of [false, true]) {
+    await assert.rejects(
+      store.open('42', generated(), since, linkOnly, done),
+      /changed after completion/,
+    )
+  }
+})
+
 test('Chinese filenames are display metadata only; Office ZIPs, legacy Office and PDF retain their types', async (t) => {
   const { loc, store } = await fixture(t)
   const zip = Buffer.from('504b0304', 'hex')

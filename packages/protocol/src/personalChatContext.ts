@@ -30,6 +30,37 @@ const states = Type.Object(
   { additionalProperties: false },
 )
 
+const probe = Type.Optional(
+  Type.Union([
+    Type.Literal('ok'),
+    Type.Literal('failed'),
+    Type.Literal('limited'),
+    Type.Literal('unsupported'),
+  ]),
+)
+const channel = Type.Optional(
+  Type.Object(
+    {
+      text: probe,
+      receive: probe,
+      send: probe,
+      stream: probe,
+      push: probe,
+    },
+    { additionalProperties: false },
+  ),
+)
+const health = Type.Object(
+  {
+    wechat: channel,
+    qq: channel,
+    wecom: channel,
+    feishu: channel,
+    dingtalk: channel,
+  },
+  { additionalProperties: false },
+)
+
 /** Master-only, turn-local information, never an authorization to send. For a
  * group the channel of origin is all the receiving agent is allowed to know. */
 export const PersonalChatContext = Type.Union([
@@ -39,6 +70,7 @@ export const PersonalChatContext = Type.Union([
       group: Type.Literal(false),
       platform: Type.Optional(platform),
       states,
+      health: Type.Optional(health),
     },
     { additionalProperties: false },
   ),

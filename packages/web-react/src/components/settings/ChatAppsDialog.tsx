@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Copy, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, Copy, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Agent } from "../../lib/agents";
 import type { AuthSession } from "../../lib/types";
@@ -9,13 +9,17 @@ import {
   chatAppsApi,
   type AppBinding,
   type ChatAppList,
+  type ChatNotificationPrefs,
   type ChatPlatform,
   type Step,
 } from "../../lib/api/chatApps";
 import { ApiError } from "../../lib/api/http";
 import { qrDataUrl } from "../../lib/qr";
 import { userFacingError } from "../../lib/userErrorView";
-import { Button, Modal, Switch } from "../ui";
+import { Button, Modal, useConfirm } from "../ui";
+import { BeforePairing, ChannelCheck, hasCapabilityIssue, type Inspection } from "./ChatAppCapabilities";
+import { ChatNotificationSettings, sameRouting } from "./ChatNotificationSettings";
+import { ChatAppControls } from "./ChatAppControls";
 import { ChatAppLogo } from "./ChatAppLogo";
 import { apps, sections, status } from "./chatAppPresentation";
 
@@ -33,7 +37,11 @@ type Props = {
   embedded?: boolean;
 };
 
-export default function ChatAppsDialog({ auth, agents, model, onClose, embedded = false }: Props) {
+export default function ChatAppsDialog(props: Props) {
+  return <ChannelSettings key={props.auth.snapshot().epoch} {...props} />;
+}
+
+function ChannelSettings({ auth, agents, model, onClose, embedded = false }: Props) {
   const [rows, setRows] = useState<AppBinding[]>();
   const [shared, setShared] = useState<ChatAppList["qqShared"]>();
   const [useShared, setUseShared] = useState(false);
@@ -48,7 +56,11 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
   const [manual, setManual] = useState(false);
   const [copied, setCopied] = useState(false);
   const [choice, setChoice] = useState<string>();
-  const [notify, setNotify] = useState<boolean>();
+  const [preferences, setPreferences] = useState<ChatNotificationPrefs>();
+  const [preferencesFailed, setPreferencesFailed] = useState(false);
+  const [draft, setDraft] = useState<{ value: ChatNotificationPrefs; expected: ChatNotificationPrefs }>();
+  const [inspection, setInspection] = useState<Inspection>();
+  const [ask, askDialog] = useConfirm();
   const [group, setGroup] = useState<boolean>();
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
@@ -63,7 +75,9 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
     (n: number) => generation.current === n && auth.snapshot().epoch === epoch,
     [auth, epoch],
   );
-  const sharedBound = p === "qq" && !!shared?.bound;
+  const dirtyBinding = !!row && ((choice ?? row.agent) !== row.agent || (group ?? row.group) !== row.group);
+  const dirtyRouting = !!draft;
+  const waiting = busy || inspection === "pending";
   const showShared = p === "qq" && !!shared && (shared.bound || (shared.available && useShared));
   const canConnect = p && !row && !showShared;
   const bindingChanged = useCallback(
@@ -107,11 +121,12 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
           // Never carry unsaved switches over to a replacement bot.
           setChoice(undefined);
           setGroup(undefined);
-          setNotify(undefined);
+          setInspection(undefined);
           setCopied(false);
+        } else {
+          setInspection((previous) => previous === "pending" ? "done" : previous);
         }
-        setRows(list.items);
-        setShared(list.qqShared);
+        readRows(list);
         const pending = list.items.some(
           (r) =>
             (!p || r.platform === p) &&
@@ -127,6 +142,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
       } catch (e) {
         if (!active()) return;
         setReadError(errorText(e));
+        setInspection((previous) => previous === "pending" ? "failed" : previous);
         if (polls) timer = window.setTimeout(refresh, 10000);
       } finally {
         loading = false;
@@ -186,6 +202,34 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
     },
     [auth, epoch],
   );
+  function readRows(list: ChatAppList) {
+    setRows(list.items);
+    setShared(list.qqShared);
+    setPreferencesFailed(list.preferences === null);
+    if (list.preferences === null) return;
+    setPreferences(list.preferences);
+    setDraft((old) => {
+      if (!old || !list.preferences || sameRouting(old.value, list.preferences)) return undefined;
+      return old;
+    });
+  }
+  function leave(next?: ChatPlatform, closing = false) {
+    if (lock.current) return;
+    const n = generation.current;
+    const finish = () => {
+      if (!current(n)) return;
+      navigate(next);
+      if (closing) onClose?.();
+    };
+    if (!dirtyBinding && !dirtyRouting) return finish();
+    void ask({
+      title: "放弃未保存的修改？",
+      body: "离开后将保留原有设置，已自动保存的提醒开关不会改变。",
+      danger: true,
+      confirmText: "放弃修改",
+      cancelText: "继续编辑",
+    }).then((yes) => { if (yes === true) finish(); });
+  }
   function navigate(next?: ChatPlatform) {
     generation.current++;
     if (scan && p && auth.snapshot().epoch === epoch)
@@ -199,21 +243,39 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
     setConfirm(false);
     setChoice(undefined);
     setGroup(undefined);
-    setNotify(undefined);
+    setDraft(undefined);
+    setInspection(undefined);
     setCopied(false);
     setP(next);
   }
-  async function change(action: string, data: Record<string, unknown> = {}) {
-    if (!p || lock.current || auth.snapshot().epoch !== epoch) return;
+  async function saveSettings(nextModel: string) {
+    if (!row) return;
+    const n = generation.current;
+    if (group && !row.group) {
+      const consent = await ask({
+        title: "允许在群里回复？",
+        body: "仅响应你在群里的 @，群成员将看到助手回复和附件。请勿在群里处理私人资料。",
+        confirmText: "允许并保存",
+      });
+      if (consent !== true || !current(n)) return;
+    }
+    void change("settings", {
+      agent: choice ?? row.agent,
+      group: group ?? row.group,
+      expected: { group: row.group, agent: row.agent, model: row.model },
+      model: nextModel,
+    });
+  }
+  async function change(action: string, data: Record<string, unknown> = {}, target = p) {
+    if (!target || lock.current || auth.snapshot().epoch !== epoch) return;
     const n = ++generation.current;
     lock.current = true;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const result = await chatAppsApi.change(auth, p, action, {
-        model,
-        revision: row?.revision,
+      const result = await chatAppsApi.change(auth, target, action, {
+        ...(action === "preferences" ? {} : { model, revision: row?.revision }),
         ...data,
       });
       if (!current(n)) return;
@@ -223,21 +285,41 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
       }
       const list = await chatAppsApi.list(auth);
       if (!current(n)) return;
-      setRows(list.items);
-      setShared(list.qqShared);
-      if (action === "remove") {
+      setReadError("");
+      readRows(list);
+      const latest = list.items.find((r) => r.platform === target && r.revision === row?.revision);
+      if (row && !latest) {
+        setChoice(undefined);
+        setGroup(undefined);
+        setInspection(undefined);
+      }
+      if (action === "notify" || action === "reminders") {
+        const actual = action === "notify" ? latest?.notify : latest?.qqReminders;
+        if (actual !== data.enabled) setError("提醒设置未确认，请刷新后再试。");
+        else setNotice((action === "notify" ? "任务完成提醒" : "定时任务与提醒") + (actual ? "已开启。" : "已关闭。"));
+      } else if (action === "preferences") {
+        if (list.preferences === null) return;
+        if (!list.preferences || !sameRouting(list.preferences, data.preferences as ChatNotificationPrefs)) {
+          setError("通知偏好未确认，请刷新后再试。");
+        } else {
+          setDraft(undefined);
+          setNotice("通知偏好已保存。");
+        }
+      } else if (action === "remove") {
         setP(undefined);
         setConfirm(false);
         setChoice(undefined);
         setGroup(undefined);
-        setNotify(undefined);
         setManual(false);
         setCopied(false);
       } else if (action === "settings") {
-        setChoice(undefined);
-        setGroup(undefined);
-        setNotify(undefined);
-        setNotice("已保存。新的消息将按这套设置处理。");
+        if (!latest || latest.agent !== data.agent || latest.group !== data.group || latest.model !== data.model) {
+          setError("未能确认最新设置，请刷新后再试。");
+        } else {
+          setChoice(undefined);
+          setGroup(undefined);
+          setNotice("已保存。新的消息将按这套设置处理。");
+        }
       }
     } catch (e) {
       if (current(n)) setError(errorText(e));
@@ -249,10 +331,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
       }
     }
   }
-  const close = () => {
-    navigate();
-    onClose?.();
-  };
+  const close = () => leave(undefined, true);
   const head =
     p && app ? (
       <div className="flex items-center gap-3">
@@ -261,7 +340,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
           variant="ghost"
           disabled={busy}
           aria-label={embedded ? "返回消息渠道" : "返回聊天应用"}
-          onClick={() => navigate()}
+          onClick={() => leave()}
         >
           <ArrowLeft size={17} />
         </Button>
@@ -275,6 +354,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
   const secretName = p === "wecom" ? "Secret" : p === "dingtalk" ? "Client Secret" : "App Secret";
   const body = (
     <div className="space-y-5 text-body text-fg">
+        {askDialog}
         {embedded && p && app && (
           <div className="flex items-center gap-3 border-b border-border/80 pb-3">
             <Button
@@ -282,7 +362,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
               variant="ghost"
               disabled={busy}
               aria-label="返回消息渠道"
-              onClick={() => navigate()}
+              onClick={() => leave()}
             >
               <ArrowLeft size={17} />
             </Button>
@@ -351,6 +431,9 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                                   {status(binding)}
                                 </span>
                                 {binding.verified ? " · " + agentName(binding.agent) : ""}
+                                {binding.verified && hasCapabilityIssue(binding) && (
+                                  <span className="text-warning"> · 部分功能受限</span>
+                                )}
                               </>
                             ) : old ? (
                               shared?.available ? (
@@ -367,7 +450,8 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                           size="sm"
                           aria-label={(manage ? "管理" : "连接") + a.name}
                           variant={manage ? "secondary" : "primary"}
-                          onClick={() => navigate(k)}
+                          disabled={busy}
+                          onClick={() => leave(k)}
                         >
                           {manage ? "管理" : "连接"}
                         </Button>
@@ -377,6 +461,28 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                 </div>
               </section>
             ))}
+            {preferencesFailed && (
+              <div role="alert" className="flex items-center justify-between gap-2 rounded-xl bg-hover p-3 text-meta text-warning">
+                <span>暂时无法读取通知偏好。{draft ? "草稿已保留。" : ""}请重试后再修改。</span>
+                <Button variant="ghost" size="sm" disabled={busy} onClick={() => setRetry((x) => x + 1)}>
+                  重试
+                </Button>
+              </div>
+            )}
+            {preferences && (
+              <ChatNotificationSettings
+                rows={rows}
+                busy={busy || preferencesFailed}
+                preferences={preferences}
+                draft={draft?.value}
+                conflict={!!draft && !sameRouting(draft.expected, preferences)}
+                onEdit={(value) => setDraft((old) => value ? { value, expected: old?.expected ?? preferences } : undefined)}
+                onSave={(target, value) => {
+                  if (draft && !preferencesFailed)
+                    void change("preferences", { preferences: value, expected: draft.expected }, target);
+                }}
+              />
+            )}
             <p className="flex gap-2 text-caption leading-relaxed text-muted">
               <ShieldCheck className="shrink-0" size={16} />
               默认只响应已配对的本人私聊。开启助理同步后，支持的渠道私聊会进入主助理对话。可随时暂停或断开。
@@ -411,6 +517,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
             {row && <h3 className="border-t border-border pt-4 font-medium">专属机器人</h3>}
           </>
         )}
+        {canConnect && p && !scan && <BeforePairing platform={p} />}
         {canConnect && app && !model && (
           <p role="status" className="rounded-xl bg-hover p-4 text-body text-muted">
             请先在对话页选择一个可用模型，再来连接{app.name}。之后可以在这里更换模型。
@@ -582,6 +689,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                 <Button
                   size="sm"
                   variant="ghost"
+                  disabled={waiting}
                   onClick={() => {
                     setRetry((x) => x + 1);
                     setError("");
@@ -595,6 +703,19 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                 <p role="alert" className="text-meta text-warning">
                   {userFacingError(row.error, "暂时未能连接，请检查应用设置。")}
                 </p>
+              )}
+              {row.verified && (
+                <ChannelCheck
+                  row={row}
+                  inspection={inspection}
+                  disabled={waiting}
+                  onCheck={() => {
+                    setInspection("pending");
+                    setRetry((x) => x + 1);
+                    setError("");
+                    setNotice("");
+                  }}
+                />
               )}
               {row.state === "failed" ? (
                 <p className="text-meta text-warning">
@@ -631,142 +752,26 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                 </div>
               ) : (
                 row.verified && (
-                  <>
-                    <div className="space-y-3">
-                      <label className="block space-y-2">
-                        默认助手
-                        <select
-                          className={field}
-                          value={choice ?? row.agent}
-                          onChange={(e) => setChoice(e.target.value)}
-                        >
-                          {agents
-                            .filter((a) => a.ready !== false)
-                            .map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.name}
-                              </option>
-                            ))}
-                        </select>
-                      </label>
-                      <div className="space-y-1 break-words text-meta leading-relaxed text-muted">
-                        <p>使用模型：{row.model}</p>
-                        <p>
-                          回复方式：{app.reply}
-                          {p !== "wechat" && "短回复或平台受限时，直接发送普通消息。"}
-                        </p>
-                        <p>附件：{app.media}</p>
-                        <details className="group">
-                          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-md font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 [&::-webkit-details-marker]:hidden">
-                            附件限制与取回方式
-                            <ChevronDown aria-hidden size={14} className="shrink-0 group-open:rotate-180" />
-                          </summary>
-                          <div className="oc-surface-recessed space-y-2 rounded-xl p-3">
-                            <p>
-                              每条消息最多 5 个附件，合计不超过 50 MB。单张图片上限 10 MB，单条语音上限 20 MB。若平台限制更低，以平台为准。
-                            </p>
-                            <p>{app.mediaTip}</p>
-                            <p>
-                              私聊优先直接发回附件。超限或缺少权限时，请在从简网页会话中上传或下载。
-                            </p>
-                          </div>
-                        </details>
-                      </div>
-                    </div>
-                    {["wecom", "feishu", "dingtalk"].includes(p) && (
-                      <div className="flex items-center gap-4">
-                        <div className="flex-1">
-                          <div>群聊中回复我的 @</div>
-                          <p className="mt-1 text-caption text-muted">
-                            仅本人可发起。群成员都能看到回复和附件，私人资料请用私聊。
-                          </p>
-                        </div>
-                        <Switch
-                          checked={group ?? row.group}
-                          aria-label="群聊中回复我的 @"
-                          onCheckedChange={setGroup}
-                        />
-                      </div>
-                    )}
-                    {p === "qq" &&
-                      shared !== null &&
-                      !(sharedBound && shared?.available) &&
-                      row.qqReminders !== undefined && (
-                        <div className="flex items-center gap-4">
-                          <div className="flex-1">
-                            <div>定时任务与提醒</div>
-                            <p className="mt-1 text-caption leading-relaxed text-muted">
-                              触发定时任务或提醒时，私发到已配对的 QQ。受 QQ 主动消息权限限制。
-                            </p>
-                          </div>
-                          <Switch
-                            aria-label="定时任务与提醒"
-                            disabled={busy}
-                            checked={row.qqReminders}
-                            onCheckedChange={(enabled) => void change("reminders", { enabled })}
-                          />
-                        </div>
-                      )}
-                    <div className="flex items-center gap-4">
-                      <div className="flex-1">
-                        <div>私聊提醒任务完成</div>
-                        <p className="mt-1 text-caption leading-relaxed text-muted">
-                          网页任务超过 30
-                          秒，完成时只提醒本人，不发送内容。受平台主动消息权限和会话有效期限制。
-                        </p>
-                      </div>
-                      <Switch
-                        checked={notify ?? row.notify}
-                        aria-label="私聊提醒任务完成"
-                        onCheckedChange={setNotify}
-                      />
-                    </div>
-                    {(choice !== undefined || group !== undefined || notify !== undefined) && (
-                      <Button
-                        disabled={busy}
-                        variant="secondary"
-                        onClick={() =>
-                          void change("settings", {
-                            agent: choice ?? row.agent,
-                            group: group ?? row.group,
-                            notify: notify ?? row.notify,
-                            model: row.model,
-                          })
-                        }
-                      >
-                        保存设置
-                      </Button>
-                    )}
-                    {model && row.model !== model && (
-                      <Button
-                        variant="ghost"
-                        disabled={busy}
-                        onClick={() =>
-                          void change("settings", {
-                            agent: choice ?? row.agent,
-                            group: group ?? row.group,
-                            notify: notify ?? row.notify,
-                            model,
-                          })
-                        }
-                      >
-                        改用当前模型
-                      </Button>
-                    )}
-                    <div className="oc-surface-recessed rounded-xl p-3 text-meta leading-relaxed text-muted">
-                      在私聊里发送 <code>/ping</code>{" "}
-                      可测试连接，不消耗积分。发送文字后，也可以在从简的会话列表里继续聊。
-                      {row.lastReply && (
-                        <div>最近回复：{new Date(row.lastReply).toLocaleString()}</div>
-                      )}
-                    </div>
-                  </>
+                  <ChatAppControls
+                    row={row}
+                    shared={shared}
+                    agents={agents}
+                    model={model}
+                    busy={waiting}
+                    dirty={dirtyBinding}
+                    choice={choice}
+                    group={group}
+                    onChoice={setChoice}
+                    onGroup={setGroup}
+                    onSave={(nextModel) => void saveSettings(nextModel)}
+                    onToggle={(action,enabled) => void change(action,{enabled})}
+                  />
                 )
               )}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">
                 <Button
                   variant="ghost"
-                  disabled={busy}
+                  disabled={waiting}
                   className="text-danger"
                   onClick={() => setConfirm(true)}
                 >
@@ -776,6 +781,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                   <Button
                     variant="secondary"
                     loading={busy}
+                    disabled={waiting}
                     onClick={() => void change(row.state === "paused" ? "resume" : "pause")}
                   >
                     {row.state === "paused" ? "恢复连接" : "暂停连接"}

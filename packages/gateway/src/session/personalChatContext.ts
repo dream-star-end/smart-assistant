@@ -13,6 +13,14 @@ const mediaNotes = {
   dingtalk: '钉钉群需 @ 并用图文；回传图片、部分 Office/PDF、MP4 等限 20MB，AMR 2MB。',
 }
 
+const features = {
+  text: '文字',
+  receive: '收件',
+  send: '发件',
+  stream: '流式',
+  push: '主动推送',
+} as const
+const outcomes = { ok: '成功', failed: '失败', limited: '受限', unsupported: '不支持' } as const
 const statuses = {
   online: '在线',
   connecting: '连接中',
@@ -35,11 +43,23 @@ export function personalChatSuffix(context: unknown): string {
     return `\n\n<message-channel>本轮来自${source}群聊。仅向群内回复可公开的简短正文，不披露个人渠道或私聊信息，不输出网页控件。仅交付本群本轮请求的公开文件，禁止分享私有链接。${media}</message-channel>`
   }
   const states: string[] = []
+  const details: string[] = []
   for (const key of PERSONAL_CHAT_PLATFORMS) {
     const state = context.states[key]
+    const probes = context.health?.[key]
+    if (state && probes) {
+      const results = (Object.keys(features) as (keyof typeof features)[]).flatMap((feature) => {
+        const value = probes[feature]
+        return value ? [features[feature] + outcomes[value]] : []
+      })
+      if (results.length) details.push(PERSONAL_CHAT_LABELS[key] + ':' + results.join('、'))
+    }
     if (state) states.push(`${PERSONAL_CHAT_LABELS[key]}（${statuses[state]}）`)
   }
   const origin = source ? `来自${source}私聊，请直接回复简短正文，不输出网页控件。` : ''
   const snapshot = states.length ? `${states.join('、')}。在线不代表可主动推送。` : '无。'
-  return `\n\n<message-channel>本轮${origin}个人配对渠道（不含共享机器人）：${snapshot}${media}</message-channel>`
+  const facts = details.length
+    ? '最近观测（未列出的能力未验证，不代表持续可用或获推送授权）：' + details.join('；') + '。'
+    : ''
+  return `\n\n<message-channel>本轮${origin}个人配对渠道（不含共享机器人）：${snapshot}${facts}${media}</message-channel>`
 }

@@ -2,6 +2,7 @@
  * Direct-message-only iLink transport for hosts that own their own pairing,
  * delivery and cursor storage. No gateway binding, workspace or user state.
  */
+import { setTimeout as sleep } from 'node:timers/promises'
 import { canonicalSenderId, toIlinkUserId } from './canonicalSenderId.js'
 import { directContent, type IlinkDirectMedia } from './iLinkDirectMedia.js'
 import {
@@ -67,6 +68,8 @@ export interface IlinkDirectSessionOptions {
 export interface IlinkDirectInbox {
   readonly signal: AbortSignal
   online(): void
+  /** Opt in only when the verified host can queue a conversation itself. */
+  canPipeline?(): boolean
   receive(message: IlinkDirectMessage): Promise<void>
   saveCursor(cursor: string): Promise<void>
 }
@@ -91,47 +94,122 @@ export function createIlinkDirectSession(options: IlinkDirectSessionOptions): Il
       await send(target.senderId, target.contextToken, text)
     },
     async run(inbox) {
-      while (!inbox.signal.aborted) {
-        const response = await getIlinkUpdates(options.botToken, options.cursor ?? '')
-        if (inbox.signal.aborted) return 'stopped'
-        if ([ILINK_SESSION_EXPIRED, 40001, 40014].some(
-          code => response.errcode === code || response.ret === code,
-        )) return 'expired'
-        if (response.ret || response.errcode) throw new Error('ilink failed')
-        inbox.online()
-        for (const message of response.msgs ?? []) {
-          if (
-            typeof message.from_user_id !== 'string' ||
-            !message.context_token ||
-            message.group_id ||
-            message.room_id ||
-            message.from_user_id.endsWith('@im.bot')
-          ) continue
-          const senderId = canonicalSenderId(message.from_user_id)
-          if (!/^[A-Za-z0-9_-]+$/.test(senderId)) continue
-          const contextToken = message.context_token
-          await inbox.receive({
-            id: String(message.seq ?? message.message_id ?? message.client_id ?? ''),
-            senderId,
-            ...directContent(message.item_list, inbox.signal),
-            contextToken,
-            reply: text => send(senderId, contextToken, text),
-            sendMedia: async ({ kind, filename, mimeType, content }, signal) => {
-              const ack = await sendIlinkMedia(options.botToken, senderId, {
-                kind, filename, mimeType, content, contextToken,
-                signal: AbortSignal.any([inbox.signal, signal]),
-              })
-              if (!ack || ack.ret || ack.errcode) throw new Error('iLink media rejected')
-            },
-            typing: directTyping(options, inbox.signal, senderId, contextToken),
-          })
-        }
-        if (response.get_updates_buf && response.get_updates_buf !== options.cursor)
-          await inbox.saveCursor(String(response.get_updates_buf))
-      }
-      return 'stopped'
+      return runInbox(options, inbox, send)
     },
   }
+}
+
+// Poll with a speculative cursor while the previous callback is running.
+// The durable cursor is chained to ALL earlier successful deliveries. At most
+// one long poll may be open; never use read-ahead to bypass the pairing step.
+async function runInbox(
+  options: IlinkDirectSessionOptions,
+  inbox: IlinkDirectInbox,
+  send: (senderId: string, contextToken: string, text: string) => Promise<void>,
+): Promise<'stopped' | 'expired'> {
+  const failed = new AbortController()
+  const signal = AbortSignal.any([inbox.signal, failed.signal])
+  const seen = new Set<string>()
+  let cursor = options.cursor ?? ''
+  let commit = Promise.resolve()
+  let pending = 0
+  function reject(error: unknown) {
+    failed.abort(error)
+  }
+  async function poll() {
+    const response = await getIlinkUpdates(options.botToken, cursor, signal)
+    signal.throwIfAborted()
+    if (
+      [ILINK_SESSION_EXPIRED, 40001, 40014].some(
+        (code) => response.errcode === code || response.ret === code,
+      )
+    )
+      return 'expired'
+    if (response.ret || response.errcode) throw new Error('ilink failed')
+    inbox.online()
+    const next = String(response.get_updates_buf || cursor)
+    const pipeline = !!inbox.canPipeline?.()
+    const deliveries: Promise<void>[] = []
+    for (const message of response.msgs ?? []) {
+      if (
+        !message ||
+        typeof message.from_user_id !== 'string' ||
+        !message.context_token ||
+        message.group_id ||
+        message.room_id ||
+        message.from_user_id.endsWith('@im.bot')
+      )
+        continue
+      const senderId = canonicalSenderId(message.from_user_id)
+      if (!/^[A-Za-z0-9_-]+$/.test(senderId)) continue
+      const contextToken = message.context_token
+      const id = String(message.seq ?? message.message_id ?? message.client_id ?? '')
+      if (pipeline && id) {
+        const key = `${senderId}:${id}`
+        if (seen.has(key)) continue
+        seen.add(key)
+        if (seen.size > 256) seen.delete(seen.values().next().value!)
+      }
+      const delivery = inbox.receive({
+        id,
+        senderId,
+        ...directContent(message.item_list, inbox.signal),
+        contextToken,
+        reply: (text) => send(senderId, contextToken, text),
+        sendMedia: async ({ kind, filename, mimeType, content }, signal) => {
+          const ack = await sendIlinkMedia(options.botToken, senderId, {
+            kind,
+            filename,
+            mimeType,
+            content,
+            contextToken,
+            signal: AbortSignal.any([inbox.signal, signal]),
+          })
+          if (!ack || ack.ret || ack.errcode) throw new Error('iLink media rejected')
+        },
+        typing: directTyping(options, inbox.signal, senderId, contextToken),
+      })
+      if (!pipeline) await delivery
+      else deliveries.push(delivery.catch(reject))
+      signal.throwIfAborted()
+    }
+    const advanced = next !== cursor
+    cursor = next
+    if (advanced || deliveries.length) {
+      pending++
+      commit = Promise.all([commit, ...deliveries])
+        .then(async () => {
+          if (advanced && !signal.aborted) await inbox.saveCursor(next)
+        })
+        .catch(reject)
+        .finally(() => {
+          pending--
+        })
+    }
+    if (!pipeline || !advanced || pending >= 8) await commit
+    return deliveries.length || (!pipeline && response.msgs?.length) ? 'received' : 'idle'
+  }
+  let result: 'stopped' | 'expired' = 'stopped'
+  try {
+    while (!signal.aborted) {
+      const start = Date.now()
+      const state = await poll()
+      if (state === 'expired') {
+        result = 'expired'
+        break
+      }
+      // Guard against a provider returning consecutive empty bodies or
+      // echoing the same batch instead of holding the long poll.
+      const remaining = (state === 'idle' ? 600 : 80) - (Date.now() - start)
+      if (remaining > 0 && !signal.aborted) await sleep(remaining, undefined, { signal })
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error
+  } finally {
+    if (!inbox.signal.aborted) await commit
+  }
+  failed.signal.throwIfAborted()
+  return result
 }
 
 // Do not request a ticket until the host accepts the DM. A ticket belongs to
