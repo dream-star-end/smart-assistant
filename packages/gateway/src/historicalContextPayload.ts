@@ -1,7 +1,20 @@
 import { attachHistoricalRemoteImagesToPayload } from './remotePool/remoteInboundMultimodal.js'
-import { buildHistoricalContextPrompt } from './contracts/replayHistory.js'
+import { buildHistoricalContextPrompt as renderHistory } from './contracts/replayHistory.js'
+import { contextFeature } from './settings/contextGovernance.js'
 
-export { buildHistoricalContextPrompt }
+/** Only synthetic replay and its overflow retries opt in; native threads and
+ * the persisted model sidecar never consume this projection. */
+export function buildHistoricalContextPrompt(
+  messages: unknown[],
+  currentUserText: string,
+  maxHistoryChars?: number,
+  maxPromptBytes?: number,
+  includeCurrentUserText = true,
+): string | null {
+  return renderHistory(messages, currentUserText, maxHistoryChars, maxPromptBytes, includeCurrentUserText, {
+    foldRepeatedToolOutputs: contextFeature('toolReplay'),
+  })
+}
 
 export type HistoricalTurnInput = string | Array<{ type: string; [key: string]: unknown }>
 

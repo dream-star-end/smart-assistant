@@ -1,3 +1,5 @@
+import { contextFeature } from './settings/contextGovernance.js'
+import { promptAmounts, promptPrefix } from './contracts/contextAccounting.js'
 /**
  * OCV5-755: keep a session's platform prompt byte-identical across CCB respawns.
  *
@@ -70,9 +72,9 @@ export function recordPromptFreezeEvalEvent(args: {
     decision: promptFreezeEvalDecision(args.outcome),
     reason: args.outcome.decision,
     changedSlots: args.outcome.changedSlots,
-    staticPrefixSha256: args.outcome.chosen.contentSha256,
-    totalBytes: chosenBytes,
-    tokensEstimate: Math.ceil(chosenBytes / 4),
+    ...(contextFeature('accounting')
+      ? { ...promptAmounts(args.outcome.chosen.content), staticPrefixSha256: promptPrefix(args.outcome.chosen.content).staticPrefixSha256 }
+      : { staticPrefixSha256: args.outcome.chosen.contentSha256, totalBytes: chosenBytes, tokensEstimate: Math.ceil(chosenBytes / 4) }),
   })
 }
 
@@ -370,6 +372,33 @@ export function decidePromptFreeze(input: {
   return 'reuse'
 }
 
+/** A changed authority must not resurrect a previously chosen snapshot.
+ * Ignore volatile ENV, personal index churn and collaborator sort order.
+ * Explicit inputs (including caller permissions) still key the root. */
+function withProjectionRevision(intent: string, fresh: FrozenPromptBuild): string {
+  const refresh = contextFeature('freezeRefresh')
+  const guide = contextFeature('compactGuide')
+  const claims = contextFeature('toolClaims')
+  const state = contextFeature('projectState')
+  if (!refresh && !guide && !claims && !state) return intent
+  const protectedSlots: [string, string][] = []
+  for (const slot of fresh.applied) {
+    if (refresh && slot.name === 'SKILLS' && slot.meta?.authority_sha256) {
+      protectedSlots.push([slot.name, slot.meta.authority_sha256])
+    } else if (refresh && slot.name === 'PROJECT_MEMORY' && slot.meta?.state_sha256) {
+      protectedSlots.push([slot.name, slot.meta.state_sha256])
+    } else if (refresh && (slot.name === 'USER' || slot.name === 'TOOLS')) {
+      protectedSlots.push([slot.name, slot.sha256])
+    } else if ((refresh || guide) && slot.name === 'AGENTS' && slot.meta?.static_sha256) {
+      protectedSlots.push([slot.name, slot.meta.static_sha256])
+    }
+  }
+  return sha256(JSON.stringify([
+    intent, 'projection-v1', refresh, guide, claims, state, protectedSlots,
+    refresh ? fresh.frozenProjectContext ?? null : null,
+  ]))
+}
+
 /** Slot names whose content differs between two builds (added/removed included). */
 export function changedPromptSlots(
   before: readonly PromptSlotApplied[],
@@ -423,7 +452,8 @@ export function applyPromptFreeze(input: {
   // Management edits and explicit denials are changes of intent, unlike
   // ordinary index drift. Never revive a pre-pause prompt on respawn.
   const salt = memoryPromptCacheSalt(input.sessionKey.split(':')[1] ?? '', input.sessionKey)
-  const inputsKey = salt ? sha256(input.inputsKey + salt) : input.inputsKey
+  const intentKey = salt ? sha256(input.inputsKey + salt) : input.inputsKey
+  const inputsKey = withProjectionRevision(intentKey, input.fresh)
   const stored = readFrozenPrompt(input.home, input.sessionKey)
   const decision = decidePromptFreeze({
     record: stored?.record,

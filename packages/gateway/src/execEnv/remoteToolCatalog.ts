@@ -4,6 +4,8 @@
  * so `remote-driver-v4` shares the canonical Box alias contract with zero subdomain crossings.
  */
 import { createHash } from 'node:crypto'
+import { compactSkillsHint, mapProjectIndex } from '../contracts/promptBudgetSections.js'
+import { contextFeature } from '../settings/contextGovernance.js'
 
 export interface Cc5HostTool {
   name: string
@@ -158,7 +160,7 @@ function trimSectionIndexBody(section: string, heading: string, targetBytes: num
   return kept.length > 0 ? `${prefix}\n\n${heading}\n\n${kept.join('\n')}${suffix}` : prefix
 }
 
-function stripSectionAssets(section: string): string {
+function stripSectionAssets(section: string, canSearch: boolean): string {
   const startMarker = '<!-- oc-project-assets:start -->'
   const endMarker = '<!-- oc-project-assets:end -->'
   const start = section.indexOf(startMarker)
@@ -166,7 +168,9 @@ function stripSectionAssets(section: string): string {
   if (start < 0 || end <= start) return section
   const before = section.slice(0, start).trimEnd()
   const after = section.slice(end + endMarker.length).trimStart()
-  const note = '（项目参考资料索引已因远端提示预算折叠，请调用 `project_search` 或读取项目目录。）'
+  const note = canSearch
+    ? '（项目参考资料索引已因远端提示预算折叠，请调用 `project_search` 或读取项目目录。）'
+    : '（项目参考资料索引已因远端提示预算折叠，按需查阅本项目内可访问的文件。）'
   return [before, note, after].filter(Boolean).join('\n\n')
 }
 
@@ -215,13 +219,15 @@ function shrinkMemorySection(section: string): string {
   return section
 }
 
-function dropIndexBodySection(section: string): string {
+function dropIndexBodySection(section: string, protectState: boolean): string {
   if (section.startsWith('## 当前索引')) return ''
   if (section.startsWith('# Memory') && section.includes('## 当前索引')) {
     return section.slice(0, section.indexOf('## 当前索引')).trimEnd()
   }
   if (section.startsWith('# PROJECT MEMORY') && section.includes('## 项目索引')) {
-    return section.slice(0, section.indexOf('## 项目索引')).trimEnd()
+    return protectState
+      ? mapProjectIndex(section, () => '')
+      : section.slice(0, section.indexOf('## 项目索引')).trimEnd()
   }
   return section
 }
@@ -239,25 +245,35 @@ function trimSoulSection(section: string, excessBytes: number): string {
  * Trims low-priority dynamic sections (SKILLS -> MEMORY index -> PROJECT_MEMORY index
  * -> PROJECT assets -> AGENTS dynamic -> SOUL) before falling back to utf8Head.
  */
-function fitRemotePlatformPrompt(platformPrompt: string, room: number): string {
+function fitRemotePlatformPrompt(platformPrompt: string, room: number, catalog: Cc5ToolCatalog): string {
   if (Buffer.byteLength(platformPrompt, 'utf8') <= room) return platformPrompt
-  if (!platformPrompt.includes(PROMPT_SECTION_SEPARATOR)) return utf8Head(platformPrompt, room)
+  const protectState = contextFeature('projectState')
+  if (!platformPrompt.includes(PROMPT_SECTION_SEPARATOR) &&
+      !(protectState && platformPrompt.startsWith('# PROJECT MEMORY'))) {
+    return utf8Head(platformPrompt, room)
+  }
   const sections = platformPrompt.split(PROMPT_SECTION_SEPARATOR)
+  const tools = contextFeature('toolClaims') ? new Set(Object.values(catalog.clientNameByRemoteName)) : null
+  const hasTool = (name: string) =>
+    !tools || tools.has(name) || tools.has(`mcp__openclaude-memory__${name}`)
+  const compactSkills = compactSkillsHint(hasTool, REMOTE_SKILLS_COMPACT)
 
-  applySectionTrimPass(sections, room, (s) => (s.startsWith('# Skills') ? REMOTE_SKILLS_COMPACT : s))
+  applySectionTrimPass(sections, room, (s) => (s.startsWith('# Skills') ? compactSkills : s))
   applySectionTrimPass(sections, room, (s) => shrinkMemorySection(s))
   applySectionTrimPass(sections, room, (s) => {
     if (!s.startsWith('# PROJECT MEMORY') || !s.includes('## 项目索引')) return s
-    return trimSectionIndexBody(s, '## 项目索引', Math.max(256, Math.floor(Buffer.byteLength(s, 'utf8') / 2)))
+    const halve = (index: string) =>
+      trimSectionIndexBody(index, '## 项目索引', Math.max(256, Math.floor(Buffer.byteLength(index) / 2)))
+    return protectState ? mapProjectIndex(s, halve) : halve(s)
   })
   applySectionTrimPass(sections, room, (s) =>
-    s.startsWith('# PROJECT INSTRUCTIONS') ? stripSectionAssets(s) : s,
+    s.startsWith('# PROJECT INSTRUCTIONS') ? stripSectionAssets(s, hasTool('project_search')) : s,
   )
   applySectionTrimPass(sections, room, (s) => {
     if (s.startsWith('## 多 Agent 协作') || s.startsWith('## 委派可用型号')) return ''
     return s.startsWith('# Platform capabilities') ? stripAgentsDynamic(s) : s
   })
-  applySectionTrimPass(sections, room, (s) => dropIndexBodySection(s))
+  applySectionTrimPass(sections, room, (s) => dropIndexBodySection(s, protectState))
   applySectionTrimPass(sections, room, (s, excess) => trimSoulSection(s, excess))
 
   const candidate = joinSections(sections)
@@ -274,5 +290,5 @@ export function cc5RemotePrompt(
   const notice = cc5ToolNamingNotice(catalog, cwd)
   const room = maxBytes - Buffer.byteLength(notice) - 2
   requireCatalog(room > 0 && !platformPrompt.includes('\0') && !notice.includes('\0'))
-  return `${fitRemotePlatformPrompt(platformPrompt, room)}\n\n${notice}`
+  return `${fitRemotePlatformPrompt(platformPrompt, room, catalog)}\n\n${notice}`
 }

@@ -1,3 +1,5 @@
+import { contextFeature } from '../settings/contextGovernance.js'
+import { promptAmounts, promptPrefix } from '../contracts/contextAccounting.js'
 import { antigravityCliBin } from '../settings/toolProcesses.js'
 import { denyNativeAtDepth } from './nativeAdmission.js'
 import { renewAntigravityRouteLeaseDetailed } from './antigravityRouteRenewal.js'
@@ -436,8 +438,9 @@ export class AntigravityAdapter extends EventEmitter implements EngineAdapter {
       traceId: ctx.params.traceId, engine: this.engineId, model: this.currentModel,
       decision: decisionKind, reason: elideDecision.reason,
       ...(changedSlots.length > 0 ? { changedSlots } : {}),
-      ...(composed.contentSha256 ? { staticPrefixSha256: composed.contentSha256 } : {}),
-      totalBytes: composed.totalBytes, tokensEstimate: Math.ceil(composed.totalBytes / 4),
+      ...(contextFeature('accounting')
+        ? { ...promptAmounts(composed.content), staticPrefixSha256: promptPrefix(composed.content).staticPrefixSha256 }
+        : { staticPrefixSha256: composed.contentSha256 ?? undefined, totalBytes: composed.totalBytes, tokensEstimate: Math.ceil(composed.totalBytes / 4) }),
     })
     const stdinLine = (input: string): string =>
       `${JSON.stringify({

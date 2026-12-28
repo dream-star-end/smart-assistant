@@ -158,6 +158,12 @@ export function buildAntigravitySlotHashes(
 ): Record<string, string> {
   const hashes: Record<string, string> = {}
   for (const slot of args.applied) {
+    if (slot.name === 'SKILLS' && slot.meta?.authority_sha256) {
+      hashes.SKILL_AUTHORITY = slot.meta.authority_sha256
+    }
+    if (slot.name === 'PROJECT_MEMORY' && slot.meta?.state_sha256) {
+      hashes.PROJECT_STATE = slot.meta.state_sha256
+    }
     if (!INSTRUCTION_SLOT_NAMES.has(slot.name)) continue
     if (slot.name === 'AGENTS') {
       const staticSha = args.agentsStaticFingerprint ?? slot.meta?.static_sha256
@@ -218,6 +224,8 @@ function diffSlotHashes(
 }
 
 export function buildAntigravityPromptInputsKey(args: AntigravityPromptInputsKeyArgs): string {
+  const authority = args.applied.find(s => s.name === 'SKILLS')?.meta?.authority_sha256
+  const state = args.applied.find(s => s.name === 'PROJECT_MEMORY')?.meta?.state_sha256
   const instructionSlots = args.applied
     .filter((slot) => INSTRUCTION_SLOT_NAMES.has(slot.name))
     .map((slot) => {
@@ -252,6 +260,8 @@ export function buildAntigravityPromptInputsKey(args: AntigravityPromptInputsKey
       args.promptPolicyFingerprint ?? null,
       args.frozenProjectContext ?? null,
       instructionSlots,
+      ...(state ? [['PROJECT_STATE', state]] : []),
+      ...(authority ? [['SKILL_AUTHORITY', authority]] : []),
       args.memoryInstructionsFingerprint ?? null,
     ]),
   )

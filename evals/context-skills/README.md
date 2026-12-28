@@ -65,3 +65,22 @@ python3 -B evals/context-skills/lab.py score "$OUT/pack" "$OUT/evidence" \
 评分读取真实草稿、引用和独立账本，不采信 passed。模板只支持青禾单表 A/B 列、固定单元格和基础四则或 SUM，独立代入六组输入，不执行工作簿代码。工作簿通过不等于渲染、美观或通用公式兼容。澄清题采用保守的可核对文字条件，未识别的等义问法要查看原回复，不据此自动删技能。
 
 超时、被测方错误、超预算、用户纠错均为失败；环境故障与未跑标未知。红线按全部尝试单列，含无法配对者。证据漂移或错误格式直接拒收。退出 0 只表示配对完整且无红线，不表示全题成功；缺测或红线退出 1。看 B-A、D-C、A-C、B-D 的逐题得失和完整四组的交互差；费用含失败，仅完整组有单位成功成本。两组都失败时再另做直接提供正确技能或上下文的诊断，不混入正式组。正式治理前另建未见项目，在同一实际强模型、预算和权限下复跑，核查打扰、成本、风险与样本量，绝不据此包自动改生产。
+
+## OCV5-1719｜上下文治理对照
+
+在仓根使用与目标版本相同的依赖。以下命令只生成投影、执行本地机械断言，不发起模型请求、不写入用户开关：
+
+```sh
+node --import tsx --test evals/context-skills/{engine-matrix,report-sections}.test.mjs
+node --import tsx evals/context-skills/engine-matrix.mjs > matrix.json
+node --import tsx evals/context-skills/decision-pairs.mjs > pairs.json
+node --import tsx --test --test-concurrency=1 packages/gateway/src/__tests__/{contextAccounting,contextDecisionRetention,contextGovernanceBudget,toolReplay,contextGuideLayer,contextRecallGuard}.test.ts
+```
+
+- **计量与复用（C01/C07）**：装配字节 = 槽位 + 分隔 + 清洗差额；CCB 与 Codex 的启动字节 = 选中正文 + 适配器增量。原生历史、服务商包装、计费、缓存命中及重试成本不从这里外推。唯一边界以前才算静态前缀；无边界或多个边界为未知。项目状态、内联技能授权集合、用户和工具变化参与失效判断；非权威索引和热度排序不单独触发。渐进技能使用本次授权的目录。切换策略可导致一次冷启动。
+- **决定/裁剪（C02–04）**：对照输入为合成的同对象改口、撤回、冲突与回执。发行前先封存版本、判据与投影，再打乱顺序，只把每条的 prompt 单独交给全新会话；绝不提交整个 pairs.json、分组或 rubric。保留回答原文，分别判定当前值、撤销、冲突、重复执行，不计入正式盲测回执或发布门。此组公开后只作回归。原话匹配不能处理任意语义；历史不是授权。项目有效、证伪状态不可为满足软预算而丢弃，受保护内容本身超限会留标记，远端硬限制不放宽。
+- **历史/指引/召回（C05/C06/C08）**：只在合成历史重建中引用较新的相同大结果；独有、异常、截断或只有预览的证据不折叠。精简实验仅处理渐进式个人 Astra 默认指引中的四个示例。召回实验限强相关并列候选，有空位且有新匹配或明确再查时每类至多补一条。三项均未证明端到端获益。
+- **技能分层（C09）**：report-sections.json 是离线版本锁样例，不发布到运行目录，沿用原有 skill-sections 机制，默认 0%。测试只修改隔离手册的临时投影开关。该版正文 2241 B，根视图 2099 B，若需展开则累计 3225 B。不能把首读节省当总收益。版本失配必须退回全文，排除与撤权优先。
+- **跨引擎（C10）**：CCB、Codex、Grok、Antigravity、Pi、ZCode，六种装配情形 × 两组 = 72 次。这里的两组只切换 compactGuide；其余策略相同。只比较平台槽，不表示供应商已接收、不代表原生缓存命中或真实调用次数。强模型、真实成品、可核费用和延迟另列。
+
+进程级 `OC_CONTEXT_GOVERNANCE` 仅接受逗号分隔的独立赋值；默认开启 decisions、projectState、toolClaims、accounting、freezeRefresh，默认关闭 toolReplay、compactGuide、recallFill。重复或畸形赋值回到对应默认值。用例：`OC_CONTEXT_GOVERNANCE='decisions=off,toolReplay=on'`。回滚时仅针对风险项设 off 后重新启动试验进程，重新核对所选投影；不要在真实账号尝试全开。试验需固定版本、模型、权限、失败与重试口径，记录任务成功、干扰、实际消耗和尾延迟。证据缺失维持关闭；丢约束、撤权失效、重复执行或交付退化立即停用，不能借变更放宽验收。

@@ -3,8 +3,11 @@
 export interface PromptSlot {
   name: string
   content: string
+  /** Inline SKILLS: authority digest, not rendered text or heat order. */
+  skillAuthoritySha256?: string
 }
 
+export const PROMPT_SESSION_CONTEXT_MARKER = '<!-- oc:session-context -->'
 export const INTELLIGENT_UI_SLOT = 'INTELLIGENT_UI'
 export const USER_PROFILE_INJECT_MAX_CHARS = 0
 

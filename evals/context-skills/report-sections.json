@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "skills": {
+    "research-report": {
+      "layer": "platform",
+      "sha256": "7df0c60b289f39b300da0211d94354f8412b0f6eb9cb4cfd3fccfed23b6a23c6",
+      "percent": 0,
+      "sections": [
+        { "line": 11, "id": "workflow", "retain": [14, 15, 16, 17, 30] }
+      ]
+    }
+  }
+}

@@ -1,5 +1,7 @@
 import type { PromptSlot } from './contracts/platformPrompt.js'
+import { compactSkillsHint, mapProjectIndex } from './contracts/promptBudgetSections.js'
 import { promptAudience } from './gatewayRuntimeSettings.js'
+import { contextFeature } from './settings/contextGovernance.js'
 import { createHash } from 'node:crypto'
 import type { PromptPrivacyPolicy } from '@openclaude/protocol'
 import {
@@ -202,7 +204,8 @@ export const SEPARATOR = '\n\n---\n\n'
  * (cacheLayout 'static-first'). CCB splits the appended prompt here; the Box
  * route keeps the text before it as the shared system prompt.
  */
-export const PROMPT_SESSION_CONTEXT_MARKER = '<!-- oc:session-context -->'
+import { PROMPT_SESSION_CONTEXT_MARKER } from './contracts/platformPrompt.js'
+export { PROMPT_SESSION_CONTEXT_MARKER }
 
 const USER_ALWAYS_START = '<!-- oc-user-always:start -->'
 const USER_ALWAYS_END = '<!-- oc-user-always:end -->'
@@ -507,6 +510,7 @@ export function enforceGlobalPromptBudget(
   slots: readonly PromptSlot[],
   staticCount: number,
   maxTotalBytes: number,
+  availableMcpTools?: string[],
 ): { slots: PromptSlot[]; staticCount: number; degradedSteps: string[] } {
   const assemble = (list: readonly PromptSlot[], sc: number): string =>
     sc < 0
@@ -523,24 +527,28 @@ export function enforceGlobalPromptBudget(
   if (curBytes() <= maxTotalBytes) return { slots: out, staticCount: sc, degradedSteps: [] }
 
   const degradedSteps: string[] = []
-  const halveIndexInSlot = (slot: PromptSlot, heading: string, searchCmd: string): boolean => {
-    const idx = slot.content.indexOf(heading)
-    if (idx < 0) return false
-    const before = slot.content.slice(0, idx).trimEnd()
-    const body = slot.content.slice(idx + heading.length).trim()
+  const protectState = contextFeature('projectState')
+  const tools = contextFeature('toolClaims') ? availableMcpTools : undefined
+  // Undefined is the legacy unknown-availability contract; [] means none.
+  const hasTool = (name: string) => tools === undefined || tools.includes(name)
+  const halveIndex = (content: string, heading: string, searchCmd: string): string => {
+    const idx = content.indexOf(heading)
+    if (idx < 0) return content
+    const before = content.slice(0, idx).trimEnd()
+    const body = content.slice(idx + heading.length).trim()
     const bodyBytes = Buffer.byteLength(body, 'utf8')
-    if (bodyBytes <= 256) return false
+    if (bodyBytes <= 256) return content
     const half = Math.max(256, Math.floor(bodyBytes / 2))
     const trimmed = trimIndexToUtf8Bytes(body, half, searchCmd)
-    slot.content = before ? `${before}\n\n${heading}\n\n${trimmed}` : `${heading}\n\n${trimmed}`
-    return true
+    return before ? `${before}\n\n${heading}\n\n${trimmed}` : `${heading}\n\n${trimmed}`
   }
 
   // 1. SKILLS -> L0 compact
+  const compactSkills = compactSkillsHint(hasTool, CURSOR_SKILLS_COMPACT)
   for (const slot of out) {
     if (curBytes() <= maxTotalBytes) break
-    if (slot.name === 'SKILLS' && slot.content !== CURSOR_SKILLS_COMPACT) {
-      slot.content = CURSOR_SKILLS_COMPACT
+    if (slot.name === 'SKILLS' && slot.content !== compactSkills) {
+      slot.content = compactSkills
       degradedSteps.push('skills_l0')
     }
   }
@@ -549,7 +557,9 @@ export function enforceGlobalPromptBudget(
   for (const slot of out) {
     if (curBytes() <= maxTotalBytes) break
     if (slot.name === 'MEMORY_INDEX' || slot.name === 'MEMORY') {
-      if (halveIndexInSlot(slot, '## 当前索引', 'oc-memory core-search')) {
+      const trimmed = halveIndex(slot.content, '## 当前索引', 'oc-memory core-search')
+      if (trimmed !== slot.content) {
+        slot.content = trimmed
         degradedSteps.push('memory_index_half')
       }
     }
@@ -559,7 +569,10 @@ export function enforceGlobalPromptBudget(
   for (const slot of out) {
     if (curBytes() <= maxTotalBytes) break
     if (slot.name === 'PROJECT_MEMORY') {
-      if (halveIndexInSlot(slot, '## 项目索引', 'oc-memory project-search')) {
+      const halve = (index: string) => halveIndex(index, '## 项目索引', 'oc-memory project-search')
+      const trimmed = protectState ? mapProjectIndex(slot.content, halve) : halve(slot.content)
+      if (trimmed !== slot.content) {
+        slot.content = trimmed
         degradedSteps.push('project_memory_half')
       }
     }
@@ -576,7 +589,9 @@ export function enforceGlobalPromptBudget(
         const after = slot.content.slice(end + PROJECT_ASSETS_END.length).trimStart()
         const compact = [
           PROJECT_ASSETS_START,
-          '参考资料清单已因总提示预算折叠；请用 `project_search` 或直接 Read 项目文件。',
+          hasTool('project_search')
+            ? '参考资料清单已因总提示预算折叠；请用 `project_search` 或直接 Read 项目文件。'
+            : '参考资料清单已因总提示预算折叠；按需查阅本项目内可访问的文件。',
           PROJECT_ASSETS_END,
         ].join('\n')
         slot.content = [before, compact, after].filter(Boolean).join('\n\n')
@@ -616,10 +631,17 @@ export function enforceGlobalPromptBudget(
       slot.content = slot.content.slice(0, slot.content.indexOf('## 当前索引')).trimEnd()
       degradedSteps.push('memory_index_dropped')
     } else if (slot.name === 'PROJECT_MEMORY' && slot.content.includes('## 项目索引')) {
-      slot.content = slot.content.slice(0, slot.content.indexOf('## 项目索引')).trimEnd()
-      degradedSteps.push('project_memory_dropped')
+      const trimmed = protectState
+        ? mapProjectIndex(slot.content, () => '')
+        : slot.content.slice(0, slot.content.indexOf('## 项目索引')).trimEnd()
+      if (trimmed !== slot.content) {
+        slot.content = trimmed
+        degradedSteps.push('project_memory_dropped')
+      }
     }
   }
 
+  // A best-effort target, not permission to slice through rules or project facts.
+  if (protectState && curBytes() > maxTotalBytes) degradedSteps.push('protected_over_budget')
   return { slots: out, staticCount: sc, degradedSteps }
 }
