@@ -121,7 +121,7 @@
     "packages/gateway/src/containerPreview.ts": 1756,
     "packages/gateway/src/delegateCallbacks.ts": 995,
     "packages/gateway/src/delegateDurable.ts": 1003,
-    "packages/gateway/src/delegateInflightSurface.ts": 1657,
+    "packages/gateway/src/delegateInflightSurface.ts": 1620,
     "packages/gateway/src/engine/antigravityPlatform.ts": 915,
     "packages/gateway/src/engine/antigravitySwarmTelemetry.ts": 830,
     "packages/gateway/src/engine/ccbAdapter.ts": 1035,
