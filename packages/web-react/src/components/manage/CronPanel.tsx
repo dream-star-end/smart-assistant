@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import { CalendarCheck, ChevronRight, Clock, History, Play, Plus, RotateCcw, X } from "lucide-react";
 import { type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiErrorMessage } from "../../lib/api";
@@ -286,7 +287,7 @@ export function CronPanel({
           lastRunFinishedAt: new Date(run.finishedAt).toISOString(),
         });
         if (run.status === "failed") {
-          toast(`试跑「${name}」失败：${run.error || "请查看执行记录"}`, "error");
+          toast(`试跑「${name}」失败：${userFacingError(run.error, "请查看执行记录")}`, "error");
         } else if (run.status === "silent") {
           toast(`试跑「${name}」完成（无新内容需推送）`, "success");
         } else {
@@ -294,7 +295,7 @@ export function CronPanel({
         }
         void reconcile();
       } catch (e) {
-        if (mounted.current) toast(apiErrorMessage(e, "立即试跑失败"), "error");
+        if (mounted.current) toast(apiErrorMessage(e, "立即试跑失败", "toast"), "error");
       } finally {
         if (mounted.current) setRunningIds((cur) => cur.filter((x) => x !== job.id));
       }
@@ -317,7 +318,7 @@ export function CronPanel({
         void reconcile();
       } catch (e) {
         patchJob(job.id, { enabled: job.enabled, nextRunAt: job.nextRunAt });
-        toast(apiErrorMessage(e, "操作失败"), "error");
+        toast(apiErrorMessage(e, "操作失败", "toast"), "error");
       } finally {
         if (mounted.current) markPending(job.id, false);
       }
@@ -344,7 +345,7 @@ export function CronPanel({
         setEditingId((cur) => (cur === job.id ? null : cur));
         toast(`已删除「${name}」`, "success");
       } catch (e) {
-        toast(apiErrorMessage(e, "删除失败"), "error");
+        toast(apiErrorMessage(e, "删除失败", "toast"), "error");
       } finally {
         if (mounted.current) markPending(job.id, false);
       }

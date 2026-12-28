@@ -58,5 +58,8 @@ describe('studio format (OCV5-593)', () => {
     expect(workflowFailureText('FLOW_POOL_UNCERTAIN: provider debug')).toContain('不要重复提交')
     expect(workflowFailureText('IMAGE_REQUEST_IN_PROGRESS: another Image 2 request is already running')).toContain('避免重复提交')
     expect(workflowFailureText('IMAGE_CONCURRENCY_LIMIT')).toContain('并发上限')
+    expect(workflowFailureText('WORKFLOW_NODE_FAILED: ECONNRESET /opt/worker')).toBe(workflowFailureText())
+    expect(workflowFailureText('WORKFLOW_NODE_FAILED: 请先上传参考图。')).toBe('请先上传参考图。')
+    expect(workflowFailureText('FLOW_CLI_EXIT_3: Google Flow 需要验证账号。')).toBe('Google Flow 需要验证账号。')
   })
 })

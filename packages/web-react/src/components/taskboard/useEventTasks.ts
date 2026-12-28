@@ -437,7 +437,7 @@ export function useEventTasks({
         toast(next ? `已启用「${name}」` : `已暂停「${name}」`, "success");
       } catch (e) {
         patchWebhook(wh.id, { enabled: wh.enabled });
-        toast(apiErrorMessage(e, "更新触发器状态失败"), "error");
+        toast(apiErrorMessage(e, "更新触发器状态失败", "toast"), "error");
       } finally {
         if (mounted.current) markPending(wh.id, false);
       }
@@ -467,7 +467,7 @@ export function useEventTasks({
           void loadWebhookLogs(wh.id);
         }
       } catch (e) {
-        toast(apiErrorMessage(e, "发送测试事件失败"), "error");
+        toast(apiErrorMessage(e, "发送测试事件失败", "toast"), "error");
       } finally {
         if (mounted.current) markTesting(wh.id, false);
       }
@@ -512,7 +512,7 @@ export function useEventTasks({
         setExpandedExampleId((cur) => (cur === wh.id ? null : cur));
         toast(`已删除「${name}」`, "success");
       } catch (e) {
-        toast(apiErrorMessage(e, "删除触发器失败"), "error");
+        toast(apiErrorMessage(e, "删除触发器失败", "toast"), "error");
       } finally {
         if (mounted.current) markPending(wh.id, false);
       }

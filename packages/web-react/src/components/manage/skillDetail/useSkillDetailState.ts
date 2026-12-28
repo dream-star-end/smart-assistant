@@ -350,7 +350,7 @@ export function useSkillDetailState({
         toast(checked ? `已启用技能「${title}」` : `已停用技能「${title}」`, "success");
       } catch (e) {
         setAgentIds(prevIds);
-        toast(apiErrorMessage(e, checked ? "启用失败" : "停用失败"), "error");
+        toast(apiErrorMessage(e, checked ? "启用失败" : "停用失败", "toast"), "error");
       } finally {
         setToggling(false);
       }
@@ -380,7 +380,7 @@ export function useSkillDetailState({
         toast("已更新适用专家范围", "success");
       } catch (e) {
         setAgentIds(prevIds);
-        toast(apiErrorMessage(e, "更新适用专家失败"), "error");
+        toast(apiErrorMessage(e, "更新适用专家失败", "toast"), "error");
       } finally {
         setSavingScope(false);
       }
@@ -439,7 +439,7 @@ export function useSkillDetailState({
           : undefined,
       );
     } catch (e) {
-      toast(apiErrorMessage(e, "安装技能失败"), "error");
+      toast(apiErrorMessage(e, "安装技能失败", "toast"), "error");
     } finally {
       setInstalling(false);
     }
@@ -501,7 +501,7 @@ export function useSkillDetailState({
         "success",
       );
     } catch (e) {
-      toast(apiErrorMessage(e, "更新技能失败"), "error");
+      toast(apiErrorMessage(e, "更新技能失败", "toast"), "error");
     } finally {
       setUpgrading(false);
     }
@@ -557,7 +557,7 @@ export function useSkillDetailState({
       toast(`已卸载市场技能「${title}」`, "success");
       onClose();
     } catch (e) {
-      toast(apiErrorMessage(e, "卸载失败"), "error");
+      toast(apiErrorMessage(e, "卸载失败", "toast"), "error");
     } finally {
       setUninstalling(false);
     }
@@ -699,7 +699,7 @@ export function useSkillDetailState({
         "success",
       );
     } catch (e) {
-      toast(apiErrorMessage(e, "导出技能文件失败"), "error");
+      toast(apiErrorMessage(e, "导出技能文件失败", "toast"), "error");
     } finally {
       setDownloading(false);
     }

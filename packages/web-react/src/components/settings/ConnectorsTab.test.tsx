@@ -3600,9 +3600,9 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
 
       await waitFor(() => expect(createSpy).toHaveBeenCalledTimes(1));
       // 探测失败：弹窗保持打开、展示错误警告，且绝不弹绿色「已安装并连接就绪」Toast
-      expect(await within(dialog).findByTestId("simple-preset-probe-error")).toHaveTextContent(
-        "上游返回 401：无效的高德 Key",
-      );
+      const warning = await within(dialog).findByTestId("simple-preset-probe-error");
+      expect(warning).toHaveTextContent("身份验证未通过，请检查密钥");
+      expect(warning).not.toHaveTextContent(/上游返回|401/);
       expect(screen.queryByText(/已安装并连接就绪/)).not.toBeInTheDocument();
       expect(within(dialog).getByRole("button", { name: "仍先保留" })).toBeInTheDocument();
 
@@ -3673,7 +3673,8 @@ describe("ConnectorsTab 消费级插件商店（OCV5-1036 + OCV5-1040）", () =>
       fireEvent.click(within(dialog).getByRole("button", { name: "仍先保留" }));
 
       await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-      expect(await screen.findByText(/但连接检测异常：HTTP 403 Forbidden/)).toBeInTheDocument();
+      expect(await screen.findByText(/但连接检测异常：服务拒绝访问，请检查授权范围/)).toBeInTheDocument();
+      expect(screen.queryByText(/HTTP 403 Forbidden/)).not.toBeInTheDocument();
       expect(screen.queryByText(/已安装并连接就绪/)).not.toBeInTheDocument();
     } finally {
       listSpy.mockRestore();

@@ -15,6 +15,7 @@ import { SolarIcon } from "../ui/SolarIcons";
 import { resolveStudioRoleMeta } from "../ui/clarvyCrewIdentity";
 import { SwarmElapsedTicker } from "./SwarmElapsedTicker";
 import {
+  memberFailureText,
   humanizeSwarmModel,
   stripLeadingSwarmMentions,
   swarmMemberVisualState,
@@ -94,7 +95,7 @@ export function StudioMemberSeatCard({
   const fullModel = humanizeSwarmModel(member.model);
   const title = member.displayName?.trim() || roleMeta.title;
   const wsBadge = swarmWorkspaceBadge(member.workspace);
-  const activity = humanizeStudioActivity(visual.activityText, working, killed, failed);
+  const activity = failed && !killed ? memberFailureText(member) : humanizeStudioActivity(visual.activityText, working, killed, failed);
   const command = working && /^运行命令\s*·\s*(.+)$/.exec(activity)?.[1];
   const hasLiveTicker =
     working &&

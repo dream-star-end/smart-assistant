@@ -475,6 +475,23 @@ describe("WorkflowCanvas", () => {
     expect(patch).not.toHaveBeenCalled();
   });
 
+  test("a downstream cancellation explains the upstream issue without a second error or retry", () => {
+    render(
+      <WorkflowCanvas
+        auth={makeAuth()} view={makeView()} providers={SAMPLE_PROVIDERS}
+        nodes={[makeNode("cancel", "gen_image", {
+          status: "canceled", lastError: "上游节点失败导致取消（FLOW_BUSY）", progressLabel: "FLOW_BUSY",
+        })]}
+        edges={[]} selectedNodeIds={[]} onSelectNodes={vi.fn()} onPatchGraph={vi.fn()} onRunNodes={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("上游步骤未完成，请先处理失败的节点。")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+    expect(screen.queryByTitle("FLOW_BUSY")).toBeNull();
+    expect(document.body).not.toHaveTextContent("FLOW_BUSY");
+  });
+
   test("renders nodes, director highlight, run triggers, error banner, and compare slot switch", () => {
     const onRunNodes = vi.fn();
     const onPatchGraph = vi.fn();
@@ -1252,7 +1269,9 @@ describe("WorkflowCanvas", () => {
 
     const fbCard = document.querySelector('[data-node-id="n-up-fb"]')!;
     expect(fbCard).toHaveTextContent("本地 FFmpeg 增强 · 0 积分");
-    expect(fbCard).toHaveTextContent("FLOW_UPSCALE_EXPIRED");
+    expect(fbCard).toHaveTextContent("Flow 素材已过期，已改用本地增强。");
+    expect(fbCard).not.toHaveTextContent("FLOW_UPSCALE_EXPIRED");
+    expect(screen.queryByTitle("FLOW_UPSCALE_EXPIRED")).toBeNull();
   });
 });
 

@@ -734,7 +734,7 @@ export const secondaryAccountApiImpl = {
         throw new ApiError({
           status: 504,
           code: "PROVISION_TIMEOUT",
-          message: "容器开机超时，请稍后重试。",
+          message: "工作空间启动超时，请稍后重试。",
         });
       }
       await sleep(intervalMs, opts?.signal);

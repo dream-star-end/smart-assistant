@@ -8,6 +8,7 @@
  *  - HTML:沙盒 iframe(allow-scripts、无 same-origin)+ 与聊天里的 HTML 嵌入同一份 CSP(网络只认固定 CDN、禁表单)。
  *  - 源码 / 代码 / 文本:高亮渲染，走只读 Markdown,不执行内嵌 HTML、不自动探测语言。
  */
+import { userFacingError } from "../../lib/userErrorView";
 import { AlertCircle, ChevronLeft, Download, Loader2, RotateCw } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../lib/chat/download";
@@ -227,7 +228,7 @@ function useFileText(
       })
       .catch((e: unknown) => {
         if (controller.signal.aborted || gen !== generationRef.current) return;
-        const message = e instanceof Error ? e.message : String(e);
+        const message = userFacingError(e, "加载下一部分失败，请重试或下载完整文件");
         setState((prev) =>
           prev.phase === "ready" && prev.chunked
             ? { ...prev, chunked: { ...prev.chunked, loadingMore: false, loadMoreError: message } }

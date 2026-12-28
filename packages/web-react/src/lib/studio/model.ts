@@ -1,3 +1,4 @@
+import { userFacingError } from '../userErrorView'
 import { type CueLayer, placedLayers } from './creative'
 // OCV5-593 pure view-model helpers over the aggregate project view: per-shot state, the timeline
 // layout and human-readable activity. No React, no IO — unit tested on their own.
@@ -277,6 +278,8 @@ const EVENT_TEXT: Record<string, string> = {
   'project.resumed': '已继续',
   'project.canceled': '已取消',
   'plan.ready': '分镜方案已写好',
+  'plan.failed': '分镜方案没写好，可以改一下需求再开拍。',
+  'project.awaiting_user': '等待你确认',
   'shot.ready': '镜头通过质检',
   'shot.needs_user': '镜头需要你看一下',
   'shot.retry': '质检未通过，已自动重拍',
@@ -298,17 +301,28 @@ const EVENT_TEXT: Record<string, string> = {
   'workflow.node_failed': '工作流节点执行失败',
 }
 
-export function eventText(e: StudioEvent): string {
-  const msg = e.payload && typeof e.payload.message === 'string' ? e.payload.message : ''
-  if (msg) return msg
-  if (EVENT_TEXT[e.type]) return EVENT_TEXT[e.type]!
-  if (e.type.startsWith('workflow.')) return '工作流进度更新'
-  return e.type
+function switchingProvider(e: StudioEvent) {
+  return e.type === 'take.failed' && typeof e.payload?.message === 'string' &&
+    e.payload.message.trim().endsWith('会自动换下一个可用的服务。')
+}
+
+export function eventText(e: StudioEvent, label?: string): string {
+  const msg = typeof e.payload?.message === 'string' ? e.payload.message.trim() : ''
+  if (e.type === 'director.message' && msg) return msg // 用户原话，不按系统错误处理。
+  const known = label ?? EVENT_TEXT[e.type]
+  const fallback = typeof known === 'string' ? known
+    : e.type.includes('fail') ? '这一步未完成，请查看项目状态。'
+    : e.type.startsWith('workflow.') ? '工作流进度更新' : '项目进度更新'
+  // 旧记录会把服务名、错误码和下一步说明拼成一句，保留自动恢复的事实。
+  if (switchingProvider(e)) {
+    return '这次生成未完成，会自动换下一个可用的服务。'
+  }
+  return userFacingError(msg, fallback)
 }
 
 export function eventTone(e: StudioEvent): 'ok' | 'retry' | 'bad' | 'info' {
   if (/ready|done|created|passed/.test(e.type)) return 'ok'
-  if (/retry|redo/.test(e.type)) return 'retry'
-  if (/fail|cancel|moderation$/.test(e.type)) return 'bad'
+  if (/retry|redo/.test(e.type) || switchingProvider(e)) return 'retry'
+  if (/fail|moderation$/.test(e.type)) return 'bad'
   return 'info'
 }

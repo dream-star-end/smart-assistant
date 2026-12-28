@@ -270,7 +270,7 @@ export function PendingDecisionsDock({
       return;
     }
     if (!outcome.inFlight) {
-      toast(apiErrorMessage(outcome.error, "提交决策失败，请稍后重试"), "error");
+      toast(apiErrorMessage(outcome.error, "提交决策失败，请稍后重试", "toast"), "error");
     }
   };
 

@@ -7,6 +7,7 @@ import {
   ChatMessage,
   isCompactInProgressCode,
   isServiceRestartCode,
+  isUnstartedCallback,
   LiveUnitsResult,
   MediaAttachment,
   OptionGroup,
@@ -34,6 +35,7 @@ export interface StreamListener {
   onTurnStatusChanged: (sessionId: string, status: string, detail: string) => void;
   onMessagesUpdated: (sessionId: string, messages: ChatMessage[], streaming: boolean) => void;
   onMessageRevisionUpdated?: (sessionId: string, changedMsgId: string, messages: ChatMessage[], streaming: boolean) => void;
+  onReplyCompleted?: (sessionId: string) => void;
   onPermissionRequest: (sessionId: string, request: PermissionRequestItem) => void;
   onPermissionSettled: (sessionId: string, requestId: string, behavior: string) => void;
   onErrorNotice: (sessionId: string, title: string, message: string) => void;
@@ -174,6 +176,8 @@ interface OutboundBlockJson {
 
 interface OutboundMetaJson {
   stopReason?: string;
+  interrupted?: string;
+  errorCode?: string;
   reconcile?: string;
   reconcileSource?: string;
   clientMessageId?: string;
@@ -186,6 +190,7 @@ interface RetryInfoJson {
 }
 
 interface UserErrorJson {
+  retryable?: boolean;
   code?: string;
   title?: string;
   message?: string;
@@ -233,6 +238,8 @@ interface ServerFrameJson {
   code?: string;
   message?: string;
   userError?: UserErrorJson;
+  admissionCode?: string;
+  idleRecoveryMinutes?: number;
   balanceAfter?: string | number;
   media?: OutboundMediaJson[];
   _media?: OutboundMediaJson[];
@@ -1626,8 +1633,6 @@ export class ChatStreamController {
         if (type === 'outbound.session_compact_result' && frame.ok === false) {
           const errMsg: string = humanizeError(0, safeStr(frame.code), safeStr(frame.message));
           this.listener.onErrorNotice(sessionId, '整理对话', errMsg);
-        } else {
-          this.listener.onErrorNotice(sessionId, '', '对话上下文已整理完成');
         }
       }
       return;
@@ -1927,6 +1932,11 @@ export class ChatStreamController {
           }
         } else if (kind === 'text') {
           const delta: string = safeStr(blk.text);
+          // The compatibility terminator after a structured failure is not an answer.
+          if (isFinal && blocks.length === 1 && delta.startsWith('[error]') &&
+              assistantMsg.errorCode.length > 0 && assistantMsg.clientMessageId === cmId) {
+            continue;
+          }
           if (delta.length > 0) {
             const startTs: number | undefined = this.thinkingStartMap.get(assistantMsg.id);
             if (startTs !== undefined && assistantMsg.thinkingDurationMs === 0) {
@@ -2094,6 +2104,11 @@ export class ChatStreamController {
       }
       this.apiClient.getStore().scheduleSaveMessages(sessionId, list);
       this.emitImmediately(sessionId, '');
+      if (!duplicateFrame && oldCm !== undefined && oldCm === cmId &&
+          this.listener !== null && this.listener.onReplyCompleted !== undefined &&
+          this.isCompletedReply(list, cmId, meta)) {
+        this.listener.onReplyCompleted(sessionId);
+      }
       return;
     }
 
@@ -2208,62 +2223,64 @@ export class ChatStreamController {
     this.emitImmediately(sessionId, settledMsgId);
   }
 
+  // Non-streaming alone also means timeout, cancellation or a history reload.
+  private isCompletedReply(list: ChatMessage[], id: string, meta: OutboundMetaJson | undefined): boolean {
+    if (id.length === 0) return false;
+    if (meta !== undefined) {
+      const reason: string = safeStr(meta.stopReason);
+      if (safeStr(meta.interrupted).length > 0 || safeStr(meta.errorCode).length > 0 ||
+          safeStr(meta.reconcile).length > 0 ||
+          (reason.length > 0 && !['end_turn', 'stop', 'completed', 'success'].includes(reason))) return false;
+    }
+    let hasAnswer: boolean = false;
+    for (let i: number = list.length - 1; i >= 0; i--) {
+      const row: ChatMessage = list[i];
+      if (row.role === 'user') return row.clientMessageId === id && row.status !== 'error' && hasAnswer;
+      if (row.role !== 'assistant' || row.clientMessageId !== id) continue;
+      if (row.errorCode.length > 0 || row.errorMessage.length > 0 || row.streaming || row.text.startsWith('[error]')) return false;
+      if (row.text.trim().length > 0 || row.media.length > 0 || row.optionGroups.length > 0) hasAnswer = true;
+    }
+    return false;
+  }
+
   private handleErrorFrame(sessionId: string, frame: ServerFrameJson): void {
-    const code: string = frame.userError !== undefined && safeStr(frame.userError.code).length > 0
-      ? safeStr(frame.userError.code)
-      : safeStr(frame.code);
+    const rawCode: string = safeStr(frame.code);
+    const publicCode: string = frame.userError !== undefined ? safeStr(frame.userError.code) : '';
+    const code: string = isCompactInProgressCode(rawCode) || isServiceRestartCode(rawCode) ||
+      publicCode.length === 0 || publicCode === 'unexpected_error' ? rawCode : publicCode;
     const isServiceRestart: boolean = isServiceRestartCode(code);
-    const isCompactInProgress: boolean = isCompactInProgressCode(code);
-    if (isCompactInProgress) {
-      const compactHint: string = '正在整理长对话上下文，本次消息未送达，请几秒后点击重发';
-      if (sessionId.length > 0) {
-        const rawCmId: string = safeStr(frame.clientMessageId);
-        const inFlightCm: string | undefined = this.inFlightClientMsgIds.get(sessionId);
-        const cmId: string = rawCmId.length > 0 ? rawCmId : (inFlightCm !== undefined ? inFlightCm : '');
-        if (cmId.length > 0) {
-          this.clearAckTimer(cmId);
+    const frameId: string = safeStr(frame.clientMessageId);
+    if (isUnstartedCallback(frameId, rawCode.length > 0 ? rawCode : code, '')) return;
+    if (isCompactInProgressCode(code)) {
+      const inFlight: string = safeStr(this.inFlightClientMsgIds.get(sessionId));
+      const cmId: string = frameId.length > 0 ? frameId : inFlight;
+      if (sessionId.length === 0 || cmId.length === 0 || (inFlight.length > 0 && cmId !== inFlight)) return;
+      const minutes: number | undefined = frame.idleRecoveryMinutes;
+      const idle: boolean = frame.admissionCode === 'IDLE_RECOVERY_PENDING';
+      const displayCode: string = idle && typeof minutes === 'number' && Number.isInteger(minutes) &&
+        minutes >= 1 && minutes <= 15 ? 'IDLE_RECOVERY_PENDING:' + minutes.toString() : code;
+      const list: ChatMessage[] = this.getSessionList(sessionId);
+      for (let i: number = list.length - 1; i >= 0; i--) {
+        const user: ChatMessage = list[i];
+        if (user.role !== 'user' || user.clientMessageId !== cmId) continue;
+        if (user.status === 'replied') return;
+        this.clearAckTimer(cmId);
+        user.status = !idle && code.toUpperCase() === 'SESSION_COMPACT_IN_PROGRESS' &&
+          frame.userError?.retryable === true ? 'error' : 'waiting';
+        user.errorCode = displayCode;
+        user.errorMessage = humanizeError(0, displayCode, '');
+        user.revision += 1;
+        list[i] = user.clone();
+        if (cmId === inFlight) {
+          this.streamingSessions.set(sessionId, false);
+          this.inFlightClientMsgIds.delete(sessionId);
         }
-        const list: ChatMessage[] = this.getSessionList(sessionId);
-        let updatedUserMsgId: string = '';
-        for (let i: number = list.length - 1; i >= 0; i--) {
-          if (list[i].role !== 'user') {
-            continue;
-          }
-          if (cmId.length > 0) {
-            if (list[i].clientMessageId === cmId) {
-              if (list[i].status !== 'replied') {
-                list[i].status = 'error';
-                list[i].errorCode = code;
-                list[i].errorMessage = compactHint;
-                list[i].revision += 1;
-                list[i] = list[i].clone();
-                updatedUserMsgId = list[i].id;
-              }
-              break;
-            }
-          } else if (list[i].status === 'sending' || list[i].status === 'queued' || list[i].status === 'sent') {
-            list[i].status = 'error';
-            list[i].errorCode = code;
-            list[i].errorMessage = compactHint;
-            list[i].revision += 1;
-            list[i] = list[i].clone();
-            updatedUserMsgId = list[i].id;
-            break;
-          }
-        }
-        this.streamingSessions.set(sessionId, false);
-        this.inFlightClientMsgIds.delete(sessionId);
-        this.emitImmediately(sessionId, updatedUserMsgId);
-      }
-      if (this.listener !== null) {
-        this.listener.onTurnStatusChanged(sessionId, 'compacting', compactHint);
+        this.emitImmediately(sessionId, user.id);
+        return;
       }
       return;
     }
-    const rawTitle: string = frame.userError !== undefined ? safeStr(frame.userError.title) : '';
-    const title: string = isServiceRestart
-      ? '服务刚刚完成更新'
-      : (rawTitle.length > 0 ? rawTitle : '本次回复未能完成');
+    const title: string = isServiceRestart ? '服务刚刚完成更新' : '本次回复未能完成';
     const rawMessage: string = frame.userError !== undefined && safeStr(frame.userError.message).length > 0
       ? safeStr(frame.userError.message)
       : safeStr(frame.message);

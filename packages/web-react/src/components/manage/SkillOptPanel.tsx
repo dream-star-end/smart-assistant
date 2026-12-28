@@ -18,6 +18,7 @@
  *    多份草稿可逐份切换审阅,合并确认框列出全部将写入项并标注未查看项。
  * 5. 成功消息不再走 err 通道靠字符串前缀判色;扣费开关换 Switch 原语并在保存失败时回滚。
  */
+import { userFacingError } from "../../lib/userErrorView";
 import {
   Check,
   ChevronRight,
@@ -350,8 +351,9 @@ export function SkillEvalSection({
       setDirty(true);
       setDraftBanner(true);
     } else {
-      // failed:提示失败原因(note)。
-      setErr(genRun.note ? `AI 生成用例失败：${genRun.note}` : "AI 生成用例失败");
+      // 先单独检查原因，避免中文操作名让原始英文日志被误认为业务文案。
+      const reason = userFacingError(genRun.note, "");
+      setErr(reason ? `AI 生成用例失败：${reason}` : "AI 生成用例失败");
     }
     // 仅终态(done/failed)清 job、停止轮询。
     setGenRunId(null);
@@ -658,7 +660,7 @@ export function SkillEvalSection({
             </div>
           ) : run.status === "failed" ? (
             <Alert tone="danger" density="compact">
-              评测失败：{run.error}
+              {userFacingError(run.error, "本次评测未完成，请稍后重试。")}
             </Alert>
           ) : (
             <EvalResultView run={run} rates={rates} />
@@ -757,7 +759,7 @@ function EvalResultView({ run, rates }: { run: SkillEvalRun; rates: ModelRates |
                     <div key={r.arm} className="mb-2 last:mb-0">
                       <p className="mb-1 font-medium text-fg">{ARM_LABEL[r.arm]}</p>
                       {r.error ? (
-                        <p className="text-danger">{r.error}</p>
+                        <p className="text-danger">{userFacingError(r.error, "该用例未能完成评测。")}</p>
                       ) : (
                         <ul className="flex flex-col gap-1">
                           {r.assertions.map((a, i) => (
@@ -1026,7 +1028,7 @@ export function SkillTrainSection({
           <UsageLine usage={run.usage} rates={rates} label={isActive(run) ? "已消耗" : "训练消耗"} />
           {run.status === "failed" && (
             <Alert tone="danger" density="compact">
-              {run.error}
+              {userFacingError(run.error, "本次训练未完成，请稍后重试。")}
             </Alert>
           )}
           {run.status === "diff_ready" && (
@@ -1310,7 +1312,7 @@ function TrainDraftView({
     setBusy(true);
     try {
       const r = await api.mergeSkillTrainRun(auth, run.runId);
-      if (!r.ok) setErr(r.results.map((x) => x.error).filter(Boolean).join("；") || "合并失败");
+      if (!r.ok) setErr(userFacingError(r.results.map((x) => x.error).filter(Boolean).join("；"), "合并失败"));
       else onMerged();
     } catch (e) {
       setErr(apiErrorMessage(e, "合并失败"));

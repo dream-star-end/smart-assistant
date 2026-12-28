@@ -374,7 +374,7 @@ export function useWorkspaceSession({
       await taskboardApi.getProject(authRef.current, boardProjectId);
       return true;
     } catch (e) {
-      toast(apiErrorMessage(e, "项目看板暂时打不开，请稍后再试"), "error");
+      toast(apiErrorMessage(e, "项目看板暂时打不开，请稍后再试", "toast"), "error");
       return false;
     }
   }, [authRef, toast]);

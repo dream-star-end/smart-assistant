@@ -419,7 +419,8 @@ test("VP8 视频断流时保留最后一帧画面不黑屏并自动重连；遇 
 
     // Next drop hits LAB_ENDED -> fetches diagnostics and shows real crash error + AI fix CTA
     ctrl2.close();
-    await screen.findByText("App crashed with SIGSEGV", undefined, { timeout: 4000 });
+    await screen.findByText("应用异常退出，可发给 AI 排查。", undefined, { timeout: 4000 });
+    expect(screen.queryByText("App crashed with SIGSEGV")).toBeNull();
     expect(ops.includes("diagnostics")).toBe(true);
     expect(screen.getByRole("button", { name: /截图\/日志发给 AI 修/ })).toBeVisible();
   } finally {

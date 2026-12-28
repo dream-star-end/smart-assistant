@@ -1,3 +1,4 @@
+import { userFacingError } from "../lib/userErrorView";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ToastFn } from "../components/ui/Toast";
 import type { ChatMessage } from "../lib/chat/model";
@@ -38,16 +39,16 @@ export function useContextCompactAction({
       try {
         const res = await chat.compactSession(activeId, instructions);
         if (!res.supported) {
-          toast(res.error || "当前引擎暂不支持原地压缩，建议开启新会话继续", "info");
+          toast("当前模型暂不支持手动整理对话。", "info");
           return;
         }
         if (!res.ok) {
-          toast(res.error || "上下文压缩失败，请稍后重试", "error");
+          toast(userFacingError(res.error, "这次未能整理对话，请稍后重试。"), "error");
           return;
         }
         toast("上下文压缩完成，完整记录仍保留在时间线中", "success");
       } catch (e) {
-        toast(e instanceof Error ? e.message : "上下文压缩失败，请稍后重试", "error");
+        toast(userFacingError(e, "这次未能整理对话，请稍后重试。"), "error");
       }
     },
     [demo, activeId, wsSending, chat, toast],

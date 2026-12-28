@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import { ExternalLink, Lock, RefreshCw, Send, ShieldAlert } from "lucide-react";
 import { type Dispatch, type MutableRefObject, type SetStateAction, useCallback, useEffect, useRef, useState } from "react";
 import { useOptionalAuth } from "../../hooks/useProjectScope";
@@ -57,9 +58,8 @@ function classifyLoadError(err: unknown): LoadState {
     if (err.status === 404) {
       return err.code === "SELFHOST_GOVERNANCE_DISABLED" ? { kind: "restricted" } : { kind: "not_found" };
     }
-    return { kind: "error", message: err.message };
   }
-  return { kind: "error", message: err instanceof Error ? err.message : "加载审批单失败，请稍后重试。" };
+  return { kind: "error", message: userFacingError(err, "加载审批单失败，请稍后重试。") };
 }
 
 function describeResumeForReceipt(approval: PendingGovernanceApproval): string {
@@ -77,7 +77,7 @@ function describeResumeForReceipt(approval: PendingGovernanceApproval): string {
     case "head_moved":
       return "，主分支已有新提交未自动发版";
     case "failed": {
-      const reason = (decision.resumeDetail || approval.lastError || "").trim();
+      const reason = userFacingError(decision.resumeDetail || approval.lastError, "");
       return reason ? `，但自动拉起发版失败（${reason}）` : "，但自动拉起发版失败";
     }
     case "skipped":
@@ -113,11 +113,11 @@ export function buildContinueReceipt(approval: PendingGovernanceApproval): strin
     const action = approved
       ? `已由独立审计 Agent${modelTag}自动批准`
       : isAgentError
-        ? `因独立审计 Agent${modelTag}调用异常已按 fail-closed 自动拦截`
+        ? `因独立审计 Agent${modelTag}未能完成，已自动拦截`
         : `已由独立审计 Agent${modelTag}自动驳回`;
     const detailText = (
       isAgentError
-        ? (agentAudit?.error || agentAudit?.summary || approval.decision?.note)
+        ? userFacingError(agentAudit?.error || agentAudit?.summary || approval.decision?.note, "")
         : (agentAudit?.summary || agentAudit?.reason || approval.decision?.note)
     )?.trim();
     const detailPart = detailText ? `；结论：${detailText}` : "";
@@ -255,7 +255,7 @@ function useGovernanceApprovalActions(params: {
         const synced = await loadApproval(targetId);
         if (synced && mountedRef.current && currentApprovalIdRef.current === targetId) setSyncNotice(conflictNoticeFor(synced));
       } else {
-        setActionError(err instanceof Error ? err.message : "提交审批决定失败，请稍后重试。");
+        setActionError(userFacingError(err, "提交审批决定失败，请稍后重试。"));
       }
     } finally {
       if (mountedRef.current && currentApprovalIdRef.current === targetId) setBusy(false);
@@ -280,7 +280,7 @@ function useGovernanceApprovalActions(params: {
         const synced = await loadApproval(targetId);
         if (synced && mountedRef.current && currentApprovalIdRef.current === targetId) setSyncNotice(conflictNoticeFor(synced));
       } else {
-        setActionError(err instanceof Error ? err.message : "独立 Agent 自动审计失败，请稍后重试。");
+        setActionError(userFacingError(err, "独立 Agent 自动审计失败，请稍后重试。"));
       }
     } finally {
       if (mountedRef.current && currentApprovalIdRef.current === targetId) setBusy(false);
@@ -298,7 +298,7 @@ function useGovernanceApprovalActions(params: {
       setState({ kind: "ready", approval: res.approval });
     } catch (err) {
       if (!isCurrent(gen, targetId)) return;
-      setActionError(err instanceof Error ? err.message : "重触发版失败，请稍后重试。");
+      setActionError(userFacingError(err, "重触发版失败，请稍后重试。"));
     } finally {
       if (mountedRef.current && currentApprovalIdRef.current === targetId) setBusy(false);
     }

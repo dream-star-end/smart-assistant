@@ -282,3 +282,19 @@ it("桌面端拦截下载或用户取消时有可见提示", () => {
   act(() => { window.dispatchEvent(new CustomEvent("clarvy:download-blocked", { detail: "cancelled" })); });
   expect(screen.getByText("已取消下载")).toBeVisible();
 });
+
+it('错误浮层隐藏混合日志且保留恢复动作；普通提示不受影响', () => {
+  let toast: ReturnType<typeof useToast> = () => {}
+  const retry = vi.fn()
+  render(<ToastProvider><Probe onReady={fn => { toast = fn }} /></ToastProvider>)
+  act(() => {
+    toast('连接中断：ECONNRESET（追踪号 req-123）', 'error', { actionLabel: '重试', onAction: retry })
+    toast('README.md', 'info')
+  })
+  expect(screen.getByRole('alert')).toHaveTextContent('操作未完成')
+  expect(screen.getByRole('alert')).not.toHaveTextContent(/ECONNRESET|req-123/)
+  expect(screen.getByRole('button', { name: '复制追踪号' })).toBeInTheDocument()
+  expect(screen.getByRole('status')).toHaveTextContent('README.md')
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(retry).toHaveBeenCalledOnce()
+})

@@ -279,7 +279,7 @@ export function AuthGate({
     } catch (e) {
       if (!alive(gen)) return;
       setBusy(false);
-      setLocalErr(authErrorMessage(e) || "注册失败，请重试。");
+      setLocalErr(authErrorMessage(e, "注册失败，请重试。"));
     }
   }
 
@@ -300,7 +300,7 @@ export function AuthGate({
     } catch (e) {
       if (!alive(gen)) return;
       setBusy(false);
-      setLocalErr(authErrorMessage(e) || "验证失败，请检查验证码。");
+      setLocalErr(authErrorMessage(e, "验证失败，请检查验证码。"));
     }
   }
 
@@ -319,7 +319,7 @@ export function AuthGate({
       setCooldown(60);
     } catch (e) {
       if (!alive(gen)) return;
-      setLocalErr(authErrorMessage(e) || "发送失败，请稍后再试。");
+      setLocalErr(authErrorMessage(e, "发送失败，请稍后再试。"));
     }
   }
 
@@ -341,7 +341,7 @@ export function AuthGate({
     } catch (e) {
       if (!alive(gen)) return;
       setBusy(false);
-      setLocalErr(authErrorMessage(e) || "发送失败，请重试。");
+      setLocalErr(authErrorMessage(e, "发送失败，请重试。"));
     }
   }
 
@@ -372,7 +372,7 @@ export function AuthGate({
     } catch (e) {
       if (!alive(gen)) return;
       setBusy(false);
-      setLocalErr(authErrorMessage(e) || "重置失败，链接可能已过期，请重新申请。");
+      setLocalErr(authErrorMessage(e, "重置失败，链接可能已过期，请重新申请。"));
     }
   }
 

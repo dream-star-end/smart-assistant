@@ -100,6 +100,6 @@ with tempfile.TemporaryDirectory() as tmp:
     java.write_text(verify + renderer + '\n}\n')
     subprocess.run(['javac', '-proc:none', '--release', '8', '-encoding', 'UTF-8',
                     '-cp', os.environ['ANDROID_JAR'], '-d', tmp,
-                    src / 'model/HumanCopy.java', src / 'model/Models.java',
+                    src / 'model/HumanCopy.java', src / 'model/Models.java', src / 'model/TurnPresentation.java',
                     src / 'net/MarkdownParser.java', java], check=True)
     subprocess.run(['java', '-cp', tmp, 'Check'], check=True)

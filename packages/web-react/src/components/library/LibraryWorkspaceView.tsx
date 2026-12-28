@@ -195,7 +195,7 @@ function useLibraryAssetMutations(params: {
         toast(nextPinned ? "已置顶为常用文件" : "已取消常用置顶", "success");
       } catch (err) {
         setAssets((cur) => cur.map((item) => (item.id === asset.id ? { ...item, pinned: asset.pinned } : item)));
-        toast(apiErrorMessage(err, "更新置顶状态失败"), "error");
+        toast(apiErrorMessage(err, "更新置顶状态失败", "toast"), "error");
       } finally {
         setPinningIds((prev) => {
           const next = new Set(prev);
@@ -219,7 +219,7 @@ function useLibraryAssetMutations(params: {
         setPreviewAsset((cur) => (cur && cur.id === asset.id ? updated : cur));
         toast(`已重命名为「${updated.name}」`, "success");
       } catch (err) {
-        toast(apiErrorMessage(err, "重命名文件失败"), "error");
+        toast(apiErrorMessage(err, "重命名文件失败", "toast"), "error");
       } finally {
         setMutatingIds((prev) => {
           const next = new Set(prev);
@@ -242,7 +242,7 @@ function useLibraryAssetMutations(params: {
         setPreviewAsset((cur) => (cur && cur.id === asset.id ? null : cur));
         toast(`已删除「${asset.name}」`, "success");
       } catch (err) {
-        toast(apiErrorMessage(err, "删除文件失败"), "error");
+        toast(apiErrorMessage(err, "删除文件失败", "toast"), "error");
       } finally {
         setMutatingIds((prev) => {
           const next = new Set(prev);

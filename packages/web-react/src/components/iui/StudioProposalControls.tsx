@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import { CheckCircle2, Crosshair, Loader2, Play, Workflow } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { workflowFailureText, workflowResultUncertain } from "../../lib/studio/format";
@@ -108,7 +109,7 @@ export function StudioProposalControls({
         setSubmittedFrom(studio.nodes);
       }
     } catch (err) {
-      const reason = err instanceof Error && err.message ? err.message : "请稍后再试";
+      const reason = userFacingError(err, "操作未完成，请核对后再试。");
       setError(saved && run ? "画布已保存，启动未确认。请核对运行状态：" + reason : reason);
     } finally {
       inFlight.current = false;

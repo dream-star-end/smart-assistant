@@ -17,7 +17,7 @@ import { ManagedBrowserSetupDialog } from "../plugins/ManagedBrowserSetupDialog"
 import { PluginDeveloperDrawer } from "../plugins/PluginDeveloperDrawer";
 import { RemoteMcpModal } from "../plugins/RemoteMcpModal";
 import { SimplePresetConnectModal } from "../plugins/SimplePresetConnectModal";
-import type { CardNotice } from "../plugins/shared";
+import { type CardNotice, probeErrorText } from "../plugins/shared";
 import type { PresetConnectTarget } from "./types";
 
 const CommunityPublishModal = viewSlot(async () => (await domainViews().publish()).CommunityPublishModal);
@@ -184,7 +184,7 @@ export function ConnectorCredentialDialogs({
           upsertRemoteServer(saved);
           notifyActivePluginsChanged();
           if (saved.lastProbeError) {
-            toast(`已保存「${saved.name}」，但连接检测异常：${saved.lastProbeError}`, "error");
+            toast(`已保存「${saved.name}」，但连接检测异常：${probeErrorText(saved.lastProbeError)}`, "error");
           } else {
             toast(
               presetConnectTarget?.editingServer

@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import type { PointerEvent } from "react";
 import { fetchAuthenticatedJson } from "../../lib/api/http";
 import type { AuthSession } from "../../lib/types";
@@ -129,7 +130,7 @@ export function formatDiagnosticsReason(
   diag: SimulatorDiagnostics | null | undefined,
   fallback: string,
 ): string {
-  const lastErr = diag?.lastError?.trim();
+  const lastErr = userFacingError(diag?.lastError, "");
   if (lastErr) return lastErr;
   const reason = diag?.stopReason?.trim();
   if (!reason) return fallback;
@@ -138,7 +139,7 @@ export function formatDiagnosticsReason(
   if (lower.includes("timeout") || lower.includes("idle")) return "空闲超时，设备已自动释放。";
   if (lower.includes("replace")) return "已切换到新版本实例。";
   if (lower.includes("disconnect")) return "连接已断开，可点击重新连接。";
-  return reason;
+  return userFacingError(reason, fallback);
 }
 
 export function normalizeDiagnostics(data: unknown): SimulatorDiagnostics | null {

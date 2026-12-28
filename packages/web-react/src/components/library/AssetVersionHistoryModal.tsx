@@ -207,7 +207,7 @@ export function AssetVersionHistoryModal({
       onRestored(result);
       setReloadNonce((n) => n + 1);
     } catch (err) {
-      toast(apiErrorMessage(err, "恢复版本失败"), "error");
+      toast(apiErrorMessage(err, "恢复版本失败", "toast"), "error");
     } finally {
       setRestoringId(null);
     }

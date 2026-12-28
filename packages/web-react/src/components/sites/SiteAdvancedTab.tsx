@@ -126,7 +126,7 @@ export function SiteEnvVarsSection({
       }
     } catch (err) {
       if (guard.isSameSite(gen)) {
-        toast(apiErrorMessage(err, `保存环境变量 ${key} 失败`), "error");
+        toast(apiErrorMessage(err, `保存环境变量 ${key} 失败`, "toast"), "error");
       }
     } finally {
       if (guard.isCurrent(gen)) setEnvBusyKey(null);
@@ -167,7 +167,7 @@ export function SiteEnvVarsSection({
       toast(`已删除 ${key}`, "info");
     } catch (err) {
       if (!guard.isCurrent(gen)) return;
-      toast(apiErrorMessage(err, `删除 ${key} 失败`), "error");
+      toast(apiErrorMessage(err, `删除 ${key} 失败`, "toast"), "error");
     } finally {
       if (guard.isCurrent(gen)) setEnvBusyKey(null);
     }

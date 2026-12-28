@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import { CheckCircle2, Info, TriangleAlert, X } from "lucide-react";
 import {
   createContext,
@@ -58,9 +59,9 @@ type ToastItem = {
 const MAX_ERROR_TOASTS = 3;
 
 /**
- * apiErrorMessage / withReqId 给未知错误烙在尾部的「（追踪号 …）」(lib/api.ts REQ_ID_SUFFIX_RE)。
+ * apiErrorMessage / withReqId 给未知错误烙在尾部的「（追踪号 …）」。
  * 跟踪号是给反馈和排障用的,不是给用户读的:正文只留人话,号码收进复制按钮(UI-SPEC §1.1 C6)。
- * 全仓几十处 `toast(apiErrorMessage(e, …), "error")` 不必逐个改。
+ * 全仓几十处 `toast(apiErrorMessage(e, …, "toast"), "error")` 不必逐个改。
  */
 const TRACE_SUFFIX_RE = /\s*[（(]\s*[追跟]踪号[\s:：]*([^）)\s]+)\s*[）)]\s*$/;
 
@@ -104,7 +105,7 @@ export function useToastAnchor(ref: RefObject<HTMLElement | null>) {
 }
 
 /** 「复制追踪号」。剪贴板不可用(非安全上下文)时把号码直接亮出来,反馈时仍然拿得到。 */
-function TraceIdButton({ traceId }: { traceId: string }) {
+export function TraceIdButton({ traceId }: { traceId: string }) {
   const [state, setState] = useState<"idle" | "copied" | "shown">("idle");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -236,7 +237,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       setItems((cur) => {
         const item: ToastItem = {
           id,
-          message: split.text,
+          message: tone === "error" ? userFacingError(split.text, "操作未完成，请稍后再试。") : split.text,
           traceId,
           tone,
           actionLabel: actionable ? options?.actionLabel : undefined,

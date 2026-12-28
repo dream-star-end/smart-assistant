@@ -1,4 +1,5 @@
 import { AlertTriangle, RotateCcw, X } from "lucide-react";
+import { userFacingError } from "../lib/userErrorView";
 import { ErrorTechDetails } from "./ErrorTechDetails";
 import { Button, IconButton } from "./ui";
 
@@ -32,7 +33,7 @@ export function ErrorBanner({
       </span>
       <div className="min-w-0 flex-1 basis-[calc(100%_-_2.5rem)] sm:basis-auto">
         <p className="text-body font-semibold text-fg">发送失败</p>
-        <p className="mt-0.5 break-words text-body text-muted">{error.message}</p>
+        <p className="mt-0.5 break-words text-body text-muted">{userFacingError(error.message, "消息未能发送，请稍后再试。")}</p>
         {error.requestId && <ErrorTechDetails collapsible text={`追踪号：${error.requestId}`} />}
       </div>
       <div className="flex w-full shrink-0 items-center justify-end gap-1.5 sm:w-auto">

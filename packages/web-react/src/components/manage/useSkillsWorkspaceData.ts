@@ -423,7 +423,7 @@ export function useSkillsWorkspaceData({
             return next;
           });
         }
-        toast(apiErrorMessage(e, "安装技能失败"), "error");
+        toast(apiErrorMessage(e, "安装技能失败", "toast"), "error");
         return false;
       } finally {
         markBusy(key, false);
@@ -469,7 +469,7 @@ export function useSkillsWorkspaceData({
       } catch (e) {
         setOptimisticEnabled((prev) => ({ ...prev, [key]: true }));
         setOptimisticInstalled((prev) => ({ ...prev, [key]: true }));
-        toast(apiErrorMessage(e, "卸载失败"), "error");
+        toast(apiErrorMessage(e, "卸载失败", "toast"), "error");
         return false;
       } finally {
         markBusy(key, false);
@@ -522,7 +522,7 @@ export function useSkillsWorkspaceData({
         refreshData();
         return true;
       } catch (e) {
-        toast(apiErrorMessage(e, "更新技能失败"), "error");
+        toast(apiErrorMessage(e, "更新技能失败", "toast"), "error");
         return false;
       } finally {
         markBusy(key, false);
@@ -565,7 +565,7 @@ export function useSkillsWorkspaceData({
           return true;
         } catch (e) {
           setOptimisticEnabled((prev) => ({ ...prev, [key]: prevEnabled }));
-          toast(apiErrorMessage(e, nextChecked ? "启用失败" : "停用失败"), "error");
+          toast(apiErrorMessage(e, nextChecked ? "启用失败" : "停用失败", "toast"), "error");
           return false;
         } finally {
           markBusy(key, false);
@@ -616,7 +616,7 @@ export function useSkillsWorkspaceData({
         refreshData();
         return true;
       } catch (e) {
-        toast(apiErrorMessage(e, "删除失败"), "error");
+        toast(apiErrorMessage(e, "删除失败", "toast"), "error");
         return false;
       }
     },
@@ -632,7 +632,7 @@ export function useSkillsWorkspaceData({
         toast(`已收纳技能「${item.displayName}」，随时可在已归档技能中恢复`, "success");
         refreshData();
       } catch (e) {
-        toast(apiErrorMessage(e, "归档失败"), "error");
+        toast(apiErrorMessage(e, "归档失败", "toast"), "error");
       }
     },
     [auth, toast, refreshData],

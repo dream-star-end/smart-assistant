@@ -407,7 +407,7 @@ describe("AuthGate — 协议弹窗", () => {
 // ---------------------------------------------------------------------------
 // Bug1：auth 错误族 code→友好中文（单一权威表，AuthGate 是各表单展示的统一入口）。
 // register 路径的 ApiError.code 会完整传到 AuthGate 自己的 catch（useAuth 只 .then 透传），
-// 故用它验证「红条渲染友好中文、不裸露后端英文 message / 追踪号」；未知 code 仍原样。
+// 故用它验证「红条渲染友好中文、不裸露后端英文 message / 追踪号」；未知 code 回退到当前操作。
 // ---------------------------------------------------------------------------
 describe("AuthGate — 错误文案本地化", () => {
   function fillRegister() {
@@ -449,7 +449,7 @@ describe("AuthGate — 错误文案本地化", () => {
     );
   });
 
-  test("未知 code → 保持原样（原 message + 追踪号），供排障", async () => {
+  test("未知 code → 注册表单只展示当前操作的提示", async () => {
     const onRegister = vi
       .fn()
       .mockRejectedValue(
@@ -460,7 +460,8 @@ describe("AuthGate — 错误文案本地化", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: /创建账号/ }));
     });
-    await waitFor(() => expect(screen.getByText("weird failure（追踪号 q7）")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText("注册失败，请重试。")).toBeInTheDocument());
+    expect(screen.queryByText(/weird failure|追踪号|q7/)).toBeNull();
   });
 });
 

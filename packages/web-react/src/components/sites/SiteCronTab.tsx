@@ -17,6 +17,7 @@ import {
   sitesApi,
 } from "../../lib/sitesApi";
 import type { AuthSession } from "../../lib/types";
+import { userFacingError } from "../../lib/userErrorView";
 import { cn } from "../../lib/utils";
 import {
   Alert,
@@ -413,14 +414,16 @@ function SiteCronJobRow({
           <span>· 上次执行：{formatDateTime(job.lastRunAt)}</span>
           {hasLastStatus && (
             <Badge tone={okStatus ? "success" : "danger"} size="sm">
-              {okStatus ? "正常" : `异常 (${job.lastStatus})`}
+              {okStatus ? "正常" : "异常"}
             </Badge>
           )}
           {hasDuration && (
             <span className="font-mono tabular-nums text-faint">{job.lastDurationMs} ms</span>
           )}
         </div>
-        {job.lastError && <p className="font-mono text-caption text-danger">{job.lastError}</p>}
+        {job.lastError && (
+          <p className="text-caption text-danger">{userFacingError(job.lastError, "上次执行异常，请检查运行日志。")}</p>
+        )}
       </div>
 
       <div className="flex shrink-0 flex-wrap items-center gap-2.5">
@@ -629,7 +632,7 @@ function useSiteCronSave({
       );
     } catch (err) {
       if (slugRef.current === reqSlug) {
-        toast(apiErrorMessage(err, draft.id ? "更新定时任务失败" : "创建定时任务失败"), "error");
+        toast(apiErrorMessage(err, draft.id ? "更新定时任务失败" : "创建定时任务失败", "toast"), "error");
       }
     } finally {
       if (slugRef.current === reqSlug) setSubmitting(false);
@@ -682,7 +685,7 @@ function useSiteCronRowActions({
         setJobs((prev) => res.jobs ?? prev.map((j) => (j.id === job.id ? res.job : j)));
         toast(nextEnabled ? `已启用「${job.name}」` : `已暂停「${job.name}」`, "success");
       } catch (err) {
-        if (slugRef.current === reqSlug) toast(apiErrorMessage(err, "更新定时任务状态失败"), "error");
+        if (slugRef.current === reqSlug) toast(apiErrorMessage(err, "更新定时任务状态失败", "toast"), "error");
       }
     });
   };
@@ -698,11 +701,11 @@ function useSiteCronRowActions({
         toast(
           ok
             ? `「${job.name}」试跑正常（耗时 ${res.run.durationMs}ms）`
-            : `「${job.name}」执行异常（状态码 ${res.run.status}）`,
+            : `「${job.name}」执行异常，请查看试跑结果`,
           ok ? "success" : "error",
         );
       } catch (err) {
-        if (slugRef.current === reqSlug) toast(apiErrorMessage(err, `试跑「${job.name}」失败`), "error");
+        if (slugRef.current === reqSlug) toast(apiErrorMessage(err, `试跑「${job.name}」失败`, "toast"), "error");
       }
     });
   };
@@ -725,7 +728,7 @@ function useSiteCronRowActions({
           setJobs((prev) => res.jobs ?? prev.filter((j) => j.id !== job.id));
           toast(`已删除定时任务「${job.name}」`, "info");
         } catch (err) {
-          if (slugRef.current === s) toast(apiErrorMessage(err, "删除定时任务失败"), "error");
+          if (slugRef.current === s) toast(apiErrorMessage(err, "删除定时任务失败", "toast"), "error");
         }
       });
     });
@@ -935,10 +938,10 @@ export function SiteCronTab({
     ? (job: SiteCronJobItem) => {
         const errDetail = [
           `定时任务「${job.name}」（${humanizeCronExpr(job.cronExpr)}）最近执行异常`,
-          job.lastStatus !== null && job.lastStatus !== undefined
+          typeof job.lastStatus === "number"
             ? `状态码：${job.lastStatus}`
             : null,
-          job.lastError ? `错误信息：${job.lastError}` : null,
+          job.lastError ? `错误信息：${userFacingError(job.lastError, "请检查该任务的运行日志")}` : null,
         ]
           .filter(Boolean)
           .join("；");

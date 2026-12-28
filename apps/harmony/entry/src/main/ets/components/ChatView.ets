@@ -6,6 +6,7 @@ import { promptAction } from '@kit.ArkUI';
 import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import {
   ChatMessage,
+  isCallbackRow,
   MediaAttachment,
   ModelInfo,
   modelSupportsDeepThinking
@@ -1274,7 +1275,7 @@ export struct ChatView {
         this.copyMenuCleanText();
       })
 
-      if (!this.streaming && this.menuTargetMsg !== null) {
+      if (!this.streaming && this.menuTargetMsg !== null && !isCallbackRow(this.menuTargetMsg)) {
         Row({ space: 10 }) {
           Image($r('app.media.ic_nav_refresh'))
             .width(18)
@@ -1545,7 +1546,7 @@ export struct ChatView {
                 .width(13)
                 .height(13)
                 .color(this.colors.warning)
-              Text(this.turnDetail.length > 0 ? this.turnDetail : '正在整理长对话上下文，几秒后即可继续发送')
+              Text(this.turnDetail.length > 0 ? this.turnDetail : '正在整理长对话，请稍候。')
                 .fontSize(12)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.colors.warning)

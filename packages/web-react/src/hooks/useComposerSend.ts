@@ -441,7 +441,7 @@ export function useComposerSend({
                 toast(LEGACY_EXPERT_ADVISOR_UPGRADE_NOTICE, "error");
                 return false;
               }
-              const msg = apiErrorMessage(err, "协作配置保存失败，请重新选择后重试");
+              const msg = apiErrorMessage(err, "协作配置保存失败，请重新选择后重试", "toast");
               if (recoveryIsCurrent()) setCollabSaveError(msg);
               toast(msg, "error");
               return keepCollab;

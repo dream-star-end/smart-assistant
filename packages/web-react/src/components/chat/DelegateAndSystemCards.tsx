@@ -1,3 +1,4 @@
+import { userFacingError } from "../../lib/userErrorView";
 import { Check, ChevronRight, Sparkles, X } from "lucide-react";
 import { useState } from "react";
 import { contextRebuiltDividerLabel } from "../../lib/chat/contextRebuilt";
@@ -37,6 +38,9 @@ export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
   const [userCollapsed, setUserCollapsed] = useState<boolean | null>(null);
   const [visibleEntries, setVisibleEntries] = useState(100);
   const collapsed = userCollapsed ?? done;
+  const summary = msg.summary && (msg._isError || msg.cancelled)
+    ? userFacingError(msg.summary, msg.cancelled ? "子任务已取消。" : "子任务执行未完成。")
+    : msg.summary;
   const tokenUsage = delegateTokenUsage(msg);
   return (
     <div className="oc-surface-card overflow-hidden rounded-lg animate-in">
@@ -91,15 +95,15 @@ export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
           )}
         </ul>
       )}
-      {!collapsed && done && msg.summary && (
+      {!collapsed && done && summary && (
         <DelegateSummaryPlainText
-          text={msg.summary}
+          text={summary}
           className="border-t border-border/70 px-3.5 py-2 text-meta text-muted"
         />
       )}
       {/* 折叠态展示结果摘要（完成后）——与 AgentGroupCard 折叠页脚一致;图标跟终态语义
           (失败 → 红 X,不再对着「失败」徽记画绿勾)。 */}
-      {collapsed && done && msg.summary && (
+      {collapsed && done && summary && (
         <div className="flex items-start gap-1.5 border-t border-border/70 bg-bg/35 px-3.5 py-2 text-meta text-muted">
           {msg.cancelled ? (
             <X size={13} strokeWidth={2} className="mt-0.5 shrink-0 text-muted" data-testid="delegate-summary-icon" />
@@ -109,8 +113,8 @@ export function DelegateProgressCard({ msg }: { msg: ChatMessage }) {
             <Check size={13} strokeWidth={2} className="mt-0.5 shrink-0 text-success" data-testid="delegate-summary-icon" />
           )}
           <span className="line-clamp-2">
-            {msg.summary.slice(0, 500)}
-            {msg.summary.length > 500 ? "…" : ""}
+            {summary.slice(0, 500)}
+            {summary.length > 500 ? "…" : ""}
           </span>
         </div>
       )}

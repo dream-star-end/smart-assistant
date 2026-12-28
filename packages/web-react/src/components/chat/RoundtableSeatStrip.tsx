@@ -21,7 +21,7 @@ import {
   publicModelDisplayName,
   roundtableMemberDisplayName,
 } from "./roundtableUtils";
-import { humanizeSwarmModel, isSwarmActive, memberInitial, swarmMemberStyle, swarmMemberVisualState } from "./swarmUtils";
+import { memberFailureText, humanizeSwarmModel, isSwarmActive, memberInitial, swarmMemberStyle, swarmMemberVisualState } from "./swarmUtils";
 
 export type RoundtableSeatStripProps = {
   snapshot: SwarmSnapshot;
@@ -130,7 +130,7 @@ export function RoundtableSeatStrip({
         "success",
       );
     } catch (err: unknown) {
-      toast(apiErrorMessage(err, "请成员离席失败，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "请成员离席失败，请稍后重试", "toast"), "error");
     } finally {
       setRemoving(false);
     }
@@ -174,7 +174,7 @@ export function RoundtableSeatStrip({
         "success",
       );
     } catch (err: unknown) {
-      toast(apiErrorMessage(err, "邀请入席失败，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "邀请入席失败，请稍后重试", "toast"), "error");
     } finally {
       setInviting(false);
     }
@@ -224,8 +224,7 @@ export function RoundtableSeatStrip({
             member.status !== "working" &&
             snapshot.roundtable?.stage === "concluded" &&
             (member.stepCount ?? 0) === 0;
-          const errorDetail =
-            member.lastError?.trim() || (isTimedOut ? "本轮思考或检索超时" : "本轮执行异常");
+          const errorDetail = memberFailureText(member);
 
           return (
             <div
@@ -562,7 +561,7 @@ export function RoundtableSeatStrip({
             {failedMembers.map((member) => {
               const displayName = roundtableMemberDisplayName(member);
               const modelLabel = humanizeSwarmModel(member.model);
-              const errorDetail = member.lastError?.trim() || "本轮执行异常";
+              const errorDetail = memberFailureText(member);
               const isSelected = selectedMember?.toLowerCase() === member.name.toLowerCase();
               return (
                 <button

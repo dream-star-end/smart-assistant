@@ -624,6 +624,28 @@ describe('TicketDrawer 详情', () => {
     expect(screen.getByText('本次执行已停止，已保留生成内容和已发生用量。')).toBeInTheDocument()
   })
 
+  test('自动任务将同一异常写入摘要、评论和暂缓原因时不向用户重复展示内部错误', async () => {
+    const error = 'DELEGATE_FAILED: USER_CANCELLED: /srv/worker'
+    const ticket = sampleTicket({ status: 'blocked', blockedReason: error })
+    const failed = sampleRun({ status: 'failed', skipReason: null, error, summary: error })
+    mockDrawerApis(ticket, [failed])
+    vi.mocked(taskboardApi.listTimeline).mockResolvedValue(
+      mergeTimelineSources({
+        runs: [failed],
+        comments: [
+          sampleComment({ authorKind: 'agent', runId: failed.id, body: error }),
+          sampleComment({ id: 'human', body: '请解释 DELEGATE_FAILED' }),
+        ],
+        activities: [],
+      }),
+    )
+    renderDrawer(ticket)
+    expect(await screen.findByText('请解释 DELEGATE_FAILED')).toBeInTheDocument()
+    expect(document.body).toHaveTextContent('执行失败，请查看任务进度。')
+    expect(document.body).toHaveTextContent('暂缓原因：执行遇到问题')
+    expect(document.body).not.toHaveTextContent(/USER_CANCELLED|已停止|srv\/worker/)
+  })
+
   test('当前仍受阻时保留原因提示', async () => {
     const ticket = sampleTicket({ status: 'blocked', blockedReason: '用户停止本次执行' })
     mockDrawerApis(ticket)

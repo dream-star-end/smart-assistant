@@ -1040,11 +1040,13 @@ test('authErrorMessage maps the whole auth error family from ApiError.code (one 
     const err = new ApiError({ status: 400, code, message: `raw english（追踪号 r1）` })
     expect(authErrorMessage(err)).toBe(zh)
   }
-  // 未知 code → 原样（含追踪号）。
+  // 未知 code 保留在异常对象，展示层不得照搬。
   const unknown = new ApiError({ status: 400, code: 'NOPE', message: 'raw msg（追踪号 r2）' })
-  expect(authErrorMessage(unknown)).toBe('raw msg（追踪号 r2）')
+  expect(authErrorMessage(unknown)).toBe('操作未完成，请稍后再试。')
+  expect(unknown.message).toBe('raw msg（追踪号 r2）')
   // 非 ApiError（网络错误等）→ 原 message，保持与旧行为一致。
-  expect(authErrorMessage(new Error('Failed to fetch'))).toBe('Failed to fetch')
+  expect(authErrorMessage(new Error('Failed to fetch'))).toBe('操作未完成，请稍后再试。')
+  expect(authErrorMessage(new TypeError('Failed to fetch'))).toBe('网络连接不可用，请检查网络后重试')
 })
 
 // ─── apiErrorMessage：业务/管理面板展示层错误文案单一收口 ────────────────────
@@ -1066,7 +1068,8 @@ test('apiErrorMessage: 英文/技术 message 不外露，改用中文 fallback +
     requestId: 'req-2',
   })
   const out = apiErrorMessage(err, '加载订阅信息失败')
-  expect(out).toBe('加载订阅信息失败（追踪号 req-2）')
+  expect(out).toBe('加载订阅信息失败')
+  expect(apiErrorMessage(err, '加载订阅信息失败', 'toast')).toBe('加载订阅信息失败（追踪号 req-2）')
   expect(out).not.toContain('invalid credentials')
 })
 
@@ -1081,7 +1084,8 @@ test('apiErrorMessage: 通用兜底「请求失败 (NNN)」视作无有效文案
     message: '请求失败 (502)（追踪号 req-3）',
     requestId: 'req-3',
   })
-  expect(apiErrorMessage(err, '创建定时任务失败')).toBe('创建定时任务失败（追踪号 req-3）')
+  expect(apiErrorMessage(err, '创建定时任务失败')).toBe('创建定时任务失败')
+  expect(apiErrorMessage(err, '创建定时任务失败', 'toast')).toBe('创建定时任务失败（追踪号 req-3）')
 })
 
 test('apiErrorMessage: RATE_LIMITED 跨域通用码 → 标准中文（忽略英文 message）', () => {

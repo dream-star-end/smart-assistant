@@ -275,7 +275,7 @@ export function useScheduledTasks({
         }
         void reconcile();
       } catch (e) {
-        if (mounted.current) toast(apiErrorMessage(e, "立即试跑失败"), "error");
+        if (mounted.current) toast(apiErrorMessage(e, "立即试跑失败", "toast"), "error");
       } finally {
         if (mounted.current) setRunningIds((cur) => cur.filter((x) => x !== job.id));
       }
@@ -295,7 +295,7 @@ export function useScheduledTasks({
         void reconcile();
       } catch (e) {
         patchJob(job.id, { enabled: job.enabled, nextRunAt: job.nextRunAt });
-        toast(apiErrorMessage(e, "操作失败"), "error");
+        toast(apiErrorMessage(e, "操作失败", "toast"), "error");
       } finally {
         if (mounted.current) markPending(job.id, false);
       }
@@ -320,7 +320,7 @@ export function useScheduledTasks({
         setModalState((cur) => (cur.job?.id === job.id ? { open: false, nonce: cur.nonce } : cur));
         toast(`已删除「${name}」`, "success");
       } catch (e) {
-        toast(apiErrorMessage(e, "删除失败"), "error");
+        toast(apiErrorMessage(e, "删除失败", "toast"), "error");
       } finally {
         if (mounted.current) markPending(job.id, false);
       }

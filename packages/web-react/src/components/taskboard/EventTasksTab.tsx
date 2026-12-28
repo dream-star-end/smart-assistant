@@ -16,6 +16,7 @@ import {
   Webhook,
   X,
 } from "lucide-react";
+import { userFacingError } from "../../lib/userErrorView";
 import { cn } from "../../lib/utils";
 import { Alert, Badge, Button, EmptyState, StatusDot, Switch, Textarea, TimeAgo } from "../ui";
 import { WebhookFormModal, webhookDeliverLabel, webhookNeedsSignature } from "./WebhookFormModal";
@@ -28,6 +29,12 @@ import {
   formatWebhookDuration, buildSamplePayload, useEventTasks,
 } from "./useEventTasks";
 export { fullWebhookUrl, type EventTasksTabProps } from "./useEventTasks";
+
+function webhookFailure(error?: string, fallback = "上次执行失败"): string {
+  if (error === "missing signature") return "未收到签名，请检查发送方的签名设置";
+  if (error === "invalid signature") return "签名验证失败，请检查发送方的签名设置";
+  return userFacingError(error, fallback);
+}
 
 export function EventTasksTab(props: EventTasksTabProps) {
   const { auth, webhookTickets = [], onOpenTicket, onOpenSession, onAskInChat, onOpenPlugins } = props;
@@ -211,6 +218,7 @@ export function EventTasksTab(props: EventTasksTabProps) {
                   const logsState = logsById[wh.id];
                   const agentLabel = agentNameById.get(wh.agent) ?? wh.agent;
                   const fireCount = wh.fireCount ?? 0;
+                  const lastFailure = wh.lastStatus === "error" ? webhookFailure(wh.lastError) : null;
 
                   return (
                     <li
@@ -337,14 +345,14 @@ export function EventTasksTab(props: EventTasksTabProps) {
                             "尚未触发"
                           )}
                         </span>
-                        {wh.lastStatus === "error" && (
+                        {lastFailure && (
                           <span
-                            title={wh.lastError || "上次执行异常"}
+                            title={lastFailure}
                             className="oc-callout-danger inline-flex min-w-0 max-w-full items-center gap-1 rounded-md px-2 py-0.5 font-medium text-danger"
                           >
                             <AlertTriangle size={11} className="shrink-0" aria-hidden="true" />
                             <span className="truncate">
-                              {wh.lastError ? `失败：${wh.lastError}` : "上次执行失败"}
+                              {lastFailure}
                             </span>
                           </span>
                         )}
@@ -533,9 +541,9 @@ export function EventTasksTab(props: EventTasksTabProps) {
                                       {entry.payloadSummary}
                                     </p>
                                   )}
-                                  {entry.error && (
+                                  {entry.status === "error" && entry.error && (
                                     <p className="text-caption text-danger">
-                                      错误：{entry.error}
+                                      {webhookFailure(entry.error, "本次执行失败")}
                                     </p>
                                   )}
                                 </li>

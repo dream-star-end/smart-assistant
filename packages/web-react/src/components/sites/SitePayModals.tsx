@@ -190,7 +190,7 @@ export function ApplyPayModal({ open, onOpenChange, auth, site, latestApp, onSub
       onOpenChange(false);
       await onSubmitted();
     } catch (e) {
-      toast(apiErrorMessage(e, "提交开通申请失败"), "error");
+      toast(apiErrorMessage(e, "提交开通申请失败", "toast"), "error");
     } finally {
       setBusy(false);
     }
@@ -364,7 +364,7 @@ export function TransferCreditsModal({
         onPendingIntentChange(null);
         setIdempotencyKey(generateSitePayIdempotencyKey());
       }
-      toast(apiErrorMessage(e, "转入积分失败"), "error");
+      toast(apiErrorMessage(e, "转入积分失败", "toast"), "error");
     } finally {
       setBusy(false);
     }
@@ -560,7 +560,7 @@ export function WithdrawModal({
       onOpenChange(false);
       await onSubmitted();
     } catch (e) {
-      toast(apiErrorMessage(e, "提交提现申请失败"), "error");
+      toast(apiErrorMessage(e, "提交提现申请失败", "toast"), "error");
     } finally {
       setBusy(false);
     }
@@ -724,7 +724,7 @@ export function RefundOrderModal({ order, onClose, auth, slug, onRefunded }: Ref
       onClose();
       await onRefunded();
     } catch (e) {
-      toast(apiErrorMessage(e, "发起退款失败"), "error");
+      toast(apiErrorMessage(e, "发起退款失败", "toast"), "error");
     } finally {
       setBusy(false);
     }

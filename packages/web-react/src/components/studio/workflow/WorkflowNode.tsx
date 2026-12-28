@@ -39,6 +39,7 @@ import {
 import { useBlobUrl } from "../../../hooks/useBlobUrl";
 import { isImeComposingKeyEvent } from "../../../lib/ime";
 import { formatModelPricing, workflowFailureText, workflowResultUncertain } from "../../../lib/studio/format";
+import { userFacingError } from "../../../lib/userErrorView";
 import type {
   ProviderInfo,
   ProviderState,
@@ -958,7 +959,8 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
 
   const x = node.position.x + (dragOffset?.x ?? 0);
   const y = node.position.y + (dragOffset?.y ?? 0);
-  const hasError = node.status === "failed" || Boolean(node.lastError);
+  const progressLabel = userFacingError(node.progressLabel, "");
+  const upstreamCanceled = node.status === "canceled" && node.lastError?.startsWith("上游节点失败导致取消");
 
   const stopProp = (e: ReactPointerEvent) => e.stopPropagation();
 
@@ -1033,7 +1035,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         <span
           className={`inline-flex items-center gap-[3px] flex-none px-[7px] py-[1.5px] rounded-full text-caption font-semibold ${WF_STATUS_TONE[pill.tone] ?? "bg-hover text-faint"}`}
           data-tone={pill.tone}
-          title={node.progressLabel || pill.label}
+          title={progressLabel || pill.label}
         >
           {node.status === "running" && <Loader2 size={10} className="animate-spin" />}
           {isBusy && elapsedSec > 0 ? `${pill.label} · ${elapsedSec}s` : pill.label}
@@ -1271,7 +1273,7 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
               {isBusy && (
                 <>
                   <div className="absolute left-1.5 bottom-2 px-1.5 py-0.5 rounded bg-surface/88 border border-border text-micro font-mono text-fg backdrop-blur-sm">
-                    {node.progressLabel || (node.status === "queued" ? "排队中" : "生成中")}
+                    {progressLabel || (node.status === "queued" ? "排队中" : "生成中")}
                     {elapsedSec > 0 ? ` · 已等待 ${elapsedSec}s` : ""}
                   </div>
                   {node.status === "running" && (
@@ -1853,8 +1855,8 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
                   )}
                 </div>
                 {isFfmpegDone && fallbackReason && (
-                  <p className="text-micro text-muted leading-snug" title={fallbackReason}>
-                    非 Flow/已回退本地（{fallbackReason}）
+                  <p className="text-micro text-muted leading-snug">
+                    {fallbackReason === "FLOW_UPSCALE_EXPIRED" ? "Flow 素材已过期" : "本次未使用 Flow"}，已改用本地增强。
                   </p>
                 )}
                 {showFallbackHint && (
@@ -2103,8 +2105,11 @@ export const WorkflowNode = memo(function WorkflowNode(props: WorkflowNodeProps)
         )}
       </div>
 
-      {/* Inline Failure Banner + Retry (never hidden!) */}
-      {hasError && (
+      {/* Downstream cancellation is not another failed generation. */}
+      {upstreamCanceled && (
+        <p className="px-2.5 py-[7px] border-t text-caption text-muted">{workflowFailureText(node.lastError)}</p>
+      )}
+      {node.status === "failed" && (
         <div
           className="flex items-start gap-1.5 px-2.5 py-[7px] border-t oc-callout-danger"
           role="alert"

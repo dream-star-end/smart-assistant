@@ -1,3 +1,4 @@
+import { userFacingError } from "../lib/userErrorView";
 import '../styles/containerWebPreview.css'
 import {
   CONTAINER_PREVIEW_DESKTOP_VIEWPORT,
@@ -1295,7 +1296,7 @@ export function ContainerWebPreview({
               <PreviewError
                 // 服务端正常断开(容器休眠 / 网页停了)与「从未连上」是两回事,文案分开(审计 M-19)。
                 variant={session.error ? 'error' : 'disconnected'}
-                detail={session.error?.message ?? '网页预览连接已断开'}
+                detail={userFacingError(session.error?.message, '网页预览连接已断开')}
                 retryable={session.error?.retryable ?? true}
                 onRetry={() =>
                   session.transport === 'direct' ? session.useLegacyFallback() : reconnect()

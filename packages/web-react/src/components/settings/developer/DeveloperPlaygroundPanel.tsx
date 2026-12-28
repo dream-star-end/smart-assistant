@@ -1,3 +1,4 @@
+import { userFacingError } from "../../../lib/userErrorView";
 import { fetchWithExecutionGuard } from '../../../lib/api/browserTransport'
 import { Brain, Check, Copy, Eye, EyeOff, Play, Square, Terminal } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -485,16 +486,19 @@ export function DeveloperPlaygroundPanel({
       const status = res.status;
       if (!res.ok) {
         const rawText = await res.text().catch(() => "");
-        let errMsg = `HTTP ${status}`;
+        let errMsg = status === 401 ? "未通过身份验证，请检查 API Key。"
+          : status === 403 ? "当前密钥没有访问权限，请检查授权范围。"
+          : status === 429 ? "请求过于频繁，请稍后再试。"
+          : "请求未完成，请检查模型和请求参数。";
         try {
           const parsed = JSON.parse(rawText) as {
             error?: { message?: string; code?: string };
             message?: string;
           };
           const detail = parsed.error?.message ?? parsed.message;
-          if (detail) errMsg = `HTTP ${status}: ${detail}`;
+          errMsg = userFacingError(detail, errMsg);
         } catch {
-          if (rawText.trim()) errMsg = `HTTP ${status}: ${rawText.trim().slice(0, 300)}`;
+          // 代理返回的 HTML、堆栈或任意正文都不是给用户的提示。
         }
         setRun((prev) => ({
           ...prev,
@@ -549,7 +553,7 @@ export function DeveloperPlaygroundPanel({
           const payload = JSON.parse(data) as Record<string, unknown>;
           const parsed = parseSseDataFrame(protocol, currentEvent, payload);
           if (parsed.errorMessage) {
-            streamErr = parsed.errorMessage;
+            streamErr = userFacingError(parsed.errorMessage, "响应中断，请检查模型和请求参数。");
           }
           if (parsed.thinkingDelta) {
             if (firstTokenAt === null) firstTokenAt = performance.now() - startedAt;
@@ -609,9 +613,7 @@ export function DeveloperPlaygroundPanel({
         durationMs: performance.now() - startedAt,
         error: isAbort
           ? null
-          : e instanceof Error && e.message
-            ? e.message
-            : "请求失败，请检查网络或 API Key 后重试。",
+          : userFacingError(e, "请求失败，请检查网络或 API Key 后重试。"),
       }));
     } finally {
       if (abortRef.current === ac) abortRef.current = null;

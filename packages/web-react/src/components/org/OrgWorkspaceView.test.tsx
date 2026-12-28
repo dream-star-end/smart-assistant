@@ -229,7 +229,7 @@ describe("OrgWorkspaceView 独立工作台与角色分区裁剪", () => {
     expect(screen.queryByRole("button", { name: "邀请成员" })).toBeNull();
   });
 
-  it("无组织用户携带 ?orgInvite=<token> 时预览受邀名片，一键接受后清理 URL 参数并刷新 /api/me", async () => {
+  it.each([false, true])("无组织用户携带 ?orgInvite=<token> 时预览并接受邀请；刷新 /api/me 失败（%s）也不能重复提交", async (refreshFailed) => {
     window.history.replaceState({}, "", "/org?orgInvite=tok_clarvy_2026&utm=invite");
     const preview: OrgInvitationPreview = {
       valid: true,
@@ -248,7 +248,9 @@ describe("OrgWorkspaceView 独立工作台与角色分区裁剪", () => {
       org_id: "org-2",
       org_role: "member",
     });
-    const onRefreshMe = vi.fn(async () => {});
+    const onRefreshMe = vi.fn(async () => {
+      if (refreshFailed) throw new Error("refresh failed: ECONNRESET");
+    });
 
     render(
       <ToastProvider>
@@ -270,6 +272,9 @@ describe("OrgWorkspaceView 独立工作台与角色分区裁剪", () => {
     await waitFor(() =>
       expect(api.acceptOrgInvitation).toHaveBeenCalledWith(auth, "tok_clarvy_2026"),
     );
+    expect(await screen.findByText(refreshFailed ? "已加入组织，请刷新页面查看。" : "已加入组织")).toBeVisible();
+    expect(document.body).not.toHaveTextContent(/接受组织邀请失败|ECONNRESET/);
+    expect(api.acceptOrgInvitation).toHaveBeenCalledTimes(1);
     expect(onRefreshMe).toHaveBeenCalledTimes(1);
     expect(window.location.search).toBe("?utm=invite");
   });

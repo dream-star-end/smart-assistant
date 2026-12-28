@@ -583,7 +583,7 @@ function useWorkspaceInteractions(props: AuthenticatedWorkspaceProps, session: W
         });
         toast(`已存为任务待办（${created.ticket.identifier}）`, "success");
       } catch (err: unknown) {
-        toast(apiErrorMessage(err, "存为任务待办失败，请稍后重试"), "error");
+        toast(apiErrorMessage(err, "存为任务待办失败，请稍后重试", "toast"), "error");
       }
     },
     [demo, auth, chipsBoardProjectId, activeId, toast],

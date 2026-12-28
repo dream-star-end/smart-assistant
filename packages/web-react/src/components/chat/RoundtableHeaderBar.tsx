@@ -18,7 +18,7 @@ import {
   roundtableStageMeta,
   roundtableVerdictMeta,
 } from "./roundtableUtils";
-import { humanizeSwarmModel } from "./swarmUtils";
+import { memberFailureText, humanizeSwarmModel } from "./swarmUtils";
 
 export type RoundtableHeaderBarProps = {
   snapshot: SwarmSnapshot;
@@ -157,7 +157,7 @@ export function RoundtableHeaderBar({
                 data-testid="roundtable-header-failed-badge"
                 className="text-micro"
                 title={failedMembers
-                  .map((m) => `${roundtableMemberDisplayName(m)}：${m.lastError?.trim() || "本轮执行异常"}`)
+                  .map((m) => `${roundtableMemberDisplayName(m)}：${memberFailureText(m)}`)
                   .join("\n")}
               >
                 <AlertTriangle size={11} aria-hidden />

@@ -18,6 +18,7 @@
  * 事件 → 转「仍在处理，稍后回来看」（纯前端超时兜底，不改 reducer 态）；failed → danger
  * 边 + 原因（+ 可选重试）。
  */
+import { userFacingError } from "../../lib/userErrorView";
 import { ImageIcon, RotateCcw, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cn } from "../../lib/utils";
@@ -228,7 +229,7 @@ export function GeneratingPlaceholderCard({
                 <TriangleAlert size={18} strokeWidth={1.75} aria-hidden="true" />
               </span>
               <div className="text-body font-semibold text-danger">图片生成失败</div>
-              {reason && <div className="max-w-full truncate text-caption text-muted">{reason}</div>}
+              {reason && <div className="max-w-full truncate text-caption text-muted">{userFacingError(reason, "请稍后再试。")}</div>}
               {onRetry && (
                 <button
                   type="button"

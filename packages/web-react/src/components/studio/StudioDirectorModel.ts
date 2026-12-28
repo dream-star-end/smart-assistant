@@ -107,7 +107,7 @@ export function directorFeed(view: StudioProjectView) {
       label: a.interpretation?.reply ? '导演建议' : a.interpretation?.state === 'done' ? SENT_LABEL.applied : SENT_LABEL[state],
       explanation: a.interpretation?.explanation?.trim() ||
         (interpreted ? field(interpreted, 'message').replace(/^agent 理解为：/, '') : ''),
-      failure: state === 'failed' ? (failure && field(failure, 'message')) || sentDetail(a) : '',
+      failure: state === 'failed' ? (failure ? eventText(failure, sentDetail(a)) : sentDetail(a)) : '',
     })
   }
   for (const e of events) {
@@ -129,7 +129,7 @@ export function directorFeed(view: StudioProjectView) {
       }
     }
     if (linked && e.type.startsWith('annotation.')) continue
-    const text = field(e, 'message') || activityNames[e.type] || eventText(e)
+    const text = eventText(e, activityNames[e.type])
     activity.push({ id: e.id, ts, text, shotId, tone: eventTone(e) })
   }
   return { turns: turns.sort((a, b) => a.ts - b.ts), activity }

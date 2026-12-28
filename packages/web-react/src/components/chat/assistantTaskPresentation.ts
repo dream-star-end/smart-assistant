@@ -1,4 +1,5 @@
 import type { AssistantInflightItem } from '@openclaude/protocol/browser'
+import { userFacingError } from '../../lib/userErrorView'
 import { looksLikeRawShellNoise } from '../tool/shellSummary'
 
 // Display only: never change a task's actual goal, navigation target or artifact path.
@@ -45,6 +46,10 @@ export function preview(value?: string): string {
   return value ? displayLines(value, true)[0] ?? '' : ''
 }
 
+export function taskResultText(item: AssistantInflightItem, text: string | undefined): string | undefined {
+  return item.state === 'failed' || item.state === 'cancelled' ? userFacingError(text, '') : text
+}
+
 export function taskProgress(item: AssistantInflightItem): string {
   const phase = preview(item.phase)
   const hint = preview(item.liveHint)
@@ -58,7 +63,7 @@ export function taskTitle(item: AssistantInflightItem): string {
     ? [item.needsUserReason, item.phase, item.liveHint]
     : isRunningTask(item)
       ? [item.liveHint, item.phase]
-      : [item.artifacts?.[0]?.name, item.resultSummary, item.liveHint, item.phase]
+      : [item.artifacts?.[0]?.name, ...[item.resultSummary, item.liveHint, item.phase].map(text => taskResultText(item, text))]
   for (const value of candidates) {
     const copy = preview(value)
     if (copy && !generic.test(copy)) return copy

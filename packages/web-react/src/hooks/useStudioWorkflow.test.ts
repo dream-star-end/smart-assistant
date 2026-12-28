@@ -25,6 +25,23 @@ afterEach(() => {
 });
 
 describe("Director chat projection and stream fencing", () => {
+  it("hides synthesized director exceptions in both the stream and replay without erasing partial replies", () => {
+    const failure: DirectorTurnRecord = {
+      id: "a1", role: "assistant", projectId: "p", references: [], status: "failed",
+      createdAt: "", updatedAt: "", model: "director", costCredits: "0",
+      text: "导演处理请求时遇到异常：HTTP 503 WORKER_LOST",
+      steps: [{ id: "s", kind: "tool", status: "failed", title: "查看画布", startedAt: 1, summary: "HTTP 503" }],
+    };
+    for (const status of ["streaming", "failed"] as const) {
+      const rows = projectDirectorTurns([{ ...failure, status }]).messages;
+      expect(rows.at(-1)?.text).toBe("导演响应中断，请核对画布后再试。");
+      expect(JSON.stringify(rows)).not.toMatch(/HTTP 503|WORKER_LOST/);
+    }
+    expect(projectDirectorTurns([failure]).messages.at(-1)?._isError).toBe(true);
+    const partial = "镜头描述：显示 HTTP 503，随后切换到海边。";
+    expect(projectDirectorTurns([{ ...failure, text: partial }]).messages.at(-1)?.text).toBe(partial);
+  });
+
   it("keeps intermediate prose with its steps; old replies and code fences stay whole", () => {
     const intro = "先检查画布。";
     const body = "已改好。\n\n" + "\x60\x60\x60ui\n{\"type\":\"studio_run_console\"}\n\x60\x60\x60";

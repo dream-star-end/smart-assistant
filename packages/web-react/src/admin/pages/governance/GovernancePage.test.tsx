@@ -646,7 +646,7 @@ describe("GovernancePage", () => {
     // Recent decisions are expanded by default when pendingApprovals is empty.
     expect(screen.getByText("已由独立审计 Agent 自动批准生效，正在自动续跑发版")).toBeInTheDocument();
     expect(screen.getByText("已由独立审计 Agent 自动驳回，线上版本保持不变")).toBeInTheDocument();
-    expect(screen.getByText("独立审计 Agent 调用异常，已按 fail-closed 自动拦截")).toBeInTheDocument();
+    expect(screen.getByText("独立审计未能完成，此操作已被拦截")).toBeInTheDocument();
 
     // Must never misattribute Agent decisions to human admin.
     expect(screen.queryByText(/已由你批准/)).not.toBeInTheDocument();
@@ -659,7 +659,7 @@ describe("GovernancePage", () => {
     expect(screen.getByText("检测到破坏性 DDL 字段删除，已自动驳回")).toBeInTheDocument();
     expect(screen.getByText(/migrations\/009\.sql 包含 DROP COLUMN balance_cents/)).toBeInTheDocument();
     expect(screen.getByText("审计进程超时未返回有效 JSON")).toBeInTheDocument();
-    expect(screen.getByText(/codex exec timeout after 120s/)).toBeInTheDocument();
+    expect(screen.queryByText(/codex exec timeout after 120s/)).toBeNull();
 
     // Technical details drawer also renders agentAudit duration & model metadata.
     const detailButtons = screen.getAllByRole("button", { name: /查看技术详情/ });

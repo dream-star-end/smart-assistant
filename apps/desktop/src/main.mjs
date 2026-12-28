@@ -4025,8 +4025,11 @@ async function addCustomProfile({ id, name, origin, deployEnv } = {}) {
 
   try {
     profileOriginRegistry.register(profileId, canonical)
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : '注册实例失败' }
+  } catch {
+    // Another window may have registered this origin during bootstrap.
+    return { ok: false, error: profileOriginRegistry.profileIdForOrigin(canonical)
+      ? '此服务已添加，请从服务列表中选择。'
+      : '暂时无法添加服务，请检查服务地址。' }
   }
 
   const instanceUid = profileOriginRegistry.instanceUidOf(profileId)

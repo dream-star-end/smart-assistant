@@ -807,9 +807,10 @@ describe("浏览器卡(OCV5-374) 复合命令 + 失败原因", () => {
       </div>,
     );
     expect(screen.getByText("截图")).toBeInTheDocument();
-    const reason = screen.getAllByText(/^Error: Browser/)[0];
+    const reason = screen.getByTestId("browser-error");
     expect(reason.className).toContain("text-danger");
-    expect(reason.textContent).not.toContain("### Error");
+    expect(reason).toHaveTextContent("此步骤未完成");
+    expect(reason.textContent).not.toContain("Error: Browser");
     expect(screen.getByText("错误详情")).toBeInTheDocument(); // 完整输出进折叠区
   });
 
@@ -819,7 +820,7 @@ describe("浏览器卡(OCV5-374) 复合命令 + 失败原因", () => {
         {researchToolCard("oc-browser open https://bad.example", tool({ output: BROWSER_ERR }))}
       </div>,
     );
-    expect(screen.getAllByText(/^Error: Browser/)[0].className).toContain("text-danger");
+    expect(screen.getByTestId("browser-error").className).toContain("text-danger");
   });
 
   test("非 oc-browser 的失败仍走通用错误正文(不受 error-aware 白名单影响)", () => {

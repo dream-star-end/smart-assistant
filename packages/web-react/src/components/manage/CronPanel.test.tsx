@@ -196,7 +196,7 @@ describe("CronPanel 空态与表单", () => {
     fireEvent.click(await screen.findByRole("button", { name: "每天 9:00 日报" }));
     fireEvent.click(await screen.findByRole("button", { name: "创建任务" }));
 
-    const msg = await screen.findByText("创建失败（追踪号 req-y）");
+    const msg = await screen.findByText("创建失败");
     const form = container.querySelector("form");
     expect(form).not.toBeNull();
     expect(form?.contains(msg)).toBe(true);

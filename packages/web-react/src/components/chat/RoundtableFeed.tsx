@@ -38,6 +38,7 @@ import {
   roundtablePostTagMeta,
 } from "./roundtableUtils";
 import {
+  memberFailureText,
   formatPostClock,
   humanizeSwarmModel,
   swarmMemberStyle,
@@ -411,7 +412,7 @@ export function RoundtableFeed({
     if (selectedMemberObj?.failed) {
       const displayName = roundtableMemberDisplayName(selectedMemberObj);
       const modelText = humanizeSwarmModel(selectedMemberObj.model);
-      const errorDetail = selectedMemberObj.lastError?.trim() || "本轮执行异常";
+      const errorDetail = memberFailureText(selectedMemberObj);
       return (
         <div
           data-testid="roundtable-feed-member-error"
@@ -439,10 +440,9 @@ export function RoundtableFeed({
             </div>
           </div>
           <div className="oc-surface-recessed mt-3 rounded-xl px-3 py-2.5">
-            <div className="mb-1 text-micro font-medium text-muted">错误详情</div>
-            <pre className="select-text whitespace-pre-wrap break-words font-mono text-caption leading-relaxed text-danger">
+            <p className="select-text whitespace-pre-wrap break-words text-meta leading-relaxed text-danger">
               {errorDetail}
-            </pre>
+            </p>
           </div>
           <p className="mt-2.5 text-caption text-muted">
             该席位本轮未产生有效发言，可点击上方「查看全员」继续浏览其他席位讨论。

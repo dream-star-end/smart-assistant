@@ -1020,8 +1020,8 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(failedCard.className).toContain("oc-callout-danger");
     expect(screen.getByTestId("roundtable-inline-seat-failed-pragmatist")).toHaveTextContent("异常");
     const errEl = screen.getByTestId("roundtable-inline-seat-error-pragmatist");
-    expect(errEl).toHaveTextContent(failedError);
-    expect(errEl).toHaveAttribute("title", failedError);
+    expect(errEl).toHaveTextContent("模型请求较多，请稍后再试。");
+    expect(errEl).toHaveAttribute("title", "模型请求较多，请稍后再试。");
 
     // Working indicator on active working non-failed seat
     expect(screen.getByTestId("roundtable-inline-seat-working-critic")).toHaveTextContent("思考中");
@@ -1107,26 +1107,26 @@ describe("Roundtable Phase 1 UI & Handoff (OCV5-1113)", () => {
     expect(screen.getByTestId("roundtable-header-failed-badge")).toHaveTextContent("1 席异常");
     expect(screen.getByTestId("roundtable-header-progress-badge")).toHaveTextContent("思考中 1/3");
 
-    // Failed seat pill styling, tag, title & banner
+    const reason = "模型服务的可用额度不足。";
     const failedPill = screen.getByTestId("roundtable-seat-pragmatist");
     expect(failedPill).toHaveAttribute("data-failed", "true");
     expect(failedPill.className).toContain("oc-callout-danger");
-    expect(failedPill.getAttribute("title")).toContain(`异常：${failedError}`);
+    expect(failedPill.getAttribute("title")).toContain(`异常：${reason}`);
     expect(screen.getByTestId("roundtable-seat-failed-tag-pragmatist")).toHaveTextContent("异常");
 
     const banner = screen.getByTestId("roundtable-failed-seats-banner");
     expect(banner).toHaveTextContent("工程落地");
-    expect(banner).toHaveTextContent(failedError);
+    expect(banner).toHaveTextContent(reason);
 
     // Clicking failed seat in banner focuses that seat and shows dedicated error card in feed
     fireEvent.click(screen.getByTestId("roundtable-failed-banner-item-pragmatist"));
     const feedErr = screen.getByTestId("roundtable-feed-member-error");
     expect(feedErr).toHaveTextContent("工程落地");
     expect(feedErr).toHaveTextContent("席位执行异常");
-    expect(feedErr).toHaveTextContent(failedError);
+    expect(feedErr).toHaveTextContent(reason);
     expect(screen.queryByText("当前筛选条件下暂无匹配发言")).toBeNull();
 
-    // All live seats failed with zero posts shows all-failed empty state when unfiltered
+    expect(document.body.innerHTML).not.toContain(failedError);
     const allFailedSnap = makeRoundtableSnapshot({
       phase: "running",
       members: [

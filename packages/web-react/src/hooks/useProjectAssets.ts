@@ -150,7 +150,7 @@ export function useProjectAssets(opts: UseProjectAssetsOptions): UseProjectAsset
           setAssets((c) => sortProjectAssets([created, ...c.filter((x) => x.id !== created.id)]));
         } catch (e) {
           console.warn("createProjectAsset failed", e);
-          toast(apiErrorMessage(e, `「${file.name}」上传失败`), "error");
+          toast(apiErrorMessage(e, `「${file.name}」上传失败`, "toast"), "error");
         } finally {
           done += 1;
           setUploadProgress({ done, total: list.length });

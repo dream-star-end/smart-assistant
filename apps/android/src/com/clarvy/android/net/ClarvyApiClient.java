@@ -6,6 +6,7 @@ import android.util.Base64;
 
 import com.clarvy.android.model.HumanCopy;
 import com.clarvy.android.model.Models;
+import com.clarvy.android.model.TurnPresentation;
 import com.clarvy.android.storage.ClarvyStore;
 
 import org.json.JSONArray;
@@ -2302,20 +2303,17 @@ public final class ClarvyApiClient {
 
                 // Error fields
                 msg.errorCode = optStr(o, "_errorCode");
+                msg.dispatchOutcome = optStr(o, "_dispatchOutcome");
                 String errorDetail = optStr(o, "_errorDetail");
                 JSONObject userErr = o.optJSONObject("_userError");
                 if (userErr != null) {
                     if (msg.errorCode.length() == 0) {
                         msg.errorCode = optStr(userErr, "code");
                     }
-                    msg.errorTitle = optStr(userErr, "title");
                     msg.errorMessage = optStr(userErr, "message");
                 }
                 JSONObject errSnap = o.optJSONObject("_errorCardSnapshot");
                 if (errSnap != null && msg.errorMessage.length() == 0) {
-                    if (msg.errorTitle.length() == 0) {
-                        msg.errorTitle = optStr(errSnap, "title");
-                    }
                     msg.errorMessage = optStr(errSnap, "message");
                     if (msg.errorCode.length() == 0) {
                         msg.errorCode = optStr(errSnap, "code");
@@ -2325,9 +2323,19 @@ public final class ClarvyApiClient {
                     msg.errorMessage = errorDetail;
                 }
                 if (msg.errorCode.length() > 0 || msg.errorMessage.length() > 0) {
+                    if (TurnPresentation.compatibilityError(msg, msg.clientMessageId, rawText)
+                            && rawText.indexOf('\n') < 0 && rawText.indexOf('\r') < 0) {
+                        msg.text = "";
+                    }
                     msg.errorMessage = HumanCopy.friendlyError(0, msg.errorCode, msg.errorMessage);
-                    if (msg.errorTitle.length() == 0) {
-                        msg.errorTitle = "操作未能完成";
+                    msg.errorTitle = "操作未能完成";
+                    if ((TurnPresentation.unstarted(msg) || TurnPresentation.waiting(msg))
+                            && !msg.clientMessageId.isEmpty() && !result.isEmpty()) {
+                        Models.ChatMessage user = result.get(result.size() - 1);
+                        if ("user".equals(user.role) && msg.clientMessageId.equals(user.clientMessageId)) {
+                            user.errorCode = msg.errorCode;
+                            user.dispatchOutcome = msg.dispatchOutcome;
+                        }
                     }
                 }
 
@@ -2363,6 +2371,7 @@ public final class ClarvyApiClient {
                 if (msg.clientMessageId.length() == 0) {
                     msg.clientMessageId = optStr(o, "clientMessageId");
                 }
+                if (msg.clientMessageId.isEmpty() && TurnPresentation.callback(msg)) msg.clientMessageId = msg.id;
                 JSONArray mediaArr = o.optJSONArray("_media");
                 if (mediaArr == null) {
                     mediaArr = o.optJSONArray("media");

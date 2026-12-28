@@ -331,6 +331,14 @@ describe('周报界面', () => {
         error: 'boom',
         createdAt: Date.now(),
       },
+      {
+        runId: 'r2',
+        identifier: 'OCV5-2',
+        stageName: null,
+        status: 'failed',
+        error: 'USER_CANCELLED: stopped before execution',
+        createdAt: Date.now(),
+      },
     ],
   }
 
@@ -345,7 +353,10 @@ describe('周报界面', () => {
       '本区间全部无单价，仅有 token 数据',
     )
     expect(screen.getByTestId('weekly-blocked')).toHaveTextContent('OCV5-1')
-    expect(screen.getByTestId('weekly-failed-runs')).toHaveTextContent('boom')
+    const failures = screen.getByTestId('weekly-failed-runs')
+    expect(failures).toHaveTextContent('执行失败，请查看任务进度。')
+    expect(failures).toHaveTextContent('已停止')
+    expect(failures).not.toHaveTextContent(/boom|USER_CANCELLED/)
     await act(async () => {
       fireEvent.click(screen.getByTestId('weekly-prev'))
     })

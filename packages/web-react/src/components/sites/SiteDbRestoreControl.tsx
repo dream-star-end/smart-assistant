@@ -74,7 +74,7 @@ export function SiteDbRestoreControl({
       await onRestored?.();
     } catch (e) {
       if (slugRef.current !== reqSlug) return;
-      toast(apiErrorMessage(e, "恢复数据库备份失败"), "error");
+      toast(apiErrorMessage(e, "恢复数据库备份失败", "toast"), "error");
     } finally {
       if (slugRef.current === reqSlug) setRestoring(false);
     }

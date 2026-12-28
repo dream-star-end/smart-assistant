@@ -7,6 +7,7 @@
  *   - 诚实区分 `verifiedSource` 出版背书（DOI / arXiv / OA / 撤稿警告）与用户上传文档；
  *   - 支持一键复制原文引文与前后 Span 连续阅读。
  */
+import { userFacingError } from "../../lib/userErrorView";
 import * as RD from "@radix-ui/react-dialog";
 import {
   AlertTriangle,
@@ -309,7 +310,7 @@ export function CitationSpanDrawer({
         if (controller.signal.aborted) return;
         setState({
           phase: "error",
-          message: err instanceof Error ? err.message : "未能加载该引用片段，请稍后重试。",
+          message: userFacingError(err, "未能加载该引用片段，请稍后重试。"),
         });
       });
 
@@ -353,7 +354,7 @@ export function CitationSpanDrawer({
     } catch (err: unknown) {
       setVerifyState({
         phase: "error",
-        message: err instanceof Error ? err.message : "论断核验请求失败，请稍后重试。",
+        message: userFacingError(err, "论断核验请求失败，请稍后重试。"),
       });
     }
   };

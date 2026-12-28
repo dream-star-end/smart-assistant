@@ -42,6 +42,7 @@ import android.widget.Toast;
 
 import com.clarvy.android.model.HumanCopy;
 import com.clarvy.android.model.Models;
+import com.clarvy.android.model.TurnPresentation;
 import com.clarvy.android.net.AuthImageLoader;
 import com.clarvy.android.net.ChatStreamController;
 import com.clarvy.android.net.ClarvyApiClient;
@@ -1586,7 +1587,7 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public void onMessagesUpdated(String sessionId, List<Models.ChatMessage> messages, boolean streaming) {
+            public void onMessagesUpdated(String sessionId, List<Models.ChatMessage> messages, boolean streaming, String completedPreview) {
                 boolean wasStreaming = streamingSessionIds.contains(sessionId);
                 if (streaming) {
                     streamingSessionIds.add(sessionId);
@@ -1603,10 +1604,9 @@ public class MainActivity extends Activity {
                     }
                 }
                 updateMenuRunningDot();
-                if (wasStreaming && !streaming && !isAppInForeground) {
-                    String preview = extractLastAssistantPreview(messages);
+                if (wasStreaming && !streaming && !isAppInForeground && completedPreview != null) {
                     LocalNotifier.notifyTurnCompleted(
-                            MainActivity.this, sessionId, resolveSessionTitle(sessionId), preview);
+                            MainActivity.this, sessionId, resolveSessionTitle(sessionId), completedPreview);
                 }
                 if (!streaming) {
                     refreshSessionListSilently();
@@ -2152,6 +2152,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleRegenerateMessage(Models.ChatMessage assistantMsg) {
+        if (assistantMsg != null && !TurnPresentation.canRegenerate(assistantMsg)) return;
         if (activeSessionId == null || activeSessionId.isEmpty() || stream.isStreaming(activeSessionId)) {
             return;
         }
@@ -2181,7 +2182,7 @@ public class MainActivity extends Activity {
                 break;
             }
         }
-        if (prevUser == null) {
+        if (prevUser == null || TurnPresentation.callback(prevUser)) {
             return;
         }
         String text = prevUser.text == null ? "" : prevUser.text;
@@ -2199,6 +2200,11 @@ public class MainActivity extends Activity {
             return;
         }
         if (stream.isStreaming(activeSessionId)) {
+            return;
+        }
+        if (TurnPresentation.callback(failedUserMsg)) return;
+        if (TurnPresentation.waitWindowOpen(failedUserMsg, System.currentTimeMillis())) {
+            Toast.makeText(this, "对话仍在整理，请稍后再试", Toast.LENGTH_SHORT).show();
             return;
         }
         stream.retryUserMessage(activeSessionId, failedUserMsg,
@@ -2272,19 +2278,6 @@ public class MainActivity extends Activity {
             }
         }
         return getString(R.string.app_name);
-    }
-
-    private static String extractLastAssistantPreview(List<Models.ChatMessage> messages) {
-        if (messages == null || messages.isEmpty()) {
-            return "";
-        }
-        for (int i = messages.size() - 1; i >= 0; i--) {
-            Models.ChatMessage m = messages.get(i);
-            if (m != null && "assistant".equals(m.role) && m.text != null && !m.text.trim().isEmpty()) {
-                return m.text.trim();
-            }
-        }
-        return "";
     }
 
     private void openOrDownloadMediaFile(final Models.MediaAttachment att, final String resolvedUrl) {

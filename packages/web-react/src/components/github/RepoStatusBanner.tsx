@@ -1,5 +1,5 @@
 import { CheckCircle2, GitBranch, Loader2, TriangleAlert, X } from "lucide-react";
-import { repoStatusText } from "../../lib/github";
+import { githubErrorText, repoStatusText } from "../../lib/github";
 import type { RepoSelection } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Button, IconButton, Progress } from "../ui";
@@ -25,6 +25,12 @@ export function RepoStatusBanner({
 }) {
   if (!selection.selected) return null;
   const status = selection.status;
+  // Git transport stderr may include paths or an origin URL. Never echo it, including in title.
+  const failure = selection.error_code === "token_invalid"
+    ? githubErrorText(selection.error_code)
+    : /timed? ?out|超时/i.test(selection.error_message ?? "")
+      ? "仓库连接超时，请稍后重试"
+      : githubErrorText(selection.error_code || "clone_failed");
   const repoLabel = `${selection.owner}/${selection.repo} @ ${selection.branch}`;
   const tone =
     status === "failed"
@@ -70,9 +76,9 @@ export function RepoStatusBanner({
           {(status === "pending" || status === "cloning") && (
             <Progress value={progressPct} className="mt-1.5 h-1.5" aria-label="仓库克隆进度" />
           )}
-          {status === "failed" && selection.error_message && (
-            <div className="mt-0.5 line-clamp-2 break-words" title={selection.error_message}>
-              {selection.error_message}
+          {status === "failed" && (
+            <div className="mt-0.5 line-clamp-2 break-words" title={failure}>
+              {failure}
             </div>
           )}
         </div>

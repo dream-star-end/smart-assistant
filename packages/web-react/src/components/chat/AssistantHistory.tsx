@@ -1,4 +1,5 @@
 import type { AssistantInflightItem, AssistantInflightResponse } from '@openclaude/protocol/browser'
+import { taskResultText } from './assistantTaskPresentation'
 import { useEffect, useState } from 'react'
 import { fetchAuthenticatedJson } from '../../lib/api'
 import type { AuthSession } from '../../lib/types'
@@ -26,7 +27,8 @@ export function FullReport({ auth, item }: Props & { item: AssistantInflightItem
     return () => controller.abort()
   }, [auth, epoch, item.hasFullResult, item.jobId])
   return <div className="max-h-72 overflow-y-auto whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">
-    {result || item.resultSummary || item.liveHint}
+    {taskResultText(item, result || item.resultSummary || item.liveHint) ||
+      (item.state === 'failed' ? '这项任务未完成。' : item.state === 'cancelled' ? '这项任务已取消。' : null)}
     {item.hasFullResult && !result && <p className="text-muted">{failed ? '暂时只能显示摘要，请稍后重试。' : '正在取回全文…'}</p>}
   </div>
 }
@@ -56,7 +58,7 @@ function Page({ auth }: Props) {
       <div key={item.id} className="border-t border-border py-1">
         <button data-product-control type="button" className={`${control} w-full text-left [overflow-wrap:anywhere]`}
           aria-expanded={expanded === item.id} onClick={() => setExpanded(expanded === item.id ? '' : item.id)}>
-          <span className="block text-caption">{new Date(item.updatedAt).toLocaleString('zh-CN')} · {item.phase}</span>
+          <span className="block text-caption">{new Date(item.updatedAt).toLocaleString('zh-CN')} · {taskResultText(item, item.phase) || (item.state === 'failed' ? '执行失败' : item.state === 'cancelled' ? '已取消' : '')}</span>
           <span className="text-fg">{item.title}</span>
         </button>
         {expanded === item.id && <FullReport key={item.id} item={item} auth={auth} />}

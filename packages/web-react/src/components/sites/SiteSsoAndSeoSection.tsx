@@ -313,7 +313,7 @@ export function SiteSeoIndexingRow({
       toast(nextChecked ? "已开启搜索引擎收录" : "已关闭搜索引擎收录", "success");
     } catch (e) {
       if (!mountedRef.current || gen !== siteGenRef.current) return;
-      toast(apiErrorMessage(e, "更新搜索引擎收录设置失败"), "error");
+      toast(apiErrorMessage(e, "更新搜索引擎收录设置失败", "toast"), "error");
     } finally {
       if (mountedRef.current && gen === siteGenRef.current) {
         setSavingIndexing(false);
@@ -408,7 +408,7 @@ export function SiteDeveloperIntegrationSection({
       toast(nextSpa ? "已开启 SPA 单页路由回退" : "已关闭 SPA 单页路由回退", "success");
     } catch (e) {
       if (!mountedRef.current || gen !== siteGenRef.current) return;
-      toast(apiErrorMessage(e, "更新 SPA 路由设置失败"), "error");
+      toast(apiErrorMessage(e, "更新 SPA 路由设置失败", "toast"), "error");
     } finally {
       if (mountedRef.current && gen === siteGenRef.current) {
         setSavingSpa(false);
@@ -805,7 +805,7 @@ function SiteDeleteConfirmModal({
       toast(`已下载数据备份 ${filename}`, "success");
     } catch (e) {
       if (slugRef.current === reqSlug) {
-        toast(apiErrorMessage(e, "下载数据备份失败"), "error");
+        toast(apiErrorMessage(e, "下载数据备份失败", "toast"), "error");
       }
     } finally {
       if (slugRef.current === reqSlug) setDownloadingBackup(false);

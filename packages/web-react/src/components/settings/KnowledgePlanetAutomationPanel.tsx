@@ -597,7 +597,7 @@ export function KnowledgePlanetAutomationPanel({
       )}
       {control.pausedReason && (
         <Alert tone="danger" density="compact" className="mt-3">
-          已安全停用：{REASON[control.pausedReason] ?? control.pausedReason}
+          已安全停用：{REASON[control.pausedReason] ?? '请检查账号和自动回复设置'}
           。核实知识星球中的实际结果后，可重新阅读免责声明并开启。
         </Alert>
       )}
@@ -664,7 +664,7 @@ export function KnowledgePlanetAutomationPanel({
                   meta={
                     rule.pausedReason ? (
                       <Badge tone="danger">
-                        已暂停：{REASON[rule.pausedReason] ?? rule.pausedReason}
+                        已暂停：{REASON[rule.pausedReason] ?? '请检查规则设置'}
                       </Badge>
                     ) : rule.enabled && control.enabled ? (
                       <Badge tone="success">运行中</Badge>
@@ -721,7 +721,7 @@ export function KnowledgePlanetAutomationPanel({
                   className="oc-surface-card flex flex-wrap items-center gap-x-2 gap-y-1 rounded-xl px-3 py-2.5"
                 >
                   <Badge tone={runStatusTone(run.status)} size="sm">
-                    {RUN_STATUS[run.status] ?? run.status}
+                    {RUN_STATUS[run.status] ?? '待核实'}
                   </Badge>
                   <span className="min-w-0 flex-1 basis-40 truncate text-meta text-fg">
                     {rule ? rule.name : '（规则已删除）'}
@@ -737,7 +737,7 @@ export function KnowledgePlanetAutomationPanel({
                           : 'text-muted',
                       )}
                     >
-                      {REASON[run.reasonCode] ?? run.reasonCode}
+                      {REASON[run.reasonCode] ?? '暂无详细原因'}
                     </span>
                   )}
                 </li>

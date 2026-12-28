@@ -236,7 +236,7 @@ export function SkillsPanel({
         toast(`已删除技能「${title}」`, "success");
         return true;
       } catch (e) {
-        toast(apiErrorMessage(e, "删除失败"), "error");
+        toast(apiErrorMessage(e, "删除失败", "toast"), "error");
         return false;
       }
     },
@@ -302,7 +302,7 @@ export function SkillsPanel({
         setReload((n) => n + 1);
         toast(`已收纳技能「${title}」，随时可在已收纳记录恢复`, "success");
       } catch (e) {
-        toast(apiErrorMessage(e, "归档失败"), "error");
+        toast(apiErrorMessage(e, "归档失败", "toast"), "error");
       } finally {
         setArchivingName(null);
       }

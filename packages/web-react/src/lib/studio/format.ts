@@ -1,5 +1,6 @@
 // OCV5-593 display helpers (credits, durations, time codes, relative time).
 
+import { userFacingError } from '../userErrorView'
 import type { ProviderModelPricing } from './types'
 import type { WorkflowNode } from './workflowTypes'
 
@@ -75,7 +76,8 @@ export function workflowResultUncertain(error?: string | null): boolean {
 /** Current nodes carry provider advice. Also translate the terse legacy
  * preflight and cancellation messages without dumping provider diagnostics. */
 export function workflowFailureText(error?: string | null): string {
-  if (!error) return '节点运行失败，请检查模型通道或上游输入。'
+  const fallback = '节点运行失败，请检查模型通道或上游输入。'
+  if (!error) return fallback
   if (error.startsWith('上游节点失败导致取消')) return '上游步骤未完成，请先处理失败的节点。'
   if (workflowResultUncertain(error)) {
     return '生成结果待核实，请先查看作品和积分记录，不要重复提交。'
@@ -100,5 +102,6 @@ export function workflowFailureText(error?: string | null): string {
     case 'IMAGE_CONCURRENCY_LIMIT':
       return '生图任务已达并发上限，请等待其他图片完成后再试。'
   }
-  return error.replace(/^[A-Z0-9_]+:\s*(?=[\u4e00-\u9fff])/, '')
+  // 服务建议有时以品牌名开头（如 Google Flow），去掉码后再判断整句话是否可展示。
+  return userFacingError(error.replace(/^[A-Z0-9_]+:\s*/, ''), fallback)
 }

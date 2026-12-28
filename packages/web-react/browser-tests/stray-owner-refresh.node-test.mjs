@@ -85,7 +85,7 @@ test("OCV5-313: actual App refresh preserves owner isolation and quiet failed st
  row("owner-stray-final","assistant","OWNER_PREVIOUS_FINAL",{_clientMessageId:"owner-u1",ts:base+2000}),
  row("owner-old-ask","permission","OWNER_OLD_QUESTION",{_resolved:true,_behavior:"allow",requestId:"owner-resolved-ask",toolName:"AskUserQuestion",inputJson:{questions:[{question:"OWNER_OLD_QUESTION",options:[{label:"OWNER_ANSWER"}]}]},ts:base-298000}),
  row("owner-current-tool","tool","终端",{_clientMessageId:"owner-u2",toolName:"Bash",inputJson:{command:"echo OWNER_CURRENT"},_completed:true,output:"OWNER_CURRENT_RESULT",ts:base+3000}),
- row("owner-current-error","assistant","",{_clientMessageId:"owner-u2",_errorCode:"ENGINE_ERROR",_errorCardSnapshot:{disposition:"card",tone:"red",title:"OWNER_TERMINAL_ERROR",message:"OWNER_ORIGINAL_FINAL_ERROR"},ts:base+4000}),
+ row("owner-current-error","assistant","",{_clientMessageId:"owner-u2",_errorCode:"ENGINE_ERROR",_errorCardSnapshot:{disposition:"card",tone:"red",title:"当前请求未能完成",message:"本次查询没有完成，请稍后重新查询。"},ts:base+4000}),
  ];
  try {browser=await chromium.launch({executablePath:resolveBrowserExecutable(),headless:true,args:["--no-sandbox"]});
  for(const width of [1280,390]) await t.test(`${width} fresh and reload`,async()=>{
@@ -142,8 +142,9 @@ test("OCV5-313: actual App refresh preserves owner isolation and quiet failed st
  assert.equal(await failed.locator("[class*=text-danger]").count(),0);
  const tool=failed.getByRole("button").first();if(await tool.getAttribute("aria-expanded")!=="true")await tool.click();
  const pre=failed.locator("pre");await pre.waitFor({state:"visible"});assert.equal((await pre.textContent()).split("\n").filter(line=>line==="OWNER_ORIGINAL_FAILED_OUTPUT").length,1);
- await page.getByText("OWNER_ORIGINAL_FINAL_ERROR",{exact:true}).waitFor();
- const terminal=page.getByText("OWNER_TERMINAL_ERROR",{exact:true});await terminal.waitFor();assert.equal(await terminal.evaluate(n=>n.closest("[data-testid=process-disclosure]")),null);assert.equal(await terminal.evaluate(n=>n.closest("[role=alert]")?.getAttribute("data-notice-tone")),"failed","terminal failure keeps the failed Notice semantic, distinct from quiet intermediate steps");assert.equal(await terminal.evaluate(n=>!!n.closest("[role=alert]")?.querySelector(".text-status-failed")),true);
+ // A user-facing frozen snapshot must survive both fresh render and reload verbatim.
+ await page.getByText("本次查询没有完成，请稍后重新查询。",{exact:true}).waitFor();
+ const terminal=page.getByText("当前请求未能完成",{exact:true});await terminal.waitFor();assert.equal(await terminal.evaluate(n=>n.closest("[data-testid=process-disclosure]")),null);assert.equal(await terminal.evaluate(n=>n.closest("[role=alert]")?.getAttribute("data-notice-tone")),"failed","terminal failure keeps the failed Notice semantic, distinct from quiet intermediate steps");assert.equal(await terminal.evaluate(n=>!!n.closest("[role=alert]")?.querySelector(".text-status-failed")),true);
  assert.deepEqual(preview.store.board,rows);assert.deepEqual(errors,[]);
  console.log("STRAY_OWNER_RECEIPT",JSON.stringify({width,phase,responses,ownerRows:2,oldResolvedAsk:1,quietFailedStep:1,terminalError:1,transforms}));
  }

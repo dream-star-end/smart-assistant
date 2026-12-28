@@ -1,3 +1,4 @@
+import { userFacingError } from "../lib/userErrorView";
 import { uploadFailureCanContinue } from "@openclaude/protocol/uploadLimits";
 import { FileText, Loader2, Pencil, RotateCcw, X } from "lucide-react";
 import type { Attach } from "./Composer";
@@ -27,6 +28,7 @@ export function AttachChip({
   onAnnotate?: () => void;
   annotateDisabledReason?: string;
 }) {
+  const failure = a.status === "error" ? userFacingError(a.error, "上传失败") : "";
   const isImage = a.kind === "image" && !!a.previewUrl;
   return (
     <div
@@ -35,7 +37,7 @@ export function AttachChip({
         isImage ? "pl-1.5" : "pl-2",
         a.status === "error" && "ring-1 ring-inset ring-danger/35",
       )}
-      title={a.status === "error" ? a.error || "上传失败" : a.size > 0 ? `${a.name} · ${fmtSize(a.size)}` : a.name}
+      title={a.status === "error" ? failure : a.size > 0 ? `${a.name} · ${fmtSize(a.size)}` : a.name}
     >
       {isImage ? (
         <button
@@ -78,7 +80,7 @@ export function AttachChip({
           </span>
         )}
         {a.status === "error" && (
-          <output className="text-caption text-danger">{a.error || "上传失败"}</output>
+          <output className="text-caption text-danger">{failure}</output>
         )}
         {a.status === "uploading" && typeof a.sentBytes === "number" && a.size > 0 && (
           <span className="oc-surface-recessed relative mt-0.5 h-1.5 w-full overflow-hidden rounded-full">

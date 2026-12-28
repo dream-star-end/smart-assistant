@@ -668,8 +668,11 @@ public final class HumanCopy {
             if ("SERVICE_RESTART".equals(c) || "ENGINE_RESTART".equals(c)) {
                 return "服务刚刚完成更新，已有进度已保留，可继续完成剩余内容。";
             }
-            if ("SESSION_COMPACT_IN_PROGRESS".equals(c)) {
-                return "正在整理历史对话，请稍候几秒再试";
+            if (TurnPresentation.waiting(c)) {
+                return TurnPresentation.waitCopy(c);
+            }
+            if ("AUTH_ERROR".equals(c)) {
+                return "模型服务认证未通过，请重新验证服务账号或联系管理员。";
             }
             if ("INVALID_CREDENTIALS".equals(c) || "WRONG_PASSWORD".equals(c) || "BAD_CREDENTIALS".equals(c)) {
                 return "邮箱或密码有误，请检查后重试";
@@ -752,7 +755,7 @@ public final class HumanCopy {
             return "当前账号暂不支持此功能或模型";
         }
         if (statusCode == 401) {
-            if (isCleanFriendlyChinese(m) && (m.contains("密码") || m.contains("账号") || m.contains("邮箱"))) {
+            if (cleanError(m) && (m.contains("密码") || m.contains("账号") || m.contains("邮箱"))) {
                 return m;
             }
             return "登录状态已过期，请重新登录";
@@ -776,7 +779,7 @@ public final class HumanCopy {
             return "服务正在短暂调整，请稍后重试";
         }
 
-        if (isCleanFriendlyChinese(m)) {
+        if (cleanError(m)) {
             return m;
         }
 
@@ -1060,6 +1063,12 @@ public final class HumanCopy {
     }
 
     // --- Internal helpers ---
+
+    // Unlike tool names, mixed-language errors can carry machine codes, paths or request identifiers.
+    private static boolean cleanError(String text) {
+        if (!isCleanFriendlyChinese(text)) return false;
+        return !text.matches("(?is).*(?:[_/\\\\{}<>\\r\\n]|追踪号|请求编号|请求ID|bearer |authorization|api[- ]?key\\s*[:=]|sk-|[a-z0-9-]{16,}|[a-z]{3,}\\s+[a-z]{3,}|[a-z]{9,}).*");
+    }
 
     private static boolean isCleanFriendlyChinese(String text) {
         if (text == null) {

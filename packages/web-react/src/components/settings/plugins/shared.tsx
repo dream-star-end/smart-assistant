@@ -1,6 +1,7 @@
 /* 管理中心「插件」分区的组成部分 —— 从 ConnectorsTab.tsx 原样拆出（OCV5-379），行为不变。 */
 import { MoreHorizontal } from 'lucide-react'
 import type { ReactNode } from 'react'
+import { userFacingError } from '../../../lib/userErrorView'
 import { ApiError, apiErrorMessage } from '../../../lib/api'
 import {
   type ConnectorConnection,
@@ -18,6 +19,14 @@ import {
   StatusDot,
   type StatusTone,
 } from '../../ui'
+
+/** 已保存服务的检测结果来自第三方，不能直接拼接到提示或详情里。 */
+export function probeErrorText(error: string): string {
+  if (/(?:^|HTTP\s*|返回\s*|status[: ]+)401\b|\bunauthorized\b/i.test(error)) return '身份验证未通过，请检查密钥'
+  if (/(?:^|HTTP\s*|返回\s*|status[: ]+)403\b|\bforbidden\b/i.test(error)) return '服务拒绝访问，请检查授权范围'
+  if (/(?:^|HTTP\s*|返回\s*|status[: ]+)429\b/i.test(error)) return '请求过于频繁，请稍后再试'
+  return userFacingError(error, '暂时无法连接到该服务')
+}
 
 /** 把 ApiError 的机器码映射为中文（无码/未知码走 apiErrorMessage 收口：后端中文直显、
  *  英文/技术串回退 fallback + 追踪号，绝不裸露码或英文原文）。 */

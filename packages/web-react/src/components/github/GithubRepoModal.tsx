@@ -158,7 +158,7 @@ export function GithubRepoModal({
           setBranches(sorted);
           setSelBranch(repo.default_branch);
         })
-        .catch((e) => toast(apiErrorMessage(e, "加载分支失败"), "error"))
+        .catch((e) => toast(apiErrorMessage(e, "加载分支失败", "toast"), "error"))
         .finally(() => setBranchesLoading(false));
     },
     [auth, toast],
@@ -230,7 +230,7 @@ export function GithubRepoModal({
       await onUnbind();
       onClose();
     } catch (e) {
-      toast(apiErrorMessage(e, "解除绑定失败"), "error");
+      toast(apiErrorMessage(e, "解除绑定失败", "toast"), "error");
     } finally {
       setUnbinding(false);
     }

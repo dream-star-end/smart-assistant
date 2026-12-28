@@ -125,7 +125,7 @@ export function SiteDatabaseBackupButton({
       toast(`已下载数据备份 ${filename}`, "success");
     } catch (e) {
       if (slugRef.current === reqSlug) {
-        toast(apiErrorMessage(e, "下载数据备份失败"), "error");
+        toast(apiErrorMessage(e, "下载数据备份失败", "toast"), "error");
       }
     } finally {
       if (slugRef.current === reqSlug) setDownloadingBackup(false);

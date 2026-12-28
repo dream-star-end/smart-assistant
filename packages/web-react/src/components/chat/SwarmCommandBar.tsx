@@ -309,7 +309,7 @@ export function SwarmCommandBar({
       const feedback = formatSwarmSteerToast(res);
       toast(feedback.message, feedback.tone);
     } catch (err: unknown) {
-      toast(apiErrorMessage(err, "发送指令失败，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "发送指令失败，请稍后重试", "toast"), "error");
     } finally {
       setSending(false);
     }
@@ -343,7 +343,7 @@ export function SwarmCommandBar({
       const feedback = formatSwarmTerminateToast(res);
       toast(feedback.message, feedback.tone);
     } catch (err: unknown) {
-      toast(apiErrorMessage(err, "停止成员失败，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "停止成员失败，请稍后重试", "toast"), "error");
     } finally {
       setKilling(false);
     }
@@ -576,7 +576,7 @@ export function RoundtableCommandBar({
         "success",
       );
     } catch (err: unknown) {
-      toast(apiErrorMessage(err, "发送插话失败，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "发送插话失败，请稍后重试", "toast"), "error");
     } finally {
       setSending(false);
     }
@@ -593,7 +593,7 @@ export function RoundtableCommandBar({
       if (focus) setMessage("");
       toast(`已开启第 ${res.cycle} 周期 · 第 ${res.round} 轮讨论`, "success");
     } catch (err: unknown) {
-      toast(apiErrorMessage(err, "启动下一轮讨论失败，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "启动下一轮讨论失败，请稍后重试", "toast"), "error");
     } finally {
       setNextRounding(false);
     }
@@ -614,7 +614,7 @@ export function RoundtableCommandBar({
         toast("已拍板结案，决议纪要已生成", "success");
       }
     } catch (err: unknown) {
-      toast(apiErrorMessage(err, "拍板结案失败，请稍后重试"), "error");
+      toast(apiErrorMessage(err, "拍板结案失败，请稍后重试", "toast"), "error");
     } finally {
       setConcluding(false);
     }

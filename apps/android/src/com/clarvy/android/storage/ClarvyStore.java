@@ -1026,6 +1026,7 @@ public final class ClarvyStore {
             c.thinkingText = s.thinkingText;
             c.status = s.status;
             c.errorCode = s.errorCode;
+            c.dispatchOutcome = s.dispatchOutcome;
             c.errorTitle = s.errorTitle;
             c.errorMessage = s.errorMessage;
             c.nextSuggestion = s.nextSuggestion;
@@ -1131,6 +1132,7 @@ public final class ClarvyStore {
         o.put("thinkingText", safeStr(m.thinkingText));
         o.put("status", safeStr(m.status));
         o.put("errorCode", safeStr(m.errorCode));
+        o.put("dispatchOutcome", safeStr(m.dispatchOutcome));
         o.put("errorTitle", safeStr(m.errorTitle));
         o.put("errorMessage", safeStr(m.errorMessage));
         o.put("nextSuggestion", safeStr(m.nextSuggestion));
@@ -1248,6 +1250,7 @@ public final class ClarvyStore {
         m.thinkingText = o.optString("thinkingText", "");
         m.status = o.optString("status", "");
         m.errorCode = o.optString("errorCode", "");
+        m.dispatchOutcome = o.optString("dispatchOutcome", "");
         m.errorTitle = o.optString("errorTitle", "");
         m.errorMessage = o.optString("errorMessage", "");
         m.nextSuggestion = o.optString("nextSuggestion", "");

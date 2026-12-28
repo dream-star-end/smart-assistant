@@ -117,7 +117,8 @@ public final class Models {
             if ("crashed".equals(lastOutcome)
                     || "executed_error".equals(lastOutcome)
                     || "not_accepted".equals(lastOutcome)) {
-                if (!"SERVICE_RESTART".equalsIgnoreCase(lastErrorCode)
+                if (!("not_accepted".equals(lastOutcome) && TurnPresentation.waiting(lastErrorCode))
+                        && !"SERVICE_RESTART".equalsIgnoreCase(lastErrorCode)
                         && !"ENGINE_RESTART".equalsIgnoreCase(lastErrorCode)) {
                     return "error";
                 }
@@ -208,6 +209,7 @@ public final class Models {
         public String thinkingText = "";
         public String status = "";
         public String errorCode = "";
+        public String dispatchOutcome = "";
         public String errorTitle = "";
         public String errorMessage = "";
         public String nextSuggestion = "";

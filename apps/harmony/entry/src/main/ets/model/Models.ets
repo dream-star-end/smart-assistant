@@ -1,4 +1,4 @@
-import { formatChineseRelativeTime } from '../utils/HumanCopy';
+import { formatChineseRelativeTime, isIdleRecoveryCode } from '../utils/HumanCopy';
 
 export class UserProfile {
   id: string = '';
@@ -88,7 +88,7 @@ export class SessionMeta {
     if (s.runState === 'running') {
       return 'running';
     }
-    if (isServiceRestartCode(s.lastErrorCode)) {
+    if (isServiceRestartCode(s.lastErrorCode) || (s.lastOutcome === 'not_accepted' && isCompactInProgressCode(s.lastErrorCode))) {
       return s.unread ? 'unread' : 'idle';
     }
     if (
@@ -409,7 +409,24 @@ export class InlineSpan {
 }
 
 export function isCompactInProgressCode(code: string): boolean {
-  return code.trim().toUpperCase() === 'SESSION_COMPACT_IN_PROGRESS';
+  return code.trim().toUpperCase() === 'SESSION_COMPACT_IN_PROGRESS' || isIdleRecoveryCode(code);
+}
+
+export function isCallbackId(id: string): boolean {
+  return id.startsWith('lsc-') || id.startsWith('dlgcb-') || id.startsWith('cron-origin-');
+}
+
+export function isCallbackRow(row: ChatMessage): boolean {
+  return isCallbackId(row.clientMessageId) || (row.role === 'user' && isCallbackId(row.id));
+}
+
+// Only a verified pre-start refusal is passive. An actual execution failure wins.
+export function isUnstartedCallback(id: string, code: string, outcome: string): boolean {
+  if (outcome.length > 0 && outcome !== 'not_accepted') return false;
+  if (!isCallbackId(id)) return false;
+  const upper: string = code.toUpperCase();
+  return isCompactInProgressCode(code) || upper === 'DISPATCH_NOT_ACCEPTED' ||
+    upper === 'DISPATCH_LOST' || upper === 'ADMISSION_RESTART_UNEXECUTED';
 }
 
 export function isBrowserHandoffType(rawType: string): boolean {

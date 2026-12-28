@@ -14,6 +14,7 @@ import {
 } from "../../lib/api/chatApps";
 import { ApiError } from "../../lib/api/http";
 import { qrDataUrl } from "../../lib/qr";
+import { userFacingError } from "../../lib/userErrorView";
 import { Button, Modal, Switch } from "../ui";
 import { ChatAppLogo } from "./ChatAppLogo";
 import { apps, sections, status } from "./chatAppPresentation";
@@ -22,7 +23,7 @@ const field =
   "min-h-11 w-full rounded-xl border border-border bg-surface px-3 text-body text-fg focus-visible:ring-2 focus-visible:ring-ring";
 const errorText = (e: unknown) =>
   e instanceof ApiError && e.code?.startsWith("CHAT_APP_")
-    ? e.message
+    ? userFacingError(e, "暂时无法完成操作，请稍后重试。")
     : "未能连接，请检查网络后重试。";
 type Props = {
   auth: AuthSession;
@@ -592,7 +593,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
               </div>
               {row.error && (
                 <p role="alert" className="text-meta text-warning">
-                  {row.error}
+                  {userFacingError(row.error, "暂时未能连接，请检查应用设置。")}
                 </p>
               )}
               {row.state === "failed" ? (

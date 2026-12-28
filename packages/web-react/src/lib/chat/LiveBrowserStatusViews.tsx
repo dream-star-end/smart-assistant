@@ -1,3 +1,4 @@
+import { userFacingError } from "../userErrorView";
 import {
   ArrowUpRight,
   Compass,
@@ -93,7 +94,7 @@ export function LiveBrowserConnectErrorView({
           <ShieldAlert size={18} />
         </span>
         <h3 className="lb-idle-title">云端浏览器连接失败</h3>
-        <p className="lb-idle-desc">{error}</p>
+        <p className="lb-idle-desc">{userFacingError(error, "暂时无法连接云端浏览器，请稍后重试。")}</p>
         <button
           type="button"
           className="lb-preset-chip inline-flex items-center rounded-full oc-btn-tactile oc-btn-secondary-craft"
@@ -121,7 +122,7 @@ export function LiveBrowserErrorBanner({
 }) {
   return (
     <div className="lb-error-banner flex items-center justify-between gap-2 oc-callout oc-callout-danger" role="alert" data-testid="live-browser-error">
-      <span>{error}</span>
+      <span>{userFacingError(error, "浏览器操作未完成，请检查当前页面。")}</span>
       <div className="lb-error-actions inline-flex items-center gap-1.5 shrink-0">
         {retryable && onRetry && (
           <button
