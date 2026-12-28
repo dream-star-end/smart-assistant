@@ -3,15 +3,17 @@
  * delivery and cursor storage. No gateway binding, workspace or user state.
  */
 import { canonicalSenderId, toIlinkUserId } from './canonicalSenderId.js'
+import { directContent, type IlinkDirectMedia } from './iLinkDirectMedia.js'
 import {
   ILINK_SESSION_EXPIRED,
   extractConfirmed,
-  extractIlinkText,
   fetchIlinkQrcode,
   getIlinkUpdates,
   ilinkRequest,
   pollIlinkQrcodeStatus,
+  sendIlinkMedia,
   sendIlinkText,
+  type IlinkSendMediaInput,
 } from './iLink.js'
 
 export interface IlinkDirectScan {
@@ -44,6 +46,12 @@ export interface IlinkDirectMessage {
   readonly id: string
   readonly senderId: string
   readonly text: string
+  readonly media?: IlinkDirectMedia[]
+  readonly quote?: string
+  sendMedia(
+    file: Pick<IlinkSendMediaInput, 'kind' | 'filename' | 'mimeType' | 'content'>,
+    signal: AbortSignal,
+  ): Promise<void>
   readonly contextToken: string
   reply(text: string): Promise<void>
   typing(active: boolean): Promise<void>
@@ -105,9 +113,16 @@ export function createIlinkDirectSession(options: IlinkDirectSessionOptions): Il
           await inbox.receive({
             id: String(message.seq ?? message.message_id ?? message.client_id ?? ''),
             senderId,
-            text: extractIlinkText(message),
+            ...directContent(message.item_list, inbox.signal),
             contextToken,
             reply: text => send(senderId, contextToken, text),
+            sendMedia: async ({ kind, filename, mimeType, content }, signal) => {
+              const ack = await sendIlinkMedia(options.botToken, senderId, {
+                kind, filename, mimeType, content, contextToken,
+                signal: AbortSignal.any([inbox.signal, signal]),
+              })
+              if (!ack || ack.ret || ack.errcode) throw new Error('iLink media rejected')
+            },
             typing: directTyping(options, inbox.signal, senderId, contextToken),
           })
         }
@@ -135,7 +150,7 @@ function directTyping(
   let stopped = false
   let pending: Promise<unknown> | undefined
   async function post(endpoint: string, data: object) {
-    const ack = await ilinkRequest('/ilink/bot/' + endpoint, {
+    const ack = await ilinkRequest(`/ilink/bot/${endpoint}`, {
       method: 'POST',
       token: options.botToken,
       timeoutMs: 2000,

@@ -29,8 +29,17 @@ export interface Step {
   interval?: number;
   expires?: number;
 }
+export type ChatDelivery = {
+  files: { path: string; filename: string }[];
+  expiresInMs: number;
+};
 const endpoint = "/api/me/chat-apps";
 export const chatAppsApi = {
+  delivery: (auth: AuthSession, id: string, signal: AbortSignal) =>
+    fetchAuthenticatedJson<ChatDelivery>(auth, endpoint + "?delivery=" + encodeURIComponent(id), {
+      cache: "no-store",
+      signal,
+    }),
   list: (auth: AuthSession) =>
     fetchAuthenticatedJson<ChatAppList>(auth, endpoint, { cache: "no-store" }),
   change: (

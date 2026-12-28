@@ -33,6 +33,7 @@ export interface IlinkSendMediaInput {
   filename: string
   content: Buffer
   contextToken: string
+  signal?: AbortSignal
   /** Optional stable iLink message id for retry idempotency. */
   clientId?: string
   /** Optional stable iLink message id for the caption text send. */
@@ -43,6 +44,7 @@ export interface IlinkSendMediaInput {
 }
 
 export interface IlinkSendTextOptions {
+  signal?: AbortSignal
   /** Optional stable iLink message id for retry idempotency. */
   clientId?: string
 }
@@ -70,6 +72,7 @@ export async function sendIlinkText(
   return ilinkRequest('/ilink/bot/sendmessage', {
     method: 'POST',
     token,
+    signal: opts.signal,
     body: {
       msg: {
         from_user_id: '',
@@ -91,11 +94,13 @@ export async function sendIlinkMedia(
   input: IlinkSendMediaInput,
 ): ReturnType<typeof requestIlinkJson> {
   const wireToUserId = toIlinkUserId(toUserId)
+  input.signal?.throwIfAborted()
   const kind = normalizeOutboundMediaKind(input.kind, input.filename)
-  const uploaded = await uploadIlinkMedia(token, wireToUserId, kind, input.content)
+  const uploaded = await uploadIlinkMedia(token, wireToUserId, kind, input.content, input.signal)
   if (input.caption?.trim()) {
     await sendIlinkText(token, wireToUserId, input.contextToken, input.caption.trim(), {
       clientId: input.captionClientId,
+      signal: input.signal,
     })
   }
   return sendIlinkMediaRef(token, wireToUserId, input.contextToken, {
@@ -103,6 +108,7 @@ export async function sendIlinkMedia(
     filename: input.filename,
     uploaded,
     clientId: input.clientId,
+    signal: input.signal,
     voiceEncodeType: input.voiceEncodeType ?? inferVoiceEncodeType(input.filename, input.mimeType),
   })
 }
@@ -115,6 +121,7 @@ async function sendIlinkMediaRef(
     kind: IlinkMediaKind
     filename: string
     uploaded: IlinkUploadedMedia
+    signal?: AbortSignal
     clientId?: string
     voiceEncodeType?: number
   },
@@ -158,6 +165,7 @@ async function sendIlinkMediaRef(
   return ilinkRequest('/ilink/bot/sendmessage', {
     method: 'POST',
     token,
+    signal: args.signal,
     body: {
       msg: {
         from_user_id: '',
@@ -178,6 +186,7 @@ async function uploadIlinkMedia(
   wireToUserId: string,
   kind: IlinkMediaKind,
   plaintext: Buffer,
+  signal?: AbortSignal,
 ): Promise<IlinkUploadedMedia> {
   if (plaintext.length <= 0) throw new Error('empty iLink media upload')
   if (plaintext.length > ILINK_CDN_UPLOAD_MAX_BYTES) {
@@ -187,6 +196,7 @@ async function uploadIlinkMedia(
   const upload = await ilinkRequest('/ilink/bot/getuploadurl', {
     method: 'POST',
     token,
+    signal,
     body: {
       filekey,
       media_type: uploadMediaType(kind),
@@ -199,7 +209,9 @@ async function uploadIlinkMedia(
       base_info: { channel_version: 'openclaude-0.0.1' },
     },
   })
-  const downloadEncryptedQueryParam = await uploadIlinkEncryptedToCdn(upload, filekey, encrypted, ILINK_CDN_UPLOAD_TIMEOUT_MS)
+  const downloadEncryptedQueryParam = await uploadIlinkEncryptedToCdn(
+    upload, filekey, encrypted, ILINK_CDN_UPLOAD_TIMEOUT_MS, signal,
+  )
   return {
     downloadEncryptedQueryParam,
     aesKeyHex,

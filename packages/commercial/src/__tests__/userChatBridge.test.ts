@@ -2503,12 +2503,14 @@ describe("userChatBridge — model authorization", () => {
       const turn = rig.bridge.pairedTurn!({
         uid: 211n, agent: "main", model: DEFAULT_CODEX_ENGINE_MODEL, peer, message,
         text: "question", source: { platform: "wecom", group: false },
+        media: [{kind:"image",url:"/api/media/abc.png",mimeType:"image/png",filename:"截图.png"}],
         onPreview: text => previews.push(text),
         current: async () => !controller.signal.aborted, signal: controller.signal,
       });
       await waitFor(() => rig.containerSeen.some(({ data }) => data.toString().includes(message)), 10000);
       const request = rig.containerSeen.map(({ data }) => JSON.parse(data.toString()))
         .find(frame => frame.clientMessageId === message);
+      assert.deepEqual(request.content.media, [{kind:"image",url:"/api/media/abc.png",mimeType:"image/png",filename:"截图.png"}]);
       assert.deepEqual(request._chatAppsContext, {
         platform: "wecom", group: false, states: { wecom: "online", qq: "paused" },
       });

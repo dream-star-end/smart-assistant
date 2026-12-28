@@ -51,10 +51,7 @@ export interface AssistantChatBridge {
   handleInbound: (input: ChatRequest) => Promise<AssistantInboundOutcome>
 }
 
-export function deriveAssistantConfirmationShortCode(
-  uid: string,
-  confirmationId: string,
-): string {
+export function deriveAssistantConfirmationShortCode(uid: string, confirmationId: string): string {
   return createHash('sha256')
     .update(`${normalizeAssistantCanonicalUid(uid)}:${confirmationId}`)
     .digest('hex')
@@ -99,7 +96,9 @@ function formatResolveSuccess(
   const label = title.trim() || '待确认操作'
   const parsed = isRecord(data) ? (data as Partial<AssistantConfirmationResolveResponse>) : null
   const dispatchMsg =
-    parsed?.dispatch && typeof parsed.dispatch.message === 'string' && parsed.dispatch.message.trim()
+    parsed?.dispatch &&
+    typeof parsed.dispatch.message === 'string' &&
+    parsed.dispatch.message.trim()
       ? `（${parsed.dispatch.message.trim()}）`
       : ''
   if (action === 'cancel') return `已取消「${label}」（确认码 ${code}）。`
@@ -111,7 +110,8 @@ function formatResolveSuccess(
 
 function formatResolveError(status: number, data: unknown): string {
   const rec = isRecord(data) ? data : null
-  const code = typeof rec?.code === 'string' ? rec.code : typeof rec?.error === 'string' ? rec.error : ''
+  const code =
+    typeof rec?.code === 'string' ? rec.code : typeof rec?.error === 'string' ? rec.error : ''
   if (code === 'CONFIRMATION_NOT_FOUND' || status === 404) {
     return '未找到该待确认事项（可能已过期或已被清理）。'
   }
@@ -186,7 +186,10 @@ export function createAssistantChatBridge(deps: {
         return { ok: false, sync: false }
       }
       const parsed = resp.data as Partial<AssistantPreferencesResponse>
-      if (!isRecord(parsed.preferences) || typeof parsed.preferences.chatAppsSyncEnabled !== 'boolean') {
+      if (
+        !isRecord(parsed.preferences) ||
+        typeof parsed.preferences.chatAppsSyncEnabled !== 'boolean'
+      ) {
         return { ok: false, sync: false }
       }
       const sync = parsed.preferences.chatAppsSyncEnabled
@@ -209,7 +212,13 @@ export function createAssistantChatBridge(deps: {
     const key = normalizeAssistantCanonicalUid(uid)
     if (!key) return { ok: false }
     const hit = cache.get(key)
-    if (hit && hit.exp > now() && hit.sync && hit.primaryId && isAssistantPrimarySessionId(hit.primaryId)) {
+    if (
+      hit &&
+      hit.exp > now() &&
+      hit.sync &&
+      hit.primaryId &&
+      isAssistantPrimarySessionId(hit.primaryId)
+    ) {
       return {
         ok: true,
         sessionId: hit.primaryId,
@@ -333,7 +342,11 @@ export function createAssistantChatBridge(deps: {
         pathAndQuery: `/api/assistant/confirmations/${encodeURIComponent(target.item.confirmationId)}/resolve`,
         body: { action: cmd.action },
       })
-      if (resolveResp.status === 200 && isRecord(resolveResp.data) && resolveResp.data.ok === true) {
+      if (
+        resolveResp.status === 200 &&
+        isRecord(resolveResp.data) &&
+        resolveResp.data.ok === true
+      ) {
         return {
           kind: 'reply',
           text: formatResolveSuccess(
@@ -354,7 +367,10 @@ export function createAssistantChatBridge(deps: {
     if (input.group) {
       return { kind: 'turn', request: input }
     }
-    const cmd = parseQuickConfirmationCommand(input.text)
+    const cmd =
+      input.hasContext || input.media?.length
+        ? undefined
+        : parseQuickConfirmationCommand(input.text)
     if (cmd) {
       return handleQuickConfirmation(input, cmd)
     }

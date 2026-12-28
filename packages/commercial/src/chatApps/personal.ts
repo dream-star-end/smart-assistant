@@ -1,6 +1,7 @@
 import { QQBot } from '@tencent-connect/qqbot-nodejs'
-import { createIlinkDirectSession } from '@openclaude/channel-wechat/ilink'
-import { InvalidBot, type Adapter, type Channel } from './protocol.js'
+import { createIlinkDirectSession, ILINK_CDN_UPLOAD_MAX_BYTES } from '@openclaude/channel-wechat/ilink'
+import { InvalidBot, MediaTooLarge, type Adapter, type Channel, type InboundMedia } from './protocol.js'
+import { qqMedia } from './qqMedia.js'
 import { qqReply } from './qqReply.js'
 
 export const wechat: Adapter = async (c) => {
@@ -22,6 +23,22 @@ export const wechat: Adapter = async (c) => {
       id: message.id,
       sender: message.senderId,
       text: message.text,
+      media: message.media?.map<InboundMedia>((part) => ({
+        ...part,
+        async download(signal, maxBytes) {
+          try {
+            return await part.download(signal, maxBytes)
+          } catch (err) {
+            if (err instanceof RangeError) throw new MediaTooLarge()
+            throw err
+          }
+        },
+      })),
+      quote: message.quote,
+      sendMedia: async (file, signal) => {
+        if (file.content.length > ILINK_CDN_UPLOAD_MAX_BYTES) throw new MediaTooLarge()
+        await message.sendMedia(file, signal)
+      },
       dmToken: message.contextToken,
       reply: message.reply,
       typing: message.typing,
@@ -62,11 +79,12 @@ export async function qq(
   })
   bot.on('message', async (_ctx, m) => {
     if (!ready || c.signal.aborted || m.kind !== 'c2c' || m.replyTarget.scope !== 'c2c') return
-    if (m.replyTarget.targetId !== m.senderId) return
+    if (m.replyTarget.targetId !== m.senderId || !m.messageId || m.replyTarget.msgId !== m.messageId) return
     await c.deliver({
       id: m.messageId,
       sender: m.senderId,
-      text: m.content,
+      text: typeof m.content === 'string' ? m.content : '',
+      ...qqMedia(bot, m, c.signal),
       ...qqReply(bot, m.replyTarget, c.signal),
     })
   })

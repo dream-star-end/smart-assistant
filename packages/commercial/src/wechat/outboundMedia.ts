@@ -30,6 +30,9 @@ export interface OutboundMediaResolverDeps {
 export type ResolveOutboundMediaPartFn = (args: {
   bindingUserId: string;
   part: IlinkMediaPart;
+  /** Personal channel replies must not attach a previous turn's artifacts. */
+  notBefore?: number;
+  checkLocalSize?: (size: number) => void;
 }) => Promise<ResolvedWechatOutboundMedia>;
 
 interface HostMediaPath {
@@ -124,14 +127,14 @@ export function classifyWechatMediaFilename(
 export function makeWechatOutboundMediaResolver(
   deps: OutboundMediaResolverDeps,
 ): ResolveOutboundMediaPartFn {
-  return async ({ bindingUserId, part }) => {
+  return async ({ bindingUserId, part, notBefore, checkLocalSize }) => {
     const userId = canonicalCommercialUserId(bindingUserId);
     const loc = await deps.resolveUserMediaDirs(userId);
     if (loc.kind === "fail" && loc.reason !== "remote-host") {
       throw new Error(`outbound media unavailable: ${loc.reason}`);
     }
     const hostPath = hostPathForContainerPath(loc, part.containerPath);
-    const content = await readMediaBytes(loc, hostPath, deps.pullRemoteHostMedia);
+    const content = await readMediaBytes(loc, hostPath, deps.pullRemoteHostMedia, notBefore, checkLocalSize);
     assertMediaSize(content.length);
     const sniffed = sniffWechatMedia(content, part.filename);
     const kind = saferKind(part.type, sniffed.kind);
@@ -163,6 +166,8 @@ async function readMediaBytes(
   loc: Extract<UserMediaLocation, { kind: "ok" }> | Extract<UserMediaLocation, { reason: "remote-host" }>,
   path: HostMediaPath,
   pullRemoteHostMedia: OutboundMediaResolverDeps["pullRemoteHostMedia"],
+  notBefore?: number,
+  checkLocalSize?: (size: number) => void,
 ): Promise<Buffer> {
   if (loc.kind === "fail") {
     if (!pullRemoteHostMedia) throw new Error("remote host media pull is unavailable");
@@ -176,14 +181,25 @@ async function readMediaBytes(
     throw new Error("outbound media directory is not a safe directory");
   }
   const baseReal = await realpath(path.baseDir);
-  const fh = await open(path.hostPath, constants.O_RDONLY | constants.O_NOFOLLOW);
+  const fh = await open(path.hostPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw new Error("outbound media is not a file");
-    assertMediaSize(st.size);
+    if (notBefore !== undefined && (st.nlink !== 1 || st.mtimeMs < notBefore || st.ctimeMs < notBefore))
+      throw new Error("not a current chat artifact");
     const fdReal = await realpath(`/proc/self/fd/${fh.fd}`);
     assertRealPathWithinBase(fdReal, baseReal);
-    return await fh.readFile();
+    checkLocalSize?.(st.size);
+    assertMediaSize(st.size);
+    if (notBefore === undefined) return await fh.readFile();
+    const content = Buffer.allocUnsafe(st.size);
+    for (let pos = 0; pos < st.size;) {
+      const { bytesRead } = await fh.read(content, pos, st.size - pos, pos);
+      if (!bytesRead) throw new Error("incomplete chat artifact");
+      pos += bytesRead;
+    }
+    if ((await fh.stat()).ctimeMs !== st.ctimeMs) throw new Error("unstable chat artifact");
+    return content;
   } finally {
     await fh.close().catch(() => {});
   }

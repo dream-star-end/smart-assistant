@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { InvalidBot, requestChatJson } from '../transport/chatApi.js'
+import { InvalidBot } from '../transport/chatApi.js'
+import { dingClient } from '../transport/dingMedia.js'
 import type { Channel } from './protocol.js'
 
-const api = 'https://api.dingtalk.com/v1.0/'
 const surfaceId = 'answer'
 const catalogId = 'https://dingtalk.com/card/a2ui/catalogs/public/catalog.json'
 const message = (body: object) => JSON.stringify({ version: 'v1.0', ...body })
 
-interface DingCallback {
+export interface DingCallback {
   senderId: string
   conversationType: string
   conversationId?: string
@@ -20,20 +20,26 @@ interface DingCallback {
 
 // sessionWebhook can only post new messages. AI cards use the *same* callback's
 // staff or conversation ID; never substitute encrypted senderId or another DM.
-function destination(b: DingCallback, robotCode: string) {
+export function dingTarget(b: DingCallback) {
   const group = b.conversationType === '2'
   if (group ? b.isInAtList !== true : b.conversationType !== '1') return
   if (!group && b.senderCorpId && b.chatbotCorpId && b.senderCorpId !== b.chatbotCorpId) return
   const id = group ? b.conversationId : b.senderStaffId
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_.+/=-]{1,256}$/.test(id)) return
-  return group
+  return { group, id }
+}
+
+function destination(b: DingCallback, robotCode: string) {
+  const target = dingTarget(b)
+  if (!target) return
+  return target.group
     ? {
-        openSpaceId: `dtv1.card//im_group.${id}`,
+        openSpaceId: `dtv1.card//im_group.${target.id}`,
         imGroupOpenSpaceModel: { supportForward: false },
         imGroupOpenDeliverModel: { robotCode },
       }
     : {
-        openSpaceId: `dtv1.card//im_robot.${id}`,
+        openSpaceId: `dtv1.card//im_robot.${target.id}`,
         imRobotOpenSpaceModel: { supportForward: false },
         imRobotOpenDeliverModel: { robotCode },
       }
@@ -41,29 +47,19 @@ function destination(b: DingCallback, robotCode: string) {
 
 // A2UI JSON cards need AICard.Instance.Write, not a preconfigured template.
 // Keep credentials and negative capability caching local to one connection.
-export function dingCards({ bot, signal }: Pick<Channel, 'bot' | 'signal'>) {
-  let token = ''
-  let expires = 0
+export function dingCards(
+  { bot, signal }: Pick<Channel, 'bot' | 'signal'>,
+  client = dingClient(bot),
+) {
   let disabledUntil = 0
 
   async function send(create: boolean, body: object) {
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(3000)])
-    if (!token || Date.now() >= expires) {
-      const auth = await requestChatJson(
-        `${api}oauth2/accessToken`,
-        { appKey: bot.id, appSecret: bot.secret },
-        { signal: deadline },
-      )
-      if (typeof auth.accessToken !== 'string' || !auth.accessToken) throw new InvalidBot()
-      token = auth.accessToken
-      expires = Number.isFinite(auth.expireIn) ? Date.now() + (auth.expireIn - 60) * 1000 : 0
-    }
-    const route = create ? 'createAndDeliver' : 'update'
-    const res = await requestChatJson(`${api}card/ai/instances/${route}`, body, {
-      method: create ? 'POST' : 'PUT',
-      dingTalkToken: token,
-      signal: deadline,
-    })
+    const res = await client.request(
+      create ? 'card/ai/instances/createAndDeliver' : 'card/ai/instances/update',
+      body,
+      deadline,
+    )
     if (res.success !== true || (create && res.result?.deliverResults?.[0]?.success !== true))
       throw new Error('DingTalk card delivery failed')
   }
@@ -108,7 +104,6 @@ export function dingCards({ bot, signal }: Pick<Channel, 'bot' | 'signal'>) {
       } catch (error) {
         if (error instanceof InvalidBot) {
           disabledUntil = Date.now() + 300_000
-          token = ''
         }
         throw error
       }

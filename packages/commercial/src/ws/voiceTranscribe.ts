@@ -6,6 +6,7 @@ import { WebSocketServer, WebSocket, type RawData } from "ws";
 import type { LimitHitEvent, LimitHitHandler } from "@openclaude/kernel";
 import { verifyAccess, JwtError, type AccessClaims } from "../auth/jwt.js";
 import type { Logger } from "../logging/logger.js";
+import { audioDurationMs } from "../media-studio/music/audioLength.js";
 import { fetchPlatformFlash } from "../http/proxy/shared.js";
 import { directEgressDispatcher } from "../account-pool/egressDispatcher.js";
 import { recordLimitHitEvent } from "../observability/systemEvalRegistry.js";
@@ -95,6 +96,8 @@ export interface VoiceTranscribeHandler {
   handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): boolean;
   shutdown(reason?: string): Promise<void>;
   activeCount(): number;
+  /** Internal only: caller must validate the binding and pass its lifetime signal. */
+  transcribeClip?(uid: bigint, audio: Buffer, mimeType: string, signal: AbortSignal): Promise<string | undefined>;
 }
 
 function parseWsUrl(req: IncomingMessage): URL | null {
@@ -622,6 +625,88 @@ async function polishTranscript(input: {
   return polishTranscriptOnce(input);
 }
 
+// Single Ogg Opus stream only. RFC 7845 §4: decoded position is the
+// end-page granule minus pre-skip, in 48 kHz samples (even for mono).
+function opusDurationMs(b: Buffer): number | null {
+  if (b.length < 47 || b[5] !== 2 || b[26] !== 1 || b[27]! < 19 ||
+      b.toString("latin1", 28, 36) !== "OpusHead") return null;
+  const serial = b.readUInt32LE(14);
+  const skip = b.readUInt16LE(38);
+  let offset = 0;
+  let seq = 0;
+  while (offset + 27 <= b.length) {
+    if (b.toString("latin1", offset, offset + 5) !== "OggS\0" ||
+        b.readUInt32LE(offset + 14) !== serial || b.readUInt32LE(offset + 18) !== seq++) return null;
+    const end = offset + 27 + b[offset + 26]!;
+    if (end > b.length) return null;
+    let next = end;
+    for (let i = offset + 27; i < end; i++) next += b[i]!;
+    if (b[offset + 5]! & 4) {
+      if (next !== b.length || seq < 3 || b.readUInt32LE(offset + 10)) return null;
+      const samples = b.readUInt32LE(offset + 6) - skip;
+      return samples > 0 ? samples / 48 : null;
+    }
+    offset = next;
+  }
+  return null;
+}
+
+function createBufferedTranscriber(deps: VoiceTranscribeDeps, limiter: ActiveVoiceLimiter,
+  limits: typeof voiceTranscribeLimits, fetchImpl: FetchLike) {
+  const stopClips = new AbortController();
+  const timeoutMs = limits.resolve(LIM.openAiTranscribeTimeoutMs);
+
+  // The same deadline covers both key selection and upload; cancellation
+  // releases the slot even if a resolver or request ignores the signal.
+  async function run(audio: Buffer, mimeType: string, caller: AbortSignal, key?: string, prompt?: string) {
+    const timeout = new AbortController();
+    const signal = AbortSignal.any([caller, timeout.signal]);
+    signal.throwIfAborted();
+    const timer = setTimeout(() => {
+      limits.enforce(LIM.openAiTranscribeTimeoutMs, timeoutMs + 1);
+      timeout.abort();
+    }, timeoutMs);
+    const cancelled = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    try {
+      const apiKey = key ?? cleanVoiceSecret(deps.resolveOpenAiApiKey
+        ? await Promise.race([deps.resolveOpenAiApiKey(), cancelled]) : deps.openAiApiKey);
+      if (!apiKey) return "";
+      signal.throwIfAborted();
+      return await Promise.race([transcribeWithOpenAi({
+        audio, mimeType, apiKey, model: DEFAULT_OPENAI_TRANSCRIBE_MODEL,
+        language: openAiLanguageCode(deps.asrLanguage || DEFAULT_ASR_LANGUAGE),
+        prompt, fetchImpl, signal,
+      }), cancelled]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function transcribeClip(uid: bigint, audio: Buffer, mime: string, caller: AbortSignal) {
+    if (uid <= 0n || caller.aborted || stopClips.signal.aborted || !audio.length ||
+        limits.enforce(LIM.bufferedAudioMaxBytes, audio.length).exceeded || !limiter.tryAcquire(uid)) return;
+    try {
+      // Do not guess WebM for unrecognized uploads (e.g. SILK/AMR), or
+      // bypass the recording duration budget with compressed audio.
+      const type = mime.split(";", 1)[0]!.trim().toLowerCase();
+      const mimeType = type === "audio/opus" ? "audio/ogg" : type === "audio/mp3" ? "audio/mpeg" : type;
+      const ms = mimeType === "audio/ogg" ? opusDurationMs(audio) : audioDurationMs(mimeType, audio);
+      if (!ms || limits.enforce(LIM.sessionMaxSeconds, ms / 1000).exceeded) return;
+      const signal = AbortSignal.any([caller, stopClips.signal]);
+      const text = await run(audio, mimeType, signal);
+      if (!signal.aborted) return trimOneLine(text) || undefined;
+    } catch {
+      // The caller keeps the original clip; don't expose the request or try another provider.
+      return undefined;
+    } finally {
+      limiter.release(uid);
+    }
+  }
+  return { run, transcribeClip, shutdown: () => stopClips.abort() };
+}
+
 export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTranscribeHandler {
   const {
     maxPerUser, maxGlobal, maxSeconds, maxAudioFrameBytes, openAiTranscribeTimeoutMs,
@@ -633,6 +718,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
   const log = deps.logger;
   const limiter = new ActiveVoiceLimiter(maxPerUser, maxGlobal, limits);
   const fetchImpl = deps.fetchImpl ?? fetch;
+  const buffered = createBufferedTranscriber(deps, limiter, limits, fetchImpl);
   const createDeepgramSocket = deps.createDeepgramSocket ?? ((url, options) => new WebSocket(url, options));
   const recordWsMaxPayloadHit = (err: unknown): void => {
     if ((err as { code?: string } | null)?.code !== "WS_ERR_UNSUPPORTED_MESSAGE_LENGTH") return;
@@ -646,6 +732,7 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
   };
 
   const shutdown = async (reason = "shutdown"): Promise<void> => {
+    buffered.shutdown();
     for (const ws of [...sockets]) {
       try { ws.close(CLOSE_VOICE.INTERNAL, reason); } catch { /* noop */ }
     }
@@ -808,32 +895,8 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
       transcribeAbort = ac;
       let text = "";
       try {
-        text = await new Promise<string>((resolve, reject) => {
-          const timer = setTimeout(() => {
-            limits.enforce(LIM.openAiTranscribeTimeoutMs, openAiTranscribeTimeoutMs + 1);
-            ac.abort();
-            reject(new Error("openai_transcribe_timeout"));
-          }, openAiTranscribeTimeoutMs);
-          transcribeWithOpenAi({
-            audio,
-            mimeType: startPayload.mimeType,
-            apiKey: key,
-            model: DEFAULT_OPENAI_TRANSCRIBE_MODEL,
-            language: openAiLanguageCode(deps.asrLanguage || DEFAULT_ASR_LANGUAGE),
-            prompt: openAiPromptFromKeyterms(startPayload.keyterms),
-            fetchImpl,
-            signal: ac.signal,
-          }).then(
-            (value) => {
-              clearTimeout(timer);
-              resolve(value);
-            },
-            (err: unknown) => {
-              clearTimeout(timer);
-              reject(err);
-            },
-          );
-        });
+        text = await buffered.run(audio, startPayload.mimeType, ac.signal, key,
+          openAiPromptFromKeyterms(startPayload.keyterms));
       } catch {
         if (finalized || released) return;
         log?.warn("voice-transcribe: openai transcription failed", {
@@ -1250,5 +1313,6 @@ export function createVoiceTranscribeHandler(deps: VoiceTranscribeDeps): VoiceTr
     },
     shutdown,
     activeCount: () => limiter.count(),
+    transcribeClip: buffered.transcribeClip,
   };
 }

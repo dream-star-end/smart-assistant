@@ -1,5 +1,6 @@
 import protobuf from 'protobufjs'
 import { feishuBotId } from '../transport/chatApi.js'
+import { feishuInbound } from './feishuContent.js'
 import { feishuSender } from './feishuReply.js'
 import { type Channel, InvalidBot, post } from './protocol.js'
 import { stream } from './stream.js'
@@ -20,6 +21,35 @@ export const Frame = new protobuf.Type('Frame')
   .add(new protobuf.Field('payloadType', 7, 'string'))
   .add(new protobuf.Field('payload', 8, 'bytes'))
   .add(new protobuf.Field('logNew', 9, 'string'))
+
+function eventBody(
+  fragments: Map<string, Map<number, Buffer>>,
+  h: Record<string, string>,
+  payload: Uint8Array,
+) {
+  let body = Buffer.from(payload)
+  const total = Number(h.sum ?? 1)
+  const part = Number(h.seq ?? 0)
+  if (total > 1) {
+    if (
+      !h.message_id ||
+      total > 32 ||
+      !Number.isInteger(part) ||
+      part < 0 ||
+      part >= total ||
+      body.length > 65536
+    )
+      return
+    const parts = fragments.get(h.message_id) ?? new Map<number, Buffer>()
+    if (fragments.size >= 8 && !fragments.has(h.message_id)) fragments.clear()
+    fragments.set(h.message_id, parts)
+    parts.set(part, body)
+    if (parts.size !== total) return
+    fragments.delete(h.message_id)
+    body = Buffer.concat(Array.from({ length: total }, (_, i) => parts.get(i)!))
+  }
+  return body
+}
 
 const root = 'https://open.feishu.cn'
 export async function feishu(c: Channel, connect = stream) {
@@ -55,27 +85,8 @@ export async function feishu(c: Channel, connect = stream) {
         (frame.headers ?? []).map((a: { key: string; value: string }) => [a.key, a.value]),
       )
       if (frame.method !== 1 || h.type !== 'event' || !frame.payload) return
-      let body = Buffer.from(frame.payload)
-      const total = Number(h.sum ?? 1)
-      const part = Number(h.seq ?? 0)
-      if (total > 1) {
-        if (
-          !h.message_id ||
-          total > 32 ||
-          !Number.isInteger(part) ||
-          part < 0 ||
-          part >= total ||
-          body.length > 65536
-        )
-          return
-        const parts = fragments.get(h.message_id) ?? new Map<number, Buffer>()
-        if (fragments.size >= 8 && !fragments.has(h.message_id)) fragments.clear()
-        fragments.set(h.message_id, parts)
-        parts.set(part, body)
-        if (parts.size !== total) return
-        fragments.delete(h.message_id)
-        body = Buffer.concat(Array.from({ length: total }, (_, i) => parts.get(i)!))
-      }
+      const body = eventBody(fragments, h, frame.payload)
+      if (!body) return
       const e = JSON.parse(body.toString('utf8'))
       ws.send(Frame.encode({ ...frame, payload: Buffer.from('{"code":200}') }).finish())
       if (e.header?.event_type !== 'im.message.receive_v1' || e.header.app_id !== c.bot.id) return
@@ -83,22 +94,19 @@ export async function feishu(c: Channel, connect = stream) {
       if (
         s?.sender_type !== 'user' ||
         !s.sender_id?.open_id ||
-        !m?.chat_id ||
+        typeof m?.chat_id !== 'string' ||
+        !m.chat_id ||
+        typeof m.message_id !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,256}$/.test(m.message_id) ||
         !['p2p', 'group'].includes(m.chat_type)
       )
         return
       const group = m.chat_type === 'group'
       if (group && (!ownId || !m.mentions?.some((x: any) => x.id?.open_id === ownId))) return
-      const text =
-        m.message_type === 'text'
-          ? String(JSON.parse(m.content).text ?? '')
-              .replace(/@_user_\d+/g, '')
-              .trim()
-          : ''
       void c.deliver({
         id: m.message_id,
         sender: s.sender_id.open_id,
-        text,
+        ...feishuInbound(c, sender.token, s.sender_id.open_id, m),
         group: group ? m.chat_id : undefined,
         ...sender.replyTo(m.message_id),
       })

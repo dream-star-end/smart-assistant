@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { isAssistantPrimarySessionId } from '@openclaude/protocol'
+import { isAssistantPrimarySessionId, type MediaRef } from '@openclaude/protocol'
 import {
   type Adapter,
   type Bot,
@@ -16,6 +16,9 @@ import { qq, wechat } from './personal.js'
 import { wecom, dingtalk } from './stream.js'
 import { feishu } from './feishu.js'
 import { replyTurn } from './replyTurn.js'
+import { hasContext, receiveMedia } from './receiveMedia.js'
+import { channelPreview, extractArtifacts, type RetryDelivery, sendArtifacts } from './sendMedia.js'
+import type { MediaServices } from './mediaStore.js'
 import { supervise } from './protocol.js'
 
 interface Live {
@@ -23,6 +26,7 @@ interface Live {
   controller: AbortController
   state: State
   busy: boolean
+  retries: Map<string, RetryDelivery>
   qqReminders?: boolean
   lastError?: string
   notify?: (text: string) => Promise<void>
@@ -42,6 +46,10 @@ export interface ChatRequest {
   agent: string
   model: string
   text: string
+  media?: MediaRef[]
+  hasContext?: boolean
+  onFiles?: (paths: string[]) => void
+  onPeer?: (peer: string) => void
   title: string
   group?: boolean
   source?: { platform: Platform; group: boolean }
@@ -50,14 +58,15 @@ export interface ChatRequest {
   current: () => Promise<boolean>
 }
 const adapters: Record<Platform, Adapter> = { wechat, qq, wecom, feishu, dingtalk }
-const key = (uid: string, platform: Platform) => uid + ':' + platform
+const key = (uid: string, platform: Platform) => `${uid}:${platform}`
 export class ChatIssue extends Error {}
 
 export function matchIncoming(bot: Bot, row: Row, incoming: Incoming) {
   const { sender, id, group, text } = incoming
   if (!id || !sender || typeof text !== 'string' || row.paused || sender.length > 256) return false
   if (row.expires_at && row.expires_at.getTime() <= Date.now()) return false
-  if (!row.verified_at) return !group && !!bot.challenge && text.trim() === bot.challenge
+  if (!row.verified_at)
+    return !group && !hasContext(incoming) && !!bot.challenge && text.trim() === bot.challenge
   return !!bot.sender && bot.sender === sender && (!group || row.allow_group)
 }
 
@@ -75,6 +84,7 @@ export class ChatHub {
     private open = begin,
     private sources = adapters,
     private decode = unseal,
+    private media?: MediaServices,
   ) {}
   channelStates(uid: string): Partial<Record<Platform, State | 'paused'>> | undefined {
     if (!this.active) return
@@ -83,8 +93,12 @@ export class ChatHub {
       const id = key(uid, platform)
       if (this.paused.has(id)) result[platform] = 'paused'
       const run = this.runs.get(id)
-      if (run?.row.verified_at && !run.controller.signal.aborted &&
-          (!run.row.expires_at || +run.row.expires_at > Date.now())) result[platform] = run.state
+      if (
+        run?.row.verified_at &&
+        !run.controller.signal.aborted &&
+        (!run.row.expires_at || +run.row.expires_at > Date.now())
+      )
+        result[platform] = run.state
     }
     return result
   }
@@ -125,7 +139,13 @@ export class ChatHub {
       if (row.verified_at && !row.expires_at) this.paused.add(id)
       return
     }
-    const live: Live = { row, controller: new AbortController(), state: 'connecting', busy: false }
+    const live: Live = {
+      row,
+      controller: new AbortController(),
+      state: 'connecting',
+      busy: false,
+      retries: new Map(),
+    }
     const signal = live.controller.signal
     this.runs.set(id, live)
     let bot: Bot
@@ -138,6 +158,10 @@ export class ChatHub {
       return
     }
     const recent = new Set<string>()
+    // Some clients send an album as a burst of independent callbacks. Keep
+    // their reply targets intact and defer downloads until each turn owns
+    // the binding. Never queue a plain command/confirmation for later.
+    const incomingFiles: Array<() => void> = []
     const current = async () =>
       !signal.aborted && (await this.store.current(row)) && !signal.aborted
     const deliver = async (m: Incoming) => {
@@ -152,8 +176,10 @@ export class ChatHub {
         return true
       }
       if (live.busy) {
-        if (live.row.verified_at) await reply('上一条消息还在处理中，请稍后再发。')
-        return
+        if (!live.row.verified_at) return
+        if (!m.media?.length || incomingFiles.length >= 4)
+          return void (await reply('上一条消息还在处理中，请稍后再发。'))
+        await new Promise<void>((resolve) => incomingFiles.push(resolve))
       }
       live.busy = true
       try {
@@ -171,35 +197,112 @@ export class ChatHub {
           bot.dmToken = m.dmToken
         }
         const text = m.text.trim()
-        if (!text) return void (await reply('请先发送文字消息。'))
-        if (text === '/ping') return void (await reply('连接正常，我能收到你的消息。'))
+        if (!hasContext(m) && text === '/ping')
+          return void (await reply('连接正常，我能收到你的消息。'))
         if (text.length > 12000) return void (await reply('消息太长，请拆分后再发送。'))
-        const peer =
-          'im' +
-          hash(JSON.stringify([row.uid, row.revision, row.agent, m.group ?? null])).slice(0, 28)
-        const message = 'im-' + hash(row.revision + ':' + m.id).slice(0, 32)
-        const delivered = await replyTurn({ platform: row.platform, signal, current }, m,
-          (onPreview) => this.dispatch({
-            onPreview,
-            uid: row.uid,
-            peer,
-            message,
-            agent: row.agent,
-            model: row.model,
-            text,
-            title: labels[row.platform] + (m.group ? ' · 群聊' : ' · 私聊'),
-            group: Boolean(m.group),
-            source: { platform: row.platform, group: Boolean(m.group) },
-            signal,
-            current,
-          }),
+        const peer = `im${hash(JSON.stringify([row.uid, row.revision, row.agent, m.group ?? null])).slice(0, 28)}`
+        const message = `im-${hash(`${row.revision}:${m.id}`).slice(0, 32)}`
+        const platform = row.platform
+        const delivered = await replyTurn(
+          { platform, signal, current },
+          m,
+          async (preview, drain) => {
+            const guard = {
+              uid: row.uid,
+              current,
+              signal,
+              progress: (value: string) => {
+                if (platform !== 'qq') preview?.(value)
+              },
+            }
+            const contextual = hasContext(m)
+            const resending = !contextual && text === '重发附件'
+            let delivery = resending ? live.retries.get(peer) : undefined
+            let body = ''
+            let notice = ''
+            if (!resending) {
+              const prepared = await receiveMedia(m, guard, this.media)
+              if (!prepared || !(await current())) return ''
+              if (!prepared.text) return prepared.notice
+              notice = prepared.notice
+              if (prepared.media?.length)
+                guard.progress(`已收到${prepared.media.length}个附件，正在处理…`)
+              let routedPeer = ''
+              let cards: string[] = []
+              const since = Date.now()
+              const answer = await this.dispatch({
+                uid: row.uid,
+                peer,
+                message,
+                agent: row.agent,
+                model: row.model,
+                text: prepared.text,
+                media: prepared.media,
+                hasContext: contextual,
+                title: labels[platform] + (m.group ? ' · 群聊' : ' · 私聊'),
+                group: Boolean(m.group),
+                source: { platform, group: Boolean(m.group) },
+                signal,
+                current,
+                onPeer: (value) => {
+                  routedPeer = value
+                },
+                onFiles: (values) => {
+                  cards = values
+                },
+                onPreview: preview
+                  ? (value) => {
+                      const visible = channelPreview(value)
+                      preview(
+                        platform === 'qq' && (notice || visible !== value)
+                          ? Array.from(visible).slice(0, 500).join('')
+                          : visible,
+                      )
+                    }
+                  : undefined,
+              })
+              if (!(await current())) return ''
+              const output = extractArtifacts(answer, cards)
+              body = output.text
+              if (output.files.length)
+                delivery = {
+                  files: output.files,
+                  peer: routedPeer,
+                  since,
+                  until: Date.now() + 900000,
+                }
+            } else if (!delivery || delivery.until <= Date.now()) {
+              live.retries.delete(peer)
+              return '没有待重发的附件，或重发时间已过。请在从简原会话查看文件。'
+            }
+            if (delivery) {
+              await drain()
+              const result = await sendArtifacts({
+                ...guard,
+                platform,
+                message: m,
+                delivery,
+                services: this.media,
+              })
+              if (!result) return ''
+              notice = [result.notice, notice].filter(Boolean).join('\n')
+              live.retries.delete(peer)
+              if (result.retry) {
+                live.retries.set(peer, result.retry)
+                if (live.retries.size > 32) live.retries.delete(live.retries.keys().next().value!)
+              }
+            }
+            return { body, notice }
+          },
         )
         if (delivered) {
           await this.store.replied(row)
           live.lastError = undefined
         }
       } finally {
-        live.busy = false
+        const next = incomingFiles.shift()
+        if (next) next()
+        else live.busy = false
       }
     }
     void supervise(this.sources[row.platform], {
@@ -279,7 +382,7 @@ export class ChatHub {
       try {
         const chars = Array.from(text)
         await run.notify(
-          chars.length > 1000 ? chars.slice(0, 970).join('') + '…（完整内容请在从简查看）' : text,
+          chars.length > 1000 ? `${chars.slice(0, 970).join('')}…（完整内容请在从简查看）` : text,
         )
         return true
       } catch {

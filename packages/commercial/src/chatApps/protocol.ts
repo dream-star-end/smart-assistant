@@ -18,7 +18,30 @@ export interface Bot {
   qqReminders?: boolean
 }
 export type State = 'connecting' | 'online' | 'retrying' | 'failed'
+export type MediaKind = 'image' | 'voice' | 'video' | 'file'
+export class MediaTooLarge extends Error {}
+export interface InboundMedia {
+  kind: MediaKind
+  filename?: string
+  mimeType?: string
+  size?: number
+  voiceText?: string
+  quoted?: boolean
+  download: (signal: AbortSignal, maxBytes: number) => Promise<Buffer>
+}
+export interface OutboundMedia {
+  kind: MediaKind
+  filename: string
+  mimeType: string
+  content: Buffer
+}
 export interface Incoming {
+  media?: InboundMedia[]
+  quote?: string
+  loadQuote?: (
+    signal: AbortSignal,
+  ) => Promise<{ text?: string; media?: InboundMedia[] } | undefined>
+  sendMedia?: (file: OutboundMedia, signal: AbortSignal) => Promise<void>
   sender: string
   id: string
   text: string

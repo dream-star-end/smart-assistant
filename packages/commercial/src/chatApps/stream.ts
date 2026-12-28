@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto'
+import { sendWecomMedia, wecomInbound } from './wecomMedia.js'
 import { WebSocket, type RawData } from 'ws'
 import { InvalidBot, post, type Channel } from './protocol.js'
 import { dingCards } from './dingCard.js'
+import { dingClient } from '../transport/dingMedia.js'
+import { dingMedia } from './dingMedia.js'
 
 type Stream = {
   open?: (ws: WebSocket) => void
@@ -90,18 +93,21 @@ export async function stream(
 export async function wecom(c: Channel, connect = stream) {
   await connect(c, new URL('wss://openws.work.weixin.qq.com'), 'work.weixin.qq.com', (online) => {
     const auth = randomUUID()
-    const pending = new Map<string, (ok: boolean) => void>()
+    const pending = new Map<string, (ok: boolean, body?: unknown) => void>()
     const frame = (cmd: string, body: object, req_id: string = randomUUID()) =>
       JSON.stringify({ cmd, headers: { req_id }, body })
-    function acknowledged(ws: WebSocket, key: string, packet: string) {
-      return new Promise<void>((resolve, reject) => {
-        if (c.signal.aborted || ws.readyState !== WebSocket.OPEN || pending.has(key))
+    function acknowledged(ws: WebSocket, key: string, packet: string, stop = c.signal) {
+      return new Promise<unknown>((resolve, reject) => {
+        if (stop.aborted || ws.readyState !== WebSocket.OPEN || pending.has(key))
           return reject(new Error('unavailable'))
         const timer = setTimeout(() => done(false), 5000)
-        function done(ok: boolean) {
+        const abort = () => done(false)
+        stop.addEventListener('abort', abort, { once: true })
+        function done(ok: boolean, body?: unknown) {
+          stop.removeEventListener('abort', abort)
           clearTimeout(timer)
           pending.delete(key)
-          if (ok) resolve()
+          if (ok) resolve(body)
           else reject(new Error('send failed'))
         }
         pending.set(key, done)
@@ -112,10 +118,10 @@ export async function wecom(c: Channel, connect = stream) {
         }
       })
     }
-    function send(ws: WebSocket, chatid: string, group: boolean, text: string) {
+    async function send(ws: WebSocket, chatid: string, group: boolean, text: string) {
       const key = randomUUID()
       const body = { chatid, chat_type: group ? 2 : 1, msgtype: 'markdown', markdown: { content: text } }
-      return acknowledged(ws, key, frame('aibot_send_msg', body, key))
+      await acknowledged(ws, key, frame('aibot_send_msg', body, key))
     }
     return {
       open: (ws) =>
@@ -128,7 +134,7 @@ export async function wecom(c: Channel, connect = stream) {
         const r = JSON.parse(data.toString()),
           b = r.body,
           id = r.headers?.req_id
-        if (!id) return
+        if (typeof id !== 'string' || !id || r.cmd === 'aibot_event_callback') return
         if (id === auth) {
           if ((r.errcode ?? b?.errcode) !== 0) throw new InvalidBot()
           c.notify(async (text) => {
@@ -138,27 +144,38 @@ export async function wecom(c: Channel, connect = stream) {
           return online()
         }
         // A redelivered callback is NOT an ACK, even with the same req_id.
-        if (pending.has(id) && r.cmd !== 'aibot_msg_callback')
-          return pending.get(id)!((r.errcode ?? b?.errcode) === 0)
+        if (pending.has(id)) {
+          if (r.cmd !== 'aibot_msg_callback') pending.get(id)!((r.errcode ?? b?.errcode) === 0, b)
+          return
+        }
         if (
           r.cmd !== 'aibot_msg_callback' ||
           !b?.from?.userid ||
+          typeof b.from.userid !== 'string' ||
+          (b.aibotid && b.aibotid !== c.bot.id) ||
           !['single', 'group'].includes(b.chattype)
         )
           return
         const group = b.chattype === 'group'
-        const chatid = b.chatid || (!group ? b.from.userid : null)
-        if (!chatid || typeof id !== 'string') return
+        const chatid = group ? b.chatid : b.from.userid
+        if (!chatid || typeof chatid !== 'string') return
         const streamId = randomUUID()
         void c.deliver({
           id: b.msgid,
           sender: b.from.userid,
-          text: b.text?.content ?? '',
+          ...wecomInbound(b, c.signal),
+          sendMedia: (file, stop) => {
+            const signal = AbortSignal.any([stop, c.signal, AbortSignal.timeout(60_000)])
+            return sendWecomMedia(file, signal, (cmd, body) => {
+              const key = cmd === 'aibot_respond_msg' ? id : randomUUID()
+              return acknowledged(ws, key, frame(cmd, body, key), signal)
+            })
+          },
           group: group ? chatid : undefined,
           reply: (text) => send(ws, chatid, group, text),
-          stream: (content, finish) => {
+          stream: async (content, finish) => {
             const body = { msgtype: 'stream', stream: { id: streamId, content, finish } }
-            return acknowledged(ws, id, frame('aibot_respond_msg', body, id))
+            await acknowledged(ws, id, frame('aibot_respond_msg', body, id))
           },
         })
       },
@@ -192,7 +209,8 @@ export async function dingtalk(c: Channel, connect = stream) {
   if (!r.ticket || !r.endpoint) throw new InvalidBot()
   const url = new URL(r.endpoint)
   url.searchParams.set('ticket', r.ticket)
-  const card = dingCards(c)
+  const client = dingClient(c.bot)
+  const card = dingCards(c, client)
   await connect(c, url, 'dingtalk.com', (online) => ({
     open: () =>
       c.notify(async (text) => {
@@ -223,7 +241,7 @@ export async function dingtalk(c: Channel, connect = stream) {
       void c.deliver({
         id: b.msgId,
         sender: b.senderId,
-        text: b.text?.content ?? '',
+        ...dingMedia(c, b, client),
         group: group ? b.conversationId : undefined,
         dmToken: group ? undefined : dest,
         reply: (text) => dingSend(dest, text),

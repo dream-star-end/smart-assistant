@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUpRight, Check, Copy, RefreshCw, ShieldCheck } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, Check, ChevronDown, Copy, RefreshCw, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Agent } from "../../lib/agents";
 import type { AuthSession } from "../../lib/types";
@@ -654,6 +654,22 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                           回复方式：{app.reply}
                           {p !== "wechat" && "短回复或平台受限时，直接发送普通消息。"}
                         </p>
+                        <p>附件：{app.media}</p>
+                        <details className="group">
+                          <summary className="flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-md font-medium text-fg focus-visible:ring-2 focus-visible:ring-ring sm:min-h-8 [&::-webkit-details-marker]:hidden">
+                            附件限制与取回方式
+                            <ChevronDown aria-hidden size={14} className="shrink-0 group-open:rotate-180" />
+                          </summary>
+                          <div className="oc-surface-recessed space-y-2 rounded-xl p-3">
+                            <p>
+                              每条消息最多 5 个附件，合计不超过 50 MB。单张图片上限 10 MB，单条语音上限 20 MB。若平台限制更低，以平台为准。
+                            </p>
+                            <p>{app.mediaTip}</p>
+                            <p>
+                              私聊优先直接发回附件。超限或缺少权限时，请在从简网页会话中上传或下载。
+                            </p>
+                          </div>
+                        </details>
                       </div>
                     </div>
                     {["wecom", "feishu", "dingtalk"].includes(p) && (
@@ -661,7 +677,7 @@ export default function ChatAppsDialog({ auth, agents, model, onClose, embedded 
                         <div className="flex-1">
                           <div>群聊中回复我的 @</div>
                           <p className="mt-1 text-caption text-muted">
-                            仅本人可发起。回复对群成员可见，请勿询问私人信息。
+                            仅本人可发起。群成员都能看到回复和附件，私人资料请用私聊。
                           </p>
                         </div>
                         <Switch

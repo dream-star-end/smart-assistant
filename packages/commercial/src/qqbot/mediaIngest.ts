@@ -134,7 +134,7 @@ interface NormalizedAttachment {
   voiceText?: string;
 }
 
-function normalizeAttachment(attachment: QqInboundAttachment): NormalizedAttachment {
+export function normalizeAttachment(attachment: QqInboundAttachment): NormalizedAttachment {
   const kind = classifyAttachment(attachment);
   const usesWav = kind === "voice" && Boolean(attachment.voice_wav_url);
   const originalName = sanitizeFileName(
@@ -210,7 +210,10 @@ function normalizeMimeType(contentType: string, kind: QqMediaKind): string {
   return "application/octet-stream";
 }
 
+export class QqMediaTooLarge extends Error {}
+
 interface DownloadQqMediaArgs {
+  signal?: AbortSignal;
   maxBytes: number;
   label: QqMediaKind;
   timeoutMs: number;
@@ -223,8 +226,10 @@ export async function downloadQqMedia(
   input: string,
   args: DownloadQqMediaArgs,
 ): Promise<Buffer> {
+  args.signal?.throwIfAborted();
   let current = assertAllowedQqMediaUrl(input);
   const controller = new AbortController();
+  const signal = args.signal ? AbortSignal.any([controller.signal, args.signal]) : controller.signal;
   const timer = setTimeout(
     () => controller.abort(new Error(`QQ ${args.label} download timed out`)),
     args.timeoutMs,
@@ -236,19 +241,19 @@ export async function downloadQqMedia(
       // Cancellation must not replace the original timeout.
     }
   };
-  controller.signal.addEventListener("abort", cancelResolver);
+  signal.addEventListener("abort", cancelResolver);
 
   try {
     for (let redirects = 0; redirects <= MAX_DOWNLOAD_REDIRECTS; redirects++) {
       const pin = await raceAbort(
         resolvePinnedAddress(current.hostname, args.resolver),
-        controller.signal,
+        signal,
       );
       const dispatcher = (args.makeDispatcher ?? makePinnedDispatcher)(pin);
       try {
         const response = await raceAbort(
-          readPinnedMediaHop(args.fetchImpl, current, dispatcher, controller.signal),
-          controller.signal,
+          readPinnedMediaHop(args.fetchImpl, current, dispatcher, signal),
+          signal,
         );
         if (isRedirectStatus(response.status)) {
           await response.body?.cancel().catch(() => {});
@@ -267,28 +272,29 @@ export async function downloadQqMedia(
         if (contentLength) {
           const bytes = Number(contentLength);
           if (!Number.isFinite(bytes) || bytes < 0 || bytes > args.maxBytes) {
-            throw new Error(`QQ ${args.label} exceeds size limit`);
+            throw new QqMediaTooLarge(`QQ ${args.label} exceeds size limit`);
           }
         }
         return await readResponseBodyCapped(
           response,
           args.maxBytes,
           args.label,
-          controller.signal,
+          signal,
         );
       } finally {
-        await closeDispatcher(dispatcher, controller.signal.aborted);
+        await closeDispatcher(dispatcher, signal.aborted);
       }
     }
     throw new Error("QQ media download redirected too many times");
   } catch (err) {
-    if (controller.signal.aborted) {
+    args.signal?.throwIfAborted();
+    if (signal.aborted) {
       throw new Error(`QQ ${args.label} download timed out`);
     }
     throw err;
   } finally {
     clearTimeout(timer);
-    controller.signal.removeEventListener("abort", cancelResolver);
+    signal.removeEventListener("abort", cancelResolver);
   }
 }
 
@@ -324,7 +330,7 @@ async function readResponseBodyCapped(
       total += chunk.length;
       if (total > maxBytes) {
         await reader.cancel().catch(() => {});
-        throw new Error(`QQ ${label} exceeds size limit`);
+        throw new QqMediaTooLarge(`QQ ${label} exceeds size limit`);
       }
       chunks.push(chunk);
     }

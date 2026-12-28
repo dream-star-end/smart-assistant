@@ -9,6 +9,7 @@ import { createPgIdentityRepo } from "../../auth/containerIdentity.js";
 import { getPool } from "../../db/index.js";
 import { fetchPlatformFlash } from "../../http/proxy/shared.js";
 import { makeQqProactiveReceiver } from "../../qqbot/receiver.js";
+import { readChatDelivery } from "../chatDeliveryLink.js";
 import { personalChatApps } from "../personalChatApps.js";
 import { peekModelCatalogCache } from "../../billing/modelCatalogRuntime.js";
 import { createCommercialHandler } from "../../http/router.js";
@@ -73,6 +74,7 @@ export function createChannelsAndConnectorsModule(args: {
       const chatApps = personalChatApps(ctx);
       ctx.handler = createCommercialHandler({
         chatApps,
+        readChatDelivery: (uid, id) => readChatDelivery(redis, uid, id),
         codexCommissioning: ctx.codexCommissioning,
         remoteDriverV4: ctx.remoteDriverV4,
         selfhostGovernance: createOptionalSelfhostGovernance(runtimeChannel, flavorIdentity),

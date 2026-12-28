@@ -26,6 +26,24 @@ afterEach(() => {
   });
 });
 
+test("聊天附件深链在未登录时直接打开登录页，保留会话和附件定位", async () => {
+  const path = "/s/im" + "9".repeat(28);
+  const query = "?delivery=" + "1".repeat(32);
+  window.history.replaceState({}, "", path + query);
+  vi.spyOn(api, "refresh").mockImplementation(async (session, epoch) => ({
+    kind: "invalid",
+    epoch: epoch ?? session.snapshot().epoch,
+  }));
+  vi.spyOn(api, "getPublicConfig").mockResolvedValue({
+    turnstileBypass: true,
+    allowRegistration: true,
+    requireEmailVerified: false,
+  } as never);
+  render(<AppShellGate />);
+  expect(await screen.findByLabelText("邮箱")).toBeVisible();
+  expect(location.pathname + location.search).toBe(path + query);
+});
+
 describe("AppShellGate — getPublicConfig 指数退避与错误兜底(UX-1)", () => {
   test("连续失败按 1s -> 2s -> 3s 最多重试 3 次后向 AuthGate 传递 publicCfgError，点击重新加载可恢复", async () => {
     vi.useFakeTimers();
