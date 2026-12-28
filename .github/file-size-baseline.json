@@ -136,7 +136,7 @@
     "packages/gateway/src/gatewayHttp.ts": 855,
     "packages/gateway/src/gatewayLifecycle.ts": 1529,
     "packages/gateway/src/httpMiscHandlers.ts": 1495,
-    "packages/gateway/src/liveBrowserController.ts": 1808,
+    "packages/gateway/src/liveBrowserController.ts": 1780,
     "packages/gateway/src/liveBrowserStream.ts": 1850,
     "packages/gateway/src/mcpVisionServer.ts": 1048,
     "packages/gateway/src/modelCatalogClient.ts": 1029,
