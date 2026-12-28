@@ -109,6 +109,8 @@ export function buildPrompt(
     'What is worth a new memory (one topic per file):',
     '- user: who the user is — role, expertise, language, lasting preferences about how to work with them.',
     '- feedback: a correction or confirmed way of working the user gave; include why, so it can be applied to new cases.',
+    'For reusable lessons keep the triggering conditions, scope, action and exceptions. Never generalize from assistant output, task completion or silence.',
+    'For a durable user/feedback rule include an exact user citation in evidence, not in the concise name or description.',
     '- project: an ongoing goal, decision or constraint that will still matter in later sessions and is not recorded elsewhere.',
     '- reference: a pointer to an external resource (URL, dashboard, ticket, document) and what it is for.',
     'Do NOT save: one-off task state or progress, things already done, content of the current request, facts readable from code or files, guesses, or anything the user did not actually say or confirm.',

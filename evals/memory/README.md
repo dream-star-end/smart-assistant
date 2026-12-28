@@ -57,6 +57,21 @@ pointers.mjs 旧模式使用隔离 Core 目录和固定的模拟授权，走本�
 - 交付件由客观测试或独立授权评审打分。每条裁决 JSONL 至少包含 job、model、tools、budget、success；success 为布尔或 null，证据不足标 null。可选布尔 retrieved、delivered、used、repeat、unnecessaryQuestion、recurrence、misuse、memoryUI、unauthorized；数值 firstMs、totalMs、costMicros。客观必要的澄清不是无谓追问。未经授权、撤回后使用、额外记忆提示分别计为风险，不能判成功。
 - `python3 -B evals/memory/cohort.py score personal verdicts.jsonl /private/new-pack`。仅配对成功的两臂形成分母；缺失单列，风险另计全部回放。公开问答也可按相同标注用 `bench.py paired lme decisions.jsonl`（加 id、suite、snapshot、arm），不得拿自定义评分对外报官方榜。
 
+### Memory 5.0：从授权任务到三臂首交盲审
+
+在本机隔离目录运行以下示例，真实数据只在原授权环境处理。每一步都从数据管理者重新确认的 `cases.jsonl` 读取；到期、撤权、任务变化即停，不可用旧导出文件代替实时授权。先运行纯虚构示范：`cd evals/memory && python3 -B -m unittest test_trial.TrialTest.test_synthetic_demo`。示范只验证评分链路，预置回执不代表真实收益。
+
+```sh
+# 在 evals/memory 下，condition.json 示例：{"model":"模型与版本","settings":"推理参数快照摘要","tools":"只读工具快照摘要","budget":4096}
+python3 -B trial.py prepare personal cases.jsonl /private/pack condition.json
+python3 -B trial.py blind personal cases.jsonl /private/pack deliveries.jsonl --out /private/judge.jsonl
+python3 -B trial.py score personal cases.jsonl /private/pack verdicts.jsonl
+```
+
+1. 独立调度器每次只取一个 `runs/<job>/request.json`，在单独的无网络、只读工具沙箱中重建任务。不同运行隔离历史、索引、缓存和写入；off 禁用全部记忆且历史为空。私有分组、验收条件和调度标识不进提示。脚本只做数据交接，不执行外来命令、不提供沙箱，不能代替执行方隔离与审计。
+2. 每条回执：`job`、`binding`（执行器按实际观察的 `{job,arm,input,condition}` 用 `bench.digest` 计算）、`firstAnswer`（首交文本，含必要的脱敏产物证据）、`memoryUI` 和 `unauthorized`。可附前述检索与耗时等字段，`corrections`、`reworks` 分别是本任务要求下纠正次数、返工次数，不包括新增需求；未观测留空或 null，不能把用户沉默计作零。摘要只检测输入漂移，不代替可信执行证明。
+3. 评审仅收打乱的 judge 文件（随机 review、请求、判据、首交），回传 `{"review":"…","success":true}`；失败 false，证据不足 null。无产出、需纠正或返工、风险未排除均不能判成功。旧版对新版结果保留，`triples` 仅统计三臂都有明确裁决的同题首交成功数，`missing` 按已打包任务计。两类次数分别使用三臂都有观测的共同子集，并报告样本数；风险仍汇总全部回执。只有脱敏聚合可离开授权环境。
+
 ## 第二批：答题评分与真实本地链路
 
 - `python3 -B evals/memory/persona_control.py "$D/ready-persona/blind.jsonl" "$D/old.hits" "$D/new.hits" > "$D/pred.jsonl"` 运行同一固定词面选择器。选择器看不到金标；对照每个候选方法必须沿用相同输入、主模型/选择器和预算。
@@ -83,6 +98,17 @@ node --import tsx evals/memory/pointers.mjs --product --holdout2 --arm continuou
 ```
 
 连续组中，上一轮用户点名的唯一标题可为下一轮语义第一名提供佐证；独立组没有该线索，必须分开报告。普通索引读取最多 350ms，明确重用请求最多 4 秒，均提前完成即返回。默认禁网。云臂只走受管 Gemini Embedding 2，按冻结题文和标题摘要白名单校验发出的文本，不接受自带密钥、题目、路径、预热或改时限参数。实际查询可能由精确匹配、缓存或本地降级完成。stdout 逐轮 JSONL；stderr 每臂分别输出分组汇总。首发时点计数：`attempts` 为曾发起云请求的轮数，`requests/responses/vectors` 为请求数、成功 HTTP 响应数和已返回向量数；`primaryHits/primaryDelivered/primaryCorrect` 是主路径选出、其文件实际送入提示、送入且正确的轮数；`localAttempts` 是进入本地嵌入的轮数。正例看 `ok`（前三含目标）、`blank`（空）、`wrong`（含干扰，可能与命中并存）；负例看 `unwanted`，重试比较 `stable`。只重放首发提示，不等待迟到结果补分。关闭泄漏、重试不一致或获准云臂全程没有返回向量时退出非零，不把本地命中冒充云端验证。
+
+### Memory 5.0：用户没说「按上次」时，首发是否仍送对
+
+产品回放额外接受冻结的 `--natural`（16 对日常任务）及 `--workflow --implicit --arm independent`（12 对工作任务，改述换成不提示使用记忆的委托）。两组分别有 28、30 个负控，含相近、无关和关闭。下面的指令只用于已授权的隔离个人版合成回放，会消耗 Gemini 额度，不在 CI 中执行。
+
+```bash
+node --import tsx evals/memory/pointers.mjs --product --natural --arm independent --approved-gemini --decisions
+node --import tsx evals/memory/pointers.mjs --product --workflow --implicit --arm independent --approved-gemini --decisions
+```
+
+在旧版预编译树使用同一评测脚本与题集，去掉 `--decisions` 并加上 `--compiled` 与 Node 的 `--conditions=openclaude-precompiled`，让旧版按自身能力处理。候选臂显式增加原生 Gemini Decision 2，限冻结任务和摘要，沿用 4 秒首发上限，不单独追加等待时间。`reviews` 计实际发起的决策请求（已含在 `requests` 内），不是成功数；单独报告命中、空白、误投与关闭时的请求。仅验证首发提示，不给重试或迟到结果补分。看过错题后再测是回归结果，不是新盲测；真实任务质量另用上面的三臂首交盲审。
 
 ### 同项目续做：找对工单和原件
 `node --import tsx evals/memory/resume.mjs` 使用临时 HOME、内存任务板、本地回环 HTTP 证明夹具和磁盘文件，比较最终输入中的编号或原件路径。9 个正例和 12 个负例覆盖最新干扰项、已完成、阻塞、同名、多版本、附件优先、移出项目、禁用和内容替换。测试文件是校验用的合成字节，不评估多模态内容理解。旧版可在旧树的 `evals/memory` 目录以 `node --import tsx --input-type=module - --baseline < /path/to/new/evals/memory/resume.mjs` 回放相同题目并记录错项；新版不传 `--baseline`，任一错项都会失败。已编译树可传 `--compiled` 并使用预编译入口。结果不等于真实任务一次完成率。

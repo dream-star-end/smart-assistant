@@ -92,6 +92,7 @@ export interface HintDelivery {
   semantic?: {
     file?: string
     continuity?: boolean
+    implicit?: boolean
     signal?: AbortSignal
     // Digests, never a grant. A named, actually delivered Core reference
     // can corroborate a close semantic winner on the immediately next turn.

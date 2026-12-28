@@ -67,11 +67,11 @@ import {
   rankCoreMemorySemantically,
 } from './coreMemorySemantic.js'
 import { SearchBudget } from './searchBudget.js'
+import { coreSemanticPage } from './coreMemoryDecision.js'
 import {
   MarkdownHybridIndex,
   type MarkdownHybridIndexOptions,
   type MarkdownHybridEmbedder,
-  type MarkdownSearchHit,
   type MarkdownSearchResult,
   type MarkdownSourceDocument,
   selectHybridSemanticFiles,
@@ -643,6 +643,8 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
     args.semanticOptions?.baseUrl?.trim() && args.semanticOptions?.token?.trim(),
   )
   const wantHybridVectors = strongLexicalHits.length === 0 && !explicitMasterRelay
+  const current = async (selected: Set<string>) => !await memorySearchPolicyError('core', args.sessionEnv) &&
+    await currentCorePage(args.agentId, documents, selected, args.today)
   const hybridResult = await runMarkdownHybridQuery(
     `core:${args.agentId}`,
     documents,
@@ -651,8 +653,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
       limit: Math.max(offset + limit, 20),
       enableVectors: wantHybridVectors,
       env: args.sessionEnv,
-      current: async selected => !await memorySearchPolicyError('core', args.sessionEnv) &&
-        await currentCorePage(args.agentId, documents, selected, args.today),
+      current,
       hybridIndexOptions: { ...args.hybridIndexOptions, searchBudget: budget },
     },
   )
@@ -661,13 +662,16 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   applyHybridHeadingExcerpts(lexicalHits, hybridResult)
 
   // A successful Gemini search or a complete offline fallback owns vector admission.
-  const usedHybridVector = Boolean(wantHybridVectors && hybridResult?.vectorEnabled)
-  let localQmdHits: MarkdownSearchHit[] | null = null
-  if (usedHybridVector && hybridResult) {
-    const admitted = selectHybridSemanticFiles(query, hybridResult.hits, hybridResult.modelId)
-    const admittedPaths = new Set(admitted.map((h) => h.path))
-    localQmdHits = hybridResult.hits.filter((h) => admittedPaths.has(h.path))
+  const semanticPage = wantHybridVectors
+    ? await coreSemanticPage(query, documents, hybridResult, current, args.sessionEnv, budget)
+    : null
+  if (semanticPage === 'changed') {
+    return toolError('Core memory changed during search; retry for current results.', {
+      outcome: 'error', policyReason: 'core_source_changed',
+    })
   }
+  const localQmdHits = semanticPage?.hits ?? null
+  const usedHybridVector = localQmdHits !== null
 
   // 词法强命中时语义不会改善结果，只作为失手时的 fallback，避免无谓的 embedding 往返。
   // Do not invoke another ranker after a successful vector query.
@@ -745,7 +749,8 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
       ? 'lexical'
       : 'semantic'
   if (hits.length === 0) {
-    const archivedHits = budget?.signal.aborted || (await memorySearchPolicyError('deep'))
+    const archivedHits = semanticPage?.rejected || budget?.signal.aborted ||
+      (await memorySearchPolicyError('deep', args.sessionEnv))
       ? []
       : await searchArchivedMemories(paths.agentDir(args.agentId), query, 3).catch(() => [])
     if (archivedHits.length > 0) {
@@ -775,7 +780,8 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   }
   // Eliminate weak-match shadowing: when only weak lexical fallback hits exist,
   // also check archived memories so relevant auto-archived items remain discoverable.
-  const archivedSupplement = weakLexicalFallback && !budget?.signal.aborted && !(await memorySearchPolicyError('deep'))
+  const archivedSupplement = weakLexicalFallback && !budget?.signal.aborted &&
+    !(await memorySearchPolicyError('deep', args.sessionEnv))
     ? await searchArchivedMemories(paths.agentDir(args.agentId), query, 3).catch(() => [])
     : []
   const weakArchivedPolicyReason =

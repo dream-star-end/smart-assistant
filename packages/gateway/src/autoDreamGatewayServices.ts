@@ -3,7 +3,7 @@
  * resolve the gateway's inflight store lazily: it may not exist until boot.
  */
 import { _runAutoDreamModel, _runAutoDreamOptimizerModel, _hydrateAutoDreamOptimizerProposals } from './autoDreamRunner.js'
-import { runRuntimeHygieneGc, type RuntimeHygieneGcOptions } from '@openclaude/storage'
+import { memoryDecisionForEnv, runRuntimeHygieneGc, type RuntimeHygieneGcOptions } from '@openclaude/storage'
 import { AutoDreamService, type AutoDreamDeps } from './autoDream.js'
 import { AutoDreamOptimizerService, type AutoDreamOptimizerDeps } from './autoDreamOptimizer.js'
 import { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
@@ -21,6 +21,7 @@ export function createDreamService(ports: {
   log: NonNullable<AutoDreamDeps['log']>
 }): AutoDreamService {
   return new AutoDreamService({
+    decideLearning: memoryDecisionForEnv() ?? undefined,
     runModel: ports.runModel,
     // The durable lastReport is available in memory settings. Background
     // learning must not create an inbox item or an unread notification.

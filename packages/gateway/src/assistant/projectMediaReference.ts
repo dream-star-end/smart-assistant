@@ -5,12 +5,14 @@ import { open, realpath, stat } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import {
   PROJECT_ASSET_CONTAINER_PREFIXES, PROJECT_ASSET_PINNED_INJECT_MAX, PROJECT_ASSET_URL_RE,
-  canEmbedMemoryText, memoryGeminiProvider, searchMediaByQuery, type MultimodalEmbeddingProvider,
+  canEmbedMemoryText, decideMemory, memoryGeminiProvider, searchMediaByQuery, type MemoryDecision,
+  type MultimodalEmbeddingProvider,
   digestFromProjectAssetUrl, inferMediaMimeFromPath, normalizeMediaMime,
   parseProjectAssetContainerPath, paths, type ProjectAsset,
 } from '@openclaude/storage'
 import { isFileAllowed, MIME_MAP } from '../files/mediaAccess.js'
 import type { AssistantTail } from './contextPort.js'
+import { confirmsMediaVariant } from './projectMediaDecision.js'
 import { singleSubject, subjectIn } from './projectSubject.js'
 
 const limits = createLimitRegistry()
@@ -78,7 +80,7 @@ function original(asset: ProjectAsset, kind: Media, chat: string) {
   if (!path || typeOf(fromExtension(path)) !== kind) return
   const declared = normalizeMediaMime(asset.mime ?? '')
   if (declared && declared !== 'application/octet-stream' && typeOf(declared) !== kind) return
-  return { id: asset.id, updated: asset.updatedAt, path, digest, size: asset.sizeBytes }
+  return { id: asset.id, name: asset.name, updated: asset.updatedAt, path, digest, size: asset.sizeBytes }
 }
 
 function select(proof: unknown, { kind, subject }: MediaRequest, chat: string) {
@@ -107,6 +109,7 @@ type Selection = NonNullable<ReturnType<typeof select>>
 
 async function byContent(
   selection: Selection, kind: Media, valid: () => boolean, signal: AbortSignal, provider: MultimodalEmbeddingProvider,
+  decide: MemoryDecision,
 ) {
   const candidates = new Map(selection.files.map(f => [f.path, f.digest]))
   const result = await searchMediaByQuery(selection.query!, {
@@ -119,8 +122,16 @@ async function byContent(
   const [best, next] = result.hits
   if (!valid() || result.status !== 'ok' || result.hits.length !== candidates.size ||
     result.hits.some(hit => candidates.get(hit.filePath) !== hit.sha256) ||
-    !best || best.score < 0.5 || (next && best.score - next.score < 0.05)) return
-  return selection.files.find(f => f.path === best.filePath)
+    !best || best.score < 0.5) return
+  const winner = selection.files.find(f => f.path === best.filePath)
+  if (!winner || !next || best.score - next.score >= 0.05) return winner
+  // Close content alone still cannot pick a file. For two sibling variants
+  // only, an explicit format cue can independently confirm the unique winner.
+  // Neither scores, paths, filenames nor bytes are sent to the classifier.
+  if (result.hits.length !== 2 || best.score <= next.score) return
+  const other = selection.files.find(f => f.path === next.filePath)
+  if (!other || !await confirmsMediaVariant(selection.query!, winner.name, other.name, decide, signal)) return
+  if (valid()) return winner
 }
 
 /** Owner-scoped project endpoint only, never global media search. File bytes
@@ -129,6 +140,7 @@ export async function locatePinnedMedia(
   request: MediaRequest, chat: string, turn: AbortSignal, current: () => boolean,
   read: (signal: AbortSignal) => Promise<unknown>,
   resolveProvider: () => MultimodalEmbeddingProvider | null = memoryGeminiProvider,
+  decide: MemoryDecision = decideMemory,
 ): Promise<AssistantTail | undefined> {
   const signal = AbortSignal.any([turn, AbortSignal.timeout(limits.resolve(explicitMediaLookup))])
   const valid = () => !signal.aborted && current()
@@ -139,7 +151,7 @@ export async function locatePinnedMedia(
   // A name match skips embedding. Content search requires complete existing
   // coverage and shares the deadline with both membership reads and hashing.
   const source = selection.query
-    ? provider && await byContent(selection, kind, valid, signal, provider)
+    ? provider && await byContent(selection, kind, valid, signal, provider, decide)
     : selection.files[0]
   if (!source || !valid() || await realpath(source.path) !== source.path) return
   const file = await open(source.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
