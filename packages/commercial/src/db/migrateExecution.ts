@@ -20,7 +20,7 @@ import {
 } from "./migrateDirectives.js";
 import { formatMigrationFailureForLog, attachMigrationFailureContext } from "./migrationErrorFormat.js";
 import type { PoolClient } from "pg";
-import { FlavorIdentityError } from "../flavor/assertFlavor.js";
+import { FlavorIdentityError } from "../flavor/identityPolicy.js";
 import { isTimestampMigrationVersion } from "./migrationOrder.js";
 
 export async function safeRollback(client: SqlQueryExecutor): Promise<void> {

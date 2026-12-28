@@ -488,3 +488,10 @@ export function safeParseMessageArray(raw: string): MessageLike[] {
     return []
   }
 }
+
+export class WechatAccountAlreadyBoundError extends Error {
+  constructor(accountId: string) {
+    super(`wechat account already bound: ${accountId}`)
+    this.name = 'WechatAccountAlreadyBoundError'
+  }
+}

@@ -19,7 +19,7 @@ import { persistSendToAgentIntent } from '../sendToAgentIntentStore.js'
 import { DefaultEngineNotifier } from '../engineNotifier.js'
 import { isDelegateNotifierEffective } from '../delegateSmFlag.js'
 import { delegateCallbackMessageId } from '../delegateCompleter.js'
-import { _armNotifyRetryScheduler } from '../gatewayLifecycle.js'
+import { _armNotifyRetryScheduler } from '../delegateGatewayLifecycle.js'
 
 const PARENT = 'agent:main:webchat:dm:handoff-test'
 

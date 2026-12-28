@@ -3,9 +3,9 @@ import { WebSocket } from "ws";
 import { isClientMessageId, MODEL_AUTHORITY_FIELD } from "@openclaude/protocol";
 import { releasePreCheck } from "../../billing/preCheck.js";
 import {
-  abortNeverExecutedJournalForDispatch,
-  type AbortedJournalRef,
-} from "../../dispatch/turnDispatchReconciler.js";
+  abortNeverExecutedJournalForDispatchInTx,
+  type AbortedJournalRowRef,
+} from "../../billing/requestFinalizeJournal.js";
 import {
   casAdmittedToRejecting,
   casToTerminal,
@@ -220,7 +220,7 @@ export async function settlePreForwardDispatch(
 ): Promise<boolean> {
   const txCapable = typeof (pool as { connect?: unknown }).connect === "function";
   let txClient: PoolClient | null = null;
-  let aborted: AbortedJournalRef[] = [];
+  let aborted: AbortedJournalRowRef[] = [];
   let committed = false;
   let terminalHit = false;
   try {
@@ -236,7 +236,7 @@ export async function settlePreForwardDispatch(
       ...(opts.fromStatuses === undefined ? {} : { fromStatuses: opts.fromStatuses }),
     });
     if (terminal !== null && opts.abortNeverExecutedJournal === true && txClient !== null) {
-      aborted = await abortNeverExecutedJournalForDispatch(txClient, record.dispatchId);
+      aborted = await abortNeverExecutedJournalForDispatchInTx(txClient, record.dispatchId);
     }
     if (txClient !== null) await txClient.query("COMMIT");
     committed = true;

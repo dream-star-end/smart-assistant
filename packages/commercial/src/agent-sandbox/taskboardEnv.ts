@@ -14,6 +14,7 @@
  * 消费方:packages/gateway/src/taskboard/feature.ts::isTaskboardEnabled。
  */
 
+import { taskboardOverride } from "@openclaude/gateway/taskboard-policy";
 import { taskboardToggle } from "../configRegistry/experienceSettings.js";
 import {
   type FlavorIdentity,
@@ -30,8 +31,8 @@ export interface TaskboardEnvOpts {
 }
 
 export function taskboardContainerEnv(opts: TaskboardEnvOpts = {}): string[] {
-  const explicit = taskboardToggle(TASKBOARD_ENABLED_ENV, opts.env ?? undefined);
-  if (explicit === "0" || explicit === "1") return [`${TASKBOARD_ENABLED_ENV}=${explicit}`];
+  const explicit = taskboardOverride(taskboardToggle(TASKBOARD_ENABLED_ENV, opts.env ?? undefined));
+  if (explicit !== undefined) return [`${TASKBOARD_ENABLED_ENV}=${explicit}`];
 
   let identity: FlavorIdentity;
   try {

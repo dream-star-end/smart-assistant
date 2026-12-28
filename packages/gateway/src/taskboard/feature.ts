@@ -13,11 +13,17 @@
 import { taskboardFeatureSettings } from '../settings/sessionPolicy.js'
 export const TASKBOARD_ENABLED_ENV = 'OC_TASKBOARD_ENABLED'
 
+// Only explicit, recognised values may override the deployment's default.
+// In particular an invalid value on master must still fall through to flavor.
+export function taskboardOverride(raw: string | undefined): '0' | '1' | undefined {
+  return raw === '0' || raw === '1' ? raw : undefined
+}
+
 /** 缺省启用(selfhost / 个人版 / 测试);只有精确 '0' 才关。 */
 export function taskboardEnabledFromEnv(raw: string | undefined): boolean {
   return raw !== '0'
 }
 
 export function isTaskboardEnabled(env: NodeJS.ProcessEnv = taskboardFeatureSettings()): boolean {
-  return taskboardEnabledFromEnv(env[TASKBOARD_ENABLED_ENV])
+  return taskboardEnabledFromEnv(taskboardOverride(env[TASKBOARD_ENABLED_ENV]))
 }

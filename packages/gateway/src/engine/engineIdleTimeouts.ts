@@ -5,10 +5,9 @@
  * modules (`sessionSubmit.ts`, `sessionTurnRunner.ts`, `sessionManager.ts`) consume
  * engine timeout policies downward without back-edges into `sessionManager.ts`.
  */
-import { isBoxApiModel, type ModelAuthorityEngine } from '@openclaude/protocol'
+import { type ModelAuthorityEngine, isBoxApiModel, isBoxGptWebModel } from '@openclaude/protocol'
 import type { GatewayTurnPhase } from '../ccbMessageParser.js'
 import type { EngineAdapter } from './engineAdapter.js'
-import { isBoxGptWebCatalogModel } from './cursorBoxCcExec.js'
 
 export const IDLE_TIMEOUT_TOOL_MS = 15 * 60_000
 export const IDLE_TIMEOUT_DEFAULT_MS = 5 * 60_000
@@ -16,7 +15,10 @@ export const IDLE_CHECK_INTERVAL_MS = 15_000
 export const BOX_ACTIVE_TURN_IDLE_MS = 4 * 60 * 60_000 + 5 * 60_000
 export const BOX_GPT_WEB_ACTIVE_TURN_IDLE_MS = 6 * 60 * 60_000 + 15 * 60_000
 
-export type EngineWait = Pick<EngineAdapter, 'waitingForUserInput' | 'restingUntil' | 'toolWaitUntil'>
+export type EngineWait = Pick<
+  EngineAdapter,
+  'waitingForUserInput' | 'restingUntil' | 'toolWaitUntil'
+>
 
 export function validWaitDeadline(at?: number): number | undefined {
   return at !== undefined && Number.isSafeInteger(at) && at > 0 ? at : undefined
@@ -29,9 +31,11 @@ export function validWaitDeadline(at?: number): number | undefined {
 export function isEngineWaitProtected(wait: EngineWait, now = Date.now()): boolean {
   const restingUntil = validWaitDeadline(wait.restingUntil)
   const toolWaitUntil = validWaitDeadline(wait.toolWaitUntil)
-  return wait.waitingForUserInput === true ||
+  return (
+    wait.waitingForUserInput === true ||
     (restingUntil !== undefined && now - restingUntil < IDLE_TIMEOUT_TOOL_MS) ||
     (toolWaitUntil !== undefined && now - toolWaitUntil < IDLE_CHECK_INTERVAL_MS)
+  )
 }
 
 /** Exhaustive per-engine idle timeout map covering every canonical engine id. */
@@ -52,7 +56,7 @@ function isBoxActiveTurn(engineId?: string, modelId?: string): boolean {
 function isBoxGptWebActiveTurn(engineId?: string, modelId?: string): boolean {
   return (
     (engineId === 'cursor' || engineId === 'ccb' || engineId === undefined) &&
-    isBoxGptWebCatalogModel(modelId)
+    isBoxGptWebModel(modelId)
   )
 }
 

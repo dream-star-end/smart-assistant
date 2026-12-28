@@ -6,9 +6,9 @@
     "maxNesting": 5
   },
   "summary": {
-    "exceedingFunctions": 1707,
-    "overLines": 1085,
-    "overCcDirect": 1138,
+    "exceedingFunctions": 1704,
+    "overLines": 1084,
+    "overCcDirect": 1135,
     "overMaxNesting": 44
   },
   "functions": {
@@ -469,8 +469,8 @@
     },
     "packages/commercial/src/admin/systemSettings.ts::setSystemSetting": {
       "lines": 106,
-      "ccDirect": 6,
-      "maxNesting": 2
+      "ccDirect": 4,
+      "maxNesting": 1
     },
     "packages/commercial/src/admin/turnTapeRecovery.ts::authorizeTurnTapeRecovery": {
       "lines": 153,
@@ -4528,8 +4528,8 @@
       "maxNesting": 3
     },
     "packages/gateway/src/gatewayLifecycle.ts::start": {
-      "lines": 792,
-      "ccDirect": 20,
+      "lines": 491,
+      "ccDirect": 19,
       "maxNesting": 3
     },
     "packages/gateway/src/httpMiscHandlers.ts::handleApiFile": {
@@ -4897,11 +4897,6 @@
       "ccDirect": 28,
       "maxNesting": 3
     },
-    "packages/gateway/src/projectContextRuntime.ts::resolveTurnProjectContext": {
-      "lines": 120,
-      "ccDirect": 47,
-      "maxNesting": 4
-    },
     "packages/gateway/src/projectSearchLocal.ts::handleProjectSearchLocal": {
       "lines": 53,
       "ccDirect": 33,
@@ -4943,8 +4938,8 @@
       "maxNesting": 2
     },
     "packages/gateway/src/promptSlots.ts::buildPromptContext": {
-      "lines": 272,
-      "ccDirect": 45,
+      "lines": 211,
+      "ccDirect": 43,
       "maxNesting": 3
     },
     "packages/gateway/src/promptSlots.ts::buildSkillsSlot": {
@@ -6057,11 +6052,6 @@
       "ccDirect": 31,
       "maxNesting": 3
     },
-    "packages/storage/src/sessionsDbProjects.ts::parseProjectAssetCreateInput": {
-      "lines": 47,
-      "ccDirect": 23,
-      "maxNesting": 1
-    },
     "packages/storage/src/sessionsDbSidebar.ts::_sqliteBatchClientSessions": {
       "lines": 131,
       "ccDirect": 5,
@@ -6071,11 +6061,6 @@
       "lines": 168,
       "ccDirect": 6,
       "maxNesting": 1
-    },
-    "packages/storage/src/sessionsDbSidebar.ts::parseSessionBatchInput": {
-      "lines": 61,
-      "ccDirect": 30,
-      "maxNesting": 3
     },
     "packages/storage/src/skillAssetPreservation.ts::copyPreservedSkillAssets": {
       "lines": 133,

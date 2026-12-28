@@ -1,4 +1,5 @@
 import { billingLane } from '../providers/billingLanes.js'
+import { autoDreamSelection } from '../types/billingOperations.js'
 import { getModelCatalogCache } from './modelCatalogRuntime.js'
 
 import { autoDreamOptimizerRuntime, DEEPSEEK_AUTO_DREAM_MODEL } from '@openclaude/protocol'
@@ -71,4 +72,10 @@ export async function assertAutoDreamModelSelectable(modelId: string): Promise<v
   if (!(await resolveAutoDreamModel(modelId))) {
     throw new Error(`auto-dream model '${modelId}' is not an active public optimizer model`)
   }
+}
+
+const optimizerPolicy = { assertSelectable: assertAutoDreamModelSelectable }
+
+export function installAutoDreamSelection(): void {
+  autoDreamSelection.install(optimizerPolicy)
 }

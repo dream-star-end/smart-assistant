@@ -6,6 +6,7 @@
  * (`storageAndBillingModule.ts`) and integration tests (OCV5-1152).
  */
 
+import { installDispatchJournal } from "../billing/finalizeJournalReconciler.js";
 import { ensurePendingTurnWaiverInTransaction } from "../billing/refund.js";
 import {
   lockTurnBillingKeys,
@@ -41,6 +42,7 @@ import {
 import { bumpGoalUsageSnapshotForTape } from "../goal/goalStateService.js";
 
 export function installPgSessionsRuntimeDeps(): void {
+  installDispatchJournal();
   configurePgSessionsRuntimeDeps({
     goal: {
       bumpGoalUsageSnapshotForTape,

@@ -1,7 +1,10 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { liveSessionsHomeOverride } from './storageRuntimeSettings.js'
 
-export const HOME = process.env.OPENCLAUDE_HOME ?? join(homedir(), '.openclaude')
+// All file locations are pinned together when this module is first evaluated.
+// Later configuration changes can still affect operations with live overrides.
+export const HOME = liveSessionsHomeOverride() ?? join(homedir(), '.openclaude')
 
 export const paths = {
   home: HOME,

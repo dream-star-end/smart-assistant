@@ -17,7 +17,7 @@ import { cancelSingleDelegateJob, type DelegateCancelHost } from '../delegateCan
 import { DelegateInflightSurfaceStore } from '../delegateInflightSurface.js'
 import { DelegateJobStore } from '../delegateJobs.js'
 import { registerDelegateTraceWait } from '../delegateTrace.js'
-import { reconcileDelegateBootState } from '../gatewayLifecycle.js'
+import { reconcileDelegateBootState } from '../delegateGatewayLifecycle.js'
 import {
   buildSignedInternalBridgeHeaders,
   InternalBridgeReplayCache,

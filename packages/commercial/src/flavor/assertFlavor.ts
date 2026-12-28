@@ -9,24 +9,42 @@ import { existsSync, readFileSync } from "node:fs";
 import { hostname as osHostname } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { hostFlavorInputs } from "../configRegistry/instanceDirectories.js";
+import {
+  type DeployEnv,
+  type Flavor,
+  type FlavorBuilder,
+  type FlavorEffect,
+  type FlavorIdentity,
+  type FlavorManifest,
+  FlavorIdentityError,
+  deployEnvToFlavor,
+  flavorToDeployEnv,
+  isDeployEnv,
+  isFlavor,
+  resolveDeployEnv,
+} from "./identityPolicy.js";
+
+export {
+  type DeployEnv,
+  type DeployEnvIdentityLike,
+  type Flavor,
+  type FlavorBuilder,
+  type FlavorEffect,
+  type FlavorIdentity,
+  type FlavorManifest,
+  FlavorIdentityError,
+  deployEnvToFlavor,
+  flavorToDeployEnv,
+  isDeployEnv,
+  isDogfoodEnv,
+  isFlavor,
+  isProdEnv,
+  resolveDeployEnv,
+} from "./identityPolicy.js";
 
 export const FLAVOR_MANIFEST_NAME = "flavor.manifest.json";
 export const FLAVOR_RULES_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), "flavor-rules.json");
-
-export type Flavor = "commercial" | "selfhost";
-export type DeployEnv = "prod" | "dogfood";
-export type FlavorBuilder = "deploy-v5.sh" | "deploy-v5-selfhost.sh";
-export type FlavorEffect =
-  | "selfhost-pricing"
-  | "selfhost-cursor-egress"
-  | "selfhost-migrate-profile"
-  | "selfhost-unit-install"
-  | "dogfood-pricing"
-  | "dogfood-cursor-egress"
-  | "dogfood-migrate-profile"
-  | "dogfood-unit-install"
-  | "dogfood-host-channel"
-  | "dogfood-system-actions";
 
 export type FlavorRules = {
   schema: number;
@@ -54,25 +72,6 @@ export function loadFlavorRules(): FlavorRules {
 export const FLAVOR_MANIFEST_SCHEMA = loadFlavorRules().schema;
 export const SELFHOST_DB_NAME = loadFlavorRules().selfhostDbName;
 
-export interface FlavorManifest {
-  schema: number;
-  flavor: Flavor;
-  deployEnv?: DeployEnv;
-  sourceCommit: string;
-  builder: FlavorBuilder;
-  expectedHosts: string[];
-  expectedRoots: string[];
-  expectedDbNames: string[];
-  guardGeneration: number;
-}
-
-export class FlavorIdentityError extends Error {
-  constructor(message: string) {
-    super(`[flavor-identity] ${message}`);
-    this.name = "FlavorIdentityError";
-  }
-}
-
 /** Test-only injection. Production callers must omit these and use real host/root. */
 export interface FlavorSignals {
   manifestPath?: string;
@@ -88,77 +87,12 @@ export interface FlavorSignals {
   effectorPath?: string;
 }
 
-export type FlavorIdentity =
-  | { status: "skipped"; reason: "no-manifest" }
-  | {
-      status: "ok";
-      flavor: Flavor;
-      deployEnv?: DeployEnv;
-      manifest: FlavorManifest;
-      manifestPath: string;
-    };
-
-export function resolveDeployEnv(identity: FlavorIdentity): DeployEnv | null {
-  if (identity.status !== "ok") return null;
-  return identity.deployEnv ?? flavorToDeployEnv(identity.flavor);
-}
-
-/** Structural identity accepted by the env-lock helpers (real FlavorIdentity or a loose boot stub). */
-export interface DeployEnvIdentityLike {
-  readonly status: string;
-  readonly flavor?: string;
-  readonly deployEnv?: string;
-}
-
-function deployEnvOfIdentity(identity: DeployEnvIdentityLike | null | undefined): DeployEnv | null {
-  if (!identity || identity.status !== "ok") return null;
-  if (identity.deployEnv !== undefined) return isDeployEnv(identity.deployEnv) ? identity.deployEnv : null;
-  return isFlavor(identity.flavor) ? flavorToDeployEnv(identity.flavor) : null;
-}
-
-/** True only for a proven (status=ok) `deployEnv=dogfood` identity; legacy `flavor=selfhost` maps here. */
-export function isDogfoodEnv(identity: DeployEnvIdentityLike | null | undefined): boolean {
-  return deployEnvOfIdentity(identity) === "dogfood";
-}
-
-/** True only for a proven (status=ok) `deployEnv=prod` identity; legacy `flavor=commercial` maps here. */
-export function isProdEnv(identity: DeployEnvIdentityLike | null | undefined): boolean {
-  return deployEnvOfIdentity(identity) === "prod";
-}
-
-export function isFlavor(value: unknown): value is Flavor {
-  return value === "commercial" || value === "selfhost";
-}
-
-export function isDeployEnv(value: unknown): value is DeployEnv {
-  return value === "prod" || value === "dogfood";
-}
-
-export function flavorToDeployEnv(flavor: Flavor): DeployEnv {
-  return flavor === "selfhost" ? "dogfood" : "prod";
-}
-
-export function deployEnvToFlavor(deployEnv: DeployEnv): Flavor {
-  return deployEnv === "dogfood" ? "selfhost" : "commercial";
-}
-
 export function builderForFlavor(flavor: Flavor): FlavorBuilder {
   return loadFlavorRules().builders[flavor];
 }
 
 export function isIntegerSchema(value: unknown, expected: number): boolean {
   return typeof value === "number" && Number.isInteger(value) && value === expected;
-}
-
-/** Limit ambient reads to the identity proof. Caller-supplied signals remain authoritative. */
-function flavorEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-  return {
-    OC_SELFHOST_ENGINE_LOCAL_TURNS: env.OC_SELFHOST_ENGINE_LOCAL_TURNS,
-    SELFHOST_CURSOR_EGRESS: env.SELFHOST_CURSOR_EGRESS,
-    OC_SELFHOST_CURSOR_EGRESS: env.OC_SELFHOST_CURSOR_EGRESS,
-    PGOPTIONS: env.PGOPTIONS,
-    DATABASE_URL: env.DATABASE_URL,
-  };
 }
 
 function envExact(env: NodeJS.ProcessEnv, key: string, want: string): boolean {
@@ -333,7 +267,7 @@ function hostnameAllowed(hostname: string, expectedHosts: string[]): boolean {
 }
 
 export function resolveFlavorIdentity(signals: FlavorSignals = {}): FlavorIdentity {
-  const env = signals.env ?? flavorEnvironment();
+  const env = signals.env ?? hostFlavorInputs();
   const effector = signals.effectorPath
     ?? path.dirname(fileURLToPath(import.meta.url));
   const releaseRoot = findReleaseRoot(signals.installRoot ?? effector);
@@ -434,7 +368,7 @@ export function assertAllows(effect: FlavorEffect, signals: FlavorSignals = {}):
     throw new FlavorIdentityError(`effect ${effect} is forbidden for flavor=${identity.flavor} (deployEnv=${effectiveEnv})`);
   }
   if (effect === "selfhost-cursor-egress" || effect === "dogfood-cursor-egress") {
-    const env = signals.env ?? flavorEnvironment();
+    const env = signals.env ?? hostFlavorInputs();
     const want = loadFlavorRules().egressFlagExact;
     if (env.SELFHOST_CURSOR_EGRESS !== want && env.OC_SELFHOST_CURSOR_EGRESS !== want) {
       throw new FlavorIdentityError(`${effect} requires SELFHOST_CURSOR_EGRESS=${want}`);

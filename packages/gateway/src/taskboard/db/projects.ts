@@ -3,7 +3,7 @@
 // key 创建后冻结(identifier 前缀依赖它)。next_ticket_seq 是内部计数器,
 // 不映射到 Project 实体。归档只写 archived_at,不做物理删除(单据还在)。
 
-import { parseProjectWorkspace, type ProjectWorkspace } from '@openclaude/storage'
+import { parseProjectWorkspace, type ProjectWorkspace } from '@openclaude/storage/project-board-schema'
 import type { Project } from '../domain.js'
 import {
   type TaskboardDb,

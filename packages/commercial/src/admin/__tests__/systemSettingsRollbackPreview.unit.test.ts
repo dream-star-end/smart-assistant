@@ -7,6 +7,9 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, test } from "node:test";
 import type { PoolClient, QueryResult, QueryResultRow } from "pg";
+import { installAutoDreamSelection } from "../../billing/autoDreamModels.js";
+import type { ModelCatalogCache } from "../../billing/modelCatalog.js";
+import { peekModelCatalogCache, publishCatalog } from "../../configRegistry/catalogPublication.js";
 import {
   CONFIG_SYNC_NOTIFY_CHANNEL,
   setConfigSyncBus,
@@ -280,6 +283,44 @@ describe("systemSettings — atomic set, preview, rollback & ConfigWriteGuard", 
     assert.equal(mockDb.audits.length, 1);
     assert.equal(mockDb.notifies.length, 1);
     assert.equal(syncNowCalls, 1);
+  });
+
+  test("optimizer preview, write and rollback all recheck the current public catalog", async (t) => {
+    const previous = peekModelCatalogCache();
+    t.after(() => publishCatalog(previous));
+    const mockDb = createInMemorySettingsDb();
+    const { db } = mockDb;
+    const key = "auto_dream_model";
+    const selected = "gpt-5.6-terra";
+    const next = "deepseek-v4-flash";
+    let hidden = false;
+    publishCatalog({
+      async assertFresh() {
+        return {
+          activeModelIds: () => [selected, next],
+          resolve: (id: string) => ({ canonicalModel: id, engine: id === selected ? "codex" : "ccb" }),
+          billingPricingFor: (id: string) => ({
+            display_name: id,
+            visibility: hidden && id === selected ? "hidden" : "public",
+          }),
+        };
+      },
+    } as unknown as ModelCatalogCache);
+    installAutoDreamSelection();
+    installAutoDreamSelection();
+    assert.equal((await previewSystemSetting(db, key, selected)).after, selected);
+    await setSystemSetting(key, selected, { adminId: 3, db });
+    await setSystemSetting(key, next, { adminId: 3, db });
+    hidden = true;
+    const rejected = (err: unknown) =>
+      err instanceof SystemSettingValidationError && err.message.includes("not an active public optimizer");
+    await assert.rejects(previewSystemSetting(db, key, selected), rejected);
+    await assert.rejects(setSystemSetting(key, selected, { adminId: 3, db }), rejected);
+    await assert.rejects(rollbackSystemSetting(db, key, { mode: "previous" }, { adminId: 3 }), rejected);
+    assert.equal(mockDb.settings.get(key)?.value, next);
+    assert.equal(mockDb.getEpoch(), 2n);
+    assert.equal(mockDb.history.length, 2);
+    assert.equal(mockDb.audits.length, 2);
   });
 
   test("rejects L0/secret keys and invalid schemas fail-closed", async () => {

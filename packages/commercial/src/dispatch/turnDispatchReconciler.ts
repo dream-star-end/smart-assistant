@@ -20,13 +20,7 @@ import { EVENTS } from '../types/alertEvents.js'
 import { safeEnqueueAlert } from '../db/alertEnqueue.js'
 import { recordRevokedActionScope } from '../db/revocationEpochStore.js'
 import { isPermanentCodexWaiver } from '../types/dispatchWaiver.js'
-import {
-  GATEWAY_EXITED_AT_CTX_KEY,
-  abortNeverExecutedJournalForDispatchInTx,
-  abortSessionDeletedJournalForDispatchInTx,
-  clearGatewayShutdownEvidenceByDispatchIds,
-  markGatewayShutdownEvidence,
-} from '../billing/finalizeJournalReconciler.js'
+import { dispatchJournal, GATEWAY_EXITED_AT_CTX_KEY } from '../types/billingOperations.js'
 import { registerProducerFence } from '../db/liveTurnFrames.js'
 import { advanceClientTimelineIdentityInTransaction } from '../db/sessions/sqlHelpers.js'
 import { type Logger, rootLogger } from '../logging/logger.js'
@@ -324,7 +318,7 @@ export async function abortNeverExecutedJournalForDispatch(
   client: Queryable,
   dispatchId: string,
 ): Promise<AbortedJournalRef[]> {
-  return abortNeverExecutedJournalForDispatchInTx(client, dispatchId)
+  return dispatchJournal.get().abortNeverExecutedInTx(client, dispatchId)
 }
 
 export interface TurnDispatchReconcilerDeps {
@@ -1718,7 +1712,7 @@ async function closeSessionGoneDispatchInTx(
       scopeKey: `dispatch:${input.dispatchId}`,
       reason: 'dispatch_session_deleted',
     })
-    const abortedJournals = await abortSessionDeletedJournalForDispatchInTx(
+    const abortedJournals = await dispatchJournal.get().abortSessionDeletedInTx(
       client,
       input.dispatchId,
     )
@@ -1896,10 +1890,7 @@ async function clearExitMark(
     /* 终态已落,清标记失败下轮可重试 */
   }
   try {
-    await clearGatewayShutdownEvidenceByDispatchIds([row.dispatchId], async (sql, params) => {
-      const res = await deps.pool.query(sql, params ?? [])
-      return { rows: res.rows as Array<{ request_id: string }>, rowCount: res.rowCount }
-    })
+    await dispatchJournal.get().clearShutdown(deps.pool, row.dispatchId)
   } catch {
     /* 终态已落,清标记失败下轮可重试 */
   }
@@ -1977,7 +1968,7 @@ export async function runShutdownDispatchHandoff(
   const started = now()
   const budgetMs = deps.budgetMs ?? DEFAULT_SHUTDOWN_HANDOFF_BUDGET_MS
   const markedJournals = await (
-    deps.markJournals ?? (() => markGatewayShutdownEvidence({ reason: 'process_shutdown' }))
+    deps.markJournals ?? (() => dispatchJournal.get().markShutdown())
   )()
   const markedDispatches = await (
     deps.markOpenDispatches ??

@@ -2,6 +2,7 @@
  * Turn composition for a gateway. Admission, preheating and advisor requests
  * must use the same route policy. Nothing is registered merely by importing it.
  */
+import { connectTurnJournal, releaseTurnJournal, startTurnObservers, _recoverTurnDispatchInbox } from './turnGatewayLifecycle.js'
 import { registerGatewayPort } from './gatewayTypes.js'
 import type { LocalExecutionPort, SessionPreheatPort } from './contracts/gatewayPorts.js'
 import { bindTurnDecisions, type DecisionOwner } from './turnDecisions.js'
@@ -56,6 +57,19 @@ export function createAdvisorAdmission(
     codexRoute: _buildCodexAdmitRouteOverride,
     antigravityRoute: _buildSafeAntigravityRouteOverride,
   })
+}
+
+/**
+ * Queue replay and shutdown must use the same owner as the live journal.
+ * Binding is inert: connect only after boot recovery, detach only after drain.
+ */
+export function bindTurnLifecycle(owner: ThisParameterType<typeof connectTurnJournal> & ThisParameterType<typeof startTurnObservers>) {
+  return {
+    connect: connectTurnJournal.bind(owner),
+    observe: startTurnObservers.bind(owner),
+    recover: _recoverTurnDispatchInbox.bind(owner),
+    release: releaseTurnJournal.bind(owner),
+  }
 }
 
 export function installTurnHost() {

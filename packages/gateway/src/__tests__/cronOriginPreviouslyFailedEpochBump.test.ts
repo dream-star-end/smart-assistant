@@ -45,7 +45,7 @@ import {
   retryHandedOffDelegateNotifies,
 } from '../delegateWaitHandoff.js'
 import { DefaultEngineNotifier } from '../engineNotifier.js'
-import { _armNotifyRetryScheduler } from '../gatewayLifecycle.js'
+import { _armNotifyRetryScheduler } from '../delegateGatewayLifecycle.js'
 import { runBoundedOriginInjectBackoff } from '../originInjectBackoff.js'
 import { sendToAgentCallbackClientMessageId } from '../sendToAgentCallback.js'
 import {

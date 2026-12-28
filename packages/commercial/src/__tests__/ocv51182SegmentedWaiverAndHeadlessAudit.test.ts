@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Readable } from 'node:stream'
 import { describe, it } from 'node:test'
+import { installDispatchJournal } from '../billing/finalizeJournalReconciler.js'
 import { hashSecret } from '../auth/containerIdentity.js'
 import { materializeLosslessTurn } from '../db/sessions/losslessTurnTapeCore.js'
 import {
@@ -18,6 +19,8 @@ import {
   DELEGATE_REMOTE_LANE_RELEASE_PATH,
   makeDelegateRemoteLaneHandler,
 } from '../http/internalDelegateRemoteLane.js'
+
+installDispatchJournal()
 
 type RawDispatchRow = Record<string, unknown> & {
   dispatch_id: string

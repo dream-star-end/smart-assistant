@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { installLoginSubscription } from "../../billing/subscription.js";
 import { query, tx, type QueryRunner } from "../../db/queries.js";
 import { truncateAllForTest } from "./db.js";
 
@@ -7,6 +8,7 @@ export async function prepareAuthRowResetForTest(
   beforeUserCleanup?: (runner: QueryRunner) => Promise<void>,
   afterUserCleanup?: (runner: QueryRunner) => Promise<void>,
 ): Promise<() => Promise<void>> {
+  installLoginSubscription();
   // Preserve the original clean start after the complete production migration chain.
   await truncateAllForTest(["refresh_tokens", "email_verifications", "users"]);
   const closure = await query<{ schema: string; name: string; append_only_reset: boolean }>(`

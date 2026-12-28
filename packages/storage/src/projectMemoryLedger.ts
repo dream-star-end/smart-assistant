@@ -14,6 +14,7 @@
  * the pre-promotion bytes, and deprecate remains the user's undo.
  */
 
+import type { SqlDb } from './projectBoardSchema.js'
 import { randomUUID } from 'node:crypto'
 import { MEMORY_FILE_RE, normalizeMemoryEol, parseMemoryFrontmatter } from './memoryFrontmatter.js'
 import { isMemoryExpired, memoryCalendarDate } from './memoryTtl.js'
@@ -25,76 +26,7 @@ export const PROJECT_MEMORY_LEDGER_SCHEMA_VERSION = 1
 /** Promote actor written by the automatic path, so audits can tell it from a user. */
 export const AUTO_PROMOTE_ACTOR = 'auto-promote'
 
-export const PROJECT_MEMORY_LEDGER_DDL = `
-CREATE TABLE IF NOT EXISTS tb_project_memory_event (
-  id TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL,
-  slug TEXT NOT NULL,
-  action TEXT NOT NULL,
-  content_sha256 TEXT NOT NULL,
-  actor TEXT NOT NULL,
-  source_agent TEXT,
-  source_session TEXT,
-  source_ticket TEXT,
-  supersedes TEXT,
-  expires TEXT,
-  idempotency_key TEXT,
-  created_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tb_pmem_event_project
-  ON tb_project_memory_event(project_id, created_at);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_tb_pmem_event_idem
-  ON tb_project_memory_event(project_id, idempotency_key)
-  WHERE idempotency_key IS NOT NULL;
-
-CREATE TABLE IF NOT EXISTS tb_project_memory_candidate (
-  id TEXT PRIMARY KEY,
-  project_id TEXT NOT NULL,
-  slug TEXT NOT NULL,
-  file TEXT NOT NULL,
-  content_sha256 TEXT NOT NULL,
-  status TEXT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1,
-  source_agent TEXT,
-  source_session TEXT,
-  source_ticket TEXT,
-  supersedes TEXT,
-  expires TEXT,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_tb_pmem_cand_project
-  ON tb_project_memory_candidate(project_id, status, slug);
-
-CREATE TABLE IF NOT EXISTS tb_project_memory_official (
-  project_id TEXT NOT NULL,
-  slug TEXT NOT NULL,
-  content_sha256 TEXT NOT NULL,
-  file TEXT NOT NULL,
-  version INTEGER NOT NULL DEFAULT 1,
-  event_id TEXT NOT NULL,
-  expires TEXT,
-  deprecated INTEGER NOT NULL DEFAULT 0,
-  supersedes TEXT,
-  source_agent TEXT,
-  source_session TEXT,
-  source_ticket TEXT,
-  updated_at INTEGER NOT NULL,
-  PRIMARY KEY (project_id, slug)
-);
-`
-
-export interface SqlStatement {
-  get(...params: unknown[]): unknown
-  all(...params: unknown[]): unknown[]
-  run(...params: unknown[]): { changes: number }
-}
-
-export interface SqlDb {
-  exec(sql: string): unknown
-  prepare(sql: string): SqlStatement
-  transaction<T>(fn: () => T): (() => T) & { immediate?: () => T }
-}
+export { PROJECT_MEMORY_LEDGER_DDL, ensureProjectMemoryLedger, type SqlDb, type SqlStatement } from './projectBoardSchema.js'
 
 function runImmediateTx(db: SqlDb, fn: () => void): void {
   const tx = db.transaction(fn)
@@ -213,10 +145,6 @@ function mapOfficial(row: Record<string, unknown>): ProjectMemoryOfficialRow {
     sourceTicket: (row.source_ticket as string) ?? null,
     updatedAt: Number(row.updated_at),
   }
-}
-
-export function ensureProjectMemoryLedger(db: SqlDb): void {
-  db.exec(PROJECT_MEMORY_LEDGER_DDL)
 }
 
 export function officialManifestSha256(rows: readonly ProjectMemoryOfficialRow[]): string {

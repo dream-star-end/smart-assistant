@@ -1,4 +1,4 @@
-import type { FlavorIdentity } from "./assertFlavor.js";
+import type { FlavorIdentity } from "./identityPolicy.js";
 
 export type MultiTenantCommercialScheduler =
   | "tutorialModeration"

@@ -1,4 +1,7 @@
 import { getSessionsDb } from './sqliteHandle.js'
+import { WechatAccountAlreadyBoundError } from './types.js'
+
+export { WechatAccountAlreadyBoundError }
 
 export interface WechatBinding {
   userId: string
@@ -12,13 +15,6 @@ export interface WechatBinding {
   createdAt: number
   updatedAt: number
   lastEventAt: number | null
-}
-
-export class WechatAccountAlreadyBoundError extends Error {
-  constructor(accountId: string) {
-    super(`wechat account already bound: ${accountId}`)
-    this.name = 'WechatAccountAlreadyBoundError'
-  }
 }
 
 export interface UpsertWechatBindingInput {

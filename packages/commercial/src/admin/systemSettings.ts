@@ -47,7 +47,7 @@ import {
 import { writeCondition } from "../selfheal/conditions.js";
 import { SYSTEM_MAINTENANCE_ON } from "../selfheal/conditionKeys.js";
 import { rootLogger } from "../logging/logger.js";
-import { assertAutoDreamModelSelectable } from "../billing/autoDreamModels.js";
+import { autoDreamSelection } from "../types/billingOperations.js";
 import {
   featureSettingDefaults, readResolvedSetting, settingTimestamp as toIsoString,
 } from "../db/featureSettingRead.js";
@@ -723,6 +723,17 @@ export interface SetSystemSettingCtx {
   db?: SystemSettingsDb | null;
 }
 
+// Preview, write and rollback all consult the live catalog, never a cached list of choices.
+async function validateOptimizer(value: unknown): Promise<void> {
+  try {
+    await autoDreamSelection.get().assertSelectable(String(value));
+  } catch (err) {
+    throw new SystemSettingValidationError([
+      err instanceof Error ? err.message : "auto-dream model is unavailable",
+    ]);
+  }
+}
+
 /**
  * UPSERT 单个 key（支持全部已登记 L1/L2 `settingKey`）。
  * 原子事务：`SELECT ... FOR UPDATE` → 幂等短路 → `UPSERT system_settings` →
@@ -753,15 +764,7 @@ export async function setSystemSetting(
     );
   }
   const value = parsed.data;
-  if (key === "auto_dream_model") {
-    try {
-      await assertAutoDreamModelSelectable(String(value));
-    } catch (err) {
-      throw new SystemSettingValidationError([
-        err instanceof Error ? err.message : "auto-dream model is unavailable",
-      ]);
-    }
-  }
+  if (key === "auto_dream_model") await validateOptimizer(value);
 
   let mutated = false;
   const result = await runInTx(ctx.db, async (client: PoolClient) => {
@@ -996,15 +999,7 @@ export async function rollbackSystemSetting(
             checked.error.issues.map((i) => `${i.path.join(".") || "<root>"}: ${i.message}`),
           );
         }
-        if (key === "auto_dream_model") {
-          try {
-            await assertAutoDreamModelSelectable(String(checked.data));
-          } catch (err) {
-            throw new SystemSettingValidationError([
-              err instanceof Error ? err.message : "auto-dream model is unavailable",
-            ]);
-          }
-        }
+        if (key === "auto_dream_model") await validateOptimizer(checked.data);
         targetDbValue = checked.data;
       }
     }
@@ -1128,15 +1123,7 @@ export async function previewSystemSetting(
     );
   }
   const candidateValue = parsed.data;
-  if (key === "auto_dream_model") {
-    try {
-      await assertAutoDreamModelSelectable(String(candidateValue));
-    } catch (err) {
-      throw new SystemSettingValidationError([
-        err instanceof Error ? err.message : "auto-dream model is unavailable",
-      ]);
-    }
-  }
+  if (key === "auto_dream_model") await validateOptimizer(candidateValue);
 
   let before: unknown = defaultValue;
   let provenanceBefore: ConfigSourceProvenance = "default";

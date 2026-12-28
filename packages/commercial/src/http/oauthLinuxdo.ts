@@ -30,6 +30,7 @@ import {
   LinuxdoOAuthError,
 } from '../auth/linuxdo.js'
 import { socialLoginOrCreate, SocialLoginError } from '../auth/socialLogin.js'
+import { installLoginSubscription } from '../billing/subscription.js'
 import { consumeOAuthPendingState, putOAuthPendingState } from '../auth/oauthPendingStore.js'
 import {
   NATIVE_STATE_PREFIX,
@@ -48,6 +49,8 @@ import type { QueryRunner } from '../db/queries.js'
 import { enforceRateLimit, type CommercialHttpDeps, type RequestContext } from './handlers.js'
 import type { RateLimitConfig } from '../middleware/rateLimit.js'
 import { getSystemSetting } from '../admin/systemSettings.js'
+
+installLoginSubscription()
 
 const LINUXDO_START_RATE_LIMIT: RateLimitConfig = {
   scope: 'linuxdo_start',

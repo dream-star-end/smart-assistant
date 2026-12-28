@@ -13,7 +13,7 @@ import {
   DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests,
   _persistDetachedAskUserCard as _persistDetachedAskUserCardImpl,
   _patchDetachedAskUserResolved as _patchDetachedAskUserResolvedImpl, createAdvisorAdmission,
-  advisorChoices, installTurnHost, bindWorkspaceFeatures, bindBoardAutomation, attachGatewayAssistant,
+  advisorChoices, installTurnHost, bindTurnLifecycle, bindWorkspaceFeatures, bindBoardAutomation, attachGatewayAssistant,
   createSkillStores, bindSkillWork, type SkillWorkOwner, createTurnMaintenance,
   dreamOperations,
 } from './turnHost.js'
@@ -99,7 +99,7 @@ import type { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
 import { GATEWAY_PENDING_PERMISSION_TTL_MS } from './contracts/permissionPrompt.js'
 import { type AgentHandlersHost, handleAgentsCollection as handleAgentsCollectionImpl, handleAgentItem as handleAgentItemImpl, handlePersona as handlePersonaImpl, handleMemory as handleMemoryImpl, handleMemoryUsage as handleMemoryUsageImpl, handleMemoryContext as handleMemoryContextImpl, handleAutoDreamReport as handleAutoDreamReportImpl, handleAutoDreamOptimizer as handleAutoDreamOptimizerImpl, handleAutoDreamOptimizerCancel as handleAutoDreamOptimizerCancelImpl, handleAutoDreamOptimizerProposal as handleAutoDreamOptimizerProposalImpl, handleMemoryFile as handleMemoryFileImpl, _loadAutoDreamAuditDataset as _loadAutoDreamAuditDatasetImpl, _applyAutoDreamOptimizerProposal as _applyAutoDreamOptimizerProposalImpl } from './agentHandlers.js'
 export { DISCONNECTED_ASK_USER_DETACH_MS, __setDisconnectedAskUserDetachMsForTests }
-import { restoreCronOccurrenceLinks, type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhooksApi as _handleWebhooksApiImpl, _handleWebhook as _handleWebhookImpl, _handleWebhookTest as _handleWebhookTestImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl, handleCronRun as handleCronRunImpl, handleCronRuns as handleCronRunsImpl } from './cronTaskWebhook.js'
+import { startGatewayScheduling, restoreCronOccurrenceLinks, type CronTaskWebhookHost, _drainFlagOffCronOriginNotifies as _drainFlagOffCronOriginNotifiesImpl, _handleWebhooksApi as _handleWebhooksApiImpl, _handleWebhook as _handleWebhookImpl, _handleWebhookTest as _handleWebhookTestImpl, _handleTasksApi as _handleTasksApiImpl, _handleTaskItem as _handleTaskItemImpl, _triggerTask as _triggerTaskImpl, injectCronOriginFromTerminal as injectCronOriginFromTerminalImpl, injectCronOriginSession as injectCronOriginSessionImpl, cronProjectPorts as cronProjectPortsImpl, stampCronProject as stampCronProjectImpl, handleCronChannels as handleCronChannelsImpl, handleCronApi as handleCronApiImpl, handleCronItem as handleCronItemImpl, handleCronRun as handleCronRunImpl, handleCronRuns as handleCronRunsImpl } from './cronTaskWebhook.js'
 import { type HttpMiscHandlersHost, _resolveMediaDirs as _resolveMediaDirsImpl, _sendMediaResolveError as _sendMediaResolveErrorImpl, handleApiFile as handleApiFileImpl, handleMediaGet as handleMediaGetImpl, handleUpload as handleUploadImpl, handleCollaborationConfig as handleCollaborationConfigImpl, handleSearch as handleSearchImpl, handleOAuthStart as handleOAuthStartImpl, handleOAuthCallback as handleOAuthCallbackImpl, refreshClaudeOAuthIfNeeded as refreshClaudeOAuthIfNeededImpl } from './httpMiscHandlers.js'
 import { handleChunkedUpload as handleChunkedUploadImpl } from './httpUploadChunks.js'
 import { type ChannelHandlersHost, _updateWechatIdempotency as _updateWechatIdempotencyImpl, checkInboundBypass as checkInboundBypassImpl, handleTurnCancelIfQueued as handleTurnCancelIfQueuedImpl, handleTurnRejectIfAbsent as handleTurnRejectIfAbsentImpl, handleTurnDispatchState as handleTurnDispatchStateImpl, handleWechatInbound as handleWechatInboundImpl, handleWechatStop as handleWechatStopImpl, handleWechatInboundCompensate as handleWechatInboundCompensateImpl, _handleWechat as _handleWechatImpl, handleEnginePreheat as handleEnginePreheatImpl } from './channelHandlers.js'
@@ -134,7 +134,7 @@ export {
   SESSION_OPEN_PREHEAT_DEBOUNCE_MS, V3_QQBOT_OUTBOUND_ADAPTER_ID, V3_WECHAT_OUTBOUND_ADAPTER_ID,
   makePeerKey, type GatewayDeps, type CommercialHook, type LiveRunnerSessionView,
 } from './gatewayTypes.js'
-import { type GatewayLifecycleHost, start as startImpl, _doShutdown as _doShutdownImpl, shutdown as shutdownImpl, bootAutoResume as bootAutoResumeImpl, _recoverTurnDispatchInbox as _recoverTurnDispatchInboxImpl, _startTurnDispatchRecoveryLoop as _startTurnDispatchRecoveryLoopImpl, _runTurnDispatchRecoverySweep as _runTurnDispatchRecoverySweepImpl, _ensureEngineNotifier as _ensureEngineNotifierImpl, _armNotifyRetryScheduler as _armNotifyRetrySchedulerImpl, _tickScheduledTasks as _tickScheduledTasksImpl } from './gatewayLifecycle.js'
+import { type GatewayLifecycleHost, start as startImpl, _doShutdown as _doShutdownImpl, shutdown as shutdownImpl, bootAutoResume as bootAutoResumeImpl, _startTurnDispatchRecoveryLoop as _startTurnDispatchRecoveryLoopImpl, _runTurnDispatchRecoverySweep as _runTurnDispatchRecoverySweepImpl, _tickScheduledTasks as _tickScheduledTasksImpl } from './gatewayLifecycle.js'
 import { type GatewayHttpHost, handleHttp as handleHttpImpl, _handleHttpAfterCommercial as _handleHttpAfterCommercialImpl, _serveStaticCached as _serveStaticCachedImpl, _staticCacheFreshOnDisk as _staticCacheFreshOnDiskImpl, openFileHardened as openFileHardenedImpl, setSessionCookie as setSessionCookieImpl, _refreshToken as _refreshTokenImpl, verifyCommercialJwt as verifyCommercialJwtImpl, checkHttpAuth as checkHttpAuthImpl, extractToken as extractTokenImpl, isHttps as isHttpsImpl, getUserId as getUserIdImpl, readBody as readBodyImpl } from './gatewayHttp.js'
 import { PerTurnDelegationGuard } from './contracts/delegationQuota.js'
 import type { DelegateGateBlock, RunDelegateInput } from './delegatePolicy.js'
@@ -210,6 +210,10 @@ export class Gateway extends TurnSessionRuntime {
     sendJson: (res, code, body) => this.sendJson(res, code, body),
     readBody: (req, maxBytes) => this.readBody(req, maxBytes),
     getUserId: (req) => this.getUserId(req),
+  }
+  private readonly turnLifecycle = bindTurnLifecycle(this as unknown as GatewayLifecycleHost)
+  private startScheduling(config: GatewayDeps['config']) {
+    return startGatewayScheduling(this as unknown as GatewayLifecycleHost, config)
   }
   private router: Router
   readonly capsuleRuntime: EngineCapsuleRuntime | undefined
@@ -631,7 +635,7 @@ export class Gateway extends TurnSessionRuntime {
     return this.delegatedWork.delegateChildAlive(sessionKey)
   }
   private _resolveDelegateParentEngine(sessionKey?: string): ReturnType<typeof parseParentEngine> { return this.delegatedWork.resolveDelegateParentEngine(sessionKey) }
-  private _ensureEngineNotifier(): DefaultEngineNotifier | undefined { return _ensureEngineNotifierImpl.call(this as unknown as GatewayLifecycleHost) }
+  private _ensureEngineNotifier(): DefaultEngineNotifier | undefined { return this.delegatedWork.ensureEngineNotifier() }
   private _dispatchDelegateNotify(job: DelegateJobSnapshot): Promise<void> {
     return this.delegatedWork.dispatchDelegateNotify(job)
   }
@@ -642,7 +646,7 @@ export class Gateway extends TurnSessionRuntime {
     return this.delegatedWork.retryDelegateNotifies(opts)
   }
   private _drainFlagOffCronOriginNotifies(opts: { dueOnly?: boolean } = {}): Promise<void> { return _drainFlagOffCronOriginNotifiesImpl.call(this as unknown as CronTaskWebhookHost, this.delegatedWork.retryCronOriginNotifies, opts) }
-  private _armNotifyRetryScheduler(): void { _armNotifyRetrySchedulerImpl.call(this as unknown as GatewayLifecycleHost) }
+  private _armNotifyRetryScheduler(): void { this.delegatedWork.armNotifyRetryScheduler() }
 
 
   private _readDelegateMemoryPressure(): { current: number; max: number; ratio: number } | null { return this.delegatedWork.readDelegateMemoryPressure() }
@@ -806,7 +810,7 @@ export class Gateway extends TurnSessionRuntime {
   /** @internal */ readBody(req: IncomingMessage, maxBytes = 10 * 1024 * 1024): Promise<string> { return readBodyImpl.call(this as unknown as GatewayHttpHost, req, maxBytes) }
 
   private _consumeFrameAuthority(ws: WebSocket, frame: Record<string, unknown>, isFromBridge: boolean): boolean { return _consumeFrameAuthorityImpl.call(this as unknown as WsConnectionHost, ws, frame, isFromBridge) }
-  private _recoverTurnDispatchInbox(queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue): Promise<void> { return _recoverTurnDispatchInboxImpl.call(this as unknown as GatewayLifecycleHost, queue) }
+  private _recoverTurnDispatchInbox(queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue): Promise<void> { return this.turnLifecycle.recover(queue) }
   private _runTurnDispatchRecoverySweep(queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue): Promise<void> { return _runTurnDispatchRecoverySweepImpl.call(this as unknown as GatewayLifecycleHost, queue) }
   private _startTurnDispatchRecoveryLoop(queue: import('./v3MasterRetryQueue.js').V3MasterRetryQueue): void { _startTurnDispatchRecoveryLoopImpl.call(this as unknown as GatewayLifecycleHost, queue) }
 

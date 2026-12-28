@@ -12,8 +12,12 @@ test('project prompts read and freeze the same ledger with or without a host', a
   Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_MASTER_BASE_URL')
   Reflect.deleteProperty(process.env, 'OPENCLAUDE_V3_CONTAINER_TOKEN')
 
-  const { ProjectMemoryLedger, frozenProjectDigests, loadFrozenProjectContext, paths } =
-    await import('@openclaude/storage')
+  const storage = await import('@openclaude/storage')
+  const { ProjectMemoryLedger, frozenProjectDigests, loadFrozenProjectContext, paths } = storage
+  const schema = await import('@openclaude/storage/project-board-schema')
+  assert.equal(storage.ensureProjectMemoryLedger, schema.ensureProjectMemoryLedger)
+  assert.equal(storage.ensureProjectSkillLedger, schema.ensureProjectSkillLedger)
+  assert.equal(storage.parseProjectWorkspace, schema.parseProjectWorkspace)
   const { resolveOptionalGatewayPort } = await import('../gatewayTypes.js')
   const { buildProjectMemorySlot, buildPromptContext } = await import('../promptSlots.js')
   assert.equal(existsSync(paths.taskboardDb), false)
@@ -25,7 +29,10 @@ test('project prompts read and freeze the same ledger with or without a host', a
     closeTaskboardDb()
     rmSync(home, { recursive: true, force: true })
   })
+  const { projectPromptDb } = await import('../projectContextRuntime.js')
+  assert.equal(existsSync(paths.taskboardDb), false)
   const db = getTaskboardDb()
+  assert.equal(await projectPromptDb(), db)
   const { id } = createProject(db, { key: 'PRM', name: 'prompt' })
   const projectContext = {
     boardProjectId: id,
@@ -52,6 +59,8 @@ test('project prompts read and freeze the same ledger with or without a host', a
   async function readPrompt() {
     closeTaskboardDb()
     const live = await buildProjectMemorySlot(ctx)
+    assert.notEqual(getTaskboardDb(), db)
+    assert.equal(await projectPromptDb(), getTaskboardDb())
     assert.match(live?.content ?? '', /memory\/rules\.md/)
     closeTaskboardDb()
     const built = await buildPromptContext(ctx)

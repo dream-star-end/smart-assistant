@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, describe, test } from 'node:test'
+import { installLoginSubscription } from '../billing/subscription.js'
 import { SocialLoginError, socialLoginOrCreate } from '../auth/socialLogin.js'
 import { closePool, createPool, resetPool, setPoolOverride } from '../db/index.js'
 import { runMigrations } from '../db/migrate.js'
@@ -59,6 +60,7 @@ async function probe(): Promise<boolean> {
 const testJwtSecret = 'test-secret-32bytes-test-secret-3'
 
 before(async () => {
+  installLoginSubscription()
   pgAvailable = await probe()
   if (!pgAvailable) {
     if (REQUIRE_TEST_DB) {

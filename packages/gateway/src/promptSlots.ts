@@ -5,13 +5,12 @@ import {
   type PromptPrivacyPolicy,
   effectivePromptPrivacy,
 } from '@openclaude/protocol'
+import * as storage from '@openclaude/storage'
 import {
   type FrozenProjectContext,
   type ProjectAsset,
-  ProjectMemoryLedger,
   frozenProjectDigests,
   isProjectContextEnabled,
-  loadFrozenProjectContext,
 } from '@openclaude/storage'
 import {
   isRegisteredAssistantOrchestrator,
@@ -19,13 +18,9 @@ import {
 } from './engine/assistantOrchestratorHook.js'
 import { supportsLiteratureSkillSlot } from './engine/engineAdapter.js'
 import { createLogger } from './logger.js'
-import {
-  SPAWN_REUSE_TURN_READ_MS,
-  type LaunchRunTarget,
-  projectPromptDb,
-  recordProjectRunContext,
-  resolveTurnProjectContext,
-} from './projectContextRuntime.js'
+import { bindPromptProjects, SPAWN_REUSE_TURN_READ_MS } from './context/projectResolution.js'
+import { writeSelectedProjectRun, type LaunchRunTarget } from './context/projectSnapshot.js'
+import { runtimeConfigClient } from './runtimeConfigClient.js'
 import { selectLaunchPrompt, type LaunchSelection } from './promptLaunchSelection.js'
 import { promptContentMetrics } from './promptContentMetrics.js'
 import { buildEnvSlot } from './promptEnvProbe.js'
@@ -230,6 +225,7 @@ export type {
 
 const promptTimingLog = createLogger({ module: 'promptTiming' })
 const slotsLog = createLogger({ module: 'promptSlots' })
+const promptProjects = bindPromptProjects(storage, runtimeConfigClient)
 
 // ── Baselined per-slot limit constants (stay in promptSlots.ts for hard-limit baseline stability) ──
 export const SKILLS_PLATFORM_BUCKET_MAX = 6
@@ -253,9 +249,7 @@ export function buildProjectAssetsSection(
 
 // Only live reads open the board; frozen prompts must not read a newer ledger.
 export function buildProjectMemorySlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
-  return buildProjectMemorySlotWithLedger(ctx, async boardId =>
-    new ProjectMemoryLedger(await projectPromptDb()).listOfficial(boardId),
-  )
+  return buildProjectMemorySlotWithLedger(ctx, promptProjects.listOfficial)
 }
 
 export async function buildProjectSlot(ctx: PromptSlotContext): Promise<PromptSlot | null> {
@@ -513,7 +507,7 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
 
   let resolved = ctx.projectContext
   if (resolved === undefined && isProjectContextEnabled()) {
-    resolved = await resolveTurnProjectContext({
+    resolved = await promptProjects.resolveTurnProjectContext({
       sessionId: ctx.sessionId,
       boardProjectId: ctx.projectId,
       // The turn already passed server.ts's read (or was held there): use it
@@ -533,17 +527,10 @@ export async function buildPromptContext(ctx: PromptSlotContext): Promise<Prompt
 
   let frozenProjectContext = ctx.frozenProjectContext
   if (frozenProjectContext === undefined && resolved?.bound && resolved.boardProjectId) {
-    let db = null
-    try {
-      db = await projectPromptDb()
-    } catch {
-      db = null
-    }
-    frozenProjectContext = await loadFrozenProjectContext({
+    frozenProjectContext = await promptProjects.freeze({
       boardProjectId: resolved.boardProjectId,
       assets: resolved.assets,
       assetsRevision: resolved.assetsRevision,
-      db,
       ...(resolved.unwrittenSeed ? { unwrittenSeed: resolved.unwrittenSeed } : {}),
     })
   }
@@ -682,7 +669,7 @@ export function bindLaunchPrompt(fresh: PromptContextResult, selection?: LaunchS
   return {
     platform,
     preamble,
-    persistRunContextSnapshot: (target: LaunchRunTarget) => recordProjectRunContext(target, platform),
+    persistRunContextSnapshot: (target: LaunchRunTarget) => writeSelectedProjectRun(storage, target, platform),
   }
 }
 

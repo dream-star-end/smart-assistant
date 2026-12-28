@@ -21,6 +21,7 @@
 
 import type { PoolClient } from "pg";
 import { query, tx, type QueryRunner } from "../db/queries.js";
+import { loginSubscription } from "../types/billingOperations.js";
 
 export const FREE_PLAN_CODE = "free";
 
@@ -230,6 +231,12 @@ export async function ensureFreeSubscription(
       }
     }
   });
+}
+
+const loginSubscriptionPolicy = { ensureFreeSubscription };
+
+export function installLoginSubscription(): void {
+  loginSubscription.install(loginSubscriptionPolicy);
 }
 
 export interface GrantSubscriptionInput {

@@ -25,6 +25,7 @@ after(() => {
 })
 
 const { SessionManager } = await import('../sessionManager.js')
+const { bindTurnLifecycle } = await import('../turnHost.js')
 const { _doShutdown } = await import('../gatewayLifecycle.js')
 const { RuntimeRecycleDrainCoordinator } = await import('../runtimeRecycleDrain.js')
 const { CcbAdapter } = await import('../engine/ccbAdapter.js')
@@ -107,6 +108,7 @@ for (const mode of ['local', 'legacy', 'unretired', 'non-selfhost'] as const) {
       async _persistAndCloseDelegateJobs() {}, _runtimeConfigClient: stop, uploadMaintenance: stop,
       boardAutomation: stop, channels: new Map(), deps: {}, _containerPreview: close, liveBrowser: close,
     } as unknown as GatewayLifecycleHost
+    Object.assign(host, { turnLifecycle: bindTurnLifecycle(host) })
     await _doShutdown.call(host, false)
     assert.deepEqual(errors, [])
     assert.equal(sm.sessions.size, 0)

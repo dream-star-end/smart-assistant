@@ -343,7 +343,7 @@
    ]
   },
   "adapters-gemini": {
-   "layer": "L2",
+   "layer": "L1",
    "match": [
     "packages/commercial/src/gemini/poolLookup.ts"
    ],
@@ -355,19 +355,33 @@
   "adapters-openai": {
    "layer": "L2",
    "match": [
-    "packages/commercial/src/openai/**"
+    "packages/commercial/src/gemini/geminiPlatformKey.ts",
+    "packages/commercial/src/openai/openAiPlatformKey.ts",
+    "packages/commercial/src/openai/platformSkillEmbedding.ts"
    ],
    "scope": [
     "master"
-   ],
-   "authorities": [
-    "net"
    ],
    "allow": [
     "platform-config",
     "storage"
    ],
-   "note": "OpenAI platform key and omni-moderation adapter."
+   "note": "Auxiliary OpenAI and Gemini key adapters and embedding factory. No account-pool implementation or HTTP calls. Shared lookup policy is pure; each selector retains its own cache and fallback.",
+   "subdomains": {
+    "selection": {
+     "rank": 0,
+     "match": [
+      "packages/commercial/src/gemini/geminiPlatformKey.ts",
+      "packages/commercial/src/openai/openAiPlatformKey.ts"
+     ]
+    },
+    "embedding": {
+     "rank": 1,
+     "match": [
+      "packages/commercial/src/openai/platformSkillEmbedding.ts"
+     ]
+    }
+   }
   },
   "storage": {
    "layer": "L2",
@@ -1972,17 +1986,6 @@
     "net"
    ]
   },
-  "storage-paths": {
-   "layer": "L1",
-   "match": [
-    "packages/storage/src/paths.ts"
-   ],
-   "scope": [
-    "master",
-    "container"
-   ],
-   "note": "Storage paths are fixed at first import; no database or session-store bootstrap."
-  },
   "gateway-connector-settings": {
    "layer": "L1",
    "match": [
@@ -2043,20 +2046,6 @@
     "memory-session-context"
    ]
   },
-  "platform-embedding": {
-   "layer": "L3",
-   "match": [
-    "packages/commercial/src/gemini/geminiPlatformKey.ts",
-    "packages/commercial/src/openai/platformSkillEmbedding.ts"
-   ],
-   "scope": [
-    "master"
-   ],
-   "note": "Master-only selection and embedding provider construction. No raw pool access from research or marketplace.",
-   "allow": [
-    "accounts"
-   ]
-  },
   "chat-apps-orchestration": {
    "layer": "L3",
    "match": [
@@ -2101,7 +2090,8 @@
     "packages/storage/src/storageRuntimeSettings.ts",
     "packages/storage/src/embeddingSettings.ts",
     "packages/storage/src/retrievalSettings.ts",
-    "packages/storage/src/launch.ts"
+    "packages/storage/src/launch.ts",
+    "packages/storage/src/paths.ts"
    ],
    "scope": [
     "master",
@@ -2438,14 +2428,22 @@
    "match": [
     "packages/storage/src/sessionRead.ts",
     "packages/storage/src/sessionReadContext.ts",
-    "packages/storage/src/sessionReadUploads.ts"
+    "packages/storage/src/sessionReadUploads.ts",
+    "packages/storage/src/sessionPlans.ts",
+    "packages/storage/src/sessionProjectRules.ts",
+    "packages/storage/src/sessionSidebarRules.ts",
+    "packages/storage/src/sessionsDbProjectsLimits.ts",
+    "packages/storage/src/clientSessionsPlan.ts",
+    "packages/storage/src/sessions/types.ts",
+    "packages/storage/src/sessions/orderAndSeq.ts",
+    "packages/storage/src/sessions/mergeAndStrip.ts"
    ],
    "scope": [
     "master",
     "egress",
     "container"
    ],
-   "note": "Pure read-side projections for SQLite and PostgreSQL session views. Imports no database handles, migrations or session backend. Kernel is used only for the shared read budgets.",
+   "note": "Backend-neutral session projections, validators, order, merge, budgets and write plans. No DB handles, driver initialization, migrations or file access.",
    "allow": [
     "kernel"
    ]
@@ -2794,7 +2792,8 @@
    "layer": "L1",
    "match": [
     "packages/gateway/src/engine/contextReference.ts",
-    "packages/gateway/src/engine/sessionArtifacts.ts"
+    "packages/gateway/src/engine/sessionArtifacts.ts",
+    "packages/gateway/src/engine/payloadSpool.ts"
    ],
    "scope": [
     "container"
@@ -2908,6 +2907,107 @@
     "container"
    ],
    "note": "Local review DB with distinct intake operations for the reviewer and administrative queries for the master. No remote API, credential or permission handling."
+  },
+  "commercial-flavor-host": {
+   "layer": "L2",
+   "match": [
+    "packages/commercial/src/flavor/assertFlavor.ts"
+   ],
+   "scope": [
+    "master",
+    "egress"
+   ],
+   "note": "Host manifest IO and identity inputs; flavor decision and error identity stay in the pure L1 policy."
+  },
+  "storage-project-board-schema": {
+   "layer": "L1",
+   "match": [
+    "packages/storage/src/projectBoardSchema.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Shared workspace and project ledger definitions; no database creation or session-store imports."
+  },
+  "gateway-project-persistence": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/taskboard/domain.ts",
+    "packages/gateway/src/taskboard/patrolWindow.ts",
+    "packages/gateway/src/taskboard/db/**",
+    "packages/gateway/src/context/projectResolution.ts",
+    "packages/gateway/src/context/projectSnapshot.ts"
+   ],
+   "scope": [
+    "container"
+   ],
+   "note": "Board storage and project-context read projections. Ranked to keep the SQLite store independent of readers; prompt launch and live sessions supply their own storage inputs.",
+   "subdomains": {
+    "board-store": {
+     "rank": 0,
+     "match": [
+      "packages/gateway/src/taskboard/domain.ts",
+      "packages/gateway/src/taskboard/patrolWindow.ts",
+      "packages/gateway/src/taskboard/db/**"
+     ]
+    },
+    "project-projections": {
+     "rank": 1,
+     "match": [
+      "packages/gateway/src/context/projectResolution.ts",
+      "packages/gateway/src/context/projectSnapshot.ts"
+     ]
+    }
+   }
+  },
+  "gateway-box-launch": {
+   "layer": "L1",
+   "match": [
+    "packages/gateway/src/engine/boxCcLaunch.ts",
+    "packages/gateway/src/engine/boxClaudeFlags.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Box command envelope, fixed process paths and safe argument projection; no execution, environment, transport or model selection."
+  },
+  "gateway-box-plans": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/engine/cursorBoxCcExec.ts",
+    "packages/gateway/src/engine/cursorBoxCcInteractive.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Box exec plans and bridge asset validation consumed by master and the container adapter. No adapter instance, credential or transport."
+  },
+  "gateway-taskboard-policy": {
+   "layer": "L2",
+   "match": [
+    "packages/gateway/src/taskboard/feature.ts"
+   ],
+   "scope": [
+    "master",
+    "container"
+   ],
+   "note": "Shared taskboard toggle parsing for master injection and container boot; no board store, notification or patrol dependency."
+  },
+  "adapters-openai-moderation": {
+   "layer": "L2",
+   "match": [
+    "packages/commercial/src/openai/omniModeration.ts"
+   ],
+   "scope": [
+    "master"
+   ],
+   "authorities": [
+    "net"
+   ],
+   "note": "Only the moderation adapter issues HTTP requests. It accepts an explicit key, never a pool or embedding config."
   }
  }
 }

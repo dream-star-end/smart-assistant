@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { hostFlavorInputs } from "../configRegistry/instanceDirectories.js";
+import { FlavorIdentityError as PolicyError, isDogfoodEnv as policyIsDogfood } from "./identityPolicy.js";
 
 import {
   FlavorIdentityError,
@@ -15,6 +17,23 @@ import {
   parseFlavorManifest,
   pathMatchesExpectedRoot,
 } from "./assertFlavor.js";
+
+test("host flavor adapter keeps policy identity and projects only the five proof inputs", () => {
+  assert.equal(FlavorIdentityError, PolicyError);
+  assert.equal(isDogfoodEnv, policyIsDogfood);
+  const proof = {
+    OC_SELFHOST_ENGINE_LOCAL_TURNS: "1",
+    SELFHOST_CURSOR_EGRESS: "",
+    OC_SELFHOST_CURSOR_EGRESS: "0",
+    PGOPTIONS: " -c openclaude.migration_profile=v5-selfhost ",
+    DATABASE_URL: undefined,
+  };
+  const projected = hostFlavorInputs({
+    ...proof,
+    get OTHER_SETTING(): string { throw new Error("unrelated setting read"); },
+  });
+  assert.deepEqual(projected, proof);
+});
 
 const fixtures = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures");
 

@@ -3,8 +3,8 @@
   "ruleId": "CFG-UNREGISTERED-HARD-LIMIT",
   "generatedFrom": "28dace703",
   "summary": {
-    "totalEntries": 1103,
-    "totalFiles": 661
+    "totalEntries": 1097,
+    "totalFiles": 659
   },
   "entries": {
     "apps/desktop/src/clientBootstrap.mjs|CLIENT_BOOTSTRAP_TIMEOUT_MS": 1,
@@ -800,8 +800,6 @@
     "packages/gateway/src/presAesth.ts|MAX_BULLET_CHARS": 1,
     "packages/gateway/src/projectAssetCollector.ts|PROJECT_ASSET_TURN_COLLECT_MAX": 1,
     "packages/gateway/src/projectAssetCollector.ts|REGISTER_TIMEOUT_MS": 1,
-    "packages/gateway/src/projectContextRuntime.ts|FETCH_TIMEOUT_MS": 1,
-    "packages/gateway/src/projectContextRuntime.ts|LAST_RESOLVED_MAX": 1,
     "packages/gateway/src/projectSearchLocal.ts|MASTER_TIMEOUT_MS": 1,
     "packages/gateway/src/promptFreeze.ts|PROMPT_FREEZE_FLAG_CACHE_TTL_MS": 1,
     "packages/gateway/src/promptFreeze.ts|PROMPT_FREEZE_TTL_MS": 1,
@@ -976,10 +974,6 @@
     "packages/storage/src/multimodalSummary.ts|MAX_FILE_SIZE": 1,
     "packages/storage/src/projectContext.ts|PROJECT_INSTRUCTIONS_MAX": 1,
     "packages/storage/src/sessions/sidecarLogs.ts|MAX_ZERO_EXEC_RESERVED_TURNS": 1,
-    "packages/storage/src/sessionsDbSidebar.ts|SEARCH_SNIPPET_MAX": 1,
-    "packages/storage/src/sessionsDbSidebar.ts|SESSION_BATCH_IDS_MAX": 1,
-    "packages/storage/src/sessionsDbSidebar.ts|SESSION_SEARCH_JSON_CANDIDATE_MAX": 1,
-    "packages/storage/src/sessionsDbSidebar.ts|SESSION_SEARCH_LIMIT_MAX": 1,
     "packages/storage/src/skillAssetPreservation.ts|LOCK_TIMEOUT_MS": 1,
     "packages/storage/src/skillAssetPreservation.ts|MAX_COPY_DEPTH": 1,
     "packages/storage/src/skillAssetPreservation.ts|MAX_COPY_FILES": 1,

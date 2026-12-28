@@ -9,11 +9,11 @@
     "lintSuppress"
   ],
   "totals": {
-    "emptyCatch": 1192,
-    "typeEscape": 581,
-    "syncIo": 1865,
+    "emptyCatch": 1191,
+    "typeEscape": 580,
+    "syncIo": 1859,
     "lintSuppress": 141,
-    "all": 3779
+    "all": 3771
   },
   "files": {
     "packages/channels/feishu/src/client.ts": {
@@ -2737,7 +2737,7 @@
     "packages/gateway/src/payloadOffloadGate.ts": {
       "emptyCatch": 0,
       "typeEscape": 0,
-      "syncIo": 13,
+      "syncIo": 7,
       "lintSuppress": 0
     },
     "packages/gateway/src/platformPrompts.ts": {
@@ -2902,15 +2902,9 @@
       "syncIo": 0,
       "lintSuppress": 0
     },
-    "packages/gateway/src/runContextPersist.ts": {
-      "emptyCatch": 1,
-      "typeEscape": 0,
-      "syncIo": 0,
-      "lintSuppress": 0
-    },
     "packages/gateway/src/server.ts": {
       "emptyCatch": 0,
-      "typeEscape": 88,
+      "typeEscape": 87,
       "syncIo": 0,
       "lintSuppress": 0
     },
