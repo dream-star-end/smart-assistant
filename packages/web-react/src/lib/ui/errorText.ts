@@ -12,20 +12,10 @@ export function isTechnicalErrorText(value: string): boolean {
   );
 }
 
-function isReadableEnglishErrorText(text: string): boolean {
-  return (
-    text.length > 0 &&
-    text.length <= 200 &&
-    !/[\r\n]/.test(text) &&
-    /[A-Za-z]{2,}\s+[A-Za-z]{2,}/.test(text)
-  );
-}
-
 export function displayErrorText(value: unknown, fallback = ""): string {
   if (typeof value !== "string" || value.length > 512) return fallback;
   const text = value.replace(/[(（][跟追]踪号\s+[^）)]+[）)]\s*$/, "").trim();
-  if (!text || isTechnicalErrorText(text)) return fallback;
-  return /[一-鿿]/.test(text) || isReadableEnglishErrorText(text) ? text : fallback;
+  return /[一-鿿]/.test(text) && !isTechnicalErrorText(text) ? text : fallback;
 }
 
 /**

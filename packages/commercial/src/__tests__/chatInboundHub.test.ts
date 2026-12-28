@@ -163,16 +163,16 @@ test('Resuming partial work is isolated to the assistant and group; a revoked gr
   assert.equal(r.requests.length, 1)
   assert.deepEqual(r.saves, ['left', 'left'])
 })
-test('The hub asks before ambiguous ASR; a quoted command cannot extend permission to its attachment', async (t) => {
+test('The hub defaults multi-recording ASR to all targets; a quoted command cannot extend permission to its attachment', async (t) => {
   const r = await harness(t, 'feishu')
   const clips = [voice('one.wav'), voice('two.wav')]
   await r.send('请转写这段录音', { media: clips })
-  assert.match(r.replies.at(-1)!, /注明要转写哪段/)
-  assert.equal(r.requests.length, 0)
+  assert.equal(r.requests.length, 1)
+  assert.deepEqual(r.asr, ['one.wav', 'two.wav'])
   await r.send('请转写这段录音，不用总结', {
     media: [clips[0]!],
     loadQuote: async () => ({ text: '转写全部录音', media: [clips[1]!] }),
   })
-  assert.deepEqual(r.asr, ['one.wav'])
-  assert.match(r.requests[0]!.text, /模拟转写.*\n.*仅作上下文/s)
+  assert.deepEqual(r.asr, ['one.wav', 'two.wav', 'one.wav'])
+  assert.match(r.requests[1]!.text, /模拟转写.*\n.*仅作上下文/s)
 })
