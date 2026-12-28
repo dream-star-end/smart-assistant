@@ -41,8 +41,6 @@ import {
   type InternalBridgeAuthResult,
   type InternalBridgeReplayCache,
 } from './internalBridgeAuth.js'
-import type { PlatformRoutesIo } from './platform.js'
-import { type HttpRoute, predicateRoute } from './routeTable.js'
 
 export { INTERNAL_OFFICE_PREVIEW_PATH, INTERNAL_OFFICE_PREVIEW_PAGE_PATH, CONTAINER_PAGE_TOKEN_PREFIX }
 
@@ -478,43 +476,3 @@ export async function handleInternalOfficePreviewPage(
     sendPreviewError(res, 500, 'INTERNAL', 'failed to read preview page image')
   }
 }
-
-export const OFFICE_PREVIEW_INTERNAL_ROUTES: readonly HttpRoute<PlatformRoutesIo>[] = [
-  predicateRoute(
-    'INTERNAL /internal/office-preview',
-    (req, url) =>
-      url.pathname === INTERNAL_OFFICE_PREVIEW_PATH &&
-      (req.method === 'GET' || req.method === 'POST'),
-    (io, req, res, url) => {
-      handleInternalOfficePreview(req, res, url, {
-        readBody: (r, max) => io.readBody(r, max),
-        agentCwds: () =>
-          io.deps.agentsConfig.agents.map((a) => a.cwd).filter((c): c is string => Boolean(c)),
-        onErrorLog: (code, detail) =>
-          io.log.warn('internal office-preview error', { code, detail }),
-      }).catch((err) => {
-        io.log.error('internal office-preview handler crashed', undefined, err as Error)
-        if (!res.headersSent) {
-          sendPreviewError(res, 500, 'INTERNAL', 'internal office preview error')
-        }
-      })
-      return true
-    },
-  ),
-  predicateRoute(
-    'GET /internal/office-preview/page',
-    (req, url) => url.pathname === INTERNAL_OFFICE_PREVIEW_PAGE_PATH && req.method === 'GET',
-    (io, req, res, url) => {
-      handleInternalOfficePreviewPage(req, res, url, {
-        onErrorLog: (code, detail) =>
-          io.log.warn('internal office-preview/page error', { code, detail }),
-      }).catch((err) => {
-        io.log.error('internal office-preview/page handler crashed', undefined, err as Error)
-        if (!res.headersSent) {
-          sendPreviewError(res, 500, 'INTERNAL', 'internal office preview page error')
-        }
-      })
-      return true
-    },
-  ),
-]

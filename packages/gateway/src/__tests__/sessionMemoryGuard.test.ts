@@ -19,6 +19,7 @@ import {
   noteCcbTaskNotification,
   resetCcbLocalAgentCallbackDedupeForTest,
 } from '../ccbLocalAgentCallback.js'
+import { residentTurnServices } from '../residentTurnServices.js'
 import type { AgentSession } from '../sessionTypes.js'
 
 function makeSession(opts: {
@@ -86,6 +87,7 @@ function makeHost(opts: {
   }
 
   const host: SessionLifecycleHost = {
+    _turnServices: residentTurnServices,
     sessions: sessionMap as any,
     _sessionIdToKey: idToKey,
     _resumeMap: resumeMap,

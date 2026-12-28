@@ -20,7 +20,7 @@ import {
   getDesktopTunnelRegistry,
   type DesktopTunnelHandle,
   DesktopTunnelGenerationError,
-} from "./desktopTunnelRegistry.js";
+} from "../desktop/tunnelDirectory.js";
 import { invalidateDesktopRowMiss } from "../desktop/desktopRowCache.js";
 import { extractDesktopTlsContext, type PeerCertReader } from "../desktop/tlsContext.js";
 import { getDesktopFlagSnapshot } from "../desktop/flags.js";
@@ -30,7 +30,7 @@ import {
   FRAME_HEADER_SIZE,
   MAX_FRAME_PAYLOAD,
   MUX_VERSION,
-  type MuxTransport,
+  asDesktopMuxTransport,
 } from "./desktopMux.js";
 
 import { markV3ContainerActivity, type V3SupervisorDeps } from "../agent-sandbox/v3supervisor.js";
@@ -47,26 +47,6 @@ export interface DesktopRegisterDeps {
   peerCert?: PeerCertReader;
   v3Deps?: V3SupervisorDeps | null;
   expectedKeyringFp?: () => string | null;
-}
-
-function wsToMux(ws: WebSocket): MuxTransport {
-  return {
-    send(data) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(data, { binary: true });
-    },
-    close(code, reason) {
-      try { ws.close(code, reason); } catch { /* */ }
-    },
-    terminate() {
-      try { ws.terminate(); } catch { /* */ }
-    },
-    on(event, cb) {
-      ws.on(event, cb as never);
-    },
-    off(event, cb) {
-      ws.off(event, cb as never);
-    },
-  };
 }
 
 async function auditTunnel(event: string, userId: number, deviceId: string | null, containerId: number): Promise<void> {
@@ -113,13 +93,13 @@ export function handleDesktopRegisterUpgrade(
       return fp.length > 0 && fp === expectedKeyring;
     };
     const rawHeaderMux = req.headers["x-desktop-mux-version"];
-    const headerMux = typeof rawHeaderMux === "string" ? Number(rawHeaderMux.trim()) : NaN;
+    const headerMux = typeof rawHeaderMux === "string" ? Number(rawHeaderMux.trim()) : Number.NaN;
     const rawHeaderKeyring = req.headers["x-desktop-keyring-fp"];
     const headerKeyring = typeof rawHeaderKeyring === "string" ? rawHeaderKeyring.trim() : "";
     const upgradeClaimsCompliant = headerMux === MUX_VERSION && keyringRequirementMet(headerKeyring);
 
     const repo = deps.identityRepo ?? createPgDesktopIdentityRepo();
-    let ident;
+    let ident: Awaited<ReturnType<typeof verifyDesktopIdentity>>;
     try {
       ident = await verifyDesktopIdentity(repo, tls, req.headers.authorization, {
         allowUpdateRequired: upgradeClaimsCompliant,
@@ -245,7 +225,7 @@ export function handleDesktopRegisterUpgrade(
           // The master TLS listener can start independently of the Docker supervisor.
           // Use the same pool as identity validation even when v3Deps is absent.
           const activity = deps.v3Deps ?? { pool: getPool() };
-          handle.mux = new DesktopMuxSession(wsToMux(ws), {
+          handle.mux = new DesktopMuxSession(asDesktopMuxTransport(ws), {
             onHeartbeat: async () => {
               const flagsNow = await getDesktopFlagSnapshot();
               if (flagsNow.killSwitch) return false;

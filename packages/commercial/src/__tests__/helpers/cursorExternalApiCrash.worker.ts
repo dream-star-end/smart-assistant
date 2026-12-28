@@ -1,6 +1,6 @@
 /**
  * Child: real route+relay+settle on a dedicated pool (unique application_name).
- * Writes a marker once settle starts so the parent can terminate only this
+ * Publishes the connected backend PID so the parent can terminate only this
  * backend, then the child exits. Does not stop Postgres or touch the global pool.
  *
  * argv: <outboxDir> <databaseUrl> <markerPath> <uid> <accountId> <apiKeyId> <appName>
@@ -11,7 +11,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import protobuf from "protobufjs";
-import { CursorSandRelay } from "@openclaude/gateway";
+import { CursorSandRelay } from "@openclaude/gateway/cursor-sand";
 import { createPool } from "../../db/index.js";
 import { settleCursorExternalUsage } from "../../billing/cursorExternalSettle.js";
 import { openCursorExternalApiOutbox } from "../../billing/cursorExternalApiOutbox.js";
@@ -147,9 +147,12 @@ try {
     }),
     readBalance: async () => 1_000_000n,
     settle: async (args) => {
-      await writeFile(markerPath, "settling\n");
       const client = await args.pool.connect();
       try {
+        const backend = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        const pid = backend.rows[0]?.pid;
+        if (!pid || !Number.isSafeInteger(pid)) throw new Error("missing dedicated backend PID");
+        await writeFile(markerPath, String(pid));
         await client.query("SELECT pg_sleep(8)");
       } catch (err) {
         try {

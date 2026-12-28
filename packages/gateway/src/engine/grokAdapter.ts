@@ -51,10 +51,9 @@ import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWith
 import { grokProductToolInput, grokProductToolName, grokProductToolOutput } from './grokToolNormalize.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { bindLaunchPrompt, buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
+import { launchPrompts } from '../subprocessRunner.js'
 import { GROK_PREAMBLE, prepareGrokHome, projectGrokPlatform } from './grokPlatform.js'
 import {
-  buildResumedEnvelopeInputsKey,
   clearResumedEnvelopeState,
   decideResumedEnvelopeElision,
   resumedEnvelopePreamble,
@@ -66,7 +65,7 @@ import {
   CREDIT_EXHAUSTED_DETAIL,
   runningCostFenForUsage,
   shouldAbortForCreditBudget,
-} from '../creditExhaustion.js'
+} from './turnCredit.js'
 
 const log = createLogger({ module: 'grokAdapter' })
 
@@ -1014,50 +1013,18 @@ export class GrokAdapter extends EventEmitter implements EngineAdapter {
   ): Promise<{ fullPrompt: string; resumedPrompt: string; inputsKey: string | null; platformBytes: number }> {
     const input = promptText(params.input)
     try {
-      const { platform, persistRunContextSnapshot } = bindLaunchPrompt(await buildPromptContext({
-        agentId: this.opts.agentId,
-        sessionKey: this.opts.sessionKey,
-        persona: this.opts.persona,
-        identityCompat: this.opts.identityCompat?.assets,
-        provider: 'grok',
-        model: canonicalModel,
-        repoSnapshot: repoSnapshot ?? undefined,
-        availableMcpTools,
-        skillEvalExclude: this.opts.skillEvalExclude,
-        skillEvalDraft: this.opts.skillEvalDraft,
-        sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
-        projectId: this.opts.projectId,
-      }))
-      await persistRunContextSnapshot({
-        descriptor: this.opts.runContext,
-        cwd: cwdDecision.cwd,
-        cwdSource: cwdDecision.source,
-        sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
-      })
-      const platformContent = platform.content || ''
-      const platformBytes = Buffer.byteLength(platformContent, 'utf8')
-      const inputsKey = buildResumedEnvelopeInputsKey({
+      const launch = await launchPrompts.resumed({
         engine: 'grok',
-        preamble: GROK_PREAMBLE,
-        agentId: this.opts.agentId,
-        projectId: this.opts.projectId,
-        sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
-        cwd: cwdDecision.cwd,
-        cwdSource: cwdDecision.source,
-        sessionRepoOverlay: cwdDecision.sessionRepoOverlay,
-        availableMcpTools,
-        identityCompatFingerprint: this.opts.identityCompat?.fingerprint,
+        opts: this.opts,
+        model: canonicalModel,
         repoSnapshot,
-        skillEvalMode: this.opts.skillEvalMode,
-        skillEvalExclude: this.opts.skillEvalExclude,
-        skillEvalDraft: this.opts.skillEvalDraft,
-        intelligentUi: platform.intelligentUi,
-        promptPolicyFingerprint: platform.promptPolicyFingerprint,
-        frozenProjectContext: platform.frozenProjectContext,
+        availableMcpTools,
+        cwdDecision,
+        preamble: GROK_PREAMBLE,
         readOnly: params.readOnly,
-        applied: platform.applied,
-        memoryInstructionsFingerprint: memoryInstructionsFingerprint(this.opts.agentId, this.opts.sessionKey),
       })
+      await launch.persistRunContextSnapshot()
+      const { prefix: platformContent, platformBytes, inputsKey } = launch.envelope()
       log.info('prompt_context_built', {
         sessionKey: this.opts.sessionKey,
         agentId: this.opts.agentId,

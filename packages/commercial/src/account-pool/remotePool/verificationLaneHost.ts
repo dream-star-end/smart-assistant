@@ -5,16 +5,10 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  DriverWorkerClient,
-  RemoteObservationGate,
-  RemotePoolRelay,
-  RemotePoolSshHost,
-} from '@openclaude/gateway/remote-pool'
+import type { DriverWorkerClient, RemoteObservationGate, RemotePoolRelay } from '@openclaude/gateway/remote-pool'
 import { type RemoteReceiptV4, remoteCanonicalSha256 } from '@openclaude/protocol'
-import { createRemoteDriverTurnFinance } from '../../billing/remoteDriverTurnBilling.js'
+import { verificationPort } from './masterPorts.js'
 import { bindAuthorityTurnDispatch } from '../../db/bindAuthorityDispatch.js'
-import { admitDispatchTx, casToTerminal, heartbeatLease } from '../../dispatch/turnDispatchStore.js'
 import {
   type RemoteDriverVerificationCaseLane,
   verificationTurnRequestId,
@@ -76,6 +70,7 @@ export async function openVerificationWorkerSession(
   dockerId: string,
 ) {
   const relays = new Map<string, RemotePoolRelay>()
+  const { DriverWorkerClient } = verificationPort.get()
   const sharedWorker = new DriverWorkerClient(
     deps.registryPath ? { registryPath: deps.registryPath } : {},
   )
@@ -121,6 +116,7 @@ export async function openVerificationWorkerSession(
 function beginUnobservedWriteCheck(
   lane: VerificationSubLaneHandle,
 ): Pick<RemoteObservationGate, 'authorize'> {
+  const { RemoteObservationGate } = verificationPort.get()
   const obsGate = new RemoteObservationGate(
     {
       operationId: lane.binding.operationId,
@@ -137,7 +133,7 @@ function beginUnobservedWriteCheck(
   return obsGate
 }
 
-export function createSubLaneOperations(ctx: {
+interface VerificationLaneContext {
   readonly deps: DriverVerificationExecutorDeps
   readonly run: VerificationRunInput
   readonly reg: RemoteDriverRegistryEntry
@@ -156,7 +152,13 @@ export function createSubLaneOperations(ctx: {
     audit: VerificationContainerAuditInput,
   ) => Promise<VerificationContainerProofResult>
   readonly checkCancelled: () => void
-}) {
+}
+
+export function createSubLaneOperations(ctx: VerificationLaneContext) {
+  const {
+    verificationHost, createRemoteDriverTurnFinance, RemotePoolRelay,
+    admitDispatchTx, casToTerminal, heartbeatLease,
+  } = verificationPort.get()
   const laneReceipts = new Map<string, RemoteReceiptV4[]>()
   const laneStopProofs = new Map<string, unknown>()
 
@@ -256,7 +258,7 @@ export function createSubLaneOperations(ctx: {
 
     const host = ctx.deps.fixtures?.hostFactory
       ? ctx.deps.fixtures.hostFactory(placed.sshTarget, placed.spec)
-      : RemotePoolSshHost.forSshTarget(placed.sshTarget, placed.spec)
+      : verificationHost(placed.sshTarget, placed.spec)
     if (!opts?.skipPreflight) {
       const pre = await host.preflight()
       need(pre.memoryOk, pre.code ?? 'REMOTE_NODE_MEMORY_EXHAUSTED')

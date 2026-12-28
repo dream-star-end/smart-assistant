@@ -39,7 +39,7 @@ import { requestTextReview, requestVisionReview } from '../transport/reviewCalls
 import { directEgressDispatcher } from '../transport/directEgress.js'
 import { omniCategoryLabels, omniHardHit } from '../openai/omniModeration.js'
 import { selectOpenAiPlatformKey } from '../openai/openAiPlatformKey.js'
-import { getFreshGrokAccessToken } from '../account-pool/grokOAuth.js'
+import { reviewVisionAccount } from '../types/providerUse.js'
 import { query, tx, type QueryRunner } from '../db/queries.js'
 import { fetchPlatformFlash } from '../http/proxy/upstreamPlatformFlash.js'
 import {
@@ -379,15 +379,7 @@ export function platformModerationTransport(goKey?: string): ModerationTransport
       }
     },
     async vision({ mediaType, data, prompt }) {
-      const account = await query<{ id: string }>(
-        `SELECT id::text AS id FROM claude_accounts
-          WHERE provider = 'grok' AND status = 'active'
-          ORDER BY last_used_at ASC NULLS FIRST LIMIT 1`,
-      )
-      const id = account.rows[0]?.id
-      if (!id) throw new ModerationCallError('VISION_NOT_CONFIGURED', 'no active grok account')
-      const token = await getFreshGrokAccessToken(BigInt(id))
-      try {
+      const result = await reviewVisionAccount.get().withActiveToken(async (token) => {
         const res = await requestVisionReview(GROK_VISION_UPSTREAM, {
           dispatcher: directEgressDispatcher(),
           timeoutMs: VISION_TIMEOUT_MS,
@@ -414,9 +406,9 @@ export function platformModerationTransport(goKey?: string): ModerationTransport
           inputTokens: (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0),
           outputTokens: (usage?.output_tokens ?? 0) + (usage?.reasoning_output_tokens ?? 0),
         }
-      } finally {
-        token.fill(0)
-      }
+      })
+      if (!result) throw new ModerationCallError('VISION_NOT_CONFIGURED', 'no active grok account')
+      return result
     },
   }
 }

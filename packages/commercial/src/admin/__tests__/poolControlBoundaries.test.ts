@@ -1,3 +1,4 @@
+import { installMasterRemotePoolPorts } from '../../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import type Docker from 'dockerode'
@@ -19,6 +20,8 @@ import { volumeNamesFor } from '../../types/agentVolumeNames.js'
 import { SupervisorError } from '../../types/containerErrors.js'
 import { isSupportedProxyRegion, SUPPORTED_PROXY_REGIONS } from '../../types/proxyRegions.js'
 import { V3SupervisorMissingError } from '../containers.js'
+
+installMasterRemotePoolPorts()
 
 test('the alert snapshot sees recovery registrations and never publishes partial inventory', async () => {
   const member = (id: string, service: string, status: string): PoolMemberView => ({

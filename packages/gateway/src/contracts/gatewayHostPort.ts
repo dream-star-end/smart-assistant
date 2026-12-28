@@ -218,6 +218,8 @@ export interface GatewayNotifyDispatchHooks {
  * (`routes/gatewayRouteIoHandlers.ts`, `routes/skillEvalHandlers.ts`).
  */
 export interface GatewayRouteBuilderHost {
+  readonly verifiedSessionRoutes: import('./containerRoutes.js').VerifiedSessionRoutes
+  readonly containerBridgeRoutes: import('./containerRoutes.js').ContainerBridgeRoutes
   readonly clientBackgroundWork: ReturnType<typeof import('../delegateSessionWork.js').bindClientBackgroundWork>
   readonly _localExecution: LocalExecutionPort
   readonly deps: GatewayDeps

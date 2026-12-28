@@ -1,8 +1,6 @@
 /** Experimental v1. No production caller. Never grants authority by itself. */
-import { createHash } from 'node:crypto'
 import { type Static, Type } from '@sinclair/typebox'
 import { Value } from '@sinclair/typebox/value'
-import { type JsonValue, canonicalizePayload } from './modelAuthority.js'
 
 export const AGENT_REMOTE_VERSION = 1 as const
 const closed = { additionalProperties: false }
@@ -277,26 +275,6 @@ export function validateRemote<T>(
 ): asserts value is T {
   requireRemote(Value.Check(schema, value), 'bad-shape')
 }
-export function remoteCanonical(value: unknown): string {
-  return canonicalizePayload(value as JsonValue)
-}
-/** Epoch/owner are transport claims, excluded so a retry cannot create new work. */
-export function agentRemoteContentHash(content: string): string {
-  return createHash('sha256').update(content, 'utf8').digest('hex')
-}
-export function agentRemotePayloadHash(
-  request: Omit<AgentRemoteRequest, 'payloadHash' | 'lease'>,
-): string {
-  return createHash('sha256')
-    .update('agent-remote-operation-v1\n')
-    .update(remoteCanonical(request))
-    .digest('hex')
-}
-export function verifyRemoteRequest(value: unknown): asserts value is AgentRemoteRequest {
-  validateRemote<AgentRemoteRequest>(RequestSchema, value)
-  const { payloadHash, lease: _lease, ...semantic } = value
-  requireRemote(payloadHash === agentRemotePayloadHash(semantic), 'payload-hash-mismatch')
-}
 export function requiredRemoteCapabilities(command: AgentRemoteCommand): AgentRemoteCapability[] {
   const capabilities: AgentRemoteCapability[] = [command.kind]
   if (
@@ -307,16 +285,6 @@ export function requiredRemoteCapabilities(command: AgentRemoteCommand): AgentRe
   if (command.kind === 'process.stop' && command.scope === 'process-tree')
     capabilities.push('process.stop-tree')
   return capabilities
-}
-/** Stable across epoch/owner; bindingRevision is checked via semantic hash instead. */
-export function agentRemoteOperationKey(binding: AgentRemoteBinding, operationId: string): string {
-  return remoteCanonical([
-    binding.principalId,
-    binding.sessionId,
-    binding.environmentId,
-    binding.environmentGeneration,
-    operationId,
-  ])
 }
 export function remoteTerminal(state: AgentRemoteOperationState): boolean {
   return state === 'completed' || state === 'failed' || state === 'cancelled'

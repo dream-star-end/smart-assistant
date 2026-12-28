@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import type { Pool } from 'pg'
 
-import { HttpError } from '../http/util.js'
+import { HttpError } from '../transport/requestBody.js'
 
 /**
  * MiniMax voice ownership (OCV5-589).

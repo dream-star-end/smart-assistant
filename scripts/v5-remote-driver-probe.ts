@@ -6,10 +6,12 @@
  *   npx tsx scripts/v5-remote-driver-probe.ts --profile-id <uuid> --driver <cc|codex> [--dry-run]
  */
 import { parseArgs } from 'node:util'
+import { installRemoteProbePort } from '../packages/commercial/src/bootstrap/remoteControllerPorts.js'
 import { probeRemoteDriverProfileLive } from '../packages/commercial/src/account-pool/remotePool/index.js'
 import { closePool, getPool } from '../packages/commercial/src/db/index.js'
 
 async function main(): Promise<void> {
+  installRemoteProbePort()
   const rawArgs = process.argv.slice(2)
   for (const arg of rawArgs) {
     if (

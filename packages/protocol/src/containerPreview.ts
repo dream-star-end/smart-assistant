@@ -3,7 +3,7 @@
  *
  * This module is intentionally browser-safe: URL and frame helpers are shared
  * by commercial master, in-container gateway and web-react. Cryptographic
- * bridge assertions live in containerPreviewAuth.ts.
+ * bridge assertions live in node/containerPreviewAuth.ts.
  */
 
 export const CONTAINER_PREVIEW_PROTOCOL_VERSION = 1 as const

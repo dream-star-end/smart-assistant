@@ -4,6 +4,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as sdk from '../index.js'
 import * as client from '../promptQueueClient.js'
+import * as local from '../engine/builtins.js'
+import { delegationPolicy } from '../delegateGatewayWork.js'
+import { resolveGatewayPort } from '../gatewayTypes.js'
+import type { LocalExecutionPort, SessionPreheatPort } from '../contracts/gatewayPorts.js'
 import { buildSessionCrashNotice } from '../contracts/sessionCrashNotice.js'
 import { buildSessionCrashNotice as legacyCrashNotice } from '../turnFrames.js'
 import { assistantOfficeScheduling } from '../gatewayAssistantHost.js'
@@ -93,4 +97,50 @@ test('ask_user pending and engine contracts keep the original SDK references', (
   assert.equal(sdk.sanitizeAskUserQuestionUpdatedInput, oldQuestions.sanitizeAskUserQuestionUpdatedInput)
   assert.equal(sdk.sanitizeEngineAskUserQuestions, oldQuestions.sanitizeEngineAskUserQuestions)
   assert.equal(sdk.ASK_USER_QUESTION_STRING_MAX_LEN, oldQuestions.ASK_USER_QUESTION_STRING_MAX_LEN)
+})
+
+test('session boot and SDK share the same engines and registered admission functions', () => {
+  for (const [name, binding] of Object.entries(local)) {
+    if (name === 'bindPiSessionServices') continue
+    assert.equal(Reflect.get(sdk, name), binding, name)
+  }
+  const admission = resolveGatewayPort<LocalExecutionPort>('localExecution')
+  const preheat = resolveGatewayPort<SessionPreheatPort>('preheat')
+  assert.equal(admission.resolveExecutionModel, sdk.resolveExecutionModel)
+  assert.equal(preheat.runSessionPreheat, sdk.runSessionPreheat)
+  assert.equal(resolveGatewayPort('preheatCodexRoute'), sdk._buildSafeCodexRouteOverride)
+})
+
+test('pending answers and advisor receipts follow their owner, even after its stores are replaced', () => {
+  const a = Object.create(sdk.Gateway.prototype)
+  const b = Object.create(sdk.Gateway.prototype)
+  const seen: string[] = []
+  a._sendStampedSessionFrame = () => { seen.push('first') }
+  b._sendStampedSessionFrame = () => { seen.push('second') }
+  a._broadcastPermissionSettled('peer', { sessionKey: 's' })
+  b._broadcastPermissionSettled('peer', { sessionKey: 's' })
+  a._sendStampedSessionFrame = () => { seen.push('rotated') }
+  a._broadcastPermissionSettled('peer', { sessionKey: 's' })
+  a._advisorConsults = { projectOneReceipt: (id: string) => seen.push(id) }
+  b._projectAdvisorConsultSettled({ requestId: 'other' })
+  a._projectAdvisorConsultSettled({ requestId: 'current' })
+  assert.deepEqual(seen, ['first', 'second', 'rotated', 'current'])
+})
+
+test('delegation caps are read at call time and the reserved slots still leave one regular slot', () => {
+  const before = process.env.OPENCLAUDE_DELEGATE_MAX_CONCURRENT
+  const reserved = process.env.OPENCLAUDE_DELEGATE_REVIEW_RESERVED_SLOTS
+  try {
+    process.env.OPENCLAUDE_DELEGATE_MAX_CONCURRENT = '4'
+    process.env.OPENCLAUDE_DELEGATE_REVIEW_RESERVED_SLOTS = '9'
+    assert.equal(delegationPolicy.concurrency, 4)
+    assert.equal(delegationPolicy.reviewSlots, 3)
+    process.env.OPENCLAUDE_DELEGATE_MAX_CONCURRENT = '1'
+    assert.equal(delegationPolicy.reviewSlots, 0)
+  } finally {
+    if (before === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_DELEGATE_MAX_CONCURRENT')
+    else process.env.OPENCLAUDE_DELEGATE_MAX_CONCURRENT = before
+    if (reserved === undefined) Reflect.deleteProperty(process.env, 'OPENCLAUDE_DELEGATE_REVIEW_RESERVED_SLOTS')
+    else process.env.OPENCLAUDE_DELEGATE_REVIEW_RESERVED_SLOTS = reserved
+  }
 })

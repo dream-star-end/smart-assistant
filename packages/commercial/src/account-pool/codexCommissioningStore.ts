@@ -11,7 +11,7 @@ import { REMOTE_PROFILE_POLICIES } from './remoteBrainPoolModels.js'
 import { remoteNodeExecKeyDir } from './remoteBrainPool.js'
 import type { CommissionContainerSource } from './codexCommissioningContainer.js'
 import { configRegistry } from '../configRegistry/index.js'
-import { admitDispatch, casToTerminal, heartbeatLease } from '../dispatch/turnDispatchStore.js'
+import { commissionPort } from './remotePool/masterPorts.js'
 import { assertLegacyTrackNotRetiredTx } from './remotePool/legacyRetirementRuntime.js'
 export const COMMISSION_MODEL = 'gpt-6-luna-remote'
 export const COMMISSION_UPSTREAM = 'gpt-6-luna'
@@ -97,7 +97,7 @@ export async function admitCommission(pool: Pool, adminId: string, profileId: st
       JSON.stringify({version:1,target,taskRoot:root,operationId,runId,generation:'1',codex:spec,commissioningId:id})])
     const dispatchId=randomUUID(), requestId=`commission-${id}`, ownerId=`commission-${id}`
     // Dedicated commissioning admission, not an impersonated user-chat append. Durable dispatch still owns all billing.
-    const d=await admitDispatch(q,{dispatchId,userId:3n,sessionId:sessionKey,clientMessageId:id,agentId:'main',model:COMMISSION_MODEL,
+    const d=await commissionPort.get().admitDispatch(q,{dispatchId,userId:3n,sessionId:sessionKey,clientMessageId:id,agentId:'main',model:COMMISSION_MODEL,
       requestHash:codexManifestHash({kind:'codex-commissioning',id,probe:p.probe_snapshot}),billingRequestId:requestId,ownerId,
       anchorSeq:null,agentContainerId:Number(c.containerDbId),runtimeKind:'docker',leaseTtlMs:12*60_000})
     requireCommission(d.kind==='admitted','DISPATCH_REJECTED')
@@ -154,6 +154,7 @@ export async function revokeCommission(pool: Pool, run: CommissionRun, sha: stri
  * renewal and the terminal CAS together; the caller still proves both
  * host stops and billing before calling complete, and always stops the timer. */
 export function startCommissionFence(pool: Pool, run: CommissionRun, fail: (error: Error) => void) {
+  const { heartbeatLease, casToTerminal } = commissionPort.get()
   const heartbeat = setInterval(() => {
     void heartbeatLease(pool, {
       dispatchId: run.dispatchId, ownerId: run.ownerId, leaseEpoch: run.leaseEpoch,

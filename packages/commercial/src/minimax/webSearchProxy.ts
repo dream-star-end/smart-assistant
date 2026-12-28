@@ -24,15 +24,14 @@ import {
   type ContainerIdentityRepo,
 } from "../crypto/containerVerifier.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
+import { HttpError, readJsonBody } from "../transport/requestBody.js";
 import {
   ensureRequestId,
-  HttpError,
-  readJsonBody,
   REQUEST_ID_HEADER,
   sendError,
   sendJson,
   setSecurityHeaders,
-} from "../http/util.js";
+} from "../http/primitives.js";
 
 const _lim = createLimitRegistry();
 const reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "truncate_with_ref") => { _lim.register({ id, domain: "commercial.minimax_web_search", tier, unit, rationale, onHit, owner: "commercial-minimax", value }); return _lim.resolve(id) };

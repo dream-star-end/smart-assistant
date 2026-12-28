@@ -36,6 +36,9 @@ import { defaultHttp, type RefreshHttpClient } from '../transport/accountHttp.js
 import { cliVersionForOAuth } from '../configRegistry/claudeRuntime.js'
 import type { Pool, PoolClient } from 'pg'
 
+import { DEFAULT_REFRESH_SKEW_MS, RefreshError, type RefreshErrorCode, shouldRefresh } from '../types/accountRefresh.js'
+export { DEFAULT_REFRESH_SKEW_MS, RefreshError, type RefreshErrorCode, shouldRefresh }
+
 import { EVENTS } from '../types/alertEvents.js'
 import { safeEnqueueAlert } from '../db/alertEnqueue.js'
 import { loadKmsKey } from '../crypto/keys.js'
@@ -79,9 +82,6 @@ function safeRecordRefreshEvent(
   })
 }
 
-/** token 过期时间与当前时间差小于此值 → 应 refresh。5 分钟。 */
-export const DEFAULT_REFRESH_SKEW_MS = 5 * 60 * 1000
-
 /** 默认 OAuth refresh endpoint。生产部署可通过 deps.endpoint 覆盖。
  *  与 Claude Code prod TOKEN_URL 对齐(constants/oauth.ts)。 */
 export const DEFAULT_OAUTH_ENDPOINT = 'https://platform.claude.com/v1/oauth/token'
@@ -106,29 +106,6 @@ export const CLAUDE_OAUTH_USER_AGENT = `claude-cli/${cliVersionForOAuth()} (exte
 
 /** refresh 成功但服务器没给 expires_in/expires_at 时的保底:1 小时。 */
 export const DEFAULT_FALLBACK_EXPIRES_MS = 60 * 60 * 1000
-
-export type RefreshErrorCode =
-  | 'account_not_found'
-  | 'no_refresh_token'
-  | 'http_error'
-  | 'network_transient'
-  | 'bad_response'
-  | 'persist_error'
-
-export class RefreshError extends Error {
-  readonly code: RefreshErrorCode
-  readonly status?: number
-  constructor(
-    code: RefreshErrorCode,
-    message: string,
-    opts?: { status?: number; cause?: unknown },
-  ) {
-    super(message, opts)
-    this.name = 'RefreshError'
-    this.code = code
-    this.status = opts?.status
-  }
-}
 
 export { defaultHttp, REFRESH_FETCH_TIMEOUT_MS, type RefreshHttpClient } from '../transport/accountHttp.js'
 
@@ -183,19 +160,6 @@ export interface RefreshDeps {
    * 失败)被调,refresh.ts 内部已经隔离了 codex/anthropic 调用路径。
    */
   triggerCodexDisableFanout?: (accountId: bigint) => void
-}
-
-/**
- * 纯判断:token 是否应刷新。
- *
- * - `expiresAt === null` → 视为永不过期(refresh_token 流或未知期限),返 false
- * - 否则:`expiresAt - now ≤ skewMs` → true
- *
- * 调用方通常:先 pick → 再 shouldRefresh → 若 true 则先 refresh 再用。
- */
-export function shouldRefresh(expiresAt: Date | null, now: Date, skewMs: number): boolean {
-  if (expiresAt === null) return false
-  return expiresAt.getTime() - now.getTime() <= skewMs
 }
 
 interface OAuthRefreshJson {

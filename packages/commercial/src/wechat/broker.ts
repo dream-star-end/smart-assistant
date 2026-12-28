@@ -39,11 +39,7 @@ import type { PendingDecisionItem } from "@openclaude/protocol"
 import { type Logger, rootLogger } from "../logging/logger.js"
 import { parseImRemoteCommand } from "../chatApps/imCommands.js"
 import type { ImRemoteControlHandler } from "../pendingDecisions/imCommandBridge.js"
-import {
-  REQUEST_ID_HEADER,
-  ensureRequestId,
-  setSecurityHeaders,
-} from "./../http/util.js"
+import { REQUEST_ID_HEADER, ensureRequestId, setSecurityHeaders } from "../http/primitives.js"
 import type { DispatchOutcome, InboundDispatcher, InboundEvent } from "./inboundDispatcher.js"
 import { buildWechatLiveToken } from "./liveShare.js"
 import type { ResolveOutboundMediaPartFn } from "./outboundMedia.js"

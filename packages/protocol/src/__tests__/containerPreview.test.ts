@@ -10,7 +10,7 @@ import {
   containerPreviewTargetHash,
   encodeContainerPreviewAssertion,
   verifyContainerPreviewAssertion,
-} from '../containerPreviewAuth.js'
+} from '@openclaude/protocol/containerPreviewAuth'
 import {
   CONTAINER_PREVIEW_PROTOCOL_VERSION,
   canonicalContainerPreviewTarget,
@@ -183,6 +183,42 @@ describe('container preview bridge assertion', () => {
       cryptoSign(null, containerPreviewAssertionSigningInput(p), privateKey),
     )
   }
+
+  it('preserves preview signing bytes and validates the full payload before key lookup', () => {
+    const p = payload({ targetHash: 'b'.repeat(64) })
+    const ordered = {
+      containerId: 7,
+      expiresAt: now + 30_000,
+      issuedAt: now,
+      keyId,
+      sessionId: 'a'.repeat(32),
+      targetHash: 'b'.repeat(64),
+      uid: 42,
+      v: 1,
+    }
+    assert.deepEqual(
+      containerPreviewAssertionSigningInput(p),
+      Buffer.from(`oc-container-preview-bridge-v1\n${JSON.stringify(ordered)}`),
+    )
+    const signature = Buffer.alloc(64, 1)
+    const expected = {
+      kind: 'container_preview_bridge',
+      payload: ordered,
+      sig: signature.toString('base64url'),
+      v: 1,
+    }
+    assert.equal(
+      encodeContainerPreviewAssertion(p, signature),
+      Buffer.from(JSON.stringify(expected)).toString('base64url'),
+    )
+    for (const invalid of [{ ...p, agentId: 'extra' }, { ...p, uid: 0 }, { ...p, targetHash: '' }]) {
+      const token = encodeContainerPreviewAssertion(invalid, signature)
+      assert.throws(
+        () => verifyContainerPreviewAssertion(token, new Map(), now),
+        (err: unknown) => err instanceof ContainerPreviewAssertionError && err.code === 'BadShape',
+      )
+    }
+  })
 
   it('has a stable target hash and verifies a valid signed assertion', () => {
     assert.equal(

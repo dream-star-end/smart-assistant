@@ -22,3 +22,11 @@ export function shouldListAskUser(engineId: string, delegationDepth: number, all
   // Keep the original "> 0" guard: malformed legacy depth is not normalized here.
   return !(delegationDepth > 0) && usesCursorQuestionBridge(engineId) && allowEscape
 }
+
+/** Archival reads and writes use the same disclosure policy. The lexical
+ * fallback is independent of this decision. Never scan another backend's input. */
+export function allowsArchivalEmbedding(
+  providerId: string, text: string, canDisclose: (text: string) => boolean,
+): boolean {
+  return providerId !== 'gemini' || canDisclose(text)
+}

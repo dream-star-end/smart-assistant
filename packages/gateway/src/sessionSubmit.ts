@@ -4,8 +4,8 @@
 import { requiresNativeCodex } from './engine/providerPin.js'
 import { resolveGatewayPort } from './gatewayTypes.js'
 import { beginIdleWait, endIdleWait } from './engine/idleWait.js'
-import { beginSubmitInputs, readRunnerPromptRevision, submitInputCleanup } from './executionInputs.js'
-import { boxIdleAdmission, buildBoxIdleDeps } from './boxIdleRecovery.js'
+import { boxIdleAdmission } from './boxIdleRecovery.js'
+import { buildBoxIdleDeps } from './session/boxIdleEffects.js'
 import {
   BOX_NATIVE_CONTEXT_OWNER,
   SESSION_COMPACT_IN_PROGRESS,
@@ -55,7 +55,7 @@ import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { acquireMemoryTurnLease } from './contracts/turnPolicyLease.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
-import { memoryControls } from './contracts/featurePorts.js'
+import { recordProvidedMemoryHints } from './session/turnMemory.js'
 import type { ContextTurnHandle } from './contextAuthority.js'
 import { parseRemoteV4ResumeId } from './contracts/remoteResumeId.js'
 import { log } from './sessionManagerLog.js'
@@ -151,6 +151,8 @@ export interface SessionSubmitHost extends Pick<SessionManager,
   | '_trackPersistence' | 'applyIdleResetIfRequested' | 'finishIdleUnderLock'
   | 'runOneTurnWithRetry' | 'scheduleIdleDrain'
 > {
+  readonly _turnServices: Pick<SessionManager['_turnServices'],
+    'beginSubmitInputs' | 'readRunnerPromptRevision' | 'submitInputCleanup'>
   _resolveDefaultWorkspaceCwd: SessionManager['_resolveDefaultWorkspaceCwd']
   _resolveExecutionModel: SessionManager['_resolveExecutionModel']
   _enterSessionCreateGate: SessionManager['_enterSessionCreateGate']
@@ -177,7 +179,7 @@ function persistServerAuthoredTurn(
 
 function buildCleanupDeps(host: SessionSubmitHost): SubmitCleanupDeps {
   return {
-    ...submitInputCleanup,
+    ...host._turnServices.submitInputCleanup,
     getTurnActiveCheckpointGeneration,
     clearTurnOverflowContext,
     boxTurnMayIdle: boxIdleAdmission.boxTurnMayIdle,
@@ -380,7 +382,7 @@ async function syncRunnerConfigBeforeTurn(args: {
   if (traceId !== undefined) session.runner.setTraceId(traceId)
   else session.runner.setTraceId?.(undefined)
   session._currentTurnTraceId = traceId
-  const revision = readRunnerPromptRevision(session, assertSessionCurrent, args.promptProof)
+  const revision = host._turnServices.readRunnerPromptRevision(session, assertSessionCurrent, args.promptProof)
   const [privacyChanged, desiredIui] = await revision.pending
   applyEngineRoutes(session.runner, opts)
   const prevEffort = session.runner.effortLevel
@@ -696,7 +698,7 @@ export async function submit(
     promptScope = beginMemoryPromptScope(session.sessionKey, session.agentId, memoryTurnPolicy.allowed, narrow)
     await promptScope.prepareRunner(session.runner, restartRunnerForConfigChange)
     assertSessionCurrent()
-    const inputs = beginSubmitInputs(this, session, turnUserText, memoryTurnPolicy.allowed, skipEfficiencyNote, (err) => {
+    const inputs = this._turnServices.beginSubmitInputs(this, session, turnUserText, memoryTurnPolicy.allowed, skipEfficiencyNote, (err) => {
       log.debug('efficiency guard prepare failed', { sessionKey: session.sessionKey, err: String(err) })
     })
     memoryTurnPolicyLease = await acquireMemoryTurnLease(memoryTurnPolicyRecords, {
@@ -760,7 +762,7 @@ export async function submit(
       if (!logicalTurnAbort.signal.aborted && hasCompletedTurnReceipt(session)) {
         assistantTail?.acknowledge?.()
         const count = provided + (assistantTail?.providedMemoryCount ?? 0)
-        if (count && session._currentTurnIndex) this._trackPersistence(memoryControls().recordProvidedMemoryHints(
+        if (count && session._currentTurnIndex) this._trackPersistence(recordProvidedMemoryHints(
           session.sessionKey, session.agentId, session._currentTurnIndex, count,
         ))
       }

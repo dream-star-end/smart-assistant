@@ -45,6 +45,7 @@ import { assertRemoteCcInteractiveRunner, loadBoxBridgeMod } from '@openclaude/g
 import { defaultRemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
 import { RemotePoolSshHost, remotePoolBackendOf, type RemotePoolBinding } from '@openclaude/gateway/remote-pool'
 import { configureRemoteCcGatewayPort } from '../account-pool/remoteBrainPool.js'
+import { installRemoteRecoveryPort } from '../bootstrap/remoteControllerPorts.js'
 import { reconcileRemoteChat, reconcileRemoteLane, reconcileStaleContainerLanes } from '../account-pool/remoteLaneRecovery.js'
 
 configureRemoteCcGatewayPort({
@@ -350,6 +351,9 @@ let uid: string
 before(async () => {
   assert.match((await pool.query('SELECT current_database() AS db')).rows[0].db, /_test$/)
   setPoolOverride(pool)
+  // This standalone suite does not boot the master. Exercise the actual
+  // stop-only adapter, including the restoreExisting factory proof below.
+  installRemoteRecoveryPort()
   await resetAndMigrateBefore('0338')
   const applied = await runMigrations()
   assert.ok(applied.applied.includes(migrationSourceVersion('0339_remote_driver_core_v4')))

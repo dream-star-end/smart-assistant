@@ -43,6 +43,7 @@ import type { SessionRegistryPort } from './sessionRegistryPort.js'
 import type { TurnModelAuthority } from './turnAuthorityTypes.js'
 
 export interface SessionHostPort extends SessionRegistryPort {
+  readonly _turnServices: typeof import('../residentTurnServices.js').residentTurnServices
   _exactOwnerRuns: Map<string, ExactOwnerRunRecord>
   _promptQueueExecutions: WeakSet<AgentSession>
   _promptQueueExecutionKeys: Set<string>

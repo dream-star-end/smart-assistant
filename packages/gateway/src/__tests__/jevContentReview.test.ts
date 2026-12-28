@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, it } from 'node:test'
 
+import { reviewAdministration, reviewIntake } from '@openclaude/gateway/review-store'
 import { contentReviewDbPath, getContentReviewStore, openContentReviewStore, setContentReviewStoreForTests } from '../contentReviewStore.js'
 import { appealStrikeId, shouldBanForStrikes, violationInbox } from '../contentReviewNotice.js'
 
@@ -32,6 +33,27 @@ describe('jev content review', () => {
     setContentReviewStoreForTests(store)
     delete process.env[CONTENT_REVIEW_FLAG]
     delete process.env[CONTENT_REVIEW_KEY]
+  })
+
+  it('resolves a shared live store but grants separate intake and admin operations', () => {
+    assert.deepEqual(Object.keys(reviewIntake).sort(), ['insert', 'isBanned', 'markAlerted'])
+    assert.deepEqual(Object.keys(reviewAdministration).sort(), ['get', 'list', 'markNotified'])
+    const fresh = openContentReviewStore(':memory:')
+    try {
+      setContentReviewStoreForTests(fresh)
+      const row = reviewIntake.insert({
+        userId: 'test', sessionKey: 'test', textHash: 'test', excerpt: 'test',
+        choice: 'none', confidence: null, thresholdMet: false,
+      })
+      assert.deepEqual(reviewAdministration.get(row.id), row)
+      assert.equal(getContentReviewStore(), fresh)
+      setContentReviewStoreForTests(store)
+      assert.equal(getContentReviewStore(), store)
+      assert.deepEqual(reviewAdministration.list(1), store.list(1))
+    } finally {
+      setContentReviewStoreForTests(store)
+      fresh.close()
+    }
   })
 
   afterEach(async () => {

@@ -2,6 +2,16 @@ import * as assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
 import { matchBridgeApiAllowlist, matchCommercialContainerApiProxy } from '../bridgeApiAllowlist.js'
 
+import { parseTrustedCollabParentHeaders as fromPolicy } from '@openclaude/gateway/bridge-policy'
+import { parseTrustedCollabParentHeaders, COLLAB_BRIDGE_SESSION_HEADER, COLLAB_BRIDGE_AGENT_HEADER } from '../contracts/collabBridgeIdentity.js'
+
+it('keeps the master and delegate header parser identical without forwarding invalid identities', () => {
+  assert.equal(fromPolicy, parseTrustedCollabParentHeaders)
+  const headers = { [COLLAB_BRIDGE_SESSION_HEADER]: '123e4567-e89b-42d3-a456-426614174000', [COLLAB_BRIDGE_AGENT_HEADER]: 'reviewer' }
+  assert.deepEqual(fromPolicy(headers), { sessionId: headers[COLLAB_BRIDGE_SESSION_HEADER], agentId: 'reviewer' })
+  assert.equal(fromPolicy({ ...headers, [COLLAB_BRIDGE_AGENT_HEADER]: '/invalid' }), undefined)
+})
+
 describe('bridge API allowlist', () => {
   it('keeps legacy file/media bypass but excludes it from commercial API proxy', () => {
     assert.equal(matchBridgeApiAllowlist('/api/file', 'GET')?.label, '/api/file')

@@ -1,6 +1,6 @@
 import { claudeTranscriptSettings } from '../settings/toolProcesses.js'
 import { lstat as fsLstat, readdir as fsReaddir, mkdir as fsMkdir, link as fsLink } from 'node:fs/promises'
-import { withSessionFile, SessionFileIntegrityError } from '@openclaude/storage'
+import { withSessionFile, SessionFileIntegrityError } from '@openclaude/storage/session-file'
 /**
  * Make a Claude Code transcript resumable from the cwd we are about to spawn in.
  *

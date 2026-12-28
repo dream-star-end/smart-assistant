@@ -28,15 +28,14 @@ import {
   makeContainerRequestVerifier,
   type ContainerIdentityRepo,
 } from "../crypto/containerVerifier.js"
+import { HttpError, readJsonBody } from "../transport/requestBody.js"
 import {
-  HttpError,
   REQUEST_ID_HEADER,
   ensureRequestId,
-  readJsonBody,
   sendError,
   sendJson,
   setSecurityHeaders,
-} from "./../http/util.js"
+} from "../http/primitives.js"
 import { rootLogger, type Logger } from "../logging/logger.js"
 import { enqueue } from "./outboxStore.js"
 import { renderAssistantText } from "./rendererPipeline.js"

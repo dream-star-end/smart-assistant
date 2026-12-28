@@ -34,16 +34,15 @@ import type {
 } from './engineEvents.js'
 import { type EngineCreateOpts, registerEngine } from './registry.js'
 import { BINARY_BLOCK_OMITTED_NOTICE, countBinaryInputBlocks, isBinaryInputBlock } from './promptInput.js'
-import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
+import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from './turnCredit.js'
 import { classifyRunError } from '../execEnv/errorClassify.js'
 import { createLogger } from '../logger.js'
 import { detachChildStdio, killProcessGroup, shutdownTimeoutMs, waitForCloseWithin } from '../processGroupShutdown.js'
 import { decideEngineCwd } from '../engineCwd.js'
 import { LocalTurnHints } from './localTurnHints.js'
-import { bindLaunchPrompt, buildPromptContext, memoryInstructionsFingerprint } from '../promptSlots.js'
+import { launchPrompts } from '../subprocessRunner.js'
 import { prepareBoundedPrompt } from './boundedPrompt.js'
 import {
-  buildResumedEnvelopeInputsKey,
   clearResumedEnvelopeState,
   decideResumedEnvelopeElision,
   resumedEnvelopePreamble,
@@ -605,47 +604,20 @@ export class ZcodeAdapter extends EventEmitter implements EngineAdapter {
     cwdDecision?: { source: 'project_workspace' | 'session_repo' | 'default'; sessionRepoOverlay: boolean },
   ): Promise<{ prefix: string; inputsKey: string | null; platformBytes: number }> {
     try {
-      const { platform, persistRunContextSnapshot } = bindLaunchPrompt(await buildPromptContext({
-        agentId: this.opts.agentId,
-        sessionKey: this.opts.sessionKey,
-        persona: this.opts.persona,
-        identityCompat: this.opts.identityCompat?.assets,
-        provider: 'zcode',
+      const launch = await launchPrompts.resumed({
+        engine: 'zcode',
+        opts: this.opts,
         model: this.currentModel,
         availableMcpTools,
-        skillEvalExclude: this.opts.skillEvalExclude,
-        skillEvalDraft: this.opts.skillEvalDraft,
-        sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
-        projectId: this.opts.projectId,
-      }))
-      await persistRunContextSnapshot({
-        descriptor: this.opts.runContext,
-        cwd,
-        cwdSource: cwdDecision?.source ?? (this.opts.projectId ? 'project_workspace' : 'default'),
-        sessionRepoOverlay: cwdDecision?.sessionRepoOverlay ?? false,
-      })
-      const prefix = platform.content || ''
-      const platformBytes = Buffer.byteLength(prefix, 'utf8')
-      const inputsKey = buildResumedEnvelopeInputsKey({
-        engine: 'zcode',
         preamble: '',
-        agentId: this.opts.agentId,
-        projectId: this.opts.projectId,
-        sessionId: typeof this.opts.sessionId === 'string' ? this.opts.sessionId : undefined,
-        cwd,
-        cwdSource: cwdDecision?.source ?? (this.opts.projectId ? 'project_workspace' : 'default'),
-        sessionRepoOverlay: cwdDecision?.sessionRepoOverlay ?? false,
-        availableMcpTools,
-        identityCompatFingerprint: this.opts.identityCompat?.fingerprint,
-        skillEvalMode: this.opts.skillEvalMode,
-        skillEvalExclude: this.opts.skillEvalExclude,
-        skillEvalDraft: this.opts.skillEvalDraft,
-        intelligentUi: platform.intelligentUi,
-        promptPolicyFingerprint: platform.promptPolicyFingerprint,
-        frozenProjectContext: platform.frozenProjectContext,
-        applied: platform.applied,
-        memoryInstructionsFingerprint: memoryInstructionsFingerprint(this.opts.agentId, this.opts.sessionKey),
+        cwdDecision: {
+          cwd,
+          source: cwdDecision?.source ?? (this.opts.projectId ? 'project_workspace' : 'default'),
+          sessionRepoOverlay: cwdDecision?.sessionRepoOverlay ?? false,
+        },
       })
+      await launch.persistRunContextSnapshot()
+      const { prefix, platformBytes, inputsKey } = launch.envelope()
       log.info('prompt_context_built', {
         sessionKey: this.opts.sessionKey,
         agentId: this.opts.agentId,

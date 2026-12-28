@@ -29,17 +29,19 @@ import {
 import { relocateCcbJsonlToCwd, relocateCcbJsonlToCwdManaged } from './engine/ccbTranscriptRelocate.js'
 import { prepareLaneToolContext, type RemoteToolContext } from './engine/runner/remoteToolContext.js'
 import { projectCcbMcpAvailability } from './ccbMcpAvailability.js'
-import { buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
+import type { IntelligentUiApplied } from './promptSlots.js'
+import { createLaunchPrompts } from './engine/launchPrompt.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { applyOrchestratorCliArgs } from './engine/ccbSubprocessPolicy.js'
-import { PROMPT_FREEZE_TOUCH_MS, recordContextEvalEvent, touchFrozenPrompt } from './promptFreeze.js'
-export { recordContextEvalEvent }
 import { resolveMcpMemoryLaunch } from './engine/memoryMcpLaunch.js'
 import type { ExecutionTarget } from './remoteTarget.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { type SpawnOpts, type TerminalBackend, createBackend } from './terminalBackend.js'
 import {
   type LearningContextPaths,
+  buildPromptContext,
+  learningPromptRuntime,
+  touchSessionPromptIfDue,
   buildHermeticNoToolsContext,
   collectConfiguredMcpTools,
   finalizeExtraPromptArtifact,
@@ -186,6 +188,9 @@ export {
 }
 
 const runnerLog = createLogger({ module: 'subprocessRunner' })
+
+export const launchPrompts = createLaunchPrompts(learningPromptRuntime)
+export const { recordContextEvalEvent } = learningPromptRuntime
 
 export type CcbSpawnForTests = (opts: SpawnOpts) => ChildProcessWithoutNullStreams
 let ccbSpawnForTests: CcbSpawnForTests | null = null
@@ -964,9 +969,8 @@ export class SubprocessRunner extends EventEmitter {
 
   private handleStdout(chunk: string, timing = this.processTiming): void {
     this.lastActivityAt = Date.now()
-    if (this._promptFreezeActive && this.lastActivityAt - this._promptFreezeTouchedAt >= PROMPT_FREEZE_TOUCH_MS) {
-      this._promptFreezeTouchedAt = this.lastActivityAt
-      touchFrozenPrompt(storagePaths.home, this.opts.sessionKey, this.lastActivityAt)
+    if (this._promptFreezeActive) {
+      this._promptFreezeTouchedAt = touchSessionPromptIfDue(this.opts.sessionKey, this._promptFreezeTouchedAt, this.lastActivityAt)
     }
 
     const extracted = extractNewlineDelimitedLines(this.stdoutBuf, chunk)
@@ -1343,24 +1347,13 @@ export class SubprocessRunner extends EventEmitter {
     const harness = resolveCcbHarness(this.opts.harness)
     try {
       const promptResult = await buildPromptContext({
+        opts: this.opts,
+        effectiveProvider,
         promptPolicy: this.promptPolicy,
-        agentId: this.opts.agentId,
-        sessionKey: this.opts.sessionKey,
-        persona: this.opts.persona,
-        identityCompat: this.opts.identityCompat?.assets,
-        provider: effectiveProvider === 'claude-subscription' ? 'claude-subscription' : 'ccb',
-        model: this.opts.model,
         modelSupportsVision,
         availableMcpTools: projectedMcpTools,
-        effortLevel: this.opts.effortLevel,
         repoSnapshot,
-        skillEvalExclude: this.opts.skillEvalExclude,
-        skillEvalDraft: this.opts.skillEvalDraft,
-        sessionId: this.opts.sessionId,
-        projectId: this.opts.projectId,
-        cacheLayout: usesStaticFirstPromptLayout(harness, this.opts.boxResidentCc)
-          ? 'static-first'
-          : 'legacy',
+        harness,
       })
       const finalized = await finalizeExtraPromptArtifact({
         sessionDir,

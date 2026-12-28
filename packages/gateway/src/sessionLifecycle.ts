@@ -6,7 +6,7 @@ import {
 } from './engine/engineAdapter.js'
 import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import { engineFailureJournal } from './engine/failureJournal.js'
-import { withFreshPromptPrivacy, retireRunnerPrompt } from './promptPrivacyRuntime.js'
+import { withFreshPromptPrivacy } from './engine/runnerPromptConsent.js'
 import {
   type PreheatPreparation,
   reserveUnusedPreheat,
@@ -58,17 +58,7 @@ import {
   sessionAutoStates,
 } from './session/autoCompactState.js'
 import { runPeriodicBgCommandSweep } from './sessionBgCommands.js'
-import {
-  abandonAllIdle,
-  consumeIdleReset,
-  currentIdleSource,
-  pruneIdleOps,
-  readIdleReset,
-  IdleCompactRejected,
-  clearIdleCandidate,
-  readPendingIdle,
-  writeIdleCandidate,
-} from './boxIdleCompact.js'
+import { boxIdleLifecycle } from './boxIdleRecovery.js'
 import { boxIdlePreExpiryMs, cancelIdlePreExpiry } from './engine/boxContextBudget.js'
 import { decideEngineCwd } from './engineCwd.js'
 import { type ExecutionTarget, RemoteTargetUnavailableError } from './contracts/remoteTarget.js'
@@ -98,6 +88,7 @@ const fallbackIsTempSessionKey = (sessionKey: string): boolean =>
   /^agent:[^:]+:taskboard:/.test(sessionKey)
 
 export interface SessionLifecycleHost {
+  readonly _turnServices: Pick<SessionManager['_turnServices'], 'retireRunnerPrompt'>
   _isTempSessionKey?: (sessionKey: string) => boolean
   _resolveEnginePreheatDeadlineMs?: () => number
   authorityStateRuntime?: SessionManager['authorityStateRuntime']
@@ -860,7 +851,7 @@ export async function destroySession(
     this._sessionIdToKey.delete(s.peerId)
   }
   // OCV5-755: a destroyed conversation must not inherit the old prompt snapshot.
-  retireRunnerPrompt(paths.home, sessionKey, s)
+  this._turnServices.retireRunnerPrompt(paths.home, sessionKey, s)
   clearPendingCheckpoint(sessionKey)
   clearSessionAutoCompactState(sessionKey)
   // OCV5-840 (B4): clean up ONLY artifacts and context references owned by this exact full sessionKey.
@@ -1000,14 +991,14 @@ export function scheduleIdleDrain(
         session._replacing
       )
         return
-      const source = currentIdleSource(paths.home, session.sessionKey)
+      const source = boxIdleLifecycle.currentIdleSource(paths.home, session.sessionKey)
       if (!source) return
       const outcome = await this.finishIdleUnderLock(session, source)
       if (outcome === 'deferred') armIdlePreExpiry(this, session, source)
-      again = currentIdleSource(paths.home, session.sessionKey) !== undefined
+      again = boxIdleLifecycle.currentIdleSource(paths.home, session.sessionKey) !== undefined
     } catch (err) {
       again = true
-      if (!(err instanceof IdleCompactRejected)) {
+      if (!boxIdleLifecycle.isRejected(err)) {
         log.warn('idle background drain failed', { sessionKey: session.sessionKey }, err)
       }
     } finally {
@@ -1031,7 +1022,7 @@ export async function applyIdleResetIfRequested(
   this: SessionLifecycleHost,
   session: AgentSession,
 ): Promise<void> {
-  const marker = readIdleReset(paths.home, session.sessionKey)
+  const marker = boxIdleLifecycle.readIdleReset(paths.home, session.sessionKey)
   if (!marker) return
   if (marker === 'corrupt') {
     log.error('box idle reset marker invalid; ignored', { sessionKey: session.sessionKey })
@@ -1039,14 +1030,12 @@ export async function applyIdleResetIfRequested(
   }
   if (session.runner.isRunning) await session.runner.shutdown().catch(() => {})
   const sessionKey = session.sessionKey
-  retireRunnerPrompt(paths.home, sessionKey, session)
+  this._turnServices.retireRunnerPrompt(paths.home, sessionKey, session)
   forgetResumeEntryOnHost(this, sessionKey)
   session.ccbSessionId = null
   session.runner.clearSessionId?.()
   this._saveResumeMap()
-  const abandoned = abandonAllIdle(paths.home, sessionKey)
-  consumeIdleReset(paths.home, sessionKey)
-  pruneIdleOps(paths.home, sessionKey)
+  const abandoned = boxIdleLifecycle.completeReset(paths.home, sessionKey)
   log.warn('box idle reset applied: native session replaced', { sessionKey, abandoned })
 }
 
@@ -1753,13 +1742,13 @@ function runIdlePreExpiry(
         (session._activeTurnCount ?? 0) > 0 ||
         // An external turn, reset or new native session replaced what this op would summarize.
         session.runner.nativeSessionId !== source.sessionId ||
-        currentIdleSource(paths.home, session.sessionKey)
+        boxIdleLifecycle.currentIdleSource(paths.home, session.sessionKey)
       )
         return
       session._idlePreExpirySource = undefined
       session._idlePreExpiryActive = true
       wroteCandidate = true
-      writeIdleCandidate(paths.home, {
+      boxIdleLifecycle.writeIdleCandidate(paths.home, {
         v: 1,
         sessionKey: session.sessionKey,
         sessionId: source.sessionId,
@@ -1767,10 +1756,10 @@ function runIdlePreExpiry(
         createdAt: Date.now(),
       })
       await host.finishIdleUnderLock(session, source, paths.home, 'pre_expiry')
-      outcome = readPendingIdle(paths.home, session.sessionKey) ? 'pending' : 'settled'
+      outcome = boxIdleLifecycle.hasPending(paths.home, session.sessionKey) ? 'pending' : 'settled'
     } catch (err) {
       outcome = 'failed'
-      if (!(err instanceof IdleCompactRejected)) {
+      if (!boxIdleLifecycle.isRejected(err)) {
         log.warn('box idle pre-expiry compaction failed', { sessionKey: session.sessionKey }, err)
       }
     } finally {
@@ -1779,7 +1768,7 @@ function runIdlePreExpiry(
       // refused with IDLE_HISTORY_PENDING. An op that does exist settles normally.
       if (wroteCandidate) {
         try {
-          if (!readPendingIdle(paths.home, session.sessionKey)) clearIdleCandidate(paths.home, session.sessionKey)
+          boxIdleLifecycle.clearUnclaimedCandidate(paths.home, session.sessionKey)
         } catch (err) {
           log.warn('box idle pre-expiry candidate cleanup failed', { sessionKey: session.sessionKey }, err)
         }

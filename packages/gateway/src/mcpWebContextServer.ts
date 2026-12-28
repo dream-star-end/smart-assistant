@@ -18,16 +18,14 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprot
 import {
   DEFAULT_WEB_CONTEXT_MAX_DECODED_BYTES,
   DEFAULT_WEB_CONTEXT_MAX_ENCODED_BYTES,
-  DEFAULT_WEB_CONTEXT_TIMEOUT_MS,
   HARD_WEB_CONTEXT_MAX_DECODED_BYTES,
   HARD_WEB_CONTEXT_MAX_ENCODED_BYTES,
   type WebContextKind,
   type WebContextSsrfProxyOptions,
-  detectBlockedContent,
-  fetchWebContextUrl,
   parseBoundedInt,
 } from './webContextSafety.js'
-import { checkWebContextBrowserHealth, renderWebContextUrlWithBrowser } from './webContextBrowser.js'
+import { checkWebContextBrowserHealth } from './webContextBrowser.js'
+import { readRenderedPage, readStaticPage } from './mcpWebContextRead.js'
 import { isFileBlocked } from './contracts/fileDenyList.js'
 import { MCP_WEB_CONTEXT_LIMIT_IDS, mcpWebContextLimits } from './mcpWebContextLimits.js'
 import { offloadPayloadIfOversized } from './payloadOffloadGate.js'
@@ -388,41 +386,9 @@ async function extractViaBrowser(params: {
   onBrowserPid?: (pid: number) => void
   fallbackReason?: string
 }): Promise<Record<string, unknown>> {
-  const rendered = await renderWebContextUrlWithBrowser(params.url, {
-    timeoutMs: Math.max(1_000, params.deadlineMs - Date.now()),
-    deadlineMs: params.deadlineMs,
-    maxEncodedBytes: params.maxEncodedBytes,
-    maxDecodedBytes: params.maxDecodedBytes,
-    proxyOptions: params.proxyOptions,
-    onBrowserPid: params.onBrowserPid,
-  })
-  const blockedReason = detectBlockedContent(rendered.status, rendered.body)
-  if (blockedReason) {
-    return {
-      ok: false,
-      blocked: true,
-      blocked_reason: blockedReason,
-      url: params.url,
-      final_url: rendered.finalUrl,
-      http_status: rendered.status,
-      content_type: rendered.contentType,
-      mode: params.mode,
-      rendered_via: 'browser',
-      ...(params.fallbackReason ? { fallback_reason: params.fallbackReason } : {}),
-    }
-  }
-  if (rendered.status < 200 || rendered.status >= 300) {
-    return {
-      ok: false,
-      error: `HTTP ${rendered.status}`,
-      url: params.url,
-      final_url: rendered.finalUrl,
-      http_status: rendered.status,
-      mode: params.mode,
-      rendered_via: 'browser',
-      ...(params.fallbackReason ? { fallback_reason: params.fallbackReason } : {}),
-    }
-  }
+  const page = await readRenderedPage(params.url, params)
+  if ('failure' in page) return page.failure
+  const rendered = page.response
   const remainingChildMs = params.deadlineMs - Date.now()
   if (remainingChildMs <= 0) {
     throw new Error('web-context extraction timed out before parser stage')
@@ -494,41 +460,11 @@ export async function extractUrl(args: WebContextExtractUrlArgs): Promise<Record
     })
   }
 
-  const fetched = await fetchWebContextUrl(url, {
-    timeoutMs: Math.max(1_000, Math.min(deadlineMs - Date.now(), DEFAULT_WEB_CONTEXT_TIMEOUT_MS)),
-    deadlineMs,
-    maxEncodedBytes,
-    maxDecodedBytes,
-    ...(args._browserProxyOptions?.lookup ? { lookup: args._browserProxyOptions.lookup } : {}),
-    ...(args._browserProxyOptions?.connectSocket
-      ? { connectSocket: args._browserProxyOptions.connectSocket }
-      : {}),
+  const page = await readStaticPage(url, {
+    mode, deadlineMs, maxEncodedBytes, maxDecodedBytes, proxyOptions: args._browserProxyOptions,
   })
-  const blockedReason = detectBlockedContent(fetched.status, fetched.body)
-  if (blockedReason) {
-    return {
-      ok: false,
-      blocked: true,
-      blocked_reason: blockedReason,
-      url,
-      final_url: fetched.finalUrl,
-      http_status: fetched.status,
-      content_type: fetched.contentType,
-      mode,
-      rendered_via: 'static',
-    }
-  }
-  if (fetched.status < 200 || fetched.status >= 300) {
-    return {
-      ok: false,
-      error: `HTTP ${fetched.status}`,
-      url,
-      final_url: fetched.finalUrl,
-      http_status: fetched.status,
-      mode,
-      rendered_via: 'static',
-    }
-  }
+  if ('failure' in page) return page.failure
+  const fetched = page.response
 
   const staticChildTimeout = deadlineMs - Date.now()
   if (staticChildTimeout <= 0) {

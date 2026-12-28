@@ -13,20 +13,15 @@
  *   6. governanceAndOps — 池适配器、后台调度器、leader 收口、内容审核与运行时状态
  */
 import { isProcessControlPlaneLeader } from "./configRegistry/controlPlane.js";
-import { autoMigrateSetting, baselineServerSettings, commercialBootChannel, followerGuardSettings } from "./configRegistry/bootSettings.js";
+import { autoMigrateSetting, baselineServerSettings, commercialBootChannel, followerGuardSettings, platformRoot } from "./configRegistry/bootSettings.js";
 import { randomBytes } from "node:crypto";
 import { timingSafeBufEqual, hmacSha256HexUtf8 } from "./crypto/digest.js";
 import { internalProxyListeners } from "./transport/serviceListeners.js";
-import {
-  ALLOWED_INBOUND_MODELS,
-  assertRemoteCcInteractiveRunner,
-  loadBoxBridgeMod,
-  setContentReviewAlerter,
-  setContentReviewPrefilter,
-  setHostStaticProviderKeys,
-  setLiteratureSkillProvider,
-  setModelHintProvider,
-} from "@openclaude/gateway";
+import { ALLOWED_INBOUND_MODELS } from "@openclaude/gateway/inbound-models";
+import { assertRemoteCcInteractiveRunner, loadBoxBridgeMod } from "@openclaude/gateway/box-interactive";
+import { setContentReviewAlerter, setContentReviewPrefilter } from "@openclaude/gateway/content-review";
+import { setHostStaticProviderKeys } from "@openclaude/gateway/provider-binding";
+import { setLiteratureSkillProvider, setModelHintProvider } from "@openclaude/gateway/platform-prompt";
 import { isGrokEngineModel } from "@openclaude/protocol";
 import {
   createCodexRouteContextForModel,
@@ -254,7 +249,7 @@ export async function registerCommercial(
       hmacSha256Hex: hmacSha256HexUtf8,
     }),
     createGovernanceAndOpsModule({
-      writeRecoveryMessage: createBoxReplayRecoveryWriter(process.env.OC_PLATFORM_ROOT),
+      writeRecoveryMessage: createBoxReplayRecoveryWriter(platformRoot()),
       registerV5OwnedLeaderSchedulers: (bootCtx) => {
         const leaderBundle = bootCtx.leaderBundle!;
         if (

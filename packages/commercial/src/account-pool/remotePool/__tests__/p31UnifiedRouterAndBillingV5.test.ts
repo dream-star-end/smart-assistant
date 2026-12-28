@@ -8,6 +8,7 @@
  * 3. `remoteDriverReceiptV5.ts` + `remoteDriverTurnBilling.ts` optional `TurnReceiptV5`
  *    persistence/validation & Q1 pre-upgrade row backward compatibility.
  */
+import { installMasterRemotePoolPorts } from '../../../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -44,6 +45,8 @@ import { buildExtendedRedProofArtifact, type ExtendedRedControlEntry } from '../
 import { loadRemoteDriverRegistry } from '../registry.js'
 import { doesRemoteProfileSatisfyCapabilities, selectSelfhostRemoteDriverViaUnifiedRouter } from '../remoteDriverRouterSelection.js'
 import type { LogicalModelBindingReader } from '../unifiedPlacementRouter.js'
+
+installMasterRemotePoolPorts()
 
 const OP_ID = '11111111-1111-4111-8111-111111111111'
 const RUN_ID = '22222222-2222-4222-8222-222222222222'

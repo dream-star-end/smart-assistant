@@ -14,6 +14,8 @@ const BASE_GATEWAY_SOURCE_FILES: readonly string[] = [
   'server.ts',
   'gatewayRuntimeState.ts',
   'turnSessionRuntime.ts',
+  'turnHost.ts',
+  'turnDecisions.ts',
   'routes/preAuth.ts',
   'v3LocalRelayBindings.ts',
   'routes/platform.ts',

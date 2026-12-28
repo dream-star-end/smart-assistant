@@ -178,3 +178,20 @@ export function skillEmbeddingConfigFromEnv(
     timeoutMs: 3000, // interactive path — fail fast to keyword fallback
   }
 }
+
+/** Project only the supervisor-selected personal embedding configuration.
+ * An explicit session environment is exclusive: never fill gaps from the host. */
+export function isPersonalMemoryRuntime(env: Readonly<NodeJS.ProcessEnv> = process.env): boolean {
+  return env.OC_SELFHOST_ENGINE_LOCAL_TURNS === '1'
+}
+
+export function personalMemoryEmbeddingConfig(
+  env: Readonly<NodeJS.ProcessEnv> = process.env,
+): EmbeddingProviderConfig | null {
+  if (!isPersonalMemoryRuntime(env) || env.EMBEDDING_PROVIDER !== 'gemini' ||
+    !env.EMBEDDING_API_KEY?.trim() || env.OPENCLAUDE_CORE_MEMORY_LOCAL_SEMANTIC === '0') return null
+  const cfg = configFromEnv(env)
+  if (cfg.model !== GEMINI_EMBEDDING_2_MODEL || cfg.dimensions !== GEMINI_EMBEDDING_2_DIMENSIONS ||
+    cfg.baseUrl !== GEMINI_EMBEDDING_BASE_URL) return null
+  return { ...cfg, batchSize: Math.min(cfg.batchSize ?? GEMINI_EMBEDDING_BATCH_SIZE, GEMINI_EMBEDDING_BATCH_SIZE) }
+}

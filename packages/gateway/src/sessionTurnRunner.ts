@@ -4,7 +4,6 @@
  */
 import { runnerFailureRecorder } from './engine/failureEvidence.js'
 import { readTurnWait } from './session/turnWait.js'
-import { bindAttemptObservations } from './executionObservations.js'
 import { remoteCodexBaseId, type GrokExecutionDescriptor } from '@openclaude/protocol'
 import { withinMcpCallerScope } from './callerIdentity.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
@@ -40,7 +39,7 @@ import {
   tryUniversalOverflowAutoCompact,
 } from './sessionAutoCompact.js'
 import type { SessionLifecycleHost } from './sessionLifecycle.js'
-import { beginMemoryTurnTracking } from './memoryTurnObserver.js'
+import { beginMemoryTurnTracking } from './session/turnMemory.js'
 import {
   createTurnUsageRecorder,
   mapTurnTerminalStatus,
@@ -141,6 +140,7 @@ export function isTransientContinuationSafe(
 }
 
 export interface TurnRunnerHost {
+  readonly _turnServices: Pick<SessionManager['_turnServices'], 'bindAttemptObservations'>
   getByKey: SessionManager['getByKey']
   _awaitBoundedOutputDrain: SessionManager['_awaitBoundedOutputDrain']
   _dispatchPostTerminalRuntimeEvent: SessionManager['_dispatchPostTerminalRuntimeEvent']
@@ -311,7 +311,7 @@ function buildTurnRunnerDeps(
     classifyRunError,
     isNativeEngineTransientContinuationSafe,
     isTransientContinuationSafe,
-    ...bindAttemptObservations(state, params),
+    ...host._turnServices.bindAttemptObservations(state, params),
     emptyCompletedTurnAssistantText,
     shouldFailClosedEmptyModelTurn,
     enrichContextPressure,

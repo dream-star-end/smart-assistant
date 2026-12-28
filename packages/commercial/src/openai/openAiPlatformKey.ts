@@ -16,11 +16,7 @@
  * Lookup failures mean "not configured". The key is never logged.
  */
 import { openAiFallbackReader } from "../configRegistry/integrationSettings.js";
-import {
-  apiKeyPoolHasMembers,
-  apiKeyPoolShouldQuery,
-  selectApiKey,
-} from "../account-pool/apiKeyPool.js";
+import { currentApiKeySelection, requireApiKeySelection } from "../types/platformApiKeys.js";
 
 export const OPENAI_PLATFORM_POOL_SERVICE = "platform-openai";
 export const OPENAI_LEGACY_POOL_SERVICE = "openai";
@@ -85,9 +81,10 @@ export async function selectOpenAiPlatformKey(
   sticky = "openai-platform",
   deps?: OpenAiPlatformKeyDeps,
 ): Promise<string | null> {
-  const shouldQuery = deps?.shouldQuery ?? apiKeyPoolShouldQuery;
-  const hasMembers = deps?.hasMembers ?? apiKeyPoolHasMembers;
-  const selectKey = deps?.selectKey ?? selectApiKey;
+  // No published selection means no snapshot: match the account owner's pre-prime gate.
+  const shouldQuery = deps?.shouldQuery ?? ((service) => currentApiKeySelection()?.shouldQuery(service) ?? false);
+  const hasMembers = deps?.hasMembers ?? ((service) => currentApiKeySelection()?.hasMembers(service) ?? false);
+  const selectKey = deps?.selectKey ?? ((service, key) => requireApiKeySelection().selectKey(service, key));
   const now = (deps?.now ?? Date.now)();
   const readFallback = openAiFallbackReader(deps?.env ?? undefined);
 

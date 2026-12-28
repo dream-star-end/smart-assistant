@@ -7,8 +7,8 @@
  * touches (typed from the class itself).
  */
 import type { DurableAgentGroup } from '@openclaude/protocol'
-import { buildLateDelegateContinuationArgs } from './delegateLateCompletion.js'
 import {
+  buildLateDelegateContinuationArgs,
   isValidDelegateOwnerLocator,
   lateDelegateGroupIdentity,
   type DelegateOwnerTurnLocator,

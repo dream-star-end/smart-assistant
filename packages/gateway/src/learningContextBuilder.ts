@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, resolve } from 'node:path'
-import type { GoalStateSnapshot } from '@openclaude/protocol'
+import type { GoalStateSnapshot, PromptPrivacyPolicy } from '@openclaude/protocol'
 import {
   type McpServerConfig,
   type OpenClaudeConfig,
@@ -49,11 +49,21 @@ import {
   type FrozenPromptBuild,
   type PromptFreezeInputs,
   applyPromptFreeze,
+  PROMPT_FREEZE_TOUCH_MS,
+  recordContextEvalEvent,
+  touchFrozenPrompt,
   promptFreezeInputsKey,
   recordPromptFreezeEvalEvent,
   resolvePromptFreezeMode,
 } from './promptFreeze.js'
-import { type buildPromptContext, isRegisteredAssistantOrchestrator } from './promptSlots.js'
+import {
+  bindLaunchPrompt,
+  buildPromptContext as buildPromptSlots,
+  isRegisteredAssistantOrchestrator,
+  memoryInstructionsFingerprint,
+} from './promptSlots.js'
+import type { PromptRuntime } from './engine/launchPrompt.js'
+import { probeEnvFacts } from './promptEnvProbe.js'
 import type { RepoSnapshot } from './sessionRepoWorkspace.js'
 import { buildCcbSessionSettings } from './engine/runner/spawnEnvBuilder.js'
 import {
@@ -64,6 +74,59 @@ import {
   usesStaticFirstPromptLayout,
 } from './subprocessSpawnConfig.js'
 export { buildRemoteToolLaneEnv } from './engine/runner/remoteToolContext.js'
+
+// One real runtime for process launches, even when an adapter is constructed
+// before the gateway lifecycle starts. The host link is from the same cached
+// probe as the ENV slot; the adapter still controls read-only eligibility.
+export const learningPromptRuntime: PromptRuntime & { recordContextEvalEvent: typeof recordContextEvalEvent } = {
+  async select(input, selection) {
+    return bindLaunchPrompt(await buildPromptSlots(input), selection)
+  },
+  resolveHostBin: () => probeEnvFacts().hostBin,
+  memoryInstructionsFingerprint,
+  recordContextEvalEvent,
+}
+
+export function touchSessionPromptIfDue(sessionKey: string, previous: number, now: number): number {
+  if (now - previous < PROMPT_FREEZE_TOUCH_MS) return previous
+  touchFrozenPrompt(storagePaths.home, sessionKey, now)
+  return now
+}
+
+// The selection must match the provider in the freeze key.
+function promptProvider(effectiveProvider: string | undefined) {
+  return effectiveProvider === 'claude-subscription' ? 'claude-subscription' : 'ccb'
+}
+
+export function buildPromptContext(input: {
+  opts: SubprocessRunnerOpts
+  effectiveProvider: string | undefined
+  promptPolicy: PromptPrivacyPolicy | undefined
+  modelSupportsVision: boolean | undefined
+  availableMcpTools: string[]
+  repoSnapshot: RepoSnapshot | null
+  harness: 'ccb' | 'official-cc'
+}) {
+  const { opts, effectiveProvider, promptPolicy, modelSupportsVision, availableMcpTools, repoSnapshot, harness } = input
+  return buildPromptSlots({
+    promptPolicy,
+    agentId: opts.agentId,
+    sessionKey: opts.sessionKey,
+    persona: opts.persona,
+    identityCompat: opts.identityCompat?.assets,
+    provider: promptProvider(effectiveProvider),
+    model: opts.model,
+    modelSupportsVision,
+    availableMcpTools,
+    effortLevel: opts.effortLevel,
+    repoSnapshot,
+    skillEvalExclude: opts.skillEvalExclude,
+    skillEvalDraft: opts.skillEvalDraft,
+    sessionId: opts.sessionId,
+    projectId: opts.projectId,
+    cacheLayout: usesStaticFirstPromptLayout(harness, opts.boxResidentCc) ? 'static-first' : 'legacy',
+  })
+}
 
 export interface LearningContextLogger {
   info(msg: string, meta?: Record<string, unknown>): void
@@ -374,7 +437,7 @@ export async function finalizeExtraPromptArtifact(input: {
       agentId: opts.agentId,
       model: opts.model,
       effortLevel: opts.effortLevel,
-      provider: input.effectiveProvider === 'claude-subscription' ? 'claude-subscription' : 'ccb',
+      provider: promptProvider(input.effectiveProvider),
       cacheLayout: usesStaticFirstPromptLayout(input.harness, opts.boxResidentCc)
         ? 'static-first'
         : 'legacy',

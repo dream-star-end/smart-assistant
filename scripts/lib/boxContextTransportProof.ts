@@ -14,7 +14,7 @@ export async function proveContextTransport(candidate: string, db: Db): Promise<
       "packages/commercial/src/http/proxy/testing/boxContextTransportClaim.ts")).href),
   ]);
   const media = await import(pathToFileURL(join(candidate,
-    "packages/commercial/src/http/proxy/testing/boxMediaHistoryProbe.ts")).href);
+    "packages/commercial/src/http/proxy/__tests__/boxMediaHistoryProbe.ts")).href);
   const mediaPrefix = await media.proveMediaHistoryPrefix(db);
   const integrity = await proveSessionFileIntegrity();
   const directory = await mkdtemp(join(tmpdir(), "g607-context-proof-"));

@@ -6,7 +6,7 @@ import {
   agentRemotePayloadHash,
   requiredRemoteCapabilities,
   verifyRemoteRequest,
-} from './agentRemote.js'
+} from '@openclaude/protocol/agentRemote'
 
 function request(): AgentRemoteRequest {
   const semantic = {

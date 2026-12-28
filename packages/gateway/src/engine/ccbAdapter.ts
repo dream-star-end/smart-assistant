@@ -26,7 +26,7 @@ import type { CcbMessageParser } from '../ccbMessageParser.js'
 import { isSyntheticTaskNotificationEmptyResult, type TurnResult } from '../ccbParserTypes.js'
 import { openTurnStream } from './turnStreamOwner.js'
 import { isCcbSlashCommandPrompt } from '../ccbNativeCompaction.js'
-import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from '../creditExhaustion.js'
+import { CREDIT_EXHAUSTED_DETAIL, CreditBudgetGuard } from './turnCredit.js'
 import type { ExecutionTarget } from '../remoteTarget.js'
 import {
   SubprocessRunner,

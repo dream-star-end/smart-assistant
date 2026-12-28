@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { assertMediaHistoryPrefix, mediaHistoryFixture, projectMediaHistory } from "./testing/boxMediaHistoryProbe.js";
+import { assertMediaHistoryPrefix, mediaHistoryFixture, projectMediaHistory } from "./__tests__/boxMediaHistoryProbe.js";
 import { deriveBoxContextHash } from "./boxCallFingerprint.js";
 import { compileBoxCliSyntheticTurn } from "./boxMessagesMapper.js";
 

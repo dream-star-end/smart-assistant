@@ -6,7 +6,7 @@
  * resource guard; it is not a per-turn data cap.
  */
 
-import { createHash } from 'node:crypto'
+import { evidenceBytesSha256 } from './remotePool/canonical.js'
 
 export const LOSSLESS_TURN_TAPE_VERSION = 2 as const
 /** Release/runtime capability token. Once any finalized v2 tape exists,
@@ -206,10 +206,6 @@ const LOSSLESS_RUNTIME_BATCH_MIN_RECORDS = 4
 const LOSSLESS_RUNTIME_BATCH_MAX_RECORDS = 128
 const LOSSLESS_RUNTIME_BATCH_MAX_BYTES = 512 * 1024
 
-function anchorSha256(value: Buffer | string): string {
-  return createHash('sha256').update(value).digest('hex')
-}
-
 function anchorInt(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
     ? value
@@ -257,7 +253,7 @@ function batchRuntimeAnchorCandidates(
       offset += runtime.payloadBytes.length
       return entry
     })
-    const manifestSha256 = anchorSha256(Buffer.from(JSON.stringify(manifest), 'utf8'))
+    const manifestSha256 = evidenceBytesSha256(JSON.stringify(manifest))
     const first = pending[0]!
     const last = pending.at(-1)!
     physical.push({
@@ -392,7 +388,7 @@ export function losslessBillingAnchorId(input: {
   for (const [key, group] of structured) {
     const last = group.events.at(-1)!
     candidates.push({
-      id: `${prefix}-${group.kind}-${anchorSha256(Buffer.from(key, 'utf8'))}`,
+      id: `${prefix}-${group.kind}-${evidenceBytesSha256(key)}`,
       role: group.kind,
       ts: anchorInt(last._ocObservedAt) ?? baseTs,
       eventOrdinal: anchorInt(last._ocEventOrdinal),
@@ -431,7 +427,7 @@ export function losslessBillingAnchorId(input: {
       runtime: {
         source,
         payloadBytes,
-        payloadSha256: anchorSha256(payloadBytes),
+        payloadSha256: evidenceBytesSha256(payloadBytes),
         bashTail: eventPayload?.type === 'system'
           && eventPayload.subtype === 'bash_output_tail',
       },

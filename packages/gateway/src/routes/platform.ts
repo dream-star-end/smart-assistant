@@ -31,11 +31,12 @@ import type { GatewayDeps } from '../gatewayTypes.js'
 import type { Logger } from '../logger.js'
 import type { RunLog } from '../runLog.js'
 import { RuntimeRecycleDrainCoordinator } from '../contracts/recycleCoordinator.js'
-import { OFFICE_PREVIEW_INTERNAL_ROUTES } from './officePreviewRoute.js'
-import { SWARM_COMMAND_INTERNAL_ROUTES } from './swarmCommandRoute.js'
+import type { ContainerBridgeRoutes } from '../contracts/containerRoutes.js'
+import { OFFICE_PREVIEW_INTERNAL_ROUTES, SWARM_COMMAND_INTERNAL_ROUTES } from './containerBridgeRoutes.js'
 import { type HttpRoute, predicateRoute, regexRoute } from './routeTable.js'
 
 export interface PlatformRoutesIo {
+  readonly containerBridgeRoutes: ContainerBridgeRoutes
   _delegateRunnerIdle(job: DelegateJobSnapshot): boolean
   _ensureDelegateJobStore(): DelegateJobStore
   _getAgentsConfigUserView(): Promise<AgentsConfig>

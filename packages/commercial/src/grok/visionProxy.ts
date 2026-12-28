@@ -53,15 +53,14 @@ export type {
   GrokVisionHandler, AntigravityDirectorInput, AntigravityDirectorResult,
 } from "./visionPorts.js";
 import { pickGrokAccountId, recordGrokAccountStatus } from "./accountFeedback.js";
+import { HttpError, readJsonBody } from "../transport/requestBody.js";
 import {
   ensureRequestId,
-  HttpError,
-  readJsonBody,
   REQUEST_ID_HEADER,
   sendError,
   sendJson,
   setSecurityHeaders,
-} from "../http/util.js";
+} from "../http/primitives.js";
 import { rootLogger, type Logger } from "../logging/logger.js";
 import { readDirectorMessages, readResponses, ResponsesDeltaError, ResponsesStreamError } from "./responsesStream.js";
 

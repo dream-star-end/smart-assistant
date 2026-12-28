@@ -9,6 +9,18 @@ import { join } from 'node:path'
 import { afterEach, describe, it } from 'node:test'
 import { resolveV5WebRoot } from '../webRootOverlay.js'
 
+import { resolveV5WebRoot as fromAssets } from '@openclaude/gateway/web-assets'
+
+it('shares the CLI selector and falls back if a valid pointer disappears during the read', () => {
+  assert.equal(fromAssets, resolveV5WebRoot)
+  const result = fromAssets({ releaseDist: '/original', releaseRoot: '/live', overlayRoot: '/assets' }, {
+    realpath: () => '/releases/rel-one',
+    isLink: () => true,
+    isFile: () => { throw new Error('overlay rotated') },
+  })
+  assert.deepEqual(result, { webRoot: '/original', overlay: false, reason: 'no overlay pointer at /assets/rel-one/current' })
+})
+
 const tmpDirs: string[] = []
 afterEach(() => {
   for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true })

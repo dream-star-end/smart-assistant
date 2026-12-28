@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { deriveBoxContextHash } from "../boxCallFingerprint.js";
 import { classifyBoxContinuation } from "../boxPreparedContinuation.js";
 import type { ProxyBody } from "../shared.js";
-import { assertLegacyContextClaim } from "./boxContextTransportClaim.js";
+import { assertLegacyContextClaim } from "../testing/boxContextTransportClaim.js";
 
 const { prepareRequestMediaItems, stripExcessMediaItems } = await import(new URL(
   "../../../../../../claude-code-best/src/services/api/mediaItems.ts", import.meta.url).href);

@@ -17,6 +17,8 @@
  * adding them in the admin 服务池 page.
  */
 
+import { publishApiKeySelection, type SelectedApiKey } from '../types/platformApiKeys.js'
+export type { SelectedApiKey } from '../types/platformApiKeys.js'
 import { createHash } from 'node:crypto'
 import { resolveAffinity } from './policy/affinity.js'
 import { decryptToBuffer, encrypt } from '../crypto/aead.js'
@@ -81,7 +83,21 @@ const SNAPSHOT_TTL_MS = 15_000
 let snapshot: { at: number; rows: SecretRow[] } | null = null
 let loading: Promise<SecretRow[]> | null = null
 
+// Consumers get only request-time selection; they never receive the account admin API,
+// KMS key factory, snapshot rows or a user-affinity override.
+const requestSelection = {
+  shouldQuery: apiKeyPoolShouldQuery,
+  hasMembers: apiKeyPoolHasMembers,
+  selectKey: (service: string, sticky: string) => selectApiKey(service, sticky),
+  reportOutcome: reportApiKeyOutcome,
+}
+
+export function installApiKeySelection(): void {
+  publishApiKeySelection(requestSelection)
+}
+
 async function loadSnapshot(): Promise<SecretRow[]> {
+  installApiKeySelection()
   const res = await query<SecretRow>(
     `SELECT ${MEMBER_COLUMNS}, key_enc, key_nonce FROM pool_api_keys ORDER BY service, id`,
   )
@@ -180,6 +196,7 @@ export interface ApiKeyPoolSnapshotMember {
  * production paths.
  */
 export function installApiKeyPoolSnapshotForTests(members: ApiKeyPoolSnapshotMember[]): void {
+  installApiKeySelection()
   snapshot = {
     at: Date.now(),
     rows: members.map((member) => ({
@@ -230,11 +247,6 @@ export function startApiKeyPoolCache(opts: { intervalMs?: number } = {}): { stop
 
 // ── selection ────────────────────────────────────────────────────────────────
 
-export interface SelectedApiKey {
-  service: string
-  memberId: string
-  apiKey: string
-}
 
 /**
  * Best usable key for `service`, or null when the pool has none (callers then fall

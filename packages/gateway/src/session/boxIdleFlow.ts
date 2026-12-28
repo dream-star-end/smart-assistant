@@ -1,6 +1,6 @@
 /**
  * Box idle compaction / recovery flow executed while holding `session.lock`.
- * Receives `gateway-turn` and `gateway-runtime` primitives via `BoxIdleFlowDeps`
+ * Receives journal, engine and runtime primitives via `BoxIdleFlowDeps`
  * so this submodule stays a pure DAG leaf inside `gateway-session`.
  */
 import { createHash } from 'node:crypto'

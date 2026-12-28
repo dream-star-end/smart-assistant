@@ -87,12 +87,14 @@ describe("assertFlavorIdentity fixtures", () => {
 });
 
 describe("missing manifest", () => {
+  // Resolve generation inside the fixture too: a real installation may already
+  // carry a .complete seal, in which case absence must fail closed.
   test("skips when no manifest is present", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "flavor-none-"));
     const got = assertFlavorIdentity({
       manifestPath: path.join(dir, "flavor.manifest.json"),
       hostname: "kl-mirror",
-      installRoot: "/opt/openclaude/openclaude-v5",
+      installRoot: dir,
       env: {},
       dockerenv: false,
     });
@@ -105,7 +107,7 @@ describe("missing manifest", () => {
       () => assertFlavorIdentity({
         manifestPath: path.join(dir, "flavor.manifest.json"),
         hostname: "kl-mirror",
-        installRoot: "/opt/openclaude/openclaude-v5",
+        installRoot: dir,
         env: { OC_FLAVOR_GUARD_REQUIRED: "1" },
         required: true,
         dockerenv: false,

@@ -122,6 +122,27 @@ export interface MuxTransport {
   off?(event: "message" | "close" | "error", cb: (...args: unknown[]) => void): void;
 }
 
+/** The mux owns framing and transport lifecycle; registration owns admission and generation checks. */
+export function asDesktopMuxTransport(ws: WebSocket): MuxTransport {
+  return {
+    send(data) {
+      if (ws.readyState === WebSocket.OPEN) ws.send(data, { binary: true });
+    },
+    close(code, reason) {
+      try { ws.close(code, reason); } catch { return; }
+    },
+    terminate() {
+      try { ws.terminate(); } catch { return; }
+    },
+    on(event, cb) {
+      ws.on(event, cb);
+    },
+    off(event, cb) {
+      ws.off(event, cb);
+    },
+  };
+}
+
 export interface OpenHttpRequest {
   method: string;
   path: string;

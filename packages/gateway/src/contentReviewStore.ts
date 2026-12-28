@@ -374,6 +374,20 @@ export function getContentReviewStore(env: NodeJS.ProcessEnv = reviewStoreSettin
   return singleton
 }
 
+// Neither the model reviewer nor the admin HTTP handlers own the database
+// lifetime. Resolve at call time so a path rotation never leaves a stale handle.
+export const reviewIntake = Object.freeze({
+  insert: (row: NewContentReview) => getContentReviewStore().insert(row),
+  isBanned: (userId: string, sessionKey: string) => getContentReviewStore().isBanned(userId, sessionKey),
+  markAlerted: (id: number) => getContentReviewStore().markAlerted(id),
+})
+
+export const reviewAdministration = Object.freeze({
+  list: (limit: number) => getContentReviewStore().list(limit),
+  get: (id: number) => getContentReviewStore().get(id),
+  markNotified: (id: number) => getContentReviewStore().markNotified(id),
+})
+
 export function setContentReviewStoreForTests(store: ContentReviewStore | null): void {
   if (store === null) {
     testOverride = false

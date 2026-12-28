@@ -41,6 +41,7 @@ import {
   type RemoteLaneRuntimePort,
   type RemotePoolSshMuxPort,
   createRemoteLaneRuntime,
+  remoteLaneStopProofs,
 } from '@openclaude/gateway/cc5-container-runtime'
 import {
   type Cc5PolicyEnvironment,
@@ -69,6 +70,7 @@ import {
   type SharedLanePlacementRequest,
   type SharedLaneSelectionRequest,
 } from '../account-pool/remotePool/sharedLanePlacementRuntime.js'
+import { recoveryPort } from '../account-pool/remotePool/masterPorts.js'
 import { createRemoteRelayPeerClient } from '../agent-sandbox/remoteRelayClient.js'
 import { makeLoadUserModelAuthz } from '../auth/userModelAuthz.js'
 import { configureModelAvailability } from '../billing/modelAvailability.js'
@@ -761,6 +763,8 @@ export async function resolveRemoteRelayDriverV4Selection(
 }
 
 export function createRemoteRelayPlaceHook(deps: SharedLanePlacementDeps) {
+  // This process never runs the master bootstrap. Both retry paths need stop proofs.
+  recoveryPort.install(remoteLaneStopProofs)
   return (request: SharedLanePlacementRequest) =>
     placeSelfhostRemoteLaneWithRetry(request, {
       ...deps,

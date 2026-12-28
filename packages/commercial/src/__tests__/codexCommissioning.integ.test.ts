@@ -1,4 +1,5 @@
 /** Real octest PG admission/CAS and settlement. No production DB or node is contacted. */
+import { installMasterRemotePoolPorts } from '../bootstrap/remotePoolBindings.js'
 import assert from 'node:assert/strict'
 import { before,after,test } from 'node:test'
 import { Pool } from 'pg'
@@ -19,6 +20,8 @@ import { bindAuthorityTurnDispatch } from '../billing/verificationSponsorship.js
 import { createLogger } from '../logging/logger.js'
 import Redis from 'ioredis'
 import { wrapIoredisForPreCheck } from '../billing/preCheck.js'
+installMasterRemotePoolPorts()
+
 const url=process.env.TEST_DATABASE_URL
 assert.ok(url&&new URL(url).pathname.endsWith('_test'),'explicit isolated TEST_DATABASE_URL required')
 const pool=new Pool({connectionString:url,max:8,connectionTimeoutMillis:2000})

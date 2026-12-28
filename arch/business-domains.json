@@ -67,7 +67,8 @@
         "packages/web-react/src/components/ui/WorkspacePageShell.test.tsx",
         "packages/web-react/src/components/mathDelimiters.test.tsx",
         "packages/web-react/src/lib/ui/statusTone.test.ts",
-        "packages/web-react/src/test/designTokens.test.ts"
+        "packages/web-react/src/test/designTokens.test.ts",
+        "packages/web-react/src/lib/ui/errorText.test.ts"
       ],
       "targets": [
         "web"
@@ -654,7 +655,8 @@
         "packages/gateway/src/__tests__/showcaseFrameHeaders.test.ts",
         "packages/gateway/src/__tests__/staticAssetsPool.test.ts",
         "packages/gateway/src/__tests__/webRootOverlay.test.ts",
-        "packages/commercial/src/__tests__/w2MediaCasR2Closure.test.ts"
+        "packages/commercial/src/__tests__/w2MediaCasR2Closure.test.ts",
+        "packages/gateway/src/__tests__/containerBridgeRuntime.test.ts"
       ],
       "targets": [
         "Gateway HTTP/WS 服务",
@@ -674,7 +676,8 @@
       "id": "gate-turn-dispatch-queue",
       "title": "对话轮次调度、消息排队与空闲恢复",
       "modules": [
-        "gateway-turn"
+        "gateway-turn",
+        "gateway-idle-state"
       ],
       "journey": "用户连续发送消息或进入空闲等待 → inboundDispatch 与 promptQueueCoordinator 按序排队并经 turnAuthorityRuntime 分配权威轮次 → boxIdleCompact/boxIdleRecovery 处理空闲压缩、空轮次兜底与终止态结算，前端收到有序输出帧与用量统计",
       "expect": "并发输入严格串行不串话、空完成轮次有明确兜底、空闲回收与恢复后对话可继续推进且无重复回放",
@@ -723,7 +726,10 @@
         "packages/gateway/src/__tests__/projectAssetOutputVersions.test.ts",
         "packages/gateway/src/__tests__/projectAssetOutputsMaster.test.ts",
         "packages/gateway/src/__tests__/runContextPersist.test.ts",
-        "packages/gateway/src/__tests__/projectContextPreview.test.ts"
+        "packages/gateway/src/__tests__/projectContextPreview.test.ts",
+        "packages/gateway/src/__tests__/ocv5940GatewayFixes.test.ts",
+        "packages/gateway/src/__tests__/p0SessionStateHardening.test.ts",
+        "packages/gateway/src/__tests__/sessionMemoryGuard.test.ts"
       ],
       "targets": [
         "Gateway 会话管理器",
@@ -748,7 +754,8 @@
         "gateway-box-bundle",
         "native-turn-wire-records",
         "gateway-terminal-process",
-        "remote-controller-process"
+        "remote-controller-process",
+        "gateway-engine-artifacts"
       ],
       "journey": "调度层将轮次下发至 CCB / Antigravity / Codex / Cursor 等引擎适配器 → 启动或复用常驻子进程并挂载死锁守卫与流协议解析 → 向网关输出标准化的思考、文本、工具事件与用量回执",
       "expect": "各引擎适配器均可按统一事件协议产出流式响应，遇死锁或计划关闭时可安全回收进程而不拖垮网关",
@@ -781,7 +788,9 @@
         "packages/gateway/src/__tests__/swarmWaitGeneration.test.ts",
         "packages/gateway/src/__tests__/controllerFraming.test.ts",
         "packages/gateway/src/__tests__/internalOfficeAndSwarmRoutes.test.ts",
-        "packages/gateway/src/remotePool/desktopComputer.test.ts"
+        "packages/gateway/src/remotePool/desktopComputer.test.ts",
+        "packages/gateway/src/engine/__tests__/turnCredit.test.ts",
+        "packages/gateway/src/engine/__tests__/launchPrompt.test.ts"
       ],
       "targets": [
         "Gateway 引擎适配层",
@@ -803,7 +812,10 @@
       "modules": [
         "gateway-runtime",
         "gateway-wire-io",
-        "gateway-relay-tracing"
+        "gateway-relay-tracing",
+        "gateway-web-assets",
+        "gateway-build-workflow",
+        "gateway-review-persistence"
       ],
       "journey": "Agent 触发工具调用、圆桌讨论、自主助理编排或远程执行泳道 → execEnv（动作策略/能力令牌/COW 沙箱/凭证代理）、roundtable、assistant、remotePool、inferencePool 与 storageSeam 协同调度 → 在隔离边界内完成执行并回传可审计收据与胶囊状态",
       "expect": "高危工具受动作策略与沙箱隔离约束、圆桌与远程泳道可独立启停并保持状态一致性、凭证代理不向子进程泄漏明文密钥",
@@ -902,7 +914,9 @@
       "id": "gate-permissions-askuser-guard",
       "title": "交互式用户确认、路径 ACL 与桥接白名单门控",
       "modules": [
-        "gateway-permissions"
+        "gateway-permissions",
+        "gateway-bridge-policy",
+        "gateway-ultra-decision"
       ],
       "journey": "Agent 发起敏感文件读写、内部桥接调用或需用户拍板的交互提问 → pathAcl/gatewayFilePolicy/bridgeApiAllowlist 执行边界拦截，askUserWaiter 与 detachedAskUser 挂起并在客户端断连时持久化待决问题 → 用户确认或拒绝后恢复执行或阻断操作",
       "expect": "未授权路径与非白名单桥接 API 被严格拦截，用户确认卡在断线重连后仍可正常提交并精确结算等待者",
@@ -1023,7 +1037,8 @@
       "title": "轮次记忆观测与 Auto-Dream 自动沉淀整理",
       "modules": [
         "gateway-memory",
-        "gateway-autodream"
+        "gateway-autodream",
+        "gateway-turn-memory-journal"
       ],
       "journey": "对话轮次结束触发 memoryTurnObserver 快照比对与策略租约校验 → 上报记忆使用证据并桥接至 Auto-Dream 调度器 → autoDream 与语义合并器在限额与卫生策略下自动去重、沉淀并整理 L1/L2 长期记忆",
       "expect": "长期记忆变动可准确观测归因（含共享软链目录识别），Auto-Dream 按节流策略静默整理且不破坏核心记忆索引",
@@ -1034,7 +1049,8 @@
         "packages/gateway/src/__tests__/memoryUsageReporter.test.ts",
         "packages/gateway/src/__tests__/autoDream.test.ts",
         "packages/gateway/src/__tests__/autoDreamL1L2Hygiene.test.ts",
-        "packages/gateway/src/__tests__/ocp07MemoryBridge.test.ts"
+        "packages/gateway/src/__tests__/ocp07MemoryBridge.test.ts",
+        "packages/gateway/src/__tests__/sessionTurnMemory.test.ts"
       ],
       "targets": [
         "Gateway 记忆观测器与 Auto-Dream 服务",
@@ -1470,7 +1486,8 @@
         "storage-marketplace-http",
         "storage-sync-binding",
         "storage-session-read",
-        "storage-private-records"
+        "storage-private-records",
+        "storage-session-file"
       ],
       "journey": "网关与工具层读写会话时间线、FTS 中文检索、记忆归档、产物库、技能文件或权威代际状态 → storage 通过事务锁、代际编码、Outbox 与损坏探测（probeSessionsDbCorrupt）执行原子落盘 → 重启后状态可完整恢复且无并发写撕裂",
       "expect": "SQLite 会话/记忆与文件系统技能/产物库保持事务一致性，中文 FTS 检索准确，权威代际锁防并发覆盖，库损坏可被及时探测隔离",
@@ -1505,7 +1522,8 @@
         "kernel",
         "protocol",
         "plugin-sdk",
-        "node-log-timing"
+        "node-log-timing",
+        "protocol-node-assertions"
       ],
       "journey": "Gateway、商业版服务端、客户端与第三方渠道插件共同依赖 kernel（错误/脱敏/追踪/限额注册表）、protocol（帧 Schema、HTTP/OCP/exec-env/remotePool/storage-seam 契约）与 plugin-sdk（Channel/Provider/Automation/Capability 接口）→ 跨端消息编解码、敏感信息脱敏与插件契约保持单一权威口径",
       "expect": "协议帧与契约 Schema 保持向后兼容，敏感字段统一脱敏不外泄，插件 SDK 稳定支撑渠道与能力扩展而无协议漂移",
@@ -1518,7 +1536,10 @@
         "packages/protocol/src/__tests__/ocpContracts.test.ts",
         "packages/protocol/src/__tests__/remotePoolContract.test.ts",
         "packages/gateway/src/__tests__/contextObservationFrames.test.ts",
-        "packages/protocol/src/__tests__/modelHistory.test.ts"
+        "packages/protocol/src/__tests__/modelHistory.test.ts",
+        "packages/protocol/src/__tests__/containerPreview.test.ts",
+        "packages/protocol/src/__tests__/liveBrowser.test.ts",
+        "packages/protocol/src/agentRemote.test.ts"
       ],
       "targets": [
         "packages/kernel 公共内核",
@@ -1554,7 +1575,8 @@
         "packages/commercial/src/__tests__/httpAdmissionOrder.test.ts",
         "packages/commercial/src/__tests__/orgBillingControls.integ.test.ts",
         "packages/commercial/src/__tests__/orgBillingAuditAndLowBalance.unit.test.ts",
-        "packages/commercial/src/__tests__/autoDreamEntitlement.test.ts"
+        "packages/commercial/src/__tests__/autoDreamEntitlement.test.ts",
+        "packages/commercial/src/__tests__/refreshClientIp.test.ts"
       ],
       "targets": [
         "Web 工作台",
@@ -1692,7 +1714,11 @@
         "packages/commercial/src/__tests__/modelAdmissionBoundary.test.ts",
         "packages/commercial/src/__tests__/internalDelegateAntigravityRoute.test.ts",
         "packages/commercial/src/__tests__/antigravityModelCooldown.test.ts",
-        "packages/commercial/src/__tests__/antigravityOAuthRetryAndLogging.test.ts"
+        "packages/commercial/src/__tests__/antigravityOAuthRetryAndLogging.test.ts",
+        "packages/commercial/src/__tests__/cursorExternalApiBilling.integ.test.ts",
+        "packages/commercial/src/__tests__/remoteDriverR11Wiring.integ.test.ts",
+        "packages/commercial/src/http/proxy/boxMediaHistory.test.ts",
+        "packages/commercial/src/__tests__/providerOperations.test.ts"
       ],
       "targets": [
         "Commercial Egress/Proxy",
@@ -1728,7 +1754,9 @@
         "packages/commercial/src/__tests__/modelCatalogPublication.test.ts",
         "packages/commercial/src/__tests__/modelCatalog.test.ts",
         "packages/commercial/src/__tests__/modelAuthorityDbGuards.integ.test.ts",
-        "packages/commercial/src/__tests__/boxGptWebCommercial.test.ts"
+        "packages/commercial/src/__tests__/boxGptWebCommercial.test.ts",
+        "packages/commercial/src/__tests__/settleUsageConcurrent.integ.test.ts",
+        "packages/commercial/src/__tests__/minimaxVoices.integ.test.ts"
       ],
       "targets": [
         "Web 模型选择器与账单页",
@@ -2090,7 +2118,8 @@
         "config-sync",
         "audit-write",
         "app-account-administration",
-        "app-ops-alerts"
+        "app-ops-alerts",
+        "app-model-administration"
       ],
       "journey": "运维管理员执行账号/定价/容器管理、部署自愈与告警规则配置 → 管理域落库审计并通过 PG LISTEN/NOTIFY 配置总线推送至 Master 与 Egress → 变更跨进程实时生效并支持回滚预览",
       "expect": "管理端诊断统计、告警投递与配置热同步一致可靠，每次高风险运维写操作均产生可检索审计记录",
@@ -2101,7 +2130,8 @@
         "packages/commercial/src/__tests__/opsMonitorConditionContract.test.ts",
         "packages/commercial/src/admin/__tests__/configSyncBus.unit.test.ts",
         "packages/commercial/src/admin/__tests__/systemSettingsRollbackPreview.unit.test.ts",
-        "packages/commercial/src/__tests__/alertRules.test.ts"
+        "packages/commercial/src/__tests__/alertRules.test.ts",
+        "packages/commercial/src/__tests__/modelCatalogCommit.test.ts"
       ],
       "targets": [
         "Web 管理后台",
@@ -2150,7 +2180,8 @@
         "platform-ratelimit",
         "platform-net",
         "commercial-request-digest",
-        "canonical-json-record"
+        "canonical-json-record",
+        "project-migration-ports"
       ],
       "journey": "上层服务发起数据库读写、JWT/AEAD/设备签名校验、频控判定及容器网络/端口分配 → PG 连接池与监听枢纽、统一密码学原语、Redis/PG 降级限流与运行态通道解析 → 支撑全链路高可靠持久化与安全防线",
       "expect": "PG 连接异常具备客户端错误守卫且会话后端稳定，JWT 与 AEAD 加解密及限流降级行为可预测，宿主机端口与容器网络解析无冲突",
@@ -2223,7 +2254,8 @@
         "commercial-upstream-wire",
         "commercial-pinned-sockets",
         "service-transfer-limits",
-        "platform-envelope-signals"
+        "platform-envelope-signals",
+        "platform-request-origin"
       ],
       "journey": "跨进程 HTTP 请求与后台任务运行 → 注入请求 ID/安全头/出口追踪头、构建平台提示信封、输出结构化日志与运行态遥测事件并共享基础类型声明 → 全链路可观测、可脱敏且信封语义一致",
       "expect": "出口追踪头与安全响应头统一注入，日志遵循 kernel 级别与数据安全脱敏规范，平台信封按环境与能力准确组装",

@@ -20,6 +20,7 @@
  *   强制运行,本地无 PG 时自动 skip。
  */
 
+import { installMiniMaxWallet } from "../billing/miniMaxWallet.js";
 import { describe, test, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -85,6 +86,7 @@ async function probe(): Promise<boolean> {
 }
 
 before(async () => {
+  installMiniMaxWallet();
   pgAvailable = await probe();
   if (!pgAvailable) {
     if (REQUIRE_TEST_DB) {

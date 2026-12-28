@@ -150,6 +150,17 @@ export function isIntegerSchema(value: unknown, expected: number): boolean {
   return typeof value === "number" && Number.isInteger(value) && value === expected;
 }
 
+/** Limit ambient reads to the identity proof. Caller-supplied signals remain authoritative. */
+function flavorEnvironment(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return {
+    OC_SELFHOST_ENGINE_LOCAL_TURNS: env.OC_SELFHOST_ENGINE_LOCAL_TURNS,
+    SELFHOST_CURSOR_EGRESS: env.SELFHOST_CURSOR_EGRESS,
+    OC_SELFHOST_CURSOR_EGRESS: env.OC_SELFHOST_CURSOR_EGRESS,
+    PGOPTIONS: env.PGOPTIONS,
+    DATABASE_URL: env.DATABASE_URL,
+  };
+}
+
 function envExact(env: NodeJS.ProcessEnv, key: string, want: string): boolean {
   return env[key] === want;
 }
@@ -322,7 +333,7 @@ function hostnameAllowed(hostname: string, expectedHosts: string[]): boolean {
 }
 
 export function resolveFlavorIdentity(signals: FlavorSignals = {}): FlavorIdentity {
-  const env = signals.env ?? process.env;
+  const env = signals.env ?? flavorEnvironment();
   const effector = signals.effectorPath
     ?? path.dirname(fileURLToPath(import.meta.url));
   const releaseRoot = findReleaseRoot(signals.installRoot ?? effector);
@@ -423,7 +434,7 @@ export function assertAllows(effect: FlavorEffect, signals: FlavorSignals = {}):
     throw new FlavorIdentityError(`effect ${effect} is forbidden for flavor=${identity.flavor} (deployEnv=${effectiveEnv})`);
   }
   if (effect === "selfhost-cursor-egress" || effect === "dogfood-cursor-egress") {
-    const env = signals.env ?? process.env;
+    const env = signals.env ?? flavorEnvironment();
     const want = loadFlavorRules().egressFlagExact;
     if (env.SELFHOST_CURSOR_EGRESS !== want && env.OC_SELFHOST_CURSOR_EGRESS !== want) {
       throw new FlavorIdentityError(`${effect} requires SELFHOST_CURSOR_EGRESS=${want}`);
@@ -436,8 +447,7 @@ export async function assertFlavorForMigrate(
   signals: FlavorSignals = {},
   querySession?: () => Promise<{ dbName: string; dbProfile: string }>,
 ): Promise<FlavorIdentity> {
-  const env = signals.env ?? process.env;
-  const identity = assertFlavorIdentity({ ...signals, env });
+  const identity = assertFlavorIdentity(signals);
   if (identity.status === "skipped") return identity;
   let dbName = signals.dbName ?? null;
   let dbProfile = signals.dbProfile ?? null;

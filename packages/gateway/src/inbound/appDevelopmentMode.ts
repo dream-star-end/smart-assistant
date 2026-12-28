@@ -1,7 +1,6 @@
 import { parseBuildMode, type BuildMode } from '@openclaude/protocol'
-import { sameAssistantUserId } from '../assistant/operations.js'
-import { isEngineLocalTurnExempt } from '../modelAuthority.js'
-import { runtimeConfigClient } from '../runtimeConfigClient.js'
+import { sameAssistantUserId } from '../contracts/assistantIdentity.js'
+import { containerOwnerSetting, isEngineLocalTurnExempt } from '../gatewayRuntimeSettings.js'
 import type { TurnUserInput } from '../session/types.js'
 import { buildModeContext } from './buildModeContext.js'
 import { loadBuildModeSkills } from './buildModeSkills.js'
@@ -56,7 +55,9 @@ export async function withBuildModeWorkflow(input: TurnUserInput, turn: BuildTur
   const { mode, local, readOnly } = turn
   // The local owner can have a numeric, JWT-prefixed or single-tenant bridge
   // identity. The repo/session ID used for path isolation is NOT a user ID.
-  const uid = runtimeConfigClient.getLaunchSetting('OC_USER_ID')
+  // Resolve the raw launch owner on every turn; never capture an identity
+  // in the reloadable generation or consult the model/assistant registries.
+  const uid = containerOwnerSetting()
   const projectPreview = mode === 'app' && local && !readOnly && isEngineLocalTurnExempt() &&
     uid === '3' && sameAssistantUserId(turn.userId, uid, uid)
   const [skills, context] = await Promise.all([

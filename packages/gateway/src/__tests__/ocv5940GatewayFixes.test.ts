@@ -43,6 +43,7 @@ import {
 import { clearPendingCheckpoint, peekPendingCheckpoint } from '../sessionCheckpointStore.js'
 import { type SessionLifecycleHost, compactSession } from '../sessionLifecycle.js'
 import type { AgentSession } from '../sessionManager.js'
+import { residentTurnServices } from '../residentTurnServices.js'
 import { type TurnRunnerHost, _runOneTurn } from '../sessionTurnRunner.js'
 import type { SubprocessRunner } from '../subprocessRunner.js'
 import {
@@ -334,6 +335,7 @@ describe('OCV5-940 Bug 2 — empty cross-engine CCB compaction & _internalCompac
       getByKey: () => session,
       interrupt: () => false,
       shouldClassifyExitAsServiceRestart: () => false,
+      _turnServices: residentTurnServices,
     } as unknown as TurnRunnerHost
 
     // Simulate CCB returning 0-token empty result for `/compact` (exact `t18` shape from prod)

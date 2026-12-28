@@ -61,8 +61,22 @@ function serializeCanonical(value: unknown): string {
   return JSON.stringify(value) ?? 'null'
 }
 
+/**
+ * Shared wire evidence: UTF-8 text or exact bytes, optionally followed by a raw
+ * frame body. No normalization, delimiter, base64 decoding or JSON conversion.
+ * Callers own the domain prefix and serialization; binary bodies stay streamed.
+ * @internal
+ */
+export function evidenceBytesSha256(value: string | Uint8Array, body?: Uint8Array): string {
+  const hash = createHash('sha256')
+  if (typeof value === 'string') hash.update(value, 'utf8')
+  else hash.update(value)
+  if (body !== undefined) hash.update(body)
+  return hash.digest('hex')
+}
+
 export function remoteCanonicalSha256(value: unknown): string {
-  return createHash('sha256').update(remoteCanonicalJson(value), 'utf8').digest('hex')
+  return evidenceBytesSha256(remoteCanonicalJson(value))
 }
 
 export interface RemoteRawFrameSample {
@@ -92,7 +106,7 @@ export function advanceRawEvidenceDigest(
   const bytes =
     typeof sample.rawBytes === 'string' ? Buffer.from(sample.rawBytes, 'utf8') : Buffer.from(sample.rawBytes)
   const header = Buffer.from(`${previousDigest}:${sample.channel}:${sample.seq}:${bytes.byteLength}:`, 'utf8')
-  return createHash('sha256').update(header).update(bytes).digest('hex')
+  return evidenceBytesSha256(header, bytes)
 }
 
 export function computeRawEvidenceDigest(samples: readonly RemoteRawFrameSample[]): string {
@@ -138,7 +152,7 @@ export const REMOTE_CANONICAL_GOLDEN_VECTORS: readonly CanonicalGoldenVector[] =
   RAW_VECTORS.map((entry) =>
     Object.freeze({
       ...entry,
-      sha256: createHash('sha256').update(entry.canonical, 'utf8').digest('hex'),
+      sha256: evidenceBytesSha256(entry.canonical),
     }),
   ),
 )

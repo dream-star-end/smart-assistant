@@ -34,6 +34,7 @@ import { rootLogger } from "../../logging/logger.js";
 import { createPaymentGatewayFromConfig } from "../../payment/gateway.js";
 import { createDualMasterLeadership } from "../leaderBundleBootstrap.js";
 import type { CommercialBootstrapModule } from "../moduleRegistry.js";
+import { installMasterProviderOperations } from "../providerOperations.js";
 import { installPgSessionsRuntimeDeps } from "../pgSessionsRuntimeDeps.js";
 import {
   recordRecoveryJobTerminalFriction,
@@ -107,13 +108,18 @@ export async function runAutoMigrationsIfEnabled(args: {
   return autoMigrateEffective;
 }
 
+function installMasterStoragePorts(): void {
+  installOrgLedgerPort();
+  installPgSessionsRuntimeDeps();
+  installMasterProviderOperations();
+}
+
 export function createStorageAndBillingModule(): CommercialBootstrapModule<CommercialBootstrapContext> {
   return {
     name: "storageAndBilling",
     async register(ctx) {
       const { cfg, env, runtimeChannel, flavorIdentity, trackScheduler } = ctx;
-      installOrgLedgerPort();
-      installPgSessionsRuntimeDeps();
+      installMasterStoragePorts();
 
       if (runtimeChannel === "v5") {
         const decision = await resolveSessionsStoreAuthority({ pool: getPool() });

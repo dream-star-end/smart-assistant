@@ -15,7 +15,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import protobuf from "protobufjs";
-import { CursorSandRelay } from "@openclaude/gateway";
+import { CursorSandRelay } from "@openclaude/gateway/cursor-sand";
 import { createPool } from "../../db/index.js";
 import { query } from "../../db/queries.js";
 import type { AccountRow, CursorTokenSnapshot } from "../../account-pool/store.js";

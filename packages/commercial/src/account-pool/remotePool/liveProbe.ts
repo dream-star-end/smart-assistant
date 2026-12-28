@@ -11,12 +11,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RemoteCcTarget } from '@openclaude/gateway/cc5-container-runtime'
-import {
-  DriverWorkerClient,
-  RemotePoolProbeHost,
-  type RemotePoolProbeOutput,
-  type RemotePoolProbeSpec,
-} from '@openclaude/gateway/remote-pool'
+import type { RemotePoolProbeOutput, RemotePoolProbeSpec } from '@openclaude/gateway/remote-pool'
+import { probePort } from './masterPorts.js'
 import type { RemoteProbeSnapshot } from '@openclaude/protocol'
 import type { Pool } from 'pg'
 import { remoteNodeExecKeyDir } from '../remoteBrainPool.js'
@@ -76,6 +72,17 @@ export interface ExecuteLiveRemoteDriverProbeResult {
   readonly snapshot: RemoteProbeSnapshot
   readonly matchedVerifiedFingerprint: boolean
   readonly nonBlobDriverContext: Record<string, unknown>
+}
+
+function preparePolicySampleRoots(policyTempDir: string) {
+  const sampleRoot = join(policyTempDir, 'run-policy-sample')
+  const codexHome = join(policyTempDir, 'codex-home')
+  const systemCodexRoot = join(policyTempDir, 'etc-codex')
+  mkdirSync(join(sampleRoot, 'cwd'), { recursive: true })
+  mkdirSync(codexHome, { recursive: true })
+  mkdirSync(systemCodexRoot, { recursive: true })
+  writeFileSync(join(codexHome, 'auth.json'), '{}')
+  return { sampleRoot, codexHome, systemCodexRoot }
 }
 
 export async function executeLiveRemoteDriverProbe(
@@ -175,7 +182,7 @@ export async function executeLiveRemoteDriverProbe(
 
   const probeHost = options.probeHostFactory
     ? options.probeHostFactory(sshTarget, probeSpec)
-    : RemotePoolProbeHost.forSshTarget(sshTarget, probeSpec)
+    : probePort.get().probeHost(sshTarget, probeSpec)
   const probed = await probeHost.probe(probeContext)
   need(probed.snapshot.driverId === reg.driverId, 'REMOTE_PROBE_DRIVER_MISMATCH')
   need(probed.driverDigest === reg.driverDigest, 'REMOTE_PROBE_DRIVER_DIGEST_MISMATCH')
@@ -189,19 +196,13 @@ export async function executeLiveRemoteDriverProbe(
     ...(input.driverContext ?? {}),
   }
 
+  const { DriverWorkerClient } = probePort.get()
   const policyTempDir = mkdtempSync(join(tmpdir(), 'oc-r11-probe-policy-'))
   const worker = new DriverWorkerClient(
     input.registryPath ? { registryPath: input.registryPath } : {},
   )
   try {
-    const sampleRoot = join(policyTempDir, 'run-policy-sample')
-    const codexHome = join(policyTempDir, 'codex-home')
-    const systemCodexRoot = join(policyTempDir, 'etc-codex')
-    mkdirSync(join(sampleRoot, 'cwd'), { recursive: true })
-    mkdirSync(codexHome, { recursive: true })
-    mkdirSync(systemCodexRoot, { recursive: true })
-    writeFileSync(join(codexHome, 'auth.json'), '{}')
-
+    const { sampleRoot, codexHome, systemCodexRoot } = preparePolicySampleRoots(policyTempDir)
     const sampleModel = probed.snapshot.models[0]!.upstreamModelId
     const policySampleCtx: Record<string, unknown> = {
       ...nonBlobDriverContext,

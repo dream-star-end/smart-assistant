@@ -48,7 +48,8 @@ import { createLogger } from './logger.js'
 import { issueDelegateContextToken } from './callerIdentity.js'
 import { modelHintAppliedTotal } from './metrics.js'
 import { PLATFORM_MCP_TOOL_NAMES } from './contracts/platformToolNames.js'
-import { bindLaunchPrompt, buildPromptContext, type IntelligentUiApplied } from './promptSlots.js'
+import type { IntelligentUiApplied } from './promptSlots.js'
+import { launchPrompts } from './subprocessRunner.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { ADVISOR_READ_ONLY_MCP_TOOLS, ASSISTANT_ORCHESTRATOR_ALLOWED_MCP_TOOLS, isAdvisorReadOnlyMcpTool } from '@openclaude/protocol'
 import { buildAdvisorReadOnlyArgs } from './engine/codexAdvisorReadOnly.js'
@@ -406,40 +407,19 @@ export async function buildCodexLaunchOverrides(
   const cacheLayout = 'static-first' as const
   let collaborationIndex: CodexLaunchOverrides['collaborationIndex']
   const catalog: RecallCatalog = { skills: [], directory: '' }
-  const fresh = await buildPromptContext({
-    ...(progressive ? {
-      cacheLayout,
-      deferCollaborators: (content: string) => {
-        catalog.directory = ctx.gatewayToken ? content.replaceAll(ctx.gatewayToken, '') : content
-        collaborationIndex = { file: resolve(ctx.sessionDir, 'collaborators.md'), content: catalog.directory }
-      },
-      deferSkills: (skills: RecallCatalog['skills']) => {
-        catalog.skills = skills
-      },
-    } : {}),
-    promptPolicy: ctx.promptPolicy,
-    agentId: ctx.agentId,
-    ...(ctx.sessionKey ? { sessionKey: ctx.sessionKey } : {}),
-    persona: ctx.persona,
-    identityCompat: ctx.identityCompat?.assets,
-    provider: ctx.provider,
-    model: ctx.model,
-    effortLevel: ctx.effortLevel,
-    // Phase 5:repo binding 信息透传给 REPO slot。SubprocessRunner 已通过
-    // buildLearningContext(repoSnapshot) → buildPromptContext 走通,这里给两个
-    // codex 路径补齐,让 codex 子进程也看到 REPO slot(系统提示里的仓库元信息)。
-    repoSnapshot: ctx.repoSnapshot ?? undefined,
-    availableMcpTools,
-    sessionId: ctx.sessionId,
-    projectId: ctx.projectId,
-    frozenProjectContext: ctx.frozenProjectContext,
-  })
-  const { platform: platformResult, preamble, persistRunContextSnapshot } = bindLaunchPrompt(fresh, {
+  const { platform: platformResult, preamble, instructionsContent, persistRunContextSnapshot } = await launchPrompts.codex({
     ctx, cacheLayout, progressive, assistantOrchestrator, availableMcpTools,
     fallbackPreamble: CODEX_PREAMBLE,
     onFreezeError: () => overridesLog.warn('codex prompt freeze unavailable; using fresh prompt'),
+  }, {
+    deferCollaborators: (content: string) => {
+      catalog.directory = ctx.gatewayToken ? content.replaceAll(ctx.gatewayToken, '') : content
+      collaborationIndex = { file: resolve(ctx.sessionDir, 'collaborators.md'), content: catalog.directory }
+    },
+    deferSkills: (skills: RecallCatalog['skills']) => {
+      catalog.skills = skills
+    },
   })
-  const instructionsContent = preamble + platformResult.content
   await persistRunContextSnapshot({
     descriptor: ctx.runContext,
     cwd: ctx.cwd ?? ctx.repoSnapshot?.workspaceDir ?? null,

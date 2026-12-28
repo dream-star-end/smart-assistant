@@ -55,13 +55,17 @@ export interface SignedCcbCapability {
  */
 export const REMOTE_POOL_PROVIDER_ID = "remote_pool" as const;
 
+/** The only provider identities eligible for a native context location. */
+const BOX_CONTEXT_LOCATIONS: ReadonlyMap<string, "remote" | "local"> = new Map([
+  [REMOTE_POOL_PROVIDER_ID, "remote"],
+  ["box_cli", "local"],
+]);
+
 /** A remote runner owns its own context but cannot use the local Box CLI
  * for compaction or receive a local-catalog context hint. Unknown providers
  * never inherit either capability from the model name. */
 export function boxContextLocation(providerId: string | null | undefined): "remote" | "local" | null {
-  if (providerId === REMOTE_POOL_PROVIDER_ID) return "remote";
-  if (providerId === "box_cli") return "local";
-  return null;
+  return providerId == null ? null : BOX_CONTEXT_LOCATIONS.get(providerId) ?? null;
 }
 
 /**

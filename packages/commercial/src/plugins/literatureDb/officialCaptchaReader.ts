@@ -7,14 +7,10 @@ import {
   validReaderModel,
 } from '../../providers/literatureReaderPolicy.js'
 import { randomUUID } from 'node:crypto'
-import {
-  type SelectedApiKey,
-  reportApiKeyOutcome,
-  selectApiKey,
-} from '../../account-pool/apiKeyPool.js'
-import { type PoolOutcome, classifyHttpOutcome } from '../../account-pool/policy/outcome.js'
+import { type SelectedApiKey, requireApiKeySelection } from '../../types/platformApiKeys.js'
+import { type PoolOutcome, classifyHttpOutcome } from '../../types/poolOutcome.js'
 import type { ModelExecutionDescriptor } from '../../billing/modelCatalog.js'
-import { getModelCatalogCache } from '../../billing/modelCatalogRuntime.js'
+import { officialReaderCatalog } from '../../types/providerUse.js'
 import {
   CAPTCHA_PROMPT,
   type CaptchaReader,
@@ -76,8 +72,8 @@ export function createCatalogCaptchaResolver(
     binding: Readonly<OfficialCaptchaBinding>,
     signal: AbortSignal,
   ) => Promise<boolean>,
-  readDescriptor: (model: string) => Promise<ModelExecutionDescriptor | null> = async (model) =>
-    (await (await getModelCatalogCache()).assertFresh()).resolve(model),
+  readDescriptor: (model: string) => Promise<ModelExecutionDescriptor | null> = (model) =>
+    officialReaderCatalog.get().readFresh(model),
 ): OfficialCaptchaDependencies['resolveRoute'] {
   const binding = Object.freeze({ ...input })
   return async (signal) => {
@@ -322,7 +318,7 @@ export function createOfficialCaptchaReader(
           throw new LiteratureError('MODEL_UNAVAILABLE')
         const image = await stage(() => normalizeCaptchaImage(request.image))
         const service = readerDialect(binding.provider)
-        selected = await stage(() => (deps.selectKey ?? selectApiKey)(service, operationKey))
+        selected = await stage(() => (deps.selectKey ?? requireApiKeySelection().selectKey)(service, operationKey))
         if (
           !selected ||
           selected.service !== service ||
@@ -433,7 +429,7 @@ export function createOfficialCaptchaReader(
               : health
           // Health must not be delayed or rewritten by an unrelated metering outage.
           void Promise.resolve()
-            .then(() => (deps.reportOutcome ?? reportApiKeyOutcome)(memberId, reportedHealth))
+            .then(() => (deps.reportOutcome ?? requireApiKeySelection().reportOutcome)(memberId, reportedHealth))
             .catch(() => {})
           const event = Object.freeze({
             requestId,

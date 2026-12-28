@@ -3,7 +3,7 @@
  *
  * Intentionally 100% browser-safe (zero `node:*` imports): shared by commercial master,
  * in-container gateway and web-react. Cryptographic bridge assertions live in
- * `containerPreviewAuth.ts`.
+ * `node/containerPreviewAuth.ts`.
  */
 
 export const LIVE_BROWSER_PROTOCOL_VERSION = 1 as const

@@ -39,6 +39,7 @@ import {
   writeIdleOp,
   type IdleOp,
 } from '../boxIdleCompact.js'
+import { boxIdleAdmission, boxIdleLifecycle, idleRollbackAnchor } from '../boxIdleRecovery.js'
 import { IdleTurnTimeoutError, runBoxIdleTurn } from '../boxIdleTurn.js'
 import { fetchBoxIdleProof, type IdleProofResponse } from '../engine/boxIdleProofClient.js'
 import { CcbAdapter } from '../engine/ccbAdapter.js'
@@ -263,6 +264,42 @@ describe('finishIdleUnderLock (OCV5-297)', () => {
 })
 
 describe('operator reset marker and op rotation', () => {
+  test('lifecycle cannot erase a pending candidate; reset releases the original admission barrier', async () => {
+    const dir = await tempDir()
+    const key = 'journal'
+    writeIdleOp(dir, op({ sessionKey: key }))
+    writeIdleCandidate(dir, { v: 1, sessionKey: key, sessionId, turnKey: sourceTurn })
+    const barrier = boxIdleAdmission.readBarrier(dir, key)
+    assert.ok(barrier)
+    boxIdleLifecycle.clearUnclaimedCandidate(dir, key)
+    assert.ok(readIdleCandidate(dir, key))
+    assert.throws(() => barrier.assertReleased(), /IDLE_RECOVERY_PENDING/)
+    requestIdleReset(dir, key)
+    assert.equal(boxIdleLifecycle.completeReset(dir, key), 1)
+    assert.equal(readIdleReset(dir, key), undefined)
+    assert.equal(readIdleOp(dir, key, revision)?.abandonReason, 'operator_reset')
+    barrier.assertReleased()
+  })
+
+  test('rollback anchor requires both a matching idle proof and the recorded native op', async () => {
+    const dir = await tempDir()
+    const pending = op()
+    const proof = { status: 'failed' as const, sessionId, turnKey: pending.idleTurnKey, requestIds: ['r'] }
+    const native = { v: 1 as const, opId: pending.idleTurnKey, revision, sessionId, modelCalls: 0,
+      frozenTail: [], attachments: [] }
+    writeIdleNative(dir, native)
+    assert.equal(idleRollbackAnchor(dir, pending, proof), undefined)
+    writeIdleNative(dir, { ...native, rollbackTip: 'tip' })
+    assert.equal(idleRollbackAnchor(dir, pending, { ...proof, turnKey: sourceTurn }), undefined)
+    assert.equal(idleRollbackAnchor(dir, pending, { ...proof, sessionId: 'other' }), undefined)
+    assert.equal(idleRollbackAnchor(dir, pending, { status: 'pending', reason: 'wait' }), undefined)
+    assert.deepEqual(idleRollbackAnchor(dir, pending, proof), {
+      v: 1, sessionId, opId: pending.idleTurnKey, restoreTip: 'tip',
+    })
+    writeIdleNative(dir, { ...native, opId: sourceTurn, rollbackTip: 'tip' })
+    assert.equal(idleRollbackAnchor(dir, pending, proof), undefined)
+  })
+
   test('reset marker path is encoded and must name the exact session', async () => {
     const dir = await tempDir()
     assert.throws(() => requestIdleReset(dir, '../escape'))
