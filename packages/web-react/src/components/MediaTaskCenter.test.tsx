@@ -254,7 +254,7 @@ describe('MediaTaskCenter', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
-  test('unknown phases and worker diagnostics stay off screen, including hover and details', async () => {
+  test('unknown phases stay off screen; failure headline is friendly while details expose sanitized diagnostics without worker hostnames', async () => {
     const unknownPhase = job('u', {
       status: 'running',
       phase: 'worker_state_flux',
@@ -268,10 +268,18 @@ describe('MediaTaskCenter', () => {
       errorMessage: 'CUDA out of memory while allocating 2.1 GiB (worker gpu-h3-02)',
       prompt: '一只在雪地里奔跑的柴犬',
     })
+    const readableFailed = job('f2', {
+      status: 'failed',
+      phase: 'upload',
+      queuePosition: null,
+      errorCode: 'UNLISTED_VALIDATION',
+      errorMessage: '参考图分辨率不能超过 4096×4096',
+      prompt: '海岸灯塔延时摄影',
+    })
     vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
       const url = String(input)
       if (url.endsWith('/capabilities')) return response({ available: true })
-      if (url.endsWith('/jobs')) return response({ jobs: [unknownPhase, failed], nextCursor: null })
+      if (url.endsWith('/jobs')) return response({ jobs: [unknownPhase, failed, readableFailed], nextCursor: null })
       if (url.endsWith('/projects')) return response({ projects: [project('p')], nextCursor: null })
       throw new Error(`unexpected fetch ${url}`)
     })
@@ -280,11 +288,14 @@ describe('MediaTaskCenter', () => {
     expect(screen.getByText(/^生成中$/)).toBeInTheDocument()
     expect(screen.queryByTitle('worker_state_flux')).toBeNull()
     expect(screen.getByText('显存不足：请缩短视频时长或降低分辨率后重试。')).toBeInTheDocument()
-    expect(screen.getByText('技术详情')).toBeInTheDocument()
-    fireEvent.click(screen.getByText('技术详情'))
+    expect(screen.getByText('参考图分辨率不能超过 4096×4096')).toBeInTheDocument()
+    const detailToggles = screen.getAllByText('技术详情')
+    for (const toggle of detailToggles) fireEvent.click(toggle)
     expect(screen.getByText('任务编号：f')).toBeVisible()
-    expect(document.body).not.toHaveTextContent(/worker_state_flux|H3_OOM|CUDA|gpu-h3-02/)
-    expect(screen.getByRole('button', { name: /复制提示词/ })).toBeInTheDocument()
+    expect(screen.getByText('错误码：H3_OOM')).toBeVisible()
+    expect(screen.getByText('详情：CUDA out of memory while allocating 2.1 GiB')).toBeVisible()
+    expect(document.body).not.toHaveTextContent(/worker_state_flux|gpu-h3-02/)
+    expect(screen.getAllByRole('button', { name: /复制提示词/ }).length).toBeGreaterThanOrEqual(1)
     // 项目行不再展示 rev,只留 title。
     expect(screen.queryByText(/rev 2/)).not.toBeInTheDocument()
     expect(screen.getByTitle('第 2 版')).toHaveTextContent('1/1 个分镜')

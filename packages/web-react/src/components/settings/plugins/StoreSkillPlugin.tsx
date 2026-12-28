@@ -117,7 +117,14 @@ export function StoreSkillPlugin({
   const submit = (action: PackageAction) => {
     if (detail) reviewStorePlugin(auth, item, changes, action, detail);
   };
-  const unavailable = result.error || (detail && !eligible && !installed ? "插件已不可用，请刷新列表。" : null);
+  const unavailable =
+    result.error ||
+    (detail && !eligible && !installed
+      ? p.blocked ||
+        (detail.mcpServers.length > 0
+          ? `含独立 MCP 服务（${detail.mcpServers.join("、")}），需先确认连接方式和授权。`
+          : "插件当前不可直接安装，请刷新列表。")
+      : null);
   const message = changes.issue || unavailable;
   return (
     <PluginStoreDetail

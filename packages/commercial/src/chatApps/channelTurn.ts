@@ -67,7 +67,8 @@ interface Work {
   message: Incoming
   signal: AbortSignal
 }
-const windowMs = 15 * 60_000
+const windowMs = 2 * 60 * 60_000
+const routeRetryWindowMs = 2 * 60 * 60_000
 export function command(m: Incoming) {
   return hasContext(m) ? '' : m.text.trim()
 }
@@ -87,7 +88,7 @@ async function ask(
   const saved = memory.routeRetry
   memory.routeRetry = undefined
   if (retry && (!saved || saved.until <= Date.now()))
-    return { body: '没有待重试的问题，或已过 5 分钟。请重新发送问题和附件。' }
+    return { body: '没有待重试的问题，或已过 2 小时。请重新发送问题和附件。' }
   const prepared = retry ? saved?.prepared : await prepareInbound(m, guard, line.media, memory)
   if (!prepared || !(await current())) return
   if (!retry && (prepared.receivedCount || prepared.failedCount))
@@ -122,7 +123,7 @@ async function ask(
         filename,
       }))
       if (media?.some((item) => !/^\/api\/media\/[\w.-]+$/.test(item.url ?? ''))) return
-      memory.routeRetry = { until: Date.now() + 300000, prepared: { ...prepared, media } }
+      memory.routeRetry = { until: Date.now() + routeRetryWindowMs, prepared: { ...prepared, media } }
       return true
     },
     title: labels[platform] + (group ? ' · 群聊' : ' · 私聊'),

@@ -41,15 +41,25 @@ function card(key: string, props: Partial<StoreHomeItem> = {}): StoreHomeItem {
 }
 
 describe("统一插件目录", () => {
-  test("不可安装的包不参加推荐与搜索，但已安装的保留停用和卸载入口；非阻断混合插件（含技能与外部应用）允许安装", () => {
+  test("策略阻断或无技能的包不参加推荐，含独立 MCP 的技能包保留可浏览入口并提示需配置，已安装的保留停用和卸载入口；非阻断混合插件（含技能与外部应用）允许安装", () => {
     const restricted = [
       plugin({ blocked: "未获准" }),
       plugin({ hasSkills: false }),
-      plugin({ hasMcp: true }),
       plugin({ version: " " }),
     ];
     expect(restricted.some(installablePlugin)).toBe(false);
     expect(mergePluginStoreItems([], restricted)).toEqual([]);
+    const mcpSkill = plugin({
+      name: "mcp-kit",
+      title: "MCP Kit",
+      hasSkills: true,
+      hasMcp: true,
+      blocked: "含独立 MCP 服务，需先确认连接方式和授权。",
+    });
+    expect(installablePlugin(mcpSkill)).toBe(false);
+    expect(mergePluginStoreItems([], [mcpSkill])).toMatchObject([
+      { key: "native:mcp-kit", canConnect: false, connected: false, statusLabel: "含 MCP" },
+    ]);
     const mixedAllowed = plugin({ name: "mixed-kit", title: "Mixed Kit", hasSkills: true, hasApps: true, hasMcp: false, blocked: null });
     expect(installablePlugin(mixedAllowed)).toBe(true);
     expect(mergePluginStoreItems([], [mixedAllowed])).toMatchObject([

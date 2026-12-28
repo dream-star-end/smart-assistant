@@ -17,7 +17,11 @@ type Context = {
   isStillAuthorized: () => Promise<boolean>
 }
 type Note = CoreMemoryFileEntry
-type Change = { topic: string; oldValue: string; newValue: string }
+type Change = { topic: string; oldValue?: string; newValue: string }
+
+const PERSONAL_CORRECTION_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
 
 // Only compare literal durations with the same qualifier. A change in how a
 // limit is written is not evidence that its value was revoked.
@@ -43,35 +47,50 @@ function duration(value: string) {
   if (Number.isSafeInteger(ms)) return { qualifier: m[1], ms }
 }
 
-// Whole utterance, literal old/new values. No fuzzy or LLM tie-breaking:
-// questions, qualifications, quotes, instructions to forget and exceptions
-// must never confer authority to replace a preference.
+// Persistent preference change with natural phrasing. Keep rejecting questions,
+// tentative ideas, quotes, exceptions and one-off overrides.
 function explicitChange(text: string): Change | undefined {
-  if (text.length > 160 || oneOff(text) || /(?:可能|暂|如果|或者?|还是|也许|比如|试试|示例|不要|仅|只限|本周|本月|今天|这次|不确定|考虑|建议|假如|吗|呢|吧)/u.test(text)) return
-  const match = /^(?:从现在起|以后|今后|长期|永久)[，, ]?([\p{L}\d_-]{2,32}?)从([\p{L}\d_-]{1,48}?)(?:改为|改成|换成)([\p{L}\d_-]{1,48})[。.]?$/u.exec(text)
-  if (!match || match[2] === match[3]) return
-  const previous = duration(match[2]!)
-  const next = duration(match[3]!)
-  if (previous && next && previous.qualifier === next.qualifier && previous.ms === next.ms) return
-  return { topic: match[1]!, oldValue: match[2]!, newValue: match[3]! }
+  if (text.length > 300 || oneOff(text) || /(?:可能|暂|如果|或者?|也许|比如|试试|示例|仅|只限|本周|本月|今天|这次|不确定|考虑|建议|假如|吗|呢|[?？])/u.test(text)) return
+  const fromTo = /^(?:从现在起|以后|今后|长期|永久)[，, ]?(?:把|将)?([\p{L}\d_-]{2,32}?)从([\p{L}\d_-]{1,48}?)(?:改为|改成|换成|改用)([\p{L}\d_-]{1,48})(?:吧)?[。.]?$/u.exec(text)
+  if (fromTo) {
+    if (fromTo[2] === fromTo[3]) return
+    const previous = duration(fromTo[2]!)
+    const next = duration(fromTo[3]!)
+    if (previous && next && previous.qualifier === next.qualifier && previous.ms === next.ms) return
+    return { topic: fromTo[1]!, oldValue: fromTo[2]!, newValue: fromTo[3]! }
+  }
+  const direct = /^(?:从现在起|以后|今后|长期|永久)[，, ]?(?:把|将)?([\p{L}\d_-]{2,32}?)(?:统一|全部|都)?(?:改为|改成|换成|改用)([\p{L}\d_-]{1,48}?)(?:[，, ]*(?:不再用|不要用?|不用)([\p{L}\d_-]{1,48}?)(?:了)?)?(?:吧)?[。.]?$/u.exec(text)
+  if (!direct) return
+  const oldValue = direct[3] || undefined
+  const newValue = direct[2]!
+  if (oldValue && oldValue === newValue) return
+  if (oldValue) {
+    const previous = duration(oldValue)
+    const next = duration(newValue)
+    if (previous && next && previous.qualifier === next.qualifier && previous.ms === next.ms) return
+  }
+  return { topic: direct[1]!, oldValue, newValue }
 }
 
 function matchingNote(notes: Note[], value: string) {
-  return notes.find(note => {
+  const exact = notes.find(note => {
     const body = note.body.replace(/[。.]$/u, '')
     return body === value || body === `${note.name}：${value}` || body === `${note.name}: ${value}`
   })
+  if (exact) return exact
+  const hits = notes.filter(note => note.body.includes(value))
+  return hits.length === 1 ? hits[0] : undefined
 }
 
-async function evidenceValid(ctx: Context, pair: Note[]): Promise<boolean> {
+async function evidenceValid(ctx: Context, notes: Note[]): Promise<boolean> {
   const { trigger, batch } = ctx
   const { agentId, userId } = trigger
   const i = batch.selected.findIndex(s => s.seq === trigger.markerSeq && s.id === trigger.sessionKey)
   const source = batch.selected[i]
   const slice = batch.reviewed[i]
-  if (!source?.peerId || source.channel !== 'webchat' || source.seq !== slice?.seq ||
+  if (!source?.peerId || !PERSONAL_CORRECTION_CHANNELS.has(source.channel) || source.seq !== slice?.seq ||
       slice.offset !== 0 || !slice.done || !(await sourceAllowed(source, trigger))) return false
-  for (const note of pair) {
+  for (const note of notes) {
     const proof = await memoryControls().verifiedMemoryOrigin(userId, agentId, note.file, note.rawContent)
     if (!proof.sourceSessionVerified) return false
   }
@@ -81,8 +100,8 @@ async function evidenceValid(ctx: Context, pair: Note[]): Promise<boolean> {
 }
 
 /** Never add a new value or use a note emitted by this extraction. The
- * enhanced path can only archive one already obsolete, proven auto note.
- * Ordinary learning and every uncertain case leave both originals alone. */
+ * enhanced path can archive an already obsolete, proven auto note.
+ * Ordinary learning and every uncertain case leave originals alone. */
 export async function reviewCorrections(ctx: Context, files: Note[], batchId: string) {
   const { trigger, batch, memory } = ctx
   const text = trigger.userText.trim()
@@ -93,15 +112,24 @@ export async function reviewCorrections(ctx: Context, files: Note[], batchId: st
   if (!ctx.enhanced || !/^[0-9a-f]{32}$/.test(ctx.authorizationEpoch ?? '') || trigger.projectId) return unchanged
   const change = explicitChange(text)
   if (!change || batch.userSlices.filter(line => line.includes(change.topic)).length !== 1) return unchanged
-  const pair = files.filter(f => f.name === change.topic)
-  if (pair.length !== 2 || pair[0]!.type !== pair[1]!.type) return unchanged
-  if (pair.some(f => !memory.rendered.some(m => m.file === f.file && m.content === f.rawContent))) return unchanged
-  const previous = matchingNote(pair, change.oldValue)
-  const current = matchingNote(pair, change.newValue)
-  if (!previous || !current || previous === current || !(await evidenceValid(ctx, pair))) return unchanged
+  const sameTopic = files.filter(f => f.name === change.topic)
+  if (!sameTopic.length) return unchanged
+  const current = matchingNote(sameTopic, change.newValue)
+  const previous = change.oldValue
+    ? matchingNote(sameTopic.filter(n => n !== current), change.oldValue)
+    : sameTopic.length === 1 && !current
+      ? sameTopic[0]
+      : sameTopic.length === 2 && current
+        ? sameTopic.find(n => n !== current)
+        : undefined
+  if (!previous || previous === current) return unchanged
+  if (current && previous.type !== current.type) return unchanged
+  const checked = current ? [previous, current] : [previous]
+  if (checked.some(f => !memory.rendered.some(m => m.file === f.file && m.content === f.rawContent))) return unchanged
+  if (!(await evidenceValid(ctx, checked))) return unchanged
   const archived = await archiveCorrectedAutoNote({
     agentDir: paths.agentDir(trigger.agentId), batchId, topic: change.topic, previous, current,
-    verifyEvidenceAndConsent: async () => await ctx.isStillAuthorized() && await evidenceValid(ctx, pair),
+    verifyEvidenceAndConsent: async () => await ctx.isStillAuthorized() && await evidenceValid(ctx, checked),
   })
   if (archived) memoryControls().invalidateMemoryHints(trigger.agentId)
   return { protectedFiles, archived }

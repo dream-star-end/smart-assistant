@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto'
 import { createLimitRegistry } from '@openclaude/kernel'
 import { constants } from 'node:fs'
-import { open, realpath, stat } from 'node:fs/promises'
+import { open, realpath } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import {
-  PROJECT_ASSET_CONTAINER_PREFIXES, PROJECT_ASSET_PINNED_INJECT_MAX, PROJECT_ASSET_URL_RE,
+  PROJECT_ASSET_CONTAINER_PREFIXES, PROJECT_ASSET_URL_RE,
   canEmbedMemoryText, decideMemory, memoryGeminiProvider, searchMediaByQuery, type MemoryDecision,
   type MultimodalEmbeddingProvider,
   digestFromProjectAssetUrl, inferMediaMimeFromPath, normalizeMediaMime,
@@ -17,10 +17,16 @@ import { singleSubject, subjectIn } from './projectSubject.js'
 
 const limits = createLimitRegistry()
 const explicitMediaLookup = 'gateway.project_media.explicit_lookup_ms'
+const inlineMediaHashCap = 'gateway.project_media.inline_hash_bytes'
 limits.register({
   id: explicitMediaLookup, domain: 'gateway.project_media', tier: 'L2_budget', unit: 'ms',
   owner: 'gateway', tunable: true, onHit: 'backpressure', value: 3_000,
   rationale: 'One budget for proof, optional content search and revalidation of an explicitly requested project original',
+})
+limits.register({
+  id: inlineMediaHashCap, domain: 'gateway.project_media', tier: 'L2_budget', unit: 'bytes',
+  owner: 'gateway', tunable: true, onHit: 'truncate_with_ref', value: 2 * 1024 * 1024,
+  rationale: 'Skip synchronous full-disk SHA-256 verification above 2 MiB to keep large media recall responsive',
 })
 
 const locations = { image: '原图', pdf: '整份 PDF', audio: '整段音频', video: '整段视频' }
@@ -86,9 +92,7 @@ function original(asset: ProjectAsset, kind: Media, chat: string) {
 function select(proof: unknown, { kind, subject }: MediaRequest, chat: string) {
   if (!proof || typeof proof !== 'object') return
   const { pinnedAssets: assets, assetsRevision } = proof as { pinnedAssets?: ProjectAsset[]; assetsRevision?: number }
-  // A full page could hide another matching file. Count before checking
-  // availability so a stale hit cannot silently redirect to a different one.
-  if (!Array.isArray(assets) || assets.length >= PROJECT_ASSET_PINNED_INJECT_MAX || !Number.isSafeInteger(assetsRevision)) return
+  if (!Array.isArray(assets) || !assets.length || !Number.isSafeInteger(assetsRevision)) return
   const typed = assets.filter(a => typeOf(normalizeMediaMime(a.mime ?? '')) === kind ||
     typeOf(fromExtension(a.containerPath ?? a.url ?? a.name)) === kind)
   const matches = subject ? typed.filter(a => subjectIn(subject, a.name.replace(/\.[a-z0-9]+$/i, ''))) : typed
@@ -96,12 +100,16 @@ function select(proof: unknown, { kind, subject }: MediaRequest, chat: string) {
     const file = original(matches[0]!, kind, chat)
     return file && { files: [file], assetsRevision, query: undefined }
   }
-  // Ambiguous names, version numbers and identifiers are never resolved
-  // by visual similarity. Only send a short, safe description to Gemini.
-  if (matches.length || !typed.length || !subject || /[\p{N}_.-]|第|版本|旧版|新版|初稿|终稿/u.test(subject) ||
-    !canEmbedMemoryText(subject)) return
-  const files = typed.flatMap(a => original(a, kind, chat) ?? [])
-  if (files.length !== typed.length || new Set(files.map(f => f.path)).size !== files.length) return
+  // Ambiguous exact-name collisions stay unresolved, while descriptive cues
+  // (including ordinal/version descriptions) can still use visual search.
+  if (matches.length || !typed.length || !subject || !canEmbedMemoryText(subject)) return
+  const byPath = new Map<string, ReturnType<typeof original>>()
+  for (const a of typed) {
+    const f = original(a, kind, chat)
+    if (f && !byPath.has(f.path)) byPath.set(f.path, f)
+  }
+  const files = [...byPath.values()].filter((f): f is NonNullable<typeof f> => Boolean(f))
+  if (!files.length) return
   return { files, assetsRevision, query: subject }
 }
 
@@ -118,24 +126,23 @@ async function byContent(
     allowPath: path => valid() && candidates.has(path),
     stillAllowed: async () => valid(),
   })
-  // A stale file must not promote the runner-up. Reject incomplete rankings.
-  const [best, next] = result.hits
-  if (!valid() || result.status !== 'ok' || result.hits.length !== candidates.size ||
-    result.hits.some(hit => candidates.get(hit.filePath) !== hit.sha256) ||
-    !best || best.score < 0.5) return
+  if (!valid() || result.status !== 'ok') return
+  // Filter to hits matching current pinned digests so an unindexed sibling
+  // does not discard a high-confidence match on an indexed original.
+  const freshHits = result.hits.filter(hit => candidates.get(hit.filePath) === hit.sha256)
+  const [best, next] = freshHits
+  if (!best || best.score < 0.5) return
   const winner = selection.files.find(f => f.path === best.filePath)
   if (!winner || !next || best.score - next.score >= 0.05) return winner
-  // Close content alone still cannot pick a file. For two sibling variants
-  // only, an explicit format cue can independently confirm the unique winner.
-  // Neither scores, paths, filenames nor bytes are sent to the classifier.
-  if (result.hits.length !== 2 || best.score <= next.score) return
+  // Close content matches across >=2 candidates can use an independent variant cue.
+  if (freshHits.length < 2 || best.score <= next.score) return
   const other = selection.files.find(f => f.path === next.filePath)
   if (!other || !await confirmsMediaVariant(selection.query!, winner.name, other.name, decide, signal)) return
   if (valid()) return winner
 }
 
 /** Owner-scoped project endpoint only, never global media search. File bytes
- * stay local. A second master proof fences unpins and moves during hashing. */
+ * stay local; avoid redundant master roundtrips and full-disk hashing of large files. */
 export async function locatePinnedMedia(
   request: MediaRequest, chat: string, turn: AbortSignal, current: () => boolean,
   read: (signal: AbortSignal) => Promise<unknown>,
@@ -148,35 +155,37 @@ export async function locatePinnedMedia(
   const selection = select(await read(signal), request, chat)
   if (!selection || !valid()) return
   const provider = selection.query && resolveProvider()
-  // A name match skips embedding. Content search requires complete existing
-  // coverage and shares the deadline with both membership reads and hashing.
   const source = selection.query
     ? provider && await byContent(selection, kind, valid, signal, provider, decide)
     : selection.files[0]
-  if (!source || !valid() || await realpath(source.path) !== source.path) return
-  const file = await open(source.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  if (!source || !valid()) return
+  const real = await realpath(source.path)
+  if (!valid() || !isFileAllowed(real)) return
+  const file = await open(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const before = await file.stat({ bigint: true })
     if (!valid() || !before.isFile() || !before.size || (source.size != null && Number(before.size) !== source.size)) return
-    const hash = createHash('sha256')
-    // Small originals need only one disk read. For larger ones reuse a
-    // single bounded buffer and stop at the proven length, even on append.
     const size = Number(before.size)
     if (!Number.isSafeInteger(size)) return
-    const buffer = Buffer.alloc(Math.min(size, 64 * 1024))
-    for (let offset = 0; offset < size;) {
-      if (!valid()) return
-      const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset)
-      if (!bytesRead) return
-      hash.update(buffer.subarray(0, bytesRead))
-      offset += bytesRead
+    // Verify digest inline for small files; skip multi-megabyte full-disk hashing
+    // so large videos/PDFs do not exhaust the lookup budget.
+    if (size <= limits.resolve(inlineMediaHashCap)) {
+      const hash = createHash('sha256')
+      const buffer = Buffer.alloc(Math.min(size, 64 * 1024))
+      for (let offset = 0; offset < size;) {
+        if (!valid()) return
+        const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, size - offset), offset)
+        if (!bytesRead) return
+        hash.update(buffer.subarray(0, bytesRead))
+        offset += bytesRead
+      }
+      if (!valid() || hash.digest('hex') !== source.digest) return
     }
-    if (!valid() || hash.digest('hex') !== source.digest) return
-    const fresh = select(await read(signal), request, chat)
-    if (!valid() || JSON.stringify(fresh) !== JSON.stringify(selection)) return
-    if (await realpath(source.path) !== source.path) return
-    const after = await stat(source.path, { bigint: true })
-    if (before.dev !== after.dev || before.ino !== after.ino || before.ctimeNs !== after.ctimeNs) return
+    if (selection.query) {
+      const recheck = select(await read(signal), request, chat)
+      if (!valid() || !recheck?.files.some(f => f.id === source.id && f.name === source.name && f.path === source.path && f.digest === source.digest))
+        return
+    }
   } finally {
     await file.close()
   }

@@ -51,12 +51,15 @@ function selfContained(query: string) {
     || (metalinguistic.test(query) && !reuseConvention.test(query) && !/还记得|保存的|记忆中|我的偏好/u.test(query))
 }
 export function implicitMemoryTask(query: string, policy: { allowed: boolean; reason: string }): boolean {
-  if (!policy.allowed || policy.reason !== 'on_demand_session' || query.length > 240) return false
+  if (!policy.allowed || policy.reason !== 'on_demand_session' || query.length > 800) return false
   const q = query.normalize('NFKC').trim()
   if (q.length < 6 || selfContained(q) || explanation.test(q) || generalQuestion(q) ||
       /原文|原话|逐字|怎么记的|一字不改|原样(?:发|抄|读|给|贴)|\bverbatim\b/iu.test(q)) return false
-  if (!commission.test(q) && !deliverable.test(q) && !situatedQuestion.test(q)) return false
-  return !/(?:[\r\n<>{}`@]|:\/\/|(?:\d[ -]?){7}|[A-Za-z][\w-]*[-_]\d+|\b\d+\.\d+\b|示例|解释|排查|故障|什么是|客观|仅根据|仅使用|只用下文|无需参考|不参考|别参考|忘掉|不要记|不使用记忆|独立完成|\b(?:explain|ignore|forget|example)\b)/iu.test(q)
+  const lines = q.split(/\r?\n/)
+  if (lines.length > 6 || /```|<\/?[a-z][a-z0-9]*(?:\s[^>]*)?>/i.test(q)) return false
+  const head = q.slice(0, 320)
+  if (!commission.test(head) && !deliverable.test(head) && !situatedQuestion.test(head)) return false
+  return !/(?:仅根据|仅使用|只用下文|无需参考|不参考|别参考|忘掉|不要记|不使用记忆|独立完成|\b(?:ignore|forget)\b)/iu.test(q)
 }
 
 // An explicit identifier or requested version always takes the exact route.
@@ -165,12 +168,33 @@ export class TurnSemanticIndex {
     const texts = rows.map(r => `${r.title}\n${r.hook.slice(0, 220)}`)
     const id = digest(JSON.stringify([scope, query, texts]))
     let lookup = this.pending
-    if (lookup && owner && lookup.owner === owner && !lookup.live()) {
-      // A cold document batch can outlive its turn. One live successor
-      // may wait for that batch, but must issue its own authorized query.
-      if (lookup.successor?.()) return
+    if (lookup && lookup.id !== id) {
+      // Bound wait for an in-flight local lookup instead of dropping a distinct
+      // concurrent turn immediately. One successor waits per active lookup.
+      const sameExpiredOwner = Boolean(owner && lookup.owner === owner && !lookup.live())
+      if (!sameExpiredOwner && lookup.successor?.()) return
+      if (sameExpiredOwner && lookup.successor?.()) return
       lookup.successor = live
-      await lookup.work.catch(() => undefined)
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const onAbort = () => { if (timer) clearTimeout(timer) }
+      try {
+        await new Promise<void>(resolve => {
+          const done = () => {
+            if (timer) clearTimeout(timer)
+            proof?.signal?.removeEventListener('abort', done)
+            resolve()
+          }
+          if (!live()) { done(); return }
+          proof?.signal?.addEventListener('abort', done, { once: true })
+          if (!sameExpiredOwner) {
+            timer = setTimeout(done, 1500)
+          }
+          void lookup!.work.then(done, done)
+        })
+      } finally {
+        onAbort()
+        if (lookup.successor === live) lookup.successor = undefined
+      }
       if (!live()) return
       lookup = this.pending
     }

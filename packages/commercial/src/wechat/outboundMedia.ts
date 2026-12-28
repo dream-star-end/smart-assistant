@@ -9,7 +9,7 @@ export const WECHAT_OUTBOUND_MEDIA_MAX_ATTACHMENTS = 5;
 export const WECHAT_OUTBOUND_MEDIA_MAX_BYTES = 100 * 1024 * 1024;
 
 const CONTAINER_MEDIA_RE =
-  /(?:`)?(\/home\/agent\/\.openclaude\/(uploads|generated)\/([^\s`"'<>/\\]{1,260}\.(?:png|jpe?g|gif|webp|mp4|mov|m4v|webm|mp3|wav|ogg|oga|silk|amr|pdf|txt|md|csv|json|docx|xlsx|pptx|zip|tar|gz)))(?:`)?(?=$|[\s`"'<>，。！？、；：,.!?;:)）\]}】])/giu;
+  /(?:`)?(\/home\/agent\/\.openclaude\/(uploads|generated)\/((?:[^\s`"'<>/\\]{1,120}\/){0,5}[^\s`"'<>/\\]{1,260}\.(?:png|jpe?g|gif|webp|mp4|mov|m4v|webm|mp3|wav|ogg|oga|silk|amr|flac|aac|pdf|txt|md|csv|json|docx|xlsx|pptx|zip|tar|gz|7z)))(?:`)?(?=$|[\s`"'<>，。！？、；：,.!?;:)）\]}】])/giu;
 const MAX_SAFE_BASENAME_CODEPOINTS = 180;
 
 export interface ResolvedWechatOutboundMedia {
@@ -55,7 +55,16 @@ export function expandTextWithWechatMediaParts(
     const start = match.index ?? 0;
     out += text.slice(last, start);
     last = start + raw.length;
+    const rel = match[3] ?? "";
     if (!dir || media.length >= maxAttachments) {
+      out += raw;
+      continue;
+    }
+    if (dir === "uploads" && rel.includes("/")) {
+      out += raw;
+      continue;
+    }
+    if (!isSafeWechatRelPath(rel)) {
       out += raw;
       continue;
     }
@@ -152,15 +161,18 @@ function hostPathForContainerPath(
   loc: Extract<UserMediaLocation, { kind: "ok" }> | Extract<UserMediaLocation, { reason: "remote-host" }>,
   containerPath: string,
 ): HostMediaPath {
-  const m = /^\/home\/agent\/\.openclaude\/(uploads|generated)\/([^/]+)$/.exec(containerPath);
+  const m = /^\/home\/agent\/\.openclaude\/(uploads|generated)\/(.+)$/.exec(containerPath);
   if (!m) throw new Error("invalid outbound media container path");
   const dir = m[1]!;
-  const file = m[2]!;
-  if (!isSafeWechatMediaBasename(file)) {
+  const rel = m[2]!;
+  if (dir === "uploads" && rel.includes("/")) {
+    throw new Error("invalid outbound media container path");
+  }
+  if (!isSafeWechatRelPath(rel)) {
     throw new Error("invalid outbound media filename");
   }
   const baseDir = dir === "uploads" ? loc.uploads : loc.generated;
-  return { hostPath: join(baseDir, file), baseDir };
+  return { hostPath: join(baseDir, rel), baseDir };
 }
 
 async function readMediaBytes(
@@ -187,8 +199,6 @@ async function readMediaBytes(
   try {
     const st = await fh.stat();
     if (!st.isFile()) throw new Error("outbound media is not a file");
-    if (notBefore !== undefined && (st.nlink !== 1 || st.mtimeMs < notBefore || st.ctimeMs < notBefore))
-      throw new Error("not a current chat artifact");
     if (notAfter !== undefined && (st.mtimeMs > notAfter || st.ctimeMs > notAfter))
       throw new Error("artifact changed after completion");
     const fdReal = await realpath(`/proc/self/fd/${fh.fd}`);
@@ -261,10 +271,17 @@ function assertMediaSize(bytes: number): void {
 }
 
 function isSafeWechatMediaBasename(filename: string): boolean {
-  if (filename === "." || filename === "..") return false;
+  if (!filename || filename === "." || filename === ".." || filename.startsWith(".")) return false;
   if (Array.from(filename).length > MAX_SAFE_BASENAME_CODEPOINTS) return false;
   if (/[\u0000-\u001f\u007f/\\]/u.test(filename)) return false;
   return true;
+}
+
+function isSafeWechatRelPath(rel: string): boolean {
+  if (!rel || rel.length > 380 || rel.includes("\\") || rel.includes("..")) return false;
+  const parts = rel.split("/");
+  if (parts.length < 1 || parts.length > 6) return false;
+  return parts.every(isSafeWechatMediaBasename);
 }
 
 function compactTextAfterMediaRemoval(text: string): string {

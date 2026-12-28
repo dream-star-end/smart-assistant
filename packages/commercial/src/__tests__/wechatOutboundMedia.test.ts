@@ -10,21 +10,26 @@ import {
 } from "../wechat/outboundMedia.js";
 
 describe("WeChat outbound media path expansion", () => {
-  test("extracts only safe top-level generated/upload paths", () => {
+  test("extracts safe generated paths including subdirs while rejecting traversal and hidden segments", () => {
     const expanded = expandTextWithWechatMediaParts(
       [
         "已生成图片:",
         "`/home/agent/.openclaude/generated/result.png`",
         "危险路径保留: /home/agent/.openclaude/generated/../secret.png",
-        "嵌套路径保留: /home/agent/.openclaude/generated/sub/x.png",
+        "隐藏路径保留: /home/agent/.openclaude/generated/.hidden/h.png",
+        "嵌套路径可发: /home/agent/.openclaude/generated/sub/x.png",
       ].join("\n"),
     );
-    assert.equal(expanded.media.length, 1);
+    assert.equal(expanded.media.length, 2);
     assert.equal(expanded.media[0]!.type, "image");
     assert.equal(expanded.media[0]!.filename, "result.png");
+    assert.equal(expanded.media[1]!.type, "image");
+    assert.equal(expanded.media[1]!.filename, "x.png");
+    assert.equal(expanded.media[1]!.containerPath, "/home/agent/.openclaude/generated/sub/x.png");
     assert.ok(!expanded.text.includes("result.png"));
+    assert.ok(!expanded.text.includes("sub/x.png"));
     assert.match(expanded.text, /\.\.\/secret\.png/);
-    assert.match(expanded.text, /sub\/x\.png/);
+    assert.match(expanded.text, /\.hidden\/h\.png/);
   });
 
   test("classifies audio/video/file paths", () => {
@@ -144,6 +149,36 @@ describe("WeChat outbound media resolver", () => {
       );
       assert.equal(media.filename, "自媒体运营入门.pptx");
       assert.equal(media.content.toString("utf8"), "pptx bytes");
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reads current user's local generated file in safe subdirectory", async () => {
+    const root = await mkdtemp(join(tmpdir(), "oc-wechat-media-"));
+    try {
+      const uploads = join(root, "uploads");
+      const generated = join(root, "generated");
+      await mkdir(join(generated, "studio", "take1"), { recursive: true });
+      await mkdir(uploads, { recursive: true });
+      await writeFile(
+        join(generated, "studio", "take1", "frame.png"),
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      );
+      const resolve = makeWechatOutboundMediaResolver({
+        resolveUserMediaDirs: async () => ({ kind: "ok", uid: 42, uploads, generated }),
+      });
+      const media = await resolve({
+        bindingUserId: "42",
+        part: {
+          type: "image",
+          containerPath: "/home/agent/.openclaude/generated/studio/take1/frame.png",
+          filename: "frame.png",
+        },
+      });
+      assert.equal(media.kind, "image");
+      assert.equal(media.filename, "frame.png");
+      assert.equal(media.content.length, 8);
     } finally {
       await rm(root, { recursive: true, force: true });
     }

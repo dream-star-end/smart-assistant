@@ -18,12 +18,13 @@ export function mediaScope(
   for (const [path, sha] of candidates) {
     if (allow && !allow(path)) return
     const chunks = select.all(path, sha, prefix, remaining + 1)
-    if (!chunks.length || chunks.length > remaining ||
+    if (!chunks.length) continue
+    if (chunks.length > remaining ||
       chunks.some(row => row.embedding.byteLength !== dimensions * 4)) return
     remaining -= chunks.length
     files.push(chunks)
   }
-  return files
+  return files.length ? files : undefined
 }
 
 /** Both stored and query vectors are unit length. One best chunk per

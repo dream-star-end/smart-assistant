@@ -333,7 +333,7 @@ test('private overflow uses routed peer, preserves download URL on long answers,
     ['乙.pdf', 'too-big.zip'],
   )
   assert.equal(links[0]!.peer, primary)
-  assert.match(replies[0]!, /15分钟.*\nhttps:.*delivery=b{32}/)
+  assert.match(replies[0]!, /24小时.*\nhttps:.*delivery=b{32}/)
   assert.ok(Array.from(replies[0]!).length <= 1000)
   await send({ text: '重发附件' })
   await send({ text: '重发附件' })
@@ -365,14 +365,14 @@ test('group and private retries stay separate, no private links; never resend ch
   assert.match(replies.at(-1)!, /未能核实/)
 })
 
-test('split paths never stream; only real top-level final references qualify, not code, links to other roots or UI suggestions', () => {
+test('split paths never stream; safe generated references (including subdirs) qualify, not code, hidden paths, traversal or other roots', () => {
   for (let i = 1; i <= dir.length; i++)
     assert.equal(channelPreview(`文件：${dir.slice(0, i)}`), '文件：')
-  const text = `[下载](${dir}中文 汇报.v2.pdf)\n\`${dir}中文 汇报.v2.pdf\`\n\x60\x60\x60sh\ncat ${dir}example.png\n\x60\x60\x60\n${dir}../other.pdf\n${dir}foo/bar.png\n> ${dir}quoted.png\n/home/agent/.openclaude/uploads/raw.png`
+  const text = `[下载](${dir}中文 汇报.v2.pdf)\n\`${dir}中文 汇报.v2.pdf\`\n\x60\x60\x60sh\ncat ${dir}example.png\n\x60\x60\x60\n${dir}../other.pdf\n${dir}.hidden/skip.png\n${dir}foo/bar.png\n> ${dir}quoted.png\n/home/agent/.openclaude/uploads/raw.png`
   const result = extractArtifacts(text, [])
   assert.deepEqual(
     result.files.map((x) => x.filename),
-    ['中文 汇报.v2.pdf'],
+    ['中文 汇报.v2.pdf', 'bar.png'],
   )
   assert.doesNotMatch(result.text, /\/home\/agent/)
 })

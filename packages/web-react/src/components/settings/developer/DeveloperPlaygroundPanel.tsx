@@ -1,4 +1,4 @@
-import { userFacingError } from "../../../lib/userErrorView";
+import { diagnosticErrorText, userFacingError } from "../../../lib/userErrorView";
 import { fetchWithExecutionGuard } from '../../../lib/api/browserTransport'
 import { Brain, Check, Copy, Eye, EyeOff, Play, Square, Terminal } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
@@ -492,13 +492,15 @@ export function DeveloperPlaygroundPanel({
           : "请求未完成，请检查模型和请求参数。";
         try {
           const parsed = JSON.parse(rawText) as {
-            error?: { message?: string; code?: string };
+            error?: { message?: string; code?: string; type?: string };
             message?: string;
           };
+          const code = parsed.error?.code ?? parsed.error?.type;
           const detail = parsed.error?.message ?? parsed.message;
-          errMsg = userFacingError(detail, errMsg);
+          const combined = detail ? (code && !detail.includes(code) ? `[${code}] ${detail}` : detail) : code;
+          errMsg = diagnosticErrorText(combined, errMsg);
         } catch {
-          // 代理返回的 HTML、堆栈或任意正文都不是给用户的提示。
+          errMsg = diagnosticErrorText(rawText, errMsg);
         }
         setRun((prev) => ({
           ...prev,
@@ -553,7 +555,7 @@ export function DeveloperPlaygroundPanel({
           const payload = JSON.parse(data) as Record<string, unknown>;
           const parsed = parseSseDataFrame(protocol, currentEvent, payload);
           if (parsed.errorMessage) {
-            streamErr = userFacingError(parsed.errorMessage, "响应中断，请检查模型和请求参数。");
+            streamErr = diagnosticErrorText(parsed.errorMessage, "响应中断，请检查模型和请求参数。");
           }
           if (parsed.thinkingDelta) {
             if (firstTokenAt === null) firstTokenAt = performance.now() - startedAt;

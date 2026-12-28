@@ -167,22 +167,34 @@ test('ASR is caption-authorized and item scoped: new vs quoted, prohibition and 
   }
 })
 
-test('Multiple direct recordings require a specific target; neither ambiguity nor an old caption authorizes ASR', async () => {
+test('Multiple direct recordings default to all targets; natural phrasing and re-uploaded audio honor caption authorization', async () => {
   const r = fixture()
   const audio = [sample('file', '1.wav'), sample('file', '2.wav')]
-  const ask = await r.send('请转写这段录音', audio)
-  assert.match(ask!.notice, /注明要转写哪段/)
-  assert.equal(ask?.text, undefined)
-  assert.deepEqual(r.transcribed, [])
+  const multi = await r.send('请转写这段录音', audio)
+  assert.ok(multi?.text)
+  assert.deepEqual(r.transcribed, ['1.wav', '2.wav'])
   await r.send('请转写第2段录音', audio)
-  assert.deepEqual(r.transcribed, ['2.wav'])
+  assert.deepEqual(r.transcribed, ['1.wav', '2.wav', '2.wav'])
   await r.send('把全部录音转成文字', audio)
-  assert.deepEqual(r.transcribed, ['2.wav', '1.wav', '2.wav'])
+  assert.deepEqual(r.transcribed, ['1.wav', '2.wav', '2.wav', '1.wav', '2.wav'])
+  await r.send('帮我把这段会议录音转成文字并总结要点', [sample('file', 'meeting.wav')])
+  assert.deepEqual(r.transcribed, ['1.wav', '2.wav', '2.wav', '1.wav', '2.wav', 'meeting.wav'])
+  await r.send('如何转写语音？', [sample('file', 'q1.wav')])
+  await r.send('转写是否收费？', [sample('file', 'q2.wav')])
+  assert.deepEqual(r.transcribed, ['1.wav', '2.wav', '2.wav', '1.wav', '2.wav', 'meeting.wav'])
   await r.send('转写', [sample('file', 'recording.wav', true)])
-  const held = await r.send('', [sample('file', 'recording.wav')])
-  assert.equal(held?.text, undefined)
-  assert.match(held!.notice, /未沿用上次的转写授权/)
-  assert.deepEqual(r.transcribed, ['2.wav', '1.wav', '2.wav'])
+  const retried = await r.send('', [sample('file', 'recording.wav')])
+  assert.ok(retried?.text)
+  assert.match(retried!.text!, /听写recording\.wav/)
+  assert.deepEqual(r.transcribed, [
+    '1.wav',
+    '2.wav',
+    '2.wav',
+    '1.wav',
+    '2.wav',
+    'meeting.wav',
+    'recording.wav',
+  ])
 })
 
 test('Feishu visible links keep labels and targets without fetching, changing offsets or exposing card actions', () => {

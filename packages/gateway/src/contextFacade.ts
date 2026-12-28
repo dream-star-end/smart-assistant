@@ -75,6 +75,18 @@ export async function readTurnContext(
   return readGatewayContext(minted.authority, deps, minted.identityAssets)
 }
 
+const PERSONAL_DM_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
+
+function isPersonalDirectSession(agentId: string, sessionId: string): boolean {
+  const prefix = `agent:${agentId}:`
+  if (!sessionId.startsWith(prefix)) return false
+  const rest = sessionId.slice(prefix.length)
+  const idx = rest.indexOf(':dm:')
+  return idx > 0 && PERSONAL_DM_CHANNELS.has(rest.slice(0, idx))
+}
+
 /**
  * A filtered view of the same turn-scoped, read-only core index. Only the
  * strongest matches need expiry checks; readTurnContext still owns the
@@ -114,7 +126,7 @@ export async function readRankedTurnContext(
         const referenceKey = (file: string, content: string) =>
           digest(JSON.stringify([sessionId, agentId, revision, file, digest(content)]))
         const authority = contextAuthorities.mintTurn(sessionId)?.authority
-        const direct = sessionId.startsWith(`agent:${agentId}:webchat:dm:`)
+        const direct = isPersonalDirectSession(agentId, sessionId)
         const implicit = !!(semantic?.implicit && !refs.wanted.size && direct && authority &&
           implicitMemoryTask(query, authority.memoryPolicy))
         // A decision concerns this exact version, not a replacement which
@@ -133,7 +145,7 @@ export async function readRankedTurnContext(
           if (factual && (fm.type === 'user' || fm.type === 'feedback')) return null
           const ref = refs.verify(row, body)
           if (ref) return `- [${title}](memory/${file}) — ${ref} · ${hook}`
-          if (rank >= 6 && title.length >= 2 && query.includes(title) && fm.name === title)
+          if (rank >= 6 && ((title.length >= 2 && query.includes(title)) || (!!fm.name && fm.name.length >= 2 && query.includes(fm.name))))
             exactSource = referenceKey(file, note.content)
           return rank >= 6 || file === selected ? row : null
         }
@@ -149,8 +161,9 @@ export async function readRankedTurnContext(
         if (weak.length) {
           const current = () => !!authority && !authority.revoked && authority.expiresAt > Date.now() &&
             mayProjectPersonalHints(agentId, sessionId, revision)
-          // A row in MEMORY.md is not proof the source is still live.
-          // Send only a verified title/hook, never the file body or its path.
+          // Verify that the backing file is still live, safe and un-expired.
+          // MEMORY.md intentionally stores compact display titles and hooks
+          // that may differ from frontmatter name/description.
           let corroborated: string | undefined
           const proof: RecallProof | undefined = authority && direct &&
             (implicit || wantsPersonalRecall(query, authority.memoryPolicy)) ? {
@@ -160,15 +173,14 @@ export async function readRankedTurnContext(
               async verify(row) {
                 if (!current()) return false
                 const note = await dir.readReadonly(row.file)
-                if (!note || !current() || !canEmbedMemoryText(note.content)) return false
+                if (!note || !current() || !scanMemoryContent(note.content).ok || !canEmbedMemoryText(note.content))
+                  return false
                 const { fm } = parseMemoryFrontmatter(note.content)
                 if (implicit && fm.type !== 'user' && fm.type !== 'feedback') return false
                 const version = digest(note.content)
                 if (versions.has(row.file) && versions.get(row.file) !== version) return false
                 versions.set(row.file, version)
-                const hook = row.hook.replace(/…$/u, '')
-                const valid = fm.name === row.title && (!hook || !!fm.description?.startsWith(hook)) &&
-                  !isMemoryExpired(fm.expires, today) && parseMemoryAceMeta(fm).status !== 'superseded'
+                const valid = !isMemoryExpired(fm.expires, today) && parseMemoryAceMeta(fm).status !== 'superseded'
                 if (valid && semantic.previous && semantic.previous === referenceKey(row.file, note.content))
                   corroborated = row.file
                 else if (corroborated === row.file) corroborated = undefined

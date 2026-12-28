@@ -254,7 +254,7 @@ test('Only original captions survive total failure. Policy limits and quota are 
   assert.equal(quota?.failedCount, 1)
 })
 
-test('Link-only validation still enforces issuer, real current regular file and freshness', async (t) => {
+test('Link-only validation enforces issuer, real regular file and post-completion stability while allowing prior generated files', async (t) => {
   const { storage, loc } = await setup(t)
   await mkdir(loc.generated)
   const filename = '第六份报告.pdf'
@@ -262,8 +262,11 @@ test('Link-only validation still enforces issuer, real current regular file and 
   const ref = { path: `/home/agent/.openclaude/generated/${filename}`, filename }
   await writeFile(dest, 'document')
   const since = Date.now() - 5000
+  const done = Date.now() + 5000
   await assert.rejects(storage.open('7', ref, since, true), LinkOnly)
   await assert.rejects(storage.open('8', ref, since, true), (e) => !(e instanceof LinkOnly))
   await utimes(dest, 1, 1)
-  await assert.rejects(storage.open('7', ref, since, true), (e) => !(e instanceof LinkOnly))
+  await assert.rejects(storage.open('7', ref, since, true), LinkOnly)
+  await utimes(dest, new Date(done + 60_000), new Date(done + 60_000))
+  await assert.rejects(storage.open('7', ref, since, true, done), (e) => !(e instanceof LinkOnly))
 })

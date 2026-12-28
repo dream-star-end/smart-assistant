@@ -586,15 +586,37 @@ async function studioBrowser(page, j) {
         const original = formats.getByRole('menuitem', { name: originalSize })
         stage = 'price'
         check(await original.count() === 1)
-        // Positive allowlist on both visible and accessible names. In
-        // particular never substitute Animated GIF, 1080p, 4K, 8K, Upscaled or a price.
-        // Nano Banana 3 outputs 2K natively ("2K\nOriginal size (2K)"), while 1K models
-        // output 1K ("1K\nOriginal size" / "1K\nOriginal size (1K)").
-        const free = video
-          ? /^(?:720p\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)(?:\s*[(（]720p[)）])?$/i
-          : /^(?:(?:1k\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)(?:\s*[(（]1k[)）])?|(?:2k\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)(?:\s*[(（]2k[)）])?)$/i
-        const choice = formats.getByRole('menuitem', { name: free })
-        check(free.test(normalize(await original.innerText({ timeout: 1500 }))) && await choice.count() === 1)
+        // Guard both visible and accessible labels: never select Animated GIF,
+        // paid/upscaled tiers (1080p video, 4K/8K image), mismatched resolutions,
+        // or items showing credits/cost, while tolerating benign Flow copy tweaks.
+        const paidOrUpscaledRe = /(?:\b(?:upscaled?|gif|animated|credits?|coins?|points?|usd|paid|fee)\b|放大|超分|动图|点数|积分|消耗|付费|[$¥€£])/i
+        const isFreeOriginalLabel = (raw, isVideo) => {
+          const text = normalize(raw)
+          if (!text || text.length > 120 || !originalSize.test(text) || paidOrUpscaledRe.test(text)) return false
+          const stripped = text.replace(/\b(?:720p|1080p|1440p|2160p|[1248]k|\d{3,4}\s*[x×]\s*\d{3,4}|mp4)\b/gi, '')
+          if (/\d/.test(stripped)) return false
+          const resMatches = [...text.matchAll(/\b(720p|1080p|1440p|2160p|[1248]k)\b/gi)].map(m => m[1].toLowerCase())
+          const allowed = isVideo ? new Set(['720p']) : new Set(['1k', '2k'])
+          if (resMatches.some(r => !allowed.has(r))) return false
+          return new Set(resMatches).size <= 1
+        }
+        const [visibleText, ariaLabel, titleAttr, labelledText] = await original.evaluate(el => {
+          const ids = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean)
+          const labelled = ids.map(i => document.getElementById(i)?.textContent || '').join(' ').trim()
+          return [
+            el.innerText || '',
+            el.getAttribute('aria-label') || '',
+            el.getAttribute('title') || '',
+            labelled,
+          ]
+        })
+        check(
+          isFreeOriginalLabel(visibleText, video) &&
+          (!normalize(ariaLabel) || isFreeOriginalLabel(ariaLabel, video)) &&
+          (!normalize(labelledText) || isFreeOriginalLabel(labelledText, video)) &&
+          (!normalize(titleAttr) || !paidOrUpscaledRe.test(titleAttr)),
+        )
+        const choice = original
         if (!await choice.isEnabled()) return error(await releaseMenu() ? 'WAIT' : 'UNCERTAIN')
         stage = 'identity'
         check(await matches(true) && await popup(more) && await popup(item))

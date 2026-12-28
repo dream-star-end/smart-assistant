@@ -175,7 +175,11 @@ async function fixture(t: TestContext) {
   }
 }
 
-async function startRecall(t: TestContext, f: Awaited<ReturnType<typeof fixture>>) {
+async function startRecall(
+  t: TestContext,
+  f: Awaited<ReturnType<typeof fixture>>,
+  limits?: { maxGlobal?: number; maxPerTenant?: number; maxQueue?: number; queueTimeoutMs?: number },
+) {
   let enabled = false
   const handle = makeInternalArtifactBlobsHandler({
     getStore: () => undefined,
@@ -188,7 +192,11 @@ async function startRecall(t: TestContext, f: Awaited<ReturnType<typeof fixture>
         return { userId: f.job.uid + 1, hostUuid: 'local' }
       throw new Error('unverified')
     },
-    generatedRecall: { hostUuid: 'local', getReader: () => (enabled ? f.reader : null) },
+    generatedRecall: {
+      hostUuid: 'local',
+      getReader: () => (enabled ? f.reader : null),
+      ...limits,
+    },
   })
   const server = createServer((req, res) => {
     void handle(req, res, { hostUuid: 'local', boundIp: '127.0.0.1' })
@@ -250,34 +258,71 @@ test('agent recalls only its own archived generated ciphertext at the original p
   assert.equal((await post(input)).status, 404)
 })
 
-test('agent recall does not reveal object errors, cannot overwrite newer work and releases its slot', async (t) => {
+test('agent recall queues modest bursts, returns 429 on saturation, hides object errors, protects newer work and releases slots', async (t) => {
   const f = await fixture(t)
   const { release, row } = await f.copy()
-  const { post, enable } = await startRecall(t, f)
+  const { post, enable } = await startRecall(t, f, {
+    maxGlobal: 2,
+    maxPerTenant: 2,
+    maxQueue: 1,
+    queueTimeoutMs: 2_000,
+  })
   enable()
   const input = { containerPath: `/home/agent/.openclaude/${row.relPath}` }
   assert.equal(await tierOneGenerated(release), 'released')
-  let enter!: () => void
-  let finish!: () => void
-  const entered = new Promise<void>((r) => {
-    enter = r
+  // Test concurrent multi-path recall slots + bounded queue + 429 saturation
+  let active = 0
+  let peakActive = 0
+  let releaseBurst!: () => void
+  let bothEntered!: () => void
+  const enteredBoth = new Promise<void>((r) => {
+    bothEntered = r
   })
-  const wait = new Promise<void>((r) => {
-    finish = r
+  const waitBurst = new Promise<void>((r) => {
+    releaseBurst = r
   })
+  const origRecall = f.reader.recallArchivedGenerated!
+  ;(f.reader as { recallArchivedGenerated: typeof origRecall }).recallArchivedGenerated = async ({
+    containerPath,
+  }) => {
+    if (containerPath.includes('burst-')) {
+      active++
+      peakActive = Math.max(peakActive, active)
+      if (active === 2) bothEntered()
+      try {
+        await waitBurst
+        return { status: 'rehydrated', relPath: 'generated/burst.pdf', sizeBytes: 1 }
+      } finally {
+        active--
+      }
+    }
+    return origRecall({ uid: f.job.uid, containerPath })
+  }
+  const b1 = post({ containerPath: '/home/agent/.openclaude/generated/burst-1.pdf' })
+  const b2 = post({ containerPath: '/home/agent/.openclaude/generated/burst-2.pdf' })
+  await enteredBoth
+  assert.equal(peakActive, 2)
+  // 3rd request queues (maxQueue=1); 4th saturates and gets 429 immediately.
+  const b3 = post({ containerPath: '/home/agent/.openclaude/generated/burst-3.pdf' })
+  await new Promise((r) => setTimeout(r, 40))
+  try {
+    assert.equal(
+      (await post({ containerPath: '/home/agent/.openclaude/generated/burst-4.pdf' })).status,
+      429,
+    )
+  } finally {
+    releaseBurst()
+  }
+  const [rb1, rb2, rb3] = await Promise.all([b1, b2, b3])
+  for (const ok of [rb1, rb2, rb3]) {
+    assert.deepEqual(ok, { status: 200, body: { ok: true, status: 'rehydrated' } })
+  }
+  // Restore real path test: hides sensitive object errors, releases slot, never overwrites newer work.
+  ;(f.reader as { recallArchivedGenerated: typeof origRecall }).recallArchivedGenerated = origRecall
   f.store.verifyTargetPhysicalObject = async () => {
-    enter()
-    await wait
     throw Error('sensitive object error')
   }
-  const pending = post(input)
-  await entered
-  try {
-    assert.equal((await post(input)).status, 429)
-  } finally {
-    finish()
-  }
-  const failure = await pending
+  const failure = await post(input)
   assert.equal(failure.status, 503)
   assert.doesNotMatch(JSON.stringify(failure.body), /sensitive|\.pdf|ocv1:/)
   await assert.rejects(lstat(f.src), { code: 'ENOENT' })

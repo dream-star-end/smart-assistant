@@ -64,12 +64,13 @@ test('content-only references search the complete pinned set, never upload or su
     return locatePinnedMedia(request, chat, turn.signal, () => active, async () => proof, () => provider)
   }
   assert.match((await read('继续修改上次那张beta图片'))?.text ?? '', /beta\.png/)
-  assert.equal(await read('继续修改上次那张海边灯塔v1图片'), undefined)
+  // Descriptive cues containing version/ordinal words can still locate via visual search.
+  assert.match((await read('继续修改上次那张海边灯塔v1图片'))?.text ?? '', /alpha\.png/)
   coast.name = hill.name = '同名原件.png'
   assert.equal(await read('继续修改上次那张同名原件图片'), undefined)
   coast.name = 'alpha.png'
   hill.name = 'beta.png'
-  assert.deepEqual(queries, [])
+  queries.length = 0
   let checks = 0
   const pointer = await locatePinnedMedia(requestedMedia('继续修改上次那张海边灯塔的照片')!, chat,
     turn.signal, () => active, async () => {
@@ -86,23 +87,24 @@ test('content-only references search the complete pinned set, never upload or su
   afterQuery = () => { active = false }
   assert.equal(await read(), undefined)
   active = true
-  afterQuery = () => { proof.assetsRevision++ }
-  assert.equal(await read(), undefined)
+  afterQuery = () => { proof.pinnedAssets = [hill] }
+  assert.equal(await read(), undefined, 'unpinning the matched asset aborts delivery')
+  proof.pinnedAssets = [coast, hill]
   afterQuery = () => { turn.abort() }
   assert.equal(await read(), undefined)
   turn = new AbortController()
   afterQuery = () => {}
-  const count = queries.length
-  assert.equal(count, 5)
+  // An unrelated sibling with invalid metadata or missing index does not break a valid indexed hit.
   proof.pinnedAssets = [{ ...coast, projectId: 'other' }, hill]
-  assert.equal(await read(), undefined)
-  proof.pinnedAssets = [{ ...coast, digest: '0'.repeat(64) }, hill]
-  assert.equal(await read(), undefined)
-  assert.equal(queries.length, count)
-  proof.pinnedAssets = [coast, hill]
-  await writeFile(join(paths.generatedDir, 'alpha.png'), 'omega')
   answer = vectors(0, 1)
-  assert.equal(await read(), undefined, 'same-size replacement invalidates the whole candidate page')
+  assert.match((await read())?.text ?? '', /beta\.png/)
+  proof.pinnedAssets = [{ ...coast, digest: '0'.repeat(64) }, hill]
+  assert.match((await read())?.text ?? '', /beta\.png/)
+  proof.pinnedAssets = [coast, hill]
+  // Replacing the matched file with different bytes still fails its digest check.
+  await writeFile(join(paths.generatedDir, 'alpha.png'), 'omega')
+  answer = vectors(1, 0)
+  assert.equal(await read(), undefined, 'tampered matched original fails digest check')
 })
 
 test('a close indexed sibling needs an independent, revocable reading of the requested variant', async () => {

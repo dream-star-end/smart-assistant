@@ -16,17 +16,18 @@ export async function archiveCorrectedAutoNote(input: {
   batchId: string
   topic: string
   previous: ExistingNote
-  current: ExistingNote
+  current?: ExistingNote
   verifyEvidenceAndConsent: () => Promise<boolean>
 }): Promise<{ file: string; bytes: number } | undefined> {
   const { agentDir, topic, previous, current } = input
-  const pair = [previous, current]
-  if (!topic || previous.file === current.file || previous.sha256 === current.sha256) return
-  if (pair.some(n => isForbiddenAutoMemoryTarget(n.file, basename(agentDir)))) return
+  const checked = current ? [previous, current] : [previous]
+  if (!topic) return
+  if (current && (previous.file === current.file || previous.sha256 === current.sha256)) return
+  if (checked.some(n => isForbiddenAutoMemoryTarget(n.file, basename(agentDir)))) return
 
   const dir = createMemoryDirForAgentDir(agentDir)
   const unchanged = async () => {
-    for (const note of pair) {
+    for (const note of checked) {
       const hit = await dir.readReadonly(note.file)
       if (!hit || sha256Hex(hit.content) !== note.sha256) return false
     }
@@ -43,12 +44,14 @@ export async function archiveCorrectedAutoNote(input: {
     const manifest = await readMemoryManifestData(root)
     if (!(await input.verifyEvidenceAndConsent())) return
     // A fresh policy read may yield to an external editor. Re-check the
-    // complete topic and both content digests *after* that await.
+    // target auto notes and their content digests *after* that await.
     const sameTopic = (await dir.listReadonly()).filter(row => row.name === topic)
-    const type = sameTopic[0]?.type
-    if (sameTopic.length !== 2 || (type !== 'feedback' && type !== 'user')) return
-    if (!pair.every(n => sameTopic.some(row =>
-      row.file === n.file && row.source === 'auto' && row.type === type))) return
+    const prevRow = sameTopic.find(row => row.file === previous.file)
+    if (!prevRow || prevRow.source !== 'auto' || (prevRow.type !== 'feedback' && prevRow.type !== 'user')) return
+    if (current) {
+      const curRow = sameTopic.find(row => row.file === current.file)
+      if (!curRow || curRow.source !== 'auto' || curRow.type !== prevRow.type) return
+    }
     if (!(await unchanged())) return
     const moved = await archiveMemoryFilesLocked(live.realDir, batch.realDir, manifest.entries,
       [previous.file], { batchId, reason: 'semantic_superseded', actor: 'auto-dream:correction' })

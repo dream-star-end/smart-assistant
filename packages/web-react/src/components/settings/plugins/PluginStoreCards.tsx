@@ -240,14 +240,20 @@ export function StorePluginCard({
           disabled={Boolean(item.installing)}
           onClick={() => (item.canConnect ? onQuickConnect(item) : onOpenDetail(item.key))}
           aria-label={
-            item.meta.instantInstall ? `一键启用「${item.label}」` : `安装「${item.label}」`
+            !item.canConnect
+              ? `查看「${item.label}」`
+              : item.meta.instantInstall
+                ? `一键启用「${item.label}」`
+                : `安装「${item.label}」`
           }
           title={
             item.installing
               ? "正在启用…"
-              : item.meta.instantInstall
-                ? "一键启用（免配置）"
-                : `安装「${item.label}」`
+              : !item.canConnect
+                ? `查看「${item.label}」`
+                : item.meta.instantInstall
+                  ? "一键启用（免配置）"
+                  : `安装「${item.label}」`
           }
           className="oc-plugin-plus-btn flex size-10 shrink-0 items-center justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 sm:size-9"
         >

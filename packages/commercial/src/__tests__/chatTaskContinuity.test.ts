@@ -235,7 +235,7 @@ for (const platform of platforms) {
     assert.match(r.sent.at(-1)!, /继续阅读/)
     await settle()
     assert.doesNotMatch(JSON.stringify([...r.store.values.values()]), /段|尾句/)
-    r.inbox.sweep(Date.now() + 16 * 60_000)
+    r.inbox.sweep(Date.now() + 121 * 60_000)
     await r.send('继续')
     assert.match(r.sent.at(-1)!, /取结果 1/)
     r.ctrl.abort()

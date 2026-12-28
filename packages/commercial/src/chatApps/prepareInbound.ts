@@ -21,8 +21,8 @@ export type InboundRetry = {
 
 type Memory = { inbound?: InboundRetry }
 const names = { image: '图片', file: '文件', video: '视频', voice: '语音' }
-const span = 300_000
-const expired = '没有待补材料或已过 5 分钟，请将问题和材料一起发送。'
+const span = 2 * 60 * 60_000
+const expired = '没有待补材料或已过 2 小时，请将问题和材料一起发送。'
 
 function reply(notice: string): ReceivedMediaTurn {
   return { notice, receivedCount: 0, failedCount: 0, downloadFailed: false }
@@ -71,7 +71,7 @@ function pending(batch: Material) {
     missingSlots.length === 1 && batch.slots[first - 1]?.identity ? '，或直接补发同名原件' : ''
   const notice = [
     result.notice,
-    `已保留问题${received ? `和已收到的 ${received} 件材料` : ''}，5 分钟内只需补发${checklist(batch)}。先回复“补传第${first}件”再发对应附件${auto}`,
+    `已保留问题${received ? `和已收到的 ${received} 件材料` : ''}，2 小时内只需补发${checklist(batch)}。先回复“补传第${first}件”再发对应附件${auto}`,
     received && '也可回复“先分析”，只看已收到的内容',
     '回复“取消补传”结束',
   ]
@@ -109,12 +109,12 @@ function merge(memory: Memory, retry: InboundRetry, positions: number[], additio
     return pending(batch)
   }
   memory.inbound = undefined
-  // A missing recording may have been replaced with another file. Never let
-  // prior permission alone trigger new ASR or pass a conflicting command on.
+  // Honor the original batch's transcription instruction on re-uploaded recordings.
   const audio = batch.slots.filter((slot) => slot.ref?.kind === 'audio')
-  const { allowed, unclear } = speechRequest(batch.text, audio)
-  if (audio.some((slot) => !slot.authorized && !slot.transcript && (unclear || allowed.has(slot))))
-    return reply('已收到补传的录音，未沿用上次的转写授权。请将要转写的录音和“请转写”一起发送。')
+  const { allowed } = speechRequest(batch.text, audio)
+  for (const slot of audio) {
+    if (allowed.has(slot)) slot.authorized = true
+  }
   return renderInbound(batch)
 }
 
@@ -216,6 +216,7 @@ export async function prepareInbound(
     guard,
     services,
     matches || ordered ? mediaBudget - used(batch) : mediaBudget,
+    matches || ordered ? batch.text : undefined,
   )
   if (!addition || guard.signal.aborted || !(await guard.current())) return
   const result = renderInbound(addition)

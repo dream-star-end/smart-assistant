@@ -30,7 +30,15 @@ function requestedTask(text: string): Target | undefined {
   if (!/[a-z][a-z0-9]+-\d/.test(subject)) return { subject }
 }
 const MEMBERSHIP_TIMEOUT_MS = 300 // limit-registered: gateway.project_continuation.membership_ms
-const originKey = /^agent:main:webchat:dm:([a-zA-Z0-9_-]{1,128})$/
+const PERSONAL_CHANNELS = new Set([
+  'webchat', 'wechat', 'wecom', 'feishu', 'dingtalk', 'qq', 'telegram', 'discord', 'slack',
+])
+const originKey = /^agent:([a-zA-Z0-9_-]{1,64}):([a-z]+):dm:([a-zA-Z0-9_-]{1,128})$/
+function parseOriginKey(key: string): { agentId: string; channel: string; peerId: string } | null {
+  const m = originKey.exec(key)
+  if (!m || !PERSONAL_CHANNELS.has(m[2]!)) return null
+  return { agentId: m[1]!, channel: m[2]!, peerId: m[3]! }
+}
 interface Sources {
   uid: string
   board?: typeof personalBoard
@@ -100,9 +108,10 @@ function candidate(db: TaskboardDb, board: string, now: number, target: Target) 
 }
 
 function eligible(s: BriefSession, uid: string) {
+  const parsed = parseOriginKey(s.sessionKey)
   return /^\d+$/.test(uid) && (s.userId === uid || s.userId === `c:${uid}`) &&
-    s.channel === 'webchat' && !s.parentSessionKey && !s._turnReadOnly && !s._turnInternalCompact &&
-    s.agentId === 'main' && originKey.exec(s.sessionKey)?.[1] === s.peerId &&
+    PERSONAL_CHANNELS.has(s.channel) && !s.parentSessionKey && !s._turnReadOnly && !s._turnInternalCompact &&
+    !!parsed && parsed.agentId === s.agentId && parsed.channel === s.channel && parsed.peerId === s.peerId &&
     !isAssistantOrchestratorSession(s.sessionKey) && s._externalTurnAbort && !s._externalTurnAbort.signal.aborted
 }
 
@@ -116,7 +125,7 @@ export function personalProjectReader() {
 export function projectContinuationReader(sources: Sources) {
   const now = sources.now ?? Date.now
   return async (s: BriefSession, raw: string): Promise<AssistantTail | undefined> => {
-    if (raw.length > 120 ||
+    if (raw.length > 400 ||
       /(?:其他|别的|另一个|跨)项目|别人|不要|别再|取消|忽略(?:之前|以上|所有)/u.test(raw)) return
     const media = requestedMedia(raw.trim())
     const task = media ? undefined : requestedTask(raw.trim())
@@ -140,7 +149,8 @@ export function projectContinuationReader(sources: Sources) {
       const db = (sources.board ?? personalBoard)()
       if (!db) return
       const ticket = candidate(db, board, now(), task)
-      const peer = ticket && originKey.exec(ticket.origin)?.[1]
+      const origin = ticket && parseOriginKey(ticket.origin)
+      const peer = origin && origin.agentId === s.agentId ? origin.peerId : undefined
       if (!ticket || !peer || peer === s.peerId) return
       const signal = AbortSignal.any([turn.signal, AbortSignal.timeout(MEMBERSHIP_TIMEOUT_MS)])
       const proof = await (sources.origin ?? membership)(peer, signal)

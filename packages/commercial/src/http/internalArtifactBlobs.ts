@@ -45,6 +45,10 @@ export interface InternalArtifactBlobsDeps {
   readonly generatedRecall?: {
     readonly hostUuid: string
     readonly getReader: () => ColdVolumeFileRehydrator | null
+    readonly maxGlobal?: number
+    readonly maxPerTenant?: number
+    readonly maxQueue?: number
+    readonly queueTimeoutMs?: number
   }
   readonly getStore: () => LocalCasArtifactBlobStore | undefined
   readonly verify: (
@@ -195,9 +199,75 @@ function mapBlobStoreError(res: ServerResponse, err: unknown, requestId: string)
 export function makeInternalArtifactBlobsHandler(
   deps: InternalArtifactBlobsDeps,
 ): ServerAuthoredHandler {
-  // Bound memory used by synchronous sealed-file reads. No unbounded queue,
-  // only one agent reclaim per user and two per serving process at once.
-  const recalling = new Set<string>()
+  // Bound memory used by synchronous sealed-file reads with modest per-tenant
+  // and global concurrency plus a short bounded wait queue before returning 429.
+  const maxGlobalRecall = Math.max(1, deps.generatedRecall?.maxGlobal ?? 6)
+  const maxPerTenantRecall = Math.max(1, deps.generatedRecall?.maxPerTenant ?? 2)
+  const maxRecallQueue = Math.max(0, deps.generatedRecall?.maxQueue ?? 8)
+  const recallQueueTimeoutMs = Math.max(50, deps.generatedRecall?.queueTimeoutMs ?? 10_000)
+  let globalRecalling = 0
+  const tenantRecalling = new Map<string, number>()
+  type RecallWaiter = {
+    tenantId: string
+    resolve: (acquired: boolean) => void
+    timer: ReturnType<typeof setTimeout>
+    cleanup: () => void
+  }
+  const recallWaiters: RecallWaiter[] = []
+
+  const canAcquireRecall = (tenantId: string): boolean =>
+    globalRecalling < maxGlobalRecall && (tenantRecalling.get(tenantId) ?? 0) < maxPerTenantRecall
+
+  const occupyRecall = (tenantId: string): void => {
+    globalRecalling++
+    tenantRecalling.set(tenantId, (tenantRecalling.get(tenantId) ?? 0) + 1)
+  }
+
+  const releaseRecall = (tenantId: string): void => {
+    globalRecalling = Math.max(0, globalRecalling - 1)
+    const next = (tenantRecalling.get(tenantId) ?? 1) - 1
+    if (next <= 0) tenantRecalling.delete(tenantId)
+    else tenantRecalling.set(tenantId, next)
+    for (let i = 0; i < recallWaiters.length; i++) {
+      const waiter = recallWaiters[i]!
+      if (!canAcquireRecall(waiter.tenantId)) continue
+      recallWaiters.splice(i, 1)
+      clearTimeout(waiter.timer)
+      waiter.cleanup()
+      occupyRecall(waiter.tenantId)
+      waiter.resolve(true)
+      return
+    }
+  }
+
+  const acquireRecall = (tenantId: string, res: ServerResponse): Promise<boolean> => {
+    if (canAcquireRecall(tenantId)) {
+      occupyRecall(tenantId)
+      return Promise.resolve(true)
+    }
+    if (recallWaiters.length >= maxRecallQueue) return Promise.resolve(false)
+    return new Promise<boolean>((resolve) => {
+      const finish = (acquired: boolean) => {
+        const idx = recallWaiters.indexOf(waiter)
+        if (idx !== -1) recallWaiters.splice(idx, 1)
+        clearTimeout(waiter.timer)
+        waiter.cleanup()
+        resolve(acquired)
+      }
+      const onClose = () => {
+        if (!res.writableFinished) finish(false)
+      }
+      const waiter: RecallWaiter = {
+        tenantId,
+        resolve,
+        timer: setTimeout(() => finish(false), recallQueueTimeoutMs),
+        cleanup: () => res.off('close', onClose),
+      }
+      res.once('close', onClose)
+      recallWaiters.push(waiter)
+    })
+  }
+
   return async (req, res, ctx) => {
     setSecurityHeaders(res)
     const requestId = ensureRequestId(req)
@@ -244,11 +314,11 @@ export function makeInternalArtifactBlobsHandler(
         sendError(res, 400, 'INVALID_RECALL', 'one generated path required', requestId)
         return
       }
-      if (recalling.has(tenantId) || recalling.size >= 2) {
-        sendError(res, 429, 'RECALL_BUSY', 'archive reader busy', requestId)
+      const acquired = await acquireRecall(tenantId, res)
+      if (!acquired) {
+        if (!res.writableEnded) sendError(res, 429, 'RECALL_BUSY', 'archive reader busy', requestId)
         return
       }
-      recalling.add(tenantId)
       try {
         const { status } = await reader.recallArchivedGenerated({ uid, containerPath: body.containerPath })
         if (status === 'rehydrated' || status === 'already_present') {
@@ -261,7 +331,7 @@ export function makeInternalArtifactBlobsHandler(
       } catch {
         sendError(res, 503, 'RECALL_UNAVAILABLE', 'archive restore unavailable', requestId)
       } finally {
-        recalling.delete(tenantId)
+        releaseRecall(tenantId)
       }
       return
     }

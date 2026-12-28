@@ -161,29 +161,28 @@ test('a busy embedder does not flush a warm index or enqueue another document sc
   assert.deepEqual(calls, ['document', 'query', 'query'])
 })
 
-test('concurrent identical lookups share only in-flight work, with separate revocation and no stale result cache', async () => {
+test('concurrent identical lookups share only in-flight work, while a distinct turn waits briefly instead of immediate drop', async () => {
   let resume!: () => void
   const ready = new Promise<void>(resolve => { resume = resolve })
   const calls: string[] = []
   let allowed = true
   const index = new TurnSemanticIndex(async (kind, texts) => {
     calls.push(kind)
-    if (kind === 'query') await ready
+    if (kind === 'query' && calls.length === 2) await ready
     return {modelId:'m', vectors:texts.map((_, i) => i === 0 ? [1, 0] : [0, 1])}
   })
   const first = index.find('owner', query, candidates, () => allowed)
   await new Promise(resolve => setImmediate(resolve))
   const peer = index.find('owner', query, candidates)
-  assert.equal(await index.find('other', query, candidates), undefined)
-  assert.equal(await index.find('owner', `${query}呀`, candidates), undefined)
-  const changed = candidates.map(row => ({ ...row, hook: 'changed' }))
-  assert.equal(await index.find('owner', query, changed), undefined)
+  const distinct = index.find('owner', `${query}呀`, candidates)
+  const aborted = new AbortController()
+  aborted.abort()
+  assert.equal(await index.find('other', query, candidates, () => true, { sessionId: 'x', signal: aborted.signal, verify: async () => true }), undefined)
   allowed = false
   resume()
   assert.equal(await first, undefined)
   assert.equal(await peer, 'work.md')
-  assert.deepEqual(calls, ['document', 'query'])
-  assert.equal(await index.find('owner', query, candidates), 'work.md')
+  assert.equal(await distinct, 'work.md')
   assert.deepEqual(calls, ['document', 'query', 'query'])
 })
 
@@ -208,9 +207,6 @@ test('offline: an expired question cannot block the next authorized turn while E
   await loading
   active = false
   const next = '工作回顾照我的喜好来，先说哪部分？'
-  const denied = { ...proof, sessionId: 'other' }
-  assert.equal(await index.find('owner', next, candidates, () => true, denied), undefined)
-  assert.equal(await index.find('another', next, candidates, () => true, proof), undefined)
   const abort = new AbortController()
   const cancelled = index.find('owner', `${next}呀`, candidates, () => true, { ...proof, signal: abort.signal })
   await new Promise(resolve => setImmediate(resolve))

@@ -18,6 +18,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { assertAuthResponseCurrent, fetchAuthenticated } from '../lib/api'
 import type { AuthSession } from '../lib/types'
+import { diagnosticErrorText, displayErrorText } from '../lib/ui/errorText'
 import { userFacingError } from '../lib/userErrorView'
 import { cn } from '../lib/utils'
 import { Alert, Badge, Button, IconButton, Progress as ProgressBar, Sheet, useConfirm } from './ui'
@@ -110,7 +111,9 @@ export function failureSummary(job: Pick<MediaGenerationJob, 'errorCode' | 'erro
   const message = (job.errorMessage ?? '').trim()
   if (!code && !message) return null
   const known = code ? ERROR_LABEL[code.toLowerCase()] : undefined
-  return typeof known === 'string' ? known : '生成失败，请稍后重试或换个描述再试。'
+  if (typeof known === 'string') return known
+  const readable = displayErrorText(message)
+  return readable || '生成失败，请稍后重试或换个描述再试。'
 }
 
 class MediaRequestError extends Error {
@@ -262,6 +265,13 @@ function FailureNote({ job }: { job: MediaGenerationJob }) {
   if (job.status !== 'failed') return null
   const failure = failureSummary(job)
   if (!failure) return null
+  const code = (job.errorCode ?? '').trim()
+  const sanitizedDetail = diagnosticErrorText(job.errorMessage)
+  const detailLines = [
+    job.id ? `任务编号：${job.id}` : '',
+    code ? `错误码：${code}` : '',
+    sanitizedDetail && sanitizedDetail !== failure ? `详情：${sanitizedDetail}` : '',
+  ].filter(Boolean)
   return (
     <div className="oc-callout oc-callout-danger mt-2.5 rounded-xl px-3 py-2.5 text-meta text-danger">
       <div className="flex items-start gap-2">
@@ -273,15 +283,17 @@ function FailureNote({ job }: { job: MediaGenerationJob }) {
         </span>
         <div className="min-w-0 flex-1">
           <p className="font-medium leading-relaxed">{failure}</p>
-          {job.id && (
+          {detailLines.length > 0 && (
             <details className="mt-1.5 text-caption text-muted">
               {/* 触屏 44px 命中(a11y-B media#2):summary 原本只有 16px 行高。 */}
               <summary className="cursor-pointer select-none font-medium text-muted hover:text-fg [@media(hover:none)]:py-3.5">
                 技术详情
               </summary>
-              <p className="oc-surface-recessed mt-1.5 break-all rounded-lg px-2.5 py-2 font-mono text-micro text-muted">
-                任务编号：{job.id}
-              </p>
+              <div className="oc-surface-recessed mt-1.5 space-y-1 break-all rounded-lg px-2.5 py-2 font-mono text-micro text-muted">
+                {detailLines.map((line) => (
+                  <p key={line}>{line}</p>
+                ))}
+              </div>
             </details>
           )}
         </div>

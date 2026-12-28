@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { basename } from 'node:path'
 import { type RetryDelivery, deliveryQueue, deliveryStatus } from './deliveryQueue.js'
 import { UnsupportedDingFormat } from './dingFormats.js'
 import {
@@ -16,7 +17,7 @@ const root = '/home/agent/.openclaude/'
 const dir = `${root}generated/`
 const privatePath = /\/home\/agent\/\.openclaude\/[^\n`"'<>，。！？；]*/gu
 const filePath =
-  /\/home\/agent\/\.openclaude\/generated\/([^/\\\p{Cc}\p{Cf}`"<>|]{1,180}?\.[a-zA-Z0-9]{1,12})(?=$|[\s`"'<>，。！？、；：,!?;:)）\]}】]|\.(?![a-z0-9]))/gu
+  /\/home\/agent\/\.openclaude\/generated\/((?:[^/\\\s\p{Cc}\p{Cf}`"<>|，。！？、；：,!?;:)）\]}】]{1,120}\/){0,5}[^/\\\p{Cc}\p{Cf}`"<>|]{1,180}?\.[a-zA-Z0-9]{1,12})(?=$|[\s`"'<>，。！？、；：,!?;:)）\]}】]|\.(?![a-z0-9]))/gu
 
 // Streaming snapshots can end anywhere in an absolute path. Hold that suffix
 // until the *final* frame; in particular QQ cannot retract previously sent text.
@@ -34,17 +35,21 @@ export function channelPreview(text: string) {
 
 function artifact(path: string): DeliveryFile | undefined {
   if (!path.startsWith(dir)) return
-  const filename = path.slice(dir.length)
+  const rel = path.slice(dir.length)
   if (
-    !filename ||
-    filename !== filename.trim() ||
-    filename.startsWith('.') ||
-    filename.includes('..') ||
-    /[\/\\\p{Cc}\p{Cf}`"<>|]/u.test(filename) ||
-    !/\.[a-z0-9]{1,12}$/i.test(filename) ||
-    Buffer.byteLength(filename) > 255
+    !rel ||
+    rel !== rel.trim() ||
+    rel.includes('..') ||
+    /[\\\p{Cc}\p{Cf}`"<>|]/u.test(rel) ||
+    !/\.[a-z0-9]{1,12}$/i.test(rel) ||
+    Buffer.byteLength(rel) > 380
   )
     return
+  const segments = rel.split('/')
+  if (segments.length < 1 || segments.length > 6) return
+  if (segments.some((s) => !s || s !== s.trim() || s.startsWith('.'))) return
+  const filename = basename(rel)
+  if (Buffer.byteLength(filename) > 255) return
   return { path, filename }
 }
 
@@ -67,9 +72,10 @@ export function extractArtifacts(text: string, cards: readonly string[]) {
             return f ? title || f.filename : '请在从简查看'
           },
         )
-        .replace(filePath, (path, filename, offset, original) => {
+        .replace(filePath, (path, rel, offset, original) => {
           if (offset && /[a-zA-Z0-9_./]/.test(original[offset - 1])) return path
-          return add(path) ? filename : path
+          const f = add(path)
+          return f ? f.filename : rel
         })
     }
     return line.replace(privatePath, '（请在从简查看）')
@@ -129,7 +135,7 @@ function describe(r: Report, platform: Platform, group: boolean) {
 function retrieval(link: string | undefined, group: boolean) {
   if (group) return '请联系发起人在从简查看。'
   if (!link) return '请在从简原会话查看。'
-  return `${link.includes('?delivery=') ? '登录从简取回（15分钟内有效）：' : '登录从简查看：'}\n${link}`
+  return `${link.includes('?delivery=') ? '登录从简取回（24小时内有效）：' : '登录从简查看：'}\n${link}`
 }
 
 export async function sendArtifacts(opts: SendOptions) {
