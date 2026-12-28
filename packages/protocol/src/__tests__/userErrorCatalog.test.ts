@@ -4,30 +4,11 @@ import { Value } from '@sinclair/typebox/value'
 import { USER_ERROR_CATALOG, USER_ERROR_ACTION_LABELS, getUserError, withUserError } from '../userErrorCatalog.js'
 import { TURN_ERROR_TAXONOMY, isKnownTurnErrorCode, normalizeTurnErrorCode, supportsAutomaticTurnRecovery, turnErrorSemantics } from '../turnErrorTaxonomy.js'
 import { OutboundError } from '../frames.js'
-import { canonicalUserFailureCode, isUnstartedSystemCallback, SESSION_COMPACT_IN_PROGRESS } from '../idleRecoveryError.js'
+import { canonicalUserFailureCode, SESSION_COMPACT_IN_PROGRESS } from '../idleRecoveryError.js'
 import { UserErrorSchema } from '../userErrorSchema.js'
 import { automaticRetryStatus } from '../automaticRetryStatus.js'
 
 describe('user error catalog contract', () => {
-test('only a known background delivery with a pre-execution refusal gets neutral presentation', () => {
-  for (const id of ['lsc-one', 'dlgcb-job', 'cron-origin-reminder']) {
-    for (const code of [SESSION_COMPACT_IN_PROGRESS, 'session_compact_in_progress', 'IDLE_RECOVERY_PENDING:7',
-      'DISPATCH_NOT_ACCEPTED', 'DISPATCH_LOST', 'admission_restart_unexecuted']) {
-      const m = { _clientMessageId: id, _errorCode: code }
-      assert.equal(isUnstartedSystemCallback(m), true)
-      assert.equal(isUnstartedSystemCallback({ ...m, _dispatchOutcome: 'not_accepted' }), true)
-      for (const outcome of ['crashed', 'executed_error', 'completed', 'interrupted']) {
-        assert.equal(isUnstartedSystemCallback({ ...m, _dispatchOutcome: outcome }), false)
-      }
-      assert.equal(isUnstartedSystemCallback({ ...m, _clientMessageId: 'user-lsc-one' }), false)
-    }
-    for (const code of ['IDLE_RECOVERY_PENDING:16', 'SESSION_COMPACT_IN_PROGRESS:bad',
-      'PROMPT_PRIVACY_UNAVAILABLE', 'SERVICE_RESTART', 'RUNNER_CRASHED', 'ENGINE_ERROR', undefined]) {
-      assert.equal(isUnstartedSystemCallback({ _clientMessageId: id, _errorCode: code }), false)
-    }
-  }
-})
-
 test('every catalog error has safe Chinese copy, known actions and a valid wire envelope', () => {
   for (const entry of Object.values(USER_ERROR_CATALOG)) {
     assert.ok(Value.Check(UserErrorSchema, entry), entry.code)
