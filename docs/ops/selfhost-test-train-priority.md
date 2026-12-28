@@ -106,7 +106,9 @@ host --stages "cd $WT && ./node_modules/.bin/tsc -b" \
 同一台个人宿主的 `npm run typecheck`（包括 run-script、workspace 和本机回落）、
 Web 构建（包括 `npm run bundle` / `npm run-script bundle`）、`tsc -b` / `--build` 与受管编译种子默认共用一个大编译名额；仅下述 OCV5-1660 的可核实组合有第二席。按命令位置解析，
 复合命令保留首个重任务标签，同时累计大编译标记；不依赖 HEAD、冷启动或有无增量文件。
-标记只收紧准入，**不授予更大的堆**。仍只有原先受管的精确 root-ts 入口能自动提额。
+标记只收紧准入，**不授予更大的堆**。受管的精确 root-ts 入口
+`cd <树> && node_modules/.bin/tsc -b` 和仅在末尾加一个 ` --verbose` 的形式，
+共用原 4608 MiB 预算和冷编译同族锁。其它参数、项目名、复合命令不享受这项提额。
 宿主明确限制在 2048 MiB 以内的直接 CLI 仍属普通重任务；npm 脚本能自己重新指定
 堆大小，不适用这一例外。无法透视任意自定义脚本内部的编译或一个进程自行启动的并发。
 

@@ -477,9 +477,9 @@ exit 91
             return subprocess.run(self.gate, cwd=self.root, env=env, text=True, capture_output=True, timeout=8)
         return self.start(self.gate, self.root / (key + ".log"), env)
 
-    def pair_holder(self):
+    def pair_holder(self, command="node_modules/.bin/tsc -b"):
         self.pair_fixture()
-        proc = self.pair_job("a", "node_modules/.bin/tsc -b", hold=True)
+        proc = self.pair_job("a", command, hold=True)
         self.until((self.base / "wt-a/started").exists, "missing first compiler")
         meta = self.slots / "heavy-1.meta"
         self.assertIn("compiler_heap_mb=4608", meta.read_text())
@@ -547,6 +547,16 @@ exit 91
                 self.release_pair(second, "b")
                 started.unlink()
                 (self.base / "wt-b/finish").unlink()
+        self.release_pair(first, "a")
+
+    def test_verbose_root_carries_the_full_profile_and_shares_only_with_a_fit(self):
+        verbose = "node_modules/.bin/tsc -b --verbose"
+        first = self.pair_holder(verbose)
+        self.assertIn("compiler_family=tsc-root-" + "a" * 40,
+                      (self.slots / "heavy-1.meta").read_text())
+        for cmd in ("node_modules/.bin/tsc -b", verbose, verbose + " && true"):
+            self.assertEqual(self.pair_job("b", cmd).returncode, 75, cmd)
+        self.assertEqual(self.pair_job("b", "npm run bundle:web-react").returncode, 0)
         self.release_pair(first, "a")
 
     def test_dynamic_compiler_pair_denies_unproven_capacity(self):
@@ -641,24 +651,32 @@ exit 91
             self.assertTrue(all(mib <= v <= mib + 128 for v in limits), limits)
 
         check(4608)
+        verbose = cmd + " --verbose"
+        check(4608, command=verbose)
         family = self.root / f"slots/family.tsc-root-{head}.launch"
         with self.lock(family):
             blocked = run()
             self.assertEqual(blocked.returncode, 75, blocked.stderr)
             self.assertIn("reason=test_family", blocked.stderr)
+            self.assertEqual(run(verbose).returncode, 75)
             (tree / "packages/protocol/dist-types").mkdir(parents=True)
             check(4608)  # warm builds need a budget but no cold-peer lock
+            check(4608, command=verbose)
         check(2048, OC_HOST_DEFAULT_NODE_MAX_OLD_SPACE_MB="2048")
         check(3072, NODE_OPTIONS="--max-old-space-size=3072")
         check(1536, NODE_OPTIONS="--max_old_space_size=1536")
         check(3072, CI="1")
-        check(3072, command=cmd + " --verbose")
+        check(3072, command=verbose, CI="1")
+        check(3072, command="true && " + verbose)
+        check(3072, command=verbose, NODE_OPTIONS="--max-old-space-size=3072")
+        check(2048, command=verbose, OC_HOST_DEFAULT_NODE_MAX_OLD_SPACE_MB="2048")
         low = self.root / "low"
         low.write_text("MemAvailable: 6290432 kB\n")
         blocked = run(OC_HOST_MEMINFO_FILE=str(low))
         self.assertEqual(blocked.returncode, 75)
         self.assertIn("reason=low_memory", blocked.stderr)
         self.assertIn("threshold: 6144 MiB", blocked.stderr)
+        self.assertEqual(run(verbose, OC_HOST_MEMINFO_FILE=str(low)).returncode, 75)
         check(2048, NODE_OPTIONS="--max-old-space-size=2048", OC_HOST_MEMINFO_FILE=str(low))
 
         # Hold a real, different-head compiler between admission and exit.
@@ -699,6 +717,7 @@ const timer = setInterval(() => {
         check(4608)
         stamp.unlink()
         check(3072)
+        check(3072, command=verbose)
 
     def test_typecheck_reservation_includes_warm_unstamped_and_legacy_launches(self):
         gate = ["bash", str(ROOT / "scripts/host/oc-host-cmd-gate.sh")]
