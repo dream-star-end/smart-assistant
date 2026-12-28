@@ -94,6 +94,7 @@ export async function writeMemoryManifestData(
 async function scanUnregisteredBatchMemories(
   archiveRoot: string,
   trackedRelPaths: ReadonlySet<string>,
+  signal?: AbortSignal,
 ): Promise<ArchivedMemoryEntry[]> {
   const batchesRoot = join(archiveRoot, BATCHES_DIR)
   if (!existsSync(batchesRoot)) return []
@@ -105,6 +106,7 @@ async function scanUnregisteredBatchMemories(
   }
   const recovered: ArchivedMemoryEntry[] = []
   for (const bDir of batchDirs) {
+    signal?.throwIfAborted()
     if (!bDir.isDirectory() || bDir.name.startsWith('.') || !SAFE_BATCH_ID_RE.test(bDir.name)) {
       continue
     }
@@ -116,6 +118,7 @@ async function scanUnregisteredBatchMemories(
       continue
     }
     for (const f of files) {
+      signal?.throwIfAborted()
       if (!f.isFile() || f.name.startsWith('.')) continue
       let id: string
       let originalFile: string
@@ -166,6 +169,7 @@ async function scanUnregisteredBatchMemories(
 async function scanLegacyArchivedMemories(
   archiveRoot: string,
   trackedRelPaths: ReadonlySet<string>,
+  signal?: AbortSignal,
 ): Promise<ArchivedMemoryEntry[]> {
   if (!existsSync(archiveRoot)) return []
   let entries: Dirent[]
@@ -176,6 +180,7 @@ async function scanLegacyArchivedMemories(
   }
   const legacy: ArchivedMemoryEntry[] = []
   for (const entry of entries) {
+    signal?.throwIfAborted()
     if (!entry.isFile() || !MEMORY_FILE_RE.test(entry.name)) continue
     const relPath = `memory-archive/${entry.name}`
     if (trackedRelPaths.has(relPath)) continue
@@ -382,31 +387,48 @@ export async function archiveMemoryFiles(
   }
 }
 
+// Optional competitive probes share a short foreground deadline. Bound
+// concurrent filesystem work and retain manifest order (including score
+// ties). Ordinary listing, restoration and fallback stay serial.
+async function verifiedArchiveRows<T>(
+  entries: readonly ArchivedMemoryEntry[],
+  signal: AbortSignal | undefined,
+  read: (entry: ArchivedMemoryEntry) => Promise<T | undefined>,
+): Promise<T[]> {
+  const rows: T[] = []
+  const width = signal ? 4 : 1
+  for (let i = 0; i < entries.length; i += width) {
+    signal?.throwIfAborted()
+    const batch = await Promise.all(entries.slice(i, i + width).map(read))
+    for (const row of batch) if (row !== undefined) rows.push(row)
+  }
+  signal?.throwIfAborted()
+  return rows
+}
+
 /**
  * List all archived Core memories (manifest-tracked + unregistered batch
  * carriers + legacy loose `.md` files), newest first. Fail-open if absent.
  */
-export async function listArchivedMemories(agentDir: string): Promise<ArchivedMemoryEntry[]> {
+export async function listArchivedMemories(agentDir: string, signal?: AbortSignal): Promise<ArchivedMemoryEntry[]> {
+  signal?.throwIfAborted()
   const archiveRoot = memoryArchiveRoot(agentDir)
   const archCheck = await verifySafeSubdirWithinRoot(agentDir, archiveRoot)
   if (!archCheck.ok) return []
   const { entries: manifest } = await readMemoryManifestData(archiveRoot)
-  const existingManifest: ArchivedMemoryEntry[] = []
-  const trackedRel = new Set<string>()
-  for (const entry of manifest) {
+  const existingManifest = await verifiedArchiveRows(manifest, signal, async entry => {
     const safeAbs = await resolveArchivedSourcePath(
       archiveRoot,
       'memory-archive',
       entry.archivedRelPath,
       'file',
     )
-    if (!safeAbs) continue
-    existingManifest.push(entry)
-    trackedRel.add(entry.archivedRelPath)
-  }
-  const unregistered = await scanUnregisteredBatchMemories(archiveRoot, trackedRel)
+    return safeAbs ? entry : undefined
+  })
+  const trackedRel = new Set(existingManifest.map(entry => entry.archivedRelPath))
+  const unregistered = await scanUnregisteredBatchMemories(archiveRoot, trackedRel, signal)
   for (const u of unregistered) trackedRel.add(u.archivedRelPath)
-  const legacy = await scanLegacyArchivedMemories(archiveRoot, trackedRel)
+  const legacy = await scanLegacyArchivedMemories(archiveRoot, trackedRel, signal)
   return [...existingManifest, ...unregistered, ...legacy].sort(
     (a, b) => b.archivedAt.localeCompare(a.archivedAt) || a.file.localeCompare(b.file),
   )
@@ -707,40 +729,57 @@ export async function searchArchivedMemories(
   agentDir: string,
   query: string,
   limit = 3,
+  options?: {
+    signal?: AbortSignal
+    /** Normalized, case-folded terms. Require evidence from the same safe
+     * document before top-k, not just from its filename or archive reason. */
+    requiredTerms?: readonly string[]
+    requireNamedTerm?: boolean
+  },
 ): Promise<ArchivedSearchHit[]> {
   const { normalizedQuery, terms } = extractSearchTerms(query)
   if (!normalizedQuery) return []
   const maxHits = Math.max(1, Math.min(20, Math.floor(limit)))
   const archiveRoot = memoryArchiveRoot(agentDir)
-  const entries = await listArchivedMemories(agentDir).catch(() => [])
-  const hits: ArchivedSearchHit[] = []
-
-  for (const entry of entries) {
+  const entries = await listArchivedMemories(agentDir, options?.signal).catch(() => [])
+  const hits = await verifiedArchiveRows<ArchivedSearchHit>(entries, options?.signal, async entry => {
     const safeAbs = await resolveArchivedSourcePath(
       archiveRoot,
       'memory-archive',
       entry.archivedRelPath,
       'file',
     )
-    if (!safeAbs) continue
+    if (!safeAbs) return
     let raw: string
     try {
-      raw = await readFile(safeAbs, 'utf8')
+      raw = await readFile(safeAbs, { encoding: 'utf8', signal: options?.signal })
     } catch {
       // B10: Unverifiable content must NEVER degrade to metadata-only return
-      continue
+      return
     }
     const { fm, body } = parseMemoryFrontmatter(raw)
     const description = fm.description || ''
     const title = entry.title || fm.name || entry.slug
     const displayMeta = [title, entry.slug, entry.file, description, entry.reason].join('\n')
-    if (!scanMemoryContent(raw).ok || !scanMemoryContent(displayMeta).ok) continue
+    if (!scanMemoryContent(raw).ok || !scanMemoryContent(displayMeta).ok) return
 
     const metaText = [entry.slug, entry.file, title, description, entry.reason].join(' ')
     const scored = scoreArchivedCandidate(normalizedQuery, terms, { metaText, bodyText: body })
-    if (scored.score <= 0) continue
+    if (scored.score <= 0) return
+    if (options?.requiredTerms?.length) {
+      // Do not trust a stale manifest title. Use the scanned file itself,
+      // including evidence beyond the bounded snippet. Do not split compound IDs.
+      const source = [fm.name, description, body].join('\n').normalize('NFKC')
+      const text = source.toLowerCase()
+      const tokens = source.match(/[a-z0-9]+(?:[._-][a-z0-9]+)*/gi) ?? []
+      const words = new Set(tokens.map(word => word.toLowerCase()))
+      if (!options.requiredTerms.every(t => /\p{Script=Han}/u.test(t) ? text.includes(t) : words.has(t))) return
+      if (options.requireNamedTerm && !tokens.some(
+        word => /[a-z][A-Z]/.test(word) && options.requiredTerms!.includes(word.toLowerCase()),
+      )) return
+    }
 
-    hits.push({
+    return {
       id: entry.id,
       batchId: entry.batchId,
       kind: 'memory',
@@ -751,8 +790,8 @@ export async function searchArchivedMemories(
       archivedAt: entry.archivedAt,
       score: scored.score,
       snippet: scored.snippet || description,
-    })
-  }
+    }
+  })
 
   return hits
     .sort((a, b) => b.score - a.score || b.archivedAt.localeCompare(a.archivedAt))
