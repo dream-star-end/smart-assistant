@@ -9,6 +9,7 @@ import {
   AUTO_MEMORY_TTL_DAYS,
   type KernelFileLock,
   MEMORY_FILE_RE,
+  type MemoryDecision,
   MemoryDir,
   type MemoryType,
   ProjectMemoryDir,
@@ -37,7 +38,8 @@ import {
 } from './autoDreamLimits.js'
 export { renderAutoDreamExcerpt }
 import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.js'
-import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
+import { isSemanticConsolidationEnabled, MAX_L2_CALLS_PER_RUN, runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
+import { reviewLearningDecisions } from './autoDreamDecision.js'
 import { reviewCorrections } from './autoDreamCorrection.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
 import { consolidation, memoryControls } from './contracts/featurePorts.js'
@@ -174,7 +176,7 @@ export interface AutoDreamState {
   /** Commit receipt: replay only the offset updates, never the paid request. */
   queueReceipt?: { userId: string; projectId?: string; reviewed: ReviewSlice[] }
   /** Private, short-lived, validated add-only proposal. No source transcript. */
-  prepared?: { scope: string; output: string; reviewed: ReviewSlice[]; anchors?: EvidenceAnchors }
+  prepared?: { scope: string; output: string; reviewed: ReviewSlice[]; anchors?: EvidenceAnchors; decisionUsed?: boolean }
   startedAt?: string
   finishedAt?: string
   model?: string
@@ -215,6 +217,7 @@ export interface AutoDreamModelRun {
 }
 
 export interface AutoDreamDeps {
+  decideLearning?: MemoryDecision
   policyClient?: AutoDreamPolicyClient
   runModel: (input: AutoDreamModelRun) => Promise<string>
   notifyResult?: (report: AutoDreamLastReport) => Promise<void>
@@ -270,7 +273,7 @@ type DreamAttempt = DreamScan & {
   sessionsReviewed: number
   freshPolicy: DreamPolicy
 }
-type ValidatedAttempt = DreamAttempt & { proposal: Proposal; anchors: EvidenceAnchors }
+type ValidatedAttempt = DreamAttempt & { proposal: Proposal; anchors: EvidenceAnchors; decisionUsed: boolean }
 
 function sameLearningPolicy(actual: AutoDreamPolicy, expected: DreamPolicy): actual is DreamPolicy {
   return actual.enabled && actual.mode === 'legacy_memory_v1' && actual.modelId === expected.modelId &&
@@ -295,6 +298,7 @@ function learningScope({ agentId, userId, projectId }: AutoDreamTrigger, policy:
 
 /** V5-native, opt-in background memory consolidator. */
 export class AutoDreamService {
+  private readonly decideLearning: AutoDreamDeps['decideLearning']
   private readonly policyClient: AutoDreamPolicyClient
   private readonly runModel: AutoDreamDeps['runModel']
   private readonly notifyResult: NonNullable<AutoDreamDeps['notifyResult']>
@@ -312,6 +316,7 @@ export class AutoDreamService {
   private runtimeGcInFlight = false
 
   constructor(deps: AutoDreamDeps) {
+    this.decideLearning = deps.decideLearning
     this.policyClient = deps.policyClient ?? new AutoDreamPolicyClient()
     this.runModel = withEnhancedConsolidation(deps.runModel)
     this.notifyResult = deps.notifyResult ?? (async () => {})
@@ -587,28 +592,40 @@ export class AutoDreamService {
     }
   }
 
+  private async verifyLearning(attempt: DreamAttempt, verifyMarker: boolean) {
+    const { trigger, batch, freshPolicy } = attempt
+    const latest = await this.policyClient.get({ fresh: true })
+    if (!sameLearningPolicy(latest, freshPolicy) || (trigger.projectId && !isProjectContextEnabled()))
+      throw new Error('AUTO_DREAM_POLICY_CHANGED')
+    for (const row of batch.selected) {
+      if (!(await sourceAllowed(row, trigger))) throw new Error('AUTO_DREAM_SCOPE_CHANGED')
+      if (verifyMarker || row.seq !== trigger.markerSeq) {
+        const turn = row.readTurn()
+        if (!turn || sha256Hex(turn.user) !== row.userHash) throw new Error('AUTO_DREAM_SOURCE_CHANGED')
+      }
+    }
+  }
+
   private async extract(attempt: DreamAttempt): Promise<ValidatedAttempt | undefined> {
     const { trigger, batch, memory, freshPolicy, attemptId, resume, sessionsReviewed } = attempt
     const { agentId, userId, projectId } = trigger
-    const { excerpts, selected } = batch
+    const { excerpts } = batch
     try {
       const output = resume?.output ?? await this.runModel({
         attemptId, agentId, userId, model: freshPolicy.modelId,
         memoryJob: 'extract', enhanced: freshPolicy.enhanced, prompt: buildPrompt(memory, excerpts),
       })
       const proposal = validateProposal(output, memory)
-      const latest = await this.policyClient.get({ fresh: true })
-      if (!sameLearningPolicy(latest, freshPolicy) || (projectId && !isProjectContextEnabled()))
-        throw new Error('AUTO_DREAM_POLICY_CHANGED')
-      for (const row of selected) {
-        if (!(await sourceAllowed(row, trigger))) throw new Error('AUTO_DREAM_SCOPE_CHANGED')
-        if (row.seq !== trigger.markerSeq) {
-          const turn = row.readTurn()
-          if (!turn || sha256Hex(turn.user) !== row.userHash) throw new Error('AUTO_DREAM_SOURCE_CHANGED')
-        }
-      }
+      const decide = !resume && !projectId && freshPolicy.enhanced && isSemanticConsolidationEnabled() &&
+        /^[0-9a-f]{32}$/.test(freshPolicy.authorizationEpoch ?? '') &&
+        proposal.upserts.some(row => row.type === 'user' || row.type === 'feedback') ? this.decideLearning : undefined
+      await this.verifyLearning(attempt, !!decide || !!resume?.decisionUsed)
       const anchors = bindLearningEvidence(proposal, batch, trigger.userText, resume?.anchors)
-      return { ...attempt, proposal, anchors }
+      const decisionUsed = decide
+        ? await reviewLearningDecisions(proposal, anchors, batch, decide)
+        : !!resume?.decisionUsed
+      if (decide && decisionUsed) await this.verifyLearning(attempt, true)
+      return { ...attempt, proposal, anchors, decisionUsed }
     } catch (err) {
       const report = await this.finishFailed(agentId, attemptId, sessionsReviewed, safeError(err))
       if (report) await this.notifyBestEffort(agentId, report)
@@ -677,7 +694,8 @@ export class AutoDreamService {
       if (!resume && reviewed.length) {
         // Persist the small validated proposal before mutation, so interrupted
         // submissions can finish without buying a second model call.
-        const prepared = { scope, output: compactProposal(proposal), reviewed, anchors: input.anchors }
+        const prepared = { scope, output: compactProposal(proposal), reviewed, anchors: input.anchors,
+          decisionUsed: input.decisionUsed }
         await writeState(statePath, { ...state, prepared })
       }
       let appliedCreates: ProposalUpsert[]
@@ -1037,7 +1055,7 @@ export class AutoDreamService {
     }
   }
 
-  private async maybeRunSemanticConsolidation({ trigger, batch, memory, freshPolicy }: DreamAttempt): Promise<void> {
+  private async maybeRunSemanticConsolidation({ trigger, batch, memory, freshPolicy, decisionUsed }: ValidatedAttempt): Promise<void> {
     const { modelId, enhanced, authorizationEpoch, learningEpoch } = freshPolicy
     const isStillAuthorized = async () => {
       const fresh = await this.policyClient.get({ fresh: true })
@@ -1048,6 +1066,7 @@ export class AutoDreamService {
     try {
       if (!(await isStillAuthorized())) return
       await this.runSemanticConsolidator({
+        maxCallsPerRun: MAX_L2_CALLS_PER_RUN - (decisionUsed ? 1 : 0),
         agentId: trigger.agentId,
         userId: trigger.userId,
         agentDir: paths.agentDir(trigger.agentId),

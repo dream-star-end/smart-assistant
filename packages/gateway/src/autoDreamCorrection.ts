@@ -19,6 +19,30 @@ type Context = {
 type Note = CoreMemoryFileEntry
 type Change = { topic: string; oldValue: string; newValue: string }
 
+// Only compare literal durations with the same qualifier. A change in how a
+// limit is written is not evidence that its value was revoked.
+function duration(value: string) {
+  const m = /^(至多|至多为|不超过|至少|不少于)?(\d+|[零一二两三四五六七八九十百千]+)(毫秒|秒钟?|分钟|小时|天)$/u.exec(value)
+  if (!m) return
+  let n = Number(m[2])
+  if (Number.isNaN(n)) {
+    let total = 0
+    let digit = 0
+    for (const ch of m[2]!.replaceAll('两', '二')) {
+      const unit = '十百千'.indexOf(ch)
+      if (unit < 0) digit = '零一二三四五六七八九'.indexOf(ch)
+      else {
+        total += (digit || 1) * 10 ** (unit + 1)
+        digit = 0
+      }
+    }
+    n = total + digit
+  }
+  const scale: Record<string, number> = { 毫秒: 1, 秒: 1000, 秒钟: 1000, 分钟: 60000, 小时: 3600000, 天: 86400000 }
+  const ms = n * scale[m[3]!]!
+  if (Number.isSafeInteger(ms)) return { qualifier: m[1], ms }
+}
+
 // Whole utterance, literal old/new values. No fuzzy or LLM tie-breaking:
 // questions, qualifications, quotes, instructions to forget and exceptions
 // must never confer authority to replace a preference.
@@ -26,6 +50,9 @@ function explicitChange(text: string): Change | undefined {
   if (text.length > 160 || oneOff(text) || /(?:可能|暂|如果|或者?|还是|也许|比如|试试|示例|不要|仅|只限|本周|本月|今天|这次|不确定|考虑|建议|假如|吗|呢|吧)/u.test(text)) return
   const match = /^(?:从现在起|以后|今后|长期|永久)[，, ]?([\p{L}\d_-]{2,32}?)从([\p{L}\d_-]{1,48}?)(?:改为|改成|换成)([\p{L}\d_-]{1,48})[。.]?$/u.exec(text)
   if (!match || match[2] === match[3]) return
+  const previous = duration(match[2]!)
+  const next = duration(match[3]!)
+  if (previous && next && previous.qualifier === next.qualifier && previous.ms === next.ms) return
   return { topic: match[1]!, oldValue: match[2]!, newValue: match[3]! }
 }
 

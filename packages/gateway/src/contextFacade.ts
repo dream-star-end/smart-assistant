@@ -21,7 +21,7 @@ import {
   type IdentityCompatAssets,
   type MemoryTurnPolicyDecision,
 } from '@openclaude/storage'
-import { generalQuestion, wantsPersonalRecall, type TurnSemanticIndex, type RecallProof } from './engine/semanticIndex.js'
+import { generalQuestion, implicitMemoryTask, wantsPersonalRecall, type TurnSemanticIndex, type RecallProof } from './engine/semanticIndex.js'
 import { digest } from './contracts/engineRecallTopic.js'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import { referenceProbe } from './engine/astraReferenceHints.js'
@@ -113,6 +113,13 @@ export async function readRankedTurnContext(
           })
         const referenceKey = (file: string, content: string) =>
           digest(JSON.stringify([sessionId, agentId, revision, file, digest(content)]))
+        const authority = contextAuthorities.mintTurn(sessionId)?.authority
+        const direct = sessionId.startsWith(`agent:${agentId}:webchat:dm:`)
+        const implicit = !!(semantic?.implicit && !refs.wanted.size && direct && authority &&
+          implicitMemoryTask(query, authority.memoryPolicy))
+        // A decision concerns this exact version, not a replacement which
+        // happens to have the same title and summary. Digests are per turn.
+        const versions = new Map<string, string>()
         let exactSource: string | undefined
         // An obsolete high keyword score must not shadow a valid semantic
         // result. Keep identifiers on the exact route, including on a miss.
@@ -120,6 +127,8 @@ export async function readRankedTurnContext(
           const note = await dir.readReadonly(file)
           if (!note || !scanMemoryContent(note.content).ok) return null
           const { fm, body } = parseMemoryFrontmatter(note.content)
+          if (file === selected && versions.has(file) && versions.get(file) !== digest(note.content)) return null
+          if (implicit && !selected && (fm.type === 'user' || fm.type === 'feedback')) return null
           if (isMemoryExpired(fm.expires, today) || parseMemoryAceMeta(fm).status === 'superseded') return null
           if (factual && (fm.type === 'user' || fm.type === 'feedback')) return null
           const ref = refs.verify(row, body)
@@ -136,17 +145,16 @@ export async function readRankedTurnContext(
         const named = strong.length === 1 ? strong[0] : undefined
         if (semantic && named && lexical === named.row) semantic.named = exactSource
         if (lexical || refs.wanted.size || !semantic) return lexical || null
-        const weak = entries.filter(r => r.rank < 6 && !r.possible)
+        const weak = implicit ? entries : entries.filter(r => r.rank < 6 && !r.possible)
         if (weak.length) {
-          const authority = contextAuthorities.mintTurn(sessionId)?.authority
           const current = () => !!authority && !authority.revoked && authority.expiresAt > Date.now() &&
             mayProjectPersonalHints(agentId, sessionId, revision)
           // A row in MEMORY.md is not proof the source is still live.
           // Send only a verified title/hook, never the file body or its path.
           let corroborated: string | undefined
-          const proof: RecallProof | undefined = authority && wantsPersonalRecall(query, authority.memoryPolicy) &&
-            sessionId.startsWith(`agent:${agentId}:webchat:dm:`) ? {
-              sessionId,
+          const proof: RecallProof | undefined = authority && direct &&
+            (implicit || wantsPersonalRecall(query, authority.memoryPolicy)) ? {
+              sessionId, implicit,
               signal: semantic.signal,
               namedLastTurn: row => row.file === corroborated,
               async verify(row) {
@@ -154,6 +162,10 @@ export async function readRankedTurnContext(
                 const note = await dir.readReadonly(row.file)
                 if (!note || !current() || !canEmbedMemoryText(note.content)) return false
                 const { fm } = parseMemoryFrontmatter(note.content)
+                if (implicit && fm.type !== 'user' && fm.type !== 'feedback') return false
+                const version = digest(note.content)
+                if (versions.has(row.file) && versions.get(row.file) !== version) return false
+                versions.set(row.file, version)
                 const hook = row.hook.replace(/…$/u, '')
                 const valid = fm.name === row.title && (!hook || !!fm.description?.startsWith(hook)) &&
                   !isMemoryExpired(fm.expires, today) && parseMemoryAceMeta(fm).status !== 'superseded'

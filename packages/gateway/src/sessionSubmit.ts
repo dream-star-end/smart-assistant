@@ -31,6 +31,7 @@ import {
   MemoryDir,
   type MemoryTurnPolicyDecision,
   classifyMemoryTurnPolicy,
+  memoryDecisionAvailable,
   memoryTurnPolicyRecords,
   inheritMemoryTurnPolicy,
   readMemoryTurnPolicy,
@@ -53,7 +54,7 @@ import { isCommercialManagedRuntime } from './v3MasterSink.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { acquireMemoryTurnLease } from './contracts/turnPolicyLease.js'
-import { wantsPersonalRecall } from './engine/semanticIndex.js'
+import { implicitMemoryTask, wantsPersonalRecall } from './engine/semanticIndex.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { recordProvidedMemoryHints } from './session/turnMemory.js'
@@ -724,8 +725,13 @@ export async function submit(
       authority.expiresAt > Date.now() && !!promptScope?.current()
     let provided = 0
     if (bindHints) {
+      const implicit = !continuity && session.channel === 'webchat' && !!session.userId &&
+        !session.parentSessionKey && !session.projectId && !session.turnChatProjectId &&
+        (typeof userTextOrBlocks === 'string' || userTextOrBlocks.every(b => b.type === 'text')) &&
+        implicitMemoryTask(turnUserText, memoryTurnPolicy) &&
+        !isRegisteredAssistantOrchestrator(session.sessionKey) && memoryDecisionAvailable()
       const semantic = {
-        file: undefined, continuity, signal: logicalTurnAbort.signal,
+        file: undefined, continuity, implicit, signal: logicalTurnAbort.signal,
       }
       turnRecall = session.runner.bindTurnRecall?.(
         turnUserText, memoryTurnPolicy.allowed && current(), () => inputs.readRecall(semantic),

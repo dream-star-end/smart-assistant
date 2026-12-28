@@ -3,6 +3,8 @@ import { digest } from '../contracts/engineRecallTopic.js'
 export interface Candidate { file: string; title: string; hook: string; rank: number }
 export interface RecallProof {
   sessionId: string
+  /** An ordinary work request requires positive independent evidence, never E5 alone. */
+  implicit?: boolean
   verify(row: Candidate): Promise<boolean>
   signal?: AbortSignal
   namedLastTurn?(row: Candidate): boolean
@@ -35,11 +37,34 @@ export function wantsPersonalRecall(query: string, policy: { allowed: boolean; r
   return policy.reason === 'on_demand_session' && reuseRequested(query.slice(0, 320).normalize('NFKC'))
 }
 
+// An implicit query is a bounded work order, never a general discussion,
+// pasted material, exact identifier, troubleshooting or a history grant.
+// Look for intent across clauses. A request can begin with the situation
+// and put the actual work after a comma, without "as usual" or "last time".
+const commission = /帮我(?:们)?|给我(?:们)?|替我|为我|陪我|我(?:想|需要|准备|打算)|\b(?:for me|help me|i need|i'd like)\b/iu
+const deliverable = /(?:^|[，。；,;]\s*)(?:请|麻烦|先|重新|直接|现在|需要|再|能否|可以|你)*(?:(?:为|给|向|把|将|针对|跟|用|按|准备给).{1,32}?)?(?:起草|写|整理|制作|做|设计|安排|生成|规划|拟|列|汇总|推荐|排版|润色|准备|导出|审阅|审查|挑|选购|预订|绘制|优化|搭建|编排|改造|重构|制定|发一|约一)|^(?:please\s+)?(?:draft|prepare|write|compose|design|summarize|plan|schedule|format|review|organize|recommend|create)\b/iu
+const situatedQuestion = /[，,。；;].{0,32}(?:该|怎么|怎样|如何|哪种|选哪|能不能|要不要)/u
+// A standalone conversion or an explicit one-off override is not a
+// request to apply a stored routine, even if its title is quoted verbatim.
+function selfContained(query: string) {
+  return /(?:本次|本轮|这次|此处|本篇|这份|今天|此次).{0,10}(?:只按|仅按|只用|仅用|破例|改用|不要沿用)|\b(?:for this (?:task|one|report) only|this time only)\b/iu.test(query)
+    || (metalinguistic.test(query) && !reuseConvention.test(query) && !/还记得|保存的|记忆中|我的偏好/u.test(query))
+}
+export function implicitMemoryTask(query: string, policy: { allowed: boolean; reason: string }): boolean {
+  if (!policy.allowed || policy.reason !== 'on_demand_session' || query.length > 240) return false
+  const q = query.normalize('NFKC').trim()
+  if (q.length < 6 || selfContained(q) || explanation.test(q) || generalQuestion(q) ||
+      /原文|原话|逐字|怎么记的|一字不改|原样(?:发|抄|读|给|贴)|\bverbatim\b/iu.test(q)) return false
+  if (!commission.test(q) && !deliverable.test(q) && !situatedQuestion.test(q)) return false
+  return !/(?:[\r\n<>{}`@]|:\/\/|(?:\d[ -]?){7}|[A-Za-z][\w-]*[-_]\d+|\b\d+\.\d+\b|示例|解释|排查|故障|什么是|客观|仅根据|仅使用|只用下文|无需参考|不参考|别参考|忘掉|不要记|不使用记忆|独立完成|\b(?:explain|ignore|forget|example)\b)/iu.test(q)
+}
+
 // An explicit identifier or requested version always takes the exact route.
 // Adjacent topics ("flight refund" vs "my usual seat") are often almost
 // indistinguishable in the small multilingual model without an intent check.
 function personal(query: string) {
   const q = query.normalize('NFKC')
+  if (selfContained(q)) return false
   return !metalinguistic.test(q) && !explanation.test(q) && !/\b(?:[a-z][\w-]*[-_]\d+|v?\d+\.\d+)\b/iu.test(q)
     && (reuseRequested(q) || /(?:(?:按|照|沿用|依照)(?:我|咱|之前|老|原|上次|往常)|惯[例常]|原先|老办法|老习惯|老一套|按原样|以往|平[时常]|通常|上[次回]|之前|以前|偏好|习惯|常用|惯用|一贯|老[样规]|照[旧常]|往常|还是按|照着|来着|还记得|说过|定的|喜欢|每次|向来|一直用|原来的|上回说|原本的)|\b(?:as usual|my usual|my preferences?|last time|previously|we agreed|remember)\b/iu.test(q))
 }
@@ -48,6 +73,7 @@ function personal(query: string) {
 // preference without asking us to use it. Keep project/reference notes and
 // exact identifiers eligible; apply this only to a verified personal note.
 export function generalQuestion(query: string) {
+  if (selfContained(query)) return true
   if (personal(query) || /我|咱|默认|偏爱|沿用|照办|惯例|\b(?:my|our|mine|we)\b/iu.test(query)) return false
   return /为什么|为何|原因|原理|(?:怎么|如何)(?:回事|排查|解决|修复|工作|换算|计算|区分|辨别)|(?:什么|哪些)(?:技术|机制|作用|区别|差别|不同|原理|联系)|\b(?:why|how (?:does|do|can)|what causes|difference between|how to convert|troubleshoot)\b/iu.test(query)
 }
@@ -120,8 +146,8 @@ export class TurnSemanticIndex {
   constructor(private embed: Embed, private primary?: Primary) {}
 
   async find(scope: string, query: string, rows: Candidate[], current = () => true, proof?: RecallProof) {
-    if (!rows.length || !personal(query) || !current()) return
-    const subject = distinctSubject(query, rows)
+    if (!rows.length || (!proof?.implicit && !personal(query)) || !current()) return
+    const subject = !proof?.implicit && distinctSubject(query, rows)
     if (subject) return subject
     if (proof && this.primary) {
       // Only an unavailable primary (null) can fall back. An ambiguous
@@ -130,7 +156,7 @@ export class TurnSemanticIndex {
       if (!current() || proof.signal?.aborted) return
       if (result !== null) return result.file
     }
-    return this.local(scope, query, rows, current, proof)
+    if (!proof?.implicit) return this.local(scope, query, rows, current, proof)
   }
 
   private async local(scope: string, query: string, rows: Candidate[], current: () => boolean, proof?: RecallProof) {
