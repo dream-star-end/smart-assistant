@@ -80,3 +80,29 @@ test('semantic candidate passes through the same owner, expiry, delivery and ret
   } finally { turn.end() }
   assert.equal(await readTurnRecallIndex('s', query, {}, async () => 'work.md'), null)
 })
+
+test('a distinctive term plus explicit reuse works before the local pipeline is warm', async () => {
+  let calls = 0
+  const index = new TurnSemanticIndex(async () => { calls++; return undefined })
+  const rows = [
+    {file:'a.md',title:'海报边距',hook:'底部留白',rank:2},
+    {file:'b.md',title:'宣传片',hook:'字幕居中',rank:0},
+  ]
+  assert.equal(await index.find('scope','这份海报按老规矩排一下', rows), 'a.md')
+  assert.equal(calls, 0)
+  assert.equal(await index.find('scope','海报最常见的尺寸是什么？',rows), undefined)
+  assert.equal(await index.find('scope','按惯例排海报', [...rows,{...rows[0]!,file:'c.md'}]), undefined)
+  assert.equal(await index.find('scope','照旧处理 DOC-301 的海报',rows),undefined)
+})
+
+test('stale turns do not send their query after delayed index preparation', async () => {
+  let current = true
+  const calls: string[] = []
+  const index = new TurnSemanticIndex(async (kind, texts) => {
+    calls.push(kind)
+    current = false
+    return {modelId:'offline',vectors:texts.map(() => [1,0])}
+  })
+  assert.equal(await index.find('one', query, candidates, () => current), undefined)
+  assert.deepEqual(calls, ['document'])
+})

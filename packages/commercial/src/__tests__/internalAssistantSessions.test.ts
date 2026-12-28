@@ -901,3 +901,33 @@ test("coordination peek filters tool/thinking/runtime events and hidden runtime 
   const coordMsg = res.body.messages.find((m: { id: string }) => m.id === coordId);
   assert.equal(coordMsg?.coordinationDelivery, "completed");
 });
+
+test("memory proof binds the container subject, never returns raw history or accepts a forged owner", async () => {
+  const body = { action: "memory_proof", originId: "web-now", agentId: "main", project: "board", peers: ["web-then"] };
+  const calls: string[] = [];
+  const handler = makeInternalAssistantSessionsHandler({
+    identityRepo: repoFor(42),
+    readMemoryProof: async (owner, request) => {
+      calls.push(owner);
+      return { owner, projectId: "chat", originRevision: "rev", grants: request.peers.map(sessionId => ({
+        sessionId, revision: "rev2", userHashes: ["1".repeat(64)],
+      })) };
+    },
+  });
+  const perform = async (input: unknown, auth = TOKEN_U42) => {
+    const res = makeRes();
+    await handler(makeReq({ body: input, auth }), res, CTX);
+    return res;
+  };
+  assert.equal((await perform(body, "")).statusCode, 401);
+  for (const bad of [{userId:"c:7"}, {originId:"../foo"}, {peers:[".."]}, {peers:Array(97).fill("web-then")}])
+    assert.equal((await perform({...body,...bad})).statusCode, 400);
+  const res = await perform(body);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.owner, "c:42");
+  assert.equal(res.body.grants[0].sessionId, "web-then");
+  assert.deepEqual(calls, ["c:42"]);
+  const unbound = makeRes();
+  await makeInternalAssistantSessionsHandler({identityRepo:repoFor(42)})(makeReq({body,auth:TOKEN_U42}), unbound, CTX);
+  assert.notEqual(unbound.statusCode, 200);
+});

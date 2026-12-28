@@ -56,3 +56,14 @@ pointers.mjs 在隔离 Core 目录走真实权限、50ms 等待和投递入口�
 - `python3 -B evals/memory/cohort.py pack personal cases.jsonl /private/new-pack`（商业环境用 commercial）。调度器只取 schedule，给三臂独立重建只读环境；旧版、新版、关闭记忆均用相同主模型、工具快照、预算和请求。off 历史为空。执行前再次检查实时授权与到期。调度器不把臂名、job 或调参元数据发给模型。审核只看打乱的 job、reference 判据和响应，mapping 仅在评分端使用。
 - 交付件由客观测试或独立授权评审打分。每条裁决 JSONL 至少包含 job、model、tools、budget、success；success 为布尔或 null，证据不足标 null。可选布尔 retrieved、delivered、used、repeat、unnecessaryQuestion、recurrence、misuse、memoryUI、unauthorized；数值 firstMs、totalMs、costMicros。客观必要的澄清不是无谓追问。未经授权、撤回后使用、额外记忆提示分别计为风险，不能判成功。
 - `python3 -B evals/memory/cohort.py score personal verdicts.jsonl /private/new-pack`。仅配对成功的两臂形成分母；缺失单列，风险另计全部回放。公开问答也可按相同标注用 `bench.py paired lme decisions.jsonl`（加 id、suite、snapshot、arm），不得拿自定义评分对外报官方榜。
+
+## 第二批：答题评分与真实本地链路
+
+- `python3 -B evals/memory/persona_control.py "$D/ready-persona/blind.jsonl" "$D/old.hits" "$D/new.hits" > "$D/pred.jsonl"` 运行同一固定词面选择器。选择器看不到金标；对照每个候选方法必须沿用相同输入、主模型/选择器和预算。
+- `python3 -B evals/memory/answers.py persona "$D" "$D/pred.jsonl"` 在评分侧核对快照和题号。Persona 的 40 条有确定选项，LongMemEval-V2 的 24 条有规则答案，其余 56 条等待独立判断。规则对照不是官方生成模型成绩。
+- `python3 -B -m unittest discover -s evals/memory` 覆盖适配、去泄题、评分、配对与缺测。
+- `pg_virtualenv -t node --import tsx evals/memory/checkProof.mjs` 在一次性 PG 集群与临时表验证所有者、聊天项目、助手、删除、归档和改写。已有本地模型时设置 OPENCLAUDE_QMD_MODEL_DIR 并加 `--replay` 可串联真实 HTTP、本地会话库和 E5；身份为测试夹具，不访问任何线上服务。
+- `node --import tsx evals/memory/pointers.mjs --holdout2` 新留出 18 对、9+9 负控、18 关闭，共 72 请求。个人版 `--background` 另测按需预热后的下一轮，不能与纯冷启动混报。首次原生库加载不在网关线程上执行。
+- `node --import tsx evals/memory/semanticProbe.mjs` 只用相同 18 条虚构材料跑无时限本地语义诊断，不借用正式会话。另有需要明确授权的 Gemini 对照：只允许 SHA 固定的 72 条合成短文本；绝不在 CI 自动运行，不可用它导入个人或商业数据。近邻、筛选、按时送达及任务答对是四个不同指标。
+
+- 本地向量首查：隔离开发树中运行 `OPENCLAUDE_QMD_MODEL_DIR=/path/to/qmd-e5 node --import tsx evals/memory/localReplay.mjs < "$D/ready-persona/blind.jsonl" > "$D/local.hits"`，再用上面的 retrieval、persona_control 和 answers 评分。也可使用 ready-lme。每个历史片段独立模拟为同一已授权用户的会话，以清空的索引与热模型走一次真实 retrieveSessions，包含分页、超时、回退以及末次有效性检查。stderr 输出计数，不是官方得分；语义参与不保证答对。选择器不看排序，因此需同时看证据保留与边界反例。

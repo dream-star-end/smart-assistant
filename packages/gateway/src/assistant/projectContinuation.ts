@@ -6,6 +6,7 @@ import type { TaskboardDb } from '../taskboard/db/schema.js'
 import type { AssistantTail, BriefSession } from './contextPort.js'
 import { personalBoard } from './officeQueue.js'
 import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
+import { locatePinnedMedia, requestedMedia } from './projectMediaReference.js'
 
 // A bare "continue" is local to the current conversation. Do not extract a
 // request from quoted history, instructions, unrelated intents or a negation.
@@ -59,6 +60,7 @@ function candidate(db: TaskboardDb, board: string, now: number) {
 
 function eligible(s: BriefSession, uid: string) {
   return /^\d+$/.test(uid) && (s.userId === uid || s.userId === `c:${uid}`) &&
+    s.channel === 'webchat' && !s.parentSessionKey && !s._turnReadOnly && !s._turnInternalCompact &&
     s.agentId === 'main' && originKey.exec(s.sessionKey)?.[1] === s.peerId &&
     !isAssistantOrchestratorSession(s.sessionKey) && s._externalTurnAbort && !s._externalTurnAbort.signal.aborted
 }
@@ -73,8 +75,10 @@ export function personalProjectReader() {
 export function projectContinuationReader(sources: Sources) {
   const now = sources.now ?? Date.now
   return async (s: BriefSession, raw: string): Promise<AssistantTail | undefined> => {
-    if (raw.length > 120 || !resume.test(raw.trim()) ||
+    if (raw.length > 120 ||
       /(?:其他|别的|另一个|跨)项目|别人|不要|别再|取消|忽略(?:之前|以上|所有)/u.test(raw)) return
+    const media = requestedMedia(raw.trim())
+    if (!media && !resume.test(raw.trim())) return
     const { projectId: board, turnChatProjectId: chat, _externalTurnAbort: turn } = s
     if (!board || !chat || !turn || !BOARD_PROJECT_ID_RE.test(board) || !eligible(s, sources.uid)) return
     const revision = memoryHintRevision()
@@ -82,6 +86,15 @@ export function projectContinuationReader(sources: Sources) {
       s._externalTurnAbort === turn && mayProjectPersonalHints(s.agentId, s.sessionKey, revision)
     try {
       if (!current()) return
+      if (media) {
+        const { peerId, sessionKey } = s
+        return await locatePinnedMedia(media, chat, turn.signal,
+          () => !!current() && s.peerId === peerId && s.sessionKey === sessionKey,
+          async signal => {
+            const proof = await (sources.origin ?? membership)(peerId, signal)
+            return matches(proof, sources.uid, board, chat) ? proof : null
+          })
+      }
       const db = (sources.board ?? personalBoard)()
       if (!db) return
       const ticket = candidate(db, board, now())

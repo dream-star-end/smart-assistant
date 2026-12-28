@@ -11,6 +11,8 @@ const port = Symbol.for('openclaude.assistant.context.v1')
 const projectPort = Symbol.for('openclaude.assistant.projectContinuation.v1')
 export interface AssistantTail {
   text: string
+  /** A prior-file pointer must never compete with a supplied media block. */
+  omitWhenAttached?: boolean
   acknowledge?: () => void
   providedMemoryCount?: number
   withoutMemory?: string
@@ -74,6 +76,7 @@ export async function readAssistantTail(
 // Do not mutate the user's message or the replay tape. Keep media blocks intact.
 export function withAssistantTail<T extends TurnUserInput>(input: T, tail?: AssistantTail): T {
   if (!tail?.text) return input
+  if (tail.omitWhenAttached && Array.isArray(input) && input.some(block => block.type !== 'text')) return input
   return (
     typeof input === 'string' ? tail.text + input : [{ type: 'text', text: tail.text }, ...input]
   ) as T

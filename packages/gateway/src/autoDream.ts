@@ -38,6 +38,7 @@ import {
 export { renderAutoDreamExcerpt }
 import { type AutoDreamPolicy, AutoDreamPolicyClient } from './autoDreamPolicy.js'
 import { runSemanticConsolidation } from './autoDreamSemanticConsolidator.js'
+import { reviewCorrections } from './autoDreamCorrection.js'
 import type { SessionStreamEvent } from './engine/engineEvents.js'
 import { consolidation, memoryControls } from './contracts/featurePorts.js'
 import { projectBoard } from './contracts/projectBoardPort.js'
@@ -487,7 +488,7 @@ export class AutoDreamService {
     const receipt = await this.commitRun(validated)
     if (receipt) await this.notifyBestEffort(trigger.agentId, receipt)
     if (receipt?.status === 'success' && !trigger.projectId) {
-      await this.maybeRunSemanticConsolidation(trigger, freshPolicy.modelId, policy.enhanced, policy.authorizationEpoch, policy.learningEpoch)
+      await this.maybeRunSemanticConsolidation(validated)
     }
   }
 
@@ -1036,13 +1037,8 @@ export class AutoDreamService {
     }
   }
 
-  private async maybeRunSemanticConsolidation(
-    trigger: AutoDreamTrigger,
-    modelId: string,
-    enhanced?: true,
-    authorizationEpoch?: string,
-    learningEpoch?: string,
-  ): Promise<void> {
+  private async maybeRunSemanticConsolidation({ trigger, batch, memory, freshPolicy }: DreamAttempt): Promise<void> {
+    const { modelId, enhanced, authorizationEpoch, learningEpoch } = freshPolicy
     const isStillAuthorized = async () => {
       const fresh = await this.policyClient.get({ fresh: true })
       return fresh.enabled && fresh.mode === 'legacy_memory_v1' &&
@@ -1061,6 +1057,9 @@ export class AutoDreamService {
         runModel: (input) => this.runSemanticModel({ ...input, enhanced, authorizationEpoch }),
         allowSharedSkillMaintenance: trigger.agentId === 'main',
         isStillAuthorized,
+        reviewCorrections: (files, batchId) => reviewCorrections({
+          trigger, batch, memory, enhanced, authorizationEpoch, isStillAuthorized,
+        }, files, batchId),
         nowMs: this.now(),
         log: this.log,
       })

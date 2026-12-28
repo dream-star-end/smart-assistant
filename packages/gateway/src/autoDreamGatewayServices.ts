@@ -4,10 +4,9 @@
  */
 import { _runAutoDreamModel, _runAutoDreamOptimizerModel, _hydrateAutoDreamOptimizerProposals } from './autoDreamRunner.js'
 import { runRuntimeHygieneGc, type RuntimeHygieneGcOptions } from '@openclaude/storage'
-import { AutoDreamService, formatAutoDreamReceipt, type AutoDreamDeps } from './autoDream.js'
+import { AutoDreamService, type AutoDreamDeps } from './autoDream.js'
 import { AutoDreamOptimizerService, type AutoDreamOptimizerDeps } from './autoDreamOptimizer.js'
 import { AutoDreamOptimizerClient } from './autoDreamOptimizerClient.js'
-import { postInboxMessage } from './v3InboxPost.js'
 
 /** Only the auto-dream composition owns model runners. Agent HTTP handlers cannot dispatch them. */
 export const dreamOperations = Object.freeze({
@@ -23,12 +22,8 @@ export function createDreamService(ports: {
 }): AutoDreamService {
   return new AutoDreamService({
     runModel: ports.runModel,
-    notifyResult: (report) =>
-      postInboxMessage({
-        ...formatAutoDreamReceipt(report),
-        category: 'automation',
-        threadKey: 'auto-dream',
-      }),
+    // The durable lastReport is available in memory settings. Background
+    // learning must not create an inbox item or an unread notification.
     runRuntimeGc: (nowMs) =>
       runRuntimeHygieneGc({ nowMs, inflightSurface: ports.inflightSurface(), log: ports.log }),
     log: ports.log,

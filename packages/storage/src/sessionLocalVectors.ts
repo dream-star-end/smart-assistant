@@ -7,6 +7,7 @@ import type Database from 'better-sqlite3'
 import { sqliteRecallReader, type RecallOwner as Owner } from './sessions/clientSessionsRead.js'
 import { ensureSessionVectorCache } from './sessions/schemaClientSessions.js'
 import { sha256Hex } from '@openclaude/kernel'
+import { isCanonicalSessionId } from '@openclaude/protocol'
 import { scanMemoryContent } from './memoryShared.js'
 import { classifyMemoryTurnPolicy } from './memoryTurnPolicy.js'
 import type { SearchHit } from './sessions/types.js'
@@ -16,6 +17,11 @@ import type { SearchHit } from './sessions/types.js'
 const PAGE = 48
 const BATCH = 8
 const CAP = 256
+// At most 96 peers per Master proof, even when all turns are in distinct chats.
+const REMOTE = { cap: 64, page: 16 }
+type MasterGrant = { revision: string; userHashes: Set<string> }
+type MasterProof = { projectId: string | null; originRevision: string; grants: Map<string, MasterGrant> }
+type Prove = (originId: string, peers: string[]) => Promise<MasterProof | undefined>
 
 export function hasPersistentSessionVectors(db: Database.Database): boolean {
   // The rowid mapping is readable even before sqlite-vec is loaded. Preserve
@@ -29,12 +35,12 @@ export function hasPersistentSessionVectors(db: Database.Database): boolean {
 type Caller = { agentId: string; key: string; owner: string; project: string }
 type Source = {
   id: number; session: string; peer: string; turn: number; title: string | null; lastAt: number
-  content: string; history_revision: number; timeline_generation: number
+  content: string; history_revision: number | string; timeline_generation: number
 }
 export type HistoryPassage = { id: number; revision: string; text: string; hit: SearchHit; vector?: Float32Array }
 
 function active(owner: Owner, caller: Caller) {
-  return owner.deleted_at === null && owner.user_id === caller.owner && owner.agent_id === caller.agentId &&
+  return owner.deleted_at === null && owner.archived_at === null && owner.user_id === caller.owner && owner.agent_id === caller.agentId &&
     (owner.project_id === null ? !caller.project : Boolean(caller.project && owner.board === caller.project))
 }
 
@@ -74,7 +80,7 @@ export function sessionRecallScope(db: Database.Database, caller: Caller) {
       const source = owner(hit.peerId)
       if (!source) return !known.has(hit.peerId)
       known.add(hit.peerId)
-      if (source.deleted_at !== null || source.agent_id !== caller.agentId) return false
+      if (source.deleted_at !== null || source.archived_at !== null || source.agent_id !== caller.agentId) return false
       if (!caller.owner) return true
       return active(source, caller) && (!origin || source.project_id === origin.project_id)
     },
@@ -86,16 +92,87 @@ export function sessionRecallScope(db: Database.Database, caller: Caller) {
         return row && safePassage(row)
       }, current)
     },
+    async masterWindow(modelId: string, dimensions: number, prove: Prove) {
+      if (!caller.owner || !isCanonicalSessionId(peer)) return
+      return masterWindow(db, caller, peer, modelId, dimensions, prove)
+    },
   }
+}
+
+// Freeze only locators before authorization. A rowid reused by another chat
+// while the request is in flight must never resolve under the original grant.
+function masterLocators(db: Database.Database, caller: Caller, state: ReturnType<typeof snapshot>) {
+  const locate = db.prepare(`SELECT m.peer_id peer,f.turn_idx turn FROM sessions_fts f
+    JOIN sessions_meta m ON m.id=f.session_id WHERE f.rowid=? AND f.role='user'
+    AND m.channel='webchat' AND m.agent_id=? AND m.id=(? || m.peer_id) AND m.id<>?`)
+  // Master also caps total message bytes in request order. A full warm set
+  // must not permanently starve new turns or the next page of older history.
+  const ids = new Set([...state.head, ...state.tail, ...state.cached.map(row => row.src)])
+  const result = new Map<number, {peer: string; turn: number}>()
+  for (const id of ids) {
+    const row = locate.get(id, caller.agentId, `agent:${caller.agentId}:webchat:dm:`, caller.key) as
+      {peer: string; turn: number} | undefined
+    if (row && isCanonicalSessionId(row.peer)) result.set(id, row)
+  }
+  return result
+}
+
+async function masterWindow(
+  db: Database.Database, caller: Caller, originId: string, modelId: string, dimensions: number, prove: Prove,
+) {
+  const key = sha256Hex(JSON.stringify(['master-v1', caller.agentId, caller.owner, caller.project, modelId, dimensions]))
+  const state = snapshot(db, key, REMOTE.cap, REMOTE.page)
+  const locators = masterLocators(db, caller, state)
+  const peers = [...new Set([...locators.values()].map(row => row.peer))]
+  const first = await prove(originId, peers)
+  if (!first) return
+  const { projectId, originRevision } = first
+  let proof: MasterProof | undefined = first
+  // Master proves user text, not a potentially stale local session title.
+  const select = db.prepare(`SELECT f.rowid id,f.session_id session,f.turn_idx turn,f.content,
+    m.peer_id peer,NULL title,m.last_at lastAt,0 timeline_generation
+    FROM sessions_fts f JOIN sessions_meta m ON m.id=f.session_id
+    WHERE f.rowid=? AND f.role='user' AND f.session_id=? AND f.turn_idx=?
+      AND m.channel='webchat' AND m.agent_id=? AND m.peer_id=?
+      AND length(CAST(f.content AS BLOB)) BETWEEN 1 AND 8192`)
+  function read(id: number) {
+    const locator = locators.get(id)
+    const grant = locator && proof?.grants.get(locator.peer)
+    if (!locator || !grant) return
+    const session = `agent:${caller.agentId}:webchat:dm:${locator.peer}`
+    const row = select.get(id, session, locator.turn, caller.agentId, locator.peer) as Source | undefined
+    if (!row || !grant.userHashes.has(sha256Hex(row.content))) return
+    return safePassage({ ...row, history_revision: JSON.stringify([projectId, grant.revision]) })
+  }
+  const view = openWindow(db, key, dimensions, read, () => !!proof, state)
+  return {
+    ...view,
+    commit: () => view.commit(true),
+    async renew() {
+      const next = await prove(originId, peers)
+      proof = next && next.projectId === projectId && next.originRevision === originRevision ? next : undefined
+      return !!proof
+    },
+  }
+}
+
+function snapshot(db: Database.Database, scope: string, cap: number, pageSize: number) {
+  ensureSessionVectorCache(db)
+  const cached = db.prepare('SELECT src,version,vec FROM session_local_vectors WHERE scope=? ORDER BY src DESC LIMIT ?')
+    .all(scope, cap) as Array<{src:number; version:string; vec:Buffer}>
+  const cursor = db.prepare('SELECT cursor FROM session_vector_pages WHERE scope=?').pluck().get(scope) as number | undefined
+  const page = db.prepare('SELECT rowid FROM sessions_fts WHERE rowid < ? ORDER BY rowid DESC LIMIT ?').pluck()
+  const head = page.all(Number.MAX_SAFE_INTEGER, pageSize) as number[]
+  const tail = cursor && cursor < Number.MAX_SAFE_INTEGER ? page.all(cursor, pageSize) as number[] : head
+  return { cached, head, tail, cap, pageSize }
 }
 
 function openWindow(
   db: Database.Database, scope: string, dimensions: number,
   read: (id: number) => HistoryPassage | undefined, current: () => boolean,
+  state = snapshot(db, scope, CAP, PAGE),
 ) {
-  ensureSessionVectorCache(db)
-  const cached = db.prepare('SELECT src,version,vec FROM session_local_vectors WHERE scope=? ORDER BY src DESC LIMIT ?')
-    .all(scope, CAP) as Array<{src:number; version:string; vec:Buffer}>
+  const { cached, head, tail, cap, pageSize } = state
   const passages = new Map<number, HistoryPassage>()
   const stale: {src:number; version:string}[] = []
   const reused = new Set<number>()
@@ -111,10 +188,7 @@ function openWindow(
   }
   // Head for new turns, cursor for history. Never walk all FTS rows or
   // advance the page past a candidate that did not fit in this batch.
-  const cursor = db.prepare('SELECT cursor FROM session_vector_pages WHERE scope=?').pluck().get(scope) as number | undefined
-  const page = db.prepare('SELECT rowid FROM sessions_fts WHERE rowid < ? ORDER BY rowid DESC LIMIT ?').pluck()
-  function collect(before: number, max: number) {
-    const ids = page.all(before, PAGE) as number[]
+  function collect(ids: number[], max: number) {
     for (const id of ids) {
       if (passages.has(id)) continue
       const item = read(id)
@@ -122,25 +196,29 @@ function openWindow(
       passages.set(id, item)
       if (--max === 0) return id
     }
-    return ids.length < PAGE ? Number.MAX_SAFE_INTEGER : ids[ids.length - 1]!
+    return ids.length < pageSize ? Number.MAX_SAFE_INTEGER : ids[ids.length - 1]!
   }
-  collect(Number.MAX_SAFE_INTEGER, BATCH / 2)
-  const next = passages.size >= CAP ? Number.MAX_SAFE_INTEGER : collect(cursor ?? Number.MAX_SAFE_INTEGER, BATCH / 2)
+  collect(head, BATCH / 2)
+  const next = passages.size >= cap ? Number.MAX_SAFE_INTEGER : collect(tail, BATCH / 2)
   return {
     passages: [...passages.values()],
     valid: (item: HistoryPassage) => current() && read(item.id)?.revision === item.revision,
-    commit() {
+    commit(recheckReused = false) {
       db.transaction(() => {
         if (!current()) return
         const remove = db.prepare('DELETE FROM session_local_vectors WHERE scope=? AND src=? AND version=?')
         for (const row of stale) remove.run(scope,row.src,row.version)
         const insert = db.prepare('INSERT OR REPLACE INTO session_local_vectors(scope,src,peer,version,vec) VALUES (?,?,?,?,?)')
         for (const item of passages.values()) {
-          if (!item.vector || reused.has(item.id)) continue
+          if (reused.has(item.id)) {
+            if (recheckReused && read(item.id)?.revision !== item.revision) remove.run(scope, item.id, item.revision)
+            continue
+          }
+          if (!item.vector) continue
           if (read(item.id)?.revision === item.revision) insert.run(scope,item.id,item.hit.peerId,item.revision,item.vector)
         }
         db.prepare(`DELETE FROM session_local_vectors WHERE scope=? AND src NOT IN
-          (SELECT src FROM session_local_vectors WHERE scope=? ORDER BY src DESC LIMIT ?)`).run(scope,scope,CAP)
+          (SELECT src FROM session_local_vectors WHERE scope=? ORDER BY src DESC LIMIT ?)`).run(scope,scope,cap)
         db.prepare('INSERT OR REPLACE INTO session_vector_pages(scope,cursor) VALUES (?,?)').run(scope,next)
       }).immediate()
     },

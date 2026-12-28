@@ -21,7 +21,7 @@ import {
   type IdentityCompatAssets,
   type MemoryTurnPolicyDecision,
 } from '@openclaude/storage'
-import type { TurnSemanticIndex } from './engine/semanticIndex.js'
+import { generalQuestion, type TurnSemanticIndex } from './engine/semanticIndex.js'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import { referenceProbe } from './engine/astraReferenceHints.js'
 import { mayProjectPersonalHints, memoryHintRevision } from './engine/memoryPromptPolicy.js'
@@ -88,6 +88,7 @@ export async function readRankedTurnContext(
   let owner: string | undefined
   const score = memoryRanker(query)
   const refs = referenceProbe(query, memoryReferenceIds)
+  const factual = !refs.wanted.size && generalQuestion(query)
   const context = await readTurnContext(sessionId, {
     reader: agentId => ({
       async renderForInjectionReadonly(maxChars, maxLines, opts) {
@@ -112,7 +113,10 @@ export async function readRankedTurnContext(
         // Do not slow down or override a lexical/identifier match. Semantic
         // ranking only breaks a miss, never opens the archive or a new scope.
         if (semantic && !refs.wanted.size && !entries.some(r => r.rank >= 6 || r.possible)) {
-          selected = await find(`${agentId}:${revision}`, query, entries).catch(() => undefined)
+          const authority = contextAuthorities.mintTurn(sessionId)?.authority
+          const current = () => !!authority && !authority.revoked && authority.expiresAt > Date.now() &&
+            mayProjectPersonalHints(agentId, sessionId, revision)
+          selected = await find(`${agentId}:${revision}`, query, entries, current).catch(() => undefined)
           if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
         }
         const candidates = entries.filter(r => r.rank >= 6 || r.possible || r.file === selected)
@@ -122,6 +126,7 @@ export async function readRankedTurnContext(
           if (!note || !scanMemoryContent(note.content).ok) return null
           const { fm, body } = parseMemoryFrontmatter(note.content)
           if (isMemoryExpired(fm.expires, today) || parseMemoryAceMeta(fm).status === 'superseded') return null
+          if (factual && (fm.type === 'user' || fm.type === 'feedback')) return null
           const ref = refs.verify(row, body)
           if (ref) return `- [${title}](memory/${file}) — ${ref} · ${hook}`
           return rank >= 6 || file === selected ? row : null

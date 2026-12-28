@@ -15,6 +15,7 @@
  *  - W1: Exact UTF-8 byte budgets (`MAX_CLUSTER_BYTES = 12_288`, `MAX_SKILL_METADATA_BYTES = 16_384`).
  */
 import { autoSemanticConsolidation } from './settings/sessionPolicy.js'
+import { applySkillDedup, readFreshSkillDiskState } from './autoDreamSkillDedup.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { join, sep } from 'node:path'
@@ -26,17 +27,13 @@ import {
   appendContextHygieneRun,
   applyOversizedMemoryDistill,
   applySemanticMemoryMerge,
-  archiveUserSkill,
   classifySkillTier,
   getLocalSkillUsageMap,
   isSkillScopeSuperset,
   isMemoryExpired,
   memoryCalendarDate,
-  normalizeSkillPriority,
-  parseFrontmatter,
   parseMemoryAceMeta,
   parseMemoryFrontmatter,
-  resolveEffectiveSkillAgentScope,
   scanMemoryContent,
   type SemanticArchiveSuperseded,
   type SemanticMemoryMergeGroup,
@@ -266,6 +263,10 @@ export interface SemanticConsolidationOptions {
   allowSharedSkillMaintenance?: boolean
   /** B7: Live authorization check executed before every LLM call. */
   isStillAuthorized?: () => Promise<boolean>
+  /** Local-only conflict review after the ordinary cadence and emergency gates. */
+  reviewCorrections?: (files: CoreMemoryFileEntry[], batchId: string) => Promise<{
+    protectedFiles: Set<string>; archived?: { file: string; bytes: number }
+  }>
   /** B7: Hard cap on total LLM calls in a single run (defaults to MAX_L2_CALLS_PER_RUN = 4). */
   maxCallsPerRun?: number
   /** Optional test seam for oversized memory distillation apply primitive. */
@@ -517,61 +518,6 @@ export function selectOversizedMemories(
     .filter((item) => item.size >= minBytes)
     .sort((a, b) => b.size - a.size || a.entry.slug.localeCompare(b.entry.slug))
     .map((item) => item.entry)
-}
-
-async function readFreshSkillDiskState(
-  skillsDir: string,
-  name: string,
-): Promise<{
-  exists: boolean
-  isUserLayer: boolean
-  priority: number
-  scope: string[]
-  safe: boolean
-  bytes: number
-  description: string
-  tags: string[]
-} | null> {
-  const skillDir = join(skillsDir, name)
-  const skillMd = join(skillDir, 'SKILL.md')
-  try {
-    const dirStat = await lstat(skillDir)
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return null
-    const mdStat = await lstat(skillMd)
-    if (mdStat.isSymbolicLink() || !mdStat.isFile()) return null
-    const content = await readFile(skillMd, 'utf8')
-    // B10: Full-content safety scan before reading metadata or sending to LLM!
-    if (!scanMemoryContent(content).ok) {
-      return { exists: true, isUserLayer: false, priority: 100, scope: [], safe: false, bytes: mdStat.size, description: '', tags: [] }
-    }
-    const { meta } = parseFrontmatter(content)
-    const metaRec = meta as Record<string, unknown>
-    const rawLayer = typeof metaRec.layer === 'string' ? metaRec.layer.trim().toLowerCase() : 'user'
-    const isUserLayer = rawLayer !== 'platform' && rawLayer !== 'baseline' && rawLayer !== 'system'
-    const priority = normalizeSkillPriority(metaRec.priority) ?? 50
-    // B2: Reuse single-authority sidecar scope resolution aligned 1:1 with active SkillStore!
-    const scope = await resolveEffectiveSkillAgentScope(skillDir)
-    const description = (typeof metaRec.description === 'string' ? metaRec.description : '').slice(0, 240)
-    const tags = Array.isArray(metaRec.tags)
-      ? metaRec.tags.filter((t): t is string => typeof t === 'string').slice(0, 8)
-      : []
-    const metaSafe =
-      scanMemoryContent(name).ok &&
-      (!description || scanMemoryContent(description).ok) &&
-      tags.every((t) => scanMemoryContent(t).ok)
-    return {
-      exists: true,
-      isUserLayer,
-      priority,
-      scope,
-      safe: metaSafe,
-      bytes: mdStat.size,
-      description,
-      tags,
-    }
-  } catch {
-    return null
-  }
 }
 
 /** Scan eligible user skills (strictly `layer === 'user'`, `priority < 60`, and passes B10 full scan). */
@@ -1161,6 +1107,22 @@ function buildHumanSemanticSummary(counts: {
   return `${parts.join('，')}，随时可在已收纳记录恢复`
 }
 
+function skippedConsolidation(skippedReason: string): SemanticConsolidationResult {
+  return {
+    ran: false,
+    skippedReason,
+    batchId: null,
+    clustersEvaluated: 0,
+    mergedMemoryGroups: 0,
+    mergedMemorySources: 0,
+    supersededMemoriesArchived: 0,
+    distilledOversizedMemories: 0,
+    duplicateSkillsArchived: 0,
+    semanticSummary: '',
+    errors: [],
+  }
+}
+
 /**
  * Run L2 semantic auto-consolidation (Core memory cluster merge + metadata-only skill dedup).
  * Enforces B2, B6, B7, B8, B10, and W1 invariants.
@@ -1168,21 +1130,7 @@ function buildHumanSemanticSummary(counts: {
 export async function runSemanticConsolidation(
   opts: SemanticConsolidationOptions,
 ): Promise<SemanticConsolidationResult> {
-  if (!isSemanticConsolidationEnabled()) {
-    return {
-      ran: false,
-      skippedReason: 'disabled',
-      batchId: null,
-      clustersEvaluated: 0,
-      mergedMemoryGroups: 0,
-      mergedMemorySources: 0,
-      supersededMemoriesArchived: 0,
-      distilledOversizedMemories: 0,
-      duplicateSkillsArchived: 0,
-      semanticSummary: '',
-      errors: [],
-    }
-  }
+  if (!isSemanticConsolidationEnabled()) return skippedConsolidation('disabled')
 
   const nowMs = opts.nowMs ?? Date.now()
   const timeoutMs = opts.timeoutMs ?? SEMANTIC_LLM_TIMEOUT_MS
@@ -1192,10 +1140,10 @@ export async function runSemanticConsolidation(
   const allowSharedSkills = opts.allowSharedSkillMaintenance ?? opts.agentId === 'main'
   const state = await readConsolidationState(opts.agentDir)
   const today = memoryCalendarDate(new Date(nowMs))
-  const memoryFiles = (await loadCoreMemoryFiles(opts.agentDir)).filter((entry) =>
+  const liveFiles = (await loadCoreMemoryFiles(opts.agentDir)).filter((entry) =>
     entry.ace.status !== 'superseded' &&
     !isMemoryExpired(parseMemoryFrontmatter(entry.rawContent).fm.expires, today))
-  const oversizedMemories = selectOversizedMemories(memoryFiles)
+  const oversizedFiles = selectOversizedMemories(liveFiles)
   const eligibleSkills = allowSharedSkills
     ? await loadEligibleUserSkillsMetadata(opts.skillsDir, opts.sessionsDb)
     : []
@@ -1203,27 +1151,18 @@ export async function runSemanticConsolidation(
   const gate = shouldRunSemanticConsolidation({
     state,
     nowMs,
-    memoryCount: memoryFiles.length,
+    memoryCount: liveFiles.length,
     eligibleSkillCount: eligibleSkills.length,
-    oversizedMemoryCount: oversizedMemories.length,
+    oversizedMemoryCount: oversizedFiles.length,
     force: opts.force,
   })
-  if (!gate.run) {
-    return {
-      ran: false,
-      skippedReason: gate.reason,
-      batchId: null,
-      clustersEvaluated: 0,
-      mergedMemoryGroups: 0,
-      mergedMemorySources: 0,
-      supersededMemoriesArchived: 0,
-      distilledOversizedMemories: 0,
-      duplicateSkillsArchived: 0,
-      semanticSummary: '',
-      errors: [],
-    }
-  }
+  if (!gate.run) return skippedConsolidation(gate.reason)
 
+  const batchId = `semantic-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`
+  const reviewed = await opts.reviewCorrections?.(liveFiles, batchId)
+  const eligibleFile = (f: CoreMemoryFileEntry) => !reviewed?.protectedFiles.has(f.file)
+  const memoryFiles = liveFiles.filter(eligibleFile)
+  const oversizedMemories = oversizedFiles.filter(eligibleFile)
   // Priority changes ordering only within the original phase budgets. No
   // independent schedule, follow-up model call, or exemption from the gate.
   const clusters = clusterMemoryFiles(memoryFiles)
@@ -1246,18 +1185,17 @@ export async function runSemanticConsolidation(
     const owned = await priority.claim(key)
     return valid && owned
   }
-  const batchId = `semantic-${new Date(nowMs).toISOString().replace(/[:.]/g, '-')}-${randomBytes(4).toString('hex')}`
   const errors: string[] = []
   let mergedMemoryGroups = 0
   let mergedMemorySources = 0
-  let supersededMemoriesArchived = 0
+  let supersededMemoriesArchived = reviewed?.archived ? 1 : 0
   let distilledOversizedMemories = 0
   let duplicateSkillsArchived = 0
-  let bytesFreed = 0
+  let bytesFreed = reviewed?.archived?.bytes ?? 0
   let callsUsed = 0
   let clustersEvaluated = 0
   let stoppedEarly = false
-  const archivedMemoryFiles: string[] = []
+  const archivedMemoryFiles: string[] = reviewed?.archived ? [reviewed.archived.file] : []
   const archivedSkillNames: string[] = []
   const phaseAConsumedSlugs = new Set<string>()
 
@@ -1337,7 +1275,10 @@ export async function runSemanticConsolidation(
       errors.push(`cluster_${cluster.type}_schema_mismatch`)
       continue
     }
-    allMergeGroups.push(...validated.mergeGroups)
+    // An unrelated cluster can nominate a new slug. Never repopulate a
+    // protected file that just moved to its reversible archive carrier.
+    allMergeGroups.push(...validated.mergeGroups.filter(group =>
+      !reviewed?.protectedFiles.has(`${group.targetSlug}.md`)))
     allSuperseded.push(...validated.archiveSuperseded)
     allAceUpdates.push(...validated.aceUpdates)
   }
@@ -1365,7 +1306,7 @@ export async function runSemanticConsolidation(
         (sum, g) => sum + g.sourceFiles.length,
         0,
       )
-      supersededMemoriesArchived = Math.max(
+      supersededMemoriesArchived += Math.max(
         0,
         allSuperseded.length - mergeResult.skippedSuperseded.length,
       )
@@ -1510,59 +1451,9 @@ export async function runSemanticConsolidation(
         } else if (!Array.isArray(parsed.duplicate_skills)) {
           errors.push('skills_schema_mismatch')
         } else {
-          const eligibleNames = new Set(eligibleSkills.map((s) => s.name))
-          const plannedArchive = new Set<string>()
-          const keptNames = new Set<string>()
-          const candidates: Array<{ archiveName: string; keptName: string; reason: string }> = []
-          for (const item of parsed.duplicate_skills) {
-            if (!item || typeof item !== 'object') continue
-            const d = item as Record<string, unknown>
-            const archiveName = typeof d.archiveName === 'string' ? d.archiveName.trim() : ''
-            const keptName = typeof d.keptName === 'string' ? d.keptName.trim() : ''
-            const reason =
-              typeof d.reason === 'string' && d.reason.trim()
-                ? d.reason.trim().slice(0, 200)
-                : 'semantic_duplicate_skill'
-            if (!archiveName || !keptName || archiveName === keptName) continue
-            if (!eligibleNames.has(archiveName) || !eligibleNames.has(keptName)) continue
-            if (plannedArchive.has(archiveName) || keptNames.has(archiveName) || plannedArchive.has(keptName)) {
-              continue
-            }
-            plannedArchive.add(archiveName)
-            keptNames.add(keptName)
-            candidates.push({ archiveName, keptName, reason })
-          }
-          for (const cand of candidates) {
-            // B8 + B2: Re-read BOTH kept and candidate skills fresh from disk immediately before archiving!
-            const [freshKept, freshCand] = await Promise.all([
-              readFreshSkillDiskState(opts.skillsDir, cand.keptName),
-              readFreshSkillDiskState(opts.skillsDir, cand.archiveName),
-            ])
-            if (!freshKept?.exists || !freshCand?.exists) continue
-            if (!freshCand.isUserLayer || freshCand.priority >= 60) continue
-            // B2: Kept skill MUST be visible to every agent that could see the candidate skill!
-            if (!isSkillScopeSuperset(freshKept.scope, freshCand.scope)) continue
-
-            // B8: Bind priority, kept existence, and effective scope superset check INSIDE the archive lock!
-            if (!(await checkAuthorized())) {
-              stoppedEarly = true
-              break
-            }
-            const archived = await archiveUserSkill(opts.skillsDir, cand.archiveName, {
-              reason: `semantic_duplicate_skill:${cand.reason}`,
-              batchId,
-              actor: 'auto-dream-semantic',
-              guard: {
-                maxPriorityExclusive: 60,
-                requireKeptSkillName: cand.keptName,
-                checkScopeSuperset: true,
-              },
-            })
-            if (archived.entry) {
-              duplicateSkillsArchived += 1
-              archivedSkillNames.push(cand.archiveName)
-            }
-          }
+          await applySkillDedup(opts.skillsDir, batchId, eligibleSkills, parsed.duplicate_skills,
+            checkAuthorized, archivedSkillNames)
+          duplicateSkillsArchived = archivedSkillNames.length
         }
       }
     }

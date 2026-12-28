@@ -18,7 +18,7 @@ const temporary = [
   /临时(?:用|改|换|调整|要求|例外|先|一下|性)|(?:不|别|不要)(?:把.{0,20})?(?:记成|设为|改成)(?:我的)?(?:长期|默认)/u,
   /\b(?:one[- ]off|just (?:this|for (?:this|today))|this (?:time|once) only|for this (?:reply|response|turn|request|session|document) only|temporar(?:y|ily))\b/iu,
 ]
-const oneOff = (text: string) => temporary.some(rule => rule.test(text))
+export const oneOff = (text: string) => temporary.some(rule => rule.test(text))
 
 // Legacy proposals need not carry a quote. Scope a temporary override to
 // matching notes only; word overlap is a veto, never evidence of provenance.

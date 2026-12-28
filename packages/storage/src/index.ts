@@ -124,6 +124,7 @@ export { UPLOAD_REFERENCE_MAX_BYTES, UPLOAD_REFERENCE_MAX_MS, UPLOAD_REFERENCE_M
 export type { UploadDeferredPayload, UploadReferenceHydrator, UploadReferenceRow } from './sessionUploadReferences.js'
 
 // Context governance: reversible archive, local skill usage, L1 janitor, runtime GC & config self-heal.
+export { archiveCorrectedAutoNote } from './contextArchive/autoCorrection.js'
 export { applySemanticMemoryMerge, archiveMemoryFiles, archiveUserSkill, isSkillScopeSuperset, isSkillScopeVisibleToAgent, listArchivedMemories, listArchivedSkills, resolveCompatLocalSkillStorageIdFromEnv, resolveEffectiveSkillAgentScope, restoreArchivedMemories, restoreArchivedSkills, searchArchivedMemories, searchArchivedSkills } from './contextArchive.js'
 export type { ApplySemanticMemoryMergeInput, ApplySemanticMemoryMergeResult, ArchiveUserSkillGuard, ArchivedMemoryEntry, ArchivedSearchHit, ArchivedSkillEntry, MergedBatchArtifact, SemanticArchiveSuperseded, SemanticMemoryMergeGroup } from './contextArchive.js'
 export {

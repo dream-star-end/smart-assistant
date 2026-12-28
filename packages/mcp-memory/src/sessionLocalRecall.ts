@@ -2,7 +2,7 @@
  * Only entered by an authorized deep session search. Keep any existing
  * populated provider index; never populate it from conversational text here.
  * The local fallback ranks a bounded live FTS pool and can add vector-only
- * hits solely for a verifiably local, same-owner, same-project conversation.
+ * hits solely for a verified same-owner, same-project conversation.
  */
 import {
   classifyMemoryTurnPolicy, getSessionsDb, hasPersistentSessionVectors, hybridSessionSearch, isManagedAgentRuntime,
@@ -15,9 +15,11 @@ import {
 } from './markdownHybridIndex.js'
 import { currentProjectId, policySessionKey, semanticMasterBase, skillIdentitySettings } from './memoryRuntimeSettings.js'
 import { SearchBudget } from './searchBudget.js'
+import { masterProofReader } from './sessionMasterProof.js'
 import type { MemoryToolsContext, MemoryToolResult } from './memoryTools.js'
 
 type Scope = ReturnType<typeof sessionRecallScope>
+type Window = NonNullable<ReturnType<Scope['window']>> & { renew?: () => Promise<boolean> }
 type Candidate = { hit: SearchHit; text: string; vector?: Float32Array; source?: HistoryPassage }
 type Check = () => Promise<MemoryToolResult | null>
 type Search = {
@@ -26,7 +28,7 @@ type Search = {
   embedded: number
   local: boolean
   reason?: string
-  valid?: () => boolean
+  valid?: (afterSummary?: boolean) => Promise<boolean>
 }
 
 type Env = MemoryToolsContext['sessionEnv']
@@ -39,8 +41,8 @@ function sameTurn(key: string, env: Env) {
   return key === (policySessionKey(env) ?? '')
 }
 
-async function explicit(key: string, env: Env) {
-  if (!isManagedAgentRuntime(undefined, env)) return true
+async function explicit(key: string, env: Env, remote = false) {
+  if (!remote && !isManagedAgentRuntime(undefined, env)) return true
   if (!key) return false
   const policy = await readMemoryTurnPolicy(key)
   return policy.allowed && policy.reason === 'explicit_continuity'
@@ -70,8 +72,18 @@ function admission(query: string, model: string, scores: Map<string, number>) {
 }
 
 function fuse(base: SearchHit[], winners: Map<string, Candidate>, vectorIds: string[], limit: number) {
-  const lexical = new Map(base.map(h => [h.sessionId, h]))
-  return reciprocalRankFusion([...lexical.keys()], vectorIds).slice(0, limit).map(rank => {
+  // The local history window is deliberately incomplete. Do not let its
+  // recency bias evict a verified lexical hit. Reorder the visible page and
+  // fill vacant slots only; a lexical miss can still recover a semantic page.
+  const lexical = new Map(base.slice(0, limit).map(h => [h.sessionId, h]))
+  let free = limit - lexical.size
+  const admitted = vectorIds.filter(id => {
+    if (lexical.has(id)) return true
+    if (!free) return false
+    free--
+    return true
+  })
+  return reciprocalRankFusion([...lexical.keys()], admitted).map(rank => {
     const hit = lexical.get(rank.id) ?? winners.get(rank.id)!.hit
     return { ...hit, score: rank.score, bm25Rank: rank.bm25Rank, vecRank: rank.vecRank }
   })
@@ -121,8 +133,50 @@ function lexical(env: Env, key: string, agent: string, query: string, limit: num
   return searchSessions(query, limit, agent).then(rows => rows.filter(row => scope.visible(row)))
 }
 
+async function renew(window: Window | undefined, key: string, env: Env) {
+  if (!window || !await explicit(key, env, !!window.renew)) return
+  if (!window.renew || await window.renew()) return window
+}
+
+function finalize(
+  live: SearchHit[], scores: Awaited<ReturnType<typeof scoreLocal>>, current: Window | undefined, limit: number,
+): Search {
+  current?.commit()
+  const ids = scores.vectorIds.filter(id => {
+    const winner = scores.winners.get(id)!
+    if (winner.source) return current?.valid(winner.source)
+    return live.some(h => h.sessionId === id && h.snippet === winner.hit.snippet)
+  })
+  const hits = fuse(live, scores.winners, ids, limit)
+  const additions = hits.filter(hit => hit.bm25Rank === null)
+  return {
+    hits, vectors: hits.filter(h => h.vecRank !== null).length,
+    embedded: scores.embedded, local: true,
+    async valid(afterSummary) {
+      // Rendering old BM25 summaries can itself await disk I/O.
+      if (afterSummary && additions.length && current?.renew && !await current.renew()) return false
+      return additions.every(hit => {
+        const source = scores.winners.get(hit.sessionId)?.source
+        return !!(source && current?.valid(source))
+      })
+    },
+  }
+}
+
+async function historyWindow(
+  ctx: MemoryToolsContext, model: MarkdownHybridEmbedder, scope: Scope, budget: SearchBudget,
+  remote: boolean, authorized: () => Promise<boolean>,
+): Promise<Window | undefined> {
+  if (!await authorized()) return
+  if (!remote) return scope.window(model.modelId, model.dimensions)
+  const env = ctx.sessionEnv
+  const prove = masterProofReader(env, budget, ctx.agentId, ownerId(env), currentProjectId(env) ?? '', authorized)
+  return scope.masterWindow(model.modelId, model.dimensions, prove)
+}
+
 async function localSearch(
   ctx: MemoryToolsContext, key: string, query: string, limit: number, scope: Scope, check: Check,
+  bound: () => boolean,
 ): Promise<Search> {
   const env = ctx.sessionEnv
   const readVisibleSessions = () => lexical(env, key, ctx.agentId, query, Math.max(limit, 8), scope)
@@ -130,37 +184,32 @@ async function localSearch(
   const budget = new SearchBudget(ctx.sessionBudgetMs)
   try {
     if (!scanMemoryContent(query).ok) return plain(base, limit, 'unsafe_query')
-    if (!base.length && !scope.current()) return plain(base, limit, 'no_local_candidates')
+    // A reduced connection env can remove authority, never turn it into local trust.
+    const remote = !!(semanticMasterBase(env) || semanticMasterBase())
+    if (!base.length && !scope.current() && !remote) return plain(base, limit, 'no_local_candidates')
     const model = ctx.sessionEmbedder === undefined
       ? await budget.run(() => loadLocalOnnxEmbedder()) : ctx.sessionEmbedder
     if (!model) return plain(base, limit, 'model_unavailable')
-    // Master-backed client_sessions are not authoritative in a local tool
-    // process. In that topology only re-rank the already-visible FTS pool.
-    const allowed = !semanticMasterBase(env) && !semanticMasterBase() && await explicit(key, env)
-    const window = allowed && scope.window(model.modelId, model.dimensions)
-    const candidates = poolOf(base, window ? window.passages : [])
-    if (!candidates.length) return plain(base, limit, 'no_local_candidates')
+    const authorized = async () => bound() && await explicit(key, env, remote) && bound()
+    const window = await historyWindow(ctx, model, scope, budget, remote, authorized)
+    const candidates = poolOf(base.slice(0, limit), window?.passages ?? [])
+    if (!candidates.length) {
+      // An empty, verified page may still invalidate old vectors or move the
+      // bounded cursor past a page of unrelated chats. No vectors are inserted.
+      if (window?.renew && bound()) window.commit()
+      return plain(base, limit, 'no_local_candidates')
+    }
     if (!sameTurn(key, env) || await check()) return plain([], limit)
-    const scores = await scoreLocal(query, candidates, model, budget, check)
+    const scores = await scoreLocal(query, candidates, model, budget, async () => {
+      if (window && !await authorized()) throw new Error('history access revoked')
+      return check()
+    })
     // Re-read rather than trust a snippet cached before asynchronous inference.
     const live = await readVisibleSessions()
     if (await check() || !sameTurn(key, env)) return plain([], limit)
-    const current = window && await explicit(key, env) ? window : undefined
-    if (current) current.commit()
-    const ids = scores.vectorIds.filter(id => {
-      const winner = scores.winners.get(id)!
-      if (winner.source) return current?.valid(winner.source)
-      return live.some(h => h.sessionId === id && h.snippet === winner.hit.snippet)
-    })
-    const hits = fuse(live, scores.winners, ids, limit)
-    return {
-      hits, vectors: hits.filter(h => h.vecRank !== null).length,
-      embedded: scores.embedded, local: true,
-      valid: () => hits.every(hit => {
-        const source = scores.winners.get(hit.sessionId)?.source
-        return hit.bm25Rank !== null || !!(source && current?.valid(source))
-      }),
-    }
+    const current = await renew(window, key, env)
+    if (!bound()) return plain([], limit)
+    return finalize(live, scores, current, limit)
   } catch {
     return plain(await readVisibleSessions(), limit, budget.signal.aborted ? 'semantic_timeout' : 'local_unavailable')
   }
@@ -175,14 +224,15 @@ export async function retrieveSessions(
   const owner = ownerId(env)
   const project = currentProjectId(env) ?? ''
   const scope = sessionRecallScope(db, { agentId: agent, key, owner, project })
+  const current = () => sameTurn(key, env) && ownerId(env) === owner && (currentProjectId(env) ?? '') === project
   const bound = (result: Search) => ({
-    ...result, valid: () => sameTurn(key, env) && ownerId(env) === owner && (currentProjectId(env) ?? '') === project &&
-      result.hits.every(scope.visible) && (!result.valid || result.valid()),
+    ...result, valid: async (afterSummary?: boolean) => current() && (!result.valid || await result.valid(afterSummary)) &&
+      current() && result.hits.every(scope.visible),
   })
   if (ctx.embeddingProvider && hasPersistentSessionVectors(db)) {
     const hits = (await hybridSessionSearch(query, ctx.embeddingProvider, limit, agent)).filter(h => scope.visible(h))
     return bound({ hits, vectors: hits.filter(h => h.vecRank !== null).length, embedded: 0, local: false })
   }
   if (agent !== ctx.agentId) return bound(plain(await lexical(env, key, agent, query, limit, scope), limit))
-  return bound(await localSearch(ctx, key, query, limit, scope, check))
+  return bound(await localSearch(ctx, key, query, limit, scope, check, current))
 }

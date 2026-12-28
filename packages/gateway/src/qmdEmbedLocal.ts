@@ -13,7 +13,7 @@
  *   - Not under `/api/*` so neither browser proxy nor external callers can reach it
  *   - Requested `modelDir` is constrained to the known local read-only model dirs
  */
-import { qmdPathSettings } from './gatewayRuntimeSettings.js'
+import { isEngineLocalTurnExempt, qmdPathSettings } from './gatewayRuntimeSettings.js'
 import { createHash } from 'node:crypto'
 import { existsSync, realpathSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -118,6 +118,7 @@ export interface WarmQmdPipelineEntry {
   inFlight: number
   idleTimer: ReturnType<typeof setTimeout> | null
   disposed: boolean
+  recallWorker?: boolean
 }
 
 export interface QmdEmbedLocalRequest {
@@ -440,16 +441,24 @@ export async function handleQmdEmbedLocal(
 
 /** Internal-only hot path: same validated local model and warm cache. It
  * cannot select a remote provider or accept an untrusted model location. */
+let nextRecallStart = 0
 export async function embedLocalForRecall(kind: 'query' | 'document', texts: string[]) {
   if (!texts.length || texts.length > QMD_EMBED_MAX_BATCH_SIZE || texts.some(t => t.length > QMD_EMBED_MAX_TEXT_CHARS)) return
-  // A foreground submit must not load native libraries, start cold ONNX or
-  // queue behind another search. Explicit search owns the warm lifetime.
-  if (!defaultWarmCache.size) return
-  const check = resolveValidatedModelDir(undefined, qmdPathSettings())
+  const env = qmdPathSettings()
+  if (env.OPENCLAUDE_QMD_WARM_EMBED === '0') return
+  const check = resolveValidatedModelDir(undefined, env)
   if (!check.ok) return
-  const entry = defaultWarmCache.get(safeRealpath(check.modelDir))
-  if (!entry || entry.disposed || entry.inFlight || !entry.idleTimer) return
-  const result = await embedLocal(kind, texts, check.modelDir, {})
+  const key = safeRealpath(check.modelDir)
+  const entry = defaultWarmCache.get(key)
+  if (entry && (entry.disposed || entry.inFlight || !entry.idleTimer)) return
+  if (!entry && (!isEngineLocalTurnExempt() || Date.now() < nextRecallStart || defaultWarmCache.size)) return
+  const result = await embedLocal(kind, texts, check.modelDir, {
+    pipelineFactory: async dir => {
+      const { openRecallProcess } = await import('./qmdRecallProcess.js')
+      return openRecallProcess(dir)
+    },
+  })
+  if (!entry && result.status !== 200) nextRecallStart = Date.now() + QMD_EMBED_IDLE_DISPOSE_MS
   if (result.status === 200) return result.body as { modelId: string; vectors: number[][] }
 }
 
@@ -474,6 +483,7 @@ async function embedLocal(
   if (!entry || entry.disposed) {
     const created: WarmQmdPipelineEntry = {
       pipePromise: factory(modelDir),
+      recallWorker: !!deps.pipelineFactory && cache === defaultWarmCache,
       queue: Promise.resolve(),
       inFlight: 0,
       idleTimer: null,
@@ -531,6 +541,10 @@ async function embedLocal(
       },
     }
   } catch (embedErr: unknown) {
+    if (entry.recallWorker) {
+      disposeEntry(cache, cacheKey, entry)
+      nextRecallStart = Date.now() + QMD_EMBED_IDLE_DISPOSE_MS
+    }
     const message = embedErr instanceof Error ? embedErr.message : String(embedErr)
     return err(503, 'EMBEDDER_UNAVAILABLE', `local qmd embedder failed: ${message}`)
   } finally {
