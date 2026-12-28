@@ -268,6 +268,21 @@ describe("协议文案", () => {
     for (const sym of ["Experiment", "Diagram", "Slider", "Bars", "Trend", "CompareTrend", "Scene3D", "Science", "root = Col([...])"]) {
       assert.ok(INTELLIGENT_UI_PROMPT.includes(sym), `INTELLIGENT_UI_PROMPT missing openui trigger ${sym}`);
     }
+    assert.match(TASKBOARD_UI_PROMPT, /不重复手写同内容 Markdown 表格/);
+    assert.match(INTELLIGENT_UI_PROMPT, /多维方案\/评测权衡/);
+    for (const [label, doc] of [
+      ["references/ui.md", CORE_UI_PROTOCOL],
+      ["skills/intelligent-ui/SKILL.md", SKILL_INTELLIGENT_UI],
+    ] as const) {
+      assert.match(doc, /不在正文重复手写同内容 Markdown 表格/, `${label} missing anti-duplicate Markdown table rule`);
+      assert.match(doc, /多维方案权衡[^\n]*情景切换[^\n]*openui/, `${label} missing multi-dim tradeoff openui escalation`);
+    }
+    for (const [label, doc] of [
+      ["references/openui.md", OPENUI_PROTOCOL],
+      ["skills/openui/SKILL.md", SKILL_OPENUI],
+    ] as const) {
+      assert.match(doc, /不仅限于数学\/科研绘图[^\n]*成本测算、多维方案对比、评测指标权衡与分步机制演示/, `${label} missing broadened openui scenarios`);
+    }
   });
 
   test("科研结果在对话中直接呈现，取数和重算由 Agent 负责（openui-science.md）", () => {

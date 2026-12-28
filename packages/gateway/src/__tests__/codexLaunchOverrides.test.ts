@@ -187,6 +187,20 @@ describe('CODEX_PREAMBLE', () => {
     assert.match(CODEX_PREAMBLE, /pause and confirm/i)
     assert.match(CODEX_PREAMBLE, /states in chat that they have confirmed/i)
   })
+
+  it('prioritizes zero-Bash skill_view before oc-system skill CLI and forbids duplicate Markdown tables', () => {
+    const skillViewUiIdx = CODEX_PREAMBLE.indexOf('skill_view("intelligent-ui")')
+    const skillViewOpenUiIdx = CODEX_PREAMBLE.indexOf('skill_view("openui")')
+    const cliUiIdx = CODEX_PREAMBLE.indexOf('/run/oc/platform/current/bin/oc-system skill ui')
+    const cliOpenUiIdx = CODEX_PREAMBLE.indexOf('skill openui')
+    assert.ok(skillViewUiIdx >= 0, 'preamble must advertise skill_view("intelligent-ui")')
+    assert.ok(skillViewOpenUiIdx >= 0, 'preamble must advertise skill_view("openui")')
+    assert.ok(cliUiIdx > skillViewUiIdx, 'skill_view("intelligent-ui") must precede oc-system skill ui')
+    assert.ok(cliOpenUiIdx > skillViewOpenUiIdx, 'skill_view("openui") must precede oc-system skill openui')
+    assert.match(CODEX_PREAMBLE, /no\s+Bash\s+or\s+`\|\s*head`\s+truncation/i)
+    assert.match(CODEX_PREAMBLE, /<6KB/)
+    assert.match(CODEX_PREAMBLE, /without duplicating[\s\S]*?Markdown table/i)
+  })
 })
 
 describe('resolveMcpMemoryEntry', () => {

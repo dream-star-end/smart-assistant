@@ -108,6 +108,8 @@ test('Hop 1: resident INTELLIGENT_UI_PROMPT stays compact (no 29KB pre-stuffing)
   }
   assert.ok(INTELLIGENT_UI_PROMPT.includes('root = Col([...])'))
   assert.match(INTELLIGENT_UI_PROMPT, /\$x\s*=/)
+  assert.match(TASKBOARD_UI_PROMPT, /不重复手写同内容 Markdown 表格/)
+  assert.match(INTELLIGENT_UI_PROMPT, /多维方案\/评测权衡[^\n]*`openui`/)
 
   // Extract advertised skill_view("...") and oc-system skill <topic> pointers directly from Hop 1 text
   const skillViews = [...INTELLIGENT_UI_PROMPT.matchAll(/skill_view\("([^"]+)"\)/g)].map((m) => m[1])
@@ -126,12 +128,12 @@ test('Hop 2A: real oc-system skill CLI resolves ui/openui/openui-visual/openui-s
     {
       args: ['ui'],
       aliases: [],
-      head70Tokens: [...CORE_16_UI_COMPONENTS, 'root = Col(', 'Experiment', 'Slider', 'openui-visual', 'openui-science'],
+      head70Tokens: [...CORE_16_UI_COMPONENTS, '不在正文重复手写同内容 Markdown 表格', '多维方案权衡', 'root = Col(', 'Experiment', 'Slider', 'openui-visual', 'openui-science'],
     },
     {
       args: ['openui'],
       aliases: [['ui', 'openui']],
-      head70Tokens: ['root = Col(', 'Experiment', 'Slider', 'Outcome', 'Bars', 'Trend', 'Breakdown', 'CompareTrend', 'Walkthrough', 'Playback', 'Scenario'],
+      head70Tokens: ['不仅限于数学/科研绘图', '成本测算', '多维方案对比', '评测指标权衡', 'root = Col(', 'Experiment', 'Slider', 'Outcome', 'Bars', 'Trend', 'Breakdown', 'CompareTrend', 'Walkthrough', 'Playback', 'Scenario'],
     },
     {
       args: ['openui-visual'],
@@ -175,11 +177,11 @@ test('Hop 2B: SkillStore ccb-baseline/skills/{intelligent-ui,openui}/SKILL.md sa
   const skillSpecs = [
     {
       name: 'intelligent-ui',
-      head70Tokens: [...CORE_16_UI_COMPONENTS, 'root = Col(', 'Experiment', 'Slider', 'skill_view("openui")'],
+      head70Tokens: [...CORE_16_UI_COMPONENTS, '不在正文重复手写同内容 Markdown 表格', '多维方案权衡', 'root = Col(', 'Experiment', 'Slider', 'skill_view("openui")'],
     },
     {
       name: 'openui',
-      head70Tokens: ['root = Col(', 'Experiment', 'Slider', 'Outcome', 'CompareTrend', 'Diagram', 'Scene3D', 'Science', 'ScienceBoard'],
+      head70Tokens: ['不仅限于数学/科研绘图', '成本测算', '多维方案对比', '评测指标权衡', 'root = Col(', 'Experiment', 'Slider', 'Outcome', 'CompareTrend', 'Diagram', 'Scene3D', 'Science', 'ScienceBoard'],
     },
   ]
 

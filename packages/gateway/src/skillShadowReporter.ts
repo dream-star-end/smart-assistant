@@ -24,10 +24,9 @@ import {
   runSkillShadowRankersParallel,
 } from './skillRetrievalShadow.js'
 import {
-  SKILL_VIEW_TOOL,
   type TraceIdResolver,
+  extractSkillViewSlug,
   normalizeTraceId,
-  parseSkillSlug,
 } from './skillUsageReporter.js'
 
 const log = createLogger({ module: 'skillShadowReporter' })
@@ -216,7 +215,9 @@ export function makeSkillShadowReporter(deps: {
   }
 
   function onToolCalled(event: ToolCalledEvent): void {
-    if (stopped || event.isError || event.toolName !== SKILL_VIEW_TOOL) return
+    if (stopped || event.isError) return
+    const skillName = extractSkillViewSlug(event.toolName, event.inputPreview)
+    if (!skillName) return
     const traceId = normalizeTraceId(deps.resolveTraceId?.(event.sessionKey))
     if (!traceId) return
     const expiresAt = activeSamples.get(traceId)
@@ -224,8 +225,6 @@ export function makeSkillShadowReporter(deps: {
       activeSamples.delete(traceId)
       return
     }
-    const skillName = parseSkillSlug(event.inputPreview)
-    if (!skillName) return
     report({ kind: 'usage', traceId, skillName })
   }
 

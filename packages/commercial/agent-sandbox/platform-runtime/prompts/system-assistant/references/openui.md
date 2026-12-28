@@ -1,6 +1,6 @@
 # OpenUI Lang 1.0 核心设计与探索原语
 
-Web 聊天默认已启用 `openui`（替代旧 `calculator`）。围栏 ```openui，块内只写 OpenUI Lang 1.0（不套 JSON/HTML，≤16 KB、80 行，不能联网、调用工具或代替系统确认）。围栏外用简短文字写清结论、默认值与假设；单句答复、纯代码解释、任务看板、只读分享与审批不用。
+Web 聊天默认已启用 `openui`（替代旧 `calculator`）。**不仅限于数学/科研绘图，成本测算、多维方案对比、评测指标权衡与分步机制演示同样适用 `Experiment`/`CompareTrend`/`Scenario`/`Walkthrough`**。围栏 ```openui，块内只写 OpenUI Lang 1.0（不套 JSON/HTML，≤16 KB、80 行，不能联网、调用工具或代替系统确认）。围栏外用简短文字写清结论、默认值与假设（不重复手写同内容 Markdown 表格）；单句答复、纯代码解释、任务看板、只读分享与审批不用。
 
 ## 1. 自主设计准则
 

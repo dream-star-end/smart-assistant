@@ -202,4 +202,114 @@ describe('skill shadow reporter', () => {
     reporter.stop()
     assert.equal(bus.listener, null)
   })
+
+  test('actual usage captures cross-engine skill_view shapes and skips section continuations', async () => {
+    const bus = new FakeBus()
+    const events: SkillShadowEvent[] = []
+    const reporter = makeSkillShadowReporter({
+      config: config(),
+      eventBus: bus as never,
+      resolveTraceId: () => TRACE,
+      loadSkills: async () => oneSkill(),
+      sendEvent: async (event) => {
+        events.push(event)
+      },
+    })
+    reporter.observeTurn({
+      traceId: TRACE,
+      sessionKey: 's1',
+      agentId: 'main',
+      userMessage: 'Excel report',
+    })
+    await waitForCount(events, 1)
+
+    const base = {
+      schemaVersion: 1,
+      type: 'tool.called' as const,
+      timestamp: Date.now(),
+      agentId: 'main',
+      sessionKey: 's1',
+      isError: false,
+    }
+    // Underscore direct MCP
+    bus.listener?.({
+      ...base,
+      id: 'tool-direct-underscore',
+      toolName: 'mcp__openclaude_memory__skill_view',
+      inputPreview: JSON.stringify({ name: 'office-spreadsheet' }),
+    } as ToolCalledEvent)
+    // Codex mcpToolCall
+    bus.listener?.({
+      ...base,
+      id: 'tool-codex',
+      toolName: 'codex:mcpToolCall',
+      inputPreview: JSON.stringify({
+        type: 'mcpToolCall',
+        server: 'openclaude_memory',
+        tool: 'skill_view',
+        arguments: { name: 'codex-skill' },
+      }),
+    } as ToolCalledEvent)
+    // Codex @section continuation → skipped
+    bus.listener?.({
+      ...base,
+      id: 'tool-codex-section',
+      toolName: 'codex:mcpToolCall',
+      inputPreview: JSON.stringify({
+        type: 'mcpToolCall',
+        server: 'openclaude_memory',
+        tool: 'skill_view',
+        arguments: { name: 'codex-skill', subfile: '@section/0123456789abcdef/part' },
+      }),
+    } as ToolCalledEvent)
+    // Antigravity Remote ExecuteExtraTool
+    bus.listener?.({
+      ...base,
+      id: 'tool-ag-bare',
+      toolName: 'ExecuteExtraTool',
+      inputPreview: JSON.stringify({
+        tool_name: 'mcp__openclaude-memory__skill_view',
+        params: { name: 'ag-skill-1' },
+      }),
+    } as ToolCalledEvent)
+    // Antigravity Remote mcp__ocbridge__ExecuteExtraTool
+    bus.listener?.({
+      ...base,
+      id: 'tool-ag-prefixed',
+      toolName: 'mcp__ocbridge__ExecuteExtraTool',
+      inputPreview: JSON.stringify({
+        tool_name: 'mcp__openclaude_memory__skill_view',
+        params: { name: 'ag-skill-2' },
+      }),
+    } as ToolCalledEvent)
+    // Antigravity Remote @section continuation → skipped
+    bus.listener?.({
+      ...base,
+      id: 'tool-ag-section',
+      toolName: 'ExecuteExtraTool',
+      inputPreview: JSON.stringify({
+        tool_name: 'mcp__openclaude-memory__skill_view',
+        params: { name: 'ag-skill-1', subfile: '@section/0123456789abcdef/part' },
+      }),
+    } as ToolCalledEvent)
+    // Non-skill_view tool → skipped
+    bus.listener?.({
+      ...base,
+      id: 'tool-non-skill',
+      toolName: 'ExecuteExtraTool',
+      inputPreview: JSON.stringify({
+        tool_name: 'mcp__openclaude-memory__skill_search',
+        params: { query: 'excel' },
+      }),
+    } as ToolCalledEvent)
+
+    await waitForCount(events, 5)
+    assert.deepEqual(events.slice(1), [
+      { kind: 'usage', traceId: TRACE, skillName: 'office-spreadsheet' },
+      { kind: 'usage', traceId: TRACE, skillName: 'codex-skill' },
+      { kind: 'usage', traceId: TRACE, skillName: 'ag-skill-1' },
+      { kind: 'usage', traceId: TRACE, skillName: 'ag-skill-2' },
+    ])
+    reporter.stop()
+  })
 })
