@@ -351,8 +351,9 @@ export function SkillEvalSection({
       setDirty(true);
       setDraftBanner(true);
     } else {
-      // failed:提示失败原因(note)。
-      setErr(userFacingError(genRun.note, "AI 生成用例失败"));
+      // 先单独检查原因，避免中文操作名让原始英文日志被误认为业务文案。
+      const reason = userFacingError(genRun.note, "");
+      setErr(reason ? `AI 生成用例失败：${reason}` : "AI 生成用例失败");
     }
     // 仅终态(done/failed)清 job、停止轮询。
     setGenRunId(null);

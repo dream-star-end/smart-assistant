@@ -430,7 +430,10 @@ describe('Aurora v5 skeleton — auth → workspace', () => {
     const alert = (await screen.findByText('接受组织邀请失败')).closest('[role="alert"]')
     expect(alert).toBeInTheDocument()
     expect(alert).toHaveAttribute('aria-live', 'assertive')
-    // 追踪号不进正文,收进「复制追踪号」按钮(UI-0 Toast,UI-SPEC §1.1 C6)。
+    // 只在原邀请卡提示一次；不能同时在浮层再播报一次。
+    expect(screen.getByTestId('org-invitation-preview-card')).toContainElement(alert as HTMLElement)
+    expect(screen.getAllByText('接受组织邀请失败')).toHaveLength(1)
+    // 追踪号不进正文,收进「复制追踪号」按钮(UI-SPEC §1.1 C6)。
     expect(alert).not.toHaveTextContent('req-org-invite')
     expect(within(alert as HTMLElement).getByRole('button', { name: '复制追踪号' })).toHaveAttribute(
       'title',

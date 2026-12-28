@@ -13,6 +13,8 @@ import {
 import { type FormEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { replaceSearchParams } from "../../hooks/useAppRoute";
 import { api } from "../../lib/api";
+import { ApiError } from "../../lib/api/http";
+import { TraceIdButton } from "../ui/Toast";
 import type { AuthSession, OrgInvitationPreview, User } from "../../lib/types";
 import { cn } from "../../lib/utils";
 import { Alert, Badge, Button, Input, SegmentedControl, Spinner, useToast } from "../ui";
@@ -92,10 +94,11 @@ export function OrgOnboardingView({
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewErr, setPreviewErr] = useState<string | null>(null);
   const [accepting, setAccepting] = useState(false);
-  const [acceptErr, setAcceptErr] = useState<string | null>(null);
+  const [acceptErr, setAcceptErr] = useState<{ message: string; traceId?: string } | null>(null);
 
   useEffect(() => {
     if (normalizedInitial) {
+      setAcceptErr(null);
       setTokenInput(normalizedInitial);
       setActiveToken(normalizedInitial);
       setMode("join");
@@ -171,12 +174,19 @@ export function OrgOnboardingView({
         clearUrlOrgInvite();
         setActiveToken("");
         setTokenInput("");
-        toast("已加入组织", "success");
-        await onRefreshMe?.();
+        // 邀请已被接受；身份刷新失败不能再提示用户重新接受。
+        try {
+          await onRefreshMe?.();
+          toast("已加入组织", "success");
+        } catch {
+          toast("已加入组织，请刷新页面查看。", "info");
+        }
       } catch (e) {
-        const msg = orgErrText(e, "接受组织邀请失败");
-        setAcceptErr(msg);
-        toast(msg, "error");
+        // 仅在邀请名片就地展示一次，避免浮层和表单同时打断读屏。
+        setAcceptErr({
+          message: orgErrText(e, "接受组织邀请失败"),
+          traceId: e instanceof ApiError ? e.requestId : undefined,
+        });
       } finally {
         setAccepting(false);
       }
@@ -361,8 +371,13 @@ export function OrgOnboardingView({
                   )}
 
                   {acceptErr && (
-                    <Alert tone="danger" className="text-meta">
-                      {acceptErr}
+                    <Alert
+                      tone="danger"
+                      aria-live="assertive"
+                      className="text-meta"
+                      action={acceptErr.traceId && <TraceIdButton traceId={acceptErr.traceId} />}
+                    >
+                      {acceptErr.message}
                     </Alert>
                   )}
 

@@ -255,19 +255,24 @@ describe("SkillEvalSection AI 生成用例", () => {
     expect(screen.getByText("AI 草稿已生成，请审阅修改后保存")).toBeInTheDocument();
   });
 
-  test("生成失败:显示带 note 的错误提示", async () => {
+  test.each([
+    ["模型输出不是合法 JSON", "AI 生成用例失败：模型输出不是合法 JSON"],
+    ["生成异常：ECONNRESET /srv/worker", "AI 生成用例失败"],
+    ["upstream crashed", "AI 生成用例失败"],
+  ])("生成失败:保留操作名，仅附上可展示的原因 %s", async (note, expected) => {
     vi.spyOn(api, "getSkillEvals").mockResolvedValue(evalsResp([]));
     vi.spyOn(api, "generateSkillEvals").mockResolvedValue({ ok: true, runId: "g3" });
     vi.spyOn(api, "getSkillEvalGen").mockResolvedValue({
       status: "failed",
-      note: "模型输出不是合法 JSON",
+      note,
     } satisfies SkillEvalGenJob);
 
     render(<SkillEvalSection auth={auth} skillName="s" rates={null} />);
     fireEvent.click(await screen.findByRole("button", { name: /AI 生成用例/ }));
     fireEvent.click(await screen.findByRole("button", { name: /接受消耗/ }));
 
-    expect(await screen.findByText(/AI 生成用例失败：模型输出不是合法 JSON/)).toBeInTheDocument();
+    expect(await screen.findByText(expected)).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/ECONNRESET|srv\/worker|upstream crashed/);
   });
 
   test("POST 409 → 友好中文提示(有任务在进行中)", async () => {

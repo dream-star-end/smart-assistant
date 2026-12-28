@@ -105,7 +105,7 @@ export function useToastAnchor(ref: RefObject<HTMLElement | null>) {
 }
 
 /** 「复制追踪号」。剪贴板不可用(非安全上下文)时把号码直接亮出来,反馈时仍然拿得到。 */
-function TraceIdButton({ traceId }: { traceId: string }) {
+export function TraceIdButton({ traceId }: { traceId: string }) {
   const [state, setState] = useState<"idle" | "copied" | "shown">("idle");
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);

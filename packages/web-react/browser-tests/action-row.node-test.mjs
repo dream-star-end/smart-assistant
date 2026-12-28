@@ -101,7 +101,16 @@ test("INC-20261012-TURN-DUPLICATE-ACTION-ROW: real App shows one action row per 
         page.on("pageerror", (e) => errors.push(e.message));
         try {
           await page.goto(preview.url);
-          await page.getByText(ending === "answer" ? "两张截图都看完了：布局一致。" : "ACTION_ROW_FINAL_ERROR", { exact: true }).first().waitFor();
+          if (ending === "answer") {
+            await page.getByText("两张截图都看完了：布局一致。", { exact: true }).first().waitFor();
+          } else {
+            // An old snapshot can carry machine text. Its failure must stay visible, not the raw diagnostics.
+            const failure = page.locator('[role="alert"][data-notice-tone="failed"]');
+            await failure.getByText("这一轮没有完成", { exact: true }).waitFor();
+            await failure.getByText("本轮执行遇到问题，请重试；如果再次失败，可以换模型或联系管理员。", { exact: true }).waitFor();
+            assert.equal(await failure.count(), 1);
+            assert.doesNotMatch(await page.locator("body").innerText(), /ACTION_ROW_FINAL_ERROR|Automatic recovery failed/);
+          }
           await page.screenshot({ path: join(process.env.OC_ACTION_ROW_SHOTS ?? assetDir, `action-row-${red ? "red" : "green"}-${width}-${ending}.png`), fullPage: true });
           const count = async (name) => {
             let n = 0;
