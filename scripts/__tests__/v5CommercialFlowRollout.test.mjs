@@ -229,3 +229,79 @@ _studio_flow_worker refresh B /slot "$(printf '%040d' 3)" "$(printf '%040d' 3)"
     assert.equal(check(input).status,1,input)
   }
 })
+
+test('OCV5-1705: distinct direct child, fixed bridge pair, unchanged SQL and every non-tool object', () => {
+  ok(spawnSync('python3', ['-I','-B','-c',String.raw`
+import hashlib, os, runpy, subprocess, tempfile
+m = runpy.run_path("scripts/lib/v5-commercial-flow-scope.py")
+check = m["verify_release"]
+g = check.__globals__
+assert m["JOINT"] == "26f3f942993741a4b8494a06d0aff35f6368fc64"
+assert m["JOINT_TREE"] == "c8784f130f0ad35cffec9dce1a751f296e1c9d65"
+assert m["JOINT_DIGEST"] == "6b8e9f336905ae3f6b86be53dcfa62696a81ae5cd650e5827a632cb242d73276"
+assert m["JOINT_PREVIOUS"] == "39bec9f0916edf1cec6478b2508f9301fa9dab86"
+assert m["JOINT_OLD_BRIDGE"] == "92b2d3b58c94097c382dd346f652fcca856dc806712a5fdee42181ecdb7b1759"
+assert m["JOINT_NEW_BRIDGE"] == "0596547c5e51e0cc139385b0694499b937c27274ad845036cd931103041317ae"
+files = {"scripts/lib/v5-commercial-flow-scope.py", "scripts/lib/v5-commercial-flow-rollout.sh",
+         "scripts/lib/commercial_flow_bridge.py", "scripts/lib/v5-commercial-strict-egress.sh",
+         "scripts/lib/v5-commercial-migration-prepare.sh", "docs/V5_DEV_PLAYBOOK.md",
+         "scripts/__tests__/v5CommercialFlowRollout.test.mjs", "scripts/__tests__/test_commercial_flow_bridge.py",
+         "scripts/__tests__/v5-commercial-migration-prepare.test.sh", "scripts/__tests__/v5CommercialStrictEgress.test.mjs"}
+assert files == m["JOINT_FILES"]
+def git(*args, data=None):
+    return subprocess.check_output(["git", *args], input=data).decode().strip()
+def put(path, oid, mode="100644"):
+    git("update-index", "--add", "--cacheinfo", mode, oid, path)
+def commit(*parents):
+    return git("commit-tree", git("write-tree"), *(s for p in parents for s in ("-p",p)), "-m", "fixture")
+def deny(sha):
+    try: check(sha, report=False)
+    except ValueError: return
+    raise AssertionError("accepted " + sha)
+def bridge(value):
+    return hashlib.sha256(b"".join(f.encode()+b"\0"+hashlib.sha256(value).digest() for f in m["FILES"])).hexdigest()
+with tempfile.TemporaryDirectory() as tmp:
+    os.chdir(tmp)
+    git("init", "-q")
+    git("config", "user.name", "Offline")
+    git("config", "user.email", "fixture@example.invalid")
+    git("config", "commit.gpgsign", "false")
+    old, new = [git("hash-object", "-w", "--stdin", data=b) for b in (b"old", b"new")]
+    sql = "packages/commercial/src/db/migrations/example.sql"
+    meta = "deploy/v5/release-metadata.json"
+    programs = {"packages/commercial/flow-bridge/" + f for f in m["FILES"]}
+    for p in files | programs | {sql,meta,"package.json"}: put(p, old)
+    prev = commit()
+    g["JOINT_PREVIOUS"] = prev
+    for p in programs: put(p, new)
+    g["JOINT_OLD_BRIDGE"],g["JOINT_NEW_BRIDGE"] = bridge(b"old"),bridge(b"new")
+    base = commit(prev)
+    g["JOINT"],g["JOINT_TREE"] = base,git("write-tree")
+    entries = m["manifest"](base)
+    g["JOINT_DIGEST"] = hashlib.sha256(b"".join(k.encode()+b"\0"+entries[k]+b"\0"
+        for k in sorted(entries) if k not in files)).hexdigest()
+    for p in files: put(p,new)
+    candidate = git("write-tree")
+    good = commit(base)
+    assert check(good,report=False) == "1705"
+    for sha in [base,commit(prev),commit(good),commit(base,good),commit()]: deny(sha)
+    for key in ("JOINT_TREE","JOINT_DIGEST","JOINT_NEW_BRIDGE","JOINT_OLD_BRIDGE"):
+        saved = g[key]
+        g[key] = "0" * len(saved)
+        deny(good)
+        g[key] = saved
+    for path in (sql,meta,"package.json","extra\nbusiness"):
+        git("read-tree",candidate)
+        put(path,new)
+        deny(commit(base))
+    for mode in ("100755","120000","100644"):
+        git("read-tree",candidate)
+        put("docs/V5_DEV_PLAYBOOK.md",old,mode)
+        deny(commit(base))
+    for path in (sql,meta):
+        git("read-tree",prev)
+        put(path,new)
+        g["JOINT_PREVIOUS"] = commit()
+        deny(good)
+`],{cwd:root,env,encoding:'utf8',timeout:30000}))
+})

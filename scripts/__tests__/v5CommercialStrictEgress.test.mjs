@@ -46,6 +46,7 @@ deny() { event "forbidden:$1"; exit 99; }
 if [[ "$FLOW" == 1 ]]; then
   source "$(dirname "$STAGE")/v5-commercial-flow-rollout.sh"
   DS_operation_id=p3-deploy-bg-rt-joint-flow-test
+  _studio_flow_batch() { echo legacy; }
   OP=$DS_operation_id
   KL_HOST=kl-mirror
   REPO_ROOT=$PWD
@@ -410,5 +411,88 @@ test('joint abort: crash either side of receipt is recoverable only on the origi
     assert.ok(!failed.some(k => ['restore', 'flip', 'stable-a', 'stable-b', 'cas'].includes(k)))
     assert.equal(get('actual'), target)
     assert.equal(get('ledger'), row('rolled_back'))
+  }
+})
+
+test('1705: B master and A egress are independent; prove both before flip, recovery and rollback', () => {
+  // With no actual network or system units, exercise the production checkpoint,
+  // transition and record readers, including a fresh process with no CLI switch.
+  const probe = String.raw`
+set -euo pipefail
+source "$1"
+source "$2"
+REPO_ROOT=$PWD
+KL_HOST=kl-mirror; DRY=0; DS_generation=219; MODE=recover
+MUTATION_LEASE_ACTIVE=1; MUTATION_LEASE_BYPASSED=0; MUTATION_LANE_INFLIGHT_ACTIVE=1
+DS_operation_id=p3-deploy-bg-rt-joint-flow-test; OP=$DS_operation_id
+prefix=/opt/openclaude/openclaude-v5-releases
+master=$prefix/rel-39bec9f09-20261225-070000
+egress=$prefix/rel-72b871f61-20261225-060000
+next=$prefix/rel-222222222-20261228-070000
+sha=$(printf '2%.0s' {1..40})
+git(){ printf '%s\n' "$sha"; }
+_studio_flow_product_scope(){ [[ "$1:$2" == "batch:$sha" && "$FAULT" != unsigned ]] || return 1; echo 1705; }
+_v5_image_verify_source(){
+  case "$1:$2" in
+    "$master:39bec9f0916edf1cec6478b2508f9301fa9dab86") [[ "$FAULT" != master-sha ]] ;;
+    "$egress:72b871f61862f0334770bf710bc823a8fb22d5ed") [[ "$FAULT" != egress-sha ]] ;;
+    "$next:$sha") [[ "$FAULT" != target-sha ]] ;;
+    *) return 1 ;;
+  esac
+}
+assert_release_marker(){ :; }
+ds_exec(){ cat >/dev/null; printf '%s|%s|ready\n' "$next" "$egress"; }
+strict_egress_transport(){ [[ "$1" == "$fixtureCwd" && "$FAULT" != duplicate ]]; }
+egress_slots_remote(){ echo "openclaude-v5-egress@$eslot.service 334 $fixtureCwd"; }
+current_egress_release(){ echo "$fixtureCwd"; }
+verify_slot_running_release(){ [[ "$1:$2" == "B:$master" || "$1:$2" == "A:$next" ]]; }
+assert_mutation_lease_alive(){ :; }
+commercial_assert_no_active_flow_jobs(){ [[ "$FAULT" != busy ]]; }
+_studio_flow_worker(){
+  case "$1:$2:$3:$4" in
+    "preflight:B:$master:39bec9f0916edf1cec6478b2508f9301fa9dab86") echo preflight ;;
+    "refresh:A:$next:$sha") echo refresh ;;
+    "rollback:B:$master:39bec9f0916edf1cec6478b2508f9301fa9dab86") echo rollback ;;
+    *) return 1 ;;
+  esac
+}
+ACTIVE_SLOT=B; DS_active_slot=B; DS_active_release=$master; CAPTURED_EGRESS_PREDECESSOR=$egress
+DS_desired_leader_slot=B; DS_desired_control_slot=B; DS_candidate_slot=; DS_candidate_release=
+DS_phase=stable; DS_transition_step=0; BUILT_RELEASE_SOURCE_COMMIT=$sha
+fixtureCwd=$egress; eslot=A
+if [[ "$FAULT" == wrong-slot ]]; then eslot=B; fi
+if [[ "$FAULT" == master-slot ]]; then DS_active_slot=A; fi
+studio_flow_transition preflight B "$master"
+DS_phase=finalizing; DS_transition_step=6; DS_candidate_slot=A; DS_candidate_release=$next
+DS_desired_leader_slot=A; DS_desired_control_slot=A
+_strict_egress_record "$next" 219 >/dev/null
+fixtureCwd=$next; eslot=B
+if [[ "$FAULT" == candidate-slot ]]; then eslot=A; fi
+_strict_egress_record "$next" 219 >/dev/null
+if [[ "$FAULT" == late-slot ]]; then eslot=A; fi
+studio_flow_transition refresh A "$next"
+(
+  DS_phase=stable; DS_transition_step=0; DS_active_slot=A; DS_active_release=$next
+  DS_previous_active_release=$master; DS_candidate_slot=; DS_candidate_release=
+  _strict_egress_record "$next" 219 >/dev/null
+)
+DS_phase=aborting; DS_transition_step=3; DS_desired_leader_slot=B; DS_desired_control_slot=B
+_strict_egress_record "$next" 219 >/dev/null
+fixtureCwd=$egress; eslot=A
+if [[ "$FAULT" == restore ]]; then eslot=B; fi
+_strict_egress_record "$next" 219 >/dev/null
+studio_flow_transition rollback B "$master"
+`
+  const invoke = fault => spawnSync('/bin/bash',['-c',probe,'_',stage,
+    join(process.cwd(),'scripts/lib/v5-commercial-flow-rollout.sh')],
+    {env:{PATH:'/usr/bin:/bin',FAULT:fault},encoding:'utf8',timeout:10000})
+  const good = invoke('')
+  assert.equal(good.status,0,good.stdout+good.stderr)
+  assert.equal(good.stdout.trim(),'preflight\nrefresh\nrollback')
+  for (const fault of ['unsigned','master-sha','egress-sha','target-sha','duplicate','wrong-slot',
+    'master-slot','candidate-slot','late-slot','busy','restore']) {
+    const r = invoke(fault)
+    assert.equal(r.status,1,fault + ': ' + r.stdout+r.stderr)
+    assert.doesNotMatch(r.stdout,/rollback/)
   }
 })

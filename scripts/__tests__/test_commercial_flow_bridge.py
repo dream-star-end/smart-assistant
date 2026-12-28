@@ -170,6 +170,27 @@ class BridgeTest(unittest.TestCase):
         finally:
             self.assertFalse(self.fenced)
 
+    def test_1705_old_pool_registration_needs_four_on_rollback(self):
+        old = types.SimpleNamespace(action="rollback", slot="B",
+            sha="39bec9f0916edf1cec6478b2508f9301fa9dab86",
+            digest="92b2d3b58c94097c382dd346f652fcca856dc806712a5fdee42181ecdb7b1759")
+        mark = dict(id="cred", now=110, workerLog=b.cursor(b.WORKER_LOG),
+                    masterLog=b.cursor(self.master_logs["B"]))
+        row = dict(id="cred", seen=120)
+        def register(width, suffix):
+            event = dict(msg="flow_bridge_hello", credentialId="cred", bridgeVersion=b.VERSION,
+                         ts="1970-01-01T00:02:00Z", maxConcurrency=width)
+            self.master_logs["B"].write_text(json.dumps(event) + "\n")
+            b.WORKER_LOG.write_text("time INFO registered; profiles=1" + suffix + "\n")
+            return b.hello(old, mark, row)
+        self.assertFalse(register(1, ""))
+        self.assertFalse(register(4, ""))
+        self.assertFalse(register(1, ", capacity=4"))
+        self.assertTrue(register(4, ", capacity=4"))
+        old.digest = "0" * 64
+        with self.assertRaises(b.BridgeRefused):
+            register(4, ", capacity=4")
+
     def test_dual_slot_promotion_and_revert(self):
         self.set_stage("preflight")
         self.assertEqual(self.run_handoff()[1], "preflight")

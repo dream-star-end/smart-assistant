@@ -281,7 +281,14 @@ def hello(target, mark, row):
     # master's event (not its peer) and the local worker's registration.
     if row["id"] != mark["id"] or row["seen"] <= mark["now"]:
         return False
-    width = 4 if target.action == "refresh" else 1
+    # 1705 starts on a four-wide bridge. Its rollback must prove four too;
+    # the historical one-wide target keeps its original, stricter log format.
+    previous_pool = target.sha == "39bec9f0916edf1cec6478b2508f9301fa9dab86"
+    if previous_pool:
+        require(target.slot == "B" and target.action in ("preflight", "rollback")
+                and target.digest == "92b2d3b58c94097c382dd346f652fcca856dc806712a5fdee42181ecdb7b1759",
+                "wrong-pool-predecessor")
+    width = 4 if target.action == "refresh" or previous_pool else 1
     profile = rb" INFO registered; profiles=[1-9][0-9]*" + (rb", capacity=4" if width == 4 else b"") + rb"$"
     if not any(re.search(profile, line) for line in delta(WORKER_LOG, mark["workerLog"])):
         return False
