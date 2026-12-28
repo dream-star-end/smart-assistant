@@ -408,6 +408,542 @@
                     "const": false,
                     "type": "boolean"
                   },
+                  "health": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "dingtalk": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "push": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "receive": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "send": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "stream": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "feishu": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "push": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "receive": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "send": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "stream": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "qq": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "push": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "receive": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "send": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "stream": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "wechat": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "push": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "receive": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "send": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "stream": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      },
+                      "wecom": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "push": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "receive": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "send": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "stream": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "text": {
+                            "anyOf": [
+                              {
+                                "const": "ok",
+                                "type": "string"
+                              },
+                              {
+                                "const": "failed",
+                                "type": "string"
+                              },
+                              {
+                                "const": "limited",
+                                "type": "string"
+                              },
+                              {
+                                "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          }
+                        },
+                        "type": "object"
+                      }
+                    },
+                    "type": "object"
+                  },
                   "platform": {
                     "anyOf": [
                       {

@@ -12,6 +12,7 @@ export function personalChatContext(
   frame: Record<string, unknown>,
   peerId: string,
   read: UserChatBridgeDeps['channelStates'],
+  readHealth?: UserChatBridgeDeps['channelHealth'],
 ): PersonalChatContext | undefined {
   if (!read || frame.channel !== 'webchat' || (frame.peer as { kind?: unknown })?.kind !== 'dm')
     return
@@ -27,6 +28,12 @@ export function personalChatContext(
     return
   const states = read(uid.toString())
   if (!states) return
-  const context = { group: false, ...(source ? { platform: source.platform } : {}), states }
+  const health = readHealth?.(uid.toString())
+  const context = {
+    group: false,
+    ...(health ? { health } : {}),
+    ...(source ? { platform: source.platform } : {}),
+    states,
+  }
   return Value.Check(PersonalChatContext, context) ? context : undefined
 }

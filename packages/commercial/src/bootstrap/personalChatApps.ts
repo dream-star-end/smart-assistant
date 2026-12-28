@@ -9,6 +9,10 @@ import { ChatHub, type ChatRequest } from '../chatApps/hub.js'
 import { createMediaStore } from '../chatApps/mediaStore.js'
 import { createChatDeliveryLink } from './chatDeliveryLink.js'
 import { createCasAwareRemoteMediaPuller } from './casMediaRuntimeBootstrap.js'
+import { chatDeliverySnapshot, patchPreferences, PreferencesError } from '../user/preferences.js'
+import { parseChatPreferences, type ChatPreferenceAccess } from '../chatApps/notifications.js'
+import { createChatTasks } from './chatTasks.js'
+import { createTaskBookmarks } from './chatBookmarks.js'
 import { ChatStore } from '../chatApps/store.js'
 import { getPool } from '../db/index.js'
 import {
@@ -85,6 +89,9 @@ export function createPersonalChatDispatch(deps: {
       current: routed.current,
       source: routed.source,
       onPreview: routed.onPreview,
+      ...(routed.onSubmitted ? { onSubmitted: routed.onSubmitted } : {}),
+      ...(routed.onPending ? { onPending: routed.onPending } : {}),
+      ...(routed.stopSignal ? { stopSignal: routed.stopSignal } : {}),
     })
   }
 }
@@ -155,6 +162,32 @@ export async function requestUserAssistantContainer(
   return { status: resp.status, data }
 }
 
+export function chatPreferences(
+  read = chatDeliverySnapshot,
+  patch = patchPreferences,
+): ChatPreferenceAccess {
+  async function snapshot(uid: string) {
+    const { routing, version } = await read(uid)
+    const prefs = parseChatPreferences(routing)
+    if (!prefs) throw new Error('channel preferences unavailable')
+    return { prefs, version }
+  }
+  return {
+    load: async (uid) => (await snapshot(uid)).prefs,
+    save: async (uid, preferences, expected) => {
+      const { prefs, version } = await snapshot(uid)
+      if (JSON.stringify(prefs) !== JSON.stringify(expected)) return false
+      try {
+        await patch(uid, { chat_delivery: preferences }, version)
+        return true
+      } catch (error) {
+        if (error instanceof PreferencesError && error.code === 'CONFLICT') return false
+        throw error
+      }
+    },
+  }
+}
+
 export function personalChatApps(ctx: CommercialBootstrapContext) {
   if (ctx.runtimeChannel !== 'v5' || ctx.flavorIdentity.status !== 'ok') return
   const isSelfhost = ctx.flavorIdentity.flavor === 'selfhost'
@@ -190,6 +223,11 @@ export function personalChatApps(ctx: CommercialBootstrapContext) {
     undefined,
     undefined,
     media,
+    {
+      tasks: createChatTasks(ctx),
+      bookmarks: ctx.redis ? createTaskBookmarks(ctx.redis) : undefined,
+      preferences: chatPreferences(),
+    },
   )
   const assistantHooks = {
     syncPrefs: (uid: string, enabled: boolean) => assistantBridge.setSyncEnabled(uid, enabled),

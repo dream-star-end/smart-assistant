@@ -19,6 +19,9 @@ export const wechat: Adapter = async (c) => {
   const status = await session.run({
     signal: c.signal,
     online: () => c.state('online'),
+    // Pairing still runs synchronously. Once verified the Hub serializes
+    // each conversation, so the next callback can extend an album in time.
+    canPipeline: () => !!c.bot.sender,
     receive: (message) => c.deliver({
       id: message.id,
       sender: message.senderId,

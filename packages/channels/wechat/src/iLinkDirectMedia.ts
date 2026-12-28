@@ -4,7 +4,7 @@ import {
   WECHAT_MEDIA_MAX_ATTACHMENTS,
   WECHAT_MEDIA_MAX_BYTES,
   type WechatMediaKind,
-  decryptIlinkImageBuffer,
+  detectIsoStillImage,
   decryptIlinkMediaBuffer,
   detectRasterImage,
 } from './iLinkContent.js'
@@ -18,6 +18,7 @@ export interface IlinkDirectMedia {
   readonly size?: number
   readonly voiceText?: string
   readonly quoted?: boolean
+  readonly textOffset?: number
   download(signal: AbortSignal, maxBytes: number): Promise<Buffer>
 }
 
@@ -66,17 +67,17 @@ function directMedia(item: Item, kind: WechatMediaKind, binding: AbortSignal): I
       if (!ref) {
         if (!plainUrl) throw new Error('missing iLink media reference')
         const photo = await downloadIlinkCdn(plainUrl, combined, limit)
-        if (!detectRasterImage(photo)) throw new Error('invalid iLink photo')
+        if (!detectRasterImage(photo) && !detectIsoStillImage(photo))
+          throw new Error('invalid iLink photo')
         return photo
       }
       // CDN ciphertext includes up to one block of padding.
       if (ref.size && ref.size > limit + 16) throw new RangeError('iLink media exceeds limit')
       const encrypted = await downloadIlinkCdn(ref.fullUrl, combined, limit + 16)
-      const data =
-        kind === 'image'
-          ? decryptIlinkImageBuffer(encrypted, ref.aesKeyHex)
-          : decryptIlinkMediaBuffer(encrypted, ref.aesKeyHex, ref)
+      const data = decryptIlinkMediaBuffer(encrypted, ref.aesKeyHex, ref)
       if (data.buffer.length > limit) throw new RangeError('iLink media exceeds limit')
+      if (kind === 'image' && !detectRasterImage(data.buffer) && !detectIsoStillImage(data.buffer))
+        throw new Error('invalid iLink photo')
       return data.buffer
     },
   }
@@ -101,7 +102,10 @@ export function directContent(raw: unknown, binding: AbortSignal) {
     if (kind === 'voice' && words && !part.voiceText) {
       // A transcription isn't explicit confirmation or a typed pairing code.
       if (!quoted) text.push(`[语音转写] ${words}`)
-    } else media.push(quoted ? { ...part, quoted: true } : part)
+    } else
+      media.push(
+        quoted ? { ...part, quoted: true } : { ...part, textOffset: text.join('\n').length },
+      )
   }
   for (const item of items) {
     add(item, false)

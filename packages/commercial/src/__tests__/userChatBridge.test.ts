@@ -2493,6 +2493,54 @@ describe("userChatBridge — model authorization", () => {
     }
   });
 
+  test("paired transport separates exact Stop, disconnect and binding revocation", async () => {
+    const rig = await startRig();
+    const peer = "im" + "a".repeat(28);
+    const frames = () => rig.containerSeen.map(({ data }) => JSON.parse(data.toString()));
+    try {
+      for (const action of ["stop", "revoke", "disconnect"]) {
+        const binding = new AbortController();
+        const userStop = new AbortController();
+        const pending: string[] = [];
+        const message = "im-" + String(rig.containerSockets.length).repeat(32);
+        const turn = rig.bridge.pairedTurn!({
+          uid: 211n, agent: "main", model: DEFAULT_CODEX_ENGINE_MODEL, peer, message,
+          text: "question", source: { platform: "wecom", group: false },
+          current: async () => !binding.signal.aborted, signal: binding.signal,
+          stopSignal: userStop.signal, onPending: (reason) => pending.push(reason),
+        });
+        await waitFor(() => frames().some(f => f.clientMessageId === message), 10000);
+        const container = rig.containerSockets.at(-1)!;
+        if (action === "stop") {
+          userStop.abort();
+          await waitFor(() => frames().some(f => f.type === "inbound.control.stop"), 5000);
+          assert.deepEqual(frames().filter(f => f.type === "inbound.control.stop"), [{
+            type: "inbound.control.stop", channel: "webchat", peer: { id: peer, kind: "dm" },
+            controlId: "im-stop:211:" + message, clientMessageId: message,
+          }]);
+          container.send(JSON.stringify({
+            type: "outbound.message", channel: "webchat", peer: { id: peer, kind: "dm" },
+            clientMessageId: message, blocks: [], isFinal: true, meta: { interrupted: true },
+          }));
+          assert.match(await turn, /中断/);
+        } else if (action === "revoke") {
+          binding.abort();
+          userStop.abort();
+          assert.equal(await turn, "");
+        } else {
+          container.close();
+          assert.match(await turn, /中断/);
+        }
+        await waitFor(() => container.readyState === WebSocket.CLOSED, 5000);
+        assert.deepEqual(pending, action === "disconnect" ? ["disconnected"] : []);
+        assert.equal(frames().filter(f => f.type === "inbound.control.stop").length, 1);
+      }
+      assert.equal(frames().filter(f => f.type === "inbound.permission_response").length, 0);
+    } finally {
+      await stopRig(rig);
+    }
+  });
+
   test("paired transport carries origin and delivers exactly one visible stream through loopback", async () => {
     const rig = await startRig({ channelStates: () => ({ wecom: "online", qq: "paused" }) });
     const controller = new AbortController();

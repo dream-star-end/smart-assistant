@@ -1,3 +1,4 @@
+import { trimPost } from './mediaLayout.js'
 import { isRecord } from '@openclaude/kernel'
 import { feishuMediaApi } from '../transport/feishuMedia.js'
 import { type Channel, type InboundMedia, MediaTooLarge } from './protocol.js'
@@ -36,12 +37,16 @@ function postBody(data: Entry) {
   )
 }
 
-function richText(kind: string, data: Entry, asset: (type: string, item: Entry) => void) {
-  const parts: string[] = []
+function richText(
+  kind: string,
+  data: Entry,
+  asset: (type: string, item: Entry, offset?: number) => void,
+) {
+  let body = ''
   if (kind === 'post' || kind === 'interactive') {
     // A quoted card exposes visible text only, never action payloads.
     const post = kind === 'post' ? postBody(data) : { title: data.title, content: data.elements }
-    if (post.title) parts.push(text(post.title))
+    if (post.title) body = text(post.title)
     if (Array.isArray(post.content)) {
       for (const row of post.content) {
         if (!Array.isArray(row)) continue
@@ -51,14 +56,14 @@ function richText(kind: string, data: Entry, asset: (type: string, item: Entry) 
           if (part.tag === 'text' || part.tag === 'md') line += text(part.text)
           else if (part.tag === 'a') line += text(part.text) || text(part.href)
           else if (kind === 'post' && (part.tag === 'img' || part.tag === 'media'))
-            asset(part.tag, part)
+            asset(part.tag, part, body.length + (body ? 1 : 0) + line.length)
         }
-        if (line.trim()) parts.push(line)
+        if (line.trim()) body += body ? `\n${line}` : line
       }
     }
-  } else if (kind === 'text') parts.push(text(data.text))
+  } else if (kind === 'text') body = text(data.text)
   else if (['image', 'file', 'media', 'audio'].includes(kind)) asset(kind, data)
-  return parts.join('\n').trim()
+  return body
 }
 
 export function feishuInbound(
@@ -71,7 +76,7 @@ export function feishuInbound(
     const data = parse(raw)
     const media: InboundMedia[] = []
     const seen = new Set<string>()
-    function asset(type: string, item: Entry) {
+    function asset(type: string, item: Entry, textOffset?: number) {
       // Keep a sixth item to signal overflow to the common 5-item budget.
       if (media.length >= 6) return
       const image = type === 'image' || type === 'img'
@@ -95,6 +100,7 @@ export function feishuInbound(
               : undefined
       const attachment: InboundMedia = {
         kind,
+        textOffset,
         filename,
         async download(stop, maxBytes) {
           const signal = AbortSignal.any([stop, c.signal, AbortSignal.timeout(30_000)])
@@ -115,7 +121,10 @@ export function feishuInbound(
       media.push(attachment)
     }
 
-    return { text: richText(kind, data, asset), ...(media.length ? { media } : {}) }
+    return {
+      text: trimPost(richText(kind, data, asset), media),
+      ...(media.length ? { media } : {}),
+    }
   }
 
   const parentId = message.parent_id

@@ -316,7 +316,7 @@ async function enrichWorkspaceHistoryAndGoal(args: {
       return null;
     }
     let enriched: Record<string, unknown> = { ...frameObj, _workspaceMode: wsMode };
-    const snapshot = personalChatContext(ctx.uid, ctx.userWs, frameObj, peerId, ctx.shared.deps.channelStates);
+    const snapshot = personalChatContext(ctx.uid, ctx.userWs, frameObj, peerId, ctx.shared.deps.channelStates, ctx.shared.deps.channelHealth);
     if (snapshot) enriched._chatAppsContext = snapshot;
     const chatProjectId = await loadDesktopChatProjectId(ctx, peerId, turnLog);
     if (chatProjectId) enriched._chatProjectId = chatProjectId;

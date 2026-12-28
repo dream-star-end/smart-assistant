@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { WebSocket } from 'ws'
 import type { MediaRef } from '@openclaude/protocol'
+import type { ChatPendingReason } from '../../chatApps/chatTaskTypes.js'
+import { cardFiles, pairedStopFrame, visibleText } from './pairedAnswer.js'
 import type { Platform } from '../../chatApps/protocol.js'
 import { parseClientTelemetryFromUserAgent } from '../turnPerformance.js'
 import type { BridgeSharedState } from './types.js'
@@ -17,13 +19,18 @@ export interface PairedTurn {
   media?: MediaRef[]
   onFiles?: (paths: string[]) => void
   signal: AbortSignal
+  /** Distinct from disconnection, pause and revocation. Only an explicit Stop triggers it. */
+  stopSignal?: AbortSignal
+  onSubmitted?: () => void
+  onPending?: (reason: ChatPendingReason) => void
   current: () => Promise<boolean>
   source?: { platform: Platform; group: boolean }
   onPreview?: (text: string) => void
 }
 
 // A single-turn, in-process user transport. It can emit only one predetermined
-// inbound.message, never approvals or control frames. No bearer or socket URL.
+// inbound.message and an explicit Stop for that exact identity. There is no
+// path to approve an action or originate arbitrary browser frames.
 export class ChatPeer extends EventEmitter {
   readyState: number = WebSocket.OPEN
   bufferedAmount = 0
@@ -55,44 +62,6 @@ export class ChatPeer extends EventEmitter {
   }
 }
 
-// The web client renders UI fences (including next-input predictions). A channel
-// must never receive their raw payload, even when the opening fence, tag or
-// closing fence is split over multiple deltas. Keep ordinary code fences intact.
-function visibleText(raw: string, final: boolean): string {
-  const text = raw
-    .replace(/\x60{3}[ \t]*(?:open)?ui\b[\s\S]*?(?:\x60{3}|$)/gi, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim()
-  if (final) return text
-  if ('[error]'.startsWith(text) || text.startsWith('[error]')) return ''
-  return text.replace(/(?:\x60{1,2}|\x60{3}[ \t]*(?:o|op|ope|open|openu|u)?)$/i, '').trimEnd()
-}
-
-// Only the final, successful assistant frame may publish deliverables.
-// Never forward a UI payload, suggested input, external URL or tool result.
-function cardFiles(raw: string) {
-  const paths: string[] = []
-  for (const match of raw.matchAll(
-    /^\s*\x60{3}[ \t]*ui[ \t]*\r?\n([\s\S]*?)^\s*\x60{3}[ \t]*$/gim,
-  )) {
-    try {
-      const card = JSON.parse(match[1]!)
-      if (card?.type !== 'deliverables' || !Array.isArray(card.items)) continue
-      for (const item of card.items) {
-        if (
-          typeof item?.path === 'string' &&
-          /^\/home\/agent\/\.openclaude\/generated\/[^/\\\p{Cc}]+$/u.test(item.path)
-        )
-          paths.push(item.path)
-        if (paths.length === 6) return paths
-      }
-    } catch {
-      /* incomplete UI is not a delivery request */
-    }
-  }
-  return paths
-}
-
 export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text: string) => void) {
   let sent = false
   let finished = false
@@ -113,7 +82,10 @@ export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text:
     if (frame.type === 'error' && (!id || id === turn.message))
       return end('消息未能送达，请在从简检查模型和账户状态。')
     if (!sent || frame.peer?.id !== turn.peer || id !== turn.message) return
-    if (frame.type === 'outbound.permission_request') return end('这一步需要你在从简网页中确认。')
+    if (frame.type === 'outbound.permission_request') {
+      turn.onPending?.('approval')
+      return end('这一步需要你在从简网页中确认。')
+    }
     if (frame.type === 'outbound.error') return end('本次任务未完成，请在从简查看详情。')
     if (frame.type !== 'outbound.message') return
     if (Number.isSafeInteger(frame.frameSeq)) {
@@ -148,9 +120,11 @@ export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text:
 
 export function pairedTurn(shared: BridgeSharedState, turn: PairedTurn): Promise<string> {
   if (turn.signal.aborted) return Promise.reject(new Error('cancelled'))
+  if (turn.stopSignal?.aborted) return Promise.resolve('')
   return new Promise((resolve) => {
     const early: { closed: { code: number; reason: Buffer } | null } = { closed: null }
     let ended = false
+    let submitted = false
     const socket = new ChatPeer(
       collectAnswer(
         turn,
@@ -162,6 +136,7 @@ export function pairedTurn(shared: BridgeSharedState, turn: PairedTurn): Promise
               const send = (data: object) =>
                 socket.emit('message', Buffer.from(JSON.stringify(data)), false)
               // Not a browser reconnect: don't request snapshot, permission or tape replay.
+              submitted = true
               send({
                 type: 'inbound.message',
                 channel: 'webchat',
@@ -173,6 +148,7 @@ export function pairedTurn(shared: BridgeSharedState, turn: PairedTurn): Promise
                 idempotencyKey: `web:${turn.message}:0`,
                 ts: Date.now(),
               })
+              turn.onSubmitted?.()
             })
             .catch(() => finish('连接异常，请稍后重试。'))
         },
@@ -180,6 +156,24 @@ export function pairedTurn(shared: BridgeSharedState, turn: PairedTurn): Promise
       ),
       turn.source,
     )
+    function userStop() {
+      if (!submitted) return finish('')
+      const control = pairedStopFrame(turn.uid.toString(), turn.peer, turn.message)
+      if (!control || ended || turn.signal.aborted) return
+      void turn
+        .current()
+        .then((ok) => {
+          if (ok && !ended && !turn.signal.aborted)
+            socket.emit('message', Buffer.from(JSON.stringify(control)), false)
+        })
+        .catch(() => {
+          // Leave the original turn running if the binding cannot be verified.
+        })
+    }
+    function waitElsewhere(reason: 'timeout' | 'disconnected', text: string) {
+      if (!ended && submitted && !turn.signal.aborted) turn.onPending?.(reason)
+      finish(text)
+    }
     function abort() {
       finish('')
     }
@@ -188,13 +182,18 @@ export function pairedTurn(shared: BridgeSharedState, turn: PairedTurn): Promise
       ended = true
       clearTimeout(timer)
       turn.signal.removeEventListener('abort', abort)
+      turn.stopSignal?.removeEventListener('abort', userStop)
       early.closed = { code: 1000, reason: Buffer.alloc(0) }
       resolve(text)
       setImmediate(() => socket.close())
     }
-    const timer = setTimeout(() => finish('任务耗时较长，请在从简中查看进度。'), 240000)
+    const timer = setTimeout(
+      () => waitElsewhere('timeout', '任务耗时较长，请在从简中查看进度。'),
+      240000,
+    )
     turn.signal.addEventListener('abort', abort, { once: true })
-    socket.once('close', () => finish('连接中断，请到从简查看本次消息。'))
+    turn.stopSignal?.addEventListener('abort', userStop, { once: true })
+    socket.once('close', () => waitElsewhere('disconnected', '连接中断，请到从简查看本次消息。'))
     void attachAuthenticatedPeer(
       socket as unknown as WebSocket,
       shared,

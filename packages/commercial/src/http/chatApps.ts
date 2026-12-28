@@ -39,11 +39,12 @@ export const handleChatApps: RouteHandler = async (req, res, _ctx, deps) => {
       sendJson(res, 200, result, { 'Cache-Control': 'private, no-store' })
       return
     }
-    const [items, qqShared] = await Promise.all([
+    const [items, qqShared, preferences] = await Promise.all([
       hub.list(user.id),
       sharedQq(user.id).catch(() => null),
+      hub.preferences(user.id).catch(() => null),
     ])
-    sendJson(res, 200, { items, qqShared })
+    sendJson(res, 200, { items, qqShared, preferences })
     return
   }
   if (!req.headers['content-type']?.startsWith('application/json'))
@@ -56,13 +57,15 @@ export const handleChatApps: RouteHandler = async (req, res, _ctx, deps) => {
   try {
     const result = await hub.change(user.id, p, {
       action: str('action'),
+      ...(body.action === 'preferences' ? { preferences: body.preferences } : {}),
+      expected: body.expected,
       model: str('model'),
       agent: str('agent'),
       id: str('id'),
       secret: str('secret'),
       revision: str('revision'),
       group: body.group === true,
-      notify: body.notify === true,
+      notify: typeof body.notify === 'boolean' ? body.notify : undefined,
       enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
     })
     sendJson(res, 200, result)

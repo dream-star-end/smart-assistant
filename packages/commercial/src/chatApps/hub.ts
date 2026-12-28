@@ -7,7 +7,6 @@ import {
   type Platform,
   type State,
   hash,
-  labels,
   platforms,
 } from './protocol.js'
 import { type Row, type ChatStore, unseal } from './store.js'
@@ -15,9 +14,13 @@ import { begin, type Scan } from './registration.js'
 import { qq, wechat } from './personal.js'
 import { wecom, dingtalk } from './stream.js'
 import { feishu } from './feishu.js'
-import { replyTurn } from './replyTurn.js'
-import { hasContext, receiveMedia } from './receiveMedia.js'
-import { channelPreview, extractArtifacts, type RetryDelivery, sendArtifacts } from './sendMedia.js'
+import { replyPage } from './chatPages.js'
+import { createInbox } from './inbox.js'
+import { hasContext } from './receiveMedia.js'
+import type { Health } from './channelTurn.js'
+import { TaskRecall, type ChatRuntime } from './taskRecall.js'
+import type { ChatPendingReason } from './chatTaskTypes.js'
+import { deliverNotices, parseChatPreferences, type ChatPreferences } from './notifications.js'
 import type { MediaServices } from './mediaStore.js'
 import { supervise } from './protocol.js'
 
@@ -25,8 +28,10 @@ interface Live {
   row: Row
   controller: AbortController
   state: State
-  busy: boolean
-  retries: Map<string, RetryDelivery>
+  health: Health
+  inbox?: ReturnType<typeof createInbox>
+  changing?: Promise<void>
+  patch?: (data: Partial<Bot>, verify?: boolean) => Promise<void>
   qqReminders?: boolean
   lastError?: string
   notify?: (text: string) => Promise<void>
@@ -49,6 +54,9 @@ export interface ChatRequest {
   media?: MediaRef[]
   hasContext?: boolean
   onFiles?: (paths: string[]) => void
+  stopSignal?: AbortSignal
+  onSubmitted?: () => void
+  onPending?: (reason: ChatPendingReason) => void
   onPeer?: (peer: string) => void
   title: string
   group?: boolean
@@ -85,6 +93,7 @@ export class ChatHub {
     private sources = adapters,
     private decode = unseal,
     private media?: MediaServices,
+    private runtime: ChatRuntime = {},
   ) {}
   channelStates(uid: string): Partial<Record<Platform, State | 'paused'>> | undefined {
     if (!this.active) return
@@ -102,6 +111,19 @@ export class ChatHub {
     }
     return result
   }
+  channelHealth(uid: string) {
+    if (!this.active) return
+    const result: Partial<Record<Platform, Health>> = {}
+    for (const p of platforms) {
+      const run = this.runs.get(key(uid, p))
+      if (run?.row.verified_at && !run.controller.signal.aborted && Object.keys(run.health).length)
+        result[p] = { ...run.health }
+    }
+    return Object.keys(result).length ? result : undefined
+  }
+  async preferences(uid: string): Promise<ChatPreferences> {
+    return this.runtime.preferences?.load(uid) ?? {}
+  }
   async start() {
     if (this.active) throw new Error('chat app service already started')
     const rows = await this.store.list()
@@ -111,6 +133,7 @@ export class ChatHub {
       const now = Date.now()
       for (const [id, run] of this.runs)
         if (run.row.expires_at && +run.row.expires_at <= now) this.detach(id)
+        else run.inbox?.sweep(now)
       for (const [id, a] of this.attempts) if (a.until <= now) this.attempts.delete(id)
       for (const [id, t] of this.starting) if (t <= now) this.starting.delete(id)
       void this.store.expire().catch(() => {})
@@ -143,8 +166,7 @@ export class ChatHub {
       row,
       controller: new AbortController(),
       state: 'connecting',
-      busy: false,
-      retries: new Map(),
+      health: row.platform === 'wechat' ? { stream: 'unsupported' } : {},
     }
     const signal = live.controller.signal
     this.runs.set(id, live)
@@ -158,152 +180,89 @@ export class ChatHub {
       return
     }
     const recent = new Set<string>()
-    // Some clients send an album as a burst of independent callbacks. Keep
-    // their reply targets intact and defer downloads until each turn owns
-    // the binding. Never queue a plain command/confirmation for later.
-    const incomingFiles: Array<() => void> = []
-    const current = async () =>
-      !signal.aborted && (await this.store.current(row)) && !signal.aborted
+    const current = async () => {
+      if (signal.aborted) return false
+      if (live.changing) await live.changing
+      const initial = live.row
+      const valid = await this.store.current(initial)
+      if (signal.aborted) return false
+      if (live.changing) await live.changing
+      if (initial !== live.row)
+        return !signal.aborted && (await this.store.current(live.row)) && !signal.aborted
+      return valid && !signal.aborted
+    }
+    // Cursor advances and DM tokens share one sealed record. Serialize writes
+    // but never hold this queue across inference or a long poll.
+    let writes = Promise.resolve()
+    const patch = (live.patch = (data: Partial<Bot>, verify = false) => {
+      const job = writes.then(async () => {
+        if (signal.aborted) return
+        const updated = await this.store.persist(live.row, { ...bot, ...data }, verify)
+        Object.assign(bot, data)
+        live.row = verify ? updated : { ...live.row, cipher: updated.cipher, nonce: updated.nonce }
+      })
+      writes = job.catch(() => {})
+      return job
+    })
+    const recall = new TaskRecall(this.runtime, {
+      uid: row.uid,
+      platform: row.platform,
+      current,
+      eligible: () =>
+        !signal.aborted && live.state === 'online' && !!live.row.notify && !!live.notify,
+      notify: (text) => this.notify(live, text),
+    })
+    const replied = async () => {
+      await this.store.replied(live.row)
+      live.lastError = undefined
+    }
+    const inbox = (live.inbox = createInbox(
+      {
+        signal,
+        health: live.health,
+        current,
+        dispatch: this.dispatch,
+        media: this.media,
+        row: () => live.row,
+        recall,
+        replied,
+      },
+      this.runtime,
+    ))
+    let pairing = false
+    let directOrder = Promise.resolve()
     const deliver = async (m: Incoming) => {
       if (signal.aborted || !matchIncoming(bot, live.row, m) || recent.has(m.id)) return
       recent.add(m.id)
       if (recent.size > 256) recent.delete(recent.values().next().value!)
-      const reply = async (text: string) => {
-        if (!text || !(await current())) return false
-        await m.reply(text)
-        await this.store.replied(row)
-        live.lastError = undefined
-        return true
-      }
-      if (live.busy) {
-        if (!live.row.verified_at) return
-        if (!m.media?.length || incomingFiles.length >= 4)
-          return void (await reply('上一条消息还在处理中，请稍后再发。'))
-        await new Promise<void>((resolve) => incomingFiles.push(resolve))
-      }
-      live.busy = true
-      try {
-        if (!(await current())) return
-        if (!live.row.verified_at) {
-          // Neither scanning a QR nor a stranger saying "hello" proves DM ownership.
-          if (!(await reply('已收到配对码。回到从简确认连接后，就可以直接在这里找我了。'))) return
-          const verified = { ...bot, sender: m.sender, challenge: undefined, dmToken: m.dmToken }
-          live.row = await this.store.persist(row, verified, true)
-          Object.assign(bot, verified)
-          return
+      if (!live.row.verified_at) {
+        if (pairing) return
+        pairing = true
+        try {
+          if (!(await current())) return
+          await m.reply('已收到配对码。回到从简确认连接后，就可以直接在这里找我了。')
+          await replied()
+          await patch({ sender: m.sender, challenge: undefined, dmToken: m.dmToken }, true)
+        } finally {
+          pairing = false
         }
-        if (!m.group && m.dmToken && m.dmToken !== bot.dmToken) {
-          await this.store.persist(live.row, { ...bot, dmToken: m.dmToken }, false)
-          bot.dmToken = m.dmToken
-        }
-        const text = m.text.trim()
-        if (!hasContext(m) && text === '/ping')
-          return void (await reply('连接正常，我能收到你的消息。'))
-        if (text.length > 12000) return void (await reply('消息太长，请拆分后再发送。'))
-        const peer = `im${hash(JSON.stringify([row.uid, row.revision, row.agent, m.group ?? null])).slice(0, 28)}`
-        const message = `im-${hash(`${row.revision}:${m.id}`).slice(0, 32)}`
-        const platform = row.platform
-        const delivered = await replyTurn(
-          { platform, signal, current },
-          m,
-          async (preview, drain) => {
-            const guard = {
-              uid: row.uid,
-              current,
-              signal,
-              progress: (value: string) => {
-                if (platform !== 'qq') preview?.(value)
-              },
-            }
-            const contextual = hasContext(m)
-            const resending = !contextual && text === '重发附件'
-            let delivery = resending ? live.retries.get(peer) : undefined
-            let body = ''
-            let notice = ''
-            if (!resending) {
-              const prepared = await receiveMedia(m, guard, this.media)
-              if (!prepared || !(await current())) return ''
-              if (!prepared.text) return prepared.notice
-              notice = prepared.notice
-              if (prepared.media?.length)
-                guard.progress(`已收到${prepared.media.length}个附件，正在处理…`)
-              let routedPeer = ''
-              let cards: string[] = []
-              const since = Date.now()
-              const answer = await this.dispatch({
-                uid: row.uid,
-                peer,
-                message,
-                agent: row.agent,
-                model: row.model,
-                text: prepared.text,
-                media: prepared.media,
-                hasContext: contextual,
-                title: labels[platform] + (m.group ? ' · 群聊' : ' · 私聊'),
-                group: Boolean(m.group),
-                source: { platform, group: Boolean(m.group) },
-                signal,
-                current,
-                onPeer: (value) => {
-                  routedPeer = value
-                },
-                onFiles: (values) => {
-                  cards = values
-                },
-                onPreview: preview
-                  ? (value) => {
-                      const visible = channelPreview(value)
-                      preview(
-                        platform === 'qq' && (notice || visible !== value)
-                          ? Array.from(visible).slice(0, 500).join('')
-                          : visible,
-                      )
-                    }
-                  : undefined,
-              })
-              if (!(await current())) return ''
-              const output = extractArtifacts(answer, cards)
-              body = output.text
-              if (output.files.length)
-                delivery = {
-                  files: output.files,
-                  peer: routedPeer,
-                  since,
-                  until: Date.now() + 900000,
-                }
-            } else if (!delivery || delivery.until <= Date.now()) {
-              live.retries.delete(peer)
-              return '没有待重发的附件，或重发时间已过。请在从简原会话查看文件。'
-            }
-            if (delivery) {
-              await drain()
-              const result = await sendArtifacts({
-                ...guard,
-                platform,
-                message: m,
-                delivery,
-                services: this.media,
-              })
-              if (!result) return ''
-              notice = [result.notice, notice].filter(Boolean).join('\n')
-              live.retries.delete(peer)
-              if (result.retry) {
-                live.retries.set(peer, result.retry)
-                if (live.retries.size > 32) live.retries.delete(live.retries.keys().next().value!)
-              }
-            }
-            return { body, notice }
-          },
-        )
-        if (delivered) {
-          await this.store.replied(row)
-          live.lastError = undefined
-        }
-      } finally {
-        const next = incomingFiles.shift()
-        if (next) next()
-        else live.busy = false
+        return
       }
+      if (m.group || (row.platform !== 'wechat' && row.platform !== 'dingtalk'))
+        return inbox.deliver(m)
+      // Serialize the short DM token check and enqueue, never inference.
+      // Otherwise two concurrent current() calls could invert photo and caption.
+      let response: Promise<void> | undefined
+      const ready = directOrder.then(async () => {
+        if (m.dmToken && m.dmToken !== bot.dmToken) {
+          if (!(await current())) return
+          await patch({ dmToken: m.dmToken })
+        }
+        if (!signal.aborted) response = inbox.deliver(m)
+      })
+      directOrder = ready.catch(() => {})
+      await ready
+      await response
     }
     void supervise(this.sources[row.platform], {
       signal,
@@ -324,36 +283,57 @@ export class ChatHub {
       },
       cursor: async (value) => {
         if (signal.aborted) return
-        await this.store.persist(live.row, { ...bot, cursor: value }, false)
-        bot.cursor = value
+        await patch({ cursor: value })
       },
     })
   }
+  private async notify(run: Live, text: string) {
+    if (!run.notify || run.controller.signal.aborted) throw new Error('channel unavailable')
+    try {
+      await run.notify(text)
+      run.health.push = 'ok'
+      run.lastError = undefined
+    } catch (error) {
+      run.health.push = 'failed'
+      run.lastError = '主动消息未能送达，请检查机器人权限和会话有效期。'
+      throw error
+    }
+  }
+  private readonly noticeClaims = new Set<string>()
   onTaskFinal(uid: string, peer: string, message: string) {
-    if (!this.active || message.startsWith('im-') || isAssistantPrimarySessionId(peer)) return
-    for (const p of Object.keys(adapters) as Platform[]) {
-      const run = this.runs.get(key(uid, p))
-      if (!run?.row.notify || !run.row.verified_at || !run.notify || run.state !== 'online')
-        continue
-      const send = async () => {
+    if (!this.active) return
+    if (message.startsWith('im-')) {
+      for (const p of platforms) this.runs.get(key(uid, p))?.inbox?.final(peer, message)
+      return
+    }
+    if (isAssistantPrimarySessionId(peer)) return
+    if (!platforms.some((p) => this.runs.get(key(uid, p))?.row.notify)) return
+    const noticeId = hash(JSON.stringify([uid, peer, message]))
+    if (this.noticeClaims.has(noticeId)) return
+    this.noticeClaims.add(noticeId)
+    if (this.noticeClaims.size > 1024)
+      this.noticeClaims.delete(this.noticeClaims.keys().next().value!)
+    // A Web terminal event can precede the tape commit.
+    setTimeout(() => {
+      if (!this.active) return
+      void deliverNotices(this.runtime.preferences?.load(uid) ?? {}, async (p) => {
+        const run = this.runs.get(key(uid, p))
+        if (!run?.row.notify || !run.row.verified_at || !run.notify || run.state !== 'online')
+          return false
         if (
           run.controller.signal.aborted ||
           !(await this.store.claimNotice(run.row, peer, message))
         )
-          return
-        if (!(await this.store.current(run.row)) || run.controller.signal.aborted || !run.notify)
-          return
-        await run.notify('从简有一项任务已完成，请打开从简查看结果。')
-      }
-      // The final websocket event can arrive just before the tape commit.
-      setTimeout(
-        () =>
-          void send().catch(() => {
-            run.lastError = '未能送达任务提醒。请私聊发送 /ping，或检查平台主动消息权限。'
-          }),
-        3000,
-      ).unref()
-    }
+          return false
+        if (!run.row.notify || !(await this.store.current(run.row)) || !run.row.notify) return false
+        try {
+          await this.notify(run, '从简有一项任务已完成，请打开从简查看结果。')
+          return true
+        } catch {
+          return false
+        }
+      }).catch(() => {})
+    }, 3000).unref()
   }
   // Retry IDs are supplied by the authenticated container scheduler. Coalesce
   // concurrent retries without storing message bodies or using group targets.
@@ -380,10 +360,7 @@ export class ChatHub {
       )
         return false
       try {
-        const chars = Array.from(text)
-        await run.notify(
-          chars.length > 1000 ? `${chars.slice(0, 970).join('')}…（完整内容请在从简查看）` : text,
-        )
+        await this.notify(run, replyPage(text, '', 'qq', '', false).text)
         return true
       } catch {
         run.lastError = 'QQ 未能接收定时提醒，请检查平台主动消息权限。'
@@ -405,63 +382,47 @@ export class ChatHub {
   }
   async sendAssistantPush(uid: string, outboundId: string, text: string): Promise<number> {
     if (!this.active || !outboundId || !text) return 0
-    const chars = Array.from(text)
-    const truncated =
-      chars.length > 1000 ? `${chars.slice(0, 970).join('')}…（完整内容请在从简查看）` : text
-    const results = await Promise.all(
-      (Object.keys(adapters) as Platform[]).map(async (p): Promise<number> => {
-        const run = this.runs.get(key(uid, p))
-        if (
-          !run?.row.verified_at ||
-          run.row.paused ||
-          run.state !== 'online' ||
-          !run.notify ||
-          run.controller.signal.aborted
-        ) {
-          return 0
-        }
-        const id = hash(JSON.stringify([uid, run.row.platform, run.row.revision, outboundId]))
-        const pending = this.deliveries.get(id)
-        if (pending) {
-          await pending.catch(() => false)
-          return 0
-        }
-        const send = async () => {
-          try {
-            if (
-              !(await this.store.current(run.row)) ||
-              run.controller.signal.aborted ||
-              !run.notify
-            ) {
-              return false
-            }
-            await run.notify(truncated)
-            run.lastError = undefined
-            return true
-          } catch {
-            run.lastError = `${labels[p]} 未能送达助理消息，请私聊发送 /ping，或检查机器人权限。`
-            return false
-          }
-        }
-        const delivery = send()
-        this.deliveries.set(id, delivery)
-        try {
-          const sent = await delivery
-          if (!sent) {
-            this.deliveries.delete(id)
-            return 0
-          }
-          if (this.deliveries.size > 512) {
-            this.deliveries.delete(this.deliveries.keys().next().value!)
-          }
-          return 1
-        } catch {
-          this.deliveries.delete(id)
-          return 0
-        }
-      }),
-    )
-    return results.reduce((sum, n) => sum + n, 0)
+    const truncated = replyPage(text, '', 'qq', '', false).text
+    // One logical receipt across preferred and backup destinations. A
+    // replay after the primary recovered must not duplicate a backup delivery.
+    const preferredId = hash(JSON.stringify([uid, 'preferred', outboundId]))
+    const prefs = await this.preferences(uid).catch(() => undefined)
+    if (!prefs) return 0
+    if (prefs.primary && this.deliveries.has(preferredId)) return 0
+    const receipt = deliverNotices(prefs, async (p) => {
+      const run = this.runs.get(key(uid, p))
+      if (
+        !run?.row.verified_at ||
+        run.row.paused ||
+        run.state !== 'online' ||
+        !run.notify ||
+        run.controller.signal.aborted
+      )
+        return false
+      const id = hash(JSON.stringify([uid, run.row.platform, run.row.revision, outboundId]))
+      const pending = this.deliveries.get(id)
+      if (pending) return prefs.primary ? pending.catch(() => false) : false
+      const task = (async () => {
+        if (!(await this.store.current(run.row))) return false
+        await this.notify(run, truncated)
+        return true
+      })().catch(() => false)
+      this.deliveries.set(id, task)
+      const sent = await task
+      if (!sent) this.deliveries.delete(id)
+      else if (this.deliveries.size > 512)
+        this.deliveries.delete(this.deliveries.keys().next().value!)
+      return sent
+    })
+    if (prefs.primary) {
+      this.deliveries.set(
+        preferredId,
+        receipt.then((count) => count > 0).catch(() => false),
+      )
+      if (!(await receipt)) this.deliveries.delete(preferredId)
+      if (this.deliveries.size > 512) this.deliveries.delete(this.deliveries.keys().next().value!)
+    }
+    return receipt
   }
   async list(uid: string) {
     return Promise.all(
@@ -481,6 +442,9 @@ export class ChatHub {
           verified: !!row.verified_at,
           expires: row.expires_at?.getTime(),
           lastReply: row.last_reply,
+          ...(row.verified_at && run?.row.revision === row.revision
+            ? { health: { ...run.health } }
+            : {}),
           state: row.paused ? 'paused' : state,
           error: run?.lastError,
           ...(!row.verified_at && state !== 'failed' ? { code: this.decode(row).challenge } : {}),
@@ -498,6 +462,8 @@ export class ChatHub {
       group: boolean
       notify?: boolean
       enabled?: boolean
+      preferences?: unknown
+      expected?: unknown
       id: string
       secret: string
       revision: string
@@ -563,6 +529,32 @@ export class ChatHub {
         a.waiting = false
       }
     }
+    if (action === 'preferences') {
+      const prefs = parseChatPreferences(input.preferences)
+      if (!prefs || !this.runtime.preferences) throw new ChatIssue('请检查通知渠道、时间和时区。')
+      const bound = await this.store.list(uid)
+      if (
+        [prefs.primary, prefs.backup].some(
+          (dest) =>
+            dest && !bound.some((r) => r.uid === uid && r.platform === dest && r.verified_at),
+        )
+      )
+        throw new ChatIssue('请先配对通知渠道。')
+      const expected = parseChatPreferences(input.expected)
+      if (!expected || (await this.runtime.preferences.save(uid, prefs, expected)) === false)
+        throw new ChatIssue('通知偏好已变化，请刷新后重新确认。')
+      return { status: 'ok' }
+    }
+    if (action === 'notify') {
+      if (
+        typeof input.enabled !== 'boolean' ||
+        !(await this.store.setNotify(uid, p, revision, input.enabled))
+      )
+        throw new ChatIssue('连接已变化，请刷新后重试。')
+      const run = this.runs.get(k)
+      if (run?.row.revision === revision) run.row = { ...run.row, notify: input.enabled }
+      return { status: 'ok' }
+    }
     if (action === 'reminders') {
       const run = this.runs.get(k)
       if (
@@ -577,12 +569,8 @@ export class ChatHub {
       if (!bot.sender || run.controller.signal.aborted)
         throw new ChatIssue('连接已变化，请刷新后重试。')
       // Consent is encrypted with this binding; re-pairing never inherits it.
-      const updated = await this.store.persist(
-        run.row,
-        { ...bot, qqReminders: input.enabled },
-        false,
-      )
-      run.row = updated
+      if (!run.patch) throw new ChatIssue('连接已变化，请刷新后重试。')
+      await run.patch({ qqReminders: input.enabled })
       run.qqReminders = input.enabled
       return { status: 'ok' }
     }
@@ -593,19 +581,58 @@ export class ChatHub {
       throw new ChatIssue('请重新加载连接。')
     if (action === 'settings' && (!/^[a-zA-Z0-9_-]{1,64}$/.test(agent) || !validModel))
       throw new ChatIssue('请检查助手与模型。')
+    const run = this.runs.get(k)
+    const groups = group && ['wecom', 'feishu', 'dingtalk'].includes(p)
+    const expected = input.expected as { agent: string; model: string; group: boolean } | undefined
     if (
-      !(await this.store.mutate(
-        uid,
-        p,
-        revision,
-        action,
-        agent,
-        group && ['wecom', 'feishu', 'dingtalk'].includes(p),
-        model,
-        input.notify === true,
-      ))
+      action === 'settings' &&
+      expected !== undefined &&
+      (!expected ||
+        typeof expected.agent !== 'string' ||
+        typeof expected.model !== 'string' ||
+        typeof expected.group !== 'boolean')
     )
-      throw new ChatIssue('连接已变化，请刷新后重试。')
+      throw new ChatIssue('设置已变化，请刷新后重新确认。')
+    const apply = async () => {
+      // Older clients included an explicit notify switch on the settings form.
+      // The new form owns only agent/model/group; never snapshot and restore
+      // another tab’s consent when that switch is absent.
+      const allow = expected ? undefined : input.notify
+      if (
+        !(await this.store.mutate(
+          uid,
+          p,
+          revision,
+          action,
+          agent,
+          groups,
+          model,
+          allow,
+          action === 'settings' ? expected : undefined,
+        ))
+      )
+        throw new ChatIssue('连接已变化，请刷新后重试。')
+      if (
+        action === 'settings' &&
+        run?.row.revision === revision &&
+        !run.controller.signal.aborted
+      ) {
+        const revoke = run.row.allow_group && !groups
+        run.row = { ...run.row, agent, model, allow_group: groups, notify: allow ?? run.row.notify }
+        if (revoke) run.inbox?.revokeGroups()
+      }
+    }
+    if (action === 'settings' && run?.row.revision === revision) {
+      const change = (run.changing ?? Promise.resolve()).then(apply)
+      const settled = (run.changing = change.catch(() => {}))
+      try {
+        await change
+      } finally {
+        if (run.changing === settled) run.changing = undefined
+      }
+      return { status: 'ok' }
+    }
+    await apply()
     this.detach(k)
     const latest = (await this.store.list(uid)).find((r) => r.platform === p)
     if (latest) this.attach(latest)

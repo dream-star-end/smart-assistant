@@ -88,10 +88,11 @@ function extractOptionalString(...values: unknown[]): string | undefined {
   return undefined
 }
 
-export async function getIlinkUpdates(token: string, getUpdatesBuf: string): Promise<any> {
+export async function getIlinkUpdates(token: string, getUpdatesBuf: string, signal?: AbortSignal): Promise<any> {
   return ilinkRequest('/ilink/bot/getupdates', {
     method: 'POST',
     token,
+    signal,
     timeoutMs: ILINK_LONG_POLL_TIMEOUT_MS + 5_000,
     body: {
       get_updates_buf: getUpdatesBuf,

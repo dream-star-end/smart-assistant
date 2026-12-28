@@ -84,6 +84,8 @@ export type CodexRouteDecision =
 export interface UserChatBridgeDeps {
   channelStates?: (uid: string) =>
     Extract<import("@openclaude/protocol").PersonalChatContext, { group: false }>["states"] | undefined;
+  channelHealth?: (uid: string) =>
+    Extract<import("@openclaude/protocol").PersonalChatContext, { group: false }>["health"];
   onTaskFinal?: (uid: string, peer: string, message: string) => void;
   cc5BackendSelector?: (input: {
     uid: number;

@@ -73,6 +73,25 @@ export function decryptIlinkImageBuffer(
   return { buffer: decrypted, ext: detected.ext, mimeType: detected.mimeType }
 }
 
+// ISO BMFF encodes still-image containers with the same ftyp header as MP4.
+// Look only at brands inside that box, never the version or the media payload.
+export function detectIsoStillImage(buf: Buffer): 'heic' | 'avif' | 'heif' | undefined {
+  if (buf.length < 16 || buf.toString('latin1', 4, 8) !== 'ftyp') return
+  const size = buf.readUInt32BE(0)
+  if (size < 16 || size > buf.length || size % 4) return
+  const major = buf.toString('latin1', 8, 12)
+  if (major === 'avif' || major === 'avis') return 'avif'
+  if (/^hei[cxms]$|^hev[cxms]$/.test(major)) return 'heic'
+  let generic = major === 'mif1' || major === 'msf1' || major === 'heif'
+  for (let offset = 16; offset < Math.min(size, 1024); offset += 4) {
+    const brand = buf.toString('latin1',offset,offset+4)
+    if (brand === 'avif' || brand === 'avis') return 'avif'
+    if (/^hei[cxms]$|^hev[cxms]$/.test(brand)) return 'heic'
+    if (brand === 'mif1' || brand === 'msf1' || brand === 'heif') generic = true
+  }
+  return generic ? 'heif' : undefined
+}
+
 export function detectRasterImage(
   buf: Buffer,
 ): { ext: RasterImageExtension; mimeType: string } | null {
@@ -133,6 +152,8 @@ function detectMedia(
 ): { ext: string; mimeType: string } {
   const image = detectRasterImage(buf)
   if (image) return image
+  const still = detectIsoStillImage(buf)
+  if (still) return { ext: still, mimeType: `image/${still}` }
   const magic = detectByMagic(buf)
   if (magic) return magic
   const byName = detectByFilename(attachment.fileName)

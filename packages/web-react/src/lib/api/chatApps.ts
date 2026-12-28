@@ -3,7 +3,15 @@ import type { AuthSession } from "../types";
 import { fetchAuthenticatedJson } from "./http";
 
 export type ChatPlatform = "wechat" | "qq" | "wecom" | "feishu" | "dingtalk";
+export type ChatAbility = "text" | "receive" | "send" | "stream" | "push";
+export type ChatAbilityState = "ok" | "failed" | "limited" | "unsupported";
+export type ChatNotificationPrefs = {
+  primary?: ChatPlatform;
+  backup?: ChatPlatform;
+  quiet?: { start: string; end: string; zone: string };
+};
 export interface AppBinding {
+  health?: Partial<Record<ChatAbility, ChatAbilityState>>;
   platform: ChatPlatform;
   revision: string;
   agent: string;
@@ -20,6 +28,8 @@ export interface AppBinding {
 }
 export type ChatAppList = {
   items: AppBinding[];
+  /** Omitted by older servers; null means loading failed, not a reset. */
+  preferences?: ChatNotificationPrefs | null;
   qqShared?: (QqBindingStatus & { push?: boolean }) | null;
 };
 export interface Step {

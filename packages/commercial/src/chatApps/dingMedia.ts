@@ -1,3 +1,4 @@
+import { trimPost } from './mediaLayout.js'
 import { DingTooLarge, readDingFile } from './mediaDownload.js'
 import type { dingClient } from '../transport/dingMedia.js'
 import { type DingCallback, dingTarget } from './dingCard.js'
@@ -32,11 +33,15 @@ function object(value: unknown): Fields {
   return value && typeof value === 'object' && !Array.isArray(value) ? (value as Fields) : {}
 }
 
-function parts(type: unknown, body: Fields, attach: (kind: MediaKind, source: Fields) => void) {
+function parts(
+  type: unknown,
+  body: Fields,
+  attach: (kind: MediaKind, source: Fields, offset?: number) => void,
+) {
   if (type === 'richText' && Array.isArray(body.richText)) {
     let text = ''
     for (const part of body.richText) {
-      if (part?.type === 'picture') attach('image', part)
+      if (part?.type === 'picture') attach('image', part, text.length)
       else text += str(part?.text)
     }
     return text
@@ -81,7 +86,7 @@ export function dingMedia(
   if (b.conversationType === '2' && !target) return { text: '' }
   const media: InboundMedia[] = []
   const seen = new Set<string>()
-  function attach(kind: MediaKind, source: Fields) {
+  function attach(kind: MediaKind, source: Fields, textOffset?: number) {
     const downloadCode = str(source.downloadCode)
     // Leave one overflow descriptor for the hub rather than silently truncating.
     if (media.length >= 6 || (downloadCode && seen.has(downloadCode))) return
@@ -90,6 +95,7 @@ export function dingMedia(
     const mp4 = kind === 'video' && source.videoType === 'mp4'
     media.push({
       kind,
+      textOffset,
       filename: str(source.fileName) || (mp4 ? 'video.mp4' : undefined),
       mimeType: mp4 ? 'video/mp4' : undefined,
       voiceText:
@@ -123,7 +129,7 @@ export function dingMedia(
     })
   }
 
-  const rich = parts(b.msgtype, body, attach)
+  const rich = trimPost(parts(b.msgtype, body, attach), media)
   // Only the explicit payload in this event, never a global lookup by message ID.
   const quoted = object(plain.repliedMsg ?? body.repliedMsg ?? b.repliedMsg)
   let quote = ''
@@ -131,7 +137,7 @@ export function dingMedia(
     const content = object(quoted.content)
     const type = quoted.msgType ?? quoted.msgtype
     const directCount = media.length
-    const excerpt = parts(type, content, attach)
+    const excerpt = trimPost(parts(type, content, attach), media.slice(directCount))
     for (const item of media.slice(directCount)) item.quoted = true
     quote = (
       excerpt ||

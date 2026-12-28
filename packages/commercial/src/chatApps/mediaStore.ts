@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, rename, unlink } from 'node:fs/promises'
 import { extname, join } from 'node:path'
-import { detectRasterImage } from '@openclaude/channel-wechat/content'
+import { detectIsoStillImage, detectRasterImage } from '@openclaude/channel-wechat/content'
 import { uploadQuotaExceeded, type MediaRef } from '@openclaude/protocol'
 import type { UserMediaLocation } from '../agent-sandbox/userMedia.js'
 import {
@@ -29,7 +29,13 @@ export interface DeliveryFile {
 export type ChatDelivery = { files: DeliveryFile[]; expiresInMs: number }
 export interface MediaServices {
   save: (uid: string, item: InboundMedia, data: Buffer, signal: AbortSignal) => Promise<MediaRef>
-  open: (uid: string, file: DeliveryFile, since: number) => Promise<OutboundMedia>
+  open: (
+    uid: string,
+    file: DeliveryFile,
+    since: number,
+    linkOnly?: boolean,
+    notAfter?: number,
+  ) => Promise<OutboundMedia>
   link?: (info: { uid: string; peer: string; files: DeliveryFile[] }) => Promise<string | undefined>
   transcribe?: (
     uid: bigint,
@@ -72,6 +78,8 @@ function fileExtension(data: Buffer, item: InboundMedia, name: string) {
   const ext = extname(name).toLowerCase().slice(1)
   const raster = detectRasterImage(data)
   if (raster) return raster.ext === 'jpg' && ext === 'jpeg' ? ext : raster.ext
+  const photo = detectIsoStillImage(data)
+  if (photo) return ext === 'heif' && photo === 'heic' ? 'heif' : photo
   if (item.kind === 'image') throw new UnrecognizedMedia()
   const head = data.toString('latin1', 0, 16)
   if (head.startsWith('%PDF-')) return 'pdf'
@@ -84,6 +92,8 @@ function fileExtension(data: Buffer, item: InboundMedia, name: string) {
   if (head.startsWith('#!SILK') || head.startsWith('\x02#!SILK')) return 'silk'
   if (head.startsWith('RIFF') && head.slice(8, 12) === 'WAVE') return 'wav'
   if (head.startsWith('ID3') || (data[0] === 255 && (data[1] & 0xe0) === 0xe0)) return 'mp3'
+  if (head.slice(4, 8) === 'ftyp' && ['heic', 'heif', 'avif'].includes(ext))
+    throw new UnrecognizedMedia()
   if (head.slice(4, 8) === 'ftyp')
     return item.kind === 'voice' || ext === 'm4a' || head.startsWith('M4A', 8)
       ? 'm4a'
@@ -184,9 +194,12 @@ export function createMediaStore(deps: StorageDeps): Pick<MediaServices, 'save' 
       const name = safeName(item.filename ?? '')
       const suffix = fileExtension(data, item, name)
       const filename = `${name.slice(0, name.length - extname(name).length).trim() || item.kind}.${suffix}`
-      const type = classify(filename)
+      const photo = ['heic', 'heif', 'avif'].includes(suffix)
+      const type = photo
+        ? { kind: 'file' as const, mimeType: `image/${suffix}` }
+        : classify(filename)
       if (!type) throw new UnrecognizedMedia()
-      if (data.length > mediaLimit(type.kind)) throw new MediaTooLarge()
+      if (data.length > mediaLimit(photo ? 'image' : type.kind)) throw new MediaTooLarge()
       const file = `${createHash('sha256').update(data).digest('hex')}.${suffix}`
       // Serialize only publication for this owner, not unrelated downloads.
       const job = (pending.get(uid) ?? Promise.resolve())
@@ -205,25 +218,31 @@ export function createMediaStore(deps: StorageDeps): Pick<MediaServices, 'save' 
         url: `/api/media/${file}`,
       }
     },
-    async open(uid, { path, filename }, since) {
+    async open(uid, { path, filename }, since, linkOnly, notAfter) {
       if (
         filename.startsWith('.') ||
         filename.includes('..') ||
         path !== `/home/agent/.openclaude/generated/${filename}` ||
+        (notAfter !== undefined && (!Number.isFinite(notAfter) || notAfter < since)) ||
         !Number.isFinite(since)
       )
         throw new UnrecognizedMedia()
       const type = classify(filename)
       function checkSize(size: number) {
         if (!Number.isSafeInteger(size) || size <= 0) throw new UnrecognizedMedia()
-        if (!type || size > mediaLimit(type.kind)) throw new LinkOnly()
+        if (linkOnly || !type || size > mediaLimit(type.kind)) throw new LinkOnly()
       }
       const loc = await location(`c:${uid}`)
       let expected: number | undefined
       if (loc.kind === 'fail') {
         const files = await deps.usage?.({ hostUuid: loc.hostUuid, remoteDir: loc.generated })
         const file = files?.files.find((f) => f.name === filename)
-        if (!file || !(file.mtimeMs >= since)) throw new Error('unverified output')
+        if (
+          !file ||
+          !(file.mtimeMs >= since) ||
+          (notAfter !== undefined && file.mtimeMs > notAfter)
+        )
+          throw new Error('unverified output')
         checkSize(file.size)
         expected = file.size
       }
@@ -241,6 +260,7 @@ export function createMediaStore(deps: StorageDeps): Pick<MediaServices, 'save' 
         },
         checkLocalSize: checkSize,
         notBefore: since,
+        notAfter,
       })
       if (!type) throw new LinkOnly()
       if (expected !== undefined && expected !== result.content.length)

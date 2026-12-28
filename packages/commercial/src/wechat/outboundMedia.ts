@@ -32,6 +32,7 @@ export type ResolveOutboundMediaPartFn = (args: {
   part: IlinkMediaPart;
   /** Personal channel replies must not attach a previous turn's artifacts. */
   notBefore?: number;
+  notAfter?: number;
   checkLocalSize?: (size: number) => void;
 }) => Promise<ResolvedWechatOutboundMedia>;
 
@@ -127,14 +128,14 @@ export function classifyWechatMediaFilename(
 export function makeWechatOutboundMediaResolver(
   deps: OutboundMediaResolverDeps,
 ): ResolveOutboundMediaPartFn {
-  return async ({ bindingUserId, part, notBefore, checkLocalSize }) => {
+  return async ({ bindingUserId, part, notBefore, notAfter, checkLocalSize }) => {
     const userId = canonicalCommercialUserId(bindingUserId);
     const loc = await deps.resolveUserMediaDirs(userId);
     if (loc.kind === "fail" && loc.reason !== "remote-host") {
       throw new Error(`outbound media unavailable: ${loc.reason}`);
     }
     const hostPath = hostPathForContainerPath(loc, part.containerPath);
-    const content = await readMediaBytes(loc, hostPath, deps.pullRemoteHostMedia, notBefore, checkLocalSize);
+    const content = await readMediaBytes(loc, hostPath, deps.pullRemoteHostMedia, notBefore, notAfter, checkLocalSize);
     assertMediaSize(content.length);
     const sniffed = sniffWechatMedia(content, part.filename);
     const kind = saferKind(part.type, sniffed.kind);
@@ -167,6 +168,7 @@ async function readMediaBytes(
   path: HostMediaPath,
   pullRemoteHostMedia: OutboundMediaResolverDeps["pullRemoteHostMedia"],
   notBefore?: number,
+  notAfter?: number,
   checkLocalSize?: (size: number) => void,
 ): Promise<Buffer> {
   if (loc.kind === "fail") {
@@ -187,6 +189,8 @@ async function readMediaBytes(
     if (!st.isFile()) throw new Error("outbound media is not a file");
     if (notBefore !== undefined && (st.nlink !== 1 || st.mtimeMs < notBefore || st.ctimeMs < notBefore))
       throw new Error("not a current chat artifact");
+    if (notAfter !== undefined && (st.mtimeMs > notAfter || st.ctimeMs > notAfter))
+      throw new Error("artifact changed after completion");
     const fdReal = await realpath(`/proc/self/fd/${fh.fd}`);
     assertRealPathWithinBase(fdReal, baseReal);
     checkLocalSize?.(st.size);

@@ -1,6 +1,6 @@
 import { domainViews } from "../../hooks/domainViews";
 import { useState } from "react";
-import { useFreshSignedUrl, useMediaAuthKey, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
+import { type SignedDownloadSlot, useFreshSignedUrl, useMediaAuthKey, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 export { MediaSignProvider, useMediaSigner, useFreshSignedUrl, useSignedDownload, useSignedSrc } from "../../hooks/useSignedMedia";
 import { AlertCircle, Download, FileArchive, FileSpreadsheet, FileText, PanelRightOpen, Pencil, RotateCcw, X } from "lucide-react";
 import type { MediaRef } from "../../lib/chat/frames";
@@ -412,7 +412,9 @@ export function SignedFileCard({
   label,
   variant = "card",
   fallbackCode,
+  downloadSlot,
 }: {
+  downloadSlot?: SignedDownloadSlot;
   src?: string;
   filename?: string;
   label?: React.ReactNode;
@@ -425,7 +427,7 @@ export function SignedFileCard({
   // useSignedDownload 在**点击时**解析(挂载时 URL 5min 即过期,冻结它=410 死循环)。
   const { url: resolved, settled } = useSignedSrc(typeof src === "string" ? src : null);
   const name = (filename || (typeof src === "string" ? src.split("/").pop() : "") || "文件").trim();
-  const { state, start, cancel, direct } = useSignedDownload(typeof src === "string" ? src : null, name);
+  const { state, start, cancel, direct } = useSignedDownload(typeof src === "string" ? src : null, name, downloadSlot);
   const ft = getFileVisual(name);
   const FileIcon = ft.Icon;
   const titleText = typeof label === "string" ? label : name;
