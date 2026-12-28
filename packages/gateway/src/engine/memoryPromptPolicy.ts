@@ -89,7 +89,15 @@ export function mayProjectPersonalHints(agentId: string, sessionKey: string, rev
 
 export interface HintDelivery {
   /** Internal, single-turn side channel. Never accept ranking marks in Markdown. */
-  semantic?: { file?: string; continuity?: boolean; signal?: AbortSignal }
+  semantic?: {
+    file?: string
+    continuity?: boolean
+    signal?: AbortSignal
+    // Digests, never a grant. A named, actually delivered Core reference
+    // can corroborate a close semantic winner on the immediately next turn.
+    named?: string
+    previous?: string
+  }
   current(): boolean
   onProvided(count: number): void
   narrow: boolean

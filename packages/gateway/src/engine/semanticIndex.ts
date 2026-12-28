@@ -5,6 +5,7 @@ export interface RecallProof {
   sessionId: string
   verify(row: Candidate): Promise<boolean>
   signal?: AbortSignal
+  namedLastTurn?(row: Candidate): boolean
 }
 type Primary = (
   scope: string, query: string, rows: Candidate[], current: () => boolean, proof: RecallProof,
@@ -12,13 +13,35 @@ type Primary = (
 type Embed = (kind: 'query' | 'document', texts: string[]) =>
   Promise<{ modelId: string; vectors: number[][] } | undefined>
 
+// A user asking to reuse a preference can be much more specific than a
+// request to search old chats. This is only a decision about a Core hint:
+// never persist a stronger turn policy or enable history/archives here.
+const reuseConvention = /(?:按(?:照)?|依照|沿用|照|根据|遵循|符合)(?:我(?:们)?|咱们?)?的?(?:一贯|惯常|平[时常]|惯用|往常|上[次回]|以前|之前|原[来先]|老(?:样子|规矩|习惯|办法|一套))|(?:按(?:照)?|照|依照|沿用|符合|根据)(?:我(?:们)?|咱们?)的?[\p{Script=Han}]{0,5}(?:喜好|口味|习惯|偏好|惯例|规矩)|(?:我(?:们)?|咱们?)(?:平[时常]|惯常|一贯|原先|惯用|常用|向来|以往|通常|之前定的|以前说过)|(?:上次|之前|以前)(?:我(?:们)?)?(?:说过|定过|约定|交代过)|照旧|老样子|(?:哪[些个种款]|什么).{0,14}我(?:还|最|更)(?:想|希望|喜欢|偏爱)|(?:几点|哪个|哪种|怎么|多少|谁|什么).{0,8}来着|\b(?:as usual|(?:use|follow|keep) (?:my|our) (?:usual|normal|preferred)|(?:my|our) usual|as (?:we agreed|before|last time))\b/iu
+const metalinguistic = /翻译|(?:解释|改写|朗读|复述|拼写)(?:一下)?(?:这段话|这句话|下文|以下|[：:“"「])|(?:这个词|什么意思|的含义)|\b(?:translate|define|rephrase)\b/iu
+
+// Distinguish questions about the speaker's own established behaviour
+// from generic "usually" questions and from a problem's history.
+const speakerHistory = /(?:我(?:们)?|咱们?)(?:从前|以前|过去|以往|之前|原来|往[常日]|上[次回]|每[次回逢]|历来|一般|经常|总是)|\b(?:i|we) (?:used to|normally|typically|usually|always|previously)\b/iu
+const asksAboutRoutine = /[?？]|哪|什么|几|多少|多久|怎么|如何|何时|提醒|还记得|来着|\b(?:how|when|where|which|what)\b/iu
+const explanation = /为什么|为何|原因|原理|怎么回事|怎么办|有什么区别|(?:怎么|怎样|如何)(?:排查|修复|解决)|\b(?:why|how (?:do i|to|can i) (?:troubleshoot|fix|diagnose))\b/iu
+function reuseRequested(query: string) {
+  if (metalinguistic.test(query) || explanation.test(query)) return false
+  return reuseConvention.test(query) || (speakerHistory.test(query) && asksAboutRoutine.test(query))
+}
+
+export function wantsPersonalRecall(query: string, policy: { allowed: boolean; reason: string }): boolean {
+  if (!policy.allowed) return false
+  if (policy.reason === 'explicit_continuity') return true
+  return policy.reason === 'on_demand_session' && reuseRequested(query.slice(0, 320).normalize('NFKC'))
+}
+
 // An explicit identifier or requested version always takes the exact route.
 // Adjacent topics ("flight refund" vs "my usual seat") are often almost
 // indistinguishable in the small multilingual model without an intent check.
 function personal(query: string) {
   const q = query.normalize('NFKC')
-  return !/\b(?:[a-z][\w-]*[-_]\d+|v?\d+\.\d+)\b/iu.test(q)
-    && /(?:(?:按|照|沿用|依照)(?:我|咱|之前|老|原|上次|往常)|惯[例常]|原先|老办法|老习惯|老一套|按原样|以往|平[时常]|通常|上[次回]|之前|以前|偏好|习惯|常用|惯用|一贯|老[样规]|照[旧常]|往常|还是按|照着|来着|还记得|说过|定的|喜欢|每次|向来|一直用|原来的|上回说|原本的)|\b(?:as usual|my usual|my preferences?|last time|previously|we agreed|remember)\b/iu.test(q)
+  return !metalinguistic.test(q) && !explanation.test(q) && !/\b(?:[a-z][\w-]*[-_]\d+|v?\d+\.\d+)\b/iu.test(q)
+    && (reuseRequested(q) || /(?:(?:按|照|沿用|依照)(?:我|咱|之前|老|原|上次|往常)|惯[例常]|原先|老办法|老习惯|老一套|按原样|以往|平[时常]|通常|上[次回]|之前|以前|偏好|习惯|常用|惯用|一贯|老[样规]|照[旧常]|往常|还是按|照着|来着|还记得|说过|定的|喜欢|每次|向来|一直用|原来的|上回说|原本的)|\b(?:as usual|my usual|my preferences?|last time|previously|we agreed|remember)\b/iu.test(q))
 }
 
 // An explanation or troubleshooting request can name the same object as a

@@ -57,6 +57,10 @@ const IGNORE_MEMORY_RE =
 // takes precedence even when another clause asks to continue earlier work.
 const SKIP_PREVIOUS_RE =
   /(?:忽略|不(?:要|用|需|必|按|参考|调用|沿用|采用|依赖|使用)|别(?:再)?(?:用|按|参考|沿用|调用|采用|看|读|查|加载)|禁止).{0,10}(?:记忆|历史|(?:之前|上次|以前|过往|以往|既有|保存|原来|之前保存|我的|长期|旧)(?:的)?(?:偏好|老?习惯|要求|约定|对话|聊天|会话|记录|资料|上下文))|\b(?:ignore|without|do not|don['’]t|never|skip).{0,24}\b(?:history|memor(?:y|ies)|(?:my|past|last|previous|prior|saved|earlier|old) (?:preferences?|habits?|context|conversations?|chats?|records?|instructions?))\b/iu
+// An instruction to suspend a familiar routine overrides positive cues in
+// another clause, without treating "不要改上次的代码" as a memory opt-out.
+const SKIP_ROUTINE_RE =
+  /(?:不(?:要|用|必|再|需)?|别|无需|禁止)(?:再)?(?:按(?:照)?|照|依照|沿用|遵循|根据)(?:旧|老(?:习惯|规矩|办法|样子)|(?:我(?:们)?|咱们?)?的?(?:平[常时]|惯常|以前|之前|原[来先]|上次|一贯|往常|惯用|老习惯)|(?:我(?:们)?|咱们?)的?[\p{Script=Han}]{0,5}(?:口味|喜好|习惯|惯例|规矩|偏好))|\b(?:ignore|without|do not|don['’]t|never|skip).{0,20}\b(?:my|our) (?:usual|preferred|normal)\b/iu
 const CONTINUITY_RES = [
   // Explicit references to prior work or stored user facts.
   /(?:之前|上次)(?:的)?(?:会话|讨论|决定|任务|结果|建议|方案)|过去(?:的)?(?:会话|讨论|决定)|(?:你)?还记得|回忆(?:一下)?(?:我们|我之前|上次)/u,
@@ -84,7 +88,7 @@ export function classifyMemoryTurnPolicy(
   userText: string,
   channel?: string,
 ): MemoryTurnPolicyDecision {
-  if (IGNORE_MEMORY_RE.test(userText) || SKIP_PREVIOUS_RE.test(userText))
+  if (IGNORE_MEMORY_RE.test(userText) || SKIP_PREVIOUS_RE.test(userText) || SKIP_ROUTINE_RE.test(userText))
     return { allowed: false, reason: 'explicit_ignore' }
   if (channel === 'cron') return { allowed: true, reason: 'trusted_cron' }
   if (CONTINUITY_RES.some((pattern) => pattern.test(userText)))

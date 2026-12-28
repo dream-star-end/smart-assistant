@@ -1,14 +1,46 @@
-// Offline diagnostic of the actual gateway path. No model, no user's HOME.
+// Offline by default; --product --approved-gemini only accepts frozen synthetic fixtures.
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { createHash } from 'node:crypto'
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+const args = process.argv.slice(2)
+const product = args.includes('--product')
+const approved = args.includes('--approved-gemini')
+const hashes = {
+  'holdout2.json': 'cdb8cb178da22369fdbd5583103b43e42040182d1a7e9211ab8d1129fdc3e848',
+  'workflow.json': 'c3af1ae780836c6f3dacc14bd9de2a51978d184301575ffccdee2fc5526cdf4c',
+}
+const arms = ['continuous', 'independent']
+if (approved || product || args.includes('--arm')) {
+  assert.ok(product && args.includes('--workflow') !== args.includes('--holdout2'),
+    'select --product and one of --holdout2 or --workflow')
+  const options = [...args]
+  if (options.includes('--arm')) {
+    const [, selected] = options.splice(options.indexOf('--arm'), 2)
+    assert.ok(arms.includes(selected), 'invalid arm')
+    arms.splice(0, arms.length, selected)
+  }
+  const flags = ['--product', '--holdout2', '--workflow', '--compiled', '--approved-gemini']
+  assert.ok(options.every(arg => flags.includes(arg)) && options.length === new Set(options).size,
+    'unknown or repeated argument')
+}
+const network = globalThis.fetch
+const trace = new AsyncLocalStorage()
 
 const home = await mkdtemp(join(tmpdir(), 'oc-memory-cases-'))
 Object.assign(process.env, { HOME: home, OPENCLAUDE_HOME: home, OC_MEMORY_POLICY_HOME: home })
 globalThis.fetch = async () => { throw Error('offline') }
 const gateway = process.argv.includes('--compiled') ? '../../packages/gateway/dist/' : '../../packages/gateway/src/'
 try {
+  await run()
+} finally {
+  await rm(home, { recursive: true, force: true })
+}
+
+async function run() {
   const { MemoryDir, MEMORY_FILE_RE, paths } = await import('@openclaude/storage')
   assert.equal(paths.home, home)
   const { AstraTurnRecall } = await import(`${gateway}engine/astraTurnRecall.js`)
@@ -17,14 +49,21 @@ try {
   const file = process.argv.includes('--workflow') ? 'workflow.json' :
     process.argv.includes('--holdout2') ? 'holdout2.json' :
     process.argv.includes('--holdout') ? 'holdout.json' : 'chinese.json'
-  const { pairs, near, unrelated } = JSON.parse(await readFile(new URL(file, import.meta.url)))
-  const dir = new MemoryDir('bench')
+  const bytes = await readFile(new URL(file, import.meta.url))
+  if (product) assert.equal(createHash('sha256').update(bytes).digest('hex'), hashes[file])
+  const { pairs, near, unrelated } = JSON.parse(bytes)
+  const agentId = product ? 'main' : 'bench'
+  const dir = new MemoryDir(agentId)
+  assert.ok([dir.dirPath(), dir.indexPath()].every(path => path.startsWith(`${home}/`)))
   await mkdir(dir.dirPath(), { recursive: true })
   for (const [i, [title, desc]] of pairs.entries()) {
     await writeFile(join(dir.dirPath(), `item-${i}.md`),
       `---\nname: ${title}\ndescription: ${desc}\ntype: feedback\n---\n${desc}`)
   }
   await dir.reconcileIndex()
+  if (product) {
+    return replay({ file, pairs, near, unrelated, agentId, AstraTurnRecall, contextAuthorities, readTurnRecallIndex })
+  }
   const background = process.argv.includes('--background')
   if (process.argv.includes('--warm')) {
     const { handleQmdEmbedLocal } = await import(`${gateway}qmdEmbedLocal.js`)
@@ -78,6 +117,140 @@ try {
       }
     }
   }
-} finally {
-  await rm(home, { recursive: true, force: true })
+}
+
+// Same rankers as localRecallIndex, with transport, decision and first-prompt
+// delivery counted separately. Neither ranker receives a target id or group.
+async function replay({ file, pairs, near, unrelated, agentId, AstraTurnRecall, contextAuthorities, readTurnRecallIndex }) {
+  const { classifyMemoryTurnPolicy, memoryGeminiProvider, GEMINI_EMBEDDING_2_MODEL, GEMINI_EMBEDDING_BASE_URL } =
+    await import('@openclaude/storage')
+  const { PERSONAL_MEMORY_RECALL_DISABLED_FILENAME } = await import('@openclaude/storage/paths')
+  const { beginMemoryPromptScope } = await import(`${gateway}engine/memoryPromptPolicy.js`)
+  const { TurnSemanticIndex, wantsPersonalRecall } = await import(`${gateway}engine/semanticIndex.js`)
+  const { PersonalRecall } = await import(`${gateway}personalRecall.js`)
+  const { embedLocalForRecall } = await import(`${gateway}qmdEmbedLocal.js`)
+  const policyVersion = wantsPersonalRecall ? 'wantsPersonalRecall' : 'baseline-explicit-only'
+  const continuity = wantsPersonalRecall ?? ((_, policy) => policy.reason === 'explicit_continuity')
+  const disabled = join(home, PERSONAL_MEMORY_RECALL_DISABLED_FILENAME)
+
+  // The allowlists come from the same bytes that passed the SHA check.
+  const queries = new Set([...pairs.flatMap(pair => pair.slice(2, 4)), ...near, ...unrelated])
+  const documents = new Set(pairs.map(([title, hook]) => `${title}\n${hook}`))
+  let checkedProvider = null
+  if (approved) {
+    const provider = memoryGeminiProvider()
+    assert.ok(provider?.providerId === 'gemini' && provider.modelId === GEMINI_EMBEDDING_2_MODEL &&
+      provider.dimensions === 1536 && provider.backendId === 'generativelanguage.googleapis.com',
+      'managed Gemini Embedding 2 required')
+    const prefix = `${GEMINI_EMBEDDING_BASE_URL}/models/${provider.modelId}:`
+    globalThis.fetch = async (url, init) => {
+      const record = trace.getStore()
+      if (!record || init?.method !== 'POST' || init.redirect !== 'error' ||
+        !(url === `${prefix}embedContent` || url === `${prefix}batchEmbedContents`)) throw Error('offline')
+      record.requests++
+      const response = await network(url, init)
+      if (response.ok) record.responses++
+      return response
+    }
+    checkedProvider = {
+      maxBatchSize: provider.maxBatchSize,
+      async embed(texts, kind, signal) {
+        const allowed = kind === 'query' ? queries : kind === 'document' ? documents : null
+        const record = trace.getStore()
+        if (!record || !allowed || !texts.every(text => allowed.has(text))) {
+          process.exitCode = 1
+          throw Error('not a reviewed synthetic input')
+        }
+        const vectors = await provider.embed(texts, kind, signal)
+        record.vectors += vectors.length
+        return vectors
+      },
+    }
+  }
+
+  // Identical order in both arms. Only DM id and runner lifetime change.
+  const schedule = pairs.flatMap(([, , direct, paraphrase], i) =>
+    [['direct', i, direct], ['paraphrase', i, paraphrase]])
+  for (const [group, inputs] of Object.entries({ near, unrelated, off: pairs.map(p => p[2]) })) {
+    for (const [i, query] of inputs.entries()) schedule.push([group, i, query])
+  }
+  for (const arm of arms) {
+    const runner = new AstraTurnRecall()
+    const primary = new PersonalRecall(() => checkedProvider)
+    const index = new TurnSemanticIndex(async (...args) => {
+      trace.getStore().localCalls++
+      return embedLocalForRecall(...args)
+    }, async (...args) => {
+      const observed = trace.getStore()
+      const match = await primary.rank(...args)
+      observed.decision = !match ? 'unavailable' : match.file ? 'hit' : 'abstain'
+      observed.file = match?.file
+      return match
+    })
+    const totals = {}
+    for (const [ordinal, [group, i, query]] of schedule.entries()) {
+      if (group === 'off' && i === 0) await writeFile(disabled, '')
+      const single = arm === 'independent'
+      const recall = single ? new AstraTurnRecall() : runner
+      const sessionId = `agent:${agentId}:webchat:dm:bench-${arm}-${single ? ordinal : 0}`
+      const memoryPolicy = classifyMemoryTurnPolicy(query, 'webchat')
+      const scope = beginMemoryPromptScope(sessionId, agentId, memoryPolicy.allowed, false)
+      const turn = contextAuthorities.beginTurn({
+        sessionId, agentId, chatProjectId: null, promptPrivacyFingerprint: 'test', memoryPolicy,
+      })
+      const controller = new AbortController()
+      const semantic = { continuity: continuity(query, memoryPolicy), signal: controller.signal }
+      const current = () => scope.current() && !controller.signal.aborted
+      const record = { requests: 0, responses: 0, vectors: 0, decision: 'none', localCalls: 0 }
+      let release
+      try {
+        const start = performance.now()
+        let lookupMs
+        const lookup = (...args) => trace.run(record, async () => {
+          const t = performance.now()
+          const hit = await index.find(...args)
+          lookupMs = Math.round(performance.now() - t)
+          return hit
+        })
+        let supplied = 0
+        release = await recall.bind(query, memoryPolicy.allowed && current(),
+          () => readTurnRecallIndex(sessionId, query, semantic, lookup),
+          { semantic, narrow: false, current, onProvided: count => { supplied = count } })
+        const append = () => recall.append('', { skills: [], directory: '' })
+        const prompt = append()
+        const ms = Math.round((performance.now() - start) * 10) / 10
+        const stable = append() === prompt
+        const ids = [...prompt.matchAll(/\(memory\/item-(\d+)\.md\)/g)].map(m => Number(m[1]))
+        const delivered = !!record.file && ids.some(id => record.file === `item-${id}.md`)
+        const positive = group === 'direct' || group === 'paraphrase'
+        const ok = positive ? ids.slice(0, 3).includes(i) : !ids.length
+        const metrics = {
+          ok, blank: positive && !ids.length, wrong: positive && ids.some(id => id !== i),
+          unwanted: !positive && !!ids.length, stable, attempts: record.requests > 0,
+          requests: record.requests, responses: record.responses, vectors: record.vectors,
+          primaryHits: record.decision === 'hit', primaryDelivered: delivered,
+          primaryCorrect: delivered && positive && record.file === `item-${i}.md`,
+          localAttempts: record.localCalls > 0,
+        }
+        const sum = totals[group] ??= { n: 0 }
+        sum.n++
+        for (const [k, v] of Object.entries(metrics)) sum[k] = (sum[k] ?? 0) + Number(v)
+        console.log(JSON.stringify({
+          arm, group, i, ids, ms, lookupMs, semantic: !!semantic.file, supplied,
+          policy: memoryPolicy.reason, continuity: semantic.continuity, policyVersion,
+          approved, decision: record.decision, ...metrics,
+        }))
+        if (!stable || (group === 'off' && (prompt || record.requests || record.localCalls))) process.exitCode = 1
+      } finally {
+        // Normal submit disposes the hint before retiring turn resources.
+        release?.()
+        controller.abort()
+        turn.end()
+        scope.end()
+      }
+    }
+    await rm(disabled, { force: true })
+    console.error(JSON.stringify({ arm, file, sha256: hashes[file], approved, policyVersion, totals }))
+    if (approved && !Object.values(totals).some(group => group.vectors > 0)) process.exitCode = 1
+  }
 }
