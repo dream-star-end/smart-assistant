@@ -237,3 +237,47 @@ test('downloads native 2K/1K image original size (including parenthetical resolu
   }
 })
 
+test('waits for delayed aria-controls binding on root and submenu popups; still refuses unbound foreign menu', async t => {
+  const page = await fixture(t)
+  // Simulate Angular Material mounting cdk-overlay-pane slightly before binding aria-controls.
+  await page.evaluate(() => {
+    const more = document.getElementById('more')
+    const down = document.getElementById('down')
+    const options = document.getElementById('options')
+    const formats = document.getElementById('formats')
+    more.onclick = () => {
+      options.hidden = false
+      setTimeout(() => {
+        more.setAttribute('aria-controls', 'options')
+        more.setAttribute('aria-expanded', 'true')
+      }, 220)
+    }
+    down.onmouseenter = () => {
+      formats.hidden = false
+      setTimeout(() => {
+        down.setAttribute('aria-controls', 'formats')
+        down.setAttribute('aria-expanded', 'true')
+      }, 220)
+    }
+  })
+  const j = job(t)
+  const res = await run(page, j)
+  assert.equal(res.code, 'OK', `expected OK after delayed aria-controls, got ${JSON.stringify(res)}`)
+  assert.equal(readFileSync(j.dest, 'utf8'), 'original')
+  assert.deepEqual(await page.evaluate(() => actions), ['original'])
+
+  // A menu that appears without ever binding to `more` via aria-controls must remain UNCERTAIN and untouched.
+  await page.goto(url)
+  await page.evaluate(() => {
+    const more = document.getElementById('more')
+    const options = document.getElementById('options')
+    more.onclick = () => { options.hidden = false }
+  })
+  const foreignRes = await run(page, job(t))
+  assert.equal(foreignRes.code, 'UNCERTAIN')
+  assert.equal(foreignRes.stage, 'menu')
+  assert.equal(await page.getByRole('menu').count(), 1)
+  assert.deepEqual(await page.evaluate(() => actions), [])
+})
+
+
