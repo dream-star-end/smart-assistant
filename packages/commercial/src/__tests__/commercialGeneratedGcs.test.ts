@@ -195,6 +195,54 @@ test('reader cannot upload, wrong bucket/host/role/expiry and unsealed payloads 
   assert.equal(f.calls.length, 0)
 })
 
+test('a copy with no usable independent readback ticket makes zero requests', async () => {
+  for (const problem of ['missing', 'short', 'wrong_host', 'wrong_bucket', 'wrong_role', 'same']) {
+    const f = fixture()
+    const issue = f.io.ticket
+    f.io.ticket = async (role) => {
+      if (role === 'writer') return issue(role)
+      if (problem === 'missing') throw new Error('private reader diagnostic')
+      const valid = await issue(role)
+      if (problem === 'short') return { ...valid, expiresMs: Date.now() + 90_000 }
+      if (problem === 'wrong_host') return { ...valid, hostname: 'other' }
+      if (problem === 'wrong_bucket') return { ...valid, bucket: 'oc-commercial-other' }
+      if (problem === 'wrong_role') return { ...valid, role: 'writer' }
+      return { ...valid, accessToken: (await issue('writer')).accessToken }
+    }
+    await assert.rejects(f.put(), { message: 'Commercial GCS identity unavailable' }, problem)
+    assert.equal(f.calls.length, 0, problem)
+  }
+})
+
+test('a copy reopens the reader after upload; later reads need no writer', async () => {
+  const f = fixture()
+  const issue = f.io.ticket
+  const readers: number[] = []
+  f.io.ticket = async (role) => {
+    if (role === 'reader') readers.push(f.calls.length)
+    return issue(role)
+  }
+  const ref = await f.put()
+  assert.deepEqual(readers, [0, 1])
+  f.io.ticket = async (role) => {
+    if (role !== 'reader') throw new Error('writer offline')
+    return { ...(await issue(role)), expiresMs: Date.now() + 90_000 }
+  }
+  assert.deepEqual(await readSealedGenerated(f.reader, ref, ctx, plain.length, key), plain)
+  assert.deepEqual(f.calls.map((c) => c.method), ['POST', 'GET', 'GET'])
+})
+
+test('lost reader after POST stops verification without reuse or a second upload', async () => {
+  const f = fixture()
+  const issue = f.io.ticket
+  f.io.ticket = async (role) => {
+    if (role === 'reader' && f.calls.length) throw new Error('private rotation diagnostic')
+    return issue(role)
+  }
+  await assert.rejects(f.put(), { message: 'Commercial GCS identity unavailable' })
+  assert.deepEqual(f.calls.map((c) => c.method), ['POST'])
+})
+
 test('a failed write or an untrusted upload receipt never triggers blind retry or a latest-object read', async () => {
   for (const status of [302, 401, 403, 412, 429, 503, 200]) {
     const f = fixture()
