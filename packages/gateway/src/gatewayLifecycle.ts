@@ -826,8 +826,10 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
   } catch (err) {
     this.log.warn('sessions shutdownAll error', undefined, err)
   }
+  const resumeFlushStarted = Date.now()
   try {
     await this.sessions.awaitResumeMapFlush()
+    this.log.info('shutdown resume flush complete', { elapsedMs: Date.now() - resumeFlushStarted })
   } catch (err) {
     this.log.warn('resume map flush error', undefined, err)
   }

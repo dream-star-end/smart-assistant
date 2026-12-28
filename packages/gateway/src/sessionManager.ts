@@ -1,6 +1,6 @@
 import { withPinnedProgram } from './engine/turnStreamOwner.js'
 import { enginePreheatDeadlineMs, workspaceSettings } from './settings/sessionPolicy.js'
-import { turnRuntimeBase } from './gatewayRuntimeSettings.js'
+import { isEngineLocalTurnExempt, turnRuntimeBase } from './gatewayRuntimeSettings.js'
 import { snapshotPeekProjection, startTurnRuntime, turnRuntime, type TurnCore } from './session/turnGeneration.js'
 import type { PreheatPreparation } from './engine/preheatReservations.js'
 import { AUTOMATIC_TURN_RETRY_DELAY_MS, type GrokExecutionDescriptor } from '@openclaude/protocol'
@@ -63,7 +63,7 @@ export { isNativeEngineTransientContinuationSafe } from './sessionTurnRunner.js'
 import { type SessionSubmitHost, submit as submitImpl, _getOrCreateExclusive as _getOrCreateExclusiveImpl, getOrCreate as getOrCreateImpl, finishIdleUnderLock as finishIdleUnderLockImpl, recordExternalTurn as recordExternalTurnImpl, beginExternalTurn as beginExternalTurnImpl, _resumeIdFor as _resumeIdForImpl, _resolveDurableResumeId as _resolveDurableResumeIdImpl } from './sessionSubmit.js'
 import { type SessionTailHost, _persistTailBatch as _persistTailBatchImpl, _dispatchPostTerminalRuntimeEvent as _dispatchPostTerminalRuntimeEventImpl, _foldPostTerminalTail as _foldPostTerminalTailImpl, _drainTailFolding as _drainTailFoldingImpl, _drainTailPersistQueue as _drainTailPersistQueueImpl, _buildTailCapMarker as _buildTailCapMarkerImpl, _scheduleTailPersistWorker as _scheduleTailPersistWorkerImpl, _chainTailPersist as _chainTailPersistImpl, _trackPersistence as _trackPersistenceImpl, _warnMissingPostTerminalOwner as _warnMissingPostTerminalOwnerImpl } from './sessionTail.js'
 import { type SessionAgentGroupsHost, deliverLateDelegateAgentGroup as deliverLateDelegateAgentGroupImpl, bufferPendingAgentGroup as bufferPendingAgentGroupImpl, drainPendingAgentGroups as drainPendingAgentGroupsImpl, _settleDrainedOwnerGroups as _settleDrainedOwnerGroupsImpl, _claimDrainedOwnerGroups as _claimDrainedOwnerGroupsImpl, _sealOwnerTurn as _sealOwnerTurnImpl, _runOnOwnerChain as _runOnOwnerChainImpl, _admitExactOwnerRun as _admitExactOwnerRunImpl, _matchLiveSessionsOwnerRun as _matchLiveSessionsOwnerRunImpl, _matchLiveOwnerRun as _matchLiveOwnerRunImpl, _trimExactOwnerRuns as _trimExactOwnerRunsImpl } from './sessionAgentGroups.js'
-import { type SessionLifecycleHost, type EvictionPassResult, compactSession as compactSessionImpl, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl } from './sessionLifecycle.js'
+import { untouchedImageSession, type SessionLifecycleHost, type EvictionPassResult, compactSession as compactSessionImpl, preheatRunner as preheatRunnerImpl, recyclePeerForRepoChange as recyclePeerForRepoChangeImpl, recyclePeerForRepoUnbind as recyclePeerForRepoUnbindImpl, runEvictionPass as runEvictionPassImpl, startEvictionLoop as startEvictionLoopImpl, shutdownAll as shutdownAllImpl, destroySession as destroySessionImpl, retireKeepResume as retireKeepResumeImpl, scheduleIdleDrain as scheduleIdleDrainImpl, applyIdleResetIfRequested as applyIdleResetIfRequestedImpl, _ccbJsonlExists as _ccbJsonlExistsImpl, _cursorWorkspacePath as _cursorWorkspacePathImpl, setExecutionTarget as setExecutionTargetImpl, prepareModelSwitch as prepareModelSwitchImpl } from './sessionLifecycle.js'
 import type { AgentSession } from './sessionTypes.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import {
@@ -304,6 +304,9 @@ export class SessionManager {
   private _getRepoSnapshot: ((sessionId: string) => RepoSnapshot | null) | undefined
   private _sessionIdToKey = new Map<string, string>()
   private readonly resumeStore = new ResumeStore(join(paths.home, 'resume-map.json'))
+  // Exact boot projection, not an authority ACK. Discard it on the first save:
+  // after a normal save even an unchanged head may require a retry.
+  private bootResumeHeads?: Map<string, string>
   authorityStateRuntime?: SessionAuthorityRuntimePort
   capsuleRuntime?: SessionCapsuleRuntimePort
   private _remoteTargetController?: RemoteTargetController
@@ -637,12 +640,31 @@ export class SessionManager {
 
   private _loadResumeMap(): void {
     this.resumeStore.load()
+    if (isEngineLocalTurnExempt()) {
+      this.bootResumeHeads = new Map(collectResumeSyncSnapshots(this.resumeStore)
+        .map(s => [s.sessionKey, JSON.stringify(s)] as const))
+    }
   }
 
-  private _saveResumeMap(): void {
+  private _saveResumeMap(handoff?: 'verified-local-image'): void {
+    const boot = this.bootResumeHeads
+    this.bootResumeHeads = undefined
     this.resumeStore.persist(this.resumeStore.serialize(this.sessions))
     if (this.authorityStateRuntime?.isRemoteEnabled) {
-      this.authorityStateRuntime.syncResumeSnapshots(collectResumeSyncSnapshots(this.resumeStore))
+      const snapshots = collectResumeSyncSnapshots(this.resumeStore)
+      if (handoff === 'verified-local-image' && this._runtimeRecycleRetired && boot) {
+        // A local retire can be this process's FIRST save. Don't turn it into a
+        // remote reconciliation of the entire disk cache. The successor reads
+        // the same volume and still reconciles on its first normal save.
+        const changed = snapshots.filter(s => {
+          const live = this.sessions.get(s.sessionKey)
+          return (live && !untouchedImageSession(live)) || boot.get(s.sessionKey) !== JSON.stringify(s)
+        })
+        log.info('local image first resume save', { heads: snapshots.length, submitted: changed.length })
+        this.authorityStateRuntime.syncResumeSnapshots(changed)
+      } else {
+        this.authorityStateRuntime.syncResumeSnapshots(snapshots)
+      }
     }
   }
 
