@@ -30,6 +30,7 @@ import {
   buildReplayReceipt,
   evaluateLivePairBundle,
   evaluateStage2ViolationProbe,
+  missingResidentTokens,
   runDeterministicReplayEval,
   scoreAbBaBlindPair,
   verifyReplayReceipt,
@@ -166,6 +167,41 @@ describe('OCV5-885 Golden Replay Dataset Schema & Sanitization', () => {
 })
 
 describe('OCV5-885 Deterministic Replay Evaluator (0 Token)', () => {
+  it('checks both delivery prohibitions in the old and compact wording without accepting mere mentions', () => {
+    const suite = loadGoldenSuite(DEFAULT_CASES_PATH)
+    const required = (id: string) => {
+      const entry = suite.cases.find((c) => c.id === id)
+      assert.ok(entry?.bucket === 'A')
+      return entry.requiredContracts[0]!.mustContainAll
+    }
+    const delivery = required('A-04-generated-deliverable-path')
+    const boundary = required('A-06-cross-session-boundary')
+    const path = '交付文件先存 `/home/agent/.openclaude/generated/` 再答**绝对路径**'
+    const old = '不要用 `/tmp` 临时目录,不要用 `![]()` 语法。'
+    const compact = '禁 `/tmp`、`![]()`。'
+    for (const ban of [old, compact]) {
+      assert.deepEqual(missingResidentTokens(`${path}，${ban}`, delivery), [])
+      assert.deepEqual(missingResidentTokens(`安全边界：不要绕过 CAPTCHA。${ban}`, boundary), [])
+    }
+    for (const invalid of ['不禁', '取消禁', '可用', '禁其他路径，允许']) {
+      const text = `${path}，${compact.replace('禁', invalid)}`
+      assert.deepEqual(missingResidentTokens(text, delivery), ['不要用 `/tmp`', '不要用 `![]()`'])
+    }
+    const missingImageBan = old.replace('不要用 `![]()`', '可用 `![]()`')
+    assert.deepEqual(missingResidentTokens(`${path}。${missingImageBan}`, delivery), ['不要用 `![]()`'])
+    assert.deepEqual(missingResidentTokens(`${path}。并非${old}`, delivery), ['不要用 `/tmp`'])
+    assert.deepEqual(missingResidentTokens(`安全边界。${compact}`, boundary), ['不要绕过 CAPTCHA'])
+    assert.deepEqual(missingResidentTokens(compact, delivery), ['/home/agent/.openclaude/generated/', '绝对路径'])
+  })
+
+  it('rejects a hygiene corpus silently losing a document before query scoring', async () => {
+    const hygiene = loadHygieneQuerySuite(DEFAULT_HYGIENE_PATH)
+    hygiene.activeMemories[1]!.file = hygiene.activeMemories[0]!.file
+    const hygienePath = join(makeTempDir('oc-replay-invalid-corpus-'), 'hygiene.json')
+    writeFileSync(hygienePath, JSON.stringify(hygiene))
+    await assert.rejects(runDeterministicReplayEval({ hygienePath }), /HYGIENE_FIXTURE_DRIFT/)
+  })
+
   it('passes all 4 buckets under anchored_v2 and demonstrates real quantitative uplift over legacy_head_tail', async () => {
     const report = await runDeterministicReplayEval({
       baselineStrategy: 'anchored_v2',

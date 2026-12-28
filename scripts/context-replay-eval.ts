@@ -240,12 +240,30 @@ async function loadRuntimeDeps() {
     buildIntelligentUiPrompt: iuiMod.buildIntelligentUiPrompt,
     runSkillShadowRankers: skillShadowMod.runSkillShadowRankers,
     paths: storageMod.paths,
+    createMemoryDirForAgentDir: storageMod.createMemoryDirForAgentDir,
+    MEMDIR_INDEX_MARKER: storageMod.MEMDIR_INDEX_MARKER,
     archiveMemoryFiles: storageMod.archiveMemoryFiles,
     handleCoreSearch: memoryToolsMod.handleCoreSearch,
   }
 }
 
 type RuntimeDeps = Awaited<ReturnType<typeof loadRuntimeDeps>>
+
+/** The short delivery rule scopes ONE prohibition over both items. Match complete
+ * clauses, not a bare "禁" anywhere in the prompt or a negated "不禁". */
+export function missingResidentTokens(rendered: string, required: readonly string[]): string[] {
+  const clauses = new Set(rendered.split(/[，,。；;\n]/u).map((s) => s.trim()))
+  const pairedBan = clauses.has('禁 `/tmp`、`![]()`')
+  return required.filter((token) => {
+    if (token === '不要用 `/tmp`') {
+      return !pairedBan && !clauses.has(token) && !clauses.has('不要用 `/tmp` 临时目录')
+    }
+    if (token === '不要用 `![]()`') {
+      return !pairedBan && !clauses.has(token) && !clauses.has('不要用 `![]()` 语法')
+    }
+    return !rendered.includes(token)
+  })
+}
 
 async function evaluateBucketACases(
   cases: readonly BucketACase[],
@@ -285,7 +303,7 @@ async function evaluateBucketACases(
     const withinBudget = totalBytes <= deps.PROMPT_TOTAL_MAX_BYTES
 
     const contractResults = c.requiredContracts.map((rule) => {
-      const missingTokens = rule.mustContainAll.filter((tok) => !rendered.includes(tok))
+      const missingTokens = missingResidentTokens(rendered, rule.mustContainAll)
       let barePointerDegradation = false
       if (rule.mustNotBeBarePointerOnly) {
         const hasPointer = rendered.includes(rule.mustNotBeBarePointerOnly.pointer)
@@ -433,12 +451,10 @@ async function evaluateBucketCAndHygiene(
       writeFileSync(targetPath, doc.content, 'utf8')
       safeArchivedFiles.push(safeName)
     }
-    const indexLines = [
-      '# Memory Index',
-      ...hygiene.activeMemories.map((d) => `- [${d.file}](memory/${d.file}) — active`),
-      ...hygiene.archivedMemories.map((d) => `- [${d.file}](memory/${d.file}) — to archive`),
-    ]
-    writeFileSync(deps.paths.agentMemoryMd(agentId), `${indexLines.join('\n')}\n`, 'utf8')
+    // Let storage create a real memdir index. An unmarked Markdown list is a
+    // legacy blob; migrating it creates a spurious searchable document.
+    const memory = deps.createMemoryDirForAgentDir(agentDir, agentId)
+    await memory.reconcileIndex()
 
     // 2. Archive designated stale/superseded memories using production archiveMemoryFiles
     const archiveRes = await deps.archiveMemoryFiles(
@@ -450,6 +466,22 @@ async function evaluateBucketCAndHygiene(
       throw new Error(
         `Expected ${safeArchivedFiles.length} archived memories, got ${archiveRes.archived.length}`,
       )
+    }
+
+    // Read back both the active corpus and the reconciled index before scoring.
+    // An extra document or stale archive link is a fixture error, not a retrieval miss.
+    const live = await memory.listWithContent()
+    const [marker, ...rows] = readFileSync(deps.paths.agentMemoryMd(agentId), 'utf8').trimEnd().split('\n')
+    const expected = new Map(hygiene.activeMemories.map((doc) => [doc.file, doc.content]))
+    const indexed = new Set(rows.map((row) => row.match(/\]\(memory\/([^)]+)\)/)?.[1]))
+    if (
+      marker !== deps.MEMDIR_INDEX_MARKER ||
+      expected.size !== hygiene.activeMemories.length ||
+      rows.length !== expected.size ||
+      live.length !== expected.size ||
+      live.some(({ meta, content }) => !indexed.has(meta.file) || expected.get(meta.file) !== content)
+    ) {
+      throw new Error('HYGIENE_FIXTURE_DRIFT: active documents or index differ after archival')
     }
 
     // 3. Prepare synthetic skill catalog (Blocker #11: validate skill names)
@@ -501,13 +533,15 @@ async function evaluateBucketCAndHygiene(
           const expectedArchived = q.expectedArchivedTargets ?? []
           const foundAll = expectedArchived.every((t) => parsed.archivedTargets.includes(t))
           passed = parsed.kind === 'archive_fallback' && foundAll
-          detail = `kind=${parsed.kind} archived=[${parsed.archivedTargets.join(',')}]`
+          detail = `kind=${parsed.kind} archived=[${parsed.archivedTargets.join(',')}] top3=[${parsed.rankedFiles.slice(0, 3).join(',')}]`
         } else {
           passed = parsed.kind === 'no_match'
           detail = `kind=${parsed.kind} hits=${parsed.rankedFiles.length}`
         }
 
-        queryResultMap.set(q.id, { id: q.id, kind: q.kind, passed, detail })
+        const backend = raw.telemetry?.semanticBackend ?? 'unknown'
+        const mode = raw.telemetry?.retrievalMode ?? 'unknown'
+        queryResultMap.set(q.id, { id: q.id, kind: q.kind, passed, detail: `${detail} backend=${backend} mode=${mode}` })
       } else {
         const rankings = deps.runSkillShadowRankers(skillCatalog, q.query)
         // Use zh_lexical + bm25_multiquery (production lexical routes)
@@ -538,6 +572,21 @@ async function evaluateBucketCAndHygiene(
           })
         }
       }
+    }
+
+    // Run the lexical control AFTER the measured sequence so it cannot change
+    // index warmth or the pass criterion. Never substitute it for a failed run.
+    for (const q of hygiene.queries) {
+      const measured = queryResultMap.get(q.id)
+      if (q.kind !== 'archive_fallback' || !measured || measured.passed) continue
+      const control = await deps.handleCoreSearch({
+        agentId, query: q.query, limit: 20, offset: 0, hybridIndexOptions: { disableLocalModel: true },
+      })
+      const parsed = parseCoreSearchOutput(control.content[0]?.text ?? '')
+      const expected = q.expectedArchivedTargets ?? []
+      const matched = !control.isError && parsed.kind === 'archive_fallback' &&
+        expected.length > 0 && expected.every((file) => parsed.archivedTargets.includes(file))
+      measured.detail += ` lexicalControlMatched=${String(matched)}`
     }
 
     const caseReports: BucketCCaseReport[] = cases.map((c) => {
