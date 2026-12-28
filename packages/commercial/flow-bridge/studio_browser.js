@@ -575,10 +575,12 @@ async function studioBrowser(page, j) {
         stage = 'price'
         check(await original.count() === 1)
         // Positive allowlist on both visible and accessible names. In
-        // particular never substitute Animated GIF, 1080p, 4K or a price.
+        // particular never substitute Animated GIF, 1080p, 4K, 8K, Upscaled or a price.
+        // Nano Banana 3 outputs 2K natively ("2K\nOriginal size (2K)"), while 1K models
+        // output 1K ("1K\nOriginal size" / "1K\nOriginal size (1K)").
         const free = video
-          ? /^(?:720p\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)$/i
-          : /^(?:1k\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)$/i
+          ? /^(?:720p\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)(?:\s*[(（]720p[)）])?$/i
+          : /^(?:(?:1k\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)(?:\s*[(（]1k[)）])?|(?:2k\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)(?:\s*[(（]2k[)）])?)$/i
         const choice = formats.getByRole('menuitem', { name: free })
         check(free.test(normalize(await original.innerText({ timeout: 1500 }))) && await choice.count() === 1)
         if (!await choice.isEnabled()) return error(await releaseMenu() ? 'WAIT' : 'UNCERTAIN')

@@ -56,7 +56,7 @@ const editor = `<!doctype html><meta charset="utf-8">
  el('down').onmouseenter = () => setTimeout(() => openMenu('down', 'formats'), 75)
  document.onclick = e => {
    if (e.target.id === 'more') return
-   actions.push(e.target.id || 'other')
+   actions.push(e.target.closest?.('[role="menuitem"]')?.id || e.target.id || 'other')
    hideMenu('down', 'formats')
    hideMenu('more', 'options')
  }
@@ -179,4 +179,61 @@ test('a pending video or disabled download is not charged to the retry budget; r
   assert.equal((await run(page, j)).code, 'OK')
   assert.equal(readFileSync(j.dest, 'utf8'), 'original')
   assert.deepEqual(await page.evaluate(() => actions), ['original'])
+  await page.goto(url)
+  await page.evaluate(() => {
+    document.querySelector('#original').innerHTML = '720p<br>Original size (720p)'
+  })
+  const j2 = job(t)
+  assert.equal((await run(page, j2)).code, 'OK')
+  assert.equal(readFileSync(j2.dest, 'utf8'), 'original')
+  assert.deepEqual(await page.evaluate(() => actions), ['original'])
 })
+
+test('downloads native 2K/1K image original size (including parenthetical resolution) and refuses 4K/mismatched/priced labels', async t => {
+  const page = await fixture(t)
+  const imageJob = () => ({ ...job(t), kind: 'image', mode: 't2i', model: 'nano3', seconds: undefined })
+  const mountImageDom = (originalHtml) => page.evaluate((html) => {
+    const tile = document.querySelector('flow-grid-tile-container')
+    tile.querySelector('flow-video-tile')?.replaceWith(document.createElement('flow-image-tile'))
+    const formats = document.querySelector('#formats')
+    formats.innerHTML =
+      `<a id="original" role="menuitem" download="original.png" href="data:text/plain,img2k">${html}</a>` +
+      '<button role="menuitem"><span class="label">4K</span><span class="caption"> Upscaled </span></button>' +
+      '<button role="menuitem"><span class="label">8K</span><span class="caption"> Upscaled </span></button>'
+  }, originalHtml)
+
+  for (const okHtml of [
+    '<span class="label">2K</span><br><span class="caption"> Original size (2K) </span>',
+    '2K<br>原始尺寸（2K）',
+    '1K<br>Original size (1K)',
+    '1K<br>Original size',
+  ]) {
+    await page.goto(url)
+    await mountImageDom(okHtml)
+    const j = imageJob()
+    const res = await run(page, j)
+    assert.equal(res.code, 'OK', `expected OK for ${okHtml}, got ${JSON.stringify(res)}`)
+    assert.equal(readFileSync(j.dest, 'utf8'), 'img2k')
+    assert.deepEqual(await page.evaluate(() => actions), ['original'])
+  }
+
+  for (const mutate of [
+    () => mountImageDom('4K<br>Original size (4K)'),
+    () => mountImageDom('2K<br>Original size (2K) · 10 credits'),
+    () => mountImageDom('1K<br>Original size (2K)'),
+    async () => {
+      await mountImageDom('2K<br>Original size (2K)')
+      await page.evaluate(() => {
+        document.querySelector('#original').setAttribute('aria-label', '2K Original size (2K) 10 点数')
+      })
+    },
+  ]) {
+    await page.goto(url)
+    await mutate()
+    const res = await run(page, imageJob())
+    assert.equal(res.code, 'UNCERTAIN')
+    assert.equal(res.stage, 'price')
+    assert.deepEqual(await page.evaluate(() => actions), [])
+  }
+})
+
