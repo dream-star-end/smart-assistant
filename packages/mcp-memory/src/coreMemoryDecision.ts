@@ -12,7 +12,7 @@ import {
 } from './markdownHybridIndex.js'
 import type { SearchBudget } from './searchBudget.js'
 
-type Page = { hits: MarkdownSearchHit[]; rejected?: boolean }
+type Page = { hits: MarkdownSearchHit[]; rejected?: boolean; confirmed?: boolean }
 
 const criteria = [
   '明显冲突、范围不符、已经失效或完全无关。',
@@ -76,5 +76,5 @@ export async function coreSemanticPage(
   // search, and an explicit rejection must not open the archival fallback.
   if (ranked[0]!.score < 0.5) return { hits: [], rejected: true }
   if (ranked[0]!.score < 2) return original
-  return { hits: ranked.filter(row => row.score >= 0.5).map(row => row.hit) }
+  return { confirmed: true, hits: ranked.filter(row => row.score >= 0.5).map(row => row.hit) }
 }

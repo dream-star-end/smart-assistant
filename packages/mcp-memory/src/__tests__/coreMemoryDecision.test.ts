@@ -144,6 +144,13 @@ test('Core rejection and the connection policy each independently prevent archiv
     reason: 'expired_ttl', actor: 'test',
   })
   assert.equal(archived.archived.length, 1)
+  // A positive applicability decision is also authoritative: exact old
+  // wording must not displace an explicitly confirmed living paraphrase.
+  const confirmed = await read(topic)
+  assert.match(confirmed.content[0]!.text, /beta\.md/)
+  assert.doesNotMatch(confirmed.content[0]!.text, /Retired|past\.md/)
+  assert.equal(decisions.length, 1)
+  decisions.length = 0
   respond = async () => ratings(0, 0)
   const rejected = await read(topic)
   assert.equal(decisions.length, 1)
@@ -159,4 +166,23 @@ test('Core rejection and the connection policy each independently prevent archiv
   const weak = await handleCoreSearch({ ...args, sessionEnv: restricted, _forceWeakLexicalFallback: true })
   assert.match(weak.content[0]!.text, /near\.md/)
   assert.doesNotMatch(weak.content[0]!.text, /Retired|past\.md/)
+})
+
+test('a lone Gemini neighbour does not conceal an exact retired topic, without sending the archive to Decisions', async () => {
+  const topic = 'AmberRail entry protocol'
+  const agentId = 'single-neighbour'
+  const folder = join(paths.agentDir(agentId), 'memory')
+  mkdirSync(folder, { recursive: true })
+  writeFileSync(join(folder, 'alpha.md'), note('Alpha', 'office curtains are silver'))
+  writeFileSync(join(folder, 'old-station.md'), note('Retired', topic))
+  const archived = await archiveMemoryFiles(paths.agentDir(agentId), ['old-station.md'], {
+    reason: 'superseded', actor: 'test',
+  })
+  assert.equal(archived.archived.length, 1)
+  const result = await handleCoreSearch({ agentId, query: topic, sessionEnv: env, interactive: true })
+  assert.equal(result.telemetry?.semanticBackend, 'gemini-embedding-2')
+  assert.equal(result.telemetry?.policyReason, 'archived_fallback_hit')
+  assert.match(result.content[0]!.text, /old-station\.md/)
+  assert.doesNotMatch(result.content[0]!.text, /alpha\.md|beta\.md/)
+  assert.equal(decisions.length, 0)
 })

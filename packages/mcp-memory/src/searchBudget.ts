@@ -2,6 +2,12 @@ import { createLimitRegistry } from '@openclaude/kernel'
 
 const limits = createLimitRegistry()
 const id = 'mcp_memory.search.interactive_semantic_ms'
+const archiveProbeId = 'mcp_memory.search.archive_probe_ms'
+limits.register({
+  id: archiveProbeId, domain: 'mcp_memory.search', tier: 'L2_budget', unit: 'ms',
+  owner: 'mcp-memory', tunable: true, onHit: 'backpressure', value: 150,
+  rationale: 'Keep the existing semantic page when optional local archive evidence is slow',
+})
 const offlineIndexId = 'mcp_memory.search.offline_index_ms'
 limits.register({
   id, domain: 'mcp_memory.search', tier: 'L2_budget', unit: 'ms',
@@ -30,6 +36,16 @@ export class SearchBudget {
     query.preparation = new SearchBudget(limits.resolve(offlineIndexId), query.controller)
     return query
   }
+
+  /** Never extend an existing deadline. A slow optional lookup must not
+   * turn an already completed semantic query into a reported timeout. */
+  static archiveProbe(parent?: SearchBudget): SearchBudget {
+    const cap = limits.resolve(archiveProbeId)
+    const left = parent?.until === undefined ? (parent?.ms ?? cap) : parent.until - performance.now()
+    return new SearchBudget(parent?.signal.aborted ? 0 : Math.min(cap, left))
+  }
+
+  get foreground(): boolean { return !this.preparation }
 
   get indexing(): SearchBudget { return this.preparation ?? this }
 

@@ -37,6 +37,7 @@ import {
   deleteArchivalVector,
   getEmbeddingProvider,
   memoryGeminiProvider,
+  memoryDecisionForEnv,
   canEmbedMemoryText,
   isPersonalMemoryRuntime,
   getSessionsDb,
@@ -67,6 +68,7 @@ import {
   rankCoreMemorySemantically,
 } from './coreMemorySemantic.js'
 import { SearchBudget } from './searchBudget.js'
+import { archiveEvidence } from './coreArchiveEvidence.js'
 import { coreSemanticPage } from './coreMemoryDecision.js'
 import {
   MarkdownHybridIndex,
@@ -545,9 +547,12 @@ async function guardedSearch(
       outcome: 'error', policyReason: `${scope}_barrier_timeout`,
     })
   }
-  const revoked = await memorySearchPolicyError('core', args.sessionEnv)
-  if (revoked) return revoked
+  // Deep permission may have changed during the final asynchronous read.
   const telemetry = result.telemetry
+  const includesArchive = telemetry?.policyReason === 'archived_fallback_hit' ||
+    telemetry?.policyReason === 'weak_lexical_with_archived'
+  const revoked = await memorySearchPolicyError(includesArchive ? 'deep' : 'core', args.sessionEnv)
+  if (revoked) return revoked
   if (result.isError || !telemetry) return result
   const timedOut = budget?.signal.aborted
   const incomplete = timedOut || telemetry.fallbackReason === 'document_embedding_failed'
@@ -645,6 +650,53 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   const wantHybridVectors = strongLexicalHits.length === 0 && !explicitMasterRelay
   const current = async (selected: Set<string>) => !await memorySearchPolicyError('core', args.sessionEnv) &&
     await currentCorePage(args.agentId, documents, selected, args.today)
+  const evidence = !strongLexicalHits.length && documents.length ? archiveEvidence(query, documents) : undefined
+  const mayRead = async () => !budget?.signal.aborted && !(await memorySearchPolicyError('deep', args.sessionEnv))
+  const archivedPage = async (
+    strict: boolean,
+    retrievalMode: 'lexical' | 'semantic' | 'hybrid',
+    diag: Partial<ReturnType<typeof hybridDiagOf>> & { snapshotMs: number },
+    unchanged: () => Promise<boolean>,
+  ) => {
+    if (!await mayRead()) return
+    const lookup = (signal?: AbortSignal) =>
+      searchArchivedMemories(paths.agentDir(args.agentId), query, 3, {
+        signal, ...(strict ? evidence : archiveEvidence(query)),
+      })
+    const archivedHits = await (strict ? SearchBudget.archiveProbe(budget).run(lookup) : lookup()).catch(() => [])
+    if (!archivedHits.length || !await mayRead()) return
+    if (strict && !await unchanged()) {
+      return toolError('Core memory changed during search; retry for current results.', {
+        outcome: 'error', policyReason: 'core_source_changed',
+      })
+    }
+    const archivedLines = [
+      `No safe Core memories match "${query}".`,
+      '',
+      'Archived memories that match this topic (previously auto-archived; can be restored anytime via Archived Records or `/api/agents/:id/memory/archive/restore`):',
+      ...(strict ? ['Historical evidence only. Do not apply retired instructions as current decisions.'] : []),
+      ...archivedHits.map(
+        (h) => `- **${h.title}** (${h.target}) — ${h.snippet || h.description || h.reason} (id: ${h.id})`,
+      ),
+    ]
+    return toolOk(archivedLines.join('\n'), {
+      outcome: 'hit', policyReason: 'archived_fallback_hit', retrievalMode,
+      resultCount: archivedHits.length, topMatchKey: archivedHits[0]?.target, ...diag,
+    })
+  }
+  // An interactive cold ONNX load can consume the entire semantic deadline.
+  // Resolve specific named identifiers lexically before that load, but never
+  // bypass an assigned Decision provider or an explicit relay. A miss must
+  // not cause another competitive scan after ranking.
+  const early = budget?.foreground && wantHybridVectors && evidence && archiveEvidence(query) &&
+    !memoryDecisionForEnv(args.sessionEnv)
+  if (early) {
+    const exact = await archivedPage(true, 'lexical', { snapshotMs }, async () => {
+      const fresh = await loadAndScoreCoreLexical({ agentId: args.agentId, query, today: args.today })
+      return !fresh.strongLexicalHits.length && !!archiveEvidence(query, fresh.documents)
+    })
+    if (exact) return exact
+  }
   const hybridResult = await runMarkdownHybridQuery(
     `core:${args.agentId}`,
     documents,
@@ -748,30 +800,15 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
     : semanticFiles === null
       ? 'lexical'
       : 'semantic'
-  if (hits.length === 0) {
-    const archivedHits = semanticPage?.rejected || budget?.signal.aborted ||
-      (await memorySearchPolicyError('deep', args.sessionEnv))
-      ? []
-      : await searchArchivedMemories(paths.agentDir(args.agentId), query, 3).catch(() => [])
-    if (archivedHits.length > 0) {
-      const archivedLines = [
-        `No safe Core memories match "${query}".`,
-        '',
-        'Archived memories that match this topic (previously auto-archived; can be restored anytime via Archived Records or `/api/agents/:id/memory/archive/restore`):',
-        ...archivedHits.map(
-          (h) => `- **${h.title}** (${h.target}) — ${h.snippet || h.description || h.reason} (id: ${h.id})`,
-        ),
-      ]
-      return toolOk(archivedLines.join('\n'), {
-        outcome: 'hit',
-        policyReason: 'archived_fallback_hit',
-        retrievalMode,
-        resultCount: archivedHits.length,
-        topMatchKey: archivedHits[0]?.target,
-        ...hybridDiag,
-      })
-    }
-    return toolOk(`No safe Core memories match "${query}".`, {
+  // The pure semantic and hybrid paths must agree, independently of pagination.
+  // A confirmed page and an explicit rejection are both authoritative.
+  const competing = !early && hits.length > 0 && !weakLexicalFallback && !semanticPage?.confirmed &&
+    (usedHybridVector || Boolean(semanticFiles?.length)) && !!evidence
+  if (hits.length === 0 || competing) {
+    const fallback = !semanticPage?.rejected && await archivedPage(competing, retrievalMode, hybridDiag,
+      () => current(new Set(hits.map(hit => hit.path))))
+    if (fallback) return fallback
+    if (hits.length === 0) return toolOk(`No safe Core memories match "${query}".`, {
       outcome: 'no_match',
       retrievalMode,
       resultCount: 0,
