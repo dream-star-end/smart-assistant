@@ -114,7 +114,17 @@ describe('personal memory decisions', () => {
     assert.equal(calls, 3)
   })
 
-  it('pre-abort prevents disclosure and in-flight abort discards even a late HTTP success', async () => {
+  it('cancels rejected responses without buffering or decoding the provider body', async t => {
+    const decide = memoryDecisionForEnv(assigned)!
+    const response = new Response('unavailable', { status: 503 })
+    assert.ok(response.body)
+    const cancel = t.mock.method(response.body, 'cancel')
+    globalThis.fetch = async () => response
+    assert.equal(await decide(input, questions), null)
+    assert.equal(cancel.mock.callCount(), 1)
+  })
+
+  it('pre-abort prevents disclosure and in-flight abort discards even a late HTTP success', async t => {
     const decide = memoryDecisionForEnv(assigned)!
     let calls = 0
     let resolve!: (response: Response) => void
@@ -133,7 +143,12 @@ describe('personal memory decisions', () => {
     assert.equal(await result, null)
     assert.equal(calls, 1)
     assert.equal(signal?.aborted, true)
-    resolve(Response.json({ answers }))
+    const late = Response.json({ answers })
+    assert.ok(late.body)
+    const cancel = t.mock.method(late.body, 'cancel')
+    resolve(late)
+    await new Promise<void>(done => setImmediate(done))
+    assert.equal(cancel.mock.callCount(), 1)
   })
 
   it('bounds a non-cooperative transport even while reading the response', async t => {

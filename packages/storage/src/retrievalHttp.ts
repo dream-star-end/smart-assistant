@@ -3,6 +3,28 @@ function sanitizeErrorBody(body: string): string {
   return body.slice(0, 200).replace(/sk-[A-Za-z0-9_-]+/g, 'sk-***')
 }
 
+/** The caller owns assignment, validation and the deadline through body consumption. */
+export async function requestMemoryDecision(
+  baseUrl: string,
+  apiKey: string,
+  payload: { model: string; input: string; questions: Record<string, unknown> },
+  signal: AbortSignal,
+): Promise<unknown> {
+  const response = await fetch(`${baseUrl}/decisions`, {
+    method: 'POST',
+    signal,
+    redirect: 'error',
+    headers: { 'content-type': 'application/json', 'x-goog-api-key': apiKey },
+    body: JSON.stringify(payload),
+  })
+  // Never surface provider error bodies or consume a response that arrived after cancellation.
+  if (!response.ok || signal.aborted) {
+    void response.body?.cancel().catch(() => {})
+    return null
+  }
+  return response.json()
+}
+
 interface RerankResponse {
   results: Array<{ index: number; relevance_score: number }>
 }

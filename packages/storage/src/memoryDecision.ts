@@ -1,6 +1,7 @@
 import { GEMINI_DECISION_2_MODEL } from '@openclaude/protocol'
 import { GEMINI_EMBEDDING_BASE_URL, personalMemoryEmbeddingConfig } from './embeddingSettings.js'
 import { canEmbedMemoryText } from './memoryGemini.js'
+import { requestMemoryDecision } from './retrievalHttp.js'
 
 export type MemoryDecisionQuestion =
   | { type: 'noul'; instructions: string }
@@ -124,18 +125,12 @@ async function decide(
     const timeout = AbortSignal.timeout(1600)
     const active = signal ? AbortSignal.any([signal, timeout]) : timeout
     const request = async () => {
-      const response = await fetch(`${GEMINI_EMBEDDING_BASE_URL}/decisions`, {
-        method: 'POST',
-        signal: active,
-        redirect: 'error',
-        headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
-        body: JSON.stringify({ model: GEMINI_DECISION_2_MODEL, input, questions: checked }),
-      })
-      if (!response.ok || active.aborted) {
-        void response.body?.cancel().catch(() => {})
-        return null
-      }
-      const data: unknown = await response.json()
+      const data = await requestMemoryDecision(
+        GEMINI_EMBEDDING_BASE_URL,
+        key,
+        { model: GEMINI_DECISION_2_MODEL, input, questions: checked },
+        active,
+      )
       if (active.aborted || !object(data) || !object(data.answers) ||
           Object.keys(data.answers).length !== entries.length) return null
       const result: [string, MemoryDecisionAnswer][] = []
