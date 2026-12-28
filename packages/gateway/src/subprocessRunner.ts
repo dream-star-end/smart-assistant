@@ -19,6 +19,7 @@ import { resolve } from 'node:path'
 import type { OpenClaudeConfig } from '@openclaude/storage'
 import { createLogger } from './logger.js'
 import { ccbStdinUserContent } from './ccbNativeCompaction.js'
+import { buildCcbStdinUserMessage } from './engine/runner/ccbStdinUserMessage.js'
 import { isV3ContainerRuntime } from './engine/containerIdentity.js'
 import type { GoalStateSnapshot, ServiceTier } from '@openclaude/protocol'
 import { renderCcbGoalPrompt } from './contracts/engineGoalPrompt.js'
@@ -1152,13 +1153,7 @@ export class SubprocessRunner extends EventEmitter {
         })
       : null
     const content = ccbStdinUserContent(userTextOrBlocks)
-    const userMsg = {
-      type: 'user',
-      message: {
-        role: 'user',
-        content,
-      },
-    }
+    const userMsg = buildCcbStdinUserMessage(content)
     // Writable.write 的失败大多经 callback 异步报告，try/catch 只能抓同步 throw。
     // CCB 两行逐一等 callback。Official CC 2.1.259 does not implement CCB's
     // private update_environment_variables control line; its only allowed
