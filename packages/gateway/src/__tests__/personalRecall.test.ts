@@ -35,22 +35,27 @@ function fixture(delay?: () => Promise<void>) {
   return { calls, primary, index, fallback: () => fallback }
 }
 
-test('Gemini wins on a live eligible note; exact, stale, private or revoked inputs never leave', async () => {
+test('Gemini wins on a live eligible note including concise MEMORY.md hooks; stale, private or revoked inputs never leave', async () => {
   const dir = new MemoryDir('main')
   await mkdir(dir.dirPath(), { recursive: true })
   const notes = [
     ...rows, { file: 'old.md', title: '过期', hook: '旧配置' },
     { file: 'secret.md', title: '隐私', hook: '密码：模拟' },
-    { file: 'changed.md', title: '已替换', hook: '旧标题' },
+    { file: 'superseded.md', title: '已替代', hook: '旧规则' },
   ]
   for (const r of notes) {
     const expiry = r.file === 'old.md' ? 'expires: 2000-01-01\n' : ''
-    await writeFile(join(dir.dirPath(), r.file), `---\nname: ${r.title}\ndescription: ${r.hook}\n${expiry}type: feedback\n---\nhidden-body`)
+    const status = r.file === 'superseded.md' ? 'status: superseded\n' : ''
+    await writeFile(join(dir.dirPath(), r.file), `---\nname: ${r.title}\ndescription: ${r.hook}\n${expiry}${status}type: feedback\n---\nhidden-body`)
   }
   await dir.reconcileIndex()
-  await writeFile(join(dir.dirPath(), 'changed.md'), '---\nname: 新标题\n---\nupdated')
+  // Real production MEMORY.md uses compact categorized titles & hooks that differ from frontmatter.
+  await writeFile(
+    join(dir.dirPath(), 'flight.md'),
+    '---\nname: 个人出行与航班值机选座偏好\ndescription: 2026-12-20 用户明确确认国内与国际航班均优先选靠窗位置\ntype: feedback\n---\nhidden-body',
+  )
   const f = fixture()
-  const read = () => readTurnRecallIndex(sessionId, query, {}, f.index.find.bind(f.index))
+  const read = (sid = sessionId) => readTurnRecallIndex(sid, query, {}, f.index.find.bind(f.index))
   assert.equal(await read(), null)
   const turn = contextAuthorities.beginTurn({
     sessionId, agentId: 'main', chatProjectId: null, promptPrivacyFingerprint: 'trial',
@@ -61,9 +66,20 @@ test('Gemini wins on a live eligible note; exact, stale, private or revoked inpu
     assert.deepEqual(f.calls.flat().sort(), [query, '出行安排\n临窗座位', '工作午餐\n不加糖'].sort())
     assert.match((await read()) ?? '', /flight\.md/)
     assert.equal(f.calls.length, 2)
-    await writeFile(join(dir.dirPath(), 'flight.md'), '---\nname: 改口\n---\nnew')
+    // Superseded or expired file is still rejected on live verify.
+    await writeFile(join(dir.dirPath(), 'flight.md'), '---\nname: 改口\nstatus: superseded\n---\nnew')
     assert.equal(await read(), null)
   } finally { turn.end() }
+  // Personal IM DM channels (e.g. wechat) are also eligible for primary semantic recall.
+  await writeFile(join(dir.dirPath(), 'flight.md'), '---\nname: 个人出行与航班值机选座偏好\ndescription: 优先靠窗\ntype: feedback\n---\nhidden-body')
+  const imSession = 'agent:main:wechat:dm:im-trial'
+  const imTurn = contextAuthorities.beginTurn({
+    sessionId: imSession, agentId: 'main', chatProjectId: null, promptPrivacyFingerprint: 'trial',
+    memoryPolicy: classifyMemoryTurnPolicy(query, 'wechat'),
+  })
+  try {
+    assert.match((await read(imSession)) ?? '', /flight\.md/)
+  } finally { imTurn.end() }
 })
 
 test('a fresh vector is not a grant; another session cannot reuse a question and expiry wins in flight', async () => {

@@ -280,4 +280,15 @@ test('waits for delayed aria-controls binding on root and submenu popups; still 
   assert.deepEqual(await page.evaluate(() => actions), [])
 })
 
+test('tolerates benign native original wording tweaks without allowing paid or upscaled items', async t => {
+  const page = await fixture(t)
+  await page.evaluate(() => {
+    document.querySelector('#original').textContent = 'Original size · 720p (MP4)'
+  })
+  const j = job(t)
+  const res = await run(page, j)
+  assert.equal(res.code, 'OK', JSON.stringify(res))
+  assert.equal(readFileSync(j.dest, 'utf8'), 'original')
+  assert.deepEqual(await page.evaluate(() => actions), ['original'])
+})
 

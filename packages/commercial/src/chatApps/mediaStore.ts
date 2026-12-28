@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, rename, unlink } from 'node:fs/promises'
-import { extname, join } from 'node:path'
+import { basename, extname, join } from 'node:path'
 import { detectIsoStillImage, detectRasterImage } from '@openclaude/channel-wechat/content'
 import { type MediaRef, uploadQuotaExceeded } from '@openclaude/protocol'
 import type { UserMediaLocation } from '../agent-sandbox/userMedia.js'
@@ -77,6 +77,22 @@ function safeName(name: string) {
   )
 }
 
+const TEXT_CODE_EXTS = new Set([
+  'txt', 'md', 'csv', 'json', 'tsv', 'log', 'py', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs',
+  'yaml', 'yml', 'xml', 'html', 'htm', 'css', 'scss', 'sql', 'sh', 'bash', 'toml', 'ini',
+  'cfg', 'conf', 'rtf', 'tex', 'bib', 'svg', 'go', 'rs', 'java', 'kt', 'c', 'h', 'cpp',
+  'hpp', 'rb', 'php', 'swift',
+])
+
+function isSafeGeneratedRelPath(rel: string): boolean {
+  if (!rel || rel.length > 380 || rel.includes('\\') || rel.includes('..')) return false
+  const parts = rel.split('/')
+  if (parts.length < 1 || parts.length > 6) return false
+  return parts.every(
+    (part) => part.length > 0 && !part.startsWith('.') && !/[\p{Cc}\p{Cf}`"<>|]/u.test(part),
+  )
+}
+
 // Do not trust a channel's "image" label or the sender's extension. Office
 // documents are ZIP containers: keep their document extension, not ".zip".
 function fileExtension(data: Buffer, item: InboundMedia, name: string) {
@@ -96,7 +112,9 @@ function fileExtension(data: Buffer, item: InboundMedia, name: string) {
   if (head.startsWith('#!AMR')) return 'amr'
   if (head.startsWith('#!SILK') || head.startsWith('\x02#!SILK')) return 'silk'
   if (head.startsWith('RIFF') && head.slice(8, 12) === 'WAVE') return 'wav'
-  if (head.startsWith('ID3') || (data[0] === 255 && (data[1] & 0xe0) === 0xe0)) return 'mp3'
+  if (head.startsWith('fLaC')) return 'flac'
+  if (head.startsWith('ID3') || (data[0] === 255 && (data[1] & 0xe0) === 0xe0))
+    return ext === 'aac' && (data[1] & 0xf6) === 0xf0 ? 'aac' : 'mp3'
   if (head.slice(4, 8) === 'ftyp' && ['heic', 'heif', 'avif'].includes(ext))
     throw new UnrecognizedMedia()
   if (head.slice(4, 8) === 'ftyp')
@@ -107,9 +125,10 @@ function fileExtension(data: Buffer, item: InboundMedia, name: string) {
         : 'mp4'
   if (head.startsWith('\x1a\x45\xdf\xa3')) return 'webm'
   if (head.startsWith('\x1f\x8b')) return 'gz'
+  if (head.startsWith('7z\xbc\xaf\x27\x1c')) return '7z'
   if (data.toString('ascii', 257, 262) === 'ustar') return 'tar'
-  if (['txt', 'md', 'csv', 'json', 'tsv', 'log'].includes(ext)) return ext
-  if (!ext && item.mimeType === 'text/plain') return 'txt'
+  if (TEXT_CODE_EXTS.has(ext) && !data.subarray(0, 4096).includes(0)) return ext
+  if (!ext && item.mimeType === 'text/plain' && !data.subarray(0, 4096).includes(0)) return 'txt'
   throw new UnrecognizedMedia()
 }
 
@@ -123,8 +142,20 @@ function classify(name: string) {
     ['log', 'text/plain'],
     ['opus', 'audio/ogg'],
     ['m4a', 'audio/mp4'],
+    ['flac', 'audio/flac'],
+    ['aac', 'audio/aac'],
+    ['7z', 'application/x-7z-compressed'],
+    ['html', 'text/html'],
+    ['htm', 'text/html'],
+    ['xml', 'application/xml'],
+    ['svg', 'image/svg+xml'],
+    ['yaml', 'text/yaml'],
+    ['yml', 'text/yaml'],
+    ['css', 'text/css'],
+    ['scss', 'text/css'],
+    ['rtf', 'application/rtf'],
   ])
-  const mimeType = extra.get(ext)
+  const mimeType = extra.get(ext) ?? (TEXT_CODE_EXTS.has(ext) ? 'text/plain' : undefined)
   if (mimeType)
     return {
       kind: mimeType.startsWith('audio/') ? ('voice' as const) : ('file' as const),
@@ -254,10 +285,16 @@ export function createMediaStore(
       MediaServices['open']
     >
   ) {
+    const generatedPrefix = '/home/agent/.openclaude/generated/'
+    const rel = path.startsWith(generatedPrefix) ? path.slice(generatedPrefix.length) : ''
     if (
+      !rel ||
+      !isSafeGeneratedRelPath(rel) ||
       filename.startsWith('.') ||
       filename.includes('..') ||
-      path !== `/home/agent/.openclaude/generated/${filename}` ||
+      filename.includes('/') ||
+      filename.includes('\\') ||
+      basename(rel) !== filename ||
       (notAfter !== undefined && (!Number.isFinite(notAfter) || notAfter < since)) ||
       !Number.isFinite(since)
     )
@@ -270,15 +307,15 @@ export function createMediaStore(
     const loc = await (snapshot.location ??= location(`c:${uid}`))
     let expected: number | undefined
     if (loc.kind === 'fail') {
-      // Remote usage is Unix milliseconds. Keep the first observation
-      // cutoff across retries: the container also checks its actual ctime.
+      // Remote usage is Unix milliseconds. Allow reusing prior owner generated files
+      // while still guarding against post-completion modification when notAfter is set.
       const seen = version?.split(':')[2] ?? Date.now()
       const files = await (snapshot.usage ??= deps.usage?.({
         hostUuid: loc.hostUuid,
         remoteDir: loc.generated,
       }))
-      const file = files?.files.find((f) => f.name === filename)
-      if (!file || !(file.mtimeMs >= since) || (notAfter !== undefined && file.mtimeMs > notAfter))
+      const file = files?.files.find((f) => f.name === rel)
+      if (!file || (notAfter !== undefined && file.mtimeMs > notAfter))
         throw new Error('unverified output')
       if (!Number.isFinite(file.mtimeMs)) throw new UnrecognizedMedia()
       observed?.([file.size, file.mtimeMs, seen].join(':'))

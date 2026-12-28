@@ -1,5 +1,5 @@
 import { displayErrorText } from "./ui/errorText";
-export { isTechnicalErrorText } from "./ui/errorText";
+export { diagnosticErrorText, isTechnicalErrorText } from "./ui/errorText";
 import { knownUserError } from "@openclaude/client-core/userErrorView";
 
 export * from "@openclaude/client-core/userErrorView";

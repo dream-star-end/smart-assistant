@@ -102,7 +102,6 @@ const negativeCases: Array<[string, string, object?, string[]?]> = [
   ['no-grant', correction, { authorizationEpoch: undefined }],
   ['disabled', correction, { enabled: false }],
   ['missing-target', correction, {}, ['表格']],
-  ['duplicate', correction, {}, ['表格', '纯文本', '纯文本']],
 ]
 for (const [label, text, overrides, values] of negativeCases) {
   test(`no correction: ${label}`, async () => {
@@ -114,6 +113,16 @@ for (const [label, text, overrides, values] of negativeCases) {
     if (label !== 'assistant-only') assert.equal(modelCalls, 0)
   })
 }
+
+test('natural phrasing and multi-note topic still archive the explicitly superseded auto note', async () => {
+  const agent = 'correction-natural'
+  const { root, dir } = await setup(agent, ['表格', '纯文本', '纯文本'])
+  await run(agent, '以后把周报格式改成纯文本，不要表格了。')
+  const entries = await listArchivedMemories(root)
+  assert.deepEqual(entries.map(e => e.file), ['format-0.md'])
+  assert.equal(await dir.read('format-0.md'), null)
+  assert.ok(await dir.read('format-1.md'))
+})
 
 test('multiple user instructions on the same subject do not silently resolve by queue order', async () => {
   const agent = 'correction-conflict'

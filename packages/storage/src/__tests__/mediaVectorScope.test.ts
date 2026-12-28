@@ -35,7 +35,6 @@ test('pinned cross-modal search never queries on incomplete or mismatched indexe
   const options = { candidates, topK: 1, provider }
   for (const extra of [
     { candidates: new Map<string, string>() },
-    { candidates: new Map([...candidates, [join(home, 'absent.png'), entry.sha256!]]) },
     { mimePrefix: 'video/' }, { signal: AbortSignal.abort() }, { allowPath: () => false },
     { provider: { ...provider, backendId: 'different' } },
     { provider: { ...provider, modelId: 'different' } },
@@ -44,10 +43,16 @@ test('pinned cross-modal search never queries on incomplete or mismatched indexe
     assert.deepEqual((await searchMediaByQuery('ocean', { ...options, ...extra })).hits, [])
   }
   assert.equal(searches, 0)
+  // An unindexed sibling in candidates is skipped rather than aborting the whole search.
+  const partial = await searchMediaByQuery('ocean', {
+    ...options,
+    candidates: new Map([...candidates, [join(home, 'absent.png'), entry.sha256!]]),
+  })
+  assert.deepEqual(partial.hits.map(x => x.filePath), [local])
   const { hits } = await searchMediaByQuery('ocean', options)
   assert.deepEqual(hits.map(x => x.filePath), [local])
   assert.ok(Math.abs(hits[0]!.score - 0.8) < 1e-5)
-  assert.equal(searches, 1)
+  assert.equal(searches, 2)
   const global = await searchMediaByQuery('ocean', { provider, topK: 1 })
   assert.equal(global.hits[0]?.filePath, unrelated)
 })

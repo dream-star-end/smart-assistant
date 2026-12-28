@@ -18,7 +18,7 @@
  *    多份草稿可逐份切换审阅,合并确认框列出全部将写入项并标注未查看项。
  * 5. 成功消息不再走 err 通道靠字符串前缀判色;扣费开关换 Switch 原语并在保存失败时回滚。
  */
-import { userFacingError } from "../../lib/userErrorView";
+import { diagnosticErrorText, userFacingError } from "../../lib/userErrorView";
 import {
   Check,
   ChevronRight,
@@ -660,7 +660,7 @@ export function SkillEvalSection({
             </div>
           ) : run.status === "failed" ? (
             <Alert tone="danger" density="compact">
-              {userFacingError(run.error, "本次评测未完成，请稍后重试。")}
+              {diagnosticErrorText(run.error, "本次评测未完成，请稍后重试。")}
             </Alert>
           ) : (
             <EvalResultView run={run} rates={rates} />
@@ -759,7 +759,7 @@ function EvalResultView({ run, rates }: { run: SkillEvalRun; rates: ModelRates |
                     <div key={r.arm} className="mb-2 last:mb-0">
                       <p className="mb-1 font-medium text-fg">{ARM_LABEL[r.arm]}</p>
                       {r.error ? (
-                        <p className="text-danger">{userFacingError(r.error, "该用例未能完成评测。")}</p>
+                        <p className="text-danger">{diagnosticErrorText(r.error, "该用例未能完成评测。")}</p>
                       ) : (
                         <ul className="flex flex-col gap-1">
                           {r.assertions.map((a, i) => (
@@ -1028,7 +1028,7 @@ export function SkillTrainSection({
           <UsageLine usage={run.usage} rates={rates} label={isActive(run) ? "已消耗" : "训练消耗"} />
           {run.status === "failed" && (
             <Alert tone="danger" density="compact">
-              {userFacingError(run.error, "本次训练未完成，请稍后重试。")}
+              {diagnosticErrorText(run.error, "本次训练未完成，请稍后重试。")}
             </Alert>
           )}
           {run.status === "diff_ready" && (

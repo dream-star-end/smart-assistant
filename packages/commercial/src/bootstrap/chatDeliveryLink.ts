@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto'
+import { basename } from 'node:path'
 import { isAssistantPrimarySessionId, normalizeAssistantCanonicalUid } from '@openclaude/protocol'
 import { verifyClientSessionOwnership } from '@openclaude/storage'
 import type { ChatDelivery, DeliveryFile as FileRef } from '../chatApps/mediaStore.js'
@@ -7,7 +8,7 @@ import { UID_RE } from '../configRegistry/specs/helpers.js'
 import { isMediaFilenameAllowed } from '../middleware/mediaSign.js'
 import { MASTER_USER_PREFIX } from '../wechat/userIds.js'
 
-const ttlSeconds = 15 * 60
+const ttlSeconds = 24 * 60 * 60
 type Cache = {
   set(key: string, value: string, mode: 'EX', seconds: number): Promise<unknown>
   get(key: string): Promise<string | null>
@@ -37,19 +38,28 @@ export function validChatPeer(peer: unknown): peer is string {
   )
 }
 
+function isSafeDeliverySubpath(root: string, rel: string): boolean {
+  if (!rel || rel.length > 380 || rel.includes('\\') || rel.includes('..')) return false
+  if (root === 'uploads') return !rel.includes('/') && !rel.startsWith('.') && isMediaFilenameAllowed(rel)
+  const parts = rel.split('/')
+  if (parts.length < 1 || parts.length > 6) return false
+  return parts.every((seg) => !seg.startsWith('.') && isMediaFilenameAllowed(seg))
+}
+
 function cleanFiles(input: unknown): FileRef[] | undefined {
   if (!Array.isArray(input) || !input.length || input.length > 20) return
   const files: FileRef[] = []
   for (const item of input) {
     const path = item?.path
-    const name =
+    const m =
       typeof path === 'string' &&
-      /^\/home\/agent\/\.openclaude\/(?:generated|uploads)\/(.+)$/u.exec(path)?.[1]
+      /^\/home\/agent\/\.openclaude\/(generated|uploads)\/(.+)$/u.exec(path)
+    const root = m ? m[1] : ''
+    const rel = m ? m[2] : ''
     const filename = item?.filename
     if (
-      !name ||
-      name.startsWith('.') ||
-      !isMediaFilenameAllowed(name) ||
+      !rel ||
+      !isSafeDeliverySubpath(root, rel) ||
       !isMediaFilenameAllowed(filename) ||
       !filename.trim() ||
       filename.startsWith('.')
@@ -61,7 +71,8 @@ function cleanFiles(input: unknown): FileRef[] | undefined {
       (typeof version !== 'string' ||
         version.length > 100 ||
         !/^\d+:\d+(?:\.\d+)?:\d+(?:\.\d+)?(?::\d+)?$/.test(version) ||
-        path !== `/home/agent/.openclaude/generated/${filename}`)
+        root !== 'generated' ||
+        basename(rel) !== filename)
     )
       return
     files.push(version === undefined ? { path, filename } : { path, filename, version })

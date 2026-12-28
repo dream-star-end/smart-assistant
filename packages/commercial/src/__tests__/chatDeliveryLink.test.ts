@@ -20,7 +20,7 @@ function setup() {
     },
     async set(key: string, value: string, mode: string, seconds: number) {
       assert.equal(mode, 'EX')
-      assert.equal(seconds, 900)
+      assert.equal(seconds, 86_400)
       entries.set(key, value)
       return 'OK'
     },
@@ -46,19 +46,20 @@ test('opaque chat link: private owner lookup, minimal metadata, revalidate on ev
   assert.notEqual(await issue(input), url.href)
   const view = await readChatDelivery(redis, '123', id, owner)
   assert.deepEqual(view?.files, files)
-  assert.ok(view && view.expiresInMs > 0 && view.expiresInMs <= 900_000)
+  assert.ok(view && view.expiresInMs > 0 && view.expiresInMs <= 86_400_000)
   assert.equal(await readChatDelivery(redis, '234', id, async () => 'owner'), undefined)
   assert.equal(await readChatDelivery(redis, input.uid, id, async () => 'not_found'), undefined)
   assert.equal(await readChatDelivery(redis, input.uid, id, async () => 'forbidden'), undefined)
 })
 
-test('only valid, owner-scoped files can be issued or read; reject traversal and expired entries', async () => {
+test('only valid, owner-scoped files can be issued or read; allow safe generated subdirs and reject traversal/expired entries', async () => {
   const { redis, entries, issue } = setup()
   const bad = [
     '/home/agent/.openclaude/workspace/secret.txt',
     '/home/agent/.openclaude/uploads/.private',
+    '/home/agent/.openclaude/uploads/sub/a.txt',
     '/home/agent/.openclaude/generated/../other',
-    '/home/agent/.openclaude/generated/sub/a.txt',
+    '/home/agent/.openclaude/generated/.hidden/a.txt',
     '/home/agent/.openclaude/generated/a\\b',
     '/home/agent/.openclaude/generated/a\nb',
     'https://other.example/download',
@@ -70,6 +71,12 @@ test('only valid, owner-scoped files can be issued or read; reject traversal and
   assert.equal(await issue({ ...input, uid: '234' }), undefined)
   assert.equal(await issue({ ...input, peer: 'im../../test' }), undefined)
   assert.equal(entries.size, 0)
+  const nestedUrl = await issue({
+    ...input,
+    files: [{ path: '/home/agent/.openclaude/generated/studio/sub/a.txt', filename: 'a.txt' }],
+  })
+  assert.ok(nestedUrl)
+  entries.clear()
   const id = new URL((await issue(input))!).searchParams.get('delivery')!
   const key = [...entries.keys()][0]!
   entries.set(key, JSON.stringify({ peer, files, expiresAt: Date.now() - 1 }))

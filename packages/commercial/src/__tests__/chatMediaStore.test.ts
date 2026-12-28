@@ -205,7 +205,7 @@ test('Uploads refuse a directory symlink and never follow a symlink at the desti
   assert.deepEqual(await readdir(loc.uploads), [basename(dest)])
 })
 
-test('Only current-turn top-level generated files may be read, never uploads, stale files or mismatched paths', async (t) => {
+test('Owner generated files (including prior turns and safe subdirs) may be read; never uploads, hidden paths or traversal', async (t) => {
   const { loc, store } = await fixture(t)
   for (const dir of [loc.generated, loc.uploads]) {
     await mkdir(dir)
@@ -214,19 +214,32 @@ test('Only current-turn top-level generated files may be read, never uploads, st
   const output = join(loc.generated, report)
   const old = new Date(since - 60_000)
   await utimes(output, old, old)
-  await assert.rejects(store.open('42', generated(), since))
-  const now = new Date(since + 1000)
-  await utimes(output, now, now)
   assert.deepEqual(await store.open('42', generated(), since), {
     filename: report,
     kind: 'file',
     mimeType: 'application/pdf',
     content: pdf,
   })
+  await mkdir(join(loc.generated, 'studio'), { recursive: true })
+  await writeFile(join(loc.generated, 'studio', 'clip.pdf'), pdf)
+  assert.deepEqual(
+    await store.open(
+      '42',
+      { filename: 'clip.pdf', path: '/home/agent/.openclaude/generated/studio/clip.pdf' },
+      since,
+    ),
+    {
+      filename: 'clip.pdf',
+      kind: 'file',
+      mimeType: 'application/pdf',
+      content: pdf,
+    },
+  )
   const file = generated()
   await writeFile(join(loc.generated, '.hidden.pdf'), pdf)
   for (const invalid of [
     generated('.hidden.pdf'),
+    { filename: 'a.pdf', path: '/home/agent/.openclaude/generated/.hidden/a.pdf' },
     { ...file, path: file.path.replace('/generated/', '/uploads/') },
     { ...file, filename: 'other.pdf' },
     generated(`../uploads/${report}`),
@@ -235,16 +248,20 @@ test('Only current-turn top-level generated files may be read, never uploads, st
   await assert.rejects(store.open('42', file, Number.NaN))
 })
 
-test('Large or non-native files permit owner retrieval only after proving freshness and location', async (t) => {
+test('Large or non-native files permit owner retrieval including prior generated files while guarding post-completion tampering', async (t) => {
   const { loc, store } = await fixture(t)
   await mkdir(loc.generated)
   const file = generated('原稿.psd')
   const path = join(loc.generated, file.filename)
   await writeFile(path, 'test')
+  const st = await lstat(path)
+  const done = Math.ceil(Math.max(st.mtimeMs, st.ctimeMs))
   await assert.rejects(store.open('42', file, since), LinkOnly)
   const old = new Date(since - 60000)
   await utimes(path, old, old)
-  await assert.rejects(store.open('42', file, since), (e) => !(e instanceof LinkOnly))
+  await assert.rejects(store.open('42', file, since), LinkOnly)
+  await utimes(path, new Date(done + 60_000), new Date(done + 60_000))
+  await assert.rejects(store.open('42', file, since, false, done), (e) => !(e instanceof LinkOnly))
 })
 
 test('Only genuine generated raster images may be sent as images', async (t) => {
@@ -261,7 +278,7 @@ test('Only genuine generated raster images may be sent as images', async (t) => 
   assert.deepEqual(media.content, png)
 })
 
-test('Generated directory, soft link and hard link aliases are not delivery targets', async (t) => {
+test('Generated directory and file symlinks are rejected while same-volume hardlinks are allowed', async (t) => {
   const { loc, store } = await fixture(t)
   await mkdir(loc.uploads)
   const original = join(loc.uploads, report)
@@ -273,7 +290,26 @@ test('Generated directory, soft link and hard link aliases are not delivery targ
   await symlink(original, join(loc.generated, report))
   await assert.rejects(store.open('42', generated(), since))
   await link(original, join(loc.generated, 'linked.pdf'))
-  await assert.rejects(store.open('42', generated('linked.pdf'), since))
+  const linked = await store.open('42', generated('linked.pdf'), since)
+  assert.deepEqual(linked.content, pdf)
+})
+
+test('Common code, config, audio and archive uploads are accepted while NUL binaries are rejected', async (t) => {
+  const { store } = await fixture(t)
+  for (const [filename, bytes, kind] of [
+    ['script.py', Buffer.from('print("hello")\n'), 'file'],
+    ['index.ts', Buffer.from('export const ok = true\n'), 'file'],
+    ['config.yaml', Buffer.from('port: 8080\n'), 'file'],
+    ['track.flac', Buffer.from('fLaC\x00\x00\x00\x22'), 'audio'],
+    ['pack.7z', Buffer.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04]), 'file'],
+  ] as const) {
+    const ref = await store.save('42', item(filename), bytes, stop)
+    assert.equal(ref.kind, kind, filename)
+  }
+  await assert.rejects(
+    store.save('42', item('fake.py'), Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x00, 0x01]), stop),
+    UnrecognizedMedia,
+  )
 })
 
 test('Remote accounting fails closed on partial/invalid usage and counts duplicate uploads only once', async (t) => {
@@ -310,7 +346,7 @@ test('Remote accounting fails closed on partial/invalid usage and counts duplica
   assert.deepEqual(await readdir(root), [])
 })
 
-test('Remote generated files must be listed and fresh before any pull; no local fallback', async (t) => {
+test('Remote generated files must be listed and verified before any pull; prior files allowed unless modified after completion', async (t) => {
   const { root, remote } = await fixture(t)
   const files: { name: string; size: number; mtimeMs: number }[] = []
   const pulls: string[] = []
@@ -329,14 +365,17 @@ test('Remote generated files must be listed and fresh before any pull; no local 
   await assert.rejects(store.open('42', generated(), since))
   const entry = { name: report, size: pdf.length, mtimeMs: since - 60_000 }
   files.push(entry)
-  await assert.rejects(store.open('42', generated(), since))
+  assert.deepEqual((await store.open('42', generated(), since)).content, pdf)
+  assert.deepEqual(pulls, [join(remote.generated, report)])
+  entry.mtimeMs = since + 120_000
+  await assert.rejects(store.open('42', generated(), since, false, since + 10_000))
   entry.mtimeMs = since + 1000
   entry.size = mediaBudget + 1
   await assert.rejects(store.open('42', generated(), since))
-  assert.deepEqual(pulls, [])
+  assert.equal(pulls.length, 1)
   entry.size = pdf.length
   assert.deepEqual((await store.open('42', generated(), since)).content, pdf)
-  assert.deepEqual(pulls, [join(remote.generated, report)])
+  assert.equal(pulls.length, 2)
   entry.size++
   await assert.rejects(store.open('42', generated(), since), /changed/)
   assert.deepEqual(await readdir(root), [])

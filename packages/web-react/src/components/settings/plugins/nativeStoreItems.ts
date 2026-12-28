@@ -49,8 +49,15 @@ export function installablePlugin(p: CodexNativePlugin): boolean {
     && typeof p.version === "string" && !!p.version.trim();
 }
 
+export function discoverableSkillMcpPlugin(p: CodexNativePlugin): boolean {
+  return p.hasSkills === true && p.hasMcp === true
+    && typeof p.version === "string" && !!p.version.trim()
+    && (p.blocked === null || p.blocked.includes("MCP"));
+}
+
 function project(p: CodexNativePlugin): NativeStoreItem {
   const supported = installablePlugin(p);
+  const mcpReview = !p.installed && !supported && discoverableSkillMcpPlugin(p);
   const key = `native:${p.name}`;
   const [title, description, ...tags] = listings.get(p.name) ?? [p.title || p.name, p.description || p.title];
   // Avoid inheriting a connector's brand, permissions or example commands on slug collision.
@@ -82,7 +89,9 @@ function project(p: CodexNativePlugin): NativeStoreItem {
     canConnect: !p.installed && supported,
     canToggle: p.installed && (supported || p.enabled),
     broken: false,
-    statusLabel: !p.installed ? "可安装" : !supported ? "仅可管理" : p.enabled ? "已启用" : "已停用",
+    statusLabel: !p.installed
+      ? supported ? "可安装" : mcpReview ? "含 MCP" : "不可安装"
+      : !supported ? "仅可管理" : p.enabled ? "已启用" : "已停用",
     statusTone: !supported ? "warning" : p.installed && p.enabled ? "success" : "neutral",
     sourceKind: "store",
   };
@@ -102,7 +111,7 @@ export function mergePluginStoreItems(
   const items = [
     ...existing.filter((it) => it.connected || it.canConnect || it.installing ||
       !it.enablementKnown || (!it.enabled && it.canToggle)),
-    ...plugins.filter((p) => p.installed || installablePlugin(p)).map(project),
+    ...plugins.filter((p) => p.installed || installablePlugin(p) || discoverableSkillMcpPlugin(p)).map(project),
   ];
   // Existing installations win even when listed after an uninstalled equivalent.
   const claimed = new Set(items.filter((it) => it.connected || it.installing).flatMap(aliases));

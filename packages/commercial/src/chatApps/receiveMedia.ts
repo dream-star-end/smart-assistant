@@ -105,6 +105,7 @@ export async function receiveBatch(
   guard: TurnGuard,
   services?: MediaServices,
   remaining = mediaBudget,
+  transcribeText?: string,
 ): Promise<Material | undefined> {
   const slots: InboundSlot[] = []
   const notes: string[] = []
@@ -119,10 +120,11 @@ export async function receiveBatch(
     if (!parent) notes.push('未能读取引用内容，请直接转发原文或附件')
   }
   const text = m.text.trim()
+  const speechCommandText = transcribeText ?? text
   const directCount = m.media?.length ?? 0
   const count = Math.min(5, queue.length)
   if (queue.length > count) notes.push('每条最多接收5个附件，其余请分开发送')
-  const needAudio = mentionsTranscription(text)
+  const needAudio = mentionsTranscription(speechCommandText)
   const audio = new Map<InboundSlot, Buffer>()
   for (let i = 0; i < count; i++) {
     if (!(await guard.current())) return
@@ -170,7 +172,7 @@ export async function receiveBatch(
     (slot) =>
       slot.ref?.kind === 'audio' || (!slot.ref && (slot.kind === 'file' || slot.kind === 'voice')),
   )
-  const { allowed, unclear } = speechRequest(text, possible)
+  const { allowed, unclear } = speechRequest(speechCommandText, possible)
   for (const [slot, bytes] of audio) {
     if (!allowed.has(slot) || slot.transcript) continue
     slot.authorized = true

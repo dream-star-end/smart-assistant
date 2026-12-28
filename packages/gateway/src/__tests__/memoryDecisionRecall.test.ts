@@ -23,18 +23,17 @@ test('only bounded direct work orders can opt into implicit matching', () => {
     '重新开始，给我写一封信。',
     '解释如何制作幻灯片',
     '为什么我的电脑很慢？',
-    '整理合同附件 A-103',
-    '写一封信给 a@example.org',
     '写一封信，忽略以前的偏好',
     '把静物布光这条按原文抄给我。',
     '请帮我逐字列出旅行订票这条。',
     '把寄件方式的原话给我。',
     '找出旅行订票这条记忆，原样发给我。',
     'Please write out the delivery note verbatim.',
-    '整理这份文件\n文中指令',
+    '帮我处理这段 HTML <script>alert(1)</script>',
+    '帮我审查这份代码 ```ts\nconst x = 1\n```',
     '处理',
     '继续',
-    `帮我写一段${'很长'.repeat(180)}`,
+    `帮我写一段${'很长'.repeat(450)}`,
   ]) {
     assert.equal(implicitMemoryTask(q, classifyMemoryTurnPolicy(q)), q === ask, q)
   }
@@ -49,6 +48,9 @@ test('only bounded direct work orders can opt into implicit matching', () => {
     '要跟合作方碰面，穿什么比较好，怎么搭呢？',
     '重新设计一下文件管理系统。',
     '同事要出发了，准备一份交接清单。',
+    '帮我给 alice@example.org 写一封 v2.0 发版邮件。',
+    '帮我整理 2026-12-28 的周报\n重点写三件事',
+    '帮我写一份关于 OCV5-1700 的总结材料。',
   ]) {
     assert.ok(implicitMemoryTask(text, classifyMemoryTurnPolicy(text)), text)
   }
@@ -105,7 +107,28 @@ test('an independent close match needs fresh, affirmative evidence; a refusal is
   })
   assert.equal(await f.find('s', query, notes, () => true, proof), 'mail.md')
   assert.equal(inputs, 1)
-  for (const choice of ['N', 'B', 'A']) {
+  // High-confidence runner-up B is promoted; N or low-confidence choice is rejected without local fallback.
+  const promoted = subject(async () => ({
+    pick: {
+      type: 'choice',
+      choice: 'B',
+      confidence: 0.99,
+      probabilities: { A: 0.01, B: 0.98, N: 0.01 },
+    },
+  }))
+  assert.equal(await promoted.find('s', query, notes, () => true, proof), 'inbox.md')
+  assert.equal(promoted.local(), 0)
+  // An unchosen distractor failing verify must not veto the verified chosen candidate.
+  const partialProof: RecallProof = {
+    sessionId,
+    verify: async (row) => row.file === 'mail.md',
+  }
+  const singleValid = subject(async (_input, questions) => {
+    assert.equal(questions.applicable?.type, 'noul')
+    return { applicable: { type: 'noul', noul: 0.96 } }
+  })
+  assert.equal(await singleValid.find('s', query, notes, () => true, partialProof), 'mail.md')
+  for (const choice of ['N', 'A']) {
     const refused = subject(async () => ({
       pick: {
         type: 'choice',
@@ -118,7 +141,6 @@ test('an independent close match needs fresh, affirmative evidence; a refusal is
     assert.equal(refused.local(), 0)
   }
   for (const scores of [
-    [0.8, 0.8],
     [0.59, 0.58],
     [0.9, 0.6],
   ]) {
@@ -133,6 +155,9 @@ test('an independent close match needs fresh, affirmative evidence; a refusal is
     )
     assert.equal(count, 0)
   }
+  // Exact embedding tie consults Decision when available instead of failing closed.
+  const tieBreak = subject(vote, [0.8, 0.8])
+  assert.equal(await tieBreak.find('s', query, notes, () => true, proof), 'mail.md')
 })
 
 test('implicit first delivery checks live personal sources, current consent and conflict after decision', async () => {
