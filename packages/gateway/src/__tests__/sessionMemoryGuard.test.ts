@@ -101,6 +101,7 @@ function makeHost(opts: {
     _preheatInFlight: preheatInFlight,
     _promptQueueHolds: (s: AgentSession) => Boolean(opts.promptQueueHeldKeys?.has(s.sessionKey)),
     _flushTailFolding: async () => {},
+    flushSessionTailFolding: async () => {},
     _getRepoSnapshot: () => null,
     _remoteTargetController: undefined,
     _runtimeRecycleDrainTimer: null,

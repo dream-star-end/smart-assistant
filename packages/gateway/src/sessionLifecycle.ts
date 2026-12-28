@@ -95,6 +95,7 @@ export interface SessionLifecycleHost {
   capsuleRuntime?: SessionManager['capsuleRuntime']
   _enterSessionCreateGate?: SessionManager['_enterSessionCreateGate']
   _flushTailFolding: SessionManager['_flushTailFolding']
+  flushSessionTailFolding: SessionManager['flushSessionTailFolding']
   _forgetResumeEntry?: SessionManager['_forgetResumeEntry']
   _getRepoSnapshot: SessionManager['_getRepoSnapshot']
   _maxResidentRunners?: number
@@ -751,42 +752,32 @@ export async function shutdownAll(this: SessionLifecycleHost, handoff?: 'verifie
   // (runner.shutdown() sets shuttingDown=true so the exit handler won't call _saveResumeMap)
   this._saveResumeMap(local ? handoff : undefined)
   await this._resumeMapWrite
-  // Medium#G1:shutdown 前先把所有 live sessionKey 通知一次 ring 清理,防止
-  // 进程退出前最后一刻的 WS 重连拿到下一轮无主的 frame。
-  const keysToClear = [...this.sessions.keys()]
-  // 收集所有 remote session 的 mux 句柄,用于 shutdown 后统一 release,
-  // 避免 mux 泄漏跨进程(systemd 重启 tmpfs 清干净是最后兜底,但 release
-  // 在自 process 内做,是正路)。
-  const muxReleases: Array<() => Promise<void>> = []
-  for (const s of this.sessions.values()) {
+  // A missing relay socket is not proof of a stopped writer. Never let a
+  // rejected (or synchronously throwing) runner open the shared sink barrier
+  // while a sibling is still stopping. Keep the exact session identities.
+  const batch = [...this.sessions.values()]
+  const stops = await Promise.allSettled(batch.map(async s => {
+    this.markPlannedServiceRestart(s)
+    await s.runner.shutdown()
+  }))
+  const stopped = batch.filter((_, i) => stops[i]?.status === 'fulfilled')
+  await Promise.allSettled(stopped.map(async s => {
     if (s.executionTarget.kind === 'remote' && s.userId) {
-      const uid = s.userId
-      const key = s.sessionKey
-      const hostId = s.executionTarget.hostId
-      muxReleases.push(
-        () =>
-          this._remoteTargetController?.releaseMux(key, uid, hostId).catch(() => {}) ??
-          Promise.resolve(),
-      )
+      await this._remoteTargetController?.releaseMux(s.sessionKey, s.userId, s.executionTarget.hostId)
     }
-  }
-  await Promise.all(
-    [...this.sessions.values()].map((s) => {
-      this.markPlannedServiceRestart(s)
-      return s.runner.shutdown()
-    }),
-  )
-  await Promise.all(muxReleases.map((fn) => fn()))
-  // A1:底座已全部停产出,flush 各 session 折叠 tail 的 pending(其持久化随后被
-  // awaitPendingPersistence 一并排空)。
-  await Promise.all([...this.sessions.values()].map((s) => this._flushTailFolding(s)))
+  }))
+  // Flush pending tails even on an unconfirmed lane, but only destroy
+  // folding state on confirmed stops. Observe all failures after persistence.
+  const tails = await Promise.allSettled(batch.map(async (s, i) =>
+    stops[i]?.status === 'fulfilled' ? this._flushTailFolding(s) : this.flushSessionTailFolding(s),
+  ))
   // B7: Consistent stopped-runner boundary capsule export for planned shutdown.
   if (this.capsuleRuntime?.isEnabled) {
     const started = Date.now()
     // Boot pre-warming constructs adapters for old web chats without ever
     // starting the CLI. Their only head is already in the persisted resume
     // map. Never infer that from isRunning (false for ALL stopped writers).
-    const pending = [...this.sessions.values()].filter(s => !local || !untouchedImageSession(s))
+    const pending = stopped.filter(s => !local || !untouchedImageSession(s))
     const width = capsuleLimits.resolve(shutdownExports)
     for (let i = 0; i < pending.length; i += width) {
       if (i > 0) await new Promise<void>(resolve => setImmediate(resolve))
@@ -801,7 +792,8 @@ export async function shutdownAll(this: SessionLifecycleHost, handoff?: 'verifie
       ))
     }
     log.info('shutdown capsule drain complete', {
-      verifiedLocalImage: local, untouched: this.sessions.size - pending.length,
+      verifiedLocalImage: local, untouched: stopped.length - pending.length,
+      unconfirmed: batch.length - stopped.length,
       candidates: pending.length, elapsedMs: Date.now() - started,
     })
   }
@@ -812,15 +804,18 @@ export async function shutdownAll(this: SessionLifecycleHost, handoff?: 'verifie
   // to the legacy local SQLite path that's permanently empty in v3.
   await this.awaitPendingPersistence()
   await engineFailureJournal.drain()
-  this.sessions.clear()
-  // Phase 5:整体清空时同步清反查索引。
-  this._sessionIdToKey.clear()
-  for (const k of keysToClear) {
+  for (const s of stopped) {
+    const k = s.sessionKey
+    if (this.sessions.get(k) !== s) continue
+    this.sessions.delete(k)
+    if (this._sessionIdToKey.get(s.peerId) === k) this._sessionIdToKey.delete(s.peerId)
     clearSessionAutoCompactState(k)
     try {
       this.onSessionDestroyed?.(k)
     } catch {}
   }
+  const failure = stops.find(r => r.status === 'rejected') ?? tails.find(r => r.status === 'rejected')
+  if (failure?.status === 'rejected') throw failure.reason
 }
 
 /** Destroy a single session: kill subprocess + remove from map + clear resume mapping.

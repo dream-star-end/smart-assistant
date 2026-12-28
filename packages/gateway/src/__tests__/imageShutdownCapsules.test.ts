@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, test } from 'node:test'
 import type { GatewayLifecycleHost } from '../gatewayLifecycle.js'
+import type { AgentSession } from '../sessionTypes.js'
 
 // Isolate storage before loading the real session manager and shutdown path.
 const root = mkdtempSync(join(tmpdir(), 'image-capsules-'))
@@ -168,3 +169,68 @@ test('an earlier failed normal write is retried and drained even at local retire
   await sm.awaitResumeMapFlush()
   assert.equal((await authorityStore.getPointer('c:3', 'retry'))?.nativeSessionId, id)
 })
+
+for (const failure of ['relay-rejection', 'sync-throw'] as const) {
+  test(`shutdown isolates ${failure} without certifying an unconfirmed writer`, async () => {
+    const sm = new SessionManager({} as never)
+    const exported: string[] = []
+    const released: string[] = []
+    const destroyed: string[] = []
+    sm.onSessionDestroyed = key => { destroyed.push(key) }
+    sm.setRemoteTargetController({
+      async acquireMux() { throw new Error('unexpected acquire') },
+      async releaseMux(key) { released.push(key) },
+    })
+    sm.capsuleRuntime = {
+      isEnabled: true,
+      hasPendingRestore: () => false,
+      async tryWarmCapsuleRestoreForSession() { return { status: 'not_applicable' } },
+      async exportSessionCapsuleForBoundary({ sessionKey }) { exported.push(sessionKey); return true },
+    }
+    let ready = false
+    let release!: () => void
+    const slowStop = new Promise<void>(resolve => { release = resolve })
+    const error = new Error('connect ENOENT fixture/relay.sock')
+    const add = (key: string, index: number, shutdown: () => Promise<void>): AgentSession => {
+      const id = 'aaaaaaaa-aaaa-4aaa-8aaa-00000000009' + index
+      writeFileSync(join(projects, id + '.jsonl'), '{"fixture":true}\n')
+      const session = {
+        sessionKey: key, peerId: key, userId: 'c:3', channel: 'webchat', providerTag: 'ccb',
+        ccbSessionId: id, turns: 1, executionTarget: { kind: 'remote', hostId: 'fixture' },
+        runner: { shutdown }, _tailFoldStreams: new Map(),
+      } as unknown as AgentSession
+      sm.sessions.set(key, session)
+      return session
+    }
+    const broken = add('broken', 1, () => {
+      if (ready) return Promise.resolve()
+      if (failure === 'sync-throw') throw error
+      return Promise.reject(error)
+    })
+    let stopped = false
+    const healthy = add('healthy', 2, async () => { await slowStop; stopped = true })
+    let drained = false
+    const wait = sm.awaitPendingPersistence.bind(sm)
+    sm.awaitPendingPersistence = async () => { await wait(); drained = true }
+    let settled = false
+    const closing = assert.rejects(sm.shutdownAll().finally(() => { settled = true }), error)
+    await (sm as unknown as { _resumeMapWrite: Promise<void> })._resumeMapWrite
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const premature = settled
+    release()
+    await closing
+    assert.equal(premature, false, 'must wait for sibling stop')
+    assert.ok(stopped && drained)
+    assert.deepEqual(exported, ['healthy'])
+    assert.deepEqual(released, ['healthy'])
+    assert.deepEqual(destroyed, ['healthy'])
+    assert.equal(healthy._tailFoldStreams, undefined)
+    assert.ok(broken._tailFoldStreams, 'unknown writer keeps its live tail state')
+    assert.equal(sm.sessions.get('broken'), broken)
+    ready = true
+    await sm.shutdownAll()
+    assert.equal(sm.sessions.size, 0)
+    assert.deepEqual(exported, ['healthy', 'broken'])
+    assert.deepEqual(released, ['healthy', 'broken'])
+  })
+}
