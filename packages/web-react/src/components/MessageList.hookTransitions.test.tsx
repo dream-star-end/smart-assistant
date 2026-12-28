@@ -30,6 +30,31 @@ const common = {
 };
 
 describe("MessageList preserves hooks across production mount branches", () => {
+  test("a streamed answer keeps its open code and mounted DOM when the matching history row arrives", () => {
+    const text = "```js\n" + "const x = 1;\n".repeat(45) + "```";
+    const answer: ChatMessage = {
+      id: "reply", _clientMessageId: rows[0]!.id, role: "assistant", _source: "local", text, ts: 2,
+    };
+    const scroller = document.createElement("div");
+    const view = (m: ChatMessage, sending = false) =>
+      <MessageList {...common} sessionId="s1" messages={[...rows, m]} sending={sending} scrollParent={scroller} />;
+    const { container, rerender } = render(view(answer, true));
+    const keyword = container.querySelector("pre .hljs-keyword");
+    expect(keyword).toHaveTextContent("const");
+    rerender(view(answer));
+    expect(screen.getByLabelText("收起代码块")).toBeInTheDocument();
+    const saved: ChatMessage = { ...answer, _source: "server", _timelineRecord: true, _timelineUnitKey: "unit:1" };
+    rerender(view(saved));
+    const row = container.querySelector('[data-chat-virtual-key="unit:1"]');
+    expect(row).toBeInTheDocument();
+    expect(row?.querySelector("pre .hljs-keyword")).toBe(keyword);
+    expect(screen.getByLabelText("收起代码块")).toBeInTheDocument();
+    rerender(view({ ...saved, ts: 3 }));
+    expect(container.querySelector("pre .hljs-keyword")).toBe(keyword);
+    rerender(view({ ...saved, _timelineUnitKey: "unit:2" }));
+    expect(container.querySelector("pre .hljs-keyword")).not.toBe(keyword);
+  });
+
   test("callback-ref first commit binds null to the real scroll element", () => {
     function CallbackRefMount() {
       const [scrollParent, setScrollParent] = useState<HTMLDivElement | null>(null);

@@ -181,6 +181,8 @@ function useMessageListSessionCore(props: MessageListProps) {
 
   return {
     messages, disclosureValues, disclosureVersion, setDisclosure, pagingGeneration,
+    answerScope: sessionId && !props.readOnly && !props.messageFrame
+      ? JSON.stringify([sessionId, historyGeneration]) : undefined,
     processPaging, showScrollToBottom, setShowScrollToBottom, ...geometry,
   };
 }
@@ -380,6 +382,7 @@ function TimelineScrollViewport({
         <div aria-hidden data-testid="timeline-paint-spacer-top" style={{ height: paintWindow.topSpacerPx }} />
       ) : null}
       <PaintedTimelineRows
+        answerScope={core.answerScope}
         paintedItems={paintWindow.paintedItems}
         visibleItemsLength={paintWindow.visibleItems.length}
         paintStart={paintWindow.paintStart}
