@@ -85,6 +85,58 @@ test('invalid and non-owned targets never resolve a dispatch or accept Stop', as
   assert.equal(reads, 0)
 })
 
+test('backend ownership and soft deletion fence both task reads and Stop, including races', async () => {
+  for (const revoked of ['not_found', 'forbidden'] as const) {
+    let owner = false
+    let reads = 0
+    const tasks = createChatTasks(ctx, {
+      verify: async (id, user) => {
+        assert.deepEqual([id, user], [target.peer, 'c:7'])
+        return owner ? 'owner' : revoked
+      },
+      load: async () => {
+        owner = false
+        reads++
+        return reads === 1 ? { ...finished, body: file } : { status: 'accepted' }
+      },
+      admit: async () => assert.fail('revoked session must not receive controls'),
+      pool: () => assert.fail('revoked session must not reach the writer'),
+    })
+    const stop = () => tasks.stop({ ...target, current: async () => true })
+    assert.deepEqual(await tasks.read(target), { state: 'unknown' })
+    assert.equal(await stop(), false)
+    assert.equal(reads, 0)
+    owner = true
+    assert.deepEqual(await tasks.read(target), { state: 'unknown' })
+    owner = true
+    assert.equal(await stop(), false)
+    assert.equal(reads, 2)
+  }
+})
+
+test('a session deleted while loading the final tape cannot disclose even a result link', async () => {
+  let deleted = false
+  const tasks = createChatTasks(ctx, {
+    verify: async () => (deleted ? 'not_found' : 'owner'),
+    load: async () => finished,
+    payload: async () => {
+      deleted = true
+      const payload = Buffer.from(JSON.stringify({ id: 'a', role: 'assistant', text: file }))
+      return {
+        payload,
+        totalBytes: payload.length,
+        offset: 0,
+        msgId: 'a',
+        role: 'assistant',
+        contentSha256: 'content',
+        tapeSha256: 'sha',
+      }
+    },
+  })
+  assert.deepEqual(await tasks.read(target), { state: 'unknown' })
+  assert.equal(deleted, true)
+})
+
 test('only explicit direct messages receive trusted, non-identifying session links', async () => {
   const deps = { verify, load: async () => ({ status: 'accepted' }) }
   const tasks = createChatTasks(ctx, deps)
@@ -107,7 +159,9 @@ test('query only one matching root attempt and reject ambiguous results', async 
       query: async (sql: string, values: unknown[]) => {
         assert.deepEqual(values, ['7', target.peer, target.message, 'c:7'])
         for (const clause of [
-          'cs.deleted_at IS NULL',
+          'd.user_id=$1::bigint AND d.session_id=$2 AND d.client_message_id=$3',
+          't.session_id=d.session_id AND t.user_id=$4',
+          'r.session_id=t.session_id AND r.user_id=t.user_id',
           't.agent_id=d.agent_id',
           't.dispatch_id=d.dispatch_id',
           't.attempt_no=d.attempt_no',

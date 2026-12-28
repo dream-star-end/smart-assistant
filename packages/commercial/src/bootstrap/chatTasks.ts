@@ -45,9 +45,8 @@ async function loadTask(
           AND (t.visible_head->>'truncated') IS DISTINCT FROM 'true'
         THEN LEFT(t.visible_head->>'text',64000) END AS body
      FROM turn_dispatches d
-     JOIN client_sessions cs ON cs.id=d.session_id AND cs.user_id=$4 AND cs.deleted_at IS NULL
      LEFT JOIN client_session_turn_tapes t
-       ON t.session_id=d.session_id AND t.user_id=cs.user_id AND t.agent_id=d.agent_id
+       ON t.session_id=d.session_id AND t.user_id=$4 AND t.agent_id=d.agent_id
       AND t.client_message_id=d.client_message_id AND t.dispatch_id=d.dispatch_id
       AND t.attempt_no=d.attempt_no AND t.status='completed'
       AND (t.visible_at IS NOT NULL OR t.finalized_at IS NOT NULL)
@@ -137,6 +136,15 @@ export function createChatTasks(
       if (!(await owns(target))) return { state: 'unknown' }
       const row = await load(target)
       const result: ChatTaskResult = { state: describe(row) }
+      const answer =
+        row && result.state === 'completed'
+          ? await finalText(target, row, deps.payload ?? readTapeRecordPayload).catch(
+              () => undefined,
+            )
+          : undefined
+      // Only the session backend can decide ownership and soft deletion.
+      // Recheck after all async reads, before exposing status, URL or files.
+      if (!(await owns(target))) return { state: 'unknown' }
       // The Web router uses the assistant prefix to open the signed-in
       // owner's primary conversation. Never put an account ID in the link.
       if (base && target.group === false) {
@@ -145,9 +153,6 @@ export function createChatTasks(
       if (!row || result.state !== 'completed') return result
       const ended = row.ended?.getTime()
       if (ended && Number.isSafeInteger(ended) && ended > 0) result.completedAt = ended
-      const answer = await finalText(target, row, deps.payload ?? readTapeRecordPayload).catch(
-        () => undefined,
-      )
       if (!answer) return result
       const visible = visibleText(answer, true)
       if (visible.startsWith('[error]')) return { ...result, state: 'failed' }
@@ -160,7 +165,8 @@ export function createChatTasks(
       const frame = pairedStopFrame(target.uid, target.peer, target.message)
       if (!frame || !(await target.current()) || !(await owns(target))) return false
       const state = describe(await load(target))
-      if ((state !== 'running' && state !== 'approval') || !(await target.current())) return false
+      if (state !== 'running' && state !== 'approval') return false
+      if (!(await owns(target)) || !(await target.current())) return false
       const userId = BigInt(target.uid)
       const accepted = await (deps.admit ?? admitDurableControl)(pool(), {
         controlId: frame.controlId,
