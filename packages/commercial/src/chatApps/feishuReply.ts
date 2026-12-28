@@ -1,8 +1,43 @@
+import { createHash } from 'node:crypto'
 import { InvalidBot, requestChatJson } from '../transport/chatApi.js'
-import type { Channel } from './protocol.js'
+import { feishuMediaApi } from '../transport/feishuMedia.js'
+import { type Channel, MediaTooLarge, type OutboundMedia } from './protocol.js'
 
 const api = 'https://open.feishu.cn/open-apis'
 const messages = `${api}/im/v1/messages`
+
+// Feishu native messages require OPUS audio or MP4 video. Deliver other
+// audio/video as ordinary files without transcoding or changing their bytes.
+function uploadSpec(file: OutboundMedia) {
+  const ext = file.filename.split('.').pop()?.toLowerCase() ?? ''
+  if (file.kind === 'image' && /^(jpe?g|png|webp|gif|bmp|ico|tiff|heic)$/.test(ext))
+    return { type: 'image', field: 'image' }
+  if (
+    file.kind === 'voice' &&
+    (ext === 'opus' || (ext === 'ogg' && file.content.subarray(0, 64).includes('OpusHead')))
+  )
+    return { type: 'audio', field: 'opus' }
+  if (file.kind === 'video' && ext === 'mp4') return { type: 'media', field: 'mp4' }
+  return { type: 'file', field: /^(pdf|doc|xls|ppt)$/.test(ext) ? ext : 'stream' }
+}
+
+function mediaForm(file: OutboundMedia) {
+  const { type, field } = uploadSpec(file)
+  const image = type === 'image'
+  if (file.content.length > (image ? 10 : 30) * 1024 * 1024) throw new MediaTooLarge()
+  if (!file.content.length || !file.filename || /[\p{Cc}/\\]/u.test(file.filename))
+    throw new Error('Invalid Feishu file')
+
+  const form = new FormData()
+  if (image) form.set('image_type', 'message')
+  else {
+    form.set('file_type', field)
+    form.set('file_name', file.filename)
+  }
+  const blob = new Blob([new Uint8Array(file.content)], { type: file.mimeType })
+  form.set(image ? 'image' : 'file', blob, file.filename)
+  return { type, image, form }
+}
 
 // Per connection: don't request a tenant token for every preview or share it across bindings.
 export function feishuSender(c: Pick<Channel, 'bot' | 'signal'>) {
@@ -76,7 +111,31 @@ export function feishuSender(c: Pick<Channel, 'bot' | 'signal'>) {
       cardId = data.message_id
     }
 
-    return { reply, stream }
+    async function sendMedia(file: OutboundMedia, stop: AbortSignal) {
+      const signal = AbortSignal.any([stop, c.signal, AbortSignal.timeout(30_000)])
+      signal.throwIfAborted()
+      const { type, image, form } = mediaForm(file)
+      const access = await token(signal)
+      try {
+        const key = await feishuMediaApi(access, signal).upload(form, image)
+        signal.throwIfAborted()
+        // Stable across a retry of the same result after an ambiguous ACK.
+        const uuid = createHash('sha256')
+          .update(JSON.stringify([incoming, file.filename]))
+          .update(file.content)
+          .digest('hex')
+          .slice(0, 48)
+        const content = JSON.stringify(image ? { image_key: key } : { file_key: key })
+        const result = await send(url, { msg_type: type, content, uuid }, 'POST', signal)
+        if (typeof result?.message_id !== 'string' || !result.message_id)
+          throw new Error('Missing Feishu media reply ID')
+      } catch (err) {
+        if (cached?.value === access) cached = undefined
+        throw err
+      }
+    }
+
+    return { reply, stream, sendMedia }
   }
 
   return { token, notify, replyTo }

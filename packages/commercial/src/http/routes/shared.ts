@@ -131,6 +131,7 @@ export interface CommercialHttpDeps {
   pilotEnabled?: boolean;
   scienceComputeEnabled?: boolean;
   chatApps?: import("../../chatApps/hub.js").ChatHub;
+  readChatDelivery?: (uid: string, id: string) => Promise<import("../../chatApps/mediaStore.js").ChatDelivery | undefined>;
   pluginRuntime?: PluginRuntimeFacade;
   knowledgePlanetSetup?: KnowledgePlanetSetupManager;
   weiboSetup?: WeiboSetupManager;

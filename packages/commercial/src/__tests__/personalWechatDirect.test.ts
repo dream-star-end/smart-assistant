@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { wechat } from '../chatApps/personal.js'
-import { InvalidBot, type Channel } from '../chatApps/protocol.js'
+import { InvalidBot, MediaTooLarge, type Channel } from '../chatApps/protocol.js'
 import { begin } from '../chatApps/registration.js'
 
 test('WeChat scan keeps its poll key private and does not bind the QR login user as a DM', async (t) => {
@@ -52,4 +52,51 @@ test('WeChat rejects invalid bindings terminally but lets the supervisor retry o
       !(error instanceof InvalidBot) && error.message === 'ilink failed',
     )
   }
+})
+
+test('WeChat adapter passes through quotes and maps declared and streamed limits, not network errors', async (t) => {
+  const ctrl = new AbortController()
+  const cdn = 'https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=mock'
+  const item = {
+    type: 2,
+    image_item: { media: { full_url: cdn } },
+    ref_msg: { title: '原图' },
+  }
+  let transfers = 0
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    if (url.endsWith('/getupdates')) {
+      const msg = {
+        from_user_id: 'owner@im.wechat',
+        context_token: 'fixture',
+        message_id: 1,
+        item_list: [item],
+      }
+      return Response.json({ msgs: [msg], get_updates_buf: 'next' })
+    }
+    assert.equal(url, cdn)
+    transfers++
+    if (transfers === 1) return new Response('12345', { headers: { 'content-length': '5' } })
+    if (transfers === 2) return new Response('12345')
+    return new Response('', { status: 503 })
+  })
+  await wechat({
+    bot: { id: 'bot', secret: 'test-only' },
+    signal: ctrl.signal,
+    state: () => {},
+    notify: () => {},
+    cursor: async () => ctrl.abort(),
+    deliver: async (m) => {
+      assert.equal(m.quote, '原图')
+      assert.equal(m.sender, 'owner')
+      assert.equal(m.media?.length, 1)
+      assert.equal(m.media?.[0].kind, 'image')
+      assert.equal(typeof m.sendMedia, 'function')
+      assert.equal(transfers, 0)
+      const get = () => m.media![0].download(ctrl.signal, 4)
+      await assert.rejects(get(), MediaTooLarge)
+      await assert.rejects(get(), MediaTooLarge)
+      await assert.rejects(get(), /unavailable/)
+    },
+  })
+  assert.equal(transfers, 3)
 })

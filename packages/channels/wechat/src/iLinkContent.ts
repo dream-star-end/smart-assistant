@@ -58,14 +58,15 @@ export function decryptIlinkImageBuffer(
   const normalizedKey = normalizeAesKeyHex(aesKeyHex)
   if (!normalizedKey) throw new Error('invalid WeChat image aes key')
   if (encrypted.length <= 0) throw new Error('empty encrypted WeChat image')
-  if (encrypted.length > WECHAT_IMAGE_MAX_BYTES) {
-    throw new Error('encrypted WeChat image exceeds size limit')
+  // The limits apply to user-visible bytes, not the CDN's final padding block.
+  if (encrypted.length > WECHAT_IMAGE_MAX_BYTES + 16) {
+    throw new RangeError('encrypted WeChat image exceeds size limit')
   }
 
   const decrypted = decryptIlinkPayload(encrypted, normalizedKey)
   if (decrypted.length <= 0) throw new Error('empty decrypted WeChat image')
   if (decrypted.length > WECHAT_IMAGE_MAX_BYTES) {
-    throw new Error('decrypted WeChat image exceeds size limit')
+    throw new RangeError('decrypted WeChat image exceeds size limit')
   }
   const detected = detectRasterImage(decrypted)
   if (!detected) throw new Error('decrypted WeChat image is not a supported raster image')
@@ -106,13 +107,13 @@ export function decryptIlinkMediaBuffer(
   const normalizedKey = normalizeAesKeyHex(aesKeyHex)
   if (!normalizedKey) throw new Error('invalid WeChat media aes key')
   if (encrypted.length <= 0) throw new Error('empty encrypted WeChat media')
-  if (encrypted.length > WECHAT_MEDIA_MAX_BYTES) {
-    throw new Error('encrypted WeChat media exceeds size limit')
+  if (encrypted.length > WECHAT_MEDIA_MAX_BYTES + 16) {
+    throw new RangeError('encrypted WeChat media exceeds size limit')
   }
   const decrypted = decryptIlinkPayload(encrypted, normalizedKey)
   if (decrypted.length <= 0) throw new Error('empty decrypted WeChat media')
   if (decrypted.length > WECHAT_MEDIA_MAX_BYTES) {
-    throw new Error('decrypted WeChat media exceeds size limit')
+    throw new RangeError('decrypted WeChat media exceeds size limit')
   }
 
   const detected = detectMedia(decrypted, attachment)
@@ -223,7 +224,11 @@ export function sanitizeWechatFilename(input: string): string {
   for (const ch of base) cleaned += ch.charCodeAt(0) < 32 ? '_' : ch
   const safe = cleaned.replace(/[<>:"|?*]/g, '_').replace(/\s+/g, ' ').trim()
   const collapsed = safe.replace(/\.+/g, '.').replace(/^\.+/, '')
-  return (collapsed || 'wechat-media').slice(0, 120)
+  // A ZIP signature alone cannot identify an Office format. Keep the extension
+  // even when a long name needs shortening for the provider.
+  const suffix = collapsed.match(/\.[a-z0-9]{1,12}$/i)?.[0] ?? ''
+  if (collapsed.length > 120) return `${collapsed.slice(0, 120 - suffix.length)}${suffix}`
+  return collapsed || 'wechat-media'
 }
 
 function safeFilenameWithExt(input: string | undefined, ext: string, kind: WechatMediaKind): string {

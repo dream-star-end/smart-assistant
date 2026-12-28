@@ -40,6 +40,7 @@ import type { Message, ToolCard } from "./lib/types";
 import type { WorkspaceSession } from "./AuthenticatedWorkspaceSession";
 import type { WorkspaceInteractions } from "./AuthenticatedWorkspace";
 
+const ChatDeliveryDialog = createRetryableLazy(() => import("./components/chat/ChatDeliveryDialog"));
 const ChatAppsDialog = createRetryableLazy(() => import("./components/settings/ChatAppsDialog"));
 const DemoMessageStream = createRetryableLazy(() =>
   import("./components/Message").then(({ AssistantMessage, UserMessage }) => ({
@@ -413,6 +414,8 @@ export function renderAuthenticatedWorkspace(
     />
   );
 
+  const delivery = typeof location !== "undefined" && location.search.includes("delivery=")
+    ? new URLSearchParams(location.search).get("delivery") : null;
   return (
     <ChatLiveContext.Provider value={chatLiveValue}>
     <SwarmFamilyContext.Provider value={swarmFamily}>
@@ -425,6 +428,11 @@ export function renderAuthenticatedWorkspace(
     <ImageEditActionsContext.Provider value={composerSend.imageEditActions}>
     <ProjectScopeProvider auth={!demo && auth ? auth : null} chatProjects={projects} userId={user?.id}>
     <div className="flex h-full min-h-0 overflow-hidden bg-bg text-fg safe-px">
+      {!demo && auth && user && delivery && /^[0-9a-f]{32}$/.test(delivery) && (
+        <LazyBoundary fallback={null}>
+          <ChatDeliveryDialog key={user.id + ":" + auth.snapshot().epoch + ":" + delivery} auth={auth} id={delivery} />
+        </LazyBoundary>
+      )}
       {!demo && auth && user && chatAppsOwner === String(user.id) && effectivePublicCfg?.featureChatApps && (
         <LazyBoundary fallback={null}>
           <ChatAppsDialog key={chatAppsOwner + ":" + auth.snapshot().epoch} auth={auth} agents={myAgents} model={catalog.modelId}

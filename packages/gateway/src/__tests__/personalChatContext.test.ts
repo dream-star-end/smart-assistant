@@ -29,6 +29,9 @@ test('only enumerated per-turn facts reach the model; a group cannot include a p
     suffix,
     /QQ私聊.*微信（在线）.*企业微信（重连中）.*飞书（已暂停）.*钉钉（连接失败）.*不代表可主动推送/,
   )
+  assert.match(suffix, /最多原生回传 1 件.*勿声称已送达/)
+  assert.match(personalChatSuffix({ group: true, platform: 'wecom' }), /禁止分享私有链接.*AMR 2MB/)
+  assert.doesNotMatch(personalChatSuffix({group:false,states:{qq:'online'}}), /generated/)
   assert.match(personalChatSuffix({ group: false, states: {} }), /个人配对渠道.*无/)
   assert.match(personalChatSuffix({ group: true, platform: 'feishu' }), /飞书群聊/)
   assert.equal(personalChatSuffix({ ...context, group: true }), '')

@@ -117,7 +117,7 @@ function mediaObject(media: unknown): Record<string, unknown> {
     : {}
 }
 
-function extractMediaUrl(media: Record<string, unknown>): string | null {
+export function extractMediaUrl(media: Record<string, unknown>): string | null {
   const direct = optionalString(media.full_url ?? media.url)
   if (direct) return direct
   const encryptedQuery = optionalString(media.encrypt_query_param)

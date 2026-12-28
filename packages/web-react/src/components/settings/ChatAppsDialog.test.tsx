@@ -70,6 +70,7 @@ describe("聊天应用", () => {
     expect(await screen.findByText("test-code")).toBeVisible();
     expect(screen.queryByDisplayValue("example-only")).toBeNull();
     expect(screen.queryByText("已连接")).toBeNull();
+    expect(screen.queryByText(/^附件：/)).toBeNull();
     fireEvent.click(screen.getByText("断开连接"));
     expect(op).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText("确认断开"));
@@ -121,21 +122,50 @@ describe("消息渠道回复与连接进度", () => {
     notify: false,
   };
   it.each([
-    ["wechat", "微信", "正在输入"],
-    ["qq", "QQ", "同一条 QQ 消息"],
-    ["wecom", "企业微信", "同一条消息"],
-    ["feishu", "飞书", "同一张飞书卡片"],
-    ["dingtalk", "钉钉", "开通 AI 卡片权限"],
-  ] as const)("%s 仅在专属机器人详情说明回复方式", async (platform, name, expected) => {
+    ["wechat", "微信", "正在输入", "图片、文件、语音和视频", "音频会作为文件发回"],
+    ["qq", "QQ", "同一条 QQ 消息", "限时入口", "领取入口已过期"],
+    ["wecom", "企业微信", "同一条消息", "语音只接收转写文字", "单个文件上限 20 MB"],
+    ["feishu", "飞书", "同一张飞书卡片", "获取与上传图片或文件资源", "消息读取权限"],
+    ["dingtalk", "钉钉", "开通 AI 卡片权限", "群聊请 @ 机器人发文字或图片", "企业 API 基本权限"],
+  ] as const)("%s 仅在专属机器人详情说明回复和附件能力", async (platform, name, expected, media, tip) => {
     vi.spyOn(chatAppsApi, "list").mockResolvedValue({ items: [{ ...bound, platform }] });
     dialog();
     const manage = await screen.findByRole("button", { name: "管理" + name });
     expect(screen.queryByText(/回复方式/)).toBeNull();
+    expect(screen.queryByText(/^附件：/)).toBeNull();
     expect(screen.getByText(/开启助理同步后/)).toBeVisible();
     fireEvent.click(manage);
     const mode = screen.getByText(/回复方式/);
     expect(mode).toHaveTextContent(expected);
     expect(mode).toHaveTextContent(platform === "wechat" ? "一次发出" : "普通消息");
+    expect(screen.getByText(/^附件：/)).toHaveTextContent(media);
+    const toggle = screen.getByText("附件限制与取回方式");
+    const limits = screen.getByText(/每条消息最多/);
+    expect(limits).not.toBeVisible();
+    fireEvent.click(toggle);
+    expect(limits).toBeVisible();
+    expect(limits).toHaveTextContent(/5 个附件.*50 MB.*图片.*10 MB.*语音.*20 MB.*以平台为准/);
+    expect(screen.getByText(tip, { exact: false })).toBeVisible();
+    expect(screen.getByText(/私聊优先直接发回附件.*网页会话/)).toBeVisible();
+    fireEvent.click(toggle);
+    expect(limits).not.toBeVisible();
+  });
+
+  it.each(["online", "paused"] as const)("窄屏内嵌 %s 详情可查看限制，返回后不残留", async (state) => {
+    vi.spyOn(chatAppsApi, "list").mockResolvedValue({ items: [{ ...bound, state }] });
+    render(
+      <div style={{ width: 320 }}>
+        <ChatAppsDialog embedded auth={auth} model="model-a" agents={[DEFAULT_AGENT]} />
+      </div>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "管理飞书" }));
+    expect(screen.getByText(/群成员都能看到回复和附件/)).toBeVisible();
+    fireEvent.click(screen.getByText("附件限制与取回方式"));
+    expect(screen.getByText(/每条消息最多/)).toBeVisible();
+    expect(screen.getByRole("button", { name: state === "paused" ? "恢复连接" : "暂停连接" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "返回消息渠道" }));
+    expect(screen.queryByText(/附件限制与取回方式/)).toBeNull();
+    expect(screen.queryByText(/^附件：/)).toBeNull();
   });
 
   it("列表只轮询过渡状态，后台暂停，回到前台立即刷新，稳定后停止", async () => {
@@ -203,6 +233,7 @@ describe("QQ 统一管理", () => {
     fireEvent.click(await screen.findByRole("button", { name: "管理QQ" }));
     expect(await screen.findByText(/9876/)).toBeVisible();
     expect(screen.queryByText(/回复方式/)).toBeNull();
+    expect(screen.queryByText(/^附件：/)).toBeNull();
     expect(screen.queryByText("获取QQ二维码")).toBeNull();
     const control = screen.getByRole("switch", { name: "主动推送到 QQ" });
     expect(control).not.toBeChecked();

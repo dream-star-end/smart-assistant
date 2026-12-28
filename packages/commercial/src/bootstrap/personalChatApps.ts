@@ -6,6 +6,9 @@ import {
   type AssistantContainerReply,
 } from '../chatApps/assistantBridge.js'
 import { ChatHub, type ChatRequest } from '../chatApps/hub.js'
+import { createMediaStore } from '../chatApps/mediaStore.js'
+import { createChatDeliveryLink } from './chatDeliveryLink.js'
+import { createCasAwareRemoteMediaPuller } from './casMediaRuntimeBootstrap.js'
 import { ChatStore } from '../chatApps/store.js'
 import { getPool } from '../db/index.js'
 import {
@@ -68,6 +71,7 @@ export function createPersonalChatDispatch(deps: {
         return '无法打开会话，请重新连接应用。'
       }
     }
+    routed.onPeer?.(routed.peer)
     return bridge.pairedTurn({
       uid: BigInt(canonicalUid),
       peer: routed.peer,
@@ -75,6 +79,8 @@ export function createPersonalChatDispatch(deps: {
       model: routed.model,
       message: routed.message,
       text: routed.text,
+      ...(routed.media?.length ? { media: routed.media } : {}),
+      ...(routed.onFiles ? { onFiles: routed.onFiles } : {}),
       signal: routed.signal,
       current: routed.current,
       source: routed.source,
@@ -150,15 +156,28 @@ export async function requestUserAssistantContainer(
 }
 
 export function personalChatApps(ctx: CommercialBootstrapContext) {
-  if (
-    ctx.runtimeChannel !== 'v5' ||
-    ctx.flavorIdentity.status !== 'ok'
-  )
-    return
+  if (ctx.runtimeChannel !== 'v5' || ctx.flavorIdentity.status !== 'ok') return
   const isSelfhost = ctx.flavorIdentity.flavor === 'selfhost'
   const assistantBridge = createAssistantChatBridge({
     requestContainer: (input) => requestUserAssistantContainer(ctx, input),
   })
+  const helpers = ctx.containerHelpers
+  const resolver = helpers?.userMediaResolver
+  const media =
+    resolver && helpers
+      ? {
+          ...createMediaStore({
+            resolve: resolver,
+            ready: helpers.ensureContainerEndpointReady,
+            push: helpers.pushRemoteHostUpload,
+            usage: ctx.chunkHooks?.sumRemoteUploadUsage,
+            pull: createCasAwareRemoteMediaPuller(),
+          }),
+          link: createChatDeliveryLink(ctx),
+          transcribe: async (uid: bigint, data: Buffer, mime: string, signal: AbortSignal) =>
+            ctx.voiceTranscribeHandler?.transcribeClip?.(uid, data, mime, signal),
+        }
+      : undefined
   const hub = new ChatHub(
     new ChatStore(getPool()),
     createPersonalChatDispatch({
@@ -167,6 +186,10 @@ export function personalChatApps(ctx: CommercialBootstrapContext) {
       getBridge: () => ctx.userChatBridge,
       assistantModeEnabled: (uid) => assistantModeEnabled({ isSelfhost, userId: uid }),
     }),
+    undefined,
+    undefined,
+    undefined,
+    media,
   )
   const assistantHooks = {
     syncPrefs: (uid: string, enabled: boolean) => assistantBridge.setSyncEnabled(uid, enabled),

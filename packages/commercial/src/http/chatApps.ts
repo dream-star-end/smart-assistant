@@ -28,6 +28,17 @@ export const handleChatApps: RouteHandler = async (req, res, _ctx, deps) => {
   res.setHeader('Cache-Control', 'private, no-store')
   const hub = deps.chatApps
   if (req.method === 'GET') {
+    const delivery = new URL(req.url ?? '/', 'http://localhost').searchParams.get('delivery')
+    if (delivery !== null) {
+      const result = await deps.readChatDelivery?.(user.id, delivery).catch(() => {
+        throw new HttpError(503, 'CHAT_APP_DELIVERY_UNAVAILABLE', '暂时无法读取附件，请稍后重试。')
+      })
+      if (!result) {
+        throw new HttpError(410, 'CHAT_APP_DELIVERY_EXPIRED', '链接已过期或当前账号无权查看，请回到原会话查看。')
+      }
+      sendJson(res, 200, result, { 'Cache-Control': 'private, no-store' })
+      return
+    }
     const [items, qqShared] = await Promise.all([
       hub.list(user.id),
       sharedQq(user.id).catch(() => null),

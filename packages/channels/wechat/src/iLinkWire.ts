@@ -11,6 +11,7 @@ export interface RequestOpts {
   body?: unknown
   token?: string
   timeoutMs?: number
+  signal?: AbortSignal
   query?: Record<string, string>
 }
 
@@ -20,6 +21,7 @@ function randomWechatUin(): string {
 }
 
 export async function requestIlinkJson(endpoint: string, opts: RequestOpts, defaultTimeoutMs: number): Promise<any> {
+  opts.signal?.throwIfAborted()
   const url = new URL(`${ILINK_BASE_URL}${endpoint}`)
   if (opts.query) for (const [k, v] of Object.entries(opts.query)) url.searchParams.set(k, v)
 
@@ -42,7 +44,8 @@ export async function requestIlinkJson(endpoint: string, opts: RequestOpts, defa
       method: opts.method,
       headers,
       body: rawBody,
-      signal: ctrl.signal,
+      signal: opts.signal ? AbortSignal.any([ctrl.signal, opts.signal]) : ctrl.signal,
+      ...(opts.token ? { redirect: 'error' as const } : {}),
     })
     const text = await resp.text()
     if (!resp.ok) throw new Error(`iLink HTTP ${resp.status}: ${text.slice(0, 400)}`)
@@ -87,7 +90,7 @@ function validateIlinkUploadUrl(rawUrl: string): string {
 
   const expected = new URL(ILINK_CDN_UPLOAD_URL)
   if (url.protocol !== 'https:') throw new Error('iLink CDN upload URL must use https')
-  if (url.host !== expected.host || url.pathname !== expected.pathname) {
+  if (url.username || url.password || url.host !== expected.host || url.pathname !== expected.pathname) {
     throw new Error('iLink getuploadurl returned unexpected upload_full_url host/path')
   }
   if (!url.searchParams.get('encrypted_query_param') || !url.searchParams.get('filekey')) {
@@ -107,7 +110,9 @@ export async function uploadIlinkEncryptedToCdn(
   filekey: string,
   encrypted: Buffer,
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<string> {
+  signal?.throwIfAborted()
   const uploadUrl = extractIlinkUploadUrl(upload, filekey)
   const cdnUrl = new URL(validateIlinkUploadUrl(uploadUrl))
 
@@ -119,7 +124,7 @@ export async function uploadIlinkEncryptedToCdn(
       headers: { 'Content-Type': 'application/octet-stream' },
       body: new Uint8Array(encrypted),
       redirect: 'manual',
-      signal: ctrl.signal,
+      signal: signal ? AbortSignal.any([ctrl.signal, signal]) : ctrl.signal,
     })
     if (res.status >= 300 && res.status < 400) {
       throw new Error(`iLink CDN upload redirected unexpectedly: HTTP ${res.status}`)
@@ -132,6 +137,7 @@ export async function uploadIlinkEncryptedToCdn(
     if (!downloadParam) throw new Error('iLink CDN upload missing x-encrypted-param')
     return downloadParam
   } catch (err) {
+    signal?.throwIfAborted()
     if (err instanceof Error && err.name === 'AbortError') {
       throw new Error('iLink CDN upload timed out')
     }
@@ -139,4 +145,52 @@ export async function uploadIlinkEncryptedToCdn(
   } finally {
     clearTimeout(timer)
   }
+}
+
+// Direct replies never visit sender-provided links. Only GET the known iLink
+// download endpoints, without bot headers, and refuse redirects and large bodies.
+export async function downloadIlinkCdn(
+  raw: string,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<Buffer> {
+  signal.throwIfAborted()
+  let url: URL
+  try {
+    url = new URL(raw)
+  } catch {
+    throw new Error('invalid iLink media URL')
+  }
+  if (
+    url.protocol !== 'https:' || url.username || url.password || url.port ||
+    !['novac2c.cdn.weixin.qq.com', 'cdn.weixin.qq.com', 'ilinkai.weixin.qq.com'].includes(url.hostname) ||
+    url.pathname !== '/c2c/download'
+  ) throw new Error('invalid iLink media destination')
+  const res = await fetch(url.href, { method: 'GET', signal, redirect: 'error' })
+  const declared = Number(res.headers.get('content-length'))
+  if (!res.ok || !res.body || !Number.isSafeInteger(declared) || declared < 0 || declared > maxBytes) {
+    await res.body?.cancel().catch(() => {})
+    if (res.ok && declared > maxBytes) throw new RangeError('iLink media exceeds limit')
+    throw new Error('iLink media unavailable')
+  }
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      signal.throwIfAborted()
+      if (done) break
+      size += value.byteLength
+      if (size > maxBytes) throw new RangeError('iLink media exceeds limit')
+      chunks.push(value)
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
+  if (!size || (declared && declared !== size)) throw new Error('incomplete iLink media')
+  return Buffer.concat(chunks, size)
 }

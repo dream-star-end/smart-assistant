@@ -158,8 +158,9 @@ function AppShellGateInner() {
     !shareToken;
   const hasSiteInvite = Boolean(params.get("siteInvite")?.trim());
 
+  const hasDelivery = routingEnabled && /^[0-9a-f]{32}$/.test(params.get("delivery") ?? "");
   const [view, setView] = useState<"home" | "app">(
-    desktopApp || resetToken || desktopEnroll || nativeAuthorize || hasSiteInvite ? "app" : "home",
+    desktopApp || resetToken || desktopEnroll || nativeAuthorize || hasSiteInvite || hasDelivery ? "app" : "home",
   );
   const [authMode, setAuthMode] = useState<AuthMode>(resetToken ? "reset" : "login");
   const [initialOrgOpen, setInitialOrgOpen] = useState(false);
@@ -188,7 +189,7 @@ function AppShellGateInner() {
       } else {
         pendingImageCacheClearRef.current = "persistent";
       }
-      setView(desktopApp || nativeAuthorize ? "app" : siteAuth.clearAuthDestination());
+      setView(desktopApp || nativeAuthorize || hasDelivery ? "app" : siteAuth.clearAuthDestination());
     },
     onLogout: () => {
       authCallbacksRef.current.onLogout?.();

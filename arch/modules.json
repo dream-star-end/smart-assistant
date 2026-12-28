@@ -1783,6 +1783,9 @@
    "layer": "L1",
    "match": [
     "packages/commercial/src/transport/chatApi.ts",
+    "packages/commercial/src/transport/boundedMedia.ts",
+    "packages/commercial/src/transport/dingMedia.ts",
+    "packages/commercial/src/transport/feishuMedia.ts",
     "packages/commercial/src/transport/desktopRelay.ts",
     "packages/commercial/src/transport/hostReadiness.ts",
     "packages/commercial/src/transport/localEndpoints.ts",

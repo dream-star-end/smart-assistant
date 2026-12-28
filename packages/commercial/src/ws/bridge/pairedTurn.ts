@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { WebSocket } from 'ws'
+import type { MediaRef } from '@openclaude/protocol'
 import type { Platform } from '../../chatApps/protocol.js'
 import { parseClientTelemetryFromUserAgent } from '../turnPerformance.js'
 import type { BridgeSharedState } from './types.js'
@@ -13,6 +14,8 @@ export interface PairedTurn {
   model: string
   message: string
   text: string
+  media?: MediaRef[]
+  onFiles?: (paths: string[]) => void
   signal: AbortSignal
   current: () => Promise<boolean>
   source?: { platform: Platform; group: boolean }
@@ -65,6 +68,31 @@ function visibleText(raw: string, final: boolean): string {
   return text.replace(/(?:\x60{1,2}|\x60{3}[ \t]*(?:o|op|ope|open|openu|u)?)$/i, '').trimEnd()
 }
 
+// Only the final, successful assistant frame may publish deliverables.
+// Never forward a UI payload, suggested input, external URL or tool result.
+function cardFiles(raw: string) {
+  const paths: string[] = []
+  for (const match of raw.matchAll(
+    /^\s*\x60{3}[ \t]*ui[ \t]*\r?\n([\s\S]*?)^\s*\x60{3}[ \t]*$/gim,
+  )) {
+    try {
+      const card = JSON.parse(match[1]!)
+      if (card?.type !== 'deliverables' || !Array.isArray(card.items)) continue
+      for (const item of card.items) {
+        if (
+          typeof item?.path === 'string' &&
+          /^\/home\/agent\/\.openclaude\/generated\/[^/\\\p{Cc}]+$/u.test(item.path)
+        )
+          paths.push(item.path)
+        if (paths.length === 6) return paths
+      }
+    } catch {
+      /* incomplete UI is not a delivery request */
+    }
+  }
+  return paths
+}
+
 export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text: string) => void) {
   let sent = false
   let finished = false
@@ -112,7 +140,9 @@ export function collectAnswer(turn: PairedTurn, submit: () => void, done: (text:
     const text = visibleText(answer, true)
     if (frame.meta?.errorCode || frame.meta?.interrupted || text.startsWith('[error]'))
       return end('任务中断，请在从简查看详情。')
-    end(text || '请打开从简查看本次任务的结果。')
+    const files = turn.onFiles && cardFiles(answer)
+    if (files?.length) turn.onFiles?.(files)
+    end(text || (files?.length ? '' : '请打开从简查看本次任务的结果。'))
   }
 }
 
@@ -137,7 +167,7 @@ export function pairedTurn(shared: BridgeSharedState, turn: PairedTurn): Promise
                 channel: 'webchat',
                 peer: { id: turn.peer, kind: 'dm' },
                 agentId: turn.agent,
-                content: { text: turn.text },
+                content: { text: turn.text, ...(turn.media?.length ? { media: turn.media } : {}) },
                 model: turn.model,
                 clientMessageId: turn.message,
                 idempotencyKey: `web:${turn.message}:0`,

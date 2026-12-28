@@ -11,8 +11,8 @@ const limits: Record<Platform, number> = {
   qq: 1000,
   wechat: 1000,
 }
-function fit(text: string, final: boolean, platform: Platform) {
-  const limit = limits[platform]
+function fit(text: string, final: boolean, platform: Platform, reserved = 0) {
+  const limit = Math.max(50, limits[platform] - reserved)
   if (text.length <= limit - 30) return text
   const chars = Array.from(text)
   if (!final) return chars.slice(0, limit - 30).join('')
@@ -61,7 +61,10 @@ function typingIndicator({ platform, signal, current }: ReplyOptions, typing: In
 export async function replyTurn(
   opts: ReplyOptions,
   message: Incoming,
-  dispatch: (preview?: (text: string) => void) => Promise<string>,
+  dispatch: (
+    preview: ((text: string) => void) | undefined,
+    drain: () => Promise<void>,
+  ) => Promise<string | { body: string; notice: string }>,
 ): Promise<boolean> {
   const { current, signal, platform } = opts
   const { stream } = message
@@ -129,18 +132,32 @@ export async function replyTurn(
   }
   signal.addEventListener('abort', close, { once: true })
   let answer: string
+  let notice = ''
   try {
-    answer = await dispatch(stream ? preview : undefined)
+    const result = await dispatch(stream ? preview : undefined, async () => {
+      // WeCom's media and stream ACKs use the same request id. Stop edits and
+      // drain the last in-flight edit before handing that id to native media.
+      closed = true
+      clearTimeout(idle)
+      clearTimeout(timer)
+      await flight
+    })
+    if (typeof result === 'string') answer = result
+    else {
+      answer = result.body
+      notice = result.notice
+    }
   } catch {
     answer = '本次消息未能处理，请在从简查看会话后重试。'
   } finally {
     close()
     signal.removeEventListener('abort', close)
   }
-  if (!answer || signal.aborted) return false
+  if ((!answer && !notice) || signal.aborted) return false
   await flight
   if (!(await current())) return false
-  const final = fit(answer, true, platform)
+  const suffix = notice ? (answer ? '\n\n' : '') + notice : ''
+  const final = fit(answer, true, platform, Array.from(suffix).length) + suffix
   if (stream && displayed) {
     try {
       // Even after a rejected intermediate edit, try to finish the same card.

@@ -4,6 +4,8 @@ export const apps = {
   wechat: {
     name: "微信",
     reply: "等待时，微信可显示“正在输入”。回复写好后一次发出。",
+    media: "私聊可发图片、文件、语音和视频。",
+    mediaTip: "微信不支持直接播放的音频会作为文件发回。",
     intro: "在微信 ClawBot 里私聊从简",
     scan: true,
     href: "",
@@ -12,6 +14,8 @@ export const apps = {
   qq: {
     name: "QQ",
     reply: "私聊时，长回复会在同一条 QQ 消息里逐步显示。",
+    media: "私聊可发图片、文件、语音和视频。多份文件可能通过限时入口领取。",
+    mediaTip: "QQ 限制每条消息的回复次数。如领取入口已过期，请回到网页会话查看。",
     intro: "把助手添加为 QQ 机器人",
     scan: true,
     href: "https://q.qq.com/",
@@ -20,6 +24,8 @@ export const apps = {
   wecom: {
     name: "企业微信",
     reply: "长回复会在同一条消息里逐步显示。",
+    media: "私聊可发图片、文件和视频，语音只接收转写文字。群聊请 @ 机器人发图文或引用消息。",
+    mediaTip: "发回时，图片和视频各限 10 MB，语音限 2 MB。超过这些限制时尝试按文件发送，单个文件上限 20 MB。",
     intro: "接入企业微信智能机器人",
     scan: false,
     href: "https://work.weixin.qq.com/",
@@ -29,6 +35,8 @@ export const apps = {
   feishu: {
     name: "飞书",
     reply: "长回复会在同一张飞书卡片里逐步显示。",
+    media: "可发图片、文件、语音和视频。机器人需开通「获取与上传图片或文件资源」权限。",
+    mediaTip: "飞书发回的单个文件最多 30 MB。读取引用内容还需要对应会话的消息读取权限。",
     intro: "创建或关联飞书应用",
     scan: true,
     href: "https://open.feishu.cn/app",
@@ -37,6 +45,8 @@ export const apps = {
   dingtalk: {
     name: "钉钉",
     reply: "使用钉钉 8.5.10 或更高版本并为机器人开通 AI 卡片权限后，长回复会在同一张卡片里逐步显示。",
+    media: "私聊可发图片、文件、语音和视频。群聊请 @ 机器人发文字或图片。",
+    mediaTip: "请开通企业内机器人发消息权限和企业 API 基本权限。发回的文件和视频各限 20 MB，语音限 2 MB。",
     intro: "使用钉钉应用机器人",
     scan: false,
     href: "https://open-dev.dingtalk.com/",
