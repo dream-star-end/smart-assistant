@@ -61,6 +61,27 @@ afterEach(() => {
 });
 
 describe("LiveBrowserStage", () => {
+  test.each(["compat", "exclusive"])("keeps an unsent HTTP %s draft when a background WS probe fails", async (mode) => {
+    fetchLiveMock.mockResolvedValue(ACTIVE_STATE);
+    if (mode === "exclusive") sendActionMock.mockResolvedValue({ ...ACTIVE_STATE, humanTakeover: true });
+    let finishProbe!: () => void;
+    const probe = new Promise<void>((resolve) => { finishProbe = resolve; });
+    requestTicketMock.mockReturnValueOnce(probe);
+    const stage = (hidden: boolean) => <LiveBrowserStage agentId="main" auth={MOCK_AUTH} hidden={hidden} />;
+    const { rerender } = render(stage(false));
+    await screen.findByTestId("live-browser-active");
+    fireEvent.click(screen.getByTestId("live-browser-takeover-btn"));
+    const input = await screen.findByTestId("live-browser-type-input");
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.change(input, { target: { value: "unsent" } });
+    rerender(stage(true));
+    expect(requestTicketMock).toHaveBeenCalledTimes(1);
+    await act(async () => { finishProbe(); await probe; });
+    rerender(stage(false));
+    expect(screen.getByTestId("live-browser-type-input")).toHaveValue("unsent");
+    expect(sendActionMock.mock.calls.some((call) => call[2]?.action === "type")).toBe(false);
+  });
+
   test("renders idle launcher and opens browser on submit", async () => {
     fetchLiveMock.mockResolvedValue({ available: true, active: false });
     sendActionMock.mockResolvedValue(ACTIVE_STATE);

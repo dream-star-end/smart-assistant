@@ -464,6 +464,11 @@ export function LiveBrowserStage(props: LiveBrowserStageProps) {
   // WebSocket real-time stream client lifecycle (with silent graceful fallback to HTTP polling).
   const applyStateRef = useRef(applyState);
   applyStateRef.current = applyState;
+  // A background WS probe can fail while the same HTTP takeover remains
+  // usable. Losing a real stream, changing owner or navigating still resets
+  // everything. Keep this out of the connection effect's dependencies.
+  const httpDraftActive = useRef(false);
+  httpDraftActive.current = streamStatus !== "connected" && effectiveTakeover && leaseReady && !releasePhase;
 
   useEffect(() => {
     const client = new LiveBrowserStreamClient({
@@ -476,6 +481,7 @@ export function LiveBrowserStage(props: LiveBrowserStageProps) {
           io.setWsGranted(false);
           io.setSyncingFrame(false);
           if (nextStatus === "connected") {
+            httpDraftActive.current = false;
             clearConnectionError();
             if (io.takeoverActiveRef.current && !io.pendingRelease.current) {
               io.wsTakeoverRequestedRef.current = true;
@@ -494,7 +500,11 @@ export function LiveBrowserStage(props: LiveBrowserStageProps) {
           } else {
             // B4: Invalidate any running WS auto-resume countdown on WS disconnect/reconnect/fallback.
             io.autoResumeRef.current?.invalidatePending();
-            if (nextStatus !== "connecting") clearPendingInputBuffers();
+            if (nextStatus !== "connecting") {
+              const keepUnsentDraft = (nextStatus === "reconnecting" || nextStatus === "fallback") &&
+                httpDraftActive.current && io.takeoverActiveRef.current && !io.pendingRelease.current;
+              clearPendingInputBuffers({ keepUnsentDraft });
+            }
             // Immediately clear stale canvas frame so HTTP polling <img> renders cleanly without overlap.
             io.hiddenFrame.current = null;
             io.setStreamFrame(null);

@@ -72,6 +72,27 @@ const CONTAINER_ARTIFACT_PATH_RE =
 const LOCAL_PREVIEW_URL_RE = /https?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/|\b)/i;
 const BROWSER_TOOL_RE = /browser|playwright/i;
 
+function hasAssistantOutput(m: ChatMessage): boolean {
+  if (Array.isArray(m._media) && m._media.length > 0) return true;
+  const text = m.text;
+  return typeof text === "string" && text.length > 0 &&
+    (CONTAINER_ARTIFACT_PATH_RE.test(text) || LOCAL_PREVIEW_URL_RE.test(text));
+}
+
+function hasPlanSteps(m: ChatMessage): boolean {
+  return Array.isArray(m.steps) && m.steps.length > 0;
+}
+
+/** Presence-only consumers do not need to rescan every answer for URLs on each delta. */
+export function hasSessionWorkbenchContent(messages: readonly ChatMessage[]): boolean {
+  for (const m of messages) {
+    if (!m) continue;
+    if (m.role === "tool" || (m.role === "plan" && hasPlanSteps(m)) ||
+      (m.role === "assistant" && hasAssistantOutput(m))) return true;
+  }
+  return false;
+}
+
 /**
  * Lightweight, synchronous summary of whether a session's messages contain real
  * workbench content (files / terminal / tools / media / local preview links / browser / plan).
@@ -106,25 +127,8 @@ export function summarizeSessionWorkbenchContent(
       }
       continue;
     }
-    if (m.role === "plan") {
-      const steps = Array.isArray(m.steps) ? m.steps : null;
-      if (steps && steps.length > 0) {
-        hasPlan = true;
-      }
-      continue;
-    }
-    if (m.role === "assistant") {
-      if (Array.isArray(m._media) && m._media.length > 0) {
-        hasOutputs = true;
-        continue;
-      }
-      const text = m.text;
-      if (typeof text === "string" && text.length > 0) {
-        if (CONTAINER_ARTIFACT_PATH_RE.test(text) || LOCAL_PREVIEW_URL_RE.test(text)) {
-          hasOutputs = true;
-        }
-      }
-    }
+    if (m.role === "plan" && hasPlanSteps(m)) hasPlan = true;
+    if (!hasOutputs && m.role === "assistant" && hasAssistantOutput(m)) hasOutputs = true;
   }
 
   return {
@@ -181,11 +185,11 @@ export function publishSessionWorkbenchMessages(
   messages: readonly ChatMessage[],
 ): void {
   const key = scopeKey(sessionId);
-  const summary = summarizeSessionWorkbenchContent(messages);
+  const hasContent = hasSessionWorkbenchContent(messages);
   const prev = sessionContentMap.get(key);
   setSessionRecord(key, {
     messagesReported: true,
-    messagesHasContent: summary.hasAnyContent,
+    messagesHasContent: hasContent,
     hasProjection: prev?.hasProjection ?? false,
   });
 }
