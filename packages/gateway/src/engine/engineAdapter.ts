@@ -234,6 +234,8 @@ export interface EngineAdapter extends EventEmitter, EngineRouteSetters {
    * continue. Synchronous and fire-and-forget; called before any other
    * shutdown stage so remote side effects start inside the stop grace. */
   beginPlannedShutdown?(): void
+  /** Positive proof that this adapter never started a native writer, even one that has exited. */
+  readonly nativeWriterNeverStarted?: boolean
   shutdown(): Promise<void>
   /**
    * Local-only cleanup when the host has already superseded this remote lane's

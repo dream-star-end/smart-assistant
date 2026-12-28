@@ -1,5 +1,5 @@
 import { preheatRequiresRoute } from './contracts/enginePreheat.js'
-import { gatewayBridgeIp, dispatchSweepPeriod } from './gatewayRuntimeSettings.js'
+import { gatewayBridgeIp, dispatchSweepPeriod, isEngineLocalTurnExempt } from './gatewayRuntimeSettings.js'
 import { createGatewayCron, bindCronOffice, bindScheduledTaskBridge, patrolDelivery, patrolExecution } from './cronGatewayDelivery.js'
 import { startLogTimingReporter } from '@openclaude/protocol/nodeLogTiming'
 /**
@@ -75,6 +75,7 @@ export interface GatewayLifecycleHost {
   _shutdownPromise: Gateway['_shutdownPromise']
   _shuttingDown: Gateway['_shuttingDown']
   _runtimeConfigClient: Gateway['_runtimeConfigClient']
+  _runtimeRecycleDrainCoordinator: Gateway['_runtimeRecycleDrainCoordinator']
   _skillShadowReporter: Gateway['_skillShadowReporter']
   _startTurnDispatchRecoveryLoop: Gateway['_startTurnDispatchRecoveryLoop']
   _stopEviction: Gateway['_stopEviction']
@@ -820,7 +821,8 @@ export async function _doShutdown(this: GatewayLifecycleHost, exit: boolean): Pr
 
   // ── Stage 4: drain sessions (kill CCB subprocesses, flush resume map) ──
   try {
-    await this.sessions.shutdownAll()
+    const localImage = isEngineLocalTurnExempt() && this._runtimeRecycleDrainCoordinator?.retiredWithLocalVolumes()
+    await this.sessions.shutdownAll(localImage ? 'verified-local-image' : undefined)
   } catch (err) {
     this.log.warn('sessions shutdownAll error', undefined, err)
   }

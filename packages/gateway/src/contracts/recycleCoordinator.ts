@@ -30,6 +30,12 @@ export class RuntimeRecycleDrainCoordinator {
 
   constructor(private readonly deps: RuntimeRecycleDrainDeps) {}
 
+  /** An idempotent retire ACK to another caller must not change this proof. */
+  retiredWithLocalVolumes(): boolean {
+    return this.current?.state === 'retired' &&
+      this.current.ownerToken?.startsWith('image:local-volumes:') === true
+  }
+
   private clearAcceptedEntry(entry: CoordinatorEntry): void {
     if (entry.freezeHolder) this.deps.thawDelegateDispatch?.(entry.freezeHolder)
     this.deps.releaseGatewayDrain()

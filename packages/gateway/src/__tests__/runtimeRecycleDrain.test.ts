@@ -362,6 +362,28 @@ describe('planned runtime recycle drain', () => {
     assert.deepEqual(thawed, [prepared.freezeHolder])
   })
 
+  test('only the original permanently retired owner proves a local-volume image handoff', async () => {
+    const local = 'image:local-volumes:123:3a10a647-e558-4a5c-85ed-a26afa31b09f'
+    const legacy = 'image:123:older'
+    for (const ownerToken of [local, legacy, 'stale-roll:123:a']) {
+      const coord = new RuntimeRecycleDrainCoordinator(harness().deps)
+      assert.equal(coord.retiredWithLocalVolumes(), false)
+      assert.ok((await coord.attempt({ ownerToken: local })).ok)
+      assert.equal(coord.retiredWithLocalVolumes(), false)
+      assert.ok((await coord.attempt({ ownerToken: local, mode: 'cancel' })).ok)
+      assert.equal(coord.retiredWithLocalVolumes(), false)
+      assert.ok((await coord.attempt({ ownerToken })).ok)
+      const other = ownerToken === local ? legacy : local
+      assert.equal((await coord.attempt({ ownerToken: other, mode: 'retire' })).ok, false)
+      assert.equal(coord.retiredWithLocalVolumes(), false)
+      assert.ok((await coord.attempt({ ownerToken, mode: 'retire' })).ok)
+      assert.equal(coord.retiredWithLocalVolumes(), ownerToken === local)
+      // Idempotent retire from another owner is NOT a new grant.
+      assert.ok((await coord.attempt({ ownerToken: other, mode: 'retire' })).ok)
+      assert.equal(coord.retiredWithLocalVolumes(), ownerToken === local)
+    }
+  })
+
   test('cancel cannot thaw legacy, expired, partially or permanently retired drains', async () => {
     for (const ownerToken of [undefined, 'stale-roll:123:a']) {
       const h = harness()

@@ -18,6 +18,7 @@ import {
   type ArtifactBlobStore,
   type AuthoritativeRollingCheckpoint,
   type AuthorityEngineKind,
+  CAPSULE_ALLOWED_PREFIXES_BY_ENGINE,
   ENGINE_STATE_CAPSULE_MAX_BYTES,
   ENGINE_STATE_CAPSULE_MAX_FILES,
   type EngineStateCapsuleFileEntry,
@@ -44,6 +45,7 @@ import {
 } from './tapeWarmRebuilder.js'
 import {
   checkImportNativeSessionOwnership,
+  isLogicalPathOwnedByNativeSession,
   requireSessionOwnedPaths,
 } from './capsuleSessionOwnership.js'
 import {
@@ -1298,6 +1300,7 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
   private collectAllowedFiles(
     sourceRoot: string,
     engine: AuthorityEngineKind,
+    nativeSessionId: string | null | undefined,
     maxFiles: number,
   ): string[] {
     const discovered: string[] = []
@@ -1307,11 +1310,17 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
         if (entry.isSymbolicLink()) continue
         const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
         if (entry.isDirectory()) {
+          // Do not walk unrelated engine caches, plugins or worktrees.
+          if (!relPrefix && !CAPSULE_ALLOWED_PREFIXES_BY_ENGINE[engine].includes(`${entry.name}/`)) continue
+          // extractCcbOwner accepts only projects/<slug>/<id>.jsonl and todos/<id>.json.
+          if (engine === 'ccb' && relPath !== 'projects' && relPath !== 'todos' && relPrefix !== 'projects') continue
           walk(relPath)
           continue
         }
         if (!entry.isFile()) continue
         if (isSqliteSidecar(relPath)) continue
+        // The manifest budget belongs to ONE session, not all of its siblings.
+        if (!isLogicalPathOwnedByNativeSession(engine, relPath, nativeSessionId)) continue
         if (!isAllowedCapsuleLogicalPath(engine, relPath)) continue
         discovered.push(relPath)
         if (discovered.length > maxFiles) {
@@ -1334,7 +1343,9 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
     const maxBytes = Math.min(req.maxBytes ?? ENGINE_STATE_CAPSULE_MAX_BYTES, ENGINE_STATE_CAPSULE_MAX_BYTES)
     const maxFiles = Math.min(req.maxFiles ?? ENGINE_STATE_CAPSULE_MAX_FILES, ENGINE_STATE_CAPSULE_MAX_FILES)
     const chunkSizeBytes = Math.max(1024, req.chunkSizeBytes ?? this.defaultChunkSizeBytes)
-    const logicalPaths = requireSessionOwnedPaths(this.collectAllowedFiles(req.sourceRoot, req.engine, maxFiles), req.engine, pureNativeId)
+    const logicalPaths = requireSessionOwnedPaths(
+      this.collectAllowedFiles(req.sourceRoot, req.engine, pureNativeId, maxFiles), req.engine, pureNativeId,
+    )
     const busyPolicy: SqliteBusyPolicy = req.sqliteBusyPolicy ?? this.defaultSqliteBusyPolicy
     const checkpointedSqlitePaths: string[] = []
     const sqliteSnapshotStrategies: Record<string, 'wal_checkpoint' | 'vacuum_into'> = {}
