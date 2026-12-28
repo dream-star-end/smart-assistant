@@ -1,5 +1,6 @@
 import { Info, RotateCcw } from "lucide-react";
-import { memo, type MutableRefObject, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, type MutableRefObject, type ReactNode } from "react";
+import { mountedAnswers } from "./answerHandoff";
 import type { ChatMessage } from "../../../lib/chat/model";
 import {
   isModelSwitchConfirmationNotice,
@@ -485,6 +486,7 @@ export function TimelineFooter({
 }
 
 export function PaintedTimelineRows({
+  answerScope,
   paintedItems,
   visibleItemsLength,
   paintStart,
@@ -498,6 +500,7 @@ export function PaintedTimelineRows({
   rowHeightCacheRef,
   renderItem,
 }: {
+  answerScope?: string;
   paintedItems: RenderItem[];
   visibleItemsLength: number;
   paintStart: number;
@@ -511,10 +514,16 @@ export function PaintedTimelineRows({
   rowHeightCacheRef: MutableRefObject<Map<string, number>>;
   renderItem: (it: RenderItem, renderIndex?: number) => ReactNode;
 }) {
+  // Only a committed paint can hand a live subtree to its canonical row.
+  // Keep React's key namespace separate from arbitrary server unit IDs.
+  const committed = useRef<ReturnType<typeof mountedAnswers>>(new Map());
+  const answers = mountedAnswers(paintedItems, answerScope, committed.current);
+  useLayoutEffect(() => { committed.current = answers; }, [answers]);
   return (
     <>
       {paintedItems.map((item, paintedIndex) => {
         const key = renderItemKey(item);
+        const answer = item.kind === "single" && item.m.role === "assistant" ? answers.get(item.m.id) : undefined;
         const findCurrentHere = findCurrentRenderKey === key;
         const findRowHit = findHitRowKeys.has(key);
         const eagerMedia = eagerMediaKeysRef.current?.has(key) === true;
@@ -527,7 +536,7 @@ export function PaintedTimelineRows({
           : rowHeightCacheRef.current.get(key) ??
             (estimatePx !== PAINT_ESTIMATE_PX ? estimatePx : undefined);
         return (
-          <TimelineEagerMediaContext.Provider key={key} value={eagerMedia}>
+          <TimelineEagerMediaContext.Provider key={answer ? `a:${answer.reactKey}` : `r:${key}`} value={eagerMedia}>
             <div
               className={cn(
                 liveRow

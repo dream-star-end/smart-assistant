@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup, render } from "@testing-library/react";
+import { Profiler } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import MarkdownImpl from "./MarkdownImpl";
 
@@ -21,6 +22,52 @@ afterEach(() => {
 
 const live = (source: string) => <MarkdownImpl live caret autoDetectCode={false}>{source}</MarkdownImpl>;
 const head = "说明 **正文** 和 `行内`。\n\n```\n";
+
+describe("settled streaming segments (OCV5-1694)", () => {
+  test("finishing updates code controls and table rows without parsing a finished segment again", () => {
+    const code = Array.from({ length: 45 }, (_, i) => `const n${i} = ${i};`).join("\n");
+    const rows = Array.from({ length: 32 }, (_, i) => `| row${i} |`).join("\n");
+    const segment = ["```js", code, "```", "", "| col |", "| --- |", rows].join("\n");
+    const view = (live: boolean) => <MarkdownImpl live={live} bare autoDetectCode>{segment}</MarkdownImpl>;
+    const { container, rerender } = render(view(true));
+    const keyword = container.querySelector("pre .hljs-keyword");
+    const table = container.querySelector("table");
+    const initial = parses.mock.calls.length;
+    expect(keyword).toHaveTextContent("const");
+    expect(container.querySelector('[aria-label="收起代码块"]')).toBeNull();
+    expect(table?.querySelectorAll("tbody tr")).toHaveLength(32);
+    rerender(view(false));
+    expect(container.querySelector('[aria-label="收起代码块"]')).toBeInTheDocument();
+    expect(container.querySelector("pre .hljs-keyword")).toBe(keyword);
+    expect(container.querySelector("table")).toBe(table);
+    expect(table?.querySelectorAll("tbody tr")).toHaveLength(15);
+    expect(parses).toHaveBeenCalledTimes(initial);
+    rerender(view(true));
+    expect(table?.querySelectorAll("tbody tr")).toHaveLength(32);
+    expect(parses).toHaveBeenCalledTimes(initial);
+  });
+
+  test("a table that already fits does not schedule a redundant second commit", () => {
+    const commits = vi.fn();
+    const { container } = render(
+      <Profiler id="table" onRender={commits}>
+        <MarkdownImpl>{"| col |\n|---|\n| value |"}</MarkdownImpl>
+      </Profiler>,
+    );
+    expect(container.querySelector("td")).toHaveTextContent("value");
+    expect(commits).toHaveBeenCalledTimes(1);
+  });
+
+  test("a pending HTML preview still commits immediately when live ends", () => {
+    const source = "```html\n<div>hello</div>\n```";
+    const { container, rerender } = render(<MarkdownImpl live>{source}</MarkdownImpl>);
+    expect(container.querySelector("iframe")).toBeNull();
+    const initial = parses.mock.calls.length;
+    rerender(<MarkdownImpl>{source}</MarkdownImpl>);
+    expect(container.querySelector("iframe")).toHaveAttribute("sandbox", "allow-scripts allow-downloads");
+    expect(parses).toHaveBeenCalledTimes(initial);
+  });
+});
 
 describe("open streaming code (OCV5-1680)", () => {
   test("appends text without reparsing the paragraph, then resumes the full parser on close", () => {

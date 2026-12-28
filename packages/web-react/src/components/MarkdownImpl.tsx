@@ -355,19 +355,25 @@ function inspectMarkdownTable(children: ReactNode): {
   };
 }
 
+// Finishing an answer changes the controls of already parsed chunks, not
+// their syntax. Let the table and code leaves observe that change directly.
+const MarkdownLiveContext = createContext<boolean | undefined>(undefined);
+
 function MarkdownTable({
   children,
   className,
-  live = false,
   dockable = true,
   ...props
-}: ComponentPropsWithoutRef<"table"> & { live?: boolean; dockable?: boolean }) {
+}: ComponentPropsWithoutRef<"table"> & { dockable?: boolean }) {
+  const live = useContext(MarkdownLiveContext);
   const regionRef = useRef<HTMLElement>(null);
   const copyTimerRef = useRef<number | null>(null);
   const toast = useToast();
   // 提示只在表格**真的溢出**(scrollWidth > clientWidth)时出现;此前不溢出也常显,文案与实际不符。
   const [overflowing, setOverflowing] = useState(false);
-  const [atEnd, setAtEnd] = useState(false);
+  // A non-overflowing region is already at its end; avoid a no-op commit
+  // on every mounted table. The first measurement still runs immediately.
+  const [atEnd, setAtEnd] = useState(true);
   const [dismissed, setDismissed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [expanded, setExpanded] = useState(false);
@@ -742,17 +748,16 @@ function useStreamedCode(children: ReactNode, start: number | undefined): ReactN
 function createCodeComponent({
   tutorialImage,
   readOnly,
-  getLive,
   answerId,
   answerOffset = 0,
   iuiEnabled,
-}: Pick<MarkdownProps, "tutorialImage" | "readOnly" | "answerId" | "answerOffset"> & { iuiEnabled: boolean; getLive: () => boolean | undefined }): Components["code"] {
+}: Pick<MarkdownProps, "tutorialImage" | "readOnly" | "answerId" | "answerOffset"> & { iuiEnabled: boolean }): Components["code"] {
   return function MarkdownCode({ className, children: parsed, node: _node, ...props }) {
     const label = /language-(\S+)/.exec(className || "")?.[1];
     const children = useStreamedCode(parsed, label ? undefined : _node?.position?.start.offset);
     const lang = label?.toLowerCase();
     const isBlock = className?.includes("language-") || String(children).includes("\n");
-    const liveNow = getLive();
+    const liveNow = useContext(MarkdownLiveContext);
     if (isBlock && tutorialImage) {
       return (
         <CodeBlock language={label} live={liveNow} lineCount={countLines(children)} dockable={false}>
@@ -847,9 +852,6 @@ export default function MarkdownImpl({
   bare,
   tutorialImage,
 }: MarkdownProps) {
-  const liveRef = useRef(live);
-  liveRef.current = live;
-  const getLive = useCallback(() => liveRef.current, []);
   const [detectedCount, setDetectedCount] = useState(0);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -874,15 +876,15 @@ export default function MarkdownImpl({
     () => ({
       pre: ({ children }) => <>{children}</>,
       table: ({ node: _node, ...props }) => (
-        <MarkdownTable {...props} live={getLive()} dockable={!readOnly && !tutorialImage} />
+        <MarkdownTable {...props} dockable={!readOnly && !tutorialImage} />
       ),
       details: ({ node: _node, ...props }) => <MarkdownDetails {...props} />,
       summary: ({ node: _node, ...props }) => <MarkdownSummary {...props} />,
       ...buildMediaComponents({ tutorialImage, signMedia, blockImages, readOnly }),
-      code: createCodeComponent({ tutorialImage, readOnly, getLive, iuiEnabled, answerId, answerOffset }),
+      code: createCodeComponent({ tutorialImage, readOnly, iuiEnabled, answerId, answerOffset }),
       a: createAnchorComponent({ signMedia, readOnly }),
     }),
-    [signMedia, blockImages, readOnly, tutorialImage, getLive, iuiEnabled, answerId, answerOffset],
+    [signMedia, blockImages, readOnly, tutorialImage, iuiEnabled, answerId, answerOffset],
   );
   const prepared = prepareMarkdownRenderSource(children, { live, tutorialImage, iuiEnabled, readOnly });
   const needsMath = typeof children === "string" && (prepared.heldMath >= 0 || mayContainMath(prepared.rendered));
@@ -926,6 +928,7 @@ export default function MarkdownImpl({
   const detailsToken = prepared.token;
   const scanMedia = signMedia && !readOnly && (useMath || parsed.includes("/") || parsed.includes("&"));
   const skipRichHighlight: SkipRichHighlightMode = tutorialImage ? false : readOnly ? "non-html" : "all";
+  const prefetchTail = live && !autoDetectCode ? prefetchDetect : undefined;
   const rehypePlugins = useMemo(
     () => [
       ...(scanBreaks ? [rehypeBareBreaks] : []),
@@ -934,14 +937,14 @@ export default function MarkdownImpl({
         detect: autoDetectCode,
         onPendingDetect,
         knownLanguage,
-        prefetchDetect: live && !autoDetectCode ? prefetchDetect : undefined,
+        prefetchDetect: prefetchTail,
         skipRichBlocks: skipRichHighlight,
       }],
       ...(useMath ? [[activeMathPlugins.rehypeKatex, REHYPE_KATEX_OPTIONS]] : []),
       ...(scanMedia ? [rehypeEmbedMedia] : []),
       ...(caret ? [rehypeLiveCaret] : []),
     ] as ComponentProps<typeof ReactMarkdown>["rehypePlugins"],
-    [scanBreaks, detailsToken, autoDetectCode, onPendingDetect, knownLanguage, live, prefetchDetect, skipRichHighlight, useMath, activeMathPlugins, scanMedia, caret],
+    [scanBreaks, detailsToken, autoDetectCode, onPendingDetect, knownLanguage, prefetchTail, skipRichHighlight, useMath, activeMathPlugins, scanMedia, caret],
   );
   // A completed asynchronous language detection must still force a fresh parse.
   const markdown = useMemo(
@@ -959,7 +962,9 @@ export default function MarkdownImpl({
   );
   const body = (
     <>
-      <CodeStreamContext.Provider value={stream}>{markdown}</CodeStreamContext.Provider>
+      <MarkdownLiveContext.Provider value={live}>
+        <CodeStreamContext.Provider value={stream}>{markdown}</CodeStreamContext.Provider>
+      </MarkdownLiveContext.Provider>
       {prepared.heldMath >= 0 && (
         <p className="text-meta text-faint" data-math-pending="true">
           公式生成中…
