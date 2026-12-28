@@ -1,4 +1,4 @@
-"""Verify OCV5-1596 and OCV5-1607 against the approved *Git objects*, including modes.
+"""Verify OCV5-1596, OCV5-1607 and OCV5-1705 against the approved *Git objects*, including modes.
 
 Used on the reviewed head and again on the exact queued merge. No local file
 globs, path filters or workflow classifiers can change the product boundary.
@@ -51,7 +51,7 @@ def manifest(rev):
     return paths
 
 
-def verify(target):
+def verify(target, report=True):
     git("merge-base", "--is-ancestor", BASE, target)
     base, new = manifest(BASE), manifest(target)
     changed = {name for name in base.keys() | new.keys() if base.get(name) != new.get(name)}
@@ -70,7 +70,8 @@ def verify(target):
     for path in sorted(new):
         if path not in TOOLS:
             digest.update(os.fsencode(path) + b"\0" + new[path] + b"\0")
-    print(f"studio scope: base={BASE} head={target} paths={len(changed)} unchanged-manifest={digest.hexdigest()}")
+    if report:
+        print(f"studio scope: base={BASE} head={target} paths={len(changed)} unchanged-manifest={digest.hexdigest()}")
 
 
 # OCV5-1607 is a second sealed snapshot, not an extension of the old tool list.
@@ -91,48 +92,90 @@ SCOPE_FILES = frozenset({
 })
 
 
-def verify_release(target):
-    if target in LEGACY_COMMITS:
-        return verify(target)
+# OCV5-1705: a separate immutable business snapshot, not a union of lanes.
+JOINT = "26f3f942993741a4b8494a06d0aff35f6368fc64"
+JOINT_TREE = "c8784f130f0ad35cffec9dce1a751f296e1c9d65"
+JOINT_DIGEST = "6b8e9f336905ae3f6b86be53dcfa62696a81ae5cd650e5827a632cb242d73276"
+JOINT_PREVIOUS = "39bec9f0916edf1cec6478b2508f9301fa9dab86"
+JOINT_OLD_BRIDGE = "92b2d3b58c94097c382dd346f652fcca856dc806712a5fdee42181ecdb7b1759"
+JOINT_NEW_BRIDGE = "0596547c5e51e0cc139385b0694499b937c27274ad845036cd931103041317ae"
+JOINT_FILES = frozenset({
+    "scripts/lib/v5-commercial-flow-scope.py",
+    "scripts/lib/v5-commercial-flow-rollout.sh",
+    "scripts/lib/v5-commercial-migration-prepare.sh",
+    "scripts/lib/v5-commercial-strict-egress.sh",
+    "scripts/lib/commercial_flow_bridge.py",
+    "scripts/__tests__/test_commercial_flow_bridge.py",
+    "scripts/__tests__/v5-commercial-migration-prepare.test.sh",
+    "scripts/__tests__/v5CommercialFlowRollout.test.mjs",
+    "scripts/__tests__/v5CommercialStrictEgress.test.mjs",
+    "docs/V5_DEV_PLAYBOOK.md",
+})
 
+
+def commit_parents(target):
     # Inspect the actual commit headers. No siblings, merge parents or follow-on
     # changes, even when an intervening commit was reverted to the same tree.
     if git("cat-file", "-t", target).strip() != b"commit":
         raise ValueError("expected a commit object")
     header = git("cat-file", "commit", target).split(b"\n\n", 1)[0]
     parents = [line for line in header.splitlines() if line.startswith(b"parent ")]
-    if parents != [b"parent " + SNAPSHOT.encode()]:
+    return parents
+
+
+def verify_release(target, report=True):
+    if target in LEGACY_COMMITS:
+        if report:
+            verify(target)
+        else:
+            verify(target, report=False)
+        return "legacy"
+    parents = commit_parents(target)
+    joint = parents == [b"parent " + JOINT.encode()]
+    if joint:
+        snapshot, tree_id, expected, files = JOINT, JOINT_TREE, JOINT_DIGEST, JOINT_FILES
+    else:
+        snapshot, tree_id, expected, files = SNAPSHOT, SNAPSHOT_TREE, SNAPSHOT_DIGEST, SCOPE_FILES
+    if parents != [b"parent " + snapshot.encode()]:
         raise ValueError("expected one direct child of the approved Studio snapshot")
-    if git("rev-parse", "--verify", SNAPSHOT + "^{tree}").strip() != SNAPSHOT_TREE.encode():
+    if git("rev-parse", "--verify", snapshot + "^{tree}").strip() != tree_id.encode():
         raise ValueError("unexpected Studio snapshot tree")
-    git("merge-base", "--is-ancestor", SNAPSHOT, target)
-    base, new = manifest(SNAPSHOT), manifest(target)
+    git("merge-base", "--is-ancestor", snapshot, target)
+    base, new = manifest(snapshot), manifest(target)
     changed = {path for path in base.keys() | new.keys() if base.get(path) != new.get(path)}
-    if changed != SCOPE_FILES:
-        raise ValueError(f"unexpected/missing paths: {sorted(changed ^ SCOPE_FILES)!r}")
-    for path in SCOPE_FILES:
+    if changed != files:
+        raise ValueError(f"unexpected/missing paths: {sorted(changed ^ files)!r}")
+    for path in files:
         if not all(tree.get(path, b"").startswith(b"100644 blob ") for tree in (base, new)):
             raise ValueError(f"expected an existing regular file: {path}")
 
     # Recursive leaf listings omit empty trees. Require identical directory
-    # names too; tree IDs of ancestors of the five files necessarily differ.
+    # names too; tree IDs of ancestors of the sealed files necessarily differ.
     dirs = ("ls-tree", "-r", "-d", "-z", "--full-tree", "--name-only")
-    if git(*dirs, SNAPSHOT) != git(*dirs, target):
+    if git(*dirs, snapshot) != git(*dirs, target):
         raise ValueError("unexpected Studio directory layout")
     digest = hashlib.sha256()
     for path in sorted(new):
-        if path not in SCOPE_FILES:
+        if path not in files:
             digest.update(os.fsencode(path) + b"\0" + new[path] + b"\0")
-    if digest.hexdigest() != SNAPSHOT_DIGEST:
+    if digest.hexdigest() != expected:
         raise ValueError("unexpected Studio product manifest")
-    print(f"studio scope: base={SNAPSHOT} head={target} paths={len(changed)} unchanged-manifest={digest.hexdigest()}")
+    if joint:
+        old = manifest(JOINT_PREVIOUS)
+        # Identity of the required list AND every migration blob/mode.
+        for path in old.keys() | new.keys():
+            if (path == "deploy/v5/release-metadata.json" or path.endswith(".sql")
+                    or path.startswith("packages/commercial/src/db/migrations/")):
+                if not old.get(path) or old.get(path) != new.get(path):
+                    raise ValueError("not a zero-migration rollout")
+        checked_digest(JOINT_PREVIOUS, JOINT_PREVIOUS, JOINT_OLD_BRIDGE)
+        checked_digest(target, JOINT, JOINT_NEW_BRIDGE)
+    if report:
+        print(f"studio scope: base={snapshot} head={target} paths={len(changed)} unchanged-manifest={digest.hexdigest()}")
+    return "1705" if joint else "legacy"
 
 
-def bridge_digest(target):
-    if target != PREVIOUS:
-        verify_source = BASE
-    else:
-        verify_source = PREVIOUS
+def checked_digest(target, verify_source, expected=None):
     h = hashlib.sha256()
     for name in FILES:
         path = ":packages/commercial/flow-bridge/" + name
@@ -140,7 +183,19 @@ def bridge_digest(target):
         if content != git("show", verify_source + path):
             raise ValueError("unapproved bridge bytes")
         h.update(name.encode() + b"\0" + hashlib.sha256(content).digest())
-    print(h.hexdigest())
+    if expected is not None and h.hexdigest() != expected:
+        raise ValueError("unexpected pinned bridge digest")
+    return h.hexdigest()
+
+
+def bridge_digest(target):
+    if target == JOINT_PREVIOUS:
+        print(checked_digest(target, JOINT_PREVIOUS, JOINT_OLD_BRIDGE))
+    elif commit_parents(target) == [b"parent " + JOINT.encode()]:
+        verify_release(target, report=False)
+        print(JOINT_NEW_BRIDGE)
+    else:
+        print(checked_digest(target, PREVIOUS if target == PREVIOUS else BASE))
 
 
 if __name__ == "__main__":
@@ -149,6 +204,8 @@ if __name__ == "__main__":
     action, sha = sys.argv[1:]
     if action == "verify":
         verify_release(sha)
+    elif action == "batch":
+        print(verify_release(sha, report=False))
     elif action == "bridge-digest":
         bridge_digest(sha)
     else:

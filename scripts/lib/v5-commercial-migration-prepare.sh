@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Sourced by deploy-v5.sh. Only OCV5-1596, not a general AUTO_MIGRATE lane.
+# Sourced by deploy-v5.sh. Only OCV5-1596 can apply; later batches verify only.
 # The ordinary builder publishes and proves the *real* candidate before any
 # database write. It does not activate a slot. No hand-made manifest or rsync.
 
@@ -16,8 +16,9 @@ _v5_image_require_lane() {
 }
 
 v5_image_migration_preflight() {
-  local before after
+  local before after batch egress
   _v5_image_require_lane || return 1
+  batch="$(_studio_flow_batch)" || return 1
   after="$(required_migrations_csv "$RELEASE_METADATA" local)" || return 1
   [[ "$after" == *,20261225014828_image_usage_three_inflight ]] || return 1
   # Use a subshell: a pre-lease deploy_state read must never seed the cache
@@ -28,6 +29,15 @@ v5_image_migration_preflight() {
     [[ "$ACTIVE_STATE_RELEASE" =~ ^/opt/openclaude/openclaude-v5-releases/rel-[0-9a-f]+-[0-9]{8}-[0-9]{6}$ &&
        "$(bg_current_release "$ACTIVE_SRC")" == "$ACTIVE_STATE_RELEASE" ]] || exit 1
     before="$(required_migrations_csv "$ACTIVE_STATE_RELEASE/deploy/v5/release-metadata.json" remote)" || exit 1
+    if [[ "$batch" == 1705 ]]; then
+      # Identical full list only. Not even the former expansion may be missing.
+      [[ "$before" == "$after" ]] || exit 1
+      egress="$(egress_running_cwd)" || exit 1
+      _studio_1705_start "$ACTIVE_STATE_RELEASE" "$egress" || exit 1
+      assert_repo_required_migrations || exit 1
+      assert_release_required_migrations "$ACTIVE_STATE_RELEASE" || exit 1
+      exit 0
+    fi
     # The current release and every one of its previous migration gates
     # remain mandatory. No filtering of arbitrary missing entries.
     [[ -n "$before" && "$after" == "$before,20261225014828_image_usage_three_inflight" ]] || {
@@ -74,6 +84,13 @@ v5_image_migration_apply() {
      "$predecessor" == "$ACTIVE_STATE_RELEASE" && "$ACTIVE_STATE_LOCK_VERSION" =~ ^[1-9][0-9]*$ &&
      "$ACTIVE_SLOT" =~ ^[AB]$ ]] || return 1
   _v5_image_verify_pin "$source" || return $?
+  local batch
+  batch="$(_studio_flow_batch "$source")" || return 1
+  if [[ "$batch" == 1705 ]]; then
+    previous_sha=39bec9f0916edf1cec6478b2508f9301fa9dab86
+    _studio_1705_start "$predecessor" "$CAPTURED_EGRESS_PREDECESSOR" || return 1
+    assert_release_required_migrations "$candidate" || return 1
+  fi
   v5_image_migration_preflight || return 1
   _v5_image_verify_source "$predecessor" "$previous_sha" || return 1
   _v5_image_verify_source "$candidate" "$source" || return 1
@@ -88,9 +105,10 @@ $MUTATION_ADMISSION_NONCE
 $MUTATION_LANE_INFLIGHT_NONCE
 FENCE
   )" || return $?
-  jq -es --arg sha "$source" --arg slot "$ACTIVE_SLOT" --arg rev "$ACTIVE_STATE_LOCK_VERSION" \
+  jq -es --arg batch "$batch" --arg sha "$source" --arg slot "$ACTIVE_SLOT" --arg rev "$ACTIVE_STATE_LOCK_VERSION" \
     'length==1 and (.[0] | .sourceCommit==$sha and .slot==$slot and .revision==$rev and
        .version=="20261225014828_image_usage_three_inflight" and .verified==true and
+       ($batch!="1705" or (.result=="already-applied" and .backup==null)) and
        (.result=="already-applied" or (.result=="applied" and (.backup|test("^[a-f0-9]{64}$")))))' \
     <<<"$receipt" >/dev/null || return 1
   _v5_image_verify_pin "$source" || return $?

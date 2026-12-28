@@ -33,6 +33,9 @@ SQL
          "$target" == "$DS_candidate_release" ) ) ]] || return 1
   assert_release_marker "$target" egress >&2 || return 1
   assert_release_marker "$prev" egress >&2 || return 1
+  if strict_egress_has_flow; then
+    studio_flow_egress_checkpoint "$target" "$prev" >&2 || return 1
+  fi
   printf '%s|%s\n' "$prev" "$status"
 }
 

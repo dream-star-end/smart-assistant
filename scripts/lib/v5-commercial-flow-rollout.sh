@@ -5,6 +5,66 @@ _studio_flow_product_scope() {
   ( cd "$REPO_ROOT" && python3 -I -B scripts/lib/v5-commercial-flow-scope.py "$@" )
 }
 
+# Never inherit a batch or a predecessor from the environment. Recovery runs
+# without the forward CLI flag: re-derive the profile from the sealed Git head.
+_studio_flow_batch() {
+  local head batch
+  head="$(git -C "$REPO_ROOT" rev-parse HEAD)" || return 1
+  [[ "$head" =~ ^[0-9a-f]{40}$ && "$head" == "${1:-$head}" ]] || return 1
+  git -C "$REPO_ROOT" --no-replace-objects diff --quiet "$head" -- >/dev/null || return 1
+  batch="$(_studio_flow_product_scope batch "$head")" || return 1
+  [[ "$batch" == 1705 || "$batch" == legacy ]] || return 1
+  printf '%s\n' "$batch"
+}
+
+# Master and egress have DIFFERENT predecessors. Require the PID's cwd, slot,
+# sole live transport and exact immutable artifact, not just a symlink or name.
+_studio_1705_egress() {
+  local expected="$1" slot="$2" live
+  live="$(egress_slots_remote active)" || return 1
+  [[ "$live" =~ ^openclaude-v5-egress@([AB])\.service\ ([1-9][0-9]*)\ ([^[:space:]]+)$ &&
+     "${BASH_REMATCH[1]}" == "$slot" && "${BASH_REMATCH[3]}" == "$expected" ]] || return 1
+  strict_egress_transport "$expected" || return 1
+}
+
+_studio_1705_start() {
+  local master="$1" egress="$2"
+  [[ "$ACTIVE_SLOT" == B && "$master" != "$egress" &&
+     "$egress" =~ ^/opt/openclaude/openclaude-v5-releases/rel-[0-9a-f]{7,40}-[0-9]{8}-[0-9]{6}$ ]] || return 1
+  _v5_image_verify_source "$master" 39bec9f0916edf1cec6478b2508f9301fa9dab86 || return 1
+  _v5_image_verify_source "$egress" 72b871f61862f0334770bf710bc823a8fb22d5ed || return 1
+  verify_slot_running_release B "$master" || return 1
+  _studio_1705_egress "$egress" A
+}
+
+# Check the durable tuple BEFORE either direction of the egress flip; a
+# recovered process may already be on the candidate. No second flip there.
+studio_flow_egress_checkpoint() {
+  local target="$1" prev="$2" batch head old current
+  head="$(git -C "$REPO_ROOT" rev-parse HEAD)" || return 1
+  batch="$(_studio_flow_batch "$head")" || return 1
+  [[ "$batch" != legacy ]] || return 0
+  if [[ "$DS_phase" == stable ]]; then
+    [[ "$DS_active_slot" == A && "$DS_active_release" == "$target" ]] || return 1
+    old="$DS_previous_active_release"
+  else
+    [[ "$DS_active_slot" == B && "$DS_candidate_slot" == A && "$DS_candidate_release" == "$target" ]] || return 1
+    old="$DS_active_release"
+  fi
+  [[ "$old" =~ ^/opt/openclaude/openclaude-v5-releases/rel-[0-9a-f]{7,40}-[0-9]{8}-[0-9]{6}$ ]] || return 1
+  _v5_image_verify_source "$old" 39bec9f0916edf1cec6478b2508f9301fa9dab86 || return 1
+  _v5_image_verify_source "$prev" 72b871f61862f0334770bf710bc823a8fb22d5ed || return 1
+  _v5_image_verify_source "$target" "$head" || return 1
+  current="$(current_egress_release)" || return 1
+  if [[ "$current" == "$prev" && "$DS_phase" != stable ]]; then
+    _studio_1705_egress "$prev" A
+  elif [[ "$current" == "$target" ]]; then
+    _studio_1705_egress "$target" B
+  else
+    return 1
+  fi
+}
+
 studio_flow_assert_scope() {
   local pin head
   [[ "${STUDIO_FLOW_ROLLOUT:-0}" == 1 && "$MODE" == deploy && "$DRY" == 0 &&
@@ -54,7 +114,7 @@ _studio_flow_worker() (
 )
 
 studio_flow_transition() {
-  local action="$1" slot="$2" release="$3" tools source
+  local action="$1" slot="$2" release="$3" tools source batch
   local previous=ffb18a719efbfa92304d9efeb4e0210ab286eb65
   [[ "$DRY" == 0 && "$KL_HOST" == kl-mirror && "$slot" =~ ^[AB]$ &&
      "$release" =~ ^/opt/openclaude/openclaude-v5-releases/rel-[0-9a-f]{7,40}-[0-9]{8}-[0-9]{6}$ &&
@@ -62,6 +122,22 @@ studio_flow_transition() {
      "${MUTATION_LEASE_ACTIVE:-0}" == 1 && "${MUTATION_LANE_INFLIGHT_ACTIVE:-0}" == 1 ]] || return 1
   tools="$(git -C "$REPO_ROOT" rev-parse HEAD)" || return 1
   [[ "$tools" =~ ^[0-9a-f]{40}$ ]] || return 1
+  batch="$(_studio_flow_batch "$tools")" || return 1
+  if [[ "$batch" == 1705 ]]; then
+    previous=39bec9f0916edf1cec6478b2508f9301fa9dab86
+    [[ "$DS_active_slot" == B ]] || return 1
+    if [[ "$action" == preflight ]]; then
+      _studio_1705_start "$DS_active_release" "$CAPTURED_EGRESS_PREDECESSOR" || return 1
+    else
+      [[ "$DS_candidate_slot" == A ]] || return 1
+      _v5_image_verify_source "$DS_active_release" "$previous" || return 1
+      # The forward flip is still compensable at step 6. Never wait until
+      # stable to discover that a different egress slot accepted the traffic.
+      if [[ "$action" == refresh ]]; then
+        _studio_1705_egress "$DS_candidate_release" B || return 1
+      fi
+    fi
+  fi
   case "$action:$DS_phase:$DS_transition_step" in
     preflight:stable:0)
       [[ "$slot" == "$DS_active_slot" && "$release" == "$DS_active_release" &&
@@ -112,5 +188,10 @@ studio_flow_before_prewarm() {
   _v5_image_verify_pin "$BUILT_RELEASE_SOURCE_COMMIT" || return $?
   assert_repo_required_migrations || return 1
   assert_release_required_migrations "$1" || return 1
+  local batch
+  batch="$(_studio_flow_batch "$BUILT_RELEASE_SOURCE_COMMIT")" || return 1
+  if [[ "$batch" == 1705 ]]; then
+    _studio_1705_start "$2" "$CAPTURED_EGRESS_PREDECESSOR" || return 1
+  fi
   LAST_CUTOVER_CAPABILITIES_JSON= commercial_assert_no_active_flow_jobs "$ACTIVE_SLOT" || return 1
 }

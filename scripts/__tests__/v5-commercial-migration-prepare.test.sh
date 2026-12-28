@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/lib/v5-commercial-migration-prepare.sh
+_studio_flow_batch() { echo legacy; }
 STUDIO_FLOW_ROLLOUT=1 MODE=deploy WITH_DIST=1 RESTART_EGRESS=1 REQUIRE_DUAL_SLOT=1
 ALLOW_UNVERIFIED_CI=0 DRY=0 OC_V5_SKIP_MUTATION_LEASE=0 OC_V5_DEPLOY_LOCK_FD=''
 DEPLOY_STAGE='' RESUME_BUILT_RELEASE='' RELEASE_METADATA=repo REPO_ROOT=$PWD
@@ -72,6 +73,53 @@ for invalid in 'STUDIO_FLOW_ROLLOUT=0' 'DRY=1' 'REQUIRE_DUAL_SLOT=0' 'RESTART_EG
   if (export "$invalid"; v5_image_migration_preflight 2>/dev/null); then echo "accepted $invalid" >&2; exit 1; fi
 done
 echo 'PASS: queue, locks, scope, verified candidate, no early activation and refencing'
+
+# Separate OCV5-1705 fixture. No network: the real controller must refuse
+# partial/extra lists, missing gates and even a valid historical apply receipt.
+(
+  ACTIVE_SLOT=B
+  CAPTURED_RELEASE_PREDECESSOR=$RELEASES_ROOT/rel-39bec9f09-20261225-010203
+  ACTIVE_STATE_RELEASE=$CAPTURED_RELEASE_PREDECESSOR
+  CAPTURED_EGRESS_PREDECESSOR=$RELEASES_ROOT/rel-72b871f61-20261225-010204
+  _studio_flow_batch() { [[ "$bad" != unsigned ]] || return 1; echo 1705; }
+  egress_running_cwd() { echo "$CAPTURED_EGRESS_PREDECESSOR"; }
+  _studio_1705_start() {
+    [[ "$bad" != wrong-slot && "$1" == "$ACTIVE_STATE_RELEASE" && "$2" == "$CAPTURED_EGRESS_PREDECESSOR" ]]
+  }
+  required_migrations_csv() {
+    local entries=previous,20261225014828_image_usage_three_inflight
+    case "$bad:$2" in
+      delta:remote) echo previous ;;
+      extra:remote) echo "$entries,other" ;;
+      *) echo "$entries" ;;
+    esac
+  }
+  release_marker_probe() {
+    local sha=39bec9f0916edf1cec6478b2508f9301fa9dab86
+    if [[ "$1" == "$BUILT_RELEASE" ]]; then sha="$BUILT_RELEASE_SOURCE_COMMIT"
+    elif [[ "$bad" == wrong-marker ]]; then sha="$BUILT_RELEASE_SOURCE_COMMIT"; fi
+    printf 'strong\t%s\n' "$sha"
+  }
+  ssh() {
+    [[ "$*" == *"v5-commercial-migration-prepare.py"* ]] || return 5
+    printf worker >"$worker_flag"
+    local status=already-applied backup=null
+    if [[ "$bad" == applied ]]; then status=applied; backup=$(printf '"%064d"' 1); fi
+    printf '{"sourceCommit":"%s","slot":"B","revision":"212","version":"20261225014828_image_usage_three_inflight","verified":true,"result":"%s","backup":%s}\n' "$BUILT_RELEASE_SOURCE_COMMIT" "$status" "$backup"
+  }
+  for bad in unsigned wrong-slot wrong-marker delta extra missing post ci expired; do
+    : >"$worker_flag"
+    if v5_image_migration_apply "$BUILT_RELEASE" 2>/dev/null; then echo "accepted $bad" >&2; exit 1; fi
+    [[ ! -s "$worker_flag" ]]
+  done
+  bad=applied
+  if v5_image_migration_apply "$BUILT_RELEASE"; then exit 1; fi
+  [[ -s "$worker_flag" ]]
+  bad= trace=
+  v5_image_migration_apply "$BUILT_RELEASE"
+  [[ "$trace" == ,candidate,repo,candidate,acl ]]
+  echo 'PASS: OCV5-1705 B predecessor, zero delta, verification-only, intact ACL gates'
+)
 
 python3 -I -B - <<'PY'
 import importlib.util
