@@ -72,6 +72,7 @@ async function callCoreMemorySearch(
   if (!offsetRes.ok) return toolError(offsetRes.error)
   if (args?.deep !== undefined && typeof args.deep !== 'boolean') return toolError('deep must be a boolean')
   const res = await handleCoreSearch({
+    sessionEnv: s.ctx.env,
     agentId: s.ctx.agentId,
     interactive: true,
     query,
@@ -95,7 +96,7 @@ async function callSessionMemorySearch(
     return toolError('summarize must be a boolean')
   }
   const agentId = typeof args?.agentId === 'string' && args.agentId.trim() ? args.agentId.trim() : undefined
-  const memoryCtx = await createMemoryToolsContext(s.ctx.agentId)
+  const memoryCtx = await createMemoryToolsContext(s.ctx.agentId, s.ctx.env)
   const res = await handleSessionSearch({ ...memoryCtx, sessionEnv: s.ctx.env }, {
     query,
     ...(limit !== undefined ? { limit } : {}),
@@ -121,7 +122,7 @@ async function handleAssistantReadOnlyMemoryTool(
   if (name === 'memory_session_search') {
     return callSessionMemorySearch(s, query, limitRes.value, args)
   }
-  const memoryCtx = await createMemoryToolsContext(s.ctx.agentId)
+  const memoryCtx = await createMemoryToolsContext(s.ctx.agentId, s.ctx.env)
   return toMcpMemoryResult(
     await handleArchivalSearch(memoryCtx, {
       query,

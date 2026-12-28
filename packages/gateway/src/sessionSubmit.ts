@@ -24,7 +24,7 @@ import { buildModeTitle, withBuildModeWorkflow } from './inbound/appDevelopmentM
 import { getSystemHelpRelay, isSystemHelpBrokerEngineSupported } from './contracts/systemHelpBinding.js'
 import type { PromptPrivacyRunner } from './promptPrivacyRuntime.js'
 import {
-  resolveRuntimeExecutionAgent,
+  type resolveRuntimeExecutionAgent,
   IdentityAssetsError,
   getMaxTurnIdx,
   hasPersistedTurnActivity,
@@ -713,14 +713,16 @@ export async function submit(
     session.runner.lastActivityAt = Date.now()
     if (session.turns === 0) session.turns = initialTurns
     const contextPrepDeps = inputs.context({ buildModeTitle, withBuildModeWorkflow })
-    // Overlap optional local recall with normal payload preparation. The
+    // Overlap authorized recall with normal payload preparation. The
     // submit lock owns this scope, including overflow retries and aborts.
     const authority = contextAuthorities.mintTurn()
     const current = () => !!authority && !authority.revoked && !logicalTurnAbort.signal.aborted &&
       authority.expiresAt > Date.now() && !!promptScope?.current()
     let provided = 0
     if (bindHints) {
-      const semantic = {}
+      const semantic = {
+        file: undefined, continuity: memoryTurnPolicy.reason === 'explicit_continuity', signal: logicalTurnAbort.signal,
+      }
       turnRecall = session.runner.bindTurnRecall?.(
         turnUserText, memoryTurnPolicy.allowed && current(), () => inputs.readRecall(semantic),
         { current, onProvided: count => { provided = count }, narrow, semantic },
@@ -1359,7 +1361,7 @@ export async function finishIdleUnderLock(
   source: { sessionId: string; turnKey: string },
   recoveryDir: string = paths.home,
   mode: 'after_turn' | 'pre_expiry' = 'after_turn',
-): Promise<'deferred' | void> {
+): ReturnType<typeof finishIdleUnderLockFlow> {
   return finishIdleUnderLockFlow(
     buildBoxIdleDeps(),
     session, source, recoveryDir, mode,

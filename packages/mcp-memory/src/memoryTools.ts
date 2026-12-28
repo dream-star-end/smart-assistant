@@ -24,6 +24,7 @@ import { policySessionKey, currentProjectId } from './memoryRuntimeSettings.js'
 import { retrieveSessions } from './sessionLocalRecall.js'
 import {
   BOARD_PROJECT_ID_RE,
+  GEMINI_EMBEDDING_2_MODEL,
   type EmbeddingProvider,
   MemoryBarrierTimeoutError,
   MemoryDir,
@@ -34,6 +35,9 @@ import {
   archivalDelete,
   deleteArchivalVector,
   getEmbeddingProvider,
+  memoryGeminiProvider,
+  canEmbedMemoryText,
+  isPersonalMemoryRuntime,
   getSessionsDb,
   hybridArchivalSearch,
   initVectorStore,
@@ -82,7 +86,7 @@ export interface MemoryToolResult {
     retrievalMode?: 'lexical' | 'semantic' | 'hybrid' | 'bm25' | 'none'
     resultCount?: number
     topMatchKey?: string
-    semanticBackend?: 'local-onnx' | 'fts-only'
+    semanticBackend?: 'local-onnx' | 'fts-only' | typeof GEMINI_EMBEDDING_2_MODEL
     resolvedModelDir?: string | null
     fallbackReason?: string | null
     qmd?: { syncMs: number; searchMs: number; embeddedChunks: number; vecCount: number }
@@ -130,15 +134,17 @@ export interface MemoryToolsContext {
  *      (which queries archival_fts directly).
  *   2. embedding provider init (best-effort) — BM25-only when unavailable.
  */
-export async function createMemoryToolsContext(agentId: string): Promise<MemoryToolsContext> {
+export async function createMemoryToolsContext(agentId: string, sessionEnv?: Readonly<NodeJS.ProcessEnv>): Promise<MemoryToolsContext> {
   // archivalCount triggers ensureSchema() which creates archival + archival_fts
   // tables. Must run before hybridArchivalSearch which queries archival_fts.
   await archivalCount(agentId)
 
   let embeddingProvider: EmbeddingProvider | null = null
-  if (isEmbeddingAvailable()) {
+  const personal = isPersonalMemoryRuntime(sessionEnv) || isPersonalMemoryRuntime()
+  if (personal || isEmbeddingAvailable()) {
     try {
-      embeddingProvider = getEmbeddingProvider()
+      embeddingProvider = personal ? memoryGeminiProvider(sessionEnv) : getEmbeddingProvider()
+      if (!embeddingProvider) return { agentId, embeddingProvider: null, sessionEnv, pendingEmbeds: new Map() }
       await initVectorStore(embeddingProvider.dimensions, embeddingProvider)
       process.stderr.write(
         `[oc-memory] embedding enabled: ${embeddingProvider.providerId}/${embeddingProvider.modelId} (${embeddingProvider.dimensions}d)\n`,
@@ -151,7 +157,7 @@ export async function createMemoryToolsContext(agentId: string): Promise<MemoryT
     }
   }
 
-  return { agentId, embeddingProvider, pendingEmbeds: new Map() }
+  return { agentId, embeddingProvider, sessionEnv, pendingEmbeds: new Map() }
 }
 
 /** Await any in-flight embedding tasks. CLI calls this before exit so a
@@ -424,6 +430,8 @@ async function runMarkdownHybridQuery(
     limit: number
     enableVectors: boolean
     hybridIndexOptions?: MarkdownHybridIndexOptions
+    env?: Readonly<NodeJS.ProcessEnv>
+    current?: (selected: Set<string>) => Promise<boolean>
   },
 ): Promise<HybridResult | null> {
   let index: MarkdownHybridIndex | null = null
@@ -432,6 +440,26 @@ async function runMarkdownHybridQuery(
     index = new MarkdownHybridIndex(opts.hybridIndexOptions)
     // Empty scopes still prune deleted files but need no model load.
     const enableVectors = opts.enableVectors && documents.length > 0
+    const provider = enableVectors && opts.current && !opts.hybridIndexOptions?.disableLocalModel &&
+      opts.hybridIndexOptions?.embedder === undefined && opts.hybridIndexOptions?.modelDir === undefined &&
+      canEmbedMemoryText(query) ? memoryGeminiProvider(opts.env) : null
+    if (provider && opts.current) {
+      // Same verified lexical rows, separate vector spaces. Never switch or
+      // rebuild the local sqlite-vec table just because Gemini is healthy.
+      const current = opts.current
+      await index.syncDocuments(scope, documents, { enableVectors: false })
+      const ready = Date.now()
+      const primary = await index.search(scope, query, {
+        sourceSnapshot: documents, limit: opts.limit, groupByFile: true,
+        gemini: { provider, current },
+      })
+      if (primary.vectorEnabled) return {
+        ...primary,
+        qmd: { syncMs: ready - started, searchMs: Date.now() - ready,
+          embeddedChunks: primary.cloudEmbedded ?? 0, vecCount: primary.vecCount },
+      }
+      if (opts.hybridIndexOptions?.searchBudget?.signal.aborted || !await current(new Set())) return primary
+    }
     const sync = await index.syncDocuments(scope, documents, { enableVectors })
     const ready = Date.now()
     const search = await index.search(scope, query, {
@@ -483,6 +511,8 @@ function hybridDiagOf(
 }
 
 interface InteractiveSearch {
+  /** Frozen MCP connection identity. CLI reads its own assigned environment. */
+  sessionEnv?: Readonly<NodeJS.ProcessEnv>
   /** CLI and MCP explicitly opt into a single foreground clock. Managed turns
    * are always foreground, even if their adapter omits this flag. */
   interactive?: true
@@ -500,7 +530,7 @@ async function guardedSearch(
   args: InteractiveSearch,
   search: (budget: SearchBudget | undefined) => Promise<MemoryToolResult>,
 ): Promise<MemoryToolResult> {
-  const denied = await memorySearchPolicyError('core')
+  const denied = await memorySearchPolicyError('core', args.sessionEnv)
   if (denied) return denied
   const foreground = args.interactive || args.searchBudgetMs !== undefined || isManagedAgentRuntime()
   const budget = args.deep ? undefined
@@ -514,7 +544,7 @@ async function guardedSearch(
       outcome: 'error', policyReason: `${scope}_barrier_timeout`,
     })
   }
-  const revoked = await memorySearchPolicyError('core')
+  const revoked = await memorySearchPolicyError('core', args.sessionEnv)
   if (revoked) return revoked
   const telemetry = result.telemetry
   if (result.isError || !telemetry) return result
@@ -611,14 +641,17 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   const explicitMasterRelay = Boolean(
     args.semanticOptions?.baseUrl?.trim() && args.semanticOptions?.token?.trim(),
   )
-  const wantLocalHybridVectors = strongLexicalHits.length === 0 && !explicitMasterRelay
+  const wantHybridVectors = strongLexicalHits.length === 0 && !explicitMasterRelay
   const hybridResult = await runMarkdownHybridQuery(
     `core:${args.agentId}`,
     documents,
     query,
     {
       limit: Math.max(offset + limit, 20),
-      enableVectors: wantLocalHybridVectors,
+      enableVectors: wantHybridVectors,
+      env: args.sessionEnv,
+      current: async selected => !await memorySearchPolicyError('core', args.sessionEnv) &&
+        await currentCorePage(args.agentId, documents, selected, args.today),
       hybridIndexOptions: { ...args.hybridIndexOptions, searchBudget: budget },
     },
   )
@@ -626,20 +659,21 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   applyHybridHeadingExcerpts(strongLexicalHits, hybridResult)
   applyHybridHeadingExcerpts(lexicalHits, hybridResult)
 
-  // Local qmd-lite persistent SQLite + sqlite-vec RRF path (zero API cost, full-file heading chunks).
-  const usedLocalQmdVector = Boolean(wantLocalHybridVectors && hybridResult?.vectorEnabled)
+  // A successful Gemini search or a complete offline fallback owns vector admission.
+  const usedHybridVector = Boolean(wantHybridVectors && hybridResult?.vectorEnabled)
   let localQmdHits: MarkdownSearchHit[] | null = null
-  if (usedLocalQmdVector && hybridResult) {
+  if (usedHybridVector && hybridResult) {
     const admitted = selectHybridSemanticFiles(query, hybridResult.hits, hybridResult.modelId)
     const admittedPaths = new Set(admitted.map((h) => h.path))
     localQmdHits = hybridResult.hits.filter((h) => admittedPaths.has(h.path))
   }
 
   // 词法强命中时语义不会改善结果，只作为失手时的 fallback，避免无谓的 embedding 往返。
-  // 当本地 qmd-lite 向量索引已完成本次语义检索时，不再冷调远端 API。
+  // Do not invoke another ranker after a successful vector query.
   const rank = (signal?: AbortSignal) =>
     rankCoreMemorySemantically(query, documents, { ...args.semanticOptions, signal })
-  const semanticFiles = documents.length > 0 && strongLexicalHits.length === 0 && !usedLocalQmdVector
+  const legacyRank = explicitMasterRelay || !isPersonalMemoryRuntime(args.sessionEnv) && !isPersonalMemoryRuntime()
+  const semanticFiles = legacyRank && documents.length > 0 && strongLexicalHits.length === 0 && !usedHybridVector
     ? budget ? await budget.run(rank).catch(() => null) : await rank()
     : null
   // Admit by half-coverage (or whole-query phrase). If nothing clears that bar,
@@ -702,7 +736,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
   }
   const page = hits.slice(offset, offset + limit)
   const hybridDiag = { ...hybridDiagOf(hybridResult), snapshotMs }
-  const retrievalMode: 'lexical' | 'semantic' | 'hybrid' = usedLocalQmdVector
+  const retrievalMode: 'lexical' | 'semantic' | 'hybrid' = usedHybridVector
     ? hybridResult && hybridResult.bm25Count > 0
       ? 'hybrid'
       : 'semantic'
@@ -745,7 +779,7 @@ async function searchCore(args: CoreSearchArgs, budget?: SearchBudget): Promise<
     : []
   const weakArchivedPolicyReason =
     archivedSupplement.length > 0 ? 'weak_lexical_with_archived' : undefined
-  const revoked = await memorySearchPolicyError('core')
+  const revoked = await memorySearchPolicyError('core', args.sessionEnv)
   if (revoked) return revoked
   const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
   if (!await currentCorePage(args.agentId, documents, exposed, args.today)) {
@@ -862,6 +896,22 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
       })
     }
 
+    const currentProjectFiles = async (selected: Set<string>) => {
+      if (await memorySearchPolicyError('core', args.sessionEnv)) return false
+      const bound = currentProjectId(args.sessionEnv)
+      if (bound && bound !== projectId) return false
+      if (!selected.size) return true
+      const originals = officialRows.filter(row => selected.has(dir.officialFile(row.slug)))
+      const files = await Promise.all(originals.map(row => dir.readOfficial(row.slug, row.contentSha256)))
+      const ledger = new Map(readLedger().map(row => [row.slug, row]))
+      const day = args.today ?? memoryCalendarDate()
+      return originals.length === selected.size && originals.every((old, i) => {
+        const row = ledger.get(old.slug)
+        return row && files[i] && row.version === old.version && row.contentSha256 === old.contentSha256 &&
+          row.expires === old.expires && !isMemoryExpired(row.expires ?? undefined, day) &&
+          !isMemoryExpired(files[i]!.expires, day)
+      })
+    }
     const snapshotMs = Date.now() - started
     failureStage = 'project_search_failed'
     const hybridResult = await runMarkdownHybridQuery(
@@ -871,6 +921,8 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
       {
         limit: Math.max(offset + limit, 20),
         enableVectors: true,
+        current: currentProjectFiles,
+        env: args.sessionEnv,
         hybridIndexOptions: { ...args.hybridIndexOptions, searchBudget: budget },
       },
     )
@@ -937,20 +989,10 @@ async function searchProject(args: ProjectSearchArgs, budget?: SearchBudget): Pr
     }
     // Only the visible page and the telemetry key leave this process.
     // Reverify those files against the ledger, not unrelated edits or row order.
-    const revoked = await memorySearchPolicyError('core')
+    const revoked = await memorySearchPolicyError('core', args.sessionEnv)
     if (revoked) return revoked
     const exposed = new Set([hits[0]!.path, ...page.map(hit => hit.path)])
-    const originals = officialRows.filter(row => exposed.has(dir.officialFile(row.slug)))
-    const files = await Promise.all(originals.map(row => dir.readOfficial(row.slug, row.contentSha256)))
-    const current = new Map(readLedger().map(row => [row.slug, row]))
-    const currentDay = args.today ?? memoryCalendarDate()
-    if (originals.length !== exposed.size || originals.some((old, i) => {
-      const row = current.get(old.slug)
-      const file = files[i]
-      return !row || !file || row.version !== old.version || row.contentSha256 !== old.contentSha256 ||
-        row.expires !== old.expires || isMemoryExpired(row.expires ?? undefined, currentDay) ||
-        isMemoryExpired(file.expires, currentDay)
-    })) {
+    if (!await currentProjectFiles(exposed)) {
       return toolError('Project memory changed during search; retry for current results.', {
         outcome: 'error', policyReason: 'project_source_changed',
       })
@@ -1024,10 +1066,12 @@ export async function handleSessionSearch(
   if (revoked) return revoked
   const { hits, vectors } = result
   const retrievalMode = !vectors ? 'bm25' : hits.some(h => h.bm25Rank !== null) ? 'hybrid' : 'semantic'
+  const backend: NonNullable<MemoryToolResult['telemetry']>['semanticBackend'] = result.gemini
+    ? GEMINI_EMBEDDING_2_MODEL : result.local ? 'local-onnx' : !vectors ? 'fts-only' : undefined
   const diagnostics = {
     fallbackReason: result.reason,
     sessionVectors: { contributed: vectors, embedded: result.embedded },
-    semanticBackend: result.local ? 'local-onnx' as const : !vectors ? 'fts-only' as const : undefined,
+    semanticBackend: backend,
   }
 
   if (hits.length === 0) {
@@ -1098,7 +1142,7 @@ export async function handleArchivalAdd(
 
   // Generate embedding and store vector (fire-and-forget to avoid blocking response).
   // Tracked in pendingEmbeds so archival_delete / CLI drain can await before cleanup.
-  if (ctx.embeddingProvider) {
+  if (ctx.embeddingProvider && (ctx.embeddingProvider.providerId !== 'gemini' || canEmbedMemoryText(args.content))) {
     const provider = ctx.embeddingProvider
     const task = (async () => {
       try {
@@ -1133,23 +1177,25 @@ export async function handleArchivalSearch(
   ctx: MemoryToolsContext,
   args: { query: string; limit?: number },
 ): Promise<MemoryToolResult> {
-  const denied = await memorySearchPolicyError('deep')
+  const denied = await memorySearchPolicyError('deep', ctx.sessionEnv)
   if (denied) return denied
   if (typeof args.query !== 'string' || args.query.trim() === '') {
     return toolError('archival_search requires a non-empty query string')
   }
   const limit = args.limit ?? 5
-  const results = await hybridArchivalSearch(ctx.agentId, args.query, ctx.embeddingProvider, limit)
+  const authorized = ctx.embeddingProvider?.providerId === 'gemini' && !canEmbedMemoryText(args.query)
+    ? null : ctx.embeddingProvider
+  const results = await hybridArchivalSearch(ctx.agentId, args.query, authorized, limit)
   if (results.length === 0) return toolOk(`No archival entries match "${args.query}".`, {
     outcome: 'no_match',
-    retrievalMode: ctx.embeddingProvider ? 'hybrid' : 'bm25',
+    retrievalMode: authorized ? 'hybrid' : 'bm25',
     resultCount: 0,
   })
 
   // Track access for lifecycle (non-blocking)
   recordAccess(results.map((r) => r.id)).catch(() => {})
 
-  const mode = ctx.embeddingProvider ? 'hybrid (BM25+vector)' : 'BM25-only'
+  const mode = authorized ? 'hybrid (BM25+vector)' : 'BM25-only'
   const lines = results.map((r, i) => {
     const ranks: string[] = []
     if (r.bm25Rank != null) ranks.push(`bm25:#${r.bm25Rank}`)
@@ -1159,7 +1205,7 @@ export async function handleArchivalSearch(
   })
   return toolOk(`Found ${results.length} archival entries (${mode}):\n\n${lines.join('\n\n---\n\n')}`, {
     outcome: 'hit',
-    retrievalMode: ctx.embeddingProvider ? 'hybrid' : 'bm25',
+    retrievalMode: authorized ? 'hybrid' : 'bm25',
     resultCount: results.length,
     topMatchKey: results[0]?.id,
   })

@@ -12,6 +12,8 @@ import {
   type SearchMediaOptions,
   configFromEnv,
   createEmbeddingProvider,
+  memoryGeminiProvider,
+  isPersonalMemoryRuntime,
   getEmbeddingProvider,
   isEmbeddingAvailable,
   isManagedAgentRuntime,
@@ -218,6 +220,9 @@ function resolveOptionalEmbeddingProvider(deps?: MediaToolsDeps): EmbeddingProvi
   if (deps && 'provider' in deps) return deps.provider ?? null
   const logErr = deps?.writeErr ?? defaultWriteErr
   try {
+    if (isPersonalMemoryRuntime(deps?.env) || isPersonalMemoryRuntime()) {
+      return memoryGeminiProvider(deps?.env)
+    }
     if (deps?.env) {
       const cfg = configFromEnv(deps.env as NodeJS.ProcessEnv)
       const providerType = cfg.provider ?? 'openai'

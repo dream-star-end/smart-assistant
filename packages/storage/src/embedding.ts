@@ -76,11 +76,11 @@ export interface EmbeddingProvider {
    *               OpenAI models ignore this parameter.
    * @returns One Float32Array per input text, each of length `dimensions`.
    */
-  embed(texts: string[], kind?: EmbeddingKind): Promise<Float32Array[]>
+  embed(texts: string[], kind?: EmbeddingKind, signal?: AbortSignal): Promise<Float32Array[]>
 }
 
 export interface MultimodalEmbeddingProvider extends EmbeddingProvider {
-  embedMultimodal(inputs: MultimodalEmbeddingInput[], kind?: EmbeddingKind): Promise<Float32Array[]>
+  embedMultimodal(inputs: MultimodalEmbeddingInput[], kind?: EmbeddingKind, signal?: AbortSignal): Promise<Float32Array[]>
 }
 
 export function isMultimodalEmbeddingProvider(
@@ -261,6 +261,7 @@ interface GeminiBatchEmbedContentsResponse {
 
 export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
   readonly providerId = 'gemini'
+  get maxBatchSize(): number { return this.batchSize }
   readonly modelId: string
   readonly dimensions: number
   readonly backendId: string
@@ -293,24 +294,28 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
     assertPositiveInt('timeoutMs', this.timeoutMs)
   }
 
-  async embed(texts: string[], kind?: EmbeddingKind): Promise<Float32Array[]> {
+  async embed(texts: string[], kind?: EmbeddingKind, signal?: AbortSignal): Promise<Float32Array[]> {
     if (texts.length === 0) return []
     return this.embedMultimodal(
       texts.map((text) => ({ parts: [{ text }] })),
       kind,
+      signal,
     )
   }
 
   async embedMultimodal(
     inputs: MultimodalEmbeddingInput[],
     kind?: EmbeddingKind,
+    signal?: AbortSignal,
   ): Promise<Float32Array[]> {
     if (inputs.length === 0) return []
 
     const results = new Array<Float32Array>(inputs.length)
     for (let i = 0; i < inputs.length; i += this.batchSize) {
       const batch = inputs.slice(i, i + this.batchSize)
-      const batchResults = await this.embedBatch(batch, kind)
+      signal?.throwIfAborted()
+      const batchResults = await this.embedBatch(batch, kind, signal)
+      signal?.throwIfAborted()
       for (let j = 0; j < batchResults.length; j++) {
         results[i + j] = batchResults[j]
       }
@@ -353,6 +358,7 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
   private async embedBatch(
     batch: MultimodalEmbeddingInput[],
     kind?: EmbeddingKind,
+    signal?: AbortSignal,
   ): Promise<Float32Array[]> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -374,14 +380,15 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
           'x-goog-api-key': this.apiKey,
         },
         body: JSON.stringify(payload),
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
+        redirect: 'error',
       }
       const resp = await sendEmbeddingRequest(url, init, this.dispatcher)
 
       if (isSingle) {
         const json = (await resp.json()) as GeminiEmbedContentResponse
         const values = json?.embedding?.values
-        if (!Array.isArray(values)) {
+        if (!Array.isArray(values) || !values.every(Number.isFinite)) {
           throw new Error('Embedding response missing embedding.values')
         }
         if (values.length !== this.dimensions) {
@@ -403,7 +410,7 @@ export class GeminiEmbeddingProvider implements MultimodalEmbeddingProvider {
       const results = new Array<Float32Array>(batch.length)
       for (let i = 0; i < batch.length; i++) {
         const values = embeddings[i]?.values
-        if (!Array.isArray(values)) {
+        if (!Array.isArray(values) || !values.every(Number.isFinite)) {
           throw new Error(`Embedding response missing values at index ${i}`)
         }
         if (values.length !== this.dimensions) {

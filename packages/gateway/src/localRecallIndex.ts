@@ -1,6 +1,7 @@
 import { TurnSemanticIndex } from './engine/semanticIndex.js'
 import { embedLocalForRecall } from './qmdEmbedLocal.js'
+import { PersonalRecall } from './personalRecall.js'
 
-// Single cache per process. The index is unaware of local embedding transport.
-const index = new TurnSemanticIndex(embedLocalForRecall)
+const primary = new PersonalRecall()
+const index = new TurnSemanticIndex(embedLocalForRecall, primary.rank.bind(primary))
 export const findTurnFile: TurnSemanticIndex['find'] = index.find.bind(index)

@@ -70,6 +70,7 @@ export { archivalAdd, archivalCount, archivalDelete, archivalSearch } from './ar
 export type { ArchivalEntry, ArchivalSearchResult } from './archivalStore.js'
 export { TaskStore } from './taskStore.js'
 export type { TaskDef, TaskExecution, TaskStatus, TaskTrigger } from './taskStore.js'
+export { canEmbedMemoryText, isPersonalMemoryRuntime, memoryGeminiProvider } from './memoryGemini.js'
 export { GEMINI_EMBEDDING_2_DIMENSIONS, GEMINI_EMBEDDING_2_MODEL, GEMINI_EMBEDDING_BASE_URL, GEMINI_EMBEDDING_BATCH_SIZE, GeminiEmbeddingProvider, OPENAI_EMBEDDING_BASE_URL, OPENAI_LARGE_EMBEDDING_DIMENSIONS, OPENAI_LARGE_EMBEDDING_MODEL, OpenAIEmbeddingProvider, configFromEnv, createEmbeddingProvider, currentEmbeddingProvider, defaultEmbeddingBatchSize, embeddingBackendId, getEmbeddingProvider, isEmbeddingAvailable, isMultimodalEmbeddingProvider, resetEmbeddingProvider } from './embedding.js'
 export type { EmbeddingKind, EmbeddingPart, EmbeddingProvider, EmbeddingProviderConfig, MultimodalEmbeddingInput, MultimodalEmbeddingProvider } from './embedding.js'
 export { decodeSessionVecId, deleteArchivalVector, encodeSessionVecId, hybridArchivalSearch, hybridSessionSearch, initVectorStore, notePersistentVectorMutation, reciprocalRankFusion, resetVectorStore, searchArchivalByVector, searchSessionsByVector, upsertArchivalVector, upsertSessionVector } from './vectorStore.js'

@@ -1,5 +1,5 @@
 /**
- * markdownHybridIndex — Local zero-API-cost `qmd-lite` Markdown hybrid retrieval index.
+ * markdownHybridIndex — Local-first storage for the `qmd-lite` Markdown hybrid retrieval index.
  *
  * Persistent per-memoryRoot SQLite index (`markdown-memory-index.db`, WAL mode) combining:
  *   - Markdown heading-aware (`#` / `##` / `###`) + natural-boundary full-file chunking
@@ -12,6 +12,7 @@
  *   - Reciprocal Rank Fusion (RRF) combining BM25 and cosine KNN with graceful FTS5-only
  *     degradation when no local ONNX model directory is present.
  */
+import { geminiMarkdown, type CloudMarkdownRead } from './geminiMarkdown.js'
 import { createHash } from 'node:crypto'
 import { mkdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -19,7 +20,7 @@ import Database from 'better-sqlite3'
 import * as sqliteVec from 'sqlite-vec'
 import { createLimitRegistry } from '@openclaude/kernel'
 import type { SearchBudget } from './searchBudget.js'
-import { QMD_EMBED_LOCAL_PATH } from '@openclaude/protocol'
+import { GEMINI_EMBEDDING_2_MODEL, QMD_EMBED_LOCAL_PATH } from '@openclaude/protocol'
 import { paths, reciprocalRankFusion, tokenizeCoreMemory } from '@openclaude/storage'
 import {
   gatewayAuthHeaders,
@@ -222,6 +223,7 @@ export interface MarkdownSearchHit {
 }
 
 export interface MarkdownSearchResult {
+  cloudEmbedded?: number
   hits: MarkdownSearchHit[]
   mode: 'hybrid' | 'bm25' | 'vector'
   bm25Count: number
@@ -234,6 +236,7 @@ export interface MarkdownSearchResult {
 }
 
 export interface MarkdownSearchOptions {
+  gemini?: CloudMarkdownRead
   /** When tied to a verified snapshot, never expose another sync's revision. */
   sourceSnapshot?: readonly MarkdownSourceDocument[]
   limit?: number
@@ -756,6 +759,13 @@ export function selectHybridSemanticFiles(
   const isE5Onnx = Boolean(modelId?.startsWith('local-onnx:multilingual-e5'))
   const second = vecHits[1]
 
+  if (modelId === GEMINI_EMBEDDING_2_MODEL || modelId?.endsWith(`:${GEMINI_EMBEDDING_2_MODEL}`)) {
+    // Gemini 2 cosines are not E5 q8 cosines. A single weak neighbour
+    // or tied unrelated topics cannot supply a personal instruction.
+    const floor = second ? 0.60 : 0.68
+    if (top.vecScore < floor) return []
+    return vecHits.filter(h => (h.vecScore ?? 0) >= Math.max(floor, top.vecScore! - 0.035)).slice(0, 5)
+  }
   if (isE5Onnx) {
     if (cjk) {
       if (!second) return top.vecScore >= 0.87 ? [top] : []
@@ -1505,7 +1515,7 @@ export class MarkdownHybridIndex {
     opts: MarkdownSearchOptions = {},
   ): Promise<MarkdownSearchResult> {
     const trimmed = query.trim()
-    const enableVectors = opts.enableVectors ?? true
+    const enableVectors = !opts.gemini && (opts.enableVectors ?? true)
     const resolved = await this.resolveEmbedderWithDiagnostics(enableVectors)
     const embedder = resolved.embedder
     const vectorEnabled = Boolean(
@@ -1538,7 +1548,15 @@ export class MarkdownHybridIndex {
     const groupByFile = opts.groupByFile ?? true
 
     const bm25Rows = this.queryFts5(scope, trimmed, fetchLimit)
-    const vectorResult = activeEmbedder
+    const cloud = opts.gemini
+    const budget = this.options.searchBudget
+    const rank = (signal?: AbortSignal) => geminiMarkdown(
+      this.db, cloud!, trimmed, scope, opts.sourceSnapshot ?? [],
+      doc => chunkMarkdownDocument({ path: doc.path, content: doc.content, scope }),
+      bm25Rows.map(row => row.chunkId), fetchLimit, signal,
+    )
+    const semantic = cloud ? await (budget ? budget.run(rank) : rank()).catch(() => undefined) : undefined
+    const vectorResult = semantic ? semantic.rows : activeEmbedder
       ? await this.queryVec(scope, trimmed, activeEmbedder, fetchLimit, minVecScore)
       : []
 
@@ -1609,11 +1627,12 @@ export class MarkdownHybridIndex {
       mode,
       bm25Count: bm25Rows.length,
       vecCount: vecRows.length,
-      vectorEnabled,
-      modelId: activeEmbedder?.modelId ?? null,
-      semanticBackend,
+      vectorEnabled: !!semantic || vectorEnabled,
+      modelId: semantic ? cloud!.provider.modelId : activeEmbedder?.modelId ?? null,
+      semanticBackend: semantic ? GEMINI_EMBEDDING_2_MODEL : semanticBackend,
+      ...(semantic ? { cloudEmbedded: semantic.embedded } : {}),
       resolvedModelDir: resolved.resolvedModelDir,
-      fallbackReason: vectorResult === null ? 'vector_query_failed' : fallbackReason,
+      fallbackReason: semantic ? null : vectorResult === null ? 'vector_query_failed' : fallbackReason,
     }
   }
 
