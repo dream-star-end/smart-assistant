@@ -5,6 +5,7 @@
  */
 import * as assert from 'node:assert/strict'
 import { describe, it } from 'node:test'
+import { markSocketBrowserPresence } from '../askUserDisconnectedDetach.js'
 import { cronDeliveryId, type CronJob } from '../cron.js'
 import {
   deliverCronOutput,
@@ -109,8 +110,8 @@ function makeDeps(opts: {
   return { deps, calls }
 }
 
-describe('deliverCronOutput — 显式通道置顶', () => {
-  it('显式 webchat 在线命中不触 QQ/微信', async () => {
+describe('deliverCronOutput — 显式通道置顶与 QQ 定时提醒直达', () => {
+  it('显式 webchat 在线命中时仍推送已启用的 QQ 提醒，同时保留网页投递且不触微信/站内信', async () => {
     const { deps, calls } = makeDeps({
       lastActive: lastActiveWebchat(),
       onlinePeer: true,
@@ -118,8 +119,42 @@ describe('deliverCronOutput — 显式通道置顶', () => {
       wechat: { kind: 'delivered' },
     })
     await deliverCronOutput('hello', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 1, deliveryId: 'cron.web' }, deps)
+    assert.equal(calls.qq, 1)
     assert.equal(calls.deliver, 1)
-    assert.equal(calls.qq, 0)
+    assert.equal(calls.wechat, 0)
+    assert.equal(calls.inbox.length, 0)
+  })
+
+  it('显式 webchat 在线且 QQ 返回 fallback(未开启/未绑定) → 正常落网页，不触微信/站内信', async () => {
+    const { deps, calls } = makeDeps({
+      lastActive: lastActiveWebchat(),
+      onlinePeer: true,
+      qq: { kind: 'fallback', marked: false },
+      wechat: { kind: 'delivered' },
+    })
+    await deliverCronOutput('hello', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 1, deliveryId: 'cron.web-qq-off' }, deps)
+    assert.equal(calls.qq, 1)
+    assert.equal(calls.deliver, 1)
+    assert.equal(calls.wechat, 0)
+    assert.equal(calls.inbox.length, 0)
+  })
+
+  it('显式 webchat 在线但 QQ retryable 失败 → 立即上抛重试，不提前重复写网页', async () => {
+    const { deps, calls } = makeDeps({
+      lastActive: lastActiveWebchat(),
+      onlinePeer: true,
+      qq: { kind: 'failure', retryable: true, code: 'QQ_MASTER_UNAVAILABLE' },
+      wechat: { kind: 'delivered' },
+    })
+    await assert.rejects(
+      () => deliverCronOutput('hello', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 1, deliveryId: 'cron.web-qq-retry' }, deps),
+      (err: unknown) =>
+        err instanceof Error &&
+        (err as Error & { code?: string; retryable?: boolean }).code === 'QQ_MASTER_UNAVAILABLE' &&
+        (err as Error & { retryable?: boolean }).retryable === true,
+    )
+    assert.equal(calls.qq, 1)
+    assert.equal(calls.deliver, 0)
     assert.equal(calls.wechat, 0)
     assert.equal(calls.inbox.length, 0)
   })
@@ -218,14 +253,14 @@ describe('deliverCronOutput — 显式通道置顶', () => {
     assert.equal(calls.wechat, 0)
   })
 
-  it('显式 webchat 广播命中后不再兜底站内信', async () => {
+  it('显式 webchat 广播命中且 QQ 推送成功后不再兜底站内信', async () => {
     const { deps, calls } = makeDeps({
       extraClients: [{ send: () => {} }],
       qq: { kind: 'delivered' },
     })
     await deliverCronOutput('hello', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 1, deliveryId: 'cron.bc' }, deps)
     assert.ok(calls.broadcast.length > 0)
-    assert.equal(calls.qq, 0)
+    assert.equal(calls.qq, 1)
     assert.equal(calls.inbox.length, 0)
   })
 
@@ -292,7 +327,7 @@ describe('deliverCronOutput — heartbeat 永不注入 webchat', () => {
     assert.equal(calls.inbox[0]!.deliveryKey, 'cron.hb-inbox')
   })
 
-  it('非 heartbeat 显式 webchat 在线仍注入 lastActive 会话', async () => {
+  it('非 heartbeat 显式 webchat 在线仍注入 lastActive 会话并同步已启用的 QQ 提醒', async () => {
     const { deps, calls } = makeDeps({
       lastActive: lastActiveWebchat(),
       onlinePeer: true,
@@ -301,8 +336,86 @@ describe('deliverCronOutput — heartbeat 永不注入 webchat', () => {
     })
     await deliverCronOutput('hello', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 1, deliveryId: 'cron.web-reg' }, deps)
     assert.equal(calls.deliver, 1)
-    assert.equal(calls.qq, 0)
+    assert.equal(calls.qq, 1)
     assert.equal(calls.wechat, 0)
+    assert.equal(calls.inbox.length, 0)
+  })
+})
+
+describe('deliverCronOutput — OCV5-1728 container-link 幽灵在线过滤与同 socket 去重', () => {
+  it('container-link 唯一 peer 已 detach(如 QQ 临时会话结束)且 QQ 提醒开启 → 不误判网页在线，直达 QQ 不落站内信', async () => {
+    const sentFrames: string[] = []
+    const sharedLinkWs = { readyState: 1, send: (data: string) => { sentFrames.push(data) } }
+    const peerKey = 'default:webchat:imc24e937d2036cac375778143c6de'
+    markSocketBrowserPresence(sharedLinkWs, peerKey, false)
+
+    const { deps, calls } = makeDeps({
+      lastActive: lastActiveWebchat({
+        userId: 'default',
+        peerId: 'imc24e937d2036cac375778143c6de',
+        sessionKey: 'agent:main:webchat:dm:imc24e937d2036cac375778143c6de',
+      }),
+      qq: { kind: 'delivered' },
+    })
+    deps.clientsByPeer.set(peerKey, new Set([sharedLinkWs]))
+
+    await deliverCronOutput('⏰ 提醒: 该睡觉了', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 1, deliveryId: 'cron.qq-im' }, deps)
+    assert.equal(calls.qq, 1)
+    assert.equal(calls.deliver, 0, 'detached container-link peer must not trigger tryLastActiveWebchat')
+    assert.equal(sentFrames.length, 0, 'detached container-link peer must not trigger broadcastWebchat')
+    assert.equal(calls.inbox.length, 0)
+  })
+
+  it('container-link 所有 peer 均已 detach 且 QQ 未启用 → 判定离线并落站内信兜底', async () => {
+    const sentFrames: string[] = []
+    const sharedLinkWs = { readyState: 1, send: (data: string) => { sentFrames.push(data) } }
+    const peerKey = 'default:webchat:web-closed-tab'
+    markSocketBrowserPresence(sharedLinkWs, peerKey, false)
+
+    const { deps, calls } = makeDeps({
+      lastActive: lastActiveWebchat({
+        userId: 'default',
+        peerId: 'web-closed-tab',
+        sessionKey: 'agent:main:webchat:dm:web-closed-tab',
+      }),
+      qq: { kind: 'fallback', marked: false },
+    })
+    deps.clientsByPeer.set(peerKey, new Set([sharedLinkWs]))
+
+    await deliverCronOutput('body-offline', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 2, deliveryId: 'cron.detached-inbox' }, deps)
+    assert.equal(calls.qq, 1)
+    assert.equal(calls.deliver, 0)
+    assert.equal(sentFrames.length, 0)
+    assert.equal(calls.inbox.length, 1)
+    assert.equal(calls.inbox[0]!.deliveryKey, 'cron.detached-inbox')
+  })
+
+  it('lastActive 已 detach 但共享 container-link 上有多个在线网页 peer → 跳过 dead lastActive 且广播按物理 socket 去重仅发 1 次', async () => {
+    const sentFrames: string[] = []
+    const sharedLinkWs = { readyState: 1, send: (data: string) => { sentFrames.push(data) } }
+    const detachedImPeer = 'default:webchat:imc24e937d2036cac375778143c6de'
+    const liveTabA = 'default:webchat:web-tab-a'
+    const liveTabB = 'default:webchat:web-tab-b'
+    markSocketBrowserPresence(sharedLinkWs, detachedImPeer, false)
+    markSocketBrowserPresence(sharedLinkWs, liveTabA, true)
+    markSocketBrowserPresence(sharedLinkWs, liveTabB, true)
+
+    const { deps, calls } = makeDeps({
+      lastActive: lastActiveWebchat({
+        userId: 'default',
+        peerId: 'imc24e937d2036cac375778143c6de',
+        sessionKey: 'agent:main:webchat:dm:imc24e937d2036cac375778143c6de',
+      }),
+      qq: { kind: 'delivered' },
+    })
+    deps.clientsByPeer.set(detachedImPeer, new Set([sharedLinkWs]))
+    deps.clientsByPeer.set(liveTabA, new Set([sharedLinkWs]))
+    deps.clientsByPeer.set(liveTabB, new Set([sharedLinkWs]))
+
+    await deliverCronOutput('⏰ 提醒: 该睡觉了', { ...JOB, deliver: 'webchat' }, { dueMinuteKey: 3, deliveryId: 'cron.dedup-ws' }, deps)
+    assert.equal(calls.qq, 1)
+    assert.equal(calls.deliver, 0)
+    assert.equal(sentFrames.length, 1, 'shared container-link socket must receive only 1 broadcast frame')
     assert.equal(calls.inbox.length, 0)
   })
 })
