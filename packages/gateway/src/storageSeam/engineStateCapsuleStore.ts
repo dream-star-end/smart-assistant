@@ -306,6 +306,7 @@ export interface UniversalEngineStateCapsuleStoreOptions {
 
 interface EngineCapsuleAdapter {
   readonly defaultPortability: EngineStateCapsulePortability
+  readonly shouldDescend?: (directory: string, parent: string) => boolean
   readonly isSqliteEngine: boolean
   readonly isSqliteFile: (logicalPath: string) => boolean
   readonly mimeTypeFor: (logicalPath: string) => string
@@ -630,6 +631,9 @@ const ENGINE_CAPSULE_ADAPTERS: Readonly<Record<AuthorityEngineKind, EngineCapsul
       isSqliteFile: () => false,
       mimeTypeFor: defaultMimeTypeFor,
       relocatePath: relocateCcbLogicalPath,
+      // extractCcbOwner accepts only projects/<slug>/<id>.jsonl and todos/<id>.json.
+      shouldDescend: (directory, parent) =>
+        directory === 'projects' || directory === 'todos' || parent === 'projects',
     },
     codex: {
       defaultPortability: 'portable',
@@ -1303,6 +1307,7 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
     nativeSessionId: string | null | undefined,
     maxFiles: number,
   ): string[] {
+    const { shouldDescend } = ENGINE_CAPSULE_ADAPTERS[engine]
     const discovered: string[] = []
     const walk = (relPrefix: string): void => {
       const absDir = relPrefix ? join(sourceRoot, relPrefix) : sourceRoot
@@ -1312,8 +1317,7 @@ export class UniversalEngineStateCapsuleStore implements EngineStateCapsuleStore
         if (entry.isDirectory()) {
           // Do not walk unrelated engine caches, plugins or worktrees.
           if (!relPrefix && !CAPSULE_ALLOWED_PREFIXES_BY_ENGINE[engine].includes(`${entry.name}/`)) continue
-          // extractCcbOwner accepts only projects/<slug>/<id>.jsonl and todos/<id>.json.
-          if (engine === 'ccb' && relPath !== 'projects' && relPath !== 'todos' && relPrefix !== 'projects') continue
+          if (shouldDescend && !shouldDescend(relPath, relPrefix)) continue
           walk(relPath)
           continue
         }
