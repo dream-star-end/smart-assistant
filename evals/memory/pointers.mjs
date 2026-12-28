@@ -14,7 +14,8 @@ try {
   const { AstraTurnRecall } = await import(`${gateway}engine/astraTurnRecall.js`)
   const { readTurnRecallIndex } = await import(`${gateway}assistant/contextPort.js`)
   const { contextAuthorities } = await import(`${gateway}contextAuthority.js`)
-  const file = process.argv.includes('--holdout2') ? 'holdout2.json' :
+  const file = process.argv.includes('--workflow') ? 'workflow.json' :
+    process.argv.includes('--holdout2') ? 'holdout2.json' :
     process.argv.includes('--holdout') ? 'holdout.json' : 'chinese.json'
   const { pairs, near, unrelated } = JSON.parse(await readFile(new URL(file, import.meta.url)))
   const dir = new MemoryDir('bench')

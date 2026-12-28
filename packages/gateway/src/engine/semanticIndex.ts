@@ -18,7 +18,7 @@ function personal(query: string) {
 // exact identifiers eligible; apply this only to a verified personal note.
 export function generalQuestion(query: string) {
   if (personal(query) || /我|咱|默认|偏爱|沿用|照办|惯例|\b(?:my|our|mine|we)\b/iu.test(query)) return false
-  return /为什么|为何|原因|原理|怎么(?:回事|排查|解决|修复|工作)|如何(?:排查|解决|修复|工作)|什么(?:技术|机制|作用)|\b(?:why|how (?:does|do|can)|what causes|troubleshoot)\b/iu.test(query)
+  return /为什么|为何|原因|原理|(?:怎么|如何)(?:回事|排查|解决|修复|工作|换算|计算|区分|辨别)|(?:什么|哪些)(?:技术|机制|作用|区别|差别|不同|原理|联系)|\b(?:why|how (?:does|do|can)|what causes|difference between|how to convert|troubleshoot)\b/iu.test(query)
 }
 
 // A deliberate request to reuse a convention can be short. One complete
@@ -52,49 +52,83 @@ export function selectTurnFile(query: string, rows: Candidate[], scores: number[
   return first.row.file
 }
 
-// The warm pipeline owns its eviction and serializes inference. Keep only the
-// most recent authorized index projection (no query, body, path or decision).
-// A cold pass may prime documents but must not queue a backlog of late queries.
+type Page = { key: string; vectors: Float32Array[] }
+type Projection = { scope: string; model: string; pages: Page[] }
+type Lookup = { id: string; work: Promise<number[] | undefined> }
+
+// One bounded projection and at most one inference chain. An identical
+// request may join a running inference, but no query, answer or permission
+// outlives it. The caller still verifies the winning file under its own turn.
 export class TurnSemanticIndex {
-  private ready?: { key: string; model: string; vectors: Float32Array[] }
-  private running = false
+  private projection?: Projection
+  private pending?: Lookup
 
   constructor(private embed: Embed) {}
 
   async find(scope: string, query: string, rows: Candidate[], current = () => true) {
     if (!rows.length || !personal(query) || !current()) return
     const subject = distinctSubject(query, rows)
-    if (subject || this.running) return subject
-    this.running = true
+    if (subject) return subject
+    const texts = rows.map(r => `${r.title}\n${r.hook.slice(0, 220)}`)
+    const id = digest(JSON.stringify([scope, query, texts]))
+    let lookup = this.pending
+    if (lookup && lookup.id !== id) return
+    if (!lookup) {
+      lookup = { id, work: this.scores(scope, query, texts, current) }
+      this.pending = lookup
+    }
     try {
-      const texts = rows.map(r => `${r.title}\n${r.hook.slice(0, 220)}`)
-      const key = digest(JSON.stringify([scope, texts]))
-      if (this.ready?.key !== key) {
-        const vectors: Float32Array[] = []
-        let model = ''
-        for (let i = 0; i < texts.length; i += 24) {
-          if (!current()) return
-          const batch = texts.slice(i, i + 24)
-          const result = await this.embed('document', batch)
-          if (!result || result.vectors.length !== batch.length || (model && model !== result.modelId)) return
-          model = result.modelId
-          vectors.push(...result.vectors.map(row => Float32Array.from(row)))
-        }
-        this.ready = { key, model, vectors }
-      }
+      const scores = await lookup.work
+      return scores && current() ? selectTurnFile(query, rows, scores) : undefined
+    } finally {
+      if (this.pending === lookup) this.pending = undefined
+    }
+  }
+
+  private async scores(scope: string, query: string, texts: string[], current: () => boolean) {
+    // q8 results depend on the entire batch. Reuse exact ordered pages only,
+    // never individual rows from a differently padded or shuffled batch.
+    if (this.projection?.scope !== scope) this.projection = { scope, model: '', pages: [] }
+    const view = this.projection
+    const pageSize = 24
+    const pageCount = Math.ceil(texts.length / pageSize)
+    if (view.pages.length > pageCount) view.pages.length = pageCount
+    for (let i = 0; i < pageCount; i++) {
+      const batch = texts.slice(i * pageSize, (i + 1) * pageSize)
+      const key = digest(JSON.stringify(batch))
+      if (view.pages[i]?.key === key) continue
       if (!current()) return
-      const result = await this.embed('query', [query])
-      if (!result || result.modelId !== this.ready.model) {
-        this.ready = undefined
+      const result = await this.embed('document', batch)
+      if (!result || result.vectors.length !== batch.length) return
+      if (view.model && view.model !== result.modelId) {
+        this.projection = undefined
         return
       }
-      const q = result.vectors[0]
-      if (!q) return
-      const scores = this.ready.vectors.map(v => v.length === q.length
-        ? v.reduce((sum, n, i) => sum + n * q[i]!, 0) : Number.NaN)
-      return current() ? selectTurnFile(query, rows, scores) : undefined
-    } finally {
-      this.running = false
+      // A completed page is reusable even if the turn ended during inference.
+      // A new reader has to pass consent and reproduce scope + page digest.
+      view.model = result.modelId
+      view.pages[i] = { key, vectors: result.vectors.map(v => Float32Array.from(v)) }
     }
+    if (!current()) return
+    const result = await this.embed('query', [query])
+    if (!result) return // busy is not evidence of a change of vector space
+    if (result.modelId !== view.model) {
+      this.projection = undefined
+      return
+    }
+    const q = result.vectors[0]
+    if (!q) return
+    // Avoid a callback per dimension on the short delivery path. Preserve
+    // the original summation order and never compare different vector spaces.
+    const scores: number[] = []
+    for (const page of view.pages) {
+      for (const vector of page.vectors) {
+        if (vector.length !== q.length) return
+        let dot = 0
+        for (let j = 0; j < vector.length; j++) dot += vector[j]! * q[j]!
+        scores.push(dot)
+      }
+    }
+    return scores
   }
 }
