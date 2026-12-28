@@ -1248,6 +1248,7 @@
         "packages/storage/src/embeddingSettings.ts",
         "packages/storage/src/retrievalSettings.ts",
         "packages/storage/src/retrievalHttp.ts",
+        "packages/storage/src/__tests__/memoryDecision.test.ts",
         "packages/gateway/src/contracts/historicalContextPrompt.ts",
         "packages/gateway/src/contracts/scheduleRequest.ts",
         "packages/gateway/src/localRecallIndex.ts",
@@ -1317,6 +1318,10 @@
       "counterexample": "过期、内容变更、未登记、上下文被截断",
       "tests": [
         "packages/storage/src/__tests__/projectMemoryDir.test.ts",
+        "packages/storage/src/__tests__/memoryDecision.test.ts",
+        "packages/gateway/src/__tests__/memoryDecisionRecall.test.ts",
+        "packages/gateway/src/__tests__/autoDreamDecision.test.ts",
+        "packages/mcp-memory/src/__tests__/coreMemoryDecision.test.ts",
         "packages/gateway/src/__tests__/astraTurnRecall.test.ts",
         "packages/gateway/src/__tests__/mcpMemoryEntry.test.ts",
         "packages/mcp-memory/src/__tests__/markdownHybridIndex.test.ts",
