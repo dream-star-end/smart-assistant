@@ -1711,12 +1711,13 @@ _cold_tsc_family() {
        "$dir" =~ ^/opt/openclaude/openclaude-v5-[a-zA-Z0-9_.-]+$ ]] || return 0
   fi
   case "$command" in
-    'node_modules/.bin/tsc -b'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npm run typecheck')
+    'node_modules/.bin/tsc -b'|'node_modules/.bin/tsc -b --verbose'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npm run typecheck')
       kind=root
       [[ -f "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" ]] || return 0
-      # The build pool emits this exact command. Do not prefix it: sibling
-      # deduplication and heavyweight admission must see the same literal.
-      if [[ "$_INNER_CMD" == "cd $dir && node_modules/.bin/tsc -b" &&
+      # v5-worktree-tsc.cjs runs the same warm-root and CLI for the pool
+      # literal with one trailing --verbose. Never strip flags from other jobs.
+      if [[ ( "$_INNER_CMD" == "cd $dir && node_modules/.bin/tsc -b" ||
+              "$_INNER_CMD" == "cd $dir && node_modules/.bin/tsc -b --verbose" ) &&
             "$dir" == */oc-v5-data-u3/_data/workspace/* && ! -L "$dir" &&
             -z "${CI:-}${GITHUB_ACTIONS:-}" ]]; then
         personal_root=1
@@ -1799,6 +1800,7 @@ _pair_profile() {
      -f "$dir/.git" && ! -L "$dir/.git" &&
      -x "$dir/node_modules/.bin/tsc" && ! -L "$dir/node_modules/.bin/tsc" ]] || return 0
   case "$cmd" in
+    'node_modules/.bin/tsc -b --verbose') [[ "$heap" == 4608 ]] || return 0 ;;
     'node_modules/.bin/tsc -b'|'./node_modules/.bin/tsc -b'|'node_modules/.bin/tsc --build'|'./node_modules/.bin/tsc --build'|'npx tsc -b'|'npx tsc --build'|'npx --no-install tsc -b'|'npx --no-install tsc --build') ;;
     'npm run typecheck') heap=4096 ;;
     'npm run typecheck --workspace packages/web-react'|'npm run build --workspace packages/web-react'|'npm run build:web-react'|\
