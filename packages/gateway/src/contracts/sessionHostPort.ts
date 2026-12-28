@@ -133,7 +133,7 @@ export interface SessionHostPort extends SessionRegistryPort {
   _ccbJsonlExists(resumeId: string): boolean
   _lastCostFor(sessionKey: string, wantProvider: string): number | undefined
   _costImpreciseFor(sessionKey: string, wantProvider: string): boolean
-  _saveResumeMap(): void
+  _saveResumeMap(handoff?: 'verified-local-image'): void
   _ownsPromptQueueExecutionFence(
     sessionKey: string,
     fence: PromptQueueExecutionFence | undefined,

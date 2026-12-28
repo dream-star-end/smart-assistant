@@ -746,11 +746,19 @@ capsuleLimits.register({
   rationale: 'Bound concurrent staging and uploads; do not start hundreds of RPC clocks behind synchronous file scans.',
 })
 
+/** Unlike isRunning, this proof survives stopping the writer. */
+export function untouchedImageSession(s: AgentSession): boolean {
+  return s.channel === 'webchat' && s.executionTarget.kind === 'local' &&
+    s.providerTag === 'ccb' && s.turns === 0 && s.ccbSessionId === null &&
+    s.runner.nativeWriterNeverStarted === true
+}
+
 export async function shutdownAll(this: SessionLifecycleHost, handoff?: 'verified-local-image'): Promise<void> {
   clearUnusedPreheats(this)
+  const local = handoff === 'verified-local-image' && this._runtimeRecycleRetired === true
   // Persist resume map BEFORE killing subprocesses — ensures state survives restart
   // (runner.shutdown() sets shuttingDown=true so the exit handler won't call _saveResumeMap)
-  this._saveResumeMap()
+  this._saveResumeMap(local ? handoff : undefined)
   await this._resumeMapWrite
   // Medium#G1:shutdown 前先把所有 live sessionKey 通知一次 ring 清理,防止
   // 进程退出前最后一刻的 WS 重连拿到下一轮无主的 frame。
@@ -784,15 +792,10 @@ export async function shutdownAll(this: SessionLifecycleHost, handoff?: 'verifie
   // B7: Consistent stopped-runner boundary capsule export for planned shutdown.
   if (this.capsuleRuntime?.isEnabled) {
     const started = Date.now()
-    const local = handoff === 'verified-local-image' && this._runtimeRecycleRetired === true
     // Boot pre-warming constructs adapters for old web chats without ever
     // starting the CLI. Their only head is already in the persisted resume
     // map. Never infer that from isRunning (false for ALL stopped writers).
-    const pending = [...this.sessions.values()].filter(s => !(
-      local && s.channel === 'webchat' && s.executionTarget.kind === 'local' &&
-      s.providerTag === 'ccb' && s.turns === 0 && s.ccbSessionId === null &&
-      s.runner.nativeWriterNeverStarted === true
-    ))
+    const pending = [...this.sessions.values()].filter(s => !local || !untouchedImageSession(s))
     const width = capsuleLimits.resolve(shutdownExports)
     for (let i = 0; i < pending.length; i += width) {
       if (i > 0) await new Promise<void>(resolve => setImmediate(resolve))

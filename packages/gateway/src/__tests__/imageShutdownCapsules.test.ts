@@ -34,30 +34,43 @@ const { InMemoryArtifactBlobStore, InMemorySessionAuthorityStore } = await impor
 for (const mode of ['local', 'legacy', 'unretired', 'non-selfhost'] as const) {
   test(`image shutdown: preserve resume heads and export actual changes (${mode})`, async () => {
     process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = mode === 'non-selfhost' ? '0' : '1'
+    const passive = mode === 'local' ? 1024 : 1
+    const idFor = (i: number) => 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(i).padStart(12, '0')
+    const keyFor = (i: number) => `agent:main:webchat:dm:fixture-${i}`
+    const loaded = Object.fromEntries(Array.from({ length: passive + 2 }, (_, i) => [
+      keyFor(i), { id: idFor(i), provider: 'ccb', historyContextVersion: 1, ts: 1 },
+    ]))
+    // Also include historical entries without an adapter, and a metadata-only change.
+    loaded.cold = { ...loaded[keyFor(0)]!, id: idFor(5000) }
+    loaded.changed = { ...loaded.cold, id: idFor(5001) }
+    writeFileSync(join(root, 'data', 'resume-map.json'), JSON.stringify(loaded))
     const sm = new SessionManager({
       version: 1, gateway: { bind: '127.0.0.1', port: 0, accessToken: '' },
       auth: { mode: 'subscription', claudeCodePath: '' }, sessions: { dbPath: '' },
     } as never)
     const store = sm.getResumeStore()
-    store.ids.clear()
+    assert.equal(store.ids.size, passive + 4)
+    store.lastCost.set('changed', 0.75)
+    store.ids.set('new', idFor(5002))
     const authorityStore = new InMemorySessionAuthorityStore()
     const authority = new AuthorityStateRuntime({ tenantId: 'c:3', resumeStore: store, authorityStore })
+    sm.authorityStateRuntime = authority
     sm.capsuleRuntime = new EngineCapsuleRuntime({
       tenantId: 'c:3', stateRoot: join(root, mode), blobStore: new InMemoryArtifactBlobStore(),
       authorityRuntime: authority,
     })
-    const passive = mode === 'local' ? 321 : 1
     const expected = new Map<string, string>()
+    const original = new Map<string, Awaited<ReturnType<typeof authorityStore.getPointer>>>()
     for (let i = 0; i < passive + 2; i++) {
-      const id = 'aaaaaaaa-aaaa-4aaa-8aaa-' + String(i).padStart(12, '0')
-      const sessionKey = `agent:main:webchat:dm:fixture-${i}`
+      const id = idFor(i)
+      const sessionKey = keyFor(i)
       const runner = new CcbAdapter({
         agentId: 'main', agentBaseDir: root, sessionKey, config: sm.config, resumeSessionId: id,
       })
-      store.ids.set(sessionKey, id)
-      store.provider.set(sessionKey, 'ccb')
       expected.set(sessionKey, id)
       await authority.bridge.writePointer({ sessionKey, engine: 'ccb', nativeSessionId: id, placementEpoch: 1 })
+      authority.recordOwnedEpoch(sessionKey, 1)
+      original.set(sessionKey, await authorityStore.getPointer('c:3', sessionKey))
       writeFileSync(join(projects, id + '.jsonl'), `{"id":"${id}"}\n`)
       sm.sessions.set(sessionKey, {
         sessionKey, channel: 'webchat', executionTarget: { kind: 'local' }, providerTag: 'ccb',
@@ -96,14 +109,62 @@ for (const mode of ['local', 'legacy', 'unretired', 'non-selfhost'] as const) {
     await _doShutdown.call(host, false)
     assert.deepEqual(errors, [])
     assert.equal(sm.sessions.size, 0)
-    const reloaded = new SessionManager(sm.config).getResumeStore()
+    const successor = new SessionManager(sm.config)
+    const reloaded = successor.getResumeStore()
+    assert.equal(reloaded.ids.get('cold'), idFor(5000))
+    assert.equal(reloaded.lastCost.get('changed'), 0.75)
+    assert.equal((await authorityStore.getPointer('c:3', 'changed'))?.usageBaseline?.totalCostUsd, 0.75)
+    assert.equal((await authorityStore.getPointer('c:3', 'new'))?.nativeSessionId, idFor(5002))
+    assert.equal(Boolean(await authorityStore.getPointer('c:3', 'cold')), mode !== 'local')
     let index = 0
     for (const [sessionKey, id] of expected) {
       assert.equal(reloaded.ids.get(sessionKey), id)
       assert.equal(readFileSync(join(projects, id + '.jsonl'), 'utf8'), `{"id":"${id}"}\n`)
       const pointer = await authorityStore.getPointer('c:3', sessionKey)
+      // The real in-memory authority replaces a pointer on every successful PATCH.
+      assert.equal(pointer === original.get(sessionKey), mode === 'local' && index < passive, sessionKey)
       assert.equal(Boolean(pointer?.capsuleId), mode !== 'local' || index >= passive, sessionKey)
       index++
     }
+    if (mode === 'local') {
+      // Skipping a boot-only reconcile is not an ACK: the next normal save
+      // must still reconcile cold heads even when the master has no record.
+      successor.authorityStateRuntime = new AuthorityStateRuntime({
+        tenantId: 'c:3', resumeStore: reloaded, authorityStore,
+      })
+      successor.forgetResume('new')
+      await successor.awaitResumeMapFlush()
+      assert.equal((await authorityStore.getPointer('c:3', 'cold'))?.nativeSessionId, idFor(5000))
+    }
   })
 }
+
+test('an earlier failed normal write is retried and drained even at local retirement', async () => {
+  process.env.OC_SELFHOST_ENGINE_LOCAL_TURNS = '1'
+  const id = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000099'
+  writeFileSync(join(root, 'data', 'resume-map.json'), JSON.stringify({
+    retry: { id, provider: 'ccb', historyContextVersion: 1, ts: 1 },
+  }))
+  const sm = new SessionManager({} as never)
+  const authorityStore = new InMemorySessionAuthorityStore()
+  const write = authorityStore.upsertPointer.bind(authorityStore)
+  let first = true
+  authorityStore.upsertPointer = async (tenant, pointer, epoch) => {
+    if (pointer.sessionKey === 'retry' && first) {
+      first = false
+      throw new Error('synthetic failure before commit')
+    }
+    return write(tenant, pointer, epoch)
+  }
+  sm.authorityStateRuntime = new AuthorityStateRuntime({
+    tenantId: 'c:3', resumeStore: sm.getResumeStore(), authorityStore,
+  })
+  sm.forgetResume('other')
+  await sm.awaitResumeMapFlush()
+  assert.equal(first, false)
+  assert.equal(await authorityStore.getPointer('c:3', 'retry'), null)
+  assert.ok(sm.retireRuntimeRecycleDrain().accepted)
+  await sm.shutdownAll('verified-local-image')
+  await sm.awaitResumeMapFlush()
+  assert.equal((await authorityStore.getPointer('c:3', 'retry'))?.nativeSessionId, id)
+})
