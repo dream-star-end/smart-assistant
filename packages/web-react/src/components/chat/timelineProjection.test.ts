@@ -2,11 +2,64 @@ import { USER_ERROR_CATALOG } from "@openclaude/protocol/browser";
 import { describe, expect, test } from "vitest";
 import type { ChatMessage } from "../../lib/chat/model";
 import { EMPTY_COMPLETED_TURN_NOTICE } from "../../lib/chat/sanitizeChatMessages";
-import { projectTimelineMessages } from "./timelineProjection";
+import { projectTimelineMessages, timelineMessagesFingerprint } from "./timelineProjection";
 
 function mk(role: ChatMessage["role"], extra: Partial<ChatMessage> = {}): ChatMessage {
   return { id: Math.random().toString(36).slice(2), role, text: "", ts: 1000, ...extra };
 }
+
+describe("streaming projection prefix snapshots", () => {
+  test("keeps the compact fingerprint for callers without a message revision", () => {
+    const row = mk("assistant", {
+      id: "x", text: "abc", _errorCode: "oops", _turnTapeComplete: true, _turnTapeId: "t", _turnKey: "k",
+      usage: { costCredits: "3", traceId: "request" },
+    });
+    expect(timelineMessagesFingerprint([row])).toBe(
+      "1\u0002x|assistant|3:97:98:99|0|0|0|||0|oops||0|0|0||0||0||0||0||1:t:k||0||0|0|0|0|1000|3|0|request|",
+    );
+  });
+
+  test("same-length prefix edits outside the three sampled characters update visibility", () => {
+    const user = mk("user", { id: "u", text: "问题" });
+    const notice = mk("system", {
+      id: "compact", text: "已自动整理较早对话，可继续无缝聊下去", _contextCompaction: { engine: "ccb" },
+    });
+    const tail = mk("assistant", { id: "a", text: "回答", _clientMessageId: user.id });
+    const rows = [user, notice, tail];
+    const sampled = timelineMessagesFingerprint(rows);
+    const first = projectTimelineMessages(rows, "prefix-edit");
+    expect(first.renderableMessages.map((m) => m.id)).toEqual(["u", "a"]);
+
+    notice.text = "已手动整理较早对话，可继续无缝聊下去";
+    expect(timelineMessagesFingerprint(rows)).toBe(sampled);
+    tail.text = "回答继续";
+    const updated = projectTimelineMessages(rows, "prefix-edit");
+    expect(updated.renderableMessages.map((m) => m.id)).toEqual(["u", "compact", "a"]);
+    notice.text = "已自动整理较早对话，可继续无缝聊下去";
+    expect(projectTimelineMessages(rows, "prefix-edit").renderableMessages.map((m) => m.id)).toEqual(["u", "a"]);
+  });
+
+  test("only the same session reuses a clean prefix; nested in-place changes invalidate it", () => {
+    const user = mk("user", { id: "u", text: "question" });
+    const usage = { costCredits: "1", traceId: "trace" };
+    const previous = mk("assistant", { id: "prev", text: "history", usage, _clientMessageId: user.id });
+    const next = mk("user", { id: "u2", text: "follow-up" });
+    const tail = mk("assistant", { id: "a", text: "answer", _clientMessageId: next.id });
+    const rows = [user, previous, next, tail];
+    const first = projectTimelineMessages(rows, "prefix-one");
+    const other = projectTimelineMessages(rows, "prefix-two");
+    expect(other.failureIsPresentedBelow).not.toBe(first.failureIsPresentedBelow);
+    tail.text = "answer delta";
+    const delta = projectTimelineMessages(rows, "prefix-one");
+    expect(delta.failureIsPresentedBelow).toBe(first.failureIsPresentedBelow);
+    expect(delta.renderableMessages.at(-1)?.text).toBe("answer delta");
+    usage.costCredits = "2";
+    const updated = projectTimelineMessages(rows, "prefix-one");
+    expect(updated.failureIsPresentedBelow).not.toBe(first.failureIsPresentedBelow);
+    expect(projectTimelineMessages(rows, "prefix-two").failureIsPresentedBelow).not.toBe(other.failureIsPresentedBelow);
+    expect(projectTimelineMessages(rows, "prefix-one").failureIsPresentedBelow).toBe(updated.failureIsPresentedBelow);
+  });
+});
 
 test("paint-window lookups reuse the projected failure owners until the next publication", () => {
   const user = mk("user", { id: "u", text: "task" });

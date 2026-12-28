@@ -216,9 +216,9 @@ export function useLiveBrowserControl(
   const onHandoffSettledRef = useRef(onHandoffSettled);
   onHandoffSettledRef.current = onHandoffSettled;
 
-  const clearPendingInputBuffers = useCallback(() => {
+  const clearPendingInputBuffers = useCallback((opts?: { keepUnsentDraft?: boolean }) => {
     canvasHandleRef.current?.cancelScroll();
-    setTypeDraft("");
+    if (!opts?.keepUnsentDraft) setTypeDraft("");
     setPointImage(null);
     setManualReady(false);
     keyBufferRef.current.text = "";

@@ -178,17 +178,48 @@ function outlineAnchorsSignature(anchors: readonly OutlineAnchor[]): string {
   return sig;
 }
 
+type OutlineCache = {
+  sig: string;
+  anchors: OutlineAnchor[];
+  turnTexts?: readonly (string | undefined)[];
+};
+
+// Once only user turns contribute, assistant deltas cannot change the outline
+// unless they shift a turn's position. Compare values, not mutable message refs.
+function sameTurnOutline(items: readonly RenderItem[], { turnTexts, anchors }: OutlineCache): boolean {
+  if (!turnTexts) return false;
+  let turn = 0;
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (item?.kind !== "single" || item.m.role !== "user" || item.m.status === "queued") continue;
+    const anchor = anchors[turn];
+    if (anchor?.renderIndex !== i || item.m.text !== turnTexts[turn] || renderItemKey(item) !== anchor.renderKey) {
+      return false;
+    }
+    turn += 1;
+  }
+  return turn === anchors.length;
+}
+
 /** 用轻量签名稳定锚点数组引用：流式正文追加未产生新回合/标题变化时复用上次引用。 */
 export function useStableOutlineAnchors(renderItems: readonly RenderItem[]): readonly OutlineAnchor[] {
-  const cacheRef = useRef<{ sig: string; anchors: OutlineAnchor[] } | null>(null);
+  const cacheRef = useRef<OutlineCache | null>(null);
   return useMemo(() => {
+    const cached = cacheRef.current;
+    if (cached && sameTurnOutline(renderItems, cached)) return cached.anchors;
     const next = extractOutlineAnchors(renderItems);
     const sig = outlineAnchorsSignature(next);
-    if (cacheRef.current && cacheRef.current.sig === sig) {
-      return cacheRef.current.anchors;
-    }
-    cacheRef.current = { sig, anchors: next };
-    return next;
+    const anchors = cached?.sig === sig ? cached.anchors : next;
+    // Refresh even if an edit kept the same first sentence. Short sessions
+    // still need the heading scan, including when the last outline was empty.
+    const turnTexts = next.length >= OUTLINE_MIN_ANCHORS && next.every((a) => a.kind === "turn")
+      ? next.map(({ renderIndex }) => {
+          const item = renderItems[renderIndex];
+          return item?.kind === "single" ? item.m.text : undefined;
+        })
+      : undefined;
+    cacheRef.current = { sig, anchors, turnTexts };
+    return anchors;
   }, [renderItems]);
 }
 

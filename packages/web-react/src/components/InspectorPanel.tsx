@@ -53,7 +53,7 @@ import {
   measureDesktopSidebarWidth,
   publishSessionWorkbenchProjection,
   subscribeWorkbenchProjection,
-  summarizeSessionWorkbenchContent,
+  hasSessionWorkbenchContent,
   type DeferredPayloadLoader,
   type PaneRequest,
   type PaneTab,
@@ -1226,7 +1226,7 @@ export const InspectorPanelContent = memo(function InspectorPanelContent({
     if (targetOutput?.path || targetOutput?.manifestSrc || targetOutput?.previewUrl) {
       return true;
     }
-    return summarizeSessionWorkbenchContent(turnsMessages).hasAnyContent;
+    return hasSessionWorkbenchContent(turnsMessages);
   }, [projection, steps.length, todos.length, browserCount, browserPending, targetOutput, turnsMessages]);
   const isWorkbenchEmpty = !hasSessionContent && !shown && activeView === "outputs";
   const showRecessedEmptyCard =
@@ -1598,7 +1598,7 @@ export const InspectorPanel = memo(function InspectorPanel({
     !content.request?.targetPath &&
     !content.request?.manifestSrc &&
     !content.request?.previewUrl &&
-    !summarizeSessionWorkbenchContent(content.messages).hasAnyContent;
+    !hasSessionWorkbenchContent(content.messages);
 
   // B-P0-1: 始终保持单一 <InspectorPanelContent> 挂载实例；切全屏时仅将外层容器切换为
   // fixed 全屏影院浮层并在原位保留轻占位卡片，避免卸载重建子树导致轮次/文件/页码/批注草稿/StepDetail 丢失。

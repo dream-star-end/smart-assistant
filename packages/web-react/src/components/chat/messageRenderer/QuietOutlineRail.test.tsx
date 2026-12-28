@@ -86,6 +86,63 @@ describe("U5: QuietOutlineRail 锚点提取与空间判定", () => {
     ]);
   });
 
+  it("助手增量不重复提炼历史提问；用户原文、顺序、行键和可见轮数改变时重算", () => {
+    const raw = "**历史提问**\n正文一";
+    const first = makeMsg("u1", "user", raw);
+    const second = makeMsg("u2", "user", "问题二");
+    const third = makeMsg("u3", "user", "问题三");
+    const reply = makeMsg("a3", "assistant", "## 标题");
+    const seen: Array<readonly OutlineAnchor[]> = [];
+    function Probe({ rows }: { rows: ChatMessage[] }) {
+      seen.push(useStableOutlineAnchors(rows.map(makeSingleItem)));
+      return null;
+    }
+
+    const rows = [first, second, third, reply];
+    const split = vi.spyOn(String.prototype, "split");
+    try {
+      const { rerender } = render(<Probe rows={rows} />);
+      const count = (text: string) => split.mock.contexts.filter((value) => String(value) === text).length;
+      const initial = count(raw);
+      expect(initial).toBeGreaterThan(0);
+      reply.text += "\n追加正文";
+      rerender(<Probe rows={rows} />);
+      expect(count(raw)).toBe(initial);
+      expect(seen.at(-1)).toBe(seen[0]);
+
+      first.text = "**历史提问**\n正文二";
+      rerender(<Probe rows={rows} />);
+      const afterEdit = count(first.text);
+      expect(afterEdit).toBeGreaterThan(0);
+      expect(seen.at(-1)).toBe(seen[0]);
+      rerender(<Probe rows={rows} />);
+      expect(count(first.text)).toBe(afterEdit);
+
+      first.text = "更新提问";
+      rerender(<Probe rows={rows} />);
+      expect(seen.at(-1)?.[0]?.label).toBe("更新提问");
+      first._timelineUnitKey = "unit:u1";
+      rerender(<Probe rows={rows} />);
+      expect(seen.at(-1)?.[0]?.renderKey).toBe("unit:u1");
+      rerender(<Probe rows={[second, first, third, reply]} />);
+      expect(seen.at(-1)?.map((a) => a.renderKey)).toEqual(["u2", "unit:u1", "u3"]);
+      rerender(<Probe rows={[second, reply, first, third]} />);
+      expect(seen.at(-1)?.map((a) => a.renderIndex)).toEqual([0, 2, 3]);
+      rerender(<Probe rows={[second, reply, first, third, makeMsg("u4", "user", "问题四")]} />);
+      expect(seen.at(-1)).toHaveLength(4);
+      rerender(<Probe rows={[second, reply, first, third]} />);
+      expect(seen.at(-1)).toHaveLength(3);
+      third.status = "queued";
+      rerender(<Probe rows={[second, reply, first, third]} />);
+      expect(seen.at(-1)?.map((a) => a.label)).toEqual(["问题二", "标题", "更新提问"]);
+      reply.text += "\n## 新标题";
+      rerender(<Probe rows={[second, reply, first, third]} />);
+      expect(seen.at(-1)?.map((a) => a.kind)).toEqual(["turn", "heading", "heading", "turn"]);
+    } finally {
+      split.mockRestore();
+    }
+  });
+
   it("仅当滚动容器宽 ≥ 880px 时显示右缘刻度条，窄屏与紧凑三栏自动隐藏", () => {
     expect(OUTLINE_RAIL_MIN_SCROLLER_WIDTH).toBe(880);
     expect(hasEnoughRoomForOutlineRail(1172)).toBe(true); // 1440 - 268

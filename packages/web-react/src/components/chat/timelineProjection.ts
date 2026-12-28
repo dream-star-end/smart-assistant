@@ -48,66 +48,78 @@ function quickTextStamp(text: string | null | undefined): string {
   return `${len}:${text.charCodeAt(0)}:${text.charCodeAt(len >> 1)}:${text.charCodeAt(len - 1)}`;
 }
 
-/**
- * Fast single-pass fingerprint over a ChatMessage[] that detects both array
- * replacements and in-place reducer mutations without cloning or running regexes.
- * Lets MessageList memoize its sanitize/filter/disclosure/find pipelines across
- * unrelated re-renders (scroll paint window, find cursor steps, disclosure toggles,
- * turn-activity timer ticks).
- */
-function fingerprintFlagsPart(m: ChatMessage): string {
-  return [
-    m.status ?? "",
-    m.toolUseId ?? "",
-    m._completed ? 1 : 0,
-    m._errorCode ?? "",
-    m._userError?.code ?? "",
-    m._emptyTurn ? 1 : 0,
-    m._errorHeldForRecovery ? 1 : 0,
-    m._hideUnpublishedFallback ? 1 : 0,
-    m._errorCardSnapshot?.disposition ?? "",
-    quickTextStamp(m._recoverySkippedNotice),
-    m._recoverySkippedReason ?? "",
-    m._resolved ? 1 : 0,
-    m._behavior ?? "",
-    m._turnStatusRecord ? 1 : 0,
-  ].join("|");
-}
+type ProjectionFields = (string | number | boolean | null | undefined)[];
 
-function fingerprintTailPart(m: ChatMessage): string {
-  return [
-    m._recoveryOfClientMessageId ?? "",
-    m._automaticRecovery ? 1 : 0,
-    m._clientMessageId ?? "",
-    m.role === "assistant" && (m._errorCode || m._errorCardSnapshot || m.usage?.waived)
+// Keep one field order for the public compact fingerprint and the streaming
+// prefix check. The latter records primitives, not mutable nested objects, and
+// compares actual strings instead of sampling or serializing them on every delta.
+function writeProjectionFields(m: ChatMessage, fields: ProjectionFields, compact: boolean): void {
+  let i = 0;
+  fields[i++] = compact ? String(m.id) : m.id;
+  fields[i++] = compact ? String(m.role) : m.role;
+  fields[i++] = compact ? quickTextStamp(m.text) : m.text;
+  fields[i++] = compact ? quickTextStamp(m.output) : m.output;
+  fields[i++] = compact ? quickTextStamp(m.partialJson) : m.partialJson;
+  fields[i++] = compact ? quickTextStamp(m.summary) : m.summary;
+  fields[i++] = m.status;
+  fields[i++] = m.toolUseId;
+  fields[i++] = m._completed ? 1 : 0;
+  fields[i++] = m._errorCode;
+  fields[i++] = m._userError?.code;
+  fields[i++] = m._emptyTurn ? 1 : 0;
+  fields[i++] = m._errorHeldForRecovery ? 1 : 0;
+  fields[i++] = m._hideUnpublishedFallback ? 1 : 0;
+  fields[i++] = m._errorCardSnapshot?.disposition;
+  fields[i++] = compact ? quickTextStamp(m._recoverySkippedNotice) : m._recoverySkippedNotice;
+  fields[i++] = m._recoverySkippedReason;
+  fields[i++] = m._resolved ? 1 : 0;
+  fields[i++] = m._behavior;
+  fields[i++] = m._turnStatusRecord ? 1 : 0;
+  fields[i++] = m._recoveryOfClientMessageId;
+  fields[i++] = m._automaticRecovery ? 1 : 0;
+  fields[i++] = m._clientMessageId;
+  if (compact) {
+    fields[i++] = m.role === "assistant" && (m._errorCode || m._errorCardSnapshot || m.usage?.waived)
       ? `${m._turnTapeComplete ? 1 : 0}:${m._turnTapeId ?? ""}:${m._turnKey ?? ""}`
-      : "",
-    m._timelineUnitKey ?? "",
-    m._payloadDeferred ? 1 : 0,
-    m._timelineAuxiliary ?? "",
-    m._turnTapeProcess ? 1 : 0,
-    m.entries?.length ?? 0,
-    m.childBlocks?.length ?? 0,
-    m.completedAt ?? 0,
-    m.ts ?? 0,
-    m.usage?.costCredits ?? "",
-    m.usage?.waived ? 1 : 0,
-    m.usage?.traceId ?? "",
-    m._callUsage?.usage?.totalTokens ?? "",
-  ].join("|");
+      : "";
+  } else {
+    fields[i++] = m._turnTapeComplete;
+    fields[i++] = m._turnTapeId;
+    fields[i++] = m._turnKey;
+    fields[i++] = m._turnOwnerId;
+    fields[i++] = m._orderSeq;
+    fields[i++] = Boolean(m._contextCompaction);
+  }
+  fields[i++] = m._timelineUnitKey;
+  fields[i++] = m._payloadDeferred ? 1 : 0;
+  fields[i++] = m._timelineAuxiliary;
+  fields[i++] = m._turnTapeProcess ? 1 : 0;
+  fields[i++] = m.entries?.length ?? 0;
+  fields[i++] = m.childBlocks?.length ?? 0;
+  fields[i++] = m.completedAt ?? 0;
+  fields[i++] = m.ts ?? 0;
+  fields[i++] = m.usage?.costCredits;
+  fields[i++] = m.usage?.waived ? 1 : 0;
+  fields[i++] = m.usage?.traceId;
+  fields[i++] = m._callUsage?.usage?.totalTokens;
 }
 
-function fingerprintSingleMessage(m: ChatMessage): string {
-  return `${m.id}|${m.role}|${quickTextStamp(m.text)}|${quickTextStamp(m.output)}|${quickTextStamp(m.partialJson)}|${quickTextStamp(m.summary)}|${fingerprintFlagsPart(m)}|${fingerprintTailPart(m)}`;
+function snapshotProjectionFields(m: ChatMessage): ProjectionFields {
+  const fields: ProjectionFields = [];
+  writeProjectionFields(m, fields, false);
+  return fields;
 }
 
+/** Fallback for callers without a publication revision. Preserve its compact wire format. */
 export function timelineMessagesFingerprint(messages: readonly ChatMessage[]): string {
   const len = messages.length;
   if (len === 0) return "0";
   const parts: string[] = [String(len)];
+  const fields: ProjectionFields = [];
   for (let i = 0; i < len; i += 1) {
     const m = messages[i];
-    parts.push(m ? fingerprintSingleMessage(m) : "null");
+    if (m) writeProjectionFields(m, fields, true);
+    parts.push(m ? fields.join("|") : "null");
   }
   return parts.join("\u0002");
 }
@@ -265,7 +277,7 @@ const PROJECTION_CACHE_MAX_SESSIONS = 4;
 type CachedTailProjection = {
   inputLen: number;
   refs: (ChatMessage | undefined)[];
-  stamps: string[];
+  stamps: (ProjectionFields | null)[];
   tailId: string;
   tailRole: ChatMessage["role"];
   tailStatus: ChatMessage["status"];
@@ -355,14 +367,22 @@ function analyzeLastTurnSegment(safeMessages: readonly ChatMessage[]): {
 function prefixStampsMatch(
   messages: readonly ChatMessage[],
   refs: readonly (ChatMessage | undefined)[],
-  stamps: readonly string[],
+  stamps: readonly (ProjectionFields | null)[],
   count: number,
 ): boolean {
+  // One scratch array for the entire publication. Never mutate a cached stamp:
+  // a mismatch must still trigger a full projection using the old prefix.
+  const fields: ProjectionFields = [];
   for (let i = 0; i < count; i += 1) {
     const m = messages[i];
     if (m !== refs[i]) return false;
-    const fp = m ? fingerprintSingleMessage(m) : "null";
-    if (fp !== stamps[i]) return false;
+    if (!m) continue;
+    const saved = stamps[i];
+    if (!saved) return false;
+    writeProjectionFields(m, fields, false);
+    for (let j = 0; j < fields.length; j += 1) {
+      if (fields[j] !== saved[j]) return false;
+    }
   }
   return true;
 }
@@ -407,7 +427,7 @@ function tryProjectTailFastPath(
         failureIsPresentedBelow: cached.projection.failureIsPresentedBelow,
       };
       cached.refs[len - 1] = tail;
-      cached.stamps[len - 1] = fingerprintSingleMessage(tail);
+      cached.stamps[len - 1] = snapshotProjectionFields(tail);
       cached.projection = nextProjection;
       return nextProjection;
     }
@@ -438,7 +458,7 @@ function tryProjectTailFastPath(
       };
       cached.inputLen = len;
       cached.refs.push(tail);
-      cached.stamps.push(fingerprintSingleMessage(tail));
+      cached.stamps.push(snapshotProjectionFields(tail));
       cached.tailId = tail.id;
       cached.tailRole = tail.role;
       cached.tailStatus = tail.status;
@@ -471,11 +491,11 @@ function storeTailProjectionCache(
   }
   const tail = messages[messages.length - 1];
   const refs = new Array<ChatMessage | undefined>(messages.length);
-  const stamps = new Array<string>(messages.length);
+  const stamps = new Array<ProjectionFields | null>(messages.length);
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
     refs[i] = m;
-    stamps[i] = m ? fingerprintSingleMessage(m) : "null";
+    stamps[i] = m ? snapshotProjectionFields(m) : null;
   }
   const safeLast = projection.safeMessages[projection.safeMessages.length - 1];
   const renderableLast = projection.renderableMessages[projection.renderableMessages.length - 1];

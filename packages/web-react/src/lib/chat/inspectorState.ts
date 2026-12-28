@@ -8,6 +8,7 @@ export {
   dispatchWorkbenchProjection,
   formatTableAsTsv,
   getSessionWorkbenchContentState,
+  hasSessionWorkbenchContent,
   publishSessionWorkbenchEmpty,
   publishSessionWorkbenchMessages,
   publishSessionWorkbenchProjection,
