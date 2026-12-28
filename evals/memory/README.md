@@ -46,7 +46,7 @@ OPENCLAUDE_QMD_MODEL_DIR=/path/to/qmd-e5 node --import tsx evals/memory/session.
 
 取两版代码执行同一份脚本和同一份输入。retrieve.mjs 只跑产品 hybridSessionSearch 的**无向量**分支，一题一份清空后的临时 FTS；每条历史片段当一条会话。literal 输入完整请求（lme 含问题日期），keywords 为固定的机械 OR 对照，不是模型。any@5 / all@5 分母为有正向证据且已运行的题。不可答任务交给答案评分，检索非空不等于答错。
 
-pointers.mjs 在隔离 Core 目录走真实权限、50ms 等待和投递入口。每组 12 直接、12 改述、6 相似反例、6 无关、12 关闭。--warm 先预热本地模型和本批索引，不预热题目；与冷测分列。标记 semantic 表示候选来源，是否送达只看 ids，不能将超时想象成命中。留出集只用于冻结后验证，下一轮调参需另建新留出。结果不是问答正确率。
+pointers.mjs 旧模式使用隔离 Core 目录和固定的模拟授权，走本地查找和首发提示入口；不代表真实意图分流。每组 12 直接、12 改述、6 相似反例、6 无关、12 关闭。--warm 先预热本地模型和本批索引，不预热题目；与冷测分列。标记 semantic 表示候选来源，是否送达只看 ids，不能将超时想象成命中。留出集只用于冻结后验证，下一轮调参需另建新留出。结果不是问答正确率。
 
 ## 个人版与商业版：只在各自得到授权的环境执行
 
@@ -70,6 +70,19 @@ pointers.mjs 在隔离 Core 目录走真实权限、50ms 等待和投递入口�
 
 ### 热态连发与跨任务改述
 `pointers.mjs --workflow` 加载冻结的工作流题（12 对，12 个负例，12 个关闭对照），不读用户目录。基线和候选用相同数据、相同机器，分别用 `--warm`、`--warm --paced`、`--background --paced`。热态仅预先计算索引而非测试问题；间隔设在请求外，保持投递时限。延迟和实际送达分开看：正例看前三条是否含目标，负例看 ids 是否为空，单列错投和空白。手工案例不是首次完成率。
+
+### 真正的单轮与连续送达对照
+
+`--product` 只接受 SHA-256 冻结的合成 `--holdout2`（72 轮/臂）或 `--workflow`（48 轮/臂）。不开此参数仍是上述旧离线诊断，旧 JSONL 字段不变。新版用隔离 HOME、真实 webchat 私聊策略和权限、Core 读取、首条提示追加；关闭组在临时目录写关闭标记，不手填权限。按同一顺序直问 → 改述，再跑相似、无关和关闭反例。默认两臂，`--arm continuous` 在同一 DM、同一 runner 连续提问；`--arm independent` 每问新 DM、独立 runner。两臂重建排名缓存但共享进程，不比较冷启动耗时。没有 `wantsPersonalRecall` 导出的 #2262 基线按旧策略判断是否等待，输出 `baseline-explicit-only`。未调用主对话模型，不能据此声称答对或一次完成。
+
+```bash
+node --import tsx evals/memory/pointers.mjs --product --holdout2
+node --conditions=openclaude-precompiled evals/memory/pointers.mjs --compiled --product --workflow --arm independent
+# 仅获得该合成集调用授权的受管个人版，显式选择。会消耗 Gemini 配额；不在 CI 跑。
+node --import tsx evals/memory/pointers.mjs --product --holdout2 --arm continuous --approved-gemini
+```
+
+连续组中，上一轮用户点名的唯一标题可为下一轮语义第一名提供佐证；独立组没有该线索，必须分开报告。普通索引读取最多 350ms，明确重用请求最多 4 秒，均提前完成即返回。默认禁网。云臂只走受管 Gemini Embedding 2，按冻结题文和标题摘要白名单校验发出的文本，不接受自带密钥、题目、路径、预热或改时限参数。实际查询可能由精确匹配、缓存或本地降级完成。stdout 逐轮 JSONL；stderr 每臂分别输出分组汇总。首发时点计数：`attempts` 为曾发起云请求的轮数，`requests/responses/vectors` 为请求数、成功 HTTP 响应数和已返回向量数；`primaryHits/primaryDelivered/primaryCorrect` 是主路径选出、其文件实际送入提示、送入且正确的轮数；`localAttempts` 是进入本地嵌入的轮数。正例看 `ok`（前三含目标）、`blank`（空）、`wrong`（含干扰，可能与命中并存）；负例看 `unwanted`，重试比较 `stable`。只重放首发提示，不等待迟到结果补分。关闭泄漏、重试不一致或获准云臂全程没有返回向量时退出非零，不把本地命中冒充云端验证。
 
 ### 同项目续做：找对工单和原件
 `node --import tsx evals/memory/resume.mjs` 使用临时 HOME、内存任务板、本地回环 HTTP 证明夹具和磁盘文件，比较最终输入中的编号或原件路径。9 个正例和 12 个负例覆盖最新干扰项、已完成、阻塞、同名、多版本、附件优先、移出项目、禁用和内容替换。测试文件是校验用的合成字节，不评估多模态内容理解。旧版可在旧树的 `evals/memory` 目录以 `node --import tsx --input-type=module - --baseline < /path/to/new/evals/memory/resume.mjs` 回放相同题目并记录错项；新版不传 `--baseline`，任一错项都会失败。已编译树可传 `--compiled` 并使用预编译入口。结果不等于真实任务一次完成率。

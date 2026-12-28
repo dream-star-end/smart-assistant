@@ -53,6 +53,7 @@ import { isCommercialManagedRuntime } from './v3MasterSink.js'
 import { persistServerAuthoredTurnOutcome } from './sessionTurnOutcome.js'
 import { RuntimeRecycleDrainingError } from './session/sessionUtils.js'
 import { acquireMemoryTurnLease } from './contracts/turnPolicyLease.js'
+import { wantsPersonalRecall } from './engine/semanticIndex.js'
 import { beginMemoryPromptScope } from './engine/memoryPromptPolicy.js'
 import { isRegisteredAssistantOrchestrator } from './engine/assistantOrchestratorHook.js'
 import { memoryControls } from './contracts/featurePorts.js'
@@ -688,7 +689,8 @@ export async function submit(
     const skipEfficiencyNote =
       opts?.modelSwitchInternal !== undefined || isCcbSlashCommandPrompt(userTextOrBlocks)
     const bindHints = !skipEfficiencyNote && !consumingModelSwitch && !session._turnInternalCompact && !session._turnReadOnly
-    const narrow = bindHints && memoryTurnPolicy.reason === 'explicit_continuity' &&
+    const continuity = bindHints && wantsPersonalRecall(turnUserText, memoryTurnPolicy)
+    const narrow = continuity &&
       session.runner.supportsScopedMemoryHints === true && isEngineLocalTurnExempt() &&
       session.runner.executionTarget?.kind === 'local' && session.channel === 'webchat' &&
       !!session.userId && !session.parentSessionKey && !session.projectId && !session.turnChatProjectId &&
@@ -721,7 +723,7 @@ export async function submit(
     let provided = 0
     if (bindHints) {
       const semantic = {
-        file: undefined, continuity: memoryTurnPolicy.reason === 'explicit_continuity', signal: logicalTurnAbort.signal,
+        file: undefined, continuity, signal: logicalTurnAbort.signal,
       }
       turnRecall = session.runner.bindTurnRecall?.(
         turnUserText, memoryTurnPolicy.allowed && current(), () => inputs.readRecall(semantic),

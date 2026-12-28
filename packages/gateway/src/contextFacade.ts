@@ -21,7 +21,8 @@ import {
   type IdentityCompatAssets,
   type MemoryTurnPolicyDecision,
 } from '@openclaude/storage'
-import { generalQuestion, type TurnSemanticIndex, type RecallProof } from './engine/semanticIndex.js'
+import { generalQuestion, wantsPersonalRecall, type TurnSemanticIndex, type RecallProof } from './engine/semanticIndex.js'
+import { digest } from './contracts/engineRecallTopic.js'
 import { memoryRanker } from './engine/astraMemoryRanking.js'
 import { referenceProbe } from './engine/astraReferenceHints.js'
 import { mayProjectPersonalHints, memoryHintRevision, type HintDelivery } from './engine/memoryPromptPolicy.js'
@@ -110,34 +111,12 @@ export async function readRankedTurnContext(
             const possible = refs.possible(row) || cold?.(m[2]!) === true
             return [{ file: m[2]!, title: m[1]!, hook: m[3] ?? '', row, rank, possible }]
           })
-        // Do not slow down or override a lexical/identifier match. Semantic
-        // ranking only breaks a miss, never opens the archive or a new scope.
-        if (semantic && !refs.wanted.size && !entries.some(r => r.rank >= 6 || r.possible)) {
-          const authority = contextAuthorities.mintTurn(sessionId)?.authority
-          const current = () => !!authority && !authority.revoked && authority.expiresAt > Date.now() &&
-            mayProjectPersonalHints(agentId, sessionId, revision)
-          // A row in MEMORY.md is not proof the source is still live.
-          // Send only a verified title/hook, never the file body or its path.
-          const proof: RecallProof | undefined = authority?.memoryPolicy.reason === 'explicit_continuity' &&
-            sessionId.startsWith(`agent:${agentId}:webchat:dm:`) ? {
-              sessionId,
-              signal: semantic.signal,
-              async verify(row) {
-                if (!current()) return false
-                const note = await dir.readReadonly(row.file)
-                if (!note || !current() || !canEmbedMemoryText(note.content)) return false
-                const { fm } = parseMemoryFrontmatter(note.content)
-                const hook = row.hook.replace(/…$/u, '')
-                return fm.name === row.title && (!hook || !!fm.description?.startsWith(hook)) &&
-                  !isMemoryExpired(fm.expires, today) && parseMemoryAceMeta(fm).status !== 'superseded'
-              },
-            } : undefined
-          selected = await find(`${agentId}:${revision}`, query, entries, current, proof).catch(() => undefined)
-          if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
-        }
-        const candidates = entries.filter(r => r.rank >= 6 || r.possible || r.file === selected)
-          .sort((a, b) => Number(b.possible) - Number(a.possible) || b.rank - a.rank).slice(0, 6)
-        const rows = await Promise.all(candidates.map(async ({ file, title, hook, row, rank }) => {
+        const referenceKey = (file: string, content: string) =>
+          digest(JSON.stringify([sessionId, agentId, revision, file, digest(content)]))
+        let exactSource: string | undefined
+        // An obsolete high keyword score must not shadow a valid semantic
+        // result. Keep identifiers on the exact route, including on a miss.
+        const render = async ({ file, title, hook, row, rank }: (typeof entries)[number]) => {
           const note = await dir.readReadonly(file)
           if (!note || !scanMemoryContent(note.content).ok) return null
           const { fm, body } = parseMemoryFrontmatter(note.content)
@@ -145,9 +124,50 @@ export async function readRankedTurnContext(
           if (factual && (fm.type === 'user' || fm.type === 'feedback')) return null
           const ref = refs.verify(row, body)
           if (ref) return `- [${title}](memory/${file}) — ${ref} · ${hook}`
+          if (rank >= 6 && title.length >= 2 && query.includes(title) && fm.name === title)
+            exactSource = referenceKey(file, note.content)
           return rank >= 6 || file === selected ? row : null
-        }))
-        return rows.filter(Boolean).join('\n') || null
+        }
+        const strong = entries.filter(r => r.rank >= 6 || r.possible)
+          .sort((a, b) => Number(b.possible) - Number(a.possible) || b.rank - a.rank).slice(0, 6)
+        const lexical = (await Promise.all(strong.map(render))).filter(Boolean).join('\n')
+        // Only the user's own unambiguous title mention can corroborate
+        // the next question. A semantic guess never reinforces itself.
+        const named = strong.length === 1 ? strong[0] : undefined
+        if (semantic && named && lexical === named.row) semantic.named = exactSource
+        if (lexical || refs.wanted.size || !semantic) return lexical || null
+        const weak = entries.filter(r => r.rank < 6 && !r.possible)
+        if (weak.length) {
+          const authority = contextAuthorities.mintTurn(sessionId)?.authority
+          const current = () => !!authority && !authority.revoked && authority.expiresAt > Date.now() &&
+            mayProjectPersonalHints(agentId, sessionId, revision)
+          // A row in MEMORY.md is not proof the source is still live.
+          // Send only a verified title/hook, never the file body or its path.
+          let corroborated: string | undefined
+          const proof: RecallProof | undefined = authority && wantsPersonalRecall(query, authority.memoryPolicy) &&
+            sessionId.startsWith(`agent:${agentId}:webchat:dm:`) ? {
+              sessionId,
+              signal: semantic.signal,
+              namedLastTurn: row => row.file === corroborated,
+              async verify(row) {
+                if (!current()) return false
+                const note = await dir.readReadonly(row.file)
+                if (!note || !current() || !canEmbedMemoryText(note.content)) return false
+                const { fm } = parseMemoryFrontmatter(note.content)
+                const hook = row.hook.replace(/…$/u, '')
+                const valid = fm.name === row.title && (!hook || !!fm.description?.startsWith(hook)) &&
+                  !isMemoryExpired(fm.expires, today) && parseMemoryAceMeta(fm).status !== 'superseded'
+                if (valid && semantic.previous && semantic.previous === referenceKey(row.file, note.content))
+                  corroborated = row.file
+                else if (corroborated === row.file) corroborated = undefined
+                return valid
+              },
+            } : undefined
+          selected = await find(`${agentId}:${revision}`, query, weak, current, proof).catch(() => undefined)
+          if (!mayProjectPersonalHints(agentId, sessionId, revision)) return null
+        }
+        const match = selected && weak.find(r => r.file === selected)
+        return match ? render(match) : null
       },
     }),
   })

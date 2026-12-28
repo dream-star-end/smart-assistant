@@ -8,7 +8,7 @@ export interface RecallCatalog {
   directory: string
 }
 
-const TURN_RECALL_READ_TIMEOUT_MS = 50 // limit-registered: gateway.astra_turn_recall.read_timeout_ms
+const TURN_RECALL_READ_TIMEOUT_MS = 350 // limit-registered: gateway.astra_turn_recall.read_timeout_ms
 const limits = createLimitRegistry()
 const continuityWait = 'gateway.astra_turn_recall.continuity_ms'
 limits.register({
@@ -73,6 +73,7 @@ function references(query: string, index: string, catalog: RecallCatalog, memory
  * same turn use exactly the same suffix, even after a child process restart. */
 export class AstraTurnRecall {
   constructor(private readonly memoryFile: RegExp = recallMemoryFile) {}
+  private lastNamed?: string
   private readonly seen = new Set<string>()
   private active?: () => void
   private render?: (catalog: RecallCatalog, fits?: (suffix: string) => boolean) => string
@@ -81,6 +82,12 @@ export class AstraTurnRecall {
     query: string, memoryAllowed: boolean, readIndex: () => Promise<string | null>, delivery?: HintDelivery,
   ) {
     this.active?.()
+    const previous = this.lastNamed
+    this.lastNamed = undefined
+    if (delivery?.semantic) {
+      delivery.semantic.named = undefined
+      delivery.semantic.previous = delivery.semantic.continuity ? previous : undefined
+    }
     query = query.slice(0, 320).trim().toLowerCase()
     if (!query || query.startsWith('/') || followUp.test(query)) return
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -88,6 +95,7 @@ export class AstraTurnRecall {
     let stopWaiting: (() => void) | undefined
     const release = () => {
       if (this.active === release) {
+        if (signal?.aborted) this.lastNamed = undefined
         this.active = undefined
         this.render = undefined
       }
@@ -118,7 +126,9 @@ export class AstraTurnRecall {
         const allowed = current()
         if (cached !== undefined) {
           const suffix = allowed ? cached : nonPersonal
-          if (suffix && fits && !fits(suffix)) {
+          const tooLarge = suffix && fits && !fits(suffix)
+          if (!allowed || tooLarge) this.lastNamed = undefined
+          if (tooLarge) {
             if (provided) delivery?.onProvided(0)
             return ''
           }
@@ -130,7 +140,10 @@ export class AstraTurnRecall {
         const pointers = new Set<string>()
         for (const line of references(query, allowed ? index ?? '' : '', catalog, this.memoryFile, pointers, delivery?.semantic?.file)) {
           const id = digest(pointers.has(line) ? `${memoryHintRevision()}:${line}` : line)
-          if (this.seen.has(id) || ids.has(id)) continue
+          // A new request to reuse a preference needs its freshly verified
+          // pointer even when an earlier turn in this runner used it already.
+          const reuse = delivery?.semantic?.continuity && pointers.has(line)
+          if (ids.has(id) || (!reuse && this.seen.has(id))) continue
           if (Buffer.byteLength(`${start + body}\n${line}${end}`) > 1500) continue
           body += `\n${line}`
           ids.add(id)
@@ -145,6 +158,7 @@ export class AstraTurnRecall {
           provided = 0
           return ''
         }
+        if (provided === 1 && allowed) this.lastNamed = delivery?.semantic?.named
         for (const id of ids) this.seen.add(id)
         while (this.seen.size > 256) this.seen.delete(this.seen.values().next().value!)
         if (provided) delivery?.onProvided(provided)
