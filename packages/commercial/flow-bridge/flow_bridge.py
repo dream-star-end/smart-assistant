@@ -42,6 +42,12 @@ HOST_HEADER_RE = re.compile(
 IO_ERRORS = (OSError, http.client.HTTPException)
 LOG = logging.getLogger("flow-bridge")
 
+# Only free, same-document collection after an acknowledged SENT. WAIT means
+# the upstream is still rendering; it never replenishes this per-job budget.
+COLLECT_RETRIES = 2
+COLLECT_TRANSIENT = ("hover", "menu", "original", "download", "transfer", "save", "driver")
+COLLECT_STAGES = COLLECT_TRANSIENT + ("document", "tile", "controls", "identity", "price")
+
 SVG_FORBIDDEN_TAGS = frozenset({
     "script", "iframe", "foreignobject", "object", "embed", "applet",
     "frame", "frameset", "meta", "link", "base", "form", "input",
@@ -620,6 +626,8 @@ class Assignment:
                 return dict(ok=False, error_code="FLOW_STUDIO_BROWSER_SETUP", **details)
 
         sent = False
+        stage = "submit"
+        retries = 0
         try:
             ready = self.studio_action(params, sources, output)
             code = ready.get("code")
@@ -651,10 +659,17 @@ class Assignment:
             if submitted.get("code") != "SENT":
                 raise ValueError()
             params.update(step="collect", project=project, before=bounded_int(submitted["before"], 0, 10000))
+            stage = "tile"
             while True:
                 self.cancel.wait(3)
                 self.guard()
+                if int(time.time() * 1000) >= deadline:
+                    raise Failure("FLOW_TIMEOUT")
+                stage = "runner"
                 result = self.studio_action(params, [], output)
+                category = result.get("stage")
+                if category in COLLECT_STAGES:
+                    stage = category
                 if result.get("code") == "OK":
                     mid = result.get("mediaId")
                     media_ids = (
@@ -662,13 +677,23 @@ class Assignment:
                         if isinstance(mid, str) and re.fullmatch(r"[A-Za-z0-9_-]{8,128}", mid)
                         else []
                     )
-                    return dict(ok=True, files=[self.upload(0, output, j["kind"])],
+                    stage = "upload"
+                    media = self.upload(0, output, j["kind"])
+                    if retries:
+                        LOG.info("%s: studio_collect recovered retries=%d", j["job_id"], retries)
+                    return dict(ok=True, files=[media],
                                 flow_credits=quote, flow_media_ids=media_ids, flow_project_id=project,
                                 **({"project_seal": result["seal"]} if slot and result.get("seal") else {}))
+                if (result.get("code") == "RETRY" and stage in COLLECT_TRANSIENT and
+                        retries < COLLECT_RETRIES and deadline - int(time.time() * 1000) > 8000):
+                    retries += 1
+                    LOG.warning("%s: studio_collect stage=%s retry=%d", j["job_id"], stage, retries)
+                    continue
                 if result.get("code") != "WAIT":
                     raise ValueError()
         except (Failure, KeyError, TypeError, ValueError) + IO_ERRORS as exc:
             if sent:
+                LOG.warning("%s: studio_post_submit stage=%s retries=%d", j["job_id"], stage, retries)
                 raise Failure("FLOW_STUDIO_BROWSER_UNCERTAIN") from None
             if isinstance(exc, Failure) and str(exc).startswith(("FLOW_STUDIO_BROWSER_", "FLOW_CLI_EXIT_")):
                 raise

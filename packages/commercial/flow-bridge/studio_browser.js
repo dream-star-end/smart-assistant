@@ -2,9 +2,10 @@
 // current, dedicated studio-flow window. No network probes, auth state or new tabs.
 async function studioBrowser(page, j) {
   let submitted = j.step === 'collect'
-  let stage = 'editor'
+  let stage = submitted ? 'document' : 'editor'
   let quoteFailure
   const error = code => {
+    if (j.step === 'collect') return { code, stage }
     if (code !== 'SETUP' && code !== 'BUSY') return { code }
     if (code === 'SETUP' && stage === 'credits' && quoteFailure) return { code, stage, reason: quoteFailure }
     return { code, stage }
@@ -464,25 +465,126 @@ async function studioBrowser(page, j) {
   try {
     guard()
     if (j.step === 'collect') {
-      check(id === j.project && await sameDocument())
+      // No prompt, project lookup, navigation, reload or submit permit on this
+      // path. A new CLI invocation must re-prove ownership before doing anything.
       const fresh = tile.and(page.locator(':not([data-studio-prior="' + j.marker + '"])'))
-      const count = await fresh.count()
-      if (!count) return error('WAIT')
-      check(count === 1 && await tile.count() === j.before + 1)
+      const owned = async () => project() === j.project && id === j.project && Date.now() < j.deadline &&
+        await page.evaluate(key => {
+          const doc = document.documentElement
+          return !!key && doc.dataset.studioJob === key && doc.dataset.studioSent === key &&
+            !document.querySelector('dialog[open],[role=dialog],[role=alertdialog]')
+        }, j.marker)
+      const matches = async (bind = false) => await owned() && await tile.count() === j.before + 1 &&
+        await fresh.count() === 1 && await fresh.evaluate((el, { key, bind, video }) => {
+          const doc = document.documentElement
+          const current = doc.__ocCollect
+          const contents = el.querySelectorAll(video ? 'flow-video-tile' : 'flow-image-tile')
+          if (contents.length !== 1) return false
+          const media = el.querySelector('[data-media-id]')?.getAttribute('data-media-id')
+          if (current?.key === key && (current.el !== el || (current.content && current.content !== contents[0]) ||
+              (current.media && current.media !== media))) return false
+          if (bind) doc.__ocCollect = { key, el, content: contents[0], media }
+          return true
+        }, { key: j.marker, bind, video }, { timeout: 1500 })
+      stage = 'document'
+      check(await owned())
+      stage = 'tile'
+      if (!await fresh.count()) {
+        check(await tile.count() === j.before &&
+          !await page.evaluate(key => document.documentElement.__ocCollect?.key === key, j.marker))
+        return error('WAIT')
+      }
+      stage = 'identity'
+      check(await matches())
       const target = fresh
-      await target.hover({ timeout: 2000 })
+      if (await target.evaluate(el => el.matches('[aria-busy=true]') ||
+          !!el.querySelector('[aria-busy=true],[role=progressbar]'))) {
+        stage = 'controls'
+        return error('WAIT')
+      }
       const more = target.getByRole('button', exact(/^(更多选项|More options|More)$/i))
-      if (!(await more.isVisible())) return error('WAIT')
-      await click(more)
-      const menu = page.getByRole('menuitem', { name: /下载|Download/i }).first()
-      await menu.hover({ timeout: 2500 })
-      const original = page.getByRole('menuitem', { name: /原始尺寸|原始大小|Original size|Original resolution/i })
-      check(!/点数|积分|credits?|upscale|高清重塑/i.test(await original.innerText({ timeout: 3000 })))
-      check(await sameDocument() && await fresh.count() === 1)
-      const [file] = await Promise.all([
-        page.waitForEvent('download', { timeout: 18000 }), click(original),
-      ])
-      await file.saveAs(j.dest)
+      const menus = page.getByRole('menu')
+      const download = /^(?:download\s*)?(?:下载|Download)$/i
+      const originalSize = /原始尺寸|原始大小|Original size|Original resolution/i
+      // Portal menus are siblings, not descendants of the tile. Bind each
+      // visible menu to the trigger we operated, not a global first match.
+      const popup = async trigger => {
+        const ref = await trigger.getAttribute('aria-controls', { timeout: 1200 })
+        if (!ref || !/^[\w:-]+$/.test(ref)) return null
+        const menu = menus.and(page.locator('[id="' + ref + '"]'))
+        return await menu.count() === 1 && await menu.isVisible() ? menu : null
+      }
+      let item
+      // Never dismiss an unrelated menu, prompt, consent or takeover. A portal
+      // can take a frame to remove its submenu after Escape.
+      const releaseMenu = async () => {
+        for (let i = 0; i < 2 && await menus.count(); i++) {
+          if (!await matches()) return false
+          const root = await popup(more)
+          if (!root) return false
+          const sub = item && await item.count() === 1 && await popup(item)
+          if (await menus.count() !== (sub ? 2 : 1)) return false
+          await page.keyboard.press('Escape')
+          await (sub || root).waitFor({ state: 'hidden', timeout: 1200 })
+        }
+        return !await menus.count()
+      }
+      check(!await menus.count())
+      try {
+        stage = 'hover'
+        await target.hover({ timeout: 3000 })
+        stage = 'controls'
+        await more.waitFor({ state: 'visible', timeout: 1500 }).catch(() => {})
+        if (!await more.isVisible() || !await more.isEnabled()) return error('WAIT')
+        stage = 'identity'
+        check(await matches(true) && !await menus.count())
+        stage = 'menu'
+        await click(more)
+        await menus.waitFor({ state: 'visible', timeout: 3000 })
+        const options = await popup(more)
+        if (!options) return error('UNCERTAIN')
+        item = options.getByRole('menuitem', { name: download })
+        await item.waitFor({ state: 'visible', timeout: 2000 }).catch(() => {})
+        if (!await item.isVisible() || !await item.isEnabled()) {
+          // The tile and More button can appear before rendering completes.
+          return error(await releaseMenu() ? 'WAIT' : 'UNCERTAIN')
+        }
+        await item.hover({ timeout: 3000 })
+        stage = 'original'
+        await page.getByRole('menuitem', { name: originalSize }).first().waitFor({ state: 'visible', timeout: 4000 })
+        const formats = await popup(item)
+        if (!formats || await menus.count() !== 2) return error('UNCERTAIN')
+        const original = formats.getByRole('menuitem', { name: originalSize })
+        stage = 'price'
+        check(await original.count() === 1)
+        // Positive allowlist on both visible and accessible names. In
+        // particular never substitute Animated GIF, 1080p, 4K or a price.
+        const free = video
+          ? /^(?:720p\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)$/i
+          : /^(?:1k\s*)?(?:原始尺寸|原始大小|Original size|Original resolution)$/i
+        const choice = formats.getByRole('menuitem', { name: free })
+        check(free.test(normalize(await original.innerText({ timeout: 1500 }))) && await choice.count() === 1)
+        if (!await choice.isEnabled()) return error(await releaseMenu() ? 'WAIT' : 'UNCERTAIN')
+        stage = 'identity'
+        check(await matches(true) && await popup(more) && await popup(item))
+        stage = 'download'
+        const [file] = await Promise.all([
+          page.waitForEvent('download', { timeout: Math.max(1, Math.min(45000, j.deadline - Date.now())) }),
+          click(choice),
+        ])
+        // A download event means "started", not "complete". Leave failed
+        // transfers in the disposable runner; never deliver partial bytes.
+        stage = 'transfer'
+        if (await file.failure() !== null) throw Error('incomplete download')
+        stage = 'save'
+        await file.saveAs(j.dest)
+        stage = 'identity'
+        check(await matches())
+      } catch {
+        if (['hover', 'menu', 'original', 'download', 'transfer', 'save'].includes(stage) &&
+            await matches().catch(() => false) && await releaseMenu().catch(() => false)) return error('RETRY')
+        return error('UNCERTAIN')
+      }
       // A missing proof must never invalidate a downloaded, paid result.
       const rawMediaId = project() === id
         ? await target.locator('[data-media-id]').first().getAttribute('data-media-id', { timeout: 1500 }).catch(() => null)
