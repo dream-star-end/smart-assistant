@@ -327,3 +327,75 @@ test('narration keeps pasted text and provider on pause and sends only the confi
   expect(screen.getByLabelText('配音服务')).toHaveValue('openai')
   expect(calls).toHaveLength(1)
 })
+
+test('OCV5-1711: exposes all 30 Gemini and 13 OpenAI voices, supports style keyword search, and defaults to OpenAI when only openaiReady is true', async () => {
+  const props = fixture()
+  const bodies: Array<{ job: unknown; sharedAudio?: boolean }> = []
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (String(url).includes('/voices')) {
+      return Response.json({
+        voices: [
+          {
+            id: 'fable',
+            name: 'Fable · 英伦戏剧表现力声线',
+            channel: 'openai',
+            source: 'builtin',
+            description: ['英式叙事声线'],
+            ready: true,
+          },
+        ],
+        total: 1,
+        mode: 'semantic',
+        channels: {
+          minimax: { ready: false, count: 11 },
+          gemini: { ready: false, count: 30 },
+          openai: { ready: true, count: 13 },
+          edge: { ready: false, count: 3 },
+        },
+      })
+    }
+    bodies.push(JSON.parse(String(init?.body)))
+    return Response.json({ error: { code: 'STUDIO_TOOL_OFF' } }, { status: 503 })
+  })
+
+  const bothReady = {
+    ...props.cap,
+    engine: false,
+    sharedAudio: true,
+    audioReady: true,
+    openaiReady: true,
+  }
+  const { unmount } = render(<StudioCreative {...props} cap={bothReady} />)
+  const geminiSelect = screen.getByLabelText<HTMLSelectElement>('音色')
+  expect(geminiSelect.options).toHaveLength(30)
+  expect(Array.from(geminiSelect.options).map((o) => o.value)).toEqual(
+    expect.arrayContaining(['Kore', 'Charon', 'Sulafat', 'Vindemiatrix', 'Sadaltager']),
+  )
+
+  change(screen.getByLabelText('配音服务'), 'openai')
+  const openaiSelect = screen.getByLabelText<HTMLSelectElement>('音色')
+  expect(openaiSelect.options).toHaveLength(13)
+  expect(Array.from(openaiSelect.options).map((o) => o.value)).toEqual(
+    expect.arrayContaining(['coral', 'marin', 'cedar', 'fable', 'verse', 'shimmer', 'ash', 'ballad', 'echo']),
+  )
+  unmount()
+
+  // When only OpenAI TTS key is ready (audioReady: false, openaiReady: true), defaults straight to OpenAI TTS
+  render(
+    <StudioCreative
+      {...props}
+      cap={{ ...props.cap, engine: false, sharedAudio: true, audioReady: false, openaiReady: true }}
+    />,
+  )
+  expect(screen.getByLabelText('配音服务')).toHaveValue('openai')
+  change(screen.getByLabelText('搜索音色（可选）'), '英式')
+  fireEvent.click(screen.getByRole('button', { name: /Fable/ }))
+  expect(screen.getByLabelText('音色')).toHaveValue('fable')
+  change(prompt(), 'Good evening, London.')
+  open(/确认生成/)
+  await screen.findByRole('alert')
+  expect(bodies[0]).toMatchObject({
+    sharedAudio: true,
+    job: { kind: 'voice', channel: 'openai', voice: 'fable', prompt: 'Good evening, London.' },
+  })
+})

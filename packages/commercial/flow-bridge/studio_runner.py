@@ -103,12 +103,15 @@ def restore(program, deadline, root, slot=None):
     url = LANDING + ("project/" + saved if saved else "")
     remaining = deadline / 1000 - time.time()
     if remaining < 3:
-        return {"code": "SETUP"}
+        return {"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT"}
     env = {**browser_env(slot), "OPENCLAUDE_BROWSER_OPEN_IF_IDLE": "1"}
     with tempfile.TemporaryFile() as err:
-        rc = subprocess.run(["/usr/local/bin/oc-browser", "open", url, "--raw"], env=env,
-                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
-                            timeout=min(remaining, 45)).returncode
+        try:
+            rc = subprocess.run(["/usr/local/bin/oc-browser", "open", url, "--raw"], env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
+                                timeout=min(remaining, 45)).returncode
+        except subprocess.TimeoutExpired:
+            return {"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT"}
         if rc:
             err.seek(0)
             return {"code": "BUSY" if b"under human takeover" in err.read(2048) else "SETUP"}
@@ -116,15 +119,30 @@ def restore(program, deadline, root, slot=None):
     task = dict(step="resume", saved=saved, deadline=deadline)
     if slot is not None:
         task["slot"] = slot
-    result = browser(program, task, root)
-    if slot is not None and result.get("code") == "MODAL":
-        cleared = clear_stale_file_chooser(deadline, slot)
-        if cleared == "BUSY":
-            return {"code": "BUSY"}
-        if cleared == "OK":
-            result = browser(program, task, root)
+    try:
+        result = browser(program, task, root)
+        if slot is not None and result.get("code") == "MODAL":
+            cleared = clear_stale_file_chooser(deadline, slot)
+            if cleared == "BUSY":
+                return {"code": "BUSY"}
+            if cleared == "OK":
+                result = browser(program, task, root)
+    except subprocess.TimeoutExpired:
+        return {"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT"}
     if result.get("code") != "PROJECT":
-        return result if result.get("code") in ("BUSY", "LOGIN") else {"code": "SETUP"}
+        code = result.get("code")
+        if code in ("BUSY", "LOGIN"):
+            reply = {"code": code}
+            if code == "BUSY" and result.get("stage") in ("resume", "editor"):
+                reply["stage"] = result["stage"]
+            return reply
+        reply = {"code": "SETUP"}
+        if code == "SETUP":
+            if result.get("stage") in ("resume", "editor"):
+                reply["stage"] = result["stage"]
+            if result.get("reason") == "RESUME_TIMEOUT":
+                reply["reason"] = "RESUME_TIMEOUT"
+        return reply
     project = result.get("project")
     if not isinstance(project, str) or not PROJECT.fullmatch(project):
         return {"code": "SETUP"}
@@ -145,7 +163,8 @@ def browser(program, job, root, allow_empty=False):
     env = browser_env(job.get("slot"))
     remaining = job["deadline"] / 1000 - time.time()
     if remaining <= 0:
-        return {"code": "SETUP"}
+        return ({"code": "SETUP", "stage": "resume", "reason": "RESUME_TIMEOUT"}
+                if job["step"] == "resume" else {"code": "SETUP"})
     pre_submit = job["step"] == "resume" or job["step"].startswith("prepare")
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         proc = subprocess.run(["/usr/local/bin/oc-browser", "run-code", "--filename", str(script), "--raw"],

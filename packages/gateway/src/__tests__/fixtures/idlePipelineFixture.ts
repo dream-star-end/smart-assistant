@@ -238,12 +238,17 @@ async function runIdleProtocolCase(mode: IdleCase): Promise<void> {
   try {
     mkdirSync(HOME, { recursive: true });
     candidate = mkdtempSync(join(tmpdir(), "ocv5-296-idle-cand-"));
-    const archived = spawnSync("git", [
-      "-c", `safe.directory=${CHECKOUT}`, "-C", CHECKOUT, "archive", "--format=tar", "HEAD",
-    ], { maxBuffer: 256 * 1024 * 1024 });
-    assert.equal(archived.status, 0, archived.stderr?.toString("utf8").slice(0, 400));
-    const unpacked = spawnSync("tar", ["-x", "-C", candidate], { input: archived.stdout });
-    assert.equal(unpacked.status, 0, unpacked.stderr?.toString("utf8").slice(0, 400));
+    const archiveTar = join(candidate, ".oc-archive.tar");
+    try {
+      const archived = spawnSync("git", [
+        "-c", `safe.directory=${CHECKOUT}`, "-C", CHECKOUT, "archive", "--format=tar", "--output", archiveTar, "HEAD",
+      ]);
+      assert.equal(archived.status, 0, archived.stderr?.toString("utf8").slice(0, 400));
+      const unpacked = spawnSync("tar", ["-xf", archiveTar, "-C", candidate]);
+      assert.equal(unpacked.status, 0, unpacked.stderr?.toString("utf8").slice(0, 400));
+    } finally {
+      rmSync(archiveTar, { force: true });
+    }
     const ownerRel = "packages/commercial/src/http/proxy/boxNativeContextOwner.ts";
     const planRel = "packages/commercial/src/http/proxy/boxTextPlan.ts";
     const productOwnerBefore = readFileSync(join(CHECKOUT, ownerRel));

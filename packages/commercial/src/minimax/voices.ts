@@ -24,6 +24,75 @@ export interface SystemVoice {
   description: string[]
 }
 
+/**
+ * Verified MiniMax built-in Chinese system voices used as a fail-safe allowlist
+ * and catalog fallback when `POST /v1/get_voice` (`voice_type: "system"`) is
+ * transiently unavailable. Every entry here is confirmed to exist in MiniMax's
+ * live system voice catalog; invalid legacy aliases (`presenter_*`,
+ * `audiobook_*`) and user-generated `oc<uid>x...` IDs are never included.
+ */
+export const FALLBACK_SYSTEM_VOICES: readonly SystemVoice[] = [
+  {
+    voiceId: 'Chinese (Mandarin)_Radio_Host',
+    voiceName: '电台男主播',
+    description: ['沉稳磁性男主播声线，咬字清晰专业，适合科普解说、纪录片与品牌宣传'],
+  },
+  {
+    voiceId: 'Chinese (Mandarin)_News_Anchor',
+    voiceName: '新闻女声',
+    description: ['标准知性女主播声线，专业干练权威，适合新闻播报、硬核科普与资讯解说'],
+  },
+  {
+    voiceId: 'Chinese (Mandarin)_Warm_Bestie',
+    voiceName: '温暖闺蜜',
+    description: ['温暖亲切女声，自然柔和富有陪伴感，适合生活故事、种草分享与情感旁白'],
+  },
+  {
+    voiceId: 'male-qn-jingying',
+    voiceName: '精英青年音色',
+    description: ['干练理性精英男声，清晰有力量，适合商业大片、产品教程与科技解说'],
+  },
+  {
+    voiceId: 'female-yujie',
+    voiceName: '御姐音色',
+    description: ['成熟质感御姐女声，优雅知性有气场，适合品牌广告、高端宣传片与商业解说'],
+  },
+  {
+    voiceId: 'female-chengshu',
+    voiceName: '成熟女性音色',
+    description: ['温婉沉稳成熟女声，娓娓道来耐听，适合纪录人文、有声书与深度讲解'],
+  },
+  {
+    voiceId: 'female-tianmei',
+    voiceName: '甜美女性音色',
+    description: ['甜美亲和女声，明朗温柔有感染力，适合生活教程、种草推荐与温馨叙事'],
+  },
+  {
+    voiceId: 'female-shaonv',
+    voiceName: '少女音色',
+    description: ['灵动清脆少女声线，青春活力俏皮，适合社媒种草、轻快短片与年轻化内容'],
+  },
+  {
+    voiceId: 'male-qn-badao',
+    voiceName: '霸道青年音色',
+    description: ['低沉有张力男声，气场强劲带戏剧感，适合剧情演绎、悬疑与大片预告'],
+  },
+  {
+    voiceId: 'male-qn-daxuesheng',
+    voiceName: '青年大学生音色',
+    description: ['阳光清新青年男声，自然有朝气，适合校园故事、Vlog与轻松解说'],
+  },
+  {
+    voiceId: DEFAULT_SYSTEM_VOICE,
+    voiceName: '青涩青年音色',
+    description: ['自然清澈少年感男声，青涩质朴，适合青春校园与轻快故事'],
+  },
+]
+
+export const FALLBACK_SYSTEM_VOICE_IDS: ReadonlySet<string> = new Set(
+  FALLBACK_SYSTEM_VOICES.map((v) => v.voiceId),
+)
+
 /** `oc<uid>x<12 base32>` — letter first, [A-Za-z0-9] only, 8..256 chars (MiniMax voice_id rules). */
 export function generateVoiceId(
   userId: bigint,
@@ -126,7 +195,7 @@ export async function listOwnedVoices(pool: Pool, userId: bigint): Promise<Owned
 
 export type VoiceAccess = { ok: true; owned: boolean } | { ok: false }
 
-/** Owned voice → allowed; system voice → allowed; system list unknown → only the default voice. */
+/** Owned voice → allowed; system voice → allowed; system list unknown → verified fallback allowlist only. */
 export async function checkVoiceAccess(
   pool: Pool,
   cache: SystemVoiceCache,
@@ -138,7 +207,7 @@ export async function checkVoiceAccess(
   if (isGeneratedVoiceId(voiceId)) return { ok: false }
   const system = await cache.get()
   if (system === null)
-    return voiceId === DEFAULT_SYSTEM_VOICE ? { ok: true, owned: false } : { ok: false }
+    return FALLBACK_SYSTEM_VOICE_IDS.has(voiceId) ? { ok: true, owned: false } : { ok: false }
   return system.some((v) => v.voiceId === voiceId) ? { ok: true, owned: false } : { ok: false }
 }
 

@@ -1,4 +1,9 @@
 import { z } from 'zod'
+import {
+  EDGE_TTS_VOICES,
+  GEMINI_TTS_VOICES,
+  OPENAI_TTS_VOICES,
+} from '../voices/catalog.js'
 
 const id = z.string().uuid()
 const prompt = z
@@ -7,19 +12,12 @@ const prompt = z
   .min(1)
   .max(2000)
   .refine((v) => !v.includes('\0'))
-export const voices = [
-  'Kore',
-  'Puck',
-  'Charon',
-  'Aoede',
-  'Fenrir',
-  'Leda',
-  'Orus',
-  'Zephyr',
-  'Erinome',
-] as const
+export const voices = GEMINI_TTS_VOICES
+export const openaiVoices = OPENAI_TTS_VOICES
+export const edgeVoices = EDGE_TTS_VOICES
 const voice = z.enum(voices)
-const openaiVoice = z.enum(['alloy', 'coral', 'nova', 'onyx', 'sage', 'marin', 'cedar'])
+const openaiVoice = z.enum(openaiVoices)
+const edgeVoice = z.enum(edgeVoices)
 const narration = z
   .string()
   .trim()
@@ -49,7 +47,7 @@ export const creativeJob = z
         ...base,
         kind: z.literal('edge'),
         prompt,
-        voice: z.enum(['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'en-US-JennyNeural']),
+        voice: edgeVoice,
       })
       .strict(),
     z

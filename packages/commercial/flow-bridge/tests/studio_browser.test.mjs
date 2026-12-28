@@ -361,7 +361,44 @@ test('new chat refuses an unrelated media link, nonempty composer, dialog or une
     assert.equal(page.url(),agentChat)
   }
   await page.goto(url+'/chat/unknown')
-  assert.equal((await run(page,resumePool())).code,'SETUP')
+  const structural = await run(page,resumePool())
+  assert.equal(structural.code,'SETUP')
+  assert.equal(structural.reason,undefined)
+})
+
+test('resume waits for delayed nav-rail All media hydration and classifies real deadline timeouts as RESUME_TIMEOUT', async t => {
+  const browser = await chromium.launch({ executablePath: resolveBrowserExecutable() })
+  t.after(() => browser.close())
+  const page = await browser.newPage()
+  const delayedChat = `<!doctype html><meta charset="utf-8">
+    <flow-chat-empty-state style="display:block">New chat</flow-chat-empty-state>
+    <flow-creative-agent-prompt-box><div contenteditable="true" role="textbox"></div></flow-creative-agent-prompt-box>
+    <flow-agent-centric-nav-rail id="rail"></flow-agent-centric-nav-rail>
+    <script>
+      setTimeout(() => {
+        document.getElementById('rail').innerHTML = '<a href="/project/qa_studio_1255">home_storage All media</a>'
+      }, 250)
+    </script>`
+  let homeBody = '<button onclick="location.href=\'/project/qa_studio_1255/chat/new\'">New project</button>'
+  await page.route('**/*', r => r.fulfill({
+    contentType: 'text/html; charset=utf-8',
+    body: {
+      [agentHome]: homeBody,
+      [agentChat]: delayedChat,
+      [url]: mediaPage('video'),
+    }[r.request().url()] || '',
+  }))
+  await page.goto(agentHome)
+  const ok = await run(page, resumePool())
+  assert.equal(ok.code, 'PROJECT')
+  assert.equal(ok.project, 'qa_studio_1255')
+  assert.equal(page.url(), url)
+
+  // Stalled navigation on New project click past deadline reports RESUME_TIMEOUT, not generic SETUP.
+  homeBody = '<button id="stalled">New project</button>'
+  await page.goto(agentHome)
+  const timedOut = await run(page, { step: 'resume', slot: 2, deadline: Date.now() + 350 })
+  assert.deepEqual({ ...timedOut }, { code: 'SETUP', stage: 'resume', reason: 'RESUME_TIMEOUT' })
 })
 
 test('split CLI upload attaches exact uploaded file from Flow asset picker and allows source grid tile during preflight retry', async t => {

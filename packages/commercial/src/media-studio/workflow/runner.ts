@@ -27,10 +27,15 @@ import {
 import {
   type CreativeJob,
   type Cue,
-  voices as GEMINI_VOICES,
   isSoundJob,
   providerFor,
 } from '../orchestrator/creativeContract.js'
+import {
+  EDGE_TTS_VOICES as EDGE_VOICES,
+  GEMINI_TTS_VOICES as GEMINI_VOICES,
+  OPENAI_TTS_VOICES as OPENAI_VOICES,
+  matchCanonicalVoice,
+} from '../voices/catalog.js'
 import { type CreativeRunner, audioOutput, localSound } from '../orchestrator/creativeRunner.js'
 import {
   creativeJobCreditPrice,
@@ -96,8 +101,6 @@ const IMAGE_EXT: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/webp': 'webp',
 }
-const OPENAI_VOICES = ['alloy', 'coral', 'nova', 'onyx', 'sage', 'marin', 'cedar'] as const
-const EDGE_VOICES = ['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'en-US-JennyNeural'] as const
 const AMBIENT_SOUNDS = ['rain', 'wind', 'sea', 'chime', 'impact'] as const
 const VISION_MEDIA_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 const FLOW_UPSCALE_FALLBACK_CODES = new Set([
@@ -2934,9 +2937,7 @@ async function dispatchWorkflowNode(
             '当前实例未开通 Edge TTS 配音通道（未自动降级到付费通道）',
           )
         }
-        const voice = (EDGE_VOICES as readonly string[]).includes(voiceRaw)
-          ? (voiceRaw as (typeof EDGE_VOICES)[number])
-          : 'zh-CN-XiaoxiaoNeural'
+        const voice = matchCanonicalVoice(EDGE_VOICES, voiceRaw) ?? 'zh-CN-XiaoxiaoNeural'
         return runCreativeNode(deps, task, signal, {
           node,
           runId,
@@ -2957,9 +2958,7 @@ async function dispatchWorkflowNode(
             '当前实例未开通 OpenAI TTS 配音通道（未自动降级到付费通道）',
           )
         }
-        const voice = (OPENAI_VOICES as readonly string[]).includes(voiceRaw)
-          ? (voiceRaw as (typeof OPENAI_VOICES)[number])
-          : 'nova'
+        const voice = matchCanonicalVoice(OPENAI_VOICES, voiceRaw) ?? 'nova'
         return runCreativeNode(deps, task, signal, {
           node,
           runId,
@@ -2985,9 +2984,7 @@ async function dispatchWorkflowNode(
           '当前实例未开通 Gemini TTS 配音通道（未自动降级到付费通道）',
         )
       }
-      const voice = (GEMINI_VOICES as readonly string[]).includes(voiceRaw)
-        ? (voiceRaw as (typeof GEMINI_VOICES)[number])
-        : 'Kore'
+      const voice = matchCanonicalVoice(GEMINI_VOICES, voiceRaw) ?? 'Kore'
       return runCreativeNode(deps, task, signal, {
         node,
         runId,
@@ -2999,7 +2996,7 @@ async function dispatchWorkflowNode(
           voice,
           ...(style ? { style } : {}),
         },
-        sharedAudio: Boolean(cap.sharedAudio),
+        sharedAudio: Boolean(cap.sharedAudio && cap.audioReady),
         op: 'voice.tts',
         mediaKind: 'audio',
         progressLabel: '正在调用 Gemini TTS 生成配音...',

@@ -105,6 +105,39 @@ describe('oc-studio.py CLI end-to-end against mock /internal/v3/studio/*', () =>
         })
         return
       }
+      if (method === 'GET' && url.startsWith('/internal/v3/studio/voices')) {
+        send(200, {
+          mode: 'semantic',
+          total: 2,
+          channels: {
+            minimax: { ready: true, count: 327 },
+            gemini: { ready: true, count: 30 },
+            openai: { ready: true, count: 13 },
+            edge: { ready: false, count: 3 },
+          },
+          voices: [
+            {
+              id: 'Chinese (Mandarin)_Radio_Host',
+              name: '电台男主播',
+              channel: 'minimax',
+              source: 'system',
+              description: ['沉稳磁性男主播声线'],
+              ready: true,
+              score: 0.912,
+            },
+            {
+              id: 'Charon',
+              name: 'Charon · 沉稳播报男声',
+              channel: 'gemini',
+              source: 'builtin',
+              description: ['沉稳理性男声'],
+              ready: true,
+              score: 0.875,
+            },
+          ],
+        })
+        return
+      }
       if (method === 'POST' && url === '/internal/v3/studio/projects') {
         send(201, { project: { id: PROJECT_ID, title: (parsed as { title?: string })?.title ?? 'P', status: 'draft', rev: 1 } })
         return
@@ -598,5 +631,39 @@ exit 9
     assert.equal(renderJson.ok, true)
     assert.equal(renderJson.projectId, PROJECT_ID)
     assert.equal(renderJson.blobSha, REAL_MP4_SHA)
+  })
+
+  test('OCV5-1711: oc-studio voices queries /voices with query/channel/limit/includeUnavailable and formats output', async () => {
+    const env = {
+      OPENCLAUDE_V3_MASTER_BASE_URL: baseUrl,
+      OPENCLAUDE_V3_CONTAINER_TOKEN: 'test-token',
+      OC_STUDIO_OUT_DIR: outDir,
+    }
+    recorded.length = 0
+    const resJson = await runCli(
+      ['voices', '--query', '沉稳男主播', '--channel', 'all', '--limit', '10', '--include-unavailable', '--json'],
+      env,
+    )
+    assert.equal(resJson.code, 0, resJson.stderr)
+    const parsed = JSON.parse(resJson.stdout) as {
+      mode: string
+      total: number
+      voices: Array<{ id: string; channel: string }>
+    }
+    assert.equal(parsed.mode, 'semantic')
+    assert.equal(parsed.total, 2)
+    assert.equal(parsed.voices[0]?.id, 'Chinese (Mandarin)_Radio_Host')
+    const req = recorded.find((r) => r.method === 'GET' && r.url.startsWith('/internal/v3/studio/voices'))
+    assert.ok(req)
+    assert.match(req.url, /channel=all/)
+    assert.match(req.url, /limit=10/)
+    assert.match(req.url, /includeUnavailable=1/)
+    assert.match(req.url, /q=/)
+
+    const resHuman = await runCli(['voices', '--query', '沉稳'], env)
+    assert.equal(resHuman.code, 0, resHuman.stderr)
+    assert.match(resHuman.stdout, /Chinese \(Mandarin\)_Radio_Host/)
+    assert.match(resHuman.stdout, /Charon/)
+    assert.match(resHuman.stdout, /minimax:ready\(327\)/)
   })
 })

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useBlobUrl } from '../../hooks/useBlobUrl'
 import { UPLOAD_AUDIO_TYPES, studioApi, studioErrorText } from '../../lib/studio/api'
 import {
@@ -14,10 +14,16 @@ import {
   tools,
 } from '../../lib/studio/creative'
 import { flowProviderKind } from '../../lib/studio/flow'
-import type { ProvidersView, StudioProjectView } from '../../lib/studio/types'
+import type { ProvidersView, StudioProjectView, StudioVoiceItem } from '../../lib/studio/types'
 import type { AuthSession } from '../../lib/types'
 import { newRequestId } from './StudioFlowComposer'
 import { projectBlockReason } from './StudioFlowFields'
+import {
+  EDGE_FALLBACK_VOICES,
+  GEMINI_FALLBACK_VOICES,
+  OPENAI_FALLBACK_VOICES,
+  filterVoicesLocally,
+} from './workflow/VoicePicker'
 import './StudioCreative.css'
 
 type Props = {
@@ -29,9 +35,6 @@ type Props = {
   onLocate: (id: string) => void
   onCreated?: (id: string) => void
 }
-const voices = ['Kore', 'Puck', 'Charon', 'Aoede', 'Fenrir', 'Leda', 'Orus', 'Zephyr', 'Erinome']
-const openaiVoices = ['coral', 'alloy', 'nova', 'onyx', 'sage', 'marin', 'cedar']
-const edge = ['zh-CN-XiaoxiaoNeural', 'zh-CN-YunxiNeural', 'en-US-JennyNeural']
 const ambience = { rain: '雨声', wind: '风声', sea: '海浪', impact: '撞击', chime: '提示音' }
 function Target({
   view,
@@ -244,7 +247,62 @@ export function StudioCreative(
     setDrafts((prev) => ({ ...prev, [kind]: { ...prev[kind], ...patch } }))
   }
   const [voice2, setVoice2] = useState('Puck')
-  const [edgeVoice, setEdge] = useState(edge[0]!)
+  const [edgeVoice, setEdge] = useState(EDGE_FALLBACK_VOICES[0]!.id)
+  const [voiceQuery, setVoiceQuery] = useState('')
+  const [remoteVoiceHits, setRemoteVoiceHits] = useState<{
+    key: string
+    voices: readonly StudioVoiceItem[]
+  } | null>(null)
+  const activeVoiceChannel = useOpenai ? 'openai' : 'gemini'
+  const trimmedVoiceQuery = voiceQuery.trim()
+  const voiceSearchKey = `${activeVoiceChannel}::${trimmedVoiceQuery}`
+
+  useEffect(() => {
+    if (!trimmedVoiceQuery || useSound || (kind !== 'voice' && kind !== 'dialogue')) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      studioApi
+        .listVoices(
+          auth,
+          { channel: activeVoiceChannel, q: trimmedVoiceQuery, limit: 30, includeUnavailable: true },
+          controller.signal,
+        )
+        .then((res) => {
+          if (!controller.signal.aborted) {
+            setRemoteVoiceHits({ key: voiceSearchKey, voices: res.voices })
+          }
+        })
+        .catch(() => {
+          // Silent fallback to client-side lexical matches.
+        })
+    }, 220)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [auth, activeVoiceChannel, kind, trimmedVoiceQuery, useSound, voiceSearchKey])
+
+  const baseVoiceCatalog: readonly StudioVoiceItem[] =
+    kind === 'edge'
+      ? EDGE_FALLBACK_VOICES
+      : useOpenai
+        ? OPENAI_FALLBACK_VOICES
+        : GEMINI_FALLBACK_VOICES
+
+  const filteredVoiceCatalog = useMemo(() => {
+    if (kind === 'edge' || !trimmedVoiceQuery) return baseVoiceCatalog
+    if (remoteVoiceHits && remoteVoiceHits.key === voiceSearchKey && remoteVoiceHits.voices.length > 0) {
+      return remoteVoiceHits.voices
+    }
+    return filterVoicesLocally(baseVoiceCatalog, trimmedVoiceQuery)
+  }, [baseVoiceCatalog, kind, remoteVoiceHits, trimmedVoiceQuery, voiceSearchKey])
+
+  const optionsWithCurrent = (items: readonly StudioVoiceItem[], currentId: string): readonly StudioVoiceItem[] => {
+    const effective = items.length > 0 ? items : baseVoiceCatalog
+    if (effective.some((v) => v.id === currentId)) return effective
+    const currentItem = baseVoiceCatalog.find((v) => v.id === currentId)
+    return currentItem ? [currentItem, ...effective] : effective
+  }
   const [sound, setSound] = useState('rain')
   const [scale, setScale] = useState('1080p')
   const [sourceId, setSource] = useState('')
@@ -525,10 +583,10 @@ export function StudioCreative(
                     onChange={(e) => setOpenai(e.target.value === 'openai')}
                   >
                     <option value="gemini" disabled={!cap.audioReady}>
-                      Gemini{!cap.audioReady ? ' · 暂不可用' : ''}
+                      Gemini TTS{!cap.audioReady ? ' · 暂不可用' : ' · 30 音色'}
                     </option>
                     <option value="openai" disabled={!cap.openaiReady}>
-                      OpenAI{!cap.openaiReady ? ' · 暂不可用' : ''}
+                      OpenAI TTS{!cap.openaiReady ? ' · 暂不可用' : ' · 13 音色'}
                     </option>
                   </select>
                 </label>
@@ -645,6 +703,48 @@ export function StudioCreative(
           )}
           {(kind === 'voice' || kind === 'dialogue' || kind === 'edge') && (
             <>
+              {!useSound && kind !== 'edge' && (
+                <label>
+                  搜索音色（可选）
+                  <input
+                    type="search"
+                    value={voiceQuery}
+                    maxLength={120}
+                    placeholder="搜音色风格：沉稳纪录片、温婉女声、磁性男声、英式…"
+                    onChange={(e) => setVoiceQuery(e.target.value)}
+                  />
+                  {trimmedVoiceQuery && (
+                    <small>
+                      {filteredVoiceCatalog.length > 0
+                        ? `匹配 ${filteredVoiceCatalog.length} 个音色`
+                        : `未找到匹配「${trimmedVoiceQuery}」的音色，显示全部 ${baseVoiceCatalog.length} 个音色`}
+                    </small>
+                  )}
+                </label>
+              )}
+              {!useSound && kind !== 'edge' && trimmedVoiceQuery && filteredVoiceCatalog.length > 0 && (
+                <div className="flex flex-wrap gap-1.5" aria-label="匹配音色快捷选择">
+                  {filteredVoiceCatalog.slice(0, 6).map((item) => {
+                    const currentPrimary = useOpenai ? openaiVoice : voice
+                    const active = currentPrimary === item.id
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        className="sfc-pill"
+                        aria-pressed={active}
+                        title={item.description[0]}
+                        onClick={() => {
+                          if (useOpenai) setOpenaiVoice(item.id)
+                          else updateDraft({ voice: item.id })
+                        }}
+                      >
+                        {item.name}
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
               <div className="flex gap-2">
                 <label>
                   {kind === 'dialogue' ? '角色 A' : '音色'}
@@ -663,8 +763,13 @@ export function StudioCreative(
                         <option value="female">女声</option>
                         <option value="male">男声</option>
                       </>
-                    ) : (kind === 'edge' ? edge : useOpenai ? openaiVoices : voices).map((v) => (
-                      <option key={v}>{v}</option>
+                    ) : optionsWithCurrent(
+                        filteredVoiceCatalog,
+                        kind === 'edge' ? edgeVoice : useOpenai ? openaiVoice : voice,
+                      ).map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.name}
+                      </option>
                     ))}
                   </select>
                 </label>
@@ -672,13 +777,24 @@ export function StudioCreative(
                   <label>
                     角色 B
                     <select value={voice2} onChange={(e) => setVoice2(e.target.value)}>
-                      {voices.map((v) => (
-                        <option key={v}>{v}</option>
+                      {optionsWithCurrent(filteredVoiceCatalog, voice2).map((v) => (
+                        <option key={v.id} value={v.id}>
+                          {v.name}
+                        </option>
                       ))}
                     </select>
                   </label>
                 )}
               </div>
+              {!useSound && (
+                <small>
+                  {
+                    baseVoiceCatalog.find(
+                      (v) => v.id === (kind === 'edge' ? edgeVoice : useOpenai ? openaiVoice : voice),
+                    )?.description[0]
+                  }
+                </small>
+              )}
               {kind !== 'edge' && (
                 <label>
                   语气（可选）

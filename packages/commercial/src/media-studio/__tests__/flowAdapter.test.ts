@@ -970,6 +970,7 @@ it('OCV5-1590: durable Flow failure never loops or creates a second paid identit
   for (const code of [
     'FLOW_POOL_BUSY',
     'FLOW_POOL_PREFLIGHT',
+    'FLOW_POOL_RESUME_TIMEOUT',
     'FLOW_POOL_UNAVAILABLE',
     'FLOW_TIMEOUT',
     'FLOW_STUDIO_BROWSER_BUSY',
@@ -1009,6 +1010,7 @@ it('OCV5-1681: pooled preflight exposes only known quote reasons, without retrie
     ['QUOTE_UNREADABLE', 'FLOW_POOL_QUOTE_UNREADABLE', '未能读取'],
     ['QUOTE_OVER_CAP', 'FLOW_POOL_QUOTE_OVER_CAP', '超过'],
     ['QUOTE_CHANGED', 'FLOW_POOL_QUOTE_CHANGED', '发生变化'],
+    ['RESUME_TIMEOUT', 'FLOW_POOL_RESUME_TIMEOUT', '启动或恢复超时'],
     ['QUOTE_CHANGED: private', 'FLOW_POOL_PREFLIGHT', '提交前检查'],
   ] as const) {
     const ctx = { ...context, execRequestId: randomUUID(), maxCostCredits: 600n }

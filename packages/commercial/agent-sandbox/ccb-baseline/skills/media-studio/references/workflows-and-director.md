@@ -155,25 +155,26 @@
 - **适用需求**：科普解说、产品测评、新闻快讯、双人播客短片、带烧录短句字幕的品牌短片（覆盖并升级内置模板 `builtin-voice-mv` 与 `builtin-short-film`）。
 - **核心默认制作水准（先声后画 + 四项默认配齐）**：
   1. **分段逐镜口播 + 先声后画（避免单段长口播声画漂移）**：中文口播正常语速约 **3.8–4.5 字/秒（推荐 CPS = 4.2）**。多镜短片推荐按分镜拆为多段 `gen_tts`（每镜一段台词，标签编为 `配音1`、`配音2`…），按每段实测语音时长（或字数换算 + 0.5s 留白）设定对应镜头 `omni-1.2-flash` 的 `durationSec`；将各段 `gen_tts.audio` 按序连入 `compose_cut.audio`，同时各自连入对应的 `proc_stt.audio` → `compose_cut.cues`（引擎自动将 1:1 分段配音对齐到各镜实际起点，并自动平移合并多路 `proc_stt` 时间轴、强制切分为短句字幕）。
-  2. **显式选贴合题材音色（严禁留空回退青涩青年音）**：科普/纪录片推荐 Gemini `Charon`（沉稳播报）/ `Fenrir`（浑厚纪录）/ `Orus`（干练男声）或清晰温暖女声 `Kore` / `Aoede`；中文精修选 MiniMax `speech-2.8-hd`（批产 `speech-2.8-turbo`）并显式填 `presenter_male` / `male-qn-jingying` / `audiobook_male_1` / `presenter_female` 等 `voiceId`；英文科技选 OpenAI `gpt-4o-mini-tts`（`cedar` / `marin` / `onyx`）；双人对话用 `oc-studio dialogue`。全片各分段必须锁死同一音色。
+  2. **显式选贴合题材音色（严禁留空回退青涩青年音或填失效旧 ID）**：先用 `oc-studio voices --query "<题材/气质>"`（画布导演调 `search_voices`）检索全通道真实音色；中文精修选 MiniMax `speech-2.8-hd`（批产 `speech-2.8-turbo`）并显式填真实系统/自有 `voiceId`（如 `Chinese (Mandarin)_Radio_Host` / `Chinese (Mandarin)_News_Anchor` / `Chinese (Mandarin)_Warm_Bestie` / `male-qn-jingying` / `female-yujie` / `female-chengshu`）；科普/纪录亦可选 Gemini 30 音色（如 `Charon`/`Fenrir`/`Orus`/`Kore`/`Aoede`）；英文科技选 OpenAI `gpt-4o-mini-tts` 13 音色（如 `cedar`/`marin`/`onyx`/`ash`）；双人对话用 `oc-studio dialogue`。全片各分段必须锁死同一音色。
   3. **纯器乐 BGM + 侧链闪避**：默认配齐贴合氛围的纯器乐 BGM（`gen_music` `instrumental: true` 中频避让或 `source_music` 免版税曲库）接入 `compose_cut.audio`，开启 `ducking: true`（人声开口时配乐自动压低 12dB）。
   4. **剪辑质感默认就位**：`compose_cut` 按题材设 `grade`（纪录/科普/电影 `"film"`、科幻 `"cool"`、生活 `"warm"`），设 `transition: "auto"`（独立切镜自动平滑淡化，尾帧接力自动硬切+0.08s 微裁），需保留原片环境声时开 `keepVideoAudio: true`。
 - **ASCII 拓扑（多镜分段口播 + 多路 `proc_stt` 自动对齐推荐拓扑）**：
   ```text
-  [p_line1].text ──► text.[tts1: 配音1 (Charon / presenter_male)].audio ──┬─► audio.[stt1: proc_stt].cues ──┐
-                                                                          ├─────────────────────────────────┼─► audio.[compose_cut (subtitles="burn",
-  [p_line2].text ──► text.[tts2: 配音2 (锁同一音色)].audio ───────────────┼─► audio.[stt2: proc_stt].cues ──┼─► cues.  ducking=true, grade="film",
-                                                                          └─────────────────────────────────┤          transition="auto")]
-  [vis1: gen_video (omni-1.2-flash, 按配音1定 6s)].video ───────────────────────────────────────────────────┼─► video.[compose_cut]
-  [vis2: gen_video (omni-1.2-flash, 按配音2定 5s)].video ───────────────────────────────────────────────────┼─► video.[compose_cut]
-  [bgm: gen_music (instrumental=true) / source_music].audio ────────────────────────────────────────────────┘
+  [p_line1].text ──► text.[tts1: 配音1 (Charon / Chinese (Mandarin)_Radio_Host)].audio ──┬─► audio.[stt1: proc_stt].cues ──┐
+                                                                                        ├─────────────────────────────────┼─► audio.[compose_cut (subtitles="burn",
+  [p_line2].text ──► text.[tts2: 配音2 (锁同一音色)].audio ─────────────────────────────┼─► audio.[stt2: proc_stt].cues ──┼─► cues.  ducking=true, grade="film",
+                                                                                        └─────────────────────────────────┤          transition="auto")]
+  [vis1: gen_video (omni-1.2-flash, 按配音1定 6s)].video ─────────────────────────────────────────────────────────────────┼─► video.[compose_cut]
+  [vis2: gen_video (omni-1.2-flash, 按配音2定 5s)].video ─────────────────────────────────────────────────────────────────┼─► video.[compose_cut]
+  [bgm: gen_music (instrumental=true) / source_music].audio ──────────────────────────────────────────────────────────────┘
   ```
   > *双人对话变体*：先执行 `oc-studio dialogue "A: ...\nB: ..." --project <pid> --wait --json` 获得对话音频 `assetId`，在 DAG 中用 `source_asset(mediaKind="audio", assetId="<id>")` 接入 `proc_stt` 与 `compose_cut`。
 - **`oc-studio` 分步实战命令**：
   ```bash
-  # 1) 建项并生成贴合题材音色的分段配音
+  # 1) 建项、语义检索真实音色并生成贴合题材音色的分段配音
   oc-studio create --title "AI 工作流两镜科普" --aspect 9:16 --json
-  oc-studio tts "三步搭好属于你的 AI 影像工作流，每一个节点都清晰可控。" --project <pid> --channel minimax --voice presenter_male --wait --json
+  oc-studio voices --query "沉稳科普男主播" --channel minimax --limit 8 --json
+  oc-studio tts "三步搭好属于你的 AI 影像工作流，每一个节点都清晰可控。" --project <pid> --channel minimax --voice "Chinese (Mandarin)_Radio_Host" --wait --json
 
   # 2) 按情绪定制原创纯器乐配乐或检索曲库纯音乐（vocals=false 避免歌词撞人声）
   oc-studio music-search --text "minimal tech" --vocals false --limit 5 --json
@@ -298,7 +299,7 @@
 | 维度 | 画布内嵌实时导演（工坊右侧面板） | 对话侧 `studio-director` / 普通会话 Agent |
 |---|---|---|
 | **上下文获取** | 系统自动注入项目摘要、实时 `ready` 通道状态、画布节点短别名 `n1..nK`、连线拓扑与本轮附带图片 `F1..Fn`；需看完整未截断 `config`/`takes` 时调 `inspect_workspace` 钻取。 | 无自动画布快照；动手前必跑 `oc-studio status --json` 查开通状态与就绪通道，已有项目必跑 `oc-studio inspect <pid> --json` 或 `oc-studio workflow get <pid> --json`。 |
-| **执行工具协议** | 输出 `<studio_tool>{"tool":"...","title":"...","args":{...}}</studio_tool>`，限 6 个专属工具：`inspect_workspace`、`apply_workflow_patch`、`update_node_params`、`run_workflow_nodes`、`select_node_take`、`apply_template`。 | 仅通过 Bash 调用 `oc-studio` CLI 子命令；**严禁手写脚本或 HTTP 客户端直调平台内部接口或第三方媒体服务**。 |
+| **执行工具协议** | 输出 `<studio_tool>{"tool":"...","title":"...","args":{...}}</studio_tool>`，限 7 个专属工具：`inspect_workspace`、`apply_workflow_patch`、`update_node_params`、`run_workflow_nodes`、`select_node_take`、`apply_template`、`search_voices`。 | 仅通过 Bash 调用 `oc-studio` CLI 子命令（选音色用 `oc-studio voices --query ...`）；**严禁手写脚本或 HTTP 客户端直调平台内部接口或第三方媒体服务**。 |
 | **ID 与别名规则** | `<studio_tool>` 参数均支持 `n1..nK` 短别名或完整 UUID（新节点在 `apply_workflow_patch` 内用 `refId`）；**但输出给前端的 ```` ```ui ```` 卡片必须填完整真实 UUID**。 | 所有命令与 ```` ```ui ```` 卡片一律使用 `oc-studio --json` 返回的真实 `projectId`、`nodeId`、`takeId`、`assetId`、`blobSha`，严禁猜测或编造。 |
 | **工具回合节奏** | 本轮若输出 `<studio_tool>`，正文只写一句简短步骤说明，等系统执行回调后再在下一轮输出总结与 UI 卡片；**已用工具改好画布后，严禁再发会重复建节点的 `studio_storyboard_pro` 或 `studio_workflow_patch` 卡**。 | 提交耗时生成后用 `--wait`（及 `--download`）或 `oc-studio wait <pid>` 拿到终态后再一次性交付路径与 `studio_project_card`。 |
 | **确认模式闸门** | 项目开启开拍前确认（`confirmBeforeRun`）时，**严禁调用 `run_workflow_nodes`**，改发 `studio_run_console` 卡片由用户点击开拍；未开启时直接按需运行。 | 媒体工坊不设项目积分预算审批门槛，需求明确后直接选最优模型构建并运行最短工作流；仅当用户明确要求“先看分镜/方案暂不开拍”时才只建静态节点或发预览卡等待确认。 |

@@ -220,6 +220,7 @@ function poolPreflightCode(hint: unknown): string {
     case 'QUOTE_UNREADABLE': return 'FLOW_POOL_QUOTE_UNREADABLE'
     case 'QUOTE_OVER_CAP': return 'FLOW_POOL_QUOTE_OVER_CAP'
     case 'QUOTE_CHANGED': return 'FLOW_POOL_QUOTE_CHANGED'
+    case 'RESUME_TIMEOUT': return 'FLOW_POOL_RESUME_TIMEOUT'
     default: return 'FLOW_POOL_PREFLIGHT'
   }
 }

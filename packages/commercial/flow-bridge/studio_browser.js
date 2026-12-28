@@ -2,12 +2,16 @@
 // current, dedicated studio-flow window. No network probes, auth state or new tabs.
 async function studioBrowser(page, j) {
   let submitted = j.step === 'collect'
-  let stage = submitted ? 'document' : 'editor'
+  let stage = submitted ? 'document' : j.step === 'resume' ? 'resume' : 'editor'
   let quoteFailure
+  let resumeFailure
   const error = code => {
     if (j.step === 'collect') return { code, stage }
     if (code !== 'SETUP' && code !== 'BUSY') return { code }
     if (code === 'SETUP' && stage === 'credits' && quoteFailure) return { code, stage, reason: quoteFailure }
+    if (code === 'SETUP' && j.step === 'resume' && resumeFailure === 'RESUME_TIMEOUT') {
+      return { code, stage, reason: resumeFailure }
+    }
     return { code, stage }
   }
   const project = () => /^https:\/\/flow\.google\.com\/project\/([a-zA-Z0-9_-]{8,128})\/?(?:[?#].*)?$/.exec(page.url())?.[1]
@@ -23,7 +27,8 @@ async function studioBrowser(page, j) {
     // Resume only the dedicated workspace. Never navigate away from an editor,
     // account/verification page or unrelated tab. Credentials remain in Chrome.
     const home = () => /^https:\/\/flow\.google\.com\/(?:projects\/?)?(?:[?#].*)?$/.test(page.url())
-    const remaining = () => Math.max(1, Math.min(15000, j.deadline - Date.now()))
+    const remaining = () => Math.max(1, Math.min(40000, j.deadline - Date.now()))
+    const isTimeout = err => Date.now() >= j.deadline || err?.name === 'TimeoutError' || /Timeout/i.test(String(err?.message || ''))
     const shared = j.slot != null
     const original = project() || chat()
     const editor = page.locator('flow-prompt-box [contenteditable=true][role=textbox]')
@@ -31,7 +36,7 @@ async function studioBrowser(page, j) {
       const input = page.locator('flow-creative-agent-prompt-box [contenteditable=true][role=textbox]')
       await input.waitFor({ state: 'visible', timeout: remaining() })
       return chat() === id && await page.locator('flow-chat-empty-state').isVisible() &&
-        !await page.getByRole('dialog').count() && !(await input.innerText({timeout:2000})).trim() &&
+        !await page.getByRole('dialog').count() && !(await input.innerText({ timeout: Math.min(5000, remaining()) })).trim() &&
         !await page.locator('flow-creative-agent-prompt-box ' + promptMedia + ',flow-grid-tile-container').count() &&
         chat() === id
     }
@@ -42,7 +47,7 @@ async function studioBrowser(page, j) {
         if (chat()) {
           if (!await emptyChat(original)) return error('BUSY')
         } else if (await page.getByRole('dialog').count() ||
-            (await editor.innerText({ timeout: 4000 })).trim() ||
+            (await editor.innerText({ timeout: Math.min(5000, remaining()) })).trim() ||
             await page.locator('flow-prompt-box ' + promptMedia).count() ||
             project() !== original) return error('BUSY')
         await page.goto('https://flow.google.com/', { waitUntil: 'domcontentloaded', timeout: remaining() })
@@ -58,8 +63,12 @@ async function studioBrowser(page, j) {
           // First authorised use: start an empty workspace, never pick an arbitrary recent project.
           const create = page.getByRole('button', { name: /^(?:\+\s*)?(?:新建项目|创建项目|New project|Create project)$/i })
           await create.waitFor({ state: 'visible', timeout: remaining() })
-          if (home() && Date.now() < j.deadline && !await page.getByRole('dialog').count()) {
-            await create.click({ timeout: 3000 })
+          if (home() && !await page.getByRole('dialog').count()) {
+            if (Date.now() >= j.deadline) {
+              resumeFailure = 'RESUME_TIMEOUT'
+              return error('SETUP')
+            }
+            await create.click({ timeout: Math.min(10000, remaining()) })
             created = true
             await page.waitForURL(/^https:\/\/flow\.google\.com\/project\//, { timeout: remaining() })
           }
@@ -76,10 +85,17 @@ async function studioBrowser(page, j) {
         if (!await emptyChat(fresh)) return error('BUSY')
         const media = page.locator('flow-agent-centric-nav-rail a[href="/project/' + fresh + '"]')
           .filter({ hasText: /(?:所有媒体|All media)\s*$/i })
-        if (await media.count() !== 1 || !await media.isVisible() || !await emptyChat(fresh)) return error('SETUP')
+        await media.first().waitFor({ state: 'visible', timeout: Math.min(8000, remaining()) }).catch(() => {})
+        if (await media.count() !== 1 || !await media.isVisible() || !await emptyChat(fresh)) {
+          if (Date.now() >= j.deadline && (await media.count() !== 1 || !await media.isVisible())) {
+            resumeFailure = 'RESUME_TIMEOUT'
+          }
+          return error('SETUP')
+        }
         await media.click({ timeout: remaining() })
         await page.waitForURL(new RegExp('^https://flow[.]google[.]com/project/'+fresh+'/?(?:[?#].*)?$'), { timeout: remaining() })
       }
+      stage = 'editor'
       if (!project()) return missingEditor()
       await editor.waitFor({ state: 'visible', timeout: remaining() })
       if (fresh && project() !== fresh) return error('SETUP')
@@ -87,7 +103,8 @@ async function studioBrowser(page, j) {
         return error('SETUP')
       }
       if (project()) return { code: 'PROJECT', project: project() }
-    } catch {
+    } catch (err) {
+      if (isTimeout(err)) resumeFailure = 'RESUME_TIMEOUT'
       return missingEditor()
     }
     return missingEditor()

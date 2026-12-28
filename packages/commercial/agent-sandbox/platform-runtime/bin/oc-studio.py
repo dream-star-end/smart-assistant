@@ -979,6 +979,48 @@ def _sound_duration(ns: argparse.Namespace, cfg: dict, limit: int = 60) -> None:
         raise StudioFailure("STUDIO_INVALID_INPUT", "--seconds requires --channel sound")
 
 
+def cmd_voices(ns: argparse.Namespace) -> None:
+    qs: dict[str, str] = {}
+    if ns.query is not None and ns.query.strip():
+        qs["q"] = ns.query.strip()
+    if ns.channel:
+        qs["channel"] = ns.channel
+    if ns.limit is not None:
+        qs["limit"] = str(ns.limit)
+    if ns.include_unavailable:
+        qs["includeUnavailable"] = "1"
+    suffix = f"?{parse.urlencode(qs)}" if qs else ""
+    data = call("GET", f"/voices{suffix}")
+    voices = data.get("voices") or []
+    total = data.get("total", len(voices))
+    mode = data.get("mode", "list")
+    channels = data.get("channels") or {}
+    ch_parts = []
+    for ch in ("minimax", "gemini", "openai", "edge"):
+        info = channels.get(ch)
+        if isinstance(info, dict):
+            tag = "ready" if info.get("ready") else "off"
+            ch_parts.append(f"{ch}:{tag}({info.get('count', 0)})")
+    header = f"音色目录 ({mode}) · 返回 {len(voices)}/{total} 个"
+    if ch_parts:
+        header += f" · 通道: {', '.join(ch_parts)}"
+    lines = [header]
+    for v in voices:
+        if not isinstance(v, dict):
+            continue
+        ch = v.get("channel", "")
+        vid = v.get("id", "")
+        name = v.get("name", "")
+        src = v.get("source", "")
+        ready_str = "ready" if v.get("ready") else "unavailable"
+        desc_list = v.get("description") if isinstance(v.get("description"), list) else []
+        desc = " / ".join(str(x) for x in desc_list if x)
+        score = v.get("score")
+        score_str = f" score={score:.3f}" if isinstance(score, (int, float)) else ""
+        lines.append(f"- [{ch}] {vid} | {name} ({src}, {ready_str}{score_str}){f' — {desc}' if desc else ''}")
+    emit(data, "\n".join(lines), ns.json)
+
+
 def cmd_tts(ns: argparse.Namespace) -> None:
     cfg: dict = {"text": ns.text, "channel": ns.channel}
     _sound_duration(ns, cfg)
@@ -1891,12 +1933,41 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--ref", action="append", help="Reference image path (repeatable)")
     p.set_defaults(func=cmd_video)
 
-    p = subparsers.add_parser("tts", parents=[common, wait_opts], help="Generate narration/voiceover (Gemini/OpenAI/Edge/MiniMax)")
+    p = subparsers.add_parser(
+        "voices",
+        parents=[common],
+        help="Browse or semantically search voices across MiniMax (327+ & custom), Gemini (30), OpenAI (13) & Edge",
+    )
+    p.add_argument("--query", "-q", help="Semantic or keyword query (Chinese/English, <=200 chars)")
+    p.add_argument(
+        "--channel",
+        default="all",
+        choices=("all", "minimax", "gemini", "openai", "edge"),
+        help="Filter by voice channel (default: all)",
+    )
+    p.add_argument("--limit", type=int, help="Max results (1..500; default 20 with --query, 500 without)")
+    p.add_argument(
+        "--include-unavailable",
+        action="store_true",
+        help="Include channels that are currently not ready/configured",
+    )
+    p.set_defaults(func=cmd_voices)
+
+    p = subparsers.add_parser(
+        "tts",
+        parents=[common, wait_opts],
+        help="Generate narration/voiceover via --channel minimax|gemini|openai|edge|sound (use 'oc-studio voices' to find voices)",
+    )
     p.add_argument("text")
     p.add_argument("--project")
-    p.add_argument("--channel", default="gemini", choices=("gemini", "openai", "edge", "minimax", "sound"))
+    p.add_argument(
+        "--channel",
+        default="gemini",
+        choices=("gemini", "openai", "edge", "minimax", "sound"),
+        help="Voice channel: minimax | gemini | openai | edge | sound",
+    )
     p.add_argument("--seconds", type=int, help="Sound only: target duration, 1..60 seconds")
-    p.add_argument("--voice")
+    p.add_argument("--voice", help="Voice ID / name (run 'oc-studio voices --query ...' to browse or search)")
     p.add_argument("--style")
     p.add_argument("--speed", type=float)
     p.set_defaults(func=cmd_tts)

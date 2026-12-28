@@ -164,6 +164,7 @@ function wireStudioOrchestrator(
           { getPool, preCheckRedis: deps.preCheckRedis, pricing: deps.pricing },
           { ...i, containerId: null, durationMs: 0 },
         ),
+      leaderBundle: deps.leaderBundle,
     })?.stop,
   );
 }

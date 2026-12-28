@@ -20,6 +20,11 @@ import type { CreativeRunner } from '../orchestrator/creativeRunner.js'
 import { directorModelOf } from '../orchestrator/directorModel.js'
 import { grokCharged } from '../providers/charges.js'
 import type { ProviderRegistry } from '../providers/registry.js'
+import {
+  type StudioVoiceChannelFilter,
+  type StudioVoiceService,
+  createStudioVoiceService,
+} from '../voices/index.js'
 import { enqueueWorkflowRun, type WorkflowRunMode } from './runner.js'
 import type { StudioWorkflowStore, WorkflowEdgeUpsert, WorkflowNodeUpsert } from './store.js'
 import { DIRECTOR_VISUAL_GUIDE, modelGuide, planDirectorEdges } from './directorGuidance.js'
@@ -81,6 +86,7 @@ export type DirectorToolName =
   | 'run_workflow_nodes'
   | 'select_node_take'
   | 'apply_template'
+  | 'search_voices'
 
 export interface DirectorToolCall {
   tool: DirectorToolName
@@ -95,6 +101,7 @@ export interface StreamStudioDirectorInput {
   store: StudioWorkflowStore
   providers?: ProviderRegistry
   creative?: CreativeRunner
+  voiceService?: StudioVoiceService
   grok?: GrokRunner
   catalog?: GrokVisionCatalog
   userId: string
@@ -149,6 +156,7 @@ const VALID_TOOLS: ReadonlySet<string> = new Set<DirectorToolName>([
   'run_workflow_nodes',
   'select_node_take',
   'apply_template',
+  'search_voices',
 ])
 
 const TOOL_DEFAULT_TITLES: Record<DirectorToolName, string> = {
@@ -158,6 +166,7 @@ const TOOL_DEFAULT_TITLES: Record<DirectorToolName, string> = {
   run_workflow_nodes: '触发工作流节点运行',
   select_node_take: '采纳节点候选版本',
   apply_template: '套用工作流模板',
+  search_voices: '语义检索可用配音音色',
 }
 
 function partialTagPrefixLen(text: string, tag: string): number {
@@ -581,7 +590,7 @@ function renderWorkspace(
 
   const cap = creative?.allowed(userId) ? creative.capabilities(userId) : null
   const creativeLine = cap
-    ? `Creative能力: engine=${Boolean(cap.engine)}, sfx=${Boolean(cap.sfx)}, ambient=true(免费本地环境音), edge=${Boolean(cap.edge)}, upscale=${cap.upscale ? 'flow' : 'local-ffmpeg'}, sharedAudio=${Boolean(cap.sharedAudio)}, subscriptionMusic=${Boolean(cap.subscriptionMusic)}`
+    ? `Creative能力: engine=${Boolean(cap.engine)}, geminiTts=${Boolean((cap.sharedAudio && cap.audioReady) || cap.engine)}, openaiTts=${Boolean(cap.sharedAudio && cap.openaiReady)}, sfx=${Boolean(cap.sfx)}, ambient=true(免费本地环境音), edge=${Boolean(cap.edge)}, upscale=${cap.upscale ? 'flow' : 'local-ffmpeg'}, sharedAudio=${Boolean(cap.sharedAudio)}, subscriptionMusic=${Boolean(cap.subscriptionMusic)}`
     : 'Creative能力: 内置本地环境音与本地 FFmpeg 抽帧/超分可用'
 
   const refLines =
@@ -623,7 +632,7 @@ function renderWorkspace(
     '可用模型通道：',
     providerLines.join('\n'),
     creativeLine,
-    '配音音色提示：Gemini 可选 Charon(沉稳播报)/Fenrir(浑厚纪录)/Orus(干练)/Kore(清晰女)/Aoede(温暖女)，OpenAI 可选 onyx/cedar/nova/alloy，MiniMax 请显式填写贴合题材的 voiceId（勿留空回退青年音色）。',
+    '配音音色提示：请先调用 search_voices 按题材/语气/性别语义检索全通道真实音色（MiniMax 327+ 系统音色与用户自定义音色、Gemini 全量 30 音色、OpenAI gpt-4o-mini-tts 全量 13 音色、Edge 音色），仅填写返回结果中的真实 ID，勿留空 MiniMax voiceId 回退青涩音色，严禁使用失效的 presenter_* / audiobook_* 旧 ID。',
     ...(cap?.sound ? [
       '仅用户指定 OpenAI Sound 时用 channel:"sound"（本人订阅，不自动改用其他渠道）。gen_sfx: mode:"sfx"+prompt 或 mode:"ambient"+sound，seconds 1–15；gen_music: prompt, instrumental:true, seconds 1–60，仅原创器乐，禁歌词和曲库 ID。',
       ...(cap.sound.voice ? ['Sound 合成旁白 gen_tts: channel:"sound", text, soundVoice:"auto"|"female"|"male", style?, seconds? (1–60)。不传 voiceId，长文分段。'] : []),
@@ -709,6 +718,7 @@ export function buildDirectorSystemPrompt(): string {
     '4. `run_workflow_nodes` — 仅在自动执行模式按用户要求触发。默认 dirty 复用结果，指定本次范围。只有用户要求重做时才用 single 或 downstream。args: { mode?: "single"|"downstream"|"dirty", nodeId?: string, nodeIds?: string[] }',
     '5. `select_node_take` — 采纳指定节点的候选 take。args: { nodeId, takeId }',
     '6. `apply_template` — 套用内置或用户模板。args: { templateId, replace?: boolean }',
+    '7. `search_voices` — 按题材、语气、性别或关键词语义检索全通道可用配音音色（MiniMax 全量系统音色+用户自定义音色、Gemini 30 音色、OpenAI 13 音色、Edge 音色）。args: { query?: string, channel?: "all"|"minimax"|"gemini"|"openai"|"edge", limit?: number, includeUnavailable?: boolean }',
     '别名说明：工作区节点均附带稳定短别名 `n1`..`nK`（连线亦采用 `n1.text -> n4.text` 无损表达）。所有工具参数中的 `nodeId`/`nodeIds`/`sourceNodeId`/`targetNodeId`/`deleteNodeIds` 均同时支持完整 UUID 与 `nK` 短别名；但输出给前端的 ```ui 卡片仍请填写节点完整 UUID。',
     '注意：若你要调用工具，本轮只做简短说明并输出 `<studio_tool>`，等系统返回工具执行结果后再在下一轮给出完整总结与交互卡片。若本轮不需要调用工具，则直接输出最终回复。',
     '',
@@ -972,6 +982,7 @@ export async function executeDirectorTool(
     store: StudioWorkflowStore
     providers?: ProviderRegistry
     creative?: CreativeRunner
+    voiceService?: StudioVoiceService
     userId: string
     userRole?: string
     projectId: string
@@ -982,7 +993,7 @@ export async function executeDirectorTool(
     idToAlias?: ReadonlyMap<string, string>
   },
 ): Promise<ToolExecutionResult> {
-  const { pool, store, providers, creative, userId, userRole, projectId, kick } = ctx
+  const { pool, store, providers, creative, voiceService, userId, userRole, projectId, kick } = ctx
 
   const validateChoice = (node: WorkflowNode, edges: WorkflowEdge[], settings: Record<string, unknown>) =>
     validateVisual(node, edges, providers, { id: userId, role: userRole }, settings, true)
@@ -1560,6 +1571,68 @@ export async function executeDirectorTool(
       }
     }
 
+    if (call.tool === 'search_voices') {
+      const args = call.args ?? {}
+      const rawQuery =
+        typeof args.query === 'string'
+          ? args.query.trim()
+          : typeof args.q === 'string'
+            ? args.q.trim()
+            : ''
+      const query = rawQuery.slice(0, 200)
+      const rawChannel =
+        typeof args.channel === 'string' ? args.channel.trim().toLowerCase() : 'all'
+      const validChannels = new Set(['all', 'minimax', 'gemini', 'openai', 'edge'])
+      const channel: StudioVoiceChannelFilter = validChannels.has(rawChannel)
+        ? (rawChannel as StudioVoiceChannelFilter)
+        : 'all'
+      const rawLimit = Number(args.limit)
+      const limit = Number.isFinite(rawLimit)
+        ? Math.max(1, Math.min(50, Math.trunc(rawLimit)))
+        : 12
+      const includeUnavailable =
+        typeof args.includeUnavailable === 'boolean' ? args.includeUnavailable : !query
+
+      const svc =
+        voiceService ??
+        createStudioVoiceService({
+          pool,
+          providers,
+          creative,
+        })
+      const res = await svc.search({
+        user: { id: userId, role: userRole },
+        q: query,
+        channel,
+        limit,
+        includeUnavailable,
+      })
+      const payload = {
+        mode: res.mode,
+        total: res.total,
+        channels: res.channels,
+        voices: res.voices.map((v) => ({
+          id: v.id,
+          name: v.name,
+          channel: v.channel,
+          source: v.source,
+          description: v.description,
+          ...(v.gender ? { gender: v.gender } : {}),
+          ...(v.language ? { language: v.language } : {}),
+          ready: v.ready,
+          ...(v.score !== undefined ? { score: v.score } : {}),
+        })),
+      }
+      const modeLabel =
+        res.mode === 'semantic' ? '语义检索' : res.mode === 'lexical' ? '关键词检索' : '目录浏览'
+      return {
+        ok: true,
+        summary: `已通过${modeLabel}找到 ${res.voices.length}/${res.total} 个候选音色${query ? `（关键词：“${query}”）` : ''}`,
+        detail: JSON.stringify(payload),
+        data: payload,
+      }
+    }
+
     return { ok: false, summary: `不支持的工具：${String(call.tool)}` }
   } catch (err) {
     return {
@@ -1913,6 +1986,7 @@ async function streamDirectorTurn(input: StreamStudioDirectorInput): Promise<voi
           store,
           providers,
           creative,
+          voiceService: input.voiceService,
           userId,
           userRole,
           projectId,

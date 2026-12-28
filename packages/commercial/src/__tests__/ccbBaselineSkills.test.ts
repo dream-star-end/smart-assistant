@@ -582,10 +582,27 @@ describe('ccb-baseline skills ↔ manifest', () => {
 
     const audioRef = readFileSync(join(mediaStudioDir, 'references', 'models-audio-music.md'), 'utf8')
     assert.ok(audioRef.includes('分段逐镜口播'), 'models-audio-music.md must document per-shot segmented narration')
-    assert.ok(audioRef.includes('Charon') && audioRef.includes('Fenrir') && audioRef.includes('presenter_male'), 'models-audio-music.md must list genre-matched voices')
+    assert.ok(
+      audioRef.includes('Charon') &&
+        audioRef.includes('Fenrir') &&
+        audioRef.includes('Chinese (Mandarin)_Radio_Host') &&
+        audioRef.includes('oc-studio voices'),
+      'models-audio-music.md must list verified genre-matched voices and oc-studio voices',
+    )
+    assert.doesNotMatch(
+      audioRef,
+      /\b(presenter_male|presenter_female|audiobook_male_1|audiobook_female_1)\b/,
+      'models-audio-music.md must not recommend non-existent MiniMax voice IDs',
+    )
 
     const workflowsRef = readFileSync(join(mediaStudioDir, 'references', 'workflows-and-director.md'), 'utf8')
     assert.doesNotMatch(workflowsRef, /seedPlatformAgentHashes|directorGuidance\.ts|\bPINNED\b/)
+    assert.doesNotMatch(
+      workflowsRef,
+      /\b(presenter_male|presenter_female|audiobook_male_1|audiobook_female_1)\b/,
+      'workflows-and-director.md must not recommend non-existent MiniMax voice IDs',
+    )
+    assert.ok(workflowsRef.includes('search_voices'), 'workflows-and-director.md must document search_voices')
     for (const key of ['transition', 'transitionDurSec', 'keepVideoAudio', 'clipAudioGainDb', 'cues:cues*', 'studio-editor', 'media-studio-editing', 'oc-studio motion']) {
       assert.ok(workflowsRef.includes(key), `workflows-and-director.md missing ${key}`)
     }
