@@ -27,9 +27,12 @@ test('a factual question is not an invitation to inject a related personal prefe
     })
     try { return await readTurnRecallIndex(sessionId, query) ?? '' } finally { turn.end() }
   }
-  for (const query of ['家用净水器为什么需要换滤芯？', '家用净水器出水慢怎么排查？', '家用净水器用了什么原理？'])
+  for (const query of [
+    '家用净水器为什么需要换滤芯？', '家用净水器出水慢怎么排查？', '家用净水器用了什么原理？',
+    '家用净水器和软水器有什么区别？', '家用净水器额定流量如何换算成每小时的出水量？',
+  ])
     assert.doesNotMatch(await read(query), /filter\.md/, query)
-  for (const query of ['我之前的家用净水器选购标准是什么？', '帮我选家用净水器', '家用净水器选购'])
+  for (const query of ['我之前的家用净水器选购标准是什么？', '帮我选家用净水器', '家用净水器选购', '我的家用净水器选购偏好跟原来有什么区别？'])
     assert.match(await read(query), /filter\.md/, query)
   assert.match(await read('家庭网络为什么会频繁掉线？'), /router\.md/)
   assert.match(await read('为什么要停用 DOC-331？'), /doc\.md/)

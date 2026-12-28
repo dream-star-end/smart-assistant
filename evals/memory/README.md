@@ -67,3 +67,6 @@ pointers.mjs 在隔离 Core 目录走真实权限、50ms 等待和投递入口�
 - `node --import tsx evals/memory/semanticProbe.mjs` 只用相同 18 条虚构材料跑无时限本地语义诊断，不借用正式会话。另有需要明确授权的 Gemini 对照：只允许 SHA 固定的 72 条合成短文本；绝不在 CI 自动运行，不可用它导入个人或商业数据。近邻、筛选、按时送达及任务答对是四个不同指标。
 
 - 本地向量首查：隔离开发树中运行 `OPENCLAUDE_QMD_MODEL_DIR=/path/to/qmd-e5 node --import tsx evals/memory/localReplay.mjs < "$D/ready-persona/blind.jsonl" > "$D/local.hits"`，再用上面的 retrieval、persona_control 和 answers 评分。也可使用 ready-lme。每个历史片段独立模拟为同一已授权用户的会话，以清空的索引与热模型走一次真实 retrieveSessions，包含分页、超时、回退以及末次有效性检查。stderr 输出计数，不是官方得分；语义参与不保证答对。选择器不看排序，因此需同时看证据保留与边界反例。
+
+### 热态连发与跨任务改述
+`pointers.mjs --workflow` 加载冻结的工作流题（12 对，12 个负例，12 个关闭对照），不读用户目录。基线和候选用相同数据、相同机器，分别用 `--warm`、`--warm --paced`、`--background --paced`。热态仅预先计算索引而非测试问题；间隔设在请求外，保持投递时限。延迟和实际送达分开看：正例看前三条是否含目标，负例看 ids 是否为空，单列错投和空白。手工案例不是首次完成率。
