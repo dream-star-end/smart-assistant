@@ -53,14 +53,14 @@ const F = "```";
  * 避免完整 schema 常驻占窗，也避免新模型因只看到条件式加载指针而不触发组件或预测（OCV5-884）。
  */
 export const TASKBOARD_UI_PROMPT = [
-  "交互式回答(Intelligent UI)：静态展示、对比、清单、表单与一键复制用 `ui`：`table/chart/stats/progress/kv`、`compare/steps/timeline/tabs`、`choice/form/draft/callout/runbook/deliverables/citations`。",
+  "交互式回答(Intelligent UI)：静态展示、对比、清单、表单与一键复制用 `ui`：`table/chart/stats/progress/kv`、`compare/steps/timeline/tabs`、`choice/form/draft/callout/runbook/deliverables/citations`。已用 `ui` 呈现的明细不重复手写同内容 Markdown 表格。",
   '详查 `skill_view("intelligent-ui")` 或 `/run/oc/platform/current/bin/oc-system skill ui`（每会话一次）。',
 ].join("\n");
 
 // 任务正文和评论为只读 Markdown，保留原组件提示；只有 Web 聊天可生成本地联动面板。
 export const INTELLIGENT_UI_PROMPT = [
   TASKBOARD_UI_PROMPT,
-  '参数试算、滑块联动、原理解析、矢量/3D 图解或科研数据探索直接用 `openui`（`Experiment/Diagram/Slider/Bars/Trend/CompareTrend/Scene3D/Science`，首行 `root = Col([...])`、`$x = 初值`、单行语句，详查 `skill_view("openui")` 或 `oc-system skill openui`）。正文保留结论与默认值；仅单句答复、纯代码解释、审批与只读分享不用。',
+  '参数试算、滑块联动、多维方案/评测权衡、原理解析、矢量/3D 图解或科研数据探索直接用 `openui`（`Experiment/Diagram/Slider/Bars/Trend/CompareTrend/Scene3D/Science`，首行 `root = Col([...])`、`$x = 初值`、单行语句，详查 `skill_view("openui")` 或 `oc-system skill openui`）。正文保留结论与默认值；仅单句答复、纯代码解释、审批与只读分享不用。',
 ].join("\n");
 
 export const INPUT_PREDICTION_PROMPT = [

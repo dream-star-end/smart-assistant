@@ -37,8 +37,8 @@ const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,63}$/
 /** traceId = 32 hex(与 bridge 铸造的 canonical traceId 空间一致)。 */
 const TRACE_RE = /^[0-9a-f]{32}$/
 
-/** 技能层:hub=市场上架技能(进目录聚合);user=用户自建技能(用户私有,只喂技能训练)。 */
-export type SkillUsageLayer = 'hub' | 'user'
+/** 技能层:hub=市场上架技能(进目录聚合);user=用户自建技能(用户私有,只喂技能训练);platform=平台预置技能(仅观测统计,绝不进市场聚合或用户训练差评)。 */
+export type SkillUsageLayer = 'hub' | 'user' | 'platform'
 
 /** 落库形状(已过校验;agentId/sessionKey/traceId 归一为 string|null;layer 缺省 'hub')。 */
 export interface SkillUsageEvent {
@@ -113,12 +113,12 @@ function validateEvent(raw: unknown): SkillUsageEvent | null {
   if (o.traceId === undefined || o.traceId === null) traceId = null
   else if (typeof o.traceId === 'string' && TRACE_RE.test(o.traceId)) traceId = o.traceId
   else return null
-  // layer:缺省/null → 'hub'(向后兼容旧容器,与 0128 单层语义一致);是串则必须 'hub'|'user',
+  // layer:缺省/null → 'hub'(向后兼容旧容器,与 0128 单层语义一致);是串则必须 'hub'|'user'|'platform',
   // 越界值整批违约(与 traceId 同风格:非法值 loud-fail sender bug,不静默降级 —— 若把非法 layer
-  // 静默当 'hub',user 层数据可能被错误计入市场聚合,污染信号)。
+  // 静默当 'hub',非市场层数据可能被错误计入市场聚合,污染信号)。
   let layer: SkillUsageLayer
   if (o.layer === undefined || o.layer === null) layer = 'hub'
-  else if (o.layer === 'hub' || o.layer === 'user') layer = o.layer
+  else if (o.layer === 'hub' || o.layer === 'user' || o.layer === 'platform') layer = o.layer
   else return null
   // at 仅作参考,不入库(created_at 以 master NOW() 为准);此处不强校验其格式。
   return { eventId, slug, agentId, sessionKey, traceId, layer }

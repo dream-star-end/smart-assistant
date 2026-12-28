@@ -14,7 +14,8 @@ Web 聊天默认同时启用 **`ui`** 与 **`openui`**，免 Bash 即可按本�
 
 - 围栏 ```ui，块内为**单个合法 JSON 对象**（双引号、无注释、无尾逗号；字符串内引号用「」或“”，不用英文双引号），闭围栏 ``` 独占一行，每块一组件；多数支持 `title`/`subtitle`。
 - 数字有依据：`table`/`chart`/`stats`/`progress`/`kv` 写 `source`，`stats` 写 `basis`，估算写明估算；不编造图片或链接（网页/文献末尾来源用普通 Markdown 编号列表）。
-- 现成组件能做的不另做 `htmlpreview`；流程图用 ```mermaid。**参数试算与滑块联动直接用下方 `openui`（旧 `calculator` 已退役）。**
+- 结构化对比/评测明细直接用 `ui` 组件，**不在正文重复手写同内容 Markdown 表格**，正文只写结论与依据。
+- 现成组件能做的不另做 `htmlpreview`；流程图用 ```mermaid。**涉及多维方案权衡、参数试算/变化、情景切换或滑块联动时，直接切换下方 `openui`（旧 `calculator` 已退役）。**
 
 核心 16 组件（`?` 可省）：
 - `table`: `{"type":"table","columns":["列"|{"label","unit"?,"align"?:"right","bar"?:true}],"rows":[[格]],"highlight"?:行,"source"?,"note"?}` —— 排序、筛选、下载 CSV；`bar` 数据条；✓/✗
