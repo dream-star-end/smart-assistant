@@ -22,6 +22,7 @@ import {
 import type { CronDeliveryContext, CronJob, CronRunStatus } from '../cronTypes.js'
 import { isWithinQuietHours } from './callbackDelivery.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
+import { chatNotificationText } from './chatNotificationText.js'
 import type { MasterChatAppsPushInput } from './masterSessionsBridge.js'
 import { AssistantError, type Body, field, sameAssistantUserId } from './operations.js'
 import { isAssistantOrchestratorSession } from './orchestratorGuard.js'
@@ -192,6 +193,7 @@ export function createAssistantSchedulesPort(
 
 export function summarizeAssistantCronContent(
   job: Pick<CronJob, 'label' | 'prompt'>,
+  forChatApps = false,
 ): { label: string; summary: string } {
   const reminder = cronReminderContent(job.prompt)
   if (reminder === undefined) {
@@ -201,8 +203,14 @@ export function summarizeAssistantCronContent(
     const prompt = job.prompt.replace(/\s+/g, ' ').trim()
     const independentTitle = title && title !== deriveDefaultCronLabel(job.prompt) &&
       !prompt.includes(title) && !title.includes(prompt)
-    const label = independentTitle ? title.slice(0, 100) : '定时任务'
+    const display = forChatApps ? chatNotificationText(job.label ?? '', 100, true) : title.slice(0, 100)
+    const label = independentTitle && display ? display : '定时任务'
     return { label, summary: '已投递至原会话，请在会话中查看进展。' }
+  }
+  if (forChatApps) {
+    const label = chatNotificationText(job.label?.trim() || reminder, 100, true) || '定时提醒'
+    const summary = chatNotificationText(reminder, 500) || label
+    return { label, summary }
   }
   const label = (job.label?.trim() || deriveDefaultCronLabel(job.prompt) || '定时提醒').slice(0, 100)
   const summary = (reminder || label).slice(0, 600)
@@ -212,8 +220,8 @@ export function summarizeAssistantCronContent(
 export function formatAssistantCronChatAppsText(
   job: Pick<CronJob, 'label' | 'prompt'>,
 ): string {
-  const { label, summary } = summarizeAssistantCronContent(job)
-  return summary === label ? `⏰ ${label}` : `⏰ ${label}\n${summary.slice(0, 500)}`
+  const { label, summary } = summarizeAssistantCronContent(job, true)
+  return summary === label ? `⏰ ${label}` : `⏰ ${label}\n${summary}`
 }
 
 export interface AssistantCronOriginDeliveryOptions {
@@ -223,6 +231,19 @@ export interface AssistantCronOriginDeliveryOptions {
   pushChatAppsNotification?: (userId: string, input: MasterChatAppsPushInput) => void
   now?: () => number
   fallbackUserId?: string
+}
+
+function cronNotificationOwner(
+  opts: AssistantCronOriginDeliveryOptions,
+  job: Pick<CronJob, 'sourceUserId'>,
+  sessionKey: string,
+): string {
+  const rawUid =
+    (typeof job.sourceUserId === 'string' && job.sourceUserId.trim()) ||
+    opts.inbox.modes().find(m => m.sessionKey === sessionKey)?.userId ||
+    opts.fallbackUserId?.trim() ||
+    'default'
+  return opts.normalizeUserId ? opts.normalizeUserId(rawUid) : rawUid
 }
 
 /**
@@ -240,12 +261,7 @@ export async function deliverAssistantCronOrigin(
   if (!origin || !isAssistantOrchestratorSession(origin.sessionKey)) {
     return deliver()
   }
-  const rawUid =
-    (typeof job.sourceUserId === 'string' && job.sourceUserId.trim()) ||
-    opts.inbox.modes().find(m => m.sessionKey === origin.sessionKey)?.userId ||
-    opts.fallbackUserId?.trim() ||
-    'default'
-  const uid = opts.normalizeUserId ? opts.normalizeUserId(rawUid) : rawUid
+  const uid = cronNotificationOwner(opts, job, origin.sessionKey)
   const prefs = opts.inbox.getPreferences(uid)
   const nowMs = opts.now ? opts.now() : Date.now()
   // Notifier sets dueMinuteKey=0; its deliveryId identifies the actual occurrence.

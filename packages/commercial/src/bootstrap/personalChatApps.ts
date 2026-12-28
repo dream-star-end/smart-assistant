@@ -7,7 +7,10 @@ import {
 } from '../chatApps/assistantBridge.js'
 import { ChatHub, type ChatRequest } from '../chatApps/hub.js'
 import { createMediaStore } from '../chatApps/mediaStore.js'
-import { createChatDeliveryLink } from './chatDeliveryLink.js'
+import { isActiveAdminUser, platformPresetAgentSlugs } from '../marketplace/platformPresets.js'
+import { PLATFORM_ADMIN_AGENT_SLUGS } from '../marketplace/seedPlatformAgents.js'
+import { listRuntimeReadyAgentSets } from '../marketplace/marketplaceDb.js'
+import { chatPublicOrigin, createChatDeliveryLink } from './chatDeliveryLink.js'
 import { createCasAwareRemoteMediaPuller } from './casMediaRuntimeBootstrap.js'
 import { chatDeliverySnapshot, patchPreferences, PreferencesError } from '../user/preferences.js'
 import { parseChatPreferences, type ChatPreferenceAccess } from '../chatApps/notifications.js'
@@ -105,6 +108,7 @@ export async function requestUserAssistantContainer(
     body?: unknown
   },
   requestInternal = requestUserContainerInternal,
+  passive = false,
 ): Promise<AssistantContainerReply> {
   const v3 = ctx.v3Deps
   const bridgeSecret = ctx.mailerBridgeAuthority?.bridgeSecret
@@ -124,7 +128,7 @@ export async function requestUserAssistantContainer(
         }
       : {}),
     connectTimeoutMs: 2_000,
-    idleTimeoutMs: 30_000,
+    idleTimeoutMs: passive ? 1200 : 30_000,
   }
   const clientDeps = {
     v3,
@@ -136,6 +140,7 @@ export async function requestUserAssistantContainer(
     resp = await requestInternal(clientDeps, reqInput)
   } catch (err) {
     if (
+      !passive &&
       err instanceof ContainerInternalRequestError &&
       (err.code === 'CONTAINER_NOT_RUNNING' || err.code === 'BAD_GATEWAY') &&
       ctx.dockerEnsureRunning
@@ -193,6 +198,7 @@ export function personalChatApps(ctx: CommercialBootstrapContext) {
   const isSelfhost = ctx.flavorIdentity.flavor === 'selfhost'
   const assistantBridge = createAssistantChatBridge({
     requestContainer: (input) => requestUserAssistantContainer(ctx, input),
+    passiveRequest: (input) => requestUserAssistantContainer(ctx, input, undefined, true),
   })
   const helpers = ctx.containerHelpers
   const resolver = helpers?.userMediaResolver
@@ -227,12 +233,31 @@ export function personalChatApps(ctx: CommercialBootstrapContext) {
       tasks: createChatTasks(ctx),
       bookmarks: ctx.redis ? createTaskBookmarks(ctx.redis) : undefined,
       preferences: chatPreferences(),
+      publicOrigin: chatPublicOrigin(ctx.env),
+      sync: (uid) => {
+        if (!assistantModeEnabled({ isSelfhost, userId: uid })) return false
+        const entry = assistantBridge.peekCache(uid)
+        return entry && entry.exp > Date.now() ? entry.sync : undefined
+      },
+      readSync: assistantBridge.readSync,
+      available: async (uid, agent) => {
+        const includeAdmin = await isActiveAdminUser(BigInt(uid))
+        if (!includeAdmin && PLATFORM_ADMIN_AGENT_SLUGS.includes(agent)) return false
+        const sets = await listRuntimeReadyAgentSets(
+          Number(uid),
+          await platformPresetAgentSlugs({ includeAdmin }),
+        )
+        return (
+          !sets.denied.has(agent) &&
+          [...sets.presets, ...sets.installed].some((a) => a.slug === agent)
+        )
+      },
     },
   )
   const assistantHooks = {
     syncPrefs: (uid: string, enabled: boolean) => assistantBridge.setSyncEnabled(uid, enabled),
     sendPush: (uid: string, outboundId: string, text: string) =>
-      hub.sendAssistantPush(uid, outboundId, text),
+      hub.sendAssistantPushReceipt(uid, outboundId, text),
   }
   if (ctx.chatAppsAssistantRef) {
     ctx.chatAppsAssistantRef.current = assistantHooks

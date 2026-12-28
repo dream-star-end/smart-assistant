@@ -110,7 +110,8 @@ test('Feishu callback: mixed post keeps caption order, binds each resource to th
   )
   assert.equal(events.length, 1)
   const first = events[0]!
-  assert.equal(first.text, '图表\n比较两图')
+  // Preserve the visible title and its destination as text, not as another download.
+  assert.equal(first.text, '图表\n比较两图（https://example.org/）')
   assert.equal(first.group, 'room')
   assert.deepEqual(
     first.media?.map((x) => x.kind),

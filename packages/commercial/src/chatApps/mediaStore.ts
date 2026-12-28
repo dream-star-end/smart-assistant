@@ -3,13 +3,13 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, open, opendir, rename, unlink } from 'node:fs/promises'
 import { extname, join } from 'node:path'
 import { detectIsoStillImage, detectRasterImage } from '@openclaude/channel-wechat/content'
-import { uploadQuotaExceeded, type MediaRef } from '@openclaude/protocol'
+import { type MediaRef, uploadQuotaExceeded } from '@openclaude/protocol'
 import type { UserMediaLocation } from '../agent-sandbox/userMedia.js'
 import {
   classifyWechatMediaFilename,
   makeWechatOutboundMediaResolver,
 } from '../wechat/outboundMedia.js'
-import { type InboundMedia, type OutboundMedia, MediaTooLarge } from './protocol.js'
+import { type InboundMedia, MediaTooLarge, type OutboundMedia } from './protocol.js'
 
 const MiB = 1024 * 1024
 export const mediaBudget = 50 * MiB
@@ -25,9 +25,13 @@ export class UploadSpaceFull extends Error {}
 export interface DeliveryFile {
   path: string
   filename: string
+  /** Observed on the same checked descriptor as the bytes, never client-supplied. */
+  version?: string
 }
-export type ChatDelivery = { files: DeliveryFile[]; expiresInMs: number }
+export type ChatDelivery = { files: DeliveryFile[]; expiresInMs: number; sessionPath?: string }
+export type DeliveryChecker = (file: DeliveryFile) => Promise<'changed' | 'missing' | undefined>
 export interface MediaServices {
+  deliveryChecker?: (uid: string) => DeliveryChecker
   save: (uid: string, item: InboundMedia, data: Buffer, signal: AbortSignal) => Promise<MediaRef>
   open: (
     uid: string,
@@ -35,6 +39,7 @@ export interface MediaServices {
     since: number,
     linkOnly?: boolean,
     notAfter?: number,
+    observed?: (version: string) => void,
   ) => Promise<OutboundMedia>
   link?: (info: { uid: string; peer: string; files: DeliveryFile[] }) => Promise<string | undefined>
   transcribe?: (
@@ -163,7 +168,9 @@ async function localSave(dir: string, file: string, data: Buffer, signal: AbortS
   }
 }
 
-export function createMediaStore(deps: StorageDeps): Pick<MediaServices, 'save' | 'open'> {
+export function createMediaStore(
+  deps: StorageDeps,
+): Pick<MediaServices, 'save' | 'open' | 'deliveryChecker'> {
   const pending = new Map<string, Promise<void>>()
   async function location(id: string): Promise<Location> {
     const loc = await deps.resolve(id)
@@ -218,57 +225,91 @@ export function createMediaStore(deps: StorageDeps): Pick<MediaServices, 'save' 
         url: `/api/media/${file}`,
       }
     },
-    async open(uid, { path, filename }, since, linkOnly, notAfter) {
-      if (
-        filename.startsWith('.') ||
-        filename.includes('..') ||
-        path !== `/home/agent/.openclaude/generated/${filename}` ||
-        (notAfter !== undefined && (!Number.isFinite(notAfter) || notAfter < since)) ||
-        !Number.isFinite(since)
-      )
-        throw new UnrecognizedMedia()
-      const type = classify(filename)
-      function checkSize(size: number) {
-        if (!Number.isSafeInteger(size) || size <= 0) throw new UnrecognizedMedia()
-        if (linkOnly || !type || size > mediaLimit(type.kind)) throw new LinkOnly()
+    open: (...args) => openArtifact({}, ...args),
+    deliveryChecker(uid) {
+      // Scope the owner lookup and remote directory listing to just this
+      // owner and this GET. Always reopen native bytes on a subsequent send.
+      const snapshot: Metadata = {}
+      return async (file) => {
+        if (!file.version) return 'changed'
+        let version: string | undefined
+        try {
+          await openArtifact(snapshot, uid, file, 0, true, undefined, (v) => {
+            version = v
+          })
+        } catch (error) {
+          if (!(error instanceof LinkOnly)) return 'missing'
+        }
+        return !version ? 'missing' : version !== file.version ? 'changed' : undefined
       }
-      const loc = await location(`c:${uid}`)
-      let expected: number | undefined
-      if (loc.kind === 'fail') {
-        const files = await deps.usage?.({ hostUuid: loc.hostUuid, remoteDir: loc.generated })
-        const file = files?.files.find((f) => f.name === filename)
-        if (
-          !file ||
-          !(file.mtimeMs >= since) ||
-          (notAfter !== undefined && file.mtimeMs > notAfter)
-        )
-          throw new Error('unverified output')
-        checkSize(file.size)
-        expected = file.size
-      }
-      const read = makeWechatOutboundMediaResolver({
-        resolveUserMediaDirs: async () => loc,
-        pullRemoteHostMedia: deps.pull,
-      })
-      const result = await read({
-        bindingUserId: uid,
-        part: {
-          type: type?.kind ?? 'file',
-          filename,
-          containerPath: path,
-          mimeType: type?.mimeType,
-        },
-        checkLocalSize: checkSize,
-        notBefore: since,
-        notAfter,
-      })
-      if (!type) throw new LinkOnly()
-      if (expected !== undefined && expected !== result.content.length)
-        throw new Error('remote file changed')
-      if (type.kind === 'image' && detectRasterImage(result.content)?.mimeType !== type.mimeType)
-        throw new UnrecognizedMedia()
-      if (type.kind === 'file' && result.kind !== 'file') throw new UnrecognizedMedia()
-      return { ...result, kind: type.kind, mimeType: type.mimeType }
     },
+  }
+  type Metadata = {
+    location?: Promise<Location>
+    usage?: ReturnType<NonNullable<StorageDeps['usage']>>
+  }
+  async function openArtifact(
+    snapshot: Metadata,
+    ...[uid, { path, filename, version }, since, linkOnly, notAfter, observed]: Parameters<
+      MediaServices['open']
+    >
+  ) {
+    if (
+      filename.startsWith('.') ||
+      filename.includes('..') ||
+      path !== `/home/agent/.openclaude/generated/${filename}` ||
+      (notAfter !== undefined && (!Number.isFinite(notAfter) || notAfter < since)) ||
+      !Number.isFinite(since)
+    )
+      throw new UnrecognizedMedia()
+    const type = classify(filename)
+    function checkSize(size: number) {
+      if (!Number.isSafeInteger(size) || size <= 0) throw new UnrecognizedMedia()
+      if (linkOnly || !type || size > mediaLimit(type.kind)) throw new LinkOnly()
+    }
+    const loc = await (snapshot.location ??= location(`c:${uid}`))
+    let expected: number | undefined
+    if (loc.kind === 'fail') {
+      // Remote usage is Unix milliseconds. Keep the first observation
+      // cutoff across retries: the container also checks its actual ctime.
+      const seen = version?.split(':')[2] ?? Date.now()
+      const files = await (snapshot.usage ??= deps.usage?.({
+        hostUuid: loc.hostUuid,
+        remoteDir: loc.generated,
+      }))
+      const file = files?.files.find((f) => f.name === filename)
+      if (!file || !(file.mtimeMs >= since) || (notAfter !== undefined && file.mtimeMs > notAfter))
+        throw new Error('unverified output')
+      if (!Number.isFinite(file.mtimeMs)) throw new UnrecognizedMedia()
+      observed?.([file.size, file.mtimeMs, seen].join(':'))
+      checkSize(file.size)
+      expected = file.size
+    }
+    const read = makeWechatOutboundMediaResolver({
+      resolveUserMediaDirs: async () => loc,
+      pullRemoteHostMedia: deps.pull,
+    })
+    const result = await read({
+      bindingUserId: uid,
+      part: {
+        type: type?.kind ?? 'file',
+        filename,
+        containerPath: path,
+        mimeType: type?.mimeType,
+      },
+      checkLocalSize(size, st) {
+        observed?.([size, st.mtimeMs, st.ctimeMs, st.ino].join(':'))
+        checkSize(size)
+      },
+      notBefore: since,
+      notAfter,
+    })
+    if (!type) throw new LinkOnly()
+    if (expected !== undefined && expected !== result.content.length)
+      throw new Error('remote file changed')
+    if (type.kind === 'image' && detectRasterImage(result.content)?.mimeType !== type.mimeType)
+      throw new UnrecognizedMedia()
+    if (type.kind === 'file' && result.kind !== 'file') throw new UnrecognizedMedia()
+    return { ...result, kind: type.kind, mimeType: type.mimeType }
   }
 }

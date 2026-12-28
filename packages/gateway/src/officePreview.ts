@@ -23,6 +23,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { createLimitRegistry, type LimitOnHit, type LimitTier } from "@openclaude/kernel";
+import { matchesDeliveryVersion } from "./files/chatDelivery.js";
 import { isPathWithinRoot } from "./files/pathAccess.js";
 const _lim = createLimitRegistry(), reg = (id: string, value: number, unit: string, rationale: string, tier: LimitTier = "L2_budget", onHit: LimitOnHit = "fail_loud") => (_lim.register({ id, domain: "gateway.office_preview", tier, unit, rationale, onHit, owner: "gateway-office", value }), _lim.resolve(id));
 
@@ -54,6 +55,7 @@ export type OfficePreviewErrorCode =
   | "SYMLINK_REJECTED"
   | "PATH_ESCAPE"
   | "FILE_NOT_FOUND"
+  | "CHAT_DELIVERY_CHANGED"
   | "FILE_TOO_LARGE"
   | "UNSUPPORTED_TYPE"
   | "RENDER_FAILED";
@@ -157,6 +159,7 @@ export type ExecFileLike = (
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export interface OfficePreviewOptions {
+  deliveryVersion?: string;
   /** 允许访问的根目录白名单(防路径越界)。 */
   allowedRoots: readonly string[];
   /** 服务私有磁盘缓存目录(默认 os.tmpdir()/oc-office-preview-cache,0700)。 */
@@ -330,6 +333,7 @@ function readAndSnapshotFromFd(
   expectedStat: Stats,
   maxBytes: number,
   snapshotDest?: string,
+  deliveryVersion?: string,
 ): { sha256: string; sizeBytes: number; mtimeMs: number } {
   let srcFd: number | null = null;
   let dstFd: number | null = null;
@@ -341,6 +345,9 @@ function readAndSnapshotFromFd(
     const st = fstatSync(srcFd);
     if (!st.isFile() || st.dev !== expectedStat.dev || st.ino !== expectedStat.ino) {
       throw new OfficePreviewError("SYMLINK_REJECTED", 403, "file changed or is not a regular file");
+    }
+    if (deliveryVersion && !matchesDeliveryVersion(st, deliveryVersion)) {
+      throw new OfficePreviewError("CHAT_DELIVERY_CHANGED", 409, "original changed");
     }
     if (st.size <= 0) {
       throw new OfficePreviewError("INVALID_PATH", 400, "office file is empty");
@@ -386,6 +393,9 @@ function readAndSnapshotFromFd(
           written += w;
         }
       }
+    }
+    if (deliveryVersion && !matchesDeliveryVersion(fstatSync(srcFd), deliveryVersion)) {
+      throw new OfficePreviewError("CHAT_DELIVERY_CHANGED", 409, "original changed");
     }
     if (totalRead <= 0) {
       throw new OfficePreviewError("INVALID_PATH", 400, "office file is empty");
@@ -456,12 +466,13 @@ export function snapshotSafeOfficeFile(
   allowedRoots: readonly string[],
   privateCacheRoot: string,
   maxFileBytes = MAX_OFFICE_PREVIEW_BYTES,
+  deliveryVersion?: string,
 ): VerifiedOfficeSnapshot {
   const { realPath, kind, leafStat } = validateSafePathAndStat(rawPath, allowedRoots);
   const snapshotsDir = ensurePrivateDir(path.join(privateCacheRoot, ".snapshots"));
   const ext = `.${kind}`;
   const snapshotPath = path.join(snapshotsDir, `snap-${randomBytes(12).toString("hex")}${ext}`);
-  const hashed = readAndSnapshotFromFd(realPath, leafStat, maxFileBytes, snapshotPath);
+  const hashed = readAndSnapshotFromFd(realPath, leafStat, maxFileBytes, snapshotPath, deliveryVersion);
   return {
     realPath,
     kind,
@@ -1053,10 +1064,10 @@ export async function previewOfficeFile(
     ((file, args, execOpts) => execFileAsync(file, [...args], { ...execOpts, encoding: "utf8" }));
 
   // 1) 从单一 O_NOFOLLOW fd 生成不可变只读快照并计算 sha256(B3)
-  const snap = snapshotSafeOfficeFile(filePath, opts.allowedRoots, cacheRoot, maxFileBytes);
+  const snap = snapshotSafeOfficeFile(filePath, opts.allowedRoots, cacheRoot, maxFileBytes, opts.deliveryVersion);
   try {
     const sidecar =
-      snap.kind === "pptx" ? readSidecarSlideNotesWithSig(snap.realPath) : { notes: [], sig: "" };
+      snap.kind === "pptx" && !opts.deliveryVersion ? readSidecarSlideNotesWithSig(snap.realPath) : { notes: [], sig: "" };
     const extraTag =
       snap.kind === "xlsx"
         ? `r${maxRowsPerSheet}`

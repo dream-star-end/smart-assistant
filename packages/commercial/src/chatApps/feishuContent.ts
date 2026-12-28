@@ -37,6 +37,22 @@ function postBody(data: Entry) {
   )
 }
 
+// Only visible, ordinary post links are material. Card actions, app deep
+// links and credential-bearing targets never become part of a prompt.
+function postLink(part: Entry) {
+  const label = text(part.text)
+  const href = part.href
+  if (typeof href !== 'string' || !/^https?:\/\//i.test(href) || /[\s\p{Cc}\p{Cf}\\]/u.test(href))
+    return label
+  try {
+    const url = new URL(href)
+    if (url.username || url.password) return label
+    return label && label.trim() !== href ? `${label}（${href}）` : href
+  } catch {
+    return label
+  }
+}
+
 function richText(
   kind: string,
   data: Entry,
@@ -54,7 +70,7 @@ function richText(
         for (const part of row) {
           if (!isRecord(part)) continue
           if (part.tag === 'text' || part.tag === 'md') line += text(part.text)
-          else if (part.tag === 'a') line += text(part.text) || text(part.href)
+          else if (part.tag === 'a') line += kind === 'post' ? postLink(part) : text(part.text)
           else if (kind === 'post' && (part.tag === 'img' || part.tag === 'media'))
             asset(part.tag, part, body.length + (body ? 1 : 0) + line.length)
         }

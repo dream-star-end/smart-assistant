@@ -48,6 +48,7 @@ import {
   type OfficePreviewRouteDeps,
 } from './officePreviewRoutes.js'
 import { HttpError } from './util.js'
+import { deliveryForwardQuery } from './chatDeliveryFiles.js'
 
 const CONTAINER_PAGE_TOKEN_RE = /^cph:([A-Za-z0-9_-]{16,96}):(\d+)$/
 
@@ -60,6 +61,8 @@ export type { CommercialOfficePreviewDeps }
  */
 function sanitizeExternalOfficeError(code: string, status: number): string {
   switch (code) {
+    case 'CHAT_DELIVERY_CHANGED':
+      return '原件已变化，请回原会话查看。'
     case 'INVALID_PATH':
     case 'INVALID_BODY':
       return 'valid file path is required'
@@ -181,7 +184,8 @@ export function buildContainerOfficePreviewDeps(
     previewImpl: async (userId, filePath, opts): Promise<OfficePreviewPayload> => {
       const uid = BigInt(userId)
       await ensureContainerReadyForHttp(uid, deps)
-      const params = new URLSearchParams({ path: filePath })
+      const delivery = await deliveryForwardQuery(filePath, String(uid), deps.readChatDelivery)
+      const params = delivery ?? new URLSearchParams({ path: filePath })
       if (opts.maxRowsPerSheet !== undefined) {
         params.set('maxRowsPerSheet', String(opts.maxRowsPerSheet))
       }
@@ -191,7 +195,7 @@ export function buildContainerOfficePreviewDeps(
           method: 'GET',
           pathAndQuery: `${INTERNAL_OFFICE_PREVIEW_PATH}?${params.toString()}`,
         })
-        if (resp.status === 404) {
+        if (resp.status === 404 && !delivery) {
           const rehydrator =
             deps.officePreviewRouteDeps?.coldFileRehydrator === undefined
               ? getDefaultColdVolumeFileRehydrator()
@@ -236,7 +240,7 @@ export function buildContainerOfficePreviewDeps(
         if (!parsed || !parsed.preview) {
           throw new HttpError(502, 'BAD_GATEWAY', 'invalid office preview payload from container')
         }
-        return parsed.preview
+        return delivery ? { ...parsed.preview, filePath } : parsed.preview
       } catch (err) {
         if (err instanceof ContainerInternalRequestError) {
           throw new HttpError(err.httpStatus, err.code, err.message)

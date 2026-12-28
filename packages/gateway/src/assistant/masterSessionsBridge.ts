@@ -22,6 +22,7 @@ import type { GatewayRouteBuilderHost as Gateway } from '../contracts/gatewayHos
 import { parseOriginWebchatSessionKey } from '../contracts/originWebchatSession.js'
 import type { OwnedSession } from '../routes/assistant.js'
 import type { V3WechatOutboundConfig } from '../v3WechatOutbound.js'
+import { chatNotificationText } from './chatNotificationText.js'
 import type { AssistantCallbackInbox } from './callbackInbox.js'
 import { AssistantError, sameAssistantUserId } from './operations.js'
 
@@ -59,13 +60,15 @@ export function formatAssistantConfirmationChatAppsText(input: {
   reason: string
 }): string {
   const code = deriveAssistantConfirmationShortCode(input.userId, input.confirmationId)
-  const goalPreview = (input.goal || '后台操作').replace(/\s+/g, ' ').trim().slice(0, 120)
-  const heading = '⚠️ 高风险操作确认'
-  const actionLine = `请回复「确认 ${code}」或「取消 ${code}」。`
-  return `${heading}（确认码 ${code}）\n事项：${goalPreview}\n说明：${input.reason}\n${actionLine}`.slice(
-    0,
-    MAX_CHAT_APPS_TEXT_LEN,
-  )
+  const goalPreview = chatNotificationText(input.goal || '', 120, true) || '后台操作'
+  const budget = input.confirmationKind === 'budget'
+  const heading = budget ? '💡 任务预算确认' : '⚠️ 高风险操作确认'
+  const reason = chatNotificationText(input.reason, 600) || '请先在从简原会话核对详情。'
+  const actionLine = budget
+    ? `请回复「确认 ${code}」按原方案执行、「轻量 ${code}」改用轻量方案，或「取消 ${code}」。`
+    : `请回复「确认 ${code}」或「取消 ${code}」。`
+  // Keep the allowed actions and full code even on the smallest channel.
+  return `${heading}（确认码 ${code}）\n事项：${goalPreview}\n说明：${reason}\n${actionLine}`
 }
 
 export function formatAssistantCallbackChatAppsText(input: {
@@ -73,14 +76,13 @@ export function formatAssistantCallbackChatAppsText(input: {
   output?: string
   error?: string
 }): string {
-  const goal = (input.goal || '后台任务').replace(/\s+/g, ' ').trim().slice(0, 100)
-  const err = typeof input.error === 'string' ? input.error.trim() : ''
-  const out = typeof input.output === 'string' ? input.output.trim() : ''
-  if (err) {
-    return `❌ 任务未完成：${goal}\n原因：${err.slice(0, 500)}`.slice(0, MAX_CHAT_APPS_TEXT_LEN)
+  const goal = chatNotificationText(input.goal || '', 100, true) || '后台任务'
+  if (typeof input.error === 'string' && input.error.trim()) {
+    const reason = chatNotificationText(input.error, 500) || '请在从简原会话查看详情。'
+    return `❌ 任务未完成：${goal}\n原因：${reason}`
   }
-  const summary = (out || '已处理完成，可前往网页端查看完整结果。').slice(0, 800)
-  return `✅ 任务已完成：${goal}\n${summary}`.slice(0, MAX_CHAT_APPS_TEXT_LEN)
+  const summary = chatNotificationText(typeof input.output === 'string' ? input.output : '', 800) || '已处理完成，可前往网页端查看完整结果。'
+  return `✅ 任务已完成：${goal}\n${summary}`
 }
 
 function clampOutboundId(raw: string): string {
@@ -232,15 +234,17 @@ export async function syncMasterChatAppsPrefs(
   return remote.ok && remote.data.ok === true
 }
 
-export async function pushMasterChatAppsNotification(
+export type MasterChatAppsOutcome = 'delivered' | 'quiet' | 'unavailable' | 'failed' | 'unknown' | 'duplicate'
+
+export async function pushMasterChatAppsOutcome(
   cfg: V3WechatOutboundConfig | null | undefined,
   input: MasterChatAppsPushInput,
   fetchImpl: typeof fetch = fetch,
-): Promise<boolean> {
-  if (!cfg) return false
+): Promise<MasterChatAppsOutcome> {
+  if (!cfg) return 'unavailable'
   const outboundId = clampOutboundId(input.outboundId)
-  const text = input.text.trim().slice(0, MAX_CHAT_APPS_TEXT_LEN)
-  if (!outboundId || !text) return false
+  const text = chatNotificationText(input.text, MAX_CHAT_APPS_TEXT_LEN)
+  if (!outboundId || !text) return 'failed'
   const remote = await callMasterAssistantSessions(
     cfg,
     {
@@ -252,7 +256,35 @@ export async function pushMasterChatAppsNotification(
     fetchImpl,
     MASTER_CHAT_APPS_TIMEOUT_MS,
   )
-  return remote.ok && remote.data.ok === true
+  // HTTP acceptance is not a platform receipt. A timeout can follow
+  // delivery, so neither an unknown result nor a quiet skip is retried.
+  if (!remote.ok) {
+    const status = remote.status ?? 0
+    return status >= 400 && status < 500 && status !== 408 ? 'failed' : 'unknown'
+  }
+  return chatAppsReceipt(remote.data)
+}
+
+// Legacy masters return only the count; reject contradictory or malformed
+// fields rather than tell a user that a notification reached a channel.
+function chatAppsReceipt({ ok, delivered, outcome }: Record<string, unknown>): MasterChatAppsOutcome {
+  if (ok !== true) return ok === false ? 'failed' : 'unknown'
+  if (typeof delivered !== 'number' || !Number.isSafeInteger(delivered) || delivered < 0) return 'unknown'
+  if (delivered > 0) return outcome === undefined || outcome === 'delivered' ? 'delivered' : 'unknown'
+  if (outcome === 'quiet' || outcome === 'unavailable' || outcome === 'duplicate' || outcome === 'failed') return outcome
+  return 'unknown'
+}
+
+export async function pushMasterChatAppsNotification(
+  cfg: V3WechatOutboundConfig | null | undefined,
+  input: MasterChatAppsPushInput,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  const outcome = await pushMasterChatAppsOutcome(cfg, input, fetchImpl).catch(() => 'unknown')
+  if (outcome === 'failed' || outcome === 'unknown' || outcome === 'unavailable') {
+    failureLog.warn('assistant_chat_push_unconfirmed', { kind: input.kind, outcome })
+  }
+  return outcome === 'delivered'
 }
 
 export interface MasterSessionsBridge {

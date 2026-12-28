@@ -10,6 +10,7 @@ import {
   formatDuration,
   isDeliverableAnswerPath,
   isPreviewPageUrl,
+  matchesOutputPath,
   outputKindOf,
   pickHero,
   turnIndexOf,
@@ -275,4 +276,12 @@ describe("幽灵路径与静态构建碎片过滤(OCV5-834)", () => {
     expect(out.links.map((l) => l.url)).toEqual(["http://127.0.0.1:5173/app"]);
     expect(turnTotalLineCounts(out.files)).toEqual({ added: 1, removed: 0, hasCounts: true });
   });
+});
+
+test("领取预览不按文件名后缀替换成普通产出", () => {
+  const path = `/home/agent/.openclaude/.chat-delivery/${"a".repeat(32)}/0/报告.pdf`;
+  expect(matchesOutputPath("报告.pdf", path)).toBe(false);
+  expect(matchesOutputPath(path, "报告.pdf")).toBe(false);
+  expect(matchesOutputPath(path, path)).toBe(true);
+  expect(matchesOutputPath("/workspace/项目/报告.pdf", "项目/报告.pdf")).toBe(true);
 });

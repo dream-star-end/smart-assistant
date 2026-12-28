@@ -34,6 +34,7 @@ import {
   type OfficePreviewOptions,
   type OfficePreviewResult,
 } from '../officePreview.js'
+import { chatDeliveryInput } from '../files/chatDelivery.js'
 import { isPathWithinRoot } from '../files/pathAccess.js'
 import {
   verifyInternalBridgeAuthDetailed,
@@ -70,6 +71,7 @@ export class ContainerOfficePreviewRegistry {
     cacheRoot: string
     pages: ReadonlyArray<{ index: number; imgPath: string }>
     now?: number
+    until?: number
   }): string {
     const now = input.now ?? Date.now()
     this.prune(now)
@@ -82,7 +84,7 @@ export class ContainerOfficePreviewRegistry {
       handle,
       cacheRoot: input.cacheRoot,
       pagesByIndex,
-      expiresAt: now + this.ttlMs,
+      expiresAt: Math.min(now + this.ttlMs, input.until ?? Number.POSITIVE_INFINITY),
     })
     while (this.entries.size > this.maxEntries) {
       const oldest = this.entries.keys().next().value
@@ -139,6 +141,8 @@ export interface InternalOfficePreviewDeps {
  */
 function sanitizeOfficePreviewExternalMessage(code: string): string {
   switch (code) {
+    case 'CHAT_DELIVERY_CHANGED':
+      return 'original changed'
     case 'INVALID_PATH':
       return 'valid absolute file path is required'
     case 'FILE_NOT_FOUND':
@@ -293,6 +297,12 @@ export async function handleInternalOfficePreview(
     return
   }
 
+  const delivery = chatDeliveryInput(filePath, url.searchParams)
+  if (delivery === null) {
+    sendPreviewError(res, 400, 'INVALID_PATH', 'bad delivery')
+    return
+  }
+  if (delivery) filePath = delivery.path
   if (!filePath || filePath.includes('\0') || !path.isAbsolute(filePath)) {
     sendPreviewError(res, 400, 'INVALID_PATH', 'valid absolute file path is required')
     return
@@ -311,6 +321,7 @@ export async function handleInternalOfficePreview(
     const result = await runPreview(filePath, {
       allowedRoots,
       cacheDir,
+      ...(delivery ? { deliveryVersion: delivery.version } : {}),
       ...(maxRowsPerSheet !== undefined ? { maxRowsPerSheet } : {}),
     })
 
@@ -318,6 +329,7 @@ export async function handleInternalOfficePreview(
       const containerHandle = registry.register({
         cacheRoot: cacheDir,
         pages: result.pages,
+        ...(delivery ? { until: delivery.until } : {}),
       })
       const sanitized: OfficePreviewResult = {
         ...result,

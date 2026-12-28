@@ -47,6 +47,7 @@ export type AssistantInboundOutcome =
 export interface AssistantChatBridge {
   setSyncEnabled: (uid: string, sync: boolean) => void
   invalidate: (uid: string) => void
+  readSync: (uid: string) => Promise<boolean | undefined>
   peekCache: (uid: string) => AssistantPrefsCacheEntry | undefined
   handleInbound: (input: ChatRequest) => Promise<AssistantInboundOutcome>
 }
@@ -131,6 +132,7 @@ function formatResolveError(status: number, data: unknown): string {
 }
 
 export function createAssistantChatBridge(deps: {
+  passiveRequest?: AssistantContainerRequestFn
   requestContainer: AssistantContainerRequestFn
   cacheTtlMs?: number
   now?: () => number
@@ -171,13 +173,16 @@ export function createAssistantChatBridge(deps: {
     return key ? cache.get(key) : undefined
   }
 
-  async function getSyncEnabled(uid: string): Promise<{ ok: boolean; sync: boolean }> {
+  async function getSyncEnabled(
+    uid: string,
+    request = deps.requestContainer,
+  ): Promise<{ ok: boolean; sync: boolean }> {
     const key = normalizeAssistantCanonicalUid(uid)
     if (!key) return { ok: false, sync: false }
     const hit = cache.get(key)
     if (hit && hit.exp > now()) return { ok: true, sync: hit.sync }
     try {
-      const resp = await deps.requestContainer({
+      const resp = await request({
         uid: key,
         method: 'GET',
         pathAndQuery: '/api/assistant/preferences',
@@ -192,6 +197,12 @@ export function createAssistantChatBridge(deps: {
       ) {
         return { ok: false, sync: false }
       }
+      // Do not let an in-flight preferences read undo a newer sync event.
+      const fresh = cache.get(key)
+      if (hit !== fresh)
+        return fresh && fresh.exp > now()
+          ? { ok: true, sync: fresh.sync }
+          : { ok: false, sync: false }
       const sync = parsed.preferences.chatAppsSyncEnabled
       putCache(key, {
         sync,
@@ -239,6 +250,7 @@ export function createAssistantChatBridge(deps: {
       if (typeof parsed.sessionId !== 'string' || !isAssistantPrimarySessionId(parsed.sessionId)) {
         return { ok: false }
       }
+      if (cache.get(key) !== hit && cache.get(key)?.sync !== true) return { ok: false }
       const title =
         typeof parsed.title === 'string' && parsed.title.trim() ? parsed.title.trim() : '个人助理'
       putCache(key, {
@@ -259,6 +271,7 @@ export function createAssistantChatBridge(deps: {
   ): Promise<AssistantInboundOutcome> {
     const key = normalizeAssistantCanonicalUid(input.uid)
     const prefs = await getSyncEnabled(key)
+    if (!prefs.ok) return { kind: 'reply', text: '暂时无法核对待确认事项，请稍后重新确认。' }
     let inflightResp: AssistantContainerReply | null = null
     try {
       inflightResp = await deps.requestContainer({
@@ -363,6 +376,13 @@ export function createAssistantChatBridge(deps: {
     }
   }
 
+  function unavailable(input: ChatRequest): AssistantInboundOutcome {
+    const action = input.onRouteUnavailable?.()
+      ? '已保留问题 5 分钟，回复“重试上条”即可重试。'
+      : '请稍后重新发送。'
+    return { kind: 'reply', text: `暂时无法确认当前助手，未发送给其他助手。${action}` }
+  }
+
   async function handleInbound(input: ChatRequest): Promise<AssistantInboundOutcome> {
     if (input.group) {
       return { kind: 'turn', request: input }
@@ -375,12 +395,13 @@ export function createAssistantChatBridge(deps: {
       return handleQuickConfirmation(input, cmd)
     }
     const prefs = await getSyncEnabled(input.uid)
+    if (!prefs.ok) return unavailable(input)
     if (!prefs.sync) {
       return { kind: 'turn', request: input }
     }
     const primary = await resolvePrimarySession(input.uid)
     if (!primary.ok) {
-      return { kind: 'reply', text: '暂时无法打开个人助理会话，请稍后重试。' }
+      return unavailable(input)
     }
     return {
       kind: 'turn',
@@ -397,6 +418,11 @@ export function createAssistantChatBridge(deps: {
     setSyncEnabled,
     invalidate,
     peekCache,
+    readSync: async (uid) => {
+      if (!deps.passiveRequest) return
+      const result = await getSyncEnabled(uid, deps.passiveRequest)
+      return result.ok ? result.sync : undefined
+    },
     handleInbound,
   }
 }

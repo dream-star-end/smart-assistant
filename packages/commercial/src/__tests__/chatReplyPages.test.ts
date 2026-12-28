@@ -12,7 +12,7 @@ import { extractArtifacts, sendArtifacts } from '../chatApps/sendMedia.js'
 const caps = { wechat: 1000, qq: 1000, dingtalk: 1000, wecom: 5000, feishu: 4000 }
 const signal = new AbortController().signal
 const current = async () => true
-const advance = '\n\n（回复“继续”查看后文）'
+const advance = '\n\n（回复“继续阅读”查看后文）'
 const receipt = `https://example.invalid/?delivery=${'d'.repeat(32)}`
 const noop = async () => {}
 const original: Incoming = { sender: 'owner', id: 'incoming', text: '问题', reply: noop }

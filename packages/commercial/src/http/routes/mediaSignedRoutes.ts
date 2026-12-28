@@ -15,6 +15,7 @@ import {
 } from "../../inbox/assets.js";
 import { getBearerToken, getSessionCookieToken } from "../authHelpers.js";
 import type { CapturedResponse } from "../bufferingResponseSink.js";
+import { deliveryForwardPath } from "../chatDeliveryFiles.js";
 import { containerFileProxy } from "../containerFileProxy.js";
 import {
   buildOpaqueInboxAssetUrl,
@@ -549,7 +550,10 @@ export async function serveMediaSigned(
     return;
   }
 
-  const forwardPath = resolveContainerForwardPath(mediaKind, decodedPath);
+  const deliveryPath = mediaKind === "file"
+    ? await deliveryForwardPath(decodedPath, sub, deps.readChatDelivery)
+    : undefined;
+  const forwardPath = deliveryPath ?? resolveContainerForwardPath(mediaKind, decodedPath);
   const parsedWidth = parseThumbnailWidth(url.searchParams.get("w"));
   if (parsedWidth.kind === "invalid") {
     throw new HttpError(400, "BAD_REQUEST", "signed URL: bad-w");
@@ -574,7 +578,7 @@ export async function serveMediaSigned(
 
   const runProxy = makeContainerMediaProxyRunner(req, ctx, deps, forwardPath, sub);
   const cacheControlOverride = (upstreamStatus: number): string | null =>
-    upstreamStatus === 200 || upstreamStatus === 206 ? (computePrivateCacheControl(expMs) ?? null) : null;
+    !deliveryPath && (upstreamStatus === 200 || upstreamStatus === 206) ? (computePrivateCacheControl(expMs) ?? null) : null;
 
   if (thumbWidth != null && thumbCacheKey != null && deps.thumbnailCache) {
     await renderAndSendThumbnailMiss(res, ctx, deps, {

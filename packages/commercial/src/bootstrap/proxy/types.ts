@@ -125,7 +125,7 @@ export interface InternalProxyBootstrapDeps {
   chatAppsAssistantRef?: {
     current: {
       syncPrefs: (uid: string, chatAppsSyncEnabled: boolean) => void | Promise<void>;
-      sendPush: (uid: string, outboundId: string, text: string) => Promise<number>;
+      sendPush: (uid: string, outboundId: string, text: string) => Promise<number | import("../../chatApps/notifications.js").ChatPushReceipt>;
     } | null;
   };
   getModelAuthoritySigner: () => AuthoritySigner | undefined;
