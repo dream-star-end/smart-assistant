@@ -462,6 +462,72 @@ export function toolStillRunning(message: ChatMessage): boolean {
   return message.role === "tool" && !message._completed && !message.error && !message._isError;
 }
 
+function toolCompletedEnd(message: ChatMessage): number | null {
+  if (message.role !== "tool" || !message._completed) return null;
+  const ts = typeof message.ts === "number" && Number.isFinite(message.ts) && message.ts > 0 ? message.ts : null;
+  if (typeof message.completedAt === "number" && Number.isFinite(message.completedAt) && message.completedAt > 0) {
+    if (ts !== null && message.completedAt < ts) return null;
+    return message.completedAt;
+  }
+  if (
+    ts !== null &&
+    typeof message.durationMs === "number" &&
+    Number.isFinite(message.durationMs) &&
+    message.durationMs >= 0
+  ) {
+    return ts + message.durationMs;
+  }
+  return null;
+}
+
+/**
+ * 界定当前活跃执行波次的起始下标：
+ * 1. 出现在更晚的 thinking / plan / assistant 之前的工具已被后续模型步骤取代；
+ * 2. 同一连续工具段内，若某工具在更早已完成工具的结束时刻之后才启动，说明已跨入新一轮串行工具波次；
+ *    缺失 completedAt/durationMs 时保守不切分，绝不误伤同批并发里「快工具先完、慢工具仍在跑」的场景。
+ */
+export function activeToolWaveStart(messages: readonly ChatMessage[]): number {
+  let waveStart = 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const role = messages[i]!.role;
+    if (role === "thinking" || role === "plan" || role === "assistant") {
+      waveStart = i + 1;
+      break;
+    }
+  }
+  let latestCompletedEnd: number | null = null;
+  for (let i = waveStart; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (message.role !== "tool") continue;
+    const ts = message.ts;
+    if (
+      latestCompletedEnd !== null &&
+      typeof ts === "number" &&
+      Number.isFinite(ts) &&
+      ts > latestCompletedEnd
+    ) {
+      waveStart = i;
+      latestCompletedEnd = null;
+    }
+    const end = toolCompletedEnd(message);
+    if (end !== null) {
+      latestCompletedEnd = latestCompletedEnd === null ? end : Math.max(latestCompletedEnd, end);
+    }
+  }
+  return waveStart;
+}
+
+/** 仅返回当前活跃执行波次内真正在运行的工具，避免历史悬空幽灵工具劫持标题或计时器。 */
+export function activeRunningTools(messages: readonly ChatMessage[]): ChatMessage[] {
+  const start = activeToolWaveStart(messages);
+  const running: ChatMessage[] = [];
+  for (let i = start; i < messages.length; i += 1) {
+    const message = messages[i]!;
+    if (toolStillRunning(message)) running.push(message);
+  }
+  return running;
+}
+
 function skipHeadSpace(command: string, index: number): number {
   while (index < command.length && /[\t \n]/.test(command[index] ?? "")) index += 1;
   return index;

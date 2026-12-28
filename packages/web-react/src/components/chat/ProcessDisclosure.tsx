@@ -20,6 +20,8 @@ import { computeStepTimings, stepTimingsSignature } from "../../lib/chat/stepTim
 import { groupDigits } from "../../lib/utils";
 import {
   StepTimingContext,
+  activeRunningTools,
+  activeToolWaveStart,
   countLabel,
   delegateTitle,
   keepDistinctActivity,
@@ -40,7 +42,7 @@ export function preloadPhaseTimelineSummary(): Promise<void> {
 
 function stepLiveStatus(messages: readonly ChatMessage[]): ProcessLiveStatus {
   const work = messages.filter((message) => message.role !== "assistant" && message.role !== "user");
-  const runningTool = [...work].reverse().find(toolStillRunning);
+  const runningTool = activeRunningTools(messages).at(-1);
   const latest = runningTool ?? work.at(-1);
   if (!latest) return { text: "", pending: false };
   if (latest.role === "thinking") return { text: "正在思考", pending: true };
@@ -104,11 +106,10 @@ function useNowTicker(enabled: boolean): number {
   return now;
 }
 
-/** 当前段里仍在运行的工具中最早的开始时刻(行的 ts = 工具调用到达浏览器的时刻)。不早于本轮起点。 */
+/** 当前活跃波次里仍在运行的工具中最早的开始时刻(行的 ts = 工具调用到达浏览器的时刻)。不早于本轮起点。 */
 function earliestRunningSince(messages: readonly ChatMessage[], turnStartedAt: number | null | undefined): number | null {
   let since: number | null = null;
-  for (const message of messages) {
-    if (!toolStillRunning(message)) continue;
+  for (const message of activeRunningTools(messages)) {
     const ts = message.ts;
     if (typeof ts !== "number" || !Number.isFinite(ts) || ts <= 0) continue;
     if (typeof turnStartedAt === "number" && Number.isFinite(turnStartedAt) && ts < turnStartedAt) continue;
@@ -120,10 +121,12 @@ function earliestRunningSince(messages: readonly ChatMessage[], turnStartedAt: n
 /** A completed tool's result is the wait boundary, not a later heartbeat.
  * Do not infer a wait while another tool/thinking/delegate row is active. */
 function completedToolsSince(messages: readonly ChatMessage[]): number | null {
-  if (messages.at(-1)?.role !== "tool" || messages.some((message) =>
-    (message.role !== "tool" && message.role !== "thinking") || toolStillRunning(message))) return null;
+  if (messages.at(-1)?.role !== "tool") return null;
+  if (messages.some((message) => message.role !== "tool" && message.role !== "thinking")) return null;
+  const wave = messages.slice(activeToolWaveStart(messages));
+  if (wave.length === 0 || wave.some(toolStillRunning)) return null;
   let latest: number | null = null;
-  for (const message of messages) {
+  for (const message of wave) {
     if (message.role !== "tool") continue;
     if (message._liveUnit || !Number.isFinite(message.ts) || message.ts <= 0) return null;
     const end = message.completedAt ?? (typeof message.durationMs === "number" && Number.isFinite(message.durationMs) && message.durationMs >= 0

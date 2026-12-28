@@ -43,8 +43,9 @@ import {
   DEFAULT_PHANTOM_SIGNALS, ZERO_RAW_USAGE, applyPresentationItemEvent, applyTextDeltaEvent,
   applyToolCallObservedStarted, applyUsageSecurityEvent, clonePartialSnapshotFromState,
   completeAdapterToolResult, createAdapterTurnStreamState, formatOrthogonalCapsuleToken,
-  parseOrthogonalResumeToken, rawUsageFromCounters, resolveAdapterSupportsVision,
-  settleTurnWithReceipt, type ParsedOrthogonalResumeToken, type RawUsageCounters,
+  markAdapterToolExecuting, parseOrthogonalResumeToken, rawUsageFromCounters,
+  resolveAdapterSupportsVision, settleTurnWithReceipt,
+  type ParsedOrthogonalResumeToken, type RawUsageCounters,
 } from './remoteAdapterHelpers.js'
 import { createRemoteSwarmBoardBridge, resolveActiveRemoteSwarmTarget } from './remoteSwarmBridge.js'
 import { createRemoteTurnSignals, observeRemoteModelProgress } from './remoteTurnSignals.js'
@@ -339,6 +340,7 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
         state,
         params: turnParams,
         creditGuard,
+        nextOrdinal,
         commitSwarmBoard: (phase) =>
           swarmBridge.commitTerminal(phase, { emitEvent: true, readDisk: true }),
         emitBilling: (event) => {
@@ -452,6 +454,10 @@ export class RemoteEngineAdapter extends EventEmitter implements EngineAdapter {
                 nextOrdinal,
                 onEvent: emitEvent,
               })
+            },
+            onToolExecuting: ({ callId }) => {
+              touchActivity()
+              markAdapterToolExecuting(state, callId)
             },
             onToolExecuted: ({
               callId,

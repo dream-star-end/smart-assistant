@@ -651,11 +651,17 @@ test('worktree npm hooks: one cold pass, late sibling reuse, real CLI and change
     { cwd, env: { ...env, ...extra }, encoding: 'utf8' })
   try {
     const put = project(donor.dir)
+    const rootScripts = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')).scripts
+    assert.equal(
+      rootScripts.typecheck,
+      'NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4608" tsc --build && NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--max-old-space-size=4608" npm run typecheck --workspace packages/web-react',
+    )
     const scripts = JSON.parse(readFileSync(path.join(root, web, 'package.json'), 'utf8')).scripts
-    assert.equal(scripts.typecheck, 'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" tsc -b')
+    assert.equal(scripts.typecheck, 'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4608}" tsc -b')
+    assert.equal(scripts.bundle, 'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4608}" vite build')
     assert.equal(
       scripts.build,
-      'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" tsc -b && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4096}" vite build',
+      'NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4608}" tsc -b && NODE_OPTIONS="${NODE_OPTIONS:---max-old-space-size=4608}" vite build',
     )
     put(web + '/package.json', { name: '@openclaude/web-react', scripts })
     put(web + '/tsconfig.json', { compilerOptions: { noEmit: true, incremental: true,
@@ -981,9 +987,246 @@ test('root delta: type changes cross references, bad consumers never install, ex
     assert.notDeepEqual(readFileSync(path.join(b, 'packages/client/dist-types/src/consumer.d.ts.map')),
       readFileSync(path.join(c, 'packages/client/dist-types/src/consumer.d.ts.map')))
     for (const pkg of ['protocol', 'client']) rmSync(path.join(b, 'packages', pkg, 'dist-types'), { recursive: true })
-    writeFileSync(path.join(b, 'packages/client/src/new.ts'), 'export const added = 1\n')
+    // Direct checkout restore still requires exact match; warm-root rechecks isolated new modules incrementally.
+    const addedMod = 'packages/protocol/src/extra.ts'
+    writeFileSync(path.join(b, addedMod), 'export interface Extra { readonly tag: string }\nexport const extraTag = (): Extra => ({ tag: "v5" })\n')
+    assert.match(run(b, 'restore').stdout, /cold: input changed/)
+    assert.match(warm(b), /rechecked root delta: 1 source/)
+    writeFileSync(path.join(c, consumer), readFileSync(path.join(b, consumer)))
+    writeFileSync(path.join(c, addedMod), readFileSync(path.join(b, addedMod)))
+    for (const pkg of ['protocol', 'client']) rmSync(path.join(c, 'packages', pkg, 'dist-types'), { recursive: true, force: true })
+    const coldAdded = spawnSync(process.execPath, [tsc, '-b', '--force'], { cwd: c, env, encoding: 'utf8' })
+    assert.equal(coldAdded.status, 0, coldAdded.stdout + coldAdded.stderr)
+    for (const name of ['protocol/index', 'protocol/extra', 'client/consumer', 'client/index', 'client/unchanged']) {
+      for (const suffix of ['.d.ts', '.d.ts.map']) {
+        const f = 'packages/' + name.replace('/', '/dist-types/src/') + suffix
+        assert.deepEqual(readFileSync(path.join(b, f)), readFileSync(path.join(c, f)), f)
+      }
+    }
+    const afterAddedSlot = readFileSync(slot)
+    // Erroneous new isolated or ambient module must never install outputs or overwrite the published snapshot.
+    for (const badBody of [
+      'export const broken: number = "not-a-number"\n',
+      'export {}; declare global { const brokenGlobal: UnknownAmbientType }\n',
+    ]) {
+      for (const pkg of ['protocol', 'client']) rmSync(path.join(b, 'packages', pkg, 'dist-types'), { recursive: true, force: true })
+      writeFileSync(path.join(b, 'packages/client/src/badNew.ts'), badBody)
+      const badRun = run(b)
+      assert.notEqual(badRun.status, 0)
+      assert.match(badRun.stdout + badRun.stderr, /TS2322|TS2304/)
+      for (const pkg of ['protocol', 'client']) assert.equal(existsSync(path.join(b, 'packages', pkg, 'dist-types')), false)
+      assert.deepEqual(readFileSync(slot), afterAddedSlot)
+      rmSync(path.join(b, 'packages/client/src/badNew.ts'))
+    }
+    // Valid non-isolated / ambient new file refuses delta reuse and falls back to cold compile.
+    writeFileSync(path.join(b, 'packages/client/src/ambient.ts'), 'declare const globalFlag: boolean\n')
     assert.doesNotMatch(warm(b), /delta:|verified private/)
   } finally {
+    rmSync(home, { recursive: true, force: true })
+    donor.cleanup()
+  }
+})
+
+test('v5-worktree-tsc.cjs injects 4608 MiB default heap when unset and preserves explicit heap limits', () => {
+  const tree = mkdtempSync(path.join(tmpdir(), 'v5-tsc-heap-'))
+  try {
+    const launcher = path.join(tree, 'node_modules/.bin/tsc')
+    const seed = path.join(tree, 'scripts/lib/build-v5-worktree-tsc-seed.mjs')
+    const realTsc = path.join(tree, 'node_modules/typescript/bin/tsc')
+    for (const f of [launcher, seed, realTsc]) mkdirSync(path.dirname(f), { recursive: true })
+    writeFileSync(launcher, readFileSync(path.join(root, 'scripts/lib/v5-worktree-tsc.cjs')))
+    chmodSync(launcher, 0o755)
+    writeFileSync(seed, "import v8 from 'node:v8'; console.log('seed:' + Math.floor(v8.getHeapStatistics().heap_size_limit / 1048576))\n")
+    writeFileSync(realTsc, "console.log('tsc:' + Math.floor(require('node:v8').getHeapStatistics().heap_size_limit / 1048576) + ':' + process.argv.slice(2).join(','))\n")
+
+    const baseEnv: NodeJS.ProcessEnv = { ...process.env, CI: '', GITHUB_ACTIONS: '', OC_V5_WORKTREE_AUTO_ROOT: '1' }
+    delete baseEnv.NODE_OPTIONS
+
+    const parseLimits = (out: string) =>
+      out.trim().split('\n').filter(Boolean).map(line => {
+        const [tag, mib, rest] = line.split(':')
+        return { tag, mib: Number(mib), rest }
+      })
+
+    // 1. No NODE_OPTIONS / no execArgv -> both warm-root and tsc run with 4608 MiB.
+    const rootDefault = spawnSync(launcher, ['-b'], { cwd: tree, env: baseEnv, encoding: 'utf8' })
+    assert.equal(rootDefault.status, 0, rootDefault.stderr)
+    const rootLimits = parseLimits(rootDefault.stdout)
+    assert.equal(rootLimits.length, 2, rootDefault.stdout)
+    assert.equal(rootLimits[0]?.tag, 'seed')
+    assert.equal(rootLimits[1]?.tag, 'tsc')
+    assert.equal(rootLimits[1]?.rest, '-b')
+    for (const item of rootLimits) {
+      assert.ok(item.mib >= 4608 && item.mib <= 4736, `expected ~4608 MiB, got ${item.mib}`)
+    }
+
+    // Single-package tsc -b without NODE_OPTIONS also gets 4608 MiB without running warm-root.
+    const pkgDefault = spawnSync(launcher, ['-b', 'packages/protocol'], { cwd: tree, env: baseEnv, encoding: 'utf8' })
+    assert.equal(pkgDefault.status, 0, pkgDefault.stderr)
+    const pkgLimits = parseLimits(pkgDefault.stdout)
+    assert.equal(pkgLimits.length, 1, pkgDefault.stdout)
+    assert.equal(pkgLimits[0]?.tag, 'tsc')
+    assert.equal(pkgLimits[0]?.rest, '-b,packages/protocol')
+    assert.ok(pkgLimits[0]!.mib >= 4608 && pkgLimits[0]!.mib <= 4736, `expected ~4608 MiB, got ${pkgLimits[0]?.mib}`)
+
+    // 2. Explicit NODE_OPTIONS=--max-old-space-size=2048 must never be overridden.
+    const explicitEnv = spawnSync(launcher, ['-b'], {
+      cwd: tree,
+      env: { ...baseEnv, NODE_OPTIONS: '--max-old-space-size=2048' },
+      encoding: 'utf8',
+    })
+    assert.equal(explicitEnv.status, 0, explicitEnv.stderr)
+    const envLimits = parseLimits(explicitEnv.stdout)
+    assert.equal(envLimits.length, 2, explicitEnv.stdout)
+    for (const item of envLimits) {
+      assert.ok(item.mib >= 2048 && item.mib <= 2176, `expected ~2048 MiB, got ${item.mib}`)
+    }
+
+    // 3. Explicit underscore variant NODE_OPTIONS=--max_old_space_size=1536 is also respected.
+    const underscoreEnv = spawnSync(launcher, ['-b'], {
+      cwd: tree,
+      env: { ...baseEnv, NODE_OPTIONS: '--max_old_space_size=1536' },
+      encoding: 'utf8',
+    })
+    assert.equal(underscoreEnv.status, 0, underscoreEnv.stderr)
+    for (const item of parseLimits(underscoreEnv.stdout)) {
+      assert.ok(item.mib >= 1536 && item.mib <= 1664, `expected ~1536 MiB, got ${item.mib}`)
+    }
+
+    // 4. Explicit process.execArgv (--max-old-space-size=2048) without NODE_OPTIONS is respected by both.
+    const explicitArgv = spawnSync(process.execPath, ['--max-old-space-size=2048', launcher, '-b'], {
+      cwd: tree,
+      env: baseEnv,
+      encoding: 'utf8',
+    })
+    assert.equal(explicitArgv.status, 0, explicitArgv.stderr)
+    const argvLimits = parseLimits(explicitArgv.stdout)
+    assert.equal(argvLimits.length, 2, explicitArgv.stdout)
+    for (const item of argvLimits) {
+      assert.ok(item.mib >= 2048 && item.mib <= 2176, `expected ~2048 MiB, got ${item.mib}`)
+    }
+  } finally {
+    rmSync(tree, { recursive: true, force: true })
+  }
+})
+
+test('--heal repairs a hand-made worktree (package node_modules, .bin/tsc wrapper, stamp, tsc seed) and validates --chown', () => {
+  const donor = fakeDonor()
+  const home = mkdtempSync(path.join(tmpdir(), 'v5-wt-heal-manual-'))
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    HOME: home,
+    CI: '',
+    GITHUB_ACTIONS: '',
+    OC_V5_CANONICAL: donor.dir,
+    OC_V5_WORKTREE_BASE_DIR: home,
+    OC_V5_WORKTREE_AUTO_ROOT: '1',
+  }
+  try {
+    const put = project(donor.dir)
+    const donorTsc = path.join(donor.dir, 'node_modules/typescript/bin/tsc')
+    rmSync(donorTsc)
+    symlinkSync(realpathSync(tsc), donorTsc)
+    put('packages/web-react/package.json', { name: '@openclaude/web-react', private: true })
+    for (const file of ['lib/build-v5-worktree-tsc-seed.mjs', 'lib/v5-worktree-tsc.cjs']) {
+      put('scripts/' + file, readFileSync(path.join(root, 'scripts', file), 'utf8'))
+    }
+    execFileSync('git', ['add', 'packages/web-react', 'scripts'], { cwd: donor.dir })
+    execFileSync('git', ['commit', '-m', 'manual-heal-fixture'], { cwd: donor.dir })
+    // Package-level dependency in donor (gitignored) such as @openuidev under packages/web-react/node_modules.
+    put('packages/web-react/node_modules/@openuidev/react-lang/package.json', {
+      name: '@openuidev/react-lang',
+      version: '1.3.1',
+    })
+
+    // Seed the private tsc cache from a normal producer tree first.
+    const seeded = sh(['seedsrc', 'HEAD'], env)
+    assert.equal(seeded.status, 0, seeded.stdout + seeded.stderr)
+    const producer = path.join(home, 'openclaude-v5-seedsrc')
+    const pub = spawnSync(process.execPath, [seedScript, 'publish'], { cwd: producer, env, encoding: 'utf8' })
+    assert.equal(pub.status, 0, pub.stdout + pub.stderr)
+
+    // Hand-create a worktree with raw `git worktree add`, donor-symlinked .bin, partial web node_modules, and no stamp.
+    const manual = path.join(home, 'wt-handmade')
+    execFileSync('git', ['-C', donor.dir, 'worktree', 'add', '-b', 'feat/handmade', manual, 'HEAD'])
+    mkdirSync(path.join(manual, 'node_modules'), { recursive: true })
+    symlinkSync(path.join(donor.dir, 'node_modules/.bin'), path.join(manual, 'node_modules/.bin'))
+    symlinkSync(path.join(donor.dir, 'node_modules/typescript'), path.join(manual, 'node_modules/typescript'))
+    mkdirSync(path.join(manual, 'packages/web-react/node_modules/existing-local'), { recursive: true })
+    writeFileSync(path.join(manual, 'packages/web-react/node_modules/existing-local/package.json'), '{"name":"existing-local"}')
+    assert.equal(existsSync(path.join(manual, '.v5-worktree-cache.json')), false)
+    assert.ok(lstatSync(path.join(manual, 'node_modules/.bin')).isSymbolicLink())
+
+    // --chown validation rejects missing, malformed, non-numeric or wrong-mode invocations.
+    for (const badArgs of [
+      ['--chown'],
+      ['--chown', '', 'x'],
+      ['--chown', '1000', 'x'],
+      ['--chown', '1000:', 'x'],
+      ['--chown', ':1000', 'x'],
+      ['--chown', 'agent:agent', 'x'],
+      ['--chown', '-1:1000', 'x'],
+      ['--report', '--chown', '1000:1000'],
+      ['--self-check', manual, '--chown', '1000:1000'],
+      ['--gc-stale', '--chown', '1000:1000'],
+    ]) {
+      const rejected = sh(badArgs, env)
+      assert.equal(rejected.status, 2, `expected exit 2 for ${JSON.stringify(badArgs)}: ${rejected.stdout}${rejected.stderr}`)
+    }
+
+    const selfOwner = `${process.getuid!()}:${process.getgid!()}`
+    const healed = sh(['--heal', manual, '--chown', selfOwner], env)
+    assert.equal(healed.status, 0, healed.stdout + healed.stderr)
+    assert.match(healed.stdout, /补写 \.v5-worktree-cache\.json/)
+    assert.match(healed.stdout, /verified private seed: 2 packages/)
+    assert.match(healed.stdout, new RegExp(`已归属 worktree → ${selfOwner}`))
+
+    // 1. Package-level node_modules supplemented without clobbering existing entries.
+    const webNm = path.join(manual, 'packages/web-react/node_modules')
+    assert.ok(lstatSync(webNm).isDirectory() && !lstatSync(webNm).isSymbolicLink())
+    assert.equal(
+      realpathSync(path.join(webNm, '@openuidev')),
+      realpathSync(path.join(donor.dir, 'packages/web-react/node_modules/@openuidev')),
+    )
+    assert.ok(existsSync(path.join(webNm, 'existing-local/package.json')))
+
+    // 2. Donor .bin symlink was split and v5-worktree-tsc.cjs installed, leaving donor .bin untouched.
+    assert.ok(lstatSync(path.join(manual, 'node_modules/.bin')).isDirectory())
+    assert.ok(!lstatSync(path.join(manual, 'node_modules/.bin')).isSymbolicLink())
+    assert.ok(lstatSync(path.join(manual, 'node_modules/.bin/tsc')).isFile())
+    assert.equal(
+      readFileSync(path.join(manual, 'node_modules/.bin/tsc'), 'utf8'),
+      readFileSync(path.join(root, 'scripts/lib/v5-worktree-tsc.cjs'), 'utf8'),
+    )
+    assert.equal(
+      realpathSync(path.join(manual, 'node_modules/.bin/tsx')),
+      realpathSync(path.join(donor.dir, 'node_modules/.bin/tsx')),
+    )
+    assert.ok(lstatSync(path.join(donor.dir, 'node_modules/.bin/tsc')).isSymbolicLink())
+
+    // 3. Stamp and dist-types restored.
+    const stamp = JSON.parse(readFileSync(path.join(manual, '.v5-worktree-cache.json'), 'utf8'))
+    assert.equal(stamp.fresh, 0)
+    assert.equal(stamp.method, 'symlink')
+    assert.equal(stamp.donor, donor.dir)
+    assert.match(stamp.head, /^[0-9a-f]{40}$/)
+    assert.ok(existsSync(path.join(manual, 'packages/protocol/dist-types/src/index.d.ts')))
+
+    // 4. Non-donor custom .bin must NOT be overwritten on --heal.
+    const customBin = path.join(home, 'custom-bin')
+    mkdirSync(customBin, { recursive: true })
+    symlinkSync(realpathSync(tsc), path.join(customBin, 'tsc'))
+    symlinkSync(realpathSync(path.join(donor.dir, 'node_modules/.bin/tsx')), path.join(customBin, 'tsx'))
+    rmSync(path.join(manual, 'node_modules/.bin'), { recursive: true, force: true })
+    symlinkSync(customBin, path.join(manual, 'node_modules/.bin'))
+    const reHeal = sh(['--heal', manual], env)
+    assert.equal(reHeal.status, 0, reHeal.stdout + reHeal.stderr)
+    assert.ok(lstatSync(path.join(manual, 'node_modules/.bin')).isSymbolicLink())
+    assert.equal(readlinkSync(path.join(manual, 'node_modules/.bin')), customBin)
+  } finally {
+    for (const dir of ['openclaude-v5-seedsrc', 'wt-handmade']) {
+      spawnSync('git', ['-C', donor.dir, 'worktree', 'remove', '--force', path.join(home, dir)], { encoding: 'utf8' })
+    }
     rmSync(home, { recursive: true, force: true })
     donor.cleanup()
   }
