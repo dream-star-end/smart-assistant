@@ -1,25 +1,25 @@
 /**
  * Cron onDeliver 瀑布。从 Gateway.start 抽出以便单测,行为与 server.ts 接线必须一致。
  *
- * 2026-08 行为变化:UI 默认 deliver='webchat' 现视为**显式选择**,不再被 QQ/微信抢先接管。
- * 理由:用户在管理中心选「网页对话」是明确意图;有在线 webchat 客户端就应先落到网页。
- * 显式通道**未注册**才回落自动瀑布(QQ → 微信 → lastActive → 广播 → 站内信)。
- * 已注册 adapter 一旦被调用后抛错(=已尝试发送但失败)照旧上抛,保留 cron outbox
- * 以同一 deliveryId 重试,不回落、不改走站内信。
- *
- * heartbeat 语义凌驾(2026-08-28):job.heartbeat === true 时跳过一切 webchat 会话注入
- * (tryLastActiveWebchat / broadcastWebchat),即使 deliver='webchat'。真有事项走既有
- * 自动瀑布的非 webchat 部分(QQ/微信仍仅用户任务;heartbeat 落到 lastActive 非 webchat
- * adapter 或站内信)。非 heartbeat 行为不变(webchat 显式置顶仍生效)。
+ * 投递规则(OCV5-1728 修订):
+ *   - 显式非 webchat 通道(如 telegram 等已注册 adapter)置顶且独占;未注册才回落自动瀑布。
+ *   - 默认/网页通道 deliver='webchat'(非 heartbeat)下,QQ 定时提醒由 Master 按用户显式开关
+ *     (个人版 qqReminders / 共享版 qq_proactive_push)门控,不再被在线网页连接短路:
+ *     先尝试 QQ 主动推送(retryable 失败上抛留 outbox 重试,未开启/离线返回 fallback 零外发),
+ *     再向真正在线的浏览器 webchat 投递(通过 isSocketBrowserActive 过滤 container-link 已断开 peer,
+ *     且广播按物理 socket 去重);任一送达即结束,不再落微信或站内信。
+ *   - heartbeat 语义凌驾(2026-08-28):job.heartbeat === true 时跳过一切 webchat 注入,且
+ *     isUserInitiatedCronJob=false 不触 QQ/微信,落到 lastActive 非 webchat adapter 或站内信。
  *
  * 不变式:
  *   - QQ/微信/已注册 adapter 的 retryable 失败仍上抛,保留 cron outbox(同 deliveryId 重试);
  *   - 微信会话过期 fallback 标注文本;
- *   - 任一通道送达成功不再兜底(don't double-notify);
+ *   - QQ 或在线 webchat 任一送达后不再兜底站内信(don't double-notify inbox);
  *   - buildOut 带 cronJob 元数据;广播路径内联 ts,不走 deliver()(其只作用单 peerKey);
  *   - deliver='local' 的任务不进本函数(cron.ts 短路);状态变更通知会以 deliver:'webchat' 借道。
  */
 
+import { isSocketBrowserActive } from './askUserDisconnectedDetach.js'
 import {
   cronDeliveryId,
   deliverCronViaAdapter,
@@ -88,15 +88,31 @@ function throwRetryable(code: string): never {
   throw Object.assign(new Error(code), { code, retryable: true })
 }
 
+function hasActiveSocketForPeer(
+  clientsByPeer: Map<string, Set<{ send(data: string): void }>>,
+  peerKey: string,
+): boolean {
+  const set = clientsByPeer.get(peerKey)
+  if (!set || set.size === 0) return false
+  for (const ws of set) {
+    if (isSocketBrowserActive(ws, peerKey)) return true
+  }
+  return false
+}
+
 function broadcastWebchat(
   clientsByPeer: Map<string, Set<{ send(data: string): void }>>,
   payload: CronOutboundMessage,
 ): number {
   // 广播不能走 deliver()——它按单 peerKey 路由。内联 ts 以保住客户端 stale-final 守卫。
+  // V5 container-link 复用单条物理 WS：仅对真正在线的浏览器 peer 广播，并按 socket 去重。
   const data = JSON.stringify({ ...payload, ts: Date.now() })
+  const seen = new Set<object>()
   let sent = 0
-  for (const set of clientsByPeer.values()) {
+  for (const [peerKey, set] of clientsByPeer.entries()) {
     for (const ws of set) {
+      if (seen.has(ws) || !isSocketBrowserActive(ws, peerKey)) continue
+      seen.add(ws)
       try {
         ws.send(data)
         sent++
@@ -104,6 +120,55 @@ function broadcastWebchat(
     }
   }
   return sent
+}
+
+function tryLastActiveWebchat(
+  deps: CronDeliverDeps,
+  lastActive: CronLastActive,
+  buildOut: (peerId: string, sessionKey?: string) => CronOutboundMessage,
+): boolean {
+  const peerKey = deps.makePeerKey(lastActive.userId, 'webchat', lastActive.peerId)
+  if (!hasActiveSocketForPeer(deps.clientsByPeer, peerKey)) return false
+  deps.deliver({
+    ...buildOut(lastActive.peerId, lastActive.sessionKey),
+    _userId: lastActive.userId,
+  })
+  return true
+}
+
+function deliverOnlineWebchat(
+  deps: CronDeliverDeps,
+  job: CronJob,
+  now: number,
+  buildOut: (peerId: string, sessionKey?: string) => CronOutboundMessage,
+): boolean {
+  const lastActive = deps.lastActiveChannel.get(job.agent)
+  if (
+    lastActive &&
+    now - lastActive.at < LAST_ACTIVE_TTL_MS &&
+    lastActive.channel === 'webchat' &&
+    tryLastActiveWebchat(deps, lastActive, buildOut)
+  ) {
+    return true
+  }
+  return broadcastWebchat(deps.clientsByPeer, buildOut('__reflection__')) > 0
+}
+
+async function tryQqProactive(
+  deps: CronDeliverDeps,
+  job: CronJob,
+  text: string,
+  stableDeliveryId: string,
+): Promise<boolean> {
+  if (!deps.qqProactiveCfg || !isUserInitiatedCronJob(job)) return false
+  const result = await deps.sendQqProactive({
+    config: deps.qqProactiveCfg,
+    text,
+    outboundId: stableDeliveryId,
+  })
+  if (result.kind === 'delivered') return true
+  if (result.kind === 'failure' && result.retryable) throwRetryable(result.code)
+  return false
 }
 
 export async function deliverCronOutput(
@@ -135,59 +200,28 @@ export async function deliverCronOutput(
     cronJob: { id: job.id, heartbeat: !!job.heartbeat, label: job.label || job.id },
   })
 
-  const tryLastActiveWebchat = (lastActive: CronLastActive): boolean => {
-    const peerKey = deps.makePeerKey(lastActive.userId, 'webchat', lastActive.peerId)
-    const set = deps.clientsByPeer.get(peerKey)
-    if (!set || set.size === 0) return false
-    deps.deliver({
-      ...buildOut(lastActive.peerId, lastActive.sessionKey),
-      _userId: lastActive.userId,
-    })
-    return true
-  }
-
-  let delivered = false
-  let broadcastSent = 0
   const explicit = job.deliver && job.deliver !== 'local'
   // heartbeat 永不注入 webchat,显式 deliver='webchat' 也不例外。
   const skipWebchat = job.heartbeat === true
 
-  // 显式非 local 通道置顶。deliver='webchat' 是 UI 默认值,本轮起按显式选择处理:
-  // 有在线网页客户端就先落网页,不被 QQ/微信接管;离线才轮到自动通道。
-  if (explicit) {
-    if (job.deliver === 'webchat') {
-      if (!skipWebchat) {
-        const lastActive = deps.lastActiveChannel.get(job.agent)
-        if (
-          lastActive &&
-          now - lastActive.at < LAST_ACTIVE_TTL_MS &&
-          lastActive.channel === 'webchat' &&
-          tryLastActiveWebchat(lastActive)
-        ) {
-          return
-        }
-        broadcastSent = broadcastWebchat(deps.clientsByPeer, buildOut('__reflection__'))
-        if (broadcastSent > 0) return
-      }
-    } else {
-      const adapter = deps.channels.get(job.deliver as string)
-      if (adapter) {
-        // 已注册:发送失败必须上抛,scheduler 才能把同 deliveryId 留在 outbox 重试。
-        await deliverCronViaAdapter(adapter, buildOut(job.deliverTarget?.peerId || '__cron__'))
-        return
-      }
-      // adapter 未注册 = 通道不可达,才回落自动瀑布。
+  // 显式非 webchat 通道(如 telegram 等已注册 adapter)置顶且独占;未注册才回落自动瀑布。
+  if (explicit && job.deliver !== 'webchat') {
+    const adapter = deps.channels.get(job.deliver as string)
+    if (adapter) {
+      // 已注册:发送失败必须上抛,scheduler 才能把同 deliveryId 留在 outbox 重试。
+      await deliverCronViaAdapter(adapter, buildOut(job.deliverTarget?.peerId || '__cron__'))
+      return
     }
   }
 
-  if (deps.qqProactiveCfg && isUserInitiatedCronJob(job)) {
-    const result = await deps.sendQqProactive({
-      config: deps.qqProactiveCfg,
-      text,
-      outboundId: stableDeliveryId,
-    })
-    if (result.kind === 'delivered') return
-    if (result.kind === 'failure' && result.retryable) throwRetryable(result.code)
+  // QQ 定时提醒开关由 Master 按用户显式 opt-in 门控(未开启/离线返回 fallback 零外发)。
+  // 对 deliver='webchat' 不再被在线网页短路:先发 QQ(retryable 上抛不重复写网页),再向真正在线网页同步一份。
+  const qqDelivered = await tryQqProactive(deps, job, text, stableDeliveryId)
+  if (job.deliver === 'webchat' && !skipWebchat) {
+    const webchatDelivered = deliverOnlineWebchat(deps, job, now, buildOut)
+    if (qqDelivered || webchatDelivered) return
+  } else if (qqDelivered) {
+    return
   }
 
   if (deps.wechatProactiveCfg && isUserInitiatedCronJob(job)) {
@@ -203,12 +237,11 @@ export async function deliverCronOutput(
     }
   }
 
+  let delivered = false
   const lastActive = deps.lastActiveChannel.get(job.agent)
   if (lastActive && now - lastActive.at < LAST_ACTIVE_TTL_MS) {
-    if (lastActive.channel === 'webchat') {
-      if (!skipWebchat) {
-        delivered = tryLastActiveWebchat(lastActive)
-      }
+    if (lastActive.channel === 'webchat' && !skipWebchat) {
+      delivered = tryLastActiveWebchat(deps, lastActive, buildOut)
     }
     if (!delivered && !(skipWebchat && lastActive.channel === 'webchat')) {
       const adapter = deps.channels.get(lastActive.channel)
@@ -219,8 +252,9 @@ export async function deliverCronOutput(
     }
   }
 
+  let broadcastSent = 0
   if (!delivered && !skipWebchat) {
-    broadcastSent += broadcastWebchat(deps.clientsByPeer, buildOut('__reflection__'))
+    broadcastSent = broadcastWebchat(deps.clientsByPeer, buildOut('__reflection__'))
   }
 
   // 离线站内信兜底。bodyMd 用原始 text,不用微信标注前缀。
