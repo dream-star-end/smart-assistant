@@ -1,12 +1,11 @@
 import { isAssistantPrimarySessionId } from '@openclaude/protocol'
 import { readTapeRecordPayload, verifyClientSessionOwnership } from '@openclaude/storage'
 import type { ChatTasks, ChatTaskTarget, ChatTaskResult } from '../chatApps/chatTaskTypes.js'
-import { extractArtifacts } from '../chatApps/sendMedia.js'
 import { UID_RE } from '../configRegistry/specs/helpers.js'
 import { getPool } from '../db/index.js'
 import { admitDurableControl } from '../dispatch/turnControlStore.js'
 import { MASTER_USER_PREFIX } from '../wechat/userIds.js'
-import { cardFiles, pairedStopFrame, visibleText } from '../ws/bridge/pairedAnswer.js'
+import { channelAnswer, pairedStopFrame } from '../ws/bridge/pairedAnswer.js'
 import { chatPublicOrigin, validChatPeer } from './chatDeliveryLink.js'
 import type { CommercialBootstrapContext } from './modules/context.js'
 
@@ -43,7 +42,7 @@ async function loadTask(
           AND NULLIF(t.visible_head->>'errorCode','') IS NULL
           AND (t.visible_head->>'partial') IS DISTINCT FROM 'true'
           AND (t.visible_head->>'truncated') IS DISTINCT FROM 'true'
-        THEN LEFT(t.visible_head->>'text',64000) END AS body
+        THEN LEFT(t.visible_head->>'text',1048577) END AS body
      FROM turn_dispatches d
      LEFT JOIN client_session_turn_tapes t
        ON t.session_id=d.session_id AND t.user_id=$4 AND t.agent_id=d.agent_id
@@ -103,7 +102,7 @@ async function finalText(target: ChatTaskTarget, row: Row, payload: typeof readT
     typeof record.text !== 'string'
   )
     return
-  return record.text.slice(0, 64000) as string
+  return record.text as string
 }
 
 interface Dependencies {
@@ -154,11 +153,10 @@ export function createChatTasks(
       const ended = row.ended?.getTime()
       if (ended && Number.isSafeInteger(ended) && ended > 0) result.completedAt = ended
       if (!answer) return result
-      const visible = visibleText(answer, true)
-      if (visible.startsWith('[error]')) return { ...result, state: 'failed' }
-      const { text, files } = extractArtifacts(visible, cardFiles(answer))
+      const { text, files } = channelAnswer(answer)
+      if (text.startsWith('[error]')) return { ...result, state: 'failed' }
       if (text) result.text = text
-      if (files.length) result.files = files.map((file) => file.path)
+      if (files.length) result.files = files
       return result
     },
     async stop(target) {

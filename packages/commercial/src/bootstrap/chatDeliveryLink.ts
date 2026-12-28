@@ -55,7 +55,16 @@ function cleanFiles(input: unknown): FileRef[] | undefined {
       filename.startsWith('.')
     )
       return
-    files.push({ path, filename })
+    const { version } = item
+    if (
+      version !== undefined &&
+      (typeof version !== 'string' ||
+        version.length > 100 ||
+        !/^\d+:\d+(?:\.\d+)?:\d+(?:\.\d+)?(?::\d+)?$/.test(version) ||
+        path !== `/home/agent/.openclaude/generated/${filename}`)
+    )
+      return
+    files.push(version === undefined ? { path, filename } : { path, filename, version })
   }
   return files
 }
@@ -125,5 +134,10 @@ export async function readChatDelivery(
     return
   if ((await bounded(verify(peer, MASTER_USER_PREFIX + uid))) !== 'owner') return
   const expiresInMs = expiresAt - Date.now()
-  if (expiresInMs > 0 && expiresInMs <= ttlSeconds * 1000) return { files, expiresInMs }
+  if (expiresInMs > 0 && expiresInMs <= ttlSeconds * 1000)
+    return {
+      files,
+      expiresInMs,
+      sessionPath: isAssistantPrimarySessionId(peer) ? '/s/web-assistant-primary' : `/s/${peer}`,
+    }
 }

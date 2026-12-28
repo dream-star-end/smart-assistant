@@ -177,6 +177,17 @@ export class ChatStore {
       [r.uid, r.platform, r.revision],
     )
   }
+  async noticeState(uid: string, peer: string, message: string) {
+    const { rows } = await this.db.query<{ completedAt: Date; eligible: boolean }>(
+      `SELECT terminal_at AS "completedAt",
+        outcome='completed' AND terminal_at>admitted_at+interval '30 seconds'
+        AND terminal_at>now()-interval '2 minutes' AS eligible
+       FROM turn_dispatches WHERE user_id=$1 AND session_id=$2 AND client_message_id=$3
+       AND status='terminal' ORDER BY terminal_at DESC LIMIT 1`,
+      [uid, peer, message],
+    )
+    return rows.at(0)
+  }
   // Only a genuinely completed, recent web task can advance the per-binding
   // high-water mark. This also fences replay and multi-tab fanout.
   async claimNotice(r: Row, peer: string, message: string) {

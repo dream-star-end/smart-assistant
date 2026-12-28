@@ -4,7 +4,7 @@ import { cn } from "../../lib/utils";
 import { PDF_PREVIEW_MAX_BYTES, fetchSignedCapped, looksLikePdf } from "../../lib/chat/outputPreview";
 import { Button, Skeleton, Spinner } from "../../components/ui";
 import { AtelierIcon } from "../../components/ui/AtelierIcons";
-import { useFreshSignedUrl, useSignedDownload } from "../useSignedMedia";
+import { type SignedDownloadSlot, useFreshSignedUrl, useSignedDownload } from "../useSignedMedia";
 
 // ── PDF 论文 / 文档预览 ─────────────────────────────────────────────────
 
@@ -23,6 +23,7 @@ export function PdfPreviewView({
   path,
   name,
   compact = false,
+  downloadSlot,
   onDispatchPrompt,
   onBackToList,
   onErrorChange,
@@ -30,13 +31,14 @@ export function PdfPreviewView({
   path: string;
   name: string;
   compact?: boolean;
-  onDispatchPrompt: (prompt: string, label?: string) => Promise<boolean>;
+  downloadSlot?: SignedDownloadSlot;
+  onDispatchPrompt?: (prompt: string, label?: string) => Promise<boolean>;
   onBackToList?: () => void;
   onErrorChange?: (failed: boolean) => void;
 }) {
   const isContainerFile = path.startsWith("/");
   const { get } = useFreshSignedUrl(isContainerFile ? path : null);
-  const { state: dlState, start: startDownload } = useSignedDownload(isContainerFile ? path : null, name);
+  const { state: dlState, start: startDownload } = useSignedDownload(isContainerFile ? path : null, name, downloadSlot);
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<
     | { phase: "loading" }
@@ -174,7 +176,7 @@ export function PdfPreviewView({
             返回文件列表
           </Button>
         )}
-        {!state.retryable && (
+        {!state.retryable && onDispatchPrompt && (
           <Button
             type="button"
             size="sm"

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { sendWecomMedia, wecomInbound } from './wecomMedia.js'
 import { WebSocket, type RawData } from 'ws'
 import { InvalidBot, post, type Channel } from './protocol.js'
+import { ReplyDisconnected, ReplyOutcomeUnknown } from './replyOutcome.js'
 import { dingCards } from './dingCard.js'
 import { dingClient } from '../transport/dingMedia.js'
 import { dingMedia } from './dingMedia.js'
@@ -21,7 +22,7 @@ export async function stream(
   if (c.signal.aborted) return
   if (
     url.protocol !== 'wss:' ||
-    !url.hostname.endsWith('.' + domain) ||
+    !url.hostname.endsWith(`.${domain}`) ||
     url.username ||
     url.password
   )
@@ -32,8 +33,8 @@ export async function stream(
       maxPayload: 1024 * 1024,
       perMessageDeflate: false,
     })
-    let alive = true,
-      ended = false
+    let alive = true
+    let ended = false
     const opened = setTimeout(() => finish(), 20000)
     const handler = make(() => {
       if (!ended) {
@@ -90,37 +91,58 @@ export async function stream(
   })
 }
 
+// supervise reuses this object only across retries of the *same* binding.
+// Keep streams and callback IDs socket-local; only a new ordinary reply can
+// use a newer authenticated socket. A new binding gets a new Channel.
+type WecomReply = (chat: string, group: boolean, text: string) => Promise<void>
+const wecomReplies = new WeakMap<Channel, WecomReply>()
+
+const frame = (cmd: string, body: object, req_id: string = randomUUID()) =>
+  JSON.stringify({ cmd, headers: { req_id }, body })
+
 export async function wecom(c: Channel, connect = stream) {
   await connect(c, new URL('wss://openws.work.weixin.qq.com'), 'work.weixin.qq.com', (online) => {
     const auth = randomUUID()
-    const pending = new Map<string, (ok: boolean, body?: unknown) => void>()
-    const frame = (cmd: string, body: object, req_id: string = randomUUID()) =>
-      JSON.stringify({ cmd, headers: { req_id }, body })
+    const botId = c.bot.id
+    let reply: WecomReply | undefined
+    const pending = new Map<string, (error?: Error, body?: unknown) => void>()
     function acknowledged(ws: WebSocket, key: string, packet: string, stop = c.signal) {
       return new Promise<unknown>((resolve, reject) => {
-        if (stop.aborted || ws.readyState !== WebSocket.OPEN || pending.has(key))
-          return reject(new Error('unavailable'))
-        const timer = setTimeout(() => done(false), 5000)
-        const abort = () => done(false)
+        if (
+          stop.aborted ||
+          !reply ||
+          wecomReplies.get(c) !== reply ||
+          c.bot.id !== botId ||
+          ws.readyState !== WebSocket.OPEN
+        )
+          return reject(new ReplyDisconnected())
+        if (pending.has(key)) return reject(new Error('busy'))
+        const timer = setTimeout(() => done(new ReplyOutcomeUnknown('timeout')), 5000)
+        const abort = () => done(new ReplyOutcomeUnknown('unknown'))
         stop.addEventListener('abort', abort, { once: true })
-        function done(ok: boolean, body?: unknown) {
+        function done(error?: Error, body?: unknown) {
           stop.removeEventListener('abort', abort)
           clearTimeout(timer)
           pending.delete(key)
-          if (ok) resolve(body)
-          else reject(new Error('send failed'))
+          if (error) reject(error)
+          else resolve(body)
         }
         pending.set(key, done)
         try {
           ws.send(packet)
         } catch {
-          done(false)
+          done(new ReplyOutcomeUnknown('unknown'))
         }
       })
     }
     async function send(ws: WebSocket, chatid: string, group: boolean, text: string) {
       const key = randomUUID()
-      const body = { chatid, chat_type: group ? 2 : 1, msgtype: 'markdown', markdown: { content: text } }
+      const body = {
+        chatid,
+        chat_type: group ? 2 : 1,
+        msgtype: 'markdown',
+        markdown: { content: text },
+      }
       await acknowledged(ws, key, frame('aibot_send_msg', body, key))
     }
     return {
@@ -128,58 +150,107 @@ export async function wecom(c: Channel, connect = stream) {
         ws.send(frame('aibot_subscribe', { bot_id: c.bot.id, secret: c.bot.secret }, auth)),
       beat: (ws) => ws.send(frame('ping', {})),
       cleanup: () => {
-        for (const done of pending.values()) done(false)
+        if (reply && wecomReplies.get(c) === reply) wecomReplies.delete(c)
+        for (const done of pending.values()) done(new ReplyOutcomeUnknown('disconnected'))
       },
       message(ws, data) {
-        const r = JSON.parse(data.toString()),
-          b = r.body,
-          id = r.headers?.req_id
+        const r = JSON.parse(data.toString())
+        const b = r.body
+        const id = r.headers?.req_id
         if (typeof id !== 'string' || !id || r.cmd === 'aibot_event_callback') return
         if (id === auth) {
+          if (r.cmd === 'aibot_msg_callback' || c.signal.aborted || reply) return
           if ((r.errcode ?? b?.errcode) !== 0) throw new InvalidBot()
+          reply = (chat, group, text) => send(ws, chat, group, text)
+          wecomReplies.set(c, reply)
           c.notify(async (text) => {
             if (!c.bot.sender) throw new Error('missing DM')
             await send(ws, c.bot.sender, false, text)
           })
           return online()
         }
+        if (!reply || wecomReplies.get(c) !== reply || c.signal.aborted) return
         // A redelivered callback is NOT an ACK, even with the same req_id.
         if (pending.has(id)) {
-          if (r.cmd !== 'aibot_msg_callback') pending.get(id)!((r.errcode ?? b?.errcode) === 0, b)
+          if (r.cmd === 'aibot_msg_callback') return
+          const code = r.errcode ?? b?.errcode
+          if (typeof code === 'number')
+            pending.get(id)!(code === 0 ? undefined : new Error('send rejected'), b)
           return
         }
-        if (
-          r.cmd !== 'aibot_msg_callback' ||
-          !b?.from?.userid ||
-          typeof b.from.userid !== 'string' ||
-          (b.aibotid && b.aibotid !== c.bot.id) ||
-          !['single', 'group'].includes(b.chattype)
-        )
-          return
-        const group = b.chattype === 'group'
-        const chatid = group ? b.chatid : b.from.userid
-        if (!chatid || typeof chatid !== 'string') return
-        const streamId = randomUUID()
-        void c.deliver({
-          id: b.msgid,
-          sender: b.from.userid,
-          ...wecomInbound(b, c.signal),
-          sendMedia: (file, stop) => {
-            const signal = AbortSignal.any([stop, c.signal, AbortSignal.timeout(60_000)])
-            return sendWecomMedia(file, signal, (cmd, body) => {
-              const key = cmd === 'aibot_respond_msg' ? id : randomUUID()
-              return acknowledged(ws, key, frame(cmd, body, key), signal)
-            })
-          },
-          group: group ? chatid : undefined,
-          reply: (text) => send(ws, chatid, group, text),
-          stream: async (content, finish) => {
-            const body = { msgtype: 'stream', stream: { id: streamId, content, finish } }
-            await acknowledged(ws, id, frame('aibot_respond_msg', body, id))
-          },
-        })
+        if (r.cmd === 'aibot_msg_callback') deliverWecom(c, ws, botId, reply, acknowledged, id, b)
       },
     }
+  })
+}
+
+function deliverWecom(
+  c: Channel,
+  ws: WebSocket,
+  botId: string,
+  reply: WecomReply,
+  acknowledged: (
+    ws: WebSocket,
+    key: string,
+    packet: string,
+    stop?: AbortSignal,
+  ) => Promise<unknown>,
+  id: string,
+  b: any,
+) {
+  if (
+    !b?.from?.userid ||
+    typeof b.from.userid !== 'string' ||
+    (b.aibotid && b.aibotid !== c.bot.id) ||
+    !['single', 'group'].includes(b.chattype)
+  )
+    return
+  const group = b.chattype === 'group'
+  const chatid = group ? b.chatid : b.from.userid
+  if (!chatid || typeof chatid !== 'string') return
+  const streamId = randomUUID()
+  const sender = b.from.userid
+  // Never attribute a late preview ACK to a new frame with the same id.
+  let uncertain = false
+  async function respond(packet: string, signal = c.signal) {
+    if (uncertain) throw new Error('callback acknowledgement pending')
+    try {
+      return await acknowledged(ws, id, packet, signal)
+    } catch (error) {
+      if (error instanceof ReplyOutcomeUnknown) uncertain = true
+      throw error
+    }
+  }
+  void c.deliver({
+    id: b.msgid,
+    sender: b.from.userid,
+    ...wecomInbound(b, c.signal),
+    sendMedia: (file, stop) => {
+      const signal = AbortSignal.any([stop, c.signal, AbortSignal.timeout(60_000)])
+      return sendWecomMedia(file, signal, (cmd, body) => {
+        if (cmd === 'aibot_respond_msg') return respond(frame(cmd, body, id), signal)
+        const key = randomUUID()
+        return acknowledged(ws, key, frame(cmd, body, key), signal)
+      })
+    },
+    group: group ? chatid : undefined,
+    reply: async (text) => {
+      const active = wecomReplies.get(c)
+      // The first pairing receipt has no verified sender. It can only
+      // use the original socket, never be replayed after reconnect.
+      if (
+        !active ||
+        c.signal.aborted ||
+        c.bot.id !== botId ||
+        ((active !== reply || c.bot.sender) && c.bot.sender !== sender)
+      )
+        throw new ReplyDisconnected()
+      await active(chatid, group, text)
+    },
+    stream: async (content, finish) => {
+      const body = { msgtype: 'stream', stream: { id: streamId, content, finish } }
+      await respond(frame('aibot_respond_msg', body, id))
+    },
   })
 }
 

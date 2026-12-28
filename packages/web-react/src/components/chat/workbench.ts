@@ -114,7 +114,7 @@ export function outputKindOf(path: string): OutputKind {
   return "file";
 }
 
-function mediaKindOf(path: string): OutputMedia["kind"] | null {
+export function mediaKindOf(path: string): OutputMedia["kind"] | null {
   const ext = extOf(path.replace(/[?#].*$/, ""));
   if (IMG_EXT.has(ext)) return "image";
   if (VIDEO_EXT.has(ext)) return "video";
@@ -482,6 +482,9 @@ export function matchesOutputPath(candidate: string, target: string): boolean {
   const b = normalizePathForMatch(target);
   if (!a || !b) return false;
   if (a === b) return true;
+  // A delivery path pins an exact version. A relative filename from the
+  // current turn can refer to a newer file and must not win the preview.
+  if (a.includes("/.chat-delivery/") || b.includes("/.chat-delivery/")) return false;
   if (a.endsWith(`/${b}`) || b.endsWith(`/${a}`)) return true;
   return false;
 }

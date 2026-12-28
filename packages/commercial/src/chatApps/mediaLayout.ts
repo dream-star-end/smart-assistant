@@ -35,7 +35,7 @@ const labels = { image: '图', file: '文件', video: '视频', audio: '音频' 
 export function mediaLayout(
   caption: string,
   quote: string,
-  items: InboundMedia[],
+  items: Pick<InboundMedia, 'kind' | 'quoted' | 'textOffset'>[],
   directCount: number,
   saved: Array<MediaRef | undefined>,
 ) {

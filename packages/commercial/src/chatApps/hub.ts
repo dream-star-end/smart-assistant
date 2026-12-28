@@ -1,3 +1,7 @@
+import { pairingWindow } from './pairing.js'
+import { ReplyDisconnected, ReplyOutcomeUnknown } from './replyOutcome.js'
+import { AssistantPush, uncertain } from './assistantPush.js'
+import { WebNotices, webTaskNotice } from './webNotices.js'
 import { randomUUID } from 'node:crypto'
 import { isAssistantPrimarySessionId, type MediaRef } from '@openclaude/protocol'
 import {
@@ -20,11 +24,25 @@ import { hasContext } from './receiveMedia.js'
 import type { Health } from './channelTurn.js'
 import { TaskRecall, type ChatRuntime } from './taskRecall.js'
 import type { ChatPendingReason } from './chatTaskTypes.js'
-import { deliverNotices, parseChatPreferences, type ChatPreferences } from './notifications.js'
-import type { MediaServices } from './mediaStore.js'
+import {
+  deliverNotices,
+  parseChatPreferences,
+  type ChatPreferences,
+  quietNow,
+  type ChatPushReceipt,
+} from './notifications.js'
+import type { DeliveryChecker, MediaServices } from './mediaStore.js'
 import { supervise } from './protocol.js'
 
+interface Runtime extends ChatRuntime {
+  publicOrigin?: string
+  sync?: (uid: string) => boolean | undefined
+  readSync?: (uid: string) => Promise<boolean | undefined>
+  available?: (uid: string, agent: string) => Promise<boolean>
+}
+
 interface Live {
+  healthAt?: number
   row: Row
   controller: AbortController
   state: State
@@ -55,6 +73,7 @@ export interface ChatRequest {
   hasContext?: boolean
   onFiles?: (paths: string[]) => void
   stopSignal?: AbortSignal
+  onRouteUnavailable?: () => true | undefined
   onSubmitted?: () => void
   onPending?: (reason: ChatPendingReason) => void
   onPeer?: (peer: string) => void
@@ -80,6 +99,9 @@ export function matchIncoming(bot: Bot, row: Row, incoming: Incoming) {
 
 export class ChatHub {
   private active = false
+  private readonly cached = new Map<string, ChatPreferences>()
+  private readonly notices = new WebNotices()
+  private readonly pushes = new AssistantPush()
   // Retain only a marker for paused bindings, not their secrets or session data.
   private paused = new Set<string>()
   private runs = new Map<string, Live>()
@@ -93,7 +115,7 @@ export class ChatHub {
     private sources = adapters,
     private decode = unseal,
     private media?: MediaServices,
-    private runtime: ChatRuntime = {},
+    private runtime: Runtime = {},
   ) {}
   channelStates(uid: string): Partial<Record<Platform, State | 'paused'>> | undefined {
     if (!this.active) return
@@ -113,16 +135,70 @@ export class ChatHub {
   }
   channelHealth(uid: string) {
     if (!this.active) return
-    const result: Partial<Record<Platform, Health>> = {}
+    type Observations = Health & {
+      notify: boolean
+      agent?: string
+      observedAt?: number
+      quiet?: boolean
+      sync?: boolean
+      route?: 'primary' | 'backup'
+    }
+    const result: Partial<Record<Platform, Observations>> = {}
+    const prefs = this.cached.get(uid)
+    const sync = this.runtime.sync?.(uid)
     for (const p of platforms) {
       const run = this.runs.get(key(uid, p))
-      if (run?.row.verified_at && !run.controller.signal.aborted && Object.keys(run.health).length)
-        result[p] = { ...run.health }
+      if (
+        !run?.row.verified_at ||
+        run.controller.signal.aborted ||
+        run.row.paused ||
+        (run.row.expires_at && +run.row.expires_at <= Date.now())
+      )
+        continue
+      const agent = run.row.agent
+      result[p] = {
+        ...run.health,
+        notify: run.row.notify === true,
+        ...(run.healthAt ? { observedAt: run.healthAt } : {}),
+        ...(sync !== undefined ? { sync } : {}),
+        ...(/^[a-zA-Z0-9_-]{1,64}$/.test(agent) ? { agent } : {}),
+        ...(prefs ? { quiet: quietNow(prefs) } : {}),
+        ...(prefs?.primary === p
+          ? { route: 'primary' }
+          : prefs?.backup === p
+            ? { route: 'backup' }
+            : {}),
+      }
     }
     return Object.keys(result).length ? result : undefined
   }
+  async assistantSync(uid: string) {
+    const known = this.runtime.sync?.(uid)
+    if (known !== undefined || !this.runtime.readSync) return known
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      return await Promise.race([
+        this.runtime.readSync(uid).catch(() => undefined),
+        new Promise<undefined>((resolve) => {
+          timer = setTimeout(() => resolve(undefined), 1200)
+        }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
+  }
   async preferences(uid: string): Promise<ChatPreferences> {
-    return this.runtime.preferences?.load(uid) ?? {}
+    const prior = this.cached.get(uid)
+    const value = (await this.runtime.preferences?.load(uid)) ?? {}
+    // A late read must not overwrite a settings change. The cache is display
+    // only: actual delivery always checks live preferences.
+    if (
+      this.active &&
+      this.cached.get(uid) === prior &&
+      platforms.some((p) => this.runs.has(key(uid, p)))
+    )
+      this.cached.set(uid, value)
+    return value
   }
   async start() {
     if (this.active) throw new Error('chat app service already started')
@@ -144,6 +220,8 @@ export class ChatHub {
   stop() {
     this.active = false
     clearInterval(this.timer)
+    this.notices.clear()
+    this.cached.clear()
     this.paused.clear()
     this.attempts.clear()
     this.starting.clear()
@@ -151,8 +229,11 @@ export class ChatHub {
   }
   private detach(id: string) {
     this.paused.delete(id)
-    this.runs.get(id)?.controller.abort()
+    const run = this.runs.get(id)
+    run?.controller.abort()
     this.runs.delete(id)
+    if (run && !platforms.some((p) => this.runs.has(key(run.row.uid, p))))
+      this.cached.delete(run.row.uid)
   }
   private attach(row: Row) {
     const id = key(row.uid, row.platform)
@@ -168,8 +249,16 @@ export class ChatHub {
       state: 'connecting',
       health: row.platform === 'wechat' ? { stream: 'unsupported' } : {},
     }
+    live.health = new Proxy(live.health, {
+      set(target, prop, value) {
+        live.healthAt = Date.now()
+        return Reflect.set(target, prop, value)
+      },
+    })
     const signal = live.controller.signal
     this.runs.set(id, live)
+    if (row.verified_at && !this.cached.has(row.uid) && this.runtime.preferences)
+      void this.preferences(row.uid).catch(() => {})
     let bot: Bot
     try {
       bot = this.decode(row)
@@ -229,24 +318,29 @@ export class ChatHub {
       },
       this.runtime,
     ))
-    let pairing = false
+    const remember = (id: string) => {
+      recent.add(id)
+      if (recent.size > 256) recent.delete(recent.values().next().value!)
+    }
+    const pairing = pairingWindow(signal, remember)
     let directOrder = Promise.resolve()
     const deliver = async (m: Incoming) => {
-      if (signal.aborted || !matchIncoming(bot, live.row, m) || recent.has(m.id)) return
-      recent.add(m.id)
-      if (recent.size > 256) recent.delete(recent.values().next().value!)
+      if (signal.aborted || recent.has(m.id)) return
+      if (!matchIncoming(bot, live.row, m)) {
+        if (live.row.verified_at || !(await pairing.wait(m, bot.challenge))) return
+        if (signal.aborted || !live.row.verified_at || !matchIncoming(bot, live.row, m)) return
+      } else remember(m.id)
       if (!live.row.verified_at) {
-        if (pairing) return
-        pairing = true
-        try {
-          if (!(await current())) return
-          await m.reply('已收到配对码。回到从简确认连接后，就可以直接在这里找我了。')
+        return pairing.begin(m, async () => {
+          if (!(await current())) return false
+          await m.reply('已收到配对码，正在连接。页面会自动更新，显示“已连接”后即可提问。')
           await replied()
+          if (!(await current())) return false
           await patch({ sender: m.sender, challenge: undefined, dmToken: m.dmToken }, true)
-        } finally {
-          pairing = false
-        }
-        return
+          if (signal.aborted || !live.row.verified_at) return false
+          if (this.runtime.preferences) void this.preferences(row.uid).catch(() => {})
+          return true
+        })
       }
       if (m.group || (row.platform !== 'wechat' && row.platform !== 'dingtalk'))
         return inbox.deliver(m)
@@ -277,8 +371,19 @@ export class ChatHub {
       deliver: async (m) => {
         try {
           await deliver(m)
-        } catch {
-          live.lastError = '上次消息未能完成，请检查机器人权限后再试。'
+        } catch (error) {
+          if (signal.aborted) return
+          if (!live.row.verified_at)
+            live.lastError = '未能确认配对，请检查连接状态并重新发送配对码。'
+          else if (uncertain(error)) {
+            const why =
+              error instanceof ReplyOutcomeUnknown && error.reason === 'disconnected'
+                ? '连接中断'
+                : '未及时收到平台回执'
+            live.lastError = `${why}，送达情况不明。如未收到，请回复“取结果”。`
+          } else if (error instanceof ReplyDisconnected || live.state !== 'online')
+            live.lastError = '连接已断开，重连后请回复“取结果”。'
+          else live.lastError = '上次消息未能完成，请检查会话和机器人权限后重试。'
         }
       },
       cursor: async (value) => {
@@ -295,11 +400,12 @@ export class ChatHub {
       run.lastError = undefined
     } catch (error) {
       run.health.push = 'failed'
-      run.lastError = '主动消息未能送达，请检查机器人权限和会话有效期。'
+      run.lastError = uncertain(error)
+        ? '主动消息送达情况不明，请先在平台内查看。'
+        : '主动消息未能送达，请检查机器人权限和会话有效期。'
       throw error
     }
   }
-  private readonly noticeClaims = new Set<string>()
   onTaskFinal(uid: string, peer: string, message: string) {
     if (!this.active) return
     if (message.startsWith('im-')) {
@@ -307,33 +413,45 @@ export class ChatHub {
       return
     }
     if (isAssistantPrimarySessionId(peer)) return
-    if (!platforms.some((p) => this.runs.get(key(uid, p))?.row.notify)) return
-    const noticeId = hash(JSON.stringify([uid, peer, message]))
-    if (this.noticeClaims.has(noticeId)) return
-    this.noticeClaims.add(noticeId)
-    if (this.noticeClaims.size > 1024)
-      this.noticeClaims.delete(this.noticeClaims.keys().next().value!)
-    // A Web terminal event can precede the tape commit.
-    setTimeout(() => {
-      if (!this.active) return
-      void deliverNotices(this.runtime.preferences?.load(uid) ?? {}, async (p) => {
-        const run = this.runs.get(key(uid, p))
-        if (!run?.row.notify || !run.row.verified_at || !run.notify || run.state !== 'online')
-          return false
-        if (
-          run.controller.signal.aborted ||
-          !(await this.store.claimNotice(run.row, peer, message))
-        )
-          return false
-        if (!run.row.notify || !(await this.store.current(run.row)) || !run.row.notify) return false
-        try {
-          await this.notify(run, '从简有一项任务已完成，请打开从简查看结果。')
-          return true
-        } catch {
-          return false
-        }
-      }).catch(() => {})
-    }, 3000).unref()
+    const eligible = new Map<Platform, Live>()
+    for (const p of platforms) {
+      const run = this.runs.get(key(uid, p))
+      if (run?.row.notify && run.row.verified_at) eligible.set(p, run)
+    }
+    if (!eligible.size) return
+    this.notices.schedule(
+      uid,
+      peer,
+      message,
+      this.store.noticeState ? () => this.store.noticeState(uid, peer, message) : undefined,
+      (id, at) => {
+        const send = (prefs: ChatPreferences) =>
+          deliverNotices(prefs, async (p) => {
+            const run = eligible.get(p)
+            if (
+              !run?.row.notify ||
+              run.controller.signal.aborted ||
+              !run.notify ||
+              run.state !== 'online'
+            )
+              return false
+            if (!(await this.store.claimNotice(run.row, peer, message))) return false
+            if (!run.row.notify || !(await this.store.current(run.row)) || !run.row.notify)
+              return false
+            try {
+              await this.notify(
+                run,
+                webTaskNotice(id, peer, at, this.runtime.publicOrigin, prefs.quiet?.zone),
+              )
+              return true
+            } catch (error) {
+              if (uncertain(error)) throw error
+              return false
+            }
+          })
+        return this.runtime.preferences ? this.preferences(uid).then(send) : send({})
+      },
+    )
   }
   // Retry IDs are supplied by the authenticated container scheduler. Coalesce
   // concurrent retries without storing message bodies or using group targets.
@@ -381,49 +499,44 @@ export class ChatHub {
     }
   }
   async sendAssistantPush(uid: string, outboundId: string, text: string): Promise<number> {
-    if (!this.active || !outboundId || !text) return 0
-    const truncated = replyPage(text, '', 'qq', '', false).text
-    // One logical receipt across preferred and backup destinations. A
-    // replay after the primary recovered must not duplicate a backup delivery.
-    const preferredId = hash(JSON.stringify([uid, 'preferred', outboundId]))
+    return (await this.sendAssistantPushReceipt(uid, outboundId, text)).delivered
+  }
+  async sendAssistantPushReceipt(
+    uid: string,
+    outboundId: string,
+    text: string,
+  ): Promise<ChatPushReceipt> {
+    if (!this.active || !outboundId || !text) return { delivered: 0, outcome: 'unavailable' }
     const prefs = await this.preferences(uid).catch(() => undefined)
-    if (!prefs) return 0
-    if (prefs.primary && this.deliveries.has(preferredId)) return 0
-    const receipt = deliverNotices(prefs, async (p) => {
+    if (!prefs) return { delivered: 0, outcome: 'failed' }
+    return this.pushes.deliver(uid, outboundId, prefs, (p) => {
       const run = this.runs.get(key(uid, p))
       if (
         !run?.row.verified_at ||
         run.row.paused ||
-        run.state !== 'online' ||
         !run.notify ||
-        run.controller.signal.aborted
+        run.controller.signal.aborted ||
+        run.state !== 'online'
       )
-        return false
-      const id = hash(JSON.stringify([uid, run.row.platform, run.row.revision, outboundId]))
-      const pending = this.deliveries.get(id)
-      if (pending) return prefs.primary ? pending.catch(() => false) : false
-      const task = (async () => {
-        if (!(await this.store.current(run.row))) return false
-        await this.notify(run, truncated)
-        return true
-      })().catch(() => false)
-      this.deliveries.set(id, task)
-      const sent = await task
-      if (!sent) this.deliveries.delete(id)
-      else if (this.deliveries.size > 512)
-        this.deliveries.delete(this.deliveries.keys().next().value!)
-      return sent
+        return
+      return {
+        revision: run.row.revision,
+        send: async () => {
+          if (!(await this.store.current(run.row)) || run.controller.signal.aborted || !run.notify)
+            return false
+          const link = this.runtime.publicOrigin
+            ? `登录从简查看主助理\n${this.runtime.publicOrigin}/s/web-assistant-primary`
+            : ''
+          await this.notify(run, replyPage(text, link, p, '', false).text)
+          return true
+        },
+      }
     })
-    if (prefs.primary) {
-      this.deliveries.set(
-        preferredId,
-        receipt.then((count) => count > 0).catch(() => false),
-      )
-      if (!(await receipt)) this.deliveries.delete(preferredId)
-      if (this.deliveries.size > 512) this.deliveries.delete(this.deliveries.keys().next().value!)
-    }
-    return receipt
   }
+  deliveryChecker(uid: string): DeliveryChecker {
+    return this.media?.deliveryChecker?.(uid) ?? (async () => 'missing' as const)
+  }
+
   async list(uid: string) {
     return Promise.all(
       (await this.store.list(uid)).map(async (row) => {
@@ -443,7 +556,12 @@ export class ChatHub {
           expires: row.expires_at?.getTime(),
           lastReply: row.last_reply,
           ...(row.verified_at && run?.row.revision === row.revision
-            ? { health: { ...run.health } }
+            ? {
+                health: { ...run.health },
+                healthAt: run.healthAt,
+                pendingFiles: run.inbox?.pendingFiles(),
+                recovering: run.inbox?.recovering(),
+              }
             : {}),
           state: row.paused ? 'paused' : state,
           error: run?.lastError,
@@ -543,6 +661,7 @@ export class ChatHub {
       const expected = parseChatPreferences(input.expected)
       if (!expected || (await this.runtime.preferences.save(uid, prefs, expected)) === false)
         throw new ChatIssue('通知偏好已变化，请刷新后重新确认。')
+      this.cached.set(uid, prefs)
       return { status: 'ok' }
     }
     if (action === 'notify') {
@@ -581,6 +700,13 @@ export class ChatHub {
       throw new ChatIssue('请重新加载连接。')
     if (action === 'settings' && (!/^[a-zA-Z0-9_-]{1,64}$/.test(agent) || !validModel))
       throw new ChatIssue('请检查助手与模型。')
+    if (
+      action === 'settings' &&
+      agent !== 'main' &&
+      this.runtime.available &&
+      !(await this.runtime.available(uid, agent))
+    )
+      throw new ChatIssue('原助手不可用，请重新选择可用助手。')
     const run = this.runs.get(k)
     const groups = group && ['wecom', 'feishu', 'dingtalk'].includes(p)
     const expected = input.expected as { agent: string; model: string; group: boolean } | undefined

@@ -414,6 +414,18 @@
                       "dingtalk": {
                         "additionalProperties": false,
                         "properties": {
+                          "agent": {
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                            "type": "string"
+                          },
+                          "notify": {
+                            "type": "boolean"
+                          },
+                          "observedAt": {
+                            "maximum": 8640000000000000,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
                           "push": {
                             "anyOf": [
                               {
@@ -434,6 +446,9 @@
                               }
                             ]
                           },
+                          "quiet": {
+                            "type": "boolean"
+                          },
                           "receive": {
                             "anyOf": [
                               {
@@ -450,6 +465,18 @@
                               },
                               {
                                 "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "route": {
+                            "anyOf": [
+                              {
+                                "const": "primary",
+                                "type": "string"
+                              },
+                              {
+                                "const": "backup",
                                 "type": "string"
                               }
                             ]
@@ -493,6 +520,9 @@
                                 "type": "string"
                               }
                             ]
+                          },
+                          "sync": {
+                            "type": "boolean"
                           },
                           "text": {
                             "anyOf": [
@@ -520,6 +550,18 @@
                       "feishu": {
                         "additionalProperties": false,
                         "properties": {
+                          "agent": {
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                            "type": "string"
+                          },
+                          "notify": {
+                            "type": "boolean"
+                          },
+                          "observedAt": {
+                            "maximum": 8640000000000000,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
                           "push": {
                             "anyOf": [
                               {
@@ -540,6 +582,9 @@
                               }
                             ]
                           },
+                          "quiet": {
+                            "type": "boolean"
+                          },
                           "receive": {
                             "anyOf": [
                               {
@@ -556,6 +601,18 @@
                               },
                               {
                                 "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "route": {
+                            "anyOf": [
+                              {
+                                "const": "primary",
+                                "type": "string"
+                              },
+                              {
+                                "const": "backup",
                                 "type": "string"
                               }
                             ]
@@ -599,6 +656,9 @@
                                 "type": "string"
                               }
                             ]
+                          },
+                          "sync": {
+                            "type": "boolean"
                           },
                           "text": {
                             "anyOf": [
@@ -626,6 +686,18 @@
                       "qq": {
                         "additionalProperties": false,
                         "properties": {
+                          "agent": {
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                            "type": "string"
+                          },
+                          "notify": {
+                            "type": "boolean"
+                          },
+                          "observedAt": {
+                            "maximum": 8640000000000000,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
                           "push": {
                             "anyOf": [
                               {
@@ -646,6 +718,9 @@
                               }
                             ]
                           },
+                          "quiet": {
+                            "type": "boolean"
+                          },
                           "receive": {
                             "anyOf": [
                               {
@@ -662,6 +737,18 @@
                               },
                               {
                                 "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "route": {
+                            "anyOf": [
+                              {
+                                "const": "primary",
+                                "type": "string"
+                              },
+                              {
+                                "const": "backup",
                                 "type": "string"
                               }
                             ]
@@ -705,6 +792,9 @@
                                 "type": "string"
                               }
                             ]
+                          },
+                          "sync": {
+                            "type": "boolean"
                           },
                           "text": {
                             "anyOf": [
@@ -732,6 +822,18 @@
                       "wechat": {
                         "additionalProperties": false,
                         "properties": {
+                          "agent": {
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                            "type": "string"
+                          },
+                          "notify": {
+                            "type": "boolean"
+                          },
+                          "observedAt": {
+                            "maximum": 8640000000000000,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
                           "push": {
                             "anyOf": [
                               {
@@ -752,6 +854,9 @@
                               }
                             ]
                           },
+                          "quiet": {
+                            "type": "boolean"
+                          },
                           "receive": {
                             "anyOf": [
                               {
@@ -768,6 +873,18 @@
                               },
                               {
                                 "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "route": {
+                            "anyOf": [
+                              {
+                                "const": "primary",
+                                "type": "string"
+                              },
+                              {
+                                "const": "backup",
                                 "type": "string"
                               }
                             ]
@@ -811,6 +928,9 @@
                                 "type": "string"
                               }
                             ]
+                          },
+                          "sync": {
+                            "type": "boolean"
                           },
                           "text": {
                             "anyOf": [
@@ -838,6 +958,18 @@
                       "wecom": {
                         "additionalProperties": false,
                         "properties": {
+                          "agent": {
+                            "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                            "type": "string"
+                          },
+                          "notify": {
+                            "type": "boolean"
+                          },
+                          "observedAt": {
+                            "maximum": 8640000000000000,
+                            "minimum": 1,
+                            "type": "integer"
+                          },
                           "push": {
                             "anyOf": [
                               {
@@ -858,6 +990,9 @@
                               }
                             ]
                           },
+                          "quiet": {
+                            "type": "boolean"
+                          },
                           "receive": {
                             "anyOf": [
                               {
@@ -874,6 +1009,18 @@
                               },
                               {
                                 "const": "unsupported",
+                                "type": "string"
+                              }
+                            ]
+                          },
+                          "route": {
+                            "anyOf": [
+                              {
+                                "const": "primary",
+                                "type": "string"
+                              },
+                              {
+                                "const": "backup",
                                 "type": "string"
                               }
                             ]
@@ -917,6 +1064,9 @@
                                 "type": "string"
                               }
                             ]
+                          },
+                          "sync": {
+                            "type": "boolean"
                           },
                           "text": {
                             "anyOf": [

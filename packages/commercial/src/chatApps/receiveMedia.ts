@@ -1,7 +1,8 @@
 import { mediaLayout } from './mediaLayout.js'
 import { setTimeout as wait } from 'node:timers/promises'
 import type { MediaRef } from '@openclaude/protocol'
-import { type InboundMedia, type Incoming, MediaTooLarge } from './protocol.js'
+import { mentionsTranscription, speechRequest } from './speechRequest.js'
+import { hash, type InboundMedia, type Incoming, MediaTooLarge } from './protocol.js'
 import {
   mediaBudget,
   mediaLimit,
@@ -67,43 +68,46 @@ export interface ReceivedMediaTurn {
   downloadFailed: boolean
 }
 
-// Ordinary file uploads are not voice messages. Only use explicit requests
-// from this turn's own caption; never inspect a filename, quote or transcript.
-function requestsTranscription(text: string) {
-  if (
-    !text ||
-    /[?？]|语音转写\]|不|没|别|切勿|禁止|如何|怎么|是否|支持|取消|无需|請勿|请勿|\b(?:not|never|don't|without|avoid|how)\b/i.test(
-      text,
-    )
-  )
-    return false
-  const command = text
-    .replace(/\s+/g, '')
-    .replace(/^(?:请|請|帮我|幫我|麻烦|麻煩|直接|先|给我|給我){1,4}/, '')
-  return (
-    /^(?:转写|轉寫|转录|轉錄|听写|聽寫|提取逐字稿|生成逐字稿|转文字|轉文字)(?:$|一下|成|这|這|录音|錄音|音频|音頻|附件|文件|全部|所有|并|，|。|！)/.test(
-      command,
-    ) ||
-    /^(?:把|将|將)?(?:这|這|我的|全部|所有)?(?:些|两|兩|一|多)?(?:个|個|段|份)?(?:音频|音頻|录音|錄音|语音|語音|文件|附件)(?:直接|全部|都|先|给我|給我|帮我|幫我|请|請){0,3}(?:转写|轉寫|转录|轉錄|转(?:成|为)?文字|轉(?:成|為)?文字|生成逐字稿)/.test(
-      command,
-    ) ||
-    /^(?:please\s+)?transcribe\b/i.test(text)
-  )
+// A retry holds only these descriptors and already-stored references. Never
+// retain a channel's download closure, tokens, original bytes or a failed name.
+export interface InboundSlot {
+  kind: InboundMedia['kind']
+  quoted: boolean
+  textOffset?: number
+  identity?: string
+  ref?: MediaRef
+  size: number
+  transcript?: string
+  note?: string
+  downloadFailed?: boolean
+  authorized?: boolean
+}
+export interface Material {
+  text: string
+  quote?: string
+  slots: InboundSlot[]
+  notes: string[]
+  independent: boolean
+  clarify?: boolean
+}
+
+export function identity(item: InboundMedia) {
+  const name = item.filename?.trim()
+  if (!name || /^(?:image|video|photo|file|attachment|图片|视频|文件)(?:\.\w+)?$/i.test(name))
+    return
+  return hash(name)
 }
 
 const speechFormats = new Set(['audio/wav', 'audio/ogg', 'audio/opus', 'audio/mpeg', 'audio/mp3'])
 
-export async function receiveMedia(
+export async function receiveBatch(
   m: Incoming,
   guard: TurnGuard,
   services?: MediaServices,
-): Promise<ReceivedMediaTurn | undefined> {
-  const refs: MediaRef[] = []
-  const saved: Array<MediaRef | undefined> = []
-  let downloadFailed = false
-  const speech: string[] = []
+  remaining = mediaBudget,
+): Promise<Material | undefined> {
+  const slots: InboundSlot[] = []
   const notes: string[] = []
-  const text = m.text.trim()
   let quote = m.quote
   const queue = [...(m.media ?? [])]
   if (m.loadQuote && (await guard.current())) {
@@ -114,73 +118,123 @@ export async function receiveMedia(
     if (parent?.media) queue.push(...parent.media)
     if (!parent) notes.push('未能读取引用内容，请直接转发原文或附件')
   }
-  const transcribeFiles = requestsTranscription(text)
+  const text = m.text.trim()
   const directCount = m.media?.length ?? 0
-  let remaining = mediaBudget
   const count = Math.min(5, queue.length)
   if (queue.length > count) notes.push('每条最多接收5个附件，其余请分开发送')
+  const needAudio = mentionsTranscription(text)
+  const audio = new Map<InboundSlot, Buffer>()
   for (let i = 0; i < count; i++) {
     if (!(await guard.current())) return
     const item = queue[i]!
-    const label = `第${i + 1}个附件`
+    const slot: InboundSlot = {
+      kind: item.kind,
+      quoted: !!item.quoted || i >= directCount,
+      textOffset: item.textOffset,
+      identity: identity(item),
+      transcript: item.voiceText?.trim().slice(0, 4000),
+      size: 0,
+    }
+    slots.push(slot)
     guard.progress(`正在接收附件 ${i + 1}/${count}…`)
-    let transcript = item.voiceText?.trim()
     try {
       if (!services) throw new Error('storage unavailable')
       const bytes = await download(item, Math.min(remaining, mediaLimit(item.kind)), guard).catch(
         (error) => {
           if (!(error instanceof MediaTooLarge) && !(error instanceof UnrecognizedMedia))
-            downloadFailed = true
+            slot.downloadFailed = true
           throw error
         },
       )
       remaining -= bytes.length
       if (!(await guard.current())) return
       const ref = await services.save(guard.uid, item, bytes, guard.signal)
-      refs.push(ref)
-      saved[i] = ref
+      slot.ref = ref
+      slot.size = bytes.length
       if (ref.kind === 'file' && ref.mimeType?.startsWith('image/')) {
-        notes.push(
-          `${label}已保留 ${ref.mimeType.slice(6).toUpperCase()} 原图；如无法查看，请转成 JPEG 或 PNG 后重发`,
-        )
+        slot.note = `已保留 ${ref.mimeType.slice(6).toUpperCase()} 原图；如无法查看，请转成 JPEG 或 PNG 后重发`
       }
-      const directVoice = item.kind === 'voice' && !item.quoted && i < directCount
-      if ((directVoice || transcribeFiles) && ref.kind === 'audio' && !transcript) {
-        if (ref.mimeType && !speechFormats.has(ref.mimeType)) {
-          notes.push(`${label}已保留原音频，当前格式不支持直接转写，请转成 WAV 或 MP3 后重发`)
-          continue
-        }
-        guard.progress('正在识别语音…')
-        if (!(await guard.current())) return
-        transcript = await services
-          .transcribe?.(BigInt(guard.uid), bytes, ref.mimeType ?? '', guard.signal)
-          .catch(() => undefined)
-        if (!transcript?.trim())
-          notes.push(
-            `${label}已保留原音频，暂未获得转写；长录音请拆成短片段（默认每段 90 秒内）后再试`,
-          )
-      }
+      if (
+        ref.kind === 'audio' &&
+        !slot.transcript &&
+        (needAudio || (slot.kind === 'voice' && !slot.quoted))
+      )
+        audio.set(slot, bytes)
     } catch (e) {
-      notes.push(label + problem(e, item))
+      slot.note = problem(e, item)
     }
-    if (transcript?.trim()) {
-      const words = transcript.trim().slice(0, 4000)
+  }
+  // Resolve scope only after sniffing the files. Don't shift a numbered
+  // request to another recording if a preceding file could not be read.
+  const possible = slots.filter(
+    (slot) =>
+      slot.ref?.kind === 'audio' || (!slot.ref && (slot.kind === 'file' || slot.kind === 'voice')),
+  )
+  const { allowed, unclear } = speechRequest(text, possible)
+  for (const [slot, bytes] of audio) {
+    if (!allowed.has(slot) || slot.transcript) continue
+    slot.authorized = true
+    const mime = slot.ref?.mimeType ?? ''
+    if (mime && !speechFormats.has(mime)) {
+      slot.note = '已保留原音频，当前格式不支持直接转写，请转成 WAV 或 MP3 后重发'
+      continue
+    }
+    guard.progress('正在识别语音…')
+    if (!(await guard.current())) return
+    const result = await services
+      ?.transcribe?.(BigInt(guard.uid), bytes, mime, guard.signal)
+      .catch(() => undefined)
+    slot.transcript = result?.trim().slice(0, 4000)
+    if (!slot.transcript)
+      slot.note = '已保留原音频，暂未获得转写；长录音请拆成短片段（默认每段 90 秒内）后再试'
+  }
+  const independent = !m.loadQuote && !quote && !queue.some((item) => item.quoted)
+  return {
+    text,
+    quote: quote?.trim().slice(0, 2000),
+    slots,
+    notes,
+    independent,
+    clarify: unclear && !!audio.size,
+  }
+}
+
+export function renderInbound(batch: Material): ReceivedMediaTurn {
+  const { text, quote, slots } = batch
+  const notes = [...batch.notes]
+  const speech: string[] = []
+  const refs: MediaRef[] = []
+  for (const [i, slot] of slots.entries()) {
+    if (slot.note) notes.push(`第${i + 1}个附件${slot.note}`)
+    if (slot.ref) refs.push(slot.ref)
+    if (slot.transcript) {
       speech.push(
-        item.quoted || i >= (m.media?.length ?? 0)
-          ? `[引用语音，仅作上下文] ${JSON.stringify(words)}`
-          : `[语音转写] ${words}`,
+        slot.quoted
+          ? `[引用语音，仅作上下文] ${JSON.stringify(slot.transcript)}`
+          : `[语音转写] ${slot.transcript}`,
       )
     }
   }
   const notice = notes.join('；')
-  const stats = { receivedCount: refs.length, failedCount: count - refs.length, downloadFailed }
-  if (count && !refs.length && !speech.length) {
-    const retryCaption =
-      text && directCount && !m.loadQuote && !quote && !queue.some((part) => part.quoted)
-        ? text
-        : undefined
+  const stats = {
+    receivedCount: refs.length,
+    failedCount: slots.length - refs.length,
+    downloadFailed: slots.some((slot) => slot.downloadFailed),
+  }
+  if (slots.length && !refs.length && !speech.length) {
+    const retryCaption = text && batch.independent ? text : undefined
     return { notice, ...stats, retryCaption }
   }
+  if (batch.clarify)
+    return {
+      ...stats,
+      notice: [
+        notice,
+        '请注明要转写哪段录音并重新附上，如“转写第2段”“转写全部录音”或“只转写引用的录音”。',
+      ]
+        .filter(Boolean)
+        .join('。'),
+    }
   if (!text && !refs.length && !speech.length && !quote)
     return { ...stats, notice: notice || '没有收到可读取的内容，请重新发送文字、图片或文件。' }
   const caption =
@@ -192,10 +246,10 @@ export async function receiveMedia(
         : '请查看引用内容。')
   const layout = mediaLayout(
     caption,
-    quote?.trim().slice(0, 2000) ?? '',
-    queue.slice(0, count),
-    directCount,
-    saved,
+    quote ?? '',
+    slots,
+    slots.length,
+    slots.map((slot) => slot.ref),
   )
   const input = [
     layout.caption,
@@ -205,9 +259,8 @@ export async function receiveMedia(
     speech.length &&
       refs.some((ref) => ref.kind === 'audio') &&
       '[附件提示] 原语音已附转写的部分无需重复转写。',
-    !transcribeFiles &&
-      saved.some((ref, i) => ref?.kind === 'audio' && queue[i]?.kind === 'file') &&
-      '[附件提示] 普通录音文件未请求转写，请勿自行调用转写服务。',
+    slots.some((slot) => slot.ref?.kind === 'audio' && !slot.authorized && !slot.transcript) &&
+      '[附件提示] 未附转写的普通录音文件未请求转写，请勿自行调用转写服务。',
     layout.quote && `[引用，仅作上下文] ${JSON.stringify(layout.quote)}`,
     layout.legend,
     notice && `[渠道接收提示] ${notice}。仅依据实际收到的内容回答。`,
@@ -215,4 +268,13 @@ export async function receiveMedia(
     .filter(Boolean)
     .join('\n')
   return { text: input, media: refs.length ? refs : undefined, notice, ...stats }
+}
+
+export async function receiveMedia(
+  m: Incoming,
+  guard: TurnGuard,
+  services?: MediaServices,
+): Promise<ReceivedMediaTurn | undefined> {
+  const batch = await receiveBatch(m, guard, services)
+  return batch && renderInbound(batch)
 }

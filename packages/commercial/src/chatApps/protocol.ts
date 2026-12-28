@@ -51,7 +51,8 @@ export interface Incoming {
   reply: (text: string) => Promise<void>
   /** Replace the visible body of THIS reply. Reject if not acknowledged. */
   stream?: (text: string, final: boolean) => Promise<void>
-  typing?: (active: boolean) => Promise<void>
+  typing?: (active: boolean) => Promise<void> | Promise<false | undefined>
+  progress?: () => Promise<void>
 }
 export interface Channel {
   bot: Bot

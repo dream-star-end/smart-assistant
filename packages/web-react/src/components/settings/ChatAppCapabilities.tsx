@@ -52,6 +52,16 @@ export function ChannelCheck({ row, inspection, disabled, onCheck }: {
           一键自检
         </Button>
       </div>
+      {row.healthAt != null && (
+        <p className="mt-1 text-caption text-muted">最近验证：{new Date(row.healthAt).toLocaleString()}</p>
+      )}
+      {(!!row.pendingFiles || row.recovering) && (
+        <div className="mt-2 space-y-1">
+          {!!row.pendingFiles && <p>{row.pendingFiles} 份文件可取回。可在原对话发送“重发附件”。</p>}
+          {row.recovering && <p>有任务可查询。请在原对话发送“查看任务”。</p>}
+          {offline && <p>未连接时，可先到从简网页的原会话查看。</p>}
+        </div>
+      )}
       {inspection === "failed" && <p className="mt-2 text-warning">自检未完成，请重试。</p>}
       {(inspection === "done" || issue) && (
         <div className="mt-3 space-y-2 border-t border-border pt-2">
@@ -71,11 +81,13 @@ export function ChannelCheck({ row, inspection, disabled, onCheck }: {
               );
             })}
           </dl>
-          {issue && <p className="text-caption text-muted">{apps[row.platform].permission}</p>}
-          {(needsAttention(health.receive) || needsAttention(health.send)) && (
+          {issue && <p className="text-caption text-muted">
+            {offline ? "以下为最近记录。恢复连接后可再次自检。" : apps[row.platform].permission}
+          </p>}
+          {!offline && (needsAttention(health.receive) || needsAttention(health.send)) && (
             <p className="text-caption text-muted">检查附件格式和大小后，可用一张小图私聊重试，再点自检查看结果。</p>
           )}
-          {needsAttention(health.push) && <p className="text-caption text-muted">请检查主动消息权限，或先私聊机器人以更新会话。</p>}
+          {!offline && needsAttention(health.push) && <p className="text-caption text-muted">请检查主动消息权限，或先私聊机器人以更新会话。</p>}
         </div>
       )}
     </section>

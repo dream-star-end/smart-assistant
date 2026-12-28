@@ -6,9 +6,12 @@ import { downloadPercent, formatBytes } from "../../lib/chat/download";
 import type { AuthSession } from "../../lib/types";
 import { subscribeOpenInWorkbench } from "../../lib/workbenchOpen";
 import { Button, Modal } from "../ui";
+import { LazyBoundary } from "../ChunkErrorBoundary";
+import { createRetryableLazy } from "../ui/retryableLazy";
 import { SignedFileCard, useSignedSrc } from "./media";
 
-type State = "loading" | "expired" | "error" | { files: ChatDelivery["files"]; until: number };
+const DeliveryPreview = createRetryableLazy(() => import("./ChatDeliveryPreview"));
+type State = "loading" | "expired" | "error" | { files: ChatDelivery["files"]; until: number; sessionPath?: string };
 type Props = { auth: AuthSession; id: string; previewSheet?: boolean; onMinimize?: () => void; onDismiss?: () => void };
 
 function DeliveryFile({ path, filename, slot }: ChatDelivery["files"][number] & { slot: SignedDownloadSlot }) {
@@ -18,9 +21,9 @@ function DeliveryFile({ path, filename, slot }: ChatDelivery["files"][number] & 
     <div className="flex min-h-11 items-center gap-3 text-body">
       <span className="min-w-0 flex-1 truncate" title={filename}>{filename}</span>
       {settled ? (
-        <Button variant="secondary" onClick={retry} aria-label={"重新加载 " + filename}>重新加载</Button>
+        <Button variant="secondary" onClick={retry} aria-label={`重新加载 ${filename}`}>重新加载</Button>
       ) : (
-        <span className="text-muted" role="status">准备中…</span>
+        <output className="text-muted">准备中…</output>
       )}
     </div>
   );
@@ -58,7 +61,8 @@ function useTransfers(auth: AuthSession, epoch: number, dismiss: () => void) {
           update(next) {
             if (active.get(index) !== controller || auth.snapshot().epoch !== epoch) return;
             if (next.phase !== "downloading") active.delete(index);
-            setStates((prev) => ({ ...prev, [index]: next }));
+            const state = next.phase === "idle" ? { ...next, handed: true } : next;
+            setStates((prev) => ({ ...prev, [index]: state }));
           },
         };
       },
@@ -69,7 +73,9 @@ function useTransfers(auth: AuthSession, epoch: number, dismiss: () => void) {
       },
     };
   }
-  return { slot, count: running.current.size, hasActive: () => running.current.size > 0 };
+  const failed = Object.values(states).filter((s) => s.phase === "error").length;
+  const handed = Object.values(states).filter((s) => s.phase === "idle" && s.handed).length;
+  return { slot, count: running.current.size, failed, handed, hasActive: () => running.current.size > 0 };
 }
 
 function clearLocator(id: string) {
@@ -79,21 +85,12 @@ function clearLocator(id: string) {
   window.history.replaceState(window.history.state, "", url.toString());
 }
 
-/** Only a logged-in owner can open the list. Expiry closes admission, not active transfers. */
-export default function ChatDeliveryDialog({ auth, id, previewSheet, onMinimize, onDismiss }: Props) {
-  const [view, setView] = useState<"list" | "minimized" | "closed">("list");
+function useDelivery(auth: AuthSession, epoch: number, id: string, closed: boolean) {
   const [retry, setRetry] = useState(0);
   const [state, setState] = useState<State>("loading");
   const [expired, setExpired] = useState(false);
-  const [epoch] = useState(() => auth.snapshot().epoch);
-  const invalidate = useCallback(() => setView("closed"), []);
-  const transfers = useTransfers(auth, epoch, invalidate);
-  const fromPreview = useRef(false);
-  const sheetWasOpen = useRef(false);
-  const closed = view === "closed";
-  const open = view === "list";
-
   useEffect(() => {
+    void retry;
     if (closed || auth.snapshot().epoch !== epoch) return;
     const controller = new AbortController();
     const current = () => !controller.signal.aborted && auth.snapshot().epoch === epoch;
@@ -109,7 +106,8 @@ export default function ChatDeliveryDialog({ auth, id, previewSheet, onMinimize,
         setState("expired");
         return;
       }
-      setState({ files: data.files, until: Date.now() + data.expiresInMs });
+      const sessionPath = data.sessionPath && /^\/s\/(?:im[0-9a-f]{28}|web-assistant-primary)$/.test(data.sessionPath) ? data.sessionPath : undefined;
+      setState({ files: data.files, until: Date.now() + data.expiresInMs, sessionPath });
       expiry = window.setTimeout(() => {
         if (current()) setExpired(true);
       }, data.expiresInMs);
@@ -123,6 +121,23 @@ export default function ChatDeliveryDialog({ auth, id, previewSheet, onMinimize,
     };
   }, [auth, epoch, id, closed, retry]);
 
+  return { state, expired, setExpired, retry: () => setRetry((n) => n + 1) };
+}
+
+/** Only a logged-in owner can open the list. Expiry closes admission, not active transfers. */
+export default function ChatDeliveryDialog({ auth, id, previewSheet, onMinimize, onDismiss }: Props) {
+  const [view, setView] = useState<"list" | "minimized" | "closed">("list");
+  const [preview, setPreview] = useState<number>();
+  const [epoch] = useState(() => auth.snapshot().epoch);
+  const invalidate = useCallback(() => setView("closed"), []);
+  const transfers = useTransfers(auth, epoch, invalidate);
+  const keepResults = transfers.count + transfers.failed + transfers.handed > 0;
+  const fromPreview = useRef(false);
+  const sheetWasOpen = useRef(false);
+  const closed = view === "closed";
+  const open = view === "list";
+
+  const { state, expired, setExpired, retry } = useDelivery(auth, epoch, id, closed);
   const minimize = useCallback(() => {
     onMinimize?.();
     setView("minimized");
@@ -139,7 +154,7 @@ export default function ChatDeliveryDialog({ auth, id, previewSheet, onMinimize,
   useEffect(() => {
     if (!open || expired || typeof state !== "object") return;
     return subscribeOpenInWorkbench(({ path }) => {
-      if (auth.snapshot().epoch === epoch && state.files.some((file) => file.path === path)) {
+      if (auth.snapshot().epoch === epoch && state.files.some((file) => !file.unavailable && file.path === path)) {
         fromPreview.current = true;
         minimize();
       }
@@ -152,26 +167,75 @@ export default function ChatDeliveryDialog({ auth, id, previewSheet, onMinimize,
     const back = sheetWasOpen.current && previewSheet === false;
     sheetWasOpen.current = !!previewSheet;
     if (open || closed || previewSheet === undefined) fromPreview.current = false;
-    if (back && fromPreview.current && !closed && (!expired || transfers.count > 0)) {
+    if (back && fromPreview.current && !closed && (!expired || keepResults)) {
       fromPreview.current = false;
       setView("list");
     }
-  }, [previewSheet, open, closed, expired, transfers.count]);
+  }, [previewSheet, open, closed, expired, keepResults]);
 
   if (closed || auth.snapshot().epoch !== epoch) return null;
   if (!open) {
-    if (expired && !transfers.count) return null;
+    if (expired && !keepResults) return null;
+    const summary = [
+      "返回附件清单",
+      transfers.count ? `${transfers.count} 项下载中` : "",
+      transfers.failed ? `${transfers.failed} 项失败` : "",
+      expired ? "链接已过期" : "",
+    ].filter(Boolean).join(" · ");
     return (
       <Button
         variant="secondary"
-        className="oc-surface-popover fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] right-4 z-[var(--z-popover-inline)] min-h-11 rounded-full shadow-float"
+        className="oc-surface-popover fixed bottom-[calc(6rem+env(safe-area-inset-bottom))] right-4 z-[var(--z-popover-inline)] h-auto min-h-11 max-w-[calc(100vw-2rem)] whitespace-normal rounded-2xl py-2 shadow-float"
+        aria-live="polite"
         onClick={() => setView("list")}
       >
-        返回附件清单{transfers.count > 0 && " · " + transfers.count + " 项下载中"}
+        {summary}
       </Button>
     );
   }
 
+  if (!expired && typeof state === "object" && preview !== undefined && state.files[preview]) {
+    const file = state.files[preview];
+    const back = () => setPreview(undefined);
+    return (
+      <Modal
+        open
+        title={file.filename}
+        onOpenChange={(next) => { if (!next) back(); }}
+        size="xl"
+        mobile="fullscreen"
+        footer={<Button variant="secondary" onClick={back}>返回附件清单</Button>}
+      >
+        <LazyBoundary fallback={<output className="text-meta text-muted">正在读取原件…</output>}>
+          <DeliveryPreview
+            path={file.path}
+            name={file.filename}
+            auth={auth}
+            slot={transfers.slot(preview, state.until)}
+            back={back}
+          />
+        </LazyBoundary>
+      </Modal>
+    );
+  }
+
+  return (
+    <DeliveryList
+      state={state} expired={expired} transfers={transfers} close={close}
+      retry={retry} setPreview={setPreview} setExpired={setExpired}
+    />
+  );
+}
+
+function DeliveryList({ state, expired, transfers, close, retry, setPreview, setExpired }: {
+  state: State;
+  expired: boolean;
+  transfers: ReturnType<typeof useTransfers>;
+  close: () => void;
+  retry: () => void;
+  setPreview: (index: number) => void;
+  setExpired: (value: boolean) => void;
+}) {
   return (
     <Modal
       open
@@ -191,28 +255,60 @@ export default function ChatDeliveryDialog({ auth, id, previewSheet, onMinimize,
       {state === "error" && (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p role="alert" className="text-body text-muted">暂时无法读取附件，请稍后重试。</p>
-          <Button onClick={() => setRetry((n) => n + 1)}>重试</Button>
+          <Button onClick={retry}>重试</Button>
         </div>
       )}
       {typeof state === "object" && (
         <>
           {!expired && <p className="mb-2 text-body text-muted">仅本人可查看。链接自发送起 15 分钟内有效。</p>}
-          <ul className="space-y-1">
-            {state.files.map(({ path, filename }, index) => {
+          {(expired || transfers.failed > 0 || state.files.some((file) => file.unavailable)) && (
+            <div className="my-2 text-meta leading-relaxed text-muted">
+              如需重新领取，请在原聊天中发送“重发附件”，或到从简网页会话查看。
+              {state.sessionPath && (
+                <a className="inline-flex min-h-11 items-center text-accent underline" href={state.sessionPath} target="_blank" rel="noreferrer">回原会话</a>
+              )}
+            </div>
+          )}
+          <ul className="space-y-1 max-sm:[&_button]:min-h-11 max-sm:[&_button]:min-w-11 max-sm:[&_a]:min-h-11">
+            {state.files.map(({ path, filename, unavailable }, index) => {
               const slot = transfers.slot(index, state.until);
+              if (path.startsWith("/home/agent/.openclaude/.chat-delivery/")) {
+                slot.preview = () => setPreview(index);
+              }
+              const key = `${path}:${index}`;
+              const failure = slot.state.phase === "error" ? slot.state : undefined;
+              const reason = unavailable ?? failure?.reason;
+              if (expired ? failure : reason) {
+                return (
+                  <li key={key} className="min-h-11 break-words py-2 text-body">
+                    <span>{filename}</span>
+                    <output className="block text-meta text-warning">
+                      {reason === "changed" ? "原件已变化，不会下载同名新文件。" :
+                        reason === "missing" ? "原件暂时无法取回。" :
+                        reason === "expired" ? "领取已过期，请重新领取。" : "下载失败，请重新领取。"}
+                    </output>
+                  </li>
+                );
+              }
+              const handed = slot.state.phase === "idle" && slot.state.handed;
+              if (expired && handed) return (
+                <li key={key} className="min-h-11 break-words py-2 text-body">
+                  {filename} · 已交给浏览器，请查看下载记录。
+                </li>
+              );
               if (expired) {
                 if (slot.state.phase !== "downloading") return null;
                 const percent = downloadPercent(slot.state.loaded, slot.state.total);
                 return (
-                  <li key={index} className="flex min-h-11 items-center gap-2 text-body">
+                  <li key={key} className="flex min-h-11 items-center gap-2 text-body">
                     <span className="min-w-0 flex-1 truncate">{filename}</span>
-                    <span className="tabular-nums">{percent == null ? formatBytes(slot.state.loaded) : percent + "%"}</span>
+                    <span className="tabular-nums">{percent == null ? formatBytes(slot.state.loaded) : `${percent}%`}</span>
                     <Button variant="secondary" onClick={slot.cancel}>取消下载</Button>
                   </li>
                 );
               }
               return (
-                <li key={path + ":" + index} className="min-w-0"
+                <li key={key} className="min-w-0"
                   onClickCapture={(e) => {
                     if (Date.now() >= state.until && slot.state.phase !== "downloading") {
                       e.preventDefault();
@@ -221,6 +317,7 @@ export default function ChatDeliveryDialog({ auth, id, previewSheet, onMinimize,
                     }
                   }}>
                   <DeliveryFile path={path} filename={filename} slot={slot} />
+                  {handed && <output className="mb-2 block text-caption text-muted">已交给浏览器，请查看下载记录。</output>}
                 </li>
               );
             })}

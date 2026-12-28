@@ -11,6 +11,9 @@ export type ChatNotificationPrefs = {
   quiet?: { start: string; end: string; zone: string };
 };
 export interface AppBinding {
+  healthAt?: number;
+  pendingFiles?: number;
+  recovering?: boolean;
   health?: Partial<Record<ChatAbility, ChatAbilityState>>;
   platform: ChatPlatform;
   revision: string;
@@ -28,6 +31,7 @@ export interface AppBinding {
 }
 export type ChatAppList = {
   items: AppBinding[];
+  assistantSync?: boolean;
   /** Omitted by older servers; null means loading failed, not a reset. */
   preferences?: ChatNotificationPrefs | null;
   qqShared?: (QqBindingStatus & { push?: boolean }) | null;
@@ -40,7 +44,8 @@ export interface Step {
   expires?: number;
 }
 export type ChatDelivery = {
-  files: { path: string; filename: string }[];
+  sessionPath?: string;
+  files: { path: string; filename: string; unavailable?: "changed" | "missing" }[];
   expiresInMs: number;
 };
 const endpoint = "/api/me/chat-apps";
@@ -57,9 +62,11 @@ export const chatAppsApi = {
     platform: ChatPlatform,
     action: string,
     data: Record<string, unknown>,
+    signal?: AbortSignal,
   ) =>
     fetchAuthenticatedJson<Step>(auth, endpoint, {
       method: "POST",
+      signal,
       body: JSON.stringify({ ...data, platform, action }),
     }),
 };

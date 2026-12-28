@@ -1,5 +1,10 @@
 import { platforms, type Platform } from './protocol.js'
 
+export interface ChatPushReceipt {
+  delivered: number
+  outcome: 'delivered' | 'quiet' | 'unavailable' | 'failed' | 'unknown' | 'duplicate'
+}
+
 export interface ChatPreferences {
   primary?: Platform
   backup?: Platform
